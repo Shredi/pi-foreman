@@ -16,7 +16,7 @@ import { execFile } from "node:child_process";
 import * as fs from "node:fs";
 import * as fsp from "node:fs/promises";
 import * as path from "node:path";
-import { MAX_ITEMS, clean, listed, locateRepo, parseGitConfig, sha, type RepoDirs } from "./gitdrift.ts";
+import { MAX_ITEMS, clean, listed, locateRepo, normalHooksDir, parseGitConfig, sha, type RepoDirs } from "./gitdrift.ts";
 
 /** One git run in `cwd`: stdout, or a rejection (failure, timeout, abort). Tests inject a fake. */
 export type GitRunner = (cwd: string, args: string[], signal: AbortSignal) => Promise<string>;
@@ -271,7 +271,7 @@ async function readSettings(repo: RepoDirs, ctx: Ctx): Promise<Settings> {
       hooks.set(name, "unreadable");
     }
   }
-  return { dirs: sha(`${repo.top}\0${repo.gitDir}\0${repo.commonDir}`), files, hooksDirId: hp && !hp.startsWith("~/") && !path.isAbsolute(hp) ? sha(`rel\0${hp}`) : sha(hooksDir), hooks };
+  return { dirs: sha(`${repo.top}\0${repo.gitDir}\0${repo.commonDir}`), files, hooksDirId: hp && !hp.startsWith("~/") && !path.isAbsolute(hp) ? sha(`rel\0${hp}`) : sha(normalHooksDir(hooksDir)), hooks };
 }
 
 /** Settings of a tree and of the submodules the start pictured (the end picture's first stage). */
