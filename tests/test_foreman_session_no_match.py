@@ -2,9 +2,11 @@
 refuses a remote open `model_unavailable` and spawns nothing."""
 from __future__ import annotations
 
+import os
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 TESTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(TESTS))
@@ -40,7 +42,9 @@ class NoMatchTest(StartModelBase):
             self.assertEqual((rc, reply["status"]), (0, "dryRun"), (model, reply))
 
     def test_rows_are_empty_only_for_the_no_match_line(self):
-        self.assertEqual(fsn.list_models_rows("nosuchprov/nosuch-model-9"), [])
+        # list_models_rows runs in this process: put the fake pi first on this process's PATH, not only the child's
+        with mock.patch.dict(os.environ, {"PATH": self.path(hc=False, app=False)}):
+            self.assertEqual(fsn.list_models_rows("nosuchprov/nosuch-model-9"), [])
 
 
 if __name__ == "__main__":
