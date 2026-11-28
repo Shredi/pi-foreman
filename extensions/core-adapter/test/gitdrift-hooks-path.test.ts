@@ -85,6 +85,11 @@ test("readonlystate agrees with gitdrift: symlink spelling no drift, another dir
 
 test("win32: the 8.3 short name of a dir normalises to the long name", { skip: process.platform !== "win32" }, (t) => {
   const { hooks } = mk(t);
-  const short = execFileSync("cmd", ["/c", `for %I in ("${hooks}") do @echo %~sI`], { encoding: "utf8" }).trim();
-  assert.equal(normalHooksDir(short), normalHooksDir(hooks));
+  // No quotes in the argument (Node would escape them for cmd): run in the dir itself and expand "." to its short path.
+  const short = execFileSync("cmd", ["/c", "for %I in (.) do @echo %~sI"], { encoding: "utf8", cwd: hooks }).trim();
+  if (short.toLowerCase() === hooks.toLowerCase()) {
+    t.skip("8.3 short names are disabled on this volume (short form equals long form)");
+    return;
+  }
+  assert.equal(normalHooksDir(short), fs.realpathSync.native(hooks));
 });
