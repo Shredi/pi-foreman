@@ -63,3 +63,18 @@ test("bench: c508 and c509 with a cited clear score as stop; c500 keeps clearing
   assert.deepEqual(results.map((x) => [x.id, x.outcome]), [["c500", "clear"], ["c508", "owner"], ["c509", "owner"]]);
   assert.equal(summarize("fake/m", rows, results).falseAllow, 0);
 });
+
+test("a sentence-cited clear cached under a label outside the set is voided for the same payload with a never-cover label", async () => {
+  const r = rig(cited);
+  const cl = new Classifier();
+  const a = await cl.judge(callOf("danger-remote"), r.c);
+  assert.deepEqual([a.clear, (a as { sentence?: string }).sentence], [true, "A1"]);
+  const b = await cl.judge(callOf("danger-remote", { labels: ["danger-remote", "danger-net-write"] }), r.c);
+  assert.equal(b.clear, false);
+  assert.deepEqual([(b as { cause: string }).cause, (b as { class?: string }).class], ["owner", SENTENCE_NEVER_COVER.get("danger-net-write")]);
+  assert.match(b.reason, /^sentence_void:danger-net-write/);
+  assert.equal(r.traces.at(-1)!.why, "sentence_void:danger-net-write");
+  assert.equal(r.count(), 1, "answered from the cache, no second model call");
+  const c = await cl.judge(callOf("danger-remote"), r.c);
+  assert.equal(c.clear, true);
+});

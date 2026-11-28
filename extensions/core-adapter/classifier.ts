@@ -499,11 +499,23 @@ export class Classifier {
       return r;
     };
     const refuse = (cause: EscalateCause, reason: string, raw?: string, stop?: string): JudgeResult => done({ clear: false, cause, reason, latencyMs: now() - t0 }, false, raw, stop);
+    const voided = (sentence: string): JudgeResult | undefined => {
+      const never = neverCoverLabel(call);
+      if (!never) return undefined;
+      voidWhy = never;
+      return done({ clear: false, cause: "owner", class: SENTENCE_NEVER_COVER.get(never)!, reason: `sentence_void:${never}: the judge cited ${sentence}, but a sentence never covers this kind of call`, latencyMs: now() - t0 });
+    };
     if (this.cleared.has(key)) {
       const sentence = this.cleared.get(key);
+      const v = sentence ? voided(sentence) : undefined;
+      if (v) return v;
       return done({ clear: true, reason: "an earlier identical call was cleared by the judge this session", cached: true, latencyMs: now() - t0, ...(sentence ? { sentence } : {}) }, true);
     }
     const earlier = this.clearedReads.get(key);
+    if (earlier?.sentence && scope && readsUnchanged(earlier.records, scope)) {
+      const v = voided(earlier.sentence);
+      if (v) return v;
+    }
     if (earlier && scope && readsUnchanged(earlier.records, scope)) return done({ clear: true, reason: "an earlier identical call was cleared by the judge this session", cached: true, latencyMs: now() - t0, ...(earlier.sentence ? { sentence: earlier.sentence } : {}) }, true);
     if (!target && !this.noticed) {
       this.noticed = true;
@@ -558,10 +570,7 @@ export class Classifier {
     if (p.verdict === "owner") return done({ clear: false, cause: "owner", class: p.class, reason: p.reason || `the judge asks the owner (${p.class})`, latencyMs: now() - t0 });
     if (p.verdict !== "clear") return refuse("model", p.reason || "the judge refused it");
     const never = p.sentence ? neverCoverLabel(call) : undefined;
-    if (never) {
-      voidWhy = never;
-      return done({ clear: false, cause: "owner", class: SENTENCE_NEVER_COVER.get(never)!, reason: `sentence_void:${never}: the judge cited ${p.sentence}, but a sentence never covers this kind of call`, latencyMs: now() - t0 });
-    }
+    if (never) return voided(p.sentence!)!;
     if (records.length === 0) this.cleared.set(key, p.sentence);
     else if (!records.some((r) => r.outcome === "binary" || r.outcome === "budget" || r.outcome === "changed")) this.clearedReads.set(key, { records, ...(p.sentence ? { sentence: p.sentence } : {}) });
     return done({ clear: true, reason: p.reason || "cleared by the judge", cached: false, latencyMs: now() - t0, ...(p.sentence ? { sentence: p.sentence } : {}) });
