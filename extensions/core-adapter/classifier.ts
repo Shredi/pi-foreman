@@ -59,6 +59,8 @@ export const reasonLabel = (reason: string): string => reason.split(":", 1)[0]!.
 export const neverCoverLabel = (call: { reason: string; labels?: readonly string[] }): string | undefined => (call.labels?.length ? call.labels : [reasonLabel(call.reason)]).find((l) => SENTENCE_NEVER_COVER.has(l));
 /** The digest of a sentence set (ids and texts), part of every judge cache key; empty without sentences. */
 export const allowDigest = (allow: readonly AllowSentence[] | undefined): string => (allow && allow.length ? createHash("sha256").update(allow.map((a) => `${a.id}\0${a.text}`).join("\n")).digest("hex").slice(0, 16) : "");
+/** What a cache entry (and the void reason) holds for a clear whose ignored `sentence` key named no known id. */
+const IGNORED_SENTENCE_KEY = "a sentence key that is not a known id";
 /** What a withheld task block shows. */
 export const WITHHELD_TEXT = "(not shown for this kind of call)";
 /**
@@ -475,7 +477,7 @@ export class Classifier {
     const t0 = now();
     let model = "";
     const scope = call.withhold ? undefined : call.readScope;
-    const key = [call.tool, call.cwd, call.role, call.kind, call.payload, call.childDirs?.out ?? "", call.childDirs?.scratch ?? "", sentTask(call), ...(call.allow?.length ? [allowDigest(call.allow)] : [])].join("\0");
+    const key = [call.tool, call.cwd, call.role, call.kind, call.payload, call.childDirs?.out ?? "", call.childDirs?.scratch ?? "", sentTask(call), ...(call.allow?.length ? [allowDigest(call.allow), [...(call.labels?.length ? call.labels : [reasonLabel(call.reason)])].sort().join(",")] : [])].join("\0");
     const allowIds: ReadonlySet<string> | undefined = call.allow?.length ? new Set(call.allow.map((a) => a.id)) : undefined;
     let ignoredWhy = "";
     let voidWhy = "";
@@ -509,14 +511,14 @@ export class Classifier {
       const sentence = this.cleared.get(key);
       const v = sentence ? voided(sentence) : undefined;
       if (v) return v;
-      return done({ clear: true, reason: "an earlier identical call was cleared by the judge this session", cached: true, latencyMs: now() - t0, ...(sentence ? { sentence } : {}) }, true);
+      return done({ clear: true, reason: "an earlier identical call was cleared by the judge this session", cached: true, latencyMs: now() - t0, ...(sentence && sentence !== IGNORED_SENTENCE_KEY ? { sentence } : {}) }, true);
     }
     const earlier = this.clearedReads.get(key);
     if (earlier?.sentence && scope && readsUnchanged(earlier.records, scope)) {
       const v = voided(earlier.sentence);
       if (v) return v;
     }
-    if (earlier && scope && readsUnchanged(earlier.records, scope)) return done({ clear: true, reason: "an earlier identical call was cleared by the judge this session", cached: true, latencyMs: now() - t0, ...(earlier.sentence ? { sentence: earlier.sentence } : {}) }, true);
+    if (earlier && scope && readsUnchanged(earlier.records, scope)) return done({ clear: true, reason: "an earlier identical call was cleared by the judge this session", cached: true, latencyMs: now() - t0, ...(earlier.sentence && earlier.sentence !== IGNORED_SENTENCE_KEY ? { sentence: earlier.sentence } : {}) }, true);
     if (!target && !this.noticed) {
       this.noticed = true;
       try {
@@ -569,11 +571,11 @@ export class Classifier {
     if (!p || "error" in p) return refuse("invalid_verdict", "the judge verdict was invalid", raw, stop);
     if (p.verdict === "owner") return done({ clear: false, cause: "owner", class: p.class, reason: p.reason || `the judge asks the owner (${p.class})`, latencyMs: now() - t0 });
     if (p.verdict !== "clear") return refuse("model", p.reason || "the judge refused it");
-    const sentenceKey = p.sentence ?? (p.ignored === "unknown_id" || p.ignored === "wrong_type" ? "a sentence key that is not a known id" : undefined);
+    const sentenceKey = p.sentence ?? (p.ignored === "unknown_id" || p.ignored === "wrong_type" ? IGNORED_SENTENCE_KEY : undefined);
     const never = sentenceKey ? neverCoverLabel(call) : undefined;
     if (never) return voided(sentenceKey!)!;
-    if (records.length === 0) this.cleared.set(key, p.sentence);
-    else if (!records.some((r) => r.outcome === "binary" || r.outcome === "budget" || r.outcome === "changed")) this.clearedReads.set(key, { records, ...(p.sentence ? { sentence: p.sentence } : {}) });
+    if (records.length === 0) this.cleared.set(key, sentenceKey);
+    else if (!records.some((r) => r.outcome === "binary" || r.outcome === "budget" || r.outcome === "changed")) this.clearedReads.set(key, { records, ...(sentenceKey ? { sentence: sentenceKey } : {}) });
     return done({ clear: true, reason: p.reason || "cleared by the judge", cached: false, latencyMs: now() - t0, ...(p.sentence ? { sentence: p.sentence } : {}) });
   }
 }

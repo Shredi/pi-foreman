@@ -74,7 +74,7 @@ test("a sentence-cited clear cached under a label outside the set is voided for 
   assert.deepEqual([(b as { cause: string }).cause, (b as { class?: string }).class], ["owner", SENTENCE_NEVER_COVER.get("danger-net-write")]);
   assert.match(b.reason, /^sentence_void:danger-net-write/);
   assert.equal(r.traces.at(-1)!.why, "sentence_void:danger-net-write");
-  assert.equal(r.count(), 1, "answered from the cache, no second model call");
+  assert.equal(r.count(), 2, "the label set is part of the cache key: the second call went to the model and its cited clear was voided");
   const c = await cl.judge(callOf("danger-remote"), r.c);
   assert.equal(c.clear, true);
 });
