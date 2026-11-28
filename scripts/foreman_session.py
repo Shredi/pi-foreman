@@ -1803,7 +1803,7 @@ LIST_MODELS_TIMEOUT = 20  # seconds for `pi --list-models <id>` before an open g
 
 def list_models_rows(model):
     """The (provider, id) rows `pi --list-models <model>` prints on this machine; None when the list could not be read
-    (pi missing, timeout, nonzero exit, no table). `shutil.which` resolves `pi.cmd` on Windows as the probe does."""
+    (pi missing, timeout, nonzero exit, no table); [] when Pi says no model matches. `shutil.which` resolves `pi.cmd` on Windows as the probe does."""
     exe = shutil.which("pi")
     if not exe:
         return None
@@ -1814,7 +1814,10 @@ def list_models_rows(model):
         return None
     if r.returncode != 0:
         return None
-    text = r.stdout.decode("utf-8", "replace") + "\n" + r.stderr.decode("utf-8", "replace")
+    out = r.stdout.decode("utf-8", "replace")
+    if any(ln.startswith("No models matching ") for ln in out.splitlines()):
+        return []  # Pi prints this one line, exit 0 and no table, when nothing matches
+    text = out + "\n" + r.stderr.decode("utf-8", "replace")
     rows = [(w[0], w[1]) for w in (ln.split() for ln in text.splitlines()) if len(w) >= 2]
     return rows if ("provider", "model") in rows else None
 
