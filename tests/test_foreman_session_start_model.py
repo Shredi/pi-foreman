@@ -75,7 +75,7 @@ class RemoteVerbTest(StartModelBase):
         self.assertNotIn("PI_FOREMAN_START_MODEL", launch)
 
     def test_unknown_model_is_refused_and_nothing_is_spawned(self):
-        for over in ({"startModel": "anthropic/claude-nope-1"}, {"model": "anthropic/claude-nope-1"},
+        for over in ({"startModel": "anthropic/claude-nope-1"},
                      {"startModel": "azure/claude-sonnet-5-5"}):
             rc, reply = self.remote("open", self.open_params(**over))
             self.assertEqual((rc, reply["code"]), (1, "model_unavailable"), over)
@@ -85,6 +85,13 @@ class RemoteVerbTest(StartModelBase):
             self.assertEqual((rc, reply["code"]), (1, "model_unavailable"), over)
         self.assertEqual(self.hc_calls("run"), [])
         self.assertFalse((self.radir / "pi-foreman").exists())
+
+    def test_explicit_model_is_passed_unchecked(self):
+        for model in ("anthropic/claude-nope-1", "anthropic/claude-sonnet-5-5:high", "sonnet-5", "gpt-9:low"):
+            rc, reply = self.remote("open", self.open_params(model=model), FAKE_PI_LIST="empty")
+            self.assertEqual(rc, 0, (model, reply))
+            self.assertIn(model, self.launch_of(reply))
+            self.assertNotIn("code", reply)
 
     def test_known_model_dry_run_passes(self):
         rc, reply = self.remote("open", self.open_params(dryRun=True, startModel=START))

@@ -27,12 +27,17 @@ class NoMatchTest(StartModelBase):
         install_script(self.pibin, "pi", NO_MATCH_PI)
 
     def test_no_match_line_refuses_open_and_dry_run(self):
-        for over in ({"model": "nosuchprov/nosuch-model-9"}, {"startModel": "nosuchprov/nosuch-model-9"}):
+        for over in ({"startModel": "nosuchprov/nosuch-model-9"},):
             for dry in (False, True):
                 rc, reply = self.remote("open", self.open_params(dryRun=dry, **over))
                 self.assertEqual((rc, reply["code"]), (1, "model_unavailable"), (over, dry))
         self.assertEqual(self.hc_calls("run"), [])
         self.assertFalse((self.radir / "pi-foreman").exists())
+
+    def test_explicit_model_is_not_checked(self):
+        for model in ("nosuchprov/nosuch-model-9:high", "nosuch"):
+            rc, reply = self.remote("open", self.open_params(dryRun=True, model=model))
+            self.assertEqual((rc, reply["status"]), (0, "dryRun"), (model, reply))
 
     def test_rows_are_empty_only_for_the_no_match_line(self):
         self.assertEqual(fsn.list_models_rows("nosuchprov/nosuch-model-9"), [])

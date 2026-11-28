@@ -1875,9 +1875,8 @@ def remote_open(adir, params):
         raise Refused("hc was not found on this machine (PATH or HC_BIN): the child is launched with its hc", "remote_launcher")
     dry = params.get("dryRun") is True
     lines = []
-    launch_model = model or start_model or None
-    if launch_model:
-        check_launch_model(launch_model, lines.append)
+    if start_model and not model:
+        check_launch_model(start_model, lines.append)
     trusted = check_trust(adir, cwd, params.get("trust") is True, dry)
     remote = {"parentName": params["parentName"], "say": lines.append, "trusted": trusted, "space": space}
     p = {"adir": adir, "label": label, "text": params["brief"], "cwd": cwd, "model": model,
