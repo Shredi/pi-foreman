@@ -169,7 +169,7 @@ test("judge: a sentence on an owner answer is dropped with the trace why, the ow
 test("judge: an unknown id or a wrong type on a clear: the call clears without a sentence, trace sentence_ignored, no retry, no sentence in the log", async () => {
   for (const [bad, why] of [["A7", "unknown_id"], [5, "wrong_type"]] as const) {
     const { c, calls, traces, rows } = rig([clear({ sentence: bad })]);
-    const r = await new Classifier().judge({ ...CALL, allow: [A1] }, c);
+    const r = await new Classifier().judge({ ...CALL_OK, allow: [A1] }, c);
     assert.deepEqual([r.clear, r.clear && r.sentence], [true, undefined]);
     assert.equal(calls.length, 1);
     assert.equal(traces.at(-1)?.why, `sentence_ignored:${why}`);
