@@ -145,6 +145,16 @@ export function mergeRelTops(prev: GitSnapshot | null, next: GitSnapshot): GitSn
   return { ...next, relTops: tops };
 }
 
+/** The one spelling of a hooks dir that gets hashed: realpath.native (symlinks, Windows short/long names), the resolved path when it does not exist. */
+export function normalHooksDir(dir: string): string {
+  const resolved = path.resolve(dir);
+  try {
+    return fs.realpathSync.native(resolved);
+  } catch {
+    return resolved;
+  }
+}
+
 export const sha =(s: string | Buffer): string => crypto.createHash("sha256").update(s).digest("hex").slice(0, 16);
 
 /** Minimal git-config reader: key names (lower-cased section and name) and values. */
@@ -403,7 +413,10 @@ export function takeGitSnapshot(cwd: string, home: string): GitSnapshot | null {
   if (hp && !hp.startsWith("~/") && !path.isAbsolute(hp)) {
     return { files, hooksDirId: sha(`rel\0${hp}`), hooks, relTop: repo.top, legacyHooksDirId: sha(hooksDir) };
   }
-  return { files, hooksDirId: sha(hooksDir), hooks };
+  // An absolute id saved before the normalisation holds the path as written: it counts as unchanged for the same dir.
+  const id = sha(normalHooksDir(hooksDir));
+  const old = sha(hooksDir);
+  return { files, hooksDirId: id, hooks, ...(old !== id ? { legacyHooksDirId: old } : {}) };
 }
 
 // ------------------------------------------------------------ persisted snapshots (names and hashes only)
@@ -692,7 +705,7 @@ export function diffGitSnapshots(before: GitSnapshot | null, after: GitSnapshot 
   if (quietModules.length) out.push(`submodule configs: ${quietModules.length} changed (${quietModules.slice(0, MAX_ITEMS).map(clean).join("; ")}${quietModules.length > MAX_ITEMS ? `; +${quietModules.length - MAX_ITEMS} more` : ""})`);
   // Relative core.hooksPath: an old-formula id for this checkout counts as unchanged; the baseline hooks are the
   // stored map of this very worktree top (a top seen first time is its own baseline: no hook drift).
-  const legacy = after.relTop !== undefined && before.relTops === undefined && before.hooksDirId === after.legacyHooksDirId;
+  const legacy = after.legacyHooksDirId !== undefined && (after.relTop === undefined || before.relTops === undefined) && before.hooksDirId === after.legacyHooksDirId;
   if (before.hooksDirId !== after.hooksDirId && !legacy) out.push("hooks directory changed (core.hooksPath)");
   let beforeHooks: Map<string, string> | undefined = before.hooks;
   if (after.relTop !== undefined && !legacy && before.hooksDirId === after.hooksDirId) beforeHooks = before.relTops?.get(after.relTop);

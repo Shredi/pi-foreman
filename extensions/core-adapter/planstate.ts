@@ -16,6 +16,7 @@ import type { PlanRecord } from "./checkpoint.ts";
 import type { Verdict } from "./rounds.ts";
 import { earlierOfStored } from "./planreview.ts";
 import { hsEmpty, hsStateOfEntry, type HsState } from "./highstakes.ts";
+import { INVALID_REASONS } from "./verdict.ts";
 import { reviewsOfEntry } from "./reviews.ts";
 import type { ReviewRecord } from "./reviews.ts";
 import type { LoopStop } from "./reviewloop.ts";
@@ -309,7 +310,13 @@ function oneGate(rg: unknown): ReviewGate | null {
   const r = rg as Record<string, unknown> | null | undefined;
   if (!r || typeof r !== "object") return null;
   if (!(r.last === null || r.last === "pass" || r.last === "fail" || r.last === "none") || typeof r.revised !== "boolean") return null;
-  return { last: r.last as ReviewGate["last"], revised: r.revised, ...(typeof r.failAt === "number" && Number.isFinite(r.failAt) ? { failAt: r.failAt } : {}), ...(r.stoodAtFail === true ? { stoodAtFail: true } : {}), ...(typeof r.passRun === "string" ? { passRun: r.passRun } : {}), ...(r.failed === true ? { failed: true } : {}) };
+  return { last: r.last as ReviewGate["last"], revised: r.revised, ...(typeof r.failAt === "number" && Number.isFinite(r.failAt) ? { failAt: r.failAt } : {}), ...(r.stoodAtFail === true ? { stoodAtFail: true } : {}), ...(typeof r.passRun === "string" ? { passRun: r.passRun } : {}), ...(r.failed === true ? { failed: true } : {}), ...rejectedOf(r.rejected) };
+}
+
+/** The persisted rejected-record note, `{}` when absent or malformed. */
+function rejectedOf(v: unknown): { rejected?: { runId: string; reason: string } } {
+  const x = v as Record<string, unknown> | null | undefined;
+  return x && typeof x === "object" && typeof x.runId === "string" && x.runId.length <= 64 && typeof x.reason === "string" && (INVALID_REASONS as readonly string[]).includes(x.reason) ? { rejected: { runId: x.runId, reason: x.reason } } : {};
 }
 
 /** One pass mark, shape-checked; null when absent or off. */
