@@ -16,6 +16,7 @@ import type { PlanRecord } from "./checkpoint.ts";
 import type { Verdict } from "./rounds.ts";
 import { earlierOfStored } from "./planreview.ts";
 import { hsEmpty, hsStateOfEntry, type HsState } from "./highstakes.ts";
+import { INVALID_REASONS } from "./verdict.ts";
 import { reviewsOfEntry } from "./reviews.ts";
 import type { ReviewRecord } from "./reviews.ts";
 import type { LoopStop } from "./reviewloop.ts";
@@ -315,7 +316,7 @@ function oneGate(rg: unknown): ReviewGate | null {
 /** The persisted rejected-record note, `{}` when absent or malformed. */
 function rejectedOf(v: unknown): { rejected?: { runId: string; reason: string } } {
   const x = v as Record<string, unknown> | null | undefined;
-  return x && typeof x === "object" && typeof x.runId === "string" && typeof x.reason === "string" ? { rejected: { runId: x.runId, reason: x.reason } } : {};
+  return x && typeof x === "object" && typeof x.runId === "string" && x.runId.length <= 64 && typeof x.reason === "string" && (INVALID_REASONS as readonly string[]).includes(x.reason) ? { rejected: { runId: x.runId, reason: x.reason } } : {};
 }
 
 /** One pass mark, shape-checked; null when absent or off. */

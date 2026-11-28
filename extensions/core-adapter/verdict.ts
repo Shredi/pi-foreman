@@ -211,6 +211,8 @@ export const recordOf = (launchId: string, call: VerdictCall, now: Date = new Da
 /** The record a child writes when `review_verdict` is not among its active tools (A6): fixed harness text. */
 export const noToolRecord = (launchId: string, now?: Date): VerdictRecord => recordOf(launchId, { verdict: "incomplete", items: [], findings: [], reason: NO_TOOL_REASON }, now);
 
+/** The reason codes `parseRecord` rejects a record file with. */
+export const INVALID_REASONS = ["not_json", "not_object", "version", "launch_mismatch", "no_time", "schema"] as const;
 export type ReadRecord = { record: VerdictRecord } | { invalid: string };
 
 /**

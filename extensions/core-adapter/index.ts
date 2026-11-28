@@ -1799,6 +1799,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       capSet(s.rejectedRecords, runId, read.invalid);
     }
     const record = read && "record" in read ? read.record : null;
+    if (record) s.rejectedRecords.delete(runId); // a valid record clears an earlier rejection of the same run id
     capSet(s.reviewRecords, runId, record);
     return record;
   }
@@ -6802,7 +6803,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         const resumed = resumedItems && resumedFresh?.review ? { ...resumedFresh, review: { ...resumedFresh.review, items: resumedItems } } : resumedFresh;
         if (resumed && runId) {
           capSet(s.ledgerByRun, runId, resumed);
-          if (resumedRoute?.review?.failed) s.reviewRecords.delete(runId);
+          if (resumedRoute?.review?.failed || s.rejectedRecords.has(runId)) { s.reviewRecords.delete(runId); s.rejectedRecords.delete(runId); } // a rejected record is read again from the resumed run's file
           if ((resumed.review || resumed.paths.some((p) => p !== null)) && resumeTarget(event.input as Record<string, unknown>) !== runId) persistRoute(runId, resumed);
         }
         // a review launch's route carries its launch id, the ids its verdict tool accepts and its occasion (the notice after a reload reads them)
