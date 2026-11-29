@@ -13,7 +13,7 @@ const FORBIDS = [/not the full suites?/i, /do not run[^.\n]*full suites?/i, /onl
 
 test("D38: the reviewer role file names the full suite and does not forbid it", () => {
   const text = read("agents/reviewer.md");
-  assert.match(text, /`npm test`/);
+  assert.match(text, /foreman test-run --detach -- <suite command>/);
   for (const re of FORBIDS) assert.doesNotMatch(text, re);
 });
 
@@ -37,7 +37,7 @@ test("D219: the role files name `foreman test-run`, not the script path", () => 
     assert.doesNotMatch(text, /foreman_test_run\.mjs/);
   }
   assert.match(read("agents/reviewer.md"), /foreman test-run --wait <id> --max 540/);
-  assert.match(read("agents/builder.md"), /foreman test-run --targeted <files>/);
+  assert.match(read("agents/builder.md"), /foreman test-run --targeted <node args and files>/);
 });
 
 test("D183/D184/D221: reviewer names foreman_copy; both roles say read transcripts with the read tool; builder never stashes", () => {
@@ -48,4 +48,14 @@ test("D183/D184/D221: reviewer names foreman_copy; both roles say read transcrip
 
 test("D224: the foreman instructions state the 1000-character item limit", () => {
   assert.match(read("instructions/foreman.md"), /at most 1000 characters[^.\n]*keep evidence in a file and link it/);
+});
+
+test("D219: role files are generic; this repository's suites and preloads live in docs/development.md", () => {
+  const reviewer = read("agents/reviewer.md");
+  assert.match(reviewer, /foreman test-run --detach --/);
+  assert.doesNotMatch(reviewer, /FOREMAN_TEST_DETACH=1/);
+  assert.doesNotMatch(reviewer, /npm run test:node/);
+  assert.doesNotMatch(read("agents/builder.md"), /_hermetic-env\.mjs/);
+  const dev = read("docs/development.md");
+  for (const s of ["--import ./extensions/core-adapter/test/_hermetic-env.mjs", "--import ./tests/installer/_hermetic-env.mjs", "foreman test-run --detach -- npm test", "foreman test-run --detach -- npm run test:node"]) assert.ok(dev.includes(s), s);
 });

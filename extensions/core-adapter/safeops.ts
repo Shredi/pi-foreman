@@ -29,6 +29,8 @@ export interface RunSafeOpInput {
   timeoutMs?: number;
   /** Extra roots a `copy` source may sit under (the foreman's own handoff dirs); a top-level request key, never in `args`. */
   srcRoots?: string[];
+  /** Extra roots a `copy` destination may sit under (a child's own scratch and kept out dir); a top-level request key, never in `args`. */
+  dstRoots?: string[];
   /** `pr_comments` with `args.repo` needs no work tree (the PR poll CLI runs outside any checkout); a top-level request key, never in `config` or the model's `args`. */
   repoless?: boolean;
   /** `worktree_remove`: the host's verified-merged commit and its branch (selffinish.ts verifiedMergeFor); top-level request keys, set by the adapter only, never from the model's `args`. */
@@ -40,7 +42,7 @@ export async function runSafeOp(input: RunSafeOpInput): Promise<SafeOpOutcome> {
   if (!input.python) return { kind: "error", message: "no Python >= 3.13 found; nothing was done. Set python.path or PI_FOREMAN_PYTHON and run /foreman doctor." };
   const timeoutMs = input.timeoutMs ?? SAFE_OP_TIMEOUT_MS;
   const r = await input.spawner(input.python, ["-X", "utf8", "-E", "-s", input.script], {
-    input: asciiJson({ op: input.op, args: input.args, cwd: input.cwd, config: input.config ?? {}, ...(input.op === "copy" && input.srcRoots?.length ? { srcRoots: input.srcRoots } : {}), ...((input.op === "pr_comments" || input.op === "pr_status" || input.op === "pr_checks") && input.repoless === true ? { repoless: true } : {}), ...(input.op === "worktree_remove" && input.verifiedMerged && input.verifiedBranch ? { verifiedMerged: input.verifiedMerged, verifiedBranch: input.verifiedBranch } : {}) }),
+    input: asciiJson({ op: input.op, args: input.args, cwd: input.cwd, config: input.config ?? {}, ...(input.op === "copy" && input.srcRoots?.length ? { srcRoots: input.srcRoots } : {}), ...(input.op === "copy" && input.dstRoots?.length ? { dstRoots: input.dstRoots } : {}), ...((input.op === "pr_comments" || input.op === "pr_status" || input.op === "pr_checks") && input.repoless === true ? { repoless: true } : {}), ...(input.op === "worktree_remove" && input.verifiedMerged && input.verifiedBranch ? { verifiedMerged: input.verifiedMerged, verifiedBranch: input.verifiedBranch } : {}) }),
     env: input.env,
     cwd: input.cwd,
     timeoutMs,
@@ -79,7 +81,7 @@ export const SAFE_OP_TOOLS: { name: string; op: SafeOp; label: string; descripti
     op: "copy",
     label: "Copy (checked)",
     description:
-      "Copy a file or directory inside the workspace without approval and without overwriting. Runs only when both paths resolve inside the git workspace root, or the session working folder without git (the foreman may also copy from its own session handoff dir into the workspace), the destination does not exist, neither is inside .git, the source has no symlinks and is under safety.ops.copyMaxBytes. Otherwise it changes nothing and returns `precondition failed: <which>`.",
+      "Copy a file or directory inside the workspace without approval and without overwriting. Runs only when both paths resolve inside the git workspace root, or the session working folder without git (the foreman may also copy from its own session handoff dir into the workspace), the destination does not exist, neither is inside .git, the source has no symlinks and is under safety.ops.copyMaxBytes. A child's copy may also write into its own scratch dir and its own kept out dir (no other place outside the workspace). Otherwise it changes nothing and returns `precondition failed: <which>`.",
     parameters: { type: "object", properties: { src: PATH_PROP("Source file or directory."), dst: PATH_PROP("Destination path; must not exist.") }, required: ["src", "dst"], additionalProperties: false },
     foremanOnly: false,
   },
@@ -113,6 +115,8 @@ export interface SafeOpsDeps {
   script: string;
   spawner: Spawner;
   env(): Record<string, string>;
+  /** A child's own scratch and kept out dir (launch binding); the only extra roots a child's copy may write into. */
+  childDstRoots?(): string[];
   timeoutMs?: number;
   /** Runs before the script (foreman git-config drift check); a block refuses the op. */
   preflight?(ctx: ExtensionContext, op: SafeOp, callId: string, params?: Record<string, unknown>): Promise<{ block: true; reason: string } | undefined>;
@@ -150,7 +154,9 @@ export function registerSafeOps(pi: Pick<ExtensionAPI, "registerTool">, deps: Sa
         if (s.packOn === true) s.trace({ event: "tool_pack", pack: "git", op: t.op });
         // R12 item 10: a foreman copy may read from its own handoff dirs; a child gets no extra source root.
         const srcRoots = t.op === "copy" && !s.isChild && !deps.isChild ? (s.handoffDirs ?? []) : [];
-        const run = (fact?: { sha: string; branch: string }) => runSafeOp({ python: s.python, script: deps.script, op: t.op, args: params, cwd: ctx.cwd, config: s.opsConfig, env: deps.env(), spawner: deps.spawner, timeoutMs: deps.timeoutMs, ...(srcRoots.length ? { srcRoots } : {}), ...(fact ? { verifiedMerged: fact.sha, verifiedBranch: fact.branch } : {}) });
+        // D249: a child's copy may write into its own scratch and kept out dir (launch binding), never into any other dir outside the workspace.
+        const dstRoots = t.op === "copy" && s.isChild && deps.isChild ? (deps.childDstRoots?.() ?? []) : [];
+        const run = (fact?: { sha: string; branch: string }) => runSafeOp({ python: s.python, script: deps.script, op: t.op, args: params, cwd: ctx.cwd, config: s.opsConfig, env: deps.env(), spawner: deps.spawner, timeoutMs: deps.timeoutMs, ...(srcRoots.length ? { srcRoots } : {}), ...(dstRoots.length ? { dstRoots } : {}), ...(fact ? { verifiedMerged: fact.sha, verifiedBranch: fact.branch } : {}) });
         let outcome = await run();
         // The PR-host lookup runs only after the script refused with not_merged, then the op is retried once with the fact.
         if (outcome.kind === "precondition" && outcome.precondition === "not_merged" && t.op === "worktree_remove" && !s.isChild && typeof params.path === "string" && deps.verifiedMerge) {
