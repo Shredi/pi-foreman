@@ -477,7 +477,7 @@ export class Classifier {
     const t0 = now();
     let model = "";
     const scope = call.withhold ? undefined : call.readScope;
-    const key = [call.tool, call.cwd, call.role, call.kind, call.payload, call.childDirs?.out ?? "", call.childDirs?.scratch ?? "", sentTask(call), ...(call.allow?.length ? [allowDigest(call.allow), [...(call.labels?.length ? call.labels : [reasonLabel(call.reason)])].sort().join(",")] : [])].join("\0");
+    const key = [call.tool, call.cwd, call.role, call.kind, call.payload, call.childDirs?.out ?? "", call.childDirs?.scratch ?? "", sentTask(call), sentBrief(call) ? createHash("sha256").update(sentBrief(call)).digest("hex") : "", ...(call.allow?.length ? [allowDigest(call.allow), [...(call.labels?.length ? call.labels : [reasonLabel(call.reason)])].sort().join(",")] : [])].join("\0");
     const allowIds: ReadonlySet<string> | undefined = call.allow?.length ? new Set(call.allow.map((a) => a.id)) : undefined;
     let ignoredWhy = "";
     let voidWhy = "";

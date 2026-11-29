@@ -45,14 +45,82 @@ export function stripBriefFooter(text: string): string {
   return (at >= 0 ? text.slice(0, at) : text).trim();
 }
 
-/** The opening brief of a child session: `brief.md` in its handoff dir (local or remote handoff dir), footer dropped; null when unreadable or empty. Later `brief-<n>.md` are not read. */
+/** All briefs of a child session together are at most this many characters (= `LAUNCH_HEAD + LAUNCH_TAIL`, so neither the judge request nor the protected check cuts them again). */
+export const BRIEF_BUDGET = LAUNCH_HEAD + LAUNCH_TAIL;
+/** The opening brief keeps at least this many of its first characters when later briefs compete for the budget. */
+const OPEN_KEEP = 1000;
+/** Longest head-cut marker `cutHead` adds (a cut count of up to 7 digits). */
+export const OPEN_MARK_MAX = "\n[… 9999999 chars cut …]".length;
+/** Longest omit line (with its separator): up to 999 later briefs are named `brief-<n>.md`. */
+const OMIT_MARK_MAX = "\n\n[… 999 earlier later briefs not shown …]".length;
+
+/** `text` whole when it fits `max`, else its start and its end with a cut marker between; the result is never longer than `max`. */
+export function cutTo(text: string, max: number): string {
+  if (text.length <= max) return text;
+  const marker = `\n[… ${text.length} chars cut …]\n`.length;
+  const rest = max - marker;
+  if (rest <= 0) return text.slice(0, Math.max(0, max));
+  const head = Math.floor(rest * 0.6);
+  const tail = rest - head;
+  return `${text.slice(0, head)}\n[… ${text.length - head - tail} chars cut …]\n${text.slice(text.length - tail)}`;
+}
+
+/** `text` whole when it fits `max`, else its start with a cut marker after it; the result is never longer than `max`. */
+export function cutHead(text: string, max: number): string {
+  if (text.length <= max) return text;
+  const marker = `\n[… ${text.length} chars cut …]`.length;
+  const keep = Math.max(0, max - marker);
+  return `${text.slice(0, keep)}\n[… ${text.length - keep} chars cut …]`.slice(0, Math.max(0, max));
+}
+
+/** The brief text of a handoff dir as the judge reads it: the opening `brief.md`, then every later `brief-<n>.md` (n 1..999, a regular file, no link) in number order, newest last,
+ * each labelled with its file name, footers dropped; null when none is readable. Only `dir` itself is listed. The whole text is at most `BRIEF_BUDGET` characters: the newest
+ * later brief gets the space first (cut when it alone is too long), the opening keeps at least its first 1000 characters, older later briefs follow newest first while they fit
+ * whole (the first misfit and all older ones are left out, a line counts them). With no later brief the result is the opening text unchanged. The text stays data for the judge. */
 export function readBrief(handoffDir: string | undefined): string | null {
   const dir = handoffDir?.trim();
   if (!dir || !path.isAbsolute(dir)) return null;
+  let opening = "";
   try {
-    const t = stripBriefFooter(fs.readFileSync(path.join(dir, "brief.md"), "utf8"));
-    return t || null;
+    opening = stripBriefFooter(fs.readFileSync(path.join(dir, "brief.md"), "utf8"));
   } catch {
-    return null;
+    /* no opening brief */
   }
+  const later: { name: string; text: string }[] = [];
+  try {
+    const names = fs.readdirSync(dir).filter((n) => /^brief-[1-9][0-9]{0,2}\.md$/.test(n));
+    names.sort((a, b) => Number(/\d+/.exec(a)![0]) - Number(/\d+/.exec(b)![0]));
+    for (const name of names) {
+      try {
+        if (!fs.lstatSync(path.join(dir, name)).isFile()) continue;
+        const text = stripBriefFooter(fs.readFileSync(path.join(dir, name), "utf8"));
+        if (text) later.push({ name, text });
+      } catch {
+        /* unreadable: skipped */
+      }
+    }
+  } catch {
+    /* no listing */
+  }
+  if (later.length === 0) return opening || null;
+  const piece = (b: { name: string; text: string }, text: string) => `[later brief ${b.name}]\n${text}`;
+  const reserve = Math.min(OPEN_KEEP, opening.length) + (opening.length > OPEN_KEEP ? OPEN_MARK_MAX : 0);
+  const newest = later[later.length - 1];
+  const newestHead = piece(newest, "").length + 2;
+  const newestPiece = piece(newest, cutTo(newest.text, BRIEF_BUDGET - reserve - OMIT_MARK_MAX - newestHead));
+  const kept: string[] = [newestPiece];
+  let used = reserve + OMIT_MARK_MAX + newestPiece.length + 2;
+  let at = later.length - 2;
+  for (; at >= 0; at--) {
+    const p = piece(later[at], later[at].text);
+    if (used + p.length + 2 > BRIEF_BUDGET) break;
+    kept.unshift(p);
+    used += p.length + 2;
+  }
+  const omitted = at + 1;
+  const omitLine = omitted > 0 ? `[… ${omitted} earlier later briefs not shown …]` : "";
+  const tailParts = omitLine ? [omitLine, ...kept] : kept;
+  const tailText = tailParts.join("\n\n");
+  const room = BRIEF_BUDGET - tailText.length - (opening ? 2 : 0);
+  return opening ? `${cutHead(opening, room)}\n\n${tailText}` : tailText;
 }
