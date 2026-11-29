@@ -31,7 +31,7 @@ test("D249: a child's copy sends its scratch and out dirs as dstRoots", async ()
   const { call, inputs } = setup(true);
   await call("foreman_copy", { src: "a", dst: "/tmp/scratch-a/b", dstRoots: ["/etc"] });
   assert.deepEqual(inputs[0].dstRoots, ["/tmp/scratch-a", "/tmp/out-a"]);
-  assert.equal((inputs[0].args as Record<string, unknown>).dstRoots?.[0], "/etc"); // stays in args, where safe_ops.py ignores it
+  assert.deepEqual((inputs[0].args as { dstRoots?: string[] }).dstRoots, ["/etc"]); // stays in args, where safe_ops.py ignores it
 });
 
 test("D249: the foreman's copy and a child's move send no dstRoots", async () => {
