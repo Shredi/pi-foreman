@@ -491,7 +491,7 @@ Experimental: remote child sessions are new and their behaviour may still change
 - `sessions.machines.<name>.foremanArgv` is the list of words that start the foreman dispatcher on that machine, run by `hc exec` without a shell (default `["foreman"]`; 1 to 8 words, a word may hold a space but no quotes or shell characters, the first word does not start with `-`). On a Windows machine use `["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "<foreman root>/bin/foreman.ps1"]`, so the execution policy does not block the script.
 - `sessions.machines.<name>.space` is the herdr-app space id the child is shown in (default: the space of `herdr-app ls` whose machine is this one; `space.new` creates it when there is none, and a failure is `no_remote_space`). `space.new` prints `{"space": "<id>", ...}`; when it prints no id (timeout, odd output), `herdr-app ls` is re-listed for up to 10 s (`PI_FOREMAN_SPACE_WAIT` seconds) for the new space of the machine. If the remote open then fails, a space this open created is closed again with `space.close`.
 - `sessions.machines.<name>.parentName` is this machine's name as the remote's hc and pi-intercom know it (default: this machine's lowercased short hostname).
-- **Naming convention.** Use one name per machine everywhere: the `hc machine` name, the `sessions.machines.<name>` key and the remote's pi-intercom `crossMachine.machineName` are all the lowercased short hostname. The child's intercom address is `child@<that name>`; `open` prints it, and warns when the remote reports another name. Two fixes: `hc machine add <hostname>`, or `foreman machine setup <name>`, which runs the remote `setup --addon <each add-on installed here> --intercom-hc --machine-name <name>` (`--no-addons` instead of `--addon` when none is installed here, so the remote gets no default add-ons) over `hc exec --on` (configuration only; it does not update pi-foreman, use `pi update` there for that). The `hc exec` runs with `--timeout 600` (`--timeout <seconds>` lowers it; 600 is the cap). The remote's output is passed on as `hc exec` hands it over: `hc exec` returns the remote command's stdout and stderr only when the command ends, so nothing shows while the remote runs (pi-foreman copies each stderr line it receives at once, but it receives them together at the end). A nonzero exit or an `[hc] timed out after N ms` line is reported as "setup failed" with the exact rerun command and a nonzero exit, never as done. `open` also prints an info line when the add-ons differ, and a hint (`foreman setup --intercom-hc`) when this machine's `crossMachine.transport` is not `hc`.
+- **Naming convention.** Use one name per machine everywhere: the `hc machine` name, the `sessions.machines.<name>` key and the remote's pi-intercom `crossMachine.machineName` are all the lowercased short hostname. The child's intercom address is `child@<that name>`; `open` prints it, and warns when the remote reports another name. Two fixes: `hc machine add <hostname>`, or `foreman machine setup <name>`, which runs the remote `setup --addon <each add-on installed here> --intercom-hc --machine-name <name>` and, when this machine's `<agent dir>/intercom/relay-argv.json` exists (written by `foreman setup --intercom-hc`), one `--remote-argv-word <word>` per word of it, so the remote learns how to reach this machine (an older pi-foreman there refuses the flag: the setup is rerun once without the words and a line says to update it; see [Intercom between machines](#intercom-between-machines)) (`--no-addons` instead of `--addon` when none is installed here, so the remote gets no default add-ons) over `hc exec --on` (configuration only; it does not update pi-foreman, use `pi update` there for that). The `hc exec` runs with `--timeout 600` (`--timeout <seconds>` lowers it; 600 is the cap). The remote's output is passed on as `hc exec` hands it over: `hc exec` returns the remote command's stdout and stderr only when the command ends, so nothing shows while the remote runs (pi-foreman copies each stderr line it receives at once, but it receives them together at the end). A nonzero exit or an `[hc] timed out after N ms` line is reported as "setup failed" with the exact rerun command and a nonzero exit, never as done. `open` also prints an info line when the add-ons differ, and a hint (`foreman setup --intercom-hc`) when this machine's `crossMachine.transport` is not `hc`.
 - **After the result.** The child no longer sends `closed` itself: the entry stays `open` (radar: "result delivered, idle") and its hc terminal stays up until the parent closes the session. Then the parent's watcher polls `hc get` until the terminal has finished (up to 120 s) and removes it with `hc rm`; a terminal that is still live at the bound is killed only when its foreground process is a shell, else it is reported and left.
 
 **Verbs.** `foreman session open … --machine`, and `foreman session brief <label> <file|text>` for a remote entry. `open` runs `hc exec --on <name> --timeout <s> -i --json -- <foremanArgv…> session remote <verb> --json` (argv, no local shell; JSON on stdin; the reply is a JSON envelope with the exit code and base64 output), first `probe` (15 s), then `open` (60 s); a brief is `deliver` (20 s) and a close is `close` (20 s). `--dry-run` probes and asks the remote for a dry run; nothing is written on either side. It reads `herdr-app ls` (never `space.new`) and prints `space: <id> (exists)`, `space: <id> (pinned)`, `space: will be created with space.new`, or `warning: cannot check the remote space: <reason>`. The remote verbs are `foreman session remote probe|open|deliver|close --json`; `foreman session remote notice` is the child-side command below. The remote `open` starts the child with `hc run --json --bg` on the remote machine and puts it in the space above. `brief` keeps an allowlisted file name (`brief-<n>.md`, `ruling.md`, `ruling-plan.md`, `ruling-<n>.md`, `steer-<n>.md`); any other file or text is delivered as `brief-<n>.md`.
@@ -771,7 +771,50 @@ it as plain text `foreman:close`, accepted only from the recorded parent session
 [--machine-name <name>]` sets `crossMachine.transport: "hc"` (and `crossMachine.machineName`) in that file, so a child on
 a remote machine can send to `<uuid>@<parentName>` over hc; the remote needs `hc machine add <parentName>`
 ([safety](safety.md#known-limit-remote-machine-trust-boundary)). The package pins a fork of `pi-intercom` for this
-(see [install](install.md)).
+(see [install](install.md)). Messages between machines: [Intercom between machines](#intercom-between-machines).
+
+### Intercom between machines
+
+A send to `name@machine` with `crossMachine.transport: "hc"` runs `hc exec --on <machine> -- <remoteArgv…> relay --envelope-stdin --json`. hc starts that program on the **other** machine, without a shell (on Windows too), so `crossMachine.remoteArgv` is read on the sending machine but must be the start command that works on the receiving one. The default `["pi-intercom"]` is a program no install puts on that machine's path; the failure reads `hc: cannot start pi-intercom on <machine>`.
+
+`foreman setup --intercom-hc` (on each machine) fixes this:
+
+- It writes `<agent dir>/intercom/relay.mjs`, a small launcher that pins `PI_CODING_AGENT_DIR` to that agent dir and runs the bundled pi-intercom CLI, and `<agent dir>/intercom/relay-argv.json` (`{"remoteArgv": [<node path>, <agent dir>/intercom/relay.mjs]}`, forward slashes on Windows). Every `foreman setup` run rewrites both when this machine's config has `crossMachine.transport: "hc"` (or `--intercom-hc` is given), so they follow a moved install or a Node update.
+- It prints `Other machines reach this machine with: "remoteArgv": [...]`.
+- It fills `crossMachine.remoteArgv` with this machine's own command only when none is set. That value is right when every peer has the same OS and install paths. An existing value is kept (setup prints this machine's own command beside it). `--remote-argv-word <word>` (repeat per word, up to 8, letters, digits and `. _ : / \ space -` only) replaces it on purpose.
+- `foreman machine setup <name>` sets the other machine up over hc and hands it this machine's command, so it can reach this machine. This replaces a `remoteArgv` set by hand there.
+
+**One value for all peers.** `remoteArgv` is one list, not one per machine. A machine that talks to peers with different operating systems cannot have one command that fits all of them; set the value by hand for the peer you use most and rely on the other direction's own setting. A per-machine list is a follow-up for the pi-intercom fork.
+
+Settings per side (the file is `<agent dir>/intercom/config.json`; `<machine>` is the name in `hc machine ls`):
+
+| Side | Setting |
+|---|---|
+| Sender and receiver | `crossMachine.transport: "hc"`, `crossMachine.machineName: "<this machine's hc name>"` |
+| Sender | `crossMachine.remoteArgv`: the command that starts the relay **on the receiver** |
+| Both | `intercom.allowRemote` in `foreman.json` before a model may send to `name@machine` |
+
+Example, Linux sends to Windows. On the Windows machine `foreman setup --intercom-hc` prints `"remoteArgv": ["C:/Program Files/nodejs/node.exe", "C:/Users/<user>/.pi/agent/intercom/relay.mjs"]`. On the Linux machine:
+
+```sh
+foreman setup --intercom-hc --machine-name <linux machine> \
+  --remote-argv-word "C:/Program Files/nodejs/node.exe" \
+  --remote-argv-word "C:/Users/<user>/.pi/agent/intercom/relay.mjs"
+```
+
+For the way back (Windows sends to Linux) the Windows machine needs the Linux command in the same way: take what `foreman setup --intercom-hc` printed on Linux (for example `["/usr/bin/node", "/home/<user>/.pi/agent/intercom/relay.mjs"]`) and pass its words with `--remote-argv-word` on the Windows machine.
+
+Example, macOS and Linux. Both are POSIX with their own node path, so each machine's own command does not fit the other when the paths differ. Take the line each prints (`"remoteArgv": ["/opt/homebrew/bin/node", "/Users/<user>/.pi/agent/intercom/relay.mjs"]` on macOS, `["/usr/bin/node", "/home/<user>/.pi/agent/intercom/relay.mjs"]` on Linux) and set it on the **other** machine with `--remote-argv-word`, or run `foreman machine setup <name>` from each side.
+
+Test it:
+
+```sh
+node <agent dir>/intercom/relay.mjs list --json                  # here: prints pi-intercom JSON ({"ok": true, ...}, or {"ok": false, ...} with no session running)
+hc exec --on <machine> -- <remoteArgv words> list --json         # what a send starts, on the other machine
+foreman doctor                                                   # one start test per connected hc machine
+```
+
+`foreman doctor` (and `/foreman doctor`) starts `<remoteArgv> list --json` through `hc exec --on <machine> --timeout 5` for every machine that `hc machine ls` shows as connected (state `connected`, or `up`), except this machine, at most 8 at once, and waits at most about 10 s. `OK` means the program started and answered; `OK ... no Pi broker answered there` means it started but no Pi session runs there (it cannot tell that from a wrong agent dir); `FAIL intercom relay on <machine>` names the hc detail and the fix. The check runs only with `crossMachine.transport: "hc"`. When a send over hc fails in a Pi session, one line is appended to the result: `pi-foreman: check crossMachine.remoteArgv in <config> for machine <machine>; run foreman doctor`.
 
 An inbound intercom message starts a turn in every session, subagent children included, under the session's normal guards
 (none of the gates is relaxed for it). pi-foreman detects the message itself (custom message type `intercom_message`), so it works with

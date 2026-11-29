@@ -322,7 +322,13 @@ These run in a terminal. `foreman` is not on `PATH` after a package install: use
 <name> unknown (valid: ...)`), `INFO profile deviations: <id> is <state>, profile says <state>; ...` (or `none`), and `WARN
 safety relaxations on: <ids>` whenever a relaxation is on, with or without a profile.
 
+With `crossMachine.transport: "hc"` it also starts the pi-intercom relay on each connected `hc machine ls` machine and prints `OK intercom relay on <machine>` or `FAIL intercom relay on <machine>: <detail>; set crossMachine.remoteArgv ...` ([Intercom between machines](sessions.md#intercom-between-machines)).
+
 The shell form `foreman doctor` prints the same lines (see [Checks inside Pi](#checks-inside-pi)).
+
+### Intercom between machines
+
+`foreman setup --intercom-hc [--machine-name <name>] [--remote-argv-word <word>]...` also writes `<agent dir>/intercom/relay.mjs` and `relay-argv.json` (the command that starts the pi-intercom relay on this machine), prints it as `Other machines reach this machine with: "remoteArgv": [...]`, and sets `crossMachine.remoteArgv` to it when none is set (right for peers with the same OS and install paths; `--remote-argv-word` replaces it). Mixed-OS peers need a hand-set value. Settings per side, examples for Linux with Windows and macOS with Linux, and the test commands: [sessions](sessions.md#intercom-between-machines).
 
 ## What setup writes
 
@@ -343,7 +349,7 @@ backups ([migration](permissions.md#from-the-permission-package)). Setup writes 
 `brokerCommand`, `brokerArgs` or `crossMachine` gets a warning. `--intercom-hc` (off by default) sets
 `crossMachine.transport` to `"hc"` in that file, so a `name@machine` send travels over hc instead of SSH, and with
 `--machine-name <name>` also `crossMachine.machineName`; it creates the file or merges the keys into an existing one, keeps
-every other key and never touches `allowRemote`. `--no-intercom` is a package filter: it adds
+every other key and never touches `allowRemote`; it also writes the relay launcher files and a missing `crossMachine.remoteArgv` (see [Intercom between machines](#intercom-between-machines)). `--no-intercom` is a package filter: it adds
 `!node_modules/pi-intercom/**` to the pi-foreman package entry and writes no intercom config (delete those filter
 lines from `settings.json` to undo). When the Claude bridge is in use, setup prints a login hint (see
 [below](#claude-bridge-log-in-once)).
@@ -497,7 +503,7 @@ Pi runs `git clean -fdx` in the clone on update, so never edit files under `<age
 (see [Developing](#developing)). To remove: `/foreman setup --remove` drops the managed
 `settings.json` keys and the permission config it wrote, then `pi remove git:github.com/Shredi/pi-foreman` (add `-l`
 for project scope; use the same source string, `@<ref>` included, that `pi list` shows) removes the package.
-`foreman.json`, `pi-foreman/managed.json`, the `.bak-<ts>` backups, the intercom config and any overlay stay. The
+`foreman.json`, `pi-foreman/managed.json`, the `.bak-<ts>` backups, the intercom config and any overlay stay; `intercom/relay.mjs` and `intercom/relay-argv.json` (written by `--intercom-hc`) are deleted. The
 repository's `.npmrc` sets `legacy-peer-deps`, so a checkout's `npm install` resolves `package-lock.json` the same way
 Pi's install does and leaves it unchanged.
 

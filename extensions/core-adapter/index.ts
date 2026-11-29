@@ -277,7 +277,8 @@ import { liftSizing, mcpDescription, misplacedHint, subagentDescription, planSiz
 import { ManifestRecorder, manifestOwner, recordEntries } from "./manifest.ts";
 import { asyncRunDirs, bashOutputLogs, recordBashOutputLog, childSurface, hubWorkflowDirs, mainWorkflowReadable, ownTaskReadable, roundWorktrees, sessionOwnedSplit } from "./roundsurface.ts";
 import { CustomSeen, isSubagentWake } from "./idlecustom.ts";
-import { INTERCOM_MESSAGE_TYPE, INTERCOM_TOOL, intercomBlock, intercomInbound, intercomSender, remoteChildAddress } from "./intercomguard.ts";
+import { intercomHcDoctor } from "./intercomhc.ts";
+import { INTERCOM_MESSAGE_TYPE, INTERCOM_TOOL, intercomBlock, intercomDeliveryHint, intercomInbound, intercomSender, remoteChildAddress } from "./intercomguard.ts";
 import { strOf, strRaw } from "./strof.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -6691,7 +6692,9 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       owner.work.edits++;
       clearHold(owner, "edit");
     }
-    const withNote = () => (readNote || qHint || capNote || planFormNote || prNote ? { content: [...(readNote ? [{ type: "text" as const, text: readNote }] : []), ...event.content, ...(qHint ? [{ type: "text" as const, text: qHint }] : []), ...(capNote ? [{ type: "text" as const, text: capNote }] : []), ...(planFormNote ? [{ type: "text" as const, text: planFormNote }] : []), ...(prNote ? [{ type: "text" as const, text: prNote }] : [])] } : undefined);
+    // A failed cross-machine send over hc: one appended hint line that names the setting and the machine (intercomguard.ts).
+    const deliveryHint = owner && event.toolName === INTERCOM_TOOL ? intercomDeliveryHint(event.toolName, event.input, event.details, owner.agentDir) : undefined;
+    const withNote = () => (readNote || qHint || capNote || planFormNote || prNote || deliveryHint ? { content: [...(readNote ? [{ type: "text" as const, text: readNote }] : []), ...event.content, ...(qHint ? [{ type: "text" as const, text: qHint }] : []), ...(capNote ? [{ type: "text" as const, text: capNote }] : []), ...(planFormNote ? [{ type: "text" as const, text: planFormNote }] : []), ...(prNote ? [{ type: "text" as const, text: prNote }] : []), ...(deliveryHint ? [{ type: "text" as const, text: deliveryHint }] : [])] } : undefined);
     // A project-file change is a revision of its checkout for an uncleared high-stakes FAIL (highstakes.ts).
     if (owner && projectChanged && owner.hs.hasRuns()) {
       const edited = resolveToolPath(changedFileOf(event.toolName, event.input as Record<string, unknown>), ctx.cwd, os.homedir());
@@ -8681,6 +8684,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       else ok("no project Claude Code hooks, command helpers or .mcp.json");
     }
     out.push(...bridgeLines({ agentDir: s.agentDir, cwd: s.cwd, pkgRoot: PKG_ROOT, settings, env: process.env }));
+    out.push(...(await intercomHcDoctor(s.agentDir, process.env, spawner)));
     const ct = classifierTarget(s.config.config, ctx.model?.provider, ctx.modelRegistry as never);
     if (!ct) out.push(`WARN ${noClassifierModelText(ctx.model?.provider)}`);
     else if (!ctx.modelRegistry.find(ct.provider, ct.modelId)) fail(`classifier model ${ct.provider}/${ct.modelId} not in the model registry; dangerous-class calls are refused`, "correct providers.<p>.roles.review.model.");
