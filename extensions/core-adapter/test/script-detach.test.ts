@@ -36,12 +36,12 @@ test("detach: the call returns at once with pid, limit and log; the end wakes wi
 });
 
 test("detach: a script that leaves `sleep 300 &` in its group: the end message names it", { skip: posixOnly }, async (t) => {
-  const r = await asyncRig(t, { script: JOB(1, "sleep 300 &\n") });
+  const r = await asyncRig(t, { script: JOB(1, "sleep 300 &\nsleep 1\n") });
   await ready(r);
   await r.call({ action: "run", detach: true });
   await r.until(() => r.wakes().length === 1, 10_000);
   const w = r.wakes()[0].message as { content: string; details: Record<string, any> };
-  assert.match(w.content, /Processes the script left in its process group were ended at its end: \d+ sleep 300/);
+  assert.match(w.content, /Processes still running in the script's process group were ended: \d+ sleep 300/);
   assert.equal(w.details.leftovers.ended.length, 1);
   assert.equal(alive(w.details.leftovers.ended[0].pid), false);
 });

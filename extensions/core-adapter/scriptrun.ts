@@ -160,7 +160,7 @@ export async function endGroup(pid: number | undefined, platform: string = proce
 export function leftoversText(l: GroupLeftovers | undefined): string {
   if (!l) return "";
   const parts: string[] = [];
-  if (l.ended.length > 0) parts.push(`Processes the script left in its process group were ended at its end: ${l.ended.map((e) => `${e.pid} ${e.command}`).join(", ")}${l.more ? ` (${l.more} more)` : ""}.`);
+  if (l.ended.length > 0) parts.push(`Processes still running in the script's process group were ended: ${l.ended.map((e) => `${e.pid} ${e.command}`).join(", ")}${l.more ? ` (${l.more} more)` : ""}.`);
   if (l.unknown) parts.push("The script's process group was ended at its end; its members could not be listed.");
   if (l.stillPresent) parts.push("Part of the process group was still present after the kill.");
   if (parts.length === 0) return "";

@@ -51,7 +51,7 @@ async function group(): Promise<{ pgid: number; exited: Promise<void> }> {
   return { pgid: child.pid as number, exited };
 }
 
-const BG = "sleep 300 &\necho started\n";
+const BG = "sleep 300 &\nsleep 1\necho started\n";
 
 test("leftovers: a script that leaves `sleep 300 &` in its group: listed as ended with its command, and gone", { skip: posixOnly }, async (t) => {
   const d = dirs(t);
@@ -66,7 +66,7 @@ test("leftovers: a script that leaves `sleep 300 &` in its group: listed as ende
   for (let i = 0; i < 40 && alive(pid); i++) await sleep(25);
   assert.equal(alive(pid), false, "the leftover is ended");
   const text = leftoversText(r.leftovers);
-  assert.match(text, /Processes the script left in its process group were ended at its end: \d+ sleep 300/);
+  assert.match(text, /Processes still running in the script's process group were ended: \d+ sleep 300/);
   assert.match(text, /needs its own service \(systemd, launchd\); detach: true keeps the whole script running as a background job\./);
 });
 
