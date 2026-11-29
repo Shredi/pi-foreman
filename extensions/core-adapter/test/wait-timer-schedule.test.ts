@@ -1,8 +1,10 @@
 // foreman_wait timers beyond `seconds`: clock times, repeating schedules, no 24 h cap, one outcome per firing, one line per id per wake,
 // the list texts, the two limits, and the warm-tier input. Fake timers and a fake wall clock; explicit zones and fixed epochs.
-import { test } from "node:test";
+import { after, test } from "node:test";
 import assert from "node:assert/strict";
+import * as fs from "node:fs";
 import * as os from "node:os";
+import * as path from "node:path";
 import { parseStart, registerWait, WaitRuntime } from "../wait.ts";
 import type { Outcome, Timers, ValidSpec, WaitLimits } from "../wait.ts";
 import { formatWaits } from "../bg.ts";
@@ -14,7 +16,9 @@ const START = utc(2026, 11, 30, 11, 0);
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
 const LIMITS: WaitLimits = { batchWindowSeconds: 0, maxSeconds: 86400, maxActive: 8, maxTimers: 16, ci: true };
-const bound = { cwd: process.cwd(), home: os.homedir(), agentDir: os.tmpdir(), platform: process.platform, roots: null };
+const agentDir = fs.mkdtempSync(path.join(os.tmpdir(), "wait-sched-"));
+after(() => fs.rmSync(agentDir, { recursive: true, force: true }));
+const bound = { cwd: process.cwd(), home: os.homedir(), agentDir: agentDir, platform: process.platform, roots: null };
 
 /** One-shot timers fired by advance() (step by step) or jump() (the wall clock leaps, as after a sleep: every due timer fires once). */
 function fakeClock(start = START) {
@@ -231,7 +235,7 @@ test("the tool's list and start texts: next firing, rule, open for", async () =>
   delete process.env.PI_SUBAGENT_CHILD;
   let tool: { execute: (...a: unknown[]) => Promise<{ content: { text: string }[]; details: Record<string, unknown>; isError?: boolean }> } | undefined;
   const pi = { on: () => undefined, registerTool: (t: never) => (tool = t), sendMessage: () => undefined, appendEntry: () => undefined };
-  const session = { id: "s-sched", isChild: false, cwd: process.cwd(), agentDir: os.tmpdir(), roots: null, config: () => ({}), trace: () => undefined, inRun: () => false };
+  const session = { id: "s-sched", isChild: false, cwd: process.cwd(), agentDir: agentDir, roots: null, config: () => ({}), trace: () => undefined, inRun: () => false };
   registerWait(pi as never, { session: async () => session as never, home: os.homedir(), platform: process.platform });
   const ctx = { mode: "tui", cwd: process.cwd(), isIdle: () => true, sessionManager: { getSessionId: () => "s-sched" } };
   const call = (p: Record<string, unknown>) => tool!.execute("c", p, undefined, undefined, ctx);

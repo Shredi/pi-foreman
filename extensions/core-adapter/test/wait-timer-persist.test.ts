@@ -1,6 +1,6 @@
 // Stored foreman_wait timers (waitstate.ts TimerStore, wait.ts WaitRuntime holder/passive roles): the file follows the timers, a restart restores them,
 // one process runs a session's timers (a lock with the pid), a passive window runs nothing, files of sessions that never came back are swept.
-import { test } from "node:test";
+import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -15,7 +15,9 @@ const DAY = 24 * HOUR;
 // near the real clock: the lock file's mtime (real) is compared with the fake clock (24 h bound)
 const T0 = Math.floor(Date.now() / HOUR) * HOUR;
 const LIMITS: WaitLimits = { batchWindowSeconds: 0, maxSeconds: 86400, maxActive: 8, maxTimers: 16, ci: true };
-const tmp = (): string => fs.mkdtempSync(path.join(os.tmpdir(), "wait-persist-"));
+const made: string[] = [];
+const tmp = (): string => (made.push(fs.mkdtempSync(path.join(os.tmpdir(), "wait-persist-"))), made[made.length - 1]);
+after(() => { for (const d of made) fs.rmSync(d, { recursive: true, force: true }); });
 
 /** A shared fake world: wall clock, timer queue and a set of live pids; each runtime in it stands for a process with its own pid. */
 function world() {
@@ -321,10 +323,10 @@ test("a passive adapter window reports no file-listed id as lost", async () => {
 
 test("a restored timer re-marks waiting_for_parent in a handoff context (markHandoffWait re-run on restore)", async (t) => {
   const { r11Rig } = await import("./_r11rig.ts");
-  const x = await r11Rig(t, {}, { piExtra: { registerTool: (d: { name: string } & Tool) => void (x0.tool = d.name === "foreman_wait" ? d : x0.tool) } });
+  const x = await r11Rig(t, {}, { piExtra: { registerTool: (d: { name: string } & RigTool) => void (x0.tool = d.name === "foreman_wait" ? d : x0.tool) } });
   const events = (decision: string) => x.trace().filter((e) => e.event === "waiting_for_parent" && e.decision === decision);
   // no handoff dir yet: a plain timer wait does not set the flag
-  const started = (await x0.tool!.execute("w", { action: "start", kind: "timer", seconds: 7200, note: "kept" }, undefined, undefined, x.ctx)) as { details: { id: string } };
+  const started = (await x0.tool!.execute("w", { action: "start", kind: "timer", seconds: 7200, note: "kept" }, undefined, undefined, x.ctx)) as unknown as { details: { id: string } };
   assert.equal(events("set").length, 0);
   // the session now owns a handoff dir holding a plan.md; a reload restores the stored timer, which marks the flag again
   const dir = path.join(x.agentDir, "pi-foreman", "handoffs", "20261129-080000-job");
@@ -338,5 +340,5 @@ test("a restored timer re-marks waiting_for_parent in a handoff context (markHan
   await x0.tool!.execute("c", { action: "cancel", id: started.details.id }, undefined, undefined, x.ctx);
   assert.equal(events("cleared").length, 1, "the restored id is tracked as a handoff wait: its cancel clears the flag");
 });
-type Tool = { execute: (...a: unknown[]) => Promise<unknown> };
-const x0: { tool?: Tool } = {};
+type RigTool = { execute: (...a: unknown[]) => Promise<unknown> };
+const x0: { tool?: RigTool } = {};

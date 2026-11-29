@@ -1,13 +1,17 @@
 // The daily quiet note for event waits open 24 h or more (WaitRuntime.remind), and its delivery through registerWait without a turn.
-import { test } from "node:test";
+import { after, test } from "node:test";
 import assert from "node:assert/strict";
+import * as fs from "node:fs";
 import * as os from "node:os";
+import * as path from "node:path";
 import { registerWait, WaitRuntime, WAIT_NOTE_TYPE } from "../wait.ts";
 import type { Timers, WaitLimits } from "../wait.ts";
 
 const HOUR = 3_600_000;
 const LIMITS: WaitLimits = { batchWindowSeconds: 0, maxSeconds: 86400, maxActive: 8, maxTimers: 16, ci: true };
 
+const agentDir = fs.mkdtempSync(path.join(os.tmpdir(), "wait-rem-"));
+after(() => fs.rmSync(agentDir, { recursive: true, force: true }));
 function rig() {
   let now = 1_800_000_000_000;
   let n = 0;
@@ -72,7 +76,7 @@ test("the note reaches the session as a foreman_wait_note without triggering a t
   const sent: { msg: { customType: string; content: string }; opts: Record<string, unknown> }[] = [];
   const handlers = new Map<string, (...a: unknown[]) => unknown>();
   const pi = { on: (n: string, h: never) => handlers.set(n, h), registerTool: (t: never) => (tool = t), sendMessage: (msg: never, opts: never) => sent.push({ msg, opts }), appendEntry: () => undefined };
-  const session = { id: "s-rem", isChild: false, cwd: process.cwd(), agentDir: os.tmpdir(), roots: null, config: () => ({}), trace: () => undefined, inRun: () => false };
+  const session = { id: "s-rem", isChild: false, cwd: process.cwd(), agentDir: agentDir, roots: null, config: () => ({}), trace: () => undefined, inRun: () => false };
   registerWait(pi as never, { session: async () => session as never, home: os.homedir(), platform: process.platform });
   const ctx = { mode: "tui", cwd: process.cwd(), isIdle: () => true, sessionManager: { getSessionId: () => "s-rem" } };
   let offset = 0;
