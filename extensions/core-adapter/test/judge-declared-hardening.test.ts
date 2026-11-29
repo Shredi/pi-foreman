@@ -13,7 +13,8 @@ import { judgeReadScope, readHooks } from "../judgereads.ts";
 import type { JudgeReadScope } from "../judgereads.ts";
 
 const win32 = process.platform === "win32";
-const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "judge-decl-hard-")));
+// native: the production paths are native real paths (Windows keeps 8.3 short names in plain realpathSync, so the hook's `real === file` would never match)
+const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "judge-decl-hard-")));
 const tmpTrusted: string[] = [];
 after(() => {
   readHooks.afterStat = undefined;

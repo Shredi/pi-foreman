@@ -13,14 +13,18 @@ import type { JudgeReadScope } from "../judgereads.ts";
 import { trustHooks, trustedReads } from "../judgetrust.ts";
 import type { GitRun } from "../judgetrust.ts";
 
-const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "judge-trust-")));
+const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "judge-trust-")));
 const sysTmp = path.join(base, "systmp");
 fs.mkdirSync(sysTmp, { recursive: true });
-const oldTmp = process.env.TMPDIR;
-process.env.TMPDIR = sysTmp; // the temp dir is a writable folder: keep the fixtures outside it
+// os.tmpdir() reads TMPDIR on POSIX and TEMP/TMP on Windows: set all three so the temp dir (a writable folder) is outside the fixtures
+const TMP_VARS = ["TMPDIR", "TEMP", "TMP"];
+const oldTmp = TMP_VARS.map((k) => process.env[k]);
+for (const k of TMP_VARS) process.env[k] = sysTmp;
 after(() => {
-  if (oldTmp === undefined) delete process.env.TMPDIR;
-  else process.env.TMPDIR = oldTmp;
+  TMP_VARS.forEach((k, i) => {
+    if (oldTmp[i] === undefined) delete process.env[k];
+    else process.env[k] = oldTmp[i];
+  });
   fs.rmSync(base, { recursive: true, force: true });
 });
 const home = path.join(base, "home");
@@ -36,7 +40,7 @@ const repo = (dir: string, files: Record<string, string>): string => {
   for (const [n, t] of Object.entries(files)) fs.writeFileSync(path.join(dir, n), t);
   git(dir, "add", "-A");
   git(dir, "commit", "-q", "-m", "init");
-  return fs.realpathSync(dir);
+  return fs.realpathSync.native(dir);
 };
 let seq = 0;
 const fresh = (name: string): string => path.join(base, `${name}${seq++}`);
@@ -135,10 +139,11 @@ test("outside a git repository the cwd is no writable folder: a trusted folder u
 
 test("a glob-character name is judged on its own, not as a pattern", async () => {
   const skills = repo(fresh("skills"), { "ab.sh": "x\n" });
-  fs.writeFileSync(path.join(skills, "a*.sh"), "x\n");
+  const odd = process.platform === "win32" ? "a[b].sh" : "a*.sh"; // `*` is no valid Windows file name; `[b]` is a glob class there
+  fs.writeFileSync(path.join(skills, odd), "x\n");
   const work = fresh("work");
   fs.mkdirSync(work, { recursive: true });
-  const { second } = await followUp(work, mkScope(work, [skills]), [path.join(skills, "a*.sh"), path.join(skills, "ab.sh")]);
+  const { second } = await followUp(work, mkScope(work, [skills]), [path.join(skills, odd), path.join(skills, "ab.sh")]);
   assert.deepEqual(marks(second), [path.join(skills, "ab.sh")]);
 });
 
