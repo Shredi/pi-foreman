@@ -34,6 +34,12 @@ const hcEnv = (s: ReturnType<typeof setup>, extra: Record<string, string> = {}):
   ...extra,
 });
 
+const PREV_AGENT_DIR = process.env.PI_CODING_AGENT_DIR;
+const restoreAgentDir = () => {
+  if (PREV_AGENT_DIR === undefined) delete process.env.PI_CODING_AGENT_DIR;
+  else process.env.PI_CODING_AGENT_DIR = PREV_AGENT_DIR;
+};
+
 test("the generated relay.mjs answers the fake hc: OK with the no-broker note", { skip }, async () => {
   const s = setup();
   try {
@@ -45,6 +51,7 @@ test("the generated relay.mjs answers the fake hc: OK with the no-broker note", 
   } finally {
     delete process.env.FAKE_HC_MACHINES;
     delete process.env.FAKE_HC_STATE;
+    restoreAgentDir();
     s.done();
   }
 });
@@ -75,7 +82,7 @@ test("a machine row with state connected (the real hc's word) reaches the relay 
   } finally {
     delete process.env.FAKE_HC_MACHINES;
     delete process.env.FAKE_HC_STATE;
-    delete process.env.PI_CODING_AGENT_DIR;
+    restoreAgentDir();
     s.done();
   }
 });
