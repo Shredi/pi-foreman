@@ -2,8 +2,8 @@
 //
 // A child never hangs on a login prompt (GIT_TERMINAL_PROMPT=0, GCM_INTERACTIVE=never). Its
 // credentials stay in the env: a builder from a single launch pushes its own branch like the
-// main session. The gate decides who pushes (the child push floor refuses every child that is
-// not such a builder; force and protected-branch pushes stay refused for every child).
+// main session. The gate decides who pushes (the `git-push-child` floor refuses every child that is
+// not such a builder; the judge decides a builder's push by its fixed rule).
 import type { Env } from "./env.ts";
 
 /**

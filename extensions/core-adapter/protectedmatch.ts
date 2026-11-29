@@ -1,5 +1,5 @@
 /**
- * The one comparison of a branch against `safety.git.protectedBranches` for every consumer in the adapter (push floor, opaque-text floor, push default,
+ * The one comparison of a branch against `safety.git.protectedBranches` for every consumer in the adapter (pr_create branch check, opaque-text floor, push default,
  * branch-delete default). Python's `fnmatch` semantics (3.13), as the entries were always documented, by code point (the regular expression runs in unicode mode): `*` any run of characters including `/`, `?` one character,
  * `[seq]` and `[!seq]` classes, no special `**`. When the branch itself contains `*` (a wildcard refspec) the entry is also matched as text against the
  * branch taken as the pattern, so a pushed pattern that would cover a protected name counts. The letter-case rule is the caller's: `ignoreCase` lowers both sides with `toLowerCase`, as Python's `str.lower()` does, and compares case-sensitively after that (no regex `i` flag, so no Unicode case folding on top).
@@ -14,9 +14,9 @@
  * Differences to the sweep's `protected_pattern` (`scripts/foreman_worktree.py`), which means the same fnmatch for the patterns and shares the case table
  * `tests/fixtures/protected-branch-cases.json` with this module:
  *  1. This matcher has the reverse match for a branch containing `*`; the sweep does not (harmless there: a real branch name cannot contain `*`).
- *  2. The gate's floors always protect `main` and `master` (the push floor also the remote's default branch); the sweep's list is the configured one alone
+ *  2. The gate's floors always protect `main` and `master` (the pr_create check also the remote's default branch); the sweep's list is the configured one alone
  *     (`main`, `master` only when the key is not a list) and it protects the default branch by its own separate check.
- *  3. The sweep compares default-branch names ignoring case only where the file system does; the push floors ignore case everywhere.
+ *  3. The sweep compares default-branch names ignoring case only where the file system does; the pr_create check ignores case everywhere.
  */
 
 /**
