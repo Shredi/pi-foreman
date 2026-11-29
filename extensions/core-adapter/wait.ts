@@ -350,6 +350,8 @@ export interface RuntimeDeps {
 
 /** The wall-clock tick: the longest gap between two looks at the clock (a sleep, a clock change or a clamped timer cannot delay a firing by more). */
 export const TICK_MS = 60_000;
+/** The shortest re-arm after a tick that fired nothing. */
+const MIN_REARM_MS = 1000;
 /** An event wait open this long is listed in the daily note; the note repeats at this interval. */
 export const REMINDER_MS = 24 * 3600_000;
 /** A one-shot timer later than this when handled says so (Pi was off or the computer slept). */
@@ -375,6 +377,8 @@ interface Entry {
   zone?: string;
   /** timers of a series: its rule, zone and end. */
   schedule?: Schedule;
+  /** timers: held in memory only (the lock is another window's, the timer is not in the file): this runtime fires it itself. */
+  mem?: true;
   handles: unknown[];
   /** The current poll timer only (replaced on each poll, so finished handles are not retained). */
   pollHandle?: unknown;
@@ -394,6 +398,7 @@ export class WaitRuntime {
   /** The one wall-clock tick of this runtime (timers, the daily note, the lock retry). */
   private tickHandle: unknown = null;
   /** With a store: `holder` runs the timers; `passive` shows them only (another live process holds the lock); `free` has not touched the store yet. */
+  private floorTraced = false;
   private role: "free" | "holder" | "passive" = "free";
   /** A free runtime that found no timer file at session start: its tick looks for a file another window writes later (then it behaves as a passive window). */
   private watching = false;
@@ -682,7 +687,7 @@ export class WaitRuntime {
   // ---- timers: the wall-clock tick, firing, the timer file ----------------------------------------------------------------------------
 
   /** One timer per runtime: it looks at the wall clock at least every 60 s, so a sleep, a clock change or the 2^31 ms clamp cannot delay a firing. */
-  private arm(): void {
+  private arm(floorZero = false): void {
     if (this.tickHandle !== null) this.d.timers.clear(this.tickHandle);
     this.tickHandle = null;
     if (this.disposed) return;
@@ -694,13 +699,24 @@ export class WaitRuntime {
       need = true;
       if (e.kind === "timer" && e.nextAt !== undefined) delay = Math.min(delay, Math.max(0, e.nextAt - now));
     }
+    if (floorZero && delay === 0) {
+      // a tick that fired nothing never re-arms at 0 ms (a timer this runtime cannot fire would spin)
+      delay = MIN_REARM_MS;
+      if (!this.floorTraced) {
+        this.floorTraced = true;
+        this.d.trace({ event: "wait", decision: "tick_floor" });
+      }
+    }
     if (need) this.tickHandle = this.d.timers.set(() => this.onTick(), delay);
   }
 
   private onTick(): void {
     this.tickHandle = null;
     if (this.disposed) return;
+    let progress = true;
     try {
+      const sig = (): string => [...this.waits.values()].map((e) => `${e.id}:${e.nextAt ?? ""}`).join(",");
+      const before = sig();
       const store = this.d.store;
       if (store && this.watching) {
         if (store.exists()) this.takeOver();
@@ -709,13 +725,14 @@ export class WaitRuntime {
         if (store.holds()) store.touch();
         else this.demote();
       }
-      if (this.role !== "passive") this.fireDue();
+      this.fireDue();
+      progress = sig() !== before;
       this.remind(this.d.now());
     } catch {
       // one fault must not stop every timer and the daily note
       this.d.trace({ event: "wait", decision: "tick_error" });
     } finally {
-      this.arm();
+      this.arm(!progress);
     }
   }
 
@@ -725,7 +742,8 @@ export class WaitRuntime {
     for (const e of due) {
       if (!this.waits.has(e.id)) continue;
       // another process may have taken the lock (a long sleep): it fires from now on, this one must not fire again
-      if (this.d.store && !this.holdTimers()) return;
+      // a memory-only timer is not in the file, so no other window can fire it: this runtime does
+      if (this.d.store && !e.mem && !this.holdTimers()) return;
       if (e.schedule) this.fireSeries(e, now);
       else this.resolve(e.id, e.nextAt! + LATE_MS < now ? `elapsed (due ${formatLocal(e.nextAt!, e.zone ?? systemZone())}, while Pi was off or the computer slept)` : "elapsed");
     }
@@ -825,16 +843,24 @@ export class WaitRuntime {
     }
     if (!took) {
       this.role = "passive";
+      for (const e of this.waits.values()) if (e.kind === "timer") e.mem = true;
       this.arm();
       return { held: false, listed: [], error: null };
     }
     this.role = "holder";
+    // timers this runtime already runs (memory mode) join the file with the next write
+    const own = [...this.waits.values()].filter((e) => e.kind === "timer");
+    for (const e of own) delete e.mem;
     const r = store.read();
     if (r.status === "bad") {
       this.d.trace({ event: "wait", decision: "restore_error" });
+      if (own.length > 0) this.writeTimers();
       return { held: true, listed: [], error: r.reason };
     }
-    if (r.status === "none") return { held: true, listed: [], error: null };
+    if (r.status === "none") {
+      if (own.length > 0) this.writeTimers();
+      return { held: true, listed: [], error: null };
+    }
     const armed: string[] = [];
     const notes: string[] = [];
     this.seq = Math.max(this.seq, r.doc.seq, ...r.doc.timers.map((t) => Number(t.id.slice(1))));
@@ -842,21 +868,24 @@ export class WaitRuntime {
     const max = this.d.limits().maxTimers ?? DEFAULT_MAX_TIMERS;
     const stored = r.doc.timers.slice(0, max);
     const extra = r.doc.timers.slice(max);
-    if (extra.length > 0) notes.push(`${extra.length} stored timer${extra.length === 1 ? "" : "s"} over wait.maxTimers (${max}) dropped: ${extra.map((t) => t.id).join(", ")}`);
+    if (extra.length > 0) notes.push(`${extra.length} stored timer${extra.length === 1 ? "" : "s"} over wait.maxTimers (${max}) dropped: ${extra.map((t) => t.id).join(", ")} (to get them back, raise wait.maxTimers and start them again: ${extra.map((t) => `${t.id}${t.note ? ` "${t.note}"` : ""} next ${formatLocal(t.nextAt, t.zone)}`).join("; ")})`);
     for (const t of stored) {
       let id = t.id;
       const have = this.waits.get(id);
-      if (have?.kind === "timer") continue;
-      if (have) {
-        // an open event wait of this window has the id: the stored timer gets a fresh one, never dropped
+      // skipped only when it is provably this runtime's own timer (same id, creation, note and rule), never by id alone
+      if (have?.kind === "timer" && have.started === t.createdAt && have.note === t.note && (have.schedule?.rule ?? null) === t.rule) continue;
+      if (have || this.undelivered.has(id)) {
+        // another wait of this window (open, or resolved with its wake still pending) has the id: the stored timer gets a fresh one, never dropped
         id = `w${++this.seq}`;
-        notes.push(`stored timer ${t.id} runs as ${id} (${t.id} is an open ${have.kind} wait here)`);
+        notes.push(`stored timer ${t.id} runs as ${id} (${t.id} is ${have ? `an open ${have.kind} wait` : "a resolved wait with its wake pending"} here)`);
       }
       this.waits.set(id, { id, kind: "timer", note: t.note, started: t.createdAt, nextAt: t.nextAt, zone: t.zone, ...(t.rule ? { schedule: { rule: t.rule, zone: t.zone, until: t.until } } : {}), handles: [], ghErrors: 0, ghFirstError: "" });
       armed.push(id);
     }
-    if (notes.length > 0) {
+    if (notes.length > 0 || own.length > 0) {
       this.writeTimers();
+    }
+    if (notes.length > 0) {
       this.d.notice?.(`${WAIT_TOOL}: ${notes.join("; ")}.`);
     }
     if (armed.length > 0) {
