@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
-import foreman_session as fsn  # noqa: E402
+import foreman_session as fsn
 
 
 CHILD = "00000000-0000-0000-0000-0000000000c1"

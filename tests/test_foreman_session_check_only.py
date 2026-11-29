@@ -2,15 +2,14 @@
 the worktree plan) and writes nothing; no fetch and no base resolution."""
 from __future__ import annotations
 
-import os
 import sys
 import unittest
 from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import test_foreman_session_worktree as base  # noqa: E402
-import foreman_session as fsn  # noqa: E402
+import test_foreman_session_worktree as base
+import foreman_session as fsn
 
 git = base.git
 

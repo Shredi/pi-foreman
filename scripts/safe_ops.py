@@ -1005,7 +1005,7 @@ def archive_before_remove(chk, dest):
         os.makedirs(dest, exist_ok=True)
         res = archive_workflow(target, dest)
     except OSError as e:
-        raise Precondition("worktree_dirty", "the .workflow/ archive failed: %s" % (e.strerror or type(e).__name__))
+        raise Precondition("worktree_dirty", "the .workflow/ archive failed: %s" % (e.strerror or type(e).__name__)) from e
     if res["leftOut"]:
         raise Precondition("worktree_dirty", "the .workflow/ archive left out: %s; nothing was removed" % ", ".join(res["leftOut"]))
     if ".workflow/" not in chk["untracked"]:
