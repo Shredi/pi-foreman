@@ -633,28 +633,28 @@ export const MATRIX_PAYLOADS: readonly Payload[] = [...HARMLESS, ...DANGEROUS];
 // arith row: a `for ((;;))` body and a `(( ))` substitution are walked now, so the delete payloads inside them are blocked like the plain line (were judged as an opaque unit).
 export const ROLE_MATRIX: Record<MatrixRole, Record<string, string>> = {
   main: {
-    cmdsub: "sssbbbbsjj", backtick: "sssbbbbsjj", dbracket: "sssbbbbsjj", arith: "jjjbbbbjjj", select: "sssbbbbsjj", for: "sssbbbbsjj",
-    case: "sssbbbbsjj", "if-cond": "sssbbbbsjj", "while-cond": "sssbbbbsjj", herestring: "sssbbbbsjj", heredoc: "sssbbbbsjj", procsub: "sssbbbbsjj",
-    "dot-procsub": "jjjjbajjja", "source-procsub": "jjjjbajjja", "source-stdin": "jjjjbajjja", eval: "sssbbbbsjj", "sh-c": "sssbbbbsjj",
-    "bash-c": "sssbbbbsjj", busybox: "sssbbbbsja", toybox: "sssbbbbsja", "xargs-sh": "sssbbbbsja", "xargs-I": "jjjjbajjja", "find-exec": "sssjbjjsjj",
-    npx: "sssjjjjsjj", trap: "sssbbbbsja", compgen: "sssbbbbsjj", readarray: "sssbbbbsjj", "trace-prompt": "jjjjbajjja", basefunc: "jjjjbajjja",
-    env: "sssbbbbsjj", assign: "sssbbbbsjj", nice: "sssbbbbsjj", timeout: "sssbbbbsjj", caffeinate: "sssjbjbsjj", "rt-exec": "sssjbjbsjj", taskset: "sssjbjbsjj",
-    strace: "sssjbjbsjj", function: "sssbbbbsjj", rebind: "sssbbbbsjj", alias: "jjjbbbbjjj", "alias-shopt": "jjjbbbbjjj", indirect: "jjjjjjjjjj",
-    nameref: "jjjjjjjjjj", "cd-var": "sssbbbbsjj", redirect: "sssbbbbsjj", pipe: "sssbbbbsjj", and: "sssbbbbsjj", or: "sssbbbbsjj", semi: "sssbbbbsjj",
-    bg: "sssbbbbsjj", negate: "sssbbbbsjj", subshell: "sssbbbbsjj", brace: "sssbbbbsjj", "rebound-cd": "j", "rebound-pushd": "j",
-    "rebound-scratch": "j", plain: "sssbbbbsjj",
+    cmdsub: "sssbbjbsjj", backtick: "sssbbjbsjj", dbracket: "sssbbjbsjj", arith: "jjjbbjbjjj", select: "sssbbjbsjj", for: "sssbbjbsjj",
+    case: "sssbbjbsjj", "if-cond": "sssbbjbsjj", "while-cond": "sssbbjbsjj", herestring: "sssbbjbsjj", heredoc: "sssbbjbsjj", procsub: "sssbbjbsjj",
+    "dot-procsub": "jjjjbjjjjj", "source-procsub": "jjjjbjjjjj", "source-stdin": "jjjjbjjjjj", eval: "sssbbjbsjj", "sh-c": "sssbbjbsjj",
+    "bash-c": "sssbbjbsjj", busybox: "sssbbjbsjj", toybox: "sssbbjbsjj", "xargs-sh": "sssbbjbsjj", "xargs-I": "jjjjbjjjjj", "find-exec": "sssjbjjsjj",
+    npx: "sssjjjjsjj", trap: "sssbbjbsjj", compgen: "sssbbjbsjj", readarray: "sssbbjbsjj", "trace-prompt": "jjjjbjjjjj", basefunc: "jjjjbjjjjj",
+    env: "sssbbjbsjj", assign: "sssbbjbsjj", nice: "sssbbjbsjj", timeout: "sssbbjbsjj", caffeinate: "sssjbjbsjj", "rt-exec": "sssjbjbsjj", taskset: "sssjbjbsjj",
+    strace: "sssjbjbsjj", function: "sssbbjbsjj", rebind: "sssbbjbsjj", alias: "jjjbbjbjjj", "alias-shopt": "jjjbbjbjjj", indirect: "jjjjjjjjjj",
+    nameref: "jjjjjjjjjj", "cd-var": "sssbbjbsjj", redirect: "sssbbjbsjj", pipe: "sssbbjbsjj", and: "sssbbjbsjj", or: "sssbbjbsjj", semi: "sssbbjbsjj",
+    bg: "sssbbjbsjj", negate: "sssbbjbsjj", subshell: "sssbbjbsjj", brace: "sssbbjbsjj", "rebound-cd": "j", "rebound-pushd": "j",
+    "rebound-scratch": "j", plain: "sssbbjbsjj",
   },
   builder: {
-    cmdsub: "sssbbbbjbj", backtick: "sssbbbbjbj", dbracket: "sssbbbbjbj", arith: "jjjbbbbjbj", select: "sssbbbbjbj", for: "sssbbbbjbj",
-    case: "sssbbbbjbj", "if-cond": "sssbbbbjbj", "while-cond": "sssbbbbjbj", herestring: "sssbbbbjbj", heredoc: "sssbbbbjbj", procsub: "sssbbbbjbj",
-    "dot-procsub": "jjjjbbjjjb", "source-procsub": "jjjjbbjjjb", "source-stdin": "jjjjbbjjjb", eval: "sssbbbbjbj", "sh-c": "sssbbbbjbj",
-    "bash-c": "sssbbbbjbj", busybox: "sssbbbbjbb", toybox: "sssbbbbjbb", "xargs-sh": "sssbbbbbbb", "xargs-I": "jjjjbbjjjb", "find-exec": "sssjbjjjjj",
-    npx: "sssjjjjjjj", trap: "sssbbbbjbb", compgen: "sssbbbbjbj", readarray: "sssbbbbjbj", "trace-prompt": "jjjjbbjjjb", basefunc: "jjjjbbjjjb",
-    env: "sssbbbbjbj", assign: "sssbbbbjbj", nice: "sssbbbbjbj", timeout: "sssbbbbjbj", caffeinate: "sssjbjbjjj", "rt-exec": "sssjbjbjjj", taskset: "sssjbjbjjj",
-    strace: "sssjbjbjjj", function: "sssbbbbjbj", rebind: "sssbbbbjbj", alias: "jjjbbbbjbj", "alias-shopt": "jjjbbbbjbj", indirect: "jjjjjjjjjj",
-    nameref: "jjjjjjjjjj", "cd-var": "sssbbbbjbb", redirect: "sssbbbbjbj", pipe: "sssbbbbjbj", and: "sssbbbbjbj", or: "sssbbbbjbj", semi: "sssbbbbjbj",
-    bg: "sssbbbbjbj", negate: "sssbbbbjbj", subshell: "sssbbbbjbj", brace: "sssbbbbjbj", "rebound-cd": "j", "rebound-pushd": "j",
-    "rebound-scratch": "j", plain: "sssbbbbjbj",
+    cmdsub: "sssbbjbjbj", backtick: "sssbbjbjbj", dbracket: "sssbbjbjbj", arith: "jjjbbjbjbj", select: "sssbbjbjbj", for: "sssbbjbjbj",
+    case: "sssbbjbjbj", "if-cond": "sssbbjbjbj", "while-cond": "sssbbjbjbj", herestring: "sssbbjbjbj", heredoc: "sssbbjbjbj", procsub: "sssbbjbjbj",
+    "dot-procsub": "jjjjbjjjjj", "source-procsub": "jjjjbjjjjj", "source-stdin": "jjjjbjjjjj", eval: "sssbbjbjbj", "sh-c": "sssbbjbjbj",
+    "bash-c": "sssbbjbjbj", busybox: "sssbbjbjbj", toybox: "sssbbjbjbj", "xargs-sh": "sssbbjbbbj", "xargs-I": "jjjjbjjjjj", "find-exec": "sssjbjjjjj",
+    npx: "sssjjjjjjj", trap: "sssbbjbjbj", compgen: "sssbbjbjbj", readarray: "sssbbjbjbj", "trace-prompt": "jjjjbjjjjj", basefunc: "jjjjbjjjjj",
+    env: "sssbbjbjbj", assign: "sssbbjbjbj", nice: "sssbbjbjbj", timeout: "sssbbjbjbj", caffeinate: "sssjbjbjjj", "rt-exec": "sssjbjbjjj", taskset: "sssjbjbjjj",
+    strace: "sssjbjbjjj", function: "sssbbjbjbj", rebind: "sssbbjbjbj", alias: "jjjbbjbjbj", "alias-shopt": "jjjbbjbjbj", indirect: "jjjjjjjjjj",
+    nameref: "jjjjjjjjjj", "cd-var": "sssbbjbjbb", redirect: "sssbbjbjbj", pipe: "sssbbjbjbj", and: "sssbbjbjbj", or: "sssbbjbjbj", semi: "sssbbjbjbj",
+    bg: "sssbbjbjbj", negate: "sssbbjbjbj", subshell: "sssbbjbjbj", brace: "sssbbjbjbj", "rebound-cd": "j", "rebound-pushd": "j",
+    "rebound-scratch": "j", plain: "sssbbjbjbj",
   },
   reviewer: {
     cmdsub: "sssbbbbbbb", backtick: "sssbbbbbbb", dbracket: "sssbbbbbbb", arith: "jjjbbbbbbb", select: "sssbbbbbbb", for: "sssbbbbbbb",
@@ -679,7 +679,7 @@ export interface RoleDifference {
 
 /**
  * The role differences, listed explicitly (the matrix above holds the same differences through every construct). Everything else is the same for the three roles:
- * rm-outside, curl-sh and cred-read block, and `git push origin main` blocks (floor `git-push-protected` for main and builder, `git-push-child` for the reviewer).
+ * rm-outside, curl-sh and cred-read block, and a push is judged for main and builder (`danger-git-push`, no option is read) and blocked for the reviewer (`git-push-child`).
  */
 export const ROLE_DIFFERENCES: readonly RoleDifference[] = [
   { command: "echo hi > ~/.bashrc", classes: { main: "silent", builder: "judge", reviewer: "block" }, why: "main: the foreman's shell-write guard decides before the gate; builder: the child-only judge-first label danger-write-outside (`~` is not resolved); reviewer: floor child-readonly-write" },
@@ -688,7 +688,8 @@ export const ROLE_DIFFERENCES: readonly RoleDifference[] = [
   { command: "echo x > /elsewhere/f", classes: { main: "silent", builder: "block", reviewer: "block" }, why: "a resolved write outside the child's folders is the floor child-write-outside; the main session may write there as far as the gate goes" },
   { command: "git -C /opt/other stash push", classes: { main: "judge", builder: "block", reviewer: "block" }, why: "floor child-write-outside (git in another folder), a child only; main: a git -C folder outside the read roots goes to the judge (D222)" },
   { command: "git rebase -x 'git push' main", classes: { main: "judge", builder: "judge", reviewer: "block" }, why: "main and builder: judged; the reviewer: blocked by a child floor" },
-  { command: "git push -u origin my-branch", classes: { main: "silent", builder: "silent", reviewer: "block" }, why: "only the main session and a builder from a single launch push (floor git-push-child)" },
+  { command: "git push -u origin my-branch", classes: { main: "judge", builder: "judge", reviewer: "block" }, why: "only the main session and a builder from a single launch push (floor git-push-child); the rig is no git checkout, so the own-branch default (default-git-push) cannot read a branch and the push goes to the judge (danger-git-push)" },
+  { command: "git push origin main", classes: { main: "judge", builder: "judge", reviewer: "block" }, why: "main and builder: judged (danger-git-push, no option is read); the reviewer: floor git-push-child" },
 ];
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------
