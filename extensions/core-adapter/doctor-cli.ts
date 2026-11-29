@@ -10,6 +10,7 @@ import { get, loadMergedConfig, pythonPathHint } from "./config.ts";
 import { requiredChildExtensions } from "./childext.ts";
 import { addonHeadLines, addonTailLines, bridgeLines, childExtensionFileLines, compactionLines, configLines, installLines, permissionLines, pressureLines, profileLines, subagentsLines, trackerLine, unusedKeyLines } from "./doctorlines.ts";
 import { piAgentDir } from "./env.ts";
+import { intercomHcDoctor } from "./intercomhc.ts";
 import { dormantDoctorLine } from "./features.ts";
 import { npmRootOnce } from "./owned.ts";
 import { pageServerDoctorLine } from "./pageserver.ts";
@@ -91,6 +92,7 @@ export async function doctorLines(d: DoctorDeps): Promise<string[]> {
   })));
   out.push(`INFO models, login, rank policy, classifier model and idle cache: ${NEEDS_PI}`);
   out.push(...bridgeLines({ agentDir: d.agentDir, cwd: d.cwd, pkgRoot: d.pkgRoot, settings: sub.settings, env: d.env }));
+  out.push(...(await intercomHcDoctor(d.agentDir, d.env, d.spawner)));
   out.push(...permissionLines({ store: new PermStore({ agentDir: d.agentDir, cwd: d.cwd, home: d.homedir }), agentDir: d.agentDir, cwd: d.cwd, pkgRoot: d.pkgRoot, config: config.config, env: d.env, homedir: d.homedir }));
   out.push(`INFO session state (child extension registration, marker, ceremony tier, sidebar, loaded tools): ${NEEDS_PI}`);
   if (get(config.config, "tools.pr") === true) out.push(trackerLine(config.config, d.agentDir, d.now()));

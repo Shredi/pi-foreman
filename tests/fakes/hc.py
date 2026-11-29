@@ -155,7 +155,7 @@ def cmd_exec(args):
         out, err, code, timed_out = b"", b"", None, True
     else:
         timed_out = False
-        if "session" not in argv and Path(argv[0]).stem == "pi-intercom":
+        if "session" not in argv and (Path(argv[0]).stem == "pi-intercom" or argv[-2:] == ["list", "--json"]):
             out, err, code = run_program(argv, data)
         else:
             try:
@@ -180,7 +180,7 @@ def cmd_exec(args):
 
 
 def run_program(argv, data):
-    """Run a program that is not a `session` verb (e.g. `pi-intercom relay`) as a subprocess, stdin passed through."""
+    """Run a program that is not a `session` verb (e.g. `pi-intercom relay`, or any argv ending in `list --json`, the doctor's relay start test) as a subprocess, stdin passed through."""
     exe = shutil.which(argv[0]) or argv[0]
     try:
         r = subprocess.run([exe, *argv[1:]], input=data, capture_output=True)

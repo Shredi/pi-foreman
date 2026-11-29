@@ -751,43 +751,6 @@ def pid_alive(pid):
     return True
 
 
-SNAPSHOT_CAP = 16 * 1024 * 1024  # bytes of one close, over every snapshot of it (notes are kilobytes; this keeps a handoff dir cheap)
-SNAPSHOT_SKIP = {"closed": "closed/ (other rounds)", "archive": "archive/ (earlier snapshots)"}  # top-level folders, never copied
-SNAPSHOT_NAMES = 5  # file names a left-out line lists
-
-
-def _snapshot_files(src, skip_abs, left):
-    """[(rel, size, mtime)] of the regular files below `src` (sorted, rel uses `/`); links, skipped folders and unreadable or special entries go into `left`."""
-    out, stack = [], [""]
-    while stack:
-        rel = stack.pop()
-        try:
-            entries = list(os.scandir(os.path.join(src, *rel.split("/")) if rel else src))
-        except OSError:
-            left["other"] += 1
-            continue
-        for e in entries:
-            r = rel + "/" + e.name if rel else e.name
-            if not rel and e.name.lower() in SNAPSHOT_SKIP:
-                left["skip"].append(SNAPSHOT_SKIP[e.name.lower()])
-            elif safe_ops.is_link(e.path):
-                left["links"] += 1
-            elif safe_ops.norm(os.path.realpath(e.path)) == skip_abs:
-                continue
-            elif e.is_dir(follow_symlinks=False):
-                stack.append(r)
-            elif e.is_file(follow_symlinks=False):
-                try:
-                    st = e.stat(follow_symlinks=False)
-                except OSError:
-                    left["other"] += 1
-                    continue
-                out.append((r, st.st_size, st.st_mtime))
-            else:
-                left["other"] += 1
-    return sorted(out)
-
-
 def is_main_worktree(path):
     """True when `path` is the first worktree of its repository (`git worktree list`), compared by real path."""
     try:
@@ -797,55 +760,10 @@ def is_main_worktree(path):
     return bool(items) and safe_ops.norm(os.path.realpath(items[0].get("worktree", ""))) == safe_ops.norm(os.path.realpath(path))
 
 
-def archive_workflow(ws, dest, since=None, ledger=None, budget=None):
-    """Copy what the session itself produced of the worktree's `.workflow/` to `dest`; {files, bytes, leftOut}.
-
-    Regular files only: no link is followed or copied, top-level `closed/` and `archive/` (any case) and `dest` itself are skipped; unreadable or special entries (FIFO, socket, device) are counted in `leftOut`.
-    With `since` (epoch seconds) older files are skipped, except `ledger` (the bound ledger); callers pass it only for the
-    main worktree's `.workflow/` (shared by all rounds), a linked worktree's belongs to its round. `budget` is a one-item list
-    with the bytes still allowed (shared across the snapshots of one close; default SNAPSHOT_CAP); a file that would cross
-    it is skipped, smaller later ones still go in. `leftOut` lists what was skipped and why.
-    """
-    res = {"files": 0, "bytes": 0, "leftOut": []}
-    src = os.path.join(ws, ".workflow")
-    if budget is None:
-        budget = [SNAPSHOT_CAP]
-    if safe_ops.is_link(src):
-        res["leftOut"].append("1 links")
-        return res
-    if not os.path.isdir(src):
-        return res
-    left = {"skip": [], "links": 0, "other": 0}
-    files = _snapshot_files(src, safe_ops.norm(os.path.realpath(dest)), left)
-    keep = None
-    if ledger and not safe_ops.is_link(ledger) and safe_ops.is_inside(os.path.realpath(src), os.path.realpath(ledger)):
-        keep = os.path.relpath(os.path.realpath(ledger), os.path.realpath(src)).replace(os.sep, "/")
-    files.sort(key=lambda f: (f[0] != keep, f[0]))
-    old, over = 0, []
-    for rel, size, mtime in files:
-        if since is not None and rel != keep and mtime < since:
-            old += 1
-        elif size > budget[0]:
-            over.append(rel)
-        else:
-            target = os.path.join(dest, *rel.split("/"))
-            os.makedirs(os.path.dirname(target), exist_ok=True)
-            shutil.copyfile(os.path.join(src, *rel.split("/")), target, follow_symlinks=False)
-            budget[0] -= size
-            res["files"] += 1
-            res["bytes"] += size
-    lo = res["leftOut"]
-    lo.extend(left["skip"])
-    if left["links"]:
-        lo.append("%d links" % left["links"])
-    if left["other"]:
-        lo.append("%d unreadable or special entries" % left["other"])
-    if old:
-        lo.append("%d files older than the session" % old)
-    if over:
-        names = ", ".join(over[:SNAPSHOT_NAMES]) + (", ..." if len(over) > SNAPSHOT_NAMES else "")
-        lo.append("%d files over the %d MiB cap: %s" % (len(over), SNAPSHOT_CAP // (1024 * 1024), names))
-    return res
+# moved to safe_ops (the remove tool archives `.workflow/` too); the names stay importable here
+SNAPSHOT_CAP, SNAPSHOT_SKIP, SNAPSHOT_NAMES = safe_ops.SNAPSHOT_CAP, safe_ops.SNAPSHOT_SKIP, safe_ops.SNAPSHOT_NAMES
+_snapshot_files = safe_ops._snapshot_files
+archive_workflow = safe_ops.archive_workflow
 
 
 def remote_branch(ws, branch):

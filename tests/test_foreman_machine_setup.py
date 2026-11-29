@@ -68,5 +68,103 @@ class MachineSetupTest(unittest.TestCase):
         self.assertEqual(call.call_args.args[0][-3:], ["--intercom-hc", "--machine-name", "alpha"])
 
 
+class MachineSetupRelayArgvTest(unittest.TestCase):
+    """The remote learns how to reach this machine: one --remote-argv-word per word of relay-argv.json."""
+
+    WORDS = ["C:/Program Files/nodejs/node.exe", "C:/Users/me/.pi/agent/intercom/relay.mjs"]
+
+    def setUp(self):
+        self.adir = Path(tempfile.mkdtemp(prefix="machine_setup_relay_")).resolve()
+        self.addCleanup(shutil.rmtree, str(self.adir), True)
+        (self.adir / "settings.json").write_text(json.dumps({"packages": []}), "utf-8")
+
+    def write_argv(self, value):
+        (self.adir / "intercom").mkdir(exist_ok=True)
+        (self.adir / "intercom" / "relay-argv.json").write_text(json.dumps({"remoteArgv": value}), "utf-8")
+
+    def args(self, dry_run=False):
+        args = mock.Mock(agent_dir=str(self.adir), dry_run=dry_run)
+        args.name = "alpha"
+        return args
+
+    def run_setup(self, dry_run, side_effect):
+        calls = []
+
+        def fake_call(cmd, stderr=None, **_):
+            calls.append(list(cmd))
+            return side_effect(len(calls), stderr)
+
+        err = io.StringIO()
+        with mock.patch.object(fsn, "machine_entry", return_value=({}, ["foreman"])), \
+                mock.patch.object(fsn, "hc_required", return_value="/bin/hc"), \
+                mock.patch.object(fsn, "check_hc_machine"), \
+                mock.patch.object(fsn.subprocess, "call", side_effect=fake_call), \
+                mock.patch.object(fsn.sys, "stderr", err), redirect_stdout(io.StringIO()) as out:
+            rc = fsn.cmd_machine_setup(self.args(dry_run))
+        return rc, calls, out.getvalue(), err.getvalue()
+
+    def test_words_are_passed_one_per_flag_including_a_word_with_a_space(self):
+        self.write_argv(self.WORDS)
+        rc, calls, out, err = self.run_setup(False, lambda n, e: 0)
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][-4:], ["--remote-argv-word", self.WORDS[0], "--remote-argv-word", self.WORDS[1]])
+        self.assertIn("crossMachine.remoteArgv", out)
+        self.assertNotIn("crossMachine.remoteArgv", err)
+
+    def test_dry_run_prints_the_words_in_the_command(self):
+        self.write_argv(self.WORDS)
+        rc, calls, out, err = self.run_setup(True, lambda n, e: 0)
+        self.assertEqual(rc, 0)
+        self.assertEqual(shlex.split(out.splitlines()[0])[-4:], ["--remote-argv-word", self.WORDS[0], "--remote-argv-word", self.WORDS[1]])
+
+    def test_missing_file_gives_a_hint_and_no_flag(self):
+        rc, calls, out, err = self.run_setup(False, lambda n, e: 0)
+        self.assertEqual(rc, 0)
+        self.assertNotIn("--remote-argv-word", calls[0])
+        self.assertIn("run foreman setup --intercom-hc here first so alpha learns how to reach this machine", err)
+
+    def test_invalid_file_is_ignored(self):
+        self.write_argv(["-x"])
+        rc, calls, out, err = self.run_setup(False, lambda n, e: 0)
+        self.assertNotIn("--remote-argv-word", calls[0])
+
+    def older_peer(self, n, stderr):
+        if n == 1:
+            stderr.write(b"Unknown argument: --remote-argv-word\nUsage: node setup.mjs\n")
+            return 2
+        return 0
+
+    def test_older_peer_is_rerun_once_without_the_words(self):
+        self.write_argv(self.WORDS)
+        rc, calls, out, err = self.run_setup(False, self.older_peer)
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(calls), 2)
+        self.assertIn("--remote-argv-word", calls[0])
+        self.assertNotIn("--remote-argv-word", calls[1])
+        self.assertIn("update pi-foreman on alpha (pi update there), then run foreman machine setup alpha again", err)
+        self.assertIn("Unknown argument: --remote-argv-word", err)  # the refusal still shows
+        self.assertNotIn("setup failed on alpha", err)
+
+    def test_older_peer_dry_run_is_rerun_once_without_the_words(self):
+        self.write_argv(self.WORDS)
+        rc, calls, out, err = self.run_setup(True, self.older_peer)
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[0][-1], "--dry-run")
+        self.assertIn("--remote-argv-word", calls[0])
+        self.assertNotIn("--remote-argv-word", calls[1])
+        self.assertEqual(calls[1][-1], "--dry-run")
+        self.assertIn("update pi-foreman on alpha", err)
+        self.assertIn("Unknown argument: --remote-argv-word", err)
+
+    def test_other_failures_are_not_rerun(self):
+        self.write_argv(self.WORDS)
+        rc, calls, out, err = self.run_setup(False, lambda n, e: (e.write(b"boom\n"), 3)[1])
+        self.assertEqual(rc, 3)
+        self.assertEqual(len(calls), 1)
+        self.assertIn("setup failed on alpha", err)
+
+
 if __name__ == "__main__":
     unittest.main()

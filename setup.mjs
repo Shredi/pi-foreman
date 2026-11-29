@@ -9,7 +9,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import * as crypto from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { createInterface } from "node:readline/promises";
 import {
   MODS, appHome, assignment, diffMods, equivalentCommand, installedAddons, loadAddons, loadFeatures, loadProfiles, planChanges, refreshMods, resolveSetupPython, splitBlockedMods, toggleable,
@@ -43,7 +43,7 @@ const FOREMAN_SOURCE = "git:github.com/Shredi/pi-foreman";
 const USAGE = [
   "Usage: node setup.mjs [--dry-run] [--project] [--overlay npm:<pkg>@<ver>] [--no-intercom] [--develop] [--remove] [--agent-dir <dir>]",
   "                       [--profile <name>] [--enable <id>[,<id>]] [--disable <id>[,<id>]] [--addon <id>] [--github-hosts <host>[,<host>]] [--pick]",
-  "                       [--intercom-hc [--machine-name <name>]] [--preview [screen]] [--mods [--dry-run]]",
+  "                       [--intercom-hc [--machine-name <name>] [--remote-argv-word <word>]...] [--preview [screen]] [--mods [--dry-run]]",
   `  Install pi-foreman first: ${FOREMAN_INSTALL}  (this script is also reachable as \`foreman setup\`).`,
   "  --no-intercom  filter pi-intercom out of the pi-foreman package entry and do not write its config",
   "                 (adds the filter only; delete the \"!node_modules/pi-intercom/**\" lines from settings.json to undo)",
@@ -51,6 +51,8 @@ const USAGE = [
   "                 package in that directory (project packages load only after Pi's trust prompt, or `pi -a`)",
   "  --intercom-hc  (remote, experimental) write crossMachine.transport \"hc\" (and, with --machine-name, crossMachine.machineName) into the pi-intercom config, so `name@machine` sends go over hc instead of SSH; off by default, intercom.allowRemote stays as is",
   "  --machine-name the name this machine goes by for pi-intercom (crossMachine.machineName); needs --intercom-hc",
+  "  --remote-argv-word  one word of crossMachine.remoteArgv, the command that starts the relay on the other machine (repeat per word, replaces a set value); needs --intercom-hc.",
+  "                 Without it --intercom-hc fills an absent remoteArgv with this machine's own relay command (right for peers with the same OS and install paths)",
   "  --remove       drop the managed settings keys and config; then run `pi remove <pi-foreman source>` yourself",
   "  --profile      apply a feature profile (orchestration, standard, full) to the user foreman.json and record it",
   "  --enable/--disable  switch toggleable features on or off after the profile (comma lists, repeatable; `foreman features list` shows the ids)",
@@ -236,6 +238,16 @@ const noticeChannelsSet = (cfg) => isObj(cfg.control) && JSON.stringify(cfg.cont
 // Defaults for pi-intercom's config.json when it is absent: wake on every inbound message, the human's input first.
 const INTERCOM_CONFIG = { inboundTrigger: "always", busyDelivery: "human-first" };
 const intercomHcKeys = (o) => ({ transport: "hc", ...(o.machineName ? { machineName: o.machineName } : {}) });
+// The rule pi-intercom applies to crossMachine.remoteArgv (cross-machine-discovery.ts validateRemoteArgv); the value runs on the peer through hc, without a shell.
+const REMOTE_ARGV_WORD = /^[A-Za-z0-9._:/\\ -]+$/;
+const REMOTE_ARGV_MAX_WORDS = 8;
+function validateRemoteArgv(value) {
+  if (!Array.isArray(value) || value.length < 1 || value.length > REMOTE_ARGV_MAX_WORDS) return `must be 1 to ${REMOTE_ARGV_MAX_WORDS} words`;
+  for (const word of value) if (typeof word !== "string" || !REMOTE_ARGV_WORD.test(word)) return "words may contain letters, digits and . _ : / \\ space - only";
+  if (value[0].trimStart().startsWith("-")) return "the first word must not start with -";
+  if (value[0].trim() === "") return "the first word must not be blank";
+  return undefined;
+}
 // Keys that change the program pi-intercom starts or enable sends over SSH or hc: trusted overrides, warned about.
 const INTERCOM_RISKY_KEYS = ["brokerCommand", "brokerArgs", "crossMachine"];
 // Providers an extension registers at runtime (no Pi registry file) that serve another provider's model ids: price tiers come from the base.
@@ -290,7 +302,7 @@ function hostsToWrite(merged, answer, fresh) {
 const withGithubHosts = (cfg, hosts) => (hosts ? { ...cfg, tools: { ...(isObj(cfg.tools) ? cfg.tools : {}), prGithubHosts: hosts } } : cfg);
 
 function parseArgs(argv) {
-  const o = { dryRun: false, project: false, remove: false, overlay: null, agentDir: null, noIntercom: false, intercomHc: false, machineName: null, develop: false, profile: null, enable: [], disable: [], addon: [], noAddons: false, skipAddon: [], noEnv: false, noResumeHook: false, githubHosts: null, pick: false, preview: null, mods: false };
+  const o = { dryRun: false, project: false, remove: false, overlay: null, agentDir: null, noIntercom: false, intercomHc: false, machineName: null, remoteArgvWords: [], develop: false, profile: null, enable: [], disable: [], addon: [], noAddons: false, skipAddon: [], noEnv: false, noResumeHook: false, githubHosts: null, pick: false, preview: null, mods: false };
   for (let i = 0; i < argv.length; i++) {
     const eq = argv[i].startsWith("--") ? argv[i].indexOf("=") : -1;
     const flag = eq >= 0 ? argv[i].slice(0, eq) : argv[i];
@@ -309,6 +321,7 @@ function parseArgs(argv) {
       o.machineName = value().trim();
       if (!o.machineName || o.machineName.startsWith("--")) throw new Fatal(`${flag} needs a machine name, not an empty value or another flag.\n${USAGE}`, 2);
     }
+    else if (flag === "--remote-argv-word") o.remoteArgvWords.push(value());
     else if (flag === "--develop") o.develop = true;
     else if (flag === "--overlay") o.overlay = value();
     else if (flag === "--agent-dir") o.agentDir = value();
@@ -332,12 +345,12 @@ function parseArgs(argv) {
     else throw new Fatal(`Unknown argument: ${argv[i]}\n${USAGE}`, 2);
   }
   if (o.preview !== null) {
-    const others = [o.dryRun && "--dry-run", o.project && "--project", o.remove && "--remove", o.overlay !== null && "--overlay", o.agentDir !== null && "--agent-dir", o.noIntercom && "--no-intercom", o.intercomHc && "--intercom-hc", o.machineName !== null && "--machine-name", o.develop && "--develop", o.profile && "--profile", o.enable.length && "--enable", o.disable.length && "--disable", o.addon.length && "--addon", o.noAddons && "--no-addons", o.skipAddon.length && "--skip-addon", o.noEnv && "--no-env", o.githubHosts && "--github-hosts", o.pick && "--pick", o.mods && "--mods"].filter(Boolean);
+    const others = [o.dryRun && "--dry-run", o.project && "--project", o.remove && "--remove", o.overlay !== null && "--overlay", o.agentDir !== null && "--agent-dir", o.noIntercom && "--no-intercom", o.intercomHc && "--intercom-hc", o.machineName !== null && "--machine-name", o.remoteArgvWords.length && "--remote-argv-word", o.develop && "--develop", o.profile && "--profile", o.enable.length && "--enable", o.disable.length && "--disable", o.addon.length && "--addon", o.noAddons && "--no-addons", o.skipAddon.length && "--skip-addon", o.noEnv && "--no-env", o.githubHosts && "--github-hosts", o.pick && "--pick", o.mods && "--mods"].filter(Boolean);
     if (others.length) throw new Fatal(`--preview cannot be combined with ${others.join(", ")}.`, 2);
     return o;
   }
   if (o.mods) {
-    const others = [o.project && "--project", o.remove && "--remove", o.overlay !== null && "--overlay", o.noIntercom && "--no-intercom", o.intercomHc && "--intercom-hc", o.machineName !== null && "--machine-name", o.develop && "--develop", o.profile && "--profile", o.enable.length && "--enable", o.disable.length && "--disable", o.addon.length && "--addon", o.noAddons && "--no-addons", o.skipAddon.length && "--skip-addon", o.noEnv && "--no-env", o.githubHosts && "--github-hosts", o.pick && "--pick"].filter(Boolean);
+    const others = [o.project && "--project", o.remove && "--remove", o.overlay !== null && "--overlay", o.noIntercom && "--no-intercom", o.intercomHc && "--intercom-hc", o.machineName !== null && "--machine-name", o.remoteArgvWords.length && "--remote-argv-word", o.develop && "--develop", o.profile && "--profile", o.enable.length && "--enable", o.disable.length && "--disable", o.addon.length && "--addon", o.noAddons && "--no-addons", o.skipAddon.length && "--skip-addon", o.noEnv && "--no-env", o.githubHosts && "--github-hosts", o.pick && "--pick"].filter(Boolean);
     if (others.length) throw new Fatal(`--mods only refreshes the app mods and cannot be combined with ${others.join(", ")}.`, 2);
   }
   if (o.overlay !== null && !OVERLAY_RE.test(o.overlay)) {
@@ -345,6 +358,11 @@ function parseArgs(argv) {
   }
   if (o.overlay && o.remove) throw new Fatal("--overlay and --remove cannot be combined.", 2);
   if (o.machineName !== null && !o.intercomHc) throw new Fatal("--machine-name needs --intercom-hc.", 2);
+  if (o.remoteArgvWords.length && !o.intercomHc) throw new Fatal("--remote-argv-word needs --intercom-hc.", 2);
+  if (o.remoteArgvWords.length) {
+    const bad = validateRemoteArgv(o.remoteArgvWords);
+    if (bad) throw new Fatal(`--remote-argv-word: ${bad}.\n${USAGE}`, 2);
+  }
   if (o.intercomHc && (o.noIntercom || o.remove)) throw new Fatal("--intercom-hc cannot be combined with --no-intercom or --remove.", 2);
   if (o.develop && (o.remove || o.project)) throw new Fatal("--develop cannot be combined with --remove or --project.", 2);
   const named = [o.profile && "--profile", o.enable.length && "--enable", o.disable.length && "--disable", o.addon.length && "--addon", o.noAddons && "--no-addons", o.skipAddon.length && "--skip-addon", o.githubHosts && "--github-hosts"].filter(Boolean);
@@ -365,6 +383,60 @@ function parseArgs(argv) {
   o.addon = o.addon.filter((id) => id !== SHIPPED_ADDON);
   o.skipAddon = o.skipAddon.filter((id) => id !== SHIPPED_ADDON);
   return o;
+}
+
+/** The long real form of a path (expands Windows 8.3 names such as RUNNER~1); an absent tail is kept as given, an unresolvable path is returned unchanged. */
+function longRealPath(p, realpath = fs.realpathSync.native) {
+  const tail = [];
+  let cur = p;
+  for (;;) {
+    try {
+      return path.join(realpath(cur), ...tail);
+    } catch {
+      const up = path.dirname(cur);
+      if (up === cur) return p;
+      tail.unshift(path.basename(cur));
+      cur = up;
+    }
+  }
+}
+
+/** This machine's own crossMachine.remoteArgv, `[node, <agentDir>/intercom/relay.mjs]`, with long real paths and forward slashes on Windows; { argv } or { reason }. */
+export function hcRelayArgv(agentDir, { platform = process.platform, realpath = fs.realpathSync.native, execPath = process.execPath } = {}) {
+  const fwd = (p) => (platform === "win32" ? p.replace(/\\/g, "/") : p);
+  const relayFile = path.join(longRealPath(agentDir, realpath), "intercom", "relay.mjs");
+  const argv = [fwd(longRealPath(execPath, realpath)), fwd(relayFile)];
+  const bad = validateRemoteArgv(argv);
+  if (bad) return { reason: `${JSON.stringify(argv)} cannot be used as crossMachine.remoteArgv (${bad})` };
+  return { argv };
+}
+
+/**
+ * The relay launcher for hc sends from other machines (docs/sessions.md, "Intercom between machines"): `hc exec` starts it without a
+ * shell, so it is `node <agentDir>/intercom/relay.mjs`. The launcher pins PI_CODING_AGENT_DIR (the only way pi-intercom picks its
+ * agent dir) and runs the bundled pi-intercom CLI. Returns the files to write and this machine's own remoteArgv, or a reason.
+ */
+function hcRelayPlan(agentDir) {
+  const cli = path.join(ROOT, "node_modules", "pi-intercom", "cli.mjs");
+  if (!fs.existsSync(cli)) return { reason: `${cli} does not exist (run npm ci in the checkout)`, files: [], argv: null };
+  const own = hcRelayArgv(agentDir);
+  if (!own.argv) return { reason: own.reason, files: [], argv: null };
+  const { argv } = own;
+  const relayFile = path.join(agentDir, "intercom", "relay.mjs");
+  const script = [
+    "// Generated by `foreman setup --intercom-hc`: starts the bundled pi-intercom CLI for this Pi folder (hc exec starts it without a shell).",
+    `process.env.PI_CODING_AGENT_DIR = ${JSON.stringify(agentDir)};`,
+    `await import(${JSON.stringify(pathToFileURL(cli).href)});`,
+    "",
+  ].join("\n");
+  return {
+    reason: null,
+    argv,
+    files: [
+      { file: relayFile, text: script },
+      { file: path.join(agentDir, "intercom", "relay-argv.json"), text: toJson({ remoteArgv: argv }) },
+    ],
+  };
 }
 
 function resolveAgentDir(arg) {
@@ -1347,7 +1419,10 @@ async function main(argv) {
       say("subagent notices: removing control.notifyChannels from the subagent config");
       say(unifiedDiff("extensions/subagent/config.json", subCfgText, toJson(subCfgNext)));
     }
-    if (!next && !Object.keys(derived).length && !subCfgNext) {
+    // the hc relay launcher and its argv file (written by --intercom-hc); only these two files
+    const relayFiles = ["relay.mjs", "relay-argv.json"].map((n) => path.join(agentDir, "intercom", n)).filter((f) => fs.existsSync(f));
+    for (const f of relayFiles) say(`intercom relay: ${dry ? "would remove" : "removing"} ${f}`);
+    if (!next && !Object.keys(derived).length && !subCfgNext && !relayFiles.length) {
       say("pi-foreman: up to date, nothing to remove.");
       say(`The package itself stays installed; to remove it run: ${removeLine}`);
       return;
@@ -1355,6 +1430,7 @@ async function main(argv) {
     say("kept: foreman.json, backups, intercom config, and any overlay (use `pi remove <source>` for the overlay).");
     if (dry) return;
     backup();
+    for (const f of relayFiles) fs.rmSync(f, { force: true });
     if (next) {
       const fresh = parseJsonObject(readText(settingsFile), settingsFile) ?? {};
       if (Object.keys(cur).length > 0 && record && sha(cur) === record.subagentsHash) dropManaged(fresh);
@@ -1600,13 +1676,43 @@ async function main(argv) {
     if (!opts.noIntercom) {
       const icFile = path.join(agentDir, "intercom", "config.json");
       const icText = readText(icFile);
+      const relay = hcRelayPlan(agentDir);
+      // The remoteArgv to write: given words replace, else own relay command when none is set (peers with the same OS and install paths).
+      const argvFor = (cm) => {
+        if (opts.remoteArgvWords.length) return { value: opts.remoteArgvWords, given: true };
+        if (cm.remoteArgv === undefined && relay.argv) return { value: relay.argv, given: false };
+        return null;
+      };
+      const noteArgv = (cm, chosen) => {
+        if (chosen?.given) say(`intercom config: crossMachine.remoteArgv ${JSON.stringify(chosen.value)} (--remote-argv-word)`);
+        else if (chosen) say(`intercom config: crossMachine.remoteArgv ${JSON.stringify(chosen.value)} is this machine's own relay command, right for peers with the same OS and install paths; set it by hand (or with --remote-argv-word) when they differ`);
+        else if (relay.argv && cm.remoteArgv !== undefined && canonical(cm.remoteArgv) !== canonical(relay.argv)) say(`intercom config: crossMachine.remoteArgv kept as ${JSON.stringify(cm.remoteArgv)}; this machine's own relay command would be ${JSON.stringify(relay.argv)}`);
+      };
+      const hcFiles = () => {
+        if (relay.reason) {
+          say(`  intercom relay: no launcher and no remoteArgv written: ${relay.reason}; set crossMachine.remoteArgv by hand (docs/sessions.md, "Intercom between machines")`);
+          return;
+        }
+        for (const f of relay.files) {
+          if (readText(f.file) === f.text) continue;
+          anyChange = true;
+          say(`intercom relay: ${dry ? "would write" : "writing"} ${f.file}`);
+          if (!dry) writeFile(f.file, f.text);
+        }
+        if (relay.argv) say(`Other machines reach this machine with: "remoteArgv": ${JSON.stringify(relay.argv)}`);
+      };
       if (icText === null) {
         anyChange = true;
         say(`intercom config: absent, ${dry ? "would create" : "creating"} ${icFile}`);
-        const fresh = opts.intercomHc ? { ...INTERCOM_CONFIG, crossMachine: intercomHcKeys(opts) } : INTERCOM_CONFIG;
+        const chosen = opts.intercomHc ? argvFor({}) : null;
+        const fresh = opts.intercomHc ? { ...INTERCOM_CONFIG, crossMachine: { ...intercomHcKeys(opts), ...(chosen ? { remoteArgv: chosen.value } : {}) } } : INTERCOM_CONFIG;
         if (dry) say(unifiedDiff("intercom/config.json", null, toJson(fresh)));
         else writeFile(icFile, toJson(fresh));
-        if (opts.intercomHc) say(`  warning: ${icFile} sets crossMachine (--intercom-hc: name@machine sends go over hc to a machine added with \`hc machine add\`); fine only if you set it on purpose.`);
+        if (opts.intercomHc) {
+          say(`  warning: ${icFile} sets crossMachine (--intercom-hc: name@machine sends go over hc to a machine added with \`hc machine add\`); fine only if you set it on purpose.`);
+          noteArgv({}, chosen);
+          hcFiles();
+        }
       } else {
         let ic = null;
         try {
@@ -1614,16 +1720,21 @@ async function main(argv) {
         } catch (err) {
           say(`  warning: ${err.message}`);
         }
-        if (ic && opts.intercomHc) {
-          const cm = ic.crossMachine && typeof ic.crossMachine === "object" && !Array.isArray(ic.crossMachine) ? ic.crossMachine : {};
-          const next = { ...ic, crossMachine: { ...cm, ...intercomHcKeys(opts) } };
+        const hcOn = opts.intercomHc || (ic !== null && isObj(ic.crossMachine) && ic.crossMachine.transport === "hc");
+        if (ic && hcOn) {
+          const cm = isObj(ic.crossMachine) ? ic.crossMachine : {};
+          const chosen = argvFor(cm);
+          const next = { ...ic, crossMachine: { ...cm, ...(opts.intercomHc ? intercomHcKeys(opts) : {}), ...(chosen ? { remoteArgv: chosen.value } : {}) } };
           if (canonical(next) !== canonical(ic)) {
             anyChange = true;
-            say(`intercom config: ${dry ? "would set" : "setting"} crossMachine.transport "hc"${opts.machineName ? " and crossMachine.machineName" : ""} in ${icFile} (--intercom-hc)`);
+            const what = [opts.intercomHc && 'transport "hc"', opts.intercomHc && opts.machineName && "machineName", chosen && "remoteArgv"].filter(Boolean).join(", ");
+            say(`intercom config: ${dry ? "would set" : "setting"} crossMachine ${what} in ${icFile}${opts.intercomHc ? " (--intercom-hc)" : ""}`);
             say(unifiedDiff("intercom/config.json", toJson(ic), toJson(next)));
             if (!dry) writeFile(icFile, toJson(next));
             ic = next;
           }
+          noteArgv(cm, chosen);
+          hcFiles();
         }
         const risky = ic ? INTERCOM_RISKY_KEYS.filter((k) => Object.prototype.hasOwnProperty.call(ic, k)) : [];
         say(`intercom config: present, ${opts.intercomHc ? "other keys left alone" : "left alone"}`);

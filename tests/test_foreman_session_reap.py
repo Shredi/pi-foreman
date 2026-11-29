@@ -119,9 +119,13 @@ class WorktreeRemovalTest(unittest.TestCase):
     def test_untracked_workflow_folder_counts_as_clean(self):
         (self.wt / ".workflow").mkdir()
         (self.wt / ".workflow" / "notes.md").write_text("x\n", "utf-8")
+        hand = self.tmp / "handoff"
+        hand.mkdir()
+        self.entry["handoff"] = str(hand)
         self.assertIsNone(fsn.remove_closed_worktree(self.adir, self.entry, []))
         self.assertFalse(self.wt.exists())
         self.assertEqual(self.branches(), "")
+        self.assertEqual((hand / "workflow" / "notes.md").read_text("utf-8"), "x\n")
 
     def test_other_untracked_work_keeps_the_worktree(self):
         (self.wt / "new.txt").write_text("x\n", "utf-8")
