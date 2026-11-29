@@ -109,7 +109,8 @@ class MachineSetupRelayArgvTest(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertEqual(len(calls), 1)
         self.assertEqual(calls[0][-4:], ["--remote-argv-word", self.WORDS[0], "--remote-argv-word", self.WORDS[1]])
-        self.assertIn("crossMachine.remoteArgv", err)
+        self.assertIn("crossMachine.remoteArgv", out)
+        self.assertNotIn("crossMachine.remoteArgv", err)
 
     def test_dry_run_prints_the_words_in_the_command(self):
         self.write_argv(self.WORDS)

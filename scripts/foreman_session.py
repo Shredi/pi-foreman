@@ -2680,7 +2680,7 @@ def cmd_machine_setup(a):
         sys.stderr.write("setup failed on %s (%s); the remote setup may be incomplete. Rerun it with:\n  foreman machine setup %s\n"
                          % (a.name, why, shlex.quote(a.name)))
         return rc if rc not in (0, None) else 1
-    sys.stderr.write("to send to %s from this machine, set crossMachine.remoteArgv here to the value the remote setup printed above "
+    sys.stdout.write("to send to %s from this machine, set crossMachine.remoteArgv here to the value the remote setup printed above "
                      "(foreman setup --intercom-hc --remote-argv-word <word> ... on this machine)\n" % a.name)
     return 0
 
