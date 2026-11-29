@@ -39,27 +39,34 @@ function world() {
 }
 type World = ReturnType<typeof world>;
 
-function proc(w: World, dir: string, pid: number, limits: WaitLimits = LIMITS) {
+/** A store whose lock cannot be created while `fail` is set (what a read-only state folder does), on every platform and as root. */
+class FailStore extends TimerStore {
+  fail = false;
+  override take(): boolean {
+    if (this.fail) throw Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" });
+    return super.take();
+  }
+}
+
+function proc(w: World, dir: string, pid: number, limits: WaitLimits = LIMITS, failing = false) {
   const wakes: Outcome[][] = [];
   const notices: string[] = [];
   const errors: string[] = [];
   const traces: string[] = [];
-  const store = new TimerStore({ dir, sessionId: "sess-1", now: w.now, pid, alive: (p) => w.live.has(p) });
+  const store = new FailStore({ dir, sessionId: "sess-1", now: w.now, pid, alive: (p) => w.live.has(p) });
+  store.fail = failing;
   const rt = new WaitRuntime({ timers: w.timers, now: w.now, limits: () => limits, stat: () => null, alive: () => true, gh: () => Promise.reject(new Error("x")), wake: (o) => wakes.push(o.map((x) => ({ ...x }))), trace: (r) => traces.push(String(r.decision)), store, storeError: (e) => errors.push(e), notice: (t) => notices.push(t) });
   const timer = (p: Record<string, unknown>) => rt.start({ kind: "timer", seconds: 60, note: "", ...p } as never);
   return { rt, store, wakes, notices, errors, traces, timer };
 }
 
 
-const canChmod = typeof process.getuid === "function" && process.getuid() !== 0 && process.platform !== "win32";
-
-test("a memory-only timer beside a lock holder fires once and the tick never spins", { skip: !canChmod }, () => {
+test("a memory-only timer beside a lock holder fires once and the tick never spins", () => {
   const w = world();
   const dir = tmp();
-  fs.chmodSync(dir, 0o555);
-  const a = proc(w, dir, 100);
+  const a = proc(w, dir, 100, LIMITS, true);
   assert.ok("id" in a.timer({ seconds: 600, note: "mem" }));
-  fs.chmodSync(dir, 0o755);
+  a.store.fail = false;
   const b = proc(w, dir, 200);
   assert.ok("id" in b.timer({ seconds: 7200, note: "b" }));
   let ticks = 0;
@@ -74,13 +81,12 @@ test("a memory-only timer beside a lock holder fires once and the tick never spi
   assert.deepEqual(JSON.parse(fs.readFileSync(b.store.file, "utf8")).timers.map((t: { note: string }) => t.note), ["b"], "B's file is untouched");
 });
 
-test("a takeover renames a stored timer that collides with the taking window's own timer, with one notice", { skip: !canChmod }, () => {
+test("a takeover renames a stored timer that collides with the taking window's own timer, with one notice", () => {
   const w = world();
   const dir = tmp();
-  fs.chmodSync(dir, 0o555);
-  const a = proc(w, dir, 100);
+  const a = proc(w, dir, 100, LIMITS, true);
   assert.ok("id" in a.timer({ seconds: 3600, note: "a-own" }));
-  fs.chmodSync(dir, 0o755);
+  a.store.fail = false;
   const b = proc(w, dir, 200);
   assert.ok("id" in b.timer({ seconds: 7200, note: "b-own" }));
   b.rt.dispose();

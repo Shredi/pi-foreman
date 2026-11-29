@@ -713,7 +713,7 @@ export class WaitRuntime {
   private onTick(): void {
     this.tickHandle = null;
     if (this.disposed) return;
-    let progress = true;
+    let progress = false;
     try {
       const sig = (): string => [...this.waits.values()].map((e) => `${e.id}:${e.nextAt ?? ""}`).join(",");
       const before = sig();
@@ -842,8 +842,20 @@ export class WaitRuntime {
       return { held: true, listed: [], error: null };
     }
     if (!took) {
+      const wasHolder = this.role === "holder";
       this.role = "passive";
-      for (const e of this.waits.values()) if (e.kind === "timer") e.mem = true;
+      // a runtime that held the lock until now: its stored timers belong to the new holder (it fires them), only the rest run from memory
+      const stored = wasHolder ? new Map((this.d.store!.peek()?.timers ?? []).map((t) => [t.id, t.createdAt])) : new Map<string, number>();
+      let dropped = false;
+      for (const [id, e] of [...this.waits]) {
+        if (e.kind !== "timer") continue;
+        if (stored.get(id) === e.started) {
+          this.waits.delete(id);
+          this.pendingSeries.delete(id);
+          dropped = true;
+        } else e.mem = true;
+      }
+      if (dropped) this.notify();
       this.arm();
       return { held: false, listed: [], error: null };
     }
@@ -873,7 +885,7 @@ export class WaitRuntime {
       let id = t.id;
       const have = this.waits.get(id);
       // skipped only when it is provably this runtime's own timer (same id, creation, note and rule), never by id alone
-      if (have?.kind === "timer" && have.started === t.createdAt && have.note === t.note && (have.schedule?.rule ?? null) === t.rule) continue;
+      if (have?.kind === "timer" && have.started === t.createdAt && have.note === t.note && isDeepStrictEqual(have.schedule?.rule ?? null, t.rule)) continue;
       if (have || this.undelivered.has(id)) {
         // another wait of this window (open, or resolved with its wake still pending) has the id: the stored timer gets a fresh one, never dropped
         id = `w${++this.seq}`;
