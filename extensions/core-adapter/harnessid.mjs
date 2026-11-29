@@ -3,7 +3,18 @@
 // `node:*` imports only, so setup.mjs can import it.
 import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
+
+/**
+ * The `--agent-dir` part of a "resume by hand" hint: Pi reads its settings folder from PI_CODING_AGENT_DIR, so a hint typed in a shell
+ * that lacks it must name the folder, unless it is the default `<home>/.pi/agent`. Same rule in scripts/foreman_update_check.py.
+ * Returns ` --agent-dir '<dir>'` (leading space) or an empty string.
+ */
+export function agentDirFlag(agentDir, home = os.homedir()) {
+  if (!agentDir || path.resolve(agentDir) === path.resolve(home, ".pi", "agent")) return "";
+  return ` --agent-dir '${String(agentDir).replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/'/g, `'\\''`)}'`;
+}
 
 /** A live file whose heartbeat is older than this is a dead or frozen session (three 30 s heartbeats). */
 const DEAD_MS = 90_000;
@@ -40,9 +51,9 @@ const pidAlive = (pid) => {
 };
 
 /** The restart line of a session: an opened child has the restart command, any other session is quit and resumed by id. */
-export function restartLine(rec) {
+export function restartLine(rec, agentDir = "") {
   if (rec.label && rec.parentIntercom) return `foreman session restart ${rec.label}`;
-  return `quit it (/quit), then in ${rec.cwd}: pi --session ${rec.sessionId}`;
+  return `quit it (/quit), then in ${rec.cwd}: pi --session ${rec.sessionId}${agentDirFlag(agentDir)}`;
 }
 
 /**
@@ -70,7 +81,7 @@ export function olderSessions(agentDir, current, { now = Date.now(), alive = pid
     if (!Number.isFinite(beat) || now - beat > DEAD_MS || f.state === "done" || !alive(f.pid)) continue;
     if (same(f.harness, current)) continue;
     const rec = { sessionId: f.sessionId, label: typeof f.label === "string" ? f.label : null, cwd: typeof f.cwd === "string" ? f.cwd : "", pid: f.pid, parentIntercom: typeof f.parentIntercom === "string" ? f.parentIntercom : null };
-    out.push({ sessionId: rec.sessionId, label: rec.label, cwd: rec.cwd, pid: rec.pid, restart: restartLine(rec) });
+    out.push({ sessionId: rec.sessionId, label: rec.label, cwd: rec.cwd, pid: rec.pid, restart: restartLine(rec, agentDir) });
   }
   return out;
 }

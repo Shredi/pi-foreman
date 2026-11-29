@@ -160,7 +160,7 @@ import { importEvent, importText } from "./reportsimport.ts";
 import { REPORT_DESCRIPTION, REPORT_PARAMS, REPORT_TOOL, REPORTS_DESCRIPTION, REPORTS_PARAMS, REPORTS_TOOL, emitPendingLessons, retroCounters, runReport, runReports, type ReportSession } from "./reportstool.ts";
 import { recordReport, reportContext, storeFor } from "./reports.ts";
 import { ASK_USER_TOOL, askAnswered, askAnsweredSome } from "./askhooks.ts";
-import { harnessId } from "./harnessid.mjs";
+import { agentDirFlag, harnessId } from "./harnessid.mjs";
 import { OpenDialogs, OPEN_DIALOG_MESSAGE_TYPE, dialogOf, reAskText, readOpenDialogs, removeOpenDialogs } from "./opendialog.ts";
 
 const DIALOGS_TOOL = "foreman_dialogs";
@@ -7605,7 +7605,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       if (!s.isChild || !b || !REVIEW_ROLES.includes(b.role) || !b.verdictDir || !fs.existsSync(b.verdictDir)) {
         // the session that launched this run must restart: an opened child by its parent's command, any other by the owner at its pane
         const launcher = b?.handoffDir ? labelOfHandoff(b.handoffDir) : null;
-        const restart = b?.handoffDir ? `"foreman session restart ${launcher ?? "<label>"}", run by your parent` : `the owner quits that session (/quit) and resumes it with "pi --session ${b?.foremanSession ?? "<id>"}"`;
+        const restart = b?.handoffDir ? `"foreman session restart ${launcher ?? "<label>"}", run by your parent` : `the owner quits that session (/quit) and resumes it with "pi --session ${b?.foremanSession ?? "<id>"}${agentDirFlag(s.agentDir)}"`;
         return refuse(`${VERDICT_TOOL}: this launch has no verdict channel (no record folder from the foreman). The usual cause is a session that started before an update of the foreman: it needs a restart (${restart}), then it gets the channel. Stop and tell your parent; a verdict in prose does not count.`, "no_channel");
       }
       const allowed = allowedItems(readItemsSidecar(b.verdictDir) ?? b.items, b.highStakes === true); // a resume writes its items into the folder

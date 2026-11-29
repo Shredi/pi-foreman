@@ -128,6 +128,13 @@ def _pid_alive(pid):
     return True
 
 
+def _agent_dir_flag(agent_dir):
+    """` --agent-dir '<dir>'` when the dir is not the default <home>/.pi/agent (same rule as extensions/core-adapter/harnessid.mjs)."""
+    if not agent_dir or os.path.abspath(str(agent_dir)) == os.path.abspath(os.path.join(os.path.expanduser("~"), ".pi", "agent")):
+        return ""
+    return " --agent-dir '%s'" % re.sub(r"[\x00-\x1f\x7f]+", " ", str(agent_dir)).replace("'", "'\\''")
+
+
 def older_sessions(agent_dir, current, now=None, alive=_pid_alive, me=None):
     """Running sessions (fresh heartbeat, live pid) whose live-file `harness` stamp differs from current or is missing:
     [{sessionId, label, cwd, pid, restart}]. The twin of olderSessions in harnessid.mjs."""
@@ -158,7 +165,7 @@ def older_sessions(agent_dir, current, now=None, alive=_pid_alive, me=None):
         if label and isinstance(f.get("parentIntercom"), str):
             restart = "foreman session restart %s" % label
         else:
-            restart = "quit it (/quit), then in %s: pi --session %s" % (cwd, f["sessionId"])
+            restart = "quit it (/quit), then in %s: pi --session %s%s" % (cwd, f["sessionId"], _agent_dir_flag(agent_dir))
         out.append({"sessionId": f["sessionId"], "label": label, "cwd": cwd, "pid": f["pid"], "restart": restart})
     return out
 

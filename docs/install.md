@@ -221,7 +221,7 @@ nothing for them.
 
 Setup also writes a second marked block, `# >>> pi-foreman resume >>>` ... `# <<< pi-foreman resume <<<` (nothing is written in a dry run or with `--no-env`). With a custom agent dir (`--agent-dir` or `PI_CODING_AGENT_DIR`, not `~/.pi/agent`) the block carries that dir as the
 fallback of its note lookup (a `PI_CODING_AGENT_DIR` set in the shell still wins) and gives it to the restarted Pi for that one call, without exporting it. It restarts a Pi session in its pane after a crash
-(see [herdr](herdr.md#crash-restart)). At a prompt with no pane note the block runs only file tests; a note is checked once per change (a marker file `pi-foreman-resume.<pid>` in `$XDG_RUNTIME_DIR` when set, else `$TMPDIR`, records the check; a missing marker means check again). The block removes its marker when the check should repeat at the next prompt: Pi is still ending after a signal (exit code 75), or `node` was not found yet (exit code 127, for example a lazy-loaded nvm). Files by `$SHELL`: zsh `~/.zshrc`; bash `~/.bashrc` and, when it exists, the first of `~/.bash_profile`,
+(see [herdr](herdr.md#crash-restart)). `foreman pane-resume` only decides and shows the countdown; it hands the shell one ready command line (`--emit-fd 3`, exit code 76) and the shell runs it as its own job, so the restarted Pi is the program in front of the terminal and the sidebar shows it like a session started by hand. In bash the line runs from `PROMPT_COMMAND` (`history -s`, then `eval`); in zsh a `zle-line-init` widget puts it on the command line and accepts it (zsh before 5.3, which has no `add-zle-hook-widget`, leaves it on the command line for you to accept with Enter; without a line editor or with `TERM=dumb` it runs directly; a line no widget took is printed at the next prompt); the fish block is unchanged: it calls `foreman pane-resume --shell-pid <pid>` as before, which starts Pi as a child of the shell, so under fish Pi stays hidden in the sidebar (fish limit). A key that cannot be passed safely (an odd name or a control character in an env value) makes the command start Pi itself instead, as before; that Pi stays hidden in the sidebar. **Run `foreman setup` again after an update to get this block**: a block written by an older version keeps the old start (the restart works, but Pi stays hidden in the sidebar). The fish, PowerShell and Git Bash blocks did not change. At a prompt with no pane note the block runs only file tests; a note is checked once per change (a marker file `pi-foreman-resume.<pid>` in `$XDG_RUNTIME_DIR` when set, else `$TMPDIR`, records the check; a missing marker means check again). The block removes its marker when the check should repeat at the next prompt: Pi is still ending after a signal (exit code 75), or `node` was not found yet (exit code 127, for example a lazy-loaded nvm). Files by `$SHELL`: zsh `~/.zshrc`; bash `~/.bashrc` and, when it exists, the first of `~/.bash_profile`,
 `~/.bash_login`, `~/.profile`; fish `~/.config/fish/conf.d/pi-foreman-resume.fish`. The block calls this checkout's `bin/foreman` by its absolute path, so
 re-run `foreman setup` after the package moved (an nvm switch that moves the global npm root, a `pi update` into a new folder). Run setup on a remote machine too
 if sessions there should come back. `--no-resume-hook` writes no block and removes an existing one; `foreman setup --remove` removes it too. With `--no-env`
@@ -241,8 +241,15 @@ if [ -n "${BASH_VERSION:-}" ]; then
     [ -x '<foreman>' ] || return "$__pi_foreman_rc"
     __pi_foreman_resume_seen=1
     : >| "$__pi_foreman_mark" 2>/dev/null
-    '<foreman>' pane-resume --shell-pid "$$"
-    case $? in 75|127) rm -f "$__pi_foreman_mark" ;; esac
+    { __pi_foreman_line="$('<foreman>' pane-resume --shell-pid "$$" --emit-fd 3 3>&1 1>&4 4>&-)"; __pi_foreman_st=$?; } 4>&1
+    case "${__pi_foreman_st:-}" in
+      75|127) rm -f "$__pi_foreman_mark" ;;
+      76)
+        if [ -n "${__pi_foreman_line:-}" ]; then
+          history -s -- "$__pi_foreman_line"
+          eval "$__pi_foreman_line"
+        fi ;;
+    esac
     return "$__pi_foreman_rc"
   }
   case "${PROMPT_COMMAND:-}" in

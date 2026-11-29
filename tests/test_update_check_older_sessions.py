@@ -52,13 +52,19 @@ class OlderSessions(unittest.TestCase):
         out = uc.older_sessions(self.d, CURRENT, now=NOW, alive=lambda pid: pid != 104, me=999)
         self.assertEqual([s["sessionId"] for s in out], ["child", "plain"])
         self.assertEqual(out[0]["restart"], "foreman session restart job")
-        self.assertEqual(out[1]["restart"], "quit it (/quit), then in /w/main: pi --session plain")
+        self.assertEqual(out[1]["restart"], "quit it (/quit), then in /w/main: pi --session plain --agent-dir '%s'" % self.d)
         self.assertEqual(uc.older_lines(out), [
             "2 running sessions still run older pi-foreman code (an update does not reach a running session); restart each:",
             "  job: foreman session restart job",
-            "  plain: quit it (/quit), then in /w/main: pi --session plain",
+            "  plain: quit it (/quit), then in /w/main: pi --session plain --agent-dir '%s'" % self.d,
         ])
         self.assertEqual(uc.older_lines([]), [])
+
+    def test_agent_dir_flag_only_for_a_non_default_dir(self):
+        self.assertEqual(uc._agent_dir_flag(os.path.join(os.path.expanduser("~"), ".pi", "agent")), "")
+        self.assertEqual(uc._agent_dir_flag(""), "")
+        self.assertEqual(uc._agent_dir_flag("/data/my agent"), " --agent-dir '/data/my agent'")
+        self.assertEqual(uc._agent_dir_flag("/data/it's"), " --agent-dir '/data/it'\\''s'")
 
     def test_this_process_is_skipped(self):
         out = uc.older_sessions(self.d, CURRENT, now=NOW, alive=lambda pid: True, me=101)
