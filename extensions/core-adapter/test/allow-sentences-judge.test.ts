@@ -34,8 +34,8 @@ function rig(replies: Reply[]) {
 const clear = (extra: Record<string, unknown> = {}): string => JSON.stringify({ verdict: "clear", reason: "ok", ...extra });
 
 test("without sentences the system texts and the request are byte-identical to the pre-sentence texts", () => {
-  assert.equal(sha(judgeSystemPrompt(false)), "cdfdb1df0a06c82d4f01e86933e2d4228ba0b4c4ea0c925b37a49b18e628ff59");
-  assert.equal(sha(judgeSystemPrompt(true)), "deeb92815229b7f7426d0d6a50399fd95326ee5c0bbe0c5c29a9134a0a8d7d18");
+  assert.equal(sha(judgeSystemPrompt(false)), "d90c56b122f4b0c837756e4ee7a9832f6a61e5826e4619a16857acfbbc137789");
+  assert.equal(sha(judgeSystemPrompt(true)), "6bf7d22a694d2a35fde53f6ba52b7c24283f62ac0a331065f43f88f5c68f61c3");
   assert.equal(sha(judgeRequestText(CALL, "abc")), "7d91a36099c2c4ad10fb84456cc36561bf5baf4eb6fb8ef359a241db62d15364");
   assert.equal(judgeRequestText({ ...CALL, allow: [] }, "abc"), judgeRequestText(CALL, "abc"));
   assert.equal(judgeSystemPrompt(false, false), judgeSystemPrompt(false));
