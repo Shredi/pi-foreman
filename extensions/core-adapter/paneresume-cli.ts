@@ -8,12 +8,15 @@ import { spawn, spawnSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import { piAgentDir } from "./env.ts";
 import { shimScript } from "./pi-shim.mjs";
+import { agentDirFlag } from "./harnessid.mjs";
 import { COUNTDOWN_MS, HC_GET_TIMEOUT_MS, TERMINAL_RE, buildSpawnEnv, decideResume, deleteNote, dropLock, hcGet, pidAlive, readLiveRecord, readLiveStartedMs, readNoteRaw, readResumeSetting, readSessionFile, takeLock, validateNote } from "./paneresume-core.ts";
 import type { Decision, LaunchKeys, PaneNote } from "./paneresume-core.ts";
 
-export const USAGE = "usage: foreman pane-resume --shell-pid <pid>";
+export const USAGE = "usage: foreman pane-resume --shell-pid <pid> [--emit-fd <n> [--emit-shell posix|fish]]";
 /** Exit code for "kept, check again at the next prompt": the hook removes its marker on it. */
 export const RECHECK_EXIT = 75;
+/** Exit code for "the resume line went to the emit fd": the shell runs it as its own command (setup/resume-hook.mjs). */
+export const EMIT_EXIT = 76;
 
 type Env = Record<string, string | undefined>;
 type Key = "enter" | "cancel" | "timeout";
@@ -58,6 +61,10 @@ export interface PaneResumeDeps {
   procStartMs?: (pid: number) => number | null;
   /** win32 only: parent pid and image paths of a process, or null when they cannot be read. */
   procParent?: (pid: number) => ProcInfo | null;
+  /** posix emit mode: writes `data` to the file descriptor `fd`. */
+  writeFd: (fd: number, data: string) => void;
+  /** posix emit mode: the absolute path of `name` on the PATH of `env`, or null. */
+  findOnPath: (name: string, env: Env) => string | null;
 }
 
 /** What `resolvePi` found: the JS entry of an npm-style `pi.cmd` shim, or a `pi.exe`. */
@@ -136,6 +143,20 @@ function realProcParent(pid: number): ProcInfo | null {
   }
 }
 
+function realFindOnPath(name: string, env: Env): string | null {
+  for (const dir of (env.PATH ?? "").split(path.delimiter)) {
+    if (!dir || !path.isAbsolute(dir)) continue;
+    const f = path.join(dir, name);
+    try {
+      fs.accessSync(f, fs.constants.X_OK);
+      if (fs.statSync(f).isFile()) return f;
+    } catch {
+      // not here
+    }
+  }
+  return null;
+}
+
 const clean = (s: string, max = 80): string => s.replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ").trim().slice(0, max);
 
 function defaults(): PaneResumeDeps {
@@ -157,6 +178,8 @@ function defaults(): PaneResumeDeps {
     },
     procStartMs: realProcStartMs,
     procParent: realProcParent,
+    writeFd: (fd, data) => void fs.writeSync(fd, data),
+    findOnPath: realFindOnPath,
   };
 }
 
@@ -196,30 +219,87 @@ function runPi(d: PaneResumeDeps, note: PaneNote, env: Record<string, string>): 
       child = d.spawnPi(["--session", note.sessionFile], { cwd: note.cwd, env });
     } catch (err) {
       d.out(`pi-foreman: could not start pi: ${clean((err as Error).message, 200)}`);
-      d.out(`pi-foreman: resume by hand: pi --session ${note.sessionId}`);
+      d.out(`pi-foreman: resume by hand: pi --session ${note.sessionId}${agentDirFlag(d.agentDir)}`);
       return end(1);
     }
     child.on("spawn", () => deleteNote(d.agentDir, note.terminal)); // Pi writes a fresh note at its start
     child.on("error", (err) => {
       d.out(`pi-foreman: could not start pi: ${clean(err.message, 200)}`);
-      d.out(`pi-foreman: resume by hand: pi --session ${note.sessionId}`);
+      d.out(`pi-foreman: resume by hand: pi --session ${note.sessionId}${agentDirFlag(d.agentDir)}`);
       end(1);
     });
     child.on("exit", (code, signal) => end(code ?? (signal && os.constants.signals[signal as keyof typeof os.constants.signals] ? 128 + os.constants.signals[signal as keyof typeof os.constants.signals] : 1)));
   });
 }
 
-const handLine = (name: string | null, id: string): string => `pi-foreman: Pi session${name ? ` "${clean(name)}"` : ""} ended without a clean quit and is not restarted. Resume by hand: pi --session ${id}`;
+const handLine = (name: string | null, id: string, agentDir: string): string => `pi-foreman: Pi session${name ? ` "${clean(name)}"` : ""} ended without a clean quit and is not restarted. Resume by hand: pi --session ${id}${agentDirFlag(agentDir)}`;
+
+const SAFE_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const CONTROL = /[\u0000-\u001f\u007f]/;
+const sq = (v: string): string => `'${v.replace(/'/g, `'\\''`)}'`;
+const fq = (v: string): string => `'${v.replace(/\\/g, "\\\\").replace(/'/g, "\\'")}'`;
+
+export interface ResumeLineInput {
+  cwd: string;
+  sessionFile: string;
+  /** The absolute path of Pi (or `pi` when none was found). */
+  piPath: string;
+  /** The env of the interactive shell (PATH as the shell has it). */
+  shellEnv: Env;
+  /** The env Pi gets (`buildSpawnEnv`). */
+  spawnEnv: Record<string, string>;
+  agentDir: string;
+  shell: "posix" | "fish";
+}
+
+/**
+ * The one command line a shell runs to restart the session as its own job: change into the session folder, then `env` unsets the keys the shell has
+ * and Pi must not, sets the keys that are new or changed (and always PI_CODING_AGENT_DIR), and starts Pi on the session file. Null when a changed key
+ * is not a plain name or any value holds a control character (the caller then starts Pi itself).
+ */
+export function resumeLine(i: ResumeLineInput): string | null {
+  const unset = Object.keys(i.shellEnv).filter((k) => i.shellEnv[k] !== undefined && !(k in i.spawnEnv)).sort();
+  const set: Record<string, string> = {};
+  for (const [k, v] of Object.entries(i.spawnEnv)) if (i.shellEnv[k] !== v) set[k] = v;
+  set.PI_CODING_AGENT_DIR = i.agentDir;
+  const keys = [...unset, ...Object.keys(set)];
+  if (keys.some((k) => !SAFE_KEY.test(k))) return null;
+  if ([i.cwd, i.sessionFile, i.piPath, ...Object.values(set)].some((v) => CONTROL.test(v))) return null;
+  const q = i.shell === "fish" ? fq : sq;
+  const env = ["command env", ...unset.flatMap((k) => ["-u", k]), ...Object.keys(set).sort().map((k) => `${k}=${q(set[k]!)}`), q(i.piPath), "--session", q(i.sessionFile)].join(" ");
+  return `builtin cd -- ${q(i.cwd)} ${i.shell === "fish" ? "; and" : "&&"} ${env}`;
+}
+
+type Parsed = { shellPid: number; emitFd: number | null; emitShell: "posix" | "fish" } | null;
+
+/** `--shell-pid <pid>` with optional `--emit-fd <n>` and (only with it) `--emit-shell posix|fish`; null on anything else. */
+function parseArgs(argv: string[]): Parsed {
+  const seen: Record<string, string> = {};
+  if (argv.length % 2 !== 0 || argv.length > 6) return null;
+  for (let n = 0; n < argv.length; n += 2) {
+    const k = argv[n]!;
+    if (!["--shell-pid", "--emit-fd", "--emit-shell"].includes(k) || k in seen) return null;
+    seen[k] = argv[n + 1]!;
+  }
+  const pid = seen["--shell-pid"];
+  if (pid === undefined || !/^\d{1,10}$/.test(pid) || Number(pid) <= 0) return null;
+  const fd = seen["--emit-fd"];
+  if (fd === undefined && "--emit-shell" in seen) return null;
+  if (fd !== undefined && !/^\d{1,4}$/.test(fd)) return null;
+  const sh = seen["--emit-shell"] ?? "posix";
+  if (sh !== "posix" && sh !== "fish") return null;
+  return { shellPid: Number(pid), emitFd: fd === undefined ? null : Number(fd), emitShell: sh };
+}
 
 /** The command: 0 on every outcome the hook should ignore, RECHECK_EXIT for a keep to decide again, Pi's exit code after a restart, 2 on a usage error. */
 export async function runPaneResume(argv: string[], over: Partial<PaneResumeDeps> = {}): Promise<number> {
   const d = { ...defaults(), ...over };
-  const at = argv.indexOf("--shell-pid");
-  const shellPid = at >= 0 && /^\d{1,10}$/.test(argv[at + 1] ?? "") ? Number(argv[at + 1]) : NaN;
-  if (argv.length !== 2 || !Number.isInteger(shellPid) || shellPid <= 0) {
+  const args = parseArgs(argv);
+  if (!args) {
     d.out(USAGE);
     return 2;
   }
+  const { shellPid } = args;
   const terminal = (d.env.HC_TERMINAL_ID ?? "").trim();
   if (!TERMINAL_RE.test(terminal)) return 0; // no note path is built from anything else: the hook never deletes outside state/panes
   const agentDir = d.agentDir || piAgentDir(d.env, os.homedir());
@@ -263,8 +343,8 @@ export async function runPaneResume(argv: string[], over: Partial<PaneResumeDeps
   if (decision.action === "keep") return decision.recheck ? RECHECK_EXIT : 0;
   if (decision.action === "clear") {
     deleteNote(agentDir, terminal);
-    if (decision.print === "custom_dir" && check.ok === false && check.sessionFile) d.out(`pi-foreman: not restarted (custom session dir); resume by hand: pi --session ${clean(check.sessionFile, 400)}`);
-    else if (decision.print === "hand" && note) d.out(handLine(readSessionFile(note.sessionFile, note.sessionId, agentDir).name, note.sessionId));
+    if (decision.print === "custom_dir" && check.ok === false && check.sessionFile) d.out(`pi-foreman: not restarted (custom session dir); resume by hand: pi --session ${clean(check.sessionFile, 400)}${agentDirFlag(agentDir)}`);
+    else if (decision.print === "hand" && note) d.out(handLine(readSessionFile(note.sessionFile, note.sessionId, agentDir).name, note.sessionId, agentDir));
     return 0;
   }
   if (!note) return 0;
@@ -275,11 +355,33 @@ export async function runPaneResume(argv: string[], over: Partial<PaneResumeDeps
   if (key === "cancel") {
     deleteNote(agentDir, terminal);
     dropLock(agentDir, note.sessionId);
-    d.out(`pi-foreman: not restarted. Resume by hand: pi --session ${note.sessionId}`);
+    d.out(`pi-foreman: not restarted. Resume by hand: pi --session ${note.sessionId}${agentDirFlag(agentDir)}`);
     return 0;
   }
   const launch: LaunchKeys | null = session.identity;
-  return runPi(d, note, buildSpawnEnv(d.env, launch, live?.heartbeatMs ?? now, d.platform));
+  const shellPath = d.env.PI_FOREMAN_SHELL_PATH;
+  const spawnEnv = buildSpawnEnv(d.env, launch, live?.heartbeatMs ?? now, d.platform);
+  if (args.emitFd !== null && d.platform !== "win32") {
+    // the shell runs Pi itself (a job of the shell, so the terminal sees Pi in front); the shell's own PATH is the one the bin/foreman launcher saw
+    const shellEnv: Env = { ...d.env };
+    delete shellEnv.PI_FOREMAN_SHELL_PATH;
+    if (shellPath !== undefined) shellEnv.PATH = shellPath;
+    const line = resumeLine({ cwd: note.cwd, sessionFile: note.sessionFile, piPath: d.findOnPath("pi", spawnEnv) ?? "pi", shellEnv, spawnEnv, agentDir, shell: args.emitShell });
+    if (line !== null) {
+      try {
+        d.writeFd(args.emitFd, `${line}\n`);
+      } catch (err) {
+        d.out(`pi-foreman: could not hand the resume line to the shell: ${clean((err as Error).message, 200)}`);
+        d.out(`pi-foreman: resume by hand: pi --session ${note.sessionId}${agentDirFlag(agentDir)}`);
+        dropLock(agentDir, note.sessionId);
+        return 1;
+      }
+      deleteNote(agentDir, terminal);
+      dropLock(agentDir, note.sessionId);
+      return EMIT_EXIT;
+    }
+  }
+  return runPi(d, note, spawnEnv);
 }
 
 const entry = process.argv[1];

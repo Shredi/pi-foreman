@@ -134,6 +134,18 @@ export function subagentsScopeId(env: Env = process.env): string {
   return home ? `home-${seg(home)}` : "shared";
 }
 
+/**
+ * The session's bg tasks of a process that is gone (another `<sessionId>-<pid>` folder than `selfPid`'s) whose own process still runs: it has a pid
+ * above 1 that is not `selfPid`, is alive, and started after the boot. Such a task runs without a turn of the restarted session.
+ */
+export function liveTasks(cwd: string, sessionId: string, selfPid: number, ended: (task: AddonTask) => boolean = taskEndedCheck()): AddonTask[] {
+  try {
+    return readAllOwnAddonTasks(cwd, sessionId, Date.now(), selfPid).filter((t) => typeof t.pid === "number" && Number.isInteger(t.pid) && t.pid > 1 && t.pid !== selfPid && !ended(t));
+  } catch {
+    return [];
+  }
+}
+
 /** The folder of pi-subagents' async run directories (`PI_SUBAGENTS_TEMP_ROOT`, else `<tmp>/pi-subagents-<scope>`), mirrored from the package (its resolver is not exported). */
 export function subagentsRunsDir(env: Env = process.env, tmp: string = os.tmpdir()): string {
   const root = env.PI_SUBAGENTS_TEMP_ROOT?.trim();
@@ -172,6 +184,35 @@ export function readDeadRuns(runsDir: string, sessionFile: string | undefined, s
     }
   }
   return { dead, found };
+}
+
+export interface LiveRun extends DeadRun {
+  pid: number;
+}
+
+/** This session's pi-subagents runs `queued` or `running` that started after the boot and before `beforeMs` and whose `pid` (above 1, not `selfPid`) is alive. */
+export function readLiveRuns(runsDir: string, sessionFile: string | undefined, sessionId: string, bootMs: number, beforeMs: number, alive: (pid: number) => boolean, selfPid: number): LiveRun[] {
+  const live: LiveRun[] = [];
+  let ids: string[] = [];
+  try {
+    ids = fs.readdirSync(runsDir);
+  } catch {
+    return live;
+  }
+  for (const id of ids) {
+    try {
+      const st = JSON.parse(fs.readFileSync(path.join(runsDir, id, "status.json"), "utf8")) as { sessionId?: unknown; state?: unknown; startedAt?: unknown; pid?: unknown; steps?: { agent?: unknown }[] };
+      if (st.sessionId !== sessionId && (sessionFile === undefined || st.sessionId !== sessionFile)) continue;
+      if (st.state !== "running" && st.state !== "queued") continue;
+      if (typeof st.startedAt !== "number" || st.startedAt < bootMs || st.startedAt >= beforeMs) continue;
+      if (typeof st.pid !== "number" || !Number.isInteger(st.pid) || st.pid <= 1 || st.pid === selfPid || !alive(st.pid)) continue;
+      const agent = typeof st.steps?.[0]?.agent === "string" ? (st.steps[0].agent as string) : null;
+      live.push({ id: id.slice(0, 40), agent: agent && agent.slice(0, 40), pid: st.pid });
+    } catch {
+      // a status being rewritten or foreign: skip
+    }
+  }
+  return live;
 }
 
 /** Whether the session file holds a `subagent` tool call whose `async` argument is not `false` (pi-subagents runs async by default). */
@@ -311,6 +352,14 @@ export class PaneResume {
       else if (found === 0 && prev !== null && prev < bootMs && launchedAsyncRuns(i.sessionFile)) lines.push("Child runs from before the reboot cannot be listed: their records were cleared; check the ledger for runs still needed.");
       const tasks = deadTasks(i.cwd, i.sessionId, taskEndedCheck(this.uptimeS, i.pidAlive ?? pidAlive));
       if (tasks.length) lines.push(`Background tasks that are no longer running: ${tasks.map((t) => `${t.id}${t.label ? ` (${t.label})` : ""}`).join(", ")}.`);
+      if (this.resumedMs !== null) {
+        // after a crash of Pi alone the work of the old process can still run: it has no turn here, and only its pid stops it
+        const alive = i.pidAlive ?? pidAlive;
+        const still = liveTasks(i.cwd, i.sessionId, process.pid, taskEndedCheck(this.uptimeS, alive));
+        if (still.length) lines.push(`Background tasks still running from before the restart (they run without a turn of this session; stop one with kill <pid>): ${still.map((t) => `${t.id} (${t.label ? `${t.label}, ` : ""}pid ${t.pid})`).join(", ")}.`);
+        const runs = readLiveRuns(i.runsDir ?? subagentsRunsDir(i.env), i.sessionFile, i.sessionId, bootMs, this.now() - process.uptime() * 1000, alive, process.pid);
+        if (runs.length) lines.push(`Child runs still running from before the restart (stop one with kill <pid>): ${runs.map((r) => `${r.agent ? `${r.agent} ` : ""}${r.id} (pid ${r.pid})`).join(", ")}.`);
+      }
     }
     return lines;
   }

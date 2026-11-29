@@ -51,9 +51,46 @@ export function resumeTargets({ home, shell = "", platform = "", documents, edit
 // shell (`/proc/$$/winpid`), the one `hc get` and the process table know; the marker keeps `$$`.
 // With `agentDir` (a custom agent dir baked in by setup) the note lookup falls back to it instead of ~/.pi/agent, and the pane-resume call gets
 // PI_CODING_AGENT_DIR for that one command (a prefix assignment, no export), so the restarted Pi reads the same dir.
-const POSIX_BODY = (bin, gitBash = false, agentDir = null) => [
+// Emit mode (zsh and bash; not Git Bash): `pane-resume` writes one command line to fd 3 (captured by the command substitution; fd 4 keeps the terminal for
+// its own output) and exits 76; this shell then runs the line as its own command, so Pi is a job of the shell and the terminal's foreground program is Pi.
+// bash: history entry, then eval. zsh: a line-init widget puts the line on the command line and accepts it (zle off or TERM=dumb: eval; zsh before 5.3,
+// which has no add-zle-hook-widget: the line is left on the command line). A line a widget did not take is printed at the next prompt.
+const POSIX_FLAVOR_STEP = {
+  bash: ['    history -s -- "$__pi_foreman_line"', '    eval "$__pi_foreman_line"'],
+  zsh: [
+    '    if [[ -o zle && "${TERM:-dumb}" != dumb ]]; then',
+    "      if autoload -Uz add-zle-hook-widget 2>/dev/null && add-zle-hook-widget line-init __pi_foreman_resume_accept 2>/dev/null; then",
+    '        __pi_foreman_resume_line="$__pi_foreman_line"',
+    "      else",
+    '        print -z -- "$__pi_foreman_line"',
+    "      fi",
+    "    else",
+    '      print -s -- "$__pi_foreman_line"',
+    '      eval "$__pi_foreman_line"',
+    "    fi",
+  ],
+};
+const ZSH_WIDGET = [
+  "__pi_foreman_resume_accept() {",
+  '  [[ -n "${__pi_foreman_resume_line:-}" ]] || return 0',
+  '  BUFFER="$__pi_foreman_resume_line"',
+  '  __pi_foreman_resume_line=""',
+  "  zle .accept-line",
+  "}",
+  "zle -N __pi_foreman_resume_accept",
+];
+const ZSH_STALE = [
+  '  if [ -n "${__pi_foreman_resume_line:-}" ]; then',
+  "    print -r -- 'pi-foreman: the resume line was not run; run it by hand:'",
+  '    print -r -- "$__pi_foreman_resume_line"',
+  '    print -z -- "$__pi_foreman_resume_line"',
+  '    __pi_foreman_resume_line=""',
+  "  fi",
+];
+const POSIX_BODY = (bin, gitBash = false, agentDir = null, flavor = "") => [
   "__pi_foreman_resume() {",
   "  __pi_foreman_rc=$?",
+  ...(flavor === "zsh" ? ZSH_STALE : []),
   "  [ -n \"${HC_TERMINAL_ID:-}\" ] || return \"$__pi_foreman_rc\"",
   "  [ -t 0 ] || return \"$__pi_foreman_rc\"",
   ...(agentDir !== null
@@ -79,10 +116,24 @@ const POSIX_BODY = (bin, gitBash = false, agentDir = null) => [
   `  [ -x ${q(bin)} ] || return "$__pi_foreman_rc"`,
   "  __pi_foreman_resume_seen=1",
   "  : >| \"$__pi_foreman_mark\" 2>/dev/null",
-  `  ${agentDir !== null ? 'PI_CODING_AGENT_DIR="$__pi_foreman_agent" ' : ""}${q(bin)} pane-resume --shell-pid ${gitBash ? '"$(cat /proc/$$/winpid 2>/dev/null || echo $$)"' : '"$$"'}`,
-  "  case $? in 75|127) rm -f \"$__pi_foreman_mark\" ;; esac",
+  ...(gitBash
+    ? [
+        `  ${agentDir !== null ? 'PI_CODING_AGENT_DIR="$__pi_foreman_agent" ' : ""}${q(bin)} pane-resume --shell-pid "$(cat /proc/$$/winpid 2>/dev/null || echo $$)"`,
+        "  case $? in 75|127) rm -f \"$__pi_foreman_mark\" ;; esac",
+      ]
+    : [
+        `  { __pi_foreman_line="$(${agentDir !== null ? 'PI_CODING_AGENT_DIR="$__pi_foreman_agent" ' : ""}${q(bin)} pane-resume --shell-pid "$$" --emit-fd 3 3>&1 1>&4 4>&-)"; __pi_foreman_st=$?; } 4>&1`,
+        '  case "${__pi_foreman_st:-}" in',
+        '    75|127) rm -f "$__pi_foreman_mark" ;;',
+        "    76)",
+        '      if [ -n "${__pi_foreman_line:-}" ]; then',
+        ...POSIX_FLAVOR_STEP[flavor].map((l) => `    ${l}`),
+        "      fi ;;",
+        "  esac",
+      ]),
   "  return \"$__pi_foreman_rc\"",
   "}",
+  ...(flavor === "zsh" ? ZSH_WIDGET : []),
 ];
 
 // fish single quotes: only \\ and \' are escapes
@@ -180,22 +231,33 @@ export function renderResumeBlock({ bin, flavor, cli, agentDir = null }) {
       `    test -x ${q(bin)}; or return $last`,
       "    set -g __pi_foreman_resume_seen 1",
       "    : > \"$mark\" 2>/dev/null",
-      `    ${agentDir !== null ? "env PI_CODING_AGENT_DIR=$dir " : ""}${q(bin)} pane-resume --shell-pid $fish_pid`,
-      "    set -l rc $status",
-      "    if test $rc -eq 75; or test $rc -eq 127; rm -f \"$mark\"; end",
+      "    set -l line",
+      "    set -l rc 0",
+      "    begin",
+      `        set line (${agentDir !== null ? "env PI_CODING_AGENT_DIR=$dir " : ""}${q(bin)} pane-resume --shell-pid $fish_pid --emit-fd 3 --emit-shell fish 3>&1 1>&4)`,
+      "        set rc $status",
+      "    end 4>&1",
+      "    if test $rc -eq 75; or test $rc -eq 127",
+      "        rm -f \"$mark\"",
+      "    else if test $rc -eq 76; and test -n \"$line\"",
+      "        if string match -rq '^(?:[4-9]|[1-9][0-9])\\.' -- $version",
+      "            history append -- $line",
+      "        end",
+      "        eval $line",
+      "    end",
       "    return $last",
       "end",
       RESUME_END,
     ].join("\n");
   }
   if (flavor === "zsh") {
-    return [...head, "if [ -n \"${ZSH_VERSION:-}\" ]; then", ...POSIX_BODY(bin, false, agentDir).map((l) => `  ${l}`), "  autoload -Uz add-zsh-hook && add-zsh-hook precmd __pi_foreman_resume", "fi", RESUME_END].join("\n");
+    return [...head, "if [ -n \"${ZSH_VERSION:-}\" ]; then", ...POSIX_BODY(bin, false, agentDir, "zsh").map((l) => `  ${l}`), "  autoload -Uz add-zsh-hook && add-zsh-hook precmd __pi_foreman_resume", "fi", RESUME_END].join("\n");
   }
   // bash: sh and dash read ~/.profile too, so the body runs only under bash; PROMPT_COMMAND gets the function once, by content
   return [
     ...head,
     "if [ -n \"${BASH_VERSION:-}\" ]; then",
-    ...POSIX_BODY(bin, flavor === "gitbash", agentDir).map((l) => `  ${l}`),
+    ...POSIX_BODY(bin, flavor === "gitbash", agentDir, flavor).map((l) => `  ${l}`),
     "  case \"${PROMPT_COMMAND:-}\" in",
     "    *__pi_foreman_resume*) ;;",
     "    *) PROMPT_COMMAND=\"__pi_foreman_resume${PROMPT_COMMAND:+;$PROMPT_COMMAND}\" ;;",

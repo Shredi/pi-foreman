@@ -28,11 +28,11 @@ const profile = (home, edition) => path.join(home, "Documents", edition === "pws
 const sha = (s) => crypto.createHash("sha256").update(s).digest("hex");
 const apply = (home, o = {}) => applyResumeHook({ home, bin: BIN, cli: CLI, platform: "win32", editions: ["pwsh", "powershell"], ...o });
 
-test("D14: the zsh, bash and fish blocks are byte-identical to the render before the Windows change", () => {
+test("D14: the zsh, bash and fish blocks are byte-identical to the render of the emit-mode change (the Windows flavors have their own stored copy: resume-hook-foreground.test.mjs)", () => {
   const bin = "/opt/f oo/it's/foreman";
-  assert.equal(sha(renderResumeBlock({ bin, flavor: "zsh" })), "84d3ab7c52444258bb1ae697053b5761c0e193fda7e756bd332ae92c251a839d");
-  assert.equal(sha(renderResumeBlock({ bin, flavor: "bash" })), "0885648d75d2dbc1a610ccee33391f531b7625a4a06089f6db8648642ab09871");
-  assert.equal(sha(renderResumeBlock({ bin, flavor: "fish" })), "90a9d363e3639fa58073bdce11402a1c02d10859e4b2df5f6c2a7d158aa2c880");
+  assert.equal(sha(renderResumeBlock({ bin, flavor: "zsh" })), "8228c6f80b63b9b320765a8f5c11c41e2f435812678ee6b79d983faaf8cb074a");
+  assert.equal(sha(renderResumeBlock({ bin, flavor: "bash" })), "50e00b39db41afc2bc3bde288709ed3579a90c03e8d2549f1128d5a9a6386074");
+  assert.equal(sha(renderResumeBlock({ bin, flavor: "fish" })), "5eb989311fd36e046d7b894f496f94b2a55118dfb3d1bfaea2c9c421114389b5");
 });
 
 test("the powershell block: markers, quote doubling, the prompt wrapper, no cmd.exe; the default cli sits next to bin's package", () => {

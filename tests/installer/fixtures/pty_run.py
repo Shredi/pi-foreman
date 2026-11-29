@@ -31,7 +31,16 @@ while time.time() < end:
         if done:
             break
 try:
-    _, status = os.waitpid(pid, 0)
+    # the shell closed the terminal or outlived the time limit: give it a moment, then end it for good, so a test never hangs
+    stop = time.time() + 5
+    done = 0
+    while not done and time.time() < stop:
+        done, status = os.waitpid(pid, os.WNOHANG)
+        if not done:
+            time.sleep(0.05)
+    if not done:
+        os.kill(pid, 9)
+        _, status = os.waitpid(pid, 0)
 except ChildProcessError:
     status = 0
 sys.stdout.write(out.decode("utf8", "replace"))
