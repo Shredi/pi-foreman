@@ -1425,11 +1425,35 @@ function passNames(script: Script, src: string, sc: Scope): Set<string> {
 }
 
 /**
+ * The unquoted text of the value of a sole assignment, decided from the word parts (quotes are gone from `Word.value`): a path literal starting with `/`, or
+ * `$FOREMAN_SCRATCH` / `$FOREMAN_OUT` with an optional literal suffix, bare or the only content of one double-quoted string (the suffix inside the same quotes).
+ * Each literal is judged by its raw text against the literal class. undefined = not one of these forms (the caller matches the raw slice as before); "" = a
+ * harness name the line may have rebound before this assignment (never resolves).
+ */
+function childValue(a: Assignment, rn: Run, sc: Scope, cmd: Command): string | undefined {
+  if (a.append || (a as any).index || !a.value) return undefined;
+  const w: any = a.value;
+  let parts: any[] = w.parts ?? [{ type: "Literal", text: w.text }];
+  if (parts.length === 1 && parts[0].type === "DoubleQuoted") parts = parts[0].parts;
+  const lit = (p: any): boolean => p?.type === "Literal" && /^[A-Za-z0-9/._-]*$/.test(String(p.text));
+  let canon: string;
+  if (parts.length === 1 && lit(parts[0])) canon = String(parts[0].text);
+  else if (parts.length >= 1 && parts.length <= 2 && parts[0].type === "SimpleExpansion" && (parts.length === 1 || lit(parts[1]))) {
+    const name = String(parts[0].text).slice(1);
+    if (name !== "FOREMAN_SCRATCH" && !(name === "FOREMAN_OUT" && rn.env.FOREMAN_OUT)) return undefined;
+    // a name the line rebound (or wiped) before this assignment is no longer the folder
+    if (reboundAt({ ...sc, unit: rn.unitOf?.get(cmd) ?? sc.unit }).includes(name)) return "";
+    canon = `$${name}${parts.length === 2 ? String(parts[1].text) : ""}`;
+  } else return undefined;
+  return canon;
+}
+
+/**
  * A7, children only (a child scratch binding in `env`): the sole literal assignments of a flat script that stand at a top-level unconditional statement
  * position, name -> [value, end offset, the assignment command]. The position rule is here (the AST), the form and mention rules are shellvars.ts
  * `childAssignValues`. A line that runs code or text (`runsCode`) gets none.
  */
-function childAssigns(script: Script, src: string, rn: Run): Map<string, [string, number, Command]> {
+function childAssigns(script: Script, src: string, rn: Run, sc: Scope): Map<string, [string, number, Command]> {
   const out = new Map<string, [string, number, Command]>();
   if (!rn.env.FOREMAN_SCRATCH || runsCode(script)) return out;
   const plain = (n: any): boolean => n.type === "Command" && !n.name && n.prefix.length === 1 && n.prefix[0].type === "Assignment" && n.suffix.length === 0;
@@ -1442,7 +1466,10 @@ function childAssigns(script: Script, src: string, rn: Run): Map<string, [string
     // line start or after `;` / newline (a statement of its own), and after `&&` only following another such assignment
     for (let k = 0; k < parts.length && plain(parts[k]); k++) {
       const a = parts[k].prefix[0] as Assignment;
-      cands.push({ name: a.name, pos: a.pos, end: a.end });
+      const cand: ChildAssign = { name: a.name, pos: a.pos, end: a.end };
+      const canon = childValue(a, rn, sc, parts[k]);
+      if (canon !== undefined) cand.canon = canon;
+      cands.push(cand);
       cmdAt.set(a.pos, parts[k]);
       if (node.operators?.[k] !== "&&") break;
     }
@@ -1545,7 +1572,7 @@ function prepare(script: Script, src: string, sc: Scope): void {
   for (const n of ["FOREMAN_SCRATCH", "FOREMAN_OUT"]) if (gone(n)) delete env[n];
   if (sc.cwd) env.PWD = sc.cwd;
   const res = resolveVars(pipes, [], env, () => false, src, rn.platform);
-  const child = childAssigns(script, src, rn);
+  const child = childAssigns(script, src, rn, sc);
   for (const [, , cmd] of child.values()) rn.assignOk.add(cmd);
   // the harness constants `$FOREMAN_SCRATCH` and `$FOREMAN_OUT` of a child resolve on any line that never rebinds them (a heredoc or pipe leaves the closed grammar)
   const runs = rn.trial || !(rn.env.FOREMAN_SCRATCH || rn.env.FOREMAN_OUT) ? true : runsCode(script, passNames(script, src, sc));
