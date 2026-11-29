@@ -170,5 +170,65 @@ class VerifiedMergedArchiveTest(ArchiveBase):
         self.assertFalse(self.dest.exists())
 
 
+class TrackedWorkflowTest(ArchiveBase):
+    def tracked(self, rel="x/r.md"):
+        put(self.wt, ".workflow/" + rel, "t\n")
+        g(self.wt, "add", "-f", ".workflow")
+        g(self.wt, "-c", "user.name=t", "-c", "user.email=t@e.invalid", "commit", "-q", "-m", "wf")
+        g(self.repo, "merge", "-q", "--ff-only", "feat")  # merged: the old rules then let the remove through
+
+    def test_tracked_files_are_removed_as_before_without_an_archive(self):
+        self.tracked()
+        safe_ops.op_worktree_remove(self.req())
+        self.assertFalse(self.wt.exists())
+        self.assertFalse(self.dest.exists())
+
+    def test_tracked_files_are_not_deleted_before_git_refuses(self):
+        self.tracked()
+        put(self.wt, ".workflow/x/extra.md", "e\n")  # untracked inside a tracked folder: old rules refuse
+        with self.assertRaises(safe_ops.Precondition):
+            safe_ops.op_worktree_remove(self.req())
+        self.assertTrue((self.wt / ".workflow" / "x" / "r.md").exists())
+        self.assertFalse(self.dest.exists())
+
+    def test_a_tracked_closed_folder_is_not_left_out(self):
+        self.tracked("closed/a.md")
+        res = safe_ops.op_worktree_remove(self.req())
+        self.assertFalse(self.wt.exists())
+        self.assertNotIn("workflowArchive", res)
+
+
+class ArchiveLinkTest(ArchiveBase):
+    def test_a_link_as_the_archive_folder_is_a_bad_request(self):
+        put(self.wt, ".workflow/ledger.md")
+        real = self.tmp / "real"
+        real.mkdir()
+        self.dest.parent.mkdir()
+        os.symlink(str(real), str(self.dest))
+        self.refused("bad_request")
+        self.assertTrue(self.wt.exists())
+        self.assertEqual(list(real.iterdir()), [])
+
+    def test_a_link_as_a_parent_of_the_archive_is_a_bad_request(self):
+        put(self.wt, ".workflow/ledger.md")
+        real = self.tmp / "real"
+        real.mkdir()
+        os.symlink(str(real), str(self.tmp / "h"))
+        self.refused("bad_request", archive=str(self.tmp / "h" / "workflow"))
+        self.assertEqual(list(real.iterdir()), [])
+        self.assertTrue(self.wt.exists())
+
+    def test_archive_workflow_does_not_follow_a_link_inside_dest(self):
+        put(self.wt, ".workflow/sub/a.md", "a\n")
+        outside = self.tmp / "outside"
+        outside.mkdir()
+        self.dest.mkdir(parents=True)
+        os.symlink(str(outside), str(self.dest / "sub"))
+        res = safe_ops.archive_workflow(str(self.wt), str(self.dest))
+        self.assertEqual(res["files"], 0)
+        self.assertTrue(any("link" in x for x in res["leftOut"]))
+        self.assertEqual(list(outside.iterdir()), [])
+
+
 if __name__ == "__main__":
     unittest.main()

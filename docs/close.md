@@ -163,7 +163,7 @@ A child foreman session (`PI_FOREMAN_HANDOFF_DIR` set) never closes itself, and 
   other check passed (including the verified-merge checks), uses the same rules and 16 MiB cap as the snapshot above, and
   the folder goes with the worktree only when nothing was left out; else `worktree_dirty` names the reason and the copy
   stays. The tool also refuses (`worktree_in_use`) a worktree that a local registry session uses: one that is open,
-  pending or closing, or that `prune` closed (it may be restarted there). Untracked files of the user still block.
+  pending or closing, or that `prune` closed (it may be restarted there). Untracked files of the user still block. `.pi-tmp/` and the replace rule of `safety.ops.worktreeDisposable` are in [safety.md](safety.md); a `.workflow/` with tracked files keeps the old rules (no archive, no exemption).
 - **`.workflow/` archive.** Before the checks the target worktree's `.workflow/` is snapshotted into
   `<handoff dir>/workflow/`; a session cwd that is another worktree gets `<handoff dir>/workflow-cwd/` by the same rule.
   The snapshot keeps only what the session itself produced. The age rule (only files written since the pi process started;

@@ -121,7 +121,7 @@ export interface SafeOpsDeps {
   /** `worktree_remove`: the verified-merged fact (host PR MERGED, head ref and sha match) for the worktree at `path`; undefined when there is none. */
   verifiedMerge?(ctx: ExtensionContext, path: string): Promise<{ sha: string; branch: string } | undefined>;
   /** `worktree_remove`: the registry's verdict for the worktree at `path`: a session still uses it (refused) or the folder its `.workflow/` is copied to. */
-  workflowArchive?(ctx: ExtensionContext, path: string): { kind: "in_use"; label: string } | { kind: "archive"; dir: string };
+  workflowArchive?(ctx: ExtensionContext, path: string): { kind: "in_use"; label: string } | { kind: "unreadable" } | { kind: "archive"; dir: string };
 }
 
 export function registerSafeOps(pi: Pick<ExtensionAPI, "registerTool">, deps: SafeOpsDeps): string[] {
@@ -160,6 +160,10 @@ export function registerSafeOps(pi: Pick<ExtensionAPI, "registerTool">, deps: Sa
           if (plan.kind === "in_use") {
             s.trace({ event: "safe_op", toolFamily: t.op, decision: "precondition_failed", precondition: "worktree_in_use" });
             return failure(`${t.name}: worktree_in_use: session ${plan.label} uses the worktree. Nothing was changed; close that session first.`, { decision: "precondition_failed", precondition: "worktree_in_use" });
+          }
+          if (plan.kind === "unreadable") {
+            s.trace({ event: "safe_op", toolFamily: t.op, decision: "precondition_failed", precondition: "registry_unreadable" });
+            return failure(`${t.name}: registry_unreadable: the session registry exists but cannot be read, so the worktree's users are unknown. Nothing was changed.`, { decision: "precondition_failed", precondition: "registry_unreadable" });
           }
           archive = plan.dir;
         }

@@ -61,6 +61,13 @@ class ReapArchiveTest(unittest.TestCase):
         self.assertEqual(fsn.remove_closed_worktree(self.adir, self.entry, []), "no handoff dir for the .workflow/ archive")
         self.assertTrue(self.wt.exists())
 
+    def test_tracked_workflow_without_a_handoff_is_removed_as_before(self):
+        self.git(self.wt, "add", "-f", ".workflow")
+        self.git(self.wt, "commit", "-q", "-m", "wf")
+        self.git(self.repo, "merge", "-q", "--ff-only", "child")
+        self.assertIsNone(fsn.remove_closed_worktree(self.adir, self.entry, []))
+        self.assertFalse(self.wt.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -3,11 +3,11 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { readRegistry, type SessionEntry } from "./session.ts";
+import { readRegistry, registryFile, type SessionEntry } from "./session.ts";
 
 const PRUNE_NOTE = "pruned: process and terminal gone"; // what `prune` wrote before it set `closedBy` (foreman_session.py PRUNE_NOTE)
 
-export type WorktreeArchivePlan = { kind: "in_use"; label: string } | { kind: "archive"; dir: string };
+export type WorktreeArchivePlan = { kind: "in_use"; label: string } | { kind: "unreadable" } | { kind: "archive"; dir: string };
 
 function real(p: string): string {
   const r = path.resolve(p);
@@ -39,13 +39,19 @@ function prunedClosed(e: SessionEntry): boolean {
  */
 export function worktreeArchivePlan(agentDir: string, target: string): WorktreeArchivePlan {
   const root = real(target);
+  try {
+    const r = JSON.parse(fs.readFileSync(registryFile(agentDir), "utf8")) as { sessions?: unknown };
+    if (!r || !Array.isArray(r.sessions)) return { kind: "unreadable" };
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "ENOENT") return { kind: "unreadable" }; // a missing file is "no entries"
+  }
   const mine = readRegistry(agentDir).sessions.filter((e) => e.machine === undefined && typeof e.cwd === "string" && e.cwd !== "" && inside(root, real(e.cwd)));
   for (const e of mine) {
     if ((e.status !== "closed" && e.status !== "failed") || prunedClosed(e)) return { kind: "in_use", label: e.label };
   }
   const closed = mine.filter((e) => e.status === "closed" && typeof e.handoff === "string" && path.isAbsolute(e.handoff));
   closed.sort((a, b) => String(b.opened ?? "").localeCompare(String(a.opened ?? "")));
-  if (closed[0]) return { kind: "archive", dir: path.join(closed[0].handoff as string, "workflow") };
+  if (closed[0]) return { kind: "archive", dir: path.join(real(closed[0].handoff as string), "workflow") };
   const hash = createHash("sha256").update(root).digest("hex").slice(0, 8);
-  return { kind: "archive", dir: path.join(agentDir, "pi-foreman", "state", "workflow-archive", `${path.basename(root)}-${hash}`) };
+  return { kind: "archive", dir: path.join(real(path.join(agentDir, "pi-foreman", "state")), "workflow-archive", `${path.basename(root)}-${hash}`) };
 }

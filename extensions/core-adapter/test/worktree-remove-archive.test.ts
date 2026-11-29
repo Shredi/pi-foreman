@@ -128,3 +128,20 @@ test("a session cwd outside the worktree does not count", async () => {
     rmTestTmp(f.tmp);
   }
 });
+
+test("an existing but unparsable registry refuses with registry_unreadable; a missing one means no entries", async () => {
+  const f = fixture();
+  try {
+    const h = rig(f.agent, f.tmp);
+    assert.equal((await h.call({ path: f.wt })).isError, undefined);
+    fs.mkdirSync(path.join(f.agent, "pi-foreman", "state"), { recursive: true });
+    fs.writeFileSync(path.join(f.agent, "pi-foreman", "state", "sessions.json"), "{ not json", "utf8");
+    const before = h.inputs.length;
+    const r = await h.call({ path: f.wt });
+    assert.equal(r.isError, true);
+    assert.equal(r.details.precondition, "registry_unreadable");
+    assert.equal(h.inputs.length, before);
+  } finally {
+    rmTestTmp(f.tmp);
+  }
+});

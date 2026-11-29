@@ -723,6 +723,7 @@ def check_worktree(cwd, raw, cfg, verified_merged=False, top_level=()):
     `verified_merged`: the caller verified (host PR MERGED, head ref and tip equal) that HEAD is merged, so
     `not_merged` does not apply (a squash merge leaves the tip outside the base); every other check stays.
     `top_level`: names of ignored paths that count as disposable only at the worktree's top level (not as any component).
+    A `.workflow/` with tracked files is never exempt (the old rules apply).
     """
     try:
         workspace_root(cwd)
@@ -735,6 +736,8 @@ def check_worktree(cwd, raw, cfg, verified_merged=False, top_level=()):
     if not isinstance(raw, str) or not raw.strip() or "\0" in raw:
         raise Precondition("bad_request", "path must be a non-empty path")
     target = os.path.realpath(os.path.join(cwd, raw))
+    if ".workflow" in top_level and os.path.isdir(target) and workflow_tracked(target):
+        top_level = tuple(x for x in top_level if x != ".workflow")
     items = None
     if os.path.isdir(target):
         # another clone of the same project (both have the same origin url): its linked worktree is listed from its own repository (D165)
@@ -864,6 +867,23 @@ def _snapshot_files(src, skip_abs, left):
     return sorted(out)
 
 
+def _link_in_dest(dest, rel):
+    """True when `dest` or an existing component of `rel` below it is a link (or junction)."""
+    cur = dest
+    for part in [None] + rel.split("/"):
+        if part is not None:
+            cur = os.path.join(cur, part)
+        if os.path.lexists(cur) and is_link(cur):
+            return True
+    return False
+
+
+def workflow_tracked(target):
+    """True when the git index of the worktree `target` has files under `.workflow/`."""
+    code, out, _ = git(["ls-files", "-z", "--", ".workflow"], target)
+    return code == 0 and bool(out.strip("\0"))
+
+
 def archive_workflow(ws, dest, since=None, ledger=None, budget=None):
     """Copy what the session itself produced of the worktree's `.workflow/` to `dest`; {files, bytes, leftOut}.
 
@@ -889,8 +909,11 @@ def archive_workflow(ws, dest, since=None, ledger=None, budget=None):
         keep = os.path.relpath(os.path.realpath(ledger), os.path.realpath(src)).replace(os.sep, "/")
     files.sort(key=lambda f: (f[0] != keep, f[0]))
     old, over = 0, []
+    dest_links = 0
     for rel, size, mtime in files:
-        if since is not None and rel != keep and mtime < since:
+        if _link_in_dest(dest, rel):
+            dest_links += 1  # a link already in the destination is never followed
+        elif since is not None and rel != keep and mtime < since:
             old += 1
         elif size > budget[0]:
             over.append(rel)
@@ -905,6 +928,8 @@ def archive_workflow(ws, dest, since=None, ledger=None, budget=None):
     lo.extend(left["skip"])
     if left["links"]:
         lo.append("%d links" % left["links"])
+    if dest_links:
+        lo.append("%d files whose archive path holds a link" % dest_links)
     if left["other"]:
         lo.append("%d unreadable or special entries" % left["other"])
     if old:
@@ -968,12 +993,14 @@ def archive_before_remove(chk, dest):
     something out refuses (`worktree_dirty`) with the copy kept and nothing removed."""
     target = chk["target"]
     src = os.path.join(target, ".workflow")
-    if not os.path.lexists(src):
+    if not os.path.lexists(src) or workflow_tracked(target):  # tracked files keep the old rules: no archive, no exemption
         return None
     if is_link(src) or not os.path.isdir(src):
         raise Precondition("worktree_dirty", "the .workflow/ archive needs a plain folder")
     if not os.path.isabs(dest) or is_inside(os.path.realpath(target), os.path.realpath(dest)):
         raise Precondition("bad_request", "workflowArchive must be an absolute path outside the worktree")
+    if norm(os.path.realpath(dest)) != norm(os.path.normpath(dest)):
+        raise Precondition("bad_request", "workflowArchive or one of its parents is a link")
     try:
         os.makedirs(dest, exist_ok=True)
         res = archive_workflow(target, dest)
