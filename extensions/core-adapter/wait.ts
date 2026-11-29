@@ -35,7 +35,7 @@ import { pressureOutcome } from "./pressure.ts";
 import { WAKE_MESSAGE_TYPE } from "./usage.ts";
 import { TimerStore, WAITS_ENTRY, latestWaits, lostWaitsMessage, sweepTimerFiles, waitsEntry } from "./waitstate.ts";
 import type { StoredTimer } from "./waitstate.ts";
-import { dueFirings, formatLocal, nextFiring, parseTimerFields, ruleText, spanText, systemZone, validZone, COUNT_CAP, MAX_AHEAD_MS, MAX_AHEAD_TEXT, WEEKDAYS } from "./waitschedule.ts";
+import { dueFirings, formatLocal, nextFiring, NOTE_MAX, oneLine, parseTimerFields, ruleText, spanText, systemZone, validZone, COUNT_CAP, MAX_AHEAD_MS, MAX_AHEAD_TEXT, WEEKDAYS } from "./waitschedule.ts";
 import type { Schedule } from "./waitschedule.ts";
 import { strOf } from "./strof.ts";
 
@@ -47,7 +47,7 @@ export const WAIT_KINDS = ["timer", "file", "pid", "ci", "child", "pressure"] as
 export const TOOL_WAIT_KINDS = WAIT_KINDS.filter((k) => k !== "pressure");
 export type WaitKind = (typeof WAIT_KINDS)[number];
 export const RUN_ID = /^\d{1,20}$/;
-export const NOTE_MAX = 200;
+export { NOTE_MAX };
 export const POLL_MS: Record<WaitKind, number> = { timer: 0, file: 2000, pid: 2000, ci: 60_000, child: 0, pressure: 0 };
 export const CI_TIMEOUT_MS = 30_000;
 const GH_MISSING = "gh was not found on PATH outside the workspace (empty, relative and workspace PATH entries are skipped).";
@@ -103,11 +103,7 @@ export interface PathBoundOpts {
   ownTasks?: string[];
 }
 
-/** One line, control characters dropped, capped. */
-export function oneLine(v: unknown, max: number): string {
-  const s = typeof v === "string" ? v.replace(/[\u0000-\u001f\u007f]+/g, " ").trim() : "";
-  return s.length > max ? s.slice(0, max) : s;
-}
+export { oneLine };
 
 /** `ci` run id: digits only (a GitHub Actions run id), as a string. */
 export function checkRunId(v: unknown): { runId: string } | { error: string } {
@@ -348,6 +344,8 @@ export interface RuntimeDeps {
   note?: (text: string) => void;
   /** The timer file could not be read when this runtime took the lock later (a restore reports it through `restoreTimers`). */
   storeError?: (reason: string) => void;
+  /** One visible notice (a stored timer got another id or was dropped on a takeover). */
+  notice?: (text: string) => void;
 }
 
 /** The wall-clock tick: the longest gap between two looks at the clock (a sleep, a clock change or a clamped timer cannot delay a firing by more). */
@@ -397,6 +395,8 @@ export class WaitRuntime {
   private tickHandle: unknown = null;
   /** With a store: `holder` runs the timers; `passive` shows them only (another live process holds the lock); `free` has not touched the store yet. */
   private role: "free" | "holder" | "passive" = "free";
+  /** A free runtime that found no timer file at session start: its tick looks for a file another window writes later (then it behaves as a passive window). */
+  private watching = false;
   /** Series outcomes not delivered yet: how many firings each stands for (the newer firing replaces the older line, so an id never has two lines in one wake). */
   private readonly pendingSeries = new Map<string, { count: number; capped: boolean }>();
   private lastNote: number | null = null;
@@ -687,7 +687,7 @@ export class WaitRuntime {
     this.tickHandle = null;
     if (this.disposed) return;
     const now = this.d.now();
-    let need = this.role === "passive";
+    let need = this.role === "passive" || this.watching;
     let delay = TICK_MS;
     for (const e of this.waits.values()) {
       if (e.kind === "pressure") continue;
@@ -700,15 +700,23 @@ export class WaitRuntime {
   private onTick(): void {
     this.tickHandle = null;
     if (this.disposed) return;
-    const store = this.d.store;
-    if (store && this.role === "passive") this.takeOver();
-    else if (store && this.role === "holder") {
-      if (store.holds()) store.touch();
-      else this.demote();
+    try {
+      const store = this.d.store;
+      if (store && this.watching) {
+        if (store.exists()) this.takeOver();
+      } else if (store && this.role === "passive") this.takeOver();
+      else if (store && this.role === "holder") {
+        if (store.holds()) store.touch();
+        else this.demote();
+      }
+      if (this.role !== "passive") this.fireDue();
+      this.remind(this.d.now());
+    } catch {
+      // one fault must not stop every timer and the daily note
+      this.d.trace({ event: "wait", decision: "tick_error" });
+    } finally {
+      this.arm();
     }
-    if (this.role !== "passive") this.fireDue();
-    this.remind(this.d.now());
-    this.arm();
   }
 
   private fireDue(): void {
@@ -727,9 +735,18 @@ export class WaitRuntime {
   private fireSeries(e: Entry, now: number): void {
     const s = e.schedule!;
     const zone = e.zone ?? s.zone;
-    const due = dueFirings(s, e.nextAt!, now);
+    let due: ReturnType<typeof dueFirings> | null = null;
+    let next: number | null = null;
+    try {
+      due = dueFirings(s, e.nextAt!, now);
+      next = nextFiring(s, now);
+      // a next firing that is not after the one handled would re-arm at 0 ms: the series ends instead
+      if (next !== null && !(next > now && next > e.nextAt!)) due = null;
+    } catch {
+      due = null;
+    }
+    if (due === null) return this.resolve(e.id, "series ended: its next firing could not be computed (the stored schedule is invalid)");
     const n = Math.max(1, due.count);
-    const next = nextFiring(s, now);
     const prev = this.pendingSeries.get(e.id);
     const total = (prev?.count ?? 0) + n;
     const capped = (prev?.capped ?? false) || due.count >= COUNT_CAP;
@@ -795,6 +812,7 @@ export class WaitRuntime {
   /** Takes the lock, then reads the file and arms every stored timer this runtime does not hold yet. */
   private acquire(): { held: boolean; listed: string[]; error: string | null } {
     const store = this.d.store!;
+    this.watching = false;
     if (this.role === "holder" && store.holds()) return { held: true, listed: [], error: null };
     let took = false;
     try {
@@ -818,12 +836,28 @@ export class WaitRuntime {
     }
     if (r.status === "none") return { held: true, listed: [], error: null };
     const armed: string[] = [];
-    this.seq = Math.max(this.seq, r.doc.seq);
-    for (const t of r.doc.timers) {
-      this.seq = Math.max(this.seq, Number(t.id.slice(1)));
-      if (this.waits.has(t.id)) continue;
-      this.waits.set(t.id, { id: t.id, kind: "timer", note: t.note, started: t.createdAt, nextAt: t.nextAt, zone: t.zone, ...(t.rule ? { schedule: { rule: t.rule, zone: t.zone, until: t.until } } : {}), handles: [], ghErrors: 0, ghFirstError: "" });
-      armed.push(t.id);
+    const notes: string[] = [];
+    this.seq = Math.max(this.seq, r.doc.seq, ...r.doc.timers.map((t) => Number(t.id.slice(1))));
+    // the file never arms more timers than wait.maxTimers: the rest are dropped with a notice
+    const max = this.d.limits().maxTimers ?? DEFAULT_MAX_TIMERS;
+    const stored = r.doc.timers.slice(0, max);
+    const extra = r.doc.timers.slice(max);
+    if (extra.length > 0) notes.push(`${extra.length} stored timer${extra.length === 1 ? "" : "s"} over wait.maxTimers (${max}) dropped: ${extra.map((t) => t.id).join(", ")}`);
+    for (const t of stored) {
+      let id = t.id;
+      const have = this.waits.get(id);
+      if (have?.kind === "timer") continue;
+      if (have) {
+        // an open event wait of this window has the id: the stored timer gets a fresh one, never dropped
+        id = `w${++this.seq}`;
+        notes.push(`stored timer ${t.id} runs as ${id} (${t.id} is an open ${have.kind} wait here)`);
+      }
+      this.waits.set(id, { id, kind: "timer", note: t.note, started: t.createdAt, nextAt: t.nextAt, zone: t.zone, ...(t.rule ? { schedule: { rule: t.rule, zone: t.zone, until: t.until } } : {}), handles: [], ghErrors: 0, ghFirstError: "" });
+      armed.push(id);
+    }
+    if (notes.length > 0) {
+      this.writeTimers();
+      this.d.notice?.(`${WAIT_TOOL}: ${notes.join("; ")}.`);
     }
     if (armed.length > 0) {
       this.d.trace({ event: "wait", decision: "restored", toolFamily: "timer" });
@@ -831,7 +865,7 @@ export class WaitRuntime {
       this.notify();
     }
     this.arm();
-    return { held: true, listed: r.doc.timers.map((t) => t.id), error: null };
+    return { held: true, listed: stored.map((t) => t.id), error: null };
   }
 
   /**
@@ -840,8 +874,16 @@ export class WaitRuntime {
    */
   restoreTimers(seqFloor: number): { ids: string[]; error: string | null } {
     const store = this.d.store;
-    if (!store || this.disposed || !store.exists()) return { ids: [], error: null };
+    if (!store || this.disposed) return { ids: [], error: null };
     this.seq = Math.max(this.seq, seqFloor);
+    if (!store.exists()) {
+      // another window may write the file later: this one then lists its timers and takes them over when that window closes
+      if (this.role === "free") {
+        this.watching = true;
+        this.arm();
+      }
+      return { ids: [], error: null };
+    }
     const a = this.acquire();
     if (a.held) return { ids: a.listed, error: a.error };
     return { ids: store.peek()?.timers.map((t) => t.id) ?? [], error: null };
@@ -1063,7 +1105,7 @@ export function registerWait(pi: ExtensionAPI, deps: { session: (ctx: ExtensionC
     const r = latestWaits((ctx.sessionManager.getBranch?.() ?? []) as unknown[], ctx.sessionManager.getSessionId());
     let listed = new Set<string>();
     let error: string | null = null;
-    if (ctx.mode !== "print" && ctx.mode !== "json" && storeOf(s).exists()) {
+    if (ctx.mode !== "print" && ctx.mode !== "json") {
       const floor = r.status === "ok" ? Math.max(0, ...r.waits.map((w) => Number(/^w(\d+)$/.exec(w.id)?.[1] ?? 0))) : 0;
       const res = ensureRuntime(s, ctx).restoreTimers(floor);
       listed = new Set(res.ids);
@@ -1142,6 +1184,7 @@ export function registerWait(pi: ExtensionAPI, deps: { session: (ctx: ExtensionC
         for (const id of ids) s.onStart?.({ kind: "timer", note: "" }, id);
       },
       note: (text) => pi.sendMessage({ customType: WAIT_NOTE_TYPE, content: text, display: true }, { triggerTurn: false }),
+      notice: sendNotice,
       storeError: (reason) => sendNotice(`${WAIT_TOOL}: timer file unreadable, timers not restored: ${reason}`),
       pressure: s.pressure,
       idle: s.idle,

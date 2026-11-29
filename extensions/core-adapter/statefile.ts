@@ -61,6 +61,8 @@ function tokenPid(token: string): number | null {
   return Number.isInteger(n) && n > 0 ? n : null;
 }
 
+/** An empty or unparsable timer lock younger than this may still be being written. */
+export const LOCK_WRITE_GRACE_MS = 10_000;
 /**
  * The lock of a session's timer file (waitstate.ts). Like takeLock, but a held lock counts as stale when its token's pid is not alive (a crashed
  * holder), when that pid is this process's own (`o.pid`) under another token (a runtime of this process before a /reload), or when it is older than
@@ -73,10 +75,14 @@ export function takeWaitLock(lock: string, now: number, o: { pid: number; alive:
     try {
       fs.writeFileSync(lock, token, { flag: "wx" });
       return token;
-    } catch {
+    } catch (err) {
+      // only a held lock means "another process"; any other create error (EACCES, EROFS, ...) is the caller's persist error
+      if ((err as NodeJS.ErrnoException)?.code !== "EEXIST") throw err;
       try {
         const held = tokenPid(fs.readFileSync(lock, "utf8"));
-        const stale = held === null || held === o.pid || !o.alive(held) || now - fs.statSync(lock).mtimeMs > o.staleMs;
+        const age = now - fs.statSync(lock).mtimeMs;
+        // an empty or unparsable lock may be one being written right now: it is abandoned only after a short grace
+        const stale = held === null ? age > LOCK_WRITE_GRACE_MS : held === o.pid || !o.alive(held) || age > o.staleMs;
         if (!stale) return null;
         fs.unlinkSync(lock);
       } catch {

@@ -17,6 +17,15 @@ export const MAX_AHEAD_MS = 3650 * DAY_MS;
 export const MAX_AHEAD_TEXT = "10 years (3650 days)";
 /** True when `ms` is an instant a Date can hold. */
 export const validInstant = (ms: number): boolean => Number.isFinite(ms) && Number.isFinite(new Date(ms).getTime());
+/** True for a daily firing time "HH:MM" on a 24-hour clock (00:00 to 23:59). */
+export const validTimeOfDay = (v: unknown): v is string => typeof v === "string" && /^\d{2}:\d{2}$/.test(v) && Number(v.slice(0, 2)) <= 23 && Number(v.slice(3)) <= 59;
+/** The longest wait note. */
+export const NOTE_MAX = 200;
+/** One line, control characters dropped, capped. */
+export function oneLine(v: unknown, max: number): string {
+  const s = typeof v === "string" ? v.replace(/[\u0000-\u001f\u007f]+/g, " ").trim() : "";
+  return s.length > max ? s.slice(0, max) : s;
+}
 /** `countDue` stops here; the count is then reported as `10000+`. */
 export const COUNT_CAP = 10_000;
 
@@ -259,7 +268,7 @@ export function parseTimerFields(p: TimerFields, now: number, defaultZone: strin
   let rule: Rule;
   let first: number | null = null;
   if (every === "day") {
-    if (typeof p.at !== "string" || !/^\d{2}:\d{2}$/.test(p.at) || Number(p.at.slice(0, 2)) > 23 || Number(p.at.slice(3)) > 59) return err(`every "day" needs at as "HH:MM" (24-hour clock), the daily firing time.`);
+    if (!validTimeOfDay(p.at)) return err(`every "day" needs at as "HH:MM" (24-hour clock), the daily firing time.`);
     let on: Weekday[] = [];
     if (p.on !== undefined) {
       if (!Array.isArray(p.on) || p.on.length === 0) return err(`on must be a list of mon, tue, wed, thu, fri, sat, sun.`);
@@ -300,6 +309,6 @@ export function parseTimerFields(p: TimerFields, now: number, defaultZone: strin
 export function validRule(r: unknown): r is Rule {
   if (!r || typeof r !== "object") return false;
   const x = r as Record<string, unknown>;
-  if (x.every === "day") return typeof x.at === "string" && /^\d{2}:\d{2}$/.test(x.at) && Array.isArray(x.on) && x.on.every((d) => (WEEKDAYS as readonly string[]).includes(d as string));
-  return x.every === "interval" && typeof x.ms === "number" && Number.isFinite(x.ms) && x.ms >= MIN_INTERVAL_MS && x.ms <= MAX_INTERVAL_MS && typeof x.anchor === "number" && Number.isFinite(x.anchor);
+  if (x.every === "day") return validTimeOfDay(x.at) && Array.isArray(x.on) && x.on.every((d) => (WEEKDAYS as readonly string[]).includes(d as string));
+  return x.every === "interval" && typeof x.ms === "number" && Number.isFinite(x.ms) && x.ms >= MIN_INTERVAL_MS && x.ms <= MAX_INTERVAL_MS && typeof x.anchor === "number" && validInstant(x.anchor);
 }
