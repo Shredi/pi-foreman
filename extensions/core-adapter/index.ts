@@ -7147,7 +7147,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       };
     }
     if (s.finishRefusals >= 2) {
-      const text = `pi-foreman: finished with ceremony incomplete: missing ${missing.join(", ")}${gateMode === "pass" && missing.includes("reviewer") ? openPathList(gates, { cwd: s.cwd }) : ""}`;
+      const text = `pi-foreman: finished with ceremony incomplete: missing ${missing.join(", ")}${gateMode === "pass" && missing.includes("reviewer") ? openPathList(gates, { cwd: s.cwd, own: await hsOwnRoot(s) }) : ""}`;
       s.trace?.emit({ event: "ceremony_incomplete", tier: s.ceremony.tier, missing: missing.join(",") });
       ctx.ui.notify(text, "warning");
       if (s.incompleteKey === stateKey) return undefined;

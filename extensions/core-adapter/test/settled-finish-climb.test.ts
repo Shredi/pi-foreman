@@ -1,4 +1,4 @@
-// Ledger finish-stale-checkouts item 3: the climb refusal (own checkout at FAIL, builder on its bottom rung) names the checkout in pass mode.
+// Ledger finish-stale-checkouts item 3: the climb refusal (own checkout at FAIL, builder on its bottom rung) adds no path sentence: the hint already gives the reason.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { r11Rig, reviewAllowOpts } from "./_r11rig.ts";
@@ -6,7 +6,7 @@ import { r11Rig, reviewAllowOpts } from "./_r11rig.ts";
 const FAIL = "Overall verdict: FAIL\n1. the parser drops the last line\n";
 const commands = new Map<string, { handler: (args: string, ctx: unknown) => Promise<void> }>();
 
-test("the climb refusal ends with the checkout without a standing PASS", async (t) => {
+test("the climb refusal for an own FAIL stays as before (the hint already gives the reason; no path sentence)", async (t) => {
   const roles = { explorer: { model: "fake/explorer" }, reviewer: { model: "fake/reviewer" }, builder: { model: "fake/builder", strong: { model: "fake/foreman" } } };
   const base = reviewAllowOpts();
   const a = await r11Rig(t, { default: "standard", revisionRounds: { standard: 1 } }, {
@@ -31,5 +31,6 @@ test("the climb refusal ends with the checkout without a standing PASS", async (
     content = (res?.entries ?? []).find((e) => e.customType === "pi-foreman-ceremony-gate")?.content ?? "";
   }
   assert.ok(a.events("finish_refused").some((e) => e.climb_available === true));
-  assert.match(content, /Relaunch the builder for the revision; it climbs to its strong rung\. Checkout without a standing PASS: .* \(last verdict FAIL\)\.$/, content);
+  assert.match(content, /Relaunch the builder for the revision; it climbs to its strong rung\.$/, content);
+  assert.doesNotMatch(content, /Checkout without a standing PASS/, content);
 });

@@ -169,17 +169,19 @@ export function standsFor(g: ReviewGates, roots: readonly (string | null)[]): bo
 
 /**
  * The sentence a finish refusal ends with when `openHint` named no path (a single open key that is `own` or the session-wide one, or none): the checkout without a standing PASS and why,
- * or that no PASS stands anywhere. "" when `openHint` already named the paths.
+ * or that no PASS stands anywhere. "" when `openHint` already named the paths or gave the reason (FAIL, revised).
  */
 export function openPathNote(g: ReviewGates, o: { cwd: string; own: string }): string {
   const open = openRoots(g);
   if (open.length === 0) return "No reviewer PASS stands in any checkout.";
-  if (open.length === 1 && (open[0] === SESSION_WIDE || open[0] === o.own)) return `Checkout without a standing PASS: ${pathName(open[0], o.cwd)} (${reasonOf(g[open[0]])}).`;
+  if (open.length === 1 && (open[0] === SESSION_WIDE || open[0] === o.own) && openHint(g, o) === "") return `Checkout without a standing PASS: ${pathName(open[0], o.cwd)} (${reasonOf(g[open[0]])}).`;
   return "";
 }
 
 /** The checkouts without a standing PASS as one parenthesised list for the "ceremony incomplete" text (leading space); none open: that no PASS stands anywhere. */
-export function openPathList(g: ReviewGates, o: { cwd: string }): string {
+export function openPathList(g: ReviewGates, o: { cwd: string; own: string }): string {
   const open = openRoots(g);
-  return open.length === 0 ? " (No reviewer PASS stands in any checkout.)" : ` (checkouts without a standing PASS: ${open.map((k) => pathName(k, o.cwd)).join(", ")})`;
+  if (open.length === 0) return " (No reviewer PASS stands in any checkout.)";
+  if (open.length === 1 && (open[0] === SESSION_WIDE || open[0] === o.own) && openHint(g, o) !== "") return "";
+  return ` (checkouts without a standing PASS: ${open.map((k) => pathName(k, o.cwd)).join(", ")})`;
 }

@@ -45,6 +45,16 @@ test("openPathNote / openPathList: the own checkout, the session-wide one, none;
   assert.equal(openPathList({}, o), " (No reviewer PASS stands in any checkout.)");
 });
 
+test("openPathNote / openPathList: an own or session-wide entry whose hint already gives a reason adds nothing", () => {
+  const o = { cwd: "/p", own: "/p" };
+  const FAIL = { last: "fail", revised: false, failAt: 1 } as const;
+  const REV = { last: "pass", revised: true } as const;
+  for (const g of [{ "/p": { ...FAIL } }, { "": { ...FAIL } }, { "/p": { ...REV } }]) {
+    assert.equal(openPathNote(g, o), "");
+    assert.equal(openPathList(g, o), "");
+  }
+});
+
 // ---------------------------------------------------------------- T8: the git fact
 
 function repo(t: { after(fn: () => void): void }) {
