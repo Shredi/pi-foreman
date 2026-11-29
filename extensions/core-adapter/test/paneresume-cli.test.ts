@@ -213,7 +213,7 @@ test("an invalid HC_TERMINAL_ID exits silently without touching any file; usage 
   assert.equal(JSON.stringify(fs.readdirSync(panesDir(r.agentDir))), before);
   assert.deepEqual<string[]>(r.out, []);
   for (const bad of [[], ["--shell-pid"], ["--shell-pid", "x"], ["--shell-pid", "0"], ["--shell-pid", "5", "extra"]]) assert.equal(await runPaneResume(bad, r.deps()), 2, bad.join(" "));
-  assert.match(r.out.at(-1) as string, /^usage: foreman pane-resume --shell-pid <pid> \[--emit-fd <n> \[--emit-shell posix\|fish\]\]$/);
+  assert.match(r.out.at(-1) as string, /^usage: foreman pane-resume --shell-pid <pid> \[--emit-fd <n>\]$/);
 });
 
 test("a sessionId outside the pattern clears the note without building a lock path", async (t) => {

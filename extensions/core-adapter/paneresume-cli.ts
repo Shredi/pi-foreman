@@ -12,7 +12,7 @@ import { agentDirFlag } from "./harnessid.mjs";
 import { COUNTDOWN_MS, HC_GET_TIMEOUT_MS, TERMINAL_RE, buildSpawnEnv, decideResume, deleteNote, dropLock, hcGet, pidAlive, readLiveRecord, readLiveStartedMs, readNoteRaw, readResumeSetting, readSessionFile, takeLock, validateNote } from "./paneresume-core.ts";
 import type { Decision, LaunchKeys, PaneNote } from "./paneresume-core.ts";
 
-export const USAGE = "usage: foreman pane-resume --shell-pid <pid> [--emit-fd <n> [--emit-shell posix|fish]]";
+export const USAGE = "usage: foreman pane-resume --shell-pid <pid> [--emit-fd <n>]";
 /** Exit code for "kept, check again at the next prompt": the hook removes its marker on it. */
 export const RECHECK_EXIT = 75;
 /** Exit code for "the resume line went to the emit fd": the shell runs it as its own command (setup/resume-hook.mjs). */
@@ -244,7 +244,6 @@ const handLine = (name: string | null, id: string, agentDir: string): string => 
 const SAFE_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const CONTROL = /[\u0000-\u001f\u007f]/;
 const sq = (v: string): string => `'${v.replace(/'/g, `'\\''`)}'`;
-const fq = (v: string): string => `'${v.replace(/\\/g, "\\\\").replace(/'/g, "\\'")}'`;
 
 export interface ResumeLineInput {
   cwd: string;
@@ -256,7 +255,6 @@ export interface ResumeLineInput {
   /** The env Pi gets (`buildSpawnEnv`). */
   spawnEnv: Record<string, string>;
   agentDir: string;
-  shell: "posix" | "fish";
 }
 
 /**
@@ -272,30 +270,27 @@ export function resumeLine(i: ResumeLineInput): string | null {
   const keys = [...unset, ...Object.keys(set)];
   if (keys.some((k) => !SAFE_KEY.test(k))) return null;
   if ([i.cwd, i.sessionFile, i.piPath, ...Object.values(set)].some((v) => CONTROL.test(v))) return null;
-  const q = i.shell === "fish" ? fq : sq;
+  const q = sq;
   const env = ["command env", ...unset.flatMap((k) => ["-u", k]), ...Object.keys(set).sort().map((k) => `${k}=${q(set[k]!)}`), q(i.piPath), "--session", q(i.sessionFile)].join(" ");
-  return `builtin cd -- ${q(i.cwd)} ${i.shell === "fish" ? "; and" : "&&"} ${env}`;
+  return `builtin cd -- ${q(i.cwd)} && ${env}`;
 }
 
-type Parsed = { shellPid: number; emitFd: number | null; emitShell: "posix" | "fish" } | null;
+type Parsed = { shellPid: number; emitFd: number | null } | null;
 
-/** `--shell-pid <pid>` with optional `--emit-fd <n>` and (only with it) `--emit-shell posix|fish`; null on anything else. */
+/** `--shell-pid <pid>` with optional `--emit-fd <n>` null on anything else. */
 function parseArgs(argv: string[]): Parsed {
   const seen: Record<string, string> = {};
-  if (argv.length % 2 !== 0 || argv.length > 6) return null;
+  if (argv.length % 2 !== 0 || argv.length > 4) return null;
   for (let n = 0; n < argv.length; n += 2) {
     const k = argv[n]!;
-    if (!["--shell-pid", "--emit-fd", "--emit-shell"].includes(k) || k in seen) return null;
+    if (!["--shell-pid", "--emit-fd"].includes(k) || k in seen) return null;
     seen[k] = argv[n + 1]!;
   }
   const pid = seen["--shell-pid"];
   if (pid === undefined || !/^\d{1,10}$/.test(pid) || Number(pid) <= 0) return null;
   const fd = seen["--emit-fd"];
-  if (fd === undefined && "--emit-shell" in seen) return null;
   if (fd !== undefined && !/^\d{1,4}$/.test(fd)) return null;
-  const sh = seen["--emit-shell"] ?? "posix";
-  if (sh !== "posix" && sh !== "fish") return null;
-  return { shellPid: Number(pid), emitFd: fd === undefined ? null : Number(fd), emitShell: sh };
+  return { shellPid: Number(pid), emitFd: fd === undefined ? null : Number(fd) };
 }
 
 /** The command: 0 on every outcome the hook should ignore, RECHECK_EXIT for a keep to decide again, Pi's exit code after a restart, 2 on a usage error. */
@@ -373,7 +368,7 @@ export async function runPaneResume(argv: string[], over: Partial<PaneResumeDeps
     const shellEnv: Env = { ...d.env };
     delete shellEnv.PI_FOREMAN_SHELL_PATH;
     if (shellPath !== undefined) shellEnv.PATH = shellPath;
-    const line = resumeLine({ cwd: note.cwd, sessionFile: note.sessionFile, piPath: d.findOnPath("pi", spawnEnv) ?? "pi", shellEnv, spawnEnv, agentDir, shell: args.emitShell });
+    const line = resumeLine({ cwd: note.cwd, sessionFile: note.sessionFile, piPath: d.findOnPath("pi", spawnEnv) ?? "pi", shellEnv, spawnEnv, agentDir });
     if (line !== null) {
       try {
         d.writeFd(args.emitFd, `${line}\n`);

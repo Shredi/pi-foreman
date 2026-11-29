@@ -1,4 +1,4 @@
-// The resume block in emit mode run by real shells in a pseudo terminal (skipped for a shell, or the pseudo terminal helper, that is not installed):
+// The resume block of zsh and bash in emit mode run by real shells in a pseudo terminal (skipped for a shell, or the pseudo terminal helper, that is not installed):
 // `foreman pane-resume --emit-fd 3` answers with one command line on fd 3 and exit 76; the shell must run it as its own job, so the restarted Pi is
 // the foreground program of the terminal (its pid == its process group == the terminal's foreground group). The foreman here is a stub that writes
 // the line; the Pi is a stub that records pid, pgid, tpgid, the env and the directory. No node process starts.
@@ -31,8 +31,8 @@ function world(flavor, { pre = "", post = "", exit = 76 } = {}) {
   const fakePi = path.join(base, "fake-pi");
   fs.writeFileSync(fakePi, `#!/bin/sh\nset -- $(ps -o pgid=,tpgid= -p $$)\necho "pid=$$ pgid=$1 tpgid=$2 foo=$FOO cwd=$PWD args=$PI_ARGS" >> "${out}"\n`, { mode: 0o755 });
   const stub = path.join(base, "foreman");
-  const run = (join) => `builtin cd -- '${proj}' ${join} command env FOO=1 PI_ARGS=x '${fakePi}' --session x`;
-  const body = exit === 76 ? `case "$*" in *--emit-shell\\ fish*) printf '%s\\n' "${run("; and")}" >&3 ;; *) printf '%s\\n' "${run("&&")}" >&3 ;; esac\nexit 76\n` : `exit ${exit}\n`;
+  const line = `builtin cd -- '${proj}' && command env FOO=1 PI_ARGS=x '${fakePi}' --session x`;
+  const body = exit === 76 ? `printf '%s\\n' "${line}" >&3\nexit 76\n` : `exit ${exit}\n`;
   fs.writeFileSync(stub, `#!/bin/sh\n${body}`, { mode: 0o755 });
   const agentDir = path.join(base, "agent");
   fs.mkdirSync(path.join(agentDir, "pi-foreman", "state", "panes"), { recursive: true });
@@ -67,7 +67,7 @@ const fields = (line) => Object.fromEntries(line.split(" ").map((kv) => kv.split
 
 const QUIT = "__quit() { BUFFER=exit; zle .accept-line; }\nzle -N __quit\nbindkey '^X' __quit\n"; // Ctrl-X leaves the shell without running what is on the command line
 
-for (const name of ["zsh", "bash", "fish"]) {
+for (const name of ["zsh", "bash"]) {
   const skip = skipFor(name);
   const tmp = (t, w) => t.after(() => fs.rmSync(w.base, { recursive: true, force: true }));
 
@@ -77,29 +77,23 @@ for (const name of ["zsh", "bash", "fish"]) {
     const r = start(name, w, `${histCmd(name, w)}\nexit\n`);
     assert.equal(r.pi.length, 1, r.out);
     const f = fields(r.pi[0]);
-    // fish runs the line from its prompt event, where it cannot hand the terminal to a new job group (commandline is not settable there either): Pi stays in the shell's own foreground group
-    if (name === "fish") assert.equal(f.pgid, f.tpgid, `fish: the job shares the terminal's foreground group: ${r.out}`);
-    else {
-      assert.equal(f.pid, f.pgid, `pid ${f.pid} is its own process group leader: ${r.out}`);
-      assert.equal(f.pgid, f.tpgid, `its group is the terminal's foreground group: ${r.out}`);
-    }
+    assert.equal(f.pid, f.pgid, `pid ${f.pid} is its own process group leader: ${r.out}`);
+    assert.equal(f.pgid, f.tpgid, `its group is the terminal's foreground group: ${r.out}`);
     assert.equal(f.foo, "1");
     assert.equal(r.pi[0].includes(`cwd=${w.proj}`), true, r.pi[0]);
-    // `history append` exists from fish 4.0; older fish gets no history entry
-    const oldFish = name === "fish" && Number(String(spawnSync("fish", ["--version"], { encoding: "utf8" }).stdout).match(/(\d+)\./)?.[1] ?? 0) < 4;
-    if (!oldFish) assert.match(r.hist, /command env FOO=1 PI_ARGS=x .*fake-pi' --session x/, "the resume line is in the history");
+    assert.match(r.hist, /command env FOO=1 PI_ARGS=x .*fake-pi' --session x/, "the resume line is in the history");
   });
 
   test(`${name}: exit 0 with no line leaves the shell alive and runs nothing`, { skip }, (t) => {
     const w = world(name, { exit: 0 });
     tmp(t, w);
-    const r = start(name, w, `${name === "fish" ? "echo alive-(math 1+1)" : "echo alive-$((1+1))"}\nexit\n`);
+    const r = start(name, w, `echo alive-$((1+1))\nexit\n`);
     assert.deepEqual(r.pi, []);
     assert.match(r.out, /alive-2/);
   });
 
   test(`${name}: a user rc with nounset and noclobber sees no error and the line still runs`, { skip }, (t) => {
-    const pre = { bash: "set -u -C\n", zsh: "setopt nounset noclobber\n", fish: "" }[name];
+    const pre = { bash: "set -u -C\n", zsh: "setopt nounset noclobber\n" }[name];
     const w = world(name, { pre });
     tmp(t, w);
     const r = start(name, w, "exit\n");
@@ -136,14 +130,31 @@ test("zsh: a plugin that replaces zle-line-init after the block makes the next p
   assert.match(r.out, /builtin cd -- '.*proj dir' && command env FOO=1/);
 });
 
-test("the Git Bash and PowerShell blocks are byte-identical to the renders before the emit mode (stored copy)", () => {
+test("the fish, Git Bash and PowerShell blocks are byte-identical to the renders before the emit mode (stored copy of main's render)", () => {
   const stored = JSON.parse(fs.readFileSync(path.join(HERE, "fixtures", "resume-block-windows-flavors.json"), "utf8"));
   for (const ad of [null, "/custom/agent dir"]) {
     const sfx = ad ? "-dir" : "";
+    assert.equal(renderResumeBlock({ bin: "/opt/f oo/it's/foreman", flavor: "fish", agentDir: ad }), stored[`fish${sfx}`]);
     assert.equal(renderResumeBlock({ bin: "C:/foreman/bin/foreman", flavor: "gitbash", agentDir: ad }), stored[`gitbash${sfx}`]);
     assert.equal(renderResumeBlock({ bin: "C:\\foreman\\bin\\foreman", flavor: "powershell", agentDir: ad }), stored[`powershell${sfx}`]);
   }
-  assert.doesNotMatch(stored.gitbash, /emit-fd/);
+  for (const k of Object.keys(stored)) assert.doesNotMatch(stored[k], /emit-fd/, k);
+});
+
+// fish keeps the old start (the foreman call runs the restart itself): the second fish start in the same HOME must call the foreman just like the first
+// (the emit-mode block of an earlier revision failed from the second start with EBADF and restarted nothing)
+test("fish: the old start; started twice in the same HOME, each start calls the foreman once with --shell-pid only", { skip: skipFor("fish") }, (t) => {
+  const w = world("fish", { exit: 0 });
+  t.after(() => fs.rmSync(w.base, { recursive: true, force: true }));
+  const calls = path.join(w.base, "calls");
+  fs.writeFileSync(w.stub, `#!/bin/sh\necho "$*" >> "${calls}"\nexit 0\n`, { mode: 0o755 });
+  for (let n = 1; n <= 2; n++) {
+    const r = start("fish", w, "exit\n");
+    const got = fs.readFileSync(calls, "utf8").trim().split("\n");
+    assert.equal(got.length, n, `start ${n}: ${r.out}`);
+    assert.match(got[n - 1], /^pane-resume --shell-pid \d+$/);
+    assert.doesNotMatch(r.out, /Failed to execute|unknown error number/);
+  }
 });
 
 // Hostile line: quote, backslash, `\c`, `\t` and an injection attempt in a value and in the directory. zsh `print` without -r would read the backslash

@@ -18,32 +18,30 @@ const SID = "11111111-2222-3333-4444-555555555555";
 const base = { cwd: "/w/proj", sessionFile: "/a/s.jsonl", piPath: "/n/bin/pi", shellEnv: { PATH: "/usr/bin" }, spawnEnv: { PATH: "/usr/bin" }, agentDir: "/a" };
 
 test("resumeLine posix: cd, env with the delta, sorted assignments, PI_CODING_AGENT_DIR always, the absolute pi", () => {
-  const line = resumeLine({ ...base, shell: "posix", shellEnv: { PATH: "/usr/bin", PI_FOREMAN_HANDOFF_DIR: "/h", KEEP: "1" }, spawnEnv: { PATH: "/usr/bin", KEEP: "1", PI_FOREMAN_RESUMED: "123", ZED: "z" } });
+  const line = resumeLine({ ...base, shellEnv: { PATH: "/usr/bin", PI_FOREMAN_HANDOFF_DIR: "/h", KEEP: "1" }, spawnEnv: { PATH: "/usr/bin", KEEP: "1", PI_FOREMAN_RESUMED: "123", ZED: "z" } });
   assert.equal(line, "builtin cd -- '/w/proj' && command env -u PI_FOREMAN_HANDOFF_DIR PI_CODING_AGENT_DIR='/a' PI_FOREMAN_RESUMED='123' ZED='z' '/n/bin/pi' --session '/a/s.jsonl'");
 });
 
-test("resumeLine quotes quote, space, $, backslash and ! for posix and fish", () => {
+test("resumeLine quotes quote, space, $, backslash and ! for posix", () => {
   const nasty = "it's a $HOME \\ !x";
-  const posix = resumeLine({ ...base, shell: "posix", cwd: `/w/${nasty}`, sessionFile: `/s/${nasty}.jsonl`, spawnEnv: { PATH: "/usr/bin", V: nasty } });
+  const posix = resumeLine({ ...base, cwd: `/w/${nasty}`, sessionFile: `/s/${nasty}.jsonl`, spawnEnv: { PATH: "/usr/bin", V: nasty } });
   assert.equal(posix, `builtin cd -- '/w/it'\\''s a $HOME \\ !x' && command env PI_CODING_AGENT_DIR='/a' V='it'\\''s a $HOME \\ !x' '/n/bin/pi' --session '/s/it'\\''s a $HOME \\ !x.jsonl'`);
-  const fish = resumeLine({ ...base, shell: "fish", cwd: `/w/${nasty}`, sessionFile: `/s/${nasty}.jsonl`, spawnEnv: { PATH: "/usr/bin", V: nasty } });
-  assert.equal(fish, `builtin cd -- '/w/it\\'s a $HOME \\\\ !x' ; and command env PI_CODING_AGENT_DIR='/a' V='it\\'s a $HOME \\\\ !x' '/n/bin/pi' --session '/s/it\\'s a $HOME \\\\ !x.jsonl'`);
 });
 
 test("resumeLine: a PATH that differs from the shell's is assigned; an equal one is not; a custom agent dir is named", () => {
-  const diff = resumeLine({ ...base, shell: "posix", shellEnv: { PATH: "/usr/bin" }, spawnEnv: { PATH: "/nvm/bin:/usr/bin" }, agentDir: "/my agent" });
+  const diff = resumeLine({ ...base, shellEnv: { PATH: "/usr/bin" }, spawnEnv: { PATH: "/nvm/bin:/usr/bin" }, agentDir: "/my agent" });
   assert.match(diff as string, / PATH='\/nvm\/bin:\/usr\/bin' /);
   assert.match(diff as string, /PI_CODING_AGENT_DIR='\/my agent'/);
-  assert.doesNotMatch(resumeLine({ ...base, shell: "posix" }) as string, / PATH=/);
+  assert.doesNotMatch(resumeLine(base) as string, / PATH=/);
 });
 
 test("resumeLine: an odd key or a control character gives null (the caller starts Pi itself)", () => {
-  assert.equal(resumeLine({ ...base, shell: "posix", spawnEnv: { PATH: "/usr/bin", "BAD-KEY": "1" } }), null);
-  assert.equal(resumeLine({ ...base, shell: "posix", shellEnv: { PATH: "/usr/bin", "A B": "1" } }), null, "an unset key is checked too");
-  assert.equal(resumeLine({ ...base, shell: "posix", spawnEnv: { PATH: "/usr/bin", V: "a\nb" } }), null);
-  assert.equal(resumeLine({ ...base, shell: "fish", cwd: "/w/a\nb" }), null);
-  assert.equal(resumeLine({ ...base, shell: "posix", sessionFile: "/a/\u0007.jsonl" }), null);
-  assert.equal(resumeLine({ ...base, shell: "posix", piPath: "/n/\u007fpi" }), null);
+  assert.equal(resumeLine({ ...base, spawnEnv: { PATH: "/usr/bin", "BAD-KEY": "1" } }), null);
+  assert.equal(resumeLine({ ...base, shellEnv: { PATH: "/usr/bin", "A B": "1" } }), null, "an unset key is checked too");
+  assert.equal(resumeLine({ ...base, spawnEnv: { PATH: "/usr/bin", V: "a\nb" } }), null);
+  assert.equal(resumeLine({ ...base, cwd: "/w/a\nb" }), null);
+  assert.equal(resumeLine({ ...base, sessionFile: "/a/\u0007.jsonl" }), null);
+  assert.equal(resumeLine({ ...base, piPath: "/n/\u007fpi" }), null);
 });
 
 test("buildSpawnEnv never hands PI_FOREMAN_SHELL_PATH to Pi", () => {
@@ -111,10 +109,10 @@ test("emit: the line goes to the fd, exit 76, the note is deleted, the lock drop
   assert.equal(fs.existsSync(lockPath(r)), false);
 });
 
-test("emit: the fish flavor writes the fish line; pi falls back to the bare name when none is found on the PATH", async (t) => {
+test("emit: pi falls back to the bare name when none is found on the PATH", async (t) => {
   const r = rig(t);
-  assert.equal(await runPaneResume([...ARGV, "--emit-shell", "fish"], r.deps({ findOnPath: () => null })), EMIT_EXIT);
-  assert.match(r.writes[0].data, /^builtin cd -- '.*' ; and command env .* 'pi' --session '.*'\n$/);
+  assert.equal(await runPaneResume(ARGV, r.deps({ findOnPath: () => null })), EMIT_EXIT);
+  assert.match(r.writes[0].data, /^builtin cd -- '.*' && command env .* 'pi' --session '.*'\n$/);
 });
 
 test("emit: an odd env key falls back to the spawn path (Pi runs, nothing written)", async (t) => {

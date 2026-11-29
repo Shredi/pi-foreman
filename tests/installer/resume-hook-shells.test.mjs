@@ -66,7 +66,7 @@ for (const [name, start] of Object.entries(shells)) {
     t.after(() => fs.rmSync(w.base, { recursive: true, force: true }));
     const r = start(w);
     assert.equal(r.marker.length, 1, r.out);
-    assert.match(r.marker[0], name === "fish" ? /^pane-resume --shell-pid \d+ --emit-fd 3 --emit-shell fish$/ : /^pane-resume --shell-pid \d+ --emit-fd 3$/);
+    assert.match(r.marker[0], name === "fish" ? /^pane-resume --shell-pid \d+$/ : /^pane-resume --shell-pid \d+ --emit-fd 3$/);
   });
 
   test(`${name}: no HC_TERMINAL_ID, no note, or a missing bin/foreman: nothing runs and nothing is printed`, { skip }, (t) => {
