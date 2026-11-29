@@ -3736,11 +3736,11 @@ def remove_closed_worktree(adir, entry, live):
         if not branch or branch == "HEAD" or safe_ops.is_default_branch(cwd, branch, cfg["baseBranch"]):
             return None
         handoff = entry.get("handoff") if isinstance(entry.get("handoff"), str) and os.path.isabs(entry["handoff"]) else None
-        tracked = safe_ops.workflow_tracked(cwd)  # tracked files keep the old rules: no archive, no handoff needed
-        if not handoff and not tracked and os.path.lexists(os.path.join(cwd, ".workflow")):
+        plain = safe_ops.workflow_archivable(cwd)  # tracked files or another case keep the old rules: no archive, no handoff needed
+        if not handoff and plain:
             return "no handoff dir for the .workflow/ archive"
-        chk = safe_ops.check_worktree(cwd, cwd, cfg, top_level=(".workflow",) if handoff and not tracked else ())
-        if handoff and not tracked:  # only a complete copy in the fixed `<handoff>/workflow` lets the folder go (a retry overwrites the same files)
+        chk = safe_ops.check_worktree(cwd, cwd, cfg, top_level=(".workflow",) if handoff and plain else (), archive_workflow=True)
+        if handoff and plain:  # only a complete copy in the fixed `<handoff>/workflow` lets the folder go (a retry overwrites the same files)
             try:
                 safe_ops.archive_before_remove(chk, os.path.join(os.path.realpath(handoff), "workflow"))
             except safe_ops.Precondition as e:

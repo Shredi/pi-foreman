@@ -716,14 +716,15 @@ def workflow_has_git(root):
     return None
 
 
-def check_worktree(cwd, raw, cfg, verified_merged=False, top_level=()):
+def check_worktree(cwd, raw, cfg, verified_merged=False, top_level=(), archive_workflow=False):
     """Every worktree_remove precondition for `raw` (relative to `cwd`); raises Precondition.
 
     `cfg` is an ops_config() result. Returns {target, main_dir, branch, head} for remove_worktree.
     `verified_merged`: the caller verified (host PR MERGED, head ref and tip equal) that HEAD is merged, so
     `not_merged` does not apply (a squash merge leaves the tip outside the base); every other check stays.
     `top_level`: names of ignored paths that count as disposable only at the worktree's top level (not as any component).
-    A `.workflow/` with tracked files is never exempt (the old rules apply).
+    `archive_workflow`: the caller archives `.workflow/` (op_worktree_remove, the reaper): the exemption then holds only for an
+    exact-case, untracked `.workflow` (see workflow_archivable); default False keeps the base behaviour.
     """
     try:
         workspace_root(cwd)
@@ -736,7 +737,7 @@ def check_worktree(cwd, raw, cfg, verified_merged=False, top_level=()):
     if not isinstance(raw, str) or not raw.strip() or "\0" in raw:
         raise Precondition("bad_request", "path must be a non-empty path")
     target = os.path.realpath(os.path.join(cwd, raw))
-    if ".workflow" in top_level and os.path.isdir(target) and workflow_tracked(target):
+    if archive_workflow and ".workflow" in top_level and os.path.isdir(target) and not workflow_archivable(target):
         top_level = tuple(x for x in top_level if x != ".workflow")
     items = None
     if os.path.isdir(target):
@@ -880,8 +881,20 @@ def _link_in_dest(dest, rel):
 
 def workflow_tracked(target):
     """True when the git index of the worktree `target` has files under `.workflow/`."""
-    code, out, _ = git(["ls-files", "-z", "--", ".workflow"], target)
-    return code == 0 and bool(out.strip("\0"))
+    code, out, _ = git(["ls-files", "-z"], target)  # no pathspec magic (hardening is literal): compare the top-level names
+    if code != 0:
+        return False
+    fold = (lambda t: t.lower()) if CASE_INSENSITIVE else (lambda t: t)  # a case variant is the same folder on such a disk
+    return any(fold(rec.split("/", 1)[0]) == ".workflow" for rec in out.split("\0") if "/" in rec)
+
+
+def workflow_archivable(target):
+    """True when `target` has a top-level entry named exactly `.workflow` and no tracked file under any case of it."""
+    try:
+        exact = ".workflow" in os.listdir(target)
+    except OSError:
+        return False
+    return exact and not workflow_tracked(target)
 
 
 def archive_workflow(ws, dest, since=None, ledger=None, budget=None):
@@ -993,7 +1006,7 @@ def archive_before_remove(chk, dest):
     something out refuses (`worktree_dirty`) with the copy kept and nothing removed."""
     target = chk["target"]
     src = os.path.join(target, ".workflow")
-    if not os.path.lexists(src) or workflow_tracked(target):  # tracked files keep the old rules: no archive, no exemption
+    if not workflow_archivable(target):  # tracked files or another case keep the old rules: no archive, no exemption
         return None
     if is_link(src) or not os.path.isdir(src):
         raise Precondition("worktree_dirty", "the .workflow/ archive needs a plain folder")
@@ -1026,7 +1039,7 @@ def op_worktree_remove(req):
     top = (".workflow",) if archive else ()
     sha = req.get("verifiedMerged")
     if not sha:
-        chk = check_worktree(req.get("cwd"), args.get("path"), cfg, top_level=top)
+        chk = check_worktree(req.get("cwd"), args.get("path"), cfg, top_level=top, archive_workflow=bool(archive))
         done = archive_before_remove(chk, archive) if archive else None
         result = remove_worktree(chk)
     else:
@@ -1036,7 +1049,7 @@ def op_worktree_remove(req):
         if not isinstance(vb, str) or not vb:
             raise Precondition("bad_request", "verifiedMerged needs verifiedBranch")
         cwd = req.get("cwd")
-        chk = check_worktree(cwd, args.get("path"), cfg, verified_merged=True, top_level=top)
+        chk = check_worktree(cwd, args.get("path"), cfg, verified_merged=True, top_level=top, archive_workflow=bool(archive))
         branch = chk["branch"]
         if not branch or is_default_branch(chk["main_dir"], branch, cfg["baseBranch"]):
             raise Precondition("default_branch", "the verified-merged fact never removes the default branch")
