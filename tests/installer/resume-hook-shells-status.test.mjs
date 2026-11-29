@@ -26,6 +26,9 @@ const AFTER = {
   fish: "function __show_rc --on-event fish_prompt\n    echo RC=$status\nend\n",
 };
 
+// the status-7 command: fish rejects `(exit 7)` (a command substitution in command position), so it runs a child that exits 7
+const SEVEN = { bash: "(exit 7)", zsh: "(exit 7)", fish: "sh -c 'exit 7'" };
+
 function run(flavor, withNote) {
   const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pf-hook-st-")));
   const marker = path.join(base, "marker");
@@ -43,7 +46,7 @@ function run(flavor, withNote) {
   if (flavor === "bash") argv = ["bash", "--noprofile", "--rcfile", rc, "-i"];
   else if (flavor === "zsh") {
     fs.copyFileSync(rc, path.join(base, ".zshrc"));
-    argv = ["zsh", "-i"];
+    argv = ["zsh", "--no-globalrcs", "-i"]; // no /etc/zsh/zshrc: Debian's compinit asks about insecure directories and eats typed input
     env.ZDOTDIR = base;
   } else {
     const dir = path.join(base, "cfg", "fish", "conf.d");
@@ -52,7 +55,7 @@ function run(flavor, withNote) {
     argv = ["fish", "-i"];
     env.XDG_CONFIG_HOME = path.join(base, "cfg");
   }
-  const r = spawnSync(PYTHON, ["-I", PTY, "false\n(exit 7)\ntrue\nexit\n", ...argv], { encoding: "utf8", env });
+  const r = spawnSync(PYTHON, ["-I", PTY, `false\n${SEVEN[flavor]}\ntrue\nexit\n`, ...argv], { encoding: "utf8", env });
   const calls = fs.existsSync(marker) ? fs.readFileSync(marker, "utf8").trim().split("\n").filter(Boolean).length : 0;
   fs.rmSync(base, { recursive: true, force: true });
   return { seen: [...r.stdout.matchAll(/RC=(\d+)/g)].map((m) => m[1]), out: r.stdout, calls };

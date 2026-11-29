@@ -37,7 +37,7 @@ function run(flavor, input) {
   if (flavor === "bash") argv = ["bash", "--noprofile", "--rcfile", rc, "-i"];
   else if (flavor === "zsh") {
     fs.copyFileSync(rc, path.join(base, ".zshrc"));
-    argv = ["zsh", "-i"];
+    argv = ["zsh", "--no-globalrcs", "-i"]; // no /etc/zsh/zshrc: Debian's compinit asks about insecure directories and eats typed input
     env.ZDOTDIR = base;
   } else {
     const dir = path.join(base, "cfg", "fish", "conf.d");

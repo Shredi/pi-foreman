@@ -53,7 +53,8 @@ const shells = {
   gitbash: (w, env) => interactive(w, ["bash", "--noprofile", "--rcfile", w.rc, "-i"], env),
   zsh: (w, env) => {
     fs.copyFileSync(w.rc, path.join(w.base, ".zshrc"));
-    return interactive(w, ["zsh", "-i"], { ZDOTDIR: w.base, ...env });
+    // no /etc/zsh/zshrc: Debian's compinit asks about insecure directories and eats typed input
+    return interactive(w, ["zsh", "--no-globalrcs", "-i"], { ZDOTDIR: w.base, ...env });
   },
   fish: (w, env) => {
     const dir = path.join(w.base, "cfg", "fish", "conf.d");
