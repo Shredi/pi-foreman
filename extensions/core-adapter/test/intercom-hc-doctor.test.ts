@@ -188,3 +188,43 @@ test("remoteArgvProblem follows pi-intercom's rule", () => {
   assert.ok(remoteArgvProblem(["  "]));
   assert.ok(remoteArgvProblem("pi-intercom"));
 });
+
+test("a connected machine (hc state connected, as the real hc reports it) is tested", async () => {
+  const r = rig(HC, ls([{ name: "peer", state: "connected" }], () => envelope('{"ok":true}\n')));
+  try {
+    assert.deepEqual(await intercomHcDoctor(r.dir, {}, r.spawner), ["OK   intercom relay on peer: started and answered"]);
+    assert.equal(r.calls.filter((c) => c.args[0] === "exec").length, 1);
+  } finally {
+    r.done();
+  }
+});
+
+test("a pretty-printed multi-line ok:true reply (what pi-intercom list --json prints) is OK", async () => {
+  const pretty = `${JSON.stringify({ ok: true, sessions: [] }, null, 2)}\n`;
+  const r = rig(HC, ls([up("peer")], () => envelope(pretty)));
+  try {
+    assert.deepEqual(await intercomHcDoctor(r.dir, {}, r.spawner), ["OK   intercom relay on peer: started and answered"]);
+  } finally {
+    r.done();
+  }
+});
+
+test("a pretty-printed multi-line ok:false reply is OK with the no-broker note", async () => {
+  const pretty = `${JSON.stringify({ ok: false, error: "no broker" }, null, 2)}\n`;
+  const r = rig(HC, ls([up("peer")], () => envelope(pretty, { code: 1 })));
+  try {
+    const out = await intercomHcDoctor(r.dir, {}, r.spawner);
+    assert.match(out[0], /^OK   intercom relay on peer: started, but no Pi broker answered there/);
+  } finally {
+    r.done();
+  }
+});
+
+test("a reply with a non-JSON line before the last JSON line still parses through the last-line fallback", async () => {
+  const r = rig(HC, ls([up("peer")], () => envelope("a warning line\n{\"ok\":true}\n")));
+  try {
+    assert.deepEqual(await intercomHcDoctor(r.dir, {}, r.spawner), ["OK   intercom relay on peer: started and answered"]);
+  } finally {
+    r.done();
+  }
+});

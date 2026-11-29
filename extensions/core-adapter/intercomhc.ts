@@ -51,12 +51,17 @@ function verdictOf(r: SpawnResult): Verdict {
   }
   if (!env || !("code" in env)) return { kind: "fail", why: `hc: ${hcDetail(r.stderr) || `exit ${r.code}`}` };
   if (env.timed_out === true) return { kind: "fail", why: "hc: the relay did not answer in time" };
-  const lines = b64(env.stdout).split(/\r?\n/).filter((l) => l.trim());
+  const text = b64(env.stdout).trim();
+  const lines = text.split(/\r?\n/).filter((l) => l.trim());
   let reply: unknown;
   try {
-    reply = JSON.parse(lines[lines.length - 1] ?? "");
+    reply = JSON.parse(text);
   } catch {
-    reply = undefined;
+    try {
+      reply = JSON.parse(lines[lines.length - 1] ?? "");
+    } catch {
+      reply = undefined;
+    }
   }
   if (isObj(reply) && reply.ok === true) return { kind: "ok" };
   if (isObj(reply) && reply.ok === false) return { kind: "nobroker" };
@@ -65,7 +70,7 @@ function verdictOf(r: SpawnResult): Verdict {
 
 /**
  * Doctor lines for the hc transport: nothing unless <agentDir>/intercom/config.json has crossMachine.transport "hc". One start test
- * per connected machine (hc state "up", not this machine, at most 8), all at once, each ending within about 8 s.
+ * per connected machine (hc state "connected" or "up", not this machine, at most 8), all at once, each ending within about 8 s.
  */
 export async function intercomHcDoctor(agentDir: string, env: NodeJS.ProcessEnv, spawner: Spawner): Promise<string[]> {
   const file = intercomConfigPath(agentDir);
@@ -99,7 +104,7 @@ export async function intercomHcDoctor(agentDir: string, env: NodeJS.ProcessEnv,
     return [`WARN intercom over hc: \`${hcBin} machine ls --json\` failed (${why}); the relay start test is skipped`];
   }
   const own = typeof cm.machineName === "string" ? cm.machineName : "";
-  const names = rows.flatMap((r) => (isObj(r) && typeof r.name === "string" && r.name && r.state === "up" && r.name !== own ? [r.name] : []));
+  const names = rows.flatMap((r) => (isObj(r) && typeof r.name === "string" && r.name && (r.state === "connected" || r.state === "up") && r.name !== own ? [r.name] : []));
   const tested = names.slice(0, MAX_MACHINES);
   const lines = await Promise.all(tested.map(async (name) => {
     const r = await spawner(hcBin, ["exec", "--on", name, "--timeout", String(HC_EXEC_TIMEOUT_S), "-i", "--json", "--", ...argv, "list", "--json"], { input: "", timeoutMs: CALL_TIMEOUT_MS });

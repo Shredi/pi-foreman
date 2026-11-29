@@ -62,3 +62,20 @@ test("FAKE_HC_EXEC_MODE=spawn_failed is a FAIL naming the machine and the fix", 
     s.done();
   }
 });
+
+test("a machine row with state connected (the real hc's word) reaches the relay through the fake hc", { skip }, async () => {
+  const s = setup();
+  try {
+    const row = { host: "peer.example.invalid", id: "m-peer", name: "peer", session: "s1", state: "connected", target: "peer", temporary: false, version: "0.0.0-fake", via: "ssh" };
+    const env = hcEnv(s, { FAKE_HC_MACHINES: JSON.stringify([row]) });
+    Object.assign(process.env, { FAKE_HC_MACHINES: env.FAKE_HC_MACHINES, FAKE_HC_STATE: env.FAKE_HC_STATE, PI_CODING_AGENT_DIR: path.join(s.dir, "nobroker") });
+    const out = await intercomHcDoctor(s.agent, env, defaultSpawner);
+    assert.equal(out.length, 1, out.join("\n"));
+    assert.match(out[0], /^OK   intercom relay on peer: started, but no Pi broker answered there/);
+  } finally {
+    delete process.env.FAKE_HC_MACHINES;
+    delete process.env.FAKE_HC_STATE;
+    delete process.env.PI_CODING_AGENT_DIR;
+    s.done();
+  }
+});
