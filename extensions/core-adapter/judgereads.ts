@@ -100,7 +100,7 @@ const realOf = (p: string): string | undefined => {
  * The read scope of one judge call; undefined when `gate.judgeReads` is false. A project root that does not exist is dropped. Every other absolute path lies
  * in the root of its own filesystem (drive or share), so the exclusions alone decide what is shown.
  */
-export function judgeReadScope(a: { cwd: string; worktree: string; out?: string; scratch?: string; agentDir: string; home?: string; platform?: string; config: Json | undefined; readRoots?: string[]; install?: string[] }): JudgeReadScope | undefined {
+export function judgeReadScope(a: { cwd: string; worktree: string; out?: string; scratch?: string; agentDir: string; home?: string; platform?: string; config: Json | undefined; readRoots?: string[]; install?: string[]; writeRoots?: string[] }): JudgeReadScope | undefined {
   if (get(a.config, "gate.judgeReads") === false) return undefined;
   const platform = a.platform ?? process.platform;
   const roots: ReadRoot[] = [];
@@ -127,10 +127,10 @@ export function judgeReadScope(a: { cwd: string; worktree: string; out?: string;
   const agentReal = realOf(a.agentDir);
   const home = a.home ?? os.homedir();
   const trustedCfg = get(a.config, "gate.trustedSkillFolders") as unknown;
-  const trusted = [...new Set((trustedCfg instanceof Array ? trustedCfg : []).flatMap((t) => (typeof t === "string" && t.trim() ? [realOf(t === "~" ? home : t.startsWith("~/") ? path.join(home, t.slice(2)) : t)] : [])).filter((t): t is string => !!t))];
-  const top = trusted.length ? workspaceTop(a.cwd) : null;
+  const trusted = [...new Set((trustedCfg instanceof Array ? trustedCfg : []).flatMap((t) => (typeof t === "string" && t.trim() && (t === "~" || t.startsWith("~/") || path.isAbsolute(t)) ? [realOf(t === "~" ? home : t.startsWith("~/") ? path.join(home, t.slice(2)) : t)] : [])).filter((t): t is string => !!t))];
+  const top = trusted.length && !a.writeRoots ? workspaceTop(a.cwd) : null;
   const tmps = platform === "win32" ? [] : ["/tmp", "/var/tmp"];
-  const writable = trusted.length ? [...new Set([top, a.out, a.scratch, os.tmpdir(), ...tmps].flatMap((p) => (p ? [realOf(p)] : [])).filter((p): p is string => !!p))] : [];
+  const writable = trusted.length ? [...new Set([...(a.writeRoots ?? [top, a.out, a.scratch]), os.tmpdir(), ...tmps].flatMap((p) => (p ? [realOf(p)] : [])).filter((p): p is string => !!p))] : [];
   return {
     cwd: a.cwd,
     roots,

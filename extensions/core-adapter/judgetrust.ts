@@ -6,17 +6,16 @@ import { readsUnchanged } from "./judgereads.ts";
 import type { JudgeReadScope, ReadRecord } from "./judgereads.ts";
 
 export const TRUST_GIT_TIMEOUT_MS = 2000;
-const SCRUBBED_ENV = ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_CEILING_DIRECTORIES"];
 
 /** Runs `git <args>` in `cwd`; resolves with stdout, rejects on any failure. */
 export type GitRun = (args: string[], cwd: string) => Promise<string>;
 
-/** The default runner: async `execFile`, 2000 ms, an environment without the variables that point git elsewhere. */
+/** The default runner: async `execFile`, 2000 ms, an environment without any `GIT_*` variable, fsmonitor off. */
 export const gitRun: GitRun = (args, cwd) =>
   new Promise((resolve, reject) => {
     const env: NodeJS.ProcessEnv = { ...process.env };
-    for (const k of SCRUBBED_ENV) delete env[k];
-    execFile("git", args, { cwd, env, timeout: TRUST_GIT_TIMEOUT_MS, encoding: "utf8", windowsHide: true }, (err, stdout) => (err ? reject(new Error(err.message, { cause: err })) : resolve(stdout)));
+    for (const k of Object.keys(env)) if (k.startsWith("GIT_")) delete env[k];
+    execFile("git", ["-c", "core.fsmonitor=false", ...args], { cwd, env, timeout: TRUST_GIT_TIMEOUT_MS, encoding: "utf8", windowsHide: true }, (err, stdout) => (err ? reject(new Error(err.message, { cause: err })) : resolve(stdout)));
   });
 
 /** Test hook: runs after the git calls of one file and before the check that the file is unchanged. */
