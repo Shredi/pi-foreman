@@ -45,7 +45,6 @@ function run(env, args) {
   return { code: r.status, out: `${r.stdout}${r.stderr}` };
 }
 
-const ownArgv = (env) => [process.execPath, path.join(env.agentDir, "intercom", "relay.mjs")];
 const readCfg = (env) => JSON.parse(fs.readFileSync(env.cfg, "utf8"));
 const relayFile = (env) => path.join(env.agentDir, "intercom", "relay.mjs");
 const argvFile = (env) => path.join(env.agentDir, "intercom", "relay-argv.json");
