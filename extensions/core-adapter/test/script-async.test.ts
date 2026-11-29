@@ -234,3 +234,28 @@ test("headless propose: pending text, nothing opens, no wake", { skip: posixOnly
   assert.equal(r.dialogs.length, 0);
   assert.equal(r.sent.length, 0);
 });
+
+/** Delays (ms) of the long timers set while `fn` runs. */
+async function longTimers<T>(fn: () => Promise<T>): Promise<{ delays: number[]; value: T }> {
+  const orig = globalThis.setTimeout;
+  const delays: number[] = [];
+  globalThis.setTimeout = ((h: unknown, ms?: number, ...a: unknown[]) => {
+    if (typeof ms === "number" && ms >= 500_000) delays.push(ms);
+    return (orig as (...x: unknown[]) => unknown)(h, ms, ...a);
+  }) as typeof setTimeout;
+  try { return { delays, value: await fn() }; } finally { globalThis.setTimeout = orig; }
+}
+
+test("the dry run after an approve keeps the normal time limit: timeoutSeconds 7200 is enforced and reported as 3600", { skip: posixOnly }, async (t) => {
+  const r = await asyncRig(t, { script: SLOW_DRY });
+  const { delays } = await longTimers(async () => {
+    await r.call({ action: "propose", path: SCRIPT, ...TEXTS, timeoutSeconds: 7200 });
+    r.dialogs[0].answer("approve");
+    await r.until(() => r.runs().includes("dry-start"));
+  });
+  assert.ok(delays.includes(3_600_000), `timer delays ${delays}`);
+  assert.ok(!delays.some((d) => d > 3_600_000), `timer delays ${delays}`);
+  const st = JSON.parse(textOf(await r.call({ action: "status" }))) as { running: { timeoutSeconds: number } };
+  assert.equal(st.running.timeoutSeconds, 3600);
+  await r.call({ action: "stop" });
+});

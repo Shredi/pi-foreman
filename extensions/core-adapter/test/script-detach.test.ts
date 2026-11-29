@@ -32,7 +32,7 @@ test("detach: the call returns at once with pid, limit and log; the end wakes wi
   assert.equal(w.details.exit, 0);
   assert.deepEqual(w.details.kinds, ["script"]);
   assert.deepEqual(r.wakes()[0].opts, { triggerTurn: true });
-  assert.equal(r.sent.filter((m) => m.message.customType === "pi-foreman-script").length, 0);
+  assert.equal(r.wakes().length, 1, "exactly one end message");
 });
 
 test("detach: a script that leaves `sleep 300 &` in its group: the end message names it", { skip: posixOnly }, async (t) => {
@@ -116,4 +116,26 @@ test("detach: the finish gate lets the turn end while the job runs", { skip: pos
   assert.equal(skips.length, 1);
   assert.match(String(skips[0].runId), /^script:run:\d+$/);
   await r.call({ action: "stop" });
+});
+
+test("detach: the real timer limit is 3600 s by default and up to 86400 s", { skip: posixOnly }, async (t) => {
+  const orig = globalThis.setTimeout;
+  const delays: number[] = [];
+  globalThis.setTimeout = ((h: unknown, ms?: number, ...a: unknown[]) => {
+    if (typeof ms === "number" && ms >= 500_000) delays.push(ms);
+    return (orig as (...x: unknown[]) => unknown)(h, ms, ...a);
+  }) as typeof setTimeout;
+  t.after(() => { globalThis.setTimeout = orig; });
+  const r = await asyncRig(t, { script: JOB(1) });
+  await ready(r);
+  const a = await r.call({ action: "run", detach: true });
+  assert.equal(a.details?.timeoutSeconds, 3600);
+  assert.ok(delays.includes(3_600_000), `timer delays ${delays}`);
+  await r.call({ action: "stop" });
+  const r2 = await asyncRig(t, { script: JOB(1) });
+  await ready(r2);
+  const b = await r2.call({ action: "run", detach: true, timeoutSeconds: 100000 });
+  assert.equal(b.details?.timeoutSeconds, 86400);
+  assert.ok(delays.includes(86_400_000), `timer delays ${delays}`);
+  await r2.call({ action: "stop" });
 });

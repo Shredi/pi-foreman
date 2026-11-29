@@ -231,7 +231,7 @@ export interface ScriptRunInput {
   shellPath?: string;
   /** Parent of the private run dir (default: the OS temp dir). */
   tmpDir?: string;
-  /** Return a ScriptRunDetached right after the spawn (a background job); the time limit is the job's (default 3600, at most 86400). */
+  /** Return a ScriptRunDetached right after the spawn (a background job); for a real run (kind "run") the time limit is the job's (default 3600, at most 86400), any other kind keeps the normal limit. */
   detachAtStart?: boolean;
   /** An abort after the script started detaches it instead of killing it: runScript returns a ScriptRunDetached and the run goes on (the time limit still kills). */
   detachOnAbort?: boolean;
@@ -329,7 +329,7 @@ async function runScriptInner(input: ScriptRunInput, onDetach: (pid: number | un
       const timer = setTimeout(() => {
         timedOut = true;
         void kill();
-      }, (input.detachAtStart ? scriptDetachTimeoutSeconds(input.timeoutSeconds) : scriptTimeoutSeconds(input.timeoutSeconds)) * 1000);
+      }, (input.detachAtStart && input.kind === "run" ? scriptDetachTimeoutSeconds(input.timeoutSeconds) : scriptTimeoutSeconds(input.timeoutSeconds)) * 1000);
       const detachNow = (): boolean => {
         if (child.pid === undefined || detached) return false;
         // the tool call is aborted (or the run was asked for in the background), the script is not: it runs on and its outcome is read from `finished`

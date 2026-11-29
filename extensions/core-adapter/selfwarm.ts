@@ -52,7 +52,7 @@ export interface WarmSignals {
   command: boolean;
   /** A tool call of the turn is running (between its tool_call and tool_result): a queued message cannot be delivered until it ends. Absent = false. */
   toolRunning?: boolean;
-  /** The owner's script dialog or a background script run is open (it outlives the turn that opened it). Absent = false. */
+  /** The owner's script dialog is open (it outlives the turn that opened it). Absent = false. */
   scriptDialog?: boolean;
   /** `strongA` without the subagent launches that wait on an open permission ask; read for the tier only while the owner is away (`strongA` keeps the final compaction off). Absent = `strongA`. */
   strongWorking?: StrongReason | null;
