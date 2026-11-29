@@ -49,7 +49,9 @@ const ownArgv = (env) => [process.execPath, path.join(env.agentDir, "intercom", 
 const readCfg = (env) => JSON.parse(fs.readFileSync(env.cfg, "utf8"));
 const relayFile = (env) => path.join(env.agentDir, "intercom", "relay.mjs");
 const argvFile = (env) => path.join(env.agentDir, "intercom", "relay-argv.json");
-const own = (env) => [process.execPath, relayFile(env)];
+const winFwd = (p) => (process.platform === "win32" ? p.replace(/\\/g, "/") : p);
+const expectedArgv = (env) => [winFwd(fs.realpathSync.native(process.execPath)), winFwd(path.join(fs.realpathSync.native(env.agentDir), "intercom", "relay.mjs"))];
+const own = expectedArgv;
 
 test("--intercom-hc writes relay.mjs and relay-argv.json, prints the argv, and the launcher runs pi-intercom for its own agent dir", () => {
   const env = fresh();

@@ -45,7 +45,9 @@ function run(env, args) {
   return { code: r.status, out: `${r.stdout}${r.stderr}` };
 }
 
-const ownArgv = (env) => [process.execPath, path.join(env.agentDir, "intercom", "relay.mjs")];
+const winFwd = (p) => (process.platform === "win32" ? p.replace(/\\/g, "/") : p);
+const expectedArgv = (env) => [winFwd(fs.realpathSync.native(process.execPath)), winFwd(path.join(fs.realpathSync.native(env.agentDir), "intercom", "relay.mjs"))];
+const ownArgv = expectedArgv;
 const readCfg = (env) => JSON.parse(fs.readFileSync(env.cfg, "utf8"));
 
 test("without --intercom-hc no crossMachine key is written", () => {
