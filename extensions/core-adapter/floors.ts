@@ -216,7 +216,7 @@ function protectedSet(env: FloorEnv): Set<string> {
 
 const stripHeads = (r: string): string => r.replace(/^(?:refs\/)?heads\//, "");
 
-/** The two push floors (plan Addendum 2): (a) force, delete, mirror, a leading `+` or an empty source (`:dst`) or several `:` in a refspec (a `src:dst` refspec goes through (b) on dst); (b) any push whose target is a default or protected branch. */
+/** The two push floors (plan Addendum 2): (a) force, mirror, a leading `+` or an empty source (`:dst`) or several `:` in a refspec (a `src:dst` refspec goes through (b) on dst). Delete split: a plain `git push origin --delete/-d` of literal branch refspecs returns judgeHit git-push-delete; any other delete (other remote, `--repo`, tag, `refs/` other than `refs/heads/`, non-word or `:` refspec, no refspec, or combined with force) stays git-push-force; a protected or default target is git-push-protected. (b) any push whose target is a default or protected branch. */
 function pushFloor(call: GitCall, env: FloorEnv): FloorHit | null {
   const positional: string[] = [];
   let force: string | null = null;
