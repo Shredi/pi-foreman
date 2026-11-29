@@ -245,6 +245,7 @@ import { CRITICAL_WAIT_SECONDS, criticalReason, explorerOnly, narrowTasks, overr
 import { dedupeNotices, dedupeOn, detachedLaunchLine, dropAsyncGuidance, holdCap, LaunchBatch, launchWaitMode, openRequestLine, launchWaitText, LaunchWaits, noticeRuns, REPEAT_KEY_PREFIX, REPEAT_REFUSAL_ERROR, REPEAT_STOP_REASONS, runEndOf, SUPERVISOR_SURFACED_EVENT } from "./launchwait.ts";
 import { HANDOFF_DIR_ENV, REMOTE_PARENT_ENV, closeReportArgs, parentIntercomId, mergeNotifier, outboxSend, parseCloseReport, readCloseJson, registerClose, syncCommand } from "./close.ts";
 import { mergedReturn, realGit } from "./returntobase.ts";
+import { worktreeArchivePlan } from "./worktreearchive.ts";
 import { samePath, selfFinish, spawnDetached, verifiedMergeFor, worktreeRoot as containingWorktree } from "./selffinish.ts";
 import type { CloseReport } from "./close.ts";
 import { foremanModelSpec, userCliModelOf, markOwnClosed, openerIntercomId, registerSession, remoteReplier, remoteRunner, registerSessionOpenTool, sessionModelOf } from "./session.ts";
@@ -7245,6 +7246,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       const target = path.resolve(ctx.cwd, raw);
       return verifiedMergeFor({ run: (op, args, timeoutMs) => prRun(s, target, op, args, timeoutMs), git: async (args) => (await git(target, args))?.trim() || null });
     },
+    workflowArchive: (ctx, raw) => worktreeArchivePlan(piAgentDir(process.env, os.homedir()), path.resolve(ctx.cwd, raw)),
     spawner,
     env: () => Object.fromEntries(Object.entries(process.env).filter((e): e is [string, string] => typeof e[1] === "string")),
   });
@@ -7402,13 +7404,14 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   };
   const sessionCmd = registerSession(pi, {
     spawner,
+    preflightSpawner: spawner,
     pkgRoot: PKG_ROOT,
     onChildNotice: (sessionId, label, kind, notePath) => void waits.childNotice(sessionId, label, kind, notePath, true),
     onPlanWait: (text) => pi.sendMessage({ customType: CHILD_BLOCKED_TYPE, content: text, display: true }, { triggerTurn: false }), // append-only, quiet: no turn of its own
     session: sessionHost,
   });
 
-  if (process.env.PI_SUBAGENT_CHILD !== "1") registerSessionOpenTool(pi, { spawner, pkgRoot: PKG_ROOT, session: sessionHost });
+  if (process.env.PI_SUBAGENT_CHILD !== "1") registerSessionOpenTool(pi, { spawner, preflightSpawner: spawner, pkgRoot: PKG_ROOT, session: sessionHost });
 
   // the owner's protected targets: the foreman proposes, the owner confirms, the adapter writes (never for a child)
   if (process.env.PI_SUBAGENT_CHILD !== "1") {

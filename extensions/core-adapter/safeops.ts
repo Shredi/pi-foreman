@@ -34,13 +34,15 @@ export interface RunSafeOpInput {
   /** `worktree_remove`: the host's verified-merged commit and its branch (selffinish.ts verifiedMergeFor); top-level request keys, set by the adapter only, never from the model's `args`. */
   verifiedMerged?: string;
   verifiedBranch?: string;
+  /** `worktree_remove`: an absolute folder the worktree's `.workflow/` is copied to before the remove; a top-level request key, set by the adapter only (registry lookup), never from the model's `args`. */
+  workflowArchive?: string;
 }
 
 export async function runSafeOp(input: RunSafeOpInput): Promise<SafeOpOutcome> {
   if (!input.python) return { kind: "error", message: "no Python >= 3.13 found; nothing was done. Set python.path or PI_FOREMAN_PYTHON and run /foreman doctor." };
   const timeoutMs = input.timeoutMs ?? SAFE_OP_TIMEOUT_MS;
   const r = await input.spawner(input.python, ["-X", "utf8", "-E", "-s", input.script], {
-    input: asciiJson({ op: input.op, args: input.args, cwd: input.cwd, config: input.config ?? {}, ...(input.op === "copy" && input.srcRoots?.length ? { srcRoots: input.srcRoots } : {}), ...((input.op === "pr_comments" || input.op === "pr_status" || input.op === "pr_checks") && input.repoless === true ? { repoless: true } : {}), ...(input.op === "worktree_remove" && input.verifiedMerged && input.verifiedBranch ? { verifiedMerged: input.verifiedMerged, verifiedBranch: input.verifiedBranch } : {}) }),
+    input: asciiJson({ op: input.op, args: input.args, cwd: input.cwd, config: input.config ?? {}, ...(input.op === "copy" && input.srcRoots?.length ? { srcRoots: input.srcRoots } : {}), ...((input.op === "pr_comments" || input.op === "pr_status" || input.op === "pr_checks") && input.repoless === true ? { repoless: true } : {}), ...(input.op === "worktree_remove" && input.verifiedMerged && input.verifiedBranch ? { verifiedMerged: input.verifiedMerged, verifiedBranch: input.verifiedBranch } : {}), ...(input.op === "worktree_remove" && input.workflowArchive ? { workflowArchive: input.workflowArchive } : {}) }),
     env: input.env,
     cwd: input.cwd,
     timeoutMs,
@@ -88,7 +90,7 @@ export const SAFE_OP_TOOLS: { name: string; op: SafeOp; label: string; descripti
     op: "worktree_remove",
     label: "Remove worktree (checked)",
     description:
-      "Remove a linked git worktree and delete its branch (`git branch -d`; a squash-merged branch is deleted against the verified commit), without approval. Runs only when the worktree is clean (no tracked changes; untracked and ignored files only under safety.ops.worktreeDisposable, such as node_modules/ or build output, which are deleted first; links are never followed), its HEAD is merged into the base branch or contained in its pushed upstream, or the PR host reports the branch's PR as merged with this exact head commit (the fact the session close uses), and no stash references its branch. Never forces. Otherwise it changes nothing and returns `precondition failed: <which>`.",
+      "Remove a linked git worktree and delete its branch (`git branch -d`; a squash-merged branch is deleted against the verified commit), without approval. Runs only when the worktree is clean (no tracked changes; untracked and ignored files only under safety.ops.worktreeDisposable, such as node_modules/ or build output, which are deleted first; links are never followed), its HEAD is merged into the base branch or contained in its pushed upstream, or the PR host reports the branch's PR as merged with this exact head commit (the fact the session close uses), and no stash references its branch. A top-level `.workflow/` folder is copied to the session handoff dir (or a state folder) first and goes with the worktree only when the copy is complete; a worktree an open, pending or prune-closed session uses is refused. Never forces. Otherwise it changes nothing and returns `precondition failed: <which>`.",
     parameters: { type: "object", properties: { path: PATH_PROP("Path of the linked worktree.") }, required: ["path"], additionalProperties: false },
     foremanOnly: true,
   },
@@ -118,6 +120,8 @@ export interface SafeOpsDeps {
   preflight?(ctx: ExtensionContext, op: SafeOp, callId: string, params?: Record<string, unknown>): Promise<{ block: true; reason: string } | undefined>;
   /** `worktree_remove`: the verified-merged fact (host PR MERGED, head ref and sha match) for the worktree at `path`; undefined when there is none. */
   verifiedMerge?(ctx: ExtensionContext, path: string): Promise<{ sha: string; branch: string } | undefined>;
+  /** `worktree_remove`: the registry's verdict for the worktree at `path`: a session still uses it (refused) or the folder its `.workflow/` is copied to. */
+  workflowArchive?(ctx: ExtensionContext, path: string): { kind: "in_use"; label: string } | { kind: "archive"; dir: string };
 }
 
 export function registerSafeOps(pi: Pick<ExtensionAPI, "registerTool">, deps: SafeOpsDeps): string[] {
@@ -150,7 +154,16 @@ export function registerSafeOps(pi: Pick<ExtensionAPI, "registerTool">, deps: Sa
         if (s.packOn === true) s.trace({ event: "tool_pack", pack: "git", op: t.op });
         // R12 item 10: a foreman copy may read from its own handoff dirs; a child gets no extra source root.
         const srcRoots = t.op === "copy" && !s.isChild && !deps.isChild ? (s.handoffDirs ?? []) : [];
-        const run = (fact?: { sha: string; branch: string }) => runSafeOp({ python: s.python, script: deps.script, op: t.op, args: params, cwd: ctx.cwd, config: s.opsConfig, env: deps.env(), spawner: deps.spawner, timeoutMs: deps.timeoutMs, ...(srcRoots.length ? { srcRoots } : {}), ...(fact ? { verifiedMerged: fact.sha, verifiedBranch: fact.branch } : {}) });
+        let archive: string | undefined;
+        if (t.op === "worktree_remove" && !s.isChild && typeof params.path === "string" && deps.workflowArchive) {
+          const plan = deps.workflowArchive(ctx, params.path);
+          if (plan.kind === "in_use") {
+            s.trace({ event: "safe_op", toolFamily: t.op, decision: "precondition_failed", precondition: "worktree_in_use" });
+            return failure(`${t.name}: worktree_in_use: session ${plan.label} uses the worktree. Nothing was changed; close that session first.`, { decision: "precondition_failed", precondition: "worktree_in_use" });
+          }
+          archive = plan.dir;
+        }
+        const run = (fact?: { sha: string; branch: string }) => runSafeOp({ python: s.python, script: deps.script, op: t.op, args: params, cwd: ctx.cwd, config: s.opsConfig, env: deps.env(), spawner: deps.spawner, timeoutMs: deps.timeoutMs, ...(srcRoots.length ? { srcRoots } : {}), ...(fact ? { verifiedMerged: fact.sha, verifiedBranch: fact.branch } : {}), ...(archive ? { workflowArchive: archive } : {}) });
         let outcome = await run();
         // The PR-host lookup runs only after the script refused with not_merged, then the op is retried once with the fact.
         if (outcome.kind === "precondition" && outcome.precondition === "not_merged" && t.op === "worktree_remove" && !s.isChild && typeof params.path === "string" && deps.verifiedMerge) {
@@ -182,5 +195,7 @@ function summary(r: Record<string, unknown>): string {
   for (const k of ["action", "src", "dst", "path", "branch", "branchDeleted", "branchMessage", "bytes", "files"]) {
     if (r[k] !== undefined && r[k] !== null) parts.push(`${k}=${typeof r[k] === "string" ? r[k] : JSON.stringify(r[k])}`);
   }
+  const wa = r.workflowArchive as { dir?: unknown; files?: unknown } | undefined;
+  if (wa && typeof wa === "object" && typeof wa.dir === "string") parts.push(`workflowArchive=${wa.dir} (${typeof wa.files === "number" ? wa.files : 0} files)`);
   return parts.join(" ");
 }

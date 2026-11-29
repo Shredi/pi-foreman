@@ -100,7 +100,7 @@ A removed entry is marked `removed: <ts>` in the manifest, so a second run of th
 `timeout`, `not sent`) under the CLOSE report. This never fails the parent's close. See
 [sessions](sessions.md#closing-the-children-with-the-parent).
 
-When a local child turns `closed` (it answered the close), its kept terminal is ended and removed: `hc rm` for a finished one, `hc kill` then `hc rm` for one a shell took over after a grace period, and only when the terminal still carries the child's name (another name is left alone). Never a tab or pane close. The close flow runs this once, bounded, and `foreman session list` or `prune` retries what is left. After the terminal is gone the child's worktree and local branch are removed the safe way (never `--force`; an untracked `.workflow/` alone counts as clean; a branch that is not merged stays). An entry that `foreman session prune` closed (a crashed child that may be restarted) keeps its worktree and branch; its terminal is still removed.
+When a local child turns `closed` (it answered the close), its kept terminal is ended and removed: `hc rm` for a finished one, `hc kill` then `hc rm` for one a shell took over after a grace period, and only when the terminal still carries the child's name (another name is left alone). Never a tab or pane close. The close flow runs this once, bounded, and `foreman session list` or `prune` retries what is left. After the terminal is gone the child's worktree and local branch are removed the safe way (never `--force`; the worktree's top-level `.workflow/` is first copied to `<handoff>/workflow` (a fixed folder: a retry overwrites the same files, so it never grows) and only a complete copy lets it go with the worktree; an incomplete copy (a link, an unreadable entry, over the 16 MiB cap) keeps the worktree and names what was left out, and an entry with no handoff dir keeps it too; a branch that is not merged stays). An entry that `foreman session prune` closed (a crashed child that may be restarted) keeps its worktree and branch; its terminal is still removed.
 
 For a child on another machine the order is sent with `foreman session close-remote`. It is confirmed (the entry is
 `closing`) or reported as `not sent` and the entry stays as it was; a refused or failed close removes nothing on either
@@ -156,6 +156,14 @@ A child foreman session (`PI_FOREMAN_HANDOFF_DIR` set) never closes itself, and 
   of [Cleanup preconditions](#cleanup-preconditions) stay (`git branch -d`, merged into the base or its pushed upstream). The
   `foreman_worktree_remove` tool asks the PR host for the same fact (a `pr_find` for the branch, then `pr_status`) and passes it as
   an adapter-only request key; a refusal, a missing PR or a failed lookup leaves the tool as it was.
+- **The remove tool and `.workflow/`.** A top-level `.workflow/` in the worktree blocks `foreman_worktree_remove` until it is
+  copied: the adapter looks the worktree up in the session registry and passes the folder as an adapter-only request key
+  `workflowArchive` (never taken from the model's arguments): the newest closed entry's `<handoff>/workflow`, else a fixed
+  folder per worktree under the state dir (`workflow-archive/<name>-<hash of the real path>`; nothing cleans it up yet). The copy runs after every
+  other check passed (including the verified-merge checks), uses the same rules and 16 MiB cap as the snapshot above, and
+  the folder goes with the worktree only when nothing was left out; else `worktree_dirty` names the reason and the copy
+  stays. The tool also refuses (`worktree_in_use`) a worktree that a local registry session uses: one that is open,
+  pending or closing, or that `prune` closed (it may be restarted there). Untracked files of the user still block.
 - **`.workflow/` archive.** Before the checks the target worktree's `.workflow/` is snapshotted into
   `<handoff dir>/workflow/`; a session cwd that is another worktree gets `<handoff dir>/workflow-cwd/` by the same rule.
   The snapshot keeps only what the session itself produced. The age rule (only files written since the pi process started;

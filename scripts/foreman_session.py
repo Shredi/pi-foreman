@@ -1326,9 +1326,10 @@ def default_base(repo):
     return "origin/" + m.group(1) if m else None
 
 
-def plan_worktree(cwd, label, adir, base_arg, fetch=True):
-    """The round worktree {repo, path, branch, base} for `foreman session open --worktree`; Refused before any
-    change (a fetch only updates remote-tracking refs, and is skipped with fetch=False for a dry run)."""
+def plan_worktree_local(cwd, label, adir, base_arg):
+    """The local checks of `--worktree` and the {repo, path, branch}: a git checkout, the label, a remote named origin,
+    the worktree root, a free path and branch, the `--base` syntax. No fetch, no default-branch lookup, no writes
+    (`open --check-only` runs just this)."""
     code, common = git_out(cwd, ["rev-parse", "--git-common-dir"])
     if code != 0 or not common:
         raise Refused("--worktree needs --cwd inside a git checkout: %s" % cwd)
@@ -1357,6 +1358,14 @@ def plan_worktree(cwd, label, adir, base_arg, fetch=True):
         raise Refused("the branch exists: %s" % branch)
     if base_arg is not None and (not base_arg or base_arg.startswith("-")):
         raise Refused("--base must be a branch, tag or commit and not start with -: %r" % base_arg)
+    return {"repo": repo, "path": path, "branch": branch}
+
+
+def plan_worktree(cwd, label, adir, base_arg, fetch=True):
+    """The round worktree {repo, path, branch, base} for `foreman session open --worktree`; Refused before any
+    change (a fetch only updates remote-tracking refs, and is skipped with fetch=False for a dry run)."""
+    local = plan_worktree_local(cwd, label, adir, base_arg)
+    repo, path, branch = local["repo"], local["path"], local["branch"]
     if fetch and git_out(repo, ["fetch", "origin"])[0] != 0:
         raise Refused("git fetch origin failed in %s" % repo)
     base = base_arg or default_base(repo)
@@ -1425,6 +1434,8 @@ def cmd_open(a):
     wt = getattr(a, "worktree", False)
     if getattr(a, "base", None) is not None and not wt:
         raise Refused("--base needs --worktree")
+    if getattr(a, "check_only", False) and getattr(a, "machine", None):
+        raise Refused("--check-only is not used with --machine")
     if wt and getattr(a, "machine", None):
         raise Refused("--worktree is not supported with --machine in this version (the worktree would be on the remote machine)")
     if getattr(a, "machine", None):
@@ -1454,6 +1465,11 @@ def cmd_open(a):
     if not VALUE_RE.match(parent):
         raise Refused("parent intercom id may use only A-Z a-z 0-9 . _ : / @ -")
     check_path_text(cwd, "--cwd")
+    if getattr(a, "check_only", False):  # the quick local checks only (the adapter runs them before its dialog): nothing is read further or written
+        if wt:
+            plan_worktree_local(cwd, a.label, adir, a.base)
+        print("ok")
+        return 0
     page_html = None
     if is_brief_page(brief):  # a page: the child reads its text copy, the page is kept beside it
         text, page_html, _ = convert_brief_page(brief)
@@ -3688,7 +3704,7 @@ def inside_path(root, path):
 
 def remove_closed_worktree(adir, entry, live):
     """After the kept terminal is gone: remove the child's linked worktree (under the managed root) and its local branch the
-    safe way (`safe_ops`: never --force; clean apart from an untracked `.workflow/`; branch merged; no other registry entry or live
+    safe way (`safe_ops`: never --force; clean apart from a `.workflow/` copied to the entry's handoff dir first; branch merged; no other registry entry or live
     file, restartable ones included, uses the folder). None when there is nothing
     to remove or it went, else the reason it stays (a later pass tries again)."""
     cwd = entry.get("cwd")
@@ -3719,7 +3735,15 @@ def remove_closed_worktree(adir, entry, live):
                                 stderr=subprocess.DEVNULL, timeout=30).stdout.decode("utf-8", "replace").strip()
         if not branch or branch == "HEAD" or safe_ops.is_default_branch(cwd, branch, cfg["baseBranch"]):
             return None
-        chk = safe_ops.check_worktree(cwd, cwd, cfg, top_level=(".workflow",))
+        handoff = entry.get("handoff") if isinstance(entry.get("handoff"), str) and os.path.isabs(entry["handoff"]) else None
+        if not handoff and os.path.lexists(os.path.join(cwd, ".workflow")):
+            return "no handoff dir for the .workflow/ archive"
+        chk = safe_ops.check_worktree(cwd, cwd, cfg, top_level=(".workflow",) if handoff else ())
+        if handoff:  # only a complete copy in the fixed `<handoff>/workflow` lets the folder go (a retry overwrites the same files)
+            try:
+                safe_ops.archive_before_remove(chk, os.path.join(handoff, "workflow"))
+            except safe_ops.Precondition as e:
+                return strip_control(e.detail or e.name)[:200]
         safe_ops.remove_worktree(chk)
     except Exception as e:  # noqa: BLE001 - a refusal or git failure leaves the worktree; the next pass retries
         return strip_control(getattr(e, "name", None) or e)[:120]
@@ -3982,6 +4006,7 @@ def main(argv=None):
     o.add_argument("--machine")
     o.add_argument("--trust", action="store_true")
     o.add_argument("--worktree", action="store_true")
+    o.add_argument("--check-only", action="store_true")
     o.add_argument("--base")
     o.add_argument("--agent-dir", dest="agent_dir_sub")
     b = sub.add_parser("brief")
