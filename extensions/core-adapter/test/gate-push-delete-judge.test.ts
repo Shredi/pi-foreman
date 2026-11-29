@@ -38,3 +38,10 @@ test("a git -c config override stays in the labels of the delete judge hit", () 
 test("a reviewer child is floored by git-push-child", () => {
   assert.equal(hitOf("git push origin --delete x", { ...env, child: true })?.rule, "floor-git-push-child");
 });
+
+test("a plain delete stays the force floor with --git-dir, tags/, remotes/ or a separate-value option", () => {
+  for (const l of ["git --git-dir=/other/.git push origin --delete feature/x", "git push origin --delete tags/v1", "git push origin --delete remotes/origin/x", "git push origin --delete --signed main feature/x", "git push origin --delete -o ci.skip feature/x"]) {
+    assert.equal(hitOf(l)?.rule, "floor-git-push-force", l);
+  }
+  assert.equal(hitOf("git push origin --delete feature/x")?.rule, "danger-git-push-delete");
+});

@@ -216,7 +216,7 @@ function protectedSet(env: FloorEnv): Set<string> {
 
 const stripHeads = (r: string): string => r.replace(/^(?:refs\/)?heads\//, "");
 
-/** The two push floors (plan Addendum 2): (a) force, mirror, a leading `+` or an empty source (`:dst`) or several `:` in a refspec (a `src:dst` refspec goes through (b) on dst). Delete split: a plain `git push origin --delete/-d` of literal branch refspecs returns judgeHit git-push-delete; any other delete (other remote, `--repo`, tag, `refs/` other than `refs/heads/`, non-word or `:` refspec, no refspec, or combined with force) stays git-push-force; a protected or default target is git-push-protected. (b) any push whose target is a default or protected branch. */
+/** The two push floors (plan Addendum 2): (a) force, mirror, a leading `+` or an empty source (`:dst`) or several `:` in a refspec (a `src:dst` refspec goes through (b) on dst). Delete split: a plain `git push origin --delete/-d` of literal branch refspecs returns judgeHit git-push-delete; any other delete (other remote, `--repo`, tag, `refs/` other than `refs/heads/`, `tags/` or `remotes/` refspec, non-word or `:` refspec, no refspec, a `--git-dir` on the git call, an option that took a separate value word such as `--signed main` or `-o x` (it could hide a branch from the protected check), or combined with force) stays git-push-force; a protected or default target is git-push-protected. (b) any push whose target is a default or protected branch. */
 function pushFloor(call: GitCall, env: FloorEnv): FloorHit | null {
   const positional: string[] = [];
   let force: string | null = null;
@@ -224,6 +224,7 @@ function pushFloor(call: GitCall, env: FloorEnv): FloorHit | null {
   let repo = false;
   let all = false;
   let ended = false;
+  let valueWord = false;
   for (let i = 0; i < call.rest.length; i++) {
     const w = call.rest[i];
     if (!ended && w === "--") ended = true;
@@ -232,13 +233,13 @@ function pushFloor(call: GitCall, env: FloorEnv): FloorHit | null {
       if (PUSH_DELETE.test(w)) del ??= name;
       else if (PUSH_FORCE.test(w)) force ??= name;
       else if (name === "--all" || name === "--branches") all = true;
-      else if (PUSH_VALUE.has(name) && !w.includes("=")) i++;
+      else if (PUSH_VALUE.has(name) && !w.includes("=")) { i++; valueWord = true; }
       if (name === "--repo") repo = true;
     } else if (!ended && w.startsWith("-") && w.length > 1) {
       const letters = w.slice(1);
       if (/f/.test(letters)) force ??= w;
       else if (/d/.test(letters)) del ??= w;
-      if (letters.endsWith("o")) i++;
+      if (letters.endsWith("o")) { i++; valueWord = true; }
     } else positional.push(w);
   }
   const alt = "Push only your own branch explicitly: `git push -u origin <your-branch>`. Ask the user for force pushes, deletions, mirror pushes and pushes to a default branch.";
@@ -262,8 +263,8 @@ function pushFloor(call: GitCall, env: FloorEnv): FloorHit | null {
   if (bad !== undefined) return hit("git-push-protected", `'${bad}' is a default or protected branch. ${alt}`);
   if (del === null) return null;
   // a plain delete of literal branch names on origin is the judge's call; tags, other remotes, `:` refspecs and computed names keep the floor
-  const plain = refspecs.length > 0 && refspecs.every((r) => isWord(r) && !r.includes(":") && !(r.startsWith("refs/") && !r.startsWith("refs/heads/")))
-    && positional[0] === "origin" && !repo && !positional.includes("tag");
+  const plain = refspecs.length > 0 && refspecs.every((r) => isWord(r) && !r.includes(":") && !(r.startsWith("refs/") && !r.startsWith("refs/heads/")) && !r.startsWith("tags/") && !r.startsWith("remotes/"))
+    && positional[0] === "origin" && !repo && !positional.includes("tag") && call.gitDir === null && !valueWord;
   return plain ? judgeHit("git-push-delete", "`git push --delete` removes a branch on the remote.") : forceHit(del);
 }
 
