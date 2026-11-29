@@ -30,7 +30,7 @@ const apply = (home, o = {}) => applyResumeHook({ home, bin: BIN, cli: CLI, plat
 
 test("D14: the zsh, bash and fish blocks are byte-identical to the render of the emit-mode change (the Windows flavors have their own stored copy: resume-hook-foreground.test.mjs)", () => {
   const bin = "/opt/f oo/it's/foreman";
-  assert.equal(sha(renderResumeBlock({ bin, flavor: "zsh" })), "8228c6f80b63b9b320765a8f5c11c41e2f435812678ee6b79d983faaf8cb074a");
+  assert.equal(sha(renderResumeBlock({ bin, flavor: "zsh" })), "a94f1841067320058696420b4601b52381f9332ee960941d398eeb8d8f1e9f89");
   assert.equal(sha(renderResumeBlock({ bin, flavor: "bash" })), "50e00b39db41afc2bc3bde288709ed3579a90c03e8d2549f1128d5a9a6386074");
   assert.equal(sha(renderResumeBlock({ bin, flavor: "fish" })), "5eb989311fd36e046d7b894f496f94b2a55118dfb3d1bfaea2c9c421114389b5");
 });

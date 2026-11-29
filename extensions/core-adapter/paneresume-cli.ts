@@ -67,6 +67,13 @@ export interface PaneResumeDeps {
   findOnPath: (name: string, env: Env) => string | null;
 }
 
+/** Writes all of `data` to `fd`: `write` may take fewer bytes than asked, so it loops over the rest. */
+export function writeAll(fd: number, data: string, write: (fd: number, buf: Buffer, off: number) => number = (f, b, o) => fs.writeSync(f, b, o)): void {
+  const buf = Buffer.from(data);
+  let off = 0;
+  while (off < buf.length) off += write(fd, buf, off);
+}
+
 /** What `resolvePi` found: the JS entry of an npm-style `pi.cmd` shim, or a `pi.exe`. */
 export type PiResolved = { kind: "shim"; entry: string } | { kind: "exe"; file: string };
 
@@ -178,7 +185,7 @@ function defaults(): PaneResumeDeps {
     },
     procStartMs: realProcStartMs,
     procParent: realProcParent,
-    writeFd: (fd, data) => void fs.writeSync(fd, data),
+    writeFd: (fd, data) => writeAll(fd, data),
     findOnPath: realFindOnPath,
   };
 }

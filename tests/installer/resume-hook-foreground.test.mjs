@@ -145,3 +145,60 @@ test("the Git Bash and PowerShell blocks are byte-identical to the renders befor
   }
   assert.doesNotMatch(stored.gitbash, /emit-fd/);
 });
+
+// Hostile line: quote, backslash, `\c`, `\t` and an injection attempt in a value and in the directory. zsh `print` without -r would read the backslash
+// escapes (`'\''` becomes `'''`) and the quoting would break; the buffer, the history entry and what Pi sees must equal the emitted line exactly.
+const VALUE = "x'; touch PWNED; '\\c\\t\\\\ $HOME \"q\"";
+const qs = (s) => `'${s.replaceAll("'", "'\\''")}'`;
+function hostile(flavorOpts = {}) {
+  const w = world("zsh", flavorOpts);
+  const dir = path.join(w.base, "d'ir\\c");
+  fs.mkdirSync(dir);
+  w.pwned = path.join(w.base, "PWNED");
+  w.value = VALUE.replace("touch PWNED", `touch ${w.pwned.replaceAll("'", "")}`);
+  const fakePi = path.join(w.base, "fake-pi2");
+  w.val = path.join(w.base, "pi.val");
+  fs.writeFileSync(fakePi, `#!/bin/sh\nprintf '%s' "$FOO" > "${w.val}"\npwd -P > "${w.val}.cwd"\n`, { mode: 0o755 });
+  w.line = `builtin cd -- ${qs(dir)} && command env FOO=${qs(w.value)} ${qs(fakePi)} --session x`;
+  w.dir = dir;
+  fs.writeFileSync(path.join(w.base, "line.txt"), `${w.line}\n`);
+  fs.writeFileSync(w.stub, `#!/bin/sh\ncat "${path.join(w.base, "line.txt")}" >&3\nexit 76\n`, { mode: 0o755 });
+  w.dump = path.join(w.base, "buffer.txt");
+  w.dumpRc = `__dump() { print -rn -- "$BUFFER" > '${w.dump}'; }\nzle -N __dump\nbindkey '^Y' __dump\n`;
+  return w;
+}
+const written = (w) => (fs.existsSync(w.dump) ? fs.readFileSync(w.dump, "utf8") : null);
+const sees = (w) => ({ val: fs.existsSync(w.val) ? fs.readFileSync(w.val, "utf8") : null, cwd: fs.existsSync(`${w.val}.cwd`) ? fs.readFileSync(`${w.val}.cwd`, "utf8").trim() : null });
+
+test("zsh before 5.3: the hostile line is on the command line byte for byte; after Enter nothing is injected and Pi sees the exact value", { skip: skipFor("zsh") }, (t) => {
+  const w = hostile({ pre: "add-zle-hook-widget() { return 1; }\n" });
+  fs.writeFileSync(w.rc, `${fs.readFileSync(w.rc, "utf8")}${QUIT}${w.dumpRc}`);
+  t.after(() => fs.rmSync(w.base, { recursive: true, force: true }));
+  const r = start("zsh", w, "\x19\r\x18\rexit\r");
+  assert.equal(written(w), w.line, r.out);
+  assert.equal(fs.existsSync(w.pwned), false, "no injected command ran");
+  const s = sees(w);
+  assert.equal(s.val, w.value);
+  assert.equal(s.cwd, fs.realpathSync(w.dir));
+});
+
+test("zsh stale line (a plugin took the widget): the re-pushed hostile line equals the emitted line; after Enter nothing is injected", { skip: skipFor("zsh") }, (t) => {
+  const w = hostile();
+  fs.writeFileSync(w.rc, `${fs.readFileSync(w.rc, "utf8")}${QUIT}${w.dumpRc}__plug_init() { :; }\n__plug() { zle -N zle-line-init __plug_init; }\nadd-zsh-hook precmd __plug\n`);
+  t.after(() => fs.rmSync(w.base, { recursive: true, force: true }));
+  const r = start("zsh", w, "true\n\x19\r\x18\rexit\r");
+  assert.equal(written(w), w.line, r.out);
+  assert.equal(fs.existsSync(w.pwned), false, "no injected command ran");
+  const s = sees(w);
+  assert.equal(s.val, w.value);
+  assert.equal(s.cwd, fs.realpathSync(w.dir));
+});
+
+test("zsh with TERM=dumb: the history entry equals the hostile line exactly and nothing is injected", { skip: skipFor("zsh") }, (t) => {
+  const w = hostile();
+  t.after(() => fs.rmSync(w.base, { recursive: true, force: true }));
+  const r = start("zsh", w, `fc -ln 1 > '${w.hist}'\nexit\n`, { TERM: "dumb" });
+  assert.equal(r.hist.split("\n").some((l) => l.trim() === w.line), true, `history: ${r.hist}\n${r.out}`);
+  assert.equal(fs.existsSync(w.pwned), false, "no injected command ran");
+  assert.equal(sees(w).val, w.value);
+});
