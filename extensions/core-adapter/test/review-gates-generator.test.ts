@@ -7,12 +7,15 @@
 //   B. `mark V` is accepted iff a counted PASS exists in a kept checkout and no kept checkout's last review failed (later revisions do not reopen V); the mark event closes the V line when it is accepted
 //   E. a reviewer launch in an existing checkout is refused as a repeat iff that checkout stands and `mark V` is accepted; so while `mark V` is refused no launch is (D203, never both refused)
 //   D. the ledger holds one V line once the tier rose above trivial and none before (D164: withVItem appends once, also after V was closed), and a closed V stays closed
+//   F. (ledger finish-stale-checkouts) the finish view also leaves out a settled checkout (git says: clean, state already in the default branch; the walk's `settle` event
+//      makes that fact true until the next build or FAIL there): an entry that does not stand and whose last verdict is not FAIL. A standing or FAIL entry stays, so
+//      leaving checkouts out never finishes a session with no standing PASS. `mark V` and the launch refusal read the gates without this view.
 //   C. (dialog episodes of childblocked.ts) the ended-episode words say "answered" only with an answer at or after the episode start, and a restart wins over any answer (D159); the walk
 //      checks them after every answer or restart event, with and without an answer older than the episode, and a second test sweeps every order of up to 3 of them on their own.
 // Env: FOREMAN_REVIEW_GEN_DEPTH (default 5): the walk depth; a larger value is the opt-in sweep (about 17x the cases per step).
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { combined, gatesRevise, gatesVerdict, goneDropped, standsFor, vAccepts, type ReviewGates } from "../reviewgates.ts";
+import { combined, gatesRevise, gatesVerdict, goneDropped, settledDropped, standsFor, vAccepts, type ReviewGates } from "../reviewgates.ts";
 import { planLedgerCall, withVItem } from "../ledgercall.ts";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -21,11 +24,11 @@ import { ChildBlocked } from "../childblocked.ts";
 import { liveDir } from "../livestate.ts";
 import { writeRegistry } from "../session.ts";
 
-export type Op = "build" | "launch" | "end" | "pass" | "fail" | "delete" | "markV" | "tier" | "answer" | "restart";
+export type Op = "build" | "launch" | "end" | "pass" | "fail" | "delete" | "markV" | "tier" | "answer" | "restart" | "settle";
 export type Ev = { op: Op; k: number };
 const KEYS = ["/w/c0", "/w/c1", "/w/c2"];
-const OPS: Op[] = ["build", "pass", "fail", "delete", "launch", "end", "markV", "tier", "answer", "restart"];
-const PER_CHECKOUT = new Set<Op>(["build", "pass", "fail", "delete", "launch", "end"]);
+const OPS: Op[] = ["build", "pass", "fail", "delete", "launch", "end", "settle", "markV", "tier", "answer", "restart"];
+const PER_CHECKOUT = new Set<Op>(["build", "pass", "fail", "delete", "launch", "end", "settle"]);
 const LEDGER0 = "# LEDGER t\nTier: trivial\n\n- [ ] 1. a\n";
 
 export type Words = "answered" | "restart" | "none";
@@ -37,6 +40,8 @@ export interface Impl {
   revise: typeof gatesRevise;
   verdict: typeof gatesVerdict;
   drop: typeof goneDropped;
+  /** The finish view's second step: the settled checkouts (the fact `settled`) left out of the gates that remain after `drop`. */
+  settle: typeof settledDropped;
   /** The reviewer-launch repeat refusal in the checkout `key` (index.ts: stands there and `mark V` would be accepted over the live gates). */
   launchRefused: (gates: ReviewGates, key: string, exists: (dir: string) => boolean) => boolean;
   mark: (gate: ReturnType<typeof combined>) => boolean;
@@ -51,14 +56,15 @@ interface S {
   ledger: string;
   model: ReadonlyMap<string, M>;
   gone: ReadonlySet<string>;
+  settled: ReadonlySet<string>; // checkouts git calls settled (clean, in the default branch): set by a settle event, cleared by a build or FAIL there
   running: ReadonlyMap<string, number>; // builder runs launched and not ended, per checkout
   now: number;
   tierUp: boolean;
   vClosed: boolean;
   dialog: readonly ("answer" | "restart")[];
 }
-const START: S = { gates: {}, ledger: LEDGER0, model: new Map(), gone: new Set(), running: new Map(), now: 0, tierUp: false, vClosed: false, dialog: [] };
-export interface Seen { dropped: boolean; finish: boolean; accepted: boolean; refused: boolean; vAppended: boolean; vClosed: boolean }
+const START: S = { gates: {}, ledger: LEDGER0, model: new Map(), gone: new Set(), settled: new Set(), running: new Map(), now: 0, tierUp: false, vClosed: false, dialog: [] };
+export interface Seen { dropped: boolean; settled: boolean; finish: boolean; accepted: boolean; refused: boolean; vAppended: boolean; vClosed: boolean }
 
 /** The model: the events alone, no gate code. */
 const wantWords = (s: Scenario): Words => (s.events.includes("restart") ? "restart" : s.events.includes("answer") ? "answered" : "none");
@@ -70,6 +76,7 @@ export function step(s: S, ev: Ev, impl: Impl, words: Map<string, [Words, Words]
   let { gates, ledger, tierUp, vClosed, dialog } = s;
   const model = new Map(s.model);
   const gone = new Set(s.gone);
+  const fact = new Set(s.settled);
   const running = new Map(s.running);
   let dialogEvent = false;
   if (ev.op === "delete") gone.add(key);
@@ -78,6 +85,8 @@ export function step(s: S, ev: Ev, impl: Impl, words: Map<string, [Words, Words]
       running.set(key, running.get(key)! - 1);
       // a builder end changes no gate (D189b: no build time is kept any more)
     }
+  } else if (ev.op === "settle") {
+    if (!gone.has(key)) fact.add(key);
   } else if (ev.op === "tier") {
     tierUp = true;
     ledger = impl.withV(ledger) ?? ledger;
@@ -90,11 +99,13 @@ export function step(s: S, ev: Ev, impl: Impl, words: Map<string, [Words, Words]
     // nothing builds or is reviewed in a deleted checkout
   } else if (ev.op === "build" || ev.op === "launch") {
     if (ev.op === "launch") running.set(key, (running.get(key) ?? 0) + 1);
+    fact.delete(key);
     gates = impl.revise(gates, key);
     const m = model.get(key) ?? { last: null, revised: false, hasPass: false };
     model.set(key, { ...m, revised: true });
   } else {
     gates = impl.verdict(gates, [key], [ev.op], now, `run${now}`);
+    if (ev.op === "fail") fact.delete(key);
     const m = model.get(key) ?? { last: null, revised: false, hasPass: false };
     model.set(key, ev.op === "pass" ? { ...m, last: "pass", revised: false, hasPass: true } : { ...m, last: "fail", revised: false });
   }
@@ -102,24 +113,29 @@ export function step(s: S, ev: Ev, impl: Impl, words: Map<string, [Words, Words]
   const stands = (m: M): boolean => m.last === "pass" && !m.revised;
   const dropped = new Set([...model.keys()].filter((k) => gone.has(k)));
   const kept = [...model].filter(([k]) => !dropped.has(k)).map(([, m]) => m);
-  const wantFinish = kept.length > 0 && kept.every(stands);
+  const wantSettled = [...model].filter(([k, m]) => !dropped.has(k) && fact.has(k) && !stands(m) && m.last !== "fail").map(([k]) => k);
+  const view = [...model].filter(([k]) => !dropped.has(k) && !wantSettled.includes(k)).map(([, m]) => m);
+  const wantFinish = view.length > 0 && view.every(stands);
   const wantV = kept.some((m) => m.hasPass) && !kept.some((m) => m.last === "fail");
   const exists = (d: string): boolean => !gone.has(d);
   const r = impl.drop(gates, exists);
   const got = new Set(r.dropped);
   const c = combined(r.gates);
   const accepted = impl.mark(c);
-  const gotFinish = c.last === "pass" && !c.revised;
+  const sr = impl.settle(r.gates, (k) => fact.has(k));
+  const cf = combined(sr.gates);
+  const gotFinish = cf.last === "pass" && !cf.revised;
   const vLine = /^- \[ \] V\./m.test(ledger);
   if (ev.op === "markV" && accepted && vLine) { // the ledger script closes the line; the model closes it when the rule allows
     ledger = ledger.replace("- [ ] V.", "- [x] V.");
     vClosed = true;
   }
-  const seen: Seen = { dropped: r.dropped.length > 0, finish: gotFinish, accepted, refused: !accepted, vAppended: tierUp && /V\./.test(ledger), vClosed };
-  const next: S = { gates, ledger, model, gone, running, now, tierUp, vClosed, dialog };
+  const seen: Seen = { dropped: r.dropped.length > 0, settled: sr.settled.length > 0, finish: gotFinish, accepted, refused: !accepted, vAppended: tierUp && /V\./.test(ledger), vClosed };
+  const next: S = { gates, ledger, model, gone, settled: fact, running, now, tierUp, vClosed, dialog };
   const where = `after ${ev.op}${PER_CHECKOUT.has(ev.op) ? ` c${ev.k}` : ""}`;
   const fail = (msg: string) => ({ s: next, err: `${where}: ${msg}`, seen });
   if (got.size !== dropped.size || [...dropped].some((d) => !got.has(d))) return fail(`dropped [${[...got].join(",")}], want [${[...dropped].join(",")}]`);
+  if (sr.settled.length !== wantSettled.length || sr.settled.some((k) => !wantSettled.includes(k))) return fail(`settled [${sr.settled.join(",")}], want [${wantSettled.join(",")}]`);
   if (gotFinish !== wantFinish) return fail(`finish verdict ${gotFinish ? "pass" : "open"}, want ${wantFinish ? "pass" : "open"}`);
   if (accepted !== wantV) return fail(`mark V ${wantV ? "refused" : "accepted"}, want ${wantV ? "accepted" : "refused"}`);
   for (const [k, m] of model) {
@@ -143,7 +159,7 @@ export function step(s: S, ev: Ev, impl: Impl, words: Map<string, [Words, Words]
   return { s: next, err: null, seen };
 }
 
-const none: Seen = { dropped: false, finish: false, accepted: false, refused: false, vAppended: false, vClosed: false };
+const none: Seen = { dropped: false, settled: false, finish: false, accepted: false, refused: false, vAppended: false, vClosed: false };
 
 /** A sequence of events from the start: the first broken rule, or null. */
 export function replay(events: readonly Ev[], impl: Impl): string | null {
@@ -200,6 +216,7 @@ export const REAL: Impl = {
   revise: gatesRevise,
   verdict: gatesVerdict,
   drop: goneDropped,
+  settle: settledDropped,
   launchRefused: (gates, key, exists) => standsFor(gates, [key]) && vAccepts(goneDropped(gates, exists).gates),
   mark: (gate) => !("error" in planLedgerCall({ action: "mark", items: ["V"] }, { gate })),
   withV: withVItem,
@@ -222,7 +239,7 @@ test("A, B, C, D over every order of up to 4 events in 3 checkouts", () => {
   assert.deepEqual(r.failures, []);
 });
 
-test("self-check: the walk reaches each outcome (a dropped checkout, a finish pass, V accepted and refused, V appended by the tier rise, V closed)", () => {
+test("self-check: the walk reaches each outcome (a dropped checkout, a settled checkout, a finish pass, V accepted and refused, V appended by the tier rise, V closed)", () => {
   const total = { ...none };
   walk(REAL, 4, (s) => {
     for (const k of Object.keys(total) as (keyof Seen)[]) total[k] ||= s[k];
@@ -230,14 +247,15 @@ test("self-check: the walk reaches each outcome (a dropped checkout, a finish pa
   assert.ok(Object.values(total).every(Boolean), JSON.stringify(total));
 });
 
-test("self-test: broken rules are each reported with a shrunk case: a drop that never drops, a drop that keeps a failed entry, a V rule that reads only the last verdict, a launch refusal that ignores V (the old rule), a V line appended on every tier rise, the old dialog words", () => {
+test("self-test: broken rules are each reported with a shrunk case: a drop that never drops, a drop that keeps a failed entry, a V rule that reads only the last verdict, a launch refusal that ignores V (the old rule), a V line appended on every tier rise, the old dialog words, a settle that leaves out a FAIL entry", () => {
   const neverDrops: Impl = { ...REAL, drop: (g) => ({ gates: g, dropped: [] }) };
   const keepsFailed: Impl = { ...REAL, drop: (g, exists) => { const r = goneDropped(g, exists); return { gates: { ...r.gates, ...Object.fromEntries(r.dropped.filter((d) => g[d].last === "fail").map((d) => [d, g[d]])) }, dropped: r.dropped.filter((d) => g[d].last !== "fail") }; } };
   const lastOnly: Impl = { ...REAL, mark: (gate) => gate.last === "pass" };
   const launchIgnoresV: Impl = { ...REAL, launchRefused: (g, key) => standsFor(g, [key]) }; // the old rule: both can be refused at once
   const vTwice: Impl = { ...REAL, withV: (file) => `${file}- [ ] V. fresh-eyes verification passed\n` }; // no check for an existing V line
   const oldWords: Impl = { ...REAL, words: (sc) => (sc.stale || sc.events.includes("answer") ? "answered" : sc.events.includes("restart") ? "restart" : "none") };
-  for (const broken of [neverDrops, keepsFailed, lastOnly, launchIgnoresV, vTwice, oldWords]) {
+  const settlesFail: Impl = { ...REAL, settle: (g, f) => ({ gates: Object.fromEntries(Object.entries(g).filter(([k]) => !f(k))), settled: Object.keys(g).filter((k) => f(k)) }) }; // settles every entry the fact names, a FAIL included
+  for (const broken of [neverDrops, keepsFailed, lastOnly, launchIgnoresV, vTwice, oldWords, settlesFail]) {
     const found = walk(broken, 4).failures;
     assert.ok(found.length > 0 && /rerun: node scripts\/foreman_test_run/.test(found[0]));
     assert.ok(found[0].split("\n")[0].split(": ")[0].split("; ").length <= 5, found[0]);
