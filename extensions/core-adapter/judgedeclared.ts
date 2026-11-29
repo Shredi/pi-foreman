@@ -2,7 +2,8 @@
 // justfile, found from the cwd upward to the session's worktree root. The code reads no command text: the files are sent whenever the judge may read files.
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { maskKeys, resolveReadable } from "./judgereads.ts";
+import { NO_READS } from "./classifier.ts";
+import { maskKeys, readHooks, resolveReadable, sameFileState } from "./judgereads.ts";
 import type { JudgeReadScope } from "./judgereads.ts";
 
 /** One declared file as the judge gets it. */
@@ -37,10 +38,33 @@ function readDeclared(abs: string, scope: JudgeReadScope, worktreeReal: string):
     const res = resolveReadable(abs, scope);
     if (res.outcome !== "ok" || !res.real || !res.st) return undefined;
     if (!inside(scope.platform, res.real, worktreeReal) || !res.st.isFile() || res.st.size > BigInt(MAX_DECLARED_FILE_BYTES)) return undefined;
-    return fs.readFileSync(res.real, "utf8");
+    // the same safe open as a file read (judgereads.ts readFileBlock): no link, no pipe, one name, the file the check saw
+    const win32 = scope.platform === "win32";
+    const flags = fs.constants.O_RDONLY | (win32 ? 0 : (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0));
+    readHooks.afterStat?.(res.real);
+    const fd = fs.openSync(res.real, flags);
+    try {
+      const st = fs.fstatSync(fd, { bigint: true });
+      if (!st.isFile() || st.nlink !== 1n || !sameFileState(st, res.st) || st.size > BigInt(MAX_DECLARED_FILE_BYTES)) return undefined;
+      if (fs.realpathSync.native(res.real) !== res.real) return undefined;
+      const buf = Buffer.alloc(Number(st.size));
+      const n = buf.length ? fs.readSync(fd, buf, 0, buf.length, 0) : 0;
+      return buf.subarray(0, n).toString("utf8");
+    } finally {
+      fs.closeSync(fd);
+    }
   } catch {
     return undefined;
   }
+}
+
+/**
+ * The read scope and declared tasks of one judge call: no scope (and none declared) when a label of the call is a no-reads kind (withheld or another machine),
+ * `noReads` is set, or `makeScope` gives none (`gate.judgeReads: false`).
+ */
+export function declaredFor(labels: readonly string[], noReads: boolean, makeScope: () => JudgeReadScope | undefined, worktree: string): { readScope: JudgeReadScope | undefined; declared: DeclaredFile[] } {
+  const readScope = noReads || labels.some((n) => NO_READS.has(n)) ? undefined : makeScope();
+  return { readScope, declared: readScope ? declaredTasks(readScope, worktree) : [] };
 }
 
 /**

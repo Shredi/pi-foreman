@@ -126,9 +126,11 @@ export function judgeReadScope(a: { cwd: string; worktree: string; out?: string;
   }
   const agentReal = realOf(a.agentDir);
   const home = a.home ?? os.homedir();
-  const trusted = [...new Set(((get(a.config, "gate.trustedSkillFolders") as unknown) instanceof Array ? (get(a.config, "gate.trustedSkillFolders") as unknown[]) : []).flatMap((t) => (typeof t === "string" && t.trim() ? [realOf(t === "~" ? home : t.startsWith("~/") ? path.join(home, t.slice(2)) : t)] : [])).filter((t): t is string => !!t))];
+  const trustedCfg = get(a.config, "gate.trustedSkillFolders") as unknown;
+  const trusted = [...new Set((trustedCfg instanceof Array ? trustedCfg : []).flatMap((t) => (typeof t === "string" && t.trim() ? [realOf(t === "~" ? home : t.startsWith("~/") ? path.join(home, t.slice(2)) : t)] : [])).filter((t): t is string => !!t))];
   const top = trusted.length ? workspaceTop(a.cwd) : null;
-  const writable = trusted.length ? [...new Set([top, a.out, a.scratch, os.tmpdir()].flatMap((p) => (p ? [realOf(p)] : [])).filter((p): p is string => !!p))] : [];
+  const tmps = platform === "win32" ? [] : ["/tmp", "/var/tmp"];
+  const writable = trusted.length ? [...new Set([top, a.out, a.scratch, os.tmpdir(), ...tmps].flatMap((p) => (p ? [realOf(p)] : [])).filter((p): p is string => !!p))] : [];
   return {
     cwd: a.cwd,
     roots,
