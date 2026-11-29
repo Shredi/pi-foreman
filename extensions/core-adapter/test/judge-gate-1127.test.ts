@@ -101,8 +101,8 @@ test("through the adapter: a child's hc exec call carries the brief block; a rem
 test("the judge text names the rebase, the stash, the stored logins and the brief as context", () => {
   for (const reads of [false, true]) {
     const s = judgeSystemPrompt(reads);
-    assert.match(s, /rebase of the session's own branch is clear/);
-    assert.match(s, /rebase that rewrites the default branch is owner, class default-branch/);
+    assert.match(s, /rebase or git commit --amend of a branch that is not the default branch is clear/);
+    assert.match(s, /rebase or amend that rewrites the default branch is owner, class default-branch/);
     assert.match(s, /stash pop or apply that names its entry/);
     assert.match(s, /one that names no entry is refuse/);
     assert.match(s, /curl -n, --netrc or --netrc-file, wget/);

@@ -261,14 +261,14 @@ export function readAddonTasks(cwd: string, now: number = Date.now()): AddonTask
   return out.sort((a, b) => b.start - a.start).slice(0, MAX_ADDON_TASKS).map(({ start: _s, ...t }) => t);
 }
 
-/** Every running add-on task of one Pi session, newest first, not capped: the directories `<sessionId>-<pid>` under `<cwd>/.pi/tasks`; no log tails (`tail` is always empty). */
-export function readAllOwnAddonTasks(cwd: string, sessionId: string, now: number = Date.now()): AddonTask[] {
+/** Every running add-on task of one Pi session, newest first, not capped: the directories `<sessionId>-<pid>` under `<cwd>/.pi/tasks` (not the one of `exceptPid`, the caller's own process); no log tails (`tail` is always empty). */
+export function readAllOwnAddonTasks(cwd: string, sessionId: string, now: number = Date.now(), exceptPid?: number): AddonTask[] {
   const root = path.join(cwd, ".pi", "tasks");
   const own = new RegExp(`^${sessionId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}-\\d+$`);
   const out: (AddonTask & { start: number })[] = [];
   let dirs: string[] = [];
   try {
-    dirs = fs.readdirSync(root, { withFileTypes: true }).filter((d) => d.isDirectory() && own.test(d.name)).map((d) => d.name);
+    dirs = fs.readdirSync(root, { withFileTypes: true }).filter((d) => d.isDirectory() && own.test(d.name) && (exceptPid === undefined || d.name !== `${sessionId}-${exceptPid}`)).map((d) => d.name);
   } catch {
     return [];
   }

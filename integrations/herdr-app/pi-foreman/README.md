@@ -67,7 +67,7 @@ without an age label until a PR search succeeded.
 A radar node joins an agent when its `hcTerminal` equals the agent's terminal address (`machine/` prefix for a remote space),
 the node is not done, and: a live node (not lost, stale or ended) joins by the address alone. A lost or stale node also needs the pids to match
 when both sides carry one, which guards that join against an address reused after a core restart. The agent's pid is the terminal's
-foreground pid from herdr `terminals()`; after `pane-resume` it is the launch shell's, not pi's, so a live node's pid is not compared (D100).
+foreground pid from herdr `terminals()`; with a shell block from before the emit mode `pane-resume` ran Pi as a child, so it is the launch shell's, not pi's, and a live node's pid is not compared (D100); under zsh and bash a current block runs Pi as the shell's own job and the pids match, the address join stays as the fallback; under fish Pi stays a child (fish limit).
 A pane-less child terminal joins the same way.
 An agent with no `hcTerminal` match joins the live local node whose pid equals the terminal's foreground pid; done, ended and
 remote nodes and nodes already matched are skipped.

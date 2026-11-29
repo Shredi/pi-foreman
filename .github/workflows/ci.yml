@@ -52,6 +52,9 @@ jobs:
         run: node --import ./extensions/core-adapter/test/_hermetic-env.mjs --test "extensions/core-adapter/test/*.test.ts"
       - name: herdr-app mod model tests
         run: node --test "integrations/herdr-app/pi-foreman/*.test.mjs" "integrations/herdr-app/pi-foreman-plan/*.test.mjs"
+      # the resume-hook shell tests (real shells in a pseudo terminal) skip a shell that is not installed: zsh and fish must be there so they run
+      - name: install zsh and fish (resume-hook shell tests)
+        run: sudo apt-get update && sudo apt-get install -y zsh fish
       - name: installer tests (dry-run, idempotent second run, remove)
         run: node --import ./tests/installer/_hermetic-env.mjs --test "tests/installer/*.test.mjs"
       - name: typescript type check (extensions, Pi 1.7.0 types)
