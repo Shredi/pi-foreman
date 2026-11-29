@@ -317,7 +317,7 @@
       "id": "waits",
       "area": "sessions",
       "title": "Long waits",
-      "purpose": "The foreman-only `foreman_wait` tool waits on timers, files, processes and CI runs within a duration and concurrency limit; the first notice wakes the agent at once, later ones inside the batch window are batched.",
+      "purpose": "The foreman-only `foreman_wait` tool waits on timers (seconds, a clock time, or a repeating schedule that survives a reload or restart), files, processes, CI runs and child sessions within concurrency limits; the first notice wakes the agent at once, later ones inside the batch window are batched, and event waits open for a day are listed in a daily note.",
       "doc": "docs/sessions.md#further-session-keys",
       "keys": ["wait"],
       "commands": ["/foreman waits"],
