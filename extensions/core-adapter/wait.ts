@@ -35,7 +35,7 @@ import { pressureOutcome } from "./pressure.ts";
 import { WAKE_MESSAGE_TYPE } from "./usage.ts";
 import { TimerStore, WAITS_ENTRY, latestWaits, lostWaitsMessage, sweepTimerFiles, waitsEntry } from "./waitstate.ts";
 import type { StoredTimer } from "./waitstate.ts";
-import { dueFirings, formatLocal, nextFiring, parseTimerFields, ruleText, spanText, systemZone, validZone, COUNT_CAP, WEEKDAYS } from "./waitschedule.ts";
+import { dueFirings, formatLocal, nextFiring, parseTimerFields, ruleText, spanText, systemZone, validZone, COUNT_CAP, MAX_AHEAD_MS, MAX_AHEAD_TEXT, WEEKDAYS } from "./waitschedule.ts";
 import type { Schedule } from "./waitschedule.ts";
 import { strOf } from "./strof.ts";
 
@@ -186,6 +186,7 @@ export function parseStart(params: Record<string, unknown>, limits: WaitLimits, 
         const s = params.seconds;
         if (params.at !== undefined || params.every !== undefined || params.on !== undefined || params.until !== undefined) return { error: `${WAIT_TOOL}: give one of seconds, at or every, not seconds together with at, every, on or until.` };
         if (typeof s !== "number" || !Number.isInteger(s) || s < 1) return { error: `${WAIT_TOOL}: timer seconds must be an integer of at least 1.` };
+        if (s * 1000 > MAX_AHEAD_MS) return { error: `${WAIT_TOOL}: timer seconds must not be more than ${MAX_AHEAD_TEXT} ahead.` };
         if (params.timeZone !== undefined && !validZone(params.timeZone)) return { error: `${WAIT_TOOL}: timeZone must be an IANA time zone name such as "Europe/Berlin" or "UTC".` };
         return { kind: "timer", seconds: s, note, ...(typeof params.timeZone === "string" ? { zone: params.timeZone } : {}) };
       }
@@ -448,6 +449,8 @@ export class WaitRuntime {
       this.d.trace({ event: "wait", decision: "refused", toolFamily: spec.kind });
       return { error: `${WAIT_TOOL}: ${refusal}` };
     }
+    // a window that only shows another process's timers still never reuses a number the file has seen
+    this.seq = Math.max(this.seq, this.d.store?.peek()?.seq ?? 0);
     const id = `w${++this.seq}`;
     const now = this.d.now();
     const e: Entry = { id, kind: spec.kind, note: spec.note, started: now, handles: [], ghErrors: 0, ghFirstError: "" };
@@ -988,9 +991,9 @@ const PARAMS = {
   properties: {
     action: { type: "string", enum: ["start", "list", "cancel"] },
     kind: { type: "string", enum: [...TOOL_WAIT_KINDS], description: "start: what to wait for." },
-    seconds: { type: "integer", minimum: 1, description: "timer: seconds to wait (no upper limit). Give one of seconds, at or every." },
+    seconds: { type: "integer", minimum: 1, description: "timer: seconds to wait (at most 10 years, 3650 days). Give one of seconds, at or every." },
     at: { type: "string", description: "timer: a clock time to wake at, \"YYYY-MM-DD HH:MM\" (local time of timeZone) or ISO with an offset such as \"2026-12-04T19:00+01:00\"; more than a minute in the past is refused. With every \"day\": the daily time \"HH:MM\". With an interval every: the first firing (default now plus the interval)." },
-    every: { type: "string", description: "timer: repeat. \"day\" (needs at as HH:MM) or an interval such as \"30m\" or \"2h\" (10 minutes to 7 days). The schedule survives a reload or restart of this session and runs until cancelled or until; firings missed while Pi was off wake once with a count." },
+    every: { type: "string", description: "timer: repeat. \"day\" (needs at as HH:MM) or an interval such as \"30m\" or \"2h\" (10m to 168h, which is 7 days). The schedule survives a reload or restart of this session and runs until cancelled or until; firings missed while Pi was off wake once with a count." },
     on: { type: "array", items: { type: "string", enum: [...WEEKDAYS] }, description: "timer, only with every \"day\": the weekdays it fires (default every day). Example: {kind: \"timer\", every: \"day\", at: \"19:00\", on: [\"mon\", \"tue\", \"wed\", \"thu\", \"fri\"], until: \"2026-12-04\"}." },
     until: { type: "string", description: "timer, only with every: the last day \"YYYY-MM-DD\" (inclusive) or a date-time as for at; the last firing says so, then the series ends." },
     timeZone: { type: "string", description: "timer: an IANA time zone name such as \"Europe/Berlin\" for at, on and until (default: this computer's zone)." },
@@ -1187,7 +1190,7 @@ export function registerWait(pi: ExtensionAPI, deps: { session: (ctx: ExtensionC
     name: WAIT_TOOL,
     label: "Long wait",
     description:
-      "Wait without model turns for a timer (seconds, a clock time `at`, or a repeating schedule `every` with `on`, `until`, `timeZone`; no upper limit; schedules survive a reload or restart of this session), a file to appear or change after the wait started (a file already there that never changes does not wake it), a process to exit, a GitHub Actions run to complete or a child session to report (kind child + label; one wait per label). Returns at once with a wait id; you are woken later by ONE message listing every outcome (triggers that resolve close together are batched). action start (kind + its argument, optional note), list, or cancel {id}.",
+      "Wait without model turns for a timer (seconds, a clock time `at`, or a repeating schedule `every` with `on`, `until`, `timeZone`; schedules survive a reload or restart of this session; a due time or until is at most 10 years, 3650 days, ahead), a file to appear or change after the wait started (a file already there that never changes does not wake it), a process to exit, a GitHub Actions run to complete or a child session to report (kind child + label; one wait per label). Returns at once with a wait id; you are woken later by ONE message listing every outcome (triggers that resolve close together are batched). action start (kind + its argument, optional note), list, or cancel {id}.",
     parameters: PARAMS as never,
     async execute(_id: string, params: Record<string, unknown>, _signal: AbortSignal | undefined, _onUpdate: unknown, ctx: ExtensionContext) {
       const s = await deps.session(ctx);

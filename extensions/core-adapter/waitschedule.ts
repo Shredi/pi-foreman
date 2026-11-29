@@ -12,6 +12,11 @@ const DAY_MS = 86_400_000;
 export const PAST_TOLERANCE_MS = 60_000;
 export const MIN_INTERVAL_MS = 10 * MIN_MS;
 export const MAX_INTERVAL_MS = 7 * DAY_MS;
+/** A due time or `until` further ahead than this is refused: 10 years (3650 days). Timers have no 24 h cap; the bound only keeps the instant a valid date. */
+export const MAX_AHEAD_MS = 3650 * DAY_MS;
+export const MAX_AHEAD_TEXT = "10 years (3650 days)";
+/** True when `ms` is an instant a Date can hold. */
+export const validInstant = (ms: number): boolean => Number.isFinite(ms) && Number.isFinite(new Date(ms).getTime());
 /** `countDue` stops here; the count is then reported as `10000+`. */
 export const COUNT_CAP = 10_000;
 
@@ -95,8 +100,10 @@ export function localToInstant(year: number, month: number, day: number, hour: n
   let lo = Math.min(c1, c2);
   let hi = Math.max(c1, c2);
   const loOffset = offsetAt(lo, zone);
-  while (hi - lo > MIN_MS) {
-    const mid = lo + Math.floor((hi - lo) / (2 * MIN_MS)) * MIN_MS;
+  // bisection on whole milliseconds: the span halves every step, so it ends after about 40 steps whatever the size of the skipped span
+  // (a historic zone offset such as London's -0:01:15 skips 75 seconds, not whole minutes)
+  while (hi - lo > 1) {
+    const mid = lo + Math.floor((hi - lo) / 2);
     if (offsetAt(mid, zone) === loOffset) lo = mid;
     else hi = mid;
   }
@@ -245,6 +252,7 @@ export function parseTimerFields(p: TimerFields, now: number, defaultZone: strin
     const dueAt = parseDateTime(p.at, zone);
     if (dueAt === null) return err(`at must be ${AT_FORMS}.`);
     if (dueAt < now - PAST_TOLERANCE_MS) return err(`at is in the past (${formatLocal(dueAt, zone)}).`);
+    if (dueAt > now + MAX_AHEAD_MS) return err(`at is more than ${MAX_AHEAD_TEXT} ahead.`);
     return { kind: "once", dueAt, zone };
   }
   const every = p.every;
@@ -263,13 +271,14 @@ export function parseTimerFields(p: TimerFields, now: number, defaultZone: strin
   } else {
     const m = typeof every === "string" ? /^(\d{1,5})([mh])$/.exec(every.trim()) : null;
     const ms = m ? Number(m[1]) * (m[2] === "h" ? 3_600_000 : MIN_MS) : 0;
-    if (!m || ms < MIN_INTERVAL_MS || ms > MAX_INTERVAL_MS) return err(`every must be "day" or an interval like "30m" or "2h" (at least 10m, at most 7 days).`);
+    if (!m || ms < MIN_INTERVAL_MS || ms > MAX_INTERVAL_MS) return err(`every must be "day" or an interval like "30m" or "2h" (at least 10m, at most 168h = 7 days).`);
     if (p.on !== undefined) return err(`on is only for every: "day".`);
     if (p.at !== undefined) {
       if (typeof p.at !== "string") return err(`at must be a string: ${AT_FORMS}.`);
       first = parseDateTime(p.at, zone);
       if (first === null) return err(`at must be ${AT_FORMS}.`);
       if (first < now - PAST_TOLERANCE_MS) return err(`at is in the past (${formatLocal(first, zone)}).`);
+      if (first > now + MAX_AHEAD_MS) return err(`at is more than ${MAX_AHEAD_TEXT} ahead.`);
     }
     rule = { every: "interval", ms, anchor: first ?? now + ms };
     first = rule.anchor;
@@ -279,6 +288,7 @@ export function parseTimerFields(p: TimerFields, now: number, defaultZone: strin
     if (typeof p.until !== "string") return err(`until must be "YYYY-MM-DD" (inclusive) or a date-time as for at.`);
     until = endOfLocalDay(p.until, zone) ?? parseDateTime(p.until, zone);
     if (until === null) return err(`until must be "YYYY-MM-DD" (inclusive) or a date-time as for at.`);
+    if (until > now + MAX_AHEAD_MS) return err(`until is more than ${MAX_AHEAD_TEXT} ahead.`);
   }
   const schedule: Schedule = { rule, zone, until };
   if (first === null) first = nextFiring(schedule, now);

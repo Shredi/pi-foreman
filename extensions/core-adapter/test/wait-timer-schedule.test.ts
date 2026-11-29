@@ -239,13 +239,13 @@ test("the tool's list and start texts: next firing, rule, open for", async () =>
   registerWait(pi as never, { session: async () => session as never, home: os.homedir(), platform: process.platform });
   const ctx = { mode: "tui", cwd: process.cwd(), isIdle: () => true, sessionManager: { getSessionId: () => "s-sched" } };
   const call = (p: Record<string, unknown>) => tool!.execute("c", p, undefined, undefined, ctx);
-  const a = await call({ action: "start", kind: "timer", every: "day", at: "19:00", on: ["mon", "fri"], timeZone: "UTC", until: "2099-01-01" });
+  const a = await call({ action: "start", kind: "timer", every: "day", at: "19:00", on: ["mon", "fri"], timeZone: "UTC", until: "2030-01-01" });
   assert.ok(!a.isError, a.content[0].text);
   assert.match(a.content[0].text, /^Wait w1 \(timer\) started; first firing \d{4}-\d\d-\d\d 19:00 (Mon|Fri) \(UTC\)\. End your turn/);
   const b = await call({ action: "start", kind: "pid", pid: process.pid, note: "p" });
   assert.match(b.content[0].text, /^Wait w2 \(pid\) started; it stays open until it resolves or is cancelled\./);
   const l = await call({ action: "list" });
-  assert.match(l.content[0].text, /^w1 timer: next \d{4}-\d\d-\d\d 19:00 (Mon|Fri) \(UTC\) \(in \d+h\d+m\), every day 19:00 mon,fri until 2099-01-01\nw2 pid "p": open for \d+s$/);
+  assert.match(l.content[0].text, /^w1 timer: next \d{4}-\d\d-\d\d 19:00 (Mon|Fri) \(UTC\) \(in \d+h\d+m\), every day 19:00 mon,fri until 2030-01-01\nw2 pid "p": open for \d+s$/);
   const refused = await call({ action: "start", kind: "timer", every: "5m" });
   assert.ok(refused.isError && /every must be "day" or an interval/.test(refused.content[0].text));
   const other = await call({ action: "start", kind: "pid", pid: process.pid, at: "2030-01-01 10:00" });

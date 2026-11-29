@@ -6,7 +6,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { WAKE_MESSAGE_TYPE } from "./usage.ts";
 import { dropLock, ownsLock, takeWaitLock, writeAtomic } from "./statefile.ts";
-import { validRule, validZone } from "./waitschedule.ts";
+import { validInstant, validRule, validZone } from "./waitschedule.ts";
 import type { Rule } from "./waitschedule.ts";
 
 export const WAITS_ENTRY = "pi-foreman-waits";
@@ -108,9 +108,9 @@ export function parseTimerDoc(raw: unknown, sessionId: string): TimerDoc | strin
   if (!num(d.seq) || !Array.isArray(d.timers)) return "missing fields";
   const timers: StoredTimer[] = [];
   for (const t of d.timers as Record<string, unknown>[]) {
-    if (!t || typeof t.id !== "string" || !/^w\d+$/.test(t.id) || typeof t.note !== "string" || !validZone(t.zone) || !num(t.nextAt) || !num(t.createdAt)) return "a timer entry is malformed";
+    if (!t || typeof t.id !== "string" || !/^w\d+$/.test(t.id) || typeof t.note !== "string" || !validZone(t.zone) || !num(t.nextAt) || !validInstant(t.nextAt) || !num(t.createdAt)) return "a timer entry is malformed";
     if (t.rule !== null && !validRule(t.rule)) return "a timer rule is malformed";
-    if (t.until !== null && !num(t.until)) return "a timer end is malformed";
+    if (t.until !== null && (!num(t.until) || !validInstant(t.until))) return "a timer end is malformed";
     timers.push({ id: t.id, note: t.note, rule: t.rule as Rule | null, zone: t.zone, until: t.until as number | null, nextAt: t.nextAt, createdAt: t.createdAt });
   }
   return { v: 1, sessionId, seq: d.seq, timers };
