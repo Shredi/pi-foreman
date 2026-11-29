@@ -39,7 +39,8 @@ test("wait: runId validation and kind arguments", () => {
   assert.deepEqual(checkRunId("12345678901"), { runId: "12345678901" });
   for (const bad of ["", "12a", "1; rm", "-1", "123456789012345678901", "1\n2", null]) assert.ok("error" in checkRunId(bad), String(bad));
   assert.ok("error" in parseStart({ kind: "ci", runId: "1" }, { ...LIMITS, ci: false }, bound));
-  assert.ok("error" in parseStart({ kind: "timer", seconds: 86401 }, LIMITS, bound));
+  assert.ok("kind" in parseStart({ kind: "timer", seconds: 86401 }, LIMITS, bound), "a timer has no upper bound");
+  assert.ok("error" in parseStart({ kind: "timer", seconds: 0 }, LIMITS, bound));
   assert.ok("error" in parseStart({ kind: "pid", pid: 1 }, LIMITS, bound));
   assert.deepEqual(parseStart({ kind: "timer", seconds: 5, note: "a\nb" }, LIMITS, bound), { kind: "timer", seconds: 5, note: "a b" });
 });
@@ -82,9 +83,9 @@ function runtime(limits: WaitLimits, files: Set<string> = new Set()) {
 
 test("wait: maxActive refuses one wait too many", () => {
   const { rt, trace } = runtime(LIMITS);
-  assert.ok("id" in rt.start({ kind: "timer", seconds: 10, note: "" }));
+  assert.ok("id" in rt.start({ kind: "file", path: "/a", note: "" }));
   assert.ok("id" in rt.start({ kind: "pid", pid: 4242, note: "" }));
-  const r = rt.start({ kind: "timer", seconds: 10, note: "" });
+  const r = rt.start({ kind: "file", path: "/b", note: "" });
   assert.ok("error" in r && r.error.includes("wait.maxActive 2"));
   assert.deepEqual(trace.map((t) => t.decision), ["start", "start", "refused"]);
   rt.dispose();
@@ -149,11 +150,19 @@ test("wait: zero window wakes at once; the window closes early when no wait rema
   g.check();
 });
 
-test("wait: every wait times out at wait.maxSeconds", () => {
+test("wait: an event wait has no timeout; a pressure wait keeps min(boundSeconds, maxSeconds)", () => {
   const { rt, clock, wakes } = runtime({ ...LIMITS, maxSeconds: 30, batchWindowSeconds: 0 });
   rt.start({ kind: "pid", pid: 4242, note: "" });
-  clock.advance(30_000);
-  assert.deepEqual(wakes[0].map((o) => o.outcome), ["timeout"]);
+  clock.advance(86_400_000 * 2);
+  assert.equal(wakes.length, 0, "still open after two days, past wait.maxSeconds");
+  assert.equal(rt.active, 1);
+  assert.equal(rt.list()[0].leftSeconds, 0, "no deadline: 0 on the wire");
+  rt.dispose();
+  const p = runtime({ ...LIMITS, maxSeconds: 30, batchWindowSeconds: 0 });
+  p.rt.start({ kind: "pressure", mode: "critical", args: [1], pollMs: 3_600_000, boundSeconds: Infinity, note: "" });
+  p.clock.advance(30_000);
+  assert.equal(p.wakes.length, 1, "the pressure wait ends at wait.maxSeconds");
+  p.rt.dispose();
 });
 
 test("wait: causeOfCustom maps foreman_wake to the wake cause", () => {

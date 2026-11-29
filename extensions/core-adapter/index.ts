@@ -3385,7 +3385,14 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     } catch {
       idle = false; // a stale context counts as a running turn
     }
-    const w = waits.active(s.id);
+    // event waits raise the half tier; a timer only while its firing is inside the half tier's warm span (a timer in days does not)
+    let spanEnd: number | null = null;
+    try {
+      spanEnd = s.selfWarm.halfTierSpanEnd();
+    } catch {
+      // no timer counts
+    }
+    const w = waits.warmActive(s.id, spanEnd);
     const other = addonTasksRunning(s) ? "bg_task" : w.length > 0 ? "wait" : null;
     const strongA = s.activeRuns.size > 0 || s.pendingLaunches.size > 0 || launchWaits.holding > 0 ? "subagent" : other;
     // for the tier only: a launch with an open permission ask is not working (active run, pending launch or held launch alike)

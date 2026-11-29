@@ -141,8 +141,8 @@ test("formatWaits: id, kind, note, age, left and the last 5 log lines; the add-o
     (f) => (f === "/l/wait-w1.log" ? ["1", "2", "3", "4", "5"] : []),
   );
   assert.equal(text.split("\n").length, 1 + 5 + 1 + 1 + 2);
-  assert.match(text, /^w1 pid "build": 30s waited, times out in 86370s, log \/l\/wait-w1\.log\n  \| 1\n/);
-  assert.match(text, /\nw2 timer: 1s waited, times out in 59s\n/);
+  assert.match(text, /^w1 pid "build": 30s waited, open, log \/l\/wait-w1\.log\n  \| 1\n/);
+  assert.match(text, /\nw2 timer: 1s waited, next firing in 59s\n/);
   assert.match(text, /bg_run t1 "dev server": running 12s, pid 99\n  \| x\n  \| y$/);
 });
 
@@ -221,7 +221,7 @@ test("/foreman waits: lists waits with note, age, left and the last 5 log lines;
   assert.ok(!r.isError, r.content[0].text);
   await waits.handler("waits", a.ctx);
   const text = a.notes.pop()!;
-  assert.match(text, /^w1 pid "tests": \d+s waited, times out in \d+s, log .*wait-w1\.log\n  \| 3\n  \| 4\n  \| 5\n  \| 6\n  \| 7\n/);
+  assert.match(text, /^w1 pid "tests": \d+s waited, open, log .*wait-w1\.log\n  \| 3\n  \| 4\n  \| 5\n  \| 6\n  \| 7\n/);
   assert.ok(!text.includes("| 2"), "only the last 5 lines");
 });
 

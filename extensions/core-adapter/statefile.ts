@@ -55,6 +55,38 @@ export function takeLock(lock: string, now: number, staleMs: number): string | n
   return null;
 }
 
+/** The pid a lock token (`pid-time-random`) names, or null. */
+function tokenPid(token: string): number | null {
+  const n = Number(token.split("-")[0]);
+  return Number.isInteger(n) && n > 0 ? n : null;
+}
+
+/**
+ * The lock of a session's timer file (waitstate.ts). Like takeLock, but a held lock counts as stale when its token's pid is not alive (a crashed
+ * holder), when that pid is this process's own (`o.pid`) under another token (a runtime of this process before a /reload), or when it is older than
+ * `o.staleMs`; a holder whose pid is alive is never displaced, so a sleeping holder keeps its timers. `o.pid` is also the pid written into the new token.
+ */
+export function takeWaitLock(lock: string, now: number, o: { pid: number; alive: (pid: number) => boolean; staleMs: number }): string | null {
+  fs.mkdirSync(path.dirname(lock), { recursive: true });
+  const token = `${o.pid}-${now}-${Math.random().toString(36).slice(2)}`;
+  for (let i = 0; i < 2; i++) {
+    try {
+      fs.writeFileSync(lock, token, { flag: "wx" });
+      return token;
+    } catch {
+      try {
+        const held = tokenPid(fs.readFileSync(lock, "utf8"));
+        const stale = held === null || held === o.pid || !o.alive(held) || now - fs.statSync(lock).mtimeMs > o.staleMs;
+        if (!stale) return null;
+        fs.unlinkSync(lock);
+      } catch {
+        // gone meanwhile: try once more
+      }
+    }
+  }
+  return null;
+}
+
 /** True while the lock file still holds this token (a stale takeover may have replaced it). */
 export function ownsLock(lock: string, token: string): boolean {
   try {
