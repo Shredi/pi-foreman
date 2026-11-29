@@ -48,7 +48,7 @@ const decide = (tool: string, inp: Record<string, unknown>, child = true) => gat
 const refused = (tool: string, inp: Record<string, unknown>): boolean => !!(decide(tool, inp).result as { block?: boolean } | undefined)?.block;
 
 
-const dangerOf = (command: string, child = true): string | null => decide("bash", { command }, child).danger;
+const dangerOf = (command: string, child = true): string | null => decide("bash", { command }, child).danger?.name ?? null;
 const verdictOf = (command: string, child = true): string => {
   const o = decide("bash", { command }, child);
   return JSON.stringify({ danger: o.danger, result: o.result ?? null });
