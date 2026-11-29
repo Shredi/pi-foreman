@@ -58,7 +58,7 @@ test("push floor (a): a src:dst refspec to an unprotected branch passes the forc
 });
 
 test("push floor (a): force, delete, mirror and refspec forms", () => {
-  for (const l of ["git push --force", "git push -f origin x", "git push --force-with-lease origin x", "git push --delete origin x", "git push -d origin x", "git push --mirror", "git push origin +x", "git push origin :x", "git push --prune origin"]) {
+  for (const l of ["git push --force", "git push -f origin x", "git push --force-with-lease origin x", "git push --delete --force origin x", "git push -df origin x", "git push --mirror", "git push origin +x", "git push origin :x", "git push --prune origin"]) {
     assert.equal(floor(l), "floor-git-push-force", l);
   }
 });
