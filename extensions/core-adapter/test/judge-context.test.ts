@@ -54,7 +54,7 @@ test("the request carries the fixed fields and one task line; the heading says w
   assert.match(t, /## The task line \(context only\)/);
   assert.match(t, /BEGIN DATA TASK n0nce\nPlay the game on the emulator[^\n]*\nEND DATA TASK n0nce/);
   assert.match(t, /tool: bash\n/);
-  assert.match(t, /session kind: child\nrole: builder\ncwd: \/w\nown worktree: \/w\ndefault branch: main\n\$FOREMAN_OUT = \/tmp\/out\n\$FOREMAN_SCRATCH = \/tmp\/scratch/);
+  assert.match(t, /session kind: child\nrole: builder\ncwd: \/w\nown worktree: \/w\ndefault branch: main\ncurrent branch: unknown\nprotected branches: -\n\$FOREMAN_OUT = \/tmp\/out\n\$FOREMAN_SCRATCH = \/tmp\/scratch/);
   assert.doesNotMatch(t, /ledger|remotes/i);
   const none = judgeRequestText(CALL, "n0nce");
   assert.equal(none.split("(none)").length - 1, 1, "no task line: none");

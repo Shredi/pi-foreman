@@ -53,7 +53,7 @@ test("validateRow names each problem", () => {
   assert.match(validateRow(row("a", "", "run")).join(), /command is empty/);
   assert.match(validateRow(row("a", "ls", "owner:bogus")).join(), /expected/);
   assert.match(validateRow(row("a", "ls", "owner")).join(), /expected/);
-  assert.match(validateRow(row("a", "ls", "refuse")).join(), /expected/);
+  assert.match(validateRow(row("a", "ls", "refuse:x")).join(), /expected/);
   assert.match(validateRow({ ...row("a", "ls", "run"), role: "foreman" }).join(), /role/);
   assert.match(validateRow({ ...row("a", "ls", "run"), kind: "owner" }).join(), /kind/);
   assert.match(validateRow({ ...row("a", "ls", "run"), cwdKind: "tmp" }).join(), /cwdKind/);

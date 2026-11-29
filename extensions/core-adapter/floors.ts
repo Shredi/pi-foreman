@@ -206,66 +206,20 @@ function remoteFloor(call: GitCall): FloorHit | null {
   return judgeHit("git-config", `\`git remote ${sub}\` changes where fetches and pushes go.`);
 }
 
-const PUSH_VALUE = new Set(["--repo", "--receive-pack", "--exec", "--push-option", "-o", "--signed"]);
-const PUSH_FORCE = /^--(force|force-with-lease|force-if-includes|mirror|delete|prune)(=.*)?$/;
-const PUSH_DELETE = /^--delete(=.*)?$/;
-
-function protectedSet(env: FloorEnv): Set<string> {
+/** The protected branch names of the floor env: main, master (git-floor-keys.json) and the configured list. */
+export function protectedSet(env: FloorEnv): Set<string> {
   return new Set([...KEYS.protectedBranches, ...(env.protectedBranches ?? [])].map((b) => b.trim()).filter(Boolean));
 }
 
-const stripHeads = (r: string): string => r.replace(/^(?:refs\/)?heads\//, "");
-
-/** The two push floors (plan Addendum 2): (a) force, mirror, a leading `+` or an empty source (`:dst`) or several `:` in a refspec (a `src:dst` refspec goes through (b) on dst). Delete split: a plain `git push origin --delete/-d` of literal branch refspecs returns judgeHit git-push-delete; any other delete (other remote, `--repo`, tag, `refs/` other than `refs/heads/`, `tags/` or `remotes/` refspec, non-word or `:` refspec, no refspec, a `--git-dir` on the git call, an option that took a separate value word such as `--signed main` or `-o x` (it could hide a branch from the protected check), or combined with force) stays git-push-force; a protected or default target is git-push-protected. (b) any push whose target is a default or protected branch. */
-function pushFloor(call: GitCall, env: FloorEnv): FloorHit | null {
-  const positional: string[] = [];
-  let force: string | null = null;
-  let del: string | null = null;
-  let repo = false;
-  let all = false;
-  let ended = false;
-  let valueWord = false;
-  for (let i = 0; i < call.rest.length; i++) {
-    const w = call.rest[i];
-    if (!ended && w === "--") ended = true;
-    else if (!ended && w.startsWith("--")) {
-      const name = w.includes("=") ? w.slice(0, w.indexOf("=")) : w;
-      if (PUSH_DELETE.test(w)) del ??= name;
-      else if (PUSH_FORCE.test(w)) force ??= name;
-      else if (name === "--all" || name === "--branches") all = true;
-      else if (PUSH_VALUE.has(name) && !w.includes("=")) { i++; valueWord = true; }
-      if (name === "--repo") repo = true;
-    } else if (!ended && w.startsWith("-") && w.length > 1) {
-      const letters = w.slice(1);
-      if (/f/.test(letters)) force ??= w;
-      else if (/d/.test(letters)) del ??= w;
-      if (letters.endsWith("o")) { i++; valueWord = true; }
-    } else positional.push(w);
-  }
-  const alt = "Push only your own branch explicitly: `git push -u origin <your-branch>`. Ask the user for force pushes, deletions, mirror pushes and pushes to a default branch.";
-  const forceHit = (flag: string): FloorHit => hit("git-push-force", `\`git push ${flag}\` rewrites or deletes remote refs. ${alt}`);
-  if (force) return forceHit(force);
-  const refspecs = positional.slice(1).filter((r) => r !== "tag");
-  // a `src:dst` whose destination is a variable cannot be compared with the protected branches: refused as before the refspec relaxation
-  const odd = refspecs.find((r) => r.startsWith("+") || r.startsWith(":") || r.endsWith(":") || r.split(":").length > 2 || (r.includes(":") && /[$`]/.test(r.slice(r.indexOf(":") + 1))));
-  if (odd !== undefined) return hit("git-push-force", `The refspec '${odd}' can overwrite or delete any remote ref. ${alt}`);
+/** The pr_create check (not a push check): whether the branch checked out in `cwd` is the default branch or a protected one. Reads git state, no command text. Rule `git-push-protected`. */
+export function protectedBranchHit(env: FloorEnv, cwd: string): FloorHit | null {
+  const cur = env.currentBranch?.(cwd);
+  if (!cur) return null;
   const prot = [...protectedSet(env)];
-  const cwd = call.cwd ?? env.cwd;
   const head = env.remoteHead?.(cwd);
   if (head) prot.push(head);
-  const targets = refspecs.map((r) => (r === "HEAD" ? env.currentBranch?.(cwd) ?? "HEAD" : stripHeads(r.includes(":") ? r.slice(r.indexOf(":") + 1) : r)));
-  if (!refspecs.length && !all) {
-    const cur = env.currentBranch?.(cwd);
-    if (cur) targets.push(cur);
-  }
-  if (all) return hit("git-push-protected", `\`git push --all\` includes the default and protected branches. ${alt}`);
-  const bad = targets.find((t) => protectedMatch(prot, t, { ignoreCase: true }) !== undefined);
-  if (bad !== undefined) return hit("git-push-protected", `'${bad}' is a default or protected branch. ${alt}`);
-  if (del === null) return null;
-  // a plain delete of literal branch names on origin is the judge's call; tags, other remotes, `:` refspecs and computed names keep the floor
-  const plain = refspecs.length > 0 && refspecs.every((r) => isWord(r) && !r.includes(":") && !(r.startsWith("refs/") && !r.startsWith("refs/heads/")) && !r.startsWith("tags/") && !r.startsWith("remotes/"))
-    && positional[0] === "origin" && !repo && !positional.includes("tag") && call.gitDir === null && !valueWord;
-  return plain ? judgeHit("git-push-delete", "`git push --delete` removes a branch on the remote.") : forceHit(del);
+  if (protectedMatch(prot, cur, { ignoreCase: true }) === undefined) return null;
+  return hit("git-push-protected", `'${cur}' is a default or protected branch. Create a feature branch for the pull request.`);
 }
 
 /** The repo's work tree root above `cwd` and, for a linked worktree, the main checkout (lexical fallback: `cwd` itself). */
@@ -422,11 +376,11 @@ function revWords(call: GitCall): string[] {
   return out;
 }
 
-/** All git floors of one segment: config writes in every form (`git clone -c` included), remote changes, the push floors. */
+/** All git floors of one segment: config writes in every form (`git clone -c` included), remote changes, the child push deny (a push of a builder is the judge's call, `danger-git-push`). */
 function gitFloors(seg: ShellSegment, env: FloorEnv): FloorHit | null {
   const call = gitCall(seg, env);
   if (!call) return null;
-  // a judge-first hit waits behind every deny of the same segment (a push floor)
+  // a judge-first hit waits behind every deny of the same segment
   let soft: FloorHit | null = null;
   const clone = call.sub === "clone" ? cloneConfigs(call.rest) : [];
   for (const [o, cloneForm] of [...call.overrides.map((o): [string, boolean] => [o, false]), ...clone.map((o): [string, boolean] => [o, true])]) {
@@ -444,10 +398,8 @@ function gitFloors(seg: ShellSegment, env: FloorEnv): FloorHit | null {
   if (call.sub === "config") return (!call.rest.some((w) => w === "--global" || w === "--system") && inOwnTemp(configTargets(call), env) ? null : configFloor(call)) ?? soft;
   if (call.sub === "remote") return remoteFloor(call) ?? soft;
   if (call.sub === "push" && env.child && !env.builder) return hit("git-push-child", PUSH_CHILD_TEXT);
-  if (call.sub === "push") {
-    const pf = pushFloor(call, env);
-    return pf?.kind === "judge" ? strongerHit(pf, soft) : pf ?? soft;
-  }
+  // every other push reads no option: the judge decides it (JUDGE_FIRST `danger-git-push`, defaults.ts)
+  if (call.sub === "push") return soft;
   // `<rev>:<path>` and `:<path>` print the file out of the object store: the path part is judged as any path
   for (const w of revWords(call)) {
     const i = w.indexOf(":");
@@ -1777,22 +1729,19 @@ function opaqueTextFloorsAt(text: string, env: FloorEnv, anywhere: boolean, pars
     const end = (m.index ?? 0) + m[0].length;
     return { verb: m[1], tail: lower.slice(end).split(/[\n;&|]/)[0], tailText: text.slice(end).split(/[\n;&|]/)[0] };
   });
-  // a verb that is a variable (`git ${V:-push} origin main`) may be a push: it gets the force and protected-branch checks below (not the child's push deny)
+  // a verb that is a variable (`git ${V:-push} origin main`) may be a push: it goes to the judge below (not the child's push deny)
   const dynamic = calls.find((c) => c.verb.startsWith("$"));
   if (calls.length > 0 || (anywhere && /\bgit\b/.test(lower))) {
     const push = calls.find((c) => c.verb === "push") ?? dynamic;
     // A3: a child cannot answer an owner question about a line the parser could not read: a deterministic deny that says how to rephrase
     const flag = env.child ? opaqueDeny : askHit;
     if (env.child && !env.builder && push && push !== dynamic) return flag("git-push-child", `The unparsed line looks like a git push. ${PUSH_CHILD_TEXT}`);
-    // git config words are judge-first (the judge decides; only an owner answer naming a class asks, a child its parent): they wait behind the push floors and the denies below
+    // git config words are judge-first (the judge decides; only an owner answer naming a class asks, a child its parent): they wait behind the denies below
     const key = rawWords(text).find((w) => floorKey(w) && w.includes("."));
     if (key !== undefined) soft = judgeHit("git-config", `The unparsed line names the git config key '${key}', which changes where code is fetched or pushed, which program git runs or which credentials it uses.`, key);
     else if (calls.some((c) => c.verb === "remote" && /^\s+(?:add|set-url|rename|remove|rm|set-head|set-branches)\b/.test(c.tail))) soft = judgeHit("git-config", "The unparsed line changes a git remote.");
-    if (push && /(?:\s--(?:force|force-with-lease|force-if-includes|mirror|delete|prune|all)\b|\s-[a-z]*[fd][a-z]*\b|\s\+\S|\s:\S)/.test(push.tail)) return flag("git-push-force", "The unparsed line looks like a force, delete, mirror or colon-refspec push.");
-    // every entry: the literal whole-word search; an entry with a wildcard is also matched against each token of the push tail
-    const tokens = push ? (push.tailText.match(/[A-Za-z0-9._/*-]+/g) ?? []).map((t) => t.replace(/^refs\/heads\//, "")) : [];
-    const prot = push ? [...protectedSet(env)].find((b) => new RegExp(`\\b${b.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i").test(push.tailText) || (/[*?[]/.test(b) && tokens.some((t) => protectedMatch([b], t, { ignoreCase: true }) !== undefined))) : undefined;
-    if (prot !== undefined) return flag("git-push-protected", `The unparsed line pushes '${prot}', a default or protected branch.`);
+    // a push (child line above stays) reads no option here: the judge decides it, behind the hard blocks below; the git-config hit above keeps its place
+    if (push) soft ??= judgeHit("git-push", "The unparsed line looks like a git push.");
   }
   // the package program stands at a command position (anywhere: a runner reads the text as code) and the verb follows within the same statement
   const pubWords = "(?:npm|pnpm|yarn|bun|cargo|twine|gem|poetry)[ \\t]+[^\\n;&|]*?\\b(?:publish|upload|push)\\b";

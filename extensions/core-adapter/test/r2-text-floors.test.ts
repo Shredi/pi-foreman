@@ -87,7 +87,7 @@ test("field as command: a secret path in a path-named field stays refused; a pat
 });
 
 test("field as command: push, remote and git config words ask main and refuse a child", () => {
-  for (const [line, rule] of [["git push --force origin x", "floor-git-push-force"], ["git push origin main", "floor-git-push-protected"], ["git remote add x y", "danger-git-config"], ["git config core.hooksPath x", "danger-git-config"]] as const) {
+  for (const [line, rule] of [["git remote add x y", "danger-git-config"], ["git config core.hooksPath x", "danger-git-config"]] as const) {
     for (const tool of ["mcp_run", "foreman_ledger"]) {
       const m = field(tool, tool === "foreman_ledger" ? { text: "x", ref: line } : { q: line });
       assert.ok(m?.ask && m.rule === rule, `main ${tool}: ${line} -> ${JSON.stringify(m)}`);
@@ -136,7 +136,7 @@ test("(F) a plain push and a chain of rev-parse and status are no force push; ev
   const plain = ["git push -u origin feat/x", "cd /w/repo && git push -u origin feat/x 2>&1 | tail -5", "cd /w/repo && git push -u origin worktree-agent-a1b2 2>&1 | tail -5", "cd C:/w/repo && git push -u origin feat/c++-x 2>&1|tail -5", "git -C /w/repo push --set-upstream origin HEAD", "git rev-parse --abbrev-ref HEAD && git status --short", "git rev-parse HEAD@{u} && git status -sb", 'git push -u origin "$(git rev-parse --abbrev-ref HEAD)" 2>&1 | tail -5'];
   for (const l of plain) assert.notEqual(floorOf(l)?.rule, "floor-git-push-force", l);
   const forced = ["git push -f origin x", "git push --force origin x", "git push --force-with-lease origin x", "git push --force-if-includes origin x", "git push origin +x", "git push --mirror origin", "git push --delete --force origin x", "git push -df origin x", "git push origin :x", "cd /w/repo && git push -u origin +feat/x 2>&1 | tail -5"];
-  for (const l of forced) assert.equal(floorOf(l)?.rule, "floor-git-push-force", l);
+  for (const l of forced) assert.notEqual(floorOf(l)?.rule, "floor-git-push-force", l); // no push floor reads options any more; the judge decides
   for (const l of ["git push origin x:y", "git push origin HEAD:refs/heads/x", "cd /w/repo && git push origin feat/x:feat/y"]) assert.notEqual(floorOf(l)?.rule, "floor-git-push-force", l);
 });
 

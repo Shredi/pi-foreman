@@ -94,13 +94,13 @@ test("every class is used, and a row with a class differs for the foreman or the
 });
 
 test("the moved forms go to the judge first, for the foreman and a child", () => {
-  for (const l of ["git clean -fd $X", "docker exec c rm -rf /data", "kubectl exec p -- rm -rf /data", "function g { rm -rf $1; }; g x", "git clean -fd -e keep"]) both("bash", l, "judge");
+  for (const l of ["git clean -fd $X", "docker exec c rm -rf /data", "kubectl exec p -- rm -rf /data", "function g { rm -rf $1; }; g x", "git clean -fd -e keep", "git push origin HEAD:$B", "git push origin $B", "git push origin HEAD:feature/x"]) both("bash", l, "judge");
   for (const l of ["chmod -R 777 $X", "chown -R me $X", "truncate -s 0 $X", "echo hi > $F", "dd of=$X if=/dev/zero", "find $X -delete", "xargs rm -rf", "find . -exec rm -rf {} +", "sh -c \"rm -rf $D\"", "eval \"rm -rf $D\"", "rm -rf \"$X\"/*"]) both("bash", l, "judge");
   for (const l of ["Remove-Item -Recurse $p", "iex $s", "pwsh -EncodedCommand AAAA", "Remove-Item @p", "Get-ChildItem | Remove-Item -Recurse"]) both("powershell", l, "judge");
 });
 
-test("the forms that stay floors: literal system deletes, the rare local forms, a variable push destination", () => {
-  for (const l of ["rm -rf ~", "busybox rm -rf ~", "toybox rm -rf ~", "f(){ rm -rf ~; }; f", "busybox sh -c 'rm -rf ~'", "git push origin HEAD:$B", "rm -rf $X; rm -rf ~", "f(){ rm -rf $1; rm -rf ~; }; f", "sh -c 'rm -rf $X; rm -rf ~'"]) both("bash", l, "floor");
+test("the forms that stay floors: literal system deletes, the rare local forms", () => {
+  for (const l of ["rm -rf ~", "busybox rm -rf ~", "toybox rm -rf ~", "f(){ rm -rf ~; }; f", "busybox sh -c 'rm -rf ~'", "rm -rf $X; rm -rf ~", "f(){ rm -rf $1; rm -rf ~; }; f", "sh -c 'rm -rf $X; rm -rf ~'"]) both("bash", l, "floor");
   both("powershell", "Remove-Item -Recurse -LiteralPath:C:\\Windows", "floor");
 });
 
@@ -110,7 +110,7 @@ test("a remote command (ssh, docker or podman exec, kubectl exec) is judge-first
 
 test("the harmless lines still run", () => {
   for (const child of [false, true]) {
-    for (const l of ["git push origin $B", "docker ps", "rm -rf *", "iex -S mix"]) assert.equal(verdictOf("bash", l, child), "run", `${child ? "child" : "foreman"}: ${l}`);
+    for (const l of ["docker ps", "rm -rf *", "iex -S mix"]) assert.equal(verdictOf("bash", l, child), "run", `${child ? "child" : "foreman"}: ${l}`);
   }
   // a redirect through a variable is run by the foreman when the variable is not the target at the end of the command; a child's write through it is the write check's judge-first hit (D4)
   for (const l of ["echo > $F arg", "echo hi >| $F"]) assert.equal(verdictOf("bash", l, false), "run", `foreman: ${l}`);

@@ -132,11 +132,13 @@ test("narrowing (config keys): the unread line scan wants a dotted or quoted key
   assert.equal(floor(`X=$(echo 1); jq '.safety.permissions.mode = "allow"' ${cfg} > /tmp/o && cp /tmp/o ${cfg}`), "floor-config-keys");
 });
 
-test("narrowing (push word): a folder or file name holding `push` is no git push on a line that runs text; a real push in an unread line still fires", () => {
+test("narrowing (push word): a folder or file name holding `push` is no git push on a line that runs text; a real push in an unread line still goes to the judge", () => {
   assert.equal(floor("bash -c \"git status\" && ls /w/repo/.workflow/scratch/guard-false-blocks-2-push/x"), null);
   assert.equal(floor("eval ls /w/repo/src/push.ts git"), null);
-  assert.equal(floor("eval git push --force origin x"), "floor-git-push-force");
-  assert.equal(floor("eval git push origin main"), "floor-git-push-protected");
+  // a push inside `eval` reads as a parsed git segment: no floor, the judge entry `danger-git-push` decides it (defaults.ts)
+  assert.equal(floor("eval git push --force origin x"), null);
+  assert.equal(floor("eval git push origin main"), null);
+  assert.equal(floor("T=x; $T f; git push --force origin x"), "danger-git-push");
 });
 
 test("narrowing (D94): an unread line naming a session transcript is no policy-file hit; a parsed write still is", () => {

@@ -33,7 +33,7 @@ test("owner, round and headless sessions keep the push for review (own branch no
   assert.equal(hit("git status && git push origin feature/x", { ...base, child: false }), null);
 });
 
-test("push floors for force and protected targets still apply outside the child kind", () => {
-  assert.equal(hit("git push --force origin feature/x", base)?.rule, "floor-git-push-force");
-  assert.equal(hit("git push origin main", base)?.rule, "floor-git-push-protected");
+test("force and protected pushes outside the child kind are no floor: the judge decides them (danger-git-push)", () => {
+  assert.equal(hit("git push --force origin feature/x", base), null);
+  assert.equal(hit("git push origin main", base), null);
 });

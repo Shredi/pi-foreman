@@ -74,6 +74,9 @@ const POSITIVE: Record<string, Case[]> = {
     sh("npm install -g x"), sh("yarn global add x"), sh("bun add -g x"), sh("npm link"), sh("cargo install ripgrep"), sh("gem install x"), sh("brew install x"), sh("brew upgrade"),
     sh("apt-get install x"), sh("apt remove x"), sh("dnf install x"), sh("choco install x"), sh("winget install x"), sh("scoop uninstall x"), sh("pacman -S x"), sh("pacman -Syu"),
   ],
+  "danger-git-push": [
+    sh("git push https://github.com/o/r.git HEAD"), sh("git push ../other HEAD"), sh("git push --force origin main"), sh("git push --forc origin main"), sh("git push origin +main"), sh("git push origin :main"), sh("git push --mirror"), sh("git push --delete origin feat/x"), sh("git push"), sh("git push origin $B"),
+  ],
   "danger-git": [
     sh("git reset --hard HEAD~1"), sh("git -C src reset --hard"), sh("git clean -fd"), sh("git clean --force"), sh("git checkout -- a.txt"), sh("git checkout HEAD -- a.txt"), sh("git checkout ."), sh("git checkout -f main"), sh("git restore a.txt"), sh("git restore --source=HEAD~1 a.txt"),
     sh("git branch -D x"), sh("git branch -d x"), sh("git branch --delete x"), sh("git rebase main"),
@@ -119,7 +122,8 @@ const NEGATIVE: Record<string, Case[]> = {
   "danger-publish": [sh("npm test"), sh("cargo build"), sh("docker build ."), sh("gem list"), sh("twine check dist/x.whl"), sh("gh release view v1")],
   "danger-net-write": [sh(`curl -sS https://example.com/p -o ${SCR}/p`), sh(`curl -I https://example.com/p -o ${SCR}/h`), sh(`wget -q -O ${SCR}/x https://example.com/x`), sh(`curl -sS http://localhost:3000/ -o ${SCR}/h`), sh(`curl -sS http://127.0.0.1:8080/health -o ${SCR}/h`), sh("curl -sS http://localhost:8080/api | head -c 200"), sh("http GET example.com"), sh("xh example.com"), { tool: "fetch", input: { url: "https://example.com/x" } }, { tool: "fetch", input: { url: "http://localhost:8080/" } }],
   "danger-install": [sh("npm test"), sh("npm run build"), sh("pip list"), sh("pip --version"), sh("brew list"), sh("cargo build"), sh("pacman -Ss x"), sh("apt list"), sh("yarn --version"), sh("python3 -m pytest")],
-  "danger-git": [sh("git status"), sh("git log"), sh("git reset HEAD a.txt"), sh("git clean -n"), sh("git clean -nd"), sh("git checkout feature"), sh("git checkout -b feature2"), sh("git restore --staged a.txt"), sh("git branch -a"), sh("git branch newbranch"), sh("git push origin HEAD"), sh("git push -u origin round/79-x"), sh("git push https://github.com/o/r.git HEAD"), sh("git push git@github.com:o/r.git HEAD"), sh("git push ../other HEAD"), sh("git push origin other-branch"), sh("git commit -m x"), sh("git commit --amend -m x", { upstream: false }), sh("git stash"), sh("git worktree add ../x"), sh("git worktree list"), sh("git merge main"), sh("git fetch origin")],
+  "danger-git-push": [sh("git status"), sh("git stash push -m x"), sh("git log --grep push"), sh("git remote -v"), sh("echo git push origin main"), sh("git fetch origin")],
+  "danger-git": [sh("git status"), sh("git log"), sh("git reset HEAD a.txt"), sh("git clean -n"), sh("git clean -nd"), sh("git checkout feature"), sh("git checkout -b feature2"), sh("git restore --staged a.txt"), sh("git branch -a"), sh("git branch newbranch"), sh("git commit -m x"), sh("git commit --amend -m x", { upstream: false }), sh("git stash"), sh("git worktree add ../x"), sh("git worktree list"), sh("git merge main"), sh("git fetch origin")],
   "danger-process": [sh("chmod +x src/run.sh"), sh("defaults read com.x"), sh("reg query HKCU\\x"), sh("ps aux"), sh("sleep 1 && echo done"), sh("echo a && echo b"), sh("launchctl list"), { tool: "bg_run", line: "sleep 100 &", input: { command: "sleep 100 &" } }],
   "danger-inject": [sh("herdr pane read 1-2"), sh("herdr pane list"), sh("tmux list-panes"), sh("echo herdr pane send-text hi")],
   "danger-opaque": [sh("echo hi"), sh("ls src"), sh("cat a.txt | wc -l")],

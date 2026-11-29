@@ -38,9 +38,9 @@ test("a write and a shell write into a work folder run with no dialog, whichever
   }
 });
 
-test("floors inside a work folder still deny: a git push of main and a recursive extract over a repo", async (t) => {
+test("floors inside a work folder still deny: a system delete and a recursive extract over a repo", async (t) => {
   const r = await rig(t, "auto");
-  for (const command of [`touch ${fw}/x && git push origin main`, `tar -xf a.tgz -C ${fw}/repo`]) {
+  for (const command of [`touch ${fw}/x && rm -rf ~`, `tar -xf a.tgz -C ${fw}/repo`]) {
     const res = await r.call("bash", { command });
     assert.equal(res?.block, true, command);
     assert.match(String(res?.reason), /denied by the permission floor/, command);

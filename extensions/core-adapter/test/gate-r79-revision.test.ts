@@ -45,10 +45,10 @@ test("A: gh/glab api: the last method wins, a method override header is a write"
 
 test("B: git push of anything but an own branch is dangerous; an own-branch push stays routine", () => {
   for (const l of ["git push origin other-branch", "git push origin round/79-y:other", "git push origin v1.0", "git push origin tag v1.0", "git push --tags", "git push --mirror", "git push origin --delete round/79-x", "git push origin :round/79-x", "git push --all origin", "git push origin +round/79-x", "git push origin HEAD round/zzz"]) {
-    assert.equal(danger(l), null, l); // PR C: a push to another ref runs (the floors keep force and protected pushes)
+    assert.equal(danger(l), "danger-git-push", l); // every push is judge-first
   }
   for (const l of ["git push origin HEAD", "git push -u origin round/79-x", "git push origin round/79-y"]) {
-    assert.equal(danger(l), null, l);
+    assert.equal(danger(l), "danger-git-push", l); // the push default allows the own branch before the judge-first list runs
   }
   assert.equal(deflt("git push origin round/79-x"), "default-git-push");
   assert.notEqual(deflt("git push origin other-branch"), "default-git-push");

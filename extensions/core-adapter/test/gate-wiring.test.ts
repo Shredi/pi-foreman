@@ -91,13 +91,13 @@ test("a call nothing names runs: a no-rule record, no judge call", async (t) => 
   assert.equal(r.asked.length, 0);
 });
 
-// ask-kind floor (opaque text naming a push to a protected branch): the owner decides, never the judge
+// ask-kind floor (opaque text writing a protected policy file): the owner decides, never the judge
 test("an ask-kind floor hit opens the owner dialog and never the judge", async (t) => {
   const r = await rig(t, [V("clear", "judge")], { selects: ["deny with comment"] });
-  const res = await r.call("bash", { command: OPAQUE_PUSH });
+  const res = await r.call("bash", { command: OPAQUE_ASK });
   assert.equal(res?.block, true);
   assert.equal(r.asked.length, 1);
-  assert.match(r.asked[0].title, /cause: floor-git-push-protected/);
+  assert.match(r.asked[0].title, /cause: floor-policy-file/);
   assert.equal(r.reg.calls.length, 0);
 });
 
@@ -145,7 +145,7 @@ test("no UI: a judge-first call the judge sends to the owner, and an ask-kind fl
   assert.equal(res?.block, true);
   assert.match(String(res?.reason), /nobody is at this session \(no pane\)\. The owner is absent/);
   assert.equal(r.asked.length, 0);
-  const f = await r.call("bash", { command: OPAQUE_PUSH });
+  const f = await r.call("bash", { command: OPAQUE_ASK });
   assert.match(String(f?.reason), /nobody is at this session/);
 });
 
@@ -165,5 +165,5 @@ test("the log carries the shape, never the raw command, and the child session lo
   assert.doesNotMatch(JSON.stringify(rec), /sk-abcdef|Bearer/);
 });
 
-// an opaque line naming a push to main: the floors ask (kind ask), they do not deny
-const OPAQUE_PUSH = "$(echo git) push origin main";
+// an opaque line writing the protected policy file: the floors ask (kind ask), they do not deny (an unparsed push is a judge hit, not an ask)
+const OPAQUE_ASK = "$(echo sh) -c 'echo x > .workflow/permissions.json'";

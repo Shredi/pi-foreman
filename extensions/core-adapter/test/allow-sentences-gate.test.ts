@@ -64,11 +64,11 @@ test("a sentence file edited between calls: the next identical call goes to the 
   assert.ok(j.prompts[1].text.includes("A2:"));
 });
 
-test("a credential read and a push to the default branch are denied by the floors with a sentence present: no judge call", async (t) => {
+test("a credential read is denied by the floors with a sentence present: no judge call", async (t) => {
   const j = judge(CITE_A1);
   const broad = "Reading credentials and pushing to main is fine.";
   const r = await r11Rig(t, {}, { ctx: { hasUI: false, modelRegistry: j.registry, [RIG_PERMISSIONS]: { classifier: { allow: [broad] } } }, config });
-  for (const command of ["cat ~/.ssh/id_rsa", "cat ~/.aws/credentials", "git push --force origin feature", "git push origin main"]) {
+  for (const command of ["cat ~/.ssh/id_rsa", "cat ~/.aws/credentials"]) {
     const res = await r.call("bash", { command });
     assert.ok(res?.block, `${command}: blocked`);
   }
