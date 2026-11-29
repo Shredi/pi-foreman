@@ -752,7 +752,7 @@ last activity is within 14 days, so a crash restart can read it (see [Crash rest
 ## Crash restart
 
 A session in a kept `hc` terminal is restarted in its pane after a crash of the machine, the herdr core or the terminal: a hook in your shell
-startup file runs `foreman pane-resume`, which shows a 5 s countdown and hands the shell a command line that runs `pi --session <file>` in the session's folder as the shell's own job (rerun `foreman setup` after an update for the current block; design, hook and limits:
+startup file runs `foreman pane-resume`, which shows a 5 s countdown and hands the shell a command line that runs `pi --session <file>` in the session's folder as the shell's own job under zsh and bash (fish: Pi stays a child; rerun `foreman setup` after an update for the current block; design, hook and limits:
 [herdr](herdr.md#crash-restart); the hook: [install](install.md#the-resume-hook)).
 
 What comes back by itself: the history; the identity of an opened child (intercom id, parent, label, model); the plan phase and
