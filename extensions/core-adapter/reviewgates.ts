@@ -144,8 +144,8 @@ const checkoutName = (k: string, cwd: string): string => {
   return rel && !rel.startsWith("..") && !path.isAbsolute(rel) ? rel : k;
 };
 
-/** `checkoutName`, with "." for the session's own directory (the sentences that name a checkout alone). */
-const pathName = (k: string, cwd: string): string => (k !== SESSION_WIDE && path.relative(cwd, k) === "" ? "." : checkoutName(k, cwd));
+/** `checkoutName`, with "." for the session's own checkout (the sentences that name a checkout alone). The own key is matched first: its spelling can differ from `cwd` (a short Windows temp path, a symlink), so a relative path to it is not "". */
+const pathName = (k: string, o: { cwd: string; own: string }): string => (k === o.own || (k !== SESSION_WIDE && path.relative(o.cwd, k) === "") ? "." : checkoutName(k, o.cwd));
 
 /**
  * The refusal hint of the open entries. The text of `reviewHint` when the only open key is the session's own checkout (`own`) or the session-wide one;
@@ -174,7 +174,7 @@ export function standsFor(g: ReviewGates, roots: readonly (string | null)[]): bo
 export function openPathNote(g: ReviewGates, o: { cwd: string; own: string }): string {
   const open = openRoots(g);
   if (open.length === 0) return "No reviewer PASS stands in any checkout.";
-  if (open.length === 1 && (open[0] === SESSION_WIDE || open[0] === o.own) && openHint(g, o) === "") return `Checkout without a standing PASS: ${pathName(open[0], o.cwd)} (${reasonOf(g[open[0]])}).`;
+  if (open.length === 1 && (open[0] === SESSION_WIDE || open[0] === o.own) && openHint(g, o) === "") return `Checkout without a standing PASS: ${pathName(open[0], o)} (${reasonOf(g[open[0]])}).`;
   return "";
 }
 
@@ -183,5 +183,5 @@ export function openPathList(g: ReviewGates, o: { cwd: string; own: string }): s
   const open = openRoots(g);
   if (open.length === 0) return " (No reviewer PASS stands in any checkout.)";
   if (open.length === 1 && (open[0] === SESSION_WIDE || open[0] === o.own) && openHint(g, o) !== "") return "";
-  return ` (checkouts without a standing PASS: ${open.map((k) => pathName(k, o.cwd)).join(", ")})`;
+  return ` (checkouts without a standing PASS: ${open.map((k) => pathName(k, o)).join(", ")})`;
 }

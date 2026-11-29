@@ -49,7 +49,8 @@ test("openPathNote / openPathList: an own or session-wide entry whose hint alrea
   const o = { cwd: "/p", own: "/p" };
   const FAIL = { last: "fail", revised: false, failAt: 1 } as const;
   const REV = { last: "pass", revised: true } as const;
-  for (const g of [{ "/p": { ...FAIL } }, { "": { ...FAIL } }, { "/p": { ...REV } }]) {
+  const cases: ReviewGates[] = [{ "/p": { ...FAIL } }, { "": { ...FAIL } }, { "/p": { ...REV } }];
+  for (const g of cases) {
     assert.equal(openPathNote(g, o), "");
     assert.equal(openPathList(g, o), "");
   }
