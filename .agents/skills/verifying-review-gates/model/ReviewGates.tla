@@ -1,7 +1,7 @@
 ---------------------------- MODULE ReviewGates ----------------------------
 (***************************************************************************)
 (* The review gates of extensions/core-adapter as a state machine: the     *)
-(* finish verdict, the drop of a deleted checkout (D189b), `mark V`, the reviewer-launch repeat refusal (D203) and the *)
+(* finish verdict, the drop of a deleted checkout (D189b) and of a settled one (finish-stale-checkouts), `mark V`, the reviewer-launch repeat refusal (D203) and the *)
 (* V line on a tier rise (D164), and the words of an ended dialog episode  *)
 (* (D159 rule c). It is the model of the same rules the TypeScript walk    *)
 (* test/review-gates-generator.test.ts checks on the real code; this file  *)
@@ -23,13 +23,13 @@ Since == 0                 \* the dialog episode starts before the first event
 
 VARIABLES
   now,                     \* event counter, the clock
-  seen, gone,              \* per checkout: has a gate entry; deleted
+  seen, gone, settled,     \* per checkout: has a gate entry; deleted; git calls it settled (clean, state already in the default branch)
   last, revised, hasPass,  \* per checkout: last verdict, work since it, a counted PASS ever
   vLine, tier,             \* ledger V line: "none" | "open" | "closed"; tier: "trivial" | "standard"
   ansAt, rstAt,            \* dialog: time of the last stored answer, of the last restart
   ghostAns, ghostRst       \* history: an answer, a restart happened inside the episode
 
-vars == <<now, seen, gone, last, revised, hasPass, vLine, tier, ansAt, rstAt, ghostAns, ghostRst>>
+vars == <<now, seen, gone, settled, last, revised, hasPass, vLine, tier, ansAt, rstAt, ghostAns, ghostRst>>
 
 NoAns == -2
 StaleAns == -1             \* an answer stored before the episode began
@@ -38,6 +38,7 @@ Init ==
   /\ now = 0
   /\ seen = [c \in Checkouts |-> FALSE]
   /\ gone = [c \in Checkouts |-> FALSE]
+  /\ settled = [c \in Checkouts |-> FALSE]
   /\ last = [c \in Checkouts |-> "none"]
   /\ revised = [c \in Checkouts |-> FALSE]
   /\ hasPass = [c \in Checkouts |-> FALSE]
@@ -56,8 +57,12 @@ Stands(c) == last[c] = "pass" /\ ~revised[c]
 \* reviewgates.ts goneDropped: an entry whose checkout no longer exists is dropped, whatever its state
 Dropped(c) == seen[c] /\ gone[c]
 
-Kept == {c \in Checkouts : seen[c] /\ ~Dropped(c)}
-Finish == Kept /= {} /\ \A c \in Kept : Stands(c)                      \* combined(): the finish verdict is a PASS
+\* reviewgates.ts settledDropped: the finish view also leaves out a settled checkout that does not stand and whose last verdict is not FAIL
+SettledOut(c) == settled[c] /\ ~Stands(c) /\ last[c] /= "fail"
+
+Kept == {c \in Checkouts : seen[c] /\ ~Dropped(c)}           \* what mark V and the launch refusal read (liveGates)
+FinishKept == {c \in Kept : ~SettledOut(c)}                    \* what the finish gate reads (ceremonyFinishGate)
+Finish == FinishKept /= {} /\ \A c \in FinishKept : Stands(c)       \* combined(): the finish verdict is a PASS
 VAccept == (\E c \in Kept : hasPass[c]) /\ (\A c \in Kept : last[c] /= "fail")   \* reviewgates.ts vAccepts: mark V
 LaunchRefused(c) == Stands(c) /\ VAccept                                   \* index.ts reviewer launch: a repeat of passed work is refused only while V is accepted
 
@@ -77,6 +82,7 @@ Build(c) ==
   /\ Tick /\ ~gone[c]
   /\ seen' = [seen EXCEPT ![c] = TRUE]
   /\ revised' = [revised EXCEPT ![c] = TRUE]
+  /\ settled' = [settled EXCEPT ![c] = FALSE]
   /\ UNCHANGED <<gone, last, hasPass, vLine, tier, ansAt, rstAt, ghostAns, ghostRst>>
 
 \* a review verdict PASS in the checkout (gatesVerdict)
@@ -86,7 +92,7 @@ Pass(c) ==
   /\ last' = [last EXCEPT ![c] = "pass"]
   /\ revised' = [revised EXCEPT ![c] = FALSE]
   /\ hasPass' = [hasPass EXCEPT ![c] = TRUE]
-  /\ UNCHANGED <<gone, vLine, tier, ansAt, rstAt, ghostAns, ghostRst>>
+  /\ UNCHANGED <<gone, settled, vLine, tier, ansAt, rstAt, ghostAns, ghostRst>>
 
 \* a review verdict FAIL in the checkout
 Fail(c) ==
@@ -94,43 +100,51 @@ Fail(c) ==
   /\ seen' = [seen EXCEPT ![c] = TRUE]
   /\ last' = [last EXCEPT ![c] = "fail"]
   /\ revised' = [revised EXCEPT ![c] = FALSE]
+  /\ settled' = [settled EXCEPT ![c] = FALSE]
   /\ UNCHANGED <<gone, hasPass, vLine, tier, ansAt, rstAt, ghostAns, ghostRst>>
 
 \* the checkout is deleted (its `exists` check turns false)
 Delete(c) ==
   /\ Tick
   /\ gone' = [gone EXCEPT ![c] = TRUE]
-  /\ UNCHANGED <<seen, last, revised, hasPass, vLine, tier, ansAt, rstAt, ghostAns, ghostRst>>
+  /\ UNCHANGED <<seen, settled, last, revised, hasPass, vLine, tier, ansAt, rstAt, ghostAns, ghostRst>>
+
+\* git says the checkout is settled (settled.ts isSettled: clean, HEAD in the default branch): a fact, true for any existing checkout with an entry, a FAIL one included;
+\* it holds until the next build or FAIL there (new work, G); the code reads git fresh at each finish
+Settle(c) ==
+  /\ Tick /\ seen[c] /\ ~gone[c]
+  /\ settled' = [settled EXCEPT ![c] = TRUE]
+  /\ UNCHANGED <<seen, gone, last, revised, hasPass, vLine, tier, ansAt, rstAt, ghostAns, ghostRst>>
 
 \* the verifier item is marked: accepted only when VAccept, then the ledger script closes the line
 MarkV ==
   /\ Tick
   /\ vLine' = IF VAccept /\ vLine = "open" THEN "closed" ELSE vLine
-  /\ UNCHANGED <<seen, gone, last, revised, hasPass, tier, ansAt, rstAt, ghostAns, ghostRst>>
+  /\ UNCHANGED <<seen, gone, settled, last, revised, hasPass, tier, ansAt, rstAt, ghostAns, ghostRst>>
 
 \* the tier rises above trivial: ledgercall.ts withVItem appends V once (D164), also when V is closed
 TierRise ==
   /\ Tick
   /\ tier' = "standard"
   /\ vLine' = IF vLine = "none" THEN "open" ELSE vLine
-  /\ UNCHANGED <<seen, gone, last, revised, hasPass, ansAt, rstAt, ghostAns, ghostRst>>
+  /\ UNCHANGED <<seen, gone, settled, last, revised, hasPass, ansAt, rstAt, ghostAns, ghostRst>>
 
 \* the owner answers the dialog: a stored checkpoint answer
 Answer ==
   /\ Tick
   /\ ansAt' = now + 1
   /\ ghostAns' = TRUE
-  /\ UNCHANGED <<seen, gone, last, revised, hasPass, vLine, tier, rstAt, ghostRst>>
+  /\ UNCHANGED <<seen, gone, settled, last, revised, hasPass, vLine, tier, rstAt, ghostRst>>
 
 \* the session restarts: its start time moves past the episode start
 Restart ==
   /\ Tick
   /\ rstAt' = now + 1
   /\ ghostRst' = TRUE
-  /\ UNCHANGED <<seen, gone, last, revised, hasPass, vLine, tier, ansAt, ghostAns>>
+  /\ UNCHANGED <<seen, gone, settled, last, revised, hasPass, vLine, tier, ansAt, ghostAns>>
 
 Next ==
-  \/ \E c \in Checkouts : Build(c) \/ Pass(c) \/ Fail(c) \/ Delete(c)
+  \/ \E c \in Checkouts : Build(c) \/ Pass(c) \/ Fail(c) \/ Delete(c) \/ Settle(c)
   \/ MarkV \/ TierRise \/ Answer \/ Restart
 
 Spec == Init /\ [][Next]_vars
@@ -142,7 +156,13 @@ Spec == Init /\ [][Next]_vars
 DropJustified == \A c \in Checkouts : Dropped(c) <=> (seen[c] /\ gone[c])
 
 \* The finish verdict passes only when no existing checkout with unreviewed work is kept
-NoUnreviewedFinish == Finish => \A c \in Checkouts : (seen[c] /\ ~Stands(c)) => gone[c]
+\* (a settled checkout without a FAIL is left out: it holds nothing to review); at least one checkout stands
+NoUnreviewedFinish == Finish =>
+  /\ \A c \in Checkouts : (seen[c] /\ ~Stands(c)) => (gone[c] \/ (settled[c] /\ last[c] /= "fail"))
+  /\ \E c \in Checkouts : seen[c] /\ ~gone[c] /\ Stands(c)
+
+\* ledger finish-stale-checkouts: a checkout whose last review failed is never left out as settled
+SettledKeepsFail == \A c \in Checkouts : (seen[c] /\ ~gone[c] /\ last[c] = "fail") => c \in FinishKept
 
 \* D203: when mark V is refused, a new review launch is allowed (never both refused)
 VRefusedAllowsLaunch == ~VAccept => \A c \in Checkouts : ~LaunchRefused(c)

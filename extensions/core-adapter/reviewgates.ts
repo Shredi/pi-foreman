@@ -54,6 +54,20 @@ export function goneDropped(g: ReviewGates, exists: (dir: string) => boolean): {
   return { gates, dropped };
 }
 
+/**
+ * The finish gate's view after the settled checkouts are left out: an entry that does not stand, whose last verdict is not FAIL and that holds no failed review, and whose checkout `settled` calls clean and already in the default branch.
+ * A standing entry is never touched (a stale PASS is not brought back), a FAIL entry stays, and the session-wide entry never settles. `settled` names each left-out key.
+ */
+export function settledDropped(g: ReviewGates, settled: (key: string) => boolean): { gates: ReviewGates; settled: string[] } {
+  const gates: ReviewGates = {};
+  const out: string[] = [];
+  for (const [k, e] of Object.entries(g)) {
+    if (k !== SESSION_WIDE && !stands(e) && e.last !== "fail" && !e.failed && settled(k)) out.push(k);
+    else gates[k] = e;
+  }
+  return { gates, settled: out };
+}
+
 /** V may close when the gate's last verdict is PASS, or a counting reviewer PASS run exists and no checkout's last reviewer verdict is FAIL; work after the PASS (`revised`) and a review that ended without a verdict do not matter. */
 export const vOpen = (g: { last: string | null; passRun?: string; failed?: boolean }): boolean => g.last === "pass" || (g.passRun !== undefined && g.last !== "fail" && !g.failed);
 
@@ -115,13 +129,23 @@ export function openRoots(g: ReviewGates): string[] {
   return Object.entries(g).filter(([, e]) => !stands(e)).map(([k]) => k);
 }
 
-const reasonOf = (e: ReviewGate): string => {
+export const reasonOf = (e: ReviewGate): string => {
   const why = reopened(e);
   if (why === "fail") return "last verdict FAIL";
   if (why === "revision") return e.last === "pass" ? "revised after the last PASS" : "revised after the last review";
   if (rejectedNote(e)) return `no review yet (${rejectedNote(e)})`;
   return e.last === null && e.revised ? "built, no review yet" : "no review yet";
 };
+
+/** A checkout key as the refusal names it: "unknown checkout" for the session-wide one, the path relative to `cwd` when inside it, else the toplevel. */
+const checkoutName = (k: string, cwd: string): string => {
+  if (k === SESSION_WIDE) return "unknown checkout";
+  const rel = path.relative(cwd, k);
+  return rel && !rel.startsWith("..") && !path.isAbsolute(rel) ? rel : k;
+};
+
+/** `checkoutName`, with "." for the session's own checkout (the sentences that name a checkout alone). The own key is matched first: its spelling can differ from `cwd` (a short Windows temp path, a symlink), so a relative path to it is not "". */
+const pathName = (k: string, o: { cwd: string; own: string }): string => (k === o.own || (k !== SESSION_WIDE && path.relative(o.cwd, k) === "") ? "." : checkoutName(k, o.cwd));
 
 /**
  * The refusal hint of the open entries. The text of `reviewHint` when the only open key is the session's own checkout (`own`) or the session-wide one;
@@ -132,11 +156,7 @@ export function openHint(g: ReviewGates, o: { cwd: string; own: string }): strin
   const open = openRoots(g);
   if (open.length === 0) return reviewHint(combined(g));
   if (open.length === 1 && (open[0] === SESSION_WIDE || open[0] === o.own)) return [reviewHint(g[open[0]]), rejectedNote(g[open[0]]) ? `(${rejectedNote(g[open[0]])})` : ""].filter(Boolean).join(" ");
-  const name = (k: string): string => {
-    if (k === SESSION_WIDE) return "unknown checkout";
-    const rel = path.relative(o.cwd, k);
-    return rel && !rel.startsWith("..") && !path.isAbsolute(rel) ? rel : k;
-  };
+  const name = (k: string): string => checkoutName(k, o.cwd);
   const droppable = open.filter((k) => k !== o.own && k !== SESSION_WIDE);
   const remove = droppable.length > 0 ? `; or, when the work in ${droppable.map(name).join(", ")} is no longer needed, remove the worktree: its open entry is then dropped` : "";
   return `(re-review needed: ${open.map((k) => `${name(k)}: ${reasonOf(g[k])}`).join("; ")}) - ${REREVIEW_WAY.replace("this checkout", open.length > 1 ? "each of these checkouts" : "that checkout")}${remove}`;
@@ -145,4 +165,23 @@ export function openHint(g: ReviewGates, o: { cwd: string; own: string }): strin
 /** A key's entries that read as passed for `roots` (every root's gate stands): a launch there is a repeat. Null roots read `combined`. */
 export function standsFor(g: ReviewGates, roots: readonly (string | null)[]): boolean {
   return roots.length > 0 && roots.every((r) => stands(gateOf(g, r)));
+}
+
+/**
+ * The sentence a finish refusal ends with when `openHint` named no path (a single open key that is `own` or the session-wide one, or none): the checkout without a standing PASS and why,
+ * or that no PASS stands anywhere. "" when `openHint` already named the paths or gave the reason (FAIL, revised).
+ */
+export function openPathNote(g: ReviewGates, o: { cwd: string; own: string }): string {
+  const open = openRoots(g);
+  if (open.length === 0) return "No reviewer PASS stands in any checkout.";
+  if (open.length === 1 && (open[0] === SESSION_WIDE || open[0] === o.own) && openHint(g, o) === "") return `Checkout without a standing PASS: ${pathName(open[0], o)} (${reasonOf(g[open[0]])}).`;
+  return "";
+}
+
+/** The checkouts without a standing PASS as one parenthesised list for the "ceremony incomplete" text (leading space); none open: that no PASS stands anywhere. */
+export function openPathList(g: ReviewGates, o: { cwd: string; own: string }): string {
+  const open = openRoots(g);
+  if (open.length === 0) return " (No reviewer PASS stands in any checkout.)";
+  if (open.length === 1 && (open[0] === SESSION_WIDE || open[0] === o.own) && openHint(g, o) !== "") return "";
+  return ` (checkouts without a standing PASS: ${open.map((k) => pathName(k, o)).join(", ")})`;
 }

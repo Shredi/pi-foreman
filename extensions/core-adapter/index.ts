@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { SteerWatch, foldSteer, pickupRuling, takeLateSteer } from "./steerwatch.ts";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { afterSpawn, beforeSpawn, changedFileOf, escalate, gateThreshold, initialCeremony, isTier, ledgerTier, onFileChanged, onStrongLaunch, promptSignals, tierLine, TIERS, userOverride } from "./ceremony.ts";
+import { isSettled, defaultRefOf } from "./settled.ts";
 import { checkTrivial, checkoutBaseline, cleanTreeStatus, effectiveRequired, escalationNote, skipper, trivialBuilderPath } from "./trivial.ts";
 import { baselineAt, dirtyPaths, memoCheckout, nearestDirectory, resolveCheckout, takeBaseline, unchangedSince, type CheckoutMemo, type DirtyBase, type DirtyEntry } from "./dirtybase.ts";
 import type { CeremonyState } from "./ceremony.ts";
@@ -47,7 +48,7 @@ import { forceDetached } from "./detach.ts";
 import { forceUserScope, SHADOW_FIX, shadowedRoles } from "./agentscope.ts";
 import { actionOf, endActive, isManagementCall, launchId, outputPathBlock, recordLaunch, recordLaunchRoles, resumeTarget, trackActive, roundSteps, subagentActionCheck, uncheckedHeavyBlock } from "./actions.ts";
 import { ReviewMemory } from "./reviewmemory.ts";
-import { combined, gateOf, gatesClearFail, gatesRejected, gatesMarkStood, gatesRevise, gatesVerdict, openHint, SESSION_WIDE, standsFor, stands, goneDropped, vAccepts, type ReviewGates } from "./reviewgates.ts";
+import { combined, gateOf, gatesClearFail, gatesRejected, gatesMarkStood, gatesRevise, gatesVerdict, openHint, SESSION_WIDE, standsFor, stands, goneDropped, settledDropped, openPathNote, openPathList, vAccepts, type ReviewGates } from "./reviewgates.ts";
 import { dupRefusalText, repeatSignals, type PassMark, addChange, boundRefusal, emptySteps, finishLine, emptyTally, finishRefusal, initialReviewGate, openSteps, noChange, overBound, pendingChange, readBound, dupReview, reopened, rejectedNote, requiredSteps, reviewGateMode, reviewVerdictsOfRunEnd, stepsOfRunEnd } from "./bound.ts";
 import { isCapsResetName, parentApproval, rulingNeeded, rulingOverrideNote, selfRulingRefusal, SelfRulings, snapshotRulings, toolWriteRuling } from "./ruling.ts";
 import type { Change, Step, StepCounts, Tally } from "./bound.ts";
@@ -441,6 +442,8 @@ interface Session {
   reviewGates: ReviewGates;
   /** Deleted checkouts the finish gate already named as superseded (D165): one visible line each. */
   droppedGone: Set<string>;
+  /** Checkouts the finish gate left out as settled (one notice each). */
+  settledNoted: Set<string>;
   /** A parent sent the work back (rework marker, reworkScan) and no `[pre-pr]` PASS followed; the highest handled marker number (its own watermark). Both persisted in the ceremony entry. */
   sentBack: boolean;
   /** The heads a send-back covered that no `[pre-pr]` PASS on the head has cleared (planstate.ts sentBackMark); persisted beside the flag. */
@@ -1205,6 +1208,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       steps: emptySteps(),
       reviewGates: {},
       droppedGone: new Set(),
+      settledNoted: new Set(),
       sentBack: false,
       sentBackHeads: [],
       reworkSeen: 0,
@@ -7051,6 +7055,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     return ids;
   }
 
+  const pathNote = (t: string): string => (t ? ` ${t}` : "");
+
   /**
    * D2: a triaged standard/heavy session finishes only after its required steps
    * (ceremony.required). Not while a child of this session still runs (its completion starts the
@@ -7068,9 +7074,27 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     const escalated = await trivialFinishCheck(s, ctx);
     const gateMode = reviewGateMode(get(s.config.config, "ceremony.reviewGate"));
     // A parent ruling never satisfies the gate (R6 lane 4c, ruling 3); after a FAIL the refusal names it.
-    const gates = liveGates(s, ctx); // a deleted checkout is not read (D189b)
-    const gate = combined(gates); // every checkout with work or a review must have a standing PASS
+    let gates = liveGates(s, ctx); // a deleted checkout is not read (D189b)
+    let gate = combined(gates); // every checkout with work or a review must have a standing PASS
     const missing: string[] = openSteps(s.steps, requiredOf(s, s.ceremony.tier), gateMode, gate);
+    // A clean checkout whose state is already in the default branch holds nothing to review: left out, only now that the reviewer is missing (git runs lazily).
+    if (gateMode === "pass" && missing.includes("reviewer")) {
+      const scratch = editModeOfSession(s).scratchDir;
+      const candidates = Object.entries(gates).filter(([k, e]) => k !== SESSION_WIDE && !stands(e) && e.last !== "fail" && !e.failed).map(([k]) => k);
+      const facts = new Map(await Promise.all(candidates.map(async (k) => [k, await isSettled(k, scratch, platform)] as const)));
+      const left = settledDropped(gates, (k) => facts.get(k) === true);
+      if (left.settled.length > 0) {
+        gates = left.gates;
+        gate = combined(gates);
+        missing.splice(0, missing.length, ...openSteps(s.steps, requiredOf(s, s.ceremony.tier), gateMode, gate));
+        for (const k of left.settled) {
+          if (s.settledNoted.has(k)) continue;
+          s.settledNoted.add(k);
+          const def = (await defaultRefOf(k))?.replace(/^refs\/remotes\//, "") ?? "the default branch";
+          ctx.ui.notify(`pi-foreman: ${k}: no own changes (clean, in ${def}), not counted at finish`, "info");
+        }
+      }
+    }
     // A rejected plan blocks the heavy finish until a new approval or the user lowers the tier (/ceremony).
     const rejected = s.ceremony.tier === "heavy" && s.plan?.status === "rejected";
     if (rejected) missing.push("plan");
@@ -7118,12 +7142,12 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       savePause(s);
       s.trace?.emit({ event: "finish_refused", tier: s.ceremony.tier, missing: missing.join(","), climb_available: true });
       return {
-        entries: [...entries, { type: "custom_message" as const, customType: "pi-foreman-ceremony-gate", content: finishRefusal(s.ceremony.tier, missing as Step[], openHint(gates, { cwd: s.cwd, own: await hsOwnRoot(s) })) + " Relaunch the builder for the revision; it climbs to its strong rung.", display: true }],
+        entries: [...entries, { type: "custom_message" as const, customType: "pi-foreman-ceremony-gate", content: finishRefusal(s.ceremony.tier, missing as Step[], openHint(gates, { cwd: s.cwd, own: await hsOwnRoot(s) })) + " Relaunch the builder for the revision; it climbs to its strong rung." + (gateMode === "pass" ? pathNote(openPathNote(gates, { cwd: s.cwd, own: await hsOwnRoot(s) })) : ""), display: true }],
         continue: true,
       };
     }
     if (s.finishRefusals >= 2) {
-      const text = `pi-foreman: finished with ceremony incomplete: missing ${missing.join(", ")}`;
+      const text = `pi-foreman: finished with ceremony incomplete: missing ${missing.join(", ")}${gateMode === "pass" && missing.includes("reviewer") ? openPathList(gates, { cwd: s.cwd, own: await hsOwnRoot(s) }) : ""}`;
       s.trace?.emit({ event: "ceremony_incomplete", tier: s.ceremony.tier, missing: missing.join(",") });
       ctx.ui.notify(text, "warning");
       if (s.incompleteKey === stateKey) return undefined;
@@ -7135,7 +7159,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     savePause(s);
     s.trace?.emit({ event: "finish_refused", tier: s.ceremony.tier, missing: missing.join(",") });
     return {
-      entries: [...entries, { type: "custom_message" as const, customType: "pi-foreman-ceremony-gate", content: finishRefusal(s.ceremony.tier, missing as Step[], gateMode === "pass" && missing.includes("reviewer") ? openHint(gates, { cwd: s.cwd, own: await hsOwnRoot(s) }) : "") + (hsNeeds.hint ? ` ${hsNeeds.hint}` : "") + (hsNeeds.remind ? ` ${hsNeeds.remind}.` : "") + escalated + (missing.includes("reviewer") && gate.last === "fail" && gate.failAt !== undefined ? rulingNote(s, gate.failAt) : "") + (rejected ? ` The owner rejected the plan: launch no builder; report to the owner, and get a new plan approved with ${CHECKPOINT_TOOL} before going on.` : ""), display: true }],
+      entries: [...entries, { type: "custom_message" as const, customType: "pi-foreman-ceremony-gate", content: finishRefusal(s.ceremony.tier, missing as Step[], gateMode === "pass" && missing.includes("reviewer") ? openHint(gates, { cwd: s.cwd, own: await hsOwnRoot(s) }) : "") + (hsNeeds.hint ? ` ${hsNeeds.hint}` : "") + (hsNeeds.remind ? ` ${hsNeeds.remind}.` : "") + escalated + (missing.includes("reviewer") && gate.last === "fail" && gate.failAt !== undefined ? rulingNote(s, gate.failAt) : "") + (rejected ? ` The owner rejected the plan: launch no builder; report to the owner, and get a new plan approved with ${CHECKPOINT_TOOL} before going on.` : "") + (gateMode === "pass" && missing.includes("reviewer") ? pathNote(openPathNote(gates, { cwd: s.cwd, own: await hsOwnRoot(s) })) : ""), display: true }],
       continue: true,
     };
   }

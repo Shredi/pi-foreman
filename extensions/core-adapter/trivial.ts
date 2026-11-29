@@ -217,7 +217,7 @@ export async function cleanTreeStatus(cwd: string, scratchDir: string, platform:
   const excludes = workflowDirs(realCwd, top, platform).map((d) => path.relative(top, d).split(path.sep).join("/"));
   const parts = scratchParts(scratchDir);
   if (parts && parts[0] !== ".workflow") excludes.push(parts.join("/"));
-  return git(cwd, ["status", "--porcelain", "-z", "--", ":/", ...excludes.map((e) => `:(top,exclude,literal)${e}`)]);
+  return git(cwd, ["status", "--porcelain", "-z", "--untracked-files=normal", "--", ":/", ...excludes.map((e) => `:(top,exclude,literal)${e}`)]);
 }
 
 /** The paths of `git status --porcelain -z` output (unquoted, so a non-ASCII name matches); a rename's origin is skipped. */
