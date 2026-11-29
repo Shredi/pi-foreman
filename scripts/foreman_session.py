@@ -2580,39 +2580,23 @@ def cmd_open_remote(a):
     return 2 if status == "failed" else 0
 
 
-def cmd_machine_setup(a):
-    """`machine setup <name>`: run this package's `setup` on the remote over `hc exec --on` (add-ons of this machine, hc intercom)."""
-    adir = agent_dir(a.agent_dir)
-    unlisted = None
+REMOTE_ARGV_WORD_RE = re.compile(r"^[A-Za-z0-9._:/\\ -]+$")  # pi-intercom's rule for crossMachine.remoteArgv words
+
+
+def own_relay_argv(adir):
+    """This machine's relay command from <agent dir>/intercom/relay-argv.json (written by `setup --intercom-hc`), else None."""
     try:
-        _, argv = machine_entry(adir, a.name)
-    except Refused as e:
-        if not a.dry_run:
-            raise
-        unlisted, argv = e, ["foreman"]  # a dry run still shows what it can; the real run refuses
-    binary = hc_required()
-    timeout = getattr(a, "timeout", None)
-    timeout = min(max(timeout, 1), SETUP_TIMEOUT_MAX) if isinstance(timeout, int) and not isinstance(timeout, bool) else SETUP_TIMEOUT_MAX
-    cmd = [binary, "exec", "--on", a.name, "--timeout", str(timeout), "--"] + list(argv) + ["setup"]
-    addons = installed_addon_ids(adir)
-    if not addons:
-        cmd.append("--no-addons")
-    for addon in addons:
-        cmd += ["--addon", addon]
-    cmd += ["--intercom-hc", "--machine-name", a.name]
-    if a.dry_run:
-        print(" ".join(shlex.quote(c) for c in cmd))
-        if unlisted is not None:
-            print("not in config; the real run would refuse: %s" % unlisted)
-        try:
-            check_hc_machine(binary, a.name)
-        except Refused as e:
-            sys.stderr.write("dry run: %s; the remote changes are not listed\n" % e)
-            return 0
-        print("remote changes on %s (its own `setup --dry-run`, nothing is written there):" % a.name)
-        sys.stdout.flush()
-        return subprocess.call(cmd + ["--dry-run"])
-    # stderr goes through a pipe that a reader thread copies to ours line by line and keeps for the timeout check; `hc exec` itself hands over the remote's stdout and stderr only when the remote command ends, so nothing shows before that
+        words = json.loads((Path(adir) / "intercom" / "relay-argv.json").read_text("utf-8")).get("remoteArgv")
+    except (OSError, ValueError, AttributeError):
+        return None
+    ok = (isinstance(words, list) and 1 <= len(words) <= 8 and all(isinstance(w, str) and REMOTE_ARGV_WORD_RE.match(w) for w in words)
+          and not words[0].lstrip().startswith("-") and words[0].strip() != "")
+    return list(words) if ok else None
+
+
+def run_setup_command(cmd):
+    """Run `cmd` with stderr copied to ours line by line (a reader thread; it is also kept): (return code, the stderr text).
+    `hc exec` itself hands over the remote's stdout and stderr only when the remote command ends, so nothing shows before that."""
     read_fd, write_fd = os.pipe()
     chunks = []
 
@@ -2632,12 +2616,72 @@ def cmd_machine_setup(a):
     text = "".join(chunks)
     if text and not text.endswith("\n"):
         sys.stderr.write("\n")
+    return rc, text
+
+
+def refused_remote_argv_word(rc, text):
+    """True when an older remote setup stopped on the unknown `--remote-argv-word` (exit 2, its stderr names the flag)."""
+    return rc == 2 and "--remote-argv-word" in text
+
+
+def cmd_machine_setup(a):
+    """`machine setup <name>`: run this package's `setup` on the remote over `hc exec --on` (add-ons of this machine, hc intercom,
+    and this machine's own relay command so that the remote can reach this machine)."""
+    adir = agent_dir(a.agent_dir)
+    unlisted = None
+    try:
+        _, argv = machine_entry(adir, a.name)
+    except Refused as e:
+        if not a.dry_run:
+            raise
+        unlisted, argv = e, ["foreman"]  # a dry run still shows what it can; the real run refuses
+    binary = hc_required()
+    timeout = getattr(a, "timeout", None)
+    timeout = min(max(timeout, 1), SETUP_TIMEOUT_MAX) if isinstance(timeout, int) and not isinstance(timeout, bool) else SETUP_TIMEOUT_MAX
+    cmd = [binary, "exec", "--on", a.name, "--timeout", str(timeout), "--"] + list(argv) + ["setup"]
+    addons = installed_addon_ids(adir)
+    if not addons:
+        cmd.append("--no-addons")
+    for addon in addons:
+        cmd += ["--addon", addon]
+    cmd += ["--intercom-hc", "--machine-name", a.name]
+    plain_cmd = list(cmd)
+    words = own_relay_argv(adir)
+    if words:
+        for w in words:
+            cmd += ["--remote-argv-word", w]  # one word per flag: no JSON or quotes cross hc exec and a Windows shell
+    else:
+        sys.stderr.write("run foreman setup --intercom-hc here first so %s learns how to reach this machine\n" % a.name)
+    older = ("update pi-foreman on %s (pi update there), then run foreman machine setup %s again so it learns how to reach this machine\n"
+             % (a.name, shlex.quote(a.name)))
+    if a.dry_run:
+        print(" ".join(shlex.quote(c) for c in cmd))
+        if unlisted is not None:
+            print("not in config; the real run would refuse: %s" % unlisted)
+        try:
+            check_hc_machine(binary, a.name)
+        except Refused as e:
+            sys.stderr.write("dry run: %s; the remote changes are not listed\n" % e)
+            return 0
+        print("remote changes on %s (its own `setup --dry-run`, nothing is written there):" % a.name)
+        sys.stdout.flush()
+        rc, text = run_setup_command(cmd + ["--dry-run"])
+        if words and refused_remote_argv_word(rc, text):
+            sys.stderr.write(older)
+            rc, text = run_setup_command(plain_cmd + ["--dry-run"])
+        return rc
+    rc, text = run_setup_command(cmd)
+    if words and refused_remote_argv_word(rc, text):
+        sys.stderr.write(older)
+        rc, text = run_setup_command(plain_cmd)
     timed_out = HC_TIMED_OUT_RE.search(text)
     if rc != 0 or timed_out:
         why = timed_out.group(0) if timed_out else "hc exec exited %s" % rc
         sys.stderr.write("setup failed on %s (%s); the remote setup may be incomplete. Rerun it with:\n  foreman machine setup %s\n"
                          % (a.name, why, shlex.quote(a.name)))
         return rc if rc not in (0, None) else 1
+    sys.stderr.write("to send to %s from this machine, set crossMachine.remoteArgv here to the value the remote setup printed above "
+                     "(foreman setup --intercom-hc --remote-argv-word <word> ... on this machine)\n" % a.name)
     return 0
 
 

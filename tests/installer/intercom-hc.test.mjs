@@ -45,6 +45,7 @@ function run(env, args) {
   return { code: r.status, out: `${r.stdout}${r.stderr}` };
 }
 
+const ownArgv = (env) => [process.execPath, path.join(env.agentDir, "intercom", "relay.mjs")];
 const readCfg = (env) => JSON.parse(fs.readFileSync(env.cfg, "utf8"));
 
 test("without --intercom-hc no crossMachine key is written", () => {
@@ -62,7 +63,7 @@ test("--intercom-hc --machine-name creates the config with the hc keys, warns, d
   const r = run(env, ["--intercom-hc", "--machine-name", "<machine>"]);
   assert.equal(r.code, 0, r.out);
   assert.match(r.out, /warning: .*sets crossMachine/);
-  assert.deepEqual(readCfg(env), { inboundTrigger: "always", busyDelivery: "human-first", crossMachine: { transport: "hc", machineName: "<machine>" } });
+  assert.deepEqual(readCfg(env), { inboundTrigger: "always", busyDelivery: "human-first", crossMachine: { transport: "hc", machineName: "<machine>", remoteArgv: ownArgv(env) } });
 });
 
 test("--intercom-hc merges into an existing config, keeps other keys, and is idempotent", () => {
@@ -73,7 +74,7 @@ test("--intercom-hc merges into an existing config, keeps other keys, and is ide
   const r = run(env, ["--intercom-hc"]);
   assert.equal(r.code, 0, r.out);
   assert.match(r.out, /warning: .*sets crossMachine/);
-  assert.deepEqual(readCfg(env), { ...own, crossMachine: { remoteCommand: "x", transport: "hc" } });
+  assert.deepEqual(readCfg(env), { ...own, crossMachine: { remoteCommand: "x", transport: "hc", remoteArgv: ownArgv(env) } });
   const settled = fs.readFileSync(env.cfg, "utf8");
   const again = run(env, ["--intercom-hc"]);
   assert.equal(again.code, 0, again.out);

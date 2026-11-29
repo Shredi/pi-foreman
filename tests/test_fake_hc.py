@@ -209,5 +209,40 @@ class FakeHc(unittest.TestCase):
         self.assertIn("machine", self.log.read_text("utf-8"))
 
 
+class FakeHcExecList(unittest.TestCase):
+    """`exec` runs any argv that ends in `list --json` as a subprocess (the doctor's relay start test)."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="fake-hc-list-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.bin = install_fake_hc(self.tmp / "bin")
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith("FAKE_HC_")}
+        self.env.update(PATH=str(self.bin) + os.pathsep + os.environ.get("PATH", ""), FAKE_HC_STATE=str(self.tmp / "state"))
+
+    def hc(self, *args, stdin=None, env=None):
+        exe = shutil.which("hc", path=self.env["PATH"])
+        return subprocess.run([exe, *args], input=stdin, capture_output=True, text=True, env=env or self.env)
+
+    def test_exec_runs_an_argv_ending_in_list_json_as_a_subprocess(self):
+        env = dict(self.env, FAKE_HC_MACHINES=json.dumps(["alpha"]))
+        code = "import json;print(json.dumps({'ok': True, 'sessions': []}))"
+        r = self.hc("exec", "--on", "alpha", "-i", "--json", "--", sys.executable, "-c", code, "list", "--json", stdin="", env=env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        env_json = json.loads(r.stdout)
+        self.assertEqual(env_json["code"], 0)
+        self.assertEqual(json.loads(base64.b64decode(env_json["stdout"]).decode("utf-8")), {"ok": True, "sessions": []})
+
+    def test_list_json_exec_keeps_the_failure_modes(self):
+        argv = [sys.executable, "-c", "print('{}')", "list", "--json"]
+        r = self.hc("exec", "--on", "alpha", "--json", "--", *argv, stdin="", env=dict(self.env, FAKE_HC_EXEC_MODE="spawn_failed"))
+        self.assertEqual((r.returncode, json.loads(r.stderr)["error"]["kind"]), (1, "spawn_failed"))
+        r = self.hc("exec", "--on", "alpha", "--json", "--", *argv, stdin="", env=dict(self.env, FAKE_HC_EXEC_MODE="garbage"))
+        self.assertEqual(base64.b64decode(json.loads(r.stdout)["stdout"]), b"not json at all\n")
+
+    def test_missing_program_ending_in_list_json_is_a_127_exit(self):
+        r = self.hc("exec", "--on", "alpha", "--json", "--", "/no/such/program", "list", "--json", stdin="")
+        self.assertEqual(json.loads(r.stdout)["code"], 127)
+
+
 if __name__ == "__main__":
     unittest.main()

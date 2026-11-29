@@ -276,7 +276,8 @@ import { liftSizing, mcpDescription, misplacedHint, subagentDescription, planSiz
 import { ManifestRecorder, manifestOwner, recordEntries } from "./manifest.ts";
 import { asyncRunDirs, bashOutputLogs, recordBashOutputLog, childSurface, hubWorkflowDirs, mainWorkflowReadable, ownTaskReadable, roundWorktrees, sessionOwnedSplit } from "./roundsurface.ts";
 import { CustomSeen, isSubagentWake } from "./idlecustom.ts";
-import { INTERCOM_MESSAGE_TYPE, INTERCOM_TOOL, intercomBlock, intercomInbound, intercomSender, remoteChildAddress } from "./intercomguard.ts";
+import { intercomHcDoctor } from "./intercomhc.ts";
+import { INTERCOM_MESSAGE_TYPE, INTERCOM_TOOL, intercomBlock, intercomDeliveryHint, intercomInbound, intercomSender, remoteChildAddress } from "./intercomguard.ts";
 import { strOf, strRaw } from "./strof.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -6927,6 +6928,14 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     return withNote();
   });
 
+  // A failed cross-machine send over hc: one appended hint line that names the setting and the machine (intercomguard.ts).
+  pi.on("tool_result", (event, ctx) => {
+    if (event.toolName !== INTERCOM_TOOL) return undefined;
+    const owner = sessionFor(ctx);
+    const hint = owner ? intercomDeliveryHint(event.toolName, event.input, event.details, owner.agentDir) : undefined;
+    return hint ? { content: [...event.content, { type: "text" as const, text: hint }] } : undefined;
+  });
+
   /**
    * Knob 3 (launchwait.ts): hold a foreman's single-child launch result until the run ends, the
    * child asks the supervisor, the turn is aborted or wait.maxSeconds passes; the text to append,
@@ -8657,6 +8666,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       else ok("no project Claude Code hooks, command helpers or .mcp.json");
     }
     out.push(...bridgeLines({ agentDir: s.agentDir, cwd: s.cwd, pkgRoot: PKG_ROOT, settings, env: process.env }));
+    out.push(...(await intercomHcDoctor(s.agentDir, process.env, spawner)));
     const ct = classifierTarget(s.config.config, ctx.model?.provider, ctx.modelRegistry as never);
     if (!ct) out.push(`WARN ${noClassifierModelText(ctx.model?.provider)}`);
     else if (!ctx.modelRegistry.find(ct.provider, ct.modelId)) fail(`classifier model ${ct.provider}/${ct.modelId} not in the model registry; dangerous-class calls are refused`, "correct providers.<p>.roles.review.model.");

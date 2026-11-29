@@ -59,6 +59,42 @@ export function intercomBlock(toolName: string, input: unknown, p: IntercomPolic
   return undefined;
 }
 
+/** Inputs pi-intercom refuses before it delivers a cross-machine send (index.ts explicitCrossMachineSendRestriction); a refusal for one of them is not a delivery failure. */
+const PRE_DELIVERY_INPUTS = ["cwd", "noWake", "attachments", "replyTo", "supersedes", "retryOf", "openProjectPaneIfMissing"];
+
+/**
+ * The one hint line for a failed cross-machine delivery over hc, else undefined. pi-intercom marks such a failure with
+ * `details.error === true` and `details.crossMachine === false` (index.ts, the catch after sendCrossMachine); its refusals before
+ * delivery (unsupported inputs, a malformed target) carry the same two fields, so those inputs and the target shape are excluded here.
+ * The result text is never read. Append-only: the hint goes after the result's own content.
+ */
+export function intercomDeliveryHint(toolName: string, input: unknown, details: unknown, agentDir: string): string | undefined {
+  if (toolName !== INTERCOM_TOOL) return undefined;
+  const i = isRecord(input) ? input : {};
+  if (i.action !== "send" && i.action !== "handover") return undefined;
+  const d = isRecord(details) ? details : {};
+  if (d.error !== true || d.crossMachine !== false) return undefined;
+  if (typeof i.to !== "string") return undefined;
+  const parts = i.to.split("@");
+  if (parts.length !== 2 || parts.some((p) => !p || /\s/.test(p))) return undefined;
+  for (const k of PRE_DELIVERY_INPUTS) {
+    const v = i[k];
+    if (Array.isArray(v) ? v.length > 0 : !!v) return undefined;
+  }
+  let cfg: unknown;
+  try {
+    cfg = JSON.parse(fs.readFileSync(intercomConfigPath(agentDir), "utf8").replace(/^﻿/, ""));
+  } catch {
+    return undefined;
+  }
+  const cm = isRecord(cfg) && isRecord(cfg.crossMachine) ? cfg.crossMachine : null;
+  if (!cm || cm.transport !== "hc") return undefined;
+  const machine = parts[1].replace(/[\u0000-\u001f\u007f-\u009f]/g, " ").slice(0, 80);
+  return `pi-foreman: check crossMachine.remoteArgv in ${intercomConfigPath(agentDir)} for machine ${machine}; run foreman doctor`;
+}
+
+const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+
 /** Sender label of an inbound pi-intercom message (`details.from.name`, else the id prefix). */
 export function intercomSender(details: unknown): string {
   const d = details && typeof details === "object" ? (details as Record<string, unknown>) : {};
