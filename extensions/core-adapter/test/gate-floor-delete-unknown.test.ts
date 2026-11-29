@@ -10,15 +10,6 @@ import { labelRig } from "./_judge-label.ts";
 const FLOOR = "danger-delete-unknown-target";
 const MODES = ["floors-only", "full"] as const;
 
-async function refused(t: Parameters<typeof r11Rig>[0], tool: string, line: string, child = false, rule = "delete-unknown-target"): Promise<void> {
-  for (const mode of MODES) {
-    const r = await r11Rig(t, {}, { config: { presence: { enabled: false }, gate: { mode } }, child });
-    const res = await r.call(tool, { command: line });
-    assert.equal(res?.block, true, `${mode}: ${line}`);
-    assert.match(String(res?.reason), new RegExp(`denied by the permission floor \\(${rule}\\)`), `${mode}: ${line}`);
-  }
-}
-
 /** A judge-first hit: no permission floor refuses it; a child's call names the danger label (the rig has no judge, no pane). `roles`: false = foreman, true = child. */
 async function judged(t: Parameters<typeof r11Rig>[0], tool: string, line: string, label = "delete-unknown-target", roles: boolean[] = [false, true]): Promise<void> {
   for (const mode of MODES) {
