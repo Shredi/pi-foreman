@@ -723,7 +723,7 @@ state change and on a 30 second heartbeat, and a final `state: "done"` at shutdo
 | `startedAt`, `heartbeatAt`, `lastEventAt` | ISO timestamps: start, last write by the heartbeat, last session event |
 | `paneId` | Herdr pane id from `HERDR_PANE_ID`, or `null` outside Herdr |
 | `state` | `working`, `blocked`, `waiting` (idle with a `foreman_wait` pending; Herdr's own status stays working), `idle` or `done` |
-| `waits` | pending `foreman_wait`s: `id`, `kind`, `note`, `ageSeconds` (as of `heartbeatAt`), `leftSeconds` |
+| `waits` | pending `foreman_wait`s: `id`, `kind`, `note`, `ageSeconds` (as of `heartbeatAt`), `leftSeconds` (seconds to a timer's next firing; 0 for an event wait, which has no timeout) |
 | `blockedSince` | ISO time the session became blocked, or `null` when it is not blocked |
 | `blockedOn`, `blockedKind`, `blockedNote`, `ownerBlockedSince` | optional, present only while a classified source is open: `blockedOn` is `owner` while any dialog or owner question is open, else `parent`; `blockedKind` is a fixed word (`approval`, `question`, `checkpoint`, `script`, `confirm`, `dialog`, `parent-ask`, `hold`), never dialog text; `blockedNote` is present only with kind `hold`: the hold's one-line note (what the owner has to do or decide, capped at 200 characters; nothing reads it yet); `ownerBlockedSince` is the ISO time the owner waits began (empty to non-empty; an older dialog closing while a younger one stays open keeps it). `state` and `blockedSince` keep their meaning |
 | `lastCheckpoint` | optional: the owner's last answer to this session's plan checkpoint, `{decision, at}` (`approve`, `revise` or `reject`, ISO time); no plan text; the parent reads it for its answer line |
@@ -891,7 +891,7 @@ On Windows the command runs in Git Bash, so write POSIX syntax; only when no bas
 `foreman_wait` `pid` and `ci` waits take an optional `log`: a file inside the workspace, its `.workflow/`, `<agent dir>/pi-foreman/state/wait/`
 or the session scratch dir. A path outside those, or one that is not a string, is refused and no wait is registered. The log is named in the wake line.
 
-`/foreman waits` lists the session's pending waits: id, kind, note, age, time left and the last 5 lines of the log. The note is also what
+`/foreman waits` lists the session's pending waits: id, kind, note, age, the next firing of a timer (an event wait shows `open`) and the last 5 lines of the log. The note is also what
 the presence file (`waits[].note`) and the Herdr sidebar line 2 show.
 
 `/foreman waits` also lists the add-on's running tasks.

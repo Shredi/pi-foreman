@@ -318,3 +318,25 @@ test("a passive adapter window reports no file-listed id as lost", async () => {
   a.handle.cancelAll("sess-p");
   assert.equal(fs.existsSync(holder.file), true, "a passive close leaves the file");
 });
+
+test("a restored timer re-marks waiting_for_parent in a handoff context (markHandoffWait re-run on restore)", async (t) => {
+  const { r11Rig } = await import("./_r11rig.ts");
+  const x = await r11Rig(t, {}, { piExtra: { registerTool: (d: { name: string } & Tool) => void (x0.tool = d.name === "foreman_wait" ? d : x0.tool) } });
+  const events = (decision: string) => x.trace().filter((e) => e.event === "waiting_for_parent" && e.decision === decision);
+  // no handoff dir yet: a plain timer wait does not set the flag
+  const started = (await x0.tool!.execute("w", { action: "start", kind: "timer", seconds: 7200, note: "kept" }, undefined, undefined, x.ctx)) as { details: { id: string } };
+  assert.equal(events("set").length, 0);
+  // the session now owns a handoff dir holding a plan.md; a reload restores the stored timer, which marks the flag again
+  const dir = path.join(x.agentDir, "pi-foreman", "handoffs", "20261129-080000-job");
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, "parent"), `${x.sessionId}\n`);
+  fs.writeFileSync(path.join(dir, "plan.md"), "plan\n");
+  await x.fire("session_shutdown", {}); // a restart: the old runtime goes, its timer file stays
+  await x.restart();
+  assert.equal(events("set").length, 1);
+  assert.equal(events("set")[0].toolFamily, "timer");
+  await x0.tool!.execute("c", { action: "cancel", id: started.details.id }, undefined, undefined, x.ctx);
+  assert.equal(events("cleared").length, 1, "the restored id is tracked as a handoff wait: its cancel clears the flag");
+});
+type Tool = { execute: (...a: unknown[]) => Promise<unknown> };
+const x0: { tool?: Tool } = {};
