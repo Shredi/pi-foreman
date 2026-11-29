@@ -39,7 +39,7 @@ test("wait: runId validation and kind arguments", () => {
   assert.deepEqual(checkRunId("12345678901"), { runId: "12345678901" });
   for (const bad of ["", "12a", "1; rm", "-1", "123456789012345678901", "1\n2", null]) assert.ok("error" in checkRunId(bad), String(bad));
   assert.ok("error" in parseStart({ kind: "ci", runId: "1" }, { ...LIMITS, ci: false }, bound));
-  assert.ok("kind" in parseStart({ kind: "timer", seconds: 86401 }, LIMITS, bound), "a timer has no upper bound");
+  assert.ok("kind" in parseStart({ kind: "timer", seconds: 86401 }, LIMITS, bound), "a timer within the 10-year bound is accepted");
   assert.ok("error" in parseStart({ kind: "timer", seconds: 0 }, LIMITS, bound));
   assert.ok("error" in parseStart({ kind: "pid", pid: 1 }, LIMITS, bound));
   assert.deepEqual(parseStart({ kind: "timer", seconds: 5, note: "a\nb" }, LIMITS, bound), { kind: "timer", seconds: 5, note: "a b" });
