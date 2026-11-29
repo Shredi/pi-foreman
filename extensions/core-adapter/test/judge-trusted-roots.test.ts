@@ -11,14 +11,18 @@ import type { ClassifierCtx, JudgeCall } from "../classifier.ts";
 import { judgeReadScope } from "../judgereads.ts";
 import type { JudgeReadScope } from "../judgereads.ts";
 
-const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "judge-trust-roots-")));
+const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "judge-trust-roots-")));
 const sysTmp = path.join(base, "systmp");
 fs.mkdirSync(sysTmp, { recursive: true });
-const oldTmp = process.env.TMPDIR;
-process.env.TMPDIR = sysTmp;
+// os.tmpdir() reads TMPDIR on POSIX and TEMP/TMP on Windows: set all three so the temp dir (a writable folder) is outside the fixtures
+const TMP_VARS = ["TMPDIR", "TEMP", "TMP"];
+const oldTmp = TMP_VARS.map((k) => process.env[k]);
+for (const k of TMP_VARS) process.env[k] = sysTmp;
 after(() => {
-  if (oldTmp === undefined) delete process.env.TMPDIR;
-  else process.env.TMPDIR = oldTmp;
+  TMP_VARS.forEach((k, i) => {
+    if (oldTmp[i] === undefined) delete process.env[k];
+    else process.env[k] = oldTmp[i];
+  });
   fs.rmSync(base, { recursive: true, force: true });
 });
 const home = path.join(base, "home");
@@ -36,7 +40,7 @@ const repo = (dir: string, files: Record<string, string>): string => {
   }
   git(dir, "add", "-A");
   git(dir, "commit", "-q", "-m", "init");
-  return fs.realpathSync(dir);
+  return fs.realpathSync.native(dir);
 };
 
 function rig(replies: string[]) {
