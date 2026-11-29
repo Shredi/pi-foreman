@@ -175,7 +175,7 @@ test("a git error, a missing git and a runner that fails give no mark; GIT_DIR i
   }
 });
 
-test("a git call that runs past the 2000 ms limit gives no mark", async () => {
+test("a git call that runs past the 2000 ms limit gives no mark", { skip: process.platform === "win32" ? "POSIX-only fake git on PATH (a #!/bin/sh script)" : false }, async () => {
   const skills = repo(fresh("skills"), { "ok.sh": "x\n" });
   const work = fresh("work");
   fs.mkdirSync(work, { recursive: true });
