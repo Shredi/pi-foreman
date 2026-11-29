@@ -229,6 +229,17 @@ class ArchiveLinkTest(ArchiveBase):
         self.assertTrue(any("link" in x for x in res["leftOut"]))
         self.assertEqual(list(outside.iterdir()), [])
 
+    def test_a_resolved_nonexisting_archive_below_a_link_is_removed(self):
+        put(self.wt, ".workflow/ledger.md", "x\n")
+        real = self.tmp / "realbase"
+        real.mkdir()
+        os.symlink(str(real), str(self.tmp / "baselink"))
+        dest = real / "gone" / "h" / "workflow"
+        res = safe_ops.op_worktree_remove(self.req(archive=str(dest)))
+        self.assertFalse(self.wt.exists())
+        self.assertEqual((dest / "ledger.md").read_text("utf-8"), "x\n")
+        self.assertEqual(res["workflowArchive"], {"dir": str(dest), "files": 1})
+
 
 if __name__ == "__main__":
     unittest.main()

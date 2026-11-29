@@ -9,12 +9,20 @@ const PRUNE_NOTE = "pruned: process and terminal gone"; // what `prune` wrote be
 
 export type WorktreeArchivePlan = { kind: "in_use"; label: string } | { kind: "unreadable" } | { kind: "archive"; dir: string };
 
+/** realpath that also resolves the part below the nearest existing ancestor (matches Python's os.path.realpath). */
 function real(p: string): string {
   const r = path.resolve(p);
-  try {
-    return fs.realpathSync.native(r);
-  } catch {
-    return r;
+  const rest: string[] = [];
+  let cur = r;
+  for (;;) {
+    try {
+      return path.join(fs.realpathSync.native(cur), ...rest.reverse());
+    } catch {
+      const parent = path.dirname(cur);
+      if (parent === cur) return r;
+      rest.push(path.basename(cur));
+      cur = parent;
+    }
   }
 }
 

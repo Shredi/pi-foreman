@@ -145,3 +145,30 @@ test("an existing but unparsable registry refuses with registry_unreadable; a mi
     rmTestTmp(f.tmp);
   }
 });
+
+test("an agent dir behind a symlink gives a fully resolved archive path (state dir not yet there)", async () => {
+  const f = fixture();
+  try {
+    const link = path.join(f.tmp, "agent-link");
+    fs.symlinkSync(f.agent, link);
+    const plan = worktreeArchivePlan(link, f.wt);
+    const hash = createHash("sha256").update(f.wt).digest("hex").slice(0, 8);
+    assert.deepEqual(plan, { kind: "archive", dir: path.join(f.agent, "pi-foreman", "state", "workflow-archive", `child-${hash}`) });
+  } finally {
+    rmTestTmp(f.tmp);
+  }
+});
+
+test("a closed entry whose handoff dir is gone, below a symlink, gives a resolved path", async () => {
+  const f = fixture();
+  try {
+    const realBase = path.join(f.tmp, "realbase");
+    fs.mkdirSync(realBase);
+    const link = path.join(f.tmp, "baselink");
+    fs.symlinkSync(realBase, link);
+    writeRegistry(f.agent, { version: 1, sessions: [f.entry({ status: "closed", handoff: path.join(link, "gone", "h") })] });
+    assert.deepEqual(worktreeArchivePlan(f.agent, f.wt), { kind: "archive", dir: path.join(realBase, "gone", "h", "workflow") });
+  } finally {
+    rmTestTmp(f.tmp);
+  }
+});
