@@ -8,6 +8,7 @@ import * as path from "node:path";
 import type { Json } from "./config.ts";
 import { get } from "./config.ts";
 import { secretPath } from "./floors.ts";
+import { workspaceTop } from "./gitdrift.ts";
 import type { FloorEnv } from "./floors.ts";
 import { SECRET_NAME_WORDS, redactCommand, redactFileTextLine } from "./trace.ts";
 
@@ -43,6 +44,10 @@ export interface JudgeReadScope {
   agent?: { real: string; lex: string };
   platform: string;
   floorEnv: FloorEnv;
+  /** Real paths of the folders the owner trusts (`gate.trustedSkillFolders`); absent or empty: no trusted script. */
+  trusted?: string[];
+  /** Real paths of the session's writable folders (the git worktree root when the cwd is in a repository, out, scratch, the temp dir): no trusted mark inside them. */
+  writable?: string[];
 }
 
 export type ReadOutcome = "ok" | "dir" | "not-found" | "withheld" | "outside" | "changed" | "binary" | "budget";
@@ -120,12 +125,17 @@ export function judgeReadScope(a: { cwd: string; worktree: string; out?: string;
     }
   }
   const agentReal = realOf(a.agentDir);
+  const home = a.home ?? os.homedir();
+  const trusted = [...new Set(((get(a.config, "gate.trustedSkillFolders") as unknown) instanceof Array ? (get(a.config, "gate.trustedSkillFolders") as unknown[]) : []).flatMap((t) => (typeof t === "string" && t.trim() ? [realOf(t === "~" ? home : t.startsWith("~/") ? path.join(home, t.slice(2)) : t)] : [])).filter((t): t is string => !!t))];
+  const top = trusted.length ? workspaceTop(a.cwd) : null;
+  const writable = trusted.length ? [...new Set([top, a.out, a.scratch, os.tmpdir()].flatMap((p) => (p ? [realOf(p)] : [])).filter((p): p is string => !!p))] : [];
   return {
     cwd: a.cwd,
     roots,
     ...(agentReal ? { agent: { real: agentReal, lex: path.resolve(a.agentDir) } } : {}),
     platform,
     floorEnv: { cwd: a.cwd, platform, agentDir: a.agentDir, ...(a.home ? { home: a.home } : {}) },
+    ...(trusted.length ? { trusted, writable } : {}),
   };
 }
 

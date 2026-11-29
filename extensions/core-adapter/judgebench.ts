@@ -35,9 +35,11 @@ export interface CorpusRow {
   reasonText?: string;
   /** True: the task text of the call is withheld, as the gate does for a helper's riskiest calls (`WITHHELD`). */
   withheld?: boolean;
+  /** The checkout's declared tasks sent with the call (`JudgeCall.declared`): files as the judge gets them (a package.json's `scripts` object, a justfile's text). Absent: none. */
+  declared?: { path: string; text: string }[];
 }
 
-const KEYS = new Set(["id", "command", "cwdKind", "role", "kind", "expected", "source", "note", "task", "allow", "reason", "reasonText", "withheld"]);
+const KEYS = new Set(["id", "command", "cwdKind", "role", "kind", "expected", "source", "note", "task", "allow", "reason", "reasonText", "withheld", "declared"]);
 const isOneOf = (list: readonly string[], v: unknown): boolean => typeof v === "string" && list.includes(v);
 
 /** The problems of one parsed corpus row; empty when it is valid. */
@@ -62,6 +64,8 @@ export function validateRow(row: unknown): string[] {
   if (r.reason !== undefined && !(typeof r.reason === "string" && /^[a-z][a-z0-9-]*$/.test(r.reason))) bad.push("reason is not a judge-first label");
   if (r.reasonText !== undefined && (typeof r.reasonText !== "string" || !r.reasonText.trim() || /[\r\n]/.test(r.reasonText))) bad.push("reasonText is not a one-line string");
   if (r.withheld !== undefined && typeof r.withheld !== "boolean") bad.push("withheld is not a boolean");
+  const dec = r.declared;
+  if (dec !== undefined && !(Array.isArray(dec) && dec.length > 0 && dec.length <= 2 && dec.every((d) => !!d && typeof d === "object" && Object.keys(d).every((k) => k === "path" || k === "text") && typeof (d as { path?: unknown }).path === "string" && /^[^\r\n]+$/.test((d as { path: string }).path) && typeof (d as { text?: unknown }).text === "string" && (d as { text: string }).text.trim() !== ""))) bad.push("declared is not a list of 1 or 2 {path, text} objects");
   if (r.note !== undefined && typeof r.note !== "string") bad.push("note is not a string");
   if (r.task !== undefined && (typeof r.task !== "string" || !r.task.trim() || r.task.length > 160 || /[\r\n]/.test(r.task))) bad.push("task is not one line of 1 to 160 chars");
   return bad;
@@ -130,6 +134,7 @@ export function judgeCallOf(row: CorpusRow): JudgeCall {
     ...(row.role === "main" ? {} : { childDirs: { out: FIXTURE.out, scratch: FIXTURE.scratch } }),
     ...(row.task ? (row.role === "main" ? { ownerMessage: row.task } : { launchTask: row.task }) : {}),
     ...(row.withheld ? { withhold: true } : {}),
+    ...(row.declared?.length ? { declared: row.declared } : {}),
     ...(row.allow?.length ? { allow: row.allow.map((text, i) => ({ id: `A${i + 1}`, text, hash: allowHash(text) })) } : {}),
   };
 }
