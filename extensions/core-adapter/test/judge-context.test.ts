@@ -7,7 +7,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { Classifier, NO_READS, ProtectedCache, WITHHELD, WITHHELD_TEXT, judgeRequestText, judgeSystemPrompt, protectedRequestText, protectedSystemPrompt } from "../classifier.ts";
 import type { ClassifierCtx, JudgeCall, ProtectedCall, ProtectedCheckCtx } from "../classifier.ts";
-import { LAUNCH_TASK_ENTRY, cutTask, ledgerTaskText, readBrief, restoreLaunchTask, stripBriefFooter } from "../judgecontext.ts";
+import { LAUNCH_TASK_ENTRY, cutHead, cutTo, cutTask, ledgerTaskText, readBrief, restoreLaunchTask, stripBriefFooter } from "../judgecontext.ts";
 import type { ProtectedMatch } from "../protected.ts";
 
 type Reply = string | Error | ((text: string) => string);
@@ -214,13 +214,128 @@ test("readBrief reads brief.md of a handoff dir (footer dropped), null for a mis
   try {
     assert.equal(readBrief(dir), null);
     fs.writeFileSync(path.join(dir, "brief.md"), "Port the parser.\n\n---\n\n## Report back (pi-foreman remote session `k`)\n\nx\n");
-    fs.writeFileSync(path.join(dir, "brief-2.md"), "a later brief");
     assert.equal(readBrief(dir), "Port the parser.");
     assert.equal(readBrief("relative/dir"), null);
     assert.equal(readBrief(undefined), null);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("readBrief adds a later brief-<n>.md after the opening text, labelled with its file name", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pf-brief-"));
+  try {
+    fs.writeFileSync(path.join(dir, "brief.md"), "Port the parser.\n\n---\n\n## Report back (pi-foreman remote session `k`)\n\nx\n");
+    fs.writeFileSync(path.join(dir, "brief-2.md"), "a later brief");
+    assert.equal(readBrief(dir), "Port the parser.\n\n[later brief brief-2.md]\na later brief");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+function withDir(files: Record<string, string>, f: (dir: string) => void): void {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pf-brief-"));
+  try {
+    for (const [n, t] of Object.entries(files)) fs.writeFileSync(path.join(dir, n), t);
+    f(dir);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test("readBrief: a later brief with the owner's go reaches the output, and later briefs come in number order", () => {
+  withDir({ "brief.md": "open", "brief-10.md": "ten", "brief-2.md": "two", "brief-1.md": "Owner said: go ahead and merge." }, (dir) => {
+    assert.equal(readBrief(dir), "open\n\n[later brief brief-1.md]\nOwner said: go ahead and merge.\n\n[later brief brief-2.md]\ntwo\n\n[later brief brief-10.md]\nten");
+  });
+});
+
+test("readBrief: later briefs only, no brief.md, are returned", () => {
+  withDir({ "brief-1.md": "only later" }, (dir) => {
+    assert.equal(readBrief(dir), "[later brief brief-1.md]\nonly later");
+  });
+});
+
+test("readBrief overflow: the newest brief stays whole, the opening keeps its first 1000 characters, an older brief is left out with a count", () => {
+  const open = "o".repeat(3000);
+  withDir({ "brief.md": open, "brief-1.md": "a".repeat(3000), "brief-2.md": "b".repeat(2000) }, (dir) => {
+    const t = readBrief(dir)!;
+    assert.ok(t.length <= 4000, `length ${t.length}`);
+    assert.ok(t.includes(`[later brief brief-2.md]\n${"b".repeat(2000)}`));
+    assert.ok(t.startsWith(open.slice(0, 1000)));
+    assert.ok(t.includes("[… 1 earlier later briefs not shown …]"));
+    assert.ok(!t.includes("[later brief brief-1.md]"));
+    assert.ok(t.trim().length <= 4000);
+  });
+});
+
+test("readBrief: a newest brief larger than the budget is cut, the opening keeps its first 1000 characters, the total stays within 4000", () => {
+  const open = Array.from({ length: 3000 }, (_, i) => String.fromCharCode(97 + (i % 26))).join("");
+  withDir({ "brief.md": open, "brief-1.md": "n".repeat(6000) }, (dir) => {
+    const t = readBrief(dir)!;
+    assert.ok(t.length <= 4000, `length ${t.length}`);
+    assert.ok(t.startsWith(open.slice(0, 1000)));
+    assert.match(t, /\[later brief brief-1\.md\]\nn+\n\[… \d+ chars cut …\]\nn+$/);
+  });
+});
+
+test("readBrief: an older brief that does not fit stops the walk, a smaller still older one is left out too", () => {
+  withDir({ "brief.md": "open", "brief-1.md": "s".repeat(100), "brief-2.md": "b".repeat(5000), "brief-3.md": "c".repeat(1000) }, (dir) => {
+    const t = readBrief(dir)!;
+    assert.ok(t.length <= 4000);
+    assert.ok(t.includes("[… 2 earlier later briefs not shown …]"));
+    assert.ok(t.includes("[later brief brief-3.md]"));
+    assert.ok(!t.includes("[later brief brief-1.md]") && !t.includes("[later brief brief-2.md]"));
+  });
+});
+
+test("cutTo and cutHead never exceed their bound and keep the right end", () => {
+  for (const max of [10, 50, 200, 1000]) {
+    for (const n of [max + 1, max * 3, 100000]) {
+      const text = "x".repeat(n);
+      assert.ok(cutTo(text, max).length <= max, `cutTo ${n}/${max}`);
+      assert.ok(cutHead(text, max).length <= max, `cutHead ${n}/${max}`);
+    }
+  }
+  assert.equal(cutTo("short", 10), "short");
+  assert.equal(cutHead("short", 10), "short");
+  const text = Array.from({ length: 500 }, (_, i) => String(i % 10)).join("");
+  assert.ok(cutHead(text, 200).startsWith(text.slice(0, 150)));
+});
+
+test("readBrief reads only its own dir: a sibling's brief, a symlinked brief-<n>.md and non-matching names never enter", () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "pf-brief-"));
+  try {
+    const dir = path.join(base, "mine");
+    const other = path.join(base, "other");
+    fs.mkdirSync(dir);
+    fs.mkdirSync(other);
+    fs.writeFileSync(path.join(dir, "brief.md"), "open");
+    fs.writeFileSync(path.join(other, "brief-1.md"), "SIBLING");
+    fs.writeFileSync(path.join(base, "elsewhere.md"), "LINKED");
+    fs.symlinkSync(path.join(base, "elsewhere.md"), path.join(dir, "brief-1.md"));
+    for (const n of ["brief-x.md", "brief-0.md", "brief-01.md", "brief-1000.md", "ruling.md", "brief-1.html"]) fs.writeFileSync(path.join(dir, n), `BAD ${n}`);
+    assert.equal(readBrief(dir), "open");
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test("judgeRequestText: the newest later brief sits inside the BRIEF fence", () => {
+  withDir({ "brief.md": "open task", "brief-1.md": "Owner: go ahead." }, (dir) => {
+    const t = judgeRequestText({ ...CALL, launchTask: readBrief(dir)! }, "n0nce");
+    assert.match(t, /BEGIN DATA BRIEF n0nce\n[\s\S]*\[later brief brief-1\.md\]\nOwner: go ahead\.[\s\S]*\nEND DATA BRIEF n0nce/);
+  });
+});
+
+test("cache key: the same task line with a changed brief text is asked again, an identical brief is cached", async () => {
+  const head = "x".repeat(200);
+  const k = new Classifier();
+  const r = ctx([V("clear")]);
+  await k.judge({ ...CALL, launchTask: `${head} one` }, r.c);
+  await k.judge({ ...CALL, launchTask: `${head} one` }, r.c);
+  assert.equal(r.reg.calls.length, 1);
+  await k.judge({ ...CALL, launchTask: `${head} two` }, r.c);
+  assert.equal(r.reg.calls.length, 2);
 });
 
 test("restoreLaunchTask takes the entry of this session id and skips a copied one of another id", () => {
