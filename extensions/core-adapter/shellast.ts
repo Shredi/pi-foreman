@@ -2320,7 +2320,8 @@ function boundWalk(command: string): { out: BoundNames; detail: BoundDetail } {
           x.suffix.forEach((w: any, i: number) => {
             const flag = i > 0 ? x.suffix[i - 1] : x.name;
             const isC = w.type === "Word" && /^-[A-Za-z]*c$/.test(String(w.value));
-            const script = w.type === "Word" && w.value !== undefined && ((flag?.type === "Word" && /^-[A-Za-z]*c$/.test(String(flag.value))) || (sawC && !String(w.value).startsWith("-")));
+            // a word that is only the harness folder name plus a plain path expands before the program runs and a nested script runs in a child process: a path, no script, binds nothing here
+            const script = w.type === "Word" && w.value !== undefined && !harnessPathWord(w) && ((flag?.type === "Word" && /^-[A-Za-z]*c$/.test(String(flag.value))) || (sawC && !String(w.value).startsWith("-")));
             if (isC) sawC = true;
             if (script && depth >= MAX_DEPTH) structural();
             else if (script) {
@@ -2476,6 +2477,18 @@ function analyse(command: string): { rebound: string[][]; unsafe: Set<number> } 
   if (analysed.size >= 200) analysed.delete(analysed.keys().next().value as string);
   analysed.set(command, res);
   return res;
+}
+
+/** A word that is exactly `$NAME` / `${NAME}` of a harness folder name (no operation, index or prefix), then an optional plain path literal; bare or alone in one double-quoted string. */
+function harnessPathWord(w: any): boolean {
+  let parts: readonly any[] | undefined = w.parts;
+  if (parts?.length === 1 && parts[0].type === "DoubleQuoted") parts = parts[0].parts;
+  if (!parts || parts.length < 1 || parts.length > 2) return false;
+  const e = parts[0];
+  const plain =
+    (e.type === "SimpleExpansion" && (e.text === "$FOREMAN_OUT" || e.text === "$FOREMAN_SCRATCH")) ||
+    (e.type === "ParameterExpansion" && (e.parameter === "FOREMAN_OUT" || e.parameter === "FOREMAN_SCRATCH") && !e.operation && !e.index && !e.prefix && e.text === `\${${e.parameter}}`);
+  return plain && (parts.length === 1 || (parts[1].type === "Literal" && /^[A-Za-z0-9/._-]*$/.test(String(parts[1].text))));
 }
 
 /**
