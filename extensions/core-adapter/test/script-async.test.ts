@@ -253,8 +253,8 @@ test("the dry run after an approve keeps the normal time limit: timeoutSeconds 7
     r.dialogs[0].answer("approve");
     await r.until(() => r.runs().includes("dry-start"));
   });
-  assert.ok(delays.includes(3_600_000), `timer delays ${delays}`);
-  assert.ok(!delays.some((d) => d > 3_600_000), `timer delays ${delays}`);
+  assert.ok(delays.includes(3_600_000), `timer delays ${delays.join(", ")}`);
+  assert.ok(!delays.some((d) => d > 3_600_000), `timer delays ${delays.join(", ")}`);
   const st = JSON.parse(textOf(await r.call({ action: "status" }))) as { running: { timeoutSeconds: number } };
   assert.equal(st.running.timeoutSeconds, 3600);
   await r.call({ action: "stop" });

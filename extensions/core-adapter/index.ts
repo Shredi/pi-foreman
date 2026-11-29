@@ -110,7 +110,7 @@ import { NO_PYTHON_FIX, PythonCache, resolvePython } from "./python.ts";
 import type { PythonResolution } from "./python.ts";
 import { beginRun, beginUndo, cleanText, decideScript, newScriptState, proposeScript, recordRealRun, recordRun, recordUndo, SCRIPT_CHOICES, SCRIPT_FIX_LINES_DEFAULT, SCRIPT_MAX_ATTEMPTS, SCRIPT_TOOL, scriptNoticeLines, scriptSelectTitle, scriptUndoLine, scriptStatus, shortHash } from "./scriptapproval.ts";
 import type { ScriptProposal, ScriptRefusalCode, ScriptState } from "./scriptapproval.ts";
-import { leftoversText, runScript as runOwnerScript, runScriptDetachable, SCRIPT_DETACH_TIMEOUT_MAX_S, SCRIPT_TIMEOUT_MAX_S, scriptDetachTimeoutSeconds, scriptLogTail, scriptTimeoutSeconds } from "./scriptrun.ts";
+import { leftoversText, runScript as runOwnerScript, runScriptDetachable, SCRIPT_TIMEOUT_MAX_S, scriptDetachTimeoutSeconds, scriptLogTail, scriptTimeoutSeconds } from "./scriptrun.ts";
 import type { ScriptRunDetached, ScriptRunResult } from "./scriptrun.ts";
 import { configResultText, parseConfigArgs } from "./configcmd.ts";
 import type { ScriptRunAction } from "./scriptapproval.ts";

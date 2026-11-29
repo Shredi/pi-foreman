@@ -10,7 +10,7 @@ type Sent = { active: boolean; label?: string };
 function install() {
   const piHandlers = new Map<string, ((e: unknown) => unknown)[]>();
   const sent: Sent[] = [];
-  const events = { emit: (ch: string, d: unknown) => void (ch === "herdr:blocked" && sent.push(d as Sent)), on: () => () => undefined };
+  const events = { emit: (ch: string, d: unknown) => { if (ch === "herdr:blocked") sent.push(d as Sent); }, on: () => () => undefined };
   const pi = { events, on: (ev: string, h: (e: unknown) => unknown) => void piHandlers.set(ev, [...(piHandlers.get(ev) ?? []), h]) };
   const tracker = installBlockedShim(pi as never, { env: { HERDR_ENV: "1" }, agentDir: path.join(os.tmpdir(), "no-such-pi-agent-dir") });
   const fire = async (ev: string) => {

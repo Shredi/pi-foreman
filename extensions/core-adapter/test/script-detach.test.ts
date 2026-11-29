@@ -130,12 +130,12 @@ test("detach: the real timer limit is 3600 s by default and up to 86400 s", { sk
   await ready(r);
   const a = await r.call({ action: "run", detach: true });
   assert.equal(a.details?.timeoutSeconds, 3600);
-  assert.ok(delays.includes(3_600_000), `timer delays ${delays}`);
+  assert.ok(delays.includes(3_600_000), `timer delays ${delays.join(", ")}`);
   await r.call({ action: "stop" });
   const r2 = await asyncRig(t, { script: JOB(1) });
   await ready(r2);
   const b = await r2.call({ action: "run", detach: true, timeoutSeconds: 100000 });
   assert.equal(b.details?.timeoutSeconds, 86400);
-  assert.ok(delays.includes(86_400_000), `timer delays ${delays}`);
+  assert.ok(delays.includes(86_400_000), `timer delays ${delays.join(", ")}`);
   await r2.call({ action: "stop" });
 });
