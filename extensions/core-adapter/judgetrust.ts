@@ -16,7 +16,7 @@ export const gitRun: GitRun = (args, cwd) =>
   new Promise((resolve, reject) => {
     const env: NodeJS.ProcessEnv = { ...process.env };
     for (const k of SCRUBBED_ENV) delete env[k];
-    execFile("git", args, { cwd, env, timeout: TRUST_GIT_TIMEOUT_MS, encoding: "utf8", windowsHide: true }, (err, stdout) => (err ? reject(err) : resolve(stdout)));
+    execFile("git", args, { cwd, env, timeout: TRUST_GIT_TIMEOUT_MS, encoding: "utf8", windowsHide: true }, (err, stdout) => (err ? reject(new Error(err.message, { cause: err })) : resolve(stdout)));
   });
 
 /** Test hook: runs after the git calls of one file and before the check that the file is unchanged. */
