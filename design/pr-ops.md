@@ -297,12 +297,12 @@ export function prHostLabel(prHost: unknown, workspace: string, env: NodeJS.Proc
 | 3 | TS hook | triage: `pr_create` is outward (A7, §6) | triage text |
 | 4 | TS | drift preflight, then the `tool_pack` trace | `blocked` |
 | 5 | TS | PR gate via `prGateRefusal` (below), with `input = {head}` | `[pr_refused:<reason>]`, trace `{event: "pr_refused", reason, toolFamily: "pr_create"}` |
-| 6 | TS | push floors: `deps.pushRefusal(ctx)` (first built as a run of the git guard, since removed) | `pr_create: a push floor refuses pushing this branch (<reason>); nothing was done.`, `{decision: "push_refused"}` |
+| 6 | TS | protected-branch check: `deps.pushRefusal(ctx)` (first built as a run of the git guard, since removed) | `pr_create: the protected-branch check refuses a pull request from this branch (<reason>); nothing was done.`, `{decision: "push_refused"}` |
 | 7 | Py | args, detached, unknown branch, `base_is_head`, `unpushed`, host, auth | precondition texts |
 
-- **Push check (decision).** As first built it was a synthetic `git push` payload through the git guard runner; the guard was removed (see [docs/safety.md](../docs/safety.md#what-the-gate-floors-cover)). Now it is the gate's push floors (`lineFloors`) on the same synthetic `git push` line in the PR's checkout.
-  - A floor hit refuses; anything else passes. The whole gate decision is not used, because its dangerous-class ask on a bare `git push` would refuse every PR.
-  - A bare `git push` makes the floor read the current branch against `main`, `master`, the remote's default branch and `protectedBranches`.
+- **Push check (decision).** As first built it was a synthetic `git push` payload through the git guard runner; the guard was removed (see [docs/safety.md](../docs/safety.md#what-the-gate-floors-cover)). Now it is `protectedBranchHit` (floors.ts): it reads the checkout's current branch directly, no command text and no push option.
+  - A hit refuses; anything else passes. The whole gate decision is not used, because its judge look on a push would not answer a branch question.
+  - The check reads the current branch against `main`, `master`, the remote's default branch and `protectedBranches` (rule name `git-push-protected`).
 - **Shared gate (A6), in `reviews.ts`.**
 
   ```ts
