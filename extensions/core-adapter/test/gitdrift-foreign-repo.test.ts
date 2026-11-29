@@ -70,6 +70,9 @@ const fsmon = (repo: string): void => void git(repo, "config", "core.fsmonitor",
 test("1. absorbed submodule worktree: alternating calls never ask and leave the session file alone", async (t) => {
   const r = rig(t);
   assert.ok(locateRepo(r.w)!.commonDir.includes(`${path.sep}modules${path.sep}`));
+  const nested = path.join(r.m, ".git", "modules", "S", "modules", "N");
+  fs.mkdirSync(nested, { recursive: true });
+  fs.writeFileSync(path.join(nested, "config"), "[core]\n\trepositoryformatversion = 0\n");
   const w = bound(r);
   const sess = file(r, r.m);
   const before = bytes(sess);
@@ -150,6 +153,10 @@ test("6. relative core.hooksPath in a foreign repo: a planted hook is named, oth
   const w = bound(r);
   assert.equal(await w.gate(r.c, home, "x", never, noop), undefined);
   assert.equal(await w.gate(c2, home, "x", never, noop), undefined);
+  fs.writeFileSync(path.join(c2, ".husky", "pre-push"), "#!/bin/sh\n");
+  const b2 = await w.gate(c2, home, "x", NOUI, noop);
+  assert.ok(b2 && /hooks: added pre-push/.test(b2.reason), JSON.stringify(b2));
+  fs.unlinkSync(path.join(c2, ".husky", "pre-push"));
   fs.writeFileSync(path.join(r.c, ".husky", "pre-push"), "#!/bin/sh\n");
   const b = await w.gate(r.c, home, "x", NOUI, noop);
   assert.ok(b && /hooks: added pre-push/.test(b.reason), JSON.stringify(b));
