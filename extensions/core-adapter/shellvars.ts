@@ -141,7 +141,7 @@ export function grammarStatements(text: string, platform: string = process.platf
 /** The certain value of an assignment literal, else undefined. `cwd` is the tracked directory `$PWD` stands for. */
 function certain(raw: string, env: Record<string, string>, cwd: string | undefined, win = false): string | undefined {
   if (raw.startsWith("/") || (win && winAbs(raw))) return raw;
-  for (const [p, base] of [["$FOREMAN_SCRATCH", env.FOREMAN_SCRATCH], ["$PWD", cwd]] as const) {
+  for (const [p, base] of [["$FOREMAN_SCRATCH", env.FOREMAN_SCRATCH], ["$FOREMAN_OUT", env.FOREMAN_OUT], ["$PWD", cwd]] as const) {
     const rest = raw.slice(p.length);
     if (raw.startsWith(p) && (rest === "" || rest.startsWith("/")) && base && (base.startsWith("/") || (win && winAbs(base)))) return base + rest;
   }
@@ -153,10 +153,12 @@ export interface ChildAssign {
   name: string;
   pos: number;
   end: number;
+  /** The value the caller decided from the parsed word, as the unquoted text `NAME=<canon>` (matched instead of the raw slice); "" marks a value that must not resolve. */
+  canon?: string;
 }
 
 // the two forms of a child-only assignment: `NAME=/abs/path` and `NAME=$FOREMAN_SCRATCH[/sub]` (never `$PWD`, `~`, `$HOME`: outside the closed grammar the tracked cwd is not trustworthy)
-const CHILD_ASSIGN = new RegExp(`^(${NAME})=(/[${GRAMMAR.literalChars}]*|\\$FOREMAN_SCRATCH(?:/[${GRAMMAR.literalChars}]*)?)$`);
+const CHILD_ASSIGN = new RegExp(`^(${NAME})=(/[${GRAMMAR.literalChars}]*|\\$FOREMAN_(?:SCRATCH|OUT)(?:/[${GRAMMAR.literalChars}]*)?)$`);
 
 /**
  * Child-only single literal assignment substitution (A7), for a line the closed grammar does not cover (a pipe, `rsync`, many statements). Runs only with
@@ -171,7 +173,7 @@ export function childAssignValues(src: string, cands: ChildAssign[], env: Record
   if (!env.FOREMAN_SCRATCH) return out;
   for (const c of cands) {
     if (cands.filter((x) => x.name === c.name).length !== 1 || !nameOk(c.name)) continue;
-    const m = src.slice(c.pos, c.end).match(CHILD_ASSIGN);
+    const m = (c.canon === undefined ? src.slice(c.pos, c.end) : `${c.name}=${c.canon}`).match(CHILD_ASSIGN);
     if (!m || m[1] !== c.name) continue;
     const value = certain(m[2], env, undefined, platform === "win32");
     if (value === undefined) continue;
