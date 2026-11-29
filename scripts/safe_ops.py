@@ -51,7 +51,7 @@ import sys
 import tempfile
 
 DEFAULT_COPY_MAX_BYTES = 100 * 1024 * 1024
-DEFAULT_DISPOSABLE = ["node_modules/", "target/", "dist/", "build/", "__pycache__/", ".venv/", ".pi/tasks/", ".DS_Store", "Thumbs.db", "gpui-kit.d.ts", ".pytest_cache/", ".mypy_cache/", ".ruff_cache/", ".tox/", ".nox/", ".coverage", ".coverage.*", "htmlcov/", "*.egg-info/", "*.tsbuildinfo", ".eslintcache", ".nyc_output/", ".next/", ".nuxt/", ".svelte-kit/", ".turbo/", ".parcel-cache/"]
+DEFAULT_DISPOSABLE = ["node_modules/", "target/", "dist/", "build/", "__pycache__/", ".venv/", ".pi/tasks/", ".pi-tmp/", ".DS_Store", "Thumbs.db", "gpui-kit.d.ts", ".pytest_cache/", ".mypy_cache/", ".ruff_cache/", ".tox/", ".nox/", ".coverage", ".coverage.*", "htmlcov/", "*.egg-info/", "*.tsbuildinfo", ".eslintcache", ".nyc_output/", ".next/", ".nuxt/", ".svelte-kit/", ".turbo/", ".parcel-cache/"]
 IGNORED_WALK_CAP = 20000  # entries walked inside one collapsed ignored folder
 IGNORED_FILES_KEPT = 50  # offending paths a Precondition carries (the total count is exact)
 IGNORED_SHOWN = 3  # paths named in a one-line refusal
@@ -716,13 +716,15 @@ def workflow_has_git(root):
     return None
 
 
-def check_worktree(cwd, raw, cfg, verified_merged=False, top_level=()):
+def check_worktree(cwd, raw, cfg, verified_merged=False, top_level=(), archive_workflow=False):
     """Every worktree_remove precondition for `raw` (relative to `cwd`); raises Precondition.
 
     `cfg` is an ops_config() result. Returns {target, main_dir, branch, head} for remove_worktree.
     `verified_merged`: the caller verified (host PR MERGED, head ref and tip equal) that HEAD is merged, so
     `not_merged` does not apply (a squash merge leaves the tip outside the base); every other check stays.
     `top_level`: names of ignored paths that count as disposable only at the worktree's top level (not as any component).
+    `archive_workflow`: the caller archives `.workflow/` (op_worktree_remove, the reaper): the exemption then holds only for an
+    exact-case, untracked `.workflow` (see workflow_archivable); default False keeps the base behaviour.
     """
     try:
         workspace_root(cwd)
@@ -735,6 +737,8 @@ def check_worktree(cwd, raw, cfg, verified_merged=False, top_level=()):
     if not isinstance(raw, str) or not raw.strip() or "\0" in raw:
         raise Precondition("bad_request", "path must be a non-empty path")
     target = os.path.realpath(os.path.join(cwd, raw))
+    if archive_workflow and ".workflow" in top_level and os.path.isdir(target) and not workflow_archivable(target):
+        top_level = tuple(x for x in top_level if x != ".workflow")
     items = None
     if os.path.isdir(target):
         # another clone of the same project (both have the same origin url): its linked worktree is listed from its own repository (D165)
@@ -827,6 +831,128 @@ def check_worktree(cwd, raw, cfg, verified_merged=False, top_level=()):
     return {"target": target, "main_dir": main_dir, "branch": branch, "head": head, "untracked": untracked}
 
 
+SNAPSHOT_CAP = 16 * 1024 * 1024  # bytes of one close, over every snapshot of it (notes are kilobytes; this keeps a handoff dir cheap)
+SNAPSHOT_SKIP = {"closed": "closed/ (other rounds)", "archive": "archive/ (earlier snapshots)"}  # top-level folders, never copied
+SNAPSHOT_NAMES = 5  # file names a left-out line lists
+
+
+def _snapshot_files(src, skip_abs, left):
+    """[(rel, size, mtime)] of the regular files below `src` (sorted, rel uses `/`); links, skipped folders and unreadable or special entries go into `left`."""
+    out, stack = [], [""]
+    while stack:
+        rel = stack.pop()
+        try:
+            entries = list(os.scandir(os.path.join(src, *rel.split("/")) if rel else src))
+        except OSError:
+            left["other"] += 1
+            continue
+        for e in entries:
+            r = rel + "/" + e.name if rel else e.name
+            if not rel and e.name.lower() in SNAPSHOT_SKIP:
+                left["skip"].append(SNAPSHOT_SKIP[e.name.lower()])
+            elif is_link(e.path):
+                left["links"] += 1
+            elif norm(os.path.realpath(e.path)) == skip_abs:
+                continue
+            elif e.is_dir(follow_symlinks=False):
+                stack.append(r)
+            elif e.is_file(follow_symlinks=False):
+                try:
+                    st = e.stat(follow_symlinks=False)
+                except OSError:
+                    left["other"] += 1
+                    continue
+                out.append((r, st.st_size, st.st_mtime))
+            else:
+                left["other"] += 1
+    return sorted(out)
+
+
+def _link_in_dest(dest, rel):
+    """True when `dest` or an existing component of `rel` below it is a link (or junction)."""
+    cur = dest
+    for part in [None] + rel.split("/"):
+        if part is not None:
+            cur = os.path.join(cur, part)
+        if os.path.lexists(cur) and is_link(cur):
+            return True
+    return False
+
+
+def workflow_tracked(target):
+    """True when the git index of the worktree `target` has files under `.workflow/`."""
+    code, out, _ = git(["ls-files", "-z"], target)  # no pathspec magic (hardening is literal): compare the top-level names
+    if code != 0:
+        return False
+    fold = (lambda t: t.lower()) if CASE_INSENSITIVE else (lambda t: t)  # a case variant is the same folder on such a disk
+    return any(fold(rec.split("/", 1)[0]) == ".workflow" for rec in out.split("\0") if "/" in rec)
+
+
+def workflow_archivable(target):
+    """True when `target` has a top-level entry named exactly `.workflow` and no tracked file under any case of it."""
+    try:
+        exact = ".workflow" in os.listdir(target)
+    except OSError:
+        return False
+    return exact and not workflow_tracked(target)
+
+
+def archive_workflow(ws, dest, since=None, ledger=None, budget=None):
+    """Copy what the session itself produced of the worktree's `.workflow/` to `dest`; {files, bytes, leftOut}.
+
+    Regular files only: no link is followed or copied, top-level `closed/` and `archive/` (any case) and `dest` itself are skipped; unreadable or special entries (FIFO, socket, device) are counted in `leftOut`.
+    With `since` (epoch seconds) older files are skipped, except `ledger` (the bound ledger); callers pass it only for the
+    main worktree's `.workflow/` (shared by all rounds), a linked worktree's belongs to its round. `budget` is a one-item list
+    with the bytes still allowed (shared across the snapshots of one close; default SNAPSHOT_CAP); a file that would cross
+    it is skipped, smaller later ones still go in. `leftOut` lists what was skipped and why.
+    """
+    res = {"files": 0, "bytes": 0, "leftOut": []}
+    src = os.path.join(ws, ".workflow")
+    if budget is None:
+        budget = [SNAPSHOT_CAP]
+    if is_link(src):
+        res["leftOut"].append("1 links")
+        return res
+    if not os.path.isdir(src):
+        return res
+    left = {"skip": [], "links": 0, "other": 0}
+    files = _snapshot_files(src, norm(os.path.realpath(dest)), left)
+    keep = None
+    if ledger and not is_link(ledger) and is_inside(os.path.realpath(src), os.path.realpath(ledger)):
+        keep = os.path.relpath(os.path.realpath(ledger), os.path.realpath(src)).replace(os.sep, "/")
+    files.sort(key=lambda f: (f[0] != keep, f[0]))
+    old, over = 0, []
+    dest_links = 0
+    for rel, size, mtime in files:
+        if _link_in_dest(dest, rel):
+            dest_links += 1  # a link already in the destination is never followed
+        elif since is not None and rel != keep and mtime < since:
+            old += 1
+        elif size > budget[0]:
+            over.append(rel)
+        else:
+            target = os.path.join(dest, *rel.split("/"))
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            shutil.copyfile(os.path.join(src, *rel.split("/")), target, follow_symlinks=False)
+            budget[0] -= size
+            res["files"] += 1
+            res["bytes"] += size
+    lo = res["leftOut"]
+    lo.extend(left["skip"])
+    if left["links"]:
+        lo.append("%d links" % left["links"])
+    if dest_links:
+        lo.append("%d files whose archive path holds a link" % dest_links)
+    if left["other"]:
+        lo.append("%d unreadable or special entries" % left["other"])
+    if old:
+        lo.append("%d files older than the session" % old)
+    if over:
+        names = ", ".join(over[:SNAPSHOT_NAMES]) + (", ..." if len(over) > SNAPSHOT_NAMES else "")
+        lo.append("%d files over the %d MiB cap: %s" % (len(over), SNAPSHOT_CAP // (1024 * 1024), names))
+    return res
+
+
 def delete_untracked(target, rels):
     """Delete the disposable untracked paths `rels` (git-relative, `/`-separated, a trailing `/` = folder) of the
     worktree `target`. A path whose parent resolves outside `target` is refused; a symlink or junction (the path itself,
@@ -874,30 +1000,69 @@ def remove_worktree(chk, force_branch=False, verified_sha=None):
     return result
 
 
+def archive_before_remove(chk, dest):
+    """Copy the worktree's top-level `.workflow/` to `dest` after every check passed; the folder then goes with the
+    worktree (`chk["untracked"]`). Returns {dir, files} or None when there is no folder. A copy that raised or left
+    something out refuses (`worktree_dirty`) with the copy kept and nothing removed."""
+    target = chk["target"]
+    src = os.path.join(target, ".workflow")
+    if not workflow_archivable(target):  # tracked files or another case keep the old rules: no archive, no exemption
+        return None
+    if is_link(src) or not os.path.isdir(src):
+        raise Precondition("worktree_dirty", "the .workflow/ archive needs a plain folder")
+    if not os.path.isabs(dest) or is_inside(os.path.realpath(target), os.path.realpath(dest)):
+        raise Precondition("bad_request", "workflowArchive must be an absolute path outside the worktree")
+    if norm(os.path.realpath(dest)) != norm(os.path.normpath(dest)):
+        raise Precondition("bad_request", "workflowArchive or one of its parents is a link")
+    try:
+        os.makedirs(dest, exist_ok=True)
+        res = archive_workflow(target, dest)
+    except OSError as e:
+        raise Precondition("worktree_dirty", "the .workflow/ archive failed: %s" % (e.strerror or type(e).__name__)) from e
+    if res["leftOut"]:
+        raise Precondition("worktree_dirty", "the .workflow/ archive left out: %s; nothing was removed" % ", ".join(res["leftOut"]))
+    if ".workflow/" not in chk["untracked"]:
+        chk["untracked"].append(".workflow/")  # an ignored folder: still deleted before `git worktree remove`
+    return {"dir": dest, "files": res["files"]}
+
+
 def op_worktree_remove(req):
     """Top-level `verifiedMerged` (the PR host's sha, set by the adapter only; never read from args) and `verifiedBranch`
-    give the close path's fact: refused for the default branch, a moved tip or HEAD, or another branch."""
+    give the close path's fact: refused for the default branch, a moved tip or HEAD, or another branch.
+    Top-level `workflowArchive` (adapter only, never from args) is an absolute folder: a top-level `.workflow/` is
+    copied there after all other checks pass and removed with the worktree only when the copy is complete."""
     args = req.get("args") if isinstance(req.get("args"), dict) else {}
     cfg = ops_config(req.get("config"))
+    archive = req.get("workflowArchive")
+    if archive is not None and (not isinstance(archive, str) or not archive):
+        raise Precondition("bad_request", "workflowArchive must be a folder path")
+    top = (".workflow",) if archive else ()
     sha = req.get("verifiedMerged")
     if not sha:
-        return remove_worktree(check_worktree(req.get("cwd"), args.get("path"), cfg))
-    if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-fA-F]{7,64}", sha):
-        raise Precondition("bad_request", "verifiedMerged must be a commit sha")
-    vb = req.get("verifiedBranch")
-    if not isinstance(vb, str) or not vb:
-        raise Precondition("bad_request", "verifiedMerged needs verifiedBranch")
-    cwd = req.get("cwd")
-    chk = check_worktree(cwd, args.get("path"), cfg, verified_merged=True)
-    branch = chk["branch"]
-    if not branch or is_default_branch(chk["main_dir"], branch, cfg["baseBranch"]):
-        raise Precondition("default_branch", "the verified-merged fact never removes the default branch")
-    if vb != branch:
-        raise Precondition("branch_mismatch", "the verified branch is not the worktree's branch")
-    tip = git(["rev-parse", "--verify", "--quiet", "refs/heads/" + branch], chk["main_dir"])[1].strip()
-    if tip != sha or chk["head"] != sha:
-        raise Precondition("verified_merged_stale", "the branch tip or HEAD moved since the host reported the merge")
-    return remove_worktree(chk, force_branch=True, verified_sha=sha)
+        chk = check_worktree(req.get("cwd"), args.get("path"), cfg, top_level=top, archive_workflow=bool(archive))
+        done = archive_before_remove(chk, archive) if archive else None
+        result = remove_worktree(chk)
+    else:
+        if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-fA-F]{7,64}", sha):
+            raise Precondition("bad_request", "verifiedMerged must be a commit sha")
+        vb = req.get("verifiedBranch")
+        if not isinstance(vb, str) or not vb:
+            raise Precondition("bad_request", "verifiedMerged needs verifiedBranch")
+        cwd = req.get("cwd")
+        chk = check_worktree(cwd, args.get("path"), cfg, verified_merged=True, top_level=top, archive_workflow=bool(archive))
+        branch = chk["branch"]
+        if not branch or is_default_branch(chk["main_dir"], branch, cfg["baseBranch"]):
+            raise Precondition("default_branch", "the verified-merged fact never removes the default branch")
+        if vb != branch:
+            raise Precondition("branch_mismatch", "the verified branch is not the worktree's branch")
+        tip = git(["rev-parse", "--verify", "--quiet", "refs/heads/" + branch], chk["main_dir"])[1].strip()
+        if tip != sha or chk["head"] != sha:
+            raise Precondition("verified_merged_stale", "the branch tip or HEAD moved since the host reported the merge")
+        done = archive_before_remove(chk, archive) if archive else None
+        result = remove_worktree(chk, force_branch=True, verified_sha=sha)
+    if done:
+        result["workflowArchive"] = done
+    return result
 
 
 # ------------------------------------------------------------ git read ops

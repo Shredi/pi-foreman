@@ -428,6 +428,8 @@ export interface SessionDeps {
    * confirm is awaited without limit (the `/foreman session open` command).
    */
   pendingOpens?: Map<string, PendingOpen>;
+  /** Production only: runs `open --check-only` (the quick local checks) before the dialog of a local open; absent = no preflight. */
+  preflightSpawner?: Spawner;
   /** With `pendingOpens`: how long the open waits for the dialog before it answers "pending"; 0 or absent = without limit. */
   confirmWaitMs?: number;
   /** The tool call's abort signal: it withdraws a dialog still within its wait. */
@@ -722,6 +724,14 @@ export async function sessionOpen(d: SessionDeps, c: Extract<SessionCommand, { s
   const open = openEntryOf(d, c.label);
   if (open) return { text: describeEntry(open, `session ${c.label} is already open`), ok: false };
   if (!d.confirm) return { text: NO_UI_REFUSAL, ok: false };
+  if (d.preflightSpawner && !c.machine && !d.pendingOpens?.has(c.label)) {
+    // the local checks of the open, without the dialog: a refusal shows at once (not through spawnOpen: no worktree is created or noted)
+    const pre = await d.preflightSpawner(d.python, ["-X", "utf8", "-E", "-s", ...argv, "--check-only"], { timeoutMs: OPEN_TIMEOUT_MS, cwd: d.cwd, env: openEnv() });
+    if (!pre.error && !pre.timedOut && pre.code !== 0) {
+      const text = [pre.stdout.trim(), pre.stderr.trim()].filter(Boolean).join("\n") || "foreman_session.py refused without a message";
+      return { text: `session open refused [precheck]: ${namePathOwner(d, text)}`, ok: false };
+    }
+  }
   const real = briefPageOf(briefFile);
   const page = real ? await pageBrief(d, real) : null;
   if (typeof page === "string") return { text: page, ok: false };
@@ -1082,7 +1092,7 @@ const commandNames = (pi: ExtensionAPI): string[] => pi.getCommands?.().map((c) 
 /** Inbound report recognition plus the `/foreman session` handler. */
 export function registerSession(
   pi: ExtensionAPI,
-  deps: { session: (ctx: ExtensionContext) => Promise<SessionHost>; spawner: Spawner; pkgRoot: string; onChildNotice?: (sessionId: string, label: string, kind: string, notePath: string) => void; onPlanWait?: (text: string) => void },
+  deps: { session: (ctx: ExtensionContext) => Promise<SessionHost>; spawner: Spawner; pkgRoot: string; preflightSpawner?: Spawner; onChildNotice?: (sessionId: string, label: string, kind: string, notePath: string) => void; onPlanWait?: (text: string) => void },
 ): { command: (args: string, ctx: ExtensionContext) => Promise<void> } {
   const seen = new Set<string>();
   const onInbound = async (ctx: ExtensionContext, details: unknown): Promise<void> => {
@@ -1157,6 +1167,7 @@ export function registerSession(
           pkgRoot: deps.pkgRoot,
           python: s.python,
           spawner: deps.spawner,
+          preflightSpawner: deps.preflightSpawner,
           confirm: ownerConfirm(ctx, pi.events as EventBus | undefined),
           confirmShaped: ownerConfirmShaped(ctx, pi.events as EventBus | undefined),
           send: (to, text) => outboxSend(pi.events, to, text, "session", SEND_WAIT_MS),
@@ -1201,7 +1212,7 @@ const OPEN_PARAMS = {
 /** Register the `foreman_session_open` tool (foreman sessions only; the caller skips it in children). */
 export function registerSessionOpenTool(
   pi: ExtensionAPI,
-  deps: { session: (ctx: ExtensionContext) => Promise<SessionHost>; spawner: Spawner; pkgRoot: string },
+  deps: { session: (ctx: ExtensionContext) => Promise<SessionHost>; spawner: Spawner; pkgRoot: string; preflightSpawner?: Spawner },
 ): void {
   // opens waiting for the owner, by label; this extension instance's memory, gone with the session
   const pendingOpens = new Map<string, PendingOpen>();
@@ -1226,6 +1237,7 @@ export function registerSessionOpenTool(
           pkgRoot: deps.pkgRoot,
           python: s.python,
           spawner: deps.spawner,
+          preflightSpawner: deps.preflightSpawner,
           confirm: ownerConfirm(ctx, pi.events as EventBus | undefined),
           confirmShaped: ownerConfirmShaped(ctx, pi.events as EventBus | undefined),
           pendingOpens,
