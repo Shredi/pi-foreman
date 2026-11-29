@@ -45,12 +45,6 @@ const roots = (child: boolean): GateRoots => ({
   agentDir,
 });
 const decide = (tool: string, inp: Record<string, unknown>, child = true) => gateEvaluate(tool, inp, wt, { env: (cwd) => baseFloorEnv(cwd, { child, agentDir, scratch: child ? [b.scratch!, out] : [] }), roots: () => roots(child) });
-/** The gate finds nothing to refuse or ask: an allow verdict, or no verdict and no danger class. */
-const allowed = (tool: string, inp: Record<string, unknown>): boolean => {
-  const o = decide(tool, inp);
-  const r = o.result as { allow?: boolean } | undefined;
-  return r ? r.allow === true : o.danger === null;
-};
 const refused = (tool: string, inp: Record<string, unknown>): boolean => !!(decide(tool, inp).result as { block?: boolean } | undefined)?.block;
 
 
@@ -109,6 +103,12 @@ test("harnessRebound: a kept-dir word after -c is no rebinding, any other word s
   assert.deepEqual(harnessRebound('(echo x > "$FOREMAN_OUT/r"); ls -c "$OTHER/r"'), [[], ["FOREMAN_SCRATCH", "FOREMAN_OUT"]]);
   const sh = harnessRebound('sh -c "$FOREMAN_OUT;eval x"');
   assert.ok(sh.some((u) => u.includes("FOREMAN_OUT")), JSON.stringify(sh));
+});
+
+test("sh -c with only a kept-dir path gives no danger for a child, like bash on that path", { skip: posixOnly }, () => {
+  // Deliberate consequence: a path-only -c script runs one program from the child's own folder with no arguments, so it reads like `bash "$FOREMAN_OUT/x"`.
+  assert.equal(dangerOf('sh -c "$FOREMAN_OUT/x"'), dangerOf('bash "$FOREMAN_OUT/x"'));
+  assert.equal(dangerOf('sh -c "$FOREMAN_OUT/x"'), null);
 });
 
 test("boundNames: the kept-dir word after -c binds nothing, another variable does", { skip: posixOnly }, () => {
