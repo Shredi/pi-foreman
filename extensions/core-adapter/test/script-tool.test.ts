@@ -129,7 +129,17 @@ async function rig(t: import("node:test").TestContext, o: RigOpts = {}) {
     registered: !!raw,
     description: strOf((raw as { description?: unknown } | undefined)?.description),
     call,
-    propose: () => call({ action: "propose", path: SCRIPT, ...TEXTS }),
+    // propose returns at once; the owner's answer arrives as a foreman_wake message: the result is read from that message (text after its first line)
+    propose: async (): Promise<Result> => {
+      const from = sent.length;
+      const first = await call({ action: "propose", path: SCRIPT, ...TEXTS });
+      if (first.details?.async !== true) return first;
+      for (let i = 0; i < 3000 && !sent.slice(from).some((m) => m.message.customType === "foreman_wake"); i++) await new Promise((res) => setTimeout(res, 5));
+      const wake = sent.slice(from).find((m) => m.message.customType === "foreman_wake")?.message as { content: string; details: Record<string, unknown> } | undefined;
+      assert.ok(wake, "the owner's answer arrived as a foreman_wake message");
+      sent.splice(sent.findIndex((m) => m.message === wake), 1); // read: `sent` keeps the later messages (a run's end)
+      return { content: [{ text: wake.content.split("\n").slice(1).join("\n") }], details: wake.details, ...(wake.details.decision === "refused" ? { isError: true } : {}) };
+    },
     seen,
     blocked,
     sent,
@@ -184,7 +194,7 @@ test("foreman_script: the real run follows the dry run, consumes the approval, a
   assert.equal(status.status, "consumed");
   assert.equal(status.logs.length, 2);
   const short = shortHash(sha256(Buffer.from(r.text)));
-  assert.deepEqual(r.trace("script").map((x) => [x.decision, x.by, x.hash]), [["approve", "user", short]]);
+  assert.deepEqual(r.trace("script").filter((x) => x.decision !== "pending").map((x) => [x.decision, x.by, x.hash]), [["approve", "user", short]]);
   const runs = r.trace("script_run");
   assert.deepEqual(runs.map((x) => [x.kind, x.hash, x.exit]), [["dry", short, 0], ["run", short, 0]]);
   assert.ok(runs.every((x) => typeof x.seconds === "number"), "seconds survives the trace writer");
@@ -777,7 +787,8 @@ test("foreman_script: an abort of a running real run detaches it; the script fin
   await until(() => r.sent.length === 1);
   assert.equal(r.runs().at(-1), "done");
   const m = r.sent[0];
-  assert.equal(m.message.customType, "pi-foreman-script");
+  assert.equal(m.message.customType, "foreman_wake");
+  assert.deepEqual((m.message.details as Record<string, unknown>).kinds, ["script"]);
   assert.match(String(m.message.content), /exit 0/);
   assert.equal((m.message.details as Record<string, unknown>).exit, 0);
   assert.deepEqual(m.opts, { triggerTurn: true }, "idle: the message starts a turn");

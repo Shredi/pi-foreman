@@ -51,8 +51,9 @@ async function rig(t: import("node:test").TestContext, mode: "rpc" | "tui") {
     setActiveTools: () => undefined,
     setModel: async () => true,
     setThinkingLevel: () => undefined,
-    sendMessage: () => undefined,
+    sendMessage: (m: unknown) => void woken.push(m as { content: string; details: Record<string, unknown> }),
   };
+  const woken: { content: string; details: Record<string, unknown> }[] = [];
   coreAdapter(pi as never);
   const seen = { titles: [] as string[], choices: [] as string[][], drawn: [] as string[], blocked: [] as { kind: string; message: string }[] };
   const theme = { fg: (_t: string, s: string) => s, underline: (s: string) => s };
@@ -91,7 +92,14 @@ async function rig(t: import("node:test").TestContext, mode: "rpc" | "tui") {
   };
   await handlers.get("session_start")!({ reason: "startup" }, ctx);
   shutdown = async () => handlers.get("session_shutdown")?.({}, ctx);
-  const propose = () => tools.get("foreman_script")!.execute("c1", { action: "propose", path: SCRIPT, ...TEXTS }, undefined, undefined, ctx);
+  // propose returns at once; the owner's answer is the foreman_wake message that follows
+  const propose = async () => {
+    const first = await tools.get("foreman_script")!.execute("c1", { action: "propose", path: SCRIPT, ...TEXTS }, undefined, undefined, ctx);
+    if (first.details?.async !== true) return first;
+    for (let i = 0; i < 3000 && woken.length === 0; i++) await new Promise((res) => setTimeout(res, 5));
+    assert.ok(woken[0], "the owner's answer arrived as a message");
+    return { content: [{ text: woken[0].content }], details: woken[0].details };
+  };
   return { seen, propose, script: path.join(project, SCRIPT) };
 }
 

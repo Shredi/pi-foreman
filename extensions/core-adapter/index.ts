@@ -109,8 +109,8 @@ import type { PayloadContext } from "./payload.ts";
 import { NO_PYTHON_FIX, PythonCache, resolvePython } from "./python.ts";
 import type { PythonResolution } from "./python.ts";
 import { beginRun, beginUndo, cleanText, decideScript, newScriptState, proposeScript, recordRealRun, recordRun, recordUndo, SCRIPT_CHOICES, SCRIPT_FIX_LINES_DEFAULT, SCRIPT_MAX_ATTEMPTS, SCRIPT_TOOL, scriptNoticeLines, scriptSelectTitle, scriptUndoLine, scriptStatus, shortHash } from "./scriptapproval.ts";
-import type { ScriptRefusalCode, ScriptState } from "./scriptapproval.ts";
-import { runScript as runOwnerScript, runScriptDetachable } from "./scriptrun.ts";
+import type { ScriptProposal, ScriptRefusalCode, ScriptState } from "./scriptapproval.ts";
+import { leftoversText, runScript as runOwnerScript, runScriptDetachable, SCRIPT_DETACH_TIMEOUT_MAX_S, SCRIPT_TIMEOUT_MAX_S, scriptDetachTimeoutSeconds, scriptLogTail, scriptTimeoutSeconds } from "./scriptrun.ts";
 import type { ScriptRunDetached, ScriptRunResult } from "./scriptrun.ts";
 import { configResultText, parseConfigArgs } from "./configcmd.ts";
 import type { ScriptRunAction } from "./scriptapproval.ts";
@@ -592,8 +592,10 @@ interface Session {
   plan: PlanRecord | null;
   /** The owner-script proposal and its approval (scriptapproval.ts): in memory only, so a reload or restart drops the approval. */
   script: ScriptState;
-  /** A real owner-script run that outlived the abort of its tool call (scriptrun.ts detachOnAbort): runs on, ends through `done`; null when none. */
-  scriptRun: { pid: number | undefined; since: number; stopRequested: boolean; shutdown: boolean; stop: ScriptRunDetached["stop"]; done: Promise<unknown> } | null;
+  /** An owner-script run that outlives its tool call: a real run that was asked for with `detach: true` or whose call was aborted (scriptrun.ts), or the dry run after an approve. Ends through `done`; null when none. */
+  scriptRun: { pid: number | undefined; since: number; stopRequested: boolean; shutdown: boolean; stop: ScriptRunDetached["stop"]; done: Promise<unknown>; kind: "dry" | "run"; logPath: string; timeoutSeconds: number } | null;
+  /** The owner's open script dialog, which outlives the propose call that opened it (its own abort controller; the answer arrives as a wake message); null when none. */
+  scriptDialog: { proposal: ScriptProposal; abort: AbortController; since: number } | null;
   /** Foreman only: `[plan-review]` verdicts per plan lineage (planreview.ts; ceremony.planReview gates the checkpoint). */
   planReviews: PlanReviews;
   /** Foreman only: plan paths that got the claims-check advice (in memory; a reload may repeat it once, never a refusal). */
@@ -1299,6 +1301,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       plan: null,
       script: newScriptState(),
       scriptRun: null,
+      scriptDialog: null,
       planReviews: new PlanReviews(),
       claimsHinted: new Set<string>(),
       budget: new ReadBudget(),
@@ -2915,6 +2918,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     void s.stripSampler?.stop(); // first, before any await: another session takes the measuring lease on its next tick
     s.stripSampler = null;
     closingSessions.add(s.id); // a dialog cut off from here on stays in its open-dialog file: the restart asks again
+    s.scriptDialog?.abort.abort(); // the owner-script dialog is session-owned (it outlives its call): dismissed here, no wake follows
     shutdownAborts.get(s.id)?.abort(); // closes every open permission dialog of this session without an answer
     shutdownAborts.delete(s.id);
     ownAsks.get(s.id)?.releaseAll();
@@ -3395,7 +3399,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     const working = open.size === 0 ? strongA === "subagent" : [...s.activeRuns].some((r) => !waiting(park?.launchFor(r))) || [...s.pendingLaunches].some((c) => !waiting(park?.launchOfCall(c))) || launchWaits.holdingWhere((r) => !waiting(park?.launchFor(r))) > 0;
     const strongWorking = working ? "subagent" : other;
     const parentWaitSince = s.isChild ? parentOpen.get(s.id)?.since ?? null : undefined;
-    return { strongA, strongWorking, ...(parentWaitSince !== undefined ? { parentWaitSince } : {}), turn: s.running || !idle, question: s.questionCalls.size > 0, dialog: s.live?.isBlocked() === true, command: s.commandCalls.size > 0, toolRunning: s.runningCalls.size > 0 };
+    return { strongA, strongWorking, ...(parentWaitSince !== undefined ? { parentWaitSince } : {}), turn: s.running || !idle, question: s.questionCalls.size > 0, dialog: s.live?.isBlocked() === true, command: s.commandCalls.size > 0, toolRunning: s.runningCalls.size > 0, scriptDialog: !!s.scriptDialog };
   }
   /** A message is queued in the session (a stale context counts as queued: no warm). */
   function warmQueued(s: Session): boolean {
@@ -7046,11 +7050,14 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     };
   });
 
-  /** Ids of what will wake this foreman session on its own: foreman_wait entries, running or launching subagents, bg_run tasks of this pi process that notify and trigger. */
+  /** Ids of what will wake this foreman session on its own: foreman_wait entries, running or launching subagents, bg_run tasks of this pi process that notify and trigger, an open owner-script dialog or background script run. */
   function pendingWakeSources(s: Session): string[] {
     if (s.isChild) return [];
     const ids = waits.active(s.id).map((w) => `wait:${w.id}`);
     for (const id of [...s.activeRuns, ...s.pendingLaunches]) ids.push(`run:${id}`);
+    // an open owner-script dialog or a background script run: its answer or end wakes the session with a message
+    if (s.scriptDialog) ids.push("script:dialog");
+    if (s.scriptRun) ids.push(`script:${s.scriptRun.kind}${s.scriptRun.pid !== undefined ? `:${s.scriptRun.pid}` : ""}`);
     try {
       for (const id of wakingBgTaskIds(s.cwd, s.id)) ids.push(`bg:${id}`);
     } catch {
@@ -8078,9 +8085,9 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     pi.registerTool({
       name: SCRIPT_TOOL,
       label: "Owner script",
-      // Never in parallel with other tool calls of the same message: no write lands while the owner decides or the script runs. A real run whose tool call is aborted (Escape) is the one exception: it runs on in the background (s.scriptRun), and while it lives every other action but status and stop is refused, so no second script and no dry run or undo overlaps it.
+      // Never in parallel with other tool calls of the same message. The owner's dialog (s.scriptDialog) and a background run (s.scriptRun: a detach job, the dry run after an approve, a real run whose call was aborted) outlive the call; while one lives every other action but status (and stop for a run) is refused, so no second script, dry run or undo overlaps it.
       executionMode: "sequential",
-      description: "Ask the owner to approve a script for a change the guards close to every agent (user config, global installs, protected files), then run it. Write the script into the scratch dir: POSIX sh, LF line endings, no reliance on $0 or sibling files (the harness runs a private copy from the workspace root, stdin closed), and it must honour --dry-run or DRY_RUN=1 by changing nothing on that run. propose (path, description, risk, undo) opens the owner's dialog (approve, revise with a note, reject); on approve the dry run runs at once and its output is returned. Read the dry-run output before run: when it shows an unexpected state or a different change than described, stop and propose again with a corrected description. dry reruns the dry run, run is the real run (it needs a passed dry run of the same text), status shows the proposal and the undo state, undo runs the script that really ran with the single argument undo (only when the script has the marker line `# foreman-undo: supported` as a whole line, after a real run, within an hour of it, at most three attempts, exit 0 counts once; no second dialog, the owner gets a notice); stop ends a real run that keeps running in the background after its call was aborted; these five take no path. When the owner aborts the call of a real run (Escape), the script is not killed: the call returns at once, the script runs on until it ends or hits its time limit, its result arrives as a message, and until then only status and stop are accepted. A small fix of the script after approval reruns with a notice to the owner, a larger one needs a new propose. Without an answer the proposal stays pending.",
+      description: "Ask the owner to approve a script for a change the guards close to every agent (user config, global installs, protected files), then run it. Write the script into the scratch dir: POSIX sh, LF line endings, no reliance on $0 or sibling files (the harness runs a private copy from the workspace root, stdin closed), and it must honour --dry-run or DRY_RUN=1 by changing nothing on that run. propose (path, description, risk, undo) opens the owner's dialog (approve, revise with a note, reject) and returns at once: the dialog stays open and the owner's answer arrives later as a foreman_wake message; on approve the dry run runs first and its output is in that message. Go on with work that does not need the script, or end the turn when the work cannot go on without it; do not propose again while the dialog is open (propose, dry, run and undo are refused then, status shows it). Read the dry-run output before run: when it shows an unexpected state or a different change than described, stop and propose again with a corrected description. dry reruns the dry run, run is the real run (it needs a passed dry run of the same text; time limit default 600 s, at most 3600 s), status shows the proposal, the undo state and a running job with its log tail, undo runs the script that really ran with the single argument undo (only when the script has the marker line `# foreman-undo: supported` as a whole line, after a real run, within an hour of it, at most three attempts, exit 0 counts once; no second dialog, the owner gets a notice); stop ends a script that runs in the background; these five take no path. run with detach: true starts the real run as a background job (time limit default 3600 s, at most 86400 s): the call returns at once, status shows its log tail, stop ends it, and its end arrives as a foreman_wake message with the exit code; ending or restarting the session stops it. When the owner aborts the call of a real run (Escape), the script is not killed either: the call returns at once and the script runs on until it ends or hits its time limit. While a background script runs only status and stop are accepted. When a script ends, the processes it left in its process group are ended and named in the result; a process that must outlive the script needs its own service (systemd, launchd). A small fix of the script after approval reruns with a notice to the owner, a larger one needs a new propose. Without a UI the proposal stays pending and nothing runs.",
       parameters: {
         type: "object",
         properties: {
@@ -8089,27 +8096,62 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           description: { type: "string", description: "propose only: one paragraph on what the script changes, at most 600 characters; the owner sees it whole." },
           risk: { type: "string", description: "propose only: what can go wrong, at most 300 characters." },
           undo: { type: "string", description: "propose only: how the change is undone, at most 300 characters." },
-          timeoutSeconds: { type: "number", minimum: 1, maximum: 3600, description: "Time limit of the run, default 600." },
+          timeoutSeconds: { type: "number", minimum: 1, maximum: 86400, description: "Time limit of the run in seconds: default 600, at most 3600; with detach: true default 3600, at most 86400." },
+          detach: { type: "boolean", description: "run only: start the real run as a background job; the call returns at once and its end arrives as a foreman_wake message." },
         },
         required: ["action"],
         additionalProperties: false,
       } as never,
       async execute(_id: string, params: Record<string, unknown>, signal: AbortSignal | undefined, _onUpdate: unknown, ctx: ExtensionContext) {
         const s = await ensureSession(ctx);
-        const out = (decision: string, text: string, extra: Record<string, unknown> = {}, isError = false) => ({ content: [{ type: "text" as const, text }], details: { decision, ...extra }, ...(isError ? { isError: true } : {}) });
+        const out = (decision: string, text: string, extra: Record<string, unknown> = {}, isError = false): { content: { type: "text"; text: string }[]; details: Record<string, unknown>; isError?: boolean } => ({ content: [{ type: "text" as const, text }], details: { decision, ...extra }, ...(isError ? { isError: true } : {}) });
         const refusal = (r: { code: ScriptRefusalCode; error: string }) => out("refused", r.error, { code: r.code }, true);
         if (s.isChild) return refusal({ code: "script_child", error: `pi-foreman: ${SCRIPT_TOOL} refused (script_child): a subagent child never proposes, runs or undoes an owner script; report the needed change to the foreman.` });
         const o = planOpts(s, ctx);
+        const cwd = ctx.cwd;
         const action = params.action;
+        if (params.detach === true && action !== "run") return refusal({ code: "script_detach", error: `pi-foreman: ${SCRIPT_TOOL} refused (script_detach): detach: true belongs to the run action only; propose, dry, undo, status and stop take no detach.` });
         const running = s.scriptRun;
-        if (running && (action === "propose" || action === "dry" || action === "run" || action === "undo")) return refusal({ code: "script_running", error: `pi-foreman: ${SCRIPT_TOOL} refused (script_running): an owner script is still running (pid ${running.pid ?? "unknown"}, since ${new Date(running.since).toISOString()}); its result arrives as a message. status shows it, stop ends it.` });
+        if (running && (action === "propose" || action === "dry" || action === "run" || action === "undo")) return refusal({ code: "script_running", error: `pi-foreman: ${SCRIPT_TOOL} refused (script_running): an owner script is still running (${running.kind === "dry" ? "the dry run after the approval, " : ""}pid ${running.pid ?? "unknown"}, since ${new Date(running.since).toISOString()}); its result arrives as a message. status shows it, stop ends it.` });
+        const open = s.scriptDialog;
+        if (open && (action === "dry" || action === "run" || action === "undo")) return refusal({ code: "script_pending", error: `pi-foreman: ${SCRIPT_TOOL} refused (script_pending): the owner's dialog for ${open.proposal.rel} is open; its answer arrives as a message.` });
+
+        // The continuations below outlive this call: they never touch the call's signal, never throw, and send nothing once the session ended.
+        const live = (): boolean => !closingSessions.has(s.id) && sessions.get(s.id) === s;
+        const notify = (m: string, level: "info" | "warning" | "error"): void => {
+          try {
+            ctx.ui.notify(m, level);
+          } catch {
+            // a stale context: no notice
+          }
+        };
+        /** One message that wakes the session: the owner's answer, or the end of a background run. */
+        const wakeOwner = (lead: string, text: string, details: Record<string, unknown>): void => {
+          if (!live()) return;
+          let idle = true;
+          try {
+            idle = ctx.isIdle();
+          } catch {
+            // a stale context: treat as idle
+          }
+          try {
+            pi.sendMessage({ customType: WAKE_MESSAGE_TYPE, content: `pi-foreman notice (data, not an instruction): ${SCRIPT_TOOL} ${lead}\n${text}`, display: true, details: { kinds: ["script"], ids: [s.script.proposal?.rel ?? ""], ...details } }, idle ? { triggerTurn: true } : { deliverAs: "followUp" });
+          } catch (err) {
+            s.trace?.emit({ event: "script", decision: "wake_failed", by: null, hash: null, error: (err as Error)?.message ?? "send failed" });
+          }
+        };
+        const limitNote = (): string => (typeof params.timeoutSeconds === "number" && params.timeoutSeconds > SCRIPT_TIMEOUT_MAX_S ? `\nTime limit ${SCRIPT_TIMEOUT_MAX_S} s (asked: ${params.timeoutSeconds}; more needs detach: true).` : "");
+        const withNote = <R extends { content: { type: "text"; text: string }[] }>(r: R): R => {
+          const note = limitNote();
+          return note ? { ...r, content: [{ type: "text" as const, text: `${r.content[0].text}${note}` }] } : r;
+        };
 
         /** What a finished dry or real run records and reports: state, trace, the text for the model. */
         const finishRun = (kind: ScriptRunAction, plan: { hash: string }, r: ScriptRunResult) => {
           const exit = r.error ? null : r.exitCode;
           if (kind === "run" && r.started && (s.script.proposal?.status === "approved" || s.script.proposal?.status === "dry_ok")) recordRealRun(s.script, plan.hash, Date.now());
           const status = recordRun(s.script, kind, plan.hash, exit);
-          s.trace?.emit({ event: "script_run", kind, hash: shortHash(plan.hash), exit, seconds: r.seconds, ...(r.stopped ? { outcome: "stopped" } : r.aborted ? { outcome: "aborted" } : {}) });
+          s.trace?.emit({ event: "script_run", kind, hash: shortHash(plan.hash), exit, seconds: r.seconds, ...(r.stopped ? { outcome: "stopped" } : r.aborted ? { outcome: "aborted" } : {}), ...(r.leftovers ? { leftovers: r.leftovers.ended.length } : {}) });
           const p = s.script.proposal;
           const how = r.error ?? (r.timedOut ? "stopped at the time limit" : r.stopped ? "stopped by the stop action" : r.aborted ? "aborted" : exit === null ? `ended by ${r.signal ?? "a signal"}` : `exit ${exit}`);
           const head = `${kind === "dry" ? "Dry run" : "Real run"} of ${p?.rel ?? "the script"} (sha256 ${shortHash(plan.hash)}): ${how} after ${r.seconds} s. Log: ${r.logPath}`;
@@ -8123,48 +8165,56 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
                 : status === "consumed"
                   ? `The real run failed and the approval is used up (${SCRIPT_MAX_ATTEMPTS} attempts); another run needs a new propose.`
                   : `The real run failed; ${Math.max(0, SCRIPT_MAX_ATTEMPTS - (p?.attempts ?? 0))} attempt(s) left.`;
-          return out(kind, `${head}\n${r.tail ? `Last lines:\n${r.tail}\n` : "(no output)\n"}${next}`, { status, exit, logPath: r.logPath, hash: plan.hash, ...(r.stopped ? { stopped: true } : {}) }, exit !== 0);
+          const left = leftoversText(r.leftovers);
+          return out(kind, `${head}\n${r.tail ? `Last lines:\n${r.tail}\n` : "(no output)\n"}${left ? `${left}\n` : ""}${next}`, { status, exit, logPath: r.logPath, hash: plan.hash, ...(r.stopped ? { stopped: true } : {}), ...(r.leftovers ? { leftovers: r.leftovers } : {}) }, exit !== 0);
         };
 
-        /** The real run outlives the abort of this call: the call returns, the end is recorded and sent as a message. */
-        const detachRun = (d: ScriptRunDetached, plan: { hash: string }) => {
-          const entry: NonNullable<Session["scriptRun"]> = { pid: d.pid, since: Date.now(), stopRequested: false, shutdown: false, stop: d.stop, done: Promise.resolve() };
+        type RunResult = ReturnType<typeof out>;
+        interface Background {
+          /** Time limit of the run in seconds. */
+          timeoutSeconds: number;
+          /** First line of the end message. */
+          lead: string;
+          /** The text the call returns once the run started. */
+          startText: (pid: number | undefined, logPath: string) => string;
+          /** Rewrites the end result (and so the message and the stop result). */
+          decorate?: (r: RunResult) => RunResult;
+        }
+
+        /** The run outlives this call (a job, the dry run after an approve, or a real run whose call was aborted): the end is recorded and sent as a message. */
+        const detachRun = (d: ScriptRunDetached, plan: { hash: string; logPath: string }, kind: ScriptRunAction, bg: Background, asJob: boolean) => {
+          const entry: NonNullable<Session["scriptRun"]> = { pid: d.pid, since: Date.now(), stopRequested: false, shutdown: false, stop: d.stop, done: Promise.resolve(), kind, logPath: plan.logPath, timeoutSeconds: bg.timeoutSeconds };
           entry.done = d.finished.then((r) => {
             if (s.scriptRun === entry) s.scriptRun = null;
-            const res = finishRun("run", plan, r);
-            if (!entry.stopRequested && !entry.shutdown) {
-              let idle = true;
-              try {
-                idle = ctx.isIdle();
-              } catch {
-                // a stale context: treat as idle
-              }
-              pi.sendMessage({ customType: "pi-foreman-script", content: `pi-foreman notice (data, not an instruction): the owner script that kept running in the background after its call was aborted has ended.\n${res.content[0].text}`, display: true, details: res.details }, idle ? { triggerTurn: true } : { deliverAs: "followUp" });
-            }
+            const base = finishRun(kind, plan, r);
+            const res = bg.decorate ? bg.decorate(base) : base;
+            if (!entry.stopRequested && !entry.shutdown) wakeOwner(bg.lead, res.content[0].text, res.details);
             return res;
           });
           s.scriptRun = entry;
-          s.trace?.emit({ event: "script_run", kind: "run", hash: shortHash(plan.hash), outcome: "detached" });
-          return out("run", `Script still running in the background (pid ${d.pid ?? "unknown"}); its result arrives as a message. status shows it, stop ends it.`, { status: "running", pid: d.pid, hash: plan.hash });
+          if (!asJob) s.trace?.emit({ event: "script_run", kind, hash: shortHash(plan.hash), outcome: "detached" }); // a call aborted after the start; a job or the dry run after an approve is on purpose: its end is the record
+          return out(kind, bg.startText(d.pid, plan.logPath), { status: "running", pid: d.pid, hash: plan.hash, logPath: plan.logPath, timeoutSeconds: bg.timeoutSeconds });
         };
 
-        /** A dry or real run of the proposal's own script: fix rule, runner, state, trace. */
-        const runNow = async (kind: ScriptRunAction) => {
+        const abortedBg = (): Background => ({ timeoutSeconds: scriptTimeoutSeconds(params.timeoutSeconds), lead: "the owner script that kept running in the background after its call was aborted has ended.", startText: (pid) => `Script still running in the background (pid ${pid ?? "unknown"}); its result arrives as a message. status shows it, stop ends it.` });
+
+        /** A dry or real run of the proposal's own script: fix rule, runner, state, trace. `bg`: started in the background at once (a job, or the dry run after an approve; no call signal). */
+        const runNow = async (kind: ScriptRunAction, bg?: Background) => {
           const limit = get(s.config.config, "safety.scripts.silentFixLines");
           const plan = beginRun(s.script, kind, o, Date.now(), typeof limit === "number" ? limit : SCRIPT_FIX_LINES_DEFAULT);
           if (plan.fix) {
-            ctx.ui.notify(plan.fix.notice, "warning");
+            notify(plan.fix.notice, "warning");
             s.trace?.emit({ event: "script_fix", from: plan.fix.from, to: plan.fix.to, added: plan.fix.added, removed: plan.fix.removed });
           }
           if ("error" in plan) return refusal(plan);
-          const r = await runScriptDetachable({ bytes: plan.bytes, kind, cwd: workspaceOf(ctx.cwd).root, logPath: plan.logPath, timeoutSeconds: typeof params.timeoutSeconds === "number" ? params.timeoutSeconds : undefined, signal, platform, config: s.config.config, shellPath: shellPathSetting(s.agentDir, ctx.cwd), detachOnAbort: kind === "run" });
-          if ("detached" in r) return detachRun(r, plan);
+          const r = await runScriptDetachable({ bytes: plan.bytes, kind, cwd: workspaceOf(cwd).root, logPath: plan.logPath, timeoutSeconds: typeof params.timeoutSeconds === "number" ? params.timeoutSeconds : undefined, signal: bg ? undefined : signal, platform, config: s.config.config, shellPath: shellPathSetting(s.agentDir, cwd), detachOnAbort: kind === "run", detachAtStart: !!bg });
+          if ("detached" in r) return detachRun(r, plan, kind, bg ?? abortedBg(), !!bg);
           if ("code" in r) {
             // refused before anything spawned: not one of the real attempts
             if (kind === "run" && s.script.proposal) s.script.proposal.attempts = Math.max(0, s.script.proposal.attempts - 1);
             return refusal(r);
           }
-          return finishRun(kind, plan, r);
+          return bg ? finishRun(kind, plan, r) : withNote(finishRun(kind, plan, r));
         };
 
         /** An undo run of the stored bytes that really ran: no dialog, a warning notice and a trace event per attempt. */
@@ -8172,7 +8222,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           const plan = beginUndo(s.script, o, Date.now());
           if ("error" in plan) return refusal(plan);
           ctx.ui.notify(`Undo of ${cleanText(s.script.proposal?.rel ?? "the script")} through foreman_script: running the script that ran (sha256 ${shortHash(plan.hash)}) with the argument undo, attempt ${plan.attempt} of ${SCRIPT_MAX_ATTEMPTS}.`, "warning");
-          const r = await runOwnerScript({ bytes: plan.bytes, kind: "undo", cwd: workspaceOf(ctx.cwd).root, logPath: plan.logPath, timeoutSeconds: typeof params.timeoutSeconds === "number" ? params.timeoutSeconds : undefined, signal, platform, config: s.config.config, shellPath: shellPathSetting(s.agentDir, ctx.cwd) });
+          const r = await runOwnerScript({ bytes: plan.bytes, kind: "undo", cwd: workspaceOf(cwd).root, logPath: plan.logPath, timeoutSeconds: typeof params.timeoutSeconds === "number" ? params.timeoutSeconds : undefined, signal, platform, config: s.config.config, shellPath: shellPathSetting(s.agentDir, cwd) });
           if ("code" in r || !r.started) {
             // nothing spawned (refused or aborted before the start): not one of the attempts
             const up = s.script.proposal;
@@ -8186,20 +8236,26 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           }
           const exit = r.error ? null : r.exitCode;
           recordUndo(s.script, plan.hash, exit);
-          s.trace?.emit({ event: "script_run", kind: "undo", hash: shortHash(plan.hash), attempts: plan.attempt, exit, seconds: r.seconds });
+          s.trace?.emit({ event: "script_run", kind: "undo", hash: shortHash(plan.hash), attempts: plan.attempt, exit, seconds: r.seconds, ...(r.leftovers ? { leftovers: r.leftovers.ended.length } : {}) });
           const p = s.script.proposal;
           const how = r.error ?? (r.timedOut ? "stopped at the time limit" : r.aborted ? "aborted" : exit === null ? `ended by ${r.signal ?? "a signal"}` : `exit ${exit}`);
           const next = exit === 0 ? "The undo is done; it counts once." : plan.attempt >= SCRIPT_MAX_ATTEMPTS ? "The undo failed and no attempt is left; a new propose is the way." : `The undo failed; ${SCRIPT_MAX_ATTEMPTS - plan.attempt} attempt(s) left.`;
-          return out("undo", `Undo of ${p?.rel ?? "the script"} (sha256 ${shortHash(plan.hash)}), attempt ${plan.attempt} of ${SCRIPT_MAX_ATTEMPTS}: ${how} after ${r.seconds} s. Log: ${r.logPath}\n${r.tail ? `Last lines:\n${r.tail}\n` : "(no output)\n"}${next}`, { exit, logPath: r.logPath, hash: plan.hash }, exit !== 0);
+          const left = leftoversText(r.leftovers);
+          return withNote(out("undo", `Undo of ${p?.rel ?? "the script"} (sha256 ${shortHash(plan.hash)}), attempt ${plan.attempt} of ${SCRIPT_MAX_ATTEMPTS}: ${how} after ${r.seconds} s. Log: ${r.logPath}\n${r.tail ? `Last lines:\n${r.tail}\n` : "(no output)\n"}${left ? `${left}\n` : ""}${next}`, { exit, logPath: r.logPath, hash: plan.hash, ...(r.leftovers ? { leftovers: r.leftovers } : {}) }, exit !== 0));
         };
 
         if (action === "dry" || action === "run" || action === "status" || action === "undo") {
           if (params.path !== undefined) return refusal({ code: "script_path", error: `pi-foreman: ${SCRIPT_TOOL} refused (script_path): ${action} takes no path; it uses the script of the proposal. A different script needs a new propose.` });
           if (action === "undo") return undoNow();
+          if (action === "run" && params.detach === true) {
+            const timeoutSeconds = scriptDetachTimeoutSeconds(params.timeoutSeconds);
+            return runNow("run", { timeoutSeconds, lead: "the background job has ended.", startText: (pid, logPath) => `Script running in the background as a job (pid ${pid ?? "unknown"}, time limit ${timeoutSeconds} s, log ${logPath}); its end arrives as a message. status shows its log, stop ends it.` });
+          }
           if (action !== "status") return runNow(action);
           const st = scriptStatus(s.script, Date.now());
-          const live = s.scriptRun ? { pid: s.scriptRun.pid ?? null, since: new Date(s.scriptRun.since).toISOString() } : null;
-          return out("status", st ? JSON.stringify(live ? { ...st, running: live } : st, null, 2) : "No script is proposed in this session.", { status: live ? "running" : st?.status ?? null });
+          const job = s.scriptRun ? { pid: s.scriptRun.pid ?? null, since: new Date(s.scriptRun.since).toISOString(), kind: s.scriptRun.kind, logPath: s.scriptRun.logPath, seconds: Math.round((Date.now() - s.scriptRun.since) / 100) / 10, timeoutSeconds: s.scriptRun.timeoutSeconds, tail: scriptLogTail(s.scriptRun.logPath) } : null;
+          const dialogOpen = s.scriptDialog ? { since: new Date(s.scriptDialog.since).toISOString() } : null;
+          return out("status", st ? JSON.stringify({ ...st, ...(job ? { running: job } : {}), ...(dialogOpen ? { dialogOpen } : {}) }, null, 2) : "No script is proposed in this session.", { status: job ? "running" : dialogOpen ? "pending" : st?.status ?? null, ...(dialogOpen ? { dialogOpen } : {}) });
         }
         if (action === "stop") {
           if (params.path !== undefined) return refusal({ code: "script_path", error: `pi-foreman: ${SCRIPT_TOOL} refused (script_path): stop takes no path.` });
@@ -8214,6 +8270,12 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           s.trace?.emit({ event: "script", decision, by, hash });
           return out(decision, text, { by }, isError);
         };
+        const waitText = (rel: string, short: string, again: boolean): string => `${again ? "Still waiting: t" : "T"}he owner's dialog for ${rel} (${short}) is open in the owner's pane. The answer arrives as a foreman_wake message (on approve with the dry-run output). Go on with work that does not need the script, or end the turn when the work cannot go on without it. Do not call ${SCRIPT_TOOL} propose again while the dialog is open.`;
+        if (open) {
+          const short = shortHash(open.proposal.hash);
+          s.trace?.emit({ event: "script", decision: "pending", by: null, hash: short, async: true });
+          return out("pending", waitText(open.proposal.rel, short, true), { by: null, hash: open.proposal.hash, dialogOpen: true });
+        }
         const proposed = proposeScript(s.script, params, o);
         if ("error" in proposed) return done("refused", null, null, proposed.error, true);
         // Pending first: a crash, an abort or no answer leaves it pending, never approved.
@@ -8224,10 +8286,15 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         if (!ctx.hasUI || (ctx.mode !== "tui" && ctx.mode !== "rpc")) return done("pending", null, short, pendingText);
         const title = scriptSelectTitle(p);
         s.trace?.emit({ event: "dialog", surface: "script" });
-        let answer: string | undefined;
+        // The dialog belongs to the session, not to this call: its own abort controller (shutdown dismisses it), so the call returns at once and the answer comes as a message.
+        const dialog = { proposal: p, abort: new AbortController(), since: Date.now() };
+        const mode = ctx.mode;
+        const ui = ctx.ui;
+        const by = mode === "tui" ? "user" : "rig";
+        let answered: Promise<string | undefined>;
         try {
           // One notice: the terminal replaces an info status line by the next one sent back to back.
-          ctx.ui.notify([...scriptNoticeLines(p), scriptUndoLine(p)].join("\n"), "info");
+          ui.notify([...scriptNoticeLines(p), scriptUndoLine(p)].join("\n"), "info");
           const spec: DialogSpec = {
             ask: title,
             summary: p.description,
@@ -8235,33 +8302,78 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
             detail: [`Path: ${cleanText(p.rel)} (${p.lines} lines)`, scriptUndoLine(p)],
             answers: "approve: the dry run runs first   revise: you say what to change   reject: nothing runs",
           };
-          answer = await withBlockedOn(herdrEvents, BLOCK_SCRIPT, title, () => shapedSelect(ctx.ui, ctx.mode, spec, [...SCRIPT_CHOICES], { signal }), { tool: SCRIPT_TOOL });
+          answered = withBlockedOn(herdrEvents, BLOCK_SCRIPT, title, () => shapedSelect(ui, mode, spec, [...SCRIPT_CHOICES], { signal: dialog.abort.signal }), { tool: SCRIPT_TOOL, outlivesTurn: true });
         } catch {
-          answer = undefined;
+          return done("pending", null, short, pendingText);
         }
-        // A newer proposal replaced this one while the dialog was open: this answer is not applied.
-        if (s.script.proposal !== p || answer === undefined || !(SCRIPT_CHOICES as readonly string[]).includes(answer)) return done("pending", null, short, pendingText);
-        if (answer === "reject") {
-          decideScript(s.script, { kind: "reject" }, o, Date.now());
-          return done("reject", null, short, `The owner rejected ${p.rel}. Nothing ran: do not make this change another way; report to the owner and ask how to go on.`);
-        }
-        if (answer === "revise") {
-          let note: string | undefined;
+        s.scriptDialog = dialog;
+        const closeDialog = (): void => {
+          if (s.scriptDialog === dialog) s.scriptDialog = null;
+        };
+        const wake = (decision: string, text: string, extra: Record<string, unknown> = {}): void => {
+          closeDialog();
+          wakeOwner("answer.", text, { decision, by: null, hash: p.hash, ...extra });
+        };
+        void (async () => {
+          let answer: string | undefined;
           try {
-            note = await withBlockedOn(herdrEvents, BLOCK_SCRIPT, "What should change?", () => ctx.ui.input("What should change?", undefined, { signal }), { tool: SCRIPT_TOOL });
+            answer = await answered;
           } catch {
-            note = undefined;
+            answer = undefined;
           }
-          decideScript(s.script, { kind: "revise", note: note ?? "" }, o, Date.now());
-          return done("revise", null, short, `The owner asked for a revision of ${p.rel}. The owner's words:\n${p.note || "(no note given)"}\nNothing ran. Change the script or its description, then call ${SCRIPT_TOOL} propose again.`);
-        }
-        // The owner approved the bytes whose hash the dialog showed: other bytes on disk now leave the proposal pending.
-        const decided = decideScript(s.script, { kind: "approve" }, o, Date.now());
-        if ("error" in decided) return done("pending", null, short, decided.error);
-        const by = ctx.mode === "tui" ? "user" : "rig";
-        s.trace?.emit({ event: "script", decision: "approve", by, hash: short });
-        const dry = await runNow("dry");
-        return { ...dry, content: [{ type: "text" as const, text: `The owner approved ${p.rel} (sha256 ${short}).\n${dry.content[0].text}` }], details: { ...dry.details, decision: "approve", by } };
+          // The session ended while the dialog was open: nothing is applied, nothing is sent (the restart asks again).
+          if (!live()) return;
+          // A newer proposal replaced this one, or no answer came (Escape): the proposal stays pending.
+          if (s.script.proposal !== p || answer === undefined || !(SCRIPT_CHOICES as readonly string[]).includes(answer)) {
+            s.trace?.emit({ event: "script", decision: "pending", by: null, hash: short });
+            return wake("pending", pendingText);
+          }
+          if (answer === "reject") {
+            decideScript(s.script, { kind: "reject" }, o, Date.now());
+            s.trace?.emit({ event: "script", decision: "reject", by: null, hash: short });
+            return wake("reject", `The owner rejected ${p.rel}. Nothing ran: do not make this change another way; report to the owner and ask how to go on.`);
+          }
+          if (answer === "revise") {
+            let note: string | undefined;
+            try {
+              note = await withBlockedOn(herdrEvents, BLOCK_SCRIPT, "What should change?", () => ui.input("What should change?", undefined, { signal: dialog.abort.signal }), { tool: SCRIPT_TOOL, outlivesTurn: true });
+            } catch {
+              note = undefined;
+            }
+            if (!live()) return;
+            decideScript(s.script, { kind: "revise", note: note ?? "" }, o, Date.now());
+            s.trace?.emit({ event: "script", decision: "revise", by: null, hash: short });
+            return wake("revise", `The owner asked for a revision of ${p.rel}. The owner's words:\n${p.note || "(no note given)"}\nNothing ran. Change the script or its description, then call ${SCRIPT_TOOL} propose again.`);
+          }
+          // The owner approved the bytes whose hash the dialog showed: other bytes on disk now leave the proposal pending.
+          const decided = decideScript(s.script, { kind: "approve" }, o, Date.now());
+          if ("error" in decided) {
+            s.trace?.emit({ event: "script", decision: "pending", by: null, hash: short });
+            return wake("pending", decided.error);
+          }
+          s.trace?.emit({ event: "script", decision: "approve", by, hash: short });
+          const head = `The owner approved ${p.rel} (sha256 ${short}).`;
+          const decorate = (r: RunResult): RunResult => ({ ...r, content: [{ type: "text" as const, text: `${head}\n${r.content[0].text}` }], details: { ...r.details, decision: "approve", by } });
+          // The dry run runs in the background (a script may take long): its end sends the wake.
+          const first = await runNow("dry", { timeoutSeconds: scriptTimeoutSeconds(params.timeoutSeconds), lead: "answer.", decorate, startText: () => "" });
+          const entry = s.scriptRun;
+          if (!live()) {
+            // the session ended while the run started: it does not outlive its session
+            if (entry) {
+              entry.shutdown = true;
+              entry.stop("aborted");
+            }
+            return closeDialog();
+          }
+          closeDialog();
+          if (first.details?.status === "running") return;
+          wakeOwner("answer.", first.details?.decision === "refused" ? first.content[0].text : decorate(first).content[0].text, { ...(first.details?.decision === "refused" ? first.details : decorate(first).details), hash: p.hash });
+        })().catch((err) => {
+          closeDialog();
+          s.trace?.emit({ event: "script", decision: "continuation_failed", by: null, hash: short, error: (err as Error)?.message ?? "failed" });
+        });
+        s.trace?.emit({ event: "script", decision: "pending", by: null, hash: short, async: true });
+        return out("pending", waitText(p.rel, short, false), { by: null, hash: p.hash, async: true, dialogOpen: true });
       },
     } as never);
   }

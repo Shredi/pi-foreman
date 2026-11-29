@@ -52,6 +52,8 @@ export interface WarmSignals {
   command: boolean;
   /** A tool call of the turn is running (between its tool_call and tool_result): a queued message cannot be delivered until it ends. Absent = false. */
   toolRunning?: boolean;
+  /** The owner's script dialog or a background script run is open (it outlives the turn that opened it). Absent = false. */
+  scriptDialog?: boolean;
   /** `strongA` without the subagent launches that wait on an open permission ask; read for the tier only while the owner is away (`strongA` keeps the final compaction off). Absent = `strongA`. */
   strongWorking?: StrongReason | null;
   /** A child only: when its turn began to wait on its parent's ruling (ms); null or absent = not waiting. */
@@ -490,7 +492,7 @@ export class SelfWarm {
     } catch {
       // unknown: not busy by signals
     }
-    return this.deps.queued() || !!sig?.turn || sig?.strongA === "subagent";
+    return this.deps.queued() || !!sig?.turn || sig?.strongA === "subagent" || !!sig?.scriptDialog;
   }
 
   private compactFor(): void {

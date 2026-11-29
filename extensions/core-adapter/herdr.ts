@@ -78,6 +78,8 @@ export class BlockedTracker {
   private readonly listeners = new Set<(active: boolean, label?: string) => void>();
   private readonly ownHooks = new Set<(label: string, cls?: BlockClass, detail?: Record<string, unknown>) => ((outcome?: DialogOutcome) => void) | void>();
   private seq = 0;
+  /** Own sources that outlive the turn (`detail.outlivesTurn`): `clear({ keepUi: true })` keeps them. */
+  private readonly outlives = new Set<string>();
   private readonly events: EventBus | undefined;
   private readonly enabled: () => boolean;
 
@@ -105,13 +107,18 @@ export class BlockedTracker {
   }
 
   remove(source: string): void {
+    this.outlives.delete(source);
     if (this.open.delete(source) && this.open.size === 0) this.signal(false);
   }
 
-  /** Release everything with one active:false; `keepUi` keeps an open Pi dialog (Pi still sends its ui_prompt_end). */
+  /** Release everything with one active:false; `keepUi` keeps an open Pi dialog (Pi still sends its ui_prompt_end) and the own sources that declared `outlivesTurn`. */
   clear(opts: { keepUi?: boolean } = {}): void {
     if (!this.open.size) return;
-    for (const k of [...this.open.keys()]) if (!(opts.keepUi && k === "ui")) this.open.delete(k);
+    for (const k of [...this.open.keys()]) {
+      if (opts.keepUi && (k === "ui" || this.outlives.has(k))) continue;
+      this.open.delete(k);
+      this.outlives.delete(k);
+    }
     if (this.open.size === 0) this.signal(false);
   }
 
@@ -136,6 +143,7 @@ export class BlockedTracker {
   ownOn(label: string, cls?: BlockClass, detail?: Record<string, unknown>): (outcome?: DialogOutcome) => void {
     const key = `own:${++this.seq}`;
     this.add(key, label, "own");
+    if (detail?.outlivesTurn === true && this.open.has(key)) this.outlives.add(key);
     const releases: ((outcome?: DialogOutcome) => void)[] = [];
     for (const fn of this.ownHooks) {
       try {
