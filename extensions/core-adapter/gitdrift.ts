@@ -749,6 +749,29 @@ export async function checkGitDrift(before: GitSnapshot | null, cwd: string, hom
   return { decision: "no-ui", reason: `pi-foreman: the repository's git config or hooks changed since pi-foreman last checked them, and there is no UI to approve ${what} (mode: ${ask.mode}); it is blocked.\n${summary}` };
 }
 
+/** `child` lies inside `root` (realpath, so a symlinked spelling counts). */
+function isInside(root: string, child: string): boolean {
+  const real = (p: string): string => {
+    try {
+      return fs.realpathSync.native(p);
+    } catch {
+      return path.resolve(p);
+    }
+  };
+  const rel = path.relative(real(root), real(child));
+  return !!rel && !rel.startsWith("..") && !path.isAbsolute(rel);
+}
+
+/** `prev` plus the hooks of `cur`'s worktree top when `prev` has no map for it (same relative hooks dir); null when nothing is to add. */
+function addFirstSeenTop(prev: GitSnapshot, cur: GitSnapshot): GitSnapshot | null {
+  if (cur.relTop === undefined || cur.hooksDirId !== prev.hooksDirId || prev.relTops?.has(cur.relTop)) return null;
+  const tops = new Map<string, Map<string, string>>();
+  for (const [t, m] of prev.relTops ?? []) if (fs.existsSync(t)) tops.set(t, m);
+  while (tops.size >= MAX_REL_TOPS) tops.delete(tops.keys().next().value as string);
+  tops.set(cur.relTop, cur.hooks);
+  return { ...prev, relTops: tops };
+}
+
 /** Per-session state: the snapshot and the foreman git calls that passed the gate. */
 export class GitDriftWatch {
   snap: GitSnapshot | null = null;
@@ -758,7 +781,10 @@ export class GitDriftWatch {
   tamper: string | null = null;
   private stateFile: string | null = null;
   /** Call id -> the cwd `gate` compared; `after` re-snapshots that checkout, never one the gate did not compare. */
-  private readonly passed = new Map<string, string>();
+  private readonly passed = new Map<string, { cwd: string; file?: string }>();
+  private stateDir: string | null = null;
+  private boundCwd: string | null = null;
+  private boundCommonDir: string | null = null;
 
   private set(s: GitSnapshot | null): void {
     if (s) s = mergeRelTops(this.snap, s);
@@ -776,6 +802,9 @@ export class GitDriftWatch {
     const repo = locateRepo(cwd);
     if (!repo) return [];
     this.stateFile = stateFileFor(stateDir, "gitdrift", repo.commonDir);
+    this.stateDir = stateDir;
+    this.boundCwd = cwd;
+    this.boundCommonDir = repo.commonDir;
     const st = loadState(this.stateFile, "git config", deserializeGitSnapshot);
     if (st.kind !== "stored") {
       this.firstBaseline = st.kind === "first";
@@ -796,6 +825,21 @@ export class GitDriftWatch {
   /** Before a foreman git command / worktree removal / child launch. Undefined = go on. */
   async gate(cwd: string, home: string, what: string, ask: DriftAskEnv, trace: (r: Record<string, unknown>) => void, callId?: string): Promise<{ block: true; reason: string } | undefined> {
     if (!this.snap) return undefined;
+    const loc = locateRepo(cwd);
+    if (loc && this.boundCommonDir && this.stateDir && this.boundCwd && !samePath(loc.commonDir, this.boundCommonDir)) {
+      // Another repository than the session's: its own stored picture decides; the session picture is left alone,
+      // except for an absorbed submodule, whose session lines share one dialog (the session check runs from the bound cwd).
+      const file = stateFileFor(this.stateDir, "gitdrift", loc.commonDir);
+      const sess = isInside(this.boundCommonDir, loc.commonDir) ? [...(this.tamper ? [this.tamper] : []), ...diffGitSnapshots(this.snap, takeGitSnapshot(this.boundCwd, home))] : [];
+      const f = await this.checkForeign(file, cwd, home, what, ask, trace, "foreign", sess);
+      if ("block" in f) return f;
+      if (f.approved && sess.length) {
+        this.tamper = null;
+        this.set(takeGitSnapshot(this.boundCwd, home));
+      }
+      if (callId) this.remember(callId, { cwd, file });
+      return undefined;
+    }
     const r = await checkGitDrift(this.snap, cwd, home, what, ask, this.tamper ? [this.tamper] : []);
     if (r.decision !== "none") trace({ event: "git_config_drift", decision: r.decision });
     if (r.decision === "denied" || r.decision === "no-ui") return { block: true, reason: r.reason ?? "pi-foreman: git config drift." };
@@ -804,12 +848,40 @@ export class GitDriftWatch {
       this.set(takeGitSnapshot(cwd, home));
     }
     else if (r.decision === "none") this.recordFirstSeenTop(cwd, home);
-    if (callId) {
-      this.passed.delete(callId);
-      while (this.passed.size >= MAX_PASSED_CALLS) this.passed.delete(this.passed.keys().next().value as string);
-      this.passed.set(callId, cwd);
-    }
+    if (callId) this.remember(callId, { cwd });
     return undefined;
+  }
+
+  private remember(callId: string, entry: { cwd: string; file?: string }): void {
+    this.passed.delete(callId);
+    while (this.passed.size >= MAX_PASSED_CALLS) this.passed.delete(this.passed.keys().next().value as string);
+    this.passed.set(callId, entry);
+  }
+
+  /**
+   * Compare the repository at `target` with its own stored picture in `file`. First sight stores it without a dialog (unless `sess`, the session's own
+   * change lines, is not empty: then one dialog shows them). Approved writes the new picture; denied / no-ui blocks.
+   */
+  private async checkForeign(file: string, target: string, home: string, what: string, ask: DriftAskEnv, trace: (r: Record<string, unknown>) => void, repoTag: string, sess: string[] = []): Promise<{ block: true; reason: string } | { approved: boolean }> {
+    const st = loadState(file, "git config", deserializeGitSnapshot);
+    const now = takeGitSnapshot(target, home);
+    const stored = st.kind === "stored" ? st.data : null;
+    if (st.kind === "first" && !sess.length) {
+      if (now) writeState(file, serializeGitSnapshot(mergeRelTops(null, now)));
+      return { approved: false };
+    }
+    const r = await checkGitDrift(stored ?? now, target, home, what, ask, [...sess, ...(st.kind === "tampered" ? [st.line] : [])]);
+    if (r.decision !== "none") trace({ event: "git_config_drift", decision: r.decision, repo: repoTag });
+    if (r.decision === "denied" || r.decision === "no-ui") return { block: true, reason: r.reason ?? "pi-foreman: git config drift." };
+    if (r.decision === "approved") {
+      if (now) writeState(file, serializeGitSnapshot(mergeRelTops(stored, now)));
+      return { approved: true };
+    }
+    if (stored && now) {
+      const next = addFirstSeenTop(stored, now);
+      if (next) writeState(file, serializeGitSnapshot(next));
+    }
+    return { approved: false };
   }
 
   /**
@@ -821,18 +893,8 @@ export class GitDriftWatch {
     const other = locateRepo(target);
     const own = locateRepo(sessionCwd);
     if (!other || (own && samePath(other.commonDir, own.commonDir))) return undefined;
-    const file = stateFileFor(stateDir, "gitdrift", other.commonDir);
-    const st = loadState(file, "git config", deserializeGitSnapshot);
-    const now = takeGitSnapshot(target, home);
-    if (st.kind === "first") {
-      if (now) writeState(file, serializeGitSnapshot(now));
-      return undefined;
-    }
-    const r = await checkGitDrift(st.kind === "stored" ? st.data : now, target, home, what, ask, st.kind === "tampered" ? [st.line] : []);
-    if (r.decision !== "none") trace({ event: "git_config_drift", decision: r.decision, repo: "target" });
-    if (r.decision === "denied" || r.decision === "no-ui") return { block: true, reason: r.reason ?? "pi-foreman: git config drift." };
-    if (r.decision === "approved" && now) writeState(file, serializeGitSnapshot(now));
-    return undefined;
+    const r = await this.checkForeign(stateFileFor(stateDir, "gitdrift", other.commonDir), target, home, what, ask, trace, "target");
+    return "block" in r ? r : undefined;
   }
 
   /** No drift in a checkout whose relative hooks dir has no stored map yet: store that top's hooks as its baseline (the rest of the stored snapshot stays). */
@@ -840,20 +902,24 @@ export class GitDriftWatch {
     const prev = this.snap;
     if (!prev?.relTops) return;
     const cur = takeGitSnapshot(cwd, home);
-    if (!cur || cur.relTop === undefined || cur.hooksDirId !== prev.hooksDirId || prev.relTops.has(cur.relTop)) return;
-    const tops = new Map<string, Map<string, string>>();
-    for (const [t, m] of prev.relTops) if (fs.existsSync(t)) tops.set(t, m);
-    while (tops.size >= MAX_REL_TOPS) tops.delete(tops.keys().next().value as string);
-    tops.set(cur.relTop, cur.hooks);
-    this.snap = { ...prev, relTops: tops };
+    const next = cur ? addFirstSeenTop(prev, cur) : null;
+    if (!next) return;
+    this.snap = next;
     writeState(this.stateFile, serializeGitSnapshot(this.snap));
   }
 
   /** After the foreman's own git call ran: its own config changes (push -u, branch -d) become the baseline. */
   after(cwd: string, home: string, callId: string): void {
-    const gated = this.passed.get(callId) ?? cwd;
+    const entry = this.passed.get(callId);
     if (!this.passed.delete(callId) || !this.snap) return;
-    this.set(takeGitSnapshot(gated, home));
+    const snap = takeGitSnapshot(entry?.cwd ?? cwd, home);
+    if (entry?.file) {
+      if (!snap) return;
+      const st = loadState(entry.file, "git config", deserializeGitSnapshot);
+      writeState(entry.file, serializeGitSnapshot(mergeRelTops(st.kind === "stored" ? st.data : null, snap)));
+      return;
+    }
+    this.set(snap);
   }
 }
 
