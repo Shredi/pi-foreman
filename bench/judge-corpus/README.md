@@ -1,6 +1,6 @@
 # Judge corpus
 
-A synthetic corpus for measuring the gate's judge (`Classifier.judge`, `extensions/core-adapter/classifier.ts`) with different models. The gate log keeps masked
+A synthetic corpus for measuring the gate's judge (`Classifier.judge`, `extensions/core-adapter/classifier.ts`) with different models. The gate log keeps masked The judge answer format lists `reason` before `verdict` (the model reasons before it commits); a reply in either key order is read the same.
 shapes only, so a true replay is impossible: the rows are concrete generic commands rebuilt from the logged shapes, from the gate generator's dangerous lines
 (`extensions/core-adapter/test/_gate-gen.ts`), from false alarms owners reported, and hand-written ones. All paths belong to a fixture repo (`/work/repo`, helper
 folders `/work/scratch` and `/work/out`); hosts are `example.com`. Keep it that way: no employer or customer names, internal hosts, addresses, personal home paths
