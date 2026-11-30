@@ -26,9 +26,11 @@ interface Row {
   text: string;
   /** Parts that must not appear in the masked text. */
   secrets: string[];
+  /** No `sk-` followed by a key character may remain. */
+  noSkPrefix?: boolean;
 }
 const rows: Row[] = [];
-const row = (name: string, text: string, secrets: string[]): number => rows.push({ name, text, secrets });
+const row = (name: string, text: string, secrets: string[], noSkPrefix = false): number => rows.push({ name, text, secrets, noSkPrefix });
 
 // random sk-ant-api03 keys (the first body characters decide which shape a key had: dashes and underscores inside the first 20 word chars)
 for (let i = 0; i < 12; i++) {
@@ -53,6 +55,16 @@ for (const [name, prefix, alphabet, n] of [
 ] as const) {
   const tail = gen(alphabet, n).replace(/[+/]/g, "x");
   row(`JSON-escaped ${name} key ending in \\n`, `{"v": "${prefix}${tail}\\n"}`, [tail, tail.slice(0, 16), tail.slice(-16)]);
+}
+
+// fixed ordering leaks: a dash/underscore early in the key body must not leave the lead of the key visible (fixed values, not random)
+{
+  const run = "Qm9yZW9tZXJUZXN0RmFrZUtleURhdGFYWFhYWFhYWFhYWFhYWFhY";
+  row("JSON sk-ant-api03 key with a short mixed lead", `{"v": "sk-ant-api03-3gDgRlX-${run}\\n"}`, ["3gDgRlX"], true);
+  row("JSON sk- key with an underscore in the lead", `{"v": "sk-abc_DEF12-${run}\\n"}`, ["abc_DEF12"], true);
+  row("JSON sk-proj key with an underscore in the lead", `{"v": "sk-proj-ab_cdefghij-${run}\\n"}`, ["ab_cdefghij"], true);
+  row("sk- key with an underscore in the lead", `sk-abc_DEF12-${run}\n`, ["abc_DEF12"], true);
+  row("sk-proj key with an underscore in the lead", `sk-proj-ab_cdefghij-${run}\n`, ["ab_cdefghij"], true);
 }
 
 // unquoted secret-named values
@@ -148,6 +160,7 @@ for (const r of rows) {
   test(`masked: ${r.name}`, () => {
     const out = maskKeys(r.text);
     for (const s of r.secrets) assert.ok(!out.includes(s), `${JSON.stringify(s)} leaked: ${out}`);
+    if (r.noSkPrefix) assert.ok(!/sk-[A-Za-z0-9_-]/.test(out), `sk- plus key character left: ${out}`);
     assert.equal(out.split("\n").length, r.text.split("\n").length, "newlines are kept");
   });
 }
