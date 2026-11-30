@@ -16,7 +16,7 @@ function judge(reply: string) {
   const registry = { find: () => ({ id: "m" }), getProviderAuthStatus: () => ({ configured: false }), complete: async (_m: unknown, req: { systemPrompt: string; messages: { content: string }[] }) => { prompts.push({ system: req.systemPrompt, text: req.messages[0].content }); return { content: [{ type: "text", text: reply }], stopReason: "stop", usage: { input: 1, output: 1 } }; } };
   return { prompts, registry };
 }
-const CITE_A1 = JSON.stringify({ verdict: "clear", reason: "covered by A1", sentence: "A1" });
+const CITE_A1 = JSON.stringify({ verdict: "clear", reason: "covered by A1", sentence: "A1", lifts: "outside-write" });
 const gateRows = (agentDir: string): Record<string, unknown>[] => {
   const f = path.join(agentDir, "pi-foreman", "state", "gate", "log.jsonl");
   return fs.existsSync(f) ? fs.readFileSync(f, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l) as Record<string, unknown>) : [];

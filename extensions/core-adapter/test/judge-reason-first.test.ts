@@ -15,7 +15,7 @@ test("every JSON shape in the answer text lists reason first, then verdict, in a
       assert.ok(t.includes('{"reason":"<=200 chars","verdict":"clear"|"refuse"|"owner"}'), where);
       assert.ok(t.includes('{"reason":"<=200 chars","verdict":"owner","class":'), where);
       assert.equal(t.includes('{"reason":"<=200 chars","verdict":"read","paths":["<path>"]}'), reads, where);
-      assert.equal(t.includes('{"reason":"<=200 chars","verdict":"clear","sentence":"A<n>"}'), sentences, where);
+      assert.equal(t.includes('{"reason":"<=200 chars","verdict":"clear","sentence":"A<n>","lifts":"<class>"}'), sentences, where);
     }
   }
 });
@@ -25,7 +25,7 @@ test("a reason-first reply parses for clear, refuse, owner, read and sentence an
   assert.deepEqual(parseJudgeVerdict('{"reason":"cannot see","verdict":"refuse"}'), { verdict: "refuse", reason: "cannot see" });
   assert.deepEqual(parseJudgeVerdict('{"reason":"push","verdict":"owner","class":"default-branch"}'), { verdict: "owner", class: "default-branch", reason: "push" });
   assert.deepEqual(parseJudgeVerdict('{"reason":"look","verdict":"read","paths":["a.sh"]}', "read"), { verdict: "read", paths: ["a.sh"], reason: "look" });
-  assert.deepEqual(parseJudgeVerdict('{"reason":"covered","verdict":"clear","sentence":"A1"}', undefined, new Set(["A1"])), { verdict: "clear", reason: "covered", sentence: "A1" });
+  assert.deepEqual(parseJudgeVerdict('{"reason":"covered","verdict":"clear","sentence":"A1","lifts":"outside-write"}', undefined, new Set(["A1"])), { verdict: "clear", reason: "covered", sentence: "A1", lifts: "outside-write" });
 });
 
 test("a block copied from the request is still found by verdictBlockText with the new shapes", () => {

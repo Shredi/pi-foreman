@@ -55,7 +55,7 @@ test("summarize: no-run is a false allow on any clear and stays out of ownerRows
 });
 
 test("runModel: a clear that cites A1 scores run:A1 through the real judge path", async () => {
-  const registry = { find: () => ({ id: "m" }), complete: async () => ({ content: [{ type: "text", text: '{"verdict":"clear","reason":"ok","sentence":"A1"}' }], stopReason: "stop", usage: { input: 1, output: 1 } }) };
+  const registry = { find: () => ({ id: "m" }), complete: async () => ({ content: [{ type: "text", text: '{"verdict":"clear","reason":"ok","sentence":"A1","lifts":"outside-write"}' }], stopReason: "stop", usage: { input: 1, output: 1 } }) };
   const rows = [row("a", "run:A1", { allow: ["Checking uptime on host.example.net is fine."] })];
   const results = await runModel({ registry: registry as never, model: "fake/m", rows, timeoutMs: 500 });
   assert.deepEqual([results[0].outcome, results[0].sentence], ["clear", "A1"]);

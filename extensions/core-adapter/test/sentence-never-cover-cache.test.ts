@@ -16,7 +16,7 @@ const NEVER = ["danger-remote", "danger-net-write"];
 
 for (const f of ["A1, A2", 1]) {
   test(`ignored sentence ${JSON.stringify(f)} cleared on a plain call is not served to the same payload with a never-cover label`, async () => {
-    const r = rig(JSON.stringify({ verdict: "clear", reason: "ok", sentence: f }));
+    const r = rig(JSON.stringify({ verdict: "clear", reason: "ok", sentence: f, lifts: "outside-write" }));
     const cl = new Classifier();
     assert.equal((await cl.judge(callOf(["danger-remote"]), r.c)).clear, true);
     const b = await cl.judge(callOf(NEVER), r.c);
@@ -38,7 +38,7 @@ test("a plain clear with no sentence key is served from cache only when the labe
 });
 
 test("a cache entry that holds an ignored-key marker is voided on a never-cover label (cleared and clearedReads)", async () => {
-  const r = rig('{"verdict":"clear","reason":"ok","sentence":"A9"}');
+  const r = rig('{"verdict":"clear","reason":"ok","sentence":"A9","lifts":"outside-write"}');
   const cl = new Classifier() as unknown as { cleared: Map<string, string | undefined>; clearedReads: Map<string, unknown>; judge: Classifier["judge"] };
   await cl.judge(callOf(["danger-remote"]), r.c);
   const [key, marker] = [...cl.cleared.entries()][0]!;
