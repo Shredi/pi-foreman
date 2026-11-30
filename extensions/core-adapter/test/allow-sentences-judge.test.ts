@@ -34,8 +34,8 @@ function rig(replies: Reply[]) {
 const clear = (extra: Record<string, unknown> = {}): string => JSON.stringify({ verdict: "clear", reason: "ok", ...extra });
 
 test("without sentences the system texts and the request are pinned: hashes updated by the push judge rule (git facts in the request, push rule in the text)", () => {
-  assert.equal(sha(judgeSystemPrompt(false)), "f39243b1cae75b33fbc840a9bc919e87fa44c33eadfa310e2d3ac6fbcbf4d782");
-  assert.equal(sha(judgeSystemPrompt(true)), "da441ddcacbfd0c07300cee3e0532a38ff664ea6b14218f36f2479bbe7b5bd28");
+  assert.equal(sha(judgeSystemPrompt(false)), "74826d8040ea6a845892a99b0ea8e2c85494aaddbe9f1d88ba896f008cb25447");
+  assert.equal(sha(judgeSystemPrompt(true)), "4159f16916a93c202c94fd4bb89ec6c9a04e7b4aa4acba40762d6296012ce2ae");
   assert.equal(sha(judgeRequestText(CALL, "abc")), "250ae66b1e1b65581de13205e009cbc23c6eab92664895d334bcf27104951b48");
   assert.equal(judgeRequestText({ ...CALL, allow: [] }, "abc"), judgeRequestText(CALL, "abc"));
   assert.equal(judgeSystemPrompt(false, false), judgeSystemPrompt(false));
