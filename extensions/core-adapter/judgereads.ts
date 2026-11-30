@@ -366,9 +366,9 @@ export function maskKeys(text: string): string {
   const R = "[redacted]";
   return maskPem(text, R)
     .replace(KEY_TOKEN, R)
+    .replace(KEY_SK, (m) => (!m.includes("-", 3) || /[\dA-Z]/.test(m.slice(3)) || /^sk-\w{20}/.test(m) ? R : m))
     // a key line cut out of its block (no BEGIN marker in the window): a long base64 run with both letter cases that ends in a string's `\n` escape
     .replace(KEY_B64_RUN40, (m: string, at: number, whole: string) => (whole.startsWith("\\n", at + m.length) && /[A-Z]/.test(m) && /[a-z]/.test(m) ? R : m))
-    .replace(KEY_SK, (m) => (!m.includes("-", 3) || /[\dA-Z]/.test(m.slice(3)) || /^sk-\w{20}/.test(m) ? R : m))
     // the value of a secret-named key is masked whole, quoted or not
     .replace(KEY_ASSIGN, (m: string, name: string, sep: string, value: string) => (KEY_NAME.test(name) && value.replace(/^\\?["']|\\?["']$/g, "").length > 0 ? `${name}${sep}${R}` : m))
     // base's per-line rules (URL userinfo, Authorization and Bearer values, secret-named values, command logins), without its long-run rules

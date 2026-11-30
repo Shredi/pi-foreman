@@ -40,6 +40,21 @@ for (let i = 0; i < 4; i++) {
   row(`sk-ant key with a dashed lowercase lead ${i}`, `export X=sk-ant-api03-${body}\n`, [body.slice(0, 24), body.slice(-24)]);
 }
 
+// provider keys inside a JSON string, ending in the `\n` escape: the long-run step must not eat the tail first and leave a prefix-only mask
+for (const [name, prefix, alphabet, n] of [
+  ["sk-ant-api03", "sk-ant-api03-", B64URL, 60],
+  ["sk-proj", "sk-proj-", B64URL, 60],
+  ["sk_live", "sk_live_", B64, 44],
+  ["rk_live", "rk_live_", B64, 44],
+  ["sk_test", "sk_test_", B64, 44],
+  ["hf_", "hf_", B64, 44],
+  ["ghp_", "ghp_", B64, 44],
+  ["github_pat_", "github_pat_", B64URL, 60],
+] as const) {
+  const tail = gen(alphabet, n).replace(/[+/]/g, "x");
+  row(`JSON-escaped ${name} key ending in \\n`, `{"v": "${prefix}${tail}\\n"}`, [tail, tail.slice(0, 16), tail.slice(-16)]);
+}
+
 // unquoted secret-named values
 row("unquoted password under 12 chars", "password=hunter2\n", ["hunter2"]);
 row("unquoted API_KEY short value", "API_KEY=abc123\n", ["abc123"]);
