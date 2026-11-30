@@ -1,6 +1,6 @@
 // foreman_wait timers beyond `seconds`: clock times, repeating schedules, no 24 h cap, one outcome per firing, one line per id per wake,
 // the list texts, the two limits, and the warm-tier input. Fake timers and a fake wall clock; explicit zones and fixed epochs.
-import { after, test } from "node:test";
+import { after, mock, test } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -231,8 +231,11 @@ test("list: a timer shows its next firing and rule, an event wait how long it ha
   assert.match(text, /^w1 timer "standup": 1800s waited, next firing in 23400s \(2026-11-30 19:00 Mon \(Europe\/Berlin\)\), every day 19:00 mon-fri until 2026-12-04\nw2 pid "build": 1800s waited, open$/);
 });
 
-test("the tool's list and start texts: next firing, rule, open for", async () => {
+test("the tool's list and start texts: next firing, rule, open for", async (t) => {
   delete process.env.PI_SUBAGENT_CHILD;
+  // pin the wall clock (registerWait reads Date.now) to Mon 18:04 UTC, 56 min before the 19:00 firing: the list says "in 56m"
+  mock.timers.enable({ apis: ["Date"], now: utc(2026, 11, 30, 18, 4) });
+  t.after(() => mock.timers.reset());
   let tool: { execute: (...a: unknown[]) => Promise<{ content: { text: string }[]; details: Record<string, unknown>; isError?: boolean }> } | undefined;
   const pi = { on: () => undefined, registerTool: (t: never) => (tool = t), sendMessage: () => undefined, appendEntry: () => undefined };
   const session = { id: "s-sched", isChild: false, cwd: process.cwd(), agentDir: agentDir, roots: null, config: () => ({}), trace: () => undefined, inRun: () => false };
@@ -241,11 +244,11 @@ test("the tool's list and start texts: next firing, rule, open for", async () =>
   const call = (p: Record<string, unknown>) => tool!.execute("c", p, undefined, undefined, ctx);
   const a = await call({ action: "start", kind: "timer", every: "day", at: "19:00", on: ["mon", "fri"], timeZone: "UTC", until: "2030-01-01" });
   assert.ok(!a.isError, a.content[0].text);
-  assert.match(a.content[0].text, /^Wait w1 \(timer\) started; first firing \d{4}-\d\d-\d\d 19:00 (Mon|Fri) \(UTC\)\. End your turn/);
+  assert.match(a.content[0].text, /^Wait w1 \(timer\) started; first firing 2026-11-30 19:00 Mon \(UTC\)\. End your turn/);
   const b = await call({ action: "start", kind: "pid", pid: process.pid, note: "p" });
   assert.match(b.content[0].text, /^Wait w2 \(pid\) started; it stays open until it resolves or is cancelled\./);
   const l = await call({ action: "list" });
-  assert.match(l.content[0].text, /^w1 timer: next \d{4}-\d\d-\d\d 19:00 (Mon|Fri) \(UTC\) \(in \d+h\d+m\), every day 19:00 mon,fri until 2030-01-01\nw2 pid "p": open for \d+s$/);
+  assert.match(l.content[0].text, /^w1 timer: next 2026-11-30 19:00 Mon \(UTC\) \(in 56m\), every day 19:00 mon,fri until 2030-01-01\nw2 pid "p": open for 0s$/);
   const refused = await call({ action: "start", kind: "timer", every: "5m" });
   assert.ok(refused.isError && /every must be "day" or an interval/.test(refused.content[0].text));
   const other = await call({ action: "start", kind: "pid", pid: process.pid, at: "2030-01-01 10:00" });
