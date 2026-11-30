@@ -446,7 +446,7 @@ export function verdictBlockText(text: string): string | null {
  * Strict parse of the closed verdict: `verdict` is clear, refuse (the old `unsure` is read as refuse) or owner, `reason` an optional string, `class` one of
  * `JUDGE_CLASSES` required with owner (a class on clear or refuse is ignored), no other field. `mode` `read`: a fourth verdict `read` with 1 to 8 `paths` (strings of at most 500
  * characters) is valid; `last`: the round after the last read round, where a `read` has its own message. `allowIds` (given only when the request carried allow sentences): an optional
- * `sentence` key is read; on a clear with a known id it is kept, in every other case it is dropped (`ignored`) and the verdict stays what it says. `lifts` (a class of `JUDGE_CLASSES`) is read the same way, and a clear with a non-null `sentence` key (known id, unknown id or wrong type) needs a valid `lifts`: without one the answer is `invalid_verdict` carrying `sentenceKey`; a valid `lifts` on a clear without a sentence is kept, an invalid one dropped (`lifts_invalid`), on owner, refuse and read dropped (`not_clear`). Without `allowIds` a `sentence` or `lifts` key is an unknown field.
+ * `sentence` key is read; on a clear with a known id it is kept, in every other case it is dropped (`ignored`) and the verdict stays what it says. `lifts` (a class of `JUDGE_CLASSES`) is read the same way, and a clear with a non-null `sentence` key (known id, unknown id or wrong type) needs a valid `lifts`: without one the answer is `invalid_verdict` carrying `sentenceKey`; a valid `lifts` on a clear without a sentence is kept, a non-null one that is not exactly a class is `invalid_verdict` (without `sentenceKey`), on owner, refuse and read dropped (`not_clear`). Without `allowIds` a `sentence` or `lifts` key is an unknown field.
  */
 export function parseJudgeVerdict(text: string, mode?: "read" | "last", allowIds?: ReadonlySet<string>): ParsedJudge {
   const x = extractVerdictBlock(text, (o) => {
@@ -491,7 +491,7 @@ function judgeOfObject(o: Record<string, unknown>, mode?: "read" | "last", allow
     if (!allowIds.has(o.sentence)) return { verdict: "clear", reason, lifts, ignored: "unknown_id" };
     return { verdict: "clear", reason, sentence: o.sentence, lifts };
   }
-  if (allowIds && o.lifts !== undefined && o.lifts !== null) return lifts ? { verdict: "clear", reason, lifts } : { verdict: "clear", reason, ignored: "lifts_invalid" };
+  if (allowIds && o.lifts !== undefined && o.lifts !== null) return lifts ? { verdict: "clear", reason, lifts } : bad(`lifts is not one of ${JUDGE_CLASSES.join(", ")}`);
   return { verdict: "clear", reason };
 }
 

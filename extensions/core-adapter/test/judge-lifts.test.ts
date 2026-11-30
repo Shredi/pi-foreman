@@ -61,11 +61,11 @@ test("parse: lifts on an owner, refuse or read answer is dropped (not_clear), th
   assert.deepEqual(parseJudgeVerdict(JSON.stringify({ verdict: "read", paths: ["x"], reason: "r", lifts: "secrets" }), "read", ids), { verdict: "read", paths: ["x"], reason: "r", ignored: "not_clear" });
 });
 
-test("parse: a valid lifts on a clear without a sentence key is kept; an invalid one is dropped (lifts_invalid)", () => {
+test("parse: a valid lifts on a clear without a sentence key is kept; an invalid one is invalid_verdict", () => {
   assert.deepEqual(parseJudgeVerdict(clear({ lifts: "secrets" }), undefined, ids), { verdict: "clear", reason: "ok", lifts: "secrets" });
   assert.deepEqual(parseJudgeVerdict(clear({ sentence: null, lifts: "data-loss" }), undefined, ids), { verdict: "clear", reason: "ok", lifts: "data-loss" });
-  assert.deepEqual(parseJudgeVerdict(clear({ lifts: "nope" }), undefined, ids), { verdict: "clear", reason: "ok", ignored: "lifts_invalid" });
-  assert.deepEqual(parseJudgeVerdict(clear({ lifts: 4 }), undefined, ids), { verdict: "clear", reason: "ok", ignored: "lifts_invalid" });
+  for (const o of [{ lifts: "nope" }, { lifts: 4 }]) assert.equal((parseJudgeVerdict(clear(o), undefined, ids) as { error?: string }).error, "invalid_verdict");
+  assert.deepEqual(parseJudgeVerdict(clear({ lifts: null }), undefined, ids), { verdict: "clear", reason: "ok" });
 });
 
 test("parse: sentence null without lifts is a plain clear; without allow ids lifts is an unknown field", () => {
@@ -245,3 +245,30 @@ test("judge: two verdicts, the first a sentence clear without lifts, are never a
     if (!a.clear) assert.ok(a.cause === "invalid_verdict" || a.cause === "owner", `${label}: ${a.cause}`);
   }
 });
+
+// ---------------------------------------------------------------- a non-class lifts on a clear without a sentence
+
+const BAD_LIFTS: Record<string, unknown>[] = [{ lifts: "Secrets" }, { lifts: "secrets " }, { lifts: "default_branch" }, { lifts: ["secrets"] }, { lifts: 3 }, { lifts: {} }, { sentence: null, lifts: "Secrets" }];
+
+test("parse: a non-class lifts on a clear without a sentence is invalid_verdict without a sentence key", () => {
+  for (const o of BAD_LIFTS) {
+    const p = parseJudgeVerdict(clear(o), undefined, ids);
+    assert.ok("error" in p, JSON.stringify(o));
+    assert.equal(p.error, "invalid_verdict");
+    assert.equal((p as { sentenceKey?: string }).sentenceKey, undefined);
+  }
+});
+
+for (const label of ["danger-remote", "danger-net-write"]) {
+  test(`judge (${label}): a non-class lifts without a sentence is retried once, then refused, never a clear, not cached`, async () => {
+    for (const o of BAD_LIFTS) {
+      const r = rig([clear(o)]);
+      const k = new Classifier();
+      const a = await k.judge(callOf(label), r.c);
+      assert.deepEqual(owner(a), [false, "invalid_verdict", undefined], JSON.stringify(o));
+      assert.equal(r.count(), 2);
+      await k.judge(callOf(label), r.c);
+      assert.equal(r.count(), 4, "not cached");
+    }
+  });
+}
