@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { r11Rig } from "./_r11rig.ts";
-import { MAX_BRIEF_CHARS, judgeRequestText, judgeSystemPrompt, type JudgeCall } from "../classifier.ts";
+import { judgeRequestText, judgeSystemPrompt, type JudgeCall } from "../classifier.ts";
 
 const CLEAR = JSON.stringify({ verdict: "clear", reason: "ok" });
 const config = { providers: { fake: { roles: { review: { model: "m" } } } }, presence: { enabled: false } };

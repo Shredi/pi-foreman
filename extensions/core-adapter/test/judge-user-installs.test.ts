@@ -52,7 +52,7 @@ test("a block without its close marker leaves the text whole; plain and ledger-o
   assert.ok(fence(judgeRequestText({ ...CALL, launchTask: only }, "n1"), "TASK").startsWith("[pi-foreman ledger items]"));
 });
 
-test("a long brief keeps its head and its last line, within the cap, and the cache key changes with the tail", () => {
+test("a long brief keeps its head and its last line, with the middle marked, and a brief at the cap is sent whole", () => {
   const long = `${"a".repeat(6000)}\nFinally push the branch round/x.`;
   const text = judgeRequestText({ ...CALL, launchTask: long }, "n1");
   assert.ok(text.includes("Finally push the branch round/x."));
