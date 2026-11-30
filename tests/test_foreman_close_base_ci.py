@@ -103,6 +103,7 @@ class PruneArchivesTest(tc.Base):
         self.assertFalse(os.path.lexists(str(self.root / "lnk")))
         self.assertEqual((outside / "keep.txt").read_text(encoding="utf-8"), "k\n")
 
+    @unittest.skipUnless(os.utime in os.supports_follow_symlinks, "os.utime cannot age a link itself on this platform")
     def test_a_link_inside_a_dir_is_not_followed(self):
         outside = self.tmp / "outside"
         outside.mkdir()
