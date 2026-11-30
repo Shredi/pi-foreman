@@ -14,7 +14,7 @@
 // so a per-entry keyword from the foreman is rejected there and only the top-level one applies.
 
 import { isActionCall } from "./actions.ts";
-import { DEFAULT_CHILD_BASH_TIMEOUT, DEFAULT_CHILD_BASH_TIMEOUT_MAX } from "./bashtimeout.ts";
+import { childBashTimeout } from "./bashtimeout.ts";
 
 type Json = Record<string, unknown>;
 
@@ -265,9 +265,7 @@ export function childTimeoutSeconds(v: unknown): number {
  */
 export function childCallLimitSeconds(role: string, childTimeout: unknown, bash: { seconds?: unknown; max?: unknown }): number | undefined {
   if (!CHILD_TIMEOUT_ROLES.includes(role)) return undefined;
-  const max = posInt(bash.max) ? bash.max : DEFAULT_CHILD_BASH_TIMEOUT_MAX;
-  const bashSeconds = Math.min(posInt(bash.seconds) ? bash.seconds : DEFAULT_CHILD_BASH_TIMEOUT, max);
-  return Math.min(childTimeoutSeconds(childTimeout), bashSeconds);
+  return Math.min(childTimeoutSeconds(childTimeout), childBashTimeout({}, bash)!.timeout);
 }
 
 /**

@@ -152,3 +152,48 @@ test("a detached run without generic mode writes its log under $FOREMAN_OUT/test
   assert.match(w.stdout, /hi-detached-log/);
   assert.ok(!fs.existsSync(path.join(dir, "test-history", `${m[1]}.log`)), "no copy in the state history dir");
 });
+
+test("a half-written (unreadable) ticket body is not dropped at first sight, only when it stays unreadable", async () => {
+  const dir = tmp();
+  liveLock(dir);
+  await finish(start(dir, appendCode(dir, "A"), LIMIT));
+  const [name] = tickets(dir);
+  const file = path.join(queueDir(dir), name);
+  const body = fs.readFileSync(file, "utf8");
+  fs.writeFileSync(file, body.slice(0, 10));
+  // a second waiter polls the queue for a while: the fresh partial ticket stays
+  const b = start(dir, appendCode(dir, "B"), { ...LIMIT, FOREMAN_TEST_CALL_MARGIN_SECONDS: "1" });
+  const rb = await finish(b);
+  assert.doesNotMatch(rb.err, /dropped a test-queue ticket/);
+  assert.ok(tickets(dir).includes(name), "partial ticket kept");
+  // once the file is old it is junk and goes
+  const old = new Date(Date.now() - 60_000);
+  fs.utimesSync(file, old, old);
+  fs.rmSync(lockFile(dir), { force: true });
+  const rc = await finish(start(dir, appendCode(dir, "C")));
+  assert.equal(rc.code, 0, rc.err);
+  assert.match(rc.err, /dropped a test-queue ticket: its file is unreadable\n/);
+});
+
+test("atomic ticket rewrites leave no temp file that counts as a ticket", async () => {
+  const dir = tmp();
+  liveLock(dir);
+  await finish(start(dir, appendCode(dir, "A"), LIMIT));
+  const r = await finish(start(dir, appendCode(dir, "A"), LIMIT));
+  assert.equal(r.code, 75, r.err);
+  assert.match(r.err, KEPT);
+  assert.equal(fs.readdirSync(queueDir(dir)).length, 1, "only the ticket, no temp leftovers");
+  assert.equal(tickets(dir).length, 1);
+});
+
+test("two pollers dropping the same stale ticket print one drop line in total", async () => {
+  const dir = tmp();
+  liveLock(dir);
+  fs.mkdirSync(queueDir(dir), { recursive: true });
+  const stale = path.join(queueDir(dir), "000000000000001-000000-999999.json");
+  fs.writeFileSync(stale, JSON.stringify({ pid: 2147483646, cwd: "/gone", key: "k" }));
+  const run = (tag) => finish(start(dir, appendCode(dir, tag), LIMIT));
+  const rs = await Promise.all([run("A"), run("B")]);
+  const lines = rs.map((r) => r.err).join("").match(/dropped a test-queue ticket: its run is gone/g) ?? [];
+  assert.equal(lines.length, 1, rs.map((r) => r.err).join("---"));
+});

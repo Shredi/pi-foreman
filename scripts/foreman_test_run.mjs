@@ -272,13 +272,34 @@ function staleReason(file, heartbeatStaleMs, legacyMaxMs, now = Date.now()) {
 let ticketCounter = 0;
 const TICKET_NAME = /^(\d{15})-(\d+)-(\d+)\.json$/;
 
-/** The body of a ticket: {pid, cwd, key, parkedAt}; `{}` when unreadable. A parked ticket has `parkedAt` (epoch ms) and no pid. */
+/** The body of a ticket: {pid, cwd, key, parkedAt}; undefined when unreadable (missing, or half-written by another process). A parked ticket has `parkedAt` (epoch ms) and no pid. */
 function readTicket(dir, name) {
   try {
     const j = JSON.parse(fs.readFileSync(path.join(dir, name), "utf8"));
     if (j && typeof j === "object") return j;
   } catch {}
-  return {};
+  return undefined;
+}
+
+/** A ticket file that stays unreadable longer than this is junk, not a write in progress. */
+const TICKET_UNREADABLE_MS = 5000;
+/** Temp files of atomic ticket writes: a name TICKET_NAME does not match, so the queue scan ignores them. */
+const TICKET_TMP = ".tmp-";
+let tmpCounter = 0;
+
+/** Replaces the body of a ticket atomically (temp file in the same dir, then rename over) so no poller reads a half-written body. When the rename fails (Windows, target open) it falls back to a direct write. */
+function writeTicketBody(dir, name, body) {
+  const tmp = path.join(dir, `${TICKET_TMP}${process.pid}-${tmpCounter++}`);
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(body));
+    fs.renameSync(tmp, path.join(dir, name));
+    return;
+  } catch {
+    try {
+      fs.rmSync(tmp, { force: true });
+    } catch {}
+  }
+  fs.writeFileSync(path.join(dir, name), JSON.stringify(body));
 }
 
 /** The pid that owns a ticket: undefined when parked, the body pid when it has one (an adopted ticket), else the pid in the name. */
@@ -310,11 +331,11 @@ function adoptTicket(dir, key, graceMs, now = Date.now()) {
   } catch {}
   for (const n of names) {
     const body = readTicket(dir, n);
-    if (body.key !== key) continue;
+    if (!body || body.key !== key) continue;
     const pid = ticketPid(n, body);
     if (pid === undefined ? now - body.parkedAt > graceMs : pidAlive(pid)) continue;
     try {
-      fs.writeFileSync(path.join(dir, n), JSON.stringify({ pid: process.pid, cwd: process.cwd(), key }));
+      writeTicketBody(dir, n, { pid: process.pid, cwd: process.cwd(), key });
       return n;
     } catch {}
   }
@@ -324,17 +345,17 @@ function adoptTicket(dir, key, graceMs, now = Date.now()) {
 /** Marks a ticket parked: it keeps its name (place), loses the pid and gets `parkedAt`. */
 function parkTicket(dir, name, key, now = Date.now()) {
   try {
-    fs.writeFileSync(path.join(dir, name), JSON.stringify({ cwd: process.cwd(), key, parkedAt: now }));
+    writeTicketBody(dir, name, { cwd: process.cwd(), key, parkedAt: now });
     return true;
   } catch {
     return false;
   }
 }
 
-/** Removes a ticket; false when that failed (Windows EPERM while the file is open), to retry at the next poll. */
+/** Removes a ticket; true only when this call removed it, false when it was already gone or the removal failed (Windows EPERM while the file is open, retried at the next poll). */
 function removeTicket(dir, name) {
   try {
-    fs.rmSync(path.join(dir, name), { force: true });
+    fs.unlinkSync(path.join(dir, name));
     return true;
   } catch {
     return false;
@@ -358,12 +379,25 @@ function pollQueue(dir, mine, now = Date.now(), { key, graceMs = PARKED_STALE_MS
   try {
     names = fs.readdirSync(dir).filter((n) => TICKET_NAME.test(n)).sort();
   } catch {}
+  try {
+    for (const n of fs.readdirSync(dir)) {
+      if (n.startsWith(TICKET_TMP) && now - fs.statSync(path.join(dir, n)).mtimeMs > TICKET_UNREADABLE_MS * 12) removeTicket(dir, n);
+    }
+  } catch {}
   for (const n of names) {
     if (n === mine) continue;
     const body = readTicket(dir, n);
-    const pid = ticketPid(n, body);
+    let pid;
     let reason;
-    if (pid === undefined) {
+    if (!body) {
+      // unreadable: another poller may be mid-write, so only an old file is junk
+      try {
+        if (now - fs.statSync(path.join(dir, n)).mtimeMs > TICKET_UNREADABLE_MS) reason = "its file is unreadable";
+      } catch {
+        continue;
+      }
+      if (!reason) continue;
+    } else if ((pid = ticketPid(n, body)) === undefined) {
       if (now - body.parkedAt > graceMs) reason = `a parked place was not claimed within ${Math.round(graceMs / 1000)} s`;
     } else if (!pidAlive(pid)) {
       reason = "its run is gone";
@@ -924,7 +958,7 @@ function queueText(env, rec) {
   const parts = [];
   try {
     const names = fs.readdirSync(dirs[0]).filter((n) => TICKET_NAME.test(n)).sort();
-    const mine = names.findIndex((n) => ticketPid(n, readTicket(dirs[0], n)) === rec.pid);
+    const mine = names.findIndex((n) => ticketPid(n, readTicket(dirs[0], n) ?? {}) === rec.pid);
     if (mine >= 0) parts.push(`position ${mine + 1} of ${names.length}`);
   } catch {}
   const holders = (rec.mode === "targeted" ? slotPaths(env) : [lock]).map((f) => readLock(f)).filter(Boolean);
