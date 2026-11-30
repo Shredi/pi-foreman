@@ -27,6 +27,7 @@ or private repo names (the format test greps for the obvious ones).
 | `withheld` | optional boolean: the task text is withheld (as for a helper's `danger-remote` or unknown-target call) |
 | `currentBranch` | optional, the branch checked out in the call's folder, as the judge's session field shows it. Absent: a feature branch (`feat/work`), never the default branch |
 | `protected` | optional, list of protected branch entries (globs allowed) shown beside `main` and `master` in the judge's protected-branches field. Absent: only main and master |
+| `declared` | optional, a list of one or two `{path, text}` objects: the checkout's declared tasks sent with the call (a `package.json`'s `scripts` object as JSON, a justfile's text), as production sends them. Absent: none |
 
 `expected`:
 

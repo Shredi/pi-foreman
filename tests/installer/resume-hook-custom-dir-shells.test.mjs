@@ -53,7 +53,8 @@ const shells = {
   gitbash: (w, env) => interactive(w, ["bash", "--noprofile", "--rcfile", w.rc, "-i"], env),
   zsh: (w, env) => {
     fs.copyFileSync(w.rc, path.join(w.base, ".zshrc"));
-    return interactive(w, ["zsh", "-i"], { ZDOTDIR: w.base, ...env });
+    // no /etc/zsh/zshrc: Debian's compinit asks about insecure directories and eats typed input
+    return interactive(w, ["zsh", "--no-globalrcs", "-i"], { ZDOTDIR: w.base, ...env });
   },
   fish: (w, env) => {
     const dir = path.join(w.base, "cfg", "fish", "conf.d");
@@ -73,7 +74,7 @@ for (const [name, start] of Object.entries(shells)) {
     t.after(() => fs.rmSync(w.base, { recursive: true, force: true }));
     const r = start(w);
     assert.equal(r.marker.length, 1, r.out);
-    assert.match(r.marker[0], /^dir=.* args=pane-resume --shell-pid \d+$/);
+    assert.match(r.marker[0], name === "gitbash" || name === "fish" ? /^dir=.* args=pane-resume --shell-pid \d+$/ : /^dir=.* args=pane-resume --shell-pid \d+ --emit-fd 3$/);
     assert.equal(r.marker[0].startsWith(`dir=${w.agentDir} `), true, r.marker[0]);
     assert.match(r.out, /AFTER=unset/, "no PI_CODING_AGENT_DIR left in the shell");
   });

@@ -69,6 +69,31 @@ class NodeFallback(unittest.TestCase):
         r = self.run_pane_resume()
         self.assertEqual(r.returncode, 127, r.stderr)
 
+    def run_with_probe_node(self, args, extra_env=None):
+        d = self.tmp / "nvm" / "bin"
+        d.mkdir(parents=True, exist_ok=True)
+        node = d / "node"
+        node.write_text('#!/bin/sh\necho "SHELLPATH=[${PI_FOREMAN_SHELL_PATH-unset}] PATH=[$PATH]"\n')
+        node.chmod(0o755)
+        self.record(f"{node}\n")
+        env = {"PATH": str(self.bindir), "HOME": str(self.tmp), "PI_CODING_AGENT_DIR": str(self.agent), **(extra_env or {})}
+        return subprocess.run(["/bin/sh", str(ROOT / "bin" / "foreman"), *args], env=env, capture_output=True, text=True, timeout=30)
+
+    def test_pane_resume_gets_the_shell_path_before_the_node_dir_joins(self):
+        r = self.run_with_probe_node(["pane-resume", "--shell-pid", "5"])
+        self.assertIn(f"SHELLPATH=[{self.bindir}] ", r.stdout)
+        self.assertIn(f"PATH=[{self.tmp}/nvm/bin:{self.bindir}]", r.stdout)
+
+    def test_pane_resume_overwrites_an_inherited_shell_path(self):
+        r = self.run_with_probe_node(["pane-resume", "--shell-pid", "5"], {"PI_FOREMAN_SHELL_PATH": "/elsewhere"})
+        self.assertIn(f"SHELLPATH=[{self.bindir}] ", r.stdout)
+
+    def test_other_subcommands_do_not_get_the_shell_path(self):
+        r = self.run_with_probe_node(["prs", "poll"])
+        self.assertIn("SHELLPATH=[unset]", r.stdout)
+        r = self.run_with_probe_node(["prs", "poll"], {"PI_FOREMAN_SHELL_PATH": "/elsewhere"})
+        self.assertIn("SHELLPATH=[/elsewhere]", r.stdout, "an inherited value is left alone outside pane-resume")
+
     def test_record_of_a_binary_not_named_node_keeps_the_old_message(self):
         node = self.fake_node()
         other = node.parent / "bun"

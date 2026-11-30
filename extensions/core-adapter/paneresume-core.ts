@@ -235,7 +235,7 @@ export function readSessionFile(file: string, sessionId: string, _agentDir: stri
 }
 
 /** Variables of an opened session's launch that a recovered shell's env (the core's env) must not hand to the restarted Pi. */
-const OPENED_KEYS = ["PI_FOREMAN_HANDOFF_DIR", "PI_FOREMAN_REMOTE_PARENT", "PI_FOREMAN_SESSION_MODEL", "PI_FOREMAN_PLAN_PHASE", "PI_FOREMAN_RESUMED"];
+const OPENED_KEYS = ["PI_FOREMAN_HANDOFF_DIR", "PI_FOREMAN_REMOTE_PARENT", "PI_FOREMAN_SESSION_MODEL", "PI_FOREMAN_PLAN_PHASE", "PI_FOREMAN_RESUMED", "PI_FOREMAN_SHELL_PATH"];
 const OPENED_PREFIXES = ["PI_INTERCOM_", "PI_FOREMAN_PARENT_"];
 
 /**

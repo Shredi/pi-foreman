@@ -37,7 +37,7 @@ function run(flavor, input) {
   if (flavor === "bash") argv = ["bash", "--noprofile", "--rcfile", rc, "-i"];
   else if (flavor === "zsh") {
     fs.copyFileSync(rc, path.join(base, ".zshrc"));
-    argv = ["zsh", "-i"];
+    argv = ["zsh", "--no-globalrcs", "-i"]; // no /etc/zsh/zshrc: Debian's compinit asks about insecure directories and eats typed input
     env.ZDOTDIR = base;
   } else {
     const dir = path.join(base, "cfg", "fish", "conf.d");
@@ -58,7 +58,7 @@ for (const flavor of ["bash", "zsh", "fish"]) {
   test(`${flavor}: a note made after the first prompt is checked at the next prompt, once`, { skip }, () => {
     const r = run(flavor, (note) => `true\ntrue\necho x > '${note}'\ntrue\ntrue\ntrue\nexit\n`);
     assert.equal(r.calls.length, 1, r.out);
-    assert.match(r.calls[0], /^pane-resume --shell-pid \d+$/);
+    assert.match(r.calls[0], flavor === "fish" ? /^pane-resume --shell-pid \d+$/ : /^pane-resume --shell-pid \d+ --emit-fd 3$/);
   });
 
   test(`${flavor}: a kept note that did not change is not checked again, a changed one is`, { skip }, () => {

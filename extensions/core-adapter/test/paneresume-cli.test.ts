@@ -121,7 +121,7 @@ test("a key other than Enter cancels: the note is deleted, the hand line printed
   assert.deepEqual(r.spawns, []);
   assert.deepEqual(r.events.slice(-2), ["raw:false", "pause"]);
   assert.equal(readNoteRaw(r.agentDir, "t1"), undefined);
-  assert.equal(r.out.at(-1), `pi-foreman: not restarted. Resume by hand: pi --session ${SID}`);
+  assert.equal(r.out.at(-1), `pi-foreman: not restarted. Resume by hand: pi --session ${SID} --agent-dir '${r.agentDir}'`);
   assert.equal(fs.existsSync(path.join(panesDir(r.agentDir), `${SID}.lock`)), false);
 });
 
@@ -162,13 +162,13 @@ test("a spawn that throws, or fails with an error event, keeps the note and prin
   assert.equal(thrown, 1);
   assert.ok(readNoteRaw(r.agentDir, "t1"), "note kept");
   assert.match(r.out.join("\n"), /could not start pi: spawn pi ENOENT/);
-  assert.equal(r.out.at(-1), `pi-foreman: resume by hand: pi --session ${SID}`);
+  assert.equal(r.out.at(-1), `pi-foreman: resume by hand: pi --session ${SID} --agent-dir '${r.agentDir}'`);
   assert.equal(fs.existsSync(path.join(panesDir(r.agentDir), `${SID}.lock`)), false);
   const r2 = rig(t);
   const done = runPaneResume(r2.argv, r2.deps({ countdownMs: 5, spawnPi: () => { const c = new EventEmitter(); setImmediate(() => c.emit("error", new Error("spawn pi ENOENT"))); return c as unknown as PiChild; } }));
   assert.equal(await done, 1);
   assert.ok(readNoteRaw(r2.agentDir, "t1"), "note kept after an error event");
-  assert.equal(r2.out.at(-1), `pi-foreman: resume by hand: pi --session ${SID}`);
+  assert.equal(r2.out.at(-1), `pi-foreman: resume by hand: pi --session ${SID} --agent-dir '${r2.agentDir}'`);
 });
 
 test("launch keys: opened-session keys are dropped, the identity entry's plan phase and bg keys are set, an old permsProfile is ignored, invalid ones dropped", async (t) => {
@@ -213,7 +213,7 @@ test("an invalid HC_TERMINAL_ID exits silently without touching any file; usage 
   assert.equal(JSON.stringify(fs.readdirSync(panesDir(r.agentDir))), before);
   assert.deepEqual<string[]>(r.out, []);
   for (const bad of [[], ["--shell-pid"], ["--shell-pid", "x"], ["--shell-pid", "0"], ["--shell-pid", "5", "extra"]]) assert.equal(await runPaneResume(bad, r.deps()), 2, bad.join(" "));
-  assert.match(r.out.at(-1) as string, /^usage: foreman pane-resume --shell-pid <pid>$/);
+  assert.match(r.out.at(-1) as string, /^usage: foreman pane-resume --shell-pid <pid> \[--emit-fd <n>\]$/);
 });
 
 test("a sessionId outside the pattern clears the note without building a lock path", async (t) => {
@@ -232,7 +232,7 @@ test("row 5: a missing live record clears the note and prints the pi --session l
   fs.rmSync(path.join(r.agentDir, "pi-foreman", "state", "live", `${SID}.json`));
   assert.equal(await runPaneResume(r.argv, r.deps()), 0);
   assert.equal(readNoteRaw(r.agentDir, "t1"), undefined);
-  assert.match(r.out[0], new RegExp(`Resume by hand: pi --session ${SID}$`));
+  assert.match(r.out[0], new RegExp(`Resume by hand: pi --session ${SID} --agent-dir '${r.agentDir.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}'$`));
   assert.equal(r.out.length, 1);
   const c = rig(t);
   const custom = path.join(c.root, "custom", `s_${SID}.jsonl`);
@@ -241,7 +241,7 @@ test("row 5: a missing live record clears the note and prints the pi --session l
   writeNote(c.agentDir, { ...c.note, sessionFile: custom });
   assert.equal(await runPaneResume(c.argv, c.deps()), 0);
   assert.equal(readNoteRaw(c.agentDir, "t1"), undefined);
-  assert.equal(c.out[0], `pi-foreman: not restarted (custom session dir); resume by hand: pi --session ${custom}`);
+  assert.equal(c.out[0], `pi-foreman: not restarted (custom session dir); resume by hand: pi --session ${custom} --agent-dir '${c.agentDir}'`);
   const o = rig(t);
   fs.writeFileSync(path.join(o.agentDir, "foreman.json"), JSON.stringify({ sessions: { hc: { resume: "off" } } }));
   assert.equal(await runPaneResume(o.argv, o.deps()), 0);

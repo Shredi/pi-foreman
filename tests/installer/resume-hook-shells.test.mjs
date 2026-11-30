@@ -46,7 +46,8 @@ const shells = {
   bash: (w, env) => interactive(w, ["bash", "--noprofile", "--rcfile", w.rc, "-i"], "true\nexit\n", env),
   zsh: (w, env) => {
     fs.copyFileSync(w.rc, path.join(w.base, ".zshrc"));
-    return interactive(w, ["zsh", "-i"], "true\nexit\n", { ZDOTDIR: w.base, ...env });
+    // no /etc/zsh/zshrc: Debian's compinit asks about insecure directories and eats typed input
+    return interactive(w, ["zsh", "--no-globalrcs", "-i"], "true\nexit\n", { ZDOTDIR: w.base, ...env });
   },
   fish: (w, env) => {
     const dir = path.join(w.base, "cfg", "fish", "conf.d");
@@ -65,7 +66,7 @@ for (const [name, start] of Object.entries(shells)) {
     t.after(() => fs.rmSync(w.base, { recursive: true, force: true }));
     const r = start(w);
     assert.equal(r.marker.length, 1, r.out);
-    assert.match(r.marker[0], /^pane-resume --shell-pid \d+$/);
+    assert.match(r.marker[0], name === "fish" ? /^pane-resume --shell-pid \d+$/ : /^pane-resume --shell-pid \d+ --emit-fd 3$/);
   });
 
   test(`${name}: no HC_TERMINAL_ID, no note, or a missing bin/foreman: nothing runs and nothing is printed`, { skip }, (t) => {

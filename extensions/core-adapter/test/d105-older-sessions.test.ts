@@ -41,12 +41,12 @@ test("older sessions: stamp differs or is missing; current, dead, stale, done an
   const list = olderSessions(d, CURRENT, { now: NOW, alive: (pid: number) => pid !== 104, self: 999 });
   assert.deepEqual(list.map((s: { sessionId: string }) => s.sessionId), ["child", "plain"]);
   assert.equal(list[0].restart, "foreman session restart job");
-  assert.equal(list[1].restart, "quit it (/quit), then in /w/main: pi --session plain");
+  assert.equal(list[1].restart, `quit it (/quit), then in /w/main: pi --session plain --agent-dir '${d}'`);
   assert.deepEqual(olderSessions(d, CURRENT, { now: NOW, alive: () => true, self: 101 }).map((s: { sessionId: string }) => s.sessionId).includes("child"), false, "this process is skipped");
   assert.deepEqual(olderSessionsLines(list), [
     "2 running sessions still run older pi-foreman code (an update does not reach a running session); restart each:",
     "  job: foreman session restart job",
-    "  plain: quit it (/quit), then in /w/main: pi --session plain",
+    `  plain: quit it (/quit), then in /w/main: pi --session plain --agent-dir '${d}'`,
   ]);
   assert.deepEqual(olderSessionsLines([]), []);
   assert.equal(restartLine({ label: "x", parentIntercom: null, cwd: "/c", sessionId: "s" }), "quit it (/quit), then in /c: pi --session s");
@@ -61,4 +61,12 @@ test("harnessId reads the package version and the checkout commit; the adapter s
   const dir = liveDir(path.join(w.project, "..", "agent"));
   const f = JSON.parse(fs.readFileSync(path.join(dir, fs.readdirSync(dir).filter((n) => n.endsWith(".json"))[0]), "utf8")) as { harness?: unknown };
   assert.deepEqual(f.harness, id);
+});
+
+test("the restart line names the agent dir only when it is not the default <home>/.pi/agent", () => {
+  const rec = { label: null, parentIntercom: null, cwd: "/c", sessionId: "s" };
+  assert.equal(restartLine(rec, "/data/my agent"), "quit it (/quit), then in /c: pi --session s --agent-dir '/data/my agent'");
+  assert.equal(restartLine(rec, "/data/it's"), "quit it (/quit), then in /c: pi --session s --agent-dir '/data/it'\\''s'");
+  assert.equal(restartLine(rec, path.join(os.homedir(), ".pi", "agent")), "quit it (/quit), then in /c: pi --session s");
+  assert.equal(restartLine(rec, ""), "quit it (/quit), then in /c: pi --session s");
 });
