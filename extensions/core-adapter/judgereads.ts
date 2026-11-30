@@ -383,6 +383,10 @@ const KEY_HEADER_UNSAFE = /[$`();|&<>{}~]/;
 const KEY_B64_RUN = /[A-Za-z0-9+/=]+/g;
 /** Key data is never plain lowercase letters and slashes (a word or a path): it has an uppercase letter, digit, `+` or `=`. */
 const KEY_B64_MIX = /[A-Z0-9+=]/;
+/** The END marker right after a run (an escaped `\\n` may sit between). */
+const KEY_END_AHEAD = /(?:\\[nr])*-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----/y;
+/** A key line is the run plus quoting and wrapper only: no letters outside the run (an escaped `\\n` aside), so a path or command on the line is not key data. */
+const keyLineBare = (l: string, at: number, len: number): boolean => /^[^A-Za-z]*$/.test((l.slice(0, at) + l.slice(at + len)).replace(/\\[nr]/g, ""));
 const KEY_LEAD = /^[^A-Za-z0-9]*/;
 
 /** The wrapper of a key line: the text before and after its base64 run, digits collapsed so `cat -n` numbers match. */
@@ -408,7 +412,13 @@ function maskPemRegion(region: string, R: string): string {
         if (KEY_PEM_MARKER.test(l)) {
           prevWrap = undefined;
           // key data before the END marker on the same line (`"…\n-----END PRIVATE KEY-----"`)
-          return l.replace(KEY_PEM_MARKER, R).replace(/[A-Za-z0-9+/=]{12,}/g, (m: string) => (KEY_B64_MIX.test(m) ? R : m));
+          // (only the run that touches the END marker: a path or command elsewhere on the line stays visible)
+          return l
+            .replace(/[A-Za-z0-9+/=]{12,}/g, (m: string, at: number) => {
+              KEY_END_AHEAD.lastIndex = at + m.length;
+              return KEY_B64_MIX.test(m) && KEY_END_AHEAD.test(l) ? R : m;
+            })
+            .replace(KEY_PEM_MARKER, R);
         }
       }
       let first: string | undefined;
@@ -439,7 +449,7 @@ function maskPemRegion(region: string, R: string): string {
         let best: RegExpExecArray | undefined;
         KEY_B64_RUN.lastIndex = 0;
         for (let m = KEY_B64_RUN.exec(l); m; m = KEY_B64_RUN.exec(l)) if (!best || m[0].length > best[0].length) best = m;
-        if (best && best[0].length >= (boot ? 12 : 4) && KEY_B64_MIX.test(best[0]) && (boot || keyWrapper(l, best.index, best[0].length) === prevWrap)) {
+        if (best && best[0].length >= (boot ? 12 : 4) && KEY_B64_MIX.test(best[0]) && keyLineBare(l, best.index, best[0].length) && (boot || keyWrapper(l, best.index, best[0].length) === prevWrap)) {
           prevWrap = keyWrapper(l, best.index, best[0].length);
           return l.slice(0, best.index) + R + l.slice(best.index + best[0].length);
         }
