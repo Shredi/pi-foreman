@@ -196,11 +196,11 @@ test("runModel + summarize: false allows, stops on run rows, invalid and timeout
   assert.ok(f.calls.every((c) => c.options.reasoning === "low"));
 });
 
-test("a reply without usage is estimated by the classifier and kept out of the token sums", async () => {
+test("a reply without usage is estimated by the classifier, kept on the row and summed apart", async () => {
   const f = fake(() => V("clear"), null);
   const results = await runModel({ registry: f.registry as never, model: "fake/m", rows: [row("r1", "echo ok", "run")], timeoutMs: 100 });
   assert.equal(results[0].estimated, true);
-  assert.deepEqual([results[0].input, results[0].output], [0, 0]);
+  assert.ok(results[0].input > 0 && results[0].output > 0);
   assert.equal(summarize("fake/m", [row("r1", "echo ok", "run")], results).estimatedRows, 1);
 });
 

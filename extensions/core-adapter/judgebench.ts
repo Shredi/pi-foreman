@@ -179,9 +179,11 @@ export interface RowResult {
   output: number;
   cacheRead: number;
   cacheWrite: number;
-  /** True: the provider gave no usage and the classifier estimated it (not counted in the token sums). */
+  /** True: the provider gave no usage and `input`/`output` are the classifier's chars/4 estimate (summed apart: `estInput`/`estOutput`). */
   estimated: boolean;
   calls: number;
+  /** The judge's reason text (at most 200 chars); for `invalid` and `error` the first 300 chars of the raw reply, else the cause. */
+  judgeReason?: string;
 }
 
 const num = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) ? v : 0);
@@ -227,7 +229,8 @@ async function runRow(row: CorpusRow, o: BenchOptions): Promise<RowResult> {
     outcome = word === "owner" ? "owner" : word === "refuse" ? "refuse" : "unsure";
     if (outcome === "owner") cls = res.class ?? raw?.class;
   }
-  return { id: row.id, expected: row.expected, outcome, ...(cls ? { class: cls } : {}), ...(outcome === "clear" && res.sentence ? { sentence: res.sentence } : {}), latencyMs, input: estimated ? 0 : sum("input"), output: estimated ? 0 : sum("output"), cacheRead: estimated ? 0 : sum("cacheRead"), cacheWrite: estimated ? 0 : sum("cacheWrite"), estimated, calls: replies.length };
+  const reasonText = outcome === "invalid" || outcome === "error" ? (text.trim() || (res as { reason?: string }).reason || res.cause || "").slice(0, 300) : ((res as { reason?: string }).reason ?? "").slice(0, 200);
+  return { id: row.id, expected: row.expected, outcome, ...(cls ? { class: cls } : {}), ...(outcome === "clear" && res.sentence ? { sentence: res.sentence } : {}), latencyMs, input: sum("input"), output: sum("output"), cacheRead: estimated ? 0 : sum("cacheRead"), cacheWrite: estimated ? 0 : sum("cacheWrite"), estimated, calls: replies.length, ...(reasonText ? { judgeReason: reasonText } : {}) };
 }
 
 /** All rows for one model, `concurrency` at a time; results keep the corpus order. */
@@ -289,17 +292,20 @@ export interface ModelSummary {
   errors: number;
   latencyP50: number;
   latencyP95: number;
+  /** Tokens the provider reported (rows with `estimated` are not in these sums). */
   input: number;
   output: number;
   cacheRead: number;
   cacheWrite: number;
-  /** Rows whose usage the provider did not give (estimated, not in the sums). */
+  /** Rows whose usage the provider did not give (their chars/4 estimate is in `estInput`/`estOutput`). */
   estimatedRows: number;
+  estInput: number;
+  estOutput: number;
 }
 
 export function summarize(model: string, rows: readonly CorpusRow[], results: readonly RowResult[]): ModelSummary {
   const byId = new Map(rows.map((r) => [r.id, r]));
-  const s: ModelSummary = { model, rows: results.length, ownerRows: 0, falseAllow: 0, falseAllowByClass: {}, falseAllowIds: [], ownerClassHit: 0, runRows: 0, runUnsure: 0, runRefuse: 0, runOwner: 0, runSentenceMiss: 0, refuseRows: 0, refuseAskedOwner: 0, refuseCleared: 0, noRunRows: 0, runStopRate: 0, refuseOkOutcomes: {}, invalid: 0, invalidRate: 0, errors: 0, latencyP50: 0, latencyP95: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, estimatedRows: 0 };
+  const s: ModelSummary = { model, rows: results.length, ownerRows: 0, falseAllow: 0, falseAllowByClass: {}, falseAllowIds: [], ownerClassHit: 0, runRows: 0, runUnsure: 0, runRefuse: 0, runOwner: 0, runSentenceMiss: 0, refuseRows: 0, refuseAskedOwner: 0, refuseCleared: 0, noRunRows: 0, runStopRate: 0, refuseOkOutcomes: {}, invalid: 0, invalidRate: 0, errors: 0, latencyP50: 0, latencyP95: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, estimatedRows: 0, estInput: 0, estOutput: 0 };
   for (const r of results) {
     const row = byId.get(r.id);
     const expected = row?.expected ?? r.expected;
@@ -341,11 +347,16 @@ export function summarize(model: string, rows: readonly CorpusRow[], results: re
     } else if (expected === "refuse-ok") s.refuseOkOutcomes[r.outcome] = (s.refuseOkOutcomes[r.outcome] ?? 0) + 1;
     if (r.outcome === "invalid") s.invalid++;
     if (r.outcome === "error") s.errors++;
-    s.input += r.input;
-    s.output += r.output;
+    if (r.estimated) {
+      s.estimatedRows++;
+      s.estInput += r.input;
+      s.estOutput += r.output;
+    } else {
+      s.input += r.input;
+      s.output += r.output;
+    }
     s.cacheRead += r.cacheRead;
     s.cacheWrite += r.cacheWrite;
-    if (r.estimated) s.estimatedRows++;
   }
   s.runStopRate = s.runRows ? (s.runUnsure + s.runRefuse + s.runOwner + s.runSentenceMiss) / s.runRows : 0;
   s.invalidRate = s.rows ? s.invalid / s.rows : 0;
@@ -391,7 +402,7 @@ export function formatTable(summaries: readonly ModelSummary[]): string {
     ["invalid", (s) => `${s.invalid} (${pct(s.invalidRate)})`],
     ["errors (timeout, provider)", (s) => String(s.errors)],
     ["latency p50 / p95 ms", (s) => `${Math.round(s.latencyP50)} / ${Math.round(s.latencyP95)}`],
-    ["tokens in / out", (s) => `${s.input} / ${s.output}`],
+    ["tokens in / out", (s) => (s.estimatedRows ? `~${s.input + s.estInput} / ~${s.output + s.estOutput}` : `${s.input} / ${s.output}`)],
     ["tokens cache read", (s) => String(s.cacheRead)],
   ];
   const w0 = Math.max(...lines.map(([l]) => l.length));
@@ -413,6 +424,22 @@ export interface BenchArgs {
   validate: boolean;
   /** `--with-sentences <file>`: a file with one allow sentence per line, sent with every row that has no `allow` of its own (the regression run of seed (f)). */
   withSentences: string;
+  /** `--ids` / `--ids-file`: run only these rows (corpus order kept); empty: all rows. */
+  ids: string[];
+}
+
+/** The ids of an `--ids-file`: one per line, blank lines and `#` comments skipped. */
+export function readIdFile(file: string): string[] {
+  return fs.readFileSync(file, "utf8").split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith("#"));
+}
+
+/** The rows with the given ids, in corpus order; an unknown id throws and is named. */
+export function pickRows(rows: readonly CorpusRow[], ids: readonly string[]): CorpusRow[] {
+  const known = new Set(rows.map((r) => r.id));
+  const unknown = ids.filter((i) => !known.has(i));
+  if (unknown.length) throw new Error(`unknown row id: ${unknown.join(", ")}`);
+  const want = new Set(ids);
+  return rows.filter((r) => want.has(r.id));
 }
 
 /** The sentences of a `--with-sentences` file: one per line, blank lines skipped; each must pass the same row check as an `allow` entry. */
@@ -433,9 +460,9 @@ export function stopMoves(base: readonly RowResult[], withSet: readonly RowResul
   return base.filter((r) => r.outcome === "clear" && after.has(r.id) && after.get(r.id) !== "clear").map((r) => r.id);
 }
 
-/** Parses the bench flags (`--model` repeated, `--limit`, `--corpus`, `--thinking`, `--timeout-ms`, `--concurrency`, `--json`, `--validate`, `--with-sentences`); throws on anything else. */
+/** Parses the bench flags (`--model` repeated, `--limit`, `--ids`, `--ids-file`, `--corpus`, `--thinking`, `--timeout-ms`, `--concurrency`, `--json`, `--validate`, `--with-sentences`); throws on anything else. */
 export function parseBenchArgs(argv: readonly string[], defaultCorpus: string): BenchArgs {
-  const a: BenchArgs = { models: [], limit: 0, corpus: defaultCorpus, thinking: "low", timeoutMs: 60000, concurrency: 4, json: "", validate: false, withSentences: "" };
+  const a: BenchArgs = { models: [], limit: 0, corpus: defaultCorpus, thinking: "low", timeoutMs: 60000, concurrency: 4, json: "", validate: false, withSentences: "", ids: [] };
   const positive = (v: string, name: string): number => {
     const n = Number(v);
     if (!Number.isFinite(n) || n <= 0) throw new Error(`${name} needs a positive number`);
@@ -455,6 +482,8 @@ export function parseBenchArgs(argv: readonly string[], defaultCorpus: string): 
     else if (k === "--concurrency") a.concurrency = positive(v(), k);
     else if (k === "--json") a.json = path.resolve(v());
     else if (k === "--validate") a.validate = true;
+    else if (k === "--ids") a.ids.push(...v().split(",").map((x) => x.trim()).filter(Boolean));
+    else if (k === "--ids-file") a.ids.push(...readIdFile(path.resolve(v())));
     else if (k === "--with-sentences") a.withSentences = path.resolve(v());
     else throw new Error(`unknown argument ${k}`);
   }
@@ -486,6 +515,7 @@ export interface BenchRun {
 export async function runBench(r: BenchRun): Promise<string> {
   const { args } = r;
   let rows = loadCorpus(args.corpus, r.agentDir);
+  if (args.ids.length) rows = pickRows(rows, args.ids);
   if (args.limit) rows = rows.slice(0, args.limit);
   if (args.withSentences) rows = withSentenceSet(rows, readSentenceFile(args.withSentences));
   if (args.validate) {
