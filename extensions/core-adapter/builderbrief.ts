@@ -2,9 +2,11 @@
 // ended, the next builder launch gets its report (bounded) and result path prepended to the task,
 // so the builder does not redo the exploration. Foreman side, in memory. Each report is handed
 // over once. Composes with ladder.ts: the rung-up handoff is prepended after this (handoff first).
+import { BRIEF_CLOSE, BRIEF_OPEN, neutraliseMarkers } from "./blockmarkers.ts";
 import type { RunEnd } from "./launchwait.ts";
 
 export const BRIEF_MAX = 16_000;
+export { BRIEF_CLOSE, BRIEF_OPEN };
 
 export interface Brief {
   runId: string;
@@ -20,8 +22,8 @@ export function briefBlock(b0: Brief, exists?: (p: string) => boolean): string {
   const cut = b.summary.length > BRIEF_MAX;
   const cutNote = !cut ? "" : b.briefPath ? `\n[... cut at ${BRIEF_MAX} characters]` : `\n[... cut at ${BRIEF_MAX} characters${b.resultPath ? "; the full report is under the result path" : ""}]`;
   const note = cutNote + (b.briefPath ? `\n[full brief at ${b.briefPath}]` : "");
-  const s = (cut ? b.summary.slice(0, BRIEF_MAX) : b.summary) + note;
-  return [`[pi-foreman explorer brief] Findings of the explorer run ${b.runId}; use them instead of exploring again.`, s, ...(b.resultPath ? [`Full result: ${b.resultPath}`] : []), "[end of brief]", ""].join("\n");
+  const s = neutraliseMarkers((cut ? b.summary.slice(0, BRIEF_MAX) : b.summary) + note);
+  return [`${BRIEF_OPEN} Findings of the explorer run ${neutraliseMarkers(b.runId)}; use them instead of exploring again.`, s, ...(b.resultPath ? [`Full result: ${neutraliseMarkers(b.resultPath)}`] : []), BRIEF_CLOSE, ""].join("\n");
 }
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);

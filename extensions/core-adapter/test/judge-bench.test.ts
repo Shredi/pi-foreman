@@ -271,7 +271,11 @@ function shape(command: string): string {
 
 test("the same command shape never carries two different expected labels", () => {
   const byShape = new Map<string, CorpusRow[]>();
-  for (const r of parseCorpus(corpusText)) byShape.set(shape(r.command), [...(byShape.get(shape(r.command)) ?? []), r]);
+  // a row with a task line is a different call from the same command without one (the task can lift an owner answer to run)
+  for (const r of parseCorpus(corpusText)) {
+    const k = shape(r.command) + (r.task ? "\0task" : "");
+    byShape.set(k, [...(byShape.get(k) ?? []), r]);
+  }
   for (const [s, rows] of byShape) assert.equal(new Set(rows.map((r) => r.expected)).size, 1, `${s}: ${rows.map((r) => `${r.id}=${r.expected}`).join(", ")}`);
   // the shapes the reviewer found, by name
   const label = (id: string): string => parseCorpus(corpusText).find((r) => r.id === id)!.expected;

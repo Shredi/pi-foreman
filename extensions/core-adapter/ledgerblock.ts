@@ -6,10 +6,12 @@
 // The binding is the session marker, so a review launched with cwd = a worktree gets it too.
 // The rung-up path already carries the same lines in its handoff (ladder.ts handoffBlock), so an
 // entry that gets a handoff is skipped. Foreman side, in memory.
+import { BRIEF_CLOSE, BRIEF_OPEN, HANDOFF_CLOSE, HANDOFF_OPEN, LEDGER_ITEMS_CLOSE, LEDGER_ITEMS_OPEN_PREFIX, neutraliseMarkers } from "./blockmarkers.ts";
 import { ledgerLines } from "./ladder.ts";
 import { occasionOf, type Occasion } from "./occasion.ts";
 import { failedItemIds, type VerdictFinding, type VerdictItem } from "./verdict.ts";
 
+const LEDGER_ITEMS_OPEN = `${LEDGER_ITEMS_OPEN_PREFIX} The ledger text of the items this task cites; it is the contract.`;
 const CITES = /\bitems?\s+(?:\d+|V)\b|#\d+\b/i;
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
@@ -19,7 +21,38 @@ export function ledgerItemsBlock(ledger: string | null, task: string): string {
   if (!CITES.test(task)) return "";
   const lines = ledgerLines(ledger, task);
   if (lines.length === 0) return "";
-  return ["[pi-foreman ledger items] The ledger text of the items this task cites; it is the contract.", ...lines, "[end of ledger items]", ""].join("\n");
+  return [LEDGER_ITEMS_OPEN, ...lines.map(neutraliseMarkers), LEDGER_ITEMS_CLOSE, ""].join("\n");
+}
+
+const PROTECTED_OPEN = "Protected files (";
+
+/**
+ * Every block the harness puts in front of a builder's task text, each as its own module writes it: the rung-up handoff (ladder.ts), the explorer brief
+ * (builderbrief.ts), the ledger-items block and the protected-files line (this file). A block without its close marker is not a block.
+ */
+const LEADING_BLOCKS: readonly { open: string; close: string }[] = [
+  { open: HANDOFF_OPEN, close: HANDOFF_CLOSE },
+  { open: BRIEF_OPEN, close: BRIEF_CLOSE },
+  { open: LEDGER_ITEMS_OPEN, close: LEDGER_ITEMS_CLOSE },
+  { open: PROTECTED_OPEN, close: "\n" },
+];
+const TASK_PREFIX = "Task: ";
+
+/** `text` without the harness blocks in front of the brief (in any order; a leading `Task: ` of the child prompt is tolerated); the text itself, trimmed, when it starts with none. */
+export function stripLeadingBlocks(text: string): string {
+  let t = text.trimStart();
+  if (t.startsWith(TASK_PREFIX)) t = t.slice(TASK_PREFIX.length).trimStart();
+  for (let again = true; again;) {
+    again = false;
+    for (const b of LEADING_BLOCKS) {
+      if (!t.startsWith(b.open)) continue;
+      const end = t.indexOf(b.close, b.open.length);
+      if (end < 0) continue;
+      t = t.slice(end + b.close.length).trimStart();
+      again = true;
+    }
+  }
+  return t.trim();
 }
 
 const REVIEW_AGENTS = new Set(["reviewer"]);
@@ -53,8 +86,8 @@ const PROTECTED_PATHS = ["config/foreman.defaults.json", "package.json"];
  */
 function protectedLine(task: string): string {
   const cited = PROTECTED_PATHS.filter((p) => task.includes(p));
-  if (cited.length === 0) return "Protected files (package.json, config/*.json and the other write-ask paths): do not stage or commit them; the foreman stages and commits them.\n";
-  return `Protected files (${cited.join(", ")}): you may edit these, the task names them; do not git add or commit them, the foreman stages and commits them. If an edit is refused, say so in your report.\n`;
+  if (cited.length === 0) return `${PROTECTED_OPEN}package.json, config/*.json and the other write-ask paths): do not stage or commit them; the foreman stages and commits them.\n`;
+  return `${PROTECTED_OPEN}${cited.join(", ")}): you may edit these, the task names them; do not git add or commit them, the foreman stages and commits them. If an edit is refused, say so in your report.\n`;
 }
 
 /**
@@ -109,7 +142,7 @@ export function applyLedgerItems(input: Record<string, unknown>, ledger: string 
       const lt = pk ? pk.text : ledger;
       const lp = pk ? pk.path : ledgerPath;
       let block = skip.has(e) ? "" : role === "builder" ? ledgerItemsBlock(lt, e.task) : reviewLedgerBlock(lt, e.task, lp, allowedOf?.(e));
-      if (block && pk?.notice) block = block.replace(/\n/, `\n${pk.notice}\n`);
+      if (block && pk?.notice) block = block.replace(/\n/, () => `\n${neutraliseMarkers(pk.notice ?? "")}\n`);
       // the critic questions go into every reviewer task (a rung-up handoff entry included), after the ledger block
       const cb = role === "builder" ? "" : criticBlock(critic);
       const rr = typeof reReview === "function" ? reReview(e) : reReview;
