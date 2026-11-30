@@ -1474,6 +1474,16 @@ export function blockNeedsYou(status, items) {
   return needsYou(status) || blocked(items);
 }
 
+/** The Needs-me view of a child list: only the blocked items and the items on the way to one (copies, children pruned, order kept).
+ *  An idle, done or busy child is dropped, as `blockNeedsYou` does not let it keep its parent. */
+export function needsYouItems(items) {
+  return listOf(items).flatMap((i) => {
+    if (!isObj(i)) return [];
+    const children = needsYouItems(i.children);
+    return i.status === "blocked" || children.length > 0 ? [{ ...i, children }] : [];
+  });
+}
+
 /** The children of a paned agent that has no radar node: its record agents and hc child items, as siblings. */
 export function bareChildren(recs, extra) {
   return sortItems([...recItems(null, recs, new Set(), "rec"), ...listOf(extra)]);

@@ -33,3 +33,17 @@ test("blockNeedsYou: idle and done children do not keep a busy parent", () => {
   assert.equal(blockNeedsYou("working", [item("idle"), item("done"), item("working")]), false);
   assert.equal(blockNeedsYou("bg", [item("done", [item("idle")])]), false);
 });
+
+test("needsYouItems keeps blocked items and their path, copies, in order", async () => {
+  const { needsYouItems } = await import("./model.js");
+  const tree = [
+    { id: "a", status: "working", children: [] },
+    { id: "b", status: "working", children: [{ id: "c", status: "idle", children: [] }, { id: "d", status: "blocked", children: [{ id: "e", status: "working", children: [] }] }] },
+    { id: "f", status: "idle", children: [] },
+  ];
+  const out = needsYouItems(tree);
+  assert.deepEqual(out.map((i) => i.id), ["b"]);
+  assert.deepEqual(out[0].children.map((i) => i.id), ["d"]);
+  assert.deepEqual(out[0].children[0].children, []);
+  assert.equal(tree[1].children.length, 2);
+});
