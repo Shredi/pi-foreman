@@ -449,7 +449,10 @@ export function verdictBlockText(text: string): string | null {
  * `sentence` key is read; on a clear with a known id it is kept, in every other case it is dropped (`ignored`) and the verdict stays what it says. `lifts` (a class of `JUDGE_CLASSES`) is read the same way, and a clear with a non-null `sentence` key (known id, unknown id or wrong type) needs a valid `lifts`: without one the answer is `invalid_verdict` carrying `sentenceKey`; a valid `lifts` on a clear without a sentence is kept, an invalid one dropped (`lifts_invalid`), on owner, refuse and read dropped (`not_clear`). Without `allowIds` a `sentence` or `lifts` key is an unknown field.
  */
 export function parseJudgeVerdict(text: string, mode?: "read" | "last", allowIds?: ReadonlySet<string>): ParsedJudge {
-  const x = extractVerdictBlock(text, (o) => !("error" in judgeOfObject(o, mode, allowIds)));
+  const x = extractVerdictBlock(text, (o) => {
+    const j = judgeOfObject(o, mode, allowIds);
+    return !("error" in j) || Boolean(j.sentenceKey); // a sentence clear that only lacks lifts is still verdict-shaped
+  });
   if ("error" in x) return { error: "invalid_verdict", detail: redactCommand(flat(x.error)).slice(0, MAX_REASON) };
   if (!x.obj || typeof x.obj !== "object" || Array.isArray(x.obj)) return { error: "invalid_verdict", detail: "reply is not an object" };
   return judgeOfObject(x.obj as Record<string, unknown>, mode, allowIds);

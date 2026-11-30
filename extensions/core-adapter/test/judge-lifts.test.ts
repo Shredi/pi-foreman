@@ -222,3 +222,26 @@ test("bench: the row keeps lifts and the sentence key of the raw reply; the summ
   assert.deepEqual([results[1].lifts, results[1].sentenceKey], [undefined, undefined]);
   assert.equal(summarize("fake/m", rows, results).clearNoSentenceKey, 1);
 });
+
+// ---------------------------------------------------------------- more than one verdict
+
+const twoVerdicts = (a: Record<string, unknown>, b: Record<string, unknown>): string => `x ${JSON.stringify({ verdict: "clear", ...a })} y ${JSON.stringify({ verdict: "clear", ...b })}`;
+
+test("parse: a sentence clear without lifts in the prose prefix still counts as a verdict (more than one verdict)", () => {
+  for (const text of [twoVerdicts({ sentence: "A1" }, {}), twoVerdicts({ sentence: "A1" }, { sentence: "A1", lifts: "outbound" })]) {
+    const p = parseJudgeVerdict(text, undefined, ids);
+    assert.ok("error" in p, text);
+    assert.equal(p.error, "invalid_verdict");
+    assert.match(p.detail, /more than one verdict/);
+  }
+});
+
+test("judge: two verdicts, the first a sentence clear without lifts, are never a clear (retry, then refuse), also with a never-cover label", async () => {
+  for (const label of ["danger-remote", "danger-net-write"]) {
+    const r = rig([twoVerdicts({ sentence: "A1" }, {})]);
+    const a = await new Classifier().judge(callOf(label), r.c);
+    assert.equal(a.clear, false, label);
+    assert.notEqual(!a.clear && a.cause, undefined);
+    if (!a.clear) assert.ok(a.cause === "invalid_verdict" || a.cause === "owner", `${label}: ${a.cause}`);
+  }
+});

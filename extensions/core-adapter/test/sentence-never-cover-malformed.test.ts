@@ -28,7 +28,7 @@ for (const f of forms) {
     await cl.judge(callOf("danger-net-write"), r.c);
     assert.equal(r.count(), 2);
   });
-  test(`an other label keeps a clear with sentence ${JSON.stringify(f)} as a plain clear`, async () => {
+  test(`an other label refuses a clear with sentence ${JSON.stringify(f)} that lacks lifts as invalid_verdict`, async () => {
     // the lifts-less form is now an invalid answer: one retry, then a refusal (see judge-lifts.test.ts)
     const r = rig(body);
     const a = await new Classifier().judge(callOf("danger-remote"), r.c);

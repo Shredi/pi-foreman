@@ -87,7 +87,7 @@ test("parse: a clear citing a known sentence keeps it; without ids a sentence ke
   assert.ok("error" in strict && /unknown field sentence/.test(strict.detail));
 });
 
-test("parse: an unknown id or a wrong type is dropped with a reason, the clear stands, never invalid_verdict", () => {
+test("parse: an unknown id or a wrong type is dropped with a reason, the clear stands (with a valid lifts)", () => {
   const ids = new Set(["A1"]);
   assert.deepEqual(parseJudgeVerdict(clear({ sentence: "A9", lifts: "outside-write" }), undefined, ids), { verdict: "clear", reason: "ok", lifts: "outside-write", ignored: "unknown_id" });
   for (const v of [1, ["A1"], { id: "A1" }, true]) assert.deepEqual(parseJudgeVerdict(clear({ sentence: v, lifts: "outside-write" }), undefined, ids), { verdict: "clear", reason: "ok", lifts: "outside-write", ignored: "wrong_type" });
