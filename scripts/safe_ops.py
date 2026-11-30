@@ -6,7 +6,7 @@ CLI: one JSON request on stdin, one JSON answer on stdout, exit 0.
     request  {"op": "worktree_remove" | "move" | "copy" | "status" | "log" | "diff_stat" |
               "branch_state" (the last four are read-only, capped to 200 entries / 16 KB),
               "pr_create" | "pr_attach" | "pr_status" | "pr_checks" | "pr_comments" | "pr_repo" | "pr_find" |
-              "pr_batch" (scripts/pr_ops.py, run a host CLI; pr_batch needs no work tree, `cwd` only the process cwd; nor does pr_comments with top-level `repoless: true` and `args.repo`), "args": {...}, "cwd": "<dir>",
+              "commit_ci" (CI state of `args.sha`, scripts/pr_ops.py) | "pr_batch" (scripts/pr_ops.py, run a host CLI; pr_batch needs no work tree, `cwd` only the process cwd; nor does pr_comments with top-level `repoless: true` and `args.repo`), "args": {...}, "cwd": "<dir>",
               "config": {"copyMaxBytes": ..., "worktreeDisposable": [...], "baseBranch": ...}}
     answer   {"ok": true, "action": "<what was done>", ...}
           or {"ok": false, "precondition": "<name>", "message": "precondition failed: <name> (<detail>)"}
@@ -842,7 +842,8 @@ def check_worktree(cwd, raw, cfg, verified_merged=False, top_level=(), archive_w
             names = re.match(r"^(?:WIP on|On) (.+?):", subject)
             if (branch and names and names.group(1) == branch) or (parents and parents[0] == head):
                 raise Precondition("stash_references_branch", "a stash entry references this worktree's branch")
-    return {"target": target, "main_dir": main_dir, "branch": branch, "head": head, "untracked": untracked}
+    return {"target": target, "main_dir": main_dir, "branch": branch, "head": head, "untracked": untracked,
+            "workflowExempt": ".workflow" in top_level}  # the check let an untracked `.workflow/` pass for the archive
 
 
 SNAPSHOT_CAP = 16 * 1024 * 1024  # bytes of one close, over every snapshot of it (notes are kilobytes; this keeps a handoff dir cheap)
@@ -909,6 +910,16 @@ def workflow_archivable(target):
     except OSError:
         return False
     return exact and not workflow_tracked(target)
+
+
+def workflow_entry_exists(target):
+    """True when `target` has a top-level entry named `.workflow` in any case (a link or file counts too)."""
+    try:
+        names = os.listdir(target)
+    except OSError:
+        return False
+    fold = (lambda t: t.lower()) if CASE_INSENSITIVE else (lambda t: t)
+    return any(fold(n) == ".workflow" for n in names)
 
 
 def archive_workflow(ws, dest, since=None, ledger=None, budget=None):
@@ -1016,11 +1027,14 @@ def remove_worktree(chk, force_branch=False, verified_sha=None):
 
 def archive_before_remove(chk, dest):
     """Copy the worktree's top-level `.workflow/` to `dest` after every check passed; the folder then goes with the
-    worktree (`chk["untracked"]`). Returns {dir, files} or None when there is no folder. A copy that raised or left
-    something out refuses (`worktree_dirty`) with the copy kept and nothing removed."""
+    worktree (`chk["untracked"]`). Returns {dir, files} or None when there is no `.workflow` entry at all. A folder that
+    is no longer archivable (made tracked, or a case variant appeared, after the check), a copy that raised or left
+    something out, or a source that changed while it was copied refuses (`worktree_dirty`): nothing is removed."""
     target = chk["target"]
     src = os.path.join(target, ".workflow")
-    if not workflow_archivable(target):  # tracked files or another case keep the old rules: no archive, no exemption
+    if not workflow_archivable(target):
+        if chk.get("workflowExempt") and workflow_entry_exists(target):  # the check exempted the folder; it changed since: no copy, so no removal
+            raise Precondition("worktree_dirty", "the .workflow/ folder changed after the check; nothing was removed")
         return None
     if is_link(src) or not os.path.isdir(src):
         raise Precondition("worktree_dirty", "the .workflow/ archive needs a plain folder")
@@ -1030,11 +1044,15 @@ def archive_before_remove(chk, dest):
         raise Precondition("bad_request", "workflowArchive or one of its parents is a link")
     try:
         os.makedirs(dest, exist_ok=True)
+        before = _snapshot_files(src, norm(os.path.realpath(dest)), {"skip": [], "links": 0, "other": 0})
         res = archive_workflow(target, dest)
+        after = _snapshot_files(src, norm(os.path.realpath(dest)), {"skip": [], "links": 0, "other": 0})
     except OSError as e:
         raise Precondition("worktree_dirty", "the .workflow/ archive failed: %s" % (e.strerror or type(e).__name__)) from e
     if res["leftOut"]:
         raise Precondition("worktree_dirty", "the .workflow/ archive left out: %s; nothing was removed" % ", ".join(res["leftOut"]))
+    if before != after or not workflow_archivable(target):
+        raise Precondition("worktree_dirty", "the .workflow/ folder changed while it was archived; nothing was removed")
     if ".workflow/" not in chk["untracked"]:
         chk["untracked"].append(".workflow/")  # an ignored folder: still deleted before `git worktree remove`
     return {"dir": dest, "files": res["files"]}
@@ -1317,6 +1335,13 @@ def op_branch_state(req):
 OPS = {"move": op_move, "copy": op_copy, "worktree_remove": op_worktree_remove, "status": op_status,
        "log": op_log, "diff_stat": op_diff_stat, "branch_state": op_branch_state}
 
+
+def op_commit_ci(req):
+    import pr_ops  # late: pr_ops imports safe_ops
+    return pr_ops.op_commit_ci(req)
+
+
+OPS["commit_ci"] = op_commit_ci  # the CI state of one commit (the close report's base CI line); not a PR tool, so not in PR_OPS
 
 PR_OPS = ("pr_create", "pr_status", "pr_checks", "pr_comments", "pr_repo", "pr_find", "pr_batch", "pr_draft", "pr_label", "pr_body", "pr_attach")
 

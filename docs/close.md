@@ -60,11 +60,12 @@ A record call that fails (a time-out, a non-zero exit or a throw) is not retried
 
 ## CLOSE report
 
-`foreman close [--session S] [--cwd D] [--state D] [--dry-run] [--result PATH] [--json]` prints at most 40 lines:
+`foreman close [--session S] [--cwd D] [--state D] [--dry-run] [--result PATH] [--json] [--base-ci JSON]` prints at most 40 lines:
 
 | Line | Meaning |
 | --- | --- |
 | `CLOSE: ready` or `CLOSE: open` | The verdict. |
+| `base CI on <sha> (PR #n): <state>` | Only when the session's branch has a merged pull request: the CI state on its merge commit, looked up by the adapter (`pr_find`, `pr_status` `mergeCommit`, then the `commit_ci` op) and passed as `--base-ci`. States: `green`, `red: <failed jobs>`, `running`, `cancelled or not started: <jobs>` (a cancelled, stale or never-started job is its own state, not red), `none (no checks found)`, `not checked: <reason>` (lookup failed, timed out after 20 s, or the host is not GitHub). Report only: it never changes `ready` and never blocks the close. |
 | `uncommitted:`, `unmerged:` | Dirty repositories (only changes made since the session's baseline); branches this session created that are not merged. |
 | `note:` | Information, never blocking: files that were already changed before the session; a missing baseline. |
 | `open item:` | An open `- [ ]` item of the bound ledger. |
@@ -159,11 +160,11 @@ A child foreman session (`PI_FOREMAN_HANDOFF_DIR` set) never closes itself, and 
 - **The remove tool and `.workflow/`.** A top-level `.workflow/` in the worktree blocks `foreman_worktree_remove` until it is
   copied: the adapter looks the worktree up in the session registry and passes the folder as an adapter-only request key
   `workflowArchive` (never taken from the model's arguments): the newest closed entry's `<handoff>/workflow`, else a fixed
-  folder per worktree under the state dir (`workflow-archive/<name>-<hash of the real path>`; nothing cleans it up yet). The copy runs after every
+  folder per worktree under the state dir (`workflow-archive/<name>-<hash of the real path>`; each `foreman close` run, not a dry run, deletes the folders there whose newest file is older than 30 days, a fixed age with no setting; a link there is unlinked, never followed; the count is `archivesPruned` in `close.json`. The `<handoff>/workflow` copies stay: they belong to that round's record). The copy runs after every
   other check passed (including the verified-merge checks), uses the same rules and 16 MiB cap as the snapshot above, and
   the folder goes with the worktree only when nothing was left out; else `worktree_dirty` names the reason and the copy
-  stays. The tool also refuses (`worktree_in_use`) a worktree that a local registry session uses: one that is open,
-  pending or closing, or that `prune` closed (it may be restarted there); a session registry that exists but cannot be read is refused too (`registry_unreadable`). Untracked files of the user still block. `.pi-tmp/` and the replace rule of `safety.ops.worktreeDisposable` are in [safety.md](safety.md); a `.workflow/` with tracked files keeps the old rules (no archive, no exemption).
+  stays. The same holds when the folder changes between the check and the copy: if it became tracked, a case variant of the name appeared, or a file was added or changed while it was copied, `worktree_dirty` says so and nothing is removed (the copy stays). The tool also refuses (`worktree_in_use`) a worktree that a local registry session uses: one that is open,
+  pending or closing, or that `prune` closed (it may be restarted there); the calling session's own registry entry (its intercom id or Pi session id) does not count, as the session close skips its own id; a session registry that exists but cannot be read is refused too (`registry_unreadable`). Untracked files of the user still block. `.pi-tmp/` and the replace rule of `safety.ops.worktreeDisposable` are in [safety.md](safety.md); a `.workflow/` with tracked files keeps the old rules (no archive, no exemption).
 - **`.workflow/` archive.** Before the checks the target worktree's `.workflow/` is snapshotted into
   `<handoff dir>/workflow/`; a session cwd that is another worktree gets `<handoff dir>/workflow-cwd/` by the same rule.
   The snapshot keeps only what the session itself produced. The age rule (only files written since the pi process started;

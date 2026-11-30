@@ -19,7 +19,7 @@ export type SafeOpOutcome =
 export interface RunSafeOpInput {
   python: string | null;
   script: string;
-  op: SafeOp | GitReadOp | PrOp;
+  op: SafeOp | GitReadOp | PrOp | "commit_ci";
   args: Record<string, unknown>;
   cwd: string;
   /** The merged `safety.ops` object. */

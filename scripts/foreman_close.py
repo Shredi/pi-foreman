@@ -2,7 +2,7 @@
 """Session close: ownership manifest, CLOSE report, cleanup and handovers (stdlib, 3.13+).
 
     foreman close [--session S] [--cwd D] [--state D] [--dry-run] [--result PATH] [--json]
-                  [--trusted-project]
+                  [--trusted-project] [--base-ci JSON]
     foreman close record --kind worktree|scratch|handoff --path P [--branch B] [--base B]
                   [--owner O] [--class private|round|durable] [--session S] [--state D]
     foreman close --take PATH | --drop PATH [--session S] [--state D]
@@ -27,7 +27,8 @@ foreman_config.locked) and go through a temp file plus os.replace (retried on Wi
 An entry this session removed is marked `removed: <ts>` (never deleted from the manifest), so every
 later report of the session lists it under `removed` again and never as a handover.
 
-Report (text and close.json `lines`): `CLOSE: ready|open`, then `uncommitted:`, `unmerged:`,
+Report (text and close.json `lines`): `CLOSE: ready|open`, then `base CI on <sha> (PR #n): ...` (only with --base-ci; report only, never
+changes ready), `uncommitted:`, `unmerged:`,
 `open item:`, `pending child:`, `removed:` / `would remove:`, `kept:`, `handover: <path> — <reason>`,
 `child handover: <path> — <reason> (from <sid>)`. Open when anything uncommitted, unmerged, open,
 pending or an untaken child handover remains; this session's own handovers block only when it has
@@ -623,6 +624,54 @@ def cleanup(entries, state, sid, ops_cfg, auto_clean, dry_run):
     return res
 
 
+ARCHIVE_KEEP_DAYS = 30  # the fallback `workflow-archive/<dir>` folders (no handoff to hold them) are deleted after this age
+
+
+def _newest_mtime(path):
+    """Newest mtime of `path` and of what is inside it; a link is measured by itself and never followed."""
+    newest = os.lstat(path).st_mtime
+    if safe_ops.is_link(path) or not os.path.isdir(path):
+        return newest
+    for root, dirs, files in os.walk(path, followlinks=False):
+        for name in dirs + files:
+            try:
+                newest = max(newest, os.lstat(os.path.join(root, name)).st_mtime)
+            except OSError:
+                pass
+    return newest
+
+
+def prune_archives(state, now_ts=None):
+    """Delete the folders of `<state>/workflow-archive/` whose newest mtime is older than ARCHIVE_KEEP_DAYS; returns the
+    count. A link at the top level is unlinked (never followed), a plain file is kept; failures are ignored."""
+    root = os.path.join(state, "workflow-archive")
+    cutoff = (time.time() if now_ts is None else now_ts) - ARCHIVE_KEEP_DAYS * 86400
+    if safe_ops.is_link(root) or not os.path.isdir(root):
+        return 0
+    count = 0
+    try:
+        names = os.listdir(root)
+    except OSError:
+        return 0
+    for name in names:
+        path = os.path.join(root, name)
+        try:
+            if _newest_mtime(path) >= cutoff:
+                continue
+            if os.path.islink(path):
+                os.unlink(path)
+            elif safe_ops.is_link(path):  # a junction: remove the link, not the target
+                os.rmdir(path)
+            elif os.path.isdir(path):
+                shutil.rmtree(path)
+            else:
+                continue
+            count += 1
+        except OSError:
+            pass
+    return count
+
+
 def mark_removed(state, sid, paths):
     """Mark removed entries `removed: <ts>` in the manifest (idempotent; the implicit scratch is added)."""
     if not paths:
@@ -654,7 +703,7 @@ def entries_of(state, sid, m):
     return [e for e in entries if e.get("kind") in KINDS and key(e["path"]) not in dropped]
 
 
-def build(state, sid, cwd, cfg, clean=True, dry_run=False):
+def build(state, sid, cwd, cfg, clean=True, dry_run=False, base_ci=None):
     """The close report as a dict (close.json shape). `clean` False = report only (no removal)."""
     ops_cfg = safe_ops.ops_config(cfg)
     auto = (cfg.get("close") or {}).get("autoClean", True) is not False
@@ -679,16 +728,57 @@ def build(state, sid, cwd, cfg, clean=True, dry_run=False):
     if base_notes:
         rep["notes"] = list(rep.get("notes", [])) + base_notes  # after the update: cleanup's own list replaced the key
     mark_removed(state, sid, rep["removed"])
+    if not rep["dryRun"]:
+        pruned = prune_archives(state)
+        if pruned:
+            rep["archivesPruned"] = pruned
     rep["childHandovers"] = child_handovers(state, sid, ids, m["entries"], m["dropped"])
     blocking = (rep["uncommitted"] or rep["unmerged"] or rep["openItems"] or rep["pendingChildren"]
                 or rep["childHandovers"] or (rep["handovers"] and not parent))
-    rep["ready"] = not blocking
+    rep["ready"] = not blocking  # the base CI line below never enters this
+    if base_ci is not None:
+        rep["baseCi"] = base_ci_clean(base_ci)
     rep["lines"] = render_lines(rep)
     return rep
 
 
+def _ci_text(v, limit=80):
+    return re.sub(r"[\x00-\x1f\x7f]", " ", v if isinstance(v, str) else "").strip()[:limit]
+
+
+def base_ci_clean(raw):
+    """The `--base-ci` JSON ({state, sha, pr, failed, cancelled, reason} from the adapter) as plain report data; anything unreadable is `not checked`."""
+    if not isinstance(raw, dict):
+        return {"state": "error", "reason": "unreadable"}
+    names = lambda k: [_ci_text(x) for x in raw.get(k, [])[:10]] if isinstance(raw.get(k), list) else []  # noqa: E731
+    pr = raw.get("pr")
+    return {"state": _ci_text(raw.get("state"), 20), "sha": _ci_text(raw.get("sha"), 64),
+            "pr": pr if isinstance(pr, int) and not isinstance(pr, bool) else None,
+            "failed": names("failed"), "cancelled": names("cancelled"), "reason": _ci_text(raw.get("reason"), 120)}
+
+
+def base_ci_line(ci):
+    """One report line for the CI state on the merge commit; report only, never part of `ready`."""
+    st = ci.get("state")
+    head = "base CI on %s%s: " % (ci.get("sha", "")[:7] or "the merge commit", " (PR #%d)" % ci["pr"] if ci.get("pr") else "")
+    if st == "green":
+        return head + "green"
+    if st == "red":
+        return head + "red: " + (", ".join(ci.get("failed") or []) or "no job named")
+    if st == "running":
+        return head + "running"
+    if st == "cancelled":
+        return head + "cancelled or not started: " + (", ".join(ci.get("cancelled") or []) or "no job named")
+    if st == "none":
+        return head + "none (no checks found)"
+    reason = "the host does not support it" if st == "unsupported" else (ci.get("reason") or "lookup failed")
+    return head + "not checked: " + reason
+
+
 def render_lines(rep):
     lines = ["CLOSE: %s" % ("ready" if rep["ready"] else "open")]
+    if rep.get("baseCi"):
+        lines.append(base_ci_line(rep["baseCi"]))
     for u in rep["uncommitted"]:
         shown = ", ".join(u["paths"][:3]) + (" +%d more" % (len(u["paths"]) - 3) if len(u["paths"]) > 3 else "")
         lines.append("uncommitted: %s (%s)" % (u["repo"], shown))
@@ -713,9 +803,9 @@ def capped(lines, limit, where):
     return lines[:limit - 1] + ["... (%d more lines, see %s)" % (len(lines) - limit + 1, where)]
 
 
-def run(state, sid, cwd, cfg, clean=True, dry_run=False, result=None):
+def run(state, sid, cwd, cfg, clean=True, dry_run=False, result=None, base_ci=None):
     """Build the report; write close.json unless dry_run; append `## Close` to `result`."""
-    rep = build(state, sid, cwd, cfg, clean=clean, dry_run=dry_run)
+    rep = build(state, sid, cwd, cfg, clean=clean, dry_run=dry_run, base_ci=base_ci)
     if not dry_run:
         write_json(close_path(state, sid), rep)
     if result:
@@ -890,6 +980,7 @@ def parse(argv):
     p.add_argument("--result")
     p.add_argument("--json", action="store_true")
     p.add_argument("--trusted-project", action="store_true")
+    p.add_argument("--base-ci", metavar="JSON", help="the CI state on the round's merge commit (adapter lookup); one report line, never changes ready")
     g = p.add_mutually_exclusive_group()
     g.add_argument("--take", metavar="PATH")
     g.add_argument("--drop", metavar="PATH")
@@ -994,7 +1085,13 @@ def main(argv=None):
     if res["errors"]:
         print("foreman close: config errors: %s" % "; ".join(res["errors"]), file=sys.stderr)
         return 2
-    rep = run(state, sid, cwd, res["config"], clean=True, dry_run=a.dry_run, result=a.result)
+    base_ci = None
+    if a.base_ci is not None:
+        try:
+            base_ci = json.loads(a.base_ci)
+        except ValueError:
+            base_ci = {"state": "error", "reason": "unreadable"}
+    rep = run(state, sid, cwd, res["config"], clean=True, dry_run=a.dry_run, result=a.result, base_ci=base_ci)
     if a.json:
         print(json.dumps(rep, separators=(",", ":")))
     else:
