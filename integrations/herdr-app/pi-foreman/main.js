@@ -9,7 +9,7 @@ import { agents, terminals, focused, spaces, run, theme, setAgentOrder, exec, pr
 import {
   parseRadarDoc, buildTree, joinAgents, joinChildren, nestedAgents, sessionTree, hcChildItems, bareChildren, displayStatus, urgentStatus, detailLine, statusLine, prDotState, prGateText, splitPrs, prCard, prCardHeight, prCardKey, prTooltip, radarKey, PR_LEGEND, placeCardBox, prTones, enrichPrs, openPrGroups, openPrsAge, shownSet,
   radarBinary, parseRecords, recsKey, parseAttachTarget, remoteClick, attachNests, agentStatus, glyphSpec, isSafeHttpsUrl, openerArgv, openFailure, prUrl, fmtSince, workerStatus, childTerminals,
-  stripRows, stripSummary, slimRadar, joinPath, parseShowMeta, showRows, allSessions, findPanelBlock, clashingTabs, agentLabel, remoteNodesOf, endedRemoteNodesOf, remoteTwins, remoteTarget, drawnRemoteTargets, dropDrawnEndedMirrors, spaceGroups, mergeFeeds, blockNeedsYou,
+  stripRows, stripSummary, slimRadar, joinPath, parseShowMeta, showRows, allSessions, findPanelBlock, clashingTabs, agentLabel, remoteNodesOf, endedRemoteNodesOf, remoteTwins, remoteTarget, drawnRemoteTargets, dropDrawnEndedMirrors, spaceGroups, mergeFeeds, blockNeedsYou, needsYouItems,
 } from "./model.js";
 import { prsStaleText, PR_STALE_WORDS } from "./model.js";
 import { SAMPLE, SAMPLE_MANY } from "./sample.mjs";
@@ -756,8 +756,8 @@ export default class ForemanAgents extends View {
   }
 
   // One agent of the list: name, machine tag, time in this status, status.
-  agentLine(t, a, now, status, items = [], root = null) {
-    const kids = items.length > 0;
+  agentLine(t, a, now, status, items = [], root = null, drawn = items) {
+    const kids = drawn.length > 0;
     const fid = `agent:${a.address}`;
     const host = a.address.includes("/") ? a.address.slice(0, a.address.indexOf("/")) : "";
     const since = this.changed[a.address]?.at;
@@ -783,12 +783,13 @@ export default class ForemanAgents extends View {
 
   // An agent row with its tree: the children sit in a container under the row folded by the row's chevron.
   // A joined radar node is the agent's own row: its cost, tier, ask and PR lines sit on and under that row (no second session row).
-  agentBlock(t, a, now, status, items, root = null) {
-    const kids = items.length > 0;
+  // `drawn`: the children to draw (the Needs-me filter prunes them); the row's status and counts come from all of `items`.
+  agentBlock(t, a, now, status, items, root = null, drawn = items) {
+    const kids = drawn.length > 0;
     return Collapsible.new().flex().flex_col().flex_none().open(kids && !this.folded.has(`agent:${a.address}`))
-      .child(this.agentLine(t, a, now, status, items, root))
+      .child(this.agentLine(t, a, now, status, items, root, drawn))
       .children(root ? this.extras(t, root, 8, kids && !this.folded.has(`agent:${a.address}`) ? 16 : null) : [])
-      .when(kids, (el) => el.content(this.childBody(t, items, 8)));
+      .when(kids, (el) => el.content(this.childBody(t, drawn, 8)));
   }
 
   // "Open PRs": PRs no agent works on, one foldable group per repository (openPrGroup). Groups with a failing check or a conflict come
@@ -1045,7 +1046,7 @@ export default class ForemanAgents extends View {
       const { root, items } = guard(() => dropDrawnEndedMirrors(this.agentItems(f ?? null, listedStatus.get(a.address) ?? null, recsOf(a), skip, live, skipKeys, recsOfNode, remoteOf)), { root: null, items: [] });
       drawnItems.push(...(root ? [root] : []), ...items);
       trees.set(a.address, { root, items });
-      const block = this.agentBlock(t, a, now, statusOf(a), items, root);
+      const block = this.agentBlock(t, a, now, statusOf(a), items, root, this.needsMe === true ? needsYouItems(items) : items);
       return f ? [block, div().h(4).flex_none()] : [block];
     };
     // A remote terminal that a drawn registry node follows is no row of its own: that node's row shows it. The rows of

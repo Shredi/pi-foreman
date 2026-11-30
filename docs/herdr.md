@@ -754,6 +754,7 @@ every session. On ("● Needs me"), it hides the busy ones and keeps those that 
 A busy session stays when something in its tree is blocked: a child session or an agent row that asks you or waits on you (`blockNeedsYou`
 in model.js). An idle or done child does not keep a busy parent, because it usually waits for that parent. Hidden sessions keep their PRs,
 so Open PRs and the status strip do not change.
+Inside a shown session, only the children that are blocked and the rows on the way to them are drawn; busy, idle and done children are hidden.
 
 The footer counts the hidden top-level sessions: `6 agents · 1 need you · 3 busy hidden`. A space header is drawn only for a space with a
 shown session. When nothing needs you, the list has one line: `Nothing needs you · 3 busy hidden`.

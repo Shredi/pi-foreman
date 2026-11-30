@@ -177,3 +177,52 @@ test("the three title-bar pills carry a border at rest", () => {
     assert.equal(pill.props.border_color, "#border", `${pill.props.id} border colour`);
   }
 });
+
+// Inside a shown block: only blocked children and the rows on the way to them are drawn.
+const ask = { state: "ask", sym: "needs-you", asks: [{ q: "Merge it?" }] };
+const working = { state: "working", sym: "working" };
+const busyParent = (children) => editRadar((r) => r.roots.push(session("s-bp", "sample many kids", { pid: 313, hcTerminal: "t13", ...working, children })));
+const withParentTab = () => SAMPLE.agents.push({ address: "t13", pane: "p-t13", space: 1, space_name: "Sample", tab_name: "sample many kids", status: "working", program: { name: "pi" }, app: "pi" });
+const kids10 = () => Array.from({ length: 10 }, (_, i) => session(`k${i}`, `kid ${i}`, { hcTerminal: `t9${i}`, parent: "s-bp", ...(i === 4 ? ask : working) }));
+
+test("filter on: a busy parent with 10 children draws only the blocked one", () => {
+  withParentTab(); busyParent(kids10());
+  const shown = texts(view({ sample: true, needsMe: true }).render({}));
+  assert.ok(shown.includes("sample many kids"));
+  assert.ok(shown.includes("kid 4"));
+  for (let i = 0; i < 10; i++) if (i !== 4) assert.ok(!shown.includes(`kid ${i}`), `kid ${i}`);
+});
+
+test("filter on: a blocked grandchild keeps its path, busy siblings at each level are hidden", () => {
+  withParentTab();
+  busyParent([
+    session("a1", "busy sibling top", { hcTerminal: "t91", parent: "s-bp", ...working }),
+    session("a2", "path child", { hcTerminal: "t92", parent: "s-bp", ...working, children: [
+      session("b1", "busy sibling deep", { hcTerminal: "t93", parent: "a2", ...working }),
+      session("b2", "blocked grandchild", { hcTerminal: "t94", parent: "a2", ...ask }),
+    ] }),
+  ]);
+  const shown = texts(view({ sample: true, needsMe: true }).render({}));
+  assert.ok(shown.includes("path child"));
+  assert.ok(shown.includes("blocked grandchild"));
+  assert.ok(!shown.includes("busy sibling top"));
+  assert.ok(!shown.includes("busy sibling deep"));
+});
+
+test("filter off draws every child", () => {
+  withParentTab(); busyParent(kids10());
+  const shown = texts(view({ sample: true }).render({}));
+  for (let i = 0; i < 10; i++) assert.ok(shown.includes(`kid ${i}`), `kid ${i}`);
+});
+
+test("a PR of a hidden child leaves Open PRs and the footer unchanged", () => {
+  withParentTab();
+  const k = kids10();
+  k[0].dots = [{ n: 777, state: "ok", label: "#777", src: "pr", url: "https://example.test/acme/widgets/pull/777" }];
+  busyParent(k);
+  const openOf = (root) => { const all = texts(root); return all.slice(all.indexOf("Open PRs"), all.findIndex((s) => / agents · /.test(s))); };
+  const on = view({ sample: true, needsMe: true }).render({});
+  const off = view({ sample: true }).render({});
+  assert.deepEqual(openOf(on), openOf(off));
+  assert.equal(footer(on).replace(/ · \d+ busy hidden/, ""), footer(off));
+});
