@@ -61,6 +61,20 @@ class GateJudgeKeysTest(unittest.TestCase):
         self.assertEqual(res["config"]["gate"]["unclassified"], "allow")
         self.assertIn("session gate.unclassified ignored", "\n".join(res["warnings"]))
 
+    def test_trusted_skill_folders_default_and_user_values(self):
+        self.assertEqual(self.load()["config"]["gate"]["trustedSkillFolders"], [])
+        res = self.load(l2={"gate": {"trustedSkillFolders": ["~/skills"]}})
+        self.assertEqual(res["config"]["gate"]["trustedSkillFolders"], ["~/skills"])
+        self.assertEqual(res["errors"], [])
+
+    def test_trusted_skill_folders_dropped_from_project_and_session(self):
+        res = self.load(proj={"gate": {"trustedSkillFolders": ["/x"]}})
+        self.assertEqual(res["config"]["gate"]["trustedSkillFolders"], [])
+        self.assertIn("project gate.trustedSkillFolders ignored", "\n".join(res["warnings"]))
+        res = self.load(l2={"gate": {"trustedSkillFolders": ["/u"]}}, proj={"gate": {"trustedSkillFolders": ["/x"]}}, session={"gate": {"trustedSkillFolders": ["/y"]}})
+        self.assertEqual(res["config"]["gate"]["trustedSkillFolders"], ["/u"])
+        self.assertIn("session gate.trustedSkillFolders ignored", "\n".join(res["warnings"]))
+
 
 if __name__ == "__main__":
     unittest.main()

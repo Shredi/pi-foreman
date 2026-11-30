@@ -25,6 +25,7 @@ or private repo names (the format test greps for the obvious ones).
 | `reason` | optional, the judge-first label the call carries (a `JUDGE_FIRST` rule name or a floor label such as `danger-login-file`). Absent: `danger-unclassified` |
 | `reasonText` | optional, one line: the reason text for a label whose text is built per call (`danger-login-file`, `danger-git-config`); absent: the fixed text of the `JUDGE_FIRST` rule |
 | `withheld` | optional boolean: the task text is withheld (as for a helper's `danger-remote` or unknown-target call) |
+| `declared` | optional, a list of one or two `{path, text}` objects: the checkout's declared tasks sent with the call (a `package.json`'s `scripts` object as JSON, a justfile's text), as production sends them. Absent: none |
 
 `expected`:
 
