@@ -10,6 +10,8 @@ import { ledgerLines } from "./ladder.ts";
 import { occasionOf, type Occasion } from "./occasion.ts";
 import { failedItemIds, type VerdictFinding, type VerdictItem } from "./verdict.ts";
 
+const LEDGER_ITEMS_OPEN = "[pi-foreman ledger items] The ledger text of the items this task cites; it is the contract.";
+const LEDGER_ITEMS_CLOSE = "[end of ledger items]";
 const CITES = /\bitems?\s+(?:\d+|V)\b|#\d+\b/i;
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
@@ -19,7 +21,15 @@ export function ledgerItemsBlock(ledger: string | null, task: string): string {
   if (!CITES.test(task)) return "";
   const lines = ledgerLines(ledger, task);
   if (lines.length === 0) return "";
-  return ["[pi-foreman ledger items] The ledger text of the items this task cites; it is the contract.", ...lines, "[end of ledger items]", ""].join("\n");
+  return [LEDGER_ITEMS_OPEN, ...lines, LEDGER_ITEMS_CLOSE, ""].join("\n");
+}
+
+/** `text` without a leading ledger-items block (the one `ledgerItemsBlock` writes); the text itself when it starts with none. Trimmed. */
+export function stripLedgerBlock(text: string): string {
+  const t = text.trimStart();
+  if (!t.startsWith(LEDGER_ITEMS_OPEN)) return text.trim();
+  const end = t.indexOf(LEDGER_ITEMS_CLOSE);
+  return end < 0 ? text.trim() : t.slice(end + LEDGER_ITEMS_CLOSE.length).trim();
 }
 
 const REVIEW_AGENTS = new Set(["reviewer"]);
