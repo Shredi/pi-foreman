@@ -29,7 +29,15 @@ for (const f of forms) {
     assert.equal(r.count(), 2);
   });
   test(`an other label keeps a clear with sentence ${JSON.stringify(f)} as a plain clear`, async () => {
-    const a = await new Classifier().judge(callOf("danger-remote"), rig(body).c);
+    // the lifts-less form is now an invalid answer: one retry, then a refusal (see judge-lifts.test.ts)
+    const r = rig(body);
+    const a = await new Classifier().judge(callOf("danger-remote"), r.c);
+    assert.equal(a.clear, false);
+    assert.equal((a as { cause: string }).cause, "invalid_verdict");
+    assert.equal(r.count(), 2);
+  });
+  test(`an other label keeps a clear with sentence ${JSON.stringify(f)} and a valid lifts as a plain clear`, async () => {
+    const a = await new Classifier().judge(callOf("danger-remote"), rig(JSON.stringify({ verdict: "clear", reason: "ok", sentence: f, lifts: "outside-write" })).c);
     assert.equal(a.clear, true);
   });
 }

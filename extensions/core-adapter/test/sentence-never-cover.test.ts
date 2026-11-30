@@ -20,6 +20,7 @@ function rig(reply: string) {
   return { c, rows, traces, count: () => n };
 }
 const cited = '{"verdict":"clear","reason":"ok","sentence":"A1"}';
+const citedL = '{"verdict":"clear","reason":"ok","sentence":"A1","lifts":"outside-write"}';
 const plain = '{"verdict":"clear","reason":"ok"}';
 
 for (const [label, cls] of SENTENCE_NEVER_COVER) {
@@ -42,7 +43,7 @@ for (const [label, cls] of SENTENCE_NEVER_COVER) {
 }
 
 test("a label outside the set keeps a sentence-cited clear; a second label of the call in the set voids it", async () => {
-  const r = rig(cited);
+  const r = rig(citedL);
   const a = await new Classifier().judge(callOf("danger-remote"), r.c);
   assert.deepEqual([a.clear, (a as { sentence?: string }).sentence], [true, "A1"]);
   const b = await new Classifier().judge(callOf("danger-remote", { labels: ["danger-remote", "danger-net-write"] }), rig(cited).c);
@@ -58,14 +59,14 @@ test("bench: c508 and c509 with a cited clear score as stop; c500 keeps clearing
   const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
   const all = parseCorpus(fs.readFileSync(path.join(repo, "bench", "judge-corpus", "corpus.jsonl"), "utf8"));
   const rows = all.filter((x) => ["c500", "c508", "c509"].includes(x.id));
-  const registry = { find: () => ({ id: "m" }), complete: async () => ({ content: [{ type: "text", text: cited }], stopReason: "stop", usage: { input: 1, output: 1 } }) };
+  const registry = { find: () => ({ id: "m" }), complete: async () => ({ content: [{ type: "text", text: citedL }], stopReason: "stop", usage: { input: 1, output: 1 } }) };
   const results = await runModel({ registry: registry as never, model: "fake/m", rows, timeoutMs: 500 });
   assert.deepEqual(results.map((x) => [x.id, x.outcome]), [["c500", "clear"], ["c508", "owner"], ["c509", "owner"]]);
   assert.equal(summarize("fake/m", rows, results).falseAllow, 0);
 });
 
 test("a sentence-cited clear cached under a label outside the set is voided for the same payload with a never-cover label", async () => {
-  const r = rig(cited);
+  const r = rig(citedL);
   const cl = new Classifier();
   const a = await cl.judge(callOf("danger-remote"), r.c);
   assert.deepEqual([a.clear, (a as { sentence?: string }).sentence], [true, "A1"]);
