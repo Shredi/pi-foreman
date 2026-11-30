@@ -211,7 +211,7 @@ Switch: `providers` is non-empty.
 | `roles.<x>.mcp` | unset | not in project/session (an MCP server runs a command: user or overlay config only) |
 | `roles.<x>.skills` | `foreman`: `[]`, `session-foreman`: `[]`, `explorer`: `[]`, `builder`: `[]`, `reviewer`: `["security-review"]` | not in project/session (the skills a role gets come from the user or overlay config) |
 | `roles.<x>.launch` | `explorer`: `"detached"`, `builder`: `"detached"`, `reviewer`: `"detached"` | not in project/session (the launch mode comes from the user or overlay config) |
-| `roles.<x>.timeoutMinutes` | `explorer`: `20`, `builder`: `60`, `reviewer`: `30` | tighten-only (lower only, minimum 1) |
+| `roles.<x>.timeoutMinutes` | `explorer`: `20`, `builder`: `60`, `reviewer`: `60` | tighten-only (lower only, minimum 1) |
 | `ceremony.childTimeoutSeconds` | `1800` | tighten-only (lower only, minimum 1) |
 | `ceremony.launchTimeoutCapMinutes` | `120` | tighten-only (lower only, minimum 1, at most 120 without an earlier value) |
 | `mcp.directProviders` | unset | not in project/session (the providers that get MCP tools declared up front come from the user or overlay config) |

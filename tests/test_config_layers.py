@@ -193,13 +193,17 @@ class LayerRulesTest(unittest.TestCase):
     def test_timeout_minutes_lower_only(self):
         res = self.load(l2={"roles": {"builder": {"timeoutMinutes": 90}}},
                         proj={"roles": {"builder": {"timeoutMinutes": 120}, "explorer": {"timeoutMinutes": 10}}},
-                        session={"roles": {"reviewer": {"timeoutMinutes": 31}}})
+                        session={"roles": {"reviewer": {"timeoutMinutes": 61}}})
         roles = res["config"]["roles"]
         self.assertEqual((roles["builder"]["timeoutMinutes"], roles["explorer"]["timeoutMinutes"],
-                          roles["reviewer"]["timeoutMinutes"]), (90, 10, 30))
+                          roles["reviewer"]["timeoutMinutes"]), (90, 10, 60))
         joined = "\n".join(res["warnings"])
         self.assertIn("project roles.builder.timeoutMinutes ignored: it would loosen", joined)
         self.assertIn("session roles.reviewer.timeoutMinutes ignored: it would loosen", joined)
+
+    def test_reviewer_timeout_default_is_60(self):
+        res = self.load()
+        self.assertEqual(res["config"]["roles"]["reviewer"]["timeoutMinutes"], 60)
 
     def test_launch_timeout_cap_lower_only(self):
         res = self.load(l2={"ceremony": {"launchTimeoutCapMinutes": 90}},

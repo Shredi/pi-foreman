@@ -352,14 +352,25 @@ function parkTicket(dir, name, key, now = Date.now()) {
   }
 }
 
-/** Removes a ticket; true only when this call removed it, false when it was already gone or the removal failed (Windows EPERM while the file is open, retried at the next poll). */
+let claimSeq = 0;
+
+/**
+ * Removes a ticket; true only when this call removed it, false when it was already gone or the removal failed (Windows EPERM while the
+ * file is open, retried at the next poll). The ticket is first claimed by renaming it to a unique `.tmp-drop-` name: of several
+ * processes only one rename of the source succeeds (unlink alone can report success to two processes on macOS), so only that one
+ * returns true. The claimed file is then unlinked; a leftover is swept like the other `.tmp-` files.
+ */
 function removeTicket(dir, name) {
+  const claimed = `${TICKET_TMP}drop-${process.pid}-${claimSeq++}`;
   try {
-    fs.unlinkSync(path.join(dir, name));
-    return true;
+    fs.renameSync(path.join(dir, name), path.join(dir, claimed));
   } catch {
     return false;
   }
+  try {
+    fs.unlinkSync(path.join(dir, claimed));
+  } catch {}
+  return true;
 }
 
 /**

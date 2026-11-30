@@ -170,7 +170,7 @@ test("a half-written (unreadable) ticket body is not dropped at first sight, onl
   const old = new Date(Date.now() - 60_000);
   fs.utimesSync(file, old, old);
   fs.rmSync(lockFile(dir), { force: true });
-  const rc = await finish(start(dir, appendCode(dir, "C")));
+  const rc = await finish(start(dir, appendCode(dir, "C"), { FOREMAN_TEST_PARKED_GRACE_MS: "1000" }));
   assert.equal(rc.code, 0, rc.err);
   assert.match(rc.err, /dropped a test-queue ticket: its file is unreadable\n/);
 });
