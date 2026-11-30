@@ -720,9 +720,24 @@ function gitOtherDir(s: ShellSegment, env: DangerEnv): boolean {
   return named && (s.cwd === null || !(env.facts?.isOwnWorktree?.(s.cwd) || gitDirReadable(env.roots, s.cwd, env.platform)));
 }
 
+/**
+ * A git call whose global options point it at another repository (`--git-dir`, `--work-tree`, either spelling) or hand it code the harness cannot read: an `alias.*` key set with
+ * `-c`, `-calias.x=...` or `--config-env`, whose value git runs (`!cmd`) or expands to any subcommand (`danger-git`).
+ */
+function gitRedirected(s: ShellSegment): boolean {
+  const a = s.argv;
+  for (let i = 0; i < a.length && a[i].startsWith("-") && a[i] !== "--"; i += gitGlobalWidth(a, i)) {
+    const w = a[i];
+    if (w === "--git-dir" || w === "--work-tree" || w.startsWith("--git-dir=") || w.startsWith("--work-tree=")) return true;
+    const key = w === "-c" || w === "--config-env" ? a[i + 1] : w.startsWith("--config-env=") ? w.slice("--config-env=".length) : /^-c./.test(w) ? w.slice(2) : undefined;
+    if (key !== undefined && /^alias\./i.test(key)) return true;
+  }
+  return false;
+}
+
 function gitSeg(s: ShellSegment, env: DangerEnv): boolean {
   if (progOf(s) !== "git") return false;
-  if (gitOtherDir(s, env)) return true;
+  if (gitOtherDir(s, env) || gitRedirected(s)) return true;
   const { sub, rest } = gitParts(s.argv);
   const flag = (re: RegExp): boolean => rest.some((w) => re.test(w));
   // forms that move, overwrite or delete a ref shared with the main checkout: judged for a subagent only
@@ -1221,6 +1236,12 @@ function shellOutsideTarget(c: DangerCall, env: DangerEnv): string | null {
       if (dest !== undefined && s.cwd !== null) return shown(env, s.cwd, dest);
       return s.cwd === null && progOf(s) === "git" ? gitCWord(s) ?? cdWord(c, s) ?? cwd : cwd;
     }
+  }
+  // a builtin the parser reads as opaque (`exec 2> f` with no command makes the redirect last for the rest of the shell, `trap -p > f`, `alias > f`) still writes its redirect targets
+  for (const s of c.segments ?? []) {
+    if (s.opaque !== "shell_builtin" || s.program === "") continue;
+    const cwd = s.cwd ?? env.cwd;
+    for (const r of s.redirects) if (r.op !== "<" && r.op !== "dup" && !redirectOk(r as Redirect, ec, cwd, ec.scratch ?? [], env.platform) && !contained(ec, cwd, r.target, true)) return shown(env, cwd, r.target);
   }
   return null;
 }

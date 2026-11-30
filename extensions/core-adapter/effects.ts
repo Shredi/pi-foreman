@@ -485,8 +485,9 @@ function writeVerb(c: EffectCtx, cwd: string | null, prog: string, args: string[
   const recursive = prog === "cp" && args.some((a) => /^-[A-Za-z]*[rRa]/.test(a));
   if (recursive && !c.cpSourceRead && !ops.slice(0, -1).every((o) => c.root !== null && contained(c, cwd, o, false, [c.root]))) return "write-out";
   const reads = prog === "cp" ? ops.slice(0, -1) : [];
-  // the discard device and the screen outputs are no write target (`cp x -` writes a real file named `-`, so only these three)
-  const writes = (prog === "cp" ? ops.slice(-1) : ops).filter((o) => !SCREEN_SINKS.has(o));
+  // cp into the discard device or a screen output reads its source only (`cp x -` writes a real file named `-`, so only these three); an mv into one
+  // replaces or destroys the device node (`mv x /dev/null`), so it stays a write target there
+  const writes = (prog === "cp" ? ops.slice(-1).filter((o) => !SCREEN_SINKS.has(o)) : ops);
   // rm and mv never reach into the shared /tmp (`rm -rf /tmp/...` stays reviewed)
   const where = prog === "rm" || prog === "mv" ? [...(c.root ? [c.root] : []), ...(c.scratch ?? [])] : undefined;
   // mv or cp into an existing dir: every moved or copied name was judged above (`dest/<name>`), so the dir itself needs no check of its own
@@ -494,7 +495,7 @@ function writeVerb(c: EffectCtx, cwd: string | null, prog: string, args: string[
   if (prog === "cp" || prog === "mv") {
     // the path really written: the destination itself, or `dest/<basename of src>` in an existing dir,
     // and neither may be a symlink (cp writes through it; `d/f -> outside` may be committed)
-    const dest = SCREEN_SINKS.has(ops[ops.length - 1]) ? null : resolveWord(c, cwd, ops[ops.length - 1]);
+    const dest = prog === "cp" && SCREEN_SINKS.has(ops[ops.length - 1]) ? null : resolveWord(c, cwd, ops[ops.length - 1]);
     const isLink = c.isLink ?? isLinkDefault;
     if (dest && isLink(dest)) return "write-out";
     if (dest && (c.isDir ?? isDirDefault)(dest)) {

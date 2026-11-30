@@ -342,7 +342,7 @@ export function sameFileState(a: fs.BigIntStats, b: fs.BigIntStats): boolean {
   return a.dev === b.dev && a.ino === b.ino && a.size === b.size && a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs;
 }
 
-const KEY_TOKEN = /\b(?:gh[pousr]_|github_pat_|glpat-|xox[abprs]-)[A-Za-z0-9_-]{6,}|\bnpm_[A-Za-z0-9]{36}\b|\b(?:AKIA|ASIA)[A-Z0-9]{12,}\b|\bAIza[A-Za-z0-9_-]{6,}/g;
+const KEY_TOKEN = /\b(?:gh[pousr]_|github_pat_|glpat-|xox[abprs]-)[A-Za-z0-9_-]{6,}|\bnpm_[A-Za-z0-9]{36}\b|\b(?:AKIA|ASIA)[A-Z0-9]{12,}\b|\bAIza[A-Za-z0-9_-]{6,}|\b[sr]k_(?:live|test)_[A-Za-z0-9]{10,}|\bhf_[A-Za-z0-9]{20,}/g;
 /** `sk-` keys: no lookahead (linear); a dashed all-lowercase body shorter than 20 word chars before the first dash is a CSS class and stays visible. */
 const KEY_SK = /\bsk-[A-Za-z0-9_-]{20,}/g;
 /** A private-key marker; `maskKeys` pairs it with the next END marker by index search (no backtracking, so linear). */
@@ -353,7 +353,10 @@ const KEY_PEM_OPEN = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----[A-Za-z0-9
 /** A line of pure base64 key data (the body of a key whose BEGIN has no END). */
 const KEY_B64_LINE = /^[A-Za-z0-9+/=]{40,}\r?$/;
 const KEY_NAME = new RegExp(`${SECRET_NAME_WORDS}|(?:^|[_-])auth(?:$|[_-])`, "i");
-const KEY_ASSIGN = /(?<![A-Za-z0-9_-])([A-Za-z0-9_-]+)(\\?["']?\s*[:=]\s*)(\\"[^\n]*?\\"|\\'[^\n]*?\\'|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|'[^'\n]*'|[^\s'",;&|<>]+)/g;
+/** A secret-named assignment. The unquoted value runs to the next space or quote (`|`, `<`, `>` inside it belong to it); a YAML `''` inside single quotes is an escaped quote. */
+const KEY_ASSIGN = /(?<![A-Za-z0-9_-])([A-Za-z0-9_-]+)(\\?["']?\s*[:=]\s*)(\\"[^\n]*?\\"|\\'[^\n]*?\\'|"(?:\\.|[^"\\\n])*"|'(?:\\.|''(?=[^\s'])|[^'\\\n])*'|'[^'\n]*'|[^\s'",;&]+)/g;
+/** A run of key data: base64 characters. */
+const KEY_B64_RUN40 = /[A-Za-z0-9+/=]{40,}/g;
 
 /**
  * File text as the judge sees it: only real key shapes are hidden (known token prefixes, PEM private-key blocks, the value of a secret-named key, URL passwords, bearer tokens). Code,
@@ -363,6 +366,8 @@ export function maskKeys(text: string): string {
   const R = "[redacted]";
   return maskPem(text, R)
     .replace(KEY_TOKEN, R)
+    // a key line cut out of its block (no BEGIN marker in the window): a long base64 run with both letter cases that ends in a string's `\n` escape
+    .replace(KEY_B64_RUN40, (m: string, at: number, whole: string) => (whole.startsWith("\\n", at + m.length) && /[A-Z]/.test(m) && /[a-z]/.test(m) ? R : m))
     .replace(KEY_SK, (m) => (!m.includes("-", 3) || /[\dA-Z]/.test(m.slice(3)) || /^sk-\w{20}/.test(m) ? R : m))
     // the value of a secret-named key is masked whole, quoted or not
     .replace(KEY_ASSIGN, (m: string, name: string, sep: string, value: string) => (KEY_NAME.test(name) && value.replace(/^\\?["']|\\?["']$/g, "").length > 0 ? `${name}${sep}${R}` : m))
@@ -382,7 +387,8 @@ const KEY_LEAD = /^[^A-Za-z0-9]*/;
 
 /** The wrapper of a key line: the text before and after its base64 run, digits collapsed so `cat -n` numbers match. */
 function keyWrapper(l: string, at: number, len: number): string {
-  return `${l.slice(0, at).replace(/\d+/g, "0")}\u0000${l.slice(at + len).replace(/\d+/g, "0")}`;
+  // the text after the run ends in a joiner that changes on the last line (`" +` then `";`, a comma, a period): only its quoting is compared
+  return `${l.slice(0, at).replace(/\d+/g, "0")}\u0000${l.slice(at + len).replace(/\d+/g, "0").replace(/[\s+;,.]+$/, "")}`;
 }
 
 /**
@@ -394,13 +400,15 @@ function maskPemRegion(region: string, R: string): string {
   const lines = region.split("\n");
   let prevWrap: string | undefined; // wrapper of the previous line when it had a masked run
   let headers = true; // still in the run directly after BEGIN
+  let atStart = true; // no data line seen yet: the first one after BEGIN and its headers is key data whatever its length (a key wrapped under 40 columns)
   return lines
     .map((l, i) => {
       if (l.includes("-----")) {
         KEY_PEM_MARKER.lastIndex = 0;
         if (KEY_PEM_MARKER.test(l)) {
           prevWrap = undefined;
-          return l.replace(KEY_PEM_MARKER, R);
+          // key data before the END marker on the same line (`"…\n-----END PRIVATE KEY-----"`)
+          return l.replace(KEY_PEM_MARKER, R).replace(/[A-Za-z0-9+/=]{12,}/g, (m: string) => (KEY_B64_MIX.test(m) ? R : m));
         }
       }
       let first: string | undefined;
@@ -411,6 +419,7 @@ function maskPemRegion(region: string, R: string): string {
       });
       if (first !== undefined) {
         headers = false;
+        atStart = false;
         prevWrap = first;
         return out;
       }
@@ -424,11 +433,16 @@ function maskPemRegion(region: string, R: string): string {
           headers = false;
         }
       }
-      if (prevWrap !== undefined) {
+      const boot = atStart;
+      atStart = false;
+      if (prevWrap !== undefined || boot) {
         let best: RegExpExecArray | undefined;
         KEY_B64_RUN.lastIndex = 0;
         for (let m = KEY_B64_RUN.exec(l); m; m = KEY_B64_RUN.exec(l)) if (!best || m[0].length > best[0].length) best = m;
-        if (best && best[0].length >= 4 && KEY_B64_MIX.test(best[0]) && keyWrapper(l, best.index, best[0].length) === prevWrap) return l.slice(0, best.index) + R + l.slice(best.index + best[0].length);
+        if (best && best[0].length >= (boot ? 12 : 4) && KEY_B64_MIX.test(best[0]) && (boot || keyWrapper(l, best.index, best[0].length) === prevWrap)) {
+          prevWrap = keyWrapper(l, best.index, best[0].length);
+          return l.slice(0, best.index) + R + l.slice(best.index + best[0].length);
+        }
       }
       prevWrap = undefined;
       return l;
