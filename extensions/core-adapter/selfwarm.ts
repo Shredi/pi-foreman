@@ -297,6 +297,21 @@ export class SelfWarm {
     };
   }
 
+  /**
+   * Where the warm span ends if the half tier applied: `snapshot().spanEndAt` with the share fixed to the half tier. It reads no tier and no
+   * signals, so `warmSignals` can call it without recursing (snapshot -> tierAt -> signals -> warmSignals). Null without a touch, a policy or a budget.
+   */
+  halfTierSpanEnd(): number | null {
+    const p = this.deps.policy();
+    const tick = warmDelayMs(p?.ttlSeconds ?? null);
+    if (!p || this.touch === null || tick === null) return null;
+    const share = tierShare(p, "half");
+    const budget = this.budget.check(this.deps.rates(this.budget.promptTokens()), share);
+    if (!budget) return null;
+    const warmsLeft = this.st === "watching" && budget.next > 0 ? Math.max(0, Math.floor((share * budget.cold - budget.spent) / budget.next + 1e-9)) : 0;
+    return this.touch + warmsLeft * tick + (p.ttlSeconds ?? 0) * 1000;
+  }
+
   // ---- state fed by the adapter ---------------------------------------------------------------------------
 
   /** `context_with_system`: the messages of the request about to be sent (system message first; a forced prompt already projected, see forcedProjection). A real request starts: an in-flight warm is aborted. */

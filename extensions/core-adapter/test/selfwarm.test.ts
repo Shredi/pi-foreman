@@ -657,3 +657,22 @@ test("a fire while a real request is in flight writes one `skipped reason=in_fli
   await (h.sw as unknown as { fire(gen: number): Promise<void> }).fire((h.sw as unknown as { gen: number }).gen);
   assert.equal(h.ev("keepalive", "skipped").filter((r) => r.reason === "in_flight").length, 1);
 });
+
+test("halfTierSpanEnd: matches snapshot().spanEndAt under the half tier, reads no signals, null without a touch or a policy", () => {
+  const h = make({ ttl: 300 });
+  assert.equal(h.sw.halfTierSpanEnd(), null, "no cache touch yet");
+  h.open();
+  const quarter = h.sw.snapshot();
+  assert.equal(quarter.tier?.tier, "quarter");
+  const half = h.sw.halfTierSpanEnd()!;
+  assert.ok(half > quarter.spanEndAt!, "a bigger share buys more warms");
+  h.f.sig.turn = true; // an active turn holds the half tier
+  const s = h.sw.snapshot();
+  assert.equal(s.tier?.tier, "half");
+  assert.equal(half, s.spanEndAt);
+  Object.defineProperty(h.f, "sig", { get: () => { throw new Error("signals must not be read"); } });
+  assert.equal(h.sw.halfTierSpanEnd(), half, "no signals read, so no recursion through warmSignals");
+  const none = make({ ttl: 300, rates: null });
+  none.open();
+  assert.equal(none.sw.halfTierSpanEnd(), null, "no rates: no budget");
+});

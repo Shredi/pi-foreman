@@ -328,13 +328,17 @@ export interface WaitRow {
   ageSeconds: number;
   leftSeconds: number;
   log?: string;
+  /** timers: the next firing's local time and, in a series, its rule. */
+  next?: string;
+  rule?: string;
 }
 
 /** The `/foreman waits` text: every wait with its last 5 log lines, then the add-on's running tasks. */
 export function formatWaits(waits: readonly WaitRow[], addon: readonly AddonTask[], tail: (file: string) => string[] = lastLines): string {
   const lines: string[] = [];
   for (const w of waits) {
-    lines.push(`${w.id} ${w.kind}${w.note ? ` "${w.note}"` : ""}: ${w.ageSeconds}s waited, times out in ${w.leftSeconds}s${w.log ? `, log ${w.log}` : ""}`);
+    const when = w.kind === "timer" ? `next firing in ${w.leftSeconds}s${w.next ? ` (${w.next})` : ""}${w.rule ? `, ${w.rule}` : ""}` : "open";
+    lines.push(`${w.id} ${w.kind}${w.note ? ` "${w.note}"` : ""}: ${w.ageSeconds}s waited, ${when}${w.log ? `, log ${w.log}` : ""}`);
     if (w.log) for (const l of tail(w.log)) lines.push(`  | ${l}`);
   }
   for (const t of addon) {

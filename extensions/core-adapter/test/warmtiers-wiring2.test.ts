@@ -36,12 +36,37 @@ const skipped = async (r: Rig): Promise<Record<string, unknown>> => {
   return hit;
 };
 
-test("a foreman_wait (timer) holds the half tier, reason wait", async (t) => {
+// the half tier's warm span here ends about 11 s after the touch (TTL 11 s, no warm affordable): a timer inside it holds the half tier, one beyond it does not
+test("a foreman_wait timer firing inside the warm span holds the half tier, reason wait", async (t) => {
   const tools = new Map<string, Tool>();
   const r = await settled(t, tools);
   const wait = tools.get("foreman_wait");
   assert.ok(wait, "foreman_wait is registered");
-  const res = await wait.execute("c1", { action: "start", kind: "timer", seconds: 600, note: "hold" }, undefined, undefined, r.ctx);
+  const res = await wait.execute("c1", { action: "start", kind: "timer", seconds: 8, note: "hold" }, undefined, undefined, r.ctx);
+  assert.ok(!res.isError, res.content[0].text);
+  const hit = await skipped(r);
+  assert.equal(hit.tier, "half");
+  assert.equal(hit.activity, "wait");
+  await wait.execute("c2", { action: "cancel", id: String(res.details.id) }, undefined, undefined, r.ctx);
+});
+
+test("a foreman_wait timer firing beyond the warm span does not hold the half tier (quarter tier)", async (t) => {
+  const tools = new Map<string, Tool>();
+  const r = await settled(t, tools);
+  const wait = tools.get("foreman_wait")!;
+  const res = await wait.execute("c1", { action: "start", kind: "timer", seconds: 600, note: "far" }, undefined, undefined, r.ctx);
+  assert.ok(!res.isError, res.content[0].text);
+  const hit = await skipped(r);
+  assert.equal(hit.tier, "quarter");
+  assert.notEqual(hit.activity, "wait");
+  await wait.execute("c2", { action: "cancel", id: String(res.details.id) }, undefined, undefined, r.ctx);
+});
+
+test("a foreman_wait on a process holds the half tier however long it stays open, reason wait", async (t) => {
+  const tools = new Map<string, Tool>();
+  const r = await settled(t, tools);
+  const wait = tools.get("foreman_wait")!;
+  const res = await wait.execute("c1", { action: "start", kind: "pid", pid: process.pid, note: "hold" }, undefined, undefined, r.ctx);
   assert.ok(!res.isError, res.content[0].text);
   const hit = await skipped(r);
   assert.equal(hit.tier, "half");
