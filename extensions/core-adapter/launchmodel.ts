@@ -14,6 +14,7 @@
 // so a per-entry keyword from the foreman is rejected there and only the top-level one applies.
 
 import { isActionCall } from "./actions.ts";
+import { childBashTimeout } from "./bashtimeout.ts";
 
 type Json = Record<string, unknown>;
 
@@ -255,6 +256,16 @@ export const CHILD_TIMEOUT_ROLES: readonly string[] = ["builder", "reviewer"];
 /** `ceremony.childTimeoutSeconds` (default 1800): a positive integer, else the default. */
 export function childTimeoutSeconds(v: unknown): number {
   return posInt(v) ? v : 1800;
+}
+
+/**
+ * The seconds one tool call of a child may take, for the roles that get the child timeout: the smaller of `ceremony.childTimeoutSeconds`
+ * and the default of a child shell call without a `timeout` (bashtimeout.ts); undefined for other roles. The child exports it as
+ * FOREMAN_CALL_LIMIT_SECONDS so a waiting test run returns before the call ends.
+ */
+export function childCallLimitSeconds(role: string, childTimeout: unknown, bash: { seconds?: unknown; max?: unknown }): number | undefined {
+  if (!CHILD_TIMEOUT_ROLES.includes(role)) return undefined;
+  return Math.min(childTimeoutSeconds(childTimeout), childBashTimeout({}, bash)!.timeout);
 }
 
 /**

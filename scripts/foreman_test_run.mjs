@@ -75,6 +75,9 @@ const OPTIONS_WITH_VALUE = new Set(["--import", "--require", "-r", "--loader", "
 const POLL_MS = 250;
 const ORPHAN_EXIT = 125;
 const TICKET_STALE_MS = 30_000;
+/** A parked ticket (a waiter that returned before its call limit) keeps its place this long; a re-run of the same command claims it. */
+const PARKED_STALE_MS = 120_000;
+const CALL_MARGIN_MIN_S = 60;
 const HEARTBEAT_MS = 5000;
 const HEARTBEAT_STALE_MS = 60_000;
 const STOP_WAIT_MS = 15_000;
@@ -269,13 +272,50 @@ function staleReason(file, heartbeatStaleMs, legacyMaxMs, now = Date.now()) {
 let ticketCounter = 0;
 const TICKET_NAME = /^(\d{15})-(\d+)-(\d+)\.json$/;
 
+/** The body of a ticket: {pid, cwd, key, parkedAt}; undefined when unreadable (missing, or half-written by another process). A parked ticket has `parkedAt` (epoch ms) and no pid. */
+function readTicket(dir, name) {
+  try {
+    const j = JSON.parse(fs.readFileSync(path.join(dir, name), "utf8"));
+    if (j && typeof j === "object") return j;
+  } catch {}
+  return undefined;
+}
+
+/** A ticket file that stays unreadable longer than this is junk, not a write in progress. */
+const TICKET_UNREADABLE_MS = 5000;
+/** Temp files of atomic ticket writes: a name TICKET_NAME does not match, so the queue scan ignores them. */
+const TICKET_TMP = ".tmp-";
+let tmpCounter = 0;
+
+/** Replaces the body of a ticket atomically (temp file in the same dir, then rename over) so no poller reads a half-written body. When the rename fails (Windows, target open) it falls back to a direct write. */
+function writeTicketBody(dir, name, body) {
+  const tmp = path.join(dir, `${TICKET_TMP}${process.pid}-${tmpCounter++}`);
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(body));
+    fs.renameSync(tmp, path.join(dir, name));
+    return;
+  } catch {
+    try {
+      fs.rmSync(tmp, { force: true });
+    } catch {}
+  }
+  fs.writeFileSync(path.join(dir, name), JSON.stringify(body));
+}
+
+/** The pid that owns a ticket: undefined when parked, the body pid when it has one (an adopted ticket), else the pid in the name. */
+function ticketPid(name, body) {
+  if (Number.isFinite(body.parkedAt)) return undefined;
+  if (Number.isInteger(body.pid) && body.pid > 0) return body.pid;
+  return Number(TICKET_NAME.exec(name)[3]);
+}
+
 /** Writes this waiter's ticket in `dir` (named by arrival time, so sorted names are arrival order) and returns its name. */
-function writeTicket(dir) {
+function writeTicket(dir, key) {
   fs.mkdirSync(dir, { recursive: true });
   for (;;) {
     const name = `${String(Date.now()).padStart(15, "0")}-${String(ticketCounter++).padStart(6, "0")}-${process.pid}.json`;
     try {
-      fs.writeFileSync(path.join(dir, name), JSON.stringify({ pid: process.pid, cwd: process.cwd() }), { flag: "wx" });
+      fs.writeFileSync(path.join(dir, name), JSON.stringify({ pid: process.pid, cwd: process.cwd(), key }), { flag: "wx" });
       return name;
     } catch (e) {
       if (e.code !== "EEXIST") throw e;
@@ -283,45 +323,105 @@ function writeTicket(dir) {
   }
 }
 
-/** Removes a ticket; false when that failed (Windows EPERM while the file is open), to retry at the next poll. */
-function removeTicket(dir, name) {
+/** Takes over the oldest ticket with `key` that is parked (within `graceMs`) or whose owner is dead: the name (and so the queue place) stays, the body gets this pid. Undefined when there is none. */
+function adoptTicket(dir, key, graceMs, now = Date.now()) {
+  let names = [];
   try {
-    fs.rmSync(path.join(dir, name), { force: true });
+    names = fs.readdirSync(dir).filter((n) => TICKET_NAME.test(n)).sort();
+  } catch {}
+  for (const n of names) {
+    const body = readTicket(dir, n);
+    if (!body || body.key !== key) continue;
+    const pid = ticketPid(n, body);
+    if (pid === undefined ? now - body.parkedAt > graceMs : pidAlive(pid)) continue;
+    try {
+      writeTicketBody(dir, n, { pid: process.pid, cwd: process.cwd(), key });
+      return n;
+    } catch {}
+  }
+  return undefined;
+}
+
+/** Marks a ticket parked: it keeps its name (place), loses the pid and gets `parkedAt`. */
+function parkTicket(dir, name, key, now = Date.now()) {
+  try {
+    writeTicketBody(dir, name, { cwd: process.cwd(), key, parkedAt: now });
     return true;
   } catch {
     return false;
   }
 }
 
+let claimSeq = 0;
+
+/**
+ * Removes a ticket; true only when this call removed it, false when it was already gone or the removal failed (Windows EPERM while the
+ * file is open, retried at the next poll). The ticket is first claimed by renaming it to a unique `.tmp-drop-` name: of several
+ * processes only one rename of the source succeeds (unlink alone can report success to two processes on macOS), so only that one
+ * returns true. The claimed file is then unlinked; a leftover is swept like the other `.tmp-` files.
+ */
+function removeTicket(dir, name) {
+  const claimed = `${TICKET_TMP}drop-${process.pid}-${claimSeq++}`;
+  try {
+    fs.renameSync(path.join(dir, name), path.join(dir, claimed));
+  } catch {
+    return false;
+  }
+  try {
+    fs.unlinkSync(path.join(dir, claimed));
+  } catch {}
+  return true;
+}
+
 /**
  * One queue poll: touches `mine` (the heartbeat; writes a new ticket at the end when it is gone), drops tickets of dead pids and
- * tickets whose heartbeat is older than TICKET_STALE_MS (never by queue age), and returns {mine, first}: first is true when
- * `mine` is the first live ticket; position is its 1-based place and total the number of live tickets.
+ * tickets whose heartbeat is older than TICKET_STALE_MS (never by queue age), drops a parked ticket `graceMs` after it was parked
+ * (`onDrop(reason)` is called for each drop), and returns {mine, first}: first is true when `mine` is the first remaining ticket;
+ * position is its 1-based place and total the number of remaining tickets.
  */
-function pollQueue(dir, mine, now = Date.now()) {
+function pollQueue(dir, mine, now = Date.now(), { key, graceMs = PARKED_STALE_MS, onDrop } = {}) {
   try {
     const t = new Date(now);
     fs.utimesSync(path.join(dir, mine), t, t);
   } catch (e) {
-    if (e.code === "ENOENT") mine = writeTicket(dir);
+    if (e.code === "ENOENT") mine = writeTicket(dir, key);
   }
   let names = [];
   try {
     names = fs.readdirSync(dir).filter((n) => TICKET_NAME.test(n)).sort();
   } catch {}
+  try {
+    for (const n of fs.readdirSync(dir)) {
+      if (n.startsWith(TICKET_TMP) && now - fs.statSync(path.join(dir, n)).mtimeMs > TICKET_UNREADABLE_MS * 12) removeTicket(dir, n);
+    }
+  } catch {}
   for (const n of names) {
     if (n === mine) continue;
-    let stale = !pidAlive(Number(TICKET_NAME.exec(n)[3]));
-    if (!stale) {
+    const body = readTicket(dir, n);
+    let pid;
+    let reason;
+    if (!body) {
+      // unreadable: another poller may be mid-write, so only an old file is junk
       try {
-        stale = now - fs.statSync(path.join(dir, n)).mtimeMs > TICKET_STALE_MS;
+        if (now - fs.statSync(path.join(dir, n)).mtimeMs > TICKET_UNREADABLE_MS) reason = "its file is unreadable";
+      } catch {
+        continue;
+      }
+      if (!reason) continue;
+    } else if ((pid = ticketPid(n, body)) === undefined) {
+      if (now - body.parkedAt > graceMs) reason = `a parked place was not claimed within ${Math.round(graceMs / 1000)} s`;
+    } else if (!pidAlive(pid)) {
+      reason = "its run is gone";
+    } else {
+      try {
+        if (now - fs.statSync(path.join(dir, n)).mtimeMs > TICKET_STALE_MS) reason = "its heartbeat stopped";
       } catch {
         continue;
       }
     }
     // a ticket that could not be removed is ignored now and retried at the next poll
-    if (stale) {
-      removeTicket(dir, n);
+    if (reason) {
+      if (removeTicket(dir, n)) onDrop?.(reason);
       names = names.filter((x) => x !== n);
     }
   }
@@ -337,6 +437,19 @@ export class LockWaitTimeout extends Error {
     this.name = "LockWaitTimeout";
     this.holder = holder;
     this.holders = holders;
+    this.waitedMs = waitedMs;
+  }
+}
+
+/** Thrown by acquireLock (with a `key`) when the wait ended early (`parkAt` reached, or no progress for `maxWaitMs`): the ticket is parked, not dropped, so the same command takes the same place again. */
+export class LockParked extends Error {
+  constructor(position, total, reason, holder, waitedMs) {
+    super("parked the test queue ticket");
+    this.name = "LockParked";
+    this.position = position;
+    this.total = total;
+    this.reason = reason;
+    this.holder = holder;
     this.waitedMs = waitedMs;
   }
 }
@@ -376,10 +489,13 @@ const minutes = (ms) => Number((ms / 60_000).toFixed(1));
  * the ticket is dropped and LockStopped is thrown. `id` and `command` go into the lock file.
  * Slot mode (`files` given): one queue feeds any free file; the wait line lists all holders (see `slotWaitLine`) and
  * `onHolder` gets the holder list; `file` names the queue (`<file>.queue`) and the takeover mutex.
+ * With a `key` (same command = same key) a waiter first adopts a parked ticket of that key (same queue place) and, when the wait ends
+ * at `parkAt` (epoch ms) or after `maxWaitMs` without progress, parks its ticket for `graceMs` and throws LockParked; the absolute
+ * `deadlineAt` still drops it. `onDrop(reason)` is called for each stale ticket removed.
  */
 export async function acquireLock(
   file,
-  { files: slotFiles, pollMs = POLL_MS, stderr = process.stderr, maxWaitMs, deadlineAt, announceMs = 60_000, onHolder, shouldStop, id, command, heartbeatMs = HEARTBEAT_MS, heartbeatStaleMs = HEARTBEAT_STALE_MS, legacyMaxMs = 30 * 60_000 } = {},
+  { files: slotFiles, pollMs = POLL_MS, stderr = process.stderr, maxWaitMs, deadlineAt, announceMs = 60_000, onHolder, shouldStop, id, command, heartbeatMs = HEARTBEAT_MS, heartbeatStaleMs = HEARTBEAT_STALE_MS, legacyMaxMs = 30 * 60_000, key, parkAt, graceMs = PARKED_STALE_MS, onDrop } = {},
 ) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const slotMode = slotFiles !== undefined;
@@ -393,8 +509,10 @@ export async function acquireLock(
   let holder;
   let lastHolders = [];
   const queueDir = `${file}.queue`;
-  let ticket = writeTicket(queueDir);
-  const dropTicket = () => removeTicket(queueDir, ticket);
+  let ticket = (key !== undefined && adoptTicket(queueDir, key, graceMs)) || writeTicket(queueDir, key);
+  let parked = false;
+  const dropTicket = () => parked || removeTicket(queueDir, ticket);
+  const pollOpts = { key, graceMs, onDrop: (reason) => onDrop?.(reason) };
   process.once("exit", dropTicket);
   for (;;) {
     if (shouldStop?.()) {
@@ -402,7 +520,7 @@ export async function acquireLock(
       process.removeListener("exit", dropTicket);
       throw new LockStopped();
     }
-    const q = pollQueue(queueDir, ticket);
+    const q = pollQueue(queueDir, ticket, Date.now(), pollOpts);
     ticket = q.mine;
     if (q.first) {
       for (const f of files) {
@@ -487,8 +605,16 @@ export async function acquireLock(
         }
       }
     }
-    const left = Math.min(maxWaitMs === undefined ? Infinity : maxWaitMs - (now - progressStart), deadlineAt === undefined ? Infinity : deadlineAt - now);
+    const noProgressLeft = maxWaitMs === undefined ? Infinity : maxWaitMs - (now - progressStart);
+    const parkLeft = parkAt === undefined || key === undefined ? Infinity : parkAt - now;
+    const deadlineLeft = deadlineAt === undefined ? Infinity : deadlineAt - now;
+    const left = Math.min(noProgressLeft, parkLeft, deadlineLeft);
     if (left <= 0) {
+      if (key !== undefined && deadlineLeft > 0 && parkTicket(queueDir, ticket, key)) {
+        parked = true;
+        process.removeListener("exit", dropTicket);
+        throw new LockParked(q.position, q.total, parkLeft <= 0 ? "budget" : "no-progress", holder, now - progressStart);
+      }
       dropTicket();
       process.removeListener("exit", dropTicket);
       throw new LockWaitTimeout(holder, now - progressStart, slotMode ? lastHolders : undefined);
@@ -843,7 +969,7 @@ function queueText(env, rec) {
   const parts = [];
   try {
     const names = fs.readdirSync(dirs[0]).filter((n) => TICKET_NAME.test(n)).sort();
-    const mine = names.findIndex((n) => Number(TICKET_NAME.exec(n)[3]) === rec.pid);
+    const mine = names.findIndex((n) => ticketPid(n, readTicket(dirs[0], n) ?? {}) === rec.pid);
     if (mine >= 0) parts.push(`position ${mine + 1} of ${names.length}`);
   } catch {}
   const holders = (rec.mode === "targeted" ? slotPaths(env) : [lock]).map((f) => readLock(f)).filter(Boolean);
@@ -871,13 +997,20 @@ async function waitRun(argv, env) {
   const hdir = historyDirOf(env);
   const doneFile = path.join(hdir, `${id}.done.json`);
   const recFile = path.join(runsDirOf(env), `${id}.json`);
-  const logFile = logFileOf(env, id);
+  // the log path the run recorded (a child session's own folder), else the usual places
+  const logOf = () => {
+    for (const f of [recFile, doneFile]) {
+      const l = readJson(f)?.log;
+      if (typeof l === "string" && fs.existsSync(l)) return l;
+    }
+    return logFileOf(env, id);
+  };
   const say = (state) => process.stdout.write(`foreman_test_run: run ${id} ${state}\n`);
   const end = Date.now() + maxS * 1000;
   for (;;) {
     const done = readJson(doneFile);
     if (done && Number.isInteger(done.exit)) {
-      for (const l of tailLines(logFile)) process.stdout.write(`${l}\n`);
+      for (const l of tailLines(logOf())) process.stdout.write(`${l}\n`);
       say(`done, exit ${done.exit}, waited ${minutes(done.waitedMs ?? 0)} min, ran ${Math.round((done.ranMs ?? 0) / 1000)} s`);
       return done.exit;
     }
@@ -894,7 +1027,7 @@ async function waitRun(argv, env) {
     } else if (!fs.existsSync(doneFile)) {
       let logAge;
       try {
-        logAge = Date.now() - fs.statSync(logFile).mtimeMs;
+        logAge = Date.now() - fs.statSync(logOf()).mtimeMs;
       } catch {}
       if (logAge === undefined) {
         say("unknown run");
@@ -904,7 +1037,7 @@ async function waitRun(argv, env) {
       else died = true;
     }
     if (died && !fs.existsSync(doneFile)) {
-      for (const l of tailLines(logFile)) process.stdout.write(`${l}\n`);
+      for (const l of tailLines(logOf())) process.stdout.write(`${l}\n`);
       say("died: no done file and the run is gone; see the log above");
       return 1;
     }
@@ -1021,13 +1154,14 @@ function detachRun(argv, env, started, generic = false) {
     process.stdout.write(`foreman_test_run: collect with: ${generic ? "foreman test-run" : "node scripts/foreman_test_run.mjs"} --wait ${reuse.src.id}\n`);
     return code;
   }
-  const logDir = generic ? genericLogDirOf(env) : dir;
+  // a child session's own output folder holds the log (readable by it); else the generic dir or the history dir
+  const logDir = generic || env.FOREMAN_OUT ? genericLogDirOf(env) : dir;
   const logFile = path.join(logDir, `${id}.log`);
   try {
     fs.mkdirSync(logDir, { recursive: true });
     sweepRunsDir(logDir);
     const fd = fs.openSync(logFile, "a");
-    const childEnv = { ...env, FOREMAN_TEST_RUN_ID: id, FOREMAN_TEST_DETACHED: "1" };
+    const childEnv = { ...env, FOREMAN_TEST_RUN_ID: id, FOREMAN_TEST_DETACHED: "1", FOREMAN_TEST_LOG_FILE: logFile };
     if (generic) childEnv.FOREMAN_TEST_GENERIC = "1";
     delete childEnv.FOREMAN_TEST_DETACH;
     const child = spawn(process.execPath, [fileURLToPath(import.meta.url), ...argv], { detached: true, stdio: ["ignore", fd, fd], windowsHide: true, env: childEnv, cwd: process.cwd() });
@@ -1146,7 +1280,7 @@ async function main(rawArgv, env = process.env) {
   const id = detachedRun && RUN_ID.test(env.FOREMAN_TEST_RUN_ID ?? "") ? env.FOREMAN_TEST_RUN_ID : `${started.toString(36)}-${process.pid}`;
   // the started command must not see this run's detach settings (a nested wrapper run gets its own id)
   let runEnv = { ...env };
-  for (const k of ["FOREMAN_TEST_RUN_ID", "FOREMAN_TEST_DETACHED", "FOREMAN_TEST_DETACH", "FOREMAN_TEST_GENERIC", "FOREMAN_TEST_OUTER_RUN"]) delete runEnv[k];
+  for (const k of ["FOREMAN_TEST_RUN_ID", "FOREMAN_TEST_DETACHED", "FOREMAN_TEST_DETACH", "FOREMAN_TEST_GENERIC", "FOREMAN_TEST_OUTER_RUN", "FOREMAN_TEST_LOG_FILE"]) delete runEnv[k];
   if (generic) runEnv.FOREMAN_TEST_OUTER_RUN = id;
   const runsDir = runsDirOf(env);
   const historyDir = historyDirOf(env);
@@ -1158,6 +1292,7 @@ async function main(rawArgv, env = process.env) {
     started: new Date(started).toISOString(),
     mode: targeted ? "targeted" : "suite",
     state: lockDisabled(env) ? "running" : "waiting",
+    ...(detachedRun && env.FOREMAN_TEST_LOG_FILE ? { log: env.FOREMAN_TEST_LOG_FILE } : {}),
   };
   const recordFile = path.join(runsDir, `${id}.json`);
   const stopFile = path.join(runsDir, `${id}.stop`);
@@ -1222,7 +1357,7 @@ async function main(rawArgv, env = process.env) {
       fs.mkdirSync(historyDir, { recursive: true });
       const doneFile = path.join(historyDir, `${id}.done.json`);
       const tmp = path.join(historyDir, `.${id}.done.tmp`);
-      fs.writeFileSync(tmp, JSON.stringify({ id, exit: exitCode, ended: new Date(ended).toISOString(), waitedMs: (acquiredAt ?? ended) - started, ranMs: acquiredAt === undefined ? 0 : ended - acquiredAt }));
+      fs.writeFileSync(tmp, JSON.stringify({ id, exit: exitCode, ended: new Date(ended).toISOString(), waitedMs: (acquiredAt ?? ended) - started, ranMs: acquiredAt === undefined ? 0 : ended - acquiredAt, ...(record.log ? { log: record.log } : {}) }));
       fs.renameSync(tmp, doneFile);
     } catch {}
     for (const f of [recordFile, stopFile]) {
@@ -1259,6 +1394,16 @@ async function main(rawArgv, env = process.env) {
   for (const [s, h] of waitSignals) process.on(s, h);
   if (!lockDisabled(env)) {
     const waitMin = Number(env.FOREMAN_TEST_LOCK_WAIT_MINUTES) > 0 ? Number(env.FOREMAN_TEST_LOCK_WAIT_MINUTES) : 20;
+    // A caller with a per-call limit (FOREMAN_CALL_LIMIT_SECONDS, set by the harness for a child) must get an answer before the limit
+    // ends the call: the wait stops with margin max(60 s, limit/6) and the ticket stays parked for the same command to take again.
+    // A detached run outlives the call and never parks. Without the variable the wait is as before.
+    const callLimitS = detachedRun ? undefined : positiveNumber(env.FOREMAN_CALL_LIMIT_SECONDS);
+    const marginS = Math.max(positiveNumber(env.FOREMAN_TEST_CALL_MARGIN_SECONDS) ?? CALL_MARGIN_MIN_S, (callLimitS ?? 0) / 6);
+    const queueKey =
+      callLimitS === undefined
+        ? undefined
+        : createHash("sha256").update(JSON.stringify([fs.realpathSync(process.cwd()), record.mode, commandHash, env.FOREMAN_OUT ?? ""])).digest("hex");
+    const graceMs = positiveNumber(env.FOREMAN_TEST_PARKED_GRACE_MS) ?? PARKED_STALE_MS;
     try {
       release = await acquireLock(targeted ? path.join(path.dirname(lockPath(env)), "test-slots") : lockPath(env), {
         files: targeted ? slotPaths(env, targetedCfg.slots) : undefined,
@@ -1267,6 +1412,10 @@ async function main(rawArgv, env = process.env) {
         onHolder: (h) => (holder = h),
         shouldStop: () => stopRequested() || orphaned(),
         legacyMaxMs: maxMinutes * 60_000,
+        key: queueKey,
+        parkAt: callLimitS === undefined ? undefined : started + Math.max(0, callLimitS - marginS) * 1000,
+        graceMs,
+        onDrop: (reason) => process.stderr.write(`foreman_test_run: dropped a test-queue ticket: ${reason}\n`),
         id,
         command: record.command,
       });
@@ -1278,6 +1427,11 @@ async function main(rawArgv, env = process.env) {
         }
         process.stderr.write(stoppedLine);
         return 130;
+      }
+      if (e instanceof LockParked) {
+        if (e.reason === "no-progress") process.stderr.write(`foreman_test_run: gave up waiting for the test ${targeted ? "slot" : "lock"} after ${minutes(e.waitedMs)} min${e.holder && !targeted ? `; held by ${holderText(e.holder)}` : ""}\n`);
+        process.stderr.write(`foreman_test_run: still waiting for the test lock (queue position ${e.position} of ${e.total}); your place is kept, run the same command again\n`);
+        return 75;
       }
       if (!(e instanceof LockWaitTimeout)) throw e;
       if (limitMs !== undefined && Date.now() - started >= limitMs) {
