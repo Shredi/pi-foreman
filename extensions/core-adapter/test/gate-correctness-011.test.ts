@@ -182,3 +182,18 @@ for (const role of ["builder", "reviewer"] as const) {
     for (const line of ["git --git-dir=.git status", "git --work-tree=. status", "cat ./README.md", "cat /etc/./hostname"]) assert.ok(["silent", "allow"].includes(decide(line, role, "allow")), line);
   });
 }
+
+// Revision: non-literal values come from the parser's dynamicArgs; literal braces and an escaped `$` stay plain.
+const MORE_NONLITERAL_GIT = ["git --git-dir=${D} status", "git --git-dir=`pwd`/.git status", "git --work-tree=$((1+1)) status", "git --git-dir ${D} status"];
+const LITERAL_GIT = ["git --git-dir=./a{b}c status", String.raw`git --git-dir="./a\$b" status`, "git --work-tree ./a{b}c status"];
+for (const mode of ["allow", "judge"] as const) {
+  for (const role of ["builder", "reviewer"] as const) {
+    for (const line of MORE_NONLITERAL_GIT) test(`${line} (${role}, ${mode}): judged`, () => assert.ok(["judge", "block"].includes(decide(line, role, mode)), line));
+  }
+  for (const line of MORE_NONLITERAL_GIT) test(`${line} (main, ${mode}): judged`, () => assert.ok(["judge", "block"].includes(decideMain(line, mode)), line));
+}
+for (const role of ["builder", "reviewer"] as const) {
+  test(`literal brace and escaped dollar values inside the worktree stay plain (${role})`, () => {
+    for (const line of LITERAL_GIT) assert.ok(["silent", "allow"].includes(decide(line, role, "allow")), line);
+  });
+}
