@@ -6,7 +6,8 @@
 // The binding is the session marker, so a review launched with cwd = a worktree gets it too.
 // The rung-up path already carries the same lines in its handoff (ladder.ts handoffBlock), so an
 // entry that gets a handoff is skipped. Foreman side, in memory.
-import { ledgerLines } from "./ladder.ts";
+import { BRIEF_CLOSE, BRIEF_OPEN } from "./builderbrief.ts";
+import { HANDOFF_CLOSE, HANDOFF_OPEN, ledgerLines } from "./ladder.ts";
 import { occasionOf, type Occasion } from "./occasion.ts";
 import { failedItemIds, type VerdictFinding, type VerdictItem } from "./verdict.ts";
 
@@ -24,12 +25,35 @@ export function ledgerItemsBlock(ledger: string | null, task: string): string {
   return [LEDGER_ITEMS_OPEN, ...lines, LEDGER_ITEMS_CLOSE, ""].join("\n");
 }
 
-/** `text` without a leading ledger-items block (the one `ledgerItemsBlock` writes); the text itself when it starts with none. Trimmed. */
-export function stripLedgerBlock(text: string): string {
-  const t = text.trimStart();
-  if (!t.startsWith(LEDGER_ITEMS_OPEN)) return text.trim();
-  const end = t.indexOf(LEDGER_ITEMS_CLOSE);
-  return end < 0 ? text.trim() : t.slice(end + LEDGER_ITEMS_CLOSE.length).trim();
+const PROTECTED_OPEN = "Protected files (";
+
+/**
+ * Every block the harness puts in front of a builder's task text, each as its own module writes it: the rung-up handoff (ladder.ts), the explorer brief
+ * (builderbrief.ts), the ledger-items block and the protected-files line (this file). A block without its close marker is not a block.
+ */
+const LEADING_BLOCKS: readonly { open: string; close: string }[] = [
+  { open: HANDOFF_OPEN, close: HANDOFF_CLOSE },
+  { open: BRIEF_OPEN, close: BRIEF_CLOSE },
+  { open: LEDGER_ITEMS_OPEN, close: LEDGER_ITEMS_CLOSE },
+  { open: PROTECTED_OPEN, close: "\n" },
+];
+const TASK_PREFIX = "Task: ";
+
+/** `text` without the harness blocks in front of the brief (in any order; a leading `Task: ` of the child prompt is tolerated); the text itself, trimmed, when it starts with none. */
+export function stripLeadingBlocks(text: string): string {
+  let t = text.trimStart();
+  if (t.startsWith(TASK_PREFIX)) t = t.slice(TASK_PREFIX.length).trimStart();
+  for (let again = true; again;) {
+    again = false;
+    for (const b of LEADING_BLOCKS) {
+      if (!t.startsWith(b.open)) continue;
+      const end = t.indexOf(b.close, b.open.length);
+      if (end < 0) continue;
+      t = t.slice(end + b.close.length).trimStart();
+      again = true;
+    }
+  }
+  return t.trim();
 }
 
 const REVIEW_AGENTS = new Set(["reviewer"]);
@@ -63,8 +87,8 @@ const PROTECTED_PATHS = ["config/foreman.defaults.json", "package.json"];
  */
 function protectedLine(task: string): string {
   const cited = PROTECTED_PATHS.filter((p) => task.includes(p));
-  if (cited.length === 0) return "Protected files (package.json, config/*.json and the other write-ask paths): do not stage or commit them; the foreman stages and commits them.\n";
-  return `Protected files (${cited.join(", ")}): you may edit these, the task names them; do not git add or commit them, the foreman stages and commits them. If an edit is refused, say so in your report.\n`;
+  if (cited.length === 0) return `${PROTECTED_OPEN}package.json, config/*.json and the other write-ask paths): do not stage or commit them; the foreman stages and commits them.\n`;
+  return `${PROTECTED_OPEN}${cited.join(", ")}): you may edit these, the task names them; do not git add or commit them, the foreman stages and commits them. If an edit is refused, say so in your report.\n`;
 }
 
 /**

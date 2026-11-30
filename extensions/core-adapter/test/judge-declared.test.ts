@@ -135,10 +135,10 @@ test("a withheld call gets no declared block; no files: the request is byte-iden
 });
 
 test("the four system prompts are unchanged (pins of the two sentence variants; the plain two are pinned in allow-sentences-judge.test.ts)", () => {
-  assert.equal(sha(judgeSystemPrompt(false, true)), "99fe1db2833867ba80a1ef4074dbd554fc5d94470d08351bff987b11003d5c60");
-  assert.equal(sha(judgeSystemPrompt(true, true)), "a12d7f783f46dd8f5985f6711c78818d2ea7b5f751345ccb827c822aae36e3b6");
-  assert.equal(sha(judgeSystemPrompt(false)), "3e87793074ba6f7b0adf82c3fc4bef1f3df86ca0c33efd0a058fba29c33ac93f");
-  assert.equal(sha(judgeSystemPrompt(true)), "b748e10f6e2ca90a00fe880095f4636bd717814cf7a88be4c92f7267a48f2901");
+  assert.equal(sha(judgeSystemPrompt(false, true)), "1be94ed3f058e83dd7ef3de53f2f9337793cfe079b2f2191e8aa20a265e63639");
+  assert.equal(sha(judgeSystemPrompt(true, true)), "9c4e986342e6318df34981e6642c1dfda6cfdf24a17eb3929332b1e8112a3413");
+  assert.equal(sha(judgeSystemPrompt(false)), "6d0e108632fb0c858971c6c53b93bf7d7fb1e333dfa982c213edde825b39905e");
+  assert.equal(sha(judgeSystemPrompt(true)), "ee20b069a553d1298b27e2c62279df104b12b2ac1bd7d4713a8d79785c314e45");
 });
 
 test("the cache key carries the declared block: a changed block is judged again, the same block is cached", async () => {

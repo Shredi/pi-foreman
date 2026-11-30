@@ -243,15 +243,18 @@ export function ledgerLines(ledger: string | null, task: string): string[] {
   return pick.slice(0, LEDGER_LINES_MAX).map((i) => i.line);
 }
 
+export const HANDOFF_OPEN = "[pi-foreman rung-up handoff]";
+export const HANDOFF_CLOSE = "[end of handoff]";
+
 /** The block prepended to the strong launch's task. */
 export function handoffBlock(h: Handoff, ledger: string[]): string {
   const s = h.summary.length > HANDOFF_MAX ? `${h.summary.slice(0, HANDOFF_MAX)}\n[... cut at ${HANDOFF_MAX} characters; the full report is under the result path]` : h.summary || "(no output)";
   return [
-    `[pi-foreman rung-up handoff] The previous ${h.role} run ${h.runId} stopped (${h.cause}). Continue from its report; do not redo finished work.`,
+    `${HANDOFF_OPEN} The previous ${h.role} run ${h.runId} stopped (${h.cause}). Continue from its report; do not redo finished work.`,
     `Previous report:\n${s}`,
     ...(h.resultPath ? [`Full result: ${h.resultPath}`] : []),
     ...(ledger.length ? [`Ledger items:\n${ledger.join("\n")}`] : []),
-    "[end of handoff]",
+    HANDOFF_CLOSE,
     "",
   ].join("\n");
 }
