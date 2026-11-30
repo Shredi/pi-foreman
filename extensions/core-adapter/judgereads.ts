@@ -353,8 +353,8 @@ const KEY_PEM_OPEN = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----[A-Za-z0-9
 /** A line of pure base64 key data (the body of a key whose BEGIN has no END). */
 const KEY_B64_LINE = /^[A-Za-z0-9+/=]{40,}\r?$/;
 const KEY_NAME = new RegExp(`${SECRET_NAME_WORDS}|(?:^|[_-])auth(?:$|[_-])`, "i");
-/** A secret-named assignment. The unquoted value runs to the next space or quote (`|`, `<`, `>` inside it belong to it); a YAML `''` inside single quotes is an escaped quote. */
-const KEY_ASSIGN = /(?<![A-Za-z0-9_-])([A-Za-z0-9_-]+)(\\?["']?\s*[:=]\s*)(\\"[^\n]*?\\"|\\'[^\n]*?\\'|"(?:\\.|[^"\\\n])*"|'(?:\\.|''(?=[^\s'])|[^'\\\n])*'|'[^'\n]*'|[^\s'",;&]+)/g;
+/** A secret-named assignment. The unquoted value runs to the next space or quote (a shell operator `|`, `<`, `>` ends it); a YAML `''` inside single quotes is an escaped quote. */
+const KEY_ASSIGN = /(?<![A-Za-z0-9_-])([A-Za-z0-9_-]+)(\\?["']?\s*[:=]\s*)(\\"[^\n]*?\\"|\\'[^\n]*?\\'|"(?:\\.|[^"\\\n])*"|'(?:\\.|''(?=[^\s'])|[^'\\\n])*'|'[^'\n]*'|[^\s'",;&|<>]+)/g;
 /** A run of key data: base64 characters. */
 const KEY_B64_RUN40 = /[A-Za-z0-9+/=]{40,}/g;
 

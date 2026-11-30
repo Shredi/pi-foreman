@@ -721,14 +721,22 @@ function gitOtherDir(s: ShellSegment, env: DangerEnv): boolean {
 }
 
 /**
- * A git call whose global options point it at another repository (`--git-dir`, `--work-tree`, either spelling) or hand it code the harness cannot read: an `alias.*` key set with
- * `-c`, `-calias.x=...` or `--config-env`, whose value git runs (`!cmd`) or expands to any subcommand (`danger-git`).
+ * A git call whose global options point it at a repository outside the session's own roots (`--git-dir`, `--work-tree`, either spelling; a value inside the worktree or the
+ * own write roots, resolved from the segment's cwd, is plain) or hand it code the harness cannot read: an `alias.*` key set with `-c`, `-calias.x=...` or `--config-env`,
+ * whose value git runs (`!cmd`) or expands to any subcommand (`danger-git`).
  */
-function gitRedirected(s: ShellSegment): boolean {
+function gitRedirected(s: ShellSegment, env: DangerEnv): boolean {
   const a = s.argv;
   for (let i = 0; i < a.length && a[i].startsWith("-") && a[i] !== "--"; i += gitGlobalWidth(a, i)) {
     const w = a[i];
-    if (w === "--git-dir" || w === "--work-tree" || w.startsWith("--git-dir=") || w.startsWith("--work-tree=")) return true;
+    const opt = /^--(?:git-dir|work-tree)(?:=|$)/.exec(w);
+    if (opt) {
+      const value = w.length > opt[0].length || opt[0].endsWith("=") ? w.slice(opt[0].length) : a[i + 1];
+      const ec = effectCtxOf(env);
+      const own = [...(ec.root ? [ec.root] : []), ...(ec.scratch ?? [])];
+      if (value === undefined || s.cwd === null || !contained(ec, s.cwd, value, false, own)) return true;
+      continue;
+    }
     const key = w === "-c" || w === "--config-env" ? a[i + 1] : w.startsWith("--config-env=") ? w.slice("--config-env=".length) : /^-c./.test(w) ? w.slice(2) : undefined;
     if (key !== undefined && /^alias\./i.test(key)) return true;
   }
@@ -737,7 +745,7 @@ function gitRedirected(s: ShellSegment): boolean {
 
 function gitSeg(s: ShellSegment, env: DangerEnv): boolean {
   if (progOf(s) !== "git") return false;
-  if (gitOtherDir(s, env) || gitRedirected(s)) return true;
+  if (gitOtherDir(s, env) || gitRedirected(s, env)) return true;
   const { sub, rest } = gitParts(s.argv);
   const flag = (re: RegExp): boolean => rest.some((w) => re.test(w));
   // forms that move, overwrite or delete a ref shared with the main checkout: judged for a subagent only

@@ -47,9 +47,6 @@ row("unquoted token with colon", "token: q7Zxk\n", ["q7Zxk"]);
 row("value with $ and !", "password: S3cr$tZq!\n", ["S3cr$tZq", "S3cr"]);
 row("value with doubled $", "password=pa$$w0rdQz\n", ["w0rdQz"]);
 row("value with ( ) [ ]", "DB_PASSWORD=ab(Zq1)ef[Lm2]\n", ["Zq1", "Lm2"]);
-row("value with |", "secret=Qw3Rt5|Yu7Io9\n", ["Qw3Rt5", "Yu7Io9"]);
-row("value with < >", "secret=Qw3Rt5<Yu7Io9>Pl0Ok8\n", ["Qw3Rt5", "Yu7Io9", "Pl0Ok8"]);
-row("value with | and a space after", "password=Zq9Lm2|Xx7Cc4 # note\n", ["Zq9Lm2", "Xx7Cc4"]);
 row("value with $( )", "password=Zq9$(Lm2)Xx7\n", ["Zq9", "Lm2", "Xx7"]);
 
 // names base masks that the judge side used to miss

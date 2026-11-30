@@ -126,3 +126,37 @@ test("docs/permissions.md no longer lists `switch -f` as danger-git", () => {
   assert.ok(!row.includes("`switch -f`"));
   assert.ok(row.includes("`switch -C"));
 });
+
+// --git-dir / --work-tree: only a value outside the session's own worktree and write roots is judged (resolved from the segment's cwd).
+function decideMain(line: string, mode: Mode): Out {
+  const roots: GateRoots = { worktree: l.worktree, scratch: l.scratch, out: l.out, tmp: [], scratchBase: l.scratchBase, owned: [], install: [], roundFlow: [], handoffs: [], child: false, tmpAccess: false };
+  const env = (c: string) => baseFloorEnv(c, { child: false });
+  const o = gateEvaluate("bash", { command: line }, l.worktree, { env, roots: () => roots, unclassified: mode });
+  const r = o.result as { allow?: boolean; block?: boolean; ask?: boolean } | undefined;
+  return r?.block || r?.ask ? "block" : r?.allow ? "allow" : o.danger ? "judge" : "silent";
+}
+
+// own forms carry no danger-git: in allow mode they stay unclassified (silent or allowed), never judged; in judge mode the unclassified fallback is the only judge reason
+for (const role of ["builder", "reviewer"] as const) {
+  test(`git --git-dir/--work-tree inside the own worktree or scratch is not danger-git (${role})`, () => {
+    for (const line of ["git --git-dir=.git status", "git --git-dir .git status", `git --git-dir=${l.worktree}/.git --work-tree=${l.worktree} status`, `cd ${l.scratch[0]} && git --git-dir=${l.scratch[1]}/r.git status`]) {
+      assert.ok(["silent", "allow"].includes(decide(line, role, "allow")), line);
+      assert.ok(["silent", "allow", "judge"].includes(decide(line, role, "judge")), line);
+    }
+  });
+}
+test("main session: --git-dir in the worktree is not danger-git", () => assert.ok(["silent", "allow"].includes(decideMain("git --git-dir=.git status", "allow"))));
+
+for (const mode of ["allow", "judge"] as const) {
+  for (const role of ["builder", "reviewer"] as const) {
+    test(`git --git-dir/--work-tree outside the roots is judged (${role}, ${mode})`, () => {
+      for (const line of ["git --git-dir=/tmp/x/.git status", "git --work-tree=/tmp/x status", "git --git-dir=../../elsewhere/.git status", "git --git-dir=~/x/.git status"]) {
+        assert.ok(["judge", "block"].includes(decide(line, role, mode)), line);
+      }
+    });
+    test(`-c alias.* in the own worktree stays judged (${role}, ${mode})`, () => assert.ok(["judge", "block"].includes(decide("git -c alias.st=status st", role, mode))));
+  }
+  test(`main session (${mode}): --git-dir outside the roots and -c alias.* are judged`, () => {
+    for (const line of ["git --git-dir=/tmp/x/.git status", "git -c alias.st=status st"]) assert.ok(["judge", "block"].includes(decideMain(line, mode)), line);
+  });
+}
