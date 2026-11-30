@@ -28,6 +28,7 @@ import safe_ops
 from safe_ops import ActionError, Precondition, git_read, is_inside, read_args, redact, workspace_root
 
 PR_TIMEOUT = 30
+SHA_RE = re.compile(r"[0-9a-fA-F]{7,64}")
 BODY_CUT = 500
 MAX_LIST = 200
 MAX_FIND = 50
@@ -478,6 +479,9 @@ def finish_status(d):
     out["headRefName"] = s_or_none(d.get("headRefName"), 200)
     out["baseRef"] = s_or_none(d.get("baseRef"), 200)
     out["updatedAt"] = s_or_none(d.get("updatedAt"), 40)
+    if "mergeCommit" in d:  # additive: gh and glab only, a template host leaves it out
+        mc = d.get("mergeCommit")
+        out["mergeCommit"] = mc if isinstance(mc, str) and SHA_RE.fullmatch(mc) else None
     return out
 
 
@@ -489,7 +493,8 @@ def gh_status(d):
         "mergeable": "mergeable" if mer == "MERGEABLE" else "conflicting" if mer == "CONFLICTING" else "unknown",
         "reviewDecision": str(d.get("reviewDecision") or "").lower() or None,
         "headSha": d.get("headRefOid"), "headRefName": d.get("headRefName"), "baseRef": d.get("baseRefName"),
-        "updatedAt": d.get("updatedAt")})
+        "updatedAt": d.get("updatedAt"),
+        "mergeCommit": (d.get("mergeCommit") or {}).get("oid") if isinstance(d.get("mergeCommit"), dict) else None})
 
 
 def glab_status(d):
@@ -502,7 +507,8 @@ def glab_status(d):
         "mergeable": "mergeable" if ds == "mergeable" else "conflicting" if ds == "conflict" else "unknown",
         "reviewDecision": "review_required" if ds == "not_approved" else None,
         "headSha": d.get("sha"), "headRefName": d.get("source_branch"), "baseRef": d.get("target_branch"),
-        "updatedAt": d.get("updated_at")})
+        "updatedAt": d.get("updated_at"),
+        "mergeCommit": d.get("merge_commit_sha") or d.get("squash_commit_sha")})
 
 
 def gh_check(e):
@@ -754,7 +760,7 @@ def op_pr_status(req):
     rflag = repo_flag(host, repo, hostname)
     if host.kind == "gh":
         view = gh_view(host, root, number,
-                       "number,url,title,state,isDraft,mergeable,reviewDecision,headRefOid,headRefName,baseRefName,updatedAt",
+                       "number,url,title,state,isDraft,mergeable,reviewDecision,headRefOid,headRefName,baseRefName,updatedAt,mergeCommit",
                        rflag)
         out = gh_status(view)
         th = _status_threads(host, root, view)
@@ -1875,5 +1881,59 @@ def op_pr_attach(req):
     return {"action": "pr_attach", "number": number, **({"attach_requested": len(attach), "attach_partial": partial} if partial else {"attached": len(attach)}), "url": s_or_none(url, 1024)}
 
 
+# --------------------------------------------------- CI state of one commit (the close report's base CI line; report only)
+
+CI_RUNNING = ("queued", "in_progress", "waiting", "pending", "requested")
+CI_RED = ("failure", "timed_out", "action_required", "startup_failure")
+CI_CANCELLED = ("cancelled", "stale")
+
+
+def classify_check_runs(runs, total=None):
+    """`{state, failed, cancelled, total}` of GitHub check runs. Precedence: red, running, cancelled, green; none when there are no runs.
+    A run cancelled, stale, or completed without ever starting (no runner was assigned) is `cancelled`, not red."""
+    failed, cancelled, running, ok = [], [], 0, 0
+    for r in runs:
+        if not isinstance(r, dict):
+            continue
+        name = clean_text(r.get("name"), 80)[0] or "(unnamed)"
+        status, concl = str(r.get("status") or "").lower(), str(r.get("conclusion") or "").lower()
+        if status != "completed":
+            running += 1
+        elif concl in CI_RED:
+            failed.append(name)
+        elif concl in CI_CANCELLED or not r.get("started_at"):
+            cancelled.append(name)
+        else:
+            ok += 1
+    n = len(failed) + len(cancelled) + running + ok
+    state = "none" if n == 0 else "red" if failed else "running" if running else "cancelled" if cancelled else "green"
+    return {"state": state, "failed": failed[:MAX_NAMES], "cancelled": cancelled[:MAX_NAMES], "total": total if isinstance(total, int) and total >= n else n}
+
+
+def op_commit_ci(req):
+    """CI state of the commit `sha` (GitHub check runs). glab and template hosts answer `{state: "unsupported"}`."""
+    args, cfg, pr_host = _setup(req, ("sha", "repo", "host"))
+    sha = args.get("sha")
+    if not isinstance(sha, str) or not SHA_RE.fullmatch(sha):
+        raise _bad("sha must be a commit sha")
+    repo, hostname = arg_repo(args), arg_host(args)
+    root = workspace_root(req.get("cwd"))
+    host = None if isinstance(pr_host, dict) else resolve_host(pr_host, "status", root)
+    if host is None or host.kind != "gh":
+        return {"action": "commit_ci", "state": "unsupported", "sha": sha.lower(), "failed": [], "cancelled": [], "total": 0}
+    hostname = fallback_host(cfg, host, repo, hostname)
+    api_host = hostname if repo or hostname else derived_api_host(cfg, host, root)
+    path = "repos/%s/commits/%s/check-runs" % (repo, sha) if repo else "repos/{owner}/{repo}/commits/%s/check-runs" % sha
+    extra = ["--hostname", api_host] if api_host else []
+    code, out, err = run_host([host.program, "api", "--method", "GET"] + extra + [path, "-f", "per_page=100"], root)
+    d = host_json(host, code, out, err, "commit_ci")
+    runs = d.get("check_runs") if isinstance(d, dict) else None
+    if not isinstance(runs, list):
+        raise ActionError("pr_host_failed", "%s: printed no check_runs list" % host.label)
+    res = classify_check_runs(runs, d.get("total_count"))
+    res.update({"action": "commit_ci", "sha": sha.lower()})
+    return res
+
+
 OPS = {"pr_create": op_pr_create, "pr_status": op_pr_status, "pr_checks": op_pr_checks, "pr_comments": op_pr_comments,
-       "pr_repo": op_pr_repo, "pr_find": op_pr_find, "pr_batch": op_pr_batch, "pr_draft": op_pr_draft, "pr_label": op_pr_label, "pr_body": op_pr_body, "pr_attach": op_pr_attach}
+       "pr_repo": op_pr_repo, "pr_find": op_pr_find, "pr_batch": op_pr_batch, "pr_draft": op_pr_draft, "pr_label": op_pr_label, "pr_body": op_pr_body, "pr_attach": op_pr_attach, "commit_ci": op_commit_ci}

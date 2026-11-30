@@ -42,10 +42,11 @@ function prunedClosed(e: SessionEntry): boolean {
 
 /**
  * Local registry entries (never a `machine` one) whose cwd is inside `target`: one that is not closed or failed, or that
- * `prune` closed, refuses the remove (`in_use`). Else the archive folder: the newest closed entry's `<handoff>/workflow`
+ * `prune` closed, refuses the remove (`in_use`); the calling session's own entry (`child` is one of `selfIds`: its intercom id or Pi
+ * session id) never counts, as `in_use_by` in foreman_close.py skips the closing `sid`. Else the archive folder: the newest closed entry's `<handoff>/workflow`
  * (the self-finish archive uses the same folder), or with no entry a fixed folder per worktree in the state dir.
  */
-export function worktreeArchivePlan(agentDir: string, target: string): WorktreeArchivePlan {
+export function worktreeArchivePlan(agentDir: string, target: string, selfIds: readonly string[] = []): WorktreeArchivePlan {
   const root = real(target);
   try {
     const r = JSON.parse(fs.readFileSync(registryFile(agentDir), "utf8")) as { sessions?: unknown };
@@ -55,6 +56,7 @@ export function worktreeArchivePlan(agentDir: string, target: string): WorktreeA
   }
   const mine = readRegistry(agentDir).sessions.filter((e) => e.machine === undefined && typeof e.cwd === "string" && e.cwd !== "" && inside(root, real(e.cwd)));
   for (const e of mine) {
+    if (selfIds.includes(e.child)) continue;
     if ((e.status !== "closed" && e.status !== "failed") || prunedClosed(e)) return { kind: "in_use", label: e.label };
   }
   const closed = mine.filter((e) => e.status === "closed" && typeof e.handoff === "string" && path.isAbsolute(e.handoff));

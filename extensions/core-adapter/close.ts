@@ -32,6 +32,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { get } from "./config.ts";
+import type { SafeOpOutcome } from "./safeops.ts";
 import { workspaceOf } from "./python.ts";
 import { realDeep, under } from "./triage.ts";
 import { intercomInbound } from "./intercomguard.ts";
@@ -253,6 +254,8 @@ export interface CloseReport {
   handover: { path: string; reason: string }[];
   /** `CLOSE: ready|open`. */
   closeLine: string;
+  /** The `base CI on ...` line of the report, when the close looked up the CI state of the round's merge commit (report only). */
+  baseCiLine?: string;
 }
 
 /** A close.json / `--json` object as a CloseReport; null when it has no boolean `ready`. */
@@ -266,19 +269,73 @@ export function parseCloseReport(raw: unknown): CloseReport | null {
   });
   const first = Array.isArray(o.lines) && typeof o.lines[0] === "string" ? o.lines[0].trim() : "";
   const closeLine = /^CLOSE: (ready|open)$/.test(first) ? first : `CLOSE: ${o.ready ? "ready" : "open"}`;
-  return { ready: o.ready, removed: Array.isArray(o.removed) ? o.removed.length : 0, handover, closeLine };
+  const baseCi = Array.isArray(o.lines) ? o.lines.find((l): l is string => typeof l === "string" && l.startsWith("base CI on ")) : undefined;
+  return { ready: o.ready, removed: Array.isArray(o.removed) ? o.removed.length : 0, handover, closeLine, ...(baseCi ? { baseCiLine: baseCi.trim() } : {}) };
 }
 
 /** scripts/foreman_close.py args for `/foreman close`; `--trusted-project` only for a trusted project (as /sync). */
-export function closeReportArgs(o: { sessionId: string; stateDir: string; cwd: string; file: string; trusted: boolean }): string[] {
+export function closeReportArgs(o: { sessionId: string; stateDir: string; cwd: string; file: string; trusted: boolean; baseCi?: BaseCi }): string[] {
   const args = ["--session", o.sessionId, "--state", o.stateDir, "--cwd", o.cwd, "--result", o.file, "--json"];
   if (o.trusted) args.push("--trusted-project");
+  if (o.baseCi) args.push("--base-ci", JSON.stringify(o.baseCi));
   return args;
 }
 
-/** The CLOSE line and one `handover: <path> — <reason>` line per handover. */
+/** The CI state of a round's merge commit as `foreman_close.py --base-ci` takes it. */
+export interface BaseCi {
+  state: "green" | "red" | "running" | "cancelled" | "none" | "unsupported" | "error";
+  sha?: string;
+  pr?: number;
+  failed?: string[];
+  cancelled?: string[];
+  /** For `error`: why the lookup failed. */
+  reason?: string;
+}
+
+/** Each lookup of the base CI line gets this long; the line is report only, so a slow host never stalls the close. */
+export const BASE_CI_TIMEOUT_MS = 20_000;
+
+export interface BaseCiDeps {
+  run: (op: "pr_find" | "pr_status" | "commit_ci", args: Record<string, unknown>, timeoutMs: number) => Promise<SafeOpOutcome>;
+  /** `git <args>` in the session's worktree; stdout trimmed, null on any failure. */
+  git: (args: string[]) => Promise<string | null>;
+}
+
+const STATES = new Set(["green", "red", "running", "cancelled", "none", "unsupported"]);
+const failure = (o: SafeOpOutcome): string => (o.kind === "ran" ? "bad answer" : o.message).replace(/\s+/g, " ").slice(0, 120);
+const names = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string").slice(0, 10) : []);
+
+/**
+ * The CI state on the merge commit of the session branch's merged pull request; undefined when there is no merged PR (no line).
+ * Once a merged PR was found, any failure is `error` with its reason ("not checked"): the result never blocks the close.
+ */
+export async function lookupBaseCi(d: BaseCiDeps): Promise<BaseCi | undefined> {
+  let pr: number | undefined;
+  try {
+    const branch = await d.git(["symbolic-ref", "--quiet", "--short", "HEAD"]);
+    if (!branch) return undefined;
+    const found = await d.run("pr_find", { head: branch, state: "all" }, BASE_CI_TIMEOUT_MS);
+    if (found.kind !== "ran" || !Array.isArray(found.result.prs)) return undefined;
+    const merged = (found.result.prs as Record<string, unknown>[]).find((p) => p.state === "merged" && p.headRefName === branch && typeof p.number === "number");
+    if (!merged) return undefined;
+    pr = merged.number as number;
+    const st = await d.run("pr_status", { number: pr }, BASE_CI_TIMEOUT_MS);
+    if (st.kind !== "ran") return { state: "error", pr, reason: `pr_status failed: ${failure(st)}` };
+    const sha = st.result.mergeCommit;
+    if (typeof sha !== "string" || !sha) return { state: "error", pr, reason: "the host reported no merge commit" };
+    const ci = await d.run("commit_ci", { sha }, BASE_CI_TIMEOUT_MS);
+    if (ci.kind !== "ran") return { state: "error", pr, sha, reason: `CI lookup failed: ${failure(ci)}` };
+    const state = ci.result.state;
+    if (typeof state !== "string" || !STATES.has(state)) return { state: "error", pr, sha, reason: "bad CI answer" };
+    return { state: state as BaseCi["state"], pr, sha, failed: names(ci.result.failed), cancelled: names(ci.result.cancelled) };
+  } catch (e) {
+    return pr === undefined ? undefined : { state: "error", pr, reason: `lookup failed: ${e instanceof Error ? e.message.slice(0, 100) : "error"}` };
+  }
+}
+
+/** The CLOSE line, the base CI line when there is one, and one `handover: <path> — <reason>` line per handover. */
 export function closeReportLines(r: CloseReport): string[] {
-  return [r.closeLine, ...r.handover.map((h) => `handover: ${h.path}${h.reason ? ` — ${h.reason}` : ""}`)];
+  return [r.closeLine, ...(r.baseCiLine ? [r.baseCiLine] : []), ...r.handover.map((h) => `handover: ${h.path}${h.reason ? ` — ${h.reason}` : ""}`)];
 }
 
 /** The session's close.json, or null (missing, unreadable, not a report). */

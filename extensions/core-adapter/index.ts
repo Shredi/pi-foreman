@@ -245,7 +245,7 @@ import { addonPresent, formatWaits, readAddonTasks, readOwnAddonTasks, wakingBgT
 import { registerWait, waitLimits } from "./wait.ts";
 import { CRITICAL_WAIT_SECONDS, criticalReason, explorerOnly, narrowTasks, overrideAvailability, overrideDeclinedReason, overrideHint, overrideShape, overrideSpec, overrideUnavailableReason, takePressureOverride, taskHash, PRESSURE_FIXTURE_ENV, PressureSampler, pressurePath, pressureStatusLine, queuedReason, readPressure, sampleSecondsOf, type PressureState } from "./pressure.ts";
 import { dedupeNotices, dedupeOn, detachedLaunchLine, dropAsyncGuidance, holdCap, LaunchBatch, launchWaitMode, openRequestLine, launchWaitText, LaunchWaits, noticeRuns, REPEAT_KEY_PREFIX, REPEAT_REFUSAL_ERROR, REPEAT_STOP_REASONS, runEndOf, SUPERVISOR_SURFACED_EVENT } from "./launchwait.ts";
-import { HANDOFF_DIR_ENV, REMOTE_PARENT_ENV, closeReportArgs, parentIntercomId, mergeNotifier, outboxSend, parseCloseReport, readCloseJson, registerClose, syncCommand } from "./close.ts";
+import { HANDOFF_DIR_ENV, REMOTE_PARENT_ENV, closeReportArgs, lookupBaseCi, parentIntercomId, mergeNotifier, outboxSend, parseCloseReport, readCloseJson, registerClose, syncCommand } from "./close.ts";
 import { mergedReturn, realGit } from "./returntobase.ts";
 import { worktreeArchivePlan } from "./worktreearchive.ts";
 import { samePath, selfFinish, spawnDetached, verifiedMergeFor, worktreeRoot as containingWorktree } from "./selffinish.ts";
@@ -2595,7 +2595,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     return { ...(ops && typeof ops === "object" ? (ops as Record<string, unknown>) : {}), prHost: get(s.config.config, "tools.prHost") ?? "auto", ...("hosts" in h ? { githubHosts: h.hosts } : {}) };
   }
 
-  function prRun(s: Session, cwd: string, op: PrOp, args: Record<string, unknown>, timeoutMs?: number) {
+  function prRun(s: Session, cwd: string, op: PrOp | "commit_ci", args: Record<string, unknown>, timeoutMs?: number) {
     return runSafeOp({ python: pyPath(s), script: path.join(PKG_ROOT, "scripts", "safe_ops.py"), op, args, cwd, config: prOpsConfig(s), env: Object.fromEntries(Object.entries(process.env).filter((e): e is [string, string] => typeof e[1] === "string")), spawner, timeoutMs });
   }
 
@@ -7292,7 +7292,11 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       const target = path.resolve(ctx.cwd, raw);
       return verifiedMergeFor({ run: (op, args, timeoutMs) => prRun(s, target, op, args, timeoutMs), git: async (args) => (await git(target, args))?.trim() || null });
     },
-    workflowArchive: (ctx, raw) => worktreeArchivePlan(piAgentDir(process.env, os.homedir()), path.resolve(ctx.cwd, raw)),
+    workflowArchive: (ctx, raw) => {
+      const agentDir = piAgentDir(process.env, os.homedir());
+      const sid = ctx.sessionManager.getSessionId();
+      return worktreeArchivePlan(agentDir, path.resolve(ctx.cwd, raw), [sid, intercomIdOf(process.env, agentDir, sid)]);
+    },
     spawner,
     env: () => Object.fromEntries(Object.entries(process.env).filter((e): e is [string, string] => typeof e[1] === "string")),
   });
@@ -8504,7 +8508,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   /** scripts/foreman_close.py report + cleanup for `/foreman close` (`## Close` into `file`); close.json as fallback. */
   async function closeReport(s: Session, ctx: ExtensionContext, file: string): Promise<CloseReport | null> {
     const stateDir = path.join(s.agentDir, "pi-foreman", "state");
-    const args = closeReportArgs({ sessionId: s.id, stateDir, cwd: s.cwd, file, trusted: safeTrusted(ctx) });
+    const baseCi = await lookupBaseCi({ run: (op, a, timeoutMs) => prRun(s, s.cwd, op, a, timeoutMs), git: async (a) => (await git(s.cwd, a))?.trim() || null }).catch(() => undefined);
+    const args = closeReportArgs({ sessionId: s.id, stateDir, cwd: s.cwd, file, trusted: safeTrusted(ctx), ...(baseCi ? { baseCi } : {}) });
     const r = await runScript(s, "foreman_close.py", args, 600_000);
     try {
       const parsed = parseCloseReport(JSON.parse(r.text));
