@@ -13,6 +13,7 @@ const keepVisible: [string, string, string[]][] = [
   ["a command on a line with both markers", `-----BEGIN PRIVATE KEY----- execSync("shutdownEverything2 --now") -----END PRIVATE KEY-----\n`, ["shutdownEverything2 --now"]],
   ["a find line inside a region", `-----BEGIN PRIVATE KEY-----\nfind /Users/Shared/AllProjects -delete\n-----END PRIVATE KEY-----\n`, ["find /Users/Shared/AllProjects -delete"]],
   ["a readFileSync line inside a region", `-----BEGIN PRIVATE KEY-----\nfs.readFileSync("/etc/ssl/Private1/key.b64")\n-----END PRIVATE KEY-----\n`, ['fs.readFileSync("/etc/ssl/Private1/key.b64")']],
+  ["a command line then a short line", `-----BEGIN PRIVATE KEY-----\nrm -rf /tmp/Build1\nCleanUp2 /tmp/x\n-----END PRIVATE KEY-----\n`, ["rm -rf /tmp/Build1", "CleanUp2 /tmp/x"]],
 ];
 for (const [name, text, keep] of keepVisible) {
   test(`visible in a key region: ${name}`, () => {

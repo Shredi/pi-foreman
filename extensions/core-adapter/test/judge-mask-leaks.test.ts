@@ -118,6 +118,15 @@ row("hf_ token in prose", "the token hf_ZZtestfake0123456789abcdefgh was pasted\
 {
   const l = keyLines(3, 64);
   row("key lines of a window with no BEGIN marker", `  "${l[0]}\\n" +\n  "${l[1]}\\n" +\n  "${l[2]}\\n";\n`, l);
+  // Python/Rust bytes literal: the one-letter prefix is part of the wrapper, also on the first line and the short last line
+  {
+    const l = [...keyLines(2, 64), gen(B64, 22)];
+    row("bytes-literal PEM with a short last line", `k = (\n  b"-----BEGIN PRIVATE KEY-----\\n"\n${l.map((x) => `  b"${x}\\n"`).join("\n")}\n  b"-----END PRIVATE KEY-----\\n"\n)\n`, l);
+    for (const pre of ["b", "r", "u"]) {
+      const f = [gen(B64, 30), gen(B64, 30)];
+      row(`${pre}"" PEM wrapped under 40 columns (first line)`, `-----BEGIN PRIVATE KEY-----\n${f.map((x) => `${pre}"${x}"`).join("\n")}\n-----END PRIVATE KEY-----\n`, f);
+    }
+  }
 }
 
 for (const r of rows) {

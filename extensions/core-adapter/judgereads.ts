@@ -386,7 +386,9 @@ const KEY_B64_MIX = /[A-Z0-9+=]/;
 /** The END marker right after a run (an escaped `\\n` may sit between). */
 const KEY_END_AHEAD = /(?:\\[nr])*-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----/y;
 /** A key line is the run plus quoting and wrapper only: no letters outside the run (an escaped `\\n` aside), so a path or command on the line is not key data. */
-const keyLineBare = (l: string, at: number, len: number): boolean => /^[^A-Za-z]*$/.test((l.slice(0, at) + l.slice(at + len)).replace(/\\[nr]/g, ""));
+const keyLineBare = (l: string, at: number, len: number): boolean =>
+  // a one-letter string prefix directly before the quote (`b"…"`, `r"…"`, `u"…"`) is part of the wrapper
+  /^[^A-Za-z]*$/.test((l.slice(0, at).replace(/(?<![A-Za-z0-9])[A-Za-z](?=["']$)/, "") + l.slice(at + len)).replace(/\\[nr]/g, ""));
 const KEY_LEAD = /^[^A-Za-z0-9]*/;
 
 /** The wrapper of a key line: the text before and after its base64 run, digits collapsed so `cat -n` numbers match. */
@@ -449,7 +451,7 @@ function maskPemRegion(region: string, R: string): string {
         let best: RegExpExecArray | undefined;
         KEY_B64_RUN.lastIndex = 0;
         for (let m = KEY_B64_RUN.exec(l); m; m = KEY_B64_RUN.exec(l)) if (!best || m[0].length > best[0].length) best = m;
-        if (best && best[0].length >= (boot ? 12 : 4) && KEY_B64_MIX.test(best[0]) && keyLineBare(l, best.index, best[0].length) && (boot || keyWrapper(l, best.index, best[0].length) === prevWrap)) {
+        if (best && best[0].length >= (boot ? 12 : 4) && KEY_B64_MIX.test(best[0]) && (boot ? keyLineBare(l, best.index, best[0].length) : keyWrapper(l, best.index, best[0].length) === prevWrap)) {
           prevWrap = keyWrapper(l, best.index, best[0].length);
           return l.slice(0, best.index) + R + l.slice(best.index + best[0].length);
         }
