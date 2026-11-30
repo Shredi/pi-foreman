@@ -1,8 +1,10 @@
 #!/usr/bin/env node
 // Judge bench: the real judge path (Classifier.judge -> registry.complete) over bench/judge-corpus/corpus.jsonl, per model, through Pi's model registry.
-// Usage: node scripts/judge_bench.mjs --model provider/id [--model provider/id ...] [--limit N] [--corpus file] [--thinking low] [--timeout-ms N]
+// Usage: node scripts/judge_bench.mjs --model provider/id [--model provider/id ...] [--limit N] [--ids id,id] [--ids-file file] [--corpus file] [--thinking low] [--timeout-ms N]
 //        [--concurrency N] [--json file] [--pi-root dir] [--headless] [--validate]
 // The first model is the baseline of the pass bar (Sonnet); later models are compared against it. It calls real models (cost): run it on purpose.
+// --ids / --ids-file (one id per line, # comments) run only those rows (private rows included, corpus order kept; an unknown id is an error); --limit applies after.
+// The JSON keeps the judge's reason per row (judgeReason); a row without provider usage keeps the chars/4 estimate (estimated: true, summed as estInput/estOutput, shown with ~).
 // --validate checks the corpus format only and calls no model. Output: a short table on stdout, the JSON report in --json (default $FOREMAN_OUT or the temp dir).
 // Standalone, the registry is built from Pi's ModelRuntime with the agent dir's auth.json and models.json; a provider that an extension registers (claude-bridge)
 // is not in it and a --model that does not resolve fails before any call. --headless runs the bench inside a headless pi (hidden /judge-bench command of the
