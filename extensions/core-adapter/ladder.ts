@@ -42,6 +42,7 @@
 // The live rung: `live` holds each role's model of its latest launch (single, tasks, chain,
 // parallel). A climb starts from that model; when it already is the strong rung there is no
 // rung_up, the trace records `rung_top {role, model, reason}` and the launch proceeds unchanged.
+import { HANDOFF_CLOSE, HANDOFF_OPEN, neutraliseMarkers } from "./blockmarkers.ts";
 import { get, type Json } from "./config.ts";
 import { splitLevel, type Tier } from "./launchmodel.ts";
 import type { RunEnd } from "./launchwait.ts";
@@ -243,17 +244,16 @@ export function ledgerLines(ledger: string | null, task: string): string[] {
   return pick.slice(0, LEDGER_LINES_MAX).map((i) => i.line);
 }
 
-export const HANDOFF_OPEN = "[pi-foreman rung-up handoff]";
-export const HANDOFF_CLOSE = "[end of handoff]";
+export { HANDOFF_CLOSE, HANDOFF_OPEN };
 
 /** The block prepended to the strong launch's task. */
 export function handoffBlock(h: Handoff, ledger: string[]): string {
-  const s = h.summary.length > HANDOFF_MAX ? `${h.summary.slice(0, HANDOFF_MAX)}\n[... cut at ${HANDOFF_MAX} characters; the full report is under the result path]` : h.summary || "(no output)";
+  const s = neutraliseMarkers(h.summary.length > HANDOFF_MAX ? `${h.summary.slice(0, HANDOFF_MAX)}\n[... cut at ${HANDOFF_MAX} characters; the full report is under the result path]` : h.summary || "(no output)");
   return [
-    `${HANDOFF_OPEN} The previous ${h.role} run ${h.runId} stopped (${h.cause}). Continue from its report; do not redo finished work.`,
+    `${HANDOFF_OPEN} The previous ${h.role} run ${neutraliseMarkers(h.runId)} stopped (${neutraliseMarkers(h.cause)}). Continue from its report; do not redo finished work.`,
     `Previous report:\n${s}`,
-    ...(h.resultPath ? [`Full result: ${h.resultPath}`] : []),
-    ...(ledger.length ? [`Ledger items:\n${ledger.join("\n")}`] : []),
+    ...(h.resultPath ? [`Full result: ${neutraliseMarkers(h.resultPath)}`] : []),
+    ...(ledger.length ? [`Ledger items:\n${neutraliseMarkers(ledger.join("\n"))}`] : []),
     HANDOFF_CLOSE,
     "",
   ].join("\n");

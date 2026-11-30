@@ -6,13 +6,12 @@
 // The binding is the session marker, so a review launched with cwd = a worktree gets it too.
 // The rung-up path already carries the same lines in its handoff (ladder.ts handoffBlock), so an
 // entry that gets a handoff is skipped. Foreman side, in memory.
-import { BRIEF_CLOSE, BRIEF_OPEN } from "./builderbrief.ts";
-import { HANDOFF_CLOSE, HANDOFF_OPEN, ledgerLines } from "./ladder.ts";
+import { BRIEF_CLOSE, BRIEF_OPEN, HANDOFF_CLOSE, HANDOFF_OPEN, LEDGER_ITEMS_CLOSE, LEDGER_ITEMS_OPEN_PREFIX, neutraliseMarkers } from "./blockmarkers.ts";
+import { ledgerLines } from "./ladder.ts";
 import { occasionOf, type Occasion } from "./occasion.ts";
 import { failedItemIds, type VerdictFinding, type VerdictItem } from "./verdict.ts";
 
-const LEDGER_ITEMS_OPEN = "[pi-foreman ledger items] The ledger text of the items this task cites; it is the contract.";
-const LEDGER_ITEMS_CLOSE = "[end of ledger items]";
+const LEDGER_ITEMS_OPEN = `${LEDGER_ITEMS_OPEN_PREFIX} The ledger text of the items this task cites; it is the contract.`;
 const CITES = /\bitems?\s+(?:\d+|V)\b|#\d+\b/i;
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
@@ -22,7 +21,7 @@ export function ledgerItemsBlock(ledger: string | null, task: string): string {
   if (!CITES.test(task)) return "";
   const lines = ledgerLines(ledger, task);
   if (lines.length === 0) return "";
-  return [LEDGER_ITEMS_OPEN, ...lines, LEDGER_ITEMS_CLOSE, ""].join("\n");
+  return [LEDGER_ITEMS_OPEN, ...lines.map(neutraliseMarkers), LEDGER_ITEMS_CLOSE, ""].join("\n");
 }
 
 const PROTECTED_OPEN = "Protected files (";
@@ -143,7 +142,7 @@ export function applyLedgerItems(input: Record<string, unknown>, ledger: string 
       const lt = pk ? pk.text : ledger;
       const lp = pk ? pk.path : ledgerPath;
       let block = skip.has(e) ? "" : role === "builder" ? ledgerItemsBlock(lt, e.task) : reviewLedgerBlock(lt, e.task, lp, allowedOf?.(e));
-      if (block && pk?.notice) block = block.replace(/\n/, `\n${pk.notice}\n`);
+      if (block && pk?.notice) block = block.replace(/\n/, () => `\n${neutraliseMarkers(pk.notice ?? "")}\n`);
       // the critic questions go into every reviewer task (a rung-up handoff entry included), after the ledger block
       const cb = role === "builder" ? "" : criticBlock(critic);
       const rr = typeof reReview === "function" ? reReview(e) : reReview;
