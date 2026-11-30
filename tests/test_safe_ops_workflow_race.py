@@ -84,3 +84,23 @@ class WorkflowRaceTest(ArchiveBase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class WorkflowArchiveFreshTest(ArchiveBase):
+    def test_reused_old_archive_folder_gets_a_fresh_mtime(self):
+        import os
+        import time
+        put(self.wt, ".workflow/ledger.md", "x\n")
+        state = self.tmp / "state"
+        self.dest = state / "workflow-archive" / "wt"
+        self.dest.mkdir(parents=True)
+        old = time.time() - 90 * 86400
+        os.utime(str(self.dest), (old, old))
+        chk = safe_ops.check_worktree(str(self.wt), str(self.wt), safe_ops.ops_config(None),
+                                      top_level=(".workflow",), archive_workflow=True)
+        safe_ops.archive_before_remove(chk, str(self.dest))
+        self.assertGreater(os.lstat(str(self.dest)).st_mtime, time.time() - 3600)
+        sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+        import foreman_close as fcl
+        self.assertEqual(fcl.prune_archives(str(state)), 0)
+        self.assertTrue(self.dest.exists())

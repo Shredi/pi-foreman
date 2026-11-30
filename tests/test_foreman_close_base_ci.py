@@ -97,7 +97,7 @@ class PruneArchivesTest(tc.Base):
         os.utime(str(self.root / "lnk"), (self.now - 40 * 86400,) * 2, follow_symlinks=False)
         self.assertEqual(fcl.prune_archives(str(self.state), self.now), 1)
         self.assertFalse(os.path.lexists(str(self.root / "lnk")))
-        self.assertEqual((outside / "keep.txt").read_text(), "k\n")
+        self.assertEqual((outside / "keep.txt").read_text(encoding="utf-8"), "k\n")
 
     def test_a_link_inside_a_dir_is_not_followed(self):
         outside = self.tmp / "outside"
@@ -107,7 +107,7 @@ class PruneArchivesTest(tc.Base):
         os.symlink(str(outside), str(d / "lnk"))
         self.age(d, 40)
         self.assertEqual(fcl.prune_archives(str(self.state), self.now), 1)
-        self.assertEqual((outside / "keep.txt").read_text(), "k\n")
+        self.assertEqual((outside / "keep.txt").read_text(encoding="utf-8"), "k\n")
 
     def test_a_plain_file_is_kept(self):
         f = self.root / "stray.txt"

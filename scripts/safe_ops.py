@@ -1053,6 +1053,10 @@ def archive_before_remove(chk, dest):
         raise Precondition("worktree_dirty", "the .workflow/ archive left out: %s; nothing was removed" % ", ".join(res["leftOut"]))
     if before != after or not workflow_archivable(target):
         raise Precondition("worktree_dirty", "the .workflow/ folder changed while it was archived; nothing was removed")
+    try:
+        os.utime(dest, follow_symlinks=False)  # a reused folder must not look old to the archive prune
+    except (OSError, NotImplementedError):
+        pass
     if ".workflow/" not in chk["untracked"]:
         chk["untracked"].append(".workflow/")  # an ignored folder: still deleted before `git worktree remove`
     return {"dir": dest, "files": res["files"]}
