@@ -734,7 +734,8 @@ function gitRedirected(s: ShellSegment, env: DangerEnv): boolean {
       const value = w.length > opt[0].length || opt[0].endsWith("=") ? w.slice(opt[0].length) : a[i + 1];
       const ec = effectCtxOf(env);
       const own = [...(ec.root ? [ec.root] : []), ...(ec.scratch ?? [])];
-      if (value === undefined || s.cwd === null || !contained(ec, s.cwd, value, false, own)) return true;
+      // a non-literal value (variable, substitution, glob) names a path the harness cannot see: outside
+      if (value === undefined || /[$`*?[{]/.test(value) || s.cwd === null || !contained(ec, s.cwd, value, false, own)) return true;
       continue;
     }
     const key = w === "-c" || w === "--config-env" ? a[i + 1] : w.startsWith("--config-env=") ? w.slice("--config-env=".length) : /^-c./.test(w) ? w.slice(2) : undefined;

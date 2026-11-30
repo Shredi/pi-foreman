@@ -972,7 +972,7 @@ export const SECRET_GLOBS: readonly string[] = loadSecretGlobs();
 const SECRET_FILE = new RegExp(`(^|/)(${SECRET_GLOBS.map((g) => g.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, "[^/]*")).join("|")})$`, "i");
 
 /** A secret or key path (read or write), by the path alone. Bare names (no separator, no `~`) are not judged here. */
-const SECRET_EXTRA = /^\/+etc\/+(?:shadow|gshadow|master\.passwd|security\/opasswd)-?$|(^|\/)(\.config\/hub|\.config\/glab-cli|\.pi\/extensions\/pi-permission-system|\.claude\/\.credentials\.json|credentials(\.[^/]*)?|(?:User Data|Application Support|\.config)\/(?:[^/]+\/){1,3}(?:Network\/)?Cookies(?:-journal)?)(\/|$)/i;
+const SECRET_EXTRA = /^\/+(?:private\/+)?etc\/+(?:shadow|gshadow|master\.passwd|security\/opasswd)-?$|(^|\/)(\.config\/hub|\.config\/glab-cli|\.pi\/extensions\/pi-permission-system|\.claude\/\.credentials\.json|credentials(\.[^/]*)?|(?:User Data|Application Support|\.config)\/(?:[^/]+\/){1,3}(?:Network\/)?Cookies(?:-journal)?)(\/|$)/i;
 /** Every literal name `SECRET_DIRS`, `SECRET_EXTRA`, `.git/config` and the auth file compare a segment with (the win32 8.3 short-name fold reads a short name as one of these). */
 const SECRET_NAMES = [".ssh", ".gnupg", ".aws", ".azure", ".config", "gcloud", "gh", "hub", "glab-cli", ".kube", "config", ".docker", "config.json", ".git-credentials", ".netrc", "_netrc", ".npmrc", ".pypirc", ".git", "auth.json", ".claude", ".credentials.json", "credentials", ".pi", "agent", "extensions", "pi-permission-system", ".password-store", ".anthropic", ".m2", "settings.xml", "Library", "Keychains", ".local", "share", "keyrings", "Microsoft", "Credentials", "Protect", "Cookies", "User Data", "Application Support", "Network"];
 const ENV_FILE = /(^|\/)([^/]*\.env|\.env\.[^/]+)$/i;
@@ -1077,6 +1077,11 @@ export function secretPath(word: string, env: FloorEnv, read = false): FloorHit 
   // win32: a short-name segment (`.ssh` as `SSH~1`) that fits a secret name is judged as that name
   const shorts = pathLike ? shortNameSpellings(env.platform ?? process.platform, x, SECRET_NAMES) : [];
   if (!bad) bad = shorts.some((s) => GIT_CONFIG_FILE.test(s) || SECRET_DIRS.test(s) || SECRET_EXTRA.test(s));
+  // the lexically normalised path (`/etc/./shadow`, `/etc/../etc/shadow`, a relative `../../etc/shadow` from the segment's cwd) is judged as well
+  if (!bad && pathLike && !x.startsWith("~") && !/[$`]/.test(x)) {
+    const lex = x.startsWith("/") ? path.posix.normalize(x) : env.segCwd ? path.posix.resolve(slash(env.segCwd), x) : null;
+    if (lex !== null && lex !== x && SECRET_EXTRA.test(lex)) bad = true;
+  }
   if (!bad && pathLike) {
     for (const v of [x, ...shorts]) {
       const abs = expandWord(v, env);

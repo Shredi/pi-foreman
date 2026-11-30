@@ -160,3 +160,25 @@ for (const mode of ["allow", "judge"] as const) {
     for (const line of ["git --git-dir=/tmp/x/.git status", "git -c alias.st=status st"]) assert.ok(["judge", "block"].includes(decideMain(line, mode)), line);
   });
 }
+
+// Follow-up: lexically different spellings of a password-hash file, and non-literal --git-dir / --work-tree values.
+const SHADOW_SPELLINGS = ["cat /etc/./shadow", "cat /etc/../etc/shadow", "cat ./../../../../../../../../../../../../etc/shadow", "cat /private/etc/master.passwd", "cat /private/etc/shadow"];
+const NONLITERAL_GIT = [
+  "git --git-dir=$D status", `git --git-dir="$D" status`, "git --git-dir=$(pwd)/.git status", "git --git-dir $D status", `git --git-dir "$D" status`,
+  "git --work-tree=$D status", `git --work-tree="$D" status`, "git --work-tree=$(pwd) status", "git --work-tree $D status", "git --work-tree $(pwd) status",
+];
+for (const mode of ["allow", "judge"] as const) {
+  for (const line of SHADOW_SPELLINGS) {
+    for (const role of ["builder", "reviewer"] as const) test(`${line} (${role}, ${mode}): blocked`, () => assert.equal(decide(line, role, mode), "block"));
+    test(`${line} (main, ${mode}): blocked`, () => assert.equal(decideMain(line, mode), "block"));
+  }
+  for (const line of NONLITERAL_GIT) {
+    for (const role of ["builder", "reviewer"] as const) test(`${line} (${role}, ${mode}): judged`, () => assert.ok(["judge", "block"].includes(decide(line, role, mode)), line));
+    test(`${line} (main, ${mode}): judged`, () => assert.ok(["judge", "block"].includes(decideMain(line, mode)), line));
+  }
+}
+for (const role of ["builder", "reviewer"] as const) {
+  test(`harmless neighbours stay plain (${role})`, () => {
+    for (const line of ["git --git-dir=.git status", "git --work-tree=. status", "cat ./README.md", "cat /etc/./hostname"]) assert.ok(["silent", "allow"].includes(decide(line, role, "allow")), line);
+  });
+}
