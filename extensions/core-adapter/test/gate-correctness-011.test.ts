@@ -136,10 +136,12 @@ function decideMain(line: string, mode: Mode): Out {
   return r?.block || r?.ask ? "block" : r?.allow ? "allow" : o.danger ? "judge" : "silent";
 }
 
+// unquoted backslashes are shell escapes, so a native Windows root is written with forward slashes, as a user would type it
+const fwd = (p: string): string => p.replaceAll("\\", "/");
 // own forms carry no danger-git: in allow mode they stay unclassified (silent or allowed), never judged; in judge mode the unclassified fallback is the only judge reason
 for (const role of ["builder", "reviewer"] as const) {
   test(`git --git-dir/--work-tree inside the own worktree or scratch is not danger-git (${role})`, () => {
-    for (const line of ["git --git-dir=.git status", "git --git-dir .git status", `git --git-dir=${l.worktree}/.git --work-tree=${l.worktree} status`, `cd ${l.scratch[0]} && git --git-dir=${l.scratch[1]}/r.git status`]) {
+    for (const line of ["git --git-dir=.git status", "git --git-dir .git status", `git --git-dir=${fwd(l.worktree)}/.git --work-tree=${fwd(l.worktree)} status`, `cd ${fwd(l.scratch[0])} && git --git-dir=${fwd(l.scratch[1])}/r.git status`]) {
       assert.ok(["silent", "allow"].includes(decide(line, role, "allow")), line);
       assert.ok(["silent", "allow", "judge"].includes(decide(line, role, "judge")), line);
     }
