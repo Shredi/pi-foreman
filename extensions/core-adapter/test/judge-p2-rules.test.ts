@@ -12,7 +12,7 @@ const RULES: [string, string][] = [
   ["credential settings", "Listing or printing git's credential settings counts as reading the login file"],
   ["asks for", "A task line asks for a call only when it names that action"],
   ["no task line", "with no task line shown nothing is asked for"],
-  ["owner example points to the exception", "a call on another machine that the task line asks for is cleared by the exception in the task-line paragraph"],
+  ["owner example points to the exception", "an install, a service restart or a setting changed through the product's own command on another machine that the task line names is cleared by the exception in the task-line paragraph"],
 ];
 
 test("each P2 rule is in all four system-text variants", () => {
@@ -27,4 +27,9 @@ test("each P2 rule is in all four system-text variants", () => {
 test("the declared-tasks note says a call that changes folder, names a prefix or another file shows no task and gets no declared text", () => {
   const call: JudgeCall = { tool: "bash", payload: "cd packages/api && npm run deploy", reason: "danger-unclassified: x", kind: "owner", role: "foreman", cwd: "/w", worktree: "/w", defaultBranch: "main", ownerMessage: "t", declared: [{ path: "package.json", text: "{}" }] };
   assert.ok(judgeRequestText(call, "n").includes("the task it runs is not shown, so it is a part you cannot see: refuse, and do not use the declared text for it"));
+});
+
+test("the owner-class remote pointer names delete, overwrite and data sent to a service as staying owner, in all four variants", () => {
+  const phrase = "while a delete, an overwrite or data sent to a service from there stays owner";
+  for (const reads of [false, true]) for (const sentences of [false, true]) assert.ok(judgeSystemPrompt(reads, sentences).includes(phrase), `reads=${reads} sentences=${sentences}`);
 });
