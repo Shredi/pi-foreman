@@ -55,6 +55,9 @@ class BaseCiTest(tc.Base):
         self.assertEqual(sum(1 for x in rep["lines"] if x.startswith("CLOSE:")), 1)
 
 
+_NOFOLLOW = {"follow_symlinks": False} if os.utime in os.supports_follow_symlinks else {}
+
+
 class PruneArchivesTest(tc.Base):
     def setUp(self):
         super().setUp()
@@ -66,8 +69,8 @@ class PruneArchivesTest(tc.Base):
         t = self.now - days * 86400
         for d, dirs, files in os.walk(str(path)):
             for n in dirs + files:
-                os.utime(os.path.join(d, n), (t, t), follow_symlinks=False)
-        os.utime(str(path), (t, t), follow_symlinks=False)
+                os.utime(os.path.join(d, n), (t, t), **_NOFOLLOW)
+        os.utime(str(path), (t, t), **_NOFOLLOW)
 
     def make(self, name, days, rel="notes/a.md"):
         p = self.root / name / rel
@@ -89,12 +92,13 @@ class PruneArchivesTest(tc.Base):
         self.assertEqual(fcl.prune_archives(str(self.state), self.now), 0)
         self.assertTrue(d.exists())
 
+    @unittest.skipUnless(os.utime in os.supports_follow_symlinks, "os.utime cannot age a link itself on this platform")
     def test_a_link_is_unlinked_never_followed(self):
         outside = self.tmp / "outside"
         outside.mkdir()
         (outside / "keep.txt").write_text("k\n")
         os.symlink(str(outside), str(self.root / "lnk"))
-        os.utime(str(self.root / "lnk"), (self.now - 40 * 86400,) * 2, follow_symlinks=False)
+        os.utime(str(self.root / "lnk"), (self.now - 40 * 86400,) * 2, **_NOFOLLOW)
         self.assertEqual(fcl.prune_archives(str(self.state), self.now), 1)
         self.assertFalse(os.path.lexists(str(self.root / "lnk")))
         self.assertEqual((outside / "keep.txt").read_text(encoding="utf-8"), "k\n")

@@ -1054,7 +1054,8 @@ def archive_before_remove(chk, dest):
     if before != after or not workflow_archivable(target):
         raise Precondition("worktree_dirty", "the .workflow/ folder changed while it was archived; nothing was removed")
     try:
-        os.utime(dest, follow_symlinks=False)  # a reused folder must not look old to the archive prune
+        # dest is not a link here; follow_symlinks is unavailable for utime on some platforms (Windows)
+        os.utime(dest, **({"follow_symlinks": False} if os.utime in os.supports_follow_symlinks else {}))  # a reused folder must not look old to the archive prune
     except (OSError, NotImplementedError):
         pass
     if ".workflow/" not in chk["untracked"]:

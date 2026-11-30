@@ -82,10 +82,6 @@ class WorkflowRaceTest(ArchiveBase):
         self.assertIn(".workflow/", chk["untracked"])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class WorkflowArchiveFreshTest(ArchiveBase):
     def test_reused_old_archive_folder_gets_a_fresh_mtime(self):
         import os
@@ -104,3 +100,7 @@ class WorkflowArchiveFreshTest(ArchiveBase):
         import foreman_close as fcl
         self.assertEqual(fcl.prune_archives(str(state)), 0)
         self.assertTrue(self.dest.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()
