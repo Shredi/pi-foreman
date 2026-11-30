@@ -129,7 +129,7 @@ const CASES: [string, X, X][] = [
   // D222: `git -C <dir outside the read roots>` is danger-git (judged), prefix or not
   ["env X=1 git -C /outside stash push", "J", "R"],
   ["X=1 git -C /outside stash push", "J", "R"],
-  ["env X=1 git push", "A", "R"],
+  ["env X=1 git push", "J", "J"],
   ["X=1 touch /outside/f", "A", "R"],
   ["FOREMAN_SCRATCH=/opt git rebase -x 'git push' main", "J", "J"],
   ["env X=1 git status", "A", "A"],

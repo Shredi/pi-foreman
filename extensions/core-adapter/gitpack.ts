@@ -339,7 +339,7 @@ export interface PrPackDeps {
   env(): Record<string, string>;
   timeoutMs?: number;
   preflight?(ctx: ExtensionContext, op: string, callId: string, cwd?: string): Promise<{ block: true; reason: string } | undefined>;
-  /** The gate's push floors on a bare `git push` of the current branch: a reason to refuse, else null. */
+  /** The protected-branch check on the current branch (no push option or command text is read): a reason to refuse, else null. */
   pushRefusal(ctx: ExtensionContext, cwd?: string): Promise<string | null>;
 }
 
@@ -527,7 +527,7 @@ export function registerPrPack(pi: Pick<ExtensionAPI, "registerTool">, deps: PrP
             return failure(refusal.message, { decision: "pr_refused", reason: refusal.reason });
           }
           const push = await deps.pushRefusal(ctx, dir);
-          if (push) return failure(`pr_create: a push floor refuses pushing this branch (${push}); nothing was done.`, { decision: "push_refused" });
+          if (push) return failure(`pr_create: the protected-branch check refuses a pull request from this branch (${push}); nothing was done.`, { decision: "push_refused" });
           if (attachFiles.length > 0) {
             // the images go out only when the newest review of this head released them (a [pre-pr] PASS with the same attach list), whatever ceremony.reviewBeforePr says
             const named = headBranch(params.head);

@@ -45,7 +45,7 @@ const BOTH = [
 
 const BOTH_OUT = [
   "git fetch origin", "git fetch -u origin", "git fetch --all", "git pull", "git pull --rebase origin main", `git clone ${U}`, `git clone -b u ${U}`, `git clone -bu ${U}`, `git clone ${U} -- -u`, `git clone ${U} -- --upload-pack=./x`,
-  `git clone -c user.name=x ${U}`, "git push origin HEAD", "git push -u origin round/x",
+  `git clone -c user.name=x ${U}`,
   "git credential approve", "git credential reject", "git credential",
   // D2: documented limits, no entry
   "git submodule foreach 'git push'", "git bisect run ./t.sh", "git difftool -x ./x", "git -c alias.p=push p", "git ls-remote --upload-pack=./x origin", `git clone --template=./t ${U}`,
@@ -99,17 +99,18 @@ test("no built-in allow takes a dangerous line; fetch and own-branch push keep t
   assert.equal(deflt("git fetch origin"), "default-git-fetch");
   assert.equal(deflt("git push origin round/x"), "default-git-push");
   assert.equal(danger("git fetch origin", true), null);
-  assert.equal(danger("git push origin round/x", false), null);
+  // the push default allows the own branch before the judge-first list runs; the entry itself still names the line (JUDGE_FIRST danger-git-push)
+  assert.equal(danger("git push origin round/x", false), "danger-git-push");
 });
 
-test("floors keep precedence: a subagent's push and a protected push stay refused", () => {
+test("a subagent's push stays refused by the child floor; a push of main is no floor (the judge decides it)", () => {
   const fenv: FloorEnv = { cwd: wt, home: "/h/me", agentDir: "/h/me/.pi/agent", writeRoots: [wt, scr], protectedBranches: ["release"], currentBranch: () => "round/x", remoteHead: () => "trunk" };
   const floor = (line: string, e: FloorEnv): string | null => lineFloors(line, segs(line), e)?.rule ?? null;
   for (const l of ["git push --receive-pack=./x origin HEAD", "git push --exec ./x origin round/x"]) {
     assert.equal(floor(l, { ...fenv, child: true }), "floor-git-push-child", l);
     assert.equal(floor(l, fenv), null, l);
   }
-  assert.equal(floor("git push --receive-pack=./x origin main", fenv), "floor-git-push-protected");
+  assert.equal(floor("git push --receive-pack=./x origin main", fenv), null);
   assert.equal(floor("git push --exec=./x origin release", { ...fenv, child: true }), "floor-git-push-child");
 });
 

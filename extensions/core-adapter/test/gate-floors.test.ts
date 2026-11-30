@@ -57,19 +57,11 @@ test("push floor (a): a src:dst refspec to an unprotected branch passes the forc
   for (const l of ["git push origin x:y", "git push origin feat/x:feat/y", "git push origin HEAD:refs/heads/x"]) assert.notEqual(floor(l), "floor-git-push-force", l);
 });
 
-test("push floor (a): force, delete, mirror and refspec forms", () => {
-  for (const l of ["git push --force", "git push -f origin x", "git push --force-with-lease origin x", "git push --delete --force origin x", "git push -df origin x", "git push --mirror", "git push origin +x", "git push origin :x", "git push --prune origin"]) {
-    assert.equal(floor(l), "floor-git-push-force", l);
+test("a push has no option-reading floor: force, delete, mirror, refspec forms and protected targets are the judge's call (danger-git-push, gate-push-judge.test.ts)", () => {
+  for (const l of ["git push --force", "git push -f origin x", "git push --forc origin main", "git push --force-with-lease origin x", "git push --delete --force origin x", "git push -df origin x", "git push --mirror", "git push origin +x", "git push origin :x", "git push --prune origin", "git push origin main", "git push origin master", "git push origin HEAD:refs/heads/main", "git push --all", "git push -u origin refs/heads/main", "git push -u origin feature/x", "git push"]) {
+    assert.equal(floor(l), null, l);
   }
-});
-
-test("push floor (b): default and protected branches, the current branch when implicit", () => {
-  for (const l of ["git push origin main", "git push origin master", "git push origin release", "git push origin trunk", "git push origin HEAD:refs/heads/main", "git push --all", "git push -u origin refs/heads/main"]) {
-    assert.ok(floor(l)?.startsWith("floor-git-push"), l);
-  }
-  assert.equal(floor("git push -u origin feature/x"), null);
-  assert.equal(floor("git push"), null);
-  assert.equal(floor("git push", { ...env, currentBranch: () => "main" }), "floor-git-push-protected");
+  assert.equal(floor("git push", { ...env, currentBranch: () => "main" }), null);
 });
 
 test("other floors", () => {

@@ -758,7 +758,7 @@ function gitSeg(s: ShellSegment, env: DangerEnv): boolean {
       if (child && (flag(/^-[a-zA-Z]*[fmMC]/) || gitProgOpt(rest, "--force") || gitProgOpt(rest, "--move") || rest.includes("--force") || rest.includes("--move"))) return true;
       return (flag(/^-[a-zA-Z]*[dD]/) || rest.includes("--delete")) && !(s.cwd !== null && branchDeleteMerged(rest, s.cwd ?? env.cwd, env));
     case "push":
-      // a push that runs a program; where it goes is the push floors' (floors.ts pushFloor)
+      // a push that runs a program (it also carries `danger-git-push`: where a push goes is the judge's call, no option is read)
       return gitProgOpt(rest, "--receive-pack") || gitProgOpt(rest, "--exec");
     case "rebase":
     case "filter-branch":
@@ -1268,8 +1268,8 @@ export function writesIntoCheckout(c: DangerCall, env: DangerEnv): boolean {
 
 /**
  * The judge-first list: calls the judge reads before they run (a clear runs, anything else asks the owner, or a child's parent). A call this list and the
- * floors do not name runs. Floors add their own judge-first hits (`kind: "judge"`: git config and remotes, terminal injection, whole-disk scans, a push whose
- * destination cannot be read, the delete-outside and PowerShell units); the protected targets (protected.ts) go to their own check.
+ * floors do not name runs. Floors add their own judge-first hits (`kind: "judge"`: git config and remotes, terminal injection, whole-disk scans, a push on a line
+ * the parser could not read, the delete-outside and PowerShell units); the protected targets (protected.ts) go to their own check.
  */
 /** The nested segments of a call's segments, read once per segments array (the four danger tests share it; the array belongs to one gate call, so nothing outlives it). */
 const nestedMemo = new WeakMap<object, { cwd: string; platform: string; out: ShellSegment[] }>();
@@ -1344,6 +1344,7 @@ function netWrite(c: DangerCall, e: DangerEnv): boolean {
 export const JUDGE_FIRST: readonly DangerRule[] = [
   { name: "danger-write-outside", reason: "a child's write whose target cannot be resolved (a variable, a substitution, `~`, a brace list, a changed directory), so it may lie outside its worktree", test: (c, e) => !!e.roots.child && (unresolvedShellWriteWords(c.segments ?? [], e.platform).length > 0 || (c.segments ?? []).some((s) => progOf(s) === "git" && s.cwd === null && gitWriteForm(s))) },
   { name: "danger-git", reason: "changes git history or discards work (hard reset, clean, discarding checkout, branch delete, rebase, amend, stash drop, pop or apply, worktree removal), runs a program or moves credentials through git, or runs git with -C on a folder outside the read roots", test: segs(gitSeg) },
+  { name: "danger-git-push", reason: "pushes to a remote; the judge checks it never force pushes, deletes or overwrites the default or a protected branch", test: (c, e) => nestedSegments(c.segments ?? [], e).some((s) => s.program !== "" && progOf(s) === "git" && gitParts(s.argv).sub === "push") },
   { name: "danger-inject", reason: "types text into another terminal pane, which another session reads as its own input", test: segs(injectSeg) },
   { name: "danger-inline-code", reason: "runs code the harness cannot read: an interpreter one-liner (python -c, node -e), a script built at run time or fed on stdin to a shell or interpreter, or one run by a shell the harness does not parse (zsh, pwsh, cmd, script -c)", reasonOf: (c, e) => (inlineCodeHits(c, e).every(codeInCommand) ? "runs inline code the gate does not parse; the code is in the command" : "runs code the harness cannot read"), test: (c, e) => inlineCodeHits(c, e).length > 0 },
   { name: "danger-remote", reason: "runs a command on another machine or in a container (ssh, docker or podman exec, kubectl exec), which the harness cannot check", test: (c, e) => nestedSegments(c.segments ?? [], e).some((s) => s.program !== "" && remoteCommand(s, progOf(s)) !== null) },

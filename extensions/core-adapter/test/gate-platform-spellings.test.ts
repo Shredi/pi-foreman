@@ -76,7 +76,7 @@ test("CRLF line ends: a cat/tee data heredoc body stays masked, a body fed to a 
       assert.equal(rule(`cat > a.txt <<'EOF'\r\n${body}\r\nEOF\r\nls`), null, `${platform}: ${body}`);
       assert.equal(rule(`tee a.txt <<'EOF'\r\n${body}\r\nEOF\r\n`), null, `${platform}: ${body}`);
     }
-    assert.equal(rule("bash <<'EOF'\r\ngit push --force origin main\r\nEOF\r\n"), "floor-git-push-force", platform);
+    assert.equal(rule("bash <<'EOF'\r\ngit push --force origin main\r\nEOF\r\n"), "danger-git-push", platform);
   }
 });
 

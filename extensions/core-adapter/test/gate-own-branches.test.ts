@@ -41,5 +41,5 @@ test("from worktree A: a branch checked out nowhere, or only in the main checkou
   assert.notEqual(rule(push(wtA, "git push origin feature/other")), "default-git-push");
   assert.notEqual(rule(push(wtA, "git push origin main")), "default-git-push");
   const res = push(wtA, "git push origin main");
-  assert.ok(res && "block" in res, "main stays a floor deny");
+  assert.ok(!(res && "block" in res), "main is no floor deny any more: the judge decides a push");
 });

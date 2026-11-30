@@ -233,11 +233,11 @@ test("the main session's `echo x > $F` is still refused by the foreman's shell-w
 // ---------------------------------------------------------------------------------------------------------------------------------------------
 // Unchanged boundaries (gate level)
 
-test("a floor still decides first for a child: a secret-path write and a force push to a protected branch", () => {
+test("a floor still decides first for a child: a secret-path write; a force push to a protected branch is judge-first, no floor", () => {
   const secret = gateOf("echo x > ~/.ssh/id_x", "builder").result as { block?: boolean; rule?: string } | undefined;
   assert.equal(secret?.block, true);
-  const push = gateOf("git push --force origin main", "builder").result as { block?: boolean; rule?: string } | undefined;
-  assert.equal(push?.block, true);
+  assert.ok(labelsOf("git push --force origin main").includes("danger-git-push"));
+  assert.equal((gateOf("git push --force origin main", "builder").result as { block?: boolean } | undefined)?.block, undefined);
 });
 
 test("a resolved write outside is child-write-outside, a delete of an unknown target keeps its label, a write into an install root is refused", () => {

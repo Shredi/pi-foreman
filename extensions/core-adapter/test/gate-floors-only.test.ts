@@ -36,7 +36,7 @@ async function rig(t: Parameters<typeof r11Rig>[0], mode: "full" | "floors-only"
 for (const mode of ["floors-only", "full"] as const) {
   test(`${mode} (a leftover gate.mode key): the floors still deny`, async (t) => {
     const r = await rig(t, mode);
-    for (const command of ["cat ~/.ssh/id_rsa", "git push origin main"]) {
+    for (const command of ["cat ~/.ssh/id_rsa", "sudo ls"]) {
       const res = await r.call("bash", { command });
       assert.equal(res?.block, true, command);
       assert.match(String(res?.reason), /denied by the permission floor/, command);

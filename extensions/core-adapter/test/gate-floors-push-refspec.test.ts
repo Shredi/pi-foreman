@@ -1,5 +1,4 @@
-// Push floor narrowing: a `src:dst` refspec is no longer always a force push. Only a leading `+` or an empty source (`:dst`, a delete) is force/delete;
-// for `src:dst` the destination goes through the protected/default-branch check.
+// No option or refspec of a push is read by a floor any more: every push shape returns no floor here; the judge decides (danger-git-push, gate-push-judge.test.ts).
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { lineFloors, type FloorEnv } from "../floors.ts";
@@ -15,22 +14,22 @@ test("push refspecs: src:dst to an own branch passes", () => {
   assert.equal(floor("git push origin HEAD:refs/heads/round/x"), null);
 });
 
-test("push refspecs: +src, :dst, force flags and a protected or default destination stay refused", () => {
-  assert.equal(floor("git push origin +round/x"), "floor-git-push-force");
-  assert.equal(floor("git push origin +a:round/x"), "floor-git-push-force");
-  assert.equal(floor("git push origin :round/x"), "floor-git-push-force");
-  assert.equal(floor("git push --force origin round/x"), "floor-git-push-force");
-  assert.equal(floor("git push -f origin round/x"), "floor-git-push-force");
-  assert.equal(floor("git push origin HEAD:main"), "floor-git-push-protected");
-  assert.equal(floor("git push origin HEAD:refs/heads/main"), "floor-git-push-protected");
-  assert.equal(floor("git push origin a:release/1.0"), "floor-git-push-protected");
+test("push refspecs: +src, :dst, force flags and a protected or default destination are no floor (the judge decides them, danger-git-push)", () => {
+  assert.equal(floor("git push origin +round/x"), null);
+  assert.equal(floor("git push origin +a:round/x"), null);
+  assert.equal(floor("git push origin :round/x"), null);
+  assert.equal(floor("git push --force origin round/x"), null);
+  assert.equal(floor("git push -f origin round/x"), null);
+  assert.equal(floor("git push origin HEAD:main"), null);
+  assert.equal(floor("git push origin HEAD:refs/heads/main"), null);
+  assert.equal(floor("git push origin a:release/1.0"), null);
 });
 
-test("push refspecs: a `heads/` or `refs/heads/` destination is checked as the branch; an empty destination is refused", () => {
-  assert.equal(floor("git push origin HEAD:heads/main"), "floor-git-push-protected");
-  assert.equal(floor("git push origin heads/main"), "floor-git-push-protected");
-  assert.equal(floor("git push origin refs/heads/main"), "floor-git-push-protected");
-  assert.equal(floor("git push origin HEAD:"), "floor-git-push-force");
+test("push refspecs: a `heads/` or `refs/heads/` destination and an empty destination are no floor (the judge decides them)", () => {
+  assert.equal(floor("git push origin HEAD:heads/main"), null);
+  assert.equal(floor("git push origin heads/main"), null);
+  assert.equal(floor("git push origin refs/heads/main"), null);
+  assert.equal(floor("git push origin HEAD:"), null);
   assert.equal(floor("git push origin HEAD:heads/feature-x"), null);
   assert.equal(floor("git push origin HEAD:round/x"), null);
 });

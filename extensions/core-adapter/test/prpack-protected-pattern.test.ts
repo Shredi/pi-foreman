@@ -33,7 +33,7 @@ async function prRig(t: T, branch: string, protectedBranches: string[]) {
   return { create, hostCalls };
 }
 
-test("pr_create from release/1.0 with release/* configured is refused by the push floor, with no host call", async (t: T) => {
+test("pr_create from release/1.0 with release/* configured is refused by the protected-branch check, with no host call", async (t: T) => {
   const r = await prRig(t, "release/1.0", ["release/*"]);
   const res = await r.create();
   assert.equal(res.details.decision, "push_refused");

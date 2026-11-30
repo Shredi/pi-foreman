@@ -13,7 +13,7 @@ test("every judge system text states the local rebase, amend and branch delete r
     assert.match(s, /rebase or amend that rewrites the default branch is owner, class default-branch/);
     assert.match(s, /Deleting a local branch that is not the default branch \(git branch -d or -D\) is clear when it fits the task, never owner/);
     assert.match(s, /deleting a branch on a remote \(git push --delete or -d\) that is not the default branch is clear when the task asks for it and refuse otherwise, never owner/);
-    assert.match(s, /deleting the default branch is owner, class default-branch/);
+    assert.match(s, /deleting the default branch on a remote is refuse, deleting it locally is owner, class default-branch/);
     assert.ok(s.includes(STASH));
   }
 });

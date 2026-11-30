@@ -1,7 +1,7 @@
 // Follow-up PR B2 (ledger item 9), re-based on PR C: a recursive delete whose target the gate cannot read was a floor (`floor-delete-unknown-target`);
 // it is judge-first now (`danger-delete-unknown-target`; the own-scratch deletes that must keep running are pinned in gate-floors-t2.test.ts). One test per form, each in mode allow and mode auto.
 // In this rig nobody is at the session, so a child's judge-first call ends as "denied: nobody is at this session ... danger-<label>"; the foreman's variable-target delete meets the foreman scratchpad rule first.
-// What was never a move to the judge (a variable push destination) still is a floor.
+// A variable push destination is judge-first too (`danger-git-push`: every push without the own-branch default goes to the judge).
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { r11Rig } from "./_r11rig.ts";
@@ -9,15 +9,6 @@ import { labelRig } from "./_judge-label.ts";
 
 const FLOOR = "danger-delete-unknown-target";
 const MODES = ["floors-only", "full"] as const;
-
-async function refused(t: Parameters<typeof r11Rig>[0], tool: string, line: string, child = false, rule = "delete-unknown-target"): Promise<void> {
-  for (const mode of MODES) {
-    const r = await r11Rig(t, {}, { config: { presence: { enabled: false }, gate: { mode } }, child });
-    const res = await r.call(tool, { command: line });
-    assert.equal(res?.block, true, `${mode}: ${line}`);
-    assert.match(String(res?.reason), new RegExp(`denied by the permission floor \\(${rule}\\)`), `${mode}: ${line}`);
-  }
-}
 
 /** A judge-first hit: no permission floor refuses it; a child's call names the danger label (the rig has no judge, no pane). `roles`: false = foreman, true = child. */
 async function judged(t: Parameters<typeof r11Rig>[0], tool: string, line: string, label = "delete-unknown-target", roles: boolean[] = [false, true]): Promise<void> {
@@ -74,8 +65,8 @@ test(`${FLOOR}: PowerShell -Path:$p and -LiteralPath:$p are variable operands`, 
 
 // ------------------------------------------------------------------ owner decision 2026-11-19: what the old Python delete check refused still is, in every mode (it ran for the foreman and for children alike)
 
-test(`${FLOOR}: git push origin HEAD:$B (a variable destination) is refused; a literal destination and a colon-less $B were never refused`, async (t) => {
-  await refused(t, "bash", "git push origin HEAD:$B", false, "git-push-force");
+test(`${FLOOR}: git push origin HEAD:$B (a variable destination) is judged (no floor); a literal destination and a colon-less $B are not floors either`, async (t) => {
+  await judged(t, "bash", "git push origin HEAD:$B", "git-push", [false]); // a reviewer-kind child meets the child push floor first
   await runs(t, "git push origin HEAD:feature/x");
   await runs(t, "git push origin $B");
 });

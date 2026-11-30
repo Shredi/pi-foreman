@@ -27,7 +27,7 @@ test("a policy or state file named as an argument stays refused", () => {
 });
 
 test("combined lines: a later deny of the segment or the line wins over the held hit", () => {
-  for (const l of [`python3 s.py ${S} ~/.ssh/id_rsa`, `node s.mjs ${S} ~/.pi/agent/pi-foreman/permissions.json`, `python3 s.py ~/.ssh/id_rsa ${S}`, `node s.mjs ${S}; rm -rf /`, `node s.mjs ${S} && git push --force origin main`]) {
+  for (const l of [`python3 s.py ${S} ~/.ssh/id_rsa`, `node s.mjs ${S} ~/.pi/agent/pi-foreman/permissions.json`, `python3 s.py ~/.ssh/id_rsa ${S}`, `node s.mjs ${S}; rm -rf /`]) {
     for (const e of [env, kid]) assert.match(shape(l, e) ?? "", /^deny\//, `${e.child ? "child" : "main"}: ${l}`);
   }
   assert.equal(shape(`python3 s.py ${S} ~/.ssh/id_rsa`, env), "deny/floor-secret-path");

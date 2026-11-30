@@ -2,7 +2,7 @@
 
 One foreman session walks the gate: a shell `gh pr create` is not refused for a missing or stale
 review (the PR watch reports an unreviewed head instead); a `git push -o merge_request.create` on
-the default branch meets the push floor, `-o ci.skip` is not gated by the PR rule; a registered
+the default branch goes to the judge (`danger-git-push`), `-o ci.skip` is not gated by the PR rule; a registered
 package PR tool goes through the permission system (the owner allows it) and is refused without a
 reviewer PASS at HEAD (no_review, stale_review). A child's `gh pr create` is refused (child) and
 the PR tool in a workspace that is not a repository refuses (head_unknown). `gh` is a fake
@@ -80,9 +80,12 @@ class TestPrGate(ReplayCase):
         self.assertNotIn("pr_refused", stale[2])
 
         mr = last(self.attempt(pi, "pr-mr"))
-        # item 23: the rig sits on the default branch, so the gate floor git-push-protected refuses the push before the PR rule runs
-        # (old: pr_refused:stale_review; still a deny; the merge_request option case stays covered by the PR-rule unit tests)
-        self.assertIn("git-push-protected", mr[2])
+        # push-judge-rule: no code check reads push options, so the push on the default branch goes to the judge (label `danger-git-push`);
+        # the replay's review model clears every call, so the push is judged and runs: a judge look with that label, no git-push-protected block
+        self.assertNotIn("git-push-protected", mr[2])
+        gate = [r for recs_ in rig.traces().values() for r in recs_ if r.get("event") == "guard" and r.get("guard") == "gate" and r.get("toolFamily") == "bash"]
+        self.assertIn(("allowed", "judge:danger-git-push"), [(r.get("decision"), r.get("rule")) for r in gate], gate)
+        self.assertNotIn("git-push-protected", [r.get("rule") for r in gate])
         ci = last(self.attempt(pi, "pr-ci"))
         self.assertNotIn("pr_refused", ci[2], "ci.skip must not be gated by the PR rule")
 

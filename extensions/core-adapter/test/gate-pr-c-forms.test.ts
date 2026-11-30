@@ -16,8 +16,8 @@ async function verdict(t: Parameters<typeof r11Rig>[0], tool: string, command: s
 const ROWS: [string, string, string][] = [
   // [tool, line, verdict]
   ["bash", "git push origin main", "deny"],
-  ["bash", "git ${V:-push} origin main", "ask"],
-  ["bash", "V=push; git ${V:-push} origin main", "ask"],
+  ["bash", "git ${V:-push} origin main", "deny"],
+  ["bash", "V=push; git ${V:-push} origin main", "deny"],
   ["powershell", "Remove-Item -Recurse -Force C:\\Windows", "deny"],
   ["powershell", "Remove-Item -Recurse -Force 'C:\\Windows' 'a&b'", "deny"],
   ["powershell", "Remove-Item -Recurse -Force C:\\Windows 'a;b'", "deny"],

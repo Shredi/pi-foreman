@@ -83,6 +83,6 @@ test("controls: the same words as real commands keep their floor or judge-first 
     ["git config remote.origin.url x", "danger-git-config"],
   ];
   for (const [l, rule] of both) for (const child of [false, true]) assert.equal(verdict(l, child), rule, `${child ? "child" : "foreman"}: ${JSON.stringify(l)}`);
-  assert.equal(verdict("git push --force origin main", false), "floor-git-push-force");
+  assert.equal(verdict("git push --force origin main", false), "danger-git-push");
   assert.equal(verdict("git push --force origin main", true), "floor-git-push-child");
 });

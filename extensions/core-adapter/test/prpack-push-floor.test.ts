@@ -1,5 +1,4 @@
-// pr_create's push check through the adapter's real wiring (index.ts `pushRefusal`: the gate's push floors on a synthetic `git push`
-// in the PR's checkout), not the injected fake of prpack.test.ts. The reviewer gate is off so only the push step decides.
+// pr_create's push check through the adapter's real wiring (index.ts `pushRefusal`: the protected-branch check on the PR's checkout branch), not the injected fake of prpack.test.ts. The reviewer gate is off so only the push step decides.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -34,11 +33,11 @@ async function prRig(t: T, branch: string) {
   return { create, hostCalls };
 }
 
-test("pr_create from the default branch is refused by the push floor, with no host call", async (t: T) => {
+test("pr_create from the default branch is refused by the protected-branch check, with no host call", async (t: T) => {
   const r = await prRig(t, "main");
   const res = await r.create();
   assert.equal(res.details.decision, "push_refused");
-  assert.match(res.content[0].text, /^pr_create: a push floor refuses pushing this branch \(.*git-push-protected.*\); nothing was done\.$/s);
+  assert.match(res.content[0].text, /^pr_create: the protected-branch check refuses a pull request from this branch \(.*git-push-protected.*\); nothing was done\.$/s);
   assert.deepEqual(r.hostCalls, []);
 });
 

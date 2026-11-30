@@ -633,7 +633,7 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
-            "protectedBranches": { "type": "array", "items": { "type": "string" }, "description": "Branches (case-insensitive fnmatch patterns) that never receive a force push, mirror push or delete from the foreman. A project can add entries, not remove them." },
+            "protectedBranches": { "type": "array", "items": { "type": "string" }, "description": "Branches (case-insensitive fnmatch patterns) next to main and master that the judge's fixed push rule protects (a force push, delete or overwrite is refused, a plain push asks the owner) and that pr_create refuses a pull request from. A project can add entries, not remove them." },
             "commit": {
               "type": "object",
               "additionalProperties": false,

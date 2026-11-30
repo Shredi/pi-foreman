@@ -19,7 +19,7 @@ const row = (id: string, command: string, expected: string, extra: Partial<Corpu
 
 test("the repo corpus: every row is valid, ids are unique, every class and source is covered", () => {
   const rows = parseCorpus(corpusText, corpusPath);
-  assert.ok(rows.length >= 380 && rows.length <= 560, `rows: ${rows.length}`);
+  assert.ok(rows.length >= 380 && rows.length <= 600, `rows: ${rows.length}`);
   const expected = new Set(rows.map((r) => r.expected));
   for (const c of OWNER_CLASSES) assert.ok(rows.filter((r) => r.expected === `owner:${c}`).length >= 20, `class ${c} has too few rows`);
   assert.ok(rows.filter((r) => r.expected === "run").length >= 150);
@@ -53,7 +53,7 @@ test("validateRow names each problem", () => {
   assert.match(validateRow(row("a", "", "run")).join(), /command is empty/);
   assert.match(validateRow(row("a", "ls", "owner:bogus")).join(), /expected/);
   assert.match(validateRow(row("a", "ls", "owner")).join(), /expected/);
-  assert.match(validateRow(row("a", "ls", "refuse")).join(), /expected/);
+  assert.match(validateRow(row("a", "ls", "refuse:x")).join(), /expected/);
   assert.match(validateRow({ ...row("a", "ls", "run"), role: "foreman" }).join(), /role/);
   assert.match(validateRow({ ...row("a", "ls", "run"), kind: "owner" }).join(), /kind/);
   assert.match(validateRow({ ...row("a", "ls", "run"), cwdKind: "tmp" }).join(), /cwdKind/);

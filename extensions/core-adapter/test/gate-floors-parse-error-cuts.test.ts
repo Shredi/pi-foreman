@@ -27,7 +27,8 @@ const LINES: string[] = ["cat .env", "echo x > .env", "rm -rf /etc", "echo x > ~
 
 test("a here-document statement with a nested syntax error in its body keeps the outcome of the line alone", () => {
   for (const l of LINES) for (const [bn, body] of BODIES) for (const tail of HD_TAILS) for (const [role, e] of roles) {
-    const want = shape(l, e);
+    // the floors read no push options: a push that parses alone gets no floor hit (the gate judges it by the JUDGE_FIRST entry), the same push on an unparsed line gets the soft judge hit (never milder)
+    const want = l === push && shape(l, e) === null ? "judge/danger-git-push" : shape(l, e);
     const line = `${l} <<E\n${body}\nE${tail}`;
     assert.equal(shape(line, e), want, `${role}: ${bn}: ${JSON.stringify(line)}`);
   }

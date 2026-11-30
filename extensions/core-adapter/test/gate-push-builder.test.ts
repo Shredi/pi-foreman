@@ -15,9 +15,11 @@ const other: FloorEnv = { ...env, child: true };
 const rule = (line: string, e: FloorEnv): string | null => lineFloors(line, parseShell(line, { cwd: e.cwd }), e)?.rule ?? null;
 
 test("a builder's push is not floored; a git stash push and unparsed stash lines pass", () => {
-  for (const l of ["git push origin feature", "git push -u origin HEAD", "git status && git push origin round/x", "git stash push -m x", "T=x; $T f; git stash push -q f"]) {
+  for (const l of ["git push origin feature", "git push -u origin HEAD", "git status && git push origin round/x", "git stash push -m x"]) {
     assert.equal(rule(l, builder), null, l);
   }
+  // an unread line that runs text sees the word `push` anywhere: the judge looks at it (it reads no option, D6)
+  assert.equal(rule("T=x; $T f; git stash push -q f", builder), "danger-git-push");
 });
 
 test("a child that is not a builder never pushes, parsed or unparsed, in any cwd", () => {
@@ -36,24 +38,24 @@ test("a builder without a launch binding (group launch) is a child without the f
   assert.equal(rule("git push origin feature", groupLaunched), "floor-git-push-child");
 });
 
-test("force, delete and protected pushes stay refused for a builder and for main, parsed and unparsed", () => {
+test("force, delete and protected pushes are no floor for a builder or main: parsed they return none (danger-git-push judges them), unparsed they are a judge hit", () => {
   for (const e of [builder, env]) {
-    assert.equal(rule("git push --force origin feature", e), "floor-git-push-force");
-    assert.equal(rule("git push origin main", e), "floor-git-push-protected");
+    assert.equal(rule("git push --force origin feature", e), null);
+    assert.equal(rule("git push origin main", e), null);
   }
   for (const l of ["G=git; $G push -f origin feature", "G=git; $G push origin +feature", `sh -c "$X git push origin main"`]) {
-    const b = rule(l, builder);
-    assert.ok(b === "floor-git-push-force" || b === "floor-git-push-protected", `builder ${l}: ${b}`);
+    assert.equal(rule(l, builder), "danger-git-push", `builder ${l}`);
     const m = lineFloors(l, parseShell(l, { cwd: env.cwd }), env);
-    assert.ok(m && m.rule.startsWith("floor-git-push"), `main ${l}`);
+    assert.equal(m?.rule, "danger-git-push", `main ${l}`);
+    assert.equal(m?.kind, "judge", `main ${l}`);
   }
 });
 
-test("an unparsed protected push on main is an owner ask, not a deny", () => {
+test("an unparsed protected push on main is a judge hit, not an owner ask or a deny", () => {
   const l = `sh -c "$X git push origin main"`;
   const m = lineFloors(l, parseShell(l, { cwd: env.cwd }), env);
-  assert.ok(m && m.rule.startsWith("floor-git-push"), JSON.stringify(m));
-  assert.equal(m.kind, "ask");
+  assert.equal(m?.rule, "danger-git-push", JSON.stringify(m));
+  assert.equal(m?.kind, "judge");
 });
 
 const facts: GitFacts = { currentBranch: () => "round/41-x", protectedBranches: () => ["main", "master", "trunk"], pushConfigured: () => false };

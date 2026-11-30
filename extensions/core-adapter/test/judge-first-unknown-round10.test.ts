@@ -94,9 +94,18 @@ for (const role of ["builder", "reviewer"] as const) {
       const res = await c.call("bash", { command });
       return { blocked: !!res?.block, judged: classifier - before };
     };
-    for (const l of QUOTED) assert.deepEqual(await run(l), await run(plainOf(l)), `${l}: outcome differs from the plain word`);
+    // two quoted lines can share one plain form; the judge's verdict cache then answers the second plain run with judged=0, so the plain outcome is taken from its first run
+    const quotedRuns = new Map<string, { blocked: boolean; judged: number }>();
+    const plainRuns = new Map<string, { blocked: boolean; judged: number }>();
+    for (const l of QUOTED) {
+      const pl = plainOf(l);
+      const q = await run(l);
+      quotedRuns.set(l, q);
+      if (!plainRuns.has(pl)) plainRuns.set(pl, await run(pl));
+      assert.deepEqual(q, plainRuns.get(pl), `${l}: outcome differs from the plain word`);
+    }
     for (const l of QUOTED.slice(0, 3)) {
-      const r = await run(l);
+      const r = quotedRuns.get(l)!; // the first run: a repeat is answered from the verdict cache
       assert.ok(r.blocked || r.judged > 0, `${l}: ${JSON.stringify(r)}`);
     }
     for (const k of KEEP) {
