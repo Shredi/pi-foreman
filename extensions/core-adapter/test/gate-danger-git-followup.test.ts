@@ -48,7 +48,7 @@ const BOTH_OUT = [
   `git clone -c user.name=x ${U}`,
   "git credential approve", "git credential reject", "git credential",
   // D2: documented limits, no entry
-  "git submodule foreach 'git push'", "git bisect run ./t.sh", "git difftool -x ./x", "git -c alias.p=push p", "git ls-remote --upload-pack=./x origin", `git clone --template=./t ${U}`,
+  "git submodule foreach 'git push'", "git bisect run ./t.sh", "git difftool -x ./x", "git ls-remote --upload-pack=./x origin", `git clone --template=./t ${U}`,
 ];
 
 const CHILD_ONLY = [
