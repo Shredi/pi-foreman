@@ -128,7 +128,7 @@ Keys outside safety that the project and session layers cannot loosen either
     compaction.maxTokens             lower only, minimum 50000 (a higher cap compacts later); a null is dropped;
                                      the session layer is ignored with a warning (setup applies it)
     compaction.priceTiers, compaction.threshold   removed in r52: a warning, the keys are dropped (see REMOVED_COMPACTION_KEYS)
-    wait.maxSeconds, wait.maxActive  lower only, minimum 1
+    wait.maxSeconds, wait.maxActive, wait.maxTimers  lower only, minimum 1
     roles.*.timeoutMinutes           lower only (a higher limit lets a child run longer)
     python.path                      ignored (it chooses the executable that runs every guard)
     python.*                         ignored
@@ -335,6 +335,7 @@ LAYER_TIGHTEN = [
     (("compaction", "maxTokens"), "lower_only"),
     (("wait", "maxSeconds"), "lower_only"),
     (("wait", "maxActive"), "lower_only"),
+    (("wait", "maxTimers"), "lower_only"),
     (("resources", "maxLoadPerCore"), "lower_only_number"),
     (("resources", "minFreeMemMB"), "higher_only"),
     (("resources", "minFreeDiskGB"), "higher_only_number"),
@@ -352,7 +353,7 @@ LAYER_TIGHTEN = [
 # gate keys the project and session layers may set (tmpAccess, judgeReads, reviewTimeoutMs, childAsk and protected have LAYER_TIGHTEN rows; askTimeoutMs, readClear and readonlyClear have no effect and load as they are); every other gate key is user or overlay only
 GATE_LAYER_KEYS = ("tmpAccess", "judgeReads", "askTimeoutMs", "reviewTimeoutMs", "childAsk", "readClear", "readonlyClear", "protected")
 LAYER_MINIMUM = {"reviewTimeoutMs": 100, "timeoutMinutes": 1, "heavyFileCount": 1,
-                 "maxTokens": 50000, "maxSeconds": 1, "maxActive": 1, "foremanReads": 1,
+                 "maxTokens": 50000, "maxSeconds": 1, "maxActive": 1, "maxTimers": 1, "foremanReads": 1,
                  "windowMinutes": 1, "childTimeoutSeconds": 1, "launchTimeoutCapMinutes": 1, "budgetUsd": 0.01,
                  "maxLoadPerCore": 0.01, "selfWarmWindowMinutes": 1, "awayAfterMinutes": 1}
 # lower_only values with no earlier layer value may not exceed this (the built-in default).

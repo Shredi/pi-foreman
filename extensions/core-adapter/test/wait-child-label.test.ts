@@ -14,8 +14,8 @@ function runtime(inRun = false) {
   const fns = new Map<number, { fn: () => void; ms: number }>();
   let n = 0;
   const timers: Timers = { set: (fn, ms) => (fns.set(++n, { fn, ms }), n), clear: (h) => void fns.delete(h as number) };
-  const state = { inRun };
-  const rt = new WaitRuntime({ timers, now: () => 0, limits: () => LIMITS, stat: () => null, alive: () => true, gh: () => Promise.reject(new Error("unused")), wake: (o) => wakes.push(o), trace: (r) => traces.push(r), inRun: () => state.inRun, taken: (o) => taken.push(o) });
+  const state = { inRun, now: 0 };
+  const rt = new WaitRuntime({ timers, now: () => state.now, limits: () => LIMITS, stat: () => null, alive: () => true, gh: () => Promise.reject(new Error("unused")), wake: (o) => wakes.push(o), trace: (r) => traces.push(r), inRun: () => state.inRun, taken: (o) => taken.push(o) });
   return { rt, wakes, taken, traces, fns, state };
 }
 
@@ -77,10 +77,11 @@ test("child wait: carried but no run in progress resolves as before; a run in pr
 });
 
 test("child wait: another wait's outcome is sent at once; a taken notice ending the last active wait adds no wake", () => {
-  const { rt, wakes, taken, fns } = runtime(true);
+  const { rt, wakes, taken, fns, state } = runtime(true);
   rt.start({ kind: "timer", seconds: 5, note: "t" });
   rt.start({ kind: "child", label: "job", note: "" });
   const timer = [...fns.values()].find((f) => f.ms === 5000)!;
+  state.now = 5000; // the runtime's one clock tick looks at the wall clock: the 5 s are over
   timer.fn();
   assert.equal(wakes.length, 1, "the first outcome goes out at once");
   assert.equal(rt.childNotice("job", "result", "/p", true), true);

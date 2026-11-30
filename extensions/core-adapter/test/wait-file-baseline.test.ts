@@ -80,7 +80,7 @@ function runtime(fsd: ReturnType<typeof fakeFiles>["deps"], signature = true) {
 
 const STAMP: Stamp = { size: 7, mtime: 100, ctime: 100, ino: 1 };
 
-test("file wait: a file already there when the wait starts does not fire; it waits to the timeout", () => {
+test("file wait: a file already there when the wait starts does not fire; the wait stays open until cancelled", () => {
   const f = fakeFiles();
   f.put("/marker", STAMP);
   const { rt, clock, wakes } = runtime(f.deps);
@@ -89,7 +89,10 @@ test("file wait: a file already there when the wait starts does not fire; it wai
   assert.equal(wakes.length, 0, "a stale marker does not wake the wait");
   assert.equal(rt.active, 1);
   clock.advance(3600_000);
-  assert.deepEqual(wakes.map((w) => w.map((o) => o.outcome)), [["timeout"]]);
+  assert.equal(wakes.length, 0, "no timeout: the wait is still open");
+  assert.equal(rt.active, 1);
+  assert.ok(rt.cancel("w1"));
+  assert.equal(wakes.length, 0);
 });
 
 test("file wait: a file written after the wait started fires once it exists", () => {

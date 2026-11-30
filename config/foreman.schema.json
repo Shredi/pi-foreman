@@ -565,8 +565,9 @@
       "additionalProperties": false,
       "properties": {
         "batchWindowSeconds": { "type": "integer", "minimum": 0, "maximum": 3600 },
-        "maxSeconds": { "type": "integer", "minimum": 1, "description": "A project or session can only lower it." },
-        "maxActive": { "type": "integer", "minimum": 1, "description": "A project or session can only lower it." },
+        "maxSeconds": { "type": "integer", "minimum": 1, "description": "Caps held launch results and the queued-launch wait. Timers and event waits have no cap. A project or session can only lower it." },
+        "maxActive": { "type": "integer", "minimum": 1, "description": "Open event waits (file, pid, ci, child). A project or session can only lower it." },
+        "maxTimers": { "type": "integer", "minimum": 1, "description": "Open timers and schedules (a series counts once). A project or session can only lower it." },
         "ci": { "type": "boolean", "description": "A project or session can only set false." }
       }
     },

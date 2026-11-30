@@ -150,7 +150,7 @@ tokens still publish (see Tokens) but the new snippet does not use them. Nothing
 |---|---|
 | `fm_a1` agents | `◆ builder sonnet-5.5 ×2 · reviewer opus-5.5`: running child runs by role and model, and child sessions without a pane row of their own while they are live; a finished run shows `✓ role` for `radar.recentRunSeconds` |
 | `fm_a2` tasks and watches | `⚙ pr #12 · npm test 3m`: PR watches, CI waits (`foreman_wait` kind `ci`) and the `bg_run` add-on's tasks of this session |
-| `fm_a3` waits | `? ask 1: topic` for an open ask, then `◷ child r32b 4m`: timer, file, child and pid waits |
+| `fm_a3` waits | `? ask 1: topic` for an open ask, then `◷ child r32b 4m`: each wait (timer, file, child, pid) shows its note and age |
 | `fm_pr1`..`fm_pr4` | `● #17 · ◉ #21`: status dots of external items (see Dots) |
 | `fm_meta` | `↑287k ↓7.4k · $3.32 · ✓3`, plus the host pressure suffix and ` · owner present|away|grace|unknown` (the owner's presence as the cache warms see it) |
 
@@ -162,7 +162,7 @@ or idle one, a stale registry entry) is listed on `fm_a1` only while it is live:
 pending included), waits on something external or waits for you stays. The same test decides the agent reason of
 the parent (its detail line). A live, self-publishing working session shows a spinner frame in the state cell (see Spinner);
 waiting is working: while a `foreman_wait` is pending the state stays `working`
-and Herdr's status stays working, and the wait shows on its activity line.
+and Herdr's status stays working, and the wait shows on its activity line. Event waits do not time out and timers have no cap from `wait.maxSeconds`; only a timer that has fired for the last time, a cancel or a result ends a wait.
 
 #### Dots
 
