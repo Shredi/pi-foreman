@@ -129,7 +129,7 @@ test("docs/permissions.md no longer lists `switch -f` as danger-git", () => {
 
 // --git-dir / --work-tree: only a value outside the session's own worktree and write roots is judged (resolved from the segment's cwd).
 function decideMain(line: string, mode: Mode): Out {
-  const roots: GateRoots = { worktree: l.worktree, scratch: l.scratch, out: l.out, tmp: [], scratchBase: l.scratchBase, owned: [], install: [], roundFlow: [], handoffs: [], child: false, tmpAccess: false };
+  const roots: GateRoots = { worktree: l.worktree, scratch: l.scratch, out: l.out, tmp: [], scratchBase: l.scratchBase, owned: [], install: [], roundFlow: [], handoffs: [], child: false, role: "foreman", tmpAccess: false };
   const env = (c: string) => baseFloorEnv(c, { child: false });
   const o = gateEvaluate("bash", { command: line }, l.worktree, { env, roots: () => roots, unclassified: mode });
   const r = o.result as { allow?: boolean; block?: boolean; ask?: boolean } | undefined;
