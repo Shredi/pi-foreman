@@ -342,11 +342,11 @@ export async function runPaneResume(argv: string[], over: Partial<PaneResumeDeps
     };
   }
   const decision: Decision = decideResume({ setting, note: check, tty, hc, socket, shellPid: effectiveShellPid, live, pidAlive: alive, now, bootMs: now - d.uptimeS() * 1000, cwdIsDir, lock: () => (note ? takeLock(agentDir, note.sessionId, now) : false) });
-  const record = (exit: number, transient: number): void => writeLast(agentDir, terminal, { at: now, action: decision.action, reason: decision.reason, exit, transient, sessionId: note?.sessionId ?? null });
+  const record = (exit: number, transient: number): void => writeLast(agentDir, terminal, { at: now, action: decision.action, reason: decision.reason, exit, transient, shellPid, sessionId: note?.sessionId ?? null });
   if (decision.action === "keep") {
     if (TRANSIENT_REASONS.includes(decision.reason)) {
       // a short fault (the terminal tool did not answer, another resume holds the lock): decide again at the next prompt, up to TRANSIENT_MAX times in a row
-      const n = readTransientCount(agentDir, terminal, note?.sessionId ?? null) + 1;
+      const n = readTransientCount(agentDir, terminal, note?.sessionId ?? null, shellPid) + 1;
       const exit = n <= TRANSIENT_MAX ? RECHECK_EXIT : 0;
       record(exit, n);
       return exit;

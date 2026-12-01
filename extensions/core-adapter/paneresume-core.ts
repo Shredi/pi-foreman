@@ -38,6 +38,7 @@ export const TRANSIENT_MAX = 3;
 export const TRANSIENT_REASONS = ["hc_error", "locked"];
 
 export interface LastDecision {
+  shellPid?: number;
   at: number;
   action: string;
   reason: string;
@@ -47,11 +48,11 @@ export interface LastDecision {
   sessionId: string | null;
 }
 
-/** The consecutive transient count of the pane's last record for `sessionId`; 0 when there is none, it is unreadable or names another session. */
-export function readTransientCount(agentDir: string, terminal: string, sessionId: string | null): number {
+/** The consecutive transient count of the pane's last record for `sessionId`; 0 when there is none, it is unreadable or names another session or another shell (pid). */
+export function readTransientCount(agentDir: string, terminal: string, sessionId: string | null, shellPid: number | null = null): number {
   try {
     const d = JSON.parse(fs.readFileSync(lastPath(agentDir, terminal), "utf8")) as Partial<LastDecision>;
-    return d.sessionId === sessionId && typeof d.transient === "number" && Number.isFinite(d.transient) ? d.transient : 0;
+    return d.sessionId === sessionId && (d.shellPid ?? null) === shellPid && typeof d.transient === "number" && Number.isFinite(d.transient) ? d.transient : 0;
   } catch {
     return 0;
   }

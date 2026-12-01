@@ -276,7 +276,7 @@ test("lock: two concurrent runs for one session start one Pi; two sessions in tw
   await untilSettled(() => r.spawns.length > 0);
   assert.equal(r.spawns.length, 1, "one Pi");
   exitPi(r, 0);
-  assert.deepEqual((await Promise.all([a, b])).sort(), [0, RECHECK_EXIT], "the run that found the lock held checks again at the next prompt");
+  assert.deepEqual((await Promise.all([a, b])).sort((x, y) => x - y), [0, RECHECK_EXIT], "the run that found the lock held checks again at the next prompt");
   // two sessions, two panes (own agent dirs would hide the lock: share one)
   const x = rig(t, SID, "t1");
   const y = rig(t, SID2, "t2");

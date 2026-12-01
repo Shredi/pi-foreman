@@ -108,3 +108,13 @@ test("sweepNotes removes an old .last file with or without its note and keeps a 
   assert.equal(fs.existsSync(old), false);
   assert.equal(fs.existsSync(fresh), true);
 });
+
+test("the cap counts per shell: a new shell's first hc_error exits 75 again", async (t) => {
+  const r = rig(t);
+  const codes: number[] = [];
+  for (let n = 0; n <= TRANSIENT_MAX; n++) codes.push(await runPaneResume(r.argv, r.deps({ hcGet: async () => "error" })));
+  assert.deepEqual(codes, [75, 75, 75, 0]);
+  assert.equal(await runPaneResume(["--shell-pid", "778"], r.deps({ hcGet: async () => "error" })), RECHECK_EXIT);
+  assert.equal(r.last().transient, 1);
+  assert.equal(r.last().shellPid, 778);
+});
