@@ -824,6 +824,7 @@ def build(data, now):
         times = [parse_ts(d.get("lastEventAt")), data["trace"].get(sid)]
         times = [t for t in times if t is not None]
         n["last"] = max(times) if times else parse_ts(d.get("heartbeatAt"))
+        n["event"] = parse_ts(d.get("lastEventAt"))  # the live file's own event time: no trace mtime (keepalive warms write traces)
         n["started"] = parse_ts(d.get("startedAt"))
         n["path"] = next((d[k] for k in ("sessionFile", "cwd", "handoff") if isinstance(d.get(k), str) and d[k]), "")
         n["pane"] = d["paneId"] if isinstance(d.get("paneId"), str) and d["paneId"] else None
@@ -1304,6 +1305,8 @@ def to_json_node(n, now, symbols):
             out["restartable"] = True
             out["child"] = n["restartable"]
         out["sid"] = n["sid"]
+        if n.get("event") is not None:
+            out["idle_s"] = max(0, int(now - n["event"]))
         out["waits"] = n["waits"]
         out["started"] = n["started"]
         if n.get("tasks"):

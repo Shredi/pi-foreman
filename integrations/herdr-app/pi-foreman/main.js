@@ -9,7 +9,7 @@ import { agents, terminals, focused, spaces, run, theme, setAgentOrder, exec, pr
 import {
   parseRadarDoc, buildTree, joinAgents, joinChildren, nestedAgents, sessionTree, hcChildItems, bareChildren, displayStatus, urgentStatus, detailLine, statusLine, prDotState, prGateText, splitPrs, prCard, prCardHeight, prCardKey, prTooltip, radarKey, PR_LEGEND, placeCardBox, prTones, enrichPrs, openPrGroups, openPrsAge, shownSet,
   radarBinary, parseRecords, recsKey, parseAttachTarget, remoteClick, attachNests, agentStatus, glyphSpec, isSafeHttpsUrl, openerArgv, openFailure, prUrl, fmtSince, workerStatus, childTerminals,
-  stripRows, stripSummary, slimRadar, joinPath, parseShowMeta, showRows, allSessions, findPanelBlock, clashingTabs, agentLabel, remoteNodesOf, endedRemoteNodesOf, remoteTwins, remoteTarget, drawnRemoteTargets, dropDrawnEndedMirrors, spaceGroups, mergeFeeds, blockNeedsYou, needsYouItems,
+  stripRows, stripSummary, slimRadar, joinPath, parseShowMeta, showRows, allSessions, findPanelBlock, clashingTabs, agentLabel, remoteNodesOf, endedRemoteNodesOf, remoteTwins, remoteTarget, drawnRemoteTargets, dropDrawnEndedMirrors, spaceGroups, mergeFeeds, blockNeedsYou, needsYouItems, idleHour,
 } from "./model.js";
 import { prsStaleText, PR_STALE_WORDS } from "./model.js";
 import { SAMPLE, SAMPLE_MANY } from "./sample.mjs";
@@ -151,6 +151,8 @@ export default class ForemanAgents extends View {
     // The Needs-me filter: its state is the app-global shared value; in sample mode the prop `needsMe` overrides it (docs/development.md).
     const savedFilter = guard(() => shared("pi-foreman.filter"), null);
     this.needsMe = (this.sample && typeof given.needsMe === "boolean" ? given.needsMe : savedFilter?.needsMe) === true;
+    // The Idle 1h+ filter shares that key and excludes Needs me; the sample prop `idleHour` overrides it the same way.
+    this.idleHour = !this.needsMe && (this.sample && typeof given.idleHour === "boolean" ? given.idleHour : savedFilter?.idleHour) === true;
     if (this.sample) {
       const doc = parseRadarDoc(JSON.stringify(this.manyPrs ? SAMPLE_MANY.radar : SAMPLE.radar));
       this.radar.set("local", { ok: true, tree: buildTree(doc.nodes), nodes: doc.nodes, openPrs: doc.openPrs, openPrsAt: null, tried: Date.now() });
@@ -205,7 +207,16 @@ export default class ForemanAgents extends View {
   // A click sets the Needs-me filter and stores it app-global; never called from render.
   setNeedsMe(on, cx) {
     this.needsMe = on;
+    if (on) this.idleHour = false;
     guard(() => setShared("pi-foreman.filter", { needsMe: on }));
+    cx.notify();
+  }
+
+  // The Idle 1h+ chip: exclusive with Needs me, stored under the same key; never called from render.
+  setIdleHour(on, cx) {
+    this.idleHour = on;
+    if (on) this.needsMe = false;
+    guard(() => setShared("pi-foreman.filter", { idleHour: on }));
     cx.notify();
   }
 
@@ -1059,12 +1070,17 @@ export default class ForemanAgents extends View {
     // The Needs-me filter (on): a top-level block is shown when its status is not busy, or when an item in its tree is blocked. Its tree is
     // `root.children`, else the bare items. Hidden blocks still go through withRows, so their PRs stay in Open PRs.
     const on = this.needsMe === true;
-    const needMe = new Set(kept.filter((a) => { const tr = trees.get(a.address); return blockNeedsYou(statusOf(a), tr?.root ? tr.root.children : tr?.items); }).map((a) => a.address));
-    const hiddenCount = on ? kept.length - needMe.size : 0;
-    const showBlock = (a) => !on || needMe.has(a.address);
+    const treeOf = (a) => { const tr = trees.get(a.address); return tr?.root ? tr.root.children : tr?.items; };
+    const needMe = new Set(kept.filter((a) => blockNeedsYou(statusOf(a), treeOf(a))).map((a) => a.address));
+    // The Idle 1h+ filter (on): a block shows when idleHour says so (model.js); its children are drawn whole, as all of them are idle.
+    const idleOn = !on && this.idleHour === true;
+    const idleSet = new Set(idleOn ? kept.filter((a) => guard(() => idleHour(statusOf(a), joined.get(a.address) ?? null, treeOf(a)), false)).map((a) => a.address) : []);
+    const hiddenCount = on ? kept.length - needMe.size : idleOn ? kept.length - idleSet.size : 0;
+    const showBlock = (a) => idleOn ? idleSet.has(a.address) : !on || needMe.has(a.address);
     // A space header is drawn only for a group with a shown member.
     const groups = spaceGroups(kept).map((g) => ({ ...g, members: g.members.filter(showBlock) })).filter((g) => g.members.length > 0);
     const rows = groups.flatMap((g, i) => [...header(g, i > 0), ...g.members.flatMap((a) => blocks.get(a.address))]);
+    if (idleOn && idleSet.size === 0 && hiddenCount > 0) rows.push(div().px(14).h(22).flex_none().text_size(12).text_color(t.dim).child(`Nothing idle 1h+ · ${hiddenCount} hidden`));
     if (on && needMe.size === 0 && hiddenCount > 0) rows.push(div().px(14).h(22).flex_none().text_size(12).text_color(t.dim).child(`Nothing needs you · ${hiddenCount} busy hidden`));
     // A child node counts as shown only where it is drawn (drawnItems): an ended one with nothing live below leaves the tree, and its PRs stay in Open PRs.
     const orphanGroups = this.prGuard(() => openPrGroups(this.feed, tops, shownSet([...joined.values()], drawnItems))
@@ -1074,12 +1090,15 @@ export default class ForemanAgents extends View {
     const stale = this.clock("open-prs-stale", (n) => prsStaleText([...this.radar.values()], n), now);
     rows.push(...this.prGuard(() => this.openPrRows(t, orphanGroups, age, stale), []));
     const needs = list.filter((a) => statusOf(a) === "blocked").length;
+    const idleChip = this.pill(t, "idle-hour", idleOn).px(8).on_click((_e, cx) => this.setIdleHour(!idleOn, cx)).child(idleOn ? "● Idle 1h+" : "○ Idle 1h+");
 
     const filterChip = this.pill(t, "needs-me", on).px(8).on_click((_e, cx) => this.setNeedsMe(!on, cx)).child(on ? "● Needs me" : "○ Needs me");
     const title = h_flex().flex_none().items_end().h(38).px(14).pb(6)
       .child(div().text_size(12).font_semibold().text_color(t.dim).child("Agents"))
       .child(div().flex_1())
       .child(filterChip)
+      .child(div().w(4).flex_none())
+      .child(idleChip)
       .child(this.prGuard(() => this.legend(t), div()))
       .child(this.pill(t, "plan-open").px(8).on_click((_e, cx) => { this.press("plan-open", cx); this.openPanel(null, null); }).child(this.pressing("plan-open") ? "📄 Plan …" : "📄 Plan"));
     const empty = div().px(14).pb(4).text_size(12).text_color(t.dim).child("No agent status yet.");
@@ -1087,7 +1106,7 @@ export default class ForemanAgents extends View {
       .overflow_y_scrollbar().mode("always").children(rows);
     const hiddenNote = hiddenCount > 0 ? ` · ${hiddenCount} busy hidden` : "";
     const footer = h_flex().flex_none().items_center().h(26).px(14).text_size(10.5).text_color(t.dim)
-      .child(`${list.length} agents · ${needs} need you${hiddenNote}`);
+      .child(idleOn ? `${list.length} agents · ${idleSet.size} idle 1h+${hiddenCount > 0 ? ` · ${hiddenCount} hidden` : ""}` : `${list.length} agents · ${needs} need you${hiddenNote}`);
 
     // A hot chip this render did not draw is no longer hot: its card is not built any more.
     if (this.hotCard !== null && !this.seenChips.has(this.hotCard)) this.hotCard = null;

@@ -58,7 +58,7 @@ export const SAMPLE = {
     agent("t12", "sample busy calm", "working"),
   ],
   terminals: [
-    ...[303, 305, 306, 308, 309, 310, 311, 312].map((pid, i) => ({ address: ["t3", "t5", "t6", "t8", "t9", "t10", "t11", "t12"][i], state: "live", foreground: { pid } })),
+    ...[303, 305, 306, 307, 308, 309, 310, 311, 312].map((pid, i) => ({ address: ["t3", "t5", "t6", "t7", "t8", "t9", "t10", "t11", "t12"][i], state: "live", foreground: { pid } })),
     // the live mirror of the ended remote session: its dimmed row stays while this terminal lives
     { address: "t20", state: "live", name: attachName("box1", ENDED), parent: "t8", agent: "pi", status: "done", argv: ["hc", "attach", "box1/t71"] },
   ],
@@ -76,9 +76,11 @@ export const SAMPLE = {
           session(ENDED, "ended-one", { machine: "box1", hcTerminal: "t71", state: "closed", sym: "closed", ended_s: 600, parent: "s-fleet" }),
         ],
       }),
+      // The Idle 1h+ filter (docs/herdr.md): `sample idle` did nothing for 2 h and shows; `sample three prs` for 30 min and hides.
+      session("s-idle", "sample idle", { pid: 307, hcTerminal: "t7", idle_s: 7200 }),
       // A session with more PRs than fit in its title row: one line per PR, red, ready and merge-blocked.
       session("s-lines", "sample three prs", {
-        pid: 310, hcTerminal: "t10",
+        pid: 310, hcTerminal: "t10", idle_s: 1800,
         dots: [113, 114, 115].map((n) => ({ n, state: n === 113 ? "fail" : "ok", label: `#${n}`, src: "pr", url: `https://example.test/acme/widgets/pull/${n}` })),
       }),
       // a working parent whose child session asks you, and one whose child session is idle

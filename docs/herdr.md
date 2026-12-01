@@ -736,7 +736,7 @@ that option, the call is repeated once without it and the mod stops passing it (
 A run stopped by its timeout is no option error; the PR poll and the attach post one error notification per failure. A missing `foreman` (the program does not start: "cannot start ...: program not found" or "cannot run ...: No such file or directory") is a setup state, not a failed poll: the PR poll posts no notice for it, and the radar shows its hint.
 
 Herdr 0.1.14 runs a mod's top level once per source version, shared by all copies of the mod, so per-copy state lives in
-`init`. Four things stay app-global on purpose: the keys `pi-foreman.radar`, `pi-foreman.show`, `pi-foreman.show-pending` and `pi-foreman.filter`, and the Agents order.
+`init`. Four things stay app-global on purpose: the keys `pi-foreman.radar`, `pi-foreman.show`, `pi-foreman.show-pending` and `pi-foreman.filter` (it holds `{"needsMe": true}` or `{"idleHour": true}`, never both), and the Agents order.
 
 ### Agent row labels
 
@@ -761,6 +761,21 @@ shown session. When nothing needs you, the list has one line: `Nothing needs you
 
 A click on the chip flips the filter. The choice is stored app-wide under the key `pi-foreman.filter` (`{"needsMe": true}`), not per
 window, so it survives a restart of herdr-app. The Herdr sidebar plugin has no such filter ([known limits](#known-limits)).
+
+### Idle 1h+ filter
+
+A second chip, "○ Idle 1h+", sits right after "Needs me" and looks the same. On ("● Idle 1h+"), the list shows only the sessions that did
+nothing for more than one hour, to find forgotten ones. A session shows when all of these hold:
+
+- it is a Pi session with a radar node whose state is `idle`, and its row status is idle or done (a finished turn you did not look at yet counts as idle);
+- the radar's `idle_s` (seconds since the live file's last event, [sessions](sessions.md#radar)) is over 3600; exactly one hour is not enough;
+- it has no wait (timer, file, process, CI, child, or a watched pull request), no background task and no ask;
+- nothing below it works: every child session, run and agent row is idle, done or hidden.
+
+Sessions that ended, lost contact or hang are not listed. A plain terminal agent has no radar node and never shows. The two chips exclude each
+other: turning one on turns the other off. The footer reads `12 agents · 1 idle 1h+ · 11 hidden`; with nothing idle the list has one line,
+`Nothing idle 1h+ · 12 hidden`. The choice is stored under the same key `pi-foreman.filter` (`{"idleHour": true}`). The time is the radar's,
+read at each refresh, so a session can appear up to one refresh interval late.
 
 ### Detached processes
 
@@ -1004,6 +1019,7 @@ Tests: `node --test "integrations/herdr-app/pi-foreman-plan/*.test.mjs"`.
   Nested sessions opened in their own panes (`foreman session open`) are rows of their own, indented under the parent.
 - Row templates are static config: the plugin cannot add or remove rows; empty tokens leave their cells empty.
 - The Needs-me filter ([herdr-app](#needs-me-filter)) exists only in the herdr-app mod: the plugin cannot remove a row, so it has no such filter and shows every session.
+- The Idle 1h+ filter ([herdr-app](#idle-1h-filter)) exists only in the herdr-app mod, as Needs me does. A session whose `sidebar.statusCommand` output keeps changing counts as active and never shows as idle. A background task or subagent that ends without a notice is no event, so such a session can show as idle one hour after its last turn. A session on a machine with an older radar, and a remote child session known only from its parent's child list (a registry row), have no `idle_s` and never show.
 - Herdr does not restore tokens or the Agents view after a server restart: a daemon that kept running republishes the
   tokens within 5 s and the view within 60 s; after a full restart the startup hook starts a new daemon.
 

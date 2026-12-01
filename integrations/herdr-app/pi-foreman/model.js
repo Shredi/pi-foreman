@@ -141,7 +141,7 @@ function normNode(raw, depth, budget) {
     key: str(raw.key), kind: str(raw.kind) || "session", name: str(raw.name), role: str(raw.role), rung: str(raw.rung),
     tier: str(raw.tier), model: str(raw.model), state: str(raw.state), glyph: str(raw.glyph), sym: str(raw.sym),
     hcTerminal: str(raw.hcTerminal), attach: str(raw.attach), regOpen: raw.regOpen === true, restartable: raw.restartable === true, child: str(raw.child), pid: int(raw.pid), machine: str(raw.machine), remoteStale: int(raw.remoteStale) ?? 0, parent: str(raw.parent),
-    blockedS: int(raw.blocked_s), ended: raw.ended_s !== null && raw.ended_s !== undefined,
+    blockedS: int(raw.blocked_s), idleS: int(raw.idle_s), ended: raw.ended_s !== null && raw.ended_s !== undefined,
     cost: own, waits, tasks, asks, prs: normDots(raw.dots, repoUrl), repoUrl, children,
     repo: nameOf(raw.repo), branch: str(raw.branch),
     ...(normShow(raw.show) ? { show: normShow(raw.show) } : {}),
@@ -1482,6 +1482,21 @@ export function needsYouItems(items) {
     const children = needsYouItems(i.children);
     return i.status === "blocked" || children.length > 0 ? [{ ...i, children }] : [];
   });
+}
+
+/** Seconds of no event after which a session counts as idle for the "Idle 1h+" filter. */
+export const IDLE_HOUR_S = 3600;
+const IDLE_OK = ["idle", "done", "hidden"];
+
+/** The "Idle 1h+" filter: a top-level block shows when it is a live Pi session that did nothing for more than an hour. `status` is its row status
+ *  (idle or done), `node` its radar node (state exactly `idle`, `idleS` over the hour, no wait, task or ask) and `items` its tree (children,
+ *  runs, agent rows), all of them idle, done or hidden. A node without `idleS` (a non-Pi agent, an older radar) is never idle. */
+export function idleHour(status, node, items) {
+  if (status !== "idle" && status !== "done") return false;
+  if (!isObj(node) || node.state !== "idle" || !(node.idleS > IDLE_HOUR_S)) return false;
+  if (listOf(node.waits).length > 0 || listOf(node.tasks).length > 0 || listOf(node.asks).length > 0) return false;
+  const calm = (list) => listOf(list).every((i) => isObj(i) && IDLE_OK.includes(i.status) && calm(i.children));
+  return calm(items);
 }
 
 /** The children of a paned agent that has no radar node: its record agents and hc child items, as siblings. */

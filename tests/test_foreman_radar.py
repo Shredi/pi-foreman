@@ -5,6 +5,7 @@ import contextlib
 import datetime
 import io
 import json
+import os
 import shutil
 import sys
 import tempfile
@@ -382,7 +383,22 @@ class JsonTests(Fixture):
         api = top["children"][3]["children"][1]
         self.assertEqual((api["blocked_s"], api["tot"]), (12, {"in": 600, "out": 20, "cost": 0.25, "uncached": 300}))
         self.assertEqual(set(api), {"key", "kind", "name", "role", "rung", "state", "sym", "glyph", "paneId", "hcTerminal", "pid",
-                                    "cwd", "age_s", "blocked_s", "own", "tot", "done_children", "children", "sid", "waits", "started"})
+                                    "cwd", "age_s", "blocked_s", "own", "tot", "done_children", "children", "sid", "waits", "started", "idle_s"})
+
+    def test_json_idle_s_uses_live_event_time_only(self):
+        a = live("s-idle", "idle", "fm-idle", last=4000)
+        b = live("s-noevt", "noevt", "fm-noevt")
+        del b["lastEventAt"]
+        self.put_live(a)
+        self.put_live(b)
+        trace = self.base / "state" / "trace-s-idle.jsonl"
+        trace.parent.mkdir(parents=True, exist_ok=True)
+        trace.write_text("{}\n")
+        os.utime(trace, (NOW - 5, NOW - 5))  # a keepalive trace written 5 s ago must not lower idle_s
+        d = json.loads(self.cli("--json"))
+        got = {r["key"]: r for r in d["roots"]}
+        self.assertEqual((got["fm-idle"]["idle_s"], got["fm-idle"]["age_s"]), (4000, 5))
+        self.assertNotIn("idle_s", got["fm-noevt"])
 
     def test_json_passes_hc_terminal_through(self):
         with_hc = live("s-hc", "hcdemo", "fm-hc")
