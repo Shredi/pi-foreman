@@ -254,7 +254,7 @@ import { foremanModelSpec, userCliModelOf, markOwnClosed, openerIntercomId, regi
 import { closeChildren } from "./closechildren.ts";
 import { OwnAsk } from "./ownask.ts";
 import { SteerReader } from "./steer.ts";
-import { HOLD_DESCRIPTION, HOLD_NEEDS_NOTE_TEXT, HOLD_NONE_TEXT, HOLD_NOTE_MAX, HOLD_OFF_TEXT, HOLD_SET_TEXT, HOLD_TOOL } from "./hold.ts";
+import { HOLD_DESCRIPTION, HOLD_NEEDS_NOTE_TEXT, HOLD_NONE_TEXT, HOLD_NOTE_MAX, HOLD_OFF_TEXT, HOLD_SET_TEXT, HOLD_TOOL, holdPrWatchWarning } from "./hold.ts";
 import { foremanTriage, GATED_TOOLS, isTriaged, OUTWARD_TOOLS, triageAdvice, triageGateBlock, TRIAGE_RULES, TRIAGE_TOOL, trivialPathAdvice, workspaceTargets } from "./triage.ts";
 import { allowedShellDirs, editModeAdvice, editModeBlock, editModeOf, projectChange, scratchDirOf } from "./editmode.ts";
 import type { EditMode } from "./editmode.ts";
@@ -3898,10 +3898,10 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   }
 
   /** The plan path a launch is about (reviewloop.ts `stopApplies`): the plan file of its `[plan-review]` entry, else the session's plan record; null = none known. */
-  function launchPlanKey(s: Session, ctx: ExtensionContext, occasions: Map<Record<string, unknown>, Occasion>): string | null {
+  function launchPlanKey(s: Session, ctx: ExtensionContext, input: Record<string, unknown>, occasions: Map<Record<string, unknown>, Occasion>): string | null {
     for (const [e, occ] of occasions) {
       if (occ !== "plan-review" || typeof e.agent !== "string" || !REVIEW_ROLES.includes(e.agent)) continue;
-      const rp = readPlansOnce(planPathsOf(planReviewFiles(strOf(e.task), null), editModeOfSession(s).scratchDir), planOpts(s, ctx))[0];
+      const rp = readPlansOnce(planPathsOf(planReviewFiles(strOf(e.task), null), editModeOfSession(s).scratchDir), planOptsAt(s, ctx, hsDirOf(ctx, input, e)))[0];
       if (rp) return rp.plan.path;
     }
     return s.plan?.path ?? null;
@@ -3953,15 +3953,18 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
 
   /** Plan review (planreview.ts): each primary `[plan-review]` verdict is kept for the plan version its reviewer read (the launch's snapshot), else for the bytes on disk now; traced `plan_review`. */
   function recordPlanReviews(s: Session, runId: string, results: ReturnType<typeof reviewResultsOfRunEnd>): void {
+    // each plan is read in the folder of the launch entry that named it (ReviewLaunch.planReads), as at the launch
     const opts = { cwd: s.cwd, home: os.homedir(), platform, scratchDir: editModeOfSession(s).scratchDir };
-    const plans = planPathsOf(s.reviewRuns.byRun.get(runId)?.files ?? [], opts.scratchDir);
+    const launch = s.reviewRuns.byRun.get(runId);
+    const groups = launch?.planReads ?? [{ cwd: s.cwd, files: launch?.files ?? [] }];
+    const plans = [...new Set(groups.flatMap((g) => planPathsOf(g.files, opts.scratchDir)))];
     const reviewed = new Set<string>();
     const current = new Set<string>(); // plans whose reviewed version is the one on disk now
     for (const r of planReviewResults(results)) {
       s.trace?.emit({ event: "plan_review", model: r.model, decision: r.verdict });
       const findings = Promise.resolve(findingsOfResult(r));
       const earlier = r.verdict === "fail" ? earlierLinesOf(failFindingsText(r.findings, r.items)) : [];
-      for (const rp of readPlansOnce(plans, opts)) {
+      for (const rp of groups.flatMap((g) => readPlansOnce(planPathsOf(g.files, opts.scratchDir), { ...opts, cwd: g.cwd }))) {
         // the verdict counts for the version the run's reviewer read; a plan changed while it ran stays unreviewed. No snapshot (after a reload): the bytes on disk now.
         const snap = s.planReviews.keepRun(rp.plan.path, runId);
         const hash = snap?.hash ?? rp.plan.hash;
@@ -5089,7 +5092,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           const stale: string[] = [];
           for (const [e, occ] of occasions) {
             if (occ !== "plan-review" || typeof e.agent !== "string" || !REVIEW_ROLES.includes(e.agent)) continue;
-            for (const rp of readPlansOnce(planPathsOf(planReviewFiles(strOf(e.task), null), editModeOfSession(s).scratchDir), planOpts(s, ctx))) {
+            for (const rp of readPlansOnce(planPathsOf(planReviewFiles(strOf(e.task), null), editModeOfSession(s).scratchDir), planOptsAt(s, ctx, hsDirOf(ctx, input, e)))) {
               const issues = planFormIssues(rp.plan.markdown, {});
               if (issues.length > 0) faults.push(`${rp.raw}: ${issues.join("; ")}`);
               const why = copyStale(rp.plan);
@@ -5119,7 +5122,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           }
           // Loop guard (reviewloop.ts): a stop refuses a builder or a non-second-opinion reviewer launch until the owner clears it.
           await s.reviewSync; // a review round still being recorded lands (and may set the stop) before the gate reads it
-          if (s.loopStop && stopApplies(s.loopStop, launchPlanKey(s, ctx, occasions)) && (subagentAgents(input).includes("builder") || [...occasions].some(([e, o]) => typeof e.agent === "string" && REVIEW_ROLES.includes(e.agent) && o !== "second-opinion"))) {
+          if (s.loopStop && stopApplies(s.loopStop, launchPlanKey(s, ctx, input, occasions)) && (subagentAgents(input).includes("builder") || [...occasions].some(([e, o]) => typeof e.agent === "string" && REVIEW_ROLES.includes(e.agent) && o !== "second-opinion"))) {
             s.trace?.emit({ event: "launch_refused", reason: "review_loop", tier: s.ceremony.tier, rule: s.loopStop.rule, kind: s.loopStop.kind, ...launchDeny(input) });
             return { block: true, reason: (process.env.PI_FOREMAN_HANDOFF_DIR?.trim() && process.env.PI_FOREMAN_PARENT_INTERCOM?.trim() ? (st: LoopStop) => loopRefusalParented(st, process.env[REMOTE_PARENT_ENV] === "1") : loopRefusal)(s.loopStop) };
           }
@@ -5412,16 +5415,24 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           if (rl && panel) rl.task = panel.task;
           if (rl && sh) rl.bind = sh.pending.id;
           if (rl && diffText !== null) rl.lines = diffLinesOf(diffText);
+          if (rl && first && occ === "plan-review") {
+            // each plan-review entry's plan is read in that entry's folder at the run end
+            const ledgerOf = boundLedger(s.markerDir, s.id);
+            rl.planReads = launchEntries(input).filter((e) => typeof e.agent === "string" && REVIEW_ROLES.includes(e.agent) && occasions.get(e) === "plan-review").map((e) => ({ cwd: hsDirOf(ctx, input, e), files: planReviewFiles(strOf(e.task), ledgerOf) }));
+          }
           if (rl) capSet(s.reviewRuns.byCall, event.toolCallId, rl);
         }
         const planLedger = boundLedger(s.markerDir, s.id);
         const factCount = await reviewFacts.augment(input, ctx.cwd, (task, step) => {
           if ((occasions.get(step) ?? occasionOf(task)) !== "plan-review") return null;
+          // the plan is read in the folder of the launch entry (a linked worktree has its own plan), as the reviewer there reads it
+          const launchDir = hsDirOf(ctx, input, step);
+          const factOpts = planOptsAt(s, ctx, launchDir);
           const lg = (() => { try { return planLedger ? fs.readFileSync(planLedger, "utf8") : null; } catch { return null; } })();
           const planPaths = planPathsOf(planReviewFiles(task, null), editModeOfSession(s).scratchDir);
           const rereview: string[] = [];
           const hiddenFacts: string[] = [];
-          const readable = readPlansOnce(planPaths, planOpts(s, ctx));
+          const readable = readPlansOnce(planPaths, factOpts);
           for (const rp of readable) {
             // The key is the real path and the text is what the reviewer reads now (the markdown copy of a page); the last reviewed text is in memory only.
             const p = rp.raw;
@@ -5443,9 +5454,9 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           }
           // one entry per plan (a page and its copy named together are one); a plan that cannot be read stays listed
           const raws = new Set(readable.map((rp) => rp.raw));
-          const once = planPaths.filter((p) => raws.has(p) || !("plan" in readPlan(p, planOpts(s, ctx))));
+          const once = planPaths.filter((p) => raws.has(p) || !("plan" in readPlan(p, factOpts)));
           const copyOf = new Map(readable.filter((rp) => rp.plan.kind === "html").map((rp) => [rp.raw, rp.plan.copyPath ?? rp.plan.path]));
-          return [planFactsBlock(once.map((p) => copyOf.get(p) ?? p), planLedger, lg), ...hiddenFacts, ...ownerFactsLines(once, ctx.cwd, planOpts(s, ctx)), ...rereview].join("\n");
+          return [planFactsBlock(once.map((p) => copyOf.get(p) ?? p), planLedger, lg), ...hiddenFacts, ...ownerFactsLines(once, launchDir, factOpts), ...rereview].join("\n");
         });
         if (factCount > 0) s.trace?.emit({ event: "review_facts", count: factCount });
         // PR gate (B-M4): HEAD at a reviewer's launch; the verdict keeps a head only if it is unchanged at run end.
@@ -6117,7 +6128,12 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   }
 
   function planOpts(s: Session, ctx: ExtensionContext) {
-    return { cwd: ctx.cwd, home: os.homedir(), platform, scratchDir: editModeOfSession(s).scratchDir };
+    return planOptsAt(s, ctx, ctx.cwd);
+  }
+
+  /** The plan options for a plan read at `dir`: a `[plan-review]` launch reads its plan in the folder of its launch entry (hsDirOf), which can be a linked worktree. */
+  function planOptsAt(s: Session, ctx: ExtensionContext, dir: string) {
+    return { cwd: dir, home: os.homedir(), platform, scratchDir: editModeOfSession(s).scratchDir };
   }
 
   /**
@@ -7280,6 +7296,17 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     },
     script: path.join(PKG_ROOT, "scripts", "safe_ops.py"),
     childDstRoots: () => childScratchDirs,
+    // the orientation read-only roots (orient.ts): the Pi install root and the bundled package roots, as real paths; a missing one is dropped
+    childSrcRoots: async () => {
+      const roots = [await installRootOfPi(), ...BUNDLED_PACKAGE_ROOTS.map((r) => path.join(PKG_ROOT, r))];
+      return roots.flatMap((r) => {
+        try {
+          return r ? [fs.realpathSync(r)] : [];
+        } catch {
+          return [];
+        }
+      });
+    },
     preflight: async (ctx, op, callId, params) => {
       const s = await ensureSession(ctx);
       const pre = await safeOpDriftPreflight(s.gitDrift, s.isChild, ctx.cwd, os.homedir(), op, driftAsk(ctx, s.trace), (r) => s.trace?.emit(r), callId);
@@ -7541,7 +7568,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         if (!note) return reply(HOLD_NEEDS_NOTE_TEXT, "refused", true);
         setHold(s, { note, since: new Date().toISOString() });
         s.trace?.emit({ event: "hold", decision: "set" });
-        return reply(HOLD_SET_TEXT, "set");
+        const watches = s.prWatches.size();
+        return reply(watches > 0 ? `${HOLD_SET_TEXT}\n${holdPrWatchWarning(watches)}` : HOLD_SET_TEXT, "set");
       },
     } as never);
   }

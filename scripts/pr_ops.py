@@ -85,13 +85,32 @@ def find_program(name, root, env=None, platform=None):
     return None
 
 
+# The host each program was last resolved for: run_host names it in a timeout or start error, which only knows the program.
+_HOSTS = {}
+DEFAULT_QUERIED = "checkout remote host"
+
+
 class Host(object):
     def __init__(self, kind, program, words=None):
         self.kind, self.program, self.words = kind, program, words
+        self.queried = DEFAULT_QUERIED
+        _HOSTS[program] = self
 
     @property
     def label(self):
-        return self.kind if self.kind != "template" else os.path.basename(self.program)
+        """The CLI and the host it asked, e.g. `gh (github.com)`: every error of an op names it."""
+        base = self.kind if self.kind != "template" else os.path.basename(self.program)
+        return "%s (%s)" % (base, self.queried)
+
+    def name_query(self, repo, hostname):
+        """Record which host the op asks: the explicit (or fallback) host name; else, with a repo, the CLI's own default host
+        (gh then asks its default, not the checkout's remote); else the checkout's remote host."""
+        if hostname:
+            self.queried = hostname
+        elif repo and self.kind != "template":
+            self.queried = "%s default host" % self.kind
+        else:
+            self.queried = DEFAULT_QUERIED
 
 
 def _missing_explicit(name):
@@ -145,7 +164,8 @@ def run_host(argv, root, subst=()):
                 raise Precondition("unsafe_for_cmd_shim", "%s has characters cmd.exe would interpret; use the .exe" % _short(v))
     env = dict(os.environ)
     env.update(HOST_ENV)
-    name = os.path.basename(argv[0])
+    known = _HOSTS.get(argv[0])
+    name = known.label if known else os.path.basename(argv[0])
     try:
         r = subprocess.run(argv, cwd=root, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                            stderr=subprocess.PIPE, timeout=PR_TIMEOUT)
@@ -172,24 +192,24 @@ def host_error(host, op, code, err):
     low = (err or "").lower()
     if host.kind == "template":
         if code == 4:
-            raise Precondition("pr_auth_missing", first_line(err))
+            raise Precondition("pr_auth_missing", "%s: %s" % (host.label, first_line(err)))
         if code == 3:
-            raise Precondition("pr_not_found", first_line(err))
+            raise Precondition("pr_not_found", "%s: %s" % (host.label, first_line(err)))
     elif host.kind == "gh":
         if code == 4 or "gh auth login" in low:
-            raise _auth("gh")
+            raise _auth(host)
         if "no pull requests found" in low or "could not resolve to a pullrequest" in low:
-            raise Precondition("pr_not_found", "no pull request for this branch or number")
+            raise Precondition("pr_not_found", "%s: no pull request for this branch or number" % host.label)
     else:
         if re.search(r"glab auth login|401|unauthorized", low):
-            raise _auth("glab")
+            raise _auth(host)
         if "404" in low or "no open merge request" in low:
-            raise Precondition("pr_not_found", "no merge request for this branch or number")
+            raise Precondition("pr_not_found", "%s: no merge request for this branch or number" % host.label)
     raise ActionError("pr_host_failed", "%s: %s" % (host.label, first_line(err)))
 
 
-def _auth(name):
-    return Precondition("pr_auth_missing", "%s is not logged in: run `%s auth login` yourself; pi-foreman never reads or asks for tokens" % (name, name))
+def _auth(host):
+    return Precondition("pr_auth_missing", "%s is not logged in: run `%s auth login` yourself; pi-foreman never reads or asks for tokens" % (host.label, host.kind))
 
 
 def host_json(host, code, out, err, op):
@@ -329,7 +349,7 @@ def derived_api_host(cfg, host, root):
 
 def glab_foreign(host, hostname):
     if host.kind == "glab" and hostname:
-        raise ActionError("pr_host_failed", "glab: a host other than the CLI's own is not supported")
+        raise ActionError("pr_host_failed", "glab: a host other than the CLI's own (%s) is not supported" % hostname)
 
 
 # ------------------------------------------------------------ date and text
@@ -751,12 +771,14 @@ def op_pr_status(req):
     repo, hostname = arg_repo(args), arg_host(args)
     root = _repoless_root(req) if req.get("repoless") is True and repo else workspace_root(req.get("cwd"))
     host = resolve_host(pr_host, "status", root)
+    host.name_query(repo, hostname)
     if host.kind == "template":
         out = run_template(host, "status", _values(root, number=number, repo=repo, host=hostname), root)
         d = template_json(out, "status", dict)
         return finish_status(d)
     glab_foreign(host, hostname)
     hostname = fallback_host(cfg, host, repo, hostname)
+    host.name_query(repo, hostname)
     rflag = repo_flag(host, repo, hostname)
     if host.kind == "gh":
         view = gh_view(host, root, number,
@@ -779,6 +801,7 @@ def op_pr_checks(req):
         raise _bad("required must be a boolean")
     root = _repoless_root(req) if req.get("repoless") is True and repo else workspace_root(req.get("cwd"))
     host = resolve_host(pr_host, "checks", root)
+    host.name_query(repo, hostname)
     if host.kind == "template":
         out = run_template(host, "checks", _values(root, number=number, repo=repo, host=hostname), root)
         d = template_json(out, "checks", dict)
@@ -791,6 +814,7 @@ def op_pr_checks(req):
         return finish_checks(*lists)
     glab_foreign(host, hostname)
     hostname = fallback_host(cfg, host, repo, hostname)
+    host.name_query(repo, hostname)
     rflag = repo_flag(host, repo, hostname)
     if host.kind == "gh":
         argv = [host.program, "pr", "checks"] + ([str(number)] if number else []) + rflag + \
@@ -807,7 +831,7 @@ def op_pr_checks(req):
         if "no checks reported" in err.lower() or "no required checks reported" in err.lower():
             return finish_checks([], [], [], required)
         if code == 0:
-            raise ActionError("pr_host_failed", "gh: printed no JSON")
+            raise ActionError("pr_host_failed", "%s: printed no JSON" % host.label)
         host_error(host, "checks", code, err)
     mr = glab_view(host, root, number, rflag)
     pipe = mr.get("head_pipeline") if isinstance(mr, dict) else None
@@ -826,6 +850,7 @@ def op_pr_comments(req):
     # a top-level `repoless: true` (never part of `config` or the model's args) with a `repo` needs no work tree, like pr_batch
     root = _repoless_root(req) if req.get("repoless") is True and repo else workspace_root(req.get("cwd"))
     host = resolve_host(pr_host, "comments", root)
+    host.name_query(repo, hostname)
     if host.kind == "template":
         out = run_template(host, "comments", _values(root, number=number, since=since, repo=repo, host=hostname), root)
         d = template_json(out, "comments", list)
@@ -834,25 +859,27 @@ def op_pr_comments(req):
         return finish_comments(d, since)
     glab_foreign(host, hostname)
     hostname = fallback_host(cfg, host, repo, hostname)
+    host.name_query(repo, hostname)
     api_host = hostname if repo or hostname else derived_api_host(cfg, host, root)
     rflag = repo_flag(host, repo, hostname)
     if host.kind == "gh":
         if number is None:
             number = gh_view(host, root, None, "number", rflag).get("number")
             if not isinstance(number, int):
-                raise ActionError("pr_host_failed", "gh: printed no pull request number")
+                raise ActionError("pr_host_failed", "%s: printed no pull request number" % host.label)
         view = gh_view(host, root, number, "comments,reviews", rflag)
         path = "repos/%s/pulls/%d/comments" % (repo, number) if repo else \
             "repos/{owner}/{repo}/pulls/%d/comments" % number
         extra = ["--hostname", api_host] if api_host else []
         query = ["-f", "per_page=100", "-f", "sort=created", "-f", "direction=desc"]
+        host.name_query(repo, api_host)  # the api call asks api_host
         code, out, err = run_host([host.program, "api", "--method", "GET"] + extra + [path] + query, root)
         inline = host_json(host, code, out, err, "comments")
         return finish_comments(gh_comment_list(view, inline), since)
     if number is None:
         number = glab_view(host, root, None, rflag).get("iid")
         if not isinstance(number, int):
-            raise ActionError("pr_host_failed", "glab: printed no merge request number")
+            raise ActionError("pr_host_failed", "%s: printed no merge request number" % host.label)
     disc = glab_api(host, root, "%s/merge_requests/%d/discussions?per_page=100" % (glab_project(repo), number))
     return finish_comments(glab_comment_list(disc), since)
 
@@ -1050,8 +1077,8 @@ def op_pr_create(req):
                 if partial is None:
                     host_error(host, "create", code, err)
                 # some uploads failed but the PR exists: report it as created (a failure would invite a retry that opens a second PR)
-                return {**_create_answer(out, head, base, False), **{k: v for k, v in note.items() if k != "attached"}, "attach_requested": len(attach), "attach_partial": partial}
-            return {**_create_answer(out, head, base, False), **note}
+                return {**_create_answer(out, head, base, False, host.label), **{k: v for k, v in note.items() if k != "attached"}, "attach_requested": len(attach), "attach_partial": partial}
+            return {**_create_answer(out, head, base, False, host.label), **note}
         if not base:
             raise Precondition("base_branch_unknown", "no base branch: pass base or set safety.ops.baseBranch")
         payload = {"source_branch": head, "target_branch": base, "title": ("Draft: " + title) if draft else title,
@@ -1062,7 +1089,7 @@ def op_pr_create(req):
         code, out, err = run_host(argv, root, [_argpath(path)])
         d = host_json(host, code, out, err, "create")
         if not isinstance(d, dict) or not isinstance(d.get("iid"), int) or not isinstance(d.get("web_url"), str):
-            raise ActionError("pr_host_failed", "glab: printed no merge request")
+            raise ActionError("pr_host_failed", "%s: printed no merge request" % host.label)
         return {"action": "pr_create", "number": d["iid"], "url": s_or_none(d["web_url"], 1024),
                 "head": s_or_none(d.get("source_branch"), 200) or head,
                 "base": s_or_none(d.get("target_branch"), 200) or base, **note}
@@ -1079,7 +1106,7 @@ def _partial_attach(out, err):
     return s_or_none(" ".join((err or "").split()), 300) or "some attachments were not uploaded"
 
 
-def _create_answer(out, head, base, template):
+def _create_answer(out, head, base, template, label="gh"):
     """{number, url, head, base} from JSON or from a last line URL ending in /<digits>."""
     d = None
     try:
@@ -1096,7 +1123,7 @@ def _create_answer(out, head, base, template):
     if not m or not re.match(r"^https?://", lines[-1]):
         if template:
             raise shape_error("create")
-        raise ActionError("pr_host_failed", "gh: printed no pull request URL")
+        raise ActionError("pr_host_failed", "%s: printed no pull request URL" % label)
     return {"action": "pr_create", "number": int(m.group(1)), "url": s_or_none(lines[-1], 1024),
             "head": head, "base": base}
 
@@ -1117,9 +1144,9 @@ def _url_host(url):
     return netloc if netloc and "@" not in netloc and HOST_RE.match(netloc) else None
 
 
-def _repo_answer(hostname, repo, url):
+def _repo_answer(hostname, repo, url, label=None):
     if not hostname or not isinstance(repo, str) or not REPO_PATH_RE.match(repo):
-        raise ActionError("pr_host_failed", "the host gave no usable repository")
+        raise ActionError("pr_host_failed", "%sthe host gave no usable repository" % (label + ": " if label else ""))
     return {"action": "pr_repo", "host": hostname, "repo": repo, "url": s_or_none(url, 1024)}
 
 
@@ -1134,11 +1161,11 @@ def op_pr_repo(req):
         code, out, err = run_host([host.program, "repo", "view", "--json", "nameWithOwner,url"], root)
         d = host_json(host, code, out, err, "repo")
         d = d if isinstance(d, dict) else {}
-        return _repo_answer(_url_host(d.get("url")), d.get("nameWithOwner"), d.get("url"))
+        return _repo_answer(_url_host(d.get("url")), d.get("nameWithOwner"), d.get("url"), host.label)
     code, out, err = run_host([host.program, "repo", "view", "--output", "json"], root)
     d = host_json(host, code, out, err, "repo")
     d = d if isinstance(d, dict) else {}
-    return _repo_answer(_url_host(d.get("web_url")), d.get("path_with_namespace"), d.get("web_url"))
+    return _repo_answer(_url_host(d.get("web_url")), d.get("path_with_namespace"), d.get("web_url"), host.label)
 
 
 def norm_find(items):
@@ -1167,6 +1194,7 @@ def op_pr_find(req):
     head = check_branch(args["head"], "head", root) if args.get("head") is not None else None
     _optional_key(pr_host, "find")
     host = resolve_host(pr_host, "find", root)
+    host.name_query(repo, hostname)
     if host.kind == "template":
         values = _values(root, head=head, author=author, state=state, mode="head" if head else "author",
                          repo=repo, host=hostname)
@@ -1174,6 +1202,7 @@ def op_pr_find(req):
         return norm_find(d)
     glab_foreign(host, hostname)
     hostname = fallback_host(cfg, host, repo, hostname)
+    host.name_query(repo, hostname)
     rflag = repo_flag(host, repo, hostname)
     sel = ["--head", head] if head else ["--author", author]
     if host.kind == "gh":
@@ -1599,6 +1628,7 @@ def op_pr_batch(req):
         raise _bad("watch must be true or false")
     root = _repoless_root(req)
     host = _gh_only(pr_host, root, "batch")
+    host.name_query(entries, hostname)  # always repos: no host argument asks the CLI default host
     variables = {}
     for i, (repo, n) in enumerate(entries):
         owner, name = two_part(repo)
@@ -1650,15 +1680,15 @@ def op_pr_batch(req):
     if not isinstance(d, dict):
         if code != 0:
             host_error(host, "batch", code, err)
-        raise ActionError("pr_host_failed", "gh: printed no JSON")
+        raise ActionError("pr_host_failed", "%s: printed no JSON" % host.label)
     if any(x.get("type") == "RATE_LIMITED" for x in errs):
-        raise ActionError("pr_host_failed", "gh: GraphQL RATE_LIMITED")
+        raise ActionError("pr_host_failed", "%s: GraphQL RATE_LIMITED" % host.label)
     data = d.get("data")
     if not isinstance(data, dict):
         if code != 0:
             host_error(host, "batch", code, err)
         msg = first_line(str(errs[0].get("message"))) if errs else "no data"
-        raise ActionError("pr_host_failed", "gh: %s" % msg)
+        raise ActionError("pr_host_failed", "%s: %s" % (host.label, msg))
     prs, errors = [], []
     for i, (repo, n) in enumerate(entries):
         alias = "r%d" % i
@@ -1715,6 +1745,7 @@ def op_pr_draft(req):
     repo, hostname = arg_repo(args), arg_host(args)
     root = workspace_root(req.get("cwd"))
     host = _gh_only(pr_host, root, "pr_draft")
+    host.name_query(repo, hostname)
     argv = [host.program, "pr", "ready", str(number)] + repo_flag(host, repo, hostname) + (["--undo"] if draft else [])
     code, out, err = run_host(argv, root, [repo or ""])
     if code != 0:
@@ -1746,12 +1777,13 @@ def op_pr_label(req):
     repo, hostname = arg_repo(args), arg_host(args)
     root = workspace_root(req.get("cwd"))
     host = _gh_only(pr_host, root, "pr_label")
+    host.name_query(repo, hostname)
     rflag = repo_flag(host, repo, hostname)
     subst = [repo or "", label]
     view = host_json(host, *run_host([host.program, "pr", "view", str(number)] + rflag + ["--json", "labels"], root, subst), "label")
     names = view.get("labels") if isinstance(view, dict) else None
     if not isinstance(names, list):
-        raise ActionError("pr_host_failed", "gh: printed no labels")
+        raise ActionError("pr_host_failed", "%s: printed no labels" % host.label)
     present = any(isinstance(x, dict) and str(x.get("name", "")).casefold() == label.casefold() for x in names)
     answer = {"action": "pr_label", "number": number, "label": label, "on": on}
     if present == on:
@@ -1762,7 +1794,7 @@ def op_pr_label(req):
         lcode, lout, lerr = run_host([host.program, "label", "list"] + rflag + ["--search", label, "--json", "name", "--limit", "100"], root, subst)
         listed = [] if lcode == 0 and not lout.strip() else host_json(host, lcode, lout, lerr, "label")  # gh prints nothing when no label matches
         if not isinstance(listed, list):
-            raise ActionError("pr_host_failed", "gh: printed no label list")
+            raise ActionError("pr_host_failed", "%s: printed no label list" % host.label)
         if any(isinstance(x, dict) and str(x.get("name", "")).casefold() == label.casefold() for x in listed):
             host_error(host, "label", code, err)
         code, out, err = run_host([host.program, "label", "create", label] + rflag, root, subst)
@@ -1819,12 +1851,13 @@ def op_pr_body(req):
     repo, hostname = arg_repo(args), arg_host(args)
     root = workspace_root(req.get("cwd"))
     host = _gh_only(pr_host, root, "pr_body")
+    host.name_query(repo, hostname)
     rflag = repo_flag(host, repo, hostname)
     subst = [repo or ""]
     view = host_json(host, *run_host([host.program, "pr", "view", str(number)] + rflag + ["--json", "body"], root, subst), "body")
     old = view.get("body") if isinstance(view, dict) else None
     if not isinstance(old, str):
-        raise ActionError("pr_host_failed", "gh: printed no body")
+        raise ActionError("pr_host_failed", "%s: printed no body" % host.label)
     new = merge_reviews_block(old, block)
     answer = {"action": "pr_body", "number": number}
     if new == old:
@@ -1923,6 +1956,7 @@ def op_commit_ci(req):
         return {"action": "commit_ci", "state": "unsupported", "sha": sha.lower(), "failed": [], "cancelled": [], "total": 0}
     hostname = fallback_host(cfg, host, repo, hostname)
     api_host = hostname if repo or hostname else derived_api_host(cfg, host, root)
+    host.name_query(repo, api_host)
     path = "repos/%s/commits/%s/check-runs" % (repo, sha) if repo else "repos/{owner}/{repo}/commits/%s/check-runs" % sha
     extra = ["--hostname", api_host] if api_host else []
     code, out, err = run_host([host.program, "api", "--method", "GET"] + extra + [path, "-f", "per_page=100"], root)

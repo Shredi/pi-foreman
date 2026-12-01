@@ -31,6 +31,55 @@ export const liveDir = (agentDir: string): string => path.join(agentDir, "pi-for
 export const panesDir = (agentDir: string): string => path.join(agentDir, "pi-foreman", "state", "panes");
 export const notePath = (agentDir: string, terminal: string): string => path.join(panesDir(agentDir), `${terminal}.json`);
 
+/** The record of the last decision of a pane: `<terminal>.last`, next to the note (kept when the note is deleted). */
+export const lastPath = (agentDir: string, terminal: string): string => path.join(panesDir(agentDir), `${terminal}.last`);
+/** A transient keep (hc_error, locked) makes the hook decide again at the next prompt, at most this many times in a row. */
+export const TRANSIENT_MAX = 3;
+export const TRANSIENT_REASONS = ["hc_error", "locked"];
+
+export interface LastDecision {
+  shellPid?: number;
+  at: number;
+  action: string;
+  reason: string;
+  exit: number;
+  /** Consecutive transient keeps up to and including this one; 0 for any other decision. */
+  transient: number;
+  sessionId: string | null;
+}
+
+/** The consecutive transient count of the pane's last record for `sessionId`; 0 when there is none, it is unreadable or names another session or another shell (pid). */
+export function readTransientCount(agentDir: string, terminal: string, sessionId: string | null, shellPid: number | null = null): number {
+  try {
+    const d = JSON.parse(fs.readFileSync(lastPath(agentDir, terminal), "utf8")) as Partial<LastDecision>;
+    return d.sessionId === sessionId && (d.shellPid ?? null) === shellPid && typeof d.transient === "number" && Number.isFinite(d.transient) ? d.transient : 0;
+  } catch {
+    return 0;
+  }
+}
+
+/** Writes the record of a decision; a write error is ignored (the record never changes the exit code). */
+export function writeLast(agentDir: string, terminal: string, rec: LastDecision): void {
+  try {
+    const file = lastPath(agentDir, terminal);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const tmp = `${file}.${process.pid}.tmp`;
+    try {
+      fs.writeFileSync(tmp, `${JSON.stringify(rec)}\n`, "utf8");
+      fs.renameSync(tmp, file);
+    } catch (err) {
+      try {
+        fs.unlinkSync(tmp);
+      } catch {
+        // nothing to clean
+      }
+      throw err;
+    }
+  } catch {
+    // the record is a help for the owner, not part of the decision
+  }
+}
+
 export interface PaneNote {
   v: 1;
   sessionId: string;
