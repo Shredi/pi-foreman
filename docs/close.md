@@ -163,9 +163,9 @@ A child foreman session (`PI_FOREMAN_HANDOFF_DIR` set) never closes itself, and 
   folder per worktree under the state dir (`workflow-archive/<name>-<hash of the real path>`; each `foreman close` run, not a dry run, deletes the folders there whose newest file is older than 30 days, a fixed age with no setting; a link there is unlinked, never followed; the count is `archivesPruned` in `close.json`. The `<handoff>/workflow` copies stay: they belong to that round's record). The copy runs after every
   other check passed (including the verified-merge checks), uses the same rules and 16 MiB cap as the snapshot above, and
   the folder goes with the worktree only when nothing was left out; else `worktree_dirty` names the reason and the copy
-  stays. The same holds when the folder changes between the check and the copy: if it became tracked, a case variant of the name appeared, or a file was added or changed while it was copied, `worktree_dirty` says so and nothing is removed (the copy stays). The tool also refuses (`worktree_in_use`) a worktree that a local registry session uses: one that is open,
+  stays. Sockets and FIFOs under `.workflow/` hold no data: they are not copied and do not count as left out (the report line says how many). The same holds when the folder changes between the check and the copy: if it became tracked, a case variant of the name appeared, or a file was added or changed while it was copied, `worktree_dirty` says so and nothing is removed (the copy stays). The tool also refuses (`worktree_in_use`) a worktree that a local registry session uses: one that is open,
   pending or closing, or that `prune` closed (it may be restarted there); the calling session's own registry entry (its intercom id or Pi session id) does not count, as the session close skips its own id; a session registry that exists but cannot be read is refused too (`registry_unreadable`). Untracked files of the user still block. `.pi-tmp/` and the replace rule of `safety.ops.worktreeDisposable` are in [safety.md](safety.md); a `.workflow/` with tracked files keeps the old rules (no archive, no exemption).
-- **`.workflow/` archive.** Before the checks the target worktree's `.workflow/` is snapshotted into
+- **`.workflow/` archive.** In the self-finish close (`foreman close selfclean`) the copy runs before the checks; in the remove tool it runs after every other check (see above). The target worktree's `.workflow/` is snapshotted into
   `<handoff dir>/workflow/`; a session cwd that is another worktree gets `<handoff dir>/workflow-cwd/` by the same rule.
   The snapshot keeps only what the session itself produced. The age rule (only files written since the pi process started;
   the session's bound ledger is always kept) applies to the `.workflow/` of the repository's main worktree, the folder shared
@@ -175,12 +175,12 @@ A child foreman session (`PI_FOREMAN_HANDOFF_DIR` set) never closes itself, and 
   snapshot), never a symlink or junction (links are not followed or copied), never the destination itself. The total is
   capped at 16 MiB over both snapshots of one close (ledgers, plans and notes are kilobytes; the cap keeps a handoff dir cheap
   to copy); a file that would cross the cap is skipped, smaller later ones still go in. There is no config key for it.
-  The line `workflow archive: <dir> (<n> files)` goes into the report; a session cwd that is another worktree and has files
+  The line `workflow archive: <dir> (<n> files[, <k> sockets or pipes not copied])` goes into the report; a session cwd that is another worktree and has files
   in its snapshot adds `workflow archive (session cwd): <dir> (<n> files)` (the `workflow-cwd/` dir) for the second snapshot. When something was left out,
   `workflow archive left out: <what (why)>; ...` follows (`closed/ (other rounds)`, `archive/ (earlier snapshots)`, `N links`,
-  `N unreadable or special entries` (unreadable folders, files that fail `stat`, FIFOs, sockets, devices),
+  `N unreadable or special entries` (unreadable folders, files that fail `stat`, devices; sockets and FIFOs are not listed, they hold no data and never block),
   `N files older than the session` (main worktree only), `N files over the 16 MiB cap: a, b, ...`). Only when nothing of the target's `.workflow/` was
-  left out does it no longer count for `ignored_files`; otherwise the refusal `ignored_files` keeps the worktree. A completely archived `.workflow/` also stops
+  left out does the whole folder no longer count for `ignored_files`. Otherwise (the self-finish close only) an ignored `.workflow/` file that the archive copied and whose bytes still equal the copy does not count either, so the refusal `ignored_files` names only what was left out (for example a note over the cap) and any other ignored file; a file that changed after the copy, or that cannot be compared, still counts. An ignored socket or FIFO under `.workflow/` never counts. A completely archived `.workflow/` also stops
   counting in its untracked form (a project that does not ignore `.workflow/`), as an exact top-level `?? .workflow/` record; it is refused when the folder holds a `.git` at any depth,
   is too large to walk, or cannot be read, and an incomplete archive still refuses.
   When the adapter refuses up front (the target is the main checkout, or the head ref is the PR base branch), the session

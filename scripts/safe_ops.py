@@ -40,6 +40,7 @@ Documented limits:
 from __future__ import annotations
 
 import atexit
+import filecmp
 import fnmatch
 import json
 import os
@@ -637,13 +638,30 @@ def disposable_link(root, rec, patterns):
     return disposable(rec + "/", patterns)
 
 
-def offending_ignored(root, rec, patterns, top_level):
+def workflow_covered(root, p, copied):
+    """True when the ignored path `p` (`/`-separated) under `root/.workflow/` needs no check: a socket or FIFO (no data), or a
+    file in `copied` ({path: archive copy}) whose bytes still equal that copy. An OSError counts as not covered."""
+    if not p.startswith(".workflow/"):
+        return False
+    path = os.path.join(root, *p.split("/"))
+    try:
+        mode = os.lstat(path).st_mode
+        if stat.S_ISSOCK(mode) or stat.S_ISFIFO(mode):
+            return True
+        return bool(copied) and p in copied and stat.S_ISREG(mode) and filecmp.cmp(path, copied[p], shallow=False)
+    except OSError:
+        return False
+
+
+def offending_ignored(root, rec, patterns, top_level, copied=None):
     """The ignored paths below the git status record `rec` (`/`-separated, a trailing `/` = collapsed folder) that
     are not disposable. A folder is walked without following symlinks (a symlink is a leaf file); over
     IGNORED_WALK_CAP entries or on OSError the folder itself is reported."""
     def judged(p):
         return (disposable(p, patterns) or (("/" in p) and p.split("/", 1)[0] in top_level)
                 or disposable_link(root, p, patterns))
+    if rec.startswith(".workflow/") and not rec.endswith("/") and workflow_covered(root, rec, copied):
+        return []
     if judged(rec):
         return []
     if not rec.endswith("/"):
@@ -662,7 +680,7 @@ def offending_ignored(root, rec, patterns, top_level):
                     if not link and ent.is_dir(follow_symlinks=False):
                         if not judged(p + "/"):
                             stack.append(p + "/")
-                    elif not judged(p):
+                    elif not judged(p) and not workflow_covered(root, p, copied):
                         found.append(p)
     except OSError:
         return [rec]
@@ -730,7 +748,7 @@ def workflow_has_git(root):
     return None
 
 
-def check_worktree(cwd, raw, cfg, verified_merged=False, top_level=(), archive_workflow=False):
+def check_worktree(cwd, raw, cfg, verified_merged=False, top_level=(), archive_workflow=False, copied=None):
     """Every worktree_remove precondition for `raw` (relative to `cwd`); raises Precondition.
 
     `cfg` is an ops_config() result. Returns {target, main_dir, branch, head} for remove_worktree.
@@ -739,6 +757,8 @@ def check_worktree(cwd, raw, cfg, verified_merged=False, top_level=(), archive_w
     `top_level`: names of ignored paths that count as disposable only at the worktree's top level (not as any component).
     `archive_workflow`: the caller archives `.workflow/` (op_worktree_remove, the reaper): the exemption then holds only for an
     exact-case, untracked `.workflow` (see workflow_archivable); default False keeps the base behaviour.
+    `copied`: archive_workflow's `copied` dict; an ignored `.workflow/` file in it whose bytes still equal the archive copy is not
+    offending (an ignored socket or FIFO under `.workflow/` never is, with or without it).
     """
     try:
         workspace_root(cwd)
@@ -811,7 +831,7 @@ def check_worktree(cwd, raw, cfg, verified_merged=False, top_level=(), archive_w
             if disposable_link(target, rec[3:], cfg["worktreeDisposable"]):
                 untracked.append(rec[3:])  # unlinked (never followed) before `git worktree remove`
                 continue
-            bad += offending_ignored(target, rec[3:], cfg["worktreeDisposable"], top_level)
+            bad += offending_ignored(target, rec[3:], cfg["worktreeDisposable"], top_level, copied)
     if bad:
         files = [clean_path(p) for p in bad[:IGNORED_FILES_KEPT]]
         raise Precondition("ignored_files", "ignored file outside safety.ops.worktreeDisposable: %s" % files[0], files, len(bad))
@@ -852,7 +872,7 @@ SNAPSHOT_NAMES = 5  # file names a left-out line lists
 
 
 def _snapshot_files(src, skip_abs, left):
-    """[(rel, size, mtime)] of the regular files below `src` (sorted, rel uses `/`); links, skipped folders and unreadable or special entries go into `left`."""
+    """[(rel, size, mtime)] of the regular files below `src` (sorted, rel uses `/`); links, skipped folders and unreadable or device entries go into `left`; sockets and FIFOs only count in `left["special"]`."""
     out, stack = [], [""]
     while stack:
         rel = stack.pop()
@@ -879,7 +899,15 @@ def _snapshot_files(src, skip_abs, left):
                     continue
                 out.append((r, st.st_size, st.st_mtime))
             else:
-                left["other"] += 1
+                try:
+                    mode = e.stat(follow_symlinks=False).st_mode
+                except OSError:
+                    left["other"] += 1
+                    continue
+                if stat.S_ISSOCK(mode) or stat.S_ISFIFO(mode):
+                    left["special"] += 1  # holds no data: counted, never a reason to keep the folder
+                else:
+                    left["other"] += 1
     return sorted(out)
 
 
@@ -923,15 +951,16 @@ def workflow_entry_exists(target):
 
 
 def archive_workflow(ws, dest, since=None, ledger=None, budget=None):
-    """Copy what the session itself produced of the worktree's `.workflow/` to `dest`; {files, bytes, leftOut}.
+    """Copy what the session itself produced of the worktree's `.workflow/` to `dest`; {files, bytes, leftOut, special, copied}.
 
-    Regular files only: no link is followed or copied, top-level `closed/` and `archive/` (any case) and `dest` itself are skipped; unreadable or special entries (FIFO, socket, device) are counted in `leftOut`.
+    Regular files only: no link is followed or copied, top-level `closed/` and `archive/` (any case) and `dest` itself are skipped; unreadable entries and devices are counted in `leftOut`; sockets and FIFOs hold no data and only count in `special`.
+    The result also has `copied`: {workspace-relative path (`.workflow/<rel>`): the archive copy's path} of the files copied.
     With `since` (epoch seconds) older files are skipped, except `ledger` (the bound ledger); callers pass it only for the
     main worktree's `.workflow/` (shared by all rounds), a linked worktree's belongs to its round. `budget` is a one-item list
     with the bytes still allowed (shared across the snapshots of one close; default SNAPSHOT_CAP); a file that would cross
     it is skipped, smaller later ones still go in. `leftOut` lists what was skipped and why.
     """
-    res = {"files": 0, "bytes": 0, "leftOut": []}
+    res = {"files": 0, "bytes": 0, "leftOut": [], "special": 0, "copied": {}}
     src = os.path.join(ws, ".workflow")
     if budget is None:
         budget = [SNAPSHOT_CAP]
@@ -940,7 +969,7 @@ def archive_workflow(ws, dest, since=None, ledger=None, budget=None):
         return res
     if not os.path.isdir(src):
         return res
-    left = {"skip": [], "links": 0, "other": 0}
+    left = {"skip": [], "links": 0, "other": 0, "special": 0}
     files = _snapshot_files(src, norm(os.path.realpath(dest)), left)
     keep = None
     if ledger and not is_link(ledger) and is_inside(os.path.realpath(src), os.path.realpath(ledger)):
@@ -962,6 +991,8 @@ def archive_workflow(ws, dest, since=None, ledger=None, budget=None):
             budget[0] -= size
             res["files"] += 1
             res["bytes"] += size
+            res["copied"][".workflow/" + rel] = target
+    res["special"] = left["special"]
     lo = res["leftOut"]
     lo.extend(left["skip"])
     if left["links"]:
@@ -1044,9 +1075,9 @@ def archive_before_remove(chk, dest):
         raise Precondition("bad_request", "workflowArchive or one of its parents is a link")
     try:
         os.makedirs(dest, exist_ok=True)
-        before = _snapshot_files(src, norm(os.path.realpath(dest)), {"skip": [], "links": 0, "other": 0})
+        before = _snapshot_files(src, norm(os.path.realpath(dest)), {"skip": [], "links": 0, "other": 0, "special": 0})
         res = archive_workflow(target, dest)
-        after = _snapshot_files(src, norm(os.path.realpath(dest)), {"skip": [], "links": 0, "other": 0})
+        after = _snapshot_files(src, norm(os.path.realpath(dest)), {"skip": [], "links": 0, "other": 0, "special": 0})
     except OSError as e:
         raise Precondition("worktree_dirty", "the .workflow/ archive failed: %s" % (e.strerror or type(e).__name__)) from e
     if res["leftOut"]:
