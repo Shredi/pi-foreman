@@ -57,6 +57,7 @@ export const SENTENCE_NEVER_COVER: ReadonlyMap<string, JudgeClass> = new Map<str
   ["danger-config-keys", "outside-write"],
   ["danger-inject", "outside-write"],
   ["danger-git-push", "default-branch"],
+  ["danger-disk-wipe", "outside-write"],
 ]);
 /**
  * The classes a clear never carries (the code check behind the `lifts` answer field): a clear whose `lifts` (the class the call would have without the sentence) is one of these is not used,

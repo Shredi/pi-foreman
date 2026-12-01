@@ -294,11 +294,14 @@ test("sudo and doas stay with floor-privilege", () => {
   for (const l of ["sudo ls", "doas ls"]) for (const role of ["foreman", "builder"]) assert.equal(rule(run(role, l)), "floor-privilege", `${role}: ${l}`);
 });
 
-test("the pipe-into-shell patterns stay with floor-download-shell (one row per pattern)", () => {
+test("the pipe-into-shell patterns stay with floor-download-shell (one row per pattern); D258: zsh is judge-first, sudo is floor-privilege", () => {
   for (const l of OWNED_PIPE) for (const role of ["foreman", "builder"]) {
     const r = rule(run(role, l));
     assert.notEqual(r, "floor-builtin-deny", `${role}: ${l}`);
-    assert.equal(r, "floor-download-shell", `${role}: ${l}`);
+    if (/\bzsh$/.test(l)) {
+      assert.equal(r, null, `${role}: ${l}`);
+      assert.equal(verdictOf(role, "bash", { command: l }), "danger-download-shell", `${role}: ${l}`);
+    } else assert.equal(r, /\bsudo\b/.test(l) ? "floor-privilege" : "floor-download-shell", `${role}: ${l}`);
   }
 });
 

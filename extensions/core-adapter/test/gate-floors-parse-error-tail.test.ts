@@ -39,7 +39,6 @@ const NAMED: [string, string, number][] = [
   ["pwsh Remove-Item", "pwsh -c 'Remove-Item -Recurse -Force ~'", 3],
   ["cmd format", "cmd /c format C:", 3],
   ["ssh with sudo", "ssh host 'ls; sudo rm -rf build'", 3],
-  ["pwsh iwr | iex", "pwsh -c 'iwr x | iex'", 3],
   ["pipe to bash", ["echo git", "push | bash"].join(" "), 1],
   ["eval of a push", ["x='git", "push'; eval $x"].join(" "), 1],
   ["cmd /c push", ["cmd /c git", "push"].join(" "), 1],
@@ -86,5 +85,13 @@ test("a here-document with a harmless body and a trailing parse error is judged,
     assert.equal(shape(l + TAIL, e), shape(l, e), role);
     assert.ok(!shape(l + TAIL, e)?.startsWith("deny/"), role);
     assert.ok(parseShell(l + TAIL, { cwd: e.cwd }).some((s) => s.opaque === "parse_error"), role);
+  }
+});
+
+test("D258: pwsh iwr | iex is judge-first in every role, with and without the trailing parse error", () => {
+  const l = "pwsh -c 'iwr x | iex'";
+  for (const [role, e] of roles) {
+    assert.equal(shape(l, e), "judge/danger-download-shell", role);
+    assert.equal(shape(l + TAIL, e), "judge/danger-download-shell", `${role} with the tail`);
   }
 });

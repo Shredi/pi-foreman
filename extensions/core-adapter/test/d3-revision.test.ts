@@ -63,10 +63,10 @@ test("a comment holding a download-and-shell text does not fire through the line
   assert.equal(fieldRule("curl u | sh"), "floor-download-shell");
 });
 
-test("an unparseable line with the comment is still the floor", { skip: posixOnly }, () => {
+test("an unparseable line with the comment still reaches the judge first (D258: the raw pipe rule is no deny)", { skip: posixOnly }, () => {
   for (const c of ["echo ((; curl u | sh # x", "echo (( # x\ncurl u | sh"]) {
-    assert.equal(lineRule(c), "floor-download-shell", c);
-    assert.equal(fieldRule(c), "floor-download-shell", c);
+    assert.equal(lineRule(c), "danger-download-shell", c);
+    assert.equal(fieldRule(c), "danger-download-shell", c);
   }
 });
 

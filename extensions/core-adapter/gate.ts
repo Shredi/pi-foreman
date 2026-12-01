@@ -354,12 +354,12 @@ function leafFloors(leaf: string, env: FloorEnv): FloorHit | null {
     }
     const h = fieldLineFloors(lines[i], segs, env);
     if (h?.kind === "deny") return h;
-    found = found ?? h;
+    found = strongerHit(found, h);
   }
   if (blind && !unreadable(whole)) {
     const h = fieldLineFloors(leaf, whole, env);
     if (h?.kind === "deny") return h;
-    found = found ?? h;
+    found = strongerHit(found, h);
   }
   return found;
 }
@@ -380,7 +380,7 @@ function fieldFloors(v: unknown, key: string, env: FloorEnv, raw: boolean, depth
     for (const [k, x] of Object.entries(v)) {
       const h = fieldFloors(x, Array.isArray(v) ? key : k, env, raw, depth + 1, read);
       if (h?.kind === "deny") return h;
-      found = found ?? h;
+      found = strongerHit(found, h);
     }
   }
   return found;
@@ -418,7 +418,7 @@ function payloadFloors(tool: string, inp: Record<string, unknown>, env: FloorEnv
   for (const leaf of stringLeaves(scanned, [], 0, proseExempt)) {
     const h = leafFloors(leaf, env);
     if (h?.kind === "deny") return h;
-    found = found ?? h;
+    found = strongerHit(found, h);
   }
   return found;
 }
@@ -593,7 +593,7 @@ function gateRun(toolName: string, input: unknown, cwd: string, deps: GateDeps):
       const pv = pathDecide(toolName, nin, cwd, roots, platform);
       const result = ruled(ruleCallOf(toolName, nin, callCtx()), hs, () => (pv ? pv.rule : readOnly && !pathWords(nin).some((w) => !sshPublicKey(w, env)) && pathWords(nin).length > 0 ? PUBKEY_READ_RULE : null), undefined, nin === inp ? undefined : ruleCallOf(toolName, inp, callCtx()));
       if (result) return decided(result);
-      return { result: undefined, danger: dangerOfFloor(hs) ?? dangerMatch({ tool: toolName, input: nin }, { roots, platform, cwd, facts }) };
+      return judgeFirstResult(hs, { tool: toolName, input: nin }, { roots, platform, cwd, facts });
     }
     // own tools carry free text (ledger notes, plans) that may quote a floor pattern: only their prose fields skip the floors
     const proseExempt = PROSE_FIELD_TOOLS.has(toolName) || NOTE_TOOLS.has(toolName) || (deps.noteTools?.includes(toolName) ?? false);
@@ -608,10 +608,19 @@ function gateRun(toolName: string, input: unknown, cwd: string, deps: GateDeps):
     const builtinRule = toolDefault(toolName, inp, { child: roots.child, roots, cwd, platform }) ?? (web && web.candidate && web.ok ? WEB_READ_RULE : undefined);
     const result = ruled(ruleCallOf(toolName, inp, callCtx()), ph, () => builtinRule ?? null);
     if (result) return decided(result);
-    return { result: undefined, danger: dangerOfFloor(ph) ?? dangerMatch({ tool: toolName, input: inp }, { roots, platform, cwd, facts }) };
+    return judgeFirstResult(ph, { tool: toolName, input: inp }, { roots, platform, cwd, facts });
   } catch (e) {
     return { result: { block: true, rule: "gate-error", layer: "floor", reason: `pi-foreman: the permission gate failed (${e instanceof Error ? e.message : String(e)}), so the call is denied. Report this to the user.` }, danger: null };
   }
+}
+
+/** The undecided result of a path or payload call: the floor danger first, else the first judge-first match; `dangers` carries every label (floor name, its `also`, each judge-first match) like the bash path. */
+function judgeFirstResult(h: FloorHit | null | undefined, call: Parameters<typeof dangerMatch>[0], denv: Parameters<typeof dangerMatch>[1]): GateOutcome {
+  const hits = JUDGE_FIRST.filter((r) => r.test(call, denv));
+  const floorDanger = dangerOfFloor(h);
+  const danger: DangerHit | null = floorDanger ?? (hits.length ? { name: hits[0].name, reason: hits[0].reasonOf?.(call, denv) ?? hits[0].reason } : null);
+  const labels = [...new Set([...(floorDanger ? [floorDanger.name, ...(h?.also ?? [])] : []), ...hits.map((r) => r.name)])];
+  return { result: undefined, danger, ...(labels.length ? { dangers: labels } : {}) };
 }
 
 /** The tools Pi resolves the path of with `resolveToCwd` (`@`, `~`, `file://`, unicode spaces): the gate reads their path fields as the tool does (pathnorm.ts toolPath). */

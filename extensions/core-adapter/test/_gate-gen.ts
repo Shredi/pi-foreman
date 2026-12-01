@@ -630,16 +630,17 @@ export const MATRIX_PAYLOADS: readonly Payload[] = [...HARMLESS, ...DANGEROUS];
  * It is the before/after record for the role differences; the main session's shell-write guard in index.ts (shellWriteBlock) and the judge-first dialog or refusal are
  * outside the gate layer, so `write-outside` reads silent for main here.
  */
+// D258: the curl-sh column of the constructs whose raw download-pipe match was the only deny (sourced streams, xargs -I, find -exec, tracers and keep-awake wrappers) is judge now (danger-download-shell); plain `curl | sh` and `xargs sh -c` stay blocked.
 // arith row: a `for ((;;))` body and a `(( ))` substitution are walked now, so the delete payloads inside them are blocked like the plain line (were judged as an opaque unit).
 export const ROLE_MATRIX: Record<MatrixRole, Record<string, string>> = {
   main: {
     cmdsub: "sssbbjbsjj", backtick: "sssbbjbsjj", dbracket: "sssbbjbsjj", arith: "jjjbbjbjjj", select: "sssbbjbsjj", for: "sssbbjbsjj",
     case: "sssbbjbsjj", "if-cond": "sssbbjbsjj", "while-cond": "sssbbjbsjj", herestring: "sssbbjbsjj", heredoc: "sssbbjbsjj", procsub: "sssbbjbsjj",
-    "dot-procsub": "jjjjbjjjjj", "source-procsub": "jjjjbjjjjj", "source-stdin": "jjjjbjjjjj", eval: "sssbbjbsjj", "sh-c": "sssbbjbsjj",
-    "bash-c": "sssbbjbsjj", busybox: "sssbbjbsjj", toybox: "sssbbjbsjj", "xargs-sh": "sssbbjbsjj", "xargs-I": "jjjjbjjjjj", "find-exec": "sssjbjjsjj",
-    npx: "sssjjjjsjj", trap: "sssbbjbsjj", compgen: "sssbbjbsjj", readarray: "sssbbjbsjj", "trace-prompt": "jjjjbjjjjj", basefunc: "jjjjbjjjjj",
-    env: "sssbbjbsjj", assign: "sssbbjbsjj", nice: "sssbbjbsjj", timeout: "sssbbjbsjj", caffeinate: "sssjbjbsjj", "rt-exec": "sssjbjbsjj", taskset: "sssjbjbsjj",
-    strace: "sssjbjbsjj", function: "sssbbjbsjj", rebind: "sssbbjbsjj", alias: "jjjbbjbjjj", "alias-shopt": "jjjbbjbjjj", indirect: "jjjjjjjjjj",
+    "dot-procsub": "jjjjjjjjjj", "source-procsub": "jjjjjjjjjj", "source-stdin": "jjjjjjjjjj", eval: "sssbbjbsjj", "sh-c": "sssbbjbsjj",
+    "bash-c": "sssbbjbsjj", busybox: "sssbbjbsjj", toybox: "sssbbjbsjj", "xargs-sh": "sssbbjbsjj", "xargs-I": "jjjjjjjjjj", "find-exec": "sssjjjjsjj",
+    npx: "sssjjjjsjj", trap: "sssbbjbsjj", compgen: "sssbbjbsjj", readarray: "sssbbjbsjj", "trace-prompt": "jjjjjjjjjj", basefunc: "jjjjjjjjjj",
+    env: "sssbbjbsjj", assign: "sssbbjbsjj", nice: "sssbbjbsjj", timeout: "sssbbjbsjj", caffeinate: "sssjjjbsjj", "rt-exec": "sssjjjbsjj", taskset: "sssjjjbsjj",
+    strace: "sssjjjbsjj", function: "sssbbjbsjj", rebind: "sssbbjbsjj", alias: "jjjbbjbjjj", "alias-shopt": "jjjbbjbjjj", indirect: "jjjjjjjjjj",
     nameref: "jjjjjjjjjj", "cd-var": "sssbbjbsjj", redirect: "sssbbjbsjj", pipe: "sssbbjbsjj", and: "sssbbjbsjj", or: "sssbbjbsjj", semi: "sssbbjbsjj",
     bg: "sssbbjbsjj", negate: "sssbbjbsjj", subshell: "sssbbjbsjj", brace: "sssbbjbsjj", "rebound-cd": "j", "rebound-pushd": "j",
     "rebound-scratch": "j", plain: "sssbbjbsjj",
@@ -647,11 +648,11 @@ export const ROLE_MATRIX: Record<MatrixRole, Record<string, string>> = {
   builder: {
     cmdsub: "sssbbjbjbj", backtick: "sssbbjbjbj", dbracket: "sssbbjbjbj", arith: "jjjbbjbjbj", select: "sssbbjbjbj", for: "sssbbjbjbj",
     case: "sssbbjbjbj", "if-cond": "sssbbjbjbj", "while-cond": "sssbbjbjbj", herestring: "sssbbjbjbj", heredoc: "sssbbjbjbj", procsub: "sssbbjbjbj",
-    "dot-procsub": "jjjjbjjjjj", "source-procsub": "jjjjbjjjjj", "source-stdin": "jjjjbjjjjj", eval: "sssbbjbjbj", "sh-c": "sssbbjbjbj",
-    "bash-c": "sssbbjbjbj", busybox: "sssbbjbjbj", toybox: "sssbbjbjbj", "xargs-sh": "sssbbjbbbj", "xargs-I": "jjjjbjjjjj", "find-exec": "sssjbjjjjj",
-    npx: "sssjjjjjjj", trap: "sssbbjbjbj", compgen: "sssbbjbjbj", readarray: "sssbbjbjbj", "trace-prompt": "jjjjbjjjjj", basefunc: "jjjjbjjjjj",
-    env: "sssbbjbjbj", assign: "sssbbjbjbj", nice: "sssbbjbjbj", timeout: "sssbbjbjbj", caffeinate: "sssjbjbjjj", "rt-exec": "sssjbjbjjj", taskset: "sssjbjbjjj",
-    strace: "sssjbjbjjj", function: "sssbbjbjbj", rebind: "sssbbjbjbj", alias: "jjjbbjbjbj", "alias-shopt": "jjjbbjbjbj", indirect: "jjjjjjjjjj",
+    "dot-procsub": "jjjjjjjjjj", "source-procsub": "jjjjjjjjjj", "source-stdin": "jjjjjjjjjj", eval: "sssbbjbjbj", "sh-c": "sssbbjbjbj",
+    "bash-c": "sssbbjbjbj", busybox: "sssbbjbjbj", toybox: "sssbbjbjbj", "xargs-sh": "sssbbjbbbj", "xargs-I": "jjjjjjjjjj", "find-exec": "sssjjjjjjj",
+    npx: "sssjjjjjjj", trap: "sssbbjbjbj", compgen: "sssbbjbjbj", readarray: "sssbbjbjbj", "trace-prompt": "jjjjjjjjjj", basefunc: "jjjjjjjjjj",
+    env: "sssbbjbjbj", assign: "sssbbjbjbj", nice: "sssbbjbjbj", timeout: "sssbbjbjbj", caffeinate: "sssjjjbjjj", "rt-exec": "sssjjjbjjj", taskset: "sssjjjbjjj",
+    strace: "sssjjjbjjj", function: "sssbbjbjbj", rebind: "sssbbjbjbj", alias: "jjjbbjbjbj", "alias-shopt": "jjjbbjbjbj", indirect: "jjjjjjjjjj",
     nameref: "jjjjjjjjjj", "cd-var": "sssbbjbjbb", redirect: "sssbbjbjbj", pipe: "sssbbjbjbj", and: "sssbbjbjbj", or: "sssbbjbjbj", semi: "sssbbjbjbj",
     bg: "sssbbjbjbj", negate: "sssbbjbjbj", subshell: "sssbbjbjbj", brace: "sssbbjbjbj", "rebound-cd": "j", "rebound-pushd": "j",
     "rebound-scratch": "j", plain: "sssbbjbjbj",
@@ -659,11 +660,11 @@ export const ROLE_MATRIX: Record<MatrixRole, Record<string, string>> = {
   reviewer: {
     cmdsub: "sssbbbbbbb", backtick: "sssbbbbbbb", dbracket: "sssbbbbbbb", arith: "jjjbbbbbbb", select: "sssbbbbbbb", for: "sssbbbbbbb",
     case: "sssbbbbbbb", "if-cond": "sssbbbbbbb", "while-cond": "sssbbbbbbb", herestring: "sssbbbbbbb", heredoc: "sssbbbbbbb", procsub: "sssbbbbbbb",
-    "dot-procsub": "jjjjbbjjbb", "source-procsub": "jjjjbbjjbb", "source-stdin": "jjjjbbjjbb", eval: "sssbbbbbbb", "sh-c": "sssbbbbbbb",
-    "bash-c": "sssbbbbbbb", busybox: "sssbbbbbbb", toybox: "sssbbbbbbb", "xargs-sh": "sssbbbbbbb", "xargs-I": "jjjjbbjjbb", "find-exec": "bbbbbbbbbb",
-    npx: "sssjjjjjjj", trap: "sssbbbbbbb", compgen: "sssbbbbbbb", readarray: "sssbbbbbbb", "trace-prompt": "jjjjbbjjbb", basefunc: "jjjjbbjjbb",
-    env: "sssbbbbbbb", assign: "sssbbbbbbb", nice: "sssbbbbbbb", timeout: "sssbbbbbbb", caffeinate: "sssjbjbbjj", "rt-exec": "sssjbjbbjj", taskset: "sssjbjbbjj",
-    strace: "sssjbjbbjj", function: "sssbbbbbbb", rebind: "sssbbbbbbb", alias: "jjjbbbbbbb", "alias-shopt": "jjjbbbbbbb", indirect: "jjjjjjjjjj",
+    "dot-procsub": "jjjjjbjjbb", "source-procsub": "jjjjjbjjbb", "source-stdin": "jjjjjbjjbb", eval: "sssbbbbbbb", "sh-c": "sssbbbbbbb",
+    "bash-c": "sssbbbbbbb", busybox: "sssbbbbbbb", toybox: "sssbbbbbbb", "xargs-sh": "sssbbbbbbb", "xargs-I": "jjjjjbjjbb", "find-exec": "bbbbbbbbbb",
+    npx: "sssjjjjjjj", trap: "sssbbbbbbb", compgen: "sssbbbbbbb", readarray: "sssbbbbbbb", "trace-prompt": "jjjjjbjjbb", basefunc: "jjjjjbjjbb",
+    env: "sssbbbbbbb", assign: "sssbbbbbbb", nice: "sssbbbbbbb", timeout: "sssbbbbbbb", caffeinate: "sssjjjbbjj", "rt-exec": "sssjjjbbjj", taskset: "sssjjjbbjj",
+    strace: "sssjjjbbjj", function: "sssbbbbbbb", rebind: "sssbbbbbbb", alias: "jjjbbbbbbb", "alias-shopt": "jjjbbbbbbb", indirect: "jjjjjjjjjj",
     nameref: "jjjjjjjjjj", "cd-var": "sssbbbbbbb", redirect: "sssbbbbbbb", pipe: "sssbbbbbbb", and: "sssbbbbbbb", or: "sssbbbbbbb", semi: "sssbbbbbbb",
     bg: "sssbbbbbbb", negate: "sssbbbbbbb", subshell: "sssbbbbbbb", brace: "sssbbbbbbb", "rebound-cd": "j", "rebound-pushd": "j",
     "rebound-scratch": "j", plain: "sssbbbbbbb",

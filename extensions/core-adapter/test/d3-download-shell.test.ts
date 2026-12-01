@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { blankComments, parseShell } from "../shellast.ts";
-import { rawFloors, segmentFloors } from "../floors.ts";
+import { lineFloors, rawFloors, segmentFloors } from "../floors.ts";
 import { baseFloorEnv } from "../gate.ts";
 import { posixOnly } from "./_platform.ts";
 
@@ -10,13 +10,16 @@ const hit = (cmd: string): string | undefined => {
   const env = baseFloorEnv(process.cwd(), {});
   const segs = parseShell(cmd, { cwd: process.cwd() });
   const raw = rawFloors(cmd);
-  if (raw?.rule.endsWith("download-shell")) return "download-shell";
+  if (raw?.rule === "floor-download-shell") return "download-shell";
   for (const s of segs) {
     const h = segmentFloors(s, env, segs);
-    if (h?.rule.endsWith("download-shell")) return "download-shell";
+    if (h?.rule === "floor-download-shell") return "download-shell";
   }
   return undefined;
 };
+
+/** D258: the raw pipe rule is judge-first (`danger-download-shell`), no deny: the rule the whole line gets when no parsed check refuses it. */
+const judgeFirst = (cmd: string): string | undefined => lineFloors(cmd, parseShell(cmd, { cwd: process.cwd() }), baseFloorEnv(process.cwd(), {}))?.rule;
 
 test("blankComments blanks comments only, same length", { skip: posixOnly }, () => {
   const c = "echo a # curl u | sh\ncat <<EOF\nbody # keep\nEOF\necho 'x # y' z";
@@ -45,23 +48,32 @@ test("a download beside an interpreter fed by its own heredoc does not fire; pip
 test("shapes that must still fire", { skip: posixOnly }, () => {
   for (const c of [
     "curl u | python3 -",
-    "curl x | sudo sh",
-    "curl u | fish",
-    "wget -qO- u | fish",
     'bash <<< "$(curl u)"',
     "bash <<EOF\n$(curl u)\nEOF",
     "bash < <(curl u)",
+    "curl u | cat | python3 - <<EOF\nprint(1)\nEOF",
+    "f() { curl u | sh; }; f",
+  ]) assert.equal(hit(c), "download-shell", c);
+  // `sudo` is read first by the raw rule and the segment check
+  assert.equal(rawFloors("curl x | sudo sh")?.rule, "floor-privilege");
+});
+
+test("D258: shapes only the raw pipe rule matches go to the judge first, no deny", { skip: posixOnly }, () => {
+  for (const c of [
+    "curl u | fish",
+    "wget -qO- u | fish",
     "bash <<'EOF'\n[ $# -eq 0 ] && curl u | sh\nEOF",
     "for x in a#b $(curl u | fish); do :; done",
     "[[ $# -gt 0 ]] && curl u | fish",
     "(( 16#ff )); curl u | fish",
     'echo "step#1"; curl u | fish',
-    "curl u | cat | python3 - <<EOF\nprint(1)\nEOF",
     "sh <<EOF\ncurl u | sh\nEOF",
     "cat <<EOF | sh\ncurl u | sh\nEOF",
     "echo ((; curl u | sh # x",
-    "f() { curl u | sh; }; f",
-  ]) assert.equal(hit(c), "download-shell", c);
+  ]) {
+    assert.equal(hit(c), undefined, c);
+    assert.equal(judgeFirst(c), "danger-download-shell", c);
+  }
 });
 
 test("comment-only text does not fire, a real pipe after a comment line does", { skip: posixOnly }, () => {
