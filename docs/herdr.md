@@ -839,6 +839,8 @@ The bell shows how many counted items are new since the window was last opened: 
 
 The window is a second copy of the `pi-foreman` mod (`props().view === "watch"`). The sidebar copy is the only poller: it publishes `pi-foreman.watch` (`{v, prs, watch, sources, cleared}`, only when its content changed) and `pi-foreman.watch-clock` (a heartbeat once a minute); the window reads them and starts no program. When the heartbeat is older than 3 minutes it says "sidebar not running". Every control in the window stops the mouse-down, free space drags the window. Each machine runs its own `foreman watch poll` (only where `watchSources > 0` in its radar, 30 s after the previous run); a failing run raises one notice "Foreman watch poll failed". Sources are set in user or overlay config only: see [overlays](overlays.md#watch-sources). Known limits: the memory of "green in between" is lost at an app restart; a machine with an older version sends no CI items; the herdr TUI plugin keeps its own Open PRs list.
 
+The sidebar copy also listens for the mod command `watch` (`nextCommand()`): it opens the window exactly like a bell click; unknown commands are ignored and the window copy does not listen. Bind it in `keys.json`, e.g. `"alt-w": "pi-foreman:watch"`, or run it as the app command `pi-foreman.watch`.
+
 ### Open PRs
 
 This section now lives in the [watch window](#watch-window); the sidebar does not draw it.

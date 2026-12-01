@@ -56,3 +56,4 @@ export const window = () => { if (!world.platform) throw new Error("no window");
 // The floating window: openOverlay records its spec in `world.overlays`, closeOverlay the id in `world.closed`.
 export const openOverlay = (spec) => { (world.overlays ??= []).push(spec); return "ov1"; };
 export const closeOverlay = (id) => { (world.closed ??= []).push(id); return null; };
+export const nextCommand = () => (world.commands ??= []).length ? Promise.resolve(world.commands.shift()) : new Promise(() => {});

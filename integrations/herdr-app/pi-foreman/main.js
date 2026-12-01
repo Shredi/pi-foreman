@@ -5,7 +5,7 @@
 
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex, Collapsible, HoverCard } from "gpui-base";
-import { agents, terminals, focused, spaces, run, theme, setAgentOrder, exec, props, window, setShared, readTextFile, shared, layout, notify, openOverlay, closeOverlay } from "herdr";
+import { agents, terminals, focused, spaces, run, theme, setAgentOrder, exec, props, window, setShared, readTextFile, shared, layout, notify, openOverlay, closeOverlay, nextCommand } from "herdr";
 import {
   parseRadarDoc, buildTree, joinAgents, joinChildren, nestedAgents, sessionTree, hcChildItems, bareChildren, displayStatus, urgentStatus, detailLine, statusLine, prDotState, prGateText, splitPrs, prCard, prCardHeight, prCardKey, prTooltip, radarKey, PR_LEGEND, placeCardBox, prTones, enrichPrs, openPrGroups, openPrsAge, shownSet,
   radarBinary, parseRecords, recsKey, parseAttachTarget, remoteClick, attachNests, agentStatus, glyphSpec, isSafeHttpsUrl, openerArgv, openFailure, prUrl, fmtSince, workerStatus, childTerminals,
@@ -202,7 +202,7 @@ export default class ForemanAgents extends View {
     this.pollWatch(cx, Date.now());
     this.ensurePages(cx);
     if (this.sample) this.publishWatch(cx);
-    cx.timer.every(1000, (cx) => { this.poll(cx); this.pollPrs(cx, Date.now()); this.pollWatch(cx, Date.now()); this.publishWatch(cx); this.unpress(cx); this.tickClocks(cx); });
+    cx.timer.every(1000, (cx) => { this.listenCommands(cx); this.poll(cx); this.pollPrs(cx, Date.now()); this.pollWatch(cx, Date.now()); this.publishWatch(cx); this.unpress(cx); this.tickClocks(cx); });
   }
 
   // `foreman pages ensure` once at mod start, so the page server runs when the plan panel links a page; the result is ignored.
@@ -573,6 +573,20 @@ export default class ForemanAgents extends View {
       const n = newKeys(entries, seen?.entries ?? null, new Set(doc.cleared)).size;
       if (n !== this.bell) { this.bell = n; changed = true; }
       if (changed) cx?.notify?.();
+    });
+  }
+
+  // Sidebar copy: the app command `pi-foreman:watch` (keys.json) does what a bell click does; other commands are ignored.
+  // Started by the first tick (once), not by init: a task that never ends would hold up the tests that run every task init spawned.
+  listenCommands(cx) {
+    if (this.listening) return;
+    this.listening = true;
+    cx.spawn(async () => {
+      for (;;) {
+        let c;
+        try { c = await nextCommand(); } catch { return; }
+        if (c === "watch") this.openWatch();
+      }
     });
   }
 
