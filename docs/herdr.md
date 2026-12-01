@@ -737,7 +737,7 @@ that option, the call is repeated once without it and the mod stops passing it (
 A run stopped by its timeout is no option error; the PR poll and the attach post one error notification per failure. A missing `foreman` (the program does not start: "cannot start ...: program not found" or "cannot run ...: No such file or directory") is a setup state, not a failed poll: the PR poll posts no notice for it, and the radar shows its hint.
 
 Herdr 0.1.14 runs a mod's top level once per source version, shared by all copies of the mod, so per-copy state lives in
-`init`. Four things stay app-global on purpose: the keys `pi-foreman.radar`, `pi-foreman.show`, `pi-foreman.show-pending` and `pi-foreman.filter` (it holds `{"needsMe": true}` or `{"idleHour": true}`, never both), and the Agents order.
+`init`. Seven things stay app-global on purpose: the keys `pi-foreman.radar`, `pi-foreman.show`, `pi-foreman.show-pending`, `pi-foreman.filter` (it holds `{"needsMe": true}` or `{"idleHour": true}`, never both), `pi-foreman.watch` (the list the watch window shows, written by the sidebar copy only when its content changed), `pi-foreman.watch-clock` (a heartbeat with the ages, at most once a minute) and `pi-foreman.watch-seen` (what the bell counts against, per machine; written by the sidebar and the window copy), and the Agents order. The window is a second copy of the mod (props `{"view": "watch"}`); it reads the three watch keys and starts no program.
 
 ### Agent row labels
 
