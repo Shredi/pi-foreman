@@ -9,7 +9,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent / "fixtures"))
 from test_safe_ops import safe_ops
-from test_safe_ops_pr import GH_STATUS, PrCase, j
+from test_safe_ops_pr import PrCase
 
 GHE = "ghe.example.test"
 
