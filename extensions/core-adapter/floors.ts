@@ -2008,7 +2008,10 @@ export function fieldLineFloors(line: string, segments: ShellSegment[], env: Flo
   // a function body is only defined here, so its quoted text is not parsed: each quote-delimited piece of it is scanned
   if (segments.some((s) => s.opaque === "function_def")) {
     for (const piece of line.split(/[\n'"`]/).map((p) => p.trim()).filter(Boolean)) {
-      const h = rawScan(piece, false) ?? opaqueTextFloors(piece, env, true);
+      // both scans run: a judge-first hit of the raw rules must not hide a hard refusal of the opaque rules
+      const a = rawScan(piece, false);
+      const b = opaqueTextFloors(piece, env, true);
+      const h = a?.kind === "deny" ? a : b?.kind === "deny" ? b : strongerHit(a, b);
       if (h?.kind === "deny") return h;
       ask = strongerHit(ask, h);
     }
@@ -2021,9 +2024,12 @@ export function fieldLineFloors(line: string, segments: ShellSegment[], env: Flo
     }
     const prog = /^\$'([^']*)'$/.exec(s.program)?.[1] ?? (/[=\s]/.test(s.program) ? "''" : s.program);
     const text = [prog, ...s.argv.map((w) => (/[\s;&|()<>`]/.test(w) ? "''" : w))].join(" ");
-    let h = rawScan(text, false) ?? opaqueTextFloors(text, env, true);
+    // both scans run: a judge-first hit of the raw rules must not hide a hard refusal of the opaque rules
     // the unanchored publish word counts only as the segment's program
-    if (h?.rule === "floor-publish" && !text.toLowerCase().startsWith((h.fragment ?? "").toLowerCase().split(/\s/)[0])) h = null;
+    const own = (x: FloorHit | null): FloorHit | null => (x?.rule === "floor-publish" && !text.toLowerCase().startsWith((x.fragment ?? "").toLowerCase().split(/\s/)[0]) ? null : x);
+    const a = own(rawScan(text, false));
+    const b = own(opaqueTextFloors(text, env, true));
+    const h = a?.kind === "deny" ? a : b?.kind === "deny" ? b : strongerHit(a, b);
     if (h?.kind === "deny") return h;
     ask = strongerHit(ask, h);
   }
