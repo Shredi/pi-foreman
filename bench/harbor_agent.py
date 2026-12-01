@@ -529,7 +529,7 @@ def _bench_helpers():
 def bridge_row(row):
     """True when the row names the claude-bridge provider anywhere (provider, model, roles incl. strong, review model):
     it then needs pi-claude-bridge, the Agent SDK and the native binary. Callers check `not self.fake` first."""
-    return BRIDGE_PROVIDER in _bench_helpers().row_providers(row)
+    return _bench_helpers().uses_bridge(row)
 
 
 class _BenchPi(BaseInstalledAgent):
@@ -657,7 +657,7 @@ class _BenchPi(BaseInstalledAgent):
             text += "\n\n<!-- [[replay:%s]] -->\n" % row["replay_tag"]
         await self._upload_json(environment, text, R_WORK + "/instruction.md")
         secret_arg = ""
-        token = self._token()
+        token = self._token() if not self.fake and bridge_row(self.row) else None  # only a bridge row gets the bridge token
         if token:
             with tempfile.TemporaryDirectory(prefix="pf-bench-s-") as tmp:
                 p = Path(tmp) / "token"

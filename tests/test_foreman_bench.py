@@ -976,7 +976,7 @@ class AnyProviderTest(unittest.TestCase):
 
     def run_agent(self, agent):
         class Env:
-            async def upload_file(env, src, remote):  # noqa: N805
+            async def upload_file(env, src, remote):
                 agent.uploads.append((remote, Path(src).read_text("utf-8"), stat.S_IMODE(os.stat(src).st_mode)))
 
         asyncio.run(agent.run("do it", Env(), None))
@@ -992,6 +992,20 @@ class AnyProviderTest(unittest.TestCase):
         self.assertIn(" --auth-file " + ha.R_AUTH, agent.cmds[-1])
         self.assertNotIn("sk-aaaa", agent.cmds[-1])
         self.assertNotIn(ha.R_SECRET, agent.cmds[-1])  # no bridge token
+
+    def test_token_env_set_uploads_the_bridge_token_only_for_a_bridge_row(self):
+        with mock.patch.dict(os.environ, {"FOREMAN_BENCH_OAUTH_TOKEN": "bridge-token-xyz"}):
+            other = self.agent({"id": "G1", "provider": "github-copilot", "model": "github-copilot/m", "agent": "plain"})
+            self.run_agent(other)
+            self.assertEqual([u for u in other.uploads if u[0] == ha.R_SECRET], [])
+            self.assertNotIn("--secret-file", other.cmds[-1])
+            self.assertNotIn("bridge-token-xyz", json.dumps(other.uploads))
+            bridge = self.agent({"id": "B1", "provider": "claude-bridge", "model": "claude-bridge/m", "agent": "plain"})
+            self.run_agent(bridge)
+            sent = [u for u in bridge.uploads if u[0] == ha.R_SECRET]
+            self.assertEqual([u[1] for u in sent], ["bridge-token-xyz"])
+            self.assertIn(" --secret-file " + ha.R_SECRET, bridge.cmds[-1])
+            self.assertNotIn("bridge-token-xyz", bridge.cmds[-1])
 
     def test_run_without_a_real_provider_passes_no_auth_file(self):
         agent = self.agent({"id": "F1", "provider": "foreman-fake", "model": "foreman-fake/foreman", "agent": "plain"}, fake=True)

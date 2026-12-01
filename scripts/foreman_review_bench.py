@@ -523,7 +523,6 @@ class Bench:
             str(self.out.resolve()).encode()).hexdigest()[:10]
         self.pi_cli, self.bridge, self.token, self.fake_script = pi_cli, bridge, token, fake_script
         self.prices = prices
-        self.auth_src = None  # the user's auth.json for non-bridge providers; None = foreman_bench.auth_source()
         self.auth_secrets, self.auth_noted = set(), set()
         self.log = log or (lambda s: print(s, flush=True))
         self.procs = set()
@@ -561,14 +560,14 @@ class Bench:
         (agent / "settings.json").write_text(json.dumps({"packages": pkgs}, indent=1), "utf-8")
         need = foreman_bench.auth_providers([provider_of(model)])
         if need:  # only this cell's provider entry, 0600; a missing entry is a note (an environment key may still serve)
-            copied, missing = foreman_bench.write_auth_subset(self.auth_src, agent / "auth.json", need, allow_command_keys=True)
+            copied, missing = foreman_bench.write_auth_subset(None, agent / "auth.json", need, allow_command_keys=True)
             if copied:
                 self.auth_secrets |= secret_values(json.loads((agent / "auth.json").read_text("utf-8")))
             for p in missing:
                 if p not in self.auth_noted:
                     self.auth_noted.add(p)
                     self.log("review bench: note: provider %s has no entry in %s; the cell relies on environment keys" % (
-                        p, self.auth_src or foreman_bench.auth_source()))
+                        p, foreman_bench.auth_source()))
         tdir = self.tasks[task]
         base = build_repo(tdir, repo)
         facts = facts_for(repo, base, scratch)
