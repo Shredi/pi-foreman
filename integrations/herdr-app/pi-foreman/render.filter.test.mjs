@@ -226,3 +226,76 @@ test("a PR of a hidden child leaves Open PRs and the footer unchanged", () => {
   assert.deepEqual(openOf(on), openOf(off));
   assert.equal(footer(on).replace(/ · \d+ busy hidden/, ""), footer(off));
 });
+
+// ---- the Idle 1h+ filter ------------------------------------------------------------------------------------------------
+const hasIdle = (root) => texts(root).includes("● Idle 1h+");
+
+test("Idle 1h+ chip is drawn off and on, after Needs me", () => {
+  const off = view().render({});
+  assert.ok(texts(off).includes("○ Idle 1h+"));
+  assert.ok(hasIdle(view({ sample: true, idleHour: true }).render({})));
+  const ids = els(off).map((e) => e.props?.id).filter((x) => x === "needs-me" || x === "idle-hour");
+  assert.deepEqual(ids, ["needs-me", "idle-hour"]);
+});
+
+test("Idle 1h+ on shows only the session idle over an hour, with its footer", () => {
+  const root = view({ sample: true, idleHour: true }).render({});
+  const shown = texts(root);
+  assert.ok(shown.includes("sample idle"), "2 h idle shown");
+  for (const name of [...BUSY_HIDDEN, ...NEEDS_YOU.filter((n) => n !== "sample idle")]) assert.ok(!shown.includes(name), `${name} hidden`);
+  assert.ok(!shown.includes("sample three prs"), "30 min idle hidden");
+  assert.equal(footer(root), "12 agents · 1 idle 1h+ · 11 hidden");
+});
+
+test("Idle 1h+ with a session at 61 min shown and at 59 min hidden", () => {
+  editRadar((r) => { r.roots.find((n) => n.key === "s-idle").idle_s = 3660; r.roots.find((n) => n.key === "s-lines").idle_s = 3540; });
+  const shown = texts(view({ sample: true, idleHour: true }).render({}));
+  assert.ok(shown.includes("sample idle"));
+  assert.ok(!shown.includes("sample three prs"));
+});
+
+test("Idle 1h+ with nothing idle: one line and the count", () => {
+  editRadar((r) => { r.roots.find((n) => n.key === "s-idle").idle_s = 100; });
+  const root = view({ sample: true, idleHour: true }).render({});
+  assert.ok(texts(root).includes("Nothing idle 1h+ · 12 hidden"));
+  assert.equal(footer(root), "12 agents · 0 idle 1h+ · 12 hidden");
+});
+
+test("Idle 1h+ hides a session with a watched PR or a busy child, however long idle", () => {
+  editRadar((r) => {
+    r.roots.find((n) => n.key === "s-review").idle_s = 99999;
+    r.roots.find((n) => n.key === "s-fleet").idle_s = 99999;
+    r.roots.find((n) => n.key === "s-busy-calm").idle_s = 99999;
+  });
+  const shown = texts(view({ sample: true, idleHour: true }).render({}));
+  for (const name of ["sample review", "sample fleet", "sample busy calm"]) assert.ok(!shown.includes(name), name);
+});
+
+test("Idle 1h+ toggle stores {idleHour} and clears Needs me; Needs me stores {needsMe} and clears it", () => {
+  const mod = view();
+  let root = mod.render({});
+  byId(root, "idle-hour").props.on_click(null, { notify() {} });
+  assert.deepEqual(world.shared[SHARED], { idleHour: true });
+  root = mod.render({});
+  assert.ok(hasIdle(root));
+  byId(root, "needs-me").props.on_click(null, { notify() {} });
+  assert.deepEqual(world.shared[SHARED], { needsMe: true });
+  root = mod.render({});
+  assert.ok(hasNeedMe(root));
+  assert.ok(!hasIdle(root));
+  byId(root, "idle-hour").props.on_click(null, { notify() {} });
+  root = mod.render({});
+  assert.ok(hasIdle(root));
+  assert.ok(!hasNeedMe(root));
+  byId(root, "idle-hour").props.on_click(null, { notify() {} });
+  assert.deepEqual(world.shared[SHARED], { idleHour: false });
+});
+
+test("the idle state is read from the shared value; an old {needsMe:true} reads idleHour off", () => {
+  world.shared[SHARED] = { idleHour: true };
+  assert.ok(hasIdle(view().render({})));
+  world.shared[SHARED] = { needsMe: true };
+  const root = view().render({});
+  assert.ok(hasNeedMe(root));
+  assert.ok(!hasIdle(root));
+});

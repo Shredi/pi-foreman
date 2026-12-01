@@ -689,7 +689,7 @@ reads it): `{"v":1,"now","symbols","roots":[node]}`, each node with `key`, `kind
 `sym`, `glyph`, `paneId`, `pid`, `cwd`, `age_s`, `blocked_s`, `own` and `tot` (`in`, `out`, `uncached`, `cost`), `done_children` and
 `children`. The header also has `recentRunSeconds` (`radar.recentRunSeconds`, default 8: how long a finished run stays visible
 as `✓ role` before it joins the done count), run nodes have `ended_s` (seconds since the run ended, or `null`) and session
-nodes have `sid` (session id). `uncached` is fresh input plus cache writes; `in` still includes cache reads. `--symbols unicode|emoji|nerd|ascii` overrides `ui.symbols`. `--agent-dir` (default `PI_CODING_AGENT_DIR`, else `~/.pi/agent`). `--since HOURS`
+nodes have `sid` (session id) and, when the live file has a `lastEventAt`, `idle_s` (seconds since that last event; unlike `age_s` it ignores the trace file, so idle keepalive warms do not lower it; registry nodes of `--machine` have none). `uncached` is fresh input plus cache writes; `in` still includes cache reads. `--symbols unicode|emoji|nerd|ascii` overrides `ui.symbols`. `--agent-dir` (default `PI_CODING_AGENT_DIR`, else `~/.pi/agent`). `--since HOURS`
 (default 24) hides finished or lost sessions whose last activity is older, unless a descendant is still shown.
 `--no-color` or `NO_COLOR` turns off colors (and with them the selection band).
 
