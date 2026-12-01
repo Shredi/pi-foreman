@@ -9,7 +9,7 @@ import { pathToFileURL } from "node:url";
 import { piAgentDir } from "./env.ts";
 import { shimScript } from "./pi-shim.mjs";
 import { agentDirFlag } from "./harnessid.mjs";
-import { COUNTDOWN_MS, HC_GET_TIMEOUT_MS, TERMINAL_RE, buildSpawnEnv, decideResume, deleteNote, dropLock, hcGet, pidAlive, readLiveRecord, readLiveStartedMs, readNoteRaw, readResumeSetting, readSessionFile, takeLock, validateNote } from "./paneresume-core.ts";
+import { COUNTDOWN_MS, HC_GET_TIMEOUT_MS, TERMINAL_RE, buildSpawnEnv, decideResume, deleteNote, dropLock, hcGet, readTransientCount, writeLast, TRANSIENT_MAX, TRANSIENT_REASONS, pidAlive, readLiveRecord, readLiveStartedMs, readNoteRaw, readResumeSetting, readSessionFile, takeLock, validateNote } from "./paneresume-core.ts";
 import type { Decision, LaunchKeys, PaneNote } from "./paneresume-core.ts";
 
 export const USAGE = "usage: foreman pane-resume --shell-pid <pid> [--emit-fd <n>]";
@@ -342,14 +342,28 @@ export async function runPaneResume(argv: string[], over: Partial<PaneResumeDeps
     };
   }
   const decision: Decision = decideResume({ setting, note: check, tty, hc, socket, shellPid: effectiveShellPid, live, pidAlive: alive, now, bootMs: now - d.uptimeS() * 1000, cwdIsDir, lock: () => (note ? takeLock(agentDir, note.sessionId, now) : false) });
-  if (decision.action === "keep") return decision.recheck ? RECHECK_EXIT : 0;
+  const record = (exit: number, transient: number): void => writeLast(agentDir, terminal, { at: now, action: decision.action, reason: decision.reason, exit, transient, sessionId: note?.sessionId ?? null });
+  if (decision.action === "keep") {
+    if (TRANSIENT_REASONS.includes(decision.reason)) {
+      // a short fault (the terminal tool did not answer, another resume holds the lock): decide again at the next prompt, up to TRANSIENT_MAX times in a row
+      const n = readTransientCount(agentDir, terminal, note?.sessionId ?? null) + 1;
+      const exit = n <= TRANSIENT_MAX ? RECHECK_EXIT : 0;
+      record(exit, n);
+      return exit;
+    }
+    const exit = decision.recheck ? RECHECK_EXIT : 0;
+    record(exit, 0);
+    return exit;
+  }
   if (decision.action === "clear") {
+    record(0, 0);
     deleteNote(agentDir, terminal);
     if (decision.print === "custom_dir" && check.ok === false && check.sessionFile) d.out(`pi-foreman: not restarted (custom session dir); resume by hand: pi --session ${clean(check.sessionFile, 400)}${agentDirFlag(agentDir)}`);
     else if (decision.print === "hand" && note) d.out(handLine(readSessionFile(note.sessionFile, note.sessionId, agentDir).name, note.sessionId, agentDir));
     return 0;
   }
   if (!note) return 0;
+  record(0, 0);
   const session = readSessionFile(note.sessionFile, note.sessionId, agentDir);
   for (const key of session.dropped) d.out(`pi-foreman: launch key ${clean(key)} is not valid any more and is not restored`);
   d.out(`pi-foreman: Pi session "${clean(session.name ?? note.sessionId)}" ran here before a crash. Restarting in ${Math.round(d.countdownMs / 1000)} s (Enter: now, any other key: cancel).`);

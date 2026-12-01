@@ -55,7 +55,7 @@ All lists carry `truncated` (bool) and `total` (count before the cut). Caps: 200
 
 ### Write tools in the pack
 
-`foreman_move`, `foreman_copy` and `foreman_worktree_remove` are always registered (in a folder that is not a git repository, `foreman_move` and `foreman_copy` work inside the session working folder instead of the git workspace root, with the same limits, and the other safe ops answer `not_a_git_repo`, except `foreman_worktree_remove` with an absolute worktree path (the repository is taken from that path) and `pr_status`, `pr_checks` and `pr_comments` with an explicit `repo` (outside a checkout name only `repo`; add `host` only when it is in `tools.prGithubHosts`); the foreman's `foreman_copy` may also read from its own session handoff dir; `foreman_worktree_remove` also accepts a squash-merged branch when the PR host reports its PR merged with this exact head commit (the PR lookup runs only after a `not_merged` refusal), and deletes untracked paths of `safety.ops.worktreeDisposable` first; a top-level `.workflow/` is copied to the session's handoff dir first and goes only with a complete copy, and a worktree an open or prune-closed session uses is refused with `worktree_in_use`, an unreadable session registry with `registry_unreadable`); see
+`foreman_move`, `foreman_copy` and `foreman_worktree_remove` are always registered (in a folder that is not a git repository, `foreman_move` and `foreman_copy` work inside the session working folder instead of the git workspace root, with the same limits, and the other safe ops answer `not_a_git_repo`, except `foreman_worktree_remove` with an absolute worktree path (the repository is taken from that path) and `pr_status`, `pr_checks` and `pr_comments` with an explicit `repo` (outside a checkout name only `repo`; add `host` only when it is in `tools.prGithubHosts`; for a repository on github.com while another host is the default, pass `host: "github.com"`, which must be listed in `tools.prGithubHosts`); the foreman's `foreman_copy` may also read from its own session handoff dir; `foreman_worktree_remove` also accepts a squash-merged branch when the PR host reports its PR merged with this exact head commit (the PR lookup runs only after a `not_merged` refusal), and deletes untracked paths of `safety.ops.worktreeDisposable` first; a top-level `.workflow/` is copied to the session's handoff dir first and goes only with a complete copy, and a worktree an open or prune-closed session uses is refused with `worktree_in_use`, an unreadable session registry with `registry_unreadable`); see
 [safety](safety.md). While the pack is on they also emit a `tool_pack` trace event, so retro can compare tool use.
 
 ### Children
@@ -161,7 +161,11 @@ remote's default or a protected branch is refused, `push_refused`), and then in 
 branch.
 
 Other failures: `pr_not_found` (no PR for the branch or number), `pr_auth_missing`, `pr_host_failed` (any other host
-error, with the redacted first stderr line), `timeout` (the host did not answer within 30 s).
+error, with the redacted first stderr line), `timeout` (the host did not answer within 30 s). Every error text of a pr
+tool names the host it asked as `gh (github.com): <first line>`: the explicit or fallback host name; with a `repo` and no
+host, `gh default host` (gh asks its own default host, not the checkout's remote); else `checkout remote host`. A
+repository that is not found on the asked host is not retried on github.com: a second host could answer for another
+repository of the same name, so name `host: "github.com"` yourself.
 
 `pr_status`, `pr_checks`, `pr_comments`, `pr_watch` and `pr_unwatch` are own tools the gate allows without a question; `pr_create` and `pr_follow` go through the gates above.
 
@@ -521,7 +525,7 @@ A watch costs a session no host call: it reads the tracker's store. The tracker 
 
 `foreman_dialogs` (the permission dialogs of the trace per family, the JSON of `/foreman dialogs --json`; read only, see [sessions](sessions.md#commands)),
 `foreman_wait` (timers, files, processes, CI runs, children) is foreman-only; see
-[sessions](sessions.md#background-runs). `foreman_hold({note})` (foreman only) marks that the session waits for the owner on purpose: the finish check lets a turn end without the review (not the final finish), and the sidebar shows "Needs you"; `{off: true}`, the owner's next message, a builder launch or a project edit ends it (see [ceremony](ceremony.md)). The bundled add-on's `bg_run` is guarded like `bash`.
+[sessions](sessions.md#background-runs). `foreman_hold({note})` (foreman only) marks that the session waits for the owner on purpose: the finish check lets a turn end without the review (not the final finish), and the sidebar shows "Needs you"; `{off: true}`, the owner's next message, a builder launch or a project edit ends it (see [ceremony](ceremony.md)). A wait for a human review or merge of a PR is not a hold: the PR watch reports it. With open PR watches the hold still sets and the result adds a warning to end it with `{off: true}`. The bundled add-on's `bg_run` is guarded like `bash`.
 
 ### foreman_report and foreman_reports
 

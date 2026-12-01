@@ -150,7 +150,7 @@ test("the countdown default is 5 s and the hc timeout 3 s", async (t) => {
   const r = rig(t);
   let seen = 0;
   const code = await runPaneResume(r.argv, r.deps({ hcGet: async (_t, ms) => ((seen = ms), "error" as const) }));
-  assert.equal(code, 0);
+  assert.equal(code, RECHECK_EXIT, "an hc error is transient: the hook checks again at the next prompt");
   assert.equal(seen, 3000);
   assert.ok(readNoteRaw(r.agentDir, "t1"), "an hc error keeps the note");
   assert.deepEqual(r.spawns, []);
@@ -223,7 +223,7 @@ test("a sessionId outside the pattern clears the note without building a lock pa
   assert.equal(code, 0);
   assert.equal(readNoteRaw(r.agentDir, "t1"), undefined, "cleared");
   assert.deepEqual(fs.readdirSync(path.join(r.agentDir, "pi-foreman", "state")).sort(), ["live", "panes"]);
-  assert.deepEqual(fs.readdirSync(panesDir(r.agentDir)), []);
+  assert.deepEqual(fs.readdirSync(panesDir(r.agentDir)), ["t1.last"], "only the record of the decision is left");
   assert.deepEqual(r.spawns, []);
 });
 
@@ -276,7 +276,7 @@ test("lock: two concurrent runs for one session start one Pi; two sessions in tw
   await untilSettled(() => r.spawns.length > 0);
   assert.equal(r.spawns.length, 1, "one Pi");
   exitPi(r, 0);
-  assert.deepEqual(await Promise.all([a, b]), [0, 0]);
+  assert.deepEqual((await Promise.all([a, b])).sort(), [0, RECHECK_EXIT], "the run that found the lock held checks again at the next prompt");
   // two sessions, two panes (own agent dirs would hide the lock: share one)
   const x = rig(t, SID, "t1");
   const y = rig(t, SID2, "t2");
@@ -296,7 +296,7 @@ test("lock: two concurrent runs for one session start one Pi; two sessions in tw
   const lock = path.join(panesDir(s.agentDir), `${SID}.lock`);
   fs.writeFileSync(lock, "");
   const fresh = await runPaneResume(s.argv, s.deps({ countdownMs: 5 }));
-  assert.equal(fresh, 0);
+  assert.equal(fresh, RECHECK_EXIT, "a held lock is a transient keep");
   assert.deepEqual(s.spawns, [], "a fresh lock keeps the note and starts nothing");
   const old = new Date(Date.now() - LOCK_STALE_MS - 5000);
   fs.utimesSync(lock, old, old);

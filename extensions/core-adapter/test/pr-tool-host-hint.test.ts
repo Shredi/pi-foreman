@@ -12,6 +12,8 @@ test("the shared host parameter says: outside a checkout name only repo; host on
     const host = (tool.parameters.properties as Record<string, { description: string }>).host.description;
     assert.match(host, /Outside a checkout name only `repo`/);
     assert.match(host, /tools\.prGithubHosts/);
+    assert.match(host, /leave it out for the checkout's own remote/);
+    assert.match(host, /another host is the default, pass host `github\.com`/);
   }
 });
 

@@ -119,6 +119,8 @@ export interface SafeOpsDeps {
   env(): Record<string, string>;
   /** A child's own scratch and kept out dir (launch binding); the only extra roots a child's copy may write into. */
   childDstRoots?(): string[];
+  /** D249: the read-only roots a child's copy may read from besides the workspace (the Pi install root and the bundled package roots); missing ones are left out. */
+  childSrcRoots?(): Promise<string[]>;
   timeoutMs?: number;
   /** Runs before the script (foreman git-config drift check); a block refuses the op. */
   preflight?(ctx: ExtensionContext, op: SafeOp, callId: string, params?: Record<string, unknown>): Promise<{ block: true; reason: string } | undefined>;
@@ -156,8 +158,8 @@ export function registerSafeOps(pi: Pick<ExtensionAPI, "registerTool">, deps: Sa
           return failure(`${t.name}: ${pre.reason} Nothing was done.`, { decision: "blocked" });
         }
         if (s.packOn === true) s.trace({ event: "tool_pack", pack: "git", op: t.op });
-        // R12 item 10: a foreman copy may read from its own handoff dirs; a child gets no extra source root.
-        const srcRoots = t.op === "copy" && !s.isChild && !deps.isChild ? (s.handoffDirs ?? []) : [];
+        // R12 item 10: a foreman copy may read from its own handoff dirs. D249: a child's copy may read from the Pi install root and the bundled package roots (copy only; a move gets none).
+        const srcRoots = t.op !== "copy" ? [] : !s.isChild && !deps.isChild ? (s.handoffDirs ?? []) : s.isChild && deps.isChild ? await (deps.childSrcRoots?.() ?? Promise.resolve([])).catch((): string[] => []) : [];
         // D249: a child's copy may write into its own scratch and kept out dir (launch binding), never into any other dir outside the workspace.
         const dstRoots = t.op === "copy" && s.isChild && deps.isChild ? (deps.childDstRoots?.() ?? []) : [];
         let archive: string | undefined;

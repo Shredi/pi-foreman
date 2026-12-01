@@ -181,7 +181,7 @@ const ATTACH_SCHEMA = { type: "array", maxItems: ATTACH_MAX, items: { type: "obj
 
 const where = {
   repo: str(200, "Repository as owner/name (default: the current one)."),
-  host: str(253, "Host name; leave it out. Outside a checkout name only `repo`; give a host only when it is one of tools.prGithubHosts."),
+  host: str(253, "Host name; leave it out for the checkout's own remote. Outside a checkout name only `repo`; give a host only when it is one of tools.prGithubHosts. For a repository on github.com while another host is the default, pass host `github.com` (it must be listed in tools.prGithubHosts)."),
 };
 
 export const PR_TOOLS: { name: string; op: PrOp | "pr_watch" | "pr_unwatch"; label: string; description: string; parameters: Record<string, unknown>; foremanOnly: boolean }[] = [

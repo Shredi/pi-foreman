@@ -122,15 +122,17 @@ export function ownerFactsLines(planPaths: readonly string[], cwd: string, opts?
 
 function ownerFactLine(p: string, cwd: string, opts?: PlanOpts): string {
   let text: string;
+  const abs = path.resolve(cwd, p);
+  // the first line of the reason only: a refusal text can carry a hint on the lines after it
+  const unread = (why: string): string => `Summary section (${p}): plan not readable at ${abs}: ${why.split(/\r?\n/, 1)[0]}`;
   try {
-    const abs = path.resolve(cwd, p);
     const r = opts ? readPlan(abs, opts) : null;
     // a markdown file readPlan refuses (outside the scratch dir) and with no page beside it: the direct read, as without opts
     const lone = abs.endsWith(".md") && !fs.existsSync(abs.replace(/\.md$/, ".html"));
-    if (r && "error" in r && !lone) return `Summary section (${p}): plan not readable`;
-    text = r && "plan" in r ? r.plan.markdown : fs.readFileSync(path.resolve(cwd, p), "utf8");
-  } catch {
-    return `Summary section (${p}): plan not readable`;
+    if (r && "error" in r && !lone) return unread(r.error);
+    text = r && "plan" in r ? r.plan.markdown : fs.readFileSync(abs, "utf8");
+  } catch (err) {
+    return unread(err instanceof Error ? err.message : String(err));
   }
   const sec = ownerSection(text);
   const issues = ownerSectionIssues(text);

@@ -86,7 +86,7 @@ export function sweepNotes(agentDir: string, now: number): void {
     return;
   }
   for (const name of names) {
-    if (!name.endsWith(".json")) continue;
+    if (!name.endsWith(".json") && !name.endsWith(".last")) continue;
     const file = path.join(panesDir(agentDir), name);
     let last: number | null = null;
     try {
