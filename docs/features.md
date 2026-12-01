@@ -81,6 +81,7 @@ State is the fresh-install state with the package defaults: `on`, `off` (a switc
 | [pr-sources](#pr-sources) | tools |  | opt-in | Lets the PR tracker run programs you configure per open PR to learn checks and comments GitHub does not have (an internal CI, a review bot), and lets ordered wake rules pick which watch events wake the session; source output is untrusted data and both settings are read from user or overlay config only. | `{"tools": {"prSources": {"ci": {"command": "ci-status --repo {repo} --pr {number} --sha {head}"}}}}` | [tools](tools.md#sources) |
 | [sidebar-status](#sidebar-status) | ui |  | opt-in | Runs a command you configure on an interval and shows its JSON items (label and state) as extra dots on the Herdr sidebar; the items are display data only, the program must lie outside the workspace, and the setting is read from user or overlay config only. | `{"sidebar": {"statusCommand": "/path/to/your-status-program", "statusSeconds": 60}}` | [herdr](herdr.md#external-status) |
 | [sidebar-strip](#sidebar-strip) | ui |  | on | Shows CPU, memory, the load guard's level, disk free space and usage rows (the Claude week and 5-hour windows from reply headers, plus rows from usage scripts you configure) in a strip at the top of the herdr-app Agents view; the numbers come from the computer Pi runs on and the whole block is read from user or overlay config only. | on by default | [herdr](herdr.md#status-strip) |
+| [sidebar-watch](#sidebar-watch) | ui |  | opt-in | A bell right of Plan in the herdr-app Agents view opens a floating window with failing CI jobs (from scripts you configure under sidebar.watch.sources, user or overlay config only), bot PRs and your open PRs; the bell counts the items new since the window was last opened. | `{"sidebar": {"watch": {"sources": {"github-ci": {"command": "node /path/to/examples/watch-sources/github-failed-runs.mjs --repo example-org/widgets"}}}}}` | [herdr](herdr.md#watch-window) |
 | [children-may-push](#children-may-push) | safety |  | on | The setting has no effect: a builder from a single launch pushes its own branch like the main session, every other child never pushes, and no child opens or merges PRs. | on by default | [safety](safety.md#what-the-gate-floors-cover) |
 | [review-required](#review-required) | review | toggle | off | Requires a review before close-out in every session. | `{"safety": {"review": {"required": true}}}` | [safety](safety.md#further-safety-and-runtime-keys) |
 | [workflow-scripts](#workflow-scripts) | safety | toggle, relaxes safety | off | Lets the foreman run pi-subagents workflow scripts and `schedule.*` calls, which can launch any agent outside the role map; they stay refused at tier heavy. | `{"safety": {"subagents": {"allowWorkflow": true}}}` | [ceremony](ceremony.md#triage-and-delegation) |
@@ -615,6 +616,21 @@ Switch: `sidebar.statusCommand` is non-empty.
 | `sidebar.strip.quotas.hide` | `[]` | not in project/session (the status strip (its usage sources run programs) comes from the user or overlay config) |
 | `sidebar.strip.quotas.order` | `[]` | not in project/session (the status strip (its usage sources run programs) comes from the user or overlay config) |
 
+### sidebar-watch
+
+**Watch window.** A bell right of Plan in the herdr-app Agents view opens a floating window with failing CI jobs (from scripts you configure under sidebar.watch.sources, user or overlay config only), bot PRs and your open PRs; the bell counts the items new since the window was last opened.
+
+Switch: `sidebar.watch.sources` is non-empty.
+
+| Key | Default | Layer |
+|---|---|---|
+| `sidebar.watch.sources.<x>.command` | unset | not in project/session (the watch window (its sources run programs) comes from the user or overlay config) |
+| `sidebar.watch.sources.<x>.seconds` | unset | not in project/session (the watch window (its sources run programs) comes from the user or overlay config) |
+| `sidebar.watch.sources.<x>.timeoutSeconds` | unset | not in project/session (the watch window (its sources run programs) comes from the user or overlay config) |
+| `sidebar.watch.sources.<x>.include` | unset | not in project/session (the watch window (its sources run programs) comes from the user or overlay config) |
+| `sidebar.watch.sources.<x>.exclude` | unset | not in project/session (the watch window (its sources run programs) comes from the user or overlay config) |
+| `sidebar.watch.sources.<x>.repos` | unset | not in project/session (the watch window (its sources run programs) comes from the user or overlay config) |
+
 ### children-may-push
 
 **Children may push.** The setting has no effect: a builder from a single launch pushes its own branch like the main session, every other child never pushes, and no child opens or merges PRs.
@@ -1007,6 +1023,7 @@ Switch: `providers.*.cache.keepalive.enabled` is true.
 | [read-budgets](#read-budgets) | `/foreman budget` |
 | [waits](#waits) | `/foreman waits` |
 | [protected-targets](#protected-targets) | `/foreman perms protect add\|remove <host\|path\|command> <glob> [--note ..] [--user]` |
+| [sidebar-watch](#sidebar-watch) | `foreman watch poll` |
 | [bridge-isolation](#bridge-isolation) | `/foreman trust`, `/foreman trust bridge` |
 | [sessions](#sessions) | `/foreman session`, `foreman session` |
 | [herdr-core](#herdr-core) | `foreman session open` |
@@ -1090,6 +1107,7 @@ Keys the project and session layers may not set (`IGNORED_KEYS`; `*` = any entry
 | `pages.server.bind` | the page server's bind address comes from the user or overlay config |
 | `pages.server.baseUrl` | the base URL of served page links comes from the user or overlay config |
 | `sidebar.strip` | the status strip (its usage sources run programs) comes from the user or overlay config |
+| `sidebar.watch` | the watch window (its sources run programs) comes from the user or overlay config |
 | `radar.openPrs` | the open PRs source (a GitHub search through gh) comes from the user or overlay config |
 | `sync.repos` | the repository list comes from the user or overlay config |
 | `retro.workspaceKey` | the workspace key comes from the user or overlay config |

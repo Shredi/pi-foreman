@@ -5,6 +5,7 @@ import { register } from "node:module";
 register("./stubs-hooks.mjs", import.meta.url);
 const stubs = await import("./stubs.mjs");
 const { default: Mod } = await import("./main.js");
+const { asWatch } = await import("./watchhelp.mjs");
 const { parseRadarDoc, buildTree } = await import("./model.js");
 const { sess } = await import("./fixtures.mjs");
 const { world } = stubs;
@@ -31,7 +32,7 @@ const mount = (kid, kidKids, feed) => {
   const m = Object.create(Mod.prototype);
   m.changed = {}; m.feed = []; m.folded = new Set(); m.busy = new Map(); m.recs = new Map(); m.childPi = new Set(); m.poll = () => {};
   m.radar = new Map([["local", { ok: true, tree: buildTree(doc.nodes), nodes: doc.nodes, openPrs: doc.openPrs, openPrsAt: doc.openPrsAt ?? null, tried: Date.now() }]]);
-  return m;
+  return asWatch(m);
 };
 const clickChip = async (m) => {
   world.execCalls = []; world.notices = []; world.platform = "macos"; world.execFn = () => ({ code: 0, stdout: "" });

@@ -5,6 +5,7 @@ import { register } from "node:module";
 register("./stubs-hooks.mjs", import.meta.url);
 const stubs = await import("./stubs.mjs");
 const { default: Mod } = await import("./main.js");
+const { asWatch } = await import("./watchhelp.mjs");
 const { parseRadarDoc, buildTree } = await import("./model.js");
 const { sess } = await import("./fixtures.mjs");
 const { world } = stubs;
@@ -22,14 +23,14 @@ const walk = (el, out = []) => {
   return out;
 };
 
-function mount(kid) {
+function mount(kid, win = true) {
   const doc = parseRadarDoc(JSON.stringify({ v: 1, roots: [sess("f", "foreman-x", { hcTerminal: "t5" }, [sess("k", "kid", kid, [])])], openPrs: [feedPr], openPrsAt: new Date().toISOString() }));
   world.agents = [{ address: "t5", pane: "p1", space: 1, space_name: "s", status: "idle", focused: false, program: { name: "pi" } }];
   world.terminals = [{ address: "t5", state: "live", foreground: { pid: 7 } }, { address: "t9", state: "live", parent: "t5", foreground: { pid: 8 } }];
   const m = Object.create(Mod.prototype);
   m.changed = {}; m.feed = []; m.folded = new Set(); m.busy = new Map(); m.recs = new Map(); m.childPi = new Set(); m.poll = () => {};
   m.radar = new Map([["local", { ok: true, tree: buildTree(doc.nodes), nodes: doc.nodes, openPrs: doc.openPrs, openPrsAt: doc.openPrsAt ?? null, tried: Date.now() }]]);
-  return m;
+  return win ? asWatch(m) : m;
 }
 
 const ended = { repo: "o/r", branch: "fix-thing", hcTerminal: "t9", state: "closed", sym: "done", dots: [{ n: 7, state: "ok", label: "#7", src: "pr" }] };
@@ -37,7 +38,7 @@ const ended = { repo: "o/r", branch: "fix-thing", hcTerminal: "t9", state: "clos
 const chipTexts = (out) => walk(out).filter((e) => e.kind === "HoverCard").flatMap((c) => walk(c.props.trigger).flatMap((e) => e.kids ?? []));
 
 test("control: the PR of a live child terminal is drawn", () => {
-  const out = mount({ ...ended, state: "working", sym: "working" }).render({});
+  const out = mount({ ...ended, state: "working", sym: "working" }, false).render({}); // the sidebar: the PR is a chip on the child row
   assert.ok(chipTexts(out).includes("PR #7"));
 });
 

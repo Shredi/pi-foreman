@@ -5,6 +5,7 @@ import { register } from "node:module";
 register("./stubs-hooks.mjs", import.meta.url);
 const stubs = await import("./stubs.mjs");
 const { default: Mod } = await import("./main.js");
+const { asWatch } = await import("./watchhelp.mjs");
 const { SAMPLE } = await import("./sample.mjs");
 const { world } = stubs;
 
@@ -135,9 +136,9 @@ test("a space header is hidden when all its members are hidden", () => {
 });
 
 test("Open PRs is the same with the blocks hidden", () => {
-  const openOf = (root) => { const all = texts(root); return all.slice(all.indexOf("Open PRs"), all.findIndex((s) => / agents · /.test(s))); };
-  const off = openOf(view({ sample: true }).render({}));
-  const on = openOf(view({ sample: true, needsMe: true }).render({}));
+  const openOf = (root) => { const all = texts(root); return all.slice(all.indexOf("Open PRs")); }; // the section is in the watch window now
+  const off = openOf(asWatch(view({ sample: true })).render({}));
+  const on = openOf(asWatch(view({ sample: true, needsMe: true })).render({}));
   assert.ok(off.includes("acme/widgets"));
   assert.deepEqual(on, off);
 });
@@ -215,15 +216,16 @@ test("filter off draws every child", () => {
   for (let i = 0; i < 10; i++) assert.ok(shown.includes(`kid ${i}`), `kid ${i}`);
 });
 
-test("a PR of a hidden child leaves Open PRs and the footer unchanged", () => {
+test("a PR of a hidden child is not in the sidebar and is listed in the window, filter on or off; the footer is unchanged", () => {
   withParentTab();
   const k = kids10();
   k[0].dots = [{ n: 777, state: "ok", label: "#777", src: "pr", url: "https://example.test/acme/widgets/pull/777" }];
   busyParent(k);
-  const openOf = (root) => { const all = texts(root); return all.slice(all.indexOf("Open PRs"), all.findIndex((s) => / agents · /.test(s))); };
   const on = view({ sample: true, needsMe: true }).render({});
   const off = view({ sample: true }).render({});
-  assert.deepEqual(openOf(on), openOf(off));
+  assert.ok(!texts(on).includes("Open PRs") && !texts(off).includes("Open PRs"), "the sidebar has no Open PRs section");
+  const listed = (props) => { const w = asWatch(view(props)); w.render({}); return w.watchDoc.prs.some((p) => p.number === 777); }; // the group may start folded: read the doc
+  assert.ok(listed({ sample: true, needsMe: true }) && listed({ sample: true }), "the PR of the hidden child is listed in the window");
   assert.equal(footer(on).replace(/ · \d+ busy hidden/, ""), footer(off));
 });
 

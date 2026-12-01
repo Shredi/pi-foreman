@@ -14,6 +14,7 @@ const { parseRadarDoc } = await import("./model.js");
 const at = process.argv.indexOf("--main");
 const mainPath = at > 0 ? path.resolve(process.argv[at + 1]) : fileURLToPath(new URL("./main.js", import.meta.url));
 const { default: Mod } = await import(pathToFileURL(mainPath).href);
+const { asWatch } = await import("./watchhelp.mjs"); // the Open PRs section is drawn by the watch window
 
 // [open PRs, repositories, sessions]; the last shape is the D91 acceptance shape (200 PRs, 30 sessions x 3 PRs).
 const SHAPES = [[30, 30, 0], [100, 100, 0], [300, 300, 0], [30, 5, 0], [300, 20, 0], [200, 8, 30]];
@@ -50,7 +51,7 @@ function mod(doc) {
   m.changed = {}; m.feed = []; m.folded = new Set(); m.vp = { width: 1200, height: 900 };
   m.radar = new Map([["local", { ok: true, tree: doc.nodes, openPrs: doc.openPrs, openPrsAt: Date.now(), tried: Date.now() }]]);
   m.busy = new Map(); m.recs = new Map(); m.childPi = new Set(); m.poll = () => {};
-  return m;
+  return asWatch(m);
 }
 
 // Every element reachable from the render: kids, the HoverCard trigger and content.

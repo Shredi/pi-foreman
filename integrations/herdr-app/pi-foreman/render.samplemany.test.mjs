@@ -5,6 +5,7 @@ import { register } from "node:module";
 register("./stubs-hooks.mjs", import.meta.url);
 const stubs = await import("./stubs.mjs");
 const { default: Mod } = await import("./main.js");
+const { asWatch } = await import("./watchhelp.mjs");
 const { SAMPLE_MANY } = await import("./sample.mjs");
 
 const cx = { timer: { every() {} }, spawn() {}, notify() {} };
@@ -15,7 +16,7 @@ function view(props) {
   stubs.world.agentOrder = [];
   const m = Object.create(Mod.prototype);
   m.init({}, cx);
-  return m;
+  return asWatch(m);
 }
 const walk = (el, out = []) => {
   if (!el || typeof el !== "object") return out;

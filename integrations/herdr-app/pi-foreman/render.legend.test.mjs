@@ -6,6 +6,7 @@ import { register } from "node:module";
 register("./stubs-hooks.mjs", import.meta.url);
 const stubs = await import("./stubs.mjs");
 const { default: Mod } = await import("./main.js");
+const { asWatch } = await import("./watchhelp.mjs");
 const { ROWS } = await import("./sample.mjs");
 const { world } = stubs;
 
@@ -92,7 +93,7 @@ test("the sample draws the marker of every agent and session key", () => {
 });
 
 test("the sample draws the marker of every PR key; the pulsing discs loop, the check mark does not", () => {
-  const root = view(true).render({});
+  const root = { kind: "div", props: {}, kids: [view(true).render({}), asWatch(view(true)).render({})] }; // session chips in the sidebar, the open list in the window
   const pr = Object.fromEntries(ROWS.filter((r) => r.pr).map((r) => [r.key, chipOf(root, r.pr)]));
   const look = (k) => [pr[k].disc.props.text_color, pr[k].disc.props.loop !== undefined];
   assert.deepEqual(look("pr-draft"), ["#ansi5", false]);
