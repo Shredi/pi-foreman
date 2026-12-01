@@ -34,7 +34,7 @@ const walk = (el, out = []) => {
 };
 const hasText = (el, text) => (el.kids ?? []).includes(text);
 
-function render(doc, { agents = [] } = {}) {
+function render(doc, { agents = [], win = true } = {}) {
   world.agents = agents;
   world.terminals = agents.map((a) => ({ address: a.address, state: "live", foreground: { pid: 7 } }));
   const d = parseRadarDoc(JSON.stringify({ v: 1, openPrsAt: new Date().toISOString(), ...doc }));
@@ -42,7 +42,7 @@ function render(doc, { agents = [] } = {}) {
   m.changed = {}; m.feed = []; m.folded = new Set();
   m.radar = new Map([["local", { ok: true, tree: buildTree(d.nodes), tried: Date.now(), openPrs: d.openPrs, openPrsAt: Date.now() }]]);
   m.busy = new Map(); m.recs = new Map(); m.childPi = new Set(); m.poll = () => {};
-  return asWatch(m).render({});
+  return (win ? asWatch(m) : m).render({});
 }
 
 // The chip of PR `n`: the HoverCard whose trigger draws "PR #n".
@@ -84,7 +84,7 @@ test("a session's pill: a ready PR shows the check mark, a blocked one its amber
       { n: 204, state: "ok", label: "#204", src: "pr", url: `https://example.test/acme/app/pull/204` },
     ],
   });
-  const root = render({ roots: [session], openPrs: OPEN }, { agents: [{ address: "t5", pane: "p1", space: 1, space_name: "s", status: "idle", focused: false, program: { name: "pi" } }] });
+  const root = render({ roots: [session], openPrs: OPEN }, { agents: [{ address: "t5", pane: "p1", space: 1, space_name: "s", status: "idle", focused: false, program: { name: "pi" } }], win: false });
   const ready = chipOf(root, 201);
   assert.ok(ready, "#201 is drawn in the session row");
   assert.equal(checkOf(ready).props.text_color, "#ansi2");

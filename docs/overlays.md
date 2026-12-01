@@ -216,6 +216,8 @@ A watch source is a small program that prints the failing CI jobs of a place; th
   "zuul": { "command": "node /path/to/examples/watch-sources/zuul-failed-builds.mjs --url https://zuul.example.org --tenant example --pipeline periodic", "include": ["tox-*"], "repos": ["acme/*"] } } } } }
 ```
 
+Each source is `sidebar.watch.sources.<name>.command` (one command line) with optional `sidebar.watch.sources.<name>.seconds`, `sidebar.watch.sources.<name>.timeoutSeconds`, `sidebar.watch.sources.<name>.include`, `sidebar.watch.sources.<name>.exclude` and `sidebar.watch.sources.<name>.repos`.
+
 `foreman watch poll [--json]` runs the sources that are due (at most 10, one after another, `seconds` ≥ 60, default 300; `timeoutSeconds` 5-120, default 30; no shell, own process group, stdout at most 64 KB; a run starts no further source after 120 s) and writes `state/watch.json`, which `foreman radar --json` carries as `watch`. `include`/`exclude` are globs over `name`, else `title`; `repos` globs over the lowercased `repo`.
 
 A source prints one JSON array and exits 0: `[{"id": "example-org/widgets/nightly/test", "title": "nightly / test", "state": "fail", "url": "https://example.org/run/1", "time": "2026-12-01T10:14:00Z", "repo": "example-org/widgets", "name": "nightly / test"}]`. `id` and `title` are required (`id` stable for the same job), `state` is `fail`, `warn`, `run` or `info` (only `fail` counts toward the bell), `url` https only, `time` ISO text or unix seconds, at most 50 items. Bad output, a non-zero exit, a timeout or a missing program keeps the last good items for one run and then shows `no answer · <reason>`.

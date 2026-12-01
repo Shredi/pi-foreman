@@ -25,14 +25,14 @@ const walk = (el, out = []) => {
 const chipOf = (out) => walk(out).filter((e) => e.kind === "HoverCard").find((c) => walk(c.props.trigger).some((e) => (e.kids ?? []).some((k) => k === "PR #7" || k === "#7")));
 
 // A live top row (terminal t5) with one child of the given shape, as `foreman radar --json` would carry it.
-const mount = (kid, kidKids, feed) => {
+const mount = (kid, kidKids, feed, win = kid.state === "done") => {
   const doc = parseRadarDoc(JSON.stringify({ v: 1, roots: [sess("f", "foreman-x", { hcTerminal: "t5" }, [sess("k", "kid", kid, kidKids)])], openPrs: feed, openPrsAt: new Date().toISOString() }));
   world.agents = [{ address: "t5", pane: "p1", space: 1, space_name: "s", status: "idle", focused: false, program: { name: "pi" } }];
   world.terminals = [{ address: "t5", state: "live", foreground: { pid: 7 } }];
   const m = Object.create(Mod.prototype);
   m.changed = {}; m.feed = []; m.folded = new Set(); m.busy = new Map(); m.recs = new Map(); m.childPi = new Set(); m.poll = () => {};
   m.radar = new Map([["local", { ok: true, tree: buildTree(doc.nodes), nodes: doc.nodes, openPrs: doc.openPrs, openPrsAt: doc.openPrsAt ?? null, tried: Date.now() }]]);
-  return asWatch(m);
+  return win ? asWatch(m) : m; // a done row is drawn only by the watch window now
 };
 const clickChip = async (m) => {
   world.execCalls = []; world.notices = []; world.platform = "macos"; world.execFn = () => ({ code: 0, stdout: "" });

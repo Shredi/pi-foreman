@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { spawnSync, execFile } from "node:child_process";
 import { createServer } from "node:http";
 import { parseWatchOutput } from "../extensions/core-adapter/watch-model.ts";
-import { mkdtempSync, writeFileSync, chmodSync } from "node:fs";
+import { mkdtempSync, writeFileSync, chmodSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -26,6 +26,7 @@ test("github example: the latest finished run per workflow, only its failed jobs
   chmodSync(join(bin, "gh"), 0o755);
   const r = spawnSync(process.execPath, [dir + "github-failed-runs.mjs", "--repo", "example-org/widgets"], { encoding: "utf8", env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } });
   assert.equal(r.status, 0, r.stderr);
+  rmSync(bin, { recursive: true, force: true });
   const items = JSON.parse(r.stdout);
   assert.deepEqual(items.map((i) => [i.id, i.state, i.url]), [["example-org/widgets/nightly / test (windows)", "fail", "https://example.org/j/1"]]);
 });
@@ -56,5 +57,5 @@ test("zuul example: the latest build per job, only failures, stable ids, output 
     assert.deepEqual(JSON.parse(b.stdout).map((i) => i.id), items.map((i) => i.id), "ids stable across runs");
     const parsed = parseWatchOutput(a.stdout);
     assert.equal(parsed?.length, 2);
-  } finally { server.close(); }
+  } finally { server.close(); rmSync(dirp, { recursive: true, force: true }); }
 });

@@ -46,6 +46,7 @@ const T_ATTACH = 15000;
 const T_PAGES = 5000; // `foreman pages ensure` at start
 const T_OPEN = 10000;
 const T_RESTART = 120000; // a remote restart probes and starts on the other machine
+const BELL = "mods/pi-foreman/bell.svg";
 const SPINNER = "mods/workspace-chrome/spinner.svg";
 const CHEVRON = { open: "mods/workspace-chrome/chevron-down.svg", closed: "mods/workspace-chrome/chevron-right.svg" };
 const AGENT_GLYPH = "🤖"; // the mark of an agent row, an emoji like the ⏳ / ⚙ of the status lines
@@ -110,7 +111,7 @@ const sectionHead = (t, id, label, { rule = false } = {}) => h_flex().id(id).px(
 // The watch window is dragged by any press the mod does not stop: every control stops its mouse-down, free space drags.
 const noDrag = (el) => el.on_mouse_down("left", (_e, cx) => cx.stop_propagation?.());
 // The blue dot of a row that is new since the window was last opened.
-const newDot = (t) => div().flex_none().size(6).rounded(3).bg(t.working);
+const newDot = (t) => div().flex_none().size(6).rounded(3).bg(tones(t).blue);
 // The name of another machine on a row of the window.
 const machineTag = (t, name) => div().flex_none().max_w(90).truncate().text_size(10).text_color(t.dim).child(name);
 const STATE_MARK = { fail: ["✕", "blocked"], warn: ["!", "amber"], run: ["●", "amber"], info: ["○", "dim"] };
@@ -172,7 +173,7 @@ export default class ForemanAgents extends View {
     this.idleHour = !this.needsMe && (this.sample && typeof given.idleHour === "boolean" ? given.idleHour : savedFilter?.idleHour) === true;
     if (this.sample) {
       const doc = parseRadarDoc(JSON.stringify(this.manyPrs ? SAMPLE_MANY.radar : SAMPLE.radar));
-      this.radar.set("local", { ok: true, tree: buildTree(doc.nodes), nodes: doc.nodes, openPrs: doc.openPrs, openPrsAt: null, watch: doc.watch ?? {}, watchSources: doc.watchSources ?? 0, prAuthors: doc.prAuthors ?? [], tried: Date.now() });
+      this.radar.set("local", { ok: true, tree: buildTree(doc.nodes), nodes: doc.nodes, openPrs: doc.openPrs, openPrsAt: Date.now() - 60000, watch: doc.watch ?? {}, watchSources: doc.watchSources ?? 0, prAuthors: doc.prAuthors ?? [], tried: Date.now() });
     }
     this.recs = new Map(); // agent address -> {recs, tried}
     this.childPi = new Set(); // pane-less pi child terminals (set by render), polled for records too
@@ -1184,7 +1185,7 @@ export default class ForemanAgents extends View {
       .tooltip(red ? `Watch: ${n} new since you last looked` : "Watch: nothing new")
       .when(red, (el) => el.bg(t.blocked + "2e").border_color(t.blocked + "55").text_color(t.blocked))
       .on_click(() => this.openWatch())
-      .child(div().text_size(11).child("🔔"))
+      .child(svg(BELL).flex_none().size(13))
       .when(red, (el) => el.child(div().font_semibold().child(n > 99 ? "99+" : String(n))));
   }
 

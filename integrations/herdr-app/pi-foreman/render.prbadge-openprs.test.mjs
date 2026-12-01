@@ -119,6 +119,7 @@ test("a session-card line in the same render reads PR #n with its own badge and 
   assert.equal(badge.props.flex_none, true);
   assert.equal(titleOf(line, 201).props.text_color, "#foreground");
   assert.equal(openLine(sideRoot, 201), undefined, "the sidebar has no Open PRs section, so the session's PR is not drawn there twice");
+  assert.ok(openLine(root, 201), "the watch window lists #201");
 });
 
 test("the session's plan and status lines are dim while its PR title is the foreground", () => {
