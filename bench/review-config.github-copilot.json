@@ -1,0 +1,8 @@
+{
+ "_comment": "Example only: reviewer models for `foreman_bench.py review --config <your copy>`. Models are provider/id[:thinking]; the provider needs an entry in your Pi auth.json. Optional \"prices\": \"<your price file>\".",
+ "models": [
+  "github-copilot/claude-haiku-5.5:medium",
+  "github-copilot/claude-sonnet-5.5:medium",
+  "github-copilot/claude-opus-5.5:medium"
+ ]
+}

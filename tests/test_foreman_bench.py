@@ -12,6 +12,7 @@ import tempfile
 import unittest
 from argparse import Namespace
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -319,7 +320,7 @@ class BenchTest(unittest.TestCase):
         self.assertAlmostEqual(row["cost"]["by_tier"]["fable"]["max"], 0.25)
         self.assertNotIn("cost", fb.table(preset, tdir, self.jobs)[0])  # off unless prices are passed
         text = fb.format_cost(fb.row_summary(preset, tdir, self.jobs, prices), list(rows.values()), prices)
-        self.assertIn("list-price equivalent (runs go through the subscription)", text)
+        self.assertIn("list-price equivalent from the price table", text)
         self.assertIn("5-minute rate", text)
         self.assertIn("Not priced", text)
         with contextlib.redirect_stdout(io.StringIO()) as out:
@@ -823,6 +824,226 @@ class UploadModeTests(unittest.TestCase):
         asyncio.run(agent._upload_json(env, {"id": "r1"}, "/tmp/pf-bench/row.json"))
         asyncio.run(agent._upload_json(env, "# task\n", "/tmp/pf-bench/instruction.md"))
         self.assertEqual(env.modes, [0o644, 0o644])
+
+
+
+AUTH_ENTRIES = {"a": {"type": "api_key", "key": "sk-aaaa-secret-value-1"},
+                "b": {"type": "api_key", "key": "sk-bbbb-secret-value-2"},
+                "c": {"type": "api_key", "key": "!op read secret-c"},
+                "github-copilot": {"type": "oauth", "refresh": "ghu_refreshtoken_value", "access": "tid=accesstoken_value", "expires": 1},
+                "other-oauth": {"type": "oauth", "refresh": "other_refresh_value", "access": "other_access_value", "expires": 1}}
+
+
+class AnyProviderTest(unittest.TestCase):
+    """Bench on any Pi provider: user preset, auth entry copy, prices. Fake provider only, no network."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.auth = self.root / "auth.json"
+        self.auth.write_text(json.dumps(AUTH_ENTRIES), "utf-8")
+        patch = mock.patch.dict(os.environ, {"FOREMAN_BENCH_AUTH_FILE": str(self.auth)})
+        patch.start()
+        self.addCleanup(patch.stop)
+        for k in ("FOREMAN_BENCH_OAUTH_TOKEN_FILE", "FOREMAN_BENCH_OAUTH_TOKEN"):
+            os.environ.pop(k, None)
+
+    def preset_file(self, rows):
+        for t in ("alpha",):
+            (self.root / "tasks" / t).mkdir(parents=True, exist_ok=True)
+            (self.root / "tasks" / t / "task.toml").write_text("")
+        path = self.root / "my-preset.json"
+        path.write_text(json.dumps({"bench": {"tasks_dir": "tasks", "repeats": 1}, "rows": rows}))
+        return path
+
+    def run_main(self, argv):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = fb.main(argv)
+        return code, out.getvalue(), err.getvalue()
+
+    # ---- user configuration
+    def test_user_preset_outside_presets_dir_names_the_model_and_roles(self):
+        roles = {"foreman": {"model": "github-copilot/claude-opus-5.5", "thinking": "high"}}
+        path = self.preset_file([{"id": "U1", "agent": "foreman", "provider": "github-copilot",
+                                  "model": "github-copilot/claude-sonnet-5.5", "roles": roles}])
+        row = fb.load_preset(path)["rows"][0]
+        self.assertEqual(fb.row_model(row), "github-copilot/claude-sonnet-5.5")
+        self.assertEqual(row["roles"], roles)
+        agent = ha.ForemanPi.__new__(ha.ForemanPi)
+        agent.row, agent.fake = dict(row), False
+        self.assertFalse(ha.bridge_row(agent.row))
+
+    def test_shipped_copilot_examples_load(self):
+        preset = fb.load_preset(ROOT / "bench" / "presets" / "github-copilot-claude.json")
+        self.assertTrue(preset["rows"])
+        for row in preset["rows"]:
+            self.assertEqual(fb.row_providers(row), ["github-copilot"], row["id"])
+            self.assertRegex(fb.row_model(row), r"^github-copilot/claude-(opus|sonnet|haiku)-5\.5$")
+        cfg = json.loads((ROOT / "bench" / "review-config.github-copilot.json").read_text("utf-8"))
+        self.assertEqual(fb.providers_of(cfg["models"]), ["github-copilot"])
+        self.assertNotIn("prices", json.dumps(preset))
+
+    # ---- auth entry copy
+    @unittest.skipIf(os.name == "nt", "POSIX file modes")
+    def test_subset_holds_only_the_named_entry_with_mode_0600(self):
+        dest = self.root / "out" / "auth.json"
+        copied, missing = fb.write_auth_subset(self.auth, dest, ["a"])
+        self.assertEqual((copied, missing), (["a"], []))
+        self.assertEqual(json.loads(dest.read_text("utf-8")), {"a": AUTH_ENTRIES["a"]})
+        self.assertEqual(stat.S_IMODE(os.stat(dest).st_mode), 0o600)
+        old = os.umask(0o000)
+        self.addCleanup(os.umask, old)
+        dest.unlink()
+        fb.write_auth_subset(self.auth, dest, ["a", "b"])
+        self.assertEqual(stat.S_IMODE(os.stat(dest).st_mode), 0o600)
+
+    def test_missing_entry_is_reported_without_values_and_writes_nothing(self):
+        dest = self.root / "x" / "auth.json"
+        self.assertEqual(fb.write_auth_subset(self.auth, dest, ["nope"]), ([], ["nope"]))
+        self.assertFalse(dest.exists())
+        self.assertEqual(fb.write_auth_subset(self.root / "absent.json", dest, ["a"]), ([], ["a"]))
+
+    def test_command_key_is_refused_unless_allowed_and_never_echoed(self):
+        with self.assertRaises(fb.AuthError) as cm:
+            fb.pick_auth(self.auth, ["c"], allow_command_keys=False)
+        self.assertIn("provider c", str(cm.exception))
+        self.assertNotIn("secret-c", str(cm.exception))
+        self.assertEqual(list(fb.pick_auth(self.auth, ["c"], allow_command_keys=True)[0]), ["c"])
+
+    def test_oauth_entry_is_copied_for_copilot_and_refused_for_others(self):
+        self.assertEqual(list(fb.pick_auth(self.auth, ["github-copilot"])[0]), ["github-copilot"])
+        with self.assertRaises(fb.AuthError) as cm:
+            fb.pick_auth(self.auth, ["other-oauth"])
+        self.assertIn("other-oauth uses an OAuth login that may rotate; use an API key entry", str(cm.exception))
+        self.assertNotIn("other_refresh_value", str(cm.exception))
+
+    def test_fake_and_bridge_providers_need_no_entry(self):
+        self.assertEqual(fb.auth_providers(["foreman-fake", "foreman-fake-b", "claude-bridge", "a"]), ["a"])
+
+    def test_row_providers_cover_every_model_the_waiter_resolves(self):
+        row = {"id": "r", "agent": "foreman", "provider": "p1", "model": "p2/m", "review_model": "p5/rev",
+               "roles": {"foreman": {"model": "p3/x"}, "builder": {"model": "p3/y", "strong": {"model": "p4/z"}}}}
+        cfg = ws.foreman_config(dict(row, _fake=False))
+        block = cfg["providers"]["p1"]
+        models = [row["model"], block["review"]["model"]] + [r["model"] for r in block["roles"].values()] + [
+            r["strong"]["model"] for r in block["roles"].values() if r.get("strong")]
+        self.assertEqual(fb.row_providers(row), sorted({"p1"} | set(fb.providers_of(models))))
+        self.assertEqual(fb.row_providers(row), ["p1", "p2", "p3", "p4", "p5"])
+        self.assertTrue(fb.uses_bridge(dict(row, review_model="claude-bridge/x")))
+        self.assertFalse(fb.uses_bridge(row))
+
+    def test_dry_run_with_a_missing_entry_stops_before_any_cell(self):
+        path = self.preset_file([{"id": "U1", "agent": "plain", "provider": "nope", "model": "nope/m"}])
+        for extra in ([], ["--setup-only"]):
+            code, out, err = self.run_main(["run", "--preset", str(path), "--jobs-dir", str(self.root / "jobs"), "--dry-run"] + extra)
+            self.assertEqual(code, 2)
+            self.assertIn("bench: provider nope has no entry in %s" % self.auth, err)
+            self.assertNotIn("bench: [", out)
+            self.assertNotIn("sk-aaaa", out + err)
+
+    def test_dry_run_with_the_entry_lists_the_cells(self):
+        path = self.preset_file([{"id": "U1", "agent": "plain", "provider": "a", "model": "a/m"}])
+        code, out, err = self.run_main(["run", "--preset", str(path), "--jobs-dir", str(self.root / "jobs"), "--dry-run"])
+        self.assertEqual(code, 0, err)
+        self.assertIn("bench: [1/1]", out)
+
+    def test_fake_rows_need_no_auth_file(self):
+        self.auth.unlink()
+        path = self.preset_file([{"id": "F1", "agent": "foreman", "provider": "foreman-fake"}])
+        code, out, err = self.run_main(["run", "--preset", str(path), "--jobs-dir", str(self.root / "jobs"), "--dry-run"])
+        self.assertEqual(code, 0, err)
+
+    # ---- Harbor agent: upload and command line
+    def agent(self, row, fake=False):
+        logs = self.root / "logs"
+        logs.mkdir(exist_ok=True)
+        agent = ha.PlainPi.__new__(ha.PlainPi)
+        agent.row, agent.fake, agent.driver, agent.setup_only = row, fake, "rpc", False
+        agent.environment_logs_dir, agent.logs_dir = logs, logs
+        agent.render_instruction = lambda i: i
+        agent.cmds, agent.uploads = [], []
+
+        async def exec_as_root(environment, command):
+            agent.cmds.append(command)
+
+        async def _exec(environment, cmd, user=None, timeout_sec=None):
+            agent.cmds.append(cmd)
+
+        agent.exec_as_root, agent._exec = exec_as_root, _exec
+        return agent
+
+    def run_agent(self, agent):
+        class Env:
+            async def upload_file(env, src, remote):  # noqa: N805
+                agent.uploads.append((remote, Path(src).read_text("utf-8"), stat.S_IMODE(os.stat(src).st_mode)))
+
+        asyncio.run(agent.run("do it", Env(), None))
+
+    def test_run_uploads_only_the_row_providers_and_passes_auth_file(self):
+        agent = self.agent({"id": "U1", "provider": "a", "model": "a/m", "agent": "plain"})
+        self.run_agent(agent)
+        sent = [u for u in agent.uploads if u[0] == ha.R_AUTH]
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(json.loads(sent[0][1]), {"a": AUTH_ENTRIES["a"]})
+        if os.name != "nt":
+            self.assertEqual(sent[0][2], 0o600)
+        self.assertIn(" --auth-file " + ha.R_AUTH, agent.cmds[-1])
+        self.assertNotIn("sk-aaaa", agent.cmds[-1])
+        self.assertNotIn(ha.R_SECRET, agent.cmds[-1])  # no bridge token
+
+    def test_run_without_a_real_provider_passes_no_auth_file(self):
+        agent = self.agent({"id": "F1", "provider": "foreman-fake", "model": "foreman-fake/foreman", "agent": "plain"}, fake=True)
+        self.run_agent(agent)
+        self.assertEqual([u for u in agent.uploads if u[0] == ha.R_AUTH], [])
+        self.assertNotIn("--auth-file", agent.cmds[-1])
+
+    def test_run_stops_when_the_entry_is_missing(self):
+        agent = self.agent({"id": "U1", "provider": "nope", "model": "nope/m", "agent": "plain"})
+        with self.assertRaises(RuntimeError) as cm:
+            self.run_agent(agent)
+        self.assertIn("provider nope has no entry", str(cm.exception))
+
+    # ---- prices
+    def test_user_prices_merge_over_the_shipped_table(self):
+        shipped = fb.load_prices()
+        known = next(iter(shipped["models"]))
+        mine = {"input": 3.0, "output": 15.0, "cache_read": 0.3, "cache_write_5m": 3.75, "cache_write_1h": 6.0}
+        user = self.root / "prices.json"
+        user.write_text(json.dumps({"models": {"claude-opus-5.5": mine, known: dict(mine, input=999.0)}}), "utf-8")
+        merged = fb.load_prices(user)
+        self.assertEqual(merged["models"]["claude-opus-5.5"], mine)
+        self.assertEqual(merged["models"][known]["input"], 999.0)  # a user entry replaces the shipped entry whole
+        self.assertEqual(merged["models"][known]["output"], 15.0)
+        for k, v in shipped["models"].items():
+            if k != known:
+                self.assertEqual(merged["models"][k], v)
+        self.assertEqual(fb.load_prices()["models"], shipped["models"])  # the shipped file is not touched
+        rec = {"usage_by_model": {"claude-opus-5.5": {"input": 1000000, "output": 0, "cacheRead": 0, "cacheWrite": 0}}}
+        self.assertAlmostEqual(fb.cost_of(rec, merged)["usd"], 3.0)
+        self.assertEqual(fb.cost_of(rec, merged)["unpriced"], [])
+
+    def test_model_in_neither_table_is_not_priced(self):
+        rec = {"usage_by_model": {"mystery-9.9": {"input": 10, "output": 10, "cacheRead": 0, "cacheWrite": 0}}}
+        user = self.root / "prices.json"
+        user.write_text(json.dumps({"models": {}}), "utf-8")
+        prices = fb.load_prices(user)
+        self.assertEqual(fb.cost_of(rec, prices)["unpriced"], ["mystery-9.9"])
+        summary = [{"row": "R", "cost": fb.cost_stats([rec], prices)}]
+        text = fb.format_cost(summary, [], prices)
+        self.assertIn("Not priced (left out of the totals): mystery-9.9", text)
+        self.assertIn(str(user), text)
+
+    def test_cost_label_does_not_claim_a_subscription(self):
+        self.assertNotIn("subscription", fb.COST_LABEL)
+        self.assertNotIn("subscription", fb.format_cost([], [], fb.load_prices()))
+
+    def test_price_file_without_models_is_refused(self):
+        user = self.root / "bad.json"
+        user.write_text("{}", "utf-8")
+        with self.assertRaises(SystemExit):
+            fb.load_prices(user)
 
 
 if __name__ == "__main__":

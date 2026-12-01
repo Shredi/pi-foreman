@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """`foreman bench review`: score reviewer models on diffs with planted defects (stdlib, 3.13+).
 
-    python scripts/foreman_bench.py review --tasks DIR [--models id[,id]] [--repeats 2] [--out DIR]
+    python scripts/foreman_bench.py review --tasks DIR [--models id[,id] | --config FILE] [--repeats 2] [--out DIR]
                                            [--jobs 3] [--token-cap N] [--timeout 900] [--dry-run]
     python scripts/foreman_bench.py review-table --out DIR [--tasks DIR]
 
@@ -23,6 +23,11 @@ its report text. Cells run in a work dir outside --out (the reviewer must not re
 results or the ground truth). A cell whose json holds a record is skipped, so a second run resumes;
 a cell from before the record switch has none: the table counts it `stale` and a run launches it
 again. Failed launches are written as `<cell>.error.json` and retried.
+
+Models: --models, else the "models" of --config (a user JSON file, e.g. bench/review-config.github-copilot.json), else
+the claude-bridge defaults. Auth for other real providers: the cell's agent dir gets a 0600 auth.json holding only that
+provider's entry of the user's auth.json (FOREMAN_BENCH_AUTH_FILE, else the Pi agent dir's); values are blanked in every
+record the runner writes. A missing entry is a note (an environment key may still serve).
 
 Auth for claude-bridge models: the token is read from the file named by
 FOREMAN_BENCH_OAUTH_TOKEN_FILE (else FOREMAN_BENCH_OAUTH_TOKEN) and handed to Pi only as
@@ -475,7 +480,25 @@ def _kill_tree(proc):
 
 
 def _redact(text, token):
-    return text.replace(token, "<redacted>") if token and isinstance(text, str) else text
+    """Blank `token` (one string, or several: the bridge token and the copied auth.json values) in `text`, also in the
+    JSON-escaped form a json.dumps of the record would hold."""
+    if not isinstance(text, str):
+        return text
+    for t in ([token] if isinstance(token, str) else token or ()):
+        if t:
+            text = text.replace(t, "<redacted>").replace(json.dumps(t)[1:-1], "<redacted>")
+    return text
+
+
+def secret_values(data, minimum=8):
+    """Every string value of at least `minimum` characters in a parsed auth.json subset, nested values included."""
+    if isinstance(data, str):
+        return {data} if len(data) >= minimum else set()
+    if isinstance(data, dict):
+        data = data.values()
+    elif not isinstance(data, list):
+        return set()
+    return {v for x in data for v in secret_values(x, minimum)}
 
 
 def _write_json(path, data, token=None):
@@ -500,8 +523,15 @@ class Bench:
             str(self.out.resolve()).encode()).hexdigest()[:10]
         self.pi_cli, self.bridge, self.token, self.fake_script = pi_cli, bridge, token, fake_script
         self.prices = prices
+        self.auth_src = None  # the user's auth.json for non-bridge providers; None = foreman_bench.auth_source()
+        self.auth_secrets, self.auth_noted = set(), set()
         self.log = log or (lambda s: print(s, flush=True))
         self.procs = set()
+
+    @property
+    def redact(self):
+        """Strings blanked in every record the runner writes: the bridge token and the copied auth.json values."""
+        return [self.token] + sorted(self.auth_secrets, key=len, reverse=True)
 
     @property
     def cells_dir(self):
@@ -526,8 +556,19 @@ class Bench:
         verdict_dir = root / "verdict"  # next to the clone, never under --out: the reviewer cannot reach other cells' records
         verdict_dir.mkdir(mode=0o700)
         fake = provider_of(model) in FAKE_PROVIDERS
-        pkgs = [str(self.bridge)] if self.bridge and not fake else []
+        bridged = provider_of(model) == BRIDGE_PROVIDER and not fake
+        pkgs = [str(self.bridge)] if self.bridge and bridged else []
         (agent / "settings.json").write_text(json.dumps({"packages": pkgs}, indent=1), "utf-8")
+        need = foreman_bench.auth_providers([provider_of(model)])
+        if need:  # only this cell's provider entry, 0600; a missing entry is a note (an environment key may still serve)
+            copied, missing = foreman_bench.write_auth_subset(self.auth_src, agent / "auth.json", need, allow_command_keys=True)
+            if copied:
+                self.auth_secrets |= secret_values(json.loads((agent / "auth.json").read_text("utf-8")))
+            for p in missing:
+                if p not in self.auth_noted:
+                    self.auth_noted.add(p)
+                    self.log("review bench: note: provider %s has no entry in %s; the cell relies on environment keys" % (
+                        p, self.auth_src or foreman_bench.auth_source()))
         tdir = self.tasks[task]
         base = build_repo(tdir, repo)
         facts = facts_for(repo, base, scratch)
@@ -542,7 +583,7 @@ class Bench:
         diff_text = (tdir / "diff.patch").read_text("utf-8", "replace").lower()
         bad += ["diff.patch contains %r" % w for w in FORBIDDEN if w in diff_text]
         return {"root": root, "repo": repo, "base": base, "facts": facts, "system": system, "user": user,
-                "verdict_dir": verdict_dir, "launch_id": launch_id, "env": env, "env_set": added, "fake": fake, "blind": bad, "files": repo_files(repo),
+                "verdict_dir": verdict_dir, "launch_id": launch_id, "env": env, "env_set": added, "fake": fake, "bridged": bridged, "blind": bad, "files": repo_files(repo),
                 "diff_files": patch_files((tdir / "diff.patch").read_text("utf-8", "replace"))}
 
     def run_cell(self, task, model, rep):
@@ -554,14 +595,14 @@ class Bench:
             prep = self.prepare(task, model, rep)
         except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as e:
             rec.update(status="error", error="prepare: %s" % e)
-            _write_json(self.cells_dir / (name + ".error.json"), rec, self.token)
+            _write_json(self.cells_dir / (name + ".error.json"), rec, self.redact)
             return rec
         if prep["blind"]:
             rec.update(status="error", error="blindness check failed: " + "; ".join(prep["blind"]))
-            _write_json(self.cells_dir / (name + ".error.json"), rec, self.token)
+            _write_json(self.cells_dir / (name + ".error.json"), rec, self.redact)
             return rec
         env = dict(prep["env"])
-        if not prep["fake"] and self.token:
+        if prep["bridged"] and self.token:
             env["CLAUDE_CODE_OAUTH_TOKEN"] = self.token
         args = pi_args(self.pi_cli, model, prep["system"], prep["user"], prep["fake"])
         kw = {"creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)} if os.name == "nt" else {"start_new_session": True}
@@ -579,7 +620,7 @@ class Bench:
             self.procs.discard(proc)
         secs = round(time.time() - t0, 1)
         stdout = out.decode("utf-8", "replace")
-        (prep["root"] / "events.jsonl").write_text(_redact(stdout, self.token), "utf-8")
+        (prep["root"] / "events.jsonl").write_text(_redact(stdout, self.redact), "utf-8")
         final, reqs, est, stop, perr = parse_events(stdout)
         bare = bare_model(model)
         usage = {k: sum(r[i] for r in reqs) for i, k in enumerate(("input", "cacheRead", "cacheWrite", "output"))}
@@ -598,17 +639,17 @@ class Bench:
                     "diff_files": prep["diff_files"],
                     "work": str(prep["root"]), "final_text": final,
                     "prompt": {"system": prep["system"], "task": prep["user"]},
-                    "env_set": sorted(prep["env_set"]) + (["CLAUDE_CODE_OAUTH_TOKEN"] if not prep["fake"] and self.token else []),
-                    "stderr_tail": _redact(err.decode("utf-8", "replace")[-2000:], self.token)})
+                    "env_set": sorted(prep["env_set"]) + (["CLAUDE_CODE_OAUTH_TOKEN"] if prep["bridged"] and self.token else []),
+                    "stderr_tail": _redact(err.decode("utf-8", "replace")[-2000:], self.redact)})
         problem = "timeout after %ss" % self.timeout if timed_out else (
             "provider error: %s" % (perr or "")[:300] if stop == "error" else (
                 "no model answer (exit %s)" % proc.returncode if not reqs else None))
         if problem or not final.strip():
             rec.update(status="error", error=problem or "empty final text")
-            _write_json(self.cells_dir / (name + ".error.json"), rec, self.token)
+            _write_json(self.cells_dir / (name + ".error.json"), rec, self.redact)
             return rec
         rec["status"] = "ok"
-        _write_json(self.cells_dir / (name + ".json"), rec, self.token)
+        _write_json(self.cells_dir / (name + ".json"), rec, self.redact)
         err_file = self.cells_dir / (name + ".error.json")
         if err_file.exists():
             os.replace(str(err_file), str(self.cells_dir / (name + ".error.prev.json")))
@@ -675,11 +716,11 @@ class Bench:
                     except Exception as e:  # noqa: BLE001 - one broken cell must not stop the run
                         r = {"status": "error", "error": "%s: %s" % (type(e).__name__, e)}
                         _write_json(self.cells_dir / (cell_name(*c) + ".error.json"),
-                                    dict(task=c[0], model=c[1], repeat=c[2], **r), self.token)
+                                    dict(task=c[0], model=c[1], repeat=c[2], **r), self.redact)
                     s = r.get("score") or {}
                     self.log("%s %s%s" % (cell_name(*c), r.get("status"), " %s located %d diagnosed %d/%d fa %d %.0fs" % (
                         s.get("verdict"), len(s.get("located", [])), len(s.get("diagnosed", [])), s.get("defects", 0), len(s.get("false_alarms", [])),
-                        r.get("secs", 0)) if r.get("status") == "ok" else ": " + _redact(str(r.get("error")), self.token)))
+                        r.get("secs", 0)) if r.get("status") == "ok" else ": " + _redact(str(r.get("error")), self.redact)))
         except KeyboardInterrupt:
             for p in list(self.procs):
                 _kill_tree(p)
@@ -725,7 +766,7 @@ class Bench:
                 self.log("%s %s%s" % (cell_name(task, model, rep), r.get("status"), " %s located %d diagnosed %d/%d fa %d %.0fs" % (
                     s.get("verdict"), len(s.get("located", [])), len(s.get("diagnosed", [])), s.get("defects", 0),
                     len(s.get("false_alarms", [])), r.get("secs", 0)) if r.get("status") == "ok"
-                    else ": " + _redact(str(r.get("error")), self.token)))
+                    else ": " + _redact(str(r.get("error")), self.redact)))
                 if r.get("status") != "ok":
                     return "error"
             cell = json.loads(path.read_text("utf-8"))
@@ -740,7 +781,7 @@ class Bench:
         self.policy_path(task, rep).parent.mkdir(parents=True, exist_ok=True)
         _write_json(self.policy_path(task, rep), {
             "policy": self.policy, "task": task, "repeat": rep, "rungs": rungs, "stop_rung": stop,
-            "usd": round(sum(usds), 6) if usds else None, "secs": round(sum(secs), 1), "rung_secs": secs}, self.token)
+            "usd": round(sum(usds), 6) if usds else None, "secs": round(sum(secs), 1), "rung_secs": secs}, self.redact)
         return "done"
 
     def run_climb(self):
@@ -1092,9 +1133,29 @@ def bridge_dir():
     return pkg.resolve()
 
 
+def load_config(path):
+    """(models, prices path or None) of a user config file {"models": [...], "prices": "<file>"}; a relative prices path
+    is relative to the config file."""
+    path = Path(path).expanduser()
+    try:
+        data = json.loads(path.read_text("utf-8"))
+    except (OSError, ValueError) as e:
+        raise ValueError("cannot read config %s (%s)" % (path, type(e).__name__)) from None
+    models = data.get("models") if isinstance(data, dict) else None
+    if not isinstance(models, list) or not models or not all(isinstance(m, str) and "/" in m for m in models):
+        raise ValueError('config %s needs "models": a list of provider/id[:thinking] strings' % path)
+    prices = data.get("prices")
+    if prices is not None and not isinstance(prices, str):
+        raise ValueError('config %s: "prices" must be a file path' % path)
+    return [m.strip() for m in models], (str((path.parent / Path(prices).expanduser())) if prices else None)
+
+
 def add_arguments(p):
     p.add_argument("--tasks", required=True, help="a task dir or a folder of task dirs")
-    p.add_argument("--models", default=",".join(DEFAULT_MODELS), help="comma-separated provider/model[:thinking]")
+    p.add_argument("--models", default=None, help="comma-separated provider/model[:thinking] (default: the config's models, "
+                   "else the claude-bridge Haiku, Sonnet and Opus rungs)")
+    p.add_argument("--config", default=None, help='your JSON file {"models": ["provider/id[:thinking]", ...], "prices": "<file>"}; '
+                   "--models and --prices on the command line win over it")
     p.add_argument("--mode", choices=("single", "climb"), default="single",
                    help="single: every --models entry per cell; climb: --rungs in order, the next only while a rung has a located finding")
     p.add_argument("--rungs", default=None, help="comma-separated provider/model[:thinking] ladder (required with --mode climb)")
@@ -1105,12 +1166,12 @@ def add_arguments(p):
     p.add_argument("--timeout", type=int, default=900, help="seconds per launch")
     p.add_argument("--keep-work", action="store_true", help="keep the per-cell work dirs (repo clones) after the run")
     p.add_argument("--dry-run", action="store_true", help="validate tasks, prepare one workspace each, launch nothing")
-    p.add_argument("--prices", default=None, help="price file (default: config/prices.json)")
+    p.add_argument("--prices", default=None, help="your price file (config/prices.json format, only `models` needed), merged over config/prices.json")
 
 
 def add_table_arguments(p):
     p.add_argument("--out", required=True, help="the run dir of a review run")
-    p.add_argument("--prices", default=None)
+    p.add_argument("--prices", default=None, help="your price file, merged over config/prices.json")
     p.add_argument("--tasks", default=None, help="task folder: diff.patch file lists for cells recorded without them")
 
 
@@ -1136,7 +1197,16 @@ def run_args(args):
         for name, e in bad:
             print("review bench: %s: %s" % (name, e), file=sys.stderr)
         return 1
-    models = [m.strip() for m in args.models.split(",") if m.strip()]
+    config_prices = None
+    if getattr(args, "config", None):
+        try:
+            config_models, config_prices = load_config(args.config)
+        except ValueError as e:
+            print("review bench: %s" % e, file=sys.stderr)
+            return 2
+    else:
+        config_models = None
+    models = [m.strip() for m in args.models.split(",") if m.strip()] if args.models else (config_models or list(DEFAULT_MODELS))
     if args.mode == "climb":
         models = [m.strip() for m in (args.rungs or "").split(",") if m.strip()]
         if len(models) < 2:
@@ -1149,7 +1219,14 @@ def run_args(args):
     if any(w in str(out.resolve()).lower() for w in FORBIDDEN):
         print("review bench: --out must not contain %s" % " or ".join(FORBIDDEN), file=sys.stderr)
         return 2
-    prices = foreman_bench.load_prices(args.prices)
+    prices = foreman_bench.load_prices(args.prices or config_prices)
+    need = foreman_bench.auth_providers(foreman_bench.providers_of(models))
+    if need:  # a refused entry (rotating OAuth login, unsupported type) stops the run; a missing one is a note per cell
+        try:
+            foreman_bench.pick_auth(None, need, allow_command_keys=True)
+        except foreman_bench.AuthError as e:
+            print("review bench: %s" % e, file=sys.stderr)
+            return 2
     bench = Bench(out, tasks, models, repeats=args.repeats, jobs=args.jobs, token_cap=args.token_cap,
                   timeout=args.timeout, prices=prices, mode=args.mode, keep_work=args.keep_work, fake_script=os.environ.get("FOREMAN_REVIEW_BENCH_FAKE_SCRIPT"))
     bridged = any(provider_of(m) == BRIDGE_PROVIDER for m in models)

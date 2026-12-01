@@ -16,9 +16,15 @@ setup_only=1 (install, then run the zero-model setup checks of bench/wait_sessio
 
 Rows on the replay fake provider (`foreman-fake`) load tests/replay/fake_provider.ts and
 bench/fake_script.json (a row's `replay_tag` is appended to the instruction as a hidden
-`[[replay:<tag>]]` marker, so a task's real instruction can be replayed unchanged); every
-other row installs pi-claude-bridge plus the Claude Agent SDK and its native binary for the
-container's platform.
+`[[replay:<tag>]]` marker, so a task's real instruction can be replayed unchanged); a
+row that names the `claude-bridge` provider (row provider, model, a role, its strong model or the review model)
+installs pi-claude-bridge plus the Claude Agent SDK and its native binary for the container's platform; any other
+row installs none of them.
+
+Login for other real providers: the host copies only the auth.json entries of the providers the row names
+(foreman_bench.write_auth_subset; source FOREMAN_BENCH_AUTH_FILE, else the Pi agent dir's auth.json) into a 0600 temp
+file and uploads it through the same secret route as /tmp/pf-secret/auth.json; the waiter moves it into the run's
+agent dir (0600) and deletes the upload. Values are never printed, logged or passed on a command line.
 
 Token for real rows: read on the host from FOREMAN_BENCH_OAUTH_TOKEN_FILE (a path outside the
 repository) or FOREMAN_BENCH_OAUTH_TOKEN, uploaded as a 0600 file to /tmp/pf-secret in the
@@ -58,12 +64,14 @@ BRIDGE = "pi-claude-bridge@0.9.2"
 # the platform package (claude-agent-sdk-linux-<arch>) from the SDK's optional dependencies.
 AGENT_SDK = "@anthropic-ai/claude-agent-sdk@0.3.293"
 FAKE_PROVIDERS = ("foreman-fake", "foreman-fake-b")
+BRIDGE_PROVIDER = "claude-bridge"
 ROLES = ["foreman", "explorer", "builder", "reviewer"]
 
 R_REPO = "/opt/pi-foreman"
 R_NPM = "/opt/pf-npm"
 R_WORK = "/tmp/pf-bench"
 R_SECRET = "/tmp/pf-secret/token"
+R_AUTH = "/tmp/pf-secret/auth.json"
 CLAUDE_BIN_GLOB = R_NPM + "/node_modules/@anthropic-ai/claude-agent-sdk-linux-*/claude"
 # Pi (and so the bridge's Claude Code child) runs as this non-root user: Claude Code refuses
 # --dangerously-skip-permissions as root. Node lives in a shared nvm dir that user can read.
@@ -414,7 +422,7 @@ def usage_requests(logs):
 
 
 def usage_log_cost(logs):
-    """Sum of cost.total over state/usage/*.jsonl (0.0 for subscription runs, which report no cost)."""
+    """Sum of cost.total over state/usage/*.jsonl (0.0 when the provider reports no cost)."""
     total = 0.0
     for rec in _usage_lines(logs, post=False):
         if isinstance(rec.get("cost"), dict):
@@ -507,6 +515,23 @@ def pi_install_command(prebaked=False):
     return head + retry_sh(npm) + "; pi --version"
 
 
+def _bench_helpers():
+    """scripts/foreman_bench.py (the row/auth helpers shared with the host side of the bench), imported the way
+    settled_cost does, with sys.path left as it was."""
+    sys.path.insert(0, str(REPO / "scripts"))
+    try:
+        import foreman_bench
+        return foreman_bench
+    finally:
+        sys.path.remove(str(REPO / "scripts"))
+
+
+def bridge_row(row):
+    """True when the row names the claude-bridge provider anywhere (provider, model, roles incl. strong, review model):
+    it then needs pi-claude-bridge, the Agent SDK and the native binary. Callers check `not self.fake` first."""
+    return BRIDGE_PROVIDER in _bench_helpers().row_providers(row)
+
+
 class _BenchPi(BaseInstalledAgent):
     KIND = "foreman"
 
@@ -545,9 +570,19 @@ class _BenchPi(BaseInstalledAgent):
             # bundled pi-background-tasks adds bg_run to a run that never had it.
             pkgs += [R_NPM + "/node_modules/pi-subagents",
                      {"source": R_REPO, "extensions": ["!node_modules/pi-subagents/**", "!node_modules/pi-intercom/**", "!node_modules/pi-background-tasks/**"]}]
-        if not self.fake:
+        if not self.fake and bridge_row(self.row):
             pkgs.append(R_NPM + "/node_modules/pi-claude-bridge")
         return pkgs
+
+    def npm_packages(self):
+        """The npm install list of install(): pi-subagents for foreman rows, the bridge and the SDK for bridge rows."""
+        return ([SUBAGENTS] if self.KIND == "foreman" else []) + ([BRIDGE, AGENT_SDK] if not self.fake and bridge_row(self.row) else [])
+
+    def bridge_binary_check(self):
+        """Shell command that fails the install when the SDK's native binary is missing; None for rows without the bridge."""
+        if self.fake or not bridge_row(self.row):
+            return None
+        return "set -e; b=$(ls %s 2>/dev/null | head -n 1); test -x \"$b\"; \"$b\" --version" % CLAUDE_BIN_GLOB
 
     async def install(self, environment: BaseEnvironment) -> None:
         await self.ensure_system_dependencies(environment, ("curl", "git", "python3", "ca_certificates"))
@@ -559,13 +594,13 @@ class _BenchPi(BaseInstalledAgent):
         await self.exec_as_root(environment, command=pi_install_command(prebaked))
         # Python 3.13+ (PI_FOREMAN_PYTHON when the image sets it) runs the core, the guards and the waiter; fail the install, not the cell.
         await self.exec_as_root(environment, command="\"${PI_FOREMAN_PYTHON:-python3}\" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 13) else 1)'")
-        npm = ([SUBAGENTS] if self.KIND == "foreman" else []) + ([] if self.fake else [BRIDGE, AGENT_SDK])
+        npm = self.npm_packages()
         if npm:
             await self.exec_as_root(environment, command="set -e; " + NVM + "mkdir -p %s; " % R_NPM + retry_sh(
                 "npm install --ignore-scripts --no-audit --no-fund --prefix %s %s" % (R_NPM, " ".join(npm))))
-        if not self.fake:  # fail the install, not the cell, when the native binary is missing
-            await self.exec_as_root(environment, command="set -e; b=$(ls %s 2>/dev/null | head -n 1); test -x \"$b\"; "
-                                    "\"$b\" --version" % CLAUDE_BIN_GLOB)
+        check = self.bridge_binary_check()
+        if check:  # fail the install, not the cell, when the native binary is missing
+            await self.exec_as_root(environment, command=check)
         with tempfile.TemporaryDirectory(prefix="pf-bench-repo-") as tmp:
             tracked_copy(tmp)
             await environment.upload_dir(tmp, R_REPO)
@@ -610,7 +645,7 @@ class _BenchPi(BaseInstalledAgent):
         row["_fake"] = self.fake
         row["_task_id"] = self.task_id()
         row["_permission_system"] = self.KIND == "foreman"
-        if not self.fake:
+        if not self.fake and bridge_row(self.row):
             row["_version_packages"] = [R_NPM + "/node_modules/@anthropic-ai/claude-agent-sdk"]
             row["_claude_bin_glob"] = CLAUDE_BIN_GLOB
         fake_ext = R_REPO + "/tests/replay/fake_provider.ts"
@@ -635,14 +670,28 @@ class _BenchPi(BaseInstalledAgent):
             await self.exec_as_root(environment, command="chown -R %s: /tmp/pf-secret && chmod 700 /tmp/pf-secret && chmod 600 %s"
                                     % (AGENT_USER, R_SECRET))
             secret_arg = " --secret-file " + R_SECRET
+        auth_arg = ""
+        fb = _bench_helpers()
+        providers = fb.auth_providers(fb.row_providers(self.row))
+        if providers:
+            with tempfile.TemporaryDirectory(prefix="pf-bench-a-") as tmp:
+                p = Path(tmp) / "auth.json"
+                copied, missing = fb.write_auth_subset(None, p, providers, allow_command_keys=False)
+                if missing:
+                    raise RuntimeError("bench: provider %s has no entry in %s" % (", ".join(missing), fb.auth_source()))
+                await self.exec_as_root(environment, command="mkdir -p /tmp/pf-secret")
+                await environment.upload_file(p, R_AUTH)
+            await self.exec_as_root(environment, command="chown -R %s: /tmp/pf-secret && chmod 700 /tmp/pf-secret && chmod 600 %s"
+                                    % (AGENT_USER, R_AUTH))
+            auth_arg = " --auth-file " + R_AUTH
         cap = float(row.get("cap_seconds") or 1800)
         quiet = float(row.get("quiet_seconds") or (3 if self.fake else 10))
         out = str(self.environment_logs_dir)
         cmd = ("export HOME=%s USER=%s LOGNAME=%s; " % (AGENT_HOME, AGENT_USER, AGENT_USER) + NVM +
                "\"${PI_FOREMAN_PYTHON:-python3}\" %s/bench/wait_session.py --row %s/row.json --instruction-file %s/instruction.md "
-               '--cwd "$PWD" --work %s/w --out %s --driver %s --cap-seconds %s --quiet-seconds %s%s%s%s'
+               '--cwd "$PWD" --work %s/w --out %s --driver %s --cap-seconds %s --quiet-seconds %s%s%s%s%s'
                % (R_REPO, R_WORK, R_WORK, R_WORK, shlex.quote(out), self.driver, cap, quiet,
-                  " --fake-script %s/bench/fake_script.json" % R_REPO if self.fake else "", secret_arg,
+                  " --fake-script %s/bench/fake_script.json" % R_REPO if self.fake else "", secret_arg, auth_arg,
                   " --setup-check" if self.setup_only else ""))
         await self._exec(environment, cmd, user=AGENT_USER, timeout_sec=int(cap + 300))
         status = self._status()
@@ -679,6 +728,7 @@ class _BenchPi(BaseInstalledAgent):
             "thinking": thinking,
             "claude_config_dir": status.get("claude_config_dir"),
             "oauth_token_present": status.get("oauth_token_present"),
+            "auth_providers": status.get("auth_providers"),
             "pi_seconds": status.get("pi_seconds"),
             "waiter_start_ms": status.get("waiter_start_ms"), "waiter_end_ms": status.get("waiter_end_ms"),
             "async_runs_at_end": status.get("async_runs_at_end"),

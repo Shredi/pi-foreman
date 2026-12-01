@@ -387,6 +387,34 @@ def read_secret(path):
             pass
 
 
+def install_auth(src, dest):
+    """Move the uploaded auth.json subset (written by the host with only the row's providers) to the agent dir as 0600 and
+    delete the upload. Values are never printed."""
+    if not src or not os.path.isfile(src):
+        return False
+    try:
+        with open(src, "rb") as fh:
+            data = fh.read()
+        fd = os.open(str(dest), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "wb") as out:
+            out.write(data)
+        os.chmod(str(dest), 0o600)
+    finally:
+        try:
+            os.unlink(src)
+        except OSError:
+            pass
+    return True
+
+
+def auth_names(agent):
+    """Provider names in the agent dir's auth.json (names only), [] when there is none."""
+    try:
+        return sorted(json.loads((Path(agent) / "auth.json").read_text("utf-8")))
+    except (OSError, ValueError, TypeError):
+        return []
+
+
 def _subprocess_failure(label, proc):
     """Failure message for a helper subprocess: return code plus the last 800 chars of each stream
     (foreman_config.py prints its errors as JSON on stdout)."""
@@ -412,6 +440,7 @@ def build_world(args, row):
             raise RuntimeError(_subprocess_failure("generate-subagents", gen))
         settings["subagents"] = json.loads(gen.stdout.decode("utf-8"))["subagents"]
     write_json(agent / "settings.json", settings)
+    install_auth(getattr(args, "auth_file", None), agent / "auth.json")
     return agent
 
 
@@ -705,6 +734,7 @@ def main(argv=None):
     ap.add_argument("--quiet-seconds", type=float, default=10.0)
     ap.add_argument("--fake-script", default=None)
     ap.add_argument("--secret-file", default=None)
+    ap.add_argument("--auth-file", default=None, help="auth.json subset uploaded by the host; moved to the agent dir (0600)")
     ap.add_argument("--setup-check", action="store_true", help="no prompt, no model: install checks only")
     args = ap.parse_args(argv)
     row = json.loads(Path(args.row).read_text("utf-8"))
@@ -724,6 +754,7 @@ def main(argv=None):
     env = pi_env(args, agent, secret)
     status["claude_config_dir"] = empty_dir_check(env["CLAUDE_CONFIG_DIR"])
     status["oauth_token_present"] = bool(secret)
+    status["auth_providers"] = auth_names(agent)
     status["versions"] = versions(row)
     if not status["claude_config_dir"]["empty"]:
         status["status"] = "setup_error"
