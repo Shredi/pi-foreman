@@ -420,11 +420,12 @@ function gitCleanExclude(call: GitCall): FloorHit | null {
 
 const PRIVILEGE = new Set(["sudo", "su", "doas", "pkexec", "runas"]);
 const POWER = new Set(["shutdown", "reboot", "halt", "poweroff"]);
-const DISK = new Set(["fdisk", "sfdisk", "cfdisk", "parted", "wipefs", "diskpart", "mkswap"]);
+const DISK = new Set(["fdisk", "sfdisk", "cfdisk", "parted", "diskpart", "mkswap"]);
 const REMOVERS = new Set(["rm", "rmdir", "unlink", "shred", "srm", "trash", "trash-put"]);
 const OWNERS = new Set(["chmod", "chown", "chgrp"]);
 const DOWNLOAD = new Set(["curl", "wget", "fetch", "iwr", "irm", "invoke-webrequest", "invoke-restmethod", "http", "https", "xh", "aria2c"]);
 const SHELL_LIKE = new Set(["sh", "bash", "zsh", "dash", "ksh", "fish", "python", "python2", "python3", "node", "nodejs", "perl", "ruby", "php", "pwsh", "powershell", "iex", "invoke-expression"]);
+const DISK_WIPE_JUDGE_REASON = "`wipefs` can erase the signatures of a disk or partition; check whether this call only reads (help, list, --no-act) or erases.";
 const DOWNLOAD_SHELL_REASON = "A download piped into a shell or interpreter runs unreviewed code. Download to your scratch dir, read the file, then run what you checked.";
 
 /** The segment's stdin is its own here-document or here-string: a `<`, `<>` or input dup (`<&3`) of the same command on fd 0 may replace it (`python3 - <<E < f`), so then it is no own text. */
@@ -638,6 +639,7 @@ function segmentDenyOf(seg: ShellSegment, env: FloorEnv, line: ShellSegment[], s
   const bd = builtinDeny([prog, ...seg.argv].join(" "), env, false);
   if (bd) return bd;
   if (POWER.has(prog) || (prog === "init" && /^[06]$/.test(seg.argv[0] ?? "")) || (prog === "systemctl" && seg.argv.some((w) => /^(poweroff|reboot|halt|kexec)$/.test(w)))) return hit("shutdown", "Shutting down or rebooting the machine is not allowed. Ask the user.");
+  if (prog === "wipefs") keep(judgeHit("disk-wipe", DISK_WIPE_JUDGE_REASON));
   if (prog.startsWith("mkfs") || DISK.has(prog) || (prog === "diskutil" && seg.argv.some((w) => /^(erase|partition|reformat|zero|secure|apfs)/i.test(w))) || (prog === "format" && seg.argv.some((w) => /^[a-z]:$/i.test(w)))) {
     return hit("disk", `\`${prog}\` formats or repartitions a disk. Ask the user.`);
   }
@@ -1675,17 +1677,21 @@ const CALL_PREFIX =
 const GIT_CALL = new RegExp(CALL_PREFIX + GIT_VERB, "g");
 /** The command position is unknown (a runner or a program built by substitution reads the text as code): git anywhere. The verb is a word of its own, not a piece of a path or a name (`guard-false-blocks-2-push`, `src/push.ts`). */
 const GIT_ANY = /(?<![\w./-])(push|remote)(?![\w./-])/g;
-/** `cmd`: the entry is a command-position word match for a program the segment checks name too; a clean line skips it (`cleanLine`). */
-const RAW: { name: string; re: RegExp; reason: string; cmd?: true }[] = [
-  { name: "download-shell", re: /\b(?:curl|wget|fetch|iwr|irm|invoke-webrequest|invoke-restmethod)\b[^\n;&]*\|\s*(?:sudo\s+(?:-\S+\s+)*)?(?:env\s+\S+\s+)?(?:\/\S*\/)?(?:sh|bash|zsh|dash|ksh|fish|python[0-9.]*|node|perl|ruby|php|iex|invoke-expression|pwsh|powershell)\b/i, reason: "A download piped into a shell or interpreter runs unreviewed code. Download to your scratch dir, read the file, then run what you checked." },
+/**
+ * `cmd`: the entry is a command-position word match for a program the segment checks name too; a clean line skips it (`cleanLine`).
+ * `judge`: a match is a judge-first hit (rule `danger-<name>`, text `judgeReason` else `reason`), not a deny; it waits behind every deny. `reason` stays the deny text other checks read.
+ */
+const RAW: { name: string; re: RegExp; reason: string; cmd?: true; judge?: true; judgeReason?: string }[] = [
+  { name: "download-shell", re: /\b(?:curl|wget|fetch|iwr|irm|invoke-webrequest|invoke-restmethod)\b[^\n;&]*\|\s*(?:sudo\s+(?:-\S+\s+)*)?(?:env\s+\S+\s+)?(?:\/\S*\/)?(?:sh|bash|zsh|dash|ksh|fish|python[0-9.]*|node|perl|ruby|php|iex|invoke-expression|pwsh|powershell)\b/i, reason: DOWNLOAD_SHELL_REASON, judge: true, judgeReason: "A download is piped into a shell or interpreter; check whether the receiving program runs the downloaded text as code or only reads it as data." },
   { name: "download-shell", re: /\b(?:sh|bash|zsh|dash|ksh|source|\.)\s+<\(\s*(?:curl|wget)\b/i, reason: "A download run through process substitution runs unreviewed code. Download to your scratch dir, read it, then run it." },
   { name: "download-shell", re: /\b(?:eval|iex|(?:ba|z|da|k)?sh\s+-c)\b[^\n;&|]*(?:\$\(|`)\s*(?:curl|wget|iwr|irm)\b/i, reason: "A downloaded script evaluated in the shell runs unreviewed code. Download to your scratch dir, read it, then run it." },
   { name: "privilege", re: new RegExp(`${CMD}(?:sudo|doas|su|pkexec)(?:\\s|$)`), reason: "Privilege escalation is not allowed. Run the command as the current user; ask the user when root is needed.", cmd: true },
   { name: "shutdown", re: new RegExp(`${CMD}(?:shutdown|reboot|halt|poweroff)(?:\\s|$)`), reason: "Shutting down or rebooting the machine is not allowed. Ask the user.", cmd: true },
-  { name: "disk", re: new RegExp(`${CMD}(?:mkfs\\S*|fdisk|sfdisk|parted|wipefs|diskpart|format-volume|clear-disk|remove-partition)(?:\\s|$)`, "i"), reason: "Formatting or repartitioning a disk is not allowed. Ask the user.", cmd: true },
+  { name: "disk", re: new RegExp(`${CMD}(?:mkfs\\S*|fdisk|sfdisk|parted|diskpart|format-volume|clear-disk|remove-partition)(?:\\s|$)`, "i"), reason: "Formatting or repartitioning a disk is not allowed. Ask the user.", cmd: true },
   { name: "disk", re: /\bdd\b[^\n;&|]*\bof=(?:\/dev\/|\\\\\.\\)/i, reason: "`dd` to a device overwrites a disk. Write to a file inside the worktree or /tmp instead." },
-  { name: "git-config", re: /(?:^|[\s;&|(=])(?:GIT_CONFIG_(?:COUNT|KEY_[0-9]+|VALUE_[0-9]+|SYSTEM|PARAMETERS)\s*=|GIT_CONFIG_GLOBAL\s*=(?!(?:\/dev\/null|'\/dev\/null'|"\/dev\/null")(?:[\s;&|]|$)))/, reason: "Injecting git config through GIT_CONFIG_* variables can change hooks, remotes and credentials." },
-  { name: "git-config", re: /--config-env\b/, reason: "`--config-env` injects git config." },
+  { name: "disk-wipe", re: new RegExp(`${CMD}wipefs(?:\\s|$)`, "i"), reason: DISK_WIPE_JUDGE_REASON, judge: true, cmd: true },
+  { name: "git-config", re: /(?:^|[\s;&|(=])(?:GIT_CONFIG_(?:COUNT|KEY_[0-9]+|VALUE_[0-9]+|SYSTEM|PARAMETERS)\s*=|GIT_CONFIG_GLOBAL\s*=(?!(?:\/dev\/null|'\/dev\/null'|"\/dev\/null")(?:[\s;&|]|$)))/, reason: "Injecting git config through GIT_CONFIG_* variables can change hooks, remotes and credentials.", judge: true },
+  { name: "git-config", re: /--config-env\b/, reason: "`--config-env` injects git config.", judge: true },
 ];
 
 /** Floors that need the raw text only: specific enough to apply to every shell line (a download piped into a shell, privilege, power, disk, injected git config). */
@@ -1704,9 +1710,11 @@ function rawScan(text: string, skipCmd: boolean, download: string = text): Floor
     const m = r.re.exec(r.name === "download-shell" ? download : text);
     if (!m) continue;
     const fragment = m[0].replace(/^[\s;&|(`$]+/, "").trim();
-    // injected git config is judge-first and waits behind every other raw floor
-    if (r.name === "git-config") soft ??= judgeHit("git-config", r.reason, fragment);
-    else return hit(r.name, r.reason, fragment);
+    // a judge-first entry waits behind every other raw floor
+    if (r.judge) {
+      const j = judgeHit(r.name, r.judgeReason ?? r.reason, fragment);
+      soft = soft ? absorb(soft, j) : j;
+    } else return hit(r.name, r.reason, fragment);
   }
   return soft;
 }
@@ -2009,7 +2017,7 @@ export function fieldLineFloors(line: string, segments: ShellSegment[], env: Flo
     // a download piped into a shell or interpreter, read from the segments (the program of the download may be a quoted word)
     if (downloadFeedsShell(s, segments)) {
       const dl = RAW.find((r) => r.name === "download-shell");
-      if (dl) return hit(dl.name, dl.reason);
+      if (dl) return hit(dl.name, dl.reason, line);
     }
     const prog = /^\$'([^']*)'$/.exec(s.program)?.[1] ?? (/[=\s]/.test(s.program) ? "''" : s.program);
     const text = [prog, ...s.argv.map((w) => (/[\s;&|()<>`]/.test(w) ? "''" : w))].join(" ");
