@@ -277,3 +277,17 @@ test("lock off: a light run runs with no slot and no cap", () => {
     cleanup(dir);
   }
 });
+
+test("a light run parked at the call limit says it waits for a light test slot, keeps its place and exits 75", () => {
+  const dir = tmp();
+  try {
+    hold(dir, "test-light-slot-0", "l0");
+    hold(dir, "test-light-slot-1", "l1");
+    const r = light(dir, "0", { FOREMAN_CALL_LIMIT_SECONDS: "2", FOREMAN_TEST_CALL_MARGIN_SECONDS: "1" });
+    assert.equal(r.status, 75, r.stderr);
+    assert.match(r.stderr, /foreman_test_run: still waiting for the light test slot \(queue position 1 of 1\); your place is kept, run the same command again\n/);
+    assert.doesNotMatch(r.stderr, /still waiting for the test lock/);
+  } finally {
+    cleanup(dir);
+  }
+});

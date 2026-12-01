@@ -1470,7 +1470,7 @@ async function main(rawArgv, env = process.env) {
       }
       if (e instanceof LockParked) {
         if (e.reason === "no-progress") process.stderr.write(`foreman_test_run: gave up waiting for the test ${slotted ? "slot" : "lock"} after ${minutes(e.waitedMs)} min${e.holder && !slotted ? `; held by ${holderText(e.holder)}` : ""}\n`);
-        process.stderr.write(`foreman_test_run: still waiting for the test lock (queue position ${e.position} of ${e.total}); your place is kept, run the same command again\n`);
+        process.stderr.write(`foreman_test_run: still waiting for the ${light ? "light test slot" : "test lock"} (queue position ${e.position} of ${e.total}); your place is kept, run the same command again\n`);
         return 75;
       }
       if (!(e instanceof LockWaitTimeout)) throw e;
