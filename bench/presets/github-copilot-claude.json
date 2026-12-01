@@ -1,0 +1,14 @@
+{
+ "_comment": "Example only: Claude models through GitHub Copilot (dotted ids). Copy it, change the models and rows, and pass your copy: foreman_bench.py run --preset my-preset.json. Each row's providers need an entry in your Pi auth.json (see docs/bench.md).",
+ "bench": {"tasks_dir": "../tasks", "repeats": 1},
+ "rows": [
+  {"id": "copilot-plain", "agent": "plain", "provider": "github-copilot", "model": "github-copilot/claude-sonnet-5.5", "thinking": "medium", "cap_seconds": 1800},
+  {"id": "copilot-foreman", "agent": "foreman", "provider": "github-copilot", "model": "github-copilot/claude-opus-5.5", "thinking": "high",
+   "roles": {
+    "foreman": {"model": "github-copilot/claude-opus-5.5", "thinking": "high"},
+    "explorer": {"model": "github-copilot/claude-haiku-5.5", "thinking": "low"},
+    "builder": {"model": "github-copilot/claude-sonnet-5.5", "thinking": "medium"},
+    "reviewer": {"model": "github-copilot/claude-opus-5.5", "thinking": "high"}},
+   "cap_seconds": 1800}
+ ]
+}

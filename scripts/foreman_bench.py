@@ -165,6 +165,111 @@ def row_model(row):
     return row.get("model") or "%s/foreman" % provider
 
 
+BRIDGE_PROVIDER = "claude-bridge"  # keeps its own token route (FOREMAN_BENCH_OAUTH_TOKEN*), never an auth.json entry
+FAKE_PROVIDERS = ("foreman-fake", "foreman-fake-b")
+OAUTH_COPY_PROVIDERS = ("github-copilot",)  # the only self-renewing logins a bench copy may hold
+
+
+class AuthError(RuntimeError):
+    """A login the bench cannot copy; the text names the provider and the file, never a value."""
+
+
+def providers_of(models):
+    """Sorted provider names of `provider/id[:thinking]` model strings (entries without a provider are skipped)."""
+    return sorted({str(m).split("/", 1)[0] for m in models if m and "/" in str(m)})
+
+
+def row_providers(row):
+    """Providers a Harbor row names: what bench/wait_session.py foreman_config() resolves (the row's provider, its
+    roles' models incl. strong.model, review_model) plus the main model; defaults as bench/harbor_agent.py sets them."""
+    provider = row.get("provider", "foreman-fake")
+    models = [row.get("model") or "%s/foreman" % provider, row.get("review_model")]
+    for role in (row.get("roles") or {}).values():
+        if isinstance(role, dict):
+            models += [role.get("model"), (role.get("strong") or {}).get("model") if isinstance(role.get("strong"), dict) else None]
+    return sorted({provider} | set(providers_of(models)))
+
+
+def uses_bridge(row):
+    return BRIDGE_PROVIDER in row_providers(row)
+
+
+def auth_providers(providers):
+    """The providers that need an auth.json entry: not the fake ones, not the bridge."""
+    return sorted(p for p in providers if p not in FAKE_PROVIDERS and p != BRIDGE_PROVIDER)
+
+
+def auth_source():
+    """The user's Pi auth.json: FOREMAN_BENCH_AUTH_FILE, else $PI_CODING_AGENT_DIR/auth.json, else ~/.pi/agent/auth.json."""
+    env = os.environ.get("FOREMAN_BENCH_AUTH_FILE")
+    if env:
+        return Path(env).expanduser()
+    return Path(os.environ.get("PI_CODING_AGENT_DIR") or Path.home() / ".pi" / "agent").expanduser() / "auth.json"
+
+
+def pick_auth(src, providers, allow_command_keys=False):
+    """(entries, missing): the auth.json entries of `providers` only. api_key entries of any provider; an oauth entry only
+    for OAUTH_COPY_PROVIDERS; a `!command` key only when `allow_command_keys`. Raises AuthError for a refused entry or an
+    unreadable file. Never returns or prints anything but the entries; messages carry provider names and the path."""
+    src = Path(src) if src else auth_source()
+    try:
+        data = json.loads(src.read_text("utf-8"))
+    except FileNotFoundError:
+        data = {}
+    except (OSError, ValueError) as e:
+        raise AuthError("bench: cannot read %s (%s)" % (src, type(e).__name__)) from None
+    if not isinstance(data, dict):
+        raise AuthError("bench: %s is not a JSON object" % src)
+    entries, missing = {}, []
+    for p in providers:
+        e = data.get(p)
+        if not isinstance(e, dict):
+            missing.append(p)
+            continue
+        kind = e.get("type")
+        if kind == "oauth" and p not in OAUTH_COPY_PROVIDERS:
+            raise AuthError("bench: provider %s uses an OAuth login that may rotate; use an API key entry" % p)
+        if kind not in ("oauth", "api_key"):
+            raise AuthError("bench: provider %s has a login entry of an unsupported type in %s" % (p, src))
+        if isinstance(e.get("key"), str) and e["key"].startswith("!") and not allow_command_keys:
+            raise AuthError("bench: provider %s has a command key in %s; the container has no such command, use a literal API key entry" % (p, src))
+        entries[p] = e
+    return entries, missing
+
+
+def write_auth_subset(src, dest, providers, allow_command_keys=False):
+    """Write an auth.json holding only the entries of `providers` (mode 0600). Returns (copied, missing); nothing is
+    written when no entry is found. `src` None = auth_source()."""
+    entries, missing = pick_auth(src, providers, allow_command_keys)
+    if entries:
+        dest = Path(dest)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(str(dest), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(entries, fh, indent=1)
+        os.chmod(str(dest), 0o600)
+    return sorted(entries), missing
+
+
+def check_run_auth(args):
+    """Host check of `run`, before any cell and before the setup-only return (dry runs included): every named provider
+    of the rows still to run has an auth.json entry the container can use. Raises AuthError naming the provider."""
+    preset = load_preset(args.preset)
+    jdir = jobs_dir(preset, args.jobs_dir)
+    todo = cells(preset, tasks_dir(preset, args.tasks), rows=args.rows, task_names=args.task, repeats=args.repeats)
+    if getattr(args, "setup_only", False):
+        todo = todo[:1]
+    else:
+        todo = [c for c in todo if not counted(cell_results(jdir, cell_id(c[0]["id"], c[1], c[2])))]
+    providers = auth_providers({p for c in todo for p in row_providers(c[0])})
+    if not providers:
+        return
+    src = auth_source()
+    _, missing = pick_auth(src, providers, allow_command_keys=False)
+    if missing:
+        raise AuthError("bench: provider %s has no entry in %s" % (", ".join(missing), src))
+
+
 def harbor_command(row, task_path, preset_path, jdir, job_name, harbor="harbor", cap_by_task=None):
     kind = row.get("agent", "foreman")
     if kind not in AGENT_CLASSES:
@@ -325,13 +430,21 @@ def _triage(counters, bench):
 
 TOKEN_KINDS = ("input", "cacheRead", "cacheWrite", "output")
 PRICES_FILE = REPO / "config" / "prices.json"
-COST_LABEL = "list-price equivalent (runs go through the subscription)"
+COST_LABEL = "list-price equivalent from the price table (shipped prices plus your --prices file); what you pay depends on your plan"
 
 
 def load_prices(path=None):
     """Price file: {"source", "retrieved", "models": {bare model id: {input, output, cache_read, cache_write_5m,
-    cache_write_1h}}} in USD per MTok. Replaceable data."""
-    return json.loads(Path(path or PRICES_FILE).read_text("utf-8"))
+    cache_write_1h}}} in USD per MTok. Replaceable data. With a `path` (the user's file, same format, only `models`
+    needed) the shipped table is merged with it per bare model id: a user entry replaces the shipped entry of that id,
+    shipped entries it does not name stay; the result carries `user_file`."""
+    shipped = json.loads(PRICES_FILE.read_text("utf-8"))
+    if not path:
+        return shipped
+    user = json.loads(Path(path).expanduser().read_text("utf-8"))
+    if not isinstance(user, dict) or not isinstance(user.get("models"), dict):
+        raise SystemExit("bench: price file %s needs a \"models\" object (same format as config/prices.json)" % path)
+    return dict(shipped, models={**(shipped.get("models") or {}), **user["models"]}, user_file=str(path))
 
 
 def price_tier(p, prompt_tokens):
@@ -887,10 +1000,11 @@ def _pct(s):
 def format_cost(summary, rows, prices):
     """The cost block: per row and per (row, task), dollars per tier plus the warm/cold cache split."""
     out = ["Cost, %s. Median [min-max] over counted cells (first cell excluded from the per-row block)." % COST_LABEL,
-           "Prices: %s, retrieved %s (config/prices.json). Cache writes are priced at the 5-minute rate; the records do not "
+           "Prices: %s, retrieved %s (config/prices.json%s). Cache writes are priced at the 5-minute rate; the records do not "
            "tell 5-minute from 1-hour writes, so 'usd 1h' shows the same cells with every write at the 1-hour rate "
            "(upper bound). Warm = cache read / (cache read + cache write), by tokens and by cost." % (
-               prices.get("source"), prices.get("retrieved"))]
+               prices.get("source"), prices.get("retrieved"),
+               " plus your file %s" % prices["user_file"] if prices.get("user_file") else "")]
     for title, items, keys in (("Per row", summary, ["row"]), ("Per row and task", rows, ["row", "task"])):
         tiers = sorted({t for r in items if r.get("cost") for t in r["cost"]["by_tier"]})
         head = keys + ["usd (5m writes)"] + ["usd %s" % t for t in tiers] + [
@@ -969,13 +1083,18 @@ def main(argv=None):
     sub.choices["table"].add_argument("--json", action="store_true")
     sub.choices["table"].add_argument("--cost", action="store_true",
                                       help="add the list-price-equivalent cost block (prices from config/prices.json)")
-    sub.choices["table"].add_argument("--prices", default=None, help="price file (default: config/prices.json)")
+    sub.choices["table"].add_argument("--prices", default=None, help="your price file (same format as config/prices.json, only `models` needed), merged over config/prices.json")
     # Review bench (scripts/foreman_review_bench.py): its own flags, no --preset.
     import foreman_review_bench as frb
     frb.add_arguments(sub.add_parser("review", help="score reviewer models on diffs with planted defects"))
     frb.add_table_arguments(sub.add_parser("review-table", help="table of a review bench run dir"))
     args = ap.parse_args(argv)
     if args.cmd == "run":
+        try:
+            check_run_auth(args)
+        except AuthError as e:
+            print(e, file=sys.stderr)
+            return 2
         return run(args)
     elif args.cmd == "review":
         return frb.run_args(args)

@@ -3,11 +3,14 @@ resume and dry run. Offline; the end-to-end cell runs on the replay fake provide
 import contextlib
 import io
 import json
+import os
 import shutil
+import stat
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -412,6 +415,124 @@ class FakeClimb(unittest.TestCase):
         bench, rec = self.climb(self.PASS, self.FAIL)
         self.assertEqual((rec["stop_rung"], len(rec["rungs"])), (1, 1))
         self.assertFalse(bench.cell_path("py-path-serve", self.RUNGS[1], 1).exists())
+
+
+AUTH = {"github-copilot": {"type": "oauth", "refresh": "ghu_refreshtoken_value", "access": "tid=accesstoken_value", "expires": 1,
+                           "env": {"EXTRA_ACCOUNT": "account-value-0001"}},
+        "other": {"type": "api_key", "key": "sk-other-secret-value"},
+        "cmd": {"type": "api_key", "key": "!op read thing"},
+        "rot": {"type": "oauth", "refresh": "rot_refresh_value", "access": "rot_access_value", "expires": 1}}
+
+
+class AnyProviderReview(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, str(self.tmp), True)
+        self.auth = self.tmp / "auth.json"
+        self.auth.write_text(json.dumps(AUTH), "utf-8")
+        patch = mock.patch.dict(os.environ, {"FOREMAN_BENCH_AUTH_FILE": str(self.auth)})
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def bench(self, models, **kw):
+        notes = []
+        b = rb.Bench(self.tmp / "out", [SAMPLES / "py-token-log"], models, repeats=1, work=self.tmp / "work", log=notes.append, **kw)
+        return b, notes
+
+    def dry(self, argv):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = rb.main(["--tasks", str(SAMPLES), "--repeats", "1", "--out", str(self.tmp / "dry"), "--dry-run"] + argv)
+        return code, out.getvalue(), err.getvalue()
+
+    # ---- config-driven models
+    def test_models_default_is_none_so_the_config_can_apply(self):
+        import argparse
+        p = argparse.ArgumentParser()
+        rb.add_arguments(p)
+        args = p.parse_args(["--tasks", "x"])
+        self.assertIsNone(args.models)
+        self.assertIsNone(args.config)
+
+    def test_load_config_reads_models_and_relative_prices(self):
+        cfg = self.tmp / "cfg" / "c.json"
+        cfg.parent.mkdir()
+        cfg.write_text(json.dumps({"models": ["foreman-fake/reviewer:low"], "prices": "p.json"}), "utf-8")
+        models, prices = rb.load_config(cfg)
+        self.assertEqual(models, ["foreman-fake/reviewer:low"])
+        self.assertEqual(Path(prices), cfg.parent / "p.json")
+        cfg.write_text(json.dumps({"models": []}), "utf-8")
+        with self.assertRaises(ValueError):
+            rb.load_config(cfg)
+
+    @unittest.skipUnless(HAVE_TOOLS, "needs node and git")
+    def test_config_models_apply_and_the_command_line_wins(self):
+        cfg = self.tmp / "c.json"
+        cfg.write_text(json.dumps({"models": ["foreman-fake/reviewer:low"]}), "utf-8")
+        code, out, err = self.dry(["--config", str(cfg)])
+        self.assertEqual(code, 0, err)
+        self.assertIn("models foreman-fake/reviewer:low,", out)
+        code, out, err = self.dry(["--config", str(cfg), "--models", "foreman-fake/other"])
+        self.assertEqual(code, 0, err)
+        self.assertIn("models foreman-fake/other,", out)
+        self.assertNotIn("reviewer:low", out)
+
+    @unittest.skipUnless(HAVE_TOOLS, "needs node and git")
+    def test_without_config_or_models_the_bridge_defaults_stay(self):
+        code, out, err = self.dry([])
+        self.assertEqual(code, 0, err)
+        self.assertIn(", ".join(rb.DEFAULT_MODELS), out)
+
+    def test_a_rotating_oauth_entry_stops_the_run(self):
+        code, out, err = self.dry(["--models", "rot/model"])
+        self.assertEqual(code, 2)
+        self.assertIn("provider rot uses an OAuth login that may rotate", err)
+        self.assertNotIn("rot_refresh_value", out + err)
+
+    # ---- auth copy in the cell agent dir
+    @unittest.skipUnless(HAVE_TOOLS, "needs node and git")
+    def test_prepare_copies_only_the_cells_provider_entry(self):
+        b, notes = self.bench(["github-copilot/claude-opus-5.5:low", "claude-bridge/claude-opus-5-5"], bridge=str(self.tmp / "bridge"))
+        prep = b.prepare("py-token-log", "github-copilot/claude-opus-5.5:low", 1)
+        agent = prep["root"] / "agent"
+        self.assertEqual(list(json.loads((agent / "auth.json").read_text("utf-8"))), ["github-copilot"])
+        if os.name != "nt":
+            self.assertEqual(stat.S_IMODE(os.stat(agent / "auth.json").st_mode), 0o600)
+        self.assertEqual(json.loads((agent / "settings.json").read_text("utf-8"))["packages"], [])
+        self.assertFalse(prep["bridged"])
+        bridged = b.prepare("py-token-log", "claude-bridge/claude-opus-5-5", 1)
+        self.assertFalse((bridged["root"] / "agent" / "auth.json").exists())
+        self.assertEqual(json.loads((bridged["root"] / "agent" / "settings.json").read_text("utf-8"))["packages"], [str(self.tmp / "bridge")])
+        self.assertTrue(bridged["bridged"])
+
+    @unittest.skipUnless(HAVE_TOOLS, "needs node and git")
+    def test_missing_entry_is_a_note_not_a_stop(self):
+        b, notes = self.bench(["nobody/model"])
+        prep = b.prepare("py-token-log", "nobody/model", 1)
+        self.assertFalse((prep["root"] / "agent" / "auth.json").exists())
+        self.assertEqual(len([n for n in notes if "provider nobody has no entry" in n]), 1)
+        b.prepare("py-token-log", "nobody/model", 1)
+        self.assertEqual(len([n for n in notes if "provider nobody has no entry" in n]), 1)  # once per provider
+
+    @unittest.skipUnless(HAVE_TOOLS, "needs node and git")
+    def test_command_key_is_allowed_here(self):
+        b, notes = self.bench(["cmd/model"])
+        prep = b.prepare("py-token-log", "cmd/model", 1)
+        self.assertEqual(list(json.loads((prep["root"] / "agent" / "auth.json").read_text("utf-8"))), ["cmd"])
+
+    @unittest.skipUnless(HAVE_TOOLS, "needs node and git")
+    def test_copied_values_are_blanked_in_the_records(self):
+        b, _ = self.bench(["github-copilot/claude-opus-5.5"])
+        b.prepare("py-token-log", "github-copilot/claude-opus-5.5", 1)
+        for value in ("ghu_refreshtoken_value", "tid=accesstoken_value", "account-value-0001"):  # incl. the nested env value
+            self.assertIn(value, b.auth_secrets)
+        path = self.tmp / "rec.json"
+        rb._write_json(path, {"stderr_tail": "x ghu_refreshtoken_value y", "env": {"A": "account-value-0001"}, "n": 1}, b.redact)
+        text = path.read_text("utf-8")
+        self.assertNotIn("ghu_refreshtoken_value", text)
+        self.assertNotIn("account-value-0001", text)
+        self.assertIn("<redacted>", text)
+        self.assertNotIn("accesstoken_value", rb._redact("a tid=accesstoken_value b", b.redact))
 
 
 if __name__ == "__main__":
