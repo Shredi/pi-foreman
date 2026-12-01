@@ -2,9 +2,10 @@
 // Usage: node scripts/foreman_test_run.mjs [--timeout <s>] <node args and globs...>      -> node <leading options> --test --test-concurrency=N <globs>
 //        node scripts/foreman_test_run.mjs [--timeout <s>] --targeted <node args and globs/files...>  -> the same behind a shared slot
 //        node scripts/foreman_test_run.mjs [--timeout <s>] --exec -- <command> [args...]  -> the command, lock only (no concurrency flag)
+//        node scripts/foreman_test_run.mjs [--timeout <s>] --light --exec -- <command> [args...]  -> the command in the light lane (own small slot pool, 10 min cap)
 //        FOREMAN_TEST_DETACH=1 <any form above> (or a leading --detach)  -> background run, returns the run id; node scripts/foreman_test_run.mjs --wait <id> [--max <s>] collects it
 //        node scripts/foreman_test_run.mjs --history [--days N]  -> wait and run figures of the last N days
-// Generic mode (`foreman test-run [--detach] [--targeted] [--timeout <s>] -- <cmd...>`, or `--targeted <node args and files...>` for the node-mode shared-slot run, `foreman test-run --wait <id>`, `--stop <id>`; the bin dispatcher
+// Generic mode (`foreman test-run [--detach] [--targeted|--light] [--timeout <s>] -- <cmd...>`, or `--targeted <node args and files...>` for the node-mode shared-slot run, `foreman test-run --wait <id>`, `--stop <id>`; the bin dispatcher
 // passes a leading `--generic`): the command runs as `--exec` (`--targeted` = shared slot) in the caller's directory, usable in any repository. One log per run,
 // output tee'd to it: $FOREMAN_OUT/test-runs/<id>.log when set (a child session can read it), else <tmpdir>/pi-foreman-test-runs/<id>.log; the path is printed in
 // foreground and detached mode. The command's env carries FOREMAN_TEST_OUTER_RUN=<run id> while the run holds the lock: an inner runner that sees the marker of
@@ -28,6 +29,11 @@
 // shared slots (<lockdir>/test-slot-<k>, one queue) instead of the exclusive lock, so it never waits for or blocks a full-suite run; its
 // --test-concurrency is max(1, cores / FOREMAN_TEST_TARGETED_SHARE) (default share 4); FOREMAN_TEST_CONCURRENCY does not apply to it.
 // Same run id, record (mode targeted|suite), --stop, heartbeat/stale takeover, run cap and wait limits as the full-suite lock.
+// `--light -- <cmd>` (generic or `--light --exec -- <cmd>`; a command only, not with `--targeted`) is the fast lane for short checks (lint, type check, a few test files): one
+// of FOREMAN_TEST_LIGHT_SLOTS (default 2) own slots (<lockdir>/test-light-slot-<k>, queue test-light-slots.queue) that never waits for the exclusive lock or the targeted
+// slots; same FIFO, heartbeat, stale takeover and wait rules, mode `light` in record and history, never reused. The run is capped at FOREMAN_TEST_LIGHT_MAX_MINUTES
+// (default 10; a positive number, fractions allowed; invalid = default): exit 124 with a line that names the light cap and says to run it without --light. No cap
+// and no pool when the lock is off (FOREMAN_TEST_LOCK=0 or CI).
 // Leading node options (`--import ./x.mjs`, other `-x` flags) stay before `--test`; the first plain argument starts the globs.
 // Env: FOREMAN_TEST_LOCK=0 (or a truthy CI) skips the lock; FOREMAN_TEST_CONCURRENCY=N sets --test-concurrency (default
 // half the cores); FOREMAN_TEST_LOCK_MAX_MINUTES (default 30) is the run cap of the lock holder;
@@ -106,6 +112,14 @@ export function targetedSettings({ env = process.env, cores = os.availableParall
   const slots = pos(env.FOREMAN_TEST_TARGETED_SLOTS, 2);
   const share = pos(env.FOREMAN_TEST_TARGETED_SHARE, 4);
   return { slots, concurrency: Math.max(1, Math.floor(cores / share)) };
+}
+
+/** Light lane: {slots, maxMinutes}; FOREMAN_TEST_LIGHT_SLOTS (default 2, positive integer) and FOREMAN_TEST_LIGHT_MAX_MINUTES (default 10, any number > 0, fractions allowed). */
+export function lightSettings({ env = process.env } = {}) {
+  const n = Number(env.FOREMAN_TEST_LIGHT_SLOTS);
+  const m = Number(env.FOREMAN_TEST_LIGHT_MAX_MINUTES);
+  const slots = /^\s*[1-9]\d*\s*$/.test(env.FOREMAN_TEST_LIGHT_SLOTS ?? "") ? n : 2;
+  return { slots, maxMinutes: Number.isFinite(m) && m > 0 && (env.FOREMAN_TEST_LIGHT_MAX_MINUTES ?? "").trim() !== "" ? m : 10 };
 }
 
 /** NODE_OPTIONS for a node-mode run: the existing value kept, then `--require=<preload>`; JSON quoting escapes `\` and `"` the way node's parser reads them. */
@@ -221,6 +235,12 @@ export function lockDisabled(env = process.env) {
 export function slotPaths(env = process.env, slots = targetedSettings({ env }).slots) {
   const dir = path.dirname(lockPath(env));
   return Array.from({ length: slots }, (_, k) => path.join(dir, `test-slot-${k}`));
+}
+
+/** The slot files of the light lane: <lockdir>/test-light-slot-<k>, k = 0..slots-1. */
+export function lightSlotPaths(env = process.env, slots = lightSettings({ env }).slots) {
+  const dir = path.dirname(lockPath(env));
+  return Array.from({ length: slots }, (_, k) => path.join(dir, `test-light-slot-${k}`));
 }
 
 export function lockPath(env = process.env) {
@@ -477,6 +497,11 @@ export function slotWaitLine(holders, slots, place) {
   return `waiting for a targeted test slot (${holders.length} of ${slots} busy), ${place}; held by: ${holders.map(holderText).join("; ")}`;
 }
 
+/** The wait line of a light run: `waiting for a light test slot (B of N busy), <place>; held by: <holder>; <holder>`. */
+export function lightSlotWaitLine(holders, slots, place) {
+  return `waiting for a light test slot (${holders.length} of ${slots} busy), ${place}; held by: ${holders.map(holderText).join("; ")}`;
+}
+
 const minutes = (ms) => Number((ms / 60_000).toFixed(1));
 
 /**
@@ -488,14 +513,14 @@ const minutes = (ms) => Number((ms / 60_000).toFixed(1));
  * changes), or at the absolute `deadlineAt` (epoch ms), it throws LockWaitTimeout. `shouldStop()` is checked every poll: when true
  * the ticket is dropped and LockStopped is thrown. `id` and `command` go into the lock file.
  * Slot mode (`files` given): one queue feeds any free file; the wait line lists all holders (see `slotWaitLine`) and
- * `onHolder` gets the holder list; `file` names the queue (`<file>.queue`) and the takeover mutex.
+ * `onHolder` gets the holder list (`light: true` words the wait line for the light lane, see `lightSlotWaitLine`); `file` names the queue (`<file>.queue`) and the takeover mutex.
  * With a `key` (same command = same key) a waiter first adopts a parked ticket of that key (same queue place) and, when the wait ends
  * at `parkAt` (epoch ms) or after `maxWaitMs` without progress, parks its ticket for `graceMs` and throws LockParked; the absolute
  * `deadlineAt` still drops it. `onDrop(reason)` is called for each stale ticket removed.
  */
 export async function acquireLock(
   file,
-  { files: slotFiles, pollMs = POLL_MS, stderr = process.stderr, maxWaitMs, deadlineAt, announceMs = 60_000, onHolder, shouldStop, id, command, heartbeatMs = HEARTBEAT_MS, heartbeatStaleMs = HEARTBEAT_STALE_MS, legacyMaxMs = 30 * 60_000, key, parkAt, graceMs = PARKED_STALE_MS, onDrop } = {},
+  { files: slotFiles, light = false, pollMs = POLL_MS, stderr = process.stderr, maxWaitMs, deadlineAt, announceMs = 60_000, onHolder, shouldStop, id, command, heartbeatMs = HEARTBEAT_MS, heartbeatStaleMs = HEARTBEAT_STALE_MS, legacyMaxMs = 30 * 60_000, key, parkAt, graceMs = PARKED_STALE_MS, onDrop } = {},
 ) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const slotMode = slotFiles !== undefined;
@@ -583,7 +608,7 @@ export async function acquireLock(
         if (key !== holderKey || now - lastAnnounce >= announceMs) {
           if (holderKey !== undefined && key !== holderKey) progressStart = now;
           holderKey = key;
-          stderr.write(`${slotWaitLine(holders, files.length, place)}\n`);
+          stderr.write(`${(light ? lightSlotWaitLine : slotWaitLine)(holders, files.length, place)}\n`);
           lastAnnounce = now;
         }
       }
@@ -704,29 +729,32 @@ const logFileOf = (env, id) => {
 };
 const CONTROL_FLAGS = new Set(["--wait", "--stop", "--stop-cwd", "--list", "--history"]);
 
-/** The internal argv for the arguments after `--generic`: `[--detach] [--timeout <s>] [--targeted] -- <cmd...>` becomes `[--detach] [--timeout <s>] [--targeted] --exec -- <cmd...>`; `--targeted <node args and files...>` (no `--`) stays the node-mode targeted run; control flags pass through; undefined on a usage error. */
+/** The internal argv for the arguments after `--generic`: `[--detach] [--timeout <s>] [--targeted|--light] -- <cmd...>` becomes `[--detach] [--timeout <s>] [--targeted|--light] --exec -- <cmd...>` (`--light` needs a command and excludes `--targeted`); `--targeted <node args and files...>` (no `--`) stays the node-mode targeted run; control flags pass through; undefined on a usage error. */
 export function genericArgs(a) {
   if (CONTROL_FLAGS.has(a[0])) return a;
   let detach = false;
   let targeted = false;
+  let light = false;
   let timeout;
   let i = 0;
   for (; i < a.length; i++) {
     if (a[i] === "--detach") detach = true;
     else if (a[i] === "--targeted") targeted = true;
+    else if (a[i] === "--light") light = true;
     else if (a[i] === "--timeout" && i + 1 < a.length) timeout = a[++i];
     else break;
   }
   const rest = a.slice(i + 1);
-  const lead = [...(detach ? ["--detach"] : []), ...(timeout !== undefined ? ["--timeout", timeout] : []), ...(targeted ? ["--targeted"] : [])];
+  const lead = [...(detach ? ["--detach"] : []), ...(timeout !== undefined ? ["--timeout", timeout] : []), ...(targeted ? ["--targeted"] : []), ...(light ? ["--light"] : [])];
+  if (light && (targeted || a[i] !== "--")) return undefined;
   if (a[i] === "--") return rest.length ? [...lead, "--exec", "--", ...rest] : undefined;
   return targeted && i < a.length ? [...lead, ...a.slice(i)] : undefined;
 }
 
-/** Whether a live run with id `outer` holds the lock or a slot. */
+/** Whether a live run with id `outer` holds the lock or a slot (targeted or light). */
 function outerHolds(outer, env) {
   if (!RUN_ID.test(outer ?? "")) return false;
-  return [lockPath(env), ...slotPaths(env)].some((f) => {
+  return [lockPath(env), ...slotPaths(env), ...lightSlotPaths(env)].some((f) => {
     const h = readLock(f);
     return h?.id === outer && pidAlive(h.pid);
   });
@@ -965,15 +993,15 @@ function readJson(file) {
 /** The queue place and lock holder of a waiting run's record: "position X of Y, lock held by <holder>" (pieces missing when unknown). */
 function queueText(env, rec) {
   const lock = lockPath(env);
-  const dirs = rec.mode === "targeted" ? [path.join(path.dirname(lock), "test-slots.queue")] : [`${lock}.queue`];
+  const dirs = rec.mode === "light" ? [path.join(path.dirname(lock), "test-light-slots.queue")] : rec.mode === "targeted" ? [path.join(path.dirname(lock), "test-slots.queue")] : [`${lock}.queue`];
   const parts = [];
   try {
     const names = fs.readdirSync(dirs[0]).filter((n) => TICKET_NAME.test(n)).sort();
     const mine = names.findIndex((n) => ticketPid(n, readTicket(dirs[0], n) ?? {}) === rec.pid);
     if (mine >= 0) parts.push(`position ${mine + 1} of ${names.length}`);
   } catch {}
-  const holders = (rec.mode === "targeted" ? slotPaths(env) : [lock]).map((f) => readLock(f)).filter(Boolean);
-  if (holders.length) parts.push(`${rec.mode === "targeted" ? "slots" : "lock"} held by ${holders.map(holderText).join("; ")}`);
+  const holders = (rec.mode === "light" ? lightSlotPaths(env) : rec.mode === "targeted" ? slotPaths(env) : [lock]).map((f) => readLock(f)).filter(Boolean);
+  if (holders.length) parts.push(`${rec.mode === "light" ? "light slots" : rec.mode === "targeted" ? "slots" : "lock"} held by ${holders.map(holderText).join("; ")}`);
   return parts.length ? `, ${parts.join(", ")}` : "";
 }
 
@@ -1094,6 +1122,10 @@ async function control(argv, env) {
       const sh = readLock(f);
       if (sh) process.stdout.write(`slot ${k}: ${holderText(sh)}\n`);
     });
+    lightSlotPaths(env).forEach((f, k) => {
+      const sh = readLock(f);
+      if (sh) process.stdout.write(`light slot ${k}: ${holderText(sh)}\n`);
+    });
     for (const r of liveRuns(dir)) process.stdout.write(`${runLine(r)}\n`);
     return 0;
   }
@@ -1124,11 +1156,11 @@ async function control(argv, env) {
   return undefined;
 }
 
-/** For a non-targeted run of `argv` (leading `--timeout <s>` allowed) with reuse on: {src (the reusable run or undefined), want, kind, command}; undefined when reuse does not apply. */
+/** For a full-suite run (not targeted, not light) of `argv` (leading `--timeout <s>` allowed) with reuse on: {src (the reusable run or undefined), want, kind, command}; undefined when reuse does not apply. */
 function reuseCheck(argv, env) {
   if (!reuseEnabled(env)) return undefined;
   const a = argv[0] === "--timeout" ? argv.slice(2) : argv;
-  if (a[0] === "--targeted") return undefined;
+  if (a[0] === "--targeted" || a[0] === "--light") return undefined;
   let cmd;
   let args;
   if (a[0] === "--exec") {
@@ -1180,7 +1212,7 @@ function runInner(argv, env) {
   let a = argv[0] === "--detach" ? argv.slice(1) : argv;
   if (a[0] === "--timeout") a = a.slice(2);
   const targeted = a[0] === "--targeted";
-  if (targeted) a = a.slice(1);
+  if (targeted || a[0] === "--light") a = a.slice(1);
   let cmd;
   let args;
   if (a[0] === "--exec") {
@@ -1213,7 +1245,8 @@ async function main(rawArgv, env = process.env) {
     generic = true;
     const g = genericArgs(argv.slice(1));
     if (!g) {
-      process.stderr.write("usage: foreman test-run [--detach] [--targeted] [--timeout <s>] -- <cmd> [args...] | --wait <id> [--max <s>] | --stop <id>\n");
+      if (argv.includes("--light")) process.stderr.write("foreman_test_run: --light needs a command after --, and not with --targeted\n");
+      process.stderr.write("usage: foreman test-run [--detach] [--targeted|--light] [--timeout <s>] -- <cmd> [args...] | --wait <id> [--max <s>] | --stop <id>\n");
       return 2;
     }
     argv = g;
@@ -1249,7 +1282,12 @@ async function main(rawArgv, env = process.env) {
   let cmd;
   let args;
   const targeted = argv[0] === "--targeted";
-  if (targeted) argv = argv.slice(1);
+  const light = argv[0] === "--light";
+  if (targeted || light) argv = argv.slice(1);
+  if (light && argv[0] !== "--exec") {
+    process.stderr.write("foreman_test_run: --light needs a command after --\n");
+    return 2;
+  }
   if (targeted && !argv.length) {
     process.stderr.write("usage: foreman_test_run.mjs [--timeout <s>] --targeted <node args and globs/files...>\n");
     return 2;
@@ -1270,7 +1308,7 @@ async function main(rawArgv, env = process.env) {
   const treeStart = treeKey(process.cwd());
   const commandHash = commandHashOf(cmd, args);
   const kind = argv[0] === "--exec" ? "exec" : "node";
-  if (!targeted && !detachedRun && reuseEnabled(env)) {
+  if (!targeted && !light && !detachedRun && reuseEnabled(env)) {
     const src = findReusable(historyDirOf(env), { commandHash, cwd: process.cwd(), mode: "suite", kind, tree: treeStart }, { hours: reuseHours(env) });
     if (src) {
       const shown = trunc(argv[0] === "--exec" ? [cmd, ...args].join(" ") : ["node", ...args].join(" "));
@@ -1290,7 +1328,7 @@ async function main(rawArgv, env = process.env) {
     cwd: process.cwd(),
     command: trunc(argv[0] === "--exec" ? [cmd, ...args].join(" ") : ["node", ...args].join(" ")),
     started: new Date(started).toISOString(),
-    mode: targeted ? "targeted" : "suite",
+    mode: light ? "light" : targeted ? "targeted" : "suite",
     state: lockDisabled(env) ? "running" : "waiting",
     ...(detachedRun && env.FOREMAN_TEST_LOG_FILE ? { log: env.FOREMAN_TEST_LOG_FILE } : {}),
   };
@@ -1384,11 +1422,12 @@ async function main(rawArgv, env = process.env) {
       process.stderr.write(`foreman_test_run: no log file (${e.message})\n`);
     }
   }
+  const slotted = targeted || light;
   let release = () => {};
   let holder; // the holder waited on, or the list of slot holders in targeted mode
-  const maxMinutes = Number(env.FOREMAN_TEST_LOCK_MAX_MINUTES) > 0 ? Number(env.FOREMAN_TEST_LOCK_MAX_MINUTES) : 30;
+  const maxMinutes = light ? lightSettings({ env }).maxMinutes : Number(env.FOREMAN_TEST_LOCK_MAX_MINUTES) > 0 ? Number(env.FOREMAN_TEST_LOCK_MAX_MINUTES) : 30;
   const limitLine = () =>
-    `foreman_test_run: time limit of ${limitS} s reached after ${elapsedS()} s; stopped the run${holder ? `; waited for the ${targeted ? "slots held by" : "lock held by"} ${[holder].flat().map(holderText).join("; ")}` : ""}\n`;
+    `foreman_test_run: time limit of ${limitS} s reached after ${elapsedS()} s; stopped the run${holder ? `; waited for the ${targeted || light ? "slots held by" : "lock held by"} ${[holder].flat().map(holderText).join("; ")}` : ""}\n`;
   // a signal while waiting ends the process; the exit handlers remove the record, the stop file and the ticket
   const waitSignals = ["SIGINT", "SIGTERM", "SIGHUP"].map((s) => [s, () => process.exit(128 + os.constants.signals[s])]);
   for (const [s, h] of waitSignals) process.on(s, h);
@@ -1405,8 +1444,9 @@ async function main(rawArgv, env = process.env) {
         : createHash("sha256").update(JSON.stringify([fs.realpathSync(process.cwd()), record.mode, commandHash, env.FOREMAN_OUT ?? ""])).digest("hex");
     const graceMs = positiveNumber(env.FOREMAN_TEST_PARKED_GRACE_MS) ?? PARKED_STALE_MS;
     try {
-      release = await acquireLock(targeted ? path.join(path.dirname(lockPath(env)), "test-slots") : lockPath(env), {
-        files: targeted ? slotPaths(env, targetedCfg.slots) : undefined,
+      release = await acquireLock(light ? path.join(path.dirname(lockPath(env)), "test-light-slots") : targeted ? path.join(path.dirname(lockPath(env)), "test-slots") : lockPath(env), {
+        files: light ? lightSlotPaths(env) : targeted ? slotPaths(env, targetedCfg.slots) : undefined,
+        light,
         maxWaitMs: waitMin * 60_000,
         deadlineAt: limitMs === undefined ? undefined : started + limitMs,
         onHolder: (h) => (holder = h),
@@ -1429,7 +1469,7 @@ async function main(rawArgv, env = process.env) {
         return 130;
       }
       if (e instanceof LockParked) {
-        if (e.reason === "no-progress") process.stderr.write(`foreman_test_run: gave up waiting for the test ${targeted ? "slot" : "lock"} after ${minutes(e.waitedMs)} min${e.holder && !targeted ? `; held by ${holderText(e.holder)}` : ""}\n`);
+        if (e.reason === "no-progress") process.stderr.write(`foreman_test_run: gave up waiting for the test ${slotted ? "slot" : "lock"} after ${minutes(e.waitedMs)} min${e.holder && !slotted ? `; held by ${holderText(e.holder)}` : ""}\n`);
         process.stderr.write(`foreman_test_run: still waiting for the test lock (queue position ${e.position} of ${e.total}); your place is kept, run the same command again\n`);
         return 75;
       }
@@ -1438,8 +1478,8 @@ async function main(rawArgv, env = process.env) {
         process.stderr.write(limitLine());
         return 124;
       }
-      const heldBy = targeted ? e.holders?.map(holderText).join("; ") : e.holder && holderText(e.holder);
-      process.stderr.write(`foreman_test_run: gave up waiting for the test ${targeted ? "slot" : "lock"} after ${minutes(e.waitedMs)} min; held by ${heldBy || "an unknown run"}\n`);
+      const heldBy = slotted ? e.holders?.map(holderText).join("; ") : e.holder && holderText(e.holder);
+      process.stderr.write(`foreman_test_run: gave up waiting for the test ${slotted ? "slot" : "lock"} after ${minutes(e.waitedMs)} min; held by ${heldBy || "an unknown run"}\n`);
       return 75;
     }
   }
@@ -1512,7 +1552,7 @@ async function main(rawArgv, env = process.env) {
       timer = setTimeout(() => stopRun("limit", limitLine()), Math.max(0, limitMs - (Date.now() - started)));
     }
     if (!lockDisabled(env)) {
-      capTimer = setTimeout(() => stopRun("cap", `foreman_test_run: run ${id} passed the run cap of ${maxMinutes} min; stopped the run\n`), maxMinutes * 60_000);
+      capTimer = setTimeout(() => stopRun("cap", `foreman_test_run: run ${id} passed the ${light ? "light run cap" : "run cap"} of ${maxMinutes} min; stopped the run${light ? "; run it without --light" : ""}\n`), maxMinutes * 60_000);
     }
     child.on("error", (e) => {
       process.stderr.write(`foreman_test_run: ${e.message}\n`);

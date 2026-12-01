@@ -53,9 +53,11 @@ test("D224: the foreman instructions state the 1000-character item limit", () =>
 test("D219: role files are generic; this repository's suites and preloads live in docs/development.md", () => {
   const reviewer = read("agents/reviewer.md");
   assert.match(reviewer, /foreman test-run --detach --/);
+  assert.match(reviewer, /Short checks[^.\n]*foreman test-run --detach --light -- <cmd>[^.\n]*--wait[^.\n]*full suites stay without `--light`/);
   assert.doesNotMatch(reviewer, /FOREMAN_TEST_DETACH=1/);
   assert.doesNotMatch(reviewer, /npm run test:node/);
   assert.doesNotMatch(read("agents/builder.md"), /_hermetic-env\.mjs/);
   const dev = read("docs/development.md");
+  for (const s of ["foreman test-run --detach --light -- <cmd>", "FOREMAN_TEST_LIGHT_SLOTS", "FOREMAN_TEST_LIGHT_MAX_MINUTES"]) assert.ok(dev.includes(s), s);
   for (const s of ["--import ./extensions/core-adapter/test/_hermetic-env.mjs", "--import ./tests/installer/_hermetic-env.mjs", "foreman test-run --detach -- npm test", "foreman test-run --detach -- npm run test:node"]) assert.ok(dev.includes(s), s);
 });
