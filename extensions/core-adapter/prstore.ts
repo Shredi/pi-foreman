@@ -240,6 +240,7 @@ export function parseSnap(v: unknown): StoredSnap | null {
     if (r.phase === 2 || r.phase === "ignore") run.phase = r.phase;
     if (r.noAnswer === true) run.noAnswer = true;
     if (r.expected === true) run.expected = true;
+    if (typeof r.workflowRunId === "string" && /^[0-9]{1,20}$/.test(r.workflowRunId)) run.workflowRunId = r.workflowRunId;
     runs.push(run);
   }
   const ex = isObj(v.expect) && Array.isArray(v.expect.missing) ? v.expect : null;

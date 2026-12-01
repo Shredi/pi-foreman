@@ -1122,6 +1122,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         tick: () => reworkScan(s),
         draftFlow: () => draftFlowOn(s),
         draft: (key, cwd, draft) => prRun(s, cwd, "pr_draft", { number: key.n, repo: key.repo, ...(key.host ? { host: key.host } : {}), draft }, 30_000),
+        rerun: (key, cwd, head, runs) => prRun(s, cwd, "pr_rerun", { number: key.n, repo: key.repo, ...(key.host ? { host: key.host } : {}), head, runs }, 120_000),
+        rerunOn: () => get(s.config.config, "tools.prRerunCancelled") !== false,
         label: (key, cwd, label, on) => prRun(s, cwd, "pr_label", { number: key.n, repo: key.repo, ...(key.host ? { host: key.host } : {}), label, on }, 30_000),
         body: (key, cwd, block) => prRun(s, cwd, "pr_body", { number: key.n, repo: key.repo, ...(key.host ? { host: key.host } : {}), block }, 30_000),
         bodyFacts: (head) => reviewFactsFor(gateReviews(s), head),

@@ -1379,7 +1379,7 @@ def op_commit_ci(req):
 
 OPS["commit_ci"] = op_commit_ci  # the CI state of one commit (the close report's base CI line); not a PR tool, so not in PR_OPS
 
-PR_OPS = ("pr_create", "pr_status", "pr_checks", "pr_comments", "pr_repo", "pr_find", "pr_batch", "pr_draft", "pr_label", "pr_body", "pr_attach")
+PR_OPS = ("pr_create", "pr_status", "pr_checks", "pr_comments", "pr_repo", "pr_find", "pr_batch", "pr_draft", "pr_rerun", "pr_label", "pr_body", "pr_attach")
 
 
 def handle(req):

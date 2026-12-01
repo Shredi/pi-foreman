@@ -1351,6 +1351,14 @@ def _counts_expected(nd, merged_at=None):
     return t is not None and t < merged_at
 
 
+def _workflow_run_id(nd):
+    """The GitHub Actions workflow run id (digits) of a check run node, or None (a status context, a check of another app, a missing or odd value)."""
+    suite = nd.get("checkSuite") if nd.get("__typename") != "StatusContext" else None
+    wf = suite.get("workflowRun") if isinstance(suite, dict) else None
+    v = wf.get("databaseId") if isinstance(wf, dict) else None
+    return str(v) if isinstance(v, int) and not isinstance(v, bool) and v > 0 else None
+
+
 def watch_runs(roll, required=None):
     """One entry {id, name, bucket, url[, expected]} per check of the head. The id is the CheckRun databaseId (a rerun has a new one)
     or `context@createdAt` of a StatusContext, so a repeated failure of the same job is a new run. `expected`: see _counts_expected."""
@@ -1365,6 +1373,9 @@ def watch_runs(roll, required=None):
                  "bucket": group, "url": s_or_none(url, 300)}
         if _counts_expected(nd):
             entry["expected"] = True
+        wid = _workflow_run_id(nd)
+        if wid:
+            entry["workflowRunId"] = wid
         out.append(entry)
     order = ("failed", "missing", "pending", "passed")
     out.sort(key=lambda r: order.index(r["bucket"]))
@@ -1555,7 +1566,7 @@ def _pr_query(count, watch=False, policy=True, runs=False, merged=(), threads=Fa
         pr_extra += THREADS_QUERY
     run_extra = "databaseId detailsUrl completedAt " if watch else ""
     if watch and runs:
-        run_extra += "checkSuite { app { slug } workflowRun { event workflow { name } } } "
+        run_extra += "checkSuite { app { slug } workflowRun { databaseId event workflow { name } } } "
     ctx_extra = "createdAt targetUrl " if watch else ""
     decl = ", ".join("$owner%d: String!, $name%d: String!, $n%d: Int!" % (i, i, i) for i in range(count))
     parts = []
@@ -1604,7 +1615,7 @@ THREAD_FIELDS = ("reviewThreads", "isResolved")
 POLICY_FIELDS = ("mergeStateStatus", "baseRef", "branchProtectionRule", "requiredStatusCheckContexts", "RequiredStatusChecksParameters",
                  "requiredStatusChecks", "rules", "parameters")
 # the fields of the expected-checks facts: the merged pull requests and each check's check suite app and workflow run event
-EXPECT_FIELDS = ("pullRequests", "mergedAt", "checkSuite", "workflowRun", "app", "event")
+EXPECT_FIELDS = ("pullRequests", "mergedAt", "checkSuite", "workflowRun", "WorkflowRun", "app", "event")
 
 
 def _rejects_fields(e, fields):
@@ -1751,6 +1762,72 @@ def op_pr_draft(req):
     if code != 0:
         host_error(host, "draft", code, err)
     return {"action": "pr_draft", "number": number, "draft": draft}
+
+
+RERUN_MAX = 5
+RUN_ID_RE = re.compile(r"^[0-9]{1,20}$")
+HEAD_SHA_RE = re.compile(r"^[0-9a-f]{7,64}$")
+JOB_OK = ("success", "skipped", "neutral", "cancelled")
+
+
+def _rerun_refusal(view, head):
+    """Why the workflow run is not rerun, or None when it is: completed, for `head`, with a cancelled job, and every other failed job a plain
+    `failure` that started at or after the last cancelled job ended (it waited on it, like an aggregate job with `needs`)."""
+    if not isinstance(view, dict) or view.get("status") != "completed" or str(view.get("headSha") or "").lower() != head:
+        return "not a completed run of the head"
+    jobs = [j for j in view.get("jobs") or [] if isinstance(j, dict)]
+    cancelled = [j for j in jobs if j.get("conclusion") == "cancelled"]
+    if not cancelled:
+        return "no cancelled job"
+    ends = [_stamp(j.get("completedAt")) for j in cancelled]
+    if any(t is None for t in ends):
+        return "a cancelled job has no end time"
+    last = max(ends)
+    for j in jobs:
+        c = j.get("conclusion")
+        if c in JOB_OK:
+            continue
+        t = _stamp(j.get("startedAt"))
+        if c != "failure" or t is None or t < last:
+            return "a failed job is not a plain failure that waited on the cancelled ones"
+    return None
+
+
+def op_pr_rerun(req):
+    """Rerun the failed jobs of workflow runs of `head` whose failure is cancelled jobs only (`gh run rerun <id> --failed`). Every run must be eligible
+    or none is rerun. GitHub only (gh). Not a model-facing tool: the session's PR watch calls it once per run, for the PRs its own pr_create opened."""
+    args, cfg, pr_host = _setup(req, ("number", "repo", "host", "head", "runs"))
+    number = arg_number(args)
+    if number is None:
+        raise _bad("number is required")
+    repo, hostname = arg_repo(args), arg_host(args)
+    if not repo:
+        raise _bad("repo is required")
+    head = args.get("head")
+    if not isinstance(head, str) or not HEAD_SHA_RE.match(head.lower()):
+        raise _bad("head must be a commit hash")
+    head = head.lower()
+    runs = args.get("runs")
+    if not isinstance(runs, list) or not 1 <= len(runs) <= RERUN_MAX or len(set(map(str, runs))) != len(runs) \
+            or not all(isinstance(r, str) and RUN_ID_RE.match(r) for r in runs):
+        raise _bad("runs must be 1 to %d distinct run ids (digits)" % RERUN_MAX)
+    root = workspace_root(req.get("cwd"))
+    host = _gh_only(pr_host, root, "pr_rerun")
+    host.name_query(repo, hostname)
+    rflag = repo_flag(host, repo, hostname)
+    refused = {}
+    for rid in runs:
+        code, out, err = run_host([host.program, "run", "view", rid, "--json", "headSha,status,jobs"] + rflag, root, [repo])
+        why = _rerun_refusal(host_json(host, code, out, err, "rerun"), head)
+        if why:
+            refused[rid] = why
+    if refused:
+        return {"action": "pr_rerun", "number": number, "rerun": [], "refused": refused}
+    for rid in runs:
+        code, out, err = run_host([host.program, "run", "rerun", rid, "--failed"] + rflag, root, [repo])
+        if code != 0:
+            host_error(host, "rerun", code, err)
+    return {"action": "pr_rerun", "number": number, "rerun": list(runs), "refused": {}}
 
 
 def _label_arg(args):
@@ -1970,4 +2047,4 @@ def op_commit_ci(req):
 
 
 OPS = {"pr_create": op_pr_create, "pr_status": op_pr_status, "pr_checks": op_pr_checks, "pr_comments": op_pr_comments,
-       "pr_repo": op_pr_repo, "pr_find": op_pr_find, "pr_batch": op_pr_batch, "pr_draft": op_pr_draft, "pr_label": op_pr_label, "pr_body": op_pr_body, "pr_attach": op_pr_attach, "commit_ci": op_commit_ci}
+       "pr_repo": op_pr_repo, "pr_find": op_pr_find, "pr_batch": op_pr_batch, "pr_draft": op_pr_draft, "pr_rerun": op_pr_rerun, "pr_label": op_pr_label, "pr_body": op_pr_body, "pr_attach": op_pr_attach, "commit_ci": op_commit_ci}
