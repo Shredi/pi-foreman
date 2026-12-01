@@ -135,8 +135,8 @@ export interface ReviewLaunch {
   started: number;
   /** Changed files the review covers (the facts diff; plan + ledger for a plan review). */
   files: string[];
-  /** Plan review: the folder of the first review entry, where its plan is read (a linked worktree has its own plan); unset otherwise. */
-  cwd?: string;
+  /** Plan review: per `[plan-review]` entry, the folder where its plan is read (a linked worktree has its own plan) and the plan files it names; unset otherwise. */
+  planReads?: { cwd: string; files: string[] }[];
   /** Changed lines of the reviewed diff (retro critique counter); unset for a plan review. */
   lines?: number;
   /** Panel launch: the gate and the models (panel.ts); set on a gate primary and on a shadow launch. */

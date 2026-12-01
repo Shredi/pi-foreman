@@ -3953,16 +3953,18 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
 
   /** Plan review (planreview.ts): each primary `[plan-review]` verdict is kept for the plan version its reviewer read (the launch's snapshot), else for the bytes on disk now; traced `plan_review`. */
   function recordPlanReviews(s: Session, runId: string, results: ReturnType<typeof reviewResultsOfRunEnd>): void {
-    // the plan is read in the folder the launch named (ReviewLaunch.cwd), as at the launch
-    const opts = { cwd: s.reviewRuns.byRun.get(runId)?.cwd ?? s.cwd, home: os.homedir(), platform, scratchDir: editModeOfSession(s).scratchDir };
-    const plans = planPathsOf(s.reviewRuns.byRun.get(runId)?.files ?? [], opts.scratchDir);
+    // each plan is read in the folder of the launch entry that named it (ReviewLaunch.planReads), as at the launch
+    const opts = { cwd: s.cwd, home: os.homedir(), platform, scratchDir: editModeOfSession(s).scratchDir };
+    const launch = s.reviewRuns.byRun.get(runId);
+    const groups = launch?.planReads ?? [{ cwd: s.cwd, files: launch?.files ?? [] }];
+    const plans = [...new Set(groups.flatMap((g) => planPathsOf(g.files, opts.scratchDir)))];
     const reviewed = new Set<string>();
     const current = new Set<string>(); // plans whose reviewed version is the one on disk now
     for (const r of planReviewResults(results)) {
       s.trace?.emit({ event: "plan_review", model: r.model, decision: r.verdict });
       const findings = Promise.resolve(findingsOfResult(r));
       const earlier = r.verdict === "fail" ? earlierLinesOf(failFindingsText(r.findings, r.items)) : [];
-      for (const rp of readPlansOnce(plans, opts)) {
+      for (const rp of groups.flatMap((g) => readPlansOnce(planPathsOf(g.files, opts.scratchDir), { ...opts, cwd: g.cwd }))) {
         // the verdict counts for the version the run's reviewer read; a plan changed while it ran stays unreviewed. No snapshot (after a reload): the bytes on disk now.
         const snap = s.planReviews.keepRun(rp.plan.path, runId);
         const hash = snap?.hash ?? rp.plan.hash;
@@ -5413,7 +5415,11 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           if (rl && panel) rl.task = panel.task;
           if (rl && sh) rl.bind = sh.pending.id;
           if (rl && diffText !== null) rl.lines = diffLinesOf(diffText);
-          if (rl && first && occ === "plan-review") rl.cwd = hsDirOf(ctx, input, first); // the plan of the verdict is read in this folder at the run end
+          if (rl && first && occ === "plan-review") {
+            // each plan-review entry's plan is read in that entry's folder at the run end
+            const ledgerOf = boundLedger(s.markerDir, s.id);
+            rl.planReads = launchEntries(input).filter((e) => typeof e.agent === "string" && REVIEW_ROLES.includes(e.agent) && occasions.get(e) === "plan-review").map((e) => ({ cwd: hsDirOf(ctx, input, e), files: planReviewFiles(strOf(e.task), ledgerOf) }));
+          }
           if (rl) capSet(s.reviewRuns.byCall, event.toolCallId, rl);
         }
         const planLedger = boundLedger(s.markerDir, s.id);
