@@ -273,3 +273,23 @@ test("T13 field text: a judge-first raw hit does not hide a hard floor in the sa
   assert.equal(alone.result, undefined);
   assert.equal(alone.danger?.name, "danger-download-shell");
 });
+
+// R4 (pre-PR review 6b5419bb): an MCP-field input whose text only the segment-text site (floors.ts segment loop, `rawScan` and `opaqueTextFloors`, deny wins) refuses
+test("T14 field segment text: a deny of the opaque rules wins over a judge-first raw hit in the same segment", { skip: posixOnly }, (t) => {
+  const base = mkTestTmp("f2j-");
+  t.after(() => rmTestTmp(base));
+  const l = makeLayout(path.join(base, "m"));
+  const roots = (child: boolean) => () => ({ worktree: l.worktree, scratch: [l.scratch[0]], tmp: [], scratchBase: l.scratchBase, owned: [], install: [], roundFlow: [], handoffs: [], child, role: child ? "reviewer" : "foreman", tmpAccess: false }) as never;
+  const genv = (child: boolean) => (c: string) => ({ ...baseFloorEnv(c, { scratch: [l.scratch[0]] }), ...(child ? { child: true } : {}) });
+  const run = (line: string, child: boolean) => gateEvaluate("mcp__srv__run", { script: line }, l.worktree, { env: genv(child), roots: roots(child) });
+  // the publish word with a config-env flag: refused on the main session and the child
+  for (const child of [false, true]) {
+    const pub = run("npm publish --config-env", child);
+    assert.equal(pub.result?.rule, "floor-publish", `publish child=${child}`);
+    const rm = run("rm -rf / --config-env", child);
+    assert.equal(rm.result?.rule, "floor-rm-system", `rm child=${child}`);
+  }
+  // a push to the default branch after a stray brace: refused on the child only
+  const push = run("wipefs {git push origin main", true);
+  assert.equal(push.result?.rule, "floor-git-push-child");
+});
