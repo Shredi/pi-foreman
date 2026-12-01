@@ -125,6 +125,8 @@ export interface StatusRunOptions {
   timeoutMs: number;
   maxStdout: number;
   maxStderr: number;
+  /** Called with the child's pid right after the start (the watch runner kills the group on a signal). */
+  onSpawn?: (pid: number | undefined) => void;
 }
 export interface StatusRunResult {
   code: number | null;
@@ -171,6 +173,7 @@ export const defaultStatusSpawner: StatusSpawner = (program, args, o) =>
       resolve({ code: null, stdout: "", stderr: "", overflow: false, timedOut: false, error: error as Error });
       return;
     }
+    o.onSpawn?.(child.pid);
     const timer = setTimeout(() => {
       timedOut = true;
       killGroup(child.pid);
