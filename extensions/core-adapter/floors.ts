@@ -1174,15 +1174,20 @@ function psRecursiveDelete(words: string[]): string[] | null {
  */
 function psUnitFloors(line: string, env: FloorEnv, depth = 0): FloorHit | null {
   const diskRe = RAW.find((r) => r.name === "disk")!;
+  const wipeRe = RAW.find((r) => r.name === "disk-wipe")!;
+  // a judge-first hit (the disk wipe) waits behind every deny of the units; callers keep it behind the denies of the segments too
+  let soft: FloorHit | null = null;
   for (const words of psUnits(line)) {
     const text = words.join(" ");
     if (diskRe.re.test(text) || /^format(?:\.exe|\.com)?\s+[a-z]:/i.test(text)) return hit("disk", diskRe.reason, text);
+    if (wipeRe.re.test(text)) soft ??= judgeHit(wipeRe.name, wipeRe.judgeReason ?? wipeRe.reason, text);
     if (/^(?:iex|invoke-expression)$/.test(base(words[0]))) {
       // `iex` of a literal string runs that string's units; of a download, unreviewed code
       const body = iexBody(words);
       if (body !== null) {
         const inner = depth < MAX_DEPTH ? psUnitFloors(body, env, depth + 1) : null;
-        if (inner) return inner;
+        if (inner?.kind === "deny") return inner;
+        soft = strongerHit(soft, inner);
       } else if (PS_DOWNLOAD.test(text)) return hit("download-shell", RAW.find((r) => r.name === "download-shell")!.reason, text);
     }
     const ops = psRecursiveDelete(words);
@@ -1192,7 +1197,7 @@ function psUnitFloors(line: string, env: FloorEnv, depth = 0): FloorHit | null {
     const sys = [...subst, subst.join(" ")].find((o) => systemRemoval(o, env));
     if (sys !== undefined) return hit("rm-system", `Removing '${sys}' (the file system root, the home directory or a system directory) is never allowed. Remove specific files inside the worktree, scratch or /tmp.`, text);
   }
-  return null;
+  return soft;
 }
 
 /**
@@ -1391,9 +1396,11 @@ function spacedRemove(word: string, seg: ShellSegment, env: FloorEnv): boolean {
 function psRemoteKind(text: string): string | null {
   if (psUnknownDeletes(text, 0).some((h) => h.floor || h.ask)) return "a PowerShell command that cannot be read";
   const diskRe = RAW.find((r) => r.name === "disk")!;
+  const wipeRe = RAW.find((r) => r.name === "disk-wipe")!;
   for (const words of psUnits(text)) {
     if (psRecursiveDelete(words)) return "a recursive PowerShell or cmd delete";
     const t = words.join(" ");
+    if (wipeRe.re.test(t)) return "a disk wipe";
     if (diskRe.re.test(t) || /^format(?:\.exe|\.com)?\s+[a-z]:/i.test(t)) return "a disk format or erase";
   }
   return null;
@@ -1645,7 +1652,8 @@ function pythonKinds(text: string, segs: ShellSegment[], env: FloorEnv, where: W
       const psText = inner.filter((x) => /^(?:remove-item|ri)$/i.test(base(x.program))).map((x) => [x.program, ...x.argv].join(" ")).join("\n");
       if (psText) {
         const d = psUnitFloors(psText, env);
-        if (d) return d;
+        if (d?.kind === "deny") return d;
+        if (d) settle(d);
         const u = psUnknownDeletes(psText, 0).find((x) => x.floor);
         if (u) settle(judgeHit("delete-unknown-target", `The target of this recursive delete cannot be read (${u.reason}).`, psText));
         settle(psOutsideDelete(psText, env));
@@ -1966,7 +1974,8 @@ export function lineFloors(text: string, segments: ShellSegment[], env: FloorEnv
   // O4: the PowerShell units of the powershell tool and of a bash line with a pwsh or cmd segment
   if (foreignSegments(segments)) {
     const pf = psUnitFloors(text, env);
-    if (pf) return pf;
+    if (pf?.kind === "deny") return pf;
+    pending = strongerHit(pending, pf);
   }
   for (const s of segments) {
     const h = segmentFloors(s, env, segments);
@@ -1998,8 +2007,8 @@ export function fieldLineFloors(line: string, segments: ShellSegment[], env: Flo
   if (whole?.kind === "deny") return whole;
   // a field line is read as a shell line is: the PowerShell units of a `pwsh` or `cmd` segment (O4)
   const ps = foreignSegments(segments) ? psUnitFloors(line, env) : null;
-  if (ps) return ps;
-  let ask: FloorHit | null = whole;
+  if (ps?.kind === "deny") return ps;
+  let ask: FloorHit | null = strongerHit(whole, ps);
   if (segments.some((s) => s.opaque !== null)) {
     const o = opaqueTextFloorsAt(scan, env, segments.some((s) => runsShellText(s) || /^[$`]/.test(s.program)));
     if (o?.kind === "deny") return o;

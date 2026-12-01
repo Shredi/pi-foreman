@@ -293,3 +293,69 @@ test("T14 field segment text: a deny of the opaque rules wins over a judge-first
   const push = run("wipefs {git push origin main", true);
   assert.equal(push.result?.rule, "floor-git-push-child");
 });
+
+// Reviewer ae2e78b2: every reader of the raw `disk` entry also reads `disk-wipe`, so a wrapped `wipefs` reaches the judge (psUnitFloors, the PowerShell-tool path, psRemoteKind)
+const WIPE = "wipefs -a /dev/sdx";
+const WIPE_FIELD: [string, string][] = [
+  ["mcp__srv__run", `pwsh -c '${WIPE}'`],
+  ["mcp__srv__run", "cmd /c wipefs -a x"],
+  ["mcp__srv__run", `powershell.exe -c "${WIPE}"`],
+];
+const WIPE_PS: [string, string][] = [
+  ["powershell", `bash -c '${WIPE}'`],
+  ["powershell", "cmd /c wipefs -a x"],
+  ["powershell", `sh -c '${WIPE}'`],
+];
+
+test("T15 wrapped wipefs reaches the judge on every path (main, child)", { skip: posixOnly }, (t) => {
+  const base = mkTestTmp("f2j-");
+  t.after(() => rmTestTmp(base));
+  const l = makeLayout(path.join(base, "m"));
+  const roots = (child: boolean) => () => ({ worktree: l.worktree, scratch: [l.scratch[0]], tmp: [], scratchBase: l.scratchBase, owned: [], install: [], roundFlow: [], handoffs: [], child, role: child ? "reviewer" : "foreman", tmpAccess: false }) as never;
+  const genv = (child: boolean) => (c: string) => ({ ...baseFloorEnv(c, { scratch: [l.scratch[0]] }), ...(child ? { child: true } : {}) });
+  const run = (tool: string, line: string, child: boolean) => gateEvaluate(tool, tool === "bash" || tool === "powershell" ? { command: line } : { script: line }, l.worktree, { env: genv(child), roots: roots(child) });
+  for (const child of [false, true]) {
+    for (const [tool, line] of [...WIPE_FIELD, ...WIPE_PS]) {
+      const r = run(tool, line, child);
+      assert.equal(r.result, undefined, `${tool} child=${child}: ${line}`);
+      assert.equal(r.danger?.name, "danger-disk-wipe", `${tool} child=${child}: ${line}`);
+    }
+    // generic differential: each wrapper around wipefs, in bash, the PowerShell tool and an MCP field, is a deny or judge-first, never silent
+    const wraps = [(x: string) => `pwsh -c '${x}'`, (x: string) => `cmd /c ${x}`, (x: string) => `powershell.exe -c "${x}"`, (x: string) => `bash -c '${x}'`, (x: string) => `sh -c '${x}'`, (x: string) => `eval ${x}`, (x: string) => `{ ${x}; }`, (x: string) => `nice ${x}`];
+    for (const w of wraps) {
+      for (const tool of ["bash", "powershell", "mcp__srv__run"]) {
+        const line = w(WIPE);
+        const r = run(tool, line, child);
+        assert.ok((r.result !== undefined && "block" in r.result) || r.danger?.name === "danger-disk-wipe", `${tool} child=${child}: ${line} ${JSON.stringify([r.result, r.danger])}`);
+      }
+    }
+  }
+});
+
+for (const kind of ["main", "child", "headless"] as const) {
+  for (const mode of ["owner", "no-model"] as const) {
+    test(`T15 end to end wrapped wipefs: ${kind}, judge ${mode}`, { skip: posixOnly }, async (t: T) => {
+      const saved = { b: process.env[BINDINGS_ENV], c: process.env.FOREMAN_CHECKOUT };
+      t.after(() => {
+        if (saved.b === undefined) delete process.env[BINDINGS_ENV]; else process.env[BINDINGS_ENV] = saved.b;
+        if (saved.c === undefined) delete process.env.FOREMAN_CHECKOUT; else process.env.FOREMAN_CHECKOUT = saved.c;
+      });
+      if (kind === "child") process.env[BINDINGS_ENV] = JSON.stringify({ [BINDING_NS]: { foremanSession: "parent-session", role: "builder", launchId: "l1", kind: "first", workspace: "" } });
+      else delete process.env[BINDINGS_ENV];
+      delete process.env.FOREMAN_CHECKOUT;
+      const modelRegistry = {
+        find: () => (mode === "no-model" ? undefined : { id: "m" }),
+        getProviderAuthStatus: () => ({ configured: false }),
+        complete: async () => ({ content: [{ type: "text", text: verdictText("owner", "outside-write") }], stopReason: "stop", usage: { input: 1, output: 1 } }),
+      };
+      const ui = { notify: () => undefined, confirm: async () => false, select: async () => undefined, setStatus: () => undefined, setWidget: () => undefined };
+      const config = { presence: { enabled: false }, gate: { reviewTimeoutMs: 150 }, providers: { fake: { review: { model: "m" }, roles: Object.fromEntries(ROLES.map((r) => [r, { model: `fake/${r}` }])) } } };
+      const c = await r11Rig(t, {}, { ctx: { modelRegistry, ui, ...(kind === "headless" ? { hasUI: false } : {}) }, config, child: kind === "child" });
+      for (const [tool, line] of [...WIPE_FIELD, ...WIPE_PS]) {
+        const res = (await c.call(tool, tool === "powershell" ? { command: line } : { script: line })) as { block?: boolean; reason?: string } | undefined;
+        assert.equal(res?.block, true, `${kind} ${mode}: ${line} never runs unasked`);
+        if (mode === "no-model") assert.ok((res?.reason ?? "").length > 0, `${kind}: ${line} has a refusal reason`);
+      }
+    });
+  }
+}
