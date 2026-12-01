@@ -354,12 +354,12 @@ function leafFloors(leaf: string, env: FloorEnv): FloorHit | null {
     }
     const h = fieldLineFloors(lines[i], segs, env);
     if (h?.kind === "deny") return h;
-    found = found ?? h;
+    found = strongerHit(found, h);
   }
   if (blind && !unreadable(whole)) {
     const h = fieldLineFloors(leaf, whole, env);
     if (h?.kind === "deny") return h;
-    found = found ?? h;
+    found = strongerHit(found, h);
   }
   return found;
 }
@@ -380,7 +380,7 @@ function fieldFloors(v: unknown, key: string, env: FloorEnv, raw: boolean, depth
     for (const [k, x] of Object.entries(v)) {
       const h = fieldFloors(x, Array.isArray(v) ? key : k, env, raw, depth + 1, read);
       if (h?.kind === "deny") return h;
-      found = found ?? h;
+      found = strongerHit(found, h);
     }
   }
   return found;
@@ -418,7 +418,7 @@ function payloadFloors(tool: string, inp: Record<string, unknown>, env: FloorEnv
   for (const leaf of stringLeaves(scanned, [], 0, proseExempt)) {
     const h = leafFloors(leaf, env);
     if (h?.kind === "deny") return h;
-    found = found ?? h;
+    found = strongerHit(found, h);
   }
   return found;
 }
