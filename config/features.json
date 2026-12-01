@@ -519,7 +519,7 @@
       "purpose": "A bell right of Plan in the herdr-app Agents view opens a floating window with failing CI jobs (from scripts you configure under sidebar.watch.sources, user or overlay config only), bot PRs and your open PRs; the bell counts the items new since the window was last opened.",
       "doc": "docs/herdr.md#watch-window",
       "keys": ["sidebar.watch"],
-      "commands": ["foreman watch poll"],
+      "commands": ["foreman watch", "foreman watch poll"],
       "switch": {"key": "sidebar.watch.sources", "on": "nonempty"},
       "state": "opt-in",
       "enable": "{\"sidebar\": {\"watch\": {\"sources\": {\"github-ci\": {\"command\": \"node /path/to/examples/watch-sources/github-failed-runs.mjs --repo example-org/widgets\"}}}}}"
