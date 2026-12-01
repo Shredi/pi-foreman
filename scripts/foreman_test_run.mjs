@@ -252,7 +252,7 @@ export function lockPath(env = process.env) {
   return path.join(dir, "test-lock");
 }
 
-function pidAlive(pid) {
+export function pidAlive(pid) {
   try {
     process.kill(pid, 0);
     return true;
@@ -1212,7 +1212,12 @@ function runInner(argv, env) {
   let a = argv[0] === "--detach" ? argv.slice(1) : argv;
   if (a[0] === "--timeout") a = a.slice(2);
   const targeted = a[0] === "--targeted";
-  if (targeted || a[0] === "--light") a = a.slice(1);
+  const laneFlag = targeted ? "--targeted" : a[0] === "--light" ? "--light" : undefined;
+  if (laneFlag) a = a.slice(1);
+  if (laneFlag && a[0] === "--timeout") {
+    process.stderr.write(`foreman_test_run: --timeout goes before ${laneFlag}\n`);
+    return Promise.resolve(2);
+  }
   let cmd;
   let args;
   if (a[0] === "--exec") {
@@ -1284,6 +1289,10 @@ async function main(rawArgv, env = process.env) {
   const targeted = argv[0] === "--targeted";
   const light = argv[0] === "--light";
   if (targeted || light) argv = argv.slice(1);
+  if ((targeted || light) && argv[0] === "--timeout") {
+    process.stderr.write(`foreman_test_run: --timeout goes before ${light ? "--light" : "--targeted"}\n`);
+    return 2;
+  }
   if (light && argv[0] !== "--exec") {
     process.stderr.write("foreman_test_run: --light needs a command after --\n");
     return 2;
@@ -1423,6 +1432,7 @@ async function main(rawArgv, env = process.env) {
     }
   }
   const slotted = targeted || light;
+  const waitWhat = light ? "light test slot" : targeted ? "targeted test slot" : "test lock";
   let release = () => {};
   let holder; // the holder waited on, or the list of slot holders in targeted mode
   const maxMinutes = light ? lightSettings({ env }).maxMinutes : Number(env.FOREMAN_TEST_LOCK_MAX_MINUTES) > 0 ? Number(env.FOREMAN_TEST_LOCK_MAX_MINUTES) : 30;
@@ -1469,8 +1479,8 @@ async function main(rawArgv, env = process.env) {
         return 130;
       }
       if (e instanceof LockParked) {
-        if (e.reason === "no-progress") process.stderr.write(`foreman_test_run: gave up waiting for the test ${slotted ? "slot" : "lock"} after ${minutes(e.waitedMs)} min${e.holder && !slotted ? `; held by ${holderText(e.holder)}` : ""}\n`);
-        process.stderr.write(`foreman_test_run: still waiting for the ${light ? "light test slot" : "test lock"} (queue position ${e.position} of ${e.total}); your place is kept, run the same command again\n`);
+        if (e.reason === "no-progress") process.stderr.write(`foreman_test_run: gave up waiting for the ${waitWhat} after ${minutes(e.waitedMs)} min${e.holder && !slotted ? `; held by ${holderText(e.holder)}` : ""}\n`);
+        process.stderr.write(`foreman_test_run: still waiting for the ${waitWhat} (queue position ${e.position} of ${e.total}); your place is kept, run the same command again\n`);
         return 75;
       }
       if (!(e instanceof LockWaitTimeout)) throw e;
@@ -1479,7 +1489,7 @@ async function main(rawArgv, env = process.env) {
         return 124;
       }
       const heldBy = slotted ? e.holders?.map(holderText).join("; ") : e.holder && holderText(e.holder);
-      process.stderr.write(`foreman_test_run: gave up waiting for the test ${slotted ? "slot" : "lock"} after ${minutes(e.waitedMs)} min; held by ${heldBy || "an unknown run"}\n`);
+      process.stderr.write(`foreman_test_run: gave up waiting for the ${waitWhat} after ${minutes(e.waitedMs)} min; held by ${heldBy || "an unknown run"}\n`);
       return 75;
     }
   }
