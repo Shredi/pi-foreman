@@ -107,3 +107,12 @@ test("work_report: refused outside a builder launch with parts, and for a bad ca
   assert.match(bad.text, /1 to 2/);
   assert.equal(fs.existsSync(path.join(d, "work.json")), false);
 });
+
+test("work_report: without parts the refusal says the launch asked for no part report and the builder goes on", async (t) => {
+  const d = tmp(t);
+  const r = await toolCall(t, { role: "builder", workDir: d }, { parts: all(1) });
+  assert.equal(r.isError, true);
+  assert.match(r.text, /asked for no part report/);
+  assert.match(r.text, /Go on without it/);
+  assert.doesNotMatch(r.text, /tell your parent/);
+});

@@ -101,7 +101,7 @@ import { GitDriftWatch, mainNeedsGitGuard, patchForemanGitEnv, safeOpDriftPrefli
 import { ClaudeConfigWatch } from "./claudedrift.ts";
 import { boundLedger, ensureSessionMarker, isLedgerTarget, markerPath } from "./marker.ts";
 import { filler, fromJsonText } from "./jsontext.ts";
-import { checkParts, checkWorkCall, MAX_PARTS, partsLine, PART_STATUSES, writePartsFile, writeWork, WORK_TOOL } from "./worktool.ts";
+import { checkParts, checkWorkCall, MAX_PARTS, partsLine, partsTaskLine, PART_STATUSES, writePartsFile, writeWork, WORK_TOOL } from "./worktool.ts";
 import { allowedItems, checkVerdictCall, consumeRecord, failedItemIds, FINDING_CLASSES, FINDING_KINDS, ITEM_RESULTS, itemIdOf, launchItemsLine, launchItemsOf, MAX_SUITES, PRE_PR_SUITES_LINE, SUITE_COMMAND_MAX, SUITE_RESULTS, makeRecordDir, MAX_FINDINGS, MAX_ITEMS, noToolRecord, parseItemsField, readConsumed, readContextUse, readItemsSidecar, readRecordFile, recordDir, recordOf, recordSessionDir, sweepRecords, VERDICT_FILE, VERDICT_REMINDER, VERDICT_TOOL, VERDICT_VALUES, writeContextUse, writeItemsSidecar, writeRecord, type ItemId, type VerdictItem, type VerdictRecord } from "./verdict.ts";
 import { extendSubagentDeclaration } from "./launchschema.ts";
 import { ITEM_LINE_MAX, absent, applyVariants, findItemByText, isLedgerOnlyCommand, isPermissionDeny, itemLineLength, itemLineRefusal, LEDGER_TOOL, LEDGER_TOOL_ACTIONS, ledgerHelperMode, ledgerInitContent, marksVerifierCommand, mentionsLedger, planLedgerCall, planLedgerInit, retryLedgerRun, rewriteItemText, withVItem } from "./ledgercall.ts";
@@ -5643,6 +5643,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         }
         // every review task of a single launch ends with the ids review_verdict takes (the set the tool and the binding use), after the facts the plan review added
         if (actionOf(input) === null && launchEntries(input).length === 1) for (const e of agentEntries) if (REVIEW_ROLES.includes(e.agent as string) && typeof e.task === "string") e.task = `${e.task.replace(/\s+$/, "")}\n\n${occasions.get(e) === "pre-pr" ? `${PRE_PR_SUITES_LINE}\n\n` : ""}${launchItemsLine(allowedItems(verdictItems.get(e), hsLaunch !== null))}\n`;
+        // a builder launch with `parts` tells the builder so (the role file asks for the part report only on this line)
+        if (actionOf(input) === null && launchFlags.parts && launchEntries(input).length === 1) for (const e of agentEntries) if (e.agent === "builder" && typeof e.task === "string") e.task = partsTaskLine(launchFlags.parts) + e.task;
         // R26 item 3: a reviewer launched after an open FAIL of its own checkout names the head that FAIL reviewed (its record's head lands in reviewSync); a FAIL of another checkout never counts
         await resolveCheckouts();
         if (agentEntries.some((e) => s.mem.failOpen(checkoutOfEntry(e)))) await s.reviewSync;
@@ -7776,7 +7778,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       };
       const b = launchBinding;
       if (!s.isChild || !b || b.role !== "builder" || !b.parts || !b.workDir || !fs.existsSync(b.workDir)) {
-        return refuse(`${WORK_TOOL}: this launch has no part report channel (a builder launched alone with parts, and a record folder from the foreman). Stop and tell your parent; a report in prose does not count.`, "no_channel");
+        return refuse(`${WORK_TOOL}: this launch has no part report channel (the launch asked for no part report, or the foreman has no record folder for it). Go on without it and finish with your normal report.`, "no_channel");
       }
       const c = checkWorkCall(params, b.parts);
       if ("error" in c) return refuse(c.error, "invalid");

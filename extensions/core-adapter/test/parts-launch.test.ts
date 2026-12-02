@@ -151,3 +151,11 @@ test("resume after a reload: the run that ends in the new session is part-checke
   await tick();
   assert.match(partsMessages(sent).join("\n"), /parts not done: no part report/);
 });
+
+test("a builder launch with parts carries the [pi-foreman parts] task line with the count; without parts there is none", async (t) => {
+  const withParts = await start(t, 4);
+  const task = String((withParts.a.inputOf(withParts.r.id) as { task?: unknown }).task);
+  assert.match(task, /(^|\n)\[pi-foreman parts\] this brief has 4 numbered parts: report each with work_report before you finish/);
+  const without = await start(t, null);
+  assert.doesNotMatch(String((without.a.inputOf(without.r.id) as { task?: unknown }).task), /\[pi-foreman parts\]/);
+});

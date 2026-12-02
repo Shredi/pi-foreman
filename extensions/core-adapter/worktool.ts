@@ -152,3 +152,6 @@ export function checkParts(dir: string, launchId: string, count: number, runId: 
 
 /** The line the run-end notice carries for an open check. */
 export const partsLine = (open: string): string => `parts not done: ${open}`;
+
+/** The task line of a builder launch with `parts`: it tells the builder the launch asked for a part report. */
+export const partsTaskLine = (count: number): string => `[pi-foreman parts] this brief has ${count} numbered parts: report each with ${WORK_TOOL} before you finish\n\n`;
