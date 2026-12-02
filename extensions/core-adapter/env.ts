@@ -1,4 +1,5 @@
 // Environment for core script runs and for Pi's shell tools.
+import * as os from "node:os";
 import * as path from "node:path";
 import type { GuardName } from "./toolmap.ts";
 
@@ -92,6 +93,11 @@ export function patchShellEnv(input: ShellPatchInput): void {
     delete env.MSYS2_ARG_CONV_EXCL;
   }
   Object.assign(env, msys);
+}
+
+/** The home dir the way Node's `os.homedir()` finds it: USERPROFILE on win32 (a stale HOME of a POSIX-style shell is ignored), HOME elsewhere. */
+export function homeFor(env: Env, platform: string = process.platform): string {
+  return (platform === "win32" ? env.USERPROFILE : env.HOME) || os.homedir();
 }
 
 /** Pi agent dir: PI_CODING_AGENT_DIR (tilde expanded) or ~/.pi/agent (Pi config.js getAgentDir). */

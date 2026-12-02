@@ -85,9 +85,9 @@ import { BRIDGE_PROVIDER, BridgeIsolation, bridgeAuthNotice, providersLine, isol
 import { applyLaunchModels, applyLaunchTimeouts, childCallLimitSeconds, roleModelsOf, roleTimeoutMs, rowModelOf, splitLevel, STRENGTHS } from "./launchmodel.ts";
 import { hubWorkflowDriftLines } from "./hubdrift.ts";
 import { userPromptOf } from "./review.ts";
-import { git, resolveDiffBase, ReviewFacts } from "./diffscan.ts";
+import { git, resolveDiffBase, ReviewFacts, setFactMergeBase } from "./diffscan.ts";
 import { applyFactCriticalRungs, applyResearchFloor, entryTraces, floorMarker, markedEntries, researchTraces } from "./research.ts";
-import { descendsFrom, routeFail, type HsRun, dueReasons, dueReminder, required as hsRequiredOf, findingsBlock, finishNeeds, highStakesConfig, HighStakes, HS_RISKS, launchRefusal, hsResumeRefusal, incompleteBlock, outputPathOf, reviewBaseOf, repoKeyOf, holdFacts, prRefusal, readyOverride, stakesTrace, taskLine, unrevisedRefusal } from "./highstakes.ts";
+import { descendsFrom, routeFail, type HsRun, dueReasons, dueReminder, required as hsRequiredOf, findingsBlock, finishNeeds, highStakesConfig, HighStakes, HS_RISKS, launchRefusal, hsResumeRefusal, incompleteBlock, outputPathOf, mergeBaseOf, reviewBaseOf, repoKeyOf, holdFacts, prRefusal, readyOverride, stakesTrace, taskLine, unrevisedRefusal } from "./highstakes.ts";
 import { applyOccasionOverrides, applyReviewModelRule, applySecurityRungs, cappedRung, markPolicyOverrides, missingPairWarning, planReviewerClimbs, ReviewerFails, type ReviewerClimb, type ReviewPin } from "./reviewerclimb.ts";
 import type { RoleResolution } from "./roles.ts";
 import { recordNodePath } from "./nodepath.ts";
@@ -1343,6 +1343,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       overridden: new Map(),
     };
     sessions.set(id, s);
+    setFactBase(s);
     // the session's scratch location goes in the step that sets `owned.childScratchRoot`; the foreman removes lanes older than 7 days, in the worktree base and under the temp folder
     const applyScratchBase = (): void => {
       s.scratchWt = scratchWtNow;
@@ -2412,6 +2413,14 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
 
   function sessionFor(ctx: ExtensionContext): Session | undefined {
     return sessions.get(ctx.sessionManager.getSessionId());
+  }
+
+  /** diffscan.ts: signature and removed facts cover only declarations present at the merge base with the configured or default base branch. */
+  function setFactBase(s: Session): void {
+    setFactMergeBase((dir) => {
+      const configured = get(s.config.config, "safety.ops.baseBranch");
+      return mergeBaseOf((args) => git(dir, args), typeof configured === "string" ? configured : null);
+    });
   }
 
   async function ensureSession(ctx: ExtensionContext): Promise<Session> {
@@ -5384,6 +5393,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         if (drift) return drift;
         s.gitDrift.snapshot(ctx.cwd, os.homedir());
         // Frugal-roles D5: base for the review diff at a builder launch, diff facts into a reviewer's task.
+        setFactBase(s);
         reviewFacts.mergeBase = (dir) => {
           const configured = get(s.config.config, "safety.ops.baseBranch");
           return reviewBaseOf(dir, { baseBranch: typeof configured === "string" ? configured : null });
@@ -7431,7 +7441,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     activeRuns: (id) => sessions.get(id)?.activeRuns.size ?? 0,
     session: async (ctx) => {
       const s = await ensureSession(ctx);
-      return { id: s.id, isChild: s.isChild, cwd: s.cwd, reviewRounds: () => closeLines(s.agentDir, s.usage.line.foremanSession), config: () => s.config.config, trace: (r) => s.trace?.emit(r), markCause: () => void (s.turn.cause = "close"), ceremonyNote: () => closeCeremonyNote(s), watchedPrs: () => s.prWatches.numbers(), refreshWatched: () => s.prWatches.refresh(), mergedPr: () => (process.env[HANDOFF_DIR_ENV]?.trim() ? s.prWatches.mergedPrs().at(-1)?.n ?? null : null), mergedOwn: (n) => s.prWatches.mergedOwn(n), selfFinish: async (c, req) => {
+      return { id: s.id, isChild: s.isChild, cwd: s.cwd, reviewRounds: () => closeLines(s.agentDir, s.usage.line.foremanSession), config: () => s.config.config, trace: (r) => s.trace?.emit(r), markCause: () => void (s.turn.cause = "close"), ceremonyNote: () => closeCeremonyNote(s), watchedPrs: () => s.prWatches.numbers(), prTrackerOff: () => !prFeedOn(s) || s.prWatches.trackerIsDown(), refreshWatched: () => s.prWatches.refresh(), mergedPr: () => (process.env[HANDOFF_DIR_ENV]?.trim() ? s.prWatches.mergedPrs().at(-1)?.n ?? null : null), mergedOwn: (n) => s.prWatches.mergedOwn(n), selfFinish: async (c, req) => {
         const handoff = process.env[HANDOFF_DIR_ENV]?.trim() ?? "";
         const py = pyPath(s);
         const script = path.join(PKG_ROOT, "scripts", "foreman_close.py");
@@ -8069,11 +8079,13 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           // the served URL (UI lines only, never a tool result); null keeps today's file link
           const url = "path" in page ? await pageLinks.url(page.path, "dir", await pagesConfigOf(s)) : null;
           ctx.ui.notify(`${ownerSummary(plan.markdown)}\n${url ? planPageLineServed(page, url) : planPageLineOf(page)}\n\n${planSummary(plan.markdown, plan.rel, plan.hash)}${reviewed ? `\n${reviewed}` : ""}`, "info");
+          const planDetail = [...ownerSummary(plan.markdown).split("\n"), "", `File: ${plan.rel}`, ""];
           const spec: DialogSpec = {
             ask: `Approve the plan for ${plan.topic}?`,
             summary: "Builders start only after you approve. Read the plan page first.",
             facts: [["Plan", planSummary(plan.markdown, plan.rel, plan.hash).split("\n")[0].replace(/^Plan:\s*(?:Plan:\s*)?/i, "")], ["Version", hash8], ["Review", reviewFact]],
-            ...("path" in page ? { links: [{ label: "Plan page", path: page.path, text: "open the plan page", kind: "page" as const, ...(url ? { url } : {}) }], detail: [url ? "The page is served by this machine's page server." : "The page is a path on this session's machine."] } : { detail: [`Plan page: not available (${page.reason})`] }),
+            // the Summary section the owner approves, and the plan file; the page link (or the reason it is missing) follows
+            ...("path" in page ? { links: [{ label: "Plan page", path: page.path, text: "open the plan page", kind: "page" as const, ...(url ? { url } : {}) }], detail: [...planDetail, url ? "The page is served by this machine's page server." : "The page is a path on this session's machine."] } : { detail: [...planDetail, `Plan page: not available (${page.reason})`] }),
             answers: "revise: you say what to change   reject: the work stops   approve: builders start",
           };
           answer = await withBlockedOn(herdrEvents, BLOCK_CHECKPOINT, cleanDialogText(spec.ask), () => shapedSelect(ctx.ui, ctx.mode, spec, [...CHECKPOINT_CHOICES], { signal }), { tool: CHECKPOINT_TOOL, path: plan.path });

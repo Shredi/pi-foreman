@@ -225,6 +225,8 @@ export interface CloseDeps {
   setTimer?: (fn: () => void, ms: number) => () => void;
   /** Numbers of the PRs this session still watches (not merged or closed); the close is refused while any is left. */
   watchedPrs?: () => number[];
+  /** True when no PR tracker runs on this host (the PR feed is off, or the last store read was `down`): a watch then cannot refuse the close. */
+  prTrackerOff?: () => boolean;
   /** One fresh pr_status per watched PR; a merged or closed one ends its watch. Awaited before a close refuses on a watch. */
   refreshWatched?: () => Promise<void>;
   /** The checks of the self-finish (after the report and markClosed); the lines for result.md and the parent, and the last step (detached cleanup). */
@@ -430,7 +432,8 @@ export class CloseFlow {
       return true;
     }
     const prs = this.d.watchedPrs?.() ?? [];
-    if (prs.length > 0) {
+    if (prs.length > 0 && this.d.prTrackerOff?.()) this.d.trace({ event: "close", cause: source, decision: "pr_watch_skipped", prs: prs.length });
+    else if (prs.length > 0) {
       this.refuse(`PR #${prs.join(", #")} ${PR_WATCHED_REASON}`, source, replyTo);
       return true;
     }
