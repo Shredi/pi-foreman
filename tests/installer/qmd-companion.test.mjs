@@ -1,7 +1,7 @@
 // D282: with the memory add-on, setup installs the pinned qmd globally with npm install scripts off, unless qmd is on PATH;
 // a failed install is reported and setup goes on. A fake `npm` first on PATH records the call (the hermetic shim would refuse it).
 import "./_hermetic-env.mjs";
-import { test } from "node:test";
+import { test, after } from "node:test";
 import "./_sandbox-home.mjs";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
@@ -18,8 +18,15 @@ const FOREMAN = "git:github.com/Shredi/pi-foreman";
 const PIN = "@tobilu/qmd@2.9.0";
 const skip = process.platform === "win32" ? "fake npm is a shell script" : false;
 
+/** Temp dirs this file made; removed when the file ends. */
+const made = [];
+after(() => {
+  for (const d of made) fs.rmSync(d, { recursive: true, force: true });
+});
+
 function fresh({ qmdOnPath = false } = {}) {
   const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pf-qmd-")));
+  made.push(base);
   const agentDir = path.join(base, "agent");
   const cwd = path.join(base, "project");
   const home = path.join(base, "home");

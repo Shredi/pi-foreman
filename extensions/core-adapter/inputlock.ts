@@ -95,20 +95,35 @@ function deepFreeze(v: unknown, seen = new Set<unknown>()): void {
   Object.freeze(v);
 }
 
-/** Lock the fields the decision read: non-writable, non-configurable, values deep-frozen. Idempotent. Fields it did not read stay writable. */
-export function lockInput(tool: string, input: unknown, snap?: InputSnapshot | null): void {
+/**
+ * Lock the fields the decision read: non-writable, non-configurable, values deep-frozen. Idempotent. Fields it did not read stay writable.
+ * Returns the first field it could not lock (a sealed or non-configurable field that is still writable is locked by redefining it non-writable;
+ * a field that is already non-writable with another value cannot be fixed), or null: the caller blocks the call then.
+ */
+export function lockInput(tool: string, input: unknown, snap?: InputSnapshot | null): string | null {
   const o = asRecord(input);
-  if (!o) return;
+  if (!o) return null;
   for (const k of lockedFields(tool, o)) {
     const d = Object.getOwnPropertyDescriptor(o, k);
-    if (!d || d.configurable === false || !("value" in d)) continue;
+    if (!d) continue;
+    if (!("value" in d)) return k;
     // the gate's lock uses the value it checked (snapshot, never a re-read); the later lock, after the handler's rewrites, the current data value
     const value = snap && snap.values.has(k) ? snap.values.get(k) : d.value;
+    // already locked with the checked value: nothing to do
+    if (d.writable === false && d.configurable === false && isDeepStrictEqual(d.value, value)) {
+      deepFreeze(d.value);
+      continue;
+    }
     deepFreeze(value);
-    Object.defineProperty(o, k, { value, writable: false, configurable: false, enumerable: true });
+    try {
+      Object.defineProperty(o, k, { value, writable: false, configurable: false, enumerable: true });
+    } catch {
+      return k;
+    }
   }
-  // a tool whose every field is read gets no new field either
-  if (!SHELL_TOOLS.has(tool)) Object.preventExtensions(o);
+  // a tool whose every field is read gets no new field either; bash is left open: the harness adds the child `timeout` after the gate (an unread field)
+  if (tool !== "bash") Object.preventExtensions(o);
+  return null;
 }
 
 /** The snapshot of a call, by its input object: the gate's, read again at the start of the second handler (a handler between the two could change a rewritten tool's input). */

@@ -4183,7 +4183,10 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     if (decided) return decided;
     const changed = changedField(snap);
     if (changed !== null) return { block: true as const, reason: changedText(changed) };
-    if (!REWRITTEN_TOOLS.has(event.toolName)) lockInput(event.toolName, event.input, snap);
+    if (!REWRITTEN_TOOLS.has(event.toolName)) {
+      const unlocked = lockInput(event.toolName, event.input, snap);
+      if (unlocked !== null) return { block: true as const, reason: changedText(unlocked) };
+    }
     return undefined;
   });
   const gateDecision = async (event: ToolCallEvent, ctx: ExtensionContext) => {
@@ -4193,7 +4196,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     // Role tool denial (roledeny.ts) and MCP scope (mcpscope.ts, r68) only block and run before the gate, so a refusal never becomes an ask or a review answer:
     // a child's tool matching roles.<role>.denyTools, or an mcp__ call outside roles.<role>.mcp (and the launch's mcp, codemode inner calls included).
     if (process.env.PI_SUBAGENT_CHILD === "1") {
-      const msg = roleToolDenied(gs ? get(gs.config.config, "roles") : undefined, launchBinding?.role, event.toolName, (tool) => mcpChild?.callBlock(tool) === undefined);
+      const msg = roleToolDenied(gs ? get(gs.config.config, "roles") : undefined, launchBinding?.role, event.toolName, (tool) => (mcpChild ? mcpChild.callBlock(tool) === undefined : false));
       if (msg) {
         gs?.trace?.emit({ event: "guard", guard: "role_tool_denied", toolFamily: event.toolName, decision: "blocked", reason: "role_tool_denied" });
         return { block: true as const, reason: `pi-foreman: ${msg}.` };
@@ -5761,7 +5764,10 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       if (typeof command === "string") writeOpenCommand(process.env[SCRATCH_ENV]!, { toolCallId: event.toolCallId, command, startedAt: Date.now() });
     }
     // D279: the call runs from here (this is the handler's only exit, after the last input write, bindLaunch's included): what runs is what was checked
-    if (!res) lockInput(event.toolName, event.input);
+    if (!res) {
+      const unlocked = lockInput(event.toolName, event.input);
+      if (unlocked !== null) return { block: true as const, reason: changedText(unlocked) };
+    }
     return res;
   });
 
