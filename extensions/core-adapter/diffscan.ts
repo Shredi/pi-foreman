@@ -336,8 +336,10 @@ async function keysAtMergeBase(cwd: string, mb: string, files: string[]): Promis
   for (let i = 0; i < parts.length; ) {
     const code = parts[i++];
     if (!code) continue;
-    if (code[0] === "R" || code[0] === "C") oldOf.set(parts[i + 1], parts[i]), (i += 2);
-    else i += 1;
+    if (code[0] === "R" || code[0] === "C") {
+      oldOf.set(parts[i + 1], parts[i]);
+      i += 2;
+    } else i += 1;
   }
   await Promise.all(
     files.map(async (f) => {
