@@ -4261,8 +4261,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         const shellWrite = await shellWriteBlock(ctx, event.toolName === "powershell" ? "powershell" : "bash", event.input as Record<string, unknown>);
         if (shellWrite) return shellWrite;
       }
-      // the judge step of a judge-first danger: also the second look after a protected-target check allowed the call (`noReads`: a protected host match shows the command runs elsewhere)
-      const judgeDanger = async (danger: { name: string; reason: string }, dangers: string[] | undefined, noReads: boolean) => {
+      // the judge step of a judge-first danger: also the second look after a protected-target check allowed the call (both get file reads)
+      const judgeDanger = async (danger: { name: string; reason: string }, dangers: string[] | undefined) => {
         const cause = `${danger.name}: ${danger.reason}`;
         const facts = reviewGitFacts(ctx.cwd);
         const ownerMessage = (gateOwnerMessages.get(gs.id) ?? [])[0];
@@ -4272,8 +4272,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         const withhold = labels.some((n) => WITHHELD.has(n));
         // the judge reads the call first: a clear runs it; an owner answer naming one of six classes asks the owner (a child asks its parent); a refuse, an
         // unsure, an invalid answer and every failure refuse the call with the reason, nobody is asked
-        // file reads: not for the withheld kinds (the judge sees no task text for them on purpose), not for a call on another machine (its paths live there; `noReads`: a protected host matched); a child adds its own output and scratch dirs
-        const { readScope, declared } = declaredFor(labels, noReads, () => judgeReadScope({ cwd: ctx.cwd, worktree: workspaceOf(ctx.cwd).root, ...(gs.isChild && roots?.out ? { out: roots.out } : {}), ...(gs.isChild && roots?.scratch[0] ? { scratch: roots.scratch[0] } : {}), agentDir: gs.agentDir, home: os.homedir(), platform, config: gs.config.config as never, ...(roots ? { readRoots: readRootsOfGate(roots), install: roots.install, writeRoots: [roots.worktree, ...roots.scratch, ...(roots.out ? [roots.out] : [])] } : {}) }), workspaceOf(ctx.cwd).root);
+        // file reads: not for the withheld kinds (the judge sees no task text for them on purpose); a call on another machine or in a container may read the local files it names (the judge is told the read shows the local copy); a child adds its own output and scratch dirs
+        const { readScope, declared } = declaredFor(labels, false, () => judgeReadScope({ cwd: ctx.cwd, worktree: workspaceOf(ctx.cwd).root, ...(gs.isChild && roots?.out ? { out: roots.out } : {}), ...(gs.isChild && roots?.scratch[0] ? { scratch: roots.scratch[0] } : {}), agentDir: gs.agentDir, home: os.homedir(), platform, config: gs.config.config as never, ...(roots ? { readRoots: readRootsOfGate(roots), install: roots.install, writeRoots: [roots.worktree, ...roots.scratch, ...(roots.out ? [roots.out] : [])] } : {}) }), workspaceOf(ctx.cwd).root);
         const judged = await rt.classifier.judge(
           { tool: event.toolName, payload, reason: cause, ...(dangers ? { labels: dangers } : {}), kind, role, cwd: ctx.cwd, worktree: workspaceOf(ctx.cwd).root, defaultBranch: facts.defaultBranch, currentBranch: facts.branch, protectedBranches: [...protectedSet(floorEnvOf(gs, ctx.cwd, sessionDirOf(ctx)))], ...(ownerMessage ? { ownerMessage } : {}), ...(gs.isChild && roots ? { childDirs: { ...(roots.out ? { out: roots.out } : {}), ...(roots.scratch[0] ? { scratch: roots.scratch[0] } : {}) } } : {}), ...(launchTask !== undefined ? { launchTask } : {}), ...(withhold ? { withhold } : {}), ...(readScope ? { readScope } : {}), ...(declared.length ? { declared } : {}), ...(resolved.allow.length ? { allow: resolved.allow.map((a) => ({ id: a.id, text: a.text, hash: a.hash })) } : {}) },
           {
@@ -4281,6 +4281,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
             recordUsage: (m: unknown) => appendUsage(gs.usage.file, usageLine({ ...gs.usage.line, role: CLASSIFIER_ROLE, launchId: null, kind: "foreman" }, m as never)),
             trace: (t: { decision: string; entry: string; cached: boolean; latencyMs: number }) => gs.trace?.emit({ event: "review", kind: "gate", ...t }),
             notify: (text: string) => notifyOnce(gs, ctx, "no-classifier-model", text),
+            onRetry: (reason: string) => gs.trace?.emit({ event: "judge_retry", reason }),
             ...(ctx.signal ? { signal: ctx.signal } : {}),
           },
         );
@@ -4323,6 +4324,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
               registry: ctx.modelRegistry as never, config: gs.config.config as never, provider: ctx.model?.provider, log: rt.log,
               recordUsage: (u) => appendUsage(gs.usage.file, usageLine({ ...gs.usage.line, role: CLASSIFIER_ROLE, launchId: null, kind: "foreman" }, u as never)),
               notify: (text) => notifyOnce(gs, ctx, "no-classifier-model", text),
+              onRetry: (reason) => gs.trace?.emit({ event: "judge_retry", reason }),
               match: m, task: task.slice(0, 800), denyEntries: resolved.prose.deny.map((e) => ({ id: e.id, text: e.text })), checkMode, version: resolved.version, away,
             },
           );
@@ -4335,10 +4337,10 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
             ...(v.accepted === "deny" && v.entry ? { entry: v.entry } : {}),
           });
           if (v.accepted === "allow") {
-            // the line carries a judge-first danger (a program the code does not know, another machine, a delete...): the protected allow is one step, the main judge decides the rest with the fixed limits (reads off: a protected host shows the command runs elsewhere)
+            // the line carries a judge-first danger (a program the code does not know, another machine, a delete...): the protected allow is one step, the main judge decides the rest with the fixed limits (reads on, as for any judge call)
             if (!out.danger) return allowed(rule, "protected", rule, false, v.reason);
             note("protected", "allow", rule, v.reason);
-            return await judgeDanger(out.danger, out.dangers, true);
+            return await judgeDanger(out.danger, out.dangers);
           }
           if (v.accepted === "deny" && v.entry) return denied(`${rule};classifier.deny:${v.entry}`, "protected", denyText(v.entry, resolved.prose.deny.find((e) => e.id === v.entry)?.text ?? ""));
           if (v.accepted === "refuse") return refused(rule, "protected", `pi-foreman: refused: ${named} is protected and the check did not allow this call (${v.cause ?? "refused"}): ${v.reason || "no reason given"} Nobody is asked. Rewrite the call as plain commands the gate can read, or report it to the foreman.`, v.cause && PROTECTED_COUNTED_CAUSES.has(v.cause) ? "protected-refused" : null);
@@ -4365,7 +4367,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       const danger = out.danger;
       // nothing decided and nothing on the judge-first list: the call runs
       if (!danger) return allowed("no-rule", "mode", "mode:no-rule");
-      return await judgeDanger(danger, out.dangers, false);
+      return await judgeDanger(danger, out.dangers);
     } catch (e) {
       const reason = `pi-foreman: the permission gate failed (${e instanceof Error ? e.message : String(e)}), so the call is denied. Report this to the user.`;
       note("floor", "deny", "gate-error", reason);
@@ -5751,7 +5753,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       // R12 item 9: a needs-attention notice for a run that ended is no longer displayed
       const hidden = s && !s.isChild ? hideStaleNotice(s.attention, event.message) : null;
       if (hidden) return { message: hidden };
-      // D18: the open-tool signal shows once per run and tool call; a repeat is hidden (the context filter drops it too)
+      // D18: the open-tool signal shows once per run and tool and window (OPEN_NOTICE_WINDOW_MS); a repeat is hidden (the context filter drops it too)
       const ev = s && !s.isChild ? noticeEvent(event.message) : null;
       if (s && ev && isRepeatOpenNotice(s.attention, ev)) {
         s.trace?.emit({ event: "notify_deduped", reason: "tool_open_repeat", runId: ev.runId });
@@ -5768,6 +5770,12 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         const patterns = Array.isArray(cfg) ? cfg.filter((x): x is string => typeof x === "string") : DEFAULT_LONG_COMMANDS;
         const pattern = open && open.toolCallId === ev.toolCallId ? isLongCommand(open.command, patterns) : null;
         const trimmed = trimNoticeMessage(event.message, { hasCommandController });
+        // the test_run tool is a known long call by its name (the child writes an open-command record for bash only)
+        if (ev.currentTool === "test_run") {
+          if (typeof ev.toolCallId === "string") s.attention.suppress(runId, ev.toolCallId);
+          s.trace?.emit({ event: "attention_suppressed", reason: "long_command", rule: "test_run", runId });
+          return { message: { ...((trimmed ?? event.message) as object), display: false } as typeof event.message };
+        }
         if (pattern && open) {
           s.attention.suppress(runId, String(ev.toolCallId));
           s.trace?.emit({ event: "attention_suppressed", reason: "long_command", rule: pattern, ms: Date.now() - open.startedAt, runId });

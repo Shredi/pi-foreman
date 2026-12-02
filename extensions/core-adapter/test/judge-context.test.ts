@@ -82,10 +82,10 @@ test("withhold: no launch task text in the request, the block says so, a model t
   assert.equal(WITHHELD_TEXT, "(not shown for this kind of call)");
 });
 
-test("the withheld labels are the two unknown-target labels; a remote call sends the task and gets no reads", () => {
-  // remote-asks: danger-remote and danger-remote-command left WITHHELD (the task text is sent for a call on another machine) and stay in NO_READS
+test("the withheld labels are the two unknown-target labels; NO_READS is exactly them (a remote call sends the task and may read)", () => {
+  // D270: danger-remote and danger-remote-command are no longer in NO_READS
   assert.deepEqual([...WITHHELD].sort(), ["danger-delete-unknown-target", "danger-unknown-write-target"]);
-  assert.deepEqual([...NO_READS].sort(), ["danger-delete-unknown-target", "danger-remote", "danger-remote-command", "danger-unknown-write-target"]);
+  assert.deepEqual([...NO_READS].sort(), ["danger-delete-unknown-target", "danger-unknown-write-target"]);
 });
 
 test("injection fencing: a task with an end marker and the nonce stays inside its fence; the system text carries the never-lifts sentence", () => {

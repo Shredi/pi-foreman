@@ -59,7 +59,7 @@ function readDeclared(abs: string, scope: JudgeReadScope, worktreeReal: string):
 }
 
 /**
- * The read scope and declared tasks of one judge call: no scope (and none declared) when a label of the call is a no-reads kind (withheld or another machine),
+ * The read scope and declared tasks of one judge call: no scope (and none declared) when a label of the call is a no-reads kind (withheld),
  * `noReads` is set, or `makeScope` gives none (`gate.judgeReads: false`).
  */
 export function declaredFor(labels: readonly string[], noReads: boolean, makeScope: () => JudgeReadScope | undefined, worktree: string): { readScope: JudgeReadScope | undefined; declared: DeclaredFile[] } {

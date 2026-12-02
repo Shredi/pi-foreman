@@ -109,13 +109,13 @@ test("a trusted folder under /tmp gets no mark", { skip: win32 || !fs.existsSync
   assert.ok(typeof judgeRequestText === "function");
 });
 
-test("declaredFor: shown for a plain call; none when a NO_READS label, a withheld label, noReads or judgeReads: false", () => {
+test("declaredFor: shown for a plain call; none when a withheld label, a withheld label, noReads or judgeReads: false", () => {
   fs.writeFileSync(path.join(wt, "justfile"), "check:\n  true\n");
   const make = () => judgeReadScope({ cwd: wt, worktree: wt, agentDir: agent, home, config: {} });
   const ok = declaredFor(["danger-inline-code"], false, make, wt);
   assert.ok(ok.readScope);
   assert.deepEqual(ok.declared.map((d) => d.path), ["justfile"]);
-  for (const [labels, noReads] of [[["danger-remote"], false], [["danger-remote-command"], false], [["danger-delete-unknown-target"], false], [["danger-unknown-write-target"], false], [["danger-inline-code", "danger-remote"], false], [["danger-inline-code"], true]] as const) {
+  for (const [labels, noReads] of [[["danger-delete-unknown-target"], false], [["danger-unknown-write-target"], false], [["danger-inline-code", "danger-delete-unknown-target"], false], [["danger-inline-code"], true]] as const) {
     let made = false;
     const r = declaredFor(labels, noReads, () => ((made = true), make()), wt);
     assert.equal(r.readScope, undefined, labels.join());

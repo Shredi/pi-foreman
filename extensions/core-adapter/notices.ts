@@ -5,10 +5,14 @@
 
 import { strOf, strRaw } from "./strof.ts";
 
+/** One open-tool notice per run and tool in this window (the runner's own notice point is 240 s). */
+export const OPEN_NOTICE_WINDOW_MS = 240_000;
+
 export class AttentionNotices {
   private readonly seen = new Set<string>();
   private readonly ended = new Set<string>();
   private readonly hidden = new Set<string>();
+  private readonly openAt = new Map<string, number>();
 
   /** `runId:toolCallId` of long-command notices that were hidden (opencommand.ts, `ceremony.longCommands`). */
   get suppressed(): ReadonlySet<string> {
@@ -30,14 +34,15 @@ export class AttentionNotices {
   }
 
   /**
-   * Latch of the open-tool signal (`tool_open_threshold`): true the first time for a run and tool call, false for every repeat
-   * (the same event on a second channel, or delivered again). Without a toolCallId there is nothing to latch: always true.
+   * Latch of the open-tool signal (`tool_open_threshold`): true when no signal for this run and tool was admitted in the last
+   * OPEN_NOTICE_WINDOW_MS (then it records `now`), false for a repeat inside the window (the same event on a second channel, delivered
+   * again, or a second long call of the same tool). The call id does not decide: a signal without one is latched like any other.
    */
-  openOnce(runId: string, toolCallId: unknown): boolean {
-    if (typeof toolCallId !== "string" || !toolCallId) return true;
-    const key = `${runId}:${toolCallId}:tool_open_threshold`;
-    if (this.seen.has(key)) return false;
-    this.seen.add(key);
+  openOnce(runId: string, tool: unknown, now: number = Date.now()): boolean {
+    const key = `${runId}:${typeof tool === "string" && tool ? tool : "?"}`;
+    const last = this.openAt.get(key);
+    if (last !== undefined && now - last < OPEN_NOTICE_WINDOW_MS) return false;
+    this.openAt.set(key, now);
     return true;
   }
 
@@ -55,11 +60,14 @@ const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 
 
 /**
  * Model-context filter: of several `subagent_control_notice` messages for one open tool call
- * ("bash open for 240s", same run + toolCallId + reason) only the first stays. Notices without a
- * toolCallId, and every other message, pass untouched. Null when nothing was dropped.
+ * ("bash open for 240s", same run + toolCallId + reason) only the first stays. Of the open-tool signals (`tool_open_threshold`) of one run
+ * and tool only the first stays, and a later one whose message timestamp lies within OPEN_NOTICE_WINDOW_MS of the kept one is dropped
+ * (a later one outside the window is kept and starts a new window). A notice without a numeric timestamp is never windowed and starts no window.
+ * Every other message passes untouched. Null when nothing was dropped.
  */
 export function dedupeToolCallNotices<M>(messages: readonly M[]): { messages: M[]; dropped: number } | null {
   const seen = new Set<string>();
+  const windowStart = new Map<string, number>();
   const out: M[] = [];
   for (const m of messages) {
     const ev = isObj(m) && m.role === "custom" && m.customType === "subagent_control_notice" && isObj(m.details) && isObj(m.details.event) ? m.details.event : null;
@@ -67,6 +75,13 @@ export function dedupeToolCallNotices<M>(messages: readonly M[]): { messages: M[
       const key = `${ev.runId}:${strOf(ev.reason)}:${strRaw(ev.toolCallId)}`;
       if (seen.has(key)) continue;
       seen.add(key);
+    }
+    const at = ev && ev.reason === "tool_open_threshold" && typeof ev.runId === "string" && isObj(m) && typeof m.timestamp === "number" && Number.isFinite(m.timestamp) ? m.timestamp : null;
+    if (ev && at !== null) {
+      const wkey = `${ev.runId}:${typeof ev.currentTool === "string" && ev.currentTool ? ev.currentTool : "?"}`;
+      const start = windowStart.get(wkey);
+      if (start !== undefined && at - start < OPEN_NOTICE_WINDOW_MS) continue;
+      windowStart.set(wkey, at);
     }
     out.push(m);
   }
@@ -146,9 +161,9 @@ export function trimNoticeMessage<M>(m: M, opts: { hasCommandController: boolean
   return { ...msg, content, details: { ...details, noticeText } } as unknown as M;
 }
 
-/** True when the notice is a repeat of an open-tool signal already seen for its run and tool call (latches the first one). */
+/** True when the notice is a repeat of an open-tool signal already seen for its run and tool within the window (latches the first one). */
 export function isRepeatOpenNotice(att: AttentionNotices, ev: Record<string, unknown>): boolean {
-  return ev.reason === "tool_open_threshold" && typeof ev.runId === "string" && !att.openOnce(ev.runId, ev.toolCallId);
+  return ev.reason === "tool_open_threshold" && typeof ev.runId === "string" && !att.openOnce(ev.runId, ev.currentTool);
 }
 
 /**

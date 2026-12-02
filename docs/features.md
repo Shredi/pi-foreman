@@ -449,7 +449,7 @@ No config key.
 | `fanout.max` | `3` | any layer |
 | `ceremony.launchWait` | `"detach"` | tighten-only (toward block; tightest first: block, detach) |
 | `ceremony.dedupeNotify` | `true` | tighten-only (only true is accepted) |
-| `ceremony.longCommands` | `["npm test", "npm run test", "npx vitest", "npx jest", "node --test", "pytest", "python -m unittest", "python -m pytest", "cargo test", "go test", "mvn test", "gradle test", "dotnet test", "make test", "pnpm test", "yarn test"]` | any layer |
+| `ceremony.longCommands` | `["npm test", "npm run test", "npx vitest", "npx jest", "node --test", "pytest", "python -m unittest", "python -m pytest", "cargo test", "go test", "mvn test", "gradle test", "dotnet test", "make test", "pnpm test", "yarn test", "foreman test-run", "(?:\\S*/)?bin/foreman test-run"]` | any layer |
 
 ### waits
 
@@ -893,7 +893,7 @@ No config key.
 | Key | Default | Layer |
 |---|---|---|
 | `gate.mode` | unset | not in project/session (user or overlay config only) |
-| `gate.reviewTimeoutMs` | `15000` | tighten-only (lower only, minimum 100) |
+| `gate.reviewTimeoutMs` | `60000` | tighten-only (lower only, minimum 100) |
 | `gate.readClear` | unset | any layer |
 | `gate.readonlyClear` | unset | any layer |
 | `gate.judgeReads` | `true` | tighten-only (only false is accepted) |
