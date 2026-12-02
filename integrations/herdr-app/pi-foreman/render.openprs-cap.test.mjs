@@ -5,6 +5,7 @@ import { register } from "node:module";
 register("./stubs-hooks.mjs", import.meta.url);
 const stubs = await import("./stubs.mjs");
 const { default: Mod } = await import("./main.js");
+const { asWatch } = await import("./watchhelp.mjs");
 const { parseRadarDoc, openPrGroups } = await import("./model.js");
 
 // `prs` open PRs over `repos` repositories (example names), each with a page address unless `withUrl` is false.
@@ -30,7 +31,7 @@ function mod(openPrs) {
   m.changed = {}; m.feed = []; m.folded = new Set(); m.vp = { width: 1200, height: 900 };
   m.radar = new Map([["local", { ok: true, tree: [], openPrs, openPrsAt: Date.now(), tried: Date.now() }]]);
   m.busy = new Map(); m.recs = new Map(); m.childPi = new Set(); m.poll = () => {};
-  return m;
+  return asWatch(m);
 }
 
 const walk = (el, out = []) => {

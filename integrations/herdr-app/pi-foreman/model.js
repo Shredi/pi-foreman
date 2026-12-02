@@ -170,7 +170,7 @@ function normOpenPrs(raw) {
     out.push({
       number: p.number, checks: jobs.filter((j) => !j.phase).map((j) => j.state), jobs, url: isSafeHttpsUrl(p.url) ? p.url : "", repo: str(p.repo),
       state: str(p.state), headRepo: str(p.headRepo), ...prExtras(p), ...(p.tracked === true ? { tracked: true } : {}),
-      ...(p.hiddenRepo === true ? { hiddenRepo: true } : {}),
+      ...(p.hiddenRepo === true ? { hiddenRepo: true } : {}), ...(str(p.author) ? { author: str(p.author).slice(0, 60) } : {}),
     });
   }
   return out;
@@ -262,7 +262,10 @@ export function parseRadarDoc(text, machine = null) {
   const trackedAt = typeof doc.trackedAt === "string" ? Date.parse(doc.trackedAt) : NaN;
   const trackedN = Number.isInteger(doc.trackedN) && doc.trackedN > 0 ? doc.trackedN : 0;
   const strip = machine ? null : parseStrip(doc.strip); // only this computer's strip is drawn
-  return { nodes, openPrs, ...(Number.isFinite(at) ? { openPrsAt: at } : {}), ...(trackedN ? { trackedN } : {}), ...(doc.trackedOff === true ? { trackedOff: true } : {}), ...(Number.isFinite(trackedAt) ? { trackedAt } : {}), ...(strip ? { strip } : {}) };
+  const watch = normWatch(doc.watch);
+  const watchSources = int(doc.watchSources) > 0 ? doc.watchSources : 0;
+  const prAuthors = (Array.isArray(doc.prAuthors) ? doc.prAuthors : []).filter((a) => typeof a === "string" && a.trim()).slice(0, 50).map((a) => a.slice(0, 80));
+  return { nodes, openPrs, ...(Object.keys(watch).length ? { watch } : {}), ...(watchSources ? { watchSources } : {}), ...(prAuthors.length ? { prAuthors } : {}), ...(Number.isFinite(at) ? { openPrsAt: at } : {}), ...(trackedN ? { trackedN } : {}), ...(doc.trackedOff === true ? { trackedOff: true } : {}), ...(Number.isFinite(trackedAt) ? { trackedAt } : {}), ...(strip ? { strip } : {}) };
 }
 
 /** The root nodes of the radar document, normalized; [] for anything else. */
@@ -1060,7 +1063,7 @@ const feedKey = (p) => {
 const hostOfEntry = (p) => hostOf(p.url) || hostOf(p.repo);
 const gap = (v) => v === undefined || v === null || v === "";
 // Plain fields a later copy fills in where the first entry has none
-const FILL = ["url", "repo", "headRepo", "title", "bodyText", "branch", "baseRef", "state", "mergeable", "head", "mergeState"];
+const FILL = ["url", "repo", "headRepo", "author", "title", "bodyText", "branch", "baseRef", "state", "mergeable", "head", "mergeState"];
 // The check block: taken as one, never mixed
 const BLOCK = ["checks", "jobs", "unsettled", "waiting", "gate", "gated", "ruled"];
 
@@ -1073,6 +1076,7 @@ function mergeEntry(first, later) {
     for (const b of BLOCK) if (later[b] !== undefined) m[b] = later[b];
   }
   if (later.hiddenRepo === true) m.hiddenRepo = true;
+  if (later.bot === true) m.bot = true;
   return m;
 }
 
@@ -1795,4 +1799,124 @@ export function agentLabel(a, clashes) {
   const tab = tabNameOf(a);
   const own = typeof a?.title === "string" ? a.title : "";
   return tab && clashes?.has(tabKey(a)) ? own || tab : tab || own;
+}
+
+// ---- watch window ----------------------------------------------------------------------------------------------
+// The data of the floating window (docs/herdr.md "Watch window"): the CI items of the watch sources, the bot PRs, the open PRs,
+// and what is new since the window was last opened. Pure functions over plain data; main.js reads and writes the shared keys.
+
+const WATCH_STATES = ["fail", "warn", "run", "info"];
+const WATCH_MAX_SOURCES = 10;
+const WATCH_MAX_ITEMS = 50;
+/** An entry of the seen list not shown for this long is dropped. */
+export const WATCH_SEEN_MS = 7 * 86400000;
+const WATCH_NAME = /^[a-z0-9._-]{1,40}$/;
+
+const clean = (v, max) => str(v).replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, max);
+
+/** The `watch` of a radar document: `{<source>: {ok, error?, items}}`, bounded and validated; {} for anything else. */
+export function normWatch(raw) {
+  const out = {};
+  if (!isObj(raw)) return out;
+  for (const [name, s] of Object.entries(raw).slice(0, WATCH_MAX_SOURCES)) {
+    if (!WATCH_NAME.test(name) || !isObj(s) || typeof s.ok !== "boolean") continue;
+    const items = [];
+    for (const i of listOf(s.items).slice(0, WATCH_MAX_ITEMS)) {
+      const id = clean(i?.id, 200), title = clean(i?.title, 120);
+      if (!id || !title) continue;
+      items.push({
+        id, title, state: WATCH_STATES.includes(i.state) ? i.state : "info", ...(isSafeHttpsUrl(i.url) ? { url: i.url } : {}),
+        ...(typeof i.time === "number" && Number.isFinite(i.time) ? { time: i.time } : {}),
+        ...(clean(i.repo, 140) ? { repo: clean(i.repo, 140) } : {}), ...(clean(i.name, 200) ? { name: clean(i.name, 200) } : {}),
+      });
+    }
+    out[name] = { ok: s.ok, ...(s.ok === false && clean(s.error, 80) ? { error: clean(s.error, 80) } : {}), items };
+  }
+  return out;
+}
+
+const botName = (s) => str(s).replace(/\[bot\]\s*$/i, "").trim().toLowerCase();
+
+/** True when the author of a feed entry is on the list `authors` (case-insensitive, a trailing "[bot]" ignored on both sides). */
+export function isBotPr(entry, authors) {
+  const a = botName(isObj(entry) ? entry.author : "");
+  return a !== "" && listOf(authors).some((x) => botName(x) === a);
+}
+
+/** The watch items of all machines as one list, `docs` = `[{machine, watch}]` in machine order (machine null = this one). An item is keyed
+ *  `w:<source>:<id>`; the same key from a later machine is dropped (the first copy wins whole). `sources`: `[{machine, source, ok, error?}]`. */
+export function mergeWatch(docs) {
+  const items = [];
+  const sources = [];
+  const seen = new Set();
+  for (const d of listOf(docs)) {
+    const machine = typeof d?.machine === "string" && d.machine ? d.machine : null;
+    for (const [source, s] of Object.entries(isObj(d?.watch) ? d.watch : {})) {
+      sources.push({ machine, source, ok: s.ok, ...(s.error ? { error: s.error } : {}) });
+      for (const i of listOf(s.items)) {
+        const key = `w:${source}:${i.id}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        items.push({ key, source, machine, ...i });
+      }
+    }
+  }
+  return { items, sources };
+}
+
+/** `pr:<repo lowercased>#<number>` of a window PR entry. */
+export const prWatchKey = (pr) => `pr:${(nameOf(pr?.repo) || str(pr?.group)).toLowerCase()}#${pr?.number}`;
+
+/** The entries the "new" rules read, from a published watch doc: `{key, red, counted, t}`. Red: a source item in state `fail`, a PR with failed
+ *  checks or a merge conflict. Counted: a red item or a bot PR. */
+export function watchEntries(doc) {
+  const out = [];
+  const keys = new Set();
+  const add = (e) => { if (!keys.has(e.key)) { keys.add(e.key); out.push(e); } };
+  for (const i of listOf(doc?.watch)) add({ key: i.key, red: i.state === "fail", counted: i.state === "fail", t: typeof i.time === "number" ? i.time : null });
+  for (const p of listOf(doc?.prs)) {
+    const d = prDotState(p);
+    const red = d.fill === "red" || d.conflict === true;
+    add({ key: prWatchKey(p), red, counted: red || p.bot === true, t: null });
+  }
+  return out;
+}
+
+/** The keys of the counted entries that are new (the table in the plan): `seen` is `{key: {t, red, last}}` or null for no list yet;
+ *  `cleared` is the set of keys seen red whose item turned not red or went away since. */
+export function newKeys(entries, seen, cleared = new Set()) {
+  const out = new Set();
+  for (const e of listOf(entries)) {
+    if (!e.counted) continue;
+    const s = isObj(seen) ? seen[e.key] : undefined;
+    const later = Number.isFinite(e.t) && isObj(s) && Number.isFinite(s.t) && e.t > s.t;
+    if (!isObj(seen) || !isObj(s) || later || (e.red && s.red !== true) || (e.red && cleared.has(e.key))) out.add(e.key);
+  }
+  return out;
+}
+
+/** The seen list after a window shows `entries` at `now`: the old entries kept (those not shown for 7 days dropped, unless `partial`: a machine
+ *  has not answered, so its entries stay), every shown entry written with `last` = now. */
+export function nextSeen(old, entries, now, partial = false) {
+  const out = {};
+  for (const [k, v] of Object.entries(isObj(old) ? old : {})) {
+    if (isObj(v) && (partial || now - num(v.last) < WATCH_SEEN_MS)) out[k] = { t: Number.isFinite(v.t) ? v.t : null, red: v.red === true, last: num(v.last) };
+  }
+  for (const e of listOf(entries)) out[e.key] = { t: Number.isFinite(e.t) ? e.t : null, red: e.red === true, last: now };
+  return out;
+}
+
+/** The map `cleared` ({key: at}) after a poll: keys a window open showed since (`seen.last` later than the clearing) are dropped; a key seen red
+ *  that is now not red is added, and so is one that went away when `complete` (every machine answered) and its source did not fail (`badSources`). */
+export function updateCleared(cleared, seen, entries, now, { complete = false, badSources = new Set() } = {}) {
+  const out = {};
+  for (const [k, at] of Object.entries(isObj(cleared) ? cleared : {})) if (!(num(seen?.[k]?.last) > at)) out[k] = at;
+  const byKey = new Map(listOf(entries).map((e) => [e.key, e]));
+  for (const [k, s] of Object.entries(isObj(seen) ? seen : {})) {
+    if (!isObj(s) || s.red !== true || k in out) continue;
+    const e = byKey.get(k);
+    const source = k.startsWith("w:") ? k.split(":")[1] : null;
+    if (e ? !e.red : complete && !(source && badSources.has(source))) out[k] = now;
+  }
+  return out;
 }

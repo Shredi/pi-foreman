@@ -116,7 +116,25 @@ export const SAMPLE = {
       pr(115, { mergeState: "blocked" }),
       // checks passed, the merge waits on two required checks the tracker names: the still ring and the card's waiting group
       pr(116, { repo: "acme/tools", mergeState: "blocked", waiting: ["security-scan", "license-check"] }),
+      // Bot PRs (authors on `prAuthors`) and a PR of the owner: the watch window's Bot PRs and Open PRs parts.
+      pr(812, { repo: "example-org/widgets", title: "chore(deps): update dependency typescript to v6", author: "renovate", url: "https://example.org/example-org/widgets/pull/812" }),
+      pr(807, { repo: "example-org/widgets", title: "Bump actions/checkout from 5 to 6", author: "dependabot[bot]", url: "https://example.org/example-org/widgets/pull/807" }),
+      pr(441, { repo: "example-org/widgets", title: "Retry the upload when the token expired", author: "sample-owner", checks: [{ n: "ci", state: "fail" }], url: "https://example.org/example-org/widgets/pull/441" }),
     ],
+    // The watch window (docs/herdr.md#watch-window): CI failures of three invented sources (one gives no answer) and the bot list. With no seen
+    // list every failing item is new, so the bell shows a count until the window is opened once.
+    watchSources: 3,
+    prAuthors: ["renovate", "dependabot"],
+    watch: {
+      "github-ci": { ok: true, items: [
+        { id: "example-org/widgets/nightly/test (windows)", title: "nightly / test (windows)", state: "fail", url: "https://example.org/example-org/widgets/actions/runs/1", time: Math.floor(Date.now() / 1000) - 14 * 60, repo: "example-org/widgets", name: "nightly / test (windows)" },
+        { id: "example-org/widgets/release/build-docs", title: "release / build-docs", state: "fail", url: "https://example.org/example-org/widgets/actions/runs/2", time: Math.floor(Date.now() / 1000) - 7200, repo: "example-org/widgets", name: "build-docs" },
+      ] },
+      zuul: { ok: true, items: [
+        { id: "acme/service/tox-py313", title: "periodic / tox-py313", state: "fail", url: "https://logs.example.org/3/", time: Math.floor(Date.now() / 1000) - 6 * 3600, repo: "acme/service", name: "tox-py313" },
+      ] },
+      "status-page": { ok: false, error: "exit 1", items: [] },
+    },
   },
 };
 

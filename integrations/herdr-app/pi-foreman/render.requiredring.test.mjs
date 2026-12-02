@@ -5,6 +5,7 @@ import { register } from "node:module";
 register("./stubs-hooks.mjs", import.meta.url);
 const stubs = await import("./stubs.mjs");
 const { default: Mod } = await import("./main.js");
+const { asWatch } = await import("./watchhelp.mjs");
 const { world } = stubs;
 
 // The required-check ring: an amber border with no fill, still, drawn by the one dot renderer; sample PR 116 is the case.
@@ -16,7 +17,7 @@ function sampleRoot() {
   world.agentOrder = [];
   const mod = Object.create(Mod.prototype);
   mod.init({}, cx);
-  return mod.render({});
+  return asWatch(mod).render({});
 }
 
 const walk = (el, out = []) => {

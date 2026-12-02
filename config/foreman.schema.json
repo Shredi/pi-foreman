@@ -486,6 +486,32 @@
               }
             }
           }
+        },
+        "watch": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "The watch window of the herdr-app sidebar (docs/herdr.md#watch-window): CI failure sources next to the open and bot pull requests. The whole block is user or overlay config only.",
+          "properties": {
+            "sources": {
+              "type": "object",
+              "maxProperties": 10,
+              "propertyNames": { "pattern": "^[a-z0-9._-]{1,40}$" },
+              "description": "Programs that print the CI items to show, by name (at most 10; one program per source). Each runs on this computer with `foreman watch poll`, with no shell, in its own process group, under its own timeout, and prints one JSON array (docs/overlays.md#watch-sources). Output is display data only.",
+              "additionalProperties": {
+                "type": "object",
+                "required": ["command"],
+                "additionalProperties": false,
+                "properties": {
+                  "command": { "type": "string", "minLength": 1, "description": "One command line, split like a POSIX shell, no shell runs. The program must lie outside the agent folder." },
+                  "seconds": { "type": "integer", "minimum": 60, "description": "Seconds between two runs of this source (default 300, minimum 60)." },
+                  "timeoutSeconds": { "type": "integer", "minimum": 5, "maximum": 120, "description": "Seconds before the run is stopped (default 30)." },
+                  "include": { "type": "array", "items": { "type": "string", "minLength": 1, "maxLength": 200 }, "maxItems": 50, "description": "Globs (* and ?, case-insensitive) over the job name, else the title; empty keeps all." },
+                  "exclude": { "type": "array", "items": { "type": "string", "minLength": 1, "maxLength": 200 }, "maxItems": 50, "description": "Globs over the job name, else the title; an item that matches is dropped (wins over include)." },
+                  "repos": { "type": "array", "items": { "type": "string", "minLength": 1, "maxLength": 200 }, "maxItems": 50, "description": "Globs over owner/name; empty keeps all; an item without a repo is kept." }
+                }
+              }
+            }
+          }
         }
       }
     },

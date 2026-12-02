@@ -5,6 +5,7 @@ import { register } from "node:module";
 register("./stubs-hooks.mjs", import.meta.url);
 const stubs = await import("./stubs.mjs");
 const { default: Mod } = await import("./main.js");
+const { asWatch } = await import("./watchhelp.mjs");
 const { parseRadarDoc, buildTree } = await import("./model.js");
 const { sess } = await import("./fixtures.mjs");
 const { world } = stubs;
@@ -78,7 +79,7 @@ test("an agent row's status age notifies the tick only when its label moves", ()
 
 test("the Open PRs header age notifies the tick only when its label moves", () => {
   reset();
-  const m = mod(radar(undefined, prs(), T0 - 4 * MIN));
+  const m = asWatch(mod(radar(undefined, prs(), T0 - 4 * MIN))); // the age moved to the watch window
   crossing(m, "updated 4m ago", "open-prs-age");
 });
 

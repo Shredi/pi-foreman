@@ -5,6 +5,7 @@ import { register } from "node:module";
 register("./stubs-hooks.mjs", import.meta.url);
 const stubs = await import("./stubs.mjs");
 const { default: Mod } = await import("./main.js");
+const { asWatch } = await import("./watchhelp.mjs");
 const { parseRadarDoc, buildTree } = await import("./model.js");
 const { sess } = await import("./fixtures.mjs");
 const { world } = stubs;
@@ -25,7 +26,7 @@ const chipOf = (out) => walk(out).filter((e) => e.kind === "HoverCard").find((c)
 
 // Row shapes: where the session with the PR sits. `top`: the listed agent t5 is joined to the node itself; `hcchild`: the node is
 // the radar twin of the live hc terminal t9 below t5 (joined by hcTerminal); `bare`: the live terminal t9 has no radar node.
-const mount = (shape, kid, feed) => {
+const mount = (shape, kid, feed, win = kid.state === "done") => {
   const kidNode = sess("k", "kid", { repo: "o/r", branch: "fix-thing", hcTerminal: "t9", ...kid });
   const roots = shape === "top" ? [kidNode] : [sess("f", "foreman-x", { hcTerminal: "t5" }, shape === "hcchild" ? [kidNode] : [])];
   const doc = parseRadarDoc(JSON.stringify({ v: 1, roots, openPrs: feed, openPrsAt: new Date().toISOString() }));
@@ -37,7 +38,7 @@ const mount = (shape, kid, feed) => {
   const m = Object.create(Mod.prototype);
   m.changed = {}; m.feed = feed; m.folded = new Set(); m.busy = new Map(); m.recs = new Map(); m.childPi = new Set(); m.poll = () => {};
   m.radar = new Map([["local", { ok: true, tree: buildTree(doc.nodes), nodes: doc.nodes, openPrs: doc.openPrs, openPrsAt: doc.openPrsAt ?? null, tried: Date.now() }]]);
-  return m;
+  return win ? asWatch(m) : m; // a done row is drawn only by the watch window now
 };
 const clickChip = async (m) => {
   world.execCalls = []; world.notices = []; world.platform = "macos"; world.execFn = () => ({ code: 0, stdout: "" });

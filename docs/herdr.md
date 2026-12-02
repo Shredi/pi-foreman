@@ -737,7 +737,7 @@ that option, the call is repeated once without it and the mod stops passing it (
 A run stopped by its timeout is no option error; the PR poll and the attach post one error notification per failure. A missing `foreman` (the program does not start: "cannot start ...: program not found" or "cannot run ...: No such file or directory") is a setup state, not a failed poll: the PR poll posts no notice for it, and the radar shows its hint.
 
 Herdr 0.1.14 runs a mod's top level once per source version, shared by all copies of the mod, so per-copy state lives in
-`init`. Four things stay app-global on purpose: the keys `pi-foreman.radar`, `pi-foreman.show`, `pi-foreman.show-pending` and `pi-foreman.filter` (it holds `{"needsMe": true}` or `{"idleHour": true}`, never both), and the Agents order.
+`init`. Seven things stay app-global on purpose: the keys `pi-foreman.radar`, `pi-foreman.show`, `pi-foreman.show-pending`, `pi-foreman.filter` (it holds `{"needsMe": true}` or `{"idleHour": true}`, never both), `pi-foreman.watch` (the list the watch window shows, written by the sidebar copy only when its content changed), `pi-foreman.watch-clock` (a heartbeat with the ages, at most once a minute) and `pi-foreman.watch-seen` (what the bell counts against, per machine; written by the window copy only), and the Agents order. The window is a second copy of the mod (props `{"view": "watch"}`); it reads the three watch keys and starts no program.
 
 ### Agent row labels
 
@@ -831,7 +831,19 @@ The Open PRs header shows an amber `stale` mark next to its age when tracked PRs
 legend card (`pr-legend`) ends with a line that explains the mark. A poll that exits non-zero raises one error notice ("Foreman PR poll failed"
 with the first stderr line); the next run that exits 0 clears it.
 
+### Watch window
+
+A bell right of the **Plan** button opens a floating window (a `window` overlay: no dimming, draggable, it stays where it was dropped and reopens at the next start until its × closes it). The window lists **CI failures** (the items of the watch sources, per source), **Bot PRs** (open PRs whose author is on `radar.openPrs.authors`, `[bot]` ignored, case-insensitive; the PRs of a `hideRepos` repository are left out) and **Open PRs** (the former sidebar section with the same rows, folding, `+N more`, age and `stale` mark; it lists every non-bot PR, also those a session line shows). The sidebar no longer has an Open PRs section; session chips stay on the session lines.
+
+The bell shows how many counted items are new since the window was last opened: quiet at 0, a red count otherwise (`99+` above 99). A counted item is a failing CI item, a PR with a failed check or a merge conflict, or a bot PR. It is new when it is not in the seen list, its `time` is later than the seen one, it turned red since it was seen, or it was seen red, went green or away and is red again. Opening the window zeroes the count and it stays at zero while the window is open; a blue dot marks the rows that were new at the open (and those that arrive while it is open). The seen list is per machine (`pi-foreman.watch-seen`).
+
+The window is a second copy of the `pi-foreman` mod (`props().view === "watch"`). The sidebar copy is the only poller: it publishes `pi-foreman.watch` (`{v, prs, watch, sources, cleared}`, only when its content changed) and `pi-foreman.watch-clock` (a heartbeat once a minute); the window reads them and starts no program. When the heartbeat is older than 3 minutes it says "sidebar not running". Every control in the window stops the mouse-down, free space drags the window. Each machine runs its own `foreman watch poll` (only where `watchSources > 0` in its radar, 30 s after the previous run); a failing run raises one notice "Foreman watch poll failed". Sources are set in user or overlay config only: see [overlays](overlays.md#watch-sources). Known limits: the memory of "green in between" is lost at an app restart; a machine with an older version sends no CI items; the herdr TUI plugin keeps its own Open PRs list.
+
+The sidebar copy also listens for the mod command `watch` (`nextCommand()`): it opens the window exactly like a bell click; unknown commands are ignored and the window copy does not listen. Bind it in `keys.json`, e.g. `"alt-w": "pi-foreman:watch"`, or run it as the app command `pi-foreman.watch`.
+
 ### Open PRs
+
+This section now lives in the [watch window](#watch-window); the sidebar does not draw it.
 
 The `openPrs` field of `foreman radar --json` is the shared open-PRs feed and the only source of PR data for the mod. It is on
 by default (`radar.openPrs.enabled: false` turns it off). It lists your open PRs (author), the open PRs with your review

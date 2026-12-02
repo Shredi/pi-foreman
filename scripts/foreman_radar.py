@@ -206,14 +206,50 @@ def config_open_prs(adir):
         return False
 
 
-def config_strip(adir):
-    """True unless sidebar.strip.enabled is false in the merged config (on by default); False on any failure."""
+WATCH_NAME_RE = re.compile(r"^[a-z0-9._-]{1,40}$")
+WATCH_MAX_SOURCES = 10
+WATCH_MAX_ITEMS = 50
+
+
+def config_sidebar(adir):
+    """One merged-config load for the radar's sidebar fields: (strip flag, number of watch sources, openPrs authors).
+    The strip flag is True unless sidebar.strip.enabled is false; any failure gives (False, 0, [])."""
     try:
         import foreman_config
-        v = (((foreman_config.load_config(agent_dir=str(adir))["config"].get("sidebar") or {}).get("strip")) or {}).get("enabled")
-        return v is not False
+        cfg = foreman_config.load_config(agent_dir=str(adir))["config"]
+        sidebar = cfg.get("sidebar") or {}
+        strip = (sidebar.get("strip") or {}).get("enabled") is not False
+        srcs = ((sidebar.get("watch") or {}).get("sources")) or {}
+        n = 0
+        if isinstance(srcs, dict):
+            for name, v in sorted(srcs.items()):
+                if n < WATCH_MAX_SOURCES and WATCH_NAME_RE.match(str(name)) and isinstance(v, dict) \
+                        and isinstance(v.get("command"), str) and v["command"].strip():
+                    n += 1
+        authors = ((cfg.get("radar") or {}).get("openPrs") or {}).get("authors")
+        authors = [a for a in authors if isinstance(a, str) and a.strip()] if isinstance(authors, list) else []
+        return strip, n, authors
     except Exception:  # noqa: BLE001 - display tool: a broken config must not stop the radar
-        return False
+        return False, 0, []
+
+
+def read_watch(adir):
+    """The watch sources (state/watch.json, written by extensions/core-adapter/watch-cli.ts): {name: {lastRun, ok, error?, items}};
+    {} when the file is missing or unusable. Display data only."""
+    d = read_json(Path(adir) / "pi-foreman" / "state" / "watch.json")
+    if not isinstance(d, dict) or d.get("v") != 1 or not isinstance(d.get("sources"), dict):
+        return {}
+    out = {}
+    for name, s in d["sources"].items():
+        if not WATCH_NAME_RE.match(str(name)) or not isinstance(s, dict) or not isinstance(s.get("items"), list) or not isinstance(s.get("ok"), bool):
+            continue
+        ent = {"ok": s["ok"], "items": [i for i in s["items"] if isinstance(i, dict)][:WATCH_MAX_ITEMS]}
+        if isinstance(s.get("lastRun"), (int, float)) and not isinstance(s.get("lastRun"), bool):
+            ent["lastRun"] = s["lastRun"]
+        if isinstance(s.get("error"), str):
+            ent["error"] = s["error"][:80]
+        out[name] = ent
+    return out
 
 
 STRIP_SECONDS = 10
@@ -1333,7 +1369,7 @@ def to_json_node(n, now, symbols):
     return out
 
 
-def json_doc(roots, now, sym_name, symbols, recent=RECENT_RUN_SECONDS, open_prs=None, strip=None):
+def json_doc(roots, now, sym_name, symbols, recent=RECENT_RUN_SECONDS, open_prs=None, strip=None, watch=None):
     stamp = datetime.datetime.fromtimestamp(now, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     doc = {"v": 1, "now": stamp, "symbols": sym_name, "recentRunSeconds": recent,
            "roots": [to_json_node(r, now, symbols) for r in roots]}
@@ -1347,14 +1383,21 @@ def json_doc(roots, now, sym_name, symbols, recent=RECENT_RUN_SECONDS, open_prs=
                 doc["trackedOff"] = True
     if strip is not None:
         doc["strip"] = strip
+    if watch is not None:
+        doc["watch"], doc["watchSources"], doc["prAuthors"] = watch
     return doc
 
 
-def json_line(roots, now, sym_name, symbols, recent=RECENT_RUN_SECONDS, open_prs=None, strip=None):
-    return json.dumps(json_doc(roots, now, sym_name, symbols, recent, open_prs, strip), separators=(",", ":"))
+def json_line(roots, now, sym_name, symbols, recent=RECENT_RUN_SECONDS, open_prs=None, strip=None, watch=None):
+    return json.dumps(json_doc(roots, now, sym_name, symbols, recent, open_prs, strip, watch), separators=(",", ":"))
 
 
-def follow(adir, interval, since_h, done_ttl, sym_name, symbols, max_ticks=None, recent=RECENT_RUN_SECONDS, closed=None, open_prs=False, strip=False):
+def watch_part(adir, n, authors):
+    """The three sidebar fields: the watch sources' state (only while sources are configured), their count, the openPrs authors."""
+    return (read_watch(adir) if n > 0 else {}, n, authors)
+
+
+def follow(adir, interval, since_h, done_ttl, sym_name, symbols, max_ticks=None, recent=RECENT_RUN_SECONDS, closed=None, open_prs=False, strip=False, watch_cfg=(0, [])):
     """One JSON line per refresh, flushed; quiet exit 0 on a closed pipe or Ctrl-C. No TTY handling."""
     cache = UsageCache()
     tick = 0
@@ -1362,7 +1405,8 @@ def follow(adir, interval, since_h, done_ttl, sym_name, symbols, max_ticks=None,
         while max_ticks is None or tick < max_ticks:
             now = time.time()
             print(json_line(snapshot(adir, now, since_h, cache, done_ttl, closed=closed), now, sym_name, symbols, recent,
-                            read_pr_feed(adir, now) if open_prs else None, read_strip(adir, now) if strip else None))
+                            read_pr_feed(adir, now) if open_prs else None, read_strip(adir, now) if strip else None,
+                            watch_part(adir, *watch_cfg)))
             sys.stdout.flush()
             tick += 1
             if max_ticks is None or tick < max_ticks:
@@ -1458,13 +1502,14 @@ def main(argv=None):
     if a.follow or a.json:
         recent = config_recent_runs(adir)
         with_prs = config_open_prs(adir)
-        with_strip = config_strip(adir)
+        with_strip, n_watch, pr_authors = config_sidebar(adir)
     if a.follow:
-        return follow(adir, a.interval, a.since, ttl, sym_name, symbols, a.max_ticks, recent, provably_closed, with_prs, with_strip)
+        return follow(adir, a.interval, a.since, ttl, sym_name, symbols, a.max_ticks, recent, provably_closed, with_prs, with_strip, (n_watch, pr_authors))
     if a.json:
         now = time.time()
         print(json_line(snapshot(adir, now, a.since, None, ttl, closed=provably_closed), now, sym_name, symbols, recent,
-                        read_pr_feed(adir, now) if with_prs else None, read_strip(adir, now) if with_strip else None))
+                        read_pr_feed(adir, now) if with_prs else None, read_strip(adir, now) if with_strip else None,
+                        watch_part(adir, n_watch, pr_authors)))
         return 0
     if a.once or not sys.stdout.isatty():
         now = time.time()

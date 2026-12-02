@@ -5,6 +5,7 @@ import { register } from "node:module";
 register("./stubs-hooks.mjs", import.meta.url);
 const stubs = await import("./stubs.mjs");
 const { default: Mod } = await import("./main.js");
+const { asWatch } = await import("./watchhelp.mjs");
 const { parseRadarDoc } = await import("./model.js");
 
 // Open PRs 100.. (example names) over `repos` repositories; `edit` may change an entry.
@@ -29,7 +30,7 @@ function mod(openPrs) {
   m.radar = new Map([["local", { ok: true, tree: [], openPrs, openPrsAt: Date.now(), tried: Date.now() }]]);
   m.busy = new Map(); m.recs = new Map(); m.childPi = new Set(); m.poll = () => {};
   m.hotCard = null; m.seenChips = new Set();
-  return m;
+  return asWatch(m);
 }
 
 const walk = (el, out = []) => {

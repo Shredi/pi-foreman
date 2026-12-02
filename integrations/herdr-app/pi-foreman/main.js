@@ -5,13 +5,13 @@
 
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex, Collapsible, HoverCard } from "gpui-base";
-import { agents, terminals, focused, spaces, run, theme, setAgentOrder, exec, props, window, setShared, readTextFile, shared, layout, notify } from "herdr";
+import { agents, terminals, focused, spaces, run, theme, setAgentOrder, exec, props, window, setShared, readTextFile, shared, layout, notify, openOverlay, closeOverlay, nextCommand } from "herdr";
 import {
   parseRadarDoc, buildTree, joinAgents, joinChildren, nestedAgents, sessionTree, hcChildItems, bareChildren, displayStatus, urgentStatus, detailLine, statusLine, prDotState, prGateText, splitPrs, prCard, prCardHeight, prCardKey, prTooltip, radarKey, PR_LEGEND, placeCardBox, prTones, enrichPrs, openPrGroups, openPrsAge, shownSet,
   radarBinary, parseRecords, recsKey, parseAttachTarget, remoteClick, attachNests, agentStatus, glyphSpec, isSafeHttpsUrl, openerArgv, openFailure, prUrl, fmtSince, workerStatus, childTerminals,
   stripRows, stripSummary, slimRadar, joinPath, parseShowMeta, showRows, allSessions, findPanelBlock, clashingTabs, agentLabel, remoteNodesOf, endedRemoteNodesOf, remoteTwins, remoteTarget, drawnRemoteTargets, dropDrawnEndedMirrors, spaceGroups, mergeFeeds, blockNeedsYou, needsYouItems, idleHour,
 } from "./model.js";
-import { prsStaleText, PR_STALE_WORDS } from "./model.js";
+import { prsStaleText, PR_STALE_WORDS, isBotPr, mergeWatch, watchEntries, newKeys, nextSeen, updateCleared, prWatchKey } from "./model.js";
 import { SAMPLE, SAMPLE_MANY } from "./sample.mjs";
 
 const STRIP_NAME_W = 64; // status strip grid columns (px): name, percent, extra text; the bar takes the rest (at least STRIP_BAR_MIN)
@@ -26,6 +26,7 @@ const STUCK_MS = 45000; // a poll older than this is taken as lost
 const SHOW_EVERY_MS = 30000; // plan.json / note.json of a session are re-read this often (sooner when its version hint moves)
 const WATCHDOG_MS = 35000; // a radar exec older than this is given up
 const PRS_EVERY_MS = 30000; // `foreman prs poll` starts this long after its previous run ended
+const WATCH_EVERY_MS = 30000; // `foreman watch poll` starts this long after its previous run ended
 const PRS_WATCHDOG_MS = 20 * 60000; // a prs poll exec older than this is given up
 const PRS_STUCK_MS = 21 * 60000; // a prs poll older than this is taken as lost
 const PRESS_MS = 1500; // a clicked element shows its pending state this long (the 1 s timer then redraws it)
@@ -36,12 +37,16 @@ const LEGEND_LEAVE_MS = 1000; // the legend's content is dropped this long after
 // exec `timeout` (ms) per job; the Promise.race watchdogs stay as the backstop for an app that ignores the option (Herdr app 0.1.13)
 const T_RADAR = 30000;
 const T_PRS = 600000; // the cap of exec
+const T_WATCH = 300000; // above the worst `watch poll` run (120 s budget + one 120 s source)
+const WATCH_STALE_MS = 180000; // the window says "sidebar not running" when the heartbeat is older than this
+const WATCH_WINDOW = { mod: "pi-foreman", kind: "window", key: "pi-foreman.watch", keep: true, width: 520, height: 0.7, props: { view: "watch" } };
 const T_HC_LOCAL = 10000;
 const T_HC_REMOTE = 15000;
 const T_ATTACH = 15000;
 const T_PAGES = 5000; // `foreman pages ensure` at start
 const T_OPEN = 10000;
 const T_RESTART = 120000; // a remote restart probes and starts on the other machine
+const BELL = "mods/pi-foreman/bell.svg";
 const SPINNER = "mods/workspace-chrome/spinner.svg";
 const CHEVRON = { open: "mods/workspace-chrome/chevron-down.svg", closed: "mods/workspace-chrome/chevron-right.svg" };
 const AGENT_GLYPH = "🤖"; // the mark of an agent row, an emoji like the ⏳ / ⚙ of the status lines
@@ -103,6 +108,14 @@ const sectionHead = (t, id, label, { rule = false } = {}) => h_flex().id(id).px(
   .when(rule, (el) => el.mt(10).border_t(1).border_color(t.border))
   .child(div().truncate().text_color(t.foreground).child(label));
 
+// The watch window is dragged by any press the mod does not stop: every control stops its mouse-down, free space drags.
+const noDrag = (el) => el.on_mouse_down("left", (_e, cx) => cx.stop_propagation?.());
+// The blue dot of a row that is new since the window was last opened.
+const newDot = (t) => div().flex_none().size(6).rounded(3).bg(tones(t).blue);
+// The name of another machine on a row of the window.
+const machineTag = (t, name) => div().flex_none().max_w(90).truncate().text_size(10).text_color(t.dim).child(name);
+const STATE_MARK = { fail: ["✕", "blocked"], warn: ["!", "amber"], run: ["●", "amber"], info: ["○", "dim"] };
+
 // A failed or garbled radar read (the binary busy, a half-written file) keeps the last good data for a few rounds, so costs,
 // waits and PR chips do not vanish from every row at once; after MISS_MAX misses the machine shows as having no radar.
 const MISS_MAX = 5;
@@ -131,6 +144,8 @@ const why = (e) => String(e?.message ?? e ?? "").slice(0, 200);
 // A setup state that still stops every PR report: the poll posts one notice that names the machine and the fix (`foreman` prop or PATH).
 const missingBinary = (e) => /cannot (start|run) [^:]+: (program not found|No such file or directory)/.test(String(e?.message ?? e ?? ""));
 const isObjLike = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+const listOfArr = (v) => (Array.isArray(v) ? v.filter((x) => x !== null && typeof x === "object") : []);
+const listOfStr = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === "string") : []);
 
 export default class ForemanAgents extends View {
   init(p, cx) {
@@ -147,6 +162,9 @@ export default class ForemanAgents extends View {
     this.hcProp = given.hc;
     // The sample view (docs/development.md): the radar comes from sample.mjs once; nothing is polled and nothing is started.
     this.sample = given.sample === true;
+    // The watch window is a second copy of this mod (props `{view: "watch"}`): it reads the shared keys the sidebar copy publishes and starts nothing.
+    this.view = given.view === "watch" ? "watch" : "sidebar";
+    this.overlayId = given.overlay;
     this.manyPrs = given.manyPrs === true; // with the sample: the 52-PR feed of sample.mjs (SAMPLE_MANY) instead of the legend's
     // The Needs-me filter: its state is the app-global shared value; in sample mode the prop `needsMe` overrides it (docs/development.md).
     const savedFilter = guard(() => shared("pi-foreman.filter"), null);
@@ -155,7 +173,7 @@ export default class ForemanAgents extends View {
     this.idleHour = !this.needsMe && (this.sample && typeof given.idleHour === "boolean" ? given.idleHour : savedFilter?.idleHour) === true;
     if (this.sample) {
       const doc = parseRadarDoc(JSON.stringify(this.manyPrs ? SAMPLE_MANY.radar : SAMPLE.radar));
-      this.radar.set("local", { ok: true, tree: buildTree(doc.nodes), nodes: doc.nodes, openPrs: doc.openPrs, openPrsAt: null, tried: Date.now() });
+      this.radar.set("local", { ok: true, tree: buildTree(doc.nodes), nodes: doc.nodes, openPrs: doc.openPrs, openPrsAt: Date.now() - 60000, watch: doc.watch ?? {}, watchSources: doc.watchSources ?? 0, prAuthors: doc.prAuthors ?? [], tried: Date.now() });
     }
     this.recs = new Map(); // agent address -> {recs, tried}
     this.childPi = new Set(); // pane-less pi child terminals (set by render), polled for records too
@@ -172,10 +190,19 @@ export default class ForemanAgents extends View {
     this.legendHot = false; // the pointer rests on the legend's "?": only then is its content built
     this.legendLeft = null; // when it left (the content goes LEGEND_LEAVE_MS later)
     this.hotCard = null; // id of the PR chip the pointer last rested on, cleared when that chip is no longer drawn: the only chip whose hover card is built
+    this.bell = null; // sidebar copy: the count of new items, null until a radar answered
+    this.cleared = {}; // watch window: {key: clearedAt} of the keys seen red that turned not red or went away (sidebar copy, in memory)
+    if (this.view === "watch") {
+      this.watchRefresh(cx);
+      cx.timer.every(1000, (cx) => { this.unpress(cx); this.tickClocks(cx); this.watchRefresh(cx); });
+      return;
+    }
     this.poll(cx);
     this.pollPrs(cx, Date.now());
+    this.pollWatch(cx, Date.now());
     this.ensurePages(cx);
-    cx.timer.every(1000, (cx) => { this.poll(cx); this.pollPrs(cx, Date.now()); this.unpress(cx); this.tickClocks(cx); });
+    if (this.sample) this.publishWatch(cx);
+    cx.timer.every(1000, (cx) => { this.listenCommands(cx); this.poll(cx); this.pollPrs(cx, Date.now()); this.pollWatch(cx, Date.now()); this.publishWatch(cx); this.unpress(cx); this.tickClocks(cx); });
   }
 
   // `foreman pages ensure` once at mod start, so the page server runs when the plan panel links a page; the result is ignored.
@@ -315,7 +342,7 @@ export default class ForemanAgents extends View {
             cx.sleep(WATCHDOG_MS).then(() => ({ code: -1, stdout: "" })),
           ]);
           const doc = r.code === 0 ? parseRadarDoc(r.stdout, machine) : null;
-          next = doc ? { ok: true, tree: buildTree(doc.nodes), nodes: doc.nodes, openPrs: doc.openPrs, openPrsAt: doc.openPrsAt ?? null, trackedAt: doc.trackedAt, trackedN: doc.trackedN, trackedOff: doc.trackedOff, strip: doc.strip ?? null, tried: Date.now() } : null;
+          next = doc ? { ok: true, tree: buildTree(doc.nodes), nodes: doc.nodes, openPrs: doc.openPrs, openPrsAt: doc.openPrsAt ?? null, trackedAt: doc.trackedAt, trackedN: doc.trackedN, trackedOff: doc.trackedOff, strip: doc.strip ?? null, watch: doc.watch ?? {}, watchSources: doc.watchSources ?? 0, prAuthors: doc.prAuthors ?? [], tried: Date.now() } : null;
         } catch {
           next = null;
         }
@@ -466,6 +493,136 @@ export default class ForemanAgents extends View {
     }
   }
 
+  // `foreman watch poll --json` on each machine whose radar says it has watch sources, 30 s after its previous run ended: it runs the sources
+  // that are due and writes state/watch.json, which the radar carries. A machine with an older radar has no `watchSources` and is never asked.
+  // A failure raises one notice; the next success clears the mark, so the next failure raises one again.
+  pollWatch(cx, now) {
+    if (this.sample) return;
+    for (const machine of this.machines()) {
+      const key = `watch:${machine ?? "local"}`;
+      if (!(this.radar.get(machine ?? "local")?.watchSources > 0)) continue;
+      if (this.busy.has(key) && now - this.busy.get(key) > PRS_STUCK_MS) this.busy.delete(key);
+      this.prsRan ??= new Map();
+      const ended = this.prsRan.get(key);
+      if (this.busy.has(key) || (ended !== undefined && now - ended < WATCH_EVERY_MS)) continue;
+      this.busy.set(key, now);
+      cx.spawn(async (cx) => {
+        try {
+          const r = await Promise.race([
+            this.execT(radarBinary(this.foremanProp, machine), ["watch", "poll", "--json"], { on: machine }, T_WATCH),
+            cx.sleep(PRS_WATCHDOG_MS).then(() => ({ code: -1, stdout: "", watchdog: true })),
+          ]);
+          if (r?.watchdog) this.fail(key, "Foreman watch poll failed", `timed out on ${machine ?? "this computer"}`);
+          else if (typeof r?.code === "number" && r.code !== 0) this.fail(key, "Foreman watch poll failed", openFailure({ ...r, stderr: String(r.stderr || r.stdout || "") }));
+          else this.failed?.delete(key);
+        } catch (e) {
+          this.fail(key, "Foreman watch poll failed", e);
+        }
+        this.prsRan.set(key, Date.now());
+        this.busy.delete(key);
+      });
+    }
+  }
+
+  // The watch window's data, from the radar of all machines: `{v, prs, watch, sources, cleared}`. `prs` is every open PR the window lists (the merged feed
+  // after hideRepos plus the PRs only a session line or dot carries), each with `group` (its repository heading), `bot` and, from another machine, `machine`.
+  buildWatch(now) {
+    const recs = [...this.radar].filter(([, r]) => r.ok);
+    const tagged = recs.map(([key, r]) => r.openPrs.map((p) => ({ ...p, ...(key !== "local" ? { machine: key } : {}), bot: isBotPr(p, r.prAuthors) })));
+    const feed = mergeFeeds(tagged);
+    const tops = recs.flatMap(([, r]) => r.tree);
+    const prs = openPrGroups(feed, tops, new Set()).flatMap((g) => enrichPrs(g.prs, feed).map((p) => ({ ...p, group: g.repo })));
+    const { items, sources } = mergeWatch(recs.map(([key, r]) => ({ machine: key === "local" ? null : key, watch: r.watch })));
+    return { prs, watch: items, sources };
+  }
+
+  // The heartbeat doc: the current minute, and per machine the minute its PR list was made and its stale flag.
+  watchClock(now) {
+    const machines = {};
+    for (const [key, r] of this.radar) if (r.ok) machines[key] = { listedAt: r.openPrsAt ? Math.floor(r.openPrsAt / 60000) * 60000 : 0, stale: prsStaleText([r], now) === "stale" };
+    return { at: Math.floor(now / 60000) * 60000, machines };
+  }
+
+  readSeen() {
+    const s = guard(() => shared("pi-foreman.watch-seen"), null);
+    return isObjLike(s) && s.v === 1 && isObjLike(s.entries) ? s : null;
+  }
+
+  // Sidebar copy, once a second and never from render: publishes the window's data when its content changed and the heartbeat clock, and holds the bell's count.
+  // The cleared map is updated here, from the seen list the window writes. Nothing is written when nothing changed.
+  publishWatch(cx) {
+    if (this.view === "watch") return;
+    guard(() => {
+      const now = Date.now();
+      const answered = [...this.radar.values()].filter((r) => r.ok);
+      if (answered.length === 0) { if (this.bell !== null) { this.bell = null; cx?.notify?.(); } return; }
+      const body = this.buildWatch(now);
+      const entries = watchEntries(body);
+      const seen = this.readSeen();
+      const complete = this.machines().every((m) => this.radar.get(m ?? "local")?.ok === true);
+      const badSources = new Set(body.sources.filter((s) => !s.ok).map((s) => s.source));
+      this.cleared = updateCleared(this.cleared, seen?.entries ?? null, entries, now, { complete, badSources });
+      const doc = { v: 1, ...body, cleared: Object.keys(this.cleared).sort(), ...(complete ? {} : { partial: true }) };
+      const text = JSON.stringify(doc);
+      let changed = false;
+      if (text !== this.watchText) { this.watchText = text; changed = true; guard(() => setShared("pi-foreman.watch", doc)); }
+      // The heartbeat: the minute, and per machine the minute the PR list was made and its stale flag; the window ages the list from it.
+      const clock = this.watchClock(now);
+      const clockText = JSON.stringify(clock);
+      if (clockText !== this.watchClockText) { this.watchClockText = clockText; guard(() => setShared("pi-foreman.watch-clock", clock)); }
+      const n = newKeys(entries, seen?.entries ?? null, new Set(doc.cleared)).size;
+      if (n !== this.bell) { this.bell = n; changed = true; }
+      if (changed) cx?.notify?.();
+    });
+  }
+
+  // Sidebar copy: the app command `pi-foreman:watch` (keys.json) does what a bell click does; other commands are ignored.
+  // Started by the first tick (once), not by init: a task that never ends would hold up the tests that run every task init spawned.
+  listenCommands(cx) {
+    if (this.listening) return;
+    this.listening = true;
+    cx.spawn(async () => {
+      for (;;) {
+        let c;
+        try { c = await nextCommand(); } catch { return; }
+        if (c === "watch") this.openWatch();
+      }
+    });
+  }
+
+  // The bell: opens the floating window, or replaces the open one in place (same key).
+  openWatch() {
+    guard(() => openOverlay(WATCH_WINDOW));
+  }
+
+  // Window copy, at start and once a second (never from render): reads the published doc and heartbeat. At the first read it keeps the seen list
+  // and the cleared keys as they were (the baseline of the blue dots) and writes the new seen list; later it writes again when the doc changed, so the bell stays at zero.
+  watchRefresh(cx) {
+    const raw = guard(() => shared("pi-foreman.watch"), null);
+    const doc = isObjLike(raw) && raw.v === 1 ? raw : null;
+    this.clockDoc = guard(() => shared("pi-foreman.watch-clock"), null);
+    const text = JSON.stringify(doc);
+    if (text === this.docText && this.held) return;
+    this.docText = text;
+    const seen = this.readSeen();
+    this.held ??= { seen: seen?.entries ?? null, cleared: new Set(), written: false };
+    this.watchDoc = doc;
+    this.watchEnt = doc ? watchEntries(doc) : [];
+    for (const k of listOfStr(doc?.cleared)) this.held.cleared.add(k);
+    this.dots = newKeys(this.watchEnt, this.held.seen, this.held.cleared);
+    if (doc) {
+      // Written when it is the first one, when what is shown differs from the list, or when a shown key is still cleared (so the sidebar can drop it).
+      const cur = seen?.entries ?? {};
+      const differs = this.watchEnt.some((e) => cur[e.key]?.red !== e.red || (cur[e.key]?.t ?? null) !== (e.t ?? null) || !cur[e.key]);
+      const clearedShown = this.watchEnt.some((e) => this.held.cleared.has(e.key) && listOfStr(doc.cleared).includes(e.key));
+      if (!this.held.written || differs || clearedShown) {
+        this.held.written = true;
+        guard(() => setShared("pi-foreman.watch-seen", { v: 1, entries: nextSeen(cur, this.watchEnt, Date.now(), doc.partial === true) }));
+      }
+    }
+    cx?.notify?.();
+  }
+
   // One `hc get` per agent terminal per interval; a failure leaves no records.
   pollRecords(cx, now) {
     // Only pi terminals (listing field `app`) can have pi-subagents records.
@@ -559,10 +716,13 @@ export default class ForemanAgents extends View {
     // Badge, the conflict mark only when the PR conflicts, the title right after: no width cell, so no column of titles.
     const chip = h_flex().w_full().h(18).px(4).gap(4).items_center().rounded(4).text_size(10.5).font_medium()
       .text_color(t.muted)
+      .when(line.dot === true, (el) => el.child(newDot(t)))
       .child(h_flex().flex_none().items_center().child(prBadge(t, st, label)))
       .when(st.conflict, (el) => el.child(h_flex().flex_none().items_center().child(conflictMark(t))))
       .when(Boolean(line.title), (el) => el.child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.foreground).child(line.title)))
-      .when(Boolean(prGateText(pr)), (el) => el.child(div().flex_none().text_color(pr.gate.state === "failed" ? t.blocked : t.dim).child(prGateText(pr))));
+      .when(Boolean(prGateText(pr)), (el) => el.child(div().flex_none().text_color(pr.gate.state === "failed" ? t.blocked : t.dim).child(prGateText(pr))))
+      .when(Boolean(line.tail), (el) => el.child(div().flex_none().max_w(120).truncate().text_size(10).text_color(t.dim).child(line.tail)))
+      .when(Boolean(line.machine), (el) => el.child(machineTag(t, line.machine)));
     const id = `pr-${key}-${pr.number}`;
     // The pointer on the line tells where it is: the card goes below it, above it near the bottom, else beside it (never over it).
     const onMove = (e, cx) => guard(() => {
@@ -580,6 +740,7 @@ export default class ForemanAgents extends View {
       if (redraw) cx.notify?.();
     }, undefined);
     const trigger = chip.id(id).tooltip(prTooltip(pr)).on_mouse_move(onMove)
+      .when(this.view === "watch", (el) => noDrag(el))
       .when(Boolean(href), (el) => el.cursor_pointer()
         .hover((x) => x.bg(t.hover))
         .on_click((_e, cx) => { cx.stop_propagation?.(); this.press(id, cx); this.openUrl(href, cx); }))
@@ -807,26 +968,27 @@ export default class ForemanAgents extends View {
   // first and start open, drawing OPEN_PR_GROUP_LINES lines at most (the problem ones first) and then a "+N more" line; with more than
   // OPEN_PR_FOLD_AT PRs the others start folded. Folding by hand (`this.folded`, `this.unfolded`) lasts while Herdr is open. A group that fails to build is replaced by a plain row (its name and count), so one repository does not
   // take the section down.
-  openPrRows(t, groups, age = "", stale = "") {
+  openPrRows(t, groups, age = "", stale = "", dots = new Set()) {
     if (!groups.length) return [];
     this.folded ??= new Set();
     this.unfolded ??= new Set();
     const rows = [sectionHead(t, "op-head", "Open PRs", { rule: true })
       .when(age !== "", (el) => el.child(div().text_size(10).text_color(t.dim).child(age)))
-      .when(stale !== "", (el) => el.child(div().ml(6).text_size(10).text_color(tones(t).amber).child(stale)))];
+      .when(stale !== "", (el) => el.child(div().ml(6).text_size(10).text_color(tones(t).amber).child(stale)))
+      .when(this.view === "watch", (el) => noDrag(el))];
     const info = groups.map((g) => guard(() => openPrInfo(g), { g, prs: null, failing: 0, conflicts: 0 }));
     const total = info.reduce((n, i) => n + (i.prs?.length ?? 0), 0);
     const attention = (i) => i.failing > 0 || i.conflicts > 0;
     for (const i of [...info.filter(attention), ...info.filter((x) => !attention(x))]) {
       const auto = total > OPEN_PR_FOLD_AT && !attention(i);
-      rows.push(this.prGuard(() => this.openPrGroup(t, i, auto), null) ?? this.openPrRowFallback(t, i.g));
+      rows.push(this.prGuard(() => this.openPrGroup(t, i, auto, dots), null) ?? this.openPrRowFallback(t, i.g));
     }
     return rows;
   }
 
   // One repository of Open PRs: a heading (chevron, name, "N PRs" with " · k failing" and " · c conflicts" when there are some) and, unless
   // folded, one line per PR. The heading row is the click target; the group's element keeps the id `op-<repo>` with its lines inside.
-  openPrGroup(t, { g, prs, failing, conflicts }, auto) {
+  openPrGroup(t, { g, prs, failing, conflicts }, auto, dots = new Set()) {
     const fid = `opg:${g.repo}`;
     this.expanded ??= new Set();
     const folded = this.folded.has(fid) || (auto && !this.unfolded.has(fid));
@@ -842,7 +1004,8 @@ export default class ForemanAgents extends View {
       .hover((x) => x.bg(t.hover)).on_click(toggle)
       .child(this.foldSlot(t, fid, true, { folded }))
       .child(div().flex_1().min_w(0).truncate().text_size(11).font_medium().text_color(t.foreground).child(g.repo))
-      .child(counts);
+      .child(counts)
+      .when(this.view === "watch", (el) => noDrag(el));
     const group = v_flex().id(`op-${g.repo}`).flex_none().mt(5).pt(3).border_t(1).border_color(t.border).child(head);
     if (folded) return group;
     // A group open for a failing check or a conflict is capped: the conflicting PRs first (they are few and sort among the quiet ones), then the
@@ -851,9 +1014,9 @@ export default class ForemanAgents extends View {
     const shown = capped ? [...prs.filter(prConflict), ...prs.filter((p) => !prConflict(p) && prFailing(p)), ...prs.filter((p) => !prConflict(p) && !prFailing(p))].slice(0, OPEN_PR_GROUP_LINES) : prs;
     const more = (_e, cx) => { this.expanded.add(g.repo); cx.notify(); };
     return group.child(v_flex().flex_none().pl(20).pr(8).gap(1)
-      .children(shown.map((p) => this.prChip(t, p, p.href, `op-${g.repo}`, { title: p.title ?? "", form: "list" })))
+      .children(shown.map((p) => this.prChip(t, p, p.href, `op-${g.repo}`, { title: p.title ?? "", form: "list", machine: p.machine, dot: dots.has(prWatchKey(p)) })))
       .when(capped, (el) => el.child(h_flex().id(`opm-${g.repo}`).flex_none().h(18).px(4).items_center().rounded(4).cursor_pointer().text_size(10.5).text_color(t.dim)
-        .hover((x) => x.bg(t.hover)).on_click(more).child(`+${n - shown.length} more`))));
+        .hover((x) => x.bg(t.hover)).on_click(more).when(this.view === "watch", (el) => noDrag(el)).child(`+${n - shown.length} more`))));
   }
 
   // The status strip above the list (local radar's `strip`): one header row (chevron; the load dot, level and reasons, folded the summary) and, unfolded,
@@ -940,7 +1103,108 @@ export default class ForemanAgents extends View {
       .child(div().text_color(t.dim).child(PR_STALE_WORDS));
   }
 
+  // The window copy's body: a fixed header (title, age of the PR list, ×) and one scrolling list with three sections: CI failures (per source),
+  // Bot PRs and Open PRs (the sidebar's former section, same rows). Reads only the published doc; nothing here starts a process or writes.
+  renderWatch() {
+    const t = theme();
+    const now = Date.now();
+    this.seenChips = new Set();
+    this.clocks = new Map();
+    this.vp = guard(() => globalThis.window?.viewport_size?.(), null) ?? this.vp;
+    const doc = this.watchDoc ?? null;
+    const dots = this.dots ?? new Set();
+    const prs = listOfArr(doc?.prs);
+    const clockDoc = this.clockDoc;
+    const machines = isObjLike(clockDoc?.machines) ? Object.values(clockDoc.machines) : [];
+    const listedAt = Math.max(0, ...machines.map((m) => (Number.isFinite(m?.listedAt) ? m.listedAt : 0)));
+    const stale = machines.some((m) => m?.stale === true) ? "stale" : "";
+    const age = listedAt ? this.clock("open-prs-age", (n) => openPrsAge(listedAt, n), now) : "";
+    const down = !isObjLike(clockDoc) || !Number.isFinite(clockDoc.at) || now - clockDoc.at > WATCH_STALE_MS;
+    const closeIt = (_e, cx) => { guard(() => closeOverlay(this.overlayId)); cx?.notify?.(); };
+    const head = h_flex().id("watch-head").flex_none().h(36).px(12).gap(8).items_center().border_b(1).border_color(t.border)
+      .child(div().text_size(13).font_semibold().text_color(t.foreground).child("Watch"))
+      .child(down
+        ? div().id("watch-down").min_w(0).truncate().text_size(10).text_color(tones(t).amber).child(`sidebar not running${Number.isFinite(clockDoc?.at) ? ` · data from ${fmtSince(Math.max(0, now - clockDoc.at))}` : ""}`)
+        : div().text_size(10).text_color(t.dim).child(age))
+      .child(div().flex_1())
+      .child(noDrag(div().id("watch-close").flex_none().w(22).h(22).items_center().justify_center().rounded(4).cursor_pointer().text_color(t.muted)
+        .hover((el) => el.bg(t.hover).text_color(t.foreground)).on_click(closeIt).child("×")));
+    const rows = [];
+    const failing = listOfArr(doc?.watch).filter((i) => i?.state === "fail");
+    const sources = listOfArr(doc?.sources);
+    if (sources.length > 0) {
+      rows.push(this.watchSection(t, "watch-ci", "CI failures", failing.length));
+      for (const src of sources) rows.push(...this.watchSource(t, src, listOfArr(doc.watch).filter((i) => i.source === src.source && (i.machine ?? null) === (src.machine ?? null)), dots, now));
+    }
+    const bots = prs.filter((p) => p.bot === true);
+    if (bots.length > 0) {
+      rows.push(this.watchSection(t, "watch-bots", "Bot PRs", bots.length));
+      rows.push(v_flex().flex_none().pl(8).pr(8).gap(1).children(bots.map((p) => this.prChip(t, p, p.href, "bot", { title: p.title ?? "", form: "list", tail: p.author ?? "", machine: p.machine, dot: dots.has(prWatchKey(p)) }))));
+    }
+    const groups = [];
+    for (const p of prs.filter((x) => x.bot !== true)) {
+      let g = groups.find((x) => x.repo === p.group);
+      if (!g) groups.push((g = { repo: p.group, prs: [] }));
+      g.prs.push(p);
+    }
+    rows.push(...this.prGuard(() => this.openPrRows(t, groups, age, stale, dots), []));
+    if (rows.length === 0) rows.push(div().px(14).h(22).flex_none().text_size(12).text_color(t.dim).child(doc ? "Nothing to show." : "Waiting for the sidebar."));
+    if (this.hotCard !== null && !this.seenChips.has(this.hotCard)) this.hotCard = null;
+    const list = v_flex().id("watch-list").flex_1().min_h(0).px(6).gap(1).overflow_y_scrollbar().mode("always").children(rows);
+    return v_flex().min_h(0).size_full().text_size(13).bg(t.chrome).child(head).child(list);
+  }
+
+  // A section heading of the window: label and count. A press on it does nothing and drags nothing.
+  watchSection(t, id, label, count) {
+    return noDrag(sectionHead(t, id, label, { rule: id !== "watch-ci" }).child(div().text_size(10).text_color(t.dim).child(String(count))));
+  }
+
+  // One CI source: a foldable heading (name, machine tag, "N failing" / "no failures" / the amber "no answer · reason") and its item rows.
+  watchSource(t, src, items, dots, now) {
+    const fid = `wsrc:${src.machine ?? ""}|${src.source}`;
+    const folded = this.folded.has(fid);
+    const fails = items.filter((i) => i.state === "fail").length;
+    const toggle = (_e, cx) => { if (this.folded.has(fid)) this.folded.delete(fid); else this.folded.add(fid); cx.notify(); };
+    const status = !src.ok ? { text: `no answer · ${src.error ?? "no data"}`, ink: tones(t).amber } : fails > 0 ? { text: `${fails} failing`, ink: t.blocked } : { text: "no failures", ink: t.dim };
+    const head = noDrag(h_flex().id(`wsh:${fid}`).pl(8).pr(8).h(22).flex_none().gap(4).items_center().cursor_pointer().hover((x) => x.bg(t.hover)).on_click(toggle)
+      .child(this.foldSlot(t, fid, items.length > 0, { folded }))
+      .child(div().flex_none().text_size(11).font_medium().text_color(t.foreground).child(src.source))
+      .when(Boolean(src.machine), (el) => el.child(machineTag(t, src.machine)))
+      .child(div().flex_1().min_w(0).truncate().text_size(10).text_color(status.ink).child(status.text)));
+    const out = [head];
+    if (folded) return out;
+    for (const i of items) out.push(this.watchItem(t, i, dots.has(i.key), now));
+    return out;
+  }
+
+  // One CI item: dot when new, state mark, title, repository and the age of its run. A click opens its page when it has one.
+  watchItem(t, i, isNew, now) {
+    const [mark, tone] = STATE_MARK[i.state] ?? STATE_MARK.info;
+    const id = `wi:${i.key}`;
+    const tail = [i.repo, typeof i.time === "number" ? this.clock(id, (n) => fmtSince(Math.max(0, n - i.time * 1000)), now) : ""].filter(Boolean).join(" · ");
+    const row = h_flex().id(id).flex_none().h(20).pl(26).pr(8).gap(5).items_center().text_size(11)
+      .when(isNew, (el) => el.child(newDot(t)))
+      .child(div().flex_none().w(10).text_color(tone === "dim" ? t.dim : tone === "blocked" ? t.blocked : tones(t).amber).child(mark))
+      .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(i.title))
+      .when(Boolean(i.machine), (el) => el.child(machineTag(t, i.machine)))
+      .when(tail !== "", (el) => el.child(div().flex_none().max_w(200).truncate().text_size(10).text_color(t.dim).child(tail)));
+    return noDrag(isSafeHttpsUrl(i.url) ? row.cursor_pointer().hover((x) => x.bg(t.hover)).on_click((_e, cx) => { cx.stop_propagation?.(); this.press(id, cx); this.openUrl(i.url, cx); }) : row);
+  }
+
+  // The bell right of Plan: quiet at 0, a red-tinted pill with the count while something is new. A click opens the watch window.
+  bellPill(t) {
+    const n = this.bell;
+    const red = n > 0;
+    return this.pill(t, "watch-open").ml(4).px(7).gap(4)
+      .tooltip(red ? `Watch: ${n} new since you last looked` : "Watch: nothing new")
+      .when(red, (el) => el.bg(t.blocked + "2e").border_color(t.blocked + "55").text_color(t.blocked))
+      .on_click(() => this.openWatch())
+      .child(svg(BELL).flex_none().size(13))
+      .when(red, (el) => el.child(div().font_semibold().child(n > 99 ? "99+" : String(n))));
+  }
+
   render(cx) {
+    if (this.view === "watch") return this.renderWatch();
     if (this.renderOpen) this.renderBroke = true; // the previous render never reached its end
     this.renderOpen = true;
     const t = theme();
@@ -1082,13 +1346,6 @@ export default class ForemanAgents extends View {
     const rows = groups.flatMap((g, i) => [...header(g, i > 0), ...g.members.flatMap((a) => blocks.get(a.address))]);
     if (idleOn && idleSet.size === 0 && hiddenCount > 0) rows.push(div().px(14).h(22).flex_none().text_size(12).text_color(t.dim).child(`Nothing idle 1h+ · ${hiddenCount} hidden`));
     if (on && needMe.size === 0 && hiddenCount > 0) rows.push(div().px(14).h(22).flex_none().text_size(12).text_color(t.dim).child(`Nothing needs you · ${hiddenCount} busy hidden`));
-    // A child node counts as shown only where it is drawn (drawnItems): an ended one with nothing live below leaves the tree, and its PRs stay in Open PRs.
-    const orphanGroups = this.prGuard(() => openPrGroups(this.feed, tops, shownSet([...joined.values()], drawnItems))
-      .map((g) => ({ ...g, prs: this.enrich(g.prs) })), []);
-    const listedAt = Math.max(0, ...[...this.radar.values()].map((r) => (r.ok && r.openPrsAt) || 0));
-    const age = listedAt ? this.clock("open-prs-age", (n) => openPrsAge(listedAt, n), now) : "";
-    const stale = this.clock("open-prs-stale", (n) => prsStaleText([...this.radar.values()], n), now);
-    rows.push(...this.prGuard(() => this.openPrRows(t, orphanGroups, age, stale), []));
     const needs = list.filter((a) => statusOf(a) === "blocked").length;
     const idleChip = this.pill(t, "idle-hour", idleOn).px(8).on_click((_e, cx) => this.setIdleHour(!idleOn, cx)).child(idleOn ? "● Idle 1h+" : "○ Idle 1h+");
 
@@ -1100,7 +1357,8 @@ export default class ForemanAgents extends View {
       .child(div().w(4).flex_none())
       .child(idleChip)
       .child(this.prGuard(() => this.legend(t), div()))
-      .child(this.pill(t, "plan-open").px(8).on_click((_e, cx) => { this.press("plan-open", cx); this.openPanel(null, null); }).child(this.pressing("plan-open") ? "📄 Plan …" : "📄 Plan"));
+      .child(this.pill(t, "plan-open").px(8).on_click((_e, cx) => { this.press("plan-open", cx); this.openPanel(null, null); }).child(this.pressing("plan-open") ? "📄 Plan …" : "📄 Plan"))
+      .when(typeof this.bell === "number", (el) => el.child(this.bellPill(t)));
     const empty = div().px(14).pb(4).text_size(12).text_color(t.dim).child("No agent status yet.");
     const scroller = v_flex().id("foreman-list").flex_1().min_h(0).px(6).gap(1)
       .overflow_y_scrollbar().mode("always").children(rows);

@@ -285,6 +285,7 @@ test("project-layer sidebar keys are ignored with a warning; the user layer appl
     statusCommand: "/usr/bin/true",
     statusSeconds: 30,
     strip: { enabled: true, cpu: true, memory: true, level: true, disks: null, sampleSeconds: 10, sparkline: 12, quotas: { claude: true, sources: {}, hide: [], order: [] } },
+    watch: { sources: {} },
   });
   assert.deepEqual(b.errors, []);
   rmTestTmp(root);

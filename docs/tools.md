@@ -361,7 +361,7 @@ The run ids are recorded in the watch state before the call, so a run is never r
 | `tools.prSources.<name>.timeoutSeconds` | `20` | Per run, 5 to 120; a value outside that range is clamped. |
 | `tools.prSources.<name>.gates` | `true` | `true`: its checks count toward "checks finished", "ready to merge" and "no checks reported". `false`: they are shown and can wake, but gate nothing. |
 
-`radar.openPrs.hideRepos` uses the same globs, to hide repositories from the sidebar's Open PRs list ([herdr](herdr.md#open-prs)).
+`radar.openPrs.hideRepos` uses the same globs, to hide repositories from the Open PRs list of the watch window ([herdr](herdr.md#watch-window)).
 
 There is no interval key: a source runs once per tracked open PR per tracker poll (herdr-app starts the next poll 30 s after the previous one ended), and a source that needs less caches for itself.
 
