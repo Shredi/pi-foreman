@@ -650,6 +650,15 @@ function dropOverride(obj, key) {
 
 const reserveOf = (obj, key) => (isObj(obj?.compaction?.modelOverrides?.[key]) ? obj.compaction.modelOverrides[key].reserveTokens : undefined);
 
+/** Whether the executable `name` is on PATH (win32: also the `.cmd`, `.exe`, `.ps1` and `.bat` shims npm writes). */
+function commandOnPath(name) {
+  const exts = WIN ? ["", ".cmd", ".exe", ".ps1", ".bat"] : [""];
+  for (const dir of (process.env.PATH ?? process.env.Path ?? "").split(path.delimiter).filter(Boolean)) {
+    for (const ext of exts) if (fs.existsSync(path.join(dir, name + ext))) return true;
+  }
+  return false;
+}
+
 function runPi(pi, args, { agentDir, cwd, timeoutMs = 10 * 60_000, extraEnv = {} }) {
   const env = { ...process.env, PI_CODING_AGENT_DIR: agentDir, ...extraEnv };
   const r = spawnSync(pi.command, [...pi.prefix, ...args], { encoding: "utf8", timeout: timeoutMs, env, cwd, windowsHide: true });
@@ -1652,6 +1661,21 @@ async function main(argv) {
         addonNew.push({ id, spec });
       }
     }
+    // companions of an installed or newly installed add-on (memory: the pinned qmd command that `memory_search` needs): installed globally with npm scripts off, unless the command is on PATH
+    const companionTodo = [];
+    if (!opts.remove) {
+      for (const a of addonRegistry) {
+        if (!already.some((i) => i.id === a.id) && !addonNew.some((n) => n.id === a.id)) continue;
+        for (const c of a.companions ?? []) {
+          const spec = `${c.package}@${c.version}`;
+          if (commandOnPath(c.command)) say(`  add-on ${a.id}: ${c.command} found on PATH, ${spec} not installed`);
+          else {
+            say(`  add-on ${a.id}: ${c.command} not on PATH, ${dry ? "would install" : "installing"} ${spec} (npm install -g, install scripts off)`);
+            companionTodo.push({ id: a.id, spec, command: c.command });
+          }
+        }
+      }
+    }
     const offeredNext = [...new Set([...offeredBefore, ...offeredNow])];
     if (offeredNext.length !== offeredBefore.length) anyChange = true;
     if (installArgs.length) anyChange = true;
@@ -2096,6 +2120,21 @@ async function main(argv) {
       else delete managed.entries[settingsFile].compactionDerived;
       if (hookNext) writeFile(hookFile, toJson(hookNext));
       writeFile(managedFile, toJson(managed));
+    }
+
+    // add-on companions: a failure is reported and setup goes on (the add-on works without it, only `memory_search` stays unavailable)
+    for (const c of companionTodo) {
+      const args = ["install", "-g", c.spec, "--ignore-scripts"];
+      if (dry) {
+        say(`would run: npm ${args.join(" ")}`);
+        continue;
+      }
+      say(`  run: npm ${args.join(" ")}`);
+      const r = spawnSync(WIN ? "npm.cmd" : "npm", args, { encoding: "utf8", shell: WIN, windowsHide: true, timeout: 10 * 60_000, env: { ...process.env, npm_config_ignore_scripts: "true" } });
+      if (r.error || r.status !== 0) {
+        const tail = String(r.error?.message ?? (r.stderr || r.stdout) ?? "").trim().split(/\r?\n/).slice(0, 4).map((l) => l.slice(0, 200)).join(" | ");
+        say(`  warning: ${c.spec} (the ${c.command} command of the ${c.id} add-on) was not installed${r.status === null ? "" : ` (exit ${r.status})`}: ${tail}. Setup goes on; the other ${c.id} tools work, \`memory_search\` stays unavailable. Install it with \`npm install -g ${c.spec} --ignore-scripts\`, or fix npm and run setup again.`);
+      }
     }
 
     // validation and hints

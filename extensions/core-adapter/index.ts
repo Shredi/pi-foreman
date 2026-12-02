@@ -2458,7 +2458,10 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   /** `restoredModel` (an identity restored this start): the model the session was opened on wins over the foreman role model. */
   async function applyForemanModel(s: Session, ctx: ExtensionContext, restoredModel?: string | null): Promise<void> {
     const role = s.config.roles.foreman;
-    const codemode = role && typeof role.codemode === "boolean" ? role.codemode : get(s.config.config, "roles.foreman.codemode") === true;
+    // a session opened by `foreman session open` (it has a handoff dir) takes roles.session-foreman.codemode, else the foreman's key
+    const opened = (process.env.PI_FOREMAN_HANDOFF_DIR ?? "").trim() !== "";
+    const openedKey = opened ? get(s.config.config, "roles.session-foreman.codemode") : undefined;
+    const codemode = typeof openedKey === "boolean" ? openedKey : role && typeof role.codemode === "boolean" ? role.codemode : get(s.config.config, "roles.foreman.codemode") === true;
     if (codemode) {
       const active = pi.getActiveTools();
       if (!active.includes("codemode")) pi.setActiveTools([...active, "codemode"]);
@@ -4185,7 +4188,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     // Role tool denial (roledeny.ts) and MCP scope (mcpscope.ts, r68) only block and run before the gate, so a refusal never becomes an ask or a review answer:
     // a child's tool matching roles.<role>.denyTools, or an mcp__ call outside roles.<role>.mcp (and the launch's mcp, codemode inner calls included).
     if (process.env.PI_SUBAGENT_CHILD === "1") {
-      const msg = roleToolDenied(gs ? get(gs.config.config, "roles") : undefined, launchBinding?.role, event.toolName);
+      const msg = roleToolDenied(gs ? get(gs.config.config, "roles") : undefined, launchBinding?.role, event.toolName, (tool) => mcpChild?.callBlock(tool) === undefined);
       if (msg) {
         gs?.trace?.emit({ event: "guard", guard: "role_tool_denied", toolFamily: event.toolName, decision: "blocked", reason: "role_tool_denied" });
         return { block: true as const, reason: `pi-foreman: ${msg}.` };

@@ -77,7 +77,8 @@ class LayerRulesTest(unittest.TestCase):
         self.assertIn("session roles.explorer.file ignored", joined)
 
     def test_codemode_only_switched_off(self):
-        res = self.load(l2={"providers": {"p1": {"roles": {"builder": {"model": "p1/b"},
+        res = self.load(l2={"roles": {"builder": {"codemode": False}},
+                            "providers": {"p1": {"roles": {"builder": {"model": "p1/b"},
                                                            "explorer": {"model": "p1/e", "codemode": True}}}}},
                         proj={"roles": {"builder": {"codemode": True}, "explorer": {"codemode": False}},
                               "providers": {"p1": {"roles": {"builder": {"codemode": True},

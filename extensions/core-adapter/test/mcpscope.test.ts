@@ -25,10 +25,11 @@ test("a role without mcp, an unknown role and an unreadable role allow nothing",
   assert.ok(mcpEmpty(allowedMcp(undefined, "builder")));
 });
 
-test("denyTools wins: a deny pattern on a server empties it, other servers stay", () => {
-  assert.ok(mcpEmpty(whole(roles, "reviewer")));
-  assert.deepEqual(whole(roles, "custom"), { servers: ["fx"], tools: {} });
-  assert.ok(mcpEmpty(whole({ r: { mcp: ["a/b"], denyTools: ["mcp__a__b"] } }, "r")));
+test("denyTools does not shrink the allowed set: a launch that names a server lifts the deny for its tools (D289)", () => {
+  assert.deepEqual(whole(roles, "reviewer"), { servers: ["fx"], tools: {} });
+  assert.deepEqual(whole(roles, "custom"), { servers: ["fx", "other"], tools: {} });
+  assert.deepEqual(whole({ r: { mcp: ["a/b"], denyTools: ["mcp__a__b"] } }, "r"), { servers: [], tools: { a: ["b"] } });
+  assert.ok(mcpEmpty(allowedMcp(roles, "reviewer", [])), "no launch mcp: nothing, whatever the deny");
 });
 
 test("launch narrowing keeps entries inside the ceiling, [] and an absent list allow nothing", () => {

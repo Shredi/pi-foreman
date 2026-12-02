@@ -174,7 +174,7 @@ test("namedCeilingServers: whole words only, both - and _ forms, any case, ceili
   assert.deepEqual(named("the alphabet, alpha2, alpha_x, alpha-x and xalpha"), []);
   assert.deepEqual(named("use gamma"), []);
   assert.deepEqual(named(""), []);
-  assert.deepEqual(named("ask alpha", "explorer"), [], "a server the role's denyTools deny is not hinted");
+  assert.deepEqual(named("ask alpha", "explorer"), ["alpha"], "a launch naming the server lifts the role's denyTools (D289), so it is hinted");
   assert.deepEqual(named("ask alpha", "reviewer"), []);
 });
 

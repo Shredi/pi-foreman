@@ -85,8 +85,8 @@ export function onPath(name: string, pathEnv: string | undefined, platform: stri
 }
 
 /**
- * Doctor INFO lines for the optional pi-quiver and pi-memory add-ons: present or absent, and for pi-memory whether `qmd`
- * (needed only by `memory_search`) is on PATH. Never a WARN or FAIL.
+ * Doctor lines for the optional pi-quiver and pi-memory add-ons: present or absent (INFO), and for pi-memory whether `qmd`
+ * (needed only by `memory_search`; setup installs it) is on PATH: WARN when it is missing. Never a FAIL.
  */
 export function optionalAddonsDoctor(dirs: { agentDir: string; cwd: string }, toolNames: readonly string[], env: NodeJS.ProcessEnv, platform: string = process.platform): string[] {
   const has = (pkg: string): boolean => [path.join(dirs.agentDir, "npm", "node_modules", pkg), path.join(dirs.cwd, ".pi", "npm", "node_modules", pkg)].some((d) => fs.existsSync(path.join(d, "package.json")));
@@ -94,7 +94,7 @@ export function optionalAddonsDoctor(dirs: { agentDir: string; cwd: string }, to
   out.push(`INFO quiver: ${has("pi-quiver") || toolNames.includes("doc_to_md") ? "present" : "absent"}`);
   const memory = has("pi-memory") || toolNames.includes("memory_write");
   out.push(`INFO memory: ${memory ? "present" : "absent"}`);
-  if (memory && !onPath("qmd", env.PATH ?? env.Path, platform)) out.push("INFO memory: qmd not on PATH, memory_search is unavailable (the other memory tools work; install with: npm i -g @tobilu/qmd)");
+  if (memory && !onPath("qmd", env.PATH ?? env.Path, platform)) out.push("WARN memory: qmd not on PATH, memory_search is unavailable (the other memory tools work); run setup again (foreman setup) to install the pinned qmd, or install it with: npm install -g @tobilu/qmd --ignore-scripts");
   return out;
 }
 
