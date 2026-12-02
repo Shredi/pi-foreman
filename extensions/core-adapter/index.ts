@@ -684,6 +684,8 @@ export interface AdapterDeps {
   readonlyGit?: GitRunner;
   /** Tests: the deadline of one picture set in ms (default 20 s). */
   readonlyDeadlineMs?: number;
+  /** Tests: a read-only view of a session's launch counters; the adapter fills `get` (nothing else reads it). */
+  sessionView?: { get?: (id: string) => { builders: number; pendingLaunches: number; launches: number } | undefined };
 }
 
 export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): void {
@@ -746,6 +748,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   }
   const pythonCache = new PythonCache();
   const sessions = new Map<string, Session>();
+  if (deps.sessionView) deps.sessionView.get = (id) => { const x = sessions.get(id); return x ? { builders: x.work.builders, pendingLaunches: x.pendingLaunches.size, launches: x.launches.size } : undefined; };
   // The add-on API (addon.ts, docs/overlays.md): a second key; the core claim above stays as it is. Released with the core claim at shutdown.
   const launchHooks = new BeforeLaunchHooks();
   const releaseAddon = installAddon(createAddonApi({
