@@ -70,10 +70,11 @@ GAP = 3
 DEFAULT_LEAD = 0
 # An unchanged row is sent again only after this many seconds, to keep the TTL alive.
 REPUSH_S = 10
-# The daemon reports a pane when its tokens changed, or once the last report is this old; the tokens then live
-# DAEMON_TTL_MS, so one report per pane per lifetime window (not one per 5 s tick) keeps them alive.
-DAEMON_REPORT_S = 15
-DAEMON_TTL_MS = 20000
+# The daemon reports a pane when its tokens changed, or when waiting for the next tick would leave less than one
+# full tick of the token lifetime (DAEMON_TTL_MS) spare: elapsed + 2 * measured tick interval >= TTL. The tick is
+# the snapshot time plus the radar's 5 s sleep, so it is measured, not assumed; with a 5 s tick an idle pane is
+# reported every 20 s (3 a minute).
+DAEMON_TTL_MS = 30000
 # At this width and above the children line shows a run's model and its rung.
 WIDE_CHILDREN = 60
 # A pushed tree position (tree.json) and the legacy layout.json count as current this long: two
@@ -1241,6 +1242,7 @@ class Publisher:
         self.view_errors = set()
         self.ttl_ms = DAEMON_TTL_MS
         self.sent = {}  # {pane: (tokens, monotonic time)} of the last report that went through
+        self.last_tick = None  # monotonic time of the previous publish, to measure the tick interval
         self.joined_logged = None
         self.self_panes = set()
         self.blanked = set()
@@ -1349,8 +1351,11 @@ class Publisher:
 
     def publish(self, snapshot, mono=None):
         """Join, compose and report; returns {paneId: "ok" or "error: ..."}. A pane whose tokens did not change
-        is skipped until its last report is DAEMON_REPORT_S old (`mono`: monotonic clock, for tests)."""
+        is skipped while its tokens outlive the next tick by a full tick (`mono`: monotonic clock, for tests)."""
         mono = time.monotonic() if mono is None else mono
+        tick = 0.0 if self.last_tick is None else max(0.0, mono - self.last_tick)
+        self.last_tick = mono
+        keep_s = self.ttl_ms / 1000.0 - 2 * tick
         joins, agents = self.joins_for(snapshot)
         fresh = fresh_stamps(self.sdir)
         self.self_panes = self_panes_for(snapshot.get("roots") or [], joins, fresh,
@@ -1372,11 +1377,11 @@ class Publisher:
         for pane, tokens in blanks(agents, now, set(fresh.values()), self.blanked).items():
             patches.setdefault(pane, tokens)
         results = {}
-        for pane in [p for p in self.sent if p not in patches and p not in now]:
+        for pane in [p for p in self.sent if p not in patches]:
             del self.sent[pane]
         for pane, tokens in patches.items():
             last = self.sent.get(pane)
-            if last and last[0] == tokens and 0 <= mono - last[1] < DAEMON_REPORT_S:
+            if last and last[0] == tokens and 0 <= mono - last[1] < keep_s:
                 results[pane] = "ok"
                 continue
             try:

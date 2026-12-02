@@ -52,12 +52,30 @@ class DaemonReportCountTest(unittest.TestCase):
         s = snap()
         for tick in range(12):  # the daemon's 5 s snapshots for a minute
             self.pub.publish(s, mono=100.0 + 5 * tick)
-        window = sidebar.DAEMON_REPORT_S
         idle = ["p%d" % i for i in range(3, PANES)]
         for pane in idle:
-            self.assertLessEqual(self.count(pane), 60 // window, pane)
-        # every report lasts DAEMON_TTL_MS: no gap between two reports exceeds it
-        self.assertGreater(sidebar.DAEMON_TTL_MS / 1000.0, window)
+            self.assertLessEqual(self.count(pane), 4, pane)
+
+    def test_no_gap_between_reports_exceeds_the_ttl_whatever_the_snapshot_time(self):
+        ttl = sidebar.DAEMON_TTL_MS / 1000.0
+        for snapshot_s in (0, 1, 2, 3, 5):
+            self.reports.clear()
+            self.pub.sent.clear()
+            self.pub.last_tick = None
+            s = snap()
+            t = 1000.0
+            last = {}
+            gaps = []
+            for _ in range(60):
+                before = len(self.reports)
+                self.pub.publish(s, mono=t)
+                for pane, _tok in self.reports[before:]:
+                    if pane in last:
+                        gaps.append(t - last[pane])
+                    last[pane] = t
+                t += 5 + snapshot_s
+            self.assertTrue(gaps)
+            self.assertLess(max(gaps), ttl, "snapshot %s s" % snapshot_s)
 
     def test_a_changed_pane_is_reported_at_once_and_the_others_stay_quiet(self):
         self.pub.publish(snap(), mono=100.0)
