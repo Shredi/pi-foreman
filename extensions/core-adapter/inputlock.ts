@@ -113,5 +113,7 @@ export function lockInput(tool: string, input: unknown, snap?: InputSnapshot | n
 
 /** The snapshot of a call, by its input object: the gate's, read again at the start of the second handler (a handler between the two could change a rewritten tool's input). */
 const gateSnapshots = new WeakMap<object, InputSnapshot>();
-export const noteGateSnapshot = (snap: InputSnapshot | null): void => void (snap && gateSnapshots.set(snap.input, snap));
+export const noteGateSnapshot = (snap: InputSnapshot | null): void => {
+  if (snap) gateSnapshots.set(snap.input, snap);
+};
 export const gateSnapshotOf = (input: unknown): InputSnapshot | null => (input && typeof input === "object" ? gateSnapshots.get(input) ?? null : null);

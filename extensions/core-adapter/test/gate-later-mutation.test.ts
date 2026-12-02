@@ -6,6 +6,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { createRequire } from "node:module";
 import { r11Rig, type Block } from "./_r11rig.ts";
 import { posixOnly } from "./_platform.ts";
 import { translateToolCall, applyUpdatedInput } from "../translate.ts";
@@ -46,7 +47,7 @@ async function rig(t: T, during?: () => void) {
 }
 
 /** A write from a sloppy-mode function: a non-writable property drops it silently, as in a non-strict extension. */
-const sloppyWrite = new Function("o", "k", "v", "o[k] = v;") as (o: object, k: string, v: unknown) => void;
+const sloppyWrite = createRequire(import.meta.url)("./_sloppy-write.cjs") as (o: object, k: string, v: unknown) => void;
 const strictWrite = (o: Record<string, unknown>, k: string, v: unknown): void => {
   o[k] = v;
 };
