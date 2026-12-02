@@ -77,7 +77,7 @@ test("reviewState gives a copy of the stored review record with head, checkout a
   assert.equal(l.res?.block, undefined, String(l.res?.reason));
   await rig.started(l.id, input, "run-rv1");
   assert.ok(rig.record("run-rv1", { verdict: "pass" }));
-  await rig.end({ runId: "run-rv1", agent: "reviewer", status: "completed", success: true, results: [{ agent: "reviewer", success: true, output: "Overall verdict: PASS" }] });
+  rig.end({ runId: "run-rv1", agent: "reviewer", status: "completed", success: true, results: [{ agent: "reviewer", success: true, output: "Overall verdict: PASS" }] });
   let state = null as Awaited<ReturnType<AddonApi["reviewState"]>>;
   for (let i = 0; i < 100 && !state; i++) {
     state = await api().reviewState({ sessionId: rig.sessionId, cwd: rig.project });

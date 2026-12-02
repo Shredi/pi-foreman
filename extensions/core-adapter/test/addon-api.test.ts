@@ -163,7 +163,7 @@ test("launch view: a resume is seen with the stored role, resume and runId; an u
   const unknown = launchView({ action: "resume", runId: "run-2" }, "s1", "/w");
   assert.deepEqual(unknown, { sessionId: "s1", action: "resume", resume: true, runId: "run-2", tasks: [], cwd: "/w" });
   assert.equal(launchView({ action: "schedule.run", agent: "builder" }, "s1", "/w")?.agent, "builder");
-  for (const action of ["status", "list", "guide", "steer", "stop", "interrupt"]) assert.equal(launchView({ action, agent: "builder", id: "x" }, "s1", "/w"), null, action);
+  for (const action of ["status", "list", "guide", "stop", "interrupt"]) assert.equal(launchView({ action, agent: "builder", id: "x" }, "s1", "/w"), null, action);
 });
 
 test("launch view fails closed: workflow and schedule.create/resume are hooked, an unknown action is hooked, read-only actions are not", () => {

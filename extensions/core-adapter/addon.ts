@@ -75,7 +75,7 @@ export const HOOK_DEADLINE_MS = 10_000;
  * (fail closed): an action this list does not name, including one a later pi-subagents adds, is seen by the hooks.
  */
 const NON_STARTING_ACTIONS: readonly string[] = [
-  "list", "get", "models", "children.list", "guide", "validate", "status", "interrupt", "steer", "stop", "dismiss", "doctor",
+  "list", "get", "models", "children.list", "guide", "validate", "status", "interrupt", "stop", "dismiss", "doctor",
   "command.status", "command.cancel", "watchdog.status", "lane.status", "mission.list", "mission.show", "refine.show", "inspector.status", "project.status",
   "schedule.list", "schedule.show", "schedule.history", "schedule.pause", "schedule.delete",
 ];
@@ -141,8 +141,8 @@ export function launchView(input: Record<string, unknown>, sessionId: string, cw
     if (agent) info.agent = agent;
     if (action.startsWith("schedule.")) info.schedule = action;
     if (input.workflow !== undefined || input.workflowScript !== undefined) info.workflow = true;
-    if (action === "resume") {
-      info.resume = true;
+    if (action === "resume" || action === "steer") {
+      if (action === "resume") info.resume = true;
       const id = resumeTarget(input);
       if (id) info.runId = id;
     }
@@ -153,8 +153,9 @@ export function launchView(input: Record<string, unknown>, sessionId: string, cw
   const entries = launchEntries(copy).filter((e) => typeof e.agent === "string");
   const workflow = input.workflow !== undefined || input.workflowScript !== undefined;
   if (entries.length === 0) {
-    if (!workflow) return null;
-    return { sessionId, workflow: true, tasks: [], cwd: typeof copy.cwd === "string" && copy.cwd ? copy.cwd : cwd };
+    const named = ["agent", "tasks", "chain"].some((k) => input[k] !== undefined);
+    if (!workflow && !named) return null;
+    return { sessionId, ...(workflow ? { workflow: true } : {}), tasks: [], cwd: typeof copy.cwd === "string" && copy.cwd ? copy.cwd : cwd };
   }
   const src = typeof copy.agent === "string" ? copy : entries[0];
   const agent = src.agent as string;

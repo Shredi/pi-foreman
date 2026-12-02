@@ -4632,7 +4632,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     if (event.toolName === "subagent" && launchHooks.size > 0) {
       try {
         const hs = await ensureSession(ctx);
-        const view = launchView(event.input as Record<string, unknown>, hs.id, ctx.cwd, roundSteps(event.input as Record<string, unknown>, hs.runs)[0]?.[0]);
+        const view = launchView(event.input as Record<string, unknown>, hs.id, ctx.cwd, actionOf(event.input as Record<string, unknown>) === "steer" ? hs.runs.get(resumeTarget(event.input as Record<string, unknown>) ?? "")?.role : roundSteps(event.input as Record<string, unknown>, hs.runs)[0]?.[0]);
         if (view) {
           if (view.occasion === "pre-pr" && view.tasks.length === 1) {
             const checkout = await keyOfDir(hs, path.resolve(ctx.cwd, view.cwd));

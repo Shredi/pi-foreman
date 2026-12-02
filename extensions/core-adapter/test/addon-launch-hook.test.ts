@@ -7,6 +7,7 @@ import { r11Rig } from "./_r11rig.ts";
 import { ADDON_KEY, builderRiskFile, type AddonApi, type BeforeLaunchInfo } from "../addon.ts";
 
 const api = () => (globalThis as unknown as Record<symbol, AddonApi>)[ADDON_KEY];
+type Counts = { get?: (id: string) => { builders: number; pendingLaunches: number; launches: number } | undefined };
 const composite = { tasks: [{ agent: "builder", task: "a" }, { agent: "builder", task: "b" }] };
 
 test("the add-on object is set by the adapter with api 1 and the four features; the core claim is unchanged", async (t) => {
@@ -17,11 +18,14 @@ test("the add-on object is set by the adapter with api 1 and the four features; 
 });
 
 test("a composite launch blocked by the hook leaves no builder count, launch record, pending launch or ladder entry", async (t) => {
-  const rig = await r11Rig(t);
+  const view: Counts = {};
+  const rig = await r11Rig(t, {}, { deps: { sessionView: view } });
   const seen: BeforeLaunchInfo[] = [];
   const off = api().onBeforeLaunch((i) => (seen.push(i), { block: "frozen" }));
   const before = rig.trace().length;
   const { res } = await rig.launch(composite);
+  const c = view.get!(rig.sessionId);
+  assert.ok(!c || (c.builders === 0 && c.pendingLaunches === 0 && c.launches === 0), "no builder count, pending launch or launch record");
   assert.equal(res?.block, true);
   assert.match(res?.reason ?? "", /blocked by an add-on: frozen/);
   assert.deepEqual(seen[0].tasks.map((x) => x.agent), ["builder", "builder"]);
@@ -85,8 +89,6 @@ test("a blocked launch leaves the builder budget and pending launches untouched:
   assert.equal(rig.trace().slice(b).filter((r) => r.event === "launch_refused").length, 0);
 });
 
-type Counts = { get?: (id: string) => { builders: number; pendingLaunches: number; launches: number } | undefined };
-
 test("a resume of a builder run goes through the hooks with the stored role; blocked, it leaves no builder count, pending launch or launch record", async (t) => {
   const view: Counts = {};
   const rig = await r11Rig(t, {}, { deps: { sessionView: view } });
@@ -134,4 +136,31 @@ test("a hook answering an empty block refuses the launch through the adapter", a
   assert.equal(res?.block, true);
   assert.match(res?.reason ?? "", /addon refused the launch/);
   off();
+});
+
+test("a steer is hooked with the stored role and a blocked one records nothing", async (t) => {
+  const view: Counts = {};
+  const rig = await r11Rig(t, {}, { deps: { sessionView: view } });
+  const first = { agent: "builder", task: "go" };
+  const l = await rig.launch(first);
+  await rig.started(l.id, first, "run-s1");
+  const base = { ...view.get!(rig.sessionId)! };
+  const seen: BeforeLaunchInfo[] = [];
+  api().onBeforeLaunch((i) => (seen.push(i), { block: "frozen" }));
+  const r = await rig.launch({ action: "steer", id: "run-s1", message: "x" });
+  assert.equal(r.res?.block, true);
+  assert.equal(seen.at(-1)?.action, "steer");
+  assert.equal(seen.at(-1)?.runId, "run-s1");
+  assert.equal(seen.at(-1)?.agent, "builder");
+  assert.deepEqual(view.get!(rig.sessionId), base, "a blocked steer records nothing");
+});
+
+test("an empty tasks or chain list, or tasks: [{}], with or without agent still goes through the hooks", async (t) => {
+  const rig = await r11Rig(t);
+  const seen: BeforeLaunchInfo[] = [];
+  api().onBeforeLaunch((i) => (seen.push(i), { block: "no" }));
+  for (const input of [{ agent: "builder", task: "x", tasks: [] }, { chain: [] }, { tasks: [{}] }, { tasks: [] }]) {
+    assert.equal((await rig.launch(input)).res?.block, true, JSON.stringify(input));
+  }
+  assert.equal(seen.length, 4);
 });
