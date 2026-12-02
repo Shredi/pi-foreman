@@ -165,3 +165,23 @@ test("launch view: a resume is seen with the stored role, resume and runId; an u
   assert.equal(launchView({ action: "schedule.run", agent: "builder" }, "s1", "/w")?.agent, "builder");
   for (const action of ["status", "list", "guide", "steer", "stop", "interrupt"]) assert.equal(launchView({ action, agent: "builder", id: "x" }, "s1", "/w"), null, action);
 });
+
+test("launch view fails closed: workflow and schedule.create/resume are hooked, an unknown action is hooked, read-only actions are not", () => {
+  const w = launchView({ workflow: "x", workflowScript: "run()" }, "s1", "/w");
+  assert.deepEqual(w, { sessionId: "s1", workflow: true, tasks: [], cwd: "/w" });
+  assert.equal(launchView({ workflowScript: "run()", agent: "builder", task: "t" }, "s1", "/w")?.workflow, true);
+  for (const action of ["schedule.create", "schedule.resume"]) assert.equal(launchView({ action }, "s1", "/w")?.schedule, action, action);
+  assert.equal(launchView({ action: "future.start" }, "s1", "/w")?.action, "future.start");
+  assert.equal(launchView({ action: "RESUME" }, "s1", "/w")?.action, "RESUME");
+  for (const action of ["status", "list", "guide", "validate", "interrupt", "stop", "schedule.list"]) assert.equal(launchView({ action }, "s1", "/w"), null, action);
+});
+
+test("a blocked workflow call is refused by the hooks before any record", async () => {
+  const hooks = new BeforeLaunchHooks();
+  const seen: unknown[] = [];
+  hooks.on((i) => { seen.push(i); return { block: "no" }; });
+  const view = launchView({ workflow: "x" }, "s1", "/w");
+  assert.ok(view);
+  assert.match((await hooks.check(view)) ?? "", /blocked by an add-on: no/);
+  assert.equal(seen.length, 1);
+});

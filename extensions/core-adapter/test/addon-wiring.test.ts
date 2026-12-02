@@ -119,3 +119,19 @@ test("the PR watch's head change reaches the event bus as foreman:pr_head_change
   assert.equal(got.length, 1);
   assert.deepEqual(got[0].data, { sessionId: rig.sessionId, repo: "acme/app", number: 7, host: "github.com", from: "a".repeat(40), to: "b".repeat(40) });
 });
+
+test("with allowWorkflow on, a workflow call and schedule.create reach the hooks; a block leaves nothing recorded; status is not hooked", async (t) => {
+  const view: View3 = {};
+  const rig = await r11Rig(t, {}, { config: { safety: { subagents: { allowWorkflow: true } } }, deps: { sessionView: view } });
+  const read = () => view.get!(rig.sessionId)!;
+  const seen: { workflow?: true; schedule?: string }[] = [];
+  api().onBeforeLaunch((i) => { seen.push(i); return { block: "frozen" }; });
+  assert.equal((await rig.launch({ workflowScript: "run()" })).res?.block, true);
+  assert.equal((await rig.launch({ action: "schedule.create", agent: "builder", task: "x" })).res?.block, true);
+  assert.equal(seen.length, 2);
+  assert.equal(seen[0].workflow, true);
+  assert.equal(seen[1].schedule, "schedule.create");
+  assert.deepEqual(read(), { builders: 0, pendingLaunches: 0, launches: 0 });
+  await rig.launch({ action: "status" });
+  assert.equal(seen.length, 2, "status is never hooked");
+});

@@ -21,8 +21,12 @@ export interface BeforeLaunchInfo {
   sessionId: string;
   /** The agent of the call, or of its first entry in a tasks or chain launch; for a resume the stored role of the resumed run, absent when it cannot be resolved. */
   agent?: string;
-  /** Set for a `subagent` action that starts a child (`resume`, `schedule.run`, `schedule.run-due`); absent for a plain launch. */
+  /** Set for a `subagent` action call that is hooked (it may start a child: `resume`, `schedule.*`, any action not known to start nothing); absent for a plain launch. */
   action?: string;
+  /** Set (true) for a `{workflow}` or `{workflowScript}` call: a script can start any agent, so `agent` and `tasks` hold only what the structured args name. */
+  workflow?: true;
+  /** The action of a `schedule.*` call that is hooked (`schedule.create`, `schedule.resume`, `schedule.run`, `schedule.run-due`, or an unknown one). */
+  schedule?: string;
   /** Set (true) for a resume of a stored run; `runId` is that run. */
   resume?: true;
   runId?: string;
@@ -66,8 +70,15 @@ export interface AddonApi {
 
 /** How long one before-launch hook may take; a hook that has not answered by then blocks the launch. */
 export const HOOK_DEADLINE_MS = 10_000;
-/** The `subagent` actions that start a child (the others read or manage and are never hooked). */
-const STARTING_ACTIONS: readonly string[] = ["resume", "schedule.run", "schedule.run-due"];
+/**
+ * The `subagent` actions known to start nothing (read, status and management of pi-subagents' SUBAGENT_ACTIONS). Every other call is hooked
+ * (fail closed): an action this list does not name, including one a later pi-subagents adds, is seen by the hooks.
+ */
+const NON_STARTING_ACTIONS: readonly string[] = [
+  "list", "get", "models", "children.list", "guide", "validate", "status", "interrupt", "steer", "stop", "dismiss", "doctor",
+  "command.status", "command.cancel", "watchdog.status", "lane.status", "mission.list", "mission.show", "refine.show", "inspector.status", "project.status",
+  "schedule.list", "schedule.show", "schedule.history", "schedule.pause", "schedule.delete",
+];
 
 /** The registered before-launch hooks. A hook that throws, rejects, times out or answers a block stops the launch. */
 export class BeforeLaunchHooks {
@@ -117,16 +128,19 @@ export class BeforeLaunchHooks {
 /**
  * The launch view of a `subagent` call: a copy of the input with the misplaced launch fields lifted to the top level (liftSizing; the call itself is
  * never changed). Null when the call names no agent (a management call). `risk` is the launch's own declared field.
- * An action call that starts a child (resume, schedule.run, schedule.run-due) gets a view with `action` (and for a resume `resume`, `runId`); `role` is the
- * stored role of a resumed run (undefined when unknown). Every other action gives null.
+ * Fail closed: every call is hooked except an action in NON_STARTING_ACTIONS. An action call gets a view with `action` (a `schedule.*` one also `schedule`;
+ * a resume `resume`, `runId`); `role` is the stored role of a resumed run (undefined when unknown). A `{workflow}`/`{workflowScript}` call gets `workflow: true`
+ * and the agents of its structured `tasks`/`chain`/`agent` when it has them (the script text is never read). A call with no action, no agent and no workflow is null.
  */
 export function launchView(input: Record<string, unknown>, sessionId: string, cwd: string, role?: string): BeforeLaunchInfo | null {
   const action = actionOf(input);
   if (action !== null) {
-    if (!STARTING_ACTIONS.includes(action)) return null;
+    if (NON_STARTING_ACTIONS.includes(action)) return null;
     const agent = role ?? (typeof input.agent === "string" && input.agent ? input.agent : undefined);
     const info: BeforeLaunchInfo = { sessionId, action, tasks: agent ? [{ agent, task: "" }] : [], cwd: typeof input.cwd === "string" && input.cwd ? input.cwd : cwd };
     if (agent) info.agent = agent;
+    if (action.startsWith("schedule.")) info.schedule = action;
+    if (input.workflow !== undefined || input.workflowScript !== undefined) info.workflow = true;
     if (action === "resume") {
       info.resume = true;
       const id = resumeTarget(input);
@@ -137,7 +151,11 @@ export function launchView(input: Record<string, unknown>, sessionId: string, cw
   const copy = JSON.parse(JSON.stringify(input)) as Record<string, unknown>;
   liftSizing(copy);
   const entries = launchEntries(copy).filter((e) => typeof e.agent === "string");
-  if (entries.length === 0) return null;
+  const workflow = input.workflow !== undefined || input.workflowScript !== undefined;
+  if (entries.length === 0) {
+    if (!workflow) return null;
+    return { sessionId, workflow: true, tasks: [], cwd: typeof copy.cwd === "string" && copy.cwd ? copy.cwd : cwd };
+  }
   const src = typeof copy.agent === "string" ? copy : entries[0];
   const agent = src.agent as string;
   const info: BeforeLaunchInfo = {
@@ -146,6 +164,7 @@ export function launchView(input: Record<string, unknown>, sessionId: string, cw
     tasks: entries.map((e) => ({ agent: e.agent as string, task: typeof e.task === "string" ? e.task : "" })),
     cwd: typeof src.cwd === "string" && src.cwd ? src.cwd : typeof copy.cwd === "string" && copy.cwd ? copy.cwd : cwd,
   };
+  if (workflow) info.workflow = true;
   if (REVIEW_ROLES.includes(agent)) {
     const taken = filler(src.occasion) ? undefined : fromJsonText(src.occasion, "string");
     const r = launchOccasion(src, taken, copy.reason);
