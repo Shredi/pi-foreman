@@ -464,6 +464,20 @@ def parse_events(stdout):
     return final, reqs, est, stop, err
 
 
+def pi_cost(stdout):
+    """Sum of the cost Pi reported on the assistant messages of `pi --mode json` (0.0 when it reported none). The
+    review bench has no harness-priced lines (those exist only in the foreman usage log), so all of it is Pi's."""
+    total = 0.0
+    for line in stdout.splitlines():
+        try:
+            m = json.loads(line).get("message")
+        except (ValueError, AttributeError):
+            continue
+        if isinstance(m, dict) and m.get("role") == "assistant" and isinstance((m.get("usage") or {}).get("cost"), dict):
+            total += float(m["usage"]["cost"].get("total") or 0)
+    return total
+
+
 def _kill_tree(proc):
     try:
         if os.name == "nt":
@@ -626,14 +640,16 @@ class Bench:
         usage["total"] = sum(usage.values())
         usage["requests"] = len(reqs)
         usage["estimated"] = est
-        cost = foreman_bench.cost_of({"usage_requests": [["reviewer", bare] + r for r in reqs]}, self.prices) \
+        pi_usd = pi_cost(stdout)
+        cost = foreman_bench.cost_of({"usage_requests": [["reviewer", bare] + r for r in reqs],
+                                      "usage_by_role_model": {"reviewer": {bare: {"cost": pi_usd}}} if pi_usd > 0 else {}}, self.prices) \
             if self.prices and reqs else None
         truth = self.truth(task)
         record = read_record(prep["verdict_dir"], prep["launch_id"])
         rec.update({"secs": secs, "exit_code": proc.returncode, "timed_out": timed_out, "stop_reason": stop,
                     "record": record, "score": score(record, truth, prep["diff_files"]), "ground_truth": truth, "usage": usage,
                     "usd": None if cost is None or cost["unpriced"] else round(cost["usd"], 6),
-                    "unpriced": cost["unpriced"] if cost else [], "base": prep["base"],
+                    "unpriced": cost["unpriced"] if cost else [], "cost_source": cost["cost_source"] if cost else None, "base": prep["base"],
                     "facts_count": prep["facts"].get("count", 0), "files": prep["files"],
                     "diff_files": prep["diff_files"],
                     "work": str(prep["root"]), "final_text": final,
