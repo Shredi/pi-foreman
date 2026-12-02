@@ -599,11 +599,22 @@ export function fmtSince(ms) {
  *  `ok`, the open PRs and their time. Two polls with an equal key draw the same, so the second one needs no redraw. */
 export function radarKey(rec) {
   if (!isObj(rec) || !rec.ok) return "off";
+  return JSON.stringify([stripNodes(rec), rec.openPrs ?? null, rec.openPrsAt ?? null, rec.strip ?? null]);
+}
+
+/** The nodes of a radar record as `radarKey` has them (every age as its `fmtAge` label). */
+function stripNodes(rec) {
   const age = (v) => (v === null || v === undefined ? null : fmtAge(v));
   const strip = (n) => (isObj(n)
     ? { ...n, blockedS: age(n.blockedS), waits: listOf(n.waits).map((w) => ({ ...w, ageS: age(w?.ageS) })), tasks: listOf(n.tasks).map((t) => ({ ...t, ageS: age(t?.ageS) })), children: listOf(n.children).map(strip) }
     : n);
-  return JSON.stringify([listOf(rec.nodes).map(strip), rec.openPrs ?? null, rec.openPrsAt ?? null, rec.strip ?? null]);
+  return listOf(rec.nodes).map(strip);
+}
+
+/** The session part of `radarKey`: what the sessions of a record draw, without the open PRs, the strip, `watch` and `prAuthors`. A change of it
+ *  always changes `radarKey` too. The watch window's PR list is valid for the render that had an equal key. */
+export function sessionsKey(rec) {
+  return !isObj(rec) || !rec.ok ? "off" : JSON.stringify(stripNodes(rec));
 }
 
 /** Status shown for an hc child terminal: the agent list wins over the terminal's own status. */
@@ -1828,9 +1839,10 @@ export function normWatch(raw) {
         id, title, state: WATCH_STATES.includes(i.state) ? i.state : "info", ...(isSafeHttpsUrl(i.url) ? { url: i.url } : {}),
         ...(typeof i.time === "number" && Number.isFinite(i.time) ? { time: i.time } : {}),
         ...(clean(i.repo, 140) ? { repo: clean(i.repo, 140) } : {}), ...(clean(i.name, 200) ? { name: clean(i.name, 200) } : {}),
+        ...(clean(i.note, 80) ? { note: clean(i.note, 80) } : {}),
       });
     }
-    out[name] = { ok: s.ok, ...(s.ok === false && clean(s.error, 80) ? { error: clean(s.error, 80) } : {}), items };
+    out[name] = { ok: s.ok, ...(s.kind === "issues" ? { kind: "issues" } : {}), ...(s.ok === false && clean(s.error, 80) ? { error: clean(s.error, 80) } : {}), items };
   }
   return out;
 }
@@ -1844,7 +1856,7 @@ export function isBotPr(entry, authors) {
 }
 
 /** The watch items of all machines as one list, `docs` = `[{machine, watch}]` in machine order (machine null = this one). An item is keyed
- *  `w:<source>:<id>`; the same key from a later machine is dropped (the first copy wins whole). `sources`: `[{machine, source, ok, error?}]`. */
+ *  `w:<source>:<id>`; the same key from a later machine is dropped (the first copy wins whole). `sources`: `[{machine, source, ok, kind?, error?}]` (`kind` "issues" for an issues source). */
 export function mergeWatch(docs) {
   const items = [];
   const sources = [];
@@ -1852,7 +1864,7 @@ export function mergeWatch(docs) {
   for (const d of listOf(docs)) {
     const machine = typeof d?.machine === "string" && d.machine ? d.machine : null;
     for (const [source, s] of Object.entries(isObj(d?.watch) ? d.watch : {})) {
-      sources.push({ machine, source, ok: s.ok, ...(s.error ? { error: s.error } : {}) });
+      sources.push({ machine, source, ok: s.ok, ...(s.kind === "issues" ? { kind: "issues" } : {}), ...(s.error ? { error: s.error } : {}) });
       for (const i of listOf(s.items)) {
         const key = `w:${source}:${i.id}`;
         if (seen.has(key)) continue;
@@ -1867,42 +1879,87 @@ export function mergeWatch(docs) {
 /** `pr:<repo lowercased>#<number>` of a window PR entry. */
 export const prWatchKey = (pr) => `pr:${(nameOf(pr?.repo) || str(pr?.group)).toLowerCase()}#${pr?.number}`;
 
-/** The entries the "new" rules read, from a published watch doc: `{key, red, counted, t}`. Red: a source item in state `fail`, a PR with failed
- *  checks or a merge conflict. Counted: a red item or a bot PR. */
+/** The entries the "new" rules read, from a published watch doc: `{key, kind, red, counted, t, ...}`. `kind` is `job`, `pr`, `bot` or `issue`.
+ *  Red: a job item in state `fail`, a PR with failed checks or a merge conflict (`fill`, `conflict` keep which). Counted: a red item or a bot PR.
+ *  An item of an `issues` source (the source's `kind` in `doc.sources`) is never red and never `counted` by itself: `newKeys` decides it from the
+ *  source's baseline (`src` = the source name, `note` = its reason line). */
 export function watchEntries(doc) {
   const out = [];
   const keys = new Set();
   const add = (e) => { if (!keys.has(e.key)) { keys.add(e.key); out.push(e); } };
-  for (const i of listOf(doc?.watch)) add({ key: i.key, red: i.state === "fail", counted: i.state === "fail", t: typeof i.time === "number" ? i.time : null });
+  const issueSources = new Set(listOf(doc?.sources).filter((s) => isObj(s) && s.kind === "issues").map((s) => `${s.machine ?? ""}|${s.source}`));
+  for (const i of listOf(doc?.watch)) {
+    const t = typeof i.time === "number" ? i.time : null;
+    if (issueSources.has(`${i.machine ?? ""}|${i.source}`)) add({ key: i.key, kind: "issue", red: false, counted: false, t, src: i.source, note: str(i.note) });
+    else add({ key: i.key, kind: "job", red: i.state === "fail", counted: i.state === "fail", t });
+  }
   for (const p of listOf(doc?.prs)) {
     const d = prDotState(p);
     const red = d.fill === "red" || d.conflict === true;
-    add({ key: prWatchKey(p), red, counted: red || p.bot === true, t: null });
+    add({ key: prWatchKey(p), kind: p.bot === true ? "bot" : "pr", red, counted: red || p.bot === true, t: null, fill: d.fill, conflict: d.conflict === true });
   }
   return out;
 }
 
+/** The seen-list key of the baseline of an `issues` source: the time (unix seconds) it was first shown. */
+export const watchBaseKey = (source) => `src:${source}`;
+
+/** The source baselines a window writes with its seen list: the keys `src:<name>` of the `issues` sources of a published doc. */
+export function watchBases(doc) {
+  return [...new Set(listOf(doc?.sources).filter((s) => isObj(s) && s.kind === "issues").map((s) => watchBaseKey(s.source)))];
+}
+
 /** The keys of the counted entries that are new (the table in the plan): `seen` is `{key: {t, red, last}}` or null for no list yet;
- *  `cleared` is the set of keys seen red whose item turned not red or went away since. */
+ *  `cleared` is the set of keys seen red whose item turned not red or went away since. An issue counts only when its source has a baseline entry
+ *  in `seen` (`src:<name>`, `t` in unix seconds): new when it has no entry and its time is after the baseline, changed when its time is newer than its entry's. */
 export function newKeys(entries, seen, cleared = new Set()) {
   const out = new Set();
   for (const e of listOf(entries)) {
-    if (!e.counted) continue;
     const s = isObj(seen) ? seen[e.key] : undefined;
     const later = Number.isFinite(e.t) && isObj(s) && Number.isFinite(s.t) && e.t > s.t;
+    if (e.kind === "issue") {
+      const base = isObj(seen) ? seen[watchBaseKey(e.src)] : undefined;
+      if (!isObj(base) || !Number.isFinite(e.t)) continue;
+      if (isObj(s) ? later : e.t > num(base.t)) out.add(e.key);
+      continue;
+    }
+    if (!e.counted) continue;
     if (!isObj(seen) || !isObj(s) || later || (e.red && s.red !== true) || (e.red && cleared.has(e.key))) out.add(e.key);
   }
   return out;
 }
 
+/** The tag and reason of every new item: `Map<key, {tag: "new" | "changed", why}>` over exactly the keys of `newKeys`, so the bell and the tags agree.
+ *  Rules in order, the first that matches: no seen entry gives `new`; a key in `cleared` that is red now gives `changed` ("failed again", "checks turned red");
+ *  a seen entry that was not red gives `changed` ("job failed", "checks turned red"); a red one with a newer time gives `changed` ("failed again, newer run").
+ *  An issue is `new` or `changed` with its `note` as the reason, else "new issue" / "issue updated". */
+export function watchMarks(entries, seen, cleared = new Set()) {
+  const keys = newKeys(entries, seen, cleared);
+  const out = new Map();
+  for (const e of listOf(entries)) {
+    if (!keys.has(e.key)) continue;
+    const s = isObj(seen) ? seen[e.key] : undefined;
+    const known = isObj(s);
+    const prWhy = (again) => (e.conflict && e.fill !== "red" ? "conflict" : again ? "checks turned red" : "checks failing");
+    if (e.kind === "issue") out.set(e.key, { tag: known ? "changed" : "new", why: e.note || (known ? "issue updated" : "new issue") });
+    else if (!known) out.set(e.key, { tag: "new", why: e.kind === "job" ? "job failed" : e.kind === "bot" ? "new bot PR" : prWhy(false) });
+    else if (e.red && cleared.has(e.key)) out.set(e.key, { tag: "changed", why: e.kind === "job" ? "failed again" : prWhy(true) });
+    else if (e.red && s.red !== true) out.set(e.key, { tag: "changed", why: e.kind === "job" ? "job failed" : prWhy(true) });
+    else out.set(e.key, { tag: "changed", why: "failed again, newer run" });
+  }
+  return out;
+}
+
 /** The seen list after a window shows `entries` at `now`: the old entries kept (those not shown for 7 days dropped, unless `partial`: a machine
- *  has not answered, so its entries stay), every shown entry written with `last` = now. */
-export function nextSeen(old, entries, now, partial = false) {
+ *  has not answered, so its entries stay), every shown entry written with `last` = now. `bases` are the baseline keys of the `issues` sources shown. */
+export function nextSeen(old, entries, now, partial = false, bases = []) {
   const out = {};
   for (const [k, v] of Object.entries(isObj(old) ? old : {})) {
     if (isObj(v) && (partial || now - num(v.last) < WATCH_SEEN_MS)) out[k] = { t: Number.isFinite(v.t) ? v.t : null, red: v.red === true, last: num(v.last) };
   }
   for (const e of listOf(entries)) out[e.key] = { t: Number.isFinite(e.t) ? e.t : null, red: e.red === true, last: now };
+  // A source baseline keeps the time it was first shown (unix seconds); a new one starts now.
+  for (const k of listOf(bases)) out[k] = { t: Number.isFinite(out[k]?.t) ? out[k].t : Math.floor(now / 1000), red: false, last: now };
   return out;
 }
 
@@ -1910,7 +1967,8 @@ export function nextSeen(old, entries, now, partial = false) {
  *  that is now not red is added, and so is one that went away when `complete` (every machine answered) and its source did not fail (`badSources`). */
 export function updateCleared(cleared, seen, entries, now, { complete = false, badSources = new Set() } = {}) {
   const out = {};
-  for (const [k, at] of Object.entries(isObj(cleared) ? cleared : {})) if (!(num(seen?.[k]?.last) > at)) out[k] = at;
+  // A key stays until a later open showed it; one absent from the list (it went away for good) is dropped: `newKeys` takes a key without an entry as new anyway.
+  for (const [k, at] of Object.entries(isObj(cleared) ? cleared : {})) if (isObj(seen) && isObj(seen[k]) && !(num(seen[k].last) > at)) out[k] = at;
   const byKey = new Map(listOf(entries).map((e) => [e.key, e]));
   for (const [k, s] of Object.entries(isObj(seen) ? seen : {})) {
     if (!isObj(s) || s.red !== true || k in out) continue;

@@ -23,6 +23,7 @@ export const MAX_TIMEOUT_S = 120;
 export const RUN_BUDGET_MS = 120_000;
 export const TITLE_MAX = 120;
 export const ID_MAX = 200;
+export const NOTE_MAX = 80;
 export const NAME_RE = /^[a-z0-9._-]{1,40}$/;
 
 export type WatchState = "fail" | "warn" | "run" | "info";
@@ -37,11 +38,17 @@ export interface WatchItem {
   time?: number;
   repo?: string;
   name?: string;
+  /** A short reason line the source gives (cut to NOTE_MAX); the window shows it under a new or changed item. */
+  note?: string;
 }
+
+/** `jobs` (default): CI items, only `fail` counts for the bell. `issues`: the source lists issues, counted when new or updated after the source's baseline. */
+export type WatchKind = "jobs" | "issues";
 
 export interface WatchSource {
   name: string;
   command: string;
+  kind: WatchKind;
   seconds: number;
   timeoutSeconds: number;
   include: string[];
@@ -94,11 +101,16 @@ export function watchConfigOf(config: unknown): WatchConfig {
       errors.push(`source ${name} skipped: ${bad}`);
       continue;
     }
+    if (v.kind !== undefined && v.kind !== "jobs" && v.kind !== "issues") {
+      errors.push(`source ${name} skipped: kind must be "jobs" or "issues"`);
+      continue;
+    }
     const secs = v.seconds;
     const to = v.timeoutSeconds;
     sources.push({
       name,
       command: v.command,
+      kind: v.kind === "issues" ? "issues" : "jobs",
       seconds: isNum(secs) ? Math.max(MIN_SECONDS, Math.floor(secs)) : DEFAULT_SECONDS,
       timeoutSeconds: isNum(to) ? Math.min(MAX_TIMEOUT_S, Math.max(MIN_TIMEOUT_S, Math.floor(to))) : DEFAULT_TIMEOUT_S,
       include: include as string[],
@@ -155,6 +167,10 @@ export function parseWatchOutput(stdout: string): WatchItem[] | null {
       const name = cleanLabel(e.name, TITLE_MAX);
       if (name) item.name = name;
     }
+    if (typeof e.note === "string") {
+      const note = cleanLabel(e.note, NOTE_MAX);
+      if (note) item.note = note;
+    }
     out.push(item);
   }
   return out;
@@ -180,6 +196,8 @@ export interface SourceState {
   ok: boolean;
   error?: string;
   fails?: number;
+  /** Written only for an `issues` source (a `jobs` source has none): the section the window shows it in, also when it has no items or no answer. */
+  kind?: "issues";
   items: WatchItem[];
 }
 export interface WatchDoc {
@@ -215,6 +233,7 @@ export function readWatchDoc(j: unknown): WatchDoc {
       ok: s.ok,
       ...(typeof s.error === "string" ? { error: s.error.slice(0, 80) } : {}),
       ...(isNum(s.fails) ? { fails: s.fails } : {}),
+      ...(s.kind === "issues" ? { kind: "issues" as const } : {}),
       items,
     };
   }
