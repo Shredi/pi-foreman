@@ -76,7 +76,7 @@ test("a clone under an unresolved -C keeps the cwd target and is refused as a re
 });
 
 test("gitWriteForm (the judge-first danger-write-outside caller): a clone with a destination is no catch-all write, one without is", () => {
-  const f = (c: string) => gitWriteForm(parseShell(c)[0]);
+  const f = (c: string) => gitWriteForm(parseShell(c, { cwd: wt })[0]);
   assert.equal(f("git clone a b"), false);
   assert.equal(f("git init d"), false);
   assert.equal(f("git clone a"), true);
