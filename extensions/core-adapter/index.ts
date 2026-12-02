@@ -5,7 +5,7 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { SteerWatch, foldSteer, pickupRuling, takeLateSteer } from "./steerwatch.ts";
 import type { ExtensionAPI, ExtensionContext, ToolCallEvent } from "@earendil-works/pi-coding-agent";
-import { REWRITTEN_TOOLS, changedField, changedText, gateSnapshotOf, lockInput, noteGateSnapshot, snapshotInput } from "./inputlock.ts";
+import { REWRITTEN_TOOLS, changedField, changedText, gateSnapshotOf, lockInput, noteGateSnapshot, snapshotInput, unsafeField, unsafeText } from "./inputlock.ts";
 import { afterSpawn, beforeSpawn, changedFileOf, escalate, gateThreshold, initialCeremony, isTier, ledgerTier, onFileChanged, onStrongLaunch, promptSignals, tierLine, TIERS, userOverride } from "./ceremony.ts";
 import { isSettled, defaultRefOf } from "./settled.ts";
 import { checkTrivial, checkoutBaseline, cleanTreeStatus, effectiveRequired, escalationNote, skipper, trivialBuilderPath } from "./trivial.ts";
@@ -2458,9 +2458,12 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   /** `restoredModel` (an identity restored this start): the model the session was opened on wins over the foreman role model. */
   async function applyForemanModel(s: Session, ctx: ExtensionContext, restoredModel?: string | null): Promise<void> {
     const role = s.config.roles.foreman;
-    // a session opened by `foreman session open` (it has a handoff dir) takes roles.session-foreman.codemode, else the foreman's key
+    // a session opened by `foreman session open` (it has a handoff dir) takes the first boolean of: providers.<p>.roles.session-foreman.codemode,
+    // providers.<p>.roles.foreman.codemode, roles.session-foreman.codemode, roles.foreman.codemode; the foreman session keeps its resolved role value
     const opened = (process.env.PI_FOREMAN_HANDOFF_DIR ?? "").trim() !== "";
-    const openedKey = opened ? get(s.config.config, "roles.session-foreman.codemode") : undefined;
+    const prov = ctx.model?.provider;
+    const openedKeys = opened ? [...(prov ? [`providers.${prov}.roles.session-foreman.codemode`, `providers.${prov}.roles.foreman.codemode`] : []), "roles.session-foreman.codemode", "roles.foreman.codemode"].map((k) => get(s.config.config, k)) : [];
+    const openedKey = openedKeys.find((v) => typeof v === "boolean");
     const codemode = typeof openedKey === "boolean" ? openedKey : role && typeof role.codemode === "boolean" ? role.codemode : get(s.config.config, "roles.foreman.codemode") === true;
     if (codemode) {
       const active = pi.getActiveTools();
@@ -4174,11 +4177,13 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     // D279: the input as it is when the gate starts (no await before this line); compared at the end, then locked (inputlock.ts)
     const snap = snapshotInput(event.toolName, event.input);
     noteGateSnapshot(snap);
+    const unsafe = unsafeField(event.input);
+    if (unsafe !== null) return { block: true as const, reason: unsafeText(unsafe) };
     const decided = await gateDecision(event, ctx);
     if (decided) return decided;
     const changed = changedField(snap);
     if (changed !== null) return { block: true as const, reason: changedText(changed) };
-    if (!REWRITTEN_TOOLS.has(event.toolName)) lockInput(event.toolName, event.input);
+    if (!REWRITTEN_TOOLS.has(event.toolName)) lockInput(event.toolName, event.input, snap);
     return undefined;
   });
   const gateDecision = async (event: ToolCallEvent, ctx: ExtensionContext) => {

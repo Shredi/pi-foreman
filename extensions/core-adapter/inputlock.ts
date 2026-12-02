@@ -29,6 +29,14 @@ export function lockedFields(tool: string, input: unknown): string[] {
   return Object.keys(o).filter((k) => !(SHELL_TOOLS.has(tool) && k === UNREAD_SHELL_FIELD));
 }
 
+/** The first own string-keyed property that is an accessor (getter/setter) or not enumerable, or null: such a field can show the gate one value and the tool another, so the call is refused. */
+export function unsafeField(input: unknown): string | null {
+  const o = asRecord(input);
+  if (!o) return null;
+  for (const [k, d] of Object.entries(Object.getOwnPropertyDescriptors(o))) if (d.get || d.set || !d.enumerable) return k;
+  return null;
+}
+
 export interface InputSnapshot {
   readonly tool: string;
   readonly input: Record<string, unknown>;
@@ -48,13 +56,19 @@ export function snapshotInput(tool: string, input: unknown): InputSnapshot | nul
   const o = asRecord(input);
   if (!o) return null;
   const values = new Map<string, unknown>();
-  for (const k of lockedFields(tool, o)) values.set(k, copyOf(o[k]));
+  // data properties only (an accessor or non-enumerable field is refused by the gate, see unsafeField): the value is read from the descriptor, never through a getter
+  for (const k of lockedFields(tool, o)) {
+    const d = Object.getOwnPropertyDescriptor(o, k);
+    if (d && "value" in d) values.set(k, copyOf(d.value));
+  }
   return { tool, input: o, values };
 }
 
 /** The first field whose value (or presence) differs from the snapshot, or null when the input is as checked. */
 export function changedField(snap: InputSnapshot | null): string | null {
   if (!snap) return null;
+  const unsafe = unsafeField(snap.input);
+  if (unsafe !== null) return unsafe;
   const now = new Set(lockedFields(snap.tool, snap.input));
   for (const k of now) if (!snap.values.has(k)) return k;
   for (const [k, v] of snap.values) {
@@ -62,6 +76,11 @@ export function changedField(snap: InputSnapshot | null): string | null {
     if (!isDeepStrictEqual(v, snap.input[k])) return k;
   }
   return null;
+}
+
+/** The refusal text of an input with an accessor or non-enumerable field. */
+export function unsafeText(field: string): string {
+  return `pi-foreman: refused: the \`${field}\` field of this call is a getter/setter or not enumerable, so what runs could differ from what the permission gate checks; the call is not run. Report this to the owner (another extension built the call).`;
 }
 
 /** The refusal text of a changed input. */
@@ -77,13 +96,14 @@ function deepFreeze(v: unknown, seen = new Set<unknown>()): void {
 }
 
 /** Lock the fields the decision read: non-writable, non-configurable, values deep-frozen. Idempotent. Fields it did not read stay writable. */
-export function lockInput(tool: string, input: unknown): void {
+export function lockInput(tool: string, input: unknown, snap?: InputSnapshot | null): void {
   const o = asRecord(input);
   if (!o) return;
   for (const k of lockedFields(tool, o)) {
     const d = Object.getOwnPropertyDescriptor(o, k);
-    if (!d || d.configurable === false) continue;
-    const value = o[k];
+    if (!d || d.configurable === false || !("value" in d)) continue;
+    // the gate's lock uses the value it checked (snapshot, never a re-read); the later lock, after the handler's rewrites, the current data value
+    const value = snap && snap.values.has(k) ? snap.values.get(k) : d.value;
     deepFreeze(value);
     Object.defineProperty(o, k, { value, writable: false, configurable: false, enumerable: true });
   }

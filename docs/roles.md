@@ -203,7 +203,7 @@ Groups take the same field per entry: `tasks[i].mcp`, `chain[i].mcp`, `chain[i].
 
 Upgrading from the `mcp:` grant: generated agent files that still carry `mcp:` entries make `/foreman doctor` report the settings block as out of sync; re-run `/foreman setup` once.
 
-Two config errors:
+One non-error and one config error:
 
 - A `denyTools` entry over a `roles.<id>.mcp` entry is no config error: the launch that names the server lifts it.
 - `roles.<id>.mcp: only child roles take mcp; the main session already loads every enabled server in mcp.json` (hits `foreman` and `session-foreman`).
