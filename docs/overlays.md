@@ -208,7 +208,7 @@ Sessions opened by `foreman session open` run on the `session-foreman` role's mo
 
 ## Watch sources
 
-A watch source is a small program that prints the failing CI jobs of a place; the herdr-app watch window ([herdr](herdr.md#watch-window)) lists them. Set in user or overlay config only (a project cannot add one):
+A watch source is a small program that prints the failing CI jobs of a place or, with `kind: "issues"`, its issues; the herdr-app watch window ([herdr](herdr.md#watch-window)) lists them. Set in user or overlay config only (a project cannot add one):
 
 ```json
 { "sidebar": { "watch": { "sources": {
@@ -222,5 +222,5 @@ Each source is `sidebar.watch.sources.<name>.command` (one command line) with op
 
 A source prints one JSON array and exits 0: `[{"id": "example-org/widgets/nightly/test", "title": "nightly / test", "state": "fail", "url": "https://example.org/run/1", "time": "2026-12-01T10:14:00Z", "repo": "example-org/widgets", "name": "nightly / test"}]`. `id` and `title` are required (`id` stable for the same job), `state` is `fail`, `warn`, `run` or `info` (only `fail` counts toward the bell), `url` https only, `time` ISO text or unix seconds, at most 50 items. An item may also carry `note`, one line of at most 80 characters (the window shows it as the reason of a new or changed issue). A source with `kind: "issues"` lists issues: its items are never counted as failures and never red; the window shows them in an **Issues** section, and the bell counts those that are new after the source was first seen or updated since (the `time` of an item is its last update). Bad output, a non-zero exit, a timeout or a missing program keeps the last good items for one run and then shows `no answer · <reason>`.
 
-The package ships three examples in `examples/watch-sources/` (Pi installs pi-foreman as a git clone, so the files are in the package root): `github-failed-runs.mjs` (needs `gh`; about 12-20 API calls per hour per repository at 300 s) `zuul-failed-builds.mjs` (one unauthenticated GET per run) and `github-issues.mjs` (`kind: "issues"`; needs `gh`; `--repo`, optional `--label`, `--author`, `--assignee`, `--state open|closed|all`; one `gh api` call per 100 issues, comment counts in the note; set `"kind": "issues"` on the source). Host and repository are arguments, there are no defaults.
+The package ships three examples in `examples/watch-sources/` (Pi installs pi-foreman as a git clone, so the files are in the package root): `github-failed-runs.mjs` (needs `gh`; about 12-20 API calls per hour per repository at 300 s), `zuul-failed-builds.mjs` (one unauthenticated GET per run) and `github-issues.mjs` (`kind: "issues"`; needs `gh`; `--repo`, optional `--label`, `--author`, `--assignee`, `--state open|all` (default `open`), `--limit` (default 30, at most 50); one `gh api` call per page of 50 issues, comment counts in the note; set `"kind": "issues"` on the source). Host and repository are arguments, there are no defaults.
 
