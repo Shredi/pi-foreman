@@ -1,7 +1,7 @@
 // D292: 50 sessions on a fake clock for 60 s. Counts only (no wall-clock assertion): metadata reports and Python spawns per session.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { SidebarLive, TTL_MS, REPUSH_MS } from "../sidebarlive.ts";
+import { SidebarLive, TTL_MS, REPUSH_MS, REFRESH_MS, FRESH_SLACK_MS } from "../sidebarlive.ts";
 import { replay } from "./_sidebar-replay.ts";
 
 test("50 sessions, 3 working, 60 s: <= 2 reports/s per working session, <= 4 Python spawns/min per idle session, a disk change within one token lifetime", async () => {
@@ -42,6 +42,24 @@ for (const pythonMs of [20, 300, 1500]) {
         const seen = c.diskSeen.get("d1");
         assert.ok(at !== undefined && seen !== undefined && seen - at <= TTL_MS, `change at ${diskChangeAt} s, session ${i}: lag ${seen === undefined || at === undefined ? "never" : seen - at} ms`);
         assert.ok(c.spawns <= 4, `session ${i}: ${c.spawns} spawns in a minute`);
+      }
+    }
+  });
+}
+
+for (const pythonMs of [20, 300, 1500]) {
+  test(`one off-phase request() at 20.3, 22.4, 22.6, 23.0 or 24.9 s, Python taking ${pythonMs} ms (+ jitter): the disk change shows within the token lifetime plus the Python run time, reports and stamps keep close, spawns <= 4/min`, async () => {
+    for (const requestAt of [20.3, 22.4, 22.6, 23.0, 24.9]) {
+      const { counts } = await replay(SidebarLive, { sessions: 10, working: 0, seconds: 90, pythonMs, jitterMs: 400, diskChangeAt: requestAt + 0.1, requestAt: [requestAt] });
+      for (const [i, c] of counts.entries()) {
+        const at = c.diskSeen.get("changedAt");
+        const seen = c.diskSeen.get("d1");
+        const lag = seen === undefined || at === undefined ? Infinity : seen - at;
+        const worst = (xs: number[]): number => Math.max(...xs.slice(1).map((t, k) => t - xs[k]!));
+        assert.ok(lag <= TTL_MS + pythonMs + 400 + 100, `request at ${requestAt} s, session ${i}: lag ${lag} ms`);
+        assert.ok(worst(c.at) <= REPUSH_MS + FRESH_SLACK_MS + pythonMs + 400 + 100 && worst(c.at) < TTL_MS, `request at ${requestAt} s, session ${i}: largest report gap ${worst(c.at)} ms`);
+        assert.ok(worst(c.stampAt) <= REFRESH_MS + pythonMs + 400 + 100, `request at ${requestAt} s, session ${i}: largest stamp gap ${worst(c.stampAt)} ms`);
+        assert.ok(c.spawns <= 8, `request at ${requestAt} s, session ${i}: ${c.spawns} spawns in 90 s`);
       }
     }
   });

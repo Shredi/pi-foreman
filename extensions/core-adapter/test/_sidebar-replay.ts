@@ -10,6 +10,8 @@ export interface Counts {
   diskSeen: Map<string, number>;
   /** Times of every report. */
   at: number[];
+  /** Times of every stamp write. */
+  stampAt: number[];
 }
 
 type Ctor = new (d: SidebarDeps) => { start(): void; request(): void; stop(): void };
@@ -25,6 +27,8 @@ export interface ReplayOpts {
   pythonMs?: number;
   /** Extra delay (0..jitterMs, deterministic) added to the Python run time of each spawn. */
   jitterMs?: number;
+  /** At these seconds every session gets one `request()` (a LiveState event), off the timer's phase. */
+  requestAt?: number[];
 }
 
 const flush = () => new Promise<void>((r) => setImmediate(r));
@@ -36,11 +40,11 @@ export async function replay(SidebarLive: Ctor, o: ReplayOpts = {}): Promise<{ c
   const step = o.stepMs ?? 50;
   mock.timers.enable({ apis: ["setInterval", "setTimeout", "Date"], now: 1_000_000 });
   const counts: Counts[] = [];
-  const live: { stop(): void }[] = [];
+  const live: { stop(): void; request(): void }[] = [];
   let disk = "d0";
   try {
     for (let i = 0; i < n; i++) {
-      const c: Counts = { reports: 0, spawns: 0, diskSeen: new Map(), at: [] };
+      const c: Counts = { reports: 0, spawns: 0, diskSeen: new Map(), at: [], stampAt: [] };
       counts.push(c);
       const isWorking = i < working;
       const s = new SidebarLive({
@@ -60,7 +64,9 @@ export async function replay(SidebarLive: Ctor, o: ReplayOpts = {}): Promise<{ c
           c.at.push(Date.now());
           if (typeof tokens.fm_meta === "string" && !c.diskSeen.has(tokens.fm_meta)) c.diskSeen.set(tokens.fm_meta, Date.now());
         },
-        writeStamp: () => {},
+        writeStamp: () => {
+          c.stampAt.push(Date.now());
+        },
         flush: () => {},
         finish: () => {},
       });
@@ -68,12 +74,17 @@ export async function replay(SidebarLive: Ctor, o: ReplayOpts = {}): Promise<{ c
       s.start();
     }
     let changed = false;
+    const reqs = [...(o.requestAt ?? [])].sort((a, b) => a - b);
     const end = seconds * 1000 - 1; // the window is [0, seconds): a timer due at exactly `seconds` s is the next window's
     for (let t = 0; t < end; t += step) {
       if (o.diskChangeAt !== undefined && !changed && t >= o.diskChangeAt * 1000) {
         changed = true;
         disk = "d1";
         for (const c of counts) c.diskSeen.set("changedAt", Date.now());
+      }
+      while (reqs.length && t >= reqs[0]! * 1000) {
+        reqs.shift();
+        for (const s of live as { request(): void }[]) s.request();
       }
       mock.timers.tick(Math.min(step, end - t));
       await flush();

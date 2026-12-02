@@ -1,6 +1,6 @@
 // Herdr sidebar row pushed by the session itself (integrations/herdr/pi-foreman-sidebar/sidebar.py push).
 // Every LiveState event flushes the presence file and runs one `push` (one in flight, 250 ms apart, one
-// trailing push when requests arrived meanwhile); a 5 s timer keeps the 15 s token TTL alive: Python runs again only once the last request began a token lifetime ago, and the 10 s repush in between re-sends the cached answer (stamp included) without a spawn. With a socket
+// trailing push when requests arrived meanwhile); a 5 s timer keeps the 15 s token TTL alive. Each Python start restarts that timer, so its ticks fall 5, 10 and 15 s after the last Python start: the tick at 15 s runs Python again (the disk is read once per token lifetime, so a change shows within 15 s plus the Python run time, whenever the last request came), the tick at 10 s re-sends the cached answer without a spawn, and every tick rewrites the stamp from the cache. With a socket
 // reporter the push runs as `push --json` and this file sends `pane.report_metadata` itself (only when the tokens
 // changed, or after 10 s), then writes the stamp; a failed report falls back to a plain `push` for that cycle.
 // The push is the one source of state and spinner: while `ui.spinner` is not false and the last push carried a
@@ -27,7 +27,7 @@ export const REPUSH_MS = 10_000;
 /** The `fm_hd` spinner timer. The sidebar draws it with whatever frame the clock shows, so a slower timer only skips frames: 1.7 reports a second per working session, not 4. */
 export const SPIN_PUBLISH_MS = 600;
 /** A push result is reused (re-sent without a Python spawn) until it is this old, less the slack for a late timer. */
-const FRESH_SLACK_MS = 250;
+export const FRESH_SLACK_MS = 250;
 
 type Env = Record<string, string | undefined>;
 
@@ -136,6 +136,8 @@ export class SidebarLive {
   private lastStart = 0;
   /** `now()` when the running Python request began. */
   private startedAt = 0;
+  /** A Python process is running (not just a cached re-send). */
+  private pyRunning = false;
   private gapTimer: ReturnType<typeof setTimeout> | null = null;
   private refresh: ReturnType<typeof setInterval> | null = null;
   private spin: ReturnType<typeof setInterval> | null = null;
@@ -170,9 +172,13 @@ export class SidebarLive {
   refreshTick(): void {
     if (this.stopped) return;
     const c = this.cached;
-    if (!this.d.report || !c || this.now() - c.at >= TTL_MS - FRESH_SLACK_MS) return this.request();
-    // Both ages count from the start of the Python request (not its answer), so a slow Python does not stretch them; half a tick of tolerance.
-    if (this.inflight || this.now() - this.lastSentAt < REPUSH_MS - (this.d.refreshMs ?? REFRESH_MS) / 2) return;
+    if (!this.d.report || !c || this.now() - c.at >= TTL_MS - FRESH_SLACK_MS) {
+      if (this.pyRunning) return; // that run refreshes the answer: no second spawn queued behind it
+      return this.request();
+    }
+    this.writeStampFrom(c.j); // every tick, so the stamp stays far inside the daemon's freshness window
+    // Both ages count from the start of the Python request (not its answer), so a slow Python does not stretch them. Send now unless the next tick (one tick later) still comes within the repush time: ticks need not fall in step with the last report, and the slack keeps a tick that is a little late from sending twice as often.
+    if (this.inflight || this.now() - this.lastSentAt < REPUSH_MS - (this.d.refreshMs ?? REFRESH_MS) + FRESH_SLACK_MS) return;
     this.inflight = true;
     void this.publishJson(c.j, false, true).then(
       () => this.settle(),
@@ -213,7 +219,14 @@ export class SidebarLive {
     this.lastStart = Date.now();
     this.startedAt = this.now();
     this.inflight = true;
+    this.pyRunning = true;
     this.pending = false;
+    if (this.refresh) {
+      // ticks count from this Python start: 5 s (stamp), 10 s (cached re-send), 15 s (next Python run)
+      clearInterval(this.refresh);
+      this.refresh = setInterval(() => this.refreshTick(), this.d.refreshMs ?? REFRESH_MS);
+      this.refresh.unref?.();
+    }
     try {
       this.d.flush();
     } catch {
@@ -224,6 +237,7 @@ export class SidebarLive {
       if (ended) return;
       ended = true;
       this.inflight = false;
+      this.pyRunning = false;
       if (this.stopped) return;
       if (this.pending) this.request();
     };
@@ -286,14 +300,17 @@ export class SidebarLive {
       this.lastSent = raw;
       this.lastSentAt = t;
     }
-    if (typeof j.stamp === "string" && typeof j.pane === "string") {
-      try {
-        (this.d.writeStamp ?? writeStampAtomic)(j.stamp, j.pane);
-      } catch {
-        // the daemon keeps the pane covered
-      }
-    }
+    this.writeStampFrom(j);
     this.syncSpin();
+  }
+
+  private writeStampFrom(j: PushJson): void {
+    if (typeof j.stamp !== "string" || typeof j.pane !== "string") return;
+    try {
+      (this.d.writeStamp ?? writeStampAtomic)(j.stamp, j.pane);
+    } catch {
+      // the daemon keeps the pane covered
+    }
   }
 
   private fallback(): Promise<void> {
@@ -307,7 +324,7 @@ export class SidebarLive {
     });
   }
 
-  /** The 250 ms `fm_hd` timer runs only while the header template has a spinner slot and the session works. */
+  /** The `fm_hd` timer (SPIN_PUBLISH_MS) runs only while the header template has a spinner slot and the session works. */
   private syncSpin(): void {
     if (this.stopped || !this.animating()) {
       this.stopSpin();

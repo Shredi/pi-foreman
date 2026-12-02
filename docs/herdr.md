@@ -296,7 +296,7 @@ snippet again and run `herdr server reload-config`; your own `config.toml` is ne
 ## Tokens
 
 All tokens come from the source `plugin:pi-foreman.sidebar`, with a 15 s TTL (60 s for `run --once`), refreshed
-by the session (a Python `push` once per token lifetime, a cached re-send every 10 s in between, both counted from the start of the Python request; measured with Python runs of 20 ms to 1.9 s, a disk change shows within 15 s and the gap between reports stays at most about 12 s) or, for a pane it does not push, the daemon (`DAEMON_TTL_MS` 30 s TTL; a pane is reported when its tokens change, and an unchanged one again once its elapsed time plus two measured ticks would reach the TTL, so about every 20 s at a 5 s tick); values are at most 80 characters.
+by the session (a Python `push` once per token lifetime, a cached re-send every 10 s in between, both counted from the start of the Python request; measured with Python runs of 20 ms to 1.9 s, the timer restarts at each Python start, so the next run comes 15 s after the last one whenever the last event came; measured with Python runs of 20 ms to 1.9 s, a disk change shows within 15 s plus the Python run time, the gap between reports stays at most about 12 s and the stamp is rewritten from the cache every 5 s) or, for a pane it does not push, the daemon (`DAEMON_TTL_MS` 30 s TTL; a pane is reported when its tokens change, and an unchanged one again once its elapsed time plus two measured ticks would reach the TTL, so about every 20 s at a 5 s tick); values are at most 80 characters.
 
 | Token | Value |
 |---|---|
@@ -337,7 +337,7 @@ of staying blank.
 
 The Pi session publishes its own pane, so a spawn, a finished run or a state change shows within a fraction of a second
 instead of after the next poll. The composing stays in Python and the publishing is TypeScript: on run start and end, ask open and close, state change, its own asks,
-permission prompts and decisions, and every 5 s the session runs `python3 sidebar.py push --json --session <id> --pane <pane>`
+permission prompts and decisions, and once per 15 s token lifetime (counted from the last Python start; in between it re-sends the cached answer about every 10 s and rewrites the stamp every 5 s) the session runs `python3 sidebar.py push --json --session <id> --pane <pane>`
 (also `--symbols`, `--agent-dir`), which prints `{tokens, fm_hd_tpl, stamp, pane}` and reports nothing, and then sends
 `pane.report_metadata` over Herdr's socket itself (JSON lines; `HERDR_SOCKET_PATH`, else
 `<XDG_CONFIG_HOME or ~/.config>/herdr/herdr.sock`; source `plugin:pi-foreman.sidebar`, TTL 15 s). Only after a successful
