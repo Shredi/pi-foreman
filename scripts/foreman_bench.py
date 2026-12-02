@@ -391,7 +391,8 @@ def read_trial(job_dir):
         return {
             "job": Path(job_dir).name, "reward": reward, "success": reward is not None and float(reward) >= 1.0,
             "infra": infra, "infra_detail": detail if infra else "", "exception": exc,
-            "usage_by_role_model": counters.get("usage_by_role_model"), "usage_log_delta": counters.get("usage_log_delta"),
+            "usage_by_role_model": counters.get("usage_by_role_model"), "pi_cost_usd": counters.get("cost_usd"),
+            "usage_log_delta": counters.get("usage_log_delta"),
             "usage_requests": counters.get("usage_requests"), "retro": counters.get("retro"),
             "cache_write_per_launch": counters.get("cache_write_per_launch"),
             "triage": _triage(counters, bench),
@@ -477,6 +478,18 @@ def _req_usage(r):
     return dict(zip(TOKEN_KINDS, (int(x or 0) for x in r[2:6]), strict=False))
 
 
+def _pi_costs(rec):
+    """{model: {role: Pi-reported cost}} from usage_by_role_model. A bucket marked `costEstimated` (the harness priced
+    some of its lines) is never Pi-reported and is left out."""
+    out = {}
+    for role, models in (rec.get("usage_by_role_model") or {}).items():
+        for model, u in models.items():
+            model = model.rsplit("/", 1)[-1]  # same short name as usage_by_model / usage_requests
+            if u.get("cost") and not u.get("costEstimated"):
+                out.setdefault(model, {})[role] = out.get(model, {}).get(role, 0.0) + float(u["cost"])
+    return out
+
+
 def cost_of(rec, prices):
     """List-price cost of one finished record from its recorded tokens. Cache writes are priced at the 5-minute
     rate (the records do not tell 5m from 1h); `usd_1h` is the same total with every write at the 1-hour rate.
@@ -484,14 +497,17 @@ def cost_of(rec, prices):
     Prompt-length tiers (a model's `long_context` row): applied per request when the record carries the usage log's
     per-request rows (`usage_requests`: [role, model, input, cacheRead, cacheWrite, output]); otherwise the base
     row is used flat and `tier_approx` is true when a used model has such a tier. `retro_usd` prices the post
-    steps' requests (`retro.requests`), which are never part of `usd`."""
+    steps' requests (`retro.requests`), which are never part of `usd`.
+    A model without a price row uses the Pi cost recorded for it (`usage_by_role_model[..].cost`); `cost_source` is
+    "pi" (every priced model from Pi), "partly" (table and Pi both) or None (table only). An old record without per
+    model cost uses the run total `pi_cost_usd` only when it used exactly one model and that has no price row."""
     usage = rec.get("usage_by_model") or {}
     reqs = rec.get("usage_requests")
     if not usage and not reqs:
         return None
     known = prices.get("models") or {}
     out = {"usd": 0.0, "usd_1h": 0.0, "by_tier": {}, "read_tokens": 0, "write_tokens": 0, "read_usd": 0.0,
-           "write_usd": 0.0, "unpriced": [], "by_role": {}, "tier_approx": False, "retro_usd": 0.0}
+           "write_usd": 0.0, "unpriced": [], "by_role": {}, "tier_approx": False, "retro_usd": 0.0, "cost_source": None}
     if reqs:
         for r in reqs:
             p = known.get(r[1])
@@ -503,6 +519,7 @@ def cost_of(rec, prices):
     else:
         for role, models in (rec.get("usage_by_role_model") or {}).items():
             for model, u in models.items():
+                model = model.rsplit("/", 1)[-1]
                 p = known.get(model)
                 if not p:
                     out["unpriced"].append(model)
@@ -517,6 +534,33 @@ def cost_of(rec, prices):
                 continue
             out["tier_approx"] = out["tier_approx"] or "long_context" in p
             _acc(out, model, u, p)
+    used = {r[1] for r in reqs} if reqs else set(usage)
+    unpriced = set(out["unpriced"])
+    pi = _pi_costs(rec)
+    from_pi = [m for m in sorted(unpriced) if m in pi]
+    # a role's bucket of a Pi-costed model that has no Pi cost itself (zero or costEstimated) stays unpriced
+    gap = {m for role, ms in (rec.get("usage_by_role_model") or {}).items() for m in (k.rsplit("/", 1)[-1] for k in ms)
+           if m in pi and role not in pi[m]}
+    for m in from_pi:
+        total = sum(pi[m].values())
+        out["usd"] += total
+        out["usd_1h"] += total
+        out["by_tier"][tier(m)] = out["by_tier"].get(tier(m), 0.0) + total
+        for role, c in pi[m].items():
+            out["by_role"][role] = out["by_role"].get(role, 0.0) + c
+        if m not in gap:
+            unpriced.discard(m)
+    flagged = any(u.get("costEstimated") for ms in (rec.get("usage_by_role_model") or {}).values() for u in ms.values())
+    if not pi and not flagged and rec.get("pi_cost_usd") and len(used) == 1 and unpriced == used:  # old record: the run total is that one model's
+        (m,) = used
+        total = float(rec["pi_cost_usd"])
+        out["usd"] += total
+        out["usd_1h"] += total
+        out["by_tier"][tier(m)] = out["by_tier"].get(tier(m), 0.0) + total
+        unpriced.clear()
+        from_pi = [m]
+    out["cost_source"] = None if not from_pi else ("partly" if used - set(from_pi) - unpriced or gap & set(from_pi) else "pi")
+    out["unpriced"] = sorted(unpriced)
     scratch = {"usd": 0.0, "usd_1h": 0.0, "by_tier": {}, "read_tokens": 0, "write_tokens": 0, "read_usd": 0.0, "write_usd": 0.0}
     for r in (rec.get("retro") or {}).get("requests") or []:
         p = known.get(r[1])
@@ -524,7 +568,6 @@ def cost_of(rec, prices):
             u = _req_usage(r)
             _acc(scratch, r[1], u, price_tier(p, u["input"] + u["cacheRead"] + u["cacheWrite"]))
     out["retro_usd"] = scratch["usd"]
-    out["unpriced"] = sorted(set(out["unpriced"]))
     return out
 
 
@@ -549,6 +592,7 @@ def cost_stats(done, prices):
             "warm_share_tokens": _stat(shares("read_tokens", "write_tokens")),
             "warm_share_usd": _stat(shares("read_usd", "write_usd")),
             "unpriced": sorted({m for c in cs for m in c["unpriced"]}),
+            "cost_source": (lambda ss: ss.pop() if len(ss) == 1 else "partly")({c["cost_source"] for c in cs}) if any(c["cost_source"] for c in cs) else None,
             "tier_approx": any(c["tier_approx"] for c in cs), "retro_usd": _stat([c["retro_usd"] for c in cs]),
             "autoreview_usd": _stat([c["by_role"].get("classifier", 0.0) + c["by_role"].get("autoreview", 0.0) for c in with_log]) if with_log else None,
             **({"by_role": {r: _stat([c["by_role"].get(r, 0.0) for c in with_log]) for r in roles}} if with_log else {})}
@@ -1031,6 +1075,11 @@ def format_cost(summary, rows, prices):
     if approx:
         out.append("tier_approx: rows %s have no per-request usage log; a model with a long-context price tier is priced "
                    "flat at its base tier (an underestimate for prompts above the tier threshold)." % ", ".join(approx))
+    for src, text in (("pi", "Pi-reported cost"), ("partly", "partly Pi-reported")):
+        hit = sorted({r["row"] for r in summary if r.get("cost") and r["cost"].get("cost_source") == src})
+        if hit:
+            out.append("%s: rows %s use the cost Pi recorded for models without a price row; the other models use the price table." % (
+                text, ", ".join(hit)) if src == "partly" else "%s: rows %s use the cost Pi recorded (no price row for their model)." % (text, ", ".join(hit)))
     unpriced = sorted({m for r in summary + rows if r.get("cost") for m in r["cost"]["unpriced"]})
     if unpriced:
         out.append("Not priced (left out of the totals): %s" % ", ".join(unpriced))

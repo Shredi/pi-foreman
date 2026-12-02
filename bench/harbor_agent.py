@@ -381,7 +381,9 @@ def trace_files(logs):
 
 def usage_by_role_model(logs):
     """state/usage/*.jsonl (one line per assistant message_end, foreman and children) as
-    {role: {model: {input, cacheRead, cacheWrite, output, n}}}. Role "child" stays its own bucket."""
+    {role: {model: {input, cacheRead, cacheWrite, output, n[, cost][, costEstimated]}}}. Role "child" stays its own bucket.
+    `cost` is the sum of the cost Pi reported (only when above 0); lines marked `costEstimated` were priced by the
+    harness, never by Pi, so they add nothing to `cost` and set `costEstimated` on the bucket."""
     out = {}
     for rec in _usage_lines(logs, post=False):
         u = out.setdefault(str(rec.get("role") or "unknown"), {}).setdefault(
@@ -389,6 +391,10 @@ def usage_by_role_model(logs):
         for k in ("input", "cacheRead", "cacheWrite", "output"):
             u[k] += int(rec.get(k) or 0)
         u["n"] += 1
+        if rec.get("costEstimated"):
+            u["costEstimated"] = True
+        elif isinstance(rec.get("cost"), dict) and float(rec["cost"].get("total") or 0) > 0:
+            u["cost"] = u.get("cost", 0.0) + float(rec["cost"]["total"])
     return out
 
 
