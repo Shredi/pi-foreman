@@ -4,7 +4,8 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { SteerWatch, foldSteer, pickupRuling, takeLateSteer } from "./steerwatch.ts";
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext, ToolCallEvent } from "@earendil-works/pi-coding-agent";
+import { REWRITTEN_TOOLS, changedField, changedText, gateSnapshotOf, lockInput, noteGateSnapshot, snapshotInput } from "./inputlock.ts";
 import { afterSpawn, beforeSpawn, changedFileOf, escalate, gateThreshold, initialCeremony, isTier, ledgerTier, onFileChanged, onStrongLaunch, promptSignals, tierLine, TIERS, userOverride } from "./ceremony.ts";
 import { isSettled, defaultRefOf } from "./settled.ts";
 import { checkTrivial, checkoutBaseline, cleanTreeStatus, effectiveRequired, escalationNote, skipper, trivialBuilderPath } from "./trivial.ts";
@@ -4167,6 +4168,17 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   // permissions mode (auto: classifier, then the dialog; ask: dialog; allow: run; deny: refuse). A session with no pane denies at once.
   // A handler failure blocks. The handlers below still run for what the gate lets through.
   pi.on("tool_call", async (event, ctx) => {
+    // D279: the input as it is when the gate starts (no await before this line); compared at the end, then locked (inputlock.ts)
+    const snap = snapshotInput(event.toolName, event.input);
+    noteGateSnapshot(snap);
+    const decided = await gateDecision(event, ctx);
+    if (decided) return decided;
+    const changed = changedField(snap);
+    if (changed !== null) return { block: true as const, reason: changedText(changed) };
+    if (!REWRITTEN_TOOLS.has(event.toolName)) lockInput(event.toolName, event.input);
+    return undefined;
+  });
+  const gateDecision = async (event: ToolCallEvent, ctx: ExtensionContext) => {
     const gs = sessionFor(ctx);
     const stoppedMsg = gs?.isChild ? repeatStopped.get(gs.id) : undefined;
     if (stoppedMsg) return { block: true as const, reason: stoppedMsg };
@@ -4371,7 +4383,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       note("floor", "deny", "gate-error", reason);
       return { block: true as const, reason };
     }
-  });
+  };
 
   /** What the dialog step needs of one gated call (index.ts tool_call). */
   interface DialogCall {
@@ -4561,6 +4573,9 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   };
 
   pi.on("tool_call", async (event, ctx) => {
+    // D279: a handler between the gate and this one may have changed a tool this handler rewrites afterwards (the others are locked at the gate's end)
+    const movedSince = changedField(gateSnapshotOf(event.input));
+    if (movedSince !== null) return { block: true as const, reason: changedText(movedSince) };
     const ms = sessionFor(ctx);
     if (ms && !ms.isChild) {
       capsReset(ms, event.toolCallId);
@@ -5737,6 +5752,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       const command = (event.input as { command?: unknown }).command;
       if (typeof command === "string") writeOpenCommand(process.env[SCRATCH_ENV]!, { toolCallId: event.toolCallId, command, startedAt: Date.now() });
     }
+    // D279: the call runs from here (this is the handler's only exit, after the last input write, bindLaunch's included): what runs is what was checked
+    if (!res) lockInput(event.toolName, event.input);
     return res;
   });
 
