@@ -782,7 +782,8 @@ test("a live holder passing FOREMAN_TEST_LOCK_MAX_MINUTES stops its own run, rel
 test("the give-up timer counts from the last holder change: no progress ends the wait, a changing holder keeps it going", async () => {
   const dir = tmp();
   try {
-    writeHolder(dir, "a-1");
+    // a holder past its cap and the heartbeat grace: the waiter budget ends at the holder's legal end, so a fresh holder would hold the waiter for the cap
+    writeHolder(dir, "a-1", { started: new Date(Date.now() - 40 * 60_000).toISOString() });
     await assert.rejects(acquireLock(lockFile(dir), { pollMs: 10, stderr: quiet, maxWaitMs: 200 }), (e) => e instanceof LockWaitTimeout);
     let n = 0;
     const swap = setInterval(() => writeHolder(dir, `h-${n++}`), 250);
