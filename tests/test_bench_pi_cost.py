@@ -85,6 +85,28 @@ class PiCostFallback(unittest.TestCase):
         s = fb.cost_stats([rec(["priced", "free"], {"builder": {"free": bucket(cost=4.0)}})], PRICES)
         self.assertEqual(s["cost_source"], "partly")
 
+    def test_slash_model_ids_use_pi_cost(self):
+        for raw, short in (("deepseek-ai/DeepSeek-V4.1-Flash", "DeepSeek-V4.1-Flash"), ("~anthropic/claude-x", "claude-x")):
+            c = fb.cost_of(rec([short], {"builder": {raw: bucket(cost=4.0)}}), PRICES)
+            self.assertAlmostEqual(c["usd"], 4.0)
+            self.assertEqual(c["unpriced"], [])
+            self.assertEqual(c["cost_source"], "pi")
+
+    def test_role_bucket_without_pi_cost_stays_unpriced(self):
+        by = {"builder": {"free": bucket(cost=4.0)}, "foreman": {"free": bucket(costEstimated=True)}}
+        c = fb.cost_of(rec(["free"], by), PRICES)
+        self.assertAlmostEqual(c["usd"], 4.0)
+        self.assertEqual(c["unpriced"], ["free"])
+        self.assertEqual(c["cost_source"], "partly")
+
+    def test_format_cost_prints_pi_lines(self):
+        def row(name, models):
+            return {"row": name, "task": "t", "cost": fb.cost_stats([rec(models, {"builder": {m: bucket(cost=4.0) for m in models}})], PRICES)}
+        summary = [row("a", ["free"]), row("b", ["free", "priced"])]
+        out = fb.format_cost(summary, [], PRICES)
+        self.assertIn("Pi-reported cost: rows a use the cost Pi recorded", out)
+        self.assertIn("partly Pi-reported: rows b use the cost Pi recorded", out)
+
     def test_old_record_one_unpriced_model_uses_run_total(self):
         c = fb.cost_of(rec(["free"], pi_cost_usd=7.5), PRICES)
         self.assertAlmostEqual(c["usd"], 7.5)

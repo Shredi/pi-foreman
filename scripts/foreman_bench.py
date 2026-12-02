@@ -484,6 +484,7 @@ def _pi_costs(rec):
     out = {}
     for role, models in (rec.get("usage_by_role_model") or {}).items():
         for model, u in models.items():
+            model = model.rsplit("/", 1)[-1]  # same short name as usage_by_model / usage_requests
             if u.get("cost") and not u.get("costEstimated"):
                 out.setdefault(model, {})[role] = out.get(model, {}).get(role, 0.0) + float(u["cost"])
     return out
@@ -518,6 +519,7 @@ def cost_of(rec, prices):
     else:
         for role, models in (rec.get("usage_by_role_model") or {}).items():
             for model, u in models.items():
+                model = model.rsplit("/", 1)[-1]
                 p = known.get(model)
                 if not p:
                     out["unpriced"].append(model)
@@ -536,6 +538,9 @@ def cost_of(rec, prices):
     unpriced = set(out["unpriced"])
     pi = _pi_costs(rec)
     from_pi = [m for m in sorted(unpriced) if m in pi]
+    # a role's bucket of a Pi-costed model that has no Pi cost itself (zero or costEstimated) stays unpriced
+    gap = {m for role, ms in (rec.get("usage_by_role_model") or {}).items() for m in (k.rsplit("/", 1)[-1] for k in ms)
+           if m in pi and role not in pi[m]}
     for m in from_pi:
         total = sum(pi[m].values())
         out["usd"] += total
@@ -543,7 +548,8 @@ def cost_of(rec, prices):
         out["by_tier"][tier(m)] = out["by_tier"].get(tier(m), 0.0) + total
         for role, c in pi[m].items():
             out["by_role"][role] = out["by_role"].get(role, 0.0) + c
-        unpriced.discard(m)
+        if m not in gap:
+            unpriced.discard(m)
     flagged = any(u.get("costEstimated") for ms in (rec.get("usage_by_role_model") or {}).values() for u in ms.values())
     if not pi and not flagged and rec.get("pi_cost_usd") and len(used) == 1 and unpriced == used:  # old record: the run total is that one model's
         (m,) = used
@@ -553,7 +559,7 @@ def cost_of(rec, prices):
         out["by_tier"][tier(m)] = out["by_tier"].get(tier(m), 0.0) + total
         unpriced.clear()
         from_pi = [m]
-    out["cost_source"] = None if not from_pi else ("partly" if used - set(from_pi) - unpriced else "pi")
+    out["cost_source"] = None if not from_pi else ("partly" if used - set(from_pi) - unpriced or gap & set(from_pi) else "pi")
     out["unpriced"] = sorted(unpriced)
     scratch = {"usd": 0.0, "usd_1h": 0.0, "by_tier": {}, "read_tokens": 0, "write_tokens": 0, "read_usd": 0.0, "write_usd": 0.0}
     for r in (rec.get("retro") or {}).get("requests") or []:
