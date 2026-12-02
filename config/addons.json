@@ -29,10 +29,11 @@
       "package": "pi-memory",
       "version": "0.4.2",
       "default": true,
+      "companions": [{ "package": "@tobilu/qmd", "version": "2.9.0", "command": "qmd" }],
       "purpose": "Persistent memory across sessions (`memory_write`, `memory_read`, `memory_forget`, `memory_restore`, `memory_search`, `memory_status`, `scratchpad`).",
       "clashes": [
         "It injects MEMORY.md, SCRATCHPAD.md and the daily logs into every turn and, unless PI_MEMORY_EXIT_SUMMARY=0 is set, makes one extra model call at session shutdown to write a summary.",
-        "`memory_search` needs the optional `qmd` command (npm i -g @tobilu/qmd); without it only that tool is unavailable and `/foreman doctor` says so (INFO). Installing works either way, on Windows too.",
+        "`memory_search` needs the `qmd` command: setup always installs the pinned `@tobilu/qmd@2.9.0` globally (`npm install -g`, install scripts off, on every platform) unless `qmd` is already on PATH. If that install fails, setup says so and goes on; without `qmd` only `memory_search` is unavailable and `/foreman doctor` warns.",
         "Data lives in PI_MEMORY_DIR (default ~/.pi/agent/memory).",
         "pi-foreman has no memory tools, so there is no name clash."
       ]
