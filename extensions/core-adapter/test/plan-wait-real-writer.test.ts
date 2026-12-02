@@ -20,7 +20,7 @@ const OWNER = "waits for: the owner's approval at its pane; nothing from you";
 const BUILD = "waits for: nothing; it goes on to build";
 const BELOW = "waits for: its own plan review, then it goes on to build; nothing from you";
 const UNKNOWN = "waits for: unknown (no state); nothing from you is required";
-const PLAN = "# Widget\n\n## For the owner\n\nGoal: ship the widget.\n\n## Goal\nShip it.\n";
+const PLAN = "# Widget\n\n## For the owner\n\nGoal: ship the widget.\n\n## Goal\nShip it.\n\n## Where this belongs\nThe harness.\n";
 const tick = () => new Promise((r) => setTimeout(r, 25));
 let n = 0;
 

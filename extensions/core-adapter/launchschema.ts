@@ -1,4 +1,4 @@
-// The launch fields the adapter's gates read (`reason`, `items`, `attach`, `occasion`, `reads`, `install`, `size`, `risk`, `mcp`) are top-level keys of the foreman's
+// The launch fields the adapter's gates read (`reason`, `items`, `attach`, `occasion`, `reads`, `install`, `parts`, `size`, `risk`, `mcp`) are top-level keys of the foreman's
 // `subagent` call, but pi-subagents' schema does not declare them, and a model that fills in only declared parameters never sends them.
 // The triage tool's `prepareLoadout` (index.ts) therefore sets an extended copy of the schema on Pi's per-refresh wrapper of the declared tool.
 //
@@ -35,6 +35,7 @@ const ALWAYS: Record<string, Schema> = {
   diffBase: loose("Reviewer launches: the commit the review diff is taken against (a sha, branch or tag that is an ancestor of HEAD), for a change that sits on top of earlier commits; without it the base is the recorded builder base or the merge-base.", STRING),
   occasion: loose(`Reviewer launches: the kind of review, one of ${OCCASIONS}; without it the launch is the review of the items.`, STRING),
   reads: loose("Builder and reviewer launches: the child's read allowance as a positive integer, capped by the configured maximum.", NUMBER, STRING),
+  parts: loose("Single builder launches: the number of numbered parts of the task, an integer from 1 to 20; the builder reports each part as done or not-done with `work_report`, and a part left out or not done marks the run as stuck. Not for tasks or chain launches.", NUMBER, STRING),
   install: loose("Builder launches: true lets the child run `npm ci` or `npm install` in its own folders.", BOOLEAN, STRING),
 };
 
