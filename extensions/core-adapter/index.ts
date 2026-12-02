@@ -64,7 +64,7 @@ import type { PiRoots } from "./orient.ts";
 import { applyRootsBlock } from "./childbrief.ts";
 import { ExplorerBrief } from "./builderbrief.ts";
 import { ChildReads, childReadLimits, launchReadAllowance } from "./childreads.ts";
-import { bgWaitLocations, coordinationCall, launchLocations, inRecorded, noticeLocations, isReadCall, ReadBudget, READ_CLASS, readLimits, recordFiles } from "./budget.ts";
+import { bgWaitLocations, coordinationCall, launchLocations, inRecorded, noticeLocations, isReadCall, ReadBudget, topLevelId, READ_CLASS, readLimits, recordFiles } from "./budget.ts";
 import { roleToolDenied } from "./roledeny.ts";
 import { McpChild, configuredServers, searchableOf } from "./mcpchild.ts";
 import { missingFloorTools } from "./toolfloor.ts";
@@ -75,7 +75,8 @@ import { SKILLS_SECTION, skillRulesOf, skillsHint, splitSkills, type SkillRef, t
 import type { McpChildOpts } from "./mcpchild.ts";
 import { mcpHintLine, namedCeilingServers, PER_ENTRY_BINDINGS, planMcpLaunch, unknownServerLine, unknownServers, wholeOnlyServers, wholeServerLine, workflowBindingBlock } from "./mcplaunch.ts";
 import { allowedMcpNamed, directMaxTools, directProviders, namedEntries, roleMcpEntries } from "./mcpscope.ts";
-import { childSkillRefs } from "./skilldirs.ts";
+import { availableSkillNames, childSkillRefs, roleSkillNames } from "./skilldirs.ts";
+import { launchSkillKeys, skillHintLine, unloadableSkillsNamed } from "./skillhint.ts";
 import { compareRunEnd, launchRunCwds, noticeText, readonlyRoles, spawnGit, takeStartEntry, traceLines } from "./readonlystate.ts";
 import type { GitRunner, StartEntry } from "./readonlystate.ts";
 import { RUN_END_EVENTS, SUPERVISOR_TOOL, SupervisorWindow, roleToolsFrom } from "./supervisor.ts";
@@ -93,7 +94,7 @@ import type { RoleResolution } from "./roles.ts";
 import { recordNodePath } from "./nodepath.ts";
 import { buildGuardEnv, msysEnv, patchShellEnv, piAgentDir } from "./env.ts";
 import { patchChildGitEnv, stripChildCdEnv, stripChildIntercomEnv } from "./childenv.ts";
-import { boundLaunchId, ChildScratch, finishScratch, launchScratch, OUT_ENV, resumeScratch, SCRATCH_ENV, scratchRoot, storeBrief, sweepKept, sweepOldScratch, sweepScratch, wtScratchBase } from "./childscratch.ts";
+import { boundLaunchId, childCopySources, ChildScratch, finishScratch, launchScratch, OUT_ENV, resumeScratch, SCRATCH_ENV, scratchRoot, storeBrief, sweepKept, sweepOldScratch, sweepScratch, wtScratchBase } from "./childscratch.ts";
 import type { ScratchWt } from "./childscratch.ts";
 import { panelChecksLine } from "./panelchecks.ts";
 import type { PanelChecksCache } from "./panelchecks.ts";
@@ -252,6 +253,7 @@ import { samePath, selfFinish, spawnDetached, verifiedMergeFor, worktreeRoot as 
 import type { CloseReport } from "./close.ts";
 import { foremanModelSpec, userCliModelOf, markOwnClosed, openerIntercomId, registerSession, remoteReplier, remoteRunner, registerSessionOpenTool, sessionModelOf } from "./session.ts";
 import { closeChildren } from "./closechildren.ts";
+import { releasePane } from "./closepane.ts";
 import { OwnAsk } from "./ownask.ts";
 import { SteerReader } from "./steer.ts";
 import { HOLD_DESCRIPTION, HOLD_NEEDS_NOTE_TEXT, HOLD_NONE_TEXT, HOLD_NOTE_MAX, HOLD_OFF_TEXT, HOLD_SET_TEXT, HOLD_TOOL, holdPrWatchWarning } from "./hold.ts";
@@ -3139,6 +3141,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     idleModel.setRunning(true);
   });
 
+  /** The promptAppend text of a child session's role, by session id, fixed at its first turn. */
+  const rolePromptAppends = new Map<string, string>();
   pi.on("before_agent_start", async (event, ctx) => {
     const s = await ensureSession(ctx);
     s.stopContinued = false;
@@ -3235,6 +3239,13 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     if (s.isChild) {
       const mcpNote = mcpChild?.note();
       if (mcpNote) event.systemPromptOptions.sections["pi-foreman-mcp"] = mcpNote;
+      // D273: roles.<role>.promptAppend as its own section. Read once per session, so every request of the session carries the same bytes (prompt cache).
+      if (!rolePromptAppends.has(s.id)) {
+        const text = get(s.config.config, `roles.${s.usage.line.role}.promptAppend`);
+        rolePromptAppends.set(s.id, typeof text === "string" ? text.trim() : "");
+      }
+      const append = rolePromptAppends.get(s.id);
+      if (append) event.systemPromptOptions.sections["pi-foreman-role"] = append;
       // every ceremony.ledgerHelper mode: reviewer roles learn to close V through review_verdict (instructions/reviewer.md).
       if (!REVIEW_ROLES.includes(s.usage.line.role)) return;
       if (reviewerInstructionsCache === undefined) {
@@ -3513,7 +3524,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     const d = s.budget.check(READ_CLASS.has(toolName) ? toolName : "read", callId, readLimits(get(s.config.config, "ceremony.foremanReads")), exempt, coordinationCall(toolName, input));
     if (d.kind === "remind") {
       if (s.planPhase) return undefined; // the plan phase reads freely: no reminder
-      s.readNotices.set(callId, d.text);
+      s.readNotices.set(topLevelId(callId), d.text); // a read nested in a codemode script: the notice goes on the outer result, never into the file text the script gets
       s.trace?.emit({ event: "read_budget", phase: d.phase, count: d.count, action: "remind" });
     }
     return undefined;
@@ -3527,7 +3538,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     const limits = found ? { ...found, role } : null;
     const d = s.childReads.check(toolName, callId, input, limits);
     if (d.kind === "warn") {
-      s.readNotices.set(callId, d.text);
+      s.readNotices.set(topLevelId(callId), d.text); // a read nested in a codemode script: the notice goes on the outer result, never into the file text the script gets
       s.trace?.emit({ event: "child_read_budget", role, count: d.count, action: "warn", allowance: limits?.deny });
     } else if (d.kind === "deny") {
       s.trace?.emit({ event: "child_read_budget", count: d.count, action: "deny", allowance: limits?.deny, ...denyFields(d.reason, toolName, input, role) });
@@ -4890,6 +4901,17 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           if (named.length > 0) {
             s.trace?.emit({ event: "mcp_launch_hint", role: mcpPlan.entries[0].role, reason: named.join(",") });
             mcpNotes.push(mcpHintLine(mcpPlan.entries[0].role, named));
+          }
+        }
+        // D274: a task that names a skill the child cannot load gets a hint, never a refusal.
+        if (mcpPlan.entries.length > 0) {
+          const available = await availableSkillNames(s.cwd);
+          for (const e of mcpPlan.entries) {
+            const named = unloadableSkillsNamed(subagentTaskText(e.entry), available, roleSkillNames(get(s.config.config, "roles"), e.role), launchSkillKeys(e.entry));
+            if (named.length > 0) {
+              s.trace?.emit({ event: "skill_launch_hint", role: e.role, reason: named.join(",") });
+              mcpNotes.push(skillHintLine(e.role, named));
+            }
           }
         }
         const outPath = outputPathBlock(input);
@@ -7311,13 +7333,13 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     // the orientation read-only roots (orient.ts): the Pi install root and the bundled package roots, as real paths; a missing one is dropped
     childSrcRoots: async () => {
       const roots = [await installRootOfPi(), ...BUNDLED_PACKAGE_ROOTS.map((r) => path.join(PKG_ROOT, r))];
-      return roots.flatMap((r) => {
+      return [...roots.flatMap((r) => {
         try {
           return r ? [fs.realpathSync(r)] : [];
         } catch {
           return [];
         }
-      });
+      }), ...childCopySources(launchBinding?.scratch, launchBinding?.out)]; // D281: its own scratch dir and the kept output of its parent session
     },
     preflight: async (ctx, op, callId, params) => {
       const s = await ensureSession(ctx);
@@ -7441,7 +7463,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     activeRuns: (id) => sessions.get(id)?.activeRuns.size ?? 0,
     session: async (ctx) => {
       const s = await ensureSession(ctx);
-      return { id: s.id, isChild: s.isChild, cwd: s.cwd, reviewRounds: () => closeLines(s.agentDir, s.usage.line.foremanSession), config: () => s.config.config, trace: (r) => s.trace?.emit(r), markCause: () => void (s.turn.cause = "close"), ceremonyNote: () => closeCeremonyNote(s), watchedPrs: () => s.prWatches.numbers(), prTrackerOff: () => !prFeedOn(s) || s.prWatches.trackerIsDown(), refreshWatched: () => s.prWatches.refresh(), mergedPr: () => (process.env[HANDOFF_DIR_ENV]?.trim() ? s.prWatches.mergedPrs().at(-1)?.n ?? null : null), mergedOwn: (n) => s.prWatches.mergedOwn(n), selfFinish: async (c, req) => {
+      return { id: s.id, isChild: s.isChild, cwd: s.cwd, reviewRounds: () => closeLines(s.agentDir, s.usage.line.foremanSession), config: () => s.config.config, trace: (r) => s.trace?.emit(r), markCause: () => void (s.turn.cause = "close"), ceremonyNote: () => closeCeremonyNote(s), watchedPrs: () => s.prWatches.numbers(), prTrackerOff: () => !prFeedOn(s) || s.prWatches.trackerIsDown(), releasePane: () => releasePane(process.env), refreshWatched: () => s.prWatches.refresh(), mergedPr: () => (process.env[HANDOFF_DIR_ENV]?.trim() ? s.prWatches.mergedPrs().at(-1)?.n ?? null : null), mergedOwn: (n) => s.prWatches.mergedOwn(n), selfFinish: async (c, req) => {
         const handoff = process.env[HANDOFF_DIR_ENV]?.trim() ?? "";
         const py = pyPath(s);
         const script = path.join(PKG_ROOT, "scripts", "foreman_close.py");

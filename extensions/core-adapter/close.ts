@@ -225,6 +225,8 @@ export interface CloseDeps {
   setTimer?: (fn: () => void, ms: number) => () => void;
   /** Numbers of the PRs this session still watches (not merged or closed); the close is refused while any is left. */
   watchedPrs?: () => number[];
+  /** Before the shutdown: ends the child's kept hc terminal (`hc keep <t> --off`); true when it did. Never throws. */
+  releasePane?: () => Promise<boolean>;
   /** True when no PR tracker runs on this host (the PR feed is off, or the last store read was `down`): a watch then cannot refuse the close. */
   prTrackerOff?: () => boolean;
   /** One fresh pr_status per watched PR; a merged or closed one ends its watch. Awaited before a close refuses on a watch. */
@@ -689,6 +691,15 @@ export class CloseFlow {
       spawn?.();
     } catch (err) {
       this.d.notify(`pi-foreman: could not start the cleanup: ${(err as Error).message}`, "warning");
+    }
+    if (this.d.releasePane) {
+      let released = false;
+      try {
+        released = await this.d.releasePane();
+      } catch {
+        released = false;
+      }
+      this.d.trace({ event: "close", cause: req.source, decision: released ? "pane_released" : "pane_not_released" });
     }
     ctx.shutdown();
   }
