@@ -113,6 +113,10 @@ A PR merges itself once its required checks are green: press GitHub's own **Enab
 
 ## Releases
 
+Order of a release: (1) a small release PR that stamps the after-update steps (`node scripts/foreman_release_steps.mjs stamp <version>` fills the empty `release` of every file in `config/after-update/`), reviewed and merged like any PR; (2) the tag on its merge commit; (3) `gh release create <tag> --generate-notes`. The stamp changes tracked files, so it cannot happen after the tag. For the notes, `node scripts/foreman_release_steps.mjs list <from>..<to>` prints the steps of the releases after `from` up to and including `to`, grouped by release and kind.
+
+**Adding an after-update step.** A PR that needs the user to do something after an update adds one file `config/after-update/<id>.json` (no shared list, so parallel PRs do not conflict): `{"id": "<id>", "kind": "setup|config|restart|reload|manual", "text": "...", "settings": [{"key": "a.b", "default": 1}]}`. `id` equals the file name without `.json`; `settings` is optional; leave `release` out (the release PR fills it). `foreman setup` prints the steps an install has not seen yet and records them in `<agentDir>/pi-foreman/state/after-update.json`; `foreman doctor` prints them and records nothing. `node scripts/foreman_release_steps.mjs check` validates the files and runs in CI (`tests/installer/after-update-steps.test.mjs`).
+
 Cut a release with `gh release create <tag> --generate-notes`. The notes come from the merged PRs' titles and their `## Changelog` sections (one to three user-facing bullets each). PRs do not edit CHANGELOG.md; it is kept as history. Overlays read the GitHub release page to see what changed.
 
 ## Lint

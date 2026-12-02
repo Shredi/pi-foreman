@@ -16,7 +16,8 @@ import {
 } from "./extensions/core-adapter/profiles.mjs";
 import { applyRealHomeGuard, realHomeDir, realHomeGuard, writeTargets } from "./setup/real-home.mjs";
 import { isolationDir, loginSigns } from "./extensions/core-adapter/bridgelogin.mjs";
-import { migrateGateConfig } from "./scripts/foreman_migrate_gate.mjs";
+import { migrateGateConfig, migrationDir } from "./scripts/foreman_migrate_gate.mjs";
+import { loadSteps, readSeen, stepLines, unseenSteps, writeSeen } from "./scripts/foreman_release_steps.mjs";
 import { harnessId, olderSessions, olderSessionsLines } from "./extensions/core-adapter/harnessid.mjs";
 
 // The script needs `config/` and `extensions/core-adapter/profiles.mjs`, `bridgelogin.mjs` and `harnessid.mjs` beside it (imported statically above); `@inquirer/prompts` is loaded only when the picker opens.
@@ -1284,6 +1285,8 @@ async function main(argv) {
   const managed = parseJsonObject(managedText, managedFile) ?? { version: 1, entries: {} };
   if (!isObj(managed.entries)) managed.entries = {};
   const record = managed.entries[settingsFile] ?? null;
+  // D283: an install with no record of an earlier setup (no managed entries, no migration record) is fresh.
+  const noEarlierSetup = Object.keys(managed.entries).length === 0 && !fs.existsSync(migrationDir(agentDir));
 
   let backedUp = false;
   const backup = () => {
@@ -2157,6 +2160,17 @@ async function main(argv) {
     else say("pi-foreman: done. Run /foreman doctor inside pi to check the setup.");
     // D105: an update does not reach a session that already runs; list them with their restart command.
     if (!dry) for (const line of olderSessionsLines(olderSessions(agentDir, harnessId(ROOT)))) say(line);
+    // D283: the after-update steps this install has not seen; a fresh install records them silently, a dry run records nothing.
+    {
+      const steps = loadSteps();
+      const seen = readSeen(agentDir);
+      if (seen === null && noEarlierSetup) { if (!dry) writeSeen(agentDir, steps.map((s) => s.id)); }
+      else {
+        const unseen = unseenSteps(steps, seen ?? []);
+        for (const l of stepLines(unseen)) say(l);
+        if (!dry && (seen === null || unseen.length)) writeSeen(agentDir, [...(seen ?? []), ...unseen.map((s) => s.id)]);
+      }
+    }
     if (gitBashMissing) throw new Fatal("pi-foreman: setup is incomplete, Git Bash is missing (see the missing step above).");
   }
 }
