@@ -248,6 +248,8 @@ def read_watch(adir):
             ent["lastRun"] = s["lastRun"]
         if isinstance(s.get("error"), str):
             ent["error"] = s["error"][:80]
+        if s.get("kind") == "issues":
+            ent["kind"] = "issues"
         out[name] = ent
     return out
 

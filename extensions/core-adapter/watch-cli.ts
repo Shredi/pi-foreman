@@ -17,7 +17,7 @@ import { defaultSpawner } from "./spawn.ts";
 import { dropLock, takeLock, writeAtomic } from "./statefile.ts";
 import { STATE_LOCK_STALE_MS } from "./prstore.ts";
 import { MAX_STDERR, MAX_STDOUT, RUN_BUDGET_MS, filterItems, nextSourceState, parseWatchOutput, readWatchDoc, watchConfigOf } from "./watch-model.ts";
-import type { RunOutcome, WatchConfig, WatchDoc, WatchSource } from "./watch-model.ts";
+import type { RunOutcome, SourceState, WatchConfig, WatchDoc, WatchSource } from "./watch-model.ts";
 
 export const USAGE = "usage: foreman watch poll [--json]";
 
@@ -111,7 +111,12 @@ export async function pollWatch(d: WatchDeps): Promise<WatchResult> {
     const next: WatchDoc = { v: 1, at: start, sources: {} };
     for (const src of cfg.sources) {
       const prev = old.sources[src.name];
-      if (prev) next.sources[src.name] = prev;
+      // The kind is the config's, also on an entry kept this run: a changed setting shows at once, not after the next run.
+      const withKind = (st: SourceState): SourceState => {
+        const { kind: _old, ...rest } = st;
+        return src.kind === "issues" ? { ...rest, kind: "issues" } : rest;
+      };
+      if (prev) next.sources[src.name] = withKind(prev);
       if (prev && d.now() - prev.lastRun < src.seconds * 1000) {
         res.kept++;
         continue;
@@ -141,7 +146,7 @@ export async function pollWatch(d: WatchDeps): Promise<WatchResult> {
         res.kept++;
         continue;
       }
-      next.sources[src.name] = nextSourceState(prev, outcome, d.now());
+      next.sources[src.name] = withKind(nextSourceState(prev, outcome, d.now()));
       res.ran++;
     }
     next.at = d.now();

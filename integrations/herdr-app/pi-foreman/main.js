@@ -11,8 +11,8 @@ import {
   radarBinary, parseRecords, recsKey, parseAttachTarget, remoteClick, attachNests, agentStatus, glyphSpec, isSafeHttpsUrl, openerArgv, openFailure, prUrl, fmtSince, workerStatus, childTerminals,
   stripRows, stripSummary, slimRadar, joinPath, parseShowMeta, showRows, allSessions, findPanelBlock, clashingTabs, agentLabel, remoteNodesOf, endedRemoteNodesOf, remoteTwins, remoteTarget, drawnRemoteTargets, dropDrawnEndedMirrors, spaceGroups, mergeFeeds, blockNeedsYou, needsYouItems, idleHour,
 } from "./model.js";
-import { prsStaleText, PR_STALE_WORDS, isBotPr, mergeWatch, watchEntries, newKeys, nextSeen, updateCleared, prWatchKey } from "./model.js";
-import { SAMPLE, SAMPLE_MANY } from "./sample.mjs";
+import { prsStaleText, PR_STALE_WORDS, isBotPr, mergeWatch, watchEntries, newKeys, nextSeen, updateCleared, prWatchKey, watchMarks, watchBases, sessionsKey } from "./model.js";
+import { SAMPLE, SAMPLE_MANY, sampleSeen } from "./sample.mjs";
 
 const STRIP_NAME_W = 64; // status strip grid columns (px): name, percent, extra text; the bar takes the rest (at least STRIP_BAR_MIN)
 const STRIP_VALUE_W = 32;
@@ -110,8 +110,16 @@ const sectionHead = (t, id, label, { rule = false } = {}) => h_flex().id(id).px(
 
 // The watch window is dragged by any press the mod does not stop: every control stops its mouse-down, free space drags.
 const noDrag = (el) => el.on_mouse_down("left", (_e, cx) => cx.stop_propagation?.());
-// The blue dot of a row that is new since the window was last opened.
-const newDot = (t) => div().flex_none().size(6).rounded(3).bg(tones(t).blue);
+// The colour of a tag: "new" blue, "changed" amber.
+const markInk = (t, tag) => (tag === "changed" ? tones(t).amber : tones(t).blue);
+// The dot of a tagged row, in the tag's colour. It is drawn absolute in the row's left padding, so the icon or badge of a tagged row starts where an untagged one does.
+const newDot = (t, tag, left, top) => div().absolute().top(top).left(left).size(6).rounded(3).bg(markInk(t, tag));
+// The second line of a tagged row: the tag as bold coloured text, " · ", the reason in the same colour.
+const markLine = (t, mark, left) => h_flex().flex_none().h(14).pl(left).pr(8).items_center().text_size(10).text_color(markInk(t, mark.tag))
+  .child(div().flex_none().font_semibold().child(mark.tag)).child(div().flex_none().child(" · ")).child(div().flex_1().min_w(0).truncate().child(mark.why));
+// "2 new" and "1 changed" in their colours, for the marks of a folded or truncated group.
+const markCounts = (t, list) => ["new", "changed"].map((tag) => [tag, list.filter((m) => m?.tag === tag).length]).filter(([, n]) => n > 0)
+  .map(([tag, n]) => div().flex_none().text_size(10).text_color(markInk(t, tag)).child(` · ${n} ${tag}`));
 // The name of another machine on a row of the window.
 const machineTag = (t, name) => div().flex_none().max_w(90).truncate().text_size(10).text_color(t.dim).child(name);
 const STATE_MARK = { fail: ["✕", "blocked"], warn: ["!", "amber"], run: ["●", "amber"], info: ["○", "dim"] };
@@ -175,6 +183,8 @@ export default class ForemanAgents extends View {
       const doc = parseRadarDoc(JSON.stringify(this.manyPrs ? SAMPLE_MANY.radar : SAMPLE.radar));
       this.radar.set("local", { ok: true, tree: buildTree(doc.nodes), nodes: doc.nodes, openPrs: doc.openPrs, openPrsAt: Date.now() - 60000, watch: doc.watch ?? {}, watchSources: doc.watchSources ?? 0, prAuthors: doc.prAuthors ?? [], tried: Date.now() });
     }
+    // The sample sidebar gives the window something to tag: its seen list is written at every start (the sample's times are relative to the start, so an older list would tag more rows).
+    if (this.sample && this.view !== "watch" && !this.manyPrs) guard(() => setShared("pi-foreman.watch-seen", sampleSeen()));
     this.recs = new Map(); // agent address -> {recs, tried}
     this.childPi = new Set(); // pane-less pi child terminals (set by render), polled for records too
     this.remoteTargets = new Set(); // `<machine>/<t>` of the remote sessions drawn as registry rows (set by render), polled for records too
@@ -191,6 +201,8 @@ export default class ForemanAgents extends View {
     this.legendLeft = null; // when it left (the content goes LEGEND_LEAVE_MS later)
     this.hotCard = null; // id of the PR chip the pointer last rested on, cleared when that chip is no longer drawn: the only chip whose hover card is built
     this.bell = null; // sidebar copy: the count of new items, null until a radar answered
+    this.watchShown = null; // sidebar copy: {set, keys, id} of the last render: what the sidebar draws (shownSet) and the sessionsKey of each machine's record then; null until the first render
+    this.watchRev = Date.now(); // sidebar copy: the revision of the published doc, seeded with the mount time so a remounted sidebar never repeats an old value
     this.cleared = {}; // watch window: {key: clearedAt} of the keys seen red that turned not red or went away (sidebar copy, in memory)
     if (this.view === "watch") {
       this.watchRefresh(cx);
@@ -524,14 +536,15 @@ export default class ForemanAgents extends View {
     }
   }
 
-  // The watch window's data, from the radar of all machines: `{v, prs, watch, sources, cleared}`. `prs` is every open PR the window lists (the merged feed
-  // after hideRepos plus the PRs only a session line or dot carries), each with `group` (its repository heading), `bot` and, from another machine, `machine`.
+  // The watch window's data, from the radar of all machines: `{v, prs, watch, sources, cleared, rev}`. `prs` is every open PR the window lists: those no session row
+  // of the sidebar shows (the merged feed after hideRepos plus the PRs of sessions that are not drawn), each with `group` (its repository heading), `bot` and, from another machine, `machine`.
   buildWatch(now) {
     const recs = [...this.radar].filter(([, r]) => r.ok);
     const tagged = recs.map(([key, r]) => r.openPrs.map((p) => ({ ...p, ...(key !== "local" ? { machine: key } : {}), bot: isBotPr(p, r.prAuthors) })));
     const feed = mergeFeeds(tagged);
     const tops = recs.flatMap(([, r]) => r.tree);
-    const prs = openPrGroups(feed, tops, new Set()).flatMap((g) => enrichPrs(g.prs, feed).map((p) => ({ ...p, group: g.repo })));
+    // The PRs a session row of the sidebar shows are left out (the rule of the sidebar's old Open PRs list): the set the last render drew.
+    const prs = openPrGroups(feed, tops, this.watchShown?.set ?? new Set()).flatMap((g) => enrichPrs(g.prs, feed).map((p) => ({ ...p, group: g.repo })));
     const { items, sources } = mergeWatch(recs.map(([key, r]) => ({ machine: key === "local" ? null : key, watch: r.watch })));
     return { prs, watch: items, sources };
   }
@@ -548,29 +561,65 @@ export default class ForemanAgents extends View {
     return isObjLike(s) && s.v === 1 && isObjLike(s.entries) ? s : null;
   }
 
+  // The keys of a radar record the watch publish compares (radarKey, its session part, and its `watch` and `prAuthors`), made once per record object:
+  // a poll stores a new record, so a record is never changed after it was stored.
+  recKeys(rec) {
+    this.keyCache ??= new WeakMap();
+    let c = this.keyCache.get(rec);
+    if (!c) this.keyCache.set(rec, (c = { radar: radarKey(rec), sessions: sessionsKey(rec), watch: JSON.stringify([rec.watch ?? {}, rec.prAuthors ?? []]) }));
+    return c;
+  }
+
+  // Sidebar render, once its rows are known: what it shows (`shownSet`) and, per machine, the sessionsKey the rows were drawn from. The window's PR list
+  // leaves out the PRs of these rows; it is valid while every machine's sessionsKey is still the one stored here.
+  noteWatchShown(joined, drawnItems) {
+    const keys = new Map();
+    for (const [key, rec] of this.radar) if (rec.ok) keys.set(key, this.recKeys(rec).sessions);
+    this.watchShown = { set: shownSet([...joined.values()], drawnItems), keys, id: (this.watchShown?.id ?? 0) + 1 };
+  }
+
   // Sidebar copy, once a second and never from render: publishes the window's data when its content changed and the heartbeat clock, and holds the bell's count.
-  // The cleared map is updated here, from the seen list the window writes. Nothing is written when nothing changed.
+  // The cleared map is updated here, from the seen list the window writes. Nothing is built, stringified or written when nothing changed: the build stamp
+  // (the record keys, the machine list, whether all answered, the set of the last render) decides the rebuild, the seen stamp (the seen list) the bell and the cleared keys.
+  // Nothing is published before the first render (the sample view excepted), and while a session change arrived after the last render (its node change redraws the sidebar, which ends the wait).
   publishWatch(cx) {
     if (this.view === "watch") return;
     guard(() => {
       const now = Date.now();
-      const answered = [...this.radar.values()].filter((r) => r.ok);
-      if (answered.length === 0) { if (this.bell !== null) { this.bell = null; cx?.notify?.(); } return; }
-      const body = this.buildWatch(now);
-      const entries = watchEntries(body);
-      const seen = this.readSeen();
-      const complete = this.machines().every((m) => this.radar.get(m ?? "local")?.ok === true);
-      const badSources = new Set(body.sources.filter((s) => !s.ok).map((s) => s.source));
-      this.cleared = updateCleared(this.cleared, seen?.entries ?? null, entries, now, { complete, badSources });
-      const doc = { v: 1, ...body, cleared: Object.keys(this.cleared).sort(), ...(complete ? {} : { partial: true }) };
-      const text = JSON.stringify(doc);
-      let changed = false;
-      if (text !== this.watchText) { this.watchText = text; changed = true; guard(() => setShared("pi-foreman.watch", doc)); }
+      const recs = [...this.radar].filter(([, r]) => r.ok);
+      if (recs.length === 0) { if (this.bell !== null) { this.bell = null; cx?.notify?.(); } return; }
       // The heartbeat: the minute, and per machine the minute the PR list was made and its stale flag; the window ages the list from it.
       const clock = this.watchClock(now);
       const clockText = JSON.stringify(clock);
       if (clockText !== this.watchClockText) { this.watchClockText = clockText; guard(() => setShared("pi-foreman.watch-clock", clock)); }
-      const n = newKeys(entries, seen?.entries ?? null, new Set(doc.cleared)).size;
+      const shown = this.watchShown;
+      if (shown === null && !this.sample) return; // the sample view polls nothing and publishes once before its first render
+      if (shown && recs.some(([key, rec]) => shown.keys.get(key) !== this.recKeys(rec).sessions)) return;
+      const complete = this.machines().every((m) => this.radar.get(m ?? "local")?.ok === true);
+      const parts = [complete, shown?.id ?? 0, ...recs.flatMap(([key, rec]) => { const c = this.recKeys(rec); return [key, c.radar, c.watch]; })];
+      const same = this.buildParts?.length === parts.length && parts.every((p, i) => p === this.buildParts[i]);
+      const seen = this.readSeen();
+      const seenText = seen ? JSON.stringify(seen.entries) : "";
+      const seenSame = seenText === this.seenText;
+      if (same && seenSame) return;
+      if (!same) {
+        const body = this.buildWatch(now);
+        this.buildParts = parts;
+        this.built = { body, entries: watchEntries(body), badSources: new Set(body.sources.filter((s) => !s.ok).map((s) => s.source)), bodyText: JSON.stringify(body), complete };
+      }
+      this.seenText = seenText;
+      const { body, entries, badSources, bodyText } = this.built;
+      this.cleared = updateCleared(this.cleared, seen?.entries ?? null, entries, now, { complete, badSources });
+      const cleared = Object.keys(this.cleared).sort();
+      let changed = false;
+      // The doc's content: the body and the cleared keys (the revision is no content).
+      const text = `${bodyText}|${cleared.join("\n")}|${complete}`;
+      if (text !== this.watchText) {
+        this.watchText = text;
+        changed = true;
+        guard(() => setShared("pi-foreman.watch", { v: 1, ...body, cleared, ...(complete ? {} : { partial: true }), rev: ++this.watchRev }));
+      }
+      const n = newKeys(entries, seen?.entries ?? null, new Set(cleared)).size;
       if (n !== this.bell) { this.bell = n; changed = true; }
       if (changed) cx?.notify?.();
     });
@@ -595,31 +644,39 @@ export default class ForemanAgents extends View {
     guard(() => openOverlay(WATCH_WINDOW));
   }
 
-  // Window copy, at start and once a second (never from render): reads the published doc and heartbeat. At the first read it keeps the seen list
-  // and the cleared keys as they were (the baseline of the blue dots) and writes the new seen list; later it writes again when the doc changed, so the bell stays at zero.
+  // Window copy, at start and once a second (never from render): reads the published doc and heartbeat. The doc is parsed only when its revision
+  // (`rev`, a doc without one is compared by text) changed. At the first read it keeps the seen list and the cleared keys as they were (the baseline of the tags)
+  // and writes the new seen list; later it writes again when the doc changed, so the bell stays at zero. The tags (`this.marks`) stay for the life of this copy.
   watchRefresh(cx) {
     const raw = guard(() => shared("pi-foreman.watch"), null);
     const doc = isObjLike(raw) && raw.v === 1 ? raw : null;
     this.clockDoc = guard(() => shared("pi-foreman.watch-clock"), null);
-    const text = JSON.stringify(doc);
-    if (text === this.docText && this.held) return;
+    const rev = Number.isFinite(raw?.rev) ? raw.rev : null;
+    const text = rev === null ? JSON.stringify(doc) : null;
+    if (this.held && rev === this.docRev && text === this.docText) return;
+    this.docRev = rev;
     this.docText = text;
     const seen = this.readSeen();
     this.held ??= { seen: seen?.entries ?? null, cleared: new Set(), written: false };
     this.watchDoc = doc;
     this.watchEnt = doc ? watchEntries(doc) : [];
     for (const k of listOfStr(doc?.cleared)) this.held.cleared.add(k);
-    this.dots = newKeys(this.watchEnt, this.held.seen, this.held.cleared);
     if (doc) {
-      // Written when it is the first one, when what is shown differs from the list, or when a shown key is still cleared (so the sidebar can drop it).
+      // Written when it is the first one, when what is shown differs from the list, when a source baseline is missing, or when a shown key is still cleared (so the sidebar can drop it).
       const cur = seen?.entries ?? {};
-      const differs = this.watchEnt.some((e) => cur[e.key]?.red !== e.red || (cur[e.key]?.t ?? null) !== (e.t ?? null) || !cur[e.key]);
+      const bases = watchBases(doc);
+      const differs = this.watchEnt.some((e) => cur[e.key]?.red !== e.red || (cur[e.key]?.t ?? null) !== (e.t ?? null) || !cur[e.key]) || bases.some((k) => !cur[k]);
       const clearedShown = this.watchEnt.some((e) => this.held.cleared.has(e.key) && listOfStr(doc.cleared).includes(e.key));
       if (!this.held.written || differs || clearedShown) {
         this.held.written = true;
-        guard(() => setShared("pi-foreman.watch-seen", { v: 1, entries: nextSeen(cur, this.watchEnt, Date.now(), doc.partial === true) }));
+        const next = nextSeen(cur, this.watchEnt, Date.now(), doc.partial === true, bases);
+        guard(() => setShared("pi-foreman.watch-seen", { v: 1, entries: next }));
+        // The baseline of an issues source this copy set counts for issues that arrive while it is open.
+        for (const k of bases) if (!this.held.seen?.[k]) this.held.seen = { ...(this.held.seen ?? {}), [k]: next[k] };
       }
     }
+    this.marks = watchMarks(this.watchEnt, this.held.seen, this.held.cleared);
+    this.dots = new Set(this.marks.keys());
     cx?.notify?.();
   }
 
@@ -714,15 +771,16 @@ export default class ForemanAgents extends View {
     const st = prDotState(pr);
     const label = `${line.form === "session" ? "PR " : ""}#${pr.number}`;
     // Badge, the conflict mark only when the PR conflicts, the title right after: no width cell, so no column of titles.
-    const chip = h_flex().w_full().h(18).px(4).gap(4).items_center().rounded(4).text_size(10.5).font_medium()
+    const first = h_flex().w_full().h(18).px(4).gap(4).items_center().rounded(4).text_size(10.5).font_medium()
       .text_color(t.muted)
-      .when(line.dot === true, (el) => el.child(newDot(t)))
       .child(h_flex().flex_none().items_center().child(prBadge(t, st, label)))
       .when(st.conflict, (el) => el.child(h_flex().flex_none().items_center().child(conflictMark(t))))
       .when(Boolean(line.title), (el) => el.child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.foreground).child(line.title)))
       .when(Boolean(prGateText(pr)), (el) => el.child(div().flex_none().text_color(pr.gate.state === "failed" ? t.blocked : t.dim).child(prGateText(pr))))
       .when(Boolean(line.tail), (el) => el.child(div().flex_none().max_w(120).truncate().text_size(10).text_color(t.dim).child(line.tail)))
       .when(Boolean(line.machine), (el) => el.child(machineTag(t, line.machine)));
+    // A tagged line (`line.mark`: {tag, why}) is a column: the line above and the tag line under it, the dot absolute left of the badge.
+    const chip = line.mark ? v_flex().w_full().flex_none().relative().child(newDot(t, line.mark.tag, -7, 6)).child(first).child(markLine(t, line.mark, 4)) : first;
     const id = `pr-${key}-${pr.number}`;
     // The pointer on the line tells where it is: the card goes below it, above it near the bottom, else beside it (never over it).
     const onMove = (e, cx) => guard(() => {
@@ -968,11 +1026,12 @@ export default class ForemanAgents extends View {
   // first and start open, drawing OPEN_PR_GROUP_LINES lines at most (the problem ones first) and then a "+N more" line; with more than
   // OPEN_PR_FOLD_AT PRs the others start folded. Folding by hand (`this.folded`, `this.unfolded`) lasts while Herdr is open. A group that fails to build is replaced by a plain row (its name and count), so one repository does not
   // take the section down.
-  openPrRows(t, groups, age = "", stale = "", dots = new Set()) {
+  openPrRows(t, groups, age = "", stale = "", marks = new Map()) {
     if (!groups.length) return [];
     this.folded ??= new Set();
     this.unfolded ??= new Set();
     const rows = [sectionHead(t, "op-head", "Open PRs", { rule: true })
+      .when(this.view === "watch", (el) => el.child(div().text_size(10).text_color(t.dim).child("not tracked by a session")))
       .when(age !== "", (el) => el.child(div().text_size(10).text_color(t.dim).child(age)))
       .when(stale !== "", (el) => el.child(div().ml(6).text_size(10).text_color(tones(t).amber).child(stale)))
       .when(this.view === "watch", (el) => noDrag(el))];
@@ -981,14 +1040,14 @@ export default class ForemanAgents extends View {
     const attention = (i) => i.failing > 0 || i.conflicts > 0;
     for (const i of [...info.filter(attention), ...info.filter((x) => !attention(x))]) {
       const auto = total > OPEN_PR_FOLD_AT && !attention(i);
-      rows.push(this.prGuard(() => this.openPrGroup(t, i, auto, dots), null) ?? this.openPrRowFallback(t, i.g));
+      rows.push(this.prGuard(() => this.openPrGroup(t, i, auto, marks), null) ?? this.openPrRowFallback(t, i.g));
     }
     return rows;
   }
 
   // One repository of Open PRs: a heading (chevron, name, "N PRs" with " · k failing" and " · c conflicts" when there are some) and, unless
   // folded, one line per PR. The heading row is the click target; the group's element keeps the id `op-<repo>` with its lines inside.
-  openPrGroup(t, { g, prs, failing, conflicts }, auto, dots = new Set()) {
+  openPrGroup(t, { g, prs, failing, conflicts }, auto, marks = new Map()) {
     const fid = `opg:${g.repo}`;
     this.expanded ??= new Set();
     const folded = this.folded.has(fid) || (auto && !this.unfolded.has(fid));
@@ -999,7 +1058,8 @@ export default class ForemanAgents extends View {
     };
     const counts = h_flex().flex_none().text_size(10).text_color(t.dim).child(`${n} ${n === 1 ? "PR" : "PRs"}`)
       .when(failing > 0, (el) => el.child(div().text_color(t.blocked).child(` · ${failing} failing`)))
-      .when(conflicts > 0, (el) => el.child(div().text_color(t.blocked).child(` · ${conflicts} ${conflicts === 1 ? "conflict" : "conflicts"}`)));
+      .when(conflicts > 0, (el) => el.child(div().text_color(t.blocked).child(` · ${conflicts} ${conflicts === 1 ? "conflict" : "conflicts"}`)))
+      .when(folded, (el) => el.children(markCounts(t, prs.map((p) => marks.get(prWatchKey(p))))));
     const head = h_flex().id(`oph-${g.repo}`).pl(8).pr(8).h(22).flex_none().gap(4).items_center().cursor_pointer()
       .hover((x) => x.bg(t.hover)).on_click(toggle)
       .child(this.foldSlot(t, fid, true, { folded }))
@@ -1014,9 +1074,10 @@ export default class ForemanAgents extends View {
     const shown = capped ? [...prs.filter(prConflict), ...prs.filter((p) => !prConflict(p) && prFailing(p)), ...prs.filter((p) => !prConflict(p) && !prFailing(p))].slice(0, OPEN_PR_GROUP_LINES) : prs;
     const more = (_e, cx) => { this.expanded.add(g.repo); cx.notify(); };
     return group.child(v_flex().flex_none().pl(20).pr(8).gap(1)
-      .children(shown.map((p) => this.prChip(t, p, p.href, `op-${g.repo}`, { title: p.title ?? "", form: "list", machine: p.machine, dot: dots.has(prWatchKey(p)) })))
+      .children(shown.map((p) => this.prChip(t, p, p.href, `op-${g.repo}`, { title: p.title ?? "", form: "list", machine: p.machine, mark: marks.get(prWatchKey(p)) })))
       .when(capped, (el) => el.child(h_flex().id(`opm-${g.repo}`).flex_none().h(18).px(4).items_center().rounded(4).cursor_pointer().text_size(10.5).text_color(t.dim)
-        .hover((x) => x.bg(t.hover)).on_click(more).when(this.view === "watch", (el) => noDrag(el)).child(`+${n - shown.length} more`))));
+        .hover((x) => x.bg(t.hover)).on_click(more).when(this.view === "watch", (el) => noDrag(el)).child(`+${n - shown.length} more`)
+        .children(markCounts(t, prs.filter((p) => !shown.includes(p)).map((p) => marks.get(prWatchKey(p))))))));
   }
 
   // The status strip above the list (local radar's `strip`): one header row (chevron; the load dot, level and reasons, folded the summary) and, unfolded,
@@ -1112,7 +1173,7 @@ export default class ForemanAgents extends View {
     this.clocks = new Map();
     this.vp = guard(() => globalThis.window?.viewport_size?.(), null) ?? this.vp;
     const doc = this.watchDoc ?? null;
-    const dots = this.dots ?? new Set();
+    const marks = this.marks ?? new Map();
     const prs = listOfArr(doc?.prs);
     const clockDoc = this.clockDoc;
     const machines = isObjLike(clockDoc?.machines) ? Object.values(clockDoc.machines) : [];
@@ -1130,16 +1191,22 @@ export default class ForemanAgents extends View {
       .child(noDrag(div().id("watch-close").flex_none().w(22).h(22).items_center().justify_center().rounded(4).cursor_pointer().text_color(t.muted)
         .hover((el) => el.bg(t.hover).text_color(t.foreground)).on_click(closeIt).child("×")));
     const rows = [];
-    const failing = listOfArr(doc?.watch).filter((i) => i?.state === "fail");
     const sources = listOfArr(doc?.sources);
-    if (sources.length > 0) {
-      rows.push(this.watchSection(t, "watch-ci", "CI failures", failing.length));
-      for (const src of sources) rows.push(...this.watchSource(t, src, listOfArr(doc.watch).filter((i) => i.source === src.source && (i.machine ?? null) === (src.machine ?? null)), dots, now));
+    const itemsOf = (src) => listOfArr(doc?.watch).filter((i) => i.source === src.source && (i.machine ?? null) === (src.machine ?? null));
+    const jobSources = sources.filter((s) => s?.kind !== "issues");
+    const issueSources = sources.filter((s) => s?.kind === "issues");
+    if (jobSources.length > 0) {
+      rows.push(this.watchSection(t, "watch-ci", "CI failures", jobSources.reduce((n, s) => n + itemsOf(s).filter((i) => i?.state === "fail").length, 0)));
+      for (const src of jobSources) rows.push(...this.watchSource(t, src, itemsOf(src), marks, now));
+    }
+    if (issueSources.length > 0) {
+      rows.push(this.watchSection(t, "watch-issues", "Issues", issueSources.reduce((n, s) => n + itemsOf(s).length, 0), jobSources.length > 0));
+      for (const src of issueSources) rows.push(...this.watchSource(t, src, itemsOf(src), marks, now));
     }
     const bots = prs.filter((p) => p.bot === true);
     if (bots.length > 0) {
       rows.push(this.watchSection(t, "watch-bots", "Bot PRs", bots.length));
-      rows.push(v_flex().flex_none().pl(8).pr(8).gap(1).children(bots.map((p) => this.prChip(t, p, p.href, "bot", { title: p.title ?? "", form: "list", tail: p.author ?? "", machine: p.machine, dot: dots.has(prWatchKey(p)) }))));
+      rows.push(v_flex().flex_none().pl(8).pr(8).gap(1).children(bots.map((p) => this.prChip(t, p, p.href, "bot", { title: p.title ?? "", form: "list", tail: p.author ?? "", machine: p.machine, mark: marks.get(prWatchKey(p)) }))));
     }
     const groups = [];
     for (const p of prs.filter((x) => x.bot !== true)) {
@@ -1147,47 +1214,59 @@ export default class ForemanAgents extends View {
       if (!g) groups.push((g = { repo: p.group, prs: [] }));
       g.prs.push(p);
     }
-    rows.push(...this.prGuard(() => this.openPrRows(t, groups, age, stale, dots), []));
+    rows.push(...this.prGuard(() => this.openPrRows(t, groups, age, stale, marks), []));
     if (rows.length === 0) rows.push(div().px(14).h(22).flex_none().text_size(12).text_color(t.dim).child(doc ? "Nothing to show." : "Waiting for the sidebar."));
     if (this.hotCard !== null && !this.seenChips.has(this.hotCard)) this.hotCard = null;
     const list = v_flex().id("watch-list").flex_1().min_h(0).px(6).gap(1).overflow_y_scrollbar().mode("always").children(rows);
-    return v_flex().min_h(0).size_full().text_size(13).bg(t.chrome).child(head).child(list);
+    // The summary under the title, only while something is tagged.
+    const tagged = [...marks.values()];
+    const summary = ["new", "changed"].map((tag) => [tag, tagged.filter((m) => m.tag === tag).length]).filter(([, n]) => n > 0).map(([tag, n]) => `${n} ${tag}`);
+    const sum = summary.length > 0 ? h_flex().id("watch-summary").flex_none().h(20).px(12).items_center().text_size(10.5).text_color(t.dim).child(`Since your last look: ${summary.join(" · ")}`) : null;
+    return v_flex().min_h(0).size_full().text_size(13).bg(t.chrome).child(head).when(sum !== null, (el) => el.child(sum)).child(list);
   }
 
   // A section heading of the window: label and count. A press on it does nothing and drags nothing.
-  watchSection(t, id, label, count) {
-    return noDrag(sectionHead(t, id, label, { rule: id !== "watch-ci" }).child(div().text_size(10).text_color(t.dim).child(String(count))));
+  watchSection(t, id, label, count, rule = id !== "watch-ci") {
+    return noDrag(sectionHead(t, id, label, { rule }).child(div().text_size(10).text_color(t.dim).child(String(count))));
   }
 
-  // One CI source: a foldable heading (name, machine tag, "N failing" / "no failures" / the amber "no answer · reason") and its item rows.
-  watchSource(t, src, items, dots, now) {
+  // One source: a foldable heading (name, machine tag, "N failing" / "no failures" / the amber "no answer · reason"; an issues source: "N issues" / "no issues",
+  // and when folded the count of its tagged rows) and its item rows.
+  watchSource(t, src, items, marks, now) {
     const fid = `wsrc:${src.machine ?? ""}|${src.source}`;
     const folded = this.folded.has(fid);
+    const issues = src.kind === "issues";
     const fails = items.filter((i) => i.state === "fail").length;
     const toggle = (_e, cx) => { if (this.folded.has(fid)) this.folded.delete(fid); else this.folded.add(fid); cx.notify(); };
-    const status = !src.ok ? { text: `no answer · ${src.error ?? "no data"}`, ink: tones(t).amber } : fails > 0 ? { text: `${fails} failing`, ink: t.blocked } : { text: "no failures", ink: t.dim };
+    const none = issues ? "no issues" : "no failures";
+    const status = !src.ok ? { text: `no answer · ${src.error ?? "no data"}`, ink: tones(t).amber }
+      : issues ? { text: items.length > 0 ? `${items.length} ${items.length === 1 ? "issue" : "issues"}` : none, ink: t.dim }
+        : fails > 0 ? { text: `${fails} failing`, ink: t.blocked } : { text: none, ink: t.dim };
     const head = noDrag(h_flex().id(`wsh:${fid}`).pl(8).pr(8).h(22).flex_none().gap(4).items_center().cursor_pointer().hover((x) => x.bg(t.hover)).on_click(toggle)
       .child(this.foldSlot(t, fid, items.length > 0, { folded }))
       .child(div().flex_none().text_size(11).font_medium().text_color(t.foreground).child(src.source))
       .when(Boolean(src.machine), (el) => el.child(machineTag(t, src.machine)))
-      .child(div().flex_1().min_w(0).truncate().text_size(10).text_color(status.ink).child(status.text)));
+      .child(div().flex_1().min_w(0).truncate().text_size(10).text_color(status.ink).child(status.text))
+      .when(folded, (el) => el.children(markCounts(t, items.map((i) => marks.get(i.key))))));
     const out = [head];
     if (folded) return out;
-    for (const i of items) out.push(this.watchItem(t, i, dots.has(i.key), now));
+    for (const i of items) out.push(this.watchItem(t, i, marks.get(i.key), now, issues));
     return out;
   }
 
-  // One CI item: dot when new, state mark, title, repository and the age of its run. A click opens its page when it has one.
-  watchItem(t, i, isNew, now) {
-    const [mark, tone] = STATE_MARK[i.state] ?? STATE_MARK.info;
+  // One item: state mark (none on an issue), title, repository and the age of its run; a tagged one has its dot in the left padding and a second line with the tag and the reason.
+  // A click opens its page when it has one.
+  watchItem(t, i, mark, now, issue = false) {
+    const [glyph, tone] = STATE_MARK[i.state] ?? STATE_MARK.info;
     const id = `wi:${i.key}`;
     const tail = [i.repo, typeof i.time === "number" ? this.clock(id, (n) => fmtSince(Math.max(0, n - i.time * 1000)), now) : ""].filter(Boolean).join(" · ");
-    const row = h_flex().id(id).flex_none().h(20).pl(26).pr(8).gap(5).items_center().text_size(11)
-      .when(isNew, (el) => el.child(newDot(t)))
-      .child(div().flex_none().w(10).text_color(tone === "dim" ? t.dim : tone === "blocked" ? t.blocked : tones(t).amber).child(mark))
+    const line = h_flex().flex_none().h(20).pl(26).pr(8).gap(5).items_center().text_size(11)
+      .when(!issue, (el) => el.child(div().flex_none().w(10).text_color(tone === "dim" ? t.dim : tone === "blocked" ? t.blocked : tones(t).amber).child(glyph)))
       .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(i.title))
       .when(Boolean(i.machine), (el) => el.child(machineTag(t, i.machine)))
       .when(tail !== "", (el) => el.child(div().flex_none().max_w(200).truncate().text_size(10).text_color(t.dim).child(tail)));
+    const row = mark ? v_flex().flex_none().relative().child(newDot(t, mark.tag, 14, 7)).child(line).child(markLine(t, mark, 26)) : line;
+    row.id(id);
     return noDrag(isSafeHttpsUrl(i.url) ? row.cursor_pointer().hover((x) => x.bg(t.hover)).on_click((_e, cx) => { cx.stop_propagation?.(); this.press(id, cx); this.openUrl(i.url, cx); }) : row);
   }
 
@@ -1331,6 +1410,7 @@ export default class ForemanAgents extends View {
     const drawnRemote = drawnRemoteTargets(drawnItems);
     const kept = candidates.filter((a) => !(twins.has(a.address) && drawnRemote.has(a.address)));
     for (const a of kept) if (!blocks.has(a.address)) blocks.set(a.address, withRows(a));
+    guard(() => this.noteWatchShown(joined, drawnItems));
     // The Needs-me filter (on): a top-level block is shown when its status is not busy, or when an item in its tree is blocked. Its tree is
     // `root.children`, else the bare items. Hidden blocks still go through withRows, so their PRs stay in Open PRs.
     const on = this.needsMe === true;

@@ -216,7 +216,7 @@ test("filter off draws every child", () => {
   for (let i = 0; i < 10; i++) assert.ok(shown.includes(`kid ${i}`), `kid ${i}`);
 });
 
-test("a PR of a hidden child is not in the sidebar and is listed in the window, filter on or off; the footer is unchanged", () => {
+test("a PR of a hidden child is not in the sidebar and not in the window either (its row is drawn, as the old Open PRs list had it), filter on or off; the footer is unchanged", () => {
   withParentTab();
   const k = kids10();
   k[0].dots = [{ n: 777, state: "ok", label: "#777", src: "pr", url: "https://example.test/acme/widgets/pull/777" }];
@@ -225,7 +225,7 @@ test("a PR of a hidden child is not in the sidebar and is listed in the window, 
   const off = view({ sample: true }).render({});
   assert.ok(!texts(on).includes("Open PRs") && !texts(off).includes("Open PRs"), "the sidebar has no Open PRs section");
   const listed = (props) => { const w = asWatch(view(props)); w.render({}); return w.watchDoc.prs.some((p) => p.number === 777); }; // the group may start folded: read the doc
-  assert.ok(listed({ sample: true, needsMe: true }) && listed({ sample: true }), "the PR of the hidden child is listed in the window");
+  assert.ok(!listed({ sample: true, needsMe: true }) && !listed({ sample: true }), "the PR of the hidden child is not listed in the window");
   assert.equal(footer(on).replace(/ · \d+ busy hidden/, ""), footer(off));
 });
 
