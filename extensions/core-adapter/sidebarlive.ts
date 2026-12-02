@@ -1,6 +1,12 @@
 // Herdr sidebar row pushed by the session itself (integrations/herdr/pi-foreman-sidebar/sidebar.py push).
 // Every LiveState event flushes the presence file and runs one `push` (one in flight, 250 ms apart, one
-// trailing push when requests arrived meanwhile); a 5 s timer keeps the 15 s token TTL alive. Each Python start restarts that timer, so its ticks fall 5, 10 and 15 s after the last Python start: the tick at 15 s runs Python again (the disk is read once per token lifetime, so a change shows within 15 s plus the Python run time, whenever the last request came), the tick at 10 s re-sends the cached answer without a spawn, and every tick rewrites the stamp from the cache. With a socket
+// trailing push when requests arrived meanwhile). The 15 s token TTL is kept alive by deadline scheduling, not by a fixed
+// interval: three timestamps (last Python start, last report, last stamp write) give three deadlines and ONE timer
+// is armed for the earliest, after every run, report, request and stamp write. Python is due TTL_MS after the last Python start (the disk is read once per token lifetime, so a
+// change shows within TTL_MS plus the Python run time, whenever the requests came); the cached answer is re-sent
+// REPUSH_MS after the last report (without a spawn); the stamp is rewritten from the cache every refresh interval. A request that runs Python
+// moves only the Python deadline, never the re-send or stamp deadline, so any request timing keeps: report gap <=
+// REPUSH_MS + the Python run time (the re-send waits for a Python run in flight), stamp gap ~ 5 s, <= 4 spawns a minute per idle session. With a socket
 // reporter the push runs as `push --json` and this file sends `pane.report_metadata` itself (only when the tokens
 // changed, or after 10 s), then writes the stamp; a failed report falls back to a plain `push` for that cycle.
 // The push is the one source of state and spinner: while `ui.spinner` is not false and the last push carried a
@@ -26,7 +32,7 @@ export const TTL_MS = 15_000;
 export const REPUSH_MS = 10_000;
 /** The `fm_hd` spinner timer. The sidebar draws it with whatever frame the clock shows, so a slower timer only skips frames: 1.7 reports a second per working session, not 4. */
 export const SPIN_PUBLISH_MS = 600;
-/** A push result is reused (re-sent without a Python spawn) until it is this old, less the slack for a late timer. */
+/** Slack a test allows on top of the exact deadlines for a late timer. */
 export const FRESH_SLACK_MS = 250;
 
 type Env = Record<string, string | undefined>;
@@ -134,18 +140,18 @@ export class SidebarLive {
   private pending = false;
   private stopped = false;
   private lastStart = 0;
-  /** `now()` when the running Python request began. */
-  private startedAt = 0;
-  /** A Python process is running (not just a cached re-send). */
-  private pyRunning = false;
+  /** `now()` of the last Python start, the last report and the last stamp write (the three deadlines count from them). */
+  private lastPyStart = -Infinity;
+  private lastSentAt = -Infinity;
+  private lastStampAt = -Infinity;
   private gapTimer: ReturnType<typeof setTimeout> | null = null;
-  private refresh: ReturnType<typeof setInterval> | null = null;
+  /** The one deadline timer. */
+  private timer: ReturnType<typeof setTimeout> | null = null;
   private spin: ReturnType<typeof setInterval> | null = null;
   private tpl: string | null = null;
   private lastSent: string | null = null;
-  private lastSentAt = 0;
-  /** The last `push --json` answer and when it came: the 10 s repush re-sends it instead of spawning Python. */
-  private cached: { j: PushJson; at: number } | null = null;
+  /** The last `push --json` answer: the 10 s repush re-sends it instead of spawning Python. */
+  private cached: { j: PushJson } | null = null;
   /** A spinner frame is what the sidebar shows in `fm_hd` now (the static header must be sent to replace it). */
   private framed = false;
 
@@ -159,36 +165,60 @@ export class SidebarLive {
   }
 
   start(): void {
-    this.refresh = setInterval(() => this.refreshTick(), this.d.refreshMs ?? REFRESH_MS);
-    this.refresh.unref?.();
     this.request();
   }
 
-  /**
-   * The refresh timer. Python runs once per token lifetime (it reads the disk: usage, tree, PRs), or when there is no
-   * answer to reuse (or the plain-push mode, where the push itself reports); in between an unchanged answer is
-   * re-sent from the cache when the 10 s repush is due.
-   */
-  refreshTick(): void {
+  private stampMs(): number {
+    return this.d.refreshMs ?? REFRESH_MS;
+  }
+
+  private cachedSend(): boolean {
+    return !!this.d.report && !!this.cached;
+  }
+
+  /** Python is due TTL_MS after its last start (the refresh interval in plain-push mode, where the push itself reports, or without an answer). */
+  private pyDue(): number {
+    return this.lastPyStart + (this.cachedSend() ? TTL_MS : this.stampMs());
+  }
+
+  /** One timer for the earliest of the stamp, re-send and Python deadlines (the last two only while nothing is in flight or queued). */
+  private arm(): void {
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = null;
     if (this.stopped) return;
-    const c = this.cached;
-    if (!this.d.report || !c || this.now() - c.at >= TTL_MS - FRESH_SLACK_MS) {
-      if (this.pyRunning) return; // that run refreshes the answer: no second spawn queued behind it
-      return this.request();
+    let due = Infinity;
+    if (this.cachedSend()) due = this.lastStampAt + this.stampMs();
+    if (!this.inflight && !this.pending && !this.gapTimer) {
+      due = Math.min(due, this.pyDue());
+      if (this.cachedSend()) due = Math.min(due, this.lastSentAt + REPUSH_MS);
     }
-    this.writeStampFrom(c.j); // every tick, so the stamp stays far inside the daemon's freshness window
-    // Both ages count from the start of the Python request (not its answer), so a slow Python does not stretch them. Send now unless the next tick (one tick later) still comes within the repush time: ticks need not fall in step with the last report, and the slack keeps a tick that is a little late from sending twice as often.
-    if (this.inflight || this.now() - this.lastSentAt < REPUSH_MS - (this.d.refreshMs ?? REFRESH_MS) + FRESH_SLACK_MS) return;
-    this.inflight = true;
-    void this.publishJson(c.j, false, true).then(
-      () => this.settle(),
-      () => this.settle(),
-    );
+    if (due === Infinity) return;
+    this.timer = setTimeout(() => this.wake(), Math.max(0, due - this.now()));
+    this.timer.unref?.();
+  }
+
+  private wake(): void {
+    this.timer = null;
+    if (this.stopped) return;
+    const now = this.now();
+    if (this.cachedSend() && now >= this.lastStampAt + this.stampMs()) this.writeStampFrom(this.cached!.j);
+    if (!this.inflight && !this.pending && !this.gapTimer) {
+      if (now >= this.pyDue()) this.request();
+      else if (this.cachedSend() && now >= this.lastSentAt + REPUSH_MS) {
+        this.inflight = true;
+        void this.publishJson(this.cached!.j, false, true).then(
+          () => this.settle(),
+          () => this.settle(),
+        );
+      }
+    }
+    this.arm();
   }
 
   private settle(): void {
     this.inflight = false;
     if (!this.stopped && this.pending) this.request();
+    this.arm();
   }
 
   /** Any trigger: push now, or after the gap / the push in flight. */
@@ -217,16 +247,10 @@ export class SidebarLive {
 
   private run(): void {
     this.lastStart = Date.now();
-    this.startedAt = this.now();
+    this.lastPyStart = this.now();
     this.inflight = true;
-    this.pyRunning = true;
     this.pending = false;
-    if (this.refresh) {
-      // ticks count from this Python start: 5 s (stamp), 10 s (cached re-send), 15 s (next Python run)
-      clearInterval(this.refresh);
-      this.refresh = setInterval(() => this.refreshTick(), this.d.refreshMs ?? REFRESH_MS);
-      this.refresh.unref?.();
-    }
+    this.arm();
     try {
       this.d.flush();
     } catch {
@@ -237,9 +261,9 @@ export class SidebarLive {
       if (ended) return;
       ended = true;
       this.inflight = false;
-      this.pyRunning = false;
       if (this.stopped) return;
       if (this.pending) this.request();
+      this.arm();
     };
     try {
       if (!this.d.report) return this.d.push(this.args(), () => done());
@@ -276,7 +300,7 @@ export class SidebarLive {
       this.cached = null;
       return; // stopped, or another session owns the pane: nothing to publish
     }
-    this.cached = { j, at: this.startedAt };
+    this.cached = { j };
     return this.publishJson(j, true);
   }
 
@@ -284,7 +308,7 @@ export class SidebarLive {
     const tokens = j.tokens!;
     this.tpl = typeof j.fm_hd_tpl === "string" ? j.fm_hd_tpl : null;
     const raw = JSON.stringify(tokens);
-    const t = fresh ? this.startedAt : this.now();
+    const t = this.now();
     if (raw !== this.lastSent || due || t - this.lastSentAt >= REPUSH_MS || (this.framed && !this.animating())) {
       const ticks = this.animating() && !!this.tpl;
       const sent = ticks ? { ...tokens, fm_hd: this.tpl!.replace("{spin}", this.frame()) } : tokens;
@@ -305,6 +329,7 @@ export class SidebarLive {
   }
 
   private writeStampFrom(j: PushJson): void {
+    this.lastStampAt = this.now();
     if (typeof j.stamp !== "string" || typeof j.pane !== "string") return;
     try {
       (this.d.writeStamp ?? writeStampAtomic)(j.stamp, j.pane);
@@ -348,9 +373,9 @@ export class SidebarLive {
   stop(): void {
     if (this.stopped) return;
     this.stopped = true;
-    if (this.refresh) clearInterval(this.refresh);
+    if (this.timer) clearTimeout(this.timer);
     if (this.gapTimer) clearTimeout(this.gapTimer);
-    this.refresh = this.gapTimer = null;
+    this.timer = this.gapTimer = null;
     this.stopSpin();
     try {
       this.d.finish();

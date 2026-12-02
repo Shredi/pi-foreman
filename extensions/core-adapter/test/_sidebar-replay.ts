@@ -29,6 +29,8 @@ export interface ReplayOpts {
   jitterMs?: number;
   /** At these seconds every session gets one `request()` (a LiveState event), off the timer's phase. */
   requestAt?: number[];
+  /** Per session: the seconds at which that session alone gets a `request()` (a sweep runs many request timings in one replay). */
+  requestsBySession?: (i: number) => number[];
 }
 
 const flush = () => new Promise<void>((r) => setImmediate(r));
@@ -75,6 +77,8 @@ export async function replay(SidebarLive: Ctor, o: ReplayOpts = {}): Promise<{ c
     }
     let changed = false;
     const reqs = [...(o.requestAt ?? [])].sort((a, b) => a - b);
+    const own = live.map((_, i) => (o.requestsBySession?.(i) ?? []).map((x) => x * 1000).sort((a, b) => a - b));
+    const ownAt = own.map(() => 0);
     const end = seconds * 1000 - 1; // the window is [0, seconds): a timer due at exactly `seconds` s is the next window's
     for (let t = 0; t < end; t += step) {
       if (o.diskChangeAt !== undefined && !changed && t >= o.diskChangeAt * 1000) {
@@ -85,6 +89,12 @@ export async function replay(SidebarLive: Ctor, o: ReplayOpts = {}): Promise<{ c
       while (reqs.length && t >= reqs[0]! * 1000) {
         reqs.shift();
         for (const s of live as { request(): void }[]) s.request();
+      }
+      for (let i = 0; i < own.length; i++) {
+        while (ownAt[i]! < own[i]!.length && t >= own[i]![ownAt[i]!]!) {
+          ownAt[i]!++;
+          live[i]!.request();
+        }
       }
       mock.timers.tick(Math.min(step, end - t));
       await flush();
