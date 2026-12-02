@@ -27,3 +27,13 @@ test("overlays.md has a Tool or skill section naming the handshake symbol", () =
   const end = rest.search(/\r?\n## /);
   assert.ok((end >= 0 ? rest.slice(0, end) : rest).includes('Symbol.for("pi-foreman.core.v1")'));
 });
+
+test("overlays.md documents the add-on API: key, features, functions and the head event", () => {
+  const i = docs.indexOf("### Add-on API");
+  assert.ok(i >= 0);
+  const rest = docs.slice(i + 5);
+  const end = rest.search(/\r?\n###? /);
+  const sec = end >= 0 ? rest.slice(0, end) : rest;
+  for (const t of ['Symbol.for("pi-foreman.addon.v1")', "onBeforeLaunch", "prLabel", "reviewState", "foreman:pr_head_changed", "beforeLaunch", "prHeadChanged", "addon_error", "no_session"]) assert.ok(sec.includes(t), t);
+  assert.ok(!docs.includes("no other `foreman:*` events are emitted |") || docs.includes("`foreman:pr_head_changed` (see"));
+});

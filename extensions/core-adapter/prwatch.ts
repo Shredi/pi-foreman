@@ -1093,6 +1093,8 @@ export interface PrWatchesDeps {
    * Not called in a child session. `cwd` is the watch's directory. A throw is reported in the line; it never stops the ending.
    */
   returnToBase?(info: { key: PrKey; cwd: string }): Promise<{ line: string; outcome: "returned" | "kept" } | null>;
+  /** The watched PR's head commit changed from one known head to another (the add-on event `foreman:pr_head_changed`, addon.ts). Called once per new head; never on a first sighting. A throw is ignored. */
+  headChanged?(info: { key: PrKey; from: string; to: string }): void;
   /** A line for the UI only (no message, no turn): the return of a PR that merged before a close. */
   notice?(text: string): void;
   /** One fresh state of a watched PR (a pr_status; `cwd` is the arming directory); "unknown" = could not tell. */
@@ -1564,6 +1566,14 @@ export class PrWatches {
     const changed = JSON.stringify(state) !== JSON.stringify(w.state);
     w.state = state;
     if (changed) this.persist();
+    // the head moved since the watch last held one (a first sighting has no head to move from; after a reload the stored head is the baseline): once per new head
+    if (from.head && snap.head && from.head !== snap.head) {
+      try {
+        this.deps.headChanged?.({ key: w.key, from: from.head, to: snap.head });
+      } catch {
+        // an add-on listener never stops the watch
+      }
+    }
     const rerun = toRerun ? await this.rerunStep(w, snap, toRerun) : [];
     const delta = delta0 && rerun.length > 0 ? { ...delta0, rerun } : delta0;
     if (w.ended) return;

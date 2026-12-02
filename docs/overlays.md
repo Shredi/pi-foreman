@@ -73,12 +73,21 @@ and `foreman:ready`. There is no second handshake.
 | Gate rules | None: an overlay has no policy files. The protected targets live in the user's `permissions.json` (see [permissions](permissions.md)); `permissions.profile` has no effect any more, `gate.readTools` may be set from an overlay (extension tools judged like read/grep, see [permissions](permissions.md#read-tools)). An overlay can read the key-file list the secret-path floor uses, `config/secret-paths.json` in the pi-foreman package (a JSON array of name globs). An overlay can only tighten the gate's other keys |
 | Child extensions | `safety.requiredChildExtensions` |
 | MCP servers | Pi `mcp.json` or `registerMcpServer` from the overlay extension |
-| Events | `foreman:ready` on `pi.events` (see Handshake) and `foreman:lesson` (see [Lessons](#lessons)); no other `foreman:*` events are emitted |
+| Events | `foreman:ready` on `pi.events` (see Handshake), `foreman:lesson` (see [Lessons](#lessons)) and `foreman:pr_head_changed` (see [Add-on API](#add-on-api)); no other `foreman:*` events are emitted |
 | Retro reports | `retro.workspaceKey` sets the workspace key written on a report row (see [retro](retro.md)). User or overlay config only. |
 | Sidebar status | `sidebar.statusCommand` and `sidebar.statusSeconds` show a program's items as extra dots on the Herdr sidebar (see [External sidebar status](#external-sidebar-status)). User or overlay config only. |
 | PR sources and wake rules | `tools.prSources` names scripts the PR tracker runs per open PR for checks and comments GitHub lacks, and `tools.prWake` picks which watch events wake the session (see [PR sources and wake rules](#pr-sources-and-wake-rules)). User or overlay config only. |
 | Ceremony, fan-out, fallback | `ceremony.*`, `fanout.max`, `providers.<p>.fallback` |
 | Host pressure limits | `resources.*` (see [resources](resources.md)); a project file may only tighten them |
+
+### Add-on API
+
+A second process-wide key, `globalThis[Symbol.for("pi-foreman.addon.v1")]`, holds `{api: 1, features: ["beforeLaunch", "prHeadChanged", "prLabel", "reviewState"], onBeforeLaunch, prLabel, reviewState}`. The core claim and the `foreman:ready` payload stay as they are. `api` stays 1 while the functions below keep their shape; check `features` for what is there. The object is set at session start and removed at shutdown. An add-on knows its own Pi session id and passes it as `sessionId`; an unknown or closed session gives `{ok: false, reason: "no_session"}` or `null`.
+
+- `onBeforeLaunch(fn)` returns an unsubscribe function. Before a `subagent` launch is recorded, `fn` gets a copy `{sessionId, agent, occasion?, risk?, items?, tasks: [{agent, task}], cwd}` read after the same field lift the launch uses (a misplaced `options.risk` is seen at the top level; all entries of a `tasks` or `chain` launch are listed). It returns nothing to let the launch go or `{block: "reason"}` to refuse it. A hook that throws or rejects blocks the launch with `addon_error`. A refusal leaves no builder count, launch record, pending launch, ladder entry, manifest or batch entry. Add-ons must not block launches in their own `tool_call` handler; this hook is the one place. For a `[pre-pr]` reviewer launch `risk` is the union of the risk tags of the builder launches in that checkout (kept per session in `builder-risk.json`, so it holds after a reload) and the launch's own `risk` field; the review record keeps it.
+- `prLabel({sessionId, cwd, repo, number, label, on, host?})` sets or removes a PR label through the PR host op and returns `{ok, reason?}`.
+- `reviewState({sessionId, cwd})` returns a copy of the newest code review of the checkout, `{verdict, head, checkout, at, risk}`, or `null`. It is read-only.
+- Event `foreman:pr_head_changed` on `pi.events` with `{sessionId, repo, number, host, from, to}`: once per new head of a watched PR. The first sighting of a watch emits nothing; after a reload the stored head is the baseline, so a head that moved while the session was down emits once at the first check. A throwing listener is ignored.
 
 ### Lessons
 

@@ -1,0 +1,137 @@
+// The add-on API object and its pure parts (addon.ts): the key and its features, the hook list, the launch view, the builder risk file, the review-state copy.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { ADDON_FEATURES, ADDON_KEY, BeforeLaunchHooks, addBuilderRisk, builderRiskFile, createAddonApi, installAddon, launchView, prRiskOf, readBuilderRisk, reviewStateOf } from "../addon.ts";
+import { CORE_KEY, claimCore } from "../registry.ts";
+import type { ReviewRecord } from "../reviews.ts";
+
+const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pf-addon-")));
+process.on("exit", () => fs.rmSync(tmp, { recursive: true, force: true }));
+
+const info = { sessionId: "s1", agent: "builder", tasks: [{ agent: "builder", task: "t" }], cwd: "/w" };
+
+test("the add-on key is its own symbol: api stays 1, the four features are listed, the core claim is untouched", () => {
+  const g: Record<symbol, unknown> = {};
+  const claim = claimCore(tmp, g);
+  assert.ok(claim.active);
+  const before = JSON.stringify(g[CORE_KEY]);
+  const api = createAddonApi({ hooks: new BeforeLaunchHooks(), prLabel: async () => ({ ok: true }), reviewState: async () => null });
+  const release = installAddon(api, g);
+  assert.equal(ADDON_KEY, Symbol.for("pi-foreman.addon.v1"));
+  assert.notEqual(ADDON_KEY, CORE_KEY);
+  const held = g[ADDON_KEY] as typeof api;
+  assert.equal(held.api, 1);
+  assert.deepEqual(held.features, ["beforeLaunch", "prHeadChanged", "prLabel", "reviewState"]);
+  assert.deepEqual([...ADDON_FEATURES], held.features.slice());
+  assert.equal(typeof held.onBeforeLaunch, "function");
+  assert.equal(JSON.stringify(g[CORE_KEY]), before, "the core claim is byte-identical");
+  assert.deepEqual(Object.keys(g[CORE_KEY] as object), ["version", "pkgRoot", "api"]);
+  release();
+  assert.equal(g[ADDON_KEY], undefined);
+});
+
+test("a stale release does not drop a newer add-on object", () => {
+  const g: Record<symbol, unknown> = {};
+  const mk = () => createAddonApi({ hooks: new BeforeLaunchHooks(), prLabel: async () => ({ ok: true }), reviewState: async () => null });
+  const first = installAddon(mk(), g);
+  const second = mk();
+  installAddon(second, g);
+  first();
+  assert.equal(g[ADDON_KEY], second);
+});
+
+test("onBeforeLaunch: a hook sees a copy, a block wins in order, unsubscribe removes the hook", async () => {
+  const hooks = new BeforeLaunchHooks();
+  const seen: unknown[] = [];
+  const off = hooks.on((i) => {
+    seen.push(i);
+    i.tasks[0].task = "changed";
+    return undefined;
+  });
+  assert.equal(await hooks.check(info), undefined);
+  assert.equal(info.tasks[0].task, "t", "the hook changed its own copy only");
+  const off2 = hooks.on(() => ({ block: "not now" }));
+  const refusal = await hooks.check(info);
+  assert.match(refusal ?? "", /launch blocked by an add-on: not now/);
+  off2();
+  assert.equal(await hooks.check(info), undefined);
+  off();
+  assert.equal(hooks.size, 0);
+  assert.equal(await hooks.check(info), undefined);
+  assert.equal(seen.length, 3, "the first hook ran on the first three checks and not after its unsubscribe");
+});
+
+test("onBeforeLaunch: a hook that throws, rejects or answers a malformed block never lets the launch pass silently", async () => {
+  for (const fn of [() => { throw new Error("boom"); }, async () => { throw new Error("later"); }]) {
+    const hooks = new BeforeLaunchHooks();
+    hooks.on(fn);
+    const r = await hooks.check(info);
+    assert.match(r ?? "", /\[addon_error\].*(boom|later)/);
+  }
+  const hooks = new BeforeLaunchHooks();
+  hooks.on(() => ({ block: true as unknown as string }));
+  assert.match((await hooks.check(info)) ?? "", /launch blocked by an add-on/);
+});
+
+test("launch view: misplaced options fields are read at the top level and the call is not changed", () => {
+  const input = { agent: "reviewer", task: "check it", options: { occasion: "pre-pr", risk: ["security"], items: ["1", "2"] } };
+  const copy = JSON.parse(JSON.stringify(input));
+  const v = launchView(input, "s1", "/w");
+  assert.deepEqual(input, copy, "nothing is written to the call");
+  assert.equal(v?.agent, "reviewer");
+  assert.equal(v?.occasion, "pre-pr");
+  assert.deepEqual(v?.risk, ["security"]);
+  assert.deepEqual(v?.items, ["1", "2"]);
+  assert.deepEqual(v?.tasks, [{ agent: "reviewer", task: "check it" }]);
+  assert.equal(v?.sessionId, "s1");
+});
+
+test("launch view: a composite launch lists every entry; a call with no agent has no view", () => {
+  const v = launchView({ tasks: [{ agent: "builder", task: "a" }, { agent: "explorer", task: "b" }] }, "s1", "/w");
+  assert.equal(v?.agent, "builder");
+  assert.deepEqual(v?.tasks.map((t) => t.agent), ["builder", "explorer"]);
+  assert.equal(launchView({ action: "list" }, "s1", "/w"), null);
+});
+
+test("launch view: a [pre-pr] task head is the occasion; a builder has none", () => {
+  assert.equal(launchView({ agent: "reviewer", task: "[pre-pr] go" }, "s", "/w")?.occasion, "pre-pr");
+  assert.equal(launchView({ agent: "reviewer", task: "look" }, "s", "/w")?.occasion, "item");
+  assert.equal(launchView({ agent: "builder", task: "[pre-pr] go" }, "s", "/w")?.occasion, undefined);
+});
+
+test("builder risk file: per checkout, valid tags only, atomic, survives a re-read", () => {
+  const file = builderRiskFile(path.join(tmp, "state"), "sid");
+  assert.equal(file, path.join(tmp, "state", "sessions", "sid", "builder-risk.json"));
+  assert.deepEqual(readBuilderRisk(file), {});
+  addBuilderRisk(file, "/repo/a", ["security", "guard"]);
+  addBuilderRisk(file, "/repo/b", ["design"]);
+  addBuilderRisk(file, "/repo/a", ["guard", "parser"]);
+  assert.deepEqual(readBuilderRisk(file), { "/repo/a": ["security", "guard", "parser"], "/repo/b": ["design"] });
+  fs.writeFileSync(file, JSON.stringify({ "/x": ["bogus", "security"], "/y": "no" }));
+  assert.deepEqual(readBuilderRisk(file), { "/x": ["security"] });
+  fs.writeFileSync(file, "{not json");
+  assert.deepEqual(readBuilderRisk(file), {});
+});
+
+test("pre-pr risk is the union of that checkout's builder tags and the explicit field, in the RISKS order, without another checkout's tags", () => {
+  const file = builderRiskFile(path.join(tmp, "state2"), "sid");
+  addBuilderRisk(file, "/repo/a", ["design", "guard"]);
+  addBuilderRisk(file, "/repo/b", ["security"]);
+  assert.deepEqual(prRiskOf(file, "/repo/a", ["concurrency"]), ["guard", "concurrency", "design"]);
+  assert.deepEqual(prRiskOf(file, "/repo/a", []), ["guard", "design"]);
+  assert.deepEqual(prRiskOf(file, "/repo/c", ["parser"]), ["parser"]);
+});
+
+test("review state is a copy of the newest code review of the checkout; plan reviews and other checkouts do not count", () => {
+  const rec = (o: Partial<ReviewRecord>): ReviewRecord => ({ role: "reviewer", verdict: "pass", head: "a".repeat(40), cwd: "/repo/a", ...o });
+  const records = [rec({ verdict: "fail", at: 1 }), rec({ at: 2, occasion: "pre-pr", risk: ["security"] }), rec({ kind: "plan", verdict: "fail", at: 3 }), rec({ cwd: "/repo/b", at: 4 })];
+  const v = reviewStateOf(records, "/repo/a");
+  assert.deepEqual(v, { verdict: "pass", head: "a".repeat(40), checkout: "/repo/a", at: 2, risk: ["security"] });
+  v!.risk.push("x");
+  assert.deepEqual(records[1].risk, ["security"], "the live record is not exposed");
+  assert.equal(reviewStateOf(records, "/repo/z"), null);
+  assert.equal(reviewStateOf([], "/repo/a"), null);
+});

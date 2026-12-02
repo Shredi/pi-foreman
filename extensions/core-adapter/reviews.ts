@@ -46,6 +46,8 @@ export interface ReviewRecord {
   suites?: VerdictSuite[];
   /** The images a `[pre-pr]` PASS released (prattach.ts): path relative to the checkout and sha256 of each file the reviewer was told to open and that still had that hash at the verdict. A same-tree alias copies it. Absent: none. */
   attach?: AttachRef[];
+  /** A `[pre-pr]` review's risk tags: the builder tags of its checkout plus the launch's own field (addon.ts prRiskOf); read by `reviewState`. Absent: none. */
+  risk?: string[];
 }
 
 export const MAX_REVIEWS = 50;
@@ -350,6 +352,7 @@ export function reviewsOfEntry(v: unknown): ReviewRecord[] {
       ...(typeof r.run === "string" && r.run && r.run.length <= 200 ? { run: r.run } : {}),
       ...(suites && suites.length > 0 ? { suites } : {}),
       ...(attach ? { attach } : {}),
+      ...(Array.isArray(r.risk) && r.risk.length > 0 && r.risk.every((t) => typeof t === "string") ? { risk: (r.risk as string[]).slice(0, 20) } : {}),
     });
   }
   return out.slice(-MAX_REVIEWS);

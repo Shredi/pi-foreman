@@ -1,0 +1,86 @@
+// The add-on API through the real adapter hooks: a before-launch refusal records nothing, a failing hook blocks, builder risk reaches the [pre-pr] hook after a reload.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { r11Rig } from "./_r11rig.ts";
+import { ADDON_KEY, builderRiskFile, type AddonApi, type BeforeLaunchInfo } from "../addon.ts";
+
+const api = () => (globalThis as unknown as Record<symbol, AddonApi>)[ADDON_KEY];
+const composite = { tasks: [{ agent: "builder", task: "a" }, { agent: "builder", task: "b" }] };
+
+test("the add-on object is set by the adapter with api 1 and the four features; the core claim is unchanged", async (t) => {
+  await r11Rig(t);
+  assert.equal(api().api, 1);
+  assert.deepEqual(api().features, ["beforeLaunch", "prHeadChanged", "prLabel", "reviewState"]);
+  assert.deepEqual(Object.keys((globalThis as unknown as Record<symbol, object>)[Symbol.for("pi-foreman.core.v1")]), ["version", "pkgRoot", "api"]);
+});
+
+test("a composite launch blocked by the hook leaves no builder count, launch record, pending launch or ladder entry", async (t) => {
+  const rig = await r11Rig(t);
+  const seen: BeforeLaunchInfo[] = [];
+  const off = api().onBeforeLaunch((i) => (seen.push(i), { block: "frozen" }));
+  const before = rig.trace().length;
+  const { res } = await rig.launch(composite);
+  assert.equal(res?.block, true);
+  assert.match(res?.reason ?? "", /blocked by an add-on: frozen/);
+  assert.deepEqual(seen[0].tasks.map((x) => x.agent), ["builder", "builder"]);
+  const added = rig.trace().slice(before).map((r) => r.event);
+  for (const e of ["launch_entry", "role_launch", "launch_sizing", "roots_block"]) assert.ok(!added.includes(e), e);
+  assert.ok(added.includes("launch_refused"));
+  assert.equal(fs.existsSync(builderRiskFile(path.join(rig.agentDir, "pi-foreman", "state"), rig.sessionId)), false);
+  off();
+  const ok = await rig.launch({ agent: "builder", task: "go" });
+  assert.equal(ok.res?.block, undefined, "after the unsubscribe the same kind of launch goes through");
+  const live = rig.trace().slice(before).map((r) => r.event);
+  assert.ok(live.length > added.length, "an allowed launch is traced, so the blocked one's silence is real");
+});
+
+test("a hook that throws blocks the launch with addon_error", async (t) => {
+  const rig = await r11Rig(t);
+  api().onBeforeLaunch(() => { throw new Error("boom"); });
+  const { res } = await rig.launch({ agent: "builder", task: "go" });
+  assert.equal(res?.block, true);
+  assert.match(res?.reason ?? "", /addon_error.*boom/);
+});
+
+test("a misplaced options field is seen at the top level of the hook's payload", async (t) => {
+  const rig = await r11Rig(t);
+  let got: BeforeLaunchInfo | undefined;
+  api().onBeforeLaunch((i) => void (got = i));
+  await rig.launch({ agent: "builder", task: "go", options: { risk: ["security"] } });
+  assert.equal(got?.agent, "builder");
+  assert.deepEqual(got?.risk, ["security"]);
+  assert.equal(got?.sessionId, rig.sessionId);
+});
+
+test("builder risk is kept per checkout and a [pre-pr] launch after a reload gets the union with its own field", async (t) => {
+  const rig = await r11Rig(t);
+  await rig.launch({ agent: "builder", task: "go", risk: ["guard"] });
+  const file = builderRiskFile(path.join(rig.agentDir, "pi-foreman", "state"), rig.sessionId);
+  assert.ok(fs.existsSync(file), "the builder tags are on disk");
+  await rig.restart();
+  let got: BeforeLaunchInfo | undefined;
+  api().onBeforeLaunch((i) => void (got = i));
+  await rig.launch({ agent: "reviewer", task: "[pre-pr] check", risk: ["parser"] });
+  assert.equal(got?.occasion, "pre-pr");
+  assert.deepEqual(got?.risk, ["guard", "parser"]);
+});
+
+test("prLabel and reviewState: an unknown session gives no_session and null", async (t) => {
+  const rig = await r11Rig(t);
+  assert.deepEqual(await api().prLabel({ sessionId: "nope", cwd: rig.project, repo: "a/b", number: 1, label: "x", on: true }), { ok: false, reason: "no_session" });
+  assert.equal(await api().reviewState({ sessionId: "nope", cwd: rig.project }), null);
+  assert.equal(await api().reviewState({ sessionId: rig.sessionId, cwd: rig.project }), null);
+});
+
+test("a blocked launch leaves the builder budget and pending launches untouched: the next allowed launch is the first one", async (t) => {
+  const rig = await r11Rig(t);
+  const off = api().onBeforeLaunch(() => ({ block: "no" }));
+  for (let i = 0; i < 5; i++) assert.equal((await rig.launch(composite)).res?.block, true);
+  off();
+  const b = rig.trace().length;
+  const ok = await rig.launch({ agent: "builder", task: "go" });
+  assert.equal(ok.res?.block, undefined);
+  assert.equal(rig.trace().slice(b).filter((r) => r.event === "launch_refused").length, 0);
+});
