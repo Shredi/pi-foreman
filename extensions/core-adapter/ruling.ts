@@ -170,6 +170,9 @@ export function parentApproval(dirs: string[], afterMs: number, self?: SelfRulin
 /** The refusal reason when a session writes a ruling file in a dir where it is the child. */
 export const SELF_RULING_REASON = "a session cannot write its own parent's ruling";
 
+/** The refusal when the write word `w` cannot be resolved and may be a ruling file; it keeps the prefix `SELF_RULING_REASON` that the dialog and the repeat stop match. */
+const unresolvedReason = (w: string): string => `${SELF_RULING_REASON}: the target ${w} of this write cannot be resolved, so it may be that file; use a literal path`;
+
 const realDir = (d: string): string => path.dirname(realKey(path.join(d, "x")));
 const SHELL_TOOLS = new Set(["bash", "powershell", "bg_run"]);
 const str = (v: unknown): string | null => (typeof v === "string" && v ? v : null);
@@ -300,15 +303,17 @@ function stdinTexts(cmd: string): StdinText[] | null {
  * list) that also names a child dir or a ruling or brief file name. PowerShell: a word that resolves to the file, or a bare ruling name beside a word that
  * resolves to a child dir (a read too).
  */
-function shellNamesRuling(toolName: string, cmd: string, cwd: string, dirs: Set<string>, childDirs: string[], inChild: (p: string) => boolean, platform: string): boolean {
+function shellNamesRuling(toolName: string, cmd: string, cwd: string, dirs: Set<string>, childDirs: string[], inChild: (p: string) => boolean, platform: string): string | null {
   const forms = childDirs.flatMap((d) => [path.resolve(d), realDir(d)]);
   if (shellOf(toolName) === "powershell") {
     const words = psWords(cmd).flatMap((w) => [w, w.replace(/^-{0,2}[A-Za-z][\w-]*[:=]/, ""), ...(codeWords(w) ?? w.match(/[A-Za-z0-9._-]+/g) ?? [])]);
-    if (words.some((w) => inChild(w) || inChild(fold(w)))) return true;
+    if (words.some((w) => inChild(w) || inChild(fold(w)))) return SELF_RULING_REASON;
     const isDir = (w: string): boolean => dirs.has(realKey(path.resolve(cwd, fold(w))));
-    return words.some((w) => isTrackedRulingName(w)) && words.some(isDir);
+    return words.some((w) => isTrackedRulingName(w)) && words.some(isDir) ? SELF_RULING_REASON : null;
   }
-  return posixNames(cmd, cwd, cwd, childDirs, forms, inChild, 0, { left: VARIANT_CAP }) || (platform === "win32" && nativeNames(cmd, cwd, [...forms, ...childDirs], inChild));
+  const budget: { left: number; word?: string } = { left: VARIANT_CAP };
+  if (posixNames(cmd, cwd, cwd, childDirs, forms, inChild, 0, budget)) return budget.word ? unresolvedReason(budget.word) : SELF_RULING_REASON;
+  return platform === "win32" && nativeNames(cmd, cwd, [...forms, ...childDirs], inChild) ? SELF_RULING_REASON : null;
 }
 
 /**
@@ -344,17 +349,21 @@ function nativeNames(cmd: string, cwd: string, forms: string[], inChild: (p: str
 }
 
 /** The own-ruling check of one POSIX script (the line, or the body of a shell it feeds): every word judged by its literal path and resolved against the cwd of its segment. */
-function posixNames(cmd: string, cwd: string, start: string, childDirs: string[], forms: string[], inChild: (p: string) => boolean, depth: number, budget: { left: number }): boolean {
+function posixNames(cmd: string, cwd: string, start: string, childDirs: string[], forms: string[], inChild: (p: string) => boolean, depth: number, budget: { left: number; word?: string }): boolean {
   const segs = parseShell(cmd, { cwd });
   // a word is judged against the cwd of its segment (after a `cd`) and against the cwd the line started in (the old layer's only resolution)
   // only a word with a `{` is expanded, within the one budget of the top-level call; a word past it stands as unresolved: it refuses when its literal text lies under a child dir, its cwd is in one, or (below) the line names a child dir or a ruling name
-  let unresolved = false;
+  let unresolved = "";
   let refused = false;
+  let refusedWord = "";
   const variants = (word: string, at: string | null): string[] => {
     if (!word.includes("{")) return [word];
     if (budget.left <= 0) {
-      unresolved = true;
-      if ([word, path.resolve(at ?? cwd, word), path.resolve(start, word)].some((w) => forms.some((f) => fold(w).includes(fold(f))))) refused = true;
+      unresolved ||= word;
+      if ([word, path.resolve(at ?? cwd, word), path.resolve(start, word)].some((w) => forms.some((f) => fold(w).includes(fold(f))))) {
+        refused = true;
+        refusedWord ||= word;
+      }
       return [word];
     }
     const v = wordVariants(word);
@@ -388,7 +397,10 @@ function posixNames(cmd: string, cwd: string, start: string, childDirs: string[]
     }
     // a write word the parse cannot place (`cd "$X"`, `$D/..`) whose name is, or by its prefix can match, a protected name
     for (const w of unresolvedShellWriteWords([s], process.platform)) {
-      if ((/[$`{]/.test(w) || !(path.isAbsolute(w) || w.startsWith("~"))) && canHitName(path.basename(fold(w)))) return true;
+      if ((/[$`{]/.test(w) || !(path.isAbsolute(w) || w.startsWith("~"))) && canHitName(path.basename(fold(w)))) {
+        budget.word = w;
+        return true;
+      }
     }
     if (MODE_WRITERS.has(p) && hits([...operands, ...s.argv.filter((a) => /^--[\w-]+=./.test(a)).map((a) => a.slice(a.indexOf("=") + 1))], s.cwd)) return true;
     // a copy into a directory writes <dir>/<name of the operand>; the last operand is the old layer's target even after `-t`; another operand alone is a read
@@ -423,7 +435,23 @@ function posixNames(cmd: string, cwd: string, start: string, childDirs: string[]
       if (s && (SHELLS.has(p) && depth < SH_DEPTH ? posixNames(t.body, s.cwd ?? cwd, start, childDirs, forms, inChild, depth + 1, budget) : codeHits(t.body, [s.cwd]))) return true;
     }
   }
-  return refused || ((unresolved || unresolvedWriteWords(segs).length > 0) && namesDirOrRuling(cmd));
+  if (refused) {
+    budget.word = refusedWord;
+    return true;
+  }
+  // an unresolved write word on a line that names a child dir or a ruling name: only when the word's own name, or a copied name, can be a protected file
+  // (the parse keeps the quotes of a word with an expansion, so the name is read without them)
+  const open = (w: string): boolean => {
+    const base = path.basename(fold(w)).replace(/^["']+|["']+$/g, "");
+    return /[$`{]/.test(base) || canHitName(base);
+  };
+  const maybe = segs.flatMap((s) => unresolvedWriteWords([s]).filter((w) => open(w) || (COPIERS.has(path.basename(s.program)) && s.argv.filter((a) => !a.startsWith("-")).some(open))));
+  const word = maybe[0] ?? unresolved;
+  if (word && namesDirOrRuling(cmd)) {
+    budget.word = word;
+    return true;
+  }
+  return false;
 }
 
 const GLOB_RE = /[*?[]/;
@@ -469,7 +497,8 @@ export function selfRulingRefusal(toolName: string, input: Record<string, unknow
   const inChild = (p: string): boolean => isTrackedRulingName(path.basename(p)) && dirs.has(path.dirname(realKey(path.resolve(cwd, p))));
   const words = toolName === "write" || toolName === "edit" ? [str(input.path)] : toolName === "foreman_copy" || toolName === "foreman_move" ? [str(input.dst)] : [];
   const cmd = SHELL_TOOLS.has(toolName) ? str(input.command) : null;
-  if (cmd && shellNamesRuling(toolName, cmd, cwd, dirs, childDirs, inChild, platform)) return SELF_RULING_REASON;
+  const shell = cmd ? shellNamesRuling(toolName, cmd, cwd, dirs, childDirs, inChild, platform) : null;
+  if (shell) return shell;
   return words.some((p) => p && inChild(p)) ? SELF_RULING_REASON : undefined;
 }
 

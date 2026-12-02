@@ -1046,6 +1046,8 @@ function programTargets(s: ShellSegment): WriteTarget[] {
         const bare = rest.filter((w, i) => !(w === "--file" || w === "-f" || /^--file=|^-f[^-]/.test(w) || rest[i - 1] === "--file" || rest[i - 1] === "-f"));
         if (!gitConfigRead(bare)) extra.push(...optValues(rest, ["-f"], ["--file"]));
       }
+      // `git clone <src> <dest>` and `git init <dest>` with no option word: every word is a positional, so the destination alone is the target (an option's value could be taken for it)
+      if ((sub === "clone" || sub === "init") && !rest.some((w) => w.startsWith("-")) && rest.length >= (sub === "clone" ? 2 : 1)) return named(extra);
       const any = anywhere(["."]);
       if (sub === "branch" && gitBranchListMode(rest)) for (const t of any) t.list = true;
       return [...any, ...named(extra)];

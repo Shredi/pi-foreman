@@ -228,7 +228,10 @@ The session's own `ask.md` (`ownask.ts`) is open while the same handoff dir hold
   same line, or unbound), an unquoted glob in a write target that can match a ruling or brief name in the own handoff dir
   (`ru*.md`, `r?ling.md`, `*.md`, `[r]uling.md`, `handoffs/*/ruling.md`; judged by the text before the first glob
   character), and a bare or relative ruling name written after a `cd` or `pushd` to a directory the line cannot resolve
-  (`cd $X`, a directory that does not exist yet). It does
+  (`cd $X`, a directory that does not exist yet). A write word the parse cannot resolve (`"$H/plan.md"` with `H=~/...`) is refused only
+  when its own name, or the name of a copied file, can be a ruling or brief file (or is itself unresolved), and the line names a child
+  dir or such a name; the refusal then adds that the target cannot be resolved and names the word (`write the ruling with a literal path`).
+  A resolved ruling write keeps the plain text. It does
   not refuse a write through a symlink whose own name is no ruling name (the write lands; a shell write, and a write or edit tool write whose real path is a ruling name, count as self-written and stay ignored),
   a `ln -s` that has the ruling only as its source (the link is no write onto the ruling),
   or `ruling-<name>.ack` and `ruling.md.bak` (no ruling files). A builder's redirect, `tee`, `cp`, `mv` or write tool onto

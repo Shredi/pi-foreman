@@ -69,11 +69,16 @@ const REFUSED: Row[] = [
   ["$FOREMAN_SCRATCH rebound on the line", (r) => `FOREMAN_SCRATCH=/tmp/q; echo x > $FOREMAN_SCRATCH/ruling.md; ls ${r.H}`],
 ];
 
+const UNRESOLVED_ROWS = new Set(["unresolved word on a line naming the handoff dir", "unresolved name on a line naming a ruling file", "substitution target on a line naming a ruling file", "unresolved cp destination, line names the dir", "$FOREMAN_SCRATCH rebound on the line"]);
 for (const [name, line] of REFUSED) {
   test(`refused: ${name}`, { skip: posixOnly }, () => {
     const r = rig();
     const tool = name === "bg_run" ? "bg_run" : "bash";
-    assert.equal(run(r, line(r), tool), SELF_RULING_REASON, line(r));
+    const got = run(r, line(r), tool) ?? "";
+    assert.ok(got.startsWith(SELF_RULING_REASON), line(r));
+    // a row whose write word the parse cannot place says so; a resolved row keeps the plain reason
+    if (UNRESOLVED_ROWS.has(name)) assert.match(got, /cannot be resolved/, line(r));
+    else assert.equal(got, SELF_RULING_REASON, line(r));
   });
 }
 
@@ -509,7 +514,9 @@ const BRIEF_REFUSED: Array<[string, string, "root" | "H"]> = [
 for (const [name, line, at] of BRIEF_REFUSED) {
   test(`brief name, refused: ${name}`, { skip: posixOnly }, () => {
     const r = rig();
-    assert.equal(run(r, line.replaceAll("<H>", r.H), "bash", at === "H" ? r.H : r.root), SELF_RULING_REASON, line);
+    const got = run(r, line.replaceAll("<H>", r.H), "bash", at === "H" ? r.H : r.root) ?? "";
+    assert.ok(got.startsWith(SELF_RULING_REASON), line);
+    if (name === "the variable clause") assert.match(got, /cannot be resolved/, line);
   });
 }
 
@@ -532,8 +539,12 @@ test("D1 expansion cost: lines with many brace words and brace words in code tex
 test("D4 over the budget: a brace word is refused by its literal text, its cwd, or the names on the line", { skip: posixOnly }, () => {
   const r = rig();
   const burn = (cmd: string): string => Array.from({ length: 5 }, () => cmd).join("\n");
-  assert.equal(run(r, `${burn("chmod 600 a{1..64}")}\nchmod 444 ${r.H}/r{u,x}ling.md`, "bash", r.root), SELF_RULING_REASON);
-  assert.equal(run(r, `${burn("echo x > n{1..64}.md")}\necho x > rul{ing,x}.md`, "bash", r.H), SELF_RULING_REASON);
+  const over = (v: string | undefined): void => {
+    assert.ok(v?.startsWith(SELF_RULING_REASON), String(v));
+    assert.match(String(v), /cannot be resolved/);
+  };
+  over(run(r, `${burn("chmod 600 a{1..64}")}\nchmod 444 ${r.H}/r{u,x}ling.md`, "bash", r.root));
+  over(run(r, `${burn("echo x > n{1..64}.md")}\necho x > rul{ing,x}.md`, "bash", r.H));
   assert.equal(run(r, Array.from({ length: 300 }, (_, i) => `echo x > w{1..2}${i}.md`).join("\n"), "bash", r.S), undefined);
   assert.equal(run(r, Array.from({ length: 300 }, (_, i) => `chmod 600 w{a,b}${i}`).join("\n"), "bash", r.S), undefined);
 });
@@ -588,7 +599,8 @@ for (const prog of ["chmod 444", "chown me", "chgrp staff"]) {
     test(`D5 over the budget: ${prog} ../${name} from <H>/work, refused; from scratch, not`, { skip: posixOnly }, () => {
       const r = rig();
       const burn = Array.from({ length: 5 }, () => "chmod 600 a{1..64}").join("\n");
-      assert.equal(run(r, `${burn}\n${prog} ../${name}`, "bash", path.join(r.H, "work")), SELF_RULING_REASON);
+      const got = run(r, `${burn}\n${prog} ../${name}`, "bash", path.join(r.H, "work"));
+      assert.ok(got?.startsWith(SELF_RULING_REASON), String(got));
       assert.equal(run(r, `${burn}\n${prog} ../${name}`, "bash", r.S), undefined);
     });
   }

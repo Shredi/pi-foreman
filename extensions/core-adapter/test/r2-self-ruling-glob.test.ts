@@ -55,7 +55,8 @@ const REFUSED = [
 ];
 
 test("a sub-session and a builder: the glob and unresolved-cwd writes onto a ruling name are refused", { skip: posixOnly }, () => {
-  for (const line of REFUSED) assert.equal(refusal(line, childDirs), SELF_RULING_REASON, line);
+  // a row whose write word the parse cannot place carries the unresolved text after the plain reason
+  for (const line of REFUSED) assert.ok(refusal(line, childDirs)?.startsWith(SELF_RULING_REASON), line);
 });
 
 const FREE = [
