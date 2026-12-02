@@ -31,6 +31,7 @@ const PRS_WATCHDOG_MS = 20 * 60000; // a prs poll exec older than this is given 
 const PRS_STUCK_MS = 21 * 60000; // a prs poll older than this is taken as lost
 const PRESS_MS = 1500; // a clicked element shows its pending state this long (the 1 s timer then redraws it)
 const RENDER_NOTICE_MS = 600000; // the render notice comes at most this often
+const SLOW_RENDER_MS = 16; // a render over one 60 Hz frame is traced on the next tick
 const OPEN_PR_FOLD_AT = 15; // with more Open PRs than this, the groups without a failing check or a conflict start folded
 const OPEN_PR_GROUP_LINES = 8; // a group open for a failing check or a conflict draws this many lines, then "+N more"
 const LEGEND_LEAVE_MS = 1000; // the legend's content is dropped this long after the pointer left the "?"
@@ -316,10 +317,19 @@ export default class ForemanAgents extends View {
     try { return f(); } catch { this.prFault = true; return fallback; }
   }
 
+  // One trace line per tick that saw renders over SLOW_RENDER_MS (D292): how many, the slowest and the agents drawn. Printed on the tick, never from render.
+  traceSlowRenders() {
+    const s = this.slowRenders;
+    if (!s) return;
+    this.slowRenders = undefined;
+    try { console.log(`pi-foreman: ${s.n} renders over ${SLOW_RENDER_MS} ms since the last tick, slowest ${s.max} ms, ${s.agents} agents`); } catch { /* no console here */ }
+  }
+
   // The Agents view did not finish drawing: a render cut short (`renderOpen` still set at the tick) or a PR part that fell back since
   // the last tick. Read and cleared here, on the tick only, so no host call is made from render. One warning per RENDER_NOTICE_MS at
   // most; it names the state, never an error text.
   renderNotice() {
+    this.traceSlowRenders();
     const broke = this.renderBroke === true || this.prFault === true || this.renderOpen === true;
     this.renderBroke = false;
     this.prFault = false;
@@ -1286,6 +1296,7 @@ export default class ForemanAgents extends View {
     if (this.view === "watch") return this.renderWatch();
     if (this.renderOpen) this.renderBroke = true; // the previous render never reached its end
     this.renderOpen = true;
+    const renderStart = Date.now();
     const t = theme();
     // The feeds of all machines as one list, one entry per PR (a merge that fails falls back to the plain concatenation)
     const perMachine = [...this.radar.values()].map((r) => (r.ok ? r.openPrs : []));
@@ -1455,6 +1466,8 @@ export default class ForemanAgents extends View {
     body.push(scroller, footer);
     const view = v_flex().min_h(0).size_full().text_size(13).bg(t.chrome).border_t(1).border_color(t.border).children(body);
     this.renderOpen = false; // the render reached its end
+    const took = Date.now() - renderStart;
+    if (took > SLOW_RENDER_MS) this.slowRenders = { n: (this.slowRenders?.n ?? 0) + 1, max: Math.max(this.slowRenders?.max ?? 0, took), agents: list.length };
     return view;
   }
 }

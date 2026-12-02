@@ -1,0 +1,77 @@
+// A fake-clock replay of many sessions on the SidebarLive publisher (D292): counts `pane.report_metadata` calls and Python spawns per session.
+// The clock, the timers and Date come from node:test's mock timers, so 60 s of 50 sessions run in milliseconds.
+import { mock } from "node:test";
+import type { SidebarDeps, Tokens } from "../sidebarlive.ts";
+
+export interface Counts {
+  reports: number;
+  spawns: number;
+  /** Times at which a report carried each value of the `disk` token. */
+  diskSeen: Map<string, number>;
+}
+
+type Ctor = new (d: SidebarDeps) => { start(): void; request(): void; stop(): void };
+
+export interface ReplayOpts {
+  sessions?: number;
+  working?: number;
+  seconds?: number;
+  /** At this second the disk the Python push reads changes for every session (no LiveState event: nothing calls request). */
+  diskChangeAt?: number;
+  stepMs?: number;
+}
+
+const flush = () => new Promise<void>((r) => setImmediate(r));
+
+export async function replay(SidebarLive: Ctor, o: ReplayOpts = {}): Promise<{ counts: Counts[]; seconds: number }> {
+  const n = o.sessions ?? 50;
+  const working = o.working ?? 3;
+  const seconds = o.seconds ?? 60;
+  const step = o.stepMs ?? 50;
+  mock.timers.enable({ apis: ["setInterval", "setTimeout", "Date"], now: 1_000_000 });
+  const counts: Counts[] = [];
+  const live: { stop(): void }[] = [];
+  let disk = "d0";
+  try {
+    for (let i = 0; i < n; i++) {
+      const c: Counts = { reports: 0, spawns: 0, diskSeen: new Map() };
+      counts.push(c);
+      const isWorking = i < working;
+      const s = new SidebarLive({
+        pane: `w1:p${i}`,
+        sessionId: `s${i}`,
+        agentDir: "/a",
+        symbols: "unicode",
+        push: (args, done) => {
+          if (args.includes("--final")) return done();
+          c.spawns++;
+          setTimeout(() => done(JSON.stringify({ tokens: { fm_hd: isWorking ? "⠋ job" : "⏸ job", fm_meta: disk }, fm_hd_tpl: isWorking ? "{spin} job" : null, stamp: `/s/${i}.stamp`, pane: `w1:p${i}` })), 20);
+        },
+        report: async (tokens: Tokens) => {
+          c.reports++;
+          if (typeof tokens.fm_meta === "string" && !c.diskSeen.has(tokens.fm_meta)) c.diskSeen.set(tokens.fm_meta, Date.now());
+        },
+        writeStamp: () => {},
+        flush: () => {},
+        finish: () => {},
+      });
+      live.push(s);
+      s.start();
+    }
+    let changed = false;
+    const end = seconds * 1000 - 1; // the window is [0, seconds): a timer due at exactly `seconds` s is the next window's
+    for (let t = 0; t < end; t += step) {
+      if (o.diskChangeAt !== undefined && !changed && t >= o.diskChangeAt * 1000) {
+        changed = true;
+        disk = "d1";
+        for (const c of counts) c.diskSeen.set("changedAt", Date.now());
+      }
+      mock.timers.tick(Math.min(step, end - t));
+      await flush();
+    }
+    return { counts, seconds };
+  } finally {
+    for (const s of live) s.stop();
+    mock.timers.reset();
+  }
+}

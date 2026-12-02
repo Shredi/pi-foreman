@@ -70,6 +70,10 @@ GAP = 3
 DEFAULT_LEAD = 0
 # An unchanged row is sent again only after this many seconds, to keep the TTL alive.
 REPUSH_S = 10
+# The daemon reports a pane when its tokens changed, or once the last report is this old; the tokens then live
+# DAEMON_TTL_MS, so one report per pane per lifetime window (not one per 5 s tick) keeps them alive.
+DAEMON_REPORT_S = 15
+DAEMON_TTL_MS = 20000
 # At this width and above the children line shows a run's model and its rung.
 WIDE_CHILDREN = 60
 # A pushed tree position (tree.json) and the legacy layout.json count as current this long: two
@@ -1235,7 +1239,8 @@ class Publisher:
         self.view_failed_at = None
         self.view_set_at = None
         self.view_errors = set()
-        self.ttl_ms = TTL_MS
+        self.ttl_ms = DAEMON_TTL_MS
+        self.sent = {}  # {pane: (tokens, monotonic time)} of the last report that went through
         self.joined_logged = None
         self.self_panes = set()
         self.blanked = set()
@@ -1342,8 +1347,10 @@ class Publisher:
                 msg += "; no pi pane matches a session pid or cwd"
         log(msg)
 
-    def publish(self, snapshot):
-        """Join, compose and report; returns {paneId: "ok" or "error: ..."}."""
+    def publish(self, snapshot, mono=None):
+        """Join, compose and report; returns {paneId: "ok" or "error: ..."}. A pane whose tokens did not change
+        is skipped until its last report is DAEMON_REPORT_S old (`mono`: monotonic clock, for tests)."""
+        mono = time.monotonic() if mono is None else mono
         joins, agents = self.joins_for(snapshot)
         fresh = fresh_stamps(self.sdir)
         self.self_panes = self_panes_for(snapshot.get("roots") or [], joins, fresh,
@@ -1365,12 +1372,19 @@ class Publisher:
         for pane, tokens in blanks(agents, now, set(fresh.values()), self.blanked).items():
             patches.setdefault(pane, tokens)
         results = {}
+        for pane in [p for p in self.sent if p not in patches and p not in now]:
+            del self.sent[pane]
         for pane, tokens in patches.items():
+            last = self.sent.get(pane)
+            if last and last[0] == tokens and 0 <= mono - last[1] < DAEMON_REPORT_S:
+                results[pane] = "ok"
+                continue
             try:
                 for chunk in split_tokens(tokens):
                     self._call("pane.report_metadata", {"pane_id": pane, "source": SOURCE,
                                                         "tokens": chunk, "ttl_ms": self.ttl_ms})
                 results[pane] = "ok"
+                self.sent[pane] = (tokens, mono)
             except HerdrError as exc:
                 results[pane] = "error: %s" % exc
                 if pane not in self.report_failed:  # log the transition, not every tick

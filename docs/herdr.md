@@ -296,7 +296,7 @@ snippet again and run `herdr server reload-config`; your own `config.toml` is ne
 ## Tokens
 
 All tokens come from the source `plugin:pi-foreman.sidebar`, with a 15 s TTL (60 s for `run --once`), refreshed
-every 5 s by the session or, for a pane it does not push, the daemon; values are at most 80 characters.
+by the session (a Python `push` once per token lifetime, a cached re-send every 10 s in between, so a disk change shows within 15 s) or, for a pane it does not push, the daemon (a pane is reported when its tokens change and otherwise once per 15 s, with a 20 s TTL); values are at most 80 characters.
 
 | Token | Value |
 |---|---|
@@ -365,9 +365,9 @@ A live session that works, waits on something external or runs a child shows den
 in the `ascii` set) in the state slot of `fm_hd`. The frame is
 `floor(epoch ms / 250) mod frames`, so every pane and the TUI show the same frame at the same time; the rate is bounded
 at 4 frames a second. Python composes the header with a `{spin}` slot (`fm_hd_tpl`); the TypeScript publisher swaps the
-current frame in and, every 250 ms while the session is neither blocked nor done and Python gave it a template, sends only
+current frame in and, every 600 ms (`SPIN_PUBLISH_MS`; the frame still follows the clock, a slower timer only skips frames) while the session is neither blocked nor done and Python gave it a template, sends only
 `fm_hd`. A session with no template (idle with no reason) does not tick. A long wait (a PR watch can run for hours) ticks
-like a working turn, so it sends `fm_hd` four times a second: that is the cost of showing a live wait. The timer stops
+like a working turn, so it sends `fm_hd` about twice a second: that is the cost of showing a live wait. The timer stops
 when the session is blocked or done, and at shutdown. Panes the daemon publishes keep the static header (see Header glyphs
 and colours). `ui.spinner: false` (in `foreman.json`)
 turns the animation off everywhere: static glyphs in the sidebar. See

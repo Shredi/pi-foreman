@@ -1,11 +1,11 @@
 // Herdr sidebar row pushed by the session itself (integrations/herdr/pi-foreman-sidebar/sidebar.py push).
 // Every LiveState event flushes the presence file and runs one `push` (one in flight, 250 ms apart, one
-// trailing push when requests arrived meanwhile); a 5 s timer keeps the 15 s token TTL alive. With a socket
+// trailing push when requests arrived meanwhile); a 5 s timer keeps the 15 s token TTL alive: Python runs again only once the last answer is a token lifetime old, and the 10 s repush in between re-sends the cached answer (stamp included) without a spawn. With a socket
 // reporter the push runs as `push --json` and this file sends `pane.report_metadata` itself (only when the tokens
 // changed, or after 10 s), then writes the stamp; a failed report falls back to a plain `push` for that cycle.
 // The push is the one source of state and spinner: while `ui.spinner` is not false and the last push carried a
 // `{spin}` template (Python decides: the session works or has background work of its own, and no dialog or ask
-// waits for the owner) a 250 ms timer sends only `fm_hd` with the current spinner frame in place of `{spin}`. When
+// waits for the owner) a 600 ms timer (SPIN_PUBLISH_MS) sends only `fm_hd` with the current spinner frame in place of `{spin}`. When
 // the ticking stops the static `fm_hd` is sent again, so no frozen frame stays in the sidebar. session_shutdown stops the timers and runs `push --final` (the daemon takes the keys
 // over). Only with HERDR_ENV=1, HERDR_PANE_ID, mode tui, a Python interpreter, the sidebar.py file and a
 // LiveState for the session.
@@ -16,7 +16,7 @@ import os from "node:os";
 import path from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { LiveStateName } from "./livestate.ts";
-import { SPINNER_MS, spinnerFrame, symbolSet } from "./symbols.ts";
+import { spinnerFrame, symbolSet } from "./symbols.ts";
 
 export const SIDEBAR_SOURCE = "plugin:pi-foreman.sidebar";
 export const PUSH_GAP_MS = 250;
@@ -24,6 +24,10 @@ export const REFRESH_MS = 5000;
 export const TTL_MS = 15_000;
 /** An unchanged token set is sent again after this long (sidebar.py REPUSH_S). */
 export const REPUSH_MS = 10_000;
+/** The `fm_hd` spinner timer. The sidebar draws it with whatever frame the clock shows, so a slower timer only skips frames: 1.7 reports a second per working session, not 4. */
+export const SPIN_PUBLISH_MS = 600;
+/** A push result is reused (re-sent without a Python spawn) until it is this old, less the slack for a late timer. */
+const FRESH_SLACK_MS = 250;
 
 type Env = Record<string, string | undefined>;
 
@@ -117,6 +121,13 @@ export interface SidebarDeps {
   refreshMs?: number;
 }
 
+interface PushJson {
+  tokens?: Tokens;
+  fm_hd_tpl?: unknown;
+  stamp?: unknown;
+  pane?: unknown;
+}
+
 export class SidebarLive {
   private readonly d: SidebarDeps;
   private inflight = false;
@@ -129,6 +140,8 @@ export class SidebarLive {
   private tpl: string | null = null;
   private lastSent: string | null = null;
   private lastSentAt = 0;
+  /** The last `push --json` answer and when it came: the 10 s repush re-sends it instead of spawning Python. */
+  private cached: { j: PushJson; at: number } | null = null;
   /** A spinner frame is what the sidebar shows in `fm_hd` now (the static header must be sent to replace it). */
   private framed = false;
 
@@ -142,9 +155,31 @@ export class SidebarLive {
   }
 
   start(): void {
-    this.refresh = setInterval(() => this.request(), this.d.refreshMs ?? REFRESH_MS);
+    this.refresh = setInterval(() => this.refreshTick(), this.d.refreshMs ?? REFRESH_MS);
     this.refresh.unref?.();
     this.request();
+  }
+
+  /**
+   * The refresh timer. Python runs once per token lifetime (it reads the disk: usage, tree, PRs), or when there is no
+   * answer to reuse (or the plain-push mode, where the push itself reports); in between an unchanged answer is
+   * re-sent from the cache when the 10 s repush is due.
+   */
+  refreshTick(): void {
+    if (this.stopped) return;
+    const c = this.cached;
+    if (!this.d.report || !c || this.now() - c.at >= TTL_MS - FRESH_SLACK_MS) return this.request();
+    if (this.inflight || this.now() - this.lastSentAt < REPUSH_MS) return;
+    this.inflight = true;
+    void this.publishJson(c.j, false).then(
+      () => this.settle(),
+      () => this.settle(),
+    );
+  }
+
+  private settle(): void {
+    this.inflight = false;
+    if (!this.stopped && this.pending) this.request();
   }
 
   /** Any trigger: push now, or after the gap / the push in flight. */
@@ -212,15 +247,23 @@ export class SidebarLive {
 
   /** `push --json` output -> socket report -> stamp. Anything unusable or a failed report falls back to a plain push. */
   private async publish(out: string | undefined): Promise<void> {
-    let j: { tokens?: Tokens; fm_hd_tpl?: unknown; stamp?: unknown; pane?: unknown };
+    let j: PushJson;
     try {
       j = JSON.parse((out ?? "").trim());
     } catch {
       return this.fallback();
     }
     if (!j || typeof j !== "object") return this.fallback();
-    if (this.stopped || !j.tokens) return; // stopped, or another session owns the pane: nothing to publish
-    const tokens = j.tokens;
+    if (this.stopped || !j.tokens) {
+      this.cached = null;
+      return; // stopped, or another session owns the pane: nothing to publish
+    }
+    this.cached = { j, at: this.now() };
+    return this.publishJson(j, true);
+  }
+
+  private async publishJson(j: PushJson, fresh: boolean): Promise<void> {
+    const tokens = j.tokens!;
     this.tpl = typeof j.fm_hd_tpl === "string" ? j.fm_hd_tpl : null;
     const raw = JSON.stringify(tokens);
     const t = this.now();
@@ -231,7 +274,8 @@ export class SidebarLive {
         await this.d.report!(sent);
       } catch {
         this.lastSent = null;
-        return this.fallback();
+        this.cached = null;
+        return fresh ? this.fallback() : this.request();
       }
       if (this.stopped) return; // the final push owns the row now
       this.framed = ticks;
@@ -270,7 +314,7 @@ export class SidebarLive {
       if (this.stopped || !this.animating() || !this.tpl) return this.stopSpin();
       this.framed = true;
       this.d.report!({ fm_hd: this.tpl.replace("{spin}", this.frame()) }).catch(() => {});
-    }, this.d.tickMs ?? SPINNER_MS);
+    }, this.d.tickMs ?? SPIN_PUBLISH_MS);
     this.spin.unref?.();
   }
 
