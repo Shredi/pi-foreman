@@ -151,7 +151,7 @@ export class SidebarLive {
   private tpl: string | null = null;
   private lastSent: string | null = null;
   /** The last `push --json` answer: the 10 s repush re-sends it instead of spawning Python. */
-  private cached: { j: PushJson } | null = null;
+  private cached: { j: PushJson; at: number } | null = null;
   /** A spinner frame is what the sidebar shows in `fm_hd` now (the static header must be sent to replace it). */
   private framed = false;
 
@@ -173,7 +173,14 @@ export class SidebarLive {
   }
 
   private cachedSend(): boolean {
-    return !!this.d.report && !!this.cached;
+    return !!this.d.report && !!this.cached && this.now() <= this.cached.at + TTL_MS;
+  }
+
+  /** Next stamp write: every refresh interval, and one last at the cache's end (the answer stops being stamped after TTL_MS, so the daemon takes over). */
+  private stampDue(): number {
+    const next = this.lastStampAt + this.stampMs();
+    const end = this.cached!.at + TTL_MS;
+    return this.lastStampAt < end ? Math.min(next, end) : next;
   }
 
   /** Python is due TTL_MS after its last start (the refresh interval in plain-push mode, where the push itself reports, or without an answer). */
@@ -187,7 +194,7 @@ export class SidebarLive {
     this.timer = null;
     if (this.stopped) return;
     let due = Infinity;
-    if (this.cachedSend()) due = this.lastStampAt + this.stampMs();
+    if (this.cachedSend()) due = this.stampDue();
     if (!this.inflight && !this.pending && !this.gapTimer) {
       due = Math.min(due, this.pyDue());
       if (this.cachedSend()) due = Math.min(due, this.lastSentAt + REPUSH_MS);
@@ -201,7 +208,7 @@ export class SidebarLive {
     this.timer = null;
     if (this.stopped) return;
     const now = this.now();
-    if (this.cachedSend() && now >= this.lastStampAt + this.stampMs()) this.writeStampFrom(this.cached!.j);
+    if (this.cachedSend() && now >= this.stampDue()) this.writeStampFrom(this.cached!.j);
     if (!this.inflight && !this.pending && !this.gapTimer) {
       if (now >= this.pyDue()) this.request();
       else if (this.cachedSend() && now >= this.lastSentAt + REPUSH_MS) {
@@ -293,14 +300,18 @@ export class SidebarLive {
     try {
       j = JSON.parse((out ?? "").trim());
     } catch {
+      this.cached = null;
       return this.fallback();
     }
-    if (!j || typeof j !== "object") return this.fallback();
+    if (!j || typeof j !== "object") {
+      this.cached = null;
+      return this.fallback();
+    }
     if (this.stopped || !j.tokens) {
       this.cached = null;
       return; // stopped, or another session owns the pane: nothing to publish
     }
-    this.cached = { j };
+    this.cached = { j, at: this.now() };
     return this.publishJson(j, true);
   }
 

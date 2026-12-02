@@ -27,6 +27,8 @@ export interface ReplayOpts {
   pythonMs?: number;
   /** Extra delay (0..jitterMs, deterministic) added to the Python run time of each spawn. */
   jitterMs?: number;
+  /** Per spawn (1-based): overrides the Python run time and, with `out`, its output (a hang that ends empty at the timeout, or garbage) instead of the good answer. */
+  pythonAt?: (spawn: number) => { ms: number; out?: string } | undefined;
   /** At these seconds every session gets one `request()` (a LiveState event), off the timer's phase. */
   requestAt?: number[];
   /** Per session: the seconds at which that session alone gets a `request()` (a sweep runs many request timings in one replay). */
@@ -59,6 +61,8 @@ export async function replay(SidebarLive: Ctor, o: ReplayOpts = {}): Promise<{ c
           c.spawns++;
           const d = disk; // Python reads the disk when it starts
           const run = (o.pythonMs ?? 20) + ((c.spawns * 7919 + i * 31) % 100) / 100 * (o.jitterMs ?? 0);
+          const over = o.pythonAt?.(c.spawns);
+          if (over) return void setTimeout(() => done(over.out), over.ms);
           setTimeout(() => done(JSON.stringify({ tokens: { fm_hd: isWorking ? "⠋ job" : "⏸ job", fm_meta: d }, fm_hd_tpl: isWorking ? "{spin} job" : null, stamp: `/s/${i}.stamp`, pane: `w1:p${i}` })), run);
         },
         report: async (tokens: Tokens) => {
