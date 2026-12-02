@@ -7,11 +7,13 @@ import { CloseFlow, closePrompt } from "../close.ts";
 import type { CloseDeps } from "../close.ts";
 import { releasePane } from "../closepane.ts";
 import { trackedTmp } from "./_tmpbase.ts";
+import { posixOnly } from "./_platform.ts";
 
 const dir = fs.realpathSync.native(trackedTmp("pf-closepane-"));
 const rec = path.join(dir, "calls.txt");
-const fake = path.join(dir, process.platform === "win32" ? "hc.cmd" : "hc");
-fs.writeFileSync(fake, process.platform === "win32" ? `@echo %* >> "${rec}"\r\n` : `#!/bin/sh\necho "$@" >> "${rec}"\n`, { mode: 0o755 });
+// releasePane spawns HC_BIN without a shell (as every hc call does; the real hc is an .exe), so a script fake runs on posix only.
+const fake = path.join(dir, "hc");
+fs.writeFileSync(fake, `#!/bin/sh\necho "$@" >> "${rec}"\n`, { mode: 0o755 });
 const calls = (): string[] => (fs.existsSync(rec) ? fs.readFileSync(rec, "utf8").split(/\r?\n/).map((l) => l.trim()).filter(Boolean) : []);
 
 function rig(env: Record<string, string>) {
@@ -44,7 +46,7 @@ async function runClose(r: ReturnType<typeof rig>): Promise<void> {
   await r.flow.onSettled(r.ctx);
 }
 
-test("close sequence: hc keep <t> --off runs before the shutdown", async () => {
+test("close sequence: hc keep <t> --off runs before the shutdown", { skip: posixOnly }, async () => {
   fs.rmSync(rec, { force: true });
   const r = rig({ HC_BIN: fake, HC_TERMINAL_ID: "t9z" });
   await runClose(r);
