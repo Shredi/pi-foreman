@@ -4570,6 +4570,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
 
   pi.on("tool_call", async (event, ctx) => {
     const ms = sessionFor(ctx);
+    // the gate's view of the call (a test_run run call is the bash call it stands for): the guards below key on it, the role deny and trace family on the real tool
+    const gv = gateView(event.toolName, event.input);
     if (ms && !ms.isChild) {
       capsReset(ms, event.toolCallId);
       reworkScan(ms);
@@ -4602,7 +4604,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     if (stopped) return { block: true, reason: stopped };
     if (ms) manifest.onToolCall(event.toolCallId, event.toolName, event.input as Record<string, unknown>, manifestCtx(ms, ctx.cwd));
     if (event.toolName === "subagent") sessionFor(ctx)?.launchBatch.onToolCall(event.toolCallId);
-    if (event.toolName === "bash" || event.toolName === "powershell") {
+    if (gv.toolName === "bash" || gv.toolName === "powershell") {
       const ps = sessionFor(ctx);
       if (ps && !ps.isChild) bashRulingSnaps.set(event.toolCallId, snapshotRulings(childDirsOf(ps)));
     }
@@ -4615,10 +4617,10 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         bashTimeout = bt;
       }
     }
-    if (event.toolName === "bash") {
+    if (gv.toolName === "bash") {
       const ps = sessionFor(ctx);
       if (ps && !ps.isChild && ps.activeRuns.size > 0) ps.pollBash++;
-      if (ps && !ps.isChild && mentionsLedger((event.input as { command?: unknown }).command)) {
+      if (ps && !ps.isChild && mentionsLedger((gv.input as { command?: unknown }).command)) {
         ps.ledgerBash.add(event.toolCallId);
         const lf = boundLedger(ps.markerDir, ps.id);
         // The hold is taken after the handler's last await (below), so a dialog or reviewSync wait cannot expire it or deadlock markByReview.
@@ -4629,9 +4631,9 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     {
       const rs = sessionFor(ctx);
       // the path of write and edit as the tool reads it (`@`, `~`, `file://`)
-      const rin = event.input as Record<string, unknown>;
-      const rpath = (event.toolName === "write" || event.toolName === "edit") && typeof rin?.path === "string" ? toolPath(rin.path, ctx.cwd, os.homedir(), platform) : null;
-      const why = rs && selfRulingRefusal(event.toolName, rpath !== null ? { ...rin, path: rpath } : rin, ctx.cwd, childDirsOf(rs), platform);
+      const rin = gv.input as Record<string, unknown>;
+      const rpath = (gv.toolName === "write" || gv.toolName === "edit") && typeof rin?.path === "string" ? toolPath(rin.path, ctx.cwd, os.homedir(), platform) : null;
+      const why = rs && selfRulingRefusal(gv.toolName, rpath !== null ? { ...rin, path: rpath } : rin, ctx.cwd, childDirsOf(rs), platform);
       if (why) {
         rs.trace?.emit({ event: "guard", guard: "self_ruling", toolFamily: event.toolName, decision: "blocked", ...denyFields(`self_ruling: ${why}`, event.toolName, event.input, rs.isChild ? rs.usage.line.role : "foreman", [PKG_ROOT, ctx.cwd]) });
         return repeatedDeny(rs, ctx, why) ?? { block: true, reason: `pi-foreman: ${why}.` };
@@ -4699,7 +4701,6 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       }
     }
     // the gate's view of the call (a test_run run call is the bash call it stands for)
-    const gv = gateView(event.toolName, event.input);
     if (gv.toolName === "bash" || gv.toolName === "powershell" || gv.toolName === ADDON_BG_TOOL) {
       // the add-on's bg_run is checked as a bash call: the same script, the same verdicts.
       const shellWrite = await shellWriteBlock(ctx, gv.toolName === "powershell" ? "powershell" : "bash", gv.input as Record<string, unknown>);
@@ -4724,12 +4725,12 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         return { block: true, reason: `pi-foreman: adapter error in the PR gate (${(err as Error).message}); the call is blocked. Run /foreman doctor.` };
       }
     }
-    const mapping = mapTool(event.toolName);
+    const mapping = mapTool(gv.toolName);
     // Shell tools have no core script now but still pass the checks below (pre-bash hooks, empty-command refusal, git drift).
-    if (mapping.pre.length === 0 && !isShellTool(event.toolName)) return undefined;
+    if (mapping.pre.length === 0 && !isShellTool(gv.toolName)) return undefined;
     try {
       const s = await ensureSession(ctx);
-      const input = event.input as Record<string, unknown>;
+      const input = gv.input as Record<string, unknown>;
       // The spawn gate measures the caller's task, read before this call's harness prepends (re-review line, shadow task, ledger block).
       const callerTask = event.toolName === "subagent" ? subagentTaskText(input) : "";
       const blocked = childLaunchBlock(s, event.toolName);
@@ -5336,16 +5337,16 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       }
       const pc = payloadCtx(s, ctx);
       // safety.preBash.hooks (prebash.ts): user-configured hooks before a bash call; a hook error is traced and ignored unless safety.preBash.strict
-      if (event.toolName === "bash" && typeof input.command === "string") {
+      if (gv.toolName === "bash" && typeof input.command === "string") {
         const pre = preBashConfigOf(get(s.config.config, "safety.preBash"));
         if (pre.hooks.length) {
-          const hr = await runPreBashHooks(pre, { command: input.command, cwd: ctx.cwd, tool: event.toolName, session: s.id, role: s.isChild ? s.usage.line.role ?? "child" : "foreman" }, { spawner, agentDir: s.agentDir });
+          const hr = await runPreBashHooks(pre, { command: input.command, cwd: ctx.cwd, tool: gv.toolName, session: s.id, role: s.isChild ? s.usage.line.role ?? "child" : "foreman" }, { spawner, agentDir: s.agentDir });
           for (const e of hr.errors) s.trace?.emit({ event: "prebash_hook_error", kind: pre.strict ? "strict" : "ignored", reason: `${e.hook}: ${e.error}` });
           if (hr.blocked) return { block: true, reason: hr.blocked };
         }
       }
-      if (isShellTool(event.toolName)) {
-        const bad = guardPayloadBlock(event.toolName, input);
+      if (isShellTool(gv.toolName)) {
+        const bad = guardPayloadBlock(gv.toolName, input);
         if (bad) return { block: true, reason: bad };
       }
       for (const guard of mapping.pre) {
@@ -5359,7 +5360,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           }
           setCeremony(s, beforeSpawn(s.ceremony, agents, trivialBuilderPath(get(s.config.config, "ceremony.required"))));
         }
-        const payload = preToolPayload(event.toolName, input, pc);
+        const payload = preToolPayload(gv.toolName, input, pc);
         if (guard === "ledger_guard_spawn") {
           (payload.tool_input as Record<string, unknown>).prompt = callerTask;
           payload.permission_mode = spawnPermissionMode(planModeOn(ctx.sessionManager.getBranch?.() ?? []), agents);
@@ -5369,7 +5370,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         const t = await translateToolCall({
           guard,
           outcome,
-          piTool: event.toolName,
+          piTool: gv.toolName,
           input,
           ask: { isChild: s.isChild, mode: ctx.mode, hasUI: ctx.hasUI, confirm: blockedConfirmOn(herdrEvents, BLOCK_CONFIRM, (title, msg) => ctx.ui.confirm(title, msg)) },
           ledgerTarget: target ? isLedgerTarget(target) : false,
@@ -5384,7 +5385,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         }
       }
       // A main-session shell line that names git or a forge tool: hooks and git config changed since the snapshot stop it (after the pre-bash checks, as before).
-      if (isShellTool(event.toolName) && !s.isChild && mainNeedsGitGuard(input.command)) {
+      if (isShellTool(gv.toolName) && !s.isChild && mainNeedsGitGuard(input.command)) {
         const drift = await s.gitDrift.gate(ctx.cwd, os.homedir(), "this git command", driftAsk(ctx, s.trace), (r) => s.trace?.emit(r), event.toolCallId);
         if (drift) return drift;
       }
@@ -5809,7 +5810,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       s.launchBatch.onAssistant(content, isLaunchArgs, (a) => !explorerOnly(a));
       if (Array.isArray(content)) {
         for (const c of content as { type?: unknown; name?: unknown; id?: unknown; arguments?: { command?: unknown } }[]) {
-          if (c && c.type === "toolCall" && c.name === "bash" && typeof c.id === "string" && mentionsLedger(c.arguments?.command)) s.ledgerBash.add(c.id);
+          if (c && c.type === "toolCall" && typeof c.name === "string" && gateView(c.name, c.arguments).toolName === "bash" && typeof c.id === "string" && mentionsLedger((gateView(c.name, c.arguments).input as { command?: unknown } | undefined)?.command)) s.ledgerBash.add(c.id);
         }
       }
       if (codemode) s.turn.codemode = true;
