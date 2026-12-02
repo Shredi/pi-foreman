@@ -93,6 +93,11 @@ export function parseTestRun(input: unknown): { ok: true; call: TestRunCall } | 
   return { ok: true, call: { action: a, ...(raw.days !== undefined ? { days: raw.days as number } : {}) } };
 }
 
+/** The argv a run call executes (and the gate judges): the command, or `node <nodeArgs> --test <tests>`. */
+export function innerArgv(call: TestRunCall): string[] {
+  return call.tests ? ["node", ...(call.nodeArgs ?? []), "--test", ...call.tests] : (call.command as string[]);
+}
+
 /** The words after `--generic` for the wrapper script. */
 export function wrapperArgs(call: TestRunCall): string[] {
   switch (call.action) {
@@ -102,8 +107,9 @@ export function wrapperArgs(call: TestRunCall): string[] {
     case "history": return ["--history", ...(call.days !== undefined ? ["--days", String(call.days)] : [])];
     default: {
       const lead = [...(call.detach ? ["--detach"] : []), ...(call.timeout !== undefined ? ["--timeout", String(call.timeout)] : [])];
-      if (call.tests) return [...lead, "--targeted", ...(call.nodeArgs ?? []), ...call.tests];
-      return [...lead, ...(call.lane === "targeted" ? ["--targeted"] : call.lane === "light" ? ["--light"] : []), "--", ...(call.command as string[])];
+      // the user argv always follows the wrapper's `--`: no word of command, tests or nodeArgs is read as a wrapper flag, and it is exactly the argv gateCommand quotes
+      if (call.tests) return [...lead, "--targeted", "--", ...innerArgv(call)];
+      return [...lead, ...(call.lane === "targeted" ? ["--targeted"] : call.lane === "light" ? ["--light"] : []), "--", ...innerArgv(call)];
     }
   }
 }
@@ -115,8 +121,7 @@ export function quoteWord(word: string): string {
 
 /** The shell line a `run` call stands for: the inner argv (for tests `node <nodeArgs> --test <tests>`), each word quoted. */
 export function gateCommand(call: TestRunCall): string {
-  const words = call.tests ? ["node", ...(call.nodeArgs ?? []), "--test", ...call.tests] : (call.command as string[]);
-  return words.map(quoteWord).join(" ");
+  return innerArgv(call).map(quoteWord).join(" ");
 }
 
 /** What the gate looks at: a valid `run` call as a bash call holding the inner command; every other call as it is. */

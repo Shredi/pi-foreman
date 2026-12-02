@@ -11,7 +11,7 @@ import { posixOnly } from "./_platform.ts";
 import { BINDINGS_ENV, BINDING_NS } from "../usage.ts";
 import { parseShell } from "../shellast.ts";
 import { hiddenSet } from "../deferred.ts";
-import { TEST_RUN_TAIL_LINES, execTestRun, gateCommand, gateView, isTestRunControl, parseTestRun, quoteWord, shapeOutput, wrapperArgs, type TestRunCall } from "../testruntool.ts";
+import { TEST_RUN_TAIL_LINES, execTestRun, gateCommand, gateView, innerArgv, isTestRunControl, parseTestRun, quoteWord, shapeOutput, wrapperArgs, type TestRunCall } from "../testruntool.ts";
 
 const root = fileURLToPath(new URL("../../../", import.meta.url));
 const defaults = JSON.parse(fs.readFileSync(path.join(root, "config", "foreman.defaults.json"), "utf8"));
@@ -55,7 +55,7 @@ test("the wrapper gets the right words per action", () => {
   assert.deepEqual(args({ command: ["npm", "test"], timeout: 90 }), ["--timeout", "90", "--", "npm", "test"]);
   assert.deepEqual(args({ command: ["x"], lane: "targeted" }), ["--targeted", "--", "x"]);
   assert.deepEqual(args({ command: ["x"], lane: "light", detach: true }), ["--detach", "--light", "--", "x"]);
-  assert.deepEqual(args({ tests: ["a.test.ts", "b/*.test.ts"], nodeArgs: ["--import", "./h.mjs"] }), ["--targeted", "--import", "./h.mjs", "a.test.ts", "b/*.test.ts"]);
+  assert.deepEqual(args({ tests: ["a.test.ts", "b/*.test.ts"], nodeArgs: ["--import", "./h.mjs"] }), ["--targeted", "--", "node", "--import", "./h.mjs", "--test", "a.test.ts", "b/*.test.ts"]);
   assert.deepEqual(args({ action: "wait", id: "r1", max: 300 }), ["--wait", "r1", "--max", "300"]);
   assert.deepEqual(args({ action: "wait", id: "r1" }), ["--wait", "r1"]);
   assert.deepEqual(args({ action: "stop", id: "r1" }), ["--stop", "r1"]);
@@ -167,6 +167,49 @@ test("wait, stop, list and history are allowed with the rule test_run-control an
     assert.equal(gateOutcome(recs), "allowed:test_run-control", JSON.stringify(input));
   }
   assert.equal(state.judged, 0);
+});
+
+test("the argv after the wrapper's -- is exactly the gate view's argv; nothing from nodeArgs, tests or command is a wrapper flag", { skip: posixOnly }, () => {
+  const cases: TestRunCall[] = [
+    { action: "run", tests: ["a.test.js"], nodeArgs: ["--"] },
+    { action: "run", tests: ["a.test.js"], nodeArgs: ["--exec", "rm", "-rf", "/x"] },
+    { action: "run", tests: ["a.test.js"], nodeArgs: ["--detach"] },
+    { action: "run", tests: ["a.test.js"], nodeArgs: ["--generic"] },
+    { action: "run", tests: ["--detach", "--exec"] },
+    { action: "run", command: ["--detach", "x"] },
+    { action: "run", command: ["x", "--", "--targeted", "--wait"], lane: "light" },
+  ];
+  for (const c of cases) {
+    const w = wrapperArgs(c);
+    const dash = w.indexOf("--");
+    assert.ok(dash >= 0, JSON.stringify(c));
+    const lead = w.slice(0, dash);
+    assert.ok(lead.every((x) => ["--targeted", "--light"].includes(x)), `only lane flags before the --: ${JSON.stringify(w)}`);
+    assert.equal(lead.length, c.tests || c.lane ? 1 : 0, JSON.stringify(w));
+    const after = w.slice(dash + 1);
+    assert.deepEqual(after, innerArgv(c));
+    const [seg, ...more] = parseShell(gateCommand(c), { cwd: "/w", platform: "linux" });
+    assert.equal(more.length, 0);
+    assert.deepEqual([seg.program, ...seg.argv], after);
+    assert.equal(gateCommand(c), after.map(quoteWord).join(" "));
+  }
+  assert.deepEqual(wrapperArgs(call({ tests: ["a.test.js"], nodeArgs: ["--exec", "rm", "-rf", "/x"], detach: true })), ["--detach", "--targeted", "--", "node", "--exec", "rm", "-rf", "/x", "--test", "a.test.js"]);
+});
+
+test("the bypass input is judged like the plain bash line, not silently allowed", { skip: posixOnly }, async (t) => {
+  const { rig, state } = await gateRig(t);
+  const abs = "/etc/pf-nonexistent-bypass";
+  const before = state.judged;
+  const bashRes = await rig.call("bash", { command: `node --exec rm -rf ${abs} --test a.test.js` });
+  const bashJudged = state.judged - before;
+  const n = rig.events("guard").length;
+  const res = await rig.call("test_run", { tests: ["a.test.js"], nodeArgs: ["--exec", "rm", "-rf", abs] });
+  const toolJudged = state.judged - before - bashJudged;
+  assert.equal(!!res?.block, !!bashRes?.block);
+  assert.equal(toolJudged, bashJudged);
+  const recs = rig.events("guard").slice(n);
+  assert.ok(recs.some((e) => e.toolFamily === "test_run" && e.via === "bash"), "judged through the bash view");
+  assert.notEqual(gateOutcome(recs), "allowed:test_run-control");
 });
 
 // ---- exposure
