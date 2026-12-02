@@ -869,13 +869,14 @@ def is_default_branch(ws, branch, configured):
     return safe_ops.is_default_branch(ws, branch, configured)
 
 
-def selfclean_check(ws, branch, state, sid, ops_cfg, verified=None, exempt_workflow=False, info=None):
+def selfclean_check(ws, branch, state, sid, ops_cfg, verified=None, exempt_workflow=False, info=None, copied=None):
     """(reason, chk): None and the worktree check when the worktree and local branch may go, else the refusal reason.
 
     `verified` is the verified-merged fact (the PR is MERGED, its head ref is `branch` and its head commit is this sha,
     checked by the caller): with it `not_merged` does not apply, but only while the branch tip and HEAD still are that
     commit. `exempt_workflow` drops the worktree's own `.workflow/` from the ignored-files check (it was archived).
     `info`: a dict that receives `files` and `filesMore` when the refusal is ignored_files.
+    `copied`: the archive's `copied` dict (target worktree only): an ignored `.workflow/` file whose bytes still equal its copy is not offending.
     """
     cfg = dict(ops_cfg)
     top_level = (".workflow",) if exempt_workflow else ()  # only the worktree's own top-level .workflow/, never a nested one
@@ -887,7 +888,7 @@ def selfclean_check(ws, branch, state, sid, ops_cfg, verified=None, exempt_workf
             head = safe_ops.git(["rev-parse", "--verify", "--quiet", "HEAD"], ws)[1].strip()
             if tip != verified or head != verified:
                 return "verified_merged_stale", None
-        chk = safe_ops.check_worktree(ws, ws, cfg, verified_merged=bool(verified), top_level=top_level)
+        chk = safe_ops.check_worktree(ws, ws, cfg, verified_merged=bool(verified), top_level=top_level, copied=copied)
     except safe_ops.Precondition as exc:
         if info is not None and exc.name == "ignored_files":
             info.update(safe_ops.ignored_info(exc))
@@ -1011,11 +1012,13 @@ def main_selfclean(a):
         return 0 if selfclean_run(a, state, ops_cfg)["status"] == "removed" else 3
     out = {"ok": False, "archived": 0, "archivedBytes": 0, "leftOut": []}
     exempt = a.exempt_workflow
+    copied = None
     if a.archive:
         budget, ledger = [SNAPSHOT_CAP], (bound_ledger(state, a.session) if a.session else None)
         try:
             snap = archive_workflow(ws, a.archive, a.since if is_main_worktree(ws) else None, ledger, budget)
-            out.update(archived=snap["files"], archivedBytes=snap["bytes"], leftOut=snap["leftOut"])
+            out.update(archived=snap["files"], archivedBytes=snap["bytes"], leftOut=snap["leftOut"], special=snap["special"])
+            copied = snap["copied"]  # only the target's archive; the workflow-cwd one belongs to another checkout
             exempt = exempt or not snap["leftOut"]
             if a.session_cwd and os.path.isdir(a.session_cwd) and safe_ops.norm(os.path.realpath(a.session_cwd)) != safe_ops.norm(ws):
                 cwd_real = os.path.realpath(a.session_cwd)
@@ -1027,7 +1030,7 @@ def main_selfclean(a):
             print(json.dumps(out))
             return 3
     info = {}
-    reason, _ = selfclean_check(ws, a.branch, state, a.session, ops_cfg, a.verified_merged, exempt, info)
+    reason, _ = selfclean_check(ws, a.branch, state, a.session, ops_cfg, a.verified_merged, exempt, info, copied)
     out.update(info)
     out["ok"] = reason is None
     if reason:

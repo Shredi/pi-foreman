@@ -77,6 +77,8 @@ export interface Run {
   noAnswer?: true;
   /** The run counts as an expected check of the next head (pr_ops.py `_counts_expected`: started by the pull_request, pull_request_target or push event, another CI app's, or a status context); absent: it does not. */
   expected?: true;
+  /** The GitHub Actions workflow run id of the check (pr_ops.py `_workflow_run_id`); absent: a status context, another app's check or an unreadable value. */
+  workflowRunId?: string;
 }
 /**
  * The expected-set facts of one head (the tracker computes them after the source merge, `expectStep`); stored only while they veto. `missing`: expected check names with no run
@@ -189,6 +191,8 @@ export interface WatchState {
   head: string;
   /** Run ids reported as failed. */
   failedIds: string[];
+  /** Workflow run ids the watch asked the host to rerun (cancelled jobs only), recorded before the call: a run is never rerun twice. Absent: none. */
+  rerunIds?: string[];
   /** `<head>:<pass|fail>` last reported, "" when none (cleared while a check runs). */
   ci: string;
   /** Last known mergeable value, "" before the first one. */
@@ -495,6 +499,24 @@ export interface Delta {
   returned?: string;
   /** The watch takes the draft PR out of draft on this tick (the checks header says `leaving draft`): the line for a child or for a session without a parent. */
   leavingDraft?: "child" | "alone";
+  /** The workflow run ids the watch reran this tick (every failed job of them was cancelled): the line `CI: cancelled jobs rerun once (run <id>)`. */
+  rerun?: string[];
+}
+
+/** The most workflow runs one rerun call takes (pr_ops.py RERUN_MAX). */
+export const RERUN_MAX = 5;
+
+/**
+ * The workflow run ids to rerun when this tick settled the head as failed: no missing check, every failed check a GitHub Actions check run with a workflow run id,
+ * none of those runs asked for a rerun before, at most RERUN_MAX of them. Whether the failures are cancelled jobs is the host's to say (pr_rerun). `[]`: none.
+ */
+export function rerunCandidates(snap: WatchSnapshot, done: readonly string[] = []): string[] {
+  const runs = gatingOf(snap.runs);
+  if (runs.some((r) => r.bucket === "missing")) return [];
+  const failed = runs.filter((r) => r.bucket === "failed");
+  if (failed.length === 0 || failed.some((r) => r.source !== undefined || !r.workflowRunId)) return [];
+  const ids = [...new Set(failed.map((r) => r.workflowRunId as string))];
+  return ids.length <= RERUN_MAX && !ids.some((i) => done.includes(i)) ? ids : [];
 }
 
 const isReview = (e: CommentEntry): boolean => e.kind === "review" || e.kind === "review_summary";
@@ -510,7 +532,7 @@ const rawName = (r: Run): string => (r.source && r.name.startsWith(`${r.source}/
  * Events are built first, then filtered by the wake rules (`repo`: `owner/name` for their `repos` globs). The state is updated for every event
  * whether it wakes or not, so a silent event is never replayed; only a woken event reaches the delta.
  */
-export function prDelta(prev: WatchState, snap: WatchSnapshot, child: boolean, rules: readonly WakeRule[] = DEFAULT_RULES, repo = "", passed?: ReadonlySet<string>, noRecord = true, gate?: SettleGate, rule?: ReadyRule): { state: WatchState; delta: Delta | null } {
+export function prDelta(prev: WatchState, snap: WatchSnapshot, child: boolean, rules: readonly WakeRule[] = DEFAULT_RULES, repo = "", passed?: ReadonlySet<string>, noRecord = true, gate?: SettleGate, rule?: ReadyRule): { state: WatchState; delta: Delta | null; rerun?: string[] } {
   const st: WatchState = { ...prev, failedIds: [...prev.failedIds], commentIds: [...prev.commentIds] };
   const events: string[] = [];
   const one = phaseOneOf(snap.runs);
@@ -573,6 +595,7 @@ export function prDelta(prev: WatchState, snap: WatchSnapshot, child: boolean, r
     }
   }
   // a failure folds into "checks finished: fail" only when both wake
+  const rerun = ciFired && s.result === "fail" ? rerunCandidates(snap, st.rerunIds) : [];
   const folded = ciFired && ciWakes && s.result === "fail";
   if (freshWake.length > 0 && !folded) {
     events.push("check failed");
@@ -721,7 +744,7 @@ export function prDelta(prev: WatchState, snap: WatchSnapshot, child: boolean, r
   st.head = snap.head;
   st.updatedAt = snap.updatedAt;
   if (events.length > 0) st.last = events[0];
-  return { state: st, delta: events.length > 0 ? d : null };
+  return { state: st, delta: events.length > 0 ? d : null, ...(rerun.length > 0 ? { rerun } : {}) };
 }
 
 export const oneLine = (s: string, max = 300): string => s.replace(/\s+/g, " ").trim().slice(0, max);
@@ -734,6 +757,7 @@ export function prMessage(number: number, d: Delta): { customType: string; conte
   if (d.blocked) lines.push("- merge state blocked (gate or reviews still to come)");
   for (const f of d.failed.slice(0, 10)) lines.push(`- failed ${f.source ? `[${oneLine(f.source, 40)}] ` : ""}${oneLine(f.name, 120)} ${oneLine(f.url, 200)}`.trimEnd());
   for (const m of d.missing.slice(0, 10)) lines.push(`- missing ${oneLine(m, 120)}`);
+  if (d.rerun?.length) lines.push(`CI: cancelled jobs rerun once (run ${d.rerun.slice(0, RERUN_MAX).map((i) => oneLine(i, 20)).join(", ")})`);
   for (const m of (d.unreported ?? []).slice(0, 10)) lines.push(`- not reported ${oneLine(m, 120)}`);
   for (const m of (d.waiting ?? []).slice(0, 10)) lines.push(`- waiting ${oneLine(m, 120)}`);
   if (d.unreadable) lines.push("- expected checks unreadable");
@@ -788,7 +812,7 @@ const bucketOf = (v: unknown): Bucket => (v === "pending" || v === "failed" || v
 
 /** A pr_batch (watch) answer for one PR as a snapshot without comments. */
 function fromBatch(p: Record<string, unknown>): Omit<WatchSnapshot, "comments"> {
-  const runs = list<Record<string, unknown>>(p.runs).map((r): Run => ({ id: text(r.id), name: text(r.name), bucket: bucketOf(r.bucket), url: text(r.url), ...(r.expected === true ? { expected: true as const } : {}) }));
+  const runs = list<Record<string, unknown>>(p.runs).map((r): Run => ({ id: text(r.id), name: text(r.name), bucket: bucketOf(r.bucket), url: text(r.url), ...(r.expected === true ? { expected: true as const } : {}), ...(typeof r.workflowRunId === "string" && /^[0-9]{1,20}$/.test(r.workflowRunId) ? { workflowRunId: r.workflowRunId } : {}) }));
   const state = p.state === "merged" || p.state === "closed" ? p.state : "open";
   const required = Array.isArray(p.required) ? (p.required as unknown[]).filter((n): n is string => typeof n === "string") : p.required === null ? null : undefined;
   const mergeState = text(p.mergeState);
@@ -955,7 +979,8 @@ function parseState(v: unknown): WatchState | null {
   const lb = s.label as Record<string, unknown> | null | undefined;
   const label = lb && typeof lb === "object" && typeof lb.name === "string" && lb.name && typeof lb.own === "boolean" && typeof lb.onHead === "string" && typeof lb.selfOff === "string" ? { label: { name: lb.name, own: lb.own, onHead: lb.onHead, selfOff: lb.selfOff } } : {};
   const overdue = { ...(typeof s.overdueHead === "string" && s.overdueHead ? { overdueHead: s.overdueHead } : {}), ...(typeof s.overdueDraft === "boolean" && typeof s.overdueHead === "string" && s.overdueHead ? { overdueDraft: s.overdueDraft } : {}) };
-  return { head: s.head, failedIds: s.failedIds, ci: s.ci, mergeable: s.mergeable, commentIds: s.commentIds, updatedAt: s.updatedAt, noCi: s.noCi, noCiHead: s.noCiHead, readyHead: s.readyHead, ...draft, ...label, ...overdue, ...(typeof s.draftHead === "string" && s.draftHead ? { draftHead: s.draftHead } : {}), ...(typeof s.notReadyKey === "string" && s.notReadyKey ? { notReadyKey: s.notReadyKey } : {}), ...passSince, ...review, ...(typeof s.waitingHead === "string" && s.waitingHead ? { waitingHead: s.waitingHead } : {}), ...(typeof s.waitingReportHead === "string" && s.waitingReportHead ? { waitingReportHead: s.waitingReportHead } : {}), ...(typeof s.gateCi === "string" && s.gateCi ? { gateCi: s.gateCi } : {}), ...(typeof s.gateReportHead === "string" && s.gateReportHead ? { gateReportHead: s.gateReportHead } : {}), ...(typeof s.threadKey === "string" && s.threadKey ? { threadKey: s.threadKey.slice(0, 1000) } : {}), last: s.last };
+  const rerunIds = strings(s.rerunIds) && s.rerunIds.length > 0 ? { rerunIds: s.rerunIds.slice(-MAX_IDS) } : {};
+  return { head: s.head, failedIds: s.failedIds, ...rerunIds, ci: s.ci, mergeable: s.mergeable, commentIds: s.commentIds, updatedAt: s.updatedAt, noCi: s.noCi, noCiHead: s.noCiHead, readyHead: s.readyHead, ...draft, ...label, ...overdue, ...(typeof s.draftHead === "string" && s.draftHead ? { draftHead: s.draftHead } : {}), ...(typeof s.notReadyKey === "string" && s.notReadyKey ? { notReadyKey: s.notReadyKey } : {}), ...passSince, ...review, ...(typeof s.waitingHead === "string" && s.waitingHead ? { waitingHead: s.waitingHead } : {}), ...(typeof s.waitingReportHead === "string" && s.waitingReportHead ? { waitingReportHead: s.waitingReportHead } : {}), ...(typeof s.gateCi === "string" && s.gateCi ? { gateCi: s.gateCi } : {}), ...(typeof s.gateReportHead === "string" && s.gateReportHead ? { gateReportHead: s.gateReportHead } : {}), ...(typeof s.threadKey === "string" && s.threadKey ? { threadKey: s.threadKey.slice(0, 1000) } : {}), last: s.last };
 }
 
 /** One stored record (v2, or a v1 one converted: its seen comment ids kept, an empty check baseline), or null when it is unreadable. */
@@ -1026,6 +1051,10 @@ export interface PrWatchesDeps {
   tick?(): void;
   /** The host op `pr_draft` for an owned watch's PR (not a model-facing tool): the repository and host of the watch's key, `cwd` the watch's directory. */
   draft?(key: PrKey, cwd: string, draft: boolean): Promise<SafeOpOutcome>;
+  /** The host op `pr_rerun` (not a model-facing tool) for a watch of a PR the session opened: rerun the failed jobs of these workflow runs of `head` when every failed job was cancelled. Absent: no rerun. */
+  rerun?(key: PrKey, cwd: string, head: string, runs: string[]): Promise<SafeOpOutcome>;
+  /** tools.prRerunCancelled (default true), read on every use; absent: off. */
+  rerunOn?(): boolean;
   /** The host op `pr_label` (not a model-facing tool) for any open watch: put the label on (`on`) or take it off; the repository and host of the watch's key. */
   label?(key: PrKey, cwd: string, label: string, on: boolean): Promise<SafeOpOutcome>;
   /** The host op `pr_body` (not a model-facing tool) for a watch of a PR the session opened: write the marker-wrapped reviews block into the PR body; the repository and host of the watch's key. */
@@ -1455,7 +1484,7 @@ export class PrWatches {
     this.deps.changed?.();
   }
 
-  private settle(w: Watch, r: StoreRead): void | Promise<void> {
+  private async settle(w: Watch, r: StoreRead): Promise<void> {
     if (w.ended) return;
     // a PASS recorded since the alert clears it on the next tick, whatever the store says (no event: the state is only cleared)
     const passed = this.passedSet();
@@ -1531,10 +1560,13 @@ export class PrWatches {
     // a pending start: comments count as reported, CI does not (failed runs and a settled result are sent once), and mergeable has
     // no baseline: a first CONFLICTING is news, a first MERGEABLE is the baseline
     const from = w.state.last === "arming" ? { ...baselineOf(snap), failedIds: [], ci: "", gateCi: "", noCi: 0, mergeable: "" as const, ...(w.state.reviewedHead ? { reviewedHead: w.state.reviewedHead } : {}) } : w.state;
-    const { state, delta } = prDelta(from, snap, child, this.deps.wakeRules?.() ?? DEFAULT_RULES, w.key.repo, passed ?? undefined, this.deps.reviewGate?.() ?? true, { settleMs: this.deps.settleMs?.() ?? 0, now: this.deps.now() }, this.ruleOf(w, snap.head));
+    const { state, delta: delta0, rerun: toRerun } = prDelta(from, snap, child, this.deps.wakeRules?.() ?? DEFAULT_RULES, w.key.repo, passed ?? undefined, this.deps.reviewGate?.() ?? true, { settleMs: this.deps.settleMs?.() ?? 0, now: this.deps.now() }, this.ruleOf(w, snap.head));
     const changed = JSON.stringify(state) !== JSON.stringify(w.state);
     w.state = state;
     if (changed) this.persist();
+    const rerun = toRerun ? await this.rerunStep(w, snap, toRerun) : [];
+    const delta = delta0 && rerun.length > 0 ? { ...delta0, rerun } : delta0;
+    if (w.ended) return;
     // asked before reconcile starts its call (which sets the memo): the message and the call rest on the same decision
     const leaving = !!delta && this.draftCall(w, snap, r.okAt) === false;
     void this.reconcile(w, snap, r.okAt);
@@ -1547,6 +1579,30 @@ export class PrWatches {
     }
     if (changed || delta) this.deps.changed?.();
     this.arm(w);
+  }
+
+  /**
+   * The failed checks of the settled head are workflow runs: ask the host to rerun them when every failed job was cancelled (pr_rerun decides). Only a watch of a PR the session
+   * opened, with the key on. The run ids are recorded and persisted before the call, so a run is never asked twice (not after a restore either). Returns the ids the host reran.
+   * Never throws.
+   */
+  private async rerunStep(w: Watch, snap: WatchSnapshot, ids: string[]): Promise<string[]> {
+    try {
+      if (!w.opened || w.key.repo === "" || !snap.head || !this.deps.rerun || !(this.deps.rerunOn?.() ?? false)) return [];
+      w.state = { ...w.state, rerunIds: [...(w.state.rerunIds ?? []), ...ids].slice(-MAX_IDS) };
+      this.persist();
+      let o: SafeOpOutcome;
+      try {
+        o = await this.deps.rerun(w.key, w.cwd || this.deps.cwd?.() || "", snap.head, ids);
+      } catch (err) {
+        o = { kind: "error", message: String((err as Error)?.message ?? err) };
+      }
+      const done = o.kind === "ran" && Array.isArray(o.result.rerun) ? (o.result.rerun as unknown[]).filter((i): i is string => typeof i === "string") : [];
+      this.deps.trace({ event: "pr_watch", outcome: done.length > 0 ? "ci_rerun" : o.kind === "ran" ? "ci_rerun_refused" : "ci_rerun_failed" });
+      return done;
+    } catch {
+      return [];
+    }
   }
 
   /** The rule input of one watch (`undefined`: no readiness rule: no facts dependency, or the review gate is off). A throwing facts source withholds the ready line. */

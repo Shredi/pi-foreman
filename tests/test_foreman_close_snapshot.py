@@ -181,17 +181,16 @@ class Snapshot(unittest.TestCase):
         self.assertEqual(tree_files(dest), ["LEDGER.md"])
         self.assertEqual(sorted(snap["leftOut"]), ["archive/ (earlier snapshots)", "closed/ (other rounds)"])
 
-    def test_a_special_entry_is_listed_in_left_out_and_keeps_the_worktree(self):
+    def test_a_fifo_is_counted_as_special_not_left_out_and_the_worktree_is_cleaned(self):
         if not hasattr(os, "mkfifo"):
             self.skipTest("no FIFO here")
         os.mkfifo(str(self.src / "pipe"))
         dest = self.handoff / "workflow"
         snap = fcl.archive_workflow(str(self.wt), str(dest))
         self.assertEqual(tree_files(dest), ["LEDGER.md"])
-        self.assertEqual(snap["leftOut"], ["1 unreadable or special entries"])
+        self.assertEqual((snap["leftOut"], snap["special"]), ([], 1))
         code, out = self.selfclean("--verified-merged", self.tip, "--archive", str(self.handoff / "w2"))
-        self.assertEqual((code, out["reason"]), (3, "ignored_files"))
-        self.assertEqual(out["leftOut"], ["1 unreadable or special entries"])
+        self.assertEqual((code, out["leftOut"], out["special"]), (0, [], 1))
 
     def test_an_unreadable_folder_is_listed_in_left_out(self):
         locked = self.src / "locked"

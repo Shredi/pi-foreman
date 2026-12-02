@@ -206,7 +206,7 @@ test("FOREMAN_TEST_LIGHT_SLOTS=1 makes the second light run wait", () => {
     const r = light(dir, "0", { FOREMAN_TEST_LIGHT_SLOTS: "1", FOREMAN_TEST_LOCK_WAIT_MINUTES: "0.02" });
     assert.equal(r.status, 75);
     assert.match(r.stderr, /waiting for a light test slot \(1 of 1 busy\)/);
-    assert.match(r.stderr, /gave up waiting for the test slot after/);
+    assert.match(r.stderr, /gave up waiting for the light test slot after/);
   } finally {
     cleanup(dir);
   }
@@ -287,6 +287,35 @@ test("a light run parked at the call limit says it waits for a light test slot, 
     assert.equal(r.status, 75, r.stderr);
     assert.match(r.stderr, /foreman_test_run: still waiting for the light test slot \(queue position 1 of 1\); your place is kept, run the same command again\n/);
     assert.doesNotMatch(r.stderr, /still waiting for the test lock/);
+  } finally {
+    cleanup(dir);
+  }
+});
+
+test("the direct form with --timeout after --light or --targeted says it goes before the lane flag and exits 2", () => {
+  const dir = tmp();
+  try {
+    for (const lane of ["--light", "--targeted"]) {
+      const r = spawnSync(process.execPath, [SCRIPT, lane, "--timeout", "5", "--exec", "--", process.execPath, "-e", "0"], { env: env(dir), encoding: "utf8", timeout: 60_000 });
+      assert.equal(r.status, 2, r.stderr);
+      assert.match(r.stderr, new RegExp(`--timeout goes before ${lane}\\n`));
+      assert.doesNotMatch(r.stderr, /needs a command/);
+    }
+    const inner = spawnSync(process.execPath, [SCRIPT, "--light", "--timeout", "5", "--exec", "--", process.execPath, "-e", "0"], { env: env(dir, { FOREMAN_TEST_OUTER_RUN: "nope" }), encoding: "utf8", timeout: 60_000 });
+    assert.equal(inner.status, 2, inner.stderr);
+  } finally {
+    cleanup(dir);
+  }
+});
+
+test("the give-up line names the lane: targeted test slot for a targeted run", () => {
+  const dir = tmp();
+  try {
+    hold(dir, "test-slot-0", "t0");
+    hold(dir, "test-slot-1", "t1");
+    const r = generic(dir, ["--targeted", "--", process.execPath, "-e", "0"], { FOREMAN_TEST_LOCK_WAIT_MINUTES: "0.02" });
+    assert.equal(r.status, 75, r.stderr);
+    assert.match(r.stderr, /gave up waiting for the targeted test slot after/);
   } finally {
     cleanup(dir);
   }

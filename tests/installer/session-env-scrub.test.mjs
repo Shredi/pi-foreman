@@ -100,3 +100,22 @@ test("the installer preload removes the session variables and still sets HERDR_A
   assert.ok(seen.HERDR_APP_HOME && seen.HERDR_APP_HOME !== "/session/app-home", "HERDR_APP_HOME is the preload's temp dir");
   assert.equal(seen.PF_UNRELATED_VAR, "kept");
 });
+
+test("FOREMAN_CALL_LIMIT_SECONDS of the calling session reaches neither the installer preload nor the wrapper's command", () => {
+  assert.ok(shared.keys.includes("FOREMAN_CALL_LIMIT_SECONDS"));
+  const preload = pathToFileURL(path.join(ROOT, "tests", "installer", "_hermetic-env.mjs")).href;
+  const viaPreload = spawnSync(process.execPath, ["--import", preload, "-e", PRINT], { env: baseEnv({ FOREMAN_CALL_LIMIT_SECONDS: "600" }), encoding: "utf8" });
+  assert.equal(viaPreload.status, 0, viaPreload.stderr);
+  assert.ok(!("FOREMAN_CALL_LIMIT_SECONDS" in JSON.parse(viaPreload.stdout)));
+  const lockDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pf-scrub-lock-")));
+  try {
+    const r = spawnSync(process.execPath, [path.join(ROOT, "scripts", "foreman_test_run.mjs"), "--exec", "--", process.execPath, "-e", PRINT], {
+      env: baseEnv({ FOREMAN_TEST_LOCK_DIR: lockDir, FOREMAN_CALL_LIMIT_SECONDS: "600" }),
+      encoding: "utf8",
+    });
+    assert.equal(r.status, 0, r.stderr);
+    assert.ok(!("FOREMAN_CALL_LIMIT_SECONDS" in JSON.parse(r.stdout)));
+  } finally {
+    fs.rmSync(lockDir, { recursive: true, force: true });
+  }
+});

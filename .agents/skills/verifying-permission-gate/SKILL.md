@@ -80,9 +80,14 @@ Longer sweep (opt-in, never in CI; about 2.5 s per seed; skips the stale-mark ch
 
 ```
 npm run test:gate-sweep -- --seeds 20 --seed 1
+npm run test:gate-sweep -- --seeds 20 --shards 4
 ```
 
+`--shards N` (1 to 4, default 1) splits the seeds into at most N parts that run inside the one queue ticket of the sweep; the script prints the count it uses (never more than the seeds or the targeted CPU share allow). It stops its parts when it is stopped or its caller is gone.
+
 `FOREMAN_GATE_GEN_SEED` and `FOREMAN_GATE_GEN_SEEDS` set the same by hand.
+
+Own probes (for example a differential run of two trees) run as one foreground command through the light queue: `foreman test-run --light -- node <probe>`. The queue caps the load and stops the command when you end; a probe started with `&`, `nohup`, `setsid` or as several parallel processes bypasses both, and twelve of them have overloaded a machine for an hour. A seed sweep goes through `npm run test:gate-sweep`, which takes its own ticket.
 
 ## Seen failing
 

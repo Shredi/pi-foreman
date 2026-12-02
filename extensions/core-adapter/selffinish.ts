@@ -170,12 +170,15 @@ function namedFiles(out: CheckOut): string {
   return `: ${[...names, ...(more ? [`+${more} more`] : [])].join(", ")}`;
 }
 
-interface CheckOut { ok?: unknown; reason?: unknown; files?: unknown; filesMore?: unknown; archived?: unknown; archivedCwd?: unknown; leftOut?: unknown; remoteBranch?: unknown }
+interface CheckOut { ok?: unknown; reason?: unknown; files?: unknown; filesMore?: unknown; archived?: unknown; special?: unknown; archivedCwd?: unknown; leftOut?: unknown; remoteBranch?: unknown }
 
 /** The archive lines of a check answer: the byte-identical `workflow archive:` line, then `workflow archive left out:` when something was. */
 function archiveLines(out: CheckOut, archive: string): string[] {
   const lines: string[] = [];
-  if (typeof out.archived === "number" && out.archived > 0) lines.push(`workflow archive: ${archive} (${out.archived} files)`);
+  if (typeof out.archived === "number" && out.archived > 0) {
+    const k = typeof out.special === "number" && Number.isFinite(out.special) && out.special > 0 ? Math.floor(out.special) : 0;
+    lines.push(`workflow archive: ${archive} (${out.archived} files${k ? `, ${k} sockets or pipes not copied` : ""})`);
+  }
   if (typeof out.archivedCwd === "number" && out.archivedCwd > 0) lines.push(`workflow archive (session cwd): ${path.join(path.dirname(archive), "workflow-cwd")} (${out.archivedCwd} files)`);
   const left = Array.isArray(out.leftOut) ? out.leftOut.filter((x): x is string => typeof x === "string") : [];
   if (left.length) lines.push(`workflow archive left out: ${left.join("; ")}`);

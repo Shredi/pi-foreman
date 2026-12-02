@@ -569,6 +569,7 @@ Switch: `tools.pr` is true.
 | `tools.prWatchSeconds` | `60` | any layer |
 | `tools.prReadyLabel` | `""` | not in project/session (the label the harness writes to the PR host comes from the user or overlay config) |
 | `tools.prDraft` | `true` | any layer |
+| `tools.prRerunCancelled` | `true` | any layer |
 | `tools.prSettleSeconds` | `90` | any layer |
 | `tools.prReturnToBase` | `true` | any layer |
 
