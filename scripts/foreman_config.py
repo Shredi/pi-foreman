@@ -1192,7 +1192,7 @@ def absolutize_role_files(data, base):
         return
     for entry in roles.values():
         f = entry.get("file") if isinstance(entry, dict) else None
-        if isinstance(f, str) and f and not os.path.isabs(f):
+        if isinstance(f, str) and f and not (f.startswith(("/", "\\", "~")) or re.match(r"^[A-Za-z]:", f) or os.path.isabs(f)):
             entry["file"] = os.path.normpath(os.path.join(str(base), f))
 
 
