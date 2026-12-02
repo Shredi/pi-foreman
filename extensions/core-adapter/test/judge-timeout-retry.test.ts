@@ -11,7 +11,7 @@ import { judgeReadScope } from "../judgereads.ts";
 import { DEFAULT_REVIEW_TIMEOUT_MS } from "../review.ts";
 import type { ProtectedMatch } from "../protected.ts";
 
-type Reply = string | "hang";
+type Reply = string;
 function fakeRegistry(replies: Reply[]) {
   const calls: string[] = [];
   const registry = {

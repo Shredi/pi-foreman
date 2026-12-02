@@ -157,7 +157,7 @@ test("a control action is not passed to the bash guards: list, wait, stop and hi
   for (const input of [{ action: "list" }, { action: "wait", id: "git-status" }, { action: "stop", id: "ledger" }, { action: "history" }]) {
     const res = await c.call("test_run", input);
     assert.ok(!res?.reason?.includes("pre-bash hook"), `${input.action}: ${res?.reason}`);
-    assert.ok(!/^Denied by the user/.test(res?.reason ?? ""), `${input.action}: ${res?.reason}`);
+    assert.ok(!(res?.reason ?? "").startsWith("Denied by the user"), `${input.action}: ${res?.reason}`);
   }
   assert.deepEqual(c.events("git_config_drift"), []);
   assert.deepEqual(c.events("guard").filter((r) => r.guard === "self_ruling"), []);

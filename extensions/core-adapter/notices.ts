@@ -78,7 +78,7 @@ export function dedupeToolCallNotices<M>(messages: readonly M[]): { messages: M[
     }
     const at = ev && ev.reason === "tool_open_threshold" && typeof ev.runId === "string" && isObj(m) && typeof m.timestamp === "number" && Number.isFinite(m.timestamp) ? m.timestamp : null;
     if (ev && at !== null) {
-      const wkey = `${ev.runId}:${typeof ev.currentTool === "string" && ev.currentTool ? ev.currentTool : "?"}`;
+      const wkey = `${String(ev.runId)}:${typeof ev.currentTool === "string" && ev.currentTool ? ev.currentTool : "?"}`;
       const start = windowStart.get(wkey);
       if (start !== undefined && at - start < OPEN_NOTICE_WINDOW_MS) continue;
       windowStart.set(wkey, at);

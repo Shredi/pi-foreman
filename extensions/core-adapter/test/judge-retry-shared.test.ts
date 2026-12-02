@@ -10,7 +10,7 @@ import { judgeReadScope } from "../judgereads.ts";
 import type { JudgeReadScope } from "../judgereads.ts";
 import type { ProtectedMatch } from "../protected.ts";
 
-type Reply = string | "hang";
+type Reply = string;
 function fakeRegistry(replies: Reply[]) {
   const calls: string[] = [];
   const registry = {

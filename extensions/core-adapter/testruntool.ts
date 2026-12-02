@@ -105,6 +105,7 @@ export function wrapperArgs(call: TestRunCall): string[] {
     case "stop": return ["--stop", call.id as string];
     case "list": return ["--list"];
     case "history": return ["--history", ...(call.days !== undefined ? ["--days", String(call.days)] : [])];
+    case "run":
     default: {
       const lead = [...(call.detach ? ["--detach"] : []), ...(call.timeout !== undefined ? ["--timeout", String(call.timeout)] : [])];
       // the user argv always follows the wrapper's `--`: no word of command, tests or nodeArgs is read as a wrapper flag, and it is exactly the argv gateCommand quotes
