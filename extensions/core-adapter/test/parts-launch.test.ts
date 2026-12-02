@@ -86,7 +86,7 @@ test("the route entry is written at the tool result and a reload between launch 
   await reloaded.endEvent(endEvent(`run-${r.id}`));
   await tick();
   assert.equal((await traces(w, "parts_not_done"))[0]?.open, "2, 3");
-  void a;
+  assert.ok(a);
 });
 
 test("ladder: an open part check makes a bottom-rung run climb-eligible as stuck; a top-rung run climbs nowhere", () => {
@@ -140,14 +140,31 @@ test("a complete part report sends no message", async (t) => {
   assert.deepEqual(partsMessages(sent), []);
 });
 
-test("resume after a reload: the run that ends in the new session is part-checked and the foreman is told", async (t) => {
+test("a run launched before a reload and ended in the new session is part-checked and the foreman is told", async (t) => {
   const sent: { message: { customType: string; content: string }; options: unknown }[] = [];
   const w = world(t, { ceremony: { default: "standard" }, sent });
   const a = await w.adapter("startup");
   const r = await a.agentLaunch("builder", "build: part 1, part 2, part 3", { parts: 3 });
+  assert.ok(a);
   const reloaded = await w.adapter("reload");
-  void a;
   await reloaded.endEvent(endEvent(`run-${r.id}`));
+  await tick();
+  assert.match(partsMessages(sent).join("\n"), /parts not done: no part report/);
+});
+
+test("a resumed run is checked again: the earlier report is consumed, so a resume without a new report is stuck", async (t) => {
+  const sent: { message: { customType: string; content: string }; options: unknown }[] = [];
+  const w = world(t, { ceremony: { default: "standard" }, sent });
+  const a = await w.adapter("startup");
+  const r = await a.agentLaunch("builder", "build: part 1, part 2", { parts: 2 });
+  const b = bindingOf(a.inputOf(r.id)) as { launchId: string; workDir: string };
+  writeWork(b.workDir, b.launchId, { parts: done(2) });
+  await a.endEvent(endEvent(`run-${r.id}`));
+  await tick();
+  assert.deepEqual(partsMessages(sent), []);
+  const again = await a.agentLaunch("builder", "go on", { action: "resume", id: `run-${r.id}` });
+  assert.equal(again.blocked, null, String(again.blocked));
+  await a.endEvent(endEvent(`run-${again.id}`));
   await tick();
   assert.match(partsMessages(sent).join("\n"), /parts not done: no part report/);
 });

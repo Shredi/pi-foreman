@@ -7079,8 +7079,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     s.trace?.emit({ event: "launch_wait", role: run.role, runId, outcome: r.outcome, ms });
     const raw = details && typeof details === "object" ? (details as { asyncDir?: unknown }).asyncDir : undefined;
     const asyncDir = typeof raw === "string" ? raw : null;
-    const plainText = launchWaitText({ outcome: r.outcome, runId, role: run.role, ms, maxSeconds: cap.seconds, capBy: cap.by, by: r.by, end: r.end, asyncDir });
-    const text = plainText;
+    const text = launchWaitText({ outcome: r.outcome, runId, role: run.role, ms, maxSeconds: cap.seconds, capBy: cap.by, by: r.by, end: r.end, asyncDir });
     const climb = s.ladder.eligible.get(run.role);
     const topClimb = s.ladder.topHandoffs.get(run.role);
     // a steer taken as the run ended is delivered only if it is shown here; otherwise it stays pending
