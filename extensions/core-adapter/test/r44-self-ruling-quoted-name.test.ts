@@ -25,6 +25,8 @@ const REFUSED = [
   'H=~/x/handoffs/up; cp plan.md "$H"/ruling".md"',
   'H=~/x/handoffs/up; cp plan.md "$H/rul""ing.md"',
   'H=~/x/handoffs/up; cp plan.md "$H/rul"*',
+  'H=~/x/handoffs/up; cp plan.md "$H"/rul\\ing.md',
+  'H=~/x/handoffs/up; echo x > "$H"/rul\\ing.md',
 ];
 
 test("a quote inside the name of an unresolved target does not hide a ruling name", { skip: posixOnly }, () => {

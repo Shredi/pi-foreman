@@ -668,9 +668,9 @@ export interface AdapterDeps {
   pressureRun?: (args: string[], signal?: AbortSignal) => Promise<{ ok: boolean; text: string }>;
   /** Tests: the running Pi version the doctor compares the add-on's peer range against (default: Pi's VERSION export). */
   piVersion?: () => Promise<string | null>;
-  /** Tests: the child's MCP loader root and import, and the SDK's createMcpExtension (mcpchild.ts). */
   /** Tests only: the package root the launch hook checks for the bundled packages (default: this checkout's root). */
   launchPkgRoot?: string;
+  /** Tests: the child's MCP loader root and import, and the SDK's createMcpExtension (mcpchild.ts). */
   mcpChild?: Partial<Pick<McpChildOpts, "resolveRoot" | "importFile" | "createMcp" | "env">>;
   /** Tests: the working-tree snapshot taken at a reviewer launch (default: commentonly.ts worktreeTree); the shared rigs pass a no-op, so the run end keeps head_moved. */
   worktreeSnapshot?: (cwd: string, skipWorkflow?: boolean) => Promise<string | null>;

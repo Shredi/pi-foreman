@@ -68,6 +68,13 @@ test("a clone to an unresolved destination stays refused as unresolved", () => {
   assert.match(String(v?.reason), /cannot be resolved/);
 });
 
+test("a clone under an unresolved -C keeps the cwd target and is refused as a read-only write", () => {
+  for (const c of [`git -C "$D" clone . c`, `git -C "$D" init c`]) {
+    const v = bash(c);
+    assert.ok(blocked(v) && v?.rule === "child-readonly-write", c + " " + JSON.stringify(v));
+  }
+});
+
 test("gitWriteForm (the judge-first danger-write-outside caller): a clone with a destination is no catch-all write, one without is", () => {
   const f = (c: string) => gitWriteForm(parseShell(c)[0]);
   assert.equal(f("git clone a b"), false);

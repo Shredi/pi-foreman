@@ -442,7 +442,8 @@ function posixNames(cmd: string, cwd: string, start: string, childDirs: string[]
   // an unresolved write word on a line that names a child dir or a ruling name: only when the word's own name, or a copied name, can be a protected file
   // (the parse keeps the quotes of a word with an expansion, so the name is read without any quote character)
   const open = (w: string): boolean => {
-    const base = path.basename(fold(w)).replace(/["']/g, "");
+    // quotes and backslash escapes are removed as the shell does (a backslash outside single quotes drops and keeps the next char)
+    const base = path.basename(fold(w.replace(/\\(.)/g, "$1"))).replace(/["']/g, "");
     return /[$`{]/.test(base) || canHitName(base);
   };
   const maybe = segs.flatMap((s) => unresolvedWriteWords([s]).filter((w) => open(w) || (COPIERS.has(path.basename(s.program)) && s.argv.filter((a) => !a.startsWith("-")).some(open))));
