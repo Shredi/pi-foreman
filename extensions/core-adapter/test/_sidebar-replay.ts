@@ -8,6 +8,8 @@ export interface Counts {
   spawns: number;
   /** Times at which a report carried each value of the `disk` token. */
   diskSeen: Map<string, number>;
+  /** Times of every report. */
+  at: number[];
 }
 
 type Ctor = new (d: SidebarDeps) => { start(): void; request(): void; stop(): void };
@@ -19,6 +21,10 @@ export interface ReplayOpts {
   /** At this second the disk the Python push reads changes for every session (no LiveState event: nothing calls request). */
   diskChangeAt?: number;
   stepMs?: number;
+  /** Python run time per spawn (default 20 ms). */
+  pythonMs?: number;
+  /** Extra delay (0..jitterMs, deterministic) added to the Python run time of each spawn. */
+  jitterMs?: number;
 }
 
 const flush = () => new Promise<void>((r) => setImmediate(r));
@@ -34,7 +40,7 @@ export async function replay(SidebarLive: Ctor, o: ReplayOpts = {}): Promise<{ c
   let disk = "d0";
   try {
     for (let i = 0; i < n; i++) {
-      const c: Counts = { reports: 0, spawns: 0, diskSeen: new Map() };
+      const c: Counts = { reports: 0, spawns: 0, diskSeen: new Map(), at: [] };
       counts.push(c);
       const isWorking = i < working;
       const s = new SidebarLive({
@@ -45,10 +51,12 @@ export async function replay(SidebarLive: Ctor, o: ReplayOpts = {}): Promise<{ c
         push: (args, done) => {
           if (args.includes("--final")) return done();
           c.spawns++;
+          const run = (o.pythonMs ?? 20) + ((c.spawns * 7919 + i * 31) % 100) / 100 * (o.jitterMs ?? 0);
           setTimeout(() => done(JSON.stringify({ tokens: { fm_hd: isWorking ? "⠋ job" : "⏸ job", fm_meta: disk }, fm_hd_tpl: isWorking ? "{spin} job" : null, stamp: `/s/${i}.stamp`, pane: `w1:p${i}` })), 20);
         },
         report: async (tokens: Tokens) => {
           c.reports++;
+          c.at.push(Date.now());
           if (typeof tokens.fm_meta === "string" && !c.diskSeen.has(tokens.fm_meta)) c.diskSeen.set(tokens.fm_meta, Date.now());
         },
         writeStamp: () => {},

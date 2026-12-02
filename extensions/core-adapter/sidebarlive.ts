@@ -169,9 +169,10 @@ export class SidebarLive {
     if (this.stopped) return;
     const c = this.cached;
     if (!this.d.report || !c || this.now() - c.at >= TTL_MS - FRESH_SLACK_MS) return this.request();
-    if (this.inflight || this.now() - this.lastSentAt < REPUSH_MS) return;
+    // lastSentAt is the time the Python answer came (timer time + run time): compare with half a tick of tolerance.
+    if (this.inflight || this.now() - this.lastSentAt < REPUSH_MS - (this.d.refreshMs ?? REFRESH_MS) / 2) return;
     this.inflight = true;
-    void this.publishJson(c.j, false).then(
+    void this.publishJson(c.j, false, true).then(
       () => this.settle(),
       () => this.settle(),
     );
@@ -262,12 +263,12 @@ export class SidebarLive {
     return this.publishJson(j, true);
   }
 
-  private async publishJson(j: PushJson, fresh: boolean): Promise<void> {
+  private async publishJson(j: PushJson, fresh: boolean, due = false): Promise<void> {
     const tokens = j.tokens!;
     this.tpl = typeof j.fm_hd_tpl === "string" ? j.fm_hd_tpl : null;
     const raw = JSON.stringify(tokens);
     const t = this.now();
-    if (raw !== this.lastSent || t - this.lastSentAt >= REPUSH_MS || (this.framed && !this.animating())) {
+    if (raw !== this.lastSent || due || t - this.lastSentAt >= REPUSH_MS || (this.framed && !this.animating())) {
       const ticks = this.animating() && !!this.tpl;
       const sent = ticks ? { ...tokens, fm_hd: this.tpl!.replace("{spin}", this.frame()) } : tokens;
       try {
