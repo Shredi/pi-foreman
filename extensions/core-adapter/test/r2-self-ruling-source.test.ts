@@ -515,8 +515,8 @@ for (const [name, line, at] of BRIEF_REFUSED) {
   test(`brief name, refused: ${name}`, { skip: posixOnly }, () => {
     const r = rig();
     const got = run(r, line.replaceAll("<H>", r.H), "bash", at === "H" ? r.H : r.root) ?? "";
-    assert.ok(got.startsWith(SELF_RULING_REASON), line);
-    if (name === "the variable clause") assert.match(got, /cannot be resolved/, line);
+    if (line.includes("$X")) assert.ok(got.startsWith(`${SELF_RULING_REASON}: `) && got.includes("cannot be resolved"), line);
+    else assert.equal(got, SELF_RULING_REASON, line);
   });
 }
 
@@ -600,7 +600,7 @@ for (const prog of ["chmod 444", "chown me", "chgrp staff"]) {
       const r = rig();
       const burn = Array.from({ length: 5 }, () => "chmod 600 a{1..64}").join("\n");
       const got = run(r, `${burn}\n${prog} ../${name}`, "bash", path.join(r.H, "work"));
-      assert.ok(got?.startsWith(SELF_RULING_REASON), String(got));
+      assert.ok(got?.startsWith(`${SELF_RULING_REASON}: `) && got.includes("cannot be resolved"), String(got));
       assert.equal(run(r, `${burn}\n${prog} ../${name}`, "bash", r.S), undefined);
     });
   }

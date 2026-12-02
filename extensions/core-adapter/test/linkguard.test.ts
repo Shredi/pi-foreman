@@ -1,11 +1,9 @@
-// linkguard.ts: a session's checkout never keeps a node_modules link into the harness's packages. All layouts are temp dirs; npm runs offline against a
-// `file:dep.tgz` tarball dependency, never against the real package root.
+// linkguard.ts: a session's checkout never keeps a node_modules link into the harness's packages. All layouts are temp dirs; npm's effect on the replaced dir is simulated with fs calls; no test starts npm.
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { execFileSync } from "node:child_process";
 import { defuseLinkedNodeModules, nodeModulesIsLink } from "../linkguard.ts";
 import { packageModulesMissing, RUNNER_PRELOAD, worktreesLinkedInto } from "../registry.ts";
 import { installLines } from "../doctorlines.ts";
@@ -38,18 +36,7 @@ function fakeRoot(): { root: string; nm: string } {
   fs.mkdirSync(path.join(nm, ".cache"));
   return { root, nm };
 }
-/** npm with its own cache and no user config, so the test reads nothing of the machine's. */
-// (the test run puts a stub `npm` first on PATH, so the real one is run as node's own npm-cli.js)
-const npmCli = [path.join(path.dirname(process.execPath), "..", "lib", "node_modules", "npm", "bin", "npm-cli.js"), path.join(path.dirname(process.execPath), "node_modules", "npm", "bin", "npm-cli.js")].find((f) => fs.existsSync(f));
-const npm = (args: string[], cwd: string): void => {
-  try {
-    execFileSync(process.execPath, [npmCli!, ...args], { cwd, stdio: "pipe", env: { ...process.env, npm_config_cache: path.join(base, "npm-cache"), npm_config_userconfig: path.join(base, "npmrc"), npm_config_update_notifier: "false", npm_config_audit: "false", npm_config_fund: "false" } });
-  } catch (e) {
-    throw new Error(`npm ${args.join(" ")}: ${String((e as { stderr?: Buffer }).stderr ?? e)}`);
-  }
-};
 const dirLink = (target: string, at: string): void => fs.symlinkSync(target, at, process.platform === "win32" ? "junction" : "dir");
-const snapshot = (dir: string): string[] => fs.readdirSync(dir, { recursive: true }).map(String).sort();
 
 test("a node_modules link into a held root becomes a real dir of per-package links", () => {
   const { root, nm } = fakeRoot();
@@ -102,31 +89,50 @@ test("two calls on one checkout leave one valid node_modules and no temp dir", (
   assert.ok(fs.existsSync(path.join(wt, "node_modules", "alpha", "package.json")));
 });
 
-/** A checkout with one real tarball dependency: package.json, dep.tgz and a lockfile built offline. */
-function npmCheckout(): string {
-  const src = mk(`depsrc${++n}`, "package");
-  fs.writeFileSync(path.join(src, "package.json"), JSON.stringify({ name: "dep", version: "1.0.0" }));
-  fs.writeFileSync(path.join(src, "index.js"), "module.exports = 1;\n");
-  const wt = mk(`npmwt${++n}`);
-  npm(["pack", src, "--pack-destination", wt, "--offline", "--ignore-scripts"], wt);
-  fs.writeFileSync(path.join(wt, "package.json"), JSON.stringify({ name: "wt", version: "1.0.0", private: true, dependencies: { dep: "file:dep-1.0.0.tgz" } }));
-  npm(["install", "--package-lock-only", "--ignore-scripts", "--offline"], wt);
-  return wt;
-}
-const rootState = (root: string): { files: string[]; lock: string } => ({ files: snapshot(path.join(root, "node_modules")), lock: fs.readFileSync(path.join(root, "node_modules", ".package-lock.json"), "utf8") });
+/** Every file's bytes (and symlink target) under the held root's node_modules, by relative path. */
+const rootState = (root: string): Record<string, string> => {
+  const out: Record<string, string> = {};
+  const nm = path.join(root, "node_modules");
+  for (const rel of fs.readdirSync(nm, { recursive: true }).map(String).sort()) {
+    const f = path.join(nm, rel);
+    const st = fs.lstatSync(f);
+    out[rel] = st.isSymbolicLink() ? `link:${fs.readlinkSync(f)}` : st.isDirectory() ? "dir" : fs.readFileSync(f, "utf8");
+  }
+  return out;
+};
+
+// npm ci (npm 11 lib/commands/ci.js) removes each entry of node_modules with fs.rm recursive (a scoped dir one level down), then reify writes into the dir;
+// npm install writes node_modules/.package-lock.json and a new dir in node_modules/.bin. Both are done here against the replaced dir, with no npm spawned.
+const npmCiRemoval = (nm: string): void => {
+  for (const e of fs.readdirSync(nm)) {
+    const p = path.join(nm, e);
+    if (e.startsWith("@") && fs.lstatSync(p).isDirectory()) for (const sub of fs.readdirSync(p)) fs.rmSync(path.join(p, sub), { recursive: true, force: true });
+    fs.rmSync(p, { recursive: true, force: true });
+  }
+};
+const npmInstallWrites = (nm: string): void => {
+  fs.mkdirSync(path.join(nm, ".bin"), { recursive: true });
+  fs.mkdirSync(path.join(nm, ".bin", "newdir"), { recursive: true });
+  fs.writeFileSync(path.join(nm, ".bin", "newdir", "cmd"), "x\n");
+  fs.writeFileSync(path.join(nm, ".package-lock.json"), '{"npm":"wrote"}\n');
+  fs.mkdirSync(path.join(nm, "dep"), { recursive: true });
+  fs.writeFileSync(path.join(nm, "dep", "index.js"), "module.exports = 1;\n");
+};
 
 for (const verb of ["ci", "install"]) {
-  test(`a real offline npm ${verb} after the replacement leaves the held root intact`, { skip: posixOnly || !npmCli }, () => {
+  test(`a simulated npm ${verb} after the replacement leaves the held root intact`, { skip: posixOnly }, () => {
     const { root, nm } = fakeRoot();
     const before = rootState(root);
-    const wt = npmCheckout();
+    const wt = mk(`npmwt${++n}`);
     dirLink(nm, path.join(wt, "node_modules"));
     const r = defuseLinkedNodeModules(wt, [root]);
     assert.ok(r && "replaced" in r, JSON.stringify(r));
-    npm([verb, "--ignore-scripts", "--offline"], wt);
+    const out = path.join(wt, "node_modules");
+    if (verb === "ci") npmCiRemoval(out);
+    npmInstallWrites(out);
     assert.deepEqual(rootState(root), before);
-    assert.ok(fs.existsSync(path.join(wt, "node_modules", "dep", "index.js")), "npm put the dependency in the checkout");
-    assert.equal(fs.lstatSync(path.join(wt, "node_modules", "dep")).isSymbolicLink(), false);
+    assert.ok(fs.existsSync(path.join(out, "dep", "index.js")), "the write landed in the checkout");
+    assert.equal(fs.lstatSync(out).isSymbolicLink(), false);
   });
 }
 

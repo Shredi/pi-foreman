@@ -669,6 +669,8 @@ export interface AdapterDeps {
   /** Tests: the running Pi version the doctor compares the add-on's peer range against (default: Pi's VERSION export). */
   piVersion?: () => Promise<string | null>;
   /** Tests: the child's MCP loader root and import, and the SDK's createMcpExtension (mcpchild.ts). */
+  /** Tests only: the package root the launch hook checks for the bundled packages (default: this checkout's root). */
+  launchPkgRoot?: string;
   mcpChild?: Partial<Pick<McpChildOpts, "resolveRoot" | "importFile" | "createMcp" | "env">>;
   /** Tests: the working-tree snapshot taken at a reviewer launch (default: commentonly.ts worktreeTree); the shared rigs pass a no-op, so the run end keeps head_moved. */
   worktreeSnapshot?: (cwd: string, skipWorkflow?: boolean) => Promise<string | null>;
@@ -4911,7 +4913,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           s.trace?.emit({ event: "launch_refused", reason: "output_path", tier: s.ceremony.tier, ...launchDeny(input) });
           return { block: true, reason: outPath };
         }
-        const modulesGone = packageModulesMissing(PKG_ROOT);
+        const modulesGone = packageModulesMissing(deps.launchPkgRoot ?? PKG_ROOT);
         if (modulesGone) {
           s.trace?.emit({ event: "launch_refused", reason: "package_modules_missing", tier: s.ceremony.tier, ...launchDeny(input) });
           return { block: true, reason: `pi-foreman: subagent launch refused [launch_refused:package_modules_missing]: ${modulesGone}` };
