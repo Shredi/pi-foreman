@@ -296,7 +296,7 @@ snippet again and run `herdr server reload-config`; your own `config.toml` is ne
 ## Tokens
 
 All tokens come from the source `plugin:pi-foreman.sidebar`, with a 15 s TTL (60 s for `run --once`), refreshed
-by the session (a Python `push` once per token lifetime, a cached re-send every 10 s in between, so a disk change shows within 15 s) or, for a pane it does not push, the daemon (a pane is reported when its tokens change and otherwise once per 15 s, with a 20 s TTL); values are at most 80 characters.
+by the session (a Python `push` once per token lifetime, a cached re-send every 10 s in between, so a disk change shows within 15 s) or, for a pane it does not push, the daemon (`DAEMON_TTL_MS` 30 s TTL; a pane is reported when its tokens change, and an unchanged one again once its elapsed time plus two measured ticks would reach the TTL, so about every 20 s at a 5 s tick); values are at most 80 characters.
 
 | Token | Value |
 |---|---|
