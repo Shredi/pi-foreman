@@ -12,7 +12,7 @@ import {
   stripRows, stripSummary, slimRadar, joinPath, parseShowMeta, showRows, allSessions, findPanelBlock, clashingTabs, agentLabel, remoteNodesOf, endedRemoteNodesOf, remoteTwins, remoteTarget, drawnRemoteTargets, dropDrawnEndedMirrors, spaceGroups, mergeFeeds, blockNeedsYou, needsYouItems, idleHour,
 } from "./model.js";
 import { prsStaleText, PR_STALE_WORDS, isBotPr, mergeWatch, watchEntries, newKeys, nextSeen, updateCleared, prWatchKey, watchMarks, watchBases, sessionsKey } from "./model.js";
-import { SAMPLE, SAMPLE_MANY } from "./sample.mjs";
+import { SAMPLE, SAMPLE_MANY, sampleSeen } from "./sample.mjs";
 
 const STRIP_NAME_W = 64; // status strip grid columns (px): name, percent, extra text; the bar takes the rest (at least STRIP_BAR_MIN)
 const STRIP_VALUE_W = 32;
@@ -183,6 +183,8 @@ export default class ForemanAgents extends View {
       const doc = parseRadarDoc(JSON.stringify(this.manyPrs ? SAMPLE_MANY.radar : SAMPLE.radar));
       this.radar.set("local", { ok: true, tree: buildTree(doc.nodes), nodes: doc.nodes, openPrs: doc.openPrs, openPrsAt: Date.now() - 60000, watch: doc.watch ?? {}, watchSources: doc.watchSources ?? 0, prAuthors: doc.prAuthors ?? [], tried: Date.now() });
     }
+    // The sample sidebar gives the window something to tag: a seen list is written once, when the app home has none.
+    if (this.sample && this.view !== "watch" && !this.manyPrs && !this.readSeen()) guard(() => setShared("pi-foreman.watch-seen", sampleSeen()));
     this.recs = new Map(); // agent address -> {recs, tried}
     this.childPi = new Set(); // pane-less pi child terminals (set by render), polled for records too
     this.remoteTargets = new Set(); // `<machine>/<t>` of the remote sessions drawn as registry rows (set by render), polled for records too

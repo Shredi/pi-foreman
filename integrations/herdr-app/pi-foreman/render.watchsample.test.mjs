@@ -14,8 +14,8 @@ test("the sample view publishes watch data: a bell count, CI items of two source
     m.init({}, { notify() {}, spawn() {}, timer: { every() {} }, sleep: () => new Promise(() => {}) });
     const doc = world.shared["pi-foreman.watch"];
     assert.ok(m.bell >= 3, `bell ${m.bell}`);
-    assert.deepEqual(doc.sources.map((s) => [s.source, s.ok]).sort(), [["github-ci", true], ["status-page", false], ["zuul", true]]);
-    assert.equal(doc.watch.length, 3);
+    assert.deepEqual(doc.sources.map((s) => [s.source, s.ok]).sort(), [["gh-issues", true], ["github-ci", true], ["status-page", false], ["zuul", true]]);
+    assert.equal(doc.watch.length, 5);
     assert.deepEqual(doc.prs.filter((p) => p.bot).map((p) => p.number).sort(), [807, 812]);
     assert.ok(doc.prs.some((p) => p.number === 441 && !p.bot));
   } finally { world.props = undefined; }

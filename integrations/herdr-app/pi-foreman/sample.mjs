@@ -2,8 +2,9 @@
 // real render path with no exec and no poll. One row per key of the legend table in docs/herdr.md; `ROWS` names the key of each.
 // All names, repositories and numbers are invented.
 
-import { attachName } from "./model.js";
+import { attachName, prDotState, prWatchKey, watchBaseKey } from "./model.js";
 
+const NOW = Math.floor(Date.now() / 1000);
 const ENDED = "fm-ended-a1b2c3";
 const H = "1111111111111111111111111111111111111111";
 const own = { cost: 0, in: 0, out: 0, uncached: null };
@@ -120,23 +121,49 @@ export const SAMPLE = {
       pr(812, { repo: "example-org/widgets", title: "chore(deps): update dependency typescript to v6", author: "renovate", url: "https://example.org/example-org/widgets/pull/812" }),
       pr(807, { repo: "example-org/widgets", title: "Bump actions/checkout from 5 to 6", author: "dependabot[bot]", url: "https://example.org/example-org/widgets/pull/807" }),
       pr(441, { repo: "example-org/widgets", title: "Retry the upload when the token expired", author: "sample-owner", checks: [{ n: "ci", state: "fail" }], url: "https://example.org/example-org/widgets/pull/441" }),
+      pr(435, { repo: "example-org/widgets", title: "Fix the date parser for leap years", author: "sample-owner", url: "https://example.org/example-org/widgets/pull/435" }),
     ],
     // The watch window (docs/herdr.md#watch-window): CI failures of three invented sources (one gives no answer) and the bot list. With no seen
     // list every failing item is new, so the bell shows a count until the window is opened once.
-    watchSources: 3,
+    watchSources: 4,
     prAuthors: ["renovate", "dependabot"],
     watch: {
       "github-ci": { ok: true, items: [
-        { id: "example-org/widgets/nightly/test (windows)", title: "nightly / test (windows)", state: "fail", url: "https://example.org/example-org/widgets/actions/runs/1", time: Math.floor(Date.now() / 1000) - 14 * 60, repo: "example-org/widgets", name: "nightly / test (windows)" },
-        { id: "example-org/widgets/release/build-docs", title: "release / build-docs", state: "fail", url: "https://example.org/example-org/widgets/actions/runs/2", time: Math.floor(Date.now() / 1000) - 7200, repo: "example-org/widgets", name: "build-docs" },
+        { id: "example-org/widgets/nightly/test (windows)", title: "nightly / test (windows)", state: "fail", url: "https://example.org/example-org/widgets/actions/runs/1", time: NOW - 14 * 60, repo: "example-org/widgets", name: "nightly / test (windows)" },
+        { id: "example-org/widgets/release/build-docs", title: "release / build-docs", state: "fail", url: "https://example.org/example-org/widgets/actions/runs/2", time: NOW - 7200, repo: "example-org/widgets", name: "build-docs" },
       ] },
       zuul: { ok: true, items: [
-        { id: "acme/service/tox-py313", title: "periodic / tox-py313", state: "fail", url: "https://logs.example.org/3/", time: Math.floor(Date.now() / 1000) - 6 * 3600, repo: "acme/service", name: "tox-py313" },
+        { id: "acme/service/tox-py313", title: "periodic / tox-py313", state: "fail", url: "https://logs.example.org/3/", time: NOW - 6 * 3600, repo: "acme/service", name: "tox-py313" },
       ] },
       "status-page": { ok: false, error: "exit 1", items: [] },
+      // An issues source (kind "issues"): its items go to the Issues section; the reason is the item's note.
+      "gh-issues": { ok: true, kind: "issues", items: [
+        { id: "example-org/widgets#97", title: "#97 Export fails for empty reports", state: "info", url: "https://example.org/example-org/widgets/issues/97", time: NOW - 20 * 60, repo: "example-org/widgets", name: "Export fails for empty reports", note: "opened, label bug" },
+        { id: "example-org/widgets#88", title: "#88 Support proxy settings", state: "info", url: "https://example.org/example-org/widgets/issues/88", time: NOW - 3600, repo: "example-org/widgets", name: "Support proxy settings", note: "updated, 3 comments" },
+      ] },
     },
   },
 };
+
+/** The seen list the sample view starts with (written once by the sidebar copy when the app home has none), so the window shows tags: `{v: 1, entries}`.
+ *  New (no entry): the nightly job, the bot PR 812 and issue #97. Changed: build-docs (seen red earlier, newer run), PR 441 (seen not red, now red) and
+ *  issue #88 (older time). Everything else is seen as it is, so it carries no tag. The issues source has its baseline entry. */
+export function sampleSeen(now = Date.now()) {
+  const entries = {};
+  const put = (key, t, red) => { entries[key] = { t, red, last: now }; };
+  for (const p of SAMPLE.radar.openPrs) {
+    if (p.number === 812) continue;
+    const d = prDotState(p);
+    put(prWatchKey(p), null, p.number === 441 ? false : d.fill === "red" || d.conflict === true);
+  }
+  put("pr:sample three prs#113", null, true); // the failing PR of a session row the window lists by the session's name
+  const jobs = SAMPLE.radar.watch;
+  put("w:github-ci:example-org/widgets/release/build-docs", NOW - 86400, true);
+  put("w:zuul:acme/service/tox-py313", jobs.zuul.items[0].time, true);
+  put("w:gh-issues:example-org/widgets#88", NOW - 86400, false);
+  put(watchBaseKey("gh-issues"), NOW - 86400, false);
+  return { v: 1, entries };
+}
 
 // The ~50-PR feed (props `{"sample": true, "manyPrs": true}`): 52 PRs (numbers 201 to 252) over 18 neutral repositories, each entry of
 // MANY_PRS is [repository, state]. Its states: a failing check, a conflict, ready to merge, a running check, a draft. One PR (206) is
