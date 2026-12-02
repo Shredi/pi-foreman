@@ -1,6 +1,6 @@
 // Herdr sidebar row pushed by the session itself (integrations/herdr/pi-foreman-sidebar/sidebar.py push).
 // Every LiveState event flushes the presence file and runs one `push` (one in flight, 250 ms apart, one
-// trailing push when requests arrived meanwhile); a 5 s timer keeps the 15 s token TTL alive: Python runs again only once the last answer is a token lifetime old, and the 10 s repush in between re-sends the cached answer (stamp included) without a spawn. With a socket
+// trailing push when requests arrived meanwhile); a 5 s timer keeps the 15 s token TTL alive: Python runs again only once the last request began a token lifetime ago, and the 10 s repush in between re-sends the cached answer (stamp included) without a spawn. With a socket
 // reporter the push runs as `push --json` and this file sends `pane.report_metadata` itself (only when the tokens
 // changed, or after 10 s), then writes the stamp; a failed report falls back to a plain `push` for that cycle.
 // The push is the one source of state and spinner: while `ui.spinner` is not false and the last push carried a
@@ -134,6 +134,8 @@ export class SidebarLive {
   private pending = false;
   private stopped = false;
   private lastStart = 0;
+  /** `now()` when the running Python request began. */
+  private startedAt = 0;
   private gapTimer: ReturnType<typeof setTimeout> | null = null;
   private refresh: ReturnType<typeof setInterval> | null = null;
   private spin: ReturnType<typeof setInterval> | null = null;
@@ -169,7 +171,7 @@ export class SidebarLive {
     if (this.stopped) return;
     const c = this.cached;
     if (!this.d.report || !c || this.now() - c.at >= TTL_MS - FRESH_SLACK_MS) return this.request();
-    // lastSentAt is the time the Python answer came (timer time + run time): compare with half a tick of tolerance.
+    // Both ages count from the start of the Python request (not its answer), so a slow Python does not stretch them; half a tick of tolerance.
     if (this.inflight || this.now() - this.lastSentAt < REPUSH_MS - (this.d.refreshMs ?? REFRESH_MS) / 2) return;
     this.inflight = true;
     void this.publishJson(c.j, false, true).then(
@@ -209,6 +211,7 @@ export class SidebarLive {
 
   private run(): void {
     this.lastStart = Date.now();
+    this.startedAt = this.now();
     this.inflight = true;
     this.pending = false;
     try {
@@ -259,7 +262,7 @@ export class SidebarLive {
       this.cached = null;
       return; // stopped, or another session owns the pane: nothing to publish
     }
-    this.cached = { j, at: this.now() };
+    this.cached = { j, at: this.startedAt };
     return this.publishJson(j, true);
   }
 
@@ -267,7 +270,7 @@ export class SidebarLive {
     const tokens = j.tokens!;
     this.tpl = typeof j.fm_hd_tpl === "string" ? j.fm_hd_tpl : null;
     const raw = JSON.stringify(tokens);
-    const t = this.now();
+    const t = fresh ? this.startedAt : this.now();
     if (raw !== this.lastSent || due || t - this.lastSentAt >= REPUSH_MS || (this.framed && !this.animating())) {
       const ticks = this.animating() && !!this.tpl;
       const sent = ticks ? { ...tokens, fm_hd: this.tpl!.replace("{spin}", this.frame()) } : tokens;

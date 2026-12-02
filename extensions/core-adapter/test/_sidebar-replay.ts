@@ -51,8 +51,9 @@ export async function replay(SidebarLive: Ctor, o: ReplayOpts = {}): Promise<{ c
         push: (args, done) => {
           if (args.includes("--final")) return done();
           c.spawns++;
+          const d = disk; // Python reads the disk when it starts
           const run = (o.pythonMs ?? 20) + ((c.spawns * 7919 + i * 31) % 100) / 100 * (o.jitterMs ?? 0);
-          setTimeout(() => done(JSON.stringify({ tokens: { fm_hd: isWorking ? "⠋ job" : "⏸ job", fm_meta: disk }, fm_hd_tpl: isWorking ? "{spin} job" : null, stamp: `/s/${i}.stamp`, pane: `w1:p${i}` })), 20);
+          setTimeout(() => done(JSON.stringify({ tokens: { fm_hd: isWorking ? "⠋ job" : "⏸ job", fm_meta: d }, fm_hd_tpl: isWorking ? "{spin} job" : null, stamp: `/s/${i}.stamp`, pane: `w1:p${i}` })), run);
         },
         report: async (tokens: Tokens) => {
           c.reports++;
