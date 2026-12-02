@@ -18,8 +18,8 @@ test("docs/development.md lists every scrubbed key and prefix of session-env.jso
   for (const k of list.keys) assert.ok(sentence.includes(`\`${k}\``), `key ${k} is not named`);
   for (const p of list.prefixes) assert.ok(sentence.includes(`\`${p}*\``), `prefix ${p} is not named`);
   // and nothing else is claimed: every backticked name in the sentence is on the list
-  const named = [...sentence.matchAll(/`([A-Z][A-Z0-9_]*)(\*?)`/g)].map((m) => (m[2] ? { prefix: m[1] } : { key: m[1] }));
-  for (const n of named) assert.ok("key" in n ? list.keys.includes(n.key) : list.prefixes.includes(n.prefix), `${JSON.stringify(n)} is not in session-env.json`);
+  const named = [...sentence.matchAll(/`([A-Z][A-Z0-9_]*)(\*?)`/g)].map((m): { kind: "key" | "prefix"; name: string } => ({ kind: m[2] ? "prefix" : "key", name: m[1]! }));
+  for (const n of named) assert.ok(n.kind === "key" ? list.keys.includes(n.name) : list.prefixes.includes(n.name), `${JSON.stringify(n)} is not in session-env.json`);
 });
 
 test("development.md and both role files say where a reusable probe lives", () => {
