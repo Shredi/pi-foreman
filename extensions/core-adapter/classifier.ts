@@ -144,7 +144,7 @@ export interface ClassifierCtx {
   /** Trace record `classifier {decision, entry, cached, latencyMs}`. */
   trace?: (rec: { decision: string; entry: string; cached: boolean; latencyMs: number; reasoning?: string; reads?: number; rounds?: number; why?: string }) => void;
   /** Called when a timed-out model call is asked once more (trace `judge_retry`, reason `timeout`). */
-  onRetry?: (reason: "timeout") => void;
+  onRetry?: (reason: "timeout" | "invalid_verdict") => void;
   /** The turn's abort signal: no further read round starts once it is aborted. */
   signal?: AbortSignal;
   log?: GateLog;
@@ -229,11 +229,16 @@ async function callModel(ctx: ClassifierCtx, target: ReviewTarget | null, system
   }
 }
 
-/** One model call; after a timeout it is asked once more. `used` is the one retry of the whole judge call (not per read round). */
-async function callWithTimeoutRetry(ctx: ClassifierCtx, used: { timeout: boolean }, ...args: [ReviewTarget | null, string, string, string?, number?]): Promise<Call> {
+/** The one retry of a whole judge call (or protected check), shared by a timeout and an invalid verdict, not per read round. */
+type RetryBudget = { used: boolean };
+const RETRY_USED = "the one retry of this call was already used";
+
+/** One model call; after a timeout it is asked once more while the call's one retry is unused. */
+async function callWithTimeoutRetry(ctx: ClassifierCtx, retry: RetryBudget, ...args: [ReviewTarget | null, string, string, string?, number?]): Promise<Call> {
   const first = await callModel(ctx, ...args);
-  if (first.ok !== false || first.cause !== "timeout" || used.timeout || ctx.signal?.aborted) return first;
-  used.timeout = true;
+  if (first.ok !== false || first.cause !== "timeout" || ctx.signal?.aborted) return first;
+  if (retry.used) return { ...first, detail: `${first.detail}; ${RETRY_USED}` };
+  retry.used = true;
   try {
     ctx.onRetry?.("timeout");
   } catch {
@@ -594,15 +599,15 @@ export class Classifier {
     let p: ParsedJudge | undefined;
     let raw = "";
     let stop: string | undefined;
-    const retried = { timeout: false };
-    // each round: an unreadable verdict is asked for once more, with the request and what was wrong (a cut-off reply with a larger limit); a timeout is asked once more per judge call (callWithTimeoutRetry), a provider error and a missing model are not
+    const retry: RetryBudget = { used: false };
+    // one retry per judge call in total, shared by a timeout and an unreadable verdict (asked again with the request and what was wrong, a cut-off reply with a larger limit); once it is used the next timeout or invalid verdict in any round refuses; a provider error and a missing model are never retried
     for (let round = 0; ; round++) {
       const mode = scope ? (round < MAX_READ_ROUNDS ? "read" : "last") : undefined;
       p = undefined;
       let sent = request;
       let tokens: number | undefined;
-      for (let attempt = 1; attempt <= 2; attempt++) {
-        const reply = await callWithTimeoutRetry(ctx, retried, target, judgeSystemPrompt(!!scope, !!allowIds), sent, level === "off" ? undefined : level, tokens);
+      for (;;) {
+        const reply = await callWithTimeoutRetry(ctx, retry, target, judgeSystemPrompt(!!scope, !!allowIds), sent, level === "off" ? undefined : level, tokens);
         if (reply.ok === false) return refuse(reply.cause, reply.detail);
         raw = reply.text;
         stop = reply.stopReason;
@@ -619,7 +624,13 @@ export class Classifier {
         }
         // a sentence clear without a valid `lifts` on a never-cover call is voided at once: no retry may drop the sentence key and clear
         if ("sentenceKey" in p && p.sentenceKey && neverCoverLabel(call)) return voided(p.sentenceKey)!;
-        if (attempt === 2) return refuse(p.error, redactCommand(`the judge verdict was invalid twice (${p.detail})`).slice(0, MAX_REASON), raw, stop);
+        if (retry.used) return refuse(p.error, redactCommand(`the judge verdict was invalid and ${RETRY_USED} (${p.detail})`).slice(0, MAX_REASON), raw, stop);
+        retry.used = true;
+        try {
+          ctx.onRetry?.("invalid_verdict");
+        } catch {
+          // a trace is best effort
+        }
         sent = retryRequestText(request, p.detail, scope ? (allowIds ? JUDGE_ANSWER_READ_S : JUDGE_ANSWER_READ) : allowIds ? JUDGE_ANSWER_S : JUDGE_ANSWER);
         tokens = retryTokens(level !== "off", cutOff);
       }
@@ -856,13 +867,13 @@ export class ProtectedCache {
     }
     const model = `${target.provider}/${target.modelId}`;
     const request = protectedRequestText(call, ctx);
-    // an unreadable verdict is asked for once more, with the request and what was wrong (a cut-off reply with a larger limit); a wrong entry, a timeout and a provider error are not
+    // one retry per check in total, shared by a timeout and an unreadable verdict (asked again with the request and what was wrong, a cut-off reply with a larger limit); a wrong entry and a provider error are not retried
     let p: ParsedProtected | undefined;
     let sent = request;
     let tokens: number | undefined;
-    const retried = { timeout: false };
-    for (let attempt = 1; attempt <= 2; attempt++) {
-      const reply = await callWithTimeoutRetry(ctx, retried, target, protectedSystemPrompt(), sent, undefined, tokens);
+    const retry: RetryBudget = { used: false };
+    for (;;) {
+      const reply = await callWithTimeoutRetry(ctx, retry, target, protectedSystemPrompt(), sent, undefined, tokens);
       if (reply.ok === false) return failed(reply.cause, reply.detail, model);
       const cutOff = reply.stopReason === "length";
       p = cutOff ? { error: "invalid_verdict", detail: "reply was cut off" } : parseProtectedVerdict(reply.text, ctx.denyEntries.map((e) => e.id));
@@ -871,7 +882,13 @@ export class ProtectedCache {
         if (block !== null && request.includes(block)) p = { error: "invalid_verdict", detail: "reply copies a verdict from the request" };
       }
       if (!("error" in p) || p.error !== "invalid_verdict") break;
-      if (attempt === 2) return failed(p.error, `the check verdict was invalid twice (${p.detail})`, model);
+      if (retry.used) return failed(p.error, `the check verdict was invalid and ${RETRY_USED} (${p.detail})`, model);
+      retry.used = true;
+      try {
+        ctx.onRetry?.("invalid_verdict");
+      } catch {
+        // a trace is best effort
+      }
       sent = retryRequestText(request, p.detail, PROTECTED_ANSWER);
       tokens = retryTokens(false, cutOff);
     }

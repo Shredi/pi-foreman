@@ -131,7 +131,7 @@ test("retry: invalid then valid clears with two calls; invalid twice asks with t
   const b = ctx(["not json", ""]);
   const r = await new Classifier().judge(CALL, b.c);
   assert.deepEqual([r.clear, "cause" in r ? r.cause : null, b.reg.calls.length], [false, "invalid_verdict", 2]);
-  assert.match(r.reason, /the judge verdict was invalid twice \(/);
+  assert.match(r.reason, /the judge verdict was invalid and the one retry of this call was already used \(/);
   const c = ctx(["hang"]);
   assert.equal((await new Classifier().judge(CALL, c.c)).clear, false);
   assert.equal(c.reg.calls.length, 2); // the retry after the timeout
@@ -192,7 +192,7 @@ test("protected check retry: invalid then valid allows with two calls; invalid t
   const b = pctx(["nope", "still nope"]);
   const r = await new ProtectedCache().check(PCALL, b.c);
   assert.deepEqual([r.accepted, r.cause, b.reg.calls.length], ["refuse", "invalid_verdict", 2]);
-  assert.match(r.reason, /the check verdict was invalid twice \(/);
+  assert.match(r.reason, /the check verdict was invalid and the one retry of this call was already used \(/);
   const c = pctx(["hang"]);
   assert.equal((await new ProtectedCache().check(PCALL, c.c)).accepted, "refuse");
   assert.equal(c.reg.calls.length, 2); // the retry after the timeout
