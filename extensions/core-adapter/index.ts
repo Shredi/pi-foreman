@@ -3749,7 +3749,11 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           }
         }
         // the part report of a builder launch with `parts` (worktool.ts): read once here, also for a run launched before a reload (its route says so)
-        if (typeof runId === "string" && !s.isChild) partCheckOf(s, runId);
+        // the foreman sees an open check as its own message beside the completion notice (detached and block launches alike, at every rung; append-only, no system text)
+        if (typeof runId === "string" && !s.isChild) {
+          const partsOpen = partCheckOf(s, runId);
+          if (partsOpen) pi.sendMessage({ customType: "pi-foreman-parts-not-done", content: `pi-foreman: run ${runId.slice(0, 8)} (builder) ${partsLine(partsOpen)}`, display: true }, { triggerTurn: false });
+        }
         // a review run launched before a reload (restored route, no launched roles) that ends not completed: its record is ignored too (T7)
         if (typeof runId === "string" && !s.isChild && !s.launchedRoles.has(runId) && s.ledgerByRun.get(runId)?.review) {
           const status = runEndOf(data)?.status;
@@ -7074,8 +7078,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     const raw = details && typeof details === "object" ? (details as { asyncDir?: unknown }).asyncDir : undefined;
     const asyncDir = typeof raw === "string" ? raw : null;
     const plainText = launchWaitText({ outcome: r.outcome, runId, role: run.role, ms, maxSeconds: cap.seconds, capBy: cap.by, by: r.by, end: r.end, asyncDir });
-    const partsOpen = s.partChecks.get(runId);
-    const text = partsOpen ? `${plainText}\n${partsLine(partsOpen)}` : plainText;
+    const text = plainText;
     const climb = s.ladder.eligible.get(run.role);
     const topClimb = s.ladder.topHandoffs.get(run.role);
     // a steer taken as the run ended is delivered only if it is shown here; otherwise it stays pending

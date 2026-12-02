@@ -105,3 +105,49 @@ test("ladder: an open part check makes a bottom-rung run climb-eligible as stuck
   top.onLaunched("c3", "r3");
   assert.equal(top.onRunEnd(run("r3"), "2"), null);
 });
+
+const partsMessages = (sent: { message: { customType: string; content: string } }[]) => sent.filter((m) => m.message.customType === "pi-foreman-parts-not-done").map((m) => m.message.content);
+
+test("the foreman gets a `parts not done` message at the run end: detach and block mode, at the top rung (no strong rung)", async (t) => {
+  for (const launchWait of ["detach", "block"]) {
+    const sent: { message: { customType: string; content: string }; options: unknown }[] = [];
+    const w = world(t, { ceremony: { default: "standard", launchWait }, sent });
+    const a = await w.adapter("startup");
+    // a block launch holds at the tool result until the run ends: start it, end the run, then let it finish
+    const launched = a.agentLaunch("builder", "build: part 1, part 2, part 3", { parts: 3 });
+    const id = "c1";
+    for (let i = 0; i < 60 && !bindingOf(a.inputOf(id)); i++) await tick(50);
+    const b = bindingOf(a.inputOf(id)) as { launchId: string; workDir: string };
+    writeWork(b.workDir, b.launchId, { parts: [{ n: 1, status: "done" }, { n: 2, status: "not-done" }] });
+    await a.endEvent(endEvent(`run-${id}`));
+    await launched;
+    await tick();
+    const got = partsMessages(sent);
+    assert.equal(got.length, 1, launchWait);
+    assert.match(got[0]!, /parts not done: 2, 3/, launchWait);
+  }
+});
+
+test("a complete part report sends no message", async (t) => {
+  const sent: { message: { customType: string; content: string }; options: unknown }[] = [];
+  const w = world(t, { ceremony: { default: "standard" }, sent });
+  const a = await w.adapter("startup");
+  const r = await a.agentLaunch("builder", "build: part 1, part 2", { parts: 2 });
+  const b = bindingOf(a.inputOf(r.id)) as { launchId: string; workDir: string };
+  writeWork(b.workDir, b.launchId, { parts: done(2) });
+  await a.endEvent(endEvent(`run-${r.id}`));
+  await tick();
+  assert.deepEqual(partsMessages(sent), []);
+});
+
+test("resume after a reload: the run that ends in the new session is part-checked and the foreman is told", async (t) => {
+  const sent: { message: { customType: string; content: string }; options: unknown }[] = [];
+  const w = world(t, { ceremony: { default: "standard" }, sent });
+  const a = await w.adapter("startup");
+  const r = await a.agentLaunch("builder", "build: part 1, part 2, part 3", { parts: 3 });
+  const reloaded = await w.adapter("reload");
+  void a;
+  await reloaded.endEvent(endEvent(`run-${r.id}`));
+  await tick();
+  assert.match(partsMessages(sent).join("\n"), /parts not done: no part report/);
+});
