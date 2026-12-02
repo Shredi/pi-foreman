@@ -183,8 +183,8 @@ export default class ForemanAgents extends View {
       const doc = parseRadarDoc(JSON.stringify(this.manyPrs ? SAMPLE_MANY.radar : SAMPLE.radar));
       this.radar.set("local", { ok: true, tree: buildTree(doc.nodes), nodes: doc.nodes, openPrs: doc.openPrs, openPrsAt: Date.now() - 60000, watch: doc.watch ?? {}, watchSources: doc.watchSources ?? 0, prAuthors: doc.prAuthors ?? [], tried: Date.now() });
     }
-    // The sample sidebar gives the window something to tag: a seen list is written once, when the app home has none.
-    if (this.sample && this.view !== "watch" && !this.manyPrs && !this.readSeen()) guard(() => setShared("pi-foreman.watch-seen", sampleSeen()));
+    // The sample sidebar gives the window something to tag: its seen list is written at every start (the sample's times are relative to the start, so an older list would tag more rows).
+    if (this.sample && this.view !== "watch" && !this.manyPrs) guard(() => setShared("pi-foreman.watch-seen", sampleSeen()));
     this.recs = new Map(); // agent address -> {recs, tried}
     this.childPi = new Set(); // pane-less pi child terminals (set by render), polled for records too
     this.remoteTargets = new Set(); // `<machine>/<t>` of the remote sessions drawn as registry rows (set by render), polled for records too

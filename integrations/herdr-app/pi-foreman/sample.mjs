@@ -145,7 +145,7 @@ export const SAMPLE = {
   },
 };
 
-/** The seen list the sample view starts with (written once by the sidebar copy when the app home has none), so the window shows tags: `{v: 1, entries}`.
+/** The seen list the sample view starts with (written by the sidebar copy at every start), so the window shows tags: `{v: 1, entries}`.
  *  New (no entry): the nightly job, the bot PR 812 and issue #97. Changed: build-docs (seen red earlier, newer run), PR 441 (seen not red, now red) and
  *  issue #88 (older time). Everything else is seen as it is, so it carries no tag. The issues source has its baseline entry. */
 export function sampleSeen(now = Date.now()) {

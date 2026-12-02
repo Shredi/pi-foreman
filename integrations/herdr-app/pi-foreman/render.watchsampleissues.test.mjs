@@ -19,3 +19,12 @@ test("the sample has an issues source with two issues, and its seen list tags ne
     assert.equal(m.bell, 6, "3 new (job, bot PR, issue) and 3 changed (job, PR, issue)");
   } finally { world.props = undefined; }
 });
+
+test("the sample rewrites an older seen list at start, so a restart gives the same tags", () => {
+  world.props = { sample: true }; world.shared = { "pi-foreman.watch-seen": { v: 1, entries: { "w:zuul:acme/service/tox-py313": { t: 1, red: true, last: 1 } } } };
+  try {
+    const m = Object.create(Mod.prototype);
+    m.init({}, { notify() {}, spawn() {}, timer: { every() {} }, sleep: () => new Promise(() => {}) });
+    assert.equal(m.bell, 6);
+  } finally { world.props = undefined; }
+});
