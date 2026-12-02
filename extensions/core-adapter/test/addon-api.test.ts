@@ -1,15 +1,15 @@
 // The add-on API object and its pure parts (addon.ts): the key and its features, the hook list, the launch view, the builder risk file, the review-state copy.
-import { test } from "node:test";
+import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { ADDON_FEATURES, ADDON_KEY, BeforeLaunchHooks, addBuilderRisk, builderRiskFile, createAddonApi, installAddon, launchView, prRiskOf, readBuilderRisk, reviewStateOf } from "../addon.ts";
+import { ADDON_FEATURES, ADDON_KEY, BeforeLaunchHooks, HOOK_DEADLINE_MS, addBuilderRisk, builderRiskFile, createAddonApi, installAddon, launchView, prRiskOf, readBuilderRisk, reviewStateOf } from "../addon.ts";
 import { CORE_KEY, claimCore } from "../registry.ts";
 import type { ReviewRecord } from "../reviews.ts";
 
 const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pf-addon-")));
-process.on("exit", () => fs.rmSync(tmp, { recursive: true, force: true }));
+after(() => fs.rmSync(tmp, { recursive: true, force: true }));
 
 const info = { sessionId: "s1", agent: "builder", tasks: [{ agent: "builder", task: "t" }], cwd: "/w" };
 
@@ -134,4 +134,34 @@ test("review state is a copy of the newest code review of the checkout; plan rev
   assert.deepEqual(records[1].risk, ["security"], "the live record is not exposed");
   assert.equal(reviewStateOf(records, "/repo/z"), null);
   assert.equal(reviewStateOf([], "/repo/a"), null);
+});
+
+test("onBeforeLaunch: any present block key refuses; an empty or non-string reason becomes the default text", async () => {
+  for (const block of ["", "   ", 0, null, false, {}]) {
+    const hooks = new BeforeLaunchHooks();
+    hooks.on(() => ({ block } as unknown as { block: string }));
+    assert.match((await hooks.check(info)) ?? "", /launch blocked by an add-on: addon refused the launch$/, JSON.stringify(block));
+  }
+  const hooks = new BeforeLaunchHooks();
+  hooks.on(() => ({}) as unknown as { block: string });
+  assert.equal(await hooks.check(info), undefined, "no block key: the launch goes");
+});
+
+test("onBeforeLaunch: a hook that never settles blocks the launch with addon_error: hook timed out after the deadline", async () => {
+  const hooks = new BeforeLaunchHooks(30);
+  hooks.on(() => new Promise<never>(() => undefined));
+  const at = Date.now();
+  const r = await hooks.check(info);
+  assert.match(r ?? "", /\[addon_error\].*hook timed out/);
+  assert.ok(Date.now() - at < 5000);
+  assert.equal(HOOK_DEADLINE_MS, 10_000);
+});
+
+test("launch view: a resume is seen with the stored role, resume and runId; an unknown role is still seen; management actions are not", () => {
+  const v = launchView({ action: "resume", id: "run-1", message: "go on" }, "s1", "/w", "builder");
+  assert.deepEqual(v, { sessionId: "s1", action: "resume", agent: "builder", resume: true, runId: "run-1", tasks: [{ agent: "builder", task: "" }], cwd: "/w" });
+  const unknown = launchView({ action: "resume", runId: "run-2" }, "s1", "/w");
+  assert.deepEqual(unknown, { sessionId: "s1", action: "resume", resume: true, runId: "run-2", tasks: [], cwd: "/w" });
+  assert.equal(launchView({ action: "schedule.run", agent: "builder" }, "s1", "/w")?.agent, "builder");
+  for (const action of ["status", "list", "guide", "steer", "stop", "interrupt"]) assert.equal(launchView({ action, agent: "builder", id: "x" }, "s1", "/w"), null, action);
 });

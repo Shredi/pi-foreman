@@ -4632,7 +4632,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     if (event.toolName === "subagent" && launchHooks.size > 0) {
       try {
         const hs = await ensureSession(ctx);
-        const view = launchView(event.input as Record<string, unknown>, hs.id, ctx.cwd);
+        const view = launchView(event.input as Record<string, unknown>, hs.id, ctx.cwd, roundSteps(event.input as Record<string, unknown>, hs.runs)[0]?.[0]);
         if (view) {
           if (view.occasion === "pre-pr" && view.tasks.length === 1) {
             const checkout = await keyOfDir(hs, path.resolve(ctx.cwd, view.cwd));
@@ -5723,7 +5723,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         }
         for (const p of sizedPlans) for (const t of p.probe) s.ladder.probeRisks.add(t);
       }
-      // the builder's risk tags per checkout (builder-risk.json), read at the next `[pre-pr]` launch. Before every record write: a failed write blocks the launch (the catch below) and leaves no record, and a lost tag would understate the risk.
+      // the builder's risk tags per checkout (builder-risk.json), read at the next `[pre-pr]` launch. No check after this point refuses a launch (only an error does, the catch below): a failed write blocks the launch, because a lost tag would understate the risk.
       if (event.toolName === "subagent" && !s.isChild && !isManagementCall(input) && launchRoles(s, input).includes("builder")) {
         for (const e of launchEntries(input)) {
           const tags = e.agent === "builder" ? sized?.entries.get(e)?.risk : null;

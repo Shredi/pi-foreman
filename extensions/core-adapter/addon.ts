@@ -3,6 +3,7 @@
 // risk file, the review-state copy); index.ts wires them to sessions, the PR watches and the tool_call handler.
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { actionOf, resumeTarget } from "./actions.ts";
 import { launchEntries } from "./ladder.ts";
 import { filler, fromJsonText } from "./jsontext.ts";
 import { launchOccasion } from "./occasion.ts";
@@ -18,8 +19,13 @@ export const HEAD_CHANGED_EVENT = "foreman:pr_head_changed";
 /** What `onBeforeLaunch` gets: the launch as the model wrote it, after the same field lift the launch uses. */
 export interface BeforeLaunchInfo {
   sessionId: string;
-  /** The agent of the call, or of its first entry in a tasks or chain launch. */
-  agent: string;
+  /** The agent of the call, or of its first entry in a tasks or chain launch; for a resume the stored role of the resumed run, absent when it cannot be resolved. */
+  agent?: string;
+  /** Set for a `subagent` action that starts a child (`resume`, `schedule.run`, `schedule.run-due`); absent for a plain launch. */
+  action?: string;
+  /** Set (true) for a resume of a stored run; `runId` is that run. */
+  resume?: true;
+  runId?: string;
   /** A reviewer launch's review kind (`item` when it names none). */
   occasion?: string;
   /** The risk tags of the launch; for a `[pre-pr]` launch the harness's own union (builder tags of its checkout plus the launch's field). */
@@ -58,9 +64,20 @@ export interface AddonApi {
   reviewState(input: { sessionId: string; cwd: string }): Promise<ReviewStateView | null>;
 }
 
-/** The registered before-launch hooks. A hook that throws, rejects or answers a block stops the launch. */
+/** How long one before-launch hook may take; a hook that has not answered by then blocks the launch. */
+export const HOOK_DEADLINE_MS = 10_000;
+/** The `subagent` actions that start a child (the others read or manage and are never hooked). */
+const STARTING_ACTIONS: readonly string[] = ["resume", "schedule.run", "schedule.run-due"];
+
+/** The registered before-launch hooks. A hook that throws, rejects, times out or answers a block stops the launch. */
 export class BeforeLaunchHooks {
   private fns = new Set<BeforeLaunchFn>();
+
+  private readonly deadlineMs: number;
+
+  constructor(deadlineMs: number = HOOK_DEADLINE_MS) {
+    this.deadlineMs = deadlineMs;
+  }
 
   on(fn: BeforeLaunchFn): () => void {
     this.fns.add(fn);
@@ -75,10 +92,19 @@ export class BeforeLaunchHooks {
   async check(info: BeforeLaunchInfo): Promise<string | undefined> {
     for (const fn of [...this.fns]) {
       try {
-        const r = await fn(structuredClone(info));
-        if (r && typeof r === "object" && "block" in r && (r as { block?: unknown }).block) {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const late = new Promise<never>((_, rej) => {
+          timer = setTimeout(() => rej(new Error("hook timed out")), this.deadlineMs);
+        });
+        let r: BeforeLaunchResult;
+        try {
+          r = await Promise.race([Promise.resolve(fn(structuredClone(info))), late]);
+        } finally {
+          clearTimeout(timer);
+        }
+        if (r && typeof r === "object" && "block" in r) {
           const why = (r as { block: unknown }).block;
-          return `pi-foreman: launch blocked by an add-on: ${typeof why === "string" ? why : "no reason given"}`;
+          return `pi-foreman: launch blocked by an add-on: ${typeof why === "string" && why.trim() ? why : "addon refused the launch"}`;
         }
       } catch (err) {
         return `pi-foreman: launch refused [addon_error]: a before-launch hook of an add-on failed (${(err as Error)?.message ?? String(err)}); the launch is not started.`;
@@ -91,8 +117,23 @@ export class BeforeLaunchHooks {
 /**
  * The launch view of a `subagent` call: a copy of the input with the misplaced launch fields lifted to the top level (liftSizing; the call itself is
  * never changed). Null when the call names no agent (a management call). `risk` is the launch's own declared field.
+ * An action call that starts a child (resume, schedule.run, schedule.run-due) gets a view with `action` (and for a resume `resume`, `runId`); `role` is the
+ * stored role of a resumed run (undefined when unknown). Every other action gives null.
  */
-export function launchView(input: Record<string, unknown>, sessionId: string, cwd: string): BeforeLaunchInfo | null {
+export function launchView(input: Record<string, unknown>, sessionId: string, cwd: string, role?: string): BeforeLaunchInfo | null {
+  const action = actionOf(input);
+  if (action !== null) {
+    if (!STARTING_ACTIONS.includes(action)) return null;
+    const agent = role ?? (typeof input.agent === "string" && input.agent ? input.agent : undefined);
+    const info: BeforeLaunchInfo = { sessionId, action, tasks: agent ? [{ agent, task: "" }] : [], cwd: typeof input.cwd === "string" && input.cwd ? input.cwd : cwd };
+    if (agent) info.agent = agent;
+    if (action === "resume") {
+      info.resume = true;
+      const id = resumeTarget(input);
+      if (id) info.runId = id;
+    }
+    return info;
+  }
   const copy = JSON.parse(JSON.stringify(input)) as Record<string, unknown>;
   liftSizing(copy);
   const entries = launchEntries(copy).filter((e) => typeof e.agent === "string");

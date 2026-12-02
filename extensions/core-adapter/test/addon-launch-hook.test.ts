@@ -84,3 +84,54 @@ test("a blocked launch leaves the builder budget and pending launches untouched:
   assert.equal(ok.res?.block, undefined);
   assert.equal(rig.trace().slice(b).filter((r) => r.event === "launch_refused").length, 0);
 });
+
+type Counts = { get?: (id: string) => { builders: number; pendingLaunches: number; launches: number } | undefined };
+
+test("a resume of a builder run goes through the hooks with the stored role; blocked, it leaves no builder count, pending launch or launch record", async (t) => {
+  const view: Counts = {};
+  const rig = await r11Rig(t, {}, { deps: { sessionView: view } });
+  const first = { agent: "builder", task: "go" };
+  const l = await rig.launch(first);
+  await rig.started(l.id, first, "run-b1");
+  const read = () => view.get!(rig.sessionId)!;
+  const base = read();
+  const seen: BeforeLaunchInfo[] = [];
+  let answer: { block: string } | undefined = { block: "frozen" };
+  const off = api().onBeforeLaunch((i) => (seen.push(i), answer));
+  const resume = { action: "resume", id: "run-b1", message: "again" };
+  const blocked = await rig.launch(resume);
+  assert.equal(blocked.res?.block, true);
+  assert.match(blocked.res?.reason ?? "", /blocked by an add-on: frozen/);
+  assert.equal(seen.at(-1)?.agent, "builder");
+  assert.equal(seen.at(-1)?.resume, true);
+  assert.equal(seen.at(-1)?.runId, "run-b1");
+  assert.deepEqual(read(), base, "a blocked resume records nothing");
+  answer = undefined;
+  const ok = await rig.launch(resume);
+  assert.equal(ok.res?.block, undefined, String(ok.res?.reason));
+  assert.equal(read().builders, base.builders + 1, "an allowed resume counts as a builder");
+  const n = seen.length;
+  assert.equal((await rig.launch({ action: "status" })).res?.block, undefined);
+  assert.equal(seen.length, n, "a status call is not hooked");
+  off();
+});
+
+test("a resume whose run is unknown still calls the hooks, with no agent", async (t) => {
+  const rig = await r11Rig(t);
+  const seen: BeforeLaunchInfo[] = [];
+  api().onBeforeLaunch((i) => (seen.push(i), { block: "no" }));
+  const { res } = await rig.launch({ action: "resume", id: "run-nope" });
+  assert.equal(res?.block, true);
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].agent, undefined);
+  assert.equal(seen[0].runId, "run-nope");
+});
+
+test("a hook answering an empty block refuses the launch through the adapter", async (t) => {
+  const rig = await r11Rig(t);
+  const off = api().onBeforeLaunch(() => ({ block: "" }));
+  const { res } = await rig.launch({ agent: "builder", task: "go" });
+  assert.equal(res?.block, true);
+  assert.match(res?.reason ?? "", /addon refused the launch/);
+  off();
+});
