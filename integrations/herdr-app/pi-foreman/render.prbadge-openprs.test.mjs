@@ -5,6 +5,7 @@ import { register } from "node:module";
 register("./stubs-hooks.mjs", import.meta.url);
 const stubs = await import("./stubs.mjs");
 const { default: Mod } = await import("./main.js");
+const { asWatch } = await import("./watchhelp.mjs");
 const { parseRadarDoc, buildTree } = await import("./model.js");
 const { sess } = await import("./fixtures.mjs");
 const { world } = stubs;
@@ -40,7 +41,7 @@ const joined = sess("s-agent", "agent-a", {
   waits: [{ id: "pr_watch", kind: "pr", note: "1 pr watch", age_s: 0, left_s: 0, prs: [201] }],
 });
 
-function view(roots, openPrs) {
+function view(roots, openPrs, win = true) {
   world.agents = [{ address: "t5", pane: "p1", space: 1, space_name: "s", status: "idle", focused: false, program: { name: "pi" } }];
   world.terminals = [{ address: "t5", state: "live", foreground: { pid: 7 } }];
   const d = parseRadarDoc(JSON.stringify({ v: 1, openPrsAt: new Date().toISOString(), roots, openPrs }));
@@ -49,7 +50,7 @@ function view(roots, openPrs) {
   m.radar = new Map([["local", { ok: true, tree: buildTree(d.nodes), tried: Date.now(), openPrs: d.openPrs, openPrsAt: Date.now() }]]);
   m.busy = new Map(); m.recs = new Map(); m.childPi = new Set(); m.poll = () => {};
   m.hotCard = null; m.seenChips = new Set();
-  return m;
+  return win ? asWatch(m) : m;
 }
 
 const walk = (el, out = []) => {
@@ -79,6 +80,7 @@ const STATES = [
 ];
 
 const root = view([owner, joined], FEED).render({});
+const sideRoot = view([owner, joined], FEED, false).render({}); // the sidebar: session lines only, no Open PRs section
 
 for (const s of STATES) {
   test(`Open PRs line #${s.n} (${s.label}): badge reads #${s.n}, coloured by its state`, () => {
@@ -109,23 +111,24 @@ test("Open PRs: no badge reads PR #n; each title is the normal foreground and tr
 });
 
 test("a session-card line in the same render reads PR #n with its own badge and a foreground title", () => {
-  const line = sessionLine(root, 201);
+  const line = sessionLine(sideRoot, 201);
   assert.ok(line, "#201 has a session line");
   const badge = walk(line.props.trigger).find(isBadge);
   assert.equal(badge.props.text_color, "#ansi2", "ready: green");
   assert.deepEqual((badge.kids ?? []).filter((k) => typeof k === "string"), ["✓ ", "PR #201"]);
   assert.equal(badge.props.flex_none, true);
   assert.equal(titleOf(line, 201).props.text_color, "#foreground");
-  assert.equal(openLine(root, 201), undefined, "the session's PR is not repeated in Open PRs");
+  assert.equal(openLine(sideRoot, 201), undefined, "the sidebar has no Open PRs section, so the session's PR is not drawn there twice");
+  assert.ok(openLine(root, 201), "the watch window lists #201");
 });
 
 test("the session's plan and status lines are dim while its PR title is the foreground", () => {
-  const show = walk(root).find((e) => /^show:plan:/.test(String(e.props?.id ?? "")));
+  const show = walk(sideRoot).find((e) => /^show:plan:/.test(String(e.props?.id ?? "")));
   assert.ok(show, "the plan line");
   assert.ok(hasKid(show, "📄 plan v3"));
   assert.equal(show.props.text_color, "#dim", "plan line");
-  const status = walk(root).find((e) => (e.kids ?? []).some((k) => typeof k === "string" && k.includes("1 pr watch")));
+  const status = walk(sideRoot).find((e) => (e.kids ?? []).some((k) => typeof k === "string" && k.includes("1 pr watch")));
   assert.ok(status, "the status line");
   assert.equal(status.props.text_color, "#dim", "status line");
-  assert.equal(titleOf(sessionLine(root, 201), 201).props.text_color, "#foreground", "PR title");
+  assert.equal(titleOf(sessionLine(sideRoot, 201), 201).props.text_color, "#foreground", "PR title");
 });

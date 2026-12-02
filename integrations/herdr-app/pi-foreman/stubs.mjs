@@ -53,3 +53,7 @@ export const layout = () => world.layout ?? null;
 export const notify = (n) => { (world.notices ??= []).push(n); return "n1"; };
 // `world.platform` ("macos" | "linux" | "windows") is what window() reports; unset, window() throws like a host without it.
 export const window = () => { if (!world.platform) throw new Error("no window"); return { platform: world.platform }; };
+// The floating window: openOverlay records its spec in `world.overlays`, closeOverlay the id in `world.closed`.
+export const openOverlay = (spec) => { (world.overlays ??= []).push(spec); return "ov1"; };
+export const closeOverlay = (id) => { (world.closed ??= []).push(id); return null; };
+export const nextCommand = () => (world.commands ??= []).length ? Promise.resolve(world.commands.shift()) : new Promise(() => {});

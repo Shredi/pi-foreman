@@ -5,6 +5,7 @@ import { register } from "node:module";
 register("./stubs-hooks.mjs", import.meta.url);
 const stubs = await import("./stubs.mjs");
 const { default: Mod } = await import("./main.js");
+const { asWatch } = await import("./watchhelp.mjs");
 const { parseRadarDoc, buildTree } = await import("./model.js");
 const { sess } = await import("./fixtures.mjs");
 const { world } = stubs;
@@ -65,7 +66,7 @@ const SECTION = (el) => {
 
 test("sample window: Open PRs and every space-group heading share the look: 13 px semibold, label in t.foreground", () => {
   const root = sampleView().render({});
-  const op = walk(root).find(isOpHead);
+  const op = walk(asWatch(sampleView()).render({})).find(isOpHead); // the Open PRs section is in the watch window
   const spaces = walk(root).filter(isSpaceHead);
   assert.ok(op, "the Open PRs heading is drawn");
   assert.ok(spaces.length >= 1, "the sample draws at least one space group");
@@ -79,7 +80,7 @@ test("sample window: Open PRs and every space-group heading share the look: 13 p
 
 test("sample window: Open PRs always has the rule; the first space group has none", () => {
   const root = sampleView().render({});
-  const op = walk(root).find(isOpHead);
+  const op = walk(asWatch(sampleView()).render({})).find(isOpHead);
   assert.equal(op.props.border_t, 1, "Open PRs has a top rule");
   assert.equal(op.props.border_color, "#border");
   assert.equal(op.props.mt, 10, "more space above the rule than a repo group");
@@ -96,7 +97,7 @@ test("two space groups: the first has no rule, a later one has it; Open PRs keep
   assert.equal(spaces[1].props.border_t, 1, "later group: rule");
   assert.equal(spaces[1].props.border_color, "#border");
   assert.equal(spaces[1].props.mt, 10);
-  const op = walk(root).find(isOpHead);
+  const op = walk(asWatch(twoSpaces()).render({})).find(isOpHead);
   assert.equal(op.props.border_t, 1, "Open PRs: rule");
   assert.equal(labelOf(spaces[1], "beta").props.text_color, "#foreground", "space label in t.foreground");
 });
@@ -106,8 +107,9 @@ test("the space label keeps its truncate; the Open PRs age text stays as a secon
   m.radar.get("local").openPrsAt = Date.now() - 120000;
   const root = m.render({});
   const space = walk(root).filter(isSpaceHead)[1];
+  const win = asWatch(m).render({});
   assert.equal(labelOf(space, "beta").props.truncate, true, "space label truncates");
-  const op = walk(root).find(isOpHead);
+  const op = walk(win).find(isOpHead);
   assert.ok(texts(op).includes("Open PRs"));
   assert.ok(op.kids.length >= 2, "the age element is a child of the Open PRs heading");
 });

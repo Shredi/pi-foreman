@@ -5,6 +5,7 @@ import { register } from "node:module";
 register("./stubs-hooks.mjs", import.meta.url);
 await import("./stubs.mjs");
 const { default: Mod } = await import("./main.js");
+const { asWatch } = await import("./watchhelp.mjs");
 const { parseRadarDoc, buildTree, prCard, prDotState, enrichPrs, jobOf } = await import("./model.js");
 
 // Shape of `foreman radar --json` openPrs[] / session dots, with neutral owner/repo data.
@@ -51,7 +52,7 @@ function mod(doc = REAL) {
   m.changed = {}; m.feed = []; m.folded = new Set();
   m.radar = new Map([["local", { ok: true, tree: buildTree(d.nodes), tried: Date.now(), openPrs: d.openPrs, openPrsAt: Date.now() }]]);
   m.busy = new Map(); m.recs = new Map(); m.childPi = new Set(); m.poll = () => {};
-  return m;
+  return asWatch(m);
 }
 
 test("real feed: object checks parse to named jobs", () => {

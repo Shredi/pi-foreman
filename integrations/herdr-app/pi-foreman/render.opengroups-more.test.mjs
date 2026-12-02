@@ -5,6 +5,7 @@ import { register } from "node:module";
 register("./stubs-hooks.mjs", import.meta.url);
 const stubs = await import("./stubs.mjs");
 const { default: Mod } = await import("./main.js");
+const { asWatch } = await import("./watchhelp.mjs");
 const { parseRadarDoc } = await import("./model.js");
 
 const FAIL = [{ n: "build", state: "ok" }, { n: "lint", state: "fail" }];
@@ -31,7 +32,7 @@ function mod(doc) {
   m.radar = new Map([["local", { ok: true, tree: doc.nodes, openPrs: doc.openPrs, openPrsAt: Date.now(), tried: Date.now() }]]);
   m.busy = new Map(); m.recs = new Map(); m.childPi = new Set(); m.poll = () => {};
   m.hotCard = null; m.seenChips = new Set();
-  return m;
+  return asWatch(m);
 }
 const walk = (el, out = []) => {
   if (!el || typeof el !== "object") return out;

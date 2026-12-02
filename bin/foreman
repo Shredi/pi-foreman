@@ -1,5 +1,5 @@
 #!/bin/sh
-# pi-foreman: `foreman setup|update-check|retro|sync|session|radar|config|bench|findings|close|worktree|machine|dialogs|prs|pages|rounds|doctor|reports|pane-resume|features|knowledge|test-run [args]` -> scripts/foreman_<name>.py (features, knowledge, test-run: .mjs; test-run runs any command behind the machine-wide test lock: `foreman test-run [--detach] [--targeted|--light] -- <cmd>`, `--wait <id>`, `--stop <id>`). reports takes list|show|set|expire|import|migrate (import: a session reports.jsonl; migrate: old backlog import).
+# pi-foreman: `foreman setup|update-check|retro|sync|session|radar|config|bench|findings|close|worktree|machine|dialogs|prs|watch|pages|rounds|doctor|reports|pane-resume|features|knowledge|test-run [args]` -> scripts/foreman_<name>.py (features, knowledge, test-run: .mjs; test-run runs any command behind the machine-wide test lock: `foreman test-run [--detach] [--targeted|--light] -- <cmd>`, `--wait <id>`, `--stop <id>`). reports takes list|show|set|expire|import|migrate (import: a session reports.jsonl; migrate: old backlog import).
 # native Windows path under MSYS (node and python get `C:/...`, not `/c/...`): pwd -W, then cygpath -m, then pwd
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && { pwd -W 2>/dev/null || cygpath -m "$(pwd)" 2>/dev/null || pwd; })
 sub="${1:-}"
@@ -7,7 +7,7 @@ sub="${1:-}"
 # PI_FOREMAN_SHELL_PATH, always overwriting an inherited value; the command removes it from the env Pi gets
 if [ "$sub" = "pane-resume" ]; then PI_FOREMAN_SHELL_PATH="$PATH"; export PI_FOREMAN_SHELL_PATH; fi
 # a GUI app's PATH has no nvm node: the Node of the last Pi session (extensions/core-adapter/nodepath.ts) joins PATH for the Node subcommands
-case "$sub" in setup|dialogs|prs|rounds|doctor|reports|pane-resume|features|knowledge|test-run)
+case "$sub" in setup|dialogs|prs|watch|rounds|doctor|reports|pane-resume|features|knowledge|test-run)
     if ! command -v node >/dev/null 2>&1; then
         nrec="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/pi-foreman/state/node-path"
         nbin=""
@@ -48,6 +48,14 @@ if [ "$sub" = "prs" ]; then
         exit 1
     fi
     exec node --no-warnings --experimental-strip-types "$here/../extensions/core-adapter/prs-cli.ts" "$@"
+fi
+if [ "$sub" = "watch" ]; then
+    shift
+    if ! node -e 'const [a,b]=process.versions.node.split(".").map(Number);process.exit(a>22||(a===22&&b>=6)?0:1)' 2>/dev/null; then
+        echo "foreman watch needs Node >= 22.6 (--experimental-strip-types)" >&2
+        exit 1
+    fi
+    exec node --no-warnings --experimental-strip-types "$here/../extensions/core-adapter/watch-cli.ts" "$@"
 fi
 if [ "$sub" = "pages" ]; then
     shift
@@ -116,7 +124,7 @@ case "$sub" in
     worktree) script="$here/../scripts/foreman_worktree.py" ;;
     machine) script="$here/../scripts/foreman_session.py"; set -- machine "$@" ;; # `foreman machine setup <name>` is a session verb
     *) case "$sub" in backlog) echo "foreman backlog is retired: use foreman reports (list|show|set|expire|migrate)" >&2; exit 2 ;; esac
-       echo "usage: foreman setup|update-check|retro|sync|session|radar|config|bench|findings|close|worktree|machine|dialogs|prs|pages|rounds|doctor|reports|pane-resume|features|knowledge|test-run [args]" >&2; exit 2 ;;
+       echo "usage: foreman setup|update-check|retro|sync|session|radar|config|bench|findings|close|worktree|machine|dialogs|prs|watch|pages|rounds|doctor|reports|pane-resume|features|knowledge|test-run [args]" >&2; exit 2 ;;
 esac
 shift
 py="${PI_FOREMAN_PYTHON:-}"
