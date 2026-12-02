@@ -36,6 +36,18 @@ for (const slow of [5000, 8000, 9900]) {
       assert.ok(max < TTL_MS, `session ${i}: largest report gap ${max} ms with a ${slow} ms run`);
       const sg = c.stampAt.slice(1).map((t, k) => t - c.stampAt[k]!);
       assert.ok(Math.max(...sg) < TTL_MS, `session ${i}: largest stamp gap ${Math.max(...sg)} ms`);
+      assert.ok(c.maxRunning <= 1, `session ${i}: ${c.maxRunning} runs at once`);
     }
   });
 }
+
+test("unparsable output from an event-started run while the cached answer is still valid: the cache is dropped, so no stamp and no re-send of the old row follow", async () => {
+  const { counts } = await replay(SidebarLive, { sessions: 3, working: 0, seconds: 40, requestAt: [2], pythonAt: (n) => (n === 1 ? undefined : { ms: 20, out: "not json" }) });
+  for (const [i, c] of counts.entries()) {
+    const garbageAt = 1_000_000 + 2000 + 20; // the request at 2 s starts the run, which answers 20 ms later
+    assert.equal(c.spawns >= 2, true, `session ${i}: the event never started a run`);
+    assert.ok(c.stampAt.length > 0, `session ${i}: no stamp from the good answer`);
+    assert.ok(Math.max(...c.stampAt) <= garbageAt, `session ${i}: a stamp ${Math.max(...c.stampAt) - garbageAt} ms after the garbage, from the cache`);
+    assert.ok(Math.max(...c.at) <= garbageAt, `session ${i}: a re-send ${Math.max(...c.at) - garbageAt} ms after the garbage, of the old row`);
+  }
+});

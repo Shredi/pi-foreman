@@ -12,6 +12,8 @@ export interface Counts {
   at: number[];
   /** Times of every stamp write. */
   stampAt: number[];
+  /** Most Python runs of this session in flight at once (`push` started, `done` not yet called). */
+  maxRunning: number;
 }
 
 type Ctor = new (d: SidebarDeps) => { start(): void; request(): void; stop(): void };
@@ -48,17 +50,24 @@ export async function replay(SidebarLive: Ctor, o: ReplayOpts = {}): Promise<{ c
   let disk = "d0";
   try {
     for (let i = 0; i < n; i++) {
-      const c: Counts = { reports: 0, spawns: 0, diskSeen: new Map(), at: [], stampAt: [] };
+      const c: Counts = { reports: 0, spawns: 0, diskSeen: new Map(), at: [], stampAt: [], maxRunning: 0 };
       counts.push(c);
       const isWorking = i < working;
+      let running = 0;
       const s = new SidebarLive({
         pane: `w1:p${i}`,
         sessionId: `s${i}`,
         agentDir: "/a",
         symbols: "unicode",
-        push: (args, done) => {
-          if (args.includes("--final")) return done();
+        push: (args, done0) => {
+          if (args.includes("--final")) return done0();
           c.spawns++;
+          running++;
+          c.maxRunning = Math.max(c.maxRunning, running);
+          const done = (out?: string) => {
+            running--;
+            done0(out);
+          };
           const d = disk; // Python reads the disk when it starts
           const run = (o.pythonMs ?? 20) + ((c.spawns * 7919 + i * 31) % 100) / 100 * (o.jitterMs ?? 0);
           const over = o.pythonAt?.(c.spawns);
