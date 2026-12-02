@@ -41,9 +41,9 @@ class SearchableTest(unittest.TestCase):
 
     def test_builder_default_moves_the_move_and_copy_tools_to_searchable(self):
         cfg = self.load()["config"]
-        self.assertEqual(cfg["roles"]["builder"]["searchable"], ["foreman_move", "foreman_copy"])
+        self.assertEqual(cfg["roles"]["builder"]["searchable"], ["foreman_move", "foreman_copy", "test_run"])
         self.assertNotIn("foreman_move", cfg["roles"]["builder"]["tools"])
-        self.assertNotIn("searchable", cfg["roles"]["reviewer"])
+        self.assertEqual(cfg["roles"]["reviewer"]["searchable"], ["test_run"])
 
     def test_allowlist_is_tools_plus_searchable(self):
         cfg = self.load()["config"]
@@ -78,8 +78,10 @@ class SearchableTest(unittest.TestCase):
         self.assertEqual(res["config"]["roles"]["builder"]["searchable"], ["foreman_move"])
 
     def test_project_cannot_add_searchable_to_a_role_without_it(self):
+        res = self.load(project={"roles": {"explorer": {"searchable": ["example_tool"]}}})
+        self.assertNotIn("searchable", res["config"]["roles"]["explorer"])
         res = self.load(project={"roles": {"reviewer": {"searchable": ["example_tool"]}}})
-        self.assertNotIn("searchable", res["config"]["roles"]["reviewer"])
+        self.assertEqual(res["config"]["roles"]["reviewer"]["searchable"], [])
 
     def test_project_cannot_move_a_tool_into_searchable_from_tools(self):
         res = self.load(project={"roles": {"builder": {"searchable": ["bash"]}}})

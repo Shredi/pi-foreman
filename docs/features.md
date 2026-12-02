@@ -868,7 +868,7 @@ No config key.
 
 | Key | Default | Layer |
 |---|---|---|
-| `tools.deferred` | `["fusion_*", "bg_delegate", "bg_run_pi_attested", "bg_result", "bg_kill", "foreman_session_open", "foreman_reports", "foreman_dialogs", "foreman_script", "foreman_worktree_remove", "foreman_move", "foreman_copy", "pr_comments", "plan_mode_question", "plan_mode_complete"]` | tighten-only (entries are added, never removed) |
+| `tools.deferred` | `["fusion_*", "bg_delegate", "bg_run_pi_attested", "bg_result", "bg_kill", "foreman_session_open", "foreman_reports", "foreman_dialogs", "foreman_script", "foreman_worktree_remove", "foreman_move", "foreman_copy", "pr_comments", "test_run", "plan_mode_question", "plan_mode_complete"]` | tighten-only (entries are added, never removed) |
 
 ### skill-visibility
 
@@ -876,7 +876,7 @@ No config key.
 
 | Key | Default | Layer |
 |---|---|---|
-| `roles.<x>.searchable` | `builder`: `["foreman_move", "foreman_copy"]` | tighten-only (can only narrow the list) |
+| `roles.<x>.searchable` | `builder`: `["foreman_move", "foreman_copy", "test_run"]`, `reviewer`: `["test_run"]` | tighten-only (can only narrow the list) |
 | `skills.visible` | `[]` | not in project/session (it hides every other skill: user or overlay config only) |
 | `skills.hidden` | `["pi-subagents", "pi-intercom", "council-mode", "skill-authoring"]` | tighten-only (entries are added, never removed) |
 

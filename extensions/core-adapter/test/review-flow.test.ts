@@ -179,7 +179,9 @@ test("H4 pin: the reviewer role has a shell and the write tool (no edit); the ga
   for (const [role, want] of Object.entries(wants)) {
     assert.deepEqual(defaults.roles[role].tools, want, role);
     const front = fs.readFileSync(path.join(PKG, "agents", `${role}.md`), "utf8").split(/^---$/m)[1];
-    assert.deepEqual(/^tools:\s*(.*)$/m.exec(front)?.[1].split(/,\s*/), want, role);
+    // the frontmatter also lists the searchable test_run tool (defaults roles.<role>.searchable)
+    assert.deepEqual(defaults.roles[role].searchable, ["test_run"], role);
+    assert.deepEqual(/^tools:\s*(.*)$/m.exec(front)?.[1].split(/,\s*/), [...want, "test_run"], role);
     assert.equal(want.includes("edit"), false, role);
   }
 });
