@@ -121,7 +121,7 @@ test("cache key: a clear under task A is not reused under task B, and is under A
   assert.equal(r.reg.calls.length, 3);
 });
 
-test("retry: invalid then valid clears with two calls; invalid twice asks with two calls; a timeout or provider error is one call", async () => {
+test("retry: invalid then valid clears with two calls; invalid twice asks with two calls; a timeout is retried once, then refused; a provider error is one call", async () => {
   const a = ctx(["not json", V("clear")]);
   assert.equal((await new Classifier().judge(CALL, a.c)).clear, true);
   assert.equal(a.reg.calls.length, 2);
@@ -134,7 +134,7 @@ test("retry: invalid then valid clears with two calls; invalid twice asks with t
   assert.match(r.reason, /the judge verdict was invalid twice \(/);
   const c = ctx(["hang"]);
   assert.equal((await new Classifier().judge(CALL, c.c)).clear, false);
-  assert.equal(c.reg.calls.length, 1);
+  assert.equal(c.reg.calls.length, 2); // the retry after the timeout
   const d = ctx([new Error("boom")]);
   assert.equal((await new Classifier().judge(CALL, d.c)).clear, false);
   assert.equal(d.reg.calls.length, 1);
@@ -185,7 +185,7 @@ test("protected check: the cut and the cache key (a read allow under task A is n
   assert.equal(reg.calls.length, 2);
 });
 
-test("protected check retry: invalid then valid allows with two calls; invalid twice refuses; a timeout is one call", async () => {
+test("protected check retry: invalid then valid allows with two calls; invalid twice refuses; a timeout is retried once, then refused", async () => {
   const a = pctx(["nope", PV()]);
   assert.equal((await new ProtectedCache().check(PCALL, a.c)).accepted, "allow");
   assert.equal(a.reg.calls.length, 2);
@@ -195,7 +195,7 @@ test("protected check retry: invalid then valid allows with two calls; invalid t
   assert.match(r.reason, /the check verdict was invalid twice \(/);
   const c = pctx(["hang"]);
   assert.equal((await new ProtectedCache().check(PCALL, c.c)).accepted, "refuse");
-  assert.equal(c.reg.calls.length, 1);
+  assert.equal(c.reg.calls.length, 2); // the retry after the timeout
 });
 
 // ------------------------------------------------------------------ judgecontext helpers
