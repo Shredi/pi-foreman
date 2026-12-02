@@ -503,6 +503,7 @@
                 "additionalProperties": false,
                 "properties": {
                   "command": { "type": "string", "minLength": 1, "description": "One command line, split like a POSIX shell, no shell runs. The program must lie outside the agent folder." },
+                  "kind": { "type": "string", "enum": ["jobs", "issues"], "description": "What the source lists (default jobs): `jobs` are CI items, only failing ones count for the bell and the window shows them under CI failures; `issues` are issues, counted when new or updated after your first look at the source and shown in the Issues section." },
                   "seconds": { "type": "integer", "minimum": 60, "description": "Seconds between two runs of this source (default 300, minimum 60)." },
                   "timeoutSeconds": { "type": "integer", "minimum": 5, "maximum": 120, "description": "Seconds before the run is stopped (default 30)." },
                   "include": { "type": "array", "items": { "type": "string", "minLength": 1, "maxLength": 200 }, "maxItems": 50, "description": "Globs (* and ?, case-insensitive) over the job name, else the title; empty keeps all." },
