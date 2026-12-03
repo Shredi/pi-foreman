@@ -1,0 +1,64 @@
+// D302: the permission judge reads the bound ledger fresh at each judge call (owner session and child), shows it in the request, and a changed ledger never replays an earlier verdict.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { Classifier, judgeRequestText } from "../classifier.ts";
+import type { ClassifierCtx, JudgeCall } from "../classifier.ts";
+import { markerPath } from "../marker.ts";
+import { r11Rig } from "./_r11rig.ts";
+
+const config = { providers: { fake: { review: { model: "m" }, roles: { explorer: { model: "fake/e" }, builder: { model: "fake/b" }, reviewer: { model: "fake/r" } } } }, presence: { enabled: false } };
+const REMOTE = "ssh host.example.net 'systemctl restart example'";
+const CLEAR = JSON.stringify({ verdict: "clear", reason: "ok" });
+
+function judge() {
+  const prompts: string[] = [];
+  const registry = { find: () => ({ id: "m" }), getProviderAuthStatus: () => ({ configured: false }), complete: async (_m: unknown, req: { messages: { content: string }[] }) => { prompts.push(req.messages[0].content); return { content: [{ type: "text", text: CLEAR }], stopReason: "stop", usage: { input: 1, output: 1 } }; } };
+  return { prompts, registry };
+}
+
+function bindLedger(r: { agentDir: string; project: string; sessionId: string }, body: string): string {
+  const file = path.join(r.project, ".workflow", "LEDGER-d302.md");
+  fs.writeFileSync(file, body);
+  const dir = path.join(r.agentDir, "pi-foreman", "state");
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(markerPath(dir, r.sessionId), JSON.stringify({ ledger: file }));
+  return file;
+}
+
+for (const child of [false, true]) {
+  test(`${child ? "child" : "owner"}: a STOP note replaced before the next judge call reaches the judge as the current note`, async (t) => {
+    const j = judge();
+    const r = await r11Rig(t, {}, { child, ctx: { hasUI: false, modelRegistry: j.registry }, config });
+    const file = bindLedger(r, "# Round\n- [ ] 1. STOP: do not restart anything on host.example.net\n");
+    await r.call("bash", { command: REMOTE });
+    assert.equal(j.prompts.length, 1);
+    assert.match(j.prompts[0], /STOP: do not restart anything/);
+    fs.writeFileSync(file, "# Round\n- [ ] 1. STOP lifted: restarts on host.example.net are fine\n");
+    await r.call("bash", { command: REMOTE });
+    assert.equal(j.prompts.length, 2, "the changed ledger is a new judge call, not a replayed verdict");
+    assert.match(j.prompts[1], /STOP lifted/);
+    assert.doesNotMatch(j.prompts[1], /do not restart anything/);
+  });
+}
+
+test("the judge request names the ledger section only when a ledger text is given, capped at 800 characters", () => {
+  const call: JudgeCall = { tool: "bash", payload: "x", reason: "danger-remote: r", kind: "owner", role: "foreman", cwd: "/w", worktree: "/w", defaultBranch: null };
+  assert.doesNotMatch(judgeRequestText(call, "n"), /bound ledger/);
+  const text = judgeRequestText({ ...call, ledger: "A".repeat(2000) }, "n");
+  assert.match(text, /## The bound ledger, read just now/);
+  assert.equal(/A+/.exec(text.split("BEGIN DATA LEDGER n")[1])![0].length, 800);
+});
+
+test("the cache key holds the ledger: a clear for one ledger text is not reused for another", async () => {
+  const j = judge();
+  const c: ClassifierCtx = { registry: j.registry as never, config, provider: "fake", log: { file: "", record: () => "id" }, timeoutMs: 200 };
+  const call: JudgeCall = { tool: "bash", payload: "x", reason: "danger-remote: r", kind: "owner", role: "foreman", cwd: "/w", worktree: "/w", defaultBranch: null };
+  const k = new Classifier();
+  await k.judge({ ...call, ledger: "- [ ] 1. STOP" }, c);
+  await k.judge({ ...call, ledger: "- [ ] 1. STOP" }, c);
+  assert.equal(j.prompts.length, 1);
+  await k.judge({ ...call, ledger: "- [ ] 1. STOP lifted" }, c);
+  assert.equal(j.prompts.length, 2);
+});
