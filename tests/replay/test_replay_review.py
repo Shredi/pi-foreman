@@ -30,8 +30,11 @@ class TestModelReview(ReplayCase):
         providers = {PROVIDER_A: {"review": review}}
         if b_without_review:
             providers[PROVIDER_B] = {"review": {"model": None}}  # provider_map gives every provider a review model; this one has none
+        config = {"providers": providers}
+        if timeout_ms:
+            config["gate"] = {"reviewTimeoutMs": timeout_ms}  # gate.reviewTimeoutMs is the timeout the judge uses (classifierTarget)
         rig = self.rig("review-" + kind, load_fixture("review"), providers=(PROVIDER_A, PROVIDER_B),
-                       config={"providers": providers})
+                       config=config)
         return rig
 
     def ask(self, pi, tag="r1"):
