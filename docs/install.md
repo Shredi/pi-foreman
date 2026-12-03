@@ -13,14 +13,14 @@ Install the prerequisites first, then Pi (the version range is the one setup che
 ```sh
 # macOS
 brew install node python@3.13 git
-npm install -g @earendil-works/pi-coding-agent@1.7
+npm install -g @earendil-works/pi-coding-agent@1.8
 ```
 
 ```sh
 # Linux: Debian 13 or Ubuntu 25.04 and later (their python3 is 3.13)
 sudo apt-get update && sudo apt-get install -y curl git python3
 curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash - && sudo apt-get install -y nodejs
-sudo npm install -g @earendil-works/pi-coding-agent@1.7
+sudo npm install -g @earendil-works/pi-coding-agent@1.8
 ```
 
 ```powershell
@@ -33,7 +33,7 @@ winget install Python.Python.3.13
 Open a new terminal, then:
 
 ```powershell
-npm install -g @earendil-works/pi-coding-agent@1.7
+npm install -g @earendil-works/pi-coding-agent@1.8
 ```
 
 On another Linux distribution, install Node 22.19+, Python 3.13+ and git with its package manager, then the Pi line.
