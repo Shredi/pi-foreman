@@ -24,7 +24,8 @@ console.log(JSON.stringify({ wins }));
 process.exit(0);
 `;
 
-test("several processes dropping the same tickets: one winner per ticket, nothing left behind", { timeout: 30_000 }, async () => {
+test("several processes dropping the same tickets: one winner per ticket, nothing left behind", { timeout: 30_000 }, async (t) => {
+  let kids = [];
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pf-drop-")));
   try {
     const q = path.join(dir, "q");
@@ -33,8 +34,8 @@ test("several processes dropping the same tickets: one winner per ticket, nothin
     for (const n of names) fs.writeFileSync(path.join(q, n), "{}");
     const list = path.join(dir, "names.json");
     fs.writeFileSync(list, JSON.stringify(names));
-    const kids = Array.from({ length: 4 }, () => {
-      const c = spawn(process.execPath, ["--input-type=module", "-e", CHILD, SCRIPT, q, list], { stdio: ["pipe", "pipe", "inherit"] });
+    kids = Array.from({ length: 4 }, () => {
+      const c = spawn(process.execPath, ["--input-type=module", "-e", CHILD, SCRIPT, q, list], { signal: t.signal, stdio: ["pipe", "pipe", "inherit"] });
       let out = "";
       c.stdout.on("data", (d) => (out += d));
       const ready = new Promise((resolve, reject) => {
@@ -58,6 +59,7 @@ test("several processes dropping the same tickets: one winner per ticket, nothin
     );
     assert.deepEqual(fs.readdirSync(q), []);
   } finally {
+    for (const k of kids) if (k.c.exitCode === null && k.c.signalCode === null) k.c.kill();
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
   }
 });
