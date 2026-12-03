@@ -256,7 +256,25 @@ export async function selfFinish(d: SelfFinishDeps, n: number): Promise<SelfFini
   if (typeof out.remoteBranch === "string") lines.push(`kept: remote branch ${branch} (enable delete head branch on merge)`);
   const cleanup = path.join(d.handoff, CLEANUP_FILE);
   lines.push(`cleanup: worktree ${target} and branch ${branch} are removed after this session exits (result: ${cleanup})`);
-  return { lines, spawn: () => d.spawnCleanup([...common, "--exempt-workflow", "--wait-pid", String(d.pid), "--out", cleanup]), keepResult: (file) => keepResult(file, target, d.handoff) };
+  return { lines, spawn: () => d.spawnCleanup([...common, "--exempt-workflow", "--wait-pid", String(d.pid), "--out", cleanup]), keepResult: (file) => keepResult(file, target, d.handoff), refreshArchive: (file) => refreshArchive(file, target, archive) };
+}
+
+/**
+ * The close's own result file (inside `<target>/.workflow/`) after it was appended to: copied over its copy in the `.workflow/` archive, so the
+ * archive holds the final bytes. Any other file, a link, or a destination that is a link: left alone.
+ */
+export function refreshArchive(file: string, target: string, archive: string): void {
+  const wf = path.join(target, ".workflow");
+  if (!isInside(pathKey(file), pathKey(wf)) || pathKey(file) === pathKey(wf)) return;
+  if (!fs.lstatSync(file).isFile()) return;
+  const dest = path.join(archive, path.relative(pathKey(wf), pathKey(file)));
+  try {
+    if (fs.lstatSync(dest).isSymbolicLink()) return;
+  } catch {
+    // no copy yet
+  }
+  fs.mkdirSync(path.dirname(dest), { recursive: true });
+  fs.copyFileSync(file, dest);
 }
 
 /**

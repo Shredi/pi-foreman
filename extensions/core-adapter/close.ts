@@ -249,6 +249,8 @@ export interface SelfFinish {
   spawn?: () => void;
   /** With `spawn`: the path to name instead of `file` after the cleanup removes the worktree (a copy kept outside it); throws when the copy fails. */
   keepResult?: (file: string) => string;
+  /** With `spawn`: copies the result file into the `.workflow/` archive again after the cleanup text was appended, so the archive holds its final form. */
+  refreshArchive?: (file: string) => void;
 }
 
 /** The parts of `<state>/sessions/<sid>/close.json` the close flow uses (scripts/foreman_close.py). */
@@ -648,6 +650,11 @@ export class CloseFlow {
         this.d.appendResult?.(req.file, `\n## Merge cleanup\n\n${fin.lines.join("\n")}\n`);
       } catch {
         // the lines still go to the parent
+      }
+      try {
+        fin.refreshArchive?.(req.file); // the archive was taken before the append above
+      } catch {
+        // best effort: the archive keeps the earlier copy
       }
       this.d.notify(fin.lines.join("\n"), spawn ? "info" : "warning");
       if (spawn && fin.keepResult) {
