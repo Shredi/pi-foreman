@@ -95,6 +95,20 @@ function nextTraceN(dir: string): number {
   return n + 1;
 }
 
+/** The next free trace file path of the state dir. */
+const nextTraceFile = (dir: string): string => path.join(dir, `gate-ask-${nextTraceN(dir)}.txt`);
+
+/** Write the full text to `file`; its path, or undefined when the write failed. */
+function writeTrace(payload: string, stateDir: string, file: string): string | undefined {
+  try {
+    fs.mkdirSync(stateDir, { recursive: true });
+    fs.writeFileSync(file, payload, { encoding: "utf8", mode: 0o600 });
+    return file;
+  } catch {
+    return undefined;
+  }
+}
+
 /** A line over LINE_MAX_CHARS shown as its first LINE_HEAD_CHARS and last LINE_TAIL_CHARS characters around the count of what is hidden. */
 function clipLine(line: string): { text: string; cut: boolean } {
   const chars = Array.from(line);
@@ -111,16 +125,7 @@ export function commandDisplay(payload: string, stateDir?: string): { text: stri
   const clipped = kept.map(clipLine);
   const charsCut = clipped.some((l) => l.cut);
   if (!linesCut && !charsCut) return { text: printable(payload) };
-  let file: string | undefined;
-  if (stateDir) {
-    try {
-      fs.mkdirSync(stateDir, { recursive: true });
-      file = path.join(stateDir, `gate-ask-${nextTraceN(stateDir)}.txt`);
-      fs.writeFileSync(file, payload, { encoding: "utf8", mode: 0o600 });
-    } catch {
-      file = undefined;
-    }
-  }
+  const file = stateDir ? writeTrace(payload, stateDir, nextTraceFile(stateDir)) : undefined;
   const lines = clipped.map((l) => l.text);
   if (linesCut) {
     const omitted = all.length - HEAD_LINES - TAIL_LINES;
@@ -165,16 +170,23 @@ export async function askOwner(a: OwnerAsk, d: OwnerDeps): Promise<OwnerAnswer> 
   }
 }
 
-/** The title as the selector's blocks: the lines above the command as the summary, the command as the detail (cut from its end first); the marker names the trace file when one holds the full text. */
-function askParts(a: OwnerAsk, shown: { text: string; file?: string }): DialogParts {
-  return { summary: ownerHeader(a).slice(1), facts: [], links: [], detail: ["", ...shown.text.split("\n")], answers: [], ...(shown.file ? { link: shown.file } : {}), what: "full text" };
+/** The title as the selector's blocks: the lines above the command are the detail (cut first, from their end); the command is the tail (cut last, from its head, so its end stays). A cut command is in a trace file: the one of commandDisplay, else one written when the fit hides a line. */
+function askParts(a: OwnerAsk, shown: { text: string; file?: string }, payload: string, stateDir?: string): DialogParts {
+  let tailFile: DialogParts["tailFile"];
+  if (shown.file) tailFile = { path: shown.file, write: () => true };
+  else if (stateDir) {
+    const target = nextTraceFile(stateDir);
+    let done: boolean | undefined;
+    tailFile = { path: target, write: () => (done ??= writeTrace(payload, stateDir, target) !== undefined) };
+  }
+  return { summary: [], facts: [], links: [], detail: ownerHeader(a).slice(1), tail: ["", ...shown.text.split("\n")], answers: [], ...(tailFile ? { tailFile } : {}), what: "full command" };
 }
 
 async function dialog(d: OwnerDeps, title: string, signal: AbortSignal, a: OwnerAsk, shown: { text: string; file?: string }): Promise<OwnerAnswer> {
   const { ui } = d;
   // the TUI draws the same title through the fitting selector (the options, their order and the preselection are the same); rpc and no `custom` keep `select`
   const choice = dialogStyle(ui as never, d.mode)
-    ? await customSelect(ui as never, ownerHeader(a)[0], askParts(a, shown), [...DIALOG_OPTIONS], "permission", signal)
+    ? await customSelect(ui as never, ownerHeader(a)[0], askParts(a, shown, a.payload, d.stateDir), [...DIALOG_OPTIONS], "question", signal)
     : await ui.select(title, [...DIALOG_OPTIONS], { signal });
   if (choice === "allow once") return { allow: true, how: "once", notes: [] };
   if (choice === "deny with comment") {

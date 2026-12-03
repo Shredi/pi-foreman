@@ -36,7 +36,7 @@ test("a 12-line command in a 24-row pane keeps the three options and the hint, a
   assert.ok(seen[0].lines <= 24 - 5, `${seen[0].lines} rows`);
   for (const o of DIALOG_OPTIONS) assert.ok(seen[0].text.includes(o), o);
   assert.match(seen[0].text, /navigate/);
-  assert.match(seen[0].text, /… \d+ more lines/);
+  assert.match(seen[0].text, /… \d+ earlier lines/);
   assert.match(seen[0].text, /pi-foreman: bash asks/);
 });
 
@@ -56,4 +56,36 @@ test("escape is a dismissal; rpc keeps the plain select", async () => {
   const plain = { select: async (t: string) => ((titled = t), "allow once"), input: async () => "", notify: () => undefined, theme, custom: () => { throw new Error("no custom in rpc"); } } as never;
   assert.equal((await askOwner(ask, { ui: plain, mode: "rpc" })).allow, true);
   assert.match(titled, /^pi-foreman: bash asks\ncause: danger-x: reason\ncwd: \/work\n\necho line-1/);
+});
+
+test("a 12-line command in 30 rows with a child and a classifier keeps its last line; the marker names a file holding the whole command", async () => {
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gate-fit-"));
+  const payload = [...Array.from({ length: 11 }, (_, i) => `echo safe-${i}`), "rm -rf /tmp/DANGER-TAIL"].join("\n");
+  const a: OwnerAsk = { tool: "bash", payload, cwd: "/work", cause: "danger-x: reason", classifierReason: "the judge doubts it", child: { role: "builder", run: "r1" } };
+  const { ui, seen } = tuiUi(30, (c) => c.handleInput("\r"));
+  await askOwner(a, { ui, mode: "tui", stateDir: dir });
+  const text = seen[0].text;
+  assert.ok(seen[0].lines <= 25, `${seen[0].lines} rows`);
+  assert.match(text, /rm -rf \/tmp\/DANGER-TAIL/);
+  for (const o of DIALOG_OPTIONS) assert.ok(text.includes(o), o);
+  const m = /earlier lines, full command:\s*(\/\S*?gate-ask-\d+\.txt)/.exec(text.replace(/\s*\n\s*/g, ""));
+  assert.ok(m, JSON.stringify(text));
+  assert.equal(fs.readFileSync(m![1], "utf8"), payload);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test("a short command is drawn whole, with no marker and no trace file", async () => {
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gate-fit-"));
+  const { ui, seen } = tuiUi(60, (c) => c.handleInput("\r"));
+  await askOwner({ ...ask, payload: "ls -la" }, { ui, mode: "tui", stateDir: dir });
+  assert.match(seen[0].text, /ls -la/);
+  assert.doesNotMatch(seen[0].text, /…/);
+  assert.deepEqual(fs.readdirSync(dir), []);
+  fs.rmSync(dir, { recursive: true, force: true });
 });

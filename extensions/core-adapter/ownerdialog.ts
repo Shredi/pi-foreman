@@ -100,6 +100,10 @@ export interface DialogParts {
   facts: string[];
   links: string[];
   detail: string[];
+  /** Lines kept to the last: they are cut after everything else, from their head (the end of a command is what the owner must read). Drawn after the detail, before the answers. */
+  tail?: string[];
+  /** Where the full text of `tail` is: `write` is called when the fit hides a tail line and says whether the file exists. */
+  tailFile?: { path: string; write(): boolean };
   answers: string[];
   link?: string;
   /** What the cut marker calls the whole text: "full plan" (default) or e.g. "full text". */
@@ -146,7 +150,7 @@ export function ownerDialogParts(spec: DialogSpec, style: DialogStyle | null, wi
 }
 
 /** The body lines of the parts, in order. */
-const partsLines = (p: DialogParts): string[] => [...p.summary, ...p.facts, ...p.links, ...p.detail, ...p.answers];
+const partsLines = (p: DialogParts): string[] => [...p.summary, ...p.facts, ...p.links, ...p.detail, ...(p.tail ?? []), ...p.answers];
 
 /** The question and the body (styled when `style` is given). The answers line is last. */
 export function ownerDialog(spec: DialogSpec, style: DialogStyle | null, windows: boolean = process.platform === "win32"): { ask: string; body: string } {
@@ -161,14 +165,16 @@ const rowsOfLine = (line: string, width: number): number => Math.max(1, wrapText
 const rowsOf = (lines: string[], width: number): number => lines.reduce((n, l) => n + rowsOfLine(l, width), 0);
 
 /** The lines that fit `avail` rows, in order: whole lines, then the first wrapped rows of the line that does not fit; trailing blank lines dropped. */
-function takeRows(lines: string[], avail: number, width: number): { lines: string[]; rows: number } {
+function takeRows(lines: string[], avail: number, width: number): { lines: string[]; rows: number; full: number } {
   const kept: string[] = [];
   let used = 0;
+  let full = 0;
   for (const line of lines) {
     const r = rowsOfLine(line, width);
     if (used + r <= avail) {
       kept.push(line);
       used += r;
+      full += 1;
       continue;
     }
     const room = avail - used;
@@ -182,8 +188,40 @@ function takeRows(lines: string[], avail: number, width: number): { lines: strin
   while (kept.length && kept[kept.length - 1].trim() === "") {
     kept.pop();
     used -= 1;
+    full = Math.min(full, kept.length);
   }
-  return { lines: kept, rows: used };
+  return { lines: kept, rows: used, full };
+}
+
+/** The last lines that fit `avail` rows (the last wrapped rows of the line that does not fit); leading blank lines dropped. `cut` is true when a non-blank line is hidden or only partly shown. */
+function takeTailRows(lines: string[], avail: number, width: number): { lines: string[]; rows: number; full: number; cut: boolean } {
+  const kept: string[] = [];
+  let used = 0;
+  let full = 0;
+  let partial = false;
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const r = rowsOfLine(lines[i], width);
+    if (used + r <= avail) {
+      kept.unshift(lines[i]);
+      used += r;
+      full += 1;
+      continue;
+    }
+    const room = avail - used;
+    if (room > 0) {
+      const wrapped = wrapTextWithAnsi(lines[i].replace(/\t/g, "   "), contentWidthOf(width)).slice(-room);
+      kept.unshift(...wrapped);
+      used += wrapped.length;
+      partial = true;
+    }
+    break;
+  }
+  while (kept.length && kept[0].trim() === "") {
+    kept.shift();
+    used -= 1;
+  }
+  const hiddenLines = lines.slice(0, lines.length - full);
+  return { lines: kept, rows: used, full, cut: partial || hiddenLines.some((l) => l.trim() !== "") };
 }
 
 /**
@@ -200,20 +238,39 @@ export function fitDialogBody(parts: DialogParts, opts: { rows: number; width: n
   const total = rowsOf(all, width);
   if (total <= budget) return all;
   const dim = opts.dim ?? ((s: string): string => s);
-  const marker = (hidden: number): string => dim(`… ${hidden} more lines${parts.link ? `, ${parts.what ?? "full plan"}: ${parts.link}` : ""}`);
-  const markerRows = rowsOfLine(marker(total), width);
+  const tailSrc = parts.tail ?? [];
+  const what = parts.what ?? "full plan";
+  // the marker names the file of the full text only when it exists; a tail cut with no file says so
+  const marker = (hidden: number, tailCut: boolean): string => {
+    if (tailCut) {
+      const ok = parts.tailFile ? parts.tailFile.write() : false;
+      const file = ok ? parts.tailFile!.path : parts.link;
+      return dim(`… ${hidden} earlier lines${file ? `, ${what}: ${file}` : " (the text is cut, no file holds it)"}`);
+    }
+    return dim(`… ${hidden} more lines${parts.link ? `, ${what}: ${parts.link}` : ""}`);
+  };
+  // the widest the marker gets: the tail variant names the trace path
+  const sizing = dim(`… ${all.length} earlier lines, ${what}: ${parts.tailFile?.path ?? parts.link ?? ""}`);
+  const markerRows = rowsOfLine(sizing, width);
   const fixed = rowsOf([...parts.links, ...parts.answers], width) + markerRows;
-  if (budget < markerRows) return [];
-  if (fixed > budget) return [marker(total)];
+  if (budget < markerRows) {
+    if (tailSrc.some((l) => l.trim())) parts.tailFile?.write();
+    return [];
+  }
+  if (fixed > budget) return [marker(all.length, tailSrc.length > 0)];
   let avail = budget - fixed;
+  // the tail first (the command), then the rest in the old order
+  const tail = takeTailRows(tailSrc, avail, width);
+  avail -= tail.rows;
   const facts = takeRows(parts.facts, avail, width);
   avail -= facts.rows;
   const summary = takeRows(parts.summary, avail, width);
   avail -= summary.rows;
   const detail = takeRows(parts.detail, avail, width);
-  const shown = [...summary.lines, ...facts.lines, ...parts.links, ...detail.lines, ...parts.answers];
-  const hidden = Math.max(1, total - rowsOf(shown, width));
-  return [...summary.lines, ...facts.lines, ...parts.links, ...detail.lines, marker(hidden), ...parts.answers];
+  const hiddenLines =
+    parts.summary.length - summary.full + (parts.facts.length - facts.full) + (parts.detail.length - detail.full) + (tail.cut ? tailSrc.length - tail.full : 0);
+  const hidden = Math.max(1, hiddenLines);
+  return [...summary.lines, ...facts.lines, ...parts.links, ...detail.lines, marker(hidden, tail.cut), ...tail.lines, ...parts.answers];
 }
 
 /** Rows kept free under the dialog for Pi's own footer (path line, stats line, an extension status line) and the status / widget rows around the editor slot. */
@@ -239,15 +296,15 @@ class FittedSelector extends ExtensionSelectorComponent {
   private readonly tui: { terminal?: { rows?: number } };
   private readonly parts: DialogParts;
   private readonly fg: (tok: string, s: string) => string;
-  constructor(ask: string, options: string[], onSelect: (o: string) => void, onCancel: () => void, tui: { terminal?: { rows?: number } }, parts: DialogParts, body: string, fg: (tok: string, s: string) => string) {
-    super(ask, options, onSelect, onCancel, { tui: tui as never, description: body });
+  constructor(ask: string, options: string[], onSelect: (o: string) => void, onCancel: () => void, tui: { terminal?: { rows?: number } }, parts: DialogParts, body: string, fg: (tok: string, s: string) => string, toggleTools?: () => void) {
+    super(ask, options, onSelect, onCancel, { tui: tui as never, description: body, ...(toggleTools ? { onToggleToolsExpanded: toggleTools } : {}) });
     this.tui = tui;
     this.parts = parts;
     this.fg = fg;
-    // border, spacer, title, spacer, description (present only for a non-empty body)
-    const c = (this as unknown as { children: unknown[] }).children[4];
-    this.desc = body && c instanceof Text ? c : undefined;
-    this.full = (c as { text?: string } | undefined)?.text ?? "";
+    // the description is the Text that holds the body (Pi wraps it in its theme colour; found by content, not by position)
+    const found = body ? (this as unknown as { children: unknown[] }).children.find((x): x is Text => x instanceof Text && ((x as unknown as { text?: string }).text ?? "").includes(body)) : undefined;
+    this.desc = found;
+    this.full = (found as unknown as { text?: string } | undefined)?.text ?? "";
   }
   override render(width: number): readonly string[] {
     const rows = this.tui.terminal?.rows;
@@ -266,6 +323,8 @@ class FittedSelector extends ExtensionSelectorComponent {
 export function customSelect(ui: Ui, ask: string, parts: DialogParts, options: string[], kind: "question" | "permission", signal?: AbortSignal): Promise<string | undefined> {
   if (signal?.aborted) return Promise.resolve(undefined);
   const body = partsLines(parts).join("\n");
+  // Ctrl+O toggles the tool output while the dialog is open, as in Pi's own select
+  const toggleTools = typeof ui.setToolsExpanded === "function" && typeof ui.getToolsExpanded === "function" ? (): void => ui.setToolsExpanded(!ui.getToolsExpanded()) : undefined;
   return ui.custom<string | undefined>(
     (tui, theme, _kb, done) => {
       let finished = false;
@@ -277,7 +336,7 @@ export function customSelect(ui: Ui, ask: string, parts: DialogParts, options: s
         done(v);
       };
       signal?.addEventListener("abort", onAbort, { once: true });
-      return new FittedSelector(ask, options, (o: string) => end(o), () => end(undefined), tui as never, parts, body, (tok, s) => (theme as unknown as DialogTheme).fg(tok, s));
+      return new FittedSelector(ask, options, (o: string) => end(o), () => end(undefined), tui as never, parts, body, (tok, s) => (theme as unknown as DialogTheme).fg(tok, s), toggleTools);
     },
     { blocked: { kind, message: ask } },
   );
