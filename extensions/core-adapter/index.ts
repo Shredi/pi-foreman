@@ -227,6 +227,7 @@ import type { PlanFile } from "./checkpoint.ts";
 import { hiddenFactsLine } from "./htmlmd.ts";
 import type { PlanRecord } from "./checkpoint.ts";
 import type { EventBus } from "./herdr.ts";
+import { addBuilderRisk, BeforeLaunchHooks, builderRiskFile, createAddonApi, HEAD_CHANGED_EVENT, installAddon, launchView, prRiskOf, reviewStateOf } from "./addon.ts";
 import { claimCore, emitReady, installInert, markCoreStarted, packageModulesMissing, setupInvocation } from "./registry.ts";
 
 /** pi.events of the loaded extension, for the Herdr blocked signal (set in the factory). */
@@ -345,7 +346,7 @@ const SESSION_FOLDER_ENTRY = "pi-foreman-session-folder";
 interface LedgerRoute {
   paths: (string | null)[];
   cited: string[][];
-  review?: { launch: string; items: ItemId[]; occasion: Occasion; shadow: boolean; failed?: boolean; attach?: AttachRef[] };
+  review?: { launch: string; items: ItemId[]; occasion: Occasion; shadow: boolean; failed?: boolean; attach?: AttachRef[]; risk?: string[] };
   /** A builder launch with `parts` (worktool.ts): the launch (its record folder is derived) and the part count the run end is checked against; survives a reload. */
   parts?: { launch: string; count: number };
 }
@@ -513,6 +514,10 @@ interface Session {
   namedItemsByCall: Map<string, [string, string[]][]>;
   /** Foreman only: the images a `[pre-pr]` reviewer launch names in `attach` (prattach.ts), checked and hashed at the launch, by tool call id; they join the run's route at the tool result. */
   attachByCall: Map<string, AttachFile[]>;
+  /** Foreman only: the risk tags of a `[pre-pr]` reviewer launch (addon.ts prRiskOf), by tool call id; they join the run's route at the tool result and the review record at its end. */
+  riskByCall: Map<string, string[]>;
+  /** Foreman only: the same tags by run id (the route holds them too, but only for a launch that names a ledger). */
+  riskByRun: Map<string, string[]>;
   /** Foreman only: critique raised and applied per review round (retro counter, rounds.ts CritiqueCounter). */
   critique: CritiqueCounter;
   /** Foreman only: the 80 % budget warning was given (ceremony.budgetUsd). */
@@ -690,6 +695,8 @@ export interface AdapterDeps {
   readonlyGit?: GitRunner;
   /** Tests: the deadline of one picture set in ms (default 20 s). */
   readonlyDeadlineMs?: number;
+  /** Tests: a read-only view of a session's launch counters; the adapter fills `get` (nothing else reads it). */
+  sessionView?: { get?: (id: string) => { builders: number; pendingLaunches: number; launches: number } | undefined };
 }
 
 export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): void {
@@ -752,6 +759,30 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   }
   const pythonCache = new PythonCache();
   const sessions = new Map<string, Session>();
+  if (deps.sessionView) deps.sessionView.get = (id) => { const x = sessions.get(id); return x ? { builders: x.work.builders, pendingLaunches: x.pendingLaunches.size, launches: x.launches.size } : undefined; };
+  // The add-on API (addon.ts, docs/overlays.md): a second key; the core claim above stays as it is. Released with the core claim at shutdown.
+  const launchHooks = new BeforeLaunchHooks();
+  const releaseAddon = installAddon(createAddonApi({
+    hooks: launchHooks,
+    prLabel: async (i) => {
+      const s = sessions.get(i.sessionId);
+      if (!s) return { ok: false, reason: "no_session" };
+      try {
+        const o = await prRun(s, i.cwd, "pr_label", { number: i.number, repo: i.repo, ...(i.host ? { host: i.host } : {}), label: i.label, on: i.on }, 30_000);
+        if (o.kind === "ran") return { ok: true };
+        return { ok: false, reason: o.kind === "precondition" ? o.precondition : o.message };
+      } catch (err) {
+        return { ok: false, reason: (err as Error)?.message ?? String(err) };
+      }
+    },
+    reviewState: async (i) => {
+      const s = sessions.get(i.sessionId);
+      if (!s) return null;
+      const checkout = await rootOf(i.cwd);
+      return checkout ? reviewStateOf(s.reviews, checkout) : null;
+    },
+  }));
+  pi.on("session_shutdown", async () => releaseAddon());
   /** Session id -> why startSession failed (a reload across versions leaves a stale module); the tools are refused with it and no start is retried. */
   const startErrors = new Map<string, string>();
   const startFailText = (e: unknown): string => `pi-foreman could not start this session: ${e instanceof Error ? e.message : String(e)}. Restart Pi; a reload cannot load a changed install.`;
@@ -1123,6 +1154,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           if ("hosts" in hosts && isTrackedKey(key, hosts.hosts) && prFeedOn(s)) await addTracked(agentDir, key.repo, key.n, undefined, key.host);
         },
         reviewedHeads: () => passHeads(gateReviews(s)),
+        headChanged: ({ key, from, to }) => (pi.events as EventBus | undefined)?.emit(HEAD_CHANGED_EVENT, { sessionId: s.id, repo: key.repo, number: key.n, host: key.host, from, to }),
         cover: (head) => coverHead(s, head),
         reviewGate: () => get(s.config.config, "ceremony.reviewBeforePr") !== false,
         // the readiness rule (prready.ts)
@@ -1271,6 +1303,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       mem: new ReviewMemory(),
       namedItemsByCall: new Map(),
       attachByCall: new Map(),
+      riskByCall: new Map(),
+      riskByRun: new Map(),
       critique: new CritiqueCounter(),
       budgetWarned: false,
       reviewRuns: { byCall: new Map(), byRun: new Map(), blocks: new Map(), findings: new Map(), sync: Promise.resolve() },
@@ -2052,12 +2086,13 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   /** The `review` part of a route entry read back from a session file; undefined when it is not well formed. */
   function reviewRouteOf(raw: unknown): LedgerRoute["review"] {
     if (!raw || typeof raw !== "object") return undefined;
-    const r = raw as { launch?: unknown; items?: unknown; occasion?: unknown; shadow?: unknown; failed?: unknown; attach?: unknown };
+    const r = raw as { launch?: unknown; items?: unknown; occasion?: unknown; shadow?: unknown; failed?: unknown; attach?: unknown; risk?: unknown };
     if (typeof r.launch !== "string" || !r.launch || !Array.isArray(r.items) || !(OCCASIONS as readonly unknown[]).includes(r.occasion) && r.occasion !== "high-stakes") return undefined;
     const items = r.items.map(itemIdOf);
     if (items.some((i) => i === null)) return undefined;
     const attach = attachRefsOf(r.attach);
-    return { launch: r.launch, items: items as ItemId[], occasion: r.occasion as Occasion, shadow: r.shadow === true, ...(r.failed === true ? { failed: true } : {}), ...(attach ? { attach } : {}) };
+    const risk = Array.isArray(r.risk) && r.risk.length > 0 && r.risk.every((t) => typeof t === "string") ? (r.risk as string[]) : undefined;
+    return { launch: r.launch, items: items as ItemId[], occasion: r.occasion as Occasion, shadow: r.shadow === true, ...(r.failed === true ? { failed: true } : {}), ...(attach ? { attach } : {}), ...(risk ? { risk } : {}) };
   }
 
   /** The `parts` part of a route entry read back from a session file; undefined when it is not well formed. */
@@ -3908,8 +3943,9 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
               const tree = reviewedTree(startTreesWf, cwd, endTree);
               // the images the launch named (route): the ones still unchanged are released by a [pre-pr] PASS; the verdict file names the others
               const launched = s.ledgerByRun.get(runId)?.review?.attach;
+              const prRiskTags = full?.occasion === "pre-pr" ? s.riskByRun.get(runId) ?? s.ledgerByRun.get(runId)?.review?.risk : undefined;
               const released = launched && top && r.verdict === "pass" && full?.occasion === "pre-pr" ? rehashAttach(launched, top) : null;
-              const rec: ReviewRecord = { role: r.role, verdict: r.verdict, head: h.head, ...(top ? { cwd: top } : {}), ...(h.why ? { why: h.why } : {}), ...(full && (full.occasion === "pre-pr" || full.occasion === "item") ? { occasion: full.occasion } : {}), ...(await loopFieldsOf(s, runId, full, "code", Promise.resolve(endTree))), ...(tree ? { tree } : {}), ...(startAt !== undefined ? { at: startAt } : {}), run: runId, ...(full?.suites.length ? { suites: full.suites } : {}), ...(released?.kept.length ? { attach: released.kept } : {}) };
+              const rec: ReviewRecord = { role: r.role, verdict: r.verdict, head: h.head, ...(top ? { cwd: top } : {}), ...(h.why ? { why: h.why } : {}), ...(full && (full.occasion === "pre-pr" || full.occasion === "item") ? { occasion: full.occasion } : {}), ...(await loopFieldsOf(s, runId, full, "code", Promise.resolve(endTree))), ...(tree ? { tree } : {}), ...(startAt !== undefined ? { at: startAt } : {}), run: runId, ...(full?.suites.length ? { suites: full.suites } : {}), ...(released?.kept.length ? { attach: released.kept } : {}), ...(prRiskTags?.length ? { risk: [...prRiskTags] } : {}) };
               appendReview(s.reviews, rec);
               if (rec.verdict === "fail") s.mem.setFailHead(factsRoot, rec.head ?? null); // the head the next re-review there starts from
               if (rec.verdict === "pass" && (rec.occasion === "pre-pr" || rec.occasion === "item")) await hsNormalPass(s, rec.cwd ?? cwd, runId, rec.head).catch(() => undefined); // clears a high-stakes FAIL when this run got its findings
@@ -4698,6 +4734,27 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     const res = await (async () => {
     const stopped = ms?.isChild ? repeatStopped.get(ms.id) : undefined;
     if (stopped) return { block: true, reason: stopped };
+    // Add-on before-launch hooks (addon.ts): first, so a refusal leaves no manifest, batch, ladder, usage, pending-launch or builder-count record. A hook that fails blocks.
+    if (event.toolName === "subagent" && launchHooks.size > 0) {
+      try {
+        const hs = await ensureSession(ctx);
+        const view = launchView(event.input as Record<string, unknown>, hs.id, ctx.cwd, actionOf(event.input as Record<string, unknown>) === "steer" ? hs.runs.get(resumeTarget(event.input as Record<string, unknown>) ?? "")?.role : roundSteps(event.input as Record<string, unknown>, hs.runs)[0]?.[0]);
+        if (view) {
+          if (view.occasion === "pre-pr" && view.tasks.length === 1) {
+            const checkout = await keyOfDir(hs, path.resolve(ctx.cwd, view.cwd));
+            const risk = prRiskOf(builderRiskFile(path.join(hs.agentDir, "pi-foreman", "state"), hs.id), checkout, view.risk ?? []);
+            if (risk.length > 0) view.risk = risk;
+          }
+          const refusal = await launchHooks.check(view);
+          if (refusal) {
+            hs.trace?.emit({ event: "launch_refused", reason: refusal.includes("[addon_error]") ? "addon_error" : "addon_block" });
+            return { block: true, reason: refusal };
+          }
+        }
+      } catch (err) {
+        return { block: true, reason: `pi-foreman: launch refused [addon_error]: the before-launch check of the add-ons failed (${(err as Error)?.message ?? String(err)}); the launch is not started.` };
+      }
+    }
     if (ms) manifest.onToolCall(event.toolCallId, event.toolName, event.input as Record<string, unknown>, manifestCtx(ms, ctx.cwd));
     if (event.toolName === "subagent") sessionFor(ctx)?.launchBatch.onToolCall(event.toolCallId);
     if (event.toolName === "bash" || event.toolName === "powershell") {
@@ -5719,6 +5776,14 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
             capSet(s.attachByCall, event.toolCallId, checked.files);
           }
         }
+        // the risk of a single `[pre-pr]` reviewer launch (addon.ts prRiskOf): the builder tags of its checkout plus the launch's own field; it joins the review record
+        if (!s.isChild && actionOf(input) === null && launchEntries(input).length === 1) {
+          const e = launchEntries(input)[0];
+          if (typeof e.agent === "string" && REVIEW_ROLES.includes(e.agent) && occasions.get(e) === "pre-pr") {
+            const risk = prRiskOf(builderRiskFile(path.join(s.agentDir, "pi-foreman", "state"), s.id), await keyOfDir(s, hsDirOf(ctx, input, e)), sized?.entries.get(e)?.risk ?? []);
+            if (risk.length > 0) capSet(s.riskByCall, event.toolCallId, risk);
+          }
+        }
         // T13: a reviewer whose record folder cannot be made could never give a verdict; made after the last refusal above, so a refused launch leaves no folder
         const reviewRole = singleLaunchRole(input);
         if (!s.isChild && actionOf(input) === null && reviewRole && REVIEW_ROLES.includes(reviewRole)) {
@@ -5786,6 +5851,13 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           else s.ladder.live.set("reviewer", liveReviewer);
         }
         for (const p of sizedPlans) for (const t of p.probe) s.ladder.probeRisks.add(t);
+      }
+      // the builder's risk tags per checkout (builder-risk.json), read at the next `[pre-pr]` launch. No check after this point refuses a launch (only an error does, the catch below): a failed write blocks the launch, because a lost tag would understate the risk.
+      if (event.toolName === "subagent" && !s.isChild && !isManagementCall(input) && launchRoles(s, input).includes("builder")) {
+        for (const e of launchEntries(input)) {
+          const tags = e.agent === "builder" ? sized?.entries.get(e)?.risk : null;
+          if (tags?.length) addBuilderRisk(builderRiskFile(path.join(s.agentDir, "pi-foreman", "state"), s.id), await keyOfDir(s, hsDirOf(ctx, input, e)), tags);
+        }
       }
       let limits: LadderLimits | undefined;
       const single = event.toolName === "subagent" && !s.isChild ? singleLaunchRole(input) : null;
@@ -7005,7 +7077,10 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         const reviewEntry = rl?.entries.find((e) => REVIEW_ROLES.includes(e.role));
         const attached = s.attachByCall.get(event.toolCallId);
         s.attachByCall.delete(event.toolCallId);
-        const routeReview: LedgerRoute["review"] = reviewEntry && boundId && !event.isError ? { launch: boundId, items: s.launches.get(boundId)?.items ?? [], occasion: reviewEntry.occasion, shadow: reviewEntry.shadow !== null, ...(attached?.length ? { attach: attached.map((f) => ({ path: f.path, sha256: f.sha256 })) } : {}) } : undefined;
+        const prRisk = s.riskByCall.get(event.toolCallId);
+        s.riskByCall.delete(event.toolCallId);
+        if (prRisk && runId && !event.isError) capSet(s.riskByRun, runId, prRisk);
+        const routeReview: LedgerRoute["review"] = reviewEntry && boundId && !event.isError ? { launch: boundId, items: s.launches.get(boundId)?.items ?? [], occasion: reviewEntry.occasion, shadow: reviewEntry.shadow !== null, ...(attached?.length ? { attach: attached.map((f) => ({ path: f.path, sha256: f.sha256 })) } : {}), ...(prRisk?.length ? { risk: prRisk } : {}) } : undefined;
         // R-2: a builder launch with `parts` gets its route entry here, where the run id exists, whether or not a ledger is named (persisted: a reload still checks the run)
         const partsLaunch = boundId && !event.isError && !s.isChild ? s.launches.get(boundId) : undefined;
         const routeParts: LedgerRoute["parts"] = runId && partsLaunch?.parts ? { launch: boundId as string, count: partsLaunch.parts } : undefined;

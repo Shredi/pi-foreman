@@ -86,6 +86,12 @@ function parseOne(sizeRaw: unknown, riskRaw: unknown): { declared: Declared; err
   return { declared };
 }
 
+/** The valid risk tags of a raw `risk` launch value (a list or its JSON text); a malformed or absent value gives none. Reads only: nothing is removed from the call. */
+export function riskOf(raw: unknown): Risk[] {
+  const one = parseOne(undefined, raw);
+  return one.error ? [] : [...(one.declared.risk ?? [])];
+}
+
 /** The sentence the model sees (tool description, error hint): where `size`, `risk` and `reason` go. */
 export const TOP_LEVEL_NOTE = "`size: {files: [\"path\", ...], largestFileLines?, modules?}`, `risk: [...]` and `reason` (the text `model: \"strong\"` without a fired trigger and a `model` below the measured rung need) are top-level keys of this call, beside `agent` and `task`, never inside `options` or `args`.";
 

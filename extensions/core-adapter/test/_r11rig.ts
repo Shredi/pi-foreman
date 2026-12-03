@@ -66,8 +66,9 @@ export async function r11Rig(t: { after(fn: () => void | Promise<void>): void },
   const allHandlers = new Map<string, Handler[]>();
   const inputHandlers: Handler[] = [];
   const channels = new Map<string, (d: unknown) => void>();
+  const emitted: { name: string; data: unknown }[] = [];
   const pi = {
-    events: { on: (n: string, h: (d: unknown) => void) => void channels.set(n, h), emit: () => undefined },
+    events: { on: (n: string, h: (d: unknown) => void) => void channels.set(n, h), emit: (name: string, data: unknown) => void emitted.push({ name, data }) },
     on: (n: string, h: Handler) => {
       if (n === "input") inputHandlers.push(h);
       allHandlers.set(n, [...(allHandlers.get(n) ?? []), h]);
@@ -115,6 +116,8 @@ export async function r11Rig(t: { after(fn: () => void | Promise<void>): void },
   const startedInputs = new Map<string, Record<string, unknown>>();
   return {
     ctx,
+    /** Every `pi.events.emit` of the adapter, in order. */
+    emitted,
     agentDir,
     project,
     sessionId,
