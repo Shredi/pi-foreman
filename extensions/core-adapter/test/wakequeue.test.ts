@@ -114,3 +114,31 @@ test("writeWakeEntry: format, atomic name, no tmp left", (t) => {
   assert.match(path.basename(file), /^\d+-[0-9a-f]{8}\.json$/);
   assert.deepEqual(fs.readdirSync(path.join(dir, "wake-queue")), [path.basename(file)]);
 });
+
+test("takeWakes: only the writers' brief file names are accepted as the basename", (t) => {
+  const dir = tmp(t);
+  const traced: Array<{ reason?: unknown }> = [];
+  const names = ["brief-1.md", "brief-12.md", "ruling.md", "ruling-plan.md", "ruling-3.md", "steer-4.md", "notes.md", "brief-0.md", "brief-1.md.bak", "ruling-x.md", "secret.txt", "brief-1.html"];
+  for (const [i, n] of names.entries()) entry(dir, `${String(i).padStart(2, "0")}.json`, { ...good(dir), path: path.join(dir, n) });
+  const out = takeWakes(dir, { trace: (r) => traced.push(r) });
+  assert.equal(out.length, 6);
+  assert.equal(traced.length, 6);
+  assert.ok(traced.every((r) => r.reason === "bad_name"));
+});
+
+test("takeWakes: a symlinked handoff dir is accepted, a symlink pointing outside is refused", (t) => {
+  const base = tmp(t);
+  const real = path.join(base, "real");
+  const outside = path.join(base, "outside");
+  fs.mkdirSync(real);
+  fs.mkdirSync(outside);
+  const link = path.join(base, "link");
+  fs.symlinkSync(real, link);
+  entry(real, "1.json", { ...good(real), path: path.join(link, "brief-1.md") });
+  assert.equal(takeWakes(real).length, 1, "brief path through a symlink to the dir");
+  entry(link, "1.json", { ...good(link), path: path.join(real, "brief-1.md") });
+  assert.equal(takeWakes(link).length, 1, "handoff dir given as a symlink");
+  fs.symlinkSync(outside, path.join(real, "esc"));
+  entry(real, "2.json", { ...good(real), path: path.join(real, "esc", "brief-1.md") });
+  assert.deepEqual(takeWakes(real), [], "a subdir symlink that leaves the dir");
+});

@@ -12,6 +12,9 @@ const QUEUE = "wake-queue";
 const OPENER_ID_RE = /^[A-Za-z0-9._:-]{1,120}$/;
 const ADDRESS_RE = /^[A-Za-z0-9._:-]{1,120}@[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
+// the brief file names the writers produce (DELIVER_NAMES in scripts/foreman_session.py, session.ts)
+const BRIEF_NAME_RE = /^(brief-[1-9]\d{0,2}|ruling|ruling-plan|ruling-[1-9]\d{0,2}|steer-[1-9]\d{0,2})\.md$/;
+
 /** True when `sender` is a local opener id: the reader accepts it. */
 export const queueableSender = (sender: string): boolean => OPENER_ID_RE.test(sender);
 
@@ -51,11 +54,27 @@ function normalised(p: string, platform: NodeJS.Platform): string | null {
   return path.posix.resolve(p);
 }
 
-/** True when `file` is strictly inside `dir`, compared in the resolved form of `platform`. */
+/** The real path of `p` (symlinks resolved); `p` itself when that fails. */
+function real(p: string): string {
+  try {
+    return fs.realpathSync.native(p);
+  } catch {
+    return p;
+  }
+}
+
+/** True when `file` is strictly inside `dir`, compared in the resolved form of `platform`; on the host's own platform the real paths of `dir` and of the file's directory are compared. */
 export function pathInside(dir: string, file: string, platform: NodeJS.Platform): boolean {
-  const d = normalised(dir, platform);
-  const f = normalised(file, platform);
+  let d = normalised(dir, platform);
+  let f = normalised(file, platform);
   if (d === null || f === null) return false;
+  if (platform === process.platform) {
+    const sep0 = platform === "win32" ? path.win32 : path.posix;
+    d = normalised(real(d), platform) ?? d;
+    const fd = normalised(real(sep0.dirname(f)), platform);
+    if (fd === null) return false;
+    f = sep0.join(fd, sep0.basename(f));
+  }
   const sep = platform === "win32" ? "\\" : "/";
   const prefix = d.endsWith(sep) ? d : d + sep;
   return f.length > prefix.length && f.startsWith(prefix);
@@ -104,6 +123,7 @@ export function takeWakes(dir: string, opts: { platform?: NodeJS.Platform; trace
     if (!e || typeof e !== "object" || e.v !== 1) bad("bad_version");
     else if (typeof e.sender !== "string" || !(OPENER_ID_RE.test(e.sender) || ADDRESS_RE.test(e.sender))) bad("bad_sender");
     else if (typeof e.path !== "string" || !pathInside(dir, e.path, platform)) bad("bad_path");
+    else if (!BRIEF_NAME_RE.test((platform === "win32" ? path.win32 : path.posix).basename(e.path))) bad("bad_name");
     else out.push(`Brief from ${e.sender}: read ${e.path} and act on it`);
   }
   return out;

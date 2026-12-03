@@ -291,8 +291,6 @@ export default class ForemanAgents extends View {
     return [null, ...new Set(names)];
   }
 
-  // exec with a `timeout`. If the call throws or rejects because of the option itself (an app that predates it), it runs once more
-  // without it and this copy stops passing it; every other rejection (no binary, a run stopped by the timeout) goes to the caller.
   // Runs foreman on a machine with the argv foremanArgvFor gives: argv[0] is the program, the rest comes before `args`.
   execForeman(machine, args, options, timeout) {
     const argv = foremanArgvFor(this.foremanProp, machine, this.localMachines);
@@ -304,6 +302,8 @@ export default class ForemanAgents extends View {
     return !!machine && !hasForemanProp(this.foremanProp, machine) && !this.radar.has("local");
   }
 
+  // exec with a `timeout`. If the call throws or rejects because of the option itself (an app that predates it), it runs once more
+  // without it and this copy stops passing it; every other rejection (no binary, a run stopped by the timeout) goes to the caller.
   async execT(command, args, options, timeout) {
     if (this.sample) return { code: 1, stdout: "" };
     if (this.noTimeout) return exec(command, args, options);
