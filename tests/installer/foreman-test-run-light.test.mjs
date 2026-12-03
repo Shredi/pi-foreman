@@ -43,6 +43,8 @@ const generic = (dir, args, extra = {}) => spawnSync(process.execPath, [SCRIPT, 
 const light = (dir, code, extra = {}, pre = []) => generic(dir, [...pre, "--light", "--", process.execPath, "-e", code], extra);
 const holder = (id) => JSON.stringify({ id, pid: process.pid, started: new Date().toISOString(), cwd: process.cwd(), command: `held ${id}` });
 const hold = (dir, name, id) => fs.writeFileSync(path.join(dir, name), holder(id));
+/** A live heartbeating holder past its cap and the heartbeat grace: the waiter budget ends at the holder's legal end. */
+const holdAged = (dir, name, id) => fs.writeFileSync(path.join(dir, name), JSON.stringify({ ...JSON.parse(holder(id)), started: new Date(Date.now() - 40 * 60_000).toISOString() }));
 const histDir = (dir) => path.join(dir, "test-history");
 const history = (dir) => fs.readFileSync(path.join(histDir(dir), "history.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
 const idOf = (out) => /run ([a-z0-9-]+)/.exec(out)[1];
@@ -202,7 +204,7 @@ test("a light holder does not block a targeted or suite run", () => {
 test("FOREMAN_TEST_LIGHT_SLOTS=1 makes the second light run wait", () => {
   const dir = tmp();
   try {
-    hold(dir, "test-light-slot-0", "l0");
+    holdAged(dir, "test-light-slot-0", "l0");
     const r = light(dir, "0", { FOREMAN_TEST_LIGHT_SLOTS: "1", FOREMAN_TEST_LOCK_WAIT_MINUTES: "0.02" });
     assert.equal(r.status, 75);
     assert.match(r.stderr, /waiting for a light test slot \(1 of 1 busy\)/);
@@ -311,8 +313,8 @@ test("the direct form with --timeout after --light or --targeted says it goes be
 test("the give-up line names the lane: targeted test slot for a targeted run", () => {
   const dir = tmp();
   try {
-    hold(dir, "test-slot-0", "t0");
-    hold(dir, "test-slot-1", "t1");
+    holdAged(dir, "test-slot-0", "t0");
+    holdAged(dir, "test-slot-1", "t1");
     const r = generic(dir, ["--targeted", "--", process.execPath, "-e", "0"], { FOREMAN_TEST_LOCK_WAIT_MINUTES: "0.02" });
     assert.equal(r.status, 75, r.stderr);
     assert.match(r.stderr, /gave up waiting for the targeted test slot after/);

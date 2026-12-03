@@ -49,6 +49,7 @@ strings and fix any hit.
 ## Git and safety
 
 - Stage explicit paths; never `git commit -a`.
+- PRs never edit CHANGELOG.md; user-facing changes go in the PR body's `## Changelog` section.
 - No secrets in the tree or history.
 - Prefer recoverable deletes (trash) over `rm`.
 - Probe destructive commands with `echo`, never with test inputs.

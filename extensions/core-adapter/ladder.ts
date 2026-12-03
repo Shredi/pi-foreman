@@ -336,15 +336,19 @@ export class LadderState {
     if (r && runId) capPut(this.byRun, runId, r);
   }
 
-  /** Run end: a bottom-rung run whose report asks for a climb becomes the role's handoff; a policy_block run never does. */
-  onRunEnd(end: RunEnd | null): Handoff | null {
+  /**
+   * Run end: a bottom-rung run whose report asks for a climb becomes the role's handoff; a policy_block run never does. `partsOpen` is the open part check of
+   * the run (worktool.ts: the numbers not done, `no part report` or `part check lost`); it counts as `stuck` when the report itself asks for no climb. It adds
+   * no reading of the report text.
+   */
+  onRunEnd(end: RunEnd | null, partsOpen?: string | null): Handoff | null {
     if (!end) return null;
     const r = this.byRun.get(end.runId);
     this.byRun.delete(end.runId);
     if (!r) return null;
     if (end.policyBlock) return null; // policy_block (launchwait.ts): stopped, never climb-eligible, never relaunched
     if (end.repeatRefusal) return null; // repeat_refusal (launchwait.ts, R12 item 4): the same family
-    const cause = climbCause(end.summary);
+    const cause = climbCause(end.summary) ?? (partsOpen ? "stuck" : null);
     if (!cause) return null;
     const h: Handoff = { role: r.role, runId: end.runId, cause, summary: end.summary, resultPath: end.resultPath };
     if (!r.bottom) {

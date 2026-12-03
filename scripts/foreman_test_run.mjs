@@ -14,7 +14,10 @@
 // for the lock wait plus the run, also with the lock off. When it passes, the run and its descendants are stopped (SIGTERM, after 5 s
 // SIGKILL; Windows taskkill /T /F), the lock is released, one stderr line names limit, elapsed time and the holder waited on; exit 124.
 // A bad value exits 2 with nothing run. The wait for the lock ends after FOREMAN_TEST_LOCK_WAIT_MINUTES (default 20) without progress
-// (the wait counter restarts whenever the holder changes): exit 75, nothing run.
+// (the wait counter restarts whenever the holder changes): exit 75, nothing run. A waiter (the head waiter too) whose holder is known and live
+// does not give up while that holder is inside its legal time: the budget is at least started + FOREMAN_TEST_LOCK_MAX_MINUTES + the 60 s heartbeat
+// grace of the holder (slots: the earliest end among the holders), after which the holder stops itself or is taken over. 75 therefore means: no
+// holder known, or the holder passed its cap and is not yet taken over. An old-format lock without an id (no heartbeat) keeps the plain budget.
 // Every run prints one stderr line with its run id and keeps a record <lockdir>/test-runs/<id>.json (removed on exit). `--stop <id>` writes
 // <id>.stop, which the run polls (waiting or running): a queued run leaves the queue, a running run's tree is stopped and the lock released;
 // the stopped run exits 130. A SIGINT, SIGTERM or SIGHUP to the wrapper itself ends it the same way: waiting, the ticket is dropped; running,
@@ -53,13 +56,16 @@
 // hit it prints `foreman_test_run: reused run <id> (passed, same code, ended <time>)`, runs nothing, exits 0 and appends a line with `reusedFrom`.
 // FOREMAN_TEST_REUSE=0 always runs, =1 wins over CI; a truthy CI otherwise runs. A detached start checks before it starts the background run (a missing done file is a miss).
 // Detach: env FOREMAN_TEST_DETACH=1 or a leading `--detach` starts the run in the background (stdout and stderr to <lockdir>/test-history/<id>.log) and
-// returns at once with the run id, the log path and the --wait command; a detached run ignores FOREMAN_TEST_TIMEOUT and --timeout (lock rules, FIFO,
+// returns at once with the run id, the log path and the --wait command; a second detached start of the same command (same real-path cwd, lane, command and
+// FOREMAN_OUT; the record carries the key) while that run still waits in the queue starts nothing and prints `foreman_test_run: same command already queued as
+// run <id>; collect it with --wait <id>` (exit 0), so it keeps its place; a running or finished run is not matched. A detached run ignores FOREMAN_TEST_TIMEOUT and --timeout (lock rules, FIFO,
 // give-up and the run cap stay). Each detach start removes done files and logs older than 7 days. Every run appends its history line first on exit, then writes
 // <lockdir>/test-history/<id>.done.json {exit, ended, waitedMs, ranMs} (a done file implies the history line), then removes its record.
 // `--wait <id> [--max <s>]` (default 240, at most 540) polls and ends with one state line `foreman_test_run: run <id> <state>`: done (exit = the run's exit,
 // last 40 log lines before the line), queued with position and holder or running (exit 3, the run goes on), starting (log younger than 30 s, no record
-// yet; exit 3), died (no done file and the record gone or its pid dead; exit 1), unknown run (exit 2). The run's own exit can equal 1, 2 or 3: the state
-// line decides.
+// yet; exit 3), died (no done file and the record gone or its pid dead; exit 1), unsettled (the deadline passed with a done file that has no integer exit and
+// no live record, or a record without pid; `record present|gone`; exit 3, ask again), unknown run (exit 2). The deadline is checked on every pass, so --max
+// always ends the wait. The run's own exit can equal 1, 2 or 3: the state line decides.
 // The command's env has the running-session variables of extensions/core-adapter/test/session-env.json removed (the lock reads its own env first).
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -600,8 +606,10 @@ export async function acquireLock(
     waitStart ??= now;
     progressStart ??= now;
     const place = `queue position ${q.position} of ${q.total}`;
+    let seen = []; // the holders read in this pass
     if (slotMode) {
       const holders = files.map((f) => readLock(f)).filter(Boolean);
+      seen = holders;
       if (holders.length) {
         holder = holders[0];
         onHolder?.(holders);
@@ -617,6 +625,7 @@ export async function acquireLock(
     } else {
       const info = readLock(file);
       if (info) {
+        seen = [info];
         holder = info;
         onHolder?.(info);
         const key = info.id ?? `pid ${info.pid} ${info.started}`;
@@ -631,7 +640,14 @@ export async function acquireLock(
         }
       }
     }
-    const noProgressLeft = maxWaitMs === undefined ? Infinity : maxWaitMs - (now - progressStart);
+    // A holder we waited on is gone and a ticket is ahead of us: the queue moved (the head waiter is about to take the lock), which is progress.
+    if (!seen.length && holderKey !== undefined && !q.first) progressStart = now;
+    // A waiter (head waiter included) with a live holder known waits at least until that holder's legal end: its run cap plus the
+    // heartbeat grace, after which it stops itself or is taken over as stale. Slot mode: the earliest end among the holders.
+    // Only a holder with an id counts (it heartbeats, so it is a live run of this wrapper); an old-format lock without an id has no heartbeat and keeps the plain budget.
+    const ends = seen.filter((h) => h.id !== undefined).map((h) => h.started + legacyMaxMs + heartbeatStaleMs);
+    const holderLeft = ends.length ? Math.min(...ends) - now : -Infinity;
+    const noProgressLeft = maxWaitMs === undefined ? Infinity : Math.max(maxWaitMs - (now - progressStart), holderLeft);
     const parkLeft = parkAt === undefined || key === undefined ? Infinity : parkAt - now;
     const deadlineLeft = deadlineAt === undefined ? Infinity : deadlineAt - now;
     const left = Math.min(noProgressLeft, parkLeft, deadlineLeft);
@@ -1070,8 +1086,9 @@ async function waitRun(argv, env) {
       say("died: no done file and the run is gone; see the log above");
       return 1;
     }
-    if (state && Date.now() >= end) {
-      say(state);
+    if (Date.now() >= end) {
+      // the deadline holds on every pass: with no settled state (no valid done file, a record that is gone or its pid dead) the answer is "ask again"
+      say(state ?? `unsettled (no valid done file, record ${fs.existsSync(recFile) ? "present" : "gone"})`);
       return 3;
     }
     await sleep(Math.min(WAIT_POLL_MS, Math.max(0, end - Date.now())) || WAIT_POLL_MS);
@@ -1177,10 +1194,55 @@ function reuseCheck(argv, env) {
   return { src: findReusable(historyDirOf(env), want, { hours: reuseHours(env) }), want, kind, command: trunc(kind === "exec" ? [cmd, ...args].join(" ") : ["node", ...args].join(" ")) };
 }
 
-/** Starts this script again in the background with the same arguments (argv without the detach flag); prints the run id, the log path and the --wait command. */
+/** The queue key of a run: the same command in the same directory, lane and output folder (sha256 of [real-path cwd, mode, commandHash, FOREMAN_OUT]). */
+function queueKeyOf(mode, commandHash, env) {
+  return createHash("sha256").update(JSON.stringify([fs.realpathSync(process.cwd()), mode, commandHash, env.FOREMAN_OUT ?? ""])).digest("hex");
+}
+
+/** The queue key of the run `argv` (leading `--timeout <s>` allowed) would start; undefined when argv names no command. */
+function detachKeyOf(argv, env) {
+  const a = argv[0] === "--timeout" ? argv.slice(2) : argv;
+  const targeted = a[0] === "--targeted";
+  const light = a[0] === "--light";
+  const rest = targeted || light ? a.slice(1) : a;
+  let cmd;
+  let args;
+  if (rest[0] === "--exec") {
+    const r = rest[1] === "--" ? rest.slice(2) : rest.slice(1);
+    if (!r.length) return undefined;
+    [cmd, ...args] = r;
+  } else {
+    if (!rest.length) return undefined;
+    cmd = process.execPath;
+    args = nodeTestArgs(rest, targeted ? targetedSettings({ env }).concurrency : testConcurrency({ env }));
+  }
+  return queueKeyOf(light ? "light" : targeted ? "targeted" : "suite", commandHashOf(cmd, args), env);
+}
+
+/** The id of a live detached run of this key that still waits in the queue (state `waiting`, pid alive), else undefined. A running or finished run is never matched. */
+function queuedDetachedRun(key, env) {
+  const dir = runsDirOf(env);
+  let names = [];
+  try {
+    names = fs.readdirSync(dir).filter((n) => n.endsWith(".json") && !n.endsWith(".done.json"));
+  } catch {}
+  for (const n of names.sort()) {
+    const r = readJson(path.join(dir, n));
+    if (r && r.key === key && r.state === "waiting" && Number.isInteger(r.pid) && pidAlive(r.pid) && RUN_ID.test(r.id ?? "")) return r.id;
+  }
+  return undefined;
+}
+
+/** Starts this script again in the background with the same arguments (argv without the detach flag); prints the run id, the log path and the --wait command. A start of the same command while that run still waits in the queue returns the waiting run (it keeps its place). */
 function detachRun(argv, env, started, generic = false) {
   const id = `${started.toString(36)}-${process.pid}`;
   const dir = historyDirOf(env);
+  const key = lockDisabled(env) ? undefined : detachKeyOf(argv, env);
+  const queued = key && queuedDetachedRun(key, env);
+  if (queued) {
+    process.stdout.write(`foreman_test_run: same command already queued as run ${queued}; collect it with --wait ${queued}\n`);
+    return 0;
+  }
   const reuse = reuseCheck(argv, env);
   if (reuse?.src && fs.existsSync(path.join(dir, `${reuse.src.id}.done.json`))) {
     const code = reportReuse(dir, reuse.src, { id, mode: "suite", kind: reuse.kind, detached: true, command: reuse.command, commandHash: reuse.want.commandHash, cwd: process.cwd(), treeStart: reuse.want.tree, tree: reuse.want.tree, enqueued: new Date(started).toISOString(), acquired: null }, env);
@@ -1341,6 +1403,7 @@ async function main(rawArgv, env = process.env) {
     mode: light ? "light" : targeted ? "targeted" : "suite",
     state: lockDisabled(env) ? "running" : "waiting",
     ...(detachedRun && env.FOREMAN_TEST_LOG_FILE ? { log: env.FOREMAN_TEST_LOG_FILE } : {}),
+    ...(detachedRun && !lockDisabled(env) ? { key: queueKeyOf(light ? "light" : targeted ? "targeted" : "suite", commandHash, env) } : {}),
   };
   const recordFile = path.join(runsDir, `${id}.json`);
   const stopFile = path.join(runsDir, `${id}.stop`);
@@ -1449,10 +1512,7 @@ async function main(rawArgv, env = process.env) {
     // A detached run outlives the call and never parks. Without the variable the wait is as before.
     const callLimitS = detachedRun ? undefined : positiveNumber(env.FOREMAN_CALL_LIMIT_SECONDS);
     const marginS = Math.max(positiveNumber(env.FOREMAN_TEST_CALL_MARGIN_SECONDS) ?? CALL_MARGIN_MIN_S, (callLimitS ?? 0) / 6);
-    const queueKey =
-      callLimitS === undefined
-        ? undefined
-        : createHash("sha256").update(JSON.stringify([fs.realpathSync(process.cwd()), record.mode, commandHash, env.FOREMAN_OUT ?? ""])).digest("hex");
+    const queueKey = callLimitS === undefined ? undefined : queueKeyOf(record.mode, commandHash, env);
     const graceMs = positiveNumber(env.FOREMAN_TEST_PARKED_GRACE_MS) ?? PARKED_STALE_MS;
     try {
       release = await acquireLock(light ? path.join(path.dirname(lockPath(env)), "test-light-slots") : targeted ? path.join(path.dirname(lockPath(env)), "test-slots") : lockPath(env), {

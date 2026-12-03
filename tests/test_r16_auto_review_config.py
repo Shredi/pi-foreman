@@ -33,7 +33,7 @@ class AutoReviewConfigTest(unittest.TestCase):
 
     def test_default_review_is_on_with_the_shipped_policy(self):
         gate = self.load()["config"]["gate"]
-        self.assertEqual(gate["reviewTimeoutMs"], 15000)
+        self.assertEqual(gate["reviewTimeoutMs"], 60000)
         self.assertIsNone(gate.get("policy", {}).get("userFile"))
 
     def test_user_layer_sets_policy_file_and_review_model(self):

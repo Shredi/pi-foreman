@@ -1,6 +1,6 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "extends": ["config:recommended", "helpers:pinGitHubActionDigests"],
+  "extends": ["config:recommended", "helpers:pinGitHubActionDigests", "docker:pinDigests"],
   "minimumReleaseAge": "3 days",
   "osvVulnerabilityAlerts": true,
   "rangeStrategy": "pin",
@@ -33,6 +33,17 @@
       "matchDepTypes": ["devDependencies"],
       "matchPackageNames": ["*"],
       "automerge": false
+    },
+    {
+      "matchDepTypes": ["engines"],
+      "rangeStrategy": "auto",
+      "description": "engines (node, npm) in package.json and bench package.json files is the user-facing requirement and stays a range; every other npm dependency is pinned by the global rangeStrategy pin, because users installing the package do not get our lock file; Docker images get digest pins (docker:pinDigests)."
+    },
+    {
+      "matchManagers": ["github-actions"],
+      "matchDepNames": ["python"],
+      "rangeStrategy": "replace",
+      "description": "setup-python python-version (depName python from the github-actions known-actions table) stays a minor version such as 3.13: the global pin would write a patch like 3.13.18, which is missing on the windows-2025 runner. A 3.13 -> 3.14 bump is a normal PR."
     }
   ],
   "customManagers": [

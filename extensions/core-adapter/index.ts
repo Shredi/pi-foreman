@@ -4,7 +4,8 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { SteerWatch, foldSteer, pickupRuling, takeLateSteer } from "./steerwatch.ts";
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext, ToolCallEvent } from "@earendil-works/pi-coding-agent";
+import { REWRITTEN_TOOLS, changedField, changedText, gateSnapshotOf, lockInput, noteGateSnapshot, snapshotInput, unsafeField, unsafeText } from "./inputlock.ts";
 import { afterSpawn, beforeSpawn, changedFileOf, escalate, gateThreshold, initialCeremony, isTier, ledgerTier, onFileChanged, onStrongLaunch, promptSignals, tierLine, TIERS, userOverride } from "./ceremony.ts";
 import { isSettled, defaultRefOf } from "./settled.ts";
 import { checkTrivial, checkoutBaseline, cleanTreeStatus, effectiveRequired, escalationNote, skipper, trivialBuilderPath } from "./trivial.ts";
@@ -64,7 +65,7 @@ import type { PiRoots } from "./orient.ts";
 import { applyRootsBlock } from "./childbrief.ts";
 import { ExplorerBrief } from "./builderbrief.ts";
 import { ChildReads, childReadLimits, launchReadAllowance } from "./childreads.ts";
-import { bgWaitLocations, coordinationCall, launchLocations, inRecorded, noticeLocations, isReadCall, ReadBudget, READ_CLASS, readLimits, recordFiles } from "./budget.ts";
+import { bgWaitLocations, coordinationCall, launchLocations, inRecorded, noticeLocations, isReadCall, ReadBudget, topLevelId, READ_CLASS, readLimits, recordFiles } from "./budget.ts";
 import { roleToolDenied } from "./roledeny.ts";
 import { McpChild, configuredServers, searchableOf } from "./mcpchild.ts";
 import { missingFloorTools } from "./toolfloor.ts";
@@ -75,7 +76,8 @@ import { SKILLS_SECTION, skillRulesOf, skillsHint, splitSkills, type SkillRef, t
 import type { McpChildOpts } from "./mcpchild.ts";
 import { mcpHintLine, namedCeilingServers, PER_ENTRY_BINDINGS, planMcpLaunch, unknownServerLine, unknownServers, wholeOnlyServers, wholeServerLine, workflowBindingBlock } from "./mcplaunch.ts";
 import { allowedMcpNamed, directMaxTools, directProviders, namedEntries, roleMcpEntries } from "./mcpscope.ts";
-import { childSkillRefs } from "./skilldirs.ts";
+import { availableSkillNames, childSkillRefs, roleSkillNames } from "./skilldirs.ts";
+import { launchSkillKeys, skillHintLine, unloadableSkillsNamed } from "./skillhint.ts";
 import { compareRunEnd, launchRunCwds, noticeText, readonlyRoles, spawnGit, takeStartEntry, traceLines } from "./readonlystate.ts";
 import type { GitRunner, StartEntry } from "./readonlystate.ts";
 import { RUN_END_EVENTS, SUPERVISOR_TOOL, SupervisorWindow, roleToolsFrom } from "./supervisor.ts";
@@ -85,15 +87,15 @@ import { BRIDGE_PROVIDER, BridgeIsolation, bridgeAuthNotice, providersLine, isol
 import { applyLaunchModels, applyLaunchTimeouts, childCallLimitSeconds, roleModelsOf, roleTimeoutMs, rowModelOf, splitLevel, STRENGTHS } from "./launchmodel.ts";
 import { hubWorkflowDriftLines } from "./hubdrift.ts";
 import { userPromptOf } from "./review.ts";
-import { git, resolveDiffBase, ReviewFacts } from "./diffscan.ts";
+import { git, resolveDiffBase, ReviewFacts, setFactMergeBase } from "./diffscan.ts";
 import { applyFactCriticalRungs, applyResearchFloor, entryTraces, floorMarker, markedEntries, researchTraces } from "./research.ts";
-import { descendsFrom, routeFail, type HsRun, dueReasons, dueReminder, required as hsRequiredOf, findingsBlock, finishNeeds, highStakesConfig, HighStakes, HS_RISKS, launchRefusal, hsResumeRefusal, incompleteBlock, outputPathOf, reviewBaseOf, repoKeyOf, holdFacts, prRefusal, readyOverride, stakesTrace, taskLine, unrevisedRefusal } from "./highstakes.ts";
+import { descendsFrom, routeFail, type HsRun, dueReasons, dueReminder, required as hsRequiredOf, findingsBlock, finishNeeds, highStakesConfig, HighStakes, HS_RISKS, launchRefusal, hsResumeRefusal, incompleteBlock, outputPathOf, mergeBaseOf, reviewBaseOf, repoKeyOf, holdFacts, prRefusal, readyOverride, stakesTrace, taskLine, unrevisedRefusal } from "./highstakes.ts";
 import { applyOccasionOverrides, applyReviewModelRule, applySecurityRungs, cappedRung, markPolicyOverrides, missingPairWarning, planReviewerClimbs, ReviewerFails, type ReviewerClimb, type ReviewPin } from "./reviewerclimb.ts";
 import type { RoleResolution } from "./roles.ts";
 import { recordNodePath } from "./nodepath.ts";
 import { buildGuardEnv, msysEnv, patchShellEnv, piAgentDir } from "./env.ts";
 import { patchChildGitEnv, stripChildCdEnv, stripChildIntercomEnv } from "./childenv.ts";
-import { boundLaunchId, ChildScratch, finishScratch, launchScratch, OUT_ENV, resumeScratch, SCRATCH_ENV, scratchRoot, storeBrief, sweepKept, sweepOldScratch, sweepScratch, wtScratchBase } from "./childscratch.ts";
+import { boundLaunchId, childCopySources, ChildScratch, finishScratch, launchScratch, OUT_ENV, resumeScratch, SCRATCH_ENV, scratchRoot, storeBrief, sweepKept, sweepOldScratch, sweepScratch, wtScratchBase } from "./childscratch.ts";
 import type { ScratchWt } from "./childscratch.ts";
 import { panelChecksLine } from "./panelchecks.ts";
 import type { PanelChecksCache } from "./panelchecks.ts";
@@ -101,6 +103,7 @@ import { GitDriftWatch, mainNeedsGitGuard, patchForemanGitEnv, safeOpDriftPrefli
 import { ClaudeConfigWatch } from "./claudedrift.ts";
 import { boundLedger, ensureSessionMarker, isLedgerTarget, markerPath } from "./marker.ts";
 import { filler, fromJsonText } from "./jsontext.ts";
+import { checkParts, checkWorkCall, MAX_PARTS, partsLine, partsTaskLine, PART_STATUSES, writePartsFile, writeWork, WORK_TOOL } from "./worktool.ts";
 import { allowedItems, checkVerdictCall, consumeRecord, failedItemIds, FINDING_CLASSES, FINDING_KINDS, ITEM_RESULTS, itemIdOf, launchItemsLine, launchItemsOf, MAX_SUITES, PRE_PR_SUITES_LINE, SUITE_COMMAND_MAX, SUITE_RESULTS, makeRecordDir, MAX_FINDINGS, MAX_ITEMS, noToolRecord, parseItemsField, readConsumed, readContextUse, readItemsSidecar, readRecordFile, recordDir, recordOf, recordSessionDir, sweepRecords, VERDICT_FILE, VERDICT_REMINDER, VERDICT_TOOL, VERDICT_VALUES, writeContextUse, writeItemsSidecar, writeRecord, type ItemId, type VerdictItem, type VerdictRecord } from "./verdict.ts";
 import { extendSubagentDeclaration } from "./launchschema.ts";
 import { ITEM_LINE_MAX, absent, applyVariants, findItemByText, isLedgerOnlyCommand, isPermissionDeny, itemLineLength, itemLineRefusal, LEDGER_TOOL, LEDGER_TOOL_ACTIONS, ledgerHelperMode, ledgerInitContent, marksVerifierCommand, mentionsLedger, planLedgerCall, planLedgerInit, retryLedgerRun, rewriteItemText, withVItem } from "./ledgercall.ts";
@@ -152,12 +155,14 @@ import { costReport } from "./costreport.ts";
 import { appendUsage, aggregate, isCostLine, bindLaunch, stripBinding, causeOfCustom, WAKE_MESSAGE_TYPE, causeOfInput, formatSummary, keepSection, alignSections, PARENT_SESSION_ENV, readBinding, takeBinding, checkoutEnv, CALL_LIMIT_ENV, pricedLine, readUsage, recordUsageLaunch, singleLaunchRole, usageFile, usageLine } from "./usage.ts";
 import type { LadderLimits, LaunchBinding, LaunchKind, LineContext, TurnCause } from "./usage.ts";
 import { workspaceOf } from "./python.ts";
+import { defuseLinkedNodeModules, linkNotice, nodeModulesIsLink } from "./linkguard.ts";
 import { declaredFor } from "./judgedeclared.ts";
 import { judgeReadScope } from "./judgereads.ts";
 import { dialogFields, dialogsJson } from "./dialogs.ts";
 import { AskFlag } from "./askflag.ts";
 import { START_NOTE_ENTRY, START_NOTE_TYPE, startNoteRecorded, startNoteText } from "./startnote.ts";
 import { importEvent, importText } from "./reportsimport.ts";
+import { TEST_RUN_CONTROL_RULE, TEST_RUN_DESCRIPTION, TEST_RUN_PARAMS, TEST_RUN_TOOL, execTestRun, gateView, isTestRunControl, parseTestRun, wrapperScript } from "./testruntool.ts";
 import { REPORT_DESCRIPTION, REPORT_PARAMS, REPORT_TOOL, REPORTS_DESCRIPTION, REPORTS_PARAMS, REPORTS_TOOL, emitPendingLessons, retroCounters, runReport, runReports, type ReportSession } from "./reportstool.ts";
 import { recordReport, reportContext, storeFor } from "./reports.ts";
 import { ASK_USER_TOOL, askAnswered, askAnsweredSome } from "./askhooks.ts";
@@ -172,7 +177,7 @@ import { highestRework } from "./rework.ts";
 import { LIVE_DEAD_MS, LiveState, intercomIdOf, labelOfHandoff, liveDir, prWatchWait } from "./livestate.ts";
 import { PaneResume, RESTART_MESSAGE_TYPE, signalEnded, taskEndedCheck } from "./paneresume.ts";
 import { readLiveRecord, readResumeSetting } from "./paneresume-core.ts";
-import { OWNER_TEXT_POINTS, ownerFactsLines, ownerFormHints, ownerSectionIssues, ownerSummary, planFormIssues, prefixQuestions, projectNameOf, questionHint, questionPrefix } from "./ownertext.ts";
+import { OWNER_TEXT_POINTS, ownerFactsLines, ownerFormHints, ownerSectionIssues, ownerSummary, PLAN_REQUIRED_HEADINGS, planFormIssues, prefixQuestions, projectNameOf, questionHint, questionPrefix } from "./ownertext.ts";
 import { isPlanNotice, NOTE_MAX_BYTES, NOTE_TITLE_MAX, planPageLineOf, planPageLineServed, planPageOutcome, Show, SHOW_TOOL, showOffReason } from "./show.ts";
 import { pageLinks } from "./pagelinks.ts";
 import { cleanDialogText, shapedConfirm, shapedSelect } from "./ownerdialog.ts";
@@ -223,7 +228,8 @@ import type { PlanFile } from "./checkpoint.ts";
 import { hiddenFactsLine } from "./htmlmd.ts";
 import type { PlanRecord } from "./checkpoint.ts";
 import type { EventBus } from "./herdr.ts";
-import { claimCore, emitReady, installInert, markCoreStarted, setupInvocation } from "./registry.ts";
+import { addBuilderRisk, BeforeLaunchHooks, builderRiskFile, createAddonApi, HEAD_CHANGED_EVENT, installAddon, launchView, prRiskOf, reviewStateOf } from "./addon.ts";
+import { claimCore, emitReady, installInert, markCoreStarted, packageModulesMissing, setupInvocation } from "./registry.ts";
 
 /** pi.events of the loaded extension, for the Herdr blocked signal (set in the factory). */
 let herdrEvents: EventBus | undefined;
@@ -252,6 +258,7 @@ import { samePath, selfFinish, spawnDetached, verifiedMergeFor, worktreeRoot as 
 import type { CloseReport } from "./close.ts";
 import { foremanModelSpec, userCliModelOf, markOwnClosed, openerIntercomId, registerSession, remoteReplier, remoteRunner, registerSessionOpenTool, sessionModelOf } from "./session.ts";
 import { closeChildren } from "./closechildren.ts";
+import { releasePane } from "./closepane.ts";
 import { OwnAsk } from "./ownask.ts";
 import { SteerReader } from "./steer.ts";
 import { HOLD_DESCRIPTION, HOLD_NEEDS_NOTE_TEXT, HOLD_NONE_TEXT, HOLD_NOTE_MAX, HOLD_OFF_TEXT, HOLD_SET_TEXT, HOLD_TOOL, holdPrWatchWarning } from "./hold.ts";
@@ -340,7 +347,9 @@ const SESSION_FOLDER_ENTRY = "pi-foreman-session-folder";
 interface LedgerRoute {
   paths: (string | null)[];
   cited: string[][];
-  review?: { launch: string; items: ItemId[]; occasion: Occasion; shadow: boolean; failed?: boolean; attach?: AttachRef[] };
+  review?: { launch: string; items: ItemId[]; occasion: Occasion; shadow: boolean; failed?: boolean; attach?: AttachRef[]; risk?: string[] };
+  /** A builder launch with `parts` (worktool.ts): the launch (its record folder is derived) and the part count the run end is checked against; survives a reload. */
+  parts?: { launch: string; count: number };
 }
 
 interface Session {
@@ -506,6 +515,10 @@ interface Session {
   namedItemsByCall: Map<string, [string, string[]][]>;
   /** Foreman only: the images a `[pre-pr]` reviewer launch names in `attach` (prattach.ts), checked and hashed at the launch, by tool call id; they join the run's route at the tool result. */
   attachByCall: Map<string, AttachFile[]>;
+  /** Foreman only: the risk tags of a `[pre-pr]` reviewer launch (addon.ts prRiskOf), by tool call id; they join the run's route at the tool result and the review record at its end. */
+  riskByCall: Map<string, string[]>;
+  /** Foreman only: the same tags by run id (the route holds them too, but only for a launch that names a ledger). */
+  riskByRun: Map<string, string[]>;
   /** Foreman only: critique raised and applied per review round (retro counter, rounds.ts CritiqueCounter). */
   critique: CritiqueCounter;
   /** Foreman only: the 80 % budget warning was given (ceremony.budgetUsd). */
@@ -552,6 +565,8 @@ interface Session {
   reviewRecords: Map<string, VerdictRecord | null>;
   /** Foreman only: review runs whose verdict record the parent rejected, with the reason code (the gate entries carry it on, persisted). */
   rejectedRecords: Map<string, string>;
+  /** Run id -> the open part check of its run end (null = all parts done), read once from the launch's record folder (worktool.ts). */
+  partChecks: Map<string, string | null>;
   /** Foreman only: the ledger each agent entry of a launch named by path (ledgerpath.ts; null = none, the bound ledger) with the items it cites, by tool call, then by run id; the run records come back from the session entries after a reload. */
   ledgerByCall: Map<string, LedgerRoute>;
   ledgerByRun: Map<string, LedgerRoute>;
@@ -667,6 +682,8 @@ export interface AdapterDeps {
   pressureRun?: (args: string[], signal?: AbortSignal) => Promise<{ ok: boolean; text: string }>;
   /** Tests: the running Pi version the doctor compares the add-on's peer range against (default: Pi's VERSION export). */
   piVersion?: () => Promise<string | null>;
+  /** Tests only: the package root the launch hook checks for the bundled packages (default: this checkout's root). */
+  launchPkgRoot?: string;
   /** Tests: the child's MCP loader root and import, and the SDK's createMcpExtension (mcpchild.ts). */
   mcpChild?: Partial<Pick<McpChildOpts, "resolveRoot" | "importFile" | "createMcp" | "env">>;
   /** Tests: the working-tree snapshot taken at a reviewer launch (default: commentonly.ts worktreeTree); the shared rigs pass a no-op, so the run end keeps head_moved. */
@@ -679,6 +696,8 @@ export interface AdapterDeps {
   readonlyGit?: GitRunner;
   /** Tests: the deadline of one picture set in ms (default 20 s). */
   readonlyDeadlineMs?: number;
+  /** Tests: a read-only view of a session's launch counters; the adapter fills `get` (nothing else reads it). */
+  sessionView?: { get?: (id: string) => { builders: number; pendingLaunches: number; launches: number } | undefined };
 }
 
 export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): void {
@@ -741,6 +760,30 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   }
   const pythonCache = new PythonCache();
   const sessions = new Map<string, Session>();
+  if (deps.sessionView) deps.sessionView.get = (id) => { const x = sessions.get(id); return x ? { builders: x.work.builders, pendingLaunches: x.pendingLaunches.size, launches: x.launches.size } : undefined; };
+  // The add-on API (addon.ts, docs/overlays.md): a second key; the core claim above stays as it is. Released with the core claim at shutdown.
+  const launchHooks = new BeforeLaunchHooks();
+  const releaseAddon = installAddon(createAddonApi({
+    hooks: launchHooks,
+    prLabel: async (i) => {
+      const s = sessions.get(i.sessionId);
+      if (!s) return { ok: false, reason: "no_session" };
+      try {
+        const o = await prRun(s, i.cwd, "pr_label", { number: i.number, repo: i.repo, ...(i.host ? { host: i.host } : {}), label: i.label, on: i.on }, 30_000);
+        if (o.kind === "ran") return { ok: true };
+        return { ok: false, reason: o.kind === "precondition" ? o.precondition : o.message };
+      } catch (err) {
+        return { ok: false, reason: (err as Error)?.message ?? String(err) };
+      }
+    },
+    reviewState: async (i) => {
+      const s = sessions.get(i.sessionId);
+      if (!s) return null;
+      const checkout = await rootOf(i.cwd);
+      return checkout ? reviewStateOf(s.reviews, checkout) : null;
+    },
+  }));
+  pi.on("session_shutdown", async () => releaseAddon());
   /** Session id -> why startSession failed (a reload across versions leaves a stale module); the tools are refused with it and no start is retried. */
   const startErrors = new Map<string, string>();
   const startFailText = (e: unknown): string => `pi-foreman could not start this session: ${e instanceof Error ? e.message : String(e)}. Restart Pi; a reload cannot load a changed install.`;
@@ -1112,6 +1155,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           if ("hosts" in hosts && isTrackedKey(key, hosts.hosts) && prFeedOn(s)) await addTracked(agentDir, key.repo, key.n, undefined, key.host);
         },
         reviewedHeads: () => passHeads(gateReviews(s)),
+        headChanged: ({ key, from, to }) => (pi.events as EventBus | undefined)?.emit(HEAD_CHANGED_EVENT, { sessionId: s.id, repo: key.repo, number: key.n, host: key.host, from, to }),
         cover: (head) => coverHead(s, head),
         reviewGate: () => get(s.config.config, "ceremony.reviewBeforePr") !== false,
         // the readiness rule (prready.ts)
@@ -1260,6 +1304,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       mem: new ReviewMemory(),
       namedItemsByCall: new Map(),
       attachByCall: new Map(),
+      riskByCall: new Map(),
+      riskByRun: new Map(),
       critique: new CritiqueCounter(),
       budgetWarned: false,
       reviewRuns: { byCall: new Map(), byRun: new Map(), blocks: new Map(), findings: new Map(), sync: Promise.resolve() },
@@ -1281,6 +1327,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       reviewMarked: new Set(),
       reviewRecords: new Map(),
       rejectedRecords: new Map(),
+      partChecks: new Map(),
       ledgerByCall: new Map(),
       ledgerByRun: new Map(),
       passSnaps: {},
@@ -1343,6 +1390,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       overridden: new Map(),
     };
     sessions.set(id, s);
+    setFactBase(s);
     // the session's scratch location goes in the step that sets `owned.childScratchRoot`; the foreman removes lanes older than 7 days, in the worktree base and under the temp folder
     const applyScratchBase = (): void => {
       s.scratchWt = scratchWtNow;
@@ -1817,6 +1865,22 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     return record;
   }
 
+  /**
+   * The open part check of run `runId` (worktool.ts), read once from the record folder of the run's route and cached: the numbers not done, `no part report`
+   * or `part check lost`; null when every part is done, or the run's launch named no parts. The folder and `parts.json` of a route that names parts must be
+   * readable, else the check is lost (stuck), never silently off.
+   */
+  function partCheckOf(s: Session, runId: string): string | null {
+    if (s.partChecks.has(runId)) return s.partChecks.get(runId) ?? null;
+    const route = s.ledgerByRun.get(runId)?.parts;
+    if (!route) return null;
+    const r = checkParts(recordDir(s.agentDir, s.id, route.launch), route.launch, route.count, runId);
+    const open = "open" in r ? r.open : null;
+    capSet(s.partChecks, runId, open);
+    if (open) s.trace?.emit({ event: "parts_not_done", runId, open });
+    return open;
+  }
+
   /** A review run that did not complete gives no record, for the notice path too: null is cached and the route (persisted, so a reload knows) says `failed`. */
   function failedReviewRun(s: Session, runId: string): void {
     capSet(s.reviewRecords, runId, null);
@@ -2023,18 +2087,26 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   /** The `review` part of a route entry read back from a session file; undefined when it is not well formed. */
   function reviewRouteOf(raw: unknown): LedgerRoute["review"] {
     if (!raw || typeof raw !== "object") return undefined;
-    const r = raw as { launch?: unknown; items?: unknown; occasion?: unknown; shadow?: unknown; failed?: unknown; attach?: unknown };
+    const r = raw as { launch?: unknown; items?: unknown; occasion?: unknown; shadow?: unknown; failed?: unknown; attach?: unknown; risk?: unknown };
     if (typeof r.launch !== "string" || !r.launch || !Array.isArray(r.items) || !(OCCASIONS as readonly unknown[]).includes(r.occasion) && r.occasion !== "high-stakes") return undefined;
     const items = r.items.map(itemIdOf);
     if (items.some((i) => i === null)) return undefined;
     const attach = attachRefsOf(r.attach);
-    return { launch: r.launch, items: items as ItemId[], occasion: r.occasion as Occasion, shadow: r.shadow === true, ...(r.failed === true ? { failed: true } : {}), ...(attach ? { attach } : {}) };
+    const risk = Array.isArray(r.risk) && r.risk.length > 0 && r.risk.every((t) => typeof t === "string") ? (r.risk as string[]) : undefined;
+    return { launch: r.launch, items: items as ItemId[], occasion: r.occasion as Occasion, shadow: r.shadow === true, ...(r.failed === true ? { failed: true } : {}), ...(attach ? { attach } : {}), ...(risk ? { risk } : {}) };
+  }
+
+  /** The `parts` part of a route entry read back from a session file; undefined when it is not well formed. */
+  function partsRouteOf(raw: unknown): LedgerRoute["parts"] {
+    if (!raw || typeof raw !== "object") return undefined;
+    const r = raw as { launch?: unknown; count?: unknown };
+    return typeof r.launch === "string" && r.launch && typeof r.count === "number" && Number.isInteger(r.count) && r.count >= 1 && r.count <= MAX_PARTS ? { launch: r.launch, count: r.count } : undefined;
   }
 
   /** The route of a run into the session file (so it survives a reload); a session file that is not writable keeps it in memory only. */
   function persistRoute(runId: string, route: LedgerRoute): void {
     try {
-      pi.appendEntry(LEDGER_ROUTE_ENTRY, { v: 1, run: runId, paths: route.paths, cited: route.cited, ...(route.review ? { review: route.review } : {}) });
+      pi.appendEntry(LEDGER_ROUTE_ENTRY, { v: 1, run: runId, paths: route.paths, cited: route.cited, ...(route.review ? { review: route.review } : {}), ...(route.parts ? { parts: route.parts } : {}) });
     } catch {
       // the session file is not writable now: the route stays in memory
     }
@@ -2044,12 +2116,12 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   function restoreLedgerRoutes(s: Session, ctx: ExtensionContext): void {
     if (s.isChild) return;
     for (const raw of (ctx.sessionManager.getBranch?.() ?? []) as unknown[]) {
-      const e = raw as { type?: unknown; customType?: unknown; data?: { v?: unknown; run?: unknown; paths?: unknown; cited?: unknown; review?: unknown } } | null;
+      const e = raw as { type?: unknown; customType?: unknown; data?: { v?: unknown; run?: unknown; paths?: unknown; cited?: unknown; review?: unknown; parts?: unknown } } | null;
       if (!e || e.type !== "custom" || e.customType !== LEDGER_ROUTE_ENTRY || !e.data || e.data.v !== 1) continue;
-      const { run, paths, cited, review } = e.data;
+      const { run, paths, cited, review, parts } = e.data;
       if (typeof run !== "string" || !Array.isArray(paths) || !Array.isArray(cited) || cited.length !== paths.length) continue;
       if (!paths.every((p) => p === null || typeof p === "string") || !cited.every((c) => Array.isArray(c) && c.every((x) => typeof x === "string"))) continue;
-      capSet(s.ledgerByRun, run, { paths: paths as (string | null)[], cited: cited as string[][], ...(reviewRouteOf(review) ? { review: reviewRouteOf(review) } : {}) });
+      capSet(s.ledgerByRun, run, { paths: paths as (string | null)[], cited: cited as string[][], ...(reviewRouteOf(review) ? { review: reviewRouteOf(review) } : {}), ...(partsRouteOf(parts) ? { parts: partsRouteOf(parts) } : {}) });
     }
   }
 
@@ -2414,6 +2486,14 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     return sessions.get(ctx.sessionManager.getSessionId());
   }
 
+  /** diffscan.ts: signature and removed facts cover only declarations present at the merge base with the configured or default base branch. */
+  function setFactBase(s: Session): void {
+    setFactMergeBase((dir) => {
+      const configured = get(s.config.config, "safety.ops.baseBranch");
+      return mergeBaseOf((args) => git(dir, args), typeof configured === "string" ? configured : null);
+    });
+  }
+
   async function ensureSession(ctx: ExtensionContext): Promise<Session> {
     const known = sessionFor(ctx);
     if (known) return known;
@@ -2457,7 +2537,13 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   /** `restoredModel` (an identity restored this start): the model the session was opened on wins over the foreman role model. */
   async function applyForemanModel(s: Session, ctx: ExtensionContext, restoredModel?: string | null): Promise<void> {
     const role = s.config.roles.foreman;
-    const codemode = role && typeof role.codemode === "boolean" ? role.codemode : get(s.config.config, "roles.foreman.codemode") === true;
+    // a session opened by `foreman session open` (it has a handoff dir) takes the first boolean of: providers.<p>.roles.session-foreman.codemode,
+    // providers.<p>.roles.foreman.codemode, roles.session-foreman.codemode, roles.foreman.codemode; the foreman session keeps its resolved role value
+    const opened = (process.env.PI_FOREMAN_HANDOFF_DIR ?? "").trim() !== "";
+    const prov = ctx.model?.provider;
+    const openedKeys = opened ? [...(prov ? [`providers.${prov}.roles.session-foreman.codemode`, `providers.${prov}.roles.foreman.codemode`] : []), "roles.session-foreman.codemode", "roles.foreman.codemode"].map((k) => get(s.config.config, k)) : [];
+    const openedKey = openedKeys.find((v) => typeof v === "boolean");
+    const codemode = typeof openedKey === "boolean" ? openedKey : role && typeof role.codemode === "boolean" ? role.codemode : get(s.config.config, "roles.foreman.codemode") === true;
     if (codemode) {
       const active = pi.getActiveTools();
       if (!active.includes("codemode")) pi.setActiveTools([...active, "codemode"]);
@@ -3130,6 +3216,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     idleModel.setRunning(true);
   });
 
+  /** The promptAppend text of a child session's role, by session id, fixed at its first turn. */
+  const rolePromptAppends = new Map<string, string>();
   pi.on("before_agent_start", async (event, ctx) => {
     const s = await ensureSession(ctx);
     s.stopContinued = false;
@@ -3226,6 +3314,13 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     if (s.isChild) {
       const mcpNote = mcpChild?.note();
       if (mcpNote) event.systemPromptOptions.sections["pi-foreman-mcp"] = mcpNote;
+      // D273: roles.<role>.promptAppend as its own section. Read once per session, so every request of the session carries the same bytes (prompt cache).
+      if (!rolePromptAppends.has(s.id)) {
+        const text = get(s.config.config, `roles.${s.usage.line.role}.promptAppend`);
+        rolePromptAppends.set(s.id, typeof text === "string" ? text.trim() : "");
+      }
+      const append = rolePromptAppends.get(s.id);
+      if (append) event.systemPromptOptions.sections["pi-foreman-role"] = append;
       // every ceremony.ledgerHelper mode: reviewer roles learn to close V through review_verdict (instructions/reviewer.md).
       if (!REVIEW_ROLES.includes(s.usage.line.role)) return;
       if (reviewerInstructionsCache === undefined) {
@@ -3258,6 +3353,26 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     event.systemPromptOptions.sections["pi-foreman"] = s.foremanSection;
     return triageHint ? { message: { customType: "foreman_triage_hint", content: triageHint, display: false } } : undefined;
   });
+  /** The notice of a node_modules link replaced before a tool call ran, carried to that call's result. */
+  const linkNotes = new Map<string, string>();
+  /**
+   * linkguard.ts: the session's own checkout never keeps a `node_modules` link into the harness's packages (an install there would empty them). One lstat when
+   * there is no link; the notice (or the failure) when the link was replaced here.
+   */
+  async function guardNodeModulesLink(s: Session | undefined, cwd: string): Promise<string | null> {
+    try {
+      const root = workspaceOf(cwd).root;
+      if (!nodeModulesIsLink(root)) return null;
+      const pi = s ? await piRootsOf(s) : { installRoot: null, npmRoot: null };
+      const r = defuseLinkedNodeModules(root, [PKG_ROOT, pi.installRoot, pi.npmRoot].filter((x): x is string => !!x));
+      if (!r) return null;
+      if ("error" in r) return r.notice ?? `pi-foreman: could not replace the linked node_modules in ${root} (${r.error}); do not run npm ci or npm install there`;
+      s?.trace?.emit({ event: "node_modules_link_replaced", path: r.replaced, target: r.target });
+      return linkNotice(r);
+    } catch {
+      return null;
+    }
+  }
   let piInstallRoot: Promise<string | null> | undefined;
   /** The roots of the running pi: its coding-agent package dir (resolved from the package itself, never a literal path), the global npm root, this package's root. */
   async function piRootsOf(s: Session): Promise<PiRoots> {
@@ -3504,7 +3619,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     const d = s.budget.check(READ_CLASS.has(toolName) ? toolName : "read", callId, readLimits(get(s.config.config, "ceremony.foremanReads")), exempt, coordinationCall(toolName, input));
     if (d.kind === "remind") {
       if (s.planPhase) return undefined; // the plan phase reads freely: no reminder
-      s.readNotices.set(callId, d.text);
+      s.readNotices.set(topLevelId(callId), d.text); // a read nested in a codemode script: the notice goes on the outer result, never into the file text the script gets
       s.trace?.emit({ event: "read_budget", phase: d.phase, count: d.count, action: "remind" });
     }
     return undefined;
@@ -3518,7 +3633,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     const limits = found ? { ...found, role } : null;
     const d = s.childReads.check(toolName, callId, input, limits);
     if (d.kind === "warn") {
-      s.readNotices.set(callId, d.text);
+      s.readNotices.set(topLevelId(callId), d.text); // a read nested in a codemode script: the notice goes on the outer result, never into the file text the script gets
       s.trace?.emit({ event: "child_read_budget", role, count: d.count, action: "warn", allowance: limits?.deny });
     } else if (d.kind === "deny") {
       s.trace?.emit({ event: "child_read_budget", count: d.count, action: "deny", allowance: limits?.deny, ...denyFields(d.reason, toolName, input, role) });
@@ -3719,6 +3834,12 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
             persistCeremonyState(s);
           }
         }
+        // the part report of a builder launch with `parts` (worktool.ts): read once here, also for a run launched before a reload (its route says so)
+        // the foreman sees an open check as its own message beside the completion notice (detached and block launches alike, at every rung; append-only, no system text)
+        if (typeof runId === "string" && !s.isChild) {
+          const partsOpen = partCheckOf(s, runId);
+          if (partsOpen) pi.sendMessage({ customType: "pi-foreman-parts-not-done", content: `pi-foreman: run ${runId.slice(0, 8)} (builder) ${partsLine(partsOpen)}`, display: true }, { triggerTurn: false });
+        }
         // a review run launched before a reload (restored route, no launched roles) that ends not completed: its record is ignored too (T7)
         if (typeof runId === "string" && !s.isChild && !s.launchedRoles.has(runId) && s.ledgerByRun.get(runId)?.review) {
           const status = runEndOf(data)?.status;
@@ -3733,7 +3854,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         }
         if (typeof runId === "string" && s.launchedRoles.has(runId)) {
           const ended = runEndOf(data);
-          s.ladder.onRunEnd(ended);
+          s.ladder.onRunEnd(ended, s.isChild ? null : partCheckOf(s, runId));
           // policy_block (launchwait.ts): the stop record; the run is not climb-eligible and the harness never relaunches it.
           if (ended?.policyBlock && !s.isChild) s.trace?.emit({ event: "child_policy_block", role: ended.role ?? (s.launchedRoles.get(runId) ?? [])[0] ?? "?", runId, kind: "policy_block", outcome: ended.status, exit: ended.status === "completed" ? 0 : 1, decision: "stopped" });
           // repeat_refusal (launchwait.ts, R12 item 4): the child stopped itself after the same refusal twice; the same family, the parent's stop record
@@ -3823,8 +3944,9 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
               const tree = reviewedTree(startTreesWf, cwd, endTree);
               // the images the launch named (route): the ones still unchanged are released by a [pre-pr] PASS; the verdict file names the others
               const launched = s.ledgerByRun.get(runId)?.review?.attach;
+              const prRiskTags = full?.occasion === "pre-pr" ? s.riskByRun.get(runId) ?? s.ledgerByRun.get(runId)?.review?.risk : undefined;
               const released = launched && top && r.verdict === "pass" && full?.occasion === "pre-pr" ? rehashAttach(launched, top) : null;
-              const rec: ReviewRecord = { role: r.role, verdict: r.verdict, head: h.head, ...(top ? { cwd: top } : {}), ...(h.why ? { why: h.why } : {}), ...(full && (full.occasion === "pre-pr" || full.occasion === "item") ? { occasion: full.occasion } : {}), ...(await loopFieldsOf(s, runId, full, "code", Promise.resolve(endTree))), ...(tree ? { tree } : {}), ...(startAt !== undefined ? { at: startAt } : {}), run: runId, ...(full?.suites.length ? { suites: full.suites } : {}), ...(released?.kept.length ? { attach: released.kept } : {}) };
+              const rec: ReviewRecord = { role: r.role, verdict: r.verdict, head: h.head, ...(top ? { cwd: top } : {}), ...(h.why ? { why: h.why } : {}), ...(full && (full.occasion === "pre-pr" || full.occasion === "item") ? { occasion: full.occasion } : {}), ...(await loopFieldsOf(s, runId, full, "code", Promise.resolve(endTree))), ...(tree ? { tree } : {}), ...(startAt !== undefined ? { at: startAt } : {}), run: runId, ...(full?.suites.length ? { suites: full.suites } : {}), ...(released?.kept.length ? { attach: released.kept } : {}), ...(prRiskTags?.length ? { risk: [...prRiskTags] } : {}) };
               appendReview(s.reviews, rec);
               if (rec.verdict === "fail") s.mem.setFailHead(factsRoot, rec.head ?? null); // the head the next re-review there starts from
               if (rec.verdict === "pass" && (rec.occasion === "pre-pr" || rec.occasion === "item")) await hsNormalPass(s, rec.cwd ?? cwd, runId, rec.head).catch(() => undefined); // clears a high-stakes FAIL when this run got its findings
@@ -4167,13 +4289,32 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   // permissions mode (auto: classifier, then the dialog; ask: dialog; allow: run; deny: refuse). A session with no pane denies at once.
   // A handler failure blocks. The handlers below still run for what the gate lets through.
   pi.on("tool_call", async (event, ctx) => {
+    // D279: the input as it is when the gate starts (no await before this line); compared at the end, then locked (inputlock.ts)
+    const snap = snapshotInput(event.toolName, event.input);
+    noteGateSnapshot(snap);
+    const unsafe = unsafeField(event.input);
+    if (unsafe !== null) return { block: true as const, reason: unsafeText(unsafe) };
+    const decided = await gateDecision(event, ctx);
+    if (decided) return decided;
+    const changed = changedField(snap);
+    if (changed !== null) return { block: true as const, reason: changedText(changed) };
+    if (!REWRITTEN_TOOLS.has(event.toolName)) {
+      const unlocked = lockInput(event.toolName, event.input, snap);
+      if (unlocked !== null) return { block: true as const, reason: changedText(unlocked) };
+    }
+    return undefined;
+  });
+  const gateDecision = async (event: ToolCallEvent, ctx: ExtensionContext) => {
     const gs = sessionFor(ctx);
+    // a `test_run` run call is judged as the bash call it stands for (testruntool.ts); every other call as itself
+    const gview = gateView(event.toolName, event.input);
+    const via = gview.toolName !== event.toolName ? { via: gview.toolName } : {};
     const stoppedMsg = gs?.isChild ? repeatStopped.get(gs.id) : undefined;
     if (stoppedMsg) return { block: true as const, reason: stoppedMsg };
     // Role tool denial (roledeny.ts) and MCP scope (mcpscope.ts, r68) only block and run before the gate, so a refusal never becomes an ask or a review answer:
     // a child's tool matching roles.<role>.denyTools, or an mcp__ call outside roles.<role>.mcp (and the launch's mcp, codemode inner calls included).
     if (process.env.PI_SUBAGENT_CHILD === "1") {
-      const msg = roleToolDenied(gs ? get(gs.config.config, "roles") : undefined, launchBinding?.role, event.toolName);
+      const msg = roleToolDenied(gs ? get(gs.config.config, "roles") : undefined, launchBinding?.role, event.toolName, (tool) => (mcpChild ? mcpChild.callBlock(tool) === undefined : false));
       if (msg) {
         gs?.trace?.emit({ event: "guard", guard: "role_tool_denied", toolFamily: event.toolName, decision: "blocked", reason: "role_tool_denied" });
         return { block: true as const, reason: `pi-foreman: ${msg}.` };
@@ -4184,7 +4325,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         return { block: true as const, reason: `pi-foreman: ${scope}.` };
       }
       // A [high-stakes] review marks no ledger item: the shell helper is refused in every ledgerHelper mode, like the foreman_ledger tool.
-      if (launchBinding?.highStakes && event.toolName === "bash" && marksVerifierCommand((event.input as { command?: unknown } | undefined)?.command)) {
+      if (launchBinding?.highStakes && gview.toolName === "bash" && marksVerifierCommand((gview.input as { command?: unknown } | undefined)?.command)) {
         gs?.trace?.emit({ event: "guard", guard: "high_stakes_ledger", toolFamily: event.toolName, decision: "blocked", reason: "high_stakes_ledger" });
         return { block: true as const, reason: "pi-foreman: a [high-stakes] review marks no ledger item, item V included; report your verdict only." };
       }
@@ -4216,7 +4357,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     const gateFacts: GitFacts | undefined = sessionFacts && mergedFacts.size > 0 ? withMergedFacts(sessionFacts, mergedFacts) : sessionFacts;
     const readTools = gs ? readToolsOf(gs.config.config) : undefined;
     if (readTools && gs) warnUnknownReadTools(readTools, () => pi.getAllTools().map((t) => t.name), readToolsWarned, (rec) => gs.trace?.emit(rec as Parameters<NonNullable<typeof gs.trace>["emit"]>[0]));
-    const out = gateEvaluate(event.toolName, event.input, ctx.cwd, {
+    const out = gateEvaluate(gview.toolName, gview.input, ctx.cwd, {
       ...(readTools ? { readTools } : {}),
       env: (cwd) => floorEnvOf(gs, cwd, roots?.sessionDir, roots?.roundReadOnly === true),
       ...(roots ? { roots: () => roots, facts: gateFacts ?? { ...gitFacts, protectedBranches: (cwd: string) => [...gitFacts.protectedBranches(cwd), ...configured] } } : {}),
@@ -4228,41 +4369,43 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     const r = out.result;
     const role = gs?.isChild ? gs.usage.line.role : "foreman";
     const kind: GateKind = gs?.isChild ? "child" : ctx.hasUI ? "owner" : "headless";
-    const payload = gatePayload(event.toolName, event.input);
-    const note = (layer: GateLayer, verdict: string, rule: string, reason?: string, fragment?: string): void => void rt?.log.record({ tool: event.toolName, layer, verdict, rule, ...(reason ? { reason } : {}), ...(fragment ? { fragment } : {}), input: payload, role, kind });
+    const payload = gatePayload(gview.toolName, gview.input);
+    const note = (layer: GateLayer, verdict: string, rule: string, reason?: string, fragment?: string): void => void rt?.log.record({ tool: gview.toolName, layer, verdict, rule, ...(reason ? { reason } : {}), ...(fragment ? { fragment } : {}), input: payload, role, kind });
     if (r && "block" in r) {
-      gs?.trace?.emit({ event: "guard", guard: "gate", toolFamily: event.toolName, decision: "blocked", rule: r.rule, ...denyFields(r.reason, event.toolName, event.input, role, [PKG_ROOT, ctx.cwd]) });
+      gs?.trace?.emit({ event: "guard", guard: "gate", toolFamily: event.toolName, ...via, decision: "blocked", rule: r.rule, ...denyFields(r.reason, gview.toolName, gview.input, role, [PKG_ROOT, ctx.cwd]) });
       note(r.layer ?? "floor", "deny", r.rule, r.reason, denialFragment(r));
       return (gs && (repeatedDeny(gs, ctx, r.reason, denialSentence(r)) ?? undefined)) || { block: true as const, reason: r.reason };
     }
     // no session: no dialog, classifier or log to decide with; floors and rules ran above
     if (!gs || !rt || !resolved) return { block: true as const, reason: startErrors.get(ctx.sessionManager.getSessionId()) ?? "pi-foreman: this tool call has no session to decide it in, so it is denied. Report this to the owner." };
     const allowed = (rule: string, layer: GateLayer, label: string, folder = false, reason?: string): undefined => {
-      gs.trace?.emit({ event: "guard", guard: "gate", toolFamily: event.toolName, decision: "allowed", rule: label, role, ...(folder ? { mode: "auto", source: "workFolder" } : {}) });
+      gs.trace?.emit({ event: "guard", guard: "gate", toolFamily: event.toolName, ...via, decision: "allowed", rule: label, role, ...(folder ? { mode: "auto", source: "workFolder" } : {}) });
       if (layer !== "classifier" && layer !== "cache") note(layer, "allow", rule, reason); // the classifier logs its own record
       return undefined;
     };
     const denied = (rule: string, layer: GateLayer, reason: string): { block: true; reason: string } => {
-      gs.trace?.emit({ event: "guard", guard: "gate", toolFamily: event.toolName, decision: "blocked", rule, ...denyFields(reason, event.toolName, event.input, role, [PKG_ROOT, ctx.cwd]) });
+      gs.trace?.emit({ event: "guard", guard: "gate", toolFamily: event.toolName, ...via, decision: "blocked", rule, ...denyFields(reason, gview.toolName, gview.input, role, [PKG_ROOT, ctx.cwd]) });
       if (layer !== "classifier" && layer !== "cache") note(layer, "deny", rule, reason);
       return { block: true as const, reason };
     };
     // a refusal nobody is asked about; `repeat` names the refusal kind that counts towards a child's repeat stop (never a timeout, an invalid answer, a missing model, a provider error or an exception)
     const refused = (rule: string, layer: GateLayer, reason: string, repeat: string | null): { block: true; reason: string } => {
       const d = denied(rule, layer, reason);
-      return (repeat ? refusalRepeat(gs, ctx, reason, repeat, event.toolName, event.input) : undefined) ?? d;
+      return (repeat ? refusalRepeat(gs, ctx, reason, repeat, gview.toolName, gview.input) : undefined) ?? d;
     };
     if (r && "allow" in r) return allowed(r.rule, r.layer ?? "default", r.rule);
+    // wait, stop, list and history of the test_run tool only read or stop test runs: no check
+    if (!r && isTestRunControl(event.toolName, event.input)) return allowed(TEST_RUN_CONTROL_RULE, "default", TEST_RUN_CONTROL_RULE);
     try {
       if (gateStopped.has(gs.id)) return denied("user-stop", "dialog", STOP_TEXT);
-      const base = { kind, role, tool: event.toolName, input: event.input, payload, segments: out.segments, roots, allowed, denied };
+      const base = { kind, role, tool: gview.toolName, input: gview.input, payload, segments: out.segments, roots, allowed, denied };
       // the foreman's shell-write refusal is deterministic: it comes before any dialog or classifier, so an owner is never asked about a write that is refused anyway
-      if (((r && "ask" in r) || out.danger) && (event.toolName === "bash" || event.toolName === "powershell" || event.toolName === ADDON_BG_TOOL)) {
-        const shellWrite = await shellWriteBlock(ctx, event.toolName === "powershell" ? "powershell" : "bash", event.input as Record<string, unknown>);
+      if (((r && "ask" in r) || out.danger) && (gview.toolName === "bash" || gview.toolName === "powershell" || gview.toolName === ADDON_BG_TOOL)) {
+        const shellWrite = await shellWriteBlock(ctx, gview.toolName === "powershell" ? "powershell" : "bash", gview.input as Record<string, unknown>);
         if (shellWrite) return shellWrite;
       }
-      // the judge step of a judge-first danger: also the second look after a protected-target check allowed the call (`noReads`: a protected host match shows the command runs elsewhere)
-      const judgeDanger = async (danger: { name: string; reason: string }, dangers: string[] | undefined, noReads: boolean) => {
+      // the judge step of a judge-first danger: also the second look after a protected-target check allowed the call (both get file reads)
+      const judgeDanger = async (danger: { name: string; reason: string }, dangers: string[] | undefined) => {
         const cause = `${danger.name}: ${danger.reason}`;
         const facts = reviewGitFacts(ctx.cwd);
         const ownerMessage = (gateOwnerMessages.get(gs.id) ?? [])[0];
@@ -4272,15 +4415,16 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         const withhold = labels.some((n) => WITHHELD.has(n));
         // the judge reads the call first: a clear runs it; an owner answer naming one of six classes asks the owner (a child asks its parent); a refuse, an
         // unsure, an invalid answer and every failure refuse the call with the reason, nobody is asked
-        // file reads: not for the withheld kinds (the judge sees no task text for them on purpose), not for a call on another machine (its paths live there; `noReads`: a protected host matched); a child adds its own output and scratch dirs
-        const { readScope, declared } = declaredFor(labels, noReads, () => judgeReadScope({ cwd: ctx.cwd, worktree: workspaceOf(ctx.cwd).root, ...(gs.isChild && roots?.out ? { out: roots.out } : {}), ...(gs.isChild && roots?.scratch[0] ? { scratch: roots.scratch[0] } : {}), agentDir: gs.agentDir, home: os.homedir(), platform, config: gs.config.config as never, ...(roots ? { readRoots: readRootsOfGate(roots), install: roots.install, writeRoots: [roots.worktree, ...roots.scratch, ...(roots.out ? [roots.out] : [])] } : {}) }), workspaceOf(ctx.cwd).root);
+        // file reads: not for the withheld kinds (the judge sees no task text for them on purpose); a call on another machine or in a container may read the local files it names (the judge is told the read shows the local copy); a child adds its own output and scratch dirs
+        const { readScope, declared } = declaredFor(labels, false, () => judgeReadScope({ cwd: ctx.cwd, worktree: workspaceOf(ctx.cwd).root, ...(gs.isChild && roots?.out ? { out: roots.out } : {}), ...(gs.isChild && roots?.scratch[0] ? { scratch: roots.scratch[0] } : {}), agentDir: gs.agentDir, home: os.homedir(), platform, config: gs.config.config as never, ...(roots ? { readRoots: readRootsOfGate(roots), install: roots.install, writeRoots: [roots.worktree, ...roots.scratch, ...(roots.out ? [roots.out] : [])] } : {}) }), workspaceOf(ctx.cwd).root);
         const judged = await rt.classifier.judge(
-          { tool: event.toolName, payload, reason: cause, ...(dangers ? { labels: dangers } : {}), kind, role, cwd: ctx.cwd, worktree: workspaceOf(ctx.cwd).root, defaultBranch: facts.defaultBranch, currentBranch: facts.branch, protectedBranches: [...protectedSet(floorEnvOf(gs, ctx.cwd, sessionDirOf(ctx)))], ...(ownerMessage ? { ownerMessage } : {}), ...(gs.isChild && roots ? { childDirs: { ...(roots.out ? { out: roots.out } : {}), ...(roots.scratch[0] ? { scratch: roots.scratch[0] } : {}) } } : {}), ...(launchTask !== undefined ? { launchTask } : {}), ...(withhold ? { withhold } : {}), ...(readScope ? { readScope } : {}), ...(declared.length ? { declared } : {}), ...(resolved.allow.length ? { allow: resolved.allow.map((a) => ({ id: a.id, text: a.text, hash: a.hash })) } : {}) },
+          { tool: gview.toolName, payload, reason: cause, ...(dangers ? { labels: dangers } : {}), kind, role, cwd: ctx.cwd, worktree: workspaceOf(ctx.cwd).root, defaultBranch: facts.defaultBranch, currentBranch: facts.branch, protectedBranches: [...protectedSet(floorEnvOf(gs, ctx.cwd, sessionDirOf(ctx)))], ...(ownerMessage ? { ownerMessage } : {}), ...(gs.isChild && roots ? { childDirs: { ...(roots.out ? { out: roots.out } : {}), ...(roots.scratch[0] ? { scratch: roots.scratch[0] } : {}) } } : {}), ...(launchTask !== undefined ? { launchTask } : {}), ...(withhold ? { withhold } : {}), ...(readScope ? { readScope } : {}), ...(declared.length ? { declared } : {}), ...(resolved.allow.length ? { allow: resolved.allow.map((a) => ({ id: a.id, text: a.text, hash: a.hash })) } : {}) },
           {
             registry: ctx.modelRegistry as never, config: gs.config.config as never, provider: ctx.model?.provider, log: rt.log,
             recordUsage: (m: unknown) => appendUsage(gs.usage.file, usageLine({ ...gs.usage.line, role: CLASSIFIER_ROLE, launchId: null, kind: "foreman" }, m as never)),
             trace: (t: { decision: string; entry: string; cached: boolean; latencyMs: number }) => gs.trace?.emit({ event: "review", kind: "gate", ...t }),
             notify: (text: string) => notifyOnce(gs, ctx, "no-classifier-model", text),
+            onRetry: (reason: string) => gs.trace?.emit({ event: "judge_retry", reason }),
             ...(ctx.signal ? { signal: ctx.signal } : {}),
           },
         );
@@ -4318,11 +4462,12 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           const facts = reviewGitFacts(ctx.cwd);
           const ownerMessage = (gateOwnerMessages.get(gs.id) ?? [])[0];
           const v = await rt.classifier.protectedCache.check(
-            { tool: event.toolName, payload, kind, role, cwd: ctx.cwd, worktree: workspaceOf(ctx.cwd).root, branch: facts.branch, remotes: facts.remotes, ...(ownerMessage ? { ownerMessage } : {}), ...(launchTask !== undefined ? { launchTask } : {}), ...((m.remoteClasses.length > 0 || m.kinds.includes("host")) && checkMode !== "model" ? { withholdLaunch: true } : {}) },
+            { tool: gview.toolName, payload, kind, role, cwd: ctx.cwd, worktree: workspaceOf(ctx.cwd).root, branch: facts.branch, remotes: facts.remotes, ...(ownerMessage ? { ownerMessage } : {}), ...(launchTask !== undefined ? { launchTask } : {}), ...((m.remoteClasses.length > 0 || m.kinds.includes("host")) && checkMode !== "model" ? { withholdLaunch: true } : {}) },
             {
               registry: ctx.modelRegistry as never, config: gs.config.config as never, provider: ctx.model?.provider, log: rt.log,
               recordUsage: (u) => appendUsage(gs.usage.file, usageLine({ ...gs.usage.line, role: CLASSIFIER_ROLE, launchId: null, kind: "foreman" }, u as never)),
               notify: (text) => notifyOnce(gs, ctx, "no-classifier-model", text),
+              onRetry: (reason) => gs.trace?.emit({ event: "judge_retry", reason }),
               match: m, task: task.slice(0, 800), denyEntries: resolved.prose.deny.map((e) => ({ id: e.id, text: e.text })), checkMode, version: resolved.version, away,
             },
           );
@@ -4331,14 +4476,14 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
             opaque: m.opaque || m.remoteOpaque, effect: v.effect, confidence: v.confidence, verdict: v.verdict, accepted: v.accepted, away, cached: v.cached, model: v.model, latencyMs: v.latencyMs, mode: checkMode,
             ...(v.cause ? { cause: v.cause } : {}),
             globs: m.entries.map((e) => e.glob).join(","),
-            ...denyFields(v.reason, event.toolName, event.input, role, [PKG_ROOT, ctx.cwd]),
+            ...denyFields(v.reason, gview.toolName, gview.input, role, [PKG_ROOT, ctx.cwd]),
             ...(v.accepted === "deny" && v.entry ? { entry: v.entry } : {}),
           });
           if (v.accepted === "allow") {
-            // the line carries a judge-first danger (a program the code does not know, another machine, a delete...): the protected allow is one step, the main judge decides the rest with the fixed limits (reads off: a protected host shows the command runs elsewhere)
+            // the line carries a judge-first danger (a program the code does not know, another machine, a delete...): the protected allow is one step, the main judge decides the rest with the fixed limits (reads on, as for any judge call)
             if (!out.danger) return allowed(rule, "protected", rule, false, v.reason);
             note("protected", "allow", rule, v.reason);
-            return await judgeDanger(out.danger, out.dangers, true);
+            return await judgeDanger(out.danger, out.dangers);
           }
           if (v.accepted === "deny" && v.entry) return denied(`${rule};classifier.deny:${v.entry}`, "protected", denyText(v.entry, resolved.prose.deny.find((e) => e.id === v.entry)?.text ?? ""));
           if (v.accepted === "refuse") return refused(rule, "protected", `pi-foreman: refused: ${named} is protected and the check did not allow this call (${v.cause ?? "refused"}): ${v.reason || "no reason given"} Nobody is asked. Rewrite the call as plain commands the gate can read, or report it to the foreman.`, v.cause && PROTECTED_COUNTED_CAUSES.has(v.cause) ? "protected-refused" : null);
@@ -4349,7 +4494,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           gs.trace?.emit({
             event: "protected_check", rule, entries: ids, kinds: m.kinds.join(","), classes: m.classes.join(","), remoteClasses: m.remoteClasses.join(","),
             opaque: m.opaque || m.remoteOpaque, accepted: "refuse", cause: "exception", away, mode: checkMode, globs: m.entries.map((x) => x.glob).join(","),
-            ...denyFields(msg.slice(0, 200), event.toolName, event.input, role, [PKG_ROOT, ctx.cwd]),
+            ...denyFields(msg.slice(0, 200), gview.toolName, gview.input, role, [PKG_ROOT, ctx.cwd]),
           });
         }
         if (failedText) return refused(rule, "protected", failedText, null);
@@ -4365,13 +4510,13 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       const danger = out.danger;
       // nothing decided and nothing on the judge-first list: the call runs
       if (!danger) return allowed("no-rule", "mode", "mode:no-rule");
-      return await judgeDanger(danger, out.dangers, false);
+      return await judgeDanger(danger, out.dangers);
     } catch (e) {
       const reason = `pi-foreman: the permission gate failed (${e instanceof Error ? e.message : String(e)}), so the call is denied. Report this to the user.`;
       note("floor", "deny", "gate-error", reason);
       return { block: true as const, reason };
     }
-  });
+  };
 
   /** What the dialog step needs of one gated call (index.ts tool_call). */
   interface DialogCall {
@@ -4561,13 +4706,20 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   };
 
   pi.on("tool_call", async (event, ctx) => {
+    // D279: a handler between the gate and this one may have changed a tool this handler rewrites afterwards (the others are locked at the gate's end)
+    const movedSince = changedField(gateSnapshotOf(event.input));
+    if (movedSince !== null) return { block: true as const, reason: changedText(movedSince) };
     const ms = sessionFor(ctx);
+    // the gate's view of the call (a test_run run call is the bash call it stands for): the guards below key on it, the role deny and trace family on the real tool
+    const gv = gateView(event.toolName, event.input);
+    const linkedBefore = await guardNodeModulesLink(ms, ctx.cwd);
+    if (linkedBefore) linkNotes.set(event.toolCallId, linkedBefore);
     if (ms && !ms.isChild) {
       capsReset(ms, event.toolCallId);
       reworkScan(ms);
       ms.runningCalls.add(event.toolCallId);
       if (MUTATING_TOOLS.has(event.toolName)) ms.mutating.add(event.toolCallId);
-      if (event.toolName === "bash" || event.toolName === "powershell") ms.commandCalls.add(event.toolCallId);
+      if (event.toolName === "bash" || event.toolName === "powershell" || event.toolName === TEST_RUN_TOOL) ms.commandCalls.add(event.toolCallId);
       // a child's `Plan from` notice reaches its parent: the round state it reads must say what the child really waits for
       if (event.toolName === INTERCOM_TOOL && (event.input as Record<string, unknown>).action === "send" && isPlanNotice((event.input as Record<string, unknown>).message)) persistRounds(ms);
       if (event.toolName === ASK_USER_TOOL || event.toolName === "plan_mode_question") {
@@ -4592,9 +4744,30 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     const res = await (async () => {
     const stopped = ms?.isChild ? repeatStopped.get(ms.id) : undefined;
     if (stopped) return { block: true, reason: stopped };
+    // Add-on before-launch hooks (addon.ts): first, so a refusal leaves no manifest, batch, ladder, usage, pending-launch or builder-count record. A hook that fails blocks.
+    if (event.toolName === "subagent" && launchHooks.size > 0) {
+      try {
+        const hs = await ensureSession(ctx);
+        const view = launchView(event.input as Record<string, unknown>, hs.id, ctx.cwd, actionOf(event.input as Record<string, unknown>) === "steer" ? hs.runs.get(resumeTarget(event.input as Record<string, unknown>) ?? "")?.role : roundSteps(event.input as Record<string, unknown>, hs.runs)[0]?.[0]);
+        if (view) {
+          if (view.occasion === "pre-pr" && view.tasks.length === 1) {
+            const checkout = await keyOfDir(hs, path.resolve(ctx.cwd, view.cwd));
+            const risk = prRiskOf(builderRiskFile(path.join(hs.agentDir, "pi-foreman", "state"), hs.id), checkout, view.risk ?? []);
+            if (risk.length > 0) view.risk = risk;
+          }
+          const refusal = await launchHooks.check(view);
+          if (refusal) {
+            hs.trace?.emit({ event: "launch_refused", reason: refusal.includes("[addon_error]") ? "addon_error" : "addon_block" });
+            return { block: true, reason: refusal };
+          }
+        }
+      } catch (err) {
+        return { block: true, reason: `pi-foreman: launch refused [addon_error]: the before-launch check of the add-ons failed (${(err as Error)?.message ?? String(err)}); the launch is not started.` };
+      }
+    }
     if (ms) manifest.onToolCall(event.toolCallId, event.toolName, event.input as Record<string, unknown>, manifestCtx(ms, ctx.cwd));
     if (event.toolName === "subagent") sessionFor(ctx)?.launchBatch.onToolCall(event.toolCallId);
-    if (event.toolName === "bash" || event.toolName === "powershell") {
+    if (gv.toolName === "bash" || gv.toolName === "powershell") {
       const ps = sessionFor(ctx);
       if (ps && !ps.isChild) bashRulingSnaps.set(event.toolCallId, snapshotRulings(childDirsOf(ps)));
     }
@@ -4607,10 +4780,10 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         bashTimeout = bt;
       }
     }
-    if (event.toolName === "bash") {
+    if (gv.toolName === "bash") {
       const ps = sessionFor(ctx);
       if (ps && !ps.isChild && ps.activeRuns.size > 0) ps.pollBash++;
-      if (ps && !ps.isChild && mentionsLedger((event.input as { command?: unknown }).command)) {
+      if (ps && !ps.isChild && mentionsLedger((gv.input as { command?: unknown }).command)) {
         ps.ledgerBash.add(event.toolCallId);
         const lf = boundLedger(ps.markerDir, ps.id);
         // The hold is taken after the handler's last await (below), so a dialog or reviewSync wait cannot expire it or deadlock markByReview.
@@ -4621,9 +4794,9 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     {
       const rs = sessionFor(ctx);
       // the path of write and edit as the tool reads it (`@`, `~`, `file://`)
-      const rin = event.input as Record<string, unknown>;
-      const rpath = (event.toolName === "write" || event.toolName === "edit") && typeof rin?.path === "string" ? toolPath(rin.path, ctx.cwd, os.homedir(), platform) : null;
-      const why = rs && selfRulingRefusal(event.toolName, rpath !== null ? { ...rin, path: rpath } : rin, ctx.cwd, childDirsOf(rs), platform);
+      const rin = gv.input as Record<string, unknown>;
+      const rpath = (gv.toolName === "write" || gv.toolName === "edit") && typeof rin?.path === "string" ? toolPath(rin.path, ctx.cwd, os.homedir(), platform) : null;
+      const why = rs && selfRulingRefusal(gv.toolName, rpath !== null ? { ...rin, path: rpath } : rin, ctx.cwd, childDirsOf(rs), platform);
       if (why) {
         rs.trace?.emit({ event: "guard", guard: "self_ruling", toolFamily: event.toolName, decision: "blocked", ...denyFields(`self_ruling: ${why}`, event.toolName, event.input, rs.isChild ? rs.usage.line.role : "foreman", [PKG_ROOT, ctx.cwd]) });
         return repeatedDeny(rs, ctx, why) ?? { block: true, reason: `pi-foreman: ${why}.` };
@@ -4690,9 +4863,10 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         if (triage) return triage;
       }
     }
-    if (event.toolName === "bash" || event.toolName === "powershell" || event.toolName === ADDON_BG_TOOL) {
+    // the gate's view of the call (a test_run run call is the bash call it stands for)
+    if (gv.toolName === "bash" || gv.toolName === "powershell" || gv.toolName === ADDON_BG_TOOL) {
       // the add-on's bg_run is checked as a bash call: the same script, the same verdicts.
-      const shellWrite = await shellWriteBlock(ctx, event.toolName === "powershell" ? "powershell" : "bash", event.input as Record<string, unknown>);
+      const shellWrite = await shellWriteBlock(ctx, gv.toolName === "powershell" ? "powershell" : "bash", gv.input as Record<string, unknown>);
       if (shellWrite) return shellWrite;
     }
     if (OUTWARD_TOOLS.has(event.toolName)) {
@@ -4714,12 +4888,12 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         return { block: true, reason: `pi-foreman: adapter error in the PR gate (${(err as Error).message}); the call is blocked. Run /foreman doctor.` };
       }
     }
-    const mapping = mapTool(event.toolName);
+    const mapping = mapTool(gv.toolName);
     // Shell tools have no core script now but still pass the checks below (pre-bash hooks, empty-command refusal, git drift).
-    if (mapping.pre.length === 0 && !isShellTool(event.toolName)) return undefined;
+    if (mapping.pre.length === 0 && !isShellTool(gv.toolName)) return undefined;
     try {
       const s = await ensureSession(ctx);
-      const input = event.input as Record<string, unknown>;
+      const input = gv.input as Record<string, unknown>;
       // The spawn gate measures the caller's task, read before this call's harness prepends (re-review line, shadow task, ledger block).
       const callerTask = event.toolName === "subagent" ? subagentTaskText(input) : "";
       const blocked = childLaunchBlock(s, event.toolName);
@@ -4728,7 +4902,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       let folderNote = "";
       let primaryBuilder = false;
       let launchMcp: string[] | undefined;
-      let launchFlags: { reads?: number; install?: boolean } = {};
+      let launchFlags: { reads?: number; install?: boolean; parts?: number } = {};
       let takenOccasions = new Map<Record<string, unknown>, LaunchOccasion>();
       let takenItems = new Map<Record<string, unknown>, unknown>();
       let takenAttach = new Map<Record<string, unknown>, unknown>();
@@ -4816,6 +4990,10 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           s.trace?.emit({ event: "launch_refused", reason: "launch_flag_invalid", tier: s.ceremony.tier, ...launchDeny(input) });
           return { block: true, reason: flags.error };
         }
+        if (flags.partsError && !s.isChild && actionOf(input) === null) {
+          s.trace?.emit({ event: "launch_refused", reason: "parts_single_only", tier: s.ceremony.tier, ...launchDeny(input) });
+          return { block: true, reason: flags.partsError };
+        }
         if (flags.occasionError && !s.isChild && actionOf(input) === null) {
           s.trace?.emit({ event: "review_occasion_unknown" });
           return { block: true, reason: flags.occasionError };
@@ -4883,10 +5061,26 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
             mcpNotes.push(mcpHintLine(mcpPlan.entries[0].role, named));
           }
         }
+        // D274: a task that names a skill the child cannot load gets a hint, never a refusal.
+        if (mcpPlan.entries.length > 0) {
+          const available = await availableSkillNames(s.cwd);
+          for (const e of mcpPlan.entries) {
+            const named = unloadableSkillsNamed(subagentTaskText(e.entry), available, roleSkillNames(get(s.config.config, "roles"), e.role), launchSkillKeys(e.entry));
+            if (named.length > 0) {
+              s.trace?.emit({ event: "skill_launch_hint", role: e.role, reason: named.join(",") });
+              mcpNotes.push(skillHintLine(e.role, named));
+            }
+          }
+        }
         const outPath = outputPathBlock(input);
         if (outPath) {
           s.trace?.emit({ event: "launch_refused", reason: "output_path", tier: s.ceremony.tier, ...launchDeny(input) });
           return { block: true, reason: outPath };
+        }
+        const modulesGone = packageModulesMissing(deps.launchPkgRoot ?? PKG_ROOT);
+        if (modulesGone) {
+          s.trace?.emit({ event: "launch_refused", reason: "package_modules_missing", tier: s.ceremony.tier, ...launchDeny(input) });
+          return { block: true, reason: `pi-foreman: subagent launch refused [launch_refused:package_modules_missing]: ${modulesGone}` };
         }
         const heavyUnchecked = uncheckedHeavyBlock(act.unchecked, s.ceremony.tier);
         if (heavyUnchecked) {
@@ -5095,7 +5289,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           for (const [e, occ] of occasions) {
             if (occ !== "plan-review" || typeof e.agent !== "string" || !REVIEW_ROLES.includes(e.agent)) continue;
             for (const rp of readPlansOnce(planPathsOf(planReviewFiles(strOf(e.task), null), editModeOfSession(s).scratchDir), planOptsAt(s, ctx, hsDirOf(ctx, input, e)))) {
-              const issues = planFormIssues(rp.plan.markdown, {});
+              const issues = planFormIssues(rp.plan.markdown, { requiredHeadings: PLAN_REQUIRED_HEADINGS });
               if (issues.length > 0) faults.push(`${rp.raw}: ${issues.join("; ")}`);
               const why = copyStale(rp.plan);
               if (why) stale.push(`${rp.raw}: ${why}`);
@@ -5107,7 +5301,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           }
           if (faults.length > 0) {
             s.trace?.emit({ event: "launch_refused", reason: "plan_form", tier: s.ceremony.tier, ...launchDeny(input) });
-            return { block: true, reason: `pi-foreman: reviewer launch refused [plan_form]: the plan form is wrong (${faults.join(" | ")}). Fix the plan and launch again: the first ## section must be a non-empty ## Summary (## For the owner is still accepted); no reviewer was started.` };
+            return { block: true, reason: `pi-foreman: reviewer launch refused [plan_form]: the plan form is wrong (${faults.join(" | ")}). Fix the plan and launch again: the first ## section must be a non-empty ## Summary (## For the owner is still accepted), and the plan needs a ## Where this belongs section after it (the long-term layer of the change and the alternatives); no reviewer was started.` };
           }
         }
         // Lane 3c: budget guard on the summed estimate (foreman + all runs); 3e: review cap and item-only re-review.
@@ -5326,16 +5520,16 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       }
       const pc = payloadCtx(s, ctx);
       // safety.preBash.hooks (prebash.ts): user-configured hooks before a bash call; a hook error is traced and ignored unless safety.preBash.strict
-      if (event.toolName === "bash" && typeof input.command === "string") {
+      if (gv.toolName === "bash" && typeof input.command === "string") {
         const pre = preBashConfigOf(get(s.config.config, "safety.preBash"));
         if (pre.hooks.length) {
-          const hr = await runPreBashHooks(pre, { command: input.command, cwd: ctx.cwd, tool: event.toolName, session: s.id, role: s.isChild ? s.usage.line.role ?? "child" : "foreman" }, { spawner, agentDir: s.agentDir });
+          const hr = await runPreBashHooks(pre, { command: input.command, cwd: ctx.cwd, tool: gv.toolName, session: s.id, role: s.isChild ? s.usage.line.role ?? "child" : "foreman" }, { spawner, agentDir: s.agentDir });
           for (const e of hr.errors) s.trace?.emit({ event: "prebash_hook_error", kind: pre.strict ? "strict" : "ignored", reason: `${e.hook}: ${e.error}` });
           if (hr.blocked) return { block: true, reason: hr.blocked };
         }
       }
-      if (isShellTool(event.toolName)) {
-        const bad = guardPayloadBlock(event.toolName, input);
+      if (isShellTool(gv.toolName)) {
+        const bad = guardPayloadBlock(gv.toolName, input);
         if (bad) return { block: true, reason: bad };
       }
       for (const guard of mapping.pre) {
@@ -5349,7 +5543,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           }
           setCeremony(s, beforeSpawn(s.ceremony, agents, trivialBuilderPath(get(s.config.config, "ceremony.required"))));
         }
-        const payload = preToolPayload(event.toolName, input, pc);
+        const payload = preToolPayload(gv.toolName, input, pc);
         if (guard === "ledger_guard_spawn") {
           (payload.tool_input as Record<string, unknown>).prompt = callerTask;
           payload.permission_mode = spawnPermissionMode(planModeOn(ctx.sessionManager.getBranch?.() ?? []), agents);
@@ -5359,7 +5553,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         const t = await translateToolCall({
           guard,
           outcome,
-          piTool: event.toolName,
+          piTool: gv.toolName,
           input,
           ask: { isChild: s.isChild, mode: ctx.mode, hasUI: ctx.hasUI, confirm: blockedConfirmOn(herdrEvents, BLOCK_CONFIRM, (title, msg) => ctx.ui.confirm(title, msg)) },
           ledgerTarget: target ? isLedgerTarget(target) : false,
@@ -5374,7 +5568,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         }
       }
       // A main-session shell line that names git or a forge tool: hooks and git config changed since the snapshot stop it (after the pre-bash checks, as before).
-      if (isShellTool(event.toolName) && !s.isChild && mainNeedsGitGuard(input.command)) {
+      if (isShellTool(gv.toolName) && !s.isChild && mainNeedsGitGuard(input.command)) {
         const drift = await s.gitDrift.gate(ctx.cwd, os.homedir(), "this git command", driftAsk(ctx, s.trace), (r) => s.trace?.emit(r), event.toolCallId);
         if (drift) return drift;
       }
@@ -5384,6 +5578,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         if (drift) return drift;
         s.gitDrift.snapshot(ctx.cwd, os.homedir());
         // Frugal-roles D5: base for the review diff at a builder launch, diff facts into a reviewer's task.
+        setFactBase(s);
         reviewFacts.mergeBase = (dir) => {
           const configured = get(s.config.config, "safety.ops.baseBranch");
           return reviewBaseOf(dir, { baseBranch: typeof configured === "string" ? configured : null });
@@ -5592,6 +5787,14 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
             capSet(s.attachByCall, event.toolCallId, checked.files);
           }
         }
+        // the risk of a single `[pre-pr]` reviewer launch (addon.ts prRiskOf): the builder tags of its checkout plus the launch's own field; it joins the review record
+        if (!s.isChild && actionOf(input) === null && launchEntries(input).length === 1) {
+          const e = launchEntries(input)[0];
+          if (typeof e.agent === "string" && REVIEW_ROLES.includes(e.agent) && occasions.get(e) === "pre-pr") {
+            const risk = prRiskOf(builderRiskFile(path.join(s.agentDir, "pi-foreman", "state"), s.id), await keyOfDir(s, hsDirOf(ctx, input, e)), sized?.entries.get(e)?.risk ?? []);
+            if (risk.length > 0) capSet(s.riskByCall, event.toolCallId, risk);
+          }
+        }
         // T13: a reviewer whose record folder cannot be made could never give a verdict; made after the last refusal above, so a refused launch leaves no folder
         const reviewRole = singleLaunchRole(input);
         if (!s.isChild && actionOf(input) === null && reviewRole && REVIEW_ROLES.includes(reviewRole)) {
@@ -5604,6 +5807,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         }
         // every review task of a single launch ends with the ids review_verdict takes (the set the tool and the binding use), after the facts the plan review added
         if (actionOf(input) === null && launchEntries(input).length === 1) for (const e of agentEntries) if (REVIEW_ROLES.includes(e.agent as string) && typeof e.task === "string") e.task = `${e.task.replace(/\s+$/, "")}\n\n${occasions.get(e) === "pre-pr" ? `${PRE_PR_SUITES_LINE}\n\n` : ""}${launchItemsLine(allowedItems(verdictItems.get(e), hsLaunch !== null))}\n`;
+        // a builder launch with `parts` tells the builder so (the role file asks for the part report only on this line)
+        if (actionOf(input) === null && launchFlags.parts && launchEntries(input).length === 1) for (const e of agentEntries) if (e.agent === "builder" && typeof e.task === "string") e.task = partsTaskLine(launchFlags.parts) + e.task;
         // R26 item 3: a reviewer launched after an open FAIL of its own checkout names the head that FAIL reviewed (its record's head lands in reviewSync); a FAIL of another checkout never counts
         await resolveCheckouts();
         if (agentEntries.some((e) => s.mem.failOpen(checkoutOfEntry(e)))) await s.reviewSync;
@@ -5657,6 +5862,13 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           else s.ladder.live.set("reviewer", liveReviewer);
         }
         for (const p of sizedPlans) for (const t of p.probe) s.ladder.probeRisks.add(t);
+      }
+      // the builder's risk tags per checkout (builder-risk.json), read at the next `[pre-pr]` launch. No check after this point refuses a launch (only an error does, the catch below): a failed write blocks the launch, because a lost tag would understate the risk.
+      if (event.toolName === "subagent" && !s.isChild && !isManagementCall(input) && launchRoles(s, input).includes("builder")) {
+        for (const e of launchEntries(input)) {
+          const tags = e.agent === "builder" ? sized?.entries.get(e)?.risk : null;
+          if (tags?.length) addBuilderRisk(builderRiskFile(path.join(s.agentDir, "pi-foreman", "state"), s.id), await keyOfDir(s, hsDirOf(ctx, input, e)), tags);
+        }
       }
       let limits: LadderLimits | undefined;
       const single = event.toolName === "subagent" && !s.isChild ? singleLaunchRole(input) : null;
@@ -5737,6 +5949,11 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       const command = (event.input as { command?: unknown }).command;
       if (typeof command === "string") writeOpenCommand(process.env[SCRATCH_ENV]!, { toolCallId: event.toolCallId, command, startedAt: Date.now() });
     }
+    // D279: the call runs from here (this is the handler's only exit, after the last input write, bindLaunch's included): what runs is what was checked
+    if (!res) {
+      const unlocked = lockInput(event.toolName, event.input);
+      if (unlocked !== null) return { block: true as const, reason: changedText(unlocked) };
+    }
     return res;
   });
 
@@ -5751,7 +5968,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       // R12 item 9: a needs-attention notice for a run that ended is no longer displayed
       const hidden = s && !s.isChild ? hideStaleNotice(s.attention, event.message) : null;
       if (hidden) return { message: hidden };
-      // D18: the open-tool signal shows once per run and tool call; a repeat is hidden (the context filter drops it too)
+      // D18: the open-tool signal shows once per run and tool and window (OPEN_NOTICE_WINDOW_MS); a repeat is hidden (the context filter drops it too)
       const ev = s && !s.isChild ? noticeEvent(event.message) : null;
       if (s && ev && isRepeatOpenNotice(s.attention, ev)) {
         s.trace?.emit({ event: "notify_deduped", reason: "tool_open_repeat", runId: ev.runId });
@@ -5768,6 +5985,12 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         const patterns = Array.isArray(cfg) ? cfg.filter((x): x is string => typeof x === "string") : DEFAULT_LONG_COMMANDS;
         const pattern = open && open.toolCallId === ev.toolCallId ? isLongCommand(open.command, patterns) : null;
         const trimmed = trimNoticeMessage(event.message, { hasCommandController });
+        // the test_run tool is a known long call by its name (the child writes an open-command record for bash only)
+        if (ev.currentTool === "test_run") {
+          if (typeof ev.toolCallId === "string") s.attention.suppress(runId, ev.toolCallId);
+          s.trace?.emit({ event: "attention_suppressed", reason: "long_command", rule: "test_run", runId });
+          return { message: { ...((trimmed ?? event.message) as object), display: false } as typeof event.message };
+        }
         if (pattern && open) {
           s.attention.suppress(runId, String(ev.toolCallId));
           s.trace?.emit({ event: "attention_suppressed", reason: "long_command", rule: pattern, ms: Date.now() - open.startedAt, runId });
@@ -5793,7 +6016,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       s.launchBatch.onAssistant(content, isLaunchArgs, (a) => !explorerOnly(a));
       if (Array.isArray(content)) {
         for (const c of content as { type?: unknown; name?: unknown; id?: unknown; arguments?: { command?: unknown } }[]) {
-          if (c && c.type === "toolCall" && c.name === "bash" && typeof c.id === "string" && mentionsLedger(c.arguments?.command)) s.ledgerBash.add(c.id);
+          if (c && c.type === "toolCall" && typeof c.name === "string" && gateView(c.name, c.arguments).toolName === "bash" && typeof c.id === "string" && mentionsLedger((gateView(c.name, c.arguments).input as { command?: unknown } | undefined)?.command)) s.ledgerBash.add(c.id);
         }
       }
       if (codemode) s.turn.codemode = true;
@@ -6453,7 +6676,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   /** The launch a run of this session belongs to: the live mapping, else the route entry of a review launch (it survives a reload or a session restart). */
   const launchOfRun = (s: Session, runId: string): string | undefined => {
     const inc = s.hs.incomplete();
-    return parkFor(s).launchFor(runId) ?? s.ledgerByRun.get(runId)?.review?.launch ?? (inc?.runId === runId ? inc.launch : undefined); // the incomplete high-stakes run keeps its launch in the persisted state
+    return parkFor(s).launchFor(runId) ?? s.ledgerByRun.get(runId)?.review?.launch ?? s.ledgerByRun.get(runId)?.parts?.launch ?? (inc?.runId === runId ? inc.launch : undefined); // the incomplete high-stakes run keeps its launch in the persisted state
   };
 
   /**
@@ -6482,9 +6705,13 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   function resumeVerdictDir(s: Session, input: Record<string, unknown>): void {
     const target = resumeTarget(input);
     const launch = target ? launchOfRun(s, target) : undefined;
-    if (!launch || !(s.launches.get(launch)?.verdictDir || s.ledgerByRun.get(target ?? "")?.review)) return;
+    const bound = s.launches.get(launch ?? "");
+    if (!launch || !(bound?.verdictDir || bound?.workDir || s.ledgerByRun.get(target ?? "")?.review || s.ledgerByRun.get(target ?? "")?.parts)) return;
     try {
-      makeRecordDir(recordDir(s.agentDir, s.id, launch));
+      const dir = recordDir(s.agentDir, s.id, launch);
+      makeRecordDir(dir);
+      const count = bound?.parts ?? s.ledgerByRun.get(target ?? "")?.parts?.count;
+      if (count) writePartsFile(dir, launch, count); // the resumed run is checked against the same parts
     } catch {
       // the child's tool refuses without a folder
     }
@@ -6511,7 +6738,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     return launch ? resumeScratch(s, launch) : null;
   }
 
-  function recordLaunchUsage(s: Session, ctx: ExtensionContext, input: Record<string, unknown>, toolCallId: string, kind?: LaunchKind, ladder?: LadderLimits, mcp?: string[], flags?: { reads?: number; install?: boolean; highStakes?: boolean; verdictItems?: ItemId[]; resumeItems?: ItemId[] }): LaunchBinding | null {
+  function recordLaunchUsage(s: Session, ctx: ExtensionContext, input: Record<string, unknown>, toolCallId: string, kind?: LaunchKind, ladder?: LadderLimits, mcp?: string[], flags?: { reads?: number; install?: boolean; parts?: number; highStakes?: boolean; verdictItems?: ItemId[]; resumeItems?: ItemId[] }): LaunchBinding | null {
     if (actionOf(input) === "resume") resumeAskDir(s, ctx, input, toolCallId);
     if (actionOf(input) === "resume" && !s.isChild) {
       resumeVerdictDir(s, input);
@@ -6558,6 +6785,18 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         else b.items = [];
       } catch {
         s.trace?.emit({ event: "review_record_dir_failed" });
+      }
+    }
+    if (!s.isChild && flags?.parts && role === "builder" && actionOf(input) !== "resume") {
+      // the part report's record folder (worktool.ts): `parts.json` is written now; the count stays on the binding and in the route even when the folder cannot be made, so the run end finds the check lost
+      b.parts = flags.parts;
+      const dir = recordDir(s.agentDir, s.id, b.launchId);
+      try {
+        makeRecordDir(dir);
+        writePartsFile(dir, b.launchId, flags.parts);
+        b.workDir = dir;
+      } catch {
+        s.trace?.emit({ event: "work_record_dir_failed" });
       }
     }
     if (input.worktree === true) b.worktree = true; // ceremony-fixes-2: the child's cwd is an isolation worktree
@@ -6672,8 +6911,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       else {
         // a write in the tool batch of a still-open [plan-review] launch (also one nested in a codemode call): the reviewer reads these bytes
         owner.planReviews.refreshLaunch(written.plan.path, written.plan.hash, written.plan.markdown, owner.launchBatch.generation);
-        const issues = planFormIssues(written.plan.markdown, {});
-        if (issues.length > 0) planFormNote = `pi-foreman: the plan form is wrong (${issues.join("; ")}). Fix it now; a [plan-review] launch is refused until it is fixed. The first ## section must be a non-empty ## Summary (## For the owner is still accepted).`;
+        const issues = planFormIssues(written.plan.markdown, { requiredHeadings: PLAN_REQUIRED_HEADINGS });
+        if (issues.length > 0) planFormNote = `pi-foreman: the plan form is wrong (${issues.join("; ")}). Fix it now; a [plan-review] launch is refused until it is fixed. The first ## section must be a non-empty ## Summary (## For the owner is still accepted), followed by a ## Where this belongs section.`;
         if (written.plan.kind === "html" && typeof wrotePath === "string" && wrotePath.endsWith(".md")) planFormNote = `pi-foreman: plan-${written.plan.topic}.md is generated from plan-${written.plan.topic}.html; edit the page, not the copy. The copy was written again from the page.${planFormNote ? `\n${planFormNote}` : ""}`;
         // jargon in the Summary is advice on its own line, never a form fault and never a refusal
         const jargon = ownerSectionIssues(written.plan.markdown).find((i) => i.startsWith("jargon: "));
@@ -6714,6 +6953,9 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     }
     // A PR tool the review gate covers: while a high-stakes review is due, its answer carries the same reminder as the receipts (never a refusal).
     const prNote = owner && !owner.isChild && !event.isError && isPrToolName(event.toolName) && get(owner.config.config, "ceremony.reviewBeforePr") !== false && (await hsRequired(owner, typeof (event.input as Record<string, unknown>).cwd === "string" ? ((event.input as Record<string, unknown>).cwd as string) : ctx.cwd)) ? `pi-foreman: ${dueReminder(hsDue(owner))}.` : "";
+    const linkedAfter = await guardNodeModulesLink(owner, ctx.cwd);
+    const linkNote = [linkNotes.get(event.toolCallId), linkedAfter].filter((x, i, a): x is string => !!x && a.indexOf(x) === i).join("\n") || undefined;
+    linkNotes.delete(event.toolCallId);
     const readNote = owner?.readNotices.get(event.toolCallId);
     owner?.readNotices.delete(event.toolCallId);
     const qHint = questionHints.get(event.toolCallId);
@@ -6728,7 +6970,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     }
     // A failed cross-machine send over hc: one appended hint line that names the setting and the machine (intercomguard.ts).
     const deliveryHint = owner && event.toolName === INTERCOM_TOOL ? intercomDeliveryHint(event.toolName, event.input, event.details, owner.agentDir) : undefined;
-    const withNote = () => (readNote || qHint || capNote || planFormNote || prNote || deliveryHint ? { content: [...(readNote ? [{ type: "text" as const, text: readNote }] : []), ...event.content, ...(qHint ? [{ type: "text" as const, text: qHint }] : []), ...(capNote ? [{ type: "text" as const, text: capNote }] : []), ...(planFormNote ? [{ type: "text" as const, text: planFormNote }] : []), ...(prNote ? [{ type: "text" as const, text: prNote }] : []), ...(deliveryHint ? [{ type: "text" as const, text: deliveryHint }] : [])] } : undefined);
+    const withNote = () => (readNote || qHint || capNote || planFormNote || prNote || deliveryHint || linkNote ? { content: [...(readNote ? [{ type: "text" as const, text: readNote }] : []), ...event.content, ...(qHint ? [{ type: "text" as const, text: qHint }] : []), ...(capNote ? [{ type: "text" as const, text: capNote }] : []), ...(planFormNote ? [{ type: "text" as const, text: planFormNote }] : []), ...(prNote ? [{ type: "text" as const, text: prNote }] : []), ...(deliveryHint ? [{ type: "text" as const, text: deliveryHint }] : []), ...(linkNote ? [{ type: "text" as const, text: linkNote }] : [])] } : undefined);
     // A project-file change is a revision of its checkout for an uncleared high-stakes FAIL (highstakes.ts).
     if (owner && projectChanged && owner.hs.hasRuns()) {
       const edited = resolveToolPath(changedFileOf(event.toolName, event.input as Record<string, unknown>), ctx.cwd, os.homedir());
@@ -6846,17 +7088,27 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         if (resumed && runId) {
           capSet(s.ledgerByRun, runId, resumed);
           if (resumedRoute?.review?.failed || s.rejectedRecords.has(runId)) { s.reviewRecords.delete(runId); s.rejectedRecords.delete(runId); } // a rejected record is read again from the resumed run's file
-          if ((resumed.review || resumed.paths.some((p) => p !== null)) && resumeTarget(event.input as Record<string, unknown>) !== runId) persistRoute(runId, resumed);
+          if ((resumed.review || resumed.parts || resumed.paths.some((p) => p !== null)) && resumeTarget(event.input as Record<string, unknown>) !== runId) persistRoute(runId, resumed);
         }
         // a review launch's route carries its launch id, the ids its verdict tool accepts and its occasion (the notice after a reload reads them)
         const reviewEntry = rl?.entries.find((e) => REVIEW_ROLES.includes(e.role));
         const attached = s.attachByCall.get(event.toolCallId);
         s.attachByCall.delete(event.toolCallId);
-        const routeReview: LedgerRoute["review"] = reviewEntry && boundId && !event.isError ? { launch: boundId, items: s.launches.get(boundId)?.items ?? [], occasion: reviewEntry.occasion, shadow: reviewEntry.shadow !== null, ...(attached?.length ? { attach: attached.map((f) => ({ path: f.path, sha256: f.sha256 })) } : {}) } : undefined;
+        const prRisk = s.riskByCall.get(event.toolCallId);
+        s.riskByCall.delete(event.toolCallId);
+        if (prRisk && runId && !event.isError) capSet(s.riskByRun, runId, prRisk);
+        const routeReview: LedgerRoute["review"] = reviewEntry && boundId && !event.isError ? { launch: boundId, items: s.launches.get(boundId)?.items ?? [], occasion: reviewEntry.occasion, shadow: reviewEntry.shadow !== null, ...(attached?.length ? { attach: attached.map((f) => ({ path: f.path, sha256: f.sha256 })) } : {}), ...(prRisk?.length ? { risk: prRisk } : {}) } : undefined;
+        // R-2: a builder launch with `parts` gets its route entry here, where the run id exists, whether or not a ledger is named (persisted: a reload still checks the run)
+        const partsLaunch = boundId && !event.isError && !s.isChild ? s.launches.get(boundId) : undefined;
+        const routeParts: LedgerRoute["parts"] = runId && partsLaunch?.parts ? { launch: boundId as string, count: partsLaunch.parts } : undefined;
         if (namedLedger && runId) {
-          const route = routeReview ? { ...namedLedger, review: routeReview } : namedLedger;
+          const route = { ...namedLedger, ...(routeReview ? { review: routeReview } : {}), ...(routeParts ? { parts: routeParts } : {}) };
           capSet(s.ledgerByRun, runId, route);
-          if (route.review || namedLedger.paths.some((p) => p !== null)) persistRoute(runId, route);
+          if (route.review || route.parts || namedLedger.paths.some((p) => p !== null)) persistRoute(runId, route);
+        } else if (routeParts && runId) {
+          const route: LedgerRoute = { paths: [], cited: [], parts: routeParts };
+          capSet(s.ledgerByRun, runId, route);
+          persistRoute(runId, route);
         }
         if (rl && runId) capSet(s.reviewRuns.byRun, runId, rl);
         // a resumed review run is a new run id: it takes the occasion and shadow of the run it resumes (every run-end consumer reads `byRun`); a gate primary does not reopen its panel
@@ -7301,13 +7553,13 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     // the orientation read-only roots (orient.ts): the Pi install root and the bundled package roots, as real paths; a missing one is dropped
     childSrcRoots: async () => {
       const roots = [await installRootOfPi(), ...BUNDLED_PACKAGE_ROOTS.map((r) => path.join(PKG_ROOT, r))];
-      return roots.flatMap((r) => {
+      return [...roots.flatMap((r) => {
         try {
           return r ? [fs.realpathSync(r)] : [];
         } catch {
           return [];
         }
-      });
+      }), ...childCopySources(launchBinding?.scratch, launchBinding?.out)]; // D281: its own scratch dir and the kept output of its parent session
     },
     preflight: async (ctx, op, callId, params) => {
       const s = await ensureSession(ctx);
@@ -7431,7 +7683,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     activeRuns: (id) => sessions.get(id)?.activeRuns.size ?? 0,
     session: async (ctx) => {
       const s = await ensureSession(ctx);
-      return { id: s.id, isChild: s.isChild, cwd: s.cwd, reviewRounds: () => closeLines(s.agentDir, s.usage.line.foremanSession), config: () => s.config.config, trace: (r) => s.trace?.emit(r), markCause: () => void (s.turn.cause = "close"), ceremonyNote: () => closeCeremonyNote(s), watchedPrs: () => s.prWatches.numbers(), refreshWatched: () => s.prWatches.refresh(), mergedPr: () => (process.env[HANDOFF_DIR_ENV]?.trim() ? s.prWatches.mergedPrs().at(-1)?.n ?? null : null), mergedOwn: (n) => s.prWatches.mergedOwn(n), selfFinish: async (c, req) => {
+      return { id: s.id, isChild: s.isChild, cwd: s.cwd, reviewRounds: () => closeLines(s.agentDir, s.usage.line.foremanSession), config: () => s.config.config, trace: (r) => s.trace?.emit(r), markCause: () => void (s.turn.cause = "close"), ceremonyNote: () => closeCeremonyNote(s), watchedPrs: () => s.prWatches.numbers(), prTrackerOff: () => !prFeedOn(s) || s.prWatches.trackerIsDown(), releasePane: () => releasePane(process.env), refreshWatched: () => s.prWatches.refresh(), mergedPr: () => (process.env[HANDOFF_DIR_ENV]?.trim() ? s.prWatches.mergedPrs().at(-1)?.n ?? null : null), mergedOwn: (n) => s.prWatches.mergedOwn(n), selfFinish: async (c, req) => {
         const handoff = process.env[HANDOFF_DIR_ENV]?.trim() ?? "";
         const py = pyPath(s);
         const script = path.join(PKG_ROOT, "scripts", "foreman_close.py");
@@ -7696,6 +7948,41 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     },
   } as never);
 
+  // Part report (worktool.ts): registered inactive in every adapter process; a builder child gets it through its tool list (scripts/foreman_config.py with_work_tools).
+  // The report goes into the launch's record folder (binding `workDir`), written by this code only; it exists only for a single builder launch that carried `parts`.
+  pi.registerTool({
+    name: WORK_TOOL,
+    label: "Part report",
+    defaultActive: false,
+    executionMode: "sequential",
+    description: "Report each numbered part of your task as done or not-done, once your work is finished. parts: one entry per part number of the launch ({n, status: done or not-done, note?}); a part you did not finish is reported not-done, never left out. reason: why any part is not done. A second call replaces the first. A part that is left out or not done marks your run as stuck, and the foreman sends the work to a stronger model.",
+    parameters: { type: "object", properties: { parts: { type: "array", maxItems: MAX_PARTS, items: { type: "object", properties: { n: { type: "integer", minimum: 1, maximum: MAX_PARTS }, status: { type: "string", enum: [...PART_STATUSES] }, note: { type: "string", maxLength: 200, description: "One line." } }, required: ["n", "status"], additionalProperties: false } }, reason: { type: "string", maxLength: 300, description: "One line." } }, required: ["parts"], additionalProperties: false } as never,
+    async execute(_id: string, params: Record<string, unknown>, _signal: AbortSignal | undefined, _onUpdate: unknown, ctx: ExtensionContext) {
+      const s = await ensureSession(ctx);
+      const refuse = (text: string, reason: string) => {
+        s.trace?.emit({ event: "work_report_call", accepted: false, reason });
+        return { content: [{ type: "text" as const, text }], details: { decision: "refused" }, isError: true };
+      };
+      const b = launchBinding;
+      if (!s.isChild || !b || b.role !== "builder" || !b.parts || !b.workDir || !fs.existsSync(b.workDir)) {
+        return refuse(`${WORK_TOOL}: this launch has no part report channel (the launch asked for no part report, or the foreman has no record folder for it). Go on without it and finish with your normal report.`, "no_channel");
+      }
+      const c = checkWorkCall(params, b.parts);
+      if ("error" in c) return refuse(c.error, "invalid");
+      let replaced = false;
+      try {
+        replaced = writeWork(b.workDir, b.launchId, c.call).replaced;
+      } catch {
+        return refuse(`${WORK_TOOL}: the report could not be written; call it again, and tell your parent if it fails again.`, "write_failed");
+      }
+      const given = new Set(c.call.parts.map((p) => p.n));
+      const left = Array.from({ length: b.parts }, (_, i) => i + 1).filter((n) => !given.has(n));
+      const open = c.call.parts.filter((p) => p.status !== "done").map((p) => p.n);
+      s.trace?.emit({ event: "work_report_call", accepted: true, parts: c.call.parts.length, notDone: open.length, left: left.length });
+      return { content: [{ type: "text" as const, text: [`recorded: ${c.call.parts.length} of ${b.parts} part${b.parts === 1 ? "" : "s"}.`, replaced ? "This call replaced your earlier report." : "", left.length > 0 ? `Parts this call left out (they count as not done): ${left.join(", ")}.` : "", open.length > 0 ? `Not done: ${open.join(", ")}; your run is stuck until they are done.` : ""].filter(Boolean).join(" ") }], details: { decision: "recorded" } };
+    },
+  } as never);
+
   // Report tools (reportstool.ts, docs/retro.md): `foreman_report` is registered in every adapter process, so a child gets it through its tool list; `retro.report: false`
   // takes it off the active tools of a main session at start; a child keeps a tool its role declares, and the call refuses there. `foreman_reports` (list, group, set) is deferred and refuses in a child.
   const reportSession = (s: Session): ReportSession => {
@@ -7742,6 +8029,19 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       if (r.event) s.trace?.emit({ event: "report", role: s.usage.line.role, ...r.event });
       if (r.handoff && r.event) s.trace?.emit({ event: "report_handoff_failed", id: r.event.id });
       return { content: [{ type: "text" as const, text: r.text }], details: { decision: r.decision }, ...(r.isError ? { isError: true } : {}) };
+    },
+  } as never);
+  // test_run (testruntool.ts, deferred): the test queue's wrapper driven by fields; the gate reads the fields (gateView in both tool_call handlers)
+  pi.registerTool({
+    name: TEST_RUN_TOOL,
+    label: "Test run",
+    description: TEST_RUN_DESCRIPTION,
+    parameters: TEST_RUN_PARAMS as never,
+    async execute(_id: string, params: Record<string, unknown>, signal: AbortSignal | undefined, _onUpdate: unknown, ctx: ExtensionContext) {
+      const p = parseTestRun(params);
+      if (!p.ok) return { content: [{ type: "text" as const, text: p.error }], details: { exit: 2 }, isError: true };
+      const r = await execTestRun(p.call, { script: wrapperScript(PKG_ROOT), cwd: ctx.cwd, ...(signal ? { signal } : {}) });
+      return { content: [{ type: "text" as const, text: r.text }], details: { exit: r.exit, ...(r.id ? { id: r.id } : {}) } };
     },
   } as never);
   pi.registerTool({
@@ -8069,11 +8369,13 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           // the served URL (UI lines only, never a tool result); null keeps today's file link
           const url = "path" in page ? await pageLinks.url(page.path, "dir", await pagesConfigOf(s)) : null;
           ctx.ui.notify(`${ownerSummary(plan.markdown)}\n${url ? planPageLineServed(page, url) : planPageLineOf(page)}\n\n${planSummary(plan.markdown, plan.rel, plan.hash)}${reviewed ? `\n${reviewed}` : ""}`, "info");
+          const planDetail = [...ownerSummary(plan.markdown).split("\n"), "", `File: ${plan.rel}`, ""];
           const spec: DialogSpec = {
             ask: `Approve the plan for ${plan.topic}?`,
             summary: "Builders start only after you approve. Read the plan page first.",
             facts: [["Plan", planSummary(plan.markdown, plan.rel, plan.hash).split("\n")[0].replace(/^Plan:\s*(?:Plan:\s*)?/i, "")], ["Version", hash8], ["Review", reviewFact]],
-            ...("path" in page ? { links: [{ label: "Plan page", path: page.path, text: "open the plan page", kind: "page" as const, ...(url ? { url } : {}) }], detail: [url ? "The page is served by this machine's page server." : "The page is a path on this session's machine."] } : { detail: [`Plan page: not available (${page.reason})`] }),
+            // the Summary section the owner approves, and the plan file; the page link (or the reason it is missing) follows
+            ...("path" in page ? { links: [{ label: "Plan page", path: page.path, text: "open the plan page", kind: "page" as const, ...(url ? { url } : {}) }], detail: [...planDetail, url ? "The page is served by this machine's page server." : "The page is a path on this session's machine."] } : { detail: [...planDetail, `Plan page: not available (${page.reason})`] }),
             answers: "revise: you say what to change   reject: the work stops   approve: builders start",
           };
           answer = await withBlockedOn(herdrEvents, BLOCK_CHECKPOINT, cleanDialogText(spec.ask), () => shapedSelect(ctx.ui, ctx.mode, spec, [...CHECKPOINT_CHOICES], { signal }), { tool: CHECKPOINT_TOOL, path: plan.path });

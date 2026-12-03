@@ -7,7 +7,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { world } from "./_r46world.ts";
 
-const WITH = "# Widget\n\n## For the owner\nWe ship the widget.\nIt takes one builder.\n\n## Goal\nShip it.\n";
+const WITH = "# Widget\n\n## For the owner\nWe ship the widget.\nIt takes one builder.\n\n## Goal\nShip it.\n\n## Where this belongs\nThe harness.\n";
 
 test("checkpoint dialog: the owner section comes before the plan summary", async (t) => {
   const w = world(t);

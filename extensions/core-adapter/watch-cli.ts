@@ -8,7 +8,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { loadMergedConfig, pythonPathHint } from "./config.ts";
 import type { MergedConfig } from "./config.ts";
-import { piAgentDir } from "./env.ts";
+import { homeFor, piAgentDir } from "./env.ts";
 import { defaultStatusSpawner, killGroup, resolveProgram, splitCommandLine } from "./extstatus.ts";
 import type { StatusSpawner } from "./extstatus.ts";
 import { NO_PYTHON_FIX, resolvePython } from "./python.ts";
@@ -169,7 +169,7 @@ export function line(r: WatchResult): string {
 }
 
 export function realDeps(env: NodeJS.ProcessEnv = process.env, signal?: AbortSignal): WatchDeps {
-  const agentDir = piAgentDir(env, env.HOME ?? env.USERPROFILE ?? "");
+  const agentDir = piAgentDir(env, homeFor(env));
   const spawner = defaultSpawner;
   return {
     agentDir,

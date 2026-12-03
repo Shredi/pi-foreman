@@ -201,6 +201,31 @@ export function missingBundled(pkgRoot: string): string[] {
   return [...packages, ...entries];
 }
 
+/** The file pi-subagents loads in every child run; without it each launch fails. */
+export const RUNNER_PRELOAD = ["node_modules", "pi-subagents", "runner-peer-preload.mjs"] as const;
+
+/** Worktrees whose node_modules is a link into `<pkgRoot>/node_modules` (a link that dangles counts: the folder it pointed to is gone). */
+export function worktreesLinkedInto(pkgRoot: string): string[] {
+  let pkgModules: string | null = null;
+  try {
+    pkgModules = fs.realpathSync.native(path.join(pkgRoot, "node_modules"));
+  } catch {
+    pkgModules = null;
+  }
+  return linkedNodeModules(pkgRoot)
+    .filter((l) => l.link && (l.target === null || (pkgModules !== null && insidePath(pkgModules, l.target))))
+    .map((l) => l.worktree)
+    .filter((w) => path.resolve(w) !== path.resolve(pkgRoot));
+}
+
+/** The text that names the cause and the repair when the harness's packages are missing, or undefined when the preload file is there. */
+export function packageModulesMissing(pkgRoot: string): string | undefined {
+  if (fs.existsSync(path.join(pkgRoot, ...RUNNER_PRELOAD))) return undefined;
+  const linked = worktreesLinkedInto(pkgRoot);
+  const cause = linked.length ? ` A worktree whose node_modules links into it (${linked.join(", ")}) was probably the one an npm ci ran in: remove that link there (POSIX: rm node_modules; Windows: rmdir node_modules).` : "";
+  return `the harness's own packages are missing (${path.join(pkgRoot, ...RUNNER_PRELOAD)} does not exist), so no child can start.${cause} Repair: run \`npm ci\` in ${pkgRoot}, then launch again.`;
+}
+
 /** Worktree paths of `git worktree list --porcelain` output. */
 export function worktreePaths(porcelain: string): string[] {
   return porcelain.split(/\r?\n/).filter((l) => l.startsWith("worktree ")).map((l) => l.slice("worktree ".length));

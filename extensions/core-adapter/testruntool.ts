@@ -1,0 +1,214 @@
+// The `test_run` tool (deferred): the test queue's wrapper (scripts/foreman_test_run.mjs, generic mode) driven by fields instead of a shell line.
+// Why: the shell form `foreman test-run ... -- <command>` goes to the permission judge as one opaque line; here the gate reads the fields. A `run` call
+// is gated as a bash call whose command is the POSIX-quoted join of the inner argv (string building, no parsing); wait, stop, list and history only read
+// or stop test runs and pass with the rule `test_run-control`. Pure functions plus one spawn; no Pi imports.
+import { spawn } from "node:child_process";
+import * as path from "node:path";
+
+export const TEST_RUN_TOOL = "test_run";
+export const TEST_RUN_CONTROL_RULE = "test_run-control";
+/** The tool text keeps this many last lines (the wrapper prints the full log path itself). */
+export const TEST_RUN_TAIL_LINES = 200;
+export const WAIT_DEFAULT_S = 240;
+/** The wrapper's own cap of one `--wait` call. */
+export const WAIT_CAP_S = 540;
+
+export const TEST_RUN_DESCRIPTION = "Runs tests or another long command through the machine-wide test queue (the same script as `foreman test-run`, in your working folder). action run (default): give `command` (the argv as a list of words, no shell) or `tests` (node test files or globs, with optional `nodeArgs` such as [\"--import\", \"./x.mjs\"] before them; this is a targeted node run); `lane` exclusive (default for command), targeted or light (short checks); `detach` true starts it in the background and returns the run id; `timeout` seconds for a foreground run. action wait: `id` (and `max` seconds, default 240, at most 540) collects a detached run; read the state line (done, queued, running, starting, unsettled: ask again with exit 3). action stop: `id`. action list: the holders and queued runs. action history: `days` (default 7). The tool text starts with `exit <n>` and holds the last 200 lines of output; the full log path is in it. `$FOREMAN_OUT` and `$FOREMAN_SCRATCH` are not set inside the run: keep a reusable probe under `$FOREMAN_OUT` and pass its literal path.";
+
+export const TEST_RUN_PARAMS = {
+  type: "object",
+  properties: {
+    action: { type: "string", enum: ["run", "wait", "stop", "list", "history"], description: "run (default), wait, stop, list or history." },
+    command: { type: "array", items: { type: "string" }, description: "run: the command as an argv list (no shell). Not with `tests`." },
+    tests: { type: "array", items: { type: "string" }, description: "run: node test files or globs (a targeted node run). Not with `command`." },
+    nodeArgs: { type: "array", items: { type: "string" }, description: "run with `tests`: node options placed before the files, for example [\"--import\", \"./setup.mjs\"]." },
+    lane: { type: "string", enum: ["exclusive", "targeted", "light"], description: "run with `command`: exclusive (default), targeted (shared slot) or light (short checks, 10 minute cap). `tests` always runs targeted." },
+    detach: { type: "boolean", description: "run: start in the background and return the run id." },
+    timeout: { type: "number", description: "run, foreground only: seconds for the lock wait plus the run." },
+    id: { type: "string", description: "wait, stop: the run id." },
+    max: { type: "number", description: "wait: seconds to wait, default 240, at most 540." },
+    days: { type: "number", description: "history: how many days, default 7." },
+  },
+  additionalProperties: false,
+};
+
+export type TestRunAction = "run" | "wait" | "stop" | "list" | "history";
+export type TestRunLane = "exclusive" | "targeted" | "light";
+
+export interface TestRunCall {
+  action: TestRunAction;
+  command?: string[];
+  tests?: string[];
+  nodeArgs?: string[];
+  lane?: TestRunLane;
+  detach?: boolean;
+  timeout?: number;
+  id?: string;
+  max?: number;
+  days?: number;
+}
+
+const ACTIONS: readonly string[] = ["run", "wait", "stop", "list", "history"];
+const LANES: readonly string[] = ["exclusive", "targeted", "light"];
+const FIELDS: Readonly<Record<TestRunAction, readonly string[]>> = {
+  run: ["action", "command", "tests", "nodeArgs", "lane", "detach", "timeout"],
+  wait: ["action", "id", "max"],
+  stop: ["action", "id"],
+  list: ["action"],
+  history: ["action", "days"],
+};
+
+const strings = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === "string");
+const positive = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && v > 0;
+
+/** The tool's own field validation: the call, or one line naming the field (nothing is spawned for a refused call). */
+export function parseTestRun(input: unknown): { ok: true; call: TestRunCall } | { ok: false; error: string } {
+  const bad = (error: string): { ok: false; error: string } => ({ ok: false, error: `test_run: ${error}` });
+  if (!input || typeof input !== "object" || Array.isArray(input)) return bad("the arguments must be an object");
+  const raw = input as Record<string, unknown>;
+  const action = raw.action === undefined ? "run" : raw.action;
+  if (typeof action !== "string" || !ACTIONS.includes(action)) return bad(`field action must be one of ${ACTIONS.join(", ")}`);
+  const a = action as TestRunAction;
+  for (const k of Object.keys(raw)) if (raw[k] !== undefined && !FIELDS[a].includes(k)) return bad(`field ${k} does not belong to action ${a}`);
+  if (a === "run") {
+    const hasCommand = raw.command !== undefined;
+    const hasTests = raw.tests !== undefined;
+    if (hasCommand === hasTests) return bad("give exactly one of the fields command and tests");
+    if (hasCommand && (!strings(raw.command) || raw.command.length === 0 || raw.command[0] === "")) return bad("field command must be a non-empty list of strings whose first word is the program");
+    if (hasTests && (!strings(raw.tests) || raw.tests.length === 0 || raw.tests.some((t) => t === "" || t.startsWith("-")))) return bad("field tests must be a non-empty list of file names or globs");
+    if (raw.nodeArgs !== undefined && (!hasTests || !strings(raw.nodeArgs))) return bad("field nodeArgs is a list of strings and only goes with tests");
+    if (raw.lane !== undefined && (typeof raw.lane !== "string" || !LANES.includes(raw.lane))) return bad(`field lane must be one of ${LANES.join(", ")}`);
+    if (hasTests && raw.lane !== undefined && raw.lane !== "targeted") return bad("field lane must be targeted (or left out) with tests");
+    if (raw.detach !== undefined && typeof raw.detach !== "boolean") return bad("field detach must be true or false");
+    if (raw.timeout !== undefined && !positive(raw.timeout)) return bad("field timeout must be a positive number of seconds");
+    if (raw.timeout !== undefined && raw.detach === true) return bad("field timeout does not apply to a detached run");
+    return { ok: true, call: { action: a, ...(hasCommand ? { command: raw.command as string[] } : { tests: raw.tests as string[] }), ...(raw.nodeArgs !== undefined ? { nodeArgs: raw.nodeArgs as string[] } : {}), ...(raw.lane !== undefined ? { lane: raw.lane as TestRunLane } : {}), ...(raw.detach !== undefined ? { detach: raw.detach as boolean } : {}), ...(raw.timeout !== undefined ? { timeout: raw.timeout as number } : {}) } };
+  }
+  if (a === "wait" || a === "stop") {
+    if (typeof raw.id !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(raw.id)) return bad("field id must be the run id");
+    if (a === "wait" && raw.max !== undefined && (!positive(raw.max) || raw.max > WAIT_CAP_S)) return bad(`field max must be a number of seconds between 1 and ${WAIT_CAP_S}`);
+    return { ok: true, call: { action: a, id: raw.id, ...(raw.max !== undefined ? { max: raw.max as number } : {}) } };
+  }
+  if (a === "history" && raw.days !== undefined && !positive(raw.days)) return bad("field days must be a positive number");
+  return { ok: true, call: { action: a, ...(raw.days !== undefined ? { days: raw.days as number } : {}) } };
+}
+
+/** The argv a run call executes (and the gate judges): the command, or `node <nodeArgs> --test <tests>`. */
+export function innerArgv(call: TestRunCall): string[] {
+  return call.tests ? ["node", ...(call.nodeArgs ?? []), "--test", ...call.tests] : (call.command as string[]);
+}
+
+/** The words after `--generic` for the wrapper script. */
+export function wrapperArgs(call: TestRunCall): string[] {
+  switch (call.action) {
+    case "wait": return ["--wait", call.id as string, ...(call.max !== undefined ? ["--max", String(call.max)] : [])];
+    case "stop": return ["--stop", call.id as string];
+    case "list": return ["--list"];
+    case "history": return ["--history", ...(call.days !== undefined ? ["--days", String(call.days)] : [])];
+    case "run":
+    default: {
+      const lead = [...(call.detach ? ["--detach"] : []), ...(call.timeout !== undefined ? ["--timeout", String(call.timeout)] : [])];
+      // the user argv always follows the wrapper's `--`: no word of command, tests or nodeArgs is read as a wrapper flag, and it is exactly the argv gateCommand quotes
+      if (call.tests) return [...lead, "--targeted", "--", ...innerArgv(call)];
+      return [...lead, ...(call.lane === "targeted" ? ["--targeted"] : call.lane === "light" ? ["--light"] : []), "--", ...innerArgv(call)];
+    }
+  }
+}
+
+/** Words the shell reads as grammar when they head a command; quoted they are plain program names. */
+const RESERVED_HEADS = new Set(["if", "then", "else", "elif", "fi", "case", "esac", "for", "select", "while", "until", "do", "done", "in", "function", "time", "coproc"]);
+
+/** One word as POSIX shell text: bare when it only holds safe characters (no `=`: `A=x` would read as an assignment), else single-quoted with `'` written as `'\''`. A command head that is a reserved word is quoted too. Building text, not parsing it. */
+export function quoteWord(word: string, head = false): string {
+  return /^[A-Za-z0-9_./:@%+-]+$/.test(word) && !(head && RESERVED_HEADS.has(word)) ? word : `'${word.replace(/'/g, "'\\''")}'`;
+}
+
+/** The shell line a `run` call stands for: the inner argv (for tests `node <nodeArgs> --test <tests>`), each word quoted, so the gate's program is the program the wrapper spawns. */
+export function gateCommand(call: TestRunCall): string {
+  return innerArgv(call).map((w, i) => quoteWord(w, i === 0)).join(" ");
+}
+
+/** What the gate looks at: a valid `run` call as a bash call holding the inner command; every other call as it is. */
+export function gateView(toolName: string, input: unknown): { toolName: string; input: unknown } {
+  if (toolName !== TEST_RUN_TOOL) return { toolName, input };
+  const p = parseTestRun(input);
+  if (!p.ok || p.call.action !== "run") return { toolName, input };
+  return { toolName: "bash", input: { command: gateCommand(p.call) } };
+}
+
+/** Is this a valid wait, stop, list or history call (allowed without a check)? */
+export function isTestRunControl(toolName: string, input: unknown): boolean {
+  if (toolName !== TEST_RUN_TOOL) return false;
+  const p = parseTestRun(input);
+  return p.ok && p.call.action !== "run";
+}
+
+/** `exit <n>` plus the last TEST_RUN_TAIL_LINES lines of `output`. */
+export function shapeOutput(exit: number, output: string): string {
+  const lines = output.replace(/\n+$/, "").split("\n");
+  const cut = lines.length > TEST_RUN_TAIL_LINES;
+  const tail = cut ? lines.slice(-TEST_RUN_TAIL_LINES) : lines;
+  return [`exit ${exit}`, ...(cut ? [`(first ${lines.length - TEST_RUN_TAIL_LINES} lines cut; the log path is in the output)`] : []), ...(output.length ? tail : [])].join("\n");
+}
+
+export interface TestRunExec {
+  /** The wrapper script to start: `<pkgRoot>/scripts/foreman_test_run.mjs`. */
+  script: string;
+  cwd: string;
+  env?: NodeJS.ProcessEnv;
+  signal?: AbortSignal;
+}
+
+export interface TestRunResult {
+  text: string;
+  exit: number;
+  id?: string;
+}
+
+/** The wrapper script of a pi-foreman package root. */
+export const wrapperScript = (pkgRoot: string): string => path.join(pkgRoot, "scripts", "foreman_test_run.mjs");
+
+function startWrapper(exec: TestRunExec, args: string[]): { child: ReturnType<typeof spawn>; done: Promise<{ exit: number; output: string }>; id: () => string | undefined } {
+  const child = spawn(process.execPath, [exec.script, "--generic", ...args], { cwd: exec.cwd, env: exec.env ?? process.env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+  let output = "";
+  let id: string | undefined;
+  const take = (b: Buffer): void => {
+    const t = b.toString("utf8");
+    output += t;
+    // the wrapper's own id line: `foreman_test_run: run <id> (pid ...` (our output format, not command text)
+    if (!id) id = /foreman_test_run: run ([A-Za-z0-9][A-Za-z0-9_.-]*) /.exec(output)?.[1];
+  };
+  child.stdout?.on("data", take);
+  child.stderr?.on("data", take);
+  const done = new Promise<{ exit: number; output: string }>((resolve) => {
+    child.on("error", (e) => resolve({ exit: 127, output: `${output}test_run: could not start the wrapper: ${e.message}\n` }));
+    child.on("close", (code, sig) => resolve({ exit: code ?? (sig ? 128 : 1), output }));
+  });
+  return { child, done, id: () => id };
+}
+
+/** Runs one valid call: spawns the wrapper in `exec.cwd` and returns `exit <n>` plus the last lines of its output. An abort stops the run with the wrapper's own `--stop <id>` first, then ends the wrapper. */
+export async function execTestRun(call: TestRunCall, exec: TestRunExec): Promise<TestRunResult> {
+  const w = startWrapper(exec, wrapperArgs(call));
+  const onAbort = (): void => {
+    const id = w.id();
+    if (id && (call.action === "run")) {
+      try {
+        const s = spawn(process.execPath, [exec.script, "--generic", "--stop", id], { cwd: exec.cwd, env: exec.env ?? process.env, stdio: "ignore", windowsHide: true });
+        s.on("error", () => undefined);
+      } catch { /* the SIGTERM below still ends the wrapper */ }
+    }
+    w.child.kill("SIGTERM");
+  };
+  if (exec.signal) {
+    if (exec.signal.aborted) onAbort();
+    else exec.signal.addEventListener("abort", onAbort, { once: true });
+  }
+  try {
+    const r = await w.done;
+    const id = w.id() ?? (call.action === "wait" || call.action === "stop" ? call.id : undefined);
+    return { text: shapeOutput(r.exit, r.output), exit: r.exit, ...(id ? { id } : {}) };
+  } finally {
+    exec.signal?.removeEventListener("abort", onAbort);
+  }
+}

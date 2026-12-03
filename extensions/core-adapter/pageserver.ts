@@ -14,7 +14,7 @@ import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypt
 import { sameFileId } from "./fileid.ts";
 import { get, loadMergedConfig, pythonPathHint } from "./config.ts";
 import type { Json } from "./config.ts";
-import { piAgentDir } from "./env.ts";
+import { homeFor, piAgentDir } from "./env.ts";
 import { renderPage } from "./pages.ts";
 import { resolvePython } from "./python.ts";
 import { defaultSpawner } from "./spawn.ts";
@@ -945,7 +945,7 @@ export async function pageUrlFor(absPath: string, kind: RootKind, config?: Json,
     const cfg = clientCfg(config);
     if (!cfg.enabled) return null;
     if (isRemoteSession(env) && !cfg.baseUrl) return null;
-    const agentDir = deps.agentDir ?? piAgentDir(env, env.HOME ?? env.USERPROFILE ?? os.homedir());
+    const agentDir = deps.agentDir ?? piAgentDir(env, homeFor(env));
     const rec = await (deps.ensure ? deps.ensure() : ensureServer(realEnsureDeps(agentDir, PKG_ROOT, env)));
     if (!rec) return null;
     const stateDir = pagesStateDir(agentDir);
@@ -960,7 +960,7 @@ export async function pageUrlFor(absPath: string, kind: RootKind, config?: Json,
 // ---------------------------------------------------------------- real serve deps
 
 export function realServeDeps(env: NodeJS.ProcessEnv = process.env, pkgRoot: string = PKG_ROOT): ServeDeps {
-  const agentDir = piAgentDir(env, env.HOME ?? env.USERPROFILE ?? os.homedir());
+  const agentDir = piAgentDir(env, homeFor(env));
   const stateDir = pagesStateDir(agentDir);
   return {
     agentDir,

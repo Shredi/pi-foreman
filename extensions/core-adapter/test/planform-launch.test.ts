@@ -10,7 +10,7 @@ import { planFormIssues } from "../ownertext.ts";
 import { claimsHintLine } from "../planreview.ts";
 
 const OWNER = "## For the owner\n\n**Goal:** ship the widget.\n\n1. Make one small change.\n\n";
-const REST = "## Goal\nShip it.\n";
+const REST = "## Goal\nShip it.\n\n## Where this belongs\nThe harness.\n";
 const HEADINGS = "## Decisions and assumptions\n1. none.\n\n## Open questions\n1. none.\n";
 const clean = `# Widget\n\n${OWNER}${REST}`;
 const longOwner = `## For the owner\n\n${Array.from({ length: 40 }, (_, i) => `- Line ${i + 1} of the owner section, with a few more plain words to make it wide.`).join("\n")}\n\n`;

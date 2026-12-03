@@ -20,7 +20,7 @@ const texts = (res: unknown): string => ((res as { content: { text: string }[] }
 const HAIKU = "claude-bridge/claude-haiku-5-5";
 const builder = (extra: Record<string, unknown> = {}): Record<string, unknown> => ({ agent: "builder", task: "build it", ...extra });
 
-const PLAN = "# Widget\n\n## For the owner\n\nGoal: ship the widget.\n\n## Goal\nShip it.\n";
+const PLAN = "# Widget\n\n## For the owner\n\nGoal: ship the widget.\n\n## Goal\nShip it.\n\n## Where this belongs\nThe harness.\n";
 
 /** The rig; at the heavy tier a builder needs an approved plan (a passing plan review, then the owner's checkpoint), so that is done first. */
 type Opts = { tier?: string; key?: boolean; builder?: string };

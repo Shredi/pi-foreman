@@ -47,7 +47,7 @@ State is the fresh-install state with the package defaults: `on`, `off` (a switc
 | [presets](#presets) | models |  | opt-in | Opt-in model maps under `config/presets/` (role models, ranks, strong rungs, reviewer climb) merged into your `foreman.json` on request, never by default. The `inexpensive` preset names roles by rank tier and resolves them from your `providers.<x>.ranks` at apply time (docs/presets.md). | `/foreman config apply-preset claude-bridge --dry-run` | [presets](presets.md) |
 | [roles](#roles) | models |  | on | Per-role prompt file, appended prompt text, tool allowlist, launch mode and run-time default of the neutral roles; a launch timeoutMs wins, capped by ceremony.launchTimeoutCapMinutes. roles.<x>.mcp is the ceiling of MCP servers a child may load on demand through tool_search (a child gets only the servers or tools its launch mcp field names; without that field it gets no MCP). mcp.directProviders lists the providers that fix a turn's tool list (default claude-bridge): a child on one gets its allowed deferred MCP tools declared before the first prompt, none when they are more than mcp.directMaxTools (default 40). | on by default | [roles](roles.md#further-role-and-provider-keys) |
 | [display-names](#display-names) | ui |  | on | Shows roles under a display-name preset (`classic` personal names, `plain` ids) or your own map; no code compares a display name. | on by default | [roles](roles.md#roles) |
-| [codemode](#codemode) | tools | toggle | on | Gives a role the `codemode` tool, whose script calls each pass the guards and permissions on their own (on for the foreman, explorer and reviewer by default). | `{"roles": {"builder": {"codemode": true}}}` | [ceremony](ceremony.md#triage-and-delegation) |
+| [codemode](#codemode) | tools | toggle | on | Gives a role the `codemode` tool, whose script calls each pass the guards and permissions on their own (on by default for every role: foreman, opened sessions, explorer, builder and reviewer). | on by default | [ceremony](ceremony.md#triage-and-delegation) |
 | [ladder](#ladder) | models |  | opt-in | A child climbs to its role's strong model through the foreman after a context, turns, stuck or review-FAIL handoff; with no strong rung mapped nothing climbs. | `{"providers": {"<provider>": {"roles": {"builder": {"strong": {"model": "<provider>/<stronger-model>"}}}}}}` | [ladder](ladder.md#rungs-and-the-live-rung) |
 | [idle-downshift](#idle-downshift) | models | toggle | opt-in | A notice turn (child, wake, intercom, other) that starts on a cold cache runs on the foreman's idle rung; the owner's next input restores the base model. The rung may name a model of another provider, whose own `providers.<q>.cache` entry then supplies TTL and warms. With no idle rung mapped nothing changes. | `{"providers": {"<provider>": {"roles": {"foreman": {"idle": {"model": "<provider>/<cheaper-model>"}}}}}}` | [ladder](ladder.md) |
 | [rank-policy](#rank-policy) | models |  | opt-in | Ranks models into tiers so children may only launch below (or at) the foreman's tier; with no ranks anywhere the policy does nothing. | `{"providers": {"<provider>": {"ranks": [{"match": "*big*", "tier": 0}, {"match": "*mid*", "tier": 1}]}}, "ladder": {"childPolicy": "below"}}` | [roles](roles.md#role-ladder-rank-policy-and-presets) |
@@ -132,7 +132,7 @@ Toggleable features (`on` and `off` write these leaves into the user config; `*`
 
 | Feature | Area | On writes | Off writes | Shipped | Relaxes safety |
 |---|---|---|---|---|---|
-| [codemode](#codemode) | tools | `roles.foreman.codemode` = `true` | `roles.foreman.codemode` = `false` | on | no |
+| [codemode](#codemode) | tools | `roles.foreman.codemode` = `true`, `roles.session-foreman.codemode` = `true` | `roles.foreman.codemode` = `false`, `roles.session-foreman.codemode` = `false` | on | no |
 | [idle-downshift](#idle-downshift) | models | `ladder.idleDownshift.enabled` = `true` | `ladder.idleDownshift.enabled` = `false` | on | no |
 | [reviewer-climb](#reviewer-climb) | review | `ladder.reviewerClimb.enabled` = `true` | `ladder.reviewerClimb.enabled` = `false` | off | no |
 | [plan-review](#plan-review) | review | `ceremony.planReview.standard` = `true` | `ceremony.planReview.standard` = `false` | off | no |
@@ -229,13 +229,13 @@ Switch: `providers` is non-empty.
 
 ### codemode
 
-**Codemode per role.** Gives a role the `codemode` tool, whose script calls each pass the guards and permissions on their own (on for the foreman, explorer and reviewer by default).
+**Codemode per role.** Gives a role the `codemode` tool, whose script calls each pass the guards and permissions on their own (on by default for every role: foreman, opened sessions, explorer, builder and reviewer).
 
 Switch: `roles.foreman.codemode` is true.
 
 | Key | Default | Layer |
 |---|---|---|
-| `roles.<x>.codemode` | `foreman`: `true`, `session-foreman`: `false`, `explorer`: `true`, `builder`: `false`, `reviewer`: `true` | tighten-only (only false is accepted) |
+| `roles.<x>.codemode` | `foreman`: `true`, `session-foreman`: `true`, `explorer`: `true`, `builder`: `true`, `reviewer`: `true` | tighten-only (only false is accepted) |
 | `providers.<x>.roles.<x>.codemode` | unset | tighten-only (only false is accepted) |
 
 ### ladder
@@ -449,7 +449,7 @@ No config key.
 | `fanout.max` | `3` | any layer |
 | `ceremony.launchWait` | `"detach"` | tighten-only (toward block; tightest first: block, detach) |
 | `ceremony.dedupeNotify` | `true` | tighten-only (only true is accepted) |
-| `ceremony.longCommands` | `["npm test", "npm run test", "npx vitest", "npx jest", "node --test", "pytest", "python -m unittest", "python -m pytest", "cargo test", "go test", "mvn test", "gradle test", "dotnet test", "make test", "pnpm test", "yarn test"]` | any layer |
+| `ceremony.longCommands` | `["npm test", "npm run test", "npx vitest", "npx jest", "node --test", "pytest", "python -m unittest", "python -m pytest", "cargo test", "go test", "mvn test", "gradle test", "dotnet test", "make test", "pnpm test", "yarn test", "foreman test-run", "(?:\\S*/)?bin/foreman test-run"]` | any layer |
 
 ### waits
 
@@ -868,7 +868,7 @@ No config key.
 
 | Key | Default | Layer |
 |---|---|---|
-| `tools.deferred` | `["fusion_*", "bg_delegate", "bg_run_pi_attested", "bg_result", "bg_kill", "foreman_session_open", "foreman_reports", "foreman_dialogs", "foreman_script", "foreman_worktree_remove", "foreman_move", "foreman_copy", "pr_comments", "plan_mode_question", "plan_mode_complete"]` | tighten-only (entries are added, never removed) |
+| `tools.deferred` | `["fusion_*", "bg_delegate", "bg_run_pi_attested", "bg_result", "bg_kill", "foreman_session_open", "foreman_reports", "foreman_dialogs", "foreman_script", "foreman_worktree_remove", "foreman_move", "foreman_copy", "pr_comments", "test_run", "plan_mode_question", "plan_mode_complete"]` | tighten-only (entries are added, never removed) |
 
 ### skill-visibility
 
@@ -876,7 +876,7 @@ No config key.
 
 | Key | Default | Layer |
 |---|---|---|
-| `roles.<x>.searchable` | `builder`: `["foreman_move", "foreman_copy"]` | tighten-only (can only narrow the list) |
+| `roles.<x>.searchable` | `builder`: `["foreman_move", "foreman_copy", "test_run"]`, `reviewer`: `["test_run"]` | tighten-only (can only narrow the list) |
 | `skills.visible` | `[]` | not in project/session (it hides every other skill: user or overlay config only) |
 | `skills.hidden` | `["pi-subagents", "pi-intercom", "council-mode", "skill-authoring"]` | tighten-only (entries are added, never removed) |
 
@@ -893,7 +893,7 @@ No config key.
 | Key | Default | Layer |
 |---|---|---|
 | `gate.mode` | unset | not in project/session (user or overlay config only) |
-| `gate.reviewTimeoutMs` | `15000` | tighten-only (lower only, minimum 100) |
+| `gate.reviewTimeoutMs` | `60000` | tighten-only (lower only, minimum 100) |
 | `gate.readClear` | unset | any layer |
 | `gate.readonlyClear` | unset | any layer |
 | `gate.judgeReads` | `true` | tighten-only (only false is accepted) |

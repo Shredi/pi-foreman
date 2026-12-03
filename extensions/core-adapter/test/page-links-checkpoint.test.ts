@@ -8,7 +8,7 @@ import { ownerDialog } from "../ownerdialog.ts";
 import { pageLinks } from "../pagelinks.ts";
 import { world } from "./_r46world.ts";
 
-const PLAN = "# Widget plan\n\n## For the owner\nWe ship the widget.\n\n## Goal\nShip it.\n";
+const PLAN = "# Widget plan\n\n## For the owner\nWe ship the widget.\n\n## Where this belongs\nThe harness.\n\n## Goal\nShip it.\n";
 const URL_ = "http://127.0.0.1:47317/AbCdEf/plan.html";
 
 /** Runs a checkpoint with `pageLinks.url` replaced by `fake`; the dialog title and the notify notes come back. */

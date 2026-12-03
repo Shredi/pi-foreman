@@ -11,6 +11,9 @@ const { keys, prefixes } = JSON.parse(fs.readFileSync(new URL("./session-env.jso
 for (const k of keys) delete process.env[k];
 // foreman_test_run.mjs must not answer a test's run from an earlier recorded pass; reuse tests set FOREMAN_TEST_REUSE=1.
 process.env.FOREMAN_TEST_REUSE ??= "0";
+// pi-subagents resolves the global npm root with `npm root -g` on the first skill lookup (a launch hint reads it), cached per module with no seam;
+// offline makes it return early, so no test starts npm (spawn guard).
+process.env.PI_OFFLINE ??= "1";
 // A runner inside a Herdr pane must not hand its pane to the adapters under test: their presence files would name it.
 for (const k of Object.keys(process.env)) if (prefixes.some((p) => k.startsWith(p))) delete process.env[k];
 

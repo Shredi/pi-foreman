@@ -55,7 +55,13 @@ const REFUSED = [
 ];
 
 test("a sub-session and a builder: the glob and unresolved-cwd writes onto a ruling name are refused", { skip: posixOnly }, () => {
-  for (const line of REFUSED) assert.equal(refusal(line, childDirs), SELF_RULING_REASON, line);
+  // a row whose write word the parse cannot place carries the unresolved text after the plain reason
+  // a resolved row is refused with exactly the plain reason; only a row with a `$` cwd or word is unresolved
+  for (const line of REFUSED) {
+    const got = refusal(line, childDirs);
+    if (line.includes("$")) assert.ok(got?.startsWith(`${SELF_RULING_REASON}: `) && got.includes("cannot be resolved"), line);
+    else assert.equal(got, SELF_RULING_REASON, line);
+  }
 });
 
 const FREE = [

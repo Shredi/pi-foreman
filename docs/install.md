@@ -210,9 +210,12 @@ When the Node test runner starts setup (`NODE_TEST_CONTEXT` is set), setup refus
 - `quiver` (`pi-quiver`): `fetch` and `doc_to_md` tools. Session naming, header, fast mode and the stall watchdog are opt-in in its own
   settings and stay off. No name clash with pi-foreman.
 - `memory` (`pi-memory`): persistent memory tools (`memory_write`, `memory_read`, ..., `scratchpad`). It injects its memory files into
-  every turn and makes one extra model call at shutdown unless `PI_MEMORY_EXIT_SUMMARY=0`. `memory_search` needs the optional `qmd`
-  command (`npm i -g @tobilu/qmd`); without it only that tool is missing, installing works anyway (Windows too), and `/foreman
-  doctor` prints an INFO line.
+  every turn and makes one extra model call at shutdown unless `PI_MEMORY_EXIT_SUMMARY=0`. `memory_search` needs the `qmd`
+  command: with the add-on, setup always installs the pinned `@tobilu/qmd` (`config/addons.json`, `companions`) globally with
+  `npm install -g <pin> --ignore-scripts` (install scripts off, like the add-ons, on every platform), unless `qmd` is already on PATH;
+  it also does this on a later run when the add-on is installed and `qmd` is missing. `--dry-run` prints the `would run: npm install -g` line.
+  If the install fails, setup prints a warning and goes on (the other memory tools work, only `memory_search` is missing), and
+  `/foreman doctor` prints a WARN line telling you to run setup again.
 
 `--remove` lists installed add-ons as `add-ons installed: <id> (<source>); kept, remove with: pi remove <source>` and runs
 nothing for them.
@@ -547,7 +550,7 @@ bin/foreman setup --develop   # checkout only
 ```
 
 After pulling a checkout that changed `package.json`, run `npm ci` again (setup keeps top-level bundled copies when a
-manifest entry is missing and prints the same hint; `/foreman doctor` FAILs on a missing bundled entry). `bin/foreman setup` in a checkout also runs `npm ci` itself when `package-lock.json` is newer than `node_modules/.package-lock.json` (or `node_modules` is missing); after a merge that changes `package-lock.json`, run `npm ci` (or `bin/foreman setup`) in the main checkout. Setup stops instead of running `npm ci` when `node_modules` is a symlink or junction (the target would be emptied); remove the link and run it again. `/foreman doctor` FAILs for any live worktree whose `node_modules` links into the package root's `node_modules`.
+manifest entry is missing and prints the same hint; `/foreman doctor` FAILs on a missing bundled entry). `bin/foreman setup` in a checkout also runs `npm ci` itself when `package-lock.json` is newer than `node_modules/.package-lock.json` (or `node_modules` is missing); after a merge that changes `package-lock.json`, run `npm ci` (or `bin/foreman setup`) in the main checkout. Setup stops instead of running `npm ci` when `node_modules` is a symlink or junction (the target would be emptied); remove the link and run it again. `/foreman doctor` FAILs for any live worktree whose `node_modules` links into the package root's `node_modules`. If a worktree's `node_modules` was linked into the package root and an `npm ci` ran there, the package root's packages are gone: remove the link in that worktree (`rm node_modules`; Windows `rmdir node_modules`), then run `npm ci` in the package root. A launch refusal `launch_refused:package_modules_missing` and `/foreman doctor` name the worktree and the repair.
 
 `--develop` writes `.pi/settings.json` inside the checkout with `".."` as a package plus an empty-filter override of
 the installed pi-foreman source. Project packages load before global ones and only after project trust (`pi -a` when

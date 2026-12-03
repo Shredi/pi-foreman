@@ -94,6 +94,16 @@ climb, and the usual two-refusal valve applies: two refusals, then `ceremony_inc
 
 Every builder launch counted as a revision traces `revision {decision, reason}` once the ladder has chosen the rung: `climb` (the rung rose), `unchanged` (already on or above the strong rung), `no_strong` (no strong rung mapped; `revision_no_strong` is traced too) or `keyword` (the launch named a model keyword, which wins); `reason` is the climb reason (`review_fail`). A further fresh builder launched in the same user prompt while the latest verdict is still FAIL and a revision already answered it is a revision too: it takes the same climb (traced `rung_top`/`unchanged` when the first revision already moved the live rung) and adds no second round. A builder after a PASS, or one naming another phase, does not.
 
+## Part reports
+
+A builder launched alone may carry `parts: <integer 1 to 20>`: how many numbered parts its brief has (a top-level key of the `subagent` call, lifted from `options` or `args` like `size`; declared in the tool schema; refused on a `tasks` or `chain` entry with `[parts_single_only]`, because only a single launch has the record folder below). Without `parts` the launch is unchanged.
+
+- At the launch the harness makes the launch's record folder (the same folder family as the `review_verdict` record, `<agent dir>/pi-foreman/state/review-records/<session>/<launch>/`, protected like it), writes `parts.json` (`{launchId, parts}`) into it and puts the folder in the launch binding (`workDir`). At the tool result, where the run id exists, a route entry maps the run to the launch and the part count; it is kept in the session file, so a reload or restart still finds it, and a resume keeps it (the resumed run is checked against the same parts, `parts.json` is written again).
+- The builder child gets the tool `work_report` (registered with `defaultActive: false` like `review_verdict`; `scripts/foreman_config.py` `with_work_tools` adds it to the builder's tool list, so run `/foreman setup` after an update). `parts: [{n, status: "done" | "not-done", note?}]`, `reason?`. A second call replaces the first. The harness prepends `[pi-foreman parts] this brief has N numbered parts: report each with work_report before you finish` to the builder task; the role file keys on that line. The tool refuses outside a single builder launch with `parts` (`no_channel`; the text says the launch asked for no part report and the builder goes on). It writes `work.json` into the folder; only this code writes there.
+- At the run end the harness reads `work.json` once (it becomes `work.<runId>.json`, so a resumed run must report again) against `parts.json`. Every number from 1 to `parts` present and `done`: no cause. A number missing or `not-done`: cause `stuck`, naming the numbers. No `work.json`: `stuck`, `no part report`. A folder or `parts.json` that cannot be read: `stuck`, `part check lost`, never silently off. `climbCause` still reads only the report's markers; the part cause is combined where the run end reaches the ladder, and it counts as `stuck` when the report itself asked for no climb, so a bottom-rung run becomes climb-eligible.
+- At the run end the foreman gets its own message (`pi-foreman-parts-not-done`, no turn triggered, in every launch-wait mode, not in the launch result) that shows `parts not done: 3, 5` (or `parts not done: no part report` / `parts not done: part check lost`) on every rung, the top rung included, where a stuck run gets no climb hint. The trace has `parts_not_done {runId, open}`, `work_report_call {accepted, ...}` and `work_record_dir_failed`.
+- Known gap: after a reload a stuck run is shown but does not climb (the ladder's run list is in memory, the same for every stuck cause).
+
 ## Reviewer climb
 
 `ladder.reviewerClimb` gives the reviewer its own climb. It is off in the generic defaults; both `claude-bridge`
@@ -222,7 +232,7 @@ The `subagent` schema belongs to pi-subagents and declares none of the launch fi
 
 | Key | Declared | Typed as (the description names the allowed values) |
 |---|---|---|
-| `reason`, `items`, `occasion`, `reads`, `install` | always | text; item numbers and `"V"`; text; number; boolean |
+| `reason`, `items`, `occasion`, `reads`, `install`, `parts` | always | text; item numbers and `"V"`; text; number; boolean; number (single builder launches, 1 to 20) |
 | `size`, `risk` | with `ladder.sizing.enabled` | `{files, largestFileLines?, modules?}`; list of tags |
 | `mcp` | when a role has an MCP ceiling (`roles.<role>.mcp`) | list of `server` or `server/tool` |
 

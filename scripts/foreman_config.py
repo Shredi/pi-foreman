@@ -173,7 +173,6 @@ from __future__ import annotations
 import argparse
 import copy
 import datetime
-import fnmatch
 import hashlib
 import json
 import os
@@ -878,7 +877,7 @@ def machine_issues(machines):
 
 
 def mcp_deny_issues(cfg):
-    """A role that is given MCP servers while its denyTools deny the mcp__ namespace could never use them."""
+    """Only child roles take roles.<x>.mcp. A deny of the mcp__ namespace is no issue: a launch that names a server inside the ceiling lifts the deny for that server's tools (D289)."""
     issues = []
     for rid, role in (cfg.get("roles") or {}).items():
         names = role.get("mcp") if isinstance(role, dict) else None
@@ -887,16 +886,6 @@ def mcp_deny_issues(cfg):
         if rid in ("foreman", SESSION_FOREMAN):
             path = "roles.%s.mcp" % rid
             issues.append(("error", path, "%s: only child roles take mcp; the main session already loads every enabled server in mcp.json" % path))
-            continue
-        # Pi's createMcpToolName: every char outside [A-Za-z0-9_] becomes `_`; a bare server stands for any tool (`*`).
-        samples = [re.sub(r"[^A-Za-z0-9_]", "_", "mcp__%s__%s" % (n.split("/", 1)[0], n.split("/", 1)[1]))
-                   if "/" in n else re.sub(r"[^A-Za-z0-9_]", "_", "mcp__" + n) + "__*"
-                   for n in names if isinstance(n, str) and n]
-        for pat in role.get("denyTools") or []:
-            if isinstance(pat, str) and any(fnmatch.fnmatchcase(s, pat) for s in samples):
-                path = "roles.%s.mcp" % rid
-                issues.append(("error", path, "%s: role %s denies %s (denyTools); remove mcp or the deny" % (path, rid, pat)))
-                break
     return issues
 
 
@@ -1185,6 +1174,27 @@ def discover_l3(agent_dir):
             yield str(data.get("name") or d.name), d / rel
 
 
+def absolutize_role_files(data, base):
+    """A relative `roles.<id>.file` resolves against the directory of the config file that set it (overlay package or user agent dir)."""
+    roles = data.get("roles")
+    if not isinstance(roles, dict):
+        return
+    for entry in roles.values():
+        f = entry.get("file") if isinstance(entry, dict) else None
+        if isinstance(f, str) and f and not (f.startswith(("/", "\\", "~")) or re.match(r"^[A-Za-z]:", f) or os.path.isabs(f)):
+            entry["file"] = os.path.normpath(os.path.join(str(base), f))
+
+
+def role_file_prompt(path):
+    """The body of a role file (its frontmatter dropped); raises OSError when it cannot be read."""
+    text = Path(path).read_text(encoding="utf-8").replace("\r\n", "\n")
+    if text.startswith("---\n"):
+        end = text.find("\n---", 3)
+        if end != -1:
+            text = text[end + 4:]
+    return text.strip()
+
+
 def load_config(agent_dir=None, project_dir=None, trusted_project=False,
                 session_json=None, l3_paths=(), user_file=None):
     """Return the merged-result dict: config, warnings, errors, safetyFallback, layers."""
@@ -1218,12 +1228,14 @@ def load_config(agent_dir=None, project_dir=None, trusted_project=False,
     for pkg, path in l3:
         data = load_layer("L3:" + pkg, path)
         if data is not None:
+            absolutize_role_files(data, Path(path).parent)
             cfg = deep_merge(cfg, data)
             layers.append("L3:" + pkg)
     l2 = Path(user_file) if user_file else agent / "foreman.json"
     if l2.is_file():
         data = load_layer("L2", l2)
         if data is not None:
+            absolutize_role_files(data, l2.parent)
             cfg = deep_merge(cfg, data)
             layers.append("L2")
     base_permissions = copy.deepcopy((cfg.get("safety") or {}).get("permissions"))
@@ -1309,6 +1321,18 @@ REVIEW_TOOL_ROLES = ("reviewer",)
 def with_review_tools(cfg, role, tools):
     if role in REVIEW_TOOL_ROLES and REVIEW_TOOL not in tools:
         tools.append(REVIEW_TOOL)
+    return tools
+
+
+# Builders report the numbered parts of a launch that carried `parts` through work_report (docs/ladder.md, "Part reports"); the tool refuses
+# in a launch without parts, so every builder gets it in its tool list.
+WORK_TOOL = "work_report"
+WORK_TOOL_ROLES = ("builder",)
+
+
+def with_work_tools(cfg, role, tools):
+    if role in WORK_TOOL_ROLES and WORK_TOOL not in tools:
+        tools.append(WORK_TOOL)
     return tools
 
 
@@ -1440,7 +1464,7 @@ def resolve_role(cfg, role, provider):
     codemode = effective_codemode(cfg, provider, role)
     tools = list((cfg.get("roles") or {}).get(role, {}).get("tools", []))
     if role != "foreman":
-        tools = with_tool_search(with_pr_pack(cfg, role, with_git_pack(cfg, role, with_review_tools(cfg, role, role_allowlist(cfg, role)))))
+        tools = with_tool_search(with_pr_pack(cfg, role, with_git_pack(cfg, role, with_work_tools(cfg, role, with_review_tools(cfg, role, role_allowlist(cfg, role))))))
     if codemode and "codemode" not in tools:
         tools.append("codemode")
     out = {"model": model, "thinking": cap_thinking(thinking, cfg.get("maxThinking")),
@@ -1490,7 +1514,7 @@ def generate_subagents(cfg, agent_dir=None, project_dir=None):
     """
     by_provider, overrides, errors = {}, {}, []
     for role in CHILD_ROLES:
-        tools = with_pr_pack(cfg, role, with_git_pack(cfg, role, with_review_tools(cfg, role, role_allowlist(cfg, role))))
+        tools = with_pr_pack(cfg, role, with_git_pack(cfg, role, with_work_tools(cfg, role, with_review_tools(cfg, role, role_allowlist(cfg, role)))))
         if cfg.get("roles", {}).get(role, {}).get("codemode") and "codemode" not in tools:
             tools.append("codemode")
         overrides[role] = {"tools": with_tool_search(tools)}
@@ -1498,6 +1522,13 @@ def generate_subagents(cfg, agent_dir=None, project_dir=None):
         skills, _hidden = split_role_skills(cfg, role, agent_dir, project_dir)
         if skills:
             overrides[role]["skills"] = skills
+        # roles.<id>.file (user or overlay config only) replaces the role prompt: pi-subagents' `systemPrompt` override takes the file's body
+        role_file = cfg.get("roles", {}).get(role, {}).get("file")
+        if isinstance(role_file, str) and role_file:
+            try:
+                overrides[role]["systemPrompt"] = role_file_prompt(role_file)
+            except OSError as exc:
+                errors.append("roles.%s.file %s cannot be read: %s" % (role, role_file, exc))
     for provider in sorted(cfg.get("providers") or {}):
         entries = {}
         for role in CHILD_ROLES:

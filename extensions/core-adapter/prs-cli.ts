@@ -6,7 +6,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { loadMergedConfig, get, pythonPathHint } from "./config.ts";
 import type { Json, MergedConfig } from "./config.ts";
-import { piAgentDir } from "./env.ts";
+import { homeFor, piAgentDir } from "./env.ts";
 import { clearOpenPrs, hiddenRepo, openPrsConfig, openPrsFile, realGh, refreshOpenPrs, remarkOpenPrs, MAX_BODY } from "./openprs.ts";
 import type { OpenPrsConfig, RefreshResult } from "./openprs.ts";
 import { NO_PYTHON_FIX, resolvePython } from "./python.ts";
@@ -629,7 +629,7 @@ function metaOf(row: Record<string, unknown>): StateMeta {
 }
 
 export function realDeps(env: NodeJS.ProcessEnv = process.env): PollDeps {
-  const agentDir = piAgentDir(env, env.HOME ?? env.USERPROFILE ?? "");
+  const agentDir = piAgentDir(env, homeFor(env));
   const spawner = defaultSpawner;
   const penv = Object.fromEntries(Object.entries(env).filter((e): e is [string, string] => typeof e[1] === "string"));
   return {

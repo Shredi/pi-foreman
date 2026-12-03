@@ -49,7 +49,7 @@ test("the heavy tier default names the strong rung", async (t) => {
   const roles = { explorer: { model: "fake/explorer" }, reviewer: { model: "fake/reviewer" }, builder: { model: "fake/builder", strong: { model: "fake/strong" } } };
   const a = await r11Rig(t, { default: "heavy", revisionRounds: { standard: 1 } }, { ctx: reviewAllowOpts().ctx, config: { providers: { fake: { review: { model: "m" }, roles } } }, piExtra: { registerTool: (d: { name: string }) => void tools.set(d.name, d as never) } });
   fs.mkdirSync(path.join(a.project, ".workflow", "scratch"), { recursive: true });
-  fs.writeFileSync(path.join(a.project, ".workflow", "scratch", "plan-widget.md"), "# Widget\n\n## For the owner\n\nGoal: ship the widget.\n\n## Goal\nShip it.\n");
+  fs.writeFileSync(path.join(a.project, ".workflow", "scratch", "plan-widget.md"), "# Widget\n\n## For the owner\n\nGoal: ship the widget.\n\n## Goal\nShip it.\n\n## Where this belongs\nThe harness.\n");
   const review = { agent: "reviewer", task: "[plan-review] review .workflow/scratch/plan-widget.md" };
   const { id, res } = await a.launch(review);
   assert.equal(res, undefined, res?.reason);
