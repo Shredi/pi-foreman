@@ -22,8 +22,11 @@ export const LOG_TAIL_LINES = 5;
 const TAIL_BYTES = 8192;
 const MAX_ADDON_TASKS = 20;
 
-/** Pi's `getShellConfig(shellPath)`: the shell, its arguments and how it takes the command. */
-export type ShellConfigFn = (shellPath?: string) => { shell: string; args: string[]; commandTransport?: string };
+/**
+ * Pi's `getShellConfig(shellPath)`: the shell, its arguments and how it takes the command. We use only `shell` and never Pi's `args`:
+ * Pi 1.8 returns `commandTransport: "env"` for Git Bash (args `["-c", runner]`, the command in env PI_BASH_COMMAND), which needs Pi's own runner.
+ */
+export type ShellConfigFn = (shellPath?: string) => { shell: string; args: string[]; commandTransport?: "argv" | "stdin" | "env" };
 
 /**
  * The spawn flags of a background run (safe-ops scripts, the presence probe). POSIX: detached (own process group). win32: not detached, as
