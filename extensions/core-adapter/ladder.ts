@@ -46,6 +46,7 @@ import { HANDOFF_CLOSE, HANDOFF_OPEN, neutraliseMarkers } from "./blockmarkers.t
 import { get, type Json } from "./config.ts";
 import { splitLevel, type Tier } from "./launchmodel.ts";
 import type { RunEnd } from "./launchwait.ts";
+import { NO_TOOL_LINE } from "./worktool.ts";
 import { tierOf, type Rank } from "./ranks.ts";
 
 /** Trace reason of a review_fail climb whose launch model already ranks above the strong rung (it stays). */
@@ -338,7 +339,7 @@ export class LadderState {
 
   /**
    * Run end: a bottom-rung run whose report asks for a climb becomes the role's handoff; a policy_block run never does. `partsOpen` is the open part check of
-   * the run (worktool.ts: the numbers not done, `no part report` or `part check lost`); it counts as `stuck` when the report itself asks for no climb. It adds
+   * the run (worktool.ts: the numbers not done, `no part report` or `part check lost`); it counts as `stuck` when the report itself asks for no climb (not the setup line `NO_TOOL_LINE`: a stronger model lacks the same tool). It adds
    * no reading of the report text.
    */
   onRunEnd(end: RunEnd | null, partsOpen?: string | null): Handoff | null {
@@ -348,7 +349,7 @@ export class LadderState {
     if (!r) return null;
     if (end.policyBlock) return null; // policy_block (launchwait.ts): stopped, never climb-eligible, never relaunched
     if (end.repeatRefusal) return null; // repeat_refusal (launchwait.ts, R12 item 4): the same family
-    const cause = climbCause(end.summary) ?? (partsOpen ? "stuck" : null);
+    const cause = climbCause(end.summary) ?? (partsOpen && partsOpen !== NO_TOOL_LINE ? "stuck" : null);
     if (!cause) return null;
     const h: Handoff = { role: r.role, runId: end.runId, cause, summary: end.summary, resultPath: end.resultPath };
     if (!r.bottom) {

@@ -8,6 +8,9 @@ import * as path from "node:path";
 export const WORK_TOOL = "work_report";
 export const WORK_FILE = "work.json";
 export const PARTS_FILE = "parts.json";
+export const NO_TOOL_FILE = "no-tool.json";
+/** The fixed setup line of a builder whose tool list lacks `work_report` (settings written before the tool existed); no model text enters it. */
+export const NO_TOOL_LINE = `${WORK_TOOL} is not in this builder's tool list; run /foreman setup`;
 export const MAX_PARTS = 20;
 export const PART_STATUSES = ["done", "not-done"] as const;
 export type PartStatus = (typeof PART_STATUSES)[number];
@@ -118,7 +121,21 @@ function parseWork(raw: string, launchId: string, count: number): WorkRecord | n
 }
 
 /** What a run end reads: the numbers not done, or why the check has no answer. */
-export type PartCheck = { ok: true } | { open: string };
+export type PartCheck = { ok: true } | { open: string } | { setup: string };
+
+/** The child's marker that its tool list lacks `work_report`: fixed content, the launch id only. */
+export function writeNoToolMarker(dir: string, launchId: string): void {
+  fs.writeFileSync(path.join(dir, NO_TOOL_FILE), JSON.stringify({ v: 1, launchId, reason: NO_TOOL_LINE }) + "\n");
+}
+
+function hasNoToolMarker(dir: string, launchId: string): boolean {
+  try {
+    const j: unknown = JSON.parse(fs.readFileSync(path.join(dir, NO_TOOL_FILE), "utf8"));
+    return isObj(j) && j.v === 1 && j.launchId === launchId;
+  } catch {
+    return false;
+  }
+}
 
 /**
  * The part check of one run end. `count` comes from the launch's route; the folder must hold `parts.json` for the launch with that count, else the check is
@@ -127,6 +144,7 @@ export type PartCheck = { ok: true } | { open: string };
  */
 export function checkParts(dir: string, launchId: string, count: number, runId: string): PartCheck {
   if (readPartCount(dir, launchId) !== count) return { open: "part check lost" };
+  if (hasNoToolMarker(dir, launchId)) return { setup: NO_TOOL_LINE };
   let raw: string | null = null;
   try {
     raw = fs.readFileSync(path.join(dir, WORK_FILE), "utf8");
@@ -151,7 +169,7 @@ export function checkParts(dir: string, launchId: string, count: number, runId: 
 }
 
 /** The line the run-end notice carries for an open check. */
-export const partsLine = (open: string): string => `parts not done: ${open}`;
+export const partsLine = (open: string): string => (open === NO_TOOL_LINE ? open : `parts not done: ${open}`);
 
 /** The task line of a builder launch with `parts`: it tells the builder the launch asked for a part report. */
 export const partsTaskLine = (count: number): string => `[pi-foreman parts] this brief has ${count} numbered parts: report each with ${WORK_TOOL} before you finish\n\n`;

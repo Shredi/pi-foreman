@@ -103,7 +103,7 @@ import { GitDriftWatch, mainNeedsGitGuard, patchForemanGitEnv, safeOpDriftPrefli
 import { ClaudeConfigWatch } from "./claudedrift.ts";
 import { boundLedger, ensureSessionMarker, isLedgerTarget, markerPath } from "./marker.ts";
 import { filler, fromJsonText } from "./jsontext.ts";
-import { checkParts, checkWorkCall, MAX_PARTS, partsLine, partsTaskLine, PART_STATUSES, writePartsFile, writeWork, WORK_TOOL } from "./worktool.ts";
+import { checkParts, checkWorkCall, MAX_PARTS, NO_TOOL_FILE, partsLine, partsTaskLine, PART_STATUSES, writeNoToolMarker, writePartsFile, writeWork, WORK_TOOL } from "./worktool.ts";
 import { allowedItems, checkVerdictCall, consumeRecord, failedItemIds, FINDING_CLASSES, FINDING_KINDS, ITEM_RESULTS, itemIdOf, launchItemsLine, launchItemsOf, MAX_SUITES, PRE_PR_SUITES_LINE, SUITE_COMMAND_MAX, SUITE_RESULTS, makeRecordDir, MAX_FINDINGS, MAX_ITEMS, noToolRecord, parseItemsField, readConsumed, readContextUse, readItemsSidecar, readRecordFile, recordDir, recordOf, recordSessionDir, sweepRecords, VERDICT_FILE, VERDICT_REMINDER, VERDICT_TOOL, VERDICT_VALUES, writeContextUse, writeItemsSidecar, writeRecord, type ItemId, type VerdictItem, type VerdictRecord } from "./verdict.ts";
 import { extendSubagentDeclaration } from "./launchschema.ts";
 import { ITEM_LINE_MAX, absent, applyVariants, findItemByText, isLedgerOnlyCommand, isPermissionDeny, itemLineLength, itemLineRefusal, LEDGER_TOOL, LEDGER_TOOL_ACTIONS, ledgerHelperMode, ledgerInitContent, marksVerifierCommand, mentionsLedger, planLedgerCall, planLedgerInit, retryLedgerRun, rewriteItemText, withVItem } from "./ledgercall.ts";
@@ -1875,7 +1875,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     const route = s.ledgerByRun.get(runId)?.parts;
     if (!route) return null;
     const r = checkParts(recordDir(s.agentDir, s.id, route.launch), route.launch, route.count, runId);
-    const open = "open" in r ? r.open : null;
+    const open = "open" in r ? r.open : "setup" in r ? r.setup : null;
     capSet(s.partChecks, runId, open);
     if (open) s.trace?.emit({ event: "parts_not_done", runId, open });
     return open;
@@ -2081,6 +2081,22 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       s.trace?.emit({ event: "review_verdict_call", accepted: false, reason: "no_tool" });
     } catch {
       // a host without the tool api, or an unwritable folder: the reviewer ends without a verdict
+    }
+  }
+
+  /** A builder child with `parts` whose active tools lack `work_report` (settings not regenerated) leaves a fixed marker in its record folder: the parent then shows the setup line and does not climb. */
+  function noWorkTool(s: Session): void {
+    const b = launchBinding;
+    if (b?.role !== "builder" || !b.parts || !b.workDir || !fs.existsSync(b.workDir)) return;
+    try {
+      if (pi.getActiveTools().includes(WORK_TOOL)) {
+        fs.rmSync(path.join(b.workDir, NO_TOOL_FILE), { force: true }); // a marker of an earlier run: this run has the tool
+        return;
+      }
+      writeNoToolMarker(b.workDir, b.launchId);
+      s.trace?.emit({ event: "work_report_call", accepted: false, reason: "no_tool" });
+    } catch {
+      // a host without the tool api, or an unwritable folder: the run ends as a run without a part report
     }
   }
 
@@ -2768,7 +2784,10 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       } catch {
         // a failed sweep never stops the session
       }
-    } else noToolVerdict(s);
+    } else {
+      noToolVerdict(s);
+      noWorkTool(s);
+    }
     restoreRounds(s, ctx, event.reason);
     if (hsModel(s)) {
       // the review base fallback: the first HEAD of each repository the session saw (a pre-upgrade entry's per-checkout sightings first; the first one wins)
@@ -6711,6 +6730,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       const dir = recordDir(s.agentDir, s.id, launch);
       makeRecordDir(dir);
       const count = bound?.parts ?? s.ledgerByRun.get(target ?? "")?.parts?.count;
+      fs.rmSync(path.join(dir, NO_TOOL_FILE), { force: true }); // each resume decides afresh whether the tool is there
       if (count) writePartsFile(dir, launch, count); // the resumed run is checked against the same parts
     } catch {
       // the child's tool refuses without a folder
