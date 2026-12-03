@@ -40,7 +40,7 @@ test("approve: one quiet line naming the answer, no repeat on a second tick or a
   r.advance(MIN);
   r.live(r.answer("approve"));
   cb.tick();
-  assert.deepEqual(r.sent, [{ text: "Child session job: plan approved by the owner.", wake: false }]);
+  assert.deepEqual(r.sent, [{ text: "Child session job: plan approved by the user.", wake: false }]);
   r.advance(MIN);
   r.live({ lastCheckpoint: { decision: "approve", at: new Date(T0 + MIN).toISOString() } }); // the same answer again
   cb.tick();
@@ -60,7 +60,7 @@ test("revise and reject word the line", (t) => {
   r.advance(MIN);
   r.live(r.answer("reject"));
   cb.tick();
-  assert.deepEqual(r.sent.map((s) => s.text), ["Child session job: plan sent back by the owner (revise).", "Child session job: plan rejected by the owner."]);
+  assert.deepEqual(r.sent.map((s) => s.text), ["Child session job: plan sent back by the user (revise).", "Child session job: plan rejected by the user."]);
   assert.ok(r.sent.every((s) => !s.wake));
 });
 
@@ -80,7 +80,7 @@ test("an announced owner episode that clears with the answer: one merged note on
   r.live(r.answer("approve"));
   cb.tick();
   assert.equal(r.sent.length, 2);
-  assert.equal(r.sent[1].text, "Child session job: its dialog was answered after 12 min: plan approved by the owner.");
+  assert.equal(r.sent[1].text, "Child session job: its dialog was answered after 12 min: plan approved by the user.");
   assert.equal(r.sent[1].wake, false);
 });
 
@@ -123,7 +123,7 @@ test("an answer given between the last tick and a parent reload is reported once
   cb.tick();
   cb.tick();
   r.mk().tick();
-  assert.deepEqual(r.sent.map((s) => s.text), ["Child session job: plan approved by the owner."]);
+  assert.deepEqual(r.sent.map((s) => s.text), ["Child session job: plan approved by the user."]);
 });
 
 test("no answer: no line (dismissed, no UI, pending)", (t) => {

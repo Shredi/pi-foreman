@@ -69,7 +69,7 @@ export const planIdleText = (label: string, ageMs: number, waits: string): strin
 export const resultIdleText = (label: string, ageMs: number): string => `Child session ${label}: idle since it sent its result ${duration(ageMs)} ago; waits for: foreman:close from you.`;
 
 /** The owner's answers to a child's plan checkpoint, as the child's live file records them; the words are fixed. */
-const ANSWER_WORDS: Record<string, string> = { approve: "plan approved by the owner", revise: "plan sent back by the owner (revise)", reject: "plan rejected by the owner" };
+const ANSWER_WORDS: Record<string, string> = { approve: "plan approved by the user", revise: "plan sent back by the user (revise)", reject: "plan rejected by the user" };
 
 /** How an announced episode ended, as far as the recorded state says: `answered`/`dismissed` only with a stored answer of the child, `restart` when the session started again after the episode began. */
 export type Cleared = "answered" | "dismissed" | "restart" | "none" | "remote" | "hold";
