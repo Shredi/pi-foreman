@@ -197,3 +197,40 @@ test("D279: a test_run input changed after the gate does not change what runs (f
   assert.throws(() => (input.command as string[]).push("x"), TypeError);
   assert.equal(JSON.stringify(parseTestRun(input)), before, "what execute would run is what the gate checked");
 });
+
+// An assignment-shaped first argv word is no env prefix: the wrapper spawns it as the program, so the gate must see that program (floor and judge reach it).
+test("test_run with A=<path>/bin/rm as the first word is blocked like the plain rm, A=<path>/git push --force like the bash form", async (t: T) => {
+  const { BINDINGS_ENV, BINDING_NS } = await import("../usage.ts");
+  const { gateOutcome } = await import("./_r11rig.ts");
+  const saved = { b: process.env[BINDINGS_ENV], c: process.env.FOREMAN_CHECKOUT };
+  t.after(() => {
+    if (saved.b === undefined) delete process.env[BINDINGS_ENV];
+    else process.env[BINDINGS_ENV] = saved.b;
+    if (saved.c === undefined) delete process.env.FOREMAN_CHECKOUT;
+    else process.env.FOREMAN_CHECKOUT = saved.c;
+  });
+  process.env[BINDINGS_ENV] = JSON.stringify({ [BINDING_NS]: { foremanSession: "parent-session", role: "builder", launchId: "l1", kind: "first", workspace: "", perms: { mode: "auto", childDeny: true } } });
+  delete process.env.FOREMAN_CHECKOUT;
+  const verdict = JSON.stringify({ verdict: "refuse", reason: "stub refuses" });
+  const modelRegistry = { find: () => ({ id: "m" }), getProviderAuthStatus: () => ({ configured: false }), complete: async () => ({ content: [{ type: "text", text: verdict }], stopReason: "stop", usage: { input: 1, output: 1 } }) };
+  const ui = { notify: () => undefined, confirm: async () => false, select: async () => "approve", setStatus: () => undefined, setWidget: () => undefined };
+  const config = { presence: { enabled: false }, providers: { fake: { review: { model: "m" }, roles: Object.fromEntries(["explorer", "builder", "reviewer"].map((r) => [r, { model: `fake/${r}` }])) } } };
+  const rig = await r11Rig(t, {}, { ctx: { modelRegistry, ui }, config, child: true });
+  const UP = "/..".repeat(20);
+  const outcome = async (tool: string, input: Record<string, unknown>): Promise<{ block: boolean; out: string }> => {
+    const n = rig.events("guard").length;
+    const res = (await rig.call(tool, input)) as { block?: boolean } | undefined;
+    return { block: !!res?.block, out: gateOutcome(rig.events("guard").slice(n)) };
+  };
+  const plain = await outcome("bash", { command: "rm -rf /etc/pf-nonexistent" });
+  const viaA = await outcome("test_run", { command: [`A=${UP}/bin/rm`, "-rf", "/etc/pf-nonexistent"] });
+  assert.equal(plain.block, true, JSON.stringify(plain));
+  assert.equal(viaA.block, true, JSON.stringify(viaA));
+  assert.doesNotMatch(viaA.out, /no-rule/, JSON.stringify(viaA));
+  assert.equal(viaA.out, plain.out);
+  const bashPush = await outcome("bash", { command: `${UP}/usr/bin/git push --force origin main` });
+  const viaPush = await outcome("test_run", { command: [`A=${UP}/usr/bin/git`, "push", "--force", "origin", "main"] });
+  assert.equal(viaPush.block, true, JSON.stringify(viaPush));
+  assert.doesNotMatch(viaPush.out, /no-rule/, JSON.stringify(viaPush));
+  assert.equal(bashPush.block, true, JSON.stringify(bashPush));
+});

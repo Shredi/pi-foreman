@@ -115,14 +115,17 @@ export function wrapperArgs(call: TestRunCall): string[] {
   }
 }
 
-/** One word as POSIX shell text: bare when it only holds safe characters, else single-quoted with `'` written as `'\''`. Building text, not parsing it. */
-export function quoteWord(word: string): string {
-  return /^[A-Za-z0-9_./=:@%+-]+$/.test(word) ? word : `'${word.replace(/'/g, "'\\''")}'`;
+/** Words the shell reads as grammar when they head a command; quoted they are plain program names. */
+const RESERVED_HEADS = new Set(["if", "then", "else", "elif", "fi", "case", "esac", "for", "select", "while", "until", "do", "done", "in", "function", "time", "coproc"]);
+
+/** One word as POSIX shell text: bare when it only holds safe characters (no `=`: `A=x` would read as an assignment), else single-quoted with `'` written as `'\''`. A command head that is a reserved word is quoted too. Building text, not parsing it. */
+export function quoteWord(word: string, head = false): string {
+  return /^[A-Za-z0-9_./:@%+-]+$/.test(word) && !(head && RESERVED_HEADS.has(word)) ? word : `'${word.replace(/'/g, "'\\''")}'`;
 }
 
-/** The shell line a `run` call stands for: the inner argv (for tests `node <nodeArgs> --test <tests>`), each word quoted. */
+/** The shell line a `run` call stands for: the inner argv (for tests `node <nodeArgs> --test <tests>`), each word quoted, so the gate's program is the program the wrapper spawns. */
 export function gateCommand(call: TestRunCall): string {
-  return innerArgv(call).map(quoteWord).join(" ");
+  return innerArgv(call).map((w, i) => quoteWord(w, i === 0)).join(" ");
 }
 
 /** What the gate looks at: a valid `run` call as a bash call holding the inner command; every other call as it is. */

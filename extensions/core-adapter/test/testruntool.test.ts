@@ -191,7 +191,7 @@ test("the argv after the wrapper's -- is exactly the gate view's argv; nothing f
     const [seg, ...more] = parseShell(gateCommand(c), { cwd: "/w", platform: "linux" });
     assert.equal(more.length, 0);
     assert.deepEqual([seg.program, ...seg.argv], after);
-    assert.equal(gateCommand(c), after.map(quoteWord).join(" "));
+    assert.equal(gateCommand(c), after.map((x, i) => quoteWord(x, i === 0)).join(" "));
   }
   assert.deepEqual(wrapperArgs(call({ tests: ["a.test.js"], nodeArgs: ["--exec", "rm", "-rf", "/x"], detach: true })), ["--detach", "--targeted", "--", "node", "--exec", "rm", "-rf", "/x", "--test", "a.test.js"]);
 });
@@ -231,4 +231,34 @@ test("the adapter registers test_run and refuses invalid fields without spawning
   const r = await tool.execute("c1", { command: ["a"], tests: ["b"] }, undefined, undefined, { cwd: process.cwd() });
   assert.equal(r.isError, true);
   assert.match(r.content[0].text, /exactly one of the fields command and tests/);
+});
+
+// ---- the gate's program is the program the wrapper spawns (assignment-shaped and reserved-word heads, `=` words)
+
+test("gate view round trip: one plain command, no assignment, no redirect, argv equal to the inner argv and to the wrapper's argv after --", () => {
+  const heads = ["A=x", "A=/../bin/rm", "FOO=bar", "!", "{", "}", "[[", "if", "time", "coproc", "function", "case", "-", "=", "a=b=c", "then", "do", "done", "esac", "fi", "elif", "else", "in", "for", "while", "until", "select"];
+  const inputs: unknown[] = [];
+  for (const h of heads) {
+    inputs.push({ command: [h] }, { command: [h, "-rf", "/etc/x"] }, { command: ["npm", h, "x=y"] });
+  }
+  inputs.push(
+    { command: ["git", "push", "--force", "origin", "main"] },
+    { tests: ["a=b.test.ts", "c.test.ts"] },
+    { tests: ["a.test.ts"], nodeArgs: ["--import=./x.mjs", "--env-file=.env"] },
+    { tests: ["a.test.ts"], nodeArgs: ["A=1"], detach: true },
+  );
+  for (const input of inputs) {
+    const c = call(input);
+    const line = gateCommand(c);
+    const segs = parseShell(line, { cwd: "/w", platform: "linux" });
+    assert.equal(segs.length, 1, line);
+    const [seg] = segs;
+    assert.equal(seg.assignPrefix, undefined, line);
+    assert.deepEqual(seg.redirects, [], line);
+    assert.deepEqual([seg.program, ...seg.argv], innerArgv(c), line);
+    const w = wrapperArgs(c);
+    assert.deepEqual(w.slice(w.indexOf("--") + 1), innerArgv(c), line);
+  }
+  assert.equal(gateCommand(call({ command: ["npm", "test"] })), "npm test");
+  assert.equal(gateCommand(call({ command: ["git", "push"] })), "git push");
 });
