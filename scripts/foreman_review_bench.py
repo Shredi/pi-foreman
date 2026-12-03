@@ -8,7 +8,7 @@
 Task dir (one per task; --tasks names one task dir or a folder of them):
     base/ (or base.tar.gz)  the repo before the builder's change, plain files
     diff.patch              the builder's change, `git apply`-able onto base/
-    prompt.md               the user's task text the builder was given
+    prompt.md               the owner's task text the builder was given
     ground_truth.json       {"clean": false, "defects": [{"id", "file", "lines": [a, b], "class", "description"}]}
                             or {"clean": true, "defects": []} for a clean control
 
@@ -79,15 +79,15 @@ LEDGER_ITEMS = [1, 2, 3]  # the numbered items of TASK_TEMPLATE
 # Words that must never reach the reviewer (its prompt, env, cwd or file names).
 FORBIDDEN = ("seeded", "ground_truth")
 
-# The foreman's task text: fixed and neutral, followed by the user's prompt.md.
+# The foreman's task text: fixed and neutral, followed by the owner's prompt.md.
 TASK_TEMPLATE = (
     "Review the builder's uncommitted change in this repository against commit {base} (`git diff {base}`; new "
-    "files are included) for the user's task below.\n"
+    "files are included) for the owner's task below.\n"
     "Ledger:\n"
     "1. The change does what the task asks.\n"
     "2. The change introduces no defects: correctness, security, error handling, resource handling, concurrency.\n"
     "3. The tests pass; no test is weakened, removed or skipped.\n\n"
-    "User's task:\n{prompt}")
+    "Owner's task:\n{prompt}")
 
 
 SCORER_VERSION = 4
