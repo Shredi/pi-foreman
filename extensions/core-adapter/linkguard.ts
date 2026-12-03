@@ -6,7 +6,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { randomBytes } from "node:crypto";
 
-export type Defused = { replaced: string; target: string } | { error: string };
+export type Defused = { replaced: string; target: string } | { error: string; notice?: string };
 
 const isWin = (): boolean => process.platform === "win32";
 const real = (p: string): string | null => {
@@ -100,16 +100,35 @@ export function defuseLinkedNodeModules(dir: string, held: readonly string[]): D
   if (roots.some((r) => r === realDir)) return null; // a held root's own checkout keeps its modules
   if (!roots.some((r) => inside(r, target))) return null;
   const tmp = path.join(dir, `node_modules.foreman-${process.pid}-${randomBytes(4).toString("hex")}`);
+  let saved: string | null = null; // the link's own value, kept once it is unlinked so a failed rename can put it back
   try {
     mirror(target, tmp);
     if (isDir(path.join(target, ".bin"))) mirrorBin(path.join(target, ".bin"), path.join(tmp, ".bin"));
     if (!fs.lstatSync(nm).isSymbolicLink()) throw Object.assign(new Error("not a link"), { code: "EEXIST" });
+    const value = fs.readlinkSync(nm);
     fs.unlinkSync(nm);
+    saved = value;
     fs.renameSync(tmp, nm);
     return { replaced: nm, target };
   } catch (e) {
-    removeOwn(tmp);
     const code = (e as NodeJS.ErrnoException).code;
+    if (saved !== null && code !== "ENOENT" && code !== "EEXIST" && code !== "ENOTEMPTY") {
+      // the link is gone and the mirror was not moved in: put the link back; if that fails keep the mirror, it is the only node_modules there is
+      try {
+        linkDir(saved, nm);
+      } catch (e2) {
+        return {
+          error: `${nm}: ${(e as Error).message}; restoring the link failed: ${(e2 as Error).message}`,
+          notice: `pi-foreman: could not replace the linked node_modules in ${dir} and could not restore the link; the per-package links are kept in ${tmp}; move that folder to ${nm}; do not run npm ci or npm install there`,
+        };
+      }
+      removeOwn(tmp);
+      return {
+        error: `${nm}: ${(e as Error).message}`,
+        notice: `pi-foreman: could not replace the linked node_modules in ${dir}; the link is back, do not run npm ci or npm install here`,
+      };
+    }
+    removeOwn(tmp);
     if (code === "ENOENT" || code === "EEXIST" || code === "ENOTEMPTY") return null;
     return { error: `${nm}: ${(e as Error).message}` };
   }

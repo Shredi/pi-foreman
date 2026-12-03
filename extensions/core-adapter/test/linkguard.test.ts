@@ -2,6 +2,8 @@
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
+import fsMod from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import * as os from "node:os";
 import * as path from "node:path";
 import { defuseLinkedNodeModules, nodeModulesIsLink } from "../linkguard.ts";
@@ -153,4 +155,55 @@ test("the doctor line for a missing preload names the root and the repair", () =
   const line = lines.find((l) => l.includes("runner-peer-preload.mjs")) ?? lines.find((l) => l.includes("bundled packages")) ?? "";
   assert.ok(line.startsWith("FAIL"), lines.join("\n"));
   assert.ok(line.includes(root) && line.includes("npm ci"), line);
+});
+
+/** Run `fn` with fs.renameSync failing as EPERM for the temp dir rename, and optionally fs.symlinkSync failing too (the restore). */
+function withRenameFailure<T>(failSymlink: boolean, fn: () => T): T {
+  const rename = fsMod.renameSync;
+  const symlink = fsMod.symlinkSync;
+  let armed = false;
+  fsMod.renameSync = ((a: fs.PathLike, b: fs.PathLike) => {
+    if (String(a).includes("node_modules.foreman-")) throw Object.assign(new Error("EPERM: operation not permitted"), { code: "EPERM" });
+    return rename(a, b);
+  }) as typeof fs.renameSync;
+  if (failSymlink) {
+    fsMod.symlinkSync = ((t: fs.PathLike, p: fs.PathLike, ty?: string) => {
+      if (armed && String(p).endsWith(`${path.sep}node_modules`)) throw Object.assign(new Error("EPERM: no link"), { code: "EPERM" });
+      return symlink(t, p, ty as never);
+    }) as typeof fs.symlinkSync;
+  }
+  syncBuiltinESMExports();
+  try {
+    armed = true;
+    return fn();
+  } finally {
+    fsMod.renameSync = rename;
+    fsMod.symlinkSync = symlink;
+    syncBuiltinESMExports();
+  }
+}
+
+test("a rename failure after the unlink puts the link back and leaves the root intact", () => {
+  const { root, nm } = fakeRoot();
+  const wt = mk(`wt${++n}`);
+  dirLink(nm, path.join(wt, "node_modules"));
+  const r = withRenameFailure(false, () => defuseLinkedNodeModules(wt, [root]));
+  assert.ok(r && "error" in r && /the link is back/.test(r.notice ?? ""), JSON.stringify(r));
+  assert.ok(nodeModulesIsLink(wt));
+  assert.equal(fs.realpathSync(path.join(wt, "node_modules")), fs.realpathSync(nm));
+  assert.ok(fs.existsSync(path.join(nm, "alpha", "package.json")));
+  assert.deepEqual(fs.readdirSync(wt).filter((x) => x.startsWith("node_modules.foreman-")), []);
+});
+
+test("a rename failure and a failed restore keep the mirror and the notice names it", () => {
+  const { root, nm } = fakeRoot();
+  const wt = mk(`wt${++n}`);
+  dirLink(nm, path.join(wt, "node_modules"));
+  const r = withRenameFailure(true, () => defuseLinkedNodeModules(wt, [root]));
+  assert.ok(r && "error" in r, JSON.stringify(r));
+  const kept = fs.readdirSync(wt).filter((x) => x.startsWith("node_modules.foreman-"));
+  assert.equal(kept.length, 1);
+  assert.ok(r.notice?.includes(path.join(wt, kept[0]!)), r.notice);
+  assert.ok(fs.existsSync(path.join(wt, kept[0]!, "alpha", "package.json")));
+  assert.ok(fs.existsSync(path.join(nm, "alpha", "package.json")));
 });

@@ -53,3 +53,25 @@ for (const platform of ["win32", "linux"]) {
     for (const line of ALLOWED) assert.equal(selfRulingRefusal("bash", { command: line }, root, childDirs, platform), undefined, line);
   });
 }
+
+// a backslash-newline is a line continuation the shell removes: it must not split a ruling name
+const NL = [
+  'P=~/q; cp plan.md "$P/handoffs/up/rul\\\ning.md"',
+  'P=~/q; cp plan.md $P/handoffs/up/rul\\\ning.md',
+  'P=~/q; echo x > "$P/handoffs/up/rul\\\ning.md"',
+  'P=~/q; echo x > $P/handoffs/up/rul\\\ning.md',
+  'P=~/q; echo x | tee "$P/handoffs/up/rul\\\ning.md"',
+  'P=~/q; echo x | tee $P/handoffs/up/rul\\\ning.md',
+  'P=~/q; mv plan.md "$P/handoffs/up/rul\\\ning.md"',
+  'P=~/q; mv plan.md $P/handoffs/up/rul\\\ning.md',
+  'P=~/q; cp plan.md "$P/handoffs/up/brief-\\\nx.md"',
+  'P=~/q; cp plan.md $P/handoffs/up/brief-\\\nx.md',
+];
+for (const platform of ["win32", "linux"]) {
+  test(`a backslash-newline inside a ruling or brief name stays refused (${platform})`, () => {
+    for (const line of NL) {
+      const got = selfRulingRefusal("bash", { command: line }, root, childDirs, platform);
+      assert.ok(got?.startsWith(`${SELF_RULING_REASON}: `), `${JSON.stringify(line)} => ${got}`);
+    }
+  });
+}

@@ -3274,7 +3274,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       const pi = s ? await piRootsOf(s) : { installRoot: null, npmRoot: null };
       const r = defuseLinkedNodeModules(root, [PKG_ROOT, pi.installRoot, pi.npmRoot].filter((x): x is string => !!x));
       if (!r) return null;
-      if ("error" in r) return `pi-foreman: could not replace the linked node_modules in ${root} (${r.error}); do not run npm ci or npm install there`;
+      if ("error" in r) return r.notice ?? `pi-foreman: could not replace the linked node_modules in ${root} (${r.error}); do not run npm ci or npm install there`;
       s?.trace?.emit({ event: "node_modules_link_replaced", path: r.replaced, target: r.target });
       return linkNotice(r);
     } catch {
