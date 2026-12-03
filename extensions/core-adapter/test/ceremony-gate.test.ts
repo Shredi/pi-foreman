@@ -72,7 +72,7 @@ test("required steps: list per tier, counted from run-end events; failed or time
   const counts = emptySteps();
   counts.builder++;
   assert.deepEqual(missingSteps(counts, requiredSteps(req, "standard")), ["reviewer"]);
-  assert.match(finishRefusal("standard", ["reviewer"]), /finish refused: tier standard requires reviewer; launch them or ask the owner to lower the tier with \/ceremony/);
+  assert.match(finishRefusal("standard", ["reviewer"]), /finish refused: tier standard requires reviewer; launch them or ask the user to lower the tier with \/ceremony/);
 });
 
 test("launch recording covers chain and tasks launches and resumes", () => {

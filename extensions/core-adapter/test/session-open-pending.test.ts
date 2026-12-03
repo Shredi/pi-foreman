@@ -22,7 +22,7 @@ test("pending: no answer inside the window returns pending (not an error), spawn
     const res = await r.call({});
     assert.equal(res.details.decision, "pending");
     assert.equal(res.isError, undefined);
-    assert.match(r.text(res), /pending owner confirmation/);
+    assert.match(r.text(res), /pending user confirmation/);
     assert.equal(r.spawned.length, 0);
     assert.equal(r.dialogs.length, 1);
     assert.equal(r.dialogs[0].signal?.aborted, false, "the dialog stays");
@@ -88,7 +88,7 @@ test("pending: a late No wakes with declined and spawns nothing", async () => {
     await sleep(50);
     assert.equal(r.spawned.length, 0);
     assert.equal(r.woke.length, 1);
-    assert.match(r.woke[0].message.content, /^foreman_session_open demo: declined by the owner/);
+    assert.match(r.woke[0].message.content, /^foreman_session_open demo: declined by the user/);
     // the label is free again
     const next = r.call({});
     await sleep(20);
