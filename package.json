@@ -8,8 +8,8 @@
     "pi-package"
   ],
   "engines": {
-    "node": ">=22.19",
-    "npm": "<11.9.0 || >=11.13.0"
+    "node": "v26.14.0",
+    "npm": "12.2.3"
   },
   "pi": {
     "extensions": [
@@ -68,7 +68,7 @@
     "beautiful-mermaid": "1.1.3"
   },
   "overrides": {
-    "cross-spawn": "^7.1.2",
-    "minimatch": "^11.0.10"
+    "cross-spawn": "7.1.2",
+    "minimatch": "11.0.10"
   }
 }

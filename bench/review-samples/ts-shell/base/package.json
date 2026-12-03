@@ -3,6 +3,6 @@
   "version": "0.3.0",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=22" },
+  "engines": { "node": "v26.14.0" },
   "scripts": { "test": "node --test \"test/*.test.ts\"" }
 }
