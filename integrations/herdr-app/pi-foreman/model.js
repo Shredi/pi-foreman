@@ -57,6 +57,33 @@ export function radarBinary(prop, machine, fallback = "foreman") {
   return fallback;
 }
 
+/** The argv that starts foreman on a machine (`machine` null = this computer): the `foreman` prop's object entry for the machine
+ *  (`local` for this computer) > the string prop (this computer only) > `localMachines[machine].foremanArgv`, the list this
+ *  computer's radar reports from `sessions.machines` (remote machines only) > `["foreman"]`. */
+export function foremanArgvFor(prop, machine, localMachines) {
+  const entry = radarBinary(prop, machine, null);
+  if (entry) return [entry];
+  const listed = machine && isObj(localMachines) ? localMachines[machine]?.foremanArgv : null;
+  return validArgv(listed) ? [...listed] : ["foreman"];
+}
+
+/** True when the `foreman` prop names a binary for the machine (so the radar's `machines` list is not needed for it). */
+export const hasForemanProp = (prop, machine) => radarBinary(prop, machine, null) !== null;
+
+// An argv hc passes without a shell: 1-8 words of A-Z a-z 0-9 . _ : / \ space -, the first not starting with a dash (as the python side).
+const ARGV_WORD = /^[A-Za-z0-9._:/\\ -]{1,200}$/;
+const validArgv = (a) => Array.isArray(a) && a.length >= 1 && a.length <= 8 && a.every((w) => typeof w === "string" && ARGV_WORD.test(w) && w.trim())
+  && !a[0].trim().startsWith("-");
+const MACHINE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const parseMachines = (v) => {
+  const out = {};
+  if (!isObj(v)) return out;
+  for (const [name, e] of Object.entries(v)) {
+    if (MACHINE_NAME.test(name) && isObj(e) && validArgv(e.foremanArgv)) out[name] = { foremanArgv: [...e.foremanArgv] };
+  }
+  return out;
+};
+
 // ---- parse ---------------------------------------------------------------------------------------------------
 
 const CHECK = { fail: "fail", run: "pending", ok: "ok", none: "none" };
@@ -265,7 +292,8 @@ export function parseRadarDoc(text, machine = null) {
   const watch = normWatch(doc.watch);
   const watchSources = int(doc.watchSources) > 0 ? doc.watchSources : 0;
   const prAuthors = (Array.isArray(doc.prAuthors) ? doc.prAuthors : []).filter((a) => typeof a === "string" && a.trim()).slice(0, 50).map((a) => a.slice(0, 80));
-  return { nodes, openPrs, ...(Object.keys(watch).length ? { watch } : {}), ...(watchSources ? { watchSources } : {}), ...(prAuthors.length ? { prAuthors } : {}), ...(Number.isFinite(at) ? { openPrsAt: at } : {}), ...(trackedN ? { trackedN } : {}), ...(doc.trackedOff === true ? { trackedOff: true } : {}), ...(Number.isFinite(trackedAt) ? { trackedAt } : {}), ...(strip ? { strip } : {}) };
+  const machines = parseMachines(doc.machines);
+  return { nodes, openPrs, ...(Object.keys(machines).length ? { machines } : {}), ...(Object.keys(watch).length ? { watch } : {}), ...(watchSources ? { watchSources } : {}), ...(prAuthors.length ? { prAuthors } : {}), ...(Number.isFinite(at) ? { openPrsAt: at } : {}), ...(trackedN ? { trackedN } : {}), ...(doc.trackedOff === true ? { trackedOff: true } : {}), ...(Number.isFinite(trackedAt) ? { trackedAt } : {}), ...(strip ? { strip } : {}) };
 }
 
 /** The root nodes of the radar document, normalized; [] for anything else. */

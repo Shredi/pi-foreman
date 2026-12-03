@@ -44,7 +44,9 @@ test("a missing foreman binary (no such file) posts a notice per machine", async
   reset();
   world.execFn = noSuchFile;
   world.spaces = [{ id: 1, machine: "alpha" }];
-  const { tasks, cx } = boot();
+  const { m, tasks, cx } = boot();
+  for (const t of tasks.splice(0)) await t(cx); // the local radar is tried first; alpha's polls waited for it
+  m.pollPrs(cx, Date.now());
   for (const t of tasks.splice(0)) await t(cx);
   assert.equal(world.execCalls.filter((c) => c[1][0] === "prs").length, 2, "local and alpha");
   assert.equal(world.notices.length, 2);

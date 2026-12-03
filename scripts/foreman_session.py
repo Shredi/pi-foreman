@@ -2192,11 +2192,16 @@ def machine_entry(adir, name):
     if not isinstance(entry, dict):
         raise Refused("machine %r is not listed in sessions.machines (user or overlay config only)" % name, "machine_not_allowed")
     argv = entry.get("foremanArgv", ["foreman"])
-    if (not isinstance(argv, list) or not 1 <= len(argv) <= ARGV_WORDS_MAX or not all(argv_word(w) for w in argv)
-            or not argv_first_word(argv[0])):
+    if not usable_argv(argv):
         raise Refused("sessions.machines.%s.foremanArgv is not usable (1-%d words of A-Z a-z 0-9 . _ : / \\ space -)"
                       % (name, ARGV_WORDS_MAX), "machine_not_allowed")
     return entry, argv
+
+
+def usable_argv(argv):
+    """True for an argv of 1-ARGV_WORDS_MAX usable words whose first word is usable as a program."""
+    return (isinstance(argv, list) and 1 <= len(argv) <= ARGV_WORDS_MAX and all(argv_word(w) for w in argv)
+            and argv_first_word(argv[0]))
 
 
 def argv_word(word):

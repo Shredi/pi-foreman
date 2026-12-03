@@ -50,6 +50,12 @@ the files that differ from the package into each installed mod, never the test f
 key `local` for this computer (`{ "local": "/abs/path/foreman", "alpha": "/other/path/foreman" }`). A missing entry means plain
 `foreman`, resolved the way `exec` resolves it (your real environment; through hc on that machine, the remote one).
 
+Where a remote machine's foreman comes from, first match wins: the prop's entry for that machine; the string prop (this computer only);
+`sessions.machines.<machine>.foremanArgv` in the user config of this computer, which this computer's `radar --json` lists under
+`machines` (a list of 1-8 words, the first is the program); plain `foreman`. A remote poll without a prop entry waits for the first
+radar try on this computer, so the list is known (a failed try is enough). If the program cannot start on the remote machine, the
+notice names `sessions.machines.<machine>.foremanArgv`.
+
 ## Data
 
 `foreman radar --json` and, for each agent terminal, `hc get <terminal> --json` (child records of `pi-subagents`; argv only, a failure
