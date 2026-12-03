@@ -154,6 +154,7 @@ import { costReport } from "./costreport.ts";
 import { appendUsage, aggregate, isCostLine, bindLaunch, stripBinding, causeOfCustom, WAKE_MESSAGE_TYPE, causeOfInput, formatSummary, keepSection, alignSections, PARENT_SESSION_ENV, readBinding, takeBinding, checkoutEnv, CALL_LIMIT_ENV, pricedLine, readUsage, recordUsageLaunch, singleLaunchRole, usageFile, usageLine } from "./usage.ts";
 import type { LadderLimits, LaunchBinding, LaunchKind, LineContext, TurnCause } from "./usage.ts";
 import { workspaceOf } from "./python.ts";
+import { defuseLinkedNodeModules, linkNotice, nodeModulesIsLink } from "./linkguard.ts";
 import { declaredFor } from "./judgedeclared.ts";
 import { judgeReadScope } from "./judgereads.ts";
 import { dialogFields, dialogsJson } from "./dialogs.ts";
@@ -225,7 +226,7 @@ import type { PlanFile } from "./checkpoint.ts";
 import { hiddenFactsLine } from "./htmlmd.ts";
 import type { PlanRecord } from "./checkpoint.ts";
 import type { EventBus } from "./herdr.ts";
-import { claimCore, emitReady, installInert, markCoreStarted, setupInvocation } from "./registry.ts";
+import { claimCore, emitReady, installInert, markCoreStarted, packageModulesMissing, setupInvocation } from "./registry.ts";
 
 /** pi.events of the loaded extension, for the Herdr blocked signal (set in the factory). */
 let herdrEvents: EventBus | undefined;
@@ -674,6 +675,8 @@ export interface AdapterDeps {
   pressureRun?: (args: string[], signal?: AbortSignal) => Promise<{ ok: boolean; text: string }>;
   /** Tests: the running Pi version the doctor compares the add-on's peer range against (default: Pi's VERSION export). */
   piVersion?: () => Promise<string | null>;
+  /** Tests only: the package root the launch hook checks for the bundled packages (default: this checkout's root). */
+  launchPkgRoot?: string;
   /** Tests: the child's MCP loader root and import, and the SDK's createMcpExtension (mcpchild.ts). */
   mcpChild?: Partial<Pick<McpChildOpts, "resolveRoot" | "importFile" | "createMcp" | "env">>;
   /** Tests: the working-tree snapshot taken at a reviewer launch (default: commentonly.ts worktreeTree); the shared rigs pass a no-op, so the run end keeps head_moved. */
@@ -3307,6 +3310,26 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     event.systemPromptOptions.sections["pi-foreman"] = s.foremanSection;
     return triageHint ? { message: { customType: "foreman_triage_hint", content: triageHint, display: false } } : undefined;
   });
+  /** The notice of a node_modules link replaced before a tool call ran, carried to that call's result. */
+  const linkNotes = new Map<string, string>();
+  /**
+   * linkguard.ts: the session's own checkout never keeps a `node_modules` link into the harness's packages (an install there would empty them). One lstat when
+   * there is no link; the notice (or the failure) when the link was replaced here.
+   */
+  async function guardNodeModulesLink(s: Session | undefined, cwd: string): Promise<string | null> {
+    try {
+      const root = workspaceOf(cwd).root;
+      if (!nodeModulesIsLink(root)) return null;
+      const pi = s ? await piRootsOf(s) : { installRoot: null, npmRoot: null };
+      const r = defuseLinkedNodeModules(root, [PKG_ROOT, pi.installRoot, pi.npmRoot].filter((x): x is string => !!x));
+      if (!r) return null;
+      if ("error" in r) return r.notice ?? `pi-foreman: could not replace the linked node_modules in ${root} (${r.error}); do not run npm ci or npm install there`;
+      s?.trace?.emit({ event: "node_modules_link_replaced", path: r.replaced, target: r.target });
+      return linkNotice(r);
+    } catch {
+      return null;
+    }
+  }
   let piInstallRoot: Promise<string | null> | undefined;
   /** The roots of the running pi: its coding-agent package dir (resolved from the package itself, never a literal path), the global npm root, this package's root. */
   async function piRootsOf(s: Session): Promise<PiRoots> {
@@ -4617,6 +4640,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
 
   pi.on("tool_call", async (event, ctx) => {
     const ms = sessionFor(ctx);
+    const linkedBefore = await guardNodeModulesLink(ms, ctx.cwd);
+    if (linkedBefore) linkNotes.set(event.toolCallId, linkedBefore);
     if (ms && !ms.isChild) {
       capsReset(ms, event.toolCallId);
       reworkScan(ms);
@@ -4957,6 +4982,11 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         if (outPath) {
           s.trace?.emit({ event: "launch_refused", reason: "output_path", tier: s.ceremony.tier, ...launchDeny(input) });
           return { block: true, reason: outPath };
+        }
+        const modulesGone = packageModulesMissing(deps.launchPkgRoot ?? PKG_ROOT);
+        if (modulesGone) {
+          s.trace?.emit({ event: "launch_refused", reason: "package_modules_missing", tier: s.ceremony.tier, ...launchDeny(input) });
+          return { block: true, reason: `pi-foreman: subagent launch refused [launch_refused:package_modules_missing]: ${modulesGone}` };
         }
         const heavyUnchecked = uncheckedHeavyBlock(act.unchecked, s.ceremony.tier);
         if (heavyUnchecked) {
@@ -6803,6 +6833,9 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     }
     // A PR tool the review gate covers: while a high-stakes review is due, its answer carries the same reminder as the receipts (never a refusal).
     const prNote = owner && !owner.isChild && !event.isError && isPrToolName(event.toolName) && get(owner.config.config, "ceremony.reviewBeforePr") !== false && (await hsRequired(owner, typeof (event.input as Record<string, unknown>).cwd === "string" ? ((event.input as Record<string, unknown>).cwd as string) : ctx.cwd)) ? `pi-foreman: ${dueReminder(hsDue(owner))}.` : "";
+    const linkedAfter = await guardNodeModulesLink(owner, ctx.cwd);
+    const linkNote = [linkNotes.get(event.toolCallId), linkedAfter].filter((x, i, a): x is string => !!x && a.indexOf(x) === i).join("\n") || undefined;
+    linkNotes.delete(event.toolCallId);
     const readNote = owner?.readNotices.get(event.toolCallId);
     owner?.readNotices.delete(event.toolCallId);
     const qHint = questionHints.get(event.toolCallId);
@@ -6817,7 +6850,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     }
     // A failed cross-machine send over hc: one appended hint line that names the setting and the machine (intercomguard.ts).
     const deliveryHint = owner && event.toolName === INTERCOM_TOOL ? intercomDeliveryHint(event.toolName, event.input, event.details, owner.agentDir) : undefined;
-    const withNote = () => (readNote || qHint || capNote || planFormNote || prNote || deliveryHint ? { content: [...(readNote ? [{ type: "text" as const, text: readNote }] : []), ...event.content, ...(qHint ? [{ type: "text" as const, text: qHint }] : []), ...(capNote ? [{ type: "text" as const, text: capNote }] : []), ...(planFormNote ? [{ type: "text" as const, text: planFormNote }] : []), ...(prNote ? [{ type: "text" as const, text: prNote }] : []), ...(deliveryHint ? [{ type: "text" as const, text: deliveryHint }] : [])] } : undefined);
+    const withNote = () => (readNote || qHint || capNote || planFormNote || prNote || deliveryHint || linkNote ? { content: [...(readNote ? [{ type: "text" as const, text: readNote }] : []), ...event.content, ...(qHint ? [{ type: "text" as const, text: qHint }] : []), ...(capNote ? [{ type: "text" as const, text: capNote }] : []), ...(planFormNote ? [{ type: "text" as const, text: planFormNote }] : []), ...(prNote ? [{ type: "text" as const, text: prNote }] : []), ...(deliveryHint ? [{ type: "text" as const, text: deliveryHint }] : []), ...(linkNote ? [{ type: "text" as const, text: linkNote }] : [])] } : undefined);
     // A project-file change is a revision of its checkout for an uncleared high-stakes FAIL (highstakes.ts).
     if (owner && projectChanged && owner.hs.hasRuns()) {
       const edited = resolveToolPath(changedFileOf(event.toolName, event.input as Record<string, unknown>), ctx.cwd, os.homedir());
