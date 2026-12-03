@@ -183,13 +183,13 @@ launch. A refusal is traced `launch_refused {reason: rank_policy, policy, forema
 - **System prompt sizes: measured before and after the prompt trim (prompt-trim round).** Replay fake provider, size mode
   (`FOREMAN_FAKE_USAGE=size`, `FOREMAN_FAKE_SIZES`, `FOREMAN_FAKE_SYSTEM`, flow `tests/replay/test_replay_frugal_builder.py`,
   one fixed-size launch each); estimated tokens = chars / 4. "Rendered" is the rules or role text alone (default settings);
-  "System" is the whole system text of the first request:
+  "System" is the whole system text of the first request. "Before" is main at `7010e9a1` (with the `test_run` text), "after" is this branch:
 
   | Text | Rendered chars before | Rendered chars after | System chars before | System chars after | Est. tokens (system) before / after |
   |---|---|---|---|---|---|
-  | foreman (main session) | 40016 | 26198 | 48962 | 34758 | 12241 / 8690 |
-  | builder | 7104 | 6852 | 10747 | 10495 | 2687 / 2624 |
-  | reviewer (role + `instructions/reviewer.md`) | 16087 | 12558 | 20803 | 17208 | 5201 / 4302 |
+  | foreman (main session) | 40016 | 26198 | 48972 | 34768 | 12243 / 8692 |
+  | builder | 7727 | 6970 | 11563 | 10806 | 2891 / 2702 |
+  | reviewer (role + `instructions/reviewer.md`) | 16921 | 12620 | 21637 | 17270 | 5409 / 4318 |
   | explorer | 2738 | 2456 | 6575 | 6293 | 1644 / 1573 |
 
   The system text of a child holds more than its role text: the pi-subagents child preamble, the intercom block and the
