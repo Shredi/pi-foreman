@@ -162,3 +162,20 @@ test("a control action is not passed to the bash guards: list, wait, stop and hi
   assert.deepEqual(c.events("git_config_drift"), []);
   assert.deepEqual(c.events("guard").filter((r) => r.guard === "self_ruling"), []);
 });
+
+test("self-ruling (unresolved target, da70094b): a test_run and the bash call with a target that may be a ruling get the same refusal reason", { skip: process.platform === "win32" }, async (t: T) => {
+  const saved = process.env.PI_FOREMAN_HANDOFF_DIR;
+  delete process.env.PI_FOREMAN_HANDOFF_DIR;
+  t.after(() => {
+    if (saved === undefined) delete process.env.PI_FOREMAN_HANDOFF_DIR;
+    else process.env.PI_FOREMAN_HANDOFF_DIR = saved;
+  });
+  const a = await r11Rig(t, {}, reviewAllowOpts());
+  const dir = a.handoff("up", "child");
+  const viaBash = await a.call("bash", { command: `H=${dir}; cp x "$H/ruling.md"` });
+  const viaTool = await a.call("test_run", { command: ["sh", "-c", `H=${dir}; cp x "$H/ruling.md"`] });
+  assert.equal(viaBash?.block, true, JSON.stringify(viaBash));
+  assert.equal(viaTool?.block, true, JSON.stringify(viaTool));
+  assert.match(String(viaBash?.reason), /a session cannot write its own parent's ruling/);
+  assert.match(String(viaTool?.reason), /a session cannot write its own parent's ruling/);
+});
