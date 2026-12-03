@@ -923,7 +923,8 @@ export default class ForemanAgents extends View {
             .on_click((_e, cx) => { this.press(id, cx); this.openPanel(item.node, r.kind); }).child(on ? `${r.text} …` : r.text);
         }))] : []),
       ...(line.text ? [h_flex().pl(ind + 20).pr(8).h(line.icon ? 16 : 20).flex_none().items_center().gap(6)
-        .child(div().truncate().text_size(line.icon ? 10 : 11.5).text_color(blocked ? t.blocked : t.dim).child(line.icon ? `${line.icon} ${line.text}` : line.text))] : []),
+        .child(div().truncate().text_size(line.icon ? 10 : 11.5).text_color(blocked ? t.blocked : t.dim).child(line.icon ? `${line.icon} ${line.text}` : line.text)
+          .when(Boolean(detail.tip), (el) => el.id(`waits:${item.id}`).tooltip(detail.tip)))] : []),
     ];
     return x === null ? rows : rows.map((r, i) => div().relative().flex_none().child(r).child(this.rail(t, `${item.id}/x${i}`, x)));
   }

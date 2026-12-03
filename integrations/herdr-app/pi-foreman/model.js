@@ -118,7 +118,7 @@ function normNode(raw, depth, budget) {
   if (!isObj(raw) || depth > MAX_DEPTH || budget.left-- <= 0) return null;
   const repoUrl = cleanRepoUrl(raw.repoUrl) || cleanRepoUrl(raw.repo);
   const waits = Array.isArray(raw.waits) ? raw.waits.filter(isObj).map((w) => ({
-    kind: str(w.kind), note: str(w.note), ageS: num(w.age_s),
+    kind: str(w.kind), note: str(w.note), ageS: num(w.age_s), leftS: num(w.left_s),
     prs: Array.isArray(w.prs) ? w.prs.slice(0, 50).map(int).filter((x) => x !== null) : [],
     // the watched PRs whose head moved past the session's last reviewer PASS (livestate.ts LiveWait.unreviewed)
     ...(Array.isArray(w.unreviewed) ? { unreviewed: w.unreviewed.slice(0, 50).filter((u) => isObj(u) && int(u.n) !== null).map((u) => ({ n: u.n, repo: str(u.repo), host: str(u.host) })) } : {}),
@@ -606,7 +606,7 @@ export function radarKey(rec) {
 function stripNodes(rec) {
   const age = (v) => (v === null || v === undefined ? null : fmtAge(v));
   const strip = (n) => (isObj(n)
-    ? { ...n, blockedS: age(n.blockedS), waits: listOf(n.waits).map((w) => ({ ...w, ageS: age(w?.ageS) })), tasks: listOf(n.tasks).map((t) => ({ ...t, ageS: age(t?.ageS) })), children: listOf(n.children).map(strip) }
+    ? { ...n, blockedS: age(n.blockedS), waits: listOf(n.waits).map((w) => ({ ...w, ageS: age(w?.ageS), leftS: age(w?.leftS) })), tasks: listOf(n.tasks).map((t) => ({ ...t, ageS: age(t?.ageS) })), children: listOf(n.children).map(strip) }
     : n);
   return listOf(rec.nodes).map(strip);
 }
@@ -945,10 +945,35 @@ function askText(node) {
   return "";
 }
 
+/** Longest wait note in the one-row summary; the cut ends in an ellipsis, so the count and the time stay on the row. */
+const WAIT_NOTE_MAX = 30;
+const cutNote = (s) => (s.length > WAIT_NOTE_MAX ? `${s.slice(0, WAIT_NOTE_MAX - 1)}…` : s);
+
+/** The waits in the order of their next end: timers by the time left, then the waits without an end (ci, child, pid, ...) by start (the oldest first). */
+export function sortWaits(waits) {
+  const timer = (w) => w.kind === "timer";
+  return listOf(waits).filter(isObj).map((w, i) => [w, i]).sort(([a, i], [b, j]) => (timer(a) !== timer(b) ? (timer(a) ? -1 : 1)
+    : timer(a) ? num(a.leftS) - num(b.leftS) || i - j : num(b.ageS) - num(a.ageS) || i - j)).map(([w]) => w);
+}
+
+/** The wait row of a session: `{text, lines}`. One wait: `note age` (`lines` empty). Several: `N waits · next: <note of the soonest> in <left>`
+ *  (a soonest without an end has no ` in <left>`), `lines` one per wait in that order: `note · kind · in <left>` for a timer, `note · kind · open <age>` otherwise.
+ *  The one place that words it: the sidebar row, its hover and its tests read it. */
+export function waitSummary(waits) {
+  const all = sortWaits(waits);
+  if (!all.length) return { text: "", lines: [] };
+  const name = (w) => w.note || w.kind;
+  if (all.length === 1) return { text: `${name(all[0])}${all[0].ageS ? ` ${fmtAge(all[0].ageS)}` : ""}`, lines: [] };
+  const [next] = all;
+  return {
+    text: `${all.length} waits · next: ${cutNote(name(next))}${next.kind === "timer" ? ` in ${fmtAge(next.leftS)}` : ""}`,
+    lines: all.map((w) => `${name(w)} · ${w.kind || "wait"} · ${w.kind === "timer" ? `in ${fmtAge(w.leftS)}` : `open ${fmtAge(w.ageS)}`}`),
+  };
+}
+
 function waitText(node) {
-  if (!node.waits.length) return "";
-  const w = node.waits.slice(0, 2).map((x) => `${x.note || x.kind}${x.ageS ? ` ${fmtAge(x.ageS)}` : ""}`);
-  return `wait: ${w.join(" · ")}${node.waits.length > 2 ? ` +${node.waits.length - 2}` : ""}`;
+  const t = waitSummary(node.waits).text;
+  return t ? `wait: ${t}` : "";
 }
 
 /** "N agents: titles" from radar's working runs plus the agent records radar does not show (shell tasks are not agents); "" for none. `node` may be null. */
@@ -1227,6 +1252,7 @@ export function urgentStatus(list) {
 export function statusLine(line) {
   const m = /^(wait|bg): (.*)$/.exec(line?.text ?? "");
   if (!m || line.blocked) return { icon: "", text: line?.text ?? "" };
+  if (m[1] === "wait" && /^\d+ waits · next: /.test(m[2])) return { icon: "⏳", text: m[2] }; // the several-waits summary has its own words
   return { icon: m[1] === "wait" ? "⏳" : "⚙", text: m[2].replace(/ (\d+[smhd])\b/g, " · $1") };
 }
 
@@ -1234,7 +1260,9 @@ export function statusLine(line) {
 export function detailLine(node, recs = []) {
   if (!isObj(node)) return { text: "", blocked: false };
   const ask = askText(node);
-  return { text: ask || bgText(node, recs) || waitText(node), blocked: Boolean(ask) };
+  const text = ask || bgText(node, recs) || waitText(node);
+  const tip = text.startsWith("wait: ") ? waitSummary(node.waits).lines.join("\n") : ""; // the hover of the several-waits row
+  return { text, blocked: Boolean(ask), ...(tip ? { tip } : {}) };
 }
 
 /** Tree of one session: its own agents and its child sessions are siblings, each child session carrying its own agents and
