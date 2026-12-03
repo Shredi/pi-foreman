@@ -449,7 +449,7 @@ No config key.
 | `fanout.max` | `3` | any layer |
 | `ceremony.launchWait` | `"detach"` | tighten-only (toward block; tightest first: block, detach) |
 | `ceremony.dedupeNotify` | `true` | tighten-only (only true is accepted) |
-| `ceremony.longCommands` | `["npm test", "npm run test", "npx vitest", "npx jest", "node --test", "pytest", "python -m unittest", "python -m pytest", "cargo test", "go test", "mvn test", "gradle test", "dotnet test", "make test", "pnpm test", "yarn test"]` | any layer |
+| `ceremony.longCommands` | `["npm test", "npm run test", "npx vitest", "npx jest", "node --test", "pytest", "python -m unittest", "python -m pytest", "cargo test", "go test", "mvn test", "gradle test", "dotnet test", "make test", "pnpm test", "yarn test", "foreman test-run", "(?:\\S*/)?bin/foreman test-run"]` | any layer |
 
 ### waits
 
@@ -868,7 +868,7 @@ No config key.
 
 | Key | Default | Layer |
 |---|---|---|
-| `tools.deferred` | `["fusion_*", "bg_delegate", "bg_run_pi_attested", "bg_result", "bg_kill", "foreman_session_open", "foreman_reports", "foreman_dialogs", "foreman_script", "foreman_worktree_remove", "foreman_move", "foreman_copy", "pr_comments", "plan_mode_question", "plan_mode_complete"]` | tighten-only (entries are added, never removed) |
+| `tools.deferred` | `["fusion_*", "bg_delegate", "bg_run_pi_attested", "bg_result", "bg_kill", "foreman_session_open", "foreman_reports", "foreman_dialogs", "foreman_script", "foreman_worktree_remove", "foreman_move", "foreman_copy", "pr_comments", "test_run", "plan_mode_question", "plan_mode_complete"]` | tighten-only (entries are added, never removed) |
 
 ### skill-visibility
 
@@ -876,7 +876,7 @@ No config key.
 
 | Key | Default | Layer |
 |---|---|---|
-| `roles.<x>.searchable` | `builder`: `["foreman_move", "foreman_copy"]` | tighten-only (can only narrow the list) |
+| `roles.<x>.searchable` | `builder`: `["foreman_move", "foreman_copy", "test_run"]`, `reviewer`: `["test_run"]` | tighten-only (can only narrow the list) |
 | `skills.visible` | `[]` | not in project/session (it hides every other skill: user or overlay config only) |
 | `skills.hidden` | `["pi-subagents", "pi-intercom", "council-mode", "skill-authoring"]` | tighten-only (entries are added, never removed) |
 
@@ -893,7 +893,7 @@ No config key.
 | Key | Default | Layer |
 |---|---|---|
 | `gate.mode` | unset | not in project/session (user or overlay config only) |
-| `gate.reviewTimeoutMs` | `15000` | tighten-only (lower only, minimum 100) |
+| `gate.reviewTimeoutMs` | `60000` | tighten-only (lower only, minimum 100) |
 | `gate.readClear` | unset | any layer |
 | `gate.readonlyClear` | unset | any layer |
 | `gate.judgeReads` | `true` | tighten-only (only false is accepted) |

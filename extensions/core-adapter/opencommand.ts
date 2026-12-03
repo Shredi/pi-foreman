@@ -17,6 +17,7 @@ export interface OpenCommand {
 export const DEFAULT_LONG_COMMANDS: readonly string[] = [
   "npm test", "npm run test", "npx vitest", "npx jest", "node --test", "pytest", "python -m unittest", "python -m pytest",
   "cargo test", "go test", "mvn test", "gradle test", "dotnet test", "make test", "pnpm test", "yarn test",
+  "foreman test-run", "(?:\\S*/)?bin/foreman test-run",
 ];
 
 export function writeOpenCommand(dir: string, cmd: OpenCommand): void {

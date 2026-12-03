@@ -214,12 +214,12 @@ FX.verdicts.forEach((c, i) => {
   });
 });
 
-test("r16 unreachable review (throw, hang, no model): a refusal, no dialog", async () => {
+test("r16 unreachable review (throw, hang, no model): a refusal, no dialog; a timeout is retried once (two calls), a provider error is one call", async () => {
   const replies: [string, () => Promise<Reply>][] = [["provider_error", async (): Promise<Reply> => { throw new Error("boom"); }], ["timeout", () => new Promise<Reply>(() => {})]];
   for (const [cause, reply] of replies) {
     const r = await bash(`${DANGEROUS} # u-${cause}`, { reply });
     assert.equal(r.outcome, "blocked:judge:danger-git", r.outcome);
-    assert.deepEqual([r.dialogs, r.calls, r.block?.block], [0, 1, true]);
+    assert.deepEqual([r.dialogs, r.calls, r.block?.block], [0, cause === "timeout" ? 2 : 1, true]);
     assert.equal(r.recs.find((x) => x.event === "review" && x.kind === "gate")?.cause ?? cause, cause);
   }
   found = false;

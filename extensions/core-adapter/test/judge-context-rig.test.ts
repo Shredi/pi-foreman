@@ -291,7 +291,7 @@ test("gateEvaluate emits the remote labels the task rule keys on", { skip: posix
     for (const [name, line] of REMOTE_LINES) {
       const o = gateEvaluate("bash", { command: line }, wt, { env: (cwd) => baseFloorEnv(cwd, { child: true }), roots: () => roots() });
       assert.ok(o.dangers?.includes(name), `${line}: ${JSON.stringify(o.dangers)}`);
-      assert.ok(!WITHHELD.has(name) && NO_READS.has(name), name);
+      assert.ok(!WITHHELD.has(name) && !NO_READS.has(name), name);
     }
   } finally {
     fs.rmSync(base, { recursive: true, force: true });

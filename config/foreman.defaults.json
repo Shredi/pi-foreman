@@ -21,8 +21,8 @@
     "foreman": { "tools": [], "skills": [], "codemode": true },
     "session-foreman": { "tools": [], "skills": [], "codemode": true },
     "explorer": { "tools": ["read", "ls", "grep", "find", "bash", "foreman_report"], "skills": [], "denyTools": ["mcp__*"], "codemode": true, "launch": "detached", "timeoutMinutes": 20, "strongAbove": 200000 },
-    "builder": { "tools": ["read", "ls", "grep", "find", "bash", "edit", "write", "foreman_report"], "searchable": ["foreman_move", "foreman_copy"], "skills": [], "codemode": true, "launch": "detached", "timeoutMinutes": 60 },
-    "reviewer": { "tools": ["read", "ls", "grep", "find", "bash", "write", "foreman_copy", "foreman_report"], "skills": ["security-review"], "denyTools": ["mcp__*"], "codemode": true, "launch": "detached", "timeoutMinutes": 60, "childMaxTurns": 100 }
+    "builder": { "tools": ["read", "ls", "grep", "find", "bash", "edit", "write", "foreman_report"], "searchable": ["foreman_move", "foreman_copy", "test_run"], "skills": [], "codemode": true, "launch": "detached", "timeoutMinutes": 60 },
+    "reviewer": { "tools": ["read", "ls", "grep", "find", "bash", "write", "foreman_copy", "foreman_report"], "searchable": ["test_run"], "skills": ["security-review"], "denyTools": ["mcp__*"], "codemode": true, "launch": "detached", "timeoutMinutes": 60, "childMaxTurns": 100 }
   },
   "providers": {},
   "fanout": { "max": 3 },
@@ -45,7 +45,7 @@
     "childScratch": { "keep": false },
     "launchWait": "detach", "childBashTimeoutSeconds": 600, "childBashTimeoutMaxSeconds": 1800,
     "dedupeNotify": true,
-    "longCommands": ["npm test", "npm run test", "npx vitest", "npx jest", "node --test", "pytest", "python -m unittest", "python -m pytest", "cargo test", "go test", "mvn test", "gradle test", "dotnet test", "make test", "pnpm test", "yarn test"],
+    "longCommands": ["npm test", "npm run test", "npx vitest", "npx jest", "node --test", "pytest", "python -m unittest", "python -m pytest", "cargo test", "go test", "mvn test", "gradle test", "dotnet test", "make test", "pnpm test", "yarn test", "foreman test-run", "(?:\\S*/)?bin/foreman test-run"],
     "reviewGate": "pass",
     "orientation": { "enabled": true, "maxLines": 120 },
     "ledgerHelper": "tool",
@@ -83,7 +83,7 @@
   "wait": { "batchWindowSeconds": 300, "maxSeconds": 86400, "maxActive": 8, "maxTimers": 16, "ci": true },
   "resources": { "maxLoadPerCore": 1.5, "minFreeMemMB": 1024, "minFreeDiskGB": 5, "sampleSeconds": 30 },
   "paths": { "hubWorkflow": [] },
-  "gate": { "reviewTimeoutMs": 15000, "childAsk": "parent", "tmpAccess": true, "judgeReads": true, "logMaxBytes": 20971520, "log": { "fullCommand": false }, "unclassified": "allow", "trustedSkillFolders": [], "readTools": {}, "protected": { "check": "model" } },
+  "gate": { "reviewTimeoutMs": 60000, "childAsk": "parent", "tmpAccess": true, "judgeReads": true, "logMaxBytes": 20971520, "log": { "fullCommand": false }, "unclassified": "allow", "trustedSkillFolders": [], "readTools": {}, "protected": { "check": "model" } },
   "safety": {
     "preBash": { "hooks": [], "strict": false },
     "requiredChildExtensions": [],
@@ -104,7 +104,7 @@
   "python": { "path": null },
   "trace": { "enabled": null, "dir": null },
   "skills": { "visible": [], "hidden": ["pi-subagents", "pi-intercom", "council-mode", "skill-authoring"] },
-  "tools": { "git": false, "pr": true, "deferred": ["fusion_*", "bg_delegate", "bg_run_pi_attested", "bg_result", "bg_kill", "foreman_session_open", "foreman_reports", "foreman_dialogs", "foreman_script", "foreman_worktree_remove", "foreman_move", "foreman_copy", "pr_comments", "plan_mode_question", "plan_mode_complete"], "prHost": "auto", "prSources": {}, "prWake": [], "prPhases": [], "prWatchSeconds": 60, "prSettleSeconds": 90, "prReturnToBase": true, "prDraft": true, "prRerunCancelled": true, "prReadyLabel": "" },
+  "tools": { "git": false, "pr": true, "deferred": ["fusion_*", "bg_delegate", "bg_run_pi_attested", "bg_result", "bg_kill", "foreman_session_open", "foreman_reports", "foreman_dialogs", "foreman_script", "foreman_worktree_remove", "foreman_move", "foreman_copy", "pr_comments", "test_run", "plan_mode_question", "plan_mode_complete"], "prHost": "auto", "prSources": {}, "prWake": [], "prPhases": [], "prWatchSeconds": 60, "prSettleSeconds": 90, "prReturnToBase": true, "prDraft": true, "prRerunCancelled": true, "prReadyLabel": "" },
   "sidebar": { "statusSeconds": 60, "strip": { "enabled": true, "cpu": true, "memory": true, "level": true, "disks": null, "sampleSeconds": 10, "sparkline": 12, "quotas": { "claude": true, "sources": {}, "hide": [], "order": [] } }, "watch": { "sources": {} } },
   "pages": { "server": { "enabled": true, "port": 47317, "bind": "127.0.0.1", "baseUrl": "" } },
   "shell": { "msysNoPathconv": true }

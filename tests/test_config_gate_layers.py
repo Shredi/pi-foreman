@@ -70,7 +70,7 @@ class GateLayerTest(unittest.TestCase):
 
     def test_review_timeout_below_schema_minimum_is_dropped(self):
         res = self.load(proj={"gate": {"reviewTimeoutMs": 10}})
-        self.assertEqual(res["config"]["gate"]["reviewTimeoutMs"], 15000)
+        self.assertEqual(res["config"]["gate"]["reviewTimeoutMs"], 60000)
         self.assertEqual(res["errors"], [])
 
     def test_child_ask_project_cannot_loosen_deny_to_parent(self):

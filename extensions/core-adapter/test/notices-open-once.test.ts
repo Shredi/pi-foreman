@@ -1,28 +1,31 @@
-// D18: the "tool open for N s" signal (reason tool_open_threshold) wakes the parent at most once per open tool call of a run.
-// A repeat (the same event delivered again, or on a second channel) is hidden and starts no turn. Keyed on the notice's own
-// runId and toolCallId; no command parsing.
+// D18/D268: the "tool open for N s" signal (reason tool_open_threshold) wakes the parent at most once per run, tool and window
+// (OPEN_NOTICE_WINDOW_MS). A repeat (the same event delivered again, on a second channel, or a second long call of the same tool) is
+// hidden and starts no turn. Keyed on the notice's own runId and currentTool; the call id does not decide; no command parsing.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { AttentionNotices, isRepeatOpenNotice, staleNoticeRunIds } from "../notices.ts";
+import { AttentionNotices, OPEN_NOTICE_WINDOW_MS, isRepeatOpenNotice, staleNoticeRunIds } from "../notices.ts";
 import { SUBAGENT_WAKE_TEXT } from "../idlecustom.ts";
 import { r11Rig } from "./_r11rig.ts";
 
-const notice = (runId: string, toolCallId?: string, text = "Subagent needs attention: builder run-1") => ({
+const notice = (runId: string, toolCallId?: string, text = "Subagent needs attention: builder run-1", currentTool = "bash") => ({
   role: "custom",
   customType: "subagent_control_notice",
   content: text,
   display: true,
-  details: { noticeText: text, event: { type: "needs_attention", reason: "tool_open_threshold", runId, ...(toolCallId ? { toolCallId } : {}), currentTool: "bash" } },
+  details: { noticeText: text, event: { type: "needs_attention", reason: "tool_open_threshold", runId, ...(toolCallId ? { toolCallId } : {}), currentTool } },
 });
 
-test("openOnce: the first signal of a run and tool call passes, a repeat does not, another call or run passes, no toolCallId always passes", () => {
+test("openOnce: the first signal of a run and tool passes, a repeat in the window does not, another tool or run passes, the call id does not decide", () => {
   const att = new AttentionNotices();
-  assert.equal(att.openOnce("run-1", "tc1"), true);
-  assert.equal(att.openOnce("run-1", "tc1"), false);
-  assert.equal(att.openOnce("run-1", "tc2"), true);
-  assert.equal(att.openOnce("run-2", "tc1"), true);
-  assert.equal(att.openOnce("run-1", undefined), true);
-  assert.equal(att.openOnce("run-1", undefined), true);
+  assert.equal(att.openOnce("run-1", "bash", 1000), true);
+  assert.equal(att.openOnce("run-1", "bash", 1000), false);
+  assert.equal(att.openOnce("run-1", "bash", 1000 + OPEN_NOTICE_WINDOW_MS - 1), false);
+  assert.equal(att.openOnce("run-1", "bash", 1000 + OPEN_NOTICE_WINDOW_MS), true, "after the window a second notice passes");
+  assert.equal(att.openOnce("run-1", "bash", 1000 + OPEN_NOTICE_WINDOW_MS + 5), false, "and starts a new window");
+  assert.equal(att.openOnce("run-1", "read", 1000), true);
+  assert.equal(att.openOnce("run-2", "bash", 1000), true);
+  assert.equal(att.openOnce("run-1", undefined, 1000), true);
+  assert.equal(att.openOnce("run-1", undefined, 1001), false, "a missing tool is latched too");
 });
 
 test("isRepeatOpenNotice and staleNoticeRunIds: a wake with only a repeat is stale, a first or other call is not", () => {
@@ -30,9 +33,9 @@ test("isRepeatOpenNotice and staleNoticeRunIds: a wake with only a repeat is sta
   const repeat = (ev: Record<string, unknown>) => isRepeatOpenNotice(att, ev);
   assert.equal(staleNoticeRunIds([notice("run-1", "tc1")], new Set(), new Set(), repeat), null);
   assert.deepEqual(staleNoticeRunIds([notice("run-1", "tc1")], new Set(), new Set(), repeat), ["run-1"]);
-  assert.equal(staleNoticeRunIds([notice("run-1", "tc2")], new Set(), new Set(), repeat), null);
-  assert.equal(staleNoticeRunIds([notice("run-1")], new Set(), new Set(), repeat), null);
-  assert.equal(staleNoticeRunIds([notice("run-1")], new Set(), new Set(), repeat), null);
+  assert.deepEqual(staleNoticeRunIds([notice("run-1", "tc2")], new Set(), new Set(), repeat), ["run-1"], "another call of the same tool in the window is a repeat");
+  assert.equal(staleNoticeRunIds([notice("run-1", "tc3", "x", "read")], new Set(), new Set(), repeat), null);
+  assert.deepEqual(staleNoticeRunIds([notice("run-1")], new Set(), new Set(), repeat), ["run-1"], "no call id: latched");
 });
 
 type Rig = Awaited<ReturnType<typeof r11Rig>>;
@@ -56,15 +59,14 @@ test("adapter: one open sleep 600 call whose notice arrives on both channels and
   assert.ok(r.events("notify_deduped").some((e) => e.reason === "tool_open_repeat"));
 });
 
-test("adapter: another tool call of the same run still wakes once; a notice without toolCallId passes unchanged", async (t) => {
+test("adapter: another call of the same tool in the window and a notice without toolCallId do not wake; another tool does", async (t) => {
   const r = await r11Rig(t, { default: "standard" });
   assert.equal(wakes(await wake(r, notice("run-1", "tc1"))), true);
-  assert.equal(wakes(await wake(r, notice("run-1", "tc2"))), true);
   assert.equal(wakes(await wake(r, notice("run-1", "tc2"))), false);
-  assert.equal(wakes(await wake(r, notice("run-1"))), true);
-  assert.equal(wakes(await wake(r, notice("run-1"))), true);
-  const out = (await r.fire("message_end", { message: notice("run-3") })) as { message?: { display: boolean } } | undefined;
-  assert.notEqual(out?.message?.display, false);
+  assert.equal(wakes(await wake(r, notice("run-1"))), false);
+  assert.equal(wakes(await wake(r, notice("run-1", "tc9", "x", "read"))), true);
+  assert.equal(wakes(await wake(r, notice("run-3"))), true);
+  assert.equal(wakes(await wake(r, notice("run-3"))), false);
 });
 
 test("adapter: the first message_end copy shows, the repeat is hidden", async (t) => {

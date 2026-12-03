@@ -162,6 +162,7 @@ import { dialogFields, dialogsJson } from "./dialogs.ts";
 import { AskFlag } from "./askflag.ts";
 import { START_NOTE_ENTRY, START_NOTE_TYPE, startNoteRecorded, startNoteText } from "./startnote.ts";
 import { importEvent, importText } from "./reportsimport.ts";
+import { TEST_RUN_CONTROL_RULE, TEST_RUN_DESCRIPTION, TEST_RUN_PARAMS, TEST_RUN_TOOL, execTestRun, gateView, isTestRunControl, parseTestRun, wrapperScript } from "./testruntool.ts";
 import { REPORT_DESCRIPTION, REPORT_PARAMS, REPORT_TOOL, REPORTS_DESCRIPTION, REPORTS_PARAMS, REPORTS_TOOL, emitPendingLessons, retroCounters, runReport, runReports, type ReportSession } from "./reportstool.ts";
 import { recordReport, reportContext, storeFor } from "./reports.ts";
 import { ASK_USER_TOOL, askAnswered, askAnsweredSome } from "./askhooks.ts";
@@ -4305,6 +4306,9 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   });
   const gateDecision = async (event: ToolCallEvent, ctx: ExtensionContext) => {
     const gs = sessionFor(ctx);
+    // a `test_run` run call is judged as the bash call it stands for (testruntool.ts); every other call as itself
+    const gview = gateView(event.toolName, event.input);
+    const via = gview.toolName !== event.toolName ? { via: gview.toolName } : {};
     const stoppedMsg = gs?.isChild ? repeatStopped.get(gs.id) : undefined;
     if (stoppedMsg) return { block: true as const, reason: stoppedMsg };
     // Role tool denial (roledeny.ts) and MCP scope (mcpscope.ts, r68) only block and run before the gate, so a refusal never becomes an ask or a review answer:
@@ -4321,7 +4325,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         return { block: true as const, reason: `pi-foreman: ${scope}.` };
       }
       // A [high-stakes] review marks no ledger item: the shell helper is refused in every ledgerHelper mode, like the foreman_ledger tool.
-      if (launchBinding?.highStakes && event.toolName === "bash" && marksVerifierCommand((event.input as { command?: unknown } | undefined)?.command)) {
+      if (launchBinding?.highStakes && gview.toolName === "bash" && marksVerifierCommand((gview.input as { command?: unknown } | undefined)?.command)) {
         gs?.trace?.emit({ event: "guard", guard: "high_stakes_ledger", toolFamily: event.toolName, decision: "blocked", reason: "high_stakes_ledger" });
         return { block: true as const, reason: "pi-foreman: a [high-stakes] review marks no ledger item, item V included; report your verdict only." };
       }
@@ -4353,7 +4357,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     const gateFacts: GitFacts | undefined = sessionFacts && mergedFacts.size > 0 ? withMergedFacts(sessionFacts, mergedFacts) : sessionFacts;
     const readTools = gs ? readToolsOf(gs.config.config) : undefined;
     if (readTools && gs) warnUnknownReadTools(readTools, () => pi.getAllTools().map((t) => t.name), readToolsWarned, (rec) => gs.trace?.emit(rec as Parameters<NonNullable<typeof gs.trace>["emit"]>[0]));
-    const out = gateEvaluate(event.toolName, event.input, ctx.cwd, {
+    const out = gateEvaluate(gview.toolName, gview.input, ctx.cwd, {
       ...(readTools ? { readTools } : {}),
       env: (cwd) => floorEnvOf(gs, cwd, roots?.sessionDir, roots?.roundReadOnly === true),
       ...(roots ? { roots: () => roots, facts: gateFacts ?? { ...gitFacts, protectedBranches: (cwd: string) => [...gitFacts.protectedBranches(cwd), ...configured] } } : {}),
@@ -4365,41 +4369,43 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     const r = out.result;
     const role = gs?.isChild ? gs.usage.line.role : "foreman";
     const kind: GateKind = gs?.isChild ? "child" : ctx.hasUI ? "owner" : "headless";
-    const payload = gatePayload(event.toolName, event.input);
-    const note = (layer: GateLayer, verdict: string, rule: string, reason?: string, fragment?: string): void => void rt?.log.record({ tool: event.toolName, layer, verdict, rule, ...(reason ? { reason } : {}), ...(fragment ? { fragment } : {}), input: payload, role, kind });
+    const payload = gatePayload(gview.toolName, gview.input);
+    const note = (layer: GateLayer, verdict: string, rule: string, reason?: string, fragment?: string): void => void rt?.log.record({ tool: gview.toolName, layer, verdict, rule, ...(reason ? { reason } : {}), ...(fragment ? { fragment } : {}), input: payload, role, kind });
     if (r && "block" in r) {
-      gs?.trace?.emit({ event: "guard", guard: "gate", toolFamily: event.toolName, decision: "blocked", rule: r.rule, ...denyFields(r.reason, event.toolName, event.input, role, [PKG_ROOT, ctx.cwd]) });
+      gs?.trace?.emit({ event: "guard", guard: "gate", toolFamily: event.toolName, ...via, decision: "blocked", rule: r.rule, ...denyFields(r.reason, gview.toolName, gview.input, role, [PKG_ROOT, ctx.cwd]) });
       note(r.layer ?? "floor", "deny", r.rule, r.reason, denialFragment(r));
       return (gs && (repeatedDeny(gs, ctx, r.reason, denialSentence(r)) ?? undefined)) || { block: true as const, reason: r.reason };
     }
     // no session: no dialog, classifier or log to decide with; floors and rules ran above
     if (!gs || !rt || !resolved) return { block: true as const, reason: startErrors.get(ctx.sessionManager.getSessionId()) ?? "pi-foreman: this tool call has no session to decide it in, so it is denied. Report this to the owner." };
     const allowed = (rule: string, layer: GateLayer, label: string, folder = false, reason?: string): undefined => {
-      gs.trace?.emit({ event: "guard", guard: "gate", toolFamily: event.toolName, decision: "allowed", rule: label, role, ...(folder ? { mode: "auto", source: "workFolder" } : {}) });
+      gs.trace?.emit({ event: "guard", guard: "gate", toolFamily: event.toolName, ...via, decision: "allowed", rule: label, role, ...(folder ? { mode: "auto", source: "workFolder" } : {}) });
       if (layer !== "classifier" && layer !== "cache") note(layer, "allow", rule, reason); // the classifier logs its own record
       return undefined;
     };
     const denied = (rule: string, layer: GateLayer, reason: string): { block: true; reason: string } => {
-      gs.trace?.emit({ event: "guard", guard: "gate", toolFamily: event.toolName, decision: "blocked", rule, ...denyFields(reason, event.toolName, event.input, role, [PKG_ROOT, ctx.cwd]) });
+      gs.trace?.emit({ event: "guard", guard: "gate", toolFamily: event.toolName, ...via, decision: "blocked", rule, ...denyFields(reason, gview.toolName, gview.input, role, [PKG_ROOT, ctx.cwd]) });
       if (layer !== "classifier" && layer !== "cache") note(layer, "deny", rule, reason);
       return { block: true as const, reason };
     };
     // a refusal nobody is asked about; `repeat` names the refusal kind that counts towards a child's repeat stop (never a timeout, an invalid answer, a missing model, a provider error or an exception)
     const refused = (rule: string, layer: GateLayer, reason: string, repeat: string | null): { block: true; reason: string } => {
       const d = denied(rule, layer, reason);
-      return (repeat ? refusalRepeat(gs, ctx, reason, repeat, event.toolName, event.input) : undefined) ?? d;
+      return (repeat ? refusalRepeat(gs, ctx, reason, repeat, gview.toolName, gview.input) : undefined) ?? d;
     };
     if (r && "allow" in r) return allowed(r.rule, r.layer ?? "default", r.rule);
+    // wait, stop, list and history of the test_run tool only read or stop test runs: no check
+    if (!r && isTestRunControl(event.toolName, event.input)) return allowed(TEST_RUN_CONTROL_RULE, "default", TEST_RUN_CONTROL_RULE);
     try {
       if (gateStopped.has(gs.id)) return denied("user-stop", "dialog", STOP_TEXT);
-      const base = { kind, role, tool: event.toolName, input: event.input, payload, segments: out.segments, roots, allowed, denied };
+      const base = { kind, role, tool: gview.toolName, input: gview.input, payload, segments: out.segments, roots, allowed, denied };
       // the foreman's shell-write refusal is deterministic: it comes before any dialog or classifier, so an owner is never asked about a write that is refused anyway
-      if (((r && "ask" in r) || out.danger) && (event.toolName === "bash" || event.toolName === "powershell" || event.toolName === ADDON_BG_TOOL)) {
-        const shellWrite = await shellWriteBlock(ctx, event.toolName === "powershell" ? "powershell" : "bash", event.input as Record<string, unknown>);
+      if (((r && "ask" in r) || out.danger) && (gview.toolName === "bash" || gview.toolName === "powershell" || gview.toolName === ADDON_BG_TOOL)) {
+        const shellWrite = await shellWriteBlock(ctx, gview.toolName === "powershell" ? "powershell" : "bash", gview.input as Record<string, unknown>);
         if (shellWrite) return shellWrite;
       }
-      // the judge step of a judge-first danger: also the second look after a protected-target check allowed the call (`noReads`: a protected host match shows the command runs elsewhere)
-      const judgeDanger = async (danger: { name: string; reason: string }, dangers: string[] | undefined, noReads: boolean) => {
+      // the judge step of a judge-first danger: also the second look after a protected-target check allowed the call (both get file reads)
+      const judgeDanger = async (danger: { name: string; reason: string }, dangers: string[] | undefined) => {
         const cause = `${danger.name}: ${danger.reason}`;
         const facts = reviewGitFacts(ctx.cwd);
         const ownerMessage = (gateOwnerMessages.get(gs.id) ?? [])[0];
@@ -4409,15 +4415,16 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         const withhold = labels.some((n) => WITHHELD.has(n));
         // the judge reads the call first: a clear runs it; an owner answer naming one of six classes asks the owner (a child asks its parent); a refuse, an
         // unsure, an invalid answer and every failure refuse the call with the reason, nobody is asked
-        // file reads: not for the withheld kinds (the judge sees no task text for them on purpose), not for a call on another machine (its paths live there; `noReads`: a protected host matched); a child adds its own output and scratch dirs
-        const { readScope, declared } = declaredFor(labels, noReads, () => judgeReadScope({ cwd: ctx.cwd, worktree: workspaceOf(ctx.cwd).root, ...(gs.isChild && roots?.out ? { out: roots.out } : {}), ...(gs.isChild && roots?.scratch[0] ? { scratch: roots.scratch[0] } : {}), agentDir: gs.agentDir, home: os.homedir(), platform, config: gs.config.config as never, ...(roots ? { readRoots: readRootsOfGate(roots), install: roots.install, writeRoots: [roots.worktree, ...roots.scratch, ...(roots.out ? [roots.out] : [])] } : {}) }), workspaceOf(ctx.cwd).root);
+        // file reads: not for the withheld kinds (the judge sees no task text for them on purpose); a call on another machine or in a container may read the local files it names (the judge is told the read shows the local copy); a child adds its own output and scratch dirs
+        const { readScope, declared } = declaredFor(labels, false, () => judgeReadScope({ cwd: ctx.cwd, worktree: workspaceOf(ctx.cwd).root, ...(gs.isChild && roots?.out ? { out: roots.out } : {}), ...(gs.isChild && roots?.scratch[0] ? { scratch: roots.scratch[0] } : {}), agentDir: gs.agentDir, home: os.homedir(), platform, config: gs.config.config as never, ...(roots ? { readRoots: readRootsOfGate(roots), install: roots.install, writeRoots: [roots.worktree, ...roots.scratch, ...(roots.out ? [roots.out] : [])] } : {}) }), workspaceOf(ctx.cwd).root);
         const judged = await rt.classifier.judge(
-          { tool: event.toolName, payload, reason: cause, ...(dangers ? { labels: dangers } : {}), kind, role, cwd: ctx.cwd, worktree: workspaceOf(ctx.cwd).root, defaultBranch: facts.defaultBranch, currentBranch: facts.branch, protectedBranches: [...protectedSet(floorEnvOf(gs, ctx.cwd, sessionDirOf(ctx)))], ...(ownerMessage ? { ownerMessage } : {}), ...(gs.isChild && roots ? { childDirs: { ...(roots.out ? { out: roots.out } : {}), ...(roots.scratch[0] ? { scratch: roots.scratch[0] } : {}) } } : {}), ...(launchTask !== undefined ? { launchTask } : {}), ...(withhold ? { withhold } : {}), ...(readScope ? { readScope } : {}), ...(declared.length ? { declared } : {}), ...(resolved.allow.length ? { allow: resolved.allow.map((a) => ({ id: a.id, text: a.text, hash: a.hash })) } : {}) },
+          { tool: gview.toolName, payload, reason: cause, ...(dangers ? { labels: dangers } : {}), kind, role, cwd: ctx.cwd, worktree: workspaceOf(ctx.cwd).root, defaultBranch: facts.defaultBranch, currentBranch: facts.branch, protectedBranches: [...protectedSet(floorEnvOf(gs, ctx.cwd, sessionDirOf(ctx)))], ...(ownerMessage ? { ownerMessage } : {}), ...(gs.isChild && roots ? { childDirs: { ...(roots.out ? { out: roots.out } : {}), ...(roots.scratch[0] ? { scratch: roots.scratch[0] } : {}) } } : {}), ...(launchTask !== undefined ? { launchTask } : {}), ...(withhold ? { withhold } : {}), ...(readScope ? { readScope } : {}), ...(declared.length ? { declared } : {}), ...(resolved.allow.length ? { allow: resolved.allow.map((a) => ({ id: a.id, text: a.text, hash: a.hash })) } : {}) },
           {
             registry: ctx.modelRegistry as never, config: gs.config.config as never, provider: ctx.model?.provider, log: rt.log,
             recordUsage: (m: unknown) => appendUsage(gs.usage.file, usageLine({ ...gs.usage.line, role: CLASSIFIER_ROLE, launchId: null, kind: "foreman" }, m as never)),
             trace: (t: { decision: string; entry: string; cached: boolean; latencyMs: number }) => gs.trace?.emit({ event: "review", kind: "gate", ...t }),
             notify: (text: string) => notifyOnce(gs, ctx, "no-classifier-model", text),
+            onRetry: (reason: string) => gs.trace?.emit({ event: "judge_retry", reason }),
             ...(ctx.signal ? { signal: ctx.signal } : {}),
           },
         );
@@ -4455,11 +4462,12 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           const facts = reviewGitFacts(ctx.cwd);
           const ownerMessage = (gateOwnerMessages.get(gs.id) ?? [])[0];
           const v = await rt.classifier.protectedCache.check(
-            { tool: event.toolName, payload, kind, role, cwd: ctx.cwd, worktree: workspaceOf(ctx.cwd).root, branch: facts.branch, remotes: facts.remotes, ...(ownerMessage ? { ownerMessage } : {}), ...(launchTask !== undefined ? { launchTask } : {}), ...((m.remoteClasses.length > 0 || m.kinds.includes("host")) && checkMode !== "model" ? { withholdLaunch: true } : {}) },
+            { tool: gview.toolName, payload, kind, role, cwd: ctx.cwd, worktree: workspaceOf(ctx.cwd).root, branch: facts.branch, remotes: facts.remotes, ...(ownerMessage ? { ownerMessage } : {}), ...(launchTask !== undefined ? { launchTask } : {}), ...((m.remoteClasses.length > 0 || m.kinds.includes("host")) && checkMode !== "model" ? { withholdLaunch: true } : {}) },
             {
               registry: ctx.modelRegistry as never, config: gs.config.config as never, provider: ctx.model?.provider, log: rt.log,
               recordUsage: (u) => appendUsage(gs.usage.file, usageLine({ ...gs.usage.line, role: CLASSIFIER_ROLE, launchId: null, kind: "foreman" }, u as never)),
               notify: (text) => notifyOnce(gs, ctx, "no-classifier-model", text),
+              onRetry: (reason) => gs.trace?.emit({ event: "judge_retry", reason }),
               match: m, task: task.slice(0, 800), denyEntries: resolved.prose.deny.map((e) => ({ id: e.id, text: e.text })), checkMode, version: resolved.version, away,
             },
           );
@@ -4468,14 +4476,14 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
             opaque: m.opaque || m.remoteOpaque, effect: v.effect, confidence: v.confidence, verdict: v.verdict, accepted: v.accepted, away, cached: v.cached, model: v.model, latencyMs: v.latencyMs, mode: checkMode,
             ...(v.cause ? { cause: v.cause } : {}),
             globs: m.entries.map((e) => e.glob).join(","),
-            ...denyFields(v.reason, event.toolName, event.input, role, [PKG_ROOT, ctx.cwd]),
+            ...denyFields(v.reason, gview.toolName, gview.input, role, [PKG_ROOT, ctx.cwd]),
             ...(v.accepted === "deny" && v.entry ? { entry: v.entry } : {}),
           });
           if (v.accepted === "allow") {
-            // the line carries a judge-first danger (a program the code does not know, another machine, a delete...): the protected allow is one step, the main judge decides the rest with the fixed limits (reads off: a protected host shows the command runs elsewhere)
+            // the line carries a judge-first danger (a program the code does not know, another machine, a delete...): the protected allow is one step, the main judge decides the rest with the fixed limits (reads on, as for any judge call)
             if (!out.danger) return allowed(rule, "protected", rule, false, v.reason);
             note("protected", "allow", rule, v.reason);
-            return await judgeDanger(out.danger, out.dangers, true);
+            return await judgeDanger(out.danger, out.dangers);
           }
           if (v.accepted === "deny" && v.entry) return denied(`${rule};classifier.deny:${v.entry}`, "protected", denyText(v.entry, resolved.prose.deny.find((e) => e.id === v.entry)?.text ?? ""));
           if (v.accepted === "refuse") return refused(rule, "protected", `pi-foreman: refused: ${named} is protected and the check did not allow this call (${v.cause ?? "refused"}): ${v.reason || "no reason given"} Nobody is asked. Rewrite the call as plain commands the gate can read, or report it to the foreman.`, v.cause && PROTECTED_COUNTED_CAUSES.has(v.cause) ? "protected-refused" : null);
@@ -4486,7 +4494,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           gs.trace?.emit({
             event: "protected_check", rule, entries: ids, kinds: m.kinds.join(","), classes: m.classes.join(","), remoteClasses: m.remoteClasses.join(","),
             opaque: m.opaque || m.remoteOpaque, accepted: "refuse", cause: "exception", away, mode: checkMode, globs: m.entries.map((x) => x.glob).join(","),
-            ...denyFields(msg.slice(0, 200), event.toolName, event.input, role, [PKG_ROOT, ctx.cwd]),
+            ...denyFields(msg.slice(0, 200), gview.toolName, gview.input, role, [PKG_ROOT, ctx.cwd]),
           });
         }
         if (failedText) return refused(rule, "protected", failedText, null);
@@ -4502,7 +4510,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       const danger = out.danger;
       // nothing decided and nothing on the judge-first list: the call runs
       if (!danger) return allowed("no-rule", "mode", "mode:no-rule");
-      return await judgeDanger(danger, out.dangers, false);
+      return await judgeDanger(danger, out.dangers);
     } catch (e) {
       const reason = `pi-foreman: the permission gate failed (${e instanceof Error ? e.message : String(e)}), so the call is denied. Report this to the user.`;
       note("floor", "deny", "gate-error", reason);
@@ -4702,6 +4710,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     const movedSince = changedField(gateSnapshotOf(event.input));
     if (movedSince !== null) return { block: true as const, reason: changedText(movedSince) };
     const ms = sessionFor(ctx);
+    // the gate's view of the call (a test_run run call is the bash call it stands for): the guards below key on it, the role deny and trace family on the real tool
+    const gv = gateView(event.toolName, event.input);
     const linkedBefore = await guardNodeModulesLink(ms, ctx.cwd);
     if (linkedBefore) linkNotes.set(event.toolCallId, linkedBefore);
     if (ms && !ms.isChild) {
@@ -4709,7 +4719,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       reworkScan(ms);
       ms.runningCalls.add(event.toolCallId);
       if (MUTATING_TOOLS.has(event.toolName)) ms.mutating.add(event.toolCallId);
-      if (event.toolName === "bash" || event.toolName === "powershell") ms.commandCalls.add(event.toolCallId);
+      if (event.toolName === "bash" || event.toolName === "powershell" || event.toolName === TEST_RUN_TOOL) ms.commandCalls.add(event.toolCallId);
       // a child's `Plan from` notice reaches its parent: the round state it reads must say what the child really waits for
       if (event.toolName === INTERCOM_TOOL && (event.input as Record<string, unknown>).action === "send" && isPlanNotice((event.input as Record<string, unknown>).message)) persistRounds(ms);
       if (event.toolName === ASK_USER_TOOL || event.toolName === "plan_mode_question") {
@@ -4757,7 +4767,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     }
     if (ms) manifest.onToolCall(event.toolCallId, event.toolName, event.input as Record<string, unknown>, manifestCtx(ms, ctx.cwd));
     if (event.toolName === "subagent") sessionFor(ctx)?.launchBatch.onToolCall(event.toolCallId);
-    if (event.toolName === "bash" || event.toolName === "powershell") {
+    if (gv.toolName === "bash" || gv.toolName === "powershell") {
       const ps = sessionFor(ctx);
       if (ps && !ps.isChild) bashRulingSnaps.set(event.toolCallId, snapshotRulings(childDirsOf(ps)));
     }
@@ -4770,10 +4780,10 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         bashTimeout = bt;
       }
     }
-    if (event.toolName === "bash") {
+    if (gv.toolName === "bash") {
       const ps = sessionFor(ctx);
       if (ps && !ps.isChild && ps.activeRuns.size > 0) ps.pollBash++;
-      if (ps && !ps.isChild && mentionsLedger((event.input as { command?: unknown }).command)) {
+      if (ps && !ps.isChild && mentionsLedger((gv.input as { command?: unknown }).command)) {
         ps.ledgerBash.add(event.toolCallId);
         const lf = boundLedger(ps.markerDir, ps.id);
         // The hold is taken after the handler's last await (below), so a dialog or reviewSync wait cannot expire it or deadlock markByReview.
@@ -4784,9 +4794,9 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     {
       const rs = sessionFor(ctx);
       // the path of write and edit as the tool reads it (`@`, `~`, `file://`)
-      const rin = event.input as Record<string, unknown>;
-      const rpath = (event.toolName === "write" || event.toolName === "edit") && typeof rin?.path === "string" ? toolPath(rin.path, ctx.cwd, os.homedir(), platform) : null;
-      const why = rs && selfRulingRefusal(event.toolName, rpath !== null ? { ...rin, path: rpath } : rin, ctx.cwd, childDirsOf(rs), platform);
+      const rin = gv.input as Record<string, unknown>;
+      const rpath = (gv.toolName === "write" || gv.toolName === "edit") && typeof rin?.path === "string" ? toolPath(rin.path, ctx.cwd, os.homedir(), platform) : null;
+      const why = rs && selfRulingRefusal(gv.toolName, rpath !== null ? { ...rin, path: rpath } : rin, ctx.cwd, childDirsOf(rs), platform);
       if (why) {
         rs.trace?.emit({ event: "guard", guard: "self_ruling", toolFamily: event.toolName, decision: "blocked", ...denyFields(`self_ruling: ${why}`, event.toolName, event.input, rs.isChild ? rs.usage.line.role : "foreman", [PKG_ROOT, ctx.cwd]) });
         return repeatedDeny(rs, ctx, why) ?? { block: true, reason: `pi-foreman: ${why}.` };
@@ -4853,9 +4863,10 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         if (triage) return triage;
       }
     }
-    if (event.toolName === "bash" || event.toolName === "powershell" || event.toolName === ADDON_BG_TOOL) {
+    // the gate's view of the call (a test_run run call is the bash call it stands for)
+    if (gv.toolName === "bash" || gv.toolName === "powershell" || gv.toolName === ADDON_BG_TOOL) {
       // the add-on's bg_run is checked as a bash call: the same script, the same verdicts.
-      const shellWrite = await shellWriteBlock(ctx, event.toolName === "powershell" ? "powershell" : "bash", event.input as Record<string, unknown>);
+      const shellWrite = await shellWriteBlock(ctx, gv.toolName === "powershell" ? "powershell" : "bash", gv.input as Record<string, unknown>);
       if (shellWrite) return shellWrite;
     }
     if (OUTWARD_TOOLS.has(event.toolName)) {
@@ -4877,12 +4888,12 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         return { block: true, reason: `pi-foreman: adapter error in the PR gate (${(err as Error).message}); the call is blocked. Run /foreman doctor.` };
       }
     }
-    const mapping = mapTool(event.toolName);
+    const mapping = mapTool(gv.toolName);
     // Shell tools have no core script now but still pass the checks below (pre-bash hooks, empty-command refusal, git drift).
-    if (mapping.pre.length === 0 && !isShellTool(event.toolName)) return undefined;
+    if (mapping.pre.length === 0 && !isShellTool(gv.toolName)) return undefined;
     try {
       const s = await ensureSession(ctx);
-      const input = event.input as Record<string, unknown>;
+      const input = gv.input as Record<string, unknown>;
       // The spawn gate measures the caller's task, read before this call's harness prepends (re-review line, shadow task, ledger block).
       const callerTask = event.toolName === "subagent" ? subagentTaskText(input) : "";
       const blocked = childLaunchBlock(s, event.toolName);
@@ -5509,16 +5520,16 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       }
       const pc = payloadCtx(s, ctx);
       // safety.preBash.hooks (prebash.ts): user-configured hooks before a bash call; a hook error is traced and ignored unless safety.preBash.strict
-      if (event.toolName === "bash" && typeof input.command === "string") {
+      if (gv.toolName === "bash" && typeof input.command === "string") {
         const pre = preBashConfigOf(get(s.config.config, "safety.preBash"));
         if (pre.hooks.length) {
-          const hr = await runPreBashHooks(pre, { command: input.command, cwd: ctx.cwd, tool: event.toolName, session: s.id, role: s.isChild ? s.usage.line.role ?? "child" : "foreman" }, { spawner, agentDir: s.agentDir });
+          const hr = await runPreBashHooks(pre, { command: input.command, cwd: ctx.cwd, tool: gv.toolName, session: s.id, role: s.isChild ? s.usage.line.role ?? "child" : "foreman" }, { spawner, agentDir: s.agentDir });
           for (const e of hr.errors) s.trace?.emit({ event: "prebash_hook_error", kind: pre.strict ? "strict" : "ignored", reason: `${e.hook}: ${e.error}` });
           if (hr.blocked) return { block: true, reason: hr.blocked };
         }
       }
-      if (isShellTool(event.toolName)) {
-        const bad = guardPayloadBlock(event.toolName, input);
+      if (isShellTool(gv.toolName)) {
+        const bad = guardPayloadBlock(gv.toolName, input);
         if (bad) return { block: true, reason: bad };
       }
       for (const guard of mapping.pre) {
@@ -5532,7 +5543,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           }
           setCeremony(s, beforeSpawn(s.ceremony, agents, trivialBuilderPath(get(s.config.config, "ceremony.required"))));
         }
-        const payload = preToolPayload(event.toolName, input, pc);
+        const payload = preToolPayload(gv.toolName, input, pc);
         if (guard === "ledger_guard_spawn") {
           (payload.tool_input as Record<string, unknown>).prompt = callerTask;
           payload.permission_mode = spawnPermissionMode(planModeOn(ctx.sessionManager.getBranch?.() ?? []), agents);
@@ -5542,7 +5553,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         const t = await translateToolCall({
           guard,
           outcome,
-          piTool: event.toolName,
+          piTool: gv.toolName,
           input,
           ask: { isChild: s.isChild, mode: ctx.mode, hasUI: ctx.hasUI, confirm: blockedConfirmOn(herdrEvents, BLOCK_CONFIRM, (title, msg) => ctx.ui.confirm(title, msg)) },
           ledgerTarget: target ? isLedgerTarget(target) : false,
@@ -5557,7 +5568,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         }
       }
       // A main-session shell line that names git or a forge tool: hooks and git config changed since the snapshot stop it (after the pre-bash checks, as before).
-      if (isShellTool(event.toolName) && !s.isChild && mainNeedsGitGuard(input.command)) {
+      if (isShellTool(gv.toolName) && !s.isChild && mainNeedsGitGuard(input.command)) {
         const drift = await s.gitDrift.gate(ctx.cwd, os.homedir(), "this git command", driftAsk(ctx, s.trace), (r) => s.trace?.emit(r), event.toolCallId);
         if (drift) return drift;
       }
@@ -5957,7 +5968,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       // R12 item 9: a needs-attention notice for a run that ended is no longer displayed
       const hidden = s && !s.isChild ? hideStaleNotice(s.attention, event.message) : null;
       if (hidden) return { message: hidden };
-      // D18: the open-tool signal shows once per run and tool call; a repeat is hidden (the context filter drops it too)
+      // D18: the open-tool signal shows once per run and tool and window (OPEN_NOTICE_WINDOW_MS); a repeat is hidden (the context filter drops it too)
       const ev = s && !s.isChild ? noticeEvent(event.message) : null;
       if (s && ev && isRepeatOpenNotice(s.attention, ev)) {
         s.trace?.emit({ event: "notify_deduped", reason: "tool_open_repeat", runId: ev.runId });
@@ -5974,6 +5985,12 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         const patterns = Array.isArray(cfg) ? cfg.filter((x): x is string => typeof x === "string") : DEFAULT_LONG_COMMANDS;
         const pattern = open && open.toolCallId === ev.toolCallId ? isLongCommand(open.command, patterns) : null;
         const trimmed = trimNoticeMessage(event.message, { hasCommandController });
+        // the test_run tool is a known long call by its name (the child writes an open-command record for bash only)
+        if (ev.currentTool === "test_run") {
+          if (typeof ev.toolCallId === "string") s.attention.suppress(runId, ev.toolCallId);
+          s.trace?.emit({ event: "attention_suppressed", reason: "long_command", rule: "test_run", runId });
+          return { message: { ...((trimmed ?? event.message) as object), display: false } as typeof event.message };
+        }
         if (pattern && open) {
           s.attention.suppress(runId, String(ev.toolCallId));
           s.trace?.emit({ event: "attention_suppressed", reason: "long_command", rule: pattern, ms: Date.now() - open.startedAt, runId });
@@ -5999,7 +6016,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       s.launchBatch.onAssistant(content, isLaunchArgs, (a) => !explorerOnly(a));
       if (Array.isArray(content)) {
         for (const c of content as { type?: unknown; name?: unknown; id?: unknown; arguments?: { command?: unknown } }[]) {
-          if (c && c.type === "toolCall" && c.name === "bash" && typeof c.id === "string" && mentionsLedger(c.arguments?.command)) s.ledgerBash.add(c.id);
+          if (c && c.type === "toolCall" && typeof c.name === "string" && gateView(c.name, c.arguments).toolName === "bash" && typeof c.id === "string" && mentionsLedger((gateView(c.name, c.arguments).input as { command?: unknown } | undefined)?.command)) s.ledgerBash.add(c.id);
         }
       }
       if (codemode) s.turn.codemode = true;
@@ -8012,6 +8029,19 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       if (r.event) s.trace?.emit({ event: "report", role: s.usage.line.role, ...r.event });
       if (r.handoff && r.event) s.trace?.emit({ event: "report_handoff_failed", id: r.event.id });
       return { content: [{ type: "text" as const, text: r.text }], details: { decision: r.decision }, ...(r.isError ? { isError: true } : {}) };
+    },
+  } as never);
+  // test_run (testruntool.ts, deferred): the test queue's wrapper driven by fields; the gate reads the fields (gateView in both tool_call handlers)
+  pi.registerTool({
+    name: TEST_RUN_TOOL,
+    label: "Test run",
+    description: TEST_RUN_DESCRIPTION,
+    parameters: TEST_RUN_PARAMS as never,
+    async execute(_id: string, params: Record<string, unknown>, signal: AbortSignal | undefined, _onUpdate: unknown, ctx: ExtensionContext) {
+      const p = parseTestRun(params);
+      if (!p.ok) return { content: [{ type: "text" as const, text: p.error }], details: { exit: 2 }, isError: true };
+      const r = await execTestRun(p.call, { script: wrapperScript(PKG_ROOT), cwd: ctx.cwd, ...(signal ? { signal } : {}) });
+      return { content: [{ type: "text" as const, text: r.text }], details: { exit: r.exit, ...(r.id ? { id: r.id } : {}) } };
     },
   } as never);
   pi.registerTool({

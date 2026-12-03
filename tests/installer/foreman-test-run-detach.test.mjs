@@ -46,6 +46,8 @@ const histDir = (dir) => path.join(dir, "test-history");
 const history = (dir) => fs.readFileSync(path.join(histDir(dir), "history.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
 const holdLock = (dir) => fs.writeFileSync(path.join(dir, "test-lock"), JSON.stringify({ id: "held", pid: process.pid, started: new Date().toISOString(), cwd: process.cwd(), command: "held" }));
 const idOf = (out) => /run ([a-z0-9-]+)/.exec(out)[1];
+/** A live heartbeating holder whose run is past its cap and the heartbeat grace (the waiter budget ends at the holder's legal end, so a fresh holder would hold a waiter for the cap). */
+const holdAgedLock = (dir) => fs.writeFileSync(path.join(dir, "test-lock"), JSON.stringify({ id: "held", pid: process.pid, started: new Date(Date.now() - 40 * 60_000).toISOString(), cwd: process.cwd(), command: "held" }));
 
 test("history: a line per run with the exit code, kind, mode and times", () => {
   const dir = tmp();
@@ -73,7 +75,7 @@ test("history: a line per run with the exit code, kind, mode and times", () => {
 test("history: give-up 75, time limit 124 while queued (acquired null) and 124 while running, stop 130", async () => {
   const dir = tmp();
   try {
-    holdLock(dir);
+    holdAgedLock(dir);
     assert.equal(exec(dir, "0", { FOREMAN_TEST_LOCK_WAIT_MINUTES: "0.02" }).status, 75);
     assert.equal(exec(dir, "0", {}, ["--timeout", "1"]).status, 124);
     const queued = spawn(process.execPath, [SCRIPT, "--exec", "--", process.execPath, "-e", "0"], { env: env(dir), stdio: ["ignore", "pipe", "pipe"] });

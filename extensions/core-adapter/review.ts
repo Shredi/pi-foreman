@@ -6,7 +6,7 @@ import { get } from "./config.ts";
 import { isSubagentWakeText } from "./idlecustom.ts";
 import { strOf } from "./strof.ts";
 
-export const DEFAULT_REVIEW_TIMEOUT_MS = 15_000;
+export const DEFAULT_REVIEW_TIMEOUT_MS = 60_000;
 
 /**
  * Why a classifier call failed, short enough for the log and the trace: `auth`, `aborted`, or

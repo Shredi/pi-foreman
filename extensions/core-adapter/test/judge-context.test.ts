@@ -82,10 +82,10 @@ test("withhold: no launch task text in the request, the block says so, a model t
   assert.equal(WITHHELD_TEXT, "(not shown for this kind of call)");
 });
 
-test("the withheld labels are the two unknown-target labels; a remote call sends the task and gets no reads", () => {
-  // remote-asks: danger-remote and danger-remote-command left WITHHELD (the task text is sent for a call on another machine) and stay in NO_READS
+test("the withheld labels are the two unknown-target labels; NO_READS is exactly them (a remote call sends the task and may read)", () => {
+  // D270: danger-remote and danger-remote-command are no longer in NO_READS
   assert.deepEqual([...WITHHELD].sort(), ["danger-delete-unknown-target", "danger-unknown-write-target"]);
-  assert.deepEqual([...NO_READS].sort(), ["danger-delete-unknown-target", "danger-remote", "danger-remote-command", "danger-unknown-write-target"]);
+  assert.deepEqual([...NO_READS].sort(), ["danger-delete-unknown-target", "danger-unknown-write-target"]);
 });
 
 test("injection fencing: a task with an end marker and the nonce stays inside its fence; the system text carries the never-lifts sentence", () => {
@@ -121,7 +121,7 @@ test("cache key: a clear under task A is not reused under task B, and is under A
   assert.equal(r.reg.calls.length, 3);
 });
 
-test("retry: invalid then valid clears with two calls; invalid twice asks with two calls; a timeout or provider error is one call", async () => {
+test("retry: invalid then valid clears with two calls; invalid twice asks with two calls; a timeout is retried once, then refused; a provider error is one call", async () => {
   const a = ctx(["not json", V("clear")]);
   assert.equal((await new Classifier().judge(CALL, a.c)).clear, true);
   assert.equal(a.reg.calls.length, 2);
@@ -131,10 +131,10 @@ test("retry: invalid then valid clears with two calls; invalid twice asks with t
   const b = ctx(["not json", ""]);
   const r = await new Classifier().judge(CALL, b.c);
   assert.deepEqual([r.clear, "cause" in r ? r.cause : null, b.reg.calls.length], [false, "invalid_verdict", 2]);
-  assert.match(r.reason, /the judge verdict was invalid twice \(/);
+  assert.match(r.reason, /the judge verdict was invalid and the one retry of this call was already used \(/);
   const c = ctx(["hang"]);
   assert.equal((await new Classifier().judge(CALL, c.c)).clear, false);
-  assert.equal(c.reg.calls.length, 1);
+  assert.equal(c.reg.calls.length, 2); // the retry after the timeout
   const d = ctx([new Error("boom")]);
   assert.equal((await new Classifier().judge(CALL, d.c)).clear, false);
   assert.equal(d.reg.calls.length, 1);
@@ -185,17 +185,17 @@ test("protected check: the cut and the cache key (a read allow under task A is n
   assert.equal(reg.calls.length, 2);
 });
 
-test("protected check retry: invalid then valid allows with two calls; invalid twice refuses; a timeout is one call", async () => {
+test("protected check retry: invalid then valid allows with two calls; invalid twice refuses; a timeout is retried once, then refused", async () => {
   const a = pctx(["nope", PV()]);
   assert.equal((await new ProtectedCache().check(PCALL, a.c)).accepted, "allow");
   assert.equal(a.reg.calls.length, 2);
   const b = pctx(["nope", "still nope"]);
   const r = await new ProtectedCache().check(PCALL, b.c);
   assert.deepEqual([r.accepted, r.cause, b.reg.calls.length], ["refuse", "invalid_verdict", 2]);
-  assert.match(r.reason, /the check verdict was invalid twice \(/);
+  assert.match(r.reason, /the check verdict was invalid and the one retry of this call was already used \(/);
   const c = pctx(["hang"]);
   assert.equal((await new ProtectedCache().check(PCALL, c.c)).accepted, "refuse");
-  assert.equal(c.reg.calls.length, 1);
+  assert.equal(c.reg.calls.length, 2); // the retry after the timeout
 });
 
 // ------------------------------------------------------------------ judgecontext helpers
