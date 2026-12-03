@@ -31,7 +31,7 @@ test("handoff skill, close prompt and both session footers carry the plain-openi
   assert.match(read("skills", "handoff", "SKILL.md"), /opens with 2-4 plain sentences/);
   assert.match(closePrompt("r.md"), /2-4 plain sentences/);
   const py = read("scripts", "foreman_session.py");
-  assert.equal(py.split("opening with 2-4 plain sentences for the owner").length - 1, 2);
+  assert.equal(py.split("opening with 2-4 plain sentences for the user").length - 1, 2);
 });
 
 test("pr_create names the body order", () => {

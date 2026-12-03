@@ -23,7 +23,7 @@ COMMON = (
     "Record your tier with `foreman_triage`",
     "have the plan reviewed (`[plan-review]`) until it passes",
     "Below tier heavy: the plan review's PASS on the current plan version ends the plan phase",
-    "call `foreman_checkpoint`; the owner answers in a dialog in this pane",
+    "call `foreman_checkpoint`; the user answers in a dialog in this pane",
     "A brief that changes the plan makes a new plan version: have it reviewed again and, at heavy, take it to the checkpoint again.",
     "it approves nothing",
     "builders wait until the plan phase ends",

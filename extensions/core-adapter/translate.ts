@@ -181,7 +181,7 @@ export function applyUpdatedInput(piTool: string, input: Record<string, unknown>
   if (!updated) return undefined;
   if ((piTool === "bash" || piTool === "bg_run") && typeof updated.command === "string") {
     // D279: the permission gate locked `command` after it checked it; a guard's rewrite would run a command nobody checked
-    if (Object.getOwnPropertyDescriptor(input, "command")?.writable === false) return "pi-foreman: refused: a guard rewrote the `command` of this call after the permission gate checked and locked it, so the call is not run: what runs must be what was checked. Report this to the owner.";
+    if (Object.getOwnPropertyDescriptor(input, "command")?.writable === false) return "pi-foreman: refused: a guard rewrote the `command` of this call after the permission gate checked and locked it, so the call is not run: what runs must be what was checked. Report this to the user.";
     input.command = updated.command;
   }
   return undefined;

@@ -72,7 +72,7 @@ export async function returnToBase(deps: ReturnDeps, a: { cwd: string; number: n
   }
   const remoteRef = `refs/remotes/${remote.out}/${merge.out.slice("refs/heads/".length)}`;
   if (!(await git(["fetch", "--no-tags", "--quiet", remote.out, `${merge.out}:${remoteRef}`], dir)).ok) return keep(`fetching ${base} from ${remote.out} failed`, "check the network or the remote, then update the base branch by hand");
-  if (!(await git(["merge-base", "--is-ancestor", `refs/heads/${base}`, remoteRef], dir)).ok) return keep(`the local ${base} has commits that ${remote.out}'s ${base} lacks, so it cannot fast-forward`, `look at them (git log ${remoteRef}..${base}); the owner decides, nothing is changed`);
+  if (!(await git(["merge-base", "--is-ancestor", `refs/heads/${base}`, remoteRef], dir)).ok) return keep(`the local ${base} has commits that ${remote.out}'s ${base} lacks, so it cannot fast-forward`, `look at them (git log ${remoteRef}..${base}); the user decides, nothing is changed`);
   const elsewhere = parseWorktrees((await git(["worktree", "list", "--porcelain"], dir)).out).find((w) => w.branch === base && !samePath(w.path, dir));
   if (elsewhere) return keep(`${base} is checked out in another worktree`, "switch that worktree away from it, then return by hand");
   // untracked or ignored files the move would overwrite: first to the local base, then to its fast-forward target
@@ -111,7 +111,7 @@ export async function mergedReturn(deps: MergedReturnDeps, a: { cwd: string; num
   const mine = await deps.git(["rev-parse", "--show-toplevel"], deps.sessionCwd());
   const theirs = await deps.git(["rev-parse", "--show-toplevel"], a.cwd);
   if (!mine.ok || !theirs.ok || !mine.out || !samePath(mine.out, theirs.out)) {
-    return { line: "checkout left as it is: the PR was opened from a checkout other than this session's own, so neither is touched; the owner returns that checkout to the base branch by hand", outcome: "kept" };
+    return { line: "checkout left as it is: the PR was opened from a checkout other than this session's own, so neither is touched; the user returns that checkout to the base branch by hand", outcome: "kept" };
   }
   const r = await returnToBase(deps, a);
   return { line: returnLine(r), outcome: r.returned ? "returned" : "kept" };

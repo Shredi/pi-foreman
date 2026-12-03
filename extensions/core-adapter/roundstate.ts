@@ -121,7 +121,7 @@ export function planWait(dir: unknown): { open: boolean; text: string } {
   const passed = raw.reviewPassed === true;
   if (tier === "heavy") {
     if (approved) return { open, text: "waits for: nothing; it goes on to build" };
-    return { open, text: passed ? "waits for: the owner's approval at its pane; nothing from you" : "waits for: its own plan review and the owner's approval at its pane; nothing from you" };
+    return { open, text: passed ? "waits for: the user's approval at its pane; nothing from you" : "waits for: its own plan review and the user's approval at its pane; nothing from you" };
   }
   return { open, text: passed ? "waits for: nothing; it goes on to build" : "waits for: its own plan review, then it goes on to build; nothing from you" };
 }

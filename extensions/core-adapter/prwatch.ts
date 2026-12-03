@@ -787,7 +787,7 @@ export function prMessage(number: number, d: Delta): { customType: string; conte
   if (d.conflict) content += `\nmerge ${oneLine(d.base, 100) || "the base"} into the branch and push it`;
   if (d.closedUnmerged) content += `\nreport to the parent: PR #${number} closed unmerged`;
   if (d.leavingDraft === "child") content += `\nthe watch is taking PR #${number} out of draft now; hold your report until the ready line follows`;
-  if (d.leavingDraft === "alone") content += `\nthe watch is taking PR #${number} out of draft now; confirm with pr_status before you tell the owner it is ready`;
+  if (d.leavingDraft === "alone") content += `\nthe watch is taking PR #${number} out of draft now; confirm with pr_status before you tell the user it is ready`;
   if (d.returned) content += `\n${oneLine(d.returned, 600)}`;
   return { customType: PR_MESSAGE_TYPE, content, display: true, details: { number, outcome: d.final ?? "event", delta: d } };
 }
@@ -1368,7 +1368,7 @@ export class PrWatches {
     try {
       r = await this.deps.returnToBase({ key: w.key, cwd: w.cwd });
     } catch (err) {
-      r = { line: `checkout left as it is: the return to the base branch failed (${oneLine((err as Error).message, 160)}); the owner checks the state with git status`, outcome: "error" };
+      r = { line: `checkout left as it is: the return to the base branch failed (${oneLine((err as Error).message, 160)}); the user checks the state with git status`, outcome: "error" };
     }
     if (r) this.deps.trace({ event: "pr_watch", outcome: `return_${r.outcome}` });
     return r;
