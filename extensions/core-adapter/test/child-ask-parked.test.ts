@@ -85,7 +85,7 @@ test("run end event with an open ask: dir, watch and dialog stay; the owner's an
   r.end({ runId: "run-1" });
   assert.ok(fs.existsSync(l.askDir), "the dir stays");
   assert.equal(r.ofType(OPEN).length, 1);
-  assert.match(String(r.ofType(OPEN)[0].content), /the run ended while waiting for the owner on bash: pip install requests; the question is still open, do not work around it/);
+  assert.match(String(r.ofType(OPEN)[0].content), /the run ended while waiting for the user on bash: pip install requests; the question is still open, do not work around it/);
   r.pending[0]("allow once");
   await until(() => fs.existsSync(l.askDir) === false);
 });
@@ -98,7 +98,7 @@ test("foreground run: the launch's tool result with an open ask keeps dir and di
   r.end({ runId: "run-2" }); // the run end comes before the tool result: nothing to finish yet
   const res = (await r.started(l.id, l.input, "run-2")) as { content?: { text?: string }[] } | undefined;
   assert.ok(fs.existsSync(l.askDir), "the dir stays");
-  assert.match((res?.content ?? []).map((c) => c.text).join("\n"), /the run ended while waiting for the owner on bash: pip install requests; the question is still open, do not work around it/);
+  assert.match((res?.content ?? []).map((c) => c.text).join("\n"), /the run ended while waiting for the user on bash: pip install requests; the question is still open, do not work around it/);
   r.pending[0]("allow once");
   await until(() => fs.existsSync(l.askDir) === false);
 });
@@ -126,7 +126,7 @@ test("the answer to a dialog of an ended run wakes the parent once with a notice
   await sleep(60);
   assert.equal(r.ofType(ANSWERED).length, 1);
   const text = String(r.ofType(ANSWERED)[0].content);
-  assert.match(text, /the owner answered/);
+  assert.match(text, /the user answered/);
   assert.match(text, /the run can be resumed/i);
   assert.doesNotMatch(text, /you must|please/i);
   assert.equal(fs.existsSync(l.askDir), false, "the dir goes with the answer; a recognised resume re-creates it");

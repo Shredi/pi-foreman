@@ -162,7 +162,7 @@ test("checkpoint tool: sequential; a plan changed during the dialog is not appro
   onSelect = () => fs.appendFileSync(path.join(scratch, "plan-widget.md"), "changed during the dialog\n");
   const changed = await call();
   assert.equal(changed.details.decision, "pending");
-  assert.match(changed.content[0].text, /changed while the owner was reviewing it/);
+  assert.match(changed.content[0].text, /changed while the user was reviewing it/);
   onSelect = () => undefined;
   assert.equal((await call()).details.decision, "approve");
 });

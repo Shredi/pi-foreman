@@ -112,7 +112,7 @@ class TestReviewClimb(ReplayCase):
         _, recs = pi.wait_child_notify(timeout=180, answers=[{"value": "approve"}])
         pi.close()
         [cp] = tool_results(recs, "foreman_checkpoint")
-        self.assertIn("The owner approved plan-pq.md", cp[2])
+        self.assertIn("The user approved plan-pq.md", cp[2])
         self.assertTrue(any("Plan review: PASS (reviewer %s)" % CHEAP in n for n in notifications(recs)), notifications(recs))
         self.assertEqual([(r["decision"], r.get("reason")) for r in events(rig, sid, "checkpoint")], [("refused", "plan_review_required"), ("approve", None)])
         [pr] = events(rig, sid, "plan_review")

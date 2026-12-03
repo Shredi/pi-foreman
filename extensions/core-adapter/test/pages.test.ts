@@ -348,7 +348,7 @@ test("foreman_show: html parameter, exactly one of markdown or html, the 256 KiB
   assert.deepEqual(d.parameters.required, ["title"]);
   const ok = await call({ title: "Raw", html: "<p>hi</p>" });
   assert.ok(!ok.isError, ok.content[0].text);
-  assert.match(ok.content[0].text, /^shown: Raw \(v1, 0 diagrams\) at .*note\.md\. It writes a page the owner opens in the browser: .*note-1\.html\./);
+  assert.match(ok.content[0].text, /^shown: Raw \(v1, 0 diagrams\) at .*note\.md\. It writes a page the user opens in the browser: .*note-1\.html\./);
   assert.doesNotMatch(ok.content[0].text, /pi-foreman hint/); // the reply carries no hint
   for (const params of [{ title: "T" }, { title: "T", markdown: "a", html: "<p>b</p>" }]) {
     const r = await call(params);
@@ -360,7 +360,7 @@ test("foreman_show: html parameter, exactly one of markdown or html, the 256 KiB
   assert.match(big.content[0].text, /262144/);
   assert.ok(PROSE_FIELDS.has("html"));
   const md = await call({ title: "Md", markdown: "# hi\n" });
-  assert.match(md.content[0].text, /It writes a page the owner opens in the browser: .*note-2\.html\./);
+  assert.match(md.content[0].text, /It writes a page the user opens in the browser: .*note-2\.html\./);
 });
 
 // ---------------------------------------------------------------- result page
