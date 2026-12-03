@@ -337,7 +337,7 @@ function inlineEl(el: El): string {
       const target = linkTarget(el.attrs.get("href"));
       const label = collapse(text.replaceAll(BR, " ")).trim();
       if (!target) return text;
-      return `[${(label || target).replace(/[[\]]/g, "\\$&")}](${target})`;
+      return `[${(label || target).replace(/[\\[\]]/g, "\\$&")}](${target})`;
     }
     case "textarea":
       return textOf(el.kids, false);
@@ -448,7 +448,7 @@ function listBlock(el: El): Blk[] {
 function tableBlock(el: El): Blk[] {
   const rows: string[][] = [];
   let caption = "";
-  const cellText = (c: El): string => collapse(inline(c.kids).replaceAll(BR, " ")).trim().replace(/\|/g, "\\|");
+  const cellText = (c: El): string => collapse(inline(c.kids).replaceAll(BR, " ")).trim().replace(/[\\|]/g, "\\$&");
   const walk = (kids: readonly Node[]): void => {
     for (const k of kids) {
       if (typeof k === "string") continue;

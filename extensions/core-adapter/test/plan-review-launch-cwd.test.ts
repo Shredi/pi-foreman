@@ -10,7 +10,7 @@ import { world } from "./_r46world.ts";
 import { ownerFactsLines } from "../ownertext.ts";
 import { rmTestTmp } from "./_tmpbase.ts";
 
-const GOOD = "# Widget\n\n## Summary\nWe ship the widget.\n\n## Goal\nShip it.\n";
+const GOOD = "# Widget\n\n## Summary\nWe ship the widget.\n\n## Goal\nShip it.\n\n## Where this belongs\nThe harness.\n";
 const NO_SECTION = "# Widget\n\n## Goal\nShip it.\n";
 const git = (cwd: string, ...args: string[]): void => void execFileSync("git", ["-c", "user.email=t@example.com", "-c", "user.name=t", ...args], { cwd, stdio: "ignore" });
 

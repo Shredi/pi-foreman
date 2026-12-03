@@ -8,7 +8,7 @@ import type { Json, MergedConfig } from "./config.ts";
 import { NO_PYTHON_FIX } from "./python.ts";
 import type { PythonResolution } from "./python.ts";
 import type { Spawner } from "./spawn.ts";
-import { missingBundled, noticeChannelsDoctor, worktreeDoctor } from "./registry.ts";
+import { missingBundled, noticeChannelsDoctor, packageModulesMissing, worktreeDoctor, worktreesLinkedInto } from "./registry.ts";
 import { worktreeRootDoctor } from "./worktreeroot.ts";
 import { piModelDataDir } from "./pi-model-data.mjs";
 import { PRESSURE_FIXTURE_ENV, limitsOf, pressureDoctorLine, pressurePath, readPressure, sampleSecondsOf } from "./pressure.ts";
@@ -44,7 +44,11 @@ export function installLines(i: { python: PythonResolution; coreDir: string; pkg
   if (fs.existsSync(path.join(i.coreDir, "scripts", "ledger_guard_write.py"))) out.push(okLine(`core scripts at ${i.coreDir}`));
   else out.push(failLine(`core scripts missing under ${i.coreDir}`, "reinstall pi-foreman (core/ ships with the package)."));
   const unbundled = missingBundled(i.pkgRoot);
-  if (unbundled.length) out.push(failLine(`bundled packages missing under ${path.join(i.pkgRoot, "node_modules")}: ${unbundled.join(", ")}`, "run pi update --extensions (or npm ci in a checkout), then restart."));
+  const gone = packageModulesMissing(i.pkgRoot);
+  if (unbundled.length) {
+    const linked = worktreesLinkedInto(i.pkgRoot);
+    out.push(failLine(`bundled packages missing under ${path.join(i.pkgRoot, "node_modules")}: ${unbundled.join(", ")}${linked.length ? `; node_modules links into it from ${linked.join(", ")}` : ""}`, `run npm ci in ${i.pkgRoot} (or pi update --extensions), then restart${linked.length ? "; remove the link in the named worktree first (POSIX: rm node_modules; Windows: rmdir node_modules)" : ""}.`));
+  } else if (gone) out.push(failLine(gone, `run npm ci in ${i.pkgRoot}, then restart.`));
   else out.push(okLine(`bundled packages present under ${path.join(i.pkgRoot, "node_modules")}`));
   out.push(...worktreeDoctor(i.agentDir, i.cwd, i.platform, i.pkgRoot));
   out.push(...noticeChannelsDoctor(i.agentDir));

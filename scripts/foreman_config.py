@@ -1324,6 +1324,18 @@ def with_review_tools(cfg, role, tools):
     return tools
 
 
+# Builders report the numbered parts of a launch that carried `parts` through work_report (docs/ladder.md, "Part reports"); the tool refuses
+# in a launch without parts, so every builder gets it in its tool list.
+WORK_TOOL = "work_report"
+WORK_TOOL_ROLES = ("builder",)
+
+
+def with_work_tools(cfg, role, tools):
+    if role in WORK_TOOL_ROLES and WORK_TOOL not in tools:
+        tools.append(WORK_TOOL)
+    return tools
+
+
 # tools.git: roles whose tool list has bash also get the git read tools (docs/tools.md).
 GIT_PACK_TOOLS = ("git_status", "git_log", "git_diff_stat", "git_branch_state")
 
@@ -1452,7 +1464,7 @@ def resolve_role(cfg, role, provider):
     codemode = effective_codemode(cfg, provider, role)
     tools = list((cfg.get("roles") or {}).get(role, {}).get("tools", []))
     if role != "foreman":
-        tools = with_tool_search(with_pr_pack(cfg, role, with_git_pack(cfg, role, with_review_tools(cfg, role, role_allowlist(cfg, role)))))
+        tools = with_tool_search(with_pr_pack(cfg, role, with_git_pack(cfg, role, with_work_tools(cfg, role, with_review_tools(cfg, role, role_allowlist(cfg, role))))))
     if codemode and "codemode" not in tools:
         tools.append("codemode")
     out = {"model": model, "thinking": cap_thinking(thinking, cfg.get("maxThinking")),
@@ -1502,7 +1514,7 @@ def generate_subagents(cfg, agent_dir=None, project_dir=None):
     """
     by_provider, overrides, errors = {}, {}, []
     for role in CHILD_ROLES:
-        tools = with_pr_pack(cfg, role, with_git_pack(cfg, role, with_review_tools(cfg, role, role_allowlist(cfg, role))))
+        tools = with_pr_pack(cfg, role, with_git_pack(cfg, role, with_work_tools(cfg, role, with_review_tools(cfg, role, role_allowlist(cfg, role)))))
         if cfg.get("roles", {}).get(role, {}).get("codemode") and "codemode" not in tools:
             tools.append("codemode")
         overrides[role] = {"tools": with_tool_search(tools)}

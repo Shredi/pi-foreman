@@ -101,7 +101,7 @@ function fileURLToPathSelf(): string {
 }
 
 test("one push per state change, none in a steady state apart from the refresh interval", (t) => {
-  t.mock.timers.enable({ apis: ["setInterval"] });
+  t.mock.timers.enable({ apis: ["setInterval", "setTimeout", "Date"] });
   const pushes_: string[][] = [];
   const { s } = rig({ gapMs: 0, refreshMs: 10_000, push: (args, done) => (pushes_.push(args), done()) });
   s.start();

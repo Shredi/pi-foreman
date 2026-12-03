@@ -11,7 +11,7 @@ import { readPlan } from "../checkpoint.ts";
 import { claimsHintLine } from "../planreview.ts";
 import { foldPlanSection, renderMarkdown, renderPage } from "../pages.ts";
 
-const REST = "## Goal\nShip it.\n";
+const REST = "## Goal\nShip it.\n\n## Where this belongs\nThe harness.\n";
 const refused = (r: { blocked: string | null }): boolean => /\[plan_form\]/.test(r.blocked ?? "");
 
 test("both headings are the owner section, any case", () => {
@@ -76,7 +76,7 @@ test("jargon in the Summary gets an advice line and never blocks a review", asyn
 test("a form fault and jargon give both lines, form first; a clean plan gets neither", async (t) => {
   const w = world(t);
   const a = await w.adapter("startup");
-  fs.writeFileSync(w.planFile, "# W\n\n## Goal\nx\n\n## Summary\n**Goal:** We change `src/a.ts`.\n\n1. Ship it.\n");
+  fs.writeFileSync(w.planFile, "# W\n\n## Goal\nx\n\n## Summary\n**Goal:** We change `src/a.ts`.\n\n1. Ship it.\n\n## Where this belongs\nThe harness.\n");
   const r = await a.call("write", { path: w.planFile, content: "x" });
   assert.match(r.note, /^ok\npi-foreman: the plan form is wrong \(not the first ## section\)/);
   assert.match(r.note, ADVICE);
@@ -217,12 +217,12 @@ async function htmlLaunch(t: { after(fn: () => void | Promise<void>): void }, pa
 }
 
 test("both headings, HTML plan: a filled Summary first, a later For the owner: the launch is not refused", async (t) => {
-  const r = await htmlLaunch(t, "<html><body><h1>Widget</h1><h2>Summary</h2><p>Goal: ship the widget.</p><h2>Goal</h2><p>Ship it.</p><h2>For the owner</h2><p>More.</p></body></html>");
+  const r = await htmlLaunch(t, "<html><body><h1>Widget</h1><h2>Summary</h2><p>Goal: ship the widget.</p><h2>Goal</h2><p>Ship it.</p><h2>Where this belongs</h2><p>The harness.</p><h2>For the owner</h2><p>More.</p></body></html>");
   assert.equal(r.blocked, null, String(r.blocked));
 });
 
 test("both headings, HTML plan: a filled For the owner first, a later empty Summary: the launch is not refused", async (t) => {
-  const r = await htmlLaunch(t, "<html><body><h1>Widget</h1><h2>For the owner</h2><p>Goal: ship the widget.</p><h2>Goal</h2><p>Ship it.</p><h2>Summary</h2></body></html>");
+  const r = await htmlLaunch(t, "<html><body><h1>Widget</h1><h2>For the owner</h2><p>Goal: ship the widget.</p><h2>Goal</h2><p>Ship it.</p><h2>Where this belongs</h2><p>The harness.</p><h2>Summary</h2></body></html>");
   assert.equal(r.blocked, null, String(r.blocked));
 });
 
