@@ -187,9 +187,9 @@ launch. A refusal is traced `launch_refused {reason: rank_policy, policy, forema
 
   | Text | Rendered chars before | Rendered chars after | System chars before | System chars after | Est. tokens (system) before / after |
   |---|---|---|---|---|---|
-  | foreman (main session) | 40006 | 29688 | 48974 | 38260 | 12244 / 9565 |
-  | builder | 7727 | 7148 | 11565 | 10986 | 2891 / 2747 |
-  | reviewer (role + `instructions/reviewer.md`) | 16568 | 12698 | 21639 | 17703 | 5410 / 4426 |
+  | foreman (main session) | 40006 | 29769 | 48974 | 38341 | 12244 / 9585 |
+  | builder | 7727 | 7149 | 11565 | 10987 | 2891 / 2747 |
+  | reviewer (role + `instructions/reviewer.md`) | 16568 | 12699 | 21639 | 17704 | 5410 / 4426 |
   | explorer | 2738 | 2640 | 6577 | 6479 | 1644 / 1620 |
 
   The system text of a child holds more than its role text: the pi-subagents child preamble, the intercom block and the
