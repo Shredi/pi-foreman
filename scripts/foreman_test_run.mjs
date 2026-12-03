@@ -378,26 +378,32 @@ function parkTicket(dir, name, key, now = Date.now()) {
   }
 }
 
-let claimSeq = 0;
-
 /**
  * Removes a ticket; true only when this call removed it, false when it was already gone or the removal failed (Windows EPERM while the
- * file is open, retried at the next poll). The ticket is first claimed by renaming it to a unique `.tmp-drop-` name, but the rename
- * alone cannot decide the winner: on Windows libuv's rename is MoveFileExW, which opens the source by name and renames through the
- * handle, so a second caller that opened the source before the first rename follows the file and renames it again to its own claim
- * name, and both renames succeed (on macOS unlink alone can likewise report success to two processes). The file ends under exactly one
- * claim name, so at most one unlink of a claim name succeeds: only that caller returns true. A leftover claim file is swept like the
- * other `.tmp-` files.
+ * file is open, retried at the next poll). Neither rename nor unlink decides a single winner on Windows: both work through handles
+ * opened by name, so two callers can each rename the file to their own claim name and then each set the delete disposition, and both
+ * succeed (CI run 47124555779, job 144318020875: 201 wins for 200 tickets). An exclusive create (`wx`, CREATE_NEW) is atomic by name
+ * on every OS, so the caller that creates the per-ticket marker `.tmp-claim-<name>` is the only one that removes the ticket; a later
+ * holder comes only after the earlier one deleted the ticket and the marker, and sees ENOENT (or EPERM while the file is
+ * delete-pending). The marker is removed afterwards; one left by a crashed caller is swept like the other `.tmp-` files.
  */
 export function removeTicket(dir, name) {
-  const claimed = `${TICKET_TMP}drop-${process.pid}-${claimSeq++}`;
+  const marker = path.join(dir, `${TICKET_TMP}claim-${name}`);
   try {
-    fs.renameSync(path.join(dir, name), path.join(dir, claimed));
-    fs.unlinkSync(path.join(dir, claimed));
+    fs.writeFileSync(marker, String(process.pid), { flag: "wx" });
   } catch {
     return false;
   }
-  return true;
+  try {
+    fs.unlinkSync(path.join(dir, name));
+    return true;
+  } catch {
+    return false;
+  } finally {
+    try {
+      fs.unlinkSync(marker);
+    } catch {}
+  }
 }
 
 /**
@@ -419,7 +425,10 @@ function pollQueue(dir, mine, now = Date.now(), { key, graceMs = PARKED_STALE_MS
   } catch {}
   try {
     for (const n of fs.readdirSync(dir)) {
-      if (n.startsWith(TICKET_TMP) && now - fs.statSync(path.join(dir, n)).mtimeMs > TICKET_UNREADABLE_MS * 12) removeTicket(dir, n);
+      if (!n.startsWith(TICKET_TMP)) continue;
+      try {
+        if (now - fs.statSync(path.join(dir, n)).mtimeMs > TICKET_UNREADABLE_MS * 12) fs.unlinkSync(path.join(dir, n));
+      } catch {}
     }
   } catch {}
   for (const n of names) {
