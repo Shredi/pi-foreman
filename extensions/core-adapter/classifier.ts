@@ -645,7 +645,7 @@ export class Classifier {
       promptChars += request.length;
     }
     if (!p || "error" in p) return refuse("invalid_verdict", "the judge verdict was invalid", raw, stop);
-    if (p.verdict === "owner") return done({ clear: false, cause: "owner", class: p.class, reason: p.reason || `the judge asks the owner (${p.class})`, latencyMs: now() - t0 });
+    if (p.verdict === "owner") return done({ clear: false, cause: "owner", class: p.class, reason: p.reason || `the judge asks the user (${p.class})`, latencyMs: now() - t0 });
     if (p.verdict !== "clear") return refuse("model", p.reason || "the judge refused it");
     const sentenceKey = p.sentence ?? (p.ignored === "unknown_id" || p.ignored === "wrong_type" ? IGNORED_SENTENCE_KEY : undefined);
     const never = sentenceKey ? neverCoverLabel(call) : undefined;
