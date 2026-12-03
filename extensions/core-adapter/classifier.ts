@@ -115,7 +115,7 @@ export interface JudgeCall {
   ownerMessage?: string;
   /** A helper agent's own folders (`$FOREMAN_OUT`, `$FOREMAN_SCRATCH`); absent in an owner session. */
   childDirs?: { out?: string; scratch?: string };
-  /** The bound ledger's current open items (`ledgerTaskText`), read fresh at each judge call; shown as quoted context and part of the cache key. Absent or empty: no ledger bound. */
+  /** The bound ledger's current open items (`ledgerJudgeText`), read fresh at each judge call; shown as quoted context and part of the cache key. Absent or empty: no ledger bound. */
   ledger?: string;
   /** The task the parent gave this agent, as the agent received it (a child session: its brief): the task line of a helper or a child session. Written by an agent; shown as quoted context. */
   launchTask?: string;

@@ -956,19 +956,15 @@ export function sortWaits(waits) {
     : timer(a) ? num(a.leftS) - num(b.leftS) || i - j : num(b.ageS) - num(a.ageS) || i - j)).map(([w]) => w);
 }
 
-/** The wait row of a session: `{text, lines}`. One wait: `note age` (`lines` empty). Several: `N waits · next: <note of the soonest> in <left>`
- *  (a soonest without an end has no ` in <left>`), `lines` one per wait in that order: `note · kind · in <left>` for a timer, `note · kind · open <age>` otherwise.
- *  The one place that words it: the sidebar row, its hover and its tests read it. */
+/** The wait row of a session: `{text}`. One wait: `note age`. Several: `N waits · next: <note of the soonest> in <left>`
+ *  (a soonest without an end has no ` in <left>`). The one place that words it: the sidebar row and its tests read it. */
 export function waitSummary(waits) {
   const all = sortWaits(waits);
-  if (!all.length) return { text: "", lines: [] };
+  if (!all.length) return { text: "" };
   const name = (w) => w.note || w.kind;
-  if (all.length === 1) return { text: `${name(all[0])}${all[0].ageS ? ` ${fmtAge(all[0].ageS)}` : ""}`, lines: [] };
+  if (all.length === 1) return { text: `${name(all[0])}${all[0].ageS ? ` ${fmtAge(all[0].ageS)}` : ""}` };
   const [next] = all;
-  return {
-    text: `${all.length} waits · next: ${cutNote(name(next))}${next.kind === "timer" ? ` in ${fmtAge(next.leftS)}` : ""}`,
-    lines: all.map((w) => `${name(w)} · ${w.kind || "wait"} · ${w.kind === "timer" ? `in ${fmtAge(w.leftS)}` : `open ${fmtAge(w.ageS)}`}`),
-  };
+  return { text: `${all.length} waits · next: ${cutNote(name(next))}${next.kind === "timer" ? ` in ${fmtAge(next.leftS)}` : ""}` };
 }
 
 /** The icon of a wait kind in the several-waits popover (an unknown kind gets the generic one). */
