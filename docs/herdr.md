@@ -296,7 +296,7 @@ snippet again and run `herdr server reload-config`; your own `config.toml` is ne
 ## Tokens
 
 All tokens come from the source `plugin:pi-foreman.sidebar`, with a 15 s TTL (60 s for `run --once`), refreshed
-every 5 s by the session or, for a pane it does not push, the daemon; values are at most 80 characters.
+by the session (a Python `push` once per token lifetime, a cached re-send every 10 s in between, one timer armed for the earliest of three deadlines, counted from the last Python start, the last report and the last stamp write, so an event that runs Python moves only the Python deadline; for any event timing, measured over a sweep of single events and event pairs with Python runs of 20 ms to 1.9 s: a disk change shows within 15 s plus the Python run time, the gap between reports stays at most 10 s plus the Python run time (about 12 s at 1.9 s, always below the 15 s TTL) and the stamp is rewritten from the cache every 5 s) or, for a pane it does not push, the daemon (`DAEMON_TTL_MS` 30 s TTL; a pane is reported when its tokens change, and an unchanged one again once its elapsed time plus two measured ticks would reach the TTL, so about every 20 s at a 5 s tick); values are at most 80 characters.
 
 | Token | Value |
 |---|---|
@@ -337,7 +337,7 @@ of staying blank.
 
 The Pi session publishes its own pane, so a spawn, a finished run or a state change shows within a fraction of a second
 instead of after the next poll. The composing stays in Python and the publishing is TypeScript: on run start and end, ask open and close, state change, its own asks,
-permission prompts and decisions, and every 5 s the session runs `python3 sidebar.py push --json --session <id> --pane <pane>`
+permission prompts and decisions, and once per 15 s token lifetime (counted from the last Python start; in between it re-sends the cached answer about every 10 s and rewrites the stamp every 5 s) the session runs `python3 sidebar.py push --json --session <id> --pane <pane>`
 (also `--symbols`, `--agent-dir`), which prints `{tokens, fm_hd_tpl, stamp, pane}` and reports nothing, and then sends
 `pane.report_metadata` over Herdr's socket itself (JSON lines; `HERDR_SOCKET_PATH`, else
 `<XDG_CONFIG_HOME or ~/.config>/herdr/herdr.sock`; source `plugin:pi-foreman.sidebar`, TTL 15 s). Only after a successful
@@ -365,9 +365,9 @@ A live session that works, waits on something external or runs a child shows den
 in the `ascii` set) in the state slot of `fm_hd`. The frame is
 `floor(epoch ms / 250) mod frames`, so every pane and the TUI show the same frame at the same time; the rate is bounded
 at 4 frames a second. Python composes the header with a `{spin}` slot (`fm_hd_tpl`); the TypeScript publisher swaps the
-current frame in and, every 250 ms while the session is neither blocked nor done and Python gave it a template, sends only
+current frame in and, every 600 ms (`SPIN_PUBLISH_MS`; the frame still follows the clock, a slower timer only skips frames) while the session is neither blocked nor done and Python gave it a template, sends only
 `fm_hd`. A session with no template (idle with no reason) does not tick. A long wait (a PR watch can run for hours) ticks
-like a working turn, so it sends `fm_hd` four times a second: that is the cost of showing a live wait. The timer stops
+like a working turn, so it sends `fm_hd` about twice a second: that is the cost of showing a live wait. The timer stops
 when the session is blocked or done, and at shutdown. Panes the daemon publishes keep the static header (see Header glyphs
 and colours). `ui.spinner: false` (in `foreman.json`)
 turns the animation off everywhere: static glyphs in the sidebar. See

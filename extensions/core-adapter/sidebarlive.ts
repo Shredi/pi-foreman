@@ -1,11 +1,17 @@
 // Herdr sidebar row pushed by the session itself (integrations/herdr/pi-foreman-sidebar/sidebar.py push).
 // Every LiveState event flushes the presence file and runs one `push` (one in flight, 250 ms apart, one
-// trailing push when requests arrived meanwhile); a 5 s timer keeps the 15 s token TTL alive. With a socket
+// trailing push when requests arrived meanwhile). The 15 s token TTL is kept alive by deadline scheduling, not by a fixed
+// interval: three timestamps (last Python start, last report, last stamp write) give three deadlines and ONE timer
+// is armed for the earliest, after every run, report, request and stamp write. Python is due TTL_MS after the last Python start (the disk is read once per token lifetime, so a
+// change shows within TTL_MS plus the Python run time, whenever the requests came); the cached answer is re-sent
+// REPUSH_MS after the last report (without a spawn); the stamp is rewritten from the cache every refresh interval. A request that runs Python
+// moves only the Python deadline, never the re-send or stamp deadline, so any request timing keeps: report gap <=
+// REPUSH_MS + the Python run time (the re-send waits for a Python run in flight), stamp gap ~ 5 s, <= 4 spawns a minute per idle session. With a socket
 // reporter the push runs as `push --json` and this file sends `pane.report_metadata` itself (only when the tokens
 // changed, or after 10 s), then writes the stamp; a failed report falls back to a plain `push` for that cycle.
 // The push is the one source of state and spinner: while `ui.spinner` is not false and the last push carried a
 // `{spin}` template (Python decides: the session works or has background work of its own, and no dialog or ask
-// waits for the owner) a 250 ms timer sends only `fm_hd` with the current spinner frame in place of `{spin}`. When
+// waits for the owner) a 600 ms timer (SPIN_PUBLISH_MS) sends only `fm_hd` with the current spinner frame in place of `{spin}`. When
 // the ticking stops the static `fm_hd` is sent again, so no frozen frame stays in the sidebar. session_shutdown stops the timers and runs `push --final` (the daemon takes the keys
 // over). Only with HERDR_ENV=1, HERDR_PANE_ID, mode tui, a Python interpreter, the sidebar.py file and a
 // LiveState for the session.
@@ -16,7 +22,7 @@ import os from "node:os";
 import path from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { LiveStateName } from "./livestate.ts";
-import { SPINNER_MS, spinnerFrame, symbolSet } from "./symbols.ts";
+import { spinnerFrame, symbolSet } from "./symbols.ts";
 
 export const SIDEBAR_SOURCE = "plugin:pi-foreman.sidebar";
 export const PUSH_GAP_MS = 250;
@@ -24,6 +30,10 @@ export const REFRESH_MS = 5000;
 export const TTL_MS = 15_000;
 /** An unchanged token set is sent again after this long (sidebar.py REPUSH_S). */
 export const REPUSH_MS = 10_000;
+/** The `fm_hd` spinner timer. The sidebar draws it with whatever frame the clock shows, so a slower timer only skips frames: 1.7 reports a second per working session, not 4. */
+export const SPIN_PUBLISH_MS = 600;
+/** Slack a test allows on top of the exact deadlines for a late timer. */
+export const FRESH_SLACK_MS = 250;
 
 type Env = Record<string, string | undefined>;
 
@@ -117,18 +127,31 @@ export interface SidebarDeps {
   refreshMs?: number;
 }
 
+interface PushJson {
+  tokens?: Tokens;
+  fm_hd_tpl?: unknown;
+  stamp?: unknown;
+  pane?: unknown;
+}
+
 export class SidebarLive {
   private readonly d: SidebarDeps;
   private inflight = false;
   private pending = false;
   private stopped = false;
   private lastStart = 0;
+  /** `now()` of the last Python start, the last report and the last stamp write (the three deadlines count from them). */
+  private lastPyStart = -Infinity;
+  private lastSentAt = -Infinity;
+  private lastStampAt = -Infinity;
   private gapTimer: ReturnType<typeof setTimeout> | null = null;
-  private refresh: ReturnType<typeof setInterval> | null = null;
+  /** The one deadline timer. */
+  private timer: ReturnType<typeof setTimeout> | null = null;
   private spin: ReturnType<typeof setInterval> | null = null;
   private tpl: string | null = null;
   private lastSent: string | null = null;
-  private lastSentAt = 0;
+  /** The last `push --json` answer: the 10 s repush re-sends it instead of spawning Python. */
+  private cached: { j: PushJson; at: number } | null = null;
   /** A spinner frame is what the sidebar shows in `fm_hd` now (the static header must be sent to replace it). */
   private framed = false;
 
@@ -142,9 +165,67 @@ export class SidebarLive {
   }
 
   start(): void {
-    this.refresh = setInterval(() => this.request(), this.d.refreshMs ?? REFRESH_MS);
-    this.refresh.unref?.();
     this.request();
+  }
+
+  private stampMs(): number {
+    return this.d.refreshMs ?? REFRESH_MS;
+  }
+
+  private cachedSend(): boolean {
+    return !!this.d.report && !!this.cached && this.now() <= this.cached.at + TTL_MS;
+  }
+
+  /** Next stamp write: every refresh interval, and one last at the cache's end (the answer stops being stamped after TTL_MS, so the daemon takes over). */
+  private stampDue(): number {
+    const next = this.lastStampAt + this.stampMs();
+    const end = this.cached!.at + TTL_MS;
+    return this.lastStampAt < end ? Math.min(next, end) : next;
+  }
+
+  /** Python is due TTL_MS after its last start (the refresh interval in plain-push mode, where the push itself reports, or without an answer). */
+  private pyDue(): number {
+    return this.lastPyStart + (this.cachedSend() ? TTL_MS : this.stampMs());
+  }
+
+  /** One timer for the earliest of the stamp, re-send and Python deadlines (the last two only while nothing is in flight or queued). */
+  private arm(): void {
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = null;
+    if (this.stopped) return;
+    let due = Infinity;
+    if (this.cachedSend()) due = this.stampDue();
+    if (!this.inflight && !this.pending && !this.gapTimer) {
+      due = Math.min(due, this.pyDue());
+      if (this.cachedSend()) due = Math.min(due, this.lastSentAt + REPUSH_MS);
+    }
+    if (due === Infinity) return;
+    this.timer = setTimeout(() => this.wake(), Math.max(0, due - this.now()));
+    this.timer.unref?.();
+  }
+
+  private wake(): void {
+    this.timer = null;
+    if (this.stopped) return;
+    const now = this.now();
+    if (this.cachedSend() && now >= this.stampDue()) this.writeStampFrom(this.cached!.j);
+    if (!this.inflight && !this.pending && !this.gapTimer) {
+      if (now >= this.pyDue()) this.request();
+      else if (this.cachedSend() && now >= this.lastSentAt + REPUSH_MS) {
+        this.inflight = true;
+        void this.publishJson(this.cached!.j, false, true).then(
+          () => this.settle(),
+          () => this.settle(),
+        );
+      }
+    }
+    this.arm();
+  }
+
+  private settle(): void {
+    this.inflight = false;
+    if (!this.stopped && this.pending) this.request();
+    this.arm();
   }
 
   /** Any trigger: push now, or after the gap / the push in flight. */
@@ -173,8 +254,10 @@ export class SidebarLive {
 
   private run(): void {
     this.lastStart = Date.now();
+    this.lastPyStart = this.now();
     this.inflight = true;
     this.pending = false;
+    this.arm();
     try {
       this.d.flush();
     } catch {
@@ -187,6 +270,7 @@ export class SidebarLive {
       this.inflight = false;
       if (this.stopped) return;
       if (this.pending) this.request();
+      this.arm();
     };
     try {
       if (!this.d.report) return this.d.push(this.args(), () => done());
@@ -212,40 +296,57 @@ export class SidebarLive {
 
   /** `push --json` output -> socket report -> stamp. Anything unusable or a failed report falls back to a plain push. */
   private async publish(out: string | undefined): Promise<void> {
-    let j: { tokens?: Tokens; fm_hd_tpl?: unknown; stamp?: unknown; pane?: unknown };
+    let j: PushJson;
     try {
       j = JSON.parse((out ?? "").trim());
     } catch {
+      this.cached = null;
       return this.fallback();
     }
-    if (!j || typeof j !== "object") return this.fallback();
-    if (this.stopped || !j.tokens) return; // stopped, or another session owns the pane: nothing to publish
-    const tokens = j.tokens;
+    if (!j || typeof j !== "object") {
+      this.cached = null;
+      return this.fallback();
+    }
+    if (this.stopped || !j.tokens) {
+      this.cached = null;
+      return; // stopped, or another session owns the pane: nothing to publish
+    }
+    this.cached = { j, at: this.now() };
+    return this.publishJson(j, true);
+  }
+
+  private async publishJson(j: PushJson, fresh: boolean, due = false): Promise<void> {
+    const tokens = j.tokens!;
     this.tpl = typeof j.fm_hd_tpl === "string" ? j.fm_hd_tpl : null;
     const raw = JSON.stringify(tokens);
     const t = this.now();
-    if (raw !== this.lastSent || t - this.lastSentAt >= REPUSH_MS || (this.framed && !this.animating())) {
+    if (raw !== this.lastSent || due || t - this.lastSentAt >= REPUSH_MS || (this.framed && !this.animating())) {
       const ticks = this.animating() && !!this.tpl;
       const sent = ticks ? { ...tokens, fm_hd: this.tpl!.replace("{spin}", this.frame()) } : tokens;
       try {
         await this.d.report!(sent);
       } catch {
         this.lastSent = null;
-        return this.fallback();
+        this.cached = null;
+        return fresh ? this.fallback() : this.request();
       }
       if (this.stopped) return; // the final push owns the row now
       this.framed = ticks;
       this.lastSent = raw;
       this.lastSentAt = t;
     }
-    if (typeof j.stamp === "string" && typeof j.pane === "string") {
-      try {
-        (this.d.writeStamp ?? writeStampAtomic)(j.stamp, j.pane);
-      } catch {
-        // the daemon keeps the pane covered
-      }
-    }
+    this.writeStampFrom(j);
     this.syncSpin();
+  }
+
+  private writeStampFrom(j: PushJson): void {
+    this.lastStampAt = this.now();
+    if (typeof j.stamp !== "string" || typeof j.pane !== "string") return;
+    try {
+      (this.d.writeStamp ?? writeStampAtomic)(j.stamp, j.pane);
+    } catch {
+      // the daemon keeps the pane covered
+    }
   }
 
   private fallback(): Promise<void> {
@@ -259,7 +360,7 @@ export class SidebarLive {
     });
   }
 
-  /** The 250 ms `fm_hd` timer runs only while the header template has a spinner slot and the session works. */
+  /** The `fm_hd` timer (SPIN_PUBLISH_MS) runs only while the header template has a spinner slot and the session works. */
   private syncSpin(): void {
     if (this.stopped || !this.animating()) {
       this.stopSpin();
@@ -270,7 +371,7 @@ export class SidebarLive {
       if (this.stopped || !this.animating() || !this.tpl) return this.stopSpin();
       this.framed = true;
       this.d.report!({ fm_hd: this.tpl.replace("{spin}", this.frame()) }).catch(() => {});
-    }, this.d.tickMs ?? SPINNER_MS);
+    }, this.d.tickMs ?? SPIN_PUBLISH_MS);
     this.spin.unref?.();
   }
 
@@ -283,9 +384,9 @@ export class SidebarLive {
   stop(): void {
     if (this.stopped) return;
     this.stopped = true;
-    if (this.refresh) clearInterval(this.refresh);
+    if (this.timer) clearTimeout(this.timer);
     if (this.gapTimer) clearTimeout(this.gapTimer);
-    this.refresh = this.gapTimer = null;
+    this.timer = this.gapTimer = null;
     this.stopSpin();
     try {
       this.d.finish();
