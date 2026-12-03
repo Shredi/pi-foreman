@@ -36,9 +36,9 @@ test("review facts: the newest record FAIL is work in progress even with an olde
   assert.equal(reviewFactsOf([rec(), rec({ verdict: "fail" })], H, false, false), "wip");
 });
 
-test("review facts: an item PASS after a [pre-pr] PASS, with work in between, does not make it ready", () => {
-  // the work in between: revised was set; the later item PASS clears it, but the newest record is not a [pre-pr] PASS
-  assert.equal(reviewFactsOf([rec(), rec({ occasion: "item" })], H, false, false), "unreviewed");
+test("review facts: a later item PASS on the head keeps a standing [pre-pr] PASS ready; revised work in the session is still work in progress", () => {
+  // the item PASS on the same head does not end the standing [pre-pr] PASS; revised (work in the session) still holds it as wip
+  assert.equal(reviewFactsOf([rec(), rec({ occasion: "item" })], H, false, false), "ok");
   assert.equal(reviewFactsOf([rec(), rec({ occasion: "item" })], H, true, false), "wip");
 });
 

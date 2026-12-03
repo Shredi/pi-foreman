@@ -1,6 +1,6 @@
 // The readiness rule of a pull request (docs/review.md), one pure function over recorded facts, none set by hand:
-//   review facts (reviewFactsForHead): the newest code review recorded for the host's head is a `[pre-pr]` PASS and the head was not sent back;
-//     a FAIL on the head or a send-back is work in progress, anything else is not reviewed;
+//   review facts (reviewFactsForHead): a standing `[pre-pr]` PASS on the host's head with no FAIL after it, and the head was not sent back
+//     (a later item or second-opinion PASS does not end readiness); a FAIL after that PASS or a send-back is work in progress; no such PASS is not reviewed;
 //   checks: every gating check finished green (the watch's settle rule), or no checks confirmed;
 //   the host says mergeable and the merge state is not behind, dirty, unknown (blocked and draft only keep it from being ready).
 // The result drives the report line (prwatch.ts) and the draft target (a PR leaves draft once a `[pre-pr]` PASS stands on its head, even while checks run; it goes back on wip or unreviewed).
@@ -12,12 +12,16 @@ export type Readiness = "wip" | "running" | "red" | "unreviewed" | "ready";
 
 /**
  * The review facts for the host's `head`. `revised`: work started after the last verdict (the review gate entries of `reviewgates.ts`, read combined); `sentBack`: the parent sent the
- * work back (phase B sets it; false until then). Plan reviews never count.
+ * work back (phase B sets it; false until then). Plan reviews never count. "ok" when the last `[pre-pr]` PASS on `head` stands: no FAIL (any occasion) is recorded after it;
+ * a later item or second-opinion PASS does not end it. A newest code review that is a FAIL, a revision or a send-back is "wip"; no such PASS on `head` is "unreviewed".
  */
 export function reviewFactsOf(records: readonly ReviewRecord[], head: string, revised: boolean, sentBack: boolean): ReviewFacts {
-  const newest = records.findLast((r) => r.kind !== "plan");
-  if (revised || sentBack || newest?.verdict === "fail") return "wip";
-  return newest && newest.verdict === "pass" && newest.occasion === "pre-pr" && head !== "" && newest.head === head ? "ok" : "unreviewed";
+  const code = records.filter((r) => r.kind !== "plan");
+  if (revised || sentBack || code.at(-1)?.verdict === "fail") return "wip";
+  if (head === "") return "unreviewed";
+  const at = code.findLastIndex((r) => r.verdict === "pass" && r.occasion === "pre-pr" && r.head === head);
+  if (at < 0) return "unreviewed";
+  return code.slice(at + 1).some((r) => r.verdict === "fail") ? "wip" : "ok";
 }
 
 /**

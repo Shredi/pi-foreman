@@ -37,9 +37,36 @@ test("helper: a new head without a [pre-pr] PASS is not reviewed; an empty head 
   assert.deepEqual(ruleFor(reviewFactsForHead([rec()], G, [])), { result: "unreviewed", draft: true });
 });
 
-test("helper: an item PASS on the head is not enough, also after a [pre-pr] PASS", () => {
+test("helper: an item PASS on the head is not enough on its own", () => {
   assert.equal(reviewFactsForHead([rec({ occasion: "item" })], H, []), "unreviewed");
-  assert.equal(reviewFactsForHead([rec(), rec({ occasion: "item" })], H, []), "unreviewed");
+});
+
+test("helper: a later item PASS on the same head keeps the standing [pre-pr] PASS: ok and ready", () => {
+  const facts = reviewFactsForHead([rec(), rec({ occasion: "item" })], H, []);
+  assert.equal(facts, "ok");
+  assert.deepEqual(ruleFor(facts), { result: "ready", draft: false });
+});
+
+test("helper: a [pre-pr] FAIL after the PASS on the head is work in progress (draft)", () => {
+  const facts = reviewFactsForHead([rec(), rec({ verdict: "fail" })], H, []);
+  assert.equal(facts, "wip");
+  assert.deepEqual(ruleFor(facts), { result: "wip", draft: true });
+});
+
+test("helper: an item FAIL after the PASS on the head is work in progress too", () => {
+  const facts = reviewFactsForHead([rec(), rec({ occasion: "item", verdict: "fail" })], H, []);
+  assert.equal(facts, "wip");
+  assert.deepEqual(ruleFor(facts), { result: "wip", draft: true });
+});
+
+test("helper: a new [pre-pr] PASS after a FAIL on the head stands again: ok", () => {
+  assert.equal(reviewFactsForHead([rec(), rec({ occasion: "item", verdict: "fail" }), rec()], H, []), "ok");
+});
+
+test("helper: a new head after a [pre-pr] PASS on the old head is unreviewed (draft)", () => {
+  const facts = reviewFactsForHead([rec(), rec({ occasion: "item" })], G, []);
+  assert.equal(facts, "unreviewed");
+  assert.deepEqual(ruleFor(facts), { result: "unreviewed", draft: true });
 });
 
 test("helper: a FAIL after the PASS on the same head is work in progress (back to draft)", () => {

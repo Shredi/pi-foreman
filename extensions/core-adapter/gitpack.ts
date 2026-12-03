@@ -779,7 +779,7 @@ async function askDraft(s: PrPackSession, ctx: ExtensionContext, dir?: string): 
 }
 
 /** The report line of a draft PR the watch manages: the condition is the readiness rule (prready.ts) and needs a tracker report. */
-const DRAFT_MANAGED = "the PR is a draft: the watch takes it out of draft once the PR tracker reports it and a `[pre-pr]` reviewer PASS is the newest code review on its head, even while its checks run; it does not while the host says it is not mergeable or the merge state is dirty or unknown, and failing checks change nothing";
+const DRAFT_MANAGED = "the PR is a draft: the watch takes it out of draft once the PR tracker reports it and a `[pre-pr]` reviewer PASS stands on its head (no FAIL after it), even while its checks run; it does not while the host says it is not mergeable or the merge state is dirty or unknown, and failing checks change nothing";
 
 /** The report line of a PR opened with holdDraft. */
 const DRAFT_HELD = "the PR is a draft and stays one (holdDraft): the watch reports CI and comments but never changes its draft state: take it out of draft by hand";
