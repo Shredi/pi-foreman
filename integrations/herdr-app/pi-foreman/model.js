@@ -971,6 +971,27 @@ export function waitSummary(waits) {
   };
 }
 
+/** The icon of a wait kind in the several-waits popover (an unknown kind gets the generic one). */
+const WAIT_ICONS = { timer: "⏱", ci: "⚙", child: "⑂", pid: "▶", file: "▤" };
+
+/** The several-waits row as data for the herdr-app view: `null` for none or one wait (that row stays the plain line).
+ *  `{count, pill, note, left, items}`: `pill` is `N waits`, `note` the note of the soonest (the view truncates it), `left` its time left ("" without an end),
+ *  `items` one `{icon, kind, note, time, soonest, dim}` per wait in the sorted order; `time` is `in <left>` for a timer, `open <age>` otherwise
+ *  (`dim`: no end); only the first item is `soonest`. Wording and order come from waitSummary's sort. */
+export function waitView(waits) {
+  const all = sortWaits(waits);
+  if (all.length < 2) return null;
+  const name = (w) => w.note || w.kind;
+  const [next] = all;
+  return {
+    count: all.length, pill: `${all.length} waits`, note: name(next), left: next.kind === "timer" ? fmtAge(next.leftS) : "",
+    items: all.map((w, i) => ({
+      icon: WAIT_ICONS[w.kind] ?? "◦", kind: w.kind || "wait", note: name(w),
+      time: w.kind === "timer" ? `in ${fmtAge(w.leftS)}` : `open ${fmtAge(w.ageS)}`, soonest: i === 0, dim: w.kind !== "timer",
+    })),
+  };
+}
+
 function waitText(node) {
   const t = waitSummary(node.waits).text;
   return t ? `wait: ${t}` : "";
@@ -1261,8 +1282,8 @@ export function detailLine(node, recs = []) {
   if (!isObj(node)) return { text: "", blocked: false };
   const ask = askText(node);
   const text = ask || bgText(node, recs) || waitText(node);
-  const tip = text.startsWith("wait: ") ? waitSummary(node.waits).lines.join("\n") : ""; // the hover of the several-waits row
-  return { text, blocked: Boolean(ask), ...(tip ? { tip } : {}) };
+  const view = text.startsWith("wait: ") ? waitView(node.waits) : null; // the several-waits row: pill, next note, time, popover list
+  return { text, blocked: Boolean(ask), ...(view ? { waits: view } : {}) };
 }
 
 /** Tree of one session: its own agents and its child sessions are siblings, each child session carrying its own agents and
