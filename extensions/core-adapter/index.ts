@@ -102,6 +102,7 @@ import { GitDriftWatch, mainNeedsGitGuard, patchForemanGitEnv, safeOpDriftPrefli
 import { ClaudeConfigWatch } from "./claudedrift.ts";
 import { boundLedger, ensureSessionMarker, isLedgerTarget, markerPath } from "./marker.ts";
 import { filler, fromJsonText } from "./jsontext.ts";
+import { checkParts, checkWorkCall, MAX_PARTS, partsLine, partsTaskLine, PART_STATUSES, writePartsFile, writeWork, WORK_TOOL } from "./worktool.ts";
 import { allowedItems, checkVerdictCall, consumeRecord, failedItemIds, FINDING_CLASSES, FINDING_KINDS, ITEM_RESULTS, itemIdOf, launchItemsLine, launchItemsOf, MAX_SUITES, PRE_PR_SUITES_LINE, SUITE_COMMAND_MAX, SUITE_RESULTS, makeRecordDir, MAX_FINDINGS, MAX_ITEMS, noToolRecord, parseItemsField, readConsumed, readContextUse, readItemsSidecar, readRecordFile, recordDir, recordOf, recordSessionDir, sweepRecords, VERDICT_FILE, VERDICT_REMINDER, VERDICT_TOOL, VERDICT_VALUES, writeContextUse, writeItemsSidecar, writeRecord, type ItemId, type VerdictItem, type VerdictRecord } from "./verdict.ts";
 import { extendSubagentDeclaration } from "./launchschema.ts";
 import { ITEM_LINE_MAX, absent, applyVariants, findItemByText, isLedgerOnlyCommand, isPermissionDeny, itemLineLength, itemLineRefusal, LEDGER_TOOL, LEDGER_TOOL_ACTIONS, ledgerHelperMode, ledgerInitContent, marksVerifierCommand, mentionsLedger, planLedgerCall, planLedgerInit, retryLedgerRun, rewriteItemText, withVItem } from "./ledgercall.ts";
@@ -173,7 +174,7 @@ import { highestRework } from "./rework.ts";
 import { LIVE_DEAD_MS, LiveState, intercomIdOf, labelOfHandoff, liveDir, prWatchWait } from "./livestate.ts";
 import { PaneResume, RESTART_MESSAGE_TYPE, signalEnded, taskEndedCheck } from "./paneresume.ts";
 import { readLiveRecord, readResumeSetting } from "./paneresume-core.ts";
-import { OWNER_TEXT_POINTS, ownerFactsLines, ownerFormHints, ownerSectionIssues, ownerSummary, planFormIssues, prefixQuestions, projectNameOf, questionHint, questionPrefix } from "./ownertext.ts";
+import { OWNER_TEXT_POINTS, ownerFactsLines, ownerFormHints, ownerSectionIssues, ownerSummary, PLAN_REQUIRED_HEADINGS, planFormIssues, prefixQuestions, projectNameOf, questionHint, questionPrefix } from "./ownertext.ts";
 import { isPlanNotice, NOTE_MAX_BYTES, NOTE_TITLE_MAX, planPageLineOf, planPageLineServed, planPageOutcome, Show, SHOW_TOOL, showOffReason } from "./show.ts";
 import { pageLinks } from "./pagelinks.ts";
 import { cleanDialogText, shapedConfirm, shapedSelect } from "./ownerdialog.ts";
@@ -343,6 +344,8 @@ interface LedgerRoute {
   paths: (string | null)[];
   cited: string[][];
   review?: { launch: string; items: ItemId[]; occasion: Occasion; shadow: boolean; failed?: boolean; attach?: AttachRef[] };
+  /** A builder launch with `parts` (worktool.ts): the launch (its record folder is derived) and the part count the run end is checked against; survives a reload. */
+  parts?: { launch: string; count: number };
 }
 
 interface Session {
@@ -554,6 +557,8 @@ interface Session {
   reviewRecords: Map<string, VerdictRecord | null>;
   /** Foreman only: review runs whose verdict record the parent rejected, with the reason code (the gate entries carry it on, persisted). */
   rejectedRecords: Map<string, string>;
+  /** Run id -> the open part check of its run end (null = all parts done), read once from the launch's record folder (worktool.ts). */
+  partChecks: Map<string, string | null>;
   /** Foreman only: the ledger each agent entry of a launch named by path (ledgerpath.ts; null = none, the bound ledger) with the items it cites, by tool call, then by run id; the run records come back from the session entries after a reload. */
   ledgerByCall: Map<string, LedgerRoute>;
   ledgerByRun: Map<string, LedgerRoute>;
@@ -1283,6 +1288,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       reviewMarked: new Set(),
       reviewRecords: new Map(),
       rejectedRecords: new Map(),
+      partChecks: new Map(),
       ledgerByCall: new Map(),
       ledgerByRun: new Map(),
       passSnaps: {},
@@ -1820,6 +1826,22 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     return record;
   }
 
+  /**
+   * The open part check of run `runId` (worktool.ts), read once from the record folder of the run's route and cached: the numbers not done, `no part report`
+   * or `part check lost`; null when every part is done, or the run's launch named no parts. The folder and `parts.json` of a route that names parts must be
+   * readable, else the check is lost (stuck), never silently off.
+   */
+  function partCheckOf(s: Session, runId: string): string | null {
+    if (s.partChecks.has(runId)) return s.partChecks.get(runId) ?? null;
+    const route = s.ledgerByRun.get(runId)?.parts;
+    if (!route) return null;
+    const r = checkParts(recordDir(s.agentDir, s.id, route.launch), route.launch, route.count, runId);
+    const open = "open" in r ? r.open : null;
+    capSet(s.partChecks, runId, open);
+    if (open) s.trace?.emit({ event: "parts_not_done", runId, open });
+    return open;
+  }
+
   /** A review run that did not complete gives no record, for the notice path too: null is cached and the route (persisted, so a reload knows) says `failed`. */
   function failedReviewRun(s: Session, runId: string): void {
     capSet(s.reviewRecords, runId, null);
@@ -2034,10 +2056,17 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     return { launch: r.launch, items: items as ItemId[], occasion: r.occasion as Occasion, shadow: r.shadow === true, ...(r.failed === true ? { failed: true } : {}), ...(attach ? { attach } : {}) };
   }
 
+  /** The `parts` part of a route entry read back from a session file; undefined when it is not well formed. */
+  function partsRouteOf(raw: unknown): LedgerRoute["parts"] {
+    if (!raw || typeof raw !== "object") return undefined;
+    const r = raw as { launch?: unknown; count?: unknown };
+    return typeof r.launch === "string" && r.launch && typeof r.count === "number" && Number.isInteger(r.count) && r.count >= 1 && r.count <= MAX_PARTS ? { launch: r.launch, count: r.count } : undefined;
+  }
+
   /** The route of a run into the session file (so it survives a reload); a session file that is not writable keeps it in memory only. */
   function persistRoute(runId: string, route: LedgerRoute): void {
     try {
-      pi.appendEntry(LEDGER_ROUTE_ENTRY, { v: 1, run: runId, paths: route.paths, cited: route.cited, ...(route.review ? { review: route.review } : {}) });
+      pi.appendEntry(LEDGER_ROUTE_ENTRY, { v: 1, run: runId, paths: route.paths, cited: route.cited, ...(route.review ? { review: route.review } : {}), ...(route.parts ? { parts: route.parts } : {}) });
     } catch {
       // the session file is not writable now: the route stays in memory
     }
@@ -2047,12 +2076,12 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   function restoreLedgerRoutes(s: Session, ctx: ExtensionContext): void {
     if (s.isChild) return;
     for (const raw of (ctx.sessionManager.getBranch?.() ?? []) as unknown[]) {
-      const e = raw as { type?: unknown; customType?: unknown; data?: { v?: unknown; run?: unknown; paths?: unknown; cited?: unknown; review?: unknown } } | null;
+      const e = raw as { type?: unknown; customType?: unknown; data?: { v?: unknown; run?: unknown; paths?: unknown; cited?: unknown; review?: unknown; parts?: unknown } } | null;
       if (!e || e.type !== "custom" || e.customType !== LEDGER_ROUTE_ENTRY || !e.data || e.data.v !== 1) continue;
-      const { run, paths, cited, review } = e.data;
+      const { run, paths, cited, review, parts } = e.data;
       if (typeof run !== "string" || !Array.isArray(paths) || !Array.isArray(cited) || cited.length !== paths.length) continue;
       if (!paths.every((p) => p === null || typeof p === "string") || !cited.every((c) => Array.isArray(c) && c.every((x) => typeof x === "string"))) continue;
-      capSet(s.ledgerByRun, run, { paths: paths as (string | null)[], cited: cited as string[][], ...(reviewRouteOf(review) ? { review: reviewRouteOf(review) } : {}) });
+      capSet(s.ledgerByRun, run, { paths: paths as (string | null)[], cited: cited as string[][], ...(reviewRouteOf(review) ? { review: reviewRouteOf(review) } : {}), ...(partsRouteOf(parts) ? { parts: partsRouteOf(parts) } : {}) });
     }
   }
 
@@ -3739,6 +3768,12 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
             persistCeremonyState(s);
           }
         }
+        // the part report of a builder launch with `parts` (worktool.ts): read once here, also for a run launched before a reload (its route says so)
+        // the foreman sees an open check as its own message beside the completion notice (detached and block launches alike, at every rung; append-only, no system text)
+        if (typeof runId === "string" && !s.isChild) {
+          const partsOpen = partCheckOf(s, runId);
+          if (partsOpen) pi.sendMessage({ customType: "pi-foreman-parts-not-done", content: `pi-foreman: run ${runId.slice(0, 8)} (builder) ${partsLine(partsOpen)}`, display: true }, { triggerTurn: false });
+        }
         // a review run launched before a reload (restored route, no launched roles) that ends not completed: its record is ignored too (T7)
         if (typeof runId === "string" && !s.isChild && !s.launchedRoles.has(runId) && s.ledgerByRun.get(runId)?.review) {
           const status = runEndOf(data)?.status;
@@ -3753,7 +3788,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         }
         if (typeof runId === "string" && s.launchedRoles.has(runId)) {
           const ended = runEndOf(data);
-          s.ladder.onRunEnd(ended);
+          s.ladder.onRunEnd(ended, s.isChild ? null : partCheckOf(s, runId));
           // policy_block (launchwait.ts): the stop record; the run is not climb-eligible and the harness never relaunches it.
           if (ended?.policyBlock && !s.isChild) s.trace?.emit({ event: "child_policy_block", role: ended.role ?? (s.launchedRoles.get(runId) ?? [])[0] ?? "?", runId, kind: "policy_block", outcome: ended.status, exit: ended.status === "completed" ? 0 : 1, decision: "stopped" });
           // repeat_refusal (launchwait.ts, R12 item 4): the child stopped itself after the same refusal twice; the same family, the parent's stop record
@@ -4748,7 +4783,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       let folderNote = "";
       let primaryBuilder = false;
       let launchMcp: string[] | undefined;
-      let launchFlags: { reads?: number; install?: boolean } = {};
+      let launchFlags: { reads?: number; install?: boolean; parts?: number } = {};
       let takenOccasions = new Map<Record<string, unknown>, LaunchOccasion>();
       let takenItems = new Map<Record<string, unknown>, unknown>();
       let takenAttach = new Map<Record<string, unknown>, unknown>();
@@ -4835,6 +4870,10 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         if (flags.error && !s.isChild && actionOf(input) === null) {
           s.trace?.emit({ event: "launch_refused", reason: "launch_flag_invalid", tier: s.ceremony.tier, ...launchDeny(input) });
           return { block: true, reason: flags.error };
+        }
+        if (flags.partsError && !s.isChild && actionOf(input) === null) {
+          s.trace?.emit({ event: "launch_refused", reason: "parts_single_only", tier: s.ceremony.tier, ...launchDeny(input) });
+          return { block: true, reason: flags.partsError };
         }
         if (flags.occasionError && !s.isChild && actionOf(input) === null) {
           s.trace?.emit({ event: "review_occasion_unknown" });
@@ -5126,7 +5165,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           for (const [e, occ] of occasions) {
             if (occ !== "plan-review" || typeof e.agent !== "string" || !REVIEW_ROLES.includes(e.agent)) continue;
             for (const rp of readPlansOnce(planPathsOf(planReviewFiles(strOf(e.task), null), editModeOfSession(s).scratchDir), planOptsAt(s, ctx, hsDirOf(ctx, input, e)))) {
-              const issues = planFormIssues(rp.plan.markdown, {});
+              const issues = planFormIssues(rp.plan.markdown, { requiredHeadings: PLAN_REQUIRED_HEADINGS });
               if (issues.length > 0) faults.push(`${rp.raw}: ${issues.join("; ")}`);
               const why = copyStale(rp.plan);
               if (why) stale.push(`${rp.raw}: ${why}`);
@@ -5138,7 +5177,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           }
           if (faults.length > 0) {
             s.trace?.emit({ event: "launch_refused", reason: "plan_form", tier: s.ceremony.tier, ...launchDeny(input) });
-            return { block: true, reason: `pi-foreman: reviewer launch refused [plan_form]: the plan form is wrong (${faults.join(" | ")}). Fix the plan and launch again: the first ## section must be a non-empty ## Summary (## For the owner is still accepted); no reviewer was started.` };
+            return { block: true, reason: `pi-foreman: reviewer launch refused [plan_form]: the plan form is wrong (${faults.join(" | ")}). Fix the plan and launch again: the first ## section must be a non-empty ## Summary (## For the owner is still accepted), and the plan needs a ## Where this belongs section after it (the long-term layer of the change and the alternatives); no reviewer was started.` };
           }
         }
         // Lane 3c: budget guard on the summed estimate (foreman + all runs); 3e: review cap and item-only re-review.
@@ -5636,6 +5675,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         }
         // every review task of a single launch ends with the ids review_verdict takes (the set the tool and the binding use), after the facts the plan review added
         if (actionOf(input) === null && launchEntries(input).length === 1) for (const e of agentEntries) if (REVIEW_ROLES.includes(e.agent as string) && typeof e.task === "string") e.task = `${e.task.replace(/\s+$/, "")}\n\n${occasions.get(e) === "pre-pr" ? `${PRE_PR_SUITES_LINE}\n\n` : ""}${launchItemsLine(allowedItems(verdictItems.get(e), hsLaunch !== null))}\n`;
+        // a builder launch with `parts` tells the builder so (the role file asks for the part report only on this line)
+        if (actionOf(input) === null && launchFlags.parts && launchEntries(input).length === 1) for (const e of agentEntries) if (e.agent === "builder" && typeof e.task === "string") e.task = partsTaskLine(launchFlags.parts) + e.task;
         // R26 item 3: a reviewer launched after an open FAIL of its own checkout names the head that FAIL reviewed (its record's head lands in reviewSync); a FAIL of another checkout never counts
         await resolveCheckouts();
         if (agentEntries.some((e) => s.mem.failOpen(checkoutOfEntry(e)))) await s.reviewSync;
@@ -6485,7 +6526,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   /** The launch a run of this session belongs to: the live mapping, else the route entry of a review launch (it survives a reload or a session restart). */
   const launchOfRun = (s: Session, runId: string): string | undefined => {
     const inc = s.hs.incomplete();
-    return parkFor(s).launchFor(runId) ?? s.ledgerByRun.get(runId)?.review?.launch ?? (inc?.runId === runId ? inc.launch : undefined); // the incomplete high-stakes run keeps its launch in the persisted state
+    return parkFor(s).launchFor(runId) ?? s.ledgerByRun.get(runId)?.review?.launch ?? s.ledgerByRun.get(runId)?.parts?.launch ?? (inc?.runId === runId ? inc.launch : undefined); // the incomplete high-stakes run keeps its launch in the persisted state
   };
 
   /**
@@ -6514,9 +6555,13 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   function resumeVerdictDir(s: Session, input: Record<string, unknown>): void {
     const target = resumeTarget(input);
     const launch = target ? launchOfRun(s, target) : undefined;
-    if (!launch || !(s.launches.get(launch)?.verdictDir || s.ledgerByRun.get(target ?? "")?.review)) return;
+    const bound = s.launches.get(launch ?? "");
+    if (!launch || !(bound?.verdictDir || bound?.workDir || s.ledgerByRun.get(target ?? "")?.review || s.ledgerByRun.get(target ?? "")?.parts)) return;
     try {
-      makeRecordDir(recordDir(s.agentDir, s.id, launch));
+      const dir = recordDir(s.agentDir, s.id, launch);
+      makeRecordDir(dir);
+      const count = bound?.parts ?? s.ledgerByRun.get(target ?? "")?.parts?.count;
+      if (count) writePartsFile(dir, launch, count); // the resumed run is checked against the same parts
     } catch {
       // the child's tool refuses without a folder
     }
@@ -6543,7 +6588,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     return launch ? resumeScratch(s, launch) : null;
   }
 
-  function recordLaunchUsage(s: Session, ctx: ExtensionContext, input: Record<string, unknown>, toolCallId: string, kind?: LaunchKind, ladder?: LadderLimits, mcp?: string[], flags?: { reads?: number; install?: boolean; highStakes?: boolean; verdictItems?: ItemId[]; resumeItems?: ItemId[] }): LaunchBinding | null {
+  function recordLaunchUsage(s: Session, ctx: ExtensionContext, input: Record<string, unknown>, toolCallId: string, kind?: LaunchKind, ladder?: LadderLimits, mcp?: string[], flags?: { reads?: number; install?: boolean; parts?: number; highStakes?: boolean; verdictItems?: ItemId[]; resumeItems?: ItemId[] }): LaunchBinding | null {
     if (actionOf(input) === "resume") resumeAskDir(s, ctx, input, toolCallId);
     if (actionOf(input) === "resume" && !s.isChild) {
       resumeVerdictDir(s, input);
@@ -6590,6 +6635,18 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         else b.items = [];
       } catch {
         s.trace?.emit({ event: "review_record_dir_failed" });
+      }
+    }
+    if (!s.isChild && flags?.parts && role === "builder" && actionOf(input) !== "resume") {
+      // the part report's record folder (worktool.ts): `parts.json` is written now; the count stays on the binding and in the route even when the folder cannot be made, so the run end finds the check lost
+      b.parts = flags.parts;
+      const dir = recordDir(s.agentDir, s.id, b.launchId);
+      try {
+        makeRecordDir(dir);
+        writePartsFile(dir, b.launchId, flags.parts);
+        b.workDir = dir;
+      } catch {
+        s.trace?.emit({ event: "work_record_dir_failed" });
       }
     }
     if (input.worktree === true) b.worktree = true; // ceremony-fixes-2: the child's cwd is an isolation worktree
@@ -6704,8 +6761,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       else {
         // a write in the tool batch of a still-open [plan-review] launch (also one nested in a codemode call): the reviewer reads these bytes
         owner.planReviews.refreshLaunch(written.plan.path, written.plan.hash, written.plan.markdown, owner.launchBatch.generation);
-        const issues = planFormIssues(written.plan.markdown, {});
-        if (issues.length > 0) planFormNote = `pi-foreman: the plan form is wrong (${issues.join("; ")}). Fix it now; a [plan-review] launch is refused until it is fixed. The first ## section must be a non-empty ## Summary (## For the owner is still accepted).`;
+        const issues = planFormIssues(written.plan.markdown, { requiredHeadings: PLAN_REQUIRED_HEADINGS });
+        if (issues.length > 0) planFormNote = `pi-foreman: the plan form is wrong (${issues.join("; ")}). Fix it now; a [plan-review] launch is refused until it is fixed. The first ## section must be a non-empty ## Summary (## For the owner is still accepted), followed by a ## Where this belongs section.`;
         if (written.plan.kind === "html" && typeof wrotePath === "string" && wrotePath.endsWith(".md")) planFormNote = `pi-foreman: plan-${written.plan.topic}.md is generated from plan-${written.plan.topic}.html; edit the page, not the copy. The copy was written again from the page.${planFormNote ? `\n${planFormNote}` : ""}`;
         // jargon in the Summary is advice on its own line, never a form fault and never a refusal
         const jargon = ownerSectionIssues(written.plan.markdown).find((i) => i.startsWith("jargon: "));
@@ -6878,17 +6935,24 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         if (resumed && runId) {
           capSet(s.ledgerByRun, runId, resumed);
           if (resumedRoute?.review?.failed || s.rejectedRecords.has(runId)) { s.reviewRecords.delete(runId); s.rejectedRecords.delete(runId); } // a rejected record is read again from the resumed run's file
-          if ((resumed.review || resumed.paths.some((p) => p !== null)) && resumeTarget(event.input as Record<string, unknown>) !== runId) persistRoute(runId, resumed);
+          if ((resumed.review || resumed.parts || resumed.paths.some((p) => p !== null)) && resumeTarget(event.input as Record<string, unknown>) !== runId) persistRoute(runId, resumed);
         }
         // a review launch's route carries its launch id, the ids its verdict tool accepts and its occasion (the notice after a reload reads them)
         const reviewEntry = rl?.entries.find((e) => REVIEW_ROLES.includes(e.role));
         const attached = s.attachByCall.get(event.toolCallId);
         s.attachByCall.delete(event.toolCallId);
         const routeReview: LedgerRoute["review"] = reviewEntry && boundId && !event.isError ? { launch: boundId, items: s.launches.get(boundId)?.items ?? [], occasion: reviewEntry.occasion, shadow: reviewEntry.shadow !== null, ...(attached?.length ? { attach: attached.map((f) => ({ path: f.path, sha256: f.sha256 })) } : {}) } : undefined;
+        // R-2: a builder launch with `parts` gets its route entry here, where the run id exists, whether or not a ledger is named (persisted: a reload still checks the run)
+        const partsLaunch = boundId && !event.isError && !s.isChild ? s.launches.get(boundId) : undefined;
+        const routeParts: LedgerRoute["parts"] = runId && partsLaunch?.parts ? { launch: boundId as string, count: partsLaunch.parts } : undefined;
         if (namedLedger && runId) {
-          const route = routeReview ? { ...namedLedger, review: routeReview } : namedLedger;
+          const route = { ...namedLedger, ...(routeReview ? { review: routeReview } : {}), ...(routeParts ? { parts: routeParts } : {}) };
           capSet(s.ledgerByRun, runId, route);
-          if (route.review || namedLedger.paths.some((p) => p !== null)) persistRoute(runId, route);
+          if (route.review || route.parts || namedLedger.paths.some((p) => p !== null)) persistRoute(runId, route);
+        } else if (routeParts && runId) {
+          const route: LedgerRoute = { paths: [], cited: [], parts: routeParts };
+          capSet(s.ledgerByRun, runId, route);
+          persistRoute(runId, route);
         }
         if (rl && runId) capSet(s.reviewRuns.byRun, runId, rl);
         // a resumed review run is a new run id: it takes the occasion and shadow of the run it resumes (every run-end consumer reads `byRun`); a gate primary does not reopen its panel
@@ -7725,6 +7789,41 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       const given = new Set(c.call.items.map((i) => String(i.id)));
       const left = allowed.filter((id) => !given.has(String(id)));
       return { content: [{ type: "text" as const, text: [`recorded: ${c.call.verdict}${c.call.items.length ? `, ${c.call.items.length} item result${c.call.items.length === 1 ? "" : "s"}` : ""}${c.call.findings.length ? `, ${c.call.findings.length} finding${c.call.findings.length === 1 ? "" : "s"}` : ""}.`, replaced ? "This call replaced your earlier record." : "", left.length > 0 ? `Items this call left out (they stay open): ${left.join(", ")}.` : ""].filter(Boolean).join(" ") }], details: { decision: "recorded", verdict: c.call.verdict } };
+    },
+  } as never);
+
+  // Part report (worktool.ts): registered inactive in every adapter process; a builder child gets it through its tool list (scripts/foreman_config.py with_work_tools).
+  // The report goes into the launch's record folder (binding `workDir`), written by this code only; it exists only for a single builder launch that carried `parts`.
+  pi.registerTool({
+    name: WORK_TOOL,
+    label: "Part report",
+    defaultActive: false,
+    executionMode: "sequential",
+    description: "Report each numbered part of your task as done or not-done, once your work is finished. parts: one entry per part number of the launch ({n, status: done or not-done, note?}); a part you did not finish is reported not-done, never left out. reason: why any part is not done. A second call replaces the first. A part that is left out or not done marks your run as stuck, and the foreman sends the work to a stronger model.",
+    parameters: { type: "object", properties: { parts: { type: "array", maxItems: MAX_PARTS, items: { type: "object", properties: { n: { type: "integer", minimum: 1, maximum: MAX_PARTS }, status: { type: "string", enum: [...PART_STATUSES] }, note: { type: "string", maxLength: 200, description: "One line." } }, required: ["n", "status"], additionalProperties: false } }, reason: { type: "string", maxLength: 300, description: "One line." } }, required: ["parts"], additionalProperties: false } as never,
+    async execute(_id: string, params: Record<string, unknown>, _signal: AbortSignal | undefined, _onUpdate: unknown, ctx: ExtensionContext) {
+      const s = await ensureSession(ctx);
+      const refuse = (text: string, reason: string) => {
+        s.trace?.emit({ event: "work_report_call", accepted: false, reason });
+        return { content: [{ type: "text" as const, text }], details: { decision: "refused" }, isError: true };
+      };
+      const b = launchBinding;
+      if (!s.isChild || !b || b.role !== "builder" || !b.parts || !b.workDir || !fs.existsSync(b.workDir)) {
+        return refuse(`${WORK_TOOL}: this launch has no part report channel (the launch asked for no part report, or the foreman has no record folder for it). Go on without it and finish with your normal report.`, "no_channel");
+      }
+      const c = checkWorkCall(params, b.parts);
+      if ("error" in c) return refuse(c.error, "invalid");
+      let replaced = false;
+      try {
+        replaced = writeWork(b.workDir, b.launchId, c.call).replaced;
+      } catch {
+        return refuse(`${WORK_TOOL}: the report could not be written; call it again, and tell your parent if it fails again.`, "write_failed");
+      }
+      const given = new Set(c.call.parts.map((p) => p.n));
+      const left = Array.from({ length: b.parts }, (_, i) => i + 1).filter((n) => !given.has(n));
+      const open = c.call.parts.filter((p) => p.status !== "done").map((p) => p.n);
+      s.trace?.emit({ event: "work_report_call", accepted: true, parts: c.call.parts.length, notDone: open.length, left: left.length });
+      return { content: [{ type: "text" as const, text: [`recorded: ${c.call.parts.length} of ${b.parts} part${b.parts === 1 ? "" : "s"}.`, replaced ? "This call replaced your earlier report." : "", left.length > 0 ? `Parts this call left out (they count as not done): ${left.join(", ")}.` : "", open.length > 0 ? `Not done: ${open.join(", ")}; your run is stuck until they are done.` : ""].filter(Boolean).join(" ") }], details: { decision: "recorded" } };
     },
   } as never);
 

@@ -140,7 +140,7 @@ test("no answer: no line (dismissed, no UI, pending)", (t) => {
 
 test("child side: an approved checkpoint writes lastCheckpoint (decision and time only) to the live file; a dismissed one does not", async (t) => {
   const w = world(t);
-  fs.writeFileSync(w.planFile, "# Widget plan\n\n## For the owner\nWe ship the widget.\n\n## Goal\nShip it.\n");
+  fs.writeFileSync(w.planFile, "# Widget plan\n\n## For the owner\nWe ship the widget.\n\n## Where this belongs\nThe harness.\n\n## Goal\nShip it.\n");
   const a = await w.adapter("startup");
   assert.equal(await a.review("PASS"), null);
   const ctx = a.ctx as unknown as { ui: { select: (...x: unknown[]) => Promise<unknown> }; mode: string };
