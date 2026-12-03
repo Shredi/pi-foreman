@@ -20,7 +20,7 @@ function setup() {
   fs.writeFileSync(path.join(agent, "settings.json"), JSON.stringify({ packages: ["git:github.com/Shredi/pi-foreman"] }));
   const bin = execFileSync(PYTHON, ["-c", "import sys;sys.path.insert(0, sys.argv[1]);from hc_install import install_fake_hc;print(install_fake_hc(sys.argv[2]))", path.join(ROOT, "tests", "fakes"), path.join(dir, "bin")], { encoding: "utf8" }).trim();
   const env = { ...process.env, PI_CODING_AGENT_DIR: agent, PI_FOREMAN_PI_BIN: path.join(ROOT, "tests", "installer", "fixtures", "fake-pi.mjs") };
-  const r = spawnSync(process.execPath, [path.join(ROOT, "setup.mjs"), "--intercom-hc", "--machine-name", "me", "--agent-dir", agent], { encoding: "utf8", env: { ...env, HOME: dir } });
+  const r = spawnSync(process.execPath, [path.join(ROOT, "setup.mjs"), "--intercom-hc", "--no-addons", "--machine-name", "me", "--agent-dir", agent], { encoding: "utf8", env: { ...env, HOME: dir } });
   assert.equal(r.status, 0, r.stdout + r.stderr);
   return { dir, agent, bin, done: () => fs.rmSync(dir, { recursive: true, force: true }) };
 }
