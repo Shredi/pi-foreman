@@ -1,6 +1,4 @@
 """D292: the daemon reports a pane when its tokens changed or once per token lifetime, not every tick (counts only)."""
-import json
-import os
 import shutil
 import sys
 import tempfile
