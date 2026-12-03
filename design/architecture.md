@@ -187,10 +187,10 @@ launch. A refusal is traced `launch_refused {reason: rank_policy, policy, forema
 
   | Text | Rendered chars before | Rendered chars after | System chars before | System chars after | Est. tokens (system) before / after |
   |---|---|---|---|---|---|
-  | foreman (main session) | 40016 | 26198 | 48972 | 34768 | 12243 / 8692 |
+  | foreman (main session) | 40006 | 27008 | 48972 | 35578 | 12243 / 8895 |
   | builder | 7727 | 7125 | 11563 | 10961 | 2891 / 2740 |
-  | reviewer (role + `instructions/reviewer.md`) | 16921 | 12926 | 21637 | 17576 | 5409 / 4394 |
-  | explorer | 2738 | 2456 | 6575 | 6293 | 1644 / 1573 |
+  | reviewer (role + `instructions/reviewer.md`) | 16568 | 12598 | 21637 | 17601 | 5409 / 4400 |
+  | explorer | 2738 | 2481 | 6575 | 6318 | 1644 / 1580 |
 
   The system text of a child holds more than its role text: the pi-subagents child preamble, the intercom block and the
   acceptance contract (about 3.5k characters). The foreman system text also holds the Pi base prompt and the orientation.

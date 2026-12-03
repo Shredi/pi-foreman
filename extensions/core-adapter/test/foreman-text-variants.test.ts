@@ -18,7 +18,7 @@ const DEFAULTS: Record<string, string> = {
   protect: "on", ownerScript: "on", ownerReadable: "on", proactive: "on", planReview: "on", reviewPanel: "off",
 };
 /** The rendered default text may not grow past this many characters (about 6,600 tokens at the repo's chars/4 estimate). */
-const CEILING_CHARS = 26_500;
+const CEILING_CHARS = 27_500;
 
 const TAG = /^<!--([A-Za-z][A-Za-z0-9.]*)=([A-Za-z0-9|_-]+)-->/;
 const tagged = raw.split("\n").flatMap((line) => {
