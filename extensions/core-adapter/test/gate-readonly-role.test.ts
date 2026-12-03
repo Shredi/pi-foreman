@@ -44,13 +44,13 @@ const REFUSED = [
   "echo x > f", "echo x >> tracked", 'echo "$X" > f', "echo x >| f", "env A=1 touch f", "nohup touch f", "sed -i s/a/b/ f", "touch f", "rm f", "cp a b", "mv a b", "mkdir d",
   "cat a | tee f", "npm test > out.txt", "npm test && touch f", "cd sub && touch f", "cd sub && rm -rf .", "cd sub && cp a .", "xargs touch f", "bash -c 'touch f'",
   "tar -xf a.tar -C sub", "git commit -m x", "git add .", "git reset --hard", "git checkout -- f", "git stash", "git tag v1", "git config user.name x",
-  `git -C ${W} -C . commit -m x`, "tar -xf a.tar", "git fetch origin main:main", `git clone . ${S}/c`, `echo x > ${W}/abs.txt`,
+  `git -C ${W} -C . commit -m x`, "tar -xf a.tar", "git fetch origin main:main", `echo x > ${W}/abs.txt`,
 ];
 const ALLOWED = [
   "git status", "git log", "git diff", "git branch --list", "git config --get x", "git fetch origin", "npm test", "npm run lint", "node --test x.test.ts", "make test", "make", "make -C sub test",
   "npm --prefix sub test", "cargo test --target-dir target", `cd ${S} && git clone ${W} c`, "npm run test:node", "npm run typecheck", "npm run check", "npm ci", "python3 -m pytest",
   `node ${S}/p.mjs`, `tar -xf a.tar -C ${S}`, `unzip a.zip -d ${S}`, `echo x > ${S}/f`, `cp a ${S}/b`, `npm test > ${S}/out.txt`, "cat f > /dev/null", "ls 2>&1", "pnpm -C sub test",
-  `git -C ${S}/c commit -m x`, `echo x > ${fwd(handoff)}/result.md`,
+  `git -C ${S}/c commit -m x`, `echo x > ${fwd(handoff)}/result.md`, `git clone . ${S}/c`,
 ];
 
 for (const role of ["reviewer", "explorer"]) {
