@@ -365,7 +365,7 @@ jobs:
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
-          java-version: "25"
+          java-version: "25.0.5+8.0.LTS"
       - name: files the model covers (update the model when one of them changes)
         run: |
           printf '%s\n' extensions/core-adapter/reviewgates.ts extensions/core-adapter/bound.ts extensions/core-adapter/ledgercall.ts extensions/core-adapter/childblocked.ts
