@@ -1379,7 +1379,7 @@ def op_worktree_add(req):
     try:
         info = foreman_session.add_worktree(req.get("cwd") or os.getcwd(), args.get("name"), foreman_session.agent_dir(None), base)
     except foreman_session.Refused as exc:
-        raise Precondition("worktree_add_refused", str(exc))
+        raise Precondition("worktree_add_refused", str(exc)) from exc
     return {"action": "worktree_add", **info}
 
 

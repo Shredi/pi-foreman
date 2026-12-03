@@ -4,7 +4,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from test_herdr_sidebar import B, tnode, sidebar  # noqa: E402
+from test_herdr_sidebar import B, tnode, sidebar
 
 
 def row(waits, width=60):
