@@ -74,7 +74,7 @@ test("ladder: the setup line is not a climb cause", () => {
 
 const endEvent = (runId: string) => ({ runId, agent: "builder", success: true, status: "completed", results: [{ agent: "builder", status: "completed", success: true, output: "finished" }] });
 
-const sent: { message: { customType: string; content: string } }[] = [];
+const sent: { message: { customType: string; content: string }; options: unknown }[] = [];
 async function start(t: Parameters<typeof world>[0], parts: number | null) {
   const w = world(t, { ceremony: { default: "standard" }, sent });
   const a = await w.adapter("startup");
