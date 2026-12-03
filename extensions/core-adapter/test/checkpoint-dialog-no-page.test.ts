@@ -5,7 +5,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { tick, world } from "./_r46world.ts";
 
-const PLAN = "# Widget plan\n\n## Summary\n\n**Goal:** ship the widget to every owner.\n\n- Two small steps.\n\n## Details\nHidden detail.\n";
+const PLAN = "# Widget plan\n\n## Summary\n\n**Goal:** ship the widget to every owner.\n\n- Two small steps.\n\n## Details\nHidden detail.\n\n## Where this belongs\nThe harness.\n";
 
 type Ui = { select: (...a: unknown[]) => Promise<unknown> };
 
