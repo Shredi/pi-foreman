@@ -3027,11 +3027,16 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     void s.stripSampler?.stop(); // first, before any await: another session takes the measuring lease on its next tick
     s.stripSampler = null;
     closingSessions.add(s.id); // a dialog cut off from here on stays in its open-dialog file: the restart asks again
+    const realClose = close.closing(s.id) || event?.reason === "quit"; // D307: a deliberate close drops the open-dialog file; reload, resume, new, fork and a crash keep it
     s.scriptDialog?.abort.abort(); // the owner-script dialog is session-owned (it outlives its call): dismissed here, no wake follows
     shutdownAborts.get(s.id)?.abort(); // closes every open permission dialog of this session without an answer
     shutdownAborts.delete(s.id);
     ownAsks.get(s.id)?.releaseAll();
     ownAsks.delete(s.id);
+    if (realClose) {
+      removeOpenDialogs(s.agentDir, s.id);
+      openDialogSets.delete(s.id);
+    }
     for (const [id, h] of [...ledgerHolds]) if (h.sid === s.id) releaseLedgerHold(id);
     gateRuntimes.delete(s.id);
     gateOwnerMessages.delete(s.id);
