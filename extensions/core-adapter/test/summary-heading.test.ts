@@ -61,7 +61,7 @@ test("the refusal and the write note name the heading", async (t) => {
   assert.match(r.blocked ?? "", /must be a non-empty ## Summary \(## For the owner is still accepted\)/);
 });
 
-const ADVICE = /\npi-foreman: advice: the Summary section reads like jargon \(`src\/a\.ts`[^)]*\); the owner reads it cold, write it in plain words\. This never blocks a review\.$/;
+const ADVICE = /\npi-foreman: advice: the Summary section reads like jargon \(`src\/a\.ts`[^)]*\); the user reads it cold, write it in plain words\. This never blocks a review\.$/;
 
 test("jargon in the Summary gets an advice line and never blocks a review", async (t) => {
   const w = world(t);

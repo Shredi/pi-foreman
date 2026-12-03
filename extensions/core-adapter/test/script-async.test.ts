@@ -34,7 +34,7 @@ test("approve: one wake with the dry-run output and the details; the turn starts
   await r.until(() => r.wakes().length === 1);
   const w = wakeOf(r);
   assert.match(w.content, WAKE_HEAD);
-  assert.match(w.content, /The owner approved \.workflow\/scratch\/set-key\.sh \(sha256 [0-9a-f]{12}\)\./);
+  assert.match(w.content, /The user approved \.workflow\/scratch\/set-key\.sh \(sha256 [0-9a-f]{12}\)\./);
   assert.match(w.content, /would set the key \(--dry-run\)/);
   assert.match(w.content, /Read this output before foreman_script run/);
   assert.equal(w.details.decision, "approve");
@@ -65,7 +65,7 @@ test("reject and escape wake with today's texts; revise wakes with the revise te
   await a.propose();
   a.dialogs[0].answer("reject");
   await a.until(() => a.wakes().length === 1);
-  assert.match(wakeOf(a).content, /The owner rejected \.workflow\/scratch\/set-key\.sh\. Nothing ran: do not make this change another way/);
+  assert.match(wakeOf(a).content, /The user rejected \.workflow\/scratch\/set-key\.sh\. Nothing ran: do not make this change another way/);
   assert.equal(wakeOf(a).details.decision, "reject");
   assert.deepEqual(a.runs(), []);
 
@@ -73,14 +73,14 @@ test("reject and escape wake with today's texts; revise wakes with the revise te
   await b.propose();
   b.dialogs[0].answer("revise");
   await b.until(() => b.wakes().length === 1);
-  assert.match(wakeOf(b).content, /The owner asked for a revision of \.workflow\/scratch\/set-key\.sh\. The owner's words:\n\(no note given\)\nNothing ran\./);
+  assert.match(wakeOf(b).content, /The user asked for a revision of \.workflow\/scratch\/set-key\.sh\. The user's words:\n\(no note given\)\nNothing ran\./);
   assert.equal(wakeOf(b).details.decision, "revise");
 
   const c = await asyncRig(t);
   await c.propose();
   c.dialogs[0].answer(undefined);
   await c.until(() => c.wakes().length === 1);
-  assert.match(wakeOf(c).content, /No answer from the owner; the proposal of \.workflow\/scratch\/set-key\.sh \([0-9a-f]{12}\) stays pending and nothing ran/);
+  assert.match(wakeOf(c).content, /No answer from the user; the proposal of \.workflow\/scratch\/set-key\.sh \([0-9a-f]{12}\) stays pending and nothing ran/);
   assert.equal(wakeOf(c).details.decision, "pending");
   assert.deepEqual(c.runs(), []);
 });
@@ -91,7 +91,7 @@ test("a second propose while the dialog is open: pending, not an error, no secon
   const again = await r.call({ action: "propose", path: ".workflow/scratch/other.sh", ...TEXTS });
   assert.equal(again.details?.decision, "pending");
   assert.equal(again.isError, undefined);
-  assert.match(textOf(again), /^Still waiting: the owner's dialog for \.workflow\/scratch\/set-key\.sh/);
+  assert.match(textOf(again), /^Still waiting: the user's dialog for \.workflow\/scratch\/set-key\.sh/);
   assert.equal(r.dialogs.length, 1);
 });
 
@@ -102,7 +102,7 @@ test("dry, run and undo are refused script_pending while the dialog is open; sta
     const res = await r.call({ action });
     assert.equal(res.details?.code, "script_pending", action);
     assert.equal(res.isError, true);
-    assert.match(textOf(res), /the owner's dialog for \.workflow\/scratch\/set-key\.sh is open; its answer arrives as a message/);
+    assert.match(textOf(res), /the user's dialog for \.workflow\/scratch\/set-key\.sh is open; its answer arrives as a message/);
   }
   const st = await r.call({ action: "status" });
   assert.equal(st.details?.status, "pending");
@@ -207,7 +207,7 @@ test("the dry run after an approve runs in the background: status shows it, prop
     assert.equal(res.details?.code, "script_running", action);
   }
   const stopped = await r.call({ action: "stop" });
-  assert.match(textOf(stopped), /The owner approved \.workflow\/scratch\/set-key\.sh/);
+  assert.match(textOf(stopped), /The user approved \.workflow\/scratch\/set-key\.sh/);
   assert.match(textOf(stopped), /stopped by the stop action/);
   assert.equal(alive(st.running.pid), false);
   await new Promise((res) => setTimeout(res, 100));
@@ -230,7 +230,7 @@ test("headless propose: pending text, nothing opens, no wake", { skip: posixOnly
   const out = await r.propose();
   assert.equal(out.details?.decision, "pending");
   assert.equal(out.details?.async, undefined);
-  assert.match(textOf(out), /stays pending and nothing ran — ask the owner in your reply/);
+  assert.match(textOf(out), /stays pending and nothing ran — ask the user in your reply/);
   assert.equal(r.dialogs.length, 0);
   assert.equal(r.sent.length, 0);
 });
