@@ -183,14 +183,14 @@ launch. A refusal is traced `launch_refused {reason: rank_policy, policy, forema
 - **System prompt sizes: measured before and after the prompt trim (prompt-trim round).** Replay fake provider, size mode
   (`FOREMAN_FAKE_USAGE=size`, `FOREMAN_FAKE_SIZES`, `FOREMAN_FAKE_SYSTEM`, flow `tests/replay/test_replay_frugal_builder.py`,
   one fixed-size launch each); estimated tokens = chars / 4. "Rendered" is the rules or role text alone (default settings);
-  "System" is the whole system text of the first request. "Before" is main at `7010e9a1` (with the `test_run` text), "after" is this branch:
+  "System" is the whole system text of the first request. "Before" is main at `7010e9a1` (with the `test_run` text), "after" is this branch at its head when measured (rendered: `applyVariants` with the test defaults, role body without front matter; system: the replay run above, both sides re-measured with the same method; tokens rounded):
 
   | Text | Rendered chars before | Rendered chars after | System chars before | System chars after | Est. tokens (system) before / after |
   |---|---|---|---|---|---|
-  | foreman (main session) | 40006 | 29640 | 48972 | 38210 | 12243 / 9553 |
-  | builder | 7727 | 7148 | 11563 | 10984 | 2891 / 2746 |
-  | reviewer (role + `instructions/reviewer.md`) | 16568 | 12698 | 21637 | 17701 | 5409 / 4425 |
-  | explorer | 2738 | 2640 | 6575 | 6477 | 1644 / 1619 |
+  | foreman (main session) | 40006 | 29688 | 48974 | 38260 | 12244 / 9565 |
+  | builder | 7727 | 7148 | 11565 | 10986 | 2891 / 2747 |
+  | reviewer (role + `instructions/reviewer.md`) | 16568 | 12698 | 21639 | 17703 | 5410 / 4426 |
+  | explorer | 2738 | 2640 | 6577 | 6479 | 1644 / 1620 |
 
   The system text of a child holds more than its role text: the pi-subagents child preamble, the intercom block and the
   acceptance contract (about 3.5k characters). The foreman system text also holds the Pi base prompt and the orientation.
