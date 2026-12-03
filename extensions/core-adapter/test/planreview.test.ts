@@ -22,8 +22,8 @@ test("plan review: heavy only by default; another tier keeps the old checkpoint"
   assert.equal(planReviewOn({}, "heavy"), false);
 });
 
-test("plan review: plan_review_required until a verdict exists for the plan's sha1", () => {
-  assert.match(A, /^[0-9a-f]{40}$/);
+test("plan review: plan_review_required until a verdict exists for the plan's sha256", () => {
+  assert.match(A, /^[0-9a-f]{64}$/);
   const r = new PlanReviews();
   assert.deepEqual(r.gate(P, A), { refusal: "plan_review_required", stale: false });
   const text = planReviewRefusalText("plan_review_required", ".workflow/scratch/plan-x.md", "heavy", false);
