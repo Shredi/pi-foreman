@@ -1174,6 +1174,27 @@ def discover_l3(agent_dir):
             yield str(data.get("name") or d.name), d / rel
 
 
+def absolutize_role_files(data, base):
+    """A relative `roles.<id>.file` resolves against the directory of the config file that set it (overlay package or user agent dir)."""
+    roles = data.get("roles")
+    if not isinstance(roles, dict):
+        return
+    for entry in roles.values():
+        f = entry.get("file") if isinstance(entry, dict) else None
+        if isinstance(f, str) and f and not (f.startswith(("/", "\\", "~")) or re.match(r"^[A-Za-z]:", f) or os.path.isabs(f)):
+            entry["file"] = os.path.normpath(os.path.join(str(base), f))
+
+
+def role_file_prompt(path):
+    """The body of a role file (its frontmatter dropped); raises OSError when it cannot be read."""
+    text = Path(path).read_text(encoding="utf-8").replace("\r\n", "\n")
+    if text.startswith("---\n"):
+        end = text.find("\n---", 3)
+        if end != -1:
+            text = text[end + 4:]
+    return text.strip()
+
+
 def load_config(agent_dir=None, project_dir=None, trusted_project=False,
                 session_json=None, l3_paths=(), user_file=None):
     """Return the merged-result dict: config, warnings, errors, safetyFallback, layers."""
@@ -1207,12 +1228,14 @@ def load_config(agent_dir=None, project_dir=None, trusted_project=False,
     for pkg, path in l3:
         data = load_layer("L3:" + pkg, path)
         if data is not None:
+            absolutize_role_files(data, Path(path).parent)
             cfg = deep_merge(cfg, data)
             layers.append("L3:" + pkg)
     l2 = Path(user_file) if user_file else agent / "foreman.json"
     if l2.is_file():
         data = load_layer("L2", l2)
         if data is not None:
+            absolutize_role_files(data, l2.parent)
             cfg = deep_merge(cfg, data)
             layers.append("L2")
     base_permissions = copy.deepcopy((cfg.get("safety") or {}).get("permissions"))
@@ -1487,6 +1510,13 @@ def generate_subagents(cfg, agent_dir=None, project_dir=None):
         skills, _hidden = split_role_skills(cfg, role, agent_dir, project_dir)
         if skills:
             overrides[role]["skills"] = skills
+        # roles.<id>.file (user or overlay config only) replaces the role prompt: pi-subagents' `systemPrompt` override takes the file's body
+        role_file = cfg.get("roles", {}).get(role, {}).get("file")
+        if isinstance(role_file, str) and role_file:
+            try:
+                overrides[role]["systemPrompt"] = role_file_prompt(role_file)
+            except OSError as exc:
+                errors.append("roles.%s.file %s cannot be read: %s" % (role, role_file, exc))
     for provider in sorted(cfg.get("providers") or {}):
         entries = {}
         for role in CHILD_ROLES:

@@ -504,6 +504,8 @@ pi update git:github.com/Shredi/pi-foreman    # or: pi update --extensions
 /foreman setup                                # inside Pi: regenerate the managed block after an update
 ```
 
+Steps an update asks of you are listed as "After update": `foreman setup` prints the steps this install has not seen (grouped by setup, config, restart, reload, manual; new settings with their defaults) and remembers them in `<agentDir>/pi-foreman/state/after-update.json`; `foreman doctor` prints the same steps without recording them. A fresh install records the current steps and prints nothing. Users who pin tags read the steps of a version range with `node scripts/foreman_release_steps.mjs list <from>..<to>` (from exclusive, to inclusive).
+
 After an update, reload or restart running sessions: a running session keeps the code it loaded and can call a file
 the update removed. Run `pi update`, then `/foreman setup`: setup ends by listing the running sessions whose code is older than the installed one, each with its restart command (`foreman session restart <label>` for an opened child, `/quit` then `pi --session <id>` for another session); `scripts/foreman_update_check.py` prints the same list. A session started before the update has no verdict channel for its reviewers until it is restarted: its `review_verdict` refusal names the restart. Run `/foreman setup` again after an update that changes a role's tool list: setup writes the
 reviewers' tool lists into your settings, and a reviewer without `review_verdict` in its list ends every review with no

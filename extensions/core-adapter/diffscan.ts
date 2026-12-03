@@ -101,6 +101,16 @@ interface Hunk {
  * function counts (a Go `broadcast` called from the package's test file).
  */
 export function scanDiff(diff: string, referencedByTest: (name: string, lang: Lang, file: string) => string | null = () => null): DiffFact[] {
+  return scanInner(diff, referencedByTest);
+}
+
+/** What `scanInner` asks of a removed declaration: `seen` collects (file, lang, key); `keep` false drops its signature and removed facts. */
+interface DeclFilter {
+  seen?: (file: string, lang: Lang, key: string) => void;
+  keep?: (file: string, lang: Lang, key: string) => boolean;
+}
+
+function scanInner(diff: string, referencedByTest: (name: string, lang: Lang, file: string) => string | null, filter: DeclFilter = {}): DiffFact[] {
   const facts: DiffFact[] = [];
   const hunks: Hunk[] = [];
   let file = "";
@@ -157,6 +167,8 @@ export function scanDiff(diff: string, referencedByTest: (name: string, lang: La
   for (const [k, r] of removed) {
     const a = added.get(k);
     if (a && a.sig === r.sig) continue;
+    filter.seen?.(r.file, r.lang, r.key);
+    if (filter.keep && !filter.keep(r.file, r.lang, r.key)) continue;
     const testFile = r.exported ? null : named < MAX_NAMES ? referencedByTest(r.name, r.lang, r.file) : null;
     if (!r.exported && !testFile) continue;
     named++;
@@ -309,6 +321,43 @@ export function dropDiffBlocks(diff: string, drop: (file: string) => boolean): s
   return out.join("\n");
 }
 
+let factMergeBase: ((cwd: string) => Promise<string | null>) | null = null;
+/** The host sets how the merge base with the default branch is found (highstakes.ts mergeBaseOf, honours safety.ops.baseBranch); unset or null: facts are not filtered. */
+export function setFactMergeBase(fn: ((cwd: string) => Promise<string | null>) | null): void {
+  factMergeBase = fn;
+}
+
+/** The declaration keys per new path that existed at `mb`, for the files in `files`; a file renamed on the branch is read at its old path. A file new on the branch has no entry. */
+async function keysAtMergeBase(cwd: string, mb: string, files: string[]): Promise<Map<string, Set<string>>> {
+  const out = new Map<string, Set<string>>();
+  const oldOf = new Map<string, string>();
+  const status = await git(cwd, ["diff", "--no-color", "--no-ext-diff", "-M", "--name-status", "-z", mb, "--"]);
+  const parts = (status ?? "").split("\0");
+  for (let i = 0; i < parts.length; ) {
+    const code = parts[i++];
+    if (!code) continue;
+    if (code[0] === "R" || code[0] === "C") {
+      oldOf.set(parts[i + 1], parts[i]);
+      i += 2;
+    } else i += 1;
+  }
+  await Promise.all(
+    files.map(async (f) => {
+      const lang = langOf(f);
+      if (!lang) return;
+      const body = await git(cwd, ["show", `${mb}:${oldOf.get(f) ?? f}`]);
+      if (body === null) return;
+      const keys = new Set<string>();
+      for (const l of body.split("\n")) {
+        const d = declOf(lang, l);
+        if (d) keys.add(`${lang}:${d.key}`);
+      }
+      out.set(f, keys);
+    }),
+  );
+  return out;
+}
+
 /**
  * The work diff of `cwd` against `base` (null when git fails) and its facts; the trivial check (trivial.ts) reads both.
  * `drop` removes the blocks of files it returns true for before the scan, so they neither yield facts nor spend the name budget.
@@ -331,7 +380,14 @@ export async function diffWithFacts(cwd: string, base: string | null, drop?: (fi
       cache.set(n, await callerTest(cwd, hits, name, lang === "go" && /^[a-z_]/.test(name), file));
     }),
   );
-  return { diff, facts: scanDiff(diff, (name, lang, file) => cache.get(`${lang}\u0000${name}\u0000${file}`) ?? null), base: ref };
+  const byTest = (name: string, lang: Lang, file: string): string | null => cache.get(`${lang}\u0000${name}\u0000${file}`) ?? null;
+  // A signature or removed fact covers only a declaration that existed at the merge base: a helper first added on this branch is not an interface anyone depended on.
+  const mb = factMergeBase ? await factMergeBase(cwd).catch(() => null) : null;
+  if (!mb || !/^[0-9a-f]{7,64}$/.test(mb)) return { diff, facts: scanInner(diff, byTest), base: ref };
+  const files = new Set<string>();
+  scanInner(diff, () => null, { seen: (f) => files.add(f) });
+  const existed = await keysAtMergeBase(cwd, mb, [...files]);
+  return { diff, facts: scanInner(diff, byTest, { keep: (f, lang, key) => existed.get(f)?.has(`${lang}:${key}`) ?? false }), base: ref };
 }
 
 // ------------------------------------------------------------------ security scan (ladder.reviewerClimb)

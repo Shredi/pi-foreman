@@ -1,10 +1,9 @@
 // `foreman pages serve|ensure|url <path>|status|stop|rotate` (bin/foreman, .cmd, .ps1): the page server of docs/pages.md.
 // `serve` is the server process itself (a session or herdr-app starts it through `ensure`); `url` prints the served URL of one page file of a show pages/ folder.
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { piAgentDir } from "./env.ts";
+import { homeFor, piAgentDir } from "./env.ts";
 import { ID_RE } from "./show.ts";
 import { countRoots, ensureServer, httpHealth, IDLE_CHECK_MS, loadPagesConfig, PKG_ROOT, pagesStateDir, readServer, realEnsureDeps, realServeDeps, RECHECK_MS, registerRoot, rotateRoots, servedUrl, startPageServer } from "./pageserver.ts";
 import type { CfgResult, EnsureDeps, Health, ServeDeps, ServerRecord } from "./pageserver.ts";
@@ -44,7 +43,7 @@ export function pageFileOf(p: string): string | null {
 }
 
 export function realCliDeps(env: NodeJS.ProcessEnv = process.env): CliDeps {
-  const agentDir = piAgentDir(env, env.HOME ?? env.USERPROFILE ?? os.homedir());
+  const agentDir = piAgentDir(env, homeFor(env));
   const sd = realServeDeps(env, PKG_ROOT);
   return {
     agentDir,

@@ -242,6 +242,23 @@ export function keptRoot(agentDir: string): string | null {
   return real ? path.join(real, "pi-foreman", "child-out") : null;
 }
 
+/**
+ * The folders a child's copy may read from beyond its install roots: its own scratch dir and the session folder of its kept output dir, so the
+ * kept output of every launch of the same parent session (earlier runs too). Never `child-out` as a whole, never another session's folder.
+ * Real paths; a missing dir, or an out dir that is not `<child-out>/<session>/<launch>`, is dropped.
+ */
+export function childCopySources(scratch: string | undefined, out: string | undefined): string[] {
+  const roots: string[] = [];
+  const own = scratch ? realNative(path.resolve(scratch)) : null;
+  if (own) roots.push(own);
+  const kept = out ? realNative(path.resolve(out)) : null;
+  if (kept) {
+    const session = path.dirname(kept);
+    if (path.basename(path.dirname(session)) === "child-out" && path.basename(path.dirname(path.dirname(session))) === "pi-foreman") roots.push(session);
+  }
+  return roots;
+}
+
 /** Create the launch's kept output dir `<agentDir>/pi-foreman/child-out/<session>/<launch>` (0700); null when anything is off. Never removed at run end. */
 export function createKept(agentDir: string, sessionId: string, launchId: string, deps: ScratchFs = {}): string | null {
   const root = keptRoot(agentDir);
