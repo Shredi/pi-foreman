@@ -208,7 +208,8 @@ function takeTailRows(lines: string[], avail: number, width: number): { lines: s
       continue;
     }
     const room = avail - used;
-    if (room > 0) {
+    // only a line that is the whole tail shows part of its wrapped rows: a cut never starts on an orphan row of a hidden line
+    if (room > 0 && used === 0) {
       const wrapped = wrapTextWithAnsi(lines[i].replace(/\t/g, "   "), contentWidthOf(width)).slice(-room);
       kept.unshift(...wrapped);
       used += wrapped.length;
@@ -229,7 +230,7 @@ function takeTailRows(lines: string[], avail: number, width: number): { lines: s
  * the reserve for Pi's footer), `width` the render width. A body that fits comes back as it is. Else the cut order is: detail lines from the end,
  * then the summary, then the facts; the links and the answers line stay as long as they fit with the marker; one dim marker line
  * `… N more lines, full plan: <link>` (no link: `… N more lines`) says what was cut. In a pane too small even for those the body is the marker only
- * (or nothing at all when no row is left), so the options and the hint stay on screen before anything else.
+ * plus, for a body with a tail (a gate command), the last row of the tail: that floor is kept even when it costs the footer reserve.
  */
 export function fitDialogBody(parts: DialogParts, opts: { rows: number; width: number; otherRows: number; dim?: (s: string) => string }): string[] {
   const { width } = opts;
@@ -253,11 +254,12 @@ export function fitDialogBody(parts: DialogParts, opts: { rows: number; width: n
   const sizing = dim(`… ${all.length} earlier lines, ${what}: ${parts.tailFile?.path ?? parts.link ?? ""}`);
   const markerRows = rowsOfLine(sizing, width);
   const fixed = rowsOf([...parts.links, ...parts.answers], width) + markerRows;
-  if (budget < markerRows) {
-    if (tailSrc.some((l) => l.trim())) parts.tailFile?.write();
-    return [];
+  if (budget < markerRows || fixed > budget) {
+    // the floor: the marker is always shown, and a body with a tail keeps the last row of its last line (the end of a command) even when that costs the footer reserve
+    if (!tailSrc.some((l) => l.trim())) return [marker(all.length, false)];
+    const last = takeTailRows(tailSrc, Math.max(1, budget - markerRows), width);
+    return [marker(Math.max(1, all.length - last.full), true), ...last.lines];
   }
-  if (fixed > budget) return [marker(all.length, tailSrc.length > 0)];
   let avail = budget - fixed;
   // the tail first (the command), then the rest in the old order
   const tail = takeTailRows(tailSrc, avail, width);

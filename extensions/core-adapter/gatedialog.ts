@@ -98,12 +98,20 @@ function nextTraceN(dir: string): number {
 /** The next free trace file path of the state dir. */
 const nextTraceFile = (dir: string): string => path.join(dir, `gate-ask-${nextTraceN(dir)}.txt`);
 
-/** Write the full text to `file`; its path, or undefined when the write failed. */
+/** Write the full text to `file` (created exclusively; a name taken meanwhile moves to the next number); its path, or undefined when the write failed. */
 function writeTrace(payload: string, stateDir: string, file: string): string | undefined {
   try {
     fs.mkdirSync(stateDir, { recursive: true });
-    fs.writeFileSync(file, payload, { encoding: "utf8", mode: 0o600 });
-    return file;
+    let target = file;
+    for (let tries = 0; ; tries++) {
+      try {
+        fs.writeFileSync(target, payload, { encoding: "utf8", mode: 0o600, flag: "wx" });
+        return target;
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code !== "EEXIST" || tries >= 1000) throw e;
+        target = nextTraceFile(stateDir);
+      }
+    }
   } catch {
     return undefined;
   }
@@ -175,9 +183,20 @@ function askParts(a: OwnerAsk, shown: { text: string; file?: string }, payload: 
   let tailFile: DialogParts["tailFile"];
   if (shown.file) tailFile = { path: shown.file, write: () => true };
   else if (stateDir) {
-    const target = nextTraceFile(stateDir);
+    // the path is named when the file is written (a number taken by a concurrent ask is skipped)
+    const tf: { path: string; write(): boolean } = {
+      path: nextTraceFile(stateDir),
+      write: () => {
+        if (done === undefined) {
+          const w = writeTrace(payload, stateDir, tf.path);
+          if (w) tf.path = w;
+          done = w !== undefined;
+        }
+        return done;
+      },
+    };
     let done: boolean | undefined;
-    tailFile = { path: target, write: () => (done ??= writeTrace(payload, stateDir, target) !== undefined) };
+    tailFile = tf;
   }
   return { summary: [], facts: [], links: [], detail: ownerHeader(a).slice(1), tail: ["", ...shown.text.split("\n")], answers: [], ...(tailFile ? { tailFile } : {}), what: "full command" };
 }

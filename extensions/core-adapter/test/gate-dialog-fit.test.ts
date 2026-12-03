@@ -89,3 +89,40 @@ test("a short command is drawn whole, with no marker and no trace file", async (
   assert.deepEqual(fs.readdirSync(dir), []);
   fs.rmSync(dir, { recursive: true, force: true });
 });
+
+test("tiny panes (8, 10-14, 16 rows): the last command line and the marker naming the file show, and so do all three options", async () => {
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  for (const rows of [8, 10, 11, 12, 13, 14, 16]) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gate-fit-"));
+    const payload = [...Array.from({ length: 11 }, (_, i) => `echo safe-${i}`), "rm -rf /tmp/DANGER-TAIL"].join("\n");
+    const { ui, seen } = tuiUi(rows, (c) => c.handleInput("\r"));
+    await askOwner({ ...ask, payload }, { ui, mode: "tui", stateDir: dir });
+    const text = seen[0].text;
+    assert.match(text, /rm -rf \/tmp\/DANGER-TAIL/, `rows ${rows}: ${text}`);
+    assert.match(text.replace(/\s*\n\s*/g, ""), /earlier lines, full command:\s*\/\S*gate-ask-1\.txt/, `rows ${rows}`);
+    for (const o of DIALOG_OPTIONS) assert.ok(text.includes(o), `rows ${rows}: ${o}`);
+    assert.equal(fs.readFileSync(path.join(dir, "gate-ask-1.txt"), "utf8"), payload);
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("two asks on one state dir get different trace files", async () => {
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gate-fit-"));
+  const mk = (tag: string) => ({ ...ask, payload: Array.from({ length: 12 }, (_, i) => `echo ${tag}-${i}`).join("\n") });
+  // both asks pick their path before either writes
+  const a = tuiUi(14, () => undefined);
+  const b = tuiUi(14, () => undefined);
+  void askOwner(mk("A"), { ui: a.ui, mode: "tui", stateDir: dir });
+  void askOwner(mk("B"), { ui: b.ui, mode: "tui", stateDir: dir });
+  await new Promise((r) => setTimeout(r, 50));
+  const files = fs.readdirSync(dir).sort();
+  assert.equal(files.length, 2, files.join());
+  assert.notEqual(fs.readFileSync(path.join(dir, files[0]), "utf8"), fs.readFileSync(path.join(dir, files[1]), "utf8"));
+  assert.match(b.seen[0].text.replace(/\s*\n\s*/g, ""), /gate-ask-2\.txt/);
+  fs.rmSync(dir, { recursive: true, force: true });
+});

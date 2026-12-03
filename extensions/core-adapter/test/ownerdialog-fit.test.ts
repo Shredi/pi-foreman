@@ -69,12 +69,12 @@ test("fitDialogBody: the summary is cut after the detail", () => {
   assert.equal(out.at(-1), "ANS");
 });
 
-test("fitDialogBody: a tiny pane shrinks the body to the marker, then to nothing", () => {
+test("fitDialogBody: a tiny pane shrinks the body to the marker, which is never dropped", () => {
   const { parts } = ownerDialogParts(spec(), null, false);
   const one = fitDialogBody(parts, { rows: 17, width: 80, otherRows: 15 });
   assert.equal(one.length, 2 - 1);
   assert.match(one[0], /^… \d+ more lines/);
-  assert.deepEqual(fitDialogBody(parts, { rows: 10, width: 80, otherRows: 15 }), []);
+  assert.match(fitDialogBody(parts, { rows: 10, width: 80, otherRows: 15 }).join("\n"), /^… \d+ more lines, full plan: /);
 });
 
 test("the selector at 30 rows x 80 columns: every option, the hint and the bottom border stay inside the pane", async () => {
