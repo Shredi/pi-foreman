@@ -3,10 +3,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
-import * as path from "node:path";
 import { r11Rig } from "./_r11rig.ts";
-import { liveDir } from "../livestate.ts";
-import { openDialogFile, readOpenDialogs, reAskText } from "../opendialog.ts";
+import { openDialogFile, readOpenDialogs } from "../opendialog.ts";
 import { childAskDir, writeChildAsk } from "../childask.ts";
 
 type T = Parameters<typeof r11Rig>[0];
@@ -29,11 +27,6 @@ const hanging = (opened: string[]) => (title: string, _o: string[], opts?: { sig
 };
 const ui = (select: unknown) => ({ notify: () => undefined, confirm: async () => false, select, input: async () => undefined, setStatus: () => undefined, setWidget: () => undefined });
 const stored = (agentDir: string, id: string) => readOpenDialogs(agentDir, id);
-const lastAnswer = (agentDir: string): { kind?: string; outcome?: string } | undefined => {
-  const dir = liveDir(agentDir);
-  const f = fs.readdirSync(dir).filter((n) => n.endsWith(".json"));
-  return (JSON.parse(fs.readFileSync(path.join(dir, f[0]), "utf8")) as { lastAnswer?: { kind?: string; outcome?: string } }).lastAnswer;
-};
 
 
 async function openChildDialog(t: T) {

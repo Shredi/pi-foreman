@@ -50,7 +50,7 @@ test("the close flow refreshes the archive after the merge-cleanup append", asyn
     runSync: async () => ({ text: "sync ok", ok: true }), retro: async () => "", reply: () => undefined, notify: () => undefined, trace: () => undefined, markCause: () => undefined,
     writeStub: () => undefined, exists: () => true, setTimer: () => () => undefined, markClosed: () => undefined,
     report: async () => null, mergedPr: () => 7,
-    appendResult: (f, text) => void fs.appendFileSync(f, text),
+    appendResult: (f, text) => fs.appendFileSync(f, text),
     selfFinish: async () => ({ lines: ["cleanup: ok"], spawn: () => undefined, refreshArchive: (f) => void refreshed.push(fs.readFileSync(f, "utf8")) }),
   };
   const flow = new CloseFlow(deps);

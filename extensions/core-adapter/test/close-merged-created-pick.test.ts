@@ -19,7 +19,7 @@ test("pr_create #451 then pr_watch {number: 422} of a bot PR, both merged: ownMe
   w.start(key(451), snap(), null, false, true); // pr_create
   w.start(key(422), snap(), null, false, false, undefined, false, true); // pr_watch with a number: own, not created
   await w.refresh();
-  assert.deepEqual(w.mergedPrs().map((k) => k.n).sort(), [422, 451]);
+  assert.deepEqual(w.mergedPrs().map((k) => k.n).sort((a, b) => a - b), [422, 451]);
   assert.equal(w.mergedOwn(422), true);
   assert.equal(w.ownMergedPr()?.n, 451);
   const last = saved.at(-1)!;
