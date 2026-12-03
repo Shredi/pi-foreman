@@ -19,6 +19,15 @@ test("the rendered foreman prompt carries OWNER_TEXT_POINTS verbatim once, only 
   assert.ok(!applyVariants(rules, { ...defaults, ownerReadable: "off" }).includes(OWNER_TEXT_POINTS));
 });
 
+test("the foreman prompt asks for the answer first, then the reasons by importance, outside OWNER_TEXT_POINTS", () => {
+  const want = "In a reply or report to the owner, give the answer or result first, then the reasons, ordered by importance, not by time; steps that must happen in order stay in order.";
+  const on = applyVariants(rules, defaults);
+  assert.equal(on.split(want).length - 1, 1);
+  assert.ok(!OWNER_TEXT_POINTS.includes("answer or result first"), "the shared constant also judges fixed-order texts (reviewer openings, plan steps)");
+  assert.ok(on.indexOf(OWNER_TEXT_POINTS) < on.indexOf(want));
+  assert.ok(!applyVariants(rules, { ...defaults, ownerReadable: "off" }).includes(want));
+});
+
 test("the facts line carries the points, also for a plan that cannot be read", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "owner-rule-"));
   try {

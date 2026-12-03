@@ -22,7 +22,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 75
     steps:
-      # full history: the sizing test reads the base commit's foreman.md
+      # full history on purpose: no test replays an older file version any more, but a shallow clone hides commits that git-based checks may read
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
@@ -74,7 +74,7 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 50
     steps:
-      # full history: the sizing test reads the base commit's foreman.md
+      # full history on purpose: no test replays an older file version any more, but a shallow clone hides commits that git-based checks may read
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
@@ -118,7 +118,7 @@ jobs:
       - name: "Windows: Defender real-time scanning off (CI speed)"
         shell: pwsh
         run: Set-MpPreference -DisableRealtimeMonitoring $true
-      # full history: the sizing test reads the base commit's foreman.md
+      # full history on purpose: no test replays an older file version any more, but a shallow clone hides commits that git-based checks may read
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0

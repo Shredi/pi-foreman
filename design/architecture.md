@@ -180,22 +180,25 @@ launch. A refusal is traced `launch_refused {reason: rank_policy, policy, forema
   call is not counted). At warn the result carries a notice; above deny the call is refused and the child is told to
   return its report with what it has, or `STATUS: stuck` (ladder trigger b). Trace `child_read_budget {role, count,
   action}`.
-- **Child system prompt: measured, nothing to trim.** Replay fake provider, size mode (`FOREMAN_FAKE_USAGE=size`,
-  `FOREMAN_FAKE_SIZES`, `FOREMAN_FAKE_SYSTEM`); estimated tokens = chars / 4, one fixed-size launch each:
+- **System prompt sizes: measured before and after the prompt trim (prompt-trim round).** Replay fake provider, size mode
+  (`FOREMAN_FAKE_USAGE=size`, `FOREMAN_FAKE_SIZES`, `FOREMAN_FAKE_SYSTEM`, flow `tests/replay/test_replay_frugal_builder.py`,
+  one fixed-size launch each); estimated tokens = chars / 4. "Rendered" is the rules or role text alone (default settings);
+  "System" is the whole system text of the first request:
 
-  | Role (before = after) | System chars | Est. tokens | Of which |
-  |---|---|---|---|
-  | builder | 4612 | 1150 | pi-subagents child preamble 480, role prompt 990, intercom block 1490, acceptance contract 1520 |
-  | reviewer | 5039 | 1260 | the same, role prompt larger, `instructions/reviewer.md` section ~430 |
-  | explorer | 4502 | 1125 | the same, role prompt smaller |
-  | foreman (reference) | 31509 | 7880 | Pi base prompt, tool schemas, pi-foreman section, orientation |
+  | Text | Rendered chars before | Rendered chars after | System chars before | System chars after | Est. tokens (system) before / after |
+  |---|---|---|---|---|---|
+  | foreman (main session) | 40016 | 25880 | 48962 | 34477 | 12241 / 8620 |
+  | builder | 7104 | 6804 | 10747 | 10447 | 2687 / 2612 |
+  | reviewer (role + `instructions/reviewer.md`) | 16087 | 12470 | 20803 | 17120 | 5201 / 4280 |
+  | explorer | 2738 | 2456 | 6575 | 6293 | 1644 / 1573 |
 
+  The system text of a child holds more than its role text: the pi-subagents child preamble, the intercom block and the
+  acceptance contract (about 3.5k characters). The foreman system text also holds the Pi base prompt and the orientation.
   pi-subagents already gives a custom agent a replaced system prompt: no Pi base prompt, no `AGENTS.md`/`CLAUDE.md`,
   no skills catalog (`systemPromptMode: replace`, inherit flags off by default), and the `tools:` frontmatter is a strict
   allowlist (reviewer and explorer have no edit/write). The adapter removes nothing more: the remaining blocks are
-  pi-subagents' supervisor and acceptance protocols, and the role prompt. A child system prompt is about 1.1k to 1.3k
-  tokens, so a measured 22k to 29k cacheWrite per launch is context growth (tool results), not the prompt; the levers
-  are the explorer brief, the read budget and the ladder's context steer. Candidate not taken (changes pi-subagents'
+  pi-subagents' supervisor and acceptance protocols, and the role prompt. The levers for a child's cacheWrite are the
+  explorer brief, the read budget and the ladder's context steer. Candidate not taken (changes pi-subagents'
   acceptance gating, a decision for the owner): `acceptance: none` in the frontmatter drops the 1520-character contract
   and the closing JSON report.
 
