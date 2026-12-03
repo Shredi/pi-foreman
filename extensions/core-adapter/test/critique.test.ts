@@ -49,7 +49,7 @@ test("the reviewer prompt asks for the verdict as a review_verdict call with now
     assert.ok(text.indexOf("- `now`: a simplification one builder commit makes", at) > at, name);
     assert.ok(text.indexOf("- `later`: a point to simplify or harden later", at) > at, name);
     assert.ok(text.includes("overengineering, niche checks beyond the item's scope, one-caller abstractions, flags or options nothing sets, tests of mocks"), name);
-    assert.ok(text.includes("findings of kind `now` or `later` stay advisory and never make a FAIL"), name);
+    assert.ok(text.includes("findings of kind `now` or `later` stay advisory and make no FAIL"), name);
     assert.ok(text.includes("records it in result.md"), name);
     assert.ok(!text.includes("CRITIQUE:"), name);
   }
