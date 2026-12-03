@@ -24,7 +24,7 @@ console.log(JSON.stringify({ wins }));
 process.exit(0);
 `;
 
-test("several processes dropping the same tickets: one winner per ticket, nothing left behind", async () => {
+test("several processes dropping the same tickets: one winner per ticket, nothing left behind", { timeout: 30_000 }, async () => {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pf-drop-")));
   try {
     const q = path.join(dir, "q");
@@ -37,8 +37,12 @@ test("several processes dropping the same tickets: one winner per ticket, nothin
       const c = spawn(process.execPath, ["--input-type=module", "-e", CHILD, SCRIPT, q, list], { stdio: ["pipe", "pipe", "inherit"] });
       let out = "";
       c.stdout.on("data", (d) => (out += d));
-      const ready = new Promise((r) => {
-        const t = setInterval(() => out.includes("ready") && (clearInterval(t), r()), 10);
+      const ready = new Promise((resolve, reject) => {
+        const t = setInterval(() => out.includes("ready") && (clearInterval(t), resolve()), 10);
+        c.once("close", (code) => {
+          clearInterval(t);
+          reject(new Error(`child exited with code ${code} before printing ready; stdout: ${JSON.stringify(out)}`));
+        });
       });
       const done = new Promise((r) => c.on("close", () => r(out)));
       return { c, ready, done };
