@@ -59,7 +59,7 @@ class ReviewerIncompleteRuleTest(unittest.TestCase):
 class FooterTextTest(unittest.TestCase):
     def check(self, text, to_parent="by file (`ask.md`)"):
         self.assertIn("Findings of your plan review that are defects or gaps are not questions: revise and have the plan reviewed again until it passes.", text)
-        self.assertIn("goes to the owner with `ask_user_question`", text)
+        self.assertIn("goes to the user with `ask_user_question`", text)
         self.assertIn("everything else you cannot settle goes to the parent " + to_parent, text)
         self.assertIn("When unsure whether it is a decision, ask the parent.", text)
         self.assertNotIn("Ask the parent questions with", text)

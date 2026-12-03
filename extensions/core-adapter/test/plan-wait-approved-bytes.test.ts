@@ -6,9 +6,9 @@ import * as fs from "node:fs";
 import { planWait } from "../roundstate.ts";
 import { PLAN, world } from "./_r46world.ts";
 
-const OWNER = "waits for: the owner's approval at its pane; nothing from you";
+const OWNER = "waits for: the user's approval at its pane; nothing from you";
 const BUILD = "waits for: nothing; it goes on to build";
-const ASK = "waits for: its own plan review and the owner's approval at its pane; nothing from you";
+const ASK = "waits for: its own plan review and the user's approval at its pane; nothing from you";
 const REL = ".workflow/scratch/plan-widget.md";
 
 test("T9: an approved version whose bytes changed is not approved: the plan edited after the approval, then reviewed again, waits for the owner", async (t) => {

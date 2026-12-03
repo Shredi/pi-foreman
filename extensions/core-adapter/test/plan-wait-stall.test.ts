@@ -15,7 +15,7 @@ import { registerSession, writeRegistry } from "../session.ts";
 
 const MIN = 60_000;
 const T0 = Date.parse("2026-11-18T08:00:00.000Z");
-const HEAVY_ASK = "waits for: its own plan review and the owner's approval at its pane; nothing from you";
+const HEAVY_ASK = "waits for: its own plan review and the user's approval at its pane; nothing from you";
 
 function state(dir: string, s: { tier?: string; review?: "pass" | "fail" | null; built?: boolean; decided?: boolean }): void {
   fs.mkdirSync(dir, { recursive: true });
@@ -32,7 +32,7 @@ test("planWait: the five states, incident state included", (t) => {
   state(d, { tier: "heavy", review: "fail" });
   assert.equal(planWait(d).text, HEAVY_ASK, "a FAIL is no PASS");
   state(d, { tier: "heavy", review: "pass" });
-  assert.deepEqual(planWait(d), { open: true, text: "waits for: the owner's approval at its pane; nothing from you" });
+  assert.deepEqual(planWait(d), { open: true, text: "waits for: the user's approval at its pane; nothing from you" });
   state(d, { tier: "standard", review: null });
   assert.deepEqual(planWait(d), { open: true, text: "waits for: its own plan review, then it goes on to build; nothing from you" });
   state(d, { tier: "standard", review: "pass" });

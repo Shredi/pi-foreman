@@ -187,7 +187,7 @@ export interface ParsedEvent {
 
 const CLOSE_LINE = (w: Watched): string => `; close with: foreman session close-remote ${w.label}@${w.machine}`;
 /** A remote child's owner dialog (a checkpoint or a question to the owner) is answered in its pane only: the file does not answer it (item 128). */
-const ATTACH_LINE = (w: Watched): string => `; an owner dialog of that session is answered in its pane only: hc attach ${w.address}`;
+const ATTACH_LINE = (w: Watched): string => `; a user dialog of that session is answered in its pane only: hc attach ${w.address}`;
 const strOf = (v: unknown): v is string => typeof v === "string" && v !== "";
 const objOf = (v: unknown): Record<string, unknown> | undefined => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined);
 
