@@ -145,8 +145,8 @@ test("open-dialog.json: written while a dialog is open, removed on answer, kept 
 
 test("the re-ask text asks again, carries the question and no answer, and says nothing is replayed", () => {
   const text = reAskText([dialogOf("question", "Which?", { tool: "ask_user_question", questions: [{ question: "A or B?" }] }, new Date(T0)), dialogOf("checkpoint", "Plan", { path: "p.md" }, new Date(T0))]);
-  assert.match(text, /was restarted while dialogs for the owner were open/);
-  assert.match(text, /the owner gave no answer and nothing earlier is replayed/);
+  assert.match(text, /was restarted while dialogs for the user were open/);
+  assert.match(text, /the user gave no answer and nothing earlier is replayed/);
   assert.match(text, /call ask_user_question again with the same questions: .*A or B\?/);
   assert.match(text, /call foreman_checkpoint again with that path/);
 });

@@ -30,7 +30,7 @@ export const GATE_DENY_PREFIXES = [
 ] as const;
 
 export const userDeny = (typed: string): string => (typed.trim() ? `pi-foreman: denied by the user: ${typed.trim()}` : "pi-foreman: denied by the user.");
-export const STOP_TEXT = "pi-foreman: denied by the user, who asked you to stop. Do not retry or work around this; stop and ask the owner what to do next.";
+export const STOP_TEXT = "pi-foreman: denied by the user, who asked you to stop. Do not retry or work around this; stop and ask the user what to do next.";
 
 // ------------------------------------------------------------------ the owner dialog
 
