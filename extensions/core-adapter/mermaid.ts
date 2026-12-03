@@ -106,7 +106,11 @@ const MARKER_REF = /\bmarker-(?:start|mid|end)="url\(#[A-Za-z0-9_-]+\)"/g;
 /** Palette values in place of `var(--x)`, no `<style>`, no remote font, a background rect and `font-family` attributes. Not validated: see `validateSvg`. */
 export function flatten(svg: string, theme: Theme): string {
   const pal = PALETTE[theme];
-  let out = svg.replace(/<style\b[\s\S]*?<\/style\s*>/gi, "");
+  let out = svg;
+  for (let prev = ""; prev !== out; ) {
+    prev = out;
+    out = out.replace(/<style\b[\s\S]*?<\/style\s*>/gi, "");
+  }
   out = out.replace(/<svg\b[^>]*>/i, (tag) => tag.replace(/\sstyle="[^"]*"/i, ""));
   out = out.replace(/var\(\s*(--[\w-]+)\s*(?:,\s*([^()]*))?\)/g, (m, name: string, fallback?: string) => pal[name] ?? fallback?.trim() ?? m);
   out = out.replace(/<(text|tspan)\b(?![^>]*\sfont-family=)/g, `<$1 font-family="${FONT}"`);
