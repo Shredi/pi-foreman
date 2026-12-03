@@ -20,7 +20,7 @@ test("the rendered foreman prompt carries OWNER_TEXT_POINTS verbatim once, only 
 });
 
 test("the foreman prompt asks for the answer first, then the reasons by importance, outside OWNER_TEXT_POINTS", () => {
-  const want = "In a reply or report to the owner, give the answer or result first, then the reasons, ordered by importance, not by time; steps that must happen in order stay in order.";
+  const want = "In a reply or report to the user, give the answer or result first, then the reasons, ordered by importance, not by time; steps that must happen in order stay in order.";
   const on = applyVariants(rules, defaults);
   assert.equal(on.split(want).length - 1, 1);
   assert.ok(!OWNER_TEXT_POINTS.includes("answer or result first"), "the shared constant also judges fixed-order texts (reviewer openings, plan steps)");

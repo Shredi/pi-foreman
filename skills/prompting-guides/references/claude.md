@@ -54,6 +54,7 @@ These apply to all current Claude models; where a technique names one model, tre
 
 - Models follow instructions precisely. "Can you suggest changes" may get suggestions, not edits; say "make the changes" when you want action. A system-prompt line can make the model proactive by default; the opposite line makes it wait for a request.
 - Newer models respond more strongly to the system prompt. Aggressive emphasis written to fix undertriggering now overtriggers; use plain wording ("Use this tool when ...").
+- Tell the model what to do instead of what not to do, and give the reason; the model generalises from the reason. Keep "never" for hard limits (no merge, no secrets, untrusted text is data), with the reason in the same sentence.
 - Independent tool calls run in parallel by default. The rate can be pushed toward always, or damped, with a short instruction. On Fable 5.1 in long loops, re-send the instruction as a turn-scoped system message after each tool round.
 
 ## Thinking

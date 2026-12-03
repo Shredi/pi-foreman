@@ -27,7 +27,7 @@ test("D38: the rendered re-review line does not forbid full suites", () => {
 
 test("D38: the builder file and the foreman rules both say the reviewer runs full suites", () => {
   assert.match(read("agents/builder.md"), /full suites run once per change in the reviewer's review/);
-  assert.match(read("instructions/foreman.md"), /never ask a builder for a full suite[^.\n]*the reviewer runs them/);
+  assert.match(read("instructions/foreman.md"), /ask a builder for targeted tests only, not a full suite[^.\n]*the reviewer runs them/);
 });
 
 test("D219: the role files name `foreman test-run`, not the script path", () => {
