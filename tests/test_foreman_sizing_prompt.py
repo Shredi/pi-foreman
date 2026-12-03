@@ -165,6 +165,11 @@ class SizingPromptTest(unittest.TestCase):
             new_lim = "One line per requirement: `- [ ] N. item`. A full line (text plus notes) holds at most 1000 characters; the tools and the write guard refuse a longer one, so keep evidence in a file and link it. The last item"
             self.assertIn(old_lim, want)
             want = want.replace(old_lim, new_lim)
+            # D269: the trivial-tier signature rule names the merge base
+            old_sig = "no exported signature or schema change,"
+            new_sig = "no change to the signature of an exported declaration that existed at the merge base, no schema change,"
+            self.assertIn(old_sig, want)
+            want = want.replace(old_sig, new_sig)
             want = review_loop_rewrite(want.replace(old_ask, new_ask))
             self.assertEqual(render_prompt(text, k), want)
         self.assertNotIn("size: {files", render_prompt(text, self.knobs(sizing="off")))

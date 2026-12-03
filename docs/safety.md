@@ -230,7 +230,7 @@ Plan mode (a read-only explorer launch needs no ledger) is detected from the lat
 
 The reader skip for protected operands (see Owned paths) covers a command whose every unit is a minimal reader. A read-only line chained with `find` (`cat protected/file; find . -name x`) loses the skip for the protected file, because `find` is not in the reader set. The set is not widened; split the line or use the read tool.
 
-Protected files (the write-ask paths `config/foreman.defaults.json` and `package.json`) are the foreman's to apply and commit. A child's `git add` or `git commit` naming one is denied with the text "The foreman stages and commits this file; report the needed change.", and every builder brief (not a rung-up handoff entry) ends its ledger block with one `Protected files (...)` line saying the same, so a builder reports the change instead of retrying.
+`config/foreman.defaults.json` and `package.json` are not gate-protected: no rule asks before a write, and a child's `git add` or `git commit` naming them is not denied. A builder brief carries no line about them; the foreman's own task text says who stages and commits them.
 
 ## Known limit: writes the gate does not label
 

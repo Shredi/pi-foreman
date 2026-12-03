@@ -6,7 +6,7 @@ import * as fs from "node:fs";
 import { world } from "./_r46world.ts";
 
 const D = "```mermaid\ngraph TD\nA-->B\n```\n";
-const plan = (owner: string) => `# W\n\n${owner}## Goal\nShip it.\n`;
+const plan = (owner: string) => `# W\n\n${owner}## Goal\nShip it.\n\n## Where this belongs\nThe harness.\n`;
 const refused = (r: { blocked: string | null }): boolean => /\[plan_form\]/.test(r.blocked ?? "");
 
 test("two diagrams in the owner section: no plan_form refusal", async (t) => {

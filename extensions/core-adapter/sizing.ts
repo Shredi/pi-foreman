@@ -11,6 +11,7 @@ import { splitLevel } from "./launchmodel.ts";
 import { hasStrongRung, ranksAbove, launchEntries } from "./ladder.ts";
 import { isLaunchOccasion, LAUNCH_OCCASIONS, type LaunchOccasion } from "./occasion.ts";
 import { workspaceOf } from "./python.ts";
+import { partCountOf } from "./worktool.ts";
 import { nextRankAboveStrong, cappedRung } from "./reviewerclimb.ts";
 import type { Rank } from "./ranks.ts";
 
@@ -114,7 +115,7 @@ export function misplacedHint(errorText: string): string | null {
 }
 
 /** The launch keys read from a call's top level; `liftSizing` moves these (not `mcp`, which stays refused inside `options`). */
-const LIFTED_KEYS = ["size", "risk", "reason", "occasion", "items", "attach", "reads", "install"] as const;
+const LIFTED_KEYS = ["size", "risk", "reason", "occasion", "items", "attach", "reads", "install", "parts"] as const;
 
 /**
  * Move a misplaced `size`/`risk`/`reason`/`occasion`/`items`/`attach`/`reads`/`install` (a launch's `options`, or its `args` when the launch names no `workflow`) to the launch's top level;
@@ -184,10 +185,16 @@ export function takeSizing(input: Json): { entries: Map<Json, Declared>; carried
 export interface LaunchFlags {
   reads?: number;
   install?: boolean;
+  /** Builder launches: the number of numbered parts of the task (worktool.ts); the builder reports each through `work_report`. */
+  parts?: number;
 }
+
+/** The refusal of `parts` on a tasks or chain launch: only a single launch gets the record folder the part report needs. */
+export const PARTS_SINGLE_ONLY = "pi-foreman: launch refused [parts_single_only]: parts is set on a tasks or chain launch, and only a single builder launch gets the record folder the part report needs. Fix: launch the part-checked builder alone, as subagent({agent: \"builder\", task, parts: <number of numbered parts>}).";
 
 const READS_ROLES: readonly string[] = ["builder", "reviewer"];
 const INSTALL_ROLES: readonly string[] = ["builder"];
+const PARTS_ROLES: readonly string[] = ["builder"];
 
 /**
  * Remove the launch fields `reads` (a positive int: the child's read allowance) and `install` (true: the child may run `npm ci`/`npm install`
@@ -195,7 +202,7 @@ const INSTALL_ROLES: readonly string[] = ["builder"];
  * them exists for single launches only (`group`): a group keeps the config defaults and `notes` says so. `error` is a refusal text for a
  * malformed value; the caller refuses only the foreman's own launches.
  */
-export function takeLaunchFlags(input: Json): { entries: Map<Json, LaunchFlags>; notes: string[]; group: boolean; error?: string; occasions: Map<Json, LaunchOccasion>; occasionError?: string; items: Map<Json, unknown>; attach: Map<Json, unknown>; diffBases: Map<Json, unknown> } {
+export function takeLaunchFlags(input: Json): { entries: Map<Json, LaunchFlags>; notes: string[]; group: boolean; error?: string; partsError?: string; occasions: Map<Json, LaunchOccasion>; occasionError?: string; items: Map<Json, unknown>; attach: Map<Json, unknown>; diffBases: Map<Json, unknown> } {
   const entries = new Map<Json, LaunchFlags>();
   const occasions = new Map<Json, LaunchOccasion>();
   // `items` (the ledger items a review launch hands its reviewer, verdict.ts): the raw value of each agent entry, checked by the caller against the ledger
@@ -205,15 +212,16 @@ export function takeLaunchFlags(input: Json): { entries: Map<Json, LaunchFlags>;
   // `attach` (the images a `[pre-pr]` reviewer must look at, prattach.ts): the raw value of each agent entry, checked by the caller
   const attach = new Map<Json, unknown>();
   let occasionError: string | undefined;
+  let partsError: string | undefined;
   const notes: string[] = [];
   let error: string | undefined;
   const bad = (what: string): void => {
-    error ??= `pi-foreman: launch refused [launch_flag_invalid]: ${what}. Fix: reads: <positive integer> (builder, reviewer), install: true (builder).`;
+    error ??= `pi-foreman: launch refused [launch_flag_invalid]: ${what}. Fix: reads: <positive integer> (builder, reviewer), install: true (builder), parts: <integer 1 to 20> (builder).`;
   };
   const group = Array.isArray(input.tasks) || Array.isArray(input.chain);
   const list = launchEntries(input);
-  const own = (e: Json): { reads?: number; install?: boolean } => {
-    const out: { reads?: number; install?: boolean } = {};
+  const own = (e: Json): { reads?: number; install?: boolean; parts?: number } => {
+    const out: { reads?: number; install?: boolean; parts?: number } = {};
     const reads = fromJsonText(e.reads, "number");
     const install = fromJsonText(e.install, "boolean");
     if (e.reads !== undefined && !filler(e.reads)) {
@@ -224,6 +232,11 @@ export function takeLaunchFlags(input: Json): { entries: Map<Json, LaunchFlags>;
       if (typeof install === "boolean") out.install = install;
       else bad("install is not true or false");
     }
+    if (e.parts !== undefined && !filler(e.parts)) {
+      const parts = partCountOf(fromJsonText(e.parts, "number"));
+      if (parts !== null) out.parts = parts;
+      else bad("parts is not an integer from 1 to 20");
+    }
     return out;
   };
   const top = group ? {} : own(input);
@@ -232,12 +245,17 @@ export function takeLaunchFlags(input: Json): { entries: Map<Json, LaunchFlags>;
     const mine = e === input ? top : own(e);
     const eff = { ...(group ? {} : top), ...mine };
     if (group) dropped ||= eff.reads !== undefined || eff.install !== undefined;
+    if (group && mine.parts !== undefined && !partsError) partsError = PARTS_SINGLE_ONLY;
     if (typeof e.agent !== "string" || group) continue;
     const role = e.agent;
     const flags: LaunchFlags = {};
     if (eff.reads !== undefined) {
       if (READS_ROLES.includes(role)) flags.reads = eff.reads;
       else notes.push(`pi-foreman: launch field reads is for builder and reviewer launches; ignored for ${role}.`);
+    }
+    if (eff.parts !== undefined) {
+      if (PARTS_ROLES.includes(role)) flags.parts = eff.parts;
+      else notes.push(`pi-foreman: launch field parts is for builder launches; ignored for ${role}.`);
     }
     if (eff.install === true) {
       if (INSTALL_ROLES.includes(role)) flags.install = true;
@@ -248,6 +266,7 @@ export function takeLaunchFlags(input: Json): { entries: Map<Json, LaunchFlags>;
   if (group) {
     // top-level fields of a group call apply to no entry
     dropped ||= (input.reads !== undefined && !filler(input.reads)) || (input.install !== undefined && !filler(input.install));
+    if (input.parts !== undefined && !filler(input.parts)) partsError ??= PARTS_SINGLE_ONLY;
     if (dropped) notes.push("pi-foreman: reads and install are carried in the launch binding, which a group launch does not get; this group launch keeps the config read limits and its children's npm install asks. Launch the role as a single subagent({agent, task, ...}) call to set them.");
   }
   // `occasion` (a reviewer entry's review kind): each entry's own; a group call's top level names no entry
@@ -270,16 +289,18 @@ export function takeLaunchFlags(input: Json): { entries: Map<Json, LaunchFlags>;
     delete e.diffBase;
     delete e.reads;
     delete e.install;
+    delete e.parts;
     delete e.occasion;
     delete e.items;
   }
   delete input.reads;
   delete input.install;
+  delete input.parts;
   delete input.occasion;
   delete input.items;
   delete input.attach;
   delete input.diffBase;
-  return { entries, notes, group, occasions, items, attach, diffBases, ...(error ? { error } : {}), ...(occasionError ? { occasionError } : {}) };
+  return { entries, notes, group, occasions, items, attach, diffBases, ...(error ? { error } : {}), ...(occasionError ? { occasionError } : {}), ...(partsError ? { partsError } : {}) };
 }
 
 export interface Measured {

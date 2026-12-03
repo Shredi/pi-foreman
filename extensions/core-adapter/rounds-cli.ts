@@ -3,7 +3,7 @@
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { get, loadMergedConfig } from "./config.ts";
-import { piAgentDir } from "./env.ts";
+import { homeFor, piAgentDir } from "./env.ts";
 import { resolvePython } from "./python.ts";
 import { defaultSpawner } from "./spawn.ts";
 import { parseSince, readStore, roundsOf } from "./reviewrounds.ts";
@@ -23,7 +23,7 @@ export interface RoundsDeps {
 }
 
 export function realDeps(env: NodeJS.ProcessEnv = process.env): RoundsDeps {
-  const agentDir = piAgentDir(env, env.HOME ?? env.USERPROFILE ?? "");
+  const agentDir = piAgentDir(env, homeFor(env));
   const cwd = process.cwd();
   return {
     agentDir,
