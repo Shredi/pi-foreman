@@ -9,7 +9,7 @@ import type { Spawner } from "./spawn.ts";
 
 export const SAFE_OP_TIMEOUT_MS = 120_000;
 
-export type SafeOp = "move" | "copy" | "worktree_remove";
+export type SafeOp = "move" | "copy" | "worktree_remove" | "worktree_add";
 
 export type SafeOpOutcome =
   | { kind: "ran"; result: Record<string, unknown> }
@@ -94,6 +94,23 @@ export const SAFE_OP_TOOLS: { name: string; op: SafeOp; label: string; descripti
     description:
       "Remove a linked git worktree and delete its branch (`git branch -d`; a squash-merged branch is deleted against the verified commit), without approval. Runs only when the worktree is clean (no tracked changes; untracked and ignored files only under safety.ops.worktreeDisposable, such as node_modules/ or build output, which are deleted first; links are never followed), its HEAD is merged into the base branch or contained in its pushed upstream, or the PR host reports the branch's PR as merged with this exact head commit (the fact the session close uses), and no stash references its branch. A top-level `.workflow/` folder is copied to the session handoff dir (or a state folder) first and goes with the worktree only when the copy is complete; a worktree an open, pending or prune-closed session uses is refused. Never forces. Otherwise it changes nothing and returns `precondition failed: <which>`.",
     parameters: { type: "object", properties: { path: PATH_PROP("Path of the linked worktree.") }, required: ["path"], additionalProperties: false },
+    foremanOnly: true,
+  },
+  {
+    name: "foreman_worktree_add",
+    op: "worktree_add",
+    label: "Add worktree (checked)",
+    description:
+      "Create a linked git worktree for a parallel builder, without approval: a NEW branch `<sessions.worktree.branchPrefix>/<name>` and a NEW folder `<close.worktreeDir>/<name>`, made by the code behind `foreman_session_open {worktree: true}` (npm ci only when a lockfile is declared; no fetch). `base` is a local branch or commit (default: the branch checked out in the current folder). Refuses an existing branch or path, a bad base, a path outside the worktree dir and a detached HEAD without `base`; never checks out or moves an existing branch. Returns path, branch and base sha; launch the builder with `cwd` set to the path; `foreman_worktree_remove` cleans it up after the merge. Otherwise it changes nothing and returns `precondition failed: <which>`.",
+    parameters: {
+      type: "object",
+      properties: {
+        name: { type: "string", minLength: 1, maxLength: 40, pattern: "^[A-Za-z0-9][A-Za-z0-9._-]*$", description: "Folder and branch name: 1-40 characters of A-Z a-z 0-9 . _ - starting with a letter or digit (a session label)." },
+        base: { type: "string", minLength: 1, description: "Local branch or commit the new branch starts from (default: the current folder's branch)." },
+      },
+      required: ["name"],
+      additionalProperties: false,
+    },
     foremanOnly: true,
   },
 ];
@@ -204,7 +221,7 @@ function failure(text: string, details: Record<string, unknown>) {
 
 function summary(r: Record<string, unknown>): string {
   const parts: string[] = [];
-  for (const k of ["action", "src", "dst", "path", "branch", "branchDeleted", "branchMessage", "bytes", "files"]) {
+  for (const k of ["action", "src", "dst", "path", "branch", "base", "baseSha", "install", "branchDeleted", "branchMessage", "bytes", "files"]) {
     if (r[k] !== undefined && r[k] !== null) parts.push(`${k}=${typeof r[k] === "string" ? r[k] : JSON.stringify(r[k])}`);
   }
   const wa = r.workflowArchive as { dir?: unknown; files?: unknown } | undefined;

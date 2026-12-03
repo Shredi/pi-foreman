@@ -36,8 +36,8 @@ function setup(opts: { packOn?: boolean; isChild?: boolean; sessionChild?: boole
   return { tools, names, traces, calls, call };
 }
 
-test("safeops: main registers three tools, a child only move and copy", () => {
-  assert.deepEqual(setup({}).names, ["foreman_move", "foreman_copy", "foreman_worktree_remove"]);
+test("safeops: main registers four tools, a child only move and copy", () => {
+  assert.deepEqual(setup({}).names, ["foreman_move", "foreman_copy", "foreman_worktree_remove", "foreman_worktree_add"]);
   const child = setup({ isChild: true });
   assert.deepEqual(child.names, ["foreman_move", "foreman_copy"]);
   assert.deepEqual(setup({}).tools.get("foreman_move")!.parameters.required, ["src", "dst"]);
