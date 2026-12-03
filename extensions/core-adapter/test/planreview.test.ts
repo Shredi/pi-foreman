@@ -5,16 +5,17 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { ReviewFacts } from "../diffscan.ts";
 import { reviewResultsOfRunEnd } from "../occasion.ts";
-import { PlanReviews, planFactsBlock, planPathsOf, planReviewHash, planReviewOn, planReviewRefusalText, planReviewResults, planReviewSection, type PlanVerdict } from "../planreview.ts";
+import { planVersionHash } from "../checkpoint.ts";
+import { PlanReviews, planFactsBlock, planPathsOf, planReviewOn, planReviewRefusalText, planReviewResults, planReviewSection, type PlanVerdict } from "../planreview.ts";
 import { applyReviewModelRule } from "../reviewerclimb.ts";
 import { sanitizeTrace } from "../trace.ts";
 import { recordFrom } from "./_verdict-rig.ts";
 
 const DEFAULTS = JSON.parse(fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "../../../config/foreman.defaults.json"), "utf8"));
 const P = "/ws/.workflow/scratch/plan-x.md";
-const A = planReviewHash(Buffer.from("# Plan A\n"));
-const B = planReviewHash(Buffer.from("# Plan B\n"));
-const C = planReviewHash(Buffer.from("# Plan C\n"));
+const A = planVersionHash(Buffer.from("# Plan A\n"));
+const B = planVersionHash(Buffer.from("# Plan B\n"));
+const C = planVersionHash(Buffer.from("# Plan C\n"));
 const v = (hash: string, verdict: "pass" | "fail", findings: PlanVerdict["findings"] = Promise.resolve([])): PlanVerdict => ({ hash, verdict, model: "p/m-sonnet", findings });
 
 test("plan review: heavy only by default; another tier keeps the old checkpoint", () => {
