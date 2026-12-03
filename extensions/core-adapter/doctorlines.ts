@@ -20,6 +20,7 @@ import { ALLOW_WARN_ENTRIES } from "./permconfig.ts";
 import type { PermStore } from "./permconfig.ts";
 import { hubWorkflowDriftLines } from "./hubdrift.ts";
 import { gateMigrationLines } from "./gatemigrate.ts";
+import { afterUpdateLines } from "../../scripts/foreman_release_steps.mjs";
 import { doctorAppHome, modsDoctorLines } from "./profiles.mjs";
 import { SHADOW_FIX, shadowedRoles } from "./agentscope.ts";
 import { childRoleIds } from "./roles.ts";
@@ -47,6 +48,7 @@ export function installLines(i: { python: PythonResolution; coreDir: string; pkg
   else out.push(okLine(`bundled packages present under ${path.join(i.pkgRoot, "node_modules")}`));
   out.push(...worktreeDoctor(i.agentDir, i.cwd, i.platform, i.pkgRoot));
   out.push(...noticeChannelsDoctor(i.agentDir));
+  out.push(...afterUpdateLines(i.agentDir));
   out.push(...worktreeRootDoctor(i.config, i.cwd, i.platform, { installRoot: i.roots.installRoot, npmRoot: i.roots.npmRoot }));
   return out;
 }

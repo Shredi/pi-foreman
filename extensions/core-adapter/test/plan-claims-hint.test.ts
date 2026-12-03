@@ -6,7 +6,7 @@ import * as fs from "node:fs";
 import { claimsHintLine } from "../planreview.ts";
 import { world } from "./_r46world.ts";
 
-const GOOD = "# Widget\n\n## Summary\n\n**Goal:** ship the widget.\n\n1. Do one thing.\n\n## Goal\nShip it.\n";
+const GOOD = "# Widget\n\n## Summary\n\n**Goal:** ship the widget.\n\n1. Do one thing.\n\n## Goal\nShip it.\n\n## Where this belongs\nThe harness.\n";
 const GOOD2 = `${GOOD}\nMore text.\n`;
 const BAD = "# Widget\n\n## Goal\nShip it.\n";
 const ON = { planReview: { heavy: true } };

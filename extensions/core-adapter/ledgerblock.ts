@@ -24,17 +24,14 @@ export function ledgerItemsBlock(ledger: string | null, task: string): string {
   return [LEDGER_ITEMS_OPEN, ...lines.map(neutraliseMarkers), LEDGER_ITEMS_CLOSE, ""].join("\n");
 }
 
-const PROTECTED_OPEN = "Protected files (";
-
 /**
  * Every block the harness puts in front of a builder's task text, each as its own module writes it: the rung-up handoff (ladder.ts), the explorer brief
- * (builderbrief.ts), the ledger-items block and the protected-files line (this file). A block without its close marker is not a block.
+ * (builderbrief.ts), the ledger-items block (this file). A block without its close marker is not a block.
  */
 const LEADING_BLOCKS: readonly { open: string; close: string }[] = [
   { open: HANDOFF_OPEN, close: HANDOFF_CLOSE },
   { open: BRIEF_OPEN, close: BRIEF_CLOSE },
   { open: LEDGER_ITEMS_OPEN, close: LEDGER_ITEMS_CLOSE },
-  { open: PROTECTED_OPEN, close: "\n" },
 ];
 const TASK_PREFIX = "Task: ";
 
@@ -76,18 +73,6 @@ export const criticOf = (v: unknown): string[] => (Array.isArray(v) ? v.filter((
 export function criticBlock(questions: readonly string[]): string {
   if (questions.length === 0) return "";
   return ["[pi-foreman critic] Answer each question once per ledger item as a line `CRITIC: <item> Q<k>: <answer>`.", ...questions.map((q, i) => `Q${i + 1}. ${q.replace(/^\(\d+\)\s*/, "")}`), "[end of critic]", ""].join("\n");
-}
-
-const PROTECTED_PATHS = ["config/foreman.defaults.json", "package.json"];
-
-/**
- * The line every builder brief carries after the ledger block (R26 item 4, R46 item 6): protected (write-ask) files are staged and
- * committed by the foreman, never by the child. The protected files the task cites are named as editable.
- */
-function protectedLine(task: string): string {
-  const cited = PROTECTED_PATHS.filter((p) => task.includes(p));
-  if (cited.length === 0) return `${PROTECTED_OPEN}package.json, config/*.json and the other write-ask paths): do not stage or commit them; the foreman stages and commits them.\n`;
-  return `${PROTECTED_OPEN}${cited.join(", ")}): you may edit these, the task names them; do not git add or commit them, the foreman stages and commits them. If an edit is refused, say so in your report.\n`;
 }
 
 /**
@@ -147,8 +132,7 @@ export function applyLedgerItems(input: Record<string, unknown>, ledger: string 
       const cb = role === "builder" ? "" : criticBlock(critic);
       const rr = typeof reReview === "function" ? reReview(e) : reReview;
       const re = role === "reviewer" && rr && (occasions?.get(e) ?? occasionOf(e.task)) === "item" ? reReviewLine(rr.sha) + (rr.findings ? earlierFindingsBlock(rr.findings) : "") : "";
-      const prot = role === "builder" && !skip.has(e) ? protectedLine(e.task) : "";
-      if (block || cb || re || prot) e.task = re + block + prot + cb + e.task;
+      if (block || cb || re) e.task = re + block + cb + e.task;
       if (block) out.push({ event: "ledger_block", role, chars: block.length });
     }
     for (const k of ["tasks", "chain", "parallel"]) if (Array.isArray(e[k])) e[k].forEach(visit);

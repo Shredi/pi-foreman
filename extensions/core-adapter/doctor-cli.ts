@@ -3,13 +3,12 @@
 // so, never FAIL. Exit 0: no FAIL line; 1: at least one; 2: usage error. `foreman doctor warm` stays slash-only. Read-only apart from the
 // pressure sampler's state file, as in the slash command.
 import path from "node:path";
-import os from "node:os";
 import { fileURLToPath } from "node:url";
 import { isMainModule } from "./mainmodule.ts";
 import { get, loadMergedConfig, pythonPathHint } from "./config.ts";
 import { requiredChildExtensions } from "./childext.ts";
 import { addonHeadLines, addonTailLines, bridgeLines, childExtensionFileLines, compactionLines, configLines, installLines, permissionLines, pressureLines, profileLines, subagentsLines, trackerLine, unusedKeyLines } from "./doctorlines.ts";
-import { piAgentDir } from "./env.ts";
+import { homeFor, piAgentDir } from "./env.ts";
 import { intercomHcDoctor } from "./intercomhc.ts";
 import { dormantDoctorLine } from "./features.ts";
 import { npmRootOnce } from "./owned.ts";
@@ -45,7 +44,7 @@ export interface DoctorDeps {
 }
 
 export function realDeps(env: NodeJS.ProcessEnv = process.env): DoctorDeps {
-  const homedir = env.HOME ?? env.USERPROFILE ?? os.homedir();
+  const homedir = homeFor(env);
   const cwd = process.cwd();
   const spawner = defaultSpawner;
   return {

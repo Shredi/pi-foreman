@@ -1323,6 +1323,11 @@ export class PrWatches {
     }
   }
 
+  /** The last store read said no PR tracker runs (the one outage notice went out and the next read has not cleared it). */
+  trackerIsDown(): boolean {
+    return this.trackerDown;
+  }
+
   /** The numbers of the active watches (a close is refused while one is open). */
   numbers(): number[] {
     return [...this.watches.values()].map((w) => w.key.n);

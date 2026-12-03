@@ -102,6 +102,9 @@ export function ownerFormHints(text: string): string[] {
   return hints;
 }
 
+/** The `##` headings every plan must have besides the Summary (docs/review.md, D280): the plan names the long-term layer of the change and the alternatives. A heading is a format; no code reads its text. */
+export const PLAN_REQUIRED_HEADINGS: readonly string[] = ["Where this belongs"];
+
 /** The form faults a `[plan-review]` launch is refused for: the owner section's presence and position (not jargon), and each missing `opts.requiredHeadings` heading. */
 export function planFormIssues(text: string, opts: { requiredHeadings?: readonly string[] }): string[] {
   const issues = ownerSectionIssues(text).filter((i) => !i.startsWith("jargon:"));

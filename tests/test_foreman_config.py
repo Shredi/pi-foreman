@@ -354,6 +354,14 @@ class ConfigTest(unittest.TestCase):
             self.assertIn("review_verdict", tools, mode)
             self.assertNotIn("foreman_ledger", tools, mode)
 
+    def test_builder_has_work_report_and_no_other_role_does(self):
+        self.l2({"providers": PROV})
+        cfg = self.load()["config"]
+        sub = fc.generate_subagents(cfg)["subagents"]["agentOverrides"]
+        for role in fc.CHILD_ROLES:
+            self.assertEqual("work_report" in sub[role]["tools"], role == "builder", role)
+        self.assertIn("work_report", fc.resolve_role(cfg, "builder", "p1")["tools"])
+
     def test_git_pack_tools_for_bash_roles_only_when_on(self):
         self.l2({"providers": PROV, "tools": {"git": True}})
         cfg = self.load()["config"]

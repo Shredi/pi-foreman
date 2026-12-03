@@ -164,3 +164,26 @@ test("an empty tasks or chain list, or tasks: [{}], with or without agent still 
   }
   assert.equal(seen.length, 4);
 });
+
+test("a launch with parts blocked by the hook writes no parts.json; the same launch allowed writes it", async (t) => {
+  const rig = await r11Rig(t);
+  const partsFiles = (): string[] => {
+    const out: string[] = [];
+    const walk = (d: string): void => {
+      for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+        if (e.isDirectory()) walk(path.join(d, e.name));
+        else if (e.name === "parts.json") out.push(path.join(d, e.name));
+      }
+    };
+    walk(rig.agentDir);
+    return out;
+  };
+  const off = api().onBeforeLaunch(() => ({ block: "frozen" }));
+  const { res } = await rig.launch({ agent: "builder", task: "part 1, part 2", parts: 2 });
+  assert.equal(res?.block, true);
+  assert.deepEqual(partsFiles(), [], "a blocked launch leaves no parts.json (and no tool_result, so no parts route entry)");
+  off();
+  const ok = await rig.launch({ agent: "builder", task: "part 1, part 2", parts: 2 });
+  assert.equal(ok.res?.block, undefined, String(ok.res?.reason));
+  assert.equal(partsFiles().length, 1, "the allowed launch writes parts.json");
+});

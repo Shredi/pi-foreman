@@ -7,7 +7,7 @@ import { initTheme } from "@earendil-works/pi-coding-agent";
 import { CHECKPOINT_CHOICES } from "../checkpoint.ts";
 import { tick, world } from "./_r46world.ts";
 
-const PLAN = "# Widget plan\n\n## For the owner\nWe ship the widget.\n\n## Goal\nShip it.\n";
+const PLAN = "# Widget plan\n\n## For the owner\nWe ship the widget.\n\n## Goal\nShip it.\n\n## Where this belongs\nThe harness.\n";
 
 type Ui = { select: (...a: unknown[]) => Promise<unknown>; custom?: unknown; theme?: unknown };
 
@@ -94,7 +94,7 @@ test("checkpoint dialog: in the TUI the dialog is Pi's selector through custom; 
 
 test("checkpoint dialog: the Plan fact drops the heading's own 'Plan:' (case-insensitive), so it reads 'dialog test'", async (t) => {
   const w = world(t);
-  fs.writeFileSync(w.planFile, "# Plan: dialog test\n\n## For the owner\nWe test the dialog.\n\n## Goal\nShip it.\n");
+  fs.writeFileSync(w.planFile, "# Plan: dialog test\n\n## For the owner\nWe test the dialog.\n\n## Goal\nShip it.\n\n## Where this belongs\nThe harness.\n");
   const a = await w.adapter("startup");
   assert.equal(await a.review("PASS"), null);
   const seen: string[] = [];

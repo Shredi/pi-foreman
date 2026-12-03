@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { get, loadMergedConfig } from "./config.ts";
-import { piAgentDir } from "./env.ts";
+import { homeFor, piAgentDir } from "./env.ts";
 import { resolvePython } from "./python.ts";
 import { DATA_LINE, DEFAULT_EXPIRE_DAYS, ARCHIVE_DAYS, STATES, SETTABLE, expireLocked, findEntry, foldRows, importRows, quoted, readRows, renderList, reportContext, setState, storeFor } from "./reports.ts";
 import { archiveDir, planMigration, renderPlan } from "./reports-migrate.ts";
@@ -40,12 +40,12 @@ export function realDeps(env: NodeJS.ProcessEnv = process.env): ReportsDeps {
   return {
     cwd,
     now: Date.now,
-    oldStore: () => path.join(piAgentDir(env, env.HOME ?? env.USERPROFILE ?? ""), "pi-foreman", "state", "retro", "backlog"),
+    oldStore: () => path.join(piAgentDir(env, homeFor(env)), "pi-foreman", "state", "retro", "backlog"),
     repo: async () => (await reportContext(cwd)).repo,
     expireDays: async () => {
       try {
         const spawner = defaultSpawner;
-        const agentDir = piAgentDir(env, env.HOME ?? env.USERPROFILE ?? "");
+        const agentDir = piAgentDir(env, homeFor(env));
         const py = await resolvePython({ configPath: null, envPath: env.PI_FOREMAN_PYTHON, platform: process.platform, spawner });
         const cfg = await loadMergedConfig({ python: py.ok ? py.info.executable : null, pkgRoot: PKG_ROOT, agentDir, projectDir: cwd, trusted: false, spawner });
         const v = get(cfg.config, "retro.expireDays");
