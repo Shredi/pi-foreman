@@ -376,20 +376,21 @@ let claimSeq = 0;
 
 /**
  * Removes a ticket; true only when this call removed it, false when it was already gone or the removal failed (Windows EPERM while the
- * file is open, retried at the next poll). The ticket is first claimed by renaming it to a unique `.tmp-drop-` name: of several
- * processes only one rename of the source succeeds (unlink alone can report success to two processes on macOS), so only that one
- * returns true. The claimed file is then unlinked; a leftover is swept like the other `.tmp-` files.
+ * file is open, retried at the next poll). The ticket is first claimed by renaming it to a unique `.tmp-drop-` name, but the rename
+ * alone cannot decide the winner: on Windows libuv's rename is MoveFileExW, which opens the source by name and renames through the
+ * handle, so a second caller that opened the source before the first rename follows the file and renames it again to its own claim
+ * name, and both renames succeed (on macOS unlink alone can likewise report success to two processes). The file ends under exactly one
+ * claim name, so at most one unlink of a claim name succeeds: only that caller returns true. A leftover claim file is swept like the
+ * other `.tmp-` files.
  */
-function removeTicket(dir, name) {
+export function removeTicket(dir, name) {
   const claimed = `${TICKET_TMP}drop-${process.pid}-${claimSeq++}`;
   try {
     fs.renameSync(path.join(dir, name), path.join(dir, claimed));
+    fs.unlinkSync(path.join(dir, claimed));
   } catch {
     return false;
   }
-  try {
-    fs.unlinkSync(path.join(dir, claimed));
-  } catch {}
   return true;
 }
 
