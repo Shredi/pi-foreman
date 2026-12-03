@@ -8,7 +8,7 @@ import * as fs from "node:fs";
 import { pathToFileURL } from "node:url";
 import { ExtensionSelectorComponent } from "@earendil-works/pi-coding-agent";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { getCapabilities, hyperlink } from "@earendil-works/pi-tui";
+import { getCapabilities, hyperlink, Text, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 
 type Ui = ExtensionContext["ui"];
 
@@ -94,19 +94,33 @@ function fileLinkUrl(l: DialogLink, windows: boolean): string | null {
   return /\.(md|txt)$/i.test(real) ? fileUrl(real, windows) : null;
 }
 
-/** The question and the body (styled when `style` is given). The answers line is last. */
-export function ownerDialog(spec: DialogSpec, style: DialogStyle | null, windows: boolean = process.platform === "win32"): { ask: string; body: string } {
+/** The body of a dialog in its blocks (each block holds its own blank separator lines); `link` is the first link's served URL or path, for the cut marker. */
+export interface DialogParts {
+  summary: string[];
+  facts: string[];
+  links: string[];
+  detail: string[];
+  answers: string[];
+  link?: string;
+  /** What the cut marker calls the whole text: "full plan" (default) or e.g. "full text". */
+  what?: string;
+}
+
+/** The question and the body in blocks (styled when `style` is given). The answers block is last. */
+export function ownerDialogParts(spec: DialogSpec, style: DialogStyle | null, windows: boolean = process.platform === "win32"): { ask: string; parts: DialogParts } {
   const t = style?.theme;
   const fg = (tok: string, s: string): string => (t ? t.fg(tok, s) : s);
-  const out: string[] = [];
-  if (spec.summary) out.push(fg("text", cleanDialogText(spec.summary)));
+  const parts: DialogParts = { summary: [], facts: [], links: [], detail: [], answers: [] };
+  if (spec.summary) parts.summary.push(fg("text", cleanDialogText(spec.summary)));
   if (spec.facts?.length) {
-    out.push("");
+    parts.facts.push("");
     const w = Math.max(...spec.facts.map(([l]) => cleanDialogText(l).length));
-    for (const [l, v] of spec.facts) out.push(`  ${fg("muted", `${cleanDialogText(l)}:`.padEnd(w + 1))}  ${fg("text", cleanDialogText(v))}`);
+    for (const [l, v] of spec.facts) parts.facts.push(`  ${fg("muted", `${cleanDialogText(l)}:`.padEnd(w + 1))}  ${fg("text", cleanDialogText(v))}`);
   }
+  const out = parts.links;
   for (const l of spec.links ?? []) {
     const url = linkUrl(l, windows);
+    if (parts.link === undefined) parts.link = cleanDialogText(l.url ?? l.path);
     // under a drawn (clickable) served link the dim line stays the file link of today; with no clickable link the served URL is the text to copy
     const shown = cleanDialogText(l.url && url && style?.links ? (fileLinkUrl(l, windows) ?? l.path) : (url ?? l.path));
     const label = cleanDialogText(l.label);
@@ -121,15 +135,89 @@ export function ownerDialog(spec: DialogSpec, style: DialogStyle | null, windows
     }
   }
   if (spec.detail?.length) {
-    out.push("");
-    for (const x of spec.detail) out.push(`  ${fg("dim", cleanDialogText(x))}`);
+    parts.detail.push("");
+    for (const x of spec.detail) parts.detail.push(`  ${fg("dim", cleanDialogText(x))}`);
   }
   if (spec.answers) {
-    out.push("");
-    out.push(fg("warning", `${ANSWERS_SIGN} ${cleanDialogText(spec.answers)}`));
+    parts.answers.push("");
+    parts.answers.push(fg("warning", `${ANSWERS_SIGN} ${cleanDialogText(spec.answers)}`));
   }
-  return { ask: cleanDialogText(spec.ask), body: out.join("\n") };
+  return { ask: cleanDialogText(spec.ask), parts };
 }
+
+/** The body lines of the parts, in order. */
+const partsLines = (p: DialogParts): string[] => [...p.summary, ...p.facts, ...p.links, ...p.detail, ...p.answers];
+
+/** The question and the body (styled when `style` is given). The answers line is last. */
+export function ownerDialog(spec: DialogSpec, style: DialogStyle | null, windows: boolean = process.platform === "win32"): { ask: string; body: string } {
+  const { ask, parts } = ownerDialogParts(spec, style, windows);
+  return { ask, body: partsLines(parts).join("\n") };
+}
+
+/** Pi's description Text pads one column each side (less in a very narrow pane); the wrap width of a body line. */
+const contentWidthOf = (width: number): number => Math.max(1, width - 2 * Math.min(1, Math.max(0, Math.floor((width - 1) / 2))));
+/** The rows a body line takes at `width` (an empty line is one row). */
+const rowsOfLine = (line: string, width: number): number => Math.max(1, wrapTextWithAnsi(line.replace(/\t/g, "   "), contentWidthOf(width)).length);
+const rowsOf = (lines: string[], width: number): number => lines.reduce((n, l) => n + rowsOfLine(l, width), 0);
+
+/** The lines that fit `avail` rows, in order: whole lines, then the first wrapped rows of the line that does not fit; trailing blank lines dropped. */
+function takeRows(lines: string[], avail: number, width: number): { lines: string[]; rows: number } {
+  const kept: string[] = [];
+  let used = 0;
+  for (const line of lines) {
+    const r = rowsOfLine(line, width);
+    if (used + r <= avail) {
+      kept.push(line);
+      used += r;
+      continue;
+    }
+    const room = avail - used;
+    if (room > 0) {
+      const wrapped = wrapTextWithAnsi(line.replace(/\t/g, "   "), contentWidthOf(width)).slice(0, room);
+      kept.push(...wrapped);
+      used += wrapped.length;
+    }
+    break;
+  }
+  while (kept.length && kept[kept.length - 1].trim() === "") {
+    kept.pop();
+    used -= 1;
+  }
+  return { lines: kept, rows: used };
+}
+
+/**
+ * The body lines cut to the pane: `rows` is the pane height, `otherRows` everything else the dialog draws (selector chrome, option rows, hint,
+ * the reserve for Pi's footer), `width` the render width. A body that fits comes back as it is. Else the cut order is: detail lines from the end,
+ * then the summary, then the facts; the links and the answers line stay as long as they fit with the marker; one dim marker line
+ * `… N more lines, full plan: <link>` (no link: `… N more lines`) says what was cut. In a pane too small even for those the body is the marker only
+ * (or nothing at all when no row is left), so the options and the hint stay on screen before anything else.
+ */
+export function fitDialogBody(parts: DialogParts, opts: { rows: number; width: number; otherRows: number; dim?: (s: string) => string }): string[] {
+  const { width } = opts;
+  const all = partsLines(parts);
+  const budget = Math.floor(opts.rows) - Math.floor(opts.otherRows);
+  const total = rowsOf(all, width);
+  if (total <= budget) return all;
+  const dim = opts.dim ?? ((s: string): string => s);
+  const marker = (hidden: number): string => dim(`… ${hidden} more lines${parts.link ? `, ${parts.what ?? "full plan"}: ${parts.link}` : ""}`);
+  const markerRows = rowsOfLine(marker(total), width);
+  const fixed = rowsOf([...parts.links, ...parts.answers], width) + markerRows;
+  if (budget < markerRows) return [];
+  if (fixed > budget) return [marker(total)];
+  let avail = budget - fixed;
+  const facts = takeRows(parts.facts, avail, width);
+  avail -= facts.rows;
+  const summary = takeRows(parts.summary, avail, width);
+  avail -= summary.rows;
+  const detail = takeRows(parts.detail, avail, width);
+  const shown = [...summary.lines, ...facts.lines, ...parts.links, ...detail.lines, ...parts.answers];
+  const hidden = Math.max(1, total - rowsOf(shown, width));
+  return [...summary.lines, ...facts.lines, ...parts.links, ...detail.lines, marker(hidden), ...parts.answers];
+}
+
+/** Rows kept free under the dialog for Pi's own footer (path line, stats line, an extension status line) and the status / widget rows around the editor slot. */
+export const FOOTER_RESERVE = 5;
 
 /** The style of this session's dialogs, or null: only the TUI with a theme and a `custom` function is styled; links follow Pi's own terminal detection. */
 export function dialogStyle(ui: Ui, mode: string | undefined, hyperlinks: () => boolean = () => getCapabilities().hyperlinks): DialogStyle | null {
@@ -144,11 +232,42 @@ export function dialogStyle(ui: Ui, mode: string | undefined, hyperlinks: () => 
   return { theme, links };
 }
 
-/** The selector Pi draws, through `custom`: the options array as given (index 0 preselected), the abort signal and Escape answer undefined. */
-function customSelect(ui: Ui, ask: string, body: string, options: string[], kind: "question" | "permission", signal?: AbortSignal): Promise<string | undefined> {
+/** The selector Pi draws with its description fitted to the pane at every render (a resize refits): the full description is shown whenever it fits. */
+class FittedSelector extends ExtensionSelectorComponent {
+  private readonly desc: Text | undefined;
+  private readonly full: string;
+  private readonly tui: { terminal?: { rows?: number } };
+  private readonly parts: DialogParts;
+  private readonly fg: (tok: string, s: string) => string;
+  constructor(ask: string, options: string[], onSelect: (o: string) => void, onCancel: () => void, tui: { terminal?: { rows?: number } }, parts: DialogParts, body: string, fg: (tok: string, s: string) => string) {
+    super(ask, options, onSelect, onCancel, { tui: tui as never, description: body });
+    this.tui = tui;
+    this.parts = parts;
+    this.fg = fg;
+    // border, spacer, title, spacer, description (present only for a non-empty body)
+    const c = (this as unknown as { children: unknown[] }).children[4];
+    this.desc = body && c instanceof Text ? c : undefined;
+    this.full = (c as { text?: string } | undefined)?.text ?? "";
+  }
+  override render(width: number): readonly string[] {
+    const rows = this.tui.terminal?.rows;
+    if (!this.desc || typeof rows !== "number" || !Number.isFinite(rows) || rows <= 0) return super.render(width);
+    this.desc.setText("");
+    const other = super.render(width).length + FOOTER_RESERVE;
+    const fitted = fitDialogBody(this.parts, { rows, width, otherRows: other, dim: (s) => this.fg("dim", s) });
+    const lines = partsLines(this.parts);
+    const same = fitted.length === lines.length && fitted.every((l, i) => l === lines[i]);
+    this.desc.setText(same ? this.full : fitted.length ? this.fg("text", fitted.join("\n")) : "");
+    return super.render(width);
+  }
+}
+
+/** The selector Pi draws, through `custom`: the options array as given (index 0 preselected), the abort signal and Escape answer undefined. The body is cut to the pane (fitDialogBody). */
+export function customSelect(ui: Ui, ask: string, parts: DialogParts, options: string[], kind: "question" | "permission", signal?: AbortSignal): Promise<string | undefined> {
   if (signal?.aborted) return Promise.resolve(undefined);
+  const body = partsLines(parts).join("\n");
   return ui.custom<string | undefined>(
-    (tui, _theme, _kb, done) => {
+    (tui, theme, _kb, done) => {
       let finished = false;
       const onAbort = (): void => end(undefined);
       const end = (v: string | undefined): void => {
@@ -158,7 +277,7 @@ function customSelect(ui: Ui, ask: string, body: string, options: string[], kind
         done(v);
       };
       signal?.addEventListener("abort", onAbort, { once: true });
-      return new ExtensionSelectorComponent(ask, options, (o: string) => end(o), () => end(undefined), { tui, description: body });
+      return new FittedSelector(ask, options, (o: string) => end(o), () => end(undefined), tui as never, parts, body, (tok, s) => (theme as unknown as DialogTheme).fg(tok, s));
     },
     { blocked: { kind, message: ask } },
   );
@@ -167,8 +286,11 @@ function customSelect(ui: Ui, ask: string, body: string, options: string[], kind
 /** A select in the owner-dialog shape. The answer is whatever the owner picked (undefined: dismissed or withdrawn). */
 export async function shapedSelect(ui: Ui, mode: string | undefined, spec: DialogSpec, options: string[], opts: { signal?: AbortSignal; style?: DialogStyle | null } = {}): Promise<string | undefined> {
   const style = opts.style === undefined ? dialogStyle(ui, mode) : opts.style;
+  if (style) {
+    const { ask, parts } = ownerDialogParts(spec, style);
+    return customSelect(ui, ask, parts, options, "question", opts.signal);
+  }
   const { ask, body } = ownerDialog(spec, style);
-  if (style) return customSelect(ui, ask, body, options, "question", opts.signal);
   const title = body ? `${ask}\n\n${body}` : ask;
   return opts.signal ? ui.select(title, options, { signal: opts.signal }) : ui.select(title, options);
 }
@@ -176,7 +298,10 @@ export async function shapedSelect(ui: Ui, mode: string | undefined, spec: Dialo
 /** A Yes/No confirm in the owner-dialog shape: true only for Yes. */
 export async function shapedConfirm(ui: Ui, mode: string | undefined, spec: DialogSpec, opts: { signal?: AbortSignal; style?: DialogStyle | null } = {}): Promise<boolean> {
   const style = opts.style === undefined ? dialogStyle(ui, mode) : opts.style;
+  if (style) {
+    const { ask, parts } = ownerDialogParts(spec, style);
+    return (await customSelect(ui, ask, parts, ["Yes", "No"], "permission", opts.signal)) === "Yes";
+  }
   const { ask, body } = ownerDialog(spec, style);
-  if (style) return (await customSelect(ui, ask, body, ["Yes", "No"], "permission", opts.signal)) === "Yes";
   return (opts.signal ? await ui.confirm(ask, body, { signal: opts.signal }) : await ui.confirm(ask, body)) === true;
 }

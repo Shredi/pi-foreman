@@ -8,6 +8,8 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { PresenceLike, WaitTimers } from "./presencewait.ts";
+import { customSelect, dialogStyle } from "./ownerdialog.ts";
+import type { DialogParts } from "./ownerdialog.ts";
 
 export const DIALOG_OPTIONS = ["allow once", "deny with comment", "deny and stop"] as const;
 export type DialogOption = (typeof DIALOG_OPTIONS)[number];
@@ -52,10 +54,15 @@ export interface OwnerUI {
   select(title: string, options: string[], opts?: { signal?: AbortSignal }): Promise<string | undefined>;
   input(title: string, placeholder?: string, opts?: { signal?: AbortSignal }): Promise<string | undefined>;
   notify(message: string, type?: "info" | "warning" | "error"): void;
+  /** Present in Pi's own ui; with `theme` and mode `tui` the dialog is drawn through it, fitted to the pane. */
+  custom?: unknown;
+  theme?: unknown;
 }
 
 export interface OwnerDeps {
   ui: OwnerUI;
+  /** Pi's run mode (`ctx.mode`): only `tui` draws the dialog through `ui.custom`; else (rpc, none) the plain `select`. */
+  mode?: string;
   presence?: PresenceLike;
   /** `presence.enabled`; false skips the probe and the watchdog. */
   presenceEnabled?: boolean;
@@ -124,16 +131,19 @@ export function commandDisplay(payload: string, stateDir?: string): { text: stri
   return { text: printable(lines.join("\n")), file };
 }
 
-export function ownerTitle(a: OwnerAsk, command: string): string {
+/** The lines above the command: the question line first. */
+function ownerHeader(a: OwnerAsk): string[] {
   return [
     `pi-foreman: ${a.tool} asks`,
     ...(a.child ? [`from the ${a.child.role} (run ${a.child.run})`] : []),
     `cause: ${printable(a.cause)}`,
     ...(a.classifierReason ? [`classifier: ${printable(a.classifierReason)}`] : []),
     `cwd: ${printable(a.cwd)}`,
-    "",
-    command,
-  ].join("\n");
+  ];
+}
+
+export function ownerTitle(a: OwnerAsk, command: string): string {
+  return [...ownerHeader(a), "", command].join("\n");
 }
 
 export const DIALOG_ABORTED_TEXT = "pi-foreman: the permission dialog was closed without an answer (the call was aborted or the session ended).";
@@ -148,16 +158,24 @@ export async function askOwner(a: OwnerAsk, d: OwnerDeps): Promise<OwnerAnswer> 
   const follow = (): void => own.abort();
   d.signal?.addEventListener("abort", follow, { once: true });
   try {
-    const value = await dialog(d, title, own.signal);
+    const value = await dialog(d, title, own.signal, a, shown);
     return own.signal.aborted ? aborted : value;
   } finally {
     d.signal?.removeEventListener("abort", follow);
   }
 }
 
-async function dialog(d: OwnerDeps, title: string, signal: AbortSignal): Promise<OwnerAnswer> {
+/** The title as the selector's blocks: the lines above the command as the summary, the command as the detail (cut from its end first); the marker names the trace file when one holds the full text. */
+function askParts(a: OwnerAsk, shown: { text: string; file?: string }): DialogParts {
+  return { summary: ownerHeader(a).slice(1), facts: [], links: [], detail: ["", ...shown.text.split("\n")], answers: [], ...(shown.file ? { link: shown.file } : {}), what: "full text" };
+}
+
+async function dialog(d: OwnerDeps, title: string, signal: AbortSignal, a: OwnerAsk, shown: { text: string; file?: string }): Promise<OwnerAnswer> {
   const { ui } = d;
-  const choice = await ui.select(title, [...DIALOG_OPTIONS], { signal });
+  // the TUI draws the same title through the fitting selector (the options, their order and the preselection are the same); rpc and no `custom` keep `select`
+  const choice = dialogStyle(ui as never, d.mode)
+    ? await customSelect(ui as never, ownerHeader(a)[0], askParts(a, shown), [...DIALOG_OPTIONS], "permission", signal)
+    : await ui.select(title, [...DIALOG_OPTIONS], { signal });
   if (choice === "allow once") return { allow: true, how: "once", notes: [] };
   if (choice === "deny with comment") {
     const typed = (await ui.input("pi-foreman: reason for the deny (shown to the agent)", "", { signal })) ?? "";

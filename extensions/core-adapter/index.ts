@@ -4558,6 +4558,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   function ownerDeps(s: Session, ctx: ExtensionContext, rt: GateRuntime, callSignal?: AbortSignal): OwnerDeps {
     return {
       ui: ctx.ui as unknown as OwnerDeps["ui"],
+      mode: ctx.mode,
       signal: callSignal ? AbortSignal.any([shutdownSignal(s), callSignal]) : shutdownSignal(s),
       stateDir: path.join(s.agentDir, "pi-foreman", "state"),
     };
