@@ -142,3 +142,19 @@ test("worktree add: foreman_worktree_remove cleans the folder once its branch is
     rmTestTmp(f.tmp);
   }
 });
+
+test("worktree add: a cwd outside a git checkout and a base starting with - are refused in the tool's words, not the CLI's", { skip }, async () => {
+  const f = fixture();
+  try {
+    const h = rig(f.agent);
+    const notRepo = await h.call("foreman_worktree_add", { name: "w3" }, f.tmp);
+    assert.equal(notRepo.isError, true);
+    assert.match(notRepo.content[0].text, /cwd is not inside a git checkout/);
+    assert.doesNotMatch(notRepo.content[0].text, /--worktree|--cwd/);
+    const dash = await h.call("foreman_worktree_add", { name: "w3", base: "-x" }, f.repo);
+    assert.equal(dash.isError, true);
+    assert.doesNotMatch(dash.content[0].text, /--base/);
+  } finally {
+    rmTestTmp(f.tmp);
+  }
+});

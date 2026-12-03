@@ -220,7 +220,7 @@ import { CHILD_BLOCKED_TYPE, ChildBlocked, noticeSeconds, openChildren } from ".
 import { REMOTE_NOTICE_TYPE, RemoteNoticeBatch } from "./remotenotice.ts";
 import { RECEIPT_ENTRY, RECEIPT_STATUS_KEY, REMOTE_RECEIPT_TYPE, ReceiptWatch } from "./remotereceipt.ts";
 import { IntercomCarry, addresses, deliveredSendTo, isQuestion, parentIdsOf, senderOf } from "./intercomcarry.ts";
-import { LAUNCH_TASK_ENTRY, ledgerTaskText, readBrief, restoreLaunchTask } from "./judgecontext.ts";
+import { LAUNCH_TASK_ENTRY, ledgerJudgeText, ledgerTaskText, readBrief, restoreLaunchTask } from "./judgecontext.ts";
 import { captureIdentity, IDENTITY_ENTRY, latestIdentity, restoreIdentity, writeLive } from "./identity.ts";
 import type { IdentityRestore } from "./identity.ts";
 import { builderLaunchRefusal, checkpointConfigRefusal, CHECKPOINT_CHOICES, CHECKPOINT_TOOL, copyStale, currentPlanHash, isPlanPath, launchRefusalText, parentPhaseCheckpointText, planSummary, readPlan, restoreFromStore, rulingsTopic, saveStored, sha256 } from "./checkpoint.ts";
@@ -3027,7 +3027,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     void s.stripSampler?.stop(); // first, before any await: another session takes the measuring lease on its next tick
     s.stripSampler = null;
     closingSessions.add(s.id); // a dialog cut off from here on stays in its open-dialog file: the restart asks again
-    const viaClose = close.shutdownByClose(s.id) || close.closing(s.id);
+    const viaClose = close.shutdownByClose(s.id); // the close flow's own mark (set just before its ctx.shutdown()); an active flow alone is no close: a reload or signal during it keeps the file
     const realClose = viaClose || (event?.reason === "quit" && signalEnded() === undefined); // D307: a deliberate close (the close flow, an owner /quit) drops the open-dialog file; reload, resume, new, fork, a signal (SIGTERM, SIGHUP: Pi also sends quit) and a crash keep it
     s.scriptDialog?.abort.abort(); // the owner-script dialog is session-owned (it outlives its call): dismissed here, no wake follows
     shutdownAborts.get(s.id)?.abort(); // closes every open permission dialog of this session without an answer
@@ -4299,9 +4299,9 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   /** The launch task of a gated call: a helper agent's own, or the brief of a child session (its handoff dir); undefined in an owner session or when none is known. */
   const launchTaskOf = (gs: Session): string | undefined => (gs.isChild ? gateLaunchTask.get(gs.id) : readBrief(process.env.PI_FOREMAN_HANDOFF_DIR) ?? undefined);
   /** The bound ledger's open items as the judge and the protected check read them, read fresh from the file at each call; "" when none is bound or readable. A child's own marker names no ledger: it reads its parent's, through its foreman session id (the main session's is its own id). */
-  const ledgerTextOf = (gs: Session): string => {
+  const ledgerTextOf = (gs: Session, forJudge = false): string => {
     const ledgerFile = boundLedger(gs.markerDir, gs.usage.line.foremanSession || gs.id);
-    try { return ledgerTaskText(ledgerFile ? fs.readFileSync(ledgerFile, "utf8") : null); } catch { return ""; }
+    try { return (forJudge ? ledgerJudgeText : ledgerTaskText)(ledgerFile ? fs.readFileSync(ledgerFile, "utf8") : null); } catch { return ""; }
   };
   const gateRuntimeOf = (s: Session): GateRuntime => {
     let rt = gateRuntimes.get(s.id);
@@ -4440,7 +4440,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         const facts = reviewGitFacts(ctx.cwd);
         const ownerMessage = (gateOwnerMessages.get(gs.id) ?? [])[0];
         const launchTask = launchTaskOf(gs);
-        const ledger = ledgerTextOf(gs);
+        const ledger = ledgerTextOf(gs, true);
         // the task text is not passed for the riskiest kinds: any judge-first label of the call decides (a structured field), never the first one alone
         const labels = dangers ?? [danger.name];
         const withhold = labels.some((n) => WITHHELD.has(n));

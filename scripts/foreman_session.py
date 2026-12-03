@@ -1326,17 +1326,18 @@ def default_base(repo):
     return "origin/" + m.group(1) if m else None
 
 
-def plan_worktree_local(cwd, label, adir, base_arg, require_origin=True):
+def plan_worktree_local(cwd, label, adir, base_arg, require_origin=True, tool=False):
     """The local checks of `--worktree` and the {repo, path, branch}: a git checkout, the label, a remote named origin,
     the worktree root, a free path and branch, the `--base` syntax. No fetch, no default-branch lookup, no writes
-    (`open --check-only` runs just this)."""
+    (`open --check-only` runs just this). `tool`: the refusals name the tool's inputs (cwd, name, base), not the CLI flags."""
     code, common = git_out(cwd, ["rev-parse", "--git-common-dir"])
     if code != 0 or not common:
-        raise Refused("--worktree needs --cwd inside a git checkout: %s" % cwd)
+        raise Refused(("cwd is not inside a git checkout: %s" if tool else "--worktree needs --cwd inside a git checkout: %s") % cwd)
     import foreman_config
     import foreman_worktree
     if label == "worktrees":
-        raise Refused("the label `worktrees` is the folder of pi-subagents isolation worktrees; choose another label", "label_reserved")
+        noun = "name" if tool else "label"
+        raise Refused("the %s `worktrees` is the folder of pi-subagents isolation worktrees; choose another %s" % (noun, noun), "label_reserved")
     repo = foreman_worktree.main_checkout(str(cwd)) or os.path.dirname(os.path.realpath(os.path.join(str(cwd), common)))
     if require_origin and git_out(repo, ["remote", "get-url", "origin"])[0] != 0:
         raise Refused("--worktree needs a remote named origin in %s" % repo)
@@ -1357,7 +1358,7 @@ def plan_worktree_local(cwd, label, adir, base_arg, require_origin=True):
     if git_out(repo, ["rev-parse", "--verify", "--quiet", "refs/heads/" + branch])[0] == 0:
         raise Refused("the branch exists: %s" % branch)
     if base_arg is not None and (not base_arg or base_arg.startswith("-")):
-        raise Refused("--base must be a branch, tag or commit and not start with -: %r" % base_arg)
+        raise Refused(("base must be a branch, tag or commit and not start with -: %r" if tool else "--base must be a branch, tag or commit and not start with -: %r") % base_arg)
     return {"repo": repo, "path": path, "branch": branch}
 
 
@@ -1383,17 +1384,18 @@ def add_worktree(cwd, name, adir, base_arg=None):
     Returns {path, branch, base, baseSha, install}."""
     if not isinstance(name, str) or not LABEL_RE.match(name):
         raise Refused("name must be 1-40 characters of A-Z a-z 0-9 . _ - and start with a letter or digit")
-    local = plan_worktree_local(cwd, name, adir, base_arg, require_origin=False)
+    local = plan_worktree_local(cwd, name, adir, base_arg, require_origin=False, tool=True)
     repo, path = local["repo"], local["path"]
     import foreman_config
     import foreman_worktree
     cfg = foreman_config.load_config(agent_dir=str(adir))["config"]
     root = os.path.realpath(foreman_worktree.convention_dirs(repo, cfg)[0])
+    resolved = os.path.realpath(path)  # the new folder does not exist yet: its parents (and any link among them) are resolved
     try:
-        inside = os.path.commonpath([root, os.path.realpath(os.path.dirname(path))]) == root
-    except ValueError:
+        inside = resolved != root and os.path.commonpath([root, resolved]) == root
+    except ValueError:  # different drives on Windows: outside
         inside = False
-    if not inside or os.path.basename(path) != name:
+    if not inside or os.path.basename(resolved) != name:
         raise Refused("the worktree path is outside the worktree dir: %s" % path)
     base = base_arg
     if base is None:

@@ -85,3 +85,17 @@ test("D307: a quit shutdown that follows a signal keeps the open-dialog file", a
   }
   assert.equal(stored(r.agentDir, r.sessionId).length, 1);
 });
+
+// an active close flow alone is no real close: a reload (or signal) during it keeps the file
+test("D307: a reload shutdown during an active close flow keeps the open-dialog file", async (t: T) => {
+  const r = await openChildDialog(t);
+  const prev = process.env.PI_FOREMAN_PARENT_INTERCOM;
+  process.env.PI_FOREMAN_PARENT_INTERCOM = "parent-1";
+  t.after(() => { if (prev === undefined) delete process.env.PI_FOREMAN_PARENT_INTERCOM; else (process.env.PI_FOREMAN_PARENT_INTERCOM = prev); });
+  const msg = { role: "custom", customType: "intercom_message", details: { from: { id: "parent-1", name: "mom" }, message: { id: "m1", content: { text: "foreman:close .workflow/r.md" } } } };
+  const out = (await r.fire("before_agent_start", { messageType: "custom", message: msg, systemPrompt: "", systemPromptOptions: { sections: {} } })) as { message?: { customType?: string } } | undefined;
+  assert.equal(out?.message?.customType, "foreman_close", "the close flow is active");
+  await r.fire("session_shutdown", { reason: "reload" });
+  await sleep(50);
+  assert.equal(stored(r.agentDir, r.sessionId).length, 1);
+});

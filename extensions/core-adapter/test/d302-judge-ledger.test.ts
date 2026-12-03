@@ -65,12 +65,12 @@ test("real child shape: the child's own marker names no ledger, the parent's mar
   assert.doesNotMatch(j.prompts[1], /the owner's current notes/);
 });
 
-test("the judge request names the ledger section only when a ledger text is given, capped at 800 characters", () => {
+test("the judge request names the ledger section only when a ledger text is given, capped at 4000 characters, a cut ending in a marker", () => {
   const call: JudgeCall = { tool: "bash", payload: "x", reason: "danger-remote: r", kind: "owner", role: "foreman", cwd: "/w", worktree: "/w", defaultBranch: null };
   assert.doesNotMatch(judgeRequestText(call, "n"), /bound ledger/);
-  const text = judgeRequestText({ ...call, ledger: "A".repeat(2000) }, "n");
+  const text = judgeRequestText({ ...call, ledger: "A".repeat(5000) }, "n");
   assert.match(text, /## The bound ledger, read just now/);
-  assert.equal(/A+/.exec(text.split("BEGIN DATA LEDGER n")[1])![0].length, 800);
+  assert.equal(/A+/.exec(text.split("BEGIN DATA LEDGER n")[1])![0].length, 4000 - "\n[ledger cut at 4000 chars]".length);
 });
 
 test("the cache key holds the ledger: a clear for one ledger text is not reused for another", async () => {
@@ -83,4 +83,31 @@ test("the cache key holds the ledger: a clear for one ledger text is not reused 
   assert.equal(j.prompts.length, 1);
   await k.judge({ ...call, ledger: "- [ ] 1. STOP lifted" }, c);
   assert.equal(j.prompts.length, 2);
+});
+
+test("the judge ledger text holds the notes of open items, past the old 800-character point; a long ledger ends in a cut marker", async () => {
+  const { ledgerJudgeText, ledgerTaskText } = await import("../judgecontext.ts");
+  const filler = Array.from({ length: 12 }, (_, i) => `- [ ] ${i + 1}. ${"x".repeat(90)}\n  > 2026-12-03 note ${i + 1}`).join("\n");
+  const ledger = `# t\n\n${filler}\n- [x] 13. done\n  > hidden done note\n- [ ] 14. last open\n  > STOP: do not push\n`;
+  const text = ledgerJudgeText(ledger);
+  assert.ok(text.indexOf("STOP: do not push") > 800, "the note sits past the old cap");
+  assert.ok(!text.includes("hidden done note"));
+  assert.ok(!ledgerTaskText(ledger).includes("STOP: do not push"), "the protected check's text is unchanged");
+  const call: JudgeCall = { tool: "bash", payload: "x", reason: "r", kind: "owner", role: "foreman", cwd: "/w", worktree: "/w", ledger: text } as never;
+  const req = judgeRequestText(call, "Q9");
+  assert.match(req, /STOP: do not push/);
+  assert.doesNotMatch(req, /ledger cut at/);
+  const cut = judgeRequestText({ ...call, ledger: `${text}\n${"y".repeat(5000)}` }, "Q9");
+  assert.match(cut, /\[ledger cut at 4000 chars\]/);
+  assert.doesNotMatch(cut, /y{4000}/);
+});
+
+test("real judge path: a STOP note on a `>` line of a later open item, past 800 characters, reaches the judge request", async (t) => {
+  const j = judge();
+  const r = await r11Rig(t, {}, { ctx: { hasUI: false, modelRegistry: j.registry }, config });
+  const filler = Array.from({ length: 8 }, (_, i) => `- [ ] ${i + 1}. ${"x".repeat(100)}\n  > 2026-12-03 launched`).join("\n");
+  bindLedger(r, `# Round\n${filler}\n- [ ] 9. last\n  > STOP: do not restart anything on host.example.net\n`);
+  await r.call("bash", { command: REMOTE });
+  assert.equal(j.prompts.length, 1);
+  assert.match(j.prompts[0], /STOP: do not restart anything/);
 });

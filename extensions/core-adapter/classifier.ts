@@ -373,9 +373,17 @@ const cutBrief = (t: string): string => {
 };
 const sentBrief = (c: Pick<JudgeCall, "launchTask" | "withhold">): string => (c.launchTask === undefined || c.withhold ? "" : cutBrief(c.launchTask.trim()));
 
-/** The ledger text of a judge call as it is sent: at most `MAX_LEDGER_TEXT` characters; empty when none is bound. */
-const MAX_LEDGER_TEXT = 800;
-const sentLedger = (c: Pick<JudgeCall, "ledger">): string => (c.ledger ?? "").trim().slice(0, MAX_LEDGER_TEXT);
+/**
+ * The ledger text of a judge call as it is sent: at most `MAX_LEDGER_TEXT` characters (marker included), a cut ending in `[ledger cut at N chars]`; empty when none is bound.
+ * 4000 = the brief cap (`MAX_BRIEF_CHARS`): about 1000 tokens, a small part of a judge request next to the 4000-character brief, the file reads and the declared text, and room for the open items of a normal ledger with their notes.
+ */
+export const MAX_LEDGER_TEXT = 4000;
+const sentLedger = (c: Pick<JudgeCall, "ledger">): string => {
+  const t = (c.ledger ?? "").trim();
+  if (t.length <= MAX_LEDGER_TEXT) return t;
+  const mark = `\n[ledger cut at ${MAX_LEDGER_TEXT} chars]`;
+  return t.slice(0, MAX_LEDGER_TEXT - mark.length) + mark;
+};
 
 /**
  * The task line of a judge call as it is sent: one line of at most `MAX_TASK_LINE` characters. A helper's launch task or a child session's brief, empty

@@ -710,7 +710,7 @@ export class CloseFlow {
       }
       this.d.trace({ event: "close", cause: req.source, decision: released ? "pane_released" : "pane_not_released" });
     }
-    this.d.markShutdown?.(); // before reset(): the close is deliberate, the session_shutdown handler asks after the flow is gone
+    this.d.markShutdown?.(); // after reset(), just before ctx.shutdown(): the close is deliberate; the flow is already gone when the session_shutdown handler asks, so this mark is the only real-close signal
     ctx.shutdown();
   }
 
