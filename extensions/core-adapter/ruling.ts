@@ -443,8 +443,9 @@ function posixNames(cmd: string, cwd: string, start: string, childDirs: string[]
   // (the parse keeps the quotes of a word with an expansion, so the name is read without any quote character)
   const open = (w: string): boolean => {
     // quotes and backslash escapes are removed as the shell does (a backslash outside single quotes drops and keeps the next char)
-    const base = path.basename(fold(w.replace(/\\(.)/g, "$1"))).replace(/["']/g, "");
-    return /[$`{]/.test(base) || canHitName(base);
+    // the unescaped name adds to the folded one (a backslash may also be a folder separator on win32), never replaces it
+    const names = [fold(w.replace(/\\(.)/g, "$1")), fold(w)].map((n) => path.basename(n).replace(/["']/g, ""));
+    return names.some((base) => /[$`{]/.test(base) || canHitName(base));
   };
   const maybe = segs.flatMap((s) => unresolvedWriteWords([s]).filter((w) => open(w) || (COPIERS.has(path.basename(s.program)) && s.argv.filter((a) => !a.startsWith("-")).some(open))));
   const word = maybe[0] ?? unresolved;

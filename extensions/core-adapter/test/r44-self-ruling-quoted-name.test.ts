@@ -39,3 +39,17 @@ test("a quote inside the name of an unresolved target does not hide a ruling nam
 test("a copy to a quoted variable target of a name that cannot be a ruling stays allowed", { skip: posixOnly }, () => {
   assert.equal(refusal('H=~/x/handoffs/up; cp plan.md "$H/plan.md"'), undefined);
 });
+
+// a backslash can be a folder separator (Git Bash on win32 keeps it inside double quotes): the folded name is checked too
+const SEP = ['H=~/x/handoffs/up; cp plan.md "$H/sub\\ruling.md"', 'H=~/x/handoffs/up; cp plan.md "$H/up\\ruling.md"', 'H=~/x/handoffs/up; cp plan.md "$H/\\ruling.md"'];
+const ALLOWED = ['H=~/x/handoffs/up; cp plan.md "$H/plan.md"', 'H=~/x/handoffs/up; cp plan.md pl\\an.md'];
+
+for (const platform of ["win32", "linux"]) {
+  test(`a backslash as folder separator before a ruling name stays refused (${platform})`, () => {
+    for (const line of SEP) {
+      const got = selfRulingRefusal("bash", { command: line }, root, childDirs, platform);
+      assert.ok(got?.startsWith(`${SELF_RULING_REASON}: `), `${line} => ${got}`);
+    }
+    for (const line of ALLOWED) assert.equal(selfRulingRefusal("bash", { command: line }, root, childDirs, platform), undefined, line);
+  });
+}
