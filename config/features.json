@@ -96,15 +96,15 @@
     {
       "id": "codemode",
       "area": "tools",
-      "toggle": {"on": {"roles.foreman.codemode": true}, "off": {"roles.foreman.codemode": false}},
+      "toggle": {"on": {"roles.foreman.codemode": true, "roles.session-foreman.codemode": true}, "off": {"roles.foreman.codemode": false, "roles.session-foreman.codemode": false}},
       "title": "Codemode per role",
-      "purpose": "Gives a role the `codemode` tool, whose script calls each pass the guards and permissions on their own (on for the foreman, explorer and reviewer by default).",
+      "purpose": "Gives a role the `codemode` tool, whose script calls each pass the guards and permissions on their own (on by default for every role: foreman, opened sessions, explorer, builder and reviewer).",
       "doc": "docs/ceremony.md#triage-and-delegation",
       "keys": ["roles.<x>.codemode", "providers.<x>.roles.<x>.codemode"],
       "commands": [],
       "switch": {"key": "roles.foreman.codemode", "on": "true"},
       "state": "on",
-      "enable": "{\"roles\": {\"builder\": {\"codemode\": true}}}"
+      "enable": ""
     },
     {
       "id": "ladder",

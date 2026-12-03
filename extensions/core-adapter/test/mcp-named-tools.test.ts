@@ -187,8 +187,9 @@ test("g: a launch entry outside the ceiling or denied is not named, not declared
   assert.match(outside.mcp.callBlock("mcp__alpha__shout") ?? "", /outside the MCP scope/);
   assert.match(outside.mcp.callBlock("mcp__beta__probe") ?? "", /outside the MCP scope/);
   const denied = await child(t, { role: "denied", launch: ["alpha", "alpha/shout", "alpha/echo"] });
-  assert.deepEqual(denied.mcp.allowed.named, { alpha: ["echo"] });
-  assert.deepEqual(denied.mcpActive(), ["mcp__alpha__echo"]);
+  // D289: the launch naming alpha/shout lifts the role's deny of it
+  assert.deepEqual(denied.mcp.allowed.named, { alpha: ["shout", "echo"] });
+  assert.deepEqual(denied.mcpActive(), ["mcp__alpha__echo", "mcp__alpha__shout"]);
   assert.equal(denied.mcp.callBlock("mcp__alpha__whisper"), undefined);
 });
 
@@ -372,7 +373,7 @@ test("i: with mcp.directProviders [] there is no launch note for a whole server 
 
 test("j: allowedMcpNamed keeps single tools of a whole server in named; allowedMcp keeps its shape", () => {
   const roles = { b: { mcp: ["my-srv", "other/x", "other/y"], denyTools: ["mcp__my_srv__bad"] } };
-  assert.deepEqual(allowedMcpNamed(roles, "b", ["my-srv", "my_srv/ping", "my-srv/ping", "my-srv/pong", "my-srv/bad"]), { servers: ["my-srv"], tools: {}, named: { "my-srv": ["ping", "pong"] } });
+  assert.deepEqual(allowedMcpNamed(roles, "b", ["my-srv", "my_srv/ping", "my-srv/ping", "my-srv/pong", "my-srv/bad"]), { servers: ["my-srv"], tools: {}, named: { "my-srv": ["ping", "pong", "bad"] } }); // a launch-named tool lifts the deny (D289)
   assert.deepEqual(allowedMcpNamed(roles, "b", ["my_srv/ping"]), { servers: [], tools: { my_srv: ["ping"] } });
   assert.deepEqual(allowedMcpNamed(roles, "b", ["my-srv", "other/x", "other/z", "gamma/q"]), { servers: ["my-srv"], tools: { other: ["x"] } });
   assert.deepEqual(allowedMcp(roles, "b", ["my-srv", "my-srv/ping"]), { servers: ["my-srv"], tools: {} });

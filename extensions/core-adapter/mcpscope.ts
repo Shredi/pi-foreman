@@ -1,7 +1,7 @@
 // MCP scope of a child (round 68): which servers and tools a child of a role may load on demand.
-// `roles.<role>.mcp` is the ceiling (entries `server` or `server/tool`), `denyTools` wins over it, and a launch's
-// `mcp` list names what the child gets inside it (absent or `[]` = nothing). Pure functions; the child wiring is mcpchild.ts, the launch validation is mcplaunch.ts.
-import { denyPatterns, globMatch } from "./roledeny.ts";
+// `roles.<role>.mcp` is the ceiling (entries `server` or `server/tool`) and a launch's `mcp` list names what the child gets
+// inside it (absent or `[]` = nothing). A launch-named server or tool lifts every `denyTools` entry for its own tools (D289, also
+// entries a user or project layer added); unnamed MCP tools stay denied. Pure functions; the child wiring is mcpchild.ts, the launch validation is mcplaunch.ts.
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 
@@ -19,9 +19,6 @@ export const NO_MCP: McpAllowed = Object.freeze({ servers: [], tools: {} }) as M
 
 /** Server names compare in both forms: `-` and `_` are one. */
 export const serverKey = (name: string): string => name.replace(/-/g, "_");
-
-/** The tool-name form of a server or tool name (a character outside `[A-Za-z0-9_]` becomes `_`). */
-const sanitized = (name: string): string => name.replace(/[^A-Za-z0-9_]/g, "_");
 
 /** Split a `server` or `server/tool` entry; null for an empty or malformed entry. */
 export function splitEntry(entry: unknown): { server: string; tool: string | null } | null {
@@ -42,18 +39,12 @@ export function roleMcpEntries(configRoles: unknown, role: string | null | undef
   return isObj(r) && Array.isArray(r.mcp) ? r.mcp.filter((x): x is string => typeof x === "string" && x.trim() !== "").map((x) => x.trim()) : [];
 }
 
-/** Would a deny pattern of the role match a tool of this entry (`mcp__<server>__<tool>`)? */
-function denied(patterns: readonly string[], server: string, tool: string | null): boolean {
-  const probe = `mcp__${sanitized(server)}__${tool === null ? "x" : sanitized(tool)}`;
-  return patterns.some((p) => globMatch(p, probe));
-}
-
-function build(entries: Iterable<string>, patterns: readonly string[]): McpAllowed {
+function build(entries: Iterable<string>): McpAllowed {
   const whole = new Map<string, string>();
   const single = new Map<string, { server: string; tools: Set<string> }>();
   for (const entry of entries) {
     const e = splitEntry(entry);
-    if (!e || denied(patterns, e.server, e.tool)) continue;
+    if (!e) continue;
     const key = serverKey(e.server);
     if (e.tool === null) {
       if (!whole.has(key)) whole.set(key, e.server);
@@ -79,8 +70,7 @@ export function namedEntries(allowed: McpAllowed): { server: string; tool: strin
 }
 
 /**
- * The servers and tools a child of `role` may load: the role's list, minus entries its `denyTools` would deny,
- * narrowed by the launch list (`undefined`/`null` or `[]` = nothing: a launch names what its child needs). A launch entry
+ * The servers and tools a child of `role` may load: the role's list narrowed by the launch list (`undefined`/`null` or `[]` = nothing: a launch names what its child needs). A launch entry
  * counts only inside the ceiling: `server` if the role lists that server, `server/tool` if the role lists the
  * server or the same entry. A bare `server` entry wins over `server/tool` entries of that server; `allowedMcpNamed`
  * keeps those tools apart.
@@ -97,8 +87,7 @@ export function allowedMcp(configRoles: unknown, role: string | null | undefined
 export function allowedMcpNamed(configRoles: unknown, role: string | null | undefined, launchMcp?: readonly string[] | null): McpAllowed {
   const ceiling = roleMcpEntries(configRoles, role);
   if (ceiling.length === 0 || !Array.isArray(launchMcp)) return { servers: [], tools: {} };
-  const patterns = denyPatterns(configRoles, role);
-  const base = build(ceiling, patterns);
+  const base = build(ceiling);
   const kept: string[] = [];
   for (const entry of launchMcp) {
     const e = splitEntry(entry);
@@ -108,7 +97,7 @@ export function allowedMcpNamed(configRoles: unknown, role: string | null | unde
     const toolsOf = Object.entries(base.tools).find(([s]) => serverKey(s) === key)?.[1];
     if (e.tool === null ? wholeServer : wholeServer || (toolsOf?.includes(e.tool) ?? false)) kept.push(e.tool === null ? e.server : `${e.server}/${e.tool}`);
   }
-  return build(kept, patterns);
+  return build(kept);
 }
 
 /** Is a launch `entry` inside the role's ceiling? `server` only if the role lists that server; `server/tool` if the role lists the server or that same entry. */

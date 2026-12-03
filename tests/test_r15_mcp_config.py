@@ -13,7 +13,6 @@ import foreman_config as fc  # noqa: E402
 PROV = {
     "p1": {"roles": {r: {"model": "p1/m-" + r, "thinking": "low"} for r in ["foreman"] + fc.CHILD_ROLES}},
 }
-DENY_MSG = "roles.%s.mcp: role %s denies mcp__* (denyTools); remove mcp or the deny"
 
 
 class McpConfigTest(unittest.TestCase):
@@ -44,21 +43,23 @@ class McpConfigTest(unittest.TestCase):
 
     def test_user_layer_mcp_emits_no_mcp_entries_and_tool_search_before_codemode(self):
         prov = copy.deepcopy(PROV)
-        prov["p1"]["roles"]["builder"]["codemode"] = True  # differs from the role default: per-provider tools written
+        prov["p1"]["roles"]["builder"]["codemode"] = False  # differs from the role default: per-provider tools written
         res = self.load(l2={"providers": prov, "roles": {"builder": {"mcp": ["fx", "gh/search", "fx"]}}})
         self.assertEqual(res["errors"], [])
         self.assertEqual(res["config"]["roles"]["builder"]["mcp"], ["fx", "gh/search", "fx"])
         out = fc.generate_subagents(res["config"])
         self.assertEqual(out["errors"], [])
         tools = out["subagents"]["agentOverrides"]["builder"]["tools"]
-        self.assertEqual(tools[-1], "tool_search")
+        self.assertEqual(tools[-2:], ["tool_search", "codemode"])
         self.assertFalse([t for t in tools if t.startswith("mcp:")])
         per_provider = out["subagents"]["agentOverridesByProvider"]["p1"]["builder"]["tools"]
         self.assertFalse([t for t in per_provider if t.startswith("mcp:")])
-        self.assertEqual(per_provider[-2:], ["tool_search", "codemode"])
+        self.assertEqual(per_provider[-1], "tool_search")
+        self.assertNotIn("codemode", per_provider)
         resolved = fc.resolve_role(res["config"], "builder", "p1")["tools"]
         self.assertFalse([t for t in resolved if t.startswith("mcp:")])
-        self.assertEqual(resolved[-2:], ["tool_search", "codemode"])
+        self.assertEqual(resolved[-1], "tool_search")
+        self.assertNotIn("codemode", resolved)
 
     def test_role_without_mcp_gets_no_mcp_entries(self):
         res = self.load(l2={"providers": PROV})
@@ -101,13 +102,13 @@ class McpConfigTest(unittest.TestCase):
         self.assertIn("project roles.builder.mcp ignored", joined)
         self.assertIn("session roles.explorer.mcp ignored", joined)
 
-    def test_denied_role_with_mcp_is_a_config_error(self):
+    def test_denied_role_with_mcp_is_accepted(self):
         res = self.load(l2={"roles": {"reviewer": {"mcp": ["fx"]}}})
-        self.assertIn(DENY_MSG % ("reviewer", "reviewer"), res["errors"])
+        self.assertEqual([e for e in res["errors"] if ".mcp" in e], [])
 
-    def test_user_deny_on_builder_with_mcp_is_a_config_error(self):
+    def test_user_deny_on_builder_with_mcp_is_accepted(self):
         res = self.load(l2={"roles": {"builder": {"mcp": ["fx/echo"], "denyTools": ["mcp__*"]}}})
-        self.assertIn(DENY_MSG % ("builder", "builder"), res["errors"])
+        self.assertEqual([e for e in res["errors"] if ".mcp" in e], [])
 
     def test_deny_for_another_namespace_does_not_block_mcp(self):
         res = self.load(l2={"roles": {"builder": {"mcp": ["fx"], "denyTools": ["mcp__other__*"]}}})
@@ -119,9 +120,9 @@ class McpConfigTest(unittest.TestCase):
             self.assertIn("roles.%s.mcp: only child roles take mcp; the main session already loads every enabled "
                           "server in mcp.json" % rid, res["errors"])
 
-    def test_deny_glob_matches_the_name_pi_gives_a_tool_with_odd_characters(self):
+    def test_deny_of_a_listed_tool_is_accepted(self):
         res = self.load(l2={"roles": {"builder": {"mcp": ["fx/a.b"], "denyTools": ["mcp__fx__a_b"]}}})
-        self.assertIn(DENY_MSG.replace("mcp__*", "mcp__fx__a_b") % ("builder", "builder"), res["errors"])
+        self.assertEqual([e for e in res["errors"] if ".mcp" in e], [])
 
     def test_builder_with_mcp_is_accepted(self):
         res = self.load(l2={"roles": {"builder": {"mcp": ["fx"]}}})

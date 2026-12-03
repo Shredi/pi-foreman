@@ -4,7 +4,8 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { SteerWatch, foldSteer, pickupRuling, takeLateSteer } from "./steerwatch.ts";
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext, ToolCallEvent } from "@earendil-works/pi-coding-agent";
+import { REWRITTEN_TOOLS, changedField, changedText, gateSnapshotOf, lockInput, noteGateSnapshot, snapshotInput, unsafeField, unsafeText } from "./inputlock.ts";
 import { afterSpawn, beforeSpawn, changedFileOf, escalate, gateThreshold, initialCeremony, isTier, ledgerTier, onFileChanged, onStrongLaunch, promptSignals, tierLine, TIERS, userOverride } from "./ceremony.ts";
 import { isSettled, defaultRefOf } from "./settled.ts";
 import { checkTrivial, checkoutBaseline, cleanTreeStatus, effectiveRequired, escalationNote, skipper, trivialBuilderPath } from "./trivial.ts";
@@ -2500,7 +2501,13 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   /** `restoredModel` (an identity restored this start): the model the session was opened on wins over the foreman role model. */
   async function applyForemanModel(s: Session, ctx: ExtensionContext, restoredModel?: string | null): Promise<void> {
     const role = s.config.roles.foreman;
-    const codemode = role && typeof role.codemode === "boolean" ? role.codemode : get(s.config.config, "roles.foreman.codemode") === true;
+    // a session opened by `foreman session open` (it has a handoff dir) takes the first boolean of: providers.<p>.roles.session-foreman.codemode,
+    // providers.<p>.roles.foreman.codemode, roles.session-foreman.codemode, roles.foreman.codemode; the foreman session keeps its resolved role value
+    const opened = (process.env.PI_FOREMAN_HANDOFF_DIR ?? "").trim() !== "";
+    const prov = ctx.model?.provider;
+    const openedKeys = opened ? [...(prov ? [`providers.${prov}.roles.session-foreman.codemode`, `providers.${prov}.roles.foreman.codemode`] : []), "roles.session-foreman.codemode", "roles.foreman.codemode"].map((k) => get(s.config.config, k)) : [];
+    const openedKey = openedKeys.find((v) => typeof v === "boolean");
+    const codemode = typeof openedKey === "boolean" ? openedKey : role && typeof role.codemode === "boolean" ? role.codemode : get(s.config.config, "roles.foreman.codemode") === true;
     if (codemode) {
       const active = pi.getActiveTools();
       if (!active.includes("codemode")) pi.setActiveTools([...active, "codemode"]);
@@ -4245,13 +4252,29 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   // permissions mode (auto: classifier, then the dialog; ask: dialog; allow: run; deny: refuse). A session with no pane denies at once.
   // A handler failure blocks. The handlers below still run for what the gate lets through.
   pi.on("tool_call", async (event, ctx) => {
+    // D279: the input as it is when the gate starts (no await before this line); compared at the end, then locked (inputlock.ts)
+    const snap = snapshotInput(event.toolName, event.input);
+    noteGateSnapshot(snap);
+    const unsafe = unsafeField(event.input);
+    if (unsafe !== null) return { block: true as const, reason: unsafeText(unsafe) };
+    const decided = await gateDecision(event, ctx);
+    if (decided) return decided;
+    const changed = changedField(snap);
+    if (changed !== null) return { block: true as const, reason: changedText(changed) };
+    if (!REWRITTEN_TOOLS.has(event.toolName)) {
+      const unlocked = lockInput(event.toolName, event.input, snap);
+      if (unlocked !== null) return { block: true as const, reason: changedText(unlocked) };
+    }
+    return undefined;
+  });
+  const gateDecision = async (event: ToolCallEvent, ctx: ExtensionContext) => {
     const gs = sessionFor(ctx);
     const stoppedMsg = gs?.isChild ? repeatStopped.get(gs.id) : undefined;
     if (stoppedMsg) return { block: true as const, reason: stoppedMsg };
     // Role tool denial (roledeny.ts) and MCP scope (mcpscope.ts, r68) only block and run before the gate, so a refusal never becomes an ask or a review answer:
     // a child's tool matching roles.<role>.denyTools, or an mcp__ call outside roles.<role>.mcp (and the launch's mcp, codemode inner calls included).
     if (process.env.PI_SUBAGENT_CHILD === "1") {
-      const msg = roleToolDenied(gs ? get(gs.config.config, "roles") : undefined, launchBinding?.role, event.toolName);
+      const msg = roleToolDenied(gs ? get(gs.config.config, "roles") : undefined, launchBinding?.role, event.toolName, (tool) => (mcpChild ? mcpChild.callBlock(tool) === undefined : false));
       if (msg) {
         gs?.trace?.emit({ event: "guard", guard: "role_tool_denied", toolFamily: event.toolName, decision: "blocked", reason: "role_tool_denied" });
         return { block: true as const, reason: `pi-foreman: ${msg}.` };
@@ -4449,7 +4472,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       note("floor", "deny", "gate-error", reason);
       return { block: true as const, reason };
     }
-  });
+  };
 
   /** What the dialog step needs of one gated call (index.ts tool_call). */
   interface DialogCall {
@@ -4639,6 +4662,9 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   };
 
   pi.on("tool_call", async (event, ctx) => {
+    // D279: a handler between the gate and this one may have changed a tool this handler rewrites afterwards (the others are locked at the gate's end)
+    const movedSince = changedField(gateSnapshotOf(event.input));
+    if (movedSince !== null) return { block: true as const, reason: changedText(movedSince) };
     const ms = sessionFor(ctx);
     const linkedBefore = await guardNodeModulesLink(ms, ctx.cwd);
     if (linkedBefore) linkNotes.set(event.toolCallId, linkedBefore);
@@ -5839,6 +5865,11 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     if (!res && ms?.isChild && event.toolName === "bash" && process.env[SCRATCH_ENV]) {
       const command = (event.input as { command?: unknown }).command;
       if (typeof command === "string") writeOpenCommand(process.env[SCRATCH_ENV]!, { toolCallId: event.toolCallId, command, startedAt: Date.now() });
+    }
+    // D279: the call runs from here (this is the handler's only exit, after the last input write, bindLaunch's included): what runs is what was checked
+    if (!res) {
+      const unlocked = lockInput(event.toolName, event.input);
+      if (unlocked !== null) return { block: true as const, reason: changedText(unlocked) };
     }
     return res;
   });

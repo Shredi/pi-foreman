@@ -16,10 +16,11 @@ const PKG = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..
 type T = Parameters<typeof r11Rig>[0];
 type Block = { block?: boolean; reason?: string } | undefined;
 
-test("defaults: the reviewer role has codemode on, the builder stays off", () => {
+test("defaults: the reviewer and the builder roles have codemode on", () => {
   const defaults = JSON.parse(fs.readFileSync(path.join(PKG, "config", "foreman.defaults.json"), "utf8"));
   assert.equal(defaults.roles.reviewer.codemode, true);
-  assert.equal(defaults.roles.builder.codemode, false);
+  assert.equal(defaults.roles.builder.codemode, true);
+  assert.equal(defaults.roles["session-foreman"].codemode, true);
 });
 
 const ROLES = ["explorer", "builder", "reviewer"];
