@@ -953,6 +953,8 @@ export interface WatchRecord {
   opened?: boolean;
   /** The session opened this PR (pr_create) or watched it by an explicit number (pr_watch with `number`): the close reply may name its merge. Absent: a bare pr_watch (an older record with `opened` counts as own). */
   own?: boolean;
+  /** The session opened this PR with pr_create (never reset, unlike `opened`); the close names the merged PR it opened, not one watched by number. Absent: not created here (an older record with `opened` counts as created). */
+  created?: boolean;
   /** The (head, run id) pair of the review line last written into the body (by pr_create or by the watch); absent: none. */
   bodyMark?: { head: string; run: string };
 }
@@ -964,8 +966,10 @@ export interface WatchEntry {
   merged?: PrKey[];
   /** The subset of `merged` the session opened or watched by number (absent: none; an older entry counts as not own). */
   mergedOwn?: PrKey[];
+  /** The subset of `mergedOwn` the session opened with pr_create (absent: none; an older entry has none). */
+  mergedCreated?: PrKey[];
 }
-export type WatchRestore = { status: "none" } | { status: "other_session" } | { status: "malformed" } | { status: "ok"; watches: WatchRecord[]; bad: number; merged?: PrKey[]; mergedOwn?: PrKey[] };
+export type WatchRestore = { status: "none" } | { status: "other_session" } | { status: "malformed" } | { status: "ok"; watches: WatchRecord[]; bad: number; merged?: PrKey[]; mergedOwn?: PrKey[]; mergedCreated?: PrKey[] };
 
 const finite = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
 const strings = (v: unknown): v is string[] => Array.isArray(v) && v.every((c) => typeof c === "string");
@@ -1006,7 +1010,7 @@ export function parseWatchRecord(v: unknown): WatchRecord | null {
     const state = parseState(r.state);
     const bm = r.bodyMark as Record<string, unknown> | null | undefined;
     const bodyMark = bm && typeof bm === "object" && typeof bm.head === "string" && bm.head && typeof bm.run === "string" ? { bodyMark: { head: bm.head, run: bm.run } } : {};
-    return key && state ? { key, cwd: r.cwd, startedAt: r.startedAt, state, ...(r.owned === true ? { owned: true } : {}), ...(r.holdDraft === true ? { holdDraft: true } : {}), ...(r.opened === true ? { opened: true } : {}), ...(r.own === true ? { own: true } : {}), ...bodyMark } : null;
+    return key && state ? { key, cwd: r.cwd, startedAt: r.startedAt, state, ...(r.owned === true ? { owned: true } : {}), ...(r.holdDraft === true ? { holdDraft: true } : {}), ...(r.opened === true ? { opened: true } : {}), ...(r.own === true ? { own: true } : {}), ...(r.created === true ? { created: true } : {}), ...bodyMark } : null;
   }
   if (!finite(r.n) || !Number.isInteger(r.n) || r.n < 1 || !strings(r.commentIds)) return null;
   const state: WatchState = { head: "", failedIds: [], ci: "", mergeable: "", commentIds: r.commentIds, updatedAt: "", noCi: 0, noCiHead: "", readyHead: "", last: "watching" };
@@ -1031,7 +1035,8 @@ export function latestWatches(entries: unknown[], piSessionId: string): WatchRes
     }
     const merged = (Array.isArray(d.merged) ? d.merged : []).flatMap((k) => parseKey(k) ?? []);
     const mergedOwn = (Array.isArray(d.mergedOwn) ? d.mergedOwn : []).flatMap((k) => parseKey(k) ?? []);
-    return { status: "ok", watches, bad, ...(merged.length ? { merged } : {}), ...(mergedOwn.length ? { mergedOwn } : {}) };
+    const mergedCreated = (Array.isArray(d.mergedCreated) ? d.mergedCreated : []).flatMap((k) => parseKey(k) ?? []);
+    return { status: "ok", watches, bad, ...(merged.length ? { merged } : {}), ...(mergedOwn.length ? { mergedOwn } : {}), ...(mergedCreated.length ? { mergedCreated } : {}) };
   }
   return { status: "none" };
 }
@@ -1082,7 +1087,7 @@ export interface PrWatchesDeps {
   /** The working directory a new watch polls in (stored so a restored watch polls there). */
   cwd?(): string;
   /** The watch set, a watch's state or the merged PRs changed: write the session entry. */
-  persist?(watches: WatchRecord[], merged: PrKey[], mergedOwn: PrKey[]): void;
+  persist?(watches: WatchRecord[], merged: PrKey[], mergedOwn: PrKey[], mergedCreated?: PrKey[]): void;
   /** Whether a merged watched PR is remembered (`mergedPrs`) and persisted; default true. Only a child foreman session needs it. */
   rememberMerged?(): boolean;
   send(msg: ReturnType<typeof prMessage>, idle: boolean): void;
@@ -1139,6 +1144,8 @@ interface Watch {
   opened: boolean;
   /** The session opened this PR or watched it by number (WatchRecord.own). */
   own: boolean;
+  /** The session opened this PR with pr_create (WatchRecord.created). */
+  created: boolean;
   /** The pair of the review line last written into the body (WatchRecord.bodyMark). */
   bodyMark?: { head: string; run: string };
   /** A body call is on its way. */
@@ -1172,6 +1179,8 @@ export class PrWatches {
   private merged: PrKey[] = [];
   /** The merged PRs the session opened or watched by number (a subset of `merged`). */
   private mergedOwnKeys: PrKey[] = [];
+  /** The subset of `mergedOwnKeys` opened with pr_create. */
+  private mergedCreatedKeys: PrKey[] = [];
   /** The one "no PR tracker running" notice of the current outage was sent. */
   private trackerDown = false;
   /** The one notice of the current tools.prGithubHosts error was sent. */
@@ -1224,7 +1233,7 @@ export class PrWatches {
     // (a head with no record is left for a tick to report, so the message is not swallowed here; the watch holds the stored data of `okAt`, so a tick on that
     // same data only re-arms and the message comes with the first tick that brings newer stored data)
     if (passed) reviewStep(state, snap.head, passed, false);
-    const w = this.register({ key, cwd: cwd || (this.deps.cwd?.() ?? ""), startedAt: this.deps.now(), state, ...(owned ? { owned: true } : {}), ...(holdDraft ? { holdDraft: true } : {}), ...(created ? { opened: true } : {}), ...(created || named ? { own: true } : {}), ...(created && bodyMark ? { bodyMark } : {}) });
+    const w = this.register({ key, cwd: cwd || (this.deps.cwd?.() ?? ""), startedAt: this.deps.now(), state, ...(owned ? { owned: true } : {}), ...(holdDraft ? { holdDraft: true } : {}), ...(created ? { opened: true } : {}), ...(created ? { created: true } : {}), ...(created || named ? { own: true } : {}), ...(created && bodyMark ? { bodyMark } : {}) });
     w.seenAt = okAt;
     this.arm(w);
     this.persist();
@@ -1246,7 +1255,7 @@ export class PrWatches {
    */
   startPending(key: PrKey, _error?: string, reviewedHead?: string, owned = false, created = false, bodyMark?: { head: string; run: string }, holdDraft = false, named = false, cwd?: string): void {
     const empty: WatchSnapshot = { state: "open", mergeable: "unknown", head: "", base: "", updatedAt: "", runs: [] };
-    const w = this.register({ key, cwd: cwd || (this.deps.cwd?.() ?? ""), startedAt: this.deps.now(), state: { ...baselineOf(empty), noCi: 0, last: "arming", ...(reviewedHead ? { reviewedHead } : {}) }, ...(owned ? { owned: true } : {}), ...(holdDraft ? { holdDraft: true } : {}), ...(created ? { opened: true } : {}), ...(created || named ? { own: true } : {}), ...(created && bodyMark ? { bodyMark } : {}) });
+    const w = this.register({ key, cwd: cwd || (this.deps.cwd?.() ?? ""), startedAt: this.deps.now(), state: { ...baselineOf(empty), noCi: 0, last: "arming", ...(reviewedHead ? { reviewedHead } : {}) }, ...(owned ? { owned: true } : {}), ...(holdDraft ? { holdDraft: true } : {}), ...(created ? { opened: true } : {}), ...(created ? { created: true } : {}), ...(created || named ? { own: true } : {}), ...(created && bodyMark ? { bodyMark } : {}) });
     this.arm(w);
     this.persist();
     this.deps.changed?.();
@@ -1294,10 +1303,11 @@ export class PrWatches {
   }
 
   private register(r: WatchRecord): Watch {
-    const w: Watch = { key: r.key, state: r.state, started: r.startedAt, cwd: r.cwd, poller: null, busy: false, ended: false, errorNoticed: "", seenAt: null, retrackedAt: null, status: "", owned: r.owned === true, ...(r.holdDraft === true ? { holdDraft: true } : {}), opened: r.opened === true, own: r.own === true || r.opened === true, ...(r.bodyMark ? { bodyMark: r.bodyMark } : {}), drafting: false, labeling: false };
+    const w: Watch = { key: r.key, state: r.state, started: r.startedAt, cwd: r.cwd, poller: null, busy: false, ended: false, errorNoticed: "", seenAt: null, retrackedAt: null, status: "", owned: r.owned === true, ...(r.holdDraft === true ? { holdDraft: true } : {}), opened: r.opened === true, own: r.own === true || r.opened === true, created: r.created === true || r.opened === true, ...(r.bodyMark ? { bodyMark: r.bodyMark } : {}), drafting: false, labeling: false };
     this.reserved = this.reserved.filter((k) => !samePr(k, r.key));
     this.merged = this.merged.filter((k) => !samePr(k, r.key));
     this.mergedOwnKeys = this.mergedOwnKeys.filter((k) => !samePr(k, r.key));
+    this.mergedCreatedKeys = this.mergedCreatedKeys.filter((k) => !samePr(k, r.key));
     this.watches.set(keyString(r.key), w);
     return w;
   }
@@ -1309,7 +1319,7 @@ export class PrWatches {
 
   /** The active watches as session-entry records. */
   records(): WatchRecord[] {
-    return [...this.watches.values()].map((w) => ({ key: w.key, cwd: w.cwd, startedAt: w.started, state: w.state, ...(w.owned ? { owned: true } : {}), ...(w.holdDraft ? { holdDraft: true } : {}), ...(w.opened ? { opened: true } : {}), ...(w.own ? { own: true } : {}), ...(w.bodyMark ? { bodyMark: w.bodyMark } : {}) }));
+    return [...this.watches.values()].map((w) => ({ key: w.key, cwd: w.cwd, startedAt: w.started, state: w.state, ...(w.owned ? { owned: true } : {}), ...(w.holdDraft ? { holdDraft: true } : {}), ...(w.opened ? { opened: true } : {}), ...(w.own ? { own: true } : {}), ...(w.created ? { created: true } : {}), ...(w.bodyMark ? { bodyMark: w.bodyMark } : {}) }));
   }
 
   /** The watched PRs this session saw merged (the watch's merged event, or a pre-close fresh status), oldest first. */
@@ -1317,9 +1327,9 @@ export class PrWatches {
     return [...this.merged];
   }
 
-  /** The newest merged PR this session opened or watched by number (the session's own); undefined: none. The list order of `mergedPrs` is not touched. */
+  /** The merged PR this session opened with pr_create (the newest when several); else the newest watched by number (an older entry knows no creation); undefined: none. A PR watched by number never beats the one the session opened. The list order of `mergedPrs` is not touched. */
   ownMergedPr(): PrKey | undefined {
-    return this.mergedOwnKeys.at(-1);
+    return this.mergedCreatedKeys.at(-1) ?? this.mergedOwnKeys.at(-1);
   }
 
   /** Whether the merged PR number `n` was opened by this session or watched by number (false: a bare pr_watch, an older entry, or not remembered). */
@@ -1327,16 +1337,18 @@ export class PrWatches {
     return this.mergedOwnKeys.some((k) => k.n === n);
   }
 
-  private remember(key: PrKey, own = false): void {
+  private remember(key: PrKey, own = false, created = false): void {
     if (this.deps.rememberMerged && !this.deps.rememberMerged()) return;
     this.merged = [...this.merged.filter((k) => !samePr(k, key)), key];
     this.mergedOwnKeys = this.mergedOwnKeys.filter((k) => !samePr(k, key));
+    this.mergedCreatedKeys = this.mergedCreatedKeys.filter((k) => !samePr(k, key));
     if (own) this.mergedOwnKeys.push(key);
+    if (created) this.mergedCreatedKeys.push(key);
   }
 
   private persist(): void {
     try {
-      this.deps.persist?.(this.records(), this.mergedPrs(), [...this.mergedOwnKeys]);
+      this.deps.persist?.(this.records(), this.mergedPrs(), [...this.mergedOwnKeys], [...this.mergedCreatedKeys]);
     } catch {
       // the session file is not writable now: the next change tries again
     }
@@ -1369,7 +1381,7 @@ export class PrWatches {
       w.ended = true;
       this.timers.clear(w.poller);
       this.remove(w);
-      if (state === "merged") this.remember(w.key, w.own);
+      if (state === "merged") this.remember(w.key, w.own, w.created);
       this.persist();
       this.deps.changed?.();
       this.deps.trace({ event: "pr_watch", outcome: state });
@@ -1422,7 +1434,7 @@ export class PrWatches {
     if (r.status === "malformed") lost.push([null, "the stored watch state is unreadable; start the watch again with pr_watch"]);
     else {
       for (let i = 0; i < r.bad; i++) lost.push([null, "a stored watch is unreadable; start the watch again with pr_watch"]);
-      for (const k of r.merged ?? []) this.remember(k, (r.mergedOwn ?? []).some((o) => samePr(o, k)));
+      for (const k of r.merged ?? []) this.remember(k, (r.mergedOwn ?? []).some((o) => samePr(o, k)), (r.mergedCreated ?? []).some((o) => samePr(o, k)));
       const hosts = this.deps.githubHosts?.() ?? DEFAULT_HOSTS;
       for (const x of r.watches) {
         // the tracker serves the listed hosts only: an older record (another host, or a number-only key) could never end.
@@ -1932,7 +1944,7 @@ export class PrWatches {
     w.ended = true;
     this.timers.clear(w.poller);
     this.remove(w);
-    if (d.final === "merged") this.remember(w.key, w.own);
+    if (d.final === "merged") this.remember(w.key, w.own, w.created);
     this.persist();
     this.deps.changed?.();
     if (d.final === "merged") {

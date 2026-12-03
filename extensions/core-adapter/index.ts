@@ -1197,7 +1197,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         notice: (text) => s.prCtx?.ui.notify(text, "info"),
         milestone: (kind, n) => s.show?.milestone(kind, `PR #${n} ${kind === "pr_opened" ? "opened" : kind === "pr_ready" ? "is ready to merge" : "was merged"}`),
         rememberMerged: () => !!process.env[HANDOFF_DIR_ENV]?.trim(),
-        persist: (watches, merged, mergedOwn) => pi.appendEntry(PRWATCH_ENTRY, { v: 2, piSessionId: s.id, watches, ...(merged.length ? { merged } : {}), ...(mergedOwn.length ? { mergedOwn } : {}) }),
+        persist: (watches, merged, mergedOwn, mergedCreated) => pi.appendEntry(PRWATCH_ENTRY, { v: 2, piSessionId: s.id, watches, ...(merged.length ? { merged } : {}), ...(mergedOwn.length ? { mergedOwn } : {}), ...(mergedCreated?.length ? { mergedCreated } : {}) }),
         send: (msg, idle) => pi.sendMessage(msg, idle ? { triggerTurn: true } : { deliverAs: "followUp" }),
         idle: () => s.prCtx?.isIdle() ?? true,
         trace: (r) => s.trace?.emit(r),
@@ -3027,7 +3027,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     void s.stripSampler?.stop(); // first, before any await: another session takes the measuring lease on its next tick
     s.stripSampler = null;
     closingSessions.add(s.id); // a dialog cut off from here on stays in its open-dialog file: the restart asks again
-    const realClose = close.closing(s.id) || event?.reason === "quit"; // D307: a deliberate close drops the open-dialog file; reload, resume, new, fork and a crash keep it
+    const viaClose = close.shutdownByClose(s.id) || close.closing(s.id);
+    const realClose = viaClose || (event?.reason === "quit" && signalEnded() === undefined); // D307: a deliberate close (the close flow, an owner /quit) drops the open-dialog file; reload, resume, new, fork, a signal (SIGTERM, SIGHUP: Pi also sends quit) and a crash keep it
     s.scriptDialog?.abort.abort(); // the owner-script dialog is session-owned (it outlives its call): dismissed here, no wake follows
     shutdownAborts.get(s.id)?.abort(); // closes every open permission dialog of this session without an answer
     shutdownAborts.delete(s.id);
@@ -4297,9 +4298,9 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   const gateLaunchTask = new Map<string, string>();
   /** The launch task of a gated call: a helper agent's own, or the brief of a child session (its handoff dir); undefined in an owner session or when none is known. */
   const launchTaskOf = (gs: Session): string | undefined => (gs.isChild ? gateLaunchTask.get(gs.id) : readBrief(process.env.PI_FOREMAN_HANDOFF_DIR) ?? undefined);
-  /** The bound ledger's open items as the judge and the protected check read them, read fresh from the file at each call; "" when none is bound or readable. A child uses the ledger its marker dir binds, like the protected check. */
+  /** The bound ledger's open items as the judge and the protected check read them, read fresh from the file at each call; "" when none is bound or readable. A child's own marker names no ledger: it reads its parent's, through its foreman session id (the main session's is its own id). */
   const ledgerTextOf = (gs: Session): string => {
-    const ledgerFile = boundLedger(gs.markerDir, gs.id);
+    const ledgerFile = boundLedger(gs.markerDir, gs.usage.line.foremanSession || gs.id);
     try { return ledgerTaskText(ledgerFile ? fs.readFileSync(ledgerFile, "utf8") : null); } catch { return ""; }
   };
   const gateRuntimeOf = (s: Session): GateRuntime => {

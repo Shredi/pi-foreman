@@ -209,6 +209,8 @@ export interface CloseDeps {
   trace: (rec: Record<string, unknown>) => void;
   /** Mark the current run's turn cause as `close`. */
   markCause: () => void;
+  /** Called just before ctx.shutdown() of a close: the shutdown handler then knows the close was deliberate. */
+  markShutdown?: () => void;
   writeStub: (file: string, text: string) => void;
   exists: (file: string) => boolean;
   /** Close report after the sync (foreman_close.py, cleanup + `## Close` into `file`); null = none. */
@@ -708,6 +710,7 @@ export class CloseFlow {
       }
       this.d.trace({ event: "close", cause: req.source, decision: released ? "pane_released" : "pane_not_released" });
     }
+    this.d.markShutdown?.(); // before reset(): the close is deliberate, the session_shutdown handler asks after the flow is gone
     ctx.shutdown();
   }
 
@@ -820,8 +823,9 @@ export async function outboxSend(events: Bus, to: string, message: string, kind:
 export function registerClose(
   pi: ExtensionAPI,
   deps: { session: (ctx: ExtensionContext) => Promise<CloseSession>; activeWaits: (sessionId: string) => { id: string; kind: string; note: string }[]; activeRuns: (sessionId: string) => number; cancelWaits?: (sessionId: string) => string[]; platform: string },
-): { command: (args: string, ctx: ExtensionContext) => Promise<void>; closing: (sessionId: string) => boolean } {
+): { command: (args: string, ctx: ExtensionContext) => Promise<void>; closing: (sessionId: string) => boolean; shutdownByClose: (sessionId: string) => boolean } {
   const flows = new Map<string, { flow: CloseFlow; ctx: ExtensionContext }>();
+  const closeShutdowns = new Set<string>();
   const flowFor = (s: CloseSession, ctx: ExtensionContext): CloseFlow => {
     const slot = flows.get(s.id);
     if (slot) {
@@ -863,6 +867,7 @@ export function registerClose(
       },
       trace: s.trace,
       markCause: s.markCause,
+      markShutdown: () => void closeShutdowns.add(s.id),
       writeStub: (file, text) => writeStubFile(file, text, s.cwd, deps.platform, process.env[HANDOFF_DIR_ENV]),
       exists: (file) => fs.existsSync(file),
     });
@@ -959,6 +964,8 @@ export function registerClose(
   return {
     /** True while this session's close flow is active (a triggered run was claimed as the close turn). */
     closing: (sessionId) => flows.get(sessionId)?.flow.active === true,
+    /** True once, when this session's shutdown was started by the close flow (read and cleared by the shutdown handler). */
+    shutdownByClose: (sessionId) => closeShutdowns.delete(sessionId),
     command: async (args, ctx) => {
       const s = await deps.session(ctx);
       if (s.isChild) {

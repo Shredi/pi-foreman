@@ -58,7 +58,7 @@ test("List B: the listed forms are default-skip", { skip: posixOnly }, () => {
   for (const l of ["sleep 5", "sleep 0.5", "uptime", "date", "date +%F", "date -u", "date -R", "date -I", "ps", "ps aux", "ps -ef", "ps -p 123", "pgrep -f node", "pgrep node", "sort a.txt", "sort -n -r a.txt", "sort -k 2 -t , a.txt", "sort -u a.txt", "uniq a.txt", "uniq -c a.txt"]) {
     assert.equal(dflt(l), "default-skip", l);
   }
-  assert.deepEqual([...SKIP_ONLY].sort(), ["date", "pgrep", "ps", "sleep", "sort", "uniq", "uptime"]);
+  assert.deepEqual([...SKIP_ONLY].sort(), ["date", "foreman", "pgrep", "ps", "sleep", "sort", "uniq", "uptime"]);
 });
 
 test("List B: an option or form outside the table is not classified (fail closed): sort -o, --output, --compress-program, date -s, sleep with two words, ps and pgrep with a signal, uniq with an output operand", { skip: posixOnly }, () => {

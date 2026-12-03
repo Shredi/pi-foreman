@@ -70,3 +70,18 @@ test("D307: no shutdown at all (a crash) leaves the file in place", async (t: T)
   assert.equal(fs.existsSync(openDialogFile(r.agentDir, r.sessionId)), true);
   assert.equal(stored(r.agentDir, r.sessionId).length, 1);
 });
+
+// signal-driven quit: Pi sends reason "quit" on SIGTERM and SIGHUP too; that is an interruption and keeps the file
+test("D307: a quit shutdown that follows a signal keeps the open-dialog file", async (t: T) => {
+  const r = await openChildDialog(t);
+  const slot = (globalThis as unknown as Record<symbol, { signalled: boolean }>)[Symbol.for("pi-foreman.paneresume")];
+  const before = slot.signalled;
+  slot.signalled = true;
+  try {
+    await r.fire("session_shutdown", { reason: "quit" });
+    await sleep(50);
+  } finally {
+    slot.signalled = before;
+  }
+  assert.equal(stored(r.agentDir, r.sessionId).length, 1);
+});

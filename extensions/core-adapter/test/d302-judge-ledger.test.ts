@@ -43,6 +43,28 @@ for (const child of [false, true]) {
   });
 }
 
+test("real child shape: the child's own marker names no ledger, the parent's marker does: the judge request carries the parent's current ledger", async (t) => {
+  const j = judge();
+  process.env.PI_SUBAGENT_PARENT_SESSION = "parent-d302";
+  t.after(() => { delete process.env.PI_SUBAGENT_PARENT_SESSION; });
+  const r = await r11Rig(t, {}, { child: true, ctx: { hasUI: false, modelRegistry: j.registry }, config });
+  const dir = path.join(r.agentDir, "pi-foreman", "state");
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(markerPath(dir, r.sessionId), JSON.stringify({ model: "x" }));
+  const file = path.join(r.project, ".workflow", "LEDGER-d302-parent.md");
+  fs.writeFileSync(file, "# Round\n- [ ] 1. STOP: do not restart anything on host.example.net\n");
+  fs.writeFileSync(markerPath(dir, "parent-d302"), JSON.stringify({ ledger: file }));
+  await r.call("bash", { command: REMOTE });
+  assert.equal(j.prompts.length, 1);
+  assert.match(j.prompts[0], /STOP: do not restart anything/);
+  fs.writeFileSync(file, "# Round\n- [ ] 1. STOP lifted: restarts are fine\n");
+  await r.call("bash", { command: REMOTE });
+  assert.equal(j.prompts.length, 2);
+  assert.match(j.prompts[1], /STOP lifted/);
+  assert.doesNotMatch(j.prompts[1], /do not restart anything/);
+  assert.doesNotMatch(j.prompts[1], /the owner's current notes/);
+});
+
 test("the judge request names the ledger section only when a ledger text is given, capped at 800 characters", () => {
   const call: JudgeCall = { tool: "bash", payload: "x", reason: "danger-remote: r", kind: "owner", role: "foreman", cwd: "/w", worktree: "/w", defaultBranch: null };
   assert.doesNotMatch(judgeRequestText(call, "n"), /bound ledger/);

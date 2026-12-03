@@ -8,6 +8,8 @@ import type { GitReadOp, PrOp } from "./gitpack.ts";
 import type { Spawner } from "./spawn.ts";
 
 export const SAFE_OP_TIMEOUT_MS = 120_000;
+/** The worktree add op runs `npm ci` (up to NPM_TIMEOUT = 540 s in foreman_worktree_setup.py, the cap the session-open path uses) after `git worktree add`: its cap covers that plus a margin. */
+export const WORKTREE_ADD_TIMEOUT_MS = 600_000;
 
 export type SafeOp = "move" | "copy" | "worktree_remove" | "worktree_add";
 
@@ -192,7 +194,7 @@ export function registerSafeOps(pi: Pick<ExtensionAPI, "registerTool">, deps: Sa
           }
           archive = plan.dir;
         }
-        const run = (fact?: { sha: string; branch: string }) => runSafeOp({ python: s.python, script: deps.script, op: t.op, args: params, cwd: ctx.cwd, config: s.opsConfig, env: deps.env(), spawner: deps.spawner, timeoutMs: deps.timeoutMs, ...(srcRoots.length ? { srcRoots } : {}), ...(dstRoots.length ? { dstRoots } : {}), ...(fact ? { verifiedMerged: fact.sha, verifiedBranch: fact.branch } : {}), ...(archive ? { workflowArchive: archive } : {}) });
+        const run = (fact?: { sha: string; branch: string }) => runSafeOp({ python: s.python, script: deps.script, op: t.op, args: params, cwd: ctx.cwd, config: s.opsConfig, env: deps.env(), spawner: deps.spawner, timeoutMs: deps.timeoutMs ?? (t.op === "worktree_add" ? WORKTREE_ADD_TIMEOUT_MS : undefined), ...(srcRoots.length ? { srcRoots } : {}), ...(dstRoots.length ? { dstRoots } : {}), ...(fact ? { verifiedMerged: fact.sha, verifiedBranch: fact.branch } : {}), ...(archive ? { workflowArchive: archive } : {}) });
         let outcome = await run();
         // The PR-host lookup runs only after the script refused with not_merged, then the op is retried once with the fact.
         if (outcome.kind === "precondition" && outcome.precondition === "not_merged" && t.op === "worktree_remove" && !s.isChild && typeof params.path === "string" && deps.verifiedMerge) {
