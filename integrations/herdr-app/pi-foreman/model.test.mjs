@@ -115,7 +115,7 @@ test("sessionRows: label, tier, summed cost, session count, ask", () => {
 test("sessionRows: waits when nothing asks; empty input", () => {
   const n = buildTree(parseRadar(JSON.stringify({ roots: [session("w", "w", { waits: [{ note: "timer", kind: "t", age_s: 240 }, { note: "ci run", kind: "ci", age_s: 5 }, { kind: "x" }] })] })))[0];
   const r = sessionRows(n);
-  assert.equal(r.ask, "wait: timer 4m · ci run 5s +1");
+  assert.equal(r.ask, "wait: 3 waits · next: timer");
   assert.equal(r.blocked, false);
   assert.equal(r.sessions, 1);
   assert.equal(r.costText, "");
