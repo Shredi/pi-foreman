@@ -223,28 +223,28 @@ export function overrideAvailability(a: { reasons: string[]; call: Json; nested:
 
 /** Why a requested approval is not possible, one clause for the refusal. */
 export const OVERRIDE_UNAVAILABLE: Record<OverrideCode, string> = {
-  no_ui: "no owner can answer at this pane, so no approval is possible; wait",
+  no_ui: "no user can answer at this pane, so no approval is possible; wait",
   cause: "the cause is memory or disk; an approval cannot help there; wait",
   shape: "only a new launch of one agent can be approved: launch the urgent one alone with pressureOverride, or wait (a resume cannot be approved)",
-  declined_recently: "the owner declined or dismissed an approval; do not ask again until the owner writes",
+  declined_recently: "the user declined or dismissed an approval; do not ask again until the user writes",
 };
 
 /** The refusal of a launch whose approval was requested but is not possible. */
 export const overrideUnavailableReason = (reasons: string[], code: OverrideCode): string => `${criticalReason(reasons)} (${OVERRIDE_FIELD}: ${OVERRIDE_UNAVAILABLE[code]})`;
 
 /** The refusal of a launch whose approval the owner declined or dismissed. */
-export const overrideDeclinedReason = (reasons: string[]): string => `${criticalReason(reasons)} (the owner did not approve this launch; do not ask again unless the owner says so)`;
+export const overrideDeclinedReason = (reasons: string[]): string => `${criticalReason(reasons)} (the user did not approve this launch; do not ask again unless the user says so)`;
 
 /** The one sentence the refusal of a deferred launch without the field adds, by the availability code (declined_recently counts as ok). */
 export function overrideHint(code: "ok" | OverrideCode, shape: OverrideShape): string {
-  if (code === "no_ui") return "No owner can approve it at this pane; wait.";
-  if (code === "cause") return "The cause is memory or disk; an owner approval cannot help; wait.";
+  if (code === "no_ui") return "No user can approve it at this pane; wait.";
+  if (code === "cause") return "The cause is memory or disk; an approval from the user cannot help; wait.";
   if (code === "shape") {
     return shape === "resume"
-      ? "A resume cannot get an owner approval; wait."
-      : `If one of these launches cannot wait, launch it alone with ${OVERRIDE_FIELD}: "<why>"; the owner approves or declines it in a dialog.`;
+      ? "A resume cannot get an approval from the user; wait."
+      : `If one of these launches cannot wait, launch it alone with ${OVERRIDE_FIELD}: "<why>"; the user approves or declines it in a dialog.`;
   }
-  return `If this launch cannot wait, relaunch it with the top-level key ${OVERRIDE_FIELD}: "<why it cannot wait>"; the owner approves or declines it in a dialog. Do not retry it unchanged.`;
+  return `If this launch cannot wait, relaunch it with the top-level key ${OVERRIDE_FIELD}: "<why it cannot wait>"; the user approves or declines it in a dialog. Do not retry it unchanged.`;
 }
 
 /** Trace hash of a task: the first 16 hex of its sha256 (the trace never carries the text). */

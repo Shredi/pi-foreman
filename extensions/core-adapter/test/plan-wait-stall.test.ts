@@ -168,7 +168,7 @@ test("idle at the plan: a child blocked on its owner gets the existing notice on
   r.live({ state: "blocked", blockedOn: "owner", blockedKind: "checkpoint", ownerBlockedSince: new Date(T0).toISOString() });
   r.cb.tick();
   assert.equal(r.sent.length, 1);
-  assert.match(r.sent[0].text, /has waited on its owner since .*\(checkpoint\)/);
+  assert.match(r.sent[0].text, /has waited on the user since .*\(checkpoint\)/);
 });
 
 test("the rules sentence is in the rendered foreman rules with multiSession on and absent with it off", () => {

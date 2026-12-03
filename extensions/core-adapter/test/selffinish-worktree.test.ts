@@ -243,7 +243,7 @@ test("a PR head branch in no worktree, session in the main checkout: the message
     assert.equal(r.spawn, undefined);
     const text = r.lines.join("\n");
     assert.match(text, /merged fact: not verified \(PR #7 head branch ghost is not checked out in a worktree of this repository\)/);
-    assert.match(text, /cleanup: not started; nothing is removed: worktree .* is the main checkout and is never removed; branch ghost is checked out in no worktree and nothing is done with it; there is nothing for the owner to do with them/);
+    assert.match(text, /cleanup: not started; nothing is removed: worktree .* is the main checkout and is never removed; branch ghost is checked out in no worktree and nothing is done with it; there is nothing for the user to do with them/);
     assert.ok(!text.includes("git branch -D") && !text.includes("git worktree remove"), text);
     assert.ok(fs.existsSync(w.wt));
   } finally {
@@ -258,7 +258,7 @@ test("a PR head branch in no worktree, session in a detached linked worktree: th
     const r = await selfFinish(w.deps({ cwd: w.wt, status: async () => ran({ state: "merged", headRefName: "ghost", baseRef: "main", headSha: w.tip }), git: gitIn(w.wt) }), 7);
     assert.equal(r.spawn, undefined);
     const line = r.lines.find((l) => l.startsWith("cleanup: not started"))!;
-    assert.ok(fwd(line).includes(fwd(`worktree ${w.wt} stays; branch ghost is checked out in no worktree and nothing is done with it; the owner reads the cleanup preconditions in docs/close.md before removing anything`)) && !line.includes("worktree sweep") && !line.includes("checks out branch"), line);
+    assert.ok(fwd(line).includes(fwd(`worktree ${w.wt} stays; branch ghost is checked out in no worktree and nothing is done with it; the user reads the cleanup preconditions in docs/close.md before removing anything`)) && !line.includes("worktree sweep") && !line.includes("checks out branch"), line);
     assert.ok(!line.includes("git worktree remove") && !line.includes("git branch -D"), line);
     assert.ok(fs.existsSync(w.wt));
   } finally {
@@ -275,7 +275,7 @@ test("a PR head branch main in no worktree, session in a detached linked worktre
       const r = await selfFinish(w.deps({ cwd: w.wt, status: async () => ran({ state: "merged", headRefName: "main", ...(baseRef ? { baseRef } : {}), headSha: w.tip }), git: gitIn(w.wt) }), 7);
       assert.equal(r.spawn, undefined);
       const line = r.lines.find((l) => l.startsWith("cleanup: not started"))!;
-      assert.ok(fwd(line).includes(fwd(`worktree ${w.wt} stays; branch main is checked out in no worktree and nothing is done with it`)) && line.includes("the owner"), line);
+      assert.ok(fwd(line).includes(fwd(`worktree ${w.wt} stays; branch main is checked out in no worktree and nothing is done with it`)) && line.includes("the user"), line);
       assert.ok(!line.includes("checks out branch") && !line.includes("git branch -D") && !line.includes("git worktree remove"), line);
     } finally {
       w.cleanup();
@@ -294,7 +294,7 @@ test("a PR head branch in no worktree, session in a linked worktree with main ch
       assert.equal(r.spawn, undefined);
       for (const l of r.lines) assert.ok(!l.includes("worktree sweep") && !l.includes("git worktree remove") && !l.includes("git branch -D"), l);
       const line = r.lines.find((l) => l.startsWith("cleanup: not started"))!;
-      assert.ok(fwd(line).includes(fwd(`worktree ${w.wt} stays; branch ghost is checked out in no worktree`)) && line.includes("the owner"), line);
+      assert.ok(fwd(line).includes(fwd(`worktree ${w.wt} stays; branch ghost is checked out in no worktree`)) && line.includes("the user"), line);
     } finally {
       w.cleanup();
     }
@@ -312,8 +312,8 @@ test("a PR head branch in no worktree, session in a linked worktree on main: nev
         const r = await selfFinish(w.deps({ cwd: w.wt, status: async () => ran({ state: "merged", headRefName: "ghost", ...(baseRef ? { baseRef } : {}), headSha: w.tip }), git: gitIn(w.wt) }), 7);
         assert.equal(r.spawn, undefined);
         const line = r.lines.find((l) => l.startsWith("cleanup: not started"))!;
-        assert.ok(fwd(line).includes(fwd(`worktree ${w.wt} and branch main are never removed; branch ghost is checked out in no worktree and nothing is done with it; there is nothing for the owner to do with them`)), line);
-        assert.ok(line.includes("the owner") && !line.includes("worktree sweep"), line);
+        assert.ok(fwd(line).includes(fwd(`worktree ${w.wt} and branch main are never removed; branch ghost is checked out in no worktree and nothing is done with it; there is nothing for the user to do with them`)), line);
+        assert.ok(line.includes("the user") && !line.includes("worktree sweep"), line);
         assert.equal(git(w.wt, "branch", "--show-current"), "main");
       } finally {
         w.cleanup();
@@ -330,7 +330,7 @@ test("the main checkout on a round branch: the line says the main checkout is ne
     const r = await selfFinish(w.deps({ status: async () => ran({ state: "merged", headRefName: "round", baseRef: "main", headSha: head }), git: gitIn(w.repo) }), 7);
     assert.equal(r.spawn, undefined);
     const line = r.lines.find((l) => l.startsWith("cleanup: not started"))!;
-    assert.ok(fwd(line).includes(fwd(`worktree ${w.repo} is the main checkout and is never removed; branch round stays while it is checked out there`)) && line.includes("nothing for the owner to do"), line);
+    assert.ok(fwd(line).includes(fwd(`worktree ${w.repo} is the main checkout and is never removed; branch round stays while it is checked out there`)) && line.includes("nothing for the user to do"), line);
   } finally {
     w.cleanup();
   }
@@ -345,7 +345,7 @@ test("a detached second worktree: the not-started line names its path and says w
     assert.equal(r.spawn, undefined);
     assert.equal(w.calls(), 0, "no check runs without a branch");
     const line = r.lines.find((l) => l.startsWith("cleanup: not started"))!;
-    assert.ok(fwd(line).includes(fwd(`the worktree ${w.wt} has no branch checked out`)) && line.includes("the owner checks out the round's branch in it, then reads the cleanup preconditions in docs/close.md before removing anything") && !line.includes("worktree sweep") && !line.includes("git worktree remove"), line);
+    assert.ok(fwd(line).includes(fwd(`the worktree ${w.wt} has no branch checked out`)) && line.includes("the user checks out the round's branch in it, then reads the cleanup preconditions in docs/close.md before removing anything") && !line.includes("worktree sweep") && !line.includes("git worktree remove"), line);
     assert.ok(fs.existsSync(w.wt));
   } finally {
     w.cleanup();
@@ -381,7 +381,7 @@ test("an unborn second worktree: the not-started line names its path and branch 
     assert.equal(r.spawn, undefined);
     const line = r.lines.find((l) => l.startsWith("cleanup: not started"))!;
     assert.ok(fwd(line).includes(fwd(`the worktree ${orphan} has no commit checked out`)) && fwd(line).includes(fwd(`worktree ${orphan} and branch newb stay`)), line);
-    assert.ok(line.includes("the owner") && !line.includes("worktree sweep") && !line.includes("git worktree remove"), line);
+    assert.ok(line.includes("the user") && !line.includes("worktree sweep") && !line.includes("git worktree remove"), line);
     assert.ok(fs.existsSync(orphan));
   } finally {
     w.cleanup();
@@ -395,7 +395,7 @@ test("no parsable check answer or an unknown reason: the line names worktree and
     try {
       const r = await selfFinish(w.deps({ closeScript, status: async () => ran({ state: "merged", headRefName: "feat", headSha: w.tip }) }), 7);
       const line = r.lines.find((l) => l.startsWith("cleanup: not started"))!;
-      assert.ok(fwd(line).includes(fwd(`worktree ${w.wt} and branch feat stay`)) && line.includes("the owner") && !line.includes("worktree sweep"), line);
+      assert.ok(fwd(line).includes(fwd(`worktree ${w.wt} and branch feat stay`)) && line.includes("the user") && !line.includes("worktree sweep"), line);
     } finally {
       w.cleanup();
     }
@@ -558,7 +558,7 @@ test("no returned line advises git worktree remove or git branch -D; each not-st
   const mustName = (r: { lines: string[] }, ...names: string[]): void => {
     const line = r.lines.find((l) => l.startsWith("cleanup: not started"))!;
     assert.ok(line, r.lines.join("\n"));
-    assert.ok(line.includes("the owner"), line);
+    assert.ok(line.includes("the user"), line);
     for (const l of r.lines) assert.ok(!l.includes("worktree sweep") && !l.includes("git worktree remove") && !l.includes("git branch -D") && !l.includes("checks out branch"), l);
     for (const n of names) assert.ok(fwd(line).includes(fwd(n)), `${n} in ${line}`);
   };

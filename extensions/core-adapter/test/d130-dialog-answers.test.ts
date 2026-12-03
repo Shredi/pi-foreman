@@ -84,7 +84,7 @@ test("a remote child that stops waiting: 'no longer waiting', never 'answered'",
 test("the words of every outcome are fixed and carry no model text", () => {
   for (const how of ["answered", "dismissed", "restart", "none", "remote", "hold"] as const) assert.match(clearedText("job", MIN, how), /^Child session job/);
   assert.match(clearedText("job", MIN, "answered", "approve"), /plan approved by the owner/);
-  assert.match(clearedText("job", MIN, "hold"), /no longer holds for the owner/);
+  assert.match(clearedText("job", MIN, "hold"), /no longer holds for the user/);
 });
 
 test("withBlockedOn: answered, dismissed (nothing came back, or the dismissed test says so) and aborted (threw) reach the release with the detail", async () => {

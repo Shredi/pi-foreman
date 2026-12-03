@@ -485,7 +485,7 @@ export function restoreFromStore(agentDir: string, o: PlanOpts): StoredRestore {
  */
 export function checkpointConfigRefusal(configured: unknown): string | null {
   return configured === "parent"
-    ? `pi-foreman: ${CHECKPOINT_TOOL} refused [checkpoint_parent]: ceremony.checkpoint "parent" is no longer supported; no approval travels from a parent session to a child, the owner answers the checkpoint in this session's own pane. Remove ceremony.checkpoint from the user or overlay config (or set it to "human"), then call ${CHECKPOINT_TOOL} again.`
+    ? `pi-foreman: ${CHECKPOINT_TOOL} refused [checkpoint_parent]: ceremony.checkpoint "parent" is no longer supported; no approval travels from a parent session to a child, the user answers the checkpoint in this session's own pane. Remove ceremony.checkpoint from the user or overlay config (or set it to "human"), then call ${CHECKPOINT_TOOL} again.`
     : null;
 }
 
@@ -499,12 +499,12 @@ export function parentPhaseCheckpointText(triaged: boolean): string {
 export function launchRefusalText(reason: LaunchRefusal, rec: PlanRecord | null | undefined, scratchDir: string, byReview = false): string {
   const head = `pi-foreman: builder launch refused [launch_refused:${reason}]:`;
   const name = rec ? `plan-${rec.topic}${rec.path.endsWith(".html") ? ".html" : ".md"}` : "";
-  if (reason === "plan_phase" && byReview) return `${head} the session is in the plan phase: only explorers and plan-review reviewers launch, no builders until your plan review passes. Write the plan under ${scratchDir}/ (ask only for real decisions until it is decision-complete), then launch the reviewer with occasion: "plan-review" (or "[plan-review]" first in its task) on it; a PASS on the current version ends the phase. The owner can also end it with /foreman plan off.`;
-  if (reason === "plan_phase") return `${head} the session is in the plan phase: only explorers and plan-review reviewers launch. Write the plan under ${scratchDir}/ (ask only for real decisions until it is decision-complete), then call ${CHECKPOINT_TOOL}; an approval ends the phase. The owner can also end it with /foreman plan off.`;
-  if (reason === "plan_required" && rec?.status === "rejected") return `${head} the owner rejected ${name}, so the heavy path is stopped. Launch no builder; report to the owner and ask how to go on. A new plan needs a new ${CHECKPOINT_TOOL} approval.`;
-  if (reason === "plan_required") return `${head} at tier heavy a builder starts only after the owner approved a plan. Write ${scratchDir}/plan-<topic>.html (a page) or plan-<topic>.md, then call ${CHECKPOINT_TOOL} with its path and wait for the owner's answer.`;
-  if (reason === "checkpoint_pending") return `${head} the checkpoint of ${name} is ${rec?.status === "revise" ? "waiting for a revised plan" : "pending (no answer from the owner yet)"}. ${rec?.status === "revise" ? `Change the plan as the owner asked, then call ${CHECKPOINT_TOOL} again.` : `Ask the owner in your reply, or call ${CHECKPOINT_TOOL} again with the same path.`}`;
-  return `${head} ${name} changed or is gone since the owner approved it. Call ${CHECKPOINT_TOOL} again so the owner approves the current version.`;
+  if (reason === "plan_phase" && byReview) return `${head} the session is in the plan phase: only explorers and plan-review reviewers launch, no builders until your plan review passes. Write the plan under ${scratchDir}/ (ask only for real decisions until it is decision-complete), then launch the reviewer with occasion: "plan-review" (or "[plan-review]" first in its task) on it; a PASS on the current version ends the phase. The user can also end it with /foreman plan off.`;
+  if (reason === "plan_phase") return `${head} the session is in the plan phase: only explorers and plan-review reviewers launch. Write the plan under ${scratchDir}/ (ask only for real decisions until it is decision-complete), then call ${CHECKPOINT_TOOL}; an approval ends the phase. The user can also end it with /foreman plan off.`;
+  if (reason === "plan_required" && rec?.status === "rejected") return `${head} the user rejected ${name}, so the heavy path is stopped. Launch no builder; report to the user and ask how to go on. A new plan needs a new ${CHECKPOINT_TOOL} approval.`;
+  if (reason === "plan_required") return `${head} at tier heavy a builder starts only after the user approved a plan. Write ${scratchDir}/plan-<topic>.html (a page) or plan-<topic>.md, then call ${CHECKPOINT_TOOL} with its path and wait for the user's answer.`;
+  if (reason === "checkpoint_pending") return `${head} the checkpoint of ${name} is ${rec?.status === "revise" ? "waiting for a revised plan" : "pending (no answer from the user yet)"}. ${rec?.status === "revise" ? `Change the plan as the user asked, then call ${CHECKPOINT_TOOL} again.` : `Ask the user in your reply, or call ${CHECKPOINT_TOOL} again with the same path.`}`;
+  return `${head} ${name} changed or is gone since the user approved it. Call ${CHECKPOINT_TOOL} again so the user approves the current version.`;
 }
 
 export const clean = (s: string): string => s.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "").replace(/[\u0000-\u001f\u007f\u0080-\u009f]/g, " ").trim().slice(0, 200);

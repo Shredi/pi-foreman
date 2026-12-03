@@ -65,7 +65,7 @@ class TestCheckpoint(ReplayCase):
         res = tool_results(recs)
         self.assertEqual([(n, e) for n, e, _ in res], [("foreman_triage", False), ("write", False), ("subagent", True), ("write", False),
                                                       ("foreman_checkpoint", False), ("subagent", False)], res)
-        self.assertIn("pi-foreman: builder launch refused [launch_refused:plan_required]: at tier heavy a builder starts only after the owner approved a plan", res[2][2])
+        self.assertIn("pi-foreman: builder launch refused [launch_refused:plan_required]: at tier heavy a builder starts only after the user approved a plan", res[2][2])
         self.assertIn("The user approved plan-ck.md", res[4][2])
         # the checkpoint is the only dialog: the permission baseline allows the tool without an ask
         ds = dialogs(recs)
@@ -105,7 +105,7 @@ class TestCheckpoint(ReplayCase):
         res = tool_results(recs)
         self.assertEqual([(n, e) for n, e, _ in res], [("foreman_triage", False), ("write", False), ("write", False), ("foreman_checkpoint", False), ("subagent", True)], res)
         self.assertIn("The heavy path is stopped", res[3][2])
-        self.assertIn("[launch_refused:plan_required]: the owner rejected plan-ck.md", res[4][2])
+        self.assertIn("[launch_refused:plan_required]: the user rejected plan-ck.md", res[4][2])
         self.assertTrue(any("plan-ck.md was rejected" in n for n in notifications(recs)), notifications(recs))
         msgs = gate_messages(recs)
         self.assertEqual(len(msgs), 2, msgs)
@@ -120,7 +120,7 @@ class TestCheckpoint(ReplayCase):
         res = tool_results(pi.prompt("[[replay:changed]] build it", answers=[APPROVE], timeout=90))
         pi.close()
         self.assertEqual([(n, e) for n, e, _ in res][-2:], [("edit", False), ("subagent", True)], res)
-        self.assertIn("[launch_refused:plan_changed]: plan-ck.md changed or is gone since the owner approved it", res[-1][2])
+        self.assertIn("[launch_refused:plan_changed]: plan-ck.md changed or is gone since the user approved it", res[-1][2])
         self.assertEqual([r["reason"] for r in events(rig, "launch_refused")], ["plan_changed"])
 
     def test_cancelled_dialog_stays_pending(self):
