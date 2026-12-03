@@ -210,9 +210,12 @@ When the Node test runner starts setup (`NODE_TEST_CONTEXT` is set), setup refus
 - `quiver` (`pi-quiver`): `fetch` and `doc_to_md` tools. Session naming, header, fast mode and the stall watchdog are opt-in in its own
   settings and stay off. No name clash with pi-foreman.
 - `memory` (`pi-memory`): persistent memory tools (`memory_write`, `memory_read`, ..., `scratchpad`). It injects its memory files into
-  every turn and makes one extra model call at shutdown unless `PI_MEMORY_EXIT_SUMMARY=0`. `memory_search` needs the optional `qmd`
-  command (`npm i -g @tobilu/qmd`); without it only that tool is missing, installing works anyway (Windows too), and `/foreman
-  doctor` prints an INFO line.
+  every turn and makes one extra model call at shutdown unless `PI_MEMORY_EXIT_SUMMARY=0`. `memory_search` needs the `qmd`
+  command: with the add-on, setup always installs the pinned `@tobilu/qmd` (`config/addons.json`, `companions`) globally with
+  `npm install -g <pin> --ignore-scripts` (install scripts off, like the add-ons, on every platform), unless `qmd` is already on PATH;
+  it also does this on a later run when the add-on is installed and `qmd` is missing. `--dry-run` prints the `would run: npm install -g` line.
+  If the install fails, setup prints a warning and goes on (the other memory tools work, only `memory_search` is missing), and
+  `/foreman doctor` prints a WARN line telling you to run setup again.
 
 `--remove` lists installed add-ons as `add-ons installed: <id> (<source>); kept, remove with: pi remove <source>` and runs
 nothing for them.

@@ -326,7 +326,7 @@ class ConfigTest(unittest.TestCase):
         self.assertNotIn("foreman", sub["agentOverrides"])
         for role, entry in sub["agentOverrides"].items():
             self.assertIsInstance(entry["tools"], list)
-            self.assertEqual("codemode" in entry["tools"], role in ("explorer", "reviewer"), role)
+            self.assertIn("codemode", entry["tools"], role)
         self.assertEqual(sub["agentOverrides"]["reviewer"]["tools"],
                          ["read", "ls", "grep", "find", "bash", "write", "foreman_copy", "foreman_report", "test_run", "review_verdict"] + list(fc.PR_ROLE_TOOLS["reviewer"]) + ["tool_search", "codemode"])
         json.dumps(out)
@@ -411,10 +411,10 @@ class ConfigTest(unittest.TestCase):
 
     def test_provider_codemode_override_writes_provider_tools(self):
         prov = json.loads(json.dumps(PROV))
-        prov["p1"]["roles"]["builder"]["codemode"] = True
+        prov["p1"]["roles"]["builder"]["codemode"] = False
         self.l2({"providers": prov})
         entry = fc.generate_subagents(self.load()["config"])["subagents"]["agentOverridesByProvider"]["p1"]
-        self.assertIn("codemode", entry["builder"]["tools"])
+        self.assertNotIn("codemode", entry["builder"]["tools"])
         self.assertNotIn("tools", entry["reviewer"])
 
     def test_cli_contract(self):

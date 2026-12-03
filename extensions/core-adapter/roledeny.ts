@@ -20,9 +20,13 @@ export function denyPatterns(configRoles: unknown, role: string | null | undefin
   return list;
 }
 
-/** Denial message when `toolName` matches a pattern of the role, else undefined. */
-export function roleToolDenied(configRoles: unknown, role: string | null | undefined, toolName: string): string | undefined {
+/**
+ * Denial message when `toolName` matches a pattern of the role, else undefined. `launchNamed` says the launch's `mcp` list
+ * names this MCP tool (D289): it lifts the role's deny entries for that tool, never the fail-closed deny of an unreadable role.
+ */
+export function roleToolDenied(configRoles: unknown, role: string | null | undefined, toolName: string, launchNamed?: (toolName: string) => boolean): string | undefined {
   const patterns = denyPatterns(configRoles, role);
   if (!patterns.some((p) => globMatch(p, toolName))) return undefined;
+  if (role && toolName.startsWith("mcp__") && launchNamed?.(toolName) === true) return undefined;
   return role ? `\`${toolName}\` is denied for role ${role} (roles.${role}.denyTools)` : `\`${toolName}\` is denied: the child's role could not be read (default deny of mcp__*)`;
 }

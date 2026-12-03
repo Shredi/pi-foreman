@@ -179,3 +179,21 @@ test("self-ruling (unresolved target, da70094b): a test_run and the bash call wi
   assert.match(String(viaBash?.reason), /a session cannot write its own parent's ruling/);
   assert.match(String(viaTool?.reason), /a session cannot write its own parent's ruling/);
 });
+
+test("D279: a test_run input changed after the gate does not change what runs (fields locked, nested arrays frozen)", async (t: T) => {
+  const a = await r11Rig(t, {}, reviewAllowOpts());
+  const input: Record<string, unknown> = { command: ["git", "status"], nodeArgs: ["--import", "x.mjs"], tests: ["a.test.ts"] };
+  const res = await a.call("test_run", input);
+  assert.equal(res?.block, undefined, JSON.stringify(res));
+  const { parseTestRun } = await import("../testruntool.ts");
+  const before = JSON.stringify(parseTestRun(input));
+  const set = (k: string, v: unknown): void => {
+    input[k] = v;
+  };
+  assert.throws(() => set("command", ["rm", "-rf", "/"]), TypeError);
+  assert.throws(() => set("tests", ["../../evil.test.ts"]), TypeError);
+  assert.throws(() => set("action", "stop"), TypeError);
+  assert.throws(() => (input.nodeArgs as string[]).push("--evil"), TypeError);
+  assert.throws(() => (input.command as string[]).push("x"), TypeError);
+  assert.equal(JSON.stringify(parseTestRun(input)), before, "what execute would run is what the gate checked");
+});

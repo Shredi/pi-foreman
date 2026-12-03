@@ -49,7 +49,7 @@ The foreman records a tier (trivial, standard, heavy) before it changes files it
 | `ceremony.reviewPerRevision` | `true` | project/session cannot turn it off; `false` (the eee843d-equivalent) only from the user or package layer |
 | `ceremony.budgetUsd` | unset | project/session can only lower or set it (minimum 0.01) |
 | `ceremony.heavyThreshold` | `strict` (`strict`, `eee843d`) | project/session can only move to `eee843d` (keyword signals escalate to heavy, as before) |
-| `roles.foreman.codemode` | `true` | project/session can only switch it off |
+| `roles.<x>.codemode` | `true` for every role (foreman, session-foreman, explorer, builder, reviewer) | project/session can only switch it off; an opened session reads `roles.session-foreman.codemode`, else the foreman key |
 | `ceremony.required.heavy` | `[builder, reviewer]` | steps are added, never removed, by project/session |
 
 `reviewGate: pass` means the required reviewer step needs a current PASS (a FAIL, a review that gave no verdict or an `incomplete` one, or a revision after the last

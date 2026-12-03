@@ -173,7 +173,6 @@ from __future__ import annotations
 import argparse
 import copy
 import datetime
-import fnmatch
 import hashlib
 import json
 import os
@@ -878,7 +877,7 @@ def machine_issues(machines):
 
 
 def mcp_deny_issues(cfg):
-    """A role that is given MCP servers while its denyTools deny the mcp__ namespace could never use them."""
+    """Only child roles take roles.<x>.mcp. A deny of the mcp__ namespace is no issue: a launch that names a server inside the ceiling lifts the deny for that server's tools (D289)."""
     issues = []
     for rid, role in (cfg.get("roles") or {}).items():
         names = role.get("mcp") if isinstance(role, dict) else None
@@ -887,16 +886,6 @@ def mcp_deny_issues(cfg):
         if rid in ("foreman", SESSION_FOREMAN):
             path = "roles.%s.mcp" % rid
             issues.append(("error", path, "%s: only child roles take mcp; the main session already loads every enabled server in mcp.json" % path))
-            continue
-        # Pi's createMcpToolName: every char outside [A-Za-z0-9_] becomes `_`; a bare server stands for any tool (`*`).
-        samples = [re.sub(r"[^A-Za-z0-9_]", "_", "mcp__%s__%s" % (n.split("/", 1)[0], n.split("/", 1)[1]))
-                   if "/" in n else re.sub(r"[^A-Za-z0-9_]", "_", "mcp__" + n) + "__*"
-                   for n in names if isinstance(n, str) and n]
-        for pat in role.get("denyTools") or []:
-            if isinstance(pat, str) and any(fnmatch.fnmatchcase(s, pat) for s in samples):
-                path = "roles.%s.mcp" % rid
-                issues.append(("error", path, "%s: role %s denies %s (denyTools); remove mcp or the deny" % (path, rid, pat)))
-                break
     return issues
 
 

@@ -127,7 +127,7 @@ export function planMcpLaunch(input: Json, configRoles: unknown, opts: { perEntr
 /** Server names an entry's allowed set names that Pi's loaded config (`configured`) does not know. */
 export function unknownServers(configRoles: unknown, role: string, launchMcp: string[] | undefined, configured: readonly string[]): string[] {
   const allowed = allowedMcp(configRoles, role, launchMcp);
-  // the role's own entries count too, also when a deny emptied them: the owner named a server that does not exist
+  // the role's own entries count too: the owner named a server that does not exist
   const named = [...allowed.servers, ...Object.keys(allowed.tools), ...roleMcpEntries(configRoles, role).map((e) => splitEntry(e)?.server ?? "")].filter(Boolean);
   const known = new Set(configured.map(serverKey));
   return [...new Set(named.filter((n) => !known.has(serverKey(n))))];
@@ -136,7 +136,7 @@ export function unknownServers(configRoles: unknown, role: string, launchMcp: st
 export const unknownServerLine = (role: string, servers: string[]): string =>
   `pi-foreman: MCP server ${servers.join(", ")} (role ${role}) is not in Pi's mcp.json (global file, or the project file when trusted); the child cannot load it.`;
 
-/** Servers of the role's ceiling (minus its denies) that `task` names as a whole word (or inside `mcp__server__tool`), in the `-` or the `_` form, any case. */
+/** Servers of the role's ceiling that `task` names as a whole word (or inside `mcp__server__tool`), in the `-` or the `_` form, any case. */
 export function namedCeilingServers(configRoles: unknown, role: string, task: string): string[] {
   const ceiling = allowedMcp(configRoles, role, roleMcpEntries(configRoles, role));
   return [...ceiling.servers, ...Object.keys(ceiling.tools)].filter((server) => {
