@@ -627,6 +627,11 @@ class SlimRolesTest(unittest.TestCase):
         for word in ("planner", "finalizer", "senior-reviewer"):
             self.assertNotIn(word, kept)
 
+    def test_default_rules_render_has_the_review_loop_refusal_bullet(self):
+        text = (ROOT / "instructions" / "foreman.md").read_text(encoding="utf-8")
+        kept = render_prompt(text, {"ledgerhelper": "tool", "heavythreshold": "strict", "reviewperrevision": "on", "trivialpath": "builder"})
+        self.assertIn("While a `[review_loop]` stop stands, builder and reviewer launches are refused; `occasion: \"second-opinion\"` and a `resume` are not.", kept)
+
 
 class SessionForemanRoleTest(unittest.TestCase):
     def test_excluded_from_child_roles_and_subagents(self):
