@@ -38,6 +38,16 @@ export async function loadResolveSkills(): Promise<ResolveSkills> {
   return mod.resolveSkills;
 }
 
+/** The names of every skill pi-subagents finds for `cwd` (all skill roots); empty on any error. */
+export async function availableSkillNames(cwd: string, discover?: (cwd: string) => { name: string }[]): Promise<string[]> {
+  try {
+    const fn = discover ?? ((await import(pathToFileURL(path.join(subagentsRoot(), "src", "agents", "skills.js")).href)) as { discoverAvailableSkills: (cwd: string) => { name: string }[] }).discoverAvailableSkills;
+    return fn(cwd).map((x) => x.name);
+  } catch {
+    return [];
+  }
+}
+
 /** The skills a role names (`config.roles.<role>.skills`) as `{name, description, filePath}`; empty on any error (fail-open: the skill then stays in the agent file). */
 export async function childSkillRefs(configRoles: unknown, role: string | null | undefined, cwd: string, resolveSkills?: ResolveSkills): Promise<{ name: string; description: string; filePath: string }[]> {
   try {

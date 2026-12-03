@@ -47,7 +47,7 @@ Parser bypasses go in your `review_verdict` call as a finding of kind `later`, o
 
 Each is a FAIL unless the task text explicitly asks for it:
 
-- A changed exported signature.
+- A changed exported signature of a declaration that existed at the merge base (a helper first added on the branch is not one).
 - A weakened, loosened or removed test or assertion.
 - A skipped test.
 
