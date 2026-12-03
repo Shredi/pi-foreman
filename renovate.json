@@ -33,6 +33,11 @@
       "matchDepTypes": ["devDependencies"],
       "matchPackageNames": ["*"],
       "automerge": false
+    },
+    {
+      "matchDepTypes": ["engines"],
+      "rangeStrategy": "auto",
+      "description": "engines (node, npm) in package.json and bench package.json files is the user-facing requirement and stays a range; every other dependency is pinned by the global rangeStrategy pin, because users installing the package do not get our lock file."
     }
   ],
   "customManagers": [
