@@ -174,6 +174,6 @@ test("idle at the plan: a child blocked on its owner gets the existing notice on
 test("the rules sentence is in the rendered foreman rules with multiSession on and absent with it off", () => {
   const rules = fs.readFileSync(path.join(import.meta.dirname, "..", "..", "..", "instructions", "foreman.md"), "utf8");
   const on = applyVariants(rules, { multiSession: "on" });
-  for (const want of ["Answer a child's `Plan from` in the turn you read it", "`no notes` when it waits for the owner (never `go on`)", "`no notes, go on` only when it goes on", "a note or ruling approves nothing"]) assert.ok(on.includes(want), want);
+  for (const want of ["Answer a child's `Plan from` in the turn you read it", "`no notes` when it waits for the user (`go on` would start work the user has not approved)", "`no notes, go on` only when it goes on", "a note or ruling approves nothing"]) assert.ok(on.includes(want), want);
   assert.ok(!applyVariants(rules, { multiSession: "off" }).includes("Answer a child's `Plan from`"));
 });
