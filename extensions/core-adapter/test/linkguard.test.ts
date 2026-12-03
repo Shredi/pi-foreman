@@ -51,7 +51,8 @@ test("a node_modules link into a held root becomes a real dir of per-package lin
   assert.equal(fs.lstatSync(out).isSymbolicLink(), false);
   assert.equal(fs.lstatSync(out).isDirectory(), true);
   assert.equal(fs.lstatSync(path.join(out, "alpha")).isSymbolicLink(), true);
-  assert.equal(fs.realpathSync(path.join(out, "alpha")), fs.realpathSync(path.join(nm, "alpha")));
+  // native: the JS realpath keeps a Windows 8.3 temp name (RUNNER~1) that a resolved link expands
+  assert.equal(fs.realpathSync.native(path.join(out, "alpha")), fs.realpathSync.native(path.join(nm, "alpha")));
   assert.equal(fs.lstatSync(path.join(out, "@sc")).isDirectory() && !fs.lstatSync(path.join(out, "@sc")).isSymbolicLink(), true, "a scope dir is a real dir");
   assert.equal(fs.lstatSync(path.join(out, "@sc", "beta")).isSymbolicLink(), true);
   assert.ok(fs.existsSync(path.join(out, "pi-subagents", "runner-peer-preload.mjs")));
