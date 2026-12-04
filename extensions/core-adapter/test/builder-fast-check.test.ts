@@ -30,3 +30,7 @@ test("A8: the foreman numbers the named conditions of a builder brief as parts",
 test("A8: the part-report section of the ladder says the builder names the failing-first test of each part", () => {
   assert.match(read("docs/ladder.md"), /names the failing-first test of each part in that part's note/);
 });
+
+test("A7: with a parts line the fast-check result goes into each part note", () => {
+  assert.match(read("agents/builder.md"), /the note also carries the fast-check result \(for example `tsc ok, lint ok, 12 pass`\)/);
+});
