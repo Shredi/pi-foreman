@@ -20,7 +20,7 @@ function handoff(t: { after(fn: () => void): void }, withEntry = true): string {
   }
   return dir;
 }
-const text = (dir: string): string => `Brief from opener-1: read ${path.join(dir, "brief-1.md")} and act on it`;
+const text = (dir: string): string => `Brief from opener-1: read ${path.join(dir, "brief-1.md").split(path.sep).join("/")} and act on it`;
 function withEnv(t: { after(fn: () => void): void }, dir: string | undefined): void {
   const prev = process.env.PI_FOREMAN_HANDOFF_DIR;
   if (dir === undefined) delete process.env.PI_FOREMAN_HANDOFF_DIR;

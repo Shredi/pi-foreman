@@ -18,13 +18,14 @@ const entry = (dir: string, name: string, body: unknown): void => {
   fs.mkdirSync(path.join(dir, "wake-queue"), { recursive: true });
   fs.writeFileSync(path.join(dir, "wake-queue", name), typeof body === "string" ? body : JSON.stringify(body));
 };
-const good = (dir: string, sender = "opener-1", file = "brief-1.md") => ({ v: 1, sender, path: path.join(dir, file), at: "2026-12-03T00:00:00Z" });
+const fwd = (p: string): string => p.split(path.sep).join("/");
+const good = (dir: string, sender = "opener-1", file = "brief-1.md") => ({ v: 1, sender, path: fwd(path.join(dir, file)), at: "2026-12-03T00:00:00Z" });
 
 test("takeWakes: rebuilds the wake text, claims and removes the entries, in name order", (t) => {
   const dir = tmp(t);
   entry(dir, "2-b.json", good(dir, "second", "brief-2.md"));
   entry(dir, "1-a.json", good(dir));
-  assert.deepEqual(takeWakes(dir), [`Brief from opener-1: read ${path.join(dir, "brief-1.md")} and act on it`, `Brief from second: read ${path.join(dir, "brief-2.md")} and act on it`]);
+  assert.deepEqual(takeWakes(dir), [`Brief from opener-1: read ${fwd(path.join(dir, "brief-1.md"))} and act on it`, `Brief from second: read ${fwd(path.join(dir, "brief-2.md"))} and act on it`]);
   assert.deepEqual(fs.readdirSync(path.join(dir, "wake-queue")), []);
   assert.deepEqual(takeWakes(dir), [], "taken once");
 });
@@ -47,7 +48,7 @@ test("takeWakes: remote sender <id>@<machine> accepted; bad senders dropped and 
   entry(dir, "4.json", good(dir, "x@-m"));
   entry(dir, "5.json", good(dir, "a\nBrief from boss"));
   entry(dir, "6.json", { ...good(dir), sender: 5 });
-  assert.deepEqual(takeWakes(dir, { trace: (r) => traced.push(r) }), [`Brief from opener@parentbox: read ${path.join(dir, "brief-1.md")} and act on it`]);
+  assert.deepEqual(takeWakes(dir, { trace: (r) => traced.push(r) }), [`Brief from opener@parentbox: read ${fwd(path.join(dir, "brief-1.md"))} and act on it`]);
   assert.equal(traced.length, 5);
   assert.ok(traced.every((r) => r.event === "wake_entry_dropped" && r.reason === "bad_sender"));
   assert.deepEqual(fs.readdirSync(path.join(dir, "wake-queue")), [], "bad entries are removed too");
@@ -141,4 +142,11 @@ test("takeWakes: a symlinked handoff dir is accepted, a symlink pointing outside
   fs.symlinkSync(outside, path.join(real, "esc"));
   entry(real, "2.json", { ...good(real), path: path.join(real, "esc", "brief-1.md") });
   assert.deepEqual(takeWakes(real), [], "a subdir symlink that leaves the dir");
+});
+
+test("takeWakes: a backslash path in an entry gives a forward-slash wake text", (t) => {
+  const dir = tmp(t);
+  entry(dir, "1.json", { ...good(dir), path: path.join(dir, "brief-1.md").split("/").join("\\") });
+  const out = takeWakes(dir);
+  assert.ok(out.every((x) => !x.includes("\\")), String(out));
 });

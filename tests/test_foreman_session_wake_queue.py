@@ -65,7 +65,7 @@ class WakeQueueTest(unittest.TestCase):
     def test_entry_content_and_atomic_name(self):
         path = fsn.write_wake_entry(self.handoff, ADDRESS, self.handoff / "brief-1.md")
         data = json.loads(path.read_text("utf-8"))
-        self.assertEqual((data["v"], data["sender"], data["path"]), (1, ADDRESS, str(self.handoff / "brief-1.md")))
+        self.assertEqual((data["v"], data["sender"], data["path"]), (1, ADDRESS, (self.handoff / "brief-1.md").as_posix()))
         self.assertTrue(data["at"])
         self.assertFalse([n for n in entries(self.handoff) if n.startswith(".tmp-")])
 
