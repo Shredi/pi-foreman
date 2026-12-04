@@ -26,7 +26,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { CLOSE_START_FAILED_REASON, CLOSE_TEXT, CLOSED_TEXT, PR_WATCHED_REASON, outboxSend, outboxSendDetailed, validResultPathText } from "./close.ts";
 import type { OutboxOutcome } from "./close.ts";
 import { convertBriefPage, isBriefPage } from "./briefpage.ts";
-import { dropWakeEntry, queueableSender, writeWakeEntry } from "./wakequeue.ts";
+import { dropWakeEntry, queueableSender, wakePath, writeWakeEntry } from "./wakequeue.ts";
 import { get } from "./config.ts";
 import type { Json } from "./config.ts";
 import { WAKE_MESSAGE_TYPE } from "./usage.ts";
@@ -266,7 +266,7 @@ export function writeRework(dir: string): string {
   throw new Error("rework-999 is the highest the child reads; no send-back marker can be written");
 }
 
-export const briefText = (opener: string, file: string): string => `Brief from ${opener}: read ${file} and act on it`;
+export const briefText = (opener: string, file: string): string => `Brief from ${opener}: read ${wakePath(file)} and act on it`;
 export const closeText = (resultPath?: string): string => (resultPath ? `${CLOSE_TEXT} ${resultPath}` : CLOSE_TEXT);
 
 export type Inbound = { kind: "plan" | "result" | "update"; label: string; path: string } | { kind: "closed"; path: string } | { kind: "refused"; path: string };

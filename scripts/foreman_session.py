@@ -1935,7 +1935,7 @@ def write_wake_entry(handoff, sender, path):
         qdir.mkdir(exist_ok=True)
         name = "%d-%s.json" % (int(time.time() * 1000), secrets.token_hex(4))
         tmp = qdir / (".tmp-" + name)
-        tmp.write_text(json.dumps({"v": 1, "sender": sender, "path": str(path), "at": iso_now()}), encoding="utf-8")
+        tmp.write_text(json.dumps({"v": 1, "sender": sender, "path": Path(path).as_posix(), "at": iso_now()}), encoding="utf-8")
         os.replace(str(tmp), str(qdir / name))
         return qdir / name
     except OSError:
@@ -1984,7 +1984,7 @@ def remote_deliver(adir, params):
     if params.get("rework") is True:
         new_rework(d)
     queued = write_wake_entry(d, params["parentAddress"], target)
-    woke, detail = send_intercom(child, "Brief from %s: read %s and act on it" % (params["parentAddress"], target))
+    woke, detail = send_intercom(child, "Brief from %s: read %s and act on it" % (params["parentAddress"], Path(target).as_posix()))
     out = {"path": str(target), "sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data), "woke": woke}
     if woke:
         drop_wake_entry(queued)

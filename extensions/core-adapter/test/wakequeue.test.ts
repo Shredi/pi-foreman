@@ -96,7 +96,7 @@ test("brief writer: the entry is kept on a failed send and removed on a sent one
   assert.equal(failed.ok, true);
   assert.match(failed.text, /not sent \(failed\)\. Queued:/);
   assert.equal(queued().length, 1);
-  assert.deepEqual(takeWakes(handoff), [`Brief from opener: read ${path.join(handoff, "brief-1.md")} and act on it`]);
+  assert.deepEqual(takeWakes(handoff), [`Brief from opener: read ${path.join(handoff, "brief-1.md").replace(/\\/g, "/")} and act on it`]);
   const timeout = await sessionBrief(mk("timeout"), "demo", "again");
   assert.match(timeout.text, /\(also queued\)\.$/);
   assert.equal(queued().length, 1);

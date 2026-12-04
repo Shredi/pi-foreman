@@ -16,6 +16,9 @@ const ADDRESS_RE = /^[A-Za-z0-9._:-]{1,120}@[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const BRIEF_NAME_RE = /^(brief-[1-9]\d{0,2}|ruling|ruling-plan|ruling-[1-9]\d{0,2}|steer-[1-9]\d{0,2})\.md$/;
 
 /** True when `sender` is a local opener id: the reader accepts it. */
+/** The one path form of a wake text: forward slashes (as `Path.as_posix()` in scripts/foreman_session.py), also for a Windows path. */
+export const wakePath = (p: string): string => p.replace(/\\/g, "/");
+
 export const queueableSender = (sender: string): boolean => OPENER_ID_RE.test(sender);
 
 /** Writes the entry atomically (`.tmp-` file, then rename); its path, or null when it cannot be written (the wake is then sent as before). */
@@ -25,7 +28,7 @@ export function writeWakeEntry(handoff: string, sender: string, brief: string): 
   try {
     fs.mkdirSync(dir, { recursive: true });
     const tmp = path.join(dir, `.tmp-${name}`);
-    fs.writeFileSync(tmp, JSON.stringify({ v: 1, sender, path: brief, at: new Date().toISOString() }), { flag: "wx" });
+    fs.writeFileSync(tmp, JSON.stringify({ v: 1, sender, path: wakePath(brief), at: new Date().toISOString() }), { flag: "wx" });
     fs.renameSync(tmp, path.join(dir, name));
     return path.join(dir, name);
   } catch {
@@ -124,7 +127,7 @@ export function takeWakes(dir: string, opts: { platform?: NodeJS.Platform; trace
     else if (typeof e.sender !== "string" || !(OPENER_ID_RE.test(e.sender) || ADDRESS_RE.test(e.sender))) bad("bad_sender");
     else if (typeof e.path !== "string" || !pathInside(dir, e.path, platform)) bad("bad_path");
     else if (!BRIEF_NAME_RE.test((platform === "win32" ? path.win32 : path.posix).basename(e.path))) bad("bad_name");
-    else out.push(`Brief from ${e.sender}: read ${e.path} and act on it`);
+    else out.push(`Brief from ${e.sender}: read ${wakePath(e.path)} and act on it`);
   }
   return out;
 }
