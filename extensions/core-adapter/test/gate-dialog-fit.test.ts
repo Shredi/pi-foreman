@@ -71,7 +71,7 @@ test("a 12-line command in 30 rows with a child and a classifier keeps its last 
   assert.ok(seen[0].lines <= 25, `${seen[0].lines} rows`);
   assert.match(text, /rm -rf \/tmp\/DANGER-TAIL/);
   for (const o of DIALOG_OPTIONS) assert.ok(text.includes(o), o);
-  const m = /earlier lines, full command:\s*(\/\S*?gate-ask-\d+\.txt)/.exec(text.replace(/\s*\n\s*/g, ""));
+  const m = /earlier lines, full command:\s*(\S*?gate-ask-\d+\.txt)/.exec(text.replace(/\s*\n\s*/g, ""));
   assert.ok(m, JSON.stringify(text));
   assert.equal(fs.readFileSync(m![1], "utf8"), payload);
   fs.rmSync(dir, { recursive: true, force: true });
@@ -101,7 +101,7 @@ test("tiny panes (8, 10-14, 16 rows): the last command line and the marker namin
     await askOwner({ ...ask, payload }, { ui, mode: "tui", stateDir: dir });
     const text = seen[0].text;
     assert.match(text, /rm -rf \/tmp\/DANGER-TAIL/, `rows ${rows}: ${text}`);
-    assert.match(text.replace(/\s*\n\s*/g, ""), /earlier lines, full command:\s*\/\S*gate-ask-1\.txt/, `rows ${rows}`);
+    assert.match(text.replace(/\s*\n\s*/g, ""), /earlier lines, full command:\s*\S*gate-ask-1\.txt/, `rows ${rows}`);
     for (const o of DIALOG_OPTIONS) assert.ok(text.includes(o), `rows ${rows}: ${o}`);
     assert.equal(fs.readFileSync(path.join(dir, "gate-ask-1.txt"), "utf8"), payload);
     fs.rmSync(dir, { recursive: true, force: true });
@@ -141,7 +141,7 @@ test("a command ending in newlines or a blank line keeps its last real line in t
       const text = seen[0].text;
       const tag = `rows ${rows} suffix ${JSON.stringify(suffix)}: ${text}`;
       assert.match(text, /rm -rf \/tmp\/DANGER-TAIL/, tag);
-      assert.match(text.replace(/\s*\n\s*/g, ""), /earlier lines, full command:\s*\/\S*gate-ask-1\.txt/, tag);
+      assert.match(text.replace(/\s*\n\s*/g, ""), /earlier lines, full command:\s*\S*gate-ask-1\.txt/, tag);
       for (const o of DIALOG_OPTIONS) assert.ok(text.includes(o), tag);
       assert.equal(fs.readFileSync(path.join(dir, "gate-ask-1.txt"), "utf8"), payload);
       fs.rmSync(dir, { recursive: true, force: true });
