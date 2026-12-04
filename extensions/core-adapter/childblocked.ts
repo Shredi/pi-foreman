@@ -52,8 +52,8 @@ function duration(ms: number): string {
 
 export const noticeText = (label: string, sinceMs: number, kind: unknown): string => {
   const word = typeof kind === "string" && KIND_WORDS.has(kind) ? kind : "dialog";
-  if (word === "hold") return `Child session ${label} has held for its owner since ${stamp(sinceMs)} (hold: it waits for the owner's next message). Information only: the owner answers in that session's pane. Nothing for you to do: do not answer or approve for it, do not steer it, redo its work or work around it. Tell the owner if they are in this session.`;
-  return `Child session ${label} has waited on its owner since ${stamp(sinceMs)} (${word}). Information only: the owner answers the dialog in that session's pane. Nothing for you to do: do not answer or approve for it, do not steer it, redo its work or work around it. Tell the owner if they are in this session.`;
+  if (word === "hold") return `Child session ${label} has held for the user since ${stamp(sinceMs)} (hold: it waits for the user's next message). Information only: the user answers in that session's pane. Nothing for you to do: do not answer or approve for it, do not steer it, redo its work or work around it. Tell the user if they are in this session.`;
+  return `Child session ${label} has waited on the user since ${stamp(sinceMs)} (${word}). Information only: the user answers the dialog in that session's pane. Nothing for you to do: do not answer or approve for it, do not steer it, redo its work or work around it. Tell the user if they are in this session.`;
 };
 
 /** Fixed words, the registry label and the age: nothing the child wrote. */
@@ -69,7 +69,7 @@ export const planIdleText = (label: string, ageMs: number, waits: string): strin
 export const resultIdleText = (label: string, ageMs: number): string => `Child session ${label}: idle since it sent its result ${duration(ageMs)} ago; waits for: foreman:close from you.`;
 
 /** The owner's answers to a child's plan checkpoint, as the child's live file records them; the words are fixed. */
-const ANSWER_WORDS: Record<string, string> = { approve: "plan approved by the owner", revise: "plan sent back by the owner (revise)", reject: "plan rejected by the owner" };
+const ANSWER_WORDS: Record<string, string> = { approve: "plan approved by the user", revise: "plan sent back by the user (revise)", reject: "plan rejected by the user" };
 
 /** How an announced episode ended, as far as the recorded state says: `answered`/`dismissed` only with a stored answer of the child, `restart` when the session started again after the episode began. */
 export type Cleared = "answered" | "dismissed" | "restart" | "none" | "remote" | "hold";
@@ -81,7 +81,7 @@ export const clearedText = (label: string, waitedMs: number, how: Cleared = "non
   if (how === "dismissed") return `Child session ${label}: its dialog was dismissed after ${d}, not answered.`;
   if (how === "restart") return `Child session ${label}: its dialog was ended by a restart of the session after ${d}, not answered; the child asks again.`;
   if (how === "remote") return `Child session ${label} is no longer waiting (after ${d}).`;
-  if (how === "hold") return `Child session ${label} no longer holds for the owner (after ${d}).`;
+  if (how === "hold") return `Child session ${label} no longer holds for the user (after ${d}).`;
   return `Child session ${label}: its dialog ended after ${d} without a recorded answer.`;
 };
 

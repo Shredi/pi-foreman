@@ -80,7 +80,7 @@ test("the launching session is no opened child: the refusal names /quit and `pi 
   const c = await child(t, { items: [1] }, { dir: false });
   const r = await c.call({ verdict: "pass" });
   assert.equal(r.isError, true);
-  assert.match(r.text, /needs a restart \(the owner quits that session \(\/quit\) and resumes it with "pi --session parent-session --agent-dir '[^']+'"\)/);
+  assert.match(r.text, /needs a restart \(the user quits that session \(\/quit\) and resumes it with "pi --session parent-session --agent-dir '[^']+'"\)/);
   assert.doesNotMatch(r.text, /foreman session restart/);
 });
 

@@ -101,7 +101,7 @@ test("checkpoint: launch decision by record status and hash; only at heavy", () 
   assert.equal(builderLaunchRefusal(rec("approved"), "heavy", "other"), "plan_changed");
   assert.equal(builderLaunchRefusal(rec("approved"), "heavy", null), "plan_changed");
   assert.match(launchRefusalText("plan_required", null, ".workflow/scratch"), /^pi-foreman: builder launch refused \[launch_refused:plan_required\]: .*call foreman_checkpoint/);
-  assert.match(launchRefusalText("plan_required", rec("rejected"), "s"), /the owner rejected plan-t\.md/);
+  assert.match(launchRefusalText("plan_required", rec("rejected"), "s"), /the user rejected plan-t\.md/);
   assert.match(launchRefusalText("checkpoint_pending", rec("revise"), "s"), /\[launch_refused:checkpoint_pending\]: .*revised plan/);
   assert.match(launchRefusalText("plan_changed", rec("approved"), "s"), /\[launch_refused:plan_changed\]: plan-t\.md changed or is gone/);
 });
@@ -162,7 +162,7 @@ test("checkpoint tool: sequential; a plan changed during the dialog is not appro
   onSelect = () => fs.appendFileSync(path.join(scratch, "plan-widget.md"), "changed during the dialog\n");
   const changed = await call();
   assert.equal(changed.details.decision, "pending");
-  assert.match(changed.content[0].text, /changed while the owner was reviewing it/);
+  assert.match(changed.content[0].text, /changed while the user was reviewing it/);
   onSelect = () => undefined;
   assert.equal((await call()).details.decision, "approve");
 });

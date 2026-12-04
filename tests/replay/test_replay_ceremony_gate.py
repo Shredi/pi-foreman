@@ -98,7 +98,7 @@ class TestRequiredSteps(ReplayCase):
         pi.close()
         msgs = gate_messages(recs)
         self.assertEqual(len(msgs), 2, msgs)
-        self.assertIn("finish refused: tier standard requires builder, reviewer; launch them or ask the owner to lower the tier with /ceremony", msgs[0])
+        self.assertIn("finish refused: tier standard requires builder, reviewer; launch them or ask the user to lower the tier with /ceremony", msgs[0])
         self.assertEqual([(r["tier"], r["missing"]) for r in events(rig, sid, "finish_refused")], [("standard", "builder,reviewer")] * 2)
         self.assertEqual([(r["tier"], r["missing"]) for r in events(rig, sid, "ceremony_incomplete")], [("standard", "builder,reviewer")])
         self.assertTrue(any("finished with ceremony incomplete: missing builder, reviewer" in n for n in notifications(recs)), notifications(recs))

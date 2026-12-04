@@ -378,8 +378,8 @@ def print_skipped(skipped, out=None):
 # `%(to_parent)s` and `%(no_human)s` are filled by `plan_first_notes`: a local child asks its parent in a message, a remote one by file.
 PLAN_FIRST_NOTES = [
     "   While you plan, change files only under `.workflow/` and use explorers and plan reviewers; builders wait until the plan phase ends.",
-    "   Findings of your plan review that are defects or gaps are not questions: revise and have the plan reviewed again until it passes. A real decision of the owner's (scope, risk, a gate that loosens, a trade-off the plan cannot settle) goes to the owner with `ask_user_question`; everything else you cannot settle goes to the parent %(to_parent)s. When unsure whether it is a decision, ask the parent. Ask once: a question goes to the parent or, when a human is at the pane and the decision is the owner's, to the owner as a dialog, never both. Ask until the plan is decision-complete (no guesses left): each question has a `header` chip and options that are objects with a `label` and a `description`; an answer may carry `user notes:` or a `global note:`, treat them as part of the answer. When `ask_user_question` is not in your tool list (no human at the pane), %(no_human)s.",
-    "   `plan.md` starts with a `## Summary` section (its reader is the owner, who reads it cold on the plan page between other topics and approves the plan from this section alone, so it must stand alone: explain it as to someone new to this topic, as owner text (your owner-text rule); form: a `**Goal:**` paragraph, then the steps as a numbered list, then, where a flow or a before-and-after exists, one diagram (a `mermaid` fence) or a small table, then the boxes at the end, each a GitHub alert (`> [!WARNING]`) whose first line is a bold label and whose items are a list: WARNING for a heads-up, NOTE for a decision you took for the owner, TIP for a decision the owner took, IMPORTANT for a question only the owner can answer, CAUTION for a serious risk or an accepted gap; one fact per sentence; no paths or ids; few code spans (code font only where a name must be exact); for example \"**Goal:** pages load faster.\" then \"1. Measure first.\" \"2. Cache the slowest query.\" then \"> [!WARNING]\" \"> **Heads-up**\" \"> - Cached data may be a minute old.\" and \"> [!NOTE]\" \"> **Decided for you**\" \"> - The admin pages stay as they are.\"), then has the sections `## Where this belongs` (right after the Summary; the layer the change belongs to for the long term, why, and the alternatives you rejected with one reason each; a `[plan-review]` launch is refused without it), `## Decisions and assumptions` and `## Open questions` (empty when none; your parent reads them to see what you decided and what is open).",
+    "   Findings of your plan review that are defects or gaps are not questions: revise and have the plan reviewed again until it passes. A real decision of the user's (scope, risk, a gate that loosens, a trade-off the plan cannot settle) goes to the user with `ask_user_question`; everything else you cannot settle goes to the parent %(to_parent)s. When unsure whether it is a decision, ask the parent. Ask once: a question goes to the parent or, when a human is at the pane and the decision is the user's, to the user as a dialog, never both. Ask until the plan is decision-complete (no guesses left): each question has a `header` chip and options that are objects with a `label` and a `description`; an answer may carry `user notes:` or a `global note:`, treat them as part of the answer. When `ask_user_question` is not in your tool list (no human at the pane), %(no_human)s.",
+    "   `plan.md` starts with a `## Summary` section (its reader is the user, who reads it cold on the plan page between other topics and approves the plan from this section alone, so it must stand alone: explain it as to someone new to this topic, as owner text (your owner-text rule); form: a `**Goal:**` paragraph, then the steps as a numbered list, then, where a flow or a before-and-after exists, one diagram (a `mermaid` fence) or a small table, then the boxes at the end, each a GitHub alert (`> [!WARNING]`) whose first line is a bold label and whose items are a list: WARNING for a heads-up, NOTE for a decision you took for the user, TIP for a decision the user took, IMPORTANT for a question only the user can answer, CAUTION for a serious risk or an accepted gap; one fact per sentence; no paths or ids; few code spans (code font only where a name must be exact); for example \"**Goal:** pages load faster.\" then \"1. Measure first.\" \"2. Cache the slowest query.\" then \"> [!WARNING]\" \"> **Heads-up**\" \"> - Cached data may be a minute old.\" and \"> [!NOTE]\" \"> **Decided for you**\" \"> - The admin pages stay as they are.\"), then has the sections `## Where this belongs` (right after the Summary; the layer the change belongs to for the long term, why, and the alternatives you rejected with one reason each; a `[plan-review]` launch is refused without it), `## Decisions and assumptions` and `## Open questions` (empty when none; your parent reads them to see what you decided and what is open).",
 ]
 
 
@@ -418,15 +418,15 @@ def footer(label, plan_first):
             "   The review is done: next, below heavy go on and build; at heavy take the heavy step below (the waits-on line, then the checkpoint). Never idle waiting for the parent.",
             "   - Below tier heavy: the plan review's PASS on the current plan version ends the plan phase; go on and build.",
             "   - Tier heavy: send the parent the plain line `%s waits on the owner at its plan checkpoint`, then call" % label,
-            "     `foreman_checkpoint`; the owner answers in a dialog in this pane, and you build after the approval. The line",
+            "     `foreman_checkpoint`; the user answers in a dialog in this pane, and you build after the approval. The line",
             "     tells the parent why you are quiet; send it exactly so, not as an `Update from` message, which is a report.",
-            "   The parent may send notes, corrections or owner decisions as a brief (`brief-<n>.md`); treat it as input. A brief",
+            "   The parent may send notes, corrections or user decisions as a brief (`brief-<n>.md`); treat it as input. A brief",
             "   that changes the plan makes a new plan version: have it reviewed again and, at heavy, take it to the checkpoint again.",
             "   A `ruling.md` the parent writes is a note like any other file; it approves nothing.",
         ] + plan_first_notes(True)
         n += 1
     lines += [
-        "%d. Done: write `result.md` in the handoff dir (self-contained, at most 40 lines because the parent reads it into its own limited context, opening with 2-4 plain sentences for the owner, then the dense part, written per the `handoff`" % n,
+        "%d. Done: write `result.md` in the handoff dir (self-contained, at most 40 lines because the parent reads it into its own limited context, opening with 2-4 plain sentences for the user, then the dense part, written per the `handoff`" % n,
         "   skill: link commits, PR, plan and ledger instead of restating them) and send",
         "   `Result from %s: <absolute path of result.md>`." % label,
         "%d. A later decision here: append a `## Update` section to result.md and send" % (n + 1),
@@ -434,7 +434,7 @@ def footer(label, plan_first):
         "%d. Close: when the parent sends `foreman:close`, pi-foreman runs its close sequence and replies" % (n + 2),
         "   `foreman:closed <path>` (or `pi-foreman: close refused: <reason>`) by itself.",
         "",
-        "Ask once: a question goes to the parent or, when a human is at the pane and it is the owner's to decide, to the owner",
+        "Ask once: a question goes to the parent or, when a human is at the pane and it is the user's to decide, to the user",
         "as a dialog, never both.",
         "Question to the parent: send it with the intercom tool (`send`) to the parent's id. Its first line starts with",
         "`Question`, then the question; long detail goes into a file in the handoff dir that the message names. Then end your",
@@ -443,7 +443,7 @@ def footer(label, plan_first):
         "never by a message.",
         "Ask by file: use this only when the parent is not a Pi session or intercom to the parent says `Session not found`.",
         "On `Session not found`, do not retry intercom: no retry reaches a parent that never registers with the broker.",
-        "A question that a human at your pane can answer goes to the owner as a dialog instead. Otherwise:",
+        "A question that a human at your pane can answer goes to the user as a dialog instead. Otherwise:",
         "Write `ask.md` in the handoff dir (first line `# Ask <n>: <topic>`, n = 1, 2, ... in order), say at your pane that you",
         "wait for the parent, and end your turn. The answer comes as a brief (`brief-<n>.md` in the handoff dir) and starts your",
         "next turn; do not `foreman_wait` for it. Never ask by `herdr agent prompt`.",
@@ -497,27 +497,27 @@ def remote_footer(label, plan_first):
             "   It informs the parent, so do not wait for an answer to it.",
             "   The review is done: next, below heavy go on and build; at heavy call `foreman_checkpoint`. Never idle waiting for the parent.",
             "   - Below tier heavy: the plan review's PASS on the current plan version ends the plan phase; go on and build.",
-            "   - Tier heavy: call `foreman_checkpoint`; the owner answers in a dialog in this pane (attaching to it from the",
+            "   - Tier heavy: call `foreman_checkpoint`; the user answers in a dialog in this pane (attaching to it from the",
             "     other machine), and you build after the approval. A plan checkpoint is never asked by file. When no dialog shows",
             "     (the checkpoint returns pending), write `ask.md` with the first line `# Ask <n>: checkpoint: attach to answer` and run",
             "         %s ask" % base,
-            "     The owner then attaches to this pane to answer. Run no other notice before the checkpoint.",
-            "   The parent may send notes, corrections or owner decisions as a brief (`brief-<n>.md`); treat it as input. A brief",
+            "     The user then attaches to this pane to answer. Run no other notice before the checkpoint.",
+            "   The parent may send notes, corrections or user decisions as a brief (`brief-<n>.md`); treat it as input. A brief",
             "   that changes the plan makes a new plan version: have it reviewed again and, at heavy, take it to the checkpoint again.",
             "   A `ruling.md` the parent delivers is a note like any other file; it approves nothing.",
         ] + plan_first_notes(False)
         n += 1
     lines += [
-        "%d. Done: write `result.md` in the handoff dir (self-contained, at most 40 lines because the parent reads it into its own limited context, opening with 2-4 plain sentences for the owner, then the dense part, written per the `handoff`" % n,
+        "%d. Done: write `result.md` in the handoff dir (self-contained, at most 40 lines because the parent reads it into its own limited context, opening with 2-4 plain sentences for the user, then the dense part, written per the `handoff`" % n,
         "   skill: link commits, PR, plan and ledger instead of restating them) and run",
         "       %s result" % base,
         "%d. A later decision here: append a `## Update` section to result.md and run" % (n + 1),
         "       %s update" % base,
         "%d. When your result is sent, stop. The parent closes the session." % (n + 2),
         "",
-        "Ask once: a question goes to the parent or, when a human is at the pane and it is the owner's to decide, to the owner",
+        "Ask once: a question goes to the parent or, when a human is at the pane and it is the user's to decide, to the user",
         "as a dialog, never both.",
-        "A question that a human at your pane can answer goes to the owner as a dialog. Otherwise ask by file: write `ask.md` in",
+        "A question that a human at your pane can answer goes to the user as a dialog. Otherwise ask by file: write `ask.md` in",
         "the handoff dir (first line `# Ask <n>: <topic>`, n = 1, 2, ... in order), then run",
         "       %s ask" % base,
         "Say at your pane that you wait for the parent and end your turn. The answer comes as a brief (`brief-<n>.md` in the",

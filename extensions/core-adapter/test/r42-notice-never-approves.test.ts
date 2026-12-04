@@ -51,7 +51,7 @@ const within = <X>(p: Promise<X>, ms = 5000): Promise<X> => {
   const cap = new Promise<never>((_, rej) => { timer = setTimeout(() => rej(new Error(`still pending after ${ms} ms`)), ms); });
   return Promise.race([p, cap]).finally(() => clearTimeout(timer));
 };
-const NOTICE = "Child session job has waited on its owner since 2026-11-13 08:00 UTC (approval). Information only: the owner answers the dialog in that session's pane. Nothing for you to do: do not answer or approve for it, do not steer it, redo its work or work around it. Tell the owner if they are in this session.";
+const NOTICE = "Child session job has waited on the user since 2026-11-13 08:00 UTC (approval). Information only: the user answers the dialog in that session's pane. Nothing for you to do: do not answer or approve for it, do not steer it, redo its work or work around it. Tell the user if they are in this session.";
 /** Every file under `dir` with its size and mtime: the same twice means nothing was written. */
 const snapshot = (dir: string): string[] =>
   fs.readdirSync(dir, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => {

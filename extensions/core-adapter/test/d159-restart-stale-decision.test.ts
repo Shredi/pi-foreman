@@ -59,5 +59,5 @@ test("a stale decision without a restart is no answer to this episode", () => {
 });
 
 test("a fresh checkpoint decision without a restart: answered", () => {
-  assert.match(ended(decision(T0 + 5 * MIN)), /^Child session job: its dialog was answered after 12 min: plan approved by the owner\.$/);
+  assert.match(ended(decision(T0 + 5 * MIN)), /^Child session job: its dialog was answered after 12 min: plan approved by the user\.$/);
 });

@@ -65,8 +65,8 @@ class TestCheckpoint(ReplayCase):
         res = tool_results(recs)
         self.assertEqual([(n, e) for n, e, _ in res], [("foreman_triage", False), ("write", False), ("subagent", True), ("write", False),
                                                       ("foreman_checkpoint", False), ("subagent", False)], res)
-        self.assertIn("pi-foreman: builder launch refused [launch_refused:plan_required]: at tier heavy a builder starts only after the owner approved a plan", res[2][2])
-        self.assertIn("The owner approved plan-ck.md", res[4][2])
+        self.assertIn("pi-foreman: builder launch refused [launch_refused:plan_required]: at tier heavy a builder starts only after the user approved a plan", res[2][2])
+        self.assertIn("The user approved plan-ck.md", res[4][2])
         # the checkpoint is the only dialog: the permission baseline allows the tool without an ask
         ds = dialogs(recs)
         self.assertEqual([(d["method"], d["title"].startswith(TITLE)) for d in ds], [("select", True)], ds)
@@ -88,9 +88,9 @@ class TestCheckpoint(ReplayCase):
         res = tool_results(pi.prompt("[[replay:revise]] build it", answers=answers, timeout=90))
         self.assertEqual([(n, e) for n, e, _ in res], [("foreman_triage", False), ("write", False), ("write", False), ("foreman_checkpoint", False),
                                                       ("subagent", True), ("edit", False), ("foreman_checkpoint", False), ("subagent", False)], res)
-        self.assertIn("The owner's words:\nsplit it in two steps", res[3][2])
+        self.assertIn("The user's words:\nsplit it in two steps", res[3][2])
         self.assertIn("[launch_refused:checkpoint_pending]", res[4][2])
-        self.assertIn("The owner approved plan-ck.md", res[6][2])
+        self.assertIn("The user approved plan-ck.md", res[6][2])
         pi.wait_child_notify(timeout=180)
         pi.close()
         self.assertEqual([r["decision"] for r in events(rig, "checkpoint")], ["revise", "approve"])
@@ -105,12 +105,12 @@ class TestCheckpoint(ReplayCase):
         res = tool_results(recs)
         self.assertEqual([(n, e) for n, e, _ in res], [("foreman_triage", False), ("write", False), ("write", False), ("foreman_checkpoint", False), ("subagent", True)], res)
         self.assertIn("The heavy path is stopped", res[3][2])
-        self.assertIn("[launch_refused:plan_required]: the owner rejected plan-ck.md", res[4][2])
+        self.assertIn("[launch_refused:plan_required]: the user rejected plan-ck.md", res[4][2])
         self.assertTrue(any("plan-ck.md was rejected" in n for n in notifications(recs)), notifications(recs))
         msgs = gate_messages(recs)
         self.assertEqual(len(msgs), 2, msgs)
         self.assertIn("finish refused: tier heavy requires builder, reviewer, plan;", msgs[0])
-        self.assertIn("The owner rejected the plan", msgs[0])
+        self.assertIn("The user rejected the plan", msgs[0])
         self.assertEqual([r["missing"] for r in events(rig, "finish_refused")], ["builder,reviewer,plan"] * 2)
         self.assertEqual([r["missing"] for r in events(rig, "ceremony_incomplete")], ["builder,reviewer,plan"])
         self.assertEqual([r["decision"] for r in events(rig, "checkpoint")], ["reject"])
@@ -120,7 +120,7 @@ class TestCheckpoint(ReplayCase):
         res = tool_results(pi.prompt("[[replay:changed]] build it", answers=[APPROVE], timeout=90))
         pi.close()
         self.assertEqual([(n, e) for n, e, _ in res][-2:], [("edit", False), ("subagent", True)], res)
-        self.assertIn("[launch_refused:plan_changed]: plan-ck.md changed or is gone since the owner approved it", res[-1][2])
+        self.assertIn("[launch_refused:plan_changed]: plan-ck.md changed or is gone since the user approved it", res[-1][2])
         self.assertEqual([r["reason"] for r in events(rig, "launch_refused")], ["plan_changed"])
 
     def test_cancelled_dialog_stays_pending(self):
@@ -128,7 +128,7 @@ class TestCheckpoint(ReplayCase):
         res = tool_results(pi.prompt("[[replay:cancel]] build it", answers=[{"cancelled": True}], timeout=90))
         pi.close()
         self.assertEqual([(n, e) for n, e, _ in res][-2:], [("foreman_checkpoint", False), ("subagent", True)], res)
-        self.assertIn("stays pending — ask the owner in your reply", res[-2][2])
+        self.assertIn("stays pending — ask the user in your reply", res[-2][2])
         self.assertIn("[launch_refused:checkpoint_pending]", res[-1][2])
         self.assertEqual([(r["decision"], r.get("by")) for r in events(rig, "checkpoint")], [("pending", None)])
 

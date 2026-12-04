@@ -525,7 +525,7 @@ export function cliModelOf(argv: readonly string[]): string | undefined {
   return undefined;
 }
 
-export const NO_UI_REFUSAL = "session open refused [no_ui]: opening a session needs the owner's confirmation in an interactive Pi session; run `foreman session open ...` in a terminal instead";
+export const NO_UI_REFUSAL = "session open refused [no_ui]: opening a session needs the user's confirmation in an interactive Pi session; run `foreman session open ...` in a terminal instead";
 
 /** The owner-confirm hook of one Pi context: a yes/no dialog without timeout; absent without an interactive UI; a thrown dialog counts as No. */
 export function ownerConfirm(ctx: ExtensionContext, events: EventBus | undefined): SessionDeps["confirm"] {
@@ -748,7 +748,7 @@ export async function sessionOpen(d: SessionDeps, c: Extract<SessionCommand, { s
   return confirmThenOpen(d, c, argv, model, ask);
 }
 
-const DECLINED = (label: string): SessionResult => ({ text: `session open refused [owner_declined]: the owner declined to open session ${label}`, ok: false });
+const DECLINED = (label: string): SessionResult => ({ text: `session open refused [owner_declined]: the user declined to open session ${label}`, ok: false });
 
 type OpenKind = "opened" | "declined" | "failed" | "cancelled";
 interface OpenOutcome {
@@ -767,7 +767,7 @@ async function confirmThenOpen(d: SessionDeps, c: Extract<SessionCommand, { sub:
   const have = pend.get(label);
   if (have) {
     have.told = true;
-    return pendingResult(label, have.opening ? "is being opened now" : "is waiting for the owner's answer; no second dialog was raised", have.opening);
+    return pendingResult(label, have.opening ? "is being opened now" : "is waiting for the user's answer; no second dialog was raised", have.opening);
   }
   if (d.signal?.aborted) return { text: `session open ${label} cancelled before the dialog was shown; nothing was opened`, ok: false };
   const entry: PendingOpen = { abort: new AbortController(), withdrawn: false, opening: false, told: false, woke: false };
@@ -785,7 +785,7 @@ async function confirmThenOpen(d: SessionDeps, c: Extract<SessionCommand, { sub:
         // a caller told "pending" gets exactly one wake whatever the late answer was; an untold one only hears of a late Yes
         if (yes === true || entry.told) {
           wakeOnce({ kind: "cancelled", r: { ok: false, text: yes === true
-            ? `foreman_session_open ${label}: the call was cancelled and its dialog could not be withdrawn; the owner's Yes came too late and nothing was opened. Open it again if it is still wanted.`
+            ? `foreman_session_open ${label}: the call was cancelled and its dialog could not be withdrawn; the user's Yes came too late and nothing was opened. Open it again if it is still wanted.`
             : `foreman_session_open ${label}: the call was cancelled and its dialog was withdrawn or answered No; nothing was opened. Open it again if it is still wanted.` } });
         }
         return { kind: "cancelled", r: { text: `session open ${label} cancelled; nothing was opened`, ok: false } };
@@ -827,7 +827,7 @@ async function confirmThenOpen(d: SessionDeps, c: Extract<SessionCommand, { sub:
   if (first === "timeout") {
     // the caller goes on; the owner's later answer is reported by wake
     entry.told = true;
-    return pendingResult(label, "is waiting for the owner's answer");
+    return pendingResult(label, "is waiting for the user's answer");
   }
   const o = await outcome;
   // the call was cancelled while the open ran (the spawn is never killed: a half-made session would have no message): say what happened
@@ -836,14 +836,14 @@ async function confirmThenOpen(d: SessionDeps, c: Extract<SessionCommand, { sub:
 }
 
 const pendingResult = (label: string, why: string, opening = false): SessionResult => ({
-  text: `session open ${label}: ${opening ? "the owner said Yes" : "pending owner confirmation"}. The open ${why}; ${opening ? "it is not finished" : "nothing is spawned until the owner says Yes"}. The outcome (opened with terminal, handoff dir and intercom id, declined, or failed) arrives as a foreman_wake message; do not call again for this label. A foreman_wait kind child on ${label} may be armed now.`,
+  text: `session open ${label}: ${opening ? "the user said Yes" : "pending user confirmation"}. The open ${why}; ${opening ? "it is not finished" : "nothing is spawned until the user says Yes"}. The outcome (opened with terminal, handoff dir and intercom id, declined, or failed) arrives as a foreman_wake message; do not call again for this label. A foreman_wait kind child on ${label} may be armed now.`,
   ok: true,
   pending: true,
 });
 
 /** The wake message of an open the caller no longer waits for. */
 function wakeText(d: SessionDeps, label: string, o: OpenOutcome): string {
-  if (o.kind === "declined") return `foreman_session_open ${label}: declined by the owner; nothing was opened`;
+  if (o.kind === "declined") return `foreman_session_open ${label}: declined by the user; nothing was opened`;
   if (o.kind === "opened") {
     const e = openEntryOf(d, label);
     return e ? describeEntry(e, `foreman_session_open ${label}: opened`, `. Wait for its plan or result with foreman_wait kind child on ${label}.`, "starting (live.json appears once the session has started)") : `foreman_session_open ${label}: opened\n${o.r.text}`;
@@ -1194,7 +1194,7 @@ const OPEN_PARAMS = {
     brief: { type: "string", description: "Path of the brief file the new session reads." },
     cwd: { type: "string", description: "Directory the new session runs in (default: this session's)." },
     model: { type: "string", description: "Model of the new session, <provider>/<id>." },
-    planFirst: { type: "boolean", description: "Open the session in the plan phase: it writes a plan first, changes files only under .workflow/, launches no builder, and asks only for real decisions until the plan is decision-complete: the owner via ask_user_question, everything else the parent in an intercom message whose first line starts with Question (by file, ask.md, only where intercom cannot reach it)." },
+    planFirst: { type: "boolean", description: "Open the session in the plan phase: it writes a plan first, changes files only under .workflow/, launches no builder, and asks only for real decisions until the plan is decision-complete: the user via ask_user_question, everything else the parent in an intercom message whose first line starts with Question (by file, ask.md, only where intercom cannot reach it)." },
     planMode: { type: "boolean", description: "Open the session in plan mode (the brief prompt runs as `/plan <brief prompt>`); for a local open, refused when this session has no /plan command (a remote open is checked on the remote machine)." },
     firstCommand: { type: "array", items: { type: "string" }, maxItems: 4, description: "Extension commands (each starting with /) the new session runs before the brief prompt." },
     focus: { type: "boolean", description: "Focus the new Herdr tab." },
@@ -1202,7 +1202,7 @@ const OPEN_PARAMS = {
     machine: { type: "string", description: "Open the session on this remote machine (a sessions.machines name); needs cwd, the directory on that machine." },
     worktree: { type: "boolean", description: "Create the session's own linked worktree (<close.worktreeDir>/<label>, branch <sessions.worktree.branchPrefix>/<label> from the fetched default branch; npm ci only when a lockfile is declared) and open the session there. Not with machine." },
     base: { type: "string", description: "With worktree: the branch, tag or commit the new branch starts from (default: the fetched default branch of origin)." },
-    summary: { type: "string", description: "One or two plain sentences for the owner: what the new session does and why. The owner reads them in the open dialog, so write them for the owner, not for the new session. Without it the dialog shows the brief's first heading." },
+    summary: { type: "string", description: "One or two plain sentences for the user: what the new session does and why. The user reads them in the open dialog, so write them for the user, not for the new session. Without it the dialog shows the brief's first heading." },
     trust: { type: "boolean", description: "With machine: record the trust grant for the remote folder on that machine (a stored refusal is not overridden)." },
   },
   required: ["label", "brief"],
@@ -1220,7 +1220,7 @@ export function registerSessionOpenTool(
     name: SESSION_OPEN_TOOL,
     label: "Open a session",
     description:
-      "Open a new foreman session in a Herdr tab (or print the command for a new terminal) with a brief file: same as `/foreman session open`. The brief is a markdown or text file, or an `.html` page written from the brief skeleton (the owner reads the rendered page in the dialog; the session reads a generated text copy). Design or new-topic sessions: planFirst true (the new session starts in the plan phase: .workflow-only writes, explorers, no builders until its plan review passes; at tier heavy the owner then approves the plan at its checkpoint); a session with an approved plan: no planFirst. Refused in subagent children.",
+      "Open a new foreman session in a Herdr tab (or print the command for a new terminal) with a brief file: same as `/foreman session open`. The brief is a markdown or text file, or an `.html` page written from the brief skeleton (the user reads the rendered page in the dialog; the session reads a generated text copy). Design or new-topic sessions: planFirst true (the new session starts in the plan phase: .workflow-only writes, explorers, no builders until its plan review passes; at tier heavy the user then approves the plan at its checkpoint); a session with an approved plan: no planFirst. Refused in subagent children.",
     parameters: OPEN_PARAMS as never,
     async execute(_id: string, params: Record<string, unknown>, signal: AbortSignal | undefined, _onUpdate: unknown, ctx: ExtensionContext) {
       const s = await deps.session(ctx);

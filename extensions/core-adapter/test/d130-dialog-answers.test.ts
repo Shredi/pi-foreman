@@ -83,8 +83,8 @@ test("a remote child that stops waiting: 'no longer waiting', never 'answered'",
 
 test("the words of every outcome are fixed and carry no model text", () => {
   for (const how of ["answered", "dismissed", "restart", "none", "remote", "hold"] as const) assert.match(clearedText("job", MIN, how), /^Child session job/);
-  assert.match(clearedText("job", MIN, "answered", "approve"), /plan approved by the owner/);
-  assert.match(clearedText("job", MIN, "hold"), /no longer holds for the owner/);
+  assert.match(clearedText("job", MIN, "answered", "approve"), /plan approved by the user/);
+  assert.match(clearedText("job", MIN, "hold"), /no longer holds for the user/);
 });
 
 test("withBlockedOn: answered, dismissed (nothing came back, or the dismissed test says so) and aborted (threw) reach the release with the detail", async () => {
@@ -145,8 +145,8 @@ test("open-dialog.json: written while a dialog is open, removed on answer, kept 
 
 test("the re-ask text asks again, carries the question and no answer, and says nothing is replayed", () => {
   const text = reAskText([dialogOf("question", "Which?", { tool: "ask_user_question", questions: [{ question: "A or B?" }] }, new Date(T0)), dialogOf("checkpoint", "Plan", { path: "p.md" }, new Date(T0))]);
-  assert.match(text, /was restarted while dialogs for the owner were open/);
-  assert.match(text, /the owner gave no answer and nothing earlier is replayed/);
+  assert.match(text, /was restarted while dialogs for the user were open/);
+  assert.match(text, /the user gave no answer and nothing earlier is replayed/);
   assert.match(text, /call ask_user_question again with the same questions: .*A or B\?/);
   assert.match(text, /call foreman_checkpoint again with that path/);
 });
