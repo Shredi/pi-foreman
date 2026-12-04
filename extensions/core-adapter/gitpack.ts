@@ -189,7 +189,7 @@ export const PR_TOOLS: { name: string; op: PrOp | "pr_watch" | "pr_unwatch"; lab
     name: "pr_create",
     op: "pr_create",
     label: "Create PR",
-    description: "Open a pull request for a branch that is already pushed (never pushes). Needs a reviewer PASS on the head. Arms a watch of the new PR in this session (see pr_watch). The PR opens as a draft and the watch takes it out of draft once a `[pre-pr]` reviewer PASS stands on its head (even while CI runs); holdDraft keeps it a draft for good (CI and comments are still reported). Body order: a plain `## Summary` for the owner (with one small mermaid diagram when the change has a flow), then `## Changelog`, then the dense part. `attach` puts still images (png, jpg, jpeg, webp) from the checkout into the PR (gh uploads them; gh 2.99.0+ on github.com or GitHub Enterprise Cloud; else the PR opens without them and the answer says so): the files must have passed a `[pre-pr]` reviewer launched with the same `attach` list and be unchanged since. Answer: number, url, head, base.",
+    description: "Open a pull request for a branch that is already pushed (never pushes). Needs a reviewer PASS on the head. Arms a watch of the new PR in this session (see pr_watch). The PR opens as a draft and the watch takes it out of draft once a `[pre-pr]` reviewer PASS stands on its head (even while CI runs); holdDraft keeps it a draft for good (CI and comments are still reported). Body order: a plain `## Summary` for the user (with one small mermaid diagram when the change has a flow), then `## Changelog`, then the dense part. `attach` puts still images (png, jpg, jpeg, webp) from the checkout into the PR (gh uploads them; gh 2.99.0+ on github.com or GitHub Enterprise Cloud; else the PR opens without them and the answer says so): the files must have passed a `[pre-pr]` reviewer launched with the same `attach` list and be unchanged since. Answer: number, url, head, base.",
     parameters: {
       type: "object",
       properties: { title: str(256, "Title, one line."), body: { type: "string", maxLength: 65536, description: "Description (markdown): `## Summary` first, then `## Changelog`, then the rest. Name each attached image as a markdown image reference `![<alt>](<checkout-relative path>)` (for example `![result](.workflow/screenshots/result.png)`), usually in `## Verification`: gh rewrites it to the uploaded image; an image the body does not name gh appends." }, attach: ATTACH_SCHEMA, base: str(200, "Base branch (default: the configured or remote default)."), head: str(200, "Head branch (default: the current branch)."), draft: { type: "boolean", description: "Open as draft." }, holdDraft: { type: "boolean", description: "Open as a draft and keep it one: the watch reports CI and comments but never changes the draft state and sets no ready label; take it out of draft by hand. Ignores tools.prDraft." }, cwd: str(1000, "Checkout to open the pull request from (default: the session's). Head, base and remote are resolved there. Another checkout than the session's needs a reviewer PASS recorded for it at its current HEAD (run the reviewer with that cwd).") },
@@ -432,7 +432,7 @@ export function registerPrPack(pi: Pick<ExtensionAPI, "registerTool">, deps: PrP
           const early = await hostRule(s, ctx, t.name, params);
           if (early) return early;
         }
-        if (t.op === "pr_watch") return watch(s, ctx, params, run, report, t.name);
+        if (t.op === "pr_watch") return watch(s, ctx, params, run, report, t.name, dir);
         if (t.op === "pr_unwatch") {
           if (!validNumber(params.number)) return failure(`${t.name}: bad arguments (number 1..1000000000); nothing was done.`, { decision: "bad_request" });
           if (params.repo !== undefined && !validRepo(params.repo)) return failure(`${t.name}: bad arguments (repo owner/name); nothing was done.`, { decision: "bad_request" });
@@ -822,12 +822,12 @@ async function armWatch(s: PrPackSession, ctx: ExtensionContext, n: number, url:
     tracked ??= await track();
     // the watch owns the PR's draft state only when it was opened as a draft, a tracker runs and it will report the PR
     const owned = draftAsked && !hold && st?.kind !== "down" && (tracked === "added" || tracked === "present");
-    if (st?.kind === "entry") s.watches.start(key, st.snap, st.okAt, owned, created, bodyMark, hold, named);
+    if (st?.kind === "entry") s.watches.start(key, st.snap, st.okAt, owned, created, bodyMark, hold, named, cwd);
     else {
       // pr_create opened the PR on a head that passed the gate: a pending watch starts from it, so a push before the first poll is seen
       if (createdHead) await s.cover?.(cwd ?? ctx.cwd, createdHead).catch(() => undefined);
       const seed = createdHead && (await s.reviewed()).includes(createdHead) ? createdHead : undefined;
-      s.watches.startPending(key, undefined, seed, owned, created, bodyMark, hold, named);
+      s.watches.startPending(key, undefined, seed, owned, created, bodyMark, hold, named, cwd);
     }
     s.trace({ event: "pr_watch", outcome: "started" });
     return { key, snap: st?.kind === "entry" ? st.snap : null, down: st?.kind === "down", tracked, owned };
@@ -854,7 +854,7 @@ async function notePr(s: PrPackSession, armed: Armed, at: { cwd: string; branch:
   }
 }
 
-async function watch(s: PrPackSession, ctx: ExtensionContext, params: Record<string, unknown>, run: PrRun, report: (o: SafeOpOutcome) => unknown, tool: string) {
+async function watch(s: PrPackSession, ctx: ExtensionContext, params: Record<string, unknown>, run: PrRun, report: (o: SafeOpOutcome) => unknown, tool: string, dir?: string) {
   if (params.until !== undefined || params.timeoutSeconds !== undefined) return failure(`${tool}: until and timeoutSeconds are gone: a watch lasts until the PR is merged or closed (pr_unwatch ends it); nothing was done.`, { decision: "bad_request" });
   if (params.number !== undefined && !validNumber(params.number)) return failure(`${tool}: bad arguments (number 1..1000000000); nothing was done.`, { decision: "bad_request" });
   const hosts = hostsOf(s);
@@ -884,7 +884,7 @@ async function watch(s: PrPackSession, ctx: ExtensionContext, params: Record<str
     url = st.result.url;
     if (n === undefined) return failure(`${tool}: the host gave no PR number; nothing was done.`, { decision: "error" });
   }
-  const armed = await armWatch(s, ctx, n, url, false, undefined, undefined, false, explicit, undefined, false, params.number !== undefined);
+  const armed = await armWatch(s, ctx, n, url, false, dir, undefined, false, explicit, undefined, false, params.number !== undefined);
   // a bare pr_watch follows the checkout's own PR, so its branch is the checkout's; a named number says nothing about the PR's branch
   await notePr(s, armed, { cwd: ctx.cwd, branch: params.number === undefined ? currentBranch(ctx.cwd) : null, head: "key" in armed ? armed.snap?.head ?? null : null });
   const tracked = armed.tracked ? { tracked: armed.tracked } : {};

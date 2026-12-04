@@ -8,7 +8,7 @@ import { h_flex, v_flex, Collapsible, HoverCard } from "gpui-base";
 import { agents, terminals, focused, spaces, run, theme, setAgentOrder, exec, props, window, setShared, readTextFile, shared, layout, notify, openOverlay, closeOverlay, nextCommand } from "herdr";
 import {
   parseRadarDoc, buildTree, joinAgents, joinChildren, nestedAgents, sessionTree, hcChildItems, bareChildren, displayStatus, urgentStatus, detailLine, statusLine, prDotState, prGateText, splitPrs, prCard, prCardHeight, prCardKey, prTooltip, radarKey, PR_LEGEND, placeCardBox, prTones, enrichPrs, openPrGroups, openPrsAge, shownSet,
-  radarBinary, parseRecords, recsKey, parseAttachTarget, remoteClick, attachNests, agentStatus, glyphSpec, isSafeHttpsUrl, openerArgv, openFailure, prUrl, fmtSince, workerStatus, childTerminals,
+  radarBinary, foremanArgvFor, hasForemanProp, parseRecords, recsKey, parseAttachTarget, remoteClick, attachNests, agentStatus, glyphSpec, isSafeHttpsUrl, openerArgv, openFailure, prUrl, fmtSince, workerStatus, childTerminals,
   stripRows, stripSummary, slimRadar, joinPath, parseShowMeta, showRows, allSessions, findPanelBlock, clashingTabs, agentLabel, remoteNodesOf, endedRemoteNodesOf, remoteTwins, remoteTarget, drawnRemoteTargets, dropDrawnEndedMirrors, spaceGroups, mergeFeeds, blockNeedsYou, needsYouItems, idleHour,
 } from "./model.js";
 import { prsStaleText, PR_STALE_WORDS, isBotPr, mergeWatch, watchEntries, newKeys, nextSeen, updateCleared, prWatchKey, watchMarks, watchBases, sessionsKey } from "./model.js";
@@ -164,6 +164,7 @@ export default class ForemanAgents extends View {
     this.renderBroke = false; // a render started while the previous one was still open
     this.prFault = false; // a PR part fell back to its guard since the last tick
     this.folded = new Set(); // tree item ids the user folded
+    this.localMachines = {}; // `machines` of the last good local radar doc: foreman argv per remote machine (kept when the record is dropped)
     this.radar = new Map(); // machine key -> {ok, tree, openPrs, tried}
     this.busy = new Map(); // key -> when its task started
     const given = guard(() => props() ?? p ?? {}, {});
@@ -290,6 +291,17 @@ export default class ForemanAgents extends View {
     return [null, ...new Set(names)];
   }
 
+  // Runs foreman on a machine with the argv foremanArgvFor gives: argv[0] is the program, the rest comes before `args`.
+  execForeman(machine, args, options, timeout) {
+    const argv = foremanArgvFor(this.foremanProp, machine, this.localMachines);
+    return this.execT(argv[0], [...argv.slice(1), ...args], options, timeout);
+  }
+
+  // A remote machine without a `foreman` prop entry waits for the first try of the local radar (it may list the machine's argv).
+  waitsForLocal(machine) {
+    return !!machine && !hasForemanProp(this.foremanProp, machine) && !this.radar.has("local");
+  }
+
   // exec with a `timeout`. If the call throws or rejects because of the option itself (an app that predates it), it runs once more
   // without it and this copy stops passing it; every other rejection (no binary, a run stopped by the timeout) goes to the caller.
   async execT(command, args, options, timeout) {
@@ -354,16 +366,17 @@ export default class ForemanAgents extends View {
       const every = !rec ? 0 : !rec.ok ? RETRY_MS : machine ? REMOTE_MS : LOCAL_MS;
       // A task that never came back (a cancelled task leaves its promise pending) frees its key after 45 s.
       if (this.busy.has(key) && now - this.busy.get(key) > STUCK_MS) this.busy.delete(key);
-      if (this.busy.has(key) || (rec && now - rec.tried < every)) continue;
+      if (this.busy.has(key) || (rec && now - rec.tried < every) || this.waitsForLocal(machine)) continue;
       this.busy.set(key, now);
       cx.spawn(async (cx) => {
         let next;
         try {
           const r = await Promise.race([
-            this.execT(radarBinary(this.foremanProp, machine), ["radar", "--json"], { on: machine }, T_RADAR),
+            this.execForeman(machine, ["radar", "--json"], { on: machine }, T_RADAR),
             cx.sleep(WATCHDOG_MS).then(() => ({ code: -1, stdout: "" })),
           ]);
           const doc = r.code === 0 ? parseRadarDoc(r.stdout, machine) : null;
+          if (doc && !machine) this.localMachines = doc.machines ?? {}; // a good local doc without `machines` clears the kept list
           next = doc ? { ok: true, tree: buildTree(doc.nodes), nodes: doc.nodes, openPrs: doc.openPrs, openPrsAt: doc.openPrsAt ?? null, trackedAt: doc.trackedAt, trackedN: doc.trackedN, trackedOff: doc.trackedOff, strip: doc.strip ?? null, watch: doc.watch ?? {}, watchSources: doc.watchSources ?? 0, prAuthors: doc.prAuthors ?? [], tried: Date.now() } : null;
         } catch {
           next = null;
@@ -490,12 +503,12 @@ export default class ForemanAgents extends View {
       if (this.busy.has(key) && now - this.busy.get(key) > PRS_STUCK_MS) this.busy.delete(key);
       this.prsRan ??= new Map();
       const ended = this.prsRan.get(key);
-      if (this.busy.has(key) || (ended !== undefined && now - ended < PRS_EVERY_MS)) continue;
+      if (this.busy.has(key) || (ended !== undefined && now - ended < PRS_EVERY_MS) || this.waitsForLocal(machine)) continue;
       this.busy.set(key, now);
       cx.spawn(async (cx) => {
         try {
           const r = await Promise.race([
-            this.execT(radarBinary(this.foremanProp, machine), ["prs", "poll", "--json"], { on: machine }, T_PRS),
+            this.execForeman(machine, ["prs", "poll", "--json"], { on: machine }, T_PRS),
             cx.sleep(PRS_WATCHDOG_MS).then(() => ({ code: -1, stdout: "", watchdog: true })),
           ]);
           this.failed?.delete(`${key}:bin`);
@@ -503,7 +516,9 @@ export default class ForemanAgents extends View {
           else if (typeof r?.code === "number" && r.code !== 0) this.fail(key, "Foreman PR poll failed", openFailure({ ...r, stderr: String(r.stderr || r.stdout || "") }));
           else this.failed?.delete(key);
         } catch (e) {
-          if (missingBinary(e)) this.fail(`${key}:bin`, "Foreman PR poll cannot start", `foreman was not found on ${machine ?? "this computer"}: PR watches get no reports. Put foreman on PATH or set the foreman prop for this machine.`);
+          if (missingBinary(e)) this.fail(`${key}:bin`, "Foreman PR poll cannot start", machine
+            ? `foreman was not found on ${machine}: PR watches get no reports. Set sessions.machines.${machine}.foremanArgv in the user config, or the foreman prop for this machine.`
+            : "foreman was not found on this computer: PR watches get no reports. Put foreman on PATH or set the foreman prop for this machine.");
           else {
             this.failed?.delete(`${key}:bin`);
             this.fail(key, "Foreman PR poll failed", e);
@@ -526,12 +541,12 @@ export default class ForemanAgents extends View {
       if (this.busy.has(key) && now - this.busy.get(key) > PRS_STUCK_MS) this.busy.delete(key);
       this.prsRan ??= new Map();
       const ended = this.prsRan.get(key);
-      if (this.busy.has(key) || (ended !== undefined && now - ended < WATCH_EVERY_MS)) continue;
+      if (this.busy.has(key) || (ended !== undefined && now - ended < WATCH_EVERY_MS) || this.waitsForLocal(machine)) continue;
       this.busy.set(key, now);
       cx.spawn(async (cx) => {
         try {
           const r = await Promise.race([
-            this.execT(radarBinary(this.foremanProp, machine), ["watch", "poll", "--json"], { on: machine }, T_WATCH),
+            this.execForeman(machine, ["watch", "poll", "--json"], { on: machine }, T_WATCH),
             cx.sleep(PRS_WATCHDOG_MS).then(() => ({ code: -1, stdout: "", watchdog: true })),
           ]);
           if (r?.watchdog) this.fail(key, "Foreman watch poll failed", `timed out on ${machine ?? "this computer"}`);
@@ -922,10 +937,38 @@ export default class ForemanAgents extends View {
           return div().id(id).flex_none().cursor_pointer().text_size(10.5).text_color(on ? t.working : t.dim).hover((el) => el.text_color(t.foreground))
             .on_click((_e, cx) => { this.press(id, cx); this.openPanel(item.node, r.kind); }).child(on ? `${r.text} …` : r.text);
         }))] : []),
-      ...(line.text ? [h_flex().pl(ind + 20).pr(8).h(line.icon ? 16 : 20).flex_none().items_center().gap(6)
+      ...(line.text ? [detail.waits ? this.waitsRow(t, item, detail.waits, ind) : h_flex().pl(ind + 20).pr(8).h(line.icon ? 16 : 20).flex_none().items_center().gap(6)
         .child(div().truncate().text_size(line.icon ? 10 : 11.5).text_color(blocked ? t.blocked : t.dim).child(line.icon ? `${line.icon} ${line.text}` : line.text))] : []),
     ];
     return x === null ? rows : rows.map((r, i) => div().relative().flex_none().child(r).child(this.rail(t, `${item.id}/x${i}`, x)));
+  }
+
+  // The wait row of a session with several waits: a count pill, `next: <note>` (cut with an ellipsis), the time left as its own dim right-aligned
+  // element and a chevron. It is a hover card: resting on the row lists every wait (waitsCard). Pointer cursor and the hover fill tell it is live.
+  waitsRow(t, item, w, ind) {
+    const id = `waits:${item.id}`;
+    const row = h_flex().id(id).flex_none().h(20).ml(ind + 14).mr(6).px(6).gap(6).items_center().rounded(4).cursor_pointer().text_size(10.5)
+      .hover((el) => el.bg(t.hover))
+      .child(div().flex_none().px(6).h(14).items_center().rounded(7).bg(t.hover).text_size(10).font_medium().text_color(t.foreground).child(w.pill))
+      .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(`next: ${w.note}`))
+      .when(Boolean(w.left), (el) => el.child(h_flex().flex_none().justify_end().text_color(t.dim).child(`in ${w.left}`)))
+      .child(svg(CHEVRON.closed).flex_none().size(10).text_color(t.dim));
+    return HoverCard.new(`waits-card-${item.id}`).open_delay(200).close_delay(200).anchor("top_left")
+      .trigger(row).content(this.waitsCard(t, id, w));
+  }
+
+  // The popover of the wait row: a header (`N waits`) and a grid row per wait: kind icon, the note (ellipsis, full text as its tooltip) and the time
+  // right-aligned. The soonest is in the accent colour, a wait without an end is dim. Same shell as the PR card (popover colour, border, rounded, shadow).
+  waitsCard(t, id, w) {
+    return v_flex().w(300).p(10).gap(4).bg(t.popover).border(1).border_color(t.border).rounded(8).shadow_md().text_size(11).text_color(t.muted)
+      .child(div().text_size(12).font_semibold().text_color(t.foreground).child(w.pill))
+      .children(w.items.map((x, i) => {
+        const ink = x.soonest ? t.accent : x.dim ? t.dim : t.foreground;
+        return h_flex().gap(8).items_center().h(18).text_color(ink)
+          .child(div().flex_none().w(14).text_size(11).child(x.icon))
+          .child(div().id(`${id}:${i}`).flex_1().min_w(0).truncate().tooltip(x.note).child(x.note))
+          .child(h_flex().flex_none().w(64).justify_end().when(x.soonest, (el) => el.font_semibold()).child(x.time));
+      }));
   }
 
   // The vertical connector: a 1px line `x` from the left, from `top` to the bottom of its (relatively placed) parent.

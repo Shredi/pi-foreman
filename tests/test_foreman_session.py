@@ -296,15 +296,15 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(sent, [(entry["child"], "Brief from parent-1: read %s and act on it" % copy.as_posix())])
         self.assertEqual(copy.read_text("utf-8"), "APPROVED\n")
 
-    def test_brief_failure_prints_the_manual_fallback_and_never_calls_herdr(self):
-        entry = self.open_one()
+    def test_brief_failure_is_queued_exits_0_and_never_calls_herdr(self):
+        self.open_one()
         self.log.unlink()
         with mock.patch.object(fsn, "send_intercom", return_value=(False, "broker down")):
             code, out, err = self.run_main("brief", "demo", "hello", "--parent-id", "parent-1")
-        self.assertEqual(code, 1)
+        self.assertEqual(code, 0)
         self.assertIn("not sent (broker down)", err)
-        self.assertIn("Not sent. Send it yourself", out)
-        self.assertIn(entry["child"], out)
+        self.assertIn("Queued:", out)
+        self.assertNotIn("Send it yourself", out)
         self.assertEqual(self.calls(), [])
 
     def test_brief_unknown_target_is_refused_and_send_uses_an_argv_list(self):

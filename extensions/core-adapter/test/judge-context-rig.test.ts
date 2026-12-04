@@ -126,14 +126,16 @@ test("session child (a handoff dir with brief.md, local and remote footer): the 
   assert.equal(launchEntries(owner).length, 0);
 });
 
-test("no session passes a ledger: the owner session's judge request has no ledger block even when the marker names one", async (t) => {
+test("the bound ledger rides in the judge request as context of unknown author: the owner session's request carries the open items when the marker names a ledger", async (t) => {
   const r = await rig(t, { child: false });
   const ledger = path.join(r.project, ".workflow", "LEDGER-x.md");
   fs.writeFileSync(ledger, "# Ship the parser\n\n- [ ] 1. port the tokenizer\n- [x] 2. done thing\n");
   const marker = path.join(r.agentDir, "pi-foreman", "state", `fable-orch-model-${r.sid.replace(/[^A-Za-z0-9_-]/g, "")}.json`);
   fs.writeFileSync(marker, JSON.stringify({ ...JSON.parse(fs.readFileSync(marker, "utf8")), ledger: fs.realpathSync(ledger) }));
   await r.gitCall();
-  assert.doesNotMatch(r.last(), /LEDGER|Ship the parser|port the tokenizer/);
+  assert.match(r.last(), /LEDGER|Ship the parser|port the tokenizer/);
+  assert.match(r.last(), /author is unknown/);
+  assert.doesNotMatch(r.last(), /the owner's current notes/);
 });
 
 // ------------------------------------------------------------------ withholding

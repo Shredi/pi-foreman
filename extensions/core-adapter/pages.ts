@@ -543,12 +543,25 @@ function planBody(p: PageInput, svgs: ReadonlyMap<string, Svgs> | undefined): st
   return html.join("\n");
 }
 
+/** The markdown to render when the page header already shows the title: its first block (blank lines skipped) is dropped when it is an H1 whose text is the title. The caller's markdown is not changed. */
+export function withoutTitleH1(markdown: string, title: string): string {
+  const lines = markdown.replace(/\r\n?/g, "\n").split("\n");
+  let i = 0;
+  while (i < lines.length && !lines[i].trim()) i++;
+  if (i >= lines.length || !lines[i].startsWith("#")) return markdown;
+  const h = headingOf(lines[i]);
+  if (!h || h.level !== 1 || h.text !== title) return markdown;
+  lines.splice(i, 1);
+  return lines.join("\n");
+}
+
 /** A whole page. Over PAGE_MAX_BYTES the diagrams go back to code blocks; still over it, the page names the markdown file instead of showing it. */
 export function renderPage(p: PageInput): string {
   const plan = p.fold !== undefined; // only a plan page folds sections; it also gets the owner layout, the index and the wide page
   const head = `<h1>${escapeHtml(p.title)}</h1>\n<p class="kicker">${escapeHtml(p.kicker)}</p>`;
+  const body: PageInput = { ...p, markdown: withoutTitleH1(p.markdown, p.title) }; // the header shows the title; the body does not repeat it
   const build = (svgs: ReadonlyMap<string, Svgs> | undefined): string =>
-    shell(p.title, `${head}\n${planBody(p, svgs)}`, plan);
+    shell(p.title, `${head}\n${planBody(body, svgs)}`, plan);
   for (const svgs of p.svgs?.size ? [p.svgs, undefined] : [undefined]) {
     const html = build(svgs);
     if (Buffer.byteLength(html, "utf8") <= PAGE_MAX_BYTES) return html;

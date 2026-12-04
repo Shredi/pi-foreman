@@ -4,7 +4,7 @@
 // decision-log / addendum appendix; taken when the review run ends and again when foreman_checkpoint
 // is called). A body edit is a new version, so the earlier verdict no longer counts; an appended
 // ruling is not and needs no new review.
-// `planReviewHash` (sha256 of the whole file) is kept for callers that want the byte hash. A FAIL sends the plan back for
+// A FAIL sends the plan back for
 // a revision (`plan_revision_required`); the session revises and has the new version reviewed until it
 // passes. The checkpoint opens on a verdict for the current version at the round cap below, with a FAIL
 // for findings that need a decision, and the owner sees it in the dialog. The lineage
@@ -17,7 +17,7 @@ import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { CHECKPOINT_TOOL, PLAN_NAME, sha256 } from "./checkpoint.ts";
+import { CHECKPOINT_TOOL, PLAN_NAME } from "./checkpoint.ts";
 import { ledgerLines } from "./ladder.ts";
 import type { PanelFinding } from "./panel.ts";
 import type { ReviewResult } from "./occasion.ts";
@@ -33,10 +33,6 @@ export type PlanReviewRefusal = "plan_review_required" | "plan_revision_required
 
 /** Findings shown in the checkpoint dialog at most. */
 export const PLAN_REVIEW_FINDINGS_MAX = 8;
-
-export function planReviewHash(bytes: Buffer): string {
-  return sha256(bytes);
-}
 
 /** Whether `ceremony.planReview.<tier>` is on (only an explicit true). */
 export function planReviewOn(config: unknown, tier: string): boolean {
@@ -242,7 +238,7 @@ export function planReviewSection(v: PlanVerdict, findings: readonly PanelFindin
   const out = [capped ? `Plan review: FAIL after ${Math.min(capped.rounds, capped.cap)} of ${capped.cap} rounds; open findings:` : `Plan review: ${v.verdict.toUpperCase()} (reviewer ${v.model ?? "unknown model"})`];
   for (const f of findings.slice(0, PLAN_REVIEW_FINDINGS_MAX)) out.push(`  ${one(f.file)}${f.line === null ? "" : `:${f.line}`} ${one(f.class)} ${one(f.note)}`.trimEnd());
   if (findings.length > PLAN_REVIEW_FINDINGS_MAX) out.push(`  (+${findings.length - PLAN_REVIEW_FINDINGS_MAX} more findings)`);
-  if (findings.length === 0) out.push(capped ? "  (no located findings) The review cap is reached: the owner may override this FAIL at the checkpoint (approve the plan)." : "  (no located findings)");
+  if (findings.length === 0) out.push(capped ? "  (no located findings) The review cap is reached: the user may override this FAIL at the checkpoint (approve the plan)." : "  (no located findings)");
   return out.join("\n");
 }
 

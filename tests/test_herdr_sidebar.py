@@ -344,7 +344,7 @@ class ChildrenLineTest(unittest.TestCase):
         snap = self.kids_session([], waits=[wait])
         self.assertEqual(sidebar.compose(snap, 34)["w1:p1"]["fm_a3"].replace(B, " ").strip(), "◷ suites 4m")
         snap = self.kids_session([], waits=[wait, dict(wait, id="w2")])
-        self.assertEqual(sidebar.compose(snap, 34)["w1:p1"]["fm_a3"].replace(B, " ").strip(), "◷ suites 4m · suites 4m")
+        self.assertEqual(sidebar.compose(snap, 34)["w1:p1"]["fm_a3"].replace(B, " ").strip(), "◷ 2 waits · next: suites")
         snap = self.kids_session([self.builder("a", None)], waits=[wait])
         self.assertIn("suites", sidebar.compose(snap, 34)["w1:p1"]["fm_a3"])   # a wait is shown beside the agents
 

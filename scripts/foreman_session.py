@@ -378,8 +378,8 @@ def print_skipped(skipped, out=None):
 # `%(to_parent)s` and `%(no_human)s` are filled by `plan_first_notes`: a local child asks its parent in a message, a remote one by file.
 PLAN_FIRST_NOTES = [
     "   While you plan, change files only under `.workflow/` and use explorers and plan reviewers; builders wait until the plan phase ends.",
-    "   Findings of your plan review that are defects or gaps are not questions: revise and have the plan reviewed again until it passes. A real decision of the owner's (scope, risk, a gate that loosens, a trade-off the plan cannot settle) goes to the owner with `ask_user_question`; everything else you cannot settle goes to the parent %(to_parent)s. When unsure whether it is a decision, ask the parent. Ask once: a question goes to the parent or, when a human is at the pane and the decision is the owner's, to the owner as a dialog, never both. Ask until the plan is decision-complete (no guesses left): each question has a `header` chip and options that are objects with a `label` and a `description`; an answer may carry `user notes:` or a `global note:`, treat them as part of the answer. When `ask_user_question` is not in your tool list (no human at the pane), %(no_human)s.",
-    "   `plan.md` starts with a `## Summary` section (its reader is the owner, who reads it cold on the plan page between other topics and approves the plan from this section alone, so it must stand alone: explain it as to someone new to this topic, as owner text (your owner-text rule); form: a `**Goal:**` paragraph, then the steps as a numbered list, then, where a flow or a before-and-after exists, one diagram (a `mermaid` fence) or a small table, then the boxes at the end, each a GitHub alert (`> [!WARNING]`) whose first line is a bold label and whose items are a list: WARNING for a heads-up, NOTE for a decision you took for the owner, TIP for a decision the owner took, IMPORTANT for a question only the owner can answer, CAUTION for a serious risk or an accepted gap; one fact per sentence; no paths or ids; few code spans (code font only where a name must be exact); for example \"**Goal:** pages load faster.\" then \"1. Measure first.\" \"2. Cache the slowest query.\" then \"> [!WARNING]\" \"> **Heads-up**\" \"> - Cached data may be a minute old.\" and \"> [!NOTE]\" \"> **Decided for you**\" \"> - The admin pages stay as they are.\"), then has the sections `## Where this belongs` (right after the Summary; the layer the change belongs to for the long term, why, and the alternatives you rejected with one reason each; a `[plan-review]` launch is refused without it), `## Decisions and assumptions` and `## Open questions` (empty when none; your parent reads them to see what you decided and what is open).",
+    "   Findings of your plan review that are defects or gaps are not questions: revise and have the plan reviewed again until it passes. A real decision of the user's (scope, risk, a gate that loosens, a trade-off the plan cannot settle) goes to the user with `ask_user_question`; everything else you cannot settle goes to the parent %(to_parent)s. When unsure whether it is a decision, ask the parent. Ask once: a question goes to the parent or, when a human is at the pane and the decision is the user's, to the user as a dialog, never both. Ask until the plan is decision-complete (no guesses left): each question has a `header` chip and options that are objects with a `label` and a `description`; an answer may carry `user notes:` or a `global note:`, treat them as part of the answer. When `ask_user_question` is not in your tool list (no human at the pane), %(no_human)s.",
+    "   `plan.md` starts with a `## Summary` section (its reader is the user, who reads it cold on the plan page between other topics and approves the plan from this section alone, so it must stand alone: explain it as to someone new to this topic, as owner text (your owner-text rule); form: a `**Goal:**` paragraph, then the steps as a numbered list, then, where a flow or a before-and-after exists, one diagram (a `mermaid` fence) or a small table, then the boxes at the end, each a GitHub alert (`> [!WARNING]`) whose first line is a bold label and whose items are a list: WARNING for a heads-up, NOTE for a decision you took for the user, TIP for a decision the user took, IMPORTANT for a question only the user can answer, CAUTION for a serious risk or an accepted gap; one fact per sentence; no paths or ids; few code spans (code font only where a name must be exact); for example \"**Goal:** pages load faster.\" then \"1. Measure first.\" \"2. Cache the slowest query.\" then \"> [!WARNING]\" \"> **Heads-up**\" \"> - Cached data may be a minute old.\" and \"> [!NOTE]\" \"> **Decided for you**\" \"> - The admin pages stay as they are.\"), then has the sections `## Where this belongs` (right after the Summary; the layer the change belongs to for the long term, why, and the alternatives you rejected with one reason each; a `[plan-review]` launch is refused without it), `## Decisions and assumptions` and `## Open questions` (empty when none; your parent reads them to see what you decided and what is open).",
 ]
 
 
@@ -418,15 +418,15 @@ def footer(label, plan_first):
             "   The review is done: next, below heavy go on and build; at heavy take the heavy step below (the waits-on line, then the checkpoint). Never idle waiting for the parent.",
             "   - Below tier heavy: the plan review's PASS on the current plan version ends the plan phase; go on and build.",
             "   - Tier heavy: send the parent the plain line `%s waits on the owner at its plan checkpoint`, then call" % label,
-            "     `foreman_checkpoint`; the owner answers in a dialog in this pane, and you build after the approval. The line",
+            "     `foreman_checkpoint`; the user answers in a dialog in this pane, and you build after the approval. The line",
             "     tells the parent why you are quiet; send it exactly so, not as an `Update from` message, which is a report.",
-            "   The parent may send notes, corrections or owner decisions as a brief (`brief-<n>.md`); treat it as input. A brief",
+            "   The parent may send notes, corrections or user decisions as a brief (`brief-<n>.md`); treat it as input. A brief",
             "   that changes the plan makes a new plan version: have it reviewed again and, at heavy, take it to the checkpoint again.",
             "   A `ruling.md` the parent writes is a note like any other file; it approves nothing.",
         ] + plan_first_notes(True)
         n += 1
     lines += [
-        "%d. Done: write `result.md` in the handoff dir (self-contained, at most 40 lines because the parent reads it into its own limited context, opening with 2-4 plain sentences for the owner, then the dense part, written per the `handoff`" % n,
+        "%d. Done: write `result.md` in the handoff dir (self-contained, at most 40 lines because the parent reads it into its own limited context, opening with 2-4 plain sentences for the user, then the dense part, written per the `handoff`" % n,
         "   skill: link commits, PR, plan and ledger instead of restating them) and send",
         "   `Result from %s: <absolute path of result.md>`." % label,
         "%d. A later decision here: append a `## Update` section to result.md and send" % (n + 1),
@@ -434,7 +434,7 @@ def footer(label, plan_first):
         "%d. Close: when the parent sends `foreman:close`, pi-foreman runs its close sequence and replies" % (n + 2),
         "   `foreman:closed <path>` (or `pi-foreman: close refused: <reason>`) by itself.",
         "",
-        "Ask once: a question goes to the parent or, when a human is at the pane and it is the owner's to decide, to the owner",
+        "Ask once: a question goes to the parent or, when a human is at the pane and it is the user's to decide, to the user",
         "as a dialog, never both.",
         "Question to the parent: send it with the intercom tool (`send`) to the parent's id. Its first line starts with",
         "`Question`, then the question; long detail goes into a file in the handoff dir that the message names. Then end your",
@@ -443,7 +443,7 @@ def footer(label, plan_first):
         "never by a message.",
         "Ask by file: use this only when the parent is not a Pi session or intercom to the parent says `Session not found`.",
         "On `Session not found`, do not retry intercom: no retry reaches a parent that never registers with the broker.",
-        "A question that a human at your pane can answer goes to the owner as a dialog instead. Otherwise:",
+        "A question that a human at your pane can answer goes to the user as a dialog instead. Otherwise:",
         "Write `ask.md` in the handoff dir (first line `# Ask <n>: <topic>`, n = 1, 2, ... in order), say at your pane that you",
         "wait for the parent, and end your turn. The answer comes as a brief (`brief-<n>.md` in the handoff dir) and starts your",
         "next turn; do not `foreman_wait` for it. Never ask by `herdr agent prompt`.",
@@ -497,27 +497,27 @@ def remote_footer(label, plan_first):
             "   It informs the parent, so do not wait for an answer to it.",
             "   The review is done: next, below heavy go on and build; at heavy call `foreman_checkpoint`. Never idle waiting for the parent.",
             "   - Below tier heavy: the plan review's PASS on the current plan version ends the plan phase; go on and build.",
-            "   - Tier heavy: call `foreman_checkpoint`; the owner answers in a dialog in this pane (attaching to it from the",
+            "   - Tier heavy: call `foreman_checkpoint`; the user answers in a dialog in this pane (attaching to it from the",
             "     other machine), and you build after the approval. A plan checkpoint is never asked by file. When no dialog shows",
             "     (the checkpoint returns pending), write `ask.md` with the first line `# Ask <n>: checkpoint: attach to answer` and run",
             "         %s ask" % base,
-            "     The owner then attaches to this pane to answer. Run no other notice before the checkpoint.",
-            "   The parent may send notes, corrections or owner decisions as a brief (`brief-<n>.md`); treat it as input. A brief",
+            "     The user then attaches to this pane to answer. Run no other notice before the checkpoint.",
+            "   The parent may send notes, corrections or user decisions as a brief (`brief-<n>.md`); treat it as input. A brief",
             "   that changes the plan makes a new plan version: have it reviewed again and, at heavy, take it to the checkpoint again.",
             "   A `ruling.md` the parent delivers is a note like any other file; it approves nothing.",
         ] + plan_first_notes(False)
         n += 1
     lines += [
-        "%d. Done: write `result.md` in the handoff dir (self-contained, at most 40 lines because the parent reads it into its own limited context, opening with 2-4 plain sentences for the owner, then the dense part, written per the `handoff`" % n,
+        "%d. Done: write `result.md` in the handoff dir (self-contained, at most 40 lines because the parent reads it into its own limited context, opening with 2-4 plain sentences for the user, then the dense part, written per the `handoff`" % n,
         "   skill: link commits, PR, plan and ledger instead of restating them) and run",
         "       %s result" % base,
         "%d. A later decision here: append a `## Update` section to result.md and run" % (n + 1),
         "       %s update" % base,
         "%d. When your result is sent, stop. The parent closes the session." % (n + 2),
         "",
-        "Ask once: a question goes to the parent or, when a human is at the pane and it is the owner's to decide, to the owner",
+        "Ask once: a question goes to the parent or, when a human is at the pane and it is the user's to decide, to the user",
         "as a dialog, never both.",
-        "A question that a human at your pane can answer goes to the owner as a dialog. Otherwise ask by file: write `ask.md` in",
+        "A question that a human at your pane can answer goes to the user as a dialog. Otherwise ask by file: write `ask.md` in",
         "the handoff dir (first line `# Ask <n>: <topic>`, n = 1, 2, ... in order), then run",
         "       %s ask" % base,
         "Say at your pane that you wait for the parent and end your turn. The answer comes as a brief (`brief-<n>.md` in the",
@@ -1326,19 +1326,20 @@ def default_base(repo):
     return "origin/" + m.group(1) if m else None
 
 
-def plan_worktree_local(cwd, label, adir, base_arg):
+def plan_worktree_local(cwd, label, adir, base_arg, require_origin=True, tool=False):
     """The local checks of `--worktree` and the {repo, path, branch}: a git checkout, the label, a remote named origin,
     the worktree root, a free path and branch, the `--base` syntax. No fetch, no default-branch lookup, no writes
-    (`open --check-only` runs just this)."""
+    (`open --check-only` runs just this). `tool`: the refusals name the tool's inputs (cwd, name, base), not the CLI flags."""
     code, common = git_out(cwd, ["rev-parse", "--git-common-dir"])
     if code != 0 or not common:
-        raise Refused("--worktree needs --cwd inside a git checkout: %s" % cwd)
+        raise Refused(("cwd is not inside a git checkout: %s" if tool else "--worktree needs --cwd inside a git checkout: %s") % cwd)
     import foreman_config
     import foreman_worktree
     if label == "worktrees":
-        raise Refused("the label `worktrees` is the folder of pi-subagents isolation worktrees; choose another label", "label_reserved")
+        noun = "name" if tool else "label"
+        raise Refused("the %s `worktrees` is the folder of pi-subagents isolation worktrees; choose another %s" % (noun, noun), "label_reserved")
     repo = foreman_worktree.main_checkout(str(cwd)) or os.path.dirname(os.path.realpath(os.path.join(str(cwd), common)))
-    if git_out(repo, ["remote", "get-url", "origin"])[0] != 0:
+    if require_origin and git_out(repo, ["remote", "get-url", "origin"])[0] != 0:
         raise Refused("--worktree needs a remote named origin in %s" % repo)
     cfg = foreman_config.load_config(agent_dir=str(adir))["config"]
     resolved = foreman_worktree.resolve_worktree_root(repo, (cfg.get("close") or {}).get("worktreeDir"))
@@ -1357,7 +1358,7 @@ def plan_worktree_local(cwd, label, adir, base_arg):
     if git_out(repo, ["rev-parse", "--verify", "--quiet", "refs/heads/" + branch])[0] == 0:
         raise Refused("the branch exists: %s" % branch)
     if base_arg is not None and (not base_arg or base_arg.startswith("-")):
-        raise Refused("--base must be a branch, tag or commit and not start with -: %r" % base_arg)
+        raise Refused(("base must be a branch, tag or commit and not start with -: %r" if tool else "--base must be a branch, tag or commit and not start with -: %r") % base_arg)
     return {"repo": repo, "path": path, "branch": branch}
 
 
@@ -1374,6 +1375,39 @@ def plan_worktree(cwd, label, adir, base_arg, fetch=True):
     if git_out(repo, ["rev-parse", "--verify", "--quiet", base + "^{commit}"])[0] != 0:
         raise Refused("--base is not a commit: %s" % base)
     return {"repo": repo, "path": path, "branch": branch, "base": base}
+
+
+def add_worktree(cwd, name, adir, base_arg=None):
+    """`foreman_worktree_add`: a new branch `<prefix>/<name>` and a new folder `<managed root>/<name>` from `base_arg` (default: the
+    branch checked out in `cwd`), by the same local checks and `create_worktree` as `session open --worktree`; no fetch, no
+    origin needed. An existing branch or path, a bad base or a path outside the root is Refused before anything is written.
+    Returns {path, branch, base, baseSha, install}."""
+    if not isinstance(name, str) or not LABEL_RE.match(name):
+        raise Refused("name must be 1-40 characters of A-Z a-z 0-9 . _ - and start with a letter or digit")
+    local = plan_worktree_local(cwd, name, adir, base_arg, require_origin=False, tool=True)
+    repo, path = local["repo"], local["path"]
+    import foreman_config
+    import foreman_worktree
+    cfg = foreman_config.load_config(agent_dir=str(adir))["config"]
+    root = os.path.realpath(foreman_worktree.convention_dirs(repo, cfg)[0])
+    resolved = os.path.realpath(path)  # the new folder does not exist yet: its parents (and any link among them) are resolved
+    try:
+        inside = resolved != root and os.path.commonpath([root, resolved]) == root
+    except ValueError:  # different drives on Windows: outside
+        inside = False
+    if not inside or os.path.basename(resolved) != name:
+        raise Refused("the worktree path is outside the worktree dir: %s" % path)
+    base = base_arg
+    if base is None:
+        code, base = git_out(cwd, ["symbolic-ref", "--short", "-q", "HEAD"])
+        if code != 0 or not base:
+            raise Refused("the checkout in %s has no branch (detached HEAD): pass base" % cwd)
+    code, sha = git_out(repo, ["rev-parse", "--verify", "--quiet", base + "^{commit}"])
+    if code != 0 or not sha:
+        raise Refused("base is not a local branch or commit: %s" % base)
+    info = create_worktree({"repo": repo, "path": path, "branch": local["branch"], "base": base})
+    info["baseSha"] = sha
+    return info
 
 
 def run_npm_ci(path):
@@ -1926,6 +1960,32 @@ def read_small(path):
         return None
 
 
+def write_wake_entry(handoff, sender, path):
+    """Queue the wake for a brief before it is sent: `<handoff>/wake-queue/<unix-ms>-<rand>.json` = {v, sender, path, at}, written
+    atomically (`.tmp-` file + rename). The child takes the queue at the end of a turn or after a restart (extensions/core-adapter/
+    wakequeue.ts). Returns the entry's path, or None when it cannot be written (the wake is then sent as before)."""
+    qdir = Path(handoff) / "wake-queue"
+    try:
+        qdir.mkdir(exist_ok=True)
+        name = "%d-%s.json" % (int(time.time() * 1000), secrets.token_hex(4))
+        tmp = qdir / (".tmp-" + name)
+        tmp.write_text(json.dumps({"v": 1, "sender": sender, "path": Path(path).as_posix(), "at": iso_now()}), encoding="utf-8")
+        os.replace(str(tmp), str(qdir / name))
+        return qdir / name
+    except OSError:
+        return None
+
+
+def drop_wake_entry(entry):
+    """Remove a wake entry after a sent wake; a missing file (the child took it already) is fine."""
+    if entry is None:
+        return
+    try:
+        os.unlink(str(entry))
+    except OSError:
+        pass
+
+
 def remote_deliver(adir, params):
     spec = {"handoffName": str, "parentAddress": str, "kind": str, "name": str, "content": str, "rework": bool}
     check_fields(params, spec, [k for k in spec if k != "rework"])  # `rework`: sent only with --rework; absent = no send-back
@@ -1957,8 +2017,15 @@ def remote_deliver(adir, params):
         raise
     if params.get("rework") is True:
         new_rework(d)
-    woke, _ = send_intercom(child, "Brief from %s: read %s and act on it" % (params["parentAddress"], target))
-    return {"path": str(target), "sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data), "woke": woke}
+    queued = write_wake_entry(d, params["parentAddress"], target)
+    woke, detail = send_intercom(child, "Brief from %s: read %s and act on it" % (params["parentAddress"], Path(target).as_posix()))
+    out = {"path": str(target), "sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data), "woke": woke}
+    if woke:
+        drop_wake_entry(queued)
+    elif queued is not None:
+        out["queued"] = True
+        out["wakeDetail"] = (detail or "")[:200]
+    return out
 
 
 def iso_now():
@@ -1972,6 +2039,17 @@ def parse_iso(value):
     except (AttributeError, ValueError):
         return None
     return t if t.tzinfo else t.replace(tzinfo=datetime.timezone.utc)
+
+
+def wake_note(reply):
+    """The tail of the delivered line: nothing when woken; with `queued` (the remote queued the wake) the reason and the queue."""
+    if reply.get("woke"):
+        return ""
+    if reply.get("queued"):
+        detail = reply.get("wakeDetail")
+        why = " (%s)" % strip_control(detail)[:200] if isinstance(detail, str) and detail else ""
+        return "; the child was not woken%s; the brief is queued for the child's next turn end" % why
+    return "; the child was not woken"
 
 
 def remote_close(adir, params):
@@ -2192,11 +2270,16 @@ def machine_entry(adir, name):
     if not isinstance(entry, dict):
         raise Refused("machine %r is not listed in sessions.machines (user or overlay config only)" % name, "machine_not_allowed")
     argv = entry.get("foremanArgv", ["foreman"])
-    if (not isinstance(argv, list) or not 1 <= len(argv) <= ARGV_WORDS_MAX or not all(argv_word(w) for w in argv)
-            or not argv_first_word(argv[0])):
+    if not usable_argv(argv):
         raise Refused("sessions.machines.%s.foremanArgv is not usable (1-%d words of A-Z a-z 0-9 . _ : / \\ space -)"
                       % (name, ARGV_WORDS_MAX), "machine_not_allowed")
     return entry, argv
+
+
+def usable_argv(argv):
+    """True for an argv of 1-ARGV_WORDS_MAX usable words whose first word is usable as a program."""
+    return (isinstance(argv, list) and 1 <= len(argv) <= ARGV_WORDS_MAX and all(argv_word(w) for w in argv)
+            and argv_first_word(argv[0]))
 
 
 def argv_word(word):
@@ -2795,7 +2878,7 @@ def remote_brief(a, adir, entry):
                         s["ask"] = None
         write_registry(adir, reg)
     print("pi-foreman session: %s delivered to %s@%s (%s bytes%s)." % (
-        file_name, entry.get("label"), name, reply.get("bytes"), "" if reply.get("woke") else "; the child was not woken"))
+        file_name, entry.get("label"), name, reply.get("bytes"), wake_note(reply)))
     return 0
 
 
@@ -3951,13 +4034,18 @@ def cmd_brief(a):
     if getattr(a, "rework", False):
         new_rework(handoff)
     message = "Brief from %s: read %s and act on it" % (opener, brief.as_posix())
+    queued = write_wake_entry(handoff, opener, brief) if OPENER_ID_RE.match(opener) else None
     ok, detail = send_intercom(to, message)
     if ok:
+        drop_wake_entry(queued)
         print("pi-foreman session: brief sent to %s." % to)
         return 0
     sys.stderr.write("pi-foreman session: brief to %s not sent (%s).\n" % (to, detail))
-    print("Not sent. Send it yourself with the intercom tool (`send`) to %s:\n  %s" % (to, message))
-    return 1
+    if queued is None:
+        print("Not sent. Send it yourself with the intercom tool (`send`) to %s:\n  %s" % (to, message))
+        return 1
+    print("Queued: the child reads it at the end of its next turn or after a restart.")
+    return 0
 
 
 def intercom_sessions(timeout=HERDR_TIMEOUT):

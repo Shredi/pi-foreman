@@ -22,7 +22,14 @@ A close cancels the session's own pending `foreman_wait`s (trace `waits_cancelle
   `../worktrees/<repo>/pi-worktree-<runId>-<n>`; the launch-wait result prints the exact path
   (`worktree: <path> (branch <b>)`). Any other linked worktree is `off-convention:` in a sweep.
 - The worktree root is `close.worktreeDir` ([below](#the-worktree-root)); the default and every example here use `../<repo>.worktrees`.
-- To have a builder work in a worktree under `close.worktreeDir`, create the worktree first, then launch the builder with `cwd` set to it: a child's write area is its launch cwd's worktree, so its `npm ci` writes `node_modules` there ([sessions](sessions.md#parallel-rounds)).
+- To have a builder work in a worktree under `close.worktreeDir`, create the worktree first with `foreman_worktree_add` (below), then launch the builder with `cwd` set to it: a child's write area is its launch cwd's worktree, so its `npm ci` writes `node_modules` there ([sessions](sessions.md#parallel-rounds)).
+- **`foreman_worktree_add {name, base?}`** (deferred, foreman only, no dialog) creates one linked worktree for a parallel builder with the code behind
+  `foreman_session_open {worktree: true}` (`foreman_session.py add_worktree`): a new branch `<sessions.worktree.branchPrefix>/<name>` and a new folder
+  `<close.worktreeDir>/<name>`; `name` follows the session label rules (1-40 characters of `A-Z a-z 0-9 . _ -`, starting with a letter or digit).
+  `base` is a local branch or commit, by default the branch checked out in the current folder. It does not fetch and needs no `origin`; `npm ci` runs
+  only when a lockfile is declared, as for session open. It returns the path, branch and base sha, and refuses an existing branch or path, a base that is
+  no commit, a detached HEAD without `base`, a path outside the worktree root and a call from a child; it never checks out or moves an existing branch.
+  Once the branch is merged into the base, `foreman_worktree_remove` cleans the folder up.
 - Worktree setup hook: `foreman setup` registers `bin/foreman-worktree-setup` as pi-subagents'
   `worktreeSetupHook` (Linux and macOS, only when unset; see [install](install.md)). pi-subagents symlinks the main
   checkout's `node_modules` into each managed worktree before the hook runs; for a repository with a lockfile the hook
@@ -188,24 +195,24 @@ A child foreman session (`PI_FOREMAN_HANDOFF_DIR` set) never closes itself, and 
   session with its cwd inside.
 - **Checks before the exit.** The preconditions are checked in the session. A refusal (`worktree_dirty`, `stash_references_branch`,
   `ignored_files`, `not_merged`, `in_use (session X)`, ...) is written into `result.md` under `## Merge cleanup` and into the
-  message to the parent (`PR #n merged, closing (cleanup: not started (<reason>); ...)`, or `closing (...)` without the number for a PR the session neither opened nor watched by number; for `ignored_files` the reason names the first files: `ignored_files: a, b, c, +N more`, and the owner copies or deletes them); nothing is spawned, and the worktree
-  and the branch stay. Each such line names the real worktree root (and the branch, where one is checked out) and what the owner does:
+  message to the parent (`PR #n merged, closing (cleanup: not started (<reason>); ...)`, or `closing (...)` without the number for a PR the session neither opened nor watched by number; for `ignored_files` the reason names the first files: `ignored_files: a, b, c, +N more`, and the user copies or deletes them); nothing is spawned, and the worktree
+  and the branch stay. Each such line names the real worktree root (and the branch, where one is checked out) and what the user does:
   the action for the reason (commit or discard changes, copy or delete the ignored files, wait for the merge), then the owner
   reads the cleanup preconditions here before removing anything. For any other reason (an unknown one, or a check that gave no
-  answer) the line names the worktree and branch, the reason, and says the owner reads the cleanup preconditions here before
-  removing anything. A worktree with no commit checked out says the owner commits the round's work in it and a later close
+  answer) the line names the worktree and branch, the reason, and says the user reads the cleanup preconditions here before
+  removing anything. A worktree with no commit checked out says the user commits the round's work in it and a later close
   checks it again. No refusal line names a removal command or tool (neither `foreman worktree sweep`, `git worktree remove`
   nor `git branch -D`).
   For the main checkout and the default or PR base branch (`main_worktree`, `default_branch`, or the up-front refusal) the line
   says the main checkout is never removed and the branch stays while it is checked out there (a base branch in a linked worktree:
-  the worktree stays and the branch is kept) and there is nothing for the owner to do. When the head branch is checked out in no
+  the worktree stays and the branch is kept) and there is nothing for the user to do. When the head branch is checked out in no
   worktree, nothing is removed and the line names the session's worktree root and says the branch is checked out in no worktree
-  and nothing is done with it: for the main checkout, that it is never removed and there is nothing for the owner to do; for a
+  and nothing is done with it: for the main checkout, that it is never removed and there is nothing for the user to do; for a
   linked worktree that has the default branch checked out (the check refuses it as `default_branch`), that the worktree and
-  that branch are never removed and there is nothing for the owner to do; for any other linked worktree, that the worktree stays
-  and the owner reads the cleanup preconditions here before removing anything; the same holds for a session cwd in no worktree
-  of the repository and for a linked worktree with no branch checked out (which also says the owner checks out the round's
-  branch in it first). No line tells the owner to check out a branch named by the PR status.
+  that branch are never removed and there is nothing for the user to do; for any other linked worktree, that the worktree stays
+  and the user reads the cleanup preconditions here before removing anything; the same holds for a session cwd in no worktree
+  of the repository and for a linked worktree with no branch checked out (which also says the user checks out the round's
+  branch in it first). No line tells the user to check out a branch named by the PR status.
 - **Detached cleanup.** The last step of the close spawns a detached process (`foreman_close.py selfclean --wait-pid`; node
   `spawn` with `detached` and `unref`, no console window on Windows). It waits for the session's pi process to exit, checks
   again, runs `git worktree remove` (never `--force`) and the branch delete, and writes `<handoff dir>/cleanup.json`:

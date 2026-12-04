@@ -137,9 +137,9 @@ export function worktreeRoot(dir: string, wts: Worktree[]): string | null {
 }
 
 const ACTIONS: Record<string, string> = {
-  worktree_dirty: "the owner commits or discards the changes in it",
-  ignored_files: "the owner copies or deletes the ignored files named here",
-  not_merged: "the owner waits until the PR is merged",
+  worktree_dirty: "the user commits or discards the changes in it",
+  ignored_files: "the user copies or deletes the ignored files named here",
+  not_merged: "the user waits until the PR is merged",
 };
 
 /** Reasons for which the worktree and the branch are never removed: nothing for the owner to do. */
@@ -150,8 +150,8 @@ const PRECONDITIONS = "reads the cleanup preconditions in docs/close.md before r
 /** The line for a cleanup that does not start: names the real worktree and branch, says what the owner does. */
 function stays(target: string, branch: string, reason: string, named = ""): string {
   const head = `cleanup: not started (${reason}${named}); worktree ${target} and branch ${branch} stay: `;
-  if (NEVER.has(reason)) return `${head}this worktree and branch are never removed; there is nothing for the owner to do with them`;
-  if (!Object.hasOwn(ACTIONS, reason)) return `${head}the owner ${PRECONDITIONS}`;
+  if (NEVER.has(reason)) return `${head}this worktree and branch are never removed; there is nothing for the user to do with them`;
+  if (!Object.hasOwn(ACTIONS, reason)) return `${head}the user ${PRECONDITIONS}`;
   return `${head}${ACTIONS[reason]}, then ${PRECONDITIONS}`;
 }
 
@@ -196,7 +196,7 @@ export async function selfFinish(d: SelfFinishDeps, n: number): Promise<SelfFini
   const root = worktreeRoot(d.cwd, wts);
   if (!root) {
     const snap = (await snapshotOnly(d, d.cwd, cwdBranch ?? headRef ?? "HEAD")).lines;
-    return { lines: [...snap, `cleanup: not started (the session cwd ${d.cwd} is in no worktree of this repository); nothing is removed; the owner ${PRECONDITIONS}`] };
+    return { lines: [...snap, `cleanup: not started (the session cwd ${d.cwd} is in no worktree of this repository); nothing is removed; the user ${PRECONDITIONS}`] };
   }
   let target = root;
   let branch = cwdBranch;
@@ -209,10 +209,10 @@ export async function selfFinish(d: SelfFinishDeps, n: number): Promise<SelfFini
       // the check's reason describes the branch checked out in root; with a detached root there is none
       const never = cwdBranch !== null && NEVER.has(snap.reason ?? "");
       const kept = samePath(root, wts[0].path)
-        ? `worktree ${root} is the main checkout and is never removed; branch ${headRef} is checked out in no worktree and nothing is done with it; there is nothing for the owner to do with them`
+        ? `worktree ${root} is the main checkout and is never removed; branch ${headRef} is checked out in no worktree and nothing is done with it; there is nothing for the user to do with them`
         : never
-        ? `worktree ${root} and branch ${cwdBranch} are never removed; branch ${headRef} is checked out in no worktree and nothing is done with it; there is nothing for the owner to do with them`
-        : `worktree ${root} stays; branch ${headRef} is checked out in no worktree and nothing is done with it; the owner ${PRECONDITIONS}`;
+        ? `worktree ${root} and branch ${cwdBranch} are never removed; branch ${headRef} is checked out in no worktree and nothing is done with it; there is nothing for the user to do with them`
+        : `worktree ${root} stays; branch ${headRef} is checked out in no worktree and nothing is done with it; the user ${PRECONDITIONS}`;
       lines.push(...snap.lines, `cleanup: not started; nothing is removed: ${kept}`);
       return { lines };
     }
@@ -222,21 +222,21 @@ export async function selfFinish(d: SelfFinishDeps, n: number): Promise<SelfFini
   if (!branch) {
     if (isMain) {
       const snap = (await snapshotOnly(d, root, "HEAD")).lines;
-      return { lines: [...snap, `cleanup: not started (worktree ${target} is the main checkout and has no branch checked out); nothing is removed: worktree ${target} is never removed; there is nothing for the owner to do with it`] };
+      return { lines: [...snap, `cleanup: not started (worktree ${target} is the main checkout and has no branch checked out); nothing is removed: worktree ${target} is never removed; there is nothing for the user to do with it`] };
     }
-    return { lines: [`cleanup: not started (the worktree ${target} has no branch checked out); nothing is removed: worktree ${target} stays; the owner checks out the round's branch in it, then ${PRECONDITIONS}`] };
+    return { lines: [`cleanup: not started (the worktree ${target} has no branch checked out); nothing is removed: worktree ${target} stays; the user checks out the round's branch in it, then ${PRECONDITIONS}`] };
   }
   const lines: string[] = [];
   if (isMain || branch === baseRef) {
     const why = isMain ? `worktree ${target} is the main checkout` : `branch ${branch} is the base branch of PR #${n}`;
     const kept = isMain
-      ? `worktree ${target} is the main checkout and is never removed; branch ${branch} stays while it is checked out there; there is nothing for the owner to do with them`
-      : `worktree ${target} stays and branch ${branch} is the PR base branch and is kept; there is nothing for the owner to do with the branch`;
+      ? `worktree ${target} is the main checkout and is never removed; branch ${branch} stays while it is checked out there; there is nothing for the user to do with them`
+      : `worktree ${target} stays and branch ${branch} is the PR base branch and is kept; there is nothing for the user to do with the branch`;
     const snap = (await snapshotOnly(d, root, branch)).lines;
     return { lines: [...snap, `cleanup: not started (${why}); nothing is removed: ${kept}`] };
   }
   const tip = await d.git(["rev-parse", "--verify", "HEAD"], samePath(target, root) ? undefined : target);
-  if (!tip) return { lines: [`cleanup: not started (the worktree ${target} has no commit checked out); nothing is removed: worktree ${target} and branch ${branch} stay; the owner commits the round's work in it; a later close then checks it again`] };
+  if (!tip) return { lines: [`cleanup: not started (the worktree ${target} has no commit checked out); nothing is removed: worktree ${target} and branch ${branch} stay; the user commits the round's work in it; a later close then checks it again`] };
   const fact = await verifyMerged(async () => status, n, branch, tip);
   if ("why" in fact) lines.push(`merged fact: not verified (${fact.why}); only a branch merged into the base is removed`);
   const archive = path.join(d.handoff, ARCHIVE_DIR);
@@ -256,7 +256,25 @@ export async function selfFinish(d: SelfFinishDeps, n: number): Promise<SelfFini
   if (typeof out.remoteBranch === "string") lines.push(`kept: remote branch ${branch} (enable delete head branch on merge)`);
   const cleanup = path.join(d.handoff, CLEANUP_FILE);
   lines.push(`cleanup: worktree ${target} and branch ${branch} are removed after this session exits (result: ${cleanup})`);
-  return { lines, spawn: () => d.spawnCleanup([...common, "--exempt-workflow", "--wait-pid", String(d.pid), "--out", cleanup]), keepResult: (file) => keepResult(file, target, d.handoff) };
+  return { lines, spawn: () => d.spawnCleanup([...common, "--exempt-workflow", "--wait-pid", String(d.pid), "--out", cleanup]), keepResult: (file) => keepResult(file, target, d.handoff), refreshArchive: (file) => refreshArchive(file, target, archive) };
+}
+
+/**
+ * The close's own result file (inside `<target>/.workflow/`) after it was appended to: copied over its copy in the `.workflow/` archive, so the
+ * archive holds the final bytes. Any other file, a link, or a destination that is a link: left alone.
+ */
+export function refreshArchive(file: string, target: string, archive: string): void {
+  const wf = path.join(target, ".workflow");
+  if (!isInside(pathKey(file), pathKey(wf)) || pathKey(file) === pathKey(wf)) return;
+  if (!fs.lstatSync(file).isFile()) return;
+  const dest = path.join(archive, path.relative(pathKey(wf), pathKey(file)));
+  try {
+    if (fs.lstatSync(dest).isSymbolicLink()) return;
+  } catch {
+    // no copy yet
+  }
+  fs.mkdirSync(path.dirname(dest), { recursive: true });
+  fs.copyFileSync(file, dest);
 }
 
 /**

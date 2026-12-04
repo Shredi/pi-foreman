@@ -72,6 +72,7 @@ import { missingFloorTools } from "./toolfloor.ts";
 import { DEFERRED_ENTRY, DEFERRED_SECTION, MODEL_ONLY_SECTION, modelOnlyHint, addedPatterns, deferredDoctorLines, deferredHint, hiddenSet, latestDeferredLoaded, mergeDeferredLayers } from "./deferred.ts";
 import { createToolSearchTool } from "./toolsearch.ts";
 import { ToolUsageTracker, packageOf } from "./toolusage.ts";
+import { takeWakes } from "./wakequeue.ts";
 import { SKILLS_SECTION, skillRulesOf, skillsHint, splitSkills, type SkillRef, type SkillRules } from "./skillvisibility.ts";
 import type { McpChildOpts } from "./mcpchild.ts";
 import { mcpHintLine, namedCeilingServers, PER_ENTRY_BINDINGS, planMcpLaunch, unknownServerLine, unknownServers, wholeOnlyServers, wholeServerLine, workflowBindingBlock } from "./mcplaunch.ts";
@@ -220,7 +221,7 @@ import { CHILD_BLOCKED_TYPE, ChildBlocked, noticeSeconds, openChildren } from ".
 import { REMOTE_NOTICE_TYPE, RemoteNoticeBatch } from "./remotenotice.ts";
 import { RECEIPT_ENTRY, RECEIPT_STATUS_KEY, REMOTE_RECEIPT_TYPE, ReceiptWatch } from "./remotereceipt.ts";
 import { IntercomCarry, addresses, deliveredSendTo, isQuestion, parentIdsOf, senderOf } from "./intercomcarry.ts";
-import { LAUNCH_TASK_ENTRY, ledgerTaskText, readBrief, restoreLaunchTask } from "./judgecontext.ts";
+import { LAUNCH_TASK_ENTRY, ledgerJudgeText, ledgerTaskText, readBrief, restoreLaunchTask } from "./judgecontext.ts";
 import { captureIdentity, IDENTITY_ENTRY, latestIdentity, restoreIdentity, writeLive } from "./identity.ts";
 import type { IdentityRestore } from "./identity.ts";
 import { builderLaunchRefusal, checkpointConfigRefusal, CHECKPOINT_CHOICES, CHECKPOINT_TOOL, copyStale, currentPlanHash, isPlanPath, launchRefusalText, parentPhaseCheckpointText, planSummary, readPlan, restoreFromStore, rulingsTopic, saveStored, sha256 } from "./checkpoint.ts";
@@ -1197,7 +1198,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         notice: (text) => s.prCtx?.ui.notify(text, "info"),
         milestone: (kind, n) => s.show?.milestone(kind, `PR #${n} ${kind === "pr_opened" ? "opened" : kind === "pr_ready" ? "is ready to merge" : "was merged"}`),
         rememberMerged: () => !!process.env[HANDOFF_DIR_ENV]?.trim(),
-        persist: (watches, merged, mergedOwn) => pi.appendEntry(PRWATCH_ENTRY, { v: 2, piSessionId: s.id, watches, ...(merged.length ? { merged } : {}), ...(mergedOwn.length ? { mergedOwn } : {}) }),
+        persist: (watches, merged, mergedOwn, mergedCreated) => pi.appendEntry(PRWATCH_ENTRY, { v: 2, piSessionId: s.id, watches, ...(merged.length ? { merged } : {}), ...(mergedOwn.length ? { mergedOwn } : {}), ...(mergedCreated?.length ? { mergedCreated } : {}) }),
         send: (msg, idle) => pi.sendMessage(msg, idle ? { triggerTurn: true } : { deliverAs: "followUp" }),
         idle: () => s.prCtx?.isIdle() ?? true,
         trace: (r) => s.trace?.emit(r),
@@ -2806,6 +2807,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       if (!process.env.PI_FOREMAN_HANDOFF_DIR?.trim()) s.steward.restore((ctx.sessionManager.getBranch?.() ?? []) as unknown[]); // the steward watch and its lock (steward.ts)
     }
     if (event.reason === "reload" || event.reason === "resume") restoreStoredPlans(s, ctx);
+    scheduleWakeCheck(s, ctx, event.reason);
     emitReady(pi.events as EventBus | undefined, core.claim);
     if (!s.isChild) emitPendingLessons(reportSession(s)); // lessons the CLI appended or an earlier crash left: after foreman:ready, once (reports.ts claimLessons)
     if (!s.isChild) {
@@ -3027,11 +3029,17 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     void s.stripSampler?.stop(); // first, before any await: another session takes the measuring lease on its next tick
     s.stripSampler = null;
     closingSessions.add(s.id); // a dialog cut off from here on stays in its open-dialog file: the restart asks again
+    const viaClose = close.shutdownByClose(s.id); // the close flow's own mark (set just before its ctx.shutdown()); an active flow alone is no close: a reload or signal during it keeps the file
+    const realClose = viaClose || (event?.reason === "quit" && signalEnded() === undefined); // D307: a deliberate close (the close flow, an owner /quit) drops the open-dialog file; reload, resume, new, fork, a signal (SIGTERM, SIGHUP: Pi also sends quit) and a crash keep it
     s.scriptDialog?.abort.abort(); // the owner-script dialog is session-owned (it outlives its call): dismissed here, no wake follows
     shutdownAborts.get(s.id)?.abort(); // closes every open permission dialog of this session without an answer
     shutdownAborts.delete(s.id);
     ownAsks.get(s.id)?.releaseAll();
     ownAsks.delete(s.id);
+    if (realClose) {
+      removeOpenDialogs(s.agentDir, s.id);
+      openDialogSets.delete(s.id);
+    }
     for (const [id, h] of [...ledgerHolds]) if (h.sid === s.id) releaseLedgerHold(id);
     gateRuntimes.delete(s.id);
     gateOwnerMessages.delete(s.id);
@@ -3504,6 +3512,41 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     if (s && !s.isChild) waits.settled(s.id);
   });
 
+  // Brief wakes (wakequeue.ts): a session child (not a subagent) takes the wakes a brief writer queued when its wake send failed, at the end of a turn
+  // that was not aborted and once after a restart when idle. Appended follow-ups only: nothing earlier in the conversation changes.
+  const wakeDir = (s: Session | undefined): string | null => (s && !s.isChild ? process.env.PI_FOREMAN_HANDOFF_DIR?.trim() || null : null);
+  function sendQueuedWakes(s: Session): void {
+    const dir = wakeDir(s);
+    if (!dir) return;
+    for (const text of takeWakes(dir, { trace: (r) => s.trace?.emit(r) })) pi.sendUserMessage(text, { deliverAs: "followUp" });
+  }
+  pi.on("agent_settled", async (event, ctx) => {
+    if (event.aborted) return;
+    const s = sessionFor(ctx);
+    if (s) sendQueuedWakes(s);
+  });
+  let wakeCheck: ReturnType<typeof setTimeout> | undefined;
+  /** A restarted child (`--session <file>`: reason resume, or startup with user messages in its history) takes the queue once after 5 s when idle; a fresh launch never does. */
+  function scheduleWakeCheck(s: Session, ctx: ExtensionContext, reason: string): void {
+    if (!wakeDir(s)) return;
+    const hasUser = ((ctx.sessionManager.getEntries?.() ?? []) as { type?: unknown; message?: { role?: unknown } }[]).some((e) => e?.type === "message" && e.message?.role === "user");
+    if (reason !== "resume" && !(reason === "startup" && hasUser)) return;
+    if (wakeCheck) clearTimeout(wakeCheck);
+    wakeCheck = setTimeout(() => {
+      wakeCheck = undefined;
+      try {
+        if (ctx.isIdle()) sendQueuedWakes(s);
+      } catch {
+        // the session was replaced meanwhile
+      }
+    }, 5000);
+    wakeCheck.unref?.();
+  }
+  pi.on("session_shutdown", async () => {
+    if (wakeCheck) clearTimeout(wakeCheck);
+    wakeCheck = undefined;
+  });
+
   /** Running bg_run tasks of a session, read from disk at most every 2 s (the footer asks on each render). */
   const addonSeen = new Map<string, { at: number; on: boolean }>();
   function addonTasksRunning(s: Session): boolean {
@@ -3696,7 +3739,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     const open = childAskWatches.get(s.id)?.openAsk(dir);
     if (open) {
       parkFor(s).markEnded(dir);
-      return `pi-foreman: the run ended while waiting for the owner on ${open.tool}: ${open.payload.replace(/\s+/g, " ").trim().slice(0, 100)}; the question is still open, do not work around it.`;
+      return `pi-foreman: the run ended while waiting for the user on ${open.tool}: ${open.payload.replace(/\s+/g, " ").trim().slice(0, 100)}; the question is still open, do not work around it.`;
     }
     childAskWatches.get(s.id)?.remove(dir);
     parkFor(s).dropDir(dir);
@@ -3752,7 +3795,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     } catch {
       // a stale context: treat as idle
     }
-    pi.sendMessage({ customType: "pi-foreman-ask-answered", content: `pi-foreman notice: the owner answered the question the ended run (${e.ask.role}, launch ${e.ask.run}) left open on ${e.ask.tool}: ${e.allow ? "allowed" : "denied"}. The run can be resumed; its identical call is answered once without asking again.`, display: true }, idle ? { triggerTurn: true } : { deliverAs: "followUp" });
+    pi.sendMessage({ customType: "pi-foreman-ask-answered", content: `pi-foreman notice: the user answered the question the ended run (${e.ask.role}, launch ${e.ask.run}) left open on ${e.ask.tool}: ${e.allow ? "allowed" : "denied"}. The run can be resumed; its identical call is answered once without asking again.`, display: true }, idle ? { triggerTurn: true } : { deliverAs: "followUp" });
   };
   /** The parent's answer to one child ask (r79 item 5): the owner dialog in the parent's own pane with the child's role, run and the full command; never a model. */
   async function answerChildAsk(s: Session, ctx: ExtensionContext, a: ChildAsk, signal?: AbortSignal): Promise<ChildAnswer> {
@@ -3764,7 +3807,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     parkFor(s).dropDir(a.dir);
     if (parked !== undefined) {
       s.trace?.emit({ event: "ask_parked_used", role: a.role, toolFamily: a.tool, decision: parked ? "allow" : "deny" });
-      return parked ? { allow: true, how: "allow-parked" } : { allow: false, reason: "pi-foreman: the owner denied this call while the run had ended; it is not run again. Report this line to the foreman and continue with what you can.", how: "deny-parked" };
+      return parked ? { allow: true, how: "allow-parked" } : { allow: false, reason: "pi-foreman: the user denied this call while the run had ended; it is not run again. Report this line to the foreman and continue with what you can.", how: "deny-parked" };
     }
     const ans = await withBlockedOn(herdrEvents, BLOCK_APPROVAL, `ask ${a.n}: child ${a.role} ${a.tool}`, () => askOwner({ tool: a.tool, payload: a.payload, cwd: a.cwd, cause: a.cause, ...(a.reason ? { classifierReason: a.reason } : {}), child: { role: a.role, run: a.run } }, ownerDeps(s, ctx, rt, signal)), { tool: a.tool, summary: typeof a.payload === "string" ? a.payload : "" }, (r) => r.how === "aborted");
     if (ans.allow === false && ans.how === "aborted") return { allow: false, reason: ans.reason, how: ans.how, noRuling: true };
@@ -4292,6 +4335,11 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   const gateLaunchTask = new Map<string, string>();
   /** The launch task of a gated call: a helper agent's own, or the brief of a child session (its handoff dir); undefined in an owner session or when none is known. */
   const launchTaskOf = (gs: Session): string | undefined => (gs.isChild ? gateLaunchTask.get(gs.id) : readBrief(process.env.PI_FOREMAN_HANDOFF_DIR) ?? undefined);
+  /** The bound ledger's open items as the judge and the protected check read them, read fresh from the file at each call; "" when none is bound or readable. A child's own marker names no ledger: it reads its parent's, through its foreman session id (the main session's is its own id). */
+  const ledgerTextOf = (gs: Session, forJudge = false): string => {
+    const ledgerFile = boundLedger(gs.markerDir, gs.usage.line.foremanSession || gs.id);
+    try { return (forJudge ? ledgerJudgeText : ledgerTaskText)(ledgerFile ? fs.readFileSync(ledgerFile, "utf8") : null); } catch { return ""; }
+  };
   const gateRuntimeOf = (s: Session): GateRuntime => {
     let rt = gateRuntimes.get(s.id);
     if (!rt) {
@@ -4396,7 +4444,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       return (gs && (repeatedDeny(gs, ctx, r.reason, denialSentence(r)) ?? undefined)) || { block: true as const, reason: r.reason };
     }
     // no session: no dialog, classifier or log to decide with; floors and rules ran above
-    if (!gs || !rt || !resolved) return { block: true as const, reason: startErrors.get(ctx.sessionManager.getSessionId()) ?? "pi-foreman: this tool call has no session to decide it in, so it is denied. Report this to the owner." };
+    if (!gs || !rt || !resolved) return { block: true as const, reason: startErrors.get(ctx.sessionManager.getSessionId()) ?? "pi-foreman: this tool call has no session to decide it in, so it is denied. Report this to the user." };
     const allowed = (rule: string, layer: GateLayer, label: string, folder = false, reason?: string): undefined => {
       gs.trace?.emit({ event: "guard", guard: "gate", toolFamily: event.toolName, ...via, decision: "allowed", rule: label, role, ...(folder ? { mode: "auto", source: "workFolder" } : {}) });
       if (layer !== "classifier" && layer !== "cache") note(layer, "allow", rule, reason); // the classifier logs its own record
@@ -4429,6 +4477,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         const facts = reviewGitFacts(ctx.cwd);
         const ownerMessage = (gateOwnerMessages.get(gs.id) ?? [])[0];
         const launchTask = launchTaskOf(gs);
+        const ledger = ledgerTextOf(gs, true);
         // the task text is not passed for the riskiest kinds: any judge-first label of the call decides (a structured field), never the first one alone
         const labels = dangers ?? [danger.name];
         const withhold = labels.some((n) => WITHHELD.has(n));
@@ -4437,7 +4486,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         // file reads: not for the withheld kinds (the judge sees no task text for them on purpose); a call on another machine or in a container may read the local files it names (the judge is told the read shows the local copy); a child adds its own output and scratch dirs
         const { readScope, declared } = declaredFor(labels, false, () => judgeReadScope({ cwd: ctx.cwd, worktree: workspaceOf(ctx.cwd).root, ...(gs.isChild && roots?.out ? { out: roots.out } : {}), ...(gs.isChild && roots?.scratch[0] ? { scratch: roots.scratch[0] } : {}), agentDir: gs.agentDir, home: os.homedir(), platform, config: gs.config.config as never, ...(roots ? { readRoots: readRootsOfGate(roots), install: roots.install, writeRoots: [roots.worktree, ...roots.scratch, ...(roots.out ? [roots.out] : [])] } : {}) }), workspaceOf(ctx.cwd).root);
         const judged = await rt.classifier.judge(
-          { tool: gview.toolName, payload, reason: cause, ...(dangers ? { labels: dangers } : {}), kind, role, cwd: ctx.cwd, worktree: workspaceOf(ctx.cwd).root, defaultBranch: facts.defaultBranch, currentBranch: facts.branch, protectedBranches: [...protectedSet(floorEnvOf(gs, ctx.cwd, sessionDirOf(ctx)))], ...(ownerMessage ? { ownerMessage } : {}), ...(gs.isChild && roots ? { childDirs: { ...(roots.out ? { out: roots.out } : {}), ...(roots.scratch[0] ? { scratch: roots.scratch[0] } : {}) } } : {}), ...(launchTask !== undefined ? { launchTask } : {}), ...(withhold ? { withhold } : {}), ...(readScope ? { readScope } : {}), ...(declared.length ? { declared } : {}), ...(resolved.allow.length ? { allow: resolved.allow.map((a) => ({ id: a.id, text: a.text, hash: a.hash })) } : {}) },
+          { tool: gview.toolName, payload, reason: cause, ...(dangers ? { labels: dangers } : {}), kind, role, cwd: ctx.cwd, worktree: workspaceOf(ctx.cwd).root, defaultBranch: facts.defaultBranch, currentBranch: facts.branch, protectedBranches: [...protectedSet(floorEnvOf(gs, ctx.cwd, sessionDirOf(ctx)))], ...(ownerMessage ? { ownerMessage } : {}), ...(gs.isChild && roots ? { childDirs: { ...(roots.out ? { out: roots.out } : {}), ...(roots.scratch[0] ? { scratch: roots.scratch[0] } : {}) } } : {}), ...(launchTask !== undefined ? { launchTask } : {}), ...(ledger && !withhold ? { ledger } : {}), ...(withhold ? { withhold } : {}), ...(readScope ? { readScope } : {}), ...(declared.length ? { declared } : {}), ...(resolved.allow.length ? { allow: resolved.allow.map((a) => ({ id: a.id, text: a.text, hash: a.hash })) } : {}) },
           {
             registry: ctx.modelRegistry as never, config: gs.config.config as never, provider: ctx.model?.provider, log: rt.log,
             recordUsage: (m: unknown) => appendUsage(gs.usage.file, usageLine({ ...gs.usage.line, role: CLASSIFIER_ROLE, launchId: null, kind: "foreman" }, m as never)),
@@ -4473,11 +4522,9 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         const checkRaw = get(gs.config.config, "gate.protected.check");
         const checkMode = effectiveCheckMode(checkRaw === "ask" || checkRaw === "read-only" ? checkRaw : "model", m.entries);
         try {
-          const ledgerFile = boundLedger(gs.markerDir, gs.id);
-          const ledgerText = (() => { try { return ledgerFile ? fs.readFileSync(ledgerFile, "utf8") : null; } catch { return null; } })();
           const launchTask = launchTaskOf(gs);
           // the launch task rides in its own block; the first prompt stays the fallback only where no such block exists (an owner session)
-          const task = ledgerTaskText(ledgerText) || (launchTask === undefined ? gateFirstPrompt.get(gs.id) : undefined) || "";
+          const task = ledgerTextOf(gs) || (launchTask === undefined ? gateFirstPrompt.get(gs.id) : undefined) || "";
           const facts = reviewGitFacts(ctx.cwd);
           const ownerMessage = (gateOwnerMessages.get(gs.id) ?? [])[0];
           const v = await rt.classifier.protectedCache.check(
@@ -4666,14 +4713,14 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
    */
   async function protectEntry(s: Session, ctx: ExtensionContext, a: { action: unknown; kind: unknown; glob: unknown; note?: unknown; check?: unknown; file?: unknown }): Promise<{ ok: boolean; text: string }> {
     const no = (text: string) => ({ ok: false, text: `pi-foreman: not changed: ${text}` });
-    if (s.isChild) return no("children never change the protected targets; the owner does, with /foreman perms protect.");
+    if (s.isChild) return no("children never change the protected targets; the user does, with /foreman perms protect.");
     if (a.action !== "add" && a.action !== "remove") return no("action must be add or remove");
     if (a.file !== undefined && a.file !== "project" && a.file !== "user") return no("file must be project or user");
     if (a.check !== undefined && !PROTECTED_CHECK_MODES.includes(a.check as never)) return no("check must be model, read-only or ask");
     if (a.check !== undefined && a.action === "remove") return no("check is for add only; to change an entry, remove it and add it again");
     const clean = cleanProtected({ kind: a.kind, glob: a.glob, note: a.note, check: a.check });
     if (typeof clean === "string") return no(clean);
-    if (!ctx.hasUI) return no("there is no pane to ask the owner in; the owner runs /foreman perms protect add|remove <kind> <glob> in the foreman session.");
+    if (!ctx.hasUI) return no("there is no pane to ask the user in; the user runs /foreman perms protect add|remove <kind> <glob> in the foreman session.");
     const file = a.file === "user" ? "user" : "project";
     const rt = gateRuntimeOf(s);
     const cur = rt.store.resolve();
@@ -4704,7 +4751,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     } catch {
       yes = false;
     }
-    if (!yes) return no("the owner declined or did not answer");
+    if (!yes) return no("the user declined or did not answer");
     const w = rt.store.writeProtected(file, a.action, clean);
     if (w.ok === false) return no(w.reason);
     rt.classifier.clearCache();
@@ -5655,7 +5702,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
             const p = rp.raw;
             const text = rp.plan.markdown;
             if (rp.plan.kind === "html") {
-              hiddenFacts.push(`Plan page ${rp.plan.rel}: read the markdown copy ${rp.plan.copyPath} (generated from the page, which is the plan the owner approves; rulings are in rulings-${rp.plan.topic}.md).`);
+              hiddenFacts.push(`Plan page ${rp.plan.rel}: read the markdown copy ${rp.plan.copyPath} (generated from the page, which is the plan the user approves; rulings are in rulings-${rp.plan.topic}.md).`);
               const hidden = hiddenFactsLine(rp.plan.hidden ?? []);
               if (hidden) hiddenFacts.push(`Hidden-style facts of ${rp.plan.rel} (CSS or attributes that hide or add words the copy does not show; judge whether the page misleads): ${hidden}`);
             }
@@ -6937,7 +6984,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         if (written.plan.kind === "html" && typeof wrotePath === "string" && wrotePath.endsWith(".md")) planFormNote = `pi-foreman: plan-${written.plan.topic}.md is generated from plan-${written.plan.topic}.html; edit the page, not the copy. The copy was written again from the page.${planFormNote ? `\n${planFormNote}` : ""}`;
         // jargon in the Summary is advice on its own line, never a form fault and never a refusal
         const jargon = ownerSectionIssues(written.plan.markdown).find((i) => i.startsWith("jargon: "));
-        if (jargon) planFormNote += `${planFormNote ? "\n" : ""}pi-foreman: advice: the Summary section reads like jargon (${jargon.slice("jargon: ".length)}); the owner reads it cold, write it in plain words. This never blocks a review.`;
+        if (jargon) planFormNote += `${planFormNote ? "\n" : ""}pi-foreman: advice: the Summary section reads like jargon (${jargon.slice("jargon: ".length)}); the user reads it cold, write it in plain words. This never blocks a review.`;
         // a Summary that misses a part of its form is advice on its own line too, never a refusal
         const hints = ownerFormHints(written.plan.markdown);
         if (hints.length) planFormNote += `${planFormNote ? "\n" : ""}pi-foreman: advice: the Summary section misses parts of its form (${hints.join("; ")}): a **Goal:** paragraph, numbered steps, boxes at the end. This never blocks a review.`;
@@ -7472,7 +7519,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     savePause(s);
     s.trace?.emit({ event: "finish_refused", tier: s.ceremony.tier, missing: missing.join(",") });
     return {
-      entries: [...entries, { type: "custom_message" as const, customType: "pi-foreman-ceremony-gate", content: finishRefusal(s.ceremony.tier, missing as Step[], gateMode === "pass" && missing.includes("reviewer") ? openHint(gates, { cwd: s.cwd, own: await hsOwnRoot(s) }) : "") + (hsNeeds.hint ? ` ${hsNeeds.hint}` : "") + (hsNeeds.remind ? ` ${hsNeeds.remind}.` : "") + escalated + (missing.includes("reviewer") && gate.last === "fail" && gate.failAt !== undefined ? rulingNote(s, gate.failAt) : "") + (rejected ? ` The owner rejected the plan: launch no builder; report to the owner, and get a new plan approved with ${CHECKPOINT_TOOL} before going on.` : "") + (gateMode === "pass" && missing.includes("reviewer") ? pathNote(openPathNote(gates, { cwd: s.cwd, own: await hsOwnRoot(s) })) : ""), display: true }],
+      entries: [...entries, { type: "custom_message" as const, customType: "pi-foreman-ceremony-gate", content: finishRefusal(s.ceremony.tier, missing as Step[], gateMode === "pass" && missing.includes("reviewer") ? openHint(gates, { cwd: s.cwd, own: await hsOwnRoot(s) }) : "") + (hsNeeds.hint ? ` ${hsNeeds.hint}` : "") + (hsNeeds.remind ? ` ${hsNeeds.remind}.` : "") + escalated + (missing.includes("reviewer") && gate.last === "fail" && gate.failAt !== undefined ? rulingNote(s, gate.failAt) : "") + (rejected ? ` The user rejected the plan: launch no builder; report to the user, and get a new plan approved with ${CHECKPOINT_TOOL} before going on.` : "") + (gateMode === "pass" && missing.includes("reviewer") ? pathNote(openPathNote(gates, { cwd: s.cwd, own: await hsOwnRoot(s) })) : ""), display: true }],
       continue: true,
     };
   }
@@ -7704,7 +7751,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     activeRuns: (id) => sessions.get(id)?.activeRuns.size ?? 0,
     session: async (ctx) => {
       const s = await ensureSession(ctx);
-      return { id: s.id, isChild: s.isChild, cwd: s.cwd, reviewRounds: () => closeLines(s.agentDir, s.usage.line.foremanSession), config: () => s.config.config, trace: (r) => s.trace?.emit(r), markCause: () => void (s.turn.cause = "close"), ceremonyNote: () => closeCeremonyNote(s), watchedPrs: () => s.prWatches.numbers(), prTrackerOff: () => !prFeedOn(s) || s.prWatches.trackerIsDown(), releasePane: () => releasePane(process.env), refreshWatched: () => s.prWatches.refresh(), mergedPr: () => (process.env[HANDOFF_DIR_ENV]?.trim() ? s.prWatches.mergedPrs().at(-1)?.n ?? null : null), mergedOwn: (n) => s.prWatches.mergedOwn(n), selfFinish: async (c, req) => {
+      return { id: s.id, isChild: s.isChild, cwd: s.cwd, reviewRounds: () => closeLines(s.agentDir, s.usage.line.foremanSession), config: () => s.config.config, trace: (r) => s.trace?.emit(r), markCause: () => void (s.turn.cause = "close"), ceremonyNote: () => closeCeremonyNote(s), watchedPrs: () => s.prWatches.numbers(), prTrackerOff: () => !prFeedOn(s) || s.prWatches.trackerIsDown(), releasePane: () => releasePane(process.env), refreshWatched: () => s.prWatches.refresh(), mergedPr: () => (process.env[HANDOFF_DIR_ENV]?.trim() ? (s.prWatches.ownMergedPr() ?? s.prWatches.mergedPrs().at(-1))?.n ?? null : null), mergedOwn: (n) => s.prWatches.mergedOwn(n), selfFinish: async (c, req) => {
         const handoff = process.env[HANDOFF_DIR_ENV]?.trim() ?? "";
         const py = pyPath(s);
         const script = path.join(PKG_ROOT, "scripts", "foreman_close.py");
@@ -7770,7 +7817,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     pi.registerTool({
       name: "foreman_protect",
       label: "Protect a target",
-      description: "Add or remove a protected target (a host, a path or a command glob) in the owner's permissions, after the owner confirms in a dialog. Use it when the owner asks to protect or guard a target.",
+      description: "Add or remove a protected target (a host, a path or a command glob) in the user's permissions, after the user confirms in a dialog. Use it when the user asks to protect or guard a target.",
       parameters: { type: "object", properties: { action: { type: "string", enum: ["add", "remove"] }, kind: { type: "string", enum: ["host", "path", "command"] }, glob: { type: "string", minLength: 1, maxLength: 300 }, note: { type: "string", maxLength: 200 }, check: { type: "string", enum: ["model", "read-only", "ask"], description: "Optional stricter check mode for this entry (add only); it can never be looser than gate.protected.check. To change it, remove the entry and add it again." }, file: { type: "string", enum: ["project", "user"], description: "Default project (.workflow/permissions.json)." } }, required: ["action", "kind", "glob"], additionalProperties: false } as never,
       async execute(_id: string, params: Record<string, unknown>, _signal: AbortSignal | undefined, _onUpdate: unknown, ctx: ExtensionContext) {
         const s = await ensureSession(ctx);
@@ -7829,7 +7876,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       name: HOLD_TOOL,
       label: "Hold for the owner",
       description: HOLD_DESCRIPTION,
-      parameters: { type: "object", properties: { note: { type: "string", minLength: 1, maxLength: HOLD_NOTE_MAX, description: "One line: what the owner has to do or decide." }, off: { type: "boolean", description: "true ends the hold now." } }, additionalProperties: false } as never,
+      parameters: { type: "object", properties: { note: { type: "string", minLength: 1, maxLength: HOLD_NOTE_MAX, description: "One line: what the user has to do or decide." }, off: { type: "boolean", description: "true ends the hold now." } }, additionalProperties: false } as never,
       async execute(_id: string, params: Record<string, unknown>, _signal: AbortSignal | undefined, _onUpdate: unknown, ctx: ExtensionContext) {
         const s = await ensureSession(ctx);
         const reply = (text: string, decision: string, isError = false) => ({ content: [{ type: "text" as const, text }], details: { decision }, ...(isError ? { isError: true } : {}) });
@@ -7854,7 +7901,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     pi.registerTool({
       name: SHOW_TOOL,
       label: "Show a note",
-      description: "The general explanation tool: use it whenever the owner asks you to explain something they should read rendered (a design, a bug analysis, a comparison, how something works), with text, tables, code fences and ```mermaid diagrams; each call writes a standalone page the owner opens in the browser, then answer in chat with a two to three sentence summary that points at it. Not for status lines or questions (questions go to ask_user_question). Each call adds a page to the panel's list, so write each note self-contained; the pages of the last 20 calls are kept. Title up to 120 characters; give exactly one of markdown (converted to the page) or html (a whole page you wrote, stored as is and opened with scripts and network access), each up to 256 KiB; takes the text itself, never a file path.",
+      description: "The general explanation tool: use it whenever the user asks you to explain something they should read rendered (a design, a bug analysis, a comparison, how something works), with text, tables, code fences and ```mermaid diagrams; each call writes a standalone page the user opens in the browser, then answer in chat with a two to three sentence summary that points at it. Not for status lines or questions (questions go to ask_user_question). Each call adds a page to the panel's list, so write each note self-contained; the pages of the last 20 calls are kept. Title up to 120 characters; give exactly one of markdown (converted to the page) or html (a whole page you wrote, stored as is and opened with scripts and network access; it gets no diagram pass, so a `<pre class=\"mermaid\">` stays text), each up to 256 KiB; markdown escapes inline HTML (use a code fence to show markup, or the html field for a page); takes the text itself, never a file path.",
       parameters: { type: "object", properties: { title: { type: "string", minLength: 1, description: "Heading of the note, up to 120 characters." }, markdown: { type: "string", description: "The whole note as markdown, up to 256 KiB. Give this or html, not both." }, html: { type: "string", description: "The whole note as one HTML page, up to 256 KiB, stored as is. Give this or markdown, not both." } }, required: ["title"], additionalProperties: false } as never,
       async execute(_id: string, params: Record<string, unknown>, _signal: AbortSignal | undefined, _onUpdate: unknown, ctx: ExtensionContext) {
         const s = await ensureSession(ctx);
@@ -7877,7 +7924,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           const hint = inHerdr
             ? " It is shown in the Herdr plan panel if your layout has a pi-foreman-plan block (see docs/herdr.md#notes)."
             : ` No Herdr pane was detected, so no panel can show it: the note is written at ${r.path}, and the Herdr layout needs a pi-foreman-plan panel block (see docs/herdr.md#notes).`;
-          const page = r.page ? ` It writes a page the owner opens in the browser: ${r.page}.` : " Its page could not be written.";
+          const page = r.page ? ` It writes a page the user opens in the browser: ${r.page}.` : " Its page could not be written.";
           // the served URL goes to the owner's screen only, never into the tool result (the model sees no secret link)
           if (r.page && ctx.hasUI) {
             try {
@@ -7930,7 +7977,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       if (!s.isChild || !b || !REVIEW_ROLES.includes(b.role) || !b.verdictDir || !fs.existsSync(b.verdictDir)) {
         // the session that launched this run must restart: an opened child by its parent's command, any other by the owner at its pane
         const launcher = b?.handoffDir ? labelOfHandoff(b.handoffDir) : null;
-        const restart = b?.handoffDir ? `"foreman session restart ${launcher ?? "<label>"}", run by your parent` : `the owner quits that session (/quit) and resumes it with "pi --session ${b?.foremanSession ?? "<id>"}${agentDirFlag(s.agentDir)}"`;
+        const restart = b?.handoffDir ? `"foreman session restart ${launcher ?? "<label>"}", run by your parent` : `the user quits that session (/quit) and resumes it with "pi --session ${b?.foremanSession ?? "<id>"}${agentDirFlag(s.agentDir)}"`;
         return refuse(`${VERDICT_TOOL}: this launch has no verdict channel (no record folder from the foreman). The usual cause is a session that started before an update of the foreman: it needs a restart (${restart}), then it gets the channel. Stop and tell your parent; a verdict in prose does not count.`, "no_channel");
       }
       const allowed = allowedItems(readItemsSidecar(b.verdictDir) ?? b.items, b.highStakes === true); // a resume writes its items into the folder
@@ -8335,7 +8382,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       label: "Plan checkpoint",
       // Never in parallel with other tool calls of the same message: no write lands while the owner reviews.
       executionMode: "sequential",
-      description: "Ask the owner to approve a plan file (.workflow/scratch/plan-<topic>.html or plan-<topic>.md) before builders start. At tier heavy no builder launches until the owner approved the current version of the plan. The owner answers approve, revise (with a note) or reject; without an answer the checkpoint stays pending.",
+      description: "Ask the user to approve a plan file (.workflow/scratch/plan-<topic>.html or plan-<topic>.md) before builders start. At tier heavy no builder launches until the user approved the current version of the plan. The user answers approve, revise (with a note) or reject; without an answer the checkpoint stays pending.",
       parameters: { type: "object", properties: { path: { type: "string", minLength: 1, description: "Path of the plan file, plan-<topic>.html or plan-<topic>.md in the scratch dir." } }, required: ["path"], additionalProperties: false } as never,
       async execute(_id: string, params: Record<string, unknown>, signal: AbortSignal | undefined, _onUpdate: unknown, ctx: ExtensionContext) {
         const s = await ensureSession(ctx);
@@ -8373,14 +8420,14 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         const planPage = s.show?.checkpointed(plan.path, alreadyApproved ? "approved" : "waits for you"); // ruling point (show.ts): the plan the owner is about to see, and its page
         if (alreadyApproved && s.plan) {
           // No dialog ran: the trace carries by: null so a re-check never counts as another approval.
-          return done("approve", null, `${name} (${hash8}) is already approved by the owner (${s.plan.by}, ${s.plan.approvedAt}); builders may launch while it stays unchanged.`);
+          return done("approve", null, `${name} (${hash8}) is already approved by the user (${s.plan.by}, ${s.plan.approvedAt}); builders may launch while it stays unchanged.`);
         }
         // Pending first: a crash, an abort or no answer leaves it pending, never approved.
         const rec: PlanRecord = { topic: plan.topic, path: plan.path, hash: plan.hash, status: "pending", approvedAt: null, by: null };
         s.plan = rec;
         persistRounds(s); // the open checkpoint is on file before the owner answers (a parent reads the waits-for line from it)
         s.waitingForParent = true; // pending: the owner answers; the finish gate lets the turn end until the next input
-        const pendingText = `No answer from the owner; the checkpoint of ${name} (${hash8}) stays pending — ask the owner in your reply. The owner answers a checkpoint in this session's pane only (a session on another machine: \`hc attach <machine>/<t>\`, the address the open reported); a file or message does not answer it. Builders stay refused at tier heavy until the owner approves (call ${CHECKPOINT_TOOL} again).`;
+        const pendingText = `No answer from the user; the checkpoint of ${name} (${hash8}) stays pending — ask the user in your reply. The user answers a checkpoint in this session's pane only (a session on another machine: \`hc attach <machine>/<t>\`, the address the open reported); a file or message does not answer it. Builders stay refused at tier heavy until the user approves (call ${CHECKPOINT_TOOL} again).`;
         // The owner answers in this session's own pane, also in a session opened by another session: no file from a parent approves a plan.
         if (!ctx.hasUI || (ctx.mode !== "tui" && ctx.mode !== "rpc")) return done("pending", null, pendingText);
         let answer: string | undefined;
@@ -8409,7 +8456,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         if (answer === "approve") {
           // The owner approved what was on disk during the dialog: approve only if those are still the bytes hashed above.
           if (currentPlanHash(rec, planOpts(s, ctx)) !== rec.hash) {
-            return done("pending", null, `${name} changed while the owner was reviewing it, so the approval is not applied: the checkpoint stays pending. Call ${CHECKPOINT_TOOL} again so the owner approves the current version.`);
+            return done("pending", null, `${name} changed while the user was reviewing it, so the approval is not applied: the checkpoint stays pending. Call ${CHECKPOINT_TOOL} again so the user approves the current version.`);
           }
           s.show?.planDecided("approved", rec.hash);
           rec.status = "approved";
@@ -8424,7 +8471,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
             s.trace?.emit({ event: "plan_phase", decision: "off", cause: "checkpoint" });
           }
           s.live?.recordCheckpoint("approve");
-          return done("approve", rec.by, `The owner approved ${name} (${hash8}). Builders may launch at tier heavy while the file stays unchanged; any edit needs a new ${CHECKPOINT_TOOL}.`);
+          return done("approve", rec.by, `The user approved ${name} (${hash8}). Builders may launch at tier heavy while the file stays unchanged; any edit needs a new ${CHECKPOINT_TOOL}.`);
         }
         if (answer === "revise") {
           let note: string | undefined;
@@ -8437,13 +8484,13 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           s.show?.planDecided("revise", rec.hash);
           if (note && note.trim()) rec.note = note.trim();
           s.live?.recordCheckpoint("revise");
-          return done("revise", null, `The owner asked for a revision of ${name}. The owner's words:\n${rec.note ?? "(no note given)"}\nChange the plan (edit it), then call ${CHECKPOINT_TOOL} again. Builders stay refused at tier heavy until the owner approves.`);
+          return done("revise", null, `The user asked for a revision of ${name}. The user's words:\n${rec.note ?? "(no note given)"}\nChange the plan (edit it), then call ${CHECKPOINT_TOOL} again. Builders stay refused at tier heavy until the user approves.`);
         }
         rec.status = "rejected";
         s.show?.planDecided("rejected", rec.hash);
         ctx.ui.notify(`pi-foreman: ${name} was rejected; the heavy path is stopped (no builder launches until a new plan is approved).`, "warning");
         s.live?.recordCheckpoint("reject");
-        return done("reject", null, `The owner rejected ${name}. The heavy path is stopped: launch no builder; report to the owner and ask how to go on. A new plan needs a new ${CHECKPOINT_TOOL} approval.`);
+        return done("reject", null, `The user rejected ${name}. The heavy path is stopped: launch no builder; report to the user and ask how to go on. A new plan needs a new ${CHECKPOINT_TOOL} approval.`);
       },
     } as never);
   }
@@ -8456,13 +8503,13 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       label: "Owner script",
       // Never in parallel with other tool calls of the same message. The owner's dialog (s.scriptDialog) and a background run (s.scriptRun: a detach job, the dry run after an approve, a real run whose call was aborted) outlive the call; while one lives every other action but status (and stop for a run) is refused, so no second script, dry run or undo overlaps it.
       executionMode: "sequential",
-      description: "Ask the owner to approve a script for a change the guards close to every agent (user config, global installs, protected files), then run it. Write the script into the scratch dir: POSIX sh, LF line endings, no reliance on $0 or sibling files (the harness runs a private copy from the workspace root, stdin closed), and it must honour --dry-run or DRY_RUN=1 by changing nothing on that run. propose (path, description, risk, undo) opens the owner's dialog (approve, revise with a note, reject) and returns at once: the dialog stays open and the owner's answer arrives later as a foreman_wake message; on approve the dry run runs first and its output is in that message. Go on with work that does not need the script, or end the turn when the work cannot go on without it; do not propose again while the dialog is open (propose, dry, run and undo are refused then, status shows it). Read the dry-run output before run: when it shows an unexpected state or a different change than described, stop and propose again with a corrected description. dry reruns the dry run, run is the real run (it needs a passed dry run of the same text; time limit default 600 s, at most 3600 s), status shows the proposal, the undo state and a running job with its log tail, undo runs the script that really ran with the single argument undo (only when the script has the marker line `# foreman-undo: supported` as a whole line, after a real run, within an hour of it, at most three attempts, exit 0 counts once; no second dialog, the owner gets a notice); stop ends a script that runs in the background; these five take no path. run with detach: true starts the real run as a background job (time limit default 3600 s, at most 86400 s): the call returns at once, status shows its log tail, stop ends it, and its end arrives as a foreman_wake message with the exit code; ending or restarting the session stops it. When the owner aborts the call of a real run (Escape), the script is not killed either: the call returns at once and the script runs on until it ends or hits its time limit. While a background script runs only status and stop are accepted. When a script ends, the processes it left in its process group are ended and named in the result; a process that must outlive the script needs its own service (systemd, launchd). A small fix of the script after approval reruns with a notice to the owner, a larger one needs a new propose. Without a UI the proposal stays pending and nothing runs.",
+      description: "Ask the user to approve a script for a change the guards close to every agent (user config, global installs, protected files), then run it. Write the script into the scratch dir: POSIX sh, LF line endings, no reliance on $0 or sibling files (the harness runs a private copy from the workspace root, stdin closed), and it must honour --dry-run or DRY_RUN=1 by changing nothing on that run. propose (path, description, risk, undo) opens the user's dialog (approve, revise with a note, reject) and returns at once: the dialog stays open and the user's answer arrives later as a foreman_wake message; on approve the dry run runs first and its output is in that message. Go on with work that does not need the script, or end the turn when the work cannot go on without it; do not propose again while the dialog is open (propose, dry, run and undo are refused then, status shows it). Read the dry-run output before run: when it shows an unexpected state or a different change than described, stop and propose again with a corrected description. dry reruns the dry run, run is the real run (it needs a passed dry run of the same text; time limit default 600 s, at most 3600 s), status shows the proposal, the undo state and a running job with its log tail, undo runs the script that really ran with the single argument undo (only when the script has the marker line `# foreman-undo: supported` as a whole line, after a real run, within an hour of it, at most three attempts, exit 0 counts once; no second dialog, the user gets a notice); stop ends a script that runs in the background; these five take no path. run with detach: true starts the real run as a background job (time limit default 3600 s, at most 86400 s): the call returns at once, status shows its log tail, stop ends it, and its end arrives as a foreman_wake message with the exit code; ending or restarting the session stops it. When the user aborts the call of a real run (Escape), the script is not killed either: the call returns at once and the script runs on until it ends or hits its time limit. While a background script runs only status and stop are accepted. When a script ends, the processes it left in its process group are ended and named in the result; a process that must outlive the script needs its own service (systemd, launchd). A small fix of the script after approval reruns with a notice to the user, a larger one needs a new propose. Without a UI the proposal stays pending and nothing runs.",
       parameters: {
         type: "object",
         properties: {
           action: { type: "string", enum: ["propose", "dry", "run", "status", "undo", "stop"] },
           path: { type: "string", minLength: 1, description: "propose only: path of the script in the scratch dir." },
-          description: { type: "string", description: "propose only: one paragraph on what the script changes, at most 600 characters; the owner sees it whole." },
+          description: { type: "string", description: "propose only: one paragraph on what the script changes, at most 600 characters; the user sees it whole." },
           risk: { type: "string", description: "propose only: what can go wrong, at most 300 characters." },
           undo: { type: "string", description: "propose only: how the change is undone, at most 300 characters." },
           timeoutSeconds: { type: "number", minimum: 1, maximum: 86400, description: "Time limit of the run in seconds: default 600, at most 3600; with detach: true default 3600, at most 86400." },
@@ -8483,7 +8530,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         const running = s.scriptRun;
         if (running && (action === "propose" || action === "dry" || action === "run" || action === "undo")) return refusal({ code: "script_running", error: `pi-foreman: ${SCRIPT_TOOL} refused (script_running): an owner script is still running (${running.kind === "dry" ? "the dry run after the approval, " : ""}pid ${running.pid ?? "unknown"}, since ${new Date(running.since).toISOString()}); its result arrives as a message. status shows it, stop ends it.` });
         const open = s.scriptDialog;
-        if (open && (action === "dry" || action === "run" || action === "undo")) return refusal({ code: "script_pending", error: `pi-foreman: ${SCRIPT_TOOL} refused (script_pending): the owner's dialog for ${open.proposal.rel} is open; its answer arrives as a message.` });
+        if (open && (action === "dry" || action === "run" || action === "undo")) return refusal({ code: "script_pending", error: `pi-foreman: ${SCRIPT_TOOL} refused (script_pending): the user's dialog for ${open.proposal.rel} is open; its answer arrives as a message.` });
 
         // The continuations below outlive this call: they never touch the call's signal, never throw, and send nothing once the session ended.
         const live = (): boolean => !closingSessions.has(s.id) && sessions.get(s.id) === s;
@@ -8528,7 +8575,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
             kind === "dry"
               ? exit === 0
                 ? `Read this output before ${SCRIPT_TOOL} run: when it shows an unexpected state or a different change than described, stop and propose again with a corrected description.`
-                : "The dry run did not pass, so no real run is possible. Fix the script (a small fix reruns with a notice to the owner; a larger one needs a new propose), then call dry."
+                : "The dry run did not pass, so no real run is possible. Fix the script (a small fix reruns with a notice to the user; a larger one needs a new propose), then call dry."
               : exit === 0
                 ? "The approval is used up; another run needs a new propose."
                 : status === "consumed"
@@ -8639,7 +8686,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           s.trace?.emit({ event: "script", decision, by, hash });
           return out(decision, text, { by }, isError);
         };
-        const waitText = (rel: string, short: string, again: boolean): string => `${again ? "Still waiting: t" : "T"}he owner's dialog for ${rel} (${short}) is open in the owner's pane. The answer arrives as a foreman_wake message (on approve with the dry-run output). Go on with work that does not need the script, or end the turn when the work cannot go on without it. Do not call ${SCRIPT_TOOL} propose again while the dialog is open.`;
+        const waitText = (rel: string, short: string, again: boolean): string => `${again ? "Still waiting: t" : "T"}he user's dialog for ${rel} (${short}) is open in the user's pane. The answer arrives as a foreman_wake message (on approve with the dry-run output). Go on with work that does not need the script, or end the turn when the work cannot go on without it. Do not call ${SCRIPT_TOOL} propose again while the dialog is open.`;
         if (open) {
           const short = shortHash(open.proposal.hash);
           s.trace?.emit({ event: "script", decision: "pending", by: null, hash: short, async: true });
@@ -8650,7 +8697,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         // Pending first: a crash, an abort or no answer leaves it pending, never approved.
         const p = proposed.proposal;
         const short = shortHash(p.hash);
-        const pendingText = `No answer from the owner; the proposal of ${p.rel} (${short}) stays pending and nothing ran — ask the owner in your reply, then call ${SCRIPT_TOOL} propose again.`;
+        const pendingText = `No answer from the user; the proposal of ${p.rel} (${short}) stays pending and nothing ran — ask the user in your reply, then call ${SCRIPT_TOOL} propose again.`;
         // Only the owner's own answer in this session's dialog approves: no ruling file, no parent verdict, no timeout.
         if (!ctx.hasUI || (ctx.mode !== "tui" && ctx.mode !== "rpc")) return done("pending", null, short, pendingText);
         const title = scriptSelectTitle(p);
@@ -8700,7 +8747,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           if (answer === "reject") {
             decideScript(s.script, { kind: "reject" }, o, Date.now());
             s.trace?.emit({ event: "script", decision: "reject", by: null, hash: short });
-            return wake("reject", `The owner rejected ${p.rel}. Nothing ran: do not make this change another way; report to the owner and ask how to go on.`);
+            return wake("reject", `The user rejected ${p.rel}. Nothing ran: do not make this change another way; report to the user and ask how to go on.`);
           }
           if (answer === "revise") {
             let note: string | undefined;
@@ -8712,7 +8759,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
             if (!live()) return;
             decideScript(s.script, { kind: "revise", note: note ?? "" }, o, Date.now());
             s.trace?.emit({ event: "script", decision: "revise", by: null, hash: short });
-            return wake("revise", `The owner asked for a revision of ${p.rel}. The owner's words:\n${p.note || "(no note given)"}\nNothing ran. Change the script or its description, then call ${SCRIPT_TOOL} propose again.`);
+            return wake("revise", `The user asked for a revision of ${p.rel}. The user's words:\n${p.note || "(no note given)"}\nNothing ran. Change the script or its description, then call ${SCRIPT_TOOL} propose again.`);
           }
           // The owner approved the bytes whose hash the dialog showed: other bytes on disk now leave the proposal pending.
           const decided = decideScript(s.script, { kind: "approve" }, o, Date.now());
@@ -8721,7 +8768,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
             return wake("pending", decided.error);
           }
           s.trace?.emit({ event: "script", decision: "approve", by, hash: short });
-          const head = `The owner approved ${p.rel} (sha256 ${short}).`;
+          const head = `The user approved ${p.rel} (sha256 ${short}).`;
           const decorate = (r: RunResult): RunResult => ({ ...r, content: [{ type: "text" as const, text: `${head}\n${r.content[0].text}` }], details: { ...r.details, decision: "approve", by } });
           // The dry run runs in the background (a script may take long): its end sends the wake.
           const first = await runNow("dry", { timeoutSeconds: scriptTimeoutSeconds(params.timeoutSeconds), lead: "answer.", decorate, startText: () => "" });

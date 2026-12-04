@@ -109,7 +109,7 @@ function repeatRefused(data: Json, results: Json[], status: string, summary: str
 export const POLICY_BLOCK_RE = /\busage[ _-]?polic(?:y|ies)\b/i;
 
 /** The line a policy_block run's report carries: stopped, not retried, not climb-eligible. */
-export const POLICY_BLOCK_LINE = "pi-foreman: this run was stopped for a usage-policy block (policy_block: no verdict, exit 1) and is not retried: the harness does not relaunch it and it is not climb-eligible. Report it to the owner; do not relaunch the same task.";
+export const POLICY_BLOCK_LINE = "pi-foreman: this run was stopped for a usage-policy block (policy_block: no verdict, exit 1) and is not retried: the harness does not relaunch it and it is not climb-eligible. Report it to the user; do not relaunch the same task.";
 
 /** Whether a run end is a policy_block: not completed (role_result exit 1) and a usage-policy marker in an error field (the provider's message). The child's own summary is not read: its words can mention the policy without a refusal. */
 function policyBlocked(data: Json, results: Json[], status: string): boolean {

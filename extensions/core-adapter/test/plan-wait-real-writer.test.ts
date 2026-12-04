@@ -15,8 +15,8 @@ import { writeFromReport } from "./_verdict-rig.ts";
 type Handler = (event: unknown, ctx: unknown) => Promise<unknown>;
 type Fn = (...a: unknown[]) => Promise<unknown>;
 
-const HEAVY_ASK = "waits for: its own plan review and the owner's approval at its pane; nothing from you";
-const OWNER = "waits for: the owner's approval at its pane; nothing from you";
+const HEAVY_ASK = "waits for: its own plan review and the user's approval at its pane; nothing from you";
+const OWNER = "waits for: the user's approval at its pane; nothing from you";
 const BUILD = "waits for: nothing; it goes on to build";
 const BELOW = "waits for: its own plan review, then it goes on to build; nothing from you";
 const UNKNOWN = "waits for: unknown (no state); nothing from you is required";

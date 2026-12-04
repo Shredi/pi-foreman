@@ -1,9 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { PlanReviews, planReviewHash, planReviewRounds, planReviewSection, type PlanVerdict } from "../planreview.ts";
+import { planVersionHash } from "../checkpoint.ts";
+import { PlanReviews, planReviewRounds, planReviewSection, type PlanVerdict } from "../planreview.ts";
 
 const P = "/ws/.workflow/scratch/plan-x.md";
-const [A, B, C] = ["# A\n", "# B\n", "# C\n"].map((s) => planReviewHash(Buffer.from(s)));
+const [A, B, C] = ["# A\n", "# B\n", "# C\n"].map((s) => planVersionHash(Buffer.from(s)));
 const v = (hash: string, verdict: "pass" | "fail"): PlanVerdict => ({ hash, verdict, model: "p/m-sonnet", findings: Promise.resolve([]) });
 
 test("planReviewRounds: positive integer, else 2", () => {

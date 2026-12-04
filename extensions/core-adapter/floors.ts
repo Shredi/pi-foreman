@@ -87,7 +87,7 @@ export interface FloorHit {
 export const cutFragment = (s: string): string => redactCommand(s).replace(/[\u0000-\u001f\u007f-\u009f\p{Zl}\p{Zp}\p{Cf}]/gu, "").slice(0, 80); // redact the whole text first: a cut inside a secret would defeat the patterns that need a closing quote or `@`
 
 const hit = (name: string, reason: string, fragment?: string): FloorHit => ({ rule: `floor-${name}`, kind: "deny", reason: `pi-foreman: denied by the permission floor (${name}). ${reason} No review, policy entry or dialog lifts this floor.`, ...(fragment ? { fragment: cutFragment(fragment) } : {}) });
-const askHit = (name: string, reason: string, fragment?: string): FloorHit => ({ rule: `floor-${name}`, kind: "ask", reason: `${reason} (the line is not plain enough for the parser, so the owner decides)`, ...(fragment ? { fragment: cutFragment(fragment) } : {}) });
+const askHit = (name: string, reason: string, fragment?: string): FloorHit => ({ rule: `floor-${name}`, kind: "ask", reason: `${reason} (the line is not plain enough for the parser, so the user decides)`, ...(fragment ? { fragment: cutFragment(fragment) } : {}) });
 
 /** A judge-first hit: the call is not refused, the judge looks at it before it runs (rule `danger-<name>`, the label the owner dialog and the log show). */
 const judgeHit = (name: string, reason: string, fragment?: string): FloorHit => ({ rule: `danger-${name}`, kind: "judge", reason, ...(fragment ? { fragment: cutFragment(fragment) } : {}) });

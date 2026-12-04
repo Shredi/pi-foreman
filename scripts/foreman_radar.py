@@ -29,7 +29,7 @@ import unicodedata
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from foreman_session import agent_dir, entry_gone, hc_terminal_addresses, process_alive, restart_refusal
+from foreman_session import MACHINE_RE, agent_dir, session_config, usable_argv, entry_gone, hc_terminal_addresses, process_alive, restart_refusal
 
 LOST_AFTER = 90.0
 STALE_AFTER = 900.0
@@ -204,6 +204,19 @@ def config_open_prs(adir):
         return v is not False
     except Exception:  # noqa: BLE001 - display tool: a broken config must not stop the radar
         return False
+
+
+def config_machines(adir):
+    """{name: {"foremanArgv": argv}} of the usable `sessions.machines` entries (rules of foreman_session.machine_entry)."""
+    machines = session_config(adir).get("machines")
+    out = {}
+    for name, entry in (machines.items() if isinstance(machines, dict) else []):
+        if not (isinstance(name, str) and MACHINE_RE.match(name) and isinstance(entry, dict)):
+            continue
+        argv = entry.get("foremanArgv", ["foreman"])
+        if usable_argv(argv):
+            out[name] = {"foremanArgv": list(argv)}
+    return out
 
 
 WATCH_NAME_RE = re.compile(r"^[a-z0-9._-]{1,40}$")
@@ -1371,7 +1384,7 @@ def to_json_node(n, now, symbols):
     return out
 
 
-def json_doc(roots, now, sym_name, symbols, recent=RECENT_RUN_SECONDS, open_prs=None, strip=None, watch=None):
+def json_doc(roots, now, sym_name, symbols, recent=RECENT_RUN_SECONDS, open_prs=None, strip=None, watch=None, machines=None):
     stamp = datetime.datetime.fromtimestamp(now, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     doc = {"v": 1, "now": stamp, "symbols": sym_name, "recentRunSeconds": recent,
            "roots": [to_json_node(r, now, symbols) for r in roots]}
@@ -1387,11 +1400,13 @@ def json_doc(roots, now, sym_name, symbols, recent=RECENT_RUN_SECONDS, open_prs=
         doc["strip"] = strip
     if watch is not None:
         doc["watch"], doc["watchSources"], doc["prAuthors"] = watch
+    if machines:
+        doc["machines"] = machines
     return doc
 
 
-def json_line(roots, now, sym_name, symbols, recent=RECENT_RUN_SECONDS, open_prs=None, strip=None, watch=None):
-    return json.dumps(json_doc(roots, now, sym_name, symbols, recent, open_prs, strip, watch), separators=(",", ":"))
+def json_line(roots, now, sym_name, symbols, recent=RECENT_RUN_SECONDS, open_prs=None, strip=None, watch=None, machines=None):
+    return json.dumps(json_doc(roots, now, sym_name, symbols, recent, open_prs, strip, watch, machines), separators=(",", ":"))
 
 
 def watch_part(adir, n, authors):
@@ -1399,7 +1414,7 @@ def watch_part(adir, n, authors):
     return (read_watch(adir) if n > 0 else {}, n, authors)
 
 
-def follow(adir, interval, since_h, done_ttl, sym_name, symbols, max_ticks=None, recent=RECENT_RUN_SECONDS, closed=None, open_prs=False, strip=False, watch_cfg=(0, [])):
+def follow(adir, interval, since_h, done_ttl, sym_name, symbols, max_ticks=None, recent=RECENT_RUN_SECONDS, closed=None, open_prs=False, strip=False, watch_cfg=(0, []), machines=None):
     """One JSON line per refresh, flushed; quiet exit 0 on a closed pipe or Ctrl-C. No TTY handling."""
     cache = UsageCache()
     tick = 0
@@ -1408,7 +1423,7 @@ def follow(adir, interval, since_h, done_ttl, sym_name, symbols, max_ticks=None,
             now = time.time()
             print(json_line(snapshot(adir, now, since_h, cache, done_ttl, closed=closed), now, sym_name, symbols, recent,
                             read_pr_feed(adir, now) if open_prs else None, read_strip(adir, now) if strip else None,
-                            watch_part(adir, *watch_cfg)))
+                            watch_part(adir, *watch_cfg), machines))
             sys.stdout.flush()
             tick += 1
             if max_ticks is None or tick < max_ticks:
@@ -1505,13 +1520,14 @@ def main(argv=None):
         recent = config_recent_runs(adir)
         with_prs = config_open_prs(adir)
         with_strip, n_watch, pr_authors = config_sidebar(adir)
+        machines = config_machines(adir)
     if a.follow:
-        return follow(adir, a.interval, a.since, ttl, sym_name, symbols, a.max_ticks, recent, provably_closed, with_prs, with_strip, (n_watch, pr_authors))
+        return follow(adir, a.interval, a.since, ttl, sym_name, symbols, a.max_ticks, recent, provably_closed, with_prs, with_strip, (n_watch, pr_authors), machines)
     if a.json:
         now = time.time()
         print(json_line(snapshot(adir, now, a.since, None, ttl, closed=provably_closed), now, sym_name, symbols, recent,
                         read_pr_feed(adir, now) if with_prs else None, read_strip(adir, now) if with_strip else None,
-                        watch_part(adir, n_watch, pr_authors)))
+                        watch_part(adir, n_watch, pr_authors), machines))
         return 0
     if a.once or not sys.stdout.isatty():
         now = time.time()

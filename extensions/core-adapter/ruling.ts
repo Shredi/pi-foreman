@@ -508,10 +508,10 @@ export function selfRulingRefusal(toolName: string, input: Record<string, unknow
 export function rulingNeeded(missing: string[]): string {
   return missing.length === 0
     ? ""
-    : `Missing: ${missing.join(", ")}. The parent must still rule on it; a ruling file never satisfies the finish gate, the owner/chair runs /ceremony <tier>.`;
+    : `Missing: ${missing.join(", ")}. The parent must still rule on it; a ruling file never satisfies the finish gate, the user/chair runs /ceremony <tier>.`;
 }
 
 /** Refusal addendum when a parent ruling file is newer than the last FAIL verdict: it is named, and does not lift the gate. */
 export function rulingOverrideNote(ruling: string, failAt: number): string {
-  return ` A parent ruling ${ruling} is newer than the last FAIL verdict (${new Date(failAt).toISOString()}), but a parent ruling never satisfies the finish gate; the owner/chair runs: /ceremony <tier>`;
+  return ` A parent ruling ${ruling} is newer than the last FAIL verdict (${new Date(failAt).toISOString()}), but a parent ruling never satisfies the finish gate; the user/chair runs: /ceremony <tier>`;
 }

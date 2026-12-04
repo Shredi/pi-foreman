@@ -47,7 +47,7 @@ for (const l of MERGES) {
       assert.equal(r.block, true, `${role} ${ro}: ${JSON.stringify(r)}`);
       assert.equal(r.rule, "child-pr-merge", `${role} ${ro}`);
       assert.equal(r.layer, "floor");
-      assert.equal(r.reason, "pi-foreman: denied for child sessions (child-pr-merge): Children never merge a pull or merge request; the foreman or the owner does. Report what you need to the foreman and continue with what you can.");
+      assert.equal(r.reason, "pi-foreman: denied for child sessions (child-pr-merge): Children never merge a pull or merge request; the foreman or the user does. Report what you need to the foreman and continue with what you can.");
     }
   });
 

@@ -23,6 +23,7 @@ const prsCalls = () => stubs.world.execCalls.filter((c) => c[1]?.[0] === "prs");
 test("pollPrs execs `foreman prs poll --json` on each machine, once, under the busy key prs:<machine>", async () => {
   stubs.world.execCalls.length = 0;
   const m = mod([null, "alpha"]);
+  m.radar.set("local", { ok: false, tried: Date.now() }); // alpha waits for the first local radar try
   const a = recorder();
   m.pollPrs(a.cx, Date.now());
   assert.equal(a.tasks.length, 2);

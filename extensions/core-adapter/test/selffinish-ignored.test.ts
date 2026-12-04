@@ -74,7 +74,7 @@ test("the close line names the ignored file and the hint points at it", async ()
     const line = closeLine(r.lines);
     assert.ok(line.includes("(ignored_files: .pi/settings.json)"), line);
     assert.ok(!line.includes("tasks"), line);
-    assert.ok(line.includes("the owner copies or deletes the ignored files named here"), line);
+    assert.ok(line.includes("the user copies or deletes the ignored files named here"), line);
     assert.ok(!line.includes("left out line"), line);
     assert.ok(fs.existsSync(w.wt));
   } finally {

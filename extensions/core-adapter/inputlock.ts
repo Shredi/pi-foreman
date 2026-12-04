@@ -80,12 +80,12 @@ export function changedField(snap: InputSnapshot | null): string | null {
 
 /** The refusal text of an input with an accessor or non-enumerable field. */
 export function unsafeText(field: string): string {
-  return `pi-foreman: refused: the \`${field}\` field of this call is a getter/setter or not enumerable, so what runs could differ from what the permission gate checks; the call is not run. Report this to the owner (another extension built the call).`;
+  return `pi-foreman: refused: the \`${field}\` field of this call is a getter/setter or not enumerable, so what runs could differ from what the permission gate checks; the call is not run. Report this to the user (another extension built the call).`;
 }
 
 /** The refusal text of a changed input. */
 export function changedText(field: string): string {
-  return `pi-foreman: refused: the \`${field}\` field of this call changed after the permission gate checked it, so the call is not run: what runs must be what was checked. Report this to the owner (another extension changed the call).`;
+  return `pi-foreman: refused: the \`${field}\` field of this call changed after the permission gate checked it, so the call is not run: what runs must be what was checked. Report this to the user (another extension changed the call).`;
 }
 
 function deepFreeze(v: unknown, seen = new Set<unknown>()): void {

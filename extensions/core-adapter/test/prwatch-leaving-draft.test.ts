@@ -57,7 +57,7 @@ function harness(o: { child?: boolean; owned?: boolean; label?: string } = {}) {
 
 const LEAVING = /checks finished: pass, leaving draft/;
 const HOLD = /out of draft now; hold your report until the ready line follows/;
-const ALONE = /out of draft now; confirm with pr_status before you tell the owner it is ready/;
+const ALONE = /out of draft now; confirm with pr_status before you tell the user it is ready/;
 
 test("a managed draft PR whose rule holds at the tick: `leaving draft` and exactly one host call", async () => {
   const x = harness();

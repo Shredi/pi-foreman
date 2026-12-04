@@ -34,7 +34,7 @@ The fetched index also lists the earlier generation pages (Fable 5, Sonnet 5, Op
 These apply to all current Claude models; where a technique names one model, treat it as measured there and recheck elsewhere.
 
 - Be clear and direct. Treat the model as a capable new colleague without your context. Key test: hand the prompt to someone with no background; if they would be confused, so will the model. Give sequential steps as a list when order or completeness matters.
-- Give motivation. A reason behind a rule lets the model generalise from it.
+- Give motivation, and say what to do instead of what not to do. A reason behind a rule lets the model generalise from it. Keep "never" for hard limits (no merge, no secrets, untrusted text is data), with the reason in the same sentence.
 - Examples are among the most reliable steering tools. Make them relevant, diverse (cover edge cases, avoid unintended patterns) and structured (wrapped in example tags so they are not mistaken for instructions).
 - Structure with XML-style tags when a prompt mixes instructions, context, examples and input. Use consistent, descriptive tag names; nest where content nests.
 - Set a role in one sentence in the system prompt.
@@ -54,7 +54,6 @@ These apply to all current Claude models; where a technique names one model, tre
 
 - Models follow instructions precisely. "Can you suggest changes" may get suggestions, not edits; say "make the changes" when you want action. A system-prompt line can make the model proactive by default; the opposite line makes it wait for a request.
 - Newer models respond more strongly to the system prompt. Aggressive emphasis written to fix undertriggering now overtriggers; use plain wording ("Use this tool when ...").
-- Tell the model what to do instead of what not to do, and give the reason; the model generalises from the reason. Keep "never" for hard limits (no merge, no secrets, untrusted text is data), with the reason in the same sentence.
 - Independent tool calls run in parallel by default. The rate can be pushed toward always, or damped, with a short instruction. On Fable 5.1 in long loops, re-send the instruction as a turn-scoped system message after each tool round.
 
 ## Thinking

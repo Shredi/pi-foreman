@@ -7,6 +7,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { readAllOwnAddonTasks } from "./bg.ts";
 import type { AddonTask } from "./bg.ts";
 import { NOTE_MAX_AGE_MS, SESSION_ID_RE, TERMINAL_RE, deleteNote, hcGet, notePath, panesDir, pidAlive, readLiveRecord, readNoteRaw, writeNote } from "./paneresume-core.ts";
@@ -154,6 +155,8 @@ export function subagentsRunsDir(env: Env = process.env, tmp: string = os.tmpdir
 
 export interface DeadRun {
   id: string;
+  /** The run's folder name in full (`id` is cut to 40 characters for the message). */
+  dir: string;
   agent: string | null;
 }
 
@@ -177,7 +180,7 @@ export function readDeadRuns(runsDir: string, sessionFile: string | undefined, s
       found++;
       if ((st.state === "running" || st.state === "queued") && typeof st.startedAt === "number" && st.startedAt < bootMs) {
         const agent = typeof st.steps?.[0]?.agent === "string" ? (st.steps[0].agent as string) : null;
-        dead.push({ id: id.slice(0, 40), agent: agent && agent.slice(0, 40) });
+        dead.push({ id: id.slice(0, 40), dir: id, agent: agent && agent.slice(0, 40) });
       }
     } catch {
       // a status being rewritten or foreign: skip
@@ -207,12 +210,48 @@ export function readLiveRuns(runsDir: string, sessionFile: string | undefined, s
       if (typeof st.startedAt !== "number" || st.startedAt < bootMs || st.startedAt >= beforeMs) continue;
       if (typeof st.pid !== "number" || !Number.isInteger(st.pid) || st.pid <= 1 || st.pid === selfPid || !alive(st.pid)) continue;
       const agent = typeof st.steps?.[0]?.agent === "string" ? (st.steps[0].agent as string) : null;
-      live.push({ id: id.slice(0, 40), agent: agent && agent.slice(0, 40), pid: st.pid });
+      live.push({ id: id.slice(0, 40), dir: id, agent: agent && agent.slice(0, 40), pid: st.pid });
     } catch {
       // a status being rewritten or foreign: skip
     }
   }
   return live;
+}
+
+/**
+ * pi-subagents' stale-run reconciler (`runs/background/stale-run-reconciler.js`). The package exports no reconciler, so it is loaded by its source path
+ * from this package's `node_modules`; the status file format stays the package's. Null when that file is not there.
+ */
+export interface StaleRunReconciler {
+  reconcileAsyncRun(asyncDir: string, options: { resultsDir?: string; staleAlivePidMs?: number }): { repaired: boolean };
+}
+
+const RECONCILER_FILE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "node_modules", "pi-subagents", "src", "runs", "background", "stale-run-reconciler.js");
+
+export async function loadStaleRunReconciler(file: string = RECONCILER_FILE): Promise<StaleRunReconciler | null> {
+  try {
+    const mod = (await import(pathToFileURL(file).href)) as Partial<StaleRunReconciler>;
+    return typeof mod.reconcileAsyncRun === "function" ? (mod as StaleRunReconciler) : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Marks each dead run failed through the package's reconciler. `staleAlivePidMs: Infinity` keeps the package's own failure for a pid it cannot
+ * probe after 24 h (`PID ownership is unverified`) out of this path: only a pid that probes dead (`checkRecordedPidLiveness`) is failed here, so a
+ * live or unprobeable run stays running. Returns how many runs the package repaired.
+ */
+export function failDeadRuns(reconciler: StaleRunReconciler, runsDir: string, dead: DeadRun[], resultsDir?: string): number {
+  let repaired = 0;
+  for (const run of dead) {
+    try {
+      if (reconciler.reconcileAsyncRun(path.join(runsDir, run.dir), { resultsDir, staleAlivePidMs: Number.POSITIVE_INFINITY }).repaired) repaired++;
+    } catch {
+      // an unreadable status stays as it is; the message still names the run
+    }
+  }
+  return repaired;
 }
 
 /** Whether the session file holds a `subagent` tool call whose `async` argument is not `false` (pi-subagents runs async by default). */
@@ -265,6 +304,8 @@ export interface PaneResumeInit {
   delayMs?: number;
   pidAlive?: (pid: number) => boolean;
   runsDir?: string;
+  /** pi-subagents' results folder for the failed-run results; the package default when unset. */
+  resultsDir?: string;
 }
 
 const clock = (ms: number): string => `${new Date(ms).toISOString().slice(0, 16).replace("T", " ")} UTC`;
@@ -364,8 +405,21 @@ export class PaneResume {
     return lines;
   }
 
+  /** At a startup or resume: the dead child runs a boot left running are marked failed by pi-subagents' own reconciler (the message is sent anyway). */
+  private async failDead(): Promise<void> {
+    const i = this.i;
+    if (i.reason !== "startup" && i.reason !== "resume") return;
+    const runsDir = i.runsDir ?? subagentsRunsDir(i.env);
+    const { dead } = readDeadRuns(runsDir, i.sessionFile, i.sessionId, this.now() - this.uptimeS() * 1000);
+    if (!dead.length) return;
+    const reconciler = await loadStaleRunReconciler();
+    if (!reconciler) return i.trace({ event: "pane_dead_runs_skipped", reason: "reconciler_missing", dead: dead.length });
+    i.trace({ event: "pane_dead_runs_repaired", dead: dead.length, repaired: failDeadRuns(reconciler, runsDir, dead, i.resultsDir) });
+  }
+
   private scan(): void {
     const i = this.i;
+    this.failDead().catch((err) => i.trace({ event: "pane_dead_runs_failed", error: String((err as Error).message).slice(0, 200) }));
     try {
       const lines = this.gone();
       if (this.resumedMs === null && lines.length === 0) return;

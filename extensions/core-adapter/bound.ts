@@ -328,7 +328,7 @@ export function finishLine(configured: unknown, tier: string): string {
 }
 
 export function finishRefusal(tier: string, missing: Step[], hint = ""): string {
-  return `pi-foreman: finish refused: tier ${tier} requires ${missing.join(", ")}${hint ? ` ${hint}` : ""}; launch them or ask the owner to lower the tier with /ceremony.`;
+  return `pi-foreman: finish refused: tier ${tier} requires ${missing.join(", ")}${hint ? ` ${hint}` : ""}; launch them or ask the user to lower the tier with /ceremony.`;
 }
 
 // ------------------------------------------------------------------ one review per revision (ceremony.reviewPerRevision)
