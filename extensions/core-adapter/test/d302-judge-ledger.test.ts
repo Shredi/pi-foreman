@@ -70,6 +70,7 @@ test("the judge request names the ledger section only when a ledger text is give
   assert.doesNotMatch(judgeRequestText(call, "n"), /bound ledger/);
   const text = judgeRequestText({ ...call, ledger: "A".repeat(5000) }, "n");
   assert.match(text, /## The bound ledger, read just now/);
+  assert.match(text, /not the owner's word/);
   assert.equal(/A+/.exec(text.split("BEGIN DATA LEDGER n")[1])![0].length, 4000 - "\n[ledger cut at 4000 chars]".length);
 });
 
