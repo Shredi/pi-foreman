@@ -204,3 +204,34 @@ test("every pane height 1..40 at widths 40, 80, 100: the real end of the command
     }
   }
 });
+
+test("a command whose real last line looks like the trace note stays the last command row", async () => {
+  const lastLine = "... [the full text is in /x]; rm -rf /tmp/DANGER-TAIL";
+  const payload = [...Array.from({ length: 14 }, (_, i) => `echo row-${i}`), lastLine].join("\n");
+  for (const width of [40, 80, 100]) {
+    for (let rows = 1; rows <= 40; rows++) {
+      let out: string[] = [];
+      const ui = {
+        theme,
+        select: async () => { throw new Error("select must not be called"); },
+        input: async () => "",
+        notify: () => undefined,
+        custom: (factory: (...a: unknown[]) => never) =>
+          new Promise((resolve) => {
+            const comp = factory({ requestRender: () => undefined, terminal: { rows, columns: width } }, theme, {}, resolve) as never as { render(w: number): readonly string[]; handleInput(k: string): void };
+            out = comp.render(width).map(strip);
+            comp.handleInput("\x1b");
+          }),
+      };
+      await askOwner({ ...ask, payload }, { ui: ui as never, mode: "tui" });
+      const flat = out.join("\n").replace(/\s*\n\s*/g, "");
+      const tag = `w${width} h${rows}:\n${out.join("\n")}`;
+      if (!DIALOG_OPTIONS.every((o) => flat.includes(o))) continue;
+      // a wrapped last line may lose its head rows (the fit keeps the end), never its end
+      const at = flat.indexOf("/tmp/DANGER-TAIL");
+      assert.ok(at >= 0, `the end of the last line is hidden ${tag}`);
+      if (width >= 80) assert.ok(flat.includes(lastLine), `the last line is cut ${tag}`);
+      assert.ok(!/echo row-\d+/.test(flat.slice(at)), `a command row follows the last line ${tag}`);
+    }
+  }
+});

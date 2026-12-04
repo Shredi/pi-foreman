@@ -126,7 +126,7 @@ function clipLine(line: string): { text: string; cut: boolean } {
 }
 
 /** The command as the title shows it: all of it up to SHOW_ALL_LINES lines, else head, an omission line and tail; a line over LINE_MAX_CHARS is clipped. When anything is cut and a stateDir is set, the full text goes to a trace file the display names; a failed write leaves the cap without the file. */
-export function commandDisplay(payload: string, stateDir?: string): { text: string; file?: string } {
+export function commandDisplay(payload: string, stateDir?: string): { text: string; file?: string; note?: string } {
   // trailing newlines / whitespace-only lines are not command: they must not push the last real line into the omitted middle (a whitespace-only payload stays as it is)
   // (linear: a regex over a long run of blank lines is quadratic)
   const rawLines = payload.split("\n");
@@ -142,13 +142,15 @@ export function commandDisplay(payload: string, stateDir?: string): { text: stri
   if (!linesCut && !charsCut) return { text: printable(payload) };
   const file = stateDir ? writeTrace(payload, stateDir, nextTraceFile(stateDir)) : undefined;
   const lines = clipped.map((l) => l.text);
+  let note: string | undefined;
   if (linesCut) {
     const omitted = all.length - HEAD_LINES - TAIL_LINES;
     lines.splice(HEAD_LINES, 0, file ? `... [${omitted} lines omitted; the full text is in ${file}]` : `... [${omitted} lines omitted]`);
   } else if (file) {
-    lines.push(`... [the full text is in ${file}]`);
+    note = `... [the full text is in ${file}]`;
+    lines.push(note);
   }
-  return { text: printable(lines.join("\n")), file };
+  return { text: printable(lines.join("\n")), file, ...(note ? { note: printable(note) } : {}) };
 }
 
 /** The lines above the command: the question line first. */
@@ -186,7 +188,7 @@ export async function askOwner(a: OwnerAsk, d: OwnerDeps): Promise<OwnerAnswer> 
 }
 
 /** The title as the selector's blocks: the lines above the command are the detail (cut first, from their end); the command is the tail (cut last, from its head, so its end stays). A cut command is in a trace file: the one of commandDisplay, else one written when the fit hides a line. */
-function askParts(a: OwnerAsk, shown: { text: string; file?: string }, payload: string, stateDir?: string): DialogParts {
+function askParts(a: OwnerAsk, shown: { text: string; file?: string; note?: string }, payload: string, stateDir?: string): DialogParts {
   let tailFile: DialogParts["tailFile"];
   if (shown.file) tailFile = { path: shown.file, write: () => true };
   else if (stateDir) {
@@ -208,12 +210,12 @@ function askParts(a: OwnerAsk, shown: { text: string; file?: string }, payload: 
   // the note naming the trace file of a clipped line is the first tail line: the fit cuts the tail from its head, so the real end of the command stays and the marker names the file when the note goes
   const shownLines = shown.text.split("\n");
   const noteAt = shownLines.length - 1;
-  const note = shown.file && shownLines[noteAt].startsWith("... [the full text is in ") ? shownLines[noteAt] : undefined;
+  const note = shown.note !== undefined && shownLines[noteAt] === shown.note ? shown.note : undefined;
   const cmdLines = note ? [note, ...shownLines.slice(0, noteAt)] : shownLines;
   return { summary: [], facts: [], links: [], detail: ownerHeader(a).slice(1), tail: ["", ...cmdLines], answers: [], ...(tailFile ? { tailFile } : {}), what: "full command" };
 }
 
-async function dialog(d: OwnerDeps, title: string, signal: AbortSignal, a: OwnerAsk, shown: { text: string; file?: string }): Promise<OwnerAnswer> {
+async function dialog(d: OwnerDeps, title: string, signal: AbortSignal, a: OwnerAsk, shown: { text: string; file?: string; note?: string }): Promise<OwnerAnswer> {
   const { ui } = d;
   // the TUI draws the same title through the fitting selector (the options, their order and the preselection are the same); rpc and no `custom` keep `select`
   const choice = dialogStyle(ui as never, d.mode)
