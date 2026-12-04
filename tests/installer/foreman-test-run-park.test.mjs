@@ -197,3 +197,38 @@ test("two pollers dropping the same stale ticket print one drop line in total", 
   const lines = rs.map((r) => r.err).join("").match(/dropped a test-queue ticket: its run is gone/g) ?? [];
   assert.equal(lines.length, 1, rs.map((r) => r.err).join("---"));
 });
+
+test("with FOREMAN_OUT the wrapper writes a queue-wait marker at enqueue, sets acquired, and closes it at the end", async () => {
+  const dir = tmp();
+  const out = tmp();
+  const marks = () => (fs.existsSync(path.join(out, "test-queue")) ? fs.readdirSync(path.join(out, "test-queue")).filter((n) => n.endsWith(".json")) : []);
+  liveLock(dir);
+  const child = start(dir, "0", { FOREMAN_OUT: out });
+  const done = finish(child);
+  await until(() => marks().length === 1);
+  const open = JSON.parse(fs.readFileSync(path.join(out, "test-queue", marks()[0]), "utf8"));
+  assert.equal(open.acquired, null);
+  assert.equal(open.ended, null);
+  assert.equal(typeof open.enqueued, "number");
+  fs.rmSync(lockFile(dir), { force: true });
+  const r = await done;
+  assert.equal(r.code, 0, r.err);
+  const closed = JSON.parse(fs.readFileSync(path.join(out, "test-queue", marks()[0]), "utf8"));
+  assert.equal(closed.id, open.id);
+  assert.equal(typeof closed.acquired, "number");
+  assert.ok(closed.acquired >= closed.enqueued);
+  assert.equal(typeof closed.ended, "number");
+});
+
+test("a parked wait closes its marker without acquire", async () => {
+  const dir = tmp();
+  const out = tmp();
+  liveLock(dir);
+  const r = await finish(start(dir, "0", { ...LIMIT, FOREMAN_OUT: out }));
+  assert.equal(r.code, 75, r.err);
+  const names = fs.readdirSync(path.join(out, "test-queue")).filter((n) => n.endsWith(".json"));
+  assert.equal(names.length, 1);
+  const m = JSON.parse(fs.readFileSync(path.join(out, "test-queue", names[0]), "utf8"));
+  assert.equal(m.acquired, null);
+  assert.equal(typeof m.ended, "number");
+});
