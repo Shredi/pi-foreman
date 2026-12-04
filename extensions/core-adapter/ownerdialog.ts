@@ -106,6 +106,8 @@ export interface DialogParts {
   tailFile?: { path: string; write(): boolean };
   answers: string[];
   link?: string;
+  /** How many lines of `links` belong to the first link (the one the cut marker names). */
+  firstLinkLines?: number;
   /** What the cut marker calls the whole text: "full plan" (default) or e.g. "full text". */
   what?: string;
 }
@@ -128,6 +130,7 @@ export function ownerDialogParts(spec: DialogSpec, style: DialogStyle | null, wi
     // under a drawn (clickable) served link the dim line stays the file link of today; with no clickable link the served URL is the text to copy
     const shown = cleanDialogText(l.url && url && style?.links ? (fileLinkUrl(l, windows) ?? l.path) : (url ?? l.path));
     const label = cleanDialogText(l.label);
+    const start = out.length;
     out.push("");
     if (url && style?.links) {
       const link = hyperlink(cleanDialogText(l.text), url);
@@ -137,6 +140,7 @@ export function ownerDialogParts(spec: DialogSpec, style: DialogStyle | null, wi
       out.push(`  ${fg("muted", `${label}:`)}`);
       out.push(`  ${t ? fg("dim", shown) : shown}`);
     }
+    if (start === 0) parts.firstLinkLines = out.length;
   }
   if (spec.detail?.length) {
     parts.detail.push("");
@@ -164,29 +168,8 @@ const contentWidthOf = (width: number): number => Math.max(1, width - 2 * Math.m
 const rowsOfLine = (line: string, width: number): number => Math.max(1, wrapTextWithAnsi(line.replace(/\t/g, "   "), contentWidthOf(width)).length);
 const rowsOf = (lines: string[], width: number): number => lines.reduce((n, l) => n + rowsOfLine(l, width), 0);
 
-const isNonBlank = (l: string): boolean => l.trim() !== "";
-/** A block's title: a short line of its own, with no colon and no sentence end (ownerSummary's "Summary"). */
-const isHeadingLine = (l: string): boolean => {
-  const t = l.trim();
-  return t.length > 0 && t.length <= 40 && !/[:.!?;,]/.test(t);
-};
-
-/** The lines that fit `avail` rows: a cut block whose visible part would end with only its heading line drops that line, when real text can take its place. */
-function takeRows(lines: string[], avail: number, width: number): { lines: string[]; rows: number; full: number } {
-  const plain = takeRowsPlain(lines, avail, width);
-  if (plain.full >= lines.length) return plain;
-  const shown = plain.lines.filter(isNonBlank);
-  const h = lines.findIndex(isNonBlank);
-  if (shown.length !== 1 || h < 0 || shown[0] !== lines[h] || !isHeadingLine(lines[h])) return plain;
-  const next = lines.findIndex((l, i) => i > h && isNonBlank(l));
-  if (next < 0) return plain;
-  const rest = takeRowsPlain(lines.slice(next), avail, width);
-  if (!rest.lines.some(isNonBlank)) return plain;
-  return { lines: rest.lines, rows: rest.rows, full: next + rest.full };
-}
-
 /** The lines that fit `avail` rows, in order: whole lines, then the first wrapped rows of the line that does not fit; trailing blank lines dropped. */
-function takeRowsPlain(lines: string[], avail: number, width: number): { lines: string[]; rows: number; full: number } {
+function takeRows(lines: string[], avail: number, width: number): { lines: string[]; rows: number; full: number } {
   const kept: string[] = [];
   let used = 0;
   let full = 0;
@@ -249,8 +232,7 @@ function takeTailRows(lines: string[], avail: number, width: number): { lines: s
 /**
  * The body lines cut to the pane: `rows` is the pane height, `otherRows` everything else the dialog draws (selector chrome, option rows, hint,
  * the reserve for Pi's footer), `width` the render width. A body that fits comes back as it is. Else the cut order is: detail lines from the end,
- * then the summary, then the facts; the answers line stays. A cut without a tail drops the link block (the marker carries the first link's address);
- * a block whose visible part would be only its heading line gives that row to the text. One dim marker line
+ * then the summary, then the facts; the answers line stays. A cut without a tail drops the first link's block (the marker carries its address); further link blocks stay. One dim marker line
  * `… N more lines, full plan: <link>` (no link: `… N more lines`) says what was cut. In a pane too small even for those the body is the marker only
  * plus, for a body with a tail (a gate command), the last row of the tail: that floor is kept even when it costs the footer reserve.
  */
@@ -280,9 +262,10 @@ export function fitDialogBody(parts: DialogParts, opts: { rows: number; width: n
   // the widest the marker gets: the tail variant names the trace path
   const sizing = dim(`… ${all.length} earlier lines, ${what}: ${parts.tailFile?.path ?? parts.link ?? ""}`);
   const markerRows = rowsOfLine(sizing, width);
-  // a cut without a tail names the first link's address in the marker, so the link block goes and its rows go to the text
+  // a cut without a tail names the first link's address in the marker, so its block goes and its rows go to the text
   const dropLinks = parts.link !== undefined && !tailSrc.some((l) => l.trim());
-  const fixed = rowsOf([...(dropLinks ? [] : parts.links), ...parts.answers], width) + markerRows;
+  const links = dropLinks ? parts.links.slice(parts.firstLinkLines ?? 0) : parts.links;
+  const fixed = rowsOf([...links, ...parts.answers], width) + markerRows;
   if (budget < markerRows || fixed > budget) {
     // the floor: the marker is always shown, and a body with a tail keeps the last row of its last line (the end of a command) even when that costs the footer reserve
     if (!tailSrc.some((l) => l.trim())) return [marker(all.length, false)];
@@ -301,7 +284,7 @@ export function fitDialogBody(parts: DialogParts, opts: { rows: number; width: n
   const hiddenLines =
     parts.summary.length - summary.full + (parts.facts.length - facts.full) + (parts.detail.length - detail.full) + (tail.cut ? tailSrc.length - tail.full : 0);
   const hidden = Math.max(1, hiddenLines);
-  return [...summary.lines, ...facts.lines, ...(dropLinks ? [] : parts.links), ...detail.lines, marker(hidden, tail.cut), ...tail.lines, ...parts.answers];
+  return [...summary.lines, ...facts.lines, ...links, ...detail.lines, marker(hidden, tail.cut), ...tail.lines, ...parts.answers];
 }
 
 /** Rows kept free under the dialog for Pi's own footer (path line, stats line, an extension status line) and the status / widget rows around the editor slot. */

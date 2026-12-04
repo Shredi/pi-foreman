@@ -120,7 +120,7 @@ test("fitDialogBody: the marker counts source lines, not wrapped rows", () => {
   const out = fitDialogBody(parts, { rows: 25, width: 40, otherRows: 15 });
   const marker = out.find((l) => l.startsWith("… "))!;
   const hidden = Number(/\d+/.exec(marker)![0]);
-  const shownFull = out.filter((l) => /^ {2}x{37}/.test(l) || /^x/.test(l)).length;
+  const shownFull = out.filter((l) => /^ {2}x{37}/.test(l) || l.startsWith("x")).length;
   assert.ok(hidden >= 30 && hidden <= 40, marker);
   assert.ok(shownFull > 0 && hidden + Math.ceil(shownFull / 2) <= 40 + 1, `${hidden} hidden, ${shownFull} shown rows`);
 });
@@ -148,8 +148,7 @@ test("fitDialogBody: a tail is cut last and from its head; the marker names the 
 });
 
 test("the fit is live: a long body in a short pane is cut by the selector (fails if the description is not found)", async () => {
-  const { ask, parts } = ownerDialogParts(spec(), null, false);
-  const ui = {
+    const ui = {
     theme,
     custom: (factory: (...a: unknown[]) => never) =>
       new Promise((resolve) => {
@@ -160,7 +159,5 @@ test("the fit is live: a long body in a short pane is cut by the selector (fails
         resolve("approve");
       }),
   } as never;
-  void parts;
   assert.equal(await shapedSelect(ui, "tui", spec(), CHOICES), "approve");
-  void ask;
 });
