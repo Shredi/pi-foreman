@@ -50,7 +50,7 @@ test("session confirm: No refuses with owner_declined and spawns nothing", async
   const d = deps({ confirm: async () => false });
   const r = await runSessionCommand(d, "open demo b.md");
   assert.equal(r.ok, false);
-  assert.equal(r.text, "session open refused [owner_declined]: the owner declined to open session demo");
+  assert.equal(r.text, "session open refused [owner_declined]: the user declined to open session demo");
   assert.equal(d.spawned.length, 0);
   assert.equal(fs.existsSync(path.join(root, "agent")), false);
 });

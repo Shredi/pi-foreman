@@ -75,7 +75,7 @@ test("deny and stop blocks every later gated call until the next user prompt", a
   const r = await rig(t, [ESCALATE], { answers: ["deny and stop", "allow once"] });
   const res = await r.call("bash", CMD);
   assert.ok(res && res.block);
-  assert.match(String(res.reason), /stop and ask the owner/);
+  assert.match(String(res.reason), /stop and ask the user/);
   const next = await r.call("bash", { command: "git branch -D other-branch" });
   assert.ok(next && next.block);
   assert.equal(next.reason, res.reason);

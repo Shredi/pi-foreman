@@ -48,7 +48,7 @@ test("local child: nothing below the delay, one notice at it, nothing more an ho
   cb.tick();
   assert.equal(r.sent.length, 1);
   assert.equal(r.sent[0].wake, false, "information only: no turn");
-  assert.match(r.sent[0].text, /^Child session job has waited on its owner since 2026-11-13 08:00 UTC \(approval\)\. Information only/);
+  assert.match(r.sent[0].text, /^Child session job has waited on the user since 2026-11-13 08:00 UTC \(approval\)\. Information only/);
   for (let i = 0; i < 60; i++) {
     r.advance(MIN);
     r.owner("approval");
@@ -222,7 +222,7 @@ test("remote child: stored remoteLive + a fresh contact stamp sends one notice; 
   remote();
   cb.tick();
   assert.equal(r.sent.length, 1);
-  assert.match(r.sent[0].text, /^Child session job has waited on its owner since 2026-11-13 08:00 UTC \(dialog\)/);
+  assert.match(r.sent[0].text, /^Child session job has waited on the user since 2026-11-13 08:00 UTC \(dialog\)/);
   r.mk().tick();
   assert.equal(r.sent.length, 1, "a rebuilt module mid-episode sends no second notice");
   remote({ remoteLive: { state: "working", seenAt: new Date(r.at()).toISOString(), address: "box/t1" } });

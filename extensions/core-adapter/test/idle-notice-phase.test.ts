@@ -14,7 +14,7 @@ import { writeRegistry } from "../session.ts";
 const MIN = 60_000;
 const T0 = Date.parse("2026-11-18T08:00:00.000Z");
 const ASK = "waits for: its own plan review, then it goes on to build; nothing from you";
-const OWNER = "waits for: the owner's approval at its pane; nothing from you";
+const OWNER = "waits for: the user's approval at its pane; nothing from you";
 
 const tmp = () => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "idle-notice-")));
 const iso = (ms: number) => new Date(ms).toISOString();
@@ -49,7 +49,7 @@ test("planWait: open needs planPhase true; a file without the field is not open"
   r.round({});
   assert.deepEqual(planWait(r.handoff), { open: false, text: ASK });
   r.round({ planPhase: true, tier: "heavy" });
-  assert.equal(planWait(r.handoff).text, "waits for: its own plan review and the owner's approval at its pane; nothing from you");
+  assert.equal(planWait(r.handoff).text, "waits for: its own plan review and the user's approval at its pane; nothing from you");
   r.round({ planPhase: true, built: true });
   assert.equal(planWait(r.handoff).open, false, "built");
 });
@@ -139,7 +139,7 @@ test("at the plan with planPhase true: the plan notice as before, once, in the s
   r.advance(11 * MIN);
   r.live();
   r.cb.tick();
-  assert.deepEqual(r.sent, [{ text: planIdleText("job", 11 * MIN, "waits for: its own plan review and the owner's approval at its pane; nothing from you"), wake: false }]);
+  assert.deepEqual(r.sent, [{ text: planIdleText("job", 11 * MIN, "waits for: its own plan review and the user's approval at its pane; nothing from you"), wake: false }]);
   // new events, a busy stretch, idle again: the state is the same
   for (let i = 1; i <= 4; i++) {
     r.advance(15 * MIN);

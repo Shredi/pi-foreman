@@ -19,13 +19,13 @@ export interface SelfmodHit {
 const HITS = {
   "selfmod-project-settings": "this writes the project's .pi/settings.json, which changes how Pi and its extensions run",
   "selfmod-project-pi": "this writes the project's .pi/ directory outside .pi/scratch and .pi/tasks, which holds Pi's project configuration",
-  "selfmod-project-claude": "this writes the project's .claude/settings*.json or .mcp.json (or the .claude folder itself), which run commands as the owner",
+  "selfmod-project-claude": "this writes the project's .claude/settings*.json or .mcp.json (or the .claude folder itself), which run commands as the user",
   "selfmod-agent-settings": "this writes the Pi agent settings.json, which changes how Pi and its extensions run",
   "selfmod-state": "this writes pi-foreman session state, which other sessions and the foreman read as live data",
   "selfmod-session-dir": "this moves or removes the Pi session dir or one of its ancestors up to the agent sessions dir, which breaks the running session's file",
   "selfmod-identity": "this writes a handoff's live.json, parent or child file, the session identity files the adapter keeps",
   "selfmod-agent-harness": "this writes a harness folder or file of the Pi agent dir (extensions, npm, agents, intercom, claude-config, foreman.json, claude-bridge.json), which changes what Pi loads and runs",
-  "selfmod-user-config": "this writes the user's git config or Claude folder (~/.gitconfig, ~/.config/git, $XDG_CONFIG_HOME/git, ~/.claude), which change how git and Claude run commands as the owner",
+  "selfmod-user-config": "this writes the user's git config or Claude folder (~/.gitconfig, ~/.config/git, $XDG_CONFIG_HOME/git, ~/.claude), which change how git and Claude run commands as the user",
   "selfmod-agent-dir": "this removes or renames the Pi agent dir, the folder that holds it, or its pi-foreman folder, which breaks every running session",
   "selfmod-state-read": "this reads pi-foreman session state of other sessions, which a child does not read",
 } as const;

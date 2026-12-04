@@ -642,7 +642,7 @@ export function incompleteBlock(i: HsIncomplete): string {
 /** A `[high-stakes]` launch: the first refusal in the order unset, single, resume, done, early; null when it may go ahead. */
 export function launchRefusal(i: HsLaunchInput): { reason: HsLaunchReason; text: string } | null {
   const refuse = (reason: HsLaunchReason, why: string): { reason: HsLaunchReason; text: string } => ({ reason, text: `pi-foreman: launch refused [${reason}]: ${why}` });
-  if (!i.model) return refuse("high_stakes_unset", "no high-stakes model is set (ceremony.highStakes.model); the owner sets it, launch the normal reviewer instead.");
+  if (!i.model) return refuse("high_stakes_unset", "no high-stakes model is set (ceremony.highStakes.model); the user sets it, launch the normal reviewer instead.");
   if (!i.single) return refuse("high_stakes_single", `a high-stakes review is launched alone: one reviewer, no tasks or chain.`);
   if (i.resume) return resumeRefusal();
   if (i.running || used(i.state, i.root)) return refuse("high_stakes_done", "the high-stakes passes of this checkout are used up (one ran and passed, two ran, or one is still running).");

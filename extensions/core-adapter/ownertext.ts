@@ -237,5 +237,5 @@ export function questionHint(input: unknown, prefix: string): string | null {
     for (const o of q?.options ?? []) if (typeof o?.description === "string") texts.push(o.description);
   }
   const hits = jargonHits(texts.join("\n"), 4);
-  return hits.length ? `pi-foreman: the question text reads like jargon (${hits.join(" ")}). The owner reads it cold: write it as owner text (plain, no jargon): say what is decided and why, no paths, identifiers or ids, recommended option first with a one-line consequence.` : null;
+  return hits.length ? `pi-foreman: the question text reads like jargon (${hits.join(" ")}). The user reads it cold: write it as owner text (plain, no jargon): say what is decided and why, no paths, identifiers or ids, recommended option first with a one-line consequence.` : null;
 }

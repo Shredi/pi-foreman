@@ -36,7 +36,7 @@ KEYS = ("event", "width", "reasons", "level", "decision", "toolFamily", "wakeKin
 DEFERRED = (
     "pressure critical (load): launch deferred; you will be woken when it drops. "
     'If this launch cannot wait, relaunch it with the top-level key pressureOverride: "<why it cannot wait>"; '
-    "the owner approves or declines it in a dialog. Do not retry it unchanged."
+    "the user approves or declines it in a dialog. Do not retry it unchanged."
 )
 
 

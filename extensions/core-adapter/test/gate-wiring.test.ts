@@ -143,7 +143,7 @@ test("no UI: a judge-first call the judge sends to the owner, and an ask-kind fl
   const r = await rig(t, [V("owner", null)], { hasUI: false });
   const res = await r.call("bash", { command: DANGER });
   assert.equal(res?.block, true);
-  assert.match(String(res?.reason), /nobody is at this session \(no pane\)\. The owner is absent/);
+  assert.match(String(res?.reason), /nobody is at this session \(no pane\)\. The user is absent/);
   assert.equal(r.asked.length, 0);
   const f = await r.call("bash", { command: OPAQUE_ASK });
   assert.match(String(f?.reason), /nobody is at this session/);

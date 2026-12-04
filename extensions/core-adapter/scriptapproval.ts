@@ -351,9 +351,9 @@ export function beginRun(state: ScriptState, kind: ScriptRunAction, o: ScriptOpt
   const p = state.proposal;
   if (!p) return refuse("script_pending", "there is no proposal; call propose first.");
   expire(p, now);
-  if (p.status === "pending") return refuse("script_pending", `${p.rel} is not approved yet; the owner decides in the dialog of propose.`);
-  if (p.status === "rejected") return refuse("script_pending", `the owner rejected ${p.rel}; nothing runs.`);
-  if (p.status === "revise") return refuse("script_pending", `the owner asked for a revision of ${p.rel}; change it and propose it again.`);
+  if (p.status === "pending") return refuse("script_pending", `${p.rel} is not approved yet; the user decides in the dialog of propose.`);
+  if (p.status === "rejected") return refuse("script_pending", `the user rejected ${p.rel}; nothing runs.`);
+  if (p.status === "revise") return refuse("script_pending", `the user asked for a revision of ${p.rel}; change it and propose it again.`);
   if (p.status === "consumed") return refuse("script_consumed", `the approval of ${p.rel} is used up (one real run with exit 0, or ${SCRIPT_MAX_ATTEMPTS} real attempts); propose it again.`);
   if (p.status === "expired") return refuse("script_expired", `the approval of ${p.rel} is older than 60 minutes; propose it again.`);
   if (!p.approvedBytes || !p.approvedHash || !p.runBytes || !p.runHash) return refuse("script_pending", `${p.rel} is not approved yet.`);

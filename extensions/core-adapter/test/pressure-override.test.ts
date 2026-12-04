@@ -257,7 +257,7 @@ test("No: deferred, the wait starts, declined is traced and the refusal names th
   await a.assistant(["c1"], () => input);
   const d = await a.launch("c1", input);
   assert.equal(d?.block, true);
-  assert.equal(d?.reason, `${BASE} (the owner did not approve this launch; do not ask again unless the owner says so)`);
+  assert.equal(d?.reason, `${BASE} (the user did not approve this launch; do not ask again unless the user says so)`);
   assert.deepEqual(ov(a), ["declined"]);
   assert.equal(waitStarts(a), 1);
   assert.equal(events(a, "launch_deferred").length, 1);
@@ -273,7 +273,7 @@ for (const [name, setup] of [["undefined", async () => undefined], ["a thrown di
     await a.assistant(["c1"], () => input);
     const d = await a.launch("c1", input);
     assert.equal(d?.block, true);
-    assert.match(d?.reason ?? "", /the owner did not approve this launch/);
+    assert.match(d?.reason ?? "", /the user did not approve this launch/);
     assert.deepEqual(ov(a), ["dismissed"]);
     assert.equal(waitStarts(a), 1);
   });
@@ -301,7 +301,7 @@ for (const [name, mode, hasUI] of [["no UI", "tui", false], ["print mode", "prin
     const input = worker(1, { [FIELD]: "urgent" });
     await a.assistant(["c1"], () => input);
     const d = await a.launch("c1", input);
-    assert.equal(d?.reason, `${BASE} (${FIELD}: no owner can answer at this pane, so no approval is possible; wait)`);
+    assert.equal(d?.reason, `${BASE} (${FIELD}: no user can answer at this pane, so no approval is possible; wait)`);
     assert.deepEqual(a.dialogs, []);
     assert.deepEqual(ov(a), ["unavailable:no_ui"]);
     assert.equal(waitStarts(a), 1);
@@ -377,7 +377,7 @@ test("after a No a request is declined_recently without a dialog; an extension i
   await a.assistant(["c1"], mk);
   await a.launch("c1", mk());
   const d = await a.launch("c2", mk());
-  assert.equal(d?.reason, `${BASE} (${FIELD}: the owner declined or dismissed an approval; do not ask again until the owner writes)`);
+  assert.equal(d?.reason, `${BASE} (${FIELD}: the user declined or dismissed an approval; do not ask again until the user writes)`);
   assert.equal(a.dialogs.length, 1);
   await a.typed("extension");
   await a.launch("c3", mk());
@@ -422,12 +422,12 @@ test("refusal text without the field: first sentence unchanged, hint by availabi
   };
   a.setLevel("critical", ["load"]);
   const available = `${BASE}. ${overrideHint("ok", "single")}`;
-  assert.equal(available, `${BASE}. If this launch cannot wait, relaunch it with the top-level key pressureOverride: "<why it cannot wait>"; the owner approves or declines it in a dialog. Do not retry it unchanged.`);
+  assert.equal(available, `${BASE}. If this launch cannot wait, relaunch it with the top-level key pressureOverride: "<why it cannot wait>"; the user approves or declines it in a dialog. Do not retry it unchanged.`);
   assert.equal(await text("c1", worker(1)), available);
-  assert.equal(await text("c2", { tasks: [worker(1), worker(2)] }), `${BASE}. If one of these launches cannot wait, launch it alone with pressureOverride: "<why>"; the owner approves or declines it in a dialog.`);
-  assert.equal(await text("c3", { action: "resume", id: "run-1", message: "go" }), `${BASE}. A resume cannot get an owner approval; wait.`);
+  assert.equal(await text("c2", { tasks: [worker(1), worker(2)] }), `${BASE}. If one of these launches cannot wait, launch it alone with pressureOverride: "<why>"; the user approves or declines it in a dialog.`);
+  assert.equal(await text("c3", { action: "resume", id: "run-1", message: "go" }), `${BASE}. A resume cannot get an approval from the user; wait.`);
   a.setLevel("critical", ["disk"]);
-  assert.equal(await text("c4", worker(2)), "pressure critical (disk): launch deferred; you will be woken when it drops. The cause is memory or disk; an owner approval cannot help; wait.");
+  assert.equal(await text("c4", worker(2)), "pressure critical (disk): launch deferred; you will be woken when it drops. The cause is memory or disk; an approval from the user cannot help; wait.");
 });
 
 test("the refusal without a UI says no owner can approve", async (t) => {
@@ -435,7 +435,7 @@ test("the refusal without a UI says no owner can approve", async (t) => {
   a.setLevel("critical", ["load"]);
   t.mock.timers.enable(TIMERS);
   await a.assistant(["c1"], () => worker(1));
-  assert.equal((await a.launch("c1", worker(1)))?.reason, `${BASE}. No owner can approve it at this pane; wait.`);
+  assert.equal((await a.launch("c1", worker(1)))?.reason, `${BASE}. No user can approve it at this pane; wait.`);
 });
 
 test("the relaunch JSON of the wait and of the high queue never carries the field", async (t) => {
