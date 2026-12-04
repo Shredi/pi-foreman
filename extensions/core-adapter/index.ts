@@ -85,7 +85,7 @@ import { RUN_END_EVENTS, SUPERVISOR_TOOL, SupervisorWindow, roleToolsFrom } from
 import { branchMergedFact, branchMove, chainHint, runShellWriteGuard, shellWriteGuardPayload, shellWriteVerdict } from "./shellwriteguard.ts";
 import { childRoleIds, roleLaunchBlock, roleModelBlock } from "./roles.ts";
 import { BRIDGE_PROVIDER, BridgeIsolation, bridgeAuthNotice, providersLine, isolationDir, isolationDoctor, isolationOn, loadOrderNotice, PROJECT_BRIDGE_FIX, PROJECT_CLAUDE_FIX, projectBridgeConfigRisks, projectClaudeRisks } from "./bridgeiso.ts";
-import { applyLaunchModels, applyLaunchTimeouts, childCallLimitSeconds, roleModelsOf, roleTimeoutMs, rowModelOf, splitLevel, STRENGTHS } from "./launchmodel.ts";
+import { activeLimitOf, applyActiveLimit, applyLaunchModels, applyLaunchTimeouts, childCallLimitSeconds, roleModelsOf, roleTimeoutMs, rowModelOf, splitLevel, STRENGTHS } from "./launchmodel.ts";
 import { hubWorkflowDriftLines } from "./hubdrift.ts";
 import { userPromptOf } from "./review.ts";
 import { git, resolveDiffBase, ReviewFacts, setFactMergeBase } from "./diffscan.ts";
@@ -96,6 +96,7 @@ import type { RoleResolution } from "./roles.ts";
 import { recordNodePath } from "./nodepath.ts";
 import { buildGuardEnv, msysEnv, patchShellEnv, piAgentDir } from "./env.ts";
 import { patchChildGitEnv, stripChildCdEnv, stripChildIntercomEnv } from "./childenv.ts";
+import { activeLimiter } from "./activelimit.ts";
 import { boundLaunchId, childCopySources, ChildScratch, finishScratch, launchScratch, OUT_ENV, resumeScratch, SCRATCH_ENV, scratchRoot, storeBrief, sweepKept, sweepOldScratch, sweepScratch, wtScratchBase } from "./childscratch.ts";
 import type { ScratchWt } from "./childscratch.ts";
 import { panelChecksLine } from "./panelchecks.ts";
@@ -1038,6 +1039,10 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   if (process.env.PI_SUBAGENT_CHILD === "1" && launchBinding?.scratch) process.env[SCRATCH_ENV] = launchBinding.scratch;
   if (process.env.PI_SUBAGENT_CHILD === "1" && launchBinding?.out) process.env[OUT_ENV] = launchBinding.out;
   if (process.env.PI_SUBAGENT_CHILD === "1" && launchBinding?.callLimitSeconds) process.env[CALL_LIMIT_ENV] = String(launchBinding.callLimitSeconds);
+  // Active-time limit (activelimit.ts): a builder/reviewer child refuses every tool call once its run time minus its test-queue wait passes the limit.
+  const activeLimit = process.env.PI_SUBAGENT_CHILD === "1" && launchBinding?.activeLimitSeconds && launchBinding.out
+    ? activeLimiter({ out: launchBinding.out, limitMs: launchBinding.activeLimitSeconds * 1000, startMs: Date.now() - process.uptime() * 1000 })
+    : undefined;
   /** A child's write roots of this kind: its scratch dir first, then its kept output dir (`$FOREMAN_OUT`). */
   const childScratchDirs = launchBinding?.scratch ? [launchBinding.scratch, ...(launchBinding.out ? [launchBinding.out] : [])] : [];
   // a worktree child gets the foreman's checkout in its env
@@ -4378,6 +4383,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     const via = gview.toolName !== event.toolName ? { via: gview.toolName } : {};
     const stoppedMsg = gs?.isChild ? repeatStopped.get(gs.id) : undefined;
     if (stoppedMsg) return { block: true as const, reason: stoppedMsg };
+    const overLimit = gs?.isChild ? activeLimit?.((r) => gs?.trace?.emit(r)) : undefined;
+    if (overLimit) return { block: true as const, reason: overLimit };
     // Role tool denial (roledeny.ts) and MCP scope (mcpscope.ts, r68) only block and run before the gate, so a refusal never becomes an ask or a review answer:
     // a child's tool matching roles.<role>.denyTools, or an mcp__ call outside roles.<role>.mcp (and the launch's mcp, codemode inner calls included).
     if (process.env.PI_SUBAGENT_CHILD === "1") {
@@ -5584,6 +5591,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         notices = [...launched.notices.map((n) => n.text), ...switchedLines, ...equalLines, ...topLines, ...cappedLines, ...handoffLines];
         const clamp = applyLaunchTimeouts(input, get(s.config.config, "roles"), get(s.config.config, "ceremony.childTimeoutSeconds"), get(s.config.config, "ceremony.launchTimeoutCapMinutes"));
         if (clamp) s.trace?.emit({ event: "launch_timeout", ...clamp, reason: "cap" });
+        applyActiveLimit(input, get(s.config.config, "ceremony.launchTimeoutCapMinutes"));
       }
       const pc = payloadCtx(s, ctx);
       // safety.preBash.hooks (prebash.ts): user-configured hooks before a bash call; a hook error is traced and ignored unless safety.preBash.strict
@@ -6842,6 +6850,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     if (flags?.install) b.install = true;
     const callLimit = childCallLimitSeconds(role, get(s.config.config, "ceremony.childTimeoutSeconds"), { seconds: get(s.config.config, "ceremony.childBashTimeoutSeconds"), max: get(s.config.config, "ceremony.childBashTimeoutMaxSeconds") });
     if (callLimit !== undefined) b.callLimitSeconds = callLimit;
+    const activeLimit = activeLimitOf(input);
+    if (activeLimit !== undefined) b.activeLimitSeconds = Math.ceil(activeLimit / 1000);
     if (flags?.highStakes) b.highStakes = true; // the child's ledger tool marks nothing, item V included
     if (!s.isChild && REVIEW_ROLES.includes(role)) {
       // the record folder of the verdict tool, whatever gate.childAsk or the pane say (verdict.ts)

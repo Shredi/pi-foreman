@@ -67,6 +67,8 @@ export interface LaunchBinding {
   highStakes?: true;
   /** Builder and reviewer: seconds a child tool call may take (launchmodel.ts childCallLimitSeconds); the child exports it as FOREMAN_CALL_LIMIT_SECONDS. */
   callLimitSeconds?: number;
+  /** Single builder/reviewer launch: seconds of active time (run time minus test-queue wait) the child may use; the child's tool calls are refused past it (activelimit.ts). */
+  activeLimitSeconds?: number;
   /** The parent-owned ask dir (childask.ts) where the child's gate writes `ask.md` for a policy ask; absent = the child cannot ask. */
   askDir?: string;
   /** Why the launch has no ask dir: the parent's `gate.childAsk` is `deny`, or the parent has no pane; absent = unknown. */
@@ -292,7 +294,7 @@ export function readBinding(env: Env): LaunchBinding | null {
     const workDir = str(b.workDir);
     const items = Array.isArray(b.items) ? b.items.map(itemId).filter((x): x is number | "V" => x !== null) : null;
     const mcp = b.mcp === undefined ? {} : { mcp: Array.isArray(b.mcp) && b.mcp.every((x) => typeof x === "string") ? (b.mcp as string[]) : [] }; // malformed fails closed
-    return { foremanSession, workspace: str(b.workspace) ?? "", role, launchId, kind, model: str(b.model), ...limit, ...(scratch && path.isAbsolute(scratch) ? { scratch } : {}), ...(scratch && out && path.isAbsolute(scratch) && path.isAbsolute(out) ? { out } : {}), ...(askDir && path.isAbsolute(askDir) ? { askDir } : {}), ...(noAsk ? { noAsk } : {}), ...(verdictDir && path.isAbsolute(verdictDir) ? { verdictDir } : {}), ...(items ? { items } : {}), ...(workDir && path.isAbsolute(workDir) ? { workDir } : {}), ...(pos(b.parts) && (b.parts as number) <= 20 ? { parts: b.parts as number } : {}), ...(handoffDir && (path.isAbsolute(handoffDir) || path.win32.isAbsolute(handoffDir)) ? { handoffDir } : {}), ...(b.retro === true ? { retro: true } : {}), ...mcp, ...(pos(b.reads) ? { reads: b.reads as number } : {}), ...(b.install === true ? { install: true as const } : {}), ...(b.worktree === true ? { worktree: true as const } : {}), ...(b.highStakes === true ? { highStakes: true as const } : {}), ...(pos(b.callLimitSeconds) ? { callLimitSeconds: b.callLimitSeconds as number } : {}) };
+    return { foremanSession, workspace: str(b.workspace) ?? "", role, launchId, kind, model: str(b.model), ...limit, ...(scratch && path.isAbsolute(scratch) ? { scratch } : {}), ...(scratch && out && path.isAbsolute(scratch) && path.isAbsolute(out) ? { out } : {}), ...(askDir && path.isAbsolute(askDir) ? { askDir } : {}), ...(noAsk ? { noAsk } : {}), ...(verdictDir && path.isAbsolute(verdictDir) ? { verdictDir } : {}), ...(items ? { items } : {}), ...(workDir && path.isAbsolute(workDir) ? { workDir } : {}), ...(pos(b.parts) && (b.parts as number) <= 20 ? { parts: b.parts as number } : {}), ...(handoffDir && (path.isAbsolute(handoffDir) || path.win32.isAbsolute(handoffDir)) ? { handoffDir } : {}), ...(b.retro === true ? { retro: true } : {}), ...mcp, ...(pos(b.reads) ? { reads: b.reads as number } : {}), ...(b.install === true ? { install: true as const } : {}), ...(b.worktree === true ? { worktree: true as const } : {}), ...(b.highStakes === true ? { highStakes: true as const } : {}), ...(pos(b.callLimitSeconds) ? { callLimitSeconds: b.callLimitSeconds as number } : {}), ...(pos(b.activeLimitSeconds) ? { activeLimitSeconds: b.activeLimitSeconds as number } : {}) };
   } catch {
     return null;
   }

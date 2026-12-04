@@ -87,6 +87,8 @@ const OPTIONS_WITH_VALUE = new Set(["--import", "--require", "-r", "--loader", "
 const POLL_MS = 250;
 const ORPHAN_EXIT = 125;
 const TICKET_STALE_MS = 30_000;
+/** How often a waiting run refreshes its queue-wait marker (the reader treats a marker not touched for 90 s as dead). */
+const MARKER_TOUCH_MS = 20_000;
 /** A parked ticket (a waiter that returned before its call limit) keeps its place this long; a re-run of the same command claims it. */
 const PARKED_STALE_MS = 120_000;
 const CALL_MARGIN_MIN_S = 60;
@@ -1451,8 +1453,28 @@ async function main(rawArgv, env = process.env) {
     }
   }
   let acquiredAt = lockDisabled(env) ? started : undefined; // epoch ms the lock was taken; with the lock off the enqueue time
+  // The queue-wait marker $FOREMAN_OUT/test-queue/<id>.json {id, pid, enqueued, acquired, ended}: the child's harness reads it so the
+  // time waited here does not count against the child's run limit. Written only for a run that really queues; errors never change the run.
+  const queueMarker = env.FOREMAN_OUT && !lockDisabled(env) ? path.join(env.FOREMAN_OUT, "test-queue", `${id}.json`) : undefined;
+  let markerEnded = null;
+  const writeMarker = () => {
+    if (!queueMarker) return;
+    try {
+      fs.mkdirSync(path.dirname(queueMarker), { recursive: true });
+      const tmp = path.join(path.dirname(queueMarker), `.${id}.tmp`);
+      fs.writeFileSync(tmp, JSON.stringify({ id, pid: process.pid, enqueued: started, acquired: acquiredAt ?? null, ended: markerEnded }));
+      fs.renameSync(tmp, queueMarker);
+    } catch {}
+  };
+  writeMarker();
+  // a fresh mtime tells the reader the wait is still live
+  const markerTouch = queueMarker ? setInterval(writeMarker, MARKER_TOUCH_MS) : undefined;
+  markerTouch?.unref();
   process.on("exit", (exitCode) => {
     const ended = Date.now();
+    clearInterval(markerTouch);
+    markerEnded = ended;
+    writeMarker();
     if (runRoot) {
       const left = leftovers(runRoot);
       if (left.length) process.stderr.write(`test-run: ${left.length} temp entries left by this run: ${left.slice(0, 5).join(", ")}\n`);
@@ -1565,6 +1587,8 @@ async function main(rawArgv, env = process.env) {
   }
   for (const [s, h] of waitSignals) process.off(s, h);
   acquiredAt ??= Date.now();
+  clearInterval(markerTouch);
+  writeMarker();
   record.state = "running";
   writeRecord();
   const countDir = argv[0] === "--exec" ? undefined : fs.mkdtempSync(path.join(runRoot ?? os.tmpdir(), "pf-spawn-count-"));

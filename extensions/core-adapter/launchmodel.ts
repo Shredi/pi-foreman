@@ -220,6 +220,25 @@ export function applyLaunchTimeouts(input: Json, configRoles: unknown, childTime
   return clamp;
 }
 
+const activeLimits = new WeakMap<object, number>();
+
+/**
+ * A single builder/reviewer launch: its run limit (the `timeoutMs` written by applyLaunchTimeouts) counts active time only, checked
+ * inside the child (activelimit.ts), so the written pi-subagents deadline becomes the cap as the hard safety net. Records the limit
+ * for `activeLimitOf`; tasks/chain launches and other roles stay as they are.
+ */
+export function applyActiveLimit(input: Json, capMinutes?: unknown): void {
+  if (!isObj(input) || isActionCall(input) || input.tasks !== undefined || input.chain !== undefined) return;
+  if (typeof input.agent !== "string" || !CHILD_TIMEOUT_ROLES.includes(input.agent) || !posInt(input.timeoutMs)) return;
+  activeLimits.set(input, input.timeoutMs);
+  input.timeoutMs = Math.max(input.timeoutMs, launchTimeoutCapMs(capMinutes));
+}
+
+/** The active-time limit in ms `applyActiveLimit` took from this launch input, if any. */
+export function activeLimitOf(input: object): number | undefined {
+  return activeLimits.get(input);
+}
+
 /**
  * D96: a value only in `options.timeoutMs` / `options.toolTimeoutMs` moves to the top level (a numeric string is converted),
  * so the adapter's own top-level value is not a duplicate that pi-subagents refuses. Both places set, a non-numeric value
