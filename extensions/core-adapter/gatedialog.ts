@@ -128,8 +128,13 @@ function clipLine(line: string): { text: string; cut: boolean } {
 /** The command as the title shows it: all of it up to SHOW_ALL_LINES lines, else head, an omission line and tail; a line over LINE_MAX_CHARS is clipped. When anything is cut and a stateDir is set, the full text goes to a trace file the display names; a failed write leaves the cap without the file. */
 export function commandDisplay(payload: string, stateDir?: string): { text: string; file?: string } {
   // trailing newlines / whitespace-only lines are not command: they must not push the last real line into the omitted middle (a whitespace-only payload stays as it is)
-  const trimmedPayload = payload.replace(/(\n[ \t\r]*)+$/, "");
-  const all = (trimmedPayload.trim() === "" ? payload : trimmedPayload).split("\n");
+  // (linear: a regex over a long run of blank lines is quadratic)
+  const rawLines = payload.split("\n");
+  const blankLine = (l: string): boolean => { for (let i = 0; i < l.length; i++) if (l[i] !== " " && l[i] !== "\t" && l[i] !== "\r") return false; return true; };
+  let end = rawLines.length;
+  while (end > 1 && blankLine(rawLines[end - 1])) end--;
+  const trimmedLines = rawLines.slice(0, end);
+  const all = trimmedLines.join("\n").trim() === "" ? rawLines : trimmedLines;
   const linesCut = all.length > SHOW_ALL_LINES;
   const kept = linesCut ? [...all.slice(0, HEAD_LINES), ...all.slice(-TAIL_LINES)] : all;
   const clipped = kept.map(clipLine);

@@ -148,3 +148,17 @@ test("a command ending in newlines or a blank line keeps its last real line in t
     }
   }
 });
+
+test("commandDisplay trims a huge run of blank lines in linear time and keeps the last line", async () => {
+  const { commandDisplay } = await import("../gatedialog.ts");
+  const a = "echo start\n" + "\n \n".repeat(50000) + "ls";
+  let t = Date.now();
+  const ra = commandDisplay(a);
+  assert.ok(Date.now() - t < 1000);
+  assert.ok(ra.text.split("\n").at(-1) === "ls");
+  const b = "echo start\n" + "\n".repeat(50000) + "rm -rf /tmp/X\n";
+  t = Date.now();
+  const rb = commandDisplay(b);
+  assert.ok(Date.now() - t < 1000);
+  assert.ok(rb.text.split("\n").at(-1) === "rm -rf /tmp/X");
+});
