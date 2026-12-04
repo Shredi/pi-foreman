@@ -61,7 +61,7 @@ test("gateEvaluate: node -e x -e \"$C\" runs code the harness cannot read", { sk
 
 const ASK = JSON.stringify({ verdict: "owner", class: "data-loss", reason: "cannot tell" });
 const registry = (reply = ASK) => ({ find: () => ({ id: "m" }), getProviderAuthStatus: () => ({ configured: false }), complete: async () => ({ content: [{ type: "text", text: reply }], stopReason: "stop", usage: { input: 1, output: 1 } }) });
-const config = { gate: { askTimeoutMs: 600000 }, presence: { enabled: false }, providers: { fake: { review: { model: "m" }, roles: Object.fromEntries(["explorer", "builder", "reviewer"].map((r) => [r, { model: `fake/${r}` }])) } } };
+const config = { gate: { unclassified: "allow", askTimeoutMs: 600000 }, presence: { enabled: false }, providers: { fake: { review: { model: "m" }, roles: Object.fromEntries(["explorer", "builder", "reviewer"].map((r) => [r, { model: `fake/${r}` }])) } } };
 
 for (const role of ["reviewer", "builder"]) {
   test(`caller path (${role}): the revision shapes are not run, the controls run`, { skip: posixOnly }, async (t) => {

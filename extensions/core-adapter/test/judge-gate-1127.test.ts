@@ -6,7 +6,7 @@ import { r11Rig } from "./_r11rig.ts";
 import { judgeRequestText, judgeSystemPrompt, type JudgeCall } from "../classifier.ts";
 
 const CLEAR = JSON.stringify({ verdict: "clear", reason: "ok" });
-const config = { providers: { fake: { roles: { review: { model: "m" } } } }, presence: { enabled: false } };
+const config = { providers: { fake: { roles: { review: { model: "m" } } } }, presence: { enabled: false }, gate: { unclassified: "allow" } };
 
 async function rig(t: Parameters<typeof r11Rig>[0], child: boolean) {
   const calls: string[] = [];

@@ -4466,6 +4466,13 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     try {
       if (gateStopped.has(gs.id)) return denied("user-stop", "dialog", STOP_TEXT);
       const base = { kind, role, tool: gview.toolName, input: gview.input, payload, segments: out.segments, roots, allowed, denied };
+      // a line nothing else names (`gate.unclassified: judge`) must not reach the judge, or the shell-write refusal, ahead of a later guard's own refusal: the payload check and the self-ruling guard are deterministic
+      if (out.danger?.name === "danger-unclassified") {
+        const bad = isShellTool(gview.toolName) ? guardPayloadBlock(gview.toolName, gview.input) : undefined;
+        if (bad) return { block: true as const, reason: bad };
+        const rb = selfRulingBlock(event.toolName, gview, ctx);
+        if (rb) return rb;
+      }
       // the foreman's shell-write refusal is deterministic: it comes before any dialog or classifier, so an owner is never asked about a write that is refused anyway
       if (((r && "ask" in r) || out.danger) && (gview.toolName === "bash" || gview.toolName === "powershell" || gview.toolName === ADDON_BG_TOOL)) {
         const shellWrite = await shellWriteBlock(ctx, gview.toolName === "powershell" ? "powershell" : "bash", gview.input as Record<string, unknown>);
@@ -4583,6 +4590,18 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       return { block: true as const, reason };
     }
   };
+
+  /** The self-ruling guard: a session never writes its own parent's ruling file (ruling.ts). Deterministic, so it also runs ahead of the judge for a line nothing else names (the gate handler). */
+  function selfRulingBlock(toolName: string, gv: { toolName: string; input: unknown }, ctx: ExtensionContext): { block: true; reason: string } | undefined {
+    const rs = sessionFor(ctx);
+    // the path of write and edit as the tool reads it (`@`, `~`, `file://`)
+    const rin = gv.input as Record<string, unknown>;
+    const rpath = (gv.toolName === "write" || gv.toolName === "edit") && typeof rin?.path === "string" ? toolPath(rin.path, ctx.cwd, os.homedir(), platform) : null;
+    const why = rs && selfRulingRefusal(gv.toolName, rpath !== null ? { ...rin, path: rpath } : rin, ctx.cwd, childDirsOf(rs), platform);
+    if (!why) return undefined;
+    rs.trace?.emit({ event: "guard", guard: "self_ruling", toolFamily: toolName, decision: "blocked", ...denyFields(`self_ruling: ${why}`, toolName, gv.input, rs.isChild ? rs.usage.line.role : "foreman", [PKG_ROOT, ctx.cwd]) });
+    return repeatedDeny(rs, ctx, why) ?? { block: true, reason: `pi-foreman: ${why}.` };
+  }
 
   /** What the dialog step needs of one gated call (index.ts tool_call). */
   interface DialogCall {
@@ -4859,15 +4878,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     }
     // A session never writes a ruling file in a handoff dir where it is the child (ruling.ts): a literal path is refused here.
     {
-      const rs = sessionFor(ctx);
-      // the path of write and edit as the tool reads it (`@`, `~`, `file://`)
-      const rin = gv.input as Record<string, unknown>;
-      const rpath = (gv.toolName === "write" || gv.toolName === "edit") && typeof rin?.path === "string" ? toolPath(rin.path, ctx.cwd, os.homedir(), platform) : null;
-      const why = rs && selfRulingRefusal(gv.toolName, rpath !== null ? { ...rin, path: rpath } : rin, ctx.cwd, childDirsOf(rs), platform);
-      if (why) {
-        rs.trace?.emit({ event: "guard", guard: "self_ruling", toolFamily: event.toolName, decision: "blocked", ...denyFields(`self_ruling: ${why}`, event.toolName, event.input, rs.isChild ? rs.usage.line.role : "foreman", [PKG_ROOT, ctx.cwd]) });
-        return repeatedDeny(rs, ctx, why) ?? { block: true, reason: `pi-foreman: ${why}.` };
-      }
+      const rb = selfRulingBlock(event.toolName, gv, ctx);
+      if (rb) return rb;
     }
     // D181: the stamp of a ledger is taken before a full read runs (a change during the read leaves the stamp older, so a later write is refused).
     if (event.toolName === "read") {

@@ -25,7 +25,7 @@ const env: FloorEnv = { cwd: "/w", home: "/h", agentDir: "/h/.pi/agent", writeRo
 const parse = (line: string) => parseShell(line, { cwd: "/w", env: { FOREMAN_SCRATCH: "/s" } });
 const hit = (line: string) => unknownTargetDelete(line, parseShell(line, { cwd: "/w", env: { FOREMAN_SCRATCH: "/s" } }), env);
 
-const config = { providers: { fake: { roles: { review: { model: "m" } } } }, presence: { enabled: false } };
+const config = { providers: { fake: { roles: { review: { model: "m" } } } }, presence: { enabled: false }, gate: { unclassified: "allow" } };
 async function rig(t: Parameters<typeof r11Rig>[0], child: boolean) {
   const calls: string[] = [];
   const registry = {

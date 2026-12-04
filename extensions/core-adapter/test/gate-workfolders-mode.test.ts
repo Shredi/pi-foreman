@@ -32,8 +32,13 @@ test("a write and a shell write into a work folder run with no dialog, whichever
   for (const mode of ["auto", "read"] as const) {
     const r = await rig(t, mode);
     assert.equal(await r.call("write", w("a.txt")), undefined, mode);
-    assert.equal(await r.call("bash", { command: `touch ${fw}/x` }), undefined, mode);
-    assert.equal(await r.call("bash", { command: `echo x > ${fw}/notes.txt` }), undefined, mode);
+    // `gate.unclassified` ships as judge: an `auto` folder's shell write is the folder rule's and runs with no judge call; a `read` folder's is not, so it reaches the judge
+    // (no judge model in this rig: refused with a reason, nobody is asked)
+    for (const command of [`touch ${fw}/x`, `echo x > ${fw}/notes.txt`]) {
+      const res = await r.call("bash", { command });
+      if (mode === "auto") assert.equal(res, undefined, `${mode}: ${command}`);
+      else assert.match(String(res?.reason), /no permission judge model/, `${mode}: ${command}`);
+    }
     assert.deepEqual(r.titles, [], mode);
   }
 });

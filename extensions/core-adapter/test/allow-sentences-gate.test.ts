@@ -9,7 +9,7 @@ import { allowHash } from "../permconfig.ts";
 import { RIG_PERMISSIONS, gateOutcome, r11Rig } from "./_r11rig.ts";
 
 const SENTENCE = "Restarting services on host.example.net is fine when the task asks for it.";
-const config = { providers: { fake: { review: { model: "m" }, roles: { explorer: { model: "fake/e" }, builder: { model: "fake/b" }, reviewer: { model: "fake/r" } } } }, presence: { enabled: false } };
+const config = { providers: { fake: { review: { model: "m" }, roles: { explorer: { model: "fake/e" }, builder: { model: "fake/b" }, reviewer: { model: "fake/r" } } } }, presence: { enabled: false }, gate: { unclassified: "allow" } };
 
 function judge(reply: string) {
   const prompts: { system: string; text: string }[] = [];

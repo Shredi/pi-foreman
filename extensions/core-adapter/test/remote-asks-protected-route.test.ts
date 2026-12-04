@@ -65,7 +65,7 @@ async function rig(t: T, o: Opts = {}) {
     if (askDir) fs.rmSync(askDir, { recursive: true, force: true });
   });
   const roles = ["explorer", "builder", "reviewer"];
-  const config = { providers: { fake: { review: { model: "m" }, roles: Object.fromEntries(roles.map((r) => [r, { model: `fake/${r}` }])) } }, presence: { enabled: false }, gate: { ...(o.mode ? { protected: { check: o.mode } } : {}) } };
+  const config = { providers: { fake: { review: { model: "m" }, roles: Object.fromEntries(roles.map((r) => [r, { model: `fake/${r}` }])) } }, presence: { enabled: false }, gate: { unclassified: "allow", ...(o.mode ? { protected: { check: o.mode } } : {}) } };
   const r = await r11Rig(t, {}, { ctx: { modelRegistry: registry, ...(o.hasUI !== undefined ? { hasUI: o.hasUI } : {}), [RIG_PERMISSIONS]: PERMS }, config, child: isChild });
   const asked = (): boolean => !!askDir && fs.existsSync(path.join(askDir, "ask.md"));
   /** The call, the owner question answered with a deny when one is raised; the result and whether it was asked. */

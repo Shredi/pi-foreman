@@ -40,3 +40,13 @@ for (const [name, line] of Object.entries(LINES)) {
     assert.equal(allow(line, "builder"), "silent", line);
   });
 }
+
+// `tree` writes a file with -o, also bundled into short options (`-ao FILE`), before or after the operand, or as --output
+for (const line of ["tree -ao /opt/outside/t.txt", "tree . -o /opt/outside/t.txt", "tree -ao /opt/outside/t.txt .", "tree --output=/opt/outside/t.txt .", "tree --output /opt/outside/t.txt ."]) {
+  test(`${line}: the judge sees a tree that writes a file`, { skip: posixOnly }, () => {
+    assert.equal(shipped(line, "builder"), "judge", line);
+  });
+}
+test("a plain tree listing stays silent", { skip: posixOnly }, () => {
+  assert.equal(shipped("tree -a", "builder"), "silent");
+});

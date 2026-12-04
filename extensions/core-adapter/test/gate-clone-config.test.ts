@@ -70,7 +70,7 @@ for (const kind of ["main", "child"] as const) {
       delete process.env.FOREMAN_CHECKOUT;
       const modelRegistry = { find: () => ({ id: "m" }), getProviderAuthStatus: () => ({ configured: false }), complete: async () => ({ content: [{ type: "text", text: verdictText(verdict) }], stopReason: "stop", usage: { input: 1, output: 1 } }) };
       const ui = { notify: () => undefined, confirm: async () => false, select: async () => "approve", setStatus: () => undefined, setWidget: () => undefined };
-      const config = { presence: { enabled: false }, providers: { fake: { review: { model: "m" }, roles: Object.fromEntries(ROLES.map((r) => [r, { model: `fake/${r}` }])) } } };
+      const config = { presence: { enabled: false }, gate: { unclassified: "allow" }, providers: { fake: { review: { model: "m" }, roles: Object.fromEntries(ROLES.map((r) => [r, { model: `fake/${r}` }])) } } };
       const c = await r11Rig(t, {}, { ctx: { modelRegistry, ui }, config, child: kind === "child" });
       const g = (...a: string[]) => execFileSync("git", ["-C", c.project, "-c", "user.name=p", "-c", "user.email=p@x", ...a], { stdio: "ignore" });
       g("init", "-q", "-b", "feature");

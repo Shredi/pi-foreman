@@ -81,7 +81,7 @@ for (const role of ["builder", "reviewer"] as const) {
     const verdict = JSON.stringify({ verdict: "clear", reason: "stub" });
     const modelRegistry = { find: () => ({ id: "m" }), getProviderAuthStatus: () => ({ configured: false }), complete: async () => { classifier++; return { content: [{ type: "text", text: verdict }], stopReason: "stop", usage: { input: 1, output: 1 } }; } };
     const ui = { notify: () => undefined, confirm: async () => false, select: async () => "approve", setStatus: () => undefined, setWidget: () => undefined };
-    const config = { presence: { enabled: false }, providers: { fake: { review: { model: "m" }, roles: Object.fromEntries(["explorer", "builder", "reviewer"].map((r) => [r, { model: `fake/${r}` }])) } } };
+    const config = { presence: { enabled: false }, gate: { unclassified: "allow" }, providers: { fake: { review: { model: "m" }, roles: Object.fromEntries(["explorer", "builder", "reviewer"].map((r) => [r, { model: `fake/${r}` }])) } } };
     const c = await r11Rig(t, {}, { ctx: { modelRegistry, ui }, config, child: true });
     const keepBefore = classifier;
     // the rig's handler has no FOREMAN_OUT binding, so the $FOREMAN_OUT line is pinned at gate level only

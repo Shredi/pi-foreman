@@ -100,6 +100,7 @@ export function effectCtxOf(c: Pick<DefaultCtx, "roots" | "platform" | "cwd">): 
   ec.root = r.worktree;
   ec.noTmp = r.child || !r.tmpAccess;
   ec.child = r.child;
+  if (!r.child) ec.workflowDir = (c.platform === "win32" ? path.win32 : path.posix).join(r.worktree, ".workflow");
   if (!ec.noTmp && c.platform === "win32") ec.tmpWrite = r.tmp;
   if (r.realpath) {
     const real = r.realpath;
@@ -146,17 +147,17 @@ function inAutoFolder(env: DangerEnv, w: string, cwd: string): boolean {
 }
 
 /** The mode step's relaxation: a path tool whose operands all lie in one `auto` work folder, or a shell call the folders make a built-in default. Foreman only. */
-export function folderRelaxes(call: DangerCall, env: DangerEnv): boolean {
+export function folderRelaxes(call: DangerCall, env: DangerEnv, redirects = false): boolean {
   if (env.roots.child) return false;
   if (PATH_TOOL_NAMES.has(call.tool)) return inOneAutoFolder(call.tool, call.input, env.cwd, env.roots, env.platform);
-  return call.tool !== "powershell" && BASH_TOOL_NAMES.has(call.tool) && folderShellRelaxes(call, env);
+  return call.tool !== "powershell" && BASH_TOOL_NAMES.has(call.tool) && folderShellRelaxes(call, env, redirects);
 }
 
-/** A shell call the work folders relax: every live segment is a built-in default with the folders as extra write roots, and one writes into an `auto` folder. */
-export function folderShellRelaxes(c: DangerCall, env: DangerEnv): boolean {
+/** A shell call the work folders relax: every live segment is a built-in default with the folders as extra write roots, and one writes into an `auto` folder. `redirects` counts a `>` into the folder as that write too (the gate's unclassified fallback; the relaxation of a danger hit leaves redirects as danger). */
+export function folderShellRelaxes(c: DangerCall, env: DangerEnv, redirects = false): boolean {
   const fa = folderAware(c, env);
   if (!fa) return false;
-  return (c.segments ?? []).some((s) => s.opaque === null && s.program !== "" && writeTargets(s).some((w) => !SINK.has(w) && !nullDevice(env.platform, w) && s.cwd !== null && inAutoFolder(env, w, s.cwd)));
+  return (c.segments ?? []).some((s) => s.opaque === null && s.program !== "" && [...writeTargets(s), ...(redirects ? s.redirects.filter((r) => r.op !== "<" && r.op !== "dup").map((r) => r.target) : [])].some((w) => !SINK.has(w) && !nullDevice(env.platform, w) && s.cwd !== null && inAutoFolder(env, w, s.cwd)));
 }
 
 const NAME = /^[A-Za-z0-9._/-]+$/;

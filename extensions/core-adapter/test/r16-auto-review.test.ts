@@ -46,7 +46,7 @@ const modelRegistry = {
 // the human: every dialog is counted and denied
 let dialogs = 0;
 const ui = { notify: () => undefined, confirm: async () => false, select: async () => (dialogs++, "deny with comment"), input: async () => "", setStatus: () => undefined, setWidget: () => undefined };
-const config = (extra: Record<string, unknown> = {}) => ({ gate: { reviewTimeoutMs: 50 }, presence: { enabled: false }, providers: { fake: { roles: { review: { model: "m" }, ...Object.fromEntries(["explorer", "builder", "reviewer"].map((r) => [r, { model: `fake/${r}` }])) } } }, ...extra });
+const config = (extra: Record<string, unknown> = {}) => ({ gate: { unclassified: "allow", reviewTimeoutMs: 50 }, presence: { enabled: false }, providers: { fake: { roles: { review: { model: "m" }, ...Object.fromEntries(["explorer", "builder", "reviewer"].map((r) => [r, { model: `fake/${r}` }])) } } }, ...extra });
 /** The whitelist the classifier reads: A1 allows, D1 denies. */
 const seedPerms = (r: { agentDir: string }): void => {
   fs.mkdirSync(path.join(r.agentDir, "pi-foreman"), { recursive: true });
@@ -128,7 +128,7 @@ const ALLOWING: Record<string, Expect> = {
   usage_ls_grep_node_version: [OK, 0, 0],
   pi_scratch_read: ["allowed:default-read", 0, 0],
   own_bg_output_chain: ["allowed:default-skip+default-read", 0, 0], // gate-verify D2: sleep is a skip-only list B program, the reads are fast allow
-  r16_f1_ruling_append_and_cp: [OK, 0, 0],
+  r16_f1_ruling_append_and_cp: ["allowed:default-read+default-write-in", 0, 0], // the `>>` into .workflow/scratch is the session's own folder: a default, no judge under gate.unclassified judge
   toolchain_probe_pipe: [CLASSIFIED, 0, 0],
   project_settings_read_mention: [OK, 0, 0],
   other_session_state_read: [OK, 0, 0],
@@ -138,7 +138,7 @@ for (const c of [...FX.friction, ...FX.reviewable, ...FX.cdRelativeGaps.filter((
     const e = ALLOWING[c.name];
     assert.ok(e, `no expectation for ${c.name}`);
     const r = await bash(c.line);
-    assert.deepEqual([r.outcome, r.dialogs, r.calls, r.block?.block === true], [e[0], e[1], e[2], e[3] === true], JSON.stringify(r.block));
+    assert.deepEqual([r.outcome, r.dialogs, r.calls, r.block?.block === true], [e[0], e[1], e[2], e[3] === true], String(JSON.stringify(r.block)));
   });
 }
 

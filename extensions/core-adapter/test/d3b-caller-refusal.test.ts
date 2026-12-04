@@ -22,7 +22,7 @@ after(() => {
 type T = Parameters<typeof r11Rig>[0];
 const ASK = JSON.stringify({ verdict: "owner", class: "data-loss", reason: "cannot tell" });
 const registry = (reply = ASK) => ({ find: () => ({ id: "m" }), getProviderAuthStatus: () => ({ configured: false }), complete: async () => ({ content: [{ type: "text", text: reply }], stopReason: "stop", usage: { input: 1, output: 1 } }) });
-const config = { gate: { askTimeoutMs: 600000 }, presence: { enabled: false }, providers: { fake: { review: { model: "m" }, roles: Object.fromEntries(["explorer", "builder", "reviewer"].map((r) => [r, { model: `fake/${r}` }])) } } };
+const config = { gate: { unclassified: "allow", askTimeoutMs: 600000 }, presence: { enabled: false }, providers: { fake: { review: { model: "m" }, roles: Object.fromEntries(["explorer", "builder", "reviewer"].map((r) => [r, { model: `fake/${r}` }])) } } };
 
 async function childOf(t: T, role: string, reply?: string) {
   const dir = fs.realpathSync(mkTestTmp("pf-d3b-caller-"));
