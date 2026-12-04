@@ -1,7 +1,7 @@
 // The gate's synchronous decision (r79 item 3). Pipeline: parse -> floors -> selfmod -> protected targets -> built-in allows -> the judge-first list;
 // index.ts adds the judge, the dialog and the log for what is left. A floor of kind `deny` blocks; a floor of kind `ask` (opaque-text word match) and a
 // self-modification rule go to the owner; a floor of kind `judge` and a judge-first list entry (defaults.ts JUDGE_FIRST) go to the judge first, and
-// a call nothing names runs. Shell, path and payload tools all pass through here. A handler failure denies (fail-safe).
+// a call nothing names is left to index.ts, which sends it to the judge under `gate.unclassified: judge` (the default) and runs it under `allow`. Shell, path and payload tools all pass through here. A handler failure denies (fail-safe).
 import { execFileSync } from "node:child_process";
 import * as os from "node:os";
 import { JUDGE_FIRST, OWN_TOOLS, braceWriteTargets, createsPullRequest, dangerMatch, mergesPullRequest, effectCtxOf, folderOwnsUnclassified, gitOutputWords, gitPlainSegment, gitWriteForm, outsideTarget, segmentDefault, shellWriteTargets, toolDefault, unresolvedShellWriteWords, writesIntoCheckout, writesOutside } from "./defaults.ts";
