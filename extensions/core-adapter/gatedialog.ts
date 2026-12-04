@@ -8,6 +8,8 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { PresenceLike, WaitTimers } from "./presencewait.ts";
+import { customSelect, dialogStyle } from "./ownerdialog.ts";
+import type { DialogParts } from "./ownerdialog.ts";
 
 export const DIALOG_OPTIONS = ["allow once", "deny with comment", "deny and stop"] as const;
 export type DialogOption = (typeof DIALOG_OPTIONS)[number];
@@ -52,10 +54,15 @@ export interface OwnerUI {
   select(title: string, options: string[], opts?: { signal?: AbortSignal }): Promise<string | undefined>;
   input(title: string, placeholder?: string, opts?: { signal?: AbortSignal }): Promise<string | undefined>;
   notify(message: string, type?: "info" | "warning" | "error"): void;
+  /** Present in Pi's own ui; with `theme` and mode `tui` the dialog is drawn through it, fitted to the pane. */
+  custom?: unknown;
+  theme?: unknown;
 }
 
 export interface OwnerDeps {
   ui: OwnerUI;
+  /** Pi's run mode (`ctx.mode`): only `tui` draws the dialog through `ui.custom`; else (rpc, none) the plain `select`. */
+  mode?: string;
   presence?: PresenceLike;
   /** `presence.enabled`; false skips the probe and the watchdog. */
   presenceEnabled?: boolean;
@@ -88,6 +95,28 @@ function nextTraceN(dir: string): number {
   return n + 1;
 }
 
+/** The next free trace file path of the state dir. */
+const nextTraceFile = (dir: string): string => path.join(dir, `gate-ask-${nextTraceN(dir)}.txt`);
+
+/** Write the full text to `file` (created exclusively; a name taken meanwhile moves to the next number); its path, or undefined when the write failed. */
+function writeTrace(payload: string, stateDir: string, file: string): string | undefined {
+  try {
+    fs.mkdirSync(stateDir, { recursive: true });
+    let target = file;
+    for (let tries = 0; ; tries++) {
+      try {
+        fs.writeFileSync(target, payload, { encoding: "utf8", mode: 0o600, flag: "wx" });
+        return target;
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code !== "EEXIST" || tries >= 1000) throw e;
+        target = nextTraceFile(stateDir);
+      }
+    }
+  } catch {
+    return undefined;
+  }
+}
+
 /** A line over LINE_MAX_CHARS shown as its first LINE_HEAD_CHARS and last LINE_TAIL_CHARS characters around the count of what is hidden. */
 function clipLine(line: string): { text: string; cut: boolean } {
   const chars = Array.from(line);
@@ -97,43 +126,46 @@ function clipLine(line: string): { text: string; cut: boolean } {
 }
 
 /** The command as the title shows it: all of it up to SHOW_ALL_LINES lines, else head, an omission line and tail; a line over LINE_MAX_CHARS is clipped. When anything is cut and a stateDir is set, the full text goes to a trace file the display names; a failed write leaves the cap without the file. */
-export function commandDisplay(payload: string, stateDir?: string): { text: string; file?: string } {
-  const all = payload.split("\n");
+export function commandDisplay(payload: string, stateDir?: string): { text: string; file?: string; note?: string } {
+  // trailing newlines / whitespace-only lines are not command: they must not push the last real line into the omitted middle (a whitespace-only payload stays as it is)
+  // (linear: a regex over a long run of blank lines is quadratic)
+  const rawLines = payload.split("\n");
+  const blankLine = (l: string): boolean => { for (let i = 0; i < l.length; i++) if (l[i] !== " " && l[i] !== "\t" && l[i] !== "\r") return false; return true; };
+  let end = rawLines.length;
+  while (end > 1 && blankLine(rawLines[end - 1])) end--;
+  const trimmedLines = rawLines.slice(0, end);
+  const all = trimmedLines.join("\n").trim() === "" ? rawLines : trimmedLines;
   const linesCut = all.length > SHOW_ALL_LINES;
   const kept = linesCut ? [...all.slice(0, HEAD_LINES), ...all.slice(-TAIL_LINES)] : all;
   const clipped = kept.map(clipLine);
   const charsCut = clipped.some((l) => l.cut);
   if (!linesCut && !charsCut) return { text: printable(payload) };
-  let file: string | undefined;
-  if (stateDir) {
-    try {
-      fs.mkdirSync(stateDir, { recursive: true });
-      file = path.join(stateDir, `gate-ask-${nextTraceN(stateDir)}.txt`);
-      fs.writeFileSync(file, payload, { encoding: "utf8", mode: 0o600 });
-    } catch {
-      file = undefined;
-    }
-  }
+  const file = stateDir ? writeTrace(payload, stateDir, nextTraceFile(stateDir)) : undefined;
   const lines = clipped.map((l) => l.text);
+  let note: string | undefined;
   if (linesCut) {
     const omitted = all.length - HEAD_LINES - TAIL_LINES;
     lines.splice(HEAD_LINES, 0, file ? `... [${omitted} lines omitted; the full text is in ${file}]` : `... [${omitted} lines omitted]`);
   } else if (file) {
-    lines.push(`... [the full text is in ${file}]`);
+    note = `... [the full text is in ${file}]`;
+    lines.push(note);
   }
-  return { text: printable(lines.join("\n")), file };
+  return { text: printable(lines.join("\n")), file, ...(note ? { note: printable(note) } : {}) };
 }
 
-export function ownerTitle(a: OwnerAsk, command: string): string {
+/** The lines above the command: the question line first. */
+function ownerHeader(a: OwnerAsk): string[] {
   return [
     `pi-foreman: ${a.tool} asks`,
     ...(a.child ? [`from the ${a.child.role} (run ${a.child.run})`] : []),
     `cause: ${printable(a.cause)}`,
     ...(a.classifierReason ? [`classifier: ${printable(a.classifierReason)}`] : []),
     `cwd: ${printable(a.cwd)}`,
-    "",
-    command,
-  ].join("\n");
+  ];
+}
+
+export function ownerTitle(a: OwnerAsk, command: string): string {
+  return [...ownerHeader(a), "", command].join("\n");
 }
 
 export const DIALOG_ABORTED_TEXT = "pi-foreman: the permission dialog was closed without an answer (the call was aborted or the session ended).";
@@ -148,16 +180,47 @@ export async function askOwner(a: OwnerAsk, d: OwnerDeps): Promise<OwnerAnswer> 
   const follow = (): void => own.abort();
   d.signal?.addEventListener("abort", follow, { once: true });
   try {
-    const value = await dialog(d, title, own.signal);
+    const value = await dialog(d, title, own.signal, a, shown);
     return own.signal.aborted ? aborted : value;
   } finally {
     d.signal?.removeEventListener("abort", follow);
   }
 }
 
-async function dialog(d: OwnerDeps, title: string, signal: AbortSignal): Promise<OwnerAnswer> {
+/** The title as the selector's blocks: the lines above the command are the detail (cut first, from their end); the command is the tail (cut last, from its head, so its end stays). A cut command is in a trace file: the one of commandDisplay, else one written when the fit hides a line. */
+function askParts(a: OwnerAsk, shown: { text: string; file?: string; note?: string }, payload: string, stateDir?: string): DialogParts {
+  let tailFile: DialogParts["tailFile"];
+  if (shown.file) tailFile = { path: shown.file, write: () => true };
+  else if (stateDir) {
+    // the path is named when the file is written (a number taken by a concurrent ask is skipped)
+    const tf: { path: string; write(): boolean } = {
+      path: nextTraceFile(stateDir),
+      write: () => {
+        if (done === undefined) {
+          const w = writeTrace(payload, stateDir, tf.path);
+          if (w) tf.path = w;
+          done = w !== undefined;
+        }
+        return done;
+      },
+    };
+    let done: boolean | undefined;
+    tailFile = tf;
+  }
+  // the note naming the trace file of a clipped line is the first tail line: the fit cuts the tail from its head, so the real end of the command stays and the marker names the file when the note goes
+  const shownLines = shown.text.split("\n");
+  const noteAt = shownLines.length - 1;
+  const note = shown.note !== undefined && shownLines[noteAt] === shown.note ? shown.note : undefined;
+  const cmdLines = note ? [note, ...shownLines.slice(0, noteAt)] : shownLines;
+  return { summary: [], facts: [], links: [], detail: ownerHeader(a).slice(1), tail: ["", ...cmdLines], answers: [], ...(tailFile ? { tailFile } : {}), what: "full command" };
+}
+
+async function dialog(d: OwnerDeps, title: string, signal: AbortSignal, a: OwnerAsk, shown: { text: string; file?: string; note?: string }): Promise<OwnerAnswer> {
   const { ui } = d;
-  const choice = await ui.select(title, [...DIALOG_OPTIONS], { signal });
+  // the TUI draws the same title through the fitting selector (the options, their order and the preselection are the same); rpc and no `custom` keep `select`
+  const choice = dialogStyle(ui as never, d.mode)
+    ? await customSelect(ui as never, ownerHeader(a)[0], askParts(a, shown, a.payload, d.stateDir), [...DIALOG_OPTIONS], "question", signal)
+    : await ui.select(title, [...DIALOG_OPTIONS], { signal });
   if (choice === "allow once") return { allow: true, how: "once", notes: [] };
   if (choice === "deny with comment") {
     const typed = (await ui.input("pi-foreman: reason for the deny (shown to the agent)", "", { signal })) ?? "";
