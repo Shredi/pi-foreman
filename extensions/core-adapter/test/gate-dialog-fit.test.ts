@@ -208,6 +208,10 @@ test("every pane height 1..40 at widths 40, 80, 100: the real end of the command
 test("a command whose real last line looks like the trace note stays the last command row", async () => {
   const lastLine = "... [the full text is in /x]; rm -rf /tmp/DANGER-TAIL";
   const payload = [...Array.from({ length: 14 }, (_, i) => `echo row-${i}`), lastLine].join("\n");
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gate-fit-"));
   for (const width of [40, 80, 100]) {
     for (let rows = 1; rows <= 40; rows++) {
       let out: string[] = [];
@@ -223,7 +227,7 @@ test("a command whose real last line looks like the trace note stays the last co
             comp.handleInput("\x1b");
           }),
       };
-      await askOwner({ ...ask, payload }, { ui: ui as never, mode: "tui" });
+      await askOwner({ ...ask, payload }, { ui: ui as never, mode: "tui", stateDir: dir });
       const flat = out.join("\n").replace(/\s*\n\s*/g, "");
       const tag = `w${width} h${rows}:\n${out.join("\n")}`;
       if (!DIALOG_OPTIONS.every((o) => flat.includes(o))) continue;
@@ -234,4 +238,5 @@ test("a command whose real last line looks like the trace note stays the last co
       assert.ok(!/echo row-\d+/.test(flat.slice(at)), `a command row follows the last line ${tag}`);
     }
   }
+  fs.rmSync(dir, { recursive: true, force: true });
 });
