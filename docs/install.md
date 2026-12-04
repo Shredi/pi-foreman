@@ -54,8 +54,8 @@ meta-package pattern Pi's docs prescribe). The manifest is the `pi` key of `pack
 load only after the project is trusted; headless runs need `pi --approve` (`-a`).
 
 **`pi-intercom` is a fork pin.** `package.json` and `packages.lock.json` pin it as
-`git+https://github.com/Shredi/pi-intercom.git#<sha>` (the explicit https form, so `npm ci` needs no SSH key), the `hc-transport-2` branch, which is upstream `pi-intercom` main at 4b387e8 (unreleased, not a tag) plus two commits: a
-`crossMachine.transport: "hc"` option that sends `name@machine` messages through `hc exec` instead of SSH, and an optional boolean `noWake` in the extension outbox request that delivers the message without starting a turn in an idle receiver (pi-foreman sends the merge notice and the `foreman:closed` ack that way; an older pin drops the field and the notices wake as before). Upstream has
+`git+https://github.com/Shredi/pi-intercom.git#<sha>` (the explicit https form, so `npm ci` needs no SSH key), the `nowake-outbox` branch, which is upstream `pi-intercom` main at 4b387e8 (unreleased, not a tag) plus three commits: a
+`crossMachine.transport: "hc"` option that sends `name@machine` messages through `hc exec` instead of SSH, and an optional boolean `noWake` in the extension outbox request that delivers the message without starting a turn in an idle receiver (pi-foreman sends the merge notice and the `foreman:closed` ack that way; an older pin drops the field and the notices wake as before), and a per-machine relay command `crossMachine.machines.<name>.remoteArgv` that a send uses before the single `crossMachine.remoteArgv` (an older pin ignores it). Upstream has
 no such transport yet. `/foreman update-check` prints `pi-intercom: fork pin, see docs/install.md` for it and Renovate is
 switched off for it. To take an upstream update: watch upstream, rebase or port the commit onto the new upstream main or tag in a new
 branch, push it to the fork and run the fork's tests, then set the new commit in both files together (the two specs must be identical) and run `npm install`. pi-foreman
@@ -332,13 +332,13 @@ These run in a terminal. `foreman` is not on `PATH` after a package install: use
 <name> unknown (valid: ...)`), `INFO profile deviations: <id> is <state>, profile says <state>; ...` (or `none`), and `WARN
 safety relaxations on: <ids>` whenever a relaxation is on, with or without a profile.
 
-With `crossMachine.transport: "hc"` it also starts the pi-intercom relay on each connected `hc machine ls` machine and prints `OK intercom relay on <machine>` or `FAIL intercom relay on <machine>: <detail>; set crossMachine.remoteArgv ...` ([Intercom between machines](sessions.md#intercom-between-machines)).
+With `crossMachine.transport: "hc"` it also starts the pi-intercom relay on each connected `hc machine ls` machine and prints `OK intercom relay on <machine>` or `FAIL intercom relay on <machine>: <detail>; set crossMachine.machines.<machine>.remoteArgv ...` (the per-machine entry is checked first, then `crossMachine.remoteArgv`) ([Intercom between machines](sessions.md#intercom-between-machines)).
 
 The shell form `foreman doctor` prints the same lines (see [Checks inside Pi](#checks-inside-pi)).
 
 ### Intercom between machines
 
-`foreman setup --intercom-hc [--machine-name <name>] [--remote-argv-word <word>]...` also writes `<agent dir>/intercom/relay.mjs` and `relay-argv.json` (the command that starts the pi-intercom relay on this machine), prints it as `Other machines reach this machine with: "remoteArgv": [...]`, and sets `crossMachine.remoteArgv` to it when none is set (right for peers with the same OS and install paths; `--remote-argv-word` replaces it). Mixed-OS peers need a hand-set value. Settings per side, examples for Linux with Windows and macOS with Linux, and the test commands: [sessions](sessions.md#intercom-between-machines).
+`foreman setup --intercom-hc [--machine-name <name>] [--remote-argv-word <word>]... [--peer <name>]` also writes `<agent dir>/intercom/relay.mjs` and `relay-argv.json` (the command that starts the pi-intercom relay on this machine), prints it as `Other machines reach this machine with: "remoteArgv": [...]`, and sets `crossMachine.remoteArgv` to it when none is set (right for peers with the same OS and install paths; `--remote-argv-word` replaces it; with `--peer <name>` the words go to `crossMachine.machines.<name>.remoteArgv` instead, the entry for that one machine). `foreman machine setup <name>` sets both sides' entries, so mixed-OS peers need no hand-set value. Settings per side, examples for Linux with Windows and macOS with Linux, and the test commands: [sessions](sessions.md#intercom-between-machines).
 
 ## What setup writes
 

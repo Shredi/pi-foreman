@@ -16,7 +16,7 @@ test("a failed hc send gets one appended hint line; a local or successful one is
   const failed = await fire({ action: "send", to: "w@<machine>", message: "x" }, { error: true, crossMachine: false });
   assert.equal(failed?.content?.length, 2);
   assert.deepEqual(failed?.content?.[0], original[0]);
-  assert.match(failed?.content?.[1].text ?? "", /^pi-foreman: check crossMachine\.remoteArgv in .*config\.json for machine <machine>; run foreman doctor$/);
+  assert.match(failed?.content?.[1].text ?? "", /^pi-foreman: check crossMachine\.machines\.<machine>\.remoteArgv \(fallback crossMachine\.remoteArgv\) in .*config\.json; run foreman doctor$/);
   const local = await fire({ action: "send", to: "w", message: "x" }, { error: true, crossMachine: false });
   assert.equal(local?.content, undefined);
   const sent = await fire({ action: "send", to: "w@<machine>", message: "x" }, { delivered: true, crossMachine: true });

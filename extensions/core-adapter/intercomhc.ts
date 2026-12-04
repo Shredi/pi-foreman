@@ -22,6 +22,19 @@ export function remoteArgvProblem(value: unknown): string | undefined {
   return undefined;
 }
 
+/** pi-intercom's load rule for crossMachine.machines: the whole config is rejected on the first bad entry. The first problem, or undefined. */
+export function machinesProblem(value: unknown): string | undefined {
+  if (!isObj(value)) return "crossMachine.machines must be an object";
+  for (const [name, entry] of Object.entries(value)) {
+    if (name === "__proto__" || name === "constructor" || name === "prototype") return `crossMachine.machines name ${JSON.stringify(name)} is reserved`;
+    if (!name.trim() || name.includes("@")) return `crossMachine.machines name ${JSON.stringify(name)} must be non-empty and must not contain "@"`;
+    if (!isObj(entry)) return `crossMachine.machines.${name} must be an object`;
+    const bad = remoteArgvProblem(entry.remoteArgv);
+    if (bad) return `crossMachine.machines.${name}.remoteArgv ${bad}`;
+  }
+  return undefined;
+}
+
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 const oneLine = (s: string): string => s.replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 300);
 const b64 = (v: unknown): string => (typeof v === "string" ? Buffer.from(v, "base64").toString("utf8") : "");
@@ -69,7 +82,8 @@ function verdictOf(r: SpawnResult): Verdict {
 }
 
 /**
- * Doctor lines for the hc transport: nothing unless <agentDir>/intercom/config.json has crossMachine.transport "hc". One start test
+ * Doctor lines: the crossMachine.machines check runs for any transport; the relay check only when <agentDir>/intercom/config.json has
+ * crossMachine.transport "hc". One start test
  * per connected machine (hc state "connected" or "up", not this machine, at most 8), all at once, each ending within about 8 s.
  */
 export async function intercomHcDoctor(agentDir: string, env: NodeJS.ProcessEnv, spawner: Spawner): Promise<string[]> {
@@ -81,13 +95,18 @@ export async function intercomHcDoctor(agentDir: string, env: NodeJS.ProcessEnv,
     return [];
   }
   const cm = isObj(cfg) && isObj(cfg.crossMachine) ? cfg.crossMachine : null;
-  if (!cm || cm.transport !== "hc") return [];
+  if (!cm) return [];
+  if (Object.prototype.hasOwnProperty.call(cm, "machines")) {
+    const bad = machinesProblem(cm.machines);
+    if (bad) return [`FAIL ${bad} in ${file}: pi-intercom rejects the whole config, so no send works — fix: remove or correct that entry (\`foreman machine setup <name>\` writes a valid one)`];
+  }
+  if (cm.transport !== "hc") return [];
   const configured = cm.remoteArgv;
   if (configured !== undefined) {
     const bad = remoteArgvProblem(configured);
     if (bad) return [`FAIL crossMachine.remoteArgv in ${file} is not usable: ${bad} — fix: set it to the value \`foreman setup --intercom-hc\` prints on the other machine`];
   }
-  const argv = (configured as string[] | undefined) ?? DEFAULT_ARGV;
+  const perMachine = isObj(cm.machines) ? cm.machines : {};
   const hcBin = env.HC_BIN?.trim() || (typeof cm.hcBin === "string" && cm.hcBin.trim() ? cm.hcBin.trim() : "hc");
   const ls = await spawner(hcBin, ["machine", "ls", "--json"], { timeoutMs: LIST_TIMEOUT_MS });
   let rows: unknown[] | null = null;
@@ -103,15 +122,19 @@ export async function intercomHcDoctor(agentDir: string, env: NodeJS.ProcessEnv,
     const why = ls.error ? oneLine(ls.error.message) : ls.timedOut ? "no answer in time" : oneLine(ls.stderr) || `exit ${ls.code}`;
     return [`WARN intercom over hc: \`${hcBin} machine ls --json\` failed (${why}); the relay start test is skipped`];
   }
-  const own = typeof cm.machineName === "string" ? cm.machineName : "";
-  const names = rows.flatMap((r) => (isObj(r) && typeof r.name === "string" && r.name && (r.state === "connected" || r.state === "up") && r.name !== own ? [r.name] : []));
+  const self = typeof cm.machineName === "string" ? cm.machineName : "";
+  const names = rows.flatMap((r) => (isObj(r) && typeof r.name === "string" && r.name && (r.state === "connected" || r.state === "up") && r.name !== self ? [r.name] : []));
   const tested = names.slice(0, MAX_MACHINES);
   const lines = await Promise.all(tested.map(async (name) => {
+    // The per-machine entry (crossMachine.machines.<name>.remoteArgv) first, then the single value, then the plain program name.
+    const entry = Object.prototype.hasOwnProperty.call(perMachine, name) ? perMachine[name] : undefined;
+    const own = isObj(entry) ? entry.remoteArgv : undefined;
+    const argv = (own as string[] | undefined) ?? (configured as string[] | undefined) ?? DEFAULT_ARGV;
     const r = await spawner(hcBin, ["exec", "--on", name, "--timeout", String(HC_EXEC_TIMEOUT_S), "-i", "--json", "--", ...argv, "list", "--json"], { input: "", timeoutMs: CALL_TIMEOUT_MS });
     const v = verdictOf(r);
     if (v.kind === "ok") return `OK   intercom relay on ${name}: started and answered`;
     if (v.kind === "nobroker") return `OK   intercom relay on ${name}: started, but no Pi broker answered there (no session running?)`;
-    return `FAIL intercom relay on ${name}: ${v.why}; set crossMachine.remoteArgv in ${file} to the value \`foreman setup --intercom-hc\` prints on ${name}`;
+    return `FAIL intercom relay on ${name}: ${v.why}; set crossMachine.machines.${name}.remoteArgv in ${file} to the value \`foreman setup --intercom-hc\` prints on ${name}`;
   }));
   if (names.length > tested.length) lines.push(`INFO intercom relay: ${names.length - tested.length} more connected machines not tested (at most ${MAX_MACHINES})`);
   if (tested.length === 0) lines.push("INFO intercom over hc: no other connected machine to test");

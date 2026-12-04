@@ -44,7 +44,7 @@ const FOREMAN_SOURCE = "git:github.com/Shredi/pi-foreman";
 const USAGE = [
   "Usage: node setup.mjs [--dry-run] [--project] [--overlay npm:<pkg>@<ver>] [--no-intercom] [--develop] [--remove] [--agent-dir <dir>]",
   "                       [--profile <name>] [--enable <id>[,<id>]] [--disable <id>[,<id>]] [--addon <id>] [--github-hosts <host>[,<host>]] [--pick]",
-  "                       [--intercom-hc [--machine-name <name>] [--remote-argv-word <word>]...] [--preview [screen]] [--mods [--dry-run]]",
+  "                       [--intercom-hc [--machine-name <name>] [--remote-argv-word <word>]... [--peer <name>]] [--preview [screen]] [--mods [--dry-run]]",
   `  Install pi-foreman first: ${FOREMAN_INSTALL}  (this script is also reachable as \`foreman setup\`).`,
   "  --no-intercom  filter pi-intercom out of the pi-foreman package entry and do not write its config",
   "                 (adds the filter only; delete the \"!node_modules/pi-intercom/**\" lines from settings.json to undo)",
@@ -53,7 +53,8 @@ const USAGE = [
   "  --intercom-hc  (remote, experimental) write crossMachine.transport \"hc\" (and, with --machine-name, crossMachine.machineName) into the pi-intercom config, so `name@machine` sends go over hc instead of SSH; off by default, intercom.allowRemote stays as is",
   "  --machine-name the name this machine goes by for pi-intercom (crossMachine.machineName); needs --intercom-hc",
   "  --remote-argv-word  one word of crossMachine.remoteArgv, the command that starts the relay on the other machine (repeat per word, replaces a set value); needs --intercom-hc.",
-  "                 Without it --intercom-hc fills an absent remoteArgv with this machine's own relay command (right for peers with the same OS and install paths)",
+  "  --peer         with --remote-argv-word: write the words as crossMachine.machines.<name>.remoteArgv, the relay command for that one machine, instead of the single remoteArgv (<name> is the machine's name in hc)",
+  "                 Without --remote-argv-word --intercom-hc fills an absent remoteArgv with this machine's own relay command (right for peers with the same OS and install paths)",
   "  --remove       drop the managed settings keys and config; then run `pi remove <pi-foreman source>` yourself",
   "  --profile      apply a feature profile (orchestration, standard, full) to the user foreman.json and record it",
   "  --enable/--disable  switch toggleable features on or off after the profile (comma lists, repeatable; `foreman features list` shows the ids)",
@@ -242,6 +243,8 @@ const intercomHcKeys = (o) => ({ transport: "hc", ...(o.machineName ? { machineN
 // The rule pi-intercom applies to crossMachine.remoteArgv (cross-machine-discovery.ts validateRemoteArgv); the value runs on the peer through hc, without a shell.
 const REMOTE_ARGV_WORD = /^[A-Za-z0-9._:/\\ -]+$/;
 const REMOTE_ARGV_MAX_WORDS = 8;
+// The machine-name rule of foreman_session.py MACHINE_RE; crossMachine.machines keys are hc machine names.
+const MACHINE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 function validateRemoteArgv(value) {
   if (!Array.isArray(value) || value.length < 1 || value.length > REMOTE_ARGV_MAX_WORDS) return `must be 1 to ${REMOTE_ARGV_MAX_WORDS} words`;
   for (const word of value) if (typeof word !== "string" || !REMOTE_ARGV_WORD.test(word)) return "words may contain letters, digits and . _ : / \\ space - only";
@@ -303,7 +306,7 @@ function hostsToWrite(merged, answer, fresh) {
 const withGithubHosts = (cfg, hosts) => (hosts ? { ...cfg, tools: { ...(isObj(cfg.tools) ? cfg.tools : {}), prGithubHosts: hosts } } : cfg);
 
 function parseArgs(argv) {
-  const o = { dryRun: false, project: false, remove: false, overlay: null, agentDir: null, noIntercom: false, intercomHc: false, machineName: null, remoteArgvWords: [], develop: false, profile: null, enable: [], disable: [], addon: [], noAddons: false, skipAddon: [], noEnv: false, noResumeHook: false, githubHosts: null, pick: false, preview: null, mods: false };
+  const o = { dryRun: false, project: false, remove: false, overlay: null, agentDir: null, noIntercom: false, intercomHc: false, machineName: null, remoteArgvWords: [], peer: null, develop: false, profile: null, enable: [], disable: [], addon: [], noAddons: false, skipAddon: [], noEnv: false, noResumeHook: false, githubHosts: null, pick: false, preview: null, mods: false };
   for (let i = 0; i < argv.length; i++) {
     const eq = argv[i].startsWith("--") ? argv[i].indexOf("=") : -1;
     const flag = eq >= 0 ? argv[i].slice(0, eq) : argv[i];
@@ -323,6 +326,7 @@ function parseArgs(argv) {
       if (!o.machineName || o.machineName.startsWith("--")) throw new Fatal(`${flag} needs a machine name, not an empty value or another flag.\n${USAGE}`, 2);
     }
     else if (flag === "--remote-argv-word") o.remoteArgvWords.push(value());
+    else if (flag === "--peer") o.peer = value();
     else if (flag === "--develop") o.develop = true;
     else if (flag === "--overlay") o.overlay = value();
     else if (flag === "--agent-dir") o.agentDir = value();
@@ -346,12 +350,12 @@ function parseArgs(argv) {
     else throw new Fatal(`Unknown argument: ${argv[i]}\n${USAGE}`, 2);
   }
   if (o.preview !== null) {
-    const others = [o.dryRun && "--dry-run", o.project && "--project", o.remove && "--remove", o.overlay !== null && "--overlay", o.agentDir !== null && "--agent-dir", o.noIntercom && "--no-intercom", o.intercomHc && "--intercom-hc", o.machineName !== null && "--machine-name", o.remoteArgvWords.length && "--remote-argv-word", o.develop && "--develop", o.profile && "--profile", o.enable.length && "--enable", o.disable.length && "--disable", o.addon.length && "--addon", o.noAddons && "--no-addons", o.skipAddon.length && "--skip-addon", o.noEnv && "--no-env", o.githubHosts && "--github-hosts", o.pick && "--pick", o.mods && "--mods"].filter(Boolean);
+    const others = [o.dryRun && "--dry-run", o.project && "--project", o.remove && "--remove", o.overlay !== null && "--overlay", o.agentDir !== null && "--agent-dir", o.noIntercom && "--no-intercom", o.intercomHc && "--intercom-hc", o.machineName !== null && "--machine-name", o.remoteArgvWords.length && "--remote-argv-word", o.peer !== null && "--peer", o.develop && "--develop", o.profile && "--profile", o.enable.length && "--enable", o.disable.length && "--disable", o.addon.length && "--addon", o.noAddons && "--no-addons", o.skipAddon.length && "--skip-addon", o.noEnv && "--no-env", o.githubHosts && "--github-hosts", o.pick && "--pick", o.mods && "--mods"].filter(Boolean);
     if (others.length) throw new Fatal(`--preview cannot be combined with ${others.join(", ")}.`, 2);
     return o;
   }
   if (o.mods) {
-    const others = [o.project && "--project", o.remove && "--remove", o.overlay !== null && "--overlay", o.noIntercom && "--no-intercom", o.intercomHc && "--intercom-hc", o.machineName !== null && "--machine-name", o.remoteArgvWords.length && "--remote-argv-word", o.develop && "--develop", o.profile && "--profile", o.enable.length && "--enable", o.disable.length && "--disable", o.addon.length && "--addon", o.noAddons && "--no-addons", o.skipAddon.length && "--skip-addon", o.noEnv && "--no-env", o.githubHosts && "--github-hosts", o.pick && "--pick"].filter(Boolean);
+    const others = [o.project && "--project", o.remove && "--remove", o.overlay !== null && "--overlay", o.noIntercom && "--no-intercom", o.intercomHc && "--intercom-hc", o.machineName !== null && "--machine-name", o.remoteArgvWords.length && "--remote-argv-word", o.peer !== null && "--peer", o.develop && "--develop", o.profile && "--profile", o.enable.length && "--enable", o.disable.length && "--disable", o.addon.length && "--addon", o.noAddons && "--no-addons", o.skipAddon.length && "--skip-addon", o.noEnv && "--no-env", o.githubHosts && "--github-hosts", o.pick && "--pick"].filter(Boolean);
     if (others.length) throw new Fatal(`--mods only refreshes the app mods and cannot be combined with ${others.join(", ")}.`, 2);
   }
   if (o.overlay !== null && !OVERLAY_RE.test(o.overlay)) {
@@ -360,6 +364,12 @@ function parseArgs(argv) {
   if (o.overlay && o.remove) throw new Fatal("--overlay and --remove cannot be combined.", 2);
   if (o.machineName !== null && !o.intercomHc) throw new Fatal("--machine-name needs --intercom-hc.", 2);
   if (o.remoteArgvWords.length && !o.intercomHc) throw new Fatal("--remote-argv-word needs --intercom-hc.", 2);
+  if (o.peer !== null) {
+    if (["__proto__", "constructor", "prototype"].includes(o.peer)) throw new Fatal(`--peer "${o.peer}" is reserved by pi-intercom (crossMachine.machines cannot hold it); nothing was written.`, 2);
+    if (!MACHINE_NAME.test(o.peer)) throw new Fatal(`--peer needs a machine name (letters, digits, . _ -, at most 64 characters, starting with a letter or digit), got "${o.peer}".\n${USAGE}`, 2);
+    if (!o.intercomHc) throw new Fatal("--peer needs --intercom-hc.", 2);
+    if (!o.remoteArgvWords.length) throw new Fatal("--peer needs --remote-argv-word.", 2);
+  }
   if (o.remoteArgvWords.length) {
     const bad = validateRemoteArgv(o.remoteArgvWords);
     if (bad) throw new Fatal(`--remote-argv-word: ${bad}.\n${USAGE}`, 2);
@@ -1706,11 +1716,18 @@ async function main(argv) {
       const relay = hcRelayPlan(agentDir);
       // The remoteArgv to write: given words replace, else own relay command when none is set (peers with the same OS and install paths).
       const argvFor = (cm) => {
-        if (opts.remoteArgvWords.length) return { value: opts.remoteArgvWords, given: true };
+        if (opts.remoteArgvWords.length && !opts.peer) return { value: opts.remoteArgvWords, given: true };
         if (cm.remoteArgv === undefined && relay.argv) return { value: relay.argv, given: false };
         return null;
       };
+      // --peer: the words go to crossMachine.machines.<peer>.remoteArgv (other keys of the entry and of machines kept).
+      const withPeer = (cm) => {
+        if (!opts.peer) return cm;
+        const machines = isObj(cm.machines) ? cm.machines : {};
+        return { ...cm, machines: { ...machines, [opts.peer]: { ...(isObj(machines[opts.peer]) ? machines[opts.peer] : {}), remoteArgv: opts.remoteArgvWords } } };
+      };
       const noteArgv = (cm, chosen) => {
+        if (opts.peer) say(`intercom config: crossMachine.machines.${opts.peer}.remoteArgv ${JSON.stringify(opts.remoteArgvWords)} (--peer, --remote-argv-word)`);
         if (chosen?.given) say(`intercom config: crossMachine.remoteArgv ${JSON.stringify(chosen.value)} (--remote-argv-word)`);
         else if (chosen) say(`intercom config: crossMachine.remoteArgv ${JSON.stringify(chosen.value)} is this machine's own relay command, right for peers with the same OS and install paths; set it by hand (or with --remote-argv-word) when they differ`);
         else if (relay.argv && cm.remoteArgv !== undefined && canonical(cm.remoteArgv) !== canonical(relay.argv)) say(`intercom config: crossMachine.remoteArgv kept as ${JSON.stringify(cm.remoteArgv)}; this machine's own relay command would be ${JSON.stringify(relay.argv)}`);
@@ -1732,7 +1749,7 @@ async function main(argv) {
         anyChange = true;
         say(`intercom config: absent, ${dry ? "would create" : "creating"} ${icFile}`);
         const chosen = opts.intercomHc ? argvFor({}) : null;
-        const fresh = opts.intercomHc ? { ...INTERCOM_CONFIG, crossMachine: { ...intercomHcKeys(opts), ...(chosen ? { remoteArgv: chosen.value } : {}) } } : INTERCOM_CONFIG;
+        const fresh = opts.intercomHc ? { ...INTERCOM_CONFIG, crossMachine: withPeer({ ...intercomHcKeys(opts), ...(chosen ? { remoteArgv: chosen.value } : {}) }) } : INTERCOM_CONFIG;
         if (dry) say(unifiedDiff("intercom/config.json", null, toJson(fresh)));
         else writeFile(icFile, toJson(fresh));
         if (opts.intercomHc) {
@@ -1751,10 +1768,10 @@ async function main(argv) {
         if (ic && hcOn) {
           const cm = isObj(ic.crossMachine) ? ic.crossMachine : {};
           const chosen = argvFor(cm);
-          const next = { ...ic, crossMachine: { ...cm, ...(opts.intercomHc ? intercomHcKeys(opts) : {}), ...(chosen ? { remoteArgv: chosen.value } : {}) } };
+          const next = { ...ic, crossMachine: withPeer({ ...cm, ...(opts.intercomHc ? intercomHcKeys(opts) : {}), ...(chosen ? { remoteArgv: chosen.value } : {}) }) };
           if (canonical(next) !== canonical(ic)) {
             anyChange = true;
-            const what = [opts.intercomHc && 'transport "hc"', opts.intercomHc && opts.machineName && "machineName", chosen && "remoteArgv"].filter(Boolean).join(", ");
+            const what = [opts.intercomHc && 'transport "hc"', opts.intercomHc && opts.machineName && "machineName", chosen && "remoteArgv", opts.peer && `machines.${opts.peer}.remoteArgv`].filter(Boolean).join(", ");
             say(`intercom config: ${dry ? "would set" : "setting"} crossMachine ${what} in ${icFile}${opts.intercomHc ? " (--intercom-hc)" : ""}`);
             say(unifiedDiff("intercom/config.json", toJson(ic), toJson(next)));
             if (!dry) writeFile(icFile, toJson(next));

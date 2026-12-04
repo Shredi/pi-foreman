@@ -791,29 +791,30 @@ A send to `name@machine` with `crossMachine.transport: "hc"` runs `hc exec --on 
 - It writes `<agent dir>/intercom/relay.mjs`, a small launcher that pins `PI_CODING_AGENT_DIR` to that agent dir and runs the bundled pi-intercom CLI, and `<agent dir>/intercom/relay-argv.json` (`{"remoteArgv": [<node path>, <agent dir>/intercom/relay.mjs]}`, forward slashes on Windows). Every `foreman setup` run rewrites both when this machine's config has `crossMachine.transport: "hc"` (or `--intercom-hc` is given), so they follow a moved install or a Node update.
 - It prints `Other machines reach this machine with: "remoteArgv": [...]`.
 - It fills `crossMachine.remoteArgv` with this machine's own command only when none is set. That value is right when every peer has the same OS and install paths. An existing value is kept (setup prints this machine's own command beside it). `--remote-argv-word <word>` (repeat per word, up to 8, letters, digits and `. _ : / \ space -` only) replaces it on purpose.
-- `foreman machine setup <name>` sets the other machine up over hc and hands it this machine's command, so it can reach this machine. This replaces a `remoteArgv` set by hand there.
+- `--peer <name>` with `--remote-argv-word` writes the words as `crossMachine.machines.<name>.remoteArgv`, the relay command for that one machine, instead of the single value (`<name>` is the machine's name in `hc machine ls`; other keys stay). Without `--peer` the words replace the single value as before.
+- `foreman machine setup <name>` sets the other machine up over hc and hands it this machine's command as that remote's entry for this machine (`--peer <parentName>`: `sessions.machines.<name>.parentName`, default the short host name, the name the remote's hc knows this machine by). It then reads the remote's own relay command from the `Other machines reach this machine with:` line of the remote setup output, checks it (1 to 8 words, the `--remote-argv-word` character rule) and writes it here as `crossMachine.machines.<name>.remoteArgv` in `<agent dir>/intercom/config.json`, keeping the other keys; `--dry-run` only prints it. A remote without that line, a value that fails the check or a missing local config file leaves the file alone and prints the hand-edit hint. A remote with an older pi-foreman that does not know `--peer` gets its command as the single value (the output says so); one that knows neither flag is set up without the command. Update pi-foreman there and run the command again.
 
-**One value for all peers.** `remoteArgv` is one list, not one per machine. A machine that talks to peers with different operating systems cannot have one command that fits all of them; set the value by hand for the peer you use most and rely on the other direction's own setting. A per-machine list is a follow-up for the pi-intercom fork.
+**One command per machine.** A send to `name@<machine>` starts `crossMachine.machines.<machine>.remoteArgv` first, then the single `crossMachine.remoteArgv`, then `["pi-intercom"]`. So peers with different operating systems each get the command that works there; the single value stays as the default for same-OS peers (setup fills it with this machine's own command when none is set, and the per-machine entry overrides it). A send that fails with `program not found` names the per-machine key in the error. A pi-intercom older than the pin ignores `machines`.
 
 Settings per side (the file is `<agent dir>/intercom/config.json`; `<machine>` is the name in `hc machine ls`):
 
 | Side | Setting |
 |---|---|
 | Sender and receiver | `crossMachine.transport: "hc"`, `crossMachine.machineName: "<this machine's hc name>"` |
-| Sender | `crossMachine.remoteArgv`: the command that starts the relay **on the receiver** |
+| Sender | `crossMachine.machines.<machine>.remoteArgv`: the command that starts the relay **on that receiver** (`crossMachine.remoteArgv` is the default for machines without an entry) |
 | Both | `intercom.allowRemote` in `foreman.json` before a model may send to `name@machine` |
 
 Example, Linux sends to Windows. On the Windows machine `foreman setup --intercom-hc` prints `"remoteArgv": ["C:/Program Files/nodejs/node.exe", "C:/Users/<user>/.pi/agent/intercom/relay.mjs"]`. On the Linux machine:
 
 ```sh
-foreman setup --intercom-hc --machine-name <linux machine> \
+foreman setup --intercom-hc --machine-name <linux machine> --peer <windows machine> \
   --remote-argv-word "C:/Program Files/nodejs/node.exe" \
   --remote-argv-word "C:/Users/<user>/.pi/agent/intercom/relay.mjs"
 ```
 
-For the way back (Windows sends to Linux) the Windows machine needs the Linux command in the same way: take what `foreman setup --intercom-hc` printed on Linux (for example `["/usr/bin/node", "/home/<user>/.pi/agent/intercom/relay.mjs"]`) and pass its words with `--remote-argv-word` on the Windows machine.
+For the way back (Windows sends to Linux) the Windows machine needs the Linux command in the same way: take what `foreman setup --intercom-hc` printed on Linux (for example `["/usr/bin/node", "/home/<user>/.pi/agent/intercom/relay.mjs"]`) and pass its words with `--peer <linux machine>` and `--remote-argv-word` on the Windows machine. `foreman machine setup <name>` does both directions in one run.
 
-Example, macOS and Linux. Both are POSIX with their own node path, so each machine's own command does not fit the other when the paths differ. Take the line each prints (`"remoteArgv": ["/opt/homebrew/bin/node", "/Users/<user>/.pi/agent/intercom/relay.mjs"]` on macOS, `["/usr/bin/node", "/home/<user>/.pi/agent/intercom/relay.mjs"]` on Linux) and set it on the **other** machine with `--remote-argv-word`, or run `foreman machine setup <name>` from each side.
+Example, macOS and Linux. Both are POSIX with their own node path, so each machine's own command does not fit the other when the paths differ. Take the line each prints (`"remoteArgv": ["/opt/homebrew/bin/node", "/Users/<user>/.pi/agent/intercom/relay.mjs"]` on macOS, `["/usr/bin/node", "/home/<user>/.pi/agent/intercom/relay.mjs"]` on Linux) and set it on the **other** machine with `--peer` and `--remote-argv-word`, or run `foreman machine setup <name>` from each side.
 
 Test it:
 
@@ -823,7 +824,7 @@ hc exec --on <machine> -- <remoteArgv words> list --json         # what a send s
 foreman doctor                                                   # one start test per connected hc machine
 ```
 
-`foreman doctor` (and `/foreman doctor`) starts `<remoteArgv> list --json` through `hc exec --on <machine> --timeout 5` for every machine that `hc machine ls` shows as connected (state `connected`, or `up`), except this machine, at most 8 at once, and waits at most about 10 s. `OK` means the program started and answered; `OK ... no Pi broker answered there` means it started but no Pi session runs there (it cannot tell that from a wrong agent dir); `FAIL intercom relay on <machine>` names the hc detail and the fix. The check runs only with `crossMachine.transport: "hc"`. When a send over hc fails in a Pi session, one line is appended to the result: `pi-foreman: check crossMachine.remoteArgv in <config> for machine <machine>; run foreman doctor`.
+`foreman doctor` (and `/foreman doctor`) starts `<remoteArgv> list --json` through `hc exec --on <machine> --timeout 5` for every machine that `hc machine ls` shows as connected (state `connected`, or `up`), except this machine, at most 8 at once, and waits at most about 10 s. `OK` means the program started and answered; `OK ... no Pi broker answered there` means it started but no Pi session runs there (it cannot tell that from a wrong agent dir); `FAIL intercom relay on <machine>` names the hc detail and the fix (`crossMachine.machines.<machine>.remoteArgv`). The command per machine is the per-machine entry first, then the single `crossMachine.remoteArgv`, then `pi-intercom`. The `crossMachine.machines` entries are checked for any transport; the relay check runs only with `crossMachine.transport: "hc"`. When a send over hc fails in a Pi session, one line is appended to the result: `pi-foreman: check crossMachine.machines.<machine>.remoteArgv (fallback crossMachine.remoteArgv) in <config>; run foreman doctor`.
 
 An inbound intercom message starts a turn in every session, subagent children included, under the session's normal guards
 (none of the gates is relaxed for it). pi-foreman detects the message itself (custom message type `intercom_message`), so it works with

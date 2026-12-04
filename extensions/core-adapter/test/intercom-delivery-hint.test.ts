@@ -22,7 +22,7 @@ test("send and handover to name@machine over hc get the hint with the config pat
   const dir = agentDir(HC);
   for (const action of ["send", "handover"]) {
     const hint = intercomDeliveryHint("intercom", { action, to: "worker@<machine>", message: "x" }, FAILED, dir);
-    assert.equal(hint, `pi-foreman: check crossMachine.remoteArgv in ${path.join(dir, "intercom", "config.json")} for machine <machine>; run foreman doctor`);
+    assert.equal(hint, `pi-foreman: check crossMachine.machines.<machine>.remoteArgv (fallback crossMachine.remoteArgv) in ${path.join(dir, "intercom", "config.json")}; run foreman doctor`);
   }
 });
 
