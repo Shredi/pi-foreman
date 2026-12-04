@@ -344,5 +344,32 @@ class MachineSetupPeerTest(unittest.TestCase):
         self.assertEqual(self.cfg.read_text("utf-8"), before)
 
 
+class _Cp1252Out:
+    """A stdout whose codec cannot hold non-ASCII text, like a piped Windows console (cp1252 without the character)."""
+    encoding = "ascii"
+
+    def __init__(self):
+        self.parts = []
+
+    def write(self, text):
+        text.encode(self.encoding)  # raises UnicodeEncodeError for non-ASCII
+        self.parts.append(text)
+
+    def flush(self):
+        pass
+
+
+class RunSetupCommandEncodingTest(unittest.TestCase):
+    def test_unencodable_line_is_kept_and_the_pipe_keeps_draining(self):
+        out = _Cp1252Out()
+        script = "import sys; sys.stdout.buffer.write(('caf\\u00e9 \\u4e2d\\nremoteArgv\\n').encode('utf-8'))"
+        with mock.patch.object(fsn.sys, "stdout", out):
+            rc, err, text = fsn.run_setup_command([sys.executable, "-c", script])
+        self.assertEqual(rc, 0)
+        self.assertIn("remoteArgv", text)
+        self.assertIn("caf\u00e9", text)
+        self.assertIn("remoteArgv", "".join(out.parts))
+
+
 if __name__ == "__main__":
     unittest.main()

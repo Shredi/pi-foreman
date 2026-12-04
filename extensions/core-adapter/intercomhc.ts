@@ -82,7 +82,8 @@ function verdictOf(r: SpawnResult): Verdict {
 }
 
 /**
- * Doctor lines for the hc transport: nothing unless <agentDir>/intercom/config.json has crossMachine.transport "hc". One start test
+ * Doctor lines: the crossMachine.machines check runs for any transport; the relay check only when <agentDir>/intercom/config.json has
+ * crossMachine.transport "hc". One start test
  * per connected machine (hc state "connected" or "up", not this machine, at most 8), all at once, each ending within about 8 s.
  */
 export async function intercomHcDoctor(agentDir: string, env: NodeJS.ProcessEnv, spawner: Spawner): Promise<string[]> {
@@ -128,10 +129,6 @@ export async function intercomHcDoctor(agentDir: string, env: NodeJS.ProcessEnv,
     // The per-machine entry (crossMachine.machines.<name>.remoteArgv) first, then the single value, then the plain program name.
     const entry = Object.prototype.hasOwnProperty.call(perMachine, name) ? perMachine[name] : undefined;
     const own = isObj(entry) ? entry.remoteArgv : undefined;
-    if (own !== undefined) {
-      const bad = remoteArgvProblem(own);
-      if (bad) return `FAIL crossMachine.machines.${name}.remoteArgv in ${file} is not usable: ${bad} — fix: set it to the value \`foreman setup --intercom-hc\` prints on ${name}`;
-    }
     const argv = (own as string[] | undefined) ?? (configured as string[] | undefined) ?? DEFAULT_ARGV;
     const r = await spawner(hcBin, ["exec", "--on", name, "--timeout", String(HC_EXEC_TIMEOUT_S), "-i", "--json", "--", ...argv, "list", "--json"], { input: "", timeoutMs: CALL_TIMEOUT_MS });
     const v = verdictOf(r);

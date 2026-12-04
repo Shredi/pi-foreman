@@ -2709,8 +2709,19 @@ def run_setup_command(cmd):
                     line = raw.decode("utf-8", "replace")
                     chunks.append(line)
                     target = getattr(sys, stream)
-                    target.write(line)
-                    target.flush()
+                    try:
+                        target.write(line)
+                        target.flush()
+                    except UnicodeEncodeError:
+                        # a console codec (cp1252 on Windows) that cannot hold the line: write it with replacements, keep draining
+                        enc = getattr(target, "encoding", None) or "ascii"
+                        try:
+                            target.write(line.encode(enc, "replace").decode(enc, "replace"))
+                            target.flush()
+                        except Exception:
+                            pass
+                    except Exception:
+                        pass
 
         reader = threading.Thread(target=pump, daemon=True)
         reader.start()
