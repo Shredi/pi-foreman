@@ -72,6 +72,7 @@ import { missingFloorTools } from "./toolfloor.ts";
 import { DEFERRED_ENTRY, DEFERRED_SECTION, MODEL_ONLY_SECTION, modelOnlyHint, addedPatterns, deferredDoctorLines, deferredHint, hiddenSet, latestDeferredLoaded, mergeDeferredLayers } from "./deferred.ts";
 import { createToolSearchTool } from "./toolsearch.ts";
 import { ToolUsageTracker, packageOf } from "./toolusage.ts";
+import { takeWakes } from "./wakequeue.ts";
 import { SKILLS_SECTION, skillRulesOf, skillsHint, splitSkills, type SkillRef, type SkillRules } from "./skillvisibility.ts";
 import type { McpChildOpts } from "./mcpchild.ts";
 import { mcpHintLine, namedCeilingServers, PER_ENTRY_BINDINGS, planMcpLaunch, unknownServerLine, unknownServers, wholeOnlyServers, wholeServerLine, workflowBindingBlock } from "./mcplaunch.ts";
@@ -2806,6 +2807,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       if (!process.env.PI_FOREMAN_HANDOFF_DIR?.trim()) s.steward.restore((ctx.sessionManager.getBranch?.() ?? []) as unknown[]); // the steward watch and its lock (steward.ts)
     }
     if (event.reason === "reload" || event.reason === "resume") restoreStoredPlans(s, ctx);
+    scheduleWakeCheck(s, ctx, event.reason);
     emitReady(pi.events as EventBus | undefined, core.claim);
     if (!s.isChild) emitPendingLessons(reportSession(s)); // lessons the CLI appended or an earlier crash left: after foreman:ready, once (reports.ts claimLessons)
     if (!s.isChild) {
@@ -3508,6 +3510,41 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     }
     // Last, so a throw in the wake send skips nothing above. A wake that resolved during this run starts its own run (pi defers a triggerTurn sent while it emits agent_settled), after the stopContinued reset.
     if (s && !s.isChild) waits.settled(s.id);
+  });
+
+  // Brief wakes (wakequeue.ts): a session child (not a subagent) takes the wakes a brief writer queued when its wake send failed, at the end of a turn
+  // that was not aborted and once after a restart when idle. Appended follow-ups only: nothing earlier in the conversation changes.
+  const wakeDir = (s: Session | undefined): string | null => (s && !s.isChild ? process.env.PI_FOREMAN_HANDOFF_DIR?.trim() || null : null);
+  function sendQueuedWakes(s: Session): void {
+    const dir = wakeDir(s);
+    if (!dir) return;
+    for (const text of takeWakes(dir, { trace: (r) => s.trace?.emit(r) })) pi.sendUserMessage(text, { deliverAs: "followUp" });
+  }
+  pi.on("agent_settled", async (event, ctx) => {
+    if (event.aborted) return;
+    const s = sessionFor(ctx);
+    if (s) sendQueuedWakes(s);
+  });
+  let wakeCheck: ReturnType<typeof setTimeout> | undefined;
+  /** A restarted child (`--session <file>`: reason resume, or startup with user messages in its history) takes the queue once after 5 s when idle; a fresh launch never does. */
+  function scheduleWakeCheck(s: Session, ctx: ExtensionContext, reason: string): void {
+    if (!wakeDir(s)) return;
+    const hasUser = ((ctx.sessionManager.getEntries?.() ?? []) as { type?: unknown; message?: { role?: unknown } }[]).some((e) => e?.type === "message" && e.message?.role === "user");
+    if (reason !== "resume" && !(reason === "startup" && hasUser)) return;
+    if (wakeCheck) clearTimeout(wakeCheck);
+    wakeCheck = setTimeout(() => {
+      wakeCheck = undefined;
+      try {
+        if (ctx.isIdle()) sendQueuedWakes(s);
+      } catch {
+        // the session was replaced meanwhile
+      }
+    }, 5000);
+    wakeCheck.unref?.();
+  }
+  pi.on("session_shutdown", async () => {
+    if (wakeCheck) clearTimeout(wakeCheck);
+    wakeCheck = undefined;
   });
 
   /** Running bg_run tasks of a session, read from disk at most every 2 s (the footer asks on each render). */

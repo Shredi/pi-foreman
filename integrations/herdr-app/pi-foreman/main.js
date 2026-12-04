@@ -8,7 +8,7 @@ import { h_flex, v_flex, Collapsible, HoverCard } from "gpui-base";
 import { agents, terminals, focused, spaces, run, theme, setAgentOrder, exec, props, window, setShared, readTextFile, shared, layout, notify, openOverlay, closeOverlay, nextCommand } from "herdr";
 import {
   parseRadarDoc, buildTree, joinAgents, joinChildren, nestedAgents, sessionTree, hcChildItems, bareChildren, displayStatus, urgentStatus, detailLine, statusLine, prDotState, prGateText, splitPrs, prCard, prCardHeight, prCardKey, prTooltip, radarKey, PR_LEGEND, placeCardBox, prTones, enrichPrs, openPrGroups, openPrsAge, shownSet,
-  radarBinary, parseRecords, recsKey, parseAttachTarget, remoteClick, attachNests, agentStatus, glyphSpec, isSafeHttpsUrl, openerArgv, openFailure, prUrl, fmtSince, workerStatus, childTerminals,
+  radarBinary, foremanArgvFor, hasForemanProp, parseRecords, recsKey, parseAttachTarget, remoteClick, attachNests, agentStatus, glyphSpec, isSafeHttpsUrl, openerArgv, openFailure, prUrl, fmtSince, workerStatus, childTerminals,
   stripRows, stripSummary, slimRadar, joinPath, parseShowMeta, showRows, allSessions, findPanelBlock, clashingTabs, agentLabel, remoteNodesOf, endedRemoteNodesOf, remoteTwins, remoteTarget, drawnRemoteTargets, dropDrawnEndedMirrors, spaceGroups, mergeFeeds, blockNeedsYou, needsYouItems, idleHour,
 } from "./model.js";
 import { prsStaleText, PR_STALE_WORDS, isBotPr, mergeWatch, watchEntries, newKeys, nextSeen, updateCleared, prWatchKey, watchMarks, watchBases, sessionsKey } from "./model.js";
@@ -164,6 +164,7 @@ export default class ForemanAgents extends View {
     this.renderBroke = false; // a render started while the previous one was still open
     this.prFault = false; // a PR part fell back to its guard since the last tick
     this.folded = new Set(); // tree item ids the user folded
+    this.localMachines = {}; // `machines` of the last good local radar doc: foreman argv per remote machine (kept when the record is dropped)
     this.radar = new Map(); // machine key -> {ok, tree, openPrs, tried}
     this.busy = new Map(); // key -> when its task started
     const given = guard(() => props() ?? p ?? {}, {});
@@ -290,6 +291,17 @@ export default class ForemanAgents extends View {
     return [null, ...new Set(names)];
   }
 
+  // Runs foreman on a machine with the argv foremanArgvFor gives: argv[0] is the program, the rest comes before `args`.
+  execForeman(machine, args, options, timeout) {
+    const argv = foremanArgvFor(this.foremanProp, machine, this.localMachines);
+    return this.execT(argv[0], [...argv.slice(1), ...args], options, timeout);
+  }
+
+  // A remote machine without a `foreman` prop entry waits for the first try of the local radar (it may list the machine's argv).
+  waitsForLocal(machine) {
+    return !!machine && !hasForemanProp(this.foremanProp, machine) && !this.radar.has("local");
+  }
+
   // exec with a `timeout`. If the call throws or rejects because of the option itself (an app that predates it), it runs once more
   // without it and this copy stops passing it; every other rejection (no binary, a run stopped by the timeout) goes to the caller.
   async execT(command, args, options, timeout) {
@@ -354,16 +366,17 @@ export default class ForemanAgents extends View {
       const every = !rec ? 0 : !rec.ok ? RETRY_MS : machine ? REMOTE_MS : LOCAL_MS;
       // A task that never came back (a cancelled task leaves its promise pending) frees its key after 45 s.
       if (this.busy.has(key) && now - this.busy.get(key) > STUCK_MS) this.busy.delete(key);
-      if (this.busy.has(key) || (rec && now - rec.tried < every)) continue;
+      if (this.busy.has(key) || (rec && now - rec.tried < every) || this.waitsForLocal(machine)) continue;
       this.busy.set(key, now);
       cx.spawn(async (cx) => {
         let next;
         try {
           const r = await Promise.race([
-            this.execT(radarBinary(this.foremanProp, machine), ["radar", "--json"], { on: machine }, T_RADAR),
+            this.execForeman(machine, ["radar", "--json"], { on: machine }, T_RADAR),
             cx.sleep(WATCHDOG_MS).then(() => ({ code: -1, stdout: "" })),
           ]);
           const doc = r.code === 0 ? parseRadarDoc(r.stdout, machine) : null;
+          if (doc && !machine) this.localMachines = doc.machines ?? {}; // a good local doc without `machines` clears the kept list
           next = doc ? { ok: true, tree: buildTree(doc.nodes), nodes: doc.nodes, openPrs: doc.openPrs, openPrsAt: doc.openPrsAt ?? null, trackedAt: doc.trackedAt, trackedN: doc.trackedN, trackedOff: doc.trackedOff, strip: doc.strip ?? null, watch: doc.watch ?? {}, watchSources: doc.watchSources ?? 0, prAuthors: doc.prAuthors ?? [], tried: Date.now() } : null;
         } catch {
           next = null;
@@ -490,12 +503,12 @@ export default class ForemanAgents extends View {
       if (this.busy.has(key) && now - this.busy.get(key) > PRS_STUCK_MS) this.busy.delete(key);
       this.prsRan ??= new Map();
       const ended = this.prsRan.get(key);
-      if (this.busy.has(key) || (ended !== undefined && now - ended < PRS_EVERY_MS)) continue;
+      if (this.busy.has(key) || (ended !== undefined && now - ended < PRS_EVERY_MS) || this.waitsForLocal(machine)) continue;
       this.busy.set(key, now);
       cx.spawn(async (cx) => {
         try {
           const r = await Promise.race([
-            this.execT(radarBinary(this.foremanProp, machine), ["prs", "poll", "--json"], { on: machine }, T_PRS),
+            this.execForeman(machine, ["prs", "poll", "--json"], { on: machine }, T_PRS),
             cx.sleep(PRS_WATCHDOG_MS).then(() => ({ code: -1, stdout: "", watchdog: true })),
           ]);
           this.failed?.delete(`${key}:bin`);
@@ -503,7 +516,9 @@ export default class ForemanAgents extends View {
           else if (typeof r?.code === "number" && r.code !== 0) this.fail(key, "Foreman PR poll failed", openFailure({ ...r, stderr: String(r.stderr || r.stdout || "") }));
           else this.failed?.delete(key);
         } catch (e) {
-          if (missingBinary(e)) this.fail(`${key}:bin`, "Foreman PR poll cannot start", `foreman was not found on ${machine ?? "this computer"}: PR watches get no reports. Put foreman on PATH or set the foreman prop for this machine.`);
+          if (missingBinary(e)) this.fail(`${key}:bin`, "Foreman PR poll cannot start", machine
+            ? `foreman was not found on ${machine}: PR watches get no reports. Set sessions.machines.${machine}.foremanArgv in the user config, or the foreman prop for this machine.`
+            : "foreman was not found on this computer: PR watches get no reports. Put foreman on PATH or set the foreman prop for this machine.");
           else {
             this.failed?.delete(`${key}:bin`);
             this.fail(key, "Foreman PR poll failed", e);
@@ -526,12 +541,12 @@ export default class ForemanAgents extends View {
       if (this.busy.has(key) && now - this.busy.get(key) > PRS_STUCK_MS) this.busy.delete(key);
       this.prsRan ??= new Map();
       const ended = this.prsRan.get(key);
-      if (this.busy.has(key) || (ended !== undefined && now - ended < WATCH_EVERY_MS)) continue;
+      if (this.busy.has(key) || (ended !== undefined && now - ended < WATCH_EVERY_MS) || this.waitsForLocal(machine)) continue;
       this.busy.set(key, now);
       cx.spawn(async (cx) => {
         try {
           const r = await Promise.race([
-            this.execT(radarBinary(this.foremanProp, machine), ["watch", "poll", "--json"], { on: machine }, T_WATCH),
+            this.execForeman(machine, ["watch", "poll", "--json"], { on: machine }, T_WATCH),
             cx.sleep(PRS_WATCHDOG_MS).then(() => ({ code: -1, stdout: "", watchdog: true })),
           ]);
           if (r?.watchdog) this.fail(key, "Foreman watch poll failed", `timed out on ${machine ?? "this computer"}`);

@@ -1960,6 +1960,32 @@ def read_small(path):
         return None
 
 
+def write_wake_entry(handoff, sender, path):
+    """Queue the wake for a brief before it is sent: `<handoff>/wake-queue/<unix-ms>-<rand>.json` = {v, sender, path, at}, written
+    atomically (`.tmp-` file + rename). The child takes the queue at the end of a turn or after a restart (extensions/core-adapter/
+    wakequeue.ts). Returns the entry's path, or None when it cannot be written (the wake is then sent as before)."""
+    qdir = Path(handoff) / "wake-queue"
+    try:
+        qdir.mkdir(exist_ok=True)
+        name = "%d-%s.json" % (int(time.time() * 1000), secrets.token_hex(4))
+        tmp = qdir / (".tmp-" + name)
+        tmp.write_text(json.dumps({"v": 1, "sender": sender, "path": Path(path).as_posix(), "at": iso_now()}), encoding="utf-8")
+        os.replace(str(tmp), str(qdir / name))
+        return qdir / name
+    except OSError:
+        return None
+
+
+def drop_wake_entry(entry):
+    """Remove a wake entry after a sent wake; a missing file (the child took it already) is fine."""
+    if entry is None:
+        return
+    try:
+        os.unlink(str(entry))
+    except OSError:
+        pass
+
+
 def remote_deliver(adir, params):
     spec = {"handoffName": str, "parentAddress": str, "kind": str, "name": str, "content": str, "rework": bool}
     check_fields(params, spec, [k for k in spec if k != "rework"])  # `rework`: sent only with --rework; absent = no send-back
@@ -1991,8 +2017,15 @@ def remote_deliver(adir, params):
         raise
     if params.get("rework") is True:
         new_rework(d)
-    woke, _ = send_intercom(child, "Brief from %s: read %s and act on it" % (params["parentAddress"], target))
-    return {"path": str(target), "sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data), "woke": woke}
+    queued = write_wake_entry(d, params["parentAddress"], target)
+    woke, detail = send_intercom(child, "Brief from %s: read %s and act on it" % (params["parentAddress"], Path(target).as_posix()))
+    out = {"path": str(target), "sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data), "woke": woke}
+    if woke:
+        drop_wake_entry(queued)
+    elif queued is not None:
+        out["queued"] = True
+        out["wakeDetail"] = (detail or "")[:200]
+    return out
 
 
 def iso_now():
@@ -2006,6 +2039,17 @@ def parse_iso(value):
     except (AttributeError, ValueError):
         return None
     return t if t.tzinfo else t.replace(tzinfo=datetime.timezone.utc)
+
+
+def wake_note(reply):
+    """The tail of the delivered line: nothing when woken; with `queued` (the remote queued the wake) the reason and the queue."""
+    if reply.get("woke"):
+        return ""
+    if reply.get("queued"):
+        detail = reply.get("wakeDetail")
+        why = " (%s)" % strip_control(detail)[:200] if isinstance(detail, str) and detail else ""
+        return "; the child was not woken%s; the brief is queued for the child's next turn end" % why
+    return "; the child was not woken"
 
 
 def remote_close(adir, params):
@@ -2226,11 +2270,16 @@ def machine_entry(adir, name):
     if not isinstance(entry, dict):
         raise Refused("machine %r is not listed in sessions.machines (user or overlay config only)" % name, "machine_not_allowed")
     argv = entry.get("foremanArgv", ["foreman"])
-    if (not isinstance(argv, list) or not 1 <= len(argv) <= ARGV_WORDS_MAX or not all(argv_word(w) for w in argv)
-            or not argv_first_word(argv[0])):
+    if not usable_argv(argv):
         raise Refused("sessions.machines.%s.foremanArgv is not usable (1-%d words of A-Z a-z 0-9 . _ : / \\ space -)"
                       % (name, ARGV_WORDS_MAX), "machine_not_allowed")
     return entry, argv
+
+
+def usable_argv(argv):
+    """True for an argv of 1-ARGV_WORDS_MAX usable words whose first word is usable as a program."""
+    return (isinstance(argv, list) and 1 <= len(argv) <= ARGV_WORDS_MAX and all(argv_word(w) for w in argv)
+            and argv_first_word(argv[0]))
 
 
 def argv_word(word):
@@ -2829,7 +2878,7 @@ def remote_brief(a, adir, entry):
                         s["ask"] = None
         write_registry(adir, reg)
     print("pi-foreman session: %s delivered to %s@%s (%s bytes%s)." % (
-        file_name, entry.get("label"), name, reply.get("bytes"), "" if reply.get("woke") else "; the child was not woken"))
+        file_name, entry.get("label"), name, reply.get("bytes"), wake_note(reply)))
     return 0
 
 
@@ -3985,13 +4034,18 @@ def cmd_brief(a):
     if getattr(a, "rework", False):
         new_rework(handoff)
     message = "Brief from %s: read %s and act on it" % (opener, brief.as_posix())
+    queued = write_wake_entry(handoff, opener, brief) if OPENER_ID_RE.match(opener) else None
     ok, detail = send_intercom(to, message)
     if ok:
+        drop_wake_entry(queued)
         print("pi-foreman session: brief sent to %s." % to)
         return 0
     sys.stderr.write("pi-foreman session: brief to %s not sent (%s).\n" % (to, detail))
-    print("Not sent. Send it yourself with the intercom tool (`send`) to %s:\n  %s" % (to, message))
-    return 1
+    if queued is None:
+        print("Not sent. Send it yourself with the intercom tool (`send`) to %s:\n  %s" % (to, message))
+        return 1
+    print("Queued: the child reads it at the end of its next turn or after a restart.")
+    return 0
 
 
 def intercom_sessions(timeout=HERDR_TIMEOUT):

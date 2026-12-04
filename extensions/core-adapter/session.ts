@@ -26,6 +26,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { CLOSE_START_FAILED_REASON, CLOSE_TEXT, CLOSED_TEXT, PR_WATCHED_REASON, outboxSend, outboxSendDetailed, validResultPathText } from "./close.ts";
 import type { OutboxOutcome } from "./close.ts";
 import { convertBriefPage, isBriefPage } from "./briefpage.ts";
+import { dropWakeEntry, queueableSender, wakePath, writeWakeEntry } from "./wakequeue.ts";
 import { get } from "./config.ts";
 import type { Json } from "./config.ts";
 import { WAKE_MESSAGE_TYPE } from "./usage.ts";
@@ -265,7 +266,7 @@ export function writeRework(dir: string): string {
   throw new Error("rework-999 is the highest the child reads; no send-back marker can be written");
 }
 
-export const briefText = (opener: string, file: string): string => `Brief from ${opener}: read ${file} and act on it`;
+export const briefText = (opener: string, file: string): string => `Brief from ${opener}: read ${wakePath(file)} and act on it`;
 export const closeText = (resultPath?: string): string => (resultPath ? `${CLOSE_TEXT} ${resultPath}` : CLOSE_TEXT);
 
 export type Inbound = { kind: "plan" | "result" | "update"; label: string; path: string } | { kind: "closed"; path: string } | { kind: "refused"; path: string };
@@ -935,7 +936,7 @@ async function noteWorktree(d: SessionDeps, label: string, out: string): Promise
 }
 
 /** One send; a missing target is retried once with the intercom id in the registry entry's handoff `live.json` when it differs. */
-async function sendTo(d: SessionDeps, to: string, message: string, what: string, handoff?: string): Promise<SessionResult> {
+async function sendTo(d: SessionDeps, to: string, message: string, what: string, handoff?: string, wake?: { entry: string | null }): Promise<SessionResult> {
   const send = async (target: string): Promise<OutboxOutcome> => (d.sendDetailed ? d.sendDetailed(target, message) : { status: await d.send(target, message) });
   let out = await send(to);
   if (handoff && targetMissing(out)) {
@@ -946,8 +947,13 @@ async function sendTo(d: SessionDeps, to: string, message: string, what: string,
     }
   }
   const status = out.status;
-  if (status === "sent") return { text: `pi-foreman session: ${what} sent to ${to}.`, ok: true };
-  if (status === "timeout") return { text: `pi-foreman session: ${what} for ${to} handed to pi-intercom; no send result yet (a confirmation may be open).`, ok: true };
+  if (status === "sent") {
+    if (wake) dropWakeEntry(wake.entry); // a sent wake needs no queue entry
+    return { text: `pi-foreman session: ${what} sent to ${to}.`, ok: true };
+  }
+  const queued = wake?.entry ? " (also queued)" : "";
+  if (status === "timeout") return { text: `pi-foreman session: ${what} for ${to} handed to pi-intercom; no send result yet (a confirmation may be open)${queued}.`, ok: true };
+  if (wake?.entry) return { text: `pi-foreman session: ${what} to ${to} not sent (${status}). Queued: the child reads it at the end of its next turn or after a restart.`, ok: true };
   return { text: `pi-foreman session: ${what} to ${to} not sent (${status}). Is pi-intercom installed and the target connected?`, ok: false };
 }
 
@@ -992,7 +998,10 @@ export async function sessionBrief(d: SessionDeps, target: string, body: string,
   } catch (err) {
     return { text: `pi-foreman session: brief to ${target} refused: ${(err as Error).message}`, ok: false };
   }
-  return sendTo(d, to, briefText(openerIntercomId(d.env, d.agentDir, d.piSessionId), brief), "brief", retryHandoff(reg, target, to) ?? retryHandoff(reg, path.resolve(d.cwd, target), to));
+  const opener = openerIntercomId(d.env, d.agentDir, d.piSessionId);
+  // the wake is queued before it is sent (wakequeue.ts): a failed send leaves the entry for the child's next turn end
+  const wake = { entry: queueableSender(opener) ? writeWakeEntry(handoff, opener, brief) : null };
+  return sendTo(d, to, briefText(opener, brief), "brief", retryHandoff(reg, target, to) ?? retryHandoff(reg, path.resolve(d.cwd, target), to), wake);
 }
 
 export async function sessionClose(d: SessionDeps, target: string, resultPath?: string): Promise<SessionResult> {

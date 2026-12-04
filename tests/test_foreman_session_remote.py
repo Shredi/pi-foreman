@@ -588,7 +588,7 @@ class DeliverTest(RemoteBase):
         self.assertTrue(r["woke"])
         call = lines_of(self.logs["node"])[-1]
         self.assertEqual(call["argv"][1:4], ["send", "--to", self.reply["child"]])
-        self.assertEqual(call["argv"][-1], "Brief from %s: read %s and act on it" % (ADDRESS, self.dir / "ruling.md"))
+        self.assertEqual(call["argv"][-1], "Brief from %s: read %s and act on it" % (ADDRESS, (self.dir / "ruling.md").as_posix()))
 
     def test_failed_wake_keeps_the_file(self):
         code, r = self.remote("deliver", self.params(), FAKE_NODE_EXIT="1")
