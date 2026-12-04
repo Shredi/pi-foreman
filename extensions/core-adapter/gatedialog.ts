@@ -205,7 +205,12 @@ function askParts(a: OwnerAsk, shown: { text: string; file?: string }, payload: 
     let done: boolean | undefined;
     tailFile = tf;
   }
-  return { summary: [], facts: [], links: [], detail: ownerHeader(a).slice(1), tail: ["", ...shown.text.split("\n")], answers: [], ...(tailFile ? { tailFile } : {}), what: "full command" };
+  // the note naming the trace file of a clipped line is the first tail line: the fit cuts the tail from its head, so the real end of the command stays and the marker names the file when the note goes
+  const shownLines = shown.text.split("\n");
+  const noteAt = shownLines.length - 1;
+  const note = shown.file && shownLines[noteAt].startsWith("... [the full text is in ") ? shownLines[noteAt] : undefined;
+  const cmdLines = note ? [note, ...shownLines.slice(0, noteAt)] : shownLines;
+  return { summary: [], facts: [], links: [], detail: ownerHeader(a).slice(1), tail: ["", ...cmdLines], answers: [], ...(tailFile ? { tailFile } : {}), what: "full command" };
 }
 
 async function dialog(d: OwnerDeps, title: string, signal: AbortSignal, a: OwnerAsk, shown: { text: string; file?: string }): Promise<OwnerAnswer> {

@@ -162,3 +162,45 @@ test("commandDisplay trims a huge run of blank lines in linear time and keeps th
   assert.ok(Date.now() - t < 1000);
   assert.ok(rb.text.split("\n").at(-1) === "rm -rf /tmp/X");
 });
+
+test("every pane height 1..40 at widths 40, 80, 100: the real end of the command, all options and a marker naming the trace file", async () => {
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const safe = (n: number): string[] => Array.from({ length: n }, (_, i) => `echo safe-${i}`);
+  const cases: Record<string, { payload: string; end: string }> = {
+    oneLine: { payload: "rm -rf /tmp/DANGER-TAIL", end: "DANGER-TAIL" },
+    lines40: { payload: [...safe(39), "rm -rf /tmp/DANGER-TAIL"].join("\n"), end: "DANGER-TAIL" },
+    oneLong: { payload: "x".repeat(5000) + " rm -rf /tmp/DANGER-TAIL", end: "DANGER-TAIL" },
+    longInShort: { payload: [...safe(5), "y".repeat(400), ...safe(3), "rm -rf /tmp/DANGER-TAIL"].join("\n"), end: "DANGER-TAIL" },
+  };
+  for (const [name, c] of Object.entries(cases)) {
+    for (const width of [40, 80, 100]) {
+      for (let rows = 1; rows <= 40; rows++) {
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gate-fit-"));
+        let out: string[] = [];
+        const ui = {
+          theme,
+          select: async () => { throw new Error("select must not be called"); },
+          input: async () => "",
+          notify: () => undefined,
+          custom: (factory: (...a: unknown[]) => never) =>
+            new Promise((resolve) => {
+              const comp = factory({ requestRender: () => undefined, terminal: { rows, columns: width } }, theme, {}, resolve) as never as { render(w: number): readonly string[]; handleInput(k: string): void };
+              out = comp.render(width).map(strip);
+              comp.handleInput("\x1b");
+            }),
+        };
+        await askOwner({ ...ask, payload: c.payload }, { ui: ui as never, mode: "tui", stateDir: dir });
+        const text = out.join("\n");
+        const flat = text.replace(/\s*\n\s*/g, "");
+        const tag = `${name} w${width} h${rows}`;
+        assert.ok(text.includes(c.end), `${tag}: the end of the command is hidden:\n${text}`);
+        for (const o of DIALOG_OPTIONS) assert.ok(text.includes(o) || flat.includes(o), `${tag}: ${o}`);
+        const hidden = /earlier lines|characters omitted|lines omitted/.test(flat) || !flat.includes("echo safe-0") && name !== "oneLine" && name !== "oneLong";
+        if (hidden) assert.match(flat, /gate-ask-\d+\.txt/, `${tag}: no trace file named:\n${text}`);
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    }
+  }
+});

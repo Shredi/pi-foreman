@@ -266,7 +266,9 @@ export function fitDialogBody(parts: DialogParts, opts: { rows: number; width: n
   const dropLinks = parts.link !== undefined && !tailSrc.some((l) => l.trim());
   const links = dropLinks ? parts.links.slice(parts.firstLinkLines ?? 0) : parts.links;
   const fixed = rowsOf([...links, ...parts.answers], width) + markerRows;
-  if (budget < markerRows || fixed > budget) {
+  // a body with a tail needs at least one row for it besides the marker: no row left is the floor too
+  const hasTail = tailSrc.some((l) => l.trim());
+  if (budget < markerRows || fixed > budget || (hasTail && fixed >= budget)) {
     // the floor: the marker is always shown, and a body with a tail keeps the last row of its last line (the end of a command) even when that costs the footer reserve
     if (!tailSrc.some((l) => l.trim())) return [marker(all.length, false)];
     const last = takeTailRows(tailSrc, Math.max(1, budget - markerRows), width);
