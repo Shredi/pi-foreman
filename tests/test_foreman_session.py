@@ -297,7 +297,7 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(copy.read_text("utf-8"), "APPROVED\n")
 
     def test_brief_failure_is_queued_exits_0_and_never_calls_herdr(self):
-        entry = self.open_one()
+        self.open_one()
         self.log.unlink()
         with mock.patch.object(fsn, "send_intercom", return_value=(False, "broker down")):
             code, out, err = self.run_main("brief", "demo", "hello", "--parent-id", "parent-1")
