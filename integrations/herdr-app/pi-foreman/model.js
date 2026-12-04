@@ -1342,7 +1342,8 @@ export function sessionTree(node, { hcStatus = null, recs = [], recsOf = null, r
     if (depth < MAX_DEPTH) {
       listOf(src.sessions).forEach((s, i) => {
         const st = childStatus(s);
-        if (skip.has(s) || skipKeys.has(s.key) || st === "hidden") return;
+        // A registry node of a remote session is the row of that session: a joined node of the remote machine's own radar that shares its key is drawn beneath it (remoteOf), not instead of it.
+        if (skip.has(s) || (!s.machine && skipKeys.has(s.key)) || st === "hidden") return;
         const child = build(s, st, `${id}/s${i}`, depth + 1, false);
         if (child) kids.push(child);
       });
