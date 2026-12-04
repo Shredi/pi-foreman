@@ -569,6 +569,26 @@ def _wait_item(w):
     return "%s %s" % (w.get("note") or w.get("kind") or "wait", fmt_age(w.get("age_s")))
 
 
+WAIT_NOTE_MAX = 30  # the note of the several-waits row is cut here, so the count and the time stay on the row
+
+
+def _wait_summary(waits):
+    """The several-waits row text, the words of the herdr-app mod's `waitSummary`: `N waits · next: <note of the soonest> in <left>`.
+    Soonest: timers by time left, then the waits without an end (file, child, pid) by start, oldest first; a soonest without an
+    end has no ` in <left>`. A note over WAIT_NOTE_MAX characters ends in an ellipsis."""
+    def key(item):
+        i, w = item
+        if w.get("kind") == "timer":
+            return (0, w.get("left_s") or 0, i)
+        return (1, -(w.get("age_s") or 0), i)
+    nxt = sorted(enumerate(waits), key=key)[0][1]
+    note = str(nxt.get("note") or nxt.get("kind") or "wait")
+    if len(note) > WAIT_NOTE_MAX:
+        note = note[:WAIT_NOTE_MAX - 1] + "…"
+    left = " in " + fmt_age(nxt.get("left_s")) if nxt.get("kind") == "timer" else ""
+    return "%d waits · next: %s%s" % (len(waits), note, left)
+
+
 def _is_ci(w):
     return w.get("kind") == "ci"
 
@@ -651,7 +671,8 @@ def _wait_line(node, aux):
     parts = ["%s ask %d%s" % (aux["ask"], n, ": " + topic if topic else "")] if n else []
     waits = [w for w in node.get("waits") or [] if isinstance(w, dict)
              and not (w.get("bg") or _is_ci(w) or _is_pr(w))]
-    line = _items(aux["wait"], [_wait_item(w) for w in waits])
+    line = (("%s %s" % (aux["wait"], _wait_summary(waits)), 0) if len(waits) > 1
+            else _items(aux["wait"], [_wait_item(w) for w in waits]))
     if line:
         parts.append(line[0])
     if not parts:

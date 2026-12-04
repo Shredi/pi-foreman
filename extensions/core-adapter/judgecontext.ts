@@ -2,7 +2,7 @@
 // reads meaning from it (no match on its words), only its length and the harness-written structure around it (an entry kind, the report-back footer of a brief).
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { ledgerLines } from "./ladder.ts";
+import { ledgerLines, ledgerOpenBlocks } from "./ladder.ts";
 
 /** The custom session entry that keeps a helper agent's launch task across a reload or a resume: `{ piSessionId, task }`. Custom entries are not sent to the model. */
 export const LAUNCH_TASK_ENTRY = "pi-foreman-launch-task";
@@ -22,6 +22,13 @@ export function ledgerTaskText(ledgerText: string | null): string {
   if (!ledgerText) return "";
   const title = /^#\s+(.+)$/m.exec(ledgerText)?.[1];
   return [title ?? "", ...ledgerLines(ledgerText, "")].filter(Boolean).join("\n");
+}
+
+/** The bound ledger as the judge reads it: its title, then every open item line with the note lines under it (a STOP note on an open item reaches the judge); empty when there is none. `ledgerTaskText` (the protected check) is unchanged. */
+export function ledgerJudgeText(ledgerText: string | null): string {
+  if (!ledgerText) return "";
+  const title = /^#\s+(.+)$/m.exec(ledgerText)?.[1];
+  return [title ?? "", ...ledgerOpenBlocks(ledgerText)].filter(Boolean).join("\n");
 }
 
 /** The launch task a branch holds for this session: the first `pi-foreman-launch-task` entry with this session's id (an entry a fork copied in carries another id), else null. */

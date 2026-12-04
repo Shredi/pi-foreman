@@ -46,7 +46,7 @@ The reference pages are digests written on the date at their top. For the full s
 8. Keep effort and reasoning settings in the runtime, not in the prompt text; the family reference says what the setting does.
 9. Test the prompt on a few real tasks and compare with the old version before keeping a change.
 
-For the wording of skill bodies and descriptions, also read the `skill-authoring` skill.
+For the wording of skill bodies and descriptions, also read the `skill-authoring` skill (`skills/skill-authoring/SKILL.md`).
 
 ## 4. Checklist
 

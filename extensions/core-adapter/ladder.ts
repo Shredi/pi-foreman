@@ -245,6 +245,27 @@ export function ledgerLines(ledger: string | null, task: string): string[] {
   return pick.slice(0, LEDGER_LINES_MAX).map((i) => i.line);
 }
 
+/**
+ * Every open item line of a ledger with the note lines (`  > ...`, the shape `foreman_ledger note` writes) directly under it, in file order and without the
+ * item cap `ledgerLines` has. Chosen by the line's structure only: no wording is read.
+ */
+export function ledgerOpenBlocks(ledger: string | null): string[] {
+  if (!ledger) return [];
+  const out: string[] = [];
+  let fenced = false;
+  let open = false;
+  for (const line of ledger.split(/\r?\n/)) {
+    if (line.trimStart().startsWith("```")) fenced = !fenced;
+    const m = fenced ? null : ITEM_LINE.exec(line);
+    if (m) {
+      open = m[1] === " ";
+      if (open) out.push(line.trim());
+    } else if (open && !fenced && /^\s+>/.test(line)) out.push(line.trim());
+    else open = false;
+  }
+  return out;
+}
+
 export { HANDOFF_CLOSE, HANDOFF_OPEN };
 
 /** The block prepended to the strong launch's task. */

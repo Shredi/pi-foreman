@@ -1368,7 +1368,22 @@ def op_branch_state(req):
     return res
 
 
-OPS = {"move": op_move, "copy": op_copy, "worktree_remove": op_worktree_remove, "status": op_status,
+def op_worktree_add(req):
+    """A new linked worktree on a new branch (foreman_worktree_add); the creation code is the one `session open --worktree` uses
+    (foreman_session.add_worktree), so a refusal there is a precondition here."""
+    args = req.get("args") if isinstance(req.get("args"), dict) else {}
+    base = args.get("base")
+    if base is not None and not isinstance(base, str):
+        raise Precondition("bad_request", "base must be a string")
+    import foreman_session
+    try:
+        info = foreman_session.add_worktree(req.get("cwd") or os.getcwd(), args.get("name"), foreman_session.agent_dir(None), base)
+    except foreman_session.Refused as exc:
+        raise Precondition("worktree_add_refused", str(exc)) from exc
+    return {"action": "worktree_add", **info}
+
+
+OPS = {"move": op_move, "copy": op_copy, "worktree_remove": op_worktree_remove, "worktree_add": op_worktree_add, "status": op_status,
        "log": op_log, "diff_stat": op_diff_stat, "branch_state": op_branch_state}
 
 
