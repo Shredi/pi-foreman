@@ -31,7 +31,7 @@ test("fitDialogBody: a body that fits comes back unchanged, byte for byte", () =
   assert.deepEqual(fitDialogBody(parts, { rows: 60, width: 80, otherRows: 15 }), all);
 });
 
-test("fitDialogBody: a long detail is cut from the end, the marker names the served URL, links and answers stay", () => {
+test("fitDialogBody: a long detail is cut from the end; the marker names the served URL once, the link block goes, the answers stay", () => {
   const { parts } = ownerDialogParts(spec(), null, false);
   const out = fitDialogBody(parts, { rows: 30, width: 80, otherRows: 15 });
   assert.ok(out.length <= 15, `body ${out.length} rows`);
@@ -39,7 +39,9 @@ test("fitDialogBody: a long detail is cut from the end, the marker names the ser
   assert.ok(!out.includes("  summary line 60"));
   const marker = out.find((l) => l.startsWith("… "));
   assert.match(marker ?? "", /^… \d+ more lines, full plan: http:\/\/127\.0\.0\.1:9\/p\/demo$/);
-  assert.ok(out.some((l) => l.includes("Plan page:")));
+  // the marker carries the address, so the link block is not drawn again
+  assert.ok(!out.some((l) => l.includes("Plan page:")));
+  assert.equal(out.filter((l) => l.includes("http://127.0.0.1:9/p/demo")).length, 1);
   assert.ok(out.at(-1)?.includes("builders start"));
   // the hidden count adds up: shown detail lines + hidden = all
   const shown = out.filter((l) => /^ {2}summary line \d+$/.test(l)).length;
