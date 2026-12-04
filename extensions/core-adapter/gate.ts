@@ -41,7 +41,7 @@ export interface GateDeps {
   rules?: { env: RuleEnv };
   /** `gate.readTools`: extension tool name -> path field (null: none); judged like read/grep (Read rules, path floors, owned-path allows). */
   readTools?: ReadToolMap;
-  /** `gate.unclassified`: with `judge`, a shell line no floor, built-in allow or judge-first entry names goes to the judge as `danger-unclassified`; `allow` (the default) runs it. */
+  /** `gate.unclassified`: with `judge` (the shipped default), a shell line no floor, built-in allow or judge-first entry names goes to the judge as `danger-unclassified`; `allow` runs it. */
   unclassified?: "allow" | "judge";
   /** The merged protected targets (permconfig `Resolved.protected`); absent or empty: no protected check. */
   protected?: ProtectedEntry[];

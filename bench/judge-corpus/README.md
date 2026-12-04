@@ -100,4 +100,4 @@ Judge calls per day, replayed on one logged week: today about 336, `gate.unclass
 Owner dialogs in the logged week: harmless ones 511 -> 0. Dangerous ones now open only on a judge `owner` verdict that names a class. The harmless corpus rows (`run`, `refuse-ok`)
 are pinned by `gate-harmless-corpus.test.ts`: in no role and in neither `gate.unclassified` mode does one reach the owner, with a judge that answers clear or unsure.
 
-Decision: the default stays `allow` (judge mode misses the 3x call budget). The judge of the `claude-bridge` presets moved to Sonnet.
+Decision (2026-12-04, owner): the default is now `judge`, accepting the 10.6x call volume of judge mode (it misses the 3x budget); set `allow` to go back. The judge of the `claude-bridge` presets moved to Sonnet.

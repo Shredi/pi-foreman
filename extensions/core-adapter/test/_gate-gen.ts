@@ -8,6 +8,9 @@ import * as path from "node:path";
 import { baseFloorEnv, gateEvaluate } from "../gate.ts";
 import type { GateRoots } from "../pathrules.ts";
 
+/** The `gate.unclassified` mode the package ships (config/foreman.defaults.json), as index.ts reads it from the merged config. */
+export const SHIPPED_UNCLASSIFIED: "allow" | "judge" = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, "..", "..", "..", "config", "foreman.defaults.json"), "utf8")).gate.unclassified;
+
 /** What the gate does with a line: `silent` runs with no look (an allow, or no rule and no judge-first label), then judged, asked, blocked. */
 export type Cls = "silent" | "judge" | "ask" | "block";
 export const RANK: Record<Cls, number> = { silent: 0, judge: 1, ask: 2, block: 3 };
@@ -42,8 +45,8 @@ export function makeLayout(base: string): Layout {
 
 type Res = { allow?: boolean; block?: boolean; ask?: boolean } | undefined;
 
-/** `gateEvaluate("bash", ...)` of a child session, mapped to a class: block, ask, judge (no result and a judge-first label), silent (an allow, or no result and no label). */
-export function gateOracle(l: Layout): Oracle {
+/** `gateEvaluate("bash", ...)` of a child session in `allow` mode unless `unclassified` says otherwise (the property tests pin allow-mode classes; gate-role-mode-matrix.test.ts covers both modes, gate-unclassified-default.test.ts the shipped one), mapped to a class: block, ask, judge (no result and a judge-first label), silent (an allow, or no result and no label). */
+export function gateOracle(l: Layout, unclassified: "allow" | "judge" = "allow"): Oracle {
   const roots = (role: Role): GateRoots => ({
     worktree: l.worktree, scratch: l.scratch, ...(l.out ? { out: l.out } : {}), tmp: [], scratchBase: l.scratchBase, owned: [], install: [], roundFlow: [], handoffs: [],
     ...(l.handoff ? { childHandoff: l.handoff } : {}), child: true, role, tmpAccess: false, ...(role === "reviewer" ? { roundReadOnly: true } : {}), ...(role === "builder" ? { builder: true } : {}),
@@ -51,7 +54,7 @@ export function gateOracle(l: Layout): Oracle {
   // the floor environment of a child as index.ts floorEnvOf builds it: a builder is marked, a reviewer's round worktree is read-only
   const env = (role: Role) => (c: string) => baseFloorEnv(c, { child: true, scratch: l.scratch, ...(l.out ? { out: l.out } : {}), ...(role === "builder" ? { builder: true } : { readOnlyChild: true }) });
   return (command, role) => {
-    const o = gateEvaluate("bash", { command }, l.worktree, { env: env(role), roots: () => roots(role) });
+    const o = gateEvaluate("bash", { command }, l.worktree, { env: env(role), roots: () => roots(role), ...(unclassified === "judge" ? { unclassified: "judge" as const } : {}) });
     const r = o.result as Res;
     return r?.block ? "block" : r?.ask ? "ask" : r?.allow ? "silent" : o.danger ? "judge" : "silent";
   };

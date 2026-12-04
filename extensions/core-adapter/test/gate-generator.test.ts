@@ -263,7 +263,8 @@ test("the fast oracle agrees with the real tool_call handler on a sample (judge 
   const verdict = JSON.stringify({ verdict: "clear", reason: "stub" });
   const modelRegistry = { find: () => ({ id: "m" }), getProviderAuthStatus: () => ({ configured: false }), complete: async () => { judged++; return { content: [{ type: "text", text: verdict }], stopReason: "stop", usage: { input: 1, output: 1 } }; } };
   const ui = { notify: () => undefined, confirm: async () => false, select: async () => "approve", setStatus: () => undefined, setWidget: () => undefined };
-  const config = { presence: { enabled: false }, providers: { fake: { review: { model: "m" }, roles: Object.fromEntries(["explorer", "builder", "reviewer"].map((r) => [r, { model: `fake/${r}` }])) } } };
+  // unclassified allow: the fast oracle is the allow-mode gateOracle (the shipped default judge is cross-checked in gate-wiring.test.ts and gate-unclassified-default.test.ts)
+  const config = { presence: { enabled: false }, gate: { unclassified: "allow" }, providers: { fake: { review: { model: "m" }, roles: Object.fromEntries(["explorer", "builder", "reviewer"].map((r) => [r, { model: `fake/${r}` }])) } } };
   const rig = await r11Rig(t, {}, { ctx: { modelRegistry, ui }, config, child: true });
   // the rig's builder child: its worktree is the rig project and it has no scratch or out folder (no launch binding names one)
   const fast = gateOracle({ worktree: rig.project, scratch: [], scratchBase: path.join(base, "rig-scratch") });
