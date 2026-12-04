@@ -106,8 +106,6 @@ export interface DialogParts {
   tailFile?: { path: string; write(): boolean };
   answers: string[];
   link?: string;
-  /** How many lines of `links` belong to the first link (the one the cut marker names). */
-  firstLinkLines?: number;
   /** What the cut marker calls the whole text: "full plan" (default) or e.g. "full text". */
   what?: string;
 }
@@ -130,7 +128,6 @@ export function ownerDialogParts(spec: DialogSpec, style: DialogStyle | null, wi
     // under a drawn (clickable) served link the dim line stays the file link of today; with no clickable link the served URL is the text to copy
     const shown = cleanDialogText(l.url && url && style?.links ? (fileLinkUrl(l, windows) ?? l.path) : (url ?? l.path));
     const label = cleanDialogText(l.label);
-    const start = out.length;
     out.push("");
     if (url && style?.links) {
       const link = hyperlink(cleanDialogText(l.text), url);
@@ -140,7 +137,6 @@ export function ownerDialogParts(spec: DialogSpec, style: DialogStyle | null, wi
       out.push(`  ${fg("muted", `${label}:`)}`);
       out.push(`  ${t ? fg("dim", shown) : shown}`);
     }
-    if (start === 0) parts.firstLinkLines = out.length;
   }
   if (spec.detail?.length) {
     parts.detail.push("");
@@ -232,9 +228,10 @@ function takeTailRows(lines: string[], avail: number, width: number): { lines: s
 /**
  * The body lines cut to the pane: `rows` is the pane height, `otherRows` everything else the dialog draws (selector chrome, option rows, hint,
  * the reserve for Pi's footer), `width` the render width. A body that fits comes back as it is. Else the cut order is: detail lines from the end,
- * then the summary, then the facts; the answers line stays. A cut without a tail drops the first link's block (the marker carries its address); further link blocks stay. One dim marker line
- * `… N more lines, full plan: <link>` (no link: `… N more lines`) says what was cut. In a pane too small even for those the body is the marker only
- * plus, for a body with a tail (a gate command), the last row of the tail: that floor is kept even when it costs the footer reserve.
+ * then the summary, then the facts; the answers line stays and every link block stays (label, link, path). One dim marker line `… N more lines`
+ * says what was cut; a tail (a gate command) gets `… N earlier lines, <what>: <file>`. In a pane too small even for the link blocks and the marker
+ * the body is the link blocks (without their leading blank line) and the marker, even when that costs the footer reserve; a body with a tail
+ * keeps the marker and the last row of the tail instead, that floor too kept even when it costs the footer reserve.
  */
 export function fitDialogBody(parts: DialogParts, opts: { rows: number; width: number; otherRows: number; dim?: (s: string) => string }): string[] {
   const { width } = opts;
@@ -257,20 +254,19 @@ export function fitDialogBody(parts: DialogParts, opts: { rows: number; width: n
       const file = ok ? parts.tailFile!.path : parts.link;
       return dim(`… ${hidden} earlier lines${file ? `, ${what}: ${file}` : " (the text is cut, no file holds it)"}`);
     }
-    return dim(`… ${hidden} more lines${parts.link ? `, ${what}: ${parts.link}` : ""}`);
+    // the link blocks stay on screen, so the marker does not repeat their address
+    return dim(`… ${hidden} more lines`);
   };
   // the widest the marker gets: the tail variant names the trace path
   const sizing = dim(`… ${all.length} earlier lines, ${what}: ${parts.tailFile?.path ?? parts.link ?? ""}`);
   const markerRows = rowsOfLine(sizing, width);
-  // a cut without a tail names the first link's address in the marker, so its block goes and its rows go to the text
-  const dropLinks = parts.link !== undefined && !tailSrc.some((l) => l.trim());
-  const links = dropLinks ? parts.links.slice(parts.firstLinkLines ?? 0) : parts.links;
+  const links = parts.links;
   const fixed = rowsOf([...links, ...parts.answers], width) + markerRows;
   // a body with a tail needs at least one row for it besides the marker: no row left is the floor too
   const hasTail = tailSrc.some((l) => l.trim());
   if (budget < markerRows || fixed > budget || (hasTail && fixed >= budget)) {
-    // the floor: the marker is always shown, and a body with a tail keeps the last row of its last line (the end of a command) even when that costs the footer reserve
-    if (!tailSrc.some((l) => l.trim())) return [marker(all.length, false)];
+    // the floor: the marker is always shown; the link blocks stay (their leading blank line goes); a body with a tail keeps the last row of its last line (the end of a command) instead
+    if (!hasTail) return [...(links[0] === "" ? links.slice(1) : links), marker(all.length, false)];
     const last = takeTailRows(tailSrc, Math.max(1, budget - markerRows), width);
     return [marker(Math.max(1, all.length - trimmed - last.full), true), ...last.lines];
   }

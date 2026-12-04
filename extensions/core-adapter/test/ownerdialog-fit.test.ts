@@ -31,16 +31,16 @@ test("fitDialogBody: a body that fits comes back unchanged, byte for byte", () =
   assert.deepEqual(fitDialogBody(parts, { rows: 60, width: 80, otherRows: 15 }), all);
 });
 
-test("fitDialogBody: a long detail is cut from the end; the marker names the served URL once, the link block goes, the answers stay", () => {
+test("fitDialogBody: a long detail is cut from the end; the marker is a plain count, the link block and the answers stay", () => {
   const { parts } = ownerDialogParts(spec(), null, false);
   const out = fitDialogBody(parts, { rows: 30, width: 80, otherRows: 15 });
   assert.ok(out.length <= 15, `body ${out.length} rows`);
   assert.ok(out.includes("  summary line 1"));
   assert.ok(!out.includes("  summary line 60"));
   const marker = out.find((l) => l.startsWith("… "));
-  assert.match(marker ?? "", /^… \d+ more lines, full plan: http:\/\/127\.0\.0\.1:9\/p\/demo$/);
-  // the marker carries the address, so the link block is not drawn again
-  assert.ok(!out.some((l) => l.includes("Plan page:")));
+  assert.match(marker ?? "", /^… \d+ more lines$/);
+  // the link block stays on screen and the URL is drawn once (the marker does not repeat it)
+  assert.ok(out.includes("  Plan page:"));
   assert.equal(out.filter((l) => l.includes("http://127.0.0.1:9/p/demo")).length, 1);
   assert.ok(out.at(-1)?.includes("builders start"));
   // the hidden count adds up: shown detail lines + hidden = all
@@ -48,12 +48,14 @@ test("fitDialogBody: a long detail is cut from the end; the marker names the ser
   assert.equal(shown + Number(/\d+/.exec(marker!)![0]), 60);
 });
 
-test("fitDialogBody: without links the marker has no address; with a path link it names the path", () => {
+test("fitDialogBody: without links the marker has no address; a path link block stays on screen", () => {
   const noLink = ownerDialogParts(spec({ links: undefined }), null, false).parts;
   const out = fitDialogBody(noLink, { rows: 30, width: 80, otherRows: 15 });
   assert.ok(out.some((l) => /^… \d+ more lines$/.test(l)));
   const path = ownerDialogParts(spec({ links: [{ label: "Plan page", path: "/tmp/p.html", text: "x", kind: "page" }] }), null, false).parts;
-  assert.ok(fitDialogBody(path, { rows: 30, width: 80, otherRows: 15 }).some((l) => l.endsWith("full plan: /tmp/p.html")));
+  const pathOut = fitDialogBody(path, { rows: 30, width: 80, otherRows: 15 });
+  assert.ok(pathOut.some((l) => l.endsWith("/tmp/p.html")));
+  assert.ok(pathOut.some((l) => /^… \d+ more lines$/.test(l)));
 });
 
 test("fitDialogBody: a long single wrapped line is cut to the rows that fit", () => {
@@ -71,12 +73,15 @@ test("fitDialogBody: the summary is cut after the detail", () => {
   assert.equal(out.at(-1), "ANS");
 });
 
-test("fitDialogBody: a tiny pane shrinks the body to the marker, which is never dropped", () => {
+test("fitDialogBody: a tiny pane shrinks the body to the link block and the marker, which are never dropped", () => {
   const { parts } = ownerDialogParts(spec(), null, false);
+  // the floor: the link block without its leading blank line, then the marker
   const one = fitDialogBody(parts, { rows: 17, width: 80, otherRows: 15 });
-  assert.equal(one.length, 2 - 1);
-  assert.match(one[0], /^… \d+ more lines/);
-  assert.match(fitDialogBody(parts, { rows: 10, width: 80, otherRows: 15 }).join("\n"), /^… \d+ more lines, full plan: /);
+  assert.deepEqual(one.slice(0, 2), ["  Plan page:", "  http://127.0.0.1:9/p/demo"]);
+  assert.equal(one.length, 3);
+  assert.match(one[2], /^… \d+ more lines$/);
+  const tiny = fitDialogBody(parts, { rows: 10, width: 80, otherRows: 15 });
+  assert.deepEqual(tiny, one);
 });
 
 test("the selector at 30 rows x 80 columns: every option, the hint and the bottom border stay inside the pane", async () => {
@@ -92,7 +97,8 @@ test("the selector at 30 rows x 80 columns: every option, the hint and the botto
   const text = lines.map(strip).join("\n");
   for (const c of CHOICES) assert.ok(text.includes(c), c);
   assert.match(text, /navigate/);
-  assert.match(text, /more lines, full plan: http:\/\/127\.0\.0\.1:9\/p\/demo/);
+  assert.match(text, /Plan page:/);
+  assert.match(text, /… \d+ more lines/);
   assert.match(lines.at(-1)!, /─/);
   assert.ok(lines.every((l) => visibleWidth(l) <= 80));
   // a resize refits: a taller pane shows more, a shorter one fewer rows

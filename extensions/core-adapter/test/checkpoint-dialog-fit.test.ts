@@ -1,5 +1,5 @@
-// The plan checkpoint dialog in a short pane (ownerdialog.ts fitDialogBody, FittedSelector): a cut drops the first link's block (the marker
-// carries its URL once) and gives the rows to the plan's Summary; further link blocks stay.
+// The plan checkpoint dialog in a short pane (ownerdialog.ts fitDialogBody, FittedSelector): a cut keeps every link block (label, link, path;
+// the marker is a plain `… N more lines`) and gives the other rows to the plan's Summary; the floor of a tiny pane keeps the link blocks too.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { initTheme } from "@earendil-works/pi-coding-agent";
@@ -42,15 +42,15 @@ function render(spec: DialogSpec, rows: number | undefined, columns = 100, links
   return [...comp!.render(columns)];
 }
 
-test("checkpoint at 100x30: the plan's Summary shows its goal and step 1; the URL is on screen once; no link block", () => {
+test("checkpoint at 100x30: the link block and its URL stay, the Summary heading shows, the marker is a plain count", () => {
   const lines = render(checkpointSpec(60), 30).map(strip);
   assert.ok(lines.length <= 30 - FOOTER_RESERVE, `${lines.length} rows`);
   const text = lines.join("\n");
-  assert.ok(lines.some((l) => l.includes("**Goal:**")), text);
-  assert.ok(lines.some((l) => /^\s*1\. Step 1 of the demo plan/.test(l)), text);
+  // the link block takes its 3 rows from the Summary: the goal and step 1 no longer fit at 30 rows
+  assert.ok(lines.some((l) => l.trim() === "Summary"), text);
   assert.equal(lines.filter((l) => l.includes(URL_)).length, 1, text);
-  assert.ok(!lines.some((l) => l.includes("Plan page:")), text);
-  assert.match(lines.find((l) => l.includes(URL_))?.trimEnd() ?? "", /more lines, full plan: http:\/\/127\.0\.0\.1:8123\/p\/plan-demo\.html$/);
+  assert.ok(lines.some((l) => l.includes("Plan page:")), text);
+  assert.match(lines.find((l) => /more lines\s*$/.test(l)) ?? "", /^\s*… \d+ more lines\s*$/, text);
   for (const c of CHOICES) assert.ok(lines.some((l) => l.includes(c)), c);
   assert.ok(lines.some((l) => /navigate/.test(l)));
   assert.match(lines.at(-1) ?? "", /─/);
@@ -62,12 +62,12 @@ test("checkpoint with a short plan at 100x30: drawn exactly as without the fit, 
   assert.ok(render(spec, 30).map(strip).some((l) => l.includes("Plan page:")));
 });
 
-test("checkpoint with two links: a cut drops only the first link's block, the second stays", () => {
+test("checkpoint with two links: a cut keeps both link blocks", () => {
   const spec = checkpointSpec(60);
   spec.links = [...spec.links!, { label: "Second page", path: "/tmp/fitdemo/second.html", text: "open the second page", kind: "page", url: "http://127.0.0.1:8123/p/second.html" }];
   const lines = render(spec, 30).map(strip);
   const text = lines.join("\n");
-  assert.ok(!lines.some((l) => l.includes("Plan page:")), text);
+  assert.ok(lines.some((l) => l.includes("Plan page:")), text);
   assert.ok(lines.some((l) => l.includes("Second page:")), text);
   assert.ok(lines.some((l) => l.includes("http://127.0.0.1:8123/p/second.html")), text);
   assert.equal(lines.filter((l) => l.includes(URL_)).length, 1, text);
@@ -75,3 +75,32 @@ test("checkpoint with two links: a cut drops only the first link's block, the se
   assert.match(lines.at(-1) ?? "", /─/);
 });
 
+
+test("checkpoint at 100x30 with links on: the plan page link is an OSC 8 hyperlink and the cut keeps it", () => {
+  const raw = render(checkpointSpec(60), 30, 100, true);
+  const text = raw.join("\n");
+  assert.ok(text.includes(`\x1b]8;`), text);
+  assert.ok(text.includes(URL_), text);
+  const lines = raw.map(strip);
+  assert.ok(lines.some((l) => l.includes("Plan page:")), lines.join("\n"));
+  for (const c of CHOICES) assert.ok(lines.some((l) => l.includes(c)), c);
+});
+
+test("checkpoint with the session-open Brief link: a cut keeps the Brief block", () => {
+  const spec = checkpointSpec(60);
+  spec.links = [{ label: "Brief", path: "/tmp/fitdemo/brief.md", text: "open the brief", kind: "text" }];
+  const lines = render(spec, 30).map(strip);
+  const text = lines.join("\n");
+  assert.ok(lines.some((l) => l.includes("Brief:")), text);
+  assert.ok(lines.some((l) => l.includes("brief.md")), text);
+  assert.ok(lines.some((l) => /^\s*… \d+ more lines\s*$/.test(l)), text);
+  for (const c of CHOICES) assert.ok(lines.some((l) => l.includes(c)), c);
+});
+
+test("checkpoint in a small pane (the floor): the plan page link block and the marker stay", () => {
+  const lines = render(checkpointSpec(60), 14).map(strip);
+  const text = lines.join("\n");
+  assert.ok(lines.some((l) => l.includes("Plan page:")), text);
+  assert.ok(lines.some((l) => l.includes(URL_)), text);
+  assert.ok(lines.some((l) => /^\s*… \d+ more lines\s*$/.test(l)), text);
+});
