@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { intercomHcDoctor, remoteArgvProblem } from "../intercomhc.ts";
+import { intercomHcDoctor } from "../intercomhc.ts";
 import type { SpawnResult, Spawner } from "../spawn.ts";
 
 const res = (over: Partial<SpawnResult> = {}): SpawnResult => ({ code: 0, stdout: "", stderr: "", timedOut: false, ...over });
@@ -73,3 +73,25 @@ test("a failing start names the per-machine key in the hint", async () => {
     r.done();
   }
 });
+
+for (const [label, machinesValue, key] of [
+  ["a reserved name", JSON.parse('{"constructor":{"remoteArgv":["x"]}}'), "constructor"],
+  ["an @ in the name", { "a@b": { remoteArgv: ["x"] } }, "a@b"],
+  ["an empty name", { "": { remoteArgv: ["x"] } }, '""'],
+  ["an entry without remoteArgv", { gone: {} }, "crossMachine.machines.gone.remoteArgv"],
+  ["an invalid remoteArgv on a machine that is not connected", { gone: { remoteArgv: ["-x"] } }, "crossMachine.machines.gone.remoteArgv"],
+  ["a machines value that is not an object", ["x"], "crossMachine.machines"],
+] as const) {
+  test(`doctor FAILs naming the key for ${label}`, async () => {
+    const r = rig({ crossMachine: { ...HC.crossMachine, machines: machinesValue } }, ls([up("alpha")], ok));
+    try {
+      const lines = await intercomHcDoctor(r.dir, {}, r.spawner);
+      assert.equal(lines.length, 1);
+      assert.match(lines[0], /^FAIL /);
+      assert.ok(lines[0].includes(key), lines[0]);
+      assert.equal(r.calls.length, 0);
+    } finally {
+      r.done();
+    }
+  });
+}

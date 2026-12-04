@@ -365,6 +365,7 @@ function parseArgs(argv) {
   if (o.machineName !== null && !o.intercomHc) throw new Fatal("--machine-name needs --intercom-hc.", 2);
   if (o.remoteArgvWords.length && !o.intercomHc) throw new Fatal("--remote-argv-word needs --intercom-hc.", 2);
   if (o.peer !== null) {
+    if (["__proto__", "constructor", "prototype"].includes(o.peer)) throw new Fatal(`--peer "${o.peer}" is reserved by pi-intercom (crossMachine.machines cannot hold it); nothing was written.`, 2);
     if (!MACHINE_NAME.test(o.peer)) throw new Fatal(`--peer needs a machine name (letters, digits, . _ -, at most 64 characters, starting with a letter or digit), got "${o.peer}".\n${USAGE}`, 2);
     if (!o.intercomHc) throw new Fatal("--peer needs --intercom-hc.", 2);
     if (!o.remoteArgvWords.length) throw new Fatal("--peer needs --remote-argv-word.", 2);

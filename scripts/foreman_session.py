@@ -2825,11 +2825,22 @@ def record_peer_remote_argv(adir, name, out, dry_run):
     sys.stdout.write("wrote crossMachine.machines.%s.remoteArgv %s in %s\n" % (name, json.dumps(words), target))
 
 
+RESERVED_MACHINE_KEYS = ("__proto__", "constructor", "prototype")  # pi-intercom rejects the whole config when crossMachine.machines has one
+
+
+def peer_name_ok(name):
+    """True for a machine name that may be a key of crossMachine.machines (pi-intercom's rule: not reserved, not empty, no @)."""
+    return isinstance(name, str) and bool(MACHINE_RE.match(name)) and name not in RESERVED_MACHINE_KEYS
+
+
 def cmd_machine_setup(a):
     """`machine setup <name>`: run this package's `setup` on the remote over `hc exec --on` (add-ons of this machine, hc intercom,
     and this machine's own relay command so that the remote can reach this machine), then store the remote's relay command
     from its output as `crossMachine.machines.<name>.remoteArgv` here."""
     adir = agent_dir(a.agent_dir)
+    if a.name in RESERVED_MACHINE_KEYS:
+        raise Refused("machine name %r is reserved by pi-intercom (crossMachine.machines cannot hold it); rename the machine in hc and sessions.machines" % a.name,
+                      "machine_not_allowed")
     unlisted = None
     entry = {}
     try:
@@ -2854,13 +2865,13 @@ def cmd_machine_setup(a):
     peer_cmd = list(cmd)
     if words:
         parent = entry.get("parentName") if isinstance(entry, dict) else None
-        parent = parent if isinstance(parent, str) and MACHINE_RE.match(parent) else short_hostname()
+        parent = parent if isinstance(parent, str) and peer_name_ok(parent) else short_hostname()
         peer_cmd += ["--peer", parent]
         for w in words:
             words_cmd.append("--remote-argv-word")  # one word per flag: no JSON or quotes cross hc exec and a Windows shell
             words_cmd.append(w)
             peer_cmd += ["--remote-argv-word", w]
-        cmd = peer_cmd if MACHINE_RE.match(parent) else words_cmd
+        cmd = peer_cmd if peer_name_ok(parent) else words_cmd
     else:
         sys.stderr.write("run foreman setup --intercom-hc here first so %s learns how to reach this machine\n" % a.name)
     older = ("update pi-foreman on %s (pi update there), then run foreman machine setup %s again so it learns how to reach this machine\n"

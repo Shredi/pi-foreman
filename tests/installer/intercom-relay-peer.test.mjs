@@ -99,3 +99,13 @@ test("without --peer the words still replace the single value", () => {
   assert.deepEqual(cm.remoteArgv, WIN);
   assert.equal(cm.machines, undefined);
 });
+
+test("--peer refuses the names pi-intercom reserves and writes nothing", () => {
+  for (const name of ["__proto__", "constructor", "prototype"]) {
+    const env = fresh();
+    const r = run(env, ["--intercom-hc", "--peer", name, ...WORDS]);
+    assert.notEqual(r.code, 0, r.out);
+    assert.match(r.out, /reserved/);
+    assert.equal(fs.existsSync(env.cfg), false);
+  }
+});

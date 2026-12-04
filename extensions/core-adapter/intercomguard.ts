@@ -90,7 +90,7 @@ export function intercomDeliveryHint(toolName: string, input: unknown, details: 
   const cm = isRecord(cfg) && isRecord(cfg.crossMachine) ? cfg.crossMachine : null;
   if (!cm || cm.transport !== "hc") return undefined;
   const machine = parts[1].replace(/[\u0000-\u001f\u007f-\u009f]/g, " ").slice(0, 80);
-  return `pi-foreman: check crossMachine.remoteArgv in ${intercomConfigPath(agentDir)} for machine ${machine}; run foreman doctor`;
+  return `pi-foreman: check crossMachine.machines.${machine}.remoteArgv (fallback crossMachine.remoteArgv) in ${intercomConfigPath(agentDir)}; run foreman doctor`;
 }
 
 const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);

@@ -226,6 +226,22 @@ class MachineSetupPeerTest(unittest.TestCase):
         rc, calls, out, err = self.run_setup(self.ok(b""), entry={"parentName": "a@b"})
         self.assertEqual(calls[0][calls[0].index("--peer") + 1], "myhost")
 
+    def test_reserved_remote_name_is_refused_and_nothing_is_written(self):
+        before = self.cfg.read_text("utf-8")
+        for name in ("__proto__", "constructor", "prototype"):
+            for dry in (False, True):
+                args = mock.Mock(agent_dir=str(self.adir), dry_run=dry)
+                args.name = name
+                with mock.patch.object(fsn.subprocess, "call") as call, self.assertRaises(fsn.Refused) as cm:
+                    fsn.cmd_machine_setup(args)
+                self.assertIn("reserved", str(cm.exception))
+                call.assert_not_called()
+        self.assertEqual(self.cfg.read_text("utf-8"), before)
+
+    def test_reserved_parent_name_falls_back_to_the_short_hostname(self):
+        rc, calls, out, err = self.run_setup(self.ok(b""), entry={"parentName": "constructor"})
+        self.assertEqual(calls[0][calls[0].index("--peer") + 1], "myhost")
+
     def test_no_words_no_peer(self):
         (self.adir / "intercom" / "relay-argv.json").unlink()
         rc, calls, out, err = self.run_setup(self.ok(b""))

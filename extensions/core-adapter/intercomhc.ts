@@ -22,6 +22,19 @@ export function remoteArgvProblem(value: unknown): string | undefined {
   return undefined;
 }
 
+/** pi-intercom's load rule for crossMachine.machines: the whole config is rejected on the first bad entry. The first problem, or undefined. */
+export function machinesProblem(value: unknown): string | undefined {
+  if (!isObj(value)) return "crossMachine.machines must be an object";
+  for (const [name, entry] of Object.entries(value)) {
+    if (name === "__proto__" || name === "constructor" || name === "prototype") return `crossMachine.machines name ${JSON.stringify(name)} is reserved`;
+    if (!name.trim() || name.includes("@")) return `crossMachine.machines name ${JSON.stringify(name)} must be non-empty and must not contain "@"`;
+    if (!isObj(entry)) return `crossMachine.machines.${name} must be an object`;
+    const bad = remoteArgvProblem(entry.remoteArgv);
+    if (bad) return `crossMachine.machines.${name}.remoteArgv ${bad}`;
+  }
+  return undefined;
+}
+
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 const oneLine = (s: string): string => s.replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 300);
 const b64 = (v: unknown): string => (typeof v === "string" ? Buffer.from(v, "base64").toString("utf8") : "");
@@ -81,7 +94,12 @@ export async function intercomHcDoctor(agentDir: string, env: NodeJS.ProcessEnv,
     return [];
   }
   const cm = isObj(cfg) && isObj(cfg.crossMachine) ? cfg.crossMachine : null;
-  if (!cm || cm.transport !== "hc") return [];
+  if (!cm) return [];
+  if (Object.prototype.hasOwnProperty.call(cm, "machines")) {
+    const bad = machinesProblem(cm.machines);
+    if (bad) return [`FAIL ${bad} in ${file}: pi-intercom rejects the whole config, so no send works — fix: remove or correct that entry (\`foreman machine setup <name>\` writes a valid one)`];
+  }
+  if (cm.transport !== "hc") return [];
   const configured = cm.remoteArgv;
   if (configured !== undefined) {
     const bad = remoteArgvProblem(configured);
