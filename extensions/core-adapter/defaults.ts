@@ -147,17 +147,27 @@ function inAutoFolder(env: DangerEnv, w: string, cwd: string): boolean {
 }
 
 /** The mode step's relaxation: a path tool whose operands all lie in one `auto` work folder, or a shell call the folders make a built-in default. Foreman only. */
-export function folderRelaxes(call: DangerCall, env: DangerEnv, redirects = false): boolean {
+export function folderRelaxes(call: DangerCall, env: DangerEnv): boolean {
   if (env.roots.child) return false;
   if (PATH_TOOL_NAMES.has(call.tool)) return inOneAutoFolder(call.tool, call.input, env.cwd, env.roots, env.platform);
-  return call.tool !== "powershell" && BASH_TOOL_NAMES.has(call.tool) && folderShellRelaxes(call, env, redirects);
+  return call.tool !== "powershell" && BASH_TOOL_NAMES.has(call.tool) && folderShellRelaxes(call, env);
 }
 
-/** A shell call the work folders relax: every live segment is a built-in default with the folders as extra write roots, and one writes into an `auto` folder. `redirects` counts a `>` into the folder as that write too (the gate's unclassified fallback; the relaxation of a danger hit leaves redirects as danger). */
-export function folderShellRelaxes(c: DangerCall, env: DangerEnv, redirects = false): boolean {
+/** A shell call the work folders relax: every live segment is a built-in default with the folders as extra write roots, and one writes into an `auto` folder. */
+export function folderShellRelaxes(c: DangerCall, env: DangerEnv): boolean {
   const fa = folderAware(c, env);
   if (!fa) return false;
-  return (c.segments ?? []).some((s) => s.opaque === null && s.program !== "" && [...writeTargets(s), ...(redirects ? s.redirects.filter((r) => r.op !== "<" && r.op !== "dup").map((r) => r.target) : [])].some((w) => !SINK.has(w) && !nullDevice(env.platform, w) && s.cwd !== null && inAutoFolder(env, w, s.cwd)));
+  return (c.segments ?? []).some((s) => s.opaque === null && s.program !== "" && writeTargets(s).some((w) => !SINK.has(w) && !nullDevice(env.platform, w) && s.cwd !== null && inAutoFolder(env, w, s.cwd)));
+}
+
+/**
+ * The gate's unclassified fallback only: like `folderRelaxes`, but a write redirect (`> file`) into an `auto` folder counts as the folder write too, so such a line is decided by the
+ * folder rule and does not go to the judge. `folderRelaxes` itself leaves redirects as danger. Exported for gate.ts only.
+ */
+export function folderOwnsUnclassified(call: DangerCall, env: DangerEnv): boolean {
+  if (folderRelaxes(call, env)) return true;
+  if (env.roots.child || call.tool === "powershell" || !BASH_TOOL_NAMES.has(call.tool) || !folderAware(call, env)) return false;
+  return (call.segments ?? []).some((s) => s.opaque === null && s.program !== "" && s.redirects.filter((r) => r.op !== "<" && r.op !== "dup").some((r) => !SINK.has(r.target) && !nullDevice(env.platform, r.target) && s.cwd !== null && inAutoFolder(env, r.target, s.cwd)));
 }
 
 const NAME = /^[A-Za-z0-9._/-]+$/;

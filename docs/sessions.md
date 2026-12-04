@@ -571,7 +571,7 @@ A child that is gone (a hung Pi): `close-remote --force <label>` also accepts an
 
 **Trust of the remote close.** The remote only receives the parent's hc calls. It gets no credential and never connects back. `close.json` is trusted only as far as the remote handoff dir is: any process running as the remote user can write it (see [safety](safety.md)).
 
-**Permission ask.** The footer's notice command is not a built-in allow ([permissions](permissions.md#built-in-allows)), so it runs under default allow; only a judge-first call in the remote pane can raise a permission ask, and with nobody at that pane it is denied at once.
+**Permission ask.** The footer's notice command is not a built-in allow ([permissions](permissions.md#built-in-allows)), so it is an unnamed line for the gate (judged under the default `gate.unclassified: judge`, run under `allow`); only a judge-first call in the remote pane can raise a permission ask, and with nobody at that pane it is denied at once.
 
 ### Windows remotes
 
