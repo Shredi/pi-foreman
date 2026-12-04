@@ -63,7 +63,7 @@ test("FAKE_HC_EXEC_MODE=spawn_failed is a FAIL naming the machine and the fix", 
     Object.assign(process.env, { FAKE_HC_MACHINES: env.FAKE_HC_MACHINES, FAKE_HC_STATE: env.FAKE_HC_STATE, FAKE_HC_EXEC_MODE: "spawn_failed" });
     const out = await intercomHcDoctor(s.agent, env, defaultSpawner);
     assert.equal(out.length, 1, out.join("\n"));
-    assert.match(out[0], /^FAIL intercom relay on peer: hc: cannot start .* on peer; set crossMachine\.remoteArgv in .*config\.json to the value `foreman setup --intercom-hc` prints on peer$/);
+    assert.match(out[0], /^FAIL intercom relay on peer: hc: cannot start .* on peer; set crossMachine\.machines\.peer\.remoteArgv in .*config\.json to the value `foreman setup --intercom-hc` prints on peer$/);
   } finally {
     for (const k of ["FAKE_HC_MACHINES", "FAKE_HC_STATE", "FAKE_HC_EXEC_MODE"]) delete process.env[k];
     s.done();

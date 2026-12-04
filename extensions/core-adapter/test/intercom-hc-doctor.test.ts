@@ -73,7 +73,7 @@ test("spawn_failed from hc is a FAIL with the machine, hc's detail and the fix",
   try {
     const out = await intercomHcDoctor(r.dir, {}, r.spawner);
     assert.equal(out.length, 1);
-    assert.match(out[0], /^FAIL intercom relay on peer: hc: cannot start pi-intercom on peer; set crossMachine\.remoteArgv in .*config\.json to the value `foreman setup --intercom-hc` prints on peer$/);
+    assert.match(out[0], /^FAIL intercom relay on peer: hc: cannot start pi-intercom on peer; set crossMachine\.machines\.peer\.remoteArgv in .*config\.json to the value `foreman setup --intercom-hc` prints on peer$/);
   } finally {
     r.done();
   }

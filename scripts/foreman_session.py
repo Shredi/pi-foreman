@@ -2694,28 +2694,41 @@ def own_relay_argv(adir):
 
 
 def run_setup_command(cmd):
-    """Run `cmd` with stderr copied to ours line by line (a reader thread; it is also kept): (return code, the stderr text).
+    """Run `cmd` with stdout and stderr copied to ours line by line (two reader threads; both are also kept):
+    (return code, the stderr text, the stdout text).
     `hc exec` itself hands over the remote's stdout and stderr only when the remote command ends, so nothing shows before that."""
-    read_fd, write_fd = os.pipe()
-    chunks = []
+    pumps = []
+    pipes = {}
+    for name, stream in (("stdout", "stdout"), ("stderr", "stderr")):
+        read_fd, write_fd = os.pipe()
+        chunks = []
 
-    def pump():
-        with os.fdopen(read_fd, "rb") as src:
-            for raw in src:
-                line = raw.decode("utf-8", "replace")
-                chunks.append(line)
-                sys.stderr.write(line)
-                sys.stderr.flush()
+        def pump(read_fd=read_fd, chunks=chunks, stream=stream):
+            with os.fdopen(read_fd, "rb") as src:
+                for raw in src:
+                    line = raw.decode("utf-8", "replace")
+                    chunks.append(line)
+                    target = getattr(sys, stream)
+                    target.write(line)
+                    target.flush()
 
-    reader = threading.Thread(target=pump, daemon=True)
-    reader.start()
-    with os.fdopen(write_fd, "wb", buffering=0) as err:
-        rc = subprocess.call(cmd, stderr=err)
-    reader.join(SETUP_READER_JOIN)  # a grandchild that keeps stderr open must not hang us; what was read so far is used
-    text = "".join(chunks)
-    if text and not text.endswith("\n"):
-        sys.stderr.write("\n")
-    return rc, text
+        reader = threading.Thread(target=pump, daemon=True)
+        reader.start()
+        pumps.append((reader, chunks, stream))
+        pipes[name] = os.fdopen(write_fd, "wb", buffering=0)
+    try:
+        rc = subprocess.call(cmd, stdout=pipes["stdout"], stderr=pipes["stderr"])
+    finally:
+        for f in pipes.values():
+            f.close()
+    texts = {}
+    for reader, chunks, stream in pumps:
+        reader.join(SETUP_READER_JOIN)  # a grandchild that keeps a pipe open must not hang us; what was read so far is used
+        text = "".join(chunks)
+        if text and not text.endswith("\n"):
+            getattr(sys, stream).write("\n")
+        texts[stream] = text
+    return rc, texts["stderr"], texts["stdout"]
 
 
 def refused_remote_argv_word(rc, text):
@@ -2723,13 +2736,104 @@ def refused_remote_argv_word(rc, text):
     return rc == 2 and "--remote-argv-word" in text
 
 
+def refused_peer(rc, text):
+    """True when an older remote setup stopped on the unknown `--peer` (exit 2). Checked before `refused_remote_argv_word`: its
+    usage text, printed after the refusal, names `--remote-argv-word` too."""
+    return rc == 2 and "Unknown argument: --peer" in text
+
+
+REMOTE_RELAY_LINE_RE = re.compile(r'^Other machines reach this machine with: "remoteArgv": (\[.*\])$')
+
+
+def parse_remote_relay_argv(out):
+    """The remote's relay command from the last `Other machines reach this machine with: "remoteArgv": [...]` line of its setup
+    stdout (CR stripped, the list read as JSON): (argv, None), or (None, why); (None, None) when there is no such line."""
+    found = None
+    for line in out.replace("\r", "").split("\n"):
+        m = REMOTE_RELAY_LINE_RE.match(line.strip())
+        if m:
+            found = m.group(1)
+    if found is None:
+        return None, None
+    try:
+        words = json.loads(found)
+    except ValueError:
+        return None, "it is not valid JSON"
+    if not usable_argv(words):
+        return None, "it is not 1-%d words of A-Z a-z 0-9 . _ : / \\ space - with a first word that does not start with -" % ARGV_WORDS_MAX
+    return words, None
+
+
+def write_peer_remote_argv(adir, name, words):
+    """Write `crossMachine.machines.<name>.remoteArgv` into <agent dir>/intercom/config.json (atomic, other keys kept):
+    the config path, or raise Refused when the file is absent or not a JSON object."""
+    target = Path(adir) / "intercom" / "config.json"
+    try:
+        cfg = json.loads(target.read_text("utf-8"))
+    except (OSError, ValueError):
+        cfg = None
+    if not isinstance(cfg, dict):
+        raise Refused("%s is absent or not a JSON object" % target, "bad_request")
+    cross = cfg.get("crossMachine")
+    cross = dict(cross) if isinstance(cross, dict) else {}
+    machines = cross.get("machines")
+    machines = dict(machines) if isinstance(machines, dict) else {}
+    entry = machines.get(name)
+    machines[name] = dict(entry, remoteArgv=list(words)) if isinstance(entry, dict) else {"remoteArgv": list(words)}
+    cross["machines"] = machines
+    cfg["crossMachine"] = cross
+    fd, tmp = tempfile.mkstemp(prefix=".config-", suffix=".json", dir=str(target.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(cfg, f, indent=2)
+            f.write("\n")
+        os.replace(tmp, str(target))
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    return target
+
+
+def record_peer_remote_argv(adir, name, out, dry_run):
+    """After a successful remote setup: take the remote's relay command from its stdout and write it as this machine's entry for
+    `name` (a dry run only says so). Anything missing or unusable gives the hand-edit hint."""
+    hint = ("to send to %s from this machine, set crossMachine.machines.%s.remoteArgv (or the single crossMachine.remoteArgv) in %s "
+            "to the value the remote setup printed above (docs/sessions.md, \"Intercom between machines\")\n"
+            % (name, name, Path(adir) / "intercom" / "config.json"))
+    words, why = parse_remote_relay_argv(out)
+    if words is None:
+        if why:
+            sys.stderr.write("the relay command %s printed cannot be used (%s); not written\n" % (name, why))
+        sys.stdout.write(hint)
+        return
+    if not MACHINE_RE.match(name):
+        sys.stdout.write(hint)
+        return
+    if dry_run:
+        sys.stdout.write("would write crossMachine.machines.%s.remoteArgv %s in %s\n"
+                         % (name, json.dumps(words), Path(adir) / "intercom" / "config.json"))
+        return
+    try:
+        target = write_peer_remote_argv(adir, name, words)
+    except (Refused, OSError) as e:
+        sys.stderr.write("could not write crossMachine.machines.%s.remoteArgv: %s\n" % (name, e))
+        sys.stdout.write(hint)
+        return
+    sys.stdout.write("wrote crossMachine.machines.%s.remoteArgv %s in %s\n" % (name, json.dumps(words), target))
+
+
 def cmd_machine_setup(a):
     """`machine setup <name>`: run this package's `setup` on the remote over `hc exec --on` (add-ons of this machine, hc intercom,
-    and this machine's own relay command so that the remote can reach this machine)."""
+    and this machine's own relay command so that the remote can reach this machine), then store the remote's relay command
+    from its output as `crossMachine.machines.<name>.remoteArgv` here."""
     adir = agent_dir(a.agent_dir)
     unlisted = None
+    entry = {}
     try:
-        _, argv = machine_entry(adir, a.name)
+        entry, argv = machine_entry(adir, a.name)
     except Refused as e:
         if not a.dry_run:
             raise
@@ -2746,13 +2850,39 @@ def cmd_machine_setup(a):
     cmd += ["--intercom-hc", "--machine-name", a.name]
     plain_cmd = list(cmd)
     words = own_relay_argv(adir)
+    words_cmd = list(cmd)
+    peer_cmd = list(cmd)
     if words:
+        parent = entry.get("parentName") if isinstance(entry, dict) else None
+        parent = parent if isinstance(parent, str) and MACHINE_RE.match(parent) else short_hostname()
+        peer_cmd += ["--peer", parent]
         for w in words:
-            cmd += ["--remote-argv-word", w]  # one word per flag: no JSON or quotes cross hc exec and a Windows shell
+            words_cmd.append("--remote-argv-word")  # one word per flag: no JSON or quotes cross hc exec and a Windows shell
+            words_cmd.append(w)
+            peer_cmd += ["--remote-argv-word", w]
+        cmd = peer_cmd if MACHINE_RE.match(parent) else words_cmd
     else:
         sys.stderr.write("run foreman setup --intercom-hc here first so %s learns how to reach this machine\n" % a.name)
     older = ("update pi-foreman on %s (pi update there), then run foreman machine setup %s again so it learns how to reach this machine\n"
              % (a.name, shlex.quote(a.name)))
+    older_peer = ("%s has an older pi-foreman without --peer; its relay command for this machine is stored as its single remoteArgv. "
+                  "Update pi-foreman on %s (pi update there) and run foreman machine setup %s again for a per-machine entry\n"
+                  % (a.name, a.name, shlex.quote(a.name)))
+
+    def attempt(suffix):
+        """Run the best command the remote accepts: with --peer, else the words alone, else without words. (rc, stderr, stdout)."""
+        rc, text, out = run_setup_command(cmd + suffix)
+        if cmd is peer_cmd and refused_peer(rc, text):
+            sys.stderr.write(older_peer)
+            rc, text, out = run_setup_command(words_cmd + suffix)
+            if refused_remote_argv_word(rc, text):
+                sys.stderr.write(older)
+                rc, text, out = run_setup_command(plain_cmd + suffix)
+        elif words and refused_remote_argv_word(rc, text):
+            sys.stderr.write(older)
+            rc, text, out = run_setup_command(plain_cmd + suffix)
+        return rc, text, out
+
     if a.dry_run:
         print(" ".join(shlex.quote(c) for c in cmd))
         if unlisted is not None:
@@ -2764,23 +2894,18 @@ def cmd_machine_setup(a):
             return 0
         print("remote changes on %s (its own `setup --dry-run`, nothing is written there):" % a.name)
         sys.stdout.flush()
-        rc, text = run_setup_command(cmd + ["--dry-run"])
-        if words and refused_remote_argv_word(rc, text):
-            sys.stderr.write(older)
-            rc, text = run_setup_command(plain_cmd + ["--dry-run"])
+        rc, text, out = attempt(["--dry-run"])
+        if rc == 0:
+            record_peer_remote_argv(adir, a.name, out, True)
         return rc
-    rc, text = run_setup_command(cmd)
-    if words and refused_remote_argv_word(rc, text):
-        sys.stderr.write(older)
-        rc, text = run_setup_command(plain_cmd)
+    rc, text, out = attempt([])
     timed_out = HC_TIMED_OUT_RE.search(text)
     if rc != 0 or timed_out:
         why = timed_out.group(0) if timed_out else "hc exec exited %s" % rc
         sys.stderr.write("setup failed on %s (%s); the remote setup may be incomplete. Rerun it with:\n  foreman machine setup %s\n"
                          % (a.name, why, shlex.quote(a.name)))
         return rc if rc not in (0, None) else 1
-    sys.stdout.write("to send to %s from this machine, set crossMachine.remoteArgv here to the value the remote setup printed above "
-                     "(foreman setup --intercom-hc --remote-argv-word <word> ... on this machine)\n" % a.name)
+    record_peer_remote_argv(adir, a.name, out, False)
     return 0
 
 
