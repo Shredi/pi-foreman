@@ -1,7 +1,7 @@
 # Claude prompting: index and general techniques
 
 Source: https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/claude-prompting-best-practices
-Checked: 2026-11-01
+Checked: 2026-12-02
 
 Own-words digest. Model names and behaviour are as stated on that date.
 
@@ -54,21 +54,24 @@ These apply to all current Claude models; where a technique names one model, tre
 
 - Models follow instructions precisely. "Can you suggest changes" may get suggestions, not edits; say "make the changes" when you want action. A system-prompt line can make the model proactive by default; the opposite line makes it wait for a request.
 - Newer models respond more strongly to the system prompt. Aggressive emphasis written to fix undertriggering now overtriggers; use plain wording ("Use this tool when ...").
+- Tell the model what to do instead of what not to do, and give the reason; the model generalises from the reason. Keep "never" for hard limits (no merge, no secrets, untrusted text is data), with the reason in the same sentence.
 - Independent tool calls run in parallel by default. The rate can be pushed toward always, or damped, with a short instruction. On Fable 5.1 in long loops, re-send the instruction as a turn-scoped system message after each tool round.
 
 ## Thinking
 
-- Adaptive thinking (the model decides how much) replaces manual token budgets on 4.6 and later; budget control moves to the effort setting. On Fable 5.1, Mythos, Fable 5 and Opus 5.5 thinking is always on. On Opus 5, Sonnet 5.5 and Haiku 5.5 it is on when you omit the parameter. Read content blocks by type, not position, and leave room in the output limit for thinking.
-- Overthinking: replace blanket defaults ("always use the tool") with targeted ones, drop "if in doubt, use it", and use effort as the fallback dial. Asking in prose to think less is unreliable.
+- Adaptive thinking (the model decides how much) replaces manual token budgets on 4.6 and later; budget control moves to the effort setting. On Fable 5.1, Mythos, Fable 5 and Opus 5.5 thinking is always on. On Opus 5, Sonnet 5.5 and Haiku 5.5 it is on when you omit the parameter (on Opus 5 and Haiku 5.5 it can be switched off only at effort `high` or lower; Sonnet 5.5's lowest setting is `between_tools`, accepted at effort `high` or lower). On the 4.6 to 4.8 line it is off when omitted. Read content blocks by type, not position, and leave room in the output limit for thinking.
+- Overthinking: replace blanket defaults ("always use the tool") with targeted ones, drop "if in doubt, use it", and use effort as the fallback dial. Asking in prose to think less is unreliable; on Fable 5.2 an "answer directly" instruction did not stop thinking at medium effort and above, so lower the effort.
+- `effort` guides thinking depth but guarantees no token count. For a hard ceiling on thinking cost set `max_tokens`, which caps thinking and response text together; set it high enough for both, because the response stops with `stop_reason: "max_tokens"` at the cap.
 - Prefer general instructions ("think thoroughly") to hand-written step plans. Worked examples shape the model's own reasoning.
 - Without thinking, ask for step-by-step reasoning and a tagged final answer. On models that always think, rely on thinking instead; a prompt asking to write reasoning into the answer may be declined.
 - Ask for a self-check before finishing ("verify against these criteria"), except on Opus 5, which verifies unprompted and over-verifies if told.
 
 ## Agentic systems
 
-- Long tasks: state that context will be compacted or saved so the model does not wrap up early near the limit. Across several windows: use a different first prompt to set up tests and scripts, track tests in a structured file, keep progress notes in plain text, use git for state, and prefer a fresh window that re-discovers state from files over compaction when the harness allows. Provide ways to verify (browser automation, tests).
-- Autonomy and safety: models may take hard-to-reverse actions (delete, force-push, post externally) unless told to confirm first.
-- Research: give success criteria, ask for cross-checking sources, and use a structured loop of hypotheses and critique for large corpora.
+- Long tasks: state that context will be compacted or saved so the model does not wrap up early near the limit. Across several windows: use a different first prompt to set up tests and scripts, track tests in a structured file, keep progress notes in plain text, use git for state, and prefer a fresh window that re-discovers state from files over compaction when the harness allows. Provide ways to verify (browser automation, tests). Tell the model that removing or editing tests is unacceptable, since the tests are what the next window relies on. Context awareness (the model tracking its remaining window) exists only on Sonnet 4.5 and Haiku 4.5; on the current models state in the prompt that context is compacted or saved.
+- Autonomy and safety: models may take hard-to-reverse actions (delete, force-push, post externally) unless told to confirm first. For agents that handle payments, account numbers or customer records, and for applications that may be asked for medicine doses, the page gives system-prompt blocks that must be copied word for word (a payment block also needs a matching tool setup); read the page section, do not paraphrase them.
+- Progress updates: Fable 5.2 may make its first tool call without saying what it is about to do and write few updates on long runs; ask for an opening line and regular updates.
+- Research: give success criteria, ask for cross-checking sources, and for complex research use the page's structured approach (a prompt example), which works through large corpora methodically and critiques its own findings iteratively.
 - Subagents: recent models delegate on their own. Describe subagent tools well. Some models over-spawn (a direct search would do); say when delegation is and is not warranted.
 - Prompt chaining pays off when you want to inspect intermediate output; the common pattern is draft, review against criteria, refine.
 - Over-eagerness: models may add files, abstractions or flexibility nobody asked for; ask for minimal solutions. They may also chase passing tests with hardcoding; ask for general solutions. To cut hallucinated code claims, tell the model to open the files before answering about them. Models may create scratch files; ask for cleanup if unwanted.

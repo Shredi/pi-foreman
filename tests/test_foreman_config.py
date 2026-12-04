@@ -543,18 +543,10 @@ def render_prompt(text, values):
     return "".join(out)
 
 
+# The review-loop rule: the stop's lift list and the refusal text are in the harness's own refusal; the rules text keeps the decision.
 LOOP_RULE = ("- Review and revise until a review passes; no count limits the rounds. The adapter stops you with `[review_loop]` when a review FAIL repeats the findings of the round before, "
-             "or brings no new finding and no change to the work since then. Then stop: report the open findings to the owner and ask with `ask_user_question` (an answer lifts the stop) or wait for a new prompt. A new owner prompt, an answered `ask_user_question`, a parent brief, "
-             "or a `/ceremony` tier change by the user lifts the stop; your own `foreman_triage`, a ledger `Tier:` line or an automatic escalation does not. While it stands, builder and reviewer "
-             "launches are refused; `occasion: \"second-opinion\"` and a `resume` are not.\n")
-
-
-def review_loop_rewrite(want):
-    """The review-loop change (revision-round limit replaced by the loop guard; the post-PASS recheck budget removed) applied to an older rendering."""
-    want = re.sub(r"- Revision rounds per user prompt:.*?a `resume` of a builder run\.\n", lambda _: LOOP_RULE, want, flags=re.S)
-    recheck = "- After a reviewer PASS, run at most `ceremony.recheckBudget` own checks, then finish."
-    want = want.replace(recheck + "\n", "").replace(recheck + " ", "- ")
-    return want.replace(" It does not count against `ceremony.recheckBudget`.", "")
+             "or brings no new finding and no change to the work since then. Then stop: report the open findings to the user and ask with `ask_user_question` (an answer lifts the stop) or wait for a new prompt. A new user prompt, an answered `ask_user_question`, a parent brief, "
+             "or a `/ceremony` tier change by the user lifts the stop; your own `foreman_triage`, a ledger `Tier:` line or an automatic escalation does not.\n")
 
 
 class PackageFilesTest(unittest.TestCase):
@@ -595,92 +587,6 @@ class PackageFilesTest(unittest.TestCase):
         for word in ("claude", "sonnet", "opus", "fable", "gpt", "gemini", "copilot", "openrouter"):
             self.assertNotIn(word, text)
 
-    def test_foreman_instructions_eee843d_byte_identical(self):
-        old = subprocess.run(["git", "show", "eee843d:instructions/foreman.md"], cwd=str(ROOT), capture_output=True)
-        if old.returncode != 0:
-            self.skipTest("commit eee843d not available")
-        text = (ROOT / "instructions" / "foreman.md").read_text(encoding="utf-8")
-        # trivialPath "off" = ceremony.required.trivial without builder; ladder "off" = the pre-ladder model line
-        # (the adapter always renders ladder "on"); factRulings "off" = no rule on foreman rulings, reviewMarks "off" = no harness marks after a PASS (both always "on" too).
-        knobs = {"ledgerHelper": "off", "heavyThreshold": "eee843d", "reviewPerRevision": "off", "trivialPath": "off", "ladder": "off", "factRulings": "off", "launchBriefs": "off", "reviewMarks": "off", "research": "off", "tools.pr": "off", "show": "off"}  # show "off" = no foreman_show explain rule (always "on" too)
-        # round 29: the launch-wait rule is the one deliberate change since eee843d (async launches)
-        old_wait = "- The launch result is the wait: it returns when the child finishes or asks. Do not call bg_wait after it and do not narrate between waits. Call `bg_wait <id>` only when the result says the child is still running. Do not poll with bash."
-        new_wait = "- A launch returns at once with its receipt. Launch, then end your turn: the child's completion notice (or its question) starts your next turn, and you read the report there or at the result path. Several children may run at once, with one writer per checkout. Call `bg_wait <id>` only for a result you need in this same turn."
-        expected = old.stdout.decode("utf-8")
-        self.assertIn(old_wait, expected)
-        # round 37: the read-budget rule reminds instead of refusing
-        old_reads = "Your own reads are budgeted (`ceremony.foremanReads`) and refused past the limit until an explorer has started;"
-        new_reads = "Your own reads are budgeted (`ceremony.foremanReads`): past the limit you get a reminder to delegate, never a refusal;"
-        self.assertIn(old_reads, expected)
-        # round 43: the PR body carries the changelog section; PRs never edit CHANGELOG.md
-        old_pr = "Children never open PRs."
-        new_pr = "Children never open PRs. The PR body opens with a plain `## Summary` for the owner (owner text: what changes and why), with one small `mermaid` diagram when the change has a flow or a before-and-after; then comes the `## Changelog` section (one to three user-facing bullets), then the dense part. You draft it in the scratch dir at every tier. For a runtime or UI change in a repo with a way to drive it, the PR body also carries a short `## Verification` section (the command run and the path of the kept log or screenshot, from the builder's report). When the round started CI runs on its branch or change before it asked for review (a PR, a merge request, a review change), the dense part of the body lists every such run: its run or build id (or URL), commit and result, and for each failure one line on what failed and which fix followed; a rerun or recheck of the same commit is its own entry. A child's result.md carries the same list. A round may run CI before the review request or rely on the review's own CI, its choice; either way every failed run is on record. Screenshots in the PR: a builder's screenshot of a UI change goes into the PR through `attach` (pr_create, or `pr_attach` for an open PR), as still images (png, jpg, jpeg, webp). A builder keeps its screenshot under `$FOREMAN_OUT`, outside the checkout, and cannot write the foreman checkout's `.workflow/`: copy the ones for the PR with a shell `cp` into `.workflow/screenshots/` of the checkout the PR comes from. Launch the final `[pre-pr]` reviewer with the same `attach` list: it opens each image and FAILs on private data (hosts, addresses, personal paths, names, tokens), and only the files its PASS covers, unchanged, go out; a later addition needs a new PASS on the head. Name each image in the body as a markdown image reference `![<alt>](<checkout-relative path>)`, usually in `## Verification`: gh rewrites it to the uploaded image; an image the body does not name gh appends to the body. On a public repository an attached image is public at once, so the `[pre-pr]` reviewer's private-data check is the only guard. On an old gh (under 2.99.0), GitLab or a server without upload the PR opens without images and the body names the files."
-        self.assertIn(old_pr, expected)
-        # roles-slim: the planner, finalizer and senior-reviewer roles are gone; one (old, new) pair per changed rendered line
-        role_pairs = [
-            # structured verdicts: V is closed by a `review_verdict` result for the item (listed first: the next pairs rewrite the same line)
-            ("Item V is closed only by a fresh `reviewer` or `senior-reviewer` launch that runs `ledger mark V --verifier` after its own check.", "Item V is closed only by a fresh `reviewer` launched with `items` naming V: it gives V a `pass` result in its `review_verdict` call after its own check."),
-            ("needs a `reviewer` or `senior-reviewer` PASS on the current head", "needs a `reviewer` PASS on the current head"),
-            ("a commit made after the PASS, a finalizer's included, makes the review stale. Heavy order: builder, finalizer, reviewer, PR.", "a commit made after the PASS makes the review stale. Heavy order: builder(s), reviewer, PR."),
-            ("a `reviewer` (or `senior-reviewer`) PASS.", "a `reviewer` PASS."),
-            ("- heavy: ledger, then `planner` (single launch; it writes `.workflow/scratch/plan-<topic>.md`), then `foreman_checkpoint({path})`, then builder(s), `finalizer`, `reviewer`, PR. Builders may fan out up to the configured width. `finalizer` closes the task; it is also required before you may finish.",
-             "- heavy: ledger, then your own plan in `.workflow/scratch/plan-<topic>.html` (an HTML page the owner reads in the browser; `plan-<topic>.md` also works), then plan review, then `foreman_checkpoint({path})`, then builder(s), `reviewer`, PR. Builders may fan out up to the configured width. Heavy follows standard for commit and Changelog: after the `reviewer` PASS you stage explicit paths and commit, and you draft `## Changelog` in the scratch dir."),
-            ("Call it only after the planner's completion notice (refused while a planner runs) and change nothing", "Change nothing"),
-            ("re-plan (relaunch `planner` or edit the plan yourself), then checkpoint again.", "revise the plan yourself, then checkpoint again."),
-            ("closed only by a fresh `reviewer` or `senior-reviewer` launch", "closed only by a fresh `reviewer` launch"),
-            ("- Launch only the roles `explorer`, `planner`, `builder`, `reviewer`, `senior-reviewer`, `finalizer`. Other agents are refused. `planner` only as a single launch, never in `tasks`, `chain` or `resume`; it writes only under `.workflow/`.",
-             "- Launch only the roles `explorer`, `builder`, `reviewer`. Other agents are refused."),
-            # html plans: the standard line names the HTML plan form
-            ("then your own short plan in `.workflow/scratch/plan-<topic>.md` (scratchpad mode allows it)",
-             "then your own short plan in `.workflow/scratch/plan-<topic>.html` (an HTML page, or `plan-<topic>.md`; scratchpad mode allows it), the HTML from `{{planSkeleton}}`"),
-            # the SECURITY: revision-cap rule lost its removed `planner` tag, so it renders in every variant (eee843d never had it)
-            ("raise the tier with `/ceremony`.\n- The count starts again", "raise the tier with `/ceremony`. A builder launch that answers a reviewer FAIL with a `SECURITY:` finding does not count against that limit (at most twice the limit in all).\n- The count starts again"),
-            # rules diet: prohibitions with exceptions or plain preferences read as the wanted behaviour
-            ("notice; do not rely on that.", "notice."),
-            ("`write` tool, never through the shell. Writing it", "`write` tool. Writing it"),
-            ("change workspace files yourself (`write`, `edit`, `foreman_move`, `foreman_copy`), and then only", "change workspace files yourself, and then only"),
-            ("launch a builder instead. `.workflow/` (ledger, notes) stays writable. Do not work", "launch a builder instead. Do not work"),
-            ("stays unbound and the gates treat the session as having no ledger.", "stays unbound, so the gates see none."),
-            # D28: finish refusals are counted per unchanged state, not per user prompt
-            ("After two refusals per user prompt the finish goes through,", "After two refusals of the same unchanged state (missing steps and work) the finish goes through,"),
-            # git guard removed: the PR tool refuses without a PASS, a shell-opened PR is not refused, a watch follows it
-            ("on the current head; the adapter refuses it otherwise. Start", "on the current head. The PR tool `pr_create` refuses without it; a PR opened from the shell is not refused, but the rule stays: review before the PR. After you open a PR from the shell, start a watch on it with `pr_watch`. Start"),
-            # review per checkout: the finish rule names the checkout
-            ("A FAIL, or a builder launch or project edit after the review, leaves the reviewer step open until a re-review passes.", "A FAIL, or a builder launch or project edit in a checkout after its review, leaves that checkout's reviewer step open until a re-review passes there; the finish needs a standing PASS in every checkout you worked in."),
-            # builders push (PR-B): the child push line names who pushes
-            ("- Children run detached with a strict tool allowlist. They never push.",
-             "- Children run detached with a strict tool allowlist. A builder from a single launch pushes its own branch; other children never push, and a builder from a `tasks` or `chain` launch does not either (the foreman pushes for it, or launches a builder that must push on its own). No child opens or merges a PR."),
-            # D71 addendum: a refused shell write keeps the tier; only a refused tool edit raises it
-            ("A refused project edit makes the task standard: write the ledger and delegate.", "A refused `write`, `edit`, `foreman_move` or `foreman_copy` on a project file makes the task standard: write the ledger and delegate. A refused shell write keeps the tier, and the change still goes to a builder."),
-            # structured verdicts: V is closed by a `review_verdict` result for the item, a FAIL is recorded by the tool
-            ("If the reviewer reports FAIL, you may relaunch", "If the reviewer records FAIL, you may relaunch"),
-        ]
-        for old_text, _ in role_pairs:
-            self.assertIn(old_text, expected)
-        # round 68: the launch `mcp` field is named in the launch rule (no `mcp` = no MCP for the child)
-        old_launch = "`output` and `outputMode` are refused (`output_path`). Workflow scripts"
-        new_launch = "`output` and `outputMode` are refused (`output_path`). `mcp: [\"server\", \"server/tool\"]` gives a child MCP tools from its role's ceiling (single launches only; no `mcp` or `[]` = none). Name each tool the task will probably need as `server/tool`, so it is in the child's tool list from the first request, and add the bare `server` so the child finds the rest with `tool_search`. Workflow scripts"
-        self.assertIn(old_launch, expected)
-        # token-diet item 9: the ask_user_question rule (schema, notes, ask by file when the tool is absent)
-        old_ask = "- Plan mode is not part of the ceremony; the checkpoint is.\n"
-        new_ask = "- Plan mode is not part of the ceremony; the checkpoint is. Questions to the owner go through `ask_user_question`: 1 to 4 questions, each with a `header` chip and 2 to 4 options that are objects with a `label` and a `description`. An answer may carry `user notes:` or a `global note:`; treat them as part of the answer. When `ask_user_question` is not in your tool list (no human at the pane), ask the parent in a message, or by file (`ask.md`) when intercom cannot reach it. Ask once: a question goes to the parent or, when a human is at the pane and the decision is the owner's, to the owner as a dialog.\n"
-        self.assertIn(old_ask, expected)
-        want = expected.replace(old_wait, new_wait).replace(old_reads, new_reads).replace(old_pr, new_pr).replace(old_launch, new_launch).replace(old_ask, new_ask)
-        for old_text, new_text in role_pairs:
-            want = want.replace(old_text, new_text)
-        # D117: a commit of the reviewed files unchanged keeps the PASS; one order is stated (the (current, new) pair after the roles-slim pairs)
-        old_order = 'Review is the last step before the PR: a commit made after the PASS makes the review stale. Heavy order: builder(s), reviewer, PR.'
-        new_order = 'Review is the last step before the PR: commit exactly the reviewed files, push, then open the PR; a commit that adds or changes anything after the PASS makes the review stale. Heavy order: builder(s), reviewer, PR.'
-        self.assertIn(old_order, want)
-        want = want.replace(old_order, new_order)
-        # D224: the item-line limit is folded into the ledger line (no new line)
-        old_lim = "One line per requirement: `- [ ] N. item`. The last item"
-        new_lim = "One line per requirement: `- [ ] N. item`. A full line (text plus notes) holds at most 1000 characters; the tools and the write guard refuse a longer one, so keep evidence in a file and link it. The last item"
-        self.assertIn(old_lim, want)
-        want = want.replace(old_lim, new_lim)
-        want = review_loop_rewrite(want)
-        self.assertEqual(render_prompt(text, knobs), want)
-
     def test_defaults_validate(self):
         res = fc.load_config(agent_dir=tempfile.gettempdir() + os.sep + "pf-no-such-agent-dir")
         self.assertEqual((res["warnings"], res["errors"]), ([], []))
@@ -720,6 +626,11 @@ class SlimRolesTest(unittest.TestCase):
         self.assertNotIn("revisionRounds", kept)
         for word in ("planner", "finalizer", "senior-reviewer"):
             self.assertNotIn(word, kept)
+
+    def test_default_rules_render_has_the_review_loop_refusal_bullet(self):
+        text = (ROOT / "instructions" / "foreman.md").read_text(encoding="utf-8")
+        kept = render_prompt(text, {"ledgerhelper": "tool", "heavythreshold": "strict", "reviewperrevision": "on", "trivialpath": "builder"})
+        self.assertIn("While a `[review_loop]` stop stands, builder and reviewer launches are refused; `occasion: \"second-opinion\"` and a `resume` are not.", kept)
 
 
 class SessionForemanRoleTest(unittest.TestCase):

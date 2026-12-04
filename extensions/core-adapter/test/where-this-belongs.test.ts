@@ -31,11 +31,11 @@ test("the plan skeleton, the session template, the foreman rule and the reviewer
   assert.match(read("instructions/plan-skeleton.html"), /<h2>Where this belongs<\/h2>/);
   assert.match(read("scripts/foreman_session.py"), /## Where this belongs/);
   assert.match(read("instructions/foreman.md"), /Where this belongs/);
-  for (const f of ["agents/reviewer.md", "instructions/reviewer.md"]) {
-    const s = read(f);
-    assert.match(s, /Where this belongs/, f);
-    assert.match(s, /DECISION:/, f);
-  }
+  // The plan-review paragraph lives once, in instructions/reviewer.md (it reaches every review role); the role file carries none of it.
+  const s = read("instructions/reviewer.md");
+  assert.match(s, /Where this belongs/);
+  assert.match(s, /DECISION:/);
+  assert.doesNotMatch(read("agents/reviewer.md"), /Where this belongs/);
 });
 
 test("the builder text asks for work_report; the foreman text names the parts launch field", () => {

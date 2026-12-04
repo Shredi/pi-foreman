@@ -12,9 +12,9 @@ const read = (...p: string[]) => fs.readFileSync(path.join(root, ...p), "utf8");
 
 test("foreman instructions put a plain Summary with a mermaid diagram above the Changelog", () => {
   const t = read("instructions", "foreman.md");
-  assert.match(t, /PR body opens with a plain `## Summary` for the owner/);
+  assert.match(t, /PR body opens with a plain `## Summary` for the user/);
   assert.match(t, /one small `mermaid` diagram/);
-  assert.ok(t.indexOf("`## Summary` for the owner") < t.indexOf("then comes the `## Changelog`"));
+  assert.ok(t.indexOf("`## Summary` for the user") < t.indexOf("then comes the `## Changelog`"));
 });
 
 test("reviewer instructions use the placeholder; the points are inserted at render", () => {

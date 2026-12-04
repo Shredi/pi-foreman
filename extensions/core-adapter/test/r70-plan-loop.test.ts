@@ -4,8 +4,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
-import { PlanReviews, planReviewHash, planReviewRefusalText, type PlanVerdict } from "../planreview.ts";
-import { launchRefusalText } from "../checkpoint.ts";
+import { PlanReviews, planReviewRefusalText, type PlanVerdict } from "../planreview.ts";
+import { launchRefusalText, planVersionHash } from "../checkpoint.ts";
 import { loopRefusal, loopRefusalParented, loopVerdict, loopVerdictOf, sigOf, type LoopRound, type LoopStop } from "../reviewloop.ts";
 import { tick, world } from "./_r46world.ts";
 import type { RecSpec } from "./_verdict-rig.ts";
@@ -60,8 +60,8 @@ test("a failed item whose note starts with DECISION: stays a failed item in the 
 });
 
 const P = "/ws/.workflow/scratch/plan-x.md";
-const A = planReviewHash(Buffer.from("# Plan A\n"));
-const B = planReviewHash(Buffer.from("# Plan B\n"));
+const A = planVersionHash(Buffer.from("# Plan A\n"));
+const B = planVersionHash(Buffer.from("# Plan B\n"));
 const v = (hash: string, verdict: "pass" | "fail"): PlanVerdict => ({ hash, verdict, model: "p/m", findings: Promise.resolve([]) });
 
 test("PlanReviews.gate results are as before: PASS, FAIL below the cap, FAIL at the cap, a stale verdict", () => {
