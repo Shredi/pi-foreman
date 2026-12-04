@@ -119,10 +119,32 @@ test("two asks on one state dir get different trace files", async () => {
   const b = tuiUi(14, () => undefined);
   void askOwner(mk("A"), { ui: a.ui, mode: "tui", stateDir: dir });
   void askOwner(mk("B"), { ui: b.ui, mode: "tui", stateDir: dir });
-  await new Promise((r) => setTimeout(r, 50));
+  // poll (bounded) until both dialogs rendered and wrote their files
+  for (let i = 0; i < 400 && (a.seen.length < 1 || b.seen.length < 1 || fs.readdirSync(dir).length < 2); i++) await new Promise((r) => setTimeout(r, 25));
   const files = fs.readdirSync(dir).sort();
   assert.equal(files.length, 2, files.join());
   assert.notEqual(fs.readFileSync(path.join(dir, files[0]), "utf8"), fs.readFileSync(path.join(dir, files[1]), "utf8"));
   assert.match(b.seen[0].text.replace(/\s*\n\s*/g, ""), /gate-ask-2\.txt/);
   fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test("a command ending in newlines or a blank line keeps its last real line in tiny panes", async () => {
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  for (const suffix of ["\n", "\n\n\n", "\n   "]) {
+    for (const rows of [10, 12, 16]) {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gate-fit-"));
+      const payload = [...Array.from({ length: 11 }, (_, i) => `echo safe-${i}`), "rm -rf /tmp/DANGER-TAIL"].join("\n") + suffix;
+      const { ui, seen } = tuiUi(rows, (c) => c.handleInput("\r"));
+      await askOwner({ ...ask, payload }, { ui, mode: "tui", stateDir: dir });
+      const text = seen[0].text;
+      const tag = `rows ${rows} suffix ${JSON.stringify(suffix)}: ${text}`;
+      assert.match(text, /rm -rf \/tmp\/DANGER-TAIL/, tag);
+      assert.match(text.replace(/\s*\n\s*/g, ""), /earlier lines, full command:\s*\/\S*gate-ask-1\.txt/, tag);
+      for (const o of DIALOG_OPTIONS) assert.ok(text.includes(o), tag);
+      assert.equal(fs.readFileSync(path.join(dir, "gate-ask-1.txt"), "utf8"), payload);
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
 });

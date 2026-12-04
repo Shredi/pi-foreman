@@ -239,7 +239,12 @@ export function fitDialogBody(parts: DialogParts, opts: { rows: number; width: n
   const total = rowsOf(all, width);
   if (total <= budget) return all;
   const dim = opts.dim ?? ((s: string): string => s);
-  const tailSrc = parts.tail ?? [];
+  // trailing blank lines of the tail (a command ending in newlines) are neither shown nor counted as hidden; an all-blank tail stays as it is
+  const rawTail = parts.tail ?? [];
+  let tailEnd = rawTail.length;
+  while (tailEnd > 0 && rawTail[tailEnd - 1].trim() === "") tailEnd--;
+  const tailSrc = tailEnd > 0 ? rawTail.slice(0, tailEnd) : rawTail;
+  const trimmed = rawTail.length - tailSrc.length;
   const what = parts.what ?? "full plan";
   // the marker names the file of the full text only when it exists; a tail cut with no file says so
   const marker = (hidden: number, tailCut: boolean): string => {
@@ -258,7 +263,7 @@ export function fitDialogBody(parts: DialogParts, opts: { rows: number; width: n
     // the floor: the marker is always shown, and a body with a tail keeps the last row of its last line (the end of a command) even when that costs the footer reserve
     if (!tailSrc.some((l) => l.trim())) return [marker(all.length, false)];
     const last = takeTailRows(tailSrc, Math.max(1, budget - markerRows), width);
-    return [marker(Math.max(1, all.length - last.full), true), ...last.lines];
+    return [marker(Math.max(1, all.length - trimmed - last.full), true), ...last.lines];
   }
   let avail = budget - fixed;
   // the tail first (the command), then the rest in the old order
