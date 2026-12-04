@@ -110,5 +110,17 @@ class WakeQueueTest(unittest.TestCase):
         self.assertEqual(entries(self.handoff), [])
 
 
+class WakeNoteCleanTest(unittest.TestCase):
+    def test_remote_detail_is_one_clean_clipped_line(self):
+        raw = "line1\nline2 \x1b[31mred\x1b[0m " + "x" * 600
+        note = fsn.wake_note({"queued": True, "wakeDetail": raw})
+        self.assertNotIn("\n", note)
+        self.assertNotIn("\x1b", note)
+        self.assertFalse(any(ord(c) < 32 for c in note))
+        start = note.index("(") + 1
+        end = note.index(")", start)
+        self.assertLessEqual(len(note[start:end]), 200)
+
+
 if __name__ == "__main__":
     unittest.main()

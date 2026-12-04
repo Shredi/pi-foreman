@@ -2013,7 +2013,7 @@ def wake_note(reply):
         return ""
     if reply.get("queued"):
         detail = reply.get("wakeDetail")
-        why = " (%s)" % detail if isinstance(detail, str) and detail else ""
+        why = " (%s)" % strip_control(detail)[:200] if isinstance(detail, str) and detail else ""
         return "; the child was not woken%s; the brief is queued for the child's next turn end" % why
     return "; the child was not woken"
 
