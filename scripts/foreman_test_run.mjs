@@ -130,11 +130,11 @@ export function lightSettings({ env = process.env } = {}) {
   return { slots, maxMinutes: Number.isFinite(m) && m > 0 && (env.FOREMAN_TEST_LIGHT_MAX_MINUTES ?? "").trim() !== "" ? m : 10 };
 }
 
-/** Run cap in minutes of a non-light run: FOREMAN_TEST_LOCK_MAX_MINUTES when positive, else 60 for exactly `npm run test:ci` (the whole CI), else 30. */
-export function runCapMinutes({ env = process.env, cmd, args = [] } = {}) {
+/** Run cap in minutes of a non-light run: FOREMAN_TEST_LOCK_MAX_MINUTES when positive, else 60 for exactly `npm run test:ci` (the whole CI) in the lock lane, else 30 (a targeted run keeps 30). */
+export function runCapMinutes({ env = process.env, cmd, args = [], targeted = false } = {}) {
   const set = Number(env.FOREMAN_TEST_LOCK_MAX_MINUTES);
   if (set > 0) return set;
-  return cmd === "npm" && args.length === 2 && args[0] === "run" && args[1] === "test:ci" ? 60 : 30;
+  return !targeted && cmd === "npm" && args.length === 2 && args[0] === "run" && args[1] === "test:ci" ? 60 : 30;
 }
 
 /** NODE_OPTIONS for a node-mode run: the existing value kept, then `--require=<preload>`; JSON quoting escapes `\` and `"` the way node's parser reads them. */
@@ -1537,7 +1537,7 @@ async function main(rawArgv, env = process.env) {
   const waitWhat = light ? "light test slot" : targeted ? "targeted test slot" : "test lock";
   let release = () => {};
   let holder; // the holder waited on, or the list of slot holders in targeted mode
-  const maxMinutes = light ? lightSettings({ env }).maxMinutes : runCapMinutes({ env, cmd, args });
+  const maxMinutes = light ? lightSettings({ env }).maxMinutes : runCapMinutes({ env, cmd, args, targeted });
   const limitLine = () =>
     `foreman_test_run: time limit of ${limitS} s reached after ${elapsedS()} s; stopped the run${holder ? `; waited for the ${targeted || light ? "slots held by" : "lock held by"} ${[holder].flat().map(holderText).join("; ")}` : ""}\n`;
   // a signal while waiting ends the process; the exit handlers remove the record, the stop file and the ticket

@@ -9,6 +9,7 @@ const { runCapMinutes } = await import(pathToFileURL(path.join(ROOT, "scripts", 
 
 test("the run cap defaults to 60 min for npm run test:ci and 30 for any other run", () => {
   assert.equal(runCapMinutes({ env: {}, cmd: "npm", args: ["run", "test:ci"] }), 60);
+  assert.equal(runCapMinutes({ env: {}, cmd: "npm", args: ["run", "test:ci"], targeted: true }), 30);
   assert.equal(runCapMinutes({ env: {}, cmd: "npm", args: ["run", "test:node"] }), 30);
   assert.equal(runCapMinutes({ env: {}, cmd: "npm", args: ["run", "test:ci", "--", "x"] }), 30);
   assert.equal(runCapMinutes({ env: {}, cmd: "node", args: ["--test", "a.test.mjs"] }), 30);
