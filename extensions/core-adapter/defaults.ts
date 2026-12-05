@@ -324,6 +324,9 @@ function gitDefault(argv: string[], text: string, cwd: string, c: DefaultCtx, ec
   // the same for a `cd` into a read-only root (`additionalDirectories`, an owned read root, the state dir): a git write there is no default
   if (!GIT_READ_ONLY_SUBS.has(sub) && foreignReadRoot(c, cwd)) return null;
   switch (sub) {
+    case "config":
+      // a read form (`--get`, `--list`, `--get-regexp`); effects.ts gives `git config` no effect class, so the form itself is the check (a redirect was checked above)
+      return gitConfigRead(rest) && !rest.some((w) => w.startsWith("--output")) ? "default-git-read" : null;
     case "branch":
       if (branchDeleteMerged(rest, cwd, { roots: c.roots, platform: c.platform, cwd: c.cwd, facts: c.facts })) return "default-git-branch-merged";
       return rest.every((w) => BRANCH_LIST.has(w)) ? "default-git-read" : null;

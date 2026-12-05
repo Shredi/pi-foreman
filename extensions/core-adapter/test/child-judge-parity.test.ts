@@ -248,9 +248,10 @@ test("a resolved write outside is child-write-outside, a delete of an unknown ta
   assert.equal(inst?.block, true);
 });
 
-test("a read-only round child's `echo x > $D/f` is child-readonly-write; the main session's has no label", () => {
+test("a read-only round child's `echo x > $D/f` (unplaced target) goes to the judge, no longer child-readonly-write; the main session's has no label", () => {
   const ro = gateOf("echo x > $D/f", "reviewer").result as { block?: boolean; rule?: string } | undefined;
-  assert.equal(ro?.rule, "child-readonly-write");
+  assert.equal(ro?.block, undefined);
+  assert.ok(labelsOf("echo x > $D/f", "reviewer").includes(WO));
   assert.deepEqual(labelsOf("echo x > $D/f", "main"), []);
 });
 

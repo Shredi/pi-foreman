@@ -1437,8 +1437,8 @@ test("sec-fix-tilde", { skip: posixOnly }, () => {
   run([
     // sec-fix-tilde.test.ts:77 
     [59,"bash","S=$FOREMAN_SCRATCH; npm run typecheck > $S/../x 2>&1","r","block:child-write-outside"],
-    [59,"bash","npm run typecheck > $S/../x 2>&1","r","block:child-readonly-write"],
-    [59,"bash","npm run typecheck > $OTHER/x.log 2>&1","r","block:child-readonly-write"],
+    [59,"bash","npm run typecheck > $S/../x 2>&1","r","none"],
+    [59,"bash","npm run typecheck > $OTHER/x.log 2>&1","r","none"],
     [59,"bash","O=/Users/r2fx/repo.worktrees/round; npm run typecheck > $O/x.log 2>&1","r","block:child-readonly-write"],
     [59,"bash","S=/Users/r2fx/repo.worktrees/round; npm run typecheck > $S/x.log 2>&1","r","block:child-readonly-write"],
     [59,"bash","npm run typecheck > /Users/r2fx/repo.worktrees/round/x.log 2>&1","r","block:child-readonly-write"],

@@ -62,10 +62,9 @@ test("a clone with an option word keeps the cwd target and stays refused from th
   }
 });
 
-test("a clone to an unresolved destination stays refused as unresolved", () => {
+test("a clone to an unresolved destination is no read-only floor block (false-alarms-013: the judge looks)", () => {
   const v = bash(`git clone ${W} "$X/x"`);
-  assert.ok(blocked(v), JSON.stringify(v));
-  assert.match(String(v?.reason), /cannot be resolved/);
+  assert.ok(!blocked(v), JSON.stringify(v));
 });
 
 test("a clone under an unresolved -C keeps the cwd target and is refused as a read-only write", () => {
