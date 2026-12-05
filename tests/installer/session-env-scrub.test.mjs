@@ -11,8 +11,11 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const shared = JSON.parse(fs.readFileSync(path.join(ROOT, "extensions", "core-adapter", "test", "session-env.json"), "utf8"));
+// FOREMAN_OUT points at a temp dir (the wrapper writes test-queue records below it), removed on exit.
+const OUT = fs.mkdtempSync(path.join(os.tmpdir(), "pf-scrub-out-"));
+process.on("exit", () => fs.rmSync(OUT, { recursive: true, force: true }));
 const SESSION = {
-  ...Object.fromEntries(shared.keys.map((k) => [k, "x"])),
+  ...Object.fromEntries(shared.keys.map((k) => [k, k === "FOREMAN_OUT" ? OUT : "x"])),
   ...Object.fromEntries(shared.prefixes.map((p) => [`${p}EXTRA`, "x"])),
 };
 const KEEP = { PF_UNRELATED_VAR: "kept", PI_FOREMAN_PYTHON: "py" };

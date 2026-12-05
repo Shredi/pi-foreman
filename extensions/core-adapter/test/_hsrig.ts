@@ -6,6 +6,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { countsForItems, occasionOf } from "../occasion.ts";
 import { REVIEW_ROLES } from "../rounds.ts";
+import { patientSpawner } from "./_light-spawner.ts";
 import { tick, world } from "./_r46world.ts";
 import { legacySpec, type RecSpec } from "./_verdict-rig.ts";
 
@@ -37,7 +38,7 @@ export interface SetupOpts {
 
 export async function setup(t: Parameters<typeof world>[0], o: SetupOpts = {}) {
   const tier = o.tier ?? "standard";
-  const w = world(t, { ...o.world, ceremony: { default: tier, highStakes: { model: MODEL }, ...o.ceremony } });
+  const w = world(t, { spawner: patientSpawner(), ...o.world, ceremony: { default: tier, highStakes: { model: MODEL }, ...o.ceremony } });
   fs.rmSync(path.join(w.project, ".git"), { recursive: true });
   git(w.project, "init", "-q", "-b", "main");
   fs.writeFileSync(path.join(w.project, ".gitignore"), ".workflow/\n");

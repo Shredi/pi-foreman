@@ -8,6 +8,7 @@ import { mkTestTmp, rmTestTmp } from "./_tmpbase.ts";
 import { endGroup, leftoversText, runScript, runScriptDetachable } from "../scriptrun.ts";
 import type { GroupExec, ScriptRunDetached, ScriptRunResult } from "../scriptrun.ts";
 import { posixOnly } from "./_platform.ts";
+import { waitFor } from "./_waitfor.ts";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -112,6 +113,8 @@ test("leftovers: an empty group (ESRCH at the freeze) reports nothing; no pid re
   const g = await group();
   process.kill(-g.pgid, "SIGKILL");
   await g.exited;
+  // On macOS the killed members stay in the group until they are reaped: wait for the group to be gone, then the freeze meets ESRCH.
+  await waitFor(() => !groupAlive(g.pgid), { what: "the killed group is gone" });
   assert.equal(await endGroup(g.pgid, "linux"), undefined);
   assert.equal(await endGroup(undefined, "linux"), undefined);
 });

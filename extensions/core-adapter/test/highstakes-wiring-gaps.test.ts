@@ -6,6 +6,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { test } from "node:test";
 import { endWith, type Ended } from "./_hsrig.ts";
+import { patientSpawner } from "./_light-spawner.ts";
 import { world } from "./_r46world.ts";
 
 type Rig = Awaited<ReturnType<ReturnType<typeof world>["adapter"]>>;
@@ -17,7 +18,7 @@ const LEDGER = "# Ledger: x\nTier: standard\n\n- [x] 1. first thing\n- [x] 3. th
 
 /** A standard-tier world over a real git repo: `main` seeded, the session on `feature`; `base` false leaves no base branch configured (the fallback applies). */
 async function setup(t: Parameters<typeof world>[0], o: { base?: boolean; strong?: boolean } = {}) {
-  const w = world(t, { ceremony: { default: "standard", highStakes: { model: MODEL } } });
+  const w = world(t, { spawner: patientSpawner(), ceremony: { default: "standard", highStakes: { model: MODEL } } });
   fs.rmSync(path.join(w.project, ".git"), { recursive: true });
   git(w.project, "init", "-q", "-b", "main");
   fs.writeFileSync(path.join(w.project, ".gitignore"), ".workflow/\n");

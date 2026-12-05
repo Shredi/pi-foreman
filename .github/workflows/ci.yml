@@ -327,6 +327,7 @@ jobs:
     name: fresh-install-advisory (${{ matrix.os }}, npm ${{ matrix.npm }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
+    continue-on-error: true # advisory: a failure, or a cancel at the timeout, must not turn the whole run red
     env:
       NPM_CMD: ${{ matrix.npm == 'bundled' && 'npm' || format('npx -y npm@{0}', matrix.npm) }}
     steps:
