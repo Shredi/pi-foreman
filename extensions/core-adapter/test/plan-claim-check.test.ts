@@ -162,6 +162,7 @@ test("7: the gate follows the tier and the session kind, not the planReview sett
   // a remote session: gate on
   const remote = world(t);
   process.env.PI_FOREMAN_REMOTE_PARENT = "1";
+  t.after(() => { delete process.env.PI_FOREMAN_REMOTE_PARENT; });
   assert.match((await bare(await remote.adapter("startup"))).blocked ?? "", REQUIRED, "remote");
   delete process.env.PI_FOREMAN_REMOTE_PARENT;
   // a subagent child run: no gate

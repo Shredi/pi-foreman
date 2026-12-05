@@ -221,7 +221,7 @@
       "area": "review",
       "toggle": {"on": {"ceremony.planReview.standard": true}, "off": {"ceremony.planReview.standard": false}},
       "title": "Plan review below heavy",
-      "purpose": "Refuses the owner checkpoint until a `[plan-review]` reviewer verdict exists for the current plan version (the body above any ruling, decision-log or addendum appendix, so an appended ruling needs no new review); on for heavy by default, opt-in for trivial and standard.",
+      "purpose": "Refuses the owner checkpoint until a `[plan-review]` reviewer verdict exists for the current plan version (the body above any ruling, decision-log or addendum appendix, so an appended ruling needs no new review); on for heavy by default, opt-in for trivial and standard. Every plan review above the trivial tier also waits for a claim check (an explorer launched with occasion: \"claim-check\" that completed on the current plan version), whatever `ceremony.planReview` says.",
       "doc": "docs/review.md#plan-review",
       "keys": ["ceremony.planReview", "ceremony.planReviewRounds"],
       "commands": [],
