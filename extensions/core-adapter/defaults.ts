@@ -1454,19 +1454,11 @@ export function dangerSegment(seg: ShellSegment, env: DangerEnv): string | null 
   return gitSeg(seg, env) ? "danger-git" : null;
 }
 
-const CONFIG_MODES = new Set(["--get", "--get-all", "--get-regexp", "--get-urlmatch", "--list", "-l"]);
-const CONFIG_MODS = new Set(["--local", "--worktree", "--global", "--system", "--includes", "--no-includes", "-z", "--null", "--show-origin", "--show-scope", "--name-only", "--bool", "--int", "--bool-or-int", "--path", "--expiry-date"]);
-
-/**
- * `git config` args (after the subcommand) that only read: `<key>`, `get <key> [<re>]`, `list`, `--get|--get-all|--get-regexp <key> [<re>]`,
- * `--get-urlmatch <name> <url>`, `--list`, with the modifiers above and `--default <v>` / `--type=<t>`. `--file`, `--blob`, `set`, `unset`,
- * `--add`, `--replace-all`, `--edit`, any other flag, or a second operand without a --get mode is a write.
- */
 const CONFIG_KEY_SECTIONS = new Set(["user", "core", "init", "branch", "pull", "push", "merge", "rebase", "diff", "color"]);
 const CONFIG_KEY_MODS = new Set(["--local", "--worktree", "--global", "--system", "--includes", "--no-includes", "--show-origin", "--show-scope", "--bool", "--int", "--bool-or-int", "--path"]);
 
 /** The one `git config` read the default allows: `[get|--get] <section>.<name>` of a section in the table (no value-bearing section such as remote, url, http, credential), with only the plain modifiers. */
-export function gitConfigKeyRead(rest: string[]): boolean {
+function gitConfigKeyRead(rest: string[]): boolean {
   if (!gitConfigRead(rest)) return false;
   const ops: string[] = [];
   let get = false;
@@ -1481,6 +1473,14 @@ export function gitConfigKeyRead(rest: string[]): boolean {
   return ops.length === 1 && /^[a-z]+\.[A-Za-z0-9._-]+$/i.test(key) && CONFIG_KEY_SECTIONS.has(key.slice(0, key.indexOf(".")).toLowerCase());
 }
 
+const CONFIG_MODES = new Set(["--get", "--get-all", "--get-regexp", "--get-urlmatch", "--list", "-l"]);
+const CONFIG_MODS = new Set(["--local", "--worktree", "--global", "--system", "--includes", "--no-includes", "-z", "--null", "--show-origin", "--show-scope", "--name-only", "--bool", "--int", "--bool-or-int", "--path", "--expiry-date"]);
+
+/**
+ * `git config` args (after the subcommand) that only read: `<key>`, `get <key> [<re>]`, `list`, `--get|--get-all|--get-regexp <key> [<re>]`,
+ * `--get-urlmatch <name> <url>`, `--list`, with the modifiers above and `--default <v>` / `--type=<t>`. `--file`, `--blob`, `set`, `unset`,
+ * `--add`, `--replace-all`, `--edit`, any other flag, or a second operand without a --get mode is a write.
+ */
 export function gitConfigRead(rest: string[]): boolean {
   let mode: string | undefined;
   const ops: string[] = [];
