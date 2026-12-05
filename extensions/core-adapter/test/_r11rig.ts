@@ -8,6 +8,7 @@ import * as path from "node:path";
 import coreAdapter from "../index.ts";
 import { mkTestTmp, rmTestTmp, waitQuiet } from "./_tmpbase.ts";
 import { probeSpawner } from "./_probe-memo.ts";
+import { runClaimCheck } from "./_claimcheck-rig.ts";
 import { reportOf, writeFromReport, writeSpec, type RecSpec } from "./_verdict-rig.ts";
 import { strRaw } from "../strof.ts";
 
@@ -112,6 +113,7 @@ export async function r11Rig(t: { after(fn: () => void | Promise<void>): void },
   };
   const handoffs = path.join(agentDir, "pi-foreman", "handoffs");
   let calls = 0;
+  let checks = 0;
   /** The launch input of every started run, by run id (`started`): its binding names the record folder of a reviewer launch. */
   const startedInputs = new Map<string, Record<string, unknown>>();
   return {
@@ -140,6 +142,11 @@ export async function r11Rig(t: { after(fn: () => void | Promise<void>): void },
       const id = `c${++calls}`;
       await handlers.get("message_end")!({ message: { role: "assistant", content: [{ type: "toolCall", id, name: "subagent", arguments: input }] } }, ctx);
       return { id, res: (await handlers.get("tool_call")!({ toolName: "subagent", toolCallId: id, input }, ctx)) as Block };
+    },
+    /** The claim check a `[plan-review]` launch needs (claimcheck.ts): an explorer launched with `occasion: "claim-check"` on the plans `task` names, ended completed; the block result when the launch is refused. */
+    async claimCheck(task: string): Promise<Block> {
+      const blocked = await runClaimCheck(handlers, channels, ctx, `cc${++checks}`, task);
+      return blocked === undefined ? undefined : { block: true, reason: blocked };
     },
     started: (id: string, input: Record<string, unknown>, runId: string) => (startedInputs.set(runId, input), handlers.get("tool_result")!({ toolName: "subagent", toolCallId: id, input, details: { runId }, content: [{ type: "text", text: "started" }], isError: false }, ctx)),
     /** Leaves the record of run `runId` (what the reviewer's `review_verdict` call writes; the launch went through `started`); false when that launch has no record folder. */

@@ -13,6 +13,7 @@ import { planVersionHash } from "../checkpoint.ts";
 import { restoreRoundState, ROUND_STATE_FILE } from "../roundstate.ts";
 import { rmTestTmp, waitQuiet } from "./_tmpbase.ts";
 import { KEYS } from "./_r46world.ts";
+import { runClaimCheck } from "./_claimcheck-rig.ts";
 import { PASS_SPEC, writeSpec } from "./_verdict-rig.ts";
 
 type Handler = (event: unknown, ctx: unknown) => Promise<unknown>;
@@ -125,6 +126,8 @@ function world(t: { after(fn: () => void | Promise<void>): void }, env = true) {
       async checkpoint(): Promise<string> {
         const id = `c${++calls}`;
         const input = { agent: "reviewer", task: "[plan-review] review .workflow/scratch/plan-widget.md" };
+        const unchecked = await runClaimCheck(handlers, channels, ctx, `cc${++calls}`, input.task); // the plan review follows its claim check
+        if (unchecked) return `claim check refused: ${unchecked}`;
         await handlers.get("message_end")!({ message: { role: "assistant", content: [{ type: "toolCall", id, name: "subagent", arguments: input }] } }, ctx);
         const blocked = (await handlers.get("tool_call")!({ toolName: "subagent", toolCallId: id, input }, ctx)) as Block;
         if (blocked) return `plan review refused: ${blocked.reason}`;

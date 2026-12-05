@@ -10,6 +10,7 @@ import { probeSpawner } from "./_probe-memo.ts";
 import { ROUND_STATE_FILE, planWait } from "../roundstate.ts";
 import { rmTestTmp, waitQuiet } from "./_tmpbase.ts";
 import { KEYS } from "./_r46world.ts";
+import { runClaimCheck } from "./_claimcheck-rig.ts";
 import { writeFromReport } from "./_verdict-rig.ts";
 
 type Handler = (event: unknown, ctx: unknown) => Promise<unknown>;
@@ -100,6 +101,7 @@ async function world(t: { after(fn: () => void | Promise<void>): void }, tier: s
     async review(verdict: "PASS" | "FAIL"): Promise<void> {
       const id = `c${++calls}`;
       const input = { agent: "reviewer", task: "[plan-review] review .workflow/scratch/plan-widget.md" };
+      assert.equal(await runClaimCheck(handlers, channels, ctx, `cc${++calls}`, input.task), undefined, "the plan review follows its claim check");
       await handlers.get("message_end")!({ message: { role: "assistant", content: [{ type: "toolCall", id, name: "subagent", arguments: input }] } }, ctx);
       const blocked = (await handlers.get("tool_call")!({ toolName: "subagent", toolCallId: id, input }, ctx)) as { reason?: string } | undefined;
       assert.equal(blocked, undefined, `plan review launch: ${blocked?.reason}`);

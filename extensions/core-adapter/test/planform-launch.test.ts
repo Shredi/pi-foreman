@@ -74,7 +74,7 @@ test("a [plan-review] launch is refused for each form fault, with a launch_refus
     assert.match(r.blocked ?? "", /no reviewer was started/, name);
     const trace = await w.traceEvents();
     assert.ok(trace.some((e) => e.event === "launch_refused" && e.reason === "plan_form"), `${name}: launch_refused`);
-    assert.ok(!trace.some((e) => e.event === "role_launch"), `${name}: no role_launch`);
+    assert.ok(!trace.some((e) => e.event === "role_launch" && e.role === "reviewer"), `${name}: no reviewer role_launch`); // the claim check before it is an explorer
   }
 });
 

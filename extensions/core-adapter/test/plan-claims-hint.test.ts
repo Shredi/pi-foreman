@@ -10,7 +10,7 @@ const GOOD = "# Widget\n\n## Summary\n\n**Goal:** ship the widget.\n\n1. Do one 
 const GOOD2 = `${GOOD}\nMore text.\n`;
 const BAD = "# Widget\n\n## Goal\nShip it.\n";
 const ON = { planReview: { heavy: true } };
-const HINT = /advice: before the first \[plan-review\] have an inexpensive explorer check/;
+const HINT = /a \[plan-review\] launch is refused until an explorer with occasion: claim-check completed on this plan version/;
 
 async function rig(t: Parameters<typeof world>[0], ceremony: Record<string, unknown> = ON) {
   const w = world(t, { ceremony });
@@ -28,8 +28,8 @@ test("the first valid write of a plan carries the line with the path and a ready
   assert.match(note, HINT);
   assert.ok(note.includes(fs.realpathSync.native(w.planFile)), "names the plan path");
   assert.ok(note.includes(claimsHintLine(fs.realpathSync.native(w.planFile))));
-  assert.match(note, /Explorer task: "Read .*plan-widget\.md\. List every claim it makes about code .*Report claims that are wrong, unverifiable or unread\."/);
-  assert.match(note, /never blocks a review/);
+  assert.match(note, /subagent\(\{agent: "explorer", occasion: "claim-check", task: "Check the code claims of .*plan-widget\.md\."\}\)/);
+  assert.match(note, /A body edit needs a new check; a ruling appended below the body does not/);
 });
 
 test("a second write before any review gets no line", async (t) => {
@@ -64,10 +64,12 @@ test("the line is in the tool result, never in the system prompt", async (t) => 
   const event = { prompt: "go", systemPromptOptions: { sections: {} as Record<string, string> } };
   await a.fire("before_agent_start", event);
   const text = JSON.stringify(event.systemPromptOptions.sections);
-  assert.doesNotMatch(text, /Explorer task|claims about the code/);
+  assert.doesNotMatch(text, /occasion: claim-check|claims about the code/);
 });
 
-test("ceremony.planReview off gives no line", async (t) => {
-  const { write } = await rig(t, { planReview: { heavy: false } });
-  assert.doesNotMatch(await write(GOOD), HINT);
+test("the line comes at standard with planReview off (the refusal rule is not tied to the setting), not at trivial", async (t) => {
+  const standard = await rig(t, { default: "standard", planReview: { standard: false } });
+  assert.match(await standard.write(GOOD), HINT);
+  const trivial = await rig(t, { default: "trivial" });
+  assert.doesNotMatch(await trivial.write(GOOD), HINT);
 });
