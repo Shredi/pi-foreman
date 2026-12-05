@@ -51,6 +51,7 @@ test("the heavy tier default names the strong rung", async (t) => {
   fs.mkdirSync(path.join(a.project, ".workflow", "scratch"), { recursive: true });
   fs.writeFileSync(path.join(a.project, ".workflow", "scratch", "plan-widget.md"), "# Widget\n\n## For the owner\n\nGoal: ship the widget.\n\n## Goal\nShip it.\n\n## Where this belongs\nThe harness.\n");
   const review = { agent: "reviewer", task: "[plan-review] review .workflow/scratch/plan-widget.md" };
+  assert.equal(await a.claimCheck(review.task), undefined); // the plan review follows its claim check
   const { id, res } = await a.launch(review);
   assert.equal(res, undefined, res?.reason);
   await a.started(id, review, "run-plan");

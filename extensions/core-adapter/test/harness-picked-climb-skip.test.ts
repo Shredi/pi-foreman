@@ -27,6 +27,7 @@ type Opts = { tier?: string; key?: boolean; builder?: string };
 async function rig(t: Parameters<typeof r11Rig>[0], preset: string, foreman: string, o: Opts = {}): Promise<Rig> {
   const config = PRESET(preset);
   delete config.ceremony; // r11Rig spreads opts.config shallowly: a preset ceremony key would replace the rig's tier
+  if (o.tier === "heavy") config.providers["claude-bridge"].roles.explorer.model = HAIKU; // the claim check before the plan review is an explorer launch: below any foreman's rank
   if (o.builder) config.providers["claude-bridge"].roles.builder.model = o.builder;
   if (o.key !== undefined) config.ladder.equalOnStrongRisk = o.key;
   const tools = new Map<string, { execute: (...a: unknown[]) => Promise<{ details: { decision: string } }> }>();
@@ -35,6 +36,7 @@ async function rig(t: Parameters<typeof r11Rig>[0], preset: string, foreman: str
   fs.mkdirSync(path.join(a.project, ".workflow", "scratch"), { recursive: true });
   fs.writeFileSync(path.join(a.project, ".workflow", "scratch", "plan-widget.md"), PLAN);
   const review = { agent: "reviewer", task: "[plan-review] review .workflow/scratch/plan-widget.md" };
+  assert.equal(await a.claimCheck(review.task), undefined); // the plan review follows its claim check
   const { id, res } = await a.launch(review);
   assert.equal(res, undefined, res?.reason);
   await a.started(id, review, "run-plan");

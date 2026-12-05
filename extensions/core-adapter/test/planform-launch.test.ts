@@ -68,7 +68,7 @@ test("a [plan-review] launch is refused for each form fault, with a launch_refus
     const w = world(t);
     fs.writeFileSync(w.planFile, text);
     const a = await w.adapter("startup");
-    const r = await a.reviewLaunch();
+    const r = await a.reviewLaunch(undefined, { claimCheck: false });
     assert.ok(refused(r), `${name}: ${r.blocked}`);
     assert.match(r.blocked ?? "", re, name);
     assert.match(r.blocked ?? "", /no reviewer was started/, name);

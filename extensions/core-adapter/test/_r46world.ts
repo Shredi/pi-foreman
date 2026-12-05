@@ -9,6 +9,7 @@ import * as path from "node:path";
 import coreAdapter from "../index.ts";
 import { planVersionHash } from "../checkpoint.ts";
 import { rmTestTmp, waitQuiet } from "./_tmpbase.ts";
+import { plansNamed, runClaimCheck } from "./_claimcheck-rig.ts";
 import { probeSpawner } from "./_probe-memo.ts";
 import { writeFromReport, writeSpec, type RecSpec } from "./_verdict-rig.ts";
 import type { Spawner } from "../spawn.ts";
@@ -148,10 +149,14 @@ export function world(t: { after(fn: () => void | Promise<void>): void }, o: Wor
       const r = (await tools.get("foreman_checkpoint")!.execute("ck", { path: ".workflow/scratch/plan-widget.md" }, undefined, undefined, ctx)) as { details: { decision: string }; content: { text: string }[] };
       return { decision: r.details.decision, text: r.content[0].text };
     };
+    let checks = 0;
+    /** The claim check a plan review needs (claimcheck.ts) on every plan `task` names, ended completed; the block reason when the harness refuses it (a task that names no readable plan). */
+    const claimCheckFor = (task: string, extra: Record<string, unknown> = {}): Promise<string | undefined> => runClaimCheck(handlers, channels, ctx, `cc${++checks}`, task, extra);
     return {
       down,
       ctx,
       checkpoint,
+      claimCheck: claimCheckFor,
       /** How many `review_recorded` trace events exist: each is emitted after the round record and the loop check of its review. */
       recordedReviews: async (): Promise<number> => (await traceEvents()).filter((e) => e.event === "review_recorded").length,
       /** How many review records the run ends wrote so far: `review_recorded` (normal review) plus `review_high_stakes` (high-stakes run). */
@@ -161,8 +166,10 @@ export function world(t: { after(fn: () => void | Promise<void>): void }, o: Wor
       inputOf: (id: string): Record<string, unknown> | undefined => inputs.get(id),
       /** Leaves the record of call `id` (what the reviewer's `review_verdict` call writes); false when that launch has no record folder. */
       record: (id: string, spec: RecSpec): boolean => writeSpec(inputs.get(id), spec),
-      /** The `[plan-review]` launch (`extra`: more launch fields, e.g. `items`): a block reason, or null once started (then `end` ends the run). */
-      async reviewLaunch(task = "[plan-review] review .workflow/scratch/plan-widget.md", extra: Record<string, unknown> = {}): Promise<{ blocked: string | null; id: string; task: string }> {
+      /** The `[plan-review]` launch after its completed claim check (`extra`: more launch fields, e.g. `items`; `claimCheck: false` launches no claim check first): a block reason, or null once started (then `end` ends the run). */
+      async reviewLaunch(task = "[plan-review] review .workflow/scratch/plan-widget.md", { claimCheck = true, ...extra }: Record<string, unknown> = {}): Promise<{ blocked: string | null; id: string; task: string }> {
+        // a plan review follows its claim check (claimcheck.ts) unless the test passes `claimCheck: false`
+        if (claimCheck !== false && plansNamed(task).length > 0) await claimCheckFor(task, "cwd" in extra ? { cwd: extra.cwd } : {});
         const id = `c${++calls}`;
         const input: Record<string, unknown> = { agent: "reviewer", task, ...extra };
         await handlers.get("message_end")!({ message: { role: "assistant", content: [{ type: "toolCall", id, name: "subagent", arguments: input }] } }, ctx);

@@ -66,6 +66,7 @@ test("ownerFactsLines: the harness check", () => {
 /** A `[plan-review]` launch through the real hook; the task text the reviewer gets, and the run id. */
 async function launch(a: Awaited<ReturnType<ReturnType<typeof world>["adapter"]>>, id: string): Promise<string> {
   const input = { agent: "reviewer", task: "[plan-review] review .workflow/scratch/plan-widget.md" };
+  assert.equal(await a.claimCheck(input.task), undefined); // the plan review follows its claim check
   await a.fire("message_end", { message: { role: "assistant", content: [{ type: "toolCall", id, name: "subagent", arguments: input }] } });
   assert.equal(await a.fire("tool_call", { toolName: "subagent", toolCallId: id, input }), undefined);
   await a.fire("tool_result", { toolName: "subagent", toolCallId: id, input, details: { runId: `run-${id}` }, content: [{ type: "text", text: "started" }], isError: false });

@@ -105,6 +105,7 @@ import { GitDriftWatch, mainNeedsGitGuard, patchForemanGitEnv, safeOpDriftPrefli
 import { ClaudeConfigWatch } from "./claudedrift.ts";
 import { boundLedger, ensureSessionMarker, isLedgerTarget, markerPath } from "./marker.ts";
 import { filler, fromJsonText } from "./jsontext.ts";
+import { CLAIM_CHECK_ENTRY, CLAIM_CHECK_NO_PLAN_TEXT, CLAIM_CHECK_MODEL_TEXT, CLAIM_CHECK_ROLE_TEXT, CLAIM_CHECK_SINGLE_TEXT, ClaimChecks, claimCheckCompleted, claimCheckInstructions, claimCheckRequiredText, latestClaimChecks, takeClaimCheck } from "./claimcheck.ts";
 import { checkParts, checkWorkCall, MAX_PARTS, NO_TOOL_FILE, partsLine, partsTaskLine, PART_STATUSES, writeNoToolMarker, writePartsFile, writeWork, WORK_TOOL } from "./worktool.ts";
 import { allowedItems, checkVerdictCall, consumeRecord, failedItemIds, FINDING_CLASSES, FINDING_KINDS, ITEM_RESULTS, itemIdOf, launchItemsLine, launchItemsOf, MAX_SUITES, PRE_PR_SUITES_LINE, SUITE_COMMAND_MAX, SUITE_RESULTS, makeRecordDir, MAX_FINDINGS, MAX_ITEMS, noToolRecord, parseItemsField, readConsumed, readContextUse, readItemsSidecar, readRecordFile, recordDir, recordOf, recordSessionDir, sweepRecords, VERDICT_FILE, VERDICT_REMINDER, VERDICT_TOOL, VERDICT_VALUES, writeContextUse, writeItemsSidecar, writeRecord, type ItemId, type VerdictItem, type VerdictRecord } from "./verdict.ts";
 import { extendSubagentDeclaration } from "./launchschema.ts";
@@ -616,6 +617,8 @@ interface Session {
   scriptDialog: { proposal: ScriptProposal; abort: AbortController; since: number } | null;
   /** Foreman only: `[plan-review]` verdicts per plan lineage (planreview.ts; ceremony.planReview gates the checkpoint). */
   planReviews: PlanReviews;
+  /** Foreman only: the completed claim checks per plan version and the checks in flight (claimcheck.ts); the completed ones are a session entry of their own. */
+  claimChecks: ClaimChecks;
   /** Foreman only: plan paths that got the claims-check advice (in memory; a reload may repeat it once, never a refusal). */
   claimsHinted: Set<string>;
   /** Foreman only: read budget (budget.ts), in memory only. */
@@ -1360,6 +1363,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       scriptRun: null,
       scriptDialog: null,
       planReviews: new PlanReviews(),
+      claimChecks: new ClaimChecks(),
       claimsHinted: new Set<string>(),
       budget: new ReadBudget(),
       readNotices: new Map(),
@@ -1561,6 +1565,16 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   function bumpLedgerRev(s: Session): void {
     s.ledgerRev += 1;
     persistCeremonyState(s);
+  }
+
+  /** Append the claim-check session entry (claimcheck.ts): the completed checks, newest 32. */
+  function persistClaimChecks(s: Session): void {
+    if (s.isChild) return;
+    try {
+      pi.appendEntry(CLAIM_CHECK_ENTRY, { v: 1, checks: s.claimChecks.all() });
+    } catch {
+      // the session file is not writable now: the checks stay in memory
+    }
   }
 
   /** Append the `pi-foreman-ceremony-state` session entry (planstate.ts) when the state differs from the last one appended or restored. */
@@ -2367,6 +2381,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   /** session_start: what the latest ceremony-state entry of the branch brings back; an approval never on a fork. */
   function restoreCeremonyState(s: Session, ctx: ExtensionContext, reason: string): void {
     if (s.isChild) return;
+    s.claimChecks.restore(latestClaimChecks((ctx.sessionManager.getBranch?.() ?? []) as unknown[])); // completed claim checks (claimcheck.ts); a check in flight is not restored
     const e = latestCeremonyState((ctx.sessionManager.getBranch?.() ?? []) as unknown[]);
     s.ceremonyRestored = true;
     if (!e) return persistCeremonyState(s); // a plan phase entered through the env is recorded at once
@@ -3891,6 +3906,14 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           const resumedLaunch = s.isChild ? null : parkFor(s).resumedRunEnd(runId);
           closeChildAskAtRunEnd(s, ended ?? resumedLaunch);
         }
+        // a completed claim check (claimcheck.ts) counts for the plan versions noted at its launch; any other end drops the note
+        if (typeof runId === "string" && !s.isChild) {
+          const recorded = s.claimChecks.onRunEnd(runId, claimCheckCompleted(data));
+          if (recorded.length > 0) {
+            persistClaimChecks(s);
+            s.trace?.emit({ event: "claim_check_recorded", plans: recorded.length });
+          }
+        }
         if (typeof runId === "string" && !s.isChild) {
           s.childRuns.onRunEnd(runId);
           s.live?.touch();
@@ -4989,6 +5012,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       let primaryBuilder = false;
       let launchMcp: string[] | undefined;
       let launchFlags: { reads?: number; install?: boolean; parts?: number } = {};
+      /** The valid claim-check launches of this call (claimcheck.ts): the explorer entry and the plan versions it names. */
+      const claimLaunch: { entry: Record<string, unknown>; plans: { path: string; hash: string; raw: string }[] }[] = [];
       let takenOccasions = new Map<Record<string, unknown>, LaunchOccasion>();
       let takenItems = new Map<Record<string, unknown>, unknown>();
       let takenAttach = new Map<Record<string, unknown>, unknown>();
@@ -5071,6 +5096,22 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         }
         // R46: `reads` and `install` leave every launch here; a single launch carries them in its binding (recordLaunchUsage).
         if (actionOf(input) === "resume" && input.items !== undefined && !filler(input.items)) resumeItemsRaw = fromJsonText(input.items, "array");
+        // `occasion: "claim-check"` (claimcheck.ts) leaves the call before takeLaunchFlags: it is no review kind. Only the foreman's own launches are checked; a child's field is dropped.
+        const claim = takeClaimCheck(input);
+        if (claim.entries.length > 0 && !s.isChild && actionOf(input) === null) {
+          const refuse = (reason: string, text: string) => {
+            s.trace?.emit({ event: "launch_refused", reason, tier: s.ceremony.tier, ...launchDeny(input) });
+            return { block: true as const, reason: text };
+          };
+          if (claim.group) return refuse("claim_check_single", CLAIM_CHECK_SINGLE_TEXT);
+          for (const e of claim.entries) {
+            if (e.agent !== "explorer") return refuse("claim_check_role", CLAIM_CHECK_ROLE_TEXT);
+            if (e.model !== undefined && !filler(e.model)) return refuse("claim_check_model", CLAIM_CHECK_MODEL_TEXT);
+            const plans = readPlansOnce(planPathsOf(planReviewFiles(strOf(e.task), null), editModeOfSession(s).scratchDir), planOptsAt(s, ctx, hsDirOf(ctx, input, e)));
+            if (plans.length === 0) return refuse("claim_check_no_plan", CLAIM_CHECK_NO_PLAN_TEXT);
+            claimLaunch.push({ entry: e, plans: plans.map((rp) => ({ path: rp.plan.path, hash: rp.plan.hash, raw: rp.raw })) });
+          }
+        }
         const flags = takeLaunchFlags(input);
         if (flags.error && !s.isChild && actionOf(input) === null) {
           s.trace?.emit({ event: "launch_refused", reason: "launch_flag_invalid", tier: s.ceremony.tier, ...launchDeny(input) });
@@ -5260,6 +5301,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
             // a field-only launch: the marker heads the caller's own text, so the reviewer and the later steps see the kind
             if (r.prepend && r.occasion !== "item" && typeof e.task === "string") e.task = withOccasionMarker(e.task, r.occasion);
           }
+          // a claim check: the check instructions head the explorer's task (the occasion path above prepends for reviewers only)
+          for (const c of claimLaunch) if (typeof c.entry.task === "string") c.entry.task = `${c.plans.map((p) => claimCheckInstructions(p.raw)).join("\n")}\n\n${c.entry.task}`;
         } else if (s.isChild && actionOf(input) === null) {
           for (const e of launchEntries(input)) {
             const kind = takenOccasions.get(e);
@@ -5388,6 +5431,20 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           if (faults.length > 0) {
             s.trace?.emit({ event: "launch_refused", reason: "plan_form", tier: s.ceremony.tier, ...launchDeny(input) });
             return { block: true, reason: `pi-foreman: reviewer launch refused [plan_form]: the plan form is wrong (${faults.join(" | ")}). Fix the plan and launch again: the first ## section must be a non-empty ## Summary (## For the owner is still accepted), and the plan needs a ## Where this belongs section after it (the long-term layer of the change and the alternatives); no reviewer was started.` };
+          }
+        }
+        // Claim check (claimcheck.ts): a `[plan-review]` reviewer is not started on a plan version no completed claim check covers. Every tier above trivial, whatever ceremony.planReview says; no check inside a subagent child.
+        if (!s.isChild && actionOf(input) === null && s.ceremony.tier !== "trivial") {
+          const missing: string[] = [];
+          for (const [e, occ] of occasions) {
+            if (occ !== "plan-review" || typeof e.agent !== "string" || !REVIEW_ROLES.includes(e.agent)) continue;
+            for (const rp of readPlansOnce(planPathsOf(planReviewFiles(strOf(e.task), null), editModeOfSession(s).scratchDir), planOptsAt(s, ctx, hsDirOf(ctx, input, e)))) {
+              if (!s.claimChecks.isChecked(rp.plan.path, rp.plan.hash) && !missing.includes(rp.plan.path)) missing.push(rp.plan.path);
+            }
+          }
+          if (missing.length > 0) {
+            s.trace?.emit({ event: "launch_refused", reason: "plan_claim_check_required", tier: s.ceremony.tier, ...launchDeny(input) });
+            return { block: true, reason: `${claimCheckRequiredText(missing[0])}${missing.length > 1 ? ` The review names more plans without a check: ${missing.slice(1).join(", ")}; each needs its own claim check.` : ""}` };
           }
         }
         // Lane 3c: budget guard on the summed estimate (foreman + all runs); 3e: review cap and item-only re-review.
@@ -5547,7 +5604,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
             occ.overrode.add(e);
           }
           // [research] / [fact-critical] markers (research.ts): the floor is written before the rank check.
-          const marked = markedEntries(input, hsEntries);
+          // a claim check runs on the explorer's default rung: its [research] / [fact-critical] tags do not raise it
+          const marked = markedEntries(input, new Set<Json>([...hsEntries, ...claimLaunch.map((c) => c.entry)]));
           const raised = applyResearchFloor(marked, resolution.roles, s.config.config, get(s.config.config, "maxThinking"), get(s.config.config, "childMaxThinking"));
           const foremanModel = foremanBaseModel(ctx);
           // An occasion model is used as set (like a pair): its entry skips the rank check, traced policy_override when the policy would refuse it; other entries sharing the model are still checked.
@@ -5957,6 +6015,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           if (tags?.length) addBuilderRisk(builderRiskFile(path.join(s.agentDir, "pi-foreman", "state"), s.id), await keyOfDir(s, hsDirOf(ctx, input, e)), tags);
         }
       }
+      // a valid claim-check launch notes the plan versions its explorer reads; the launch result binds the run, the run end records them (claimcheck.ts)
+      if (event.toolName === "subagent" && !s.isChild && claimLaunch.length > 0) s.claimChecks.noteLaunch(event.toolCallId, claimLaunch.flatMap((c) => c.plans), s.launchBatch.generation);
       let limits: LadderLimits | undefined;
       const single = event.toolName === "subagent" && !s.isChild ? singleLaunchRole(input) : null;
       if (single && ladderRoles) {
@@ -7001,6 +7061,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       else {
         // a write in the tool batch of a still-open [plan-review] launch (also one nested in a codemode call): the reviewer reads these bytes
         owner.planReviews.refreshLaunch(written.plan.path, written.plan.hash, written.plan.markdown, owner.launchBatch.generation);
+        owner.claimChecks.refreshLaunch(written.plan.path, written.plan.hash, owner.launchBatch.generation); // the claim-check explorer of this batch reads these bytes
         const issues = planFormIssues(written.plan.markdown, { requiredHeadings: PLAN_REQUIRED_HEADINGS });
         if (issues.length > 0) planFormNote = `pi-foreman: the plan form is wrong (${issues.join("; ")}). Fix it now; a [plan-review] launch is refused until it is fixed. The first ## section must be a non-empty ## Summary (## For the owner is still accepted), followed by a ## Where this belongs section.`;
         if (written.plan.kind === "html" && typeof wrotePath === "string" && wrotePath.endsWith(".md")) planFormNote = `pi-foreman: plan-${written.plan.topic}.md is generated from plan-${written.plan.topic}.html; edit the page, not the copy. The copy was written again from the page.${planFormNote ? `\n${planFormNote}` : ""}`;
@@ -7011,7 +7072,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         const hints = ownerFormHints(written.plan.markdown);
         if (hints.length) planFormNote += `${planFormNote ? "\n" : ""}pi-foreman: advice: the Summary section misses parts of its form (${hints.join("; ")}): a **Goal:** paragraph, numbered steps, boxes at the end. This never blocks a review.`;
         // before the first [plan-review] of a lineage: advice to have an inexpensive explorer check the code claims (once per plan path, tool result only)
-        if (issues.length === 0 && planReviewOn(owner.config.config, owner.ceremony.tier) && !owner.planReviews.lineage(written.plan.path) && !owner.claimsHinted.has(written.plan.path)) {
+        if (issues.length === 0 && owner.ceremony.tier !== "trivial" && !owner.planReviews.lineage(written.plan.path) && !owner.claimsHinted.has(written.plan.path)) {
           owner.claimsHinted.add(written.plan.path);
           planFormNote += `${planFormNote ? "\n" : ""}${claimsHintLine(written.plan.path)}`;
         }
@@ -7126,6 +7187,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         if (!s.isChild) {
           if (runId) s.planReviews.bindRun(event.toolCallId, runId); // the plan text this launch's reviewer reads belongs to its run now
           else s.planReviews.dropLaunch(event.toolCallId); // a refused or failed launch read nothing
+          if (runId) s.claimChecks.bindRun(event.toolCallId, runId);
+          else s.claimChecks.dropLaunch(event.toolCallId);
         }
         if (runId && s.reviewRootsByCall.has(event.toolCallId)) capSet(s.reviewRoots, runId, s.reviewRootsByCall.get(event.toolCallId) ?? null);
         {

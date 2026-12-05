@@ -7,6 +7,11 @@
   },
   {
    "event": "role_launch",
+   "role": "explorer",
+   "model": "foreman-fake/explorer"
+  },
+  {
+   "event": "role_launch",
    "role": "reviewer",
    "model": "foreman-fake/reviewer"
   },

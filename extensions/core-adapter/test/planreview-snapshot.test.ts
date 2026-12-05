@@ -16,6 +16,7 @@ const TASK = `[plan-review] review ${REL}`;
 /** One assistant message holding `extra` calls and, when `id` is given, a `[plan-review]` launch (hook order: the launch first, each extra call after it). */
 async function message(a: Adapter, id: string | null, extra: { id: string; name: string; arguments: Record<string, unknown> }[] = []): Promise<Record<string, unknown> | null> {
   const input: Record<string, unknown> = { agent: "reviewer", task: TASK };
+  if (id) assert.equal(await a.claimCheck(TASK), undefined); // the plan review follows its claim check
   const calls = [...(id ? [{ type: "toolCall", id, name: "subagent", arguments: input }] : []), ...extra.map((c) => ({ type: "toolCall", ...c }))];
   await a.fire("message_end", { message: { role: "assistant", content: calls } });
   if (!id) return null;

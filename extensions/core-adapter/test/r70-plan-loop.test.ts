@@ -113,7 +113,10 @@ test("a parented session: a revised plan failing with a new finding goes on; the
     }
   };
   const review = async (spec: RecSpec): Promise<string | null> => {
-    const r = await a.reviewLaunch();
+    // the claim check goes first and is the first launch after a ruling, so it is the one told about the ruling
+    const unchecked = await a.claimCheck("[plan-review] review .workflow/scratch/plan-widget.md");
+    if (unchecked) return unchecked;
+    const r = await a.reviewLaunch(undefined, { claimCheck: false });
     if (r.blocked) return r.blocked;
     const want = ++planRounds;
     a.endRunRecord(r.id, spec);

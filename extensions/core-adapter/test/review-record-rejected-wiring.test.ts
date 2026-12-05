@@ -19,6 +19,7 @@ async function rig(t: Parameters<typeof setup>[0], cfg: Record<string, unknown> 
 }
 /** Launches a reviewer with `task`, leaves `raw` as its record file and ends the run with `status`. */
 async function review(a: Rig, task: string, raw: (launchId: string) => string, status = "completed", cwd?: string) {
+  if (task.startsWith("[plan-review]")) assert.equal(await a.claimCheck(task), undefined); // the plan review follows its claim check
   const l = await launch(a, "reviewer", task, cwd ? { cwd } : {});
   assert.equal(l.blocked, null, String(l.blocked));
   const b = bindingOf(a.inputOf(l.id));

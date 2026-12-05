@@ -18,6 +18,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { CHECKPOINT_TOOL, PLAN_NAME } from "./checkpoint.ts";
+import { claimCheckCall } from "./claimcheck.ts";
 import { ledgerLines } from "./ladder.ts";
 import type { PanelFinding } from "./panel.ts";
 import type { ReviewResult } from "./occasion.ts";
@@ -40,9 +41,9 @@ export function planReviewOn(config: unknown, tier: string): boolean {
   return !!pr && typeof pr === "object" && pr[tier] === true;
 }
 
-/** The advice after the first valid write of a plan that has no review yet: a ready explorer task for the code-claims check. Advice only. */
+/** The line after the first valid write of a plan that has no review yet (tier above trivial): the claim check a plan review needs, with its launch call. */
 export function claimsHintLine(planPath: string): string {
-  return `pi-foreman: advice: before the first [plan-review] have an inexpensive explorer check the plan's claims about the code; a wrong claim found now saves a review round. Explorer task: "Read ${planPath}. List every claim it makes about code (file:line, symbol, caller, consumer, test named) and check each against the code with file:line. Report claims that are wrong, unverifiable or unread." Fix what it reports, then launch the review. This never blocks a review.`;
+  return `pi-foreman: a [plan-review] launch is refused until an explorer with occasion: claim-check completed on this plan version: it has an inexpensive explorer check the plan's claims about the code; a wrong claim found now saves a review round. Launch it alone, without a model field: ${claimCheckCall(planPath)}. Fix what it reports, then launch the review. A body edit needs a new check; a ruling appended below the body does not.`;
 }
 
 export interface PlanVerdict {
@@ -83,7 +84,7 @@ export function planReviewLostNotice(results: readonly ReviewResult[], tried: re
     : mine.some((r) => r.incomplete)
       ? `the reviewer recorded \`incomplete\`${mine.find((r) => r.incomplete)?.reason ? ` (${mine.find((r) => r.incomplete)?.reason})` : ""}`
       : "no review_verdict record was left (the reviewer made no verdict call, or the run did not complete)";
-  return `pi-foreman: the plan review ended and no plan got a verdict: ${cause}. Relaunch the plan review.`;
+  return `pi-foreman: the plan review ended and no plan got a verdict: ${cause}. Relaunch the plan review (a body edit since needs a new claim check first).`;
 }
 
 /** The plan files among a plan review's files (planReviewFiles); a bare name is taken from the scratch dir. */
@@ -225,10 +226,10 @@ export class PlanReviews {
 export function planReviewRefusalText(reason: PlanReviewRefusal, rel: string, tier: string, stale: boolean): string {
   const head = `pi-foreman: ${CHECKPOINT_TOOL} refused [${reason}]:`;
   if (reason === "plan_revision_required") {
-    return `${head} the plan review of ${rel} failed. Revise the plan with the review's findings. Revise the body above the appendix: an Addendum is not a revision and keeps the same plan version. Then launch the reviewer with occasion: "plan-review" (or "[plan-review]" first in its task) on the revised plan and the ledger, and repeat until it passes; ask nobody while the findings are defects or gaps. A finding that needs a decision goes to the checkpoint with a FAIL: call ${CHECKPOINT_TOOL} again after the revised plan has a verdict, and at the round cap (ceremony.planReviewRounds) it opens with the open findings.`;
+    return `${head} the plan review of ${rel} failed. Revise the plan with the review's findings. Revise the body above the appendix: an Addendum is not a revision and keeps the same plan version. Then, after a claim check on the revised version (explorer, occasion: claim-check), launch the reviewer with occasion: "plan-review" (or "[plan-review]" first in its task) on the revised plan and the ledger, and repeat until it passes; ask nobody while the findings are defects or gaps. A finding that needs a decision goes to the checkpoint with a FAIL: call ${CHECKPOINT_TOOL} again after the revised plan has a verdict, and at the round cap (ceremony.planReviewRounds) it opens with the open findings.`;
   }
   const why = stale ? "the plan changed since its last review, so that verdict no longer counts" : "the plan has no review yet";
-  return `${head} at tier ${tier} the checkpoint needs a reviewer verdict on the current version of the plan (ceremony.planReview), and ${why}. Launch the reviewer with occasion: "plan-review" (or "[plan-review]" first in its task), naming ${rel} and the ledger, wait for its verdict, then call ${CHECKPOINT_TOOL} again.`;
+  return `${head} at tier ${tier} the checkpoint needs a reviewer verdict on the current version of the plan (ceremony.planReview), and ${why}. After a claim check on the current version (explorer, occasion: claim-check), launch the reviewer with occasion: "plan-review" (or "[plan-review]" first in its task), naming ${rel} and the ledger, wait for its verdict, then call ${CHECKPOINT_TOOL} again.`;
 }
 
 const one = (s: string): string => s.replace(/[\u0000-\u001f\u007f\u0080-\u009f]+/g, " ").trim().slice(0, 120);
