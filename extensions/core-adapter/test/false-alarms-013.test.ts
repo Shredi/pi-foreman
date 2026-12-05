@@ -55,13 +55,13 @@ test("P2 twins: a gate.* key beside the config stays flagged, a write of the con
 });
 
 // ---- P3: git config reads
-const READS = ["git config --get user.name", "git config user.email", "git config get core.autocrlf", "git config --local --get branch.main.remote"];
-const NOT_READS = ["git config --list", "git config list", "git config --get-regexp x", "git config --get-all user.name", "git config --get-urlmatch http.extraheader https://x", "git config --get remote.origin.url", "git config --get http.extraheader", "git config --get credential.helper", "git config --show-origin --list"];
-test("P3: a single-key git config read of a harmless section is silent for a builder and a reviewer", () => {
+const READS = ["git config --get user.name", "git config user.email", "git config get core.autocrlf", "git config --local --get branch.main.merge"];
+const NOT_READS = ["git config --list", "git config list", "git config --get-regexp x", "git config --get-all user.name", "git config --get-urlmatch http.extraheader https://x", "git config --get remote.origin.url", "git config --get http.extraheader", "git config --get credential.helper", "git config --local --get branch.main.remote", "git config --show-origin --list"];
+test("P3: a single-key git config read of a key on the exact list is silent for a builder and a reviewer", () => {
   for (const role of ["builder", "reviewer"] as Role[]) for (const c of READS) assert.equal(child(`cd ${SW} && ${c}`, role), "silent", `${role}: ${c}`);
 });
 
-test("P3 twins: list, regexp, url-match and value-bearing sections keep the base outcome (judge), they can print a stored token", () => {
+test("P3 twins: list, regexp, url-match and value-bearing keys (remote, credential) keep the base outcome (judge), they can print a stored token", () => {
   for (const role of ["builder", "reviewer"] as Role[]) for (const c of NOT_READS) assert.equal(child(`cd ${SW} && ${c}`, role), "judge", `${role}: ${c}`);
 });
 
