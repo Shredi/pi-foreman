@@ -100,6 +100,13 @@ export function effectCtxOf(c: Pick<DefaultCtx, "roots" | "platform" | "cwd">): 
   ec.root = r.worktree;
   ec.noTmp = r.child || !r.tmpAccess;
   ec.child = r.child;
+  if (!r.child) {
+    const wf = (c.platform === "win32" ? path.win32 : path.posix).join(r.worktree, ".workflow");
+    // a linked `.workflow` (even into the worktree) is not the foreman's own folder, as in editmode.ts
+    let real = false;
+    try { real = fs.lstatSync(wf).isDirectory(); } catch { /* absent: no own folder */ }
+    if (real) ec.workflowDir = wf;
+  }
   if (!ec.noTmp && c.platform === "win32") ec.tmpWrite = r.tmp;
   if (r.realpath) {
     const real = r.realpath;
@@ -157,6 +164,16 @@ export function folderShellRelaxes(c: DangerCall, env: DangerEnv): boolean {
   const fa = folderAware(c, env);
   if (!fa) return false;
   return (c.segments ?? []).some((s) => s.opaque === null && s.program !== "" && writeTargets(s).some((w) => !SINK.has(w) && !nullDevice(env.platform, w) && s.cwd !== null && inAutoFolder(env, w, s.cwd)));
+}
+
+/**
+ * The gate's unclassified fallback only: like `folderRelaxes`, but a write redirect (`> file`) into an `auto` folder counts as the folder write too, so such a line is decided by the
+ * folder rule and does not go to the judge. `folderRelaxes` itself leaves redirects as danger. Exported for gate.ts only.
+ */
+export function folderOwnsUnclassified(call: DangerCall, env: DangerEnv): boolean {
+  if (folderRelaxes(call, env)) return true;
+  if (env.roots.child || call.tool === "powershell" || !BASH_TOOL_NAMES.has(call.tool) || !folderAware(call, env)) return false;
+  return (call.segments ?? []).some((s) => s.opaque === null && s.program !== "" && s.redirects.filter((r) => r.op !== "<" && r.op !== "dup").some((r) => !SINK.has(r.target) && !nullDevice(env.platform, r.target) && s.cwd !== null && inAutoFolder(env, r.target, s.cwd)));
 }
 
 const NAME = /^[A-Za-z0-9._/-]+$/;

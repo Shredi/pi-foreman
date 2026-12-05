@@ -68,6 +68,7 @@ const ROLES = Object.fromEntries(["explorer", "planner", "builder", "reviewer", 
 const config = {
   providers: { pa: { roles: { ...ROLES, foreman: { model: "pa/big" } }, cache: { ttlSeconds: TTL_S, billing: "token", keepalive: { enabled: true, compactMinTokens: 0 }, warmCompact: false } } },
   roles: { foreman: { codemode: false } },
+  gate: { unclassified: "allow" }, // the scripted session runs unnamed lines (bg_run npm test); the request bytes are the question, not the judge
   tools: { deferred: ["secret_*"] },
   ceremony: { default: "standard", launchWait: "detach", heavySignals: ["ci"] },
 };

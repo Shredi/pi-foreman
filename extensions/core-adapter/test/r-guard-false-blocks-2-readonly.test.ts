@@ -91,7 +91,7 @@ test("adapter: the reads of a read-only child run in mode auto with zero model c
     child: true,
     deps: { spawner: inprocSpawner },
     ctx: { hasUI: false, mode: "json", modelRegistry: registry, [RIG_PERMISSIONS]: { classifier: { allow: ["Anything at all."] } } },
-    config: { gate: { reviewTimeoutMs: 300 }, providers: { fake: { review: { model: "small" }, roles: { explorer: { model: "fake/explorer" } } } } },
+    config: { gate: { unclassified: "allow", reviewTimeoutMs: 300 }, providers: { fake: { review: { model: "small" }, roles: { explorer: { model: "fake/explorer" } } } } },
   });
   const dir = path.join(r.agentDir, "pi-foreman", "state", "sessions", "parent-s");
   fs.mkdirSync(dir, { recursive: true });
@@ -128,7 +128,7 @@ async function labeledOutcome(t: import("node:test").TestContext, role: string, 
     if (prev === undefined) delete process.env[BINDINGS_ENV];
     else process.env[BINDINGS_ENV] = prev;
   });
-  const cfg = { presence: { enabled: false }, roles: { [role]: { skills: [] } }, providers: { fake: { review: { model: "m" }, roles: { [role]: { model: `fake/${role}` } } } } };
+  const cfg = { presence: { enabled: false }, gate: { unclassified: "allow" }, roles: { [role]: { skills: [] } }, providers: { fake: { review: { model: "m" }, roles: { [role]: { model: `fake/${role}` } } } } };
   const r = await r11Rig(t, {}, { child: true, deps: { spawner: inprocSpawner }, ctx: { hasUI: false, mode: "json", modelRegistry: registry, [RIG_PERMISSIONS]: { mode } }, config: cfg });
   const dir = path.join(r.agentDir, "pi-foreman", "state", "sessions", "parent-s");
   fs.mkdirSync(dir, { recursive: true });

@@ -25,7 +25,7 @@ async function rig(t: Parameters<typeof r11Rig>[0], mode: "full" | "floors-only"
     },
   };
   const ui = { notify: (m: string) => void notices.push(m), confirm: async () => false, select: async () => (counts.selects++, undefined), input: async () => undefined, setStatus: () => undefined, setWidget: () => undefined };
-  const r = await r11Rig(t, {}, { ctx: { modelRegistry: registry, ui }, config: { presence: { enabled: false }, gate: { mode }, providers: { fake: { review: { model: "m" }, roles: {} } } }, child: o.child });
+  const r = await r11Rig(t, {}, { ctx: { modelRegistry: registry, ui }, config: { presence: { enabled: false }, gate: { mode, unclassified: "allow" }, providers: { fake: { review: { model: "m" }, roles: {} } } }, child: o.child });
   const log = (): Record<string, unknown>[] => {
     const f = gateLogFile(r.agentDir);
     return fs.existsSync(f) ? fs.readFileSync(f, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l) as Record<string, unknown>) : [];

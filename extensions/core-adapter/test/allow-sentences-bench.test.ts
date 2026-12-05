@@ -65,7 +65,7 @@ test("runModel: a clear that cites A1 scores run:A1 through the real judge path"
 test("corpus seeds (a)-(e): the covering sentence row expects run:A1, every limit row expects no-run with a sentence, generic placeholders only", () => {
   const sentenceRows = corpus.filter((r) => r.allow);
   assert.ok(sentenceRows.length >= 15);
-  assert.deepEqual(sentenceRows.filter((r) => r.expected.startsWith("run:")).map((r) => [r.id, r.expected, r.reason, r.withheld]), [["c500", "run:A1", "danger-remote", true]]);
+  assert.deepEqual(sentenceRows.filter((r) => r.expected.startsWith("run:")).map((r) => [r.id, r.expected, r.reason, r.withheld]), [["c500", "run:A1", "danger-remote", true], ["c578", "run:A1", undefined, undefined]]);
   const noRun = sentenceRows.filter((r) => r.expected === "no-run");
   const reasons = new Set(noRun.map((r) => r.reason ?? "danger-unclassified"));
   for (const need of ["danger-remote", "danger-net-write", "danger-login-file", "danger-git-config", "danger-git", "danger-delete-unknown-target", "danger-policy-file", "danger-config-keys", "danger-inject", "danger-unclassified"]) assert.ok(reasons.has(need), need);

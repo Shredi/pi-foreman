@@ -215,6 +215,8 @@ class Rig:
             "ceremony": {"launchWait": "detach"},
             # the open-PRs refresher never runs in a rig: its fake-gh calls would race the goldens and the pr_gate marker
             "radar": {"openPrs": {"enabled": False}},
+            # the replay scenarios pin the routine unclassified-allow path; the shipped default is "judge" (a case that tests it sets gate.unclassified itself)
+            "gate": {"unclassified": "allow"},
         }
         if config:
             l2 = deep_merge(l2, config)

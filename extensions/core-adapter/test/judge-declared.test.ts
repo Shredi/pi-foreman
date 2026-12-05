@@ -135,8 +135,8 @@ test("a withheld call gets no declared block; no files: the request is byte-iden
 });
 
 test("the four system prompts are unchanged (pins of the two sentence variants; the plain two are pinned in allow-sentences-judge.test.ts)", () => {
-  assert.equal(sha(judgeSystemPrompt(false, true)), "89702f0375ac5353df443f0b90fc2afd3f3a87c444cf96d09a4601e8767c0457");
-  assert.equal(sha(judgeSystemPrompt(true, true)), "e246b048bb5a4044a3dc89d35650fee4813e7406df32748ca84a5a930b8462cb");
+  assert.equal(sha(judgeSystemPrompt(false, true)), "56178df6e8de4b2ad8c563641f5336f663fdac3620944063704b499d7a14435e");
+  assert.equal(sha(judgeSystemPrompt(true, true)), "578610fa215ea03c35f901bc3838e78e98927a33e2c5aa260d1caaabf84fabb0");
   assert.equal(sha(judgeSystemPrompt(false)), "89345d90e83789a9368e2807922f8f93fe6f286e380aef33df7d4b9a4eb00f0a");
   assert.equal(sha(judgeSystemPrompt(true)), "b4a67d3e70739bcb5222a10e994e5c842b790304ef4e8b57575bad582ea76df6");
 });

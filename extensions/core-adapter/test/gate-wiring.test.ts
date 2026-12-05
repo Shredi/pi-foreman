@@ -33,6 +33,8 @@ interface RigOpts {
   found?: boolean;
   /** Answers of ui.select in order; a missing answer is undefined (dismissed). */
   selects?: (string | undefined)[];
+  /** Set `gate.unclassified`; absent: the shipped default (judge). */
+  unclassified?: "allow" | "judge";
 }
 async function rig(t: Parameters<typeof r11Rig>[0], replies: Reply[], o: RigOpts = {}) {
   const reg = fakeRegistry(replies, o.found ?? true);
@@ -47,7 +49,7 @@ async function rig(t: Parameters<typeof r11Rig>[0], replies: Reply[], o: RigOpts
     setStatus: () => undefined,
     setWidget: () => undefined,
   };
-  const r = await r11Rig(t, {}, { ctx: { modelRegistry: reg.registry, ui, hasUI: o.hasUI ?? true }, config, child: o.child });
+  const r = await r11Rig(t, {}, { ctx: { modelRegistry: reg.registry, ui, hasUI: o.hasUI ?? true }, config: o.unclassified ? { ...config, gate: { unclassified: o.unclassified } } : config, child: o.child });
   const log = (): Record<string, unknown>[] => {
     const f = gateLogFile(r.agentDir);
     return fs.existsSync(f) ? fs.readFileSync(f, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l) as Record<string, unknown>) : [];
@@ -83,8 +85,20 @@ test("a default allow writes a default record and no judge call", async (t) => {
   assert.equal(r.reg.calls.length, 0);
 });
 
-test("a call nothing names runs: a no-rule record, no judge call", async (t) => {
-  const r = await rig(t, [V("owner", "judge")]);
+test("a call nothing names reaches the judge by default and is refused without a model", async (t) => {
+  const r = await rig(t, [V("clear", "judge")]);
+  assert.equal(await r.call("bash", { command: "somecmd --flag" }), undefined);
+  assert.equal(r.reg.calls.length, 1);
+  assert.equal(r.log().find((x) => x.layer === "classifier")!.rule, "judge");
+  const none = await rig(t, [V("clear", "judge")], { found: false });
+  const res = await none.call("bash", { command: "somecmd --flag" });
+  assert.equal(res?.block, true);
+  assert.equal(none.asked.length, 0);
+  assert.equal(none.log().find((x) => x.layer === "classifier")!.rule, "judge:no_model");
+});
+
+test("a call nothing names runs with unclassified allow: a no-rule record, no judge call", async (t) => {
+  const r = await rig(t, [V("owner", "judge")], { unclassified: "allow" });
   assert.equal(await r.call("bash", { command: "somecmd --flag" }), undefined);
   assert.deepEqual([r.log().at(-1)!.layer, r.log().at(-1)!.verdict], ["mode", "allow"]);
   assert.equal(r.reg.calls.length, 0);
@@ -150,7 +164,7 @@ test("no UI: a judge-first call the judge sends to the owner, and an ask-kind fl
 });
 
 test("deny and stop blocks every later gated call until the next user prompt", async (t) => {
-  const r = await rig(t, [V("owner", null)], { selects: ["deny and stop"] });
+  const r = await rig(t, [V("owner", null)], { selects: ["deny and stop"], unclassified: "allow" });
   assert.equal((await r.call("bash", { command: DANGER }))?.block, true);
   assert.match(String((await r.call("bash", { command: "somecmd" }))?.reason), /asked you to stop/);
   await r.ownerPrompt("go on");

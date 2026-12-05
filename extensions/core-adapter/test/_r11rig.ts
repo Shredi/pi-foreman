@@ -220,5 +220,6 @@ export function gateOutcome(recs: Record<string, unknown>[]): string {
  * comes after the gate.
  */
 export function reviewAllowOpts(): { ctx: Record<string, unknown>; config: Record<string, unknown> } {
-  return { ctx: { [RIG_PERMISSIONS]: { allow: ["subagent", "mcp__*"] } }, config: { presence: { enabled: false } } };
+  // `gate.unclassified: allow`: these rigs test what comes after the gate with an unnamed line; the shipped default (judge) is pinned in gate-wiring.test.ts and gate-unclassified-default.test.ts
+  return { ctx: { [RIG_PERMISSIONS]: { allow: ["subagent", "mcp__*"] } }, config: { presence: { enabled: false }, gate: { unclassified: "allow" } } };
 }

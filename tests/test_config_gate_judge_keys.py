@@ -34,31 +34,31 @@ class GateJudgeKeysTest(unittest.TestCase):
     def test_defaults(self):
         gate = self.load()["config"]["gate"]
         self.assertIs(gate["log"]["fullCommand"], False)
-        self.assertEqual(gate["unclassified"], "allow")
+        self.assertEqual(gate["unclassified"], "judge")
 
     def test_user_layer_sets_both(self):
-        res = self.load(l2={"gate": {"log": {"fullCommand": True}, "unclassified": "judge"}})
+        res = self.load(l2={"gate": {"log": {"fullCommand": True}, "unclassified": "allow"}})
         self.assertIs(res["config"]["gate"]["log"]["fullCommand"], True)
-        self.assertEqual(res["config"]["gate"]["unclassified"], "judge")
+        self.assertEqual(res["config"]["gate"]["unclassified"], "allow")
         self.assertEqual(res["errors"], [])
 
     def test_project_file_cannot_set_either(self):
-        res = self.load(proj={"gate": {"log": {"fullCommand": True}, "unclassified": "judge"}})
+        res = self.load(proj={"gate": {"log": {"fullCommand": True}, "unclassified": "allow"}})
         self.assertIs(res["config"]["gate"]["log"]["fullCommand"], False)
-        self.assertEqual(res["config"]["gate"]["unclassified"], "allow")
+        self.assertEqual(res["config"]["gate"]["unclassified"], "judge")
         text = "\n".join(res["warnings"])
         self.assertIn("project gate.log ignored", text)
         self.assertIn("project gate.unclassified ignored", text)
         self.assertEqual(res["errors"], [])
 
     def test_project_file_cannot_override_the_user_value(self):
-        res = self.load(l2={"gate": {"unclassified": "judge"}}, proj={"gate": {"unclassified": "allow"}})
-        self.assertEqual(res["config"]["gate"]["unclassified"], "judge")
+        res = self.load(l2={"gate": {"unclassified": "allow"}}, proj={"gate": {"unclassified": "judge"}})
+        self.assertEqual(res["config"]["gate"]["unclassified"], "allow")
 
     def test_session_layer_cannot_set_either(self):
-        res = self.load(session={"gate": {"log": {"fullCommand": True}, "unclassified": "judge"}})
+        res = self.load(session={"gate": {"log": {"fullCommand": True}, "unclassified": "allow"}})
         self.assertIs(res["config"]["gate"]["log"]["fullCommand"], False)
-        self.assertEqual(res["config"]["gate"]["unclassified"], "allow")
+        self.assertEqual(res["config"]["gate"]["unclassified"], "judge")
         self.assertIn("session gate.unclassified ignored", "\n".join(res["warnings"]))
 
     def test_trusted_skill_folders_default_and_user_values(self):

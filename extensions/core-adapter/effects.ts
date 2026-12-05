@@ -67,6 +67,8 @@ export interface EffectCtx {
   tmpWrite?: string[];
   /** Work folders (auto mode) as extra places for writes only; set only by the folder-aware evaluation (defaults.ts). */
   extraWriteRoots?: string[];
+  /** The foreman's `.workflow/` dir in its worktree: a write redirect into it is the session's own folder (the floors for the policy files ran before); a child gets none. */
+  workflowDir?: string;
   /** True for a path under an extra write root that must stay refused (protected places); consulted by `contained`. */
   extraWriteGuard?: (abs: string) => boolean;
   /** A child only: `abs` (and its real spelling) names a child-written file of its own handoff dir (pathrules.ts childHandoffWrite); a write there is contained. */
@@ -344,7 +346,7 @@ function readVerb(c: EffectCtx, cwd: string | null, prog: string, args: string[]
   if (/^[ef]?grep$/.test(prog) && opts.some((a) => a === "--dereference-recursive" || shortHas(a, "R"))) return false;
   // GNU diff -r follows symlinks below its operands
   if (prog === "diff" && opts.some((a) => a === "--recursive" || shortHas(a, "r"))) return false;
-  if (prog === "tree" && opts.some((a) => a === "-o" || a === "-l" || /^--(output|fromfile)(=|$)/.test(a))) return false;
+  if (prog === "tree" && opts.some((a) => shortHas(a, "o") || shortHas(a, "l") || /^--(output|fromfile)(=|$)/.test(a))) return false;
   if (prog === "diff" && opts.some((a) => a === "-o" || /^--output(=|$)/.test(a))) return false;
   if (prog === "file" && opts.some((a) => shortHas(a, "C") || a === "--compile")) return false;
   const skip = new Set<number>();
@@ -724,6 +726,10 @@ export function redirectOk(r: Redirect, c: EffectCtx | null, cwd: string | null,
   if (r.op !== "<" && SCREEN_SINKS.has(r.target)) return true; // the standard outputs of the process itself
   if (r.op === "<") return c !== null && contained(c, cwd, r.target, false);
   if (scratch.length && insideScratch(r.target, scratch, platform)) return true;
+  // the `auto` work folders (defaults.ts folderCtxOf) are extra write roots, with their protected places guarded
+  if (c?.extraWriteRoots?.length && contained(c, cwd, r.target, true, c.extraWriteRoots)) return true;
+  // only when the target is also inside the worktree: a `.workflow` linked outside (or a path reached through it) takes the normal rules
+  if (c?.workflowDir && contained(c, cwd, r.target, true, [c.workflowDir]) && contained(c, cwd, r.target, true)) return true;
   if (platform === "win32") return !!c && !c.noTmp && !!c.tmpWrite?.length && insideScratch(r.target, c.tmpWrite, platform);
   return !c?.noTmp && tmpDest(r.target);
 }

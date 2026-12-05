@@ -18,7 +18,7 @@ async function rig(t: Parameters<typeof r11Rig>[0], o: { child?: boolean; review
   const base: { ctx: Record<string, unknown>; config: Record<string, unknown> } = o.reviewAsks
     ? {
         ctx: { modelRegistry: { find: () => ({ id: "m" }), getProviderAuthStatus: () => ({ configured: false }), complete: async () => ({ content: [{ type: "text", text: JSON.stringify({ verdict: "escalate", entry: null, reason: "stub" }) }], stopReason: "stop", usage: { input: 1, output: 1 } }) } },
-        config: { providers: { fake: { roles: { review: { model: "m" } } } } },
+        config: { providers: { fake: { roles: { review: { model: "m" } } } }, gate: { unclassified: "allow" } },
       }
     : reviewAllowOpts();
   const r = await r11Rig(t, {}, { ctx: { ...base.ctx, ui }, config: base.config, child: o.child });

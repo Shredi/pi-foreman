@@ -18,7 +18,7 @@ for (const child of [false, true]) {
     test(`pkill/killall and busybox stdin shells are judge-first, judge ${name} (${who})`, async (t) => {
       const count = { n: 0 };
       const ui = { notify: () => undefined, confirm: async () => false, select: async () => undefined, input: async () => "", editor: async () => undefined, setStatus: () => undefined, setWidget: () => undefined };
-      const config = { providers: { fake: { review: { model: "m" }, roles: { explorer: { model: "fake/e" }, builder: { model: "fake/b" }, reviewer: { model: "fake/r" } } } }, presence: { enabled: false } };
+      const config = { providers: { fake: { review: { model: "m" }, roles: { explorer: { model: "fake/e" }, builder: { model: "fake/b" }, reviewer: { model: "fake/r" } } } }, presence: { enabled: false }, gate: { unclassified: "allow" } };
       const r = await r11Rig(t, {}, { child, ctx: { ui, hasUI: false, modelRegistry: registry(reply, count) }, config });
       for (const line of HITS) {
         const before = count.n;

@@ -6,7 +6,7 @@ import { r11Rig } from "./_r11rig.ts";
 
 const V = (verdict: string): string => JSON.stringify({ verdict, ...(verdict === "owner" ? { class: "data-loss" } : {}), reason: "because test" });
 // presence off: an owner dialog awaits the presence probe's detached child, which keeps no event loop alive in a bare test process
-const config = { providers: { fake: { roles: { review: { model: "m" } } } }, presence: { enabled: false } };
+const config = { providers: { fake: { roles: { review: { model: "m" } } } }, presence: { enabled: false }, gate: { unclassified: "allow" } };
 
 async function rig(t: Parameters<typeof r11Rig>[0], verdict: string, o: { child?: boolean; selects?: string[] } = {}) {
   const calls: string[] = [];

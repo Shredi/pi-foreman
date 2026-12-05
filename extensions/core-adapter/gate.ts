@@ -1,10 +1,10 @@
 // The gate's synchronous decision (r79 item 3). Pipeline: parse -> floors -> selfmod -> protected targets -> built-in allows -> the judge-first list;
 // index.ts adds the judge, the dialog and the log for what is left. A floor of kind `deny` blocks; a floor of kind `ask` (opaque-text word match) and a
 // self-modification rule go to the owner; a floor of kind `judge` and a judge-first list entry (defaults.ts JUDGE_FIRST) go to the judge first, and
-// a call nothing names runs. Shell, path and payload tools all pass through here. A handler failure denies (fail-safe).
+// a call nothing names is left to index.ts, which sends it to the judge under `gate.unclassified: judge` (the default) and runs it under `allow`. Shell, path and payload tools all pass through here. A handler failure denies (fail-safe).
 import { execFileSync } from "node:child_process";
 import * as os from "node:os";
-import { JUDGE_FIRST, OWN_TOOLS, braceWriteTargets, createsPullRequest, dangerMatch, mergesPullRequest, effectCtxOf, gitOutputWords, gitPlainSegment, gitWriteForm, outsideTarget, segmentDefault, shellWriteTargets, toolDefault, unresolvedShellWriteWords, writesIntoCheckout, writesOutside } from "./defaults.ts";
+import { JUDGE_FIRST, OWN_TOOLS, braceWriteTargets, createsPullRequest, dangerMatch, mergesPullRequest, effectCtxOf, folderOwnsUnclassified, gitOutputWords, gitPlainSegment, gitWriteForm, outsideTarget, segmentDefault, shellWriteTargets, toolDefault, unresolvedShellWriteWords, writesIntoCheckout, writesOutside } from "./defaults.ts";
 import { FIND_BAD, segmentAlias } from "./effects.ts";
 import { psSkipOnlyOk, readGlobSegment } from "./fastallow.ts";
 import { psWords } from "./pswords.ts";
@@ -41,7 +41,7 @@ export interface GateDeps {
   rules?: { env: RuleEnv };
   /** `gate.readTools`: extension tool name -> path field (null: none); judged like read/grep (Read rules, path floors, owned-path allows). */
   readTools?: ReadToolMap;
-  /** `gate.unclassified`: with `judge`, a shell line no floor, built-in allow or judge-first entry names goes to the judge as `danger-unclassified`; `allow` (the default) runs it. */
+  /** `gate.unclassified`: with `judge` (the shipped default), a shell line no floor, built-in allow or judge-first entry names goes to the judge as `danger-unclassified`; `allow` runs it. */
   unclassified?: "allow" | "judge";
   /** The merged protected targets (permconfig `Resolved.protected`); absent or empty: no protected check. */
   protected?: ProtectedEntry[];
@@ -563,7 +563,8 @@ function gateRun(toolName: string, input: unknown, cwd: string, deps: GateDeps):
       const danger: DangerHit | null = floorDanger ?? (hits.length ? { name: hits[0].name, reason: hits[0].reasonOf?.(dcall, denv) ?? hits[0].reason } : null);
       const labels = [...new Set([...(floorDanger ? [floorDanger.name, ...(h?.also ?? [])] : []), ...hits.map((r) => r.name)])];
       // gate.unclassified = judge: nothing above named the line and no built-in allow covered it (`ruled` returned nothing)
-      if (!result && !danger && deps.unclassified === "judge" && toolName !== "powershell") return { result: undefined, danger: UNCLASSIFIED, segments: segs, dangers: [UNCLASSIFIED.name] };
+      // a shell call the `auto` work folders relax (a write into one of the session's own folders) is decided by that rule, not unclassified
+      if (!result && !danger && deps.unclassified === "judge" && toolName !== "powershell" && !folderOwnsUnclassified(dcall, denv)) return { result: undefined, danger: UNCLASSIFIED, segments: segs, dangers: [UNCLASSIFIED.name] };
       return { result, danger, segments: segs, ...(labels.length ? { dangers: labels } : {}) };
     }
     const readField = readFieldOf(readTools, toolName);

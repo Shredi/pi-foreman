@@ -192,7 +192,7 @@ async function handler(t: Parameters<typeof r11Rig>[0], child: boolean, reply = 
     },
   };
   const ui = { notify: () => undefined, confirm: async () => false, select: async () => (selects.push("asked"), "deny with comment"), input: async () => "", editor: async () => undefined, setStatus: () => undefined, setWidget: () => undefined };
-  const config = { providers: { fake: { roles: { review: { model: "m" } } } }, presence: { enabled: false } };
+  const config = { providers: { fake: { roles: { review: { model: "m" } } } }, presence: { enabled: false }, gate: { unclassified: "allow" } };
   const r = await r11Rig(t, {}, { ctx: { modelRegistry: registry, ui, hasUI: true }, config, child });
   return { ...r, calls, selects };
 }
