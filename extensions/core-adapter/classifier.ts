@@ -238,6 +238,7 @@ async function callModel(ctx: ClassifierCtx, target: ReviewTarget | null, system
 
 /** The one retry of a whole judge call (or protected check), shared by a timeout and an invalid verdict, not per read round. */
 type RetryBudget = { used: boolean };
+const sentenceCited = (p: { sentenceKey?: string }): string => p.sentenceKey ?? "unknown";
 const RETRY_USED = "the one retry of this call was already used";
 
 /** One model call; after a timeout it is asked once more while the call's one retry is unused. */
@@ -406,7 +407,7 @@ type ParsedJudge =
   | { verdict: "refuse"; reason: string; ignored?: string }
   | { verdict: "owner"; class: JudgeClass; reason: string; ignored?: string }
   | { verdict: "read"; paths: string[]; reason: string; ignored?: string }
-  | { error: "invalid_verdict"; detail: string; sentenceKey?: string };
+  | { error: "invalid_verdict"; detail: string; sentenceKey?: string; voidSecrets?: true };
 
 /** Trims a reply and removes a code fence around the JSON: both ends in one regex, or a lone opening and/or closing fence line (CRLF allowed). */
 function stripFence(text: string): string {
@@ -533,7 +534,7 @@ function judgeOfObject(o: Record<string, unknown>, mode?: "read" | "last", allow
   if (allowIds && "sentence" in o && o.sentence !== null && o.sentence !== undefined) {
     const sentenceKey = typeof o.sentence === "string" && allowIds.has(o.sentence) ? o.sentence : IGNORED_SENTENCE_KEY;
     if (!lifts) return { error: "invalid_verdict", detail: `a clear that names a sentence needs lifts, one of ${JUDGE_CLASSES.join(", ")}`, sentenceKey };
-    if (lifts === "secrets" && !secretUse && typeof o.sentence === "string" && allowIds.has(o.sentence)) return { error: "invalid_verdict", detail: `a clear with lifts secrets needs secretUse, one of ${SECRET_USES.join(", ")}`, sentenceKey };
+    if (lifts === "secrets" && !secretUse) return { error: "invalid_verdict", detail: `a clear with lifts secrets needs secretUse, one of ${SECRET_USES.join(", ")}`, sentenceKey, voidSecrets: true };
     const use = lifts === "secrets" && secretUse ? { secretUse } : {};
     if (typeof o.sentence !== "string") return { verdict: "clear", reason, lifts, ...use, ignored: "wrong_type" };
     if (!allowIds.has(o.sentence)) return { verdict: "clear", reason, lifts, ...use, ignored: "unknown_id" };
@@ -652,6 +653,11 @@ export class Classifier {
         }
         // a sentence clear without a valid `lifts` on a never-cover call is voided at once: no retry may drop the sentence key and clear
         if ("sentenceKey" in p && p.sentenceKey && neverCoverLabel(call)) return voided(p.sentenceKey)!;
+        // a first answer that named lifts secrets with a sentence and no valid secretUse is voided at once: a retry could drop it and clear
+        if ("voidSecrets" in p && p.voidSecrets) {
+          voidWhy = "class:secrets:invalid_secret_use";
+          return done({ clear: false, cause: "owner", class: "secrets", reason: `sentence_void:class:secrets:invalid_secret_use: the judge named class secrets for a clear (sentence ${sentenceCited(p)}) without a valid secretUse`, latencyMs: now() - t0 }, false, raw, stop);
+        }
         if (retry.used) return refuse(p.error, redactCommand(`the judge verdict was invalid and ${RETRY_USED} (${p.detail})`).slice(0, MAX_REASON), raw, stop);
         retry.used = true;
         try {

@@ -89,23 +89,40 @@ test("judge: lifts secrets without a sentence, or with an unknown id, voids even
   }
 });
 
-test("judge: secretUse missing or wrong case on a sentence clear is retried once with the problem and shape, then refused invalid_verdict; never cleared or cached", async () => {
-  for (const bad of [{ sentence: "A1", lifts: "secrets" }, { sentence: "A1", lifts: "secrets", secretUse: "Login-Handoff" }, { sentence: "A1", lifts: "secrets", secretUse: null }]) {
-    const r = rig([clear(bad)]);
+const plain = JSON.stringify({ reason: "x", verdict: "clear" });
+
+test("judge: a secrets clear with a sentence and secretUse missing, unknown, array, null or wrong case is voided at once; no retry, never cached, a plain second reply is never asked for", async () => {
+  const bads: Record<string, unknown>[] = [
+    { sentence: "A1", lifts: "secrets" },
+    { sentence: "A1", lifts: "secrets", secretUse: "other" },
+    { sentence: "A1", lifts: "secrets", secretUse: "Login-Handoff" },
+    { sentence: "A1", lifts: "secrets", secretUse: ["login-handoff"] },
+    { sentence: "A1", lifts: "secrets", secretUse: null },
+    { sentence: "A1", lifts: "secrets", secretUse: 3 },
+    { sentence: "A9", lifts: "secrets" },
+  ];
+  for (const bad of bads) {
+    const r = rig([clear(bad), plain]);
     const k = new Classifier();
     const a = await k.judge(callOf("danger-unclassified"), r.c);
-    assert.equal(a.clear, false);
-    assert.equal(!a.clear && a.cause, "invalid_verdict");
-    assert.equal(r.count(), 2);
-    assert.match(r.texts[1], /needs secretUse/);
-    assert.match(r.texts[1], /"secretUse": "login-handoff"/);
+    assert.deepEqual(owner(a), [false, "owner", "secrets"], JSON.stringify(bad));
+    assert.match(a.reason, /^sentence_void:class:secrets:invalid_secret_use/);
+    assert.equal(r.traces.at(-1)!.why, "sentence_void:class:secrets:invalid_secret_use");
+    assert.equal(r.count(), 1, "the judge was asked once");
     await k.judge(callOf("danger-unclassified"), r.c);
-    assert.equal(r.count(), 4, "not cached");
+    assert.equal(r.count(), 2, "not cached: a second identical call goes to the judge again");
   }
 });
 
-test("judge: a missing secretUse, then a valid login-handoff on the retry, clears", async () => {
-  const r = rig([clear({ sentence: "A1", lifts: "secrets" }), clear(handoff)]);
+test("judge: a secrets first answer is never followed by a retry that names the sentence with lifts outbound", async () => {
+  const r = rig([clear({ sentence: "A1", lifts: "secrets" }), clear({ sentence: "A1", lifts: "outbound" })]);
+  const a = await new Classifier().judge(callOf("danger-unclassified"), r.c);
+  assert.deepEqual(owner(a), [false, "owner", "secrets"]);
+  assert.equal(r.count(), 1);
+});
+
+test("judge: a sentence clear with lifts missing is still retried once (unchanged)", async () => {
+  const r = rig([clear({ sentence: "A1" }), clear({ sentence: "A1", lifts: "outbound" })]);
   const a = await new Classifier().judge(callOf("danger-unclassified"), r.c);
   assert.equal(a.clear, true);
   assert.equal(r.count(), 2);

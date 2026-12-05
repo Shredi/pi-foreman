@@ -45,8 +45,13 @@ export function makeLayout(base: string): Layout {
 
 type Res = { allow?: boolean; block?: boolean; ask?: boolean } | undefined;
 
-/** `gateEvaluate("bash", ...)` of a child session in `allow` mode unless `unclassified` says otherwise (the property tests pin allow-mode classes; gate-role-mode-matrix.test.ts covers both modes, gate-unclassified-default.test.ts the shipped one), mapped to a class: block, ask, judge (no result and a judge-first label), silent (an allow, or no result and no label). */
-export function gateOracle(l: Layout, unclassified: "allow" | "judge" = "allow"): Oracle {
+/** `gateEvaluate("bash", ...)` of a child session, mapped to a class: block, ask, judge (no result and a judge-first label), silent (an allow, or no result and no label). The `gate.unclassified: "allow"` mode. */
+export function gateOracle(l: Layout): Oracle {
+  return gateOracleMode(l, "allow");
+}
+
+/** `gateOracle` with the `gate.unclassified` mode chosen (gate-role-mode-matrix.test.ts covers both modes, gate-unclassified-default.test.ts the shipped one). */
+export function gateOracleMode(l: Layout, unclassified: "allow" | "judge"): Oracle {
   const roots = (role: Role): GateRoots => ({
     worktree: l.worktree, scratch: l.scratch, ...(l.out ? { out: l.out } : {}), tmp: [], scratchBase: l.scratchBase, owned: [], install: [], roundFlow: [], handoffs: [],
     ...(l.handoff ? { childHandoff: l.handoff } : {}), child: true, role, tmpAccess: false, ...(role === "reviewer" ? { roundReadOnly: true } : {}), ...(role === "builder" ? { builder: true } : {}),
