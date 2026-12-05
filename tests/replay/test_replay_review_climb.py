@@ -109,6 +109,7 @@ class TestReviewClimb(ReplayCase):
         res = tool_results(pi.prompt("[[replay:q1]] build it", timeout=60))
         self.assertEqual([(n, e) for n, e, _ in res][-2:], [("foreman_checkpoint", True), ("subagent", False)], res)
         self.assertIn("refused [plan_review_required]", res[-2][2])
+        pi.wait_child_notify(timeout=180)  # the claim check ended, the plan review launches
         _, recs = pi.wait_child_notify(timeout=180, answers=[{"value": "approve"}])
         pi.close()
         [cp] = tool_results(recs, "foreman_checkpoint")

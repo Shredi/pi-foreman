@@ -36,6 +36,8 @@ class TestPlanForeman(ReplayCase):
         res = tool_results(pi.prompt("[[replay:s1]] build it", timeout=60))
         self.assertEqual([(n, e) for n, e, _ in res][-2:], [("foreman_checkpoint", True), ("subagent", False)], res)
         self.assertIn("refused [plan_review_required]", res[-2][2])
+        _, recs = pi.wait_child_notify(timeout=180)
+        self.assertEqual([(n, e) for n, e, _ in tool_results(recs)], [("subagent", False)], "the claim check ended, the plan review launches")
         _, recs = pi.wait_child_notify(timeout=180, answers=[APPROVE])
         res = tool_results(recs)
         self.assertEqual([(n, e) for n, e, _ in res][:4], [("foreman_checkpoint", False), ("edit", False), ("foreman_checkpoint", False), ("subagent", False)], res)
@@ -43,7 +45,7 @@ class TestPlanForeman(ReplayCase):
         self.assertIn("already approved by the user", res[2][2], "the ruling append neither re-triggers review nor resets the approval")
         pi.wait_child_notify(timeout=180)
         pi.close()
-        self.assertEqual([r["role"] for r in events(rig, sid, "role_launch")], ["reviewer", "builder"], "one plan-review launch")
+        self.assertEqual([r["role"] for r in events(rig, sid, "role_launch")], ["explorer", "reviewer", "builder"], "one claim check, one plan-review launch")
         self.assertEqual([(r["decision"], r.get("reason")) for r in events(rig, sid, "checkpoint")], [("refused", "plan_review_required"), ("approve", None), ("approve", None)])
         self.assertEqual(events(rig, sid, "launch_refused"), [])
         self.assertEqual(len(events(rig, sid, "plan_review")), 1)
@@ -58,14 +60,16 @@ class TestPlanForeman(ReplayCase):
         pi = rig.start()
         sid = pi.session_id()
         pi.prompt("[[replay:k1]] build it", timeout=60)
+        pi.wait_child_notify(timeout=180)  # the claim check ended, the plan review launches
         _, recs = pi.wait_child_notify(timeout=180)
         res = tool_results(recs)
         self.assertIn("refused [plan_revision_required]", res[0][2])
+        pi.wait_child_notify(timeout=180)  # the second claim check (the body changed) ended
         _, recs = pi.wait_child_notify(timeout=180, answers=[APPROVE])
         pi.close()
         self.assertTrue(any("Plan review: FAIL after 2 of 2 rounds" in n for n in notifications(recs)), notifications(recs))
         self.assertEqual([(r["decision"], r.get("reason")) for r in events(rig, sid, "checkpoint")], [("refused", "plan_revision_required"), ("approve", None)])
-        self.assertEqual([r["role"] for r in events(rig, sid, "role_launch")], ["reviewer", "reviewer"])
+        self.assertEqual([r["role"] for r in events(rig, sid, "role_launch")], ["explorer", "reviewer", "explorer", "reviewer"])
 
 
 if __name__ == "__main__":

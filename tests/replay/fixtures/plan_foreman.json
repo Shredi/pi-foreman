@@ -5,6 +5,10 @@
    {"tools": [{"name": "write", "arguments": {"path": ".workflow/LEDGER-ps.md", "content": "# Requirements Ledger: ps\nTier: heavy\n\n- [ ] 1. synthetic item\n"}}]},
    {"tools": [{"name": "write", "arguments": {"path": ".workflow/scratch/plan-ps.md", "content": "# Widget\n\n## For the owner\nShip one widget with one builder.\n\n## Goal\nShip the widget.\n\n## Where this belongs\nThe widget layer; alternative: none.\n\n## Approach\nOne builder.\n\n## Verification\nTests.\n"}}]},
    {"tools": [{"name": "foreman_checkpoint", "arguments": {"path": ".workflow/scratch/plan-ps.md"}}]},
+   {"tools": [{"name": "subagent", "arguments": {"agent": "explorer", "occasion": "claim-check", "task": "[[replay:e-s1]] Check the code claims of .workflow/scratch/plan-ps.md."}}]},
+   {"text": "Claim check launched."}
+  ],
+  "s1b": [
    {"tools": [{"name": "subagent", "arguments": {"agent": "reviewer", "task": "[[replay:r-s2]] [plan-review] review .workflow/scratch/plan-ps.md against the ledger"}}]},
    {"text": "Plan reviewer launched."}
   ],
@@ -21,12 +25,20 @@
    {"tools": [{"name": "foreman_triage", "arguments": {"tier": "heavy", "reason": "a large change"}}]},
    {"tools": [{"name": "write", "arguments": {"path": ".workflow/LEDGER-ps.md", "content": "# Requirements Ledger: ps\nTier: heavy\n\n- [ ] 1. synthetic item\n"}}]},
    {"tools": [{"name": "write", "arguments": {"path": ".workflow/scratch/plan-ps.md", "content": "# Widget\n\n## For the owner\nShip one widget with one builder.\n\n## Goal\nShip the widget.\n\n## Where this belongs\nThe widget layer; alternative: none.\n\n## Approach\nOne builder.\n\n## Verification\nTests.\n"}}]},
+   {"tools": [{"name": "subagent", "arguments": {"agent": "explorer", "occasion": "claim-check", "task": "[[replay:e-k1]] Check the code claims of .workflow/scratch/plan-ps.md."}}]},
+   {"text": "Claim check launched."}
+  ],
+  "k1b": [
    {"tools": [{"name": "subagent", "arguments": {"agent": "reviewer", "task": "[[replay:r-k2]] [plan-review] review .workflow/scratch/plan-ps.md against the ledger"}}]},
    {"text": "Plan reviewer launched."}
   ],
   "k2": [
    {"tools": [{"name": "foreman_checkpoint", "arguments": {"path": ".workflow/scratch/plan-ps.md"}}]},
    {"tools": [{"name": "edit", "arguments": {"path": ".workflow/scratch/plan-ps.md", "edits": [{"oldText": "One builder.", "newText": "Two builders."}]}}]},
+   {"tools": [{"name": "subagent", "arguments": {"agent": "explorer", "occasion": "claim-check", "task": "[[replay:e-k2]] Check the code claims of .workflow/scratch/plan-ps.md."}}]},
+   {"text": "Claim check launched."}
+  ],
+  "k2b": [
    {"tools": [{"name": "subagent", "arguments": {"agent": "reviewer", "task": "[[replay:r-k3]] [plan-review] review .workflow/scratch/plan-ps.md against the ledger"}}]},
    {"text": "Revised plan reviewer launched."}
   ],
@@ -35,6 +47,11 @@
    {"text": "Checkpoint answered."},
    {"text": "Done."}
   ]
+ },
+ "explorer": {
+  "e-s1": [{"text": "[[replay:s1b]] claims checked"}],
+  "e-k1": [{"text": "[[replay:k1b]] claims checked"}],
+  "e-k2": [{"text": "[[replay:k2b]] claims checked"}]
  },
  "reviewer": {
   "r-s2": [{"tools": [{"name": "review_verdict", "arguments": {"verdict": "pass"}}]}, {"text": "[[replay:s2]] reviewed"}],
