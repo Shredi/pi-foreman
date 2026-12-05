@@ -101,7 +101,8 @@ for (const exe of EXES) {
       const a = w.run([...HEAD, NOTE, "$null = prompt", "$null = prompt", "Write-Output ('n=' + (Count))"], { PF_FAKE_RC: "75" });
       assert.equal(a.kv.n, "2", a.out);
       fs.rmSync(path.join(w.base, "calls.log"), { force: true });
-      const b = w.run([...HEAD, NOTE, "$saved = $env:PATH", "$env:PATH = $env:PF_EMPTY", "$null = prompt", "Write-Output ('missing=' + (Count))", "$env:PATH = $saved", "$null = prompt", "Write-Output ('back=' + (Count))"]);
+      // with node back, the prompts keep checking until the check has run (a loaded runner can be late with the first one); the count must still end at exactly 1
+      const b = w.run([...HEAD, NOTE, "$saved = $env:PATH", "$env:PATH = $env:PF_EMPTY", "$null = prompt", "Write-Output ('missing=' + (Count))", "$env:PATH = $saved", "for ($i = 0; $i -lt 20 -and (Count) -lt 1; $i++) { $null = prompt; if ((Count) -lt 1) { Start-Sleep -Milliseconds 250 } }", "Write-Output ('back=' + (Count))"]);
       assert.deepEqual([b.kv.missing, b.kv.back], ["0", "1"], b.out);
       fs.rmSync(path.join(w.base, "calls.log"), { force: true });
       const c = w.run([...HEAD, NOTE, "$null = prompt", "Write-Output ('old=' + (Count))"], { PF_FAKE_VER: "v20.0.0" });

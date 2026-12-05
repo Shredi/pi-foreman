@@ -168,6 +168,16 @@ function world(t: { after(fn: () => void | Promise<void>): void }, env = true) {
       fs.rmSync(probe, { force: true });
     }
   };
+  /** Same wait for a ruling file: until a file written now has a ctime strictly greater than the ruling's, so a later write is newer than it. */
+  const pastRuling = (name = "ruling.md") => {
+    const ruled = fs.statSync(path.join(handoff, name)).ctimeMs;
+    const probe = path.join(handoff, ".ctime-probe");
+    try {
+      do fs.writeFileSync(probe, "x"); while (fs.statSync(probe).ctimeMs <= ruled);
+    } finally {
+      fs.rmSync(probe, { force: true });
+    }
+  };
   const stored = () => JSON.parse(fs.readFileSync(stateFile, "utf8")) as Record<string, unknown>;
   const forge = (data: Record<string, unknown>) => fs.writeFileSync(stateFile, JSON.stringify(data));
   const hash = () => planVersionHash(fs.readFileSync(planFile));
@@ -196,7 +206,7 @@ function world(t: { after(fn: () => void | Promise<void>): void }, env = true) {
     applyEnv();
   }
   t.after(() => rmTestTmp(`${root}-snap`));
-  return { adapter, rule, pastPlans, stored, forge, hash, snapshot, reset, handoff, planFile, stateFile };
+  return { adapter, rule, pastPlans, pastRuling, stored, forge, hash, snapshot, reset, handoff, planFile, stateFile };
 }
 
 type World = ReturnType<typeof world>;
@@ -251,9 +261,9 @@ test("stale plan hash -> discarded, re-ceremony (builder refused plan_required)"
   const w = await fromApprovedRound();
   fs.appendFileSync(w.planFile, "\nOne more step.\n");
   fs.appendFileSync(path.join(w.handoff, "plan.md"), "\nOne more step.\n");
-  await tick();
+  w.pastPlans();
   w.rule("ruling.md", "APPROVED\n");
-  await tick();
+  w.pastRuling();
   const b = await w.adapter();
   assert.ok(planRequired(await b.launch("builder")));
   assert.equal(w.stored().plan, null, "the stale file is not brought back");
@@ -261,9 +271,9 @@ test("stale plan hash -> discarded, re-ceremony (builder refused plan_required)"
 
 test("plan rewritten after a ruling.md with the same bytes -> same version: the dialog approval comes back, the round state too", async () => {
   const w = await fromApprovedRound();
-  await tick();
+  w.pastPlans();
   w.rule("ruling.md", "APPROVED\n");
-  await tick();
+  w.pastRuling();
   fs.writeFileSync(w.planFile, PLAN); // same bytes, same hash: only the ctime moved past the ruling
   const b = await w.adapter();
   assert.deepEqual(w.stored().round, { built: true, reviewOpen: true }, "dir and hash match: the round state comes back");
@@ -272,9 +282,9 @@ test("plan rewritten after a ruling.md with the same bytes -> same version: the 
 
 test("handoff plan.md rewritten after the ruling -> the scratch plan's dialog approval still comes back (plan.md is information)", async () => {
   const w = await fromApprovedRound();
-  await tick();
+  w.pastPlans();
   w.rule("ruling.md", "APPROVED\n");
-  await tick();
+  w.pastRuling();
   fs.writeFileSync(path.join(w.handoff, "plan.md"), PLAN + "changed\n");
   const b = await w.adapter();
   assert.equal(await b.launch("builder"), undefined);
@@ -282,9 +292,9 @@ test("handoff plan.md rewritten after the ruling -> the scratch plan's dialog ap
 
 test("old APPROVED ruling -> plan edited -> session rewrites matching hash -> fresh adapter -> nothing granted", async () => {
   const w = await fromApprovedRound();
-  await tick();
+  w.pastPlans();
   w.rule("ruling.md", "APPROVED\n");
-  await tick();
+  w.pastRuling();
   fs.appendFileSync(w.planFile, "\nA step the parent never saw.\n");
   w.forge({ ...w.stored(), plan: { topic: "widget", hash: w.hash() }, approved: true });
   const b = await w.adapter();
@@ -323,9 +333,9 @@ test("scratch plan differs from the handoff plan.md -> the scratch plan's dialog
 test("different handoff dir -> discarded", async () => {
   const w = await fromApprovedRound();
   w.forge({ ...w.stored(), handoffDir: path.join(path.dirname(w.handoff), "other") });
-  await tick();
+  w.pastPlans();
   w.rule("ruling.md", "APPROVED\n");
-  await tick();
+  w.pastRuling();
   const b = await w.adapter();
   assert.equal(w.stored().handoffDir, w.handoff);
   assert.deepEqual(w.stored().round, { built: false, reviewOpen: false }, "no round state came back");

@@ -27,3 +27,12 @@ export function lightSpawner(o: { memoConfig?: boolean; noFindings?: boolean } =
     return base(command, args, options);
   };
 }
+
+/**
+ * The default rig spawner with every call's time limit raised to at least `minMs`: a rig case that runs while the machine is saturated (a full suite plus other runs) can
+ * wait longer than the adapter's 10 s config-load limit for a cold python start, and the session then has no resolved child models. Raises a limit, never lowers it.
+ */
+export function patientSpawner(minMs = 60_000): Spawner {
+  const base = probeSpawner();
+  return (command, args, options) => base(command, args, { ...options, timeoutMs: Math.max(options.timeoutMs, minMs) });
+}

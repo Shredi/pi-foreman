@@ -112,6 +112,9 @@ test("snapshot of a clean tree; a comment-only edit since lists the file; no cha
     fs.writeFileSync(path.join(dir, ".workflow", "notes.txt"), "scratch\n");
     assert.deepEqual(await commentOnlySince(snap), ["hub.go"]);
     fs.writeFileSync(path.join(dir, "hub.go"), GO.replace("len(msg) +", "len(msg) -"));
+    // The same-size rewrite can land in the same mtime tick as the write before it; git then trusts its stat cache and misses the change. Give it a distinct mtime.
+    const later = new Date(Date.now() + 5000);
+    fs.utimesSync(path.join(dir, "hub.go"), later, later);
     assert.equal(await commentOnlySince(snap), null);
   } finally {
     rmTestTmp(dir);

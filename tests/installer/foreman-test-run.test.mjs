@@ -786,7 +786,8 @@ test("the give-up timer counts from the last holder change: no progress ends the
     writeHolder(dir, "a-1", { started: new Date(Date.now() - 40 * 60_000).toISOString() });
     await assert.rejects(acquireLock(lockFile(dir), { pollMs: 10, stderr: quiet, maxWaitMs: 200 }), (e) => e instanceof LockWaitTimeout);
     let n = 0;
-    const swap = setInterval(() => writeHolder(dir, `h-${n++}`), 250);
+    // swaps well inside maxWaitMs (8x), so a loaded Windows runner that delays a timer by a few hundred ms still sees a change in every window
+    const swap = setInterval(() => writeHolder(dir, `h-${n++}`), 50);
     const p = acquireLock(lockFile(dir), { pollMs: 10, stderr: quiet, maxWaitMs: 400 });
     setTimeout(() => {
       clearInterval(swap);

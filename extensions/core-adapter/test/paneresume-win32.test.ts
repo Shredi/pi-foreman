@@ -57,11 +57,22 @@ class FakeStdin extends EventEmitter {
 function cliRig(t: TestContext, socket: string | null = "/s/sock") {
   const w = world(t, socket);
   const out: string[] = [];
-  const spawns: { args: string[]; child: EventEmitter }[] = [];
+  const spawns: { args: string[]; child: EventEmitter; exited: boolean }[] = [];
+  // Once finish() has waited, a child that spawns late (a slow runner) exits at once: otherwise nothing ever ends it, the awaited run stays pending and the event loop drains.
+  let finishing = false;
+  const exitChild = (s: (typeof spawns)[number]): void => {
+    if (s.exited) return;
+    s.exited = true;
+    s.child.emit("exit", 0, null);
+  };
   const spawnPi = (args: string[]): PiChild => {
     const child = new EventEmitter();
-    spawns.push({ args, child });
-    setImmediate(() => child.emit("spawn"));
+    const entry = { args, child, exited: false };
+    spawns.push(entry);
+    setImmediate(() => {
+      child.emit("spawn");
+      if (finishing) exitChild(entry);
+    });
     return child as unknown as PiChild;
   };
   const deps = (over: Partial<PaneResumeDeps> = {}): Partial<PaneResumeDeps> => ({
@@ -72,7 +83,8 @@ function cliRig(t: TestContext, socket: string | null = "/s/sock") {
   });
   const finish = async (p: Promise<number>): Promise<number> => {
     await wait(80);
-    for (const s of spawns) s.child.emit("exit", 0, null);
+    finishing = true;
+    for (const s of spawns) exitChild(s);
     return p;
   };
   return { ...w, out, spawns, deps, argv: ["--shell-pid", "777"], finish };
