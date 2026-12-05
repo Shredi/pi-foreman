@@ -6,7 +6,7 @@ import * as path from "node:path";
 import { test } from "node:test";
 import { get, loadMergedConfig } from "../config.ts";
 import { retiredHighStakesLines } from "../doctorcache.ts";
-import { defaultSpawner } from "../spawn.ts";
+import { patientSpawner } from "./_light-spawner.ts";
 import { build, commitIn, git, hsRun, launch, persisted, pr, prNote, settle, setup, worktree } from "./_hsrig.ts";
 
 const TAGGED = { size: { files: ["src/b/x.ts"] }, risk: ["design"] };
@@ -77,8 +77,8 @@ test("with lines and modules set under ceremony.highStakes the doctor command pr
   const cfg = JSON.parse(fs.readFileSync(cfgFile, "utf8")) as { ceremony: Record<string, unknown> };
   cfg.ceremony.highStakes = { model: MODELX, lines: 2000, modules: -1 };
   fs.writeFileSync(cfgFile, JSON.stringify(cfg));
-  const m = await loadMergedConfig({ python: "python3", pkgRoot: path.resolve(import.meta.dirname, "..", "..", ".."), agentDir: path.join(root, "agent"), projectDir: w.project, trusted: false, spawner: defaultSpawner, env: { ...process.env, PI_CODING_AGENT_DIR: path.join(root, "agent") } as Record<string, string> });
-  assert.equal(m.source, "cli");
+  const m = await loadMergedConfig({ python: "python3", pkgRoot: path.resolve(import.meta.dirname, "..", "..", ".."), agentDir: path.join(root, "agent"), projectDir: w.project, trusted: false, spawner: patientSpawner(), env: { ...process.env, PI_CODING_AGENT_DIR: path.join(root, "agent") } as Record<string, string> });
+  assert.equal(m.source, "cli", m.fallbackReason);
   assert.deepEqual(m.errors, []);
   assert.deepEqual(m.warnings.filter((x) => /highStakes|lines|modules/.test(x)), []);
   assert.equal(get(m.config, "ceremony.highStakes.model"), MODELX);
