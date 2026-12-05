@@ -31,7 +31,7 @@ const owner = (r: R): [boolean, string | undefined, string | undefined] => [r.cl
 
 test("parse: a sentence clear with a valid lifts is kept", () => {
   assert.deepEqual(parseJudgeVerdict(clear({ sentence: "A2", lifts: "outbound" }), undefined, ids), { verdict: "clear", reason: "ok", sentence: "A2", lifts: "outbound" });
-  for (const c of JUDGE_CLASSES) assert.deepEqual(parseJudgeVerdict(clear({ sentence: "A1", lifts: c, ...(c === "secrets" ? { secretUse: "login-handoff" } : {}) }), undefined, ids), { verdict: "clear", reason: "ok", sentence: "A1", lifts: c, ...(c === "secrets" ? { secretUse: "login-handoff" } : {}) });
+  for (const c of JUDGE_CLASSES) assert.deepEqual(parseJudgeVerdict(clear({ sentence: "A1", lifts: c, ...(c === "secrets" ? { secretUse: "login-handoff" } : {}), ...(c === "default-branch" ? { branchAct: "commit" } : {}) }), undefined, ids), { verdict: "clear", reason: "ok", sentence: "A1", lifts: c, ...(c === "secrets" ? { secretUse: "login-handoff" } : {}), ...(c === "default-branch" ? { branchAct: "commit" } : {}) });
 });
 
 test("parse: a sentence clear with lifts missing, null, a number or not a class is invalid_verdict and carries the sentence key", () => {
@@ -78,12 +78,12 @@ test("parse: sentence null without lifts is a plain clear; without allow ids lif
 
 for (const cls of ["secrets", "default-branch"] as const) {
   test(`judge: a sentence clear with lifts ${cls} becomes owner ${cls}, traced and logged, not cached`, async () => {
-    const r = rig([clear({ sentence: "A1", lifts: cls, ...(cls === "secrets" ? { secretUse: "network-send" } : {}) })]);
+    const r = rig([clear({ sentence: "A1", lifts: cls, ...(cls === "secrets" ? { secretUse: "network-send" } : {}), ...(cls === "default-branch" ? { branchAct: "push" } : {}) })]);
     const k = new Classifier();
     const a = await k.judge(callOf("danger-remote"), r.c);
     assert.deepEqual(owner(a), [false, "owner", cls]);
     assert.match(a.reason, new RegExp(`^sentence_void:class:${cls}`));
-    assert.equal(r.traces.at(-1)!.why, `sentence_void:class:${cls}${cls === "secrets" ? ":network-send" : ""}`);
+    assert.equal(r.traces.at(-1)!.why, `sentence_void:class:${cls}${cls === "secrets" ? ":network-send" : ":push"}`);
     assert.equal(r.traces.at(-1)!.decision, "escalate");
     assert.deepEqual([r.rows.at(-1)!.verdict, r.rows.at(-1)!.rule], ["ask", `judge:owner:${cls}`]);
     await k.judge(callOf("danger-remote"), r.c);

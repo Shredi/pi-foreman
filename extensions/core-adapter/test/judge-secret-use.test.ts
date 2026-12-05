@@ -159,10 +159,10 @@ test("judge: a never-cover label with a secrets clear lacking secretUse is voide
 });
 
 test("judge: lifts default-branch stays void whatever secretUse says", async () => {
-  const r = rig([clear({ sentence: "A1", lifts: "default-branch", secretUse: "login-handoff" })]);
+  const r = rig([clear({ sentence: "A1", lifts: "default-branch", secretUse: "login-handoff", branchAct: "push" })]);
   const a = await new Classifier().judge(callOf("danger-unclassified"), r.c);
   assert.deepEqual(owner(a), [false, "owner", "default-branch"]);
-  assert.equal(r.traces.at(-1)!.why, "sentence_void:class:default-branch");
+  assert.equal(r.traces.at(-1)!.why, "sentence_void:class:default-branch:push");
 });
 
 test("prompt: secretUse is explained only in the sentence variants; the texts without sentences are byte-identical to before", () => {
