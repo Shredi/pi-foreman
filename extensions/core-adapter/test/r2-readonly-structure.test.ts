@@ -43,6 +43,13 @@ function unknownTarget(line: string, label: string): void {
   assert.equal(verdict(line, "builder", "child"), undefined, `builder: ${line}`);
   assert.equal(dangerOf(line, "builder", "child"), label, `builder: ${line}`);
 }
+/** false-alarms-013: a write target the gate cannot place is no floor block for a read-only role: it is not refused and the judge-first label `label` sends it to the judge (a builder meets the same label). */
+function judgedTarget(line: string, label: string): void {
+  for (const [role, kind] of [["reviewer", "ro"], ["explorer", "ro"], ["builder", "child"]] as const) {
+    assert.equal(verdict(line, role, kind), undefined, `${role}: ${line}`);
+    assert.equal(dangerOf(line, role, kind), label, `${role}: ${line}`);
+  }
+}
 const refused = (v: Verdict): boolean => !!v?.block && v.rule === RO;
 const ROLES = ["reviewer", "explorer"];
 
@@ -64,9 +71,9 @@ test("(a) a link to the worktree counts as inside, the real scratch dir stays fr
 });
 
 test("(b) a write target that does not resolve is refused; $FOREMAN_SCRATCH forms are free", () => {
-  mustRefuse(["HOME=/x echo y > ~/f", `export HOME=${W} && echo y > ~/f`, 'echo x | tee "$OUT"', 'cp a "$D"']);
-  // `> "$OUT"`: the read-only roles are refused by this rule, the builder goes to the judge (C)
-  unknownTarget('echo x > "$OUT"', "danger-unknown-write-target");
+  // false-alarms-013: a target the gate cannot place is judged for the read-only roles too (no child-readonly-write floor); the judge refuses a write into the round worktree
+  for (const l of ["HOME=/x echo y > ~/f", `export HOME=${W} && echo y > ~/f`, 'echo x | tee "$OUT"', 'cp a "$D"']) judgedTarget(l, "danger-write-outside");
+  judgedTarget('echo x > "$OUT"', "danger-unknown-write-target");
   mustFree(["echo x > $FOREMAN_SCRATCH/x", 'echo x > "$FOREMAN_SCRATCH/x"', "echo x > ${FOREMAN_SCRATCH}/x", "cat a > /dev/null", "ls 2>&1"]);
   // after `cd "$X"` the cwd is unknown: child-write-outside refuses it first (not this rule), for the read-only roles and the builder alike
   for (const [role, kind] of [["reviewer", "ro"], ["explorer", "ro"], ["builder", "child"]] as const) assert.equal(verdict('cd "$X" && touch f', role, kind)?.rule, "child-write-outside", role);
@@ -182,7 +189,8 @@ test("revision: patch --dry-run changes no file and is free; patch without it st
 
 test("revision: a brace list whose every variant lies in the scratch dir is free; a variant in the worktree or one that does not resolve is refused", () => {
   mustFree([`touch ${S}/{a,b}`, `mkdir -p ${S}/{a,b}`, "touch $FOREMAN_SCRATCH/{a,b}", "mkdir -p $FOREMAN_SCRATCH/{a,b}", `touch ${S}/{a,b}/{c,d}`, `echo x > ${S}/{a,b}`]);
-  mustRefuse([`touch ${W}/{a,b}`, `touch {${W},${S}}/f`, `touch {${S},${W}}/f`, `touch ${S}/{../../../wt/a,b}`, "touch {a,b}", "touch sub/{a,b}", "touch {$FOREMAN_SCRATCH,sub}/f", `touch ${S}/{a,$X}`, `touch ${S}/{1..3}`]);
+  mustRefuse([`touch ${W}/{a,b}`, `touch {${W},${S}}/f`, `touch {${S},${W}}/f`, `touch ${S}/{../../../wt/a,b}`, "touch {a,b}", "touch sub/{a,b}", "touch {$FOREMAN_SCRATCH,sub}/f"]);
+  for (const l of [`touch ${S}/{a,$X}`, `touch ${S}/{1..3}`]) judgedTarget(l, "danger-write-outside");
   // from the scratch dir, a relative variant is in the scratch dir
   mustFree(["touch {a,b}", "touch d/{a,b}"], clone);
 });
@@ -197,12 +205,12 @@ test("revision: a scratch path held in a variable is substituted only when the v
   const held = (name: string): string => `${name}=${S}/x; echo y > "$${name}" 2>&1 | head`;
   const literal = `echo y > ${S}/x 2>&1 | head`;
   for (const role of ROLES) {
-    // (a) name in the path: unresolved target, refused by the read-only rule
-    assert.deepEqual([verdict(held(inPath), role, "ro")?.block, verdict(held(inPath), role, "ro")?.rule], [true, RO], held(inPath));
+    // (a) name in the path: unresolved target, no floor block (false-alarms-013): the judge looks
+    assert.deepEqual([verdict(held(inPath), role, "ro")?.block, verdict(held(inPath), role, "ro")?.rule], [undefined, undefined], held(inPath));
     if (winDrive) {
       // win32 drive path: the pipeline form goes through childAssignValues, whose CHILD_ASSIGN accepts only a value starting with `/` (shellvars.ts), so
-      // `C:/...` is never substituted and the target stays unresolved: refused, fail closed (the plain form resolves through the closed grammar)
-      assert.deepEqual([verdict(held(absent), role, "ro")?.block, verdict(held(absent), role, "ro")?.rule], [true, RO], held(absent));
+      // `C:/...` is never substituted and the target stays unresolved: judged, not floor-blocked (the plain form resolves through the closed grammar)
+      assert.deepEqual([verdict(held(absent), role, "ro")?.block, verdict(held(absent), role, "ro")?.rule], [undefined, undefined], held(absent));
     } else {
       // (b) name nowhere else: resolves into the scratch dir; the decision is the literal-path line's, the rule name differs: the literal assignment is
       // its own allowed segment (`default-assign`, plan D2) beside the pipeline's `default-read`
@@ -212,8 +220,8 @@ test("revision: a scratch path held in a variable is substituted only when the v
     // the literal path line is allowed too (default-read since the fast allow, plan D2)
     assert.deepEqual(verdict(literal, role, "ro"), { allow: true, rule: "default-read", layer: "default" }, literal);
   }
-  mustRefuse([held(inPath)]);
-  if (winDrive) mustRefuse([held(absent)]);
+  judgedTarget(held(inPath), "danger-write-outside");
+  if (winDrive) judgedTarget(held(absent), "danger-write-outside");
   else mustFree([held(absent)]);
   mustFree([literal]);
 });

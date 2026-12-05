@@ -31,6 +31,9 @@ const ASK60 = `cd /w/repo/extensions/core-adapter && p(){ echo "== $1:$2"; sed -
 
 const ALLOWED = [
   ASK60,
+  // false-alarms-013: `gate.ts` is a source file, no gate.* key (was danger-config-keys)
+  ASK56,
+  ASK56.replace(/^cd [^;]*; /, ""),
   `for f in ${PANES}; do grep -c x "$f"; done`,
   `tail -n 3 ${G} | grep -o 'rule[^,]*'`,
   ask57("../../.workflow/scratch/probe3.test.ts"),
@@ -42,8 +45,6 @@ test("pure reads of a protected file are no floor hit, main and child", () => {
 
 const JUDGED: [string, string][] = [
   // pins changed on purpose (round 2): a `sed` without -i beside a read segment is outside the silent set (its script may write what the parser cannot see), so the placed word goes to the judge, not to silence
-  [ASK56, "danger-config-keys"],
-  [ASK56.replace(/^cd [^;]*; /, ""), "danger-config-keys"],
   [`tail -n 3 ${G} | sed -n 1p`, "danger-policy-file"],
   [`sed -n 1p x; tail -n 3 ${G} | grep -o rule`, "danger-policy-file"],
   [`grep -n gate.judge ${F}; sed -n 1p x`, "danger-config-keys"],

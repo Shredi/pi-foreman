@@ -180,13 +180,14 @@ test("builder: a write through a rebound harness name is danger-write-outside", 
   assert.equal(gate("FOREMAN_SCRATCH=$HOME; echo x > $FOREMAN_SCRATCH/.zshrc", "builder").danger, "danger-write-outside");
   assert.equal(gate("FOREMAN_OUT=$HOME; echo x > $FOREMAN_OUT/.zshrc", "builder").danger, "danger-write-outside");
 });
-test("reviewer: a write through a rebound harness name is child-readonly-write", { skip: posixOnly }, () => {
+test("reviewer: a write through a rebound harness name (unplaced target) goes to the judge, no longer child-readonly-write", { skip: posixOnly }, () => {
   for (const l of REBIND.filter((x) => x.includes("echo x >") || x.includes("cp a"))) {
     const g = gate(l, "reviewer");
     assert.ok(g.result?.block || g.danger !== null, `${l}: ${JSON.stringify(g)}`);
   }
   const g = gate("FOREMAN_SCRATCH=$HOME; echo x > $FOREMAN_SCRATCH/.zshrc", "reviewer");
-  assert.equal(g.result?.rule, "child-readonly-write", JSON.stringify(g));
+  assert.equal(g.result?.rule, undefined, JSON.stringify(g));
+  assert.equal(g.danger, "danger-write-outside", JSON.stringify(g));
 });
 
 // run order: the name is the harness folder up to the first run unit that may rebind it

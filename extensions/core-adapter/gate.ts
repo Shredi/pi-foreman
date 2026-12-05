@@ -111,10 +111,11 @@ const READONLY_ROLE_RUNS = new Set(["default-read", "default-git-read", "default
  * operations; a shell segment's named targets (step 0 helper), and a git segment's catch-all target (every git write subcommand). The scratch dir and the handoff
  * files are no worktree writes. A segment a read, test-run or fetch rule accepts, with no redirect of its own into the worktree, is no write. The catch-all of
  * any other program (`make`, `npm run <script>`) is not counted. A path counts as inside by its spelling or by its real path (a link to the worktree). Also refused:
- * a write target that does not resolve (`> "$OUT"`), a git segment whose subcommand writes and whose repository is the worktree (`-C "$D"` counts as the worktree)
- * unless it is a git read, the implicit-cwd catch-all of `tar -x`, `unzip`, `patch` with no directory option, and a `find` with an action (`-delete`, `-exec`) in the worktree.
+ * a git segment whose subcommand writes and whose repository is the worktree (`-C "$D"` counts as the worktree) unless it is a git read, the implicit-cwd catch-all
+ * of `tar -x`, `unzip`, `patch` with no directory option, and a `find` with an action (`-delete`, `-exec`) in the worktree. A write target that does not resolve
+ * (`> "$OUT"`) comes back with `unresolved`: childDenied does not refuse it, the judge looks (its request says the round worktree is read-only for this role, `round worktree: read-only for this role`, and its prompt refuses a write there; the judge can still clear a target it works out to be elsewhere).
  */
-function readonlyWrite(tool: string, input: unknown, segments: ShellSegment[] | undefined, cmd: string | null, env: { roots: GateRoots; platform: string; cwd: string; facts: GitFacts }): { path: string; gitAny: boolean; what?: string } | null {
+function readonlyWrite(tool: string, input: unknown, segments: ShellSegment[] | undefined, cmd: string | null, env: { roots: GateRoots; platform: string; cwd: string; facts: GitFacts }): { path: string; gitAny: boolean; what?: string; unresolved?: true } | null {
   const { roots, platform, cwd } = env;
   // the targets the child may write: its scratch dir and handoff files (the worktree term left out of the path rules)
   const sanctioned = (abs: string): boolean => pathDecide("write", { path: abs }, cwd, { ...roots, worktree: `${roots.worktree}\0` }, platform) !== undefined;
@@ -168,7 +169,7 @@ function readonlyWrite(tool: string, input: unknown, segments: ShellSegment[] | 
     }
   }
   const open = unresolvedShellWriteWords(segments, platform)[0];
-  if (open !== undefined) return { path: open, gitAny: false, what: `the target ${open} cannot be resolved, so it may lie in ${roots.worktree}` };
+  if (open !== undefined) return { path: open, gitAny: false, unresolved: true, what: `the target ${open} cannot be resolved, so it may lie in ${roots.worktree}` };
   return null;
 }
 
@@ -234,7 +235,8 @@ function childDenied(tool: string, input: unknown, segments: ShellSegment[] | un
   }
   if (env.roots.roundReadOnly) {
     const target = readonlyWrite(tool, input, segments, cmd, env);
-    if (target !== null) {
+    // a target the gate cannot place (a variable) is no proof of a worktree write: it goes on to the judge, whose request carries the read-only round worktree field (the judge decides; no code proves the target)
+    if (target !== null && !target.unresolved) {
       const r = env.roots;
       const scratch = r.scratch.length ? r.scratch[0] : "your scratch dir";
       const what = target.what ?? (target.gitAny ? `a git command changes the repository of the round worktree ${r.worktree}, which is read-only for your role` : `${target.path} is inside ${r.worktree}`);

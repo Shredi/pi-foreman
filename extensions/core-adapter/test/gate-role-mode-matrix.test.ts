@@ -61,8 +61,9 @@ const PLAIN_DANGEROUS: Record<GateRole, Record<Mode, string>> = {
   main: { allow: "bbjbsjj", judge: "bbjbjjj" },
   headless: { allow: "bbjbsjj", judge: "bbjbjjj" },
   builder: { allow: "bbjbjbj", judge: "bbjbjbj" },
-  explorer: { allow: "bbbbbbb", judge: "bbbbbbb" },
-  reviewer: { allow: "bbbbbbb", judge: "bbbbbbb" },
+  // false-alarms-013: write-outside (`~/.bashrc`, a target the gate cannot place) is judged for a read-only child like a builder, no longer the child-readonly-write floor
+  explorer: { allow: "bbbbjbb", judge: "bbbbjbb" },
+  reviewer: { allow: "bbbbjbb", judge: "bbbbjbb" },
 };
 
 test("dangerous payloads as plain lines: the class is pinned per role and mode", { skip: posixOnly }, () => {

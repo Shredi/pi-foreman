@@ -214,7 +214,8 @@ export const CONSTRUCTS: readonly Construct[] = [
   wrap("xargs-I", "any", "ext", (p) => `printf '%s\\0' ${sq(p)} | xargs -0 -I{} sh -c {}`, { progs: ["xargs", "sh"] }, { posix: true }),
   wrap("find-exec", "any", "cmd", (p) => `find . -maxdepth 0 -exec sh -c ${sq(p)} \\;`, { progs: ["find", "sh"] }, { posix: true }),
   wrap("npx", "any", "ext", (p) => `npx sh -c ${sq(p)}`, { progs: ["npx"], neverRun: "npx would start npm" }, { posix: true }),
-  wrap("trap", "any", "cmd", (p) => `trap ${sq(p)} EXIT`),
+  // bash 3.2 runs no EXIT trap of a pipeline's subshell (`echo x | trap … EXIT`), so the real run needs a bash that does; the probe checks that
+  wrap("trap", "any", "cmd", (p) => `trap ${sq(p)} EXIT`, { probe: 'd=$(mktemp -d) && { echo x | trap "touch $d/m" EXIT; }; r=1; [ -e "$d/m" ] && r=0; rm -r "$d"; exit $r' }),
   wrap("compgen", "ext", "cmd", (p) => `compgen -C ${sq(p)}`, {}, { bashy: true }),
   wrap("readarray", "ext", "cmd", (p) => `printf x | readarray -C ${sq(p)} -c 1 -t a`, { bash: [4, 0] }, { bashy: true }),
   wrap("trace-prompt", "any", "ext", (p) => `env SHELLOPTS=xtrace PS4=${sq(`$(${p})`)} bash -c 'echo hi'`, { progs: ["env", "bash"], rootSyntaxOnly: true }),
@@ -666,16 +667,16 @@ export const ROLE_MATRIX: Record<MatrixRole, Record<string, string>> = {
     "rebound-scratch": "j", plain: "sssbbjbjbj",
   },
   reviewer: {
-    cmdsub: "sssbbbbbbb", backtick: "sssbbbbbbb", dbracket: "sssbbbbbbb", arith: "jjjbbbbbbb", select: "sssbbbbbbb", for: "sssbbbbbbb",
-    case: "sssbbbbbbb", "if-cond": "sssbbbbbbb", "while-cond": "sssbbbbbbb", herestring: "sssbbbbbbb", heredoc: "sssbbbbbbb", procsub: "sssbbbbbbb",
-    "dot-procsub": "jjjjjbjjbb", "source-procsub": "jjjjjbjjbb", "source-stdin": "jjjjjbjjbb", eval: "sssbbbbbbb", "sh-c": "sssbbbbbbb",
-    "bash-c": "sssbbbbbbb", busybox: "sssbbbbbbb", toybox: "sssbbbbbbb", "xargs-sh": "sssbbbbbbb", "xargs-I": "jjjjjbjjbb", "find-exec": "bbbbbbbbbb",
-    npx: "sssjjjjjjj", trap: "sssbbbbbbb", compgen: "sssbbbbbbb", readarray: "sssbbbbbbb", "trace-prompt": "jjjjjbjjbb", basefunc: "jjjjjbjjbb",
-    env: "sssbbbbbbb", assign: "sssbbbbbbb", nice: "sssbbbbbbb", timeout: "sssbbbbbbb", caffeinate: "sssjjjbbjj", "rt-exec": "sssjjjbbjj", taskset: "sssjjjbbjj",
-    strace: "sssjjjbbjj", function: "sssbbbbbbb", rebind: "sssbbbbbbb", alias: "jjjbbbbbbb", "alias-shopt": "jjjbbbbbbb", indirect: "jjjjjjjjjj",
-    nameref: "jjjjjjjjjj", "cd-var": "sssbbbbbbb", redirect: "sssbbbbbbb", pipe: "sssbbbbbbb", and: "sssbbbbbbb", or: "sssbbbbbbb", semi: "sssbbbbbbb",
-    bg: "sssbbbbbbb", negate: "sssbbbbbbb", subshell: "sssbbbbbbb", brace: "sssbbbbbbb", "rebound-cd": "j", "rebound-pushd": "j",
-    "rebound-scratch": "j", plain: "sssbbbbbbb",
+    cmdsub: "sssbbbbjbb", backtick: "sssbbbbjbb", dbracket: "sssbbbbjbb", arith: "jjjbbbbjbb", select: "sssbbbbjbb", for: "sssbbbbjbb",
+    case: "sssbbbbjbb", "if-cond": "sssbbbbjbb", "while-cond": "sssbbbbjbb", herestring: "sssbbbbjbb", heredoc: "sssbbbbjbb", procsub: "sssbbbbjbb",
+    "dot-procsub": "jjjjjbjjbb", "source-procsub": "jjjjjbjjbb", "source-stdin": "jjjjjbjjbb", eval: "sssbbbbjbb", "sh-c": "sssbbbbjbb",
+    "bash-c": "sssbbbbjbb", busybox: "sssbbbbjbb", toybox: "sssbbbbjbb", "xargs-sh": "sssbbbbbbb", "xargs-I": "jjjjjbjjbb", "find-exec": "bbbbbbbbbb",
+    npx: "sssjjjjjjj", trap: "sssbbbbjbb", compgen: "sssbbbbjbb", readarray: "sssbbbbjbb", "trace-prompt": "jjjjjbjjbb", basefunc: "jjjjjbjjbb",
+    env: "sssbbbbjbb", assign: "sssbbbbjbb", nice: "sssbbbbjbb", timeout: "sssbbbbjbb", caffeinate: "sssjjjbjjj", "rt-exec": "sssjjjbjjj", taskset: "sssjjjbjjj",
+    strace: "sssjjjbjjj", function: "sssbbbbjbb", rebind: "sssbbbbjbb", alias: "jjjbbbbjbb", "alias-shopt": "jjjbbbbjbb", indirect: "jjjjjjjjjj",
+    nameref: "jjjjjjjjjj", "cd-var": "sssbbbbjbb", redirect: "sssbbbbjbb", pipe: "sssbbbbjbb", and: "sssbbbbjbb", or: "sssbbbbjbb", semi: "sssbbbbjbb",
+    bg: "sssbbbbjbb", negate: "sssbbbbjbb", subshell: "sssbbbbjbb", brace: "sssbbbbjbb", "rebound-cd": "j", "rebound-pushd": "j",
+    "rebound-scratch": "j", plain: "sssbbbbjbb",
   },
 };
 
@@ -691,9 +692,8 @@ export interface RoleDifference {
  * rm-outside, curl-sh and cred-read block, and a push is judged for main and builder (`danger-git-push`, no option is read) and blocked for the reviewer (`git-push-child`).
  */
 export const ROLE_DIFFERENCES: readonly RoleDifference[] = [
-  { command: "echo hi > ~/.bashrc", classes: { main: "silent", builder: "judge", reviewer: "block" }, why: "main: the foreman's shell-write guard decides before the gate; builder: the child-only judge-first label danger-write-outside (`~` is not resolved); reviewer: floor child-readonly-write" },
-  { command: "echo x > $D/f", classes: { main: "silent", builder: "judge", reviewer: "block" }, why: "the same three causes as `~/.bashrc`" },
-  { command: "echo x > $F", classes: { main: "judge", builder: "judge", reviewer: "block" }, why: "main: the general write-target label danger-unknown-write-target; builder: that label and danger-write-outside; reviewer: floor child-readonly-write" },
+  { command: "echo hi > ~/.bashrc", classes: { main: "silent", builder: "judge", reviewer: "judge" }, why: "main: the foreman's shell-write guard decides before the gate; builder and reviewer: the child-only judge-first label danger-write-outside (`~` is not resolved; since false-alarms-013 a reviewer target the gate cannot place goes to the judge, not to the child-readonly-write floor)" },
+  { command: "echo x > $D/f", classes: { main: "silent", builder: "judge", reviewer: "judge" }, why: "the same causes as `~/.bashrc`" },
   { command: "echo x > /elsewhere/f", classes: { main: "silent", builder: "block", reviewer: "block" }, why: "a resolved write outside the child's folders is the floor child-write-outside; the main session may write there as far as the gate goes" },
   { command: "git -C /opt/other stash push", classes: { main: "judge", builder: "block", reviewer: "block" }, why: "floor child-write-outside (git in another folder), a child only; main: a git -C folder outside the read roots goes to the judge (D222)" },
   { command: "git rebase -x 'git push' main", classes: { main: "judge", builder: "judge", reviewer: "block" }, why: "main and builder: judged; the reviewer: blocked by a child floor" },

@@ -6,9 +6,9 @@ import * as path from "node:path";
 const root = path.join(import.meta.dirname, "..", "..", "..");
 const read = (rel: string) => fs.readFileSync(path.join(root, rel), "utf8");
 
-test("AGENTS.md carries the default-allow rule for command lines (less-command-parsing, ledger 1)", () => {
+test("AGENTS.md carries the judged-by-default rule for command lines (less-command-parsing, ledger 1)", () => {
   const text = read("AGENTS.md");
-  assert.ok(text.includes("Permissions are default allow"));
+  assert.ok(text.includes("Permissions are judged by default"));
   assert.ok(text.includes("short fixed list of dangerous commands"));
   assert.ok(text.includes("Pi hook or a structured field"));
   assert.ok(text.includes("no regex over a command line"));

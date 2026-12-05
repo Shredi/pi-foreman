@@ -324,6 +324,10 @@ function gitDefault(argv: string[], text: string, cwd: string, c: DefaultCtx, ec
   // the same for a `cd` into a read-only root (`additionalDirectories`, an owned read root, the state dir): a git write there is no default
   if (!GIT_READ_ONLY_SUBS.has(sub) && foreignReadRoot(c, cwd)) return null;
   switch (sub) {
+    case "config":
+      // a single-key read of a harmless section; effects.ts gives `git config` no effect class, so the form itself is the check (a redirect was checked above).
+      // Every other read form (a list, a regexp, a url match, any other section) can print a stored token and keeps the base outcome (the judge).
+      return gitConfigKeyRead(rest) ? "default-git-read" : null;
     case "branch":
       if (branchDeleteMerged(rest, cwd, { roots: c.roots, platform: c.platform, cwd: c.cwd, facts: c.facts })) return "default-git-branch-merged";
       return rest.every((w) => BRANCH_LIST.has(w)) ? "default-git-read" : null;
@@ -1448,6 +1452,25 @@ export function dangerMatch(call: DangerCall, env: DangerEnv): DangerHit | null 
 export function dangerSegment(seg: ShellSegment, env: DangerEnv): string | null {
   if (seg.opaque !== null || seg.program === "") return null;
   return gitSeg(seg, env) ? "danger-git" : null;
+}
+
+const CONFIG_KEY_SECTIONS = new Set(["user", "core", "init", "branch", "pull", "push", "merge", "rebase", "diff", "color"]);
+const CONFIG_KEY_MODS = new Set(["--local", "--worktree", "--global", "--system", "--includes", "--no-includes", "--show-origin", "--show-scope", "--bool", "--int", "--bool-or-int", "--path"]);
+
+/** The one `git config` read the default allows: `[get|--get] <section>.<name>` of a section in the table (no value-bearing section such as remote, url, http, credential), with only the plain modifiers. */
+function gitConfigKeyRead(rest: string[]): boolean {
+  if (!gitConfigRead(rest)) return false;
+  const ops: string[] = [];
+  let get = false;
+  for (const a of rest) {
+    if (a === "--get") get = true;
+    else if (CONFIG_KEY_MODS.has(a)) continue;
+    else if (a.startsWith("-")) return false;
+    else ops.push(a);
+  }
+  if (ops[0] === "get" && !get) ops.shift();
+  const key = ops[0] ?? "";
+  return ops.length === 1 && /^[a-z]+\.[A-Za-z0-9._-]+$/i.test(key) && CONFIG_KEY_SECTIONS.has(key.slice(0, key.indexOf(".")).toLowerCase());
 }
 
 const CONFIG_MODES = new Set(["--get", "--get-all", "--get-regexp", "--get-urlmatch", "--list", "-l"]);
