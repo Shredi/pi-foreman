@@ -100,7 +100,13 @@ export function effectCtxOf(c: Pick<DefaultCtx, "roots" | "platform" | "cwd">): 
   ec.root = r.worktree;
   ec.noTmp = r.child || !r.tmpAccess;
   ec.child = r.child;
-  if (!r.child) ec.workflowDir = (c.platform === "win32" ? path.win32 : path.posix).join(r.worktree, ".workflow");
+  if (!r.child) {
+    const wf = (c.platform === "win32" ? path.win32 : path.posix).join(r.worktree, ".workflow");
+    // a linked `.workflow` (even into the worktree) is not the foreman's own folder, as in editmode.ts
+    let real = false;
+    try { real = fs.lstatSync(wf).isDirectory(); } catch { /* absent: no own folder */ }
+    if (real) ec.workflowDir = wf;
+  }
   if (!ec.noTmp && c.platform === "win32") ec.tmpWrite = r.tmp;
   if (r.realpath) {
     const real = r.realpath;
