@@ -63,8 +63,10 @@ test("a clone with an option word keeps the cwd target and stays refused from th
 });
 
 test("a clone to an unresolved destination is no read-only floor block (false-alarms-013: the judge looks)", () => {
-  const v = bash(`git clone ${W} "$X/x"`);
-  assert.ok(!blocked(v), JSON.stringify(v));
+  const line = `git clone ${W} "$X/x"`;
+  const o = gateEvaluate("bash", { command: line }, wt, { env: (c) => baseFloorEnv(c, { child: true }), roots: () => roots("reviewer", true), unclassified: "judge" });
+  assert.ok(!blocked(o.result as Verdict), JSON.stringify(o.result));
+  assert.equal(o.danger?.name, "danger-write-outside", JSON.stringify(o.danger));
 });
 
 test("a clone under an unresolved -C keeps the cwd target and is refused as a read-only write", () => {

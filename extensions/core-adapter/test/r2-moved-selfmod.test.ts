@@ -280,7 +280,7 @@ test("5c: `git config --file <protected>` in a write form is a write target for 
   refused("selfmod-project-settings", "bash", { command: "git config --file .pi/settings.json a b" });
   for (const role of ["foreman", "builder", "reviewer"]) {
     // `--file` is no read form of the default (only a single-key read of a harmless section, e.g. `git config --get user.name`, is default-git-read), so these lines keep the answer of an ordinary call
-    const plain = "none";
+    const plain = userAns(role, "bash", { command: "git config --get a.b" });
     for (const line of [`git config --file ${G} --get a.b`, `git config -f ${G} -l`, `git config --file ${G} get a.b`, `git config --file ${G} list`]) {
       assert.ok(!/selfmod/.test(userAns(role, "bash", { command: line })), `${role}: ${line}`);
       // a read-only role keeps its refusal of a `--file` form (unchanged), main and a builder answer as for the plain read

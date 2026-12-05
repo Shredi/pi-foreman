@@ -327,7 +327,7 @@ function gitDefault(argv: string[], text: string, cwd: string, c: DefaultCtx, ec
     case "config":
       // a single-key read of a harmless section; effects.ts gives `git config` no effect class, so the form itself is the check (a redirect was checked above).
       // Every other read form (a list, a regexp, a url match, any other section) can print a stored token and keeps the base outcome (the judge).
-      return gitConfigKeyRead(rest) && !rest.some((w) => w.startsWith("--output")) ? "default-git-read" : null;
+      return gitConfigKeyRead(rest) ? "default-git-read" : null;
     case "branch":
       if (branchDeleteMerged(rest, cwd, { roots: c.roots, platform: c.platform, cwd: c.cwd, facts: c.facts })) return "default-git-branch-merged";
       return rest.every((w) => BRANCH_LIST.has(w)) ? "default-git-read" : null;
