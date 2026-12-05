@@ -549,13 +549,13 @@ export type TurnCause = "user" | "child" | "intercom" | "wake" | "close" | "othe
 export const CHILD_MESSAGE_TYPES = ["subagent-notify", "subagent-incremental-child-notify", "subagent-wait-subscription", "subagent_control_notice", "subagent_steering_notice", "subagent-compaction-resume"];
 /**
  * Its native intercom (supervisor) channel: a child's contact_supervisor request (intercom/native-supervisor-channel.js),
- * and pi-intercom's inbound message (fork 5f184cc index.ts:1370-1378).
+ * and pi-intercom's inbound message (fork sync-0.19.0 index.ts:1411-1419).
  */
 export const INTERCOM_MESSAGE_TYPES = ["subagent_supervisor_request", "intercom_message"];
 /**
  * Legacy wake line: on Pi before 1.2.0 pi-intercom appends a message to an idle session without
- * starting a run (no extension `message_end`), then wakes it with this extension prompt (fork 5f184cc
- * index.ts:1383, version switch :164-170). On Pi 1.2.0+ it sends the message with triggerTurn and no
+ * starting a run (no extension `message_end`), then wakes it with this extension prompt (fork sync-0.19.0
+ * index.ts:1424, version switch :178-185). On Pi 1.2.0+ it sends the message with triggerTurn and no
  * wake line (no `input` event). Hooks find an inbound message through intercomInbound (intercomguard.ts);
  * only the pure classifiers causeOfInput and isOwnerPrompt compare the text.
  */
