@@ -325,8 +325,8 @@ function gitDefault(argv: string[], text: string, cwd: string, c: DefaultCtx, ec
   if (!GIT_READ_ONLY_SUBS.has(sub) && foreignReadRoot(c, cwd)) return null;
   switch (sub) {
     case "config":
-      // a single-key read of a harmless section; effects.ts gives `git config` no effect class, so the form itself is the check (a redirect was checked above).
-      // Every other read form (a list, a regexp, a url match, any other section) can print a stored token and keeps the base outcome (the judge).
+      // a single-key read of a key on the exact list (`CONFIG_READ_KEYS`, `branch.<name>.merge`); effects.ts gives `git config` no effect class, so the form itself is the check (a redirect was checked above).
+      // Every other read form (a list, a regexp, a url match, any other key) can print a stored token and keeps the base outcome (the judge).
       return gitConfigKeyRead(rest) ? "default-git-read" : null;
     case "branch":
       if (branchDeleteMerged(rest, cwd, { roots: c.roots, platform: c.platform, cwd: c.cwd, facts: c.facts })) return "default-git-branch-merged";
@@ -1454,10 +1454,17 @@ export function dangerSegment(seg: ShellSegment, env: DangerEnv): string | null 
   return gitSeg(seg, env) ? "danger-git" : null;
 }
 
-const CONFIG_KEY_SECTIONS = new Set(["user", "core", "init", "branch", "pull", "push", "merge", "rebase", "diff", "color"]);
+/** The exact `git config` keys (lower case) a single-key read may skip the judge for: no key that can hold a secret or name a program to run. */
+const CONFIG_READ_KEYS = new Set([
+  "user.name", "user.email",
+  "core.bare", "core.autocrlf", "core.eol", "core.filemode", "core.ignorecase", "core.symlinks", "core.repositoryformatversion", "core.logallrefupdates", "core.precomposeunicode",
+  "init.defaultbranch", "pull.rebase", "pull.ff", "push.default", "push.autosetupremote", "merge.ff", "merge.conflictstyle", "rebase.autostash", "rebase.autosquash", "rebase.updaterefs",
+]);
+/** Names allowed in `branch.<subsection>.<name>`: the value is a ref name. `remote` is not: git accepts a URL there, which can hold a token. */
+const CONFIG_READ_BRANCH_NAMES = new Set(["merge"]);
 const CONFIG_KEY_MODS = new Set(["--local", "--worktree", "--global", "--system", "--includes", "--no-includes", "--show-origin", "--show-scope", "--bool", "--int", "--bool-or-int", "--path"]);
 
-/** The one `git config` read the default allows: `[get|--get] <section>.<name>` of a section in the table (no value-bearing section such as remote, url, http, credential), with only the plain modifiers. */
+/** The one `git config` read the default allows: `[get|--get] <key>` of a key on the exact list `CONFIG_READ_KEYS` or `branch.<name>.merge` (every other key, e.g. credential, remote, a program setting, goes to the judge), with only the plain modifiers. */
 function gitConfigKeyRead(rest: string[]): boolean {
   if (!gitConfigRead(rest)) return false;
   const ops: string[] = [];
@@ -1470,7 +1477,13 @@ function gitConfigKeyRead(rest: string[]): boolean {
   }
   if (ops[0] === "get" && !get) ops.shift();
   const key = ops[0] ?? "";
-  return ops.length === 1 && /^[a-z]+\.[A-Za-z0-9._-]+$/i.test(key) && CONFIG_KEY_SECTIONS.has(key.slice(0, key.indexOf(".")).toLowerCase());
+  if (ops.length !== 1 || !/^[a-z]+\.[A-Za-z0-9._-]+$/i.test(key)) return false;
+  // git: section and variable name are case-insensitive, the subsection (between the first and the last dot) is case-sensitive
+  const first = key.indexOf("."), last = key.lastIndexOf(".");
+  const section = key.slice(0, first).toLowerCase(), name = key.slice(last + 1).toLowerCase();
+  if (section === "" || name === "") return false;
+  if (first === last) return CONFIG_READ_KEYS.has(`${section}.${name}`);
+  return section === "branch" && key.slice(first + 1, last) !== "" && CONFIG_READ_BRANCH_NAMES.has(name);
 }
 
 const CONFIG_MODES = new Set(["--get", "--get-all", "--get-regexp", "--get-urlmatch", "--list", "-l"]);
