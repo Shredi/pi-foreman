@@ -27,7 +27,7 @@
 // like `--stop` (waiting: ticket dropped; running: tree stopped, lock released), prints `foreman_test_run: run <id> caller gone ...` and exits 125. The detached worker
 // (FOREMAN_TEST_DETACHED, orphaned by design) is exempt. The dead caller's stdout/stderr pipes are closed: stream errors (EPIPE) are ignored so the stop path always ends. Known limit: a wrapper whose parent is already gone at start (ppid 1 from the start) is not seen as orphaned, since ppid 1 is also a legitimate parent (init, a container). `--stop-cwd` stops this worktree's runs only; `--list` prints the holder and the runs. No signals, no pattern kill.
 // The holder touches the lock file every 5 s (heartbeat); a lock is stale when its pid is dead or the heartbeat is older than 60 s (a lock without an id, written by the old wrapper, instead when `started` is older than the max minutes). A live
-// holder is never taken over: it caps its own run at FOREMAN_TEST_LOCK_MAX_MINUTES (default 30) and exits 124.
+// holder is never taken over: it caps its own run at FOREMAN_TEST_LOCK_MAX_MINUTES (default 30; 60 for a full `npm run test:ci`) and exits 124.
 // `--targeted <node args and globs/files...>` is a node-mode run that takes one of FOREMAN_TEST_TARGETED_SLOTS (default 2) machine-wide
 // shared slots (<lockdir>/test-slot-<k>, one queue) instead of the exclusive lock, so it never waits for or blocks a full-suite run; its
 // --test-concurrency is max(1, cores / FOREMAN_TEST_TARGETED_SHARE) (default share 4); FOREMAN_TEST_CONCURRENCY does not apply to it.
@@ -39,7 +39,7 @@
 // and no pool when the lock is off (FOREMAN_TEST_LOCK=0 or CI).
 // Leading node options (`--import ./x.mjs`, other `-x` flags) stay before `--test`; the first plain argument starts the globs.
 // Env: FOREMAN_TEST_LOCK=0 (or a truthy CI) skips the lock; FOREMAN_TEST_CONCURRENCY=N sets --test-concurrency (default
-// half the cores); FOREMAN_TEST_LOCK_MAX_MINUTES (default 30) is the run cap of the lock holder;
+// half the cores); FOREMAN_TEST_LOCK_MAX_MINUTES (default 30, 60 for a full `npm run test:ci`) is the run cap of the lock holder;
 // FOREMAN_TEST_LOCK_DIR overrides the lock directory (default <agentDir>/pi-foreman/state, else the temp dir).
 // Run temp root: a run sweeps old `pf-*` leftovers (top level of the temp dir and ~/.cache/pi-foreman-tests, own files, older than a day), makes
 // <tmpdir>/pf-run-XXXXXX and points the command's TMPDIR/TMP/TEMP (POSIX; PI_FOREMAN_TEST_TMP and FOREMAN_TEST_TMP_ROOT everywhere) at it. The root is
@@ -281,7 +281,7 @@ function readLock(file) {
     const info = JSON.parse(fs.readFileSync(file, "utf8"));
     const started = Date.parse(info?.started);
     if (Number.isInteger(info?.pid) && info.pid > 0 && !Number.isNaN(started))
-      return { pid: info.pid, started, cwd: typeof info.cwd === "string" ? info.cwd : undefined, id: typeof info.id === "string" ? info.id : undefined, command: typeof info.command === "string" ? info.command : undefined };
+      return { pid: info.pid, started, cwd: typeof info.cwd === "string" ? info.cwd : undefined, id: typeof info.id === "string" ? info.id : undefined, command: typeof info.command === "string" ? info.command : undefined, capMs: Number.isFinite(info.capMs) && info.capMs > 0 ? info.capMs : undefined };
   } catch {}
   return undefined;
 }
@@ -551,7 +551,7 @@ export async function acquireLock(
   const slotMode = slotFiles !== undefined;
   const files = slotFiles ?? [file];
   // `started` is the moment the lock is taken, not when the wait began (old wrappers age a lock by it).
-  const lockBody = () => JSON.stringify({ id, pid: process.pid, started: new Date().toISOString(), cwd: process.cwd(), command, host: os.hostname() });
+  const lockBody = () => JSON.stringify({ id, pid: process.pid, started: new Date().toISOString(), cwd: process.cwd(), command, host: os.hostname(), capMs: legacyMaxMs });
   let waitStart;
   let progressStart;
   let holderKey;
@@ -660,10 +660,10 @@ export async function acquireLock(
     }
     // A holder we waited on is gone and a ticket is ahead of us: the queue moved (the head waiter is about to take the lock), which is progress.
     if (!seen.length && holderKey !== undefined && !q.first) progressStart = now;
-    // A waiter (head waiter included) with a live holder known waits at least until that holder's legal end: its run cap plus the
+    // A waiter (head waiter included) with a live holder known waits at least until that holder's legal end: its run cap (recorded in the lock as capMs; the waiter's own cap for a lock without it) plus the
     // heartbeat grace, after which it stops itself or is taken over as stale. Slot mode: the earliest end among the holders.
     // Only a holder with an id counts (it heartbeats, so it is a live run of this wrapper); an old-format lock without an id has no heartbeat and keeps the plain budget.
-    const ends = seen.filter((h) => h.id !== undefined).map((h) => h.started + legacyMaxMs + heartbeatStaleMs);
+    const ends = seen.filter((h) => h.id !== undefined).map((h) => h.started + (h.capMs ?? legacyMaxMs) + heartbeatStaleMs);
     const holderLeft = ends.length ? Math.min(...ends) - now : -Infinity;
     const noProgressLeft = maxWaitMs === undefined ? Infinity : Math.max(maxWaitMs - (now - progressStart), holderLeft);
     const parkLeft = parkAt === undefined || key === undefined ? Infinity : parkAt - now;

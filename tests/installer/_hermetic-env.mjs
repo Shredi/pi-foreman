@@ -12,8 +12,7 @@ import { scrubSessionEnv } from "../../scripts/session_env.mjs";
 scrubSessionEnv(process.env);
 // foreman_test_run.mjs must not answer a test's run from an earlier recorded pass; reuse tests set FOREMAN_TEST_REUSE=1.
 process.env.FOREMAN_TEST_REUSE ??= "0";
-// A child session's per-call limit must not reach the scripts the tests spawn: foreman_test_run.mjs would park a lock wait (exit 75) instead of waiting. Tests that need a limit pass it in the spawn env.
-delete process.env.FOREMAN_CALL_LIMIT_SECONDS;
+// The park margin (scrubSessionEnv removes the call limit itself) must not reach the scripts the tests spawn: foreman_test_run.mjs would park a lock wait (exit 75) instead of waiting. Tests that need a limit pass it in the spawn env.
 delete process.env.FOREMAN_TEST_CALL_MARGIN_SECONDS;
 
 // An empty temp directory, removed on exit (the same style as the npm-root seed in extensions/core-adapter/test/_hermetic-env.mjs).
