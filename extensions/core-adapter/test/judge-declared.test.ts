@@ -134,9 +134,10 @@ test("a withheld call gets no declared block; no files: the request is byte-iden
   assert.ok(judgeRequestText({ ...CALL, declared: DECL }, "n").includes("declared tasks"));
 });
 
+// The two with-sentence pins changed with ledger item 7 (round false-alarms-013): the sentence line names two exceptions (login handoff, plain default-branch commit) and the answer shape adds branchAct. The without-sentence pins are unchanged.
 test("the four system prompts are unchanged (pins of the two sentence variants; the plain two are pinned in allow-sentences-judge.test.ts)", () => {
-  assert.equal(sha(judgeSystemPrompt(false, true)), "2afdb92a7045e30ab0c5c9ccccae1421d62b6dd21f6d072e570536e54f08159c");
-  assert.equal(sha(judgeSystemPrompt(true, true)), "60eb794821c630d1c3d2af2af0d2bfe8b10e51cbc3fa73139085a27c978274d6");
+  assert.equal(sha(judgeSystemPrompt(false, true)), "e1d6547a5ff136f96f41c03283f5edfa621e0168ef21b370e9bf60fc5ec23d3c");
+  assert.equal(sha(judgeSystemPrompt(true, true)), "82719893e2bfc33e27825c07024610ba4cee5ae45b9189fc50347eafe236dfd4");
   assert.equal(sha(judgeSystemPrompt(false)), "89345d90e83789a9368e2807922f8f93fe6f286e380aef33df7d4b9a4eb00f0a");
   assert.equal(sha(judgeSystemPrompt(true)), "b4a67d3e70739bcb5222a10e994e5c842b790304ef4e8b57575bad582ea76df6");
 });
@@ -166,4 +167,13 @@ test("npm test stays default-build-test with gate.unclassified: judge", () => {
   const facts = { currentBranch: () => "round/x", protectedBranches: () => ["main"], pushConfigured: () => false };
   const r = gateDecide("bash", { command: "npm test" }, gw, { env: () => env, roots: () => roots, facts, unclassified: "judge" } as never);
   assert.ok(r && "allow" in r && r.rule === "default-build-test", JSON.stringify(r));
+});
+
+test("the with-sentence prompt names exactly two exceptions (login handoff, plain default-branch commit) and no 'the one exception' wording", () => {
+  for (const reads of [false, true]) {
+    const t = judgeSystemPrompt(reads, true);
+    assert.ok(t.includes("There are exactly two exceptions."));
+    assert.ok(t.includes('"secretUse":"login-handoff"') && t.includes('"branchAct":"commit"'));
+    assert.ok(!t.includes("the one exception"));
+  }
 });
