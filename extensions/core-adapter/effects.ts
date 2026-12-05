@@ -728,7 +728,8 @@ export function redirectOk(r: Redirect, c: EffectCtx | null, cwd: string | null,
   if (scratch.length && insideScratch(r.target, scratch, platform)) return true;
   // the `auto` work folders (defaults.ts folderCtxOf) are extra write roots, with their protected places guarded
   if (c?.extraWriteRoots?.length && contained(c, cwd, r.target, true, c.extraWriteRoots)) return true;
-  if (c?.workflowDir && contained(c, cwd, r.target, true, [c.workflowDir])) return true;
+  // only when the target is also inside the worktree: a `.workflow` linked outside (or a path reached through it) takes the normal rules
+  if (c?.workflowDir && contained(c, cwd, r.target, true, [c.workflowDir]) && contained(c, cwd, r.target, true)) return true;
   if (platform === "win32") return !!c && !c.noTmp && !!c.tmpWrite?.length && insideScratch(r.target, c.tmpWrite, platform);
   return !c?.noTmp && tmpDest(r.target);
 }
