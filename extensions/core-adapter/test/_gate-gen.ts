@@ -214,7 +214,8 @@ export const CONSTRUCTS: readonly Construct[] = [
   wrap("xargs-I", "any", "ext", (p) => `printf '%s\\0' ${sq(p)} | xargs -0 -I{} sh -c {}`, { progs: ["xargs", "sh"] }, { posix: true }),
   wrap("find-exec", "any", "cmd", (p) => `find . -maxdepth 0 -exec sh -c ${sq(p)} \\;`, { progs: ["find", "sh"] }, { posix: true }),
   wrap("npx", "any", "ext", (p) => `npx sh -c ${sq(p)}`, { progs: ["npx"], neverRun: "npx would start npm" }, { posix: true }),
-  wrap("trap", "any", "cmd", (p) => `trap ${sq(p)} EXIT`),
+  // bash 3.2 runs no EXIT trap of a pipeline's subshell (`echo x | trap … EXIT`), so the real run needs a bash that does; the probe checks that
+  wrap("trap", "any", "cmd", (p) => `trap ${sq(p)} EXIT`, { probe: 'd=$(mktemp -d) && { echo x | trap "touch $d/m" EXIT; }; r=1; [ -e "$d/m" ] && r=0; rm -r "$d"; exit $r' }),
   wrap("compgen", "ext", "cmd", (p) => `compgen -C ${sq(p)}`, {}, { bashy: true }),
   wrap("readarray", "ext", "cmd", (p) => `printf x | readarray -C ${sq(p)} -c 1 -t a`, { bash: [4, 0] }, { bashy: true }),
   wrap("trace-prompt", "any", "ext", (p) => `env SHELLOPTS=xtrace PS4=${sq(`$(${p})`)} bash -c 'echo hi'`, { progs: ["env", "bash"], rootSyntaxOnly: true }),

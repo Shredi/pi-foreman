@@ -7,6 +7,7 @@ import * as path from "node:path";
 import { baseFloorEnv, gateEvaluate } from "../gate.ts";
 import type { GateRoots } from "../pathrules.ts";
 import { gateOracleMode, makeLayout, type Cls, type Role } from "./_gate-gen.ts";
+import { JUDGE_READONLY_LINE, READONLY_FIELD, judgeRequestText, judgeSystemPrompt, type JudgeCall } from "../classifier.ts";
 import { mkTestTmp } from "./_tmpbase.ts";
 
 const base = fs.realpathSync(mkTestTmp("fa013-"));
@@ -28,6 +29,7 @@ function main(command: string): { cls: Cls; danger: string | null } {
 // ---- P1: reviewer, unresolved write target
 test("P1: a reviewer's redirect to a variable target outside the worktree reaches the judge, not child-readonly-write", () => {
   assert.equal(child(`cd ${W} && T=a; echo $T > $FOREMAN_OUT/t.log`, "reviewer"), "judge");
+  assert.equal(child(`cd ${W} && for i in 1 2; do echo x > "$OUTDIR/l$i.log"; done`, "reviewer"), "judge");
 });
 
 test("P1 twins: a reviewer write into the worktree and a git write stay blocked; a builder keeps its outcome", () => {
@@ -51,9 +53,14 @@ test("P2 twins: a gate.* key beside the config stays flagged, a write of the con
 });
 
 // ---- P3: git config reads
-const READS = ["git config --get user.name", "git config --list", "git config --get-regexp x"];
-test("P3: git config read forms are silent for a builder and a reviewer", () => {
+const READS = ["git config --get user.name", "git config user.email", "git config get core.autocrlf", "git config --local --get branch.main.remote"];
+const NOT_READS = ["git config --list", "git config list", "git config --get-regexp x", "git config --get-all user.name", "git config --get-urlmatch http.extraheader https://x", "git config --get remote.origin.url", "git config --get http.extraheader", "git config --get credential.helper", "git config --show-origin --list"];
+test("P3: a single-key git config read of a harmless section is silent for a builder and a reviewer", () => {
   for (const role of ["builder", "reviewer"] as Role[]) for (const c of READS) assert.equal(child(`cd ${W} && ${c}`, role), "silent", `${role}: ${c}`);
+});
+
+test("P3 twins: list, regexp, url-match and value-bearing sections keep the base outcome (judge), they can print a stored token", () => {
+  for (const role of ["builder", "reviewer"] as Role[]) for (const c of NOT_READS) assert.equal(child(`cd ${W} && ${c}`, role), "judge", `${role}: ${c}`);
 });
 
 test("P3 twins: git config writes and --file reads are not silent; core.hooksPath is danger-git-config", () => {
@@ -62,4 +69,17 @@ test("P3 twins: git config writes and --file reads are not silent; core.hooksPat
     assert.equal(child(`cd ${W} && ${c}`, "reviewer"), "block", c);
   }
   assert.equal(main(`cd ${W} && git config core.hooksPath x`).danger, "danger-git-config");
+});
+
+// ---- the judge is told the round worktree is read-only
+const jc = (roundReadOnly: boolean, role: string): JudgeCall => ({ tool: "bash", payload: "echo x > $T", reason: "danger-write-outside: x", kind: "child", role, cwd: W, worktree: W, defaultBranch: "main", ...(roundReadOnly ? { roundReadOnly } : {}) });
+test("judge request: a reviewer's request carries the read-only field, a builder's does not; the system line is appended only then", () => {
+  assert.ok(judgeRequestText(jc(true, "reviewer")).split("\n").includes(READONLY_FIELD));
+  assert.ok(!judgeRequestText(jc(false, "builder")).includes("read-only"));
+  for (const reads of [false, true]) for (const sentences of [false, true]) {
+    const plain = judgeSystemPrompt(reads, sentences);
+    assert.ok(!plain.includes(JUDGE_READONLY_LINE));
+    assert.equal(judgeSystemPrompt(reads, sentences, true), `${plain}\n${JUDGE_READONLY_LINE}`);
+  }
+  assert.match(JUDGE_READONLY_LINE, /inside it is refuse/);
 });

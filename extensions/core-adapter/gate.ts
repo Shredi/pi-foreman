@@ -113,7 +113,7 @@ const READONLY_ROLE_RUNS = new Set(["default-read", "default-git-read", "default
  * any other program (`make`, `npm run <script>`) is not counted. A path counts as inside by its spelling or by its real path (a link to the worktree). Also refused:
  * a git segment whose subcommand writes and whose repository is the worktree (`-C "$D"` counts as the worktree) unless it is a git read, the implicit-cwd catch-all
  * of `tar -x`, `unzip`, `patch` with no directory option, and a `find` with an action (`-delete`, `-exec`) in the worktree. A write target that does not resolve
- * (`> "$OUT"`) comes back with `unresolved`: childDenied does not refuse it, the judge looks (it refuses a write into the round worktree).
+ * (`> "$OUT"`) comes back with `unresolved`: childDenied does not refuse it, the judge looks (its request says the round worktree is read-only for this role, `round worktree: read-only for this role`, and its prompt refuses a write there; the judge can still clear a target it works out to be elsewhere).
  */
 function readonlyWrite(tool: string, input: unknown, segments: ShellSegment[] | undefined, cmd: string | null, env: { roots: GateRoots; platform: string; cwd: string; facts: GitFacts }): { path: string; gitAny: boolean; what?: string; unresolved?: true } | null {
   const { roots, platform, cwd } = env;
@@ -235,7 +235,7 @@ function childDenied(tool: string, input: unknown, segments: ShellSegment[] | un
   }
   if (env.roots.roundReadOnly) {
     const target = readonlyWrite(tool, input, segments, cmd, env);
-    // a target the gate cannot place (a variable) is no proof of a worktree write: it goes on to the judge, which refuses a write into the round worktree
+    // a target the gate cannot place (a variable) is no proof of a worktree write: it goes on to the judge, whose request carries the read-only round worktree field (the judge decides; no code proves the target)
     if (target !== null && !target.unresolved) {
       const r = env.roots;
       const scratch = r.scratch.length ? r.scratch[0] : "your scratch dir";

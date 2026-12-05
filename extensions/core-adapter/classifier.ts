@@ -110,6 +110,8 @@ export interface JudgeCall {
   role: string;
   cwd: string;
   worktree: string;
+  /** True: a reviewer or explorer in a round, whose worktree is read-only (`roots.roundReadOnly`); the request says so and the system text gains one line. */
+  roundReadOnly?: boolean;
   /** The repository's default branch (`origin/HEAD`), when git can say. */
   defaultBranch: string | null;
   /** The branch checked out in `cwd`; null when git cannot say (detached HEAD, no repository). The judge reads a push that names no destination against it. */
@@ -303,10 +305,16 @@ const sentenceLines = (reads: boolean): string[] =>
 const JUDGE_SYSTEM_S = sentenceLines(false).join("\n");
 const JUDGE_SYSTEM_READ_S = sentenceLines(true).join("\n");
 const JUDGE_SYSTEM = JUDGE_LINES.join("\n");
+/** Appended to the system text only when the request carries the `round worktree: read-only` field (a reviewer or explorer in a round); every other request keeps the text as it was. */
+export const JUDGE_READONLY_LINE = "When the request says the round worktree is read-only for this role, that worktree is not the session's own place to write: a write, a delete or a git change inside it is refuse, even though the own-worktree rule above would clear it for another role.";
+export const READONLY_FIELD = "round worktree: read-only for this role";
 const JUDGE_SYSTEM_READ = JUDGE_LINES.flatMap((l) => (l === JUDGE_ANSWER ? [JUDGE_ANSWER_READ, JUDGE_READ_RULE] : l === JUDGE_DATA ? [JUDGE_DATA_READ] : [l])).join("\n");
 
 /** The system prompt of the judge: one of four fixed texts; `reads` adds the file-reading rule, `sentences` the owner's allow sentences (without them the text is exactly what it was before sentences existed). */
-export const judgeSystemPrompt = (reads = false, sentences = false): string => (sentences ? (reads ? JUDGE_SYSTEM_READ_S : JUDGE_SYSTEM_S) : reads ? JUDGE_SYSTEM_READ : JUDGE_SYSTEM);
+export const judgeSystemPrompt = (reads = false, sentences = false, readOnlyRound = false): string => {
+  const base = sentences ? (reads ? JUDGE_SYSTEM_READ_S : JUDGE_SYSTEM_S) : reads ? JUDGE_SYSTEM_READ : JUDGE_SYSTEM;
+  return readOnlyRound ? `${base}\n${JUDGE_READONLY_LINE}` : base;
+};
 
 /** The request of a later round: the first request, the file blocks read so far (fenced with the request's nonce), and the instruction for this round. */
 export function judgeFollowUpText(base: string, blocks: { header: string; body: string }[], nonce: string, readsLeft: boolean): string {
@@ -345,6 +353,7 @@ export function judgeRequestText(c: JudgeCall, nonce = randomBytes(8).toString("
     `role: ${c.role}`,
     `cwd: ${c.cwd}`,
     `own worktree: ${c.worktree}`,
+    ...(c.roundReadOnly ? [READONLY_FIELD] : []),
     `default branch: ${c.defaultBranch ?? "-"}`,
     `current branch: ${c.currentBranch ?? "unknown"}`,
     `protected branches: ${c.protectedBranches?.length ? c.protectedBranches.map(flat).join(", ") : "-"}`,
@@ -570,7 +579,7 @@ export class Classifier {
     const t0 = now();
     let model = "";
     const scope = call.withhold ? undefined : call.readScope;
-    const key = [call.tool, call.cwd, call.role, call.kind, call.payload, call.currentBranch ?? "", call.defaultBranch ?? "", (call.protectedBranches ?? []).join(","), call.childDirs?.out ?? "", call.childDirs?.scratch ?? "", sentTask(call), sentBrief(call) ? createHash("sha256").update(sentBrief(call)).digest("hex") : "", sentLedger(call) ? createHash("sha256").update(sentLedger(call)).digest("hex") : "", ...(call.allow?.length ? [allowDigest(call.allow), [...(call.labels?.length ? call.labels : [reasonLabel(call.reason)])].sort().join(",")] : []), ...(!call.withhold && call.declared?.length ? [createHash("sha256").update(call.declared.map((d) => `${d.path}\0${d.text}`).join("\0")).digest("hex")] : []), ...(scope?.trusted?.length ? [createHash("sha256").update(scope.trusted.join("\0")).digest("hex")] : [])].join("\0");
+    const key = [call.tool, call.cwd, call.role, call.kind, call.roundReadOnly ? "ro" : "", call.payload, call.currentBranch ?? "", call.defaultBranch ?? "", (call.protectedBranches ?? []).join(","), call.childDirs?.out ?? "", call.childDirs?.scratch ?? "", sentTask(call), sentBrief(call) ? createHash("sha256").update(sentBrief(call)).digest("hex") : "", sentLedger(call) ? createHash("sha256").update(sentLedger(call)).digest("hex") : "", ...(call.allow?.length ? [allowDigest(call.allow), [...(call.labels?.length ? call.labels : [reasonLabel(call.reason)])].sort().join(",")] : []), ...(!call.withhold && call.declared?.length ? [createHash("sha256").update(call.declared.map((d) => `${d.path}\0${d.text}`).join("\0")).digest("hex")] : []), ...(scope?.trusted?.length ? [createHash("sha256").update(scope.trusted.join("\0")).digest("hex")] : [])].join("\0");
     const allowIds: ReadonlySet<string> | undefined = call.allow?.length ? new Set(call.allow.map((a) => a.id)) : undefined;
     let ignoredWhy = "";
     let voidWhy = "";
@@ -636,7 +645,7 @@ export class Classifier {
       let sent = request;
       let tokens: number | undefined;
       for (;;) {
-        const reply = await callWithTimeoutRetry(ctx, retry, target, judgeSystemPrompt(!!scope, !!allowIds), sent, level === "off" ? undefined : level, tokens);
+        const reply = await callWithTimeoutRetry(ctx, retry, target, judgeSystemPrompt(!!scope, !!allowIds, call.roundReadOnly === true), sent, level === "off" ? undefined : level, tokens);
         if (reply.ok === false) return refuse(reply.cause, reply.detail);
         raw = reply.text;
         stop = reply.stopReason;
