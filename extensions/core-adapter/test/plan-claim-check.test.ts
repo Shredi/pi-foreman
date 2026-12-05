@@ -167,7 +167,7 @@ test("7: the gate follows the tier and the session kind, not the planReview sett
   // a subagent child run: no gate
   const child = world(t);
   process.env.PI_SUBAGENT_CHILD = "1";
-  t.after(() => void delete process.env.PI_SUBAGENT_CHILD);
+  t.after(() => { delete process.env.PI_SUBAGENT_CHILD; });
   const c = await child.adapter("startup");
   assert.doesNotMatch((await bare(c)).blocked ?? "", REQUIRED, "child");
   delete process.env.PI_SUBAGENT_CHILD;
