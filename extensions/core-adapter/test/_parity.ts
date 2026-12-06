@@ -225,7 +225,9 @@ const keyOf = (p: string): string => (winForm(p) ? fwd(p).toLowerCase() : fwd(p)
 const ROOT_END = "(?![\\p{L}\\p{N}_~-]|\\.[\\p{L}\\p{N}_])";
 
 function replaceRoot(text: string, form: string, repl: string): string {
-  const re = new RegExp(`${form.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}${ROOT_END}`, "gu");
+  // A Windows drive path (`C:\`, `c:/`) and every path on win32 compare case-insensitively (the file system does); POSIX stays exact.
+  const flags = winForm(form) || process.platform === "win32" ? "giu" : "gu";
+  const re = new RegExp(`${form.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}${ROOT_END}`, flags);
   return text.replace(re, () => repl);
 }
 
@@ -294,6 +296,8 @@ export interface Sandbox {
   recordNorm: Normaliser;
   /** Normaliser for texts of the sandbox side (sandbox roots). */
   sandboxNorm: Normaliser;
+  /** Record paths read or listed outside the five roots: the sandbox keeps them under `other/`, where a port does not look. */
+  outside: string[];
   remove(): void;
 }
 
@@ -349,6 +353,8 @@ export function buildSandbox(record: ParityRecord): Sandbox {
     }
     return out;
   };
+  const inRoots = (p: string): boolean => byLength.some((r) => relUnder(r.rec, p) !== null);
+  const outside = [...new Set([...record.reads.map((r) => r.path), ...record.lists.map((l) => l.dir)].filter((p) => !inRoots(p)))];
   const dirPaths = new Set<string>();
   for (const l of record.lists) dirPaths.add(keyOf(l.dir));
   const isDir = (p: string): boolean => {
@@ -385,6 +391,7 @@ export function buildSandbox(record: ParityRecord): Sandbox {
     mapIn,
     recordNorm: new Normaliser(recSide),
     sandboxNorm: new Normaliser(sbSide),
+    outside,
     remove: () => rmTestTmp(dir),
   };
 }
@@ -586,9 +593,10 @@ export function compareObserved(expected: Observed, actual: Observed, o: Compare
   if (expected.exit !== actual.exit) push("exit", String(expected.exit), String(actual.exit));
 
   // Each stream follows its own row; a traceback relaxes the stderr comparison only.
+  // A guard verdict is bytes on both streams (known limit for N4: no root mapping of paths inside a verdict); argparse only on stderr.
   const bytes = o.guard || (!crash && isArgparse(expected));
   const kind = o.guard ? "guard" : undefined;
-  if (bytes) {
+  if (o.guard) {
     if (expected.stdout !== actual.stdout) push(kind ?? "stdout", expected.stdout, actual.stdout, kind && "stdout");
   } else {
     const so = norm(o.expectedNorm, expected.stdout);
@@ -706,6 +714,10 @@ export function judge(i: JudgeInput): Judgement {
   const c = compareObserved(expected, i.actual, { ...base, actualNorm: i.sandbox.sandboxNorm });
   const res = { diffs: c.diffs, crash: c.crash, ...(c.diverged ? { diverged: c.diverged } : {}) };
   if (c.equal) return { outcome: "equal", rules: [], ...res };
+  // The record holds an input outside the five roots that the sandbox cannot give the port: the run is not faithful, not a port difference.
+  if (i.sandbox.outside.length > 0) {
+    return { outcome: "unfaithful", rules: [], ...res, reason: `record read outside the roots: ${i.sandbox.outside.join(", ")}` };
+  }
   const used = new Set<string>();
   for (const d of c.diffs) {
     const rule = (i.rules ?? []).find((r) => r.kind === d.kind && (!r.match || r.match(d)));
@@ -728,7 +740,9 @@ export interface PortRun {
 /** Run `main` on a record: file access in the sandbox, child calls answered by the record, the recorded clock. The caller removes the sandbox. */
 export async function runPortOnRecord(main: PortMain, record: ParityRecord): Promise<PortRun> {
   const sandbox = buildSandbox(record);
-  const env: Record<string, string> = {};
+  // The sandbox redirects (home, agent dir, temp: the same as the live runner) first; the recorded env on top, so a key the record names keeps
+  // its recorded value, with root paths mapped into the sandbox.
+  const env: Record<string, string> = { ...sandboxEnv(sandbox.roots), ...homeEnv(sandbox.roots.home) };
   for (const [k, v] of Object.entries(record.env)) env[k] = sandbox.mapIn(v);
   const cwd = sandbox.mapPath(record.cwd);
   fs.mkdirSync(cwd, { recursive: true });
@@ -818,6 +832,7 @@ export function homeEnv(home: string): Record<string, string> {
   return env;
 }
 
+// Known limit for N4: the live runner sees effects only as the difference of two snapshots, so removes and renames come out sorted, not in call order.
 function snapshot(dir: string): Map<string, Buffer> {
   const out = new Map<string, Buffer>();
   const walk = (d: string): void => {
@@ -940,7 +955,7 @@ export async function runLive(python: PythonInfo, c: LiveCase): Promise<LiveResu
 
 export interface DirectAccess {
   line: number;
-  what: "child_process" | "fs" | "fetch" | "net" | "spawn" | "builtin";
+  what: "child_process" | "fs" | "fetch" | "net" | "module" | "spawn" | "builtin";
   text: string;
 }
 
@@ -1029,17 +1044,22 @@ function stripComments(src: string, blankStrings = false): string {
   return out;
 }
 
-const MODULES = "(?:node:)?(child_process|fs(?:\\/promises)?|http2?|https|net|dgram|tls)";
+// `sqlite` exists only as `node:sqlite`; the other names also have a bare spelling. A module name may stand in a template literal without `${}`.
+const MODULES = "(?:node:)?(child_process|fs(?:\\/promises)?|http2?|https|net|dgram|tls|worker_threads|vm|inspector(?:\\/promises)?)|node:(sqlite)";
 const FROM = "(?:\\bfrom\\s*|\\bimport\\s*\\(?\\s*|\\brequire\\s*\\(\\s*)";
-const IMPORT_RE = new RegExp(`${FROM}["']${MODULES}["']`, "g");
+const IMPORT_RE = new RegExp(`${FROM}["'\`](?:${MODULES})["'\`]`, "g");
 // The repo's own spawner (`defaultSpawner` and the rest of spawn.ts), however the path is spelled.
-const SPAWN_TS_RE = new RegExp(`${FROM}["'](?:\\.{1,2}\\/)(?:[^"']*\\/)?spawn(?:\\.[cm]?[tj]s)?["']`, "g");
-const BUILTIN_RE = /\b(?:getBuiltinModule|createRequire)\b/g;
+// Relative, absolute (`/x`, `C:\\x`) or `file://` path.
+const SPAWN_TS_RE = new RegExp(`${FROM}["'\`](?:\\.{1,2}\\/|\\/|[A-Za-z]:[\\\\/]|file:\\/\\/)(?:[^"'\`]*[\\\\/])?spawn(?:\\.[cm]?[tj]s)?["'\`]`, "g");
+const BUILTIN_RE = /\b(?:getBuiltinModule|createRequire)\b|\bprocess\s*\.\s*binding\b/g;
 const GLOBAL_FETCH_RE = /(?<![\w$.])fetch\s*\(|\bglobalThis\s*\.\s*fetch\b/g;
-// Only a binding that takes fetch from `io` makes a bare `fetch(` the port's own.
-const IO_FETCH_RE = /\{[^}]*\bfetch\b[^}]*\}\s*=\s*io\b|\b(?:const|let|var)\s+fetch\s*=\s*io\s*\.\s*fetch\b/;
 
-/** Direct child_process, node:fs, network module, spawn.ts, module-loader or global fetch use in a port module's source; everything must go through `io`. */
+/**
+ * Direct child_process, node:fs, network module, worker/vm/inspector/sqlite module, spawn.ts, module-loader, process.binding or global fetch
+ * use in a port module's source; everything must go through `io`, and a port calls `io.fetch(` (a bare `fetch(` is always flagged).
+ * The check reads one file: it is not transitive. A helper module that touches fs is found only when the check runs on that file too;
+ * the throwing `io` of `guardedIo` (the runtime test) is the backstop.
+ */
 export function findDirectAccess(source: string): DirectAccess[] {
   const code = stripComments(source);
   const lineOf = (idx: number): number => code.slice(0, idx).split("\n").length;
@@ -1049,13 +1069,14 @@ export function findDirectAccess(source: string): DirectAccess[] {
     const line = lineOf(idx);
     out.push({ line, what, text: (lines[line - 1] ?? "").trim() });
   };
-  const label = (m: string): DirectAccess["what"] => (m === "child_process" ? "child_process" : m.startsWith("fs") ? "fs" : "net");
-  for (const m of code.matchAll(IMPORT_RE)) add(m.index, label(m[1]!));
+  const label = (m: string): DirectAccess["what"] =>
+    m === "child_process" ? "child_process" : m.startsWith("fs") ? "fs" : /^(worker_threads|vm|inspector|sqlite)/.test(m) ? "module" : "net";
+  for (const m of code.matchAll(IMPORT_RE)) add(m.index, label(m[1] ?? m[2]!));
   for (const m of code.matchAll(SPAWN_TS_RE)) add(m.index, "spawn");
   const bare = stripComments(source, true);
   for (const m of bare.matchAll(BUILTIN_RE)) add(m.index, "builtin");
-  // `process.binding`-style escapes and `globalThis.process.mainModule.require` are out of scope: a reviewer reads the port.
-  if (!IO_FETCH_RE.test(bare)) for (const m of bare.matchAll(GLOBAL_FETCH_RE)) add(m.index, "fetch");
+  // `globalThis.process.mainModule.require` and similar escapes are out of scope: a reviewer reads the port.
+  for (const m of bare.matchAll(GLOBAL_FETCH_RE)) add(m.index, "fetch");
   return out.sort((a, b) => a.line - b.line);
 }
 

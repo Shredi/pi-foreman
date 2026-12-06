@@ -233,6 +233,13 @@ describe("comparison", () => {
     assert.deepEqual(c.diffs.map((d) => d.kind), ["stderr"]);
   });
 
+  test("argparse mode: stdout is normalised, only stderr is byte-exact", () => {
+    const e = "usage: tool [-h]\ntool: error: bad\n";
+    const sb = new Normaliser({ home: "/x/home" });
+    const c = compareObserved(obs({ exit: 2, stdout: "see /HOME/x\n", stderr: e }), obs({ exit: 2, stdout: "see /x/home/x\n", stderr: e }), { expectedNorm: norm, actualNorm: sb });
+    assert.equal(c.equal, true, JSON.stringify(c.diffs));
+  });
+
   test("files written: same set, same bytes", () => {
     const w = (m: Record<string, string>): Map<string, Buffer> => new Map(Object.entries(m).map(([k, v]) => [k, Buffer.from(v)]));
     assert.equal(compareObserved(obs({ writes: w({ "/REPO/work/a": "1" }) }), obs({ writes: w({ "/REPO/work/a": "1" }) }), cmpOpts).equal, true);
@@ -377,11 +384,12 @@ describe("live differential runner", () => {
     if (!py) return;
     const code = [
       "import sys,os",
-      "data=sys.stdin.read()",
+      // Bytes in and out: CPython on Windows would turn \r\n of stdin into \n and write \r\n for print.
+      "data=sys.stdin.buffer.read().decode()",
       "open('out.txt','w',newline='').write(data.upper())",
       "os.remove('gone.txt')",
-      "print('args', *sys.argv[1:])",
-      "print(os.environ['PI_CODING_AGENT_DIR'])",
+      "sys.stdout.buffer.write(('args ' + ' '.join(sys.argv[1:]) + '\\n').encode())",
+      "sys.stdout.buffer.write((os.environ['PI_CODING_AGENT_DIR'] + '\\n').encode())",
     ].join("\n");
     const main: PortMain = async (argv, io) => {
       io.fs.writeFile("out.txt", io.stdin.toUpperCase());
@@ -397,7 +405,7 @@ describe("live differential runner", () => {
     const py = await needPython(t);
     if (!py) return;
     const main: PortMain = async () => ({ exit: 1, stdout: "no\n", stderr: "" });
-    const [r] = await runLive(py, { python: { code: "print('yes')" }, main });
+    const [r] = await runLive(py, { python: { code: "import sys;sys.stdout.buffer.write(b'yes\\n')" }, main });
     assert.equal(r!.comparison.equal, false);
     assert.deepEqual(r!.comparison.diffs.map((d) => d.kind).sort(), ["exit", "stdout"]);
   });
@@ -450,8 +458,9 @@ describe("no-direct-spawn check", () => {
     assert.deepEqual(findDirectAccess(src), []);
   });
 
-  test("a local binding named fetch (io.fetch) is not the global", () => {
-    assert.deepEqual(findDirectAccess("export async function main(a, io) { const { fetch } = io; return fetch('u'); }"), []);
+  test("a port calls io.fetch(; a destructured bare fetch( is flagged (round 2)", () => {
+    assert.deepEqual(findDirectAccess("export async function main(a, io) { return io.fetch('u'); }"), []);
+    assert.equal(findDirectAccess("export async function main(a, io) { const { fetch } = io; return fetch('u'); }").length, 1);
   });
 
   test("findDirectAccess sees the fs import of the kit file itself", () => {
@@ -514,7 +523,7 @@ describe("revision: traceback, atomic writes, hermetic live runner, root boundar
     test("HOME and USERPROFILE point into the sandbox home for both sides", async (t) => {
       const py = await needPython(t);
       if (!py) return;
-      const code = "import os;print(os.path.expanduser('~'))";
+      const code = "import os,sys;sys.stdout.buffer.write((os.path.expanduser('~') + '\\n').encode())";
       const main: PortMain = async (_a, io) => ({ exit: 0, stdout: `${io.env.HOME}\n`, stderr: "" });
       const [r] = await runLive(py, { python: { code }, main });
       assert.equal(r!.comparison.equal, true, JSON.stringify(r!.comparison.diffs));
@@ -612,7 +621,104 @@ describe("revision: traceback, atomic writes, hermetic live runner, root boundar
       assert.deepEqual(kinds("await globalThis.fetch('u');"), ["fetch"]);
       assert.deepEqual(kinds("await fetch('u');"), ["fetch"]);
       assert.deepEqual(kinds("await io.fetch('u');"), []);
-      assert.deepEqual(kinds("const { fetch } = io; await fetch('u');"), []);
+      assert.deepEqual(kinds("const { fetch } = io; await fetch('u');"), ["fetch"]);
     });
+  });
+});
+
+describe("revision round 2", () => {
+  async function run(main: PortMain, r: ParityRecord) {
+    const pr = await runPortOnRecord(main, r);
+    try {
+      return { j: judge({ record: r, sandbox: pr.sandbox, actual: pr.observed }), roots: pr.sandbox.roots };
+    } finally {
+      pr.sandbox.remove();
+    }
+  }
+  const printEnv =
+    (keys: string[]): PortMain =>
+    async (_a, io) => ({ exit: 0, stdout: keys.map((k) => `${k}=${io.env[k]}\n`).join(""), stderr: "" });
+
+  test("a replayed port sees the sandbox home and temp redirects", async () => {
+    const keys = ["HOME", "USERPROFILE", "PI_CODING_AGENT_DIR", "TMPDIR", "TEMP", "TMP", "FOREMAN_TEST_TMP_ROOT", "PI_FOREMAN_TEST_TMP", "PI_FOREMAN_TEST_AGENT_DIR"];
+    const seen: Record<string, string | undefined> = {};
+    const main: PortMain = async (a, io) => {
+      for (const k of keys) seen[k] = io.env[k];
+      return printEnv(keys)(a, io);
+    };
+    const { roots } = await run(main, rec());
+    assert.equal(seen.HOME, roots.home);
+    assert.equal(seen.USERPROFILE, roots.home);
+    assert.equal(seen.PI_CODING_AGENT_DIR, roots.agentDir);
+    assert.equal(seen.PI_FOREMAN_TEST_AGENT_DIR, roots.agentDir);
+    for (const k of ["TMPDIR", "TEMP", "TMP", "FOREMAN_TEST_TMP_ROOT", "PI_FOREMAN_TEST_TMP"]) assert.equal(seen[k], roots.tmp, k);
+  });
+
+  test("the recorded env wins on the same key, with roots mapped; other keys stay", async () => {
+    let seen: Record<string, string> = {};
+    const main: PortMain = async (_a, io) => {
+      seen = { ...io.env };
+      return { exit: 0, stdout: "", stderr: "" };
+    };
+    const { roots } = await run(main, rec({ env: { HOME: "/HOME/alt", NO_COLOR: "1" } }));
+    assert.equal(seen.HOME, path.join(roots.home, "alt"));
+    assert.equal(seen.NO_COLOR, "1");
+    assert.equal(seen.USERPROFILE, roots.home);
+  });
+
+  describe("no-direct-spawn, round 2", () => {
+    const kinds = (src: string): string[] => findDirectAccess(src).map((f) => f.what);
+    test("a destructured io fetch does not hide a global fetch elsewhere", () => {
+      assert.deepEqual(kinds("const { fetch } = io;\nawait globalThis.fetch('u');"), ["fetch"]);
+      assert.deepEqual(kinds("const { fetch } = io;\nawait fetch('u');"), ["fetch"]);
+      assert.deepEqual(kinds("await io.fetch('u');"), []);
+    });
+    test("template-literal module names", () => {
+      assert.deepEqual(kinds("const m = await import(`node:fs`);"), ["fs"]);
+      assert.deepEqual(kinds("const c = require(`child_process`);"), ["child_process"]);
+      assert.deepEqual(kinds("const s = `node:fs ${x}`;"), []);
+    });
+    for (const m of ["worker_threads", "vm", "inspector", "inspector/promises", "node:sqlite"]) {
+      test(`${m} is flagged`, () => {
+        const name = m.startsWith("node:") ? m : `node:${m}`;
+        assert.deepEqual(kinds(`import * as x from "${name}";`), ["module"]);
+      });
+    }
+    test("bare sqlite is another package; process.binding is flagged", () => {
+      assert.deepEqual(kinds('import x from "sqlite";'), []);
+      assert.deepEqual(kinds("process.binding('fs');"), ["builtin"]);
+    });
+    test("an absolute path import of spawn.ts", () => {
+      assert.deepEqual(kinds('import { defaultSpawner } from "/abs/repo/extensions/core-adapter/spawn.ts";'), ["spawn"]);
+      assert.deepEqual(kinds('import { s } from "C:\\\\repo\\\\spawn.ts";'), ["spawn"]);
+      assert.deepEqual(kinds('import { s } from "file:///repo/spawn.ts";'), ["spawn"]);
+      assert.deepEqual(kinds('import { s } from "/abs/spawner.ts";'), []);
+    });
+  });
+
+  describe("Windows drive roots", () => {
+    const win = new Normaliser({ home: "C:\\src\\repo" });
+    test("a drive letter compares case-insensitively", () => {
+      assert.equal(win.text("c:\\src\\repo\\b"), "<home>\\b");
+      assert.equal(win.text("c:/SRC/repo/b"), "<home>/b");
+      assert.equal(win.text("C:\\src\\repo"), "<home>");
+    });
+    test("the boundary rule still holds", () => {
+      assert.equal(win.text("c:\\src\\repository\\b"), "c:\\src\\repository\\b");
+      assert.equal(win.text("c:\\src\\repo.bak"), "c:\\src\\repo.bak");
+    });
+    test("a POSIX root stays case-sensitive off win32", { skip: process.platform === "win32" }, () => {
+      assert.equal(new Normaliser({ home: "/Home" }).text("/home/x"), "/home/x");
+    });
+  });
+
+  test("a record read outside the five roots is unfaithful, not unexplained", async () => {
+    const r = rec({ reads: [{ path: "/etc/elsewhere/conf", blob: "x" }], stdout: "x\n" });
+    const main: PortMain = async () => ({ exit: 0, stdout: "other\n", stderr: "" });
+    const { j } = await run(main, r);
+    assert.equal(j.outcome, "unfaithful");
+    assert.match(j.reason ?? "", /\/etc\/elsewhere\/conf/);
+    const same = await run(async () => ({ exit: 0, stdout: "x\n", stderr: "" }), r);
+    assert.equal(same.j.outcome, "equal");
   });
 });
