@@ -1039,6 +1039,7 @@ Switch: `providers.*.cache.keepalive.enabled` is true.
 | [reports](#reports) | `foreman reports`, `/foreman flag-ask` |
 | [steward](#steward) | `/foreman steward` |
 | [close](#close) | `/foreman close`, `foreman close`, `foreman worktree` |
+| [trace](#trace) | `foreman parity`, `foreman parity record on\|off\|status` |
 | [footer-ui](#footer-ui) | `/foreman cost`, `/foreman dialogs` |
 | [dialogs-cli](#dialogs-cli) | `foreman dialogs` |
 | [auto-review-overlay](#auto-review-overlay) | `/foreman perms` |

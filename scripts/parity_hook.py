@@ -27,6 +27,22 @@ ENV_ALLOW_EXACT = {"PI_CODING_AGENT_DIR", "CLAUDE_CODE_SESSION_ID", "PI_SESSION_
 ENV_ALLOW_PREFIX = ("PI_FOREMAN_", "FABLE_ORCH_", "LEDGER", "HERDR_", "HC_")
 WRITE_MODE_CHARS = set("wax+")
 
+def apply_test_caps(spec):
+    """Test only (PI_FOREMAN_TEST_AGENT_DIR set and the parity dir inside it): `blob=N,record=N,day=N,total=N` shrinks the caps."""
+    global BLOB_CAP, RECORD_CAP, DAY_CAP, TOTAL_CAP
+    for part in spec.split(","):
+        k, _, v = part.partition("=")
+        if v.isdigit():
+            if k == "blob":
+                BLOB_CAP = int(v)
+            elif k == "record":
+                RECORD_CAP = int(v)
+            elif k == "day":
+                DAY_CAP = int(v)
+            elif k == "total":
+                TOTAL_CAP = int(v)
+
+
 # ---- masking (port of trace.ts redactWith and safe_ops.py TOKEN_RX / REDACT) ----
 # JS `\s` (also NBSP, U+FEFF and the other Unicode spaces); the trace.ts rules compile with re.ASCII, so `\s` is written out.
 _WS = r"\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
@@ -310,6 +326,7 @@ class Rec:
         self.fault_injection = os.environ.get("PI_FOREMAN_PARITY_TEST_FAULT") if self.test_agent else None
         self.sleep_ms = 0
         if self.test_agent:
+            apply_test_caps(os.environ.get("PI_FOREMAN_PARITY_TEST_CAPS") or "")
             try:
                 self.sleep_ms = int(os.environ.get("PI_FOREMAN_PARITY_TEST_SLEEP_MS") or 0)
             except ValueError:

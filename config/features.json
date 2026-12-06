@@ -766,7 +766,7 @@
       "purpose": "Writes allowlisted trace records per session and child (no command lines or file contents); by default it follows the effective retro switch.",
       "doc": "docs/safety.md#further-safety-and-runtime-keys",
       "keys": ["trace"],
-      "commands": [],
+      "commands": ["foreman parity", "foreman parity record on|off|status"],
       "switch": null,
       "state": "on",
       "enable": ""

@@ -83,21 +83,21 @@ export function logHookError(dir, module, message) {
 }
 
 /** `<flags> <hook> record --dir <dir> --entry <entry> [--detached] -- <script> <args...>`; the flags are never changed. */
-export function hookArgv(flags, script, args, { dir, entry, detached = false }) {
-  return [...flags, HOOK_PATH, "record", "--dir", dir, "--entry", entry, ...(detached ? ["--detached"] : []), "--", script, ...args];
+export function hookArgv(flags, script, args, { dir, entry, detached = false, hookPath = HOOK_PATH }) {
+  return [...flags, hookPath, "record", "--dir", dir, "--entry", entry, ...(detached ? ["--detached"] : []), "--", script, ...args];
 }
 
 /**
  * The argv after the interpreter: `<flags> <script> <args>` as today, or with the hook in front of the script when recording is on.
  * Recording on but the hook missing: today's argv and one line in the error log.
  */
-export function pythonArgvFor(agentDir, flags, script, args, { entry = "adapter", detached = false, now = new Date() } = {}) {
+export function pythonArgvFor(agentDir, flags, script, args, { entry = "adapter", detached = false, now = new Date(), hookPath = HOOK_PATH } = {}) {
   const plain = [...flags, script, ...args];
   const f = recordFlag(agentDir, now);
   if (!f.on) return plain;
-  if (!fs.existsSync(HOOK_PATH)) {
-    logHookError(f.dir, path.basename(script, ".py"), `hook missing: ${HOOK_PATH}`);
+  if (!fs.existsSync(hookPath)) {
+    logHookError(f.dir, path.basename(script, ".py"), `hook missing: ${hookPath}`);
     return plain;
   }
-  return hookArgv(flags, script, args, { dir: f.dir, entry, detached });
+  return hookArgv(flags, script, args, { dir: f.dir, entry, detached, hookPath });
 }

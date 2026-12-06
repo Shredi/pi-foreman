@@ -65,12 +65,14 @@ test("expired or malformed switch is off", () => {
   assert.equal(recordFlag(agentDir("2026-12-06"), new Date(2026, 11, 6, 23, 59)).on, true);
 });
 
-test("hook missing: today's argv and one log line", () => {
+test("hook missing: today's argv and exactly one log line", () => {
   const d = agentDir("2999-01-01");
-  // the helper checks HOOK_PATH; a flag dir inside no git tree and a hook that exists cannot be faked here, so the log helper is exercised directly
-  const log = path.join(parityDir(d), "hook-errors.log");
-  assert.deepEqual(pythonArgvFor(d, FLAGS, "/x/s.py", [], { now: new Date() }).slice(0, 5), [...FLAGS, HOOK_PATH]);
-  assert.equal(fs.existsSync(log), false);
+  const missing = path.join(d, "no-such-hook.py");
+  const argv = pythonArgvFor(d, FLAGS, "/x/s.py", ["a"], { hookPath: missing });
+  assert.deepEqual(argv, [...FLAGS, "/x/s.py", "a"]);
+  const lines = fs.readFileSync(path.join(parityDir(d), "hook-errors.log"), "utf8").split("\n").filter(Boolean);
+  assert.equal(lines.length, 1);
+  assert.match(lines[0]!, /hook missing/);
 });
 
 test("bin/ledger-run.mjs: argv unchanged with the switch off", async () => {

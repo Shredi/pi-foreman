@@ -46,14 +46,14 @@ class Base(unittest.TestCase):
 
     def on(self, until="2999-01-01"):
         self.parity.mkdir(parents=True, exist_ok=True)
-        (self.parity / "record.on").write_text("until=%s\n" % until)
+        (self.parity / "record.on").write_text("until=%s\n" % until, encoding="utf-8")
 
     def records(self):
         return sorted((self.parity / "corpus").rglob("*.json")) if (self.parity / "corpus").exists() else []
 
     def errors(self):
         p = self.parity / "hook-errors.log"
-        return [x for x in p.read_text().splitlines() if x] if p.exists() else []
+        return [x for x in p.read_text(encoding="utf-8").splitlines() if x] if p.exists() else []
 
 
 class DirectRunState(Base):
@@ -139,7 +139,7 @@ class Record(Base):
             "os.rmdir(%r)\n"
         ) % (str(w / "f"), str(w), str(w / "f"), str(w / "g"), str(w / "g"), str(w / "m"), str(w / "m"))
         self.hooked(self.script("s.py", src))
-        rec = json.loads(self.records()[0].read_text())
+        rec = json.loads(self.records()[0].read_text(encoding="utf-8"))
         self.assertEqual([e["op"] for e in rec["effects"]], ["write", "rename", "remove", "mkdir", "rmdir"])
         self.assertEqual(len(rec["lists"]), 1)  # the script's listing only, not the import system's
 
@@ -147,7 +147,7 @@ class Record(Base):
         self.on()
         p = self.script("s.py", "print('token ghp_' + 'a' * 36)\n")
         self.hooked(p)
-        text = self.records()[0].read_text()
+        text = self.records()[0].read_text(encoding="utf-8")
         self.assertNotIn("ghp_" + "a" * 36, text)
 
     def test_never_inside_a_git_tree(self):
@@ -200,6 +200,64 @@ class Masking(unittest.TestCase):
         self.assertEqual(m.text("https://\u00a0user:pw@host/"), "https://\u00a0user:pw@host/")
 
 
+class Caps(Base):
+    """The caps, shrunk through PI_FOREMAN_PARITY_TEST_CAPS (honoured only inside PI_FOREMAN_TEST_AGENT_DIR)."""
+
+    def run_capped(self, caps, src, *args):
+        self.on()
+        p = self.script("s.py", src)
+        env = dict(self.env, PI_FOREMAN_PARITY_TEST_CAPS=caps)
+        r = self.hooked(p, *args, env=env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r
+
+    def last(self):
+        return json.loads(self.records()[-1].read_text(encoding="utf-8"))
+
+    def test_blob_cap_keeps_a_hash_only(self):
+        r = self.run_capped("blob=100", "print('x' * 500)\n")
+        self.assertEqual(r.stdout, "x" * 500 + "\n")
+        out = self.last()["stdout"]
+        self.assertTrue(out.get("capped"), out)
+        self.assertIn("hash", out)
+        self.assertNotIn("blob", out)
+
+    def test_record_cap_gives_an_envelope(self):
+        self.run_capped("record=2000", "import sys\nsys.stdout.write('ab cd ' * 400)\n")
+        rec = self.last()
+        self.assertIsNone(rec["stdout"])
+        self.assertEqual(rec["effects"], [])
+        self.assertTrue(rec["flags2"]["capped"])
+
+    def test_day_cap_stops_new_records(self):
+        self.on()
+        env = dict(self.env, PI_FOREMAN_PARITY_TEST_CAPS="day=2")
+        p = self.script("s.py", "import sys\nprint(sys.argv[1])\n")
+        for n in "abc":
+            self.assertEqual(self.hooked(p, n, env=env).stdout, n + "\n")
+        self.assertEqual(len(self.records()), 2)
+
+    def test_total_cap_gives_an_envelope(self):
+        self.on()
+        env = dict(self.env, PI_FOREMAN_PARITY_TEST_CAPS="total=1")
+        p = self.script("s.py", "import sys\nprint('out', sys.argv[1])\n")
+        self.hooked(p, "a", env=env)
+        self.hooked(p, "b", env=env)
+        recs = [json.loads(x.read_text(encoding="utf-8")) for x in self.records()]
+        self.assertEqual(len(recs), 2)
+        self.assertEqual(sorted(r["stdout"] is None for r in recs), [False, True])
+
+    def test_override_ignored_outside_the_test_agent_dir(self):
+        self.on()
+        env = {k: v for k, v in self.env.items() if k != "PI_FOREMAN_TEST_AGENT_DIR"}
+        env["PI_FOREMAN_PARITY_TEST_CAPS"] = "blob=1,record=1,day=0,total=1"
+        p = self.script("s.py", "print('x' * 500)\n")
+        self.hooked(p, env=env)
+        self.assertEqual(len(self.records()), 1)
+        self.assertIsNotNone(self.last()["stdout"])
+        self.assertFalse(self.last()["stdout"].get("capped"))
+
+
 class Failure(Base):
     def check_fault(self, kind):
         self.on()
@@ -209,7 +267,7 @@ class Failure(Base):
         env = dict(self.env, PI_FOREMAN_PARITY_TEST_FAULT=kind)
         r = self.hooked(p, env=env)
         self.assertEqual((plain.returncode, plain.stdout, plain.stderr), (r.returncode, r.stdout, r.stderr))
-        self.assertEqual((self.work / "made.txt").read_text(), "x")
+        self.assertEqual((self.work / "made.txt").read_text(encoding="utf-8"), "x")
         self.assertEqual(len(self.errors()), 1, self.errors())
 
     def test_audit_callback_fault(self):
@@ -243,7 +301,7 @@ class Modes(Base):
         self.on()
         p = self.script("s.py", "print('hi')\n")
         self.hooked(p, extra=["--detached"])
-        rec = json.loads(self.records()[0].read_text())
+        rec = json.loads(self.records()[0].read_text(encoding="utf-8"))
         self.assertTrue(rec["flags2"]["detached"])
         self.assertIsNone(rec["exit"])
         self.assertIsNone(rec["stdout"])
@@ -252,18 +310,18 @@ class Modes(Base):
         self.on()
         p = self.script("s.py", "import socket\ntry:\n    socket.create_connection(('127.0.0.1', 9), timeout=1)\nexcept OSError:\n    pass\n")
         self.hooked(p)
-        self.assertTrue(json.loads(self.records()[0].read_text())["flags2"]["network"])
+        self.assertTrue(json.loads(self.records()[0].read_text(encoding="utf-8"))["flags2"]["network"])
 
     def test_secret_path_file_is_hashed_not_stored(self):
         self.on()
         key = self.work / ".ssh"
         key.mkdir()
-        (key / "id_rsa").write_text("PRIVATE-KEY-BODY")
+        (key / "id_rsa").write_text("PRIVATE-KEY-BODY", encoding="utf-8")
         p = self.script("s.py", "print(open(%r).read()[:3])\n" % str(key / "id_rsa"))
         self.hooked(p)
         blobs = list((self.parity / "blobs").rglob("*")) if (self.parity / "blobs").exists() else []
-        self.assertFalse(any("PRIVATE-KEY-BODY" in b.read_text(errors="ignore") for b in blobs if b.is_file()))
-        self.assertNotIn("PRIVATE-KEY-BODY", self.records()[0].read_text())
+        self.assertFalse(any("PRIVATE-KEY-BODY" in b.read_text(encoding="utf-8", errors="ignore") for b in blobs if b.is_file()))
+        self.assertNotIn("PRIVATE-KEY-BODY", self.records()[0].read_text(encoding="utf-8"))
 
     def test_cover_mode_records_lines(self):
         out = self.work / "cov"
