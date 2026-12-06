@@ -112,7 +112,7 @@ import { extendSubagentDeclaration } from "./launchschema.ts";
 import { ITEM_LINE_MAX, absent, applyVariants, findItemByText, isLedgerOnlyCommand, isPermissionDeny, itemLineLength, itemLineRefusal, LEDGER_TOOL, LEDGER_TOOL_ACTIONS, ledgerHelperMode, ledgerInitContent, marksVerifierCommand, mentionsLedger, planLedgerCall, planLedgerInit, retryLedgerRun, rewriteItemText, withVItem } from "./ledgercall.ts";
 import { postToolPayload, preToolPayload, resolveToolPath, stopPayload, subagentAgents, subagentTaskText } from "./payload.ts";
 import type { PayloadContext } from "./payload.ts";
-import { NO_PYTHON_FIX, PythonCache, resolvePython } from "./python.ts";
+import { NO_PYTHON_FIX, PythonCache, pythonArgv, resolvePython } from "./python.ts";
 import type { PythonResolution } from "./python.ts";
 import { beginRun, beginUndo, cleanText, decideScript, newScriptState, proposeScript, recordRealRun, recordRun, recordUndo, SCRIPT_CHOICES, SCRIPT_FIX_LINES_DEFAULT, SCRIPT_MAX_ATTEMPTS, SCRIPT_TOOL, scriptNoticeLines, scriptSelectTitle, scriptUndoLine, scriptStatus, shortHash } from "./scriptapproval.ts";
 import type { ScriptProposal, ScriptRefusalCode, ScriptState } from "./scriptapproval.ts";
@@ -2694,7 +2694,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   async function run(s: Session, ctx: ExtensionContext, guard: GuardName, payload: unknown, toolFamily: string | null) {
     const env = buildGuardEnv({ base: process.env, coreDir: CORE_DIR, sessionId: s.id, guard, markerDir: s.markerDir, threshold: guard === "ledger_guard_spawn" ? gateThreshold(s.ceremony) : null });
     const started = Date.now();
-    const r = await runGuard({ python: pyPath(s), coreDir: CORE_DIR, guard, payload, env, cwd: ctx.cwd, spawner });
+    const r = await runGuard({ python: pyPath(s), coreDir: CORE_DIR, guard, payload, env, cwd: ctx.cwd, spawner, agentDir: s.agentDir });
     const outcome = evaluateRun(guard, r, pyPath(s));
     const decision = outcome.kind === "failure" ? "error" : outcome.d.decision;
     // a deny keeps its reason and redacted command like the gate's denials (trace.ts isDeny)
@@ -2721,7 +2721,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   }
 
   function prRun(s: Session, cwd: string, op: PrOp | "commit_ci", args: Record<string, unknown>, timeoutMs?: number) {
-    return runSafeOp({ python: pyPath(s), script: path.join(PKG_ROOT, "scripts", "safe_ops.py"), op, args, cwd, config: prOpsConfig(s), env: Object.fromEntries(Object.entries(process.env).filter((e): e is [string, string] => typeof e[1] === "string")), spawner, timeoutMs });
+    return runSafeOp({ python: pyPath(s), script: path.join(PKG_ROOT, "scripts", "safe_ops.py"), op, args, cwd, config: prOpsConfig(s), env: Object.fromEntries(Object.entries(process.env).filter((e): e is [string, string] => typeof e[1] === "string")), spawner, timeoutMs, agentDir: s.agentDir });
   }
 
   /** Failed PR checks as one line for the review panel block ("" when none, off, or on any failure). */
@@ -7841,7 +7841,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         const py = pyPath(s);
         const script = path.join(PKG_ROOT, "scripts", "foreman_close.py");
         if (!handoff || !py || !req.pr) return { lines: ["cleanup: not started (no handoff dir or no usable Python)"] };
-        return selfFinish({ cwd: s.cwd, handoff, sessionId: s.id, stateDir: path.join(s.agentDir, "pi-foreman", "state"), trusted: safeTrusted(c), pid: process.pid, status: (n) => prRun(s, s.cwd, "pr_status", { number: n }), sinceMs: Date.now() - process.uptime() * 1000, git: async (args, dir) => (await git(dir ?? s.cwd, args))?.trim() ?? null, closeScript: async (args) => (await runScript(s, "foreman_close.py", args, 120_000)).text, spawnCleanup: (args) => spawnDetached(py, ["-X", "utf8", "-E", "-s", script, ...args], handoff) }, req.pr.n);
+        return selfFinish({ cwd: s.cwd, handoff, sessionId: s.id, stateDir: path.join(s.agentDir, "pi-foreman", "state"), trusted: safeTrusted(c), pid: process.pid, status: (n) => prRun(s, s.cwd, "pr_status", { number: n }), sinceMs: Date.now() - process.uptime() * 1000, git: async (args, dir) => (await git(dir ?? s.cwd, args))?.trim() ?? null, closeScript: async (args) => (await runScript(s, "foreman_close.py", args, 120_000)).text, spawnCleanup: (args) => spawnDetached(py, pythonArgv(script, args, { agentDir: s.agentDir, detached: true }), handoff) }, req.pr.n);
       }, pushNotice: (c) => startPushNotice(s, c), runSync: (c) => runSync(s, c), report: (c, file) => closeReport(s, c, file), retro: async (c) => (await runScript(s, "foreman_retro.py", retroInputs(s, c, "--session"))).text, markClosed: (file, pending) => void markOwnClosed(s.agentDir, process.env, path.resolve(s.cwd, file), pending), remoteReply: (kind, arg) => remoteReplier({ python: pyPath(s), spawner, pkgRoot: PKG_ROOT, agentDir: s.agentDir, cwd: s.cwd, env: process.env })(kind, arg), closeChildren: (send) => closeChildren({ agentDir: s.agentDir, opener: openerIntercomId(process.env, s.agentDir, s.id), send, waitMs: Math.max(0, Number(get(s.config.config, "close.childWaitMs") ?? 60_000) || 0), sleep: (ms) => new Promise((r) => setTimeout(r, ms)), runRemote: remoteRunner({ python: pyPath(s), spawner, pkgRoot: PKG_ROOT, agentDir: s.agentDir }) }) };
     },
   });
@@ -8434,7 +8434,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       const rr = await spawner(py, ["-I", "-c", RESOLVE_SNIPPET, coreDir, ...args], { cwd: s.cwd, env, timeoutMs: 30_000 });
       lockFile = !rr.error && !rr.timedOut && rr.code === 0 ? rr.stdout.trim() || null : null;
     }
-    const retried = () => retryLedgerRun(() => spawner(py, ["-X", "utf8", "-E", "-s", script, ...(file ? ["-f", file] : []), ...args], { cwd: s.cwd, env, timeoutMs: 30_000 }), (ms) => new Promise<void>((res) => setTimeout(res, ms)));
+    const retried = () => retryLedgerRun(() => spawner(py, pythonArgv(script, [...(file ? ["-f", file] : []), ...args], { agentDir: s.agentDir }), { cwd: s.cwd, env, timeoutMs: 30_000 }), (ms) => new Promise<void>((res) => setTimeout(res, ms)));
     // Around the whole retry loop: the in-process gate first (same-process runs queue), then the `<ledger>.lock` file lock that
     // shim runs and rewriteLocked also take. Residual races: see ledgerlockfs.ts. A lock held past the wait runs nothing.
     const run = lockFile
@@ -8904,7 +8904,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   async function runScript(s: Session, script: string, args: string[], timeoutMs = 60_000, input?: string, signal?: AbortSignal): Promise<{ text: string; ok: boolean }> {
     const py = pyPath(s);
     if (!py) return { text: `${script}: no usable Python (run /foreman doctor).`, ok: false };
-    const r = await spawner(py, ["-X", "utf8", "-E", "-s", path.join(PKG_ROOT, "scripts", script), ...args], { timeoutMs, cwd: s.cwd, input, signal });
+    const r = await spawner(py, pythonArgv(path.join(PKG_ROOT, "scripts", script), args, { agentDir: s.agentDir }), { timeoutMs, cwd: s.cwd, input, signal });
     const text = (r.stdout.trim() || r.stderr.trim() || `${script} produced no output.`);
     return { text, ok: !r.error && !r.timedOut && r.code === 0 };
   }

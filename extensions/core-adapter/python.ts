@@ -2,6 +2,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { workspaceTop } from "./gitdrift.ts";
+import { pythonArgvFor, processAgentDir } from "./parityflag.mjs";
 import { POSIX_PYTHONS, WIN_PYTHONS } from "./profiles.mjs";
 import type { Spawner } from "./spawn.ts";
 
@@ -199,3 +200,23 @@ export class PythonCache {
 
 export const NO_PYTHON_FIX =
   "Install Python 3.13+ or set python.path / PI_FOREMAN_PYTHON; run /foreman doctor.";
+
+/** The interpreter flags of every harness script run (`-E`: no PYTHON* variables, `-s`: no user site). Never changed by the parity recorder. */
+export const PY_FLAGS: readonly string[] = ["-X", "utf8", "-E", "-s"];
+
+export interface PythonArgvOptions {
+  /** The agent dir of the calling process (the session's, else Pi's); never derived from the env a child gets. */
+  agentDir?: string;
+  /** `adapter` (default) or `launcher:<name>`. */
+  entry?: string;
+  /** A detached cleanup child: the recorder keeps the envelope only. */
+  detached?: boolean;
+}
+
+/**
+ * The argv after the interpreter for one run of a harness script: `-X utf8 -E -s <script> <args>` exactly as before, or, when the
+ * parity recorder is on (parityflag.mjs), the flags, the hook and the script behind it. One helper for every spawn site.
+ */
+export function pythonArgv(script: string, args: string[], opts: PythonArgvOptions = {}): string[] {
+  return pythonArgvFor(opts.agentDir ?? processAgentDir(), PY_FLAGS, script, args, { entry: opts.entry ?? "adapter", detached: opts.detached === true });
+}
