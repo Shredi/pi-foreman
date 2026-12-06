@@ -272,6 +272,87 @@ class JsonTextMasking(Base):
         small, big = min(t(64 * 1024) for _ in range(5)), min(t(256 * 1024) for _ in range(5))
         self.assertLess(big / max(small, 0.02), 12)  # 4x the input: linear is about 4, quadratic about 16
 
+class EscapedSecretMasking(Base):
+    """Masking is monotone over views: what any view of the text masks is masked in the stored bytes."""
+
+    ESCAPED = [  # (text, the secret pieces that must not survive)
+        ('export DB_PASSWORD="zeb\\\\ra7"', ("zeb\\\\ra7", "ra7")),
+        ('export DB_PASSWORD="zeb\\"ra7"', ('zeb\\"ra7', 'ra7"')),
+        ('curl -u "bob:zeb\\"ra8" http://x', ('zeb\\"ra8', 'ra8"')),
+        ('mysql --password "zeb\\\\ra9"', ("zeb\\\\ra9", "ra9")),
+        ('export DB_PASSWORD="zeb\\nra7"', ("ra7",)),
+        ('export DB_PASSWORD="ze\\u0062ra7"', ("ra7",)),
+        ("export DB_PASSWORD=\"zeb\nra7\"", ("ra7",)),
+    ]
+
+    def masker(self):
+        sys.path.insert(0, str(ROOT / "scripts"))
+        self.addCleanup(sys.path.remove, str(ROOT / "scripts"))
+        import parity_hook
+        return parity_hook.Masker(key=b"k" * 32)
+
+    def wrappers(self, c):
+        yield "raw", c
+        yield "json", json.dumps({"tool_input": {"command": c}})
+        yield "array", json.dumps(["sh", "-c", c])
+        yield "nested", json.dumps({"o": json.dumps({"i": json.dumps({"c": c})})})
+        yield "jsonl", "\n".join(json.dumps({"cmd_head": c, "n": i}) for i in range(2))
+
+    def test_escaped_secrets_never_survive_any_wrapping(self):
+        m = self.masker()
+        for c, pieces in self.ESCAPED:
+            for name, text in self.wrappers(c):
+                out = m.data(text.encode()).decode()
+                self.assertIn("masked:", out, (name, c))
+                for piece in pieces:
+                    for form in (piece, json.dumps(piece)[1:-1], json.dumps(json.dumps(piece)[1:-1])[1:-1]):
+                        self.assertNotIn(form, out, (name, c, form))
+
+    def test_separate_argv_elements_and_json_arrays(self):
+        m = self.masker()
+        self.assertNotIn("zebra9", " ".join(m.argv(["mysql", "--password", "zebra9"])))
+        self.assertNotIn("zebra9", m.data(json.dumps(["mysql", "--password", "zebra9"]).encode()).decode())
+        self.assertEqual(m.argv(["ls", "-la"]), ["ls", "-la"])
+
+    def test_untouched_text_around_a_secret_stays(self):
+        m = self.masker()
+        out = m.data(b'{"note": "caf\xc3\xa9", "c": "export DB_PASSWORD=\\"zeb\\\\\\\\ra7\\" && ls"}').decode()
+        self.assertTrue(out.startswith('{"note": "caf\u00e9", "c": "export DB_PASSWORD='))
+        self.assertTrue(out.endswith(' && ls"}'))
+
+    def test_one_letter_secret_does_not_eat_other_letters(self):
+        out = self.masker().data(b'{"password": "a", "name": "banana"}').decode()
+        self.assertIn('"banana"', out)
+        self.assertNotIn('"a"', out)
+
+    def test_record_mode_masks_escaped_stdout_argv_and_child_argv(self):
+        self.on()
+        src = ("import json,sys\n"
+               "print(json.dumps({'c': 'export DB_PASSWORD=\"zeb\\\\\"ra7\"'}))\n"
+               "import subprocess\nsubprocess.run([sys.executable,'-c','pass','--password','zebra9'])\n")
+        p = self.script("s.py", src)
+        r = self.hooked(p, "--password", "zebra9")
+        self.assertEqual(self.errors(), [])
+        blob = "\n".join(f.read_text(encoding="utf-8", errors="replace") for f in self.parity.rglob("*") if f.is_file() and f.name != "mask.key")
+        self.assertNotIn("zebra9", blob)
+        self.assertNotIn("zeb", blob.replace("zeb_", ""))
+        self.assertIn("masked:", blob)
+
+    def test_harvest_pass_grows_linearly_and_worst_cases_stay_fast(self):
+        m = self.masker()
+        units = ['"k\\"x": "v\\\\" , "\n', 'export DB_PASSWORD="zeb\\"ra7" ' + 'x' * 20 + "\n", '{"command": "curl -u \\"bob:p\\\\\\"q\\" ' + 'password=hunter%d ' + '"}\n', "Authorization: Bearer abcdefghijklmnop1234 \\u0041 tok_%d\n"]
+        for unit in units:
+            def t(n):
+                s = "".join(unit.replace("%d", str(i)) for i in range(max(1, n // len(unit))))
+                t0 = time.perf_counter()
+                m.data(s.encode())
+                return time.perf_counter() - t0
+            t(2000)
+            small, big = min(t(64 * 1024) for _ in range(5)), min(t(256 * 1024) for _ in range(5))
+            self.assertLess(big / max(small, 0.02), 6, unit)
+            self.assertLess(big, 1.0, unit)
+
+
 class Caps(Base):
     """The caps, shrunk through PI_FOREMAN_PARITY_TEST_CAPS (honoured only inside PI_FOREMAN_TEST_AGENT_DIR)."""
 

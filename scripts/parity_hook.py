@@ -95,10 +95,10 @@ def redact_with(text, file_text, ph):
     if any(w in low for w in ("token", "key", "password", "passwd", "secret", "pwd")):
         if file_text:
             words = r"token|password|passwd|secret|pwd|[_-]key|api-?key|access-?key|private-?key"
-            value = "(?:\"[^\"]*\"?|'[^']*'?|[^" + _WS + "'\"&;|<>]+)"
+            value = "(?:\"(?:\\\\.|[^\"\\\\])*\"?|'[^']*'?|[^" + _WS + "'\"&;|<>]+)"
             rx = _cached("assign_t", "(?<![A-Za-z0-9_-])((?:[A-Za-z0-9_-]*(?:" + words + "))" + _S + "*[=:]" + _S + "*)(" + value + ")", I)
         else:
-            value = "(?:\"[^\"]*\"?|'[^']*'?|[^" + _WS + "'\"&;]+)"
+            value = "(?:\"(?:\\\\.|[^\"\\\\])*\"?|'[^']*'?|[^" + _WS + "'\"&;]+)"
             rx = _cached("assign", "(?<![A-Za-z0-9_-])((?:[A-Za-z0-9_-]*(?:token|key|password|passwd|secret|pwd))" + _S + "*[=:]" + _S + "*)(" + value + ")", I)
         out = rx.sub(lambda m: m.group(1) + ph(m.group(2)), out)
     if "://" in low:
@@ -111,7 +111,7 @@ def redact_with(text, file_text, ph):
         nq = "[^\"" + _WS + ":]{0,256}"
         ns = "[^'" + _WS + ":]{0,256}"
         nn = "[^" + _WS + ":'\"]{0,256}"
-        rx = _cached("curlu", "(" + lead + "(?:-[A-Za-z]{0,8}[uU]" + ws8 + "|--(?:proxy-)?user(?:" + _S + "{1,8}|=)))(?:(\"" + nq + ":)[^\"]*|('" + ns + ":)[^']*|((?:\"" + nq + "\"|'" + ns + "'|" + nn + "):)(?:\"[^\"]*\"?|'[^']*'?|(?:\\\\.|[^" + _WS + "'\"\\\\])+))", A)
+        rx = _cached("curlu", "(" + lead + "(?:-[A-Za-z]{0,8}[uU]" + ws8 + "|--(?:proxy-)?user(?:" + _S + "{1,8}|=)))(?:(\"" + nq + ":)(?:\\\\.|[^\"\\\\])*|('" + ns + ":)[^']*|((?:\"" + nq + "\"|'" + ns + "'|" + nn + "):)(?:\"[^\"]*\"?|'[^']*'?|(?:\\\\.|[^" + _WS + "'\"\\\\])+))", A)
 
         def curlu(m):
             p = m.group(1)
@@ -120,7 +120,7 @@ def redact_with(text, file_text, ph):
         out = rx.sub(curlu, out)
     if "password" in low:
         lead = "(?:^|[" + _WS + ";|&(])"
-        out = _cached("pwflag", "(" + lead + "--(?:http-|ftp-|proxy-)?password(?:" + _S + "{1,8}|=))(\"[^\"]*\"?|'[^']*'?|[^" + _WS + "'\"]+)", A).sub(lambda m: m.group(1) + ph(m.group(2)), out)
+        out = _cached("pwflag", "(" + lead + "--(?:http-|ftp-|proxy-)?password(?:" + _S + "{1,8}|=))(\"(?:\\\\.|[^\"\\\\])*\"?|'[^']*'?|[^" + _WS + "'\"]+)", A).sub(lambda m: m.group(1) + ph(m.group(2)), out)
     if "authorization" in low and ("response" in low or "signature" in low):
         # on an Authorization line the Digest `response=` and AWS4 `Signature=` values are the credential (file text rule; applied to all text, masking more is allowed)
         rx = _cached("digest", "(authorization" + _S + "*[:=][^\\n]{0,300}?\\b(?:response|signature)" + _S + "*=" + _S + "*)(\"[^\"]*\"?|'[^']*'?|[^" + _WS + "'\",;]+)", I)
@@ -173,6 +173,7 @@ class Masker:
         self.key_path = key_path
         self._key = key
         self.hits = 0
+        self._seen = None
 
     def key(self):
         if self._key is None:
@@ -182,6 +183,9 @@ class Masker:
     def ph(self, value):
         if _is_placeholder(value):
             return value
+        if self._seen is not None:  # harvesting: remember the secret, the final replacement computes the keyed placeholder once per secret
+            self._seen[value] = None
+            return "\u00abmasked:0000000000000000\u00bb"
         self.hits += 1
         return "\u00abmasked:" + hmac_sha256(self.key(), value.encode("utf-8", "surrogatepass")).hex()[:16] + "\u00bb"
 
@@ -199,69 +203,191 @@ class Masker:
             return self.ph(v)
         return self.text(v)
 
-    def _mask_decoded(self, v, depth):
-        """A decoded JSON string value: the literal pass on what it holds (JSON inside a string), then the text rules."""
-        return self._literals(v, depth - 1) if depth > 0 else self.text(v)
+    def _harvest(self, fn, *args):
+        """Run `fn` with every secret a rule match would replace collected (in ph) into self._seen."""
+        self._seen = {}
+        try:
+            fn(*args)
+            return self._seen
+        finally:
+            self._seen = None
 
-    def _literals(self, s, depth):
-        """The text rules on any text, with every JSON string literal that carries an escape masked on its decoded value (the text rules on escaped text break the literal and miss
-        what an escape hides): JSONL, concatenated or trailing text, a BOM, JSON inside a string. A literal without an escape is plain text and goes through the text rules in
-        its place (their flag and quote context); a changed literal is re-encoded, an unchanged one stays as written. A value under a secret-ish key is masked whole."""
-        if '"' not in s:
-            return self.text(s)
+    def _views(self, s, depth):
+        """Harvest the secrets of every view of `s`: the text itself, each JSON string literal decoded (own context, recursively), the whole text with JSON escapes decoded (repeatedly)."""
+        self.text(s)
+        if "\\" not in s and '"' not in s:
+            return
         import json
         lit = r'"(?:[^"\\\n]|\\.)*"'
         rx = _cached("jsonlit", "(" + lit + ")(" + _S + "*:" + _S + "*)(" + lit + ")|(" + lit + ")", 0)
-        out, run, pos = [], [], 0
 
         def dec(t):
+            if "\\" not in t:
+                return t[1:-1]
             try:
                 v = json.loads(t)
             except ValueError:
                 return None
             return v if isinstance(v, str) else None
 
-        def plain(t):
-            """One literal: escaped and decodable -> masked and re-encoded as finished text; else a piece of the plain run."""
-            v = dec(t) if "\\" in t else None
-            if v is None:
-                run.append(t)
-                return
-            new = self._mask_decoded(v, depth)
-            done(t if new == v else json.dumps(new, ensure_ascii=False))
-
-        def done(t):
-            if run:
-                out.append(self.text("".join(run)))
-                run.clear()
-            out.append(t)
+        def one(v):
+            if v:
+                self._views(v, depth - 1) if depth > 0 else self.text(v)
 
         for m in rx.finditer(s):
-            run.append(s[pos:m.start()])
-            pos = m.end()
             if m.group(4) is not None:
-                plain(m.group(4))
+                if "\\" in m.group(4):
+                    one(dec(m.group(4)))
                 continue
             k, v = dec(m.group(1)), dec(m.group(3))
             if v and k is not None and self.secret_key_name(k):
-                plain(m.group(1))
-                run.append(m.group(2))
-                done(json.dumps(self.ph(v), ensure_ascii=False))
-            else:
-                plain(m.group(1))
-                run.append(m.group(2))
-                plain(m.group(3))
-        run.append(s[pos:])
-        done("")
-        return "".join(out)
+                self.ph(v)
+            elif "\\" in m.group(3):
+                one(v)
+            if k and "\\" in m.group(1):
+                one(k)
+        run = _cached("jsonrun", "(?:" + lit + ")(?:" + _S + "*," + _S + "*" + lit + ")+", 0)  # a JSON array of strings is an argv: its elements space-joined are one view
+        for m in run.finditer(s):
+            vals = [dec(t) for t in _cached("jsonlit1", lit, 0).findall(m.group(0))]
+            if None not in vals:
+                one(" ".join(vals))
+        cur = s
+        for _ in range(depth):
+            nxt = _cached("jsonesc", r'\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4})', 0).sub(_unesc, cur)
+            if nxt == cur:
+                break
+            cur = nxt
+            self.text(cur)
+
+    def mask_views(self, s, extra=()):
+        """`s` with every secret any view of it (and of the `extra` views) masks replaced, in all its JSON-escaped forms; untouched bytes stay as they are."""
+        def run():
+            self._views(s, DEPTH)
+            for e in extra:
+                self._views(e, DEPTH)
+        seen = self._harvest(run)
+        return _replace_secrets(s, seen, self.ph)
+
+    def argv(self, args):
+        """A list of arguments: each masked with the secrets of the whole space-joined argv in view (`--password` `x` as two elements)."""
+        args = list(args)
+        if len(args) < 2:
+            return [self.mask_views(a) for a in args]
+        joined = " ".join(args)
+        seen = self._harvest(lambda: ([self._views(a, DEPTH) for a in args], self._views(joined, DEPTH)))
+        return [_replace_secrets(a, seen, self.ph) for a in args]
 
     def data(self, b):
-        """Bytes in, bytes out; unchanged bytes come back byte-exact. The text rules plus the JSON string literals of the text on their decoded values."""
+        """Bytes in, bytes out; unchanged bytes come back byte-exact. Harvest the secrets of all views, then replace them in the stored bytes."""
         if not b:
             return b
         s = b.decode("utf-8", "surrogateescape")
-        out = self._literals(s, 4)
+        out = self.mask_views(s)
         return b if out == s else out.encode("utf-8", "surrogateescape")
+
+
+DEPTH = 6  # nested JSON escaping followed: one level more than the nested5 probe needs
+_UNESC = {'"': '"', "\\": "\\", "/": "/", "b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t"}
+
+
+def _unesc(m):
+    t = m.group(0)[1:]
+    return chr(int(t[1:], 16)) if t[0] == "u" else _UNESC[t]
+
+
+def _replace_unicode_escaped(s, secrets, ph):
+    """A secret written with `\\uXXXX` escapes for some of its characters (at any nesting) is still the secret: each ASCII character matches itself or its escape."""
+    import json
+    import re
+
+    def esc(x, d):
+        for _ in range(d):
+            x = json.dumps(x, ensure_ascii=False)[1:-1]
+        return x
+
+    present = {int(h, 16) for h in _cached("uesc", r"\\u([0-9a-fA-F]{4})", 0).findall(s)}  # only the escapes the text holds can hide a character
+    todo = [x for x in dict.fromkeys(secrets) if len(x) <= 256 and x.isascii() and x.isprintable() and any(ord(c) in present for c in x)]
+    todo.sort(key=len, reverse=True)
+    for sec in todo[:300]:
+        for d in range(DEPTH + 1):
+            parts = []
+            for c in sec:
+                alts = [esc(c, d)]
+                for h in ("%04x" % ord(c), "%04X" % ord(c)):
+                    alts.extend(esc("\\u" + h, d - k) for k in range(1, d + 1))  # the escape written at layer k is escaped d-k more times
+                parts.append("(?:" + "|".join(re.escape(a) for a in dict.fromkeys(alts)) + ")")
+            rx = "".join(parts)
+            if len(sec) < 6:
+                rx = "(?<![A-Za-z0-9])" + rx + "(?![A-Za-z0-9])"
+            s = re.sub(rx, lambda m: ph(sec), s)
+    return s
+
+
+def _unquote(x):
+    if x[:1] in ("\"", "'"):
+        q = x[0]
+        x = x[1:-1] if len(x) > 1 and x.endswith(q) else x[1:]
+    return x[:-1] if x.endswith("\\") else x  # a trailing backslash is the escape of the next character (the closing `\"` of a JSON string)
+
+
+def _replace_secrets(s, seen, ph):
+    """Every occurrence of each harvested secret and of its JSON-escaped forms (up to 4 nestings) becomes its placeholder, longest first; one pass, so a placeholder is never rescanned."""
+    import json
+    import re
+    seen = dict.fromkeys(_unquote(x) for x in seen)  # the quotes around a value are syntax of the text, kept so a JSON text stays valid
+    forms = {}
+    for sec in seen:
+        if not sec or _is_placeholder(sec) or not any(c.isalnum() for c in sec):
+            continue
+        for ascii_only in (False, True):
+            f = sec
+            for _ in range(DEPTH + 1):
+                forms.setdefault(f, sec)
+                f = json.dumps(f, ensure_ascii=ascii_only)[1:-1]
+    if "\\u" in s:
+        s = _replace_unicode_escaped(s, [x for x in seen if x and any(c.isalnum() for c in x) and not _is_placeholder(x)], ph)
+    # every occurrence of every form in one scan (a trie walked from each position, so thousands of secrets cost no more than a few), then longest first: an occurrence that overlaps a taken one is dropped
+    root = {}
+    for f in forms:
+        node = root
+        for c in f:
+            node = node.setdefault(c, {})
+        node[""] = f
+    spans = []
+    n = len(s)
+    get = root.get
+    for i in range(n):
+        node = get(s[i])
+        if node is None:
+            continue
+        j = i + 1
+        while True:
+            f = node.get("")
+            if f is not None and (len(f) >= 6 or not ((i > 0 and s[i - 1].isalnum() and s[i - 1].isascii()) or (j < n and s[j].isalnum() and s[j].isascii()))):
+                spans.append((i, j, f))
+            if j >= n:
+                break
+            node = node.get(s[j])
+            if node is None:
+                break
+            j += 1
+    if not spans:
+        return s
+    spans.sort(key=lambda t: (t[0] - t[1], t[0]))
+    taken = bytearray(len(s))
+    keep = []
+    for i, j, f in spans:
+        if taken.find(1, i, j) < 0:
+            taken[i:j] = b"\1" * (j - i)
+            keep.append((i, j, f))
+    keep.sort()
+    out, pos = [], 0
+    for i, j, f in keep:
+        out.append(s[pos:i])
+        out.append(ph(forms[f]))
+        pos = j
+    out.append(s[pos:])
+    return "".join(out)
 
 
 def load_or_create_key(path):
@@ -628,7 +754,7 @@ class Rec:
             argv = [os.fsdecode(a) for a in argv] if not isinstance(argv, (str, bytes)) else [os.fsdecode(argv)]
         except TypeError:
             argv = [str(argv)]
-        self.children.append({"argv": [self.masker.text(a) for a in argv], "cwd": os.fsdecode(args[2]) if isinstance(args[2], (str, bytes, os.PathLike)) else None, "output": "none"})
+        self.children.append({"argv": self.masker.argv(argv), "cwd": os.fsdecode(args[2]) if isinstance(args[2], (str, bytes, os.PathLike)) else None, "output": "none"})
         self.flags2["partialIO"] = True
 
     def on_system(self, args):
@@ -714,7 +840,7 @@ class Rec:
                 if os.environ.get(k) != v:
                     delta[os.fsdecode(k)] = self.masker.env_value(os.fsdecode(k), os.fsdecode(v))
         stdin = kwargs.get("input")
-        e = {"argv": [self.masker.text(a) for a in argv], "cwd": os.fsdecode(kwargs["cwd"]) if kwargs.get("cwd") is not None else None,
+        e = {"argv": self.masker.argv(argv), "cwd": os.fsdecode(kwargs["cwd"]) if kwargs.get("cwd") is not None else None,
              "envDelta": delta, "stdin": self._blob_of(stdin) if stdin is not None else None}
         captured = bool(kwargs.get("capture_output")) or (kwargs.get("stdout") is not None and kwargs.get("stdout") != -3) or kwargs.get("stderr") is not None
         if not captured:
@@ -965,7 +1091,7 @@ def build_record(rec, exit_code, started, t_run, extra_stderr=b"", envelope=Fals
         "v": FORMAT_VERSION, "module": rec.module, "scriptHash": script_hash(rec.script), "entry": rec.entry,
         "flags": {n: getattr(sys.flags, n, None) for n in ("debug", "inspect", "interactive", "optimize", "dont_write_bytecode", "no_user_site", "no_site", "ignore_environment", "verbose", "bytes_warning", "quiet", "isolated", "dev_mode", "utf8_mode", "safe_path")},
         "python": sys.version.split()[0], "os": sys.platform,
-        "argv": [rec.masker.text(a) for a in rec.args], "stdin": stdin, "env": env_record(rec), "cwd": cwd,
+        "argv": rec.masker.argv(rec.args), "stdin": stdin, "env": env_record(rec), "cwd": cwd,
         "roots": {"home": os.path.expanduser("~"), "agentDir": os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(rec.dir)))), "cwd": cwd, "repoTop": top, "tmp": tmp},
         "clock": now_iso(started), "reads": [] if envelope else rec.reads, "lists": [] if envelope else rec.lists,
         "children": [] if envelope else rec.children, "effects": [] if envelope else rec.effects,

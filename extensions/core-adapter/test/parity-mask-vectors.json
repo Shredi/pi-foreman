@@ -120,6 +120,18 @@
   {
    "input": "curl -Xu user:pass https://x.example/a",
    "masked": "curl -Xu user:[M] https://x.example/a"
+  },
+  {
+   "input": "export DB_PASSWORD=\"zeb\\\\ra7\"",
+   "masked": "export DB_PASSWORD=[M]"
+  },
+  {
+   "input": "curl -u \"bob:zeb\\\\ra8\" http://x",
+   "masked": "curl -u \"bob:[M]\" http://x"
+  },
+  {
+   "input": "mysql --password \"zeb\\\\ra9\"",
+   "masked": "mysql --password [M]"
   }
  ]
 }
