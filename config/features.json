@@ -780,7 +780,7 @@
       "keys": [],
       "commands": ["foreman parity", "foreman parity record on|off|status"],
       "switch": null,
-      "state": "off",
+      "state": "opt-in",
       "enable": "foreman parity record on"
     },
     {
