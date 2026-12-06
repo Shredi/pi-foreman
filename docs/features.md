@@ -259,8 +259,6 @@ Switch: `providers.*.roles.*.strong` is set.
 | `ladder.childMaxTurns` | `60` | not in project/session (the ladder and the child rank policy come from the user or overlay config) |
 | `ladder.strongOnRevision` | `true` | tighten-only (only false is accepted) |
 | `ladder.sizing.enabled` | `true` | not in project/session (the launch sizing rules come from the user or overlay config) |
-| `ladder.sizing.largeFileLines` | `1500` | not in project/session (the launch sizing rules come from the user or overlay config) |
-| `ladder.sizing.maxModules` | `2` | not in project/session (the launch sizing rules come from the user or overlay config) |
 | `ladder.sizing.strongRisks` | `["guard", "permission", "parser", "concurrency", "security"]` | not in project/session (the launch sizing rules come from the user or overlay config) |
 | `ladder.sizing.topRisks` | `["design"]` | not in project/session (the launch sizing rules come from the user or overlay config) |
 | `ladder.sizing.topRung` | `null` | not in project/session (the launch sizing rules come from the user or overlay config) |
@@ -407,12 +405,8 @@ No config key.
 |---|---|---|
 | `ceremony.default` | `"standard"` | tighten-only (raise only: trivial < standard < heavy) |
 | `ceremony.heavySignals` | `["delete", "migration", "safety", "auth", "ci", "release", "public-api"]` | tighten-only (entries are added, never removed) |
-| `ceremony.heavyFileCount` | `8` | tighten-only (lower only, minimum 1) |
 | `ceremony.overrides` | `{}` | any layer |
 | `ceremony.requireTriage` | `true` | tighten-only (only true is accepted) |
-| `ceremony.trivialBound.files` | `2` | tighten-only (lower only) |
-| `ceremony.trivialBound.lines` | `40` | tighten-only (lower only) |
-| `ceremony.trivialBound.newFiles` | `0` | tighten-only (lower only) |
 | `ceremony.required.trivial` | `["builder"]` | tighten-only (entries are added, never removed) |
 | `ceremony.required.standard` | `["builder", "reviewer"]` | tighten-only (entries are added, never removed) |
 | `ceremony.required.heavy` | `["builder", "reviewer"]` | tighten-only (entries are added, never removed) |
@@ -422,7 +416,6 @@ No config key.
 | `ceremony.ledgerHelper` | `"tool"` | tighten-only (toward off; tightest first: off, bash, tool) |
 | `ceremony.reviewPerRevision` | `true` | tighten-only (only true is accepted) |
 | `ceremony.budgetUsd` | `null` | tighten-only (lower only, minimum 0.01) |
-| `ceremony.heavyThreshold` | `"strict"` | tighten-only (toward eee843d; tightest first: eee843d, strict) |
 
 ### read-budgets
 
