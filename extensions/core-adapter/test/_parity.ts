@@ -347,6 +347,12 @@ export interface Sandbox {
   remove(): void;
 }
 
+/** A record path with `..` segments resolved lexically, by its own spelling (drive letter or backslash: win32, else posix). Other paths stay as spelled. */
+function resolveDots(p: string): string {
+  if (!/(^|[\\/])\.\.([\\/]|$)/.test(p)) return p;
+  return winForm(p) || p.includes("\\") ? path.win32.normalize(p) : path.posix.normalize(p);
+}
+
 function relUnder(root: string, p: string): string | null {
   const r = keyOf(root);
   const q = keyOf(p);
@@ -409,7 +415,8 @@ export function buildSandbox(record: ParityRecord): Sandbox {
   for (const p of placed) fs.mkdirSync(p.sb, { recursive: true });
   const roots = target as unknown as RecordRoots;
   const byLength = [...placed].sort((a, b) => keyOf(b.rec).length - keyOf(a.rec).length);
-  const mapPath = (p: string): string => {
+  const mapPath = (raw: string): string => {
+    const p = resolveDots(raw);
     for (const r of byLength) {
       const rel = relUnder(r.rec, p);
       if (rel !== null) return rel === "" ? r.sb : path.join(r.sb, ...rel.split("/"));
@@ -417,7 +424,7 @@ export function buildSandbox(record: ParityRecord): Sandbox {
     return path.join(dir, "other", ...fwd(p).replace(/^([A-Za-z]):/, "$1").split("/").filter(Boolean));
   };
   const mapIn = (text: string): string => mapRootText(text, placed);
-  const inRoots = (p: string): boolean => byLength.some((r) => relUnder(r.rec, p) !== null);
+  const inRoots = (p: string): boolean => byLength.some((r) => relUnder(r.rec, resolveDots(p)) !== null);
   const outside = [...new Set([...record.reads.map((r) => r.path), ...record.lists.map((l) => l.dir)].filter((p) => !inRoots(p)))];
   const dirPaths = new Set<string>();
   for (const l of record.lists) dirPaths.add(keyOf(l.dir));
@@ -547,6 +554,8 @@ export interface Replay {
 }
 
 export interface ReplayOptions {
+  /** Maps the text of a recorded child answer (stdout, stderr) into the sandbox; a binary answer stays as recorded. Without it answers are returned as recorded. */
+  mapOut?: (text: string) => string;
   /** Normaliser of the record's roots. */
   recordNorm: Normaliser;
   /** Normaliser of the sandbox roots (what the port passes). */
@@ -591,10 +600,11 @@ export function replaySpawner(children: readonly RecordedChild[], o: ReplayOptio
     if (!rec) return stop(k);
     const want: ChildCall = { argv: rec.argv, cwd: rec.cwd, stdin: blobText(rec.stdin), env: rec.env };
     if (canonCall(call, o.sandboxNorm) !== canonCall(want, o.recordNorm)) return stop(k);
+    const answer = (b: Blob): string => (o.mapOut && rawOfBlob(b) === undefined ? o.mapOut(blobText(b)) : blobText(b));
     return {
       code: rec.exit,
-      stdout: rec.output === "none" ? "" : blobText(rec.stdout),
-      stderr: rec.output === "none" ? "" : blobText(rec.stderr),
+      stdout: rec.output === "none" ? "" : answer(rec.stdout),
+      stderr: rec.output === "none" ? "" : answer(rec.stderr),
       timedOut: false,
     };
   };
@@ -836,7 +846,7 @@ export async function runPortOnRecord(main: PortMain, record: ParityRecord): Pro
   const cwd = sandbox.mapPath(record.cwd);
   fs.mkdirSync(cwd, { recursive: true });
   const effects: Effect[] = [];
-  const replay = replaySpawner(record.children, { recordNorm: sandbox.recordNorm, sandboxNorm: sandbox.sandboxNorm, baseEnv: env, cwd });
+  const replay = replaySpawner(record.children, { recordNorm: sandbox.recordNorm, sandboxNorm: sandbox.sandboxNorm, baseEnv: env, cwd, mapOut: (t) => sandbox.mapIn(t) });
   const io: PortIo = {
     spawn: replay.spawn,
     fs: createFileRoot(sandbox.dir, { cwd, onEffect: (e) => effects.push(e) }),

@@ -977,3 +977,62 @@ describe("JSON-escaped roots (a Windows root inside JSON text)", () => {
     }
   });
 });
+
+describe("child answers map into the sandbox, `..` record paths resolve lexically", () => {
+  const gitTop = { argv: ["git", "rev-parse", "--show-toplevel"], cwd: "/REPO/work", stdin: "", env: {}, exit: 0, stdout: "/REPO\n", stderr: "" };
+  test("a child answer holding a record root reaches the port as the sandbox path", async () => {
+    const main: PortMain = async (_a, io) => {
+      const r = await io.spawn("git", ["rev-parse", "--show-toplevel"], { timeoutMs: 1, cwd: io.cwd });
+      return { exit: 0, stdout: `repo: ${r.stdout}`, stderr: "" };
+    };
+    const r = rec({ children: [gitTop], stdout: "repo: /REPO\n" });
+    const pr = await runPortOnRecord(main, r);
+    try {
+      assert.equal(judge({ record: r, sandbox: pr.sandbox, actual: pr.observed }).outcome, "equal");
+    } finally {
+      pr.sandbox.remove();
+    }
+  });
+  test("a port reads a file under the root a child answered with", async () => {
+    const main: PortMain = async (_a, io) => {
+      const r = await io.spawn("git", ["rev-parse", "--show-toplevel"], { timeoutMs: 1, cwd: io.cwd });
+      return { exit: 0, stdout: io.fs.readFile(`${r.stdout.trim()}/f.txt`).toString(), stderr: "" };
+    };
+    const r = rec({ reads: [{ path: "/REPO/f.txt", blob: "x" }], children: [gitTop], stdout: "x" });
+    const pr = await runPortOnRecord(main, r);
+    try {
+      assert.equal(judge({ record: r, sandbox: pr.sandbox, actual: pr.observed }).outcome, "equal");
+    } finally {
+      pr.sandbox.remove();
+    }
+  });
+  test("replaySpawner without mapOut returns the answer as recorded; a binary answer stays bytes", async () => {
+    const sb = buildSandbox(rec());
+    try {
+      const bin = { b64: Buffer.from([0xff, 0xfe, 0x2f]).toString("base64") };
+      const o = { recordNorm: sb.recordNorm, sandboxNorm: sb.sandboxNorm, baseEnv: {}, cwd: sb.roots.cwd };
+      const raw = replaySpawner([{ ...gitTop, stdout: bin }], o);
+      const a = await raw.spawn("git", ["rev-parse", "--show-toplevel"], { timeoutMs: 1, cwd: sb.roots.cwd });
+      const mapped = replaySpawner([gitTop], { ...o, mapOut: (t) => sb.mapIn(t) });
+      const b = await mapped.spawn("git", ["rev-parse", "--show-toplevel"], { timeoutMs: 1, cwd: sb.roots.cwd });
+      assert.equal(Buffer.from(a.stdout, "latin1").toString("hex"), "fffe2f");
+      assert.equal(b.stdout, `${sb.roots.repoTop}\n`);
+      const bm = replaySpawner([{ ...gitTop, stdout: bin }], { ...o, mapOut: (t) => sb.mapIn(t) });
+      assert.equal(Buffer.from((await bm.spawn("git", ["rev-parse", "--show-toplevel"], { timeoutMs: 1, cwd: sb.roots.cwd })).stdout, "latin1").toString("hex"), "fffe2f");
+    } finally {
+      sb.remove();
+    }
+  });
+  test("a record path with `..` resolves before it is placed", () => {
+    const sb = buildSandbox(rec({ reads: [{ path: "/REPO/../etc/x", blob: "e" }, { path: "/REPO/work/a/../b", blob: "b" }] }));
+    try {
+      assert.deepEqual(sb.outside, ["/REPO/../etc/x"]);
+      assert.equal(sb.mapPath("/REPO/../etc/x"), path.join(sb.dir, "other", "etc", "x"));
+      assert.equal(fs.readFileSync(path.join(sb.dir, "other", "etc", "x"), "utf8"), "e");
+      assert.equal(sb.mapPath("/REPO/work/a/../b"), path.join(sb.roots.cwd, "b"));
+      assert.equal(fs.readFileSync(path.join(sb.roots.cwd, "b"), "utf8"), "b");
+    } finally {
+      sb.remove();
+    }
+  });
+});
