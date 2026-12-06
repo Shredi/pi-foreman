@@ -1,0 +1,278 @@
+"""scripts/parity_hook.py record mode: a recorded run behaves like a direct run, and failures of the hook never reach the script."""
+import json
+import os
+import re
+import time
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+HOOK = ROOT / "scripts" / "parity_hook.py"
+FLAGS = ["-X", "utf8", "-E", "-s"]
+
+PROBE = (
+    "import sys, json\n"
+    "print(json.dumps({'argv': sys.argv, 'p0': sys.path[0] if sys.path else None, 'name': __name__, 'file': __file__}))\n"
+)
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.agent = Path(os.path.realpath(self.tmp.name)) / "agent"
+        self.parity = self.agent / "pi-foreman" / "state" / "parity"
+        self.work = Path(os.path.realpath(self.tmp.name)) / "work"
+        self.work.mkdir()
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith(("PI_", "PYTHON"))}
+        self.env["PI_FOREMAN_TEST_AGENT_DIR"] = str(self.agent)
+
+    def script(self, name, src, sub=""):
+        d = self.work / sub if sub else self.work
+        d.mkdir(parents=True, exist_ok=True)
+        p = d / name
+        p.write_text(src, encoding="utf-8")
+        return p
+
+    def direct(self, script, *args, flags=FLAGS, stdin=""):
+        return subprocess.run([sys.executable, *flags, str(script), *args], input=stdin, capture_output=True, text=True, env=self.env, cwd=self.work)
+
+    def hooked(self, script, *args, flags=FLAGS, stdin="", extra=(), env=None):
+        cmd = [sys.executable, *flags, str(HOOK), "record", "--dir", str(self.parity), "--entry", "adapter", *extra, "--", str(script), *args]
+        return subprocess.run(cmd, input=stdin, capture_output=True, text=True, env=env or self.env, cwd=self.work)
+
+    def on(self, until="2999-01-01"):
+        self.parity.mkdir(parents=True, exist_ok=True)
+        (self.parity / "record.on").write_text("until=%s\n" % until)
+
+    def records(self):
+        return sorted((self.parity / "corpus").rglob("*.json")) if (self.parity / "corpus").exists() else []
+
+    def errors(self):
+        p = self.parity / "hook-errors.log"
+        return [x for x in p.read_text().splitlines() if x] if p.exists() else []
+
+
+class DirectRunState(Base):
+    def run_both(self, script, flags=FLAGS):
+        a = json.loads(self.direct(script, "x", "--y", flags=flags).stdout)
+        b = json.loads(self.hooked(script, "x", "--y", flags=flags).stdout)
+        return a, b
+
+    def test_script_in_scripts_dir(self):
+        p = self.script("probe.py", PROBE, "scripts")
+        a, b = self.run_both(p)
+        self.assertEqual(a, b)
+        self.assertEqual(b["name"], "__main__")
+
+    def test_script_in_core_scripts_dir(self):
+        p = self.script("probe.py", PROBE, "core/scripts")
+        a, b = self.run_both(p)
+        self.assertEqual(a, b)
+
+    @unittest.skipIf(os.name == "nt", "symlinks need privileges on Windows")
+    def test_symlinked_script_path0_is_the_real_folder(self):
+        real = self.script("probe.py", PROBE, "real")
+        link_dir = self.work / "linked"
+        link_dir.mkdir()
+        link = link_dir / "probe.py"
+        link.symlink_to(real)
+        a = json.loads(self.direct(link, "x").stdout)
+        b = json.loads(self.hooked(link, "x").stdout)
+        self.assertEqual(a["p0"], b["p0"])
+        self.assertEqual(a["p0"], str(real.parent))
+
+    def test_isolated_and_safe_path_have_no_script_dir(self):
+        p = self.script("probe.py", PROBE, "scripts")
+        for flags in (["-I"], ["-P"]):
+            a, b = self.run_both(p, flags=flags)
+            self.assertEqual(a["p0"], b["p0"], flags)
+            self.assertNotEqual(b["p0"], str(p.parent), flags)
+
+
+class Record(Base):
+    def test_exit_code_stdout_stderr_unchanged(self):
+        p = self.script("s.py", "import sys\nprint('out')\nprint('err', file=sys.stderr)\nsys.exit(3)\n")
+        a, b = self.direct(p), self.hooked(p)
+        self.assertEqual((a.returncode, a.stdout, a.stderr), (b.returncode, b.stdout, b.stderr))
+
+    def test_record_written_when_on_and_no_error(self):
+        self.on()
+        p = self.script("s.py", "print('hi')\n")
+        r = self.hooked(p)
+        self.assertEqual(r.stdout, "hi\n")
+        self.assertEqual(len(self.records()), 1)
+        self.assertEqual(self.errors(), [])
+        if os.name != "nt":
+            self.assertEqual((self.parity / "corpus").stat().st_mode & 0o777, 0o700)
+
+    def test_expired_switch_records_nothing(self):
+        self.on("2000-01-01")
+        p = self.script("s.py", "print('hi')\n")
+        self.assertEqual(self.hooked(p).stdout, "hi\n")
+        self.assertEqual(self.records(), [])
+
+    def test_missing_switch_records_nothing(self):
+        p = self.script("s.py", "print('hi')\n")
+        self.assertEqual(self.hooked(p).stdout, "hi\n")
+        self.assertEqual(self.records(), [])
+
+    def test_traceback_matches_direct_run_after_trimming(self):
+        p = self.script("s.py", "def f():\n    raise ValueError('boom')\nf()\n")
+        a, b = self.direct(p), self.hooked(p)
+        self.assertEqual(a.returncode, b.returncode)
+        self.assertEqual(a.stderr, b.stderr)
+
+    def test_audit_event_names_and_order(self):
+        self.on()
+        w = self.work
+        src = (
+            "import os, shutil\n"
+            "open(%r, 'w').write('x')\n"
+            "os.listdir(%r)\n"
+            "os.rename(%r, %r)\n"
+            "os.remove(%r)\n"
+            "os.mkdir(%r)\n"
+            "os.rmdir(%r)\n"
+        ) % (str(w / "f"), str(w), str(w / "f"), str(w / "g"), str(w / "g"), str(w / "m"), str(w / "m"))
+        self.hooked(self.script("s.py", src))
+        rec = json.loads(self.records()[0].read_text())
+        self.assertEqual([e["op"] for e in rec["effects"]], ["write", "rename", "remove", "mkdir", "rmdir"])
+        self.assertEqual(len(rec["lists"]), 1)  # the script's listing only, not the import system's
+
+    def test_masking_of_secrets_in_the_record(self):
+        self.on()
+        p = self.script("s.py", "print('token ghp_' + 'a' * 36)\n")
+        self.hooked(p)
+        text = self.records()[0].read_text()
+        self.assertNotIn("ghp_" + "a" * 36, text)
+
+    def test_never_inside_a_git_tree(self):
+        (self.agent / ".git").mkdir(parents=True)
+        self.on()
+        p = self.script("s.py", "print('hi')\n")
+        self.assertEqual(self.hooked(p).stdout, "hi\n")
+        self.assertEqual(self.records(), [])
+
+
+class Masking(unittest.TestCase):
+    def setUp(self):
+        sys.path.insert(0, str(ROOT / "scripts"))
+        self.addCleanup(sys.path.remove, str(ROOT / "scripts"))
+        import parity_hook
+        self.h = parity_hook
+
+    def test_shared_vectors(self):
+        table = json.loads((ROOT / "extensions" / "core-adapter" / "test" / "parity-mask-vectors.json").read_text(encoding="utf-8"))
+        m = self.h.Masker(key=b"k" * 32)
+        for v in table["vectors"]:
+            got = re.sub("\u00abmasked:[0-9a-f]{16}\u00bb", "[M]", m.text(v["input"]))
+            self.assertEqual(got, v["masked"], v["input"])
+
+    def test_placeholder_is_keyed_and_stable(self):
+        a = self.h.Masker(key=b"a" * 32).text("password=hunter2hunter2")
+        b = self.h.Masker(key=b"a" * 32).text("password=hunter2hunter2")
+        c = self.h.Masker(key=b"b" * 32).text("password=hunter2hunter2")
+        self.assertEqual(a, b)
+        self.assertNotEqual(a, c)
+
+    def test_safe_ops_rules(self):
+        m = self.h.Masker(key=b"k" * 32)
+        self.assertNotIn("ghp_", m.text("x ghp_" + "a" * 30))
+        self.assertNotIn("AKIA", m.text("AKIA" + "A" * 16))
+
+    def test_userinfo_pattern_grows_linearly(self):
+        m = self.h.Masker(key=b"k" * 32)
+        def t(n):
+            s = "http://" + "a" * n
+            t0 = time.perf_counter()
+            m.text(s)
+            return time.perf_counter() - t0
+        t(1000)
+        small, big = min(t(64_000) for _ in range(3)), min(t(256_000) for _ in range(3))
+        self.assertLess(big / max(small, 1e-6), 12)  # 4x the input: linear is about 4, quadratic about 16
+
+    def test_whitespace_class_is_the_js_one(self):
+        m = self.h.Masker(key=b"k" * 32)
+        self.assertEqual(m.text("https://\u00a0user:pw@host/"), "https://\u00a0user:pw@host/")
+
+
+class Failure(Base):
+    def check_fault(self, kind):
+        self.on()
+        p = self.script("s.py", "import sys\nopen('made.txt','w').write('x')\nprint('out')\nprint('err', file=sys.stderr)\nsys.exit(4)\n")
+        plain = self.direct(p)
+        (self.work / "made.txt").unlink()
+        env = dict(self.env, PI_FOREMAN_PARITY_TEST_FAULT=kind)
+        r = self.hooked(p, env=env)
+        self.assertEqual((plain.returncode, plain.stdout, plain.stderr), (r.returncode, r.stdout, r.stderr))
+        self.assertEqual((self.work / "made.txt").read_text(), "x")
+        self.assertEqual(len(self.errors()), 1, self.errors())
+
+    def test_audit_callback_fault(self):
+        self.check_fault("audit")
+
+    def test_tee_fault(self):
+        self.check_fault("tee")
+
+    def test_post_run_write_fault(self):
+        self.check_fault("write")
+
+    def test_time_limit_exceeded_stops_recording_and_logs_once(self):
+        self.on()
+        p = self.script("s.py", "open('a','w').write('1')\nopen('b','w').write('2')\nprint('ok')\n")
+        env = dict(self.env, PI_FOREMAN_PARITY_TEST_SLEEP_MS="300")
+        r = self.hooked(p, env=env)
+        self.assertEqual((r.returncode, r.stdout), (0, "ok\n"))
+        self.assertEqual(len(self.errors()), 1, self.errors())
+
+    def test_slow_injection_ignored_outside_test_agent_dir(self):
+        self.on()
+        p = self.script("s.py", "print('ok')\n")
+        env = {k: v for k, v in self.env.items() if k != "PI_FOREMAN_TEST_AGENT_DIR"}
+        env.update(PI_FOREMAN_PARITY_TEST_SLEEP_MS="300", PI_FOREMAN_PARITY_TEST_FAULT="audit")
+        self.assertEqual(self.hooked(p, env=env).stdout, "ok\n")
+        self.assertEqual(self.errors(), [])
+
+
+class Modes(Base):
+    def test_detached_keeps_envelope_only(self):
+        self.on()
+        p = self.script("s.py", "print('hi')\n")
+        self.hooked(p, extra=["--detached"])
+        rec = json.loads(self.records()[0].read_text())
+        self.assertTrue(rec["flags2"]["detached"])
+        self.assertIsNone(rec["exit"])
+        self.assertIsNone(rec["stdout"])
+
+    def test_network_connect_marks_envelope(self):
+        self.on()
+        p = self.script("s.py", "import socket\ntry:\n    socket.create_connection(('127.0.0.1', 9), timeout=1)\nexcept OSError:\n    pass\n")
+        self.hooked(p)
+        self.assertTrue(json.loads(self.records()[0].read_text())["flags2"]["network"])
+
+    def test_secret_path_file_is_hashed_not_stored(self):
+        self.on()
+        key = self.work / ".ssh"
+        key.mkdir()
+        (key / "id_rsa").write_text("PRIVATE-KEY-BODY")
+        p = self.script("s.py", "print(open(%r).read()[:3])\n" % str(key / "id_rsa"))
+        self.hooked(p)
+        blobs = list((self.parity / "blobs").rglob("*")) if (self.parity / "blobs").exists() else []
+        self.assertFalse(any("PRIVATE-KEY-BODY" in b.read_text(errors="ignore") for b in blobs if b.is_file()))
+        self.assertNotIn("PRIVATE-KEY-BODY", self.records()[0].read_text())
+
+    def test_cover_mode_records_lines(self):
+        out = self.work / "cov"
+        p = self.script("s.py", "x = 1\nprint(x)\n")
+        r = subprocess.run([sys.executable, *FLAGS, str(HOOK), "cover", "--out", str(out), "--", str(p)], capture_output=True, text=True, env=self.env, cwd=self.work)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout, "1\n")
+        self.assertTrue(out.exists() and any(out.iterdir()))
+
+
+if __name__ == "__main__":
+    unittest.main()

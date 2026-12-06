@@ -1,0 +1,113 @@
+{
+ "note": "Shared by parity-mask-drift.test.ts (trace.ts redactCommand) and tests/test_parity_hook.py (scripts/parity_hook.py Masker). A masked span is written [M].",
+ "vectors": [
+  {
+   "input": "curl -H 'Authorization: Bearer abcdefghijklmnop1234' https://x.example/a",
+   "masked": "curl -H 'Authorization: [M]' https://x.example/a"
+  },
+  {
+   "input": "Authorization: Basic dXNlcjpwYXNzd29yZA==",
+   "masked": "Authorization: [M]"
+  },
+  {
+   "input": "export API_TOKEN=s3cr3tvalue123 && run",
+   "masked": "export API_TOKEN=[M] && run"
+  },
+  {
+   "input": "password: hunter2hunter2",
+   "masked": "password: [M]"
+  },
+  {
+   "input": "git clone https://user:pw@example.com/repo.git",
+   "masked": "git clone https://[M]@example.com/repo.git"
+  },
+  {
+   "input": "git clone https://user:pw@example.com/a@b",
+   "masked": "git clone https://[M]@example.com/a@b"
+  },
+  {
+   "input": "ssh://bob@host/x",
+   "masked": "ssh://[M]@host/x"
+  },
+  {
+   "input": "key AKIAABCDEFGHIJKLMNOP end",
+   "masked": "key [M] end"
+  },
+  {
+   "input": "x AKIAABCDEFGHIJKLMNOPQ end",
+   "masked": "x [M] end"
+  },
+  {
+   "input": "AIzaSyA1234567890abcdefghijklmnopqrstuv",
+   "masked": "[M]"
+  },
+  {
+   "input": "ghp_abcdefghijklmnopqrstuvwxyz0123456789",
+   "masked": "[M]"
+  },
+  {
+   "input": "token npm_abcdefghijklmnopqrstuvwxyz012345",
+   "masked": "token [M]"
+  },
+  {
+   "input": "glpat-abcdefghij0123456789",
+   "masked": "[M]"
+  },
+  {
+   "input": "sk-ant-api03-abcdefghijklmnopqrstuvwx",
+   "masked": "[M]"
+  },
+  {
+   "input": "xoxb-abcdefghijklmnopqrstuvwx",
+   "masked": "[M]"
+  },
+  {
+   "input": "hex 0123456789abcdef0123456789abcdef0123",
+   "masked": "hex [M]"
+  },
+  {
+   "input": "b64 QUJDREVGR0hJSktMTU5PUFFSU1RVVldY",
+   "masked": "b64 [M]"
+  },
+  {
+   "input": "padding xxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "masked": "padding xxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+  },
+  {
+   "input": "plain text with nothing secret: a=b c=d",
+   "masked": "plain text with nothing secret: [M] c=d"
+  },
+  {
+   "input": "secret=abc;next",
+   "masked": "secret=[M];next"
+  },
+  {
+   "input": "api_key = \"quoted value here\"",
+   "masked": "api_key = [M]"
+  },
+  {
+   "input": "url https://a.example/p?token=abcdef123456&x=1",
+   "masked": "url https://a.example/p?token=[M]&x=1"
+  },
+  {
+   "input": "nbsp password=abc123def456",
+   "masked": "nbsp password=[M]"
+  },
+  {
+   "input": "JSON {\"password\":\"abc12345\"}",
+   "masked": "JSON {\"password\":\"abc12345\"}"
+  },
+  {
+   "input": "mixed ghp_abcdefghijklmnopqrstuvwxyz0123456789 and AKIAABCDEFGHIJKLMNOP",
+   "masked": "mixed [M] and [M]"
+  },
+  {
+   "input": "https:// user:pw@host/",
+   "masked": "https:// user:pw@host/"
+  },
+  {
+   "input": "unicode éè password=éabcdef123",
+   "masked": "unicode éè password=[M]"
+  }
+ ]
+}
