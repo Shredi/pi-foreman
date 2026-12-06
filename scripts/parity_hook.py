@@ -104,7 +104,7 @@ def redact_with(text, file_text, ph):
     if "://" in low:
         # fixed-width lookbehind of the variable-length trace.ts rule: one scheme character before `://` is enough, no length limit on the userinfo
         out = _cached("userinfo", "(?<=[a-z0-9+.-]://)[^" + _WS + "/@'\"]+@", I).sub(lambda m: ph(m.group(0)[:-1]) + "@", out)
-    if "-u" in low or "--" in low:
+    if "-" in low:  # the flag is `-` plus up to 8 letters plus u/U (`-vu`, `-sU`, `-Xu`) or `--user`: the only literal every form shares is the dash
         # curl/wget `-u`/`-U`/`-vu user:pass` (quoted or not), `--user[=]`, `--proxy-user[=]`
         lead = "(?:^|[" + _WS + ";|&(])"
         ws8 = _S + "{0,8}"
@@ -291,6 +291,16 @@ class Budget(Exception):
     pass
 
 
+def inside_dir(path, root):
+    """True when `path` is `root` or lies below it (a path-component check, not a string prefix)."""
+    if not root:
+        return False
+    try:
+        return os.path.commonpath([os.path.abspath(path), os.path.abspath(root)]) == os.path.abspath(root)
+    except ValueError:
+        return False
+
+
 class Rec:
     def __init__(self, parity_dir, entry, detached, script, args):
         import time
@@ -322,7 +332,7 @@ class Rec:
         self.secret_paths = None
         self.env_secret_paths = set()
         self.prefixes = None
-        self.test_agent = bool(os.environ.get("PI_FOREMAN_TEST_AGENT_DIR")) and os.path.abspath(parity_dir).startswith(os.path.abspath(os.environ["PI_FOREMAN_TEST_AGENT_DIR"]))
+        self.test_agent = inside_dir(parity_dir, os.environ.get("PI_FOREMAN_TEST_AGENT_DIR"))
         self.fault_injection = os.environ.get("PI_FOREMAN_PARITY_TEST_FAULT") if self.test_agent else None
         self.sleep_ms = 0
         if self.test_agent:
@@ -930,7 +940,7 @@ def write_record(rec, record):
         keyed = [r["module"], r["scriptHash"], r["argv"], r["stdin"], r["env"], [(x.get("path"), x.get("blob") or x.get("hash") or ("absent" if x.get("absent") else x.get("size"))) for x in r["reads"]]]
         return _sha256(json.dumps(keyed, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
-    envelope = over_total
+    envelope = over_total or bool(rec.flags2["network"])  # a network connect keeps the envelope only
     if not envelope:
         total = sum(len(v) for v in blobs.values()) + len(json.dumps(record, separators=(",", ":")))
         if total > RECORD_CAP:

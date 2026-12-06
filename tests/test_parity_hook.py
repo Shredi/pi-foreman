@@ -172,6 +172,12 @@ class Masking(unittest.TestCase):
             got = re.sub("\u00abmasked:[0-9a-f]{16}\u00bb", "[M]", m.text(v["input"]))
             self.assertEqual(got, v["masked"], v["input"])
 
+    def test_override_root_is_a_path_containment_check(self):
+        self.assertTrue(self.h.inside_dir("/a/b/c", "/a/b"))
+        self.assertTrue(self.h.inside_dir("/a/b", "/a/b"))
+        self.assertFalse(self.h.inside_dir("/a/bc/d", "/a/b"))
+        self.assertFalse(self.h.inside_dir("/a/b", ""))
+
     def test_placeholder_is_keyed_and_stable(self):
         a = self.h.Masker(key=b"a" * 32).text("password=hunter2hunter2")
         b = self.h.Masker(key=b"a" * 32).text("password=hunter2hunter2")
@@ -228,6 +234,40 @@ class Caps(Base):
         self.assertIsNone(rec["stdout"])
         self.assertEqual(rec["effects"], [])
         self.assertTrue(rec["flags2"]["capped"])
+
+    def test_size_check_runs_before_a_file_is_read(self):
+        # a file above the hash limit is never opened by the hook: size only
+        big = self.work / "big.bin"
+        with open(big, "wb") as f:
+            f.truncate(5 * 1024 * 1024)
+        self.on()
+        p = self.script("s.py", "f = open(%r, 'rb')\nf.close()\nprint('ok')\n" % str(big))
+        self.assertEqual(self.hooked(p).stdout, "ok\n")
+        reads = [x for x in json.loads(self.records()[0].read_text(encoding="utf-8"))["reads"] if x.get("path") == str(big)]
+        self.assertEqual(len(reads), 1)
+        self.assertTrue(reads[0]["capped"])
+        self.assertEqual(reads[0]["size"], 5 * 1024 * 1024)
+        self.assertNotIn("hash", reads[0])
+        self.assertNotIn("blob", reads[0])
+
+    def test_file_entry_does_not_open_a_file_over_the_hash_limit(self):
+        sys.path.insert(0, str(ROOT / "scripts"))
+        self.addCleanup(sys.path.remove, str(ROOT / "scripts"))
+        import builtins
+        import parity_hook
+        big = self.work / "big.bin"
+        with open(big, "wb") as f:
+            f.truncate(parity_hook.HASH_MAX + 1)
+        rec = parity_hook.Rec(str(self.parity), "adapter", False, str(self.work / "s.py"), [])
+        opened = []
+        real = builtins.open
+        builtins.open = lambda *a, **k: opened.append(a) or real(*a, **k)
+        try:
+            e = rec.file_entry(str(big))
+        finally:
+            builtins.open = real
+        self.assertEqual([a for a in opened if str(big) in map(str, a[:1])], [])
+        self.assertEqual(e, {"size": parity_hook.HASH_MAX + 1, "capped": True})
 
     def test_day_cap_stops_new_records(self):
         self.on()
@@ -310,7 +350,11 @@ class Modes(Base):
         self.on()
         p = self.script("s.py", "import socket\ntry:\n    socket.create_connection(('127.0.0.1', 9), timeout=1)\nexcept OSError:\n    pass\n")
         self.hooked(p)
-        self.assertTrue(json.loads(self.records()[0].read_text(encoding="utf-8"))["flags2"]["network"])
+        rec = json.loads(self.records()[0].read_text(encoding="utf-8"))
+        self.assertTrue(rec["flags2"]["network"])
+        self.assertIsNone(rec["stdout"])
+        self.assertIsNone(rec["stdin"])
+        self.assertEqual((rec["reads"], rec["lists"], rec["children"], rec["effects"]), ([], [], [], []))
 
     def test_secret_path_file_is_hashed_not_stored(self):
         self.on()

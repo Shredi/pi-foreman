@@ -168,7 +168,7 @@ jobs:
           $out = cmd /c "bin\ledger.cmd -f `"$led`" status"; Check 'ledger.cmd (py launcher fallback)' $out $LASTEXITCODE
   parity-cover:
     # Temporary (ts move, step N1): the whole Python suite runs under scripts/parity_hook.py cover mode (proof that the hook changes no behaviour) and
-    # the line coverage of the harness scripts is written to a folder. Linux only; no required-checks aggregate exists in this file.
+    # the line coverage of the harness scripts is written to a folder. Linux only; it is part of the `ci-ok` aggregate.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -404,7 +404,7 @@ jobs:
           java -cp "$RUNNER_TEMP/tla2tools.jar" tlc2.TLC -config PermissionFlow.cfg -workers auto -metadir "$RUNNER_TEMP/tlc-states-permission" PermissionFlow.tla
   ci-ok:
     # The one required check: passes only when every job it needs succeeded (a skipped or cancelled job fails it). A matrix job's result is the aggregate of its legs, so a failed, cancelled or skipped Windows or macOS shard fails ci-ok too.
-    needs: [test, test-macos, test-windows, replay, bench-smoke, fresh-install, review-gates-model]
+    needs: [test, test-macos, test-windows, replay, bench-smoke, fresh-install, review-gates-model, parity-cover]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5

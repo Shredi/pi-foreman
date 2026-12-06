@@ -108,6 +108,18 @@
   {
    "input": "unicode éè password=éabcdef123",
    "masked": "unicode éè password=[M]"
+  },
+  {
+   "input": "curl -vu user:pass https://x.example/a",
+   "masked": "curl -vu user:[M] https://x.example/a"
+  },
+  {
+   "input": "curl -sU user:pass https://x.example/a",
+   "masked": "curl -sU user:[M] https://x.example/a"
+  },
+  {
+   "input": "curl -Xu user:pass https://x.example/a",
+   "masked": "curl -Xu user:[M] https://x.example/a"
   }
  ]
 }

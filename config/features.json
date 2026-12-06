@@ -766,10 +766,22 @@
       "purpose": "Writes allowlisted trace records per session and child (no command lines or file contents); by default it follows the effective retro switch.",
       "doc": "docs/safety.md#further-safety-and-runtime-keys",
       "keys": ["trace"],
-      "commands": ["foreman parity", "foreman parity record on|off|status"],
+      "commands": [],
       "switch": null,
       "state": "on",
       "enable": ""
+    },
+    {
+      "id": "parity-recorder",
+      "area": "ops",
+      "title": "Parity recorder",
+      "purpose": "Temporary (ts move, step N1): records what each harness Python script reads, writes and prints, with secrets masked, into a private folder under the agent dir for later comparison against a TypeScript port. It is controlled by a switch file with an expiry date and does nothing until you turn it on; a failure of the recorder never changes the script's behaviour.",
+      "doc": "docs/recording.md",
+      "keys": [],
+      "commands": ["foreman parity", "foreman parity record on|off|status"],
+      "switch": null,
+      "state": "off",
+      "enable": "foreman parity record on"
     },
     {
       "id": "footer-ui",

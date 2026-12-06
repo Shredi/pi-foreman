@@ -1,4 +1,4 @@
-import { test } from "node:test";
+import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -11,7 +11,15 @@ function run(argv: string[], dir: string, now = new Date(2026, 11, 6, 12)) {
   let e = "";
   return main(argv, (s) => (o += s), (s) => (e += s), () => ({ agentDir: dir, now })).then((code) => ({ code, o, e }));
 }
-const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "parity-cli-"));
+const made: string[] = [];
+after(() => {
+  for (const d of made) fs.rmSync(d, { recursive: true, force: true });
+});
+const tmp = () => {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), "parity-cli-"));
+  made.push(d);
+  return d;
+};
 
 test("on writes until = today + 120 days by default, dirs 0700", async () => {
   const d = tmp();

@@ -1,4 +1,4 @@
-import { test } from "node:test";
+import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -14,8 +14,13 @@ import type { Spawner } from "../spawn.ts";
 const FLAGS = ["-X", "utf8", "-E", "-s"];
 const PKG = path.resolve(import.meta.dirname, "..", "..", "..");
 
+const made: string[] = [];
+after(() => {
+  for (const d of made) fs.rmSync(d, { recursive: true, force: true });
+});
 function agentDir(on: string | null): string {
   const d = fs.mkdtempSync(path.join(os.tmpdir(), "parity-routes-"));
+  made.push(d);
   if (on) {
     fs.mkdirSync(parityDir(d), { recursive: true });
     fs.writeFileSync(path.join(parityDir(d), "record.on"), `until=${on}\n`);
@@ -36,13 +41,15 @@ test("HOOK_PATH is the hook of this checkout", () => {
 test("switch off: argv byte-identical to before, nothing written", async () => {
   const d = agentDir(null);
   const before = snapshot(d);
-  assert.deepEqual(pythonArgv("/x/s.py", ["a", "-b"], { agentDir: d }), [...FLAGS, "/x/s.py", "a", "-b"]);
+  const xs = path.join("/x", "s.py");
+  assert.deepEqual(pythonArgv(xs, ["a", "-b"], { agentDir: d }), [...FLAGS, xs, "a", "-b"]);
   const { calls, spawner } = capture();
   await runGuard({ python: "py", coreDir: "/c", guard: "ledger_guard_write", payload: {}, env: {}, cwd: d, spawner, agentDir: d });
   assert.deepEqual(calls[0], [...FLAGS, path.join("/c", "scripts", "ledger_guard_write.py")]);
-  await runSafeOp({ python: "py", script: "/p/safe_ops.py", op: "move", args: {}, cwd: d, config: {}, spawner, env: {}, agentDir: d });
-  assert.deepEqual(calls[1], [...FLAGS, "/p/safe_ops.py"]);
-  assert.deepEqual(configCliArgs({ pkgRoot: "/p", agentDir: d, projectDir: "/q", trusted: false, provider: undefined, spawner, python: "py" } as never).slice(0, 5), [...FLAGS, "/p/scripts/foreman_config.py"].slice(0, 5));
+  const safeOps = path.join("/p", "safe_ops.py");
+  await runSafeOp({ python: "py", script: safeOps, op: "move", args: {}, cwd: d, config: {}, spawner, env: {}, agentDir: d });
+  assert.deepEqual(calls[1], [...FLAGS, safeOps]);
+  assert.deepEqual(configCliArgs({ pkgRoot: "/p", agentDir: d, projectDir: "/q", trusted: false, provider: undefined, spawner, python: "py" } as never).slice(0, 5), [...FLAGS, path.join("/p", "scripts", "foreman_config.py")].slice(0, 5));
   await remoteRunner({ python: "py", spawner, pkgRoot: "/p", agentDir: d })(["list"]);
   assert.deepEqual(calls[2], [...FLAGS, path.join("/p", "scripts", "foreman_session.py"), "--agent-dir", d, "list"]);
   assert.deepEqual(snapshot(d), before);
@@ -75,7 +82,19 @@ test("hook missing: today's argv and exactly one log line", () => {
   assert.match(lines[0]!, /hook missing/);
 });
 
-test("bin/ledger-run.mjs: argv unchanged with the switch off", async () => {
+test("bin/ledger-run.mjs: run argv byte-identical to before with the switch off", async () => {
   const { buildLedgerRun } = await import("../../../bin/ledger-run.mjs");
-  assert.equal(typeof buildLedgerRun, "function");
+  const d = agentDir(null);
+  const saved = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = d;
+  try {
+    const script = path.join("/p", "scripts", "ledger.py");
+    const plan = buildLedgerRun([script, "py", "--", "show", "x"], "snip");
+    assert.deepEqual(plan.run, { cmd: "py", args: [...FLAGS, script, "show", "x"] });
+    assert.deepEqual(plan.resolve.args, ["-I", "-c", "snip", path.dirname(script), "show", "x"]);
+    assert.deepEqual(snapshot(d), []);
+  } finally {
+    if (saved === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = saved;
+  }
 });

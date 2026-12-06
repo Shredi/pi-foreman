@@ -1,4 +1,4 @@
-import { test } from "node:test";
+import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -10,6 +10,15 @@ import { defaultSpawner } from "../spawn.ts";
 const PKG = path.resolve(import.meta.dirname, "..", "..", "..");
 const PY = process.env.PI_FOREMAN_PYTHON || "python3";
 const RUNS = 15;
+const made: string[] = [];
+after(() => {
+  for (const d of made) fs.rmSync(d, { recursive: true, force: true });
+});
+const tmp = (prefix: string): string => {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  made.push(d);
+  return d;
+};
 // Owner ruling: one hook file, no cache, so 30 ms median on Linux and macOS; Windows only logs the number.
 const LIMIT_MS = 30;
 
@@ -28,8 +37,8 @@ async function median(agentDir: string, env: Record<string, string>): Promise<nu
 const baseEnv = (agent: string): Record<string, string> => ({ ...(Object.fromEntries(Object.entries(process.env).filter((e): e is [string, string] => typeof e[1] === "string" && !e[0].startsWith("PYTHON"))) as Record<string, string>), PI_FOREMAN_TEST_AGENT_DIR: agent });
 
 test("recording adds at most 30 ms (median) to a guard call and writes a record", async () => {
-  const off = fs.mkdtempSync(path.join(os.tmpdir(), "parity-ovh-off-"));
-  const on = fs.mkdtempSync(path.join(os.tmpdir(), "parity-ovh-on-"));
+  const off = tmp("parity-ovh-off-");
+  const on = tmp("parity-ovh-on-");
   fs.mkdirSync(parityDir(on), { recursive: true, mode: 0o700 });
   fs.writeFileSync(path.join(parityDir(on), "record.on"), "until=2999-01-01\n");
   const plain = await median(off, baseEnv(off));
@@ -42,7 +51,7 @@ test("recording adds at most 30 ms (median) to a guard call and writes a record"
 });
 
 test("a slow write past the 200 ms limit never slows the script's answer by more than the limit and logs once", async () => {
-  const agent = fs.mkdtempSync(path.join(os.tmpdir(), "parity-ovh-slow-"));
+  const agent = tmp("parity-ovh-slow-");
   fs.mkdirSync(parityDir(agent), { recursive: true, mode: 0o700 });
   fs.writeFileSync(path.join(parityDir(agent), "record.on"), "until=2999-01-01\n");
   const env = { ...baseEnv(agent), PI_FOREMAN_PARITY_TEST_SLEEP_MS: "1000" };
