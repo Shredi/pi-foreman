@@ -1925,6 +1925,13 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     persistCeremonyState(s);
   }
 
+  /** A reviewer FAIL recorded into a review gate while the tier is trivial raises the tier to standard (foreman only; a `/ceremony` tier holds): a lowering, also one made while the run was active, is no way around a failed review. */
+  function raiseOnReviewFail(s: Session): void {
+    if (s.isChild || s.ceremony.tier !== "trivial" || s.ceremony.userTier) return;
+    setCeremony(s, escalate(s.ceremony, "standard", "auto", "review failed at trivial"));
+    s.trace?.emit({ event: "triage_escalated", from: "trivial", to: s.ceremony.tier, reason: "review_failed" });
+  }
+
   /** A high-stakes run ended with a verdict (not `FAIL INCOMPLETE`, which records nothing): it is recorded for its checkout (a FAIL also sets the review gate). No item mark, no normal review record. */
   function hsRunEnd(s: Session, runId: string, root: string, data: unknown, start: Parameters<typeof reviewedHeadVia>[0], trees: Parameters<typeof reviewedHeadVia>[1], treesWf?: Parameters<typeof reviewedHeadVia>[1]): void {
     const r = reviewResultsOfRun(s, runId, data).find((x) => x.verdict !== null || x.incomplete);
@@ -1942,7 +1949,10 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     }
     const failAt = Date.now();
     const key = s.hs.gateKeyOf(runId); // the checkout resolved at the launch; none known: every entry
-    if (verdict === "fail") s.reviewGates = gatesMarkStood(s.reviewGates, gatesVerdict(s.reviewGates, key ? [key] : null, ["fail"], failAt, runId));
+    if (verdict === "fail") {
+      s.reviewGates = gatesMarkStood(s.reviewGates, gatesVerdict(s.reviewGates, key ? [key] : null, ["fail"], failAt, runId));
+      raiseOnReviewFail(s);
+    }
     s.reviewSync = s.reviewSync.then(async () => {
       const dir = r.cwd ?? root;
       const h = await reviewedHeadVia(start, trees, dir, await headOf(dir));
@@ -3989,10 +3999,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           const roots = s.isChild ? null : (s.reviewRoots.get(runId) ?? null); // a launch whose checkout is unknown (or evicted) clears the session-wide entry only
           s.reviewGates = gatesVerdict(s.reviewGates, roots, verdicts, Date.now(), runId);
           // A reviewer FAIL recorded at trivial raises the tier to standard: a lowering (also one made while this run was active) is no way around a failed review.
-          if (!s.isChild && verdicts.includes("fail") && s.ceremony.tier === "trivial" && !s.ceremony.userTier) {
-            setCeremony(s, escalate(s.ceremony, "standard", "auto", "review failed at trivial"));
-            s.trace?.emit({ event: "triage_escalated", from: "trivial", to: s.ceremony.tier, reason: "review_failed" });
-          }
+          if (verdicts.includes("fail")) raiseOnReviewFail(s);
           const rejectedReason = s.isChild || reviewResults.length === 0 ? undefined : s.rejectedRecords.get(runId); // only a completed run: a failed run's stale record puts no note on an older entry
           if (rejectedReason !== undefined) {
             if (verdicts.length > 0) s.reviewGates = gatesRejected(s.reviewGates, roots, { runId, reason: rejectedReason });
@@ -7932,6 +7939,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     pi.registerTool({
       name: TRIAGE_TOOL,
       label: "Record the tier",
+      executionMode: "sequential", // a same-message launch and triage do not run concurrently
       // Bug fix (sizing): the `subagent` schema is upstream, so the foreman's tool description gets the sentence that places size/risk.
       prepareLoadout: (loadout: { declared: readonly { name: string; description?: string; parameters?: unknown }[] }) => {
         const sizingOn = [...sessions.values()].every((x) => sizingConfig(x.config.config).enabled);

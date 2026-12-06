@@ -2,6 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { world } from "./_r46world.ts";
+import { commitIn, end as hsEnd, launch as hsLaunch, settle as hsSettle, setup as hsSetup, traces, type Rig } from "./_hsrig.ts";
 
 type A = Awaited<ReturnType<ReturnType<typeof world>["adapter"]>>;
 const call = async (a: A, params: Record<string, unknown>) =>
@@ -97,4 +98,50 @@ test("adapter: a FAIL at standard without any lowering behaves as before (no esc
   await a.endRun(r0.id, "Overall verdict: FAIL");
   await new Promise((res) => setTimeout(res, 100));
   assert.ok(!(await w.traceEvents()).some((e) => e.event === "triage_escalated"));
+});
+
+// A high-stakes reviewer FAIL after a same-message lowering to trivial raises the tier (the finish needs a reviewer).
+const HS_FAIL = "1. FAIL src/x.ts:1 broken\nOverall verdict: FAIL";
+const hsTriage = async (a: Rig, params: Record<string, unknown>) =>
+  (await a.tool("foreman_triage")!.execute("tr", { reason: "probe", ...params }, undefined, undefined, a.ctx)) as { details: { decision?: string; tier?: string }; content: { text: string }[]; isError?: boolean };
+
+async function hsBase(t: Parameters<typeof setup>[0]) {
+  const { w, a } = await hsSetup(t, { noOwner: true });
+  await hsTriage(a, { tier: "standard" });
+  await a.writeLedger("# Ledger: x\nTier: standard\n\n- [ ] 1. item\n- [ ] V. verify\n");
+  commitIn(w.project, "src/a/x.ts");
+  const b = await hsLaunch(a, "builder", "build the widget");
+  assert.equal(b.blocked, null, String(b.blocked));
+  await hsEnd(a, b, "builder", "done");
+  await hsEnd(a, await hsLaunch(a, "reviewer", "[pre-pr] review the branch"), "reviewer", "Overall verdict: PASS");
+  return { w, a };
+}
+
+test("high-stakes control: a high-stakes FAIL at standard holds the finish", async (t) => {
+  const { a } = await hsBase(t);
+  const s = await hsLaunch(a, "reviewer", "[high-stakes] review the whole change");
+  assert.equal(s.blocked, null, String(s.blocked));
+  await hsEnd(a, s, "reviewer", HS_FAIL);
+  await a.writeLedger("# Ledger: x\nTier: standard\n\n- [x] 1. item\n- [x] V. verify\n");
+  const text = await hsSettle(a);
+  assert.notEqual(text, "", "the finish is refused after the high-stakes FAIL");
+});
+
+test("high-stakes: high-stakes launch and lowering in one message, then FAIL: the finish must still be refused", async (t) => {
+  const { w, a } = await hsBase(t);
+  const id = "hspar";
+  const task = "[high-stakes] review the whole change";
+  const input = { agent: "reviewer", task };
+  await a.fire("message_end", { message: { role: "assistant", content: [{ type: "toolCall", id, name: "subagent", arguments: input }, { type: "toolCall", id: "tr", name: "foreman_triage", arguments: { tier: "trivial", reason: "x", risk: [] } }] } });
+  const blocked = (await a.fire("tool_call", { toolName: "subagent", toolCallId: id, input })) as { block?: boolean; reason?: string } | undefined;
+  assert.equal(blocked?.block, undefined, String(blocked?.reason));
+  const low = await hsTriage(a, { tier: "trivial", risk: [] });
+  assert.equal(low.details.decision, "lowered", "the window exists (as in the builder's own probe A)");
+  await a.fire("tool_result", { toolName: "subagent", toolCallId: id, input, details: { runId: `run-${id}` }, content: [{ type: "text", text: "started" }], isError: false });
+  await hsEnd(a, { id, task }, "reviewer", HS_FAIL);
+  await new Promise((r) => setTimeout(r, 200));
+  assert.ok((await traces(w, "triage_escalated")).some((e) => e.reason === "review_failed" && e.from === "trivial" && e.to === "standard"));
+  await a.writeLedger("# Ledger: x\nTier: trivial\n\n- [x] 1. item\n");
+  const text = await hsSettle(a);
+  assert.notEqual(text, "", "I1: the finish is refused after the high-stakes FAIL");
 });
