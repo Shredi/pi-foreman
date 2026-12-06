@@ -31,7 +31,7 @@ export function isTriaged(c: CeremonyState): boolean {
 }
 
 /** Why `foreman_triage` refused a call (a trace and test key; a refused call changes nothing). */
-export type TriageRefusal = "risk_required" | "user_tier" | "below_floor" | "review_failed" | "checkpoint_pending";
+export type TriageRefusal = "risk_required" | "user_tier" | "below_floor" | "review_failed" | "review_running" | "checkpoint_pending";
 
 /** What the session knows that a lowering depends on: the review state and the checkpoint record (index.ts reads them, this module only decides). */
 export interface TriageFacts {
@@ -39,6 +39,8 @@ export interface TriageFacts {
   risk?: readonly string[];
   /** A checkout's last review is FAIL, or a `[review_loop]` stop stands. */
   reviewFailed: boolean;
+  /** A reviewer run launched by this session has not ended (its verdict may still be FAIL). Unset = false. */
+  reviewRunning?: boolean;
   /** `ok`: no checkpoint record, or an approved current plan version; `pending`: the owner was asked and has not approved (pending, revise, rejected); `changed`: approved, but the plan changed or is gone. */
   checkpoint: "ok" | "pending" | "changed";
 }
@@ -49,8 +51,9 @@ export interface TriageFacts {
  *   user_tier           the user set the tier with /ceremony: the foreman neither raises above it nor lowers it
  *   below_floor         the target is below the floor of a declared or earlier recorded risk tag (tierfloor.ts)
  *   review_failed       a lowering while the last review failed or a review-loop stop stands
+ *   review_running      a lowering while a reviewer run of this session is still active (its verdict is not in yet)
  *   checkpoint_pending  a lowering while the owner was asked to approve a plan and has not approved its current version
- * "Lowering" for the last two is a target below the current tier, the first triage from the default included: a lower tier is never a way around a check.
+ * "Lowering" for the last three is a target below the current tier, the first triage from the default included: a lower tier is never a way around a check.
  */
 export function foremanTriage(c: CeremonyState, tier: Tier, reason: string, f: TriageFacts = { reviewFailed: false, checkpoint: "ok" }): { state: CeremonyState; lowered: boolean } | { error: string; code: TriageRefusal } {
   const lower = RANK[tier] < RANK[c.tier];
@@ -69,6 +72,9 @@ export function foremanTriage(c: CeremonyState, tier: Tier, reason: string, f: T
   }
   if (lower && f.reviewFailed) {
     return fail("review_failed", `foreman_triage refused [review_failed]: the last review failed or a review-loop stop stands, so the tier stays ${c.tier} (a lower tier is no way around a failed review). Fix the findings and get a PASS, or ask the user.`);
+  }
+  if (lower && f.reviewRunning) {
+    return fail("review_running", `foreman_triage refused [review_running]: a reviewer run of this session is still active, so the tier stays ${c.tier} (a lower tier is no way around a review that may still fail). Wait for the reviewer's verdict, then triage again.`);
   }
   if (lower && f.checkpoint !== "ok") {
     return fail("checkpoint_pending", f.checkpoint === "pending"
