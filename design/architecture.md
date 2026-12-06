@@ -107,7 +107,7 @@
 | `foreman` | Picard | Triage, plan, ledger, delegate, integrate. Never trusts a child's request blindly. | Main session | All active tools + `subagent` | on |
 | `explorer` | Dora | Read-only search, briefs | Child, detached | `read, ls, grep, find, bash`, codemode | on |
 | `builder` | Bob | Implements one scoped change | Child, detached | `read, ls, grep, find, bash, edit, write` | off |
-| `reviewer` | Watson | Diff review against ledger items, plan review; loads the shipped `security-review` skill (`roles.reviewer.skills`) for security-relevant diffs | Child, detached | `read, ls, grep, find, bash, write` (write only into its scratch and output dirs), codemode | on |
+| `reviewer` | Watson | Diff review against ledger items, plan review; loads the shipped `security-review` skill (`roles.reviewer.skills`) for security-relevant diffs and `finding-logic-bugs` on high-stakes reviews | Child, detached | `read, ls, grep, find, bash, write` (write only into its scratch and output dirs), codemode | on |
 
 The foreman writes the heavy plan itself and commits after the reviewer PASS; security review is a skill of the one reviewer, not a role.
 

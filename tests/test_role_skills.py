@@ -67,7 +67,7 @@ class RoleSkillsConfig(unittest.TestCase):
         roles = json.loads((ROOT / "config" / "foreman.defaults.json").read_text(encoding="utf-8"))["roles"]
         self.assertTrue(roles)
         for role, entry in roles.items():
-            self.assertEqual(entry.get("skills"), ["security-review"] if role == "reviewer" else [], role)
+            self.assertEqual(entry.get("skills"), ["security-review", "finding-logic-bugs"] if role == "reviewer" else [], role)
 
     def test_project_and_session_layers_cannot_set_skills(self):
         res = self.load(proj={"roles": {"builder": {"skills": ["evil"]}}},
@@ -98,7 +98,7 @@ class RoleSkillsGenerated(unittest.TestCase):
     def test_block_has_skills_only_when_non_empty(self):
         out = fc.generate_subagents(self.cfg(["alpha"]))["subagents"]["agentOverrides"]
         self.assertEqual(out["builder"]["skills"], ["alpha"])
-        self.assertEqual(out["reviewer"]["skills"], ["security-review"])
+        self.assertEqual(out["reviewer"]["skills"], ["security-review", "finding-logic-bugs"])
         for role, entry in out.items():
             if role not in ("builder", "reviewer"):
                 self.assertNotIn("skills", entry, role)
@@ -107,7 +107,7 @@ class RoleSkillsGenerated(unittest.TestCase):
         out = fc.generate_subagents(self.cfg([]))["subagents"]
         for role, entry in out["agentOverrides"].items():
             if role == "reviewer":
-                self.assertEqual(entry["skills"], ["security-review"])
+                self.assertEqual(entry["skills"], ["security-review", "finding-logic-bugs"])
             else:
                 self.assertNotIn("skills", entry, role)
 

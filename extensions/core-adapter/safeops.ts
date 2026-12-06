@@ -4,6 +4,7 @@
 // unreadable output is a tool error, and nothing is done either.
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { asciiJson } from "./payload.ts";
+import { pythonArgv } from "./python.ts";
 import type { GitReadOp, PrOp } from "./gitpack.ts";
 import type { Spawner } from "./spawn.ts";
 
@@ -29,6 +30,8 @@ export interface RunSafeOpInput {
   env: Record<string, string>;
   spawner: Spawner;
   timeoutMs?: number;
+  /** Agent dir of the calling process (for the parity recorder switch); default: Pi's. Never the child env. */
+  agentDir?: string;
   /** Extra roots a `copy` source may sit under (the foreman's own handoff dirs); a top-level request key, never in `args`. */
   srcRoots?: string[];
   /** Extra roots a `copy` destination may sit under (a child's own scratch and kept out dir); a top-level request key, never in `args`. */
@@ -45,7 +48,7 @@ export interface RunSafeOpInput {
 export async function runSafeOp(input: RunSafeOpInput): Promise<SafeOpOutcome> {
   if (!input.python) return { kind: "error", message: "no Python >= 3.13 found; nothing was done. Set python.path or PI_FOREMAN_PYTHON and run /foreman doctor." };
   const timeoutMs = input.timeoutMs ?? SAFE_OP_TIMEOUT_MS;
-  const r = await input.spawner(input.python, ["-X", "utf8", "-E", "-s", input.script], {
+  const r = await input.spawner(input.python, pythonArgv(input.script, [], { agentDir: input.agentDir }), {
     input: asciiJson({ op: input.op, args: input.args, cwd: input.cwd, config: input.config ?? {}, ...(input.op === "copy" && input.srcRoots?.length ? { srcRoots: input.srcRoots } : {}), ...(input.op === "copy" && input.dstRoots?.length ? { dstRoots: input.dstRoots } : {}), ...((input.op === "pr_comments" || input.op === "pr_status" || input.op === "pr_checks") && input.repoless === true ? { repoless: true } : {}), ...(input.op === "worktree_remove" && input.verifiedMerged && input.verifiedBranch ? { verifiedMerged: input.verifiedMerged, verifiedBranch: input.verifiedBranch } : {}), ...(input.op === "worktree_remove" && input.workflowArchive ? { workflowArchive: input.workflowArchive } : {}) }),
     env: input.env,
     cwd: input.cwd,

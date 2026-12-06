@@ -22,7 +22,7 @@
     "session-foreman": { "tools": [], "skills": [], "codemode": true },
     "explorer": { "tools": ["read", "ls", "grep", "find", "bash", "foreman_report"], "skills": [], "denyTools": ["mcp__*"], "codemode": true, "launch": "detached", "timeoutMinutes": 20, "strongAbove": 200000 },
     "builder": { "tools": ["read", "ls", "grep", "find", "bash", "edit", "write", "foreman_report"], "searchable": ["foreman_move", "foreman_copy", "test_run"], "skills": [], "codemode": true, "launch": "detached", "timeoutMinutes": 60 },
-    "reviewer": { "tools": ["read", "ls", "grep", "find", "bash", "write", "foreman_copy", "foreman_report"], "searchable": ["test_run"], "skills": ["security-review"], "denyTools": ["mcp__*"], "codemode": true, "launch": "detached", "timeoutMinutes": 60, "childMaxTurns": 100 }
+    "reviewer": { "tools": ["read", "ls", "grep", "find", "bash", "write", "foreman_copy", "foreman_report"], "searchable": ["test_run"], "skills": ["security-review", "finding-logic-bugs"], "denyTools": ["mcp__*"], "codemode": true, "launch": "detached", "timeoutMinutes": 60, "childMaxTurns": 100 }
   },
   "providers": {},
   "fanout": { "max": 3 },

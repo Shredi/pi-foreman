@@ -65,7 +65,7 @@ and `foreman:ready`. There is no second handshake.
 
 | Point | How an overlay contributes |
 |---|---|
-| Roles | Role files in its package via `pi.subagents.agents`, listed in `roles.<id>.file`; `promptAppend` adds text to an existing role; `file` replaces its prompt. A role `skills` list replaces the default list (repeat `security-review` to keep it). Ids stay neutral. |
+| Roles | Role files in its package via `pi.subagents.agents`, listed in `roles.<id>.file`; `promptAppend` adds text to an existing role; `file` replaces its prompt. A role `skills` list replaces the default list (repeat `security-review` and `finding-logic-bugs` to keep them). Ids stay neutral. |
 | Providers and models | A `providers.<p>` block; the provider itself as a Pi extension (`registerProvider`); [presets](presets.md) resolve role models from its `ranks`; `providers.<p>.models` gives context windows and price tiers for models Pi's registry lacks (see [Models Pi does not list](#models-pi-does-not-list)) |
 | Display names | `displayNames` preset or per-id map |
 | Skills | `skills/` in the overlay package (Pi skills format) |

@@ -103,6 +103,7 @@ State is the fresh-install state with the package defaults: `on`, `off` (a switc
 | [steward](#steward) | retro | toggle | off | Opt-in. `/foreman steward on` makes one main session the steward of the repository's report list: it groups the reports, starts one read-only helper on the strongest ranked model (`model: "top"`) to check each group, writes a steward report with the review-round numbers and proposes rounds, one question per round; it never starts a round without the owner's yes. A watch wakes it when enough new reports arrived or the oldest waited too long. Without a steward the main session is shown the repeated open reports at its start. | `{"steward": {"enabled": true}}` | [retro](retro.md#steward) |
 | [close](#close) | sessions |  | on | Records what a session creates, prints a CLOSE report and removes its own worktrees and scratch only when every precondition passes. | on by default | [close](close.md#config) |
 | [trace](#trace) | ops | toggle | on | Writes allowlisted trace records per session and child (no command lines or file contents); by default it follows the effective retro switch. | on by default | [safety](safety.md#further-safety-and-runtime-keys) |
+| [parity-recorder](#parity-recorder) | ops |  | opt-in | Temporary (ts move, step N1): records what each harness Python script reads, writes and prints, with secrets masked, into a private folder under the agent dir for later comparison against a TypeScript port. It is controlled by a switch file with an expiry date and does nothing until you turn it on; a failure of the recorder never changes the script's behaviour. | `foreman parity record on` | [recording](recording.md) |
 | [footer-ui](#footer-ui) | ui | toggle | on | Shows tokens and list-price cost in the footer, and the glyph set, with `/foreman cost` for a summary. | on by default | [sessions](sessions.md#commands) |
 | [dialogs-cli](#dialogs-cli) | ui |  | on | The foreman-only `foreman_dialogs({trace?})` tool and `foreman dialogs <trace>` (`bin/foreman`, `.cmd`, `.ps1`) return the JSON of `/foreman dialogs --json` for this session's trace or a named trace file; read only. A session's own async run results join the read-only verbs. | on by default | [sessions](sessions.md#commands) |
 | [deferred-tools](#deferred-tools) | tools |  | on | Rarely used tools (the `fusion_*` family, `bg_delegate`, `bg_result`, `bg_kill`, some `foreman_*` and `pr_*` tools, the plan-mode tools outside plan mode) stay registered and callable but their declarations are left out of requests, which shrinks the cached prefix. The harness `tool_search` finds them (and Pi's own searchable tools and MCP tools): with codemode it prints the schema and the `tools.<name>()` call and leaves the declarations unchanged; without codemode the found tool is declared from the next request and stays declared for the session. `tools.deferred` is the list; `[]` turns it off. `foreman doctor` names patterns that match nothing and recommends `PI_BG_FEATURES=process` when the add-on's optional tools are registered. | on by default | [tools](tools.md) |
@@ -211,7 +212,7 @@ Switch: `providers` is non-empty.
 | `roles.<x>.tools` | `foreman`: `[]`, `session-foreman`: `[]`, `explorer`: `["read", "ls", "grep", "find", "bash", "foreman_report"]`, `builder`: `["read", "ls", "grep", "find", "bash", "edit", "write", "foreman_report"]`, ... (see `config/foreman.defaults.json`) | tighten-only (can only narrow the list) |
 | `roles.<x>.denyTools` | `explorer`: `["mcp__*"]`, `reviewer`: `["mcp__*"]` | any layer |
 | `roles.<x>.mcp` | unset | not in project/session (an MCP server runs a command: user or overlay config only) |
-| `roles.<x>.skills` | `foreman`: `[]`, `session-foreman`: `[]`, `explorer`: `[]`, `builder`: `[]`, `reviewer`: `["security-review"]` | not in project/session (the skills a role gets come from the user or overlay config) |
+| `roles.<x>.skills` | `foreman`: `[]`, `session-foreman`: `[]`, `explorer`: `[]`, `builder`: `[]`, `reviewer`: `["security-review", "finding-logic-bugs"]` | not in project/session (the skills a role gets come from the user or overlay config) |
 | `roles.<x>.launch` | `explorer`: `"detached"`, `builder`: `"detached"`, `reviewer`: `"detached"` | not in project/session (the launch mode comes from the user or overlay config) |
 | `roles.<x>.timeoutMinutes` | `explorer`: `20`, `builder`: `60`, `reviewer`: `60` | tighten-only (lower only, minimum 1) |
 | `ceremony.childTimeoutSeconds` | `1800` | tighten-only (lower only, minimum 1) |
@@ -838,6 +839,12 @@ Switch: `steward.enabled` is true.
 | `trace.enabled` | `null` | any layer |
 | `trace.dir` | `null` | any layer (a project or session value must resolve inside the workspace) |
 
+### parity-recorder
+
+**Parity recorder.** Temporary (ts move, step N1): records what each harness Python script reads, writes and prints, with secrets masked, into a private folder under the agent dir for later comparison against a TypeScript port. It is controlled by a switch file with an expiry date and does nothing until you turn it on; a failure of the recorder never changes the script's behaviour.
+
+No config key.
+
 ### footer-ui
 
 **Usage footer.** Shows tokens and list-price cost in the footer, and the glyph set, with `/foreman cost` for a summary.
@@ -1032,6 +1039,7 @@ Switch: `providers.*.cache.keepalive.enabled` is true.
 | [reports](#reports) | `foreman reports`, `/foreman flag-ask` |
 | [steward](#steward) | `/foreman steward` |
 | [close](#close) | `/foreman close`, `foreman close`, `foreman worktree` |
+| [parity-recorder](#parity-recorder) | `foreman parity`, `foreman parity record on\|off\|status` |
 | [footer-ui](#footer-ui) | `/foreman cost`, `/foreman dialogs` |
 | [dialogs-cli](#dialogs-cli) | `foreman dialogs` |
 | [auto-review-overlay](#auto-review-overlay) | `/foreman perms` |

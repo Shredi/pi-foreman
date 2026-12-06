@@ -601,12 +601,12 @@ class SlimRolesTest(unittest.TestCase):
         self.assertEqual(defaults["ceremony"]["required"]["heavy"], ["builder", "reviewer"])
         self.assertEqual(fc.REQUIRED_STEPS, ["builder", "reviewer"])
 
-    def test_reviewer_default_skills_name_security_review(self):
+    def test_reviewer_default_skills_name_security_review_and_finding_logic_bugs(self):
         defaults = json.loads((ROOT / "config" / "foreman.defaults.json").read_text(encoding="utf-8"))
-        self.assertEqual(defaults["roles"]["reviewer"]["skills"], ["security-review"])
+        self.assertEqual(defaults["roles"]["reviewer"]["skills"], ["security-review", "finding-logic-bugs"])
         res = fc.load_config(agent_dir=tempfile.gettempdir() + os.sep + "pf-no-such-agent-dir")
         self.assertEqual((res["warnings"], res["errors"]), ([], []))
-        self.assertEqual(res["config"]["roles"]["reviewer"]["skills"], ["security-review"])
+        self.assertEqual(res["config"]["roles"]["reviewer"]["skills"], ["security-review", "finding-logic-bugs"])
 
     def test_security_review_skill_parses_with_its_name(self):
         text = (ROOT / "skills" / "security-review" / "SKILL.md").read_text(encoding="utf-8")

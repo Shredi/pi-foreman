@@ -18,7 +18,7 @@ overlays never patch the harness, and nothing from an overlay is ever copied bac
 ## Constraints
 
 - Must run on Linux, macOS and Windows.
-- Python (standard library only, 3.13+) runs the existing scripts; new harness code is TypeScript, and the goal is Node only. Existing Python may be changed. A new `.py` file is allowed only as a test (`tests/**/test_*.py`), bench task data or the own legacy `core/` (changed only for important fixes; it moves to TypeScript later); `python-files.test.ts` enforces this.
+- Python (standard library only, 3.13+) runs the existing scripts; new harness code is TypeScript, and the goal is Node only. Existing Python may be changed. A new `.py` file is allowed only as a test (`tests/**/test_*.py`), bench task data or the own legacy `core/` (changed only for important fixes; it moves to TypeScript later); `python-files.test.ts` enforces this. `scripts/parity_hook.py` is a temporary exception: the parity recorder of the TypeScript move ([docs/recording.md](docs/recording.md)); it is deleted when the harness Python is removed.
 - Pi's file formats are the single source: `AGENTS.md`, skills under `.agents/skills/`,
   role definitions in the package's `agents/` folder. `.claude/agents/` exists only for the
   Claude Code sessions that build this repo. Checked 2026-10-03 (Claude Code 2.1.288): Claude
@@ -80,6 +80,7 @@ Repo layout and test commands: `docs/development.md`. Read the page for the area
 - `docs/sessions.md`: `/sync`, `/retro`, `/foreman close`, footer, `bin/foreman`, intercom, Herdr.
 - `docs/cache.md`: idle prompt-cache policy per provider, keep-alive, warm compaction, cost and privacy, trace events.
 - `docs/retro.md`: reporting at the source (`foreman_report`, the report store, states, expiry, `foreman reports`, the start note, migrating the old backlog), what retro reads and prints.
+- `docs/recording.md`: the parity recorder (temporary): switch, what a record holds, masking, caps, the cover run.
 - `docs/herdr.md`: Herdr sidebar plugin `pi-foreman.sidebar`, rows snippet, tokens, Agents view, symbols.
 - `docs/pages.md`: the per-machine page server (served plan, note and brief pages), URL shape and secrets, `pages.server.*` keys, network address and its threat statement, WSL, remote sessions, fallback, `foreman pages`.
 - `docs/bench.md`: `foreman bench`, columns, price tiers.

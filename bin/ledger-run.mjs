@@ -8,6 +8,7 @@
 import { spawnSync } from "node:child_process";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
+import { pythonArgvFor, processAgentDir } from "../extensions/core-adapter/parityflag.mjs";
 
 const RETRY_DELAYS_MS = [10, 20, 40, 80, 160, 200, 200, 200, 200];
 const RETRY_MARKER = /\[WinError 5\]|\[WinError 32\]|PermissionError/;
@@ -20,7 +21,8 @@ export function buildLedgerRun(argv, snippet = "") {
   const args = argv.slice(sep + 1);
   if (!script || !py) return null;
   return {
-    run: { cmd: py, args: [...pre, "-X", "utf8", "-E", "-s", script, ...args] },
+    // with the parity recorder on (parityflag.mjs, read from this process's agent dir) the hook runs in front of ledger.py; off: the argv of before
+    run: { cmd: py, args: [...pre, ...pythonArgvFor(processAgentDir(), ["-X", "utf8", "-E", "-s"], script, args, { entry: "launcher:ledger" })] },
     resolve: { cmd: py, args: [...pre, "-I", "-c", snippet, path.dirname(script), ...args] },
   };
 }

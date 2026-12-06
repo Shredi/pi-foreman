@@ -2,6 +2,7 @@
 import * as path from "node:path";
 import { asciiJson } from "./payload.ts";
 import type { Spawner } from "./spawn.ts";
+import { pythonArgv } from "./python.ts";
 import type { GuardName } from "./toolmap.ts";
 
 export const GUARD_TIMEOUT_MS = 5_000;
@@ -22,13 +23,15 @@ export interface RunGuardInput {
   cwd: string;
   spawner: Spawner;
   timeoutMs?: number;
+  /** Agent dir of the calling process (for the parity recorder switch); default: Pi's. Never the child env. */
+  agentDir?: string;
 }
 
 export async function runGuard(input: RunGuardInput): Promise<GuardRun> {
   if (!input.python) return { status: "failed", failure: "no-python", detail: "no Python >= 3.13 found" };
   const script = path.join(input.coreDir, "scripts", `${input.guard}.py`);
   // -E: ignore PYTHONPATH & co. (a stray json.py must not shadow the stdlib); -s: no user site.
-  const r = await input.spawner(input.python, ["-X", "utf8", "-E", "-s", script, ...(input.args ?? [])], {
+  const r = await input.spawner(input.python, pythonArgv(script, input.args ?? [], { agentDir: input.agentDir }), {
     input: asciiJson(input.payload),
     env: input.env,
     cwd: input.cwd,
