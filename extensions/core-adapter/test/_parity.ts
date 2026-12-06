@@ -375,14 +375,17 @@ export function mapRootText(text: string, pairs: readonly RootPair[]): string {
   return replaceRoots(text, forms);
 }
 
-/** Build a sandbox directory from a record: roots, then the files it read and the directories it listed. */
-export function buildSandbox(record: ParityRecord): Sandbox {
-  const dir = fs.realpathSync.native(mkTestTmp("pf-parity-"));
-  const recRoots = record.roots;
+/**
+ * The sandbox spelling of every record root, pure (no fs). One rule: a root with no outer root is `outer(name)`; a nested root is
+ * `mapRootText(record root text)`: the outer sandbox root plus the record's own tail, no separator rewritten. That one string is the root
+ * the port gets (`io.cwd`, env), the directory built on disk (a mixed-separator path is valid on win32) and the nested form in the
+ * sandbox-side Normaliser, so a record-side `<cwd>/a` and the sandbox side normalise alike and `mapIn(record root) === roots[name]`.
+ */
+export function deriveSandboxRoots(recRoots: RecordRoots, outer: (name: string) => string): { target: Record<string, string>; placed: (RootPair & { name: string })[] } {
   const target: Record<string, string> = {};
-  // Parents first: a nested root (agentDir below home) lands at its relative place in the parent's directory.
+  // Parents first: a nested root (agentDir below home) is placed after the root that contains it.
   const names = [...ROOT_NAMES].sort((a, b) => keyOf(recRoots[a]).length - keyOf(recRoots[b]).length);
-  const placed: { name: string; rec: string; sb: string }[] = [];
+  const placed: (RootPair & { name: string })[] = [];
   for (const name of names) {
     const rec = recRoots[name];
     const dup = placed.find((p) => keyOf(p.rec) === keyOf(rec));
@@ -390,18 +393,20 @@ export function buildSandbox(record: ParityRecord): Sandbox {
       target[name] = dup.sb;
       continue;
     }
-    let sb = path.join(dir, name);
-    for (const p of placed) {
-      const rel = relUnder(p.rec, rec);
-      if (rel) {
-        sb = path.join(p.sb, ...rel.split("/"));
-        break;
-      }
-    }
+    const under = placed.some((p) => relUnder(p.rec, rec) !== null);
+    const sb = under ? mapRootText(rec, placed) : outer(name);
     placed.push({ name, rec, sb });
     target[name] = sb;
-    fs.mkdirSync(sb, { recursive: true });
   }
+  return { target, placed };
+}
+
+/** Build a sandbox directory from a record: roots, then the files it read and the directories it listed. */
+export function buildSandbox(record: ParityRecord): Sandbox {
+  const dir = fs.realpathSync.native(mkTestTmp("pf-parity-"));
+  const recRoots = record.roots;
+  const { target, placed } = deriveSandboxRoots(recRoots, (name) => path.join(dir, name));
+  for (const p of placed) fs.mkdirSync(p.sb, { recursive: true });
   const roots = target as unknown as RecordRoots;
   const byLength = [...placed].sort((a, b) => keyOf(b.rec).length - keyOf(a.rec).length);
   const mapPath = (p: string): string => {

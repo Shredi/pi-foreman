@@ -8,6 +8,7 @@ import type { PythonInfo } from "../python.ts";
 import {
   Normaliser,
   buildSandbox,
+  deriveSandboxRoots,
   mapRootText,
   compareObserved,
   createFileRoot,
@@ -119,8 +120,12 @@ describe("sandbox builder", () => {
     });
     const sb = buildSandbox(r);
     try {
-      assert.equal(sb.roots.agentDir, path.join(sb.roots.home, ".pi", "agent"));
-      assert.equal(sb.roots.cwd, sb.roots.repoTop === sb.roots.cwd ? sb.roots.cwd : path.join(sb.roots.repoTop, "work"));
+      // One rule: a nested root is the outer sandbox root plus the record's own tail, so it equals mapIn of the record root text.
+      assert.equal(sb.roots.agentDir, sb.mapIn("/HOME/.pi/agent"));
+      assert.equal(sb.roots.agentDir, `${sb.roots.home}/.pi/agent`);
+      assert.equal(sb.roots.cwd, sb.mapIn("/REPO/work"));
+      assert.equal(sb.roots.cwd, `${sb.roots.repoTop}/work`);
+      assert.equal(fs.statSync(sb.roots.cwd).isDirectory(), true);
       const cfg = fs.readFileSync(path.join(sb.roots.agentDir, "cfg.json"), "utf8");
       assert.equal(cfg, `{"dir":"${sb.roots.agentDir}"}`);
       assert.equal(fs.existsSync(path.join(sb.roots.cwd, "missing.txt")), false);
@@ -577,7 +582,7 @@ describe("revision: traceback, atomic writes, hermetic live runner, root boundar
       const sb = buildSandbox(rec());
       try {
         assert.equal(sb.mapIn("/REPOSITORY"), "/REPOSITORY");
-        assert.equal(sb.mapIn("/REPO/work"), `${sb.roots.repoTop}/work`);
+        assert.equal(sb.mapIn("/REPO/work"), sb.roots.cwd);
       } finally {
         sb.remove();
       }
@@ -895,30 +900,67 @@ describe("JSON-escaped roots (a Windows root inside JSON text)", () => {
     assert.equal(n.text(JSON.stringify({ a: "C:\\src\\repo\\x", b: "C:\\Users\\m\\.pi\\agent\\c" })), '{"a":"<cwd>\\\\x","b":"<agentDir>\\\\c"}');
     assert.equal(n.text("C:\\src\\repo\\x"), "<cwd>\\x");
   });
-  test("win32 shape, every OS: a backslash sandbox root keeps a /-tail as written (argv, env, file text)", () => {
-    const pairs = [
-      { rec: "/REPO", sb: "C:\\sb\\repo" },
-      { rec: "/REPO/work", sb: "C:\\sb\\repo\\work" },
-      { rec: "/HOME", sb: "C:\\sb\\home" },
-      { rec: "/HOME/.pi/agent", sb: "C:\\sb\\home\\.pi\\agent" },
-    ];
-    assert.deepEqual(["--cwd=/REPO/work/a", "/REPO/work", "/REPO", "/REPOSITORY/x"].map((a) => mapRootText(a, pairs)), [
-      "--cwd=C:\\sb\\repo/work/a",
-      "C:\\sb\\repo/work",
-      "C:\\sb\\repo",
-      "/REPOSITORY/x",
-    ]);
-    assert.equal(mapRootText("/HOME/alt", pairs), "C:\\sb\\home/alt");
-    assert.equal(mapRootText("/HOME/.pi/agent/ledger.md", pairs), "C:\\sb\\home/.pi/agent/ledger.md");
-    assert.equal(mapRootText("at /REPO/work/a.txt\nhome /HOME/alt\n", pairs), "at C:\\sb\\repo/work/a.txt\nhome C:\\sb\\home/alt\n");
+  // win32 shape on every OS: a backslash outer sandbox root and a POSIX-spelled record.
+  const outerOf = (name: string): string => `C:\\sb\\${name}`;
+  const posixRec = { home: "/HOME", agentDir: "/HOME/.pi/agent", cwd: "/REPO/work", repoTop: "/REPO", tmp: "/TMP" };
+  const derived = (): { roots: Record<string, string>; mapIn: (t: string) => string; rec: Normaliser; sb: Normaliser } => {
+    const { target, placed } = deriveSandboxRoots(posixRec, outerOf);
+    return {
+      roots: target,
+      mapIn: (t) => mapRootText(t, placed),
+      rec: new Normaliser(posixRec),
+      sb: new Normaliser(target),
+    };
+  };
+
+  test("win32 shape, every OS: a nested sandbox root is mapIn(record root): outer root plus the recorded tail", () => {
+    const d = derived();
+    assert.equal(d.roots.repoTop, "C:\\sb\\repoTop");
+    assert.equal(d.roots.cwd, "C:\\sb\\repoTop/work");
+    assert.equal(d.roots.agentDir, "C:\\sb\\home/.pi/agent");
+    for (const n of ["home", "agentDir", "cwd", "repoTop", "tmp"] as const) assert.equal(d.mapIn(posixRec[n]), d.roots[n], n);
+    assert.equal(d.mapIn("/HOME/alt"), "C:\\sb\\home/alt");
+    assert.equal(d.mapIn("/REPOSITORY/x"), "/REPOSITORY/x");
+    assert.equal(d.mapIn("at /REPO/work/a.txt\nhome /HOME/alt\n"), "at C:\\sb\\repoTop/work/a.txt\nhome C:\\sb\\home/alt\n");
+  });
+
+  test("win32 shape, every OS: a port echoing a mapped nested path compares equal (Normaliser, judge, canonCall)", async () => {
+    const d = derived();
+    for (const t of ["/REPO/work/a", "/REPO/work", "/HOME/.pi/agent/ledger.md", "/HOME/.pi/agent", "/REPO/x", "/HOME/alt", "/REPO/work/sub/b"]) {
+      assert.equal(d.sb.text(d.mapIn(t)), d.rec.text(t), t);
+    }
+    const argv = ["/REPO/work/a", "/HOME/.pi/agent/l.md", "/REPO/x", "/HOME/alt"];
+    // compareObserved: the record side's text against the sandbox spelling of the same text
+    const j = compareObserved(obs({ stdout: `${argv.join(" ")}\n` }), obs({ stdout: `${argv.map(d.mapIn).join(" ")}\n` }), {
+      expectedNorm: d.rec,
+      actualNorm: d.sb,
+    });
+    assert.equal(j.equal, true, JSON.stringify(j.diffs));
+    // the replay spawner: a child called with a mapped nested path is the recorded child, not "diverged at child k"
+    const recorded = { argv: ["git", "-C", "/REPO/work", "--git-dir=/HOME/.pi/agent/g"], cwd: "/REPO/work", stdin: "", env: {}, exit: 0, stdout: "", stderr: "" };
+    const rs = replaySpawner([recorded], { recordNorm: d.rec, sandboxNorm: d.sb, baseEnv: {}, cwd: d.roots.cwd! });
+    const res = await rs.spawn("git", ["-C", d.mapIn("/REPO/work"), `--git-dir=${d.mapIn("/HOME/.pi/agent/g")}`], { timeoutMs: 1000, cwd: d.roots.cwd });
+    assert.equal(res.code, 0);
+    assert.equal(rs.finish(), undefined);
+  });
+
+  test("on every OS the real sandbox gives the same comparison for a nested cwd and agentDir", async () => {
+    const r = rec({ argv: ["/REPO/work/a", "/HOME/.pi/agent/l", "/REPO/x", "/HOME/alt"], stdout: "/REPO/work/a /HOME/.pi/agent/l /REPO/x /HOME/alt\n" });
+    const pr = await runPortOnRecord(async (argv) => ({ exit: 0, stdout: `${argv.join(" ")}\n`, stderr: "" }), r);
+    try {
+      const j = judge({ record: r, sandbox: pr.sandbox, actual: pr.observed });
+      assert.equal(j.outcome, "equal", JSON.stringify(j.diffs));
+    } finally {
+      pr.sandbox.remove();
+    }
   });
 
   test("posix sandbox: argv, env and file text map a nested tail the same way and the file holds it", () => {
     const sb = buildSandbox(rec({ reads: [{ path: "/REPO/work/in.txt", blob: "see /REPO/work/x and /HOME/alt" }] }));
     try {
-      assert.equal(sb.mapIn("/REPO/work/x"), `${sb.roots.repoTop}/work/x`);
+      assert.equal(sb.mapIn("/REPO/work/x"), `${sb.roots.cwd}/x`);
       assert.equal(sb.mapIn("/HOME/alt"), `${sb.roots.home}/alt`);
-      assert.equal(fs.readFileSync(path.join(sb.roots.cwd, "in.txt"), "utf8"), `see ${sb.roots.repoTop}/work/x and ${sb.roots.home}/alt`);
+      assert.equal(fs.readFileSync(path.join(sb.roots.cwd, "in.txt"), "utf8"), `see ${sb.roots.cwd}/x and ${sb.roots.home}/alt`);
     } finally {
       sb.remove();
     }
