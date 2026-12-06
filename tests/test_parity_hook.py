@@ -213,7 +213,6 @@ class JsonTextMasking(Base):
     """Secrets in JSON that is not one whole document (record mode, the blobs on disk)."""
 
     def blobs(self):
-        d = self.parity / "corpus"
         return "\n".join(p.read_text(encoding="utf-8", errors="replace") for p in (self.parity.rglob("*") if self.parity.exists() else []) if p.is_file() and p.name != "mask.key")
 
     def run_case(self, src):
@@ -331,7 +330,7 @@ class EscapedSecretMasking(Base):
                "print(json.dumps({'c': 'export DB_PASSWORD=\"zeb\\\\\"ra7\"'}))\n"
                "import subprocess\nsubprocess.run([sys.executable,'-c','pass','--password','zebra9'])\n")
         p = self.script("s.py", src)
-        r = self.hooked(p, "--password", "zebra9")
+        self.hooked(p, "--password", "zebra9")
         self.assertEqual(self.errors(), [])
         blob = "\n".join(f.read_text(encoding="utf-8", errors="replace") for f in self.parity.rglob("*") if f.is_file() and f.name != "mask.key")
         self.assertNotIn("zebra9", blob)
@@ -342,7 +341,7 @@ class EscapedSecretMasking(Base):
         m = self.masker()
         units = ['"k\\"x": "v\\\\" , "\n', 'export DB_PASSWORD="zeb\\"ra7" ' + 'x' * 20 + "\n", '{"command": "curl -u \\"bob:p\\\\\\"q\\" ' + 'password=hunter%d ' + '"}\n', "Authorization: Bearer abcdefghijklmnop1234 \\u0041 tok_%d\n"]
         for unit in units:
-            def t(n):
+            def t(n, unit=unit):
                 s = "".join(unit.replace("%d", str(i)) for i in range(max(1, n // len(unit))))
                 t0 = time.perf_counter()
                 m.data(s.encode())

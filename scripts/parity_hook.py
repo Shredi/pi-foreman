@@ -331,7 +331,7 @@ def _replace_unicode_escaped(s, secrets, ph, tick=None):
             rx = "".join(parts)
             if len(sec) < 6:
                 rx = "(?<![A-Za-z0-9])" + rx + "(?![A-Za-z0-9])"
-            s = re.sub(rx, lambda m: ph(sec), s)
+            s = re.sub(rx, lambda m, sec=sec: ph(sec), s)
     return s
 
 
@@ -345,7 +345,6 @@ def _unquote(x):
 def _replace_secrets(s, seen, ph, tick=None):
     """Every occurrence of each harvested secret and of its JSON-escaped forms (up to 4 nestings) becomes its placeholder, longest first; one pass, so a placeholder is never rescanned."""
     import json
-    import re
     seen = dict.fromkeys(_unquote(x) for x in seen)  # the quotes around a value are syntax of the text, kept so a JSON text stays valid
     forms = {}
     for sec in seen:
@@ -739,7 +738,7 @@ class Rec:
 
     def _eff(self, op, *paths):
         e = {"op": op}
-        for k, p in zip(("path", "to"), paths):
+        for k, p in zip(("path", "to"), paths, strict=False):
             if isinstance(p, (str, bytes, os.PathLike)):
                 e[k] = os.path.abspath(os.fsdecode(p))
         self.effects.append(e)
