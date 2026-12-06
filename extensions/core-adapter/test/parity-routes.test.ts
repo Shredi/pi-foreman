@@ -40,7 +40,7 @@ test("switch off: argv byte-identical to before, nothing written", async () => {
   const { calls, spawner } = capture();
   await runGuard({ python: "py", coreDir: "/c", guard: "ledger_guard_write", payload: {}, env: {}, cwd: d, spawner, agentDir: d });
   assert.deepEqual(calls[0], [...FLAGS, path.join("/c", "scripts", "ledger_guard_write.py")]);
-  await runSafeOp({ python: "py", script: "/p/safe_ops.py", op: "move", args: {}, cwd: d, spawner, env: {}, agentDir: d });
+  await runSafeOp({ python: "py", script: "/p/safe_ops.py", op: "move", args: {}, cwd: d, config: {}, spawner, env: {}, agentDir: d });
   assert.deepEqual(calls[1], [...FLAGS, "/p/safe_ops.py"]);
   assert.deepEqual(configCliArgs({ pkgRoot: "/p", agentDir: d, projectDir: "/q", trusted: false, provider: undefined, spawner, python: "py" } as never).slice(0, 5), [...FLAGS, "/p/scripts/foreman_config.py"].slice(0, 5));
   await remoteRunner({ python: "py", spawner, pkgRoot: "/p", agentDir: d })(["list"]);
