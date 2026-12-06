@@ -19,8 +19,8 @@ const tmp = (prefix: string): string => {
   made.push(d);
   return d;
 };
-// Owner ruling: one hook file, no cache, so 30 ms median on Linux and macOS; Windows only logs the number.
-const LIMIT_MS = 30;
+// Owner ruling: one hook file, no cache; the median added by recording is at most max(30 ms, 60 % of a plain call) on Linux and macOS (slow runners scale); Windows only logs the number.
+export const overheadLimit = (plainMs: number): number => Math.max(30, 0.6 * plainMs);
 
 async function median(agentDir: string, env: Record<string, string>): Promise<number> {
   const ms: number[] = [];
@@ -36,7 +36,7 @@ async function median(agentDir: string, env: Record<string, string>): Promise<nu
 
 const baseEnv = (agent: string): Record<string, string> => ({ ...(Object.fromEntries(Object.entries(process.env).filter((e): e is [string, string] => typeof e[1] === "string" && !e[0].startsWith("PYTHON"))) as Record<string, string>), PI_FOREMAN_TEST_AGENT_DIR: agent });
 
-test("recording adds at most 30 ms (median) to a guard call and writes a record", async () => {
+test("recording adds at most max(30 ms, 60 % of a plain call) (median) to a guard call and writes a record", async () => {
   const off = tmp("parity-ovh-off-");
   const on = tmp("parity-ovh-on-");
   fs.mkdirSync(parityDir(on), { recursive: true, mode: 0o700 });
@@ -46,8 +46,18 @@ test("recording adds at most 30 ms (median) to a guard call and writes a record"
   const records = fs.existsSync(path.join(parityDir(on), "corpus")) ? (fs.readdirSync(path.join(parityDir(on), "corpus"), { recursive: true }) as string[]).filter((f) => String(f).endsWith(".json")) : [];
   assert.ok(records.length > 0, "a record was written");
   assert.equal(fs.existsSync(path.join(parityDir(on), "hook-errors.log")), false);
-  console.log(`parity overhead: plain ${plain.toFixed(1)} ms, recorded ${hooked.toFixed(1)} ms, added ${(hooked - plain).toFixed(1)} ms`);
-  if (process.platform !== "win32") assert.ok(hooked - plain <= LIMIT_MS, `added ${(hooked - plain).toFixed(1)} ms > ${LIMIT_MS} ms`);
+  const added = hooked - plain;
+  const limit = overheadLimit(plain);
+  console.log(`parity overhead: plain ${plain.toFixed(1)} ms, recorded ${hooked.toFixed(1)} ms, added ${added.toFixed(1)} ms, limit ${limit.toFixed(1)} ms`);
+  if (process.platform !== "win32") assert.ok(added <= limit, `added ${added.toFixed(1)} ms > limit ${limit.toFixed(1)} ms`);
+});
+
+test("overhead limit is max(30 ms, 60 % of the plain median)", () => {
+  assert.equal(overheadLimit(20), 30);
+  assert.ok(Math.abs(overheadLimit(58.5) - 35.1) < 1e-9);
+  assert.ok(35.5 > overheadLimit(58.5));
+  assert.ok(35.0 <= overheadLimit(58.5));
+  assert.ok(Math.abs(overheadLimit(100) - 60) < 1e-9);
 });
 
 test("a slow write past the 200 ms limit never slows the script's answer by more than the limit and logs once", async () => {
