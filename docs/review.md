@@ -197,7 +197,7 @@ Claim check before every plan review: an `explorer` launched with the structured
 
 ## Security findings
 
-The one `reviewer` is modular: `roles.reviewer.skills` names the shipped `security-review` skill (`skills/security-review/SKILL.md`), which the reviewer reads from its catalog and applies when the diff touches secrets, permissions, destructive commands, trust boundaries or untrusted input. There is no separate security reviewer role.
+The one `reviewer` is modular: `roles.reviewer.skills` names the shipped `security-review` skill (`skills/security-review/SKILL.md`), which the reviewer reads from its catalog and applies when the diff touches secrets, permissions, destructive commands, trust boundaries or untrusted input, and the shipped `finding-logic-bugs` skill (`skills/finding-logic-bugs/SKILL.md`), which the reviewer applies on a high-stakes review only (see [High stakes](#high-stakes)). There is no separate security reviewer role.
 
 The threat model in that skill is the scope of a security finding. The shell guards are guardrails against accidents by the harness's own agents, not a sandbox against an attacker; a `SECURITY:` line is only for a break of a hard floor (secrets, a child's publish or off-branch push, deletes outside its own worktree, a child changing guard or permission config, injection). Parser bypasses go to the report as `- [later]` CRITIQUE lines.
 
@@ -246,7 +246,7 @@ The launch runs on `ceremony.highStakes.model` exactly as set: no pair, no diffe
 normal reviewer's. An explicit `model` in the call is replaced (trace `model_override`); thinking is capped by `maxThinking`
 and `childMaxThinking`. A `[research]` or `[fact-critical]` marker does not change its model. The adapter prepends the
 ledger items like a `[pre-pr]` review and adds the line `occasion: high-stakes (the whole change against <base>: ...)`.
-The reviewer reviews the whole change, not the last revision, and the diff-scan facts are collected against the same
+The reviewer applies the shipped `finding-logic-bugs` skill to the changed checkers, guards, parsers and state machines (an informal correctness proof: invariants, discharge, a failing probe per gap), and its failing probes go to the findings as `defect`s with their path and input. The reviewer reviews the whole change, not the last revision, and the diff-scan facts are collected against the same
 base. It marks no ledger item, never closes V (the ledger tool refuses the mark for its child), is never refused as a
 repeat and writes no normal review record, so PR readiness, the PR gate heads and the repeated-FAIL rule never see it.
 Its findings go to the findings store with `--gate high-stakes`.

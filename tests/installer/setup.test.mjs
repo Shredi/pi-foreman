@@ -116,7 +116,7 @@ test("first run backs up, writes the managed block, keeps user keys in order", (
   assert.equal(s.theme, "dark");
   assert.equal(s.subagents.agentOverrides.builder.tools.includes("edit"), true);
   assert.equal(s.subagents.forceTopLevelAsync, true);
-  assert.deepEqual(s.subagents.agentOverrides.reviewer.skills, ["security-review"]);
+  assert.deepEqual(s.subagents.agentOverrides.reviewer.skills, ["security-review", "finding-logic-bugs"]);
   assert.ok(s.packages.includes("npm:some-provider@1.2.3"));
   assert.ok(s.packages.includes(FOREMAN));
   const managed = JSON.parse(fs.readFileSync(path.join(env.agentDir, "pi-foreman", "managed.json"), "utf8"));
