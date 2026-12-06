@@ -3988,6 +3988,11 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           const verdicts = reviewVerdictsOfRunEnd(reviewResults);
           const roots = s.isChild ? null : (s.reviewRoots.get(runId) ?? null); // a launch whose checkout is unknown (or evicted) clears the session-wide entry only
           s.reviewGates = gatesVerdict(s.reviewGates, roots, verdicts, Date.now(), runId);
+          // A reviewer FAIL recorded at trivial raises the tier to standard: a lowering (also one made while this run was active) is no way around a failed review.
+          if (!s.isChild && verdicts.includes("fail") && s.ceremony.tier === "trivial" && !s.ceremony.userTier) {
+            setCeremony(s, escalate(s.ceremony, "standard", "auto", "review failed at trivial"));
+            s.trace?.emit({ event: "triage_escalated", from: "trivial", to: s.ceremony.tier, reason: "review_failed" });
+          }
           const rejectedReason = s.isChild || reviewResults.length === 0 ? undefined : s.rejectedRecords.get(runId); // only a completed run: a failed run's stale record puts no note on an older entry
           if (rejectedReason !== undefined) {
             if (verdicts.length > 0) s.reviewGates = gatesRejected(s.reviewGates, roots, { runId, reason: rejectedReason });
