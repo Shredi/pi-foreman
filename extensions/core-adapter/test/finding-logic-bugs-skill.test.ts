@@ -54,7 +54,7 @@ test("the body names the probe folder, the test runner, the high-stakes use and 
   assert.ok(body.includes("`test_run`"), "probes run through the test queue");
   assert.ok(body.includes("high-stakes"), "the skill names the high-stakes review");
   assert.ok(body.includes("failing-first"), "the foreman hands the probe to the builder as the failing-first test");
-  assert.ok(body.includes("https://www.anthropic.com/research/finding-logic-bugs"), "the source article is cited");
+  assert.match(body, /Source: Anthropic, "Finding logic bugs" \(https:\/\/www\.anthropic\.com\/research\/finding-logic-bugs\)/, "the source article is cited");
   assert.ok(body.split("\n").length <= 200, "the body stays under about 200 lines");
 });
 
