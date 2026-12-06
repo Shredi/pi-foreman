@@ -61,7 +61,7 @@ Type the first command in a terminal. Then start `pi` and type the others inside
 
 | Command | What it does |
 |---|---|
-| `pi install git:github.com/Shredi/pi-foreman` | Downloads pi-foreman and registers it as a Pi package. |
+| `pi install git:github.com/Shredi/pi-foreman@v0.1.3` | Downloads the stable release v0.1.3 and registers it as a Pi package. `pi update` does not move a pin: move it by hand (see [Updating](docs/install.md#updating-and-removing)). Without `@v0.1.3` you follow `main`, the 0.2.0 pre-release line. |
 | `/foreman setup --profile standard` | Writes the pi-foreman settings into Pi's agent folder, installs three add-on packages and adds a resume block to your shell profile. Add `--dry-run` to see every change first. It writes nothing then. |
 | `/foreman config apply-preset <preset>` | Writes the model map for your subscription. Log in first. The presets are in part 3. |
 | `/foreman setup` | Run setup again. It writes the mapped models and their compaction points into Pi's settings. |
@@ -105,7 +105,7 @@ Done means: pi-foreman is installed, setup has run, a model map fits my subscrip
 
 1. Check what is installed: Node (22.19 or later), npm (not 11.9 to 11.12), Python (3.13 or later, as `python3` or on Windows `py -3`), git, and `pi --version` (1.8.x). Also check the optional tools: `gh` and `herdr-app`. Show me the result as a short table.
 2. If a required tool is missing or too old, show me the install command for my system from the README and ask before you run it.
-3. Run `pi install git:github.com/Shredi/pi-foreman`.
+3. Run `pi install git:github.com/Shredi/pi-foreman@v0.1.3` (the stable release tag; `pi update` does not move a pin, I move it by hand when a new tag comes).
 4. Find Pi's agent folder: the folder in PI_CODING_AGENT_DIR, else `~/.pi/agent` (on Windows `%USERPROFILE%\.pi\agent`). The package is in `<agent folder>/git/github.com/Shredi/pi-foreman`.
 5. Run `node <package>/setup.mjs --profile standard --dry-run`. It writes nothing. Tell me in a few lines what it would change: the files in the agent folder, the add-on packages, the block in my shell profile. Ask me, then run it again without `--dry-run`.
 6. Ask me which subscription or API key I use. Pick the preset: `claude-bridge` (Claude Pro or Max), `github-copilot`, `openai-codex` (ChatGPT Plus or Pro), `openai` or `google` (API keys). Run `<package>/bin/foreman config apply-preset <preset>` (on Windows `bin\foreman.cmd`), then `node <package>/setup.mjs` again. If no preset fits, leave the model map and show me the part of the README about writing my own map.

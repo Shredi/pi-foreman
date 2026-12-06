@@ -153,3 +153,22 @@ test("doctor lines: unseen steps are printed, nothing is recorded; no state file
   assert.deepEqual(afterUpdateLines(agentDir), []);
   assert.equal(fs.existsSync(seenFile(agentDir)), true);
 });
+
+test("rc versions: stamp accepts x.y.z-rc.N, check accepts it as a release, 0.2.0-beta is refused", () => {
+  const dir = stepsIn({ "a.json": step("a") });
+  assert.deepEqual(stampSteps("0.2.0-rc.1", dir), ["a"]);
+  assert.equal(loadSteps(dir)[0].release, "0.2.0-rc.1");
+  assert.deepEqual(checkSteps(dir), []);
+  assert.throws(() => stampSteps("0.2.0-beta", stepsIn({ "a.json": step("a") })), /x\.y\.z-rc\.N/);
+  assert.throws(() => stepsInRange([], "0.1.3", "0.2.0-beta"), /x\.y\.z-rc\.N/);
+  assert.match(checkSteps(stepsIn({ "a.json": step("a", { release: "0.2.0-beta" }) })).join("\n"), /malformed release/);
+});
+
+test("rc ordering: rc.1 < rc.2 < rc.9 < rc.10 < final; list ranges across rc releases", () => {
+  const steps = [step("a", { release: "0.1.3" }), step("b", { release: "0.2.0-rc.1" }), step("c", { release: "0.2.0-rc.2" }), step("d", { release: "0.2.0-rc.10" }), step("e", { release: "0.2.0-rc.9" }), step("f", { release: "0.2.0" })];
+  const ids = (a, b) => stepsInRange(steps, a, b).map((s) => s.id).sort();
+  assert.deepEqual(ids("0.1.3", "0.2.0-rc.1"), ["b"]);
+  assert.deepEqual(ids("0.2.0-rc.1", "0.2.0"), ["c", "d", "e", "f"]);
+  assert.deepEqual(ids("0.2.0-rc.2", "0.2.0-rc.9"), ["e"]);
+  assert.deepEqual(ids("0.2.0-rc.9", "0.2.0-rc.10"), ["d"]);
+});

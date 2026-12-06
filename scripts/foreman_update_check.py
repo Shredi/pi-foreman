@@ -25,7 +25,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 REGISTRY = "https://registry.npmjs.org/"
 TIMEOUT = 10
-FOOTER = "Nothing was changed. To update, update the package (pi update git:github.com/Shredi/pi-foreman) and run foreman setup."
+FOOTER = "Nothing was changed. To update, update the package (pi update git:github.com/Shredi/pi-foreman) and run foreman setup. A pinned install (@<tag>) is not moved by pi update: move the pin by hand (pi remove and pi install with the new tag)."
 
 # Packages the harness works with but does not pin in the lock.
 UNPINNED = [
