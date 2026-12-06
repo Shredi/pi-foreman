@@ -9,6 +9,7 @@ import { foremanTriage, type TriageFacts } from "../triage.ts";
 import { floorOf, riskSet } from "../tierfloor.ts";
 import { withTier } from "../ledgercall.ts";
 import { world } from "./_r46world.ts";
+import { loopRefused, stopLoop } from "./_loopstop.ts";
 
 const OK: TriageFacts = { risk: [], reviewFailed: false, checkpoint: "ok" };
 const heavy = () => foremanTriage(initialCeremony("standard"), "heavy", "big", OK) as { state: ReturnType<typeof initialCeremony>; lowered: boolean };
@@ -127,4 +128,41 @@ test("adapter: a builder risk tag raises the tier to its floor and records the k
   await a.call("subagent", { agent: "builder", task: "builder the widget", size: { files: ["a.ts"] }, risk: ["migration"] });
   const ev = (await w.traceEvents()).filter((e) => e.event === "triage_escalated" && e.reason === "risk");
   assert.ok(ev.length >= 1, JSON.stringify(await w.traceEvents()));
+});
+
+test("adapter: review_failed under a [review_loop] stop,", async (t) => {
+  const w = world(t, { ceremony: { default: "standard" } });
+  const a = await w.adapter("startup");
+  await call(a, { tier: "standard" });
+  await a.writeLedger("# x\n\nTier: standard\n\n- [ ] 1. work\n");
+  await stopLoop(a);
+  assert.ok(loopRefused(await a.launch("builder")), "the stop stands");
+  const r = await call(a, { tier: "trivial", risk: [] });
+  assert.equal(r.isError, true);
+  assert.match(r.content[0].text, /\[review_failed\]/);
+  assert.ok((await w.traceEvents()).some((e) => e.event === "triage" && e.decision === "refused" && e.reason === "review_failed"));
+});
+
+test("adapter: ledger_write_failed leaves the tier, the ledger and the risks unchanged", async (t) => {
+  const w = world(t, { ceremony: { default: "standard" } });
+  const a = await w.adapter("startup");
+  await call(a, { tier: "heavy" });
+  const body = "# x\n\nTier: heavy\n\n- [ ] 1. work\n";
+  await a.writeLedger(body);
+  const dir = path.join(w.project, ".workflow");
+  const ledger = path.join(dir, "LEDGER-x.md");
+  fs.chmodSync(dir, 0o555);
+  fs.chmodSync(ledger, 0o444);
+  try {
+    if (process.getuid?.() === 0) return t.skip("root can write a read-only folder");
+    const r = await call(a, { tier: "standard", risk: ["guard"] });
+    assert.equal(r.isError, true);
+    assert.match(r.content[0].text, /\[ledger_write_failed\]/);
+  } finally {
+    fs.chmodSync(dir, 0o755);
+    fs.chmodSync(ledger, 0o644);
+  }
+  assert.equal(fs.readFileSync(ledger, "utf8"), body);
+  const ok = await call(a, { tier: "standard", risk: [] });
+  assert.equal(ok.details.decision, "lowered", "the refusal recorded no guard tag: a floor-free lowering now works");
 });
