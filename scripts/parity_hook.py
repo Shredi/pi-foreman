@@ -191,7 +191,7 @@ class Masker:
 
     def secret_key_name(self, k):
         import re
-        return isinstance(k, str) and _cached("keyname", "(?:token|key|password|passwd|secret|pwd)$", re.ASCII | re.IGNORECASE).search(k) is not None
+        return isinstance(k, str) and _cached("keyname", "(?:token|key|password|passwd|pass|secret|pwd|credentials?|auth|authorization)$|secret", re.ASCII | re.IGNORECASE).search(k) is not None
 
     def env_value(self, k, v):
         """An environment value masked with its key name in view: a secret-ish name masks the whole value."""
@@ -199,38 +199,68 @@ class Masker:
             return self.ph(v)
         return self.text(v)
 
-    def _json_leaf(self, v, key=None):
-        if isinstance(v, str):
-            if key is not None and v and self.secret_key_name(key):
-                return self.ph(v)
-            return self.text(v)
-        if isinstance(v, list):
-            return [self._json_leaf(x) for x in v]
-        if isinstance(v, dict):
-            return {k: self._json_leaf(x, k) for k, x in v.items()}
-        return v
+    def _mask_decoded(self, v, depth):
+        """A decoded JSON string value: the literal pass on what it holds (JSON inside a string), then the text rules."""
+        return self._literals(v, depth - 1) if depth > 0 else self.text(v)
+
+    def _literals(self, s, depth):
+        """The text rules on any text, with every JSON string literal that carries an escape masked on its decoded value (the text rules on escaped text break the literal and miss
+        what an escape hides): JSONL, concatenated or trailing text, a BOM, JSON inside a string. A literal without an escape is plain text and goes through the text rules in
+        its place (their flag and quote context); a changed literal is re-encoded, an unchanged one stays as written. A value under a secret-ish key is masked whole."""
+        if '"' not in s:
+            return self.text(s)
+        import json
+        lit = r'"(?:[^"\\\n]|\\.)*"'
+        rx = _cached("jsonlit", "(" + lit + ")(" + _S + "*:" + _S + "*)(" + lit + ")|(" + lit + ")", 0)
+        out, run, pos = [], [], 0
+
+        def dec(t):
+            try:
+                v = json.loads(t)
+            except ValueError:
+                return None
+            return v if isinstance(v, str) else None
+
+        def plain(t):
+            """One literal: escaped and decodable -> masked and re-encoded as finished text; else a piece of the plain run."""
+            v = dec(t) if "\\" in t else None
+            if v is None:
+                run.append(t)
+                return
+            new = self._mask_decoded(v, depth)
+            done(t if new == v else json.dumps(new, ensure_ascii=False))
+
+        def done(t):
+            if run:
+                out.append(self.text("".join(run)))
+                run.clear()
+            out.append(t)
+
+        for m in rx.finditer(s):
+            run.append(s[pos:m.start()])
+            pos = m.end()
+            if m.group(4) is not None:
+                plain(m.group(4))
+                continue
+            k, v = dec(m.group(1)), dec(m.group(3))
+            if v and k is not None and self.secret_key_name(k):
+                plain(m.group(1))
+                run.append(m.group(2))
+                done(json.dumps(self.ph(v), ensure_ascii=False))
+            else:
+                plain(m.group(1))
+                run.append(m.group(2))
+                plain(m.group(3))
+        run.append(s[pos:])
+        done("")
+        return "".join(out)
 
     def data(self, b):
-        """Bytes in, bytes out; unchanged bytes come back byte-exact. A blob that parses as JSON is masked leaf by leaf (decoded) and stored re-encoded; anything else as raw text."""
+        """Bytes in, bytes out; unchanged bytes come back byte-exact. The text rules plus the JSON string literals of the text on their decoded values."""
         if not b:
             return b
         s = b.decode("utf-8", "surrogateescape")
-        head = s.lstrip()[:1]
-        if head in ("{", "[", '"'):
-            import json
-            try:
-                doc = json.loads(s)
-            except ValueError:
-                doc = None
-            else:
-                masked = self._json_leaf(doc)
-                if masked == doc:
-                    out = s
-                else:
-                    out = json.dumps(masked, ensure_ascii=False)
-                out = self.text(out) if masked == doc else out
-                return b if out == s else out.encode("utf-8", "surrogateescape")
-        out = self.text(s)
+        out = self._literals(s, 4)
         return b if out == s else out.encode("utf-8", "surrogateescape")
 
 
@@ -463,10 +493,8 @@ class Rec:
         self.pending_blobs[h] = data
         return {"blob": h, "size": len(data)}
 
-    def content(self, data, secret=False):
-        """Entry for a content of known bytes: masked blob, hash only (capped or secret), never read beyond the caps."""
-        if secret:
-            return {"hash": _sha256(data).hexdigest(), "size": len(data), "hashOnly": True}
+    def content(self, data):
+        """Entry for a content of known bytes: masked blob, or hash only when capped; never read beyond the caps."""
         if len(data) > BLOB_CAP:
             self.flags2["capped"] = True
             return {"hash": _sha256(data).hexdigest(), "size": len(data), "capped": True}

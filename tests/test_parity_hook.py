@@ -206,6 +206,72 @@ class Masking(unittest.TestCase):
         self.assertEqual(m.text("https://\u00a0user:pw@host/"), "https://\u00a0user:pw@host/")
 
 
+CMD = 'export DB_PASSWORD="zebra7" && curl -u "bob:zebra8" http://x && mysql --password "zebra9"'
+
+
+class JsonTextMasking(Base):
+    """Secrets in JSON that is not one whole document (record mode, the blobs on disk)."""
+
+    def blobs(self):
+        d = self.parity / "corpus"
+        return "\n".join(p.read_text(encoding="utf-8", errors="replace") for p in (self.parity.rglob("*") if self.parity.exists() else []) if p.is_file() and p.name != "mask.key")
+
+    def run_case(self, src):
+        self.on()
+        p = self.script("s.py", src)
+        r = self.hooked(p)
+        self.assertEqual(self.errors(), [])
+        return r, self.blobs()
+
+    def check(self, src):
+        _, b = self.run_case(src)
+        for z in ("zebra7", "zebra8", "zebra9"):
+            self.assertNotIn(z, b)
+        self.assertIn("masked:", b)
+
+    def test_jsonl_file_written_by_a_guard(self):
+        self.check("import json\nopen('m.jsonl','w').write(''.join(json.dumps({'cmd_head': %r, 'n': i}) + '\\n' for i in range(2)))\n" % CMD)
+
+    def test_two_json_lines_on_stdout(self):
+        self.check("import json\nprint(json.dumps({'a': %r}))\nprint(json.dumps({'b': %r}))\n" % (CMD, CMD))
+
+    def test_json_plus_trailing_text(self):
+        self.check("import json\nprint(json.dumps({'a': %r}) + ' trailing text')\n" % CMD)
+
+    def test_bom_then_json(self):
+        self.check("import json,sys\nsys.stdout.buffer.write(b'\\xef\\xbb\\xbf' + json.dumps({'a': %r}).encode())\n" % CMD)
+
+    def test_json_nested_in_a_string_value(self):
+        self.check("import json\nprint(json.dumps({'outer': json.dumps({'inner': json.dumps({'cmd': %r})})}))\n" % CMD)
+
+    def test_new_key_names_mask_short_values_whole(self):
+        keys = ["pass", "passwd", "credential", "credentials", "secret_x", "auth", "authorization", "private_key", "client_secret", "api_key", "token", "password"]
+        _, b = self.run_case("import json\nprint(json.dumps(%r))\n" % {k: "zq" for k in keys})
+        self.assertNotIn('"zq"', b)
+        self.assertGreaterEqual(b.count("masked:"), len(keys))
+
+    def test_untouched_bytes_stay_faithful(self):
+        raw = 'bom {"a":  "caf\u00e9 \\u00e9"}\n{"b": 1}'.encode("utf-8")
+        self.assertEqual(self.masker().data(raw), raw)
+
+    def masker(self):
+        sys.path.insert(0, str(ROOT / "scripts"))
+        self.addCleanup(sys.path.remove, str(ROOT / "scripts"))
+        import parity_hook
+        return parity_hook.Masker(key=b"k" * 32)
+
+    def test_literal_pass_grows_linearly(self):
+        m = self.masker()
+        unit = '"k\\"x": "v\\\\" , "\n'  # keys, escapes and a broken literal per line
+        def t(n):
+            s = unit * (n // len(unit))
+            t0 = time.perf_counter()
+            m.data(s.encode())
+            return time.perf_counter() - t0
+        t(1000)
+        small, big = min(t(64 * 1024) for _ in range(5)), min(t(256 * 1024) for _ in range(5))
+        self.assertLess(big / max(small, 0.02), 12)  # 4x the input: linear is about 4, quadratic about 16
+
 class Caps(Base):
     """The caps, shrunk through PI_FOREMAN_PARITY_TEST_CAPS (honoured only inside PI_FOREMAN_TEST_AGENT_DIR)."""
 
@@ -436,6 +502,7 @@ class FixRound(Base):
         self.assertEqual(self.records(), [])
         self.assertEqual(len(self.errors()), 1)
 
+    @unittest.skipIf(os.name == "nt", "symlinks need privileges on Windows")
     def test_symlinked_parity_dir_into_repo_refused(self):
         repo = Path(os.path.realpath(self.tmp.name)) / "repo"
         (repo / ".git").mkdir(parents=True)
