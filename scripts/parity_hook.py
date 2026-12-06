@@ -174,6 +174,7 @@ class Masker:
         self._key = key
         self.hits = 0
         self._seen = None
+        self.tick = None  # called between masking steps; raises when the hook's per-call budget is spent
 
     def key(self):
         if self._key is None:
@@ -212,8 +213,13 @@ class Masker:
         finally:
             self._seen = None
 
+    def _tick(self):
+        if self.tick is not None:
+            self.tick()
+
     def _views(self, s, depth):
         """Harvest the secrets of every view of `s`: the text itself, each JSON string literal decoded (own context, recursively), the whole text with JSON escapes decoded (repeatedly)."""
+        self._tick()
         self.text(s)
         if "\\" not in s and '"' not in s:
             return
@@ -231,10 +237,12 @@ class Masker:
             return v if isinstance(v, str) else None
 
         def one(v):
+            self._tick()
             if v:
                 self._views(v, depth - 1) if depth > 0 else self.text(v)
 
         for m in rx.finditer(s):
+            self._tick()
             if m.group(4) is not None:
                 if "\\" in m.group(4):
                     one(dec(m.group(4)))
@@ -248,6 +256,7 @@ class Masker:
                 one(k)
         run = _cached("jsonrun", "(?:" + lit + ")(?:" + _S + "*," + _S + "*" + lit + ")+", 0)  # a JSON array of strings is an argv: its elements space-joined are one view
         for m in run.finditer(s):
+            self._tick()
             vals = [dec(t) for t in _cached("jsonlit1", lit, 0).findall(m.group(0))]
             if None not in vals:
                 one(" ".join(vals))
@@ -257,6 +266,7 @@ class Masker:
             if nxt == cur:
                 break
             cur = nxt
+            self._tick()
             self.text(cur)
 
     def mask_views(self, s, extra=()):
@@ -266,7 +276,7 @@ class Masker:
             for e in extra:
                 self._views(e, DEPTH)
         seen = self._harvest(run)
-        return _replace_secrets(s, seen, self.ph)
+        return _replace_secrets(s, seen, self.ph, self._tick)
 
     def argv(self, args):
         """A list of arguments: each masked with the secrets of the whole space-joined argv in view (`--password` `x` as two elements)."""
@@ -275,7 +285,7 @@ class Masker:
             return [self.mask_views(a) for a in args]
         joined = " ".join(args)
         seen = self._harvest(lambda: ([self._views(a, DEPTH) for a in args], self._views(joined, DEPTH)))
-        return [_replace_secrets(a, seen, self.ph) for a in args]
+        return [_replace_secrets(a, seen, self.ph, self._tick) for a in args]
 
     def data(self, b):
         """Bytes in, bytes out; unchanged bytes come back byte-exact. Harvest the secrets of all views, then replace them in the stored bytes."""
@@ -295,7 +305,7 @@ def _unesc(m):
     return chr(int(t[1:], 16)) if t[0] == "u" else _UNESC[t]
 
 
-def _replace_unicode_escaped(s, secrets, ph):
+def _replace_unicode_escaped(s, secrets, ph, tick=None):
     """A secret written with `\\uXXXX` escapes for some of its characters (at any nesting) is still the secret: each ASCII character matches itself or its escape."""
     import json
     import re
@@ -310,6 +320,8 @@ def _replace_unicode_escaped(s, secrets, ph):
     todo.sort(key=len, reverse=True)
     for sec in todo[:300]:
         for d in range(DEPTH + 1):
+            if tick is not None:
+                tick()
             parts = []
             for c in sec:
                 alts = [esc(c, d)]
@@ -330,7 +342,7 @@ def _unquote(x):
     return x[:-1] if x.endswith("\\") else x  # a trailing backslash is the escape of the next character (the closing `\"` of a JSON string)
 
 
-def _replace_secrets(s, seen, ph):
+def _replace_secrets(s, seen, ph, tick=None):
     """Every occurrence of each harvested secret and of its JSON-escaped forms (up to 4 nestings) becomes its placeholder, longest first; one pass, so a placeholder is never rescanned."""
     import json
     import re
@@ -345,7 +357,7 @@ def _replace_secrets(s, seen, ph):
                 forms.setdefault(f, sec)
                 f = json.dumps(f, ensure_ascii=ascii_only)[1:-1]
     if "\\u" in s:
-        s = _replace_unicode_escaped(s, [x for x in seen if x and any(c.isalnum() for c in x) and not _is_placeholder(x)], ph)
+        s = _replace_unicode_escaped(s, [x for x in seen if x and any(c.isalnum() for c in x) and not _is_placeholder(x)], ph, tick)
     # every occurrence of every form in one scan (a trie walked from each position, so thousands of secrets cost no more than a few), then longest first: an occurrence that overlaps a taken one is dropped
     root = {}
     for f in forms:
@@ -357,6 +369,8 @@ def _replace_secrets(s, seen, ph):
     n = len(s)
     get = root.get
     for i in range(n):
+        if tick is not None and not i & 4095:
+            tick()
         node = get(s[i])
         if node is None:
             continue
@@ -518,6 +532,7 @@ class Rec:
         self.logged = False
         self.faults = []
         self.masker = Masker(os.path.join(parity_dir, "mask.key"))
+        self.masker.tick = self._budget_tick
         self.reads = []
         self.read_paths = set()
         self.write_paths = set()
@@ -554,6 +569,10 @@ class Rec:
         if live > TIME_LIMIT_S and not self.off:
             self.fault(Budget("hook time limit of %d ms exceeded" % int(TIME_LIMIT_S * 1000)))
         return self.off
+
+    def _budget_tick(self):
+        if self.check():
+            raise Budget("hook time limit of %d ms exceeded" % int(TIME_LIMIT_S * 1000))
 
     def guarded(self, fn, *a):
         """Run one hook action: timed, reentrancy-guarded, any exception is a fault."""
