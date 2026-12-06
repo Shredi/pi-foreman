@@ -41,9 +41,12 @@ On another Linux distribution, install Node 22.19+, Python 3.13+ and git with it
 Needs Node 22.19+, Pi 1.8.x on `PATH` and Python 3.13+. npm 11.9 to 11.12 cannot install pi-foreman (see [npm stops with EALLOWGIT](#npm-stops-with-eallowgit)); use npm 10, npm 11.8 or older, or npm 11.13 and later. CI tests the minimum, Node 22, on Linux, macOS and Windows, and Node 26 on Linux. pi-foreman is a [Pi package](https://pi.dev/docs/latest/packages):
 
 ```sh
-pi install git:github.com/Shredi/pi-foreman            # global; pin with @<tag-or-commit>
+pi install git:github.com/Shredi/pi-foreman@v0.1.3    # stable: a pinned release tag (move the pin by hand)
+pi install git:github.com/Shredi/pi-foreman            # unpinned: follows main, the 0.2.0 pre-release line
 pi install -l git:github.com/Shredi/pi-foreman         # project scope (.pi/settings.json)
 ```
+
+Stable users pin a release tag: v0.1.3 now, later v0.1.4 and so on (the 0.1.x line is released from the `release/0.1` branch). An install without `@<tag>` follows `main`, which is the 0.2.0 pre-release line (tags `v0.2.0-rc.N`). `pi update` does not move a pin; see [Updating and removing](#updating-and-removing).
 
 `npm:pi-foreman` is planned once v0.1.0 is published. Pi clones the repository to
 `<agentDir>/git/github.com/Shredi/pi-foreman` (`<agentDir>` is `$PI_CODING_AGENT_DIR`, default `~/.pi/agent`) and runs
@@ -504,6 +507,14 @@ pi update git:github.com/Shredi/pi-foreman    # or: pi update --extensions
 /foreman setup                                # inside Pi: regenerate the managed block after an update
 ```
 
+`pi update` follows the branch only for an unpinned install (`main`, the 0.2.0 pre-release line). A pinned install (`@v0.1.3`) stays on its tag: `pi update` does not move it. To move the pin to a new stable release, remove the package with the exact source string `pi list` shows, install the new tag and run setup:
+
+```sh
+pi remove git:github.com/Shredi/pi-foreman@v0.1.3     # the old pin, @<ref> included
+pi install git:github.com/Shredi/pi-foreman@v0.1.4    # the new tag
+/foreman setup                                        # inside Pi
+```
+
 Steps an update asks of you are listed as "After update": `foreman setup` prints the steps this install has not seen (grouped by setup, config, restart, reload, manual; new settings with their defaults) and remembers them in `<agentDir>/pi-foreman/state/after-update.json`; `foreman doctor` prints the same steps without recording them. A fresh install records the current steps and prints nothing. Users who pin tags read the steps of a version range with `node scripts/foreman_release_steps.mjs list <from>..<to>` (from exclusive, to inclusive).
 
 After an update, reload or restart running sessions: a running session keeps the code it loaded and can call a file
@@ -593,7 +604,7 @@ Pi's `bash` tool and the add-on's `bg_run` run commands in Git Bash, so Git for 
 2. **Node 22.19 or newer**: `winget install OpenJS.NodeJS.LTS`. Check with `node --version`.
 3. **Python 3.13 or newer** with the py launcher: `winget install Python.Python.3.13`. Check with `py -3 --version`.
 4. **Open a new terminal**, so `PATH` has all three, then **Pi**: `npm i -g @earendil-works/pi-coding-agent@1.8.0` (the pinned version is in `packages.lock.json`). Check with `pi --version`.
-5. **The package**: `pi install git:github.com/Shredi/pi-foreman`.
+5. **The package**: `pi install git:github.com/Shredi/pi-foreman@v0.1.3` (the stable release tag; without `@<tag>` you follow `main`, the 0.2.0 pre-release line).
 6. **Setup**: `/foreman setup --dry-run` in Pi, read it, then `/foreman setup` (or `node <agentDir>/git/github.com/Shredi/pi-foreman/setup.mjs` before Pi has loaded the package; `<agentDir>` is `%USERPROFILE%\.pi\agent` unless `PI_CODING_AGENT_DIR` is set).
 
 On Windows setup also finds Git Bash (`%ProgramFiles%\Git\bin\bash.exe`, then `%ProgramFiles(x86)%\Git\bin\bash.exe`, then `bash.exe` on `PATH`) and handles Pi's `shellPath` setting in `<agentDir>\settings.json`:

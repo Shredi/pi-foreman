@@ -8,7 +8,8 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const KINDS = ["setup", "config", "restart", "reload", "manual"];
-const VERSION_RE = /^\d+\.\d+\.\d+$/;
+const VERSION_RE = /^\d+\.\d+\.\d+(-rc\.\d+)?$/;
+const VERSION_HINT = "x.y.z or x.y.z-rc.N";
 export const stepsDir = () => path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "config", "after-update");
 export const seenFile = (agentDir) => path.join(agentDir, "pi-foreman", "state", "after-update.json");
 
@@ -43,7 +44,7 @@ export function checkSteps(dir = stepsDir()) {
     if (step.settings !== undefined) {
       if (!Array.isArray(step.settings) || step.settings.some((s) => !isObj(s) || typeof s.key !== "string" || !("default" in s))) problems.push(`${name}: settings must be a list of {key, default}`);
     }
-    if (step.release !== undefined && step.release !== "" && !(typeof step.release === "string" && VERSION_RE.test(step.release))) problems.push(`${name}: malformed release ${JSON.stringify(step.release)} (use x.y.z or leave it empty)`);
+    if (step.release !== undefined && step.release !== "" && !(typeof step.release === "string" && VERSION_RE.test(step.release))) problems.push(`${name}: malformed release ${JSON.stringify(step.release)} (use ${VERSION_HINT} or leave it empty)`);
   }
   return problems;
 }
@@ -94,22 +95,23 @@ export function afterUpdateLines(agentDir, dir = stepsDir()) {
   return out;
 }
 
-const parseVersion = (v) => v.split(".").map(Number);
+// x.y.z-rc.N sorts before x.y.z and by N among rcs (Infinity marks the final release).
+const parseVersion = (v) => { const [core, rc] = v.split("-rc."); return [...core.split(".").map(Number), rc === undefined ? Infinity : Number(rc)]; };
 function cmp(a, b) {
   const x = parseVersion(a), y = parseVersion(b);
-  for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] - y[i];
+  for (let i = 0; i < 4; i++) if (x[i] !== y[i]) return x[i] < y[i] ? -1 : 1;
   return 0;
 }
 
 /** Steps with a release in (from, to]: the steps that apply when updating from `from` to `to`. */
 export function stepsInRange(steps, from, to) {
-  for (const v of [from, to]) if (!VERSION_RE.test(v)) throw new Error(`not a version (x.y.z): ${v}`);
+  for (const v of [from, to]) if (!VERSION_RE.test(v)) throw new Error(`not a version (${VERSION_HINT}): ${v}`);
   return steps.filter((s) => typeof s.release === "string" && VERSION_RE.test(s.release) && cmp(s.release, from) > 0 && cmp(s.release, to) <= 0);
 }
 
 /** Fill the empty `release` of every step with `version`; returns the ids changed. */
 export function stampSteps(version, dir = stepsDir()) {
-  if (!VERSION_RE.test(version)) throw new Error(`not a version (x.y.z): ${version}`);
+  if (!VERSION_RE.test(version)) throw new Error(`not a version (${VERSION_HINT}): ${version}`);
   const changed = [];
   for (const { file, step } of readAll(dir)) {
     if (!isObj(step) || (step.release !== undefined && step.release !== "")) continue;
