@@ -1,15 +1,19 @@
 // Self-tests of the replay kit (_parity.ts): io contract, sandbox builder, replay spawner, comparison, outcomes, live runner, no-direct-spawn check.
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
-import { describe, test } from "node:test";
+import { describe, test, type TestContext } from "node:test";
+import type { PythonInfo } from "../python.ts";
 import {
   Normaliser,
   buildSandbox,
   compareObserved,
   createFileRoot,
+  finalState,
   findDirectAccess,
   guardedIo,
+  homeEnv,
   judge,
   needPython,
   replaySpawner,
@@ -450,8 +454,165 @@ describe("no-direct-spawn check", () => {
     assert.deepEqual(findDirectAccess("export async function main(a, io) { const { fetch } = io; return fetch('u'); }"), []);
   });
 
-  test("the kit itself is the only helper that may use fs: this test file's port stubs are clean", () => {
+  test("findDirectAccess sees the fs import of the kit file itself", () => {
     const own = fs.readFileSync(new URL("./_parity.ts", import.meta.url), "utf8");
     assert.ok(findDirectAccess(own).some((f) => f.what === "fs"), "the check sees fs imports in a real file");
+  });
+});
+
+describe("revision: traceback, atomic writes, hermetic live runner, root boundary", () => {
+  const tb = "Traceback (most recent call last):\n  File x\nValueError: bad\n";
+
+  test("a traceback relaxes stderr only: stdout is still compared", () => {
+    const c = compareObserved(obs({ exit: 1, stdout: "printed A\n", stderr: tb }), obs({ exit: 1, stdout: "printed B\n", stderr: "ValueError: bad\n" }), cmpOpts);
+    assert.deepEqual(c.diffs.map((d) => d.kind), ["stdout"]);
+    assert.equal(compareObserved(obs({ exit: 1, stdout: "A\n", stderr: tb }), obs({ exit: 1, stdout: "A\n", stderr: "ValueError: bad\n" }), cmpOpts).equal, true);
+  });
+
+  test("a traceback's last line gets root mapping", () => {
+    const last = (root: string): string => `${tb.split("\n")[0]}\nOSError: no ${root}/x\n`;
+    const sb = new Normaliser({ home: "/x/home", cwd: "/x/cwd", repoTop: "/x/repo", tmp: "/x/tmp", agentDir: "/x/home/.pi/agent" });
+    const c = compareObserved(obs({ exit: 1, stderr: last("/REPO") }), obs({ exit: 1, stderr: last("/x/repo") }), { expectedNorm: norm, actualNorm: sb });
+    assert.equal(c.equal, true, JSON.stringify(c.diffs));
+  });
+
+  const atomic: PortMain = async (_a, io) => {
+    io.fs.writeFile("L.md.tmp", "final");
+    io.fs.rename("L.md.tmp", "L.md");
+    return { exit: 0, stdout: "", stderr: "" };
+  };
+
+  test("atomic write: a record that mirrors write + rename is equal; final bytes are checked", async () => {
+    const mirror = rec({ effects: [{ op: "write", path: "/REPO/work/L.md.tmp", blob: "final" }, { op: "rename", from: "/REPO/work/L.md.tmp", to: "/REPO/work/L.md" }] });
+    const pr = await runPortOnRecord(atomic, mirror);
+    try {
+      assert.deepEqual([...pr.observed.writes.keys()].map((p) => path.basename(p)), ["L.md"]);
+      assert.equal(pr.observed.writes.get(path.join(pr.sandbox.roots.cwd, "L.md"))?.toString(), "final");
+      assert.equal(judge({ record: mirror, sandbox: pr.sandbox, actual: pr.observed }).outcome, "equal");
+    } finally {
+      pr.sandbox.remove();
+    }
+    const wrong = rec({ effects: [{ op: "write", path: "/REPO/work/L.md.tmp", blob: "other" }, { op: "rename", from: "/REPO/work/L.md.tmp", to: "/REPO/work/L.md" }] });
+    const pw = await runPortOnRecord(atomic, wrong);
+    try {
+      const j = judge({ record: wrong, sandbox: pw.sandbox, actual: pw.observed });
+      assert.equal(j.outcome, "unexplained");
+      assert.deepEqual(j.diffs.map((d) => d.kind), ["files"]);
+    } finally {
+      pw.sandbox.remove();
+    }
+  });
+
+  test("a written file that is removed again is not a final file", () => {
+    const r = rec({ effects: [{ op: "write", path: "/REPO/work/t", blob: "x" }, { op: "remove", path: "/REPO/work/t" }] });
+    const st = finalState(r.effects);
+    assert.equal(st.writes.size, 0);
+    assert.deepEqual(st.ops.map((o) => o.op), ["remove"]);
+  });
+
+  describe("live runner", () => {
+    test("HOME and USERPROFILE point into the sandbox home for both sides", async (t) => {
+      const py = await needPython(t);
+      if (!py) return;
+      const code = "import os;print(os.path.expanduser('~'))";
+      const main: PortMain = async (_a, io) => ({ exit: 0, stdout: `${io.env.HOME}\n`, stderr: "" });
+      const [r] = await runLive(py, { python: { code }, main });
+      assert.equal(r!.comparison.equal, true, JSON.stringify(r!.comparison.diffs));
+      const printed = r!.python.stdout.trim();
+      assert.notEqual(printed, os.homedir());
+      assert.equal(path.basename(printed), "home");
+      assert.equal(path.basename(path.dirname(printed)).startsWith("pf-live-"), true);
+    });
+
+    test("homeEnv sets HOME and USERPROFILE", () => {
+      const e = homeEnv(path.resolve("/sb/home"));
+      assert.equal(e.HOME, path.resolve("/sb/home"));
+      assert.equal(e.USERPROFILE, path.resolve("/sb/home"));
+    });
+  });
+
+  describe("needPython", () => {
+    const info = { executable: "python3" } as unknown as PythonInfo;
+    const mkT = (): { skipped: string[]; t: Pick<TestContext, "skip"> } => {
+      const skipped: string[] = [];
+      return { skipped, t: { skip: (m?: string) => void skipped.push(m ?? "") } };
+    };
+    test("returns Python when found", async () => {
+      const { t, skipped } = mkT();
+      assert.equal(await needPython(t, async () => info, {}), info);
+      assert.deepEqual(skipped, []);
+    });
+    test("skips when none is found and CI is not set", async () => {
+      const { t, skipped } = mkT();
+      assert.equal(await needPython(t, async () => null, {}), undefined);
+      assert.equal(skipped.length, 1);
+    });
+    test("fails when none is found and CI is set", async () => {
+      const { t, skipped } = mkT();
+      await assert.rejects(() => needPython(t, async () => null, { CI: "true" }), /need Python/);
+      assert.deepEqual(skipped, []);
+    });
+  });
+
+  describe("root mapping boundary", () => {
+    test("/REPO does not map inside /REPOSITORY or /REPO.bak, but at a separator, end or punctuation", () => {
+      assert.equal(norm.text("/REPOSITORY/x"), "/REPOSITORY/x");
+      assert.equal(norm.text("/REPO.bak/x"), "/REPO.bak/x");
+      assert.equal(norm.text("/REPO/x /REPO. (/REPO) '/REPO' /REPO"), "<repoTop>/x <repoTop>. (<repoTop>) '<repoTop>' <repoTop>");
+      assert.equal(norm.text("/HOMEWORK /HOME"), "/HOMEWORK <home>");
+    });
+
+    test("the sandbox maps record text with the same boundary", () => {
+      const sb = buildSandbox(rec());
+      try {
+        assert.equal(sb.mapIn("/REPOSITORY"), "/REPOSITORY");
+        assert.equal(sb.mapIn("/REPO/work"), sb.roots.repoTop === "" ? "" : `${sb.roots.repoTop}/work`);
+      } finally {
+        sb.remove();
+      }
+    });
+
+    test("a root with non-ASCII letters maps in file bytes; invalid UTF-8 stays exact", () => {
+      const n = new Normaliser({ home: "/h\u00e4user/m\u00fcller" });
+      const w = (b: Buffer): Observed => obs({ writes: new Map([["/f", b]]) });
+      const o = { expectedNorm: n, actualNorm: new Normaliser({ home: "/tmp/sb/home" }) };
+      assert.equal(compareObserved(w(Buffer.from("at /h\u00e4user/m\u00fcller/x")), w(Buffer.from("at /tmp/sb/home/x")), o).equal, true);
+      assert.equal(compareObserved(w(Buffer.from([0xff, 0x41])), w(Buffer.from([0xff, 0x42])), o).equal, false);
+      assert.equal(compareObserved(w(Buffer.from([0xff, 0x41])), w(Buffer.from([0xff, 0x41])), o).equal, true);
+    });
+  });
+
+  describe("no-direct-spawn bypasses", () => {
+    const kinds = (src: string): string[] => findDirectAccess(src).map((f) => f.what);
+    test("repo spawn.ts import, getBuiltinModule, createRequire", () => {
+      assert.deepEqual(kinds('import { defaultSpawner } from "../spawn.ts";'), ["spawn"]);
+      assert.deepEqual(kinds('import { defaultSpawner } from "./spawn";'), ["spawn"]);
+      assert.deepEqual(kinds('const fs = process.getBuiltinModule("node:fs");'), ["builtin"]);
+      assert.deepEqual(kinds('import { createRequire } from "node:module";\nconst r = createRequire(import.meta.url);'), ["builtin", "builtin"]);
+    });
+    for (const m of ["http", "https", "net", "dgram", "tls"]) {
+      test(`${m} with and without node:`, () => {
+        assert.deepEqual(kinds(`import * as x from "node:${m}";`), ["net"]);
+        assert.deepEqual(kinds(`const x = require("${m}");`), ["net"]);
+      });
+    }
+    test("a regex literal that looks like a comment start does not hide an import", () => {
+      assert.deepEqual(kinds('const re = /\\/*/;\nimport { spawn } from "node:child_process";\nconst z = 1; /* end */'), ["child_process"]);
+      assert.deepEqual(kinds("const a = 4 / 2; const b = x /* c */ / 3;\nimport 'fs';"), ["fs"]);
+    });
+    test("a function parameter or block named fetch does not disable the global-fetch check", () => {
+      assert.deepEqual(kinds('if (io.fetch) { }\nawait fetch("http://y");'), ["fetch"]);
+      assert.deepEqual(kinds('function h(fetch) { return fetch; }\nawait fetch("http://y");'), ["fetch"]);
+    });
+    test("fetch inside a template expression is found", () => {
+      assert.deepEqual(kinds("const s = `a ${await fetch('http://x')} b`;"), ["fetch"]);
+      assert.deepEqual(kinds("const s = `a fetch('x') ${io.fetch('x')}`;"), []);
+    });
+    test("globalThis.fetch and fetch( are flagged; io.fetch is allowed", () => {
+      assert.deepEqual(kinds("await globalThis.fetch('u');"), ["fetch"]);
+      assert.deepEqual(kinds("await fetch('u');"), ["fetch"]);
+      assert.deepEqual(kinds("await io.fetch('u');"), []);
+      assert.deepEqual(kinds("const { fetch } = io; await fetch('u');"), []);
+    });
   });
 });

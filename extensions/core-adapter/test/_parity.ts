@@ -94,7 +94,7 @@ export function createFileRoot(root: string, opts: { cwd?: string; onEffect?: (e
     writeFile(p, data) {
       const abs = resolve(p);
       fs.writeFileSync(abs, data);
-      note({ op: "write", path: abs, blob: "" });
+      note({ op: "write", path: abs, blob: typeof data === "string" ? data : { b64: Buffer.from(data).toString("base64") } });
     },
     remove(p, o) {
       const abs = resolve(p);
@@ -221,6 +221,14 @@ const winForm = (p: string): boolean => /^[A-Za-z]:[\\/]/.test(p);
 const fwd = (p: string): string => p.replace(/\\/g, "/");
 const keyOf = (p: string): string => (winForm(p) ? fwd(p).toLowerCase() : fwd(p)).replace(/\/+$/, "");
 
+/** A root matches only when the next character does not continue a path name (`/REPO` is not inside `/REPOSITORY` or `/REPO.bak`). */
+const ROOT_END = "(?![\\p{L}\\p{N}_~-]|\\.[\\p{L}\\p{N}_])";
+
+function replaceRoot(text: string, form: string, repl: string): string {
+  const re = new RegExp(`${form.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}${ROOT_END}`, "gu");
+  return text.replace(re, () => repl);
+}
+
 /** One side's root paths and their placeholders (`<home>`, `<agentDir>`, ...). Longest path first. */
 export class Normaliser {
   readonly pairs: { root: string; placeholder: string }[];
@@ -238,7 +246,7 @@ export class Normaliser {
     this.pairs = pairs;
   }
 
-  /** Replace root paths in a text by their placeholders (forward and backslash spelling of the root). */
+  /** Replace root paths in a text by their placeholders (forward and backslash spelling of the root); a root ends at a path boundary. */
   text(s: string): string {
     let out = s;
     for (const { root, placeholder } of this.pairs) {
@@ -246,7 +254,7 @@ export class Normaliser {
       const b = f.replace(/\//g, "\\");
       for (const form of new Set([root.replace(/[\\/]+$/, ""), f, b])) {
         if (!form) continue;
-        out = out.split(form).join(placeholder);
+        out = replaceRoot(out, form, placeholder);
       }
     }
     return out;
@@ -337,7 +345,7 @@ export function buildSandbox(record: ParityRecord): Sandbox {
     let out = text;
     for (const r of byLength) {
       const f = fwd(r.rec).replace(/\/+$/, "");
-      for (const form of new Set([r.rec.replace(/[\\/]+$/, ""), f])) if (form) out = out.split(form).join(r.sb);
+      for (const form of new Set([r.rec.replace(/[\\/]+$/, ""), f])) if (form) out = replaceRoot(out, form, r.sb);
     }
     return out;
   };
@@ -403,14 +411,38 @@ export interface Observed {
   children: ChildCall[];
 }
 
-/** The recorded (Python) side of a record, as an Observed. */
-export function observedOfRecord(r: ParityRecord): Observed {
+const under = (p: string, dir: string): boolean => p === dir || p.startsWith(`${dir.replace(/[\\/]+$/, "")}/`) || p.startsWith(`${dir.replace(/[\\/]+$/, "")}\\`);
+
+/**
+ * The final state of an ordered effect list: the bytes each file holds at the end, at its final path (a write to a temp file followed by a
+ * rename counts as a write at the new path), and the removes, renames and directory changes in call order.
+ */
+export function finalState(effects: readonly Effect[]): { writes: Map<string, Buffer>; ops: Observed["ops"] } {
   const writes = new Map<string, Buffer>();
   const ops: Observed["ops"] = [];
-  for (const e of r.effects) {
-    if (e.op === "write") writes.set(e.path, blobBytes(e.blob));
-    else ops.push(e);
+  for (const e of effects) {
+    if (e.op === "write") {
+      writes.set(e.path, blobBytes(e.blob));
+      continue;
+    }
+    ops.push(e);
+    if (e.op === "remove" || e.op === "rmdir") {
+      for (const p of [...writes.keys()]) if (under(p, e.path)) writes.delete(p);
+    } else if (e.op === "rename") {
+      for (const p of [...writes.keys()]) {
+        if (!under(p, e.from)) continue;
+        const b = writes.get(p)!;
+        writes.delete(p);
+        writes.set(e.to + p.slice(e.from.length), b);
+      }
+    }
   }
+  return { writes, ops };
+}
+
+/** The recorded (Python) side of a record, as an Observed. */
+export function observedOfRecord(r: ParityRecord): Observed {
+  const { writes, ops } = finalState(r.effects);
   return {
     exit: r.exit,
     stdout: blobText(r.stdout),
@@ -528,6 +560,15 @@ export interface Comparison {
   diverged?: string;
 }
 
+/** UTF-8 text when the bytes are valid UTF-8 (so roots with non-ASCII letters map), else latin1 (bytes stay exact). */
+function decodeBytes(b: Buffer): string {
+  try {
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(b);
+  } catch {
+    return b.toString("latin1");
+  }
+}
+
 const TRACEBACK = "Traceback (most recent call last):";
 const lastLine = (s: string): string => s.split(/\r?\n/).filter((l) => l.trim() !== "").pop() ?? "";
 const clip = (s: string): string => (s.length > 300 ? `${s.slice(0, 300)}...` : s);
@@ -544,22 +585,24 @@ export function compareObserved(expected: Observed, actual: Observed, o: Compare
 
   if (expected.exit !== actual.exit) push("exit", String(expected.exit), String(actual.exit));
 
-  if (crash) {
-    // Traceback body is not compared: exit code (above) and the last line (exception type).
-    const a = lastLine(expected.stderr);
-    const b = lastLine(actual.stderr);
-    if (a !== b) push("traceback", a, b);
-  } else if (o.guard) {
-    if (expected.stdout !== actual.stdout) push("guard", expected.stdout, actual.stdout, "stdout");
-    if (expected.stderr !== actual.stderr) push("guard", expected.stderr, actual.stderr, "stderr");
-  } else if (isArgparse(expected)) {
-    // argparse errors: same bytes, no normalisation (agents read this text).
-    if (expected.stdout !== actual.stdout) push("stdout", expected.stdout, actual.stdout);
-    if (expected.stderr !== actual.stderr) push("stderr", expected.stderr, actual.stderr);
+  // Each stream follows its own row; a traceback relaxes the stderr comparison only.
+  const bytes = o.guard || (!crash && isArgparse(expected));
+  const kind = o.guard ? "guard" : undefined;
+  if (bytes) {
+    if (expected.stdout !== actual.stdout) push(kind ?? "stdout", expected.stdout, actual.stdout, kind && "stdout");
   } else {
     const so = norm(o.expectedNorm, expected.stdout);
     const sa = norm(o.actualNorm, actual.stdout);
     if (so !== sa) push("stdout", so, sa);
+  }
+  if (crash) {
+    // Traceback body is not compared: exit code (above) and the last line (exception type), roots mapped.
+    const a = norm(o.expectedNorm, lastLine(expected.stderr));
+    const b = norm(o.actualNorm, lastLine(actual.stderr));
+    if (a !== b) push("traceback", a, b);
+  } else if (bytes) {
+    if (expected.stderr !== actual.stderr) push(kind ?? "stderr", expected.stderr, actual.stderr, kind && "stderr");
+  } else {
     const eo = norm(o.expectedNorm, expected.stderr);
     const ea = norm(o.actualNorm, actual.stderr);
     if (eo !== ea) push("stderr", eo, ea);
@@ -568,7 +611,7 @@ export function compareObserved(expected: Observed, actual: Observed, o: Compare
   // Files written: same set of paths, same bytes (no modes, no times).
   const files = (w: Map<string, Buffer>, n: Normaliser): Map<string, string> => {
     const m = new Map<string, string>();
-    for (const [p, b] of w) m.set(n.text(p), norm(n, b.toString("latin1")));
+    for (const [p, b] of w) m.set(n.text(p), norm(n, decodeBytes(b)));
     return m;
   };
   const fe = files(expected.writes, o.expectedNorm);
@@ -712,17 +755,7 @@ export async function runPortOnRecord(main: PortMain, record: ParityRecord): Pro
 }
 
 function observedOfEffects(out: PortOutput, effects: Effect[], children: ChildCall[]): Observed {
-  const writes = new Map<string, Buffer>();
-  const ops: Observed["ops"] = [];
-  for (const e of effects) {
-    if (e.op === "write") {
-      try {
-        writes.set(e.path, fs.readFileSync(e.path));
-      } catch {
-        // written and removed again: the remove is in ops
-      }
-    } else ops.push(e);
-  }
+  const { writes, ops } = finalState(effects);
   return { exit: out.exit, stdout: out.stdout, stderr: out.stderr, writes, ops, children };
 }
 
@@ -744,10 +777,14 @@ export function findPython(): Promise<PythonInfo | null> {
 }
 
 /** Python for a parity test: skips the test when none is found; fails it when `CI` is set (the rule of the first plan). */
-export async function needPython(t: TestContext): Promise<PythonInfo | undefined> {
-  const info = await findPython();
+export async function needPython(
+  t: Pick<TestContext, "skip">,
+  find: () => Promise<PythonInfo | null> = findPython,
+  env: Record<string, string | undefined> = process.env,
+): Promise<PythonInfo | undefined> {
+  const info = await find();
   if (info) return info;
-  if (process.env.CI) throw new Error("parity tests need Python 3.13+ and none was found (CI is set)");
+  if (env.CI) throw new Error("parity tests need Python 3.13+ and none was found (CI is set)");
   t.skip("no Python 3.13+ found locally");
   return undefined;
 }
@@ -768,6 +805,17 @@ export function sandboxEnv(roots: RecordRoots): Record<string, string> {
     TEMP: roots.tmp,
     TMP: roots.tmp,
   };
+}
+
+/** The variables Python's `expanduser` reads (HOME on POSIX; USERPROFILE, then HOMEDRIVE+HOMEPATH on Windows), all pointed at the sandbox home. */
+export function homeEnv(home: string): Record<string, string> {
+  const env: Record<string, string> = { HOME: home, USERPROFILE: home };
+  if (process.platform === "win32") {
+    const root = path.parse(home).root;
+    env.HOMEDRIVE = root.replace(/[\\/]+$/, "");
+    env.HOMEPATH = home.slice(root.length - 1);
+  }
+  return env;
 }
 
 function snapshot(dir: string): Map<string, Buffer> {
@@ -844,8 +892,8 @@ export async function runLive(python: PythonInfo, c: LiveCase): Promise<LiveResu
     try {
       const baseEnv = c.env ?? {};
       const sysRoot: Record<string, string> = process.platform === "win32" && process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {};
-      const pyEnv = { ...baseEnv, ...sandboxEnv(py.roots), ...sysRoot };
-      const tsEnv = { ...baseEnv, ...sandboxEnv(ts.roots), ...sysRoot };
+      const pyEnv = { ...baseEnv, ...sandboxEnv(py.roots), ...homeEnv(py.roots.home), ...sysRoot };
+      const tsEnv = { ...baseEnv, ...sandboxEnv(ts.roots), ...homeEnv(ts.roots.home), ...sysRoot };
       const argv = c.argv ?? [];
       const stdin = c.stdin ?? "";
       const pyBefore = snapshot(py.dir);
@@ -892,52 +940,106 @@ export async function runLive(python: PythonInfo, c: LiveCase): Promise<LiveResu
 
 export interface DirectAccess {
   line: number;
-  what: "child_process" | "fs" | "fetch";
+  what: "child_process" | "fs" | "fetch" | "net" | "spawn" | "builtin";
   text: string;
 }
 
-/** Source with comments blanked (newlines kept); string contents stay, so imports are still visible. */
+const REGEX_AFTER = new Set(["", "(", ",", "=", ":", "[", "!", "&", "|", "?", "{", "}", ";", "+", "-", "*", "%", "<", ">", "~", "^"]);
+const REGEX_KEYWORDS = /(?:^|[^\w$])(?:return|typeof|case|do|else|in|of|void|delete|throw|new|instanceof|yield|await)$/;
+
+/**
+ * Source with comments blanked (newlines kept); string contents stay (blanked with `blankStrings`), so imports are still visible.
+ * Regex literals are skipped as one token, and `${}` of a template is code.
+ */
 function stripComments(src: string, blankStrings = false): string {
   let out = "";
   let i = 0;
   const n = src.length;
-  while (i < n) {
-    const ch = src[i]!;
-    const next = src[i + 1];
-    if (ch === "/" && next === "/") {
-      while (i < n && src[i] !== "\n") i++;
-    } else if (ch === "/" && next === "*") {
-      i += 2;
-      while (i < n && !(src[i] === "*" && src[i + 1] === "/")) out += src[i++] === "\n" ? "\n" : " ";
-      i += 2;
-    } else if (ch === '"' || ch === "'" || ch === "`") {
-      out += ch;
-      i++;
-      while (i < n && src[i] !== ch) {
-        if (src[i] === "\\") {
-          out += blankStrings ? " " : src[i];
-          i++;
-        }
-        if (i < n) {
-          out += blankStrings && src[i] !== "\n" ? " " : src[i];
-          i++;
-        }
+  const put = (c: string, blank: boolean): void => {
+    out += blank && c !== "\n" ? " " : c;
+  };
+  const quoted = (q: string): void => {
+    out += src[i++]!;
+    while (i < n && src[i] !== q) {
+      if (src[i] === "\\" && i + 1 < n) {
+        put(src[i++]!, blankStrings);
+      } else if (q === "`" && src[i] === "$" && src[i + 1] === "{") {
+        out += "${";
+        i += 2;
+        code(true);
+        out += "}";
+        continue;
       }
-      if (i < n) out += src[i++]!;
-    } else {
-      out += ch;
-      i++;
+      if (i < n) put(src[i++]!, blankStrings);
+    }
+    if (i < n) out += src[i++]!;
+  };
+  const regex = (): boolean => {
+    let j = i + 1;
+    let inClass = false;
+    while (j < n && src[j] !== "\n") {
+      const c = src[j]!;
+      if (c === "\\") j++;
+      else if (c === "[") inClass = true;
+      else if (c === "]") inClass = false;
+      else if (c === "/" && !inClass) break;
+      j++;
+    }
+    if (j >= n || src[j] !== "/") return false;
+    out += "/";
+    for (let k = i + 1; k < j; k++) put(src[k]!, blankStrings);
+    out += "/";
+    i = j + 1;
+    return true;
+  };
+  function code(untilBrace: boolean): void {
+    let depth = 0;
+    while (i < n) {
+      const ch = src[i]!;
+      const next = src[i + 1];
+      if (ch === "/" && next === "/") {
+        while (i < n && src[i] !== "\n") i++;
+      } else if (ch === "/" && next === "*") {
+        i += 2;
+        while (i < n && !(src[i] === "*" && src[i + 1] === "/")) out += src[i++] === "\n" ? "\n" : " ";
+        i += 2;
+      } else if (ch === '"' || ch === "'" || ch === "`") {
+        quoted(ch);
+      } else if (ch === "/") {
+        const prev = out.trimEnd().slice(-1);
+        const wordBefore = REGEX_KEYWORDS.test(out.trimEnd());
+        if ((REGEX_AFTER.has(prev) || wordBefore) && regex()) continue;
+        out += src[i++]!;
+      } else if (ch === "{") {
+        depth++;
+        out += src[i++]!;
+      } else if (ch === "}") {
+        if (untilBrace && depth === 0) {
+          i++;
+          return;
+        }
+        depth--;
+        out += src[i++]!;
+      } else {
+        out += src[i++]!;
+      }
     }
   }
+  code(false);
   return out;
 }
 
-const MODULES = "(?:node:)?(child_process|fs(?:\\/promises)?)";
-const IMPORT_RE = new RegExp(`(?:\\bfrom\\s*|\\bimport\\s*\\(?\\s*|\\brequire\\s*\\(\\s*)["']${MODULES}["']`, "g");
+const MODULES = "(?:node:)?(child_process|fs(?:\\/promises)?|http2?|https|net|dgram|tls)";
+const FROM = "(?:\\bfrom\\s*|\\bimport\\s*\\(?\\s*|\\brequire\\s*\\(\\s*)";
+const IMPORT_RE = new RegExp(`${FROM}["']${MODULES}["']`, "g");
+// The repo's own spawner (`defaultSpawner` and the rest of spawn.ts), however the path is spelled.
+const SPAWN_TS_RE = new RegExp(`${FROM}["'](?:\\.{1,2}\\/)(?:[^"']*\\/)?spawn(?:\\.[cm]?[tj]s)?["']`, "g");
+const BUILTIN_RE = /\b(?:getBuiltinModule|createRequire)\b/g;
 const GLOBAL_FETCH_RE = /(?<![\w$.])fetch\s*\(|\bglobalThis\s*\.\s*fetch\b/g;
-const LOCAL_FETCH_RE = /\b(?:const|let|var|function)\s+fetch\b|\{[^}]*\bfetch\b[^}]*\}\s*=\s*io\b|\(\s*[^)]*\bfetch\b[^)]*\)\s*(?:=>|\{)/;
+// Only a binding that takes fetch from `io` makes a bare `fetch(` the port's own.
+const IO_FETCH_RE = /\{[^}]*\bfetch\b[^}]*\}\s*=\s*io\b|\b(?:const|let|var)\s+fetch\s*=\s*io\s*\.\s*fetch\b/;
 
-/** Direct child_process, node:fs or global fetch use in a port module's source; everything must go through `io`. */
+/** Direct child_process, node:fs, network module, spawn.ts, module-loader or global fetch use in a port module's source; everything must go through `io`. */
 export function findDirectAccess(source: string): DirectAccess[] {
   const code = stripComments(source);
   const lineOf = (idx: number): number => code.slice(0, idx).split("\n").length;
@@ -947,10 +1049,13 @@ export function findDirectAccess(source: string): DirectAccess[] {
     const line = lineOf(idx);
     out.push({ line, what, text: (lines[line - 1] ?? "").trim() });
   };
-  for (const m of code.matchAll(IMPORT_RE)) add(m.index, m[1] === "child_process" ? "child_process" : "fs");
-  // `process.binding`-style escapes and `globalThis.process.mainModule.require` are out of scope: a reviewer reads the port.
+  const label = (m: string): DirectAccess["what"] => (m === "child_process" ? "child_process" : m.startsWith("fs") ? "fs" : "net");
+  for (const m of code.matchAll(IMPORT_RE)) add(m.index, label(m[1]!));
+  for (const m of code.matchAll(SPAWN_TS_RE)) add(m.index, "spawn");
   const bare = stripComments(source, true);
-  if (!LOCAL_FETCH_RE.test(bare)) for (const m of bare.matchAll(GLOBAL_FETCH_RE)) add(m.index, "fetch");
+  for (const m of bare.matchAll(BUILTIN_RE)) add(m.index, "builtin");
+  // `process.binding`-style escapes and `globalThis.process.mainModule.require` are out of scope: a reviewer reads the port.
+  if (!IO_FETCH_RE.test(bare)) for (const m of bare.matchAll(GLOBAL_FETCH_RE)) add(m.index, "fetch");
   return out.sort((a, b) => a.line - b.line);
 }
 
