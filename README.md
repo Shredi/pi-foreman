@@ -185,6 +185,7 @@ A tool call that no floor, built-in allow or judge-first entry names goes to the
 | [docs/safety.md](docs/safety.md) | Shell-write guard, what the gate floors cover for git, the PR gate, the tool gate, known limits |
 | [docs/sessions.md](docs/sessions.md) | `/sync`, `/retro`, `/foreman close`, `/foreman session`, intercom, Herdr |
 | [docs/herdr.md](docs/herdr.md) | The Herdr sidebar and herdr-app |
+| [docs/recording.md](docs/recording.md) | The parity recorder (temporary, for the TypeScript move) |
 | [docs/bench.md](docs/bench.md) | Measuring the harness (bench) |
 | [docs/overlays.md](docs/overlays.md) | Private and organisation overlays |
 | [docs/development.md](docs/development.md) | Layout, tests, CI, working on pi-foreman |

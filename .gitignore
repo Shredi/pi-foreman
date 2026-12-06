@@ -8,3 +8,4 @@ dist/
 .claude/worktrees/
 .pi/*
 !.pi/foreman.json
+.parity-cover/
