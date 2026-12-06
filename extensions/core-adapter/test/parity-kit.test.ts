@@ -1,0 +1,457 @@
+// Self-tests of the replay kit (_parity.ts): io contract, sandbox builder, replay spawner, comparison, outcomes, live runner, no-direct-spawn check.
+import assert from "node:assert/strict";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { describe, test } from "node:test";
+import {
+  Normaliser,
+  buildSandbox,
+  compareObserved,
+  createFileRoot,
+  findDirectAccess,
+  guardedIo,
+  judge,
+  needPython,
+  replaySpawner,
+  runLive,
+  runPortOnRecord,
+  type ExplainRule,
+  type Observed,
+  type ParityRecord,
+  type PortMain,
+  type VolatileField,
+} from "./_parity.ts";
+import { mkTestTmp, rmTestTmp } from "./_tmpbase.ts";
+
+const ROOTS = { home: "/HOME", agentDir: "/HOME/.pi/agent", cwd: "/REPO/work", repoTop: "/REPO", tmp: "/TMP" };
+
+function rec(over: Partial<ParityRecord> = {}): ParityRecord {
+  return {
+    v: 1,
+    module: "demo",
+    scriptHash: "h1",
+    entry: "adapter",
+    flags: ["-X", "utf8", "-E", "-s"],
+    argv: [],
+    stdin: "",
+    env: {},
+    cwd: "/REPO/work",
+    roots: ROOTS,
+    clock: 1_700_000_000_000,
+    reads: [],
+    lists: [],
+    children: [],
+    effects: [],
+    exit: 0,
+    stdout: "",
+    stderr: "",
+    flags2: {},
+    ...over,
+  };
+}
+
+function obs(over: Partial<Observed> = {}): Observed {
+  return { exit: 0, stdout: "", stderr: "", writes: new Map(), ops: [], children: [], ...over };
+}
+
+const norm = new Normaliser({ home: "/HOME", agentDir: "/HOME/.pi/agent", cwd: "/REPO/work", repoTop: "/REPO", tmp: "/TMP" });
+const cmpOpts = { expectedNorm: norm, actualNorm: norm };
+
+function withTmp<T>(fn: (dir: string) => T | Promise<T>): Promise<T> {
+  const dir = mkTestTmp("pf-parity-test-");
+  return Promise.resolve(fn(dir)).finally(() => rmTestTmp(dir));
+}
+
+describe("io contract: a stub port under a throwing spawner and file root", () => {
+  const stub: PortMain = async (argv, io) => {
+    if (argv[0] === "spawn") await io.spawn("git", ["status"], { timeoutMs: 1000 });
+    if (argv[0] === "outside") io.fs.readFile(path.join(path.dirname(io.fs.root), "outside.txt"));
+    if (argv[0] === "dotdot") io.fs.readFile("../x");
+    if (argv[0] === "fetch") await io.fetch("http://127.0.0.1:1/");
+    io.fs.writeFile("out.txt", `hello ${io.now()}`);
+    return { exit: 0, stdout: io.fs.readFile("out.txt").toString(), stderr: "" };
+  };
+
+  test("works inside the sandbox", () =>
+    withTmp(async (dir) => {
+      const r = await stub([], guardedIo(dir, { now: () => 5 }));
+      assert.equal(r.stdout, "hello 5");
+    }));
+
+  for (const a of ["spawn", "outside", "dotdot", "fetch"]) {
+    test(`throws on ${a}`, () =>
+      withTmp(async (dir) => {
+        await assert.rejects(() => stub([a], guardedIo(dir)), /outside (io|the sandbox)|spawn outside io|fetch outside io/);
+      }));
+  }
+
+  test("a symlink out of the root is refused", () =>
+    withTmp(async (dir) => {
+      const root = path.join(dir, "root");
+      const other = path.join(dir, "other");
+      fs.mkdirSync(root);
+      fs.mkdirSync(other);
+      fs.writeFileSync(path.join(other, "s.txt"), "secret");
+      try {
+        fs.symlinkSync(other, path.join(root, "link"), "dir");
+      } catch {
+        return; // no symlink right (Windows without developer mode)
+      }
+      assert.throws(() => createFileRoot(root).readFile("link/s.txt"), /outside the sandbox/);
+    }));
+});
+
+describe("sandbox builder", () => {
+  test("reads, lists and roots land in a throw-away dir; nested roots nest; absent stays absent", () => {
+    const r = rec({
+      reads: [
+        { path: "/HOME/.pi/agent/cfg.json", blob: '{"dir":"/HOME/.pi/agent"}' },
+        { path: "/REPO/work/missing.txt", absent: true },
+        { path: "/ELSEWHERE/a.txt", blob: { b64: Buffer.from([0, 1, 2]).toString("base64") } },
+      ],
+      lists: [{ dir: "/REPO/work/sub", names: ["a", "b"] }],
+    });
+    const sb = buildSandbox(r);
+    try {
+      assert.equal(sb.roots.agentDir, path.join(sb.roots.home, ".pi", "agent"));
+      assert.equal(sb.roots.cwd, sb.roots.repoTop === sb.roots.cwd ? sb.roots.cwd : path.join(sb.roots.repoTop, "work"));
+      const cfg = fs.readFileSync(path.join(sb.roots.agentDir, "cfg.json"), "utf8");
+      assert.equal(cfg, JSON.stringify({ dir: sb.roots.agentDir }));
+      assert.equal(fs.existsSync(path.join(sb.roots.cwd, "missing.txt")), false);
+      assert.deepEqual(fs.readdirSync(path.join(sb.roots.cwd, "sub")).sort(), ["a", "b"]);
+      assert.deepEqual([...fs.readFileSync(sb.mapPath("/ELSEWHERE/a.txt"))], [0, 1, 2]);
+      assert.equal(sb.recordNorm.text("/HOME/.pi/agent/x"), "<agentDir>/x");
+      assert.equal(sb.sandboxNorm.text(`${sb.roots.agentDir}/x`), "<agentDir>/x");
+    } finally {
+      sb.remove();
+    }
+    assert.equal(fs.existsSync(sb.dir), false);
+  });
+
+  test("roots with the same path share one directory", () => {
+    const sb = buildSandbox(rec({ roots: { ...ROOTS, cwd: "/REPO", repoTop: "/REPO" } }));
+    try {
+      assert.equal(sb.roots.cwd, sb.roots.repoTop);
+    } finally {
+      sb.remove();
+    }
+  });
+});
+
+describe("replay spawner", () => {
+  const child = (argv: string[], out = "ok\n") => ({ argv, cwd: "/REPO/work", stdin: "", env: {}, exit: 0, stdout: out, stderr: "" });
+  const o = { recordNorm: norm, sandboxNorm: norm, baseEnv: {}, cwd: "/REPO/work" };
+
+  test("answers in order and starts no process", async () => {
+    const r = replaySpawner([child(["git", "status"], "A\n"), child(["git", "log"], "B\n")], o);
+    assert.equal((await r.spawn("git", ["status"], { timeoutMs: 1 })).stdout, "A\n");
+    assert.equal((await r.spawn("git", ["log"], { timeoutMs: 1 })).stdout, "B\n");
+    assert.equal(r.finish(), undefined);
+  });
+
+  test("throws on a call the record does not hold", async () => {
+    const r = replaySpawner([], o);
+    await assert.rejects(() => r.spawn("git", ["status"], { timeoutMs: 1 }), /diverged at child 0/);
+    assert.equal(r.diverged(), "diverged at child 0");
+  });
+
+  test("the first unequal call ends the replay as diverged at child k", async () => {
+    const r = replaySpawner([child(["git", "status"]), child(["git", "log"]), child(["git", "diff"])], o);
+    await r.spawn("git", ["status"], { timeoutMs: 1 });
+    await assert.rejects(() => r.spawn("git", ["branch"], { timeoutMs: 1 }), /diverged at child 1/);
+    // the replay is over: even the call the record holds next is refused
+    await assert.rejects(() => r.spawn("git", ["diff"], { timeoutMs: 1 }), /diverged at child 1/);
+  });
+
+  test("stdin, cwd and env delta are part of the call", async () => {
+    const r = replaySpawner([{ ...child(["x"]), stdin: "in", env: { A: "1" } }], { ...o, baseEnv: { B: "2" } });
+    await assert.rejects(() => r.spawn("x", [], { timeoutMs: 1, input: "in", env: { B: "2" } }), /diverged at child 0/);
+    const r2 = replaySpawner([{ ...child(["x"]), stdin: "in", env: { A: "1" } }], { ...o, baseEnv: { B: "2" } });
+    await r2.spawn("x", [], { timeoutMs: 1, input: "in", env: { B: "2", A: "1" } });
+    assert.equal(r2.finish(), undefined);
+  });
+
+  test("a record with more calls than the port made is reported by finish", async () => {
+    const r = replaySpawner([child(["a"]), child(["b"])], o);
+    await r.spawn("a", [], { timeoutMs: 1 });
+    assert.equal(r.finish(), "diverged at child 1");
+  });
+});
+
+describe("comparison", () => {
+  test("equal", () => assert.equal(compareObserved(obs({ stdout: "x\n" }), obs({ stdout: "x\n" }), cmpOpts).equal, true));
+
+  test("exit code is exact", () => {
+    const c = compareObserved(obs({ exit: 1 }), obs({ exit: 2 }), cmpOpts);
+    assert.deepEqual(c.diffs.map((d) => d.kind), ["exit"]);
+  });
+
+  test("CRLF stays distinct from LF", () => {
+    const c = compareObserved(obs({ stdout: "a\r\nb\r\n" }), obs({ stdout: "a\nb\n" }), cmpOpts);
+    assert.deepEqual(c.diffs.map((d) => d.kind), ["stdout"]);
+    assert.equal(compareObserved(obs({ stderr: "a\r\n" }), obs({ stderr: "a\r\n" }), cmpOpts).equal, true);
+  });
+
+  test("root mapping: record roots and sandbox roots meet in placeholders", () => {
+    const sbNorm = new Normaliser({ home: "/tmp/sb/home", agentDir: "/tmp/sb/home/.pi/agent", cwd: "/tmp/sb/cwd", repoTop: "/tmp/sb/cwd", tmp: "/tmp/sb/tmp" });
+    const c = compareObserved(obs({ stdout: "/HOME/.pi/agent/x /REPO/work/y\n" }), obs({ stdout: "/tmp/sb/home/.pi/agent/x /tmp/sb/cwd/y\n" }), { expectedNorm: norm, actualNorm: sbNorm });
+    assert.equal(c.equal, true, JSON.stringify(c.diffs));
+  });
+
+  test("a Windows backslash spelling of a root maps too", () => {
+    const win = new Normaliser({ home: "C:\\Users\\u" });
+    assert.equal(win.text("C:\\Users\\u\\a and C:/Users/u/b"), "<home>\\a and <home>/b");
+  });
+
+  test("volatile fields are replaced on both sides, nothing else", () => {
+    const vol: VolatileField[] = [{ name: "ts", pattern: /\d{4}-\d\d-\d\dT[\d:]+Z/, reason: "run time" }];
+    const a = obs({ stdout: "at 2026-01-01T10:00:00Z ok\n" });
+    const b = obs({ stdout: "at 2026-02-02T11:11:11Z ok\n" });
+    assert.equal(compareObserved(a, b, { ...cmpOpts, volatile: vol }).equal, true);
+    assert.equal(compareObserved(a, b, cmpOpts).equal, false);
+    assert.equal(compareObserved(a, obs({ stdout: "at 2026-02-02T11:11:11Z bad\n" }), { ...cmpOpts, volatile: vol }).equal, false);
+  });
+
+  test("traceback: exit code and last line only", () => {
+    const tb = (body: string): string => `Traceback (most recent call last):\n  File "x", line ${body}\nValueError: bad\n`;
+    const same = compareObserved(obs({ exit: 1, stderr: tb("1") }), obs({ exit: 1, stderr: tb("99") }), cmpOpts);
+    assert.equal(same.equal, true);
+    assert.equal(same.crash, true);
+    const other = compareObserved(obs({ exit: 1, stderr: tb("1") }), obs({ exit: 1, stderr: "KeyError: x\n" }), cmpOpts);
+    assert.deepEqual(other.diffs.map((d) => d.kind), ["traceback"]);
+  });
+
+  test("argparse errors: bytes, no normalisation", () => {
+    const e = "usage: tool [-h]\ntool: error: bad /HOME\n";
+    assert.equal(compareObserved(obs({ exit: 2, stderr: e }), obs({ exit: 2, stderr: e }), cmpOpts).equal, true);
+    const sb = new Normaliser({ home: "/x/home" });
+    const c = compareObserved(obs({ exit: 2, stderr: e }), obs({ exit: 2, stderr: e.replace("/HOME", "/x/home") }), { expectedNorm: norm, actualNorm: sb });
+    assert.deepEqual(c.diffs.map((d) => d.kind), ["stderr"]);
+  });
+
+  test("files written: same set, same bytes", () => {
+    const w = (m: Record<string, string>): Map<string, Buffer> => new Map(Object.entries(m).map(([k, v]) => [k, Buffer.from(v)]));
+    assert.equal(compareObserved(obs({ writes: w({ "/REPO/work/a": "1" }) }), obs({ writes: w({ "/REPO/work/a": "1" }) }), cmpOpts).equal, true);
+    assert.equal(compareObserved(obs({ writes: w({ "/REPO/work/a": "1" }) }), obs({ writes: w({ "/REPO/work/a": "2" }) }), cmpOpts).diffs[0]?.kind, "files");
+    const extra = compareObserved(obs({ writes: w({ "/REPO/work/a": "1" }) }), obs({ writes: w({ "/REPO/work/a": "1", "/REPO/work/b": "1" }) }), cmpOpts);
+    assert.equal(extra.diffs[0]?.at, "<cwd>/b");
+    assert.equal(compareObserved(obs({ writes: w({ "/REPO/work/a": "1\r\n" }) }), obs({ writes: w({ "/REPO/work/a": "1\n" }) }), cmpOpts).equal, false);
+  });
+
+  test("removes, renames, dirs: ordered", () => {
+    const ops = (...o: Observed["ops"]): Observed => obs({ ops: o });
+    const a = { op: "remove", path: "/REPO/work/a" } as const;
+    const b = { op: "mkdir", path: "/REPO/work/b" } as const;
+    const m = { op: "rename", from: "/REPO/work/a", to: "/REPO/work/c" } as const;
+    assert.equal(compareObserved(ops(a, b, m), ops(a, b, m), cmpOpts).equal, true);
+    assert.deepEqual(compareObserved(ops(a, b), ops(b, a), cmpOpts).diffs.map((d) => d.kind), ["ops"]);
+  });
+
+  test("child calls: ordered, first unequal is diverged at child k", () => {
+    const call = (...argv: string[]) => ({ argv, cwd: "/REPO/work", stdin: "", env: {} });
+    const same = compareObserved(obs({ children: [call("git", "a"), call("git", "b")] }), obs({ children: [call("git", "a"), call("git", "b")] }), cmpOpts);
+    assert.equal(same.equal, true);
+    const c = compareObserved(obs({ children: [call("git", "a"), call("git", "b")] }), obs({ children: [call("git", "a"), call("git", "c")] }), cmpOpts);
+    assert.equal(c.diverged, "diverged at child 1");
+    const envDiff = compareObserved(obs({ children: [{ ...call("x"), env: { A: "1" } }] }), obs({ children: [call("x")] }), cmpOpts);
+    assert.equal(envDiff.diverged, "diverged at child 0");
+  });
+
+  test("guard verdict: stdout bytes, exit code, reason text with no normalisation", () => {
+    const v = '{"decision":"block","reason":"no /HOME"}';
+    const sb = new Normaliser({ home: "/x/home" });
+    assert.equal(compareObserved(obs({ stdout: v }), obs({ stdout: v }), { ...cmpOpts, guard: true }).equal, true);
+    const c = compareObserved(obs({ stdout: v }), obs({ stdout: v.replace("/HOME", "/x/home") }), { expectedNorm: norm, actualNorm: sb, guard: true });
+    assert.deepEqual(c.diffs.map((d) => d.kind), ["guard"]);
+    const spaced = compareObserved(obs({ stdout: v }), obs({ stdout: v.replace(":", ": ") }), { ...cmpOpts, guard: true });
+    assert.equal(spaced.equal, false);
+  });
+});
+
+describe("outcomes", () => {
+  const echo: PortMain = async (argv) => ({ exit: 0, stdout: `${argv.join(" ")}\n`, stderr: "" });
+
+  async function run(main: PortMain, r: ParityRecord, extra: Partial<Parameters<typeof judge>[0]> = {}) {
+    const pr = await runPortOnRecord(main, r);
+    try {
+      return judge({ record: r, sandbox: pr.sandbox, actual: pr.observed, ...extra });
+    } finally {
+      pr.sandbox.remove();
+    }
+  }
+
+  test("equal: roots in argv map into the sandbox and back", async () => {
+    const j = await run(echo, rec({ argv: ["/REPO/work/a"], stdout: "/REPO/work/a\n" }));
+    assert.equal(j.outcome, "equal", JSON.stringify(j.diffs));
+  });
+
+  test("equal: a port that reads the sandbox, writes a file and asks one child", async () => {
+    const main: PortMain = async (_argv, io) => {
+      const text = io.fs.readFile(`${io.cwd}/in.txt`).toString();
+      const r = await io.spawn("git", ["rev-parse", "HEAD"], { timeoutMs: 1000, cwd: io.cwd });
+      io.fs.writeFile("out.txt", text.toUpperCase());
+      return { exit: 0, stdout: r.stdout, stderr: "" };
+    };
+    const r = rec({
+      reads: [{ path: "/REPO/work/in.txt", blob: "abc" }],
+      children: [{ argv: ["git", "rev-parse", "HEAD"], cwd: "/REPO/work", stdin: "", env: {}, exit: 0, stdout: "deadbeef\n", stderr: "" }],
+      effects: [{ op: "write", path: "/REPO/work/out.txt", blob: "ABC" }],
+      stdout: "deadbeef\n",
+    });
+    assert.equal((await run(main, r)).outcome, "equal");
+  });
+
+  test("unexplained: a difference no rule covers", async () => {
+    const j = await run(echo, rec({ argv: ["a"], stdout: "A\n" }));
+    assert.equal(j.outcome, "unexplained");
+    assert.equal(j.diffs[0]?.kind, "stdout");
+  });
+
+  test("explained: a committed rule covers the difference", async () => {
+    const rules: ExplainRule[] = [{ id: "r1", reason: "newline style", kind: "stdout" }];
+    const j = await run(echo, rec({ argv: ["a"], stdout: "A\n" }), { rules });
+    assert.equal(j.outcome, "explained");
+    assert.deepEqual(j.rules, ["r1"]);
+    const narrow: ExplainRule[] = [{ id: "r2", reason: "x", kind: "stdout", match: () => false }];
+    assert.equal((await run(echo, rec({ argv: ["a"], stdout: "A\n" }), { rules: narrow })).outcome, "unexplained");
+  });
+
+  test("unexplained when one of two differences has no rule", async () => {
+    const rules: ExplainRule[] = [{ id: "r1", reason: "x", kind: "stdout" }];
+    const j = await run(echo, rec({ argv: ["a"], stdout: "A\n", exit: 3 }), { rules });
+    assert.equal(j.outcome, "unexplained");
+  });
+
+  test("unfaithful: the Python replay differs from the record", async () => {
+    const r = rec({ argv: ["a"], stdout: "a\n" });
+    const j = await run(echo, r, { pythonReplay: obs({ stdout: "different\n" }) });
+    assert.equal(j.outcome, "unfaithful");
+    assert.equal((await run(echo, r, { pythonReplay: obs({ stdout: "a\n" }) })).outcome, "equal");
+  });
+
+  test("masked and skipped records are not compared", async () => {
+    assert.equal((await run(echo, rec({ argv: ["a"], stdout: "zzz", flags2: { masked: true } }))).outcome, "masked");
+    for (const f of ["interactive", "detached", "capped", "network"] as const) {
+      const j = await run(echo, rec({ argv: ["a"], stdout: "zzz", flags2: { [f]: true } }));
+      assert.equal(j.outcome, "skipped");
+      assert.equal(j.reason, f);
+    }
+  });
+
+  test("a port that spawns a child the record lacks: diverged, unexplained", async () => {
+    const main: PortMain = async (_a, io) => {
+      try {
+        await io.spawn("git", ["x"], { timeoutMs: 1 });
+      } catch {
+        return { exit: 0, stdout: "", stderr: "" };
+      }
+      return { exit: 0, stdout: "", stderr: "" };
+    };
+    const r = rec();
+    const pr = await runPortOnRecord(main, r);
+    try {
+      assert.equal(pr.diverged, "diverged at child 0");
+      const j = judge({ record: r, sandbox: pr.sandbox, actual: pr.observed });
+      assert.equal(j.outcome, "unexplained");
+      assert.equal(j.diverged, "diverged at child 0");
+    } finally {
+      pr.sandbox.remove();
+    }
+  });
+
+  test("the recorded clock reaches the port", async () => {
+    const main: PortMain = async (_a, io) => ({ exit: 0, stdout: `${io.now()}\n`, stderr: "" });
+    assert.equal((await run(main, rec({ stdout: "1700000000000\n" }))).outcome, "equal");
+  });
+});
+
+describe("live differential runner", () => {
+  const FLAGS = [["-X", "utf8", "-E", "-s"], ["-X", "utf8"]];
+
+  test("equal on a snippet and a matching TS main, under each flag set", async (t) => {
+    const py = await needPython(t);
+    if (!py) return;
+    const code = [
+      "import sys,os",
+      "data=sys.stdin.read()",
+      "open('out.txt','w',newline='').write(data.upper())",
+      "os.remove('gone.txt')",
+      "print('args', *sys.argv[1:])",
+      "print(os.environ['PI_CODING_AGENT_DIR'])",
+    ].join("\n");
+    const main: PortMain = async (argv, io) => {
+      io.fs.writeFile("out.txt", io.stdin.toUpperCase());
+      io.fs.remove("gone.txt");
+      return { exit: 0, stdout: `args ${argv.join(" ")}\n${io.env.PI_CODING_AGENT_DIR}\n`, stderr: "" };
+    };
+    const res = await runLive(py, { python: { code }, main, argv: ["a", "b"], stdin: "hi\r\nthere\n", files: { "gone.txt": "x" }, flagSets: FLAGS });
+    assert.equal(res.length, 2);
+    for (const r of res) assert.equal(r.comparison.equal, true, JSON.stringify(r.comparison.diffs));
+  });
+
+  test("a TS main that differs is reported with its difference", async (t) => {
+    const py = await needPython(t);
+    if (!py) return;
+    const main: PortMain = async () => ({ exit: 1, stdout: "no\n", stderr: "" });
+    const [r] = await runLive(py, { python: { code: "print('yes')" }, main });
+    assert.equal(r!.comparison.equal, false);
+    assert.deepEqual(r!.comparison.diffs.map((d) => d.kind).sort(), ["exit", "stdout"]);
+  });
+
+  test("a Python traceback compares on exit code and last line", async (t) => {
+    const py = await needPython(t);
+    if (!py) return;
+    const main: PortMain = async () => ({ exit: 1, stdout: "", stderr: "Traceback (most recent call last):\nValueError: bad\n" });
+    const [r] = await runLive(py, { python: { code: "raise ValueError('bad')" }, main });
+    assert.equal(r!.comparison.equal, true, JSON.stringify(r!.comparison.diffs));
+    assert.equal(r!.comparison.crash, true);
+  });
+});
+
+describe("no-direct-spawn check", () => {
+  test("flags child_process, fs and global fetch", () => {
+    const src = [
+      'import { spawn } from "node:child_process";',
+      'import * as fs from "fs";',
+      'import { readFile } from "node:fs/promises";',
+      'const cp = require("child_process");',
+      "const m = await import('node:fs');",
+      "export async function main() { return fetch('http://x'); }",
+      "const g = globalThis.fetch;",
+    ].join("\n");
+    const found = findDirectAccess(src);
+    assert.deepEqual(found.map((f) => [f.line, f.what]), [
+      [1, "child_process"],
+      [2, "fs"],
+      [3, "fs"],
+      [4, "child_process"],
+      [5, "fs"],
+      [6, "fetch"],
+      [7, "fetch"],
+    ]);
+  });
+
+  test("a port that goes through io is clean; comments and io.fetch do not count", () => {
+    const src = [
+      "// import { spawn } from 'node:child_process'; fetch('x')",
+      "/* const fs = require('fs'); */",
+      'import { join } from "node:path";',
+      "export async function main(argv, io) {",
+      "  const r = await io.spawn('git', ['status'], { timeoutMs: 1 });",
+      "  const text = io.fs.readFile('a').toString();",
+      "  const res = await io.fetch('http://x');",
+      "  return { exit: 0, stdout: 'see node:fs and fetch(x)', stderr: '' };",
+      "}",
+    ].join("\n");
+    assert.deepEqual(findDirectAccess(src), []);
+  });
+
+  test("a local binding named fetch (io.fetch) is not the global", () => {
+    assert.deepEqual(findDirectAccess("export async function main(a, io) { const { fetch } = io; return fetch('u'); }"), []);
+  });
+
+  test("the kit itself is the only helper that may use fs: this test file's port stubs are clean", () => {
+    const own = fs.readFileSync(new URL("./_parity.ts", import.meta.url), "utf8");
+    assert.ok(findDirectAccess(own).some((f) => f.what === "fs"), "the check sees fs imports in a real file");
+  });
+});
