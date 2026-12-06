@@ -416,7 +416,7 @@ test("sizing target strong, model default with a reason: not refused, no climb, 
   fs.mkdirSync(path.join(root, ".git"));
   fs.writeFileSync(path.join(root, "big.py"), "x\n".repeat(1700));
   const roles = { builder: { model: "fake/builder", strong: { model: "fake/foreman" } } };
-  const e: Record<string, unknown> = { agent: "builder", task: "t", model: "default", reason: "tiny edit", size: { files: ["big.py"] } };
+  const e: Record<string, unknown> = { agent: "builder", task: "t", model: "default", reason: "tiny edit", size: { files: ["big.py"] }, risk: ["guard"] };
   const t1 = takeSizing(e);
   const p = planSizing(e, t1.entries, t1.carried, { config: undefined, roles, ranks: OPTS.ranks, cwd: root, tier: "standard", revisionClimb: true, top: null });
   assert.equal(p.block, undefined);

@@ -49,8 +49,6 @@ async function rig(t: Parameters<typeof r11Rig>[0], preset: string, foreman: str
 
 // each sizing rule separately: [rule id, the declared fields that trigger it]
 const RULES: [string, Record<string, unknown>][] = [
-  ["large_file", { size: { files: ["big.py"] } }],
-  ["modules", { size: { files: ["a/x/1.py", "b/y/2.py", "c/z/3.py"] } }],
   ["risk_strong", { risk: ["guard"] }],
   ["risk_top", { risk: ["design"] }],
 ];
@@ -125,7 +123,7 @@ for (const preset of PRESETS) for (const foreman of ["claude-opus-5-5", "claude-
 }
 
 test("claude-bridge presets, Fable foreman: the sizing rules and the heavy tier still climb to Opus", async (t) => {
-  for (const preset of PRESETS) for (const [rule, fields] of [RULES[0], RULES[1], RULES[2]] as [string, Record<string, unknown>][]) {
+  for (const preset of PRESETS) for (const [rule, fields] of [RULES[0], RULES[1]] as [string, Record<string, unknown>][]) {
     const a = await rig(t, preset, "claude-fable-5-1", { key: false });
     fs.writeFileSync(path.join(a.project, "big.py"), BIG);
     const input = builder(fields);

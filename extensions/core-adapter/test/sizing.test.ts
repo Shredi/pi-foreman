@@ -25,19 +25,19 @@ const put = (root: string, rel: string, text: string): void => {
 };
 
 test("sizingConfig: the L1 values without ladder.sizing, config values otherwise", () => {
-  assert.deepEqual(sizingConfig(undefined), { enabled: true, largeFileLines: 1500, maxModules: 2, strongRisks: ["guard", "permission", "parser", "concurrency", "security"], topRisks: ["design"], topRung: null });
+  assert.deepEqual(sizingConfig(undefined), { enabled: true, strongRisks: ["guard", "permission", "parser", "concurrency", "security"], topRisks: ["design"], topRung: null });
   const c = sizingConfig({ ladder: { sizing: { enabled: false, largeFileLines: 10, maxModules: 4, strongRisks: ["guard"], topRisks: [], topRung: " x/y " } } });
-  assert.deepEqual(c, { enabled: false, largeFileLines: 10, maxModules: 4, strongRisks: ["guard"], topRisks: [], topRung: "x/y" });
+  assert.deepEqual(c, { enabled: false, strongRisks: ["guard"], topRisks: [], topRung: "x/y" });
 });
 
-test("decide: rows 1-5 and first match wins", () => {
+test("decide: the risk rows and small; the measured size picks no rung", () => {
   assert.deepEqual(decide(M({ lines: 5000 }), ["design", "guard"], CFG), { rule: "risk_top", rung: "top" });
   assert.deepEqual(decide(M({ lines: 5000 }), ["guard"], CFG), { rule: "risk_strong", rung: "strong" });
   for (const r of ["permission", "parser", "concurrency", "security"]) assert.equal(decide(M(), [r], CFG).rule, "risk_strong");
-  assert.deepEqual(decide(M({ lines: 1501, modules: 9 }), [], CFG), { rule: "large_file", rung: "strong" });
-  assert.equal(decide(M({ lines: 1500 }), [], CFG).rule, "small");
-  assert.equal(decide(M({ large: true }), [], CFG).rule, "large_file");
-  assert.deepEqual(decide(M({ modules: 3 }), [], CFG), { rule: "modules", rung: "strong" });
+  assert.deepEqual(decide(M({ lines: 1501, modules: 9 }), [], CFG), { rule: "small", rung: "default" }, "no large_file row");
+  assert.equal(decide(M({ large: true }), [], CFG).rule, "small");
+  assert.deepEqual(decide(M({ modules: 3 }), [], CFG), { rule: "small", rung: "default" }, "no modules row");
+  for (const r of ["format", "migration", "delete"]) assert.equal(decide(M(), [r], CFG).rule, "small", `${r} is a tier floor, not a rung`);
   assert.deepEqual(decide(M({ files: 0, lines: 0, modules: 0 }), [], CFG), { rule: "small", rung: "default" });
 });
 
@@ -132,7 +132,7 @@ test("measure: the claim only raises", (t) => {
   assert.equal(under.declaredLines, 5);
   const over = measure({ files: ["scripts/a.py"], largestFileLines: 2000, modules: 4 }, root, root);
   assert.deepEqual([over.lines, over.modules], [2000, 4]);
-  assert.equal(decide(over, [], CFG).rung, "strong");
+  assert.equal(decide(over, [], CFG).rung, "default", "the size no longer picks the rung");
 });
 
 test("measure: a sibling worktree is measured against its own root; a foreign repo falls back to the session root", (t) => {
@@ -196,7 +196,7 @@ test("planSizing: strong climbs per entry, undeclared and not_builder are traced
   const root = repo(t);
   put(root, "scripts/big.py", "x\n".repeat(1700));
   const o = { config: CONFIG, roles: ROLES, ranks: RANKS, cwd: root, tier: "standard", revisionClimb: false, pressureHigh: false, top: null };
-  const mk = (): Record<string, unknown> => ({ tasks: [{ agent: "builder", task: "a", size: { files: ["scripts/big.py"] } }, { agent: "builder", task: "b", size: { files: ["scripts/x.py"] } }, { agent: "builder", task: "c" }, { agent: "reviewer", task: "d", risk: ["guard"] }] });
+  const mk = (): Record<string, unknown> => ({ tasks: [{ agent: "builder", task: "a", size: { files: ["scripts/big.py"] }, risk: ["guard"] }, { agent: "builder", task: "b", size: { files: ["scripts/x.py"] } }, { agent: "builder", task: "c" }, { agent: "reviewer", task: "d", risk: ["guard"] }] });
   const input = mk();
   const t1 = takeSizing(input);
   const p = planSizing(input, t1.entries, t1.carried, o);
@@ -205,8 +205,8 @@ test("planSizing: strong climbs per entry, undeclared and not_builder are traced
   assert.equal(a.model, "strong");
   assert.equal(b.model, undefined);
   assert.equal(p.climbs.size, 1);
-  assert.deepEqual(p.plans.map((x) => x.rule), ["large_file", "small", "undeclared", "not_builder"]);
-  assert.deepEqual(sizingTrace(p.plans[0], "strong"), { event: "launch_sizing", role: "builder", rule: "large_file", rung: "strong", base: "default", files: 1, lines: 1700, declaredLines: 0, modules: 1, declaredModules: 0, outside: 0 });
+  assert.deepEqual(p.plans.map((x) => x.rule), ["risk_strong", "small", "undeclared", "not_builder"]);
+  assert.deepEqual(sizingTrace(p.plans[0], "strong"), { event: "launch_sizing", role: "builder", rule: "risk_strong", rung: "strong", base: "default", files: 1, lines: 1700, declaredLines: 0, modules: 1, declaredModules: 0, outside: 0, risk: "guard" });
   assert.equal(c.model, undefined);
   assert.equal(d.model, undefined);
   // the pressure option is gone: a climb is never dropped by planSizing
@@ -216,11 +216,11 @@ test("planSizing: strong climbs per entry, undeclared and not_builder are traced
   assert.equal((hi.tasks as Record<string, unknown>[])[0].model, "strong");
   assert.deepEqual(ph.plans[0].combo.note, []);
   // below the rung
-  const low = { agent: "builder", task: "x", model: "default", size: { files: ["scripts/big.py"] } };
+  const low = { agent: "builder", task: "x", model: "default", size: { files: ["scripts/big.py"] }, risk: ["guard"] };
   const t3 = takeSizing(low);
   const r = planSizing(low, t3.entries, t3.carried, o);
-  assert.match(r.block ?? "", /\[sizing_below\].*large_file.*1 file\(s\), 1700 lines, 1 module\(s\)/);
-  const withReason = { agent: "builder", task: "x", model: "default", reason: "tiny edit", size: { files: ["scripts/big.py"] } };
+  assert.match(r.block ?? "", /\[sizing_below\].*risk_strong.*1 file\(s\), 1700 lines, 1 module\(s\)/);
+  const withReason = { agent: "builder", task: "x", model: "default", reason: "tiny edit", size: { files: ["scripts/big.py"] }, risk: ["guard"] };
   const t4 = takeSizing(withReason);
   const w = planSizing(withReason, t4.entries, t4.carried, o);
   assert.equal(w.block, undefined);
