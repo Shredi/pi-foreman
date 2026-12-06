@@ -6,7 +6,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
-import { changedFileOf, escalate, initialCeremony, onFileChanged, userOverride } from "../ceremony.ts";
+import { changedFileOf, escalate, initialCeremony, userOverride } from "../ceremony.ts";
 import { roundSteps } from "../actions.ts";
 import { completedAgents, initialRounds, launchSteps, onReviewDone, walkLaunch } from "../rounds.ts";
 import type { RoundState } from "../rounds.ts";
@@ -62,7 +62,7 @@ test("MAJOR-2: a resume of a builder run counts like a builder launch", () => {
   assert.equal(walkLaunch(onReviewDone(launch(launch(initialRounds(), B), R), "fail"), resume).revisions, 1);
 });
 
-test("foreman_triage records a tier and never lowers a recorded or escalated one", () => {
+test("foreman_triage records a tier; lowering a recorded or escalated one needs risk", () => {
   const d = initialCeremony("standard");
   assert.equal(isTriaged(d), false);
   const t = foremanTriage(d, "trivial", "typo");
@@ -70,8 +70,9 @@ test("foreman_triage records a tier and never lowers a recorded or escalated one
   const heavy = escalate(d, "heavy", "auto", "signal");
   assert.equal(isTriaged(heavy), false, "an escalation by a signal is no triage");
   const low = foremanTriage(heavy, "standard", "x");
-  assert.ok("error" in low && /never lowers a recorded or escalated tier/.test(low.error));
-  assert.ok("error" in foremanTriage(userOverride(d, "standard"), "trivial", "x"));
+  assert.ok("error" in low && low.code === "risk_required");
+  assert.ok("state" in foremanTriage(heavy, "standard", "x", { risk: [], reviewFailed: false, checkpoint: "ok" }), "with the risk field a lowering is possible");
+  assert.ok("error" in foremanTriage(userOverride(d, "standard"), "trivial", "x", { risk: [], reviewFailed: false, checkpoint: "ok" }));
   const up = foremanTriage(heavy, "heavy", "agreed");
   assert.ok("state" in up && isTriaged(up.state));
   // a later escalation keeps the triage
@@ -148,14 +149,11 @@ test("MINOR-5: the gate compares OS-resolved paths (short names, verbatim prefix
   assert.equal(stripVerbatim("\\\\?\\UNC\\host\\share"), "\\\\?\\UNC\\host\\share");
 });
 
-test("MINOR-6: foreman_copy/foreman_move destinations count toward heavyFileCount", () => {
+test("MINOR-6: foreman_copy/foreman_move destinations are the changed file", () => {
   assert.equal(changedFileOf("foreman_copy", { src: "a", dst: "b" }), "b");
   assert.equal(changedFileOf("foreman_move", { src: "a", dst: "c" }), "c");
   assert.equal(changedFileOf("write", { path: "d" }), "d");
   assert.equal(changedFileOf("read", { path: "d" }), undefined);
-  let c = userOverride(initialCeremony("standard"), "trivial");
-  for (const f of ["/w/a", "/w/b"]) c = onFileChanged(c, f, 1);
-  assert.equal(c.tier, "heavy");
 });
 
 test("model map checks: registry gaps, auth gaps and the reviewer family warning", () => {

@@ -2,7 +2,7 @@
 // foreman_triage; automatic escalations from a new signal still apply and keep it; only the next /ceremony replaces it.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { beforeSpawn, escalate, initialCeremony, onFileChanged, tierLine, userOverride } from "../ceremony.ts";
+import { beforeSpawn, escalate, initialCeremony, tierLine, userOverride } from "../ceremony.ts";
 import { foremanTriage } from "../triage.ts";
 import { planRequired, world } from "./_r46world.ts";
 
@@ -27,8 +27,7 @@ test("user trivial, second launch -> auto standard; a later ledger refresh stays
 
 test("automatic escalation from a signal still applies and keeps userTier", () => {
   let c = userOverride(initialCeremony("heavy"), "standard");
-  c = onFileChanged(c, "/w/a.ts", 1);
-  c = onFileChanged(c, "/w/b.ts", 1);
+  c = escalate(c, "heavy", "auto", "risk guard");
   assert.equal(c.tier, "heavy");
   assert.equal(c.userTier, "standard");
 });

@@ -82,7 +82,7 @@ test("standard: open items and no work are a pause with no reminder; a closed le
   assert.equal(await pauses(w), 5, "three more pauses: the new prompt's three turn ends");
 });
 
-test("a foreman edit of a project file in this prompt (trivial tier, then escalated to standard): refused as before", async (t) => {
+test("a foreman edit of a project file in this prompt (trivial tier, then raised to standard by the foreman): refused as before", async (t) => {
   const w = world(t, { ceremony: { default: "trivial", foremanEdits: "bounded" } });
   const a = await w.adapter();
   await a.writeLedger(`# Ledger: x\nTier: trivial\n\n${items(3)}\n- [ ] V. fresh-eyes verification passed\n`);
@@ -90,8 +90,9 @@ test("a foreman edit of a project file in this prompt (trivial tier, then escala
   fs.writeFileSync(path.join(w.project, "src.txt"), "one\n");
   const small = await a.call("write", { path: path.join(w.project, "src.txt"), content: "two\n" });
   assert.equal(small.block, undefined, "a small edit at trivial passes");
+  await a.tool("foreman_triage")!.execute("tr", { tier: "standard", reason: "it grew" }, undefined, undefined, a.ctx); // the foreman judges it standard: no size bound does
   const big = await a.call("write", { path: path.join(w.project, "more.txt"), content: "x\n".repeat(80) });
-  assert.match(String(big.block?.reason), /tier|bound/i, "the edit over the bound escalates the tier and is refused");
+  assert.equal(big.block?.block, true, "at standard the edit is refused");
   const r = await finishAnswer(a);
   assert.equal(r?.continue, true, JSON.stringify(await events(w, "ceremony_gate")));
   assert.deepEqual(types(r), ["pi-foreman-ceremony-gate"]);

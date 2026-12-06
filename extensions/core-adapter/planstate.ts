@@ -1,7 +1,7 @@
 // Ceremony state that survives /reload and resume (R46 item 2): one custom session entry `pi-foreman-ceremony-state`
 // (appended with pi.appendEntry, read back from the branch like idlemodel.ts latestIdleEntry), keyed on the plan version hash.
 //
-//   { v: 1, plan: {topic, path, hash, status, by, at, source} | null, lineages: [{path, hash, verdict, model, rounds, reviews}],
+//   { v: 1, plan: {topic, path, hash, status, by, at, source} | null (the session's last checkpoint record of any status), lineages: [{path, hash, verdict, model, rounds, reviews}],
 //     userTier: tier | null, tier: tier | null, tierSource: source | null, planPhase: boolean, planPhaseOrigin?: "parent" }
 //
 // `tier` is the effective tier and `tierSource` the source of its last change; a reload never lowers it (index.ts restoreCeremonyState).
@@ -11,6 +11,7 @@
 // foreman and its children (the gate), so only the adapter writes this entry. `planPhase` is the plan phase (index.ts);
 // `planPhaseOrigin` is `parent` when a parent's launch started it, absent (the owner's origin) otherwise and in an older entry.
 import { isTier } from "./ceremony.ts";
+import { isRisk, riskSet } from "./tierfloor.ts";
 import type { Tier, TierSource } from "./ceremony.ts";
 import type { PlanRecord } from "./checkpoint.ts";
 import type { Verdict } from "./rounds.ts";
@@ -102,6 +103,8 @@ export interface CeremonyStateEntry {
   /** The effective tier and the source of its last change (null in an entry from before they were recorded). */
   tier: Tier | null;
   tierSource: TierSource | null;
+  /** The risk tags the foreman declared or a builder launch named (tierfloor.ts): their tier floors hold after a reload; absent: none. */
+  risks?: string[];
   /** The plan phase is on (index.ts): .workflow-only writes, no builder launch. */
   planPhase: boolean;
   /** `parent`: a parent's launch started the plan phase; absent: the owner's origin (also in an entry from before it was recorded). */
@@ -163,7 +166,7 @@ export function emptyCeremonyState(): CeremonyStateEntry {
   return { v: 1, plan: null, lineages: [], userTier: null, tier: null, tierSource: null, planPhase: false, reviews: [] };
 }
 
-export function buildCeremonyState(o: { plan: PlanRecord | null; lineages: PersistedLineage[]; userTier?: Tier; tier?: Tier; tierSource?: TierSource; planPhase: boolean; planPhaseOrigin?: PlanPhaseOrigin; reviews?: readonly ReviewRecord[]; loopStop?: LoopStop | null; gate?: PersistedGate; sentBack?: boolean; sentBackHeads?: readonly string[]; reworkSeen?: number; highStakes?: HsState; pause?: PersistedWork; hold?: { note: string; since: string } | null; hsReminded?: readonly string[] | null; ledgerRev?: number; lastFailFindings?: string | null; reviewMemory?: Record<string, CheckoutFacts>; baseline?: string | null }): CeremonyStateEntry {
+export function buildCeremonyState(o: { plan: PlanRecord | null; lineages: PersistedLineage[]; userTier?: Tier; tier?: Tier; tierSource?: TierSource; risks?: readonly string[]; planPhase: boolean; planPhaseOrigin?: PlanPhaseOrigin; reviews?: readonly ReviewRecord[]; loopStop?: LoopStop | null; gate?: PersistedGate; sentBack?: boolean; sentBackHeads?: readonly string[]; reworkSeen?: number; highStakes?: HsState; pause?: PersistedWork; hold?: { note: string; since: string } | null; hsReminded?: readonly string[] | null; ledgerRev?: number; lastFailFindings?: string | null; reviewMemory?: Record<string, CheckoutFacts>; baseline?: string | null }): CeremonyStateEntry {
   const p = o.plan;
   return {
     v: 1,
@@ -172,6 +175,7 @@ export function buildCeremonyState(o: { plan: PlanRecord | null; lineages: Persi
     userTier: o.userTier ?? null,
     tier: o.tier ?? null,
     tierSource: o.tierSource ?? null,
+    ...(o.risks && o.risks.length > 0 ? { risks: riskSet(o.risks) } : {}),
     planPhase: o.planPhase,
     ...(o.planPhase && o.planPhaseOrigin === "parent" ? { planPhaseOrigin: "parent" as const } : {}),
     reviews: (o.reviews ?? []).map((r) => ({ role: r.role, verdict: r.verdict, head: r.head, ...(r.cwd ? { cwd: r.cwd } : {}), ...(r.why ? { why: r.why } : {}), ...(r.kind ? { kind: r.kind } : {}), ...(r.state !== undefined ? { state: r.state } : {}), ...(r.sig ? { sig: r.sig } : {}), ...(r.work !== undefined ? { work: r.work } : {}), ...(r.occasion ? { occasion: r.occasion } : {}), ...(r.tree ? { tree: r.tree } : {}), ...(r.via ? { via: r.via } : {}), ...(r.at !== undefined ? { at: r.at } : {}), ...(r.run ? { run: r.run } : {}), ...(r.suites ? { suites: r.suites } : {}), ...(r.attach ? { attach: r.attach } : {}) })),
@@ -223,6 +227,10 @@ export function latestCeremonyState(entries: unknown[]): CeremonyStateEntry | nu
     out.userTier = isTier(d.userTier) ? d.userTier : null;
     out.tier = isTier(d.tier) ? d.tier : null;
     out.tierSource = typeof d.tierSource === "string" && TIER_SOURCES.has(d.tierSource) ? (d.tierSource as TierSource) : null;
+    if (Array.isArray(d.risks)) {
+      const r = riskSet((d.risks as unknown[]).filter(isRisk));
+      if (r.length > 0) out.risks = r;
+    }
     out.planPhase = d.planPhase === true;
     if (out.planPhase && d.planPhaseOrigin === "parent") out.planPhaseOrigin = "parent";
     out.reviews = reviewsOfEntry(d.reviews);

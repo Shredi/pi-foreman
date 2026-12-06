@@ -22,8 +22,8 @@ test("the owner's /ceremony standard after heavy fired drops the reason at both 
   assert.doesNotMatch(await settle(a), FINISH, "the finish gate no longer holds");
 
   await a.command("ceremony", "heavy");
-  const triage = await a.tool("foreman_triage")!.execute("tr", { tier: "standard", reason: "test" }, undefined, undefined, a.ctx);
-  assert.match(JSON.stringify(triage), /foreman_triage never lowers a recorded or escalated tier/);
+  const triage = await a.tool("foreman_triage")!.execute("tr", { tier: "standard", reason: "test", risk: [] }, undefined, undefined, a.ctx);
+  assert.match(JSON.stringify(triage), /\[user_tier\]/);
   assert.match(await prNote(a), REMINDER);
   assert.equal(await settle(a), "", "the same reason set was held once already: the finish goes through");
   assert.equal((await traces(w, "high_stakes_skipped")).length, 1);

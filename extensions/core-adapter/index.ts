@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { SteerWatch, foldSteer, pickupRuling, takeLateSteer } from "./steerwatch.ts";
 import type { ExtensionAPI, ExtensionContext, ToolCallEvent } from "@earendil-works/pi-coding-agent";
 import { REWRITTEN_TOOLS, changedField, changedText, gateSnapshotOf, lockInput, noteGateSnapshot, snapshotInput, unsafeField, unsafeText } from "./inputlock.ts";
-import { afterSpawn, beforeSpawn, changedFileOf, escalate, gateThreshold, initialCeremony, isTier, ledgerTier, onFileChanged, onStrongLaunch, promptSignals, tierLine, TIERS, userOverride } from "./ceremony.ts";
+import { afterSpawn, beforeSpawn, changedFileOf, escalate, gateThreshold, initialCeremony, isTier, ledgerTier, onStrongLaunch, promptSignals, tierLine, TIERS, userOverride } from "./ceremony.ts";
 import { isSettled, defaultRefOf } from "./settled.ts";
 import { checkTrivial, checkoutBaseline, cleanTreeStatus, effectiveRequired, escalationNote, skipper, trivialBuilderPath } from "./trivial.ts";
 import { baselineAt, dirtyPaths, memoCheckout, nearestDirectory, resolveCheckout, takeBaseline, unchangedSince, type CheckoutMemo, type DirtyBase, type DirtyEntry } from "./dirtybase.ts";
@@ -50,9 +50,9 @@ import { forceUserScope, SHADOW_FIX, shadowedRoles } from "./agentscope.ts";
 import { actionOf, endActive, isManagementCall, launchId, outputPathBlock, recordLaunch, recordLaunchRoles, resumeTarget, trackActive, roundSteps, subagentActionCheck, uncheckedHeavyBlock } from "./actions.ts";
 import { ReviewMemory } from "./reviewmemory.ts";
 import { combined, gateOf, gatesClearFail, gatesRejected, gatesMarkStood, gatesRevise, gatesVerdict, openHint, SESSION_WIDE, standsFor, stands, goneDropped, settledDropped, openPathNote, openPathList, vAccepts, type ReviewGates } from "./reviewgates.ts";
-import { dupRefusalText, repeatSignals, type PassMark, addChange, boundRefusal, emptySteps, finishLine, emptyTally, finishRefusal, initialReviewGate, openSteps, noChange, overBound, pendingChange, readBound, dupReview, reopened, rejectedNote, requiredSteps, reviewGateMode, reviewVerdictsOfRunEnd, stepsOfRunEnd } from "./bound.ts";
+import { dupRefusalText, repeatSignals, type PassMark, emptySteps, finishLine, finishRefusal, initialReviewGate, openSteps, noChange, dupReview, reopened, rejectedNote, requiredSteps, reviewGateMode, reviewVerdictsOfRunEnd, stepsOfRunEnd } from "./bound.ts";
 import { isCapsResetName, parentApproval, rulingNeeded, rulingOverrideNote, selfRulingRefusal, SelfRulings, snapshotRulings, toolWriteRuling } from "./ruling.ts";
-import type { Change, Step, StepCounts, Tally } from "./bound.ts";
+import type { Step, StepCounts } from "./bound.ts";
 import type { RunRegistry } from "./actions.ts";
 import { guardPayloadBlock } from "./guardgaps.ts";
 import { firstRunNotice, presetNames, presetProviders, providerGapNotice } from "./firstrun.ts";
@@ -109,7 +109,7 @@ import { CLAIM_CHECK_ENTRY, CLAIM_CHECK_NO_PLAN_TEXT, CLAIM_CHECK_MODEL_TEXT, CL
 import { checkParts, checkWorkCall, MAX_PARTS, NO_TOOL_FILE, partsLine, partsTaskLine, PART_STATUSES, writeNoToolMarker, writePartsFile, writeWork, WORK_TOOL } from "./worktool.ts";
 import { allowedItems, checkVerdictCall, consumeRecord, failedItemIds, FINDING_CLASSES, FINDING_KINDS, ITEM_RESULTS, itemIdOf, launchItemsLine, launchItemsOf, MAX_SUITES, PRE_PR_SUITES_LINE, SUITE_COMMAND_MAX, SUITE_RESULTS, makeRecordDir, MAX_FINDINGS, MAX_ITEMS, noToolRecord, parseItemsField, readConsumed, readContextUse, readItemsSidecar, readRecordFile, recordDir, recordOf, recordSessionDir, sweepRecords, VERDICT_FILE, VERDICT_REMINDER, VERDICT_TOOL, VERDICT_VALUES, writeContextUse, writeItemsSidecar, writeRecord, type ItemId, type VerdictItem, type VerdictRecord } from "./verdict.ts";
 import { extendSubagentDeclaration } from "./launchschema.ts";
-import { ITEM_LINE_MAX, absent, applyVariants, findItemByText, isLedgerOnlyCommand, isPermissionDeny, itemLineLength, itemLineRefusal, LEDGER_TOOL, LEDGER_TOOL_ACTIONS, ledgerHelperMode, ledgerInitContent, marksVerifierCommand, mentionsLedger, planLedgerCall, planLedgerInit, retryLedgerRun, rewriteItemText, withVItem } from "./ledgercall.ts";
+import { ITEM_LINE_MAX, absent, applyVariants, findItemByText, isLedgerOnlyCommand, isPermissionDeny, itemLineLength, itemLineRefusal, LEDGER_TOOL, LEDGER_TOOL_ACTIONS, ledgerHelperMode, ledgerInitContent, marksVerifierCommand, mentionsLedger, planLedgerCall, planLedgerInit, retryLedgerRun, rewriteItemText, withTier, withVItem } from "./ledgercall.ts";
 import { postToolPayload, preToolPayload, resolveToolPath, stopPayload, subagentAgents, subagentTaskText } from "./payload.ts";
 import type { PayloadContext } from "./payload.ts";
 import { NO_PYTHON_FIX, PythonCache, resolvePython } from "./python.ts";
@@ -265,6 +265,7 @@ import { releasePane } from "./closepane.ts";
 import { OwnAsk } from "./ownask.ts";
 import { SteerReader } from "./steer.ts";
 import { HOLD_DESCRIPTION, HOLD_NEEDS_NOTE_TEXT, HOLD_NONE_TEXT, HOLD_NOTE_MAX, HOLD_OFF_TEXT, HOLD_SET_TEXT, HOLD_TOOL, holdPrWatchWarning } from "./hold.ts";
+import { floorOf, isRisk, RISKS, riskSet } from "./tierfloor.ts";
 import { foremanTriage, GATED_TOOLS, isTriaged, OUTWARD_TOOLS, triageAdvice, triageGateBlock, TRIAGE_RULES, TRIAGE_TOOL, trivialPathAdvice, workspaceTargets } from "./triage.ts";
 import { allowedShellDirs, editModeAdvice, editModeBlock, editModeOf, projectChange, scratchDirOf } from "./editmode.ts";
 import type { EditMode } from "./editmode.ts";
@@ -445,10 +446,6 @@ interface Session {
   round: RoundState;
   /** Foreman only: session_start restored the reload file (roundstate.ts); from then on round state changes rewrite it. */
   roundStateOn: boolean;
-  /** Foreman only, ceremony gate (bound.ts): own project-file changes at trivial, reset by /ceremony. */
-  tally: Tally;
-  /** Changes of gated calls that passed the bound check, by tool call id, counted at their result. */
-  pendingChanges: Map<string, Change>;
   /** Every launch this session made (run id -> roles), single, chain and tasks. */
   launchedRoles: Map<string, string[]>;
   /** Required steps completed in this session (ceremony.required). */
@@ -609,6 +606,8 @@ interface Session {
   readonlyRoots: Map<string, string[]>;
   /** Foreman only: the latest plan checkpoint (checkpoint.ts; in memory, a restart checkpoints again; a reload brings back only the owner's own dialog approval: from the session's ceremony-state entry, planstate.ts, and without a handoff dir also from the approval store). */
   plan: PlanRecord | null;
+  /** Foreman only: the last checkpoint record of any status (`s.plan` is set only for an approval a reload may bring back, planstate.ts restorableApproval). `foreman_triage` reads `s.plan` first, else this, to refuse a lowering while the owner has not approved the current plan; persisted as `s.plan ?? s.lowerGuard`, so it survives reloads. */
+  lowerGuard: PlanRecord | null;
   /** The owner-script proposal and its approval (scriptapproval.ts): in memory only, so a reload or restart drops the approval. */
   script: ScriptState;
   /** An owner-script run that outlives its tool call: a real run that was asked for with `detach: true` or whose call was aborted (scriptrun.ts), or the dry run after an approve. Ends through `done`; null when none. */
@@ -1263,8 +1262,6 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       turn: { cause: "other", cacheRead: 0, cacheWrite: 0 },
       round: initialRounds(),
       roundStateOn: false,
-      tally: emptyTally(),
-      pendingChanges: new Map(),
       launchedRoles: new Map(),
       steps: emptySteps(),
       reviewGates: {},
@@ -1359,6 +1356,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       readonlyStart: new Map(),
       readonlyRoots: new Map(),
       plan: null,
+      lowerGuard: null,
       script: newScriptState(),
       scriptRun: null,
       scriptDialog: null,
@@ -1525,7 +1523,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     if (!file) return;
     ledgerGate(file).defer(() => {
       try {
-        rewriteLocked(file, (text) => ({ next: withVItem(text), value: null }));
+        // a lowering to trivial that came before this write ran removed (or never needed) the V item: a trivial ledger has none
+        rewriteLocked(file, (text) => ({ next: s.ceremony.tier === "trivial" ? null : withVItem(text), value: null }));
       } catch {
         // an unreadable or unwritable ledger is reported by the next ledger call
       }
@@ -1581,11 +1580,12 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   function persistCeremonyState(s: Session): void {
     if (s.isChild || !s.ceremonyRestored) return;
     const data = buildCeremonyState({
-      plan: s.plan,
+      plan: s.plan ?? s.lowerGuard,
       lineages: s.planReviews.all().map((l) => ({ path: l.path, hash: l.latest.hash, verdict: l.latest.verdict, model: l.latest.model, rounds: l.rounds, reviews: l.reviews, ...(l.latest.verdict === "fail" && l.latest.earlier?.length ? { findings: l.latest.earlier } : {}) })),
       userTier: s.ceremony.userTier,
       tier: s.ceremony.tier,
       tierSource: s.ceremony.source,
+      risks: s.ceremony.risks,
       planPhase: s.planPhase,
       planPhaseOrigin: s.planPhaseOrigin,
       reviews: s.reviews,
@@ -1712,7 +1712,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   /** The task is heavy and the session built something: `heavy` counts toward a due review. Once stored it stays until the owner's `/ceremony` tier (`userTier`) is below heavy; a foreman triage or a ledger line cannot drop it, and a raise back to heavy brings the reason back. */
   const hsHeavyOn = (s: Session): boolean => {
     if (s.hs.state().fired?.reasons.includes("heavy") === true) return s.ceremony.tier === "heavy" || !s.ceremony.userTier || s.ceremony.userTier === "heavy";
-    return s.ceremony.tier === "heavy" && (s.steps.builder > 0 || s.tally.files.length > 0);
+    return s.ceremony.tier === "heavy" && (s.steps.builder > 0 || s.work.edits > 0);
   };
 
   /** The reasons that count now (empty: no pass is due). */
@@ -2428,6 +2428,9 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       s.incompleteKey = e.pause.refusals?.done ? s.finishKey : "";
       s.pauseSaved = e.pause;
     }
+    s.ceremony = { ...s.ceremony, risks: [...(e.risks ?? [])] }; // the floors of the declared risk kinds hold after a reload
+    // the last checkpoint record of any status: a pending, revise or rejected record (or an approved one whose plan changed) still blocks a lowering after the reload (foreman_triage)
+    if (e.plan) s.lowerGuard = { topic: e.plan.topic, path: e.plan.path, hash: e.plan.hash, status: e.plan.status, approvedAt: e.plan.at, by: e.plan.by, source: e.plan.source, note: "restored after reload" };
     if (e.tier && e.tierSource && e.tierSource !== "default") {
       // a reload never lowers the tier: the persisted effective tier (auto escalations included) or the user's, whichever is higher, unless the last change was /ceremony
       const tier = e.tierSource === "user" || !e.userTier || TIERS.indexOf(e.tier) >= TIERS.indexOf(e.userTier) ? e.tier : e.userTier;
@@ -3329,7 +3332,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     // Pi 1.2: a wake or child-notice run (messageType "custom") also lands here, without a prompt.
     // Only a user run sets the review intent and triages; the section below is built for every run.
     const prompt = userPromptOf(event);
-    // ceremony.heavyThreshold strict: heavySignals hit in this request. It rides as a message for this prompt only, never in the
+    // heavySignals hit in this request give the foreman a triage hint. It rides as a message for this prompt only, never in the
     // system text, so the system prompt stays byte-stable between prompts (prompt cache).
     let triageHint = "";
     if (prompt !== null) {
@@ -3351,11 +3354,9 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       // D7: a child never triages; only the foreman's request can escalate on a signal.
       const signals = s.isChild ? [] : promptSignals(prompt, get(s.config.config, "ceremony.heavySignals"));
       if (signals.length) {
-        if (heavyStrict(s)) {
-          // D6 strict: keyword hits are a hint for the foreman's own triage, not an escalation.
-          triageHint = `Signals seen: ${signals.join(", ")} — heavy only if the heavy criteria apply.`;
-          s.trace?.emit({ event: "triage_hint", signals: signals.join(", ") });
-        } else setCeremony(s, escalate(s.ceremony, "heavy", "auto", `heavy signal in the request: ${signals.join(", ")}`));
+        // keyword hits are a hint for the foreman's own triage, never an escalation (the risk kinds of foreman_triage cover risky changes).
+        triageHint = `Signals seen: ${signals.join(", ")} — heavy only if the heavy criteria apply.`;
+        s.trace?.emit({ event: "triage_hint", signals: signals.join(", ") });
       }
     }
     if (s.isChild) {
@@ -3440,7 +3441,6 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   function promptVariants(s: Session): Record<string, string> {
     return {
       ledgerHelper: ledgerHelperMode(get(s.config.config, "ceremony.ledgerHelper")),
-      heavyThreshold: heavyStrict(s) ? "strict" : "eee843d",
       reviewPerRevision: get(s.config.config, "ceremony.reviewPerRevision") === false ? "off" : "on",
       trivialPath: trivialBuilderPath(get(s.config.config, "ceremony.required")) ? "builder" : "off",
       ladder: "on",
@@ -3476,10 +3476,6 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       // ladder.reviewPanel with shadow models: the foreman issues the listed shadow launches (panel.ts).
       reviewPanel: panelConfig(s.config.config).shadows.length > 0 ? "on" : "off",
     };
-  }
-  /** ceremony.heavyThreshold: anything but "eee843d" is the default strict. */
-  function heavyStrict(s: Session): boolean {
-    return get(s.config.config, "ceremony.heavyThreshold") !== "eee843d";
   }
   // Review S3: on Pi 1.2 a run a custom message starts while idle (wake, child notice) passes
   // before_agent_start (messageType "custom") and gets the section there. On Pi 1.1 such a run
@@ -4968,7 +4964,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       const edit = await editModeGate(ctx, event.toolName, event.input as Record<string, unknown>);
       if (edit) return edit;
       if (edit === null) {
-        const triage = await triageBlock(ctx, event.toolName, event.input as Record<string, unknown>, event.toolCallId);
+        const triage = await triageBlock(ctx, event.toolName, event.input as Record<string, unknown>);
         if (triage) return triage;
       }
     }
@@ -4979,7 +4975,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       if (shellWrite) return shellWrite;
     }
     if (OUTWARD_TOOLS.has(event.toolName)) {
-      const triage = await triageBlock(ctx, event.toolName, event.input as Record<string, unknown>, event.toolCallId);
+      const triage = await triageBlock(ctx, event.toolName, event.input as Record<string, unknown>);
       if (triage) return triage;
     }
     if (isPrToolName(event.toolName) && !isPackPrCreate(event.toolName) && mapTool(event.toolName).pre.length === 0) {
@@ -5227,6 +5223,11 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         const resolution = await currentRoles(s, ctx);
         const noModel = roleModelBlock(input, resolution);
         if (noModel) return { block: true, reason: noModel };
+        // A builder launch that names a risk kind raises the tier to that kind's floor (sizing on: only then does the launch carry the field); the tags are recorded.
+        if (!s.isChild && actionOf(input) === null && sized && sizingConfig(s.config.config).enabled) {
+          const tags = [...sized.entries].filter(([e]) => e.agent === "builder").flatMap(([, d]) => d.risk ?? []);
+          if (tags.length > 0) raiseForLaunchRisk(s, tags);
+        }
         const noPlan = s.isChild ? undefined : builderPlanBlock(s, ctx, input);
         if (noPlan) return { block: true, reason: noPlan };
         // Host pressure (pressure.ts): critical defers the launch (nothing below runs or counts), high narrows the fan-out to one and suppresses climbs.
@@ -6528,9 +6529,47 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     return [...subagentAgents(input), ...roundSteps(input, s.runs).flat()];
   }
 
+  /**
+   * `foreman_triage` lowering: whether the owner was asked to approve a plan and has not approved its current version. `s.plan` first (this includes an approval restored
+   * from the approval store), else the last record a reload kept (`s.lowerGuard`). No record, or an approved current version: `ok`; pending, revise or rejected: `pending`;
+   * approved, but the plan changed or its file is gone: `changed`.
+   */
+  function checkpointOpen(s: Session, ctx: ExtensionContext): "ok" | "pending" | "changed" {
+    const rec = s.plan ?? s.lowerGuard;
+    if (!rec) return "ok";
+    if (rec.status !== "approved") return "pending";
+    return currentPlanHash(rec, planOpts(s, ctx)) === rec.hash ? "ok" : "changed";
+  }
+
+  /** A lowering below heavy lifts the plan phase a parent's launch started when a plan's latest review is a PASS on its current version (the check `recordPlanReviews` runs at a plan-review run end); otherwise the next PASS ends it. */
+  function endParentPhaseOnLowering(s: Session, ctx: ExtensionContext): void {
+    if (!parentPhaseByReview(s) || !isTriaged(s.ceremony)) return;
+    const passed = s.planReviews.all().some((l) => {
+      if (l.latest.verdict !== "pass" || s.planReviews.reviewedText(l.path) === null) return false;
+      const r = readPlan(l.path, planOpts(s, ctx));
+      return "plan" in r && r.plan.hash === l.latest.hash;
+    });
+    if (!passed) return;
+    s.planPhase = false;
+    delete process.env.PI_FOREMAN_PLAN_PHASE; // child shells must not see the ended phase
+    s.trace?.emit({ event: "plan_phase", decision: "off", cause: "lowered" });
+    persistRounds(s);
+  }
+
   /** A plan phase a parent's launch started, at a tier below heavy: the session's own plan-review PASS ends it, and foreman_checkpoint is refused. */
   function parentPhaseByReview(s: Session): boolean {
     return s.planPhase && s.planPhaseOrigin === "parent" && s.ceremony.tier !== "heavy";
+  }
+
+  /** The risk kinds of a builder launch join the session's recorded kinds; a kind whose floor is above the tier raises it (automatic, so it passes a `/ceremony` tier like every other automatic raise). */
+  function raiseForLaunchRisk(s: Session, tags: readonly string[]): void {
+    const risks = riskSet(s.ceremony.risks, tags);
+    const floor = floorOf(tags);
+    const from = s.ceremony.tier;
+    const next = floor ? escalate({ ...s.ceremony, risks }, floor.tier, "auto", `builder launch risk ${floor.tag}`) : { ...s.ceremony, risks };
+    if (next.risks.length === s.ceremony.risks.length && next.tier === from) return;
+    setCeremony(s, next);
+    if (next.tier !== from) s.trace?.emit({ event: "triage_escalated", from, to: next.tier, reason: "risk", tags: riskSet(tags).join(",") });
   }
 
   /** Heavy tier: a builder launch needs the owner's approval of the current plan (checkpoint.ts). A refusal records nothing. */
@@ -6573,54 +6612,29 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   }
 
   /**
-   * Item 13: a change the edit mode refused needs a builder. Trace it; outside bounded mode a refused edit tool call marks the
-   * ceremony and raises a trivial tier to standard at once (an untriaged session's later trivial
-   * triage is recorded as standard). A refused shell write (kind `shell`) only adds the plan-phase text: it keeps the tier.
-   * The text added to the refusal.
+   * Item 13: a change the edit mode refused is traced. A refused edit says nothing about how hard the task is, so the tier stays as it is
+   * (the foreman's triage judges it). The text added to the refusal: the plan-phase hint.
    */
   function onEditRefused(s: Session, mode: EditMode, kind: string): string {
     s.trace?.emit({ event: "foreman_edit_refused", mode, kind });
     if (mode === "bounded") return "";
     if (parentPhaseByReview(s)) return " The plan phase is on: write the plan under .workflow/ and use explorers; code changes wait until your plan review passes (a [plan-review] PASS on the current version ends the phase) or /foreman plan off.";
     if (s.planPhase) return " The plan phase is on: write the plan under .workflow/ and use explorers; code changes wait for a checkpoint approval or /foreman plan off.";
-    if (kind === "shell") return "";
-    s.ceremony = { ...s.ceremony, needsChange: true };
-    if (s.ceremony.tier !== "trivial") return isTriaged(s.ceremony) ? "" : ` Record the tier with ${TRIAGE_TOOL}: this task needs a builder, so trivial counts as standard.`;
-    setCeremony(s, escalate(s.ceremony, "standard", "auto", "edit mode refused a change"));
-    s.trace?.emit({ event: "triage_escalated", from: "trivial", to: s.ceremony.tier, reason: "edit_mode" });
-    return " The tier is now standard: write the ledger .workflow/LEDGER-<topic>.md and launch a builder, then a reviewer.";
+    return "";
   }
 
   /** D10: the foreman's own file changes inside the workspace need a trivial triage. */
-  async function triageBlock(ctx: ExtensionContext, toolName: string, input: Record<string, unknown>, toolCallId: string): Promise<{ block: true; reason: string } | undefined> {
+  async function triageBlock(ctx: ExtensionContext, toolName: string, input: Record<string, unknown>): Promise<{ block: true; reason: string } | undefined> {
     try {
       const s = await ensureSession(ctx);
       if (s.isChild || get(s.config.config, "ceremony.requireTriage") === false) return undefined;
       const reason = triageGateBlock(toolName, input, s.ceremony, { cwd: ctx.cwd, home: os.homedir(), platform });
-      if (!reason) return trivialBoundBlock(s, ctx, toolName, input, toolCallId);
+      if (!reason) return undefined;
       s.trace?.emit({ event: "triage_gate", toolFamily: toolName, tier: s.ceremony.tier, decision: "blocked" });
       return { block: true, reason };
     } catch (err) {
       return { block: true, reason: `pi-foreman: adapter error in the triage gate (${(err as Error).message}); the call is blocked. Run /foreman doctor.` };
     }
-  }
-
-  /** D1: at tier trivial, a call that would bring the foreman's own changes over ceremony.trivialBound is refused and the tier escalates. */
-  function trivialBoundBlock(s: Session, ctx: ExtensionContext, toolName: string, input: Record<string, unknown>, toolCallId: string): { block: true; reason: string } | undefined {
-    if (s.ceremony.tier !== "trivial") return undefined;
-    const targets = workspaceTargets(toolName, input, ctx.cwd, os.homedir(), platform);
-    if (targets.length === 0) return undefined;
-    const change = pendingChange(toolName, input, new Set(targets.map((t) => t.abs)), (raw) => resolveToolPath(raw, ctx.cwd, os.homedir()));
-    // Calls of the same turn that passed but have no result yet count too.
-    const next = addChange([...s.pendingChanges.values()].reduce(addChange, s.tally), change);
-    const bound = readBound(get(s.config.config, "ceremony.trivialBound"));
-    if (!overBound(next, bound)) {
-      s.pendingChanges.set(toolCallId, change);
-      return undefined;
-    }
-    setCeremony(s, escalate(s.ceremony, "standard", "auto", "trivial bound crossed"));
-    s.trace?.emit({ event: "triage_escalated", from: "trivial", to: s.ceremony.tier, files: next.files.length, lines: next.lines, newFiles: next.newFiles });
-    return { block: true, reason: boundRefusal(toolName, targets[0].raw, next, bound) };
   }
 
   /** The roots a foreman session owns, for the permission reviewer's prompt (roundsurface.ts sessionOwnedSplit: read-write and read only); none for a child session. */
@@ -7046,7 +7060,6 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     if (owner?.isChild && event.toolName === "bash" && process.env[SCRATCH_ENV]) clearOpenCommand(process.env[SCRATCH_ENV]!, event.toolCallId);
     // A shell command may have copied in an ask.md or a brief: the rule is evaluated again.
     if (owner && !owner.isChild && event.toolName === "bash") evalOwnAsk(owner);
-    const pending = owner?.pendingChanges.get(event.toolCallId);
     let planFormNote = "";
     const wroteFile = !!owner && !owner.isChild && !event.isError && (event.toolName === "write" || event.toolName === "edit");
     const wrotePath = (event.input as Record<string, unknown>).path;
@@ -7150,10 +7163,6 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     }
     if (owner && event.toolName === "bash") recordBashLog(owner, event.details);
     if (owner && !owner.isChild && !event.isError && event.toolName === "bg_wait") recordChild(owner, bgWaitLocations(event.content.map((c) => (c.type === "text" ? c.text : "")).join("\n"), knownRun(owner)));
-    if (owner && pending) {
-      owner.pendingChanges.delete(event.toolCallId);
-      if (!event.isError) owner.tally = addChange(owner.tally, pending);
-    }
     if (event.toolName === SUPERVISOR_TOOL) {
       const s = sessionFor(ctx);
       const outcome = s?.supervisor.replyOutcome(event.details, event.isError, (runId) => isLiveRun(s, runId));
@@ -7362,10 +7371,6 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       }
       // R27 item 5: a ledger written is the round boundary; the next builder launch records a new diff base (diffscan.ts ReviewFacts).
       if (file && !outside && !s.isChild && event.toolName === "write" && isLedgerTarget(file)) reviewFacts.reset();
-      if (file && !outside && !s.isChild) {
-        const heavy = Number(get(s.config.config, "ceremony.heavyFileCount"));
-        setCeremony(s, onFileChanged(s.ceremony, file, Number.isFinite(heavy) ? heavy : 0));
-      }
       refreshLedgerTier(s);
     } catch {
       // side effects only
@@ -7567,7 +7572,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       return undefined;
     }
     // The no-change valve (ledger nochange-finish): git runs only when the counters already say nothing was built or edited.
-    if (!rejected && s.steps.builder === 0 && s.work.builders === 0 && s.tally.files.length === 0) { // a launched builder (failed or not) is work even when the tree stays clean
+    if (!rejected && s.steps.builder === 0 && s.work.builders === 0 && s.work.edits === 0) { // a launched builder (failed or not) is work even when the tree stays clean
       if (await noChangeNow(s, ctx)) {
         s.trace?.emit({ event: "ceremony_gate", reason: "no_change", tier: s.ceremony.tier });
         ctx.ui.notify("pi-foreman: finished without a change: no builder or reviewer required", "info");
@@ -7614,7 +7619,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     const scratch = editModeOfSession(s).scratchDir;
     const porcelain = await cleanTreeStatus(ctx.cwd, scratch, platform);
     const same = porcelain !== "" && s.baseline !== null && (await checkoutBaseline(ctx.cwd, scratch, platform)) === s.baseline;
-    return noChange(s.steps, s.tally.files.length, porcelain, same);
+    return noChange(s.steps, s.work.edits, porcelain, same);
   }
 
   /**
@@ -7622,7 +7627,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
    * then let go with an owner notice. A session that changed nothing is never held.
    */
   async function hsReminderHold<E>(s: Session, ctx: ExtensionContext, entries: E[], remind: string, reasons: string[]) {
-    if (s.steps.builder === 0 && s.work.builders === 0 && s.tally.files.length === 0 && await noChangeNow(s, ctx)) return undefined;
+    if (s.steps.builder === 0 && s.work.builders === 0 && s.work.edits === 0 && await noChangeNow(s, ctx)) return undefined;
     const key = reasons.join(",");
     if (s.hsReminded?.join(",") !== key) {
       s.hsReminded = reasons;
@@ -7677,15 +7682,20 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     return effectiveRequired(requiredSteps(get(s.config.config, "ceremony.required"), tier), tier, { bounded: editModeOfSession(s).mode === "bounded", ledger: boundLedger(s.markerDir, s.id) !== null });
   }
 
-  /** Trivial builder path (trivial.ts): at finish the builder's diff decides; a failed check escalates to standard. The refusal note, or "". */
+  /**
+   * Trivial tier (trivial.ts): at finish the one code check, a schema file in the session's diff, raises the tier to standard. It runs for a session with work (a builder
+   * ran or the foreman edited a project file), not for a question or an audit. Without a git work tree (`unmeasured`) it raises only when a builder ran. The refusal note, or "".
+   */
   async function trivialFinishCheck(s: Session, ctx: ExtensionContext): Promise<string> {
-    if (s.ceremony.tier !== "trivial" || !s.ceremony.trivialBuilder || !trivialBuilderPath(get(s.config.config, "ceremony.required"))) return "";
+    if (s.ceremony.tier !== "trivial" || !trivialBuilderPath(get(s.config.config, "ceremony.required"))) return "";
+    const builderRan = s.steps.builder > 0 || s.work.builders > 0;
+    if (!builderRan && s.work.edits === 0) return "";
     if (s.ceremony.userTier) {
       s.trace?.emit({ event: "trivial_check_skipped", reason: "user_tier" }); // the owner's tier holds at finish
       return "";
     }
-    const v = await checkTrivial(reviewFacts.recorded(), ctx.cwd, readBound(get(s.config.config, "ceremony.trivialBound")), editModeOfSession(s).scratchDir, s.dirtyBase, platform);
-    if (!v) return "";
+    const v = await checkTrivial(reviewFacts.recorded(), ctx.cwd, editModeOfSession(s).scratchDir, s.dirtyBase, platform);
+    if (!v || (v.reason === "unmeasured" && !builderRan)) return "";
     setCeremony(s, escalate(s.ceremony, "standard", "auto", `trivial check: ${v.reason}`));
     s.trace?.emit({ event: "triage_escalated", from: "trivial", to: s.ceremony.tier, reason: v.reason });
     return escalationNote(v);
@@ -7928,29 +7938,45 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         const description = sizingOn ? subagentDescription(loadout.declared, true) : mcpOn ? mcpDescription(loadout.declared) : null;
         return description ? { descriptions: { subagent: description } } : undefined;
       },
-      description: "Record the ceremony tier of the current task (trivial, standard or heavy) with a one-line reason, before acting. Required before you change workspace files yourself: only a trivial tier allows that; at standard or heavy a builder makes the changes. Never lowers a tier that is already recorded or escalated.",
-      parameters: { type: "object", properties: { tier: { type: "string", enum: ["trivial", "standard", "heavy"] }, reason: { type: "string", minLength: 1, description: "Why this tier, in one line." } }, required: ["tier", "reason"], additionalProperties: false } as never,
+      description: "Record the ceremony tier of the current task (trivial, standard or heavy) with a one-line reason, before acting. Required before you change workspace files yourself: only a trivial tier allows that; at standard or heavy a builder makes the changes. You judge how hard the task is and may call it again at any time (after the explorer report, after your plan) to raise or lower the tier. `risk` lists the risk kinds of the task (guard, permission, security, parser, concurrency, design, format, migration, delete); lowering a recorded tier needs it ([] says none). guard, permission, security, parser and concurrency keep the tier at standard or higher, format, migration and delete at heavy; a kind once recorded keeps its floor. A lowering is refused after a failed review, while the user has not approved the current plan, and below what /ceremony set.",
+      parameters: { type: "object", properties: { tier: { type: "string", enum: ["trivial", "standard", "heavy"] }, reason: { type: "string", minLength: 1, description: "Why this tier, in one line." }, risk: { type: "array", items: { type: "string", enum: [...RISKS] }, description: "The risk kinds of the task, a subset of the list; [] says none. Required to lower the tier." } }, required: ["tier", "reason"], additionalProperties: false } as never,
       async execute(_id: string, params: Record<string, unknown>, _signal: AbortSignal | undefined, _onUpdate: unknown, ctx: ExtensionContext) {
         const s = await ensureSession(ctx);
         const refuse = (text: string) => ({ content: [{ type: "text" as const, text }], details: { decision: "refused" }, isError: true });
         if (s.isChild) return refuse(`${TRIAGE_TOOL} is for the foreman only.`);
-        const want = params.tier;
-        if (!isTier(want)) return refuse(`${TRIAGE_TOOL}: tier must be trivial, standard or heavy.`);
-        // Item 13: the edit mode already refused a change, so the task needs a builder.
-        const raised = want === "trivial" && s.ceremony.needsChange === true;
-        const tier = raised ? "standard" : want;
-        const r = foremanTriage(s.ceremony, tier, typeof params.reason === "string" ? params.reason.slice(0, 200) : "");
-        if ("error" in r) {
-          s.trace?.emit({ event: "triage", tier, decision: "refused" });
-          return refuse(r.error);
+        const tier = params.tier;
+        if (!isTier(tier)) return refuse(`${TRIAGE_TOOL}: tier must be trivial, standard or heavy.`);
+        const rawRisk = filler(params.risk) ? undefined : fromJsonText(params.risk, "array");
+        if (rawRisk !== undefined && (!Array.isArray(rawRisk) || !rawRisk.every(isRisk))) return refuse(`${TRIAGE_TOOL}: risk is a list of risk kinds from ${RISKS.join(", ")} ([] says none).`);
+        const risk = rawRisk === undefined ? undefined : riskSet(rawRisk as string[]);
+        await s.reviewSync; // a review round still being recorded lands (and may set the stop) before the refusal reads it
+        const refused = (code: string, text: string) => {
+          s.trace?.emit({ event: "triage", tier, decision: "refused", reason: code });
+          return refuse(text);
+        };
+        const r = foremanTriage(s.ceremony, tier, typeof params.reason === "string" ? params.reason.slice(0, 200) : "", { risk, reviewFailed: combined(liveGates(s)).last === "fail" || s.loopStop !== null, checkpoint: checkpointOpen(s, ctx) });
+        if ("error" in r) return refused(r.code, r.error);
+        const from = s.ceremony.tier;
+        if (r.lowered) {
+          // the ledger's Tier: line is rewritten (or inserted) at once and under the lock, so a refresh from the ledger cannot raise the tier back; a trivial ledger has no open V item
+          const file = boundLedger(s.markerDir, s.id);
+          if (file) {
+            try {
+              rewriteLocked(file, (text) => ({ next: withTier(text, tier, tier === "trivial"), value: null }));
+            } catch (err) {
+              return refused("ledger_write_failed", `pi-foreman: ${TRIAGE_TOOL} refused [ledger_write_failed]: the ledger ${path.basename(file)} could not be updated (${(err as Error).message}); the tier stays ${from}. Try again.`);
+            }
+          }
         }
         setCeremony(s, r.state);
-        s.trace?.emit({ event: "triage", tier, decision: "recorded" });
-        if (raised) s.trace?.emit({ event: "triage_escalated", from: "trivial", to: tier, reason: "edit_mode" });
-        const note = raised ? "Recorded as standard, not trivial: the edit mode already refused a change of yours, so a builder makes it. " : "";
+        if (r.lowered) {
+          s.trace?.emit({ event: "triage", tier, decision: "lowered", from, to: tier, risks: r.state.risks.join(",") });
+          endParentPhaseOnLowering(s, ctx);
+        } else s.trace?.emit({ event: "triage", tier, decision: "recorded" });
+        const note = r.lowered ? `Lowered from ${from} to ${tier}. ` : "";
         const em = editModeOfSession(s);
         const advice = tier === "trivial" && trivialBuilderPath(get(s.config.config, "ceremony.required")) ? trivialPathAdvice(em.mode === "bounded") : tier === "trivial" && em.mode !== "bounded" ? `No builder is required, but ${editModeAdvice(em.mode, em.scratchDir)} for any project change (that makes the task standard).` : triageAdvice(tier);
-        return { content: [{ type: "text" as const, text: [`${note}${tierLine(s.ceremony)} ${advice} ${TRIAGE_RULES}`, finishLine({ [tier]: requiredOf(s, tier) }, tier)].filter(Boolean).join(" ") }], details: { decision: "recorded", tier } };
+        return { content: [{ type: "text" as const, text: [`${note}${tierLine(s.ceremony)} ${advice} ${TRIAGE_RULES}`, finishLine({ [tier]: requiredOf(s, tier) }, tier)].filter(Boolean).join(" ") }], details: { decision: r.lowered ? "lowered" : "recorded", tier } };
       },
     } as never);
   }
@@ -8895,7 +8921,6 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         return;
       }
       setCeremony(s, userOverride(s.ceremony, want));
-      s.tally = emptyTally();
       ctx.ui.notify(tierLine(s.ceremony), "info");
     },
   });

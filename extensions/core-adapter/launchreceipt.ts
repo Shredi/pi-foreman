@@ -10,8 +10,6 @@ function sizingText(p: EntryPlan | undefined, cfg: SizingConfig): string | null 
   if (!p) return "sizing";
   if (p.rule === "risk_top") return `risk ${p.risk.filter((r) => cfg.topRisks.includes(r)).join(", ")}`;
   if (p.rule === "risk_strong") return `risk ${p.probe.join(", ")}`;
-  if (p.rule === "large_file") return `file over ${cfg.largeFileLines} lines`;
-  if (p.rule === "modules") return `over ${cfg.maxModules} modules`;
   return null;
 }
 

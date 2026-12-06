@@ -1,10 +1,7 @@
 // Ceremony gate (plan D1, D2): trivial bound tally and the required steps before finish. Temp dirs only.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import * as fs from "node:fs";
-import * as os from "node:os";
-import * as path from "node:path";
-import { addChange, changedLines, emptySteps, emptyTally, finishRefusal, initialReviewGate, missingSteps, onReviewVerdicts, onRevision, openSteps, overBound, pendingChange, readBound, reopened, requiredSteps, reviewGateMode, reviewHint, reviewVerdictsOfRunEnd, stepsOfRunEnd } from "../bound.ts";
+import { emptySteps, finishRefusal, initialReviewGate, missingSteps, onReviewVerdicts, onRevision, openSteps, reopened, requiredSteps, reviewGateMode, reviewHint, reviewVerdictsOfRunEnd, stepsOfRunEnd } from "../bound.ts";
 import { escalate, initialCeremony } from "../ceremony.ts";
 import { recordLaunchRoles } from "../actions.ts";
 import { foremanTriage } from "../triage.ts";
@@ -15,45 +12,13 @@ const stepsWith = (data: unknown, spec: RecSpec | null = null) => stepsOfRunEnd(
 const PASS: RecSpec = { verdict: "pass" };
 const FAIL: RecSpec = { verdict: "fail", findings: [{ kind: "defect", text: "broken" }] };
 
-test("changedLines counts added + removed lines like numstat", () => {
-  assert.equal(changedLines("", ""), 0);
-  assert.equal(changedLines("a\nb\nc\n", "a\nB\nc\n"), 2);
-  assert.equal(changedLines("", "x\ny\n"), 2);
-  assert.equal(changedLines("a\nb\n", "a\nb\nc\n"), 1);
-  assert.equal(changedLines("a\nb\nc\nd\n", "b\nc\nd\ne\n"), 2);
-});
-
-test("pendingChange: edit, write (new and existing), copy; the bound is checked on the tally with the pending call", () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pf-bound-"));
-  const abs = (raw: unknown) => (typeof raw === "string" ? path.resolve(dir, raw) : null);
-  const a = path.join(dir, "a.txt");
-  fs.writeFileSync(a, "one\ntwo\n");
-  const all = new Set([a, path.join(dir, "b.txt"), path.join(dir, "c.txt")]);
-  const edit = pendingChange("edit", { path: "a.txt", edits: [{ oldText: "one", newText: "uno" }, { oldText: "two", newText: "dos\ntres" }] }, all, abs);
-  assert.deepEqual(edit, { files: [a], lines: 5, newFiles: 0 });
-  const write = pendingChange("write", { path: "a.txt", content: "one\ntwo\nthree\n" }, all, abs);
-  assert.deepEqual(write, { files: [a], lines: 1, newFiles: 0 });
-  const created = pendingChange("write", { path: "b.txt", content: "x\n" }, all, abs);
-  assert.equal(created.newFiles, 1);
-  const copy = pendingChange("foreman_copy", { src: "a.txt", dst: "c.txt" }, all, abs);
-  assert.deepEqual(copy, { files: [path.join(dir, "c.txt")], lines: 2, newFiles: 1 });
-  assert.deepEqual(pendingChange("edit", { path: ".workflow/x.md", oldText: "a", newText: "b" }, all, abs), emptyTally(), "only the given project targets count");
-  const bound = readBound({ files: 2, lines: 40, newFiles: 0 });
-  const t = addChange(addChange(emptyTally(), edit), write);
-  assert.deepEqual(t, { files: [a], lines: 6, newFiles: 0 });
-  assert.equal(overBound(t, bound), false);
-  assert.equal(overBound(addChange(t, created), bound), true, "a new file at trivial crosses the default bound");
-  assert.equal(overBound(addChange(t, { files: [], lines: 35, newFiles: 0 }), bound), true);
-  assert.deepEqual(readBound({ files: "x" }), { files: 2, lines: 40, newFiles: 0 });
-});
-
-test("a bound escalation is automatic and foreman_triage still cannot lower it", () => {
+test("an automatic raise is never lowered by foreman_triage without the risk field, and the harness's raise is no triage", () => {
   const t = foremanTriage(initialCeremony("standard"), "trivial", "typo");
   assert.ok("state" in t);
-  const up = escalate(t.state, "standard", "auto", "trivial bound crossed");
+  const up = escalate(t.state, "standard", "auto", "schema file in the diff");
   assert.equal(up.tier, "standard");
   const low = foremanTriage(up, "trivial", "still small");
-  assert.ok("error" in low && /never lowers/.test(low.error));
+  assert.ok("error" in low && low.code === "risk_required");
 });
 
 test("required steps: list per tier, counted from run-end events; failed or timed-out builders do not count", () => {

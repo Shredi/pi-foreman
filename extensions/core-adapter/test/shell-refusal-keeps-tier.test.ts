@@ -62,7 +62,7 @@ for (const mode of ["scratchpad", "readonly"]) {
   });
 }
 
-test("scratchpad: a refused edit of a project file at trivial still escalates to standard", async (t) => {
+test("scratchpad: a refused edit of a project file at trivial keeps the tier (the foreman's triage judges it)", async (t) => {
   const { w, a } = await rig(t, { default: "trivial", foremanEdits: "scratchpad" });
   await triage(a, "trivial");
   const file = path.join(w.project, "src", "a.ts");
@@ -70,20 +70,18 @@ test("scratchpad: a refused edit of a project file at trivial still escalates to
   fs.writeFileSync(file, "export const a = 1;\n");
   const { block } = await a.call("edit", { path: file, edits: [{ oldText: "1", newText: "2" }] });
   assert.ok(block?.block, "refused");
-  assert.match(block.reason ?? "", /The tier is now standard/);
-  assert.ok((await escalations(w)).some((e) => e.reason === "edit_mode"));
+  assert.doesNotMatch(block.reason ?? "", /The tier is now standard/);
+  assert.deepEqual(await escalations(w), []);
+  assert.equal((await triage(a, "trivial")).tier, "trivial");
 });
 
-test("bounded: an over-bound edit at trivial still escalates to standard", async (t) => {
-  const { w, a } = await rig(t, { default: "trivial", foremanEdits: "bounded", trivialBound: { files: 2, lines: 1, newFiles: 0 } });
+test("bounded: a large edit at trivial is no longer refused or escalated (no size bound)", async (t) => {
+  const { w, a } = await rig(t, { default: "trivial", foremanEdits: "bounded" });
   await triage(a, "trivial");
   const file = path.join(w.project, "src", "a.ts");
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, "a\nb\nc\n");
-  const { block } = await a.call("edit", { path: file, edits: [{ oldText: "a\nb\nc\n", newText: "x\ny\nz\n" }] });
-  assert.ok(block?.block, "refused");
-  const esc = await escalations(w);
-  assert.equal(esc.length, 1, JSON.stringify(esc));
-  assert.equal(esc[0].reason, undefined, "the bound escalation, not the edit-mode one");
-  assert.equal(esc[0].to, "standard");
+  const { block } = await a.call("edit", { path: file, edits: [{ oldText: "a\nb\nc\n", newText: "x\ny\nz\n".repeat(30) }] });
+  assert.equal(block, undefined);
+  assert.deepEqual(await escalations(w), []);
 });
