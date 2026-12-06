@@ -1056,7 +1056,7 @@ describe("child answers map into the sandbox, `..` record paths resolve lexicall
       io.fs.writeFile(path.join(io.cwd, "b.txt"), "z");
       return { exit: 0, stdout: "", stderr: "" };
     };
-    const r = rec({ effects: [{ op: "write", path: "/REPO/work/a/../b.txt", blob: "z" }] });
+    const r = rec({ effects: [{ op: "write", path: [ROOTS.cwd, "a", "..", "b.txt"].join(path.sep), blob: "z" }] });
     const pr = await runPortOnRecord(main, r);
     try {
       assert.equal(judge({ record: r, sandbox: pr.sandbox, actual: pr.observed }).outcome, "equal");
