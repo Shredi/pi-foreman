@@ -90,6 +90,7 @@ test("bin/ledger-run.mjs: run argv byte-identical to before with the switch off"
   try {
     const script = path.join("/p", "scripts", "ledger.py");
     const plan = buildLedgerRun([script, "py", "--", "show", "x"], "snip");
+    assert.ok(plan);
     assert.deepEqual(plan.run, { cmd: "py", args: [...FLAGS, script, "show", "x"] });
     assert.deepEqual(plan.resolve.args, ["-I", "-c", "snip", path.dirname(script), "show", "x"]);
     assert.deepEqual(snapshot(d), []);

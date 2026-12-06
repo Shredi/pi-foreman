@@ -170,6 +170,7 @@ jobs:
     # Temporary (ts move, step N1): the whole Python suite runs under scripts/parity_hook.py cover mode (proof that the hook changes no behaviour) and
     # the line coverage of the harness scripts is written to a folder. Linux only; it is part of the `ci-ok` aggregate.
     runs-on: ubuntu-latest
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -180,6 +181,8 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "22"
+      - name: install bundled packages (pi-subagents, intercom)
+        run: npm ci --ignore-scripts --no-audit --no-fund
       - name: python suite under the parity hook (cover mode)
         run: npm run test:parity-cover
   replay:
