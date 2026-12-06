@@ -1035,4 +1035,33 @@ describe("child answers map into the sandbox, `..` record paths resolve lexicall
       sb.remove();
     }
   });
+  test("a listed name that is a directory only through a `..` read path builds", () => {
+    const sb = buildSandbox(rec({ lists: [{ dir: "/REPO", names: ["sub"] }], reads: [{ path: "/REPO/x/../sub/f", blob: "y" }] }));
+    try {
+      assert.equal(fs.readFileSync(path.join(sb.roots.repoTop, "sub", "f"), "utf8"), "y");
+    } finally {
+      sb.remove();
+    }
+  });
+  test("a listed directory spelled with `..` is a directory for reads below it", () => {
+    const sb = buildSandbox(rec({ lists: [{ dir: "/REPO/a/../sub", names: ["f"] }], reads: [{ path: "/REPO/sub/f/g", blob: "y" }] }));
+    try {
+      assert.equal(fs.readFileSync(path.join(sb.roots.repoTop, "sub", "f", "g"), "utf8"), "y");
+    } finally {
+      sb.remove();
+    }
+  });
+  test("a record effect path with `..` equals the port's resolved path", async () => {
+    const main: PortMain = async (_a, io) => {
+      io.fs.writeFile(path.join(io.cwd, "b.txt"), "z");
+      return { exit: 0, stdout: "", stderr: "" };
+    };
+    const r = rec({ effects: [{ op: "write", path: "/REPO/work/a/../b.txt", blob: "z" }] });
+    const pr = await runPortOnRecord(main, r);
+    try {
+      assert.equal(judge({ record: r, sandbox: pr.sandbox, actual: pr.observed }).outcome, "equal");
+    } finally {
+      pr.sandbox.remove();
+    }
+  });
 });

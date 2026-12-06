@@ -427,11 +427,11 @@ export function buildSandbox(record: ParityRecord): Sandbox {
   const inRoots = (p: string): boolean => byLength.some((r) => relUnder(r.rec, resolveDots(p)) !== null);
   const outside = [...new Set([...record.reads.map((r) => r.path), ...record.lists.map((l) => l.dir)].filter((p) => !inRoots(p)))];
   const dirPaths = new Set<string>();
-  for (const l of record.lists) dirPaths.add(keyOf(l.dir));
+  for (const l of record.lists) dirPaths.add(keyOf(resolveDots(l.dir)));
   const isDir = (p: string): boolean => {
-    const k = keyOf(p);
+    const k = keyOf(resolveDots(p));
     if (dirPaths.has(k)) return true;
-    return record.reads.some((r) => keyOf(r.path).startsWith(`${k}/`));
+    return record.reads.some((r) => keyOf(resolveDots(r.path)).startsWith(`${k}/`));
   };
   // Listed names: a directory when something else in the record lists or reads below it, else an empty file.
   for (const l of record.lists) {
@@ -525,9 +525,15 @@ function rawFields(out: Buffer | undefined, err: Buffer | undefined): { rawStdou
   return { ...(out ? { rawStdout: out } : {}), ...(err ? { rawStderr: err } : {}) };
 }
 
+/** A record effect with its paths' `..` segments resolved, as the port file root reports them. */
+function effectResolved(e: Effect): Effect {
+  if (e.op === "rename") return { ...e, from: resolveDots(e.from), to: resolveDots(e.to) };
+  return { ...e, path: resolveDots(e.path) };
+}
+
 /** The recorded (Python) side of a record, as an Observed. */
 export function observedOfRecord(r: ParityRecord): Observed {
-  const { writes, ops } = finalState(r.effects);
+  const { writes, ops } = finalState(r.effects.map(effectResolved));
   return {
     exit: r.exit,
     stdout: blobText(r.stdout),
