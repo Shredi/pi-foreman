@@ -244,7 +244,9 @@ const fwd = (p: string): string => p.replace(/\\/g, "/");
 const keyOf = (p: string): string => (winForm(p) ? fwd(p).toLowerCase() : fwd(p)).replace(/\/+$/, "");
 
 /** A root matches only when the next character does not continue a path name (`/REPO` is not inside `/REPOSITORY` or `/REPO.bak`). */
-const ROOT_END = "(?![\\p{L}\\p{N}_~-]|\\.[\\p{L}\\p{N}_])";
+/** A root starts at a path start: not right behind a name character (`x/REPO/y` does not hold root `/REPO`). */
+const ROOT_START = "(?<![\\p{L}\\p{N}_~./\\\\-])";
+const ROOT_END = "(?![\\p{L}\\p{N}_~-]|\\.+[\\p{L}\\p{N}_])";
 
 /**
  * Replaces every root form in ONE pass over the text (one alternation, longest form first), so text that was just rewritten is never
@@ -254,10 +256,19 @@ const ROOT_END = "(?![\\p{L}\\p{N}_~-]|\\.[\\p{L}\\p{N}_])";
 function replaceRoots(text: string, pairs: readonly { form: string; repl: string }[]): string {
   const list = pairs.filter((p) => p.form).sort((a, b) => b.form.length - a.form.length);
   if (list.length === 0) return text;
-  const esc = (f: string): string => f.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const esc = (c: string): string => c.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  // Case-insensitive roots expand each letter to a class (`[cC]`): inline `(?i:...)` modifiers are a SyntaxError on Node 22.
+  const fold = (f: string): string =>
+    [...f]
+      .map((c) => {
+        const lo = c.toLowerCase();
+        const up = c.toUpperCase();
+        return lo !== up && lo.length === c.length && up.length === c.length ? `[${lo}${up}]` : esc(c);
+      })
+      .join("");
   const alts = list.map((p) => {
-    const body = `(${esc(p.form)})${ROOT_END}`;
-    return winForm(p.form) || process.platform === "win32" ? `(?i:${body})` : body;
+    const form = winForm(p.form) || process.platform === "win32" ? fold(p.form) : [...p.form].map(esc).join("");
+    return `${ROOT_START}(${form})${ROOT_END}`;
   });
   const re = new RegExp(alts.join("|"), "gu");
   return text.replace(re, (...m: unknown[]) => {
@@ -741,7 +752,10 @@ export interface JudgeInput {
   sandbox: Sandbox;
   /** What the TypeScript port did. */
   actual: Observed;
-  /** What the Python replay did, when it was run: a difference from the record makes the record `unfaithful`. */
+  /**
+   * What the Python replay did, when it was run: a difference from the record makes the record `unfaithful`. A replay equal to the record
+   * shows the sandbox is faithful, so a read outside the roots no longer makes a port difference `unfaithful`.
+   */
   pythonReplay?: Observed;
   volatile?: readonly VolatileField[];
   rules?: readonly ExplainRule[];
@@ -766,7 +780,7 @@ export function judge(i: JudgeInput): Judgement {
   const res = { diffs: c.diffs, crash: c.crash, ...(c.diverged ? { diverged: c.diverged } : {}) };
   if (c.equal) return { outcome: "equal", rules: [], ...res };
   // The record holds an input outside the five roots that the sandbox cannot give the port: the run is not faithful, not a port difference.
-  if (i.sandbox.outside.length > 0) {
+  if (i.sandbox.outside.length > 0 && !i.pythonReplay) {
     return { outcome: "unfaithful", rules: [], ...res, reason: `record read outside the roots: ${i.sandbox.outside.join(", ")}` };
   }
   const used = new Set<string>();
@@ -1027,9 +1041,10 @@ const REGEX_KEYWORDS = /(?:^|[^\w$])(?:return|typeof|case|do|else|in|of|void|del
 
 /**
  * Source with comments blanked (newlines kept); string contents stay (blanked with `blankStrings`), so imports are still visible.
- * Regex literals are skipped as one token, and `${}` of a template is code.
+ * Regex literals are skipped as one token, and `${}` of a template is code. After `)` a `/` is a division or a regex (`if (x) /re/`):
+ * `parenRegex` reads it as a regex; `findDirectAccess` scans both readings and flags what either finds.
  */
-function stripComments(src: string, blankStrings = false): string {
+function stripComments(src: string, blankStrings = false, parenRegex = false): string {
   let out = "";
   let i = 0;
   const n = src.length;
@@ -1086,7 +1101,7 @@ function stripComments(src: string, blankStrings = false): string {
       } else if (ch === "/") {
         const prev = out.trimEnd().slice(-1);
         const wordBefore = REGEX_KEYWORDS.test(out.trimEnd());
-        if ((REGEX_AFTER.has(prev) || wordBefore) && regex()) continue;
+        if ((REGEX_AFTER.has(prev) || wordBefore || (parenRegex && prev === ")")) && regex()) continue;
         out += src[i++]!;
       } else if (ch === "{") {
         depth++;
@@ -1113,9 +1128,10 @@ const FROM = "(?:\\bfrom\\s*|\\bimport\\s*\\(?\\s*|\\brequire\\s*\\(\\s*)";
 const IMPORT_RE = new RegExp(`${FROM}["'\`](?:${MODULES})["'\`]`, "g");
 // The repo's own spawner (`defaultSpawner` and the rest of spawn.ts), however the path is spelled.
 // Relative, absolute (`/x`, `C:\\x`) or `file://` path.
-const SPAWN_TS_RE = new RegExp(`${FROM}["'\`](?:\\.{1,2}\\/|\\/|[A-Za-z]:[\\\\/]|file:\\/\\/)(?:[^"'\`]*[\\\\/])?spawn(?:\\.[cm]?[tj]s)?["'\`]`, "g");
-const BUILTIN_RE = /\b(?:getBuiltinModule|createRequire)\b|\bprocess\s*\.\s*binding\b/g;
-const GLOBAL_FETCH_RE = /(?<![\w$.])fetch\s*\(|\bglobalThis\s*\.\s*fetch\b/g;
+// Case-insensitive: a case-folding file system opens `../Spawn.ts`.
+const SPAWN_TS_RE = new RegExp(`${FROM}["'\`](?:\\.{1,2}\\/|\\/|[A-Za-z]:[\\\\/]|file:\\/\\/)(?:[^"'\`]*[\\\\/])?spawn(?:\\.[cm]?[tj]s)?["'\`]`, "gi");
+const BUILTIN_RE = /\b(?:getBuiltinModule|createRequire)\b|\bprocess\s*\.\s*(?:binding|dlopen)\b/g;
+const GLOBAL_FETCH_RE = /(?<![\w$.])fetch\s*(?:\(|`)|\bglobalThis\s*\.\s*fetch\b/g;
 
 /**
  * Direct child_process, node:fs, network module, worker/vm/inspector/sqlite module, spawn.ts, module-loader, process.binding or global fetch
@@ -1126,23 +1142,31 @@ const GLOBAL_FETCH_RE = /(?<![\w$.])fetch\s*\(|\bglobalThis\s*\.\s*fetch\b/g;
  * built from concatenated strings, `WebSocket`; and the live runner's effect view is a before/after snapshot only (no call order).
  */
 export function findDirectAccess(source: string): DirectAccess[] {
-  const code = stripComments(source);
-  const lineOf = (idx: number): number => code.slice(0, idx).split("\n").length;
   const lines = source.split("\n");
   const out: DirectAccess[] = [];
-  const add = (idx: number, what: DirectAccess["what"]): void => {
-    const line = lineOf(idx);
-    out.push({ line, what, text: (lines[line - 1] ?? "").trim() });
-  };
+  const seen = new Set<string>();
+  for (const parenRegex of [false, true]) {
+    const code = stripComments(source, false, parenRegex);
+    const bare = stripComments(source, true, parenRegex);
+    const add = (idx: number, what: DirectAccess["what"]): void => {
+      const line = code.slice(0, idx).split("\n").length;
+      if (seen.has(`${line}:${what}`)) return;
+      seen.add(`${line}:${what}`);
+      out.push({ line, what, text: (lines[line - 1] ?? "").trim() });
+    };
+    scanAccess(code, bare, add);
+  }
+  return out.sort((a, b) => a.line - b.line);
+}
+
+function scanAccess(code: string, bare: string, add: (idx: number, what: DirectAccess["what"]) => void): void {
   const label = (m: string): DirectAccess["what"] =>
     m === "child_process" ? "child_process" : m.startsWith("fs") ? "fs" : /^(worker_threads|vm|inspector|sqlite)/.test(m) ? "module" : "net";
   for (const m of code.matchAll(IMPORT_RE)) add(m.index, label(m[1] ?? m[2]!));
   for (const m of code.matchAll(SPAWN_TS_RE)) add(m.index, "spawn");
-  const bare = stripComments(source, true);
   for (const m of bare.matchAll(BUILTIN_RE)) add(m.index, "builtin");
   // `globalThis.process.mainModule.require` and similar escapes are out of scope: a reviewer reads the port.
   for (const m of bare.matchAll(GLOBAL_FETCH_RE)) add(m.index, "fetch");
-  return out.sort((a, b) => a.line - b.line);
 }
 
 /** Reads a port module and runs `findDirectAccess`; relative to nothing, an absolute or cwd-relative path. */

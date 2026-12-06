@@ -800,3 +800,89 @@ describe("revision round 3: one-pass mapping, traceback needs a crash, `..name`,
     assert.deepEqual(compareObserved(observedOfRecord(e), observedOfRecord(f), cmpOpts).diffs.map((d) => d.kind), ["stderr"]);
   });
 });
+
+describe("revision round 4: Node 22 regex syntax, left boundary, outside reads, wider spawn check", () => {
+  test("a Windows drive root builds its pattern without inline modifiers (Node 22 safe)", () => {
+    const n = new Normaliser({ home: "C:\\src\\repo", tmp: "c:/Tmp" });
+    assert.equal(n.text("C:\\SRC\\repo\\a and C:/tmp/b"), "<home>\\a and <tmp>/b");
+  });
+
+  const posix = { home: "/home/u", agentDir: "/home/u/.pi/agent", cwd: "/home/u/repo", repoTop: "/home/u/repo", tmp: "/tmp" };
+  test("a root does not match behind a name or inside a longer name", () => {
+    const n = new Normaliser({ repoTop: "/REPO" });
+    for (const s of ["/REPO..x", "/REPO-old", "x/REPO/y", "a.b/REPO", "/REPO~1"]) assert.equal(n.text(s), s, s);
+    assert.equal(n.text("see /REPO. and (/REPO/y)"), "see <repoTop>. and (<repoTop>/y)");
+    const sb = buildSandbox(rec({ cwd: "/REPO", roots: { ...ROOTS, cwd: "/REPO" } }));
+    try {
+      for (const s of ["/REPO..x", "/REPO-old", "x/REPO/y"]) assert.equal(sb.mapIn(s), s, s);
+    } finally {
+      sb.remove();
+    }
+  });
+
+  test("a second root name inside the first root's path is not mapped", () => {
+    assert.equal(new Normaliser(posix).text("/home/u/repo/tmp/x"), "<cwd>/tmp/x");
+    const sb = buildSandbox(rec({ cwd: posix.cwd, roots: posix }));
+    try {
+      assert.equal(sb.mapIn("/home/u/repo/tmp/x"), path.join(sb.roots.cwd, "tmp", "x"));
+    } finally {
+      sb.remove();
+    }
+  });
+
+  test("a port echoing argv[0] under a root that contains another root's name is equal", async () => {
+    const r = rec({ cwd: posix.cwd, roots: posix, argv: ["/home/u/repo/tmp/x"], stdout: "/home/u/repo/tmp/x\n" });
+    const pr = await runPortOnRecord(async (argv) => ({ exit: 0, stdout: `${argv[0]}\n`, stderr: "" }), r);
+    try {
+      assert.equal(judge({ record: r, sandbox: pr.sandbox, actual: pr.observed }).outcome, "equal");
+    } finally {
+      pr.sandbox.remove();
+    }
+  });
+
+  describe("a read outside the roots", () => {
+    const r = rec({ reads: [{ path: "/etc/elsewhere/conf", blob: "x" }], stdout: "x\n" });
+    const differ: PortMain = async () => ({ exit: 0, stdout: "other\n", stderr: "" });
+    const go = async (extra: Partial<Parameters<typeof judge>[0]>) => {
+      const pr = await runPortOnRecord(differ, r);
+      try {
+        return judge({ record: r, sandbox: pr.sandbox, actual: pr.observed, ...extra });
+      } finally {
+        pr.sandbox.remove();
+      }
+    };
+    test("without a faithful Python replay the difference is unfaithful", async () => {
+      assert.equal((await go({})).outcome, "unfaithful");
+    });
+    test("with a Python replay equal to the record the difference is judged normally", async () => {
+      assert.equal((await go({ pythonReplay: observedOfRecord(r) })).outcome, "unexplained");
+      const rule: ExplainRule = { id: "R", reason: "known", kind: "stdout" };
+      const j = await go({ pythonReplay: observedOfRecord(r), rules: [rule] });
+      assert.equal(j.outcome, "explained");
+      assert.deepEqual(j.rules, ["R"]);
+    });
+    test("a Python replay that differs from the record is unfaithful", async () => {
+      assert.equal((await go({ pythonReplay: obs({ stdout: "zzz\n" }) })).outcome, "unfaithful");
+    });
+  });
+
+  describe("no-direct-spawn, round 4", () => {
+    const kinds = (src: string): string[] => findDirectAccess(src).map((f) => f.what);
+    test("a tagged-template fetch call", () => {
+      assert.deepEqual(kinds("await fetch`http://u`;"), ["fetch"]);
+      assert.deepEqual(kinds("await io.fetch`u`;"), []);
+    });
+    test("process.dlopen", () => {
+      assert.deepEqual(kinds("process.dlopen(m, 'x.node');"), ["builtin"]);
+    });
+    test("a regex after `)` cannot hide an import", () => {
+      assert.deepEqual(kinds("if (x) /a\\//.test(y); import fs from \"node:fs\";"), ["fs"]);
+      assert.deepEqual(kinds("if (x) /'/.test(y);\nfetch(\"u\");"), ["fetch"]);
+      assert.deepEqual(kinds(`const r = (a) / 2;\nimport fs from "node:fs";`), ["fs"]);
+    });
+    test("a spawn.ts import in other letter case", () => {
+      assert.deepEqual(kinds('import { s } from "../Spawn.ts";'), ["spawn"]);
+      assert.deepEqual(kinds('import { s } from "../SPAWN";'), ["spawn"]);
+    });
+  });
+});
