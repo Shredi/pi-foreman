@@ -189,20 +189,57 @@ class Masker:
         out = redact_with(s, False, self.ph)
         return redact_safe_ops(out, self.ph)
 
+    def secret_key_name(self, k):
+        import re
+        return isinstance(k, str) and _cached("keyname", "(?:token|key|password|passwd|secret|pwd)$", re.ASCII | re.IGNORECASE).search(k) is not None
+
+    def env_value(self, k, v):
+        """An environment value masked with its key name in view: a secret-ish name masks the whole value."""
+        if self.secret_key_name(k) and v:
+            return self.ph(v)
+        return self.text(v)
+
+    def _json_leaf(self, v, key=None):
+        if isinstance(v, str):
+            if key is not None and v and self.secret_key_name(key):
+                return self.ph(v)
+            return self.text(v)
+        if isinstance(v, list):
+            return [self._json_leaf(x) for x in v]
+        if isinstance(v, dict):
+            return {k: self._json_leaf(x, k) for k, x in v.items()}
+        return v
+
     def data(self, b):
-        """Bytes in, bytes out; unchanged bytes come back byte-exact."""
+        """Bytes in, bytes out; unchanged bytes come back byte-exact. A blob that parses as JSON is masked leaf by leaf (decoded) and stored re-encoded; anything else as raw text."""
         if not b:
             return b
         s = b.decode("utf-8", "surrogateescape")
+        head = s.lstrip()[:1]
+        if head in ("{", "[", '"'):
+            import json
+            try:
+                doc = json.loads(s)
+            except ValueError:
+                doc = None
+            else:
+                masked = self._json_leaf(doc)
+                if masked == doc:
+                    out = s
+                else:
+                    out = json.dumps(masked, ensure_ascii=False)
+                out = self.text(out) if masked == doc else out
+                return b if out == s else out.encode("utf-8", "surrogateescape")
         out = self.text(s)
         return b if out == s else out.encode("utf-8", "surrogateescape")
 
 
 def load_or_create_key(path):
+    """The mask key: at least 32 bytes. A missing key is created; a shorter one (truncated, racing writer) is replaced atomically. Raises when no valid key can be had."""
     try:
         with open(path, "rb") as f:
             k = f.read()
-        if len(k) == 32:
+        if len(k) >= 32:
             return k
     except FileNotFoundError:
         pass
@@ -212,7 +249,11 @@ def load_or_create_key(path):
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     except FileExistsError:
         with open(path, "rb") as f:
-            return f.read()
+            k2 = f.read()
+        if len(k2) >= 32:
+            return k2
+        write_atomic(path, k)  # a short key is replaced, never used
+        return k
     with os.fdopen(fd, "wb") as f:
         f.write(k)
     return k
@@ -251,14 +292,16 @@ def write_atomic(path, data):
 
 
 def inside_git_tree(path):
-    p = os.path.abspath(path)
-    while True:
-        if os.path.lexists(os.path.join(p, ".git")):
-            return True
-        parent = os.path.dirname(p)
-        if parent == p:
-            return False
-        p = parent
+    """True when the path, or its real path (symlinks resolved; the nearest existing parent's when the dir does not exist yet), lies in a git work tree."""
+    for p in (os.path.abspath(path), os.path.realpath(path)):
+        while True:
+            if os.path.lexists(os.path.join(p, ".git")):
+                return True
+            parent = os.path.dirname(p)
+            if parent == p:
+                break
+            p = parent
+    return False
 
 
 def now_iso(t=None):
@@ -451,7 +494,7 @@ class Rec:
             if len(data) > HASH_MAX:
                 self.flags2["capped"] = True
                 return {"size": len(data), "capped": True}
-            e = {"hash": _sha256(data).hexdigest(), "size": len(data)}
+            e = {"hash": hmac_sha256(self.masker.key(), data).hex() if secret else _sha256(data).hexdigest(), "size": len(data)}
             if secret:
                 e["hashOnly"] = True
             else:
@@ -641,7 +684,7 @@ class Rec:
         if isinstance(env, dict):
             for k, v in env.items():
                 if os.environ.get(k) != v:
-                    delta[os.fsdecode(k)] = self.masker.text(os.fsdecode(v))
+                    delta[os.fsdecode(k)] = self.masker.env_value(os.fsdecode(k), os.fsdecode(v))
         stdin = kwargs.get("input")
         e = {"argv": [self.masker.text(a) for a in argv], "cwd": os.fsdecode(kwargs["cwd"]) if kwargs.get("cwd") is not None else None,
              "envDelta": delta, "stdin": self._blob_of(stdin) if stdin is not None else None}
@@ -854,7 +897,7 @@ def env_record(rec):
         if ku == "PATH":
             out[k] = "sha256:" + _sha256(v.encode("utf-8", "surrogateescape")).hexdigest()
         elif ku in ENV_ALLOW_EXACT or ku.startswith(ENV_ALLOW_PREFIX):
-            out[k] = rec.masker.text(v)
+            out[k] = rec.masker.env_value(k, v)
     return out
 
 

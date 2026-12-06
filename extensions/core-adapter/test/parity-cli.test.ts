@@ -52,3 +52,30 @@ test("launchers route parity to parity-cli.ts", () => {
   const root = path.join(import.meta.dirname, "..", "..", "..", "bin");
   for (const f of ["foreman", "foreman.cmd", "foreman.ps1"]) assert.match(fs.readFileSync(path.join(root, f), "utf8"), /parity-cli\.ts/, f);
 });
+test("a parity dir that is a symlink into a git work tree is refused", { skip: process.platform === "win32" }, async () => {
+  const d = tmp();
+  const repo = path.join(d, "repo");
+  fs.mkdirSync(path.join(repo, ".git"), { recursive: true });
+  const agent = path.join(d, "agent");
+  fs.mkdirSync(path.join(agent, "pi-foreman", "state"), { recursive: true });
+  fs.symlinkSync(repo, parityDir(agent));
+  const r = await run(["record", "on"], agent);
+  assert.equal(r.code, 1);
+  assert.match(r.e, /git work tree/);
+  assert.equal(fs.existsSync(path.join(repo, "record.on")), false);
+  // a dir below a symlink that does not exist yet
+  const agent2 = path.join(d, "agent2");
+  fs.mkdirSync(path.join(agent2, "pi-foreman"), { recursive: true });
+  fs.symlinkSync(repo, path.join(agent2, "pi-foreman", "state"));
+  assert.equal((await run(["record", "on"], agent2)).code, 1);
+});
+test("logHookError writes nothing through a symlink into a git work tree", { skip: process.platform === "win32" }, async () => {
+  const { logHookError } = await import("../parityflag.mjs");
+  const d = tmp();
+  const repo = path.join(d, "repo");
+  fs.mkdirSync(path.join(repo, ".git"), { recursive: true });
+  const link = path.join(d, "link");
+  fs.symlinkSync(repo, link);
+  logHookError(link, "m", "boom");
+  assert.equal(fs.existsSync(path.join(repo, "hook-errors.log")), false);
+});

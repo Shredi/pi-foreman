@@ -376,5 +376,93 @@ class Modes(Base):
         self.assertTrue(out.exists() and any(out.iterdir()))
 
 
+class FixRound(Base):
+    def setUp(self):
+        super().setUp()
+        sys.path.insert(0, str(ROOT / "scripts"))
+        self.addCleanup(sys.path.remove, str(ROOT / "scripts"))
+        import parity_hook
+        self.h = parity_hook
+        self.m = self.h.Masker(key=b"k" * 32)
+
+    def test_json_encoded_command_is_masked(self):
+        cmds = [
+            'export DB_PASSWORD="zebra7" && curl -u "bob:zebra8" http://x && mysql --password "zebra9"',
+            "export DB_PASSWORD='zebra7' && curl -u 'bob:zebra8' http://x",
+            "export API_TOKEN=zebra7 && curl -u bob:zebra8 http://x",
+            'curl -H "Authorization: Bearer zebra7zebra7" http://x',
+            'curl -H "Authorization: Basic zebra7zebra7" http://x',
+        ]
+        for c in cmds:
+            out = self.m.data(json.dumps({"tool_input": {"command": c}}).encode()).decode()
+            for w in ("zebra7", "zebra8", "zebra9"):
+                self.assertNotIn(w, out, c)
+            self.assertEqual(json.loads(out)["tool_input"]["command"].count("\u00abmasked:") > 0, True)
+
+    def test_non_json_falls_back_to_raw(self):
+        out = self.m.data(b'{"a": password=zebra7')
+        self.assertNotIn(b"zebra7", out)
+        self.assertEqual(self.m.data(b'{"a": 1}'), b'{"a": 1}')
+
+    def test_json_secret_key_masks_whole_value(self):
+        doc = {"password": "a b c", "nested": [{"api_key": "x"}], "ok": "fine", "n": 5}
+        out = self.m.data(json.dumps(doc).encode()).decode()
+        got = json.loads(out)
+        self.assertTrue(got["password"].startswith("\u00abmasked:"))
+        self.assertTrue(got["nested"][0]["api_key"].startswith("\u00abmasked:"))
+        self.assertEqual((got["ok"], got["n"]), ("fine", 5))
+
+    def test_env_value_masked_with_key_name(self):
+        self.assertTrue(self.m.env_value("FOO_PASSWORD", "short").startswith("\u00abmasked:"))
+        self.assertEqual(self.m.env_value("FOO_MODE", "short"), "short")
+
+    def test_short_key_rejected(self):
+        d = Path(self.tmp.name) / "kd"
+        d.mkdir()
+        kp = str(d / "mask.key")
+        for bad in (b"", b"abc", b"x" * 31):
+            Path(kp).write_bytes(bad)
+            k = self.h.load_or_create_key(kp)
+            self.assertGreaterEqual(len(k), 32)
+            self.assertEqual(Path(kp).read_bytes(), k)
+
+    def test_key_failure_records_nothing(self):
+        self.on()
+        self.parity.mkdir(parents=True, exist_ok=True)
+        (self.parity / "mask.key").mkdir()  # unusable as a key file
+        p = self.script("s.py", "print('hi')\n")
+        r = self.hooked(p)
+        self.assertEqual(r.stdout, "hi\n")
+        self.assertEqual(self.records(), [])
+        self.assertEqual(len(self.errors()), 1)
+
+    def test_symlinked_parity_dir_into_repo_refused(self):
+        repo = Path(os.path.realpath(self.tmp.name)) / "repo"
+        (repo / ".git").mkdir(parents=True)
+        (repo / "par").mkdir()
+        link = Path(os.path.realpath(self.tmp.name)) / "link"
+        os.symlink(repo / "par", link)
+        self.assertTrue(self.h.inside_git_tree(str(link)))
+        self.assertTrue(self.h.inside_git_tree(str(link / "not" / "yet")))
+        self.parity = link
+        self.on()
+        p = self.script("s.py", "print('hi')\n")
+        self.assertEqual(self.hooked(p).stdout, "hi\n")
+        self.assertEqual(self.records(), [])
+
+    def test_secret_path_hash_is_keyed(self):
+        self.on()
+        d = self.work / ".ssh"
+        d.mkdir()
+        (d / "id_rsa").write_text("PRIVATE-KEY-BODY", encoding="utf-8")
+        p = self.script("s.py", "print(open(%r).read()[:3])\n" % str(d / "id_rsa"))
+        self.hooked(p)
+        text = self.records()[0].read_text(encoding="utf-8")
+        plain = self.h._sha256(b"PRIVATE-KEY-BODY").hexdigest()
+        self.assertNotIn(plain, text)
+        key = (self.parity / "mask.key").read_bytes()
+        self.assertIn(self.h.hmac_sha256(key, b"PRIVATE-KEY-BODY").hex(), text)
+
+
 if __name__ == "__main__":
     unittest.main()

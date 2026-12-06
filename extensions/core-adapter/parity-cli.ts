@@ -34,13 +34,32 @@ function lineCount(file: string): number {
   }
 }
 
-function insideGit(p: string): boolean {
+/** The real path of `p`; for a dir that does not exist yet, the nearest existing parent's real path plus the rest. */
+function realOrNearest(p: string): string {
+  const rest: string[] = [];
   for (let cur = path.resolve(p); ; ) {
-    if (fs.existsSync(path.join(cur, ".git"))) return true;
-    const up = path.dirname(cur);
-    if (up === cur) return false;
-    cur = up;
+    try {
+      return path.join(fs.realpathSync(cur), ...rest.reverse());
+    } catch {
+      const up = path.dirname(cur);
+      if (up === cur) return path.resolve(p);
+      rest.push(path.basename(cur));
+      cur = up;
+    }
   }
+}
+
+/** Is `p` (lexically or by its real path, symlinks resolved) inside a git work tree? */
+function insideGit(p: string): boolean {
+  for (const start of [path.resolve(p), realOrNearest(p)]) {
+    for (let cur = start; ; ) {
+      if (fs.existsSync(path.join(cur, ".git"))) return true;
+      const up = path.dirname(cur);
+      if (up === cur) break;
+      cur = up;
+    }
+  }
+  return false;
 }
 
 /** The CLI: argv after `parity`. Returns the exit code. */
