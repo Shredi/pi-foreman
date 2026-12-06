@@ -14,7 +14,7 @@ import { dormantDoctorLine } from "./features.ts";
 import { npmRootOnce } from "./owned.ts";
 import { pageServerDoctorLine } from "./pageserver.ts";
 import { PermStore } from "./permconfig.ts";
-import { resolvePython } from "./python.ts";
+import { pythonArgv, resolvePython } from "./python.ts";
 import type { PythonResolution } from "./python.ts";
 import { defaultSpawner } from "./spawn.ts";
 import type { Spawner } from "./spawn.ts";
@@ -87,7 +87,7 @@ export async function doctorLines(d: DoctorDeps): Promise<string[]> {
     config: config.config,
     env: d.env,
     now: d.now,
-    run: d.pressureRun ?? (async (a) => (py ? d.spawner(py, ["-X", "utf8", "-E", "-s", path.join(d.pkgRoot, "scripts", "foreman_pressure.py"), ...a], { timeoutMs: 20_000, cwd: d.cwd }) : undefined)),
+    run: d.pressureRun ?? (async (a) => (py ? d.spawner(py, pythonArgv(path.join(d.pkgRoot, "scripts", "foreman_pressure.py"), a, { agentDir: d.agentDir }), { timeoutMs: 20_000, cwd: d.cwd }) : undefined)),
   })));
   out.push(`INFO models, login, rank policy, classifier model and idle cache: ${NEEDS_PI}`);
   out.push(...bridgeLines({ agentDir: d.agentDir, cwd: d.cwd, pkgRoot: d.pkgRoot, settings: sub.settings, env: d.env }));

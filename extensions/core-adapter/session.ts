@@ -21,6 +21,7 @@
 // (else `session open refused [plan_mode_unavailable]`).
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { pythonArgv } from "./python.ts";
 import { randomBytes } from "node:crypto";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { CLOSE_START_FAILED_REASON, CLOSE_TEXT, CLOSED_TEXT, PR_WATCHED_REASON, outboxSend, outboxSendDetailed, validResultPathText } from "./close.ts";
@@ -150,7 +151,7 @@ const REMOTE_RUN_TIMEOUT_MS = 120_000;
 export function remoteRunner(o: { python: string | null; spawner: Spawner; pkgRoot: string; agentDir: string }): RunRemote {
   return async (args) =>
     o.python
-      ? o.spawner(o.python, ["-X", "utf8", "-E", "-s", path.join(o.pkgRoot, "scripts", "foreman_session.py"), "--agent-dir", o.agentDir, ...args], { timeoutMs: REMOTE_RUN_TIMEOUT_MS })
+      ? o.spawner(o.python, pythonArgv(path.join(o.pkgRoot, "scripts", "foreman_session.py"), ["--agent-dir", o.agentDir, ...args], { agentDir: o.agentDir }), { timeoutMs: REMOTE_RUN_TIMEOUT_MS })
       : { code: null, stdout: "", stderr: "", error: new Error("foreman_session.py: no usable Python (run /foreman doctor)."), timedOut: false };
 }
 export interface Registry {
@@ -382,7 +383,7 @@ export function markOwnError(agentDir: string, env: Record<string, string | unde
 export function remoteReplier(o: { python: string | null; spawner: Spawner; pkgRoot: string; agentDir: string; cwd: string; env: Record<string, string | undefined> }): (kind: "closed" | "refused", arg?: string) => Promise<void> {
   return async (kind, arg) => {
     if (!o.python) return;
-    const r = await o.spawner(o.python, ["-X", "utf8", "-E", "-s", path.join(o.pkgRoot, "scripts", "foreman_session.py"), "--agent-dir", o.agentDir, ...remoteNoticeArgs(kind, arg)], { timeoutMs: 60_000, cwd: o.cwd });
+    const r = await o.spawner(o.python, pythonArgv(path.join(o.pkgRoot, "scripts", "foreman_session.py"), ["--agent-dir", o.agentDir, ...remoteNoticeArgs(kind, arg)], { agentDir: o.agentDir }), { timeoutMs: 60_000, cwd: o.cwd });
     if (r.code === 0 && !r.error) return;
     let why = r.error?.message ?? (r.stderr.trim() || `exit ${String(r.code)}`);
     try {
@@ -727,7 +728,7 @@ export async function sessionOpen(d: SessionDeps, c: Extract<SessionCommand, { s
   if (!d.confirm) return { text: NO_UI_REFUSAL, ok: false };
   if (d.preflightSpawner && !c.machine && !d.pendingOpens?.has(c.label)) {
     // the local checks of the open, without the dialog: a refusal shows at once (not through spawnOpen: no worktree is created or noted)
-    const pre = await d.preflightSpawner(d.python, ["-X", "utf8", "-E", "-s", ...argv, "--check-only"], { timeoutMs: OPEN_TIMEOUT_MS, cwd: d.cwd, env: openEnv() });
+    const pre = await d.preflightSpawner(d.python, pythonArgv(argv[0]!, [...argv.slice(1), "--check-only"], { agentDir: d.agentDir }), { timeoutMs: OPEN_TIMEOUT_MS, cwd: d.cwd, env: openEnv() });
     if (!pre.error && !pre.timedOut && pre.code !== 0) {
       const text = [pre.stdout.trim(), pre.stderr.trim()].filter(Boolean).join("\n") || "foreman_session.py refused without a message";
       return { text: `session open refused [precheck]: ${namePathOwner(d, text)}`, ok: false };
@@ -896,7 +897,7 @@ function openEnv(): Record<string, string> {
 
 /** The spawn of `foreman_session.py open` (never killed by an abort: it ends with the registry entry or a message) and its result. */
 async function spawnOpen(d: SessionDeps, c: Extract<SessionCommand, { sub: "open" }>, argv: string[], model: string | undefined): Promise<OpenOutcome> {
-  const r = await d.spawner(d.python!, ["-X", "utf8", "-E", "-s", ...argv], { timeoutMs: c.worktree ? OPEN_WORKTREE_TIMEOUT_MS : OPEN_TIMEOUT_MS, cwd: d.cwd, env: openEnv() });
+  const r = await d.spawner(d.python!, pythonArgv(argv[0]!, argv.slice(1), { agentDir: d.agentDir }), { timeoutMs: c.worktree ? OPEN_WORKTREE_TIMEOUT_MS : OPEN_TIMEOUT_MS, cwd: d.cwd, env: openEnv() });
   const out = r.stdout.trim();
   const ok = !r.error && !r.timedOut && r.code === 0;
   if (c.worktree && !c.dryRun && ok) await noteWorktree(d, c.label, out);
@@ -975,7 +976,7 @@ export async function sessionBrief(d: SessionDeps, target: string, body: string,
     // a remote child is briefed over hc exec by the script (`remote deliver`), not over the local intercom
     if (!d.python) return { text: "foreman_session.py: no usable Python (run /foreman doctor).", ok: false };
     const file = /\s/.test(body) ? body : path.resolve(d.cwd, body);
-    const r = await d.spawner(d.python, ["-X", "utf8", "-E", "-s", path.join(d.pkgRoot, "scripts", "foreman_session.py"), "--agent-dir", d.agentDir, "brief", ...(rework ? ["--rework"] : []), target, fs.existsSync(file) ? file : body], { timeoutMs: OPEN_TIMEOUT_MS, cwd: d.cwd });
+    const r = await d.spawner(d.python, pythonArgv(path.join(d.pkgRoot, "scripts", "foreman_session.py"), ["--agent-dir", d.agentDir, "brief", ...(rework ? ["--rework"] : []), target, fs.existsSync(file) ? file : body], { agentDir: d.agentDir }), { timeoutMs: OPEN_TIMEOUT_MS, cwd: d.cwd });
     const text = [r.stdout.trim(), r.stderr.trim()].filter(Boolean).join("\n") || (r.error ? r.error.message : r.timedOut ? "foreman_session.py timed out" : "foreman_session.py produced no output.");
     return { text, ok: !r.error && !r.timedOut && r.code === 0 };
   }

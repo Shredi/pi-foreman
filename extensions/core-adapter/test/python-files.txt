@@ -19,6 +19,7 @@ scripts/foreman_update_check.py
 scripts/foreman_worktree.py
 scripts/foreman_worktree_setup.py
 scripts/make_banner.py
+scripts/parity_hook.py
 scripts/pr_ops.py
 scripts/pull_core.py
 scripts/review_log_stats.py
