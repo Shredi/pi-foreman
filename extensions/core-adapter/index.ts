@@ -266,7 +266,7 @@ import { OwnAsk } from "./ownask.ts";
 import { SteerReader } from "./steer.ts";
 import { HOLD_DESCRIPTION, HOLD_NEEDS_NOTE_TEXT, HOLD_NONE_TEXT, HOLD_NOTE_MAX, HOLD_OFF_TEXT, HOLD_SET_TEXT, HOLD_TOOL, holdPrWatchWarning } from "./hold.ts";
 import { floorOf, isRisk, RISKS, riskSet } from "./tierfloor.ts";
-import { foremanTriage, GATED_TOOLS, isTriaged, OUTWARD_TOOLS, triageAdvice, triageGateBlock, TRIAGE_RULES, TRIAGE_TOOL, trivialPathAdvice, workspaceTargets } from "./triage.ts";
+import { foremanTriage, GATED_TOOLS, isTriaged, OUTWARD_TOOLS, triageAdvice, triageGateBlock, TRIAGE_RULES, TRIAGE_TOOL, trivialPathAdvice } from "./triage.ts";
 import { allowedShellDirs, editModeAdvice, editModeBlock, editModeOf, projectChange, scratchDirOf } from "./editmode.ts";
 import type { EditMode } from "./editmode.ts";
 import { familyWarnings, modelGaps, splitSpec } from "./modelcheck.ts";

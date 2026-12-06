@@ -128,6 +128,10 @@ test("adapter: a builder risk tag raises the tier to its floor and records the k
   await a.call("subagent", { agent: "builder", task: "builder the widget", size: { files: ["a.ts"] }, risk: ["migration"] });
   const ev = (await w.traceEvents()).filter((e) => e.event === "triage_escalated" && e.reason === "risk");
   assert.ok(ev.length >= 1, JSON.stringify(await w.traceEvents()));
+  const state = w.ceremonyEntries().at(-1)!.data as { tier: string; risks: string[] };
+  assert.equal(state.tier, "heavy", "the migration floor");
+  assert.deepEqual(state.risks, ["migration"]);
+  assert.deepEqual(ev.map((e) => [e.from, e.to, e.tags]), [["trivial", "heavy", "migration"]]);
 });
 
 test("adapter: review_failed under a [review_loop] stop,", async (t) => {
