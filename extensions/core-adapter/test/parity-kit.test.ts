@@ -121,7 +121,7 @@ describe("sandbox builder", () => {
       assert.equal(sb.roots.agentDir, path.join(sb.roots.home, ".pi", "agent"));
       assert.equal(sb.roots.cwd, sb.roots.repoTop === sb.roots.cwd ? sb.roots.cwd : path.join(sb.roots.repoTop, "work"));
       const cfg = fs.readFileSync(path.join(sb.roots.agentDir, "cfg.json"), "utf8");
-      assert.equal(cfg, JSON.stringify({ dir: sb.roots.agentDir }));
+      assert.equal(cfg, `{"dir":"${sb.roots.agentDir}"}`);
       assert.equal(fs.existsSync(path.join(sb.roots.cwd, "missing.txt")), false);
       assert.deepEqual(fs.readdirSync(path.join(sb.roots.cwd, "sub")).sort(), ["a", "b"]);
       assert.deepEqual([...fs.readFileSync(sb.mapPath("/ELSEWHERE/a.txt"))], [0, 1, 2]);
@@ -307,7 +307,7 @@ describe("outcomes", () => {
     const r = rec({
       reads: [{ path: "/REPO/work/in.txt", blob: "abc" }],
       children: [{ argv: ["git", "rev-parse", "HEAD"], cwd: "/REPO/work", stdin: "", env: {}, exit: 0, stdout: "deadbeef\n", stderr: "" }],
-      effects: [{ op: "write", path: "/REPO/work/out.txt", blob: "ABC" }],
+      effects: [{ op: "write", path: path.join(ROOTS.cwd, "out.txt"), blob: "ABC" }],
       stdout: "deadbeef\n",
     });
     assert.equal((await run(main, r)).outcome, "equal");
@@ -493,7 +493,7 @@ describe("revision: traceback, atomic writes, hermetic live runner, root boundar
   };
 
   test("atomic write: a record that mirrors write + rename is equal; final bytes are checked", async () => {
-    const mirror = rec({ effects: [{ op: "write", path: "/REPO/work/L.md.tmp", blob: "final" }, { op: "rename", from: "/REPO/work/L.md.tmp", to: "/REPO/work/L.md" }] });
+    const mirror = rec({ effects: [{ op: "write", path: path.join(ROOTS.cwd, "L.md.tmp"), blob: "final" }, { op: "rename", from: path.join(ROOTS.cwd, "L.md.tmp"), to: path.join(ROOTS.cwd, "L.md") }] });
     const pr = await runPortOnRecord(atomic, mirror);
     try {
       assert.deepEqual([...pr.observed.writes.keys()].map((p) => path.basename(p)), ["L.md"]);
@@ -502,7 +502,7 @@ describe("revision: traceback, atomic writes, hermetic live runner, root boundar
     } finally {
       pr.sandbox.remove();
     }
-    const wrong = rec({ effects: [{ op: "write", path: "/REPO/work/L.md.tmp", blob: "other" }, { op: "rename", from: "/REPO/work/L.md.tmp", to: "/REPO/work/L.md" }] });
+    const wrong = rec({ effects: [{ op: "write", path: path.join(ROOTS.cwd, "L.md.tmp"), blob: "other" }, { op: "rename", from: path.join(ROOTS.cwd, "L.md.tmp"), to: path.join(ROOTS.cwd, "L.md") }] });
     const pw = await runPortOnRecord(atomic, wrong);
     try {
       const j = judge({ record: wrong, sandbox: pw.sandbox, actual: pw.observed });
@@ -576,7 +576,7 @@ describe("revision: traceback, atomic writes, hermetic live runner, root boundar
       const sb = buildSandbox(rec());
       try {
         assert.equal(sb.mapIn("/REPOSITORY"), "/REPOSITORY");
-        assert.equal(sb.mapIn("/REPO/work"), sb.roots.repoTop === "" ? "" : `${sb.roots.repoTop}/work`);
+        assert.equal(sb.mapIn("/REPO/work"), `${sb.roots.repoTop}/work`);
       } finally {
         sb.remove();
       }
@@ -627,7 +627,7 @@ describe("revision: traceback, atomic writes, hermetic live runner, root boundar
   });
 });
 
-describe("revision round 2", () => {
+describe("write ordering, argparse output, outside roots and drive roots", () => {
   async function run(main: PortMain, r: ParityRecord) {
     const pr = await runPortOnRecord(main, r);
     try {
@@ -667,7 +667,7 @@ describe("revision round 2", () => {
     assert.equal(seen.USERPROFILE, roots.home);
   });
 
-  describe("no-direct-spawn, round 2", () => {
+  describe("no-direct-spawn, wider module list", () => {
     const kinds = (src: string): string[] => findDirectAccess(src).map((f) => f.what);
     test("a destructured io fetch does not hide a global fetch elsewhere", () => {
       assert.deepEqual(kinds("const { fetch } = io;\nawait globalThis.fetch('u');"), ["fetch"]);
@@ -724,7 +724,7 @@ describe("revision round 2", () => {
   });
 });
 
-describe("revision round 3: one-pass mapping, traceback needs a crash, `..name`, raw bytes", () => {
+describe("one-pass mapping, traceback needs a crash, `..name`, raw bytes", () => {
   test("a sandbox below a record root: mapIn maps once and a correct echo port is equal", async () => {
     const fakeHome = fs.realpathSync.native(mkTestTmp("pf-fakehome-"));
     const base = path.join(fakeHome, ".cache", "pi-foreman-tests");
@@ -801,7 +801,7 @@ describe("revision round 3: one-pass mapping, traceback needs a crash, `..name`,
   });
 });
 
-describe("revision round 4: Node 22 regex syntax, left boundary, outside reads, wider spawn check", () => {
+describe("Node 22 regex syntax, left boundary, outside reads, wider spawn check", () => {
   test("a Windows drive root builds its pattern without inline modifiers (Node 22 safe)", () => {
     const n = new Normaliser({ home: "C:\\src\\repo", tmp: "c:/Tmp" });
     assert.equal(n.text("C:\\SRC\\repo\\a and C:/tmp/b"), "<home>\\a and <tmp>/b");
@@ -824,7 +824,7 @@ describe("revision round 4: Node 22 regex syntax, left boundary, outside reads, 
     assert.equal(new Normaliser(posix).text("/home/u/repo/tmp/x"), "<cwd>/tmp/x");
     const sb = buildSandbox(rec({ cwd: posix.cwd, roots: posix }));
     try {
-      assert.equal(sb.mapIn("/home/u/repo/tmp/x"), path.join(sb.roots.cwd, "tmp", "x"));
+      assert.equal(sb.mapIn("/home/u/repo/tmp/x"), `${sb.roots.cwd}/tmp/x`);
     } finally {
       sb.remove();
     }
@@ -866,7 +866,7 @@ describe("revision round 4: Node 22 regex syntax, left boundary, outside reads, 
     });
   });
 
-  describe("no-direct-spawn, round 4", () => {
+  describe("no-direct-spawn, wider spawn check", () => {
     const kinds = (src: string): string[] => findDirectAccess(src).map((f) => f.what);
     test("a tagged-template fetch call", () => {
       assert.deepEqual(kinds("await fetch`http://u`;"), ["fetch"]);
@@ -884,5 +884,24 @@ describe("revision round 4: Node 22 regex syntax, left boundary, outside reads, 
       assert.deepEqual(kinds('import { s } from "../Spawn.ts";'), ["spawn"]);
       assert.deepEqual(kinds('import { s } from "../SPAWN";'), ["spawn"]);
     });
+  });
+});
+
+describe("JSON-escaped roots (a Windows root inside JSON text)", () => {
+  const win = { home: "C:\\Users\\m", agentDir: "C:\\Users\\m\\.pi\\agent", cwd: "C:\\src\\repo", repoTop: "C:\\src\\repo", tmp: "C:\\Tmp" };
+  test("Normaliser.text replaces the doubled-backslash spelling in one pass", () => {
+    const n = new Normaliser(win);
+    assert.equal(n.text(JSON.stringify({ a: "C:\\src\\repo\\x", b: "C:\\Users\\m\\.pi\\agent\\c" })), '{"a":"<cwd>\\\\x","b":"<agentDir>\\\\c"}');
+    assert.equal(n.text("C:\\src\\repo\\x"), "<cwd>\\x");
+  });
+  test("mapIn maps the doubled spelling to an equally escaped sandbox path", () => {
+    const sb = buildSandbox(rec({ cwd: win.cwd, roots: win }));
+    try {
+      const esc = sb.roots.cwd.replace(/\\/g, "\\\\");
+      assert.equal(sb.mapIn(JSON.stringify({ p: "C:\\src\\repo\\x" })), `{"p":"${esc}\\\\x"}`);
+      assert.equal(JSON.parse(sb.mapIn(JSON.stringify({ p: "C:\\src\\repo" }))).p, sb.roots.cwd);
+    } finally {
+      sb.remove();
+    }
   });
 });

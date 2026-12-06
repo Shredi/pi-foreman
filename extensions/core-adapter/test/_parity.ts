@@ -243,9 +243,9 @@ const winForm = (p: string): boolean => /^[A-Za-z]:[\\/]/.test(p);
 const fwd = (p: string): string => p.replace(/\\/g, "/");
 const keyOf = (p: string): string => (winForm(p) ? fwd(p).toLowerCase() : fwd(p)).replace(/\/+$/, "");
 
-/** A root matches only when the next character does not continue a path name (`/REPO` is not inside `/REPOSITORY` or `/REPO.bak`). */
 /** A root starts at a path start: not right behind a name character (`x/REPO/y` does not hold root `/REPO`). */
 const ROOT_START = "(?<![\\p{L}\\p{N}_~./\\\\-])";
+/** A root matches only when the next character does not continue a path name (`/REPO` is not inside `/REPOSITORY` or `/REPO.bak`). */
 const ROOT_END = "(?![\\p{L}\\p{N}_~-]|\\.+[\\p{L}\\p{N}_])";
 
 /**
@@ -254,12 +254,15 @@ const ROOT_END = "(?![\\p{L}\\p{N}_~-]|\\.+[\\p{L}\\p{N}_])";
  * case-insensitively (the file system does); POSIX stays exact.
  */
 function replaceRoots(text: string, pairs: readonly { form: string; repl: string }[]): string {
-  const list = pairs.filter((p) => p.form).sort((a, b) => b.form.length - a.form.length);
+  // A root written inside JSON text has its backslashes doubled (`C:\\Users`); match that spelling too and answer with an equally escaped target.
+  const dbl = (x: string): string => x.replace(/\\/g, "\\\\");
+  const withJson = pairs.flatMap((p) => (p.form.includes("\\") ? [p, { form: dbl(p.form), repl: dbl(p.repl) }] : [p]));
+  const list = withJson.filter((p) => p.form).sort((a, b) => b.form.length - a.form.length);
   if (list.length === 0) return text;
   const esc = (c: string): string => c.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   // Case-insensitive roots expand each letter to a class (`[cC]`): inline `(?i:...)` modifiers are a SyntaxError on Node 22.
   const fold = (f: string): string =>
-    [...f]
+    Array.from(f)
       .map((c) => {
         const lo = c.toLowerCase();
         const up = c.toUpperCase();
@@ -267,7 +270,7 @@ function replaceRoots(text: string, pairs: readonly { form: string; repl: string
       })
       .join("");
   const alts = list.map((p) => {
-    const form = winForm(p.form) || process.platform === "win32" ? fold(p.form) : [...p.form].map(esc).join("");
+    const form = winForm(p.form) || process.platform === "win32" ? fold(p.form) : Array.from(p.form).map(esc).join("");
     return `${ROOT_START}(${form})${ROOT_END}`;
   });
   const re = new RegExp(alts.join("|"), "gu");
@@ -1139,7 +1142,10 @@ const GLOBAL_FETCH_RE = /(?<![\w$.])fetch\s*(?:\(|`)|\bglobalThis\s*\.\s*fetch\b
  * The check reads one file: it is not transitive. A helper module that touches fs is found only when the check runs on that file too;
  * the throwing `io` of `guardedIo` (the runtime test) is the backstop.
  * Known limits (not detected): `globalThis["fetch"]`, `(0, fetch)()`, an alias of fetch, computed `process[...]` access, dynamic imports
- * built from concatenated strings, `WebSocket`; and the live runner's effect view is a before/after snapshot only (no call order).
+ * built from concatenated strings, `WebSocket`, `node:cluster`, `node:wasi`, `import { dlopen } from "node:process"`, a `require` alias,
+ * unicode escapes inside module strings; and the live runner's effect view is a before/after snapshot only (no call order).
+ * Other known limits of the kit: `file:///` roots are not mapped; a traceback's last line may be a post-exception line; the removal of an
+ * env key is not visible to replay; a dangling symlink in a writeFile target is not handled (no sandbox creates symlinks).
  */
 export function findDirectAccess(source: string): DirectAccess[] {
   const lines = source.split("\n");
