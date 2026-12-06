@@ -355,6 +355,26 @@ function relUnder(root: string, p: string): string | null {
   return null;
 }
 
+/** A record root with the sandbox directory it maps to. */
+export interface RootPair {
+  rec: string;
+  sb: string;
+}
+
+/**
+ * Record text -> sandbox text in ONE pass. Only the outermost root of a path is a form: its record spelling (forward, backslash, doubled in
+ * JSON) is replaced by its sandbox spelling, and the text after it stays byte for byte as recorded. A nested root (`/REPO/work` under
+ * `/REPO`) therefore maps through its outer root (`${sb}/work`): no separator is rewritten, on win32 too, where the nested sandbox
+ * directory is built with `path.join`. Duplicate roots are not in `pairs` (the caller dedupes them).
+ */
+export function mapRootText(text: string, pairs: readonly RootPair[]): string {
+  const outer = pairs.filter((p) => !pairs.some((q) => keyOf(q.rec) !== keyOf(p.rec) && relUnder(q.rec, p.rec) !== null));
+  const forms = outer.flatMap((p) =>
+    [...new Set([p.rec.replace(/[\\/]+$/, ""), fwd(p.rec).replace(/\/+$/, "")])].map((form) => ({ form, repl: p.sb })),
+  );
+  return replaceRoots(text, forms);
+}
+
 /** Build a sandbox directory from a record: roots, then the files it read and the directories it listed. */
 export function buildSandbox(record: ParityRecord): Sandbox {
   const dir = fs.realpathSync.native(mkTestTmp("pf-parity-"));
@@ -391,11 +411,7 @@ export function buildSandbox(record: ParityRecord): Sandbox {
     }
     return path.join(dir, "other", ...fwd(p).replace(/^([A-Za-z]):/, "$1").split("/").filter(Boolean));
   };
-  const mapForms = byLength.flatMap((r) => {
-    const f = fwd(r.rec).replace(/\/+$/, "");
-    return [...new Set([r.rec.replace(/[\\/]+$/, ""), f])].map((form) => ({ form, repl: r.sb }));
-  });
-  const mapIn = (text: string): string => replaceRoots(text, mapForms);
+  const mapIn = (text: string): string => mapRootText(text, placed);
   const inRoots = (p: string): boolean => byLength.some((r) => relUnder(r.rec, p) !== null);
   const outside = [...new Set([...record.reads.map((r) => r.path), ...record.lists.map((l) => l.dir)].filter((p) => !inRoots(p)))];
   const dirPaths = new Set<string>();

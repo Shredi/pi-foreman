@@ -8,6 +8,7 @@ import type { PythonInfo } from "../python.ts";
 import {
   Normaliser,
   buildSandbox,
+  mapRootText,
   compareObserved,
   createFileRoot,
   finalState,
@@ -662,7 +663,7 @@ describe("write ordering, argparse output, outside roots and drive roots", () =>
       return { exit: 0, stdout: "", stderr: "" };
     };
     const { roots } = await run(main, rec({ env: { HOME: "/HOME/alt", NO_COLOR: "1" } }));
-    assert.equal(seen.HOME, path.join(roots.home, "alt"));
+    assert.equal(seen.HOME, `${roots.home}/alt`);
     assert.equal(seen.NO_COLOR, "1");
     assert.equal(seen.USERPROFILE, roots.home);
   });
@@ -894,6 +895,35 @@ describe("JSON-escaped roots (a Windows root inside JSON text)", () => {
     assert.equal(n.text(JSON.stringify({ a: "C:\\src\\repo\\x", b: "C:\\Users\\m\\.pi\\agent\\c" })), '{"a":"<cwd>\\\\x","b":"<agentDir>\\\\c"}');
     assert.equal(n.text("C:\\src\\repo\\x"), "<cwd>\\x");
   });
+  test("win32 shape, every OS: a backslash sandbox root keeps a /-tail as written (argv, env, file text)", () => {
+    const pairs = [
+      { rec: "/REPO", sb: "C:\\sb\\repo" },
+      { rec: "/REPO/work", sb: "C:\\sb\\repo\\work" },
+      { rec: "/HOME", sb: "C:\\sb\\home" },
+      { rec: "/HOME/.pi/agent", sb: "C:\\sb\\home\\.pi\\agent" },
+    ];
+    assert.deepEqual(["--cwd=/REPO/work/a", "/REPO/work", "/REPO", "/REPOSITORY/x"].map((a) => mapRootText(a, pairs)), [
+      "--cwd=C:\\sb\\repo/work/a",
+      "C:\\sb\\repo/work",
+      "C:\\sb\\repo",
+      "/REPOSITORY/x",
+    ]);
+    assert.equal(mapRootText("/HOME/alt", pairs), "C:\\sb\\home/alt");
+    assert.equal(mapRootText("/HOME/.pi/agent/ledger.md", pairs), "C:\\sb\\home/.pi/agent/ledger.md");
+    assert.equal(mapRootText("at /REPO/work/a.txt\nhome /HOME/alt\n", pairs), "at C:\\sb\\repo/work/a.txt\nhome C:\\sb\\home/alt\n");
+  });
+
+  test("posix sandbox: argv, env and file text map a nested tail the same way and the file holds it", () => {
+    const sb = buildSandbox(rec({ reads: [{ path: "/REPO/work/in.txt", blob: "see /REPO/work/x and /HOME/alt" }] }));
+    try {
+      assert.equal(sb.mapIn("/REPO/work/x"), `${sb.roots.repoTop}/work/x`);
+      assert.equal(sb.mapIn("/HOME/alt"), `${sb.roots.home}/alt`);
+      assert.equal(fs.readFileSync(path.join(sb.roots.cwd, "in.txt"), "utf8"), `see ${sb.roots.repoTop}/work/x and ${sb.roots.home}/alt`);
+    } finally {
+      sb.remove();
+    }
+  });
+
   test("mapIn maps the doubled spelling to an equally escaped sandbox path", () => {
     const sb = buildSandbox(rec({ cwd: win.cwd, roots: win }));
     try {
