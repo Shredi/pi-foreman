@@ -1388,6 +1388,7 @@ def record_main(argv):
             else:
                 _rec.guarded(fn, a)
     try:
+        rec.guarded(rec.masker.key)  # fail closed: an unusable key is a fault now, not only when a secret happens to need masking
         rec.active = True
         rec.guarded(install_streams, rec)
         rec.guarded(rec.install_child_wraps)
