@@ -1,6 +1,7 @@
 // Replay kit for the TypeScript move (net 2): the `io` contract every port takes, the record format, a sandbox builder, a replay spawner,
 // the comparison of the net-2 table, the outcomes, a live differential runner (Python vs TS `main`) and the no-direct-spawn check.
 // Not a test: the test glob matches only *.test.ts. The parts that start Python (live runner, `findPython`) go away in step 30.
+import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { TestContext } from "node:test";
@@ -57,7 +58,7 @@ export type PortMain = (argv: string[], io: PortIo) => Promise<PortOutput>;
 
 function inside(root: string, p: string): boolean {
   const rel = path.relative(root, p);
-  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+  return rel === "" || (rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
 }
 
 function realpathOfExisting(p: string): string {
@@ -157,7 +158,28 @@ export function blobBytes(b: Blob): Buffer {
 }
 
 export function blobText(b: Blob): string {
-  return typeof b === "string" ? b : Buffer.from(b.b64, "base64").toString("utf8");
+  return typeof b === "string" ? b : decodeBytes(Buffer.from(b.b64, "base64"));
+}
+
+/** The bytes of a blob when they are not valid UTF-8, else undefined. */
+function rawOfBlob(b: Blob): Buffer | undefined {
+  if (typeof b === "string") return undefined;
+  const bytes = Buffer.from(b.b64, "base64");
+  return isUtf8(bytes) ? undefined : bytes;
+}
+
+function isUtf8(b: Buffer): boolean {
+  try {
+    new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(b);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** UTF-8 text when the bytes are valid UTF-8 (so roots with non-ASCII letters map), else latin1 (bytes stay exact). */
+function decodeBytes(b: Buffer): string {
+  return isUtf8(b) ? new TextDecoder("utf-8", { ignoreBOM: true }).decode(b) : b.toString("latin1");
 }
 
 export interface RecordRoots {
@@ -224,11 +246,24 @@ const keyOf = (p: string): string => (winForm(p) ? fwd(p).toLowerCase() : fwd(p)
 /** A root matches only when the next character does not continue a path name (`/REPO` is not inside `/REPOSITORY` or `/REPO.bak`). */
 const ROOT_END = "(?![\\p{L}\\p{N}_~-]|\\.[\\p{L}\\p{N}_])";
 
-function replaceRoot(text: string, form: string, repl: string): string {
-  // A Windows drive path (`C:\`, `c:/`) and every path on win32 compare case-insensitively (the file system does); POSIX stays exact.
-  const flags = winForm(form) || process.platform === "win32" ? "giu" : "gu";
-  const re = new RegExp(`${form.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}${ROOT_END}`, flags);
-  return text.replace(re, () => repl);
+/**
+ * Replaces every root form in ONE pass over the text (one alternation, longest form first), so text that was just rewritten is never
+ * mapped again (a sandbox below a record root stays a sandbox path). A Windows drive path (`C:\\`, `c:/`) and every path on win32 compare
+ * case-insensitively (the file system does); POSIX stays exact.
+ */
+function replaceRoots(text: string, pairs: readonly { form: string; repl: string }[]): string {
+  const list = pairs.filter((p) => p.form).sort((a, b) => b.form.length - a.form.length);
+  if (list.length === 0) return text;
+  const esc = (f: string): string => f.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const alts = list.map((p) => {
+    const body = `(${esc(p.form)})${ROOT_END}`;
+    return winForm(p.form) || process.platform === "win32" ? `(?i:${body})` : body;
+  });
+  const re = new RegExp(alts.join("|"), "gu");
+  return text.replace(re, (...m: unknown[]) => {
+    for (let i = 0; i < list.length; i++) if (m[i + 1] !== undefined) return list[i]!.repl;
+    return m[0] as string;
+  });
 }
 
 /** One side's root paths and their placeholders (`<home>`, `<agentDir>`, ...). Longest path first. */
@@ -250,16 +285,13 @@ export class Normaliser {
 
   /** Replace root paths in a text by their placeholders (forward and backslash spelling of the root); a root ends at a path boundary. */
   text(s: string): string {
-    let out = s;
+    const forms: { form: string; repl: string }[] = [];
     for (const { root, placeholder } of this.pairs) {
       const f = fwd(root).replace(/\/+$/, "");
       const b = f.replace(/\//g, "\\");
-      for (const form of new Set([root.replace(/[\\/]+$/, ""), f, b])) {
-        if (!form) continue;
-        out = replaceRoot(out, form, placeholder);
-      }
+      for (const form of new Set([root.replace(/[\\/]+$/, ""), f, b])) forms.push({ form, repl: placeholder });
     }
-    return out;
+    return replaceRoots(s, forms);
   }
 }
 
@@ -345,14 +377,11 @@ export function buildSandbox(record: ParityRecord): Sandbox {
     }
     return path.join(dir, "other", ...fwd(p).replace(/^([A-Za-z]):/, "$1").split("/").filter(Boolean));
   };
-  const mapIn = (text: string): string => {
-    let out = text;
-    for (const r of byLength) {
-      const f = fwd(r.rec).replace(/\/+$/, "");
-      for (const form of new Set([r.rec.replace(/[\\/]+$/, ""), f])) if (form) out = replaceRoot(out, form, r.sb);
-    }
-    return out;
-  };
+  const mapForms = byLength.flatMap((r) => {
+    const f = fwd(r.rec).replace(/\/+$/, "");
+    return [...new Set([r.rec.replace(/[\\/]+$/, ""), f])].map((form) => ({ form, repl: r.sb }));
+  });
+  const mapIn = (text: string): string => replaceRoots(text, mapForms);
   const inRoots = (p: string): boolean => byLength.some((r) => relUnder(r.rec, p) !== null);
   const outside = [...new Set([...record.reads.map((r) => r.path), ...record.lists.map((l) => l.dir)].filter((p) => !inRoots(p)))];
   const dirPaths = new Set<string>();
@@ -411,6 +440,9 @@ export interface Observed {
   exit: number;
   stdout: string;
   stderr: string;
+  /** The exact bytes of a stream that is not valid UTF-8 (the text is then latin1 and only for display): compared as bytes, never normalised. */
+  rawStdout?: Buffer;
+  rawStderr?: Buffer;
   /** Files written: path -> final bytes. */
   writes: Map<string, Buffer>;
   /** Removes, renames, mkdir, rmdir in call order. */
@@ -447,6 +479,10 @@ export function finalState(effects: readonly Effect[]): { writes: Map<string, Bu
   return { writes, ops };
 }
 
+function rawFields(out: Buffer | undefined, err: Buffer | undefined): { rawStdout?: Buffer; rawStderr?: Buffer } {
+  return { ...(out ? { rawStdout: out } : {}), ...(err ? { rawStderr: err } : {}) };
+}
+
 /** The recorded (Python) side of a record, as an Observed. */
 export function observedOfRecord(r: ParityRecord): Observed {
   const { writes, ops } = finalState(r.effects);
@@ -454,6 +490,7 @@ export function observedOfRecord(r: ParityRecord): Observed {
     exit: r.exit,
     stdout: blobText(r.stdout),
     stderr: blobText(r.stderr),
+    ...rawFields(rawOfBlob(r.stdout), rawOfBlob(r.stderr)),
     writes,
     ops,
     children: r.children.map((c) => ({ argv: c.argv, cwd: c.cwd, stdin: blobText(c.stdin), env: c.env })),
@@ -567,16 +604,18 @@ export interface Comparison {
   diverged?: string;
 }
 
-/** UTF-8 text when the bytes are valid UTF-8 (so roots with non-ASCII letters map), else latin1 (bytes stay exact). */
-function decodeBytes(b: Buffer): string {
-  try {
-    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(b);
-  } catch {
-    return b.toString("latin1");
-  }
-}
-
 const TRACEBACK = "Traceback (most recent call last):";
+/** stderr ends with a traceback: the header, indented frames, and a final exception line. */
+const endsWithTraceback = (s: string): boolean => {
+  const lines = s.split(/\r?\n/);
+  while (lines.length > 0 && lines[lines.length - 1]!.trim() === "") lines.pop();
+  const at = lines.lastIndexOf(TRACEBACK);
+  if (at < 0) return false;
+  // After the header only frame lines (indented, or `File ...`) and the exception line(s) follow; the exception line is the last unindented line.
+  const rest = lines.slice(at + 1);
+  const exc = rest.findIndex((l) => l !== "" && !/^\s/.test(l));
+  return exc >= 0;
+};
 const lastLine = (s: string): string => s.split(/\r?\n/).filter((l) => l.trim() !== "").pop() ?? "";
 const clip = (s: string): string => (s.length > 300 ? `${s.slice(0, 300)}...` : s);
 const isArgparse = (o: Observed): boolean => o.exit === 2 && /^usage: /m.test(o.stderr);
@@ -588,7 +627,15 @@ export function compareObserved(expected: Observed, actual: Observed, o: Compare
   const push = (kind: DiffKind, expectedText: string, actualText: string, at?: string): void => {
     diffs.push({ kind, ...(at === undefined ? {} : { at }), expected: clip(expectedText), actual: clip(actualText) });
   };
-  const crash = expected.stderr.includes(TRACEBACK);
+  // Python crashed: an uncaught exception exits non-zero and its traceback ends stderr. A traceback printed with exit 0 is ordinary stderr.
+  const crash = expected.exit !== 0 && !expected.rawStderr && endsWithTraceback(expected.stderr);
+  // A stream that is not valid UTF-8 on either side: exact bytes, nothing normalised (a text side is its UTF-8 bytes).
+  const bytesOf = (raw: Buffer | undefined, text: string): Buffer => raw ?? Buffer.from(text, "utf8");
+  const rawDiff = (name: "stdout" | "stderr", ex: Observed["rawStdout"], ac: Observed["rawStdout"], et: string, at: string): boolean => {
+    if (!ex && !ac) return false;
+    if (!bytesOf(ex, et).equals(bytesOf(ac, at))) push(name, bytesOf(ex, et).toString("latin1"), bytesOf(ac, at).toString("latin1"));
+    return true;
+  };
 
   if (expected.exit !== actual.exit) push("exit", String(expected.exit), String(actual.exit));
 
@@ -596,14 +643,18 @@ export function compareObserved(expected: Observed, actual: Observed, o: Compare
   // A guard verdict is bytes on both streams (known limit for N4: no root mapping of paths inside a verdict); argparse only on stderr.
   const bytes = o.guard || (!crash && isArgparse(expected));
   const kind = o.guard ? "guard" : undefined;
-  if (o.guard) {
+  if (!o.guard && rawDiff("stdout", expected.rawStdout, actual.rawStdout, expected.stdout, actual.stdout)) {
+    // compared as bytes above
+  } else if (o.guard) {
     if (expected.stdout !== actual.stdout) push(kind ?? "stdout", expected.stdout, actual.stdout, kind && "stdout");
   } else {
     const so = norm(o.expectedNorm, expected.stdout);
     const sa = norm(o.actualNorm, actual.stdout);
     if (so !== sa) push("stdout", so, sa);
   }
-  if (crash) {
+  if (!o.guard && !crash && rawDiff("stderr", expected.rawStderr, actual.rawStderr, expected.stderr, actual.stderr)) {
+    // compared as bytes above
+  } else if (crash) {
     // Traceback body is not compared: exit code (above) and the last line (exception type), roots mapped.
     const a = norm(o.expectedNorm, lastLine(expected.stderr));
     const b = norm(o.actualNorm, lastLine(actual.stderr));
@@ -846,14 +897,21 @@ function snapshot(dir: string): Map<string, Buffer> {
   return out;
 }
 
-function observedOfSnapshots(out: PortOutput, before: Map<string, Buffer>, after: Map<string, Buffer>): Observed {
+/** The live Python process with its output as raw bytes (the repo spawner decodes UTF-8 and would lose invalid bytes). */
+function runPythonRaw(exe: string, args: string[], o: { input: string; env: Record<string, string>; cwd: string; timeoutMs: number }): { code: number | null; stdout: Buffer; stderr: Buffer; error?: Error; timedOut: boolean } {
+  const r = spawnSync(exe, args, { input: o.input, env: o.env, cwd: o.cwd, timeout: o.timeoutMs, windowsHide: true, maxBuffer: 16 * 1024 * 1024 });
+  const timedOut = (r.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT";
+  return { code: r.status, stdout: r.stdout ?? Buffer.alloc(0), stderr: r.stderr ?? Buffer.alloc(0), ...(r.error ? { error: r.error } : {}), timedOut };
+}
+
+function observedOfSnapshots(out: PortOutput, before: Map<string, Buffer>, after: Map<string, Buffer>, raw?: { stdout?: Buffer; stderr?: Buffer }): Observed {
   const writes = new Map<string, Buffer>();
   for (const [p, b] of after) {
     const was = before.get(p);
     if (!was || !was.equals(b)) writes.set(p, b);
   }
   const ops: Observed["ops"] = [...before.keys()].filter((p) => !after.has(p)).sort().map((p) => ({ op: "remove", path: p }));
-  return { exit: out.exit, stdout: out.stdout, stderr: out.stderr, writes, ops, children: [] };
+  return { exit: out.exit, stdout: out.stdout, stderr: out.stderr, ...rawFields(raw?.stdout, raw?.stderr), writes, ops, children: [] };
 }
 
 export interface LiveCase {
@@ -913,9 +971,14 @@ export async function runLive(python: PythonInfo, c: LiveCase): Promise<LiveResu
       const stdin = c.stdin ?? "";
       const pyBefore = snapshot(py.dir);
       const target = "script" in c.python ? [c.python.script] : ["-c", c.python.code];
-      const r = await defaultSpawner(python.executable, [...flags, ...target, ...argv], { input: stdin, env: pyEnv, cwd: py.cwd, timeoutMs: c.timeoutMs ?? 60_000 });
+      const r = runPythonRaw(python.executable, [...flags, ...target, ...argv], { input: stdin, env: pyEnv, cwd: py.cwd, timeoutMs: c.timeoutMs ?? 60_000 });
       if (r.error || r.timedOut) throw new Error(`python did not run: ${r.error?.message ?? "timed out"}`);
-      const pyObs = observedOfSnapshots({ exit: r.code ?? -1, stdout: r.stdout, stderr: r.stderr }, pyBefore, snapshot(py.dir));
+      const pyObs = observedOfSnapshots(
+        { exit: r.code ?? -1, stdout: decodeBytes(r.stdout), stderr: decodeBytes(r.stderr) },
+        pyBefore,
+        snapshot(py.dir),
+        { stdout: isUtf8(r.stdout) ? undefined : r.stdout, stderr: isUtf8(r.stderr) ? undefined : r.stderr },
+      );
       const tsBefore = snapshot(ts.dir);
       const io: PortIo = {
         spawn: throwingSpawner,
@@ -1059,6 +1122,8 @@ const GLOBAL_FETCH_RE = /(?<![\w$.])fetch\s*\(|\bglobalThis\s*\.\s*fetch\b/g;
  * use in a port module's source; everything must go through `io`, and a port calls `io.fetch(` (a bare `fetch(` is always flagged).
  * The check reads one file: it is not transitive. A helper module that touches fs is found only when the check runs on that file too;
  * the throwing `io` of `guardedIo` (the runtime test) is the backstop.
+ * Known limits (not detected): `globalThis["fetch"]`, `(0, fetch)()`, an alias of fetch, computed `process[...]` access, dynamic imports
+ * built from concatenated strings, `WebSocket`; and the live runner's effect view is a before/after snapshot only (no call order).
  */
 export function findDirectAccess(source: string): DirectAccess[] {
   const code = stripComments(source);

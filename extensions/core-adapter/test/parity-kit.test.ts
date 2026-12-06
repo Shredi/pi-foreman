@@ -16,6 +16,7 @@ import {
   homeEnv,
   judge,
   needPython,
+  observedOfRecord,
   replaySpawner,
   runLive,
   runPortOnRecord,
@@ -720,5 +721,82 @@ describe("revision round 2", () => {
     assert.match(j.reason ?? "", /\/etc\/elsewhere\/conf/);
     const same = await run(async () => ({ exit: 0, stdout: "x\n", stderr: "" }), r);
     assert.equal(same.j.outcome, "equal");
+  });
+});
+
+describe("revision round 3: one-pass mapping, traceback needs a crash, `..name`, raw bytes", () => {
+  test("a sandbox below a record root: mapIn maps once and a correct echo port is equal", async () => {
+    const fakeHome = fs.realpathSync.native(mkTestTmp("pf-fakehome-"));
+    const base = path.join(fakeHome, ".cache", "pi-foreman-tests");
+    fs.mkdirSync(base, { recursive: true });
+    const prev = process.env.PI_FOREMAN_TEST_TMP;
+    process.env.PI_FOREMAN_TEST_TMP = base;
+    try {
+      const roots = {
+        home: fakeHome,
+        agentDir: path.join(fakeHome, ".pi", "agent"),
+        cwd: path.join(fakeHome, "git", "repo"),
+        repoTop: path.join(fakeHome, "git", "repo"),
+        tmp: path.join(path.dirname(fakeHome), "xtmp-not-there"),
+      };
+      const ledger = path.join(roots.agentDir, "ledger.md");
+      const r = rec({ cwd: roots.cwd, roots, argv: [ledger], stdout: `${ledger}\n` });
+      const sb = buildSandbox(r);
+      try {
+        assert.equal(sb.mapIn(ledger), path.join(sb.roots.agentDir, "ledger.md"));
+        const echo: PortMain = async (argv) => ({ exit: 0, stdout: `${argv.join(" ")}\n`, stderr: "" });
+        const pr = await runPortOnRecord(echo, r);
+        try {
+          assert.equal(judge({ record: r, sandbox: pr.sandbox, actual: pr.observed }).outcome, "equal");
+        } finally {
+          pr.sandbox.remove();
+        }
+      } finally {
+        sb.remove();
+      }
+    } finally {
+      if (prev === undefined) delete process.env.PI_FOREMAN_TEST_TMP;
+      else process.env.PI_FOREMAN_TEST_TMP = prev;
+      rmTestTmp(fakeHome);
+    }
+  });
+
+  test("normalisation maps in one pass: a placeholder is not mapped again", () => {
+    const n = new Normaliser({ home: "/h", agentDir: "/h/a" });
+    assert.equal(n.text("/h/a/x /h/y"), "<agentDir>/x <home>/y");
+    const n2 = new Normaliser({ home: "/h", other: "/<home>" });
+    assert.equal(n2.text("/h/x"), "<home>/x");
+  });
+
+  test("a traceback printed with exit 0 is ordinary stderr", () => {
+    const tb = "child said:\nTraceback (most recent call last):\n  File x\nValueError: a\n";
+    const c = compareObserved(obs({ exit: 0, stderr: tb }), obs({ exit: 0, stderr: "something else\n" }), cmpOpts);
+    assert.equal(c.crash, false);
+    assert.deepEqual(c.diffs.map((d) => d.kind), ["stderr"]);
+    assert.equal(compareObserved(obs({ exit: 0, stderr: tb }), obs({ exit: 0, stderr: tb }), cmpOpts).equal, true);
+    assert.equal(compareObserved(obs({ exit: 1, stderr: tb }), obs({ exit: 1, stderr: "ValueError: a\n" }), cmpOpts).crash, true);
+  });
+
+  test("`..name` directly under the root is inside; a real `..` segment escapes", async () => {
+    await withTmp((dir) => {
+      const fr = createFileRoot(dir);
+      fr.writeFile("..cache", "x");
+      assert.equal(fr.readFile("..cache").toString(), "x");
+      assert.throws(() => fr.readFile("../x"));
+    });
+  });
+
+  test("output that is not valid UTF-8 compares as exact bytes", () => {
+    const a = rec({ stdout: { b64: Buffer.from([0x61, 0xff, 0x0a]).toString("base64") } });
+    const b = rec({ stdout: { b64: Buffer.from([0x61, 0xfe, 0x0a]).toString("base64") } });
+    const oa = observedOfRecord(a);
+    const ob = observedOfRecord(b);
+    assert.deepEqual(compareObserved(oa, ob, cmpOpts).diffs.map((d) => d.kind), ["stdout"]);
+    assert.equal(compareObserved(oa, observedOfRecord(a), cmpOpts).equal, true);
+    // A port can only emit text: U+FFFD text never equals the invalid bytes.
+    assert.equal(compareObserved(oa, obs({ stdout: "a�\n" }), cmpOpts).equal, false);
+    const e = rec({ stderr: { b64: Buffer.from([0xff]).toString("base64") } });
+    const f = rec({ stderr: { b64: Buffer.from([0xfe]).toString("base64") } });
+    assert.deepEqual(compareObserved(observedOfRecord(e), observedOfRecord(f), cmpOpts).diffs.map((d) => d.kind), ["stderr"]);
   });
 });
