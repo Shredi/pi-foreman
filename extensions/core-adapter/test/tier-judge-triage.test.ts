@@ -166,3 +166,31 @@ test("adapter: ledger_write_failed leaves the tier, the ledger and the risks unc
   const ok = await call(a, { tier: "standard", risk: [] });
   assert.equal(ok.details.decision, "lowered", "the refusal recorded no guard tag: a floor-free lowering now works");
 });
+
+test("adapter: a lowering to trivial after a builder ran succeeds (the pull-request review is the backstop)", async (t) => {
+  const w = world(t, { ceremony: { default: "standard" } });
+  const a = await w.adapter("startup");
+  await call(a, { tier: "standard" });
+  await a.writeLedger("# x\n\nTier: standard\n\n- [ ] 1. work\n- [ ] V. verify\n");
+  assert.equal(await a.launch("builder"), undefined);
+  const r = await call(a, { tier: "trivial", risk: [] });
+  assert.equal(r.details.decision, "lowered");
+  assert.equal(r.details.tier, "trivial");
+});
+
+test("adapter: a raise after a lowering to trivial re-appends the V item; a raise then a quick lowering leaves none", async (t) => {
+  const w = world(t, { ceremony: { default: "standard" } });
+  const a = await w.adapter("startup");
+  await call(a, { tier: "standard" });
+  await a.writeLedger("# x\n\nTier: standard\n\n- [ ] 1. work\n- [ ] V. verify\n");
+  const ledger = path.join(w.project, ".workflow", "LEDGER-x.md");
+  await call(a, { tier: "trivial", risk: [] });
+  assert.doesNotMatch(fs.readFileSync(ledger, "utf8"), /V\. verify/);
+  await call(a, { tier: "standard" });
+  await call(a, { tier: "trivial", risk: [] }); // lowered again before any deferred V append needs to land
+  await new Promise((r) => setTimeout(r, 300));
+  assert.doesNotMatch(fs.readFileSync(ledger, "utf8"), /- \[ \] V\./, "no V at trivial");
+  await call(a, { tier: "standard" });
+  await new Promise((r) => setTimeout(r, 300));
+  assert.match(fs.readFileSync(ledger, "utf8"), /- \[ \] V\./, "a raise to standard appends V again");
+});
