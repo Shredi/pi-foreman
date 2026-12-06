@@ -3,8 +3,7 @@
 (i) The foreman triages trivial, writes a `Tier: trivial` ledger and launches one builder, which
 fixes an internal line of calc.py (test_calc.py beside it). The finish passes with the ledger item
 marked and no reviewer: no `triage_escalated`, no `finish_refused`. (ii) The same, but the builder
-also edits test_calc.py: at finish the diff check escalates to standard (`triage_escalated
-{from: trivial, to: standard, reason: test_file}`), the finish is refused until a reviewer passes.
+also edits test_calc.py: the tier stays trivial (only a schema file escalates at finish).
 Same prerequisites and skips as test_replay.py.
 """
 from __future__ import annotations
@@ -47,24 +46,18 @@ class TestTrivialPath(ReplayCase):
             self.assertEqual(events(rig, sid, name), [], name)
         self.assertEqual([r["role"] for r in events(rig, sid, "role_launch")], ["builder"])
 
-    def test_edited_test_file_escalates_and_requires_a_review(self):
+    def test_edited_test_file_stays_trivial(self):
+        # no code rule counts files or reads test files any more: the builder's edit of test_calc.py closes trivial without a reviewer
         rig = self.setup_project("trivial-esc")
         pi = rig.start()
         sid = pi.session_id()
         recs = pi.prompt("[[replay:t3]] fix add", timeout=60)
-        _, built = pi.wait_child_notify(timeout=180)
-        notice, reviewed = pi.wait_child_notify(timeout=180)
+        _, done = pi.wait_child_notify(timeout=180)
         pi.close()
-        self.assertIn("verdict: PASS", notice)
-        self.assertEqual([(r["from"], r["to"], r["reason"]) for r in events(rig, sid, "triage_escalated")],
-                         [("trivial", "standard", "test_file")])
-        msgs = gate_messages(recs + built + reviewed)
-        self.assertEqual(len(msgs), 1, msgs)
-        self.assertIn("tier standard requires reviewer", msgs[0])
-        self.assertIn("Not trivial after all (test_file: test file changed: test_calc.py)", msgs[0])
-        self.assertEqual([r["missing"] for r in events(rig, sid, "finish_refused")], ["reviewer"])
-        self.assertEqual(events(rig, sid, "ceremony_incomplete"), [])
-        self.assertEqual([r["role"] for r in events(rig, sid, "role_launch")], ["builder", "reviewer"])
+        self.assertEqual(gate_messages(recs + done), [])
+        for name in ("triage_escalated", "finish_refused", "ceremony_incomplete"):
+            self.assertEqual(events(rig, sid, name), [], name)
+        self.assertEqual([r["role"] for r in events(rig, sid, "role_launch")], ["builder"])
 
     def test_version_bump_triaged_trivial_goes_through_with_the_rules_in_the_advice(self):
         rig = self.setup_project("trivial-ver")
