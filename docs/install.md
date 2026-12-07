@@ -38,14 +38,14 @@ npm install -g @earendil-works/pi-coding-agent@1.8
 
 On another Linux distribution, install Node 22.19+, Python 3.13+ and git with its package manager, then the Pi line.
 
-Needs Node 22.19+, Pi 1.8.x on `PATH` and Python 3.13+. npm 11.9 to 11.12 cannot install pi-foreman (see [npm stops with EALLOWGIT](#npm-stops-with-eallowgit)); use npm 10, npm 11.8 or older, or npm 11.13 and later. CI tests the minimum, Node 22, on Linux, macOS and Windows, and Node 26 on Linux. pi-foreman is a [Pi package](https://pi.dev/docs/latest/packages):
+Needs Node 22.19+, Pi 1.8 or a newer 1.x on `PATH` (a newer minor only warns) and Python 3.13+. npm 11.9 to 11.12 cannot install pi-foreman (see [npm stops with EALLOWGIT](#npm-stops-with-eallowgit)); use npm 10, npm 11.8 or older, or npm 11.13 and later. CI tests the minimum, Node 22, on Linux, macOS and Windows, and Node 26 on Linux. pi-foreman is a [Pi package](https://pi.dev/docs/latest/packages):
 
 ```sh
 pi install git:github.com/Shredi/pi-foreman            # global; pin with @<tag-or-commit>
 pi install -l git:github.com/Shredi/pi-foreman         # project scope (.pi/settings.json)
 ```
 
-`npm:pi-foreman` is planned once v0.1.0 is published. Pi clones the repository to
+pi-foreman installs from GitHub only; the npm package named `pi-foreman` is not this project. Pi clones the repository to
 `<agentDir>/git/github.com/Shredi/pi-foreman` (`<agentDir>` is `$PI_CODING_AGENT_DIR`, default `~/.pi/agent`) and runs
 `npm install --omit=dev --legacy-peer-deps` there. That brings the bundled `pi-subagents`, `pi-intercom`, `pi-background-tasks` (the `bg_run` tool) and
 `@juicesharp/rpiv-ask-user-question` (the `ask_user_question` tool with notes), pinned in `package.json` and `package-lock.json` and loaded through `node_modules` resource paths (the
@@ -521,8 +521,10 @@ Pi's install does and leaves it unchanged.
 
 ### Updating Pi
 
-The pinned Pi version lives in `packages.lock.json` (currently 1.8.0, range 1.8.x); `setup.mjs` refuses a Pi
-outside the range. After a pin change, update the global Pi and re-run setup:
+The pinned Pi version lives in `packages.lock.json` (currently 1.8.0, range 1.8.x); `setup.mjs` refuses a Pi older than the
+range or of a different major version; a newer minor of the same major (1.9, 1.12) only prints a warning, since
+a Pi change can break a feature at runtime. The messages name the `pi` that setup found; with several Pis
+installed, check `which -a pi` (Windows: `where pi`). After a pin change, update the global Pi and re-run setup:
 
 ```sh
 npm i -g @earendil-works/pi-coding-agent@1.8.0

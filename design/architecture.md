@@ -33,7 +33,7 @@
 
 | Layer | Form | Pins | Owns |
 |---|---|---|---|
-| L1 pi-foreman (public) | npm Pi package `pi-foreman`: `extensions/`, `agents/`, `skills/`, `core/` (own legacy Python), `scripts/` (own Python), `config/` (defaults + schema), `setup.mjs` | Pi 1.8.x, its third-party packages (§13) | Mechanisms, neutral roles, default policy |
+| L1 pi-foreman (public) | Pi package `pi-foreman` (installed from GitHub): `extensions/`, `agents/`, `skills/`, `core/` (own legacy Python), `scripts/` (own Python), `config/` (defaults + schema), `setup.mjs` | Pi 1.8.x, its third-party packages (§13) | Mechanisms, neutral roles, default policy |
 | L2 private overlay | A user's own Pi package plus `foreman.json` in the Pi agent dir | `pi-foreman@x.y.z` exactly | Model maps, extra roles, MCP servers, repository list, personal preferences |
 | L3 organisation overlay | Organisation-owned Pi package declaring `pi.foreman.config` in its `package.json` | `pi-foreman@x.y.z` exactly | Provider gateways (via `registerProvider`), internal tools and skills, default policy for its users |
 
