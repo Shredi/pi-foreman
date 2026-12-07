@@ -47,17 +47,19 @@ test("the next run starts 30 s after the previous one ended, not before", async 
   assert.equal(a.tasks.length, 2, "31 s after the end: run");
 });
 
-test("the watchdog gives a run up after 20 min and a run lost for 21 min frees its key", () => {
+test("the watchdog gives a run up after 20 min; an unsettled run keeps its key, however old (never issued twice)", async () => {
   const m = mod();
   const a = recorder();
+  stubs.world.execFn = () => new Promise(() => {});
   m.pollPrs(a.cx, Date.now());
   a.tasks[0](a.cx);
+  await new Promise((r) => setImmediate(r));
+  stubs.world.execFn = undefined;
   assert.deepEqual(a.sleeps, [20 * 60000]);
   m.pollPrs(a.cx, Date.now() + 20 * 60000);
   assert.equal(a.tasks.length, 1, "still busy at 20 min");
-  m.busy.set("prs:local", Date.now() - 22 * 60000);
-  m.pollPrs(a.cx, Date.now());
-  assert.equal(a.tasks.length, 2, "freed after 21 min");
+  m.pollPrs(a.cx, Date.now() + 22 * 60000);
+  assert.equal(a.tasks.length, 1, "still busy at 22 min: the key is freed only when the exec settles");
 });
 
 test("a failing exec is ignored and poll() still starts only the radar read", async () => {
