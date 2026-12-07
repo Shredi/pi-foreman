@@ -74,8 +74,9 @@ def _is_placeholder(v):
     return v.startswith("\u00abmasked:") and v.endswith("\u00bb") and len(v) == 26
 
 
-def redact_with(text, file_text, ph):
-    """The rules of trace.ts redactWith (home replacement excluded) with `ph(secret)` as the replacement of a hit; `ph` returns the text."""
+def redact_with(text, file_text, ph, heuristic=True):
+    """The rules of trace.ts redactWith (home replacement excluded) with `ph(secret)` as the replacement of a hit; `ph` returns the text.
+    `heuristic=False` leaves out the two last rules (long hex or base64-like runs): the token rules a root string must pass on its own."""
     import re
     A = re.ASCII
     I = re.ASCII | re.IGNORECASE
@@ -137,6 +138,8 @@ def redact_with(text, file_text, ph):
         out = _cached("tokens", r"\b(?:gh[pousr]_|github_pat_|npm_|glpat-|sk-|xox[abprs]-)[A-Za-z0-9_-]{6,}", A).sub(lambda m: ph(m.group(0)), out)
     if "aiza" in low:
         out = _cached("aiza", r"\bAIza[A-Za-z0-9_-]{6,}", A).sub(lambda m: ph(m.group(0)), out)
+    if not heuristic:
+        return out
     if _cached("hex24", r"[0-9a-fA-F]{24}", A).search(out):
         out = _cached("hexrun", r"\b[0-9a-fA-F]{24,}\b", A).sub(keyish, out)
     if _cached("run24", r"[A-Za-z0-9+]{24}", A).search(out):
@@ -185,7 +188,59 @@ class Masker:
             self._key = load_or_create_key(self.key_path)
         return self._key
 
+    def set_roots(self, roots):
+        """The known root strings of this run (home, repo top, temp root, agent dir, package root): an exact occurrence is spared by the key rules
+        (a macOS temp folder holds a 30-character segment they would mask). Only a root that passes the token rules on its own is spared; what
+        follows a root (a file name, a token) is still checked."""
+        import re
+        forms = {}
+        win = os.name == "nt"
+        for r in roots:
+            if not isinstance(r, str):
+                continue
+            for cand in (r, os.path.realpath(r) if r else r):
+                cand = cand.rstrip("/\\")
+                if len(cand) < 4 or (len(cand) == 2 and cand[1] == ":"):
+                    continue
+                spell = {cand}
+                if win:
+                    spell |= {cand.replace("\\", "/"), cand.replace("/", "\\")}
+                    spell |= {x.replace("\\", "\\\\") for x in list(spell)}
+                for x in spell:
+                    forms[x] = None
+        ok = []
+        for f in forms:
+            hit = []
+            probe = lambda v: hit.append(v) or v
+            redact_safe_ops(redact_with(f, False, probe, heuristic=False), probe)
+            if not hit:
+                ok.append(f)
+        ok.sort(key=len, reverse=True)
+        self._root_rx = re.compile("(?:" + "|".join(re.escape(f) for f in ok) + ")(?![A-Za-z0-9_+=-])", re.IGNORECASE if win else 0) if ok else None
+
+    def _spare(self, s):
+        """`s` with each known root swapped for a sentinel no rule matches, and the originals to put back (None: nothing swapped)."""
+        rx = getattr(self, "_root_rx", None)
+        if rx is None or "\ue000" in s or "\ue001" in s:
+            return s, None
+        saved = []
+
+        def sub(m):
+            saved.append(m.group(0))
+            return "\ue000%d\ue001" % (len(saved) - 1)
+        out = rx.sub(sub, s)
+        return (out, saved) if saved else (s, None)
+
+    @staticmethod
+    def _unspare(s, saved):
+        if not saved:
+            return s
+        return _cached("sentinel", "\ue000(\\d+)\ue001", 0).sub(lambda m: saved[int(m.group(1))] if int(m.group(1)) < len(saved) else m.group(0), s)
+
     def ph(self, value):
+        saved = getattr(self, "_saved", None)
+        if saved:
+            value = self._unspare(value, saved)
         if _is_placeholder(value):
             return value
         if self._seen is not None:  # harvesting: remember the secret, the final replacement computes the keyed placeholder once per secret
@@ -195,8 +250,14 @@ class Masker:
         return "\u00abmasked:" + hmac_sha256(self.key(), value.encode("utf-8", "surrogatepass")).hex()[:16] + "\u00bb"
 
     def text(self, s):
-        out = redact_with(s, False, self.ph)
-        return redact_safe_ops(out, self.ph)
+        s, saved = self._spare(s)
+        self._saved = saved
+        try:
+            out = redact_with(s, False, self.ph)
+            out = redact_safe_ops(out, self.ph)
+        finally:
+            self._saved = None
+        return self._unspare(out, saved)
 
     def secret_key_name(self, k):
         import re
@@ -517,6 +578,20 @@ def inside_dir(path, root):
         return False
 
 
+def known_roots(parity_dir):
+    """Home, repo top, temp root, agent dir and package root of this run (also spared by the key rules, see `Masker.set_roots`)."""
+    top = os.getcwd()
+    while not os.path.lexists(os.path.join(top, ".git")):
+        parent = os.path.dirname(top)
+        if parent == top:
+            top = None
+            break
+        top = parent
+    tmp = os.environ.get("TMPDIR") or os.environ.get("TEMP") or os.environ.get("TMP") or ("/tmp" if os.name != "nt" else r"C:\Windows\Temp")
+    agent = os.environ.get("PI_CODING_AGENT_DIR") or os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(parity_dir))))
+    return [os.path.expanduser("~"), top, tmp, agent, PKG_ROOT]
+
+
 class Rec:
     def __init__(self, parity_dir, entry, detached, script, args):
         import time
@@ -536,6 +611,7 @@ class Rec:
         self.faults = []
         self.masker = Masker(os.path.join(parity_dir, "mask.key"))
         self.masker.tick = self._budget_tick
+        self.masker.set_roots(known_roots(parity_dir))
         self.reads = []
         self.read_paths = set()
         self.write_paths = set()

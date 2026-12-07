@@ -1006,6 +1006,92 @@ class Replay(Base):
         self.assertEqual(len(self.records()), 1)
 
 
+class RootSparing(Base):
+    """Ruling 2: the exact root strings of the run (here the temp root with a macOS-style 30-character segment) are spared by the key rules."""
+
+    SEG = "Kx9fQ2mLw7ZpR4tVb8NcY3sHd6JgA1"
+    TOK = "Zq8Lm3Vx7Bn2Rt5Yc9Wd4Hs6Jf1Ka"
+    PRINT = "import os, sys\nprint(os.environ['TMPDIR'], *sys.argv[1:])\n"
+
+    def temp_env(self, seg=None):
+        root = Path(os.path.realpath(self.tmp.name)) / "var" / "folders" / "ab" / (seg or self.SEG) / "T"
+        root.mkdir(parents=True)
+        env = dict(self.env)
+        for k in ("TMPDIR", "TEMP", "TMP"):
+            env[k] = str(root) + os.sep
+        return root, env
+
+    def record(self, env, *args):
+        self.on()
+        p = self.script("s.py", self.PRINT)
+        r = self.hooked(p, *args, env=env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        recs = self.records()
+        self.assertEqual(len(recs), 1, self.errors())
+        return json.loads(recs[0].read_text(encoding="utf-8")), recs[0].read_text(encoding="utf-8")
+
+    def blob(self, ref):
+        return (self.parity / "blobs" / ref["blob"]).read_text(encoding="utf-8")
+
+    def test_temp_root_in_argv_stdout_and_env_is_not_masked(self):
+        root, env = self.temp_env()
+        rec, text = self.record(env, str(root))
+        self.assertFalse(rec["flags2"]["masked"], text)
+        self.assertNotIn("\u00abmasked:", text)
+        self.assertEqual(rec["argv"], [str(root)])
+        self.assertEqual(rec["env"]["TMPDIR"], str(root) + os.sep)
+        self.assertIn(str(root), self.blob(rec["stdout"]))
+        self.assertNotIn("\u00abmasked:", self.blob(rec["stdout"]))
+
+    def test_without_sparing_the_segment_would_be_masked(self):
+        sys.path.insert(0, str(ROOT / "scripts"))
+        self.addCleanup(sys.path.remove, str(ROOT / "scripts"))
+        import parity_hook
+        m = parity_hook.Masker(key=b"k" * 32)
+        self.assertIn("\u00abmasked:", m.text("/var/folders/ab/%s/T" % self.SEG))
+
+    def test_token_right_after_the_root_and_elsewhere_is_still_masked(self):
+        root, env = self.temp_env()
+        rec, text = self.record(env, str(root) + "/" + self.TOK, "x " + self.TOK[::-1])
+        self.assertTrue(rec["flags2"]["masked"])
+        self.assertNotIn(self.TOK, text)
+        self.assertNotIn(self.TOK[::-1], text)
+        self.assertNotIn(self.TOK, self.blob(rec["stdout"]))
+        self.assertIn(str(root), rec["argv"][0])
+        self.assertTrue(rec["argv"][0].startswith(str(root) + "/\u00abmasked:"), rec["argv"])
+
+    def test_root_that_is_longer_than_the_known_one_is_not_spared(self):
+        root, env = self.temp_env()
+        rec, text = self.record(env, str(root) + self.TOK)
+        self.assertTrue(rec["flags2"]["masked"])
+        self.assertNotIn(self.TOK, text)
+
+    def test_root_with_a_known_token_prefix_is_still_masked(self):
+        root, env = self.temp_env("ghp_" + self.SEG)
+        rec, text = self.record(env, str(root))
+        self.assertTrue(rec["flags2"]["masked"])
+        # the record's `roots` block is paths, never masked; the call's own argv, env and stdout are
+        self.assertNotIn("ghp_" + self.SEG, json.dumps([rec["argv"], rec["env"]]))
+        self.assertNotIn("ghp_" + self.SEG, self.blob(rec["stdout"]))
+
+    def test_unit_roots_are_spared_only_as_exact_strings(self):
+        sys.path.insert(0, str(ROOT / "scripts"))
+        self.addCleanup(sys.path.remove, str(ROOT / "scripts"))
+        import parity_hook
+        root = "/var/folders/ab/%s/T" % self.SEG
+        m = parity_hook.Masker(key=b"k" * 32)
+        m.set_roots([root + "/"])
+        self.assertEqual(m.text(root + "/x.txt"), root + "/x.txt")
+        self.assertEqual(m.text("cd " + root), "cd " + root)
+        self.assertEqual(m.argv(["git", "-C", root]), ["git", "-C", root])
+        self.assertIn("\u00abmasked:", m.text(root + "/" + self.TOK))
+        self.assertIn("\u00abmasked:", m.text("a " + self.TOK + " " + root))
+        self.assertEqual(m.hits, 2)
+        m2 = parity_hook.Masker(key=b"k" * 32)
+        m2.set_roots(["/", "/a", "/tmp/ghp_" + "a" * 30])
+        self.assertIn("\u00abmasked:", m2.text("/tmp/ghp_" + "a" * 30 + "/x"))
+
+
 def m_roots(a, b, work):
     return [[str(a), str(b)], [str(work), str(work)]]
 
