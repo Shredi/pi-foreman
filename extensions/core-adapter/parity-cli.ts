@@ -10,8 +10,8 @@ import { acquireLock } from "./paritylock.ts";
 import { PORTS, loadInjectedPorts, portHash, portOf } from "./parity-ports.ts";
 import { evaluateGate, buildReport, knownModules, packageHead, readOutcomes, readReport } from "./parityreport.ts";
 import { exportCorpus } from "./parityexport.ts";
-import { shadowRecord } from "./parityreplay.ts";
-import { appendOutcome, lowerPriority, runWorker, spawnShadowOne, sweepTmp } from "./paritywork.ts";
+import { shadowRecord, type OutcomeLine } from "./parityreplay.ts";
+import { KILL_MS, appendOutcome, lowerPriority, runWorker, skippedLine, spawnShadowOne, sweepTmp } from "./paritywork.ts";
 
 const USAGE = "usage: foreman parity record on [--days N] | off | status\n       foreman parity shadow | status [--module m] [--gate --since YYYY-MM-DD] [--with report.json]... [--coverage f] [--fuzz f]\n       foreman parity replay --module m [--since YYYY-MM-DD] | export --module m --out <dir> | report [--out f] [--driven]";
 export const DEFAULT_DAYS = 120;
@@ -19,6 +19,9 @@ export const DEFAULT_DAYS = 120;
 export interface ParityDeps {
   agentDir: string;
   now: Date;
+  /** `shadow-one` ends itself after this many ms (default KILL_MS) and calls `exit` (default `process.exit`); tests set both. */
+  selfExitMs?: number;
+  exit?: (code: number) => void;
 }
 
 function realDeps(): ParityDeps {
@@ -164,8 +167,22 @@ async function shadowMain(argv: string[], out: (s: string) => void, err: (s: str
     const f = parseFlags(rest, ["dir", "module", "day", "id", "tmp"], []);
     const [pd, module, day, id, tmp] = ["dir", "module", "day", "id", "tmp"].map((k) => f.opts.get(k)?.[0]);
     if (f.bad || !pd || !module || !day || !id || !tmp) return bad("shadow-one: internal command");
-    const line = await shadowRecord({ parityDir: pd, ref: { module, day, id }, tmpDir: tmp });
+    // The parent kills a hung child after KILL_MS; a child whose parent is gone limits itself the same way (the port run has no other limit).
+    const limit = d.selfExitMs ?? KILL_MS;
+    const ref = { module, day, id };
+    const started = Date.now();
+    let timer: NodeJS.Timeout | undefined;
+    let timedOut = false;
+    const guard = new Promise<OutcomeLine>((resolve) => {
+      timer = setTimeout(() => {
+        timedOut = true;
+        resolve(skippedLine(pd, ref, "timeout", Date.now() - started));
+      }, limit);
+    });
+    const line = await Promise.race([shadowRecord({ parityDir: pd, ref, tmpDir: tmp }), guard]);
+    clearTimeout(timer);
     out(`${JSON.stringify(line)}\n`);
+    if (timedOut) (d.exit ?? ((c: number): never => process.exit(c)))(0);
     return 0;
   }
   if (cmd === "replay") {

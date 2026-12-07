@@ -114,9 +114,25 @@ export function scanQueue(parityDir: string, state: WorkerState): { items: Queue
  * With more than `max` waiting only the newest record remains: every cursor jumps behind the skipped records. Returns the kept items and the
  * number skipped; the skipped records stay in the corpus for `foreman parity replay`.
  */
-export function skipToNewest(items: QueueItem[], ends: Record<string, number>, state: WorkerState, max: number): { kept: QueueItem[]; skipped: number } {
+export function skipToNewest(
+  items: QueueItem[],
+  ends: Record<string, number>,
+  state: WorkerState,
+  max: number,
+  timeOf: (item: QueueItem) => number = () => 0,
+): { kept: QueueItem[]; skipped: number } {
   if (items.length <= max) return { kept: items, skipped: 0 };
-  const kept = items.slice(-1);
+  // The newest by the record's own clock (the list is day, then module order); a tie goes to the later list position.
+  let best = items.length - 1;
+  let bestTime = timeOf(items[best]!);
+  for (let i = items.length - 2; i >= 0; i--) {
+    const t = timeOf(items[i]!);
+    if (t > bestTime) {
+      best = i;
+      bestTime = t;
+    }
+  }
+  const kept = [items[best]!];
   const keptKey = kept[0]!.key;
   for (const key of Object.keys(ends)) state.cursors[key] = key === keptKey ? kept[0]!.start : ends[key]!;
   const skipped = items.length - kept.length;
@@ -142,6 +158,13 @@ export function killTree(child: ChildProcess): void {
       // gone
     }
   }
+}
+
+/** The record's own clock in ms (0 when unreadable): what makes a record the newest. */
+export function recordTime(parityDir: string, ref: RecordRef): number {
+  const j = loadRecordJson(parityDir, ref) as { clock?: unknown } | undefined;
+  const t = typeof j?.clock === "string" ? Date.parse(j.clock) : NaN;
+  return Number.isFinite(t) ? t : 0;
 }
 
 /** The outcome line for a record that could not be checked (`timeout`, `shadow-fault`). */
@@ -226,8 +249,11 @@ export function lowerPriority(): void {
   }
 }
 
-/** Removes the folders under `shadow/tmp/` that belong to no current lock (a crashed worker's sandboxes). */
-export function sweepTmp(parityDir: string, token: string): void {
+/** A folder this old belongs to no live worker: the 60 s overlap of two owners plus the kill time is far shorter. */
+export const SWEEP_AGE_MS = 10 * 60_000;
+
+/** Removes the folders under `shadow/tmp/` that belong to no current lock and are older than `SWEEP_AGE_MS` (a crashed worker's sandboxes). */
+export function sweepTmp(parityDir: string, token: string, nowMs: number = Date.now()): void {
   const root = path.join(shadowDir(parityDir), "tmp");
   let names: string[] = [];
   try {
@@ -238,6 +264,7 @@ export function sweepTmp(parityDir: string, token: string): void {
   for (const n of names) {
     if (n === token) continue;
     try {
+      if (nowMs - fs.statSync(path.join(root, n)).mtimeMs < SWEEP_AGE_MS) continue;
       fs.rmSync(path.join(root, n), { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     } catch {
       // a folder a dead worker left stays until the next sweep
@@ -283,7 +310,7 @@ export async function runWorker(o: WorkerOptions): Promise<number> {
       }
       if (!recordFlag(o.agentDir, now()).on) return 0;
       const { items, ends } = scanQueue(parityDir, state);
-      const { kept, skipped } = skipToNewest(items, ends, state, o.maxWaiting ?? MAX_WAITING);
+      const { kept, skipped } = skipToNewest(items, ends, state, o.maxWaiting ?? MAX_WAITING, (it) => recordTime(parityDir, it.ref));
       if (skipped > 0) {
         appendSkipLine(parityDir, skipped, now());
         saveState(parityDir, state);

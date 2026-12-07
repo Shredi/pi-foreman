@@ -1031,6 +1031,73 @@ class Replay(Base):
         self.assertEqual(r.stdout, "subprocess datetime posix\n" if os.name != "nt" else "subprocess datetime nt\n")
         self.assertEqual(len(self.records()), 1)
 
+    # -- revision: guard fault, multiprocessing, ctypes, no-audit writes, bad volatile pattern --
+
+    def outside_dir(self):
+        d = self.work / "outside"
+        d.mkdir(exist_ok=True)
+        return d
+
+    def test_guard_fault_runs_no_script(self):
+        out = self.outside_dir()
+        p = self.script("g.py", "import os, subprocess\nsubprocess.run(['/bin/sh', '-c', 'echo x > %s/child'])\nopen(%r, 'w').write('x')\n" % (out, str(out / "written")), "pkg")
+        r = self.replay(p, self.manifest(sandbox=5))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(sorted(os.listdir(out)), [], "the script ran without the guard")
+        self.assertEqual(self.observed(), {"outcome": "skipped", "reason": "guard-fault"})
+
+    def attempts(self, body):
+        out = self.outside_dir()
+        src = (
+            "import os, sys\nO = %r\n"
+            "def attempt(name, fn):\n    try:\n        fn()\n        print('NOT-REFUSED', name)\n    except BaseException as e:\n        print('refused', name, type(e).__name__)\n"
+        ) % str(out) + body
+        p = self.script("a.py", src, "pkg")
+        r = self.replay(p, self.manifest())
+        return r, sorted(os.listdir(out))
+
+    @unittest.skipIf(os.name == "nt", "POSIX file system calls")
+    def test_replay_refuses_multiprocessing_ctypes_and_no_audit_writes(self):
+        r, left = self.attempts(
+            "import multiprocessing\n"
+            "def mp():\n    ctx = multiprocessing.get_context('spawn')\n    pr = ctx.Process(target=os.mkdir, args=(os.path.join(O, 'made'),))\n    pr.start()\n    pr.join(20)\n"
+            "if __name__ == '__main__':\n"
+            "    attempt('multiprocessing', mp)\n"
+            "    attempt('ctypes-dlopen', lambda: __import__('ctypes'))\n"
+            "    attempt('mkfifo', lambda: os.mkfifo(os.path.join(O, 'fifo')))\n"
+            "    attempt('mknod', lambda: os.mknod(os.path.join(O, 'node')))\n"
+            "    fd = os.open(O, os.O_RDONLY)\n"
+            "    attempt('mkfifo-dirfd', lambda: os.mkfifo('f2', dir_fd=fd))\n"
+            "    attempt('mkfifo-inside', lambda: os.mkfifo(os.path.join(%r, 'ok-fifo')))\n" % str(self.sbx)
+        )
+        self.assertEqual(left, [], r.stdout + r.stderr)
+        for name in ("multiprocessing", "ctypes-dlopen", "mkfifo", "mknod", "mkfifo-dirfd"):
+            self.assertIn("refused " + name + " PermissionError", r.stdout, r.stdout + r.stderr)
+        self.assertIn("NOT-REFUSED mkfifo-inside", r.stdout)  # inside the sandbox the call still works
+        self.assertTrue((self.sbx / "ok-fifo").exists())
+
+    @unittest.skipIf(not hasattr(os, "setxattr"), "no xattr on this platform")
+    def test_replay_refuses_xattr_outside(self):
+        out = self.outside_dir()
+        victim = out / "v"
+        victim.write_text("x")
+        r, left = self.attempts("attempt('setxattr', lambda: os.setxattr(os.path.join(O, 'v'), 'user.x', b'1'))\nattempt('removexattr', lambda: os.removexattr(os.path.join(O, 'v'), 'user.x'))\n")
+        self.assertIn("refused setxattr PermissionError", r.stdout, r.stdout + r.stderr)
+        self.assertIn("refused removexattr PermissionError", r.stdout, r.stdout + r.stderr)
+
+    def test_write_events_table_has_only_real_audit_events(self):
+        spec = importlib_util_load()
+        for name in ("os.mkfifo", "os.mknod", "os.setxattr", "os.removexattr"):
+            self.assertNotIn(name, spec._WRITE_EVENTS)
+
+    def test_bad_volatile_pattern_is_skipped_not_unfaithful(self):
+        p = self.script("v.py", "print('hi')\n", "pkg")
+        m = self.manifest(volatile=[{"name": "bad", "pattern": "(?<=a+)b", "flags": ""}])
+        r = self.replay(p, m)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        o = self.observed()
+        self.assertEqual((o["outcome"], o["reason"], o["badVolatile"]), ("skipped", "bad-volatile", "bad"))
+
 
 class RootSparing(Base):
     """Ruling 2: the exact root strings of the run (here the temp root with a macOS-style 30-character segment) are spared by the key rules."""
@@ -1120,6 +1187,14 @@ class RootSparing(Base):
 
 def m_roots(a, b, work):
     return [[str(a), str(b)], [str(work), str(work)]]
+
+
+def importlib_util_load():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("parity_hook_under_test", str(HOOK))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
 
 if __name__ == "__main__":

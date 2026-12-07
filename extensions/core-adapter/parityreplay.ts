@@ -5,7 +5,7 @@
 import { spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { HOOK_PATH } from "./parityflag.mjs";
+import { HOOK_PATH, logHookError } from "./parityflag.mjs";
 import {
   blobBytes,
   compareObserved,
@@ -18,6 +18,7 @@ import {
   observedOfRecord,
   rawFields,
   buildSandbox,
+  UnsafeRootError,
   runPortOnRecord,
   sandboxEnv,
   tempMap,
@@ -28,7 +29,7 @@ import {
   type TmpBase,
 } from "./paritykit.ts";
 import { blobsDir, dayText, idNoHashOf, loadRecordJson, type RecordRef } from "./paritycorpus.ts";
-import { moduleData, opOfRecord, PACKAGE_ROOT, portHash, portOf, pkgVersion, type ModuleData } from "./parity-ports.ts";
+import { moduleData, opOfRecord, testSeamsOn, PACKAGE_ROOT, portHash, portOf, pkgVersion, type ModuleData } from "./parity-ports.ts";
 import { resolvePython, type PythonInfo } from "./python.ts";
 import { defaultSpawner } from "./spawn.ts";
 
@@ -109,6 +110,8 @@ export interface ReplayResult {
   /** The hook's observed record, translated. */
   observedRecord?: ParityRecord;
   scriptHashNow?: string;
+  /** The volatile field whose pattern Python rejected (verdict `skipped` / `bad-volatile`). */
+  badVolatile?: string;
 }
 
 /** The record's `clock` ms as ISO text, as the hook writes it. */
@@ -258,6 +261,7 @@ export async function replayInSandbox(i: ReplayInput): Promise<ReplayResult> {
     raw = undefined;
   }
   if (!raw) return { sandbox, verdict: { faithful: false, outcome: "unfaithful", reason: "replay-no-result" } };
+  if (raw.outcome === "skipped" && raw.reason === "guard-fault") return { sandbox, verdict: { faithful: false, outcome: "skipped", reason: "guard-fault" } };
   const hooked = fromHookRecord(raw, path.join(out, "blobs"));
   const observedRecord = hooked.record;
   const scriptHashNow = typeof raw.scriptHashNow === "string" ? raw.scriptHashNow : undefined;
@@ -267,7 +271,8 @@ export async function replayInSandbox(i: ReplayInput): Promise<ReplayResult> {
   const observed: Observed = { ...base, exit: proc.code ?? -1, stdout: decodeBytes(proc.stdout), stderr: decodeBytes(proc.stderr), ...rawFields(rawStdout, rawStderr) };
   const result = { sandbox, observed, observedRecord, ...(scriptHashNow ? { scriptHashNow } : {}) };
   if (raw.outcome === "skipped") {
-    return { ...result, verdict: { faithful: false, outcome: "skipped", reason: typeof raw.reason === "string" ? raw.reason : "replay-skipped" } };
+    const bv = raw.reason === "bad-volatile" && typeof raw.badVolatile === "string" ? { badVolatile: raw.badVolatile } : {};
+    return { ...result, ...bv, verdict: { faithful: false, outcome: "skipped", reason: typeof raw.reason === "string" ? raw.reason : "replay-skipped" } };
   }
   const stale = typeof raw.stale === "boolean" ? raw.stale : scriptHashNow !== undefined && scriptHashNow !== (i.scriptHashRecorded ?? record.scriptHash);
   const no = (reason: string, divergedAt?: number): ReplayResult => ({
@@ -308,7 +313,7 @@ export function resolveReplayPython(): Promise<PythonInfo | null> {
 
 /** The harness script of a module, or undefined. */
 export function scriptOf(module: string, root: string = PACKAGE_ROOT): string | undefined {
-  const extra = process.env.PI_FOREMAN_PARITY_SCRIPTS_DIR; // test seam: a folder with toy scripts
+  const extra = testSeamsOn() ? process.env.PI_FOREMAN_PARITY_SCRIPTS_DIR : undefined; // test seam: a folder with toy scripts, only under a test run
   for (const d of [...(extra ? [extra] : []), path.join(root, "scripts"), path.join(root, "core", "scripts")]) {
     const p = path.join(d, `${module}.py`);
     if (fs.existsSync(p)) return p;
@@ -332,6 +337,15 @@ const folderBase = (dir: string): TmpBase => ({
   make: (prefix) => fs.mkdtempSync(path.join(dir, prefix)),
   remove: (d) => fs.rmSync(d, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 }),
 });
+
+const reportedBad = new Set<string>();
+/** A volatile rule one side cannot compile: one line in the worker log per process, module and field. */
+function reportBadVolatile(parityDir: string, module: string, field: string, side: string): void {
+  const key = `${module}|${field}|${side}`;
+  if (reportedBad.has(key)) return;
+  reportedBad.add(key);
+  logHookError(parityDir, module, `volatile rule "${field}" is not a valid ${side} pattern: records of the module are skipped (bad-volatile)`);
+}
 
 /** One record, one outcome line. Never throws: a fault is a `skipped` line. */
 export async function shadowRecord(i: ShadowInput): Promise<OutcomeLine> {
@@ -362,11 +376,16 @@ export async function shadowRecord(i: ShadowInput): Promise<OutcomeLine> {
     const script = scriptOf(i.ref.module);
     if (!script) return done("skipped", false, { reason: "no-script" });
     const data = moduleData(i.ref.module, i.dataDir);
+    if (data.badVolatile.length > 0) {
+      reportBadVolatile(i.parityDir, i.ref.module, data.badVolatile[0]!, "JavaScript");
+      return done("skipped", false, { reason: "bad-volatile" });
+    }
     const base2 = folderBase(i.tmpDir);
     const rep = await replayInSandbox({ record: rec, base: base2, python, script, data, hook: i.hook, timeoutMs: i.timeoutMs });
     try {
       const sn = rep.scriptHashNow ? { scriptHashNow: rep.scriptHashNow } : {};
       const v = rep.verdict;
+      if (!v.faithful && v.reason === "bad-volatile") reportBadVolatile(i.parityDir, i.ref.module, rep.badVolatile ?? "?", "Python");
       if (!v.faithful) {
         return done(v.outcome, false, { ...sn, reason: v.reason, ...(v.divergedAt === undefined ? {} : { divergedAt: v.divergedAt }) });
       }
@@ -397,6 +416,7 @@ export async function shadowRecord(i: ShadowInput): Promise<OutcomeLine> {
       rep.sandbox.remove();
     }
   } catch (e) {
+    if (e instanceof UnsafeRootError) return done("skipped", false, { reason: "unsafe-root" });
     return done("skipped", false, { reason: `fault: ${(e as Error).name}` });
   }
 }

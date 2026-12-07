@@ -434,6 +434,33 @@ export function deriveSandboxRoots(recRoots: RecordRoots, outer: (name: string) 
   return { target, placed };
 }
 
+/** A record whose roots do not all map strictly below the sandbox directory: nothing is built. */
+export class UnsafeRootError extends Error {
+  constructor(detail: string) {
+    super(`unsafe-root: ${detail}`);
+    this.name = "UnsafeRootError";
+  }
+}
+
+/** True when `p` resolves strictly below `dir` (separator-bounded prefix; drive forms and case folded for a win32 path). */
+export function strictlyInside(dir: string, p: string): boolean {
+  const win = winForm(dir) || dir.includes("\\") || winForm(p);
+  const m = win ? path.win32 : path.posix;
+  const fold = (x: string): string => (win ? x.toLowerCase() : x);
+  const a = fold(m.resolve(dir));
+  const b = fold(m.resolve(p));
+  if (a === b) return false;
+  return b.startsWith(a.endsWith(m.sep) ? a : a + m.sep);
+}
+
+/** Refuses a record whose roots escape: pure, runs before any directory exists. */
+function assertSafeRoots(recRoots: RecordRoots, outerDir: string): void {
+  const { target } = deriveSandboxRoots(recRoots, (name) => path.join(outerDir, name));
+  for (const name of ROOT_NAMES) {
+    if (!strictlyInside(outerDir, target[name]!)) throw new UnsafeRootError(`root ${name} does not map below the sandbox`);
+  }
+}
+
 /** Where a sandbox lives: `make` returns a fresh empty directory, `remove` deletes it again. The worker passes a folder under `parity/shadow/tmp/`. */
 export interface TmpBase {
   make(prefix: string): string;
@@ -447,19 +474,36 @@ export const osTmpBase: TmpBase = {
 
 /** Build a sandbox directory from a record: roots, then the files it read and the directories it listed. */
 export function buildSandbox(record: ParityRecord, base: TmpBase = osTmpBase): Sandbox {
-  const dir = fs.realpathSync.native(base.make("pf-parity-"));
   const recRoots = record.roots;
+  assertSafeRoots(recRoots, path.resolve(path.sep, "pf-parity-sentinel"));
+  const dir = fs.realpathSync.native(base.make("pf-parity-"));
+  try {
+    return buildSandboxIn(record, base, dir, recRoots);
+  } catch (e) {
+    base.remove(dir);
+    throw e;
+  }
+}
+
+function buildSandboxIn(record: ParityRecord, base: TmpBase, dir: string, recRoots: RecordRoots): Sandbox {
   const { target, placed } = deriveSandboxRoots(recRoots, (name) => path.join(dir, name));
+  for (const n of ROOT_NAMES) if (!strictlyInside(dir, target[n]!)) throw new UnsafeRootError(`root ${n} does not map below the sandbox`);
   for (const p of placed) fs.mkdirSync(p.sb, { recursive: true });
   const roots = target as unknown as RecordRoots;
   const byLength = [...placed].sort((a, b) => keyOf(b.rec).length - keyOf(a.rec).length);
-  const mapPath = (raw: string): string => {
+  const mapPath0 = (raw: string): string => {
     const p = resolveDots(raw);
     for (const r of byLength) {
       const rel = relUnder(r.rec, p);
       if (rel !== null) return rel === "" ? r.sb : path.join(r.sb, ...rel.split("/"));
     }
     return path.join(dir, "other", ...fwd(p).replace(/^([A-Za-z]):/, "$1").split("/").filter(Boolean));
+  };
+  // Final invariant: every path the builder or the replay derives lies strictly inside the sandbox directory.
+  const mapPath = (raw: string): string => {
+    const m = mapPath0(raw);
+    if (!strictlyInside(dir, m)) throw new UnsafeRootError("a mapped path leaves the sandbox");
+    return m;
   };
   const mapIn = (text: string): string => mapRootText(text, placed);
   const inRoots = (p: string): boolean => byLength.some((r) => relUnder(r.rec, resolveDots(p)) !== null);

@@ -70,8 +70,10 @@ export const pseudonym = (key: Buffer, kind: Kind, original: string): string => 
 };
 
 /** Root pairs of a record: its spelling, the real-path spelling, the macOS `/private` spelling and, on Windows, both slash forms. */
+const winRecord = (r: ParityRecord): boolean => [r.roots.home, r.roots.agentDir, r.roots.repoTop, r.roots.tmp].some(winForm) || r.os === "win32";
+
 function rootPairs(r: ParityRecord): { form: string; repl: string }[] {
-  const win = [r.roots.home, r.roots.agentDir, r.roots.repoTop, r.roots.tmp].some(winForm) || r.os === "win32";
+  const win = winRecord(r);
   const pairs: { form: string; repl: string }[] = [];
   const seen = new Set<string>();
   const add = (root: string, name: string): void => {
@@ -91,10 +93,26 @@ function rootPairs(r: ParityRecord): { form: string; repl: string }[] {
     for (const f of [...forms]) {
       if (win) forms.add(f.replace(/\\/g, "/")).add(f.replace(/\//g, "\\"));
     }
+    const put = (form: string, to: string): void => {
+      if (seen.has(form)) return;
+      seen.add(form);
+      pairs.push({ form, repl: to });
+    };
     for (const f of forms) {
-      if (seen.has(f)) continue;
-      seen.add(f);
-      pairs.push({ form: f, repl: win && !f.includes("\\") ? repl.replace(/\\/g, "/") : repl });
+      const to = win && !f.includes("\\") ? repl.replace(/\\/g, "/") : repl;
+      put(f, to);
+      // URL spellings: percent-encoded (path and component, either hex case) and `file://`.
+      const enc = encodeURI(f);
+      if (enc !== f) put(enc, to);
+      const comp = encodeURIComponent(f);
+      if (comp !== f) {
+        put(comp, encodeURIComponent(to));
+        put(comp.replace(/%[0-9A-F]{2}/g, (m) => m.toLowerCase()), encodeURIComponent(to));
+      }
+      const slash = f.replace(/\\/g, "/");
+      const lead = slash.startsWith("/") ? "" : "/";
+      put(`file://${lead}${slash}`, `file://${lead}${to.replace(/\\/g, "/")}`);
+      if (enc !== f) put(`file://${lead}${encodeURI(slash)}`, `file://${lead}${to.replace(/\\/g, "/")}`);
     }
   };
   add(r.roots.repoTop, "REPO");
@@ -165,18 +183,44 @@ export function rewriteRecord(record: ParityRecord, ctx: RewriteContext): Rewrit
     Object.fromEntries(Object.entries(record).map(([k, v]) => [k, KEEP.has(k) ? v : mapStrings(v, f)])) as unknown as ParityRecord;
   const r1 = top((s) => replaceRoots(s, pairs));
   const names = privateStrings(record, r1, ctx.hostname);
-  const edge = (alts: string[]): RegExp => new RegExp(`(?<!${NAME_CHAR})(?:${alts.map(escRe).join("|")})(?!${NAME_CHAR})`, "gu");
+  const ci = winRecord(record);
+  const lc = (x: string): string => (ci ? x.toLowerCase() : x);
+  const flags = ci ? "giu" : "gu";
+  const edge = (alts: string[], chars: string = NAME_CHAR): RegExp => new RegExp(`(?<!${chars})(?:${alts.map(escRe).join("|")})(?!${chars})`, flags);
+  // Pi names a session folder after the working directory with every separator turned into "-" (`--Users-<user>-Documents-git-<repo>--`,
+  // `C--Users-...` on Windows): inside such a token "-" separates names, so user, host and repository names are cut out there.
+  const SESSION_TOKEN = /(?<![\p{L}\p{N}_-])(?:[A-Za-z]--|--)[\p{L}\p{N}_.~-]*?--(?![\p{L}\p{N}_-])/gu;
+  const HYPHEN_OK = "[\\p{L}\\p{N}_]";
+  const pathKind = (k: Kind | undefined): boolean => k === "user" || k === "host" || k === "repo";
   const strings = allStrings(r1);
+  const tokens = strings.flatMap((s) => s.match(SESSION_TOKEN) ?? []);
   for (const [name, kind] of [...names]) {
     if (name.length >= SHORT) continue;
     names.delete(name);
-    const re = new RegExp(edge([name]).source, "u");
-    if (strings.some((s) => re.test(s))) return { ok: false, reason: "short-name", kind };
+    const re = new RegExp(edge([name]).source, ci ? "iu" : "u");
+    const reTok = new RegExp(edge([name], HYPHEN_OK).source, ci ? "iu" : "u");
+    if (strings.some((s) => re.test(s)) || (pathKind(kind) && tokens.some((t) => reTok.test(t)))) return { ok: false, reason: "short-name", kind };
   }
   if (names.size === 0) return { ok: true, record: r1 };
-  const sorted = [...names.keys()].sort((a, b) => b.length - a.length);
-  const re = edge(sorted);
-  const swap = (s: string): string => s.replace(re, (m) => pseudonym(ctx.key, names.get(m) ?? "repo", m));
+  // Every spelling of a name (plain, percent-encoded) -> the name; a match is answered with the name's made-up name.
+  const table = new Map<string, string>();
+  for (const n of names.keys()) {
+    table.set(lc(n), n);
+    const enc = encodeURIComponent(n);
+    if (enc !== n) table.set(lc(enc), n);
+  }
+  const forms = [...table.keys()].sort((a, b) => b.length - a.length);
+  const re = edge(forms);
+  const pathForms = forms.filter((f) => pathKind(names.get(table.get(f)!)));
+  const reTok = pathForms.length > 0 ? edge(pathForms, HYPHEN_OK) : undefined;
+  const pseudo = (m: string): string => {
+    const orig = table.get(lc(m)) ?? m;
+    return pseudonym(ctx.key, names.get(orig) ?? "repo", orig);
+  };
+  const swap = (s: string): string => {
+    const t = reTok ? s.replace(SESSION_TOKEN, (tok) => tok.replace(reTok, pseudo)) : s;
+    return t.replace(re, pseudo);
+  };
   return { ok: true, record: top((s) => swap(replaceRoots(s, pairs))) };
 }
 

@@ -1760,10 +1760,14 @@ class ReplayRec(Rec):
         self.sandbox_tmp = manifest.get("sandboxTmp") or os.environ.get("TMPDIR") or os.environ.get("TEMP") or os.environ.get("TMP") or None
         self.record_created = [p for p in manifest.get("recordCreated") or [] if isinstance(p, str)]
         self.volatile = []
+        self.bad_volatile = None
         import re
         for v in manifest.get("volatile") or []:
             fl = re.IGNORECASE if "i" in (v.get("flags") or "") else 0
-            self.volatile.append((v["name"], re.compile(v["pattern"], fl)))
+            try:
+                self.volatile.append((v["name"], re.compile(v["pattern"], fl)))
+            except re.error:
+                self.bad_volatile = self.bad_volatile or str(v.get("name"))[:80]
         self.calls = 0
         self.diverged = None
         self.skip_reason = None
@@ -1999,9 +2003,10 @@ _START_EVENTS = {"subprocess.Popen", "os.system", "os.exec", "os.spawn", "os.pos
 _WRITE_EVENTS = {
     "os.remove": ((0,), (1,)), "os.rename": ((0, 1), (2, 3)), "os.mkdir": ((0,), (2,)), "os.rmdir": ((0,), (1,)), "shutil.rmtree": ((0,), (1,)),
     "shutil.copyfile": ((1,), ()), "shutil.move": ((0, 1), ()), "os.truncate": ((0,), ()), "os.symlink": ((1,), (2,)), "os.link": ((0, 1), (2, 3)),
-    "os.chmod": ((0,), (2,)), "os.utime": ((0,), (3,)), "os.chown": ((0,), (3,)), "os.mkfifo": ((0,), ()), "os.mknod": ((0,), ()),
-    "os.setxattr": ((0,), ()), "os.removexattr": ((0,), ()),
+    "os.chmod": ((0,), (2,)), "os.utime": ((0,), (3,)), "os.chown": ((0,), (3,)),
 }
+# these raise no audit event: _install_replay_audit wraps them with the same outside-the-sandbox check
+_WRAPPED_WRITES = ("mkfifo", "mknod", "setxattr", "removexattr")
 
 
 def _install_replay_audit(rec, allowed, exact):
@@ -2025,7 +2030,7 @@ def _install_replay_audit(rec, allowed, exact):
         raise PermissionError(errno.EACCES, "parity replay refused " + event)
 
     def hook(event, a):
-        if event in _START_EVENTS or event in _NET_EVENTS:
+        if event in _START_EVENTS or event in _NET_EVENTS or event.startswith("ctypes."):  # ctypes: native code could do anything
             refuse(event)
         if event == "os.kill" or event == "os.killpg":
             if os.name == "nt" or (len(a) > 1 and a[1] != 0):  # on Windows every signal value ends the process, 0 included
@@ -2081,6 +2086,35 @@ def _install_replay_audit(rec, allowed, exact):
             refuse("os.open", "dir_fd " + str(path))
         return orig_open(path, flags, mode, dir_fd=dir_fd)
     os.open = guarded_open
+
+    def wrap_write(name):
+        orig_fn = getattr(os, name, None)
+        if orig_fn is None:
+            return
+
+        def wrapped(path, *args, **kw):
+            try:
+                ok = inside(path)
+                if ok and kw.get("dir_fd") is not None and not os.path.isabs(os.fsdecode(path)):
+                    ok = False
+            except BaseException:
+                ok = False
+            if not ok:
+                refuse("os." + name, str(path))
+            return orig_fn(path, *args, **kw)
+        setattr(os, name, wrapped)
+    for name in _WRAPPED_WRITES:
+        wrap_write(name)
+
+    # no process of the multiprocessing module starts (the spawn and forkserver methods use no subprocess.Popen)
+    try:
+        import multiprocessing.process as mp_process
+
+        def mp_start(self, *args, **kw):
+            refuse("multiprocessing.Process.start")
+        mp_process.BaseProcess.start = mp_start
+    except ImportError:
+        pass
 
     import shutil
     orig = shutil.rmtree
@@ -2218,6 +2252,16 @@ def write_observed(rec, record, out):
     write_atomic(os.path.join(out, "observed.json"), json.dumps(record, sort_keys=True, separators=(",", ":")).encode("utf-8"))
 
 
+def _guard_fault(out, e):
+    """The replay guard (audit hook or child stubs) could not be installed: the script does not run. A skipped result, a non-zero exit."""
+    sys.stderr.write("parity_hook: replay: guard fault: %s\n" % type(e).__name__)
+    try:
+        write_atomic(os.path.join(out, "observed.json"), b'{"outcome":"skipped","reason":"guard-fault"}')
+    except BaseException:  # noqa: BLE001
+        pass
+    return 3
+
+
 def replay_main(argv):
     import json
     try:
@@ -2241,11 +2285,20 @@ def replay_main(argv):
             c = os.path.abspath(p["cover"])
             exact = {os.path.realpath(c), os.path.realpath(c + ".tmp%d" % os.getpid())}
         _install_replay_audit(rec, allowed, exact)  # first: nothing below runs before the guard stands
+    except BaseException as e:  # noqa: BLE001
+        return _guard_fault(out, e)
+    try:
         if p["cover"]:
             cover = _Cover(p["cover"])
         set_direct_run_state(script, args)
         _shift_clock(epoch_ms)
+    except BaseException as e:  # noqa: BLE001
+        rec.fault(e)
+    try:
         _install_replay_children(rec)
+    except BaseException as e:  # noqa: BLE001
+        return _guard_fault(out, e)
+    try:
         rec.active = True
         rec.guarded(install_streams, rec)
         sys.addaudithook(_record_audit(rec))
@@ -2274,7 +2327,11 @@ def replay_main(argv):
             record["denied"] = rec.denied
         if os.environ.get("PI_CODING_AGENT_DIR"):
             record["roots"]["agentDir"] = os.environ["PI_CODING_AGENT_DIR"]
-        if rec.skip_reason or rec.off:
+        if rec.bad_volatile:
+            record["outcome"] = "skipped"
+            record["reason"] = "bad-volatile"
+            record["badVolatile"] = rec.bad_volatile
+        elif rec.skip_reason or rec.off:
             record["outcome"] = "skipped"
             record["reason"] = rec.skip_reason or "hook-fault"
             if rec.off and rec.fault_info:

@@ -36,9 +36,14 @@ export const PORTS: Record<string, PortEntry> = {};
  */
 export async function loadInjectedPorts(env: Record<string, string | undefined> = process.env): Promise<void> {
   const file = env.PI_FOREMAN_PARITY_PORTS;
-  if (!file) return;
+  if (!file || !testSeamsOn(env)) return;
   const mod = (await import(pathToFileURL(path.resolve(file)).href)) as { default?: Record<string, PortEntry> };
   Object.assign(PORTS, mod.default ?? {});
+}
+
+/** The env seams (`PI_FOREMAN_PARITY_PORTS`, `PI_FOREMAN_PARITY_SCRIPTS_DIR`) load code, so they work only under a test run: `node --test` sets NODE_TEST_CONTEXT, a harness may set PI_FOREMAN_TEST=1. */
+export function testSeamsOn(env: Record<string, string | undefined> = process.env): boolean {
+  return Boolean(env.NODE_TEST_CONTEXT) || env.PI_FOREMAN_TEST === "1";
 }
 
 export function portOf(module: string): PortEntry | undefined {
@@ -101,6 +106,8 @@ export interface ModuleData {
   volatile: VolatileField[];
   /** The manifest form of `volatile` for the hook (`name`, `pattern`, `flags`). */
   volatileSpec: { name: string; pattern: string; flags: string }[];
+  /** Field names of volatile patterns JavaScript cannot compile: a record of the module is skipped (`bad-volatile`), never judged. */
+  badVolatile: string[];
   rules: ExplainRule[];
   /** Extra paths to snapshot (read, not yet used by the worker). */
   roots: string[];
@@ -125,6 +132,7 @@ export function moduleData(module: string, dir: string = PARITY_DATA_DIR): Modul
   const base = path.join(dir, module);
   const volatile: VolatileField[] = [];
   const volatileSpec: ModuleData["volatileSpec"] = [];
+  const badVolatile: string[] = [];
   const v = readJson(path.join(base, "parity-volatile.json"));
   for (const x of Array.isArray(v) ? v : []) {
     if (typeof x !== "object" || x === null) continue;
@@ -135,7 +143,7 @@ export function moduleData(module: string, dir: string = PARITY_DATA_DIR): Modul
       volatile.push({ name: o.field, pattern: new RegExp(o.pattern, flags), reason: typeof o.reason === "string" ? o.reason : "" });
       volatileSpec.push({ name: o.field, pattern: o.pattern, flags });
     } catch {
-      // an invalid pattern is skipped
+      badVolatile.push(o.field);
     }
   }
   const rules: ExplainRule[] = [];
@@ -156,5 +164,5 @@ export function moduleData(module: string, dir: string = PARITY_DATA_DIR): Modul
     }
   }
   const r = readJson(path.join(base, "parity-roots.json"));
-  return { volatile, volatileSpec, rules, roots: Array.isArray(r) ? r.filter((p): p is string => typeof p === "string") : [] };
+  return { volatile, volatileSpec, badVolatile, rules, roots: Array.isArray(r) ? r.filter((p): p is string => typeof p === "string") : [] };
 }

@@ -218,6 +218,8 @@ describe("queue and worker loop", () => {
     const w = world();
     const sh = shadowDir(w.pdir);
     fs.mkdirSync(path.join(sh, "tmp", "deadtoken", "x"), { recursive: true });
+    const old = new Date(Date.now() - 11 * 60_000); // the sweep removes only folders older than 10 minutes
+    fs.utimesSync(path.join(sh, "tmp", "deadtoken"), old, old);
     let token = "";
     await runWorker({ agentDir: w.agent, now: () => NOW, idleMs: 20, pollMs: 5, lowPriority: false, onLock: (l) => (token = l.token) });
     assert.equal(fs.existsSync(path.join(sh, "tmp", "deadtoken")), false);
