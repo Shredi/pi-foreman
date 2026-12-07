@@ -59,9 +59,10 @@ notice names `sessions.machines.<machine>.foremanArgv`.
 ## Data
 
 `foreman radar --json` and, for each agent terminal, `hc get <terminal> --json` (child records of `pi-subagents`; argv only, a failure
-is ignored), every 3 s for this computer and every 15 s per remote space (`exec` with `on` set to the space's machine). A poll
-that has not come back after 45 s is dropped and started again, and a radar `exec` is given up after 35 s. A failed or garbled
-read keeps the last good data for up to 5 polls; if a machine then still has no `foreman`, exits non-zero or prints bad JSON, the space shows one dim line "No foreman radar on
+is ignored), every 3 s for this computer and every 15 s per remote space (`exec` with `on` set to the space's machine). The mod keeps at most 2 of its
+execs in flight per remote machine (the radar read first, `hc get` calls one slot at most, a PR or watch poll one slot); the rest wait in a queue of
+the mod. A poll whose `exec` has not settled is never issued again, and the watchdogs (35 s for radar) count from the moment the exec starts, not from the queue. A failed or garbled
+read keeps the last good data of a remote machine (marked stale after 3 minutes); if a machine still has no `foreman`, exits non-zero or prints bad JSON, the space shows one dim line "No foreman radar on
 <machine> (set props.foreman)" and the mod retries every 30 s. The mod runs `foreman radar --json`, `foreman prs poll --json`, `hc get` and the opener; it never writes a file, and `foreman prs poll` fetches.
 
 `foreman prs poll --json` (the PR tracker) runs per machine 30 s after its previous run ended and is given up after 20 min. It polls the

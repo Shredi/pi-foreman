@@ -42,7 +42,7 @@ test("50 remote terminals, 10 s exec start, 45 min: radar, PR poll and watch pol
   m.radar.set("local", { ok: true, tree: [], nodes: [], openPrs: [], tried: Date.now() });
   m.localMachines = {};
   let inflight = 0, peak = 0, hcIn = 0, hcPeak = 0;
-  const starts = { radar: [], prs: [], watch: [] };
+  const starts = { radar: [], prs: [], watch: [], get: [] };
   world.execFn = async (cmd, args, opts) => {
     if (opts?.on !== "box") return { code: 0, stdout: "" };
     const kind = args.includes("radar") ? "radar" : args.includes("prs") ? "prs" : args.includes("watch") ? "watch" : args[0] === "get" ? "get" : "other";
@@ -76,8 +76,8 @@ test("50 remote terminals, 10 s exec start, 45 min: radar, PR poll and watch pol
   assert.ok(gap(starts.watch) <= 60_000, `watch gap ${gap(starts.watch)}`);
   assert.ok(gap(starts.radar) <= 60_000, `radar gap ${gap(starts.radar)}`);
   assert.ok(peak <= 2, `peak in flight ${peak}`);
+  assert.ok(starts.get.length > 0, "hc gets ran");
   assert.ok(hcPeak <= 1, `hc gets in flight ${hcPeak}`);
-  assert.ok(starts.get?.length !== 0);
   assert.equal(dup, 0, "a poll is never queued while an earlier copy of it is unsettled");
   assert.equal(world.notices.filter((n) => /timed out/.test(n.title)).length, 0);
   Date.now = REAL_NOW; world.execFn = undefined; world.platform = undefined; world.spaces = []; world.notices = []; world.execCalls = [];
