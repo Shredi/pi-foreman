@@ -38,6 +38,9 @@ const OPEN_PR_FOLD_AT = 15; // with more Open PRs than this, the groups without 
 const OPEN_PR_GROUP_LINES = 8; // a group open for a failing check or a conflict draws this many lines, then "+N more"
 const LEGEND_LEAVE_MS = 1000; // the legend's content is dropped this long after the pointer left the "?"
 // exec `timeout` (ms) per job; the Promise.race watchdogs stay as the backstop for an app that ignores the option (Herdr app 0.1.13)
+const P_RADAR = 0; // queue priorities of a remote exec: lower starts first
+const P_HC = 1;
+const P_OTHER = 2;
 const T_RADAR = 30000;
 const T_PRS = 600000; // the cap of exec
 const T_WATCH = 300000; // above the worst `watch poll` run (120 s budget + one 120 s source)
@@ -303,9 +306,9 @@ export default class ForemanAgents extends View {
   }
 
   // Runs foreman on a machine with the argv foremanArgvFor gives: argv[0] is the program, the rest comes before `args`.
-  execForeman(machine, args, options, timeout, onStart) {
+  execForeman(machine, args, options, timeout, onStart, prio) {
     const argv = foremanArgvFor(this.foremanProp, machine, this.localMachines);
-    return this.execT(argv[0], [...argv.slice(1), ...args], options, timeout, onStart);
+    return this.execT(argv[0], [...argv.slice(1), ...args], options, timeout, onStart, prio);
   }
 
   // A remote machine without a `foreman` prop entry waits for the first try of the local radar (it may list the machine's argv).
@@ -317,21 +320,22 @@ export default class ForemanAgents extends View {
   // without it and this copy stops passing it; every other rejection (no binary, a run stopped by the timeout) goes to the caller.
   // A remote exec (`on` a machine) first waits for a slot of its machine (see gate); `onStart` runs when it gets one. Local execs and
   // the URL opener never wait.
-  execT(command, args, options, timeout, onStart) {
+  execT(command, args, options, timeout, onStart, prio = P_OTHER) {
     const machine = typeof options?.on === "string" && options.on ? options.on : null;
     if (!machine || this.sample) { onStart?.(); return this.execRaw(command, args, options, timeout); }
-    return this.gate(machine, timeout, onStart, () => this.execRaw(command, args, options, timeout));
+    return this.gate(machine, timeout, onStart, prio, () => this.execRaw(command, args, options, timeout));
   }
 
-  // Per-machine cap of REMOTE_CAP execs in flight. A waiting exec starts when one settles: shorter timeouts first (radar before hc get,
-  // hc get before a prs poll), then in order; a long one (prs, watch) only when no other long one runs on that machine.
-  gate(machine, timeout, onStart, go) {
+  // Per-machine cap of REMOTE_CAP execs in flight. A waiting exec starts when one settles: by its explicit priority (P_RADAR, then
+  // P_HC, then P_OTHER), in order within one priority, so the radar waits for one exec at most however many hc gets are queued;
+  // a long one (prs, watch) only when no other long one runs on that machine.
+  gate(machine, timeout, onStart, prio, go) {
     this.gates ??= new Map();
     let g = this.gates.get(machine);
     if (!g) { g = { active: 0, long: 0, wait: [] }; this.gates.set(machine, g); }
     const long = typeof timeout === "number" && timeout > LONG_EXEC_MS;
     return new Promise((resolve, reject) => {
-      g.wait.push({ timeout: typeof timeout === "number" ? timeout : Infinity, long, run: () => {
+      g.wait.push({ prio, long, run: () => {
         g.active++; if (long) g.long++;
         try { onStart?.(); } catch { /* a watchdog hook must not break the queue */ }
         let p;
@@ -345,7 +349,7 @@ export default class ForemanAgents extends View {
   drain(g) {
     while (g.active < REMOTE_CAP) {
       let best = -1;
-      g.wait.forEach((w, i) => { if ((!w.long || g.long === 0) && (best < 0 || w.timeout < g.wait[best].timeout)) best = i; });
+      g.wait.forEach((w, i) => { if ((!w.long || g.long === 0) && (best < 0 || w.prio < g.wait[best].prio)) best = i; });
       if (best < 0) return;
       g.wait.splice(best, 1)[0].run();
     }
@@ -421,7 +425,7 @@ export default class ForemanAgents extends View {
           // The watchdog starts when the exec leaves the mod's queue; the key stays busy until the exec settles.
           let started;
           const startedP = new Promise((r) => { started = r; });
-          const p = this.execForeman(machine, ["radar", "--json"], { on: machine }, T_RADAR, started);
+          const p = this.execForeman(machine, ["radar", "--json"], { on: machine }, T_RADAR, started, P_RADAR);
           execDone = p.then(() => {}, () => {});
           const r = await Promise.race([
             p,
@@ -775,7 +779,7 @@ export default class ForemanAgents extends View {
         let attach = "";
         let good = false;
         try {
-          const r = await this.execT(radarBinary(this.hcProp, machine, "hc"), ["get", addr.slice(cut + 1), "--json"], { on: machine }, machine ? T_HC_REMOTE : T_HC_LOCAL);
+          const r = await this.execT(radarBinary(this.hcProp, machine, "hc"), ["get", addr.slice(cut + 1), "--json"], { on: machine }, machine ? T_HC_REMOTE : T_HC_LOCAL, undefined, P_HC);
           if (r.code === 0) { recs = parseRecords(r.stdout); attach = parseAttachTarget(r.stdout); good = true; }
         } catch { /* no hc here: no records */ }
         // A failed or timed-out read of a remote terminal keeps its last good records, marked stale (`stale: true`).
