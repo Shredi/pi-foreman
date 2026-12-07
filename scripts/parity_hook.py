@@ -47,6 +47,13 @@ def apply_test_caps(spec):
                 TOTAL_CAP = int(v)
 
 
+def apply_test_time_limit(spec):
+    """Test only (same guard as apply_test_caps): a whole number of milliseconds replaces the per-call time budget, so a slow runner cannot drop a record a test needs."""
+    global TIME_LIMIT_S
+    if spec.isdigit() and int(spec) > 0:
+        TIME_LIMIT_S = int(spec) / 1000.0
+
+
 # ---- masking (port of trace.ts redactWith and safe_ops.py TOKEN_RX / REDACT) ----
 # JS `\s` (also NBSP, U+FEFF and the other Unicode spaces); the trace.ts rules compile with re.ASCII, so `\s` is written out.
 _WS = r"\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
@@ -642,6 +649,7 @@ class Rec:
         self.sleep_ms = 0
         if self.test_agent:
             apply_test_caps(os.environ.get("PI_FOREMAN_PARITY_TEST_CAPS") or "")
+            apply_test_time_limit(os.environ.get("PI_FOREMAN_PARITY_TEST_TIME_MS") or "")
             try:
                 self.sleep_ms = int(os.environ.get("PI_FOREMAN_PARITY_TEST_SLEEP_MS") or 0)
             except ValueError:

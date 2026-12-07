@@ -42,7 +42,7 @@ test("recording adds at most max(30 ms, 60 % of a plain call) (median) to a guar
   fs.mkdirSync(parityDir(on), { recursive: true, mode: 0o700 });
   fs.writeFileSync(path.join(parityDir(on), "record.on"), "until=2999-01-01\n");
   const plain = await median(off, baseEnv(off));
-  const hooked = await median(on, baseEnv(on));
+  const hooked = await median(on, { ...baseEnv(on), PI_FOREMAN_PARITY_TEST_TIME_MS: "600000" });
   const records = fs.existsSync(path.join(parityDir(on), "corpus")) ? (fs.readdirSync(path.join(parityDir(on), "corpus"), { recursive: true }) as string[]).filter((f) => String(f).endsWith(".json")) : [];
   assert.ok(records.length > 0, "a record was written");
   assert.equal(fs.existsSync(path.join(parityDir(on), "hook-errors.log")), false);

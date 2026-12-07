@@ -29,6 +29,7 @@ class Base(unittest.TestCase):
         self.work.mkdir()
         self.env = {k: v for k, v in os.environ.items() if not k.startswith(("PI_", "PYTHON"))}
         self.env["PI_FOREMAN_TEST_AGENT_DIR"] = str(self.agent)
+        self.env["PI_FOREMAN_PARITY_TEST_TIME_MS"] = "600000"  # a record must not depend on runner speed; the budget tests drop it
 
     def script(self, name, src, sub=""):
         d = self.work / sub if sub else self.work
@@ -445,6 +446,10 @@ class Caps(Base):
 
 
 class Failure(Base):
+    def setUp(self):
+        super().setUp()
+        del self.env["PI_FOREMAN_PARITY_TEST_TIME_MS"]
+
     def check_fault(self, kind):
         self.on()
         p = self.script("s.py", "import sys\nopen('made.txt','w').write('x')\nprint('out')\nprint('err', file=sys.stderr)\nsys.exit(4)\n")
@@ -501,6 +506,42 @@ class Failure(Base):
         p = self.script("s.py", "print('ok')\n")
         env = {k: v for k, v in self.env.items() if k != "PI_FOREMAN_TEST_AGENT_DIR"}
         env.update(PI_FOREMAN_PARITY_TEST_SLEEP_MS="300", PI_FOREMAN_PARITY_TEST_FAULT="audit")
+        self.assertEqual(self.hooked(p, env=env).stdout, "ok\n")
+        self.assertEqual(self.errors(), [])
+
+
+class TimeOverride(Base):
+    """PI_FOREMAN_PARITY_TEST_TIME_MS replaces the 200 ms budget (test agent dir only); the production default stays 200 ms."""
+
+    def run_slow(self, **extra):
+        self.on()
+        p = self.script("s.py", "print('ok')\n")
+        env = dict(self.env, PI_FOREMAN_PARITY_TEST_SLEEP_MS="300", **extra)
+        r = self.hooked(p, env=env)
+        self.assertEqual((r.returncode, r.stdout), (0, "ok\n"))
+
+    def test_larger_budget_keeps_the_record_of_a_slow_call(self):
+        self.run_slow(PI_FOREMAN_PARITY_TEST_TIME_MS="600000")
+        self.assertEqual(self.errors(), [])
+        self.assertEqual(len(self.records()), 1)
+
+    def test_default_budget_is_200_ms_without_the_override(self):
+        del self.env["PI_FOREMAN_PARITY_TEST_TIME_MS"]
+        self.run_slow()
+        self.assertEqual(len(self.errors()), 1)
+        self.assertIn("200 ms", str(self.errors()))
+        self.assertEqual(self.records(), [])
+
+    def test_smaller_budget_is_honoured(self):
+        self.run_slow(PI_FOREMAN_PARITY_TEST_TIME_MS="50")
+        self.assertIn("50 ms", str(self.errors()))
+        self.assertEqual(self.records(), [])
+
+    def test_override_ignored_outside_test_agent_dir(self):
+        self.on()
+        p = self.script("s.py", "print('ok')\n")
+        env = {k: v for k, v in self.env.items() if k != "PI_FOREMAN_TEST_AGENT_DIR"}
+        env.update(PI_FOREMAN_PARITY_TEST_TIME_MS="600000", PI_FOREMAN_PARITY_TEST_SLEEP_MS="300")
         self.assertEqual(self.hooked(p, env=env).stdout, "ok\n")
         self.assertEqual(self.errors(), [])
 
@@ -649,6 +690,7 @@ class Replay(Base):
         self.work.mkdir()
         self.env = {k: v for k, v in os.environ.items() if not k.startswith(("PI_", "PYTHON"))}
         self.env["PI_FOREMAN_TEST_AGENT_DIR"] = str(self.agent)
+        self.env["PI_FOREMAN_PARITY_TEST_TIME_MS"] = "600000"  # a record must not depend on runner speed; the budget tests drop it
         self.pkg = self.work / "pkg"
         self.pkg.mkdir()
         self.sbx = self.work / "sbx"
