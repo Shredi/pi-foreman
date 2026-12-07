@@ -26,8 +26,9 @@ export function unloadableSkillsNamed(task: string, available: readonly string[]
   return [...found];
 }
 
-/** The hint for skills the task names: the suggested `skill` list is the role's own catalog names plus the named ones, since a `skill` key replaces the role's skills for that launch. */
-export const skillHintLine = (role: string, names: string[], catalog: string[]): string => {
-  const list = [...new Set([...catalog, ...names])];
+/** The hint for skills the task names: the suggested `skill` list is the role's catalog names, the skills already in the launch's `skill` key and the named ones (deduplicated case-insensitively, order kept), since a `skill` key replaces the role's skills for that launch. */
+export const skillHintLine = (role: string, names: string[], catalog: string[], launchKey: string[]): string => {
+  const seen = new Set<string>();
+  const list = [...catalog, ...launchKey, ...names].filter((n) => !seen.has(n.toLowerCase()) && seen.add(n.toLowerCase()));
   return `pi-foreman: the task names skill ${names.join(", ")} but the ${role} child cannot load it (roles.${role}.skills does not list it and the launch has no skill key for it); pass skill: [${list.map((n) => JSON.stringify(n)).join(", ")}] as a top-level key of the subagent call, beside agent and task, never inside options. skill replaces the role's skills for that launch${catalog.length > 0 ? ", so the list keeps the role's own skills" : ""}. The launch goes on.`;
 };

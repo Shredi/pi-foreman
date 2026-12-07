@@ -23,16 +23,24 @@ test("launchSkillKeys reads a string or a list", () => {
   assert.deepEqual(launchSkillKeys({}), []);
 });
 
+const suggested = (line: string): string => /pass skill: (\[[^\]]*\]) as a top-level key/.exec(line)?.[1] ?? "";
+
 test("the hint line names skill as a top-level key beside agent and task, never inside options", () => {
-  const line = skillHintLine("builder", ["zebra-quartz"], []);
-  assert.match(line, /pass skill: \["zebra-quartz"\] as a top-level key of the subagent call, beside agent and task/);
+  const line = skillHintLine("builder", ["zebra-quartz"], [], []);
+  assert.equal(suggested(line), '["zebra-quartz"]');
+  assert.match(line, /as a top-level key of the subagent call, beside agent and task/);
   assert.match(line, /never inside options/);
 });
 
 test("the hint line lists the role's own skills too, since skill replaces them for the launch", () => {
-  const line = skillHintLine("reviewer", ["zebra-quartz"], ["security-review", "finding-logic-bugs"]);
-  assert.match(line, /pass skill: \["security-review", "finding-logic-bugs", "zebra-quartz"\]/);
+  const line = skillHintLine("reviewer", ["zebra-quartz"], ["security-review", "finding-logic-bugs"], []);
+  assert.equal(suggested(line), '["security-review", "finding-logic-bugs", "zebra-quartz"]');
   assert.match(line, /replaces the role's skills/);
+});
+
+test("the hint line keeps the launch's own skill key: catalog, launch key, named, deduplicated case-insensitively", () => {
+  const line = skillHintLine("reviewer", ["zebra-quartz", "Security-Review"], ["security-review"], ["Own-Skill", "SECURITY-REVIEW", "zebra-quartz"]);
+  assert.equal(suggested(line), '["security-review", "Own-Skill", "zebra-quartz"]');
 });
 
 async function launchText(t: Parameters<typeof r11Rig>[0], name: string, extra: Record<string, unknown>): Promise<{ blocked: boolean; text: string; input: Record<string, unknown> }> {
@@ -50,7 +58,7 @@ test("a task naming a skill the child cannot load: hint, launch not blocked", as
   const out = await launchText(t, "probe-skill-alpha", {});
   assert.equal(out.blocked, false);
   assert.match(out.text, /the task names skill probe-skill-alpha/);
-  assert.match(out.text, /pass skill: \[[^\]]*\\"probe-skill-alpha\\"\]/);
+  assert.match(out.text, /pass skill: \[\\"security-review\\", \\"finding-logic-bugs\\", \\"probe-skill-alpha\\"\]/);
   assert.match(out.text, /as a top-level key of the subagent call/);
 });
 
