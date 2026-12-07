@@ -138,8 +138,6 @@ export class Share {
         c.reply = { outcome: e.outcome, text: e.text ?? "", planVersion: e.planVersion ?? 0, at: e.at };
         c.lastSeq = e.seq;
       }
-    } else if (e.kind === "pin-changed") {
-      this.rec.pinFails = 0;
     } else if (e.kind === "comments-closed") {
       this.commentsOpen = false;
       this.rec.commentsOpen = false;

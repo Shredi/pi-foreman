@@ -92,3 +92,16 @@ test("sweep deletes the files of a share closed 7 days ago, not younger ones and
   assert.equal(fs.existsSync(st.recordFile(young.rec.shareId)), true);
   assert.equal(fs.existsSync(st.recordFile(open.rec.shareId)), true);
 });
+
+test("wrong-PIN count after a PIN change survives a reload (D11)", () => {
+  const st = new ShareStore(tmp);
+  const s = st.create(rec(newShareId()));
+  s.rec.pin = newPin();
+  st.append(s, "pin-changed");
+  st.saveRecord(s);
+  s.rec.pinFails = 20;
+  st.saveRecord(s);
+  const st2 = new ShareStore(tmp);
+  st2.load();
+  assert.equal(st2.get(s.rec.shareId)!.rec.pinFails, 20);
+});

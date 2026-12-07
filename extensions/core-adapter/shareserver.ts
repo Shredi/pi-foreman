@@ -964,6 +964,7 @@ export class ShareServer {
           // pin
           const pin = newPin();
           s.rec.pin = pin;
+          s.rec.pinFails = 0; // a live PIN change unlocks; a rebuild keeps the persisted count
           this.store.append(s, "pin-changed");
           this.store.saveRecord(s);
           this.dropTokens(s.rec.shareId);
