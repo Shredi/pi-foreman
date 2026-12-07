@@ -564,11 +564,18 @@ class Round33Tests(Fixture):
         top = live("s-d", "d", "fm-d", hb=5)
         self.assertNotIn("dots", self.only_root(top))   # an older live file without the field
         good = [{"n": 17, "state": "fail", "label": "#17", "src": "pr"},
-                {"n": None, "state": "ok", "label": "deploy", "src": "ext", "extra": 1}]
+                {"n": 18, "state": "ok", "label": "#18", "src": "pr", "extra": 1}]
         top["dots"] = good
         self.assertEqual(self.only_root(top)["dots"], [dict(good[0]), {k: v for k, v in good[1].items() if k != "extra"}])
         top["dots"] = []
         self.assertNotIn("dots", self.only_root(top))
+
+    def test_a_dot_of_the_retired_external_status_is_dropped(self):
+        top = live("s-d", "d", "fm-d", hb=5)
+        top["dots"] = [{"n": None, "state": "ok", "label": "deploy", "src": "ext"}]
+        self.assertNotIn("dots", self.only_root(top))
+        top["dots"].append({"n": 3, "state": "ok", "label": "#3", "src": "pr"})
+        self.assertEqual(self.only_root(top)["dots"], [{"n": 3, "state": "ok", "label": "#3", "src": "pr"}])
 
     def test_bad_dots_are_dropped_and_labels_cut(self):
         top = live("s-d", "d", "fm-d", hb=5)
@@ -579,8 +586,8 @@ class Round33Tests(Fixture):
                        {"n": 1, "state": "ok", "label": 5, "src": "pr"},
                        {"n": 1, "state": "ok", "label": "a", "src": "other"},
                        {"n": 1, "state": "ok", "label": "a"}, "junk", None,
-                       {"n": None, "state": "run", "label": "y" * 40, "src": "ext"}]
-        self.assertEqual(self.only_root(top)["dots"], [{"n": None, "state": "run", "label": "y" * 20, "src": "ext"}])
+                       {"n": 2, "state": "run", "label": "y" * 40, "src": "pr"}]
+        self.assertEqual(self.only_root(top)["dots"], [{"n": 2, "state": "run", "label": "y" * 20, "src": "pr"}])
         top["dots"] = [{"n": i, "state": "ok", "label": "#%d" % i, "src": "pr"} for i in range(20)]
         self.assertEqual(len(self.only_root(top)["dots"]), 14)
 

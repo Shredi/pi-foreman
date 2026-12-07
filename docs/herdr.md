@@ -1,7 +1,7 @@
 # Herdr integration
 
 > Covers pi-foreman's Herdr integration: the Agents view and the herdr-app mod (status strip, watch window, open PRs,
-> plan panel), pane status for remote clients, the `ui.symbols` glyph sets, external status and the known limits.
+> plan panel), pane status for remote clients, the `ui.symbols` glyph sets and the known limits.
 > The old Herdr pane plugin (`fm_*` tokens, rows snippet, daemon) was removed; its rows are not documented here.
 
 The session tree, the activity lines, the status strip, the watch window, the open PRs and the plan panel are shown by the herdr-app mod; radar
@@ -89,41 +89,6 @@ Activity glyphs and the spinner frames (radar's glyph table):
 | `pr-ok` | ○ | ○ | U+F10C | `o` |
 | `pr-none` | ◌ | ◌ | U+F1DB | `.` |
 | `rule` | ─ | ─ | ─ | `-` |
-
-## External status
-
-The dots row shows items from a program you run yourself, for example a deployment or build status. Two keys under `sidebar` in `foreman.json`:
-
-| Key | Default | Meaning |
-|---|---|---|
-| `sidebar.statusCommand` | unset (off) | one command line, split like a POSIX shell (quotes and backslashes, no expansion, no shell runs) |
-| `sidebar.statusSeconds` | `60` | seconds between two runs (integer 10..3600) |
-
-```json
-{ "sidebar": { "statusCommand": "/path/to/your-status-program --short", "statusSeconds": 60 } }
-```
-
-- **Where it may be set.** User config or an overlay only. A value in the project config or the session config is ignored
-  with a warning, because the command runs a program.
-- **The program.** The first word is looked up on `PATH`, or is an absolute path. Its real path (symlinks resolved)
-  must lie outside the workspace; a `.cmd` or `.bat` file is refused. Otherwise nothing runs (the trace says `program_missing`).
-- **The run.** In the session's working directory, without a shell and in its own process group, with the environment
-  plus `PI_FOREMAN_SESSION_ID` (the session id) and `PI_FOREMAN_BRANCH` (the current branch). After 10 s the whole process
-  group is killed. Stdout is read up to 16 KB and stderr up to 4 KB; more is cut or, for stdout, rejects the output.
-  The next run starts `sidebar.statusSeconds` after the previous one ended; only one runs at a time.
-- **The output.** Exit code 0 and a JSON array of objects `{label, state}` on stdout. The first 8 items are kept. The
-  label is cut to 20 characters and stripped of control characters (and secrets the trace redaction knows). `state` is
-  one of `fail`, `run`, `ok`, `none`; any other value is `none`. Other keys are ignored. Anything that is not such an
-  array (or a non-zero exit, or a timeout) is rejected: the previous items stay for one more interval, then the row
-  loses its external items.
-- **Display data only.** The items go to the sidebar and nowhere else: they never reach the model, never become a
-  message and keep no link. The program and its output are untrusted.
-- **Trace and doctor.** Each run writes a `sidebar_status` trace event with its outcome (`ok`, `bad_output`, `failed`,
-  `timeout` or `program_missing`) and the item count, plus the first line of stderr (redacted, at most 200 characters) when the program fails; never the
-  output. `foreman doctor` shows an INFO line `sidebar status: off` or `sidebar status: on (<program>)`.
-
-The items fill the dots row in this order (see Dots). Overlay authors: see
-[overlays](overlays.md#external-sidebar-status).
 
 ## Status strip
 
@@ -646,4 +611,4 @@ Tests: `node --test "integrations/herdr-app/pi-foreman-plan/*.test.mjs"`.
 - The herdr-app mod's PR row ids are host-blind: two PRs with the same `owner/name#N` on two GitHub hosts get the same row id in the mod and can collide there. The feed and the tracker keep them apart; the mod's ids are to follow.
 - Subagent runs inside a Pi session are text on that session's row, not rows: Herdr has rows only for real panes.
   Nested sessions opened in their own panes (`foreman session open`) are rows of their own, indented under the parent.
-- The Idle 1h+ filter ([herdr-app](#idle-1h-filter)) exists only in the herdr-app mod, as Needs me does. A session whose `sidebar.statusCommand` output keeps changing counts as active and never shows as idle. A background task or subagent that ends without a notice is no event, so such a session can show as idle one hour after its last turn. A session on a machine with an older radar, and a remote child session known only from its parent's child list (a registry row), have no `idle_s` and never show.
+- The Idle 1h+ filter ([herdr-app](#idle-1h-filter)) exists only in the herdr-app mod, as Needs me does. A background task or subagent that ends without a notice is no event, so such a session can show as idle one hour after its last turn. A session on a machine with an older radar, and a remote child session known only from its parent's child list (a registry row), have no `idle_s` and never show.

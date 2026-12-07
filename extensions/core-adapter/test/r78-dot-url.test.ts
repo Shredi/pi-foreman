@@ -25,9 +25,8 @@ test("the presence dot keeps an https url and omits others", () => {
     { n: 9, state: "ok", label: "#9", src: "pr", url: "https://example.test/a b" },
     { n: 10, state: "ok", label: "#10", src: "pr", url: "javascript:1" },
     { n: 11, state: "ok", label: "#11", src: "pr" },
-    { n: null, state: "ok", label: "ext", src: "ext", url: good },
   ]);
   assert.equal(got[0].url, good);
   for (const d of got.slice(1)) assert.equal("url" in d, false);
-  assert.equal(got.length, 6);
+  assert.equal(got.length, 5);
 });

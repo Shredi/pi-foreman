@@ -75,7 +75,6 @@ Keys outside safety that the project and session layers cannot loosen either
     pages.server.port / bind / baseUrl   ignored (the listener's port, its bind address and the base URL of served links: user or overlay config only)
     tools.prPhases                   ignored (it makes the harness add a label to the PR host: user or overlay config only)
     radar.openPrs                    ignored (it makes the extension search GitHub through gh: user or overlay only)
-    sidebar.statusCommand / statusSeconds   ignored (the command runs a program: L1/L3/L2 only)
     sidebar.strip                    ignored (the usage sources run programs, the interval is the user's: L1/L3/L2 only)
     sidebar.watch                    ignored (the watch sources run programs: L1/L3/L2 only)
     childMaxThinking                 lower only (off < ... < max)
@@ -244,8 +243,6 @@ IGNORED_KEYS = [
     (("tools", "prWake"), "the wake rules for PR watches come from the user or overlay config"),
     (("tools", "prPhases"), "the PR phase rules (and the merge label the harness writes to the PR host) come from the user or overlay config"),
     (("skills", "visible"), "it hides every other skill: user or overlay config only"),
-    (("sidebar", "statusCommand"), "the sidebar status command runs a program: user or overlay config only"),
-    (("sidebar", "statusSeconds"), "the sidebar status interval comes from the user or overlay config"),
     (("pages", "server", "port"), "the page server's port comes from the user or overlay config"),
     (("pages", "server", "bind"), "the page server's bind address comes from the user or overlay config"),
     (("pages", "server", "baseUrl"), "the base URL of served page links comes from the user or overlay config"),

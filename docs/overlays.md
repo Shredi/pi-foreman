@@ -75,7 +75,6 @@ and `foreman:ready`. There is no second handshake.
 | MCP servers | Pi `mcp.json` or `registerMcpServer` from the overlay extension |
 | Events | `foreman:ready` on `pi.events` (see Handshake), `foreman:lesson` (see [Lessons](#lessons)) and `foreman:pr_head_changed` (see [Add-on API](#add-on-api)); no other `foreman:*` events are emitted |
 | Retro reports | `retro.workspaceKey` sets the workspace key written on a report row (see [retro](retro.md)). User or overlay config only. |
-| Sidebar status | `sidebar.statusCommand` and `sidebar.statusSeconds` show a program's items as extra dots on the Herdr sidebar (see [External sidebar status](#external-sidebar-status)). User or overlay config only. |
 | PR sources and wake rules | `tools.prSources` names scripts the PR tracker runs per open PR for checks and comments GitHub lacks, and `tools.prWake` picks which watch events wake the session (see [PR sources and wake rules](#pr-sources-and-wake-rules)). User or overlay config only. |
 | Ceremony, fan-out, fallback | `ceremony.*`, `fanout.max`, `providers.<p>.fallback` |
 | Host pressure limits | `resources.*` (see [resources](resources.md)); a project file may only tighten them |
@@ -153,24 +152,6 @@ An overlay can teach the PR tracker about an internal CI or a review bot without
 
 The flow stays one-way: the script and its credentials live in the overlay, and the harness only runs it. Output format, trust model, head binding and limits are in [tools](tools.md#sources); the rules that decide which events wake the session are in [tools](tools.md#wake-rules).
 
-### External sidebar status
-
-An overlay can feed the Herdr sidebar's dots row from a program it ships. Set `sidebar.statusCommand` (and optionally
-`sidebar.statusSeconds`, default 60) in the overlay config; a project or session value is ignored. The program must be on
-`PATH` or an absolute path, outside the workspace, and print a JSON array on stdout:
-
-```json
-{ "sidebar": { "statusCommand": "example-status --short", "statusSeconds": 120 } }
-```
-
-```json
-[{"label": "build", "state": "ok"}, {"label": "deploy", "state": "run"}]
-```
-
-`state` is `fail`, `run`, `ok` or `none` (anything else is `none`), the label is cut to 20 characters, at most 8 items are
-kept. The items are display data only; they never reach the model. Run, limits, trace and doctor line:
-[herdr](herdr.md#external-status).
-
 ### Usage sources
 
 An overlay can add rows to the status strip of the herdr-app Agents view ([herdr](herdr.md#status-strip)) for limits that
@@ -184,7 +165,7 @@ it only runs the program you name, in the user or overlay config (a project or s
 Each source is `sidebar.strip.quotas.sources.<name>.command` (one command line) with an optional
 `sidebar.strip.quotas.sources.<name>.seconds` (seconds between runs, at least 60, default 300).
 
-The program follows the rules of the external sidebar status: found on `PATH` or by an absolute path, outside the workspace,
+The program is found on `PATH` or by an absolute path, outside the workspace,
 no shell, its own process group, 10 s timeout, stdout up to 16 KB. It prints a JSON array on stdout and exits 0:
 
 ```json

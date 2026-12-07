@@ -425,7 +425,7 @@ test("forecast samples: spaced by period/200, a changed reset clears them, a ste
 
 const rows = (...ids: string[]): string => JSON.stringify(ids.map((id) => ({ id, label: id.toUpperCase(), used: 0.2 })));
 
-test("source: good rows run through the extstatus rules and show; the run gets program, args, cwd and the session id", { skip: win }, async (t) => {
+test("source: good rows run through the strip source rules and show; the run gets program, args, cwd and the session id", { skip: win }, async (t) => {
   const r = rig({ config: strip({ quotas: { claude: false, sources: { team: { command: "usagecmd --json 'two words'" } } } }) });
   t.after(r.done);
   r.reply.fn = () => ({ stdout: JSON.stringify([{ id: "credits-month", label: "Team credits", used: 0.41, resetsAt: iso(r.clock.now + 10 * 24 * HOUR_MS), period: "month" }]) });

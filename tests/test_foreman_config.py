@@ -247,6 +247,14 @@ class ConfigTest(unittest.TestCase):
         self.assertIn("unknown key ui.spinner", res["warnings"])
         self.assertEqual(res["config"]["ui"]["symbols"], "nerd")
 
+    def test_removed_sidebar_status_keys_are_unknown_keys(self):
+        self.l2({"sidebar": {"statusCommand": "/usr/bin/true", "statusSeconds": 30, "strip": {"enabled": False}}})
+        res = self.load()
+        self.assertEqual(res["errors"], [])
+        self.assertIn("unknown key sidebar.statusCommand", res["warnings"])
+        self.assertIn("unknown key sidebar.statusSeconds", res["warnings"])
+        self.assertIs(res["config"]["sidebar"]["strip"]["enabled"], False)
+
     def test_invalid_safety_drops_only_that_entry(self):
         self.l2({"safety": {"review": {"required": "yes"}, "git": {"protectedBranches": ["dev"]}}})
         res = self.load()
