@@ -39,13 +39,16 @@ function rig() {
 const cleanup = () => { Date.now = REAL_NOW; world.agents = []; world.spaces = []; world.execCalls = []; world.execFn = undefined; world.platform = undefined; world.notices = []; };
 const RADAR_DOC = JSON.stringify({ v: 1, now: "2026-11-21T12:00:00Z", roots: [], openPrs: [] });
 
-test("50 remote terminals, 10 s per exec start: the radar record is ok within two intervals, at most 2 execs in flight, a link opens within 2 s", async () => {
+test("50 remote terminals through pollRecords, 10 s per exec start: the radar record is ok within two intervals, at most 2 execs in flight, a link opens within 2 s", async () => {
   cleanup();
   world.platform = "linux";
   world.spaces = [{ id: 1, machine: "box" }];
   const { m, cx, advance, delay } = rig();
   m.remoteTargets = new Set(Array.from({ length: 50 }, (_, i) => `box/t${i}`));
   m.radar.set("local", { ok: true, tree: [], nodes: [], openPrs: [], tried: Date.now() });
+  // The remote radar is not due yet, so the 50 hc gets of pollRecords fill the queue first; it falls due 5 s later.
+  const t0 = Date.now();
+  m.radar.set("box", { ok: true, tree: [], nodes: [], openPrs: [], tried: t0 - 10_000, okAt: t0 - 10_000 });
   let inflight = 0;
   let peak = 0;
   world.execFn = async (cmd, args, opts) => {
@@ -55,17 +58,23 @@ test("50 remote terminals, 10 s per exec start: the radar record is ok within tw
     inflight--;
     return args.includes("radar") ? { code: 0, stdout: RADAR_DOC } : { code: 1, stdout: "" };
   };
+  const hcGets = () => world.execCalls.filter((c) => c[1]?.[0] === "get").length;
+  m.poll(cx);
+  await advance(0);
+  const queued = m.gates?.get("box")?.wait.length ?? 0;
+  assert.ok(hcGets() + queued >= 40, `hc gets issued ${hcGets()} + queued ${queued}`);
   let okAt = null;
-  const t0 = Date.now();
-  for (let s = 0; s < 31; s++) {
-    m.poll(cx);
+  for (let s = 0; s < 40; s++) {
     await advance(1000);
-    if (okAt === null && m.radar.get("box")?.ok) okAt = Date.now() - t0;
+    m.poll(cx);
+    if (okAt === null && m.radar.get("box")?.okAt > t0) okAt = Date.now() - t0;
   }
-  assert.ok(okAt !== null && okAt <= 30_000, `radar ok at ${okAt}`);
+  // Due at 5 s; two radar intervals later is 35 s.
+  assert.ok(okAt !== null && okAt <= 35_000, `radar ok at ${okAt}`);
   assert.ok(peak <= 2, `peak in flight ${peak}`);
   assert.ok(peak >= 1);
   // 10+ remote execs are queued now: a click on a link still opens at once.
+  assert.ok((m.gates.get("box").wait.length) >= 10, "remote execs still queued");
   world.execCalls.length = 0;
   m.openUrl("https://example.com/pr/1", cx);
   await advance(2000);
