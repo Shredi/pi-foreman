@@ -24,7 +24,9 @@ const REMOTE_MS = 15000;
 const RETRY_MS = 30000;
 const STUCK_MS = 45000; // a poll older than this is taken as lost
 const SHOW_EVERY_MS = 30000; // plan.json / note.json of a session are re-read this often (sooner when its version hint moves)
-const WATCHDOG_MS = 35000; // a radar exec older than this is given up
+const WATCHDOG_MS = 35000; // a radar exec running this long (from its start, not from the queue) is given up
+const REMOTE_CAP = 2; // at most this many mod-issued execs in flight per remote machine; the rest wait in the mod's queue
+const LONG_EXEC_MS = 60000; // an exec with a longer timeout (prs, watch) holds one slot at most per machine, so radar and hc get still pass
 const PRS_EVERY_MS = 30000; // `foreman prs poll` starts this long after its previous run ended
 const WATCH_EVERY_MS = 30000; // `foreman watch poll` starts this long after its previous run ended
 const PRS_WATCHDOG_MS = 20 * 60000; // a prs poll exec older than this is given up
@@ -128,9 +130,18 @@ const STATE_MARK = { fail: ["✕", "blocked"], warn: ["!", "amber"], run: ["●"
 // A failed or garbled radar read (the binary busy, a half-written file) keeps the last good data for a few rounds, so costs,
 // waits and PR chips do not vanish from every row at once; after MISS_MAX misses the machine shows as having no radar.
 const MISS_MAX = 5;
-const keepRadar = (prev) => (prev?.ok && (prev.misses ?? 0) < MISS_MAX
-  ? { ...prev, misses: (prev.misses ?? 0) + 1, tried: Date.now() }
-  : { ok: false, tried: Date.now() });
+// A remote machine's last good data is never dropped for misses (a slow remote start is no sign of no radar): its nodes carry
+// `remoteStale` (seconds since the last good read, once past 3 minutes) so the rows say `stale <m>m`.
+const keepRadar = (prev, machine = null) => {
+  if (!prev?.ok || (!machine && (prev.misses ?? 0) >= MISS_MAX)) return { ok: false, tried: Date.now() };
+  const kept = { ...prev, misses: (prev.misses ?? 0) + 1, tried: Date.now() };
+  const age = machine && prev.okAt ? Math.floor((Date.now() - prev.okAt) / 1000) : 0;
+  if (age >= 180 && Array.isArray(prev.nodes)) {
+    kept.nodes = prev.nodes.map((n) => ({ ...n, remoteStale: Math.max(n.remoteStale ?? 0, age) }));
+    kept.tree = buildTree(kept.nodes);
+  }
+  return kept;
+};
 
 // Short stable hash of a card's content: part of the HoverCard id, so a card whose content changed is a new element.
 const hashOf = (s) => {
@@ -292,9 +303,9 @@ export default class ForemanAgents extends View {
   }
 
   // Runs foreman on a machine with the argv foremanArgvFor gives: argv[0] is the program, the rest comes before `args`.
-  execForeman(machine, args, options, timeout) {
+  execForeman(machine, args, options, timeout, onStart) {
     const argv = foremanArgvFor(this.foremanProp, machine, this.localMachines);
-    return this.execT(argv[0], [...argv.slice(1), ...args], options, timeout);
+    return this.execT(argv[0], [...argv.slice(1), ...args], options, timeout, onStart);
   }
 
   // A remote machine without a `foreman` prop entry waits for the first try of the local radar (it may list the machine's argv).
@@ -304,7 +315,43 @@ export default class ForemanAgents extends View {
 
   // exec with a `timeout`. If the call throws or rejects because of the option itself (an app that predates it), it runs once more
   // without it and this copy stops passing it; every other rejection (no binary, a run stopped by the timeout) goes to the caller.
-  async execT(command, args, options, timeout) {
+  // A remote exec (`on` a machine) first waits for a slot of its machine (see gate); `onStart` runs when it gets one. Local execs and
+  // the URL opener never wait.
+  execT(command, args, options, timeout, onStart) {
+    const machine = typeof options?.on === "string" && options.on ? options.on : null;
+    if (!machine || this.sample) { onStart?.(); return this.execRaw(command, args, options, timeout); }
+    return this.gate(machine, timeout, onStart, () => this.execRaw(command, args, options, timeout));
+  }
+
+  // Per-machine cap of REMOTE_CAP execs in flight. A waiting exec starts when one settles: shorter timeouts first (radar before hc get,
+  // hc get before a prs poll), then in order; a long one (prs, watch) only when no other long one runs on that machine.
+  gate(machine, timeout, onStart, go) {
+    this.gates ??= new Map();
+    let g = this.gates.get(machine);
+    if (!g) { g = { active: 0, long: 0, wait: [] }; this.gates.set(machine, g); }
+    const long = typeof timeout === "number" && timeout > LONG_EXEC_MS;
+    return new Promise((resolve, reject) => {
+      g.wait.push({ timeout: typeof timeout === "number" ? timeout : Infinity, long, run: () => {
+        g.active++; if (long) g.long++;
+        try { onStart?.(); } catch { /* a watchdog hook must not break the queue */ }
+        let p;
+        try { p = Promise.resolve(go()); } catch (e) { p = Promise.reject(e); }
+        p.then(resolve, reject).finally(() => { g.active--; if (long) g.long--; this.drain(g); });
+      } });
+      this.drain(g);
+    });
+  }
+
+  drain(g) {
+    while (g.active < REMOTE_CAP) {
+      let best = -1;
+      g.wait.forEach((w, i) => { if ((!w.long || g.long === 0) && (best < 0 || w.timeout < g.wait[best].timeout)) best = i; });
+      if (best < 0) return;
+      g.wait.splice(best, 1)[0].run();
+    }
+  }
+
+  async execRaw(command, args, options, timeout) {
     if (this.sample) return { code: 1, stdout: "" };
     if (this.noTimeout) return exec(command, args, options);
     try {
@@ -364,26 +411,32 @@ export default class ForemanAgents extends View {
       const key = machine ?? "local";
       const rec = this.radar.get(key);
       const every = !rec ? 0 : !rec.ok ? RETRY_MS : machine ? REMOTE_MS : LOCAL_MS;
-      // A task that never came back (a cancelled task leaves its promise pending) frees its key after 45 s.
-      if (this.busy.has(key) && now - this.busy.get(key) > STUCK_MS) this.busy.delete(key);
+      // A key is busy until its exec settles: an unsettled exec is never issued again.
       if (this.busy.has(key) || (rec && now - rec.tried < every) || this.waitsForLocal(machine)) continue;
       this.busy.set(key, now);
       cx.spawn(async (cx) => {
         let next;
+        let execDone = Promise.resolve();
         try {
+          // The watchdog starts when the exec leaves the mod's queue; the key stays busy until the exec settles.
+          let started;
+          const startedP = new Promise((r) => { started = r; });
+          const p = this.execForeman(machine, ["radar", "--json"], { on: machine }, T_RADAR, started);
+          execDone = p.then(() => {}, () => {});
           const r = await Promise.race([
-            this.execForeman(machine, ["radar", "--json"], { on: machine }, T_RADAR),
-            cx.sleep(WATCHDOG_MS).then(() => ({ code: -1, stdout: "" })),
+            p,
+            startedP.then(() => cx.sleep(WATCHDOG_MS)).then(() => ({ code: -1, stdout: "" })),
           ]);
           const doc = r.code === 0 ? parseRadarDoc(r.stdout, machine) : null;
           if (doc && !machine) this.localMachines = doc.machines ?? {}; // a good local doc without `machines` clears the kept list
-          next = doc ? { ok: true, tree: buildTree(doc.nodes), nodes: doc.nodes, openPrs: doc.openPrs, openPrsAt: doc.openPrsAt ?? null, trackedAt: doc.trackedAt, trackedN: doc.trackedN, trackedOff: doc.trackedOff, strip: doc.strip ?? null, watch: doc.watch ?? {}, watchSources: doc.watchSources ?? 0, prAuthors: doc.prAuthors ?? [], tried: Date.now() } : null;
+          next = doc ? { ok: true, tree: buildTree(doc.nodes), nodes: doc.nodes, openPrs: doc.openPrs, openPrsAt: doc.openPrsAt ?? null, trackedAt: doc.trackedAt, trackedN: doc.trackedN, trackedOff: doc.trackedOff, strip: doc.strip ?? null, watch: doc.watch ?? {}, watchSources: doc.watchSources ?? 0, prAuthors: doc.prAuthors ?? [], tried: Date.now(), okAt: Date.now() } : null;
         } catch {
           next = null;
         }
-        next = next ?? keepRadar(this.radar.get(key));
+        next = next ?? keepRadar(this.radar.get(key), machine);
         this.radar.set(key, next);
-        this.busy.delete(key);
+        // The key is freed when the exec settles, not when the watchdog fired.
+        execDone.then(() => { this.busy.delete(key); });
         this.publish();
         // Stored always (fresh ages and `tried`); redrawn only when what it shows changed (ages by their label, see radarKey).
         this.radarKeys ??= new Map();
@@ -715,21 +768,24 @@ export default class ForemanAgents extends View {
       const rec = this.recs.get(addr);
       const cut = addr.indexOf("/");
       const machine = cut > 0 ? addr.slice(0, cut) : null;
-      if (this.busy.has(`hc:${addr}`) && now - this.busy.get(`hc:${addr}`) > STUCK_MS) this.busy.delete(`hc:${addr}`);
       if (this.busy.has(`hc:${addr}`) || (rec && now - rec.tried < (machine ? REMOTE_MS : LOCAL_MS))) continue;
       this.busy.set(`hc:${addr}`, now);
       cx.spawn(async (cx) => {
         let recs = [];
         let attach = "";
+        let good = false;
         try {
           const r = await this.execT(radarBinary(this.hcProp, machine, "hc"), ["get", addr.slice(cut + 1), "--json"], { on: machine }, machine ? T_HC_REMOTE : T_HC_LOCAL);
-          if (r.code === 0) { recs = parseRecords(r.stdout); attach = parseAttachTarget(r.stdout); }
+          if (r.code === 0) { recs = parseRecords(r.stdout); attach = parseAttachTarget(r.stdout); good = true; }
         } catch { /* no hc here: no records */ }
+        // A failed or timed-out read of a remote terminal keeps its last good records, marked stale (`stale: true`).
+        const prev = this.recs.get(addr);
+        const keep = !good && machine && prev ? { recs: prev.recs, attach: prev.attach, stale: true } : null;
         this.busy.delete(`hc:${addr}`);
         if (this.childPi.has(addr) || this.remoteTargets?.has(addr) || guard(() => agents().some((a) => a?.address === addr), false)) {
           const before = this.recs.get(addr);
-          this.recs.set(addr, { recs, attach, tried: Date.now() });
-          if (recsKey(before?.recs) !== recsKey(recs) || (before?.attach ?? "") !== attach) cx.notify();
+          this.recs.set(addr, keep ? { ...keep, tried: Date.now() } : { recs, attach, tried: Date.now() });
+          if (!keep && (recsKey(before?.recs) !== recsKey(recs) || (before?.attach ?? "") !== attach)) cx.notify();
         }
       });
     }

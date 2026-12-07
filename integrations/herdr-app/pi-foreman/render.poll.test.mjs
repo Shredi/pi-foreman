@@ -16,7 +16,7 @@ function mod(radar = []) {
 }
 const recorder = () => { const tasks = []; return { tasks, cx: { spawn: (f) => tasks.push(f), notify() {}, sleep: () => new Promise(() => {}) } }; };
 
-test("a radar poll that never came back is freed after 45 s and polled again", () => {
+test("a radar poll that never came back is not polled again, however old (its key frees when the exec settles)", () => {
   const m = mod();
   const a = recorder();
   m.poll(a.cx);
@@ -25,10 +25,10 @@ test("a radar poll that never came back is freed after 45 s and polled again", (
   assert.equal(a.tasks.length, 1, "still busy");
   m.busy.set("local", Date.now() - 46000);
   m.poll(a.cx);
-  assert.equal(a.tasks.length, 2, "freed and polled again");
+  assert.equal(a.tasks.length, 1, "an unsettled exec is never issued again");
 });
 
-test("an hc records poll that never came back is freed after 45 s too", () => {
+test("an hc records poll that never came back is not polled again either", () => {
   stubs.world.agents = [{ address: "a/1", app: "pi" }];
   const m = mod([["local", { ...GOOD, tried: Date.now() }]]);
   const a = recorder();
@@ -37,7 +37,7 @@ test("an hc records poll that never came back is freed after 45 s too", () => {
   assert.ok(m.busy.has("hc:a/1"));
   m.busy.set("hc:a/1", Date.now() - 46000);
   m.poll(a.cx);
-  assert.equal(a.tasks.length, 2);
+  assert.equal(a.tasks.length, 1);
   stubs.world.agents = [];
 });
 
