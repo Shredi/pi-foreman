@@ -229,7 +229,17 @@ goto collecttr
 node "%PF_HERE%..\scripts\foreman_test_run.mjs" --generic %PF_ARGS%
 exit /b %ERRORLEVEL%
 :run
-"%PF_PY%" %PF_PYARGS% -E -s "%PF_HERE%..\scripts\%PF_SCRIPT%" %PF_ARGS%
+set "PF_REC="
+set "PF_AGENT=%PI_CODING_AGENT_DIR%"
+if not defined PF_AGENT set "PF_AGENT=%USERPROFILE%\.pi\agent"
+if "%PF_AGENT%"=="~" set "PF_AGENT=%USERPROFILE%"
+if "%PF_AGENT:~0,2%"=="~\" set "PF_AGENT=%USERPROFILE%\%PF_AGENT:~2%"
+if "%PF_AGENT:~0,2%"=="~/" set "PF_AGENT=%USERPROFILE%\%PF_AGENT:~2%"
+set "PF_PAR=%PF_AGENT%\pi-foreman\state\parity"
+set "PF_HOOK=%PF_HERE%..\scripts\parity_hook.py"
+if exist "%PF_PAR%\record.on" if exist "%PF_HOOK%" set "PF_REC=1"
+if defined PF_REC "%PF_PY%" %PF_PYARGS% -E -s "%PF_HOOK%" record --dir "%PF_PAR%" --entry launcher:foreman -- "%PF_HERE%..\scripts\%PF_SCRIPT%" %PF_ARGS%
+if not defined PF_REC "%PF_PY%" %PF_PYARGS% -E -s "%PF_HERE%..\scripts\%PF_SCRIPT%" %PF_ARGS%
 set "PF_RC=%ERRORLEVEL%"
 rem update-check keeps its exit code; the knowledge nudge goes to stderr so --json stays clean (best effort)
 if "%PF_SCRIPT%"=="foreman_update_check.py" node "%PF_HERE%..\scripts\foreman_knowledge.mjs" nudge 1>&2 2>nul

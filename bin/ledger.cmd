@@ -38,5 +38,15 @@ if errorlevel 1 goto direct
 node --no-warnings --experimental-strip-types "%~dp0ledger-run.mjs" "%~dp0..\core\scripts\ledger.py" "%PF_PY%" %PF_PYARGS% -- %*
 exit /b %ERRORLEVEL%
 :direct
-"%PF_PY%" %PF_PYARGS% -X utf8 -E -s "%~dp0..\core\scripts\ledger.py" %*
+set "PF_REC="
+set "PF_AGENT=%PI_CODING_AGENT_DIR%"
+if not defined PF_AGENT set "PF_AGENT=%USERPROFILE%\.pi\agent"
+if "%PF_AGENT%"=="~" set "PF_AGENT=%USERPROFILE%"
+if "%PF_AGENT:~0,2%"=="~\" set "PF_AGENT=%USERPROFILE%\%PF_AGENT:~2%"
+if "%PF_AGENT:~0,2%"=="~/" set "PF_AGENT=%USERPROFILE%\%PF_AGENT:~2%"
+set "PF_PAR=%PF_AGENT%\pi-foreman\state\parity"
+set "PF_HOOK=%~dp0..\scripts\parity_hook.py"
+if exist "%PF_PAR%\record.on" if exist "%PF_HOOK%" set "PF_REC=1"
+if defined PF_REC "%PF_PY%" %PF_PYARGS% -X utf8 -E -s "%PF_HOOK%" record --dir "%PF_PAR%" --entry launcher:ledger -- "%~dp0..\core\scripts\ledger.py" %*
+if not defined PF_REC "%PF_PY%" %PF_PYARGS% -X utf8 -E -s "%~dp0..\core\scripts\ledger.py" %*
 exit /b %ERRORLEVEL%

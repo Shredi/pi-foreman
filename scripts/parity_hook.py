@@ -5,6 +5,10 @@ record mode: parity_hook.py record --dir <abs parity dir> --entry <adapter|launc
 cover mode:  parity_hook.py cover --out <dir> -- <script> <args...>   |   cover --out <dir> -m <module> <args...>
     Runs the target under sys.monitoring line events and writes <dir>/<pid>-<n>.json with {file: [lines]} for files under the package root.
 
+replay mode: parity_hook.py replay --manifest <m.json> --out <dir> [--cover <file>] -- <script> <args...>
+    The shadow worker's mode: runs the script again in a sandbox, answers every child process from the recorded children, starts no process and uses
+    no network, and writes <dir>/observed.json (see the comment above `ReplayDiverged`). Record and cover mode never reach that code.
+
 A fault in the hook never changes what the script does: every hook action sits in a try, a fault stops capture for the call and adds one line to
 <dir>/hook-errors.log. Records are never written inside a git work tree. Standard library only.
 """
@@ -70,8 +74,9 @@ def _is_placeholder(v):
     return v.startswith("\u00abmasked:") and v.endswith("\u00bb") and len(v) == 26
 
 
-def redact_with(text, file_text, ph):
-    """The rules of trace.ts redactWith (home replacement excluded) with `ph(secret)` as the replacement of a hit; `ph` returns the text."""
+def redact_with(text, file_text, ph, heuristic=True):
+    """The rules of trace.ts redactWith (home replacement excluded) with `ph(secret)` as the replacement of a hit; `ph` returns the text.
+    `heuristic=False` leaves out the two last rules (long hex or base64-like runs): the token rules a root string must pass on its own."""
     import re
     A = re.ASCII
     I = re.ASCII | re.IGNORECASE
@@ -133,6 +138,8 @@ def redact_with(text, file_text, ph):
         out = _cached("tokens", r"\b(?:gh[pousr]_|github_pat_|npm_|glpat-|sk-|xox[abprs]-)[A-Za-z0-9_-]{6,}", A).sub(lambda m: ph(m.group(0)), out)
     if "aiza" in low:
         out = _cached("aiza", r"\bAIza[A-Za-z0-9_-]{6,}", A).sub(lambda m: ph(m.group(0)), out)
+    if not heuristic:
+        return out
     if _cached("hex24", r"[0-9a-fA-F]{24}", A).search(out):
         out = _cached("hexrun", r"\b[0-9a-fA-F]{24,}\b", A).sub(keyish, out)
     if _cached("run24", r"[A-Za-z0-9+]{24}", A).search(out):
@@ -181,7 +188,69 @@ class Masker:
             self._key = load_or_create_key(self.key_path)
         return self._key
 
+    def set_roots(self, roots):
+        """The known root strings of this run (home, repo top, temp root, agent dir, package root): an exact occurrence is spared by the key rules
+        (a macOS temp folder holds a 30-character segment they would mask). Only a root that passes the token rules on its own is spared; what
+        follows a root (a file name, a token) is still checked. The work (realpath, rule probes, regex) waits for the first text that is masked."""
+        self._roots_todo = roots
+
+    def _build_roots(self):
+        import re
+        roots = self._roots_todo
+        self._roots_todo = None
+        forms = {}
+        win = os.name == "nt"
+        for r in roots:
+            if not isinstance(r, str):
+                continue
+            for cand in (r, os.path.realpath(r) if r else r):
+                cand = cand.rstrip("/\\")
+                if len(cand) < 4 or (len(cand) == 2 and cand[1] == ":"):
+                    continue
+                spell = {cand}
+                if win:
+                    spell |= {cand.replace("\\", "/"), cand.replace("/", "\\")}
+                    spell |= {x.replace("\\", "\\\\") for x in list(spell)}
+                for x in spell:
+                    forms[x] = None
+        ok = []
+        for f in forms:
+            hit = []
+            def probe(v, hit=hit):
+                hit.append(v)
+                return v
+
+            redact_safe_ops(redact_with(f, False, probe, heuristic=False), probe)
+            if not hit:
+                ok.append(f)
+        ok.sort(key=len, reverse=True)
+        self._root_rx = re.compile("(?:" + "|".join(re.escape(f) for f in ok) + ")(?![A-Za-z0-9_+=-])", re.IGNORECASE if win else 0) if ok else None
+
+    def _spare(self, s):
+        """`s` with each known root swapped for a sentinel no rule matches, and the originals to put back (None: nothing swapped)."""
+        if getattr(self, "_roots_todo", None) is not None:
+            self._build_roots()
+        rx = getattr(self, "_root_rx", None)
+        if rx is None or "\ue000" in s or "\ue001" in s:
+            return s, None
+        saved = []
+
+        def sub(m):
+            saved.append(m.group(0))
+            return "\ue000%d\ue001" % (len(saved) - 1)
+        out = rx.sub(sub, s)
+        return (out, saved) if saved else (s, None)
+
+    @staticmethod
+    def _unspare(s, saved):
+        if not saved:
+            return s
+        return _cached("sentinel", "\ue000(\\d+)\ue001", 0).sub(lambda m: saved[int(m.group(1))] if int(m.group(1)) < len(saved) else m.group(0), s)
+
     def ph(self, value):
+        saved = getattr(self, "_saved", None)
+        if saved:
+            value = self._unspare(value, saved)
         if _is_placeholder(value):
             return value
         if self._seen is not None:  # harvesting: remember the secret, the final replacement computes the keyed placeholder once per secret
@@ -190,9 +259,17 @@ class Masker:
         self.hits += 1
         return "\u00abmasked:" + hmac_sha256(self.key(), value.encode("utf-8", "surrogatepass")).hex()[:16] + "\u00bb"
 
-    def text(self, s):
-        out = redact_with(s, False, self.ph)
-        return redact_safe_ops(out, self.ph)
+    def text(self, s, saved=None):
+        """`s` masked; `saved` are the roots a caller already swapped for sentinels in `s` (see `_views`)."""
+        if saved is None:
+            s, saved = self._spare(s)
+        self._saved = saved
+        try:
+            out = redact_with(s, False, self.ph)
+            out = redact_safe_ops(out, self.ph)
+        finally:
+            self._saved = None
+        return self._unspare(out, saved)
 
     def secret_key_name(self, k):
         import re
@@ -260,14 +337,14 @@ class Masker:
             vals = [dec(t) for t in _cached("jsonlit1", lit, 0).findall(m.group(0))]
             if None not in vals:
                 one(" ".join(vals))
-        cur = s
+        cur, saved = self._spare(s)  # a known root is swapped out first: a Windows path such as `...\\folders\\...` holds `\\f`, a JSON escape that would break it
         for _ in range(depth):
             nxt = _cached("jsonesc", r'\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4})', 0).sub(_unesc, cur)
             if nxt == cur:
                 break
             cur = nxt
             self._tick()
-            self.text(cur)
+            self.text(cur, saved)
 
     def mask_views(self, s, extra=()):
         """`s` with every secret any view of it (and of the `extra` views) masks replaced, in all its JSON-escaped forms; untouched bytes stay as they are."""
@@ -513,6 +590,20 @@ def inside_dir(path, root):
         return False
 
 
+def known_roots(parity_dir):
+    """Home, repo top, temp root, agent dir and package root of this run (also spared by the key rules, see `Masker.set_roots`)."""
+    top = os.getcwd()
+    while not os.path.lexists(os.path.join(top, ".git")):
+        parent = os.path.dirname(top)
+        if parent == top:
+            top = None
+            break
+        top = parent
+    tmp = os.environ.get("TMPDIR") or os.environ.get("TEMP") or os.environ.get("TMP") or ("/tmp" if os.name != "nt" else r"C:\Windows\Temp")
+    agent = os.environ.get("PI_CODING_AGENT_DIR") or os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(parity_dir))))
+    return [os.path.expanduser("~"), top, tmp, agent, PKG_ROOT]
+
+
 class Rec:
     def __init__(self, parity_dir, entry, detached, script, args):
         import time
@@ -532,6 +623,7 @@ class Rec:
         self.faults = []
         self.masker = Masker(os.path.join(parity_dir, "mask.key"))
         self.masker.tick = self._budget_tick
+        self.masker.set_roots(known_roots(parity_dir))
         self.reads = []
         self.read_paths = set()
         self.write_paths = set()
@@ -1430,6 +1522,10 @@ def write_envelope_only(rec):
     write_record(rec, record)
 
 
+# ---- cover and replay modes ----
+# Record mode is on the hot path of every guard call and Python compiles this file on every start (no bytecode cache for a script), so the code of
+# the two other modes (cover, replay: about 900 lines) is kept as source text and compiled only when one of them runs. Record mode never needs it.
+_LAZY_SRC = r'''
 # ---- cover mode ----
 def cover_main(argv):
     out = None
@@ -1549,12 +1645,770 @@ def install_cover_popen(out):
     subprocess.Popen.__init__ = init
 
 
+# ---- replay mode ----
+# replay --manifest <m.json> --out <dir> [--cover <file>] -- <script> <args...>
+# The shadow worker's mode (temporary, like the rest of this file). It runs a script again in a sandbox and answers every child process from the
+# recorded children, so no real program and no network is used. Manifest (JSON):
+#   v                   1
+#   roots               [[record path, sandbox path], ...]  (both spellings of a root are one pair; pairs with the same sandbox path share a placeholder)
+#   recordTmp           the temp root of the record (or null)      sandboxTmp   the temp root of this run (default: TMPDIR/TEMP/TMP)
+#   recordCreated       paths the record created under recordTmp (mkdir / write effects, first appearance, in order), numbered <tmp:1>, <tmp:2>, ...
+#   sandbox             optional: the sandbox directory (writes allowed below it, like every sandbox side of `roots` and the temp root)
+#   clock               ISO start time of the record; time.time, time.time_ns and datetime.now/utcnow/today, date.today start there
+#   scriptHashRecorded  the record's scriptHash
+#   volatile            [{name, pattern, flags?}]: patterns (Python regex) replaced by <name> in the text of both sides of a child match
+#   children            the recorded children: {argv, cwd, stdin, envDelta, exit, stdout, stderr, output, error?}; a stream is null,
+#                       {blob: hash} (read from <blobs>/<hash>), {file: path}, {text: s} or {b64: s}
+#   blobs               directory of the record's blobs (for {blob: hash} streams)
+# Result: <out>/observed.json (the shape of a record) and <out>/blobs/, plus scriptHashNow, stale, diverged (index of the first child that
+# did not match), unusedChildren, denied (refused actions), and outcome "skipped" with reason child-error | hook-fault.
+class ReplayDiverged(Exception):
+    pass
+
+
+class _NullMasker:
+    """Replay never masks: masked records are not replayed, so the observed data is the data."""
+    hits = 0
+    tick = None
+
+    def key(self):
+        return b"\0" * 32
+
+    def ph(self, value):
+        return value
+
+    def text(self, s):
+        return s
+
+    def secret_key_name(self, k):
+        return False
+
+    def env_value(self, k, v):
+        return v
+
+    def argv(self, args):
+        return list(args)
+
+    def data(self, b):
+        return b
+
+    def mask_views(self, s, extra=()):
+        return s
+
+
+_PATH_START = r"(?<![\w~./\\-])"
+_ROOT_END = r"(?![\w~-]|\.+\w)"
+_NAME_END = r"(?=$|[/\\'\"\s])"  # a mapped temp name ends at a path separator, a quote, whitespace or the end of the text
+
+
+def _win_form(p):
+    return len(p) > 2 and p[0].isalpha() and p[1] == ":" and p[2] in "/\\"
+
+
+def _trim_sep(p):
+    t = p.rstrip("/\\")
+    return t if t else p
+
+
+def _path_key(p, ci):
+    q = p.replace("\\", "/") if ci else p
+    q = q.rstrip("/") or q
+    return q.lower() if ci else q
+
+
+def _under(path, root):
+    """True when `path` is `root` or below it; a trailing separator of the root is ignored, a Windows root compares case-insensitively with both slash forms."""
+    ci = os.name == "nt" or _win_form(root)
+    a, r = _path_key(path, ci), _path_key(root, ci)
+    return a == r or a.startswith(r + "/")
+
+
+class _Mapper:
+    """Replaces path prefixes in one pass (longest first), so text that was just rewritten is never mapped again. `pairs`: (from, to, strict)."""
+
+    def __init__(self, pairs):
+        import re
+        found = {}
+        for frm, to, strict in pairs:
+            if not isinstance(frm, str) or not frm:
+                continue
+            f = _trim_sep(frm)
+            ci = os.name == "nt" or _win_form(f)
+            forms = {f, f.replace("\\", "/"), f.replace("/", "\\")} if ci else {f}
+            for form in forms:
+                found.setdefault((form.lower() if ci else form, strict), (form, to, strict, ci))
+        self.items = sorted(found.values(), key=lambda t: -len(t[0]))
+        alts = []
+        for i, (form, _to, strict, ci) in enumerate(self.items):
+            body = re.escape(form)
+            alts.append("%s(?P<g%d>%s)%s" % (_PATH_START, i, "(?i:%s)" % body if ci else body, _NAME_END if strict else _ROOT_END))
+        self.rx = re.compile("|".join(alts)) if alts else None
+
+    def sub(self, s):
+        if self.rx is None or not isinstance(s, str):
+            return s
+        return self.rx.sub(lambda m: self.items[int(m.lastgroup[1:])][1], s)
+
+
+def _parse_iso_ms(s):
+    import calendar
+    import time
+    secs = calendar.timegm(time.strptime(s[:19], "%Y-%m-%dT%H:%M:%S"))
+    ms = int(s[20:23]) if len(s) >= 23 and s[19] == "." else 0
+    return secs * 1000 + ms
+
+
+class ReplayRec(Rec):
+    """A Rec for replay: no time budget, no fallback to a real call, a fault only marks the run, nothing is masked."""
+
+    def __init__(self, out, script, args, manifest):
+        super().__init__(out, "replay", False, script, args)
+        self.masker = _NullMasker()
+        self.man = manifest
+        self.recorded = [c for c in manifest.get("children") or [] if isinstance(c, dict)]
+        self.roots = [(a, b) for a, b in (manifest.get("roots") or []) if isinstance(a, str) and isinstance(b, str)]
+        gid, firsts = [], {}
+        for _a, b in self.roots:
+            ci = os.name == "nt" or _win_form(b)
+            gid.append(firsts.setdefault(_path_key(b, ci), len(firsts)))
+        self.gid = gid
+        self.record_tmp = manifest.get("recordTmp")
+        self.sandbox_tmp = manifest.get("sandboxTmp") or os.environ.get("TMPDIR") or os.environ.get("TEMP") or os.environ.get("TMP") or None
+        self.record_created = [p for p in manifest.get("recordCreated") or [] if isinstance(p, str)]
+        self.volatile = []
+        self.bad_volatile = None
+        import re
+        for v in manifest.get("volatile") or []:
+            fl = re.IGNORECASE if "i" in (v.get("flags") or "") else 0
+            try:
+                self.volatile.append((v["name"], re.compile(v["pattern"], fl)))
+            except re.error:
+                self.bad_volatile = self.bad_volatile or str(v.get("name"))[:80]
+        self.calls = 0
+        self.diverged = None
+        self.skip_reason = None
+        self.stopped = False
+        self.denied = []
+        self.fault_info = None
+
+    # -- no budget, no fallback --
+    def check(self):
+        return self.off
+
+    def _budget_tick(self):
+        pass
+
+    def fault(self, exc):
+        self.off = True
+        if self.fault_info is None:
+            self.fault_info = "%s: %s" % (type(exc).__name__, exc)
+
+    # -- temp names and roots --
+    def created(self):
+        """The paths this run created under its temp root so far (mkdir and write effects, first appearance, in order)."""
+        out, seen = [], set()
+        tmp = self.sandbox_tmp
+        if not tmp:
+            return out
+        for e in self.effects:
+            p = e.get("path")
+            if e.get("op") in ("mkdir", "write") and isinstance(p, str) and p not in seen and _under(p, tmp) and not _under(tmp, p):
+                seen.add(p)
+                out.append(p)
+        return out
+
+    def _canon_side(self, side):
+        if side == "obs":
+            tmps = self.created()
+            roots = [(b, "<root:%d>" % self.gid[j], False) for j, (_a, b) in enumerate(self.roots)]
+        else:
+            tmps = [p for p in self.record_created if not self.record_tmp or _under(p, self.record_tmp)]
+            roots = [(a, "<root:%d>" % self.gid[j], False) for j, (a, _b) in enumerate(self.roots)]
+        mapper = _Mapper([(p, "<tmp:%d>" % (i + 1), True) for i, p in enumerate(tmps)] + roots)
+
+        def canon(s):
+            s = mapper.sub(s)
+            for name, rx in self.volatile:
+                s = rx.sub("<" + name + ">", s)
+            return s
+        return canon
+
+    def _stream(self, entry):
+        """The bytes of a recorded stream entry, or None for no stream; LookupError when the data is not there."""
+        if entry is None:
+            return None
+        if not isinstance(entry, dict):
+            raise LookupError("stream")
+        import base64
+        if "text" in entry:
+            return str(entry["text"]).encode("utf-8")
+        if "b64" in entry:
+            return base64.b64decode(entry["b64"])
+        path = entry.get("file")
+        if path is None and entry.get("blob") and self.man.get("blobs"):
+            path = os.path.join(self.man["blobs"], entry["blob"])
+        if path is None or entry.get("capped"):
+            raise LookupError("stream")
+        with open(path, "rb") as f:
+            return f.read()
+
+    # -- one child call --
+    def answer_run(self, popenargs, kwargs):
+        import errno
+        import subprocess
+        k = self.calls
+        self.calls += 1
+        if self.stopped:
+            raise ReplayDiverged("replay stopped before child %d" % k)
+        args = popenargs[0] if popenargs else kwargs.get("args")
+        if isinstance(args, (list, tuple)):
+            argv = [os.fsdecode(a) for a in args]
+        else:
+            argv = [os.fsdecode(args)] if isinstance(args, (str, bytes, os.PathLike)) else [repr(args)]
+        cwd = os.fsdecode(kwargs["cwd"]) if kwargs.get("cwd") is not None else ""
+        if cwd and os.path.realpath(cwd) == os.path.realpath(os.getcwd()):
+            cwd = ""  # an explicit cwd equal to the script's own folder is the same call as none (the manifest stores both as null)
+        stdin = kwargs.get("input")
+        stdin = stdin.encode("utf-8", "replace") if isinstance(stdin, str) else (bytes(stdin) if isinstance(stdin, (bytes, bytearray)) else b"")
+        env = {}
+        if isinstance(kwargs.get("env"), dict):
+            for ek, ev in kwargs["env"].items():
+                if os.environ.get(ek) != ev:
+                    env[os.fsdecode(ek)] = os.fsdecode(ev)
+        want = self.recorded[k] if k < len(self.recorded) else None
+        if want is None:
+            self.diverge(k)
+        try:
+            w_in = self._stream(want.get("stdin")) or b""
+        except (LookupError, OSError):
+            self.stopped = True
+            self.skip_reason = "child-error"
+            raise ReplayDiverged("child %d: recorded stdin is not available" % k) from None
+        co, cr = self._canon_side("obs"), self._canon_side("rec")
+
+        def shape(canon, a, c, i, e):
+            return {"argv": [canon(x) for x in a], "cwd": canon(c), "stdin": canon(i.decode("utf-8", "surrogateescape")), "env": {x: canon(e[x]) for x in sorted(e)}}
+        if shape(co, argv, cwd, stdin, env) != shape(cr, [str(x) for x in want.get("argv") or []], want.get("cwd") or "", w_in, want.get("envDelta") or {}):
+            self.diverge(k)
+        info = self.guarded(self._child_begin, popenargs, kwargs)
+        result = exc = None
+        try:
+            try:
+                so, se = self._stream(want.get("stdout")), self._stream(want.get("stderr"))
+            except (LookupError, OSError):
+                self.stopped = True
+                self.skip_reason = "child-error"
+                raise ReplayDiverged("child %d: recorded output is not available" % k) from None
+            so, se = self._map_out(so), self._map_out(se)
+            text = bool(kwargs.get("text") or kwargs.get("universal_newlines") or kwargs.get("encoding") or kwargs.get("errors"))
+            capture = bool(kwargs.get("capture_output"))
+
+            def shaped(b, piped):
+                if not piped:
+                    return None
+                b = b or b""
+                return b.decode(kwargs.get("encoding") or "utf-8", "replace") if text else b
+            out = shaped(so, capture or kwargs.get("stdout") == subprocess.PIPE)
+            err = shaped(se, capture or kwargs.get("stderr") == subprocess.PIPE)
+            rc = want.get("exit")
+            rc = rc if isinstance(rc, int) else 0
+            kind = want.get("error")
+            first = args[0] if isinstance(args, (list, tuple)) and args else args
+            if kind in (None, ""):
+                if kwargs.get("check") and rc != 0:
+                    exc = subprocess.CalledProcessError(rc, args, output=out, stderr=err)
+                else:
+                    result = subprocess.CompletedProcess(args, rc, out, err)
+            elif kind == "FileNotFoundError":
+                # CreateProcess reports WinError 2 (no filename, the system's message), not the C library's ENOENT text
+                exc = FileNotFoundError(errno.ENOENT, "The system cannot find the file specified", None, 2) if os.name == "nt" else FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), first)
+            elif kind == "PermissionError":
+                exc = PermissionError(errno.EACCES, "Access is denied", None, 5) if os.name == "nt" else PermissionError(errno.EACCES, os.strerror(errno.EACCES), first)
+            elif kind == "TimeoutExpired":
+                exc = subprocess.TimeoutExpired(args, kwargs.get("timeout"), output=so, stderr=se)
+            elif kind == "CalledProcessError":
+                exc = subprocess.CalledProcessError(rc, args, output=out, stderr=err)
+            else:
+                self.stopped = True
+                self.skip_reason = "child-error"
+                raise ReplayDiverged("child %d: recorded error %s cannot be replayed" % (k, kind))
+            if exc is not None:
+                raise exc
+            return result
+        except BaseException as e:
+            exc = e
+            raise
+        finally:
+            if not isinstance(exc, ReplayDiverged):
+                self.guarded(self._child_end, info, result, exc)
+
+    def diverge(self, k):
+        self.stopped = True
+        if self.diverged is None:
+            self.diverged = k
+        raise ReplayDiverged("child %d does not match the record" % k)
+
+    def _map_out(self, data):
+        """A recorded answer in the sandbox's spelling (record roots and record temp names replaced); binary data stays as recorded."""
+        if not data:
+            return data
+        try:
+            text = data.decode("utf-8")
+        except UnicodeDecodeError:
+            return data
+        mine = self.created()
+        pairs = [(p, mine[i], True) for i, p in enumerate(self.record_created) if i < len(mine)] + [(a, b, False) for a, b in self.roots]
+        return _Mapper(pairs).sub(text).encode("utf-8")
+
+    def stub_popen(self, args, kwargs):
+        if self.active and not self.off:
+            self.guarded(self.on_popen, (None, args, kwargs.get("cwd"), None))
+
+    def stub_system(self, cmd):
+        if self.active and not self.off:
+            self.guarded(self.on_system, (cmd,))
+        return 0
+
+
+def _install_replay_children(rec):
+    import subprocess
+
+    def run(*popenargs, **kwargs):
+        return rec.answer_run(popenargs, kwargs)
+
+    class StubPopen:
+        """A raw Popen starts nothing."""
+        pid = 0
+
+        def __init__(self, args=None, *a, **kw):
+            self.args = args
+            self.returncode = 0
+            self.stdin = self.stdout = self.stderr = None
+            self._text = bool(kw.get("text") or kw.get("universal_newlines") or kw.get("encoding") or kw.get("errors"))
+            rec.stub_popen(args, kw)
+
+        def wait(self, timeout=None):
+            return 0
+
+        def poll(self):
+            return 0
+
+        def communicate(self, input=None, timeout=None):
+            return ("", "") if self._text else (b"", b"")
+
+        def kill(self):
+            pass
+
+        terminate = kill
+
+        def send_signal(self, sig):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return None
+    subprocess.run = run  # check_output, getoutput and getstatusoutput call run, so they are answered too
+    subprocess.Popen = StubPopen
+    os.system = rec.stub_system
+
+
+_NET_EVENTS = {"socket.connect", "socket.getaddrinfo", "socket.bind", "socket.sendto", "socket.sendmsg", "socket.gethostbyname", "socket.gethostbyaddr", "socket.getnameinfo"}
+_START_EVENTS = {"subprocess.Popen", "os.system", "os.exec", "os.spawn", "os.posix_spawn", "os.fork", "os.forkpty", "os.startfile", "pty.spawn"}
+# event -> (indexes of the paths that change, indexes of dir_fd arguments)
+_WRITE_EVENTS = {
+    "os.remove": ((0,), (1,)), "os.rename": ((0, 1), (2, 3)), "os.mkdir": ((0,), (2,)), "os.rmdir": ((0,), (1,)), "shutil.rmtree": ((0,), (1,)),
+    "shutil.copyfile": ((1,), ()), "shutil.move": ((0, 1), ()), "os.truncate": ((0,), ()), "os.symlink": ((1,), (2,)), "os.link": ((0, 1), (2, 3)),
+    "os.chmod": ((0,), (2,)), "os.utime": ((0,), (3,)), "os.chown": ((0,), (3,)),
+}
+_SUBINTERPRETER_MODULES = {"_interpreters", "_interpqueues", "_interpchannels", "concurrent.interpreters", "_testcapi", "_testinternalcapi", "_xxsubinterpreters"}
+# these raise no audit event: _install_replay_audit wraps them with the same outside-the-sandbox check
+_WRAPPED_WRITES = ("mkfifo", "mknod", "setxattr", "removexattr", "chflags", "lchflags")
+
+
+def _install_replay_audit(rec, allowed, exact):
+    """The fail-closed audit hook of replay: refuses starting a process, the network, signals, and every write outside `allowed` (and the file names in `exact`)."""
+    import errno
+    roots = [os.path.realpath(r) for r in allowed if r]
+    tracked = [0]
+
+    def inside(p):
+        if isinstance(p, int) or not isinstance(p, (str, bytes, os.PathLike)):
+            return False
+        s = os.fsdecode(p)
+        if s == os.devnull:
+            return True
+        rp = os.path.realpath(s)
+        return rp in exact or any(_under(rp, r) for r in roots)
+
+    def refuse(event, what=""):
+        if len(rec.denied) < 20:
+            rec.denied.append({"event": event, "what": what[:200]})
+        raise PermissionError(errno.EACCES, "parity replay refused " + event)
+
+    def hook(event, a):
+        if event in _START_EVENTS or event in _NET_EVENTS or event.startswith("ctypes."):  # ctypes: native code could do anything
+            refuse(event)
+        if event == "os.kill" or event == "os.killpg":
+            if os.name == "nt" or (len(a) > 1 and a[1] != 0):  # on Windows every signal value ends the process, 0 included
+                refuse(event)
+            return
+        if event == "import" and a and a[0] in ("ctypes", "_ctypes"):  # on Linux ctypes swallows a refused dlopen at import: the module itself is refused
+            refuse("ctypes.import", str(a[0]))
+        if event == "import":  # a subinterpreter runs code without this audit hook: its modules never load in a replay
+            if a and a[0] in _SUBINTERPRETER_MODULES:
+                refuse(event, "subinterpreter:" + str(a[0]))
+            return
+        if event == "sqlite3.connect":  # raised by the C module for every connect, however reached: SQL (ATTACH, VACUUM INTO, URIs) can open any file
+            refuse(event, "sqlite")
+        if event == "open":
+            path, mode, flags = a[0], a[1], a[2]
+            if isinstance(path, int) or path is None:
+                return
+            if isinstance(mode, str):
+                writing = bool(WRITE_MODE_CHARS & set(mode))
+            else:
+                writing = bool((flags if isinstance(flags, int) else 0) & (os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND))
+            if writing:
+                try:
+                    ok = inside(path)
+                except BaseException:
+                    ok = False
+                if not ok:
+                    refuse(event, str(path))
+            return
+        spec = _WRITE_EVENTS.get(event)
+        if spec is None:
+            return
+        try:
+            for i in spec[0]:
+                p = a[i]
+                fds = any(i2 < len(a) and a[i2] is not None for i2 in spec[1])
+                if fds and not isinstance(p, int) and not os.path.isabs(os.fsdecode(p)):
+                    if event in ("os.remove", "os.rmdir") and tracked[0] > 0:
+                        continue  # the steps of a shutil.rmtree whose top was checked inside the sandbox
+                    raise PermissionError(errno.EACCES, "dir_fd")
+                if not inside(p):
+                    raise PermissionError(errno.EACCES, "outside")
+        except BaseException:
+            refuse(event, str(a[spec[0][0]]) if a else "")
+    sys.dont_write_bytecode = True  # a stdlib module imported late would write its .pyc outside the sandbox (writable stdlib on Linux): refused as a denied write
+    sys.addaudithook(hook)
+
+    # the audit event "open" carries no dir_fd: a relative path against a descriptor would pass as a sandbox path, so a write open through dir_fd is refused
+    orig_open = os.open
+
+    def guarded_open(path, flags, mode=0o777, *, dir_fd=None):
+        if dir_fd is not None and flags & (os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND):
+            refuse("os.open", "dir_fd " + str(path))
+        return orig_open(path, flags, mode, dir_fd=dir_fd)
+    os.open = guarded_open
+
+    def wrap_write(name):
+        orig_fn = getattr(os, name, None)
+        if orig_fn is None:
+            return
+
+        def wrapped(path, *args, **kw):
+            try:
+                ok = inside(path)
+                if ok and kw.get("dir_fd") is not None and not os.path.isabs(os.fsdecode(path)):
+                    ok = False
+            except BaseException:
+                ok = False
+            if not ok:
+                refuse("os." + name, str(path))
+            return orig_fn(path, *args, **kw)
+        setattr(os, name, wrapped)
+    for name in _WRAPPED_WRITES:
+        wrap_write(name)
+
+    # no process of the multiprocessing module starts (the spawn and forkserver methods use no subprocess.Popen)
+    try:
+        import multiprocessing.process as mp_process
+
+        def mp_start(self, *args, **kw):
+            refuse("multiprocessing.Process.start")
+        mp_process.BaseProcess.start = mp_start
+    except ImportError:
+        pass
+
+    # the multiprocessing resource tracker is a real process started without Process.start (a Lock or Semaphore starts it)
+    try:
+        import multiprocessing.resource_tracker as mp_tracker
+
+        def tracker_start(*args, **kw):
+            refuse("multiprocessing.Process.start", "resource_tracker")
+        mp_tracker.ResourceTracker.ensure_running = tracker_start
+        mp_tracker.ensure_running = tracker_start
+        for meth in ("_launch", "_ensure_running_and_write"):  # newer Pythons launch the tracker through these, not through ensure_running
+            if hasattr(mp_tracker.ResourceTracker, meth):
+                setattr(mp_tracker.ResourceTracker, meth, tracker_start)
+        mp_tracker.spawnv_passfds = tracker_start
+    except ImportError:
+        pass
+    try:
+        import _posixsubprocess
+
+        def no_fork_exec(*args, **kw):
+            refuse("_posixsubprocess.fork_exec")
+        _posixsubprocess.fork_exec = no_fork_exec  # subprocess keeps its own reference (audited and stubbed already)
+    except ImportError:
+        pass
+
+    import shutil
+    orig = shutil.rmtree
+
+    def rmtree(path, *args, **kw):
+        ok = False
+        try:
+            ok = kw.get("dir_fd") is None and inside(path)
+        except BaseException:
+            ok = False
+        if ok:
+            tracked[0] += 1
+        try:
+            return orig(path, *args, **kw)
+        finally:
+            if ok:
+                tracked[0] -= 1
+    rmtree.avoids_symlink_attacks = getattr(orig, "avoids_symlink_attacks", False)
+    shutil.rmtree = rmtree
+
+
+def _shift_clock(epoch_ms):
+    import datetime
+    import time
+    real_ns, real_dt, real_date = time.time_ns, datetime.datetime, datetime.date
+    delta_ns = epoch_ms * 1_000_000 - real_ns()
+    time.time_ns = lambda: real_ns() + delta_ns
+    time.time = lambda: (real_ns() + delta_ns) / 1e9
+
+    class _DT(real_dt):
+        @classmethod
+        def now(cls, tz=None):
+            return cls.fromtimestamp(time.time(), tz)
+
+        @classmethod
+        def utcnow(cls):
+            return cls.fromtimestamp(time.time(), datetime.timezone.utc).replace(tzinfo=None)
+
+        @classmethod
+        def today(cls):
+            return cls.fromtimestamp(time.time())
+
+        def __repr__(self):
+            r = real_dt.__repr__(self)
+            return "datetime.datetime" + r[r.index("("):]
+
+    class _Date(real_date):
+        @classmethod
+        def today(cls):
+            return cls.fromtimestamp(time.time())
+
+        def __repr__(self):
+            r = real_date.__repr__(self)
+            return "datetime.date" + r[r.index("("):]
+    _DT.__name__ = _DT.__qualname__ = "datetime"
+    _Date.__name__ = _Date.__qualname__ = "date"
+    _DT.__module__ = _Date.__module__ = "datetime"
+    datetime.datetime = _DT
+    datetime.date = _Date
+
+
+class _Cover:
+    """The line collector of cover mode for a replay: lines of files under the package root, written to one file at the end."""
+
+    def __init__(self, path):
+        self.path = os.path.abspath(path)
+        self.hits = {}
+        self.cache = {}
+        self.mon = sys.monitoring
+        self.root = os.path.normcase(os.path.realpath(PKG_ROOT)) + os.sep
+        self.me = os.path.normcase(os.path.realpath(HOOK_FILE))
+        self.mon.use_tool_id(self.mon.COVERAGE_ID, "parity-cover")
+        self.mon.register_callback(self.mon.COVERAGE_ID, self.mon.events.LINE, self.on_line)
+        self.mon.set_events(self.mon.COVERAGE_ID, self.mon.events.LINE)
+
+    def on_line(self, code, line):
+        fn = code.co_filename
+        ok = self.cache.get(fn)
+        if ok is None:
+            n = os.path.normcase(os.path.realpath(fn)) if os.path.isabs(fn) else ""
+            ok = self.cache[fn] = bool(n) and n.startswith(self.root) and n != self.me
+        if ok:
+            self.hits.setdefault(fn, set()).add(line)
+        return self.mon.DISABLE
+
+    def flush(self):
+        import json
+        try:
+            self.mon.set_events(self.mon.COVERAGE_ID, 0)
+            write_atomic(self.path, json.dumps({os.path.realpath(f): sorted(ls) for f, ls in self.hits.items()}).encode())
+        except BaseException:
+            pass
+
+
+def _record_audit(rec):
+    """The audit callback of record mode (observation of reads, lists and effects), for replay."""
+    h = rec.handlers()
+
+    def audit(event, a):
+        fn = h.get(event)
+        if fn is not None and rec.active and not rec.busy and not rec.off:
+            if rec.fault_injection == "audit":
+                rec.guarded(_raise_injected)
+            else:
+                rec.guarded(fn, a)
+    return audit
+
+
+def parse_replay_args(argv):
+    out = {"manifest": None, "out": None, "cover": None}
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a == "--":
+            rest = argv[i + 1:]
+            if not rest or out["manifest"] is None or out["out"] is None:
+                raise ValueError("replay needs --manifest, --out and a script after --")
+            out["script"], out["args"] = rest[0], rest[1:]
+            return out
+        if a in ("--manifest", "--out", "--cover") and i + 1 < len(argv):
+            out[a[2:]] = argv[i + 1]
+            i += 2
+        else:
+            raise ValueError("unknown argument " + a)
+    raise ValueError("replay needs -- <script> <args>")
+
+
+def write_observed(rec, record, out):
+    import json
+    bdir = os.path.join(out, "blobs")
+    if rec.pending_blobs:
+        mkdirs700(bdir)
+    for h, data in rec.pending_blobs.items():
+        write_atomic(os.path.join(bdir, h), data)
+    write_atomic(os.path.join(out, "observed.json"), json.dumps(record, sort_keys=True, separators=(",", ":")).encode("utf-8"))
+
+
+def _guard_fault(out, e):
+    """The replay guard (audit hook or child stubs) could not be installed: the script does not run. A skipped result, a non-zero exit."""
+    sys.stderr.write("parity_hook: replay: guard fault: %s\n" % type(e).__name__)
+    try:
+        write_atomic(os.path.join(out, "observed.json"), b'{"outcome":"skipped","reason":"guard-fault"}')
+    except BaseException:  # noqa: BLE001
+        pass
+    return 3
+
+
+def replay_main(argv):
+    import json
+    try:
+        p = parse_replay_args(argv)
+        with open(p["manifest"], encoding="utf-8") as f:
+            manifest = json.load(f)
+        out = os.path.abspath(p["out"])
+        mkdirs700(out)
+        script, args = p["script"], p["args"]
+        rec = ReplayRec(out, script, args, manifest)
+        epoch_ms = _parse_iso_ms(manifest["clock"])
+    except (ValueError, OSError, KeyError, TypeError) as e:
+        sys.stderr.write("parity_hook: replay: %s\n" % e)
+        return 2
+    rec.pending_blobs = {}
+    cover = None
+    allowed = [b for _a, b in rec.roots] + [out, manifest.get("sandbox"), rec.sandbox_tmp]
+    try:
+        exact = set()
+        if p["cover"]:
+            c = os.path.abspath(p["cover"])
+            exact = {os.path.realpath(c), os.path.realpath(c + ".tmp%d" % os.getpid())}
+        _install_replay_audit(rec, allowed, exact)  # first: nothing below runs before the guard stands
+    except BaseException as e:  # noqa: BLE001
+        return _guard_fault(out, e)
+    try:
+        if p["cover"]:
+            cover = _Cover(p["cover"])
+        set_direct_run_state(script, args)
+        _shift_clock(epoch_ms)
+    except BaseException as e:  # noqa: BLE001
+        rec.fault(e)
+    try:
+        _install_replay_children(rec)
+    except BaseException as e:  # noqa: BLE001
+        return _guard_fault(out, e)
+    try:
+        rec.active = True
+        rec.guarded(install_streams, rec)
+        sys.addaudithook(_record_audit(rec))
+    except BaseException as e:  # noqa: BLE001
+        rec.fault(e)
+    t0 = rec.perf()
+    exc = run_script(script, args)
+    t_run = rec.perf() - t0
+    rec.active = False
+    if cover is not None:
+        cover.flush()
+    code = exit_code_of(exc)
+    extra = b""
+    if isinstance(exc, SystemExit) and exc.code is not None and not isinstance(exc.code, int):
+        extra = (str(exc.code) + "\n").encode("utf-8", "backslashreplace")
+    try:
+        end_streams(rec)
+        effect_contents(rec)
+        record = build_record(rec, code, epoch_ms / 1000, t_run, extra)
+        record["scriptHashNow"] = record["scriptHash"]
+        record["stale"] = record["scriptHash"] != manifest.get("scriptHashRecorded")
+        record["unusedChildren"] = max(0, len(rec.recorded) - rec.calls)
+        if rec.diverged is not None:
+            record["diverged"] = rec.diverged
+        if rec.denied:
+            record["denied"] = rec.denied
+        if os.environ.get("PI_CODING_AGENT_DIR"):
+            record["roots"]["agentDir"] = os.environ["PI_CODING_AGENT_DIR"]
+        if rec.bad_volatile:
+            record["outcome"] = "skipped"
+            record["reason"] = "bad-volatile"
+            record["badVolatile"] = rec.bad_volatile
+        elif rec.skip_reason or rec.off:
+            record["outcome"] = "skipped"
+            record["reason"] = rec.skip_reason or "hook-fault"
+            if rec.off and rec.fault_info:
+                record["fault"] = rec.fault_info
+        elif rec.denied and all(d["event"].startswith("ctypes.") for d in rec.denied):
+            record["outcome"] = "skipped"  # native code never runs in a replay: the record is not comparable, not unfaithful
+            record["reason"] = "ctypes"
+        elif rec.denied and all(d["event"] == "multiprocessing.Process.start" for d in rec.denied):
+            record["outcome"] = "skipped"
+            record["reason"] = "multiprocessing"
+        elif rec.denied and all(d["event"] == "sqlite3.connect" for d in rec.denied):
+            record["outcome"] = "skipped"  # a sqlite database never opens in a replay: the record is not comparable, not unfaithful
+            record["reason"] = "sqlite"
+        elif rec.denied and all(d["event"] == "import" for d in rec.denied):
+            record["outcome"] = "skipped"  # a subinterpreter is not guarded: the record is not comparable, not unfaithful
+            record["reason"] = "subinterpreter"
+        write_observed(rec, record, out)
+    except BaseException as e:  # noqa: BLE001
+        sys.stderr.write("parity_hook: replay: could not write the result: %s\n" % e)
+    finish_exit(exc)
+    return 0
+'''
+
+
+def _load_lazy():
+    if "replay_main" not in globals():
+        exec(compile(_LAZY_SRC, __file__, "exec"), globals())
+    return globals()
+
+
 def main(argv):
     if argv and argv[0] == "record":
         return record_main(argv[1:])
-    if argv and argv[0] == "cover":
-        return cover_main(argv[1:])
-    sys.stderr.write("usage: parity_hook.py record --dir <dir> --entry <entry> [--detached] -- <script> <args...> | cover --out <dir> (-m <module> | -- <script>) <args...>\n")
+    if argv and argv[0] in ("cover", "replay"):
+        return _load_lazy()[argv[0] + "_main"](argv[1:])
+    sys.stderr.write("usage: parity_hook.py record --dir <dir> --entry <entry> [--detached] -- <script> <args...> | cover --out <dir> (-m <module> | -- <script>) <args...> | replay --manifest <m.json> --out <dir> [--cover <file>] -- <script> <args...>\n")
     return 2
 
 

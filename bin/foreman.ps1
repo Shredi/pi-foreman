@@ -121,7 +121,17 @@ if (-not $py) {
         exit 2
     }
 }
-& $py @pre -E -s $script @rest
+# parity recorder (temporary, ts move): record.on and the hook both present -> the run goes through the hook
+$pfAgent = $env:PI_CODING_AGENT_DIR
+if (-not $pfAgent) { $pfAgent = Join-Path $HOME '.pi\agent' } elseif ($pfAgent -eq '~') { $pfAgent = $HOME } elseif ($pfAgent.StartsWith('~/') -or $pfAgent.StartsWith('~\')) { $pfAgent = Join-Path $HOME $pfAgent.Substring(2) }
+$pfPar = Join-Path $pfAgent 'pi-foreman\state\parity'
+$pfHook = Join-Path $PSScriptRoot '..\scripts\parity_hook.py'
+$pfRec = (Test-Path -LiteralPath (Join-Path $pfPar 'record.on')) -and (Test-Path -LiteralPath $pfHook)
+if ($pfRec) {
+    & $py @pre -E -s $pfHook record --dir $pfPar --entry launcher:foreman -- $script @rest
+} else {
+    & $py @pre -E -s $script @rest
+}
 $rc = $LASTEXITCODE
 if ($sub -eq 'update-check') {
     # update-check keeps its exit code; the knowledge nudge goes to stderr so --json stays clean (best effort)

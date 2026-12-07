@@ -634,5 +634,680 @@ class FixRound(Base):
         self.assertIn(self.h.hmac_sha256(key, b"PRIVATE-KEY-BODY").hex(), text)
 
 
+class Replay(Base):
+    """replay mode: a recorded call runs again in a sandbox, children are answered from the record, nothing leaves the sandbox."""
+
+    CLOCK = "2026-01-02T03:04:05.678Z"
+
+    def setUp(self):
+        # a short base path: a long random path segment (a macOS temp dir) looks like a key to the masker, and masked records are never replayed
+        self.tmp = tempfile.TemporaryDirectory(dir="/tmp" if os.name != "nt" and os.path.isdir("/tmp") else None)
+        self.addCleanup(self.tmp.cleanup)
+        self.agent = Path(os.path.realpath(self.tmp.name)) / "agent"
+        self.parity = self.agent / "pi-foreman" / "state" / "parity"
+        self.work = Path(os.path.realpath(self.tmp.name)) / "work"
+        self.work.mkdir()
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith(("PI_", "PYTHON"))}
+        self.env["PI_FOREMAN_TEST_AGENT_DIR"] = str(self.agent)
+        self.pkg = self.work / "pkg"
+        self.pkg.mkdir()
+        self.sbx = self.work / "sbx"
+        (self.sbx / "tmp").mkdir(parents=True)
+        self.out = self.agent / "replay-out"
+        self.marker = self.work / "marker.txt"
+        mp = self.pkg / "marker_prog.py"
+        mp.write_text("import sys\nopen(%r, 'a').write('ran\\n')\nprint('marker-out')\nsys.exit(0)\n" % str(self.marker), encoding="utf-8")
+        self.marker_prog = [sys.executable, str(mp)]
+
+    def record(self, src, *args):
+        self.on()
+        p = self.script("s.py", src, "pkg")
+        r = self.hooked(p, *args)
+        recs = self.records()
+        self.assertEqual(len(recs), 1, (r.stdout, r.stderr, self.errors()))
+        return p, json.loads(recs[0].read_text(encoding="utf-8")), r
+
+    def manifest(self, children=(), **kw):
+        m = {"v": 1, "roots": [[str(self.sbx), str(self.sbx)]], "clock": self.CLOCK, "scriptHashRecorded": "x", "children": list(children),
+             "blobs": str(self.parity / "blobs"), "sandbox": str(self.sbx), "sandboxTmp": str(self.sbx / "tmp")}
+        m.update(kw)
+        p = self.work / "manifest.json"
+        p.write_text(json.dumps(m), encoding="utf-8")
+        return p
+
+    def replay(self, script, manifest, *args, env=None, cover=None, cwd=None):
+        e = dict(env or self.env)
+        e.setdefault("TMPDIR", str(self.sbx / "tmp"))
+        cmd = [sys.executable, *FLAGS, str(HOOK), "replay", "--manifest", str(manifest), "--out", str(self.out)]
+        if cover:
+            cmd += ["--cover", str(cover)]
+        cmd += ["--", str(script), *args]
+        return subprocess.run(cmd, capture_output=True, text=True, env=e, cwd=cwd or self.sbx)
+
+    def observed(self):
+        return json.loads((self.out / "observed.json").read_text(encoding="utf-8"))
+
+    def blob_text(self, entry):
+        return (self.out / "blobs" / entry["blob"]).read_text(encoding="utf-8")
+
+    def same_paths(self, rec):
+        """Manifest for a record replayed where it was recorded: roots map to themselves."""
+        return self.manifest(rec["children"], roots=[[str(self.work), str(self.work)]], sandbox=str(self.work), sandboxTmp=str(self.work / "tmp"))
+
+    def child_script(self):
+        return (
+            "import subprocess, sys\n"
+            "r = subprocess.run([sys.executable, %r, 'arg'], capture_output=True, text=True)\n"
+            "print('child said', r.stdout.strip(), r.returncode)\n"
+        ) % str(self.pkg / "marker_prog.py")
+
+    def test_replay_answers_children_from_the_record(self):
+        p, rec, rr = self.record(self.child_script())
+        self.assertEqual(rr.stdout, "child said marker-out 0\n")
+        self.marker.unlink()
+        r = self.replay(p, self.same_paths(rec))
+        self.assertEqual((r.returncode, r.stdout, r.stderr), (0, rr.stdout, ""), r.stderr)
+        self.assertFalse(self.marker.exists(), "a real process was started")
+        o = self.observed()
+        self.assertEqual(o["children"][0]["argv"], rec["children"][0]["argv"])
+        self.assertEqual(self.blob_text(o["children"][0]["stdout"]), "marker-out\n")
+        self.assertEqual(o["exit"], 0)
+        self.assertNotIn("diverged", o)
+        self.assertEqual(o["unusedChildren"], 0)
+        self.assertEqual(o["scriptHashNow"], o["scriptHash"])
+        self.assertFalse((self.out / "corpus").exists())
+        self.assertFalse((self.parity / "corpus").exists() and len(self.records()) != 1)
+
+    def test_unknown_child_diverges_and_starts_no_process(self):
+        p, rec, rr = self.record(self.child_script())
+        self.marker.unlink()
+        r = self.replay(p, self.manifest([], roots=[[str(self.work), str(self.work)]], sandbox=str(self.work)))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("ReplayDiverged", r.stderr)
+        self.assertFalse(self.marker.exists())
+        self.assertEqual(self.observed()["diverged"], 0)
+
+    def test_child_that_differs_from_the_record_diverges(self):
+        p, rec, rr = self.record(self.child_script())
+        self.marker.unlink()
+        kids = json.loads(json.dumps(rec["children"]))
+        kids[0]["argv"][-1] = "other"
+        r = self.replay(p, self.manifest(kids, roots=[[str(self.work), str(self.work)]], sandbox=str(self.work)))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertFalse(self.marker.exists())
+        self.assertEqual(self.observed()["diverged"], 0)
+
+    def test_extra_recorded_child_is_reported_unused(self):
+        p, rec, rr = self.record("print('no children')\n")
+        kid = {"argv": ["x"], "cwd": None, "envDelta": {}, "stdin": None, "exit": 0, "stdout": None, "stderr": None, "output": "none"}
+        r = self.replay(p, self.manifest([kid]))
+        self.assertEqual(r.stdout, "no children\n")
+        self.assertEqual(self.observed()["unusedChildren"], 1)
+
+    def test_forced_rec_off_never_runs_a_real_child(self):
+        p, rec, rr = self.record(self.child_script())
+        self.marker.unlink()
+        env = dict(self.env)
+        env["PI_FOREMAN_PARITY_TEST_FAULT"] = "audit"
+        # the injected audit fault turns observation off at the first audit event; the child is still answered from the record
+        src = "open(%r).read()\n" % str(p) + self.child_script()
+        p2 = self.script("s2.py", src, "pkg")
+        r = self.replay(p2, self.same_paths(rec), env=env)
+        self.assertFalse(self.marker.exists(), "Rec.off routed a call to the real subprocess")
+        o = self.observed()
+        self.assertEqual((o["outcome"], o["reason"]), ("skipped", "hook-fault"))
+        self.assertEqual(r.stdout, rr.stdout)
+
+    def test_child_started_from_an_atexit_handler_is_not_run(self):
+        src = (
+            "import atexit, subprocess, sys\n"
+            "atexit.register(lambda: subprocess.run([sys.executable, %r]))\n"
+            "print('main done')\n"
+        ) % str(self.pkg / "marker_prog.py")
+        p, rec, rr = self.record(src)
+        self.assertTrue(self.marker.exists())
+        self.marker.unlink()
+        r = self.replay(p, self.same_paths(rec))
+        self.assertEqual(r.stdout, "main done\n")
+        self.assertFalse(self.marker.exists(), "an atexit child ran for real")
+
+    def test_raw_popen_system_and_exec_start_nothing(self):
+        src = (
+            "import os, subprocess, sys\n"
+            "prog = %r\n"
+            "p = subprocess.Popen([sys.executable, prog]); print('popen', p.wait())\n"
+            "print('system', os.system(sys.executable + ' ' + prog))\n"
+            "for name, fn in (('execv', lambda: os.execv(sys.executable, [sys.executable, prog])), ('spawn', lambda: os.spawnv(os.P_WAIT, sys.executable, [sys.executable, prog]))):\n"
+            "    try:\n        fn()\n    except PermissionError:\n        print(name, 'refused')\n"
+            "if hasattr(os, 'fork'):\n"
+            "    try:\n        os.fork()\n    except PermissionError:\n        print('fork refused')\n"
+            "try:\n    os.kill(os.getpid(), 15)\nexcept PermissionError:\n    print('kill refused')\n"
+            "if os.name != 'nt':\n    os.kill(os.getpid(), 0)\n    print('signal 0 ok')\n"
+        ) % str(self.pkg / "marker_prog.py")
+        p = self.script("s.py", src, "pkg")
+        r = self.replay(p, self.manifest())
+        self.assertFalse(self.marker.exists(), r.stderr)
+        lines = r.stdout.splitlines()
+        self.assertEqual(lines[:2], ["popen 0", "system 0"])
+        self.assertIn("execv refused", lines)
+        self.assertIn("spawn refused", lines)
+        self.assertIn("kill refused", lines)
+        if os.name != "nt":
+            self.assertIn("signal 0 ok", lines)
+        if hasattr(os, "fork"):
+            self.assertIn("fork refused", lines)
+
+    def test_recorded_child_errors_are_rebuilt(self):
+        src = (
+            "import subprocess, sys\n"
+            "try:\n    subprocess.run(['no-such-program-xyz'])\nexcept FileNotFoundError as e:\n    print('fnf', e.errno, e.filename, e.strerror)\n"
+            "try:\n    subprocess.run([sys.executable, '-c', 'import time; time.sleep(30)'], timeout=0.3)\nexcept subprocess.TimeoutExpired as e:\n    print('timeout', e.timeout)\n"
+            "try:\n    subprocess.check_output([sys.executable, '-c', 'import sys; print(\"o\"); sys.exit(3)'])\nexcept subprocess.CalledProcessError as e:\n    print('cpe', e.returncode, e.output)\n"
+            "try:\n    subprocess.run([sys.executable, '-c', 'import sys; sys.exit(4)'], check=True)\nexcept subprocess.CalledProcessError as e:\n    print('cpe2', e.returncode)\n"
+        )
+        p, rec, rr = self.record(src)
+        self.assertEqual([c.get("error") for c in rec["children"]], ["FileNotFoundError", "TimeoutExpired", "CalledProcessError", "CalledProcessError"])
+        r = self.replay(p, self.same_paths(rec))
+        self.assertEqual((r.stdout, r.stderr), (rr.stdout, ""))
+        self.assertEqual([c.get("error") for c in self.observed()["children"]], [c.get("error") for c in rec["children"]])
+
+    def test_unknown_child_error_type_is_skipped(self):
+        p = self.script("s.py", "import subprocess\ntry:\n    subprocess.run(['x'])\nexcept Exception as e:\n    print(type(e).__name__)\n", "pkg")
+        kid = {"argv": ["x"], "cwd": None, "envDelta": {}, "stdin": None, "exit": None, "stdout": None, "stderr": None, "output": "none", "error": "OSError"}
+        r = self.replay(p, self.manifest([kid]))
+        o = self.observed()
+        self.assertEqual((o["outcome"], o["reason"]), ("skipped", "child-error"))
+        self.assertNotIn("diverged", o)
+        self.assertEqual(r.stdout, "ReplayDiverged\n")
+
+    def test_writes_outside_the_sandbox_are_refused_and_absent(self):
+        beside = self.pkg / "beside.txt"
+        outside = Path(os.path.realpath(self.tmp.name)) / "outside.txt"
+        victim = Path(os.path.realpath(self.tmp.name)) / "victim.txt"
+        victim.write_text("keep", encoding="utf-8")
+        outdir = Path(os.path.realpath(self.tmp.name)) / "outdir"
+        (outdir / "sub").mkdir(parents=True)
+        (outdir / "sub" / "f").write_text("keep", encoding="utf-8")
+        inside = self.sbx / "ok.txt"
+        src = (
+            "import os, shutil\n"
+            "def attempt(name, fn):\n"
+            "    try:\n        fn()\n        print(name, 'allowed')\n    except PermissionError:\n        print(name, 'refused')\n"
+            "attempt('beside', lambda: open(%r, 'w').write('x'))\n"
+            "attempt('outside', lambda: open(%r, 'w').write('x'))\n"
+            "attempt('remove', lambda: os.remove(%r))\n"
+            "attempt('rename', lambda: os.rename(%r, %r))\n"
+            "attempt('mkdir', lambda: os.mkdir(%r))\n"
+            "attempt('rmtree', lambda: shutil.rmtree(%r))\n"
+            "attempt('inside', lambda: open(%r, 'w').write('x'))\n"
+            "os.makedirs(%r)\nopen(%r, 'w').write('x')\n"
+            "attempt('rmtree-inside', lambda: shutil.rmtree(%r))\n"
+            "if os.name != 'nt':\n    os.mkdir(%r)\n    open(%r, 'w').close()\n    fd = os.open(%r, os.O_RDONLY)\n"
+            "    attempt('dir_fd', lambda: os.remove('f', dir_fd=fd))\n"
+        ) % (str(beside), str(outside), str(victim), str(victim), str(victim) + ".moved", str(self.pkg / "newdir"), str(outdir), str(inside),
+             str(self.sbx / "t" / "u"), str(self.sbx / "t" / "u" / "f"), str(self.sbx / "t"),
+             str(self.sbx / "d"), str(self.sbx / "d" / "f"), str(self.sbx / "d"))
+        p = self.script("s.py", src, "pkg")
+        r = self.replay(p, self.manifest())
+        self.assertEqual(r.returncode, 0, r.stderr)
+        got = dict(x.split() for x in r.stdout.splitlines())
+        self.assertEqual(got, {"beside": "refused", "outside": "refused", "remove": "refused", "rename": "refused", "mkdir": "refused", "rmtree": "refused",
+                               "inside": "allowed", "rmtree-inside": "allowed", **({} if os.name == "nt" else {"dir_fd": "refused"})})
+        self.assertFalse(beside.exists())
+        self.assertFalse(outside.exists())
+        self.assertFalse((self.pkg / "newdir").exists())
+        self.assertEqual(victim.read_text(encoding="utf-8"), "keep")
+        self.assertFalse(Path(str(victim) + ".moved").exists())
+        self.assertEqual((outdir / "sub" / "f").read_text(encoding="utf-8"), "keep")
+        self.assertTrue(inside.exists())
+        self.assertFalse((self.sbx / "t").exists())
+        self.assertTrue(os.name == "nt" or (self.sbx / "d" / "f").exists())
+        denied = {d["event"] for d in self.observed()["denied"]}
+        self.assertTrue({"open", "os.remove", "os.rename", "os.mkdir", "shutil.rmtree"} <= denied, denied)
+
+    def test_dir_fd_write_open_and_sqlite_outside_the_sandbox_are_refused(self):
+        outdir = Path(os.path.realpath(self.tmp.name)) / "outdir2"
+        outdir.mkdir()
+        db = outdir / "x.db"
+        indb = self.sbx / "in.db"
+        src = (
+            "import os, sqlite3\n"
+            "def attempt(name, fn):\n"
+            "    try:\n        fn()\n        print(name, 'allowed')\n    except (PermissionError, sqlite3.Error):\n        print(name, 'refused')\n"
+            "def dirfd():\n"
+            "    fd = os.open(%r, os.O_RDONLY)\n"
+            "    os.close(os.open('escaped.txt', os.O_WRONLY | os.O_CREAT, dir_fd=fd))\n"
+            "if os.name != 'nt':\n    attempt('dir_fd', dirfd)\n"
+            "attempt('sqlite-outside', lambda: sqlite3.connect(%r).execute('create table t(a)'))\n"
+            "attempt('sqlite-memory', lambda: sqlite3.connect(':memory:').execute('create table t(a)'))\n"
+            "os.makedirs(%r, exist_ok=True)\n"
+            "attempt('sqlite-inside', lambda: sqlite3.connect(%r).execute('create table t(a)'))\n"
+        ) % (str(outdir), str(db), str(self.sbx), str(indb))
+        p = self.script("s.py", src, "pkg")
+        r = self.replay(p, self.manifest())
+        self.assertEqual(r.returncode, 0, r.stderr)
+        got = dict(x.split() for x in r.stdout.splitlines())
+        self.assertEqual(got, {**({} if os.name == "nt" else {"dir_fd": "refused"}), "sqlite-outside": "refused", "sqlite-memory": "refused", "sqlite-inside": "refused"})
+        self.assertFalse((outdir / "escaped.txt").exists())
+        self.assertFalse(db.exists())
+
+    def test_network_is_refused(self):
+        src = (
+            "import socket\n"
+            "def attempt(name, fn):\n"
+            "    try:\n        fn()\n        print(name, 'allowed')\n    except PermissionError:\n        print(name, 'refused')\n"
+            "attempt('connect', lambda: socket.create_connection(('127.0.0.1', 9), timeout=1))\n"
+            "attempt('getaddrinfo', lambda: socket.getaddrinfo('localhost', 80))\n"
+            "attempt('bind', lambda: socket.socket().bind(('127.0.0.1', 0)))\n"
+            "attempt('sendto', lambda: socket.socket(socket.AF_INET, socket.SOCK_DGRAM).sendto(b'x', ('127.0.0.1', 9)))\n"
+        )
+        p = self.script("s.py", src, "pkg")
+        r = self.replay(p, self.manifest())
+        self.assertEqual(r.stdout.splitlines(), ["connect refused", "getaddrinfo refused", "bind refused", "sendto refused"], r.stderr)
+
+    def test_temp_path_inside_an_argv_item_replays_faithful(self):
+        tmp_a, tmp_b = self.work / "tmpA", self.work / "tmpB"
+        tmp_a.mkdir()
+        tmp_b.mkdir()
+        src = (
+            "import subprocess, sys, tempfile, shutil\n"
+            "d = tempfile.mkdtemp(prefix='pf-t-')\n"
+            "r = subprocess.run([sys.executable, '-c', 'import sys; print(sys.argv[1])', 'x=' + d], capture_output=True, text=True)\n"
+            "print(r.stdout.strip() == 'x=' + d, d.startswith(%r))\n"
+            "shutil.rmtree(d)\n"
+        )
+        self.on()
+        env = dict(self.env)
+        env["TMPDIR"] = str(tmp_a)
+        p = self.script("s.py", src % str(tmp_a), "pkg")
+        rr = self.hooked(p, env=env)
+        self.assertEqual(rr.stdout, "True True\n", rr.stderr)
+        rec = json.loads(self.records()[0].read_text(encoding="utf-8"))
+        created = []
+        for e in rec["effects"]:
+            if e["op"] in ("mkdir", "write") and e["path"].startswith(str(tmp_a) + os.sep) and e["path"] not in created:
+                created.append(e["path"])
+        self.assertTrue(created)
+        m = self.manifest(rec["children"], roots=[[str(tmp_a), str(tmp_b)], [str(self.work), str(self.work)]], sandbox=str(self.work),
+                          sandboxTmp=str(tmp_b), recordTmp=str(tmp_a), recordCreated=created)
+        env2 = dict(self.env)
+        env2["TMPDIR"] = str(tmp_b)
+        p2 = self.script("s.py", src % str(tmp_b), "pkg")
+        r = self.replay(p2, m, env=env2)
+        self.assertEqual((r.stdout, r.stderr), ("True True\n", ""), r.stderr)
+        o = self.observed()
+        self.assertNotIn("diverged", o)
+        self.assertEqual(o["unusedChildren"], 0)
+        # a path that is not a temp name of this run does not match
+        kids = json.loads(json.dumps(rec["children"]))
+        kids[0]["argv"][-1] = "x=" + str(tmp_a / "other")
+        self.replay(p2, self.manifest(kids, roots=m_roots(tmp_a, tmp_b, self.work), sandbox=str(self.work), sandboxTmp=str(tmp_b), recordTmp=str(tmp_a), recordCreated=created), env=env2)
+        self.assertEqual(self.observed()["diverged"], 0)
+
+    def test_temp_name_boundary_in_matching(self):
+        tmp_b = self.work / "tmpB"
+        tmp_b.mkdir()
+        src = (
+            "import subprocess, sys, tempfile\n"
+            "d = tempfile.mkdtemp(prefix='pf-')\n"
+            "subprocess.run([sys.executable, 'a=' + d + 'x'], capture_output=True)\n"
+        )
+        p = self.script("s.py", src, "pkg")
+        # the recorded argv names <recorded temp>x (a longer name, not the temp dir plus a letter): it must not match `<tmp:1>x`
+        rec_tmp = str(self.work / "tmpA") + "/"
+        # tempfile writes and removes a probe file in the temp dir the first time it is asked: it is the first created name on both sides
+        kid = {"argv": [sys.executable, "a=" + rec_tmp + "pf-aaaaaa" + "x"], "cwd": None, "envDelta": {}, "stdin": None, "exit": 0, "stdout": None, "stderr": None, "output": "none"}
+        env = dict(self.env)
+        env["TMPDIR"] = str(tmp_b)
+        m = self.manifest([kid], roots=[[str(self.work), str(self.work)]], sandbox=str(self.work), sandboxTmp=str(tmp_b) + "/", recordTmp=rec_tmp, recordCreated=[rec_tmp + "probe0", rec_tmp + "pf-aaaaaa"])
+        self.replay(p, m, env=env)
+        self.assertEqual(self.observed()["diverged"], 0)
+        # with a separator behind the temp name and trailing separators on both temp roots, the same names do match
+        p2 = self.script("s2.py", src.replace("d + 'x'", "d + '/sub'"), "pkg")
+        kid["argv"][-1] = "a=" + rec_tmp + "pf-aaaaaa/sub"
+        self.replay(p2, self.manifest([kid], roots=[[str(self.work), str(self.work)]], sandbox=str(self.work), sandboxTmp=str(tmp_b) + "/", recordTmp=rec_tmp, recordCreated=[rec_tmp + "probe0", rec_tmp + "pf-aaaaaa"]), env=env)
+        self.assertNotIn("diverged", self.observed())
+
+    def test_clock_starts_at_the_recorded_time(self):
+        src = (
+            "import datetime, time\n"
+            "print(time.time(), time.time_ns())\n"
+            "print(datetime.datetime.now().isoformat(), datetime.datetime.utcnow().isoformat(), datetime.datetime.today().isoformat(), datetime.date.today().isoformat())\n"
+            "print(repr(datetime.date(2020, 1, 2)), isinstance(datetime.datetime.now(), datetime.datetime))\n"
+        )
+        p = self.script("s.py", src, "pkg")
+        import calendar
+        import datetime as dt
+        epoch = calendar.timegm((2026, 1, 2, 3, 4, 5)) + 0.678
+        r = self.replay(p, self.manifest())
+        self.assertEqual(r.returncode, 0, r.stderr)
+        a, b, c = r.stdout.splitlines()
+        t, ns = a.split()
+        self.assertLess(abs(float(t) - epoch), 5)
+        self.assertLess(abs(int(ns) / 1e9 - epoch), 5)
+        now, utc, today, day = b.split()
+        self.assertLess(abs((dt.datetime.fromisoformat(utc) - dt.datetime.fromtimestamp(epoch, dt.timezone.utc).replace(tzinfo=None)).total_seconds()), 5)
+        self.assertLess(abs((dt.datetime.fromisoformat(now) - dt.datetime.fromtimestamp(epoch)).total_seconds()), 5)
+        self.assertLess(abs((dt.datetime.fromisoformat(today) - dt.datetime.fromtimestamp(epoch)).total_seconds()), 5)
+        self.assertEqual(day, dt.datetime.fromtimestamp(epoch).date().isoformat())
+        self.assertEqual(c, "datetime.date(2020, 1, 2) True")
+
+    def test_observed_record_is_unmasked_and_the_corpus_untouched(self):
+        p = self.script("s.py", "print('password=hunter22abcdef')\nopen('f.txt', 'w').write('token=zebra7zebra7')\n", "pkg")
+        r = self.replay(p, self.manifest())
+        self.assertEqual(r.stdout, "password=hunter22abcdef\n", r.stderr)
+        o = self.observed()
+        self.assertEqual(self.blob_text(o["stdout"]), "password=hunter22abcdef\n")
+        self.assertEqual(self.blob_text(o["effects"][0]), "token=zebra7zebra7")
+        self.assertFalse(o["flags2"]["masked"])
+        self.assertFalse(self.parity.exists())
+        self.assertEqual(sorted(x.name for x in self.out.iterdir()), ["blobs", "observed.json"])
+        for key in ("v", "module", "scriptHash", "argv", "env", "cwd", "roots", "clock", "reads", "lists", "children", "effects", "exit", "stdout", "stderr"):
+            self.assertIn(key, o)
+
+    def test_blobs_of_the_record_are_read_from_files_and_inline(self):
+        d = self.work / "streams"
+        d.mkdir()
+        (d / "so").write_bytes(b"from file\n")
+        p = self.script("s.py", "import subprocess\nfor kw in ({'text': True}, {}):\n    r = subprocess.run(['x'], capture_output=True, **kw)\n    print(repr(r.stdout), repr(r.stderr), r.returncode)\n", "pkg")
+        kid = {"argv": ["x"], "cwd": None, "envDelta": {}, "stdin": None, "exit": 5, "stdout": {"file": str(d / "so")}, "stderr": {"text": "inline"}, "output": "captured"}
+        r = self.replay(p, self.manifest([kid, dict(kid, stderr={"b64": "YmluYXJ5"})]))
+        self.assertEqual(r.stdout.splitlines(), ["'from file\\n' 'inline' 5", "b'from file\\n' b'binary' 5"], r.stderr)
+
+    def test_replay_cover_writes_lines_of_the_package(self):
+        cov = self.work / "cov.json"
+        script = ROOT / "scripts" / "foreman_update_check.py"
+        m = self.manifest()
+        r = self.replay(script, m, "--help", cover=cov)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        data = json.loads(cov.read_text(encoding="utf-8"))
+        self.assertIn(os.path.realpath(script), data)
+        self.assertTrue(data[os.path.realpath(script)])
+
+    def test_record_mode_is_not_touched_by_replay_code(self):
+        self.on()
+        p = self.script("s.py", "import subprocess, sys\nprint(subprocess.Popen.__module__, __import__('datetime').datetime.__module__, __import__('os').system.__module__)\n", "pkg")
+        r = self.hooked(p)
+        self.assertEqual(r.stdout, "subprocess datetime posix\n" if os.name != "nt" else "subprocess datetime nt\n")
+        self.assertEqual(len(self.records()), 1)
+
+    # -- revision: guard fault, multiprocessing, ctypes, no-audit writes, bad volatile pattern --
+
+    def outside_dir(self):
+        d = self.work / "outside"
+        d.mkdir(exist_ok=True)
+        return d
+
+    def test_guard_fault_runs_no_script(self):
+        out = self.outside_dir()
+        p = self.script("g.py", "import os, subprocess\nsubprocess.run(['/bin/sh', '-c', 'echo x > %s/child'])\nopen(%r, 'w').write('x')\n" % (out, str(out / "written")), "pkg")
+        r = self.replay(p, self.manifest(sandbox=5))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(sorted(os.listdir(out)), [], "the script ran without the guard")
+        self.assertEqual(self.observed(), {"outcome": "skipped", "reason": "guard-fault"})
+
+    def attempts(self, body):
+        out = self.outside_dir()
+        src = (
+            "import os, sys\nO = %r\n"
+            "def attempt(name, fn):\n    try:\n        fn()\n        print('NOT-REFUSED', name)\n    except BaseException as e:\n        print('refused', name, type(e).__name__)\n"
+        ) % str(out) + body
+        p = self.script("a.py", src, "pkg")
+        r = self.replay(p, self.manifest())
+        return r, sorted(os.listdir(out))
+
+    def test_replay_refuses_multiprocessing_and_ctypes(self):
+        r, left = self.attempts(
+            "import multiprocessing\n"
+            "def mp():\n    ctx = multiprocessing.get_context('spawn')\n    pr = ctx.Process(target=os.mkdir, args=(os.path.join(O, 'made'),))\n    pr.start()\n    pr.join(20)\n"
+            "if __name__ == '__main__':\n"
+            "    attempt('multiprocessing', mp)\n"
+            "    attempt('ctypes-dlopen', lambda: __import__('ctypes'))\n"
+        )
+        self.assertEqual(left, [], r.stdout + r.stderr)
+        for name in ("multiprocessing", "ctypes-dlopen"):
+            self.assertIn("refused " + name + " PermissionError", r.stdout, r.stdout + r.stderr)
+
+    @unittest.skipIf(os.name == "nt", "os.mkfifo and os.mknod do not exist on Windows")
+    def test_replay_refuses_no_audit_writes(self):
+        r, left = self.attempts(
+            "attempt('mkfifo', lambda: os.mkfifo(os.path.join(O, 'fifo')))\n"
+            "attempt('mknod', lambda: os.mknod(os.path.join(O, 'node')))\n"
+            "fd = os.open(O, os.O_RDONLY)\n"
+            "attempt('mkfifo-dirfd', lambda: os.mkfifo('f2', dir_fd=fd))\n"
+            "attempt('mkfifo-inside', lambda: os.mkfifo(os.path.join(%r, 'ok-fifo')))\n" % str(self.sbx)
+        )
+        self.assertEqual(left, [], r.stdout + r.stderr)
+        for name in ("mkfifo", "mknod", "mkfifo-dirfd"):
+            self.assertIn("refused " + name + " PermissionError", r.stdout, r.stdout + r.stderr)
+        self.assertIn("NOT-REFUSED mkfifo-inside", r.stdout)  # inside the sandbox the call still works
+        self.assertTrue((self.sbx / "ok-fifo").exists())
+
+    def test_replay_refuses_sqlite_uri_attach_chflags_and_resource_tracker(self):
+        out = self.outside_dir()
+        victim = out / "v"
+        victim.write_text("x")
+        uri = "file:" + (out / "uri.db").as_posix() + "?mode=rwc"
+        r, left = self.attempts(
+            "import sqlite3\n"
+            "def uri():\n    sqlite3.connect(%r, uri=True).execute('create table t(a)')\n"
+            "def attach():\n    c = sqlite3.connect(':memory:')\n    c.execute(\"ATTACH DATABASE '%s' AS x\")\n    c.execute('create table x.t(a)')\n"
+            "def authorizer():\n    c = sqlite3.connect(':memory:')\n    c.set_authorizer(None)\n"
+            "def uri_inside():\n    sqlite3.connect('file:' + %r + '?mode=rwc', uri=True).execute('create table t(a)')\n"
+            "def tracker():\n    import multiprocessing\n    multiprocessing.get_context('spawn').Lock()\n"
+            "def flags():\n    os.chflags(os.path.join(O, 'v'), 0)\n"
+            "attempt('sqlite-uri', uri)\nattempt('sqlite-attach', attach)\nattempt('sqlite-authorizer', authorizer)\nattempt('sqlite-uri-inside', uri_inside)\n"
+            "attempt('resource-tracker', tracker)\n"
+            "if hasattr(os, 'chflags'):\n    attempt('chflags', flags)\n"
+            % (uri, (out / "attach.db").as_posix(), (self.sbx / "in.db").as_posix())
+        )
+        self.assertEqual(left, ["v"], r.stdout + r.stderr)
+        # Windows has no resource tracker process: a SemLock there is a kernel semaphore, so nothing starts and nothing is to refuse
+        for name in ("sqlite-uri", "sqlite-authorizer") + (("resource-tracker",) if os.name != "nt" else ()) + (("chflags",) if hasattr(os, "chflags") else ()):
+            self.assertIn("refused " + name + " ", r.stdout, r.stdout + r.stderr)
+        self.assertIn("refused sqlite-attach ", r.stdout, r.stdout + r.stderr)
+        self.assertIn("refused sqlite-uri-inside ", r.stdout, r.stdout + r.stderr)
+        self.assertFalse((self.sbx / "in.db").exists())
+        events = {d["event"] for d in self.observed()["denied"]}
+        self.assertTrue({"sqlite3.connect"} | ({"multiprocessing.Process.start"} if os.name != "nt" else set()) <= events, events)
+
+    def test_replay_refuses_every_sqlite_connection(self):
+        out = self.outside_dir()
+        o = out.as_posix()
+        r, left = self.attempts(
+            "import sqlite3, sqlite3.dbapi2 as d, _sqlite3\n"
+            "def a1():\n    c = d.connect(':memory:')\n    c.execute('attach database ? as o', (O + '/a1.db',))\n    c.execute('create table o.t(x)')\n"
+            "def a2():\n    c = _sqlite3.connect(':memory:')\n    c.execute('attach database ? as o', (O + '/a2.db',))\n    c.execute('create table o.t(x)')\n"
+            "def a3():\n    c = sqlite3.connect(':memory:')\n    d.Connection.set_authorizer(c, None)\n"
+            "def a4():\n    sqlite3.connect('file:%s/a4.db?mode=memory&mode=rwc', uri=True).execute('create table t(x)')\n"
+            "def a5():\n    sqlite3.connect(':memory:')\n"
+            "attempt('dbapi2', a1)\nattempt('underscore', a2)\nattempt('base-authorizer', a3)\nattempt('mode-twice', a4)\nattempt('memory', a5)\n" % o
+        )
+        self.assertEqual(left, [], r.stdout + r.stderr)
+        for name in ("dbapi2", "underscore", "base-authorizer", "mode-twice", "memory"):
+            self.assertIn("refused " + name + " ", r.stdout, r.stdout + r.stderr)
+        obs = self.observed()
+        self.assertEqual((obs["outcome"], obs.get("reason")), ("skipped", "sqlite"))
+        self.assertTrue(all(x["event"] == "sqlite3.connect" for x in obs["denied"]), obs["denied"])
+
+    def test_replay_refuses_subinterpreters(self):
+        out = self.outside_dir()
+        o = out.as_posix()
+        r, left = self.attempts(
+            "def si():\n    import _interpreters\n    i = _interpreters.create()\n    _interpreters.run_string(i, \"open(%r + '/si.txt', 'w').write('x')\")\n"
+            "def ci():\n    import concurrent.interpreters\n"
+            "attempt('si', si)\nattempt('ci', ci)\n" % o
+        )
+        self.assertEqual(left, [], r.stdout + r.stderr)
+        self.assertFalse((out / "si.txt").exists())
+        obs = self.observed()
+        self.assertEqual((obs["outcome"], obs.get("reason")), ("skipped", "subinterpreter"))
+        self.assertTrue(all(x["event"] == "import" for x in obs["denied"]), obs["denied"])
+
+    @unittest.skipIf(not hasattr(os, "setxattr"), "no xattr on this platform")
+    def test_replay_refuses_xattr_outside(self):
+        out = self.outside_dir()
+        victim = out / "v"
+        victim.write_text("x")
+        r, left = self.attempts("attempt('setxattr', lambda: os.setxattr(os.path.join(O, 'v'), 'user.x', b'1'))\nattempt('removexattr', lambda: os.removexattr(os.path.join(O, 'v'), 'user.x'))\n")
+        self.assertIn("refused setxattr PermissionError", r.stdout, r.stdout + r.stderr)
+        self.assertIn("refused removexattr PermissionError", r.stdout, r.stdout + r.stderr)
+
+    def test_write_events_table_has_only_real_audit_events(self):
+        spec = importlib_util_load()
+        for name in ("os.mkfifo", "os.mknod", "os.setxattr", "os.removexattr"):
+            self.assertNotIn(name, spec._WRITE_EVENTS)
+
+    def test_bad_volatile_pattern_is_skipped_not_unfaithful(self):
+        p = self.script("v.py", "print('hi')\n", "pkg")
+        m = self.manifest(volatile=[{"name": "bad", "pattern": "(?<=a+)b", "flags": ""}])
+        r = self.replay(p, m)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        o = self.observed()
+        self.assertEqual((o["outcome"], o["reason"], o["badVolatile"]), ("skipped", "bad-volatile", "bad"))
+
+    def test_ctypes_only_refusal_is_skipped_not_unfaithful(self):
+        p = self.script("c.py", "try:\n    import ctypes\nexcept PermissionError:\n    print('refused')\n", "pkg")
+        r = self.replay(p, self.manifest())
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("refused", r.stdout)  # fail-closed: the script still does not get ctypes
+        o = self.observed()
+        self.assertEqual((o["outcome"], o["reason"]), ("skipped", "ctypes"))
+
+    def test_multiprocessing_only_refusal_is_skipped_not_unfaithful(self):
+        src = (
+            "import multiprocessing\n"
+            "if __name__ == '__main__':\n"
+            "    try:\n        multiprocessing.get_context('spawn').Process(target=print).start()\n"
+            "    except PermissionError:\n        print('refused')\n"
+        )
+        p = self.script("m.py", src, "pkg")
+        r = self.replay(p, self.manifest())
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("refused", r.stdout)
+        o = self.observed()
+        self.assertEqual((o["outcome"], o["reason"]), ("skipped", "multiprocessing"))
+
+    def test_other_refusal_next_to_ctypes_stays_denied(self):
+        out = self.outside_dir()
+        src = "try:\n    import ctypes\nexcept PermissionError:\n    pass\ntry:\n    open(%r, 'w')\nexcept PermissionError:\n    pass\n" % str(out / "x")
+        p = self.script("d.py", src, "pkg")
+        self.replay(p, self.manifest())
+        o = self.observed()
+        self.assertNotEqual(o.get("outcome"), "skipped")
+        self.assertTrue(o["denied"])
+
+
+class RootSparing(Base):
+    """Ruling 2: the exact root strings of the run (here the temp root with a macOS-style 30-character segment) are spared by the key rules."""
+
+    SEG = "Kx9fQ2mLw7ZpR4tVb8NcY3sHd6JgA1"
+    TOK = "Zq8Lm3Vx7Bn2Rt5Yc9Wd4Hs6Jf1Ka"
+    PRINT = "import os, sys\nprint(os.environ['TMPDIR'], *sys.argv[1:])\n"
+
+    def temp_env(self, seg=None):
+        root = Path(os.path.realpath(self.tmp.name)) / "var" / "folders" / "ab" / (seg or self.SEG) / "T"
+        root.mkdir(parents=True)
+        env = dict(self.env)
+        for k in ("TMPDIR", "TEMP", "TMP"):
+            env[k] = str(root) + os.sep
+        return root, env
+
+    def record(self, env, *args):
+        self.on()
+        p = self.script("s.py", self.PRINT)
+        r = self.hooked(p, *args, env=env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        recs = self.records()
+        self.assertEqual(len(recs), 1, self.errors())
+        return json.loads(recs[0].read_text(encoding="utf-8")), recs[0].read_text(encoding="utf-8")
+
+    def blob(self, ref):
+        return (self.parity / "blobs" / ref["blob"]).read_text(encoding="utf-8")
+
+    def test_temp_root_in_argv_stdout_and_env_is_not_masked(self):
+        root, env = self.temp_env()
+        rec, text = self.record(env, str(root))
+        self.assertFalse(rec["flags2"]["masked"], text)
+        self.assertNotIn("\u00abmasked:", text)
+        self.assertEqual(rec["argv"], [str(root)])
+        self.assertEqual(rec["env"]["TMPDIR"], str(root) + os.sep)
+        self.assertIn(str(root), self.blob(rec["stdout"]))
+        self.assertNotIn("\u00abmasked:", self.blob(rec["stdout"]))
+
+    def test_without_sparing_the_segment_would_be_masked(self):
+        sys.path.insert(0, str(ROOT / "scripts"))
+        self.addCleanup(sys.path.remove, str(ROOT / "scripts"))
+        import parity_hook
+        m = parity_hook.Masker(key=b"k" * 32)
+        self.assertIn("\u00abmasked:", m.text("/var/folders/ab/%s/T" % self.SEG))
+
+    def test_token_right_after_the_root_and_elsewhere_is_still_masked(self):
+        root, env = self.temp_env()
+        rec, text = self.record(env, str(root) + "/" + self.TOK, "x " + self.TOK[::-1])
+        self.assertTrue(rec["flags2"]["masked"])
+        self.assertNotIn(self.TOK, text)
+        self.assertNotIn(self.TOK[::-1], text)
+        self.assertNotIn(self.TOK, self.blob(rec["stdout"]))
+        self.assertIn(str(root), rec["argv"][0])
+        self.assertTrue(rec["argv"][0].startswith(str(root) + "/\u00abmasked:"), rec["argv"])
+
+    def test_root_that_is_longer_than_the_known_one_is_not_spared(self):
+        root, env = self.temp_env()
+        rec, text = self.record(env, str(root) + self.TOK)
+        self.assertTrue(rec["flags2"]["masked"])
+        self.assertNotIn(self.TOK, text)
+
+    def test_root_with_a_known_token_prefix_is_still_masked(self):
+        root, env = self.temp_env("ghp_" + self.SEG)
+        rec, text = self.record(env, str(root))
+        self.assertTrue(rec["flags2"]["masked"])
+        # the record's `roots` block is paths, never masked; the call's own argv, env and stdout are
+        self.assertNotIn("ghp_" + self.SEG, json.dumps([rec["argv"], rec["env"]]))
+        self.assertNotIn("ghp_" + self.SEG, self.blob(rec["stdout"]))
+
+    def test_root_with_json_escape_lookalikes_is_spared_in_the_decoded_views(self):
+        """A Windows root such as `C:\\x\\folders\\ab\\<segment>\\T` holds `\\f`, a JSON escape: the decoded view must not break the root up."""
+        sys.path.insert(0, str(ROOT / "scripts"))
+        self.addCleanup(sys.path.remove, str(ROOT / "scripts"))
+        import parity_hook
+        root = "C:\\x\\tmp\\var\\folders\\ab\\%s\\T" % self.SEG
+        m = parity_hook.Masker(key=b"k" * 32)
+        m.set_roots([root + "\\"])
+        self.assertEqual(m.argv([root]), [root])
+        self.assertEqual(m.mask_views(root), root)
+        self.assertIn("\u00abmasked:", m.argv([root + "/" + self.TOK])[0])
+
+    def test_unit_roots_are_spared_only_as_exact_strings(self):
+        sys.path.insert(0, str(ROOT / "scripts"))
+        self.addCleanup(sys.path.remove, str(ROOT / "scripts"))
+        import parity_hook
+        root = "/var/folders/ab/%s/T" % self.SEG
+        m = parity_hook.Masker(key=b"k" * 32)
+        m.set_roots([root + "/"])
+        self.assertEqual(m.text(root + "/x.txt"), root + "/x.txt")
+        self.assertEqual(m.text("cd " + root), "cd " + root)
+        self.assertEqual(m.argv(["git", "-C", root]), ["git", "-C", root])
+        self.assertIn("\u00abmasked:", m.text(root + "/" + self.TOK))
+        self.assertIn("\u00abmasked:", m.text("a " + self.TOK + " " + root))
+        self.assertEqual(m.hits, 2)
+        m2 = parity_hook.Masker(key=b"k" * 32)
+        m2.set_roots(["/", "/a", "/tmp/ghp_" + "a" * 30])
+        self.assertIn("\u00abmasked:", m2.text("/tmp/ghp_" + "a" * 30 + "/x"))
+
+
+def m_roots(a, b, work):
+    return [[str(a), str(b)], [str(work), str(work)]]
+
+
+def importlib_util_load():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("parity_hook_under_test", str(HOOK))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    mod._load_lazy()  # the cover and replay modes are compiled on first use
+    return mod
+
+
 if __name__ == "__main__":
     unittest.main()

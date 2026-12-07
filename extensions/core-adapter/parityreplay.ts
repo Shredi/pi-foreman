@@ -1,0 +1,423 @@
+// One record through the shadow run (step N4 of the ts move): the Python replay in a throw-away sandbox through the recorder's replay mode
+// (scripts/parity_hook.py `replay`), the faithful check against the record and, when a port is registered, the port run and its comparison.
+// Used by the worker's per-record child (`parity-cli.ts shadow-one`), by `foreman parity replay` and by the export. Temporary migration
+// tooling (removed with the worker, step 31).
+import { spawn } from "node:child_process";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { HOOK_PATH, logHookError } from "./parityflag.mjs";
+import {
+  blobBytes,
+  compareObserved,
+  decodeBytes,
+  fromHookRecord,
+  hostPathEnv,
+  homeEnv,
+  isUtf8,
+  judge,
+  observedOfRecord,
+  rawFields,
+  buildSandbox,
+  UnsafeRootError,
+  runPortOnRecord,
+  sandboxEnv,
+  tempMap,
+  type Blob,
+  type Observed,
+  type ParityRecord,
+  type Sandbox,
+  type TmpBase,
+} from "./paritykit.ts";
+import { blobsDir, dayText, idNoHashOf, loadRecordJson, type RecordRef } from "./paritycorpus.ts";
+import { moduleData, opOfRecord, testSeamsOn, PACKAGE_ROOT, portHash, portOf, pkgVersion, type ModuleData } from "./parity-ports.ts";
+import { resolvePython, type PythonInfo } from "./python.ts";
+import { defaultSpawner } from "./spawn.ts";
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// Outcome lines
+// ---------------------------------------------------------------------------------------------------------------------------------
+
+export type ShadowOutcome = "equal" | "explained" | "unexplained" | "unfaithful" | "stale" | "masked" | "skipped";
+
+/** One line of `parity/shadow/<module>.jsonl`: no paths, no contents. */
+export interface OutcomeLine {
+  v: 1;
+  at: string;
+  id: string;
+  idNoHash: string;
+  module: string;
+  op: string;
+  recordDay: string;
+  os: string;
+  scriptHash: string;
+  scriptHashNow?: string;
+  portHash: string;
+  pkgVersion: string;
+  outcome: ShadowOutcome;
+  reason?: string;
+  faithful: boolean;
+  divergedAt?: number;
+  ms: number;
+}
+
+/** The fields of an outcome line that the record itself gives; the caller adds the result. */
+export function lineBase(parityDir: string, ref: RecordRef, json: unknown, record: ParityRecord | undefined): Omit<OutcomeLine, "outcome" | "faithful" | "ms" | "at"> {
+  const j = (typeof json === "object" && json !== null ? json : {}) as Record<string, unknown>;
+  return {
+    v: 1,
+    id: ref.id,
+    idNoHash: idNoHashOf(json),
+    module: ref.module,
+    op: record ? opOfRecord(ref.module, record) : "other",
+    recordDay: dayText(ref.day),
+    os: typeof j.os === "string" ? j.os : "unknown",
+    scriptHash: typeof j.scriptHash === "string" ? j.scriptHash : "",
+    portHash: portHash(ref.module),
+    pkgVersion: pkgVersion(),
+  };
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// The Python replay
+// ---------------------------------------------------------------------------------------------------------------------------------
+
+export interface ReplayInput {
+  record: ParityRecord;
+  /** Where the sandbox is built. */
+  base: TmpBase;
+  python: PythonInfo;
+  /** The harness script (absolute). */
+  script: string;
+  data: ModuleData;
+  /** Line coverage file for the hook's `--cover` (export); none by default. */
+  coverFile?: string;
+  /** Budget for the replay process; it is killed after that. */
+  timeoutMs?: number;
+  hook?: string;
+  /** The script hash the record was made with (default `record.scriptHash`). */
+  scriptHashRecorded?: string;
+}
+
+/** Faithful: the replay equals the record. Else why not: `stale` (the script changed since), `unfaithful`, or `skipped` (the replay could not run). */
+export type Faithful = { faithful: true } | { faithful: false; outcome: "stale" | "unfaithful" | "skipped"; reason: string; divergedAt?: number };
+
+export interface ReplayResult {
+  verdict: Faithful;
+  /** The sandbox the replay ran in; the caller removes it. */
+  sandbox: Sandbox;
+  /** What the replay did, with the process's own streams and exit (the reference for a port run); undefined when no result came back. */
+  observed?: Observed;
+  /** The hook's observed record, translated. */
+  observedRecord?: ParityRecord;
+  scriptHashNow?: string;
+  /** The volatile field whose pattern Python rejected (verdict `skipped` / `bad-volatile`). */
+  badVolatile?: string;
+}
+
+/** The record's `clock` ms as ISO text, as the hook writes it. */
+const isoOf = (ms: number): string => new Date(ms).toISOString();
+
+type StreamEntry = null | { text: string } | { b64: string };
+const streamOf = (b: Blob): StreamEntry => (typeof b === "string" ? { text: b } : { b64: b.b64 });
+
+/** Every file and folder of a sandbox gets the recorded clock as modification time (an accepted gap: relative ages are lost). */
+function setTimes(dir: string, ms: number): void {
+  const t = new Date(ms);
+  const walk = (d: string): void => {
+    let entries: fs.Dirent[] = [];
+    try {
+      entries = fs.readdirSync(d, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of entries) {
+      const p = path.join(d, e.name);
+      if (e.isDirectory()) walk(p);
+      try {
+        if (!e.isSymbolicLink()) fs.utimesSync(p, t, t);
+      } catch {
+        // best effort
+      }
+    }
+  };
+  walk(dir);
+}
+
+/** The hook's replay manifest for a record in a sandbox. */
+export function buildManifest(record: ParityRecord, sandbox: Sandbox, data: ModuleData, scriptHashRecorded: string, blobs = ""): Record<string, unknown> {
+  const roots: [string, string][] = [];
+  const seen = new Set<string>();
+  for (const n of ["home", "agentDir", "cwd", "repoTop", "tmp"] as const) {
+    const rec = record.roots[n];
+    if (!rec || seen.has(rec)) continue;
+    seen.add(rec);
+    roots.push([rec, sandbox.roots[n]]);
+  }
+  return {
+    v: 1,
+    roots,
+    recordTmp: record.roots.tmp,
+    sandboxTmp: sandbox.roots.tmp,
+    recordCreated: tempMap(record.effects, record.roots.tmp, true).names,
+    sandbox: sandbox.dir,
+    clock: isoOf(record.clock),
+    scriptHashRecorded,
+    volatile: data.volatileSpec,
+    blobs,
+    children: record.children.map((c) => ({
+      argv: c.argv,
+      cwd: c.cwd && c.cwd !== record.cwd ? c.cwd : null,
+      stdin: streamOf(c.stdin),
+      envDelta: c.env,
+      exit: c.exit,
+      stdout: c.output === "none" ? null : streamOf(c.stdout),
+      stderr: c.output === "none" ? null : streamOf(c.stderr),
+      output: c.output ?? "captured",
+      error: c.error ?? null,
+    })),
+  };
+}
+
+interface Proc {
+  code: number | null;
+  stdout: Buffer;
+  stderr: Buffer;
+  timedOut: boolean;
+  error?: Error;
+}
+
+function runProc(exe: string, args: string[], o: { cwd: string; env: Record<string, string>; input: Buffer; timeoutMs: number }): Promise<Proc> {
+  return new Promise((resolve) => {
+    const child = spawn(exe, args, { cwd: o.cwd, env: o.env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+    const out: Buffer[] = [];
+    const err: Buffer[] = [];
+    let timedOut = false;
+    let done = false;
+    const finish = (p: Proc): void => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      resolve(p);
+    };
+    const timer = setTimeout(() => {
+      timedOut = true;
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        // gone
+      }
+    }, o.timeoutMs);
+    child.stdout.on("data", (b: Buffer) => out.push(b));
+    child.stderr.on("data", (b: Buffer) => err.push(b));
+    child.on("error", (e) => finish({ code: null, stdout: Buffer.concat(out), stderr: Buffer.concat(err), timedOut, error: e }));
+    child.on("close", (code) => finish({ code, stdout: Buffer.concat(out), stderr: Buffer.concat(err), timedOut }));
+    child.stdin.on("error", () => undefined);
+    child.stdin.end(o.input);
+  });
+}
+
+type Raw = Record<string, unknown>;
+
+/**
+ * Runs the record's script in a fresh sandbox through the hook's replay mode and decides whether the replay is faithful (the record's streams,
+ * exit, effects and children, under root mapping, each side's temp-name map and the module's volatile rules). No process the script starts
+ * runs; the hook answers each from the record.
+ */
+export async function replayInSandbox(i: ReplayInput): Promise<ReplayResult> {
+  const { record } = i;
+  const sandbox = buildSandbox(record, i.base);
+  setTimes(sandbox.dir, record.clock);
+  const out = path.join(sandbox.dir, "replay-out");
+  fs.mkdirSync(out, { recursive: true });
+  const cwd = sandbox.mapPath(record.cwd);
+  fs.mkdirSync(cwd, { recursive: true });
+  const manifestFile = path.join(sandbox.dir, "replay-manifest.json");
+  fs.writeFileSync(manifestFile, JSON.stringify(buildManifest(record, sandbox, i.data, i.scriptHashRecorded ?? record.scriptHash)));
+  const env: Record<string, string> = { ...sandboxEnv(sandbox.roots), ...homeEnv(sandbox.roots.home), ...hostPathEnv() };
+  for (const [k, v] of Object.entries(record.env)) env[k] = sandbox.mapIn(v);
+  const stdin = typeof record.stdin === "string" ? Buffer.from(sandbox.mapIn(record.stdin), "utf8") : blobBytes(record.stdin);
+  const args = [
+    ...record.flags,
+    "-B",
+    i.hook ?? HOOK_PATH,
+    "replay",
+    "--manifest",
+    manifestFile,
+    "--out",
+    out,
+    ...(i.coverFile ? ["--cover", i.coverFile] : []),
+    "--",
+    i.script,
+    ...record.argv.map((a) => sandbox.mapIn(a)),
+  ];
+  const proc = await runProc(i.python.executable, args, { cwd, env, input: stdin, timeoutMs: i.timeoutMs ?? 55_000 });
+  if (proc.error || proc.timedOut) {
+    return { sandbox, verdict: { faithful: false, outcome: "skipped", reason: proc.timedOut ? "timeout" : "replay-start" } };
+  }
+  let raw: Raw | undefined;
+  try {
+    raw = JSON.parse(fs.readFileSync(path.join(out, "observed.json"), "utf8")) as Raw;
+  } catch {
+    raw = undefined;
+  }
+  if (!raw) return { sandbox, verdict: { faithful: false, outcome: "unfaithful", reason: "replay-no-result" } };
+  if (raw.outcome === "skipped" && raw.reason === "guard-fault") return { sandbox, verdict: { faithful: false, outcome: "skipped", reason: "guard-fault" } };
+  const hooked = fromHookRecord(raw, path.join(out, "blobs"));
+  const observedRecord = hooked.record;
+  const scriptHashNow = typeof raw.scriptHashNow === "string" ? raw.scriptHashNow : undefined;
+  const rawStdout = isUtf8(proc.stdout) ? undefined : proc.stdout;
+  const rawStderr = isUtf8(proc.stderr) ? undefined : proc.stderr;
+  const base = observedOfRecord(observedRecord);
+  const observed: Observed = { ...base, exit: proc.code ?? -1, stdout: decodeBytes(proc.stdout), stderr: decodeBytes(proc.stderr), ...rawFields(rawStdout, rawStderr) };
+  const result = { sandbox, observed, observedRecord, ...(scriptHashNow ? { scriptHashNow } : {}) };
+  if (raw.outcome === "skipped") {
+    const bv = raw.reason === "bad-volatile" && typeof raw.badVolatile === "string" ? { badVolatile: raw.badVolatile } : {};
+    return { ...result, ...bv, verdict: { faithful: false, outcome: "skipped", reason: typeof raw.reason === "string" ? raw.reason : "replay-skipped" } };
+  }
+  const stale = typeof raw.stale === "boolean" ? raw.stale : scriptHashNow !== undefined && scriptHashNow !== (i.scriptHashRecorded ?? record.scriptHash);
+  const no = (reason: string, divergedAt?: number): ReplayResult => ({
+    ...result,
+    verdict: { faithful: false, outcome: stale ? "stale" : "unfaithful", reason, ...(divergedAt === undefined ? {} : { divergedAt }) },
+  });
+  if (Array.isArray(raw.denied) && raw.denied.length > 0) return no("denied");
+  if (typeof raw.diverged === "number") return no("diverged", raw.diverged);
+  if (typeof raw.unusedChildren === "number" && raw.unusedChildren > 0) return no("unused-child", record.children.length - raw.unusedChildren);
+  if (hooked.skip === "malformed" || hooked.skip === "format") return no("observed-unreadable");
+  // The hook's own streams (Tee) against the record's: the same bytes the script wrote, so nothing outside the script differs.
+  const c = compareObserved(observedOfRecord(record), observedOfRecord(observedRecord), {
+    expectedNorm: sandbox.recordNorm,
+    actualNorm: sandbox.sandboxNorm,
+    expectedTmpRoot: record.roots.tmp,
+    actualTmpRoot: sandbox.roots.tmp,
+    volatile: i.data.volatile,
+  });
+  if (!c.equal) {
+    const d = c.diffs[0]!;
+    const k = c.diverged ? Number(/child (\d+)/.exec(c.diverged)?.[1]) : undefined;
+    return no(d.kind, k !== undefined && Number.isFinite(k) ? k : undefined);
+  }
+  return { ...result, verdict: { faithful: true } };
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// The whole record
+// ---------------------------------------------------------------------------------------------------------------------------------
+
+let pythonOnce: Promise<PythonInfo | null> | undefined;
+
+/** The interpreter the adapter would use (python.ts), resolved once per process. */
+export function resolveReplayPython(): Promise<PythonInfo | null> {
+  pythonOnce ??= resolvePython({ platform: process.platform, configPath: null, envPath: process.env.PI_FOREMAN_PYTHON ?? null, spawner: defaultSpawner }).then((r) => (r.ok ? r.info : null));
+  return pythonOnce;
+}
+
+/** The harness script of a module, or undefined. */
+export function scriptOf(module: string, root: string = PACKAGE_ROOT): string | undefined {
+  const extra = testSeamsOn() ? process.env.PI_FOREMAN_PARITY_SCRIPTS_DIR : undefined; // test seam: a folder with toy scripts, only under a test run
+  for (const d of [...(extra ? [extra] : []), path.join(root, "scripts"), path.join(root, "core", "scripts")]) {
+    const p = path.join(d, `${module}.py`);
+    if (fs.existsSync(p)) return p;
+  }
+  return undefined;
+}
+
+export interface ShadowInput {
+  parityDir: string;
+  ref: RecordRef;
+  /** A folder for this record's sandboxes; the caller removes it afterwards. */
+  tmpDir: string;
+  now?: () => Date;
+  python?: PythonInfo | null;
+  dataDir?: string;
+  hook?: string;
+  timeoutMs?: number;
+}
+
+const folderBase = (dir: string): TmpBase => ({
+  make: (prefix) => fs.mkdtempSync(path.join(dir, prefix)),
+  remove: (d) => fs.rmSync(d, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 }),
+});
+
+const reportedBad = new Set<string>();
+/** A volatile rule one side cannot compile: one line in the worker log per process, module and field. */
+function reportBadVolatile(parityDir: string, module: string, field: string, side: string): void {
+  const key = `${module}|${field}|${side}`;
+  if (reportedBad.has(key)) return;
+  reportedBad.add(key);
+  logHookError(parityDir, module, `volatile rule "${field}" is not a valid ${side} pattern: records of the module are skipped (bad-volatile)`);
+}
+
+/** One record, one outcome line. Never throws: a fault is a `skipped` line. */
+export async function shadowRecord(i: ShadowInput): Promise<OutcomeLine> {
+  const started = Date.now();
+  const json = loadRecordJson(i.parityDir, i.ref);
+  const hooked = json === undefined ? undefined : fromHookRecord(json, blobsDir(i.parityDir));
+  const base = lineBase(i.parityDir, i.ref, json, hooked?.record);
+  const done = (outcome: ShadowOutcome, faithful: boolean, extra: Partial<OutcomeLine> = {}): OutcomeLine => ({
+    ...base,
+    at: (i.now?.() ?? new Date()).toISOString(),
+    outcome,
+    faithful,
+    ...extra,
+    ms: Date.now() - started,
+  });
+  try {
+    if (!hooked) return done("skipped", false, { reason: "missing" });
+    const rec = hooked.record;
+    const f = rec.flags2;
+    if (f.masked) return done("masked", false);
+    const flagged = f.interactive ? "interactive" : f.detached ? "detached" : f.capped ? "capped" : f.network ? "network" : undefined;
+    if (flagged) return done("skipped", false, { reason: flagged });
+    if (hooked.skip) return done("skipped", false, { reason: hooked.skip });
+    const python = i.python === undefined ? await resolveReplayPython() : i.python;
+    if (!python) return done("skipped", false, { reason: "no-python" });
+    const want = /^(\d+)\.(\d+)/.exec(rec.python ?? "");
+    if (!want || Number(want[1]) !== python.version[0] || Number(want[2]) !== python.version[1]) return done("skipped", false, { reason: "python-version" });
+    const script = scriptOf(i.ref.module);
+    if (!script) return done("skipped", false, { reason: "no-script" });
+    const data = moduleData(i.ref.module, i.dataDir);
+    if (data.badVolatile.length > 0) {
+      reportBadVolatile(i.parityDir, i.ref.module, data.badVolatile[0]!, "JavaScript");
+      return done("skipped", false, { reason: "bad-volatile" });
+    }
+    const base2 = folderBase(i.tmpDir);
+    const rep = await replayInSandbox({ record: rec, base: base2, python, script, data, hook: i.hook, timeoutMs: i.timeoutMs });
+    try {
+      const sn = rep.scriptHashNow ? { scriptHashNow: rep.scriptHashNow } : {};
+      const v = rep.verdict;
+      if (!v.faithful && v.reason === "bad-volatile") reportBadVolatile(i.parityDir, i.ref.module, rep.badVolatile ?? "?", "Python");
+      if (!v.faithful) {
+        return done(v.outcome, false, { ...sn, reason: v.reason, ...(v.divergedAt === undefined ? {} : { divergedAt: v.divergedAt }) });
+      }
+      const entry = portOf(i.ref.module);
+      if (!entry) return done("skipped", true, { ...sn, reason: "no-port" });
+      const main = await entry.load();
+      const pr = await runPortOnRecord(main, rec, { base: base2, hostPath: true, volatile: data.volatile });
+      try {
+        const j = judge({
+          record: rec,
+          sandbox: pr.sandbox,
+          actual: pr.observed,
+          expectedSide: { observed: rep.observed!, norm: rep.sandbox.sandboxNorm, tmpRoot: rep.sandbox.roots.tmp },
+          faithful: true,
+          volatile: data.volatile,
+          rules: data.rules,
+        });
+        const at = j.diverged ? Number(/child (\d+)/.exec(j.diverged)?.[1]) : undefined;
+        return done(j.outcome as ShadowOutcome, true, {
+          ...sn,
+          ...(j.diffs[0] && j.outcome !== "equal" ? { reason: j.diffs[0].kind } : {}),
+          ...(at !== undefined && Number.isFinite(at) ? { divergedAt: at } : {}),
+        });
+      } finally {
+        pr.sandbox.remove();
+      }
+    } finally {
+      rep.sandbox.remove();
+    }
+  } catch (e) {
+    if (e instanceof UnsafeRootError) return done("skipped", false, { reason: "unsafe-root" });
+    return done("skipped", false, { reason: `fault: ${(e as Error).name}` });
+  }
+}
+

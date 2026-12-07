@@ -14,4 +14,16 @@ if [ -z "$py" ]; then
         exit 2
     fi
 fi
-exec "$py" -E -s "$here/../scripts/foreman_worktree_setup.py" "$@"
+script="$here/../scripts/foreman_worktree_setup.py"
+# parity recorder (temporary, ts move): record.on and the hook both present -> the run goes through the hook; the lines below are the same as without it
+pf_agent="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}"
+case "$pf_agent" in
+    "~") pf_agent="$HOME" ;;
+    "~/"*|"~\\"*) pf_agent="$HOME/${pf_agent#??}" ;;
+esac
+pf_par="$pf_agent/pi-foreman/state/parity"
+pf_hook="$here/../scripts/parity_hook.py"
+pf_rec=""
+if [ -f "$pf_par/record.on" ] && [ -f "$pf_hook" ]; then pf_rec=1; fi
+if [ -n "$pf_rec" ]; then exec "$py" -E -s "$pf_hook" record --dir "$pf_par" --entry launcher:foreman-worktree-setup -- "$script" "$@"; fi
+exec "$py" -E -s "$script" "$@"
