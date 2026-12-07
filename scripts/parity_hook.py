@@ -2009,29 +2009,6 @@ _WRITE_EVENTS = {
 _WRAPPED_WRITES = ("mkfifo", "mknod", "setxattr", "removexattr", "chflags", "lchflags")
 
 
-def _uri_in_sandbox(name, inside):
-    """Is the file a sqlite `file:` URI names inside the sandbox (or in memory)?"""
-    import re
-    import urllib.parse
-    rest = name[5:]
-    query = ""
-    if "#" in rest:
-        rest = rest.split("#", 1)[0]
-    if "?" in rest:
-        rest, query = rest.split("?", 1)
-    if rest.startswith("//"):
-        authority, slash, tail = rest[2:].partition("/")
-        if authority not in ("", "localhost"):
-            return False
-        rest = slash + tail
-    path = urllib.parse.unquote(rest)
-    if re.match(r"^/[A-Za-z]:[\\/]", path):
-        path = path[1:]
-    if path in ("", ":memory:") or "mode=memory" in query.split("&"):
-        return True
-    return inside(path)
-
-
 def _install_replay_audit(rec, allowed, exact):
     """The fail-closed audit hook of replay: refuses starting a process, the network, signals, and every write outside `allowed` (and the file names in `exact`)."""
     import errno
@@ -2059,18 +2036,8 @@ def _install_replay_audit(rec, allowed, exact):
             if os.name == "nt" or (len(a) > 1 and a[1] != 0):  # on Windows every signal value ends the process, 0 included
                 refuse(event)
             return
-        if event == "sqlite3.connect":
-            db = a[0] if a else None
-            try:
-                if isinstance(db, (str, bytes)) and os.fsdecode(db)[:5].lower() == "file:":
-                    ok = _uri_in_sandbox(os.fsdecode(db), inside)  # a URI name: its path is judged, not the text
-                else:
-                    ok = db in (None, "", ":memory:", b":memory:") or inside(db)
-            except BaseException:
-                ok = False
-            if not ok:
-                refuse(event, str(db))
-            return
+        if event == "sqlite3.connect":  # raised by the C module for every connect, however reached: SQL (ATTACH, VACUUM INTO, URIs) can open any file
+            refuse(event, "sqlite")
         if event == "open":
             path, mode, flags = a[0], a[1], a[2]
             if isinstance(path, int) or path is None:
@@ -2139,37 +2106,6 @@ def _install_replay_audit(rec, allowed, exact):
         def mp_start(self, *args, **kw):
             refuse("multiprocessing.Process.start")
         mp_process.BaseProcess.start = mp_start
-    except ImportError:
-        pass
-
-    # SQL ATTACH opens any file: every connection gets an authorizer that denies it, and the means to replace it are closed
-    try:
-        import sqlite3
-
-        class GuardedConnection(sqlite3.Connection):
-            def __init__(self, *args, **kw):
-                super().__init__(*args, **kw)
-                super().set_authorizer(self._deny_attach)
-
-            @staticmethod
-            def _deny_attach(action, arg1, arg2, dbname, source):
-                if action == sqlite3.SQLITE_ATTACH:
-                    if len(rec.denied) < 20:
-                        rec.denied.append({"event": "sqlite3.attach", "what": str(arg1)[:200]})
-                    return sqlite3.SQLITE_DENY
-                return sqlite3.SQLITE_OK
-
-            def set_authorizer(self, *args, **kw):
-                refuse("sqlite3.set_authorizer")
-
-        orig_connect = sqlite3.connect
-
-        def connect(*args, **kw):
-            if kw.get("factory") is not None or len(args) > 5:
-                refuse("sqlite3.connect", "factory")
-            return orig_connect(*args, factory=GuardedConnection, **kw)
-        sqlite3.connect = connect
-        sqlite3.Connection = GuardedConnection
     except ImportError:
         pass
 
@@ -2419,6 +2355,9 @@ def replay_main(argv):
         elif rec.denied and all(d["event"] == "multiprocessing.Process.start" for d in rec.denied):
             record["outcome"] = "skipped"
             record["reason"] = "multiprocessing"
+        elif rec.denied and all(d["event"] == "sqlite3.connect" for d in rec.denied):
+            record["outcome"] = "skipped"  # a sqlite database never opens in a replay: the record is not comparable, not unfaithful
+            record["reason"] = "sqlite"
         write_observed(rec, record, out)
     except BaseException as e:  # noqa: BLE001
         sys.stderr.write("parity_hook: replay: could not write the result: %s\n" % e)

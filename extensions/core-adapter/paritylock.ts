@@ -156,6 +156,8 @@ export function acquireLock(shadowDir: string, d: LockDeps = {}): Acquired {
       if (code === "ENOENT" || code === "EINVAL") return { ok: false, reason: "race" };
       throw e;
     }
+    // a takeover that moved the directory aside and back (or replaced it) around the write: ok only while owner.json is still ours
+    if (parseOwner(readOwnerText(lockDir))?.token !== token) return { ok: false, reason: "race" };
     return { ok: true, lock: handleFor(lockDir, token, d) };
   };
   const first = take();

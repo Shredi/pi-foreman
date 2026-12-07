@@ -887,7 +887,7 @@ class Replay(Base):
         r = self.replay(p, self.manifest())
         self.assertEqual(r.returncode, 0, r.stderr)
         got = dict(x.split() for x in r.stdout.splitlines())
-        self.assertEqual(got, {**({} if os.name == "nt" else {"dir_fd": "refused"}), "sqlite-outside": "refused", "sqlite-memory": "allowed", "sqlite-inside": "allowed"})
+        self.assertEqual(got, {**({} if os.name == "nt" else {"dir_fd": "refused"}), "sqlite-outside": "refused", "sqlite-memory": "refused", "sqlite-inside": "refused"})
         self.assertFalse((outdir / "escaped.txt").exists())
         self.assertFalse(db.exists())
 
@@ -1105,10 +1105,29 @@ class Replay(Base):
         for name in ("sqlite-uri", "sqlite-authorizer", "resource-tracker") + (("chflags",) if hasattr(os, "chflags") else ()):
             self.assertIn("refused " + name + " ", r.stdout, r.stdout + r.stderr)
         self.assertIn("refused sqlite-attach ", r.stdout, r.stdout + r.stderr)
-        self.assertIn("NOT-REFUSED sqlite-uri-inside", r.stdout)
-        self.assertTrue((self.sbx / "in.db").exists())
+        self.assertIn("refused sqlite-uri-inside ", r.stdout, r.stdout + r.stderr)
+        self.assertFalse((self.sbx / "in.db").exists())
         events = {d["event"] for d in self.observed()["denied"]}
-        self.assertTrue({"sqlite3.connect", "sqlite3.attach", "multiprocessing.Process.start"} <= events, events)
+        self.assertTrue({"sqlite3.connect", "multiprocessing.Process.start"} <= events, events)
+
+    def test_replay_refuses_every_sqlite_connection(self):
+        out = self.outside_dir()
+        o = out.as_posix()
+        r, left = self.attempts(
+            "import sqlite3, sqlite3.dbapi2 as d, _sqlite3\n"
+            "def a1():\n    c = d.connect(':memory:')\n    c.execute('attach database ? as o', (O + '/a1.db',))\n    c.execute('create table o.t(x)')\n"
+            "def a2():\n    c = _sqlite3.connect(':memory:')\n    c.execute('attach database ? as o', (O + '/a2.db',))\n    c.execute('create table o.t(x)')\n"
+            "def a3():\n    c = sqlite3.connect(':memory:')\n    d.Connection.set_authorizer(c, None)\n"
+            "def a4():\n    sqlite3.connect('file:%s/a4.db?mode=memory&mode=rwc', uri=True).execute('create table t(x)')\n"
+            "def a5():\n    sqlite3.connect(':memory:')\n"
+            "attempt('dbapi2', a1)\nattempt('underscore', a2)\nattempt('base-authorizer', a3)\nattempt('mode-twice', a4)\nattempt('memory', a5)\n" % o
+        )
+        self.assertEqual(left, [], r.stdout + r.stderr)
+        for name in ("dbapi2", "underscore", "base-authorizer", "mode-twice", "memory"):
+            self.assertIn("refused " + name + " ", r.stdout, r.stdout + r.stderr)
+        obs = self.observed()
+        self.assertEqual((obs["outcome"], obs.get("reason")), ("skipped", "sqlite"))
+        self.assertTrue(all(x["event"] == "sqlite3.connect" for x in obs["denied"]), obs["denied"])
 
     @unittest.skipIf(not hasattr(os, "setxattr"), "no xattr on this platform")
     def test_replay_refuses_xattr_outside(self):
