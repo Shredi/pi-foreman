@@ -1624,3 +1624,15 @@ test("compaction: claude-bridge/claude-fable-5-2 follows the live window; a 200K
   assert.equal(overrides(readSettings(env))[key].reserveTokens, 850000);
   assert.deepEqual(derivedOf(env), { [key]: 850000 });
 });
+
+test("a Pi that prints no version stops and names the PI_FOREMAN_PI_BIN path and the which hint", () => {
+  const env = fresh();
+  seed(env);
+  const before = snapshot(env.base);
+  const r = run(env, [], { FAKE_PI_VERSION: "garbage" });
+  assert.notEqual(r.code, 0);
+  assert.match(r.out, /gave no usable answer/);
+  assert.ok(r.out.includes(FAKE_PI) && r.out.includes("PI_FOREMAN_PI_BIN"), r.out);
+  assert.match(r.out, /which -a pi|where pi/);
+  assert.deepEqual(snapshot(env.base), before);
+});

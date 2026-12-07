@@ -710,10 +710,10 @@ function checkPi(pi, lock, agentDir, cwd) {
   let r = runPi(pi, ["--version"], { agentDir, cwd, timeoutMs });
   if (r.error?.code === "ETIMEDOUT") r = runPi(pi, ["--version"], { agentDir, cwd, timeoutMs });
   if (r.error?.code === "ETIMEDOUT") throw new Fatal(`pi did not answer \`pi --version\` within ${Math.round((timeoutMs / 1000) * 10) / 10} s (tried twice). A first start after an install can be slow: run \`pi --version\` once, then rerun setup.`);
-  if (r.error) throw new Fatal(`Could not run pi: ${r.error.message}. Install Pi (npm install -g ${lock.pi.name}@${lock.pi.version}) or fix PATH.`);
-  const m = /(\d+\.\d+\.\d+)/.exec(`${r.stdout}\n${r.stderr}`);
-  if (r.code !== 0 || !m) throw new Fatal(`\`pi --version\` gave no usable answer (exit ${r.code}).`);
   const where = `${pi.source} (several Pis installed? check \`${WIN ? "where pi" : "which -a pi"}\`)`;
+  if (r.error) throw new Fatal(`Could not run pi: ${r.error.message}. Pi found: ${where}. Install Pi (npm install -g ${lock.pi.name}@${lock.pi.version}) or fix PATH.`);
+  const m = /(\d+\.\d+\.\d+)/.exec(`${r.stdout}\n${r.stderr}`);
+  if (r.code !== 0 || !m) throw new Fatal(`\`pi --version\` gave no usable answer (exit ${r.code}). Pi found: ${where}.`);
   const cmp = compareToLine(m[1], lock.pi.range);
   if (cmp !== 0) {
     if (cmp === 1) {
