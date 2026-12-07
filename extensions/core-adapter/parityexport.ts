@@ -192,6 +192,25 @@ const urlPieces = (url: string): string[] => {
 /** The branch name of a ref (`refs/heads/x`, `refs/remotes/origin/x`, `origin/x` -> `x`): the prefixes are public. */
 const branchName = (name: string): string => name.replace(/^refs\/(?:heads|remotes\/[^/]+)\//, "").replace(/^origin\//, "");
 
+/**
+ * The net's views of a string: for the text as written and with JSON `\\uXXXX` escapes (surrogate pairs too), doubled backslashes and percent escapes decoded,
+ * each in Unicode NFC and NFKC, case-folded: `raw` (the folded text) and `norm` (every run of non-letters and non-digits as one space, padded with one
+ * space at each end). A name matches when its raw form is a substring of a raw view or its norm form sits between separators in a norm view.
+ */
+function netViews(s: string): { raw: string; norm: string }[] {
+  const pct = (t: string): string => t.replace(/(?:%[0-9a-fA-F]{2})+/g, (m) => { try { return decodeURIComponent(m); } catch { return m; } });
+  const unesc = (t: string): string =>
+    t.replace(/\\u([0-9a-fA-F]{4})/g, (_m, h: string) => String.fromCharCode(parseInt(h, 16))).replace(/\\\\/g, "\\");
+  let d = s;
+  for (let i = 0; i < 3; i++) d = pct(unesc(d));
+  const out: { raw: string; norm: string }[] = [];
+  for (const t of [s, d]) for (const f of ["NFC", "NFKC"] as const) {
+    const raw = t.normalize(f).toLowerCase();
+    out.push({ raw, norm: ` ${raw.replace(/[^\p{L}\p{N}]+/gu, " ").trim()} ` });
+  }
+  return out;
+}
+
 /** The private strings of a record whose roots are already placeholders, with their kind. */
 function privateStrings(orig: ParityRecord, r1: ParityRecord, hostname: string, core: Set<string>): Map<string, Kind> {
   const found = new Map<string, Kind>();
@@ -276,15 +295,20 @@ export function rewriteRecord(record: ParityRecord, ctx: RewriteContext): Rewrit
   // name the rewrite knows (every key of `names`, at least SHORT long, so the shorter ones already refused the export) minus a fixed list of generic
   // path words, the original root strings, the Windows 8.3 short form of each root's folder name and the `+`, `%20` and `\ ` spellings of a name with a space.
   const rootNames = [orig0.roots.home, orig0.roots.repoTop, orig0.roots.agentDir, orig0.roots.tmp, orig0.roots.cwd].map(baseName);
+  // Windows short (8.3) form of a folder name: base = the part before the last dot (spaces, dots and invalid characters removed, upper case), its first
+  // 6 characters + `~1`..`~9`, plus (when the name has a dot) the first 3 characters after the last dot.
   const short83 = (n: string): string[] => {
-    if (n.length <= 8 && !/\s/.test(n)) return [];
-    const stem = n.replace(/[\s.]/g, "").slice(0, 6).toUpperCase();
-    return stem ? [1, 2, 3, 4, 5, 6, 7, 8, 9].map((i) => `${stem}~${i}`) : [];
+    if (!/[.\s]/.test(n) && n.length <= 8) return [];
+    const dot = n.lastIndexOf(".");
+    const clean = (x: string): string => x.replace(/[\s."/\\[\]:;=,+*?<>|]/g, "").toUpperCase();
+    const stem = clean(dot > 0 ? n.slice(0, dot) : n).slice(0, 6);
+    const ext = dot > 0 ? clean(n.slice(dot + 1)).slice(0, 3) : "";
+    return stem ? [1, 2, 3, 4, 5, 6, 7, 8, 9].map((i) => `${stem}~${i}${ext ? `.${ext}` : ""}`) : [];
   };
   const named = [...names.keys(), ...core].filter((n) => !NET_GENERIC.includes(n));
   const spaced = named.filter((n) => /\s/.test(n)).flatMap((n) => [n.replace(/\s+/g, "+"), n.replace(/\s/g, "%20"), n.replace(/\s/g, "\\ ")]);
   const originals = pairs.map((p) => p.form).filter((f) => /^(?:file:\/\/|%2[fF]|\/|[A-Za-z]:[\\/])/.test(f));
-  const privates = [...new Set([...named, ...spaced, ...rootNames.filter((n) => !NET_GENERIC.includes(n)).flatMap(short83), ...originals])].filter((x) => x.length >= SHORT);
+  const privates = [...new Set([...named, ...spaced, ...[...rootNames, ...named].filter((n) => !NET_GENERIC.includes(n)).flatMap(short83), ...originals])].filter((x) => x.length >= SHORT);
   // Only the placeholder roots as emitted (`/HOME`, `C:\HOME`, `C:/HOME`, `\HOME`, their percent-encoded and `--HOME-` session forms) are not data; the bare words stay.
   const PH = "(?:HOME|REPO|AGENT|TMP|CWD)";
   const PLACE = new RegExp(
@@ -308,8 +332,10 @@ export function rewriteRecord(record: ParityRecord, ctx: RewriteContext): Rewrit
     // the schema keys of `roots` (home, cwd, ...) are not data
     let hay = dataStrings(rec).join("\n").replace(/--session-[0-9a-f]{12}--/g, "").replace(PLACE, "");
     for (const m of made) hay = hay.split(m).join("");
-    hay = hay.toLowerCase();
-    return privates.some((x) => hay.includes(x.toLowerCase())) ? { ok: false, reason: "private-residue" } : { ok: true, record: rec };
+    const hit = netViews(hay);
+    return privates.some((x) => netViews(x).some((n) => hit.some((h) => h.raw.includes(n.raw) || (n.norm.trim() !== "" && h.norm.includes(n.norm)))))
+      ? { ok: false, reason: "private-residue" }
+      : { ok: true, record: rec };
   };
   if (names.size === 0) return net(top((s) => sessionRoots(replaceRoots(sessionFolders(s, ctx.key, ci), pairs), sess, ci)));
   // Every spelling of a name (plain, percent-encoded) -> the name; a match is answered with the name's made-up name.
