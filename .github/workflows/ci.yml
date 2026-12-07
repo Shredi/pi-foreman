@@ -397,6 +397,77 @@ jobs:
         working-directory: .agents/skills/verifying-permission-gate/model
         run: |
           java -cp "$RUNNER_TEMP/tla2tools.jar" tlc2.TLC -config PermissionFlow.cfg -workers auto -metadir "$RUNNER_TEMP/tlc-states-permission" PermissionFlow.tla
+  parity-overhead-diag:
+    # TEMPORARY diagnostic (PR #492): why recording adds ~38 ms here but ~25 ms on main. Not in ci-ok; removed before merge.
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+      - name: diagnose
+        shell: bash
+        run: |
+          set -x
+          git worktree add "$RUNNER_TEMP/main" origin/main
+          sudo apt-get install -y strace >/dev/null 2>&1 || true
+          cat > "$RUNNER_TEMP/argv.mjs" <<'JS'
+          const [, , tree, agent] = process.argv;
+          const { pythonArgv } = await import(`${tree}/extensions/core-adapter/python.ts`);
+          process.stdout.write(pythonArgv(`${tree}/core/scripts/ledger_guard_write.py`, [], { agentDir: agent }).join("\n"));
+          JS
+          cat > "$RUNNER_TEMP/runs.mjs" <<'JS'
+          import { spawnSync } from "node:child_process";
+          const [, , py, ...argv] = process.argv;
+          const input = JSON.stringify({ tool_name: "Read", tool_input: { file_path: "x" } });
+          const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("PYTHON")));
+          const ms = [];
+          for (let i = 0; i < 32; i++) {
+            const t0 = performance.now();
+            const r = spawnSync(py, argv, { input, env, cwd: "/tmp", encoding: "utf8" });
+            if (r.status !== 0) { console.log("status", r.status, r.stderr); }
+            if (i >= 2) ms.push(performance.now() - t0);
+          }
+          ms.sort((a, b) => a - b);
+          console.log(`median ${ms[15].toFixed(1)} min ${ms[0].toFixed(1)} max ${ms[29].toFixed(1)}`);
+          JS
+          for tree in "$GITHUB_WORKSPACE" "$RUNNER_TEMP/main"; do
+            echo "=================== TREE $tree $(git -C "$tree" rev-parse --short HEAD)"
+            # find the parity dir the way the test does
+            for mode in off on; do
+              agent="$RUNNER_TEMP/agent-$(basename "$tree")-$mode"
+              pd=$(node --input-type=module -e "import {parityDir} from '$tree/extensions/core-adapter/parityflag.mjs'; console.log(parityDir('$agent'))")
+              mkdir -p "$pd"; chmod 700 "$pd"
+              [ "$mode" = on ] && echo "until=2999-01-01" > "$pd/record.on"
+              mapfile -t ARGV < <(node "$RUNNER_TEMP/argv.mjs" "$tree" "$agent" | tr -d '\r')
+              echo "--- $mode argv: ${ARGV[*]}"
+              export PI_FOREMAN_TEST_AGENT_DIR="$agent"
+              for rep in 1 2 3; do node "$RUNNER_TEMP/runs.mjs" python3 "${ARGV[@]}"; done
+              if [ "$mode" = on ]; then
+                echo "--- importtime (on)"
+                echo '{"tool_name":"Read","tool_input":{"file_path":"x"}}' | (cd /tmp && python3 -X importtime "${ARGV[@]}") 2>&1 >/dev/null | sort -t'|' -k2 -n | tail -30
+                echo "--- cProfile (on)"
+                n=${#ARGV[@]}; script="${ARGV[$((n-1))]}"
+                echo "(profiling hook argv via -m cProfile inserted before first non-flag)"
+                idx=0; for a in "${ARGV[@]}"; do case "$a" in -*|utf8) idx=$((idx+1));; *) break;; esac; done
+                PROF=("${ARGV[@]:0:$idx}" -m cProfile -s cumtime "${ARGV[@]:$idx}")
+                echo '{"tool_name":"Read","tool_input":{"file_path":"x"}}' | (cd /tmp && python3 "${PROF[@]}") 2>&1 | head -80
+                echo "--- strace -c -f (on)"
+                if command -v strace >/dev/null; then
+                  echo '{"tool_name":"Read","tool_input":{"file_path":"x"}}' > "$RUNNER_TEMP/in.json"
+                  (cd /tmp && strace -c -f -o "$RUNNER_TEMP/strace-c.txt" python3 "${ARGV[@]}" < "$RUNNER_TEMP/in.json" >/dev/null 2>&1); head -25 "$RUNNER_TEMP/strace-c.txt"
+                  (cd /tmp && strace -f -T -o "$RUNNER_TEMP/strace-T.txt" python3 "${ARGV[@]}" < "$RUNNER_TEMP/in.json" >/dev/null 2>&1); awk -F'<' '{t=$NF; sub(">","",t); if (t+0 > 0.0005) print}' "$RUNNER_TEMP/strace-T.txt" | head -40
+                  grep -c . "$RUNNER_TEMP/strace-T.txt"
+                fi
+              fi
+            done
+          done
   ci-ok:
     # The one required check: passes only when every job it needs succeeded (a skipped or cancelled job fails it). A matrix job's result is the aggregate of its legs, so a failed, cancelled or skipped Windows or macOS shard fails ci-ok too.
     needs: [test, test-macos, test-windows, replay, bench-smoke, fresh-install, review-gates-model, parity-cover]
