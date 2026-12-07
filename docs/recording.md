@@ -32,4 +32,6 @@ Blob 256 KiB (larger: hash only), record 2 MiB, 2000 new records per module and 
 
 ## Cover run
 
-`npm run test:parity-cover` runs the whole Python test suite under `parity_hook.py cover` (line coverage by `sys.monitoring`, output in `.parity-cover/`). A Linux CI job runs it. In cover mode the hook also routes child runs of the harness scripts through itself.
+`npm run test:parity-cover` runs the whole Python test suite under `parity_hook.py cover` (line coverage by `sys.monitoring`, output in `.parity-cover/`). A Linux CI job runs it. In cover mode the hook also routes child runs of the harness scripts through itself. `foreman_worktree_remove` deletes `.parity-cover/` like a cache, so a worktree that ran it can still be removed; `scripts/parity_cov.mjs` reads it.
+
+`node scripts/parity_cov.mjs <module>` reports, for one Python module, the lines and branches that the parity inputs reach, that only the Python unit tests reach and that nothing reaches (branches print "not recorded" until the hook writes them), and lists the Python children the cover run does not follow. `npm run test:parity-fuzz` feeds seeded random inputs to the registered Python functions and their TypeScript ports (`--target`, `--seeds N`).

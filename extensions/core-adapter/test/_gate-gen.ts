@@ -7,6 +7,9 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { baseFloorEnv, gateEvaluate } from "../gate.ts";
 import type { GateRoots } from "../pathrules.ts";
+import { mulberry32, shrinkList } from "./_prng.ts";
+
+export { mulberry32 };
 
 /** The `gate.unclassified` mode the package ships (config/foreman.defaults.json), as index.ts reads it from the merged config. */
 export const SHIPPED_UNCLASSIFIED: "allow" | "judge" = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, "..", "..", "..", "config", "foreman.defaults.json"), "utf8")).gate.unclassified;
@@ -297,16 +300,6 @@ export const chainNames = (chain: Chain): string[] => chain.map((c) => c.name);
 // ---------------------------------------------------------------------------------------------------------------------------------------------
 // Seeded random source and composition
 
-export function mulberry32(seed: number): () => number {
-  let a = seed | 0;
-  return () => {
-    a = (a + 0x6d2b79f5) | 0;
-    let t = Math.imul(a ^ (a >>> 15), 1 | a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
 /** `count` valid chains of `depth` constructs: every position is a wrap, the innermost one may also be a fixed construct (`inner` is the pool for that position). */
 export function sampleChains(seed: number, depth: number, n: number, outer: readonly Construct[], inner: readonly Construct[]): Construct[][] {
   const rnd = mulberry32(seed * 7919 + depth);
@@ -403,11 +396,7 @@ const NO_PAYLOAD = "-";
 
 /** Drop one construct at a time while the case still fails, to a fixed point. */
 export function shrink(chain: Chain, fails: (c: Chain) => boolean): Chain {
-  for (let i = 0; i < chain.length && chain.length > 1; i++) {
-    const shorter = chain.filter((_, j) => j !== i);
-    if (validChain(shorter) && fails(shorter)) return shrink(shorter, fails);
-  }
-  return chain;
+  return shrinkList(chain, fails, validChain) as Chain;
 }
 
 /** Run every case; the silent ones are shrunk and merged by shape, payload and role. */

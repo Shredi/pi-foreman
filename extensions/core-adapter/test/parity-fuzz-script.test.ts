@@ -1,0 +1,69 @@
+// scripts/parity_fuzz.mjs end to end with a sample registry (the real registry is empty until a port step adds a target).
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { test } from "node:test";
+import { needPython } from "./_parity.ts";
+import { mkTestTmp, rmTestTmp } from "./_tmpbase.ts";
+import { TARGETS } from "./parity-fuzz-targets.ts";
+
+const REPO = path.resolve(import.meta.dirname, "..", "..", "..");
+const SCRIPT = path.join(REPO, "scripts", "parity_fuzz.mjs");
+
+function registry(dir: string, tsBody: string): string {
+  const mod = path.join(dir, "sample_mod.py");
+  fs.writeFileSync(mod, "def echo(s):\n    return s\n\ndef upper(s):\n    return s.upper()\n");
+  const reg = path.join(dir, "registry.ts");
+  fs.writeFileSync(reg, `export const TARGETS = [\n  { name: "echo", file: ${JSON.stringify(mod)}, func: "echo", ts: (s: string) => ${tsBody} },\n  { name: "upper", file: ${JSON.stringify(mod)}, func: "upper", ts: (s: string) => s.toUpperCase() },\n];\n`);
+  return reg;
+}
+
+function run(args: string[], env: Record<string, string | undefined> = {}) {
+  const e = { ...process.env, ...env };
+  delete e.PI_FOREMAN_PARITY_COVER;
+  return spawnSync(process.execPath, [SCRIPT, ...args], { encoding: "utf8", env: e, timeout: 120_000 });
+}
+
+test("the shipped registry is empty and runs zero targets", () => {
+  assert.deepEqual(TARGETS, []);
+  const r = run(["--seeds", "200"]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout.trim(), "checked 0 inputs over 200 seeds for 0 targets");
+});
+
+test("default seeds are 1-3, --seeds N and --n change the count", async (t) => {
+  const py = await needPython(t);
+  if (!py) return;
+  const dir = mkTestTmp("pf-fuzzscript-");
+  t.after(() => rmTestTmp(dir));
+  const reg = registry(dir, "s");
+  const dflt = run(["--registry", reg, "--n", "10"]);
+  assert.equal(dflt.status, 0, dflt.stderr + dflt.stdout);
+  assert.equal(dflt.stdout.trim(), "checked 60 inputs over 3 seeds for 2 targets");
+  const many = run(["--registry", reg, "--seeds", "200", "--n", "5", "--target", "echo"]);
+  assert.equal(many.status, 0, many.stderr);
+  assert.equal(many.stdout.trim(), "checked 1000 inputs over 200 seeds for 1 targets");
+});
+
+test("a planted mismatch is shrunk, printed and exits 1", async (t) => {
+  const py = await needPython(t);
+  if (!py) return;
+  const dir = mkTestTmp("pf-fuzzscript-");
+  t.after(() => rmTestTmp(dir));
+  const reg = registry(dir, 's.replaceAll("\\u2028", "")');
+  const r = run(["--registry", reg, "--seeds", "20", "--target", "echo"]);
+  assert.equal(r.status, 1, r.stderr + r.stdout);
+  assert.match(r.stdout, /MISMATCH target echo seed \d+/);
+  assert.match(r.stdout, /tokens: \["\\u2028"\]/);
+  assert.match(r.stdout, /python: \{"ok":"\\u2028"\}/);
+  assert.match(r.stdout, /ts:     \{"ok":""\}/);
+});
+
+test("an unknown target and a bad --seeds are errors (exit 2)", () => {
+  const r = run(["--target", "nope"]);
+  assert.equal(r.status, 2);
+  assert.match(r.stderr, /no target named nope/);
+  assert.equal(run(["--seeds", "0"]).status, 2);
+  assert.equal(run(["--bogus"]).status, 2);
+});
