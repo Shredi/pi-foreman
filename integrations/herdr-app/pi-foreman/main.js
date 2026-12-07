@@ -29,8 +29,7 @@ const REMOTE_CAP = 2; // at most this many mod-issued execs in flight per remote
 const LONG_EXEC_MS = 60000; // an exec with a longer timeout (prs, watch) holds one slot at most per machine, so radar and hc get still pass
 const PRS_EVERY_MS = 30000; // `foreman prs poll` starts this long after its previous run ended
 const WATCH_EVERY_MS = 30000; // `foreman watch poll` starts this long after its previous run ended
-const PRS_WATCHDOG_MS = 20 * 60000; // a prs poll exec older than this is given up
-const PRS_STUCK_MS = 21 * 60000; // a prs poll older than this is taken as lost
+const PRS_WATCHDOG_MS = 20 * 60000; // a prs poll exec that started and is older than this is given up (its key stays busy until it settles)
 const PRESS_MS = 1500; // a clicked element shows its pending state this long (the 1 s timer then redraws it)
 const RENDER_NOTICE_MS = 600000; // the render notice comes at most this often
 const SLOW_RENDER_MS = 16; // a render over one 60 Hz frame is traced on the next tick
@@ -328,19 +327,20 @@ export default class ForemanAgents extends View {
 
   // Per-machine cap of REMOTE_CAP execs in flight. A waiting exec starts when one settles: by its explicit priority (P_RADAR, then
   // P_HC, then P_OTHER), in order within one priority, so the radar waits for one exec at most however many hc gets are queued;
-  // a long one (prs, watch) only when no other long one runs on that machine.
+  // a long one (prs, watch) only when no other long one runs on that machine. The hc gets hold REMOTE_CAP-1 slots at most, so the
+  // other slot always serves the radar and the polls and a long queue of hc gets cannot starve them.
   gate(machine, timeout, onStart, prio, go) {
     this.gates ??= new Map();
     let g = this.gates.get(machine);
-    if (!g) { g = { active: 0, long: 0, wait: [] }; this.gates.set(machine, g); }
+    if (!g) { g = { active: 0, long: 0, hc: 0, wait: [] }; this.gates.set(machine, g); }
     const long = typeof timeout === "number" && timeout > LONG_EXEC_MS;
     return new Promise((resolve, reject) => {
       g.wait.push({ prio, long, run: () => {
-        g.active++; if (long) g.long++;
+        g.active++; if (long) g.long++; if (prio === P_HC) g.hc++;
         try { onStart?.(); } catch { /* a watchdog hook must not break the queue */ }
         let p;
         try { p = Promise.resolve(go()); } catch (e) { p = Promise.reject(e); }
-        p.then(resolve, reject).finally(() => { g.active--; if (long) g.long--; this.drain(g); });
+        p.then(resolve, reject).finally(() => { g.active--; if (long) g.long--; if (prio === P_HC) g.hc--; this.drain(g); });
       } });
       this.drain(g);
     });
@@ -349,7 +349,7 @@ export default class ForemanAgents extends View {
   drain(g) {
     while (g.active < REMOTE_CAP) {
       let best = -1;
-      g.wait.forEach((w, i) => { if ((!w.long || g.long === 0) && (best < 0 || w.prio < g.wait[best].prio)) best = i; });
+      g.wait.forEach((w, i) => { if ((!w.long || g.long === 0) && (w.prio !== P_HC || g.hc < REMOTE_CAP - 1) && (best < 0 || w.prio < g.wait[best].prio)) best = i; });
       if (best < 0) return;
       g.wait.splice(best, 1)[0].run();
     }
@@ -557,16 +557,21 @@ export default class ForemanAgents extends View {
     if (this.sample) return;
     for (const machine of this.machines()) {
       const key = `prs:${machine ?? "local"}`;
-      if (this.busy.has(key) && now - this.busy.get(key) > PRS_STUCK_MS) this.busy.delete(key);
       this.prsRan ??= new Map();
       const ended = this.prsRan.get(key);
       if (this.busy.has(key) || (ended !== undefined && now - ended < PRS_EVERY_MS) || this.waitsForLocal(machine)) continue;
       this.busy.set(key, now);
       cx.spawn(async (cx) => {
+        let execDone = Promise.resolve();
         try {
+          // The watchdog starts when the exec leaves the mod's queue; the key stays busy until the exec settles.
+          let started;
+          const startedP = new Promise((r) => { started = r; });
+          const p = this.execForeman(machine, ["prs", "poll", "--json"], { on: machine }, T_PRS, started);
+          execDone = p.then(() => {}, () => {});
           const r = await Promise.race([
-            this.execForeman(machine, ["prs", "poll", "--json"], { on: machine }, T_PRS),
-            cx.sleep(PRS_WATCHDOG_MS).then(() => ({ code: -1, stdout: "", watchdog: true })),
+            p,
+            startedP.then(() => cx.sleep(PRS_WATCHDOG_MS)).then(() => ({ code: -1, stdout: "", watchdog: true })),
           ]);
           this.failed?.delete(`${key}:bin`);
           if (r?.watchdog) this.fail(key, "Foreman PR poll timed out", `on ${machine ?? "this computer"}`);
@@ -581,8 +586,7 @@ export default class ForemanAgents extends View {
             this.fail(key, "Foreman PR poll failed", e);
           }
         }
-        this.prsRan.set(key, Date.now());
-        this.busy.delete(key);
+        execDone.then(() => { this.prsRan.set(key, Date.now()); this.busy.delete(key); });
       });
     }
   }
@@ -595,16 +599,21 @@ export default class ForemanAgents extends View {
     for (const machine of this.machines()) {
       const key = `watch:${machine ?? "local"}`;
       if (!(this.radar.get(machine ?? "local")?.watchSources > 0)) continue;
-      if (this.busy.has(key) && now - this.busy.get(key) > PRS_STUCK_MS) this.busy.delete(key);
       this.prsRan ??= new Map();
       const ended = this.prsRan.get(key);
       if (this.busy.has(key) || (ended !== undefined && now - ended < WATCH_EVERY_MS) || this.waitsForLocal(machine)) continue;
       this.busy.set(key, now);
       cx.spawn(async (cx) => {
+        let execDone = Promise.resolve();
         try {
+          // The watchdog starts when the exec leaves the mod's queue; the key stays busy until the exec settles.
+          let started;
+          const startedP = new Promise((r) => { started = r; });
+          const p = this.execForeman(machine, ["watch", "poll", "--json"], { on: machine }, T_WATCH, started);
+          execDone = p.then(() => {}, () => {});
           const r = await Promise.race([
-            this.execForeman(machine, ["watch", "poll", "--json"], { on: machine }, T_WATCH),
-            cx.sleep(PRS_WATCHDOG_MS).then(() => ({ code: -1, stdout: "", watchdog: true })),
+            p,
+            startedP.then(() => cx.sleep(PRS_WATCHDOG_MS)).then(() => ({ code: -1, stdout: "", watchdog: true })),
           ]);
           if (r?.watchdog) this.fail(key, "Foreman watch poll failed", `timed out on ${machine ?? "this computer"}`);
           else if (typeof r?.code === "number" && r.code !== 0) this.fail(key, "Foreman watch poll failed", openFailure({ ...r, stderr: String(r.stderr || r.stdout || "") }));
@@ -612,8 +621,7 @@ export default class ForemanAgents extends View {
         } catch (e) {
           this.fail(key, "Foreman watch poll failed", e);
         }
-        this.prsRan.set(key, Date.now());
-        this.busy.delete(key);
+        execDone.then(() => { this.prsRan.set(key, Date.now()); this.busy.delete(key); });
       });
     }
   }
