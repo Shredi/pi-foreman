@@ -242,6 +242,12 @@ export function keptRoot(agentDir: string): string | null {
   return real ? path.join(real, "pi-foreman", "child-out") : null;
 }
 
+/** `<child-out>/<session>`: the kept output of every launch of one session (the foreman's own children), or null when the agent dir does not resolve. Real path root. */
+export function keptSessionDir(agentDir: string, sessionId: string): string | null {
+  const root = keptRoot(agentDir);
+  return root ? path.join(root, safeId(sessionId)) : null;
+}
+
 /**
  * The folders a child's copy may read from beyond its install roots: its own scratch dir and the session folder of its kept output dir, so the
  * kept output of every launch of the same parent session (earlier runs too). Never `child-out` as a whole, never another session's folder.
