@@ -215,21 +215,28 @@ function ensureDirMode(d: string): void {
 
 // ---------------------------------------------------------------- the server
 
+/** Length in Unicode code points (what the comment limits count). */
+function codePoints(text: string): number {
+  let n = 0;
+  for (const _ of text) n++;
+  return n;
+}
+
 export interface ShareDeps {
   agentDir: string;
   version: string;
   build?: string;
-  now(): number;
+  now: () => number;
   /** One log line (no request path, name, PIN or token ever goes in). */
-  log(line: string): void;
+  log: (line: string) => void;
   /** Ends the process (the real one) or records the code (tests). */
-  exit(code: number): void;
+  exit: (code: number) => void;
   pid?: number;
   /** The wrong-PIN delay (D11); tests answer at once. */
-  delay?(ms: number): Promise<void>;
+  delay?: (ms: number) => Promise<void>;
   limits?: Partial<Limits>;
   /** The serve-time hook of the plan frame (D13): the stored HTML in, the HTML to send out. Default: the zoom script, as the page server does. */
-  transformFrame?(html: string): string;
+  transformFrame?: (html: string) => string;
   /** Folder of the shell page files (D14). */
   appDir?: string;
 }
@@ -432,7 +439,7 @@ export class ShareServer {
       this.publicServer = null;
     }
     this.cert ??= ensureShareCert({ stateDir: this.stateDir, host, now: this.deps.now });
-    const server = https.createServer({ cert: this.cert.certPem, key: this.cert.keyPem, requestTimeout: this.limits.requestMs, headersTimeout: this.limits.requestMs, connectionsCheckingInterval: Math.max(50, Math.min(1000, this.limits.requestMs / 2)) }, (req, res) => void this.servePublic(req, res));
+    const server = https.createServer({ cert: this.cert.certPem, key: this.cert.keyPem, handshakeTimeout: this.limits.requestMs, requestTimeout: this.limits.requestMs, headersTimeout: this.limits.requestMs, connectionsCheckingInterval: Math.max(50, Math.min(1000, this.limits.requestMs / 2)) }, (req, res) => void this.servePublic(req, res));
     server.maxConnections = this.limits.connections;
     server.on("tlsClientError", () => undefined);
     server.on("clientError", (_e, socket) => socket.destroy());
@@ -752,7 +759,7 @@ export class ShareServer {
     if (typeof b.text !== "string") return bad("text");
     const text = cleanText(b.text);
     if (text.length === 0) return bad("text-empty");
-    if ([...text].length > this.limits.commentChars) return limitReply("text-too-long");
+    if (codePoints(text) > this.limits.commentChars) return limitReply("text-too-long");
     if (!isInt(b.planVersion) || b.planVersion < 0) return bad("planVersion");
     let anchor: Anchor | null = null;
     if (b.anchor !== null && b.anchor !== undefined) {
@@ -828,7 +835,23 @@ export class ShareServer {
     return `https://${bracket(rec.host)}:${this.publicPort ?? rec.port}/s/${rec.shareId}/`;
   }
 
+  /** Sessions whose `open` is in flight: one open per session at a time (the bind is awaited between check and create). */
+  private readonly opening = new Set<string>();
+
   private async cOpen(b: Record<string, unknown>): Promise<Reply> {
+    const sid = typeof b.sessionId === "string" ? b.sessionId : null;
+    if (sid !== null) {
+      if (this.opening.has(sid)) return ctl(409, "already-open", "this session already has an open share");
+      this.opening.add(sid);
+    }
+    try {
+      return await this.openOne(b);
+    } finally {
+      if (sid !== null) this.opening.delete(sid);
+    }
+  }
+
+  private async openOne(b: Record<string, unknown>): Promise<Reply> {
     const str = (k: string, max: number): string | null => (typeof b[k] === "string" && (b[k] as string).length <= max ? (b[k] as string) : null);
     const sessionId = str("sessionId", 200);
     const planFile = str("planFile", 4096);
@@ -922,7 +945,7 @@ export class ShareServer {
           if (typeof b.outcome !== "string" || !OUTCOMES.includes(b.outcome)) return ctl(400, "bad-request", "outcome is accepted, declined or noted");
           if (typeof b.text !== "string") return ctl(400, "bad-request", "reply needs text");
           const text = cleanText(b.text);
-          if ([...text].length > 1000) return ctl(400, "text-too-long", "reply text is over 1000 characters");
+          if (codePoints(text) > 1000) return ctl(400, "text-too-long", "reply text is over 1000 characters");
           this.store.append(s, "reply", { id: b.id, outcome: b.outcome as Outcome, text, planVersion: this.planInfo(s).version });
           this.wake(s.rec.shareId);
           return ctlOk();

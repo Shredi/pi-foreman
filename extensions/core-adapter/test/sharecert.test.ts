@@ -6,7 +6,7 @@ import * as net from "node:net";
 import * as path from "node:path";
 import * as tls from "node:tls";
 import { X509Certificate } from "node:crypto";
-import { certCoversHost, certFile, ensureShareCert, keyFile, readShareCert, renewShareCert, shareStateDir } from "../sharecert.ts";
+import { sanNamesFor, certCoversHost, certFile, ensureShareCert, keyFile, readShareCert, renewShareCert, shareStateDir } from "../sharecert.ts";
 import { mkTestTmp, rmTestTmp } from "./_tmpbase.ts";
 import { posixOnly } from "./_platform.ts";
 
@@ -116,4 +116,13 @@ test("certCoversHost: names in the SAN yes, others no, garbage no", () => {
   for (const h of ["plan-box.example", "PLAN-BOX.example", "localhost", "127.0.0.1", "::1", "[::1]"]) assert.equal(certCoversHost(c.certPem, h), true, h);
   for (const h of ["other.example", "10.0.0.1", "box.plan-box.example", ""]) assert.equal(certCoversHost(c.certPem, h), false, h);
   assert.equal(certCoversHost("not a cert", "localhost"), false);
+});
+
+test("a non-ASCII host name is written to the DNS SAN as punycode; a name with no ASCII form is refused", () => {
+  const c = ensureShareCert({ stateDir, host: "Plän-Box.example", now: () => Date.now() });
+  assert.ok(c.names.includes("xn--pln-box-d2a.example") || c.names.some((n) => n.startsWith("xn--")));
+  assert.ok(!c.names.some((n) => /[^\x00-\x7f]/.test(n)));
+  assert.ok(new X509Certificate(c.certPem).subjectAltName!.includes("DNS:xn--"));
+  assert.ok(certCoversHost(c.certPem, "plän-box.example"));
+  assert.throws(() => sanNamesFor("bad host"), /not a valid DNS name/);
 });

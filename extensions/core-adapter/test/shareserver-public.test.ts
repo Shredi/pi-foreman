@@ -188,7 +188,7 @@ test("comment validation and limits: 1-2000 characters, 10 a minute per token, b
 });
 
 test("a share holds 500 comments and 50 tokens at most", async () => {
-  await rig.close();
+  rig.close();
   rig = await mkRig({ limits: { commentsPerShare: 3, tokensPerShare: 2, commentsPerMinute: 100 } });
   const o = await rig.open();
   id = o.shareId;
@@ -314,7 +314,7 @@ test("the frame serves plan.html with the page server headers and the D13 direct
 });
 
 test("the serve-time hook of the frame is replaceable and sees the stored HTML", async () => {
-  await rig.close();
+  rig.close();
   rig = await mkRig({ transformFrame: (h) => h.replace("</body", "<!--hook--></body") });
   const o = await rig.open();
   id = o.shareId;

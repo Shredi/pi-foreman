@@ -4,6 +4,7 @@ import * as fs from "node:fs";
 import * as net from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
+import { domainToASCII } from "node:url";
 import { createHash, generateKeyPairSync, randomBytes, sign, X509Certificate } from "node:crypto";
 import { writeTextAtomic } from "./statefile.ts";
 
@@ -92,9 +93,17 @@ function ipBytes(ip: string): Buffer {
 /** A host as written in a SAN: trimmed, brackets off, lower case. */
 const normName = (h: string): string => h.trim().replace(/^\[(.*)\]$/, "$1").toLowerCase();
 
+/** A DNS name as the certificate carries it: IDNA ASCII (punycode); an IP address stays as it is. A name that has no ASCII form is refused. */
+function sanDnsName(name: string): string {
+  if (net.isIP(name.split("%")[0])) return name;
+  const ascii = domainToASCII(name);
+  if (ascii.length === 0) throw new Error(`the host name "${name}" is not a valid DNS name or IP address`);
+  return ascii;
+}
+
 /** The SAN names of a certificate for `host`: the host (or the machine's name), `localhost`, `127.0.0.1`, `::1`, without duplicates. */
 export function sanNamesFor(host?: string): string[] {
-  const first = normName(host || os.hostname());
+  const first = sanDnsName(normName(host || os.hostname()));
   return [...new Set([first, "localhost", "127.0.0.1", "::1"].filter((n) => n.length > 0))];
 }
 
@@ -196,7 +205,7 @@ export function ensureShareCert(o: ShareCertOpts): ShareCertResult {
 export function certCoversHost(certPem: string, host: string): boolean {
   try {
     const x = new X509Certificate(certPem);
-    const h = normName(host);
+    const h = sanDnsName(normName(host));
     return net.isIP(h.split("%")[0]) ? x.checkIP(h.split("%")[0]) !== undefined : x.checkHost(h, { subject: "never" }) !== undefined;
   } catch {
     return false;

@@ -314,3 +314,13 @@ test("a second server refuses to start while one answers", async () => {
   assert.deepEqual(exits, [0]);
   assert.ok(logs.some((l) => /already runs/.test(l)));
 });
+
+test("two parallel opens for one session give one share and one already-open", async () => {
+  const args = { sessionId: "sp", planFile: rig.planFile, pagesIndex: rig.pagesIndex, host: "localhost", port: 0 };
+  const [a, b] = await Promise.all([rig.ctl("open", args), rig.ctl("open", args)]);
+  const codes = [a.status, b.status].sort((x, y) => x - y);
+  assert.deepEqual(codes, [200, 409]);
+  assert.equal([a, b].find((r) => r.status === 409)!.json.error, "already-open");
+  const st = await rig.ctl("status", { sessionId: "sp" });
+  assert.ok(st.json.share);
+});

@@ -38,7 +38,9 @@ test("stateReadExcepts lists pages/roots and share; stateReadExcept keeps its ol
 test("main session: read tool and shell word on state/share get no automatic allow; a clean state read still does", () => {
   const r = roots();
   assert.equal(pathDecide("read", { path: shared }, wt, r), undefined);
-  assert.notEqual(rule(g("bash", { command: `cat ${shared}` }, r)), "default-read");
+  const sh = g("bash", { command: `cat ${shared}` }, r);
+  assert.ok(!(sh && "allow" in sh), "no automatic allow at all");
+  assert.doesNotMatch(rule(sh) ?? "", /^default-read/);
   assert.equal(pathDecide("read", { path: path.join(state, "gate", "log.jsonl") }, wt, r)?.rule, "path-read-state");
   assert.match(rule(g("bash", { command: `cat ${path.join(state, "gate", "log.jsonl")}` }, r)) ?? "", /^default-read/);
 });

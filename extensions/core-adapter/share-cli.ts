@@ -1,4 +1,4 @@
-// `foreman share cert|cert renew` (bin/foreman, .cmd, .ps1): the share server's TLS certificate (docs/sharing.md, plan-sharing D5, D6).
+// `foreman share cert|cert renew` (bin/foreman, .cmd, .ps1): the share server's TLS certificate (docs/share.md, plan-sharing D5, D6).
 // `foreman share serve` is the share server process itself (shareserver.ts); a session starts it with `spawnShareServe`.
 import { pathToFileURL } from "node:url";
 import { homeFor, piAgentDir } from "./env.ts";
@@ -12,7 +12,7 @@ export interface CliDeps {
   agentDir: string;
   /** The share host name (`pages.share.host`); empty: the machine's name. */
   host: string;
-  now(): number;
+  now: () => number;
   /** `serve`: runs the share server until it exits; resolves with the exit code. Default: the real server for this agent dir. */
   serve?(): Promise<number>;
 }

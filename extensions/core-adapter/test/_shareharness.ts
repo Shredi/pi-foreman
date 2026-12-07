@@ -11,9 +11,11 @@ export const PLAN_HTML = "<!doctype html><html><body><h1>Plan</h1><ul><li>one</l
 
 export interface Clock {
   t: number;
-  now(): number;
-  advance(ms: number): void;
+  now: () => number;
+  advance: (ms: number) => void;
 }
+const jsonStr = (v: unknown): string => (typeof v === "string" ? v : "");
+
 export const mkClock = (): Clock => {
   const c: Clock = { t: Date.now(), now: () => c.t, advance: (ms) => void (c.t += ms) };
   return c;
@@ -113,7 +115,7 @@ export async function mkRig(o: { limits?: Partial<Limits>; agentDir?: string; cl
     },
     async login(shareId, pin, over = {}) {
       const r = await rig.pub("POST", `/s/${shareId}/api/login`, { body: { name: "Ana", pin, kind: "human", ...over } });
-      return { token: String(r.json?.token ?? ""), frame: String(r.json?.frame ?? ""), status: r.status, json: r.json ?? {} };
+      return { token: jsonStr(r.json?.token), frame: jsonStr(r.json?.frame), status: r.status, json: r.json ?? {} };
     },
     close() {
       server.shutdown(0, "test end");

@@ -63,10 +63,13 @@ if ($sub -eq 'watch') {
 if ($sub -eq 'pages') {
     & node -e "const [a,b]=process.versions.node.split('.').map(Number);process.exit(a>22||(a===22&&b>=6)?0:1)" 2>$null
     if ($LASTEXITCODE -ne 0) { [Console]::Error.WriteLine('foreman pages needs Node >= 22.6 (--experimental-strip-types)'); exit 1 }
+    & node --no-warnings --experimental-strip-types (Join-Path $PSScriptRoot '..\extensions\core-adapter\pages-cli.ts') @rest
+    exit $LASTEXITCODE
+}
 if ($sub -eq 'share') {
     & node -e "const [a,b]=process.versions.node.split('.').map(Number);process.exit(a>22||(a===22&&b>=6)?0:1)" 2>$null
     if ($LASTEXITCODE -ne 0) { [Console]::Error.WriteLine('foreman share needs Node >= 22.6 (--experimental-strip-types)'); exit 1 }
-    & node --no-warnings --experimental-strip-types (Join-Path $PSScriptRoot '..\extensions\core-adapter\pages-cli.ts') @rest
+    & node --no-warnings --experimental-strip-types (Join-Path $PSScriptRoot '..\extensions\core-adapter\share-cli.ts') @rest
     exit $LASTEXITCODE
 }
 if ($sub -eq 'rounds') {

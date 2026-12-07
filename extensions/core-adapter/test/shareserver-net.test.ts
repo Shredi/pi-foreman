@@ -161,3 +161,21 @@ test("spawnShareServe starts `foreman share serve`: server.json with build and p
 beforeEach(() => {
   rig = undefined;
 });
+
+test("a raw TCP connect that never sends a TLS hello is closed within the request limit", async () => {
+  rig = await mkRig({ limits: { requestMs: 300 } });
+  await rig.open();
+  const port = rig.server.publicPort!;
+  const t0 = Date.now();
+  const closed = await new Promise<boolean>((resolve) => {
+    const s = net.connect({ host: "127.0.0.1", port });
+    s.on("error", () => undefined);
+    s.on("close", () => resolve(true));
+    setTimeout(() => {
+      s.destroy();
+      resolve(false);
+    }, 3000);
+  });
+  assert.equal(closed, true);
+  assert.ok(Date.now() - t0 < 2500);
+});
