@@ -16,14 +16,14 @@ const npm = process.platform === "win32" ? "npm.cmd" : "npm";
 
 /** Runs a command in the repo root with its output captured; the caller shows it only on a failure. */
 function exec(cmd, args, env = {}) {
-  const r = spawnSync(cmd, args, { cwd: root, env: { ...process.env, ...env }, encoding: "utf8", maxBuffer: 512 * 1024 * 1024 });
+  const r = spawnSync(cmd, args, { cwd: root, env: { ...process.env, ...env }, encoding: "utf8", maxBuffer: 512 * 1024 * 1024, windowsHide: true });
   return { ok: r.status === 0, status: r.status, out: `${r.stdout ?? ""}${r.stderr ?? ""}` };
 }
 
 /** Runs a command in the repo root with its output inherited (the test runner prints its run id there). */
 function execInherited(cmd, args) {
   const { FOREMAN_TEST_DETACH: _detach, ...env } = process.env; // a detached run would return before the suite ends
-  const r = spawnSync(cmd, args, { cwd: root, env, stdio: "inherit", shell: process.platform === "win32" && cmd.endsWith(".cmd") });
+  const r = spawnSync(cmd, args, { cwd: root, env, stdio: "inherit", windowsHide: true, shell: process.platform === "win32" && cmd.endsWith(".cmd") });
   return { ok: r.status === 0, status: r.status, out: "" };
 }
 
@@ -75,7 +75,7 @@ function installer() {
 }
 
 function bench() {
-  const lookup = spawnSync(process.platform === "win32" ? "where" : "which", ["harbor"], { stdio: "ignore" });
+  const lookup = spawnSync(process.platform === "win32" ? "where" : "which", ["harbor"], { stdio: "ignore", windowsHide: true });
   if (lookup.status !== 0) return { status: "skip", line: "harbor is not on PATH (the bench probe needs Harbor)" };
   const jobs = fs.mkdtempSync(path.join(os.tmpdir(), "pf-ci-bench-"));
   try {

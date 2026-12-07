@@ -654,7 +654,7 @@ export function gateDecide(toolName: string, input: unknown, cwd: string, deps: 
 /** Trimmed stdout of `git <args>` in `cwd`, or null on any failure. */
 function gitOut(cwd: string, args: string[]): string | null {
   try {
-    return execFileSync("git", args, { cwd, encoding: "utf8", timeout: 3000, stdio: ["ignore", "pipe", "ignore"] }).trim();
+    return execFileSync("git", args, { cwd, encoding: "utf8", timeout: 3000, stdio: ["ignore", "pipe", "ignore"], windowsHide: true }).trim();
   } catch {
     return null;
   }
@@ -680,7 +680,7 @@ export const gitFacts: GitFacts = {
   protectedBranches: (cwd) => ["main", "master", ...(remoteHead(cwd) ? [remoteHead(cwd) as string] : [])],
   pushConfigured: (cwd) => {
     try {
-      return execFileSync("git", ["config", "--get-regexp", "^(remote\\..*\\.push|remote\\.pushDefault|branch\\..*\\.pushRemote)$"], { cwd, encoding: "utf8", timeout: 3000, stdio: ["ignore", "pipe", "ignore"] }).trim() !== "";
+      return execFileSync("git", ["config", "--get-regexp", "^(remote\\..*\\.push|remote\\.pushDefault|branch\\..*\\.pushRemote)$"], { cwd, encoding: "utf8", timeout: 3000, stdio: ["ignore", "pipe", "ignore"], windowsHide: true }).trim() !== "";
     } catch (e) {
       return (e as { status?: number }).status !== 1; // exit 1 = no such key; any other failure counts as configured (fail closed)
     }

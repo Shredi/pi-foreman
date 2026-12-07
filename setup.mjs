@@ -2213,7 +2213,7 @@ async function main(argv) {
       const manual = Object.entries(envVars).map(([k, v]) => `${k}=${v}`).join(", ");
       if (opts.noEnv) say(`env: not written (--no-env); set ${manual} permanently in your shell profile, Pi reads it when it starts.`);
       else if (sandboxed) say(`env: custom agent dir, your shell profile is left alone; set ${manual} permanently yourself, Pi reads it when it starts.`);
-      else for (const l of (await import("./setup/persist-env.mjs")).persistEnv(envVars, { home, shell: process.env.SHELL ?? "", platform: process.env.PI_FOREMAN_PLATFORM || process.platform, setx: process.env.PI_FOREMAN_SETX_BIN ? (k, v) => { const r = spawnSync(process.execPath, [process.env.PI_FOREMAN_SETX_BIN, k, v], { encoding: "utf8" }); return { status: r.status, error: (r.stderr || "").trim() }; } : undefined, dry })) say(`  ${l}`);
+      else for (const l of (await import("./setup/persist-env.mjs")).persistEnv(envVars, { home, shell: process.env.SHELL ?? "", platform: process.env.PI_FOREMAN_PLATFORM || process.platform, setx: process.env.PI_FOREMAN_SETX_BIN ? (k, v) => { const r = spawnSync(process.execPath, [process.env.PI_FOREMAN_SETX_BIN, k, v], { encoding: "utf8", windowsHide: true }); return { status: r.status, error: (r.stderr || "").trim() }; } : undefined, dry })) say(`  ${l}`);
     }
     await resumeHookStep();
     for (const a of addonRegistry) {

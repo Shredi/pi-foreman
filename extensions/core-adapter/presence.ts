@@ -101,7 +101,7 @@ export const runProbe: RunProbe = (cmd, args, timeoutMs, shell) =>
     }, timeoutMs);
     (timer as { unref?: () => void }).unref?.();
     try {
-      child = spawn(cmd, args, { ...bgSpawnFlags(), shell, stdio: ["ignore", "pipe", "ignore"] });
+      child = spawn(cmd, args, { ...bgSpawnFlags(), windowsHide: true, shell, stdio: ["ignore", "pipe", "ignore"] });
       child.unref();
       child.stdout?.on("data", (d: Buffer) => {
         out += d.toString();

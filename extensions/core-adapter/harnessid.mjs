@@ -30,7 +30,7 @@ export function harnessId(pkgRoot) {
   }
   let commit = null;
   try {
-    const r = spawnSync("git", ["-C", pkgRoot, "rev-parse", "HEAD"], { encoding: "utf8", timeout: 3000, stdio: ["ignore", "pipe", "ignore"] });
+    const r = spawnSync("git", ["-C", pkgRoot, "rev-parse", "HEAD"], { encoding: "utf8", timeout: 3000, stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
     const c = r.status === 0 ? r.stdout.trim() : "";
     if (/^[0-9a-f]{7,64}$/.test(c)) commit = c;
   } catch {
