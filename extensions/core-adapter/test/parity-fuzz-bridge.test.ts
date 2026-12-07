@@ -50,7 +50,12 @@ test("without the key no cover dir is created; with it a cover file names the mo
   if (!py) return;
   const dir = mkTestTmp("pf-bridge-cover-");
   const key = path.join(dir, "cover");
-  t.after(() => { rmTestTmp(dir); delete process.env.PI_FOREMAN_PARITY_COVER; });
+  const outside = process.env.PI_FOREMAN_PARITY_COVER;
+  t.after(() => {
+    rmTestTmp(dir);
+    if (outside === undefined) delete process.env.PI_FOREMAN_PARITY_COVER;
+    else process.env.PI_FOREMAN_PARITY_COVER = outside;
+  });
   const file = path.join(REPO, "scripts", "safe_ops.py");
   const inputs = ["token=ghp_" + "a".repeat(20), "https://user:pw@host/x", "plain"];
   delete process.env.PI_FOREMAN_PARITY_COVER;

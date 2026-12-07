@@ -8,12 +8,26 @@ import { mkTestTmp, rmTestTmp } from "./_tmpbase.ts";
 
 const main: PortMain = async (argv) => ({ exit: 0, stdout: `args ${argv.join(" ")}\n`, stderr: "" });
 const FLAGS = ["-X", "utf8", "-E", "-s"];
+const KEY = "PI_FOREMAN_PARITY_COVER";
+
+/** Runs `fn` with the cover key set to `value` (undefined: removed), then puts the outside value back. */
+async function withKey<T>(value: string | undefined, fn: () => Promise<T>): Promise<T> {
+  const outside = process.env[KEY];
+  if (value === undefined) delete process.env[KEY];
+  else process.env[KEY] = value;
+  try {
+    return await fn();
+  } finally {
+    if (outside === undefined) delete process.env[KEY];
+    else process.env[KEY] = outside;
+  }
+}
 
 test("liveArgv without the key is byte-identical to the old argv", () => {
   const code: LiveCase = { python: { code: "print(1)" }, main };
   const script: LiveCase = { python: { script: "s.py" }, main };
-  assert.deepEqual(liveArgv(FLAGS, code, ["a", "b"], undefined), [...FLAGS, "-c", "print(1)", "a", "b"]);
-  assert.deepEqual(liveArgv(FLAGS, script, ["a"], undefined), [...FLAGS, "s.py", "a"]);
+  assert.deepEqual(liveArgv(FLAGS, code, ["a", "b"], ""), [...FLAGS, "-c", "print(1)", "a", "b"]);
+  assert.deepEqual(liveArgv(FLAGS, script, ["a"], ""), [...FLAGS, "s.py", "a"]);
   assert.deepEqual(liveArgv([], script, [], ""), ["s.py"]);
 });
 
@@ -33,22 +47,29 @@ test("runLive with the key: a script case runs through the hook and a -c case is
   const py = await needPython(t);
   if (!py) return;
   const dir = mkTestTmp("pf-livecover-run-");
-  t.after(() => { rmTestTmp(dir); delete process.env.PI_FOREMAN_PARITY_COVER; });
+  t.after(() => rmTestTmp(dir));
   const key = path.join(dir, "cover");
-  process.env.PI_FOREMAN_PARITY_COVER = key;
   const mainOut: PortMain = async () => ({ exit: 0, stdout: "hi\n", stderr: "" });
-  const [rs] = await runLive(py, { python: { script: "s.py" }, files: { "s.py": "print('hi')\n" }, main: mainOut });
-  assert.equal(rs!.comparison.equal, true, JSON.stringify(rs!.comparison.diffs));
-  assert.ok(fs.readdirSync(key).some((n) => /^\d+-\d+\.json$/.test(n)), "the hook wrote a cover file");
-  const [rc] = await runLive(py, { python: { code: "print('hi')" }, main: mainOut });
-  assert.equal(rc!.comparison.equal, true);
-  assert.equal(fs.readFileSync(path.join(key, "not-followed-live.jsonl"), "utf8").trim().split("\n").length, 1);
+  await withKey(key, async () => {
+    const [rs] = await runLive(py, { python: { script: "s.py" }, files: { "s.py": "print('hi')\n" }, main: mainOut });
+    assert.equal(rs!.comparison.equal, true, JSON.stringify(rs!.comparison.diffs));
+    assert.ok(fs.readdirSync(key).some((n) => /^\d+-\d+\.json$/.test(n)), "the hook wrote a cover file");
+    const [rc] = await runLive(py, { python: { code: "print('hi')" }, main: mainOut });
+    assert.equal(rc!.comparison.equal, true);
+    assert.equal(fs.readFileSync(path.join(key, "not-followed-live.jsonl"), "utf8").trim().split("\n").length, 1);
+  });
 });
 
 test("runLive without the key creates no cover dir", async (t) => {
   const py = await needPython(t);
   if (!py) return;
-  assert.equal(process.env.PI_FOREMAN_PARITY_COVER, undefined);
-  const [r] = await runLive(py, { python: { code: "print('hi')" }, main: async () => ({ exit: 0, stdout: "hi\n", stderr: "" }) });
-  assert.equal(r!.comparison.equal, true);
+  const dir = mkTestTmp("pf-livecover-none-");
+  t.after(() => rmTestTmp(dir));
+  const wouldBe = path.join(dir, "cover");
+  await withKey(undefined, async () => {
+    const [r] = await runLive(py, { python: { code: "print('hi')" }, main: async () => ({ exit: 0, stdout: "hi\n", stderr: "" }) });
+    assert.equal(r!.comparison.equal, true);
+  });
+  assert.equal(fs.existsSync(wouldBe), false, "no cover dir is made");
+  assert.deepEqual(fs.readdirSync(dir), [], "nothing is written where a key would point");
 });

@@ -22,6 +22,8 @@ import { findPythonInfo } from "../extensions/core-adapter/test/_parity-fuzz.ts"
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const COVER_KEY = "PI_FOREMAN_PARITY_COVER";
+// The runner of a pass; PI_FOREMAN_PARITY_COV_RUNNER replaces it (the tests use a fake runner script, no real lock).
+const RUNNER = process.env.PI_FOREMAN_PARITY_COV_RUNNER || path.join(root, "scripts", "foreman_test_run.mjs");
 const HOOK = path.join(root, "scripts", "parity_hook.py");
 const REGISTRY = path.join(root, "extensions", "core-adapter", "test", "parity-fuzz-targets.ts");
 
@@ -325,7 +327,7 @@ function resolveModule(arg) {
 /** One pass through foreman_test_run.mjs with the cover key; a failing run only warns. */
 function runPass(name, dir, args) {
   fs.mkdirSync(dir, { recursive: true });
-  const r = spawnSync(process.execPath, [path.join(root, "scripts", "foreman_test_run.mjs"), ...args], {
+  const r = spawnSync(process.execPath, [RUNNER, ...args], {
     cwd: root,
     encoding: "utf8",
     maxBuffer: 512 * 1024 * 1024,

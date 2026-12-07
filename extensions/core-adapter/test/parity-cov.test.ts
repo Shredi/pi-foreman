@@ -357,6 +357,22 @@ test("a pass that ran tests but wrote no cover file is exit 2, never 'never reac
   assert.match(r.stderr, /pass parity wrote no cover file/);
 });
 
+test("a pass whose runner ends with exit 75 is 'did not finish', not 'wrote no cover file'", async (t) => {
+  const py = await needPython(t);
+  if (!py) return;
+  const dir = tmpDir(t);
+  const runner = path.join(dir, "fake-runner.mjs");
+  fs.writeFileSync(runner, 'console.log("waiting for the lock");\nprocess.exit(75);\n');
+  const r = spawnSync(process.execPath, [COV, "safe_ops", "--tests", path.join(dir, "x.test.ts")], {
+    encoding: "utf8",
+    env: { ...process.env, FOREMAN_TEST_LOCK: "0", PI_FOREMAN_PARITY_COV_RUNNER: runner },
+    timeout: 120_000,
+  });
+  assert.notEqual(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stderr, /pass parity did not finish \(exit 75\); run the same command again/);
+  assert.doesNotMatch(r.stderr, /wrote no cover file/);
+});
+
 test("usage errors are exit 2", () => {
   assert.equal(cli([]).status, 2);
   assert.equal(cli(["no_such_module"]).status, 2);

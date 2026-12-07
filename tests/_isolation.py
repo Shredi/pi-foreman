@@ -54,6 +54,7 @@ if _COVER_DIR and not hasattr(sys, _COVER_MARK):
         setattr(sys, _COVER_MARK, True)
         _HERE = os.path.normcase(os.path.realpath(__file__))
         _TESTS = os.path.dirname(_HERE) + os.sep
+        _HOOK = os.path.realpath(os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "scripts", "parity_hook.py"))
 
         def _cover_audit(event, args):
             try:
@@ -67,7 +68,7 @@ if _COVER_DIR and not hasattr(sys, _COVER_MARK):
                 names = (os.path.basename(first).lower(), os.path.basename(argv[0]).lower() if argv else "")
                 if not any("python" in n for n in names) and os.path.normcase(first) != os.path.normcase(sys.executable):
                     return
-                if any(os.path.basename(a) == "parity_hook.py" for a in argv):
+                if any(os.path.realpath(a) == _HOOK for a in argv):
                     return
                 caller = None
                 f = sys._getframe(1)
