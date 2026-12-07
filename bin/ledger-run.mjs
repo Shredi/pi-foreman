@@ -31,7 +31,7 @@ function sleep(ms) {
 
 /** Output as bytes (`encoding: "buffer"`): ledger.py's stdout and stderr go on unchanged, never decoded and re-encoded. */
 function exec(spec, encoding = "buffer") {
-  return spawnSync(spec.cmd, spec.args, { encoding, stdio: ["inherit", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024 });
+  return spawnSync(spec.cmd, spec.args, { encoding, stdio: ["inherit", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024, windowsHide: true });
 }
 
 /** ledger.py with the bounded rerun on the Windows access-denied marker; passes its output and returns its exit code. */

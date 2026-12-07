@@ -74,6 +74,7 @@ function runModule(py, dir, file) {
       cwd: root,
       env: { ...withoutSessionEnv(process.env), PYTHONUNBUFFERED: "1" },
       stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: true,
     });
     child.stdout.setEncoding("utf8");
     child.stderr.setEncoding("utf8");

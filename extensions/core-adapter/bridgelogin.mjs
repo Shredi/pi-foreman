@@ -17,7 +17,7 @@ export function keychainService(dir) {
 
 /** Presence only: `security find-generic-password -s` without -w/-g prints no secret. */
 export const macKeychainProbe = (service) => {
-  const r = spawnSync("security", ["find-generic-password", "-s", service], { stdio: "ignore", timeout: 5000 });
+  const r = spawnSync("security", ["find-generic-password", "-s", service], { stdio: "ignore", timeout: 5000, windowsHide: true });
   return r.status === 0;
 };
 

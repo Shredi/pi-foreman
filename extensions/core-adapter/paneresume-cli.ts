@@ -181,7 +181,7 @@ function defaults(): PaneResumeDeps {
     countdownMs: COUNTDOWN_MS,
     spawnPi: (args, o) => {
       const c = piCommand(process.platform === "win32" ? resolvePi(o.env) : null, args, process.platform);
-      return spawn(c.program, c.argv, { cwd: o.cwd, env: o.env, stdio: "inherit" });
+      return spawn(c.program, c.argv, { cwd: o.cwd, env: o.env, stdio: "inherit", windowsHide: true });
     },
     procStartMs: realProcStartMs,
     procParent: realProcParent,
