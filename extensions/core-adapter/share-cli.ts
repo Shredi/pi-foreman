@@ -1,17 +1,20 @@
 // `foreman share cert|cert renew` (bin/foreman, .cmd, .ps1): the share server's TLS certificate (docs/sharing.md, plan-sharing D5, D6).
-// A later `serve` subcommand is added at the dispatch point in `main` (SUBCOMMANDS).
+// `foreman share serve` is the share server process itself (shareserver.ts); a session starts it with `spawnShareServe`.
 import { pathToFileURL } from "node:url";
 import { homeFor, piAgentDir } from "./env.ts";
 import { certFile, ensureShareCert, renewShareCert, shareStateDir } from "./sharecert.ts";
 import type { ShareCertResult } from "./sharecert.ts";
+import { realShareDeps, runShareServe } from "./shareserver.ts";
 
-export const USAGE = "usage: foreman share cert [renew]";
+export const USAGE = "usage: foreman share cert [renew] | serve";
 
 export interface CliDeps {
   agentDir: string;
   /** The share host name (`pages.share.host`); empty: the machine's name. */
   host: string;
   now(): number;
+  /** `serve`: runs the share server until it exits; resolves with the exit code. Default: the real server for this agent dir. */
+  serve?(): Promise<number>;
 }
 
 export function realCliDeps(env: NodeJS.ProcessEnv = process.env): CliDeps {
@@ -22,8 +25,15 @@ function showCert(c: ShareCertResult, file: string, out: (s: string) => void): v
   out(`${c.created ? "created" : "certificate"}: ${file}\nfingerprint (SHA-256): ${c.fingerprint256}\nexpires: ${new Date(c.notAfter).toISOString()}\nnames: ${c.names.join(", ")}\n`);
 }
 
-/** The subcommands: argv after the name, the exit code. Add `serve` here. */
+/** The subcommands: argv after the name, the exit code. */
 const SUBCOMMANDS: Record<string, (argv: string[], d: CliDeps, out: (s: string) => void, err: (s: string) => void) => Promise<number> | number> = {
+  serve: (argv, d, _out, err) => {
+    if (argv.length > 0) {
+      err(`${USAGE}\n`);
+      return 2;
+    }
+    return d.serve ? d.serve() : runShareServe(realShareDeps());
+  },
   cert: (argv, d, out, err) => {
     if (argv.length > 1 || (argv.length === 1 && argv[0] !== "renew")) {
       err(`${USAGE}\n`);
