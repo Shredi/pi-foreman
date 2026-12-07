@@ -1129,6 +1129,20 @@ class Replay(Base):
         self.assertEqual((obs["outcome"], obs.get("reason")), ("skipped", "sqlite"))
         self.assertTrue(all(x["event"] == "sqlite3.connect" for x in obs["denied"]), obs["denied"])
 
+    def test_replay_refuses_subinterpreters(self):
+        out = self.outside_dir()
+        o = out.as_posix()
+        r, left = self.attempts(
+            "def si():\n    import _interpreters\n    i = _interpreters.create()\n    _interpreters.run_string(i, \"open(%r + '/si.txt', 'w').write('x')\")\n"
+            "def ci():\n    import concurrent.interpreters\n"
+            "attempt('si', si)\nattempt('ci', ci)\n" % o
+        )
+        self.assertEqual(left, [], r.stdout + r.stderr)
+        self.assertFalse((out / "si.txt").exists())
+        obs = self.observed()
+        self.assertEqual((obs["outcome"], obs.get("reason")), ("skipped", "subinterpreter"))
+        self.assertTrue(all(x["event"] == "import" for x in obs["denied"]), obs["denied"])
+
     @unittest.skipIf(not hasattr(os, "setxattr"), "no xattr on this platform")
     def test_replay_refuses_xattr_outside(self):
         out = self.outside_dir()

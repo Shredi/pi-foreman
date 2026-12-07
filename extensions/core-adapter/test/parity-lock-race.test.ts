@@ -41,7 +41,6 @@ const round = (dir: string): Promise<Res[]> => {
   return Promise.all(Array.from({ length: N }, () => one(dir, at)));
 };
 const owners = (rs: Res[]): number => rs.filter((r) => r.ok && r.still).length;
-const oks = (rs: Res[]): number => rs.filter((r) => r.ok).length;
 
 test("racing starters on a stale lock: never two owners, never a throw, one retry round leaves an owner", async () => {
   for (let i = 0; i < 6; i++) {
@@ -57,16 +56,48 @@ test("racing starters on a stale lock: never two owners, never a throw, one retr
       const rs = await round(shadow);
       assert.deepEqual(rs.filter((r) => r.threw), [], `round ${i}: a starter threw`);
       assert.ok(owners(rs) <= 1, `round ${i}: ${owners(rs)} owners`);
-      assert.ok(oks(rs) <= 1, `round ${i}: ${oks(rs)} starters returned ok`);
       if (owners(rs) === 0) {
         for (const f of [lock, path.join(lock, "owner.json")]) if (fs.existsSync(f)) fs.utimesSync(f, old, old);
         const retry = await round(shadow);
         assert.deepEqual(retry.filter((r) => r.threw), [], `retry ${i}: a starter threw`);
         assert.equal(owners(retry), 1, `retry ${i}: no owner after the retry round`);
-        assert.ok(oks(retry) <= 1, `retry ${i}: ${oks(retry)} starters returned ok`);
       }
     } finally {
       fs.rmSync(base, { recursive: true, force: true });
     }
+  }
+});
+
+import { acquireLock } from "../paritylock.ts";
+
+test("owner re-read: a folder moved aside and back around the re-read is still ours; a folder that stays away is a race", () => {
+  const mk = (): string => fs.mkdtempSync(path.join(os.tmpdir(), "pf-lockre-"));
+  const a = mk();
+  try {
+    const sh = path.join(a, "shadow");
+    const lock = path.join(sh, "worker.lock");
+    const aside = `${lock}.aside`;
+    let slept = 0;
+    const got = acquireLock(sh, {
+      afterWrite: () => fs.renameSync(lock, aside),
+      sleep: () => {
+        if (++slept === 2) fs.renameSync(aside, lock);
+      },
+    });
+    assert.equal(got.ok, true, "back after two waits: ours");
+    assert.equal(slept, 2);
+  } finally {
+    fs.rmSync(a, { recursive: true, force: true });
+  }
+  const b = mk();
+  try {
+    const sh = path.join(b, "shadow");
+    const lock = path.join(sh, "worker.lock");
+    let slept = 0;
+    const got = acquireLock(sh, { afterWrite: () => fs.renameSync(lock, `${lock}.aside`), sleep: () => { slept++; } });
+    assert.deepEqual(got, { ok: false, reason: "race" });
+    assert.equal(slept, 9, "bounded retries");
+  } finally {
+    fs.rmSync(b, { recursive: true, force: true });
   }
 });

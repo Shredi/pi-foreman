@@ -2005,6 +2005,7 @@ _WRITE_EVENTS = {
     "shutil.copyfile": ((1,), ()), "shutil.move": ((0, 1), ()), "os.truncate": ((0,), ()), "os.symlink": ((1,), (2,)), "os.link": ((0, 1), (2, 3)),
     "os.chmod": ((0,), (2,)), "os.utime": ((0,), (3,)), "os.chown": ((0,), (3,)),
 }
+_SUBINTERPRETER_MODULES = {"_interpreters", "_interpqueues", "_interpchannels", "concurrent.interpreters", "_testcapi", "_testinternalcapi", "_xxsubinterpreters"}
 # these raise no audit event: _install_replay_audit wraps them with the same outside-the-sandbox check
 _WRAPPED_WRITES = ("mkfifo", "mknod", "setxattr", "removexattr", "chflags", "lchflags")
 
@@ -2035,6 +2036,10 @@ def _install_replay_audit(rec, allowed, exact):
         if event == "os.kill" or event == "os.killpg":
             if os.name == "nt" or (len(a) > 1 and a[1] != 0):  # on Windows every signal value ends the process, 0 included
                 refuse(event)
+            return
+        if event == "import":  # a subinterpreter runs code without this audit hook: its modules never load in a replay
+            if a and a[0] in _SUBINTERPRETER_MODULES:
+                refuse(event, "subinterpreter:" + str(a[0]))
             return
         if event == "sqlite3.connect":  # raised by the C module for every connect, however reached: SQL (ATTACH, VACUUM INTO, URIs) can open any file
             refuse(event, "sqlite")
@@ -2358,6 +2363,9 @@ def replay_main(argv):
         elif rec.denied and all(d["event"] == "sqlite3.connect" for d in rec.denied):
             record["outcome"] = "skipped"  # a sqlite database never opens in a replay: the record is not comparable, not unfaithful
             record["reason"] = "sqlite"
+        elif rec.denied and all(d["event"] == "import" for d in rec.denied):
+            record["outcome"] = "skipped"  # a subinterpreter is not guarded: the record is not comparable, not unfaithful
+            record["reason"] = "subinterpreter"
         write_observed(rec, record, out)
     except BaseException as e:  # noqa: BLE001
         sys.stderr.write("parity_hook: replay: could not write the result: %s\n" % e)

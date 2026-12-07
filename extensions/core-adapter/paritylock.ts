@@ -29,6 +29,10 @@ export interface LockDeps {
   startMs?: () => number;
   /** Called between the snapshot of a stale lock and its rename: lets a test run a second starter in the gap. */
   afterSnapshot?: () => void;
+  /** Called between a starter's owner write and its re-read: lets a test move the fresh folder aside, as a takeover does. */
+  afterWrite?: () => void;
+  /** Wait between two owner re-reads (default about 100 ms); a test uses it to move the folder back. */
+  sleep?: () => void;
 }
 
 export interface LockHandle {
@@ -156,9 +160,18 @@ export function acquireLock(shadowDir: string, d: LockDeps = {}): Acquired {
       if (code === "ENOENT" || code === "EINVAL") return { ok: false, reason: "race" };
       throw e;
     }
-    // a takeover that moved the directory aside and back (or replaced it) around the write: ok only while owner.json is still ours
-    if (parseOwner(readOwnerText(lockDir))?.token !== token) return { ok: false, reason: "race" };
-    return { ok: true, lock: handleFor(lockDir, token, d) };
+    d.afterWrite?.();
+    // A takeover moves the fresh folder aside to compare it and then back: a missing folder or owner.json is not yet a lost race.
+    // ok only when the token is ours; another token, or a folder that stays missing through the retries, is a race.
+    for (let i = 0; i < 10; i++) {
+      const seen = parseOwner(readOwnerText(lockDir));
+      if (seen) {
+        if (seen.token !== token) return { ok: false, reason: "race" };
+        return { ok: true, lock: handleFor(lockDir, token, d) };
+      }
+      if (i < 9) (d.sleep ?? ((): void => void Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100)))();
+    }
+    return { ok: false, reason: "race" };
   };
   const first = take();
   if (first) return first;
