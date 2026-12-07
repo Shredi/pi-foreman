@@ -2040,6 +2040,8 @@ def _install_replay_audit(rec, allowed, exact):
             if os.name == "nt" or (len(a) > 1 and a[1] != 0):  # on Windows every signal value ends the process, 0 included
                 refuse(event)
             return
+        if event == "import" and a and a[0] in ("ctypes", "_ctypes"):  # on Linux ctypes swallows a refused dlopen at import: the module itself is refused
+            refuse("ctypes.import", str(a[0]))
         if event == "import":  # a subinterpreter runs code without this audit hook: its modules never load in a replay
             if a and a[0] in _SUBINTERPRETER_MODULES:
                 refuse(event, "subinterpreter:" + str(a[0]))
@@ -2077,6 +2079,7 @@ def _install_replay_audit(rec, allowed, exact):
                     raise PermissionError(errno.EACCES, "outside")
         except BaseException:
             refuse(event, str(a[spec[0][0]]) if a else "")
+    sys.dont_write_bytecode = True  # a stdlib module imported late would write its .pyc outside the sandbox (writable stdlib on Linux): refused as a denied write
     sys.addaudithook(hook)
 
     # the audit event "open" carries no dir_fd: a relative path against a descriptor would pass as a sandbox path, so a write open through dir_fd is refused
@@ -2125,6 +2128,9 @@ def _install_replay_audit(rec, allowed, exact):
             refuse("multiprocessing.Process.start", "resource_tracker")
         mp_tracker.ResourceTracker.ensure_running = tracker_start
         mp_tracker.ensure_running = tracker_start
+        for meth in ("_launch", "_ensure_running_and_write"):  # newer Pythons launch the tracker through these, not through ensure_running
+            if hasattr(mp_tracker.ResourceTracker, meth):
+                setattr(mp_tracker.ResourceTracker, meth, tracker_start)
         mp_tracker.spawnv_passfds = tracker_start
     except ImportError:
         pass
