@@ -243,7 +243,8 @@ function privateStrings(orig: ParityRecord, r1: ParityRecord, hostname: string, 
   const found = new Map<string, Kind>();
   const add = (s: string, kind: Kind, isCore = false): void => {
     const t = s.trim();
-    if (!t || PUBLIC_NAMES.includes(t) || t === "HEAD" || PLACEHOLDERS.includes(t)) return;
+    // a Windows record is case-insensitive: a folder named `home` is the placeholder `HOME` there
+    if (!t || PUBLIC_NAMES.includes(t) || t === "HEAD" || PLACEHOLDERS.includes(winRecord(orig) ? t.toUpperCase() : t)) return;
     if (isCore) core.add(t);
     const old = found.get(t);
     if (!old || PRIORITY.indexOf(kind) < PRIORITY.indexOf(old)) found.set(t, kind);

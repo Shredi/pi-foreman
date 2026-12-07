@@ -1102,13 +1102,14 @@ class Replay(Base):
             % (uri, (out / "attach.db").as_posix(), (self.sbx / "in.db").as_posix())
         )
         self.assertEqual(left, ["v"], r.stdout + r.stderr)
-        for name in ("sqlite-uri", "sqlite-authorizer", "resource-tracker") + (("chflags",) if hasattr(os, "chflags") else ()):
+        # Windows has no resource tracker process: a SemLock there is a kernel semaphore, so nothing starts and nothing is to refuse
+        for name in ("sqlite-uri", "sqlite-authorizer") + (("resource-tracker",) if os.name != "nt" else ()) + (("chflags",) if hasattr(os, "chflags") else ()):
             self.assertIn("refused " + name + " ", r.stdout, r.stdout + r.stderr)
         self.assertIn("refused sqlite-attach ", r.stdout, r.stdout + r.stderr)
         self.assertIn("refused sqlite-uri-inside ", r.stdout, r.stdout + r.stderr)
         self.assertFalse((self.sbx / "in.db").exists())
         events = {d["event"] for d in self.observed()["denied"]}
-        self.assertTrue({"sqlite3.connect", "multiprocessing.Process.start"} <= events, events)
+        self.assertTrue({"sqlite3.connect"} | ({"multiprocessing.Process.start"} if os.name != "nt" else set()) <= events, events)
 
     def test_replay_refuses_every_sqlite_connection(self):
         out = self.outside_dir()
@@ -1265,6 +1266,18 @@ class RootSparing(Base):
         self.assertNotIn("ghp_" + self.SEG, json.dumps([rec["argv"], rec["env"]]))
         self.assertNotIn("ghp_" + self.SEG, self.blob(rec["stdout"]))
 
+    def test_root_with_json_escape_lookalikes_is_spared_in_the_decoded_views(self):
+        """A Windows root such as `C:\\x\\folders\\ab\\<segment>\\T` holds `\\f`, a JSON escape: the decoded view must not break the root up."""
+        sys.path.insert(0, str(ROOT / "scripts"))
+        self.addCleanup(sys.path.remove, str(ROOT / "scripts"))
+        import parity_hook
+        root = "C:\\x\\tmp\\var\\folders\\ab\\%s\\T" % self.SEG
+        m = parity_hook.Masker(key=b"k" * 32)
+        m.set_roots([root + "\\"])
+        self.assertEqual(m.argv([root]), [root])
+        self.assertEqual(m.mask_views(root), root)
+        self.assertIn("\u00abmasked:", m.argv([root + "/" + self.TOK])[0])
+
     def test_unit_roots_are_spared_only_as_exact_strings(self):
         sys.path.insert(0, str(ROOT / "scripts"))
         self.addCleanup(sys.path.remove, str(ROOT / "scripts"))
@@ -1292,6 +1305,7 @@ def importlib_util_load():
     spec = importlib.util.spec_from_file_location("parity_hook_under_test", str(HOOK))
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
+    mod._load_lazy()  # the cover and replay modes are compiled on first use
     return mod
 
 

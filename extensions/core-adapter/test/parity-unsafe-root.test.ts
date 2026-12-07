@@ -80,7 +80,7 @@ describe("unsafe record roots", () => {
   }
   test("deriveSandboxRoots accepts a good record", () => {
     const { target } = deriveSandboxRoots(GOOD as never, (n) => path.join("/SB", n));
-    assert.equal(target.cwd, "/SB/cwd");
+    assert.equal(target.cwd, path.join("/SB", "cwd"));
   });
   test("shadowRecord of a record with cwd / is skipped unsafe-root and writes nothing", async (t) => {
     const py = await needPython(t);

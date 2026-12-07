@@ -251,8 +251,9 @@ function portFile(dir: string, body: string): string {
 const EQUAL_BODY = `  const d = path.join(io.env.TMPDIR ?? io.env.TEMP ?? "", "tmpport1");
   io.fs.mkdir(d);
   const r = await io.spawn("git", ["--version", "x=" + d], { timeoutMs: 5000 });
-  io.fs.writeFile(path.join(io.env.HOME ?? "", "toy-out.txt"), "hello " + argv.join(" ") + "\\n");
-  return { exit: 0, stdout: "done " + r.stdout.trim() + "\\n", stderr: "" };`;
+  const NL = process.platform === "win32" ? "\\r\\n" : "\\n"; // Python's text mode on Windows
+  io.fs.writeFile(path.join(io.env.HOME ?? "", "toy-out.txt"), "hello " + argv.join(" ") + NL);
+  return { exit: 0, stdout: "done " + r.stdout.trim() + NL, stderr: "" };`;
 const HANG_BODY = `  fs.writeFileSync(process.env.TOY_PIDFILE, String(process.pid));
   setInterval(() => {}, 1000);\n  await new Promise(() => {});
   return { exit: 0, stdout: "", stderr: "" };`;

@@ -55,19 +55,23 @@ const sh: Launcher[] = [
   { name: "bin/foreman-worktree-setup", entry: "launcher:foreman-worktree-setup", cmd: "sh", args: [L("foreman-worktree-setup"), "x"], script: path.join(PKG, "scripts", "foreman_worktree_setup.py"), flags: FLAGS },
   { name: "bin/ledger", entry: "launcher:ledger", cmd: "sh", args: [L("ledger"), "x"], script: path.join(PKG, "core", "scripts", "ledger.py"), flags: FLAGS, path: "/usr/bin:/bin" },
 ];
+// The ledger launchers take the node route when node is on PATH; a PATH of the Windows folders only keeps node out (cmd.exe and where.exe live there).
+const SYS = process.env.SystemRoot ?? "C:\\Windows";
+const WINPATH = [path.join(SYS, "System32"), SYS, path.join(SYS, "System32", "WindowsPowerShell", "v1.0")].join(path.delimiter);
 const win: Launcher[] = [
   { name: "bin/foreman.cmd", entry: "launcher:foreman", cmd: "cmd", args: ["/c", L("foreman.cmd"), "retro", "x"], script: path.join(PKG, "scripts", "foreman_retro.py"), flags: FLAGS },
-  { name: "bin/ledger.cmd", entry: "launcher:ledger", cmd: "cmd", args: ["/c", L("ledger.cmd"), "x"], script: path.join(PKG, "core", "scripts", "ledger.py"), flags: ["-X", "utf8", ...FLAGS] },
-  { name: "bin/ledger.ps1", entry: "launcher:ledger", cmd: "powershell", args: ["-NoProfile", "-File", L("ledger.ps1"), "x"], script: path.join(PKG, "core", "scripts", "ledger.py"), flags: ["-X", "utf8", ...FLAGS] },
+  { name: "bin/ledger.cmd", entry: "launcher:ledger", cmd: path.join(SYS, "System32", "cmd.exe"), args: ["/c", L("ledger.cmd"), "x"], script: path.join(PKG, "core", "scripts", "ledger.py"), flags: ["-X", "utf8", ...FLAGS], path: WINPATH },
+  { name: "bin/ledger.ps1", entry: "launcher:ledger", cmd: path.join(SYS, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"), args: ["-NoProfile", "-File", L("ledger.ps1"), "x"], script: path.join(PKG, "core", "scripts", "ledger.py"), flags: ["-X", "utf8", ...FLAGS], path: WINPATH },
   { name: "bin/foreman.ps1", entry: "launcher:foreman", cmd: "powershell", args: ["-NoProfile", "-File", L("foreman.ps1"), "retro", "x"], script: path.join(PKG, "scripts", "foreman_retro.py"), flags: FLAGS },
 ];
-const nodeInPath = (p: string) => p.split(path.delimiter).some((d) => fs.existsSync(path.join(d, "node")));
+const nodeInPath = (p: string) => p.split(path.delimiter).some((d) => fs.existsSync(path.join(d, "node")) || fs.existsSync(path.join(d, "node.exe")));
 const norm = (l: string[]) => l.map((x) => path.normalize(x));
 
 function cases(list: Launcher[], skip: string | false) {
   for (const l of list) {
     const skipHere = skip || (l.path && nodeInPath(l.path) ? "node is on the minimal PATH: the ledger launcher takes the node route" : false);
-    const env = (r: { env: NodeJS.ProcessEnv }) => (l.path ? { ...r.env, PATH: l.path } : r.env);
+    // Windows spells the variable `Path`: drop every spelling first, or the child sees two
+    const env = (r: { env: NodeJS.ProcessEnv }) => (l.path ? { ...Object.fromEntries(Object.entries(r.env).filter(([k]) => k.toUpperCase() !== "PATH")), PATH: l.path } : r.env);
     test(`${l.name}: switch off, the interpreter argv is unchanged`, { skip: skipHere }, () => {
       const r = rig(false);
       const out = run(l.cmd, l.args, env(r));

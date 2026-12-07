@@ -252,8 +252,10 @@ class Masker:
         self.hits += 1
         return "\u00abmasked:" + hmac_sha256(self.key(), value.encode("utf-8", "surrogatepass")).hex()[:16] + "\u00bb"
 
-    def text(self, s):
-        s, saved = self._spare(s)
+    def text(self, s, saved=None):
+        """`s` masked; `saved` are the roots a caller already swapped for sentinels in `s` (see `_views`)."""
+        if saved is None:
+            s, saved = self._spare(s)
         self._saved = saved
         try:
             out = redact_with(s, False, self.ph)
@@ -328,14 +330,14 @@ class Masker:
             vals = [dec(t) for t in _cached("jsonlit1", lit, 0).findall(m.group(0))]
             if None not in vals:
                 one(" ".join(vals))
-        cur = s
+        cur, saved = self._spare(s)  # a known root is swapped out first: a Windows path such as `...\\folders\\...` holds `\\f`, a JSON escape that would break it
         for _ in range(depth):
             nxt = _cached("jsonesc", r'\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4})', 0).sub(_unesc, cur)
             if nxt == cur:
                 break
             cur = nxt
             self._tick()
-            self.text(cur)
+            self.text(cur, saved)
 
     def mask_views(self, s, extra=()):
         """`s` with every secret any view of it (and of the `extra` views) masks replaced, in all its JSON-escaped forms; untouched bytes stay as they are."""
@@ -1513,6 +1515,10 @@ def write_envelope_only(rec):
     write_record(rec, record)
 
 
+# ---- cover and replay modes ----
+# Record mode is on the hot path of every guard call and Python compiles this file on every start (no bytecode cache for a script), so the code of
+# the two other modes (cover, replay: about 900 lines) is kept as source text and compiled only when one of them runs. Record mode never needs it.
+_LAZY_SRC = r'''
 # ---- cover mode ----
 def cover_main(argv):
     out = None
@@ -1907,9 +1913,10 @@ class ReplayRec(Rec):
                 else:
                     result = subprocess.CompletedProcess(args, rc, out, err)
             elif kind == "FileNotFoundError":
-                exc = FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), first)
+                # CreateProcess reports WinError 2 (no filename, the system's message), not the C library's ENOENT text
+                exc = FileNotFoundError(errno.ENOENT, "The system cannot find the file specified", None, 2) if os.name == "nt" else FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), first)
             elif kind == "PermissionError":
-                exc = PermissionError(errno.EACCES, os.strerror(errno.EACCES), first)
+                exc = PermissionError(errno.EACCES, "Access is denied", None, 5) if os.name == "nt" else PermissionError(errno.EACCES, os.strerror(errno.EACCES), first)
             elif kind == "TimeoutExpired":
                 exc = subprocess.TimeoutExpired(args, kwargs.get("timeout"), output=so, stderr=se)
             elif kind == "CalledProcessError":
@@ -2380,15 +2387,20 @@ def replay_main(argv):
         sys.stderr.write("parity_hook: replay: could not write the result: %s\n" % e)
     finish_exit(exc)
     return 0
+'''
+
+
+def _load_lazy():
+    if "replay_main" not in globals():
+        exec(compile(_LAZY_SRC, __file__, "exec"), globals())
+    return globals()
 
 
 def main(argv):
     if argv and argv[0] == "record":
         return record_main(argv[1:])
-    if argv and argv[0] == "cover":
-        return cover_main(argv[1:])
-    if argv and argv[0] == "replay":
-        return replay_main(argv[1:])
+    if argv and argv[0] in ("cover", "replay"):
+        return _load_lazy()[argv[0] + "_main"](argv[1:])
     sys.stderr.write("usage: parity_hook.py record --dir <dir> --entry <entry> [--detached] -- <script> <args...> | cover --out <dir> (-m <module> | -- <script>) <args...> | replay --manifest <m.json> --out <dir> [--cover <file>] -- <script> <args...>\n")
     return 2
 

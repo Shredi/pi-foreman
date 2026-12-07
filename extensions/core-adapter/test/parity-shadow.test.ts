@@ -20,13 +20,15 @@ after(cleanup);
 // ------------------------------------------------------------------------------------------------------------------------------
 
 let toyMode: "equal" | "unexplained" = "equal";
+/** Python's text mode ends a line with CRLF on Windows (stdout and files); a port that is faithful there writes the same. */
+const NL = process.platform === "win32" ? "\r\n" : "\n";
 const toyPort: PortMain = async (argv, io) => {
   const d = path.join(io.env.TMPDIR ?? io.env.TEMP ?? "", "tmpport1");
   io.fs.mkdir(d);
   const r = await io.spawn("git", ["--version", `x=${d}`], { timeoutMs: 5000 });
-  const text = toyMode === "equal" ? `hello ${argv.join(" ")}\n` : `HELLO ${argv.join(" ")}\n`;
+  const text = toyMode === "equal" ? `hello ${argv.join(" ")}${NL}` : `HELLO ${argv.join(" ")}${NL}`;
   io.fs.writeFile(path.join(io.env.HOME ?? "", "toy-out.txt"), text);
-  return { exit: 0, stdout: `done ${r.stdout.trim()}\n`, stderr: "" };
+  return { exit: 0, stdout: `done ${r.stdout.trim()}${NL}`, stderr: "" };
 };
 const register = (module: string, extra: Record<string, unknown> = {}): void => {
   PORTS[module] = { load: async () => toyPort, files: [], ops: ["a"], ...extra } as never;
@@ -348,7 +350,7 @@ describe("N4 revision 1: child cwd equal to the script folder, SystemExit/atexit
       const module = label.startsWith("impl") ? "cwdimpl" : "cwdexpl";
       const port: PortMain = async (_a, io) => {
         const r = await io.spawn("git", ["--version"], label.startsWith("impl") ? { timeoutMs: 5000 } : { cwd: io.cwd, timeoutMs: 5000 });
-        return { exit: 0, stdout: `${r.stdout.trim()}\n`, stderr: "" };
+        return { exit: 0, stdout: `${r.stdout.trim()}${NL}`, stderr: "" };
       };
       const line = await shadowOf(t, module, `import os, subprocess\nr = subprocess.run(["git", "--version"]${kw}, capture_output=True, text=True)\nprint(r.stdout.strip())\n`, port);
       if (!line) return;
@@ -358,7 +360,7 @@ describe("N4 revision 1: child cwd equal to the script folder, SystemExit/atexit
   }
 
   test("stderr from SystemExit, atexit and a thread compares equal", async (t) => {
-    const port: PortMain = async () => ({ exit: 1, stdout: "out\n", stderr: "from thread\nfatal msg\nbye\n" });
+    const port: PortMain = async () => ({ exit: 1, stdout: `out${NL}`, stderr: `from thread${NL}fatal msg${NL}bye${NL}` });
     const body = `import atexit, sys, threading
 atexit.register(lambda: sys.stderr.write("bye\\n"))
 th = threading.Thread(target=lambda: sys.stderr.write("from thread\\n"))

@@ -238,7 +238,7 @@ describe("export of a toy corpus", () => {
     assert.equal(r.code, 0, r.message);
     const recs = exported(out);
     assert.equal(recs.length, 2, JSON.stringify(recs.map((q) => q.argv)));
-    const printed = new Set(recs.flatMap((q) => blobText(q.stdout).split("\n")).filter(Boolean));
+    const printed = new Set(recs.flatMap((q) => blobText(q.stdout).split(/\r?\n/)).filter(Boolean));
     assert.deepEqual([...printed].sort(), ["branch a", "branch b", "branch c"]);
     if (r.code === 0) {
       assert.equal(r.summary.candidates, 5);
@@ -268,9 +268,11 @@ describe("export of a toy corpus", () => {
     assert.ok(rec, "one record");
     const text = JSON.stringify(rec);
     assert.ok(!text.includes(x.w.agent) && !text.includes(x.w.home), text);
-    assert.equal(rec!.roots.home, "/HOME");
-    assert.equal(rec!.argv[0], "/HOME/f.txt");
-    assert.match(blobText(rec!.stdout), /^\/HOME \/REPO\n\/HOME\/f\.txt\n$/);
+    // a Windows record holds `C:\HOME` (backslashes, a drive) and its stdout ends lines with CRLF: compare the shape
+    const shape = (v: string): string => v.replace(/\r\n/g, "\n").replace(/\\/g, "/").replace(/(^|\s)C:/g, "$1");
+    assert.equal(shape(rec!.roots.home), "/HOME");
+    assert.equal(shape(rec!.argv[0]!), "/HOME/f.txt");
+    assert.match(shape(blobText(rec!.stdout)), /^\/HOME \/REPO\n\/HOME\/f\.txt\n$/);
   });
   test("a record with a binary blob is left out and counted", async (t) => {
     const x = await toy(t, "import sys\nsys.stdout.buffer.write(b'\\xff\\xfe\\n')\n");
