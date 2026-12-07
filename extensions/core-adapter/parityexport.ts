@@ -7,7 +7,7 @@ import { createHmac } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { fromHookRecord, replaceRoots, type ParityRecord, type TmpBase } from "./paritykit.ts";
+import { emptyRecord, fromHookRecord, replaceRoots, type ParityRecord, type TmpBase } from "./paritykit.ts";
 import { blobsDir, idNoHashOf, listRecords, loadRecordJson, type RecordRef } from "./paritycorpus.ts";
 import { moduleData } from "./parity-ports.ts";
 import { replayInSandbox, resolveReplayPython, scriptOf } from "./parityreplay.ts";
@@ -24,6 +24,8 @@ const PLACEHOLDERS = ["HOME", "REPO", "AGENT", "TMP"];
 const KEEP = new Set(["v", "module", "scriptHash", "entry", "os", "python", "clock", "flags", "exit", "ms"]);
 const NAME_CHAR = "[\\p{L}\\p{N}_-]";
 const SHORT = 3;
+/** Generic path and branch words that never count as private in the safety net (they appear in every record). */
+export const NET_GENERIC: readonly string[] = ["Users", "home", "git", "Documents", "tmp", "var", "private", "src", "main", "master", "origin", "pi-foreman"];
 
 type Json = Record<string, unknown>;
 const isObj = (v: unknown): v is Json => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -150,7 +152,7 @@ function sessionPairs(r: ParityRecord): { form: string; repl: string }[] {
 }
 
 /** A folder directly below `<agent dir>/sessions/` (`--<cwd form>--`, in any spelling of the separators) is replaced as a whole: the same folder, the same name. */
-const SESSION_FOLDER = /(sessions(?:[\\/]|%2[fF]|%5[cC]))(--[^\\/]*?--)(?=[\\/]|%2[fF]|%5[cC]|$|["'])/giu;
+const SESSION_FOLDER = /(sessions(?:\\{1,4}|\/|%2[fF]|%5[cC]))(--[^\\/]*?--)(?=[\\/]|%2[fF]|%5[cC]|$|["'])/giu;
 const sessionFolders = (s: string, key: Buffer, ci: boolean): string => {
   if (!/sessions/i.test(s)) return s;
   return s.replace(SESSION_FOLDER, (_m, pre: string, name: string) => {
@@ -242,6 +244,7 @@ function privateStrings(orig: ParityRecord, r1: ParityRecord, hostname: string, 
 
 /** Roots to placeholders, then names to made-up names; whole names only (a match must not touch a letter, digit, `_` or `-`). */
 export function rewriteRecord(record: ParityRecord, ctx: RewriteContext): Rewritten {
+  const orig0 = record;
   const pairs = rootPairs(record);
   const top = (f: (s: string) => string): ParityRecord =>
     Object.fromEntries(Object.entries(record).map(([k, v]) => [k, KEEP.has(k) ? v : mapStrings(v, f)])) as unknown as ParityRecord;
@@ -269,13 +272,41 @@ export function rewriteRecord(record: ParityRecord, ctx: RewriteContext): Rewrit
     const reTok = new RegExp(edge([name], HYPHEN_OK).source, ci ? "iu" : "u");
     if (strings.some((s) => re.test(s)) || (pathKind(kind) && tokens.some((t) => reTok.test(t)))) return { ok: false, reason: "short-name", kind };
   }
-  // The safety net: whatever the rewrite did, a record that still holds a private string (plain substring, any case) is not exported.
-  const privates = [...new Set([...[...core].filter((c) => c.length >= SHORT), ...pairs.map((p) => p.form).filter((f) => /^(?:file:\/\/|%2[fF]|\/|[A-Za-z]:[\\/])/.test(f))])].filter((x) => x.length >= SHORT + 1);
+  // The safety net: whatever the rewrite did, a record that still holds a private string (plain substring, any case) is not exported. The set is every
+  // name the rewrite knows (every key of `names`, at least SHORT long, so the shorter ones already refused the export) minus a fixed list of generic
+  // path words, the original root strings, the Windows 8.3 short form of each root's folder name and the `+`, `%20` and `\ ` spellings of a name with a space.
+  const rootNames = [orig0.roots.home, orig0.roots.repoTop, orig0.roots.agentDir, orig0.roots.tmp, orig0.roots.cwd].map(baseName);
+  const short83 = (n: string): string[] => {
+    if (n.length <= 8 && !/\s/.test(n)) return [];
+    const stem = n.replace(/[\s.]/g, "").slice(0, 6).toUpperCase();
+    return stem ? [1, 2, 3, 4, 5, 6, 7, 8, 9].map((i) => `${stem}~${i}`) : [];
+  };
+  const named = [...names.keys(), ...core].filter((n) => !NET_GENERIC.includes(n));
+  const spaced = named.filter((n) => /\s/.test(n)).flatMap((n) => [n.replace(/\s+/g, "+"), n.replace(/\s/g, "%20"), n.replace(/\s/g, "\\ ")]);
+  const originals = pairs.map((p) => p.form).filter((f) => /^(?:file:\/\/|%2[fF]|\/|[A-Za-z]:[\\/])/.test(f));
+  const privates = [...new Set([...named, ...spaced, ...rootNames.filter((n) => !NET_GENERIC.includes(n)).flatMap(short83), ...originals])].filter((x) => x.length >= SHORT);
+  // Only the placeholder roots as emitted (`/HOME`, `C:\HOME`, `C:/HOME`, `\HOME`, their percent-encoded and `--HOME-` session forms) are not data; the bare words stay.
+  const PH = "(?:HOME|REPO|AGENT|TMP|CWD)";
+  const PLACE = new RegExp(
+    `(?:(?:[A-Za-z]:|[A-Za-z]%3[aA])?(?:[\\\\/]|%2[fF]|%5[cC])${PH}(?![\\p{L}\\p{N}_])(?!-[\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_-])(?:[A-Za-z]-)?--${PH}(?![\\p{L}\\p{N}_]))`,
+    "gu",
+  );
+  // the schema keys (top-level fields, the `roots` fields and `cwd`) are not data; every other key (env names, listing names) is
+  const schema = new Set([...Object.keys(emptyRecord()), ...Object.keys(emptyRecord().roots), "cwd"]);
+  const dataStrings = (v: unknown, out: string[] = []): string[] => {
+    if (typeof v === "string") out.push(v);
+    else if (Array.isArray(v)) for (const x of v) dataStrings(x, out);
+    else if (isObj(v)) for (const [k, x] of Object.entries(v)) {
+      if (!schema.has(k)) out.push(k);
+      dataStrings(x, out);
+    }
+    return out;
+  };
   const net = (rec: ParityRecord): Rewritten => {
     const made = new Set<string>();
     for (const n of names.keys()) made.add(pseudonym(ctx.key, names.get(n) ?? "repo", n));
     // the schema keys of `roots` (home, cwd, ...) are not data
-    let hay = allStrings({ ...rec, roots: Object.values(rec.roots) }).join("\n").replace(/--session-[0-9a-f]{12}--/g, "").replace(/\b(?:HOME|REPO|AGENT|TMP|CWD)\b/g, "");
+    let hay = dataStrings(rec).join("\n").replace(/--session-[0-9a-f]{12}--/g, "").replace(PLACE, "");
     for (const m of made) hay = hay.split(m).join("");
     hay = hay.toLowerCase();
     return privates.some((x) => hay.includes(x.toLowerCase())) ? { ok: false, reason: "private-residue" } : { ok: true, record: rec };
