@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// `npm run test:ci`: every check CI runs that a local machine can run, in CI's order except that lint-ts sits after typecheck here (in CI it runs next to ruff) (unit, core-pin, ruff, node, installer, typecheck, lint-ts, replay, bench).
+// `npm run test:ci`: every check CI runs that a local machine can run, in CI's order except that lint-ts sits after typecheck here (in CI it runs next to ruff) (unit, ruff, node, installer, typecheck, lint-ts, replay, bench).
 // The fresh-install job stays out (it needs the network). One line per step; exits 1 when a step fails.
 // The unit and node steps go through scripts/foreman_test_run.mjs and run with inherited output, so the runner's run id and lock-wait lines show; FOREMAN_TEST_TIMEOUT applies to each of them.
 // Replay is the slow step (scripts/replay_run.mjs runs the modules in parallel and prints its wall time). `--only <step>` runs one step (any name above).
@@ -35,11 +35,6 @@ const tail = (out) => out.trimEnd().split("\n").slice(-60).join("\n");
 function unit(inherit) {
   const r = runCmd(inherit, npm, ["test"]);
   return { status: r.ok ? "pass" : "fail", line: r.ok ? "npm test" : `npm test exit ${r.status}` };
-}
-
-function corePin() {
-  const r = exec(py, ["scripts/pull_core.py", "--check"]);
-  return { status: r.ok ? "pass" : "fail", line: r.ok ? "core pin matches" : `exit ${r.status}`, out: r.out };
 }
 
 function ruff() {
@@ -99,7 +94,6 @@ function bench() {
 /** The steps in CI order; `inherited` ones print their own output (the test runner), the others are captured and shown on a failure. */
 export const STEPS = [
   { name: "unit", run: unit, inherited: true },
-  { name: "core-pin", run: corePin, inherited: false },
   { name: "ruff", run: ruff, inherited: false },
   { name: "node", run: nodeTests, inherited: true },
   { name: "installer", run: installer, inherited: false },

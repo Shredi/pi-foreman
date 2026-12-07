@@ -98,7 +98,7 @@ test("regression: a resolved or cancelled wait fires changed once and the next p
     await tool.execute("c3", { action: "cancel", id: b }, undefined, undefined, ctx);
     assert.equal(fired, 4, "cancel fires onChange once");
     assert.deepEqual(listed(), []);
-    // the composed fm_a3 without the wait is pinned in tests/test_herdr_sidebar.py (PushJsonTest)
+    // the composed fm_a3 without the wait was pinned by the removed Herdr pane plugin's tests
   } finally {
     off();
     live.stop();

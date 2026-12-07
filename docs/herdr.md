@@ -1,390 +1,12 @@
-# Herdr sidebar plugin
+# Herdr integration
 
-> Covers the `pi-foreman.sidebar` Herdr plugin: install, the rows snippet to merge into Herdr's config,
-> the `fm_*` pane tokens, the activity lines, the spinner, who publishes, the Agents view sort, the `ui.symbols`
-> glyph sets, and the known limits of Herdr's plugin API.
+> Covers pi-foreman's Herdr integration: the Agents view and the herdr-app mod (status strip, watch window, open PRs,
+> plan panel), pane status for remote clients, the `ui.symbols` glyph sets, external status and the known limits.
+> The old Herdr pane plugin (`fm_*` tokens, rows snippet, daemon) was removed; its rows are not documented here.
 
-The plugin `integrations/herdr/pi-foreman-sidebar/` shows the pi-foreman session tree in Herdr's Agents panel: per Pi
-pane a header (tree connector, a state glyph or spinner frame, label, age or blocked timer), one line each for what runs (agents),
-what it watches (tasks, PR watches, CI) and what it waits on, a row of status dots for external status items, and a line with tokens and cost. It needs Herdr
-0.9.0 or later on Linux or macOS and Python 3.13+. Pane-level session features (blocked shim, group tag) are in
+The session tree, the activity lines, the status strip, the watch window, the open PRs and the plan panel are shown by the herdr-app mod; radar
+(`foreman radar --json`) and the presence files are its data. Pane-level session features (blocked shim, group tag) are in
 [sessions](sessions.md#herdr).
-
-```text
-  ⣻  pi-foreman                   12s
-  │  ◆ builder sonnet-5.5 ×2 · revie…
-  │  ⚙ pr #12 · npm test 3m
-  │  ◷ timer 5m
-  │  ● #17 · ◉ #21 · ○ #19 · ○ deploy
-  │  ↑287k ↓7.4k · $3.32 · ✓3
-  ├─ ⣽  r31-sidebar                6m
-  │  │  ◆ reviewer opus-5.5
-  │  │  $0.47 · ✓1
-  │  └─ ✋ r31-perms               1m
-  │        ? ask 1: rule scope
-  │        $0.12
-  ├─ ⏸  r32-cache                  2m
-  │     ◷ child r32b 4m
-  │     $1.02 · ✓2
-  └─ ✓  r31-git                   40m
-        $0.88 · ✓4
-```
-
-The mock-up is the `unicode` set at width 40 (blank cells shown as spaces); `⣻` and `⣽` are spinner frames of two
-working sessions. The header holds the state glyph or frame alone, the same for every reason; what a session waits on
-is the icon that leads its detail line (`◆` a run, `⚙` a task or PR watch, `◷` a timer, file or child-session wait,
-`?` an open ask). The first session shows all six rows: header, agents, tasks and watches, waits, the dots row and
-the meta line (the waits line is drawn only while a wait is pending).
-
-## Install
-
-1. Link or install the plugin:
-
-   ```sh
-   herdr plugin link <path to pi-foreman>/integrations/herdr/pi-foreman-sidebar
-   # or
-   herdr plugin install <owner>/pi-foreman/integrations/herdr/pi-foreman-sidebar
-   ```
-
-2. Print the rows snippet for your glyph set (the `configure` action, or `python3 sidebar.py configure [--symbols <set>]`
-   in the plugin folder; the default is your configured `ui.symbols`, `unicode` when unknown) and merge it into Herdr's
-   `config.toml`. Herdr takes at most 16 rules per token, so the snippet is written for one set: every glyph in its
-   rules is that set's glyph. The header cell has a base colour (`fg`, green, the colour of a session on its own turn);
-   if your Herdr refuses a cell-level `fg` on reload, delete that one attribute: the own-turn line then keeps your
-   theme colour and the rules still apply. The `emoji` set uses the same text circles on the pr cells, so the same rules colour them;
-   the `ascii` set has no rules and no `fg`. The plugin never writes
-   `config.toml`.
-3. `herdr server reload-config`.
-
-The daemon starts with Herdr (`[[startup]]`); the `pane.agent_detected` hook restarts it if it died. Actions: `start`,
-`stop`, `configure`. It finds `foreman` in this order: `--foreman PATH` or `PI_FOREMAN_BIN`, then `bin/foreman` of the
-checkout the plugin is linked from, then `foreman` on `PATH`. If none is found it logs one line and exits with status
-2\. Log (`sidebar.log`) and pid file live in one state folder, whoever starts the daemon:
-`HERDR_PLUGIN_STATE_DIR` (set by Herdr for its hooks and actions), else
-`${XDG_STATE_HOME:-~/.local/state}/herdr/plugins/pi-foreman.sidebar` when its `herdr/plugins` folder exists, else
-`pi-foreman.sidebar` in the system temp folder. `python3 sidebar.py status` prints the folder it uses, so `status`
-and `stop` by hand reach the daemon Herdr started.
-
-The daemon logs its start, the first radar line, every change of the joined pane count (`joined N of S sessions
-(A agents listed)`, with a short reason when none joined) and a report that starts or stops failing; a steady state logs nothing. A
-radar child that prints no line for three intervals, or twice its last snapshot duration if longer (plus a startup
-grace), is killed with a stack dump in the log and
-restarted. On Linux and macOS `kill -USR1 <pid>` writes the daemon's thread stacks to the log.
-
-### Hand smoke
-
-In the plugin folder, inside a Herdr pane:
-
-```sh
-python3 sidebar.py run --dry-run   # compose only: prints the tokens per pane, reports nothing
-python3 sidebar.py run --once      # publish once, 60 s TTL: "<pane> ok" or "<pane> error: ..." per pane, then the tokens
-herdr agent list                   # within 60 s the pi pane carries the fm_* tokens
-```
-
-`--dry-run` joins through `agent.list` when the socket answers, else by the presence `paneId` alone. `--once` never
-touches the Agents view and exits 1 when a report failed. When nothing joined, the `joined 0 of …` line on stderr says
-why.
-
-`python3 sidebar.py sample [--pane <id>] [--variant pr|mixed] [--reason <r>] [--symbols <set>] [--width <n>] [--minutes <m>] [--dry-run] [--clear]`
-shows a synthetic session (live agents, a PR watch, an open ask, the pressure suffix and the dots row: `pr` one dot per
-state, `mixed` several, an external item and `+3`) on one pane so you can judge the colour rules in the snippet live.
-`--reason none|ask|review|agent|task|wait|blocked|idle|done` composes the session so that its header shows that reason
-or static state (default: the mixed sample); the glyph set is `--symbols`, else your `ui.symbols`. `--reason all
---dry-run` prints one line per reason and state for every glyph set (or the one `--symbols` names): the ticking header
-at one frame, then the non-ticking one. The pane
-is `--pane`, else `HERDR_PANE_ID` (1 to 100 of `A-Za-z0-9._:-`, not `.` or `..`). It composes the session through the
-same code as real data, writes `sample/<pane>.json` (the session tokens and the expiry, default 10 minutes) into the
-plugin state folder and publishes once; while that file is fresh, `push` and the daemon use it for that pane instead of
-the real row, and the Agents view is untouched. `--clear` removes the file (the next push restores the real row), expiry
-does the same by itself, and `--dry-run` prints the sample for every glyph set (or the one `--symbols` names) and writes nothing.
-
-## Rows
-
-The snippet adds six rows under `[ui.sidebar.agents.rows_by_agent]`, key `pi`, so only Pi panes use them; other
-agents keep your default rows. Herdr allows one rows table per key: if you already have
-`[ui.sidebar.agents.rows_by_agent]`, add the `pi = [...]` entry to it. Disable other plugins that set the Agents view
-or ship row templates for `pi`; two owners of the view replace each other's sort.
-
-Five rows hold one token each (`$fm_hd`, `$fm_a1`, `$fm_a2`, `$fm_a3`, `$fm_meta`), so Herdr draws no separator and the
-plugin owns every column of the line, including the tree. A row without a value is not drawn: an idle session is one or
-two lines.
-
-The pr row holds four cells, `$fm_pr1` to `$fm_pr4`, one dot each, so a rule can colour each dot by its own glyph. Herdr
-puts its separator (` · `, 3 columns) between the non-empty cells of a row; an empty cell costs nothing. The first cell
-carries the row's tree continuation (the `│` or blank cells that keep the tree lines going) and takes the row's colour:
-Herdr styles whole cells, so that continuation takes the colour of the first dot too. Do not put a `state_icon` or another cell in front of `$fm_hd`. Herdr 0.9.3 draws the second and later rows
-of an entry 2 cells further right than the first and has no setting for it, so `$fm_hd` starts with 2 blank cells
-(`DETAIL_INDENT` in `sidebar.py`) and the detail rows are 2 cells shorter: every `│` sits under the connector or glyph
-it continues.
-
-**Checking the PR colours:** `python3 sidebar.py configure --check [--symbols <set>] [--config <path>]` (`check` is an alias) reads the Herdr `config.toml` (default: Herdr's config dir) and compares the `$fm_pr1..4` colour rules with the glyphs of the set. It prints one line: `ok` when they match, `stale: ...` naming the expected and configured glyphs otherwise. It exits 0 when ok, 1 when stale or a token is missing, 2 when the file is unreadable or has no `pi` rows; it writes nothing. The daemon runs the same check once at start and logs one line when the rules are stale. After changing `ui.symbols`, re-run `configure` and merge the snippet.
-
-**Upgrading from an earlier snippet:** re-run `configure` (the action, or `python3 sidebar.py configure [--symbols <set>]`),
-merge the new snippet over your old `pi = [...]` rows and run `herdr server reload-config`. An old merged snippet keeps
-working (no token was removed), but only the new one matches the header (state glyph rules, no reason icon rules), and each glyph set needs its own
-run. Run it again after you change `ui.symbols`. The old three-row snippet is gone; the old
-tokens still publish (see Tokens) but the new snippet does not use them. Nothing else changes in your `config.toml`.
-
-### The tree
-
-- Each nesting level is 3 cells: a connector (`├─ ` or `└─ `), a continuation (`│` plus two blank cells, or three
-  blank cells after a last child) and, under a session that has row children, a child marker (`│`).
-- The state slot has one fixed width per glyph set (see Header glyphs and colours): 2 cells for `unicode` and `emoji`, 1 for `nerd` and `ascii`. A narrower
-  cell is padded with blank cells (U+2800, which Herdr does not trim), so the label column never moves when a session
-  switches between the spinner and a static glyph.
-- The label and the activity lines start at the same column; every `│` leads to a later `├─` or `└─` in the same
-  column. Siblings are ordered by start time, then session id, whatever order they arrive in.
-- A deep tree keeps its prefix whole: with little room the age drops first, then the label is cut to one character and `…`.
-  Only the label or the line text is ever cut, with `…`.
-- The last child with a pane gets `└─` and a blank continuation. Sessions without a pane (closed ones whose presence
-  file still names a pane) take no slot; a session that builds the tree itself counts only the panes in the daemon's
-  fresh `winners.json`.
-- The daemon writes the tree positions (`layout.json`, `tree.json` in the state folder); a session that pushes itself
-  uses them while they are younger than 10 s and otherwise builds the tree from all presence files itself, so a missing
-  daemon no longer leaves stale connectors. Sibling connectors converge within one 5 s refresh; a session's own
-  changes show at once.
-
-### Activity lines
-
-| Line | Content |
-|---|---|
-| `fm_a1` agents | `◆ builder sonnet-5.5 ×2 · reviewer opus-5.5`: running child runs by role and model, and child sessions without a pane row of their own while they are live; a finished run shows `✓ role` for `radar.recentRunSeconds` |
-| `fm_a2` tasks and watches | `⚙ pr #12 · npm test 3m`: PR watches, CI waits (`foreman_wait` kind `ci`) and the `bg_run` add-on's tasks of this session |
-| `fm_a3` waits | `? ask 1: topic` for an open ask, then `◷ child r32b 4m`: each wait (timer, file, child, pid) shows its note and age; two or more show one summary, `◷ 3 waits · next: <note of the soonest> in 4m` (timers by time left, then the waits without an end by start, oldest first; the note is cut at 30 characters with an ellipsis; no ` in <time>` when the soonest has no end). The herdr-app mod draws several waits as a count pill, `next: <note>`, the time left on the right and a chevron; hovering opens a popover with one row per wait (icon, note, time left), the soonest in the accent colour and waits with no end dim. This plugin keeps the plain text row |
-| `fm_pr1`..`fm_pr4` | `● #17 · ◉ #21`: status dots of external items (see Dots) |
-| `fm_meta` | `↑287k ↓7.4k · $3.32 · ✓3`, plus the host pressure suffix and ` · owner present|away|grace|unknown` (the owner's presence as the cache warms see it) |
-
-In the herdr-app mod's Agents tree a `closed`, `lost`, `stale` or `finished` child session is ended: its row is dropped unless a live session sits below it (then it stays dimmed). A `lost` or `stale` one with a live hc terminal or an open registry entry is only late, not ended. That `stale` is a node state; a remote row with the radar field `remoteStale` (an additive field: seconds since the parent last heard from that remote child's terminal, set after 3 minutes without contact, absent for an older parent; see [sessions](sessions.md#radar)) is not ended: its state word stays the last one, the row stays, and it draws `stale <m>m` dimmed beside the machine chip with an idle glyph instead of the last state (an open ask still shows as blocked). The agents the mod draws from its own `hc get` poll of the remote terminal are unchanged. The Herdr sidebar plugin appends `stale <m>m` to the remote row label. A registry entry whose process and terminal are both gone counts as ended (an unreadable terminal listing counts as present). An ended remote session whose local attach terminal is still live keeps one dimmed row, `<label>@<machine>` with the machine chip, that clicks to that terminal; the row goes when the terminal does, and the header's session count leaves it out. A hand-made `hc attach <machine>/<t>` terminal shows as the attach of that remote session (`<label>@<machine>`) when the target is a known remote session terminal (`fm-<label>-xxxx`), else it has no row. A hand-made attach of a target a radar session node represents is no row either: the remote session card is its row, and a click on that card focuses the attach terminal (or opens one). The registry stores the address of the local attach terminal of a remote child, and radar sends it as `attach` on the remote node (an additive field; absent for an entry without one, ignored by an older sidebar): the terminal at exactly that address is that card's, whatever its name or argv and whether it is listed with a pane or not, so a remote child is never drawn twice and never shows the attach terminal's own status (a waiting child shows "Needs you", not a spinner). A remote child is one row, the registry row `<label>@<machine>`: its local attach terminal (named `fm-<machine>-<slug>-<hex4>` by the click or `foreman`, recognised by the `hc attach <machine>/<t>` of its terminal record, else by that name when exactly one remote node has it; an ambiguous name is not matched) and the remote machine's own terminal `<machine>/<t>` are no rows or groups of their own; the attach terminal's children stay. When a remote radar node is joined to that remote terminal and a drawn local registry row carries its target, the terminal gets no row or group either, and the registry row shows the remote node's agents, runs, child sessions and PRs plus the terminal's records, each once (the row's status counts the remote node too); the terminal's own hc children and cost are not carried onto that row. A remote terminal (joined or not) loses its own row only when a local registry row that carries its target is really drawn in that render; otherwise (the parent is not listed, no such node) it keeps its row and group, and a group left without members gets no header. The row's subagents and status come from the `hc get` records of `<machine>/<t>`, polled for every live remote registry node in the local tree, drawn or not, whether or not an attach terminal or a listed remote terminal exists, so a click that opens an attach terminal does not change the source; a working record agent shows as an agent row and a status `agents`. A child session row draws record agents only for a remote node (a local child's agents are as before). The `done` the terminal host reports for a terminal whose agents still run is not read for that row: its state is the registry's, and only the records add to it. The "No foreman radar on <machine>" hint is not printed for a machine whose sessions the local radar already shows. A local registry child whose process is gone and whose terminal is provably unlisted is shown as closed and so dropped (an unreadable listing keeps it); so is a handoff-only session (no registry entry, no live file) whose handoff dir shows no activity for 15 minutes.
-
-A done session shows `done · n runs` on `fm_a1`, a lost one `lost`. A child session without its own pane row (a closed
-or idle one, a stale registry entry) is listed on `fm_a1` only while it is live: a session whose state is `idle`,
-`waiting`, `done`, `lost`, `closed` or `closing` leaves the line and the hidden `+n` count, one that works (starting and
-pending included), waits on something external or waits for you stays. The same test decides the agent reason of
-the parent (its detail line). A live, self-publishing working session shows a spinner frame in the state cell (see Spinner);
-waiting is working: while a `foreman_wait` is pending the state stays `working`
-and Herdr's status stays working, and the wait shows on its activity line. Event waits do not time out and timers have no cap from `wait.maxSeconds`; only a timer that has fired for the last time, a cancel or a result ends a wait.
-
-#### Dots
-
-The dots row shows one circle and a short label per external status item (see [External status](#external-status)), in the
-glyph set's `pr-fail`, `pr-run`, `pr-ok` and `pr-none` keys (see Symbols). The `emoji` set uses the same text circles as
-`unicode`, one cell each, so the row keeps its line height and the pr rules colour them. Pull requests are not drawn here
-and no longer tracked in the Pi session: the herdr-app mod is the only PR display (see Open PRs below; users without it keep
-`pr_status` and `pr_checks`). Sidebar tokens stay plain text: no hyperlinks and no colour codes.
-
-| State | Circle (`unicode`) | Meaning of a pull request |
-|---|---|---|
-| `fail` | ● | the item failed |
-| `run` | ◉ | the item is running |
-| `ok` | ○ | the item is fine |
-| `none` | ◌ | no state, or the state is unknown |
-
-The order is red, yellow, green, unknown, then by label. At most four cells fit the row; when items are hidden by the cell count or by the width, the last placed cell
-becomes `+n` (n = items not shown). At most 14 dots reach the sidebar.
-
-### Data
-
-The live file (`state/live/<session>.json`) and `foreman_radar.py --json` carry these fields for the activity lines. They
-are additive: older readers ignore them, and each is present only when there is data.
-
-| Field | Where | Content |
-|---|---|---|
-| `started` | radar session node | start time, used for sibling order (oldest first within a rank) |
-| `prs` | the `pr_watch` wait | the watched PR numbers |
-| `prRefs` | the `pr_watch` wait | `[{n, repo, host}]`, one per watched PR (additive, beside `prs`, which stays); the herdr-app mod attaches the feed PR with that number and repository to the session whatever repository its working directory is in. Absent in a file from an older writer: the session then keeps the same-repository rule for `prs`. The radar copies it only when present and well-formed |
-| `unreviewed` | the `pr_watch` wait | `[{n, repo, host}]`, present only for watched PRs whose head moved past the session's last reviewer PASS (see [tools](tools.md#watch)); the herdr-app mod matches it to the PR line by number, repository and host and shows the blue badge (like a review fact `unreviewed`) and `unreviewed head` in the tooltip and the hover card; the sidebar's `fm_a2` item reads `pr #<n> unreviewed head`. A PR the session only follows has no entry; a PASS on the head or the end of the PR removes it |
-| `review` | the `pr_watch` wait | `[{n, repo, host, head, state}]` for the PRs the session opened with its PR tool and manages as drafts (see [tools](tools.md#draft)): `head` is the host head the fact is about (the head the watch last evaluated; for `wip` and `unreviewed` it is not a reviewed head), `state` is `ok`, `wip` or `unreviewed`, with `noChecks` when no checks are confirmed. Additive; the pill uses it beside the host's facts. The radar copies it only when well-formed and also passes the host's head and merge state of each tracked PR (`head`, `mergeState`) into the feed |
-| `tasks` | live file, radar session node | this session's own `bg_run` add-on tasks: `id`, `label`, `pid`, `ageSeconds` |
-| `asks` | radar session node | `[{n, topic}]` for a remote session's open ask; the live file has no `asks` field |
-| `dots` | live file, radar session node | the dots row: `[{n, state, label, src}]`, at most 14: the external status items (`src` `ext`); `n` is `null`, `state` one of `fail`, `run`, `ok`, `none`, `label` at most 20 characters. The extension writes no `pr` dots any more; the radar still reads one from an older live file (`url`) and the herdr-app mod draws one aggregate badge for it (the job list of the hover card comes from the `openPrs` feed). The radar copies the dots to the session node unless the live file is stale (heartbeat older than 90 s, the lost rule) or its session is done, so a finished session keeps no PR badge from before a merge; the herdr-app mod counts a PR seen twice once and skips a merged or closed one. The `prs` field of the `pr_watch` wait is separate and unchanged |
-| `repo`, `branch` | live file, radar session node | `owner/name` of the origin remote and the checked-out branch (each present only when known); the herdr-app mod attaches a feed PR to the session with equal repo and head branch, and also one the session watches (`prs`, see above) whose repo or head repo is the session's |
-
-The sidebar sorts them into lines: child runs go to `fm_a1` (agents); `tasks`, waits with `bg` and the `pr_watch` wait
-(with its `prs`) go to `fm_a2` (tasks and watches); other waits and `asks` go to `fm_a3` (`? ask <n>: <topic>`, then the
-waits); `dots` go to the pr row (`fm_pr1`..`fm_pr4`).
-
-### Header glyphs and colours
-
-The state slot of `fm_hd` holds one glyph: a spinner frame while the session animates, else the state glyph. The
-reason icon (what the session waits on) is not in the header; it leads the detail lines below. The sidebar decides from
-the session's state (`sym`) and its reason whether the glyph animates. State (`fm_state`) and spinner come from one
-source, the session's push (`sidebar.py push --json`): the publisher ticks only while the last push carried a `{spin}`
-template, and sends the static header again when the ticking stops, so no frozen frame stays.
-
-Reason of a session, first match wins:
-
-| Reason | Icon (`unicode`) | When |
-|---|---|---|
-| `ask` | ? | a child run is in state `ask` (a forwarded child prompt waits for you; the header shows `needs-you`) |
-| `review` | ◎ (the agents line shows the run with `◆`) | a live run with role `reviewer` |
-| `agent` | ◆ | any other live run, or a live child session without a pane row (see Activity lines) |
-| `task` | ⚙ | a PR or CI wait, a wait flagged `bg`, or a background task |
-| `wait` | ◷ | any other wait: timer, file, child, pid |
-| none | blank | the session's own turn |
-
-State and cell:
-
-| `sym` | Cell (`unicode`) | Animated |
-|---|---|---|
-| `needs-you` (an own dialog or ask, an own `ask.md` that no answer file or typed input has closed, or a remote child's ask) | ❓ (`?` in `ascii`) | no: beats the spinner |
-| `working` (a turn or run; registry `starting` and `pending` too) | spinner frame | yes |
-| `waiting-external` or `idle` while the session has work of its own: a child run or live child session, a `bg_run` task, a running `pr_watch` or `foreman_wait` | spinner frame | yes |
-| `waiting-external` with no local work | ↻ | no |
-| `waiting-owner`, `blocked` (legacy: the turn ended and it is your move) | ✋ | no |
-| `waiting`, `idle` with nothing active | ⏸ | no |
-| `done` | ✓ | no |
-| `lost` | ✗ | no |
-| blocked longer than 15 minutes | `!` right after the age (`16m!`), red | no |
-
-The spinner means something in this session is still active: its own turn, or any of its own background work. It stops
-only when nothing is active, and a still symbol takes its place. A session that waits for you never animates, so ❓
-stays whatever else runs; it clears when the dialog is answered or times out, the ruling file appears, or the forwarded
-ask is answered or its run ends. The age at the right is the time since the
-session's last event (the blocked time while blocked); how long a wait itself has run is on the waits line.
-
-**Non-ticking header.** The animation is a template (`fm_hd_tpl`) that the session's own publisher fills with the
-current frame. A pane the daemon publishes, `ui.spinner: false` and a publisher whose gate is off send no frames; the
-header then shows the set's static glyph of the state alone: ⏳ for working, `↻` for waiting-external and ⏸ for idle
-in `unicode`. Without a frame, an idle session with a reason looks like a truly idle ⏸ line; its detail line tells
-them apart. Needs-you is never a frame: it shows ❓ in every pane.
-
-**Slot width.** The slot is as wide as the widest spinner frame or static state glyph of the set: 2 cells for
-`unicode` (⏳ and ✋ are wide) and `emoji` (⏳, ✋, ✅, ❌ and `⏸️` count 2), 1 for `nerd` and `ascii`. Every cell is padded
-with blank cells (U+2800) to that width, so the label column is the same in every row of a set, with or without a
-reason, for a frame or a static glyph. The width counts `⏸️` and other VS16 sequences as 2 cells; a terminal that
-draws them in one cell shifts that row's label by one, so check the slot in yours (`sample --reason all --dry-run`).
-
-The snippet colours the whole header line by a glyph it contains (Herdr rules match substrings of the value), with a
-base colour for the own-turn line. Rules, first match wins: `!` red and bold, blocked `✋` and asking `?` yellow, lost `✗`
-red, done `✓` and idle `⏸` dim grey. That is six rules per set, within Herdr's 16. No rule matches a spinner
-frame, so the frame takes the base green. The reason icons have no header rule: `fm_a1` colours `◆` blue and `fm_a3`
-colours an open ask yellow. The `ascii` set has no colour rules and no base colour, because its glyphs would collide
-with label text. A `!` or a state glyph in a label also triggers its rule (labels are slugs, so this is rare).
-`fm_a1`, `fm_a2`, `fm_a3` and `fm_meta` are dim with no colour, so they follow your theme. The hex values are
-placeholders; pick the ones that suit your theme.
-
-### Presence states and their `state_icon` glyphs
-
-The presence file (`state/live/<session>.json`) carries `presence`, one of six names; each has its own icon key in
-`config/symbols.json`. Precedence: `done` > `needs-you` > `working` > `waiting-external` > `idle` (a finished
-session is `done` whatever else is still open). The legacy `state` field is unchanged for older readers (`blocked` is
-an own dialog; `waiting-external` still reads `working`), and `presence` is absent from files written by older versions.
-The radar derives `needs-you` from the file too (an open `asks` entry of a remote session, or a child run in state `ask`), so a parent whose
-turn ended still shows ❓ while a forwarded child ask waits.
-
-**Away field.** The presence file gains the optional `away: true`, written only while a foreman warm window is open and
-the presence probe says the owner is away (read at write time, so it cannot go stale); the radar JSON carries it and
-`fm_meta` shows ` · away` for files without `owner`. Absent in files of older versions.
-
-**Owner field.** The presence file also carries `owner`: `present`, `away`, `grace` or `unknown`, the owner's presence as the
-cache-warm tiers read it (the presence probe, from `presence.ts`, plus a 15-minute grace after the owner goes away; a failed
-or unsampled probe is `unknown`; a child session is always `present`). It is read at write time, for debugging the away
-rule; `presence` and `away` are unchanged. The radar JSON carries `owner` when the file has a valid value.
-
-| `presence` | `state_icon` glyph (unicode / nerd) | Meaning |
-|---|---|---|
-| `working` | ⏳ / `\uf252` | the foreman turn runs, or a child run is live, with nothing for you to do |
-| `needs-you` | ❓ / `\uf128` (`?` in `ascii`) | an own permission dialog, `ask_user_question`, guard or drift ask or checkpoint, an own `ask.md` that no answer file or typed input has closed, or a remote child's ask waits for you |
-| `waiting-owner` | ✋ / `\uf256` | older files only: an open ask or dialog (now `needs-you`) |
-| `waiting-external` | ↻ / `\uf017` | only external waits are pending: `foreman_wait`, `pr_watch` |
-| `idle` | ⏸ / `\uf04c` | none of the above |
-| `done` | ✓ / `\uf00c` | the session ended |
-
-With another `ui.symbols` set the glyphs follow the tables in Symbols. After updating, re-run `configure`, merge the new
-snippet again and run `herdr server reload-config`; your own `config.toml` is never edited by pi-foreman.
-
-## Tokens
-
-All tokens come from the source `plugin:pi-foreman.sidebar`, with a 15 s TTL (60 s for `run --once`), refreshed
-by the session (a Python `push` once per token lifetime, a cached re-send every 10 s in between, one timer armed for the earliest of three deadlines, counted from the last Python start, the last report and the last stamp write, so an event that runs Python moves only the Python deadline; for any event timing, measured over a sweep of single events and event pairs with Python runs of 20 ms to 1.9 s: a disk change shows within 15 s plus the Python run time, the gap between reports stays at most 10 s plus the Python run time (about 12 s at 1.9 s, always below the 15 s TTL) and the stamp is rewritten from the cache every 5 s) or, for a pane it does not push, the daemon (`DAEMON_TTL_MS` 30 s TTL; a pane is reported when its tokens change, and an unchanged one again once its elapsed time plus two measured ticks would reach the TTL, so about every 20 s at a 5 s tick); values are at most 80 characters.
-
-| Token | Value |
-|---|---|
-| `fm_hd` | tree prefix, state slot (2 cells, 1 for `nerd` and `ascii`), label; the age or blocked timer right-aligned, `!` right after it when blocked longer than 15 minutes |
-| `fm_a1` | agents (see Activity lines) |
-| `fm_a2` | tasks and watches |
-| `fm_a3` | waits and an open ask |
-| `fm_pr1`..`fm_pr4` | status dots of external items, one cell each: a circle (`pr-fail`, `pr-run`, `pr-ok`, `pr-none` of the glyph set) and the label, ordered red, yellow, green, unknown; cells that do not fit collapse into a last `+n` cell |
-| `fm_meta` | `↑in ↓out · $cost · ✓n` and the pressure suffix and ` · owner <state>` (the presence file's `owner`: `present`, `away`, `grace` or `unknown`; files without it keep ` · away` for `away: true`; kept like the pressure suffix when space runs out); `in` counts uncached input only (fresh input plus cache writes, from the usage file), `↑~n` marks the raw total incl. cache reads when no usage file has the split; radar and its JSON keep the raw total. When it does not fit, the `↑↓` counts drop as a whole first, then the text is cut; hidden below 20 columns |
-| `fm_state` | `working`, `waiting`, `asking`, `blocked`, `done`, `lost`, `waiting-owner`, `waiting-external`, `idle` or `needs-you`, for your own rules |
-| `fm_block_s` | seconds blocked, set only while blocked, for your own `gt`/`lt` rules |
-| `fm_sort` | parent-first sort key (`r001`, `r001.c001`) |
-
-The older tokens `fm_sym`, `fm_l1`, `fm_l2`, `fm_l3` and `fm_cost` were removed in Round 53 (a pane takes at most 16 tokens);
-the daemon nulls them once at shutdown and on clears, and a session's final push nulls them too.
-
-Width: `--width`, else `HERDR_SIDEBAR_WIDTH`, else `ui.sidebar_width` from Herdr's `config.toml` (read only), else 26
-(Herdr's default). Herdr may auto-scale the panel between `ui.sidebar_min_width` and `ui.sidebar_max_width`; set the
-width you see when it differs. Each token has `width − 2 (panel frame) − 1 (safety column)` cells; the plugin measures
-glyphs like `wcwidth` and Herdr's renderer (a variation selector makes a glyph 2 cells; `⏳` and `✋` are 2, `⏸` and `⚙`
-are 1). Nothing wraps.
-
-A session is joined to its pane by the presence file's `paneId` (pi-foreman writes `HERDR_PANE_ID` there), else by the
-pane's foreground pid, else by the Pi session id that Herdr's `agent_session` (the Pi session file path) names, else by a
-working directory only one Pi pane has. The session id survives a Herdr restart, which changes pane ids. Parent links come
-from the persisted records, not from memory: the registry `parent`, the handoff `parent` file and the handoff `live.json`
-(`piSessionId`); a parent may be named by its intercom id or its Pi session id. A live child with no pane is shown on its
-parent's agents line, never as a root, and the `N children` count of the group tag counts the same children. When several presence files name the same pane
-(sessions restarted in it), the live one wins. A finished, stale or lost session never joins by working directory, and the
-daemon clears the `fm_*` keys of a Pi pane no session is joined to (once), so a new pane in the folder of an earlier
-session does not show that session's row. When a session leaves radar its tokens are cleared at once; if the
-daemon dies they expire with the TTL.
-
-A pane whose push stamp is fresh but that carries no `fm_hd` (agent.list shows none) is composed by the daemon instead
-of staying blank.
-
-## Who publishes what
-
-The Pi session publishes its own pane, so a spawn, a finished run or a state change shows within a fraction of a second
-instead of after the next poll. The composing stays in Python and the publishing is TypeScript: on run start and end, ask open and close, state change, its own asks,
-permission prompts and decisions, and once per 15 s token lifetime (counted from the last Python start; in between it re-sends the cached answer about every 10 s and rewrites the stamp every 5 s) the session runs `python3 sidebar.py push --json --session <id> --pane <pane>`
-(also `--symbols`, `--agent-dir`), which prints `{tokens, fm_hd_tpl, stamp, pane}` and reports nothing, and then sends
-`pane.report_metadata` over Herdr's socket itself (JSON lines; `HERDR_SOCKET_PATH`, else
-`<XDG_CONFIG_HOME or ~/.config>/herdr/herdr.sock`; source `plugin:pi-foreman.sidebar`, TTL 15 s). Only after a successful
-report it writes the push stamp (atomically, with the pane id as content); `push --json` writes no stamp and removes
-the session's `.tokens` file. The session keeps its own last-sent map and sends an unchanged set again after 10 s. If
-the socket report fails, it runs a plain `push` (which reports from Python) for that cycle, so a pane with a fresh stamp
-is always published by one of the two. Pushes are debounced to at most 4 per second with one in flight, and take well
-under a second. At session end `push --final` publishes a last composed row (done
-glyph, done count, totals; normal 15 s TTL) and removes only the push stamp, so the daemon takes the keys over at its
-next tick and the row never goes blank. `--clear` is for the hand smoke and the daemon's cleanup of a lost pane. The session pushes only when `HERDR_ENV=1` and `HERDR_PANE_ID` are set, in TUI mode, with Python
-found. Both publishers use the source `plugin:pi-foreman.sidebar`. Herdr token reports are per-key patches with a TTL
-per key (15 s here), so each publisher owns fixed keys and omits the others.
-
-| Session | Daemon | Session keys (`fm_hd` `fm_a1` `fm_a2` `fm_a3` `fm_pr1`..`fm_pr4` `fm_meta` `fm_state` `fm_block_s`) |
-|---|---|---|
-| pushed under 15 s ago, radar sees it live | only `fm_sort`, and the tree layout (`layout.json` in the state folder, read by `push` for the `├─`/`└─` prefix) | published by the session |
-| older session without push, no push for 15 s (hung), lost, stale or done | every key, as before | not published |
-
-The push stamp is `push/<session id>.stamp` in the state folder; the daemon takes a pane over within one tick when it
-goes stale. A usage byte-offset cache (`push/<session id>.usage.json`) keeps the push short on long sessions.
-
-### Spinner
-
-A live session that works, waits on something external or runs a child shows dense braille frames (`⣾⣽⣻⢿⡿⣟⣯⣷`; `| / - \`
-in the `ascii` set) in the state slot of `fm_hd`. The frame is
-`floor(epoch ms / 250) mod frames`, so every pane and the TUI show the same frame at the same time; the rate is bounded
-at 4 frames a second. Python composes the header with a `{spin}` slot (`fm_hd_tpl`); the TypeScript publisher swaps the
-current frame in and, every 600 ms (`SPIN_PUBLISH_MS`; the frame still follows the clock, a slower timer only skips frames) while the session is neither blocked nor done and Python gave it a template, sends only
-`fm_hd`. A session with no template (idle with no reason) does not tick. A long wait (a PR watch can run for hours) ticks
-like a working turn, so it sends `fm_hd` about twice a second: that is the cost of showing a live wait. The timer stops
-when the session is blocked or done, and at shutdown. Panes the daemon publishes keep the static header (see Header glyphs
-and colours). `ui.spinner: false` (in `foreman.json`)
-turns the animation off everywhere: static glyphs in the sidebar. See
-[sessions](sessions.md#further-session-keys).
-
-Recent runs: a run that ended shows as `✓ role` on line 2 for `radar.recentRunSeconds` (default 8), then moves into
-the `✓n` count. Tokens: `fm_meta` counts uncached input (see its row above); radar's TUI and JSON keep the raw totals.
-
-Opened sessions: a registry entry (`sessions.json`) whose handoff dir matches a live session is merged into that node, so
-a working child shows once under its parent, never as a second `✗ lost` row. An `open` entry with a `result.md` and no
-live file shows as idle. The opener id is `--parent-id`, `PI_INTERCOM_SESSION_ID`, `PI_INTERCOM_STABLE_ID`, then the
-config `stableId`; a child that closes marks its own entry `closed`. A remote child (`--machine`, see [remote child sessions](sessions.md#remote-child-sessions)) is shown as `label@machine · state · age`; its state is `ask` when an ask is set, else the hc terminal status the watcher stores in `remoteLive` (the registry status only before the first hc status), not a local live file.
-
-Ask signal: when a session opened by `foreman session open` writes `ask.md` (first line `# Ask <n>: <topic>`) in its own
-handoff dir, pi-foreman opens a blocked source (no marker file), so Herdr shows `blocked` with the label
-`ask <n>: <topic>` (`ask` when the first line is not that header; `herdr:blocked`, the same channel as a dialog; never `herdr agent prompt`). An answer file (a brief or an old-footer `ruling-<n>.md`, not older than `ask.md`), typed input at the pane, or shutdown releases it. The end of the turn releases only the `herdr:blocked` signal (Herdr shows the pane unblocked from then on, and a later check of the same still-open version of `ask.md` does not raise it again, except after a reload or a new session start, which check afresh, or when a new `ask.md` version is written); the live file keeps "needs you" until the ask is answered. That label is the child's own pane; the parent's radar shows no separate ask row for a local file ask, a remote ask keeps it. A parent that is not a Pi session reads `ask.md` in the handoff dir. What counts as an answer, and what a reload forgets, is in
-[sessions](sessions.md#ask-by-file-parent-that-is-not-a-pi-session).
 
 ## Remote clients and Pi pane status
 
@@ -399,45 +21,40 @@ shows that status for each pane. It does not read pi-foreman's state directly.
   `pi.events`. See [blocked shim](sessions.md#blocked-shim), which also covers when the shim steps aside.
 - Known gap: Pi's trust dialog before the session starts is not covered, so it does not show as blocked
   ([blocked shim](sessions.md#blocked-shim)).
-- The sidebar plugin's `fm_*` metadata tokens are display-only. Remote clients do not use them for agent status.
+- Remote clients get no pi-foreman metadata: the removed pane plugin's `fm_*` tokens are gone, and agent status comes from Herdr as above.
 
 ## Agents view
 
-While at least one foreman session is joined, the daemon sets the Agents view (`agent.view.set`, label `pi-foreman`)
-to sort by `fm_sort`, then Herdr's attention order: foreman panes first, parents above children, all other panes after
-them unchanged. With no foreman session it clears the view (`agent.view.clear`, only if it still owns it), so the
-panel falls back to Herdr's own sort. `agent.view.set` needs the plugin linked or installed; a daemon started by hand
-without that publishes tokens only and retries the view at most once a minute. The choice is saved in the plugin state
-folder and reapplied at startup, because Herdr forgets the view on a server restart.
+pi-foreman no longer sets Herdr's Agents view (`agent.view.set`): the pane plugin that did it was removed, so the TUI panel
+uses Herdr's own sort (`ui.agent_panel_sort`, see below). In herdr-app the sessions are listed by the mod (see
+[herdr-app and herdr-core](#herdr-app-and-herdr-core)).
 
 ### Attention highlight
 
 Herdr marks an agent that needs you from its agent status, and it has no separate switch for the highlight in its
 config reference (`herdr --default-config`): the highlight follows the status. pi-foreman raises that status through the
-`herdr:blocked` event whenever the sidebar draws ✋ or `?` for a session: a dialog or permission prompt, a checkpoint,
+`herdr:blocked` event whenever a session needs you (✋ or `?` in radar and the herdr-app mod): a dialog or permission prompt, a checkpoint,
 the ask-by-file `ask.md` of the session itself, and a forwarded child prompt that a child run is waiting on. See
 [blocked shim](sessions.md#blocked-shim), including when the shim steps aside (Herdr's own integration, version 10 or
 later, takes over) and the `herdr.blockedShim` switch.
 
-Two Herdr keys change how the attention shows. Both are commented in the snippet, because the plugin never writes your
-`config.toml`; check the names against your Herdr's reference (`herdr --default-config`) before you uncomment them:
+Two Herdr keys change how the attention shows; check the names against your Herdr's reference (`herdr --default-config`)
+before you set them in your own `config.toml`, which pi-foreman never writes:
 
 | Key | Values | Effect |
 |---|---|---|
 | `ui.agent_panel_sort` | `"spaces"` (default, grouped by space), `"priority"` (the attention queue) | order of the Agents panel; with `priority`, agents that need you come first |
 | `ui.sound.request_path` | path to an mp3 | the sound for needs-attention notifications (a blocked session); `path` and `done_path` set the others |
 
-With pi-foreman's own view (see above) the foreman panes come first whatever `agent_panel_sort` says.
-
 ## Symbols
 
-`ui.symbols` in `foreman.json` picks the glyph set for radar, the footer and this plugin (via
+`ui.symbols` in `foreman.json` picks the glyph set for radar, the footer and the herdr-app mod (via
 `foreman radar --json`): `unicode` (default, the broadest terminal support), `emoji`, `nerd` or `ascii`; an unknown value
 reads as `unicode`. See [sessions](sessions.md#further-session-keys). The sets live in `config/symbols.json`.
 
 `nerd` needs a terminal font that contains the Nerd Font symbols (a patched Nerd Font, or the symbols-only font as a
 fallback); otherwise the glyphs render blank. `emoji` needs a font with colour emoji. `ascii` works everywhere but
-has no colour rules in the snippet. The plugin installs no fonts. Check the glyphs of a set in your terminal (zsh, bash 4.2+;
+has no colour rules. pi-foreman installs no fonts. Check the glyphs of a set in your terminal (zsh, bash 4.2+;
 each glyph must show between its bars, with no blank or box):
 
 ```sh
@@ -446,7 +63,7 @@ python3 -c 'import json,sys; s=json.load(open(sys.argv[1]))[sys.argv[2]]; print(
 
 | State | `unicode` | `emoji` | `nerd` | `ascii` |
 |---|---|---|---|---|
-| working (no spinner; the glyph of a non-ticking header) | ⏳ | ⏳ | U+F252 | `*` |
+| working (static glyph) | ⏳ | ⏳ | U+F252 | `*` |
 | waiting, idle | ⏸ | ⏸️ | U+F04C | `.` |
 | asking (a run waits for you) | ? | ❓ | U+F128 | `?` |
 | blocked, waiting-owner | ✋ | ✋ | U+F256 | `#` |
@@ -456,7 +73,7 @@ python3 -c 'import json,sys; s=json.load(open(sys.argv[1]))[sys.argv[2]]; print(
 | waiting-external | ↻ | 🔄 | U+F017 | `@` |
 | needs-you (a dialog or ask waits for you) | ❓ | ❓ | U+F128 | `?` |
 
-Activity glyphs and the spinner:
+Activity glyphs and the spinner frames (radar's glyph table):
 
 | Key | `unicode` | `emoji` | `nerd` | `ascii` |
 |---|---|---|---|---|
@@ -603,7 +220,7 @@ peer range for `@earendil-works/pi-coding-agent` with the running Pi version, ne
 
 **Experimental.** herdr-app is the desktop app on herdr-core, a terminal host driven by the `hc` command. Its panes set
 `HC_TERMINAL_ID` (an address such as `t1`), `HC_SCOPE` and `HC_TERMINAL_SOCKET` and no `HERDR_*` variable, so the TUI-only
-pieces above (the `herdr:blocked` shim, the group tag, the sidebar plugin and its tokens) stay off there by construction. A Pi
+pieces above (the `herdr:blocked` shim, the group tag) stay off there by construction. A Pi
 in such a terminal reports its own state to herdr-core, so no shim is needed.
 A pane's agent and status come from Pi's own report to the terminal (OSC 7501); setup installs nothing for it. A resumed Pi (pane-resume) reports like a fresh one, as long as the terminal sees Pi, not the shell, in front: on Unix the terminal clears a status when the root interactive shell returns to the foreground, so the shell block (rerun `foreman setup`) runs the restart line as the shell's own job under zsh and bash (under fish Pi stays a child, the fish limit); during the pane-resume countdown, before Pi starts, the pane shows no agent.
 
@@ -761,7 +378,7 @@ The footer counts the hidden top-level sessions: `6 agents · 1 need you · 3 bu
 shown session. When nothing needs you, the list has one line: `Nothing needs you · 3 busy hidden`.
 
 A click on the chip flips the filter. The choice is stored app-wide under the key `pi-foreman.filter` (`{"needsMe": true}`), not per
-window, so it survives a restart of herdr-app. The Herdr sidebar plugin has no such filter ([known limits](#known-limits)).
+window, so it survives a restart of herdr-app.
 
 ### Idle 1h+ filter
 
@@ -788,7 +405,6 @@ What outlives a closed tab, and what does not:
 - A local `hc run --keep --outlive-parent` session survives by design; `prune` only marks it.
 - The mod's own `hc run` attach is not killed on tab close (the mod has no `close()`); the remote `hc events` ends with pi.
 - Presence and status probes are killed when they time out.
-- The sidebar daemon is started in its own session; `stop` sends SIGTERM and it exits itself when its socket is lost.
 - Gap: `worktree sweep` protects a tree only while a live session file uses it, so a `bg_run` task inside a removed tree is not protected.
 
 ### Legend of the sidebar markers
@@ -923,18 +539,18 @@ Session PR pills for PRs that no session watches come only from the search; turn
 
 ### Retirement inventory
 
-Nothing is removed this round: the TUI path keeps working. This is what herdr-app makes redundant and when each piece can go.
+The TUI pane plugin, its `fm_*` tokens, the braille activity frame and the plugin's pane joins were removed in the step that deleted unused code; the TUI path keeps working through the `herdr:blocked` shim and the group tag. This is what herdr-app makes redundant and when each piece can go.
 
 | Piece | Files | Under herdr-app | Removable now | Later, precondition |
 |---|---|---|---|---|
-| Sidebar plugin + token daemon | `integrations/herdr/pi-foreman-sidebar/`, `sidebarlive.ts` | replaced by the mod | no | TUI support dropped |
-| `fm_*` tokens | `sidebarlive.ts`, `sidebar.py` | not used (no token API) | no | same |
+| Sidebar plugin + token daemon | removed | replaced by the mod | done | n/a |
+| `fm_*` tokens | removed with the plugin | not used (no token API) | done | n/a |
 | `herdr:blocked` shim | `herdr.ts` | not needed (Pi's own state report is native) | no | TUI integration ≥ 10 as floor |
 | Group tag | `herdrmeta.ts`, `report_group_tag` | not needed (native `parent`) | no | TUI support dropped |
-| Braille activity frame | `sidebarlive.ts` `syncSpin`, radar | not needed (native spinner) | no | TUI support dropped |
+| Braille activity frame | removed with the plugin; radar keeps its glyph table | not needed (native spinner) | done | n/a |
 | Presence + radar | `livestate.ts`, `foreman_radar.py` | still the single source | never | n/a |
 | Radar prune via `herdr pane list` | `foreman_radar.py` `provably_closed` | never answers, so done files are not pruned (as in plain terminals today) | no | `hc ls --json` as a second witness |
-| Pane joins (`paneId`, `pane.agent_detected`) | `sidebar.py`, `livestate.ts` | replaced by `hcTerminal` | no | TUI support dropped |
+| Pane joins (`paneId`, `pane.agent_detected`) | removed with the plugin; `livestate.ts` still writes `paneId` | replaced by `hcTerminal` | done (plugin half) | n/a |
 | `herdr pane open` backend | `foreman_session.py` `open_in_herdr` | replaced by `hc run` | no | TUI support dropped |
 | Remote sessions | `remotesession.ts`, `cmd_open_remote` | replaced by `hc exec --on` and a local `hc run` on the remote | no | done |
 
@@ -1030,14 +646,4 @@ Tests: `node --test "integrations/herdr-app/pi-foreman-plan/*.test.mjs"`.
 - The herdr-app mod's PR row ids are host-blind: two PRs with the same `owner/name#N` on two GitHub hosts get the same row id in the mod and can collide there. The feed and the tracker keep them apart; the mod's ids are to follow.
 - Subagent runs inside a Pi session are text on that session's row, not rows: Herdr has rows only for real panes.
   Nested sessions opened in their own panes (`foreman session open`) are rows of their own, indented under the parent.
-- Row templates are static config: the plugin cannot add or remove rows; empty tokens leave their cells empty.
-- The Needs-me filter ([herdr-app](#needs-me-filter)) exists only in the herdr-app mod: the plugin cannot remove a row, so it has no such filter and shows every session.
 - The Idle 1h+ filter ([herdr-app](#idle-1h-filter)) exists only in the herdr-app mod, as Needs me does. A session whose `sidebar.statusCommand` output keeps changing counts as active and never shows as idle. A background task or subagent that ends without a notice is no event, so such a session can show as idle one hour after its last turn. A session on a machine with an older radar, and a remote child session known only from its parent's child list (a registry row), have no `idle_s` and never show.
-- Herdr does not restore tokens or the Agents view after a server restart: a daemon that kept running republishes the
-  tokens within 5 s and the view within 60 s; after a full restart the startup hook starts a new daemon.
-
-## Wishes for Herdr
-
-- a parent/child relation on panes, so nesting does not need a sort key;
-- virtual rows, so subagent runs could be rows;
-- row templates chosen per pane at runtime.

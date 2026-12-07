@@ -689,8 +689,7 @@ Remote entries (opened with `--machine`) are shown as `label@machine`, with a st
 Options: `--once` prints one plain snapshot (no ANSI) and exits 0; without it the screen is redrawn with ANSI codes
 every `--interval` seconds (default 3) until `q` or Ctrl-C (no curses, so Windows works; a stdout that is not a
 terminal behaves like `--once`, which also prints the footer). `--json` prints one snapshot as a JSON line and exits;
-`--follow` prints one such line every `--interval` seconds until stopped (no ANSI, no keys; the Herdr sidebar plugin
-reads it): `{"v":1,"now","symbols","roots":[node]}`, each node with `key`, `kind`, `name`, `role`, `rung`, `state`,
+`--follow` prints one such line every `--interval` seconds until stopped (no ANSI, no keys): `{"v":1,"now","symbols","roots":[node]}`, each node with `key`, `kind`, `name`, `role`, `rung`, `state`,
 `sym`, `glyph`, `paneId`, `pid`, `cwd`, `age_s`, `blocked_s`, `own` and `tot` (`in`, `out`, `uncached`, `cost`), `done_children` and
 `children`. The header also has `recentRunSeconds` (`radar.recentRunSeconds`, default 8: how long a finished run stays visible
 as `✓ role` before it joins the done count), run nodes have `ended_s` (seconds since the run ended, or `null`) and session
@@ -836,8 +835,7 @@ session makes that started turn the close turn (no extra turn); to a busy sessio
 
 Herdr's Pi integration (`herdr integration install pi`, installed by you, never by the installer) shows a session
 as working, idle or blocked. pi-foreman emits `herdr:blocked` on `pi.events` while any dialog waits for you, so
-the pane reads blocked ("?") instead of working. The foreman tree in Herdr's Agents panel is a separate plugin:
-[Herdr sidebar](herdr.md). In a Herdr pane the session also pushes its own sidebar tokens (`sidebar.py push`, on every state change and once per 15 s token lifetime, with a cached re-send every 10 s in between; the header carries a dense braille frame while it works or waits on something; `ui.spinner: false` turns that off); see [who publishes what](herdr.md#who-publishes-what). Design record: `design/architecture.md`
+the pane reads blocked ("?") instead of working. The foreman tree is shown by the herdr-app mod: [Herdr](herdr.md). Design record: `design/architecture.md`
 [session features](../design/architecture.md#session-features-phase-4).
 
 ### Blocked shim
@@ -922,5 +920,4 @@ the presence file (`waits[].note`) and the Herdr sidebar line 2 show.
 | `sessions.blockedNoticeSeconds` | Seconds before the parent gets one information-only message: a child waits on its owner, or has waited for the parent's answer to its question (default 600, `0` is off); user or overlay config only (see [a child that waits on the owner](#a-child-that-waits-on-the-owner)). |
 | `herdr.blockedShim` | Show any open dialog or permission ask as blocked in Herdr (default `true`); any layer may set it. |
 | `herdr.groupTag` | Herdr group tag on opened child and parent panes (default `true`); any layer may set it. |
-| `ui.symbols` | Glyph set for radar and the Herdr sidebar plugin: `unicode` (default, broadest support), `emoji`, `nerd` (Nerd Font) or `ascii`; an unknown value reads as `unicode`; any layer may set it. |
-| `ui.spinner` | Animate the working glyph (dense braille frames, 250 ms steps; the sidebar also ticks while a session waits on something) in the Herdr sidebar (default `true`); `false` shows static glyphs everywhere; any layer may set it. |
+| `ui.symbols` | Glyph set for radar and the Herdr sidebar: `unicode` (default, broadest support), `emoji`, `nerd` (Nerd Font) or `ascii`; an unknown value reads as `unicode`; any layer may set it. |

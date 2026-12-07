@@ -1,5 +1,4 @@
-"""scripts/foreman_radar.py: a remote node carries `remoteStale` once the parent has not heard from its terminal for 3 minutes;
-the Herdr sidebar's remote row then says `stale <m>m`."""
+"""scripts/foreman_radar.py: a remote node carries `remoteStale` once the parent has not heard from its terminal for 3 minutes."""
 from __future__ import annotations
 
 import json
@@ -12,12 +11,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
-sys.path.insert(0, str(ROOT / "integrations" / "herdr" / "pi-foreman-sidebar"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import _isolation  # noqa: E402,F401
 import foreman_radar as fr  # noqa: E402
-import sidebar  # noqa: E402
 
 NOW = 1_800_000_000.0
 
@@ -60,11 +57,6 @@ class RemoteStaleTest(unittest.TestCase):
         self.assertEqual(n["state"], "ask")
         self.assertNotIn("remoteStale", n)
         self.assertNotIn("remoteStale", self.doc(600, status="closed"))
-
-    def test_sidebar_remote_label_appends_the_stale_marker(self):
-        base = {"name": "demo@alpha", "state": "working", "age_s": 30}
-        self.assertEqual(sidebar._remote_label({**base, "remoteStale": 240}), sidebar._remote_label(base) + " · stale 4m")
-        self.assertNotIn("stale", sidebar._remote_label(base))
 
 
 if __name__ == "__main__":

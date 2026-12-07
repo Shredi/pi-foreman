@@ -862,7 +862,6 @@ No config key.
 | `footer.cacheBar` | `true` | any layer |
 | `footer.style` | `"foreman"` | any layer |
 | `ui.symbols` | `"unicode"` | any layer |
-| `ui.spinner` | `true` | any layer |
 
 ### dialogs-cli
 

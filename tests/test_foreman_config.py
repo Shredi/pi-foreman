@@ -240,12 +240,12 @@ class ConfigTest(unittest.TestCase):
         self.l2({"ceremony": {"reviewByOccasion": {"item": {"thinking": "max"}}}})
         self.assertTrue(self.load()["errors"])
 
-    def test_deprecated_ui_spinner_is_still_accepted(self):
+    def test_removed_ui_spinner_is_an_unknown_key(self):
         self.l2({"ui": {"symbols": "nerd", "spinner": False}})
         res = self.load()
         self.assertEqual(res["errors"], [])
-        self.assertNotIn("unknown key ui.spinner", res["warnings"])
-        self.assertIs(res["config"]["ui"]["spinner"], False)
+        self.assertIn("unknown key ui.spinner", res["warnings"])
+        self.assertEqual(res["config"]["ui"]["symbols"], "nerd")
 
     def test_invalid_safety_drops_only_that_entry(self):
         self.l2({"safety": {"review": {"required": "yes"}, "git": {"protectedBranches": ["dev"]}}})

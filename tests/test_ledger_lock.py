@@ -1,6 +1,6 @@
 """bin/ledger: two processes adding to one ledger through the shim lose nothing; the sidecar lock is taken over
 when stale and gives a clear error, with ledger.py not run, when it stays held (D181). core/scripts/ledger.py holds
-no lock itself (core/ is pinned): the shim's Node helper (bin/ledger-run.mjs) does."""
+no lock itself (core/ is not edited for it): the shim's Node helper (bin/ledger-run.mjs) does."""
 
 import os
 import shutil

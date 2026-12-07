@@ -1,6 +1,6 @@
 // The cross-process lock of a ledger file (D181), one implementation for every holder: `rewriteLocked` (ledgerfile.ts),
 // the adapter's ledger.py runner (index.ts) and the `ledger` shims' Node helper (bin/ledger-run.mjs). core/scripts/ledger.py
-// itself holds no lock (core/ stays at its pinned bytes); whoever runs it takes the lock around the whole run.
+// itself holds no lock (core/ is left unedited); whoever runs it takes the lock around the whole run.
 //
 // The lock is the sidecar `<ledger>.lock`, taken by exclusive create (`wx`), holding "<pid> <epoch ms> <nonce> <host>".
 // A whole ledger.py run (python start included) takes seconds under load, so age alone never says "crashed". A waiter
