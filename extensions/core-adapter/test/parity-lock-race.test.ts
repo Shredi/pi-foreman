@@ -1,5 +1,6 @@
-// acquireLock under racing starters (real processes, one common start time) on a stale lock: never two owners, never a throw (a takeover that moves the
-// fresh directory before the owner file is written means "not acquired"), and after one retry round (the ownerless directory aged past 5 minutes) one owner.
+// acquireLock under racing starters (real processes, one common start time) on a stale lock: at most one owner after the heartbeat; two starters may briefly
+// both return ok (plan: the heartbeat owner check ends the loser). Never a throw (a takeover that moves the fresh directory before the owner file is written
+// means "not acquired"), and after one retry round (the ownerless directory aged past 5 minutes) one owner.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -7,6 +8,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
+import { acquireLock } from "../paritylock.ts";
 
 const LOCK = pathToFileURL(path.resolve(import.meta.dirname, "../paritylock.ts")).href;
 const STARTER = `
@@ -42,7 +44,7 @@ const round = (dir: string): Promise<Res[]> => {
 };
 const owners = (rs: Res[]): number => rs.filter((r) => r.ok && r.still).length;
 
-test("racing starters on a stale lock: never two owners, never a throw, one retry round leaves an owner", async () => {
+test("racing starters on a stale lock: at most one owner after the heartbeat (two starters may briefly both return ok), never a throw, one retry round leaves an owner", async () => {
   for (let i = 0; i < 6; i++) {
     const base = fs.mkdtempSync(path.join(os.tmpdir(), "pf-lockrace-"));
     try {
@@ -67,8 +69,6 @@ test("racing starters on a stale lock: never two owners, never a throw, one retr
     }
   }
 });
-
-import { acquireLock } from "../paritylock.ts";
 
 test("owner re-read: a folder moved aside and back around the re-read is still ours; a folder that stays away is a race", () => {
   const mk = (): string => fs.mkdtempSync(path.join(os.tmpdir(), "pf-lockre-"));
