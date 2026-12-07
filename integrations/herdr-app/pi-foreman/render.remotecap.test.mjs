@@ -51,8 +51,10 @@ test("50 remote terminals through pollRecords, 10 s per exec start: the radar re
   m.radar.set("box", { ok: true, tree: [], nodes: [], openPrs: [], tried: t0 - 10_000, okAt: t0 - 10_000 });
   let inflight = 0;
   let peak = 0;
+  let hold = false;
   world.execFn = async (cmd, args, opts) => {
     if (opts?.on !== "box") return { code: 0, stdout: "" };
+    if (hold && (args.includes("poll") || args.includes("held"))) return new Promise(() => {});
     inflight++; peak = Math.max(peak, inflight);
     await delay(10_000);
     inflight--;
@@ -75,6 +77,12 @@ test("50 remote terminals through pollRecords, 10 s per exec start: the radar re
   assert.ok(peak >= 1);
   // 10+ remote execs are queued now: a click on a link still opens at once.
   assert.ok((m.gates.get("box").wait.length) >= 10, "remote execs still queued");
+  // Both slots of the machine go to a running PR poll and an hc get that never settle: an opener that waits behind the remote gate cannot run.
+  hold = true;
+  m.execT("foreman", ["prs", "poll"], { on: "box" }, 20 * 60000, undefined, 2);
+  m.execT("hc", ["get", "held", "--json"], { on: "box" }, 30000, undefined, 1);
+  for (let s = 0; s < 2000 && m.gates.get("box").active < 2; s++) { m.poll(cx); await advance(1000); }
+  assert.equal(m.gates.get("box").active, 2, "both slots of the machine are held");
   world.execCalls.length = 0;
   m.openUrl("https://example.com/pr/1", cx);
   await advance(2000);
