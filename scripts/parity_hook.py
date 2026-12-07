@@ -2336,6 +2336,12 @@ def replay_main(argv):
             record["reason"] = rec.skip_reason or "hook-fault"
             if rec.off and rec.fault_info:
                 record["fault"] = rec.fault_info
+        elif rec.denied and all(d["event"].startswith("ctypes.") for d in rec.denied):
+            record["outcome"] = "skipped"  # native code never runs in a replay: the record is not comparable, not unfaithful
+            record["reason"] = "ctypes"
+        elif rec.denied and all(d["event"] == "multiprocessing.Process.start" for d in rec.denied):
+            record["outcome"] = "skipped"
+            record["reason"] = "multiprocessing"
         write_observed(rec, record, out)
     except BaseException as e:  # noqa: BLE001
         sys.stderr.write("parity_hook: replay: could not write the result: %s\n" % e)

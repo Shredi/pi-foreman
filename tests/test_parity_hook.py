@@ -1098,6 +1098,38 @@ class Replay(Base):
         o = self.observed()
         self.assertEqual((o["outcome"], o["reason"], o["badVolatile"]), ("skipped", "bad-volatile", "bad"))
 
+    def test_ctypes_only_refusal_is_skipped_not_unfaithful(self):
+        p = self.script("c.py", "try:\n    import ctypes\nexcept PermissionError:\n    print('refused')\n", "pkg")
+        r = self.replay(p, self.manifest())
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("refused", r.stdout)  # fail-closed: the script still does not get ctypes
+        o = self.observed()
+        self.assertEqual((o["outcome"], o["reason"]), ("skipped", "ctypes"))
+
+    @unittest.skipIf(os.name == "nt", "POSIX file system calls")
+    def test_multiprocessing_only_refusal_is_skipped_not_unfaithful(self):
+        src = (
+            "import multiprocessing\n"
+            "if __name__ == '__main__':\n"
+            "    try:\n        multiprocessing.get_context('spawn').Process(target=print).start()\n"
+            "    except PermissionError:\n        print('refused')\n"
+        )
+        p = self.script("m.py", src, "pkg")
+        r = self.replay(p, self.manifest())
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("refused", r.stdout)
+        o = self.observed()
+        self.assertEqual((o["outcome"], o["reason"]), ("skipped", "multiprocessing"))
+
+    def test_other_refusal_next_to_ctypes_stays_denied(self):
+        out = self.outside_dir()
+        src = "try:\n    import ctypes\nexcept PermissionError:\n    pass\ntry:\n    open(%r, 'w')\nexcept PermissionError:\n    pass\n" % str(out / "x")
+        p = self.script("d.py", src, "pkg")
+        self.replay(p, self.manifest())
+        o = self.observed()
+        self.assertNotEqual(o.get("outcome"), "skipped")
+        self.assertTrue(o["denied"])
+
 
 class RootSparing(Base):
     """Ruling 2: the exact root strings of the run (here the temp root with a macOS-style 30-character segment) are spared by the key rules."""

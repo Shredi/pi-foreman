@@ -431,6 +431,12 @@ export function deriveSandboxRoots(recRoots: RecordRoots, outer: (name: string) 
     placed.push({ name, rec, sb });
     target[name] = sb;
   }
+  const sandboxDir = outer("");
+  for (const name of ROOT_NAMES) {
+    const rec = recRoots[name];
+    if (typeof rec !== "string" || rec.trim() === "" || /^([A-Za-z]:)?[\\/]*$/.test(rec)) throw new UnsafeRootError(`root ${name} is empty or a file-system root`);
+    if (!strictlyInside(sandboxDir, target[name]!)) throw new UnsafeRootError(`root ${name} does not map below the sandbox`);
+  }
   return { target, placed };
 }
 
@@ -455,10 +461,7 @@ export function strictlyInside(dir: string, p: string): boolean {
 
 /** Refuses a record whose roots escape: pure, runs before any directory exists. */
 function assertSafeRoots(recRoots: RecordRoots, outerDir: string): void {
-  const { target } = deriveSandboxRoots(recRoots, (name) => path.join(outerDir, name));
-  for (const name of ROOT_NAMES) {
-    if (!strictlyInside(outerDir, target[name]!)) throw new UnsafeRootError(`root ${name} does not map below the sandbox`);
-  }
+  deriveSandboxRoots(recRoots, (name) => path.join(outerDir, name));
 }
 
 /** Where a sandbox lives: `make` returns a fresh empty directory, `remove` deletes it again. The worker passes a folder under `parity/shadow/tmp/`. */

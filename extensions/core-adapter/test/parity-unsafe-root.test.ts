@@ -68,9 +68,19 @@ describe("unsafe record roots", () => {
     assert.equal(strictlyInside("C:\\Sb\\x", "C:\\Sb\\xy"), false);
     assert.equal(strictlyInside("C:\\Sb\\x", "D:\\Sb\\x\\a"), false);
   });
-  test("deriveSandboxRoots alone maps / to itself (why the invariant check exists)", () => {
-    const { target } = deriveSandboxRoots({ ...GOOD, cwd: "/", repoTop: "/" } as never, (n) => path.join("/SB", n));
-    assert.equal(target.home, GOOD.home);
+  for (const [label, roots] of cases) {
+    test(`deriveSandboxRoots itself refuses: ${label}`, () => {
+      assert.throws(() => deriveSandboxRoots(roots as never, (n) => path.join("/SB", n)), (e: unknown) => e instanceof UnsafeRootError);
+    });
+  }
+  for (const bad of ["C:\\", "C:", "\\"]) {
+    test(`deriveSandboxRoots refuses a bare root ${JSON.stringify(bad)}`, () => {
+      assert.throws(() => deriveSandboxRoots({ ...GOOD, cwd: bad, repoTop: bad } as never, (n) => path.join("/SB", n)), (e: unknown) => e instanceof UnsafeRootError);
+    });
+  }
+  test("deriveSandboxRoots accepts a good record", () => {
+    const { target } = deriveSandboxRoots(GOOD as never, (n) => path.join("/SB", n));
+    assert.equal(target.cwd, "/SB/cwd");
   });
   test("shadowRecord of a record with cwd / is skipped unsafe-root and writes nothing", async (t) => {
     const py = await needPython(t);
