@@ -49,12 +49,13 @@ test("runLive with the key: a script case runs through the hook and a -c case is
   const dir = mkTestTmp("pf-livecover-run-");
   t.after(() => rmTestTmp(dir));
   const key = path.join(dir, "cover");
-  const mainOut: PortMain = async () => ({ exit: 0, stdout: "hi\n", stderr: "" });
+  // No newline in the Python output: text-mode print() writes \r\n on Windows, so the fake port must match bytes, not lines.
+  const mainOut: PortMain = async () => ({ exit: 0, stdout: "hi", stderr: "" });
   await withKey(key, async () => {
-    const [rs] = await runLive(py, { python: { script: "s.py" }, files: { "s.py": "print('hi')\n" }, main: mainOut });
+    const [rs] = await runLive(py, { python: { script: "s.py" }, files: { "s.py": "import sys; sys.stdout.write('hi')\n" }, main: mainOut });
     assert.equal(rs!.comparison.equal, true, JSON.stringify(rs!.comparison.diffs));
     assert.ok(fs.readdirSync(key).some((n) => /^\d+-\d+\.json$/.test(n)), "the hook wrote a cover file");
-    const [rc] = await runLive(py, { python: { code: "print('hi')" }, main: mainOut });
+    const [rc] = await runLive(py, { python: { code: "import sys; sys.stdout.write('hi')" }, main: mainOut });
     assert.equal(rc!.comparison.equal, true);
     assert.equal(fs.readFileSync(path.join(key, "not-followed-live.jsonl"), "utf8").trim().split("\n").length, 1);
   });
@@ -67,7 +68,7 @@ test("runLive without the key creates no cover dir", async (t) => {
   t.after(() => rmTestTmp(dir));
   const wouldBe = path.join(dir, "cover");
   await withKey(undefined, async () => {
-    const [r] = await runLive(py, { python: { code: "print('hi')" }, main: async () => ({ exit: 0, stdout: "hi\n", stderr: "" }) });
+    const [r] = await runLive(py, { python: { code: "import sys; sys.stdout.write('hi')" }, main: async () => ({ exit: 0, stdout: "hi", stderr: "" }) });
     assert.equal(r!.comparison.equal, true);
   });
   assert.equal(fs.existsSync(wouldBe), false, "no cover dir is made");
