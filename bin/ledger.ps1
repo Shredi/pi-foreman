@@ -17,6 +17,12 @@ if (-not $py) {
         exit 2
     }
 }
+# parity recorder (temporary, ts move): record.on and the hook both present -> the direct run goes through the hook
+$pfAgent = $env:PI_CODING_AGENT_DIR
+if (-not $pfAgent) { $pfAgent = Join-Path $HOME '.pi\agent' } elseif ($pfAgent -eq '~') { $pfAgent = $HOME } elseif ($pfAgent.StartsWith('~/') -or $pfAgent.StartsWith('~\')) { $pfAgent = Join-Path $HOME $pfAgent.Substring(2) }
+$pfPar = Join-Path $pfAgent 'pi-foreman\state\parity'
+$pfHook = Join-Path $PSScriptRoot '..\scripts\parity_hook.py'
+$pfRec = (Test-Path -LiteralPath (Join-Path $pfPar 'record.on')) -and (Test-Path -LiteralPath $pfHook)
 $oldSid = $env:CLAUDE_CODE_SESSION_ID
 $oldTmp = $env:TMPDIR
 try {
@@ -32,7 +38,11 @@ try {
     if ($nodeOk) {
         & $node.Source --no-warnings --experimental-strip-types (Join-Path $PSScriptRoot 'ledger-run.mjs') $script $py @pre '--' @args
     } else {
-        & $py @pre -X utf8 -E -s $script @args
+        if ($pfRec) {
+            & $py @pre -X utf8 -E -s $pfHook record --dir $pfPar --entry launcher:ledger -- $script @args
+        } else {
+            & $py @pre -X utf8 -E -s $script @args
+        }
     }
     $code = $LASTEXITCODE
 } finally {
