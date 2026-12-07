@@ -38,7 +38,7 @@ npm install -g @earendil-works/pi-coding-agent@1.8
 
 On another Linux distribution, install Node 22.19+, Python 3.13+ and git with its package manager, then the Pi line.
 
-Needs Node 22.19+, Pi 1.8.x on `PATH` and Python 3.13+. npm 11.9 to 11.12 cannot install pi-foreman (see [npm stops with EALLOWGIT](#npm-stops-with-eallowgit)); use npm 10, npm 11.8 or older, or npm 11.13 and later. CI tests the minimum, Node 22, on Linux, macOS and Windows, and Node 26 on Linux. pi-foreman is a [Pi package](https://pi.dev/docs/latest/packages):
+Needs Node 22.19+, Pi 1.8 or a newer 1.x on `PATH` (a newer minor only warns) and Python 3.13+. npm 11.9 to 11.12 cannot install pi-foreman (see [npm stops with EALLOWGIT](#npm-stops-with-eallowgit)); use npm 10, npm 11.8 or older, or npm 11.13 and later. CI tests the minimum, Node 22, on Linux, macOS and Windows, and Node 26 on Linux. pi-foreman is a [Pi package](https://pi.dev/docs/latest/packages):
 
 ```sh
 pi install git:github.com/Shredi/pi-foreman@v0.1.3    # stable: a pinned release tag (move the pin by hand)
@@ -532,8 +532,10 @@ Pi's install does and leaves it unchanged.
 
 ### Updating Pi
 
-The pinned Pi version lives in `packages.lock.json` (currently 1.8.0, range 1.8.x); `setup.mjs` refuses a Pi
-outside the range. After a pin change, update the global Pi and re-run setup:
+The pinned Pi version lives in `packages.lock.json` (currently 1.8.0, range 1.8.x); `setup.mjs` refuses a Pi older than the
+range or of a different major version; a newer minor of the same major (1.9, 1.12) only prints a warning, since
+a Pi change can break a feature at runtime. The messages name the `pi` that setup found; with several Pis
+installed, check `which -a pi` (Windows: `where pi`). After a pin change, update the global Pi and re-run setup:
 
 ```sh
 npm i -g @earendil-works/pi-coding-agent@1.8.0

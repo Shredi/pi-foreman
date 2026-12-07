@@ -546,6 +546,22 @@ function shimScript(cmd, dir) {
   return m ? path.resolve(dir, m[1]) : null;
 }
 
+/** The first executable file named `pi` in the PATH directories (no shell, no `which`), or "pi on PATH" when none is found. */
+function posixPiOnPath() {
+  for (const dir of (process.env.PATH || "").split(path.delimiter).filter(Boolean)) {
+    const file = path.join(dir, "pi");
+    try {
+      if (fs.statSync(file).isFile()) {
+        fs.accessSync(file, fs.constants.X_OK);
+        return file;
+      }
+    } catch {
+      /* not here */
+    }
+  }
+  return "pi on PATH";
+}
+
 /**
  * How to run `pi` without a shell. PI_FOREMAN_PI_BIN is a Node script run via this Node
  * (test stubs, or pi's cli.js). On Windows `pi` is a .cmd shim and Node refuses to spawn
@@ -554,16 +570,16 @@ function shimScript(cmd, dir) {
  */
 function piCommand() {
   const bin = process.env.PI_FOREMAN_PI_BIN;
-  if (bin) return { command: process.execPath, prefix: [path.resolve(bin)] };
-  if (!WIN) return { command: "pi", prefix: [] };
+  if (bin) return { command: process.execPath, prefix: [path.resolve(bin)], source: `${path.resolve(bin)} (from PI_FOREMAN_PI_BIN)` };
+  if (!WIN) return { command: "pi", prefix: [], source: posixPiOnPath() };
   const dirs = (process.env.PATH || process.env.Path || "").split(";").filter(Boolean);
   for (const dir of dirs) {
     const exe = path.join(dir, "pi.exe");
-    if (fs.existsSync(exe)) return { command: exe, prefix: [] };
+    if (fs.existsSync(exe)) return { command: exe, prefix: [], source: exe };
     const cmd = path.join(dir, "pi.cmd");
     if (fs.existsSync(cmd)) {
       const js = shimScript(cmd, dir);
-      if (js && fs.existsSync(js)) return { command: process.execPath, prefix: [js] };
+      if (js && fs.existsSync(js)) return { command: process.execPath, prefix: [js], source: cmd };
       throw new Fatal(`Found ${cmd} but could not read the script it launches. Set PI_FOREMAN_PI_BIN to pi's cli.js (inside the @earendil-works/pi-coding-agent package) and re-run.`);
     }
   }
@@ -676,9 +692,16 @@ function runPi(pi, args, { agentDir, cwd, timeoutMs = 10 * 60_000, extraEnv = {}
   return { code: r.status, stdout: r.stdout || "", stderr: r.stderr || "", error: r.error };
 }
 
-function rangeMatches(version, range) {
-  const v = version.split(".");
-  return range.split(".").every((p, i) => p === "x" || p === "*" || p === v[i]);
+/** The supported line is the major.minor of the lock range; `x` / `*` parts stay open. Compared numerically: 0 = on the line, -1 = older, 1 = newer minor, 2 = other (newer) major. */
+function compareToLine(version, range) {
+  const v = version.split(".").map(Number);
+  const r = range.split(".");
+  const num = (i) => (r[i] === undefined || r[i] === "x" || r[i] === "*" ? null : Number(r[i]));
+  const major = num(0);
+  const minor = num(1);
+  if (major !== null && v[0] !== major) return v[0] < major ? -1 : 2;
+  if (minor !== null && v[1] !== minor) return v[1] < minor ? -1 : 1;
+  return 0;
 }
 
 /** `pi --version` may be slow on the first start after an install: 90 s, one retry after a timeout. PI_FOREMAN_PI_VERSION_TIMEOUT_MS (tests) overrides the 90 s. */
@@ -690,8 +713,14 @@ function checkPi(pi, lock, agentDir, cwd) {
   if (r.error) throw new Fatal(`Could not run pi: ${r.error.message}. Install Pi (npm install -g ${lock.pi.name}@${lock.pi.version}) or fix PATH.`);
   const m = /(\d+\.\d+\.\d+)/.exec(`${r.stdout}\n${r.stderr}`);
   if (r.code !== 0 || !m) throw new Fatal(`\`pi --version\` gave no usable answer (exit ${r.code}).`);
-  if (!rangeMatches(m[1], lock.pi.range)) {
-    throw new Fatal(`Pi ${m[1]} is outside the supported range ${lock.pi.range}. Install ${lock.pi.name}@${lock.pi.version} (pinned) and re-run.`);
+  const where = `${pi.source} (several Pis installed? check \`${WIN ? "where pi" : "which -a pi"}\`)`;
+  const cmp = compareToLine(m[1], lock.pi.range);
+  if (cmp !== 0) {
+    if (cmp === 1) {
+      say(`Warning: Pi ${m[1]} is newer than the supported line ${lock.pi.range}; continuing. A Pi change can break a feature at runtime. Please report problems. Pi found: ${where}.`);
+    } else {
+      throw new Fatal(`Pi ${m[1]} is outside the supported range ${lock.pi.range}${cmp === 2 ? " (a different major version)" : " (too old)"}. Pi found: ${where}. Install ${lock.pi.name}@${lock.pi.version} (pinned) and re-run.`);
+    }
   }
   return m[1];
 }
@@ -1296,7 +1325,7 @@ async function main(argv) {
 
   const pi = piCommand();
   const piVersion = checkPi(pi, lock, agentDir, projectDir);
-  say(`  node ${process.versions.node}, pi ${piVersion} (supported ${lock.pi.range})`);
+  say(`  node ${process.versions.node}, pi ${piVersion} (supported ${lock.pi.range}, newer minor warns), ${pi.source}`);
 
   const settingsText = readText(settingsFile);
   const settings = parseJsonObject(settingsText, settingsFile) ?? {};
