@@ -105,7 +105,7 @@ test("the watchdog backstop of a prs poll posts the error notice too", async () 
   await Promise.all(r.tasks.splice(0).map((t) => t(r.cx)));
   assert.equal(world.notices.length, 1);
   assert.equal(world.notices[0].level, "error");
-  assert.equal(m.busy.has("prs:local"), false);
+  assert.equal(m.busy.has("prs:local"), true, "the exec never settled: its key stays busy, no second poll is issued");
 });
 
 test("a rejected radar exec renders the existing error state: no hang, no throw", async () => {
