@@ -39,6 +39,8 @@ test("a pi that does not answer `--version` in time gives a timeout message afte
   assert.match(r.out, /pi did not answer `pi --version` within 0\.3 s/);
   assert.match(r.out, /run `pi --version` once, then rerun setup/);
   assert.doesNotMatch(r.out, /Install Pi|fix PATH/);
+  assert.ok(r.out.includes(`${SLEEPY_PI} (from PI_FOREMAN_PI_BIN)`), r.out);
+  assert.match(r.out, /which -a pi|where pi/);
   assert.equal(fs.readFileSync(env.log, "utf8").trim().split("\n").length, 2);
 });
 
@@ -50,4 +52,14 @@ test("a pi missing from PATH keeps the install hint", { skip: process.platform =
   assert.notEqual(r.code, 0, r.out);
   assert.match(r.out, /Could not run pi: .*ENOENT.*Install Pi/s);
   assert.doesNotMatch(r.out, /did not answer/);
+});
+
+test("an empty PATH entry is named as the project directory, where pi is spawned", { skip: process.platform === "win32" }, () => {
+  const env = fresh();
+  const empty = path.join(env.base, "empty");
+  fs.mkdirSync(empty);
+  fs.writeFileSync(path.join(env.cwd, "pi"), "#!/bin/sh\necho 0.1.0\n", { mode: 0o755 });
+  const r = setup(env, { PI_FOREMAN_PI_BIN: "", PATH: `:${empty}` });
+  assert.notEqual(r.code, 0, r.out);
+  assert.ok(r.out.includes(`Pi found: ${path.join(env.cwd, "pi")}`), r.out);
 });

@@ -351,6 +351,57 @@ test("Pi outside 1.8.x is refused and nothing is written", () => {
   assert.deepEqual(installs(env), []);
 });
 
+test("Pi on an older minor (1.7.0) stops, names the PI_FOREMAN_PI_BIN path and writes nothing", () => {
+  const env = fresh();
+  seed(env);
+  const before = snapshot(env.base);
+  const r = run(env, [], { FAKE_PI_VERSION: "1.7.0" });
+  assert.notEqual(r.code, 0);
+  assert.match(r.out, /Pi 1\.7\.0 is outside the supported range 1\.8\.x/);
+  assert.ok(r.out.includes(FAKE_PI) && r.out.includes("PI_FOREMAN_PI_BIN"), r.out);
+  assert.match(r.out, /which -a pi|where pi/);
+  assert.deepEqual(snapshot(env.base), before);
+});
+
+test("Pi on a new major (2.0.0) stops and writes nothing", () => {
+  const env = fresh();
+  seed(env);
+  const before = snapshot(env.base);
+  const r = run(env, [], { FAKE_PI_VERSION: "2.0.0" });
+  assert.notEqual(r.code, 0);
+  assert.match(r.out, /Pi 2\.0\.0 is outside the supported range/);
+  assert.match(r.out, /pi-coding-agent@1\.8\.0 \(pinned\)/);
+  assert.deepEqual(snapshot(env.base), before);
+});
+
+for (const v of ["1.9.0", "1.12.0"]) {
+  test(`Pi on a newer minor (${v}) warns and setup completes`, () => {
+    const env = fresh();
+    const r = run(env, [], { FAKE_PI_VERSION: v });
+    assert.equal(r.code, 0, r.out);
+    assert.ok(r.out.includes(`Warning: Pi ${v} is newer than the supported line 1.8.x`), r.out);
+    assert.match(r.out, /break a feature at runtime/);
+    assert.match(r.out, /report problems/);
+    assert.ok(r.out.includes(FAKE_PI), r.out);
+  });
+}
+
+test("with PI_FOREMAN_PI_BIN unset the message names the pi found first on PATH", { skip: process.platform === "win32" }, () => {
+  const env = fresh();
+  const bin = path.join(env.base, "fakebin");
+  fs.mkdirSync(bin, { recursive: true });
+  const pi = path.join(bin, "pi");
+  fs.writeFileSync(pi, `#!/bin/sh\necho 1.7.0\n`, { mode: 0o755 });
+  const r = spawnSync(process.execPath, [SETUP, "--no-addons", "--agent-dir", env.agentDir], {
+    cwd: env.cwd,
+    encoding: "utf8",
+    env: { ...process.env, PI_FOREMAN_PI_BIN: "", PATH: `${bin}${path.delimiter}${process.env.PATH}`, PI_CODING_AGENT_DIR: env.agentDir },
+  });
+  const out = `${r.stdout}${r.stderr}`;
+  assert.notEqual(r.status, 0);
+  assert.ok(out.includes(pi), out);
+});
+
 test("overlay needs an exact version", () => {
   const env = fresh();
   for (const bad of ["npm:@org/overlay", "npm:@org/overlay@^1.0.0", "npm:@org/overlay@latest", "@org/overlay@1.0.0"]) {
@@ -1603,4 +1654,16 @@ test("compaction: a models.json models entry with a contextWindow sets the windo
   assert.equal(bad.code, 0, bad.out);
   assert.equal(bad.out.match(/models\.json/g).length, 1, bad.out);
   assert.equal(overrides(readSettings(env))["anthropic/claude-opus-5-5"].reserveTokens, 850000);
+});
+
+test("a Pi that prints no version stops and names the PI_FOREMAN_PI_BIN path and the which hint", () => {
+  const env = fresh();
+  seed(env);
+  const before = snapshot(env.base);
+  const r = run(env, [], { FAKE_PI_VERSION: "garbage" });
+  assert.notEqual(r.code, 0);
+  assert.match(r.out, /gave no usable answer/);
+  assert.ok(r.out.includes(FAKE_PI) && r.out.includes("PI_FOREMAN_PI_BIN"), r.out);
+  assert.match(r.out, /which -a pi|where pi/);
+  assert.deepEqual(snapshot(env.base), before);
 });
