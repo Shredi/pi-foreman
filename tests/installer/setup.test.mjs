@@ -379,7 +379,7 @@ for (const v of ["1.9.0", "1.12.0"]) {
     const env = fresh();
     const r = run(env, [], { FAKE_PI_VERSION: v });
     assert.equal(r.code, 0, r.out);
-    assert.match(r.out, new RegExp(`Warning: Pi ${v.replace(/\./g, "\\.")} is newer than the supported line 1\\.8\\.x`));
+    assert.ok(r.out.includes(`Warning: Pi ${v} is newer than the supported line 1.8.x`), r.out);
     assert.match(r.out, /break a feature at runtime/);
     assert.match(r.out, /report problems/);
     assert.ok(r.out.includes(FAKE_PI), r.out);
