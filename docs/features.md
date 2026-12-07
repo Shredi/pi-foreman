@@ -80,7 +80,6 @@ State is the fresh-install state with the package defaults: `on`, `off` (a switc
 | [git-tools](#git-tools) | tools | toggle, relaxes safety | off | Structured, capped git read tools (git_status, git_log, git_diff_stat, git_branch_state) for the foreman and for children with bash; the checked move, copy and worktree-remove tools count as pack members in the trace. | `{"tools": {"git": true}}` | [tools](tools.md#git-tool-pack) |
 | [pr-ops](#pr-ops) | tools | toggle | on | Host-neutral pull request tools (pr_create, pr_attach, pr_status, pr_checks, pr_comments, pr_watch, pr_unwatch, plus the GitHub-only pr_follow, which needs radar.openPrs): the foreman opens a PR after a reviewer PASS (and can attach reviewed still images to it) and a persistent watch wakes it on each failed check, CI result, comment, review, conflict and merge until the PR is merged or closed. A watch gets its news from the PR tracker (herdr-app, or `foreman prs poll`), never from its own GitHub calls. Pi shows no PR list; the herdr-app mod is the only PR display. | `{"tools": {"pr": true}}` | [tools](tools.md#pr-tools) |
 | [pr-sources](#pr-sources) | tools |  | opt-in | Lets the PR tracker run programs you configure per open PR to learn checks and comments GitHub does not have (an internal CI, a review bot), and lets ordered wake rules pick which watch events wake the session; source output is untrusted data and both settings are read from user or overlay config only. | `{"tools": {"prSources": {"ci": {"command": "ci-status --repo {repo} --pr {number} --sha {head}"}}}}` | [tools](tools.md#sources) |
-| [sidebar-status](#sidebar-status) | ui |  | opt-in | Runs a command you configure on an interval and shows its JSON items (label and state) as extra dots on the Herdr sidebar; the items are display data only, the program must lie outside the workspace, and the setting is read from user or overlay config only. | `{"sidebar": {"statusCommand": "/path/to/your-status-program", "statusSeconds": 60}}` | [herdr](herdr.md#external-status) |
 | [sidebar-strip](#sidebar-strip) | ui |  | on | Shows CPU, memory, the load guard's level, disk free space and usage rows (the Claude week and 5-hour windows from reply headers, plus rows from usage scripts you configure) in a strip at the top of the herdr-app Agents view; the numbers come from the computer Pi runs on and the whole block is read from user or overlay config only. | on by default | [herdr](herdr.md#status-strip) |
 | [sidebar-watch](#sidebar-watch) | ui |  | opt-in | A bell right of Plan in the herdr-app Agents view opens a floating window with failing CI jobs (from scripts you configure under sidebar.watch.sources, user or overlay config only), bot PRs and your open PRs; the bell counts the items new since the window was last opened. Rows new or changed since the last open get a new/changed badge with a reason; sources with kind issues list GitHub issues (or any tracker) in an Issues section; Open PRs leaves out PRs a session row already shows. | `{"sidebar": {"watch": {"sources": {"github-ci": {"command": "node /path/to/examples/watch-sources/github-failed-runs.mjs --repo example-org/widgets"}}}}}` | [herdr](herdr.md#watch-window) |
 | [children-may-push](#children-may-push) | safety |  | on | The setting has no effect: a builder from a single launch pushes its own branch like the main session, every other child never pushes, and no child opens or merges PRs. | on by default | [safety](safety.md#what-the-gate-floors-cover) |
@@ -582,17 +581,6 @@ Switch: `tools.prSources` is non-empty.
 | `tools.prSources.<x>.gates` | unset | not in project/session (PR sources run programs: user or overlay config only) |
 | `tools.prWake` | `[]` | not in project/session (the wake rules for PR watches come from the user or overlay config) |
 
-### sidebar-status
-
-**External sidebar status.** Runs a command you configure on an interval and shows its JSON items (label and state) as extra dots on the Herdr sidebar; the items are display data only, the program must lie outside the workspace, and the setting is read from user or overlay config only.
-
-Switch: `sidebar.statusCommand` is non-empty.
-
-| Key | Default | Layer |
-|---|---|---|
-| `sidebar.statusCommand` | unset | not in project/session (the sidebar status command runs a program: user or overlay config only) |
-| `sidebar.statusSeconds` | `60` | not in project/session (the sidebar status interval comes from the user or overlay config) |
-
 ### sidebar-strip
 
 **Status strip.** Shows CPU, memory, the load guard's level, disk free space and usage rows (the Claude week and 5-hour windows from reply headers, plus rows from usage scripts you configure) in a strip at the top of the herdr-app Agents view; the numbers come from the computer Pi runs on and the whole block is read from user or overlay config only.
@@ -855,7 +843,6 @@ No config key.
 | `footer.cacheBar` | `true` | any layer |
 | `footer.style` | `"foreman"` | any layer |
 | `ui.symbols` | `"unicode"` | any layer |
-| `ui.spinner` | `true` | any layer |
 
 ### dialogs-cli
 
@@ -1105,8 +1092,6 @@ Keys the project and session layers may not set (`IGNORED_KEYS`; `*` = any entry
 | `tools.prWake` | the wake rules for PR watches come from the user or overlay config |
 | `tools.prPhases` | the PR phase rules (and the merge label the harness writes to the PR host) come from the user or overlay config |
 | `skills.visible` | it hides every other skill: user or overlay config only |
-| `sidebar.statusCommand` | the sidebar status command runs a program: user or overlay config only |
-| `sidebar.statusSeconds` | the sidebar status interval comes from the user or overlay config |
 | `pages.server.port` | the page server's port comes from the user or overlay config |
 | `pages.server.bind` | the page server's bind address comes from the user or overlay config |
 | `pages.server.baseUrl` | the base URL of served page links comes from the user or overlay config |

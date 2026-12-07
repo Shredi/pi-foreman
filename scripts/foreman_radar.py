@@ -941,7 +941,7 @@ def build(data, now):
             dn, label = x.get("n"), x.get("label")
             if not (dn is None or (isinstance(dn, int) and not isinstance(dn, bool))):
                 continue
-            if x.get("state") not in ("fail", "run", "ok", "none") or x.get("src") not in ("pr", "ext"):
+            if x.get("state") not in ("fail", "run", "ok", "none") or x.get("src") != "pr":
                 continue
             if not isinstance(label, str) or not label:
                 continue

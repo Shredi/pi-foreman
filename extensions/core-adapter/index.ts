@@ -132,7 +132,6 @@ import { parseWakeRules } from "./prwake.ts";
 import { PrHost, branchOf, isTrackedKey, resolveGithubHosts } from "./prhost.ts";
 import { PushNotice } from "./pushnotice.ts";
 import { Where, originRepo } from "./where.ts";
-import { ExtStatus } from "./extstatus.ts";
 import { ClaudeUsageHook, StripSampler } from "./strip.ts";
 import { registerSafeOps, runSafeOp } from "./safeops.ts";
 import { defaultSpawner } from "./spawn.ts";
@@ -186,7 +185,6 @@ import { pageLinks } from "./pagelinks.ts";
 import { cleanDialogText, shapedConfirm, shapedSelect } from "./ownerdialog.ts";
 import type { DialogSpec } from "./ownerdialog.ts";
 import { OpenPrsRefresher, ReloadingConfig, realGh } from "./openprs.ts";
-import { installSidebarLive } from "./sidebarlive.ts";
 import { CompactionGate } from "./compaction.ts";
 import { runtimePoint } from "./compaction-point.mjs";
 import { resolveCachePolicy, resolveWarmPolicy } from "./cachepolicy.ts";
@@ -422,8 +420,6 @@ interface Session {
   prHost: PrHost;
   /** Foreman only: the pushed branches and their close-time notice (pushnotice.ts). */
   pushNotice: PushNotice;
-  /** Foreman only: the external status hook (extstatus.ts); feeds the live file's `dots`. */
-  extStatus: ExtStatus;
   /** Project Claude Code config snapshot, checked before claude-bridge prompts (claudedrift.ts). */
   claudeCfg: ClaudeConfigWatch;
   /** Usage log (usage.ts): file and the fields every line of this session carries. */
@@ -989,7 +985,6 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   let bgTrace: (rec: Record<string, unknown>) => void = () => undefined;
   installBgRecords(pi, { platform: deps.platform ?? process.platform, trace: (r) => bgTrace(r) }); // hc records for the add-on's background tasks (bgrecords.ts)
   const herdrMeta = installHerdrMeta(pi); // group tag (herdrmeta.ts), started at the end of session_start
-  const sidebarLive = installSidebarLive(pi); // session-owned Herdr sidebar row (sidebarlive.ts), same place
   const askFlag = new AskFlag(); // /foreman flag-ask (askflag.ts): the last ask the owner answered
   const radarTouch = (s: Session | undefined, _ctx: ExtensionContext): void => {
     if (!s) return;
@@ -1237,22 +1232,6 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           }
         },
       }),
-      extStatus: new ExtStatus({
-        enabled: () => !s.isChild && s.live !== null,
-        command: () => {
-          const c = get(s.config.config, "sidebar.statusCommand");
-          return typeof c === "string" && c.trim() ? c : null;
-        },
-        intervalMs: () => (typeof get(s.config.config, "sidebar.statusSeconds") === "number" ? Math.min(3600, Math.max(10, get(s.config.config, "sidebar.statusSeconds") as number)) : 60) * 1000,
-        workspace: () => workspaceOf(s.cwd).root,
-        cwd: () => s.cwd,
-        sessionId: () => s.id,
-        branch: () => branchOf(s.cwd),
-        env: process.env,
-        platform,
-        trace: (r) => s.trace?.emit(r),
-        changed: () => s.live?.touch(),
-      }),
       claudeCfg: new ClaudeConfigWatch(),
       trace: ((t) => openTrace({ enabled: t.enabled, dir: get(config.config, "trace.dir"), stateDir: markerDir, sessionId: t.id, base: t.base }))(sessionTrace(get(config.config, "trace.enabled"), get(config.config, "retro.enabled"), ctx.mode, id, b)),
       usage: { file: usageFile(agentDir, foremanSession), line },
@@ -1431,7 +1410,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         }
       }
       prevHeartbeats.set(id, readLiveRecord(agentDir, id)?.heartbeatMs ?? null); // before the start below overwrites the record
-      s.live = LiveState.start({ agentDir, sessionId: id, cwd, mode: ctx.mode, env: process.env, harness: harnessOnce(), endedBy: signalEnded, taskEnded: taskEndedCheck() }, () => s.childRuns.views(), () => usageFooter.totalsOf(id), () => { const w = waits.active(id); const pw = prWatchWait(sessions.get(id)?.prWatches.list() ?? [], sessions.get(id)?.prWatches.unreviewed() ?? [], sessions.get(id)?.prWatches.reviewLive() ?? []); return pw ? [...w, pw] : w; }, () => { const x = sessions.get(id); if (!x) return null; const p = pressureOf(x); return p.level === "ok" ? null : p; }, () => { const x = sessions.get(id); return x ? x.extStatus.items().map((i) => ({ n: null, state: i.state, label: i.label, src: "ext" as const })) : []; });
+      s.live = LiveState.start({ agentDir, sessionId: id, cwd, mode: ctx.mode, env: process.env, harness: harnessOnce(), endedBy: signalEnded, taskEnded: taskEndedCheck() }, () => s.childRuns.views(), () => usageFooter.totalsOf(id), () => { const w = waits.active(id); const pw = prWatchWait(sessions.get(id)?.prWatches.list() ?? [], sessions.get(id)?.prWatches.unreviewed() ?? [], sessions.get(id)?.prWatches.reviewLive() ?? []); return pw ? [...w, pw] : w; }, () => { const x = sessions.get(id); if (!x) return null; const p = pressureOf(x); return p.level === "ok" ? null : p; });
       if (s.live) {
         const live = s.live;
         s.show = Show.start({ agentDir, sessionId: id, cwd, home: os.homedir(), platform, scratchDir: editModeOfSession(s).scratchDir, handoffDir: (process.env.PI_FOREMAN_HANDOFF_DIR ?? "").trim() || null, trace: (r) => s.trace?.emit(r), onChange: () => live.flush() });
@@ -2937,10 +2916,6 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       });
       childBlocked.start();
     }
-    sidebarLive.start(ctx, { python: pyPath(s), pkgRoot: PKG_ROOT, agentDir: s.agentDir, sessionId: s.id, symbols: get(s.config.config, "ui.symbols"), spinner: get(s.config.config, "ui.spinner") !== false, live: s.live });
-    if (!s.isChild && s.live) {
-      s.extStatus.start();
-    }
     // Host pressure (pressure.ts): the foreman samples on a timer; the launch path only reads the file.
     if (!s.isChild && !s.pressureSampler) {
       s.pressureSampler = new PressureSampler({
@@ -3085,7 +3060,6 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     s.panels.clear();
     s.prWatches.clear();
     s.steward.clear();
-    s.extStatus.clear();
     s.selfWarm.onShutdown();
     // a detached owner script does not outlive its session: killed, recorded as aborted
     if (s.scriptRun) {
@@ -9350,7 +9324,6 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     if (fs.existsSync(markerPath(s.markerDir, s.id))) ok(`session marker in ${s.markerDir}`);
     else fail("session marker missing", `make ${s.markerDir} writable and restart the session.`);
     out.push(`INFO ceremony: ${tierLine(s.ceremony)}`);
-    out.push(`INFO sidebar status: ${s.extStatus.describe()}`);
     out.push(`INFO PR tools: ${s.prPack ? prHostLabel(get(s.config.config, "tools.prHost") ?? "auto", workspaceOf(s.cwd).root, process.env, platform) : "off (tools.pr)"}`);
     if (s.prPack && !s.isChild) {
       out.push(trackerLine(s.config.config, s.agentDir, Date.now()));

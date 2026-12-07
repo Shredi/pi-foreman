@@ -4,7 +4,6 @@ import fs from "node:fs";
 import path from "node:path";
 import { readOwnAddonTasks, readAddonTasks } from "../bg.ts";
 import { LiveState, liveDir } from "../livestate.ts";
-import { writeStampAtomic } from "../sidebarlive.ts";
 import { spinnerFrame, symbolSet } from "../symbols.ts";
 import { trackedTmp } from "./_tmpbase.ts";
 
@@ -81,12 +80,4 @@ test("live file: waits carry no bg field, the pr_watch entry carries prs, tasks 
   l.flush();
   assert.equal("asks" in read(), false, "the own ask.md is not a live field");
   l.stop();
-});
-
-test("stamp: written atomically with the pane id, creating the folder; no temp file is left", () => {
-  const d = tmp();
-  const file = path.join(d, "state", "push", "sid.stamp");
-  writeStampAtomic(file, "w1:p1");
-  assert.equal(fs.readFileSync(file, "utf8"), "w1:p1");
-  assert.deepEqual(fs.readdirSync(path.dirname(file)), ["sid.stamp"]);
 });

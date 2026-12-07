@@ -41,12 +41,12 @@ export interface LiveWait {
   review?: { n: number; repo: string; host: string; head: string; state: "ok" | "wip" | "unreviewed"; noChecks?: boolean }[];
 }
 
-/** One sidebar dot: a tracked PR (`src` pr, `n` its number) or an item of the external status hook (`src` ext, `n` null). */
+/** One sidebar dot: a tracked PR (`src` pr, `n` its number). */
 export interface LiveDot {
   n: number | null;
   state: "fail" | "run" | "ok" | "none";
   label: string;
-  src: "pr" | "ext";
+  src: "pr";
   /** The https PR page URL of a `pr` dot; omitted when unknown or not https. */
   url?: string;
 }
@@ -84,7 +84,7 @@ export interface LiveFile {
   waits: LiveWait[];
   /** This session's running bg_run add-on tasks (no log tails); present only while one runs. */
   tasks?: AddonTask[];
-  /** Sidebar dots (PR states, external status items), at most 14; present only when there are any. */
+  /** Sidebar dots (PR states), at most 14; present only when there are any. */
   dots?: LiveDot[];
   /** `owner/name` of the origin remote and the checked-out branch; each present only when known. The radar and the herdr-app mod join a feed PR to this session by equal repo and head branch. */
   repo?: string;
@@ -356,7 +356,7 @@ export class LiveState {
   private dotList(): LiveDot[] {
     try {
       const states = ["fail", "run", "ok", "none"];
-      return (this.dotsOf?.() ?? []).filter((d) => states.includes(d.state)).slice(0, MAX_DOTS).map((d) => ({ n: d.src === "pr" && Number.isInteger(d.n) ? d.n : null, state: d.state, label: short(String(d.label), 20), src: d.src === "pr" ? "pr" : "ext", ...(d.src === "pr" && typeof d.url === "string" && d.url.length <= 2048 && SAFE_DOT_URL.test(d.url) ? { url: d.url } : {}) }));
+      return (this.dotsOf?.() ?? []).filter((d) => d.src === "pr" && states.includes(d.state)).slice(0, MAX_DOTS).map((d) => ({ n: Number.isInteger(d.n) ? d.n : null, state: d.state, label: short(String(d.label), 20), src: "pr", ...(typeof d.url === "string" && d.url.length <= 2048 && SAFE_DOT_URL.test(d.url) ? { url: d.url } : {}) }));
     } catch {
       return []; // dots are best effort
     }

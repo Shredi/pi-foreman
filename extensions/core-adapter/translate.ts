@@ -174,7 +174,7 @@ export async function translateToolCall(t: TranslateInput): Promise<ToolCallTran
 
 /**
  * Apply a core `updatedInput` to the Pi input in place. Only `bash` takes it: the
- * destructive guard's rewrite is a POSIX `export PATH=...;` prefix that would break a
+ * legacy destructive guard's rewrite (gone now) was a POSIX `export PATH=...;` prefix that would have broken a
  * PowerShell command.
  */
 export function applyUpdatedInput(piTool: string, input: Record<string, unknown>, updated?: Record<string, unknown>): string | undefined {

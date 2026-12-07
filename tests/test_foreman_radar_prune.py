@@ -81,9 +81,9 @@ class PruneOnlyProvablyClosed(unittest.TestCase):
 class PresenceTestsUseTempDirs(unittest.TestCase):
     """Guard: a presence/stale-prune test must not resolve the real agent dir."""
 
-    PY = ["test_foreman_radar.py", "test_foreman_radar_tree.py", "test_herdr_sidebar.py",
-          "test_herdr_cross_workspace.py", "test_foreman_radar_prune.py"]
-    TS = ["livestate", "sidebarlive", "footer", "wait", "bg", "runs"]
+    PY = ["test_foreman_radar.py", "test_foreman_radar_tree.py",
+          "test_foreman_radar_carryover.py", "test_foreman_radar_prune.py"]
+    TS = ["livestate", "footer", "wait", "bg", "runs"]
 
     def test_python_presence_tests_never_resolve_the_real_agent_dir(self):
         bad = re.compile(r"Path\.home\(\)|expanduser|os\.environ\[.PI_CODING_AGENT_DIR|\"\.pi\"|'\.pi'")

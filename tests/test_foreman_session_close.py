@@ -1,5 +1,5 @@
-"""Remote close and the rest of PR 2 (scripts/foreman_session.py, foreman_radar.py, the Herdr sidebar, foreman_config.py):
-the remote `close` verb, `close-remote` over hc, option forwarding, the `cmd_brief` order, the radar and sidebar rows of
+"""Remote close and the rest of PR 2 (scripts/foreman_session.py, foreman_radar.py, foreman_config.py):
+the remote `close` verb, `close-remote` over hc, option forwarding, the `cmd_brief` order, the radar rows of
 remote entries and the `$` anchor of the config validator.
 
 Same fakes as test_foreman_session_remote.py (fake hc, herdr-app and node).
@@ -19,11 +19,9 @@ from unittest import mock
 TESTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(TESTS))
 import test_foreman_session_remote as rt  # noqa: E402  (a module reference: its test classes are not re-collected here)
-import test_herdr_sidebar as ts  # noqa: E402
 
 fsn, fc = rt.fsn, rt.fc
 import foreman_radar as fr  # noqa: E402
-import sidebar  # noqa: E402
 
 PARENT, ADDRESS, OTHER = rt.PARENT, rt.ADDRESS, rt.OTHER
 lines_of = rt.lines_of
@@ -420,33 +418,6 @@ class RadarRemoteTest(unittest.TestCase):
         self.addCleanup(shutil.rmtree, cfg, True)
         self.assertNotIn("pullInterval", fr.load(cfg))
 
-
-class SidebarRemoteTest(unittest.TestCase):
-    def a1(self, entry):
-        roots = [r for r in [build(entry)] if fr.finish(r, NOW, 24.0)]
-        snap = fr.json_doc(roots, NOW, "unicode", fr.load_symbols(), 8)
-        a1 = sidebar.compose(snap, 60, {"fm-top": "w1:p1"})["w1:p1"]["fm_a1"]
-        return (a1 or "").replace(sidebar.BLANK, " ").strip()
-
-    def test_the_child_row_names_machine_and_state(self):
-        text = self.a1(remote_entry(last={"kind": "update", "at": iso(300)}))
-        self.assertIn("demo@alpha \u00b7 starting \u00b7 ", text)
-
-    def test_an_ask_shows_in_the_row(self):
-        self.assertIn("demo@alpha \u00b7 ask \u00b7 ", self.a1(remote_entry(ask={"n": 2, "topic": "t"})))
-
-    def test_closing_closed_and_lost_children_have_no_row(self):
-        for over in ({"status": "closing"}, {"status": "closed"}, {"opened": local_iso(1000)}):
-            self.assertEqual(self.a1(remote_entry(**over)), "", over)
-
-    def test_the_snapshot_node_carries_the_machine(self):
-        node = ts.node("k", "session", "demo@alpha", "working", "working", ts.SYMS["unicode"], age=65)
-        top = ts.node("t", "session", "top", "working", "working", ts.SYMS["unicode"], pane="w1:p1",
-                      children=[dict(node, machine="alpha")])
-        text = sidebar.compose({"roots": [top]}, 60)["w1:p1"]["fm_a1"].replace(sidebar.BLANK, " ").strip()
-        self.assertIn("demo@alpha \u00b7 working \u00b7 1m", text)
-        local = sidebar.compose({"roots": [dict(top, children=[node])]}, 60)["w1:p1"]["fm_a1"].replace(sidebar.BLANK, " ").strip()
-        self.assertNotIn("\u00b7 working", local)
 
 
 if __name__ == "__main__":

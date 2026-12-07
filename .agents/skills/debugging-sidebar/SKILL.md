@@ -1,6 +1,6 @@
 ---
 name: debugging-sidebar
-description: "Debugs what the Herdr sidebar (the herdr-app Agents view or the pane-based plugin) shows against what the data says: a missing row, a count that disagrees with its rows, a wrong state or Needs you. Use when the owner reports a sidebar row, count or state that looks wrong, or after a change to integrations/herdr-app or integrations/herdr. Not for the radar's own logic and not for tests of the model alone."
+description: "Debugs what the herdr-app sidebar (its Agents view) shows against what the data says: a missing row, a count that disagrees with its rows, a wrong state or Needs you. Use when the owner reports a sidebar row, count or state that looks wrong, or after a change to integrations/herdr-app. Not for the radar's own logic and not for tests of the model alone."
 ---
 
 # Debugging the sidebar

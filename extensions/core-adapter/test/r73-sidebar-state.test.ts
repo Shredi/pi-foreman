@@ -3,79 +3,15 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { LiveState, presenceState, type PresenceName } from "../livestate.ts";
-import { SidebarLive, type SidebarDeps, type Tokens } from "../sidebarlive.ts";
 import { symbolSet } from "../symbols.ts";
 import { countChildren } from "../herdrmeta.ts";
 import type { Registry } from "../session.ts";
 import { trackedTmp } from "./_tmpbase.ts";
 
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-async function waitFor(pred: () => boolean, ms = 5_000): Promise<boolean> {
-  for (let waited = 0; waited < ms; waited += 5) {
-    if (pred()) return true;
-    await sleep(5);
-  }
-  return pred();
-}
 const tmp = () => trackedTmp("r73-");
 const base = { done: false, owner: false, turn: false, children: false, externalWaits: false };
 const run = { launchId: "L", role: "builder", rung: "model" as const, model: null, state: "working" as const, tokensIn: 0, tokensOut: 0, cost: 0, startedAt: 0, endedAt: null as number | null };
 const wait = { id: "w1", kind: "timer", note: "n", ageSeconds: 1, leftSeconds: 60 };
-
-const withTpl = JSON.stringify({ tokens: { fm_hd: "static job", fm_meta: "$1" }, fm_hd_tpl: "{spin} job", stamp: "/s/push/sid.stamp", pane: "w1:p1" });
-const noTpl = JSON.stringify({ tokens: { fm_hd: "static job", fm_meta: "$1" }, fm_hd_tpl: null, stamp: "/s/push/sid.stamp", pane: "w1:p1" });
-
-function rig(out: { json: string }) {
-  const reports: Tokens[] = [];
-  const d: SidebarDeps = {
-    pane: "w1:p1",
-    sessionId: "sid",
-    agentDir: "/a",
-    symbols: "unicode",
-    push: (_args, done) => setTimeout(() => done(out.json), 1),
-    report: async (tokens) => {
-      reports.push(tokens);
-    },
-    writeStamp: () => {},
-    flush: () => {},
-    finish: () => {},
-    gapMs: 0,
-    refreshMs: 100_000,
-    tickMs: 10,
-    frames: ["a", "b"],
-  };
-  return { s: new SidebarLive(d), reports };
-}
-
-test("the ticker follows the push: it ticks while the template is pushed and stops when the push carries none", async () => {
-  const out = { json: withTpl };
-  const { s, reports } = rig(out);
-  s.request();
-  const ticks = () => reports.filter((r) => Object.keys(r).join() === "fm_hd").length;
-  await waitFor(() => ticks() >= 2);
-  assert.ok(ticks() >= 2, "template pushed: ticking");
-  out.json = noTpl;
-  s.request();
-  await waitFor(() => reports.length > 0 && reports[reports.length - 1].fm_hd === "static job");
-  const n = reports.length;
-  await sleep(100); // ten tick periods of 10 ms: a still-running ticker would report again
-  assert.equal(reports.length, n, "no template: no tick");
-  s.stop();
-});
-
-test("no frozen spinner frame: when the ticking stops the static fm_hd is sent again", async () => {
-  const out = { json: withTpl };
-  const { s, reports } = rig(out);
-  s.request();
-  await waitFor(() => reports.some((r) => /^[ab] job$/.test(String(r.fm_hd))));
-  assert.ok(reports.some((r) => /^[ab] job$/.test(String(r.fm_hd))), "a frame was shown");
-  out.json = noTpl;
-  s.request();
-  await waitFor(() => reports.length > 0 && reports[reports.length - 1].fm_hd === "static job");
-  const last = reports[reports.length - 1];
-  assert.equal(last.fm_hd, "static job", "the last report carries the static header, not a frame");
-  s.stop();
-});
 
 test("presenceState: needs-you (an own blocker or an open ask) beats the spinner states, done beats it", () => {
   const p = (i: Partial<typeof base> & { asks?: boolean }): PresenceName => presenceState({ ...base, ...i });

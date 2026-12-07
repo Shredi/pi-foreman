@@ -1,8 +1,11 @@
 bench/harbor_agent.py
 bench/wait_session.py
-design/probes/guard_latency.py
+core/scripts/ledger.py
+core/scripts/ledger_bind.py
+core/scripts/ledger_guard_spawn.py
+core/scripts/ledger_guard_stop.py
+core/scripts/ledger_guard_write.py
 design/probes/remote_hc_probe.py
-integrations/herdr/pi-foreman-sidebar/sidebar.py
 scripts/foreman_bench.py
 scripts/foreman_close.py
 scripts/foreman_config.py
@@ -21,7 +24,6 @@ scripts/foreman_worktree_setup.py
 scripts/make_banner.py
 scripts/parity_hook.py
 scripts/pr_ops.py
-scripts/pull_core.py
 scripts/review_log_stats.py
 scripts/safe_ops.py
 scripts/shell_write_guard.py

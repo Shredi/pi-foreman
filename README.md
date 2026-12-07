@@ -132,7 +132,7 @@ curl -fsSL https://releases.herdr.dev/app/install.sh | sh    # Linux and macOS (
 irm https://releases.herdr.dev/app/install.ps1 | iex         # Windows (PowerShell)
 ```
 
-The installers download and run a script, and they also install [herdr-core](https://github.com/herdrdev/herdr-core) (the `hc` command) when it is missing. pi-foreman needs app 0.1.13 with core 0.1.18 or later. The sidebar is a mod that you copy once. The steps are in [docs/herdr.md](docs/herdr.md#herdr-app-and-herdr-core), and `foreman setup --mods` updates it later. The integration is experimental. The older Herdr terminal UI still works ([docs/herdr.md](docs/herdr.md#install)).
+The installers download and run a script, and they also install [herdr-core](https://github.com/herdrdev/herdr-core) (the `hc` command) when it is missing. pi-foreman needs app 0.1.13 with core 0.1.18 or later. The sidebar is a mod that you copy once. The steps are in [docs/herdr.md](docs/herdr.md#herdr-app-and-herdr-core), and `foreman setup --mods` updates it later. The integration is experimental. The older Herdr terminal UI still works for pane status and blocked state, without a pi-foreman sidebar ([docs/sessions.md](docs/sessions.md#herdr)).
 
 ## Recommended settings
 
@@ -165,7 +165,7 @@ Use the lifetime your provider documents instead of `600`. Details: [docs/cache.
 
 - Ready label: mark a pull request that passed review and checks with a label for you to look at, `tools.prReadyLabel` ([docs/tools.md](docs/tools.md#ready-label)).
 - High-stakes reviewer: a reviewer launch on risky work can use its own model ([docs/review.md](docs/review.md#high-stakes)).
-- Sidebar app: session status in the Herdr sidebar ([docs/herdr.md](docs/herdr.md#install)).
+- Sidebar app: session status in the Herdr sidebar ([docs/herdr.md](docs/herdr.md#herdr-app-and-herdr-core)).
 - Remote child sessions (experimental): open a child session on another machine ([docs/sessions.md](docs/sessions.md#remote-child-sessions)).
 
 ## Permissions
@@ -183,7 +183,7 @@ A tool call that no floor, built-in allow or judge-first entry names goes to the
 | [docs/ceremony.md](docs/ceremony.md) | Tiers, review and finish gates, planning, budgets |
 | [docs/safety.md](docs/safety.md) | Shell-write guard, what the gate floors cover for git, the PR gate, the tool gate, known limits |
 | [docs/sessions.md](docs/sessions.md) | `/sync`, `/retro`, `/foreman close`, `/foreman session`, intercom, Herdr |
-| [docs/herdr.md](docs/herdr.md) | The Herdr sidebar and herdr-app |
+| [docs/herdr.md](docs/herdr.md) | The herdr-app view, Agents view, symbols, status strip and plan panel |
 | [docs/recording.md](docs/recording.md) | The parity recorder (temporary, for the TypeScript move) |
 | [docs/bench.md](docs/bench.md) | Measuring the harness (bench) |
 | [docs/overlays.md](docs/overlays.md) | Private and organisation overlays |

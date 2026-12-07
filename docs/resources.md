@@ -55,7 +55,6 @@ A launch deferred at `critical` can start anyway when the owner says Yes in a di
 - `foreman doctor` / `/foreman doctor`: `INFO pressure: <level> (<reasons or none>) load5/core=<x> load1/core=<y> freeMem=<n>MB freeDisk=<n>GB`
   from a fresh sample; unknown fields print `unknown`. It never fails on a missing probe.
 - `/foreman status`: `pressure: <level> (<reasons>) sampled <age>s ago`, the open waits count and the ceremony tier.
-- Herdr sidebar: the cost row gets ` ⚠ <reasons>` only when the level is not `ok` (the presence file carries a `pressure` field then).
 - Retro: `pressure: deferred N, narrowed M` from the trace events below. The line is omitted when both are 0.
 
 ## Trace events

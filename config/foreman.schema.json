@@ -373,7 +373,7 @@
     "radar": {
       "type": "object",
       "additionalProperties": false,
-      "properties": { "doneTtlMinutes": { "type": "number", "minimum": 0, "description": "Minutes after which radar hides a finished session and deletes its presence file. A presence file that a pane note (state/panes) names is kept while its last activity is within 14 days, so a crash restart can read it." }, "recentRunSeconds": { "type": "integer", "minimum": 0, "description": "Seconds a finished subagent run stays on the Herdr sidebar's children line (as done glyph + role) before it joins the done count." },
+      "properties": { "doneTtlMinutes": { "type": "number", "minimum": 0, "description": "Minutes after which radar hides a finished session and deletes its presence file. A presence file that a pane note (state/panes) names is kept while its last activity is within 14 days, so a crash restart can read it." }, "recentRunSeconds": { "type": "integer", "minimum": 0, "description": "Seconds a finished subagent run stays visible in the radar's run list (the herdr-app sidebar shows it as a done glyph + role) before it joins the done count." },
         "openPrs": {
           "type": "object",
           "additionalProperties": false,
@@ -449,8 +449,6 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "statusCommand": { "type": "string", "minLength": 1, "description": "External status hook for the Herdr sidebar: one command line, split like a POSIX shell, no shell runs. It must print a JSON array of {label, state} objects (state fail, run, ok or none) and exit 0; the items show as extra dots (display data only, never sent to the model). The program must lie outside the workspace. Unset = off. User or overlay config only (the whole sidebar block)." },
-        "statusSeconds": { "type": "integer", "minimum": 10, "maximum": 3600, "description": "Seconds between two runs of sidebar.statusCommand (default 60). User or overlay config only." },
         "strip": {
           "type": "object",
           "additionalProperties": false,
@@ -507,7 +505,7 @@
     "ui": {
       "type": "object",
       "additionalProperties": false,
-      "properties": { "symbols": { "type": "string", "enum": ["unicode", "emoji", "nerd", "ascii"], "description": "Glyph set for the radar and the Herdr sidebar: unicode (default, broadest support), emoji, nerd (Nerd Font icons) or ascii." }, "spinner": { "type": "boolean", "description": "Animate the working glyph in the radar and the Herdr sidebar (Pi's braille frames, 250 ms steps). false shows static glyphs everywhere; absent or true animates." } }
+      "properties": { "symbols": { "type": "string", "enum": ["unicode", "emoji", "nerd", "ascii"], "description": "Glyph set for the radar and the herdr-app sidebar: unicode (default, broadest support), emoji, nerd (Nerd Font icons) or ascii." } }
     },
     "herdr": {
       "type": "object",

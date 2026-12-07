@@ -168,7 +168,7 @@ def _bind(data):
     # A subagent shares the chair's session_id, so its ledger Edit would
     # bind the CHAIR. Its payloads carry agent_id (+ agent_type); the
     # chair's never do (live probe, Claude Code 2.1.288, PreToolUse and
-    # PostToolUse alike — same discriminator as chair_read_guard.py).
+    # PostToolUse alike — the discriminator the removed chair read guard used).
     if data.get("agent_id"):
         return
     session_id = data.get("session_id")
@@ -230,8 +230,8 @@ def _bind(data):
         marker = {"started": round(time.time(), 3)}
     marker["ledger"] = real
 
-    # Atomic replace: same pattern as inject_instructions.py's marker
-    # rewrite — a crash mid-write must never leave a truncated marker.
+    # Atomic replace: tmp file + os.replace, so
+    # a crash mid-write must never leave a truncated marker.
     tmp = f"{cache}.{os.getpid()}.tmp.json"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(marker, f)

@@ -1241,7 +1241,7 @@ function removerInString(text: string): boolean {
 }
 
 /**
- * The judge-first label "delete with unknown target" (plan T2, from destructive_guard.py), read from the parsed line only: a recursive remover whose operand is
+ * The judge-first label "delete with unknown target" (plan T2, ported from the removed legacy destructive guard), read from the parsed line only: a recursive remover whose operand is
  * unresolved (a variable, a substitution, an empty word), whose glob has no readable prefix or whose cwd is unresolved (a `cd` into a variable) or that runs
  * under `xargs` or `find -exec`; a command word that is a variable with a recursive flag behind it; `git clean` with a variable operand; and, for a line read
  * through the PowerShell units, any recursive delete word (the harness cannot read where it deletes), `-EncodedCommand` and `iex` of a computed string.

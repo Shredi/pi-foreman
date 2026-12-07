@@ -367,7 +367,7 @@ There is no interval key: a source runs once per tracked open PR per tracker pol
 
 #### Command rules
 
-- The line is split once; the first word is the program. It is found on `PATH` or by an absolute path. `.cmd` and `.bat` files are refused, as for `sidebar.statusCommand`; on Windows use an `.exe` or `python script.py`. A program under the agent state dir (`<agent dir>/pi-foreman/state`) is refused. A program that is not found or not allowed is a source error `program_missing`.
+- The line is split once; the first word is the program. It is found on `PATH` or by an absolute path. `.cmd` and `.bat` files are refused, as for every program the harness runs without a shell; on Windows use an `.exe` or `python script.py`. A program under the agent state dir (`<agent dir>/pi-foreman/state`) is refused. A program that is not found or not allowed is a source error `program_missing`.
 - There is no shell: no pipes, redirects, globbing or variable expansion. The placeholders `{host}`, `{repo}` (`owner/name`), `{number}`, `{head}` (the head commit) and `{base}` (the base branch) are replaced only when they are a whole argument (`--sha {head}`, not `--sha={head}`).
 - The program gets the inherited environment plus `PI_FOREMAN_PR_HOST`, `PI_FOREMAN_PR_REPO`, `PI_FOREMAN_PR_NUMBER` and `PI_FOREMAN_PR_HEAD`. Its working directory is the agent state dir, not a checkout.
 - It must exit 0 and print the JSON object below on stdout. Stderr is read only for an error line.
