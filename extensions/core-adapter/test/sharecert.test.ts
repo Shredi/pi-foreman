@@ -120,7 +120,7 @@ test("certCoversHost: names in the SAN yes, others no, garbage no", () => {
 
 test("a non-ASCII host name is written to the DNS SAN as punycode; a name with no ASCII form is refused", () => {
   const c = ensureShareCert({ stateDir, host: "Plän-Box.example", now: () => Date.now() });
-  assert.ok(c.names.includes("xn--pln-box-d2a.example") || c.names.some((n) => n.startsWith("xn--")));
+  assert.ok(c.names.includes("xn--pln-box-6wa.example"));
   assert.ok(!c.names.some((n) => /[^\x00-\x7f]/.test(n)));
   assert.ok(new X509Certificate(c.certPem).subjectAltName!.includes("DNS:xn--"));
   assert.ok(certCoversHost(c.certPem, "plän-box.example"));
