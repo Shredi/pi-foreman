@@ -131,9 +131,11 @@ describe("privacy rewrite: names", () => {
   });
   test("whole names only: the same letters inside another word are untouched", () => {
     const r = posixRecord({ stdout: "alice_t | malice_t alice_tx _alice_t alice_t-x 1alice_t | /alice_t/ (alice_t) alice_t.\n" });
-    const w = ok(rewriteRecord(r, ctx()));
+    // the whole-name rule leaves the longer words alone; the safety net then drops the record
+    assert.deepEqual(rewriteRecord(r, ctx()), { ok: false, reason: "private-residue" });
+    const w = ok(rewriteRecord(posixRecord({ stdout: "alice_t | /alice_t/ (alice_t) alice_t.\n" }), ctx()));
     const u = pseudonym(KEY, "user", "alice_t");
-    assert.equal(w.stdout, `${u} | malice_t alice_tx _alice_t alice_t-x 1alice_t | /${u}/ (${u}) ${u}.\n`);
+    assert.equal(w.stdout, `${u} | /${u}/ (${u}) ${u}.\n`);
   });
   test("a private name shorter than 3 characters that occurs refuses (it is never guessed)", () => {
     const r = posixRecord({ stdout: "hello al\n" });

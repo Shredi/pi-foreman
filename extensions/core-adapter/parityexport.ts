@@ -62,7 +62,7 @@ export interface RewriteContext {
   hostname: string;
 }
 
-export type Rewritten = { ok: true; record: ParityRecord } | { ok: false; reason: "short-name"; kind: Kind };
+export type Rewritten = { ok: true; record: ParityRecord } | { ok: false; reason: "short-name"; kind: Kind } | { ok: false; reason: "private-residue" };
 
 export const pseudonym = (key: Buffer, kind: Kind, original: string): string => {
   const h = createHmac("sha256", key).update(original, "utf8").digest("hex").slice(0, 6);
@@ -149,6 +149,22 @@ function sessionPairs(r: ParityRecord): { form: string; repl: string }[] {
   return out.sort((a, b) => b.form.length - a.form.length);
 }
 
+/** A folder directly below `<agent dir>/sessions/` (`--<cwd form>--`, in any spelling of the separators) is replaced as a whole: the same folder, the same name. */
+const SESSION_FOLDER = /(sessions(?:[\\/]|%2[fF]|%5[cC]))(--[^\\/]*?--)(?=[\\/]|%2[fF]|%5[cC]|$|["'])/giu;
+const sessionFolders = (s: string, key: Buffer, ci: boolean): string => {
+  if (!/sessions/i.test(s)) return s;
+  return s.replace(SESSION_FOLDER, (_m, pre: string, name: string) => {
+    let n = name;
+    try {
+      n = decodeURIComponent(name);
+    } catch {
+      // keep the spelling
+    }
+    const h = createHmac("sha256", key).update(ci ? n.toLowerCase() : n, "utf8").digest("hex").slice(0, 12);
+    return `${pre}--session-${h}--`;
+  });
+};
+
 const sessionRoots = (s: string, pairs: readonly { form: string; repl: string }[], ci: boolean): string => {
   if (pairs.length === 0 || !s.includes("--")) return s;
   const re = new RegExp(`(${pairs.map((p) => escRe(p.form)).join("|")})(?=-)`, ci ? "giu" : "gu");
@@ -175,31 +191,32 @@ const urlPieces = (url: string): string[] => {
 const branchName = (name: string): string => name.replace(/^refs\/(?:heads|remotes\/[^/]+)\//, "").replace(/^origin\//, "");
 
 /** The private strings of a record whose roots are already placeholders, with their kind. */
-function privateStrings(orig: ParityRecord, r1: ParityRecord, hostname: string): Map<string, Kind> {
+function privateStrings(orig: ParityRecord, r1: ParityRecord, hostname: string, core: Set<string>): Map<string, Kind> {
   const found = new Map<string, Kind>();
-  const add = (s: string, kind: Kind): void => {
+  const add = (s: string, kind: Kind, isCore = false): void => {
     const t = s.trim();
     if (!t || PUBLIC_NAMES.includes(t) || t === "HEAD" || PLACEHOLDERS.includes(t)) return;
+    if (isCore) core.add(t);
     const old = found.get(t);
     if (!old || PRIORITY.indexOf(kind) < PRIORITY.indexOf(old)) found.set(t, kind);
   };
-  add(baseName(orig.roots.home), "user");
-  add(baseName(orig.roots.repoTop), "repo");
+  add(baseName(orig.roots.home), "user", true);
+  add(baseName(orig.roots.repoTop), "repo", true);
   // Worktree layout: `<repo>.worktrees/<branch>` and the main checkout (git's common dir, when a child recorded it).
   const parent = baseName(orig.roots.repoTop.replace(/[\\/][^\\/]*[\\/]*$/, ""));
   if (parent.endsWith(".worktrees")) {
-    add(parent, "repo");
-    add(parent.replace(/\.worktrees$/, ""), "repo");
+    add(parent, "repo", true);
+    add(parent.replace(/\.worktrees$/, ""), "repo", true);
   }
   for (const c of r1.children) {
     if (!/^git(\.exe)?$/i.test(baseName(c.argv[0] ?? "")) || !c.argv.includes("--git-common-dir") || typeof c.stdout !== "string") continue;
     for (const l of c.stdout.split("\n")) {
       const d = l.trim().replace(/[\\/]+$/, "");
-      if (/[\\/]\.git$/.test(d)) add(baseName(d.replace(/[\\/]\.git$/, "")), "repo");
+      if (/[\\/]\.git$/.test(d)) add(baseName(d.replace(/[\\/]\.git$/, "")), "repo", true);
     }
   }
-  add(hostname, "host");
-  add(hostname.split(".")[0] ?? "", "host");
+  add(hostname, "host", true);
+  add(hostname.split(".")[0] ?? "", "host", true);
   const outside = (p: string): string[] => (/^(?:[A-Za-z]:)?[\\/](?:HOME|REPO|AGENT|TMP)(?:[\\/]|$)/.test(p) ? [] : p.split(/[\\/]+/).filter((c) => c && !/^[A-Za-z]:$/.test(c)));
   for (const p of [r1.cwd, r1.roots.cwd, r1.roots.repoTop]) for (const c of outside(p)) add(c, "repo");
   for (const [k, v] of Object.entries(r1.env)) if (/SESSION/i.test(k)) add(v, "session");
@@ -231,9 +248,10 @@ export function rewriteRecord(record: ParityRecord, ctx: RewriteContext): Rewrit
   const sess = sessionPairs(record);
   // The made-up-name swap below handles a session folder whose name is made of plain name characters; a folder name with spaces, `+`, `@` and so on is
   // caught afterwards by the root's own session form (`--Users-<name>-...` -> `--HOME-...`), so it needs no knowledge of the characters.
-  const r1 = top((s) => replaceRoots(s, pairs));
-  const names = privateStrings(record, r1, ctx.hostname);
   const ci = winRecord(record);
+  const r1 = top((s) => replaceRoots(sessionFolders(s, ctx.key, ci), pairs));
+  const core = new Set<string>();
+  const names = privateStrings(record, r1, ctx.hostname, core);
   const lc = (x: string): string => (ci ? x.toLowerCase() : x);
   const flags = ci ? "giu" : "gu";
   const edge = (alts: string[], chars: string = NAME_CHAR): RegExp => new RegExp(`(?<!${chars})(?:${alts.map(escRe).join("|")})(?!${chars})`, flags);
@@ -251,7 +269,18 @@ export function rewriteRecord(record: ParityRecord, ctx: RewriteContext): Rewrit
     const reTok = new RegExp(edge([name], HYPHEN_OK).source, ci ? "iu" : "u");
     if (strings.some((s) => re.test(s)) || (pathKind(kind) && tokens.some((t) => reTok.test(t)))) return { ok: false, reason: "short-name", kind };
   }
-  if (names.size === 0) return { ok: true, record: top((s) => sessionRoots(replaceRoots(s, pairs), sess, ci)) };
+  // The safety net: whatever the rewrite did, a record that still holds a private string (plain substring, any case) is not exported.
+  const privates = [...new Set([...[...core].filter((c) => c.length >= SHORT), ...pairs.map((p) => p.form).filter((f) => /^(?:file:\/\/|%2[fF]|\/|[A-Za-z]:[\\/])/.test(f))])].filter((x) => x.length >= SHORT + 1);
+  const net = (rec: ParityRecord): Rewritten => {
+    const made = new Set<string>();
+    for (const n of names.keys()) made.add(pseudonym(ctx.key, names.get(n) ?? "repo", n));
+    // the schema keys of `roots` (home, cwd, ...) are not data
+    let hay = allStrings({ ...rec, roots: Object.values(rec.roots) }).join("\n").replace(/--session-[0-9a-f]{12}--/g, "").replace(/\b(?:HOME|REPO|AGENT|TMP|CWD)\b/g, "");
+    for (const m of made) hay = hay.split(m).join("");
+    hay = hay.toLowerCase();
+    return privates.some((x) => hay.includes(x.toLowerCase())) ? { ok: false, reason: "private-residue" } : { ok: true, record: rec };
+  };
+  if (names.size === 0) return net(top((s) => sessionRoots(replaceRoots(sessionFolders(s, ctx.key, ci), pairs), sess, ci)));
   // Every spelling of a name (plain, percent-encoded) -> the name; a match is answered with the name's made-up name.
   const table = new Map<string, string>();
   for (const n of names.keys()) {
@@ -271,7 +300,7 @@ export function rewriteRecord(record: ParityRecord, ctx: RewriteContext): Rewrit
     const t = reTok ? s.replace(SESSION_TOKEN, (tok) => tok.replace(reTok, pseudo)) : s;
     return t.replace(re, pseudo);
   };
-  return { ok: true, record: top((s) => sessionRoots(swap(replaceRoots(s, pairs)), sess, ci)) };
+  return net(top((s) => sessionRoots(swap(replaceRoots(sessionFolders(s, ctx.key, ci), pairs)), sess, ci)));
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------
@@ -327,6 +356,8 @@ export interface ExportSummary {
   written: number;
   lines: number;
   coveredLines: number;
+  /** Id prefixes of the records dropped for holding a private string after the rewrite. */
+  privateResidue: string[];
 }
 
 export type ExportResult = { code: 0; files: string[]; summary: ExportSummary; message: string } | { code: 1 | 3; message: string };
@@ -385,7 +416,7 @@ export async function exportCorpus(i: ExportInput): Promise<ExportResult> {
   const ctx: RewriteContext = { key, hostname: i.hostname ?? os.hostname() };
   const work = fs.mkdtempSync(path.join(i.tmpBase ?? os.tmpdir(), "pf-export-"));
   const base = folderBase(work);
-  const summary: ExportSummary = { candidates: 0, binary: 0, unfaithfulNow: 0, dropped: 0, written: 0, lines: 0, coveredLines: 0 };
+  const summary: ExportSummary = { candidates: 0, binary: 0, unfaithfulNow: 0, dropped: 0, written: 0, lines: 0, coveredLines: 0, privateResidue: [] };
   try {
     // Candidates: faithful by the latest outcome, unmasked, uncapped, not network, no binary blob; one per call (the newest of equal calls).
     const latest = new Map<string, boolean>();
@@ -427,6 +458,10 @@ export async function exportCorpus(i: ExportInput): Promise<ExportResult> {
       left.splice(left.indexOf(it), 1);
       const c = byCall.get(it.id)!;
       const rw = rewriteRecord(c.record, ctx);
+      if (!rw.ok && rw.reason === "private-residue") {
+        summary.privateResidue.push(c.ref.id.slice(0, 8));
+        continue;
+      }
       if (!rw.ok) return { code: 3, message: `export refused: a ${rw.kind} name shorter than ${SHORT} characters occurs in record ${c.ref.id}; nothing written` };
       const hit = denyHit(rw.record, deny);
       if (hit !== undefined) return { code: 3, message: `export refused: record ${c.ref.id} still holds the entry on line ${hit} of export-deny.txt; nothing written` };
@@ -450,7 +485,7 @@ export async function exportCorpus(i: ExportInput): Promise<ExportResult> {
       files.push(name);
     }
     summary.written = files.length;
-    const message = `exported ${summary.written} of ${summary.candidates} candidate records (${summary.coveredLines}/${summary.lines} lines); left out: ${summary.binary} with binary data, ${summary.unfaithfulNow} no longer faithful; dropped after the rewrite: ${summary.dropped}`;
+    const message = `exported ${summary.written} of ${summary.candidates} candidate records (${summary.coveredLines}/${summary.lines} lines); left out: ${summary.binary} with binary data, ${summary.unfaithfulNow} no longer faithful; dropped after the rewrite: ${summary.dropped}${summary.privateResidue.length > 0 ? `; dropped for private-residue: ${summary.privateResidue.join(", ")}` : ""}`;
     return { code: 0, files, summary, message };
   } finally {
     fs.rmSync(work, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });

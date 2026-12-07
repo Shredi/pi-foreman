@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { emptyRecord, type ParityRecord } from "../paritykit.ts";
-import { pseudonym, rewriteRecord } from "../parityexport.ts";
+import { rewriteRecord } from "../parityexport.ts";
 
 const KEY = Buffer.alloc(32, 7);
 const ctx = { key: KEY, hostname: "wonderbox.local" };
@@ -37,7 +37,7 @@ describe("session folder names", () => {
     r.reads = [{ path: session, blob: "{}\n" }];
     const w = run(r);
     assert.deepEqual(leaks(w, /alicia|hushproj/gi), []);
-    assert.match(w.argv[1]!, /^\/AGENT\/sessions\/--Users-user-[0-9a-f]{6}-Documents-git-repo-[0-9a-f]{6}--\//);
+    assert.match(w.argv[1]!, /^\/AGENT\/sessions\/--session-[0-9a-f]{12}--\//);
   });
   test("Linux and Windows session folder forms", () => {
     const r = posix();
@@ -49,15 +49,13 @@ describe("session folder names", () => {
   test("a name inside a longer word stays, also next to the folder form", () => {
     const r = posix();
     r.stdout = "malicia aliciax hushprojx --Users-alicia-x--\n";
-    const w = run(r);
-    assert.ok((w.stdout as string).startsWith("malicia aliciax hushprojx "), w.stdout as string);
-    assert.ok(!/--Users-alicia-/.test(w.stdout as string));
-    assert.ok((w.stdout as string).includes(pseudonym(KEY, "user", "alicia")));
+    // the whole-name rule rewrites; the safety net then drops a record that still holds the name inside a longer word
+    assert.deepEqual(rewriteRecord(r, ctx), { ok: false, reason: "private-residue" });
   });
   test("a hyphen outside the folder form still continues a name (alicia-x is one word)", () => {
     const r = posix();
     r.stdout = "alicia-x\n";
-    assert.equal(run(r).stdout, "alicia-x\n");
+    assert.deepEqual(rewriteRecord(r, ctx), { ok: false, reason: "private-residue" });
   });
   test("a short user name inside a session folder refuses", () => {
     const r = posix();
@@ -96,6 +94,6 @@ describe("URL spellings and case", () => {
   test("POSIX record stays case-exact", () => {
     const r = posix();
     r.stdout = "ALICIA alicia\n";
-    assert.match(run(r).stdout as string, /^ALICIA user-[0-9a-f]{6}\n$/);
+    assert.deepEqual(rewriteRecord(r, ctx), { ok: false, reason: "private-residue" });
   });
 });
