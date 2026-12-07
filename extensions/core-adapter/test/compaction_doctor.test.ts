@@ -94,3 +94,19 @@ test("doctor: prints a line when Pi model data cannot be found, none when it can
   const present = await harness(t, "present").doctor();
   assert.ok(!present.includes("Pi model data not found"), present);
 });
+
+test("doctor: a reserve at or above the window Pi lists for its model names the model, the reserve and the window", async (t) => {
+  const h = harness(t, "present");
+  const globalFile = path.join(h.agentDir, "settings.json");
+  // the user's models.json lists p/m at 200K; the catalog says 1M (the registry file sits next to the data folder)
+  fs.writeFileSync(path.join(h.agentDir, "models.json"), JSON.stringify({ providers: { p: { modelOverrides: { m: { contextWindow: 200000 } } } } }));
+  fs.writeFileSync(path.join(h.agentDir, "..", "..", "p.json"), JSON.stringify({ "openai-completions": { "chat:m": { contextWindow: 1000000 } } }));
+  settingsWith(globalFile, 800000);
+  const out = await h.doctor();
+  assert.ok(out.includes(`FAIL compaction reserve 800000 for p/m (in ${globalFile}) is at or above the window 200000 Pi lists for it`), out);
+  assert.ok(out.includes("fix: run /foreman setup"), out);
+  // a reserve below the window is fine
+  settingsWith(globalFile, 50000);
+  const ok = await h.doctor();
+  assert.ok(!ok.includes("is at or above the window"), ok);
+});

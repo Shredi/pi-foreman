@@ -318,7 +318,7 @@ async function runScriptInner(input: ScriptRunInput, onDetach: (pid: number | un
     // "wx": a log is new per run (freshScriptLogPath); on win32 it also grants the write access the MSYS runtime needs (bg.ts)
     logFd = fs.openSync(input.logPath, "wx", 0o600);
     const arg = platform === "win32" ? file.split("\\").join("/") : file;
-    const child = spawn(shell, scriptArgv(arg, input.kind), { cwd: input.cwd, ...bgSpawnFlags(platform), stdio: ["ignore", logFd, logFd], env: scriptEnv(input.env ?? process.env, input.kind, platform, input.config) });
+    const child = spawn(shell, scriptArgv(arg, input.kind), { cwd: input.cwd, ...bgSpawnFlags(platform), windowsHide: true, stdio: ["ignore", logFd, logFd], env: scriptEnv(input.env ?? process.env, input.kind, platform, input.config) });
     const end = await new Promise<Partial<ScriptRunResult>>((resolve) => {
       let timedOut = false;
       let aborted = false;

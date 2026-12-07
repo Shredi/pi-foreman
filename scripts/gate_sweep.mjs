@@ -68,7 +68,7 @@ const seedEnv = (s, n) => ({ ...process.env, FOREMAN_GATE_GEN_SEED: String(s), F
 /** Starts `child` and resolves with its exit code; SIGINT/SIGTERM/SIGHUP are passed on and the exit code follows the child. */
 function runForwarding(argv, env) {
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, argv, { cwd: root, stdio: "inherit", env });
+    const child = spawn(process.execPath, argv, { cwd: root, stdio: "inherit", env, windowsHide: true });
     const handlers = ["SIGINT", "SIGTERM", "SIGHUP"].map((sig) => {
       const h = () => {
         try {
@@ -94,7 +94,7 @@ async function runInner() {
   const parts = ranges(seed, seeds, shards);
   console.error(`gate_sweep: ${parts.length} shard(s) for ${seeds} seed(s) from ${seed}: ${parts.map((p) => `${p.seed}-${p.seed + p.seeds - 1}`).join(", ")}`);
   const kids = parts.map((p) => {
-    const child = spawn(process.execPath, ["--import", PRELOAD, "--test", testFile], { cwd: root, stdio: ["ignore", "pipe", "pipe"], env: seedEnv(p.seed, p.seeds) });
+    const child = spawn(process.execPath, ["--import", PRELOAD, "--test", testFile], { cwd: root, stdio: ["ignore", "pipe", "pipe"], env: seedEnv(p.seed, p.seeds), windowsHide: true });
     let out = "";
     child.stdout.on("data", (d) => (out += d));
     child.stderr.on("data", (d) => (out += d));

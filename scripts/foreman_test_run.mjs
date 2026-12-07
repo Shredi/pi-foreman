@@ -1314,7 +1314,7 @@ function runInner(argv, env) {
   }
   process.stderr.write(`foreman_test_run: inside run ${env.FOREMAN_TEST_OUTER_RUN}, which holds the lock; running without the lock\n`);
   return new Promise((resolve) => {
-    const child = spawn(cmd, args, { stdio: "inherit", env: withoutSessionEnv(env), shell: false });
+    const child = spawn(cmd, args, { stdio: "inherit", env: withoutSessionEnv(env), shell: false, windowsHide: true });
     child.on("error", (e) => {
       process.stderr.write(`foreman_test_run: ${e.message}\n`);
       resolve(127);
@@ -1601,7 +1601,7 @@ async function main(rawArgv, env = process.env) {
   const countDir = argv[0] === "--exec" ? undefined : fs.mkdtempSync(path.join(runRoot ?? os.tmpdir(), "pf-spawn-count-"));
   let signalExit; // 128+signo of the signal that stopped the run, or ORPHAN_EXIT
   const code = await new Promise((resolve) => {
-    const child = spawn(cmd, args, { stdio: teeLog ? ["inherit", "pipe", "pipe"] : "inherit", env: countDir ? nodeRunEnv(runEnv, countDir) : withoutSessionEnv(runEnv), shell: false });
+    const child = spawn(cmd, args, { stdio: teeLog ? ["inherit", "pipe", "pipe"] : "inherit", env: countDir ? nodeRunEnv(runEnv, countDir) : withoutSessionEnv(runEnv), shell: false, windowsHide: true });
     if (teeLog) {
       for (const [src, dst] of [[child.stdout, process.stdout], [child.stderr, process.stderr]]) {
         src.on("data", (d) => {

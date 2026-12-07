@@ -25,7 +25,7 @@ export function pathWithin(root: string, dir: string, platform: string): boolean
 /** The top level of the git worktree holding `dir` (`git rev-parse --show-toplevel` run there); null when `dir` does not exist or lies in no worktree. */
 export function worktreeTop(dir: string): string | null {
   try {
-    return execFileSync("git", ["rev-parse", "--show-toplevel"], { cwd: dir, encoding: "utf8", timeout: 3000, stdio: ["ignore", "pipe", "ignore"] }).trim() || null;
+    return execFileSync("git", ["rev-parse", "--show-toplevel"], { cwd: dir, encoding: "utf8", timeout: 3000, stdio: ["ignore", "pipe", "ignore"], windowsHide: true }).trim() || null;
   } catch {
     return null;
   }

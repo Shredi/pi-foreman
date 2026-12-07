@@ -97,7 +97,7 @@ import { recordNodePath } from "./nodepath.ts";
 import { buildGuardEnv, msysEnv, patchShellEnv, piAgentDir } from "./env.ts";
 import { patchChildGitEnv, stripChildCdEnv, stripChildIntercomEnv } from "./childenv.ts";
 import { activeLimiter } from "./activelimit.ts";
-import { boundLaunchId, childCopySources, ChildScratch, finishScratch, launchScratch, OUT_ENV, resumeScratch, SCRATCH_ENV, scratchRoot, storeBrief, sweepKept, sweepOldScratch, sweepScratch, wtScratchBase } from "./childscratch.ts";
+import { boundLaunchId, childCopySources, ChildScratch, keptSessionDir, finishScratch, launchScratch, OUT_ENV, resumeScratch, SCRATCH_ENV, scratchRoot, storeBrief, sweepKept, sweepOldScratch, sweepScratch, wtScratchBase } from "./childscratch.ts";
 import type { ScratchWt } from "./childscratch.ts";
 import { panelChecksLine } from "./panelchecks.ts";
 import type { PanelChecksCache } from "./panelchecks.ts";
@@ -7694,7 +7694,9 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     session: async (ctx) => {
       const s = await ensureSession(ctx);
       const own = process.env.PI_FOREMAN_HANDOFF_DIR?.trim();
-      const handoffDirs = s.isChild ? [] : [...ownHandoffDirs(handoffsRoot(s), intercomIdOf(process.env, s.agentDir, s.id)), ...(own && path.isAbsolute(own) ? [own] : [])];
+      // D321: plus the kept output of this session's own children (child-out/<session>), never another session's
+      const keptOwn = s.isChild ? null : keptSessionDir(s.agentDir, s.id);
+      const handoffDirs = s.isChild ? [] : [...ownHandoffDirs(handoffsRoot(s), intercomIdOf(process.env, s.agentDir, s.id)), ...(own && path.isAbsolute(own) ? [own] : []), ...(keptOwn ? [keptOwn] : [])];
       return { python: pyPath(s), isChild: s.isChild, opsConfig: get(s.config.config, "safety.ops"), handoffDirs, packOn: s.gitPack, trace: (r) => s.trace?.emit(r) };
     },
     script: path.join(PKG_ROOT, "scripts", "safe_ops.py"),
@@ -9269,7 +9271,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     const sub = await subagentsLines({ python: pyPath(s), pkgRoot: PKG_ROOT, agentDir: s.agentDir, cwd: s.cwd, trusted: safeTrusted(ctx), spawner });
     const settings = sub.settings;
     out.push(...sub.lines);
-    out.push(...compactionLines(s.agentDir));
+    out.push(...compactionLines(s.agentDir, { cwd: s.cwd, window: (p, id) => ctx.modelRegistry?.find?.(p, id)?.contextWindow, model: ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined }));
 
     out.push(...childExtensionFileLines(s.childExtensions));
     if (s.registration) ok(`required child extensions registered (${s.registrationVia}, requireForAllRunners)`);
