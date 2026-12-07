@@ -94,6 +94,10 @@ When the server is off (`enabled: false`), cannot start, the config call fails, 
 | `foreman pages rotate` | deletes every secret: all old links stop working, the next link registers anew |
 | `foreman pages serve` | the server itself (started by `ensure`; run it by hand only to debug) |
 
+## Share server
+
+`foreman share` is the share server for commentable plan pages; the session side comes in a later release. `foreman share serve` runs the server. `foreman share cert` creates the server's certificate when it is missing or expired, and `foreman share cert renew` replaces it.
+
 ## Rotation and logs
 
 `foreman pages rotate` is the way to cut off a leaked link. The server keeps no request log, because each request path carries a secret; its log file (`<agent dir>/pi-foreman/state/pages/server.log`) holds start, bind and exit lines only.

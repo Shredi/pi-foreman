@@ -1033,7 +1033,7 @@ Switch: `providers.*.cache.keepalive.enabled` is true.
 | [knowledge](#knowledge) | `foreman knowledge` |
 | [radar](#radar) | `foreman radar` |
 | [resources](#resources) | `/foreman status`, `foreman test-run` |
-| [page-server](#page-server) | `foreman pages`, `foreman pages ensure`, `foreman pages status`, `foreman pages stop`, `foreman pages rotate` |
+| [page-server](#page-server) | `foreman pages`, `foreman pages ensure`, `foreman pages status`, `foreman pages stop`, `foreman pages rotate`, `foreman share` |
 | [idle-cache](#idle-cache) | `/foreman doctor warm` |
 
 ## Overlay quick start
