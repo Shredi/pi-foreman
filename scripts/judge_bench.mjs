@@ -42,7 +42,7 @@ const agentDir = () => {
 async function buildRegistry(piRoot) {
   const candidates = [piRoot, path.join(root, "node_modules", "@earendil-works", "pi-coding-agent")];
   try {
-    candidates.push(path.join(execFileSync("npm", ["root", "-g"], { encoding: "utf8" }).trim(), "@earendil-works", "pi-coding-agent"));
+    candidates.push(path.join(execFileSync("npm", ["root", "-g"], { encoding: "utf8", windowsHide: true }).trim(), "@earendil-works", "pi-coding-agent"));
   } catch {
     // no npm: the other candidates stay
   }
@@ -58,7 +58,7 @@ async function buildRegistry(piRoot) {
 function runHeadless(rest) {
   if (rest.some((w) => /\s/.test(w))) throw new Error("--headless takes arguments without spaces");
   const pi = process.env.PI_FOREMAN_PI_BIN || "pi";
-  const r = spawnSync(pi, ["-p", "--no-session", `/judge-bench ${rest.join(" ")}`], { stdio: "inherit" });
+  const r = spawnSync(pi, ["-p", "--no-session", `/judge-bench ${rest.join(" ")}`], { stdio: "inherit", windowsHide: true });
   if (r.error) throw new Error(`cannot start ${pi}: ${r.error.message} (set PI_FOREMAN_PI_BIN)`);
   process.exit(r.status ?? 1);
 }

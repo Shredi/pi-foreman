@@ -108,7 +108,7 @@ export interface GitRun {
 }
 
 export const realGit: GitRun = (args, cwd) => {
-  const r = spawnSync("git", args, { cwd, encoding: "utf8", timeout: 3000, stdio: ["ignore", "pipe", "ignore"] });
+  const r = spawnSync("git", args, { cwd, encoding: "utf8", timeout: 3000, stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
   return { status: r.status ?? 1, stdout: r.stdout ?? "" };
 };
 

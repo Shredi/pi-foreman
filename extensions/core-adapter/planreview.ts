@@ -256,7 +256,7 @@ export function planDiffLines(planPath: string, before: string, after: string): 
     dir = fs.mkdtempSync(path.join(os.tmpdir(), "pf-plandiff-"));
     fs.writeFileSync(path.join(dir, "reviewed"), before);
     fs.writeFileSync(path.join(dir, "current"), after);
-    const r = spawnSync("git", ["diff", "--no-index", "--no-ext-diff", "--no-color", "reviewed", "current"], { cwd: dir, encoding: "utf8", timeout: 10_000, maxBuffer: 16 * 1024 * 1024 });
+    const r = spawnSync("git", ["diff", "--no-index", "--no-ext-diff", "--no-color", "reviewed", "current"], { cwd: dir, encoding: "utf8", timeout: 10_000, maxBuffer: 16 * 1024 * 1024, windowsHide: true });
     if (r.error) return [`no diff (git did not run: ${r.error.message})`];
     if (r.status === 0) return ["no difference to the last reviewed version"];
     if (r.status !== 1) return [`no diff (git diff ended with ${r.status === null ? `signal ${r.signal}` : `status ${r.status}`})`];

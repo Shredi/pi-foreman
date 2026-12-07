@@ -235,7 +235,7 @@ export function worktreePaths(porcelain: string): string[] {
 export function symlinkedNodeModules(cwd: string): string[] {
   let listing = "";
   try {
-    listing = execFileSync("git", ["worktree", "list", "--porcelain"], { cwd, encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "ignore"] });
+    listing = execFileSync("git", ["worktree", "list", "--porcelain"], { cwd, encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
   } catch {
     return [];
   }
@@ -262,7 +262,7 @@ function insidePath(root: string, target: string): boolean {
 export function linkedNodeModules(cwd: string): { worktree: string; target: string | null; link: boolean }[] {
   let listing = "";
   try {
-    listing = execFileSync("git", ["worktree", "list", "--porcelain"], { cwd, encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "ignore"] });
+    listing = execFileSync("git", ["worktree", "list", "--porcelain"], { cwd, encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
   } catch {
     return [];
   }

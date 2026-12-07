@@ -127,7 +127,7 @@ function viaSetup(o) {
   if (o.dryRun) flags.push("--dry-run");
   if (o.project) flags.push("--project");
   if (o.agentDir) flags.push("--agent-dir", o.agentDir);
-  const r = spawnSync(process.execPath, [path.join(ROOT, "setup.mjs"), ...flags], { stdio: "inherit" });
+  const r = spawnSync(process.execPath, [path.join(ROOT, "setup.mjs"), ...flags], { stdio: "inherit", windowsHide: true });
   process.exit(r.status ?? 1);
 }
 
