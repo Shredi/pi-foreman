@@ -896,7 +896,7 @@ On Windows the command runs in Git Bash, so write POSIX syntax; only when no bas
 or the session scratch dir. A path outside those, or one that is not a string, is refused and no wait is registered. The log is named in the wake line.
 
 `/foreman waits` lists the session's pending waits: id, kind, note, age, the next firing of a timer (an event wait shows `open`) and the last 5 lines of the log. The note is also what
-the presence file (`waits[].note`) and the Herdr sidebar line 2 show.
+the presence file (`waits[].note`) shows.
 
 `/foreman waits` also lists the add-on's running tasks.
 
