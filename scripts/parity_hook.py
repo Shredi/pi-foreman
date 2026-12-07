@@ -191,8 +191,13 @@ class Masker:
     def set_roots(self, roots):
         """The known root strings of this run (home, repo top, temp root, agent dir, package root): an exact occurrence is spared by the key rules
         (a macOS temp folder holds a 30-character segment they would mask). Only a root that passes the token rules on its own is spared; what
-        follows a root (a file name, a token) is still checked."""
+        follows a root (a file name, a token) is still checked. The work (realpath, rule probes, regex) waits for the first text that is masked."""
+        self._roots_todo = roots
+
+    def _build_roots(self):
         import re
+        roots = self._roots_todo
+        self._roots_todo = None
         forms = {}
         win = os.name == "nt"
         for r in roots:
@@ -223,6 +228,8 @@ class Masker:
 
     def _spare(self, s):
         """`s` with each known root swapped for a sentinel no rule matches, and the originals to put back (None: nothing swapped)."""
+        if getattr(self, "_roots_todo", None) is not None:
+            self._build_roots()
         rx = getattr(self, "_root_rx", None)
         if rx is None or "\ue000" in s or "\ue001" in s:
             return s, None
