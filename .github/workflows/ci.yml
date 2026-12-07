@@ -415,6 +415,8 @@ jobs:
         shell: bash
         run: |
           set -x
+          set +e
+          set +o pipefail
           git worktree add "$RUNNER_TEMP/main" origin/main
           sudo apt-get install -y strace >/dev/null 2>&1 || true
           cat > "$RUNNER_TEMP/argv.mjs" <<'JS'
@@ -439,6 +441,8 @@ jobs:
           JS
           for tree in "$GITHUB_WORKSPACE" "$RUNNER_TEMP/main"; do
             echo "=================== TREE $tree $(git -C "$tree" rev-parse --short HEAD)"
+            echo "--- the real overhead test x3"
+            for rep in 1 2 3; do (cd "$tree" && node --import ./extensions/core-adapter/test/_hermetic-env.mjs --test extensions/core-adapter/test/parity-overhead.test.ts 2>&1 | grep -E "parity overhead|not ok"); done
             # find the parity dir the way the test does
             for mode in off on; do
               agent="$RUNNER_TEMP/agent-$(basename "$tree")-$mode"
