@@ -48,7 +48,7 @@ pi install -l git:github.com/Shredi/pi-foreman         # project scope (.pi/sett
 
 Stable users pin a release tag: v0.1.3 now, later v0.1.4 and so on (the 0.1.x line is released from the `release/0.1` branch). An install without `@<tag>` follows `main`, which is the 0.2.0 pre-release line (tags `v0.2.0-rc.N`). `pi update` does not move a pin; see [Updating and removing](#updating-and-removing).
 
-`npm:pi-foreman` is planned once v0.1.0 is published. Pi clones the repository to
+Pi clones the repository to
 `<agentDir>/git/github.com/Shredi/pi-foreman` (`<agentDir>` is `$PI_CODING_AGENT_DIR`, default `~/.pi/agent`) and runs
 `npm install --omit=dev --legacy-peer-deps` there. That brings the bundled `pi-subagents`, `pi-intercom`, `pi-background-tasks` (the `bg_run` tool) and
 `@juicesharp/rpiv-ask-user-question` (the `ask_user_question` tool with notes), pinned in `package.json` and `package-lock.json` and loaded through `node_modules` resource paths (the
