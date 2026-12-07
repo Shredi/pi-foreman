@@ -228,13 +228,13 @@ class LayerRulesTest(unittest.TestCase):
 
     def test_lower_only_below_minimum_is_dropped_with_a_warning(self):
         res = self.load(proj={"roles": {"builder": {"timeoutMinutes": 0}}},
-                        session={"ceremony": {"heavyFileCount": 0}})
+                        session={"ceremony": {"launchTimeoutCapMinutes": 0}})
         self.assertEqual(res["errors"], [])
         self.assertEqual(res["config"]["roles"]["builder"]["timeoutMinutes"], 60)
-        self.assertEqual(res["config"]["ceremony"]["heavyFileCount"], 8)
+        self.assertEqual(res["config"]["ceremony"]["launchTimeoutCapMinutes"], 120)
         joined = "\n".join(res["warnings"])
         self.assertIn("project roles.builder.timeoutMinutes ignored: below the minimum 1", joined)
-        self.assertIn("session ceremony.heavyFileCount ignored: below the minimum 1", joined)
+        self.assertIn("session ceremony.launchTimeoutCapMinutes ignored: below the minimum 1", joined)
 
     def test_require_triage_true_only(self):
         res = self.load(proj={"ceremony": {"requireTriage": False}}, session={"ceremony": {"requireTriage": False}})
@@ -342,39 +342,31 @@ class LayerRulesTest(unittest.TestCase):
         self.assertIn("retro.startNote", features)
 
     def test_ceremony_escalation_keys_tighten_only(self):
-        # MINOR-7: signals union only, file count lower only (>= 1), default raise only, wrong types dropped.
-        res = self.load(proj={"ceremony": {"heavySignals": ["schema"], "heavyFileCount": 50, "default": "trivial"}},
-                        session={"ceremony": {"heavyFileCount": 0, "trivialBound": None}})
+        # MINOR-7: signals union only, default raise only, wrong types dropped.
+        res = self.load(proj={"ceremony": {"heavySignals": ["schema"], "default": "trivial"}},
+                        session={})
         cer = res["config"]["ceremony"]
         self.assertEqual(res["errors"], [])
         self.assertEqual(cer["heavySignals"][-1], "schema")
         self.assertIn("delete", cer["heavySignals"])
-        self.assertEqual((cer["heavyFileCount"], cer["default"]), (8, "standard"))
-        self.assertEqual(cer["trivialBound"], {"files": 2, "lines": 40, "newFiles": 0})
+        self.assertEqual(cer["default"], "standard")
         joined = "\n".join(res["warnings"])
         self.assertIn("project ceremony.heavySignals: entries not removed: delete", joined)
-        self.assertIn("project ceremony.heavyFileCount ignored: it would loosen", joined)
         self.assertIn("project ceremony.default ignored: it would lower the tier", joined)
-        self.assertIn("session ceremony.heavyFileCount ignored: below the minimum 1", joined)
 
-        res = self.load(proj={"ceremony": None}, session={"ceremony": {"heavyFileCount": 3, "default": "heavy"}})
+        res = self.load(proj={"ceremony": None}, session={"ceremony": {"default": "heavy"}})
         self.assertEqual(res["errors"], [])
         self.assertEqual(len(res["config"]["ceremony"]["heavySignals"]), 7)
-        self.assertEqual((res["config"]["ceremony"]["heavyFileCount"], res["config"]["ceremony"]["default"]), (3, "heavy"))
+        self.assertEqual(res["config"]["ceremony"]["default"], "heavy")
         self.assertIn("project ceremony ignored: not an object", "\n".join(res["warnings"]))
 
-    def test_trivial_bound_lower_only(self):
-        res = self.load(proj={"ceremony": {"trivialBound": {"files": 5, "lines": 10}}},
-                        session={"ceremony": {"trivialBound": {"newFiles": 1, "files": -1}}})
-        self.assertEqual(res["errors"], [])
-        self.assertEqual(res["config"]["ceremony"]["trivialBound"], {"files": 2, "lines": 10, "newFiles": 0})
+    def test_removed_count_keys_are_unknown(self):
+        # the tier follows the foreman's judgement: these keys are gone, a config that still names one gets the unknown-key warning and no effect
+        res = self.load(proj={"ceremony": {"trivialBound": {"files": 5}, "heavyFileCount": 3, "heavyThreshold": "strict"}},
+                        l2={"ladder": {"sizing": {"largeFileLines": 10, "maxModules": 1}}}, session={})
         joined = "\n".join(res["warnings"])
-        self.assertIn("project ceremony.trivialBound.files ignored: it would loosen", joined)
-        self.assertIn("session ceremony.trivialBound.newFiles ignored: it would loosen", joined)
-        self.assertIn("session ceremony.trivialBound.files ignored: below the minimum 0", joined)
-        res = self.load(l2={"ceremony": {"trivialBound": {"files": 9}}}, proj={"ceremony": {"trivialBound": 3}}, session={})
-        self.assertEqual(res["config"]["ceremony"]["trivialBound"]["files"], 9)
-        self.assertIn("project ceremony.trivialBound ignored: not an object", "\n".join(res["warnings"]))
+        for key in ("ceremony.trivialBound", "ceremony.heavyFileCount", "ceremony.heavyThreshold", "ladder.sizing.largeFileLines", "ladder.sizing.maxModules"):
+            self.assertIn(key, joined)
 
     def test_frugality_keys_tighten_only(self):
         res = self.load(proj={"ceremony": {"foremanReads": {"before": {"warn": 9, "every": 5}},
@@ -408,14 +400,10 @@ class LayerRulesTest(unittest.TestCase):
         res = self.load(proj={"ceremony": {"ledgerHelper": "off"}}, session={})
         self.assertEqual(res["config"]["ceremony"]["ledgerHelper"], "off")
 
-    def test_review_per_revision_true_only_and_heavy_threshold_toward_eee843d(self):
-        res = self.load(proj={"ceremony": {"reviewPerRevision": False, "heavyThreshold": "strict"}}, session={})
+    def test_review_per_revision_true_only(self):
+        res = self.load(proj={"ceremony": {"reviewPerRevision": False}}, session={})
         self.assertIs(res["config"]["ceremony"]["reviewPerRevision"], True)
         self.assertIn("project ceremony.reviewPerRevision ignored: it would loosen", "\n".join(res["warnings"]))
-        res = self.load(l2={"ceremony": {"heavyThreshold": "eee843d"}}, proj={"ceremony": {"heavyThreshold": "strict"}}, session={})
-        self.assertEqual(res["config"]["ceremony"]["heavyThreshold"], "eee843d")
-        res = self.load(proj={"ceremony": {"heavyThreshold": "eee843d"}}, session={})
-        self.assertEqual(res["config"]["ceremony"]["heavyThreshold"], "eee843d")
 
     def test_review_climb_keys_user_only_and_plan_review_true_only(self):
         proj = {"ladder": {"reviewPanel": {"shadows": ["p/x"]}}, "ceremony": {"reviewModel": "p/x", "reviewByOccasion": {"item": {"thinking": "high"}}, "planReview": {"heavy": False, "standard": True}},
@@ -466,7 +454,7 @@ class LayerRulesTest(unittest.TestCase):
         self.assertEqual(res["config"]["ladder"]["research"]["factCriticalRung"], "p/x")
 
     def test_user_layer_reaches_the_eee843d_row(self):
-        row = {"ledgerHelper": "off", "reviewPerRevision": False, "heavyThreshold": "eee843d"}
+        row = {"ledgerHelper": "off", "reviewPerRevision": False}
         res = self.load(l2={"ceremony": dict(row)}, proj={}, session={})
         for key, value in row.items():
             self.assertEqual(res["config"]["ceremony"][key], value)

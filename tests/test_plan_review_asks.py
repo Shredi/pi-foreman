@@ -10,7 +10,7 @@ import test_foreman_session as base
 
 fsn = base.fsn
 ROOT = Path(__file__).resolve().parent.parent
-KNOBS = {"ledgerhelper": "tool", "heavythreshold": "strict", "reviewperrevision": "on", "trivialpath": "builder",
+KNOBS = {"ledgerhelper": "tool", "reviewperrevision": "on", "trivialpath": "builder",
          "ladder": "on", "factrulings": "on", "launchbriefs": "on", "reviewmarks": "on", "research": "on",
          "planreview": "on", "tools.pr": "on", "sizing": "on", "show": "on", "multisession": "on"}
 DECISION = "record it as a `defect` finding whose text starts `DECISION:` (`DECISION: <the question for the user>`)"

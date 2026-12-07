@@ -33,15 +33,10 @@ test("a design risk names the top rung", async (t) => {
   assert.equal(await receipt(a, builder({ risk: ["design"] })), "pi-foreman: launched builder on fake/top (top rung: risk design).");
 });
 
-test("a large file names the strong rung and the configured line limit", async (t) => {
-  const a = await rig(t, { sizing: { largeFileLines: 1000 } });
-  fs.writeFileSync(path.join(a.project, "big.py"), "x\n".repeat(1200));
-  assert.equal(await receipt(a, builder({ size: { files: ["big.py"] } })), "pi-foreman: launched builder on fake/strong (strong rung: file over 1000 lines).");
-});
-
-test("too many modules name the strong rung and the configured module limit", async (t) => {
-  const a = await rig(t, { sizing: { maxModules: 1 } });
-  assert.equal(await receipt(a, builder({ size: { files: ["a/x/1.py", "b/y/2.py"] } })), "pi-foreman: launched builder on fake/strong (strong rung: over 1 modules).");
+test("a large file or many modules alone name no trigger: the receipt keeps the default rung", async (t) => {
+  const a = await rig(t);
+  fs.writeFileSync(path.join(a.project, "big.py"), "x\n".repeat(1700));
+  assert.equal(await receipt(a, builder({ size: { files: ["big.py", "a/x/1.py", "b/y/2.py", "c/z/3.py"] } })), "pi-foreman: launched builder on fake/builder.");
 });
 
 test("the heavy tier default names the strong rung", async (t) => {
@@ -82,8 +77,7 @@ test("a revision after a FAIL names the trigger together with a sizing trigger",
 
 test("a sizing climb the rank policy refuses is named as skipped with its trigger", async (t) => {
   const a = await rig(t, { ranks: [{ match: "foreman*", tier: 2 }, { match: "strong", tier: 2 }, { match: "*", tier: 5 }] });
-  fs.writeFileSync(path.join(a.project, "big.py"), "x\n".repeat(1700));
-  assert.equal(await receipt(a, builder({ size: { files: ["big.py"] } })), "pi-foreman: launched builder on fake/builder (strong rung skipped by rank policy: file over 1500 lines).");
+  assert.equal(await receipt(a, builder({ risk: ["guard"] })), "pi-foreman: launched builder on fake/builder (strong rung skipped by rank policy: risk guard).");
 });
 
 test("a launch with no trigger keeps the receipt unchanged", async (t) => {

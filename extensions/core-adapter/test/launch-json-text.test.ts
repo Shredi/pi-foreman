@@ -147,8 +147,8 @@ test("a text value lifted out of options or args is parsed like a top-level one;
 test("gate: text-form size and risk give the same rung, trace and strip as the object form", async (t) => {
   const a = await rig(t);
   fs.writeFileSync(path.join(a.project, "big.py"), BIG);
-  const native = { agent: "builder", task: "build", size: { files: ["big.py"] } };
-  const text = { agent: "builder", task: "build", size: '{"files": ["big.py"]}' };
+  const native = { agent: "builder", task: "build", size: { files: ["big.py"] }, risk: ["guard"] };
+  const text = { agent: "builder", task: "build", size: '{"files": ["big.py"]}', risk: '["guard"]' };
   const ins = [native, text].map((v) => clone(v) as Record<string, unknown>);
   for (const i of ins) assert.equal((await a.launch(i)).res, undefined);
   for (const i of ins) {
@@ -159,7 +159,7 @@ test("gate: text-form size and risk give the same rung, trace and strip as the o
   assert.equal(rows.length, 2);
   const shape = (r: Record<string, unknown>) => [r.role, r.rule, r.rung, r.files, r.lines];
   assert.deepEqual(shape(rows[1]), shape(rows[0]));
-  assert.equal(rows[0].rule, "large_file");
+  assert.equal(rows[0].rule, "risk_strong");
   // bad text still refuses with [sizing_invalid] (one rig serves every launch here: a rig costs about a dozen child processes)
   for (const bad of [{ size: "3" }, { risk: '["speed"]' }]) {
     const res = (await a.launch({ agent: "builder", task: "x", ...bad })).res;

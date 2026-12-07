@@ -85,7 +85,6 @@ Keys outside safety that the project and session layers cannot loosen either
     ceremony.requireTriage           only true is accepted (false lets the foreman edit untriaged)
     ceremony                         not an object: ignored (null would drop every escalation)
     ceremony.heavySignals            union only (a project can add signals, not remove one)
-    ceremony.heavyFileCount          lower only, minimum 1 (a higher count escalates later)
     ceremony.default                 raise only, trivial < standard < heavy
     ceremony.foremanEdits            tighten only, readonly < scratchpad < bounded
     ceremony.scratchDir              narrow only (a subfolder of the earlier value); every layer:
@@ -109,9 +108,6 @@ Keys outside safety that the project and session layers cannot loosen either
     ceremony.budgetUsd               lower only, minimum 0.01 (a higher cap, or none, lets a session spend more); unset = no cap
     ceremony.childTimeoutSeconds     lower only, minimum 1 (a higher limit lets a child tool call run longer)
     ceremony.launchTimeoutCapMinutes lower only, minimum 1 (a higher cap lets a child run longer)
-    ceremony.heavyThreshold          tighten only, eee843d < strict (may only move toward eee843d, which escalates more)
-    ceremony.trivialBound.<field>    lower only, minimum 0 (a higher bound lets the foreman edit more)
-    ceremony.trivialBound            not an object: ignored
     ceremony.foremanReads[.<phase>]  not an object: ignored
     ceremony.required.<tier>         union only (a project can add required steps, not remove one)
     ceremony.required                not an object: ignored; unknown steps dropped
@@ -310,8 +306,6 @@ LAYER_TIGHTEN = [
     (("ceremony", "requireTriage"), "true_only"),
     (("ceremony", "reviewBeforePr"), "true_only"),
     (("ceremony", "foremanEdits"), ("ordered", FOREMAN_EDITS)),
-    (("ceremony", "heavyFileCount"), "lower_only"),
-    (("ceremony", "trivialBound", "*"), "lower_only"),
     (("ceremony", "foremanReads", "*", "*"), "lower_only"),
     (("ceremony", "childReads", "*", "*"), "lower_only"),
     # ceremony.childScratch.keep has no rule: any layer may set it, it only retains temp data.
@@ -323,7 +317,6 @@ LAYER_TIGHTEN = [
     (("ceremony", "reviewGate"), ("ordered", ("pass", "verdict"))),
     (("ceremony", "ledgerHelper"), ("ordered", ("off", "bash", "tool"))),
     (("ceremony", "reviewPerRevision"), "true_only"),
-    (("ceremony", "heavyThreshold"), ("ordered", ("eee843d", "strict"))),
     (("ceremony", "required", "*"), "union"),
     (("ceremony", "planReview", "*"), "true_only"),
     (("roles", "*", "timeoutMinutes"), "lower_only"),
@@ -353,7 +346,7 @@ LAYER_TIGHTEN = [
 ]
 # gate keys the project and session layers may set (tmpAccess, judgeReads, reviewTimeoutMs, childAsk and protected have LAYER_TIGHTEN rows; askTimeoutMs, readClear and readonlyClear have no effect and load as they are); every other gate key is user or overlay only
 GATE_LAYER_KEYS = ("tmpAccess", "judgeReads", "askTimeoutMs", "reviewTimeoutMs", "childAsk", "readClear", "readonlyClear", "protected")
-LAYER_MINIMUM = {"reviewTimeoutMs": 100, "timeoutMinutes": 1, "heavyFileCount": 1,
+LAYER_MINIMUM = {"reviewTimeoutMs": 100, "timeoutMinutes": 1,
                  "maxTokens": 50000, "maxSeconds": 1, "maxActive": 1, "maxTimers": 1, "foremanReads": 1,
                  "windowMinutes": 1, "childTimeoutSeconds": 1, "launchTimeoutCapMinutes": 1, "budgetUsd": 0.01,
                  "maxLoadPerCore": 0.01, "selfWarmWindowMinutes": 1, "awayAfterMinutes": 1}
@@ -628,7 +621,7 @@ def _restrict_ceremony(base, proj, who, warnings):
         warnings.append("%s ceremony ignored: not an object" % who)
         return
     have = base.get("ceremony") if isinstance(base.get("ceremony"), dict) else {}
-    for key in ("trivialBound", "required", "foremanReads"):
+    for key in ("required", "foremanReads"):
         if key in cer and not isinstance(cer[key], dict):
             del cer[key]
             warnings.append("%s ceremony.%s ignored: not an object" % (who, key))

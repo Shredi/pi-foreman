@@ -1,11 +1,10 @@
-"""Replay: one review per revision (ceremony.reviewPerRevision), heavy threshold (ceremony.heavyThreshold)
+"""Replay: one review per revision (ceremony.reviewPerRevision), the keyword hint (ceremony.heavySignals)
 and the child tier fix, on the fake provider.
 
 After a reviewer PASS with nothing revised, a second reviewer launch is refused (trace
 review_dup_refused) unless its task carries [second-opinion] (trace review_second_opinion). A
 builder revision or a FAIL lets the reviewer launch again; reviewPerRevision false never refuses.
-heavyThreshold strict: a heavySignals keyword in the request is only a triage_hint, eee843d still
-escalates to heavy. A child never traces a tier event, whatever its task says.
+A heavySignals keyword in the request is only a triage_hint, never an escalation. A child never traces a tier event, whatever its task says.
 Same prerequisites and skips as test_replay.py.
 """
 from __future__ import annotations
@@ -68,7 +67,7 @@ class TestDupReview(ReplayCase):
 
 
 @unittest.skipIf(REASON is not None, "replay prerequisites missing: %s" % REASON)
-class TestHeavyThreshold(ReplayCase):
+class TestKeywordHint(ReplayCase):
     def prompt(self, tag, config=None):
         rig = self.rig("ht-" + tag, load_fixture("dup_review"), config=config)
         pi = rig.start()
@@ -82,13 +81,8 @@ class TestHeavyThreshold(ReplayCase):
         self.assertEqual(events(rig, sid, "tier"), [])
         self.assertEqual([r["signals"] for r in events(rig, sid, "triage_hint")], ["ci"])
 
-    def test_eee843d_escalates_as_before(self):
-        rig, sid = self.prompt("old", {"ceremony": {"heavyThreshold": "eee843d"}})
-        self.assertEqual([r["tier"] for r in events(rig, sid, "tier")], ["heavy"])
-        self.assertEqual(events(rig, sid, "triage_hint"), [])
-
     def test_child_task_keyword_emits_no_tier_event(self):
-        for tag, config in (("child-strict", None), ("child-old", {"ceremony": {"heavyThreshold": "eee843d"}})):
+        for tag, config in (("child-strict", None),):
             rig = self.rig("ht-" + tag, load_fixture("dup_review"), config=config)
             pi = rig.start()
             pi.prompt("[[replay:c1]] build it", timeout=60)

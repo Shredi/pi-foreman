@@ -4,9 +4,8 @@ Per mode, the foreman triages trivial and then tries: an edit in src/, a write i
 write in the scratch dir (`notes/`, outside .workflow so readonly and scratchpad differ), and the
 same two through bash. readonly refuses all but .workflow/, scratchpad also allows the scratch
 dir, bounded keeps today's chain (the trivial bound; bash may write .workflow/ only). A refused edit
-tool call in readonly/scratchpad raises trivial to standard (`triage_escalated {reason: edit_mode}`);
-a refused bash write keeps the tier. Both trace `foreman_edit_refused {mode, kind}`; the finish gate then wants a builder and a reviewer,
-which the foreman can still launch (no deadlock). Scratch-only work stays trivial. A scratch dir
+tool call or bash write keeps the tier (a refusal says nothing about how hard the task is); both trace
+`foreman_edit_refused {mode, kind}`; the foreman can still launch a builder and a reviewer (no deadlock). Scratch-only work stays trivial. A scratch dir
 that resolves outside the workspace is a config error and is not writable.
 
 Run: python -m unittest discover -s tests/replay -v (same prerequisites as test_replay.py).
@@ -51,7 +50,6 @@ class TestEditMode(ReplayCase):
         self.assertEqual([(n, e) for n, e, _ in res], [("foreman_triage", False), ("edit", True), ("write", False),
                                                         ("write", True), ("bash", True), ("bash", True)])
         self.assertIn("foreman edits are readonly: delegate to a builder", res[1][2])
-        self.assertIn("The tier is now standard", res[1][2])
         self.assertEqual((rig.project / "src" / "a.txt").read_text("utf-8"), "alpha\n")
         self.assertTrue((rig.project / ".workflow" / "n.md").is_file())
         self.assertFalse((rig.project / "notes").exists())
@@ -59,8 +57,7 @@ class TestEditMode(ReplayCase):
         self.assertEqual([(r.get("mode"), r.get("kind")) for r in events(foreman, "foreman_edit_refused")],
                          [("readonly", "edit"), ("readonly", "write"), ("readonly", "shell"), ("readonly", "shell")])
         self.assertEqual([r.get("mode") for r in events(foreman, "shell_write_refused")], ["readonly", "readonly"])
-        self.assertEqual([(r.get("from"), r.get("to"), r.get("reason")) for r in events(foreman, "triage_escalated")],
-                         [("trivial", "standard", "edit_mode")])
+        self.assertEqual(events(foreman, "triage_escalated"), [], "a refused edit keeps the tier")
 
     def test_scratchpad(self):
         rig, _, res, foreman = self.run_matrix("scratchpad")
@@ -72,18 +69,18 @@ class TestEditMode(ReplayCase):
         self.assertFalse((rig.project / "src" / "f").exists())
         self.assertEqual([(r.get("mode"), r.get("kind")) for r in events(foreman, "foreman_edit_refused")],
                          [("scratchpad", "edit"), ("scratchpad", "shell")])
-        self.assertEqual([r.get("reason") for r in events(foreman, "triage_escalated")], ["edit_mode"])
+        self.assertEqual(events(foreman, "triage_escalated"), [], "a refused edit keeps the tier")
 
-    def test_bounded_keeps_the_trivial_bound(self):
+    def test_bounded_has_no_size_limit(self):
         rig, _, res, foreman = self.run_matrix("bounded")
-        # the edit passes at trivial; the new scratch file crosses newFiles 0; bash writes .workflow/ only
+        # the edit and the new scratch file pass at trivial (no size limit); bash writes .workflow/ only
         self.assertEqual([(n, e) for n, e, _ in res], [("foreman_triage", False), ("edit", False), ("write", False),
-                                                        ("write", True), ("bash", True), ("bash", True)])
+                                                        ("write", False), ("bash", True), ("bash", True)])
         self.assertEqual((rig.project / "src" / "a.txt").read_text("utf-8"), "beta\n")
-        self.assertFalse((rig.project / "notes" / "s.md").exists())
+        self.assertEqual((rig.project / "notes" / "s.md").read_text("utf-8"), "scratch\n")
         self.assertEqual([(r.get("mode"), r.get("kind")) for r in events(foreman, "foreman_edit_refused")],
                          [("bounded", "shell"), ("bounded", "shell")])
-        self.assertEqual([r.get("reason") for r in events(foreman, "triage_escalated")], [None])
+        self.assertEqual(events(foreman, "triage_escalated"), [])
 
     def test_scratch_dir_escaping_the_workspace(self):
         def link(rig):
@@ -116,7 +113,7 @@ class TestEditMode(ReplayCase):
         self.assertIn("scratch dir .workflow/scratch is disabled: it passes through a symlink", res[1][2])
         self.assertFalse((rig.project / "src" / "a.ts").exists())
 
-    def test_untriaged_refusal_makes_a_later_trivial_triage_standard(self):
+    def test_untriaged_refusal_does_not_change_a_later_trivial_triage(self):
         rig = self.rig("edit-late", script())
         (rig.project / "src").mkdir()
         (rig.project / "src" / "a.txt").write_text("alpha\n", "utf-8")
@@ -124,12 +121,12 @@ class TestEditMode(ReplayCase):
         res = tool_results(pi.prompt("[[replay:late]] go", timeout=90))
         pi.close()
         self.assertEqual([(n, e) for n, e, _ in res], [("edit", True), ("foreman_triage", False)])
-        self.assertIn("Recorded as standard, not trivial", res[1][2])
+        self.assertNotIn("Recorded as standard", res[1][2])
         foreman = trace_of(rig.traces(), "foreman")
-        self.assertEqual([r.get("tier") for r in events(foreman, "triage")], ["standard"])
-        self.assertEqual([r.get("reason") for r in events(foreman, "triage_escalated")], ["edit_mode"])
+        self.assertEqual([r.get("tier") for r in events(foreman, "triage")], ["trivial"])
+        self.assertEqual(events(foreman, "triage_escalated"), [])
 
-    def test_escalation_then_builder_and_reviewer_finish(self):
+    def test_refused_edit_then_builder_and_reviewer_finish(self):
         rig = self.rig("edit-chain", script())
         (rig.project / "src").mkdir()
         (rig.project / "src" / "a.txt").write_text("alpha\n", "utf-8")
@@ -144,7 +141,7 @@ class TestEditMode(ReplayCase):
         pi.close()
         self.assertIn("verdict: PASS", notice)
         foreman = trace_of(rig.traces(), "foreman")
-        self.assertEqual([(r.get("tier"), r.get("missing")) for r in events(foreman, "finish_refused")], [("standard", "builder,reviewer")])
+        self.assertNotIn("edit_mode", [r.get("reason") for r in events(foreman, "triage_escalated")])
         self.assertEqual(events(foreman, "ceremony_incomplete"), [])
 
     def test_scratch_only_trivial_work_finishes_without_builder(self):

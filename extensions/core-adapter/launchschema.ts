@@ -40,8 +40,8 @@ const ALWAYS: Record<string, Schema> = {
 };
 
 const SIZING: Record<string, Schema> = {
-  size: loose("Builder launches: the files the task changes, as {files: [\"path\", ...], largestFileLines?: n, modules?: n}; the adapter measures them and picks the model rung from the result.", { type: "object", properties: { files: stringList, largestFileLines: count, modules: count } }, STRING),
-  risk: loose(`Builder launches: the risk tags the task touches, a subset of ${RISK_TAGS}; guard, permission, parser, concurrency and security raise the rung, design raises it to the top.`, { type: "array", items: { anyOf: [STRING, ANY] } }, STRING),
+  size: loose("Builder launches: the files the task changes, as {files: [\"path\", ...], largestFileLines?: n, modules?: n}; the adapter measures them for the launch trace; the size no longer picks the model rung.", { type: "object", properties: { files: stringList, largestFileLines: count, modules: count } }, STRING),
+  risk: loose(`Builder launches: the risk tags the task touches, a subset of ${RISK_TAGS}; guard, permission, parser, concurrency and security raise the rung, design raises it to the top; format, migration and delete set no rung. A tag with a tier floor raises the task to that floor (guard, permission, security, parser and concurrency: standard; format, migration and delete: heavy).`, { type: "array", items: { anyOf: [STRING, ANY] } }, STRING),
 };
 
 const MCP: Record<string, Schema> = {
