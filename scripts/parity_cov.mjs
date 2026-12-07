@@ -70,7 +70,7 @@ sys.stdout.write(json.dumps(analyse(sys.argv[1])))
 
 /** The static facts of one module with the given interpreter (throws when it cannot be read or compiled). */
 export function staticAnalysis(pythonExe, file) {
-  const r = spawnSync(pythonExe, ["-X", "utf8", "-I", "-c", STATIC_SNIPPET, file], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+  const r = spawnSync(pythonExe, ["-X", "utf8", "-I", "-c", STATIC_SNIPPET, file], { encoding: "utf8", windowsHide: true, maxBuffer: 64 * 1024 * 1024 });
   if (r.error || r.status !== 0) throw new Error(`static analysis of ${file} failed: ${r.error?.message ?? r.stderr}`);
   return JSON.parse(r.stdout);
 }
@@ -330,6 +330,7 @@ function runPass(name, dir, args) {
   const r = spawnSync(process.execPath, [RUNNER, ...args], {
     cwd: root,
     encoding: "utf8",
+    windowsHide: true,
     maxBuffer: 512 * 1024 * 1024,
     env: { ...process.env, [COVER_KEY]: dir, FOREMAN_TEST_REUSE: "0" },
   });
@@ -376,6 +377,7 @@ async function main() {
         const r = spawnSync(process.execPath, [path.join(root, "scripts", "parity_fuzz.mjs"), "--target", t.name], {
           cwd: root,
           encoding: "utf8",
+          windowsHide: true,
           env: { ...process.env, [COVER_KEY]: parityDir, FOREMAN_TEST_REUSE: "0" },
         });
         if (r.status !== 0) process.stderr.write(`parity_cov: fuzz target ${t.name} exited ${r.status}\n${r.stdout}${r.stderr}`);
