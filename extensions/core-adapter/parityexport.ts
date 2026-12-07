@@ -122,6 +122,40 @@ function rootPairs(r: ParityRecord): { form: string; repl: string }[] {
   return pairs;
 }
 
+/** Pi's session folder name of a path (session-manager: the leading separator dropped, every `/`, `\\` and `:` turned into `-`). */
+const piSessionForm = (p: string): string => p.replace(/^[/\\]/, "").replace(/[/\\:]/g, "-");
+
+/** Session-folder pairs of the roots: `--<form of the root>` followed by `-`, answered with the form of the root's placeholder, whatever characters the names hold. */
+function sessionPairs(r: ParityRecord): { form: string; repl: string }[] {
+  const win = winRecord(r);
+  const holder = (name: string): string => (win ? `C:\\${name}` : `/${name}`);
+  const roots: [string, string][] = [
+    [r.roots.repoTop, "REPO"],
+    [r.roots.agentDir, "AGENT"],
+    [r.roots.home, "HOME"],
+    [r.roots.tmp, "TMP"],
+  ];
+  const under = (c: string): boolean => roots.some(([x]) => x && (c === x || c.startsWith(x.replace(/[\\/]+$/, "") + "/") || c.startsWith(x.replace(/[\\/]+$/, "") + "\\")));
+  for (const c of [r.roots.cwd, r.cwd]) if (c && !under(c)) roots.push([c, "CWD"]);
+  const out: { form: string; repl: string }[] = [];
+  for (const [root, name] of roots) {
+    const t = root.replace(/[\\/]+$/, "");
+    if (t.length < 2 || /^[A-Za-z]:$/.test(t)) continue;
+    const forms = new Set<string>([t]);
+    if (/^\/(var|tmp|etc)(\/|$)/.test(t)) forms.add(`/private${t}`);
+    if (t.startsWith("/private/")) forms.add(t.slice("/private".length));
+    for (const f of forms) out.push({ form: `--${piSessionForm(f)}`, repl: `--${piSessionForm(holder(name))}` });
+  }
+  return out.sort((a, b) => b.form.length - a.form.length);
+}
+
+const sessionRoots = (s: string, pairs: readonly { form: string; repl: string }[], ci: boolean): string => {
+  if (pairs.length === 0 || !s.includes("--")) return s;
+  const re = new RegExp(`(${pairs.map((p) => escRe(p.form)).join("|")})(?=-)`, ci ? "giu" : "gu");
+  const lc = (x: string): string => (ci ? x.toLowerCase() : x);
+  return s.replace(re, (m) => pairs.find((p) => lc(p.form) === lc(m))?.repl ?? m);
+};
+
 const gitSub = (argv: string[]): { sub: string; rest: string[] } | undefined => {
   if (!/^git(\.exe)?$/i.test(baseName(argv[0] ?? ""))) return undefined;
   for (let i = 1; i < argv.length; i++) {
@@ -151,6 +185,19 @@ function privateStrings(orig: ParityRecord, r1: ParityRecord, hostname: string):
   };
   add(baseName(orig.roots.home), "user");
   add(baseName(orig.roots.repoTop), "repo");
+  // Worktree layout: `<repo>.worktrees/<branch>` and the main checkout (git's common dir, when a child recorded it).
+  const parent = baseName(orig.roots.repoTop.replace(/[\\/][^\\/]*[\\/]*$/, ""));
+  if (parent.endsWith(".worktrees")) {
+    add(parent, "repo");
+    add(parent.replace(/\.worktrees$/, ""), "repo");
+  }
+  for (const c of r1.children) {
+    if (!/^git(\.exe)?$/i.test(baseName(c.argv[0] ?? "")) || !c.argv.includes("--git-common-dir") || typeof c.stdout !== "string") continue;
+    for (const l of c.stdout.split("\n")) {
+      const d = l.trim().replace(/[\\/]+$/, "");
+      if (/[\\/]\.git$/.test(d)) add(baseName(d.replace(/[\\/]\.git$/, "")), "repo");
+    }
+  }
   add(hostname, "host");
   add(hostname.split(".")[0] ?? "", "host");
   const outside = (p: string): string[] => (/^(?:[A-Za-z]:)?[\\/](?:HOME|REPO|AGENT|TMP)(?:[\\/]|$)/.test(p) ? [] : p.split(/[\\/]+/).filter((c) => c && !/^[A-Za-z]:$/.test(c)));
@@ -181,6 +228,9 @@ export function rewriteRecord(record: ParityRecord, ctx: RewriteContext): Rewrit
   const pairs = rootPairs(record);
   const top = (f: (s: string) => string): ParityRecord =>
     Object.fromEntries(Object.entries(record).map(([k, v]) => [k, KEEP.has(k) ? v : mapStrings(v, f)])) as unknown as ParityRecord;
+  const sess = sessionPairs(record);
+  // The made-up-name swap below handles a session folder whose name is made of plain name characters; a folder name with spaces, `+`, `@` and so on is
+  // caught afterwards by the root's own session form (`--Users-<name>-...` -> `--HOME-...`), so it needs no knowledge of the characters.
   const r1 = top((s) => replaceRoots(s, pairs));
   const names = privateStrings(record, r1, ctx.hostname);
   const ci = winRecord(record);
@@ -201,7 +251,7 @@ export function rewriteRecord(record: ParityRecord, ctx: RewriteContext): Rewrit
     const reTok = new RegExp(edge([name], HYPHEN_OK).source, ci ? "iu" : "u");
     if (strings.some((s) => re.test(s)) || (pathKind(kind) && tokens.some((t) => reTok.test(t)))) return { ok: false, reason: "short-name", kind };
   }
-  if (names.size === 0) return { ok: true, record: r1 };
+  if (names.size === 0) return { ok: true, record: top((s) => sessionRoots(replaceRoots(s, pairs), sess, ci)) };
   // Every spelling of a name (plain, percent-encoded) -> the name; a match is answered with the name's made-up name.
   const table = new Map<string, string>();
   for (const n of names.keys()) {
@@ -221,7 +271,7 @@ export function rewriteRecord(record: ParityRecord, ctx: RewriteContext): Rewrit
     const t = reTok ? s.replace(SESSION_TOKEN, (tok) => tok.replace(reTok, pseudo)) : s;
     return t.replace(re, pseudo);
   };
-  return { ok: true, record: top((s) => swap(replaceRoots(s, pairs))) };
+  return { ok: true, record: top((s) => sessionRoots(swap(replaceRoots(s, pairs)), sess, ci)) };
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------
