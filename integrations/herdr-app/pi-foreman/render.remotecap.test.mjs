@@ -102,24 +102,20 @@ test("a remote radar timeout counts from the exec start, not from the queue", as
   const { m, cx, advance, delay } = rig();
   m.radar.set("local", { ok: true, tree: [], nodes: [], openPrs: [], tried: Date.now() });
   m.radar.set("box", { ok: true, tree: [], nodes: [], openPrs: [], tried: Date.now() - 10000 });
-  let running = 0;
   let missed = false;
-  // Two slow hc gets hold both slots for 45 s; the radar waits in the queue longer than the 35 s watchdog.
-  m.remoteTargets = new Set(["box/t1", "box/t2"]);
   world.execFn = async (cmd, args, opts) => {
     if (opts?.on !== "box") return { code: 1, stdout: "" };
-    running++;
     await delay(args.includes("radar") ? 5000 : 45_000);
-    running--;
     return args.includes("radar") ? { code: 0, stdout: RADAR_DOC } : { code: 1, stdout: "" };
   };
-  m.recs.set("box/t1", { recs: [], attach: "", tried: 0 });
-  m.recs.set("box/t2", { recs: [], attach: "", tried: 0 });
+  // One long exec (a PR poll, priority 2) and one hc get hold both slots for 45 s: the radar waits in the queue past its 35 s watchdog.
+  m.execT("foreman", ["prs", "poll"], { on: "box" }, 20 * 60000, undefined, 2);
+  m.execT("hc", ["get", "t1"], { on: "box" }, 30000, undefined, 1);
   for (let s = 0; s < 70; s++) { m.poll(cx); await advance(1000); missed ||= (m.radar.get("box")?.misses ?? 0) > 0; }
   const rec = m.radar.get("box");
   assert.equal(rec.ok, true);
+  assert.ok(rec.okAt > Date.now() - 70_000 && rec.okAt > 1_800_000_000_000, "the radar read landed");
   assert.equal(missed, false, "no miss recorded for the time spent in the queue");
-  assert.equal(running >= 0, true);
   cleanup();
 });
 

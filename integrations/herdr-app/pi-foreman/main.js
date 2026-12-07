@@ -22,7 +22,6 @@ const STRIP_BAR_MIN = 24;
 const LOCAL_MS = 3000;
 const REMOTE_MS = 15000;
 const RETRY_MS = 30000;
-const STUCK_MS = 45000; // a poll older than this is taken as lost
 const SHOW_EVERY_MS = 30000; // plan.json / note.json of a session are re-read this often (sooner when its version hint moves)
 const WATCHDOG_MS = 35000; // a radar exec running this long (from its start, not from the queue) is given up
 const REMOTE_CAP = 2; // at most this many mod-issued execs in flight per remote machine; the rest wait in the mod's queue
@@ -518,7 +517,6 @@ export default class ForemanAgents extends View {
         this.shows ??= new Map();
         const have = this.shows.get(id);
         const bk = `show:${id}`;
-        if (this.busy.has(bk) && now - this.busy.get(bk) > STUCK_MS) this.busy.delete(bk);
         if (this.busy.has(bk) || (have && have.hint === hint && now - have.read < SHOW_EVERY_MS)) continue;
         this.busy.set(bk, now);
         cx.spawn(async (cx) => {
