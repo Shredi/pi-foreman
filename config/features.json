@@ -763,10 +763,10 @@
       "id": "parity-recorder",
       "area": "ops",
       "title": "Parity recorder",
-      "purpose": "Temporary (ts move, step N1): records what each harness Python script reads, writes and prints, with secrets masked, into a private folder under the agent dir for later comparison against a TypeScript port. It is controlled by a switch file with an expiry date and does nothing until you turn it on; a failure of the recorder never changes the script's behaviour.",
+      "purpose": "Temporary (ts move, step N1): records what each harness Python script reads, writes and prints, with secrets masked, into a private folder under the agent dir for later comparison against a TypeScript port. It is controlled by a switch file with an expiry date and does nothing until you turn it on; a failure of the recorder never changes the script's behaviour. While it is on, a low-priority background worker started by the adapter replays new records and compares them with the port.",
       "doc": "docs/recording.md",
       "keys": [],
-      "commands": ["foreman parity", "foreman parity record on|off|status"],
+      "commands": ["foreman parity", "foreman parity record on|off|status", "foreman parity shadow", "foreman parity status [--gate]", "foreman parity replay", "foreman parity report"],
       "switch": null,
       "state": "opt-in",
       "enable": "foreman parity record on"

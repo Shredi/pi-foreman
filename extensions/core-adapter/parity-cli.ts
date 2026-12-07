@@ -5,8 +5,14 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { homeFor, piAgentDir } from "./env.ts";
 import { HOOK_PATH, localDate, parityDir, recordFlag } from "./parityflag.mjs";
+import { listRecords, shadowDir, dayText } from "./paritycorpus.ts";
+import { acquireLock } from "./paritylock.ts";
+import { PORTS, loadInjectedPorts, portHash, portOf } from "./parity-ports.ts";
+import { evaluateGate, buildReport, knownModules, packageHead, readOutcomes, readReport } from "./parityreport.ts";
+import { shadowRecord } from "./parityreplay.ts";
+import { appendOutcome, lowerPriority, runWorker, spawnShadowOne, sweepTmp } from "./paritywork.ts";
 
-const USAGE = "usage: foreman parity record on [--days N] | off | status";
+const USAGE = "usage: foreman parity record on [--days N] | off | status\n       foreman parity shadow | status [--module m] [--gate --since YYYY-MM-DD] [--with report.json]... [--coverage f] [--fuzz f]\n       foreman parity replay --module m [--since YYYY-MM-DD] | report [--out f] [--driven]";
 export const DEFAULT_DAYS = 120;
 
 export interface ParityDeps {
@@ -65,6 +71,7 @@ function insideGit(p: string): boolean {
 /** The CLI: argv after `parity`. Returns the exit code. */
 export async function main(argv: string[], out: (s: string) => void, err: (s: string) => void, deps: () => ParityDeps = realDeps): Promise<number> {
   const [group, verb, ...rest] = argv;
+  if (group === "shadow" || group === "status" || group === "replay" || group === "report" || group === "shadow-one") return shadowMain(argv, out, err, deps);
   if (group !== "record" || !["on", "off", "status"].includes(verb ?? "") || (verb !== "on" && rest.length > 0)) {
     err(`${USAGE}\n`);
     return 2;
@@ -116,6 +123,141 @@ export async function main(argv: string[], out: (s: string) => void, err: (s: st
     "",
   ].join("\n"));
   return 0;
+}
+
+interface Flags {
+  opts: Map<string, string[]>;
+  bare: Set<string>;
+  bad: string | null;
+}
+
+/** `--name value` options (repeatable) and `--name` switches. */
+function parseFlags(args: string[], valued: string[], bare: string[]): Flags {
+  const f: Flags = { opts: new Map(), bare: new Set(), bad: null };
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    const name = a.replace(/^--/, "");
+    if (a.startsWith("--") && bare.includes(name)) f.bare.add(name);
+    else if (a.startsWith("--") && valued.includes(name) && i + 1 < args.length) f.opts.set(name, [...(f.opts.get(name) ?? []), args[++i]!]);
+    else f.bad = a;
+  }
+  return f;
+}
+
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
+
+async function shadowMain(argv: string[], out: (s: string) => void, err: (s: string) => void, deps: () => ParityDeps): Promise<number> {
+  const [cmd, ...rest] = argv;
+  await loadInjectedPorts();
+  const d = deps();
+  const dir = parityDir(d.agentDir);
+  const bad = (m: string): number => {
+    err(`${m}\n${USAGE}\n`);
+    return 2;
+  };
+  if (cmd === "shadow") {
+    if (rest.length) return bad("shadow takes no arguments");
+    return runWorker({ agentDir: d.agentDir, now: () => d.now });
+  }
+  if (cmd === "shadow-one") {
+    const f = parseFlags(rest, ["dir", "module", "day", "id", "tmp"], []);
+    const [pd, module, day, id, tmp] = ["dir", "module", "day", "id", "tmp"].map((k) => f.opts.get(k)?.[0]);
+    if (f.bad || !pd || !module || !day || !id || !tmp) return bad("shadow-one: internal command");
+    const line = await shadowRecord({ parityDir: pd, ref: { module, day, id }, tmpDir: tmp });
+    out(`${JSON.stringify(line)}\n`);
+    return 0;
+  }
+  if (cmd === "replay") {
+    const f = parseFlags(rest, ["module", "since"], []);
+    const module = f.opts.get("module")?.[0];
+    const since = f.opts.get("since")?.[0];
+    if (f.bad || !module || (since !== undefined && !DAY.test(since))) return bad("replay needs --module m [--since YYYY-MM-DD]");
+    const got = acquireLock(shadowDir(dir));
+    if (!got.ok) {
+      err("worker running, try again later\n");
+      return 4;
+    }
+    lowerPriority();
+    let n = 0;
+    const counts: Record<string, number> = {};
+    try {
+      sweepTmp(dir, got.lock.token);
+      for (const ref of listRecords(dir, module)) {
+        if (since && dayText(ref.day) < since) continue;
+        if (!got.lock.heartbeat()) break;
+        const tmp = path.join(shadowDir(dir), "tmp", got.lock.token, ref.id);
+        fs.mkdirSync(tmp, { recursive: true, mode: 0o700 });
+        try {
+          const line = await spawnShadowOne(dir, ref, tmp);
+          appendOutcome(dir, line);
+          counts[line.outcome] = (counts[line.outcome] ?? 0) + 1;
+          n++;
+        } finally {
+          fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+        }
+      }
+    } finally {
+      got.lock.release();
+    }
+    out(`replayed ${n} records: ${Object.entries(counts).map(([k, v]) => `${k} ${v}`).join(", ") || "none"}\n`);
+    return 0;
+  }
+  if (cmd === "report") {
+    const f = parseFlags(rest, ["out"], ["driven"]);
+    if (f.bad) return bad(`unknown argument ${f.bad}`);
+    const text = `${JSON.stringify(buildReport(dir, knownModules(dir, Object.keys(PORTS)), f.bare.has("driven")), null, 1)}\n`;
+    const o = f.opts.get("out")?.[0];
+    if (o) {
+      fs.mkdirSync(path.dirname(path.resolve(o)), { recursive: true });
+      fs.writeFileSync(o, text);
+      out(`report written to ${o}\n`);
+    } else out(text);
+    return 0;
+  }
+  // status
+  const f = parseFlags(rest, ["module", "since", "with", "coverage", "fuzz"], ["gate"]);
+  if (f.bad) return bad(`unknown argument ${f.bad}`);
+  const only = f.opts.get("module")?.[0];
+  const modules = only ? [only] : knownModules(dir, Object.keys(PORTS));
+  if (!f.bare.has("gate")) {
+    const lines: string[] = [];
+    for (const m of modules) {
+      const cur = portHash(m);
+      const counts: Record<string, number> = {};
+      for (const l of readOutcomes(dir, m)) if (l.portHash === cur) counts[l.outcome] = (counts[l.outcome] ?? 0) + 1;
+      lines.push(`${m}: port ${portOf(m) ? cur.slice(0, 12) : "none"}; ${Object.entries(counts).map(([k, v]) => `${k} ${v}`).join(", ") || "no outcomes"}`);
+    }
+    out(`${lines.join("\n") || "no modules"}\n`);
+    return 0;
+  }
+  const since = f.opts.get("since")?.[0];
+  if (!only || !since || !DAY.test(since)) return bad("--gate needs --module m and --since YYYY-MM-DD");
+  const withReports = [];
+  for (const file of f.opts.get("with") ?? []) {
+    const r = readReport(file);
+    if (!r) {
+      err(`not a report: ${file}\n`);
+      return 2;
+    }
+    withReports.push(r);
+  }
+  const outcomes = readOutcomes(dir, only);
+  const allNetwork = outcomes.length > 0 && outcomes.every((l) => l.reason === "network");
+  const rows = evaluateGate({
+    module: only,
+    parityDir: dir,
+    since,
+    local: buildReport(dir, [only]),
+    withReports,
+    coverageFile: f.opts.get("coverage")?.[0],
+    fuzzFile: f.opts.get("fuzz")?.[0],
+    head: packageHead(),
+    allNetwork,
+  });
+  const lines = rows.map((r) => `${r.met ? "met    " : "NOT MET"} ${r.text}`);
+  if (rows.some((r) => r.na)) lines.push("The live parity tests and the owner check for this module are checked outside this tool.");
+  out(`${lines.join("\n")}\n`);
+  return rows.every((r) => r.met) ? 0 : 1;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

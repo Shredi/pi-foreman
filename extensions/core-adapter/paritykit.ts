@@ -1,0 +1,1317 @@
+// Replay kit for the TypeScript move (net 2, production since step N4): the `io` contract every port takes, the record format, a sandbox
+// builder, a replay spawner, the comparison of the net-2 table, the outcomes, the translator of the recorder's files (`fromHookRecord`)
+// and the temp-name map. The shadow worker uses it, so it imports nothing from test/; test/_parity.ts re-exports it and adds the live runner.
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import type { SpawnOptions, SpawnResult, Spawner } from "./spawn.ts";
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// 1. The io contract and the port shape
+// ---------------------------------------------------------------------------------------------------------------------------------
+
+export type Effect =
+  /** `unknown`: the final bytes were not recorded (a temp file that was renamed away); `blob` is then empty and the bytes are not compared. */
+  | { op: "write"; path: string; blob: Blob; unknown?: true }
+  | { op: "remove"; path: string }
+  | { op: "rename"; from: string; to: string }
+  | { op: "mkdir"; path: string }
+  | { op: "rmdir"; path: string }
+  | { op: "rmtree"; path: string }
+  | { op: "copyfile"; from: string; to: string }
+  | { op: "move"; from: string; to: string };
+
+/** File access rooted in a directory: a path outside the root throws (symlinks out of it included). */
+export interface FileRoot {
+  readonly root: string;
+  /** The absolute path of `p` (relative paths start at the cwd of the port); throws outside the root. */
+  resolve(p: string): string;
+  readFile(p: string): Buffer;
+  exists(p: string): boolean;
+  readdir(p: string): string[];
+  writeFile(p: string, data: string | Uint8Array): void;
+  remove(p: string, opts?: { recursive?: boolean }): void;
+  rename(from: string, to: string): void;
+  mkdir(p: string): void;
+  rmdir(p: string): void;
+  /** Copies a file (effects `copyfile`, then `write` of the copy, like the recorder sees `shutil.copyfile`). */
+  copyFile(from: string, to: string): void;
+  /** Moves a file or directory (effect `move`; no separate `rename` follows, like the recorder after its file-shape collapse). */
+  move(from: string, to: string): void;
+}
+
+/** What every port takes: no spawn, file access, clock, stdin, environment or network outside it. */
+export interface PortIo {
+  spawn: Spawner;
+  fs: FileRoot;
+  now(): number;
+  stdin: string;
+  env: Record<string, string>;
+  cwd: string;
+  /** Node's built-in fetch behind the seam (Ruling 3). */
+  fetch: typeof fetch;
+}
+
+export interface PortOutput {
+  exit: number;
+  stdout: string;
+  stderr: string;
+}
+
+/** The shape a port module exports as `main`. */
+export type PortMain = (argv: string[], io: PortIo) => Promise<PortOutput>;
+
+function inside(root: string, p: string): boolean {
+  const rel = path.relative(root, p);
+  return rel === "" || (rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
+}
+
+function realpathOfExisting(p: string): string {
+  let cur = p;
+  const tail: string[] = [];
+  for (;;) {
+    try {
+      return path.join(fs.realpathSync.native(cur), ...tail.reverse());
+    } catch {
+      const parent = path.dirname(cur);
+      if (parent === cur) return p;
+      tail.push(path.basename(cur));
+      cur = parent;
+    }
+  }
+}
+
+/** A real file root on a directory; `onEffect` sees every change in call order. */
+export function createFileRoot(root: string, opts: { cwd?: string; onEffect?: (e: Effect) => void } = {}): FileRoot {
+  const base = fs.realpathSync.native(root);
+  const cwd = opts.cwd ?? base;
+  const resolve = (p: string): string => {
+    const abs = path.resolve(cwd, p);
+    if (!inside(base, abs) || !inside(base, realpathOfExisting(abs))) throw new Error(`file access outside the sandbox: ${p}`);
+    return abs;
+  };
+  const note = (e: Effect): void => opts.onEffect?.(e);
+  return {
+    root: base,
+    resolve,
+    readFile: (p) => fs.readFileSync(resolve(p)),
+    exists: (p) => fs.existsSync(resolve(p)),
+    readdir: (p) => fs.readdirSync(resolve(p)),
+    writeFile(p, data) {
+      const abs = resolve(p);
+      fs.writeFileSync(abs, data);
+      note({ op: "write", path: abs, blob: typeof data === "string" ? data : { b64: Buffer.from(data).toString("base64") } });
+    },
+    remove(p, o) {
+      const abs = resolve(p);
+      const dir = fs.lstatSync(abs).isDirectory();
+      fs.rmSync(abs, { recursive: o?.recursive ?? false });
+      note({ op: o?.recursive && dir ? "rmtree" : "remove", path: abs });
+    },
+    rename(from, to) {
+      const a = resolve(from);
+      const b = resolve(to);
+      fs.renameSync(a, b);
+      note({ op: "rename", from: a, to: b });
+    },
+    mkdir(p) {
+      const abs = resolve(p);
+      fs.mkdirSync(abs, { recursive: true });
+      note({ op: "mkdir", path: abs });
+    },
+    rmdir(p) {
+      const abs = resolve(p);
+      fs.rmdirSync(abs);
+      note({ op: "rmdir", path: abs });
+    },
+    copyFile(from, to) {
+      const a = resolve(from);
+      const b = resolve(to);
+      fs.copyFileSync(a, b);
+      note({ op: "copyfile", from: a, to: b });
+      note({ op: "write", path: b, blob: blobOfBytes(fs.readFileSync(b)) });
+    },
+    move(from, to) {
+      const a = resolve(from);
+      const b = resolve(to);
+      fs.renameSync(a, b);
+      note({ op: "move", from: a, to: b });
+    },
+  };
+}
+
+/** A spawner that fails every call: a port must not start a process outside a replay. */
+export const throwingSpawner: Spawner = async (command) => {
+  throw new Error(`spawn outside io: ${command}`);
+};
+
+/** A `fetch` that fails every call. */
+export const throwingFetch: typeof fetch = async () => {
+  throw new Error("fetch outside io");
+};
+
+/** An io whose spawner and fetch throw and whose file root is the sandbox: the base of every stub-port test. */
+export function guardedIo(sandbox: string, over: Partial<PortIo> = {}): PortIo {
+  const root = fs.realpathSync.native(sandbox);
+  return {
+    spawn: throwingSpawner,
+    fs: createFileRoot(root, { cwd: root }),
+    now: () => 0,
+    stdin: "",
+    env: {},
+    cwd: root,
+    fetch: throwingFetch,
+    ...over,
+  };
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// The record format (plan, "Record format")
+// ---------------------------------------------------------------------------------------------------------------------------------
+
+/** Inline content: UTF-8 text, or base64 for bytes that are not text. */
+export type Blob = string | { b64: string };
+
+/** Text when the bytes are valid UTF-8, else base64. */
+export function blobOfBytes(b: Buffer): Blob {
+  return isUtf8(b) ? b.toString("utf8") : { b64: b.toString("base64") };
+}
+
+export function blobBytes(b: Blob): Buffer {
+  return typeof b === "string" ? Buffer.from(b, "utf8") : Buffer.from(b.b64, "base64");
+}
+
+export function blobText(b: Blob): string {
+  return typeof b === "string" ? b : decodeBytes(Buffer.from(b.b64, "base64"));
+}
+
+/** The bytes of a blob when they are not valid UTF-8, else undefined. */
+export function rawOfBlob(b: Blob): Buffer | undefined {
+  if (typeof b === "string") return undefined;
+  const bytes = Buffer.from(b.b64, "base64");
+  return isUtf8(bytes) ? undefined : bytes;
+}
+
+export function isUtf8(b: Buffer): boolean {
+  try {
+    new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(b);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** UTF-8 text when the bytes are valid UTF-8 (so roots with non-ASCII letters map), else latin1 (bytes stay exact). */
+export function decodeBytes(b: Buffer): string {
+  return isUtf8(b) ? new TextDecoder("utf-8", { ignoreBOM: true }).decode(b) : b.toString("latin1");
+}
+
+export interface RecordRoots {
+  home: string;
+  agentDir: string;
+  cwd: string;
+  repoTop: string;
+  tmp: string;
+}
+
+export const ROOT_NAMES = ["home", "agentDir", "cwd", "repoTop", "tmp"] as const;
+
+export interface RecordedChild {
+  /** `argv[0]` is the program. */
+  argv: string[];
+  cwd: string;
+  stdin: Blob;
+  /** Keys whose value differs from the parent env of the call. */
+  env: Record<string, string>;
+  /** Null when the call raised an exception without a return code. */
+  exit: number | null;
+  stdout: Blob;
+  stderr: Blob;
+  /** A raw Popen: no output was captured. */
+  output?: "none";
+  /** The type name of the exception the call raised (`FileNotFoundError`, `TimeoutExpired`, ...). */
+  error?: string;
+}
+
+export interface ParityRecord {
+  v: 1;
+  module: string;
+  scriptHash: string;
+  /** `adapter` or `launcher:<name>`. */
+  entry: string;
+  /** Interpreter flags of the entry, for example `["-X", "utf8", "-E", "-s"]`. */
+  flags: string[];
+  python?: string;
+  os?: string;
+  argv: string[];
+  stdin: Blob;
+  env: Record<string, string>;
+  cwd: string;
+  roots: RecordRoots;
+  /** Start time, ms since the epoch. */
+  clock: number;
+  /** The content at first open, or `absent` when the path did not exist. */
+  reads: { path: string; blob?: Blob; absent?: true }[];
+  lists: { dir: string; names: string[] }[];
+  children: RecordedChild[];
+  effects: Effect[];
+  exit: number;
+  stdout: Blob;
+  stderr: Blob;
+  ms?: number;
+  flags2: { masked?: boolean; capped?: boolean; interactive?: boolean; detached?: boolean; network?: boolean; partialIO?: boolean };
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// Root mapping and normalisation
+// ---------------------------------------------------------------------------------------------------------------------------------
+
+const winForm = (p: string): boolean => /^[A-Za-z]:[\\/]/.test(p);
+const fwd = (p: string): string => p.replace(/\\/g, "/");
+const keyOf = (p: string): string => (winForm(p) ? fwd(p).toLowerCase() : fwd(p)).replace(/\/+$/, "");
+
+/** A root starts at a path start: not right behind a name character (`x/REPO/y` does not hold root `/REPO`). */
+const ROOT_START = "(?<![\\p{L}\\p{N}_~./\\\\-])";
+/** A root matches only when the next character does not continue a path name (`/REPO` is not inside `/REPOSITORY` or `/REPO.bak`). */
+const ROOT_END = "(?![\\p{L}\\p{N}_~-]|\\.+[\\p{L}\\p{N}_])";
+
+/**
+ * Replaces every root form in ONE pass over the text (one alternation, longest form first), so text that was just rewritten is never
+ * mapped again (a sandbox below a record root stays a sandbox path). A Windows drive path (`C:\\`, `c:/`) and every path on win32 compare
+ * case-insensitively (the file system does); POSIX stays exact.
+ */
+export function replaceRoots(text: string, pairs: readonly { form: string; repl: string }[], end: string = ROOT_END): string {
+  // A root written inside JSON text has its backslashes doubled (`C:\\Users`); match that spelling too and answer with an equally escaped target.
+  const dbl = (x: string): string => x.replace(/\\/g, "\\\\");
+  const withJson = pairs.flatMap((p) => (p.form.includes("\\") ? [p, { form: dbl(p.form), repl: dbl(p.repl) }] : [p]));
+  const list = withJson.filter((p) => p.form).sort((a, b) => b.form.length - a.form.length);
+  if (list.length === 0) return text;
+  const esc = (c: string): string => c.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  // Case-insensitive roots expand each letter to a class (`[cC]`): inline `(?i:...)` modifiers are a SyntaxError on Node 22.
+  const fold = (f: string): string =>
+    Array.from(f)
+      .map((c) => {
+        const lo = c.toLowerCase();
+        const up = c.toUpperCase();
+        return lo !== up && lo.length === c.length && up.length === c.length ? `[${lo}${up}]` : esc(c);
+      })
+      .join("");
+  const alts = list.map((p) => {
+    const form = winForm(p.form) || process.platform === "win32" ? fold(p.form) : Array.from(p.form).map(esc).join("");
+    return `${ROOT_START}(${form})${end}`;
+  });
+  const re = new RegExp(alts.join("|"), "gu");
+  return text.replace(re, (...m: unknown[]) => {
+    for (let i = 0; i < list.length; i++) if (m[i + 1] !== undefined) return list[i]!.repl;
+    return m[0] as string;
+  });
+}
+
+/** One side's root paths and their placeholders (`<home>`, `<agentDir>`, ...). Longest path first. */
+export class Normaliser {
+  readonly pairs: { root: string; placeholder: string }[];
+  constructor(roots: Record<string, string>) {
+    const seen = new Set<string>();
+    const pairs: { root: string; placeholder: string }[] = [];
+    for (const name of Object.keys(roots)) {
+      const root = roots[name]!;
+      const k = keyOf(root);
+      if (seen.has(k)) continue;
+      seen.add(k);
+      pairs.push({ root, placeholder: `<${name}>` });
+    }
+    pairs.sort((a, b) => b.root.length - a.root.length);
+    this.pairs = pairs;
+  }
+
+  /** Replace root paths in a text by their placeholders (forward and backslash spelling of the root); a root ends at a path boundary. */
+  text(s: string): string {
+    const forms: { form: string; repl: string }[] = [];
+    for (const { root, placeholder } of this.pairs) {
+      const f = fwd(root).replace(/\/+$/, "");
+      const b = f.replace(/\//g, "\\");
+      for (const form of new Set([root.replace(/[\\/]+$/, ""), f, b])) forms.push({ form, repl: placeholder });
+    }
+    return replaceRoots(s, forms);
+  }
+}
+
+/** A volatile field of a module (`parity-volatile.json` entry): a pattern replaced by `<name>` on both sides. */
+export interface VolatileField {
+  name: string;
+  pattern: RegExp;
+  reason: string;
+}
+
+export function applyVolatile(s: string, fields: readonly VolatileField[]): string {
+  let out = s;
+  for (const f of fields) {
+    const re = f.pattern.global ? f.pattern : new RegExp(f.pattern.source, `${f.pattern.flags}g`);
+    out = out.replace(re, `<${f.name}>`);
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// 2. Sandbox builder
+// ---------------------------------------------------------------------------------------------------------------------------------
+
+export interface Sandbox {
+  /** The throw-away directory (real path). */
+  dir: string;
+  /** Record root name -> sandbox path (a root that shares a path with an earlier one shares its directory). */
+  roots: RecordRoots;
+  /** Record path -> sandbox path. */
+  mapPath(recordPath: string): string;
+  /** Record text with every record root path replaced by the sandbox path (argv, env values, stdin, file contents). */
+  mapIn(text: string): string;
+  /** Normaliser for texts of the record side (record roots). */
+  recordNorm: Normaliser;
+  /** Normaliser for texts of the sandbox side (sandbox roots). */
+  sandboxNorm: Normaliser;
+  /** Record paths read or listed outside the five roots: the sandbox keeps them under `other/`, where a port does not look. */
+  outside: string[];
+  remove(): void;
+}
+
+/** A record path with `..` segments resolved lexically, by its own spelling (drive letter or backslash: win32, else posix). Other paths stay as spelled. */
+function resolveDots(p: string): string {
+  if (!/(^|[\\/])\.\.([\\/]|$)/.test(p)) return p;
+  return winForm(p) || p.includes("\\") ? path.win32.normalize(p) : path.posix.normalize(p);
+}
+
+function relUnder(root: string, p: string): string | null {
+  const r = keyOf(root);
+  const q = keyOf(p);
+  if (q === r) return "";
+  if (q.startsWith(`${r}/`)) return fwd(p).slice(fwd(root).replace(/\/+$/, "").length + 1);
+  return null;
+}
+
+/** A record root with the sandbox directory it maps to. */
+export interface RootPair {
+  rec: string;
+  sb: string;
+}
+
+/**
+ * Record text -> sandbox text in ONE pass. Only the outermost root of a path is a form: its record spelling (forward, backslash, doubled in
+ * JSON) is replaced by its sandbox spelling, and the text after it stays byte for byte as recorded. A nested root (`/REPO/work` under
+ * `/REPO`) therefore maps through its outer root (`${sb}/work`): no separator is rewritten, on win32 too, where the nested sandbox
+ * directory is built with `path.join`. Duplicate roots are not in `pairs` (the caller dedupes them).
+ */
+export function mapRootText(text: string, pairs: readonly RootPair[]): string {
+  const outer = pairs.filter((p) => !pairs.some((q) => keyOf(q.rec) !== keyOf(p.rec) && relUnder(q.rec, p.rec) !== null));
+  const forms = outer.flatMap((p) =>
+    [...new Set([p.rec.replace(/[\\/]+$/, ""), fwd(p.rec).replace(/\/+$/, "")])].map((form) => ({ form, repl: p.sb })),
+  );
+  return replaceRoots(text, forms);
+}
+
+/**
+ * The sandbox spelling of every record root, pure (no fs). One rule: a root with no outer root is `outer(name)`; a nested root is
+ * `mapRootText(record root text)`: the outer sandbox root plus the record's own tail, no separator rewritten. That one string is the root
+ * the port gets (`io.cwd`, env), the directory built on disk (a mixed-separator path is valid on win32) and the nested form in the
+ * sandbox-side Normaliser, so a record-side `<cwd>/a` and the sandbox side normalise alike and `mapIn(record root) === roots[name]`.
+ */
+export function deriveSandboxRoots(recRoots: RecordRoots, outer: (name: string) => string): { target: Record<string, string>; placed: (RootPair & { name: string })[] } {
+  const target: Record<string, string> = {};
+  // Parents first: a nested root (agentDir below home) is placed after the root that contains it.
+  const names = [...ROOT_NAMES].sort((a, b) => keyOf(recRoots[a]).length - keyOf(recRoots[b]).length);
+  const placed: (RootPair & { name: string })[] = [];
+  for (const name of names) {
+    const rec = recRoots[name];
+    const dup = placed.find((p) => keyOf(p.rec) === keyOf(rec));
+    if (dup) {
+      target[name] = dup.sb;
+      continue;
+    }
+    const under = placed.some((p) => relUnder(p.rec, rec) !== null);
+    const sb = under ? mapRootText(rec, placed) : outer(name);
+    placed.push({ name, rec, sb });
+    target[name] = sb;
+  }
+  return { target, placed };
+}
+
+/** Where a sandbox lives: `make` returns a fresh empty directory, `remove` deletes it again. The worker passes a folder under `parity/shadow/tmp/`. */
+export interface TmpBase {
+  make(prefix: string): string;
+  remove(dir: string): void;
+}
+
+export const osTmpBase: TmpBase = {
+  make: (prefix) => fs.mkdtempSync(path.join(os.tmpdir(), prefix)),
+  remove: (dir) => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 }),
+};
+
+/** Build a sandbox directory from a record: roots, then the files it read and the directories it listed. */
+export function buildSandbox(record: ParityRecord, base: TmpBase = osTmpBase): Sandbox {
+  const dir = fs.realpathSync.native(base.make("pf-parity-"));
+  const recRoots = record.roots;
+  const { target, placed } = deriveSandboxRoots(recRoots, (name) => path.join(dir, name));
+  for (const p of placed) fs.mkdirSync(p.sb, { recursive: true });
+  const roots = target as unknown as RecordRoots;
+  const byLength = [...placed].sort((a, b) => keyOf(b.rec).length - keyOf(a.rec).length);
+  const mapPath = (raw: string): string => {
+    const p = resolveDots(raw);
+    for (const r of byLength) {
+      const rel = relUnder(r.rec, p);
+      if (rel !== null) return rel === "" ? r.sb : path.join(r.sb, ...rel.split("/"));
+    }
+    return path.join(dir, "other", ...fwd(p).replace(/^([A-Za-z]):/, "$1").split("/").filter(Boolean));
+  };
+  const mapIn = (text: string): string => mapRootText(text, placed);
+  const inRoots = (p: string): boolean => byLength.some((r) => relUnder(r.rec, resolveDots(p)) !== null);
+  const outside = [...new Set([...record.reads.map((r) => r.path), ...record.lists.map((l) => l.dir)].filter((p) => !inRoots(p)))];
+  const dirPaths = new Set<string>();
+  for (const l of record.lists) dirPaths.add(keyOf(resolveDots(l.dir)));
+  const isDir = (p: string): boolean => {
+    const k = keyOf(resolveDots(p));
+    if (dirPaths.has(k)) return true;
+    return record.reads.some((r) => keyOf(resolveDots(r.path)).startsWith(`${k}/`));
+  };
+  // Listed names: a directory when something else in the record lists or reads below it, else an empty file.
+  for (const l of record.lists) {
+    fs.mkdirSync(mapPath(l.dir), { recursive: true });
+    for (const n of l.names) {
+      const child = `${fwd(l.dir).replace(/\/+$/, "")}/${n}`;
+      const abs = mapPath(child);
+      if (isDir(child)) fs.mkdirSync(abs, { recursive: true });
+      else if (!fs.existsSync(abs)) fs.writeFileSync(abs, "");
+    }
+  }
+  for (const r of record.reads) {
+    if (r.absent || r.blob === undefined) continue;
+    const abs = mapPath(r.path);
+    fs.mkdirSync(path.dirname(abs), { recursive: true });
+    fs.writeFileSync(abs, typeof r.blob === "string" ? mapIn(r.blob) : blobBytes(r.blob));
+  }
+  const recSide: Record<string, string> = {};
+  const sbSide: Record<string, string> = {};
+  for (const n of ROOT_NAMES) {
+    recSide[n] = recRoots[n];
+    sbSide[n] = target[n]!;
+  }
+  return {
+    dir,
+    roots,
+    mapPath,
+    mapIn,
+    recordNorm: new Normaliser(recSide),
+    sandboxNorm: new Normaliser(sbSide),
+    outside,
+    remove: () => base.remove(dir),
+  };
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// Observed behaviour (one side of a comparison)
+// ---------------------------------------------------------------------------------------------------------------------------------
+
+export interface ChildCall {
+  argv: string[];
+  cwd: string;
+  stdin: string;
+  env: Record<string, string>;
+}
+
+export interface Observed {
+  exit: number;
+  stdout: string;
+  stderr: string;
+  /** The exact bytes of a stream that is not valid UTF-8 (the text is then latin1 and only for display): compared as bytes, never normalised. */
+  rawStdout?: Buffer;
+  rawStderr?: Buffer;
+  /** Files written: path -> final bytes. */
+  writes: Map<string, Buffer>;
+  /** Paths of `writes` whose bytes were not recorded: they are compared by presence only. */
+  unknownWrites?: ReadonlySet<string>;
+  /** Removes, renames, mkdir, rmdir, rmtree, copyfile, move in call order (after the file-operation shape collapse of `finalState`). */
+  ops: Exclude<Effect, { op: "write" }>[];
+  /** The ordered effects behind `writes` and `ops`; with a temp root they give the temp-name map of this side. */
+  effects?: readonly Effect[];
+  children: ChildCall[];
+}
+
+const under = (p: string, dir: string): boolean => p === dir || p.startsWith(`${dir.replace(/[\\/]+$/, "")}/`) || p.startsWith(`${dir.replace(/[\\/]+$/, "")}\\`);
+
+/**
+ * The final state of an ordered effect list: the bytes each file holds at the end, at its final path, and the removes, renames and
+ * directory changes in call order. File-operation shape, applied to both sides so a port's single operation equals the recorder's steps:
+ * the `remove`/`rmdir` entries that directly follow an `rmtree` are its own steps and are dropped (their relative paths are wrong anyway);
+ * the `rename` that follows a `move` of the same pair is dropped; an atomic write (a `write` of a file that a later `rename` moves to its
+ * target, the temp file written nowhere after) collapses to one `write` of the target with the final bytes: the `rename` is dropped, so a
+ * random temp name never reaches the comparison. A write after a `copyfile` of the same target keeps its bytes in `writes`.
+ */
+export function finalState(effects: readonly Effect[]): { writes: Map<string, Buffer>; ops: Observed["ops"]; unknown: Set<string> } {
+  const drop = new Set<number>();
+  const probe = new Set<number>();
+  for (let i = 0; i < effects.length; i++) {
+    const e = effects[i]!;
+    if (e.op === "rmtree") {
+      for (let j = i + 1; j < effects.length; j++) {
+        const n = effects[j]!;
+        if (n.op !== "remove" && n.op !== "rmdir") break;
+        drop.add(j);
+      }
+    } else if (e.op === "move") {
+      const n = effects[i + 1];
+      if (n && n.op === "rename" && n.from === e.from && n.to === e.to) drop.add(i + 1);
+    } else if (e.op === "remove") {
+      // a file that did not exist before the run, written and removed again (a writability probe such as tempfile's): no net effect
+      if (effects.slice(0, i).some((w) => w.op === "write" && w.path === e.path && w.unknown === true)) probe.add(i);
+    } else if (e.op === "rename") {
+      const wrote = effects.slice(0, i).some((w) => w.op === "write" && w.path === e.from);
+      const again = effects.slice(i + 1).some((w) => w.op === "write" && w.path === e.from);
+      if (wrote && !again) drop.add(i);
+    }
+  }
+  const writes = new Map<string, Buffer>();
+  const unknown = new Set<string>();
+  const ops: Observed["ops"] = [];
+  const moveWrites = (from: string, to: string): void => {
+    for (const p of [...writes.keys()]) {
+      if (!under(p, from)) continue;
+      const b = writes.get(p)!;
+      const was = unknown.has(p);
+      writes.delete(p);
+      unknown.delete(p);
+      const np = to + p.slice(from.length);
+      writes.set(np, b);
+      if (was) unknown.add(np);
+    }
+  };
+  const dropWrites = (dir: string): void => {
+    for (const p of [...writes.keys()]) {
+      if (under(p, dir)) {
+        writes.delete(p);
+        unknown.delete(p);
+      }
+    }
+  };
+  for (let i = 0; i < effects.length; i++) {
+    const e = effects[i]!;
+    if (e.op === "write") {
+      writes.set(e.path, blobBytes(e.blob));
+      if (e.unknown) unknown.add(e.path);
+      else unknown.delete(e.path);
+      continue;
+    }
+    const dropped = drop.has(i) || probe.has(i);
+    if (e.op === "remove" || e.op === "rmdir" || e.op === "rmtree") {
+      if (!drop.has(i)) dropWrites(e.path);
+    } else if (e.op === "rename" || e.op === "move") {
+      moveWrites(e.from, e.to);
+    }
+    if (!dropped) ops.push(e);
+  }
+  return { writes, ops, unknown };
+}
+
+export function rawFields(out: Buffer | undefined, err: Buffer | undefined): { rawStdout?: Buffer; rawStderr?: Buffer } {
+  return { ...(out ? { rawStdout: out } : {}), ...(err ? { rawStderr: err } : {}) };
+}
+
+/** A record effect with its paths' `..` segments resolved, as the port file root reports them. */
+function effectResolved(e: Effect): Effect {
+  if (e.op === "rename" || e.op === "copyfile" || e.op === "move") return { ...e, from: resolveDots(e.from), to: resolveDots(e.to) };
+  return { ...e, path: resolveDots(e.path) };
+}
+
+/** The recorded (Python) side of a record, as an Observed. */
+export function observedOfRecord(r: ParityRecord): Observed {
+  const effects = r.effects.map(effectResolved);
+  const { writes, ops, unknown } = finalState(effects);
+  return {
+    effects,
+    ...(unknown.size > 0 ? { unknownWrites: unknown } : {}),
+    exit: r.exit,
+    stdout: blobText(r.stdout),
+    stderr: blobText(r.stderr),
+    ...rawFields(rawOfBlob(r.stdout), rawOfBlob(r.stderr)),
+    writes,
+    ops,
+    children: r.children.map((c) => ({ argv: c.argv, cwd: c.cwd, stdin: blobText(c.stdin), env: c.env })),
+  };
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// 3. Replay spawner
+// ---------------------------------------------------------------------------------------------------------------------------------
+
+export interface Replay {
+  spawn: Spawner;
+  /** The calls the port made, in order. */
+  calls: ChildCall[];
+  /** `diverged at child k` once a call differed from the record or the record held no such call. */
+  diverged(): string | undefined;
+  /** Like `diverged()`, and also reports a record that holds more calls than the port made. */
+  finish(): string | undefined;
+}
+
+/** A mapped temp name ends at a path separator, a quote, whitespace or the end of the text (so `<tmp:1>2` cannot arise). */
+const TEMP_END = "(?=$|[/\\\\'\"\\s])";
+
+/** The paths one run created under its temp root, numbered in creation order: a random temp name never decides a match or a comparison. */
+export interface TempMap {
+  /** The created paths in order; `names[i]` is `<tmp:i+1>`. */
+  names: string[];
+  /** Replaces each created path (longest first, also inside a longer string, ending at a boundary) by its `<tmp:n>`. */
+  text(s: string): string;
+}
+
+const trimSep = (p: string): string => {
+  const t = p.replace(/[\\/]+$/, "");
+  return t === "" ? p : t;
+};
+
+/** Is `p` below `root` (not equal)? A trailing separator is ignored; a Windows path compares case-insensitively with both slash forms. */
+function belowRoot(p: string, root: string): boolean {
+  const ci = winForm(root) || winForm(p) || process.platform === "win32";
+  const k = (x: string): string => {
+    const y = trimSep(ci ? fwd(x) : x).replace(/\/+$/, "");
+    return ci ? y.toLowerCase() : y;
+  };
+  const a = k(p);
+  const r = k(root);
+  return a !== r && a.startsWith(`${r}/`);
+}
+
+/** `mkdir` and `write` effects under `tmpRoot`, first appearance, in effect order. */
+export function tempMap(effects: readonly Effect[], tmpRoot: string, withProbes = false): TempMap {
+  const names: string[] = [];
+  const seen = new Set<string>();
+  // a probe (a file that did not exist, written and removed again: tempfile's writability check) has no net effect and is not numbered
+  const probes = new Set<string>();
+  if (!withProbes) {
+    effects.forEach((e, i) => {
+      if (e.op === "remove" && effects.slice(0, i).some((w) => w.op === "write" && w.path === e.path && w.unknown === true)) probes.add(keyOf(e.path));
+    });
+  }
+  if (tmpRoot) {
+    for (const e of effects) {
+      if (e.op !== "mkdir" && e.op !== "write") continue;
+      if (probes.has(keyOf(e.path))) continue;
+      const k = keyOf(e.path);
+      if (seen.has(k) || !belowRoot(e.path, tmpRoot)) continue;
+      seen.add(k);
+      names.push(e.path);
+    }
+  }
+  const forms = names.flatMap((n, i) => [...new Set([trimSep(n), fwd(trimSep(n)), trimSep(n).replace(/\//g, "\\")])].map((form) => ({ form, repl: `<tmp:${i + 1}>` })));
+  return { names, text: (t) => (forms.length === 0 ? t : replaceRoots(t, forms, TEMP_END)) };
+}
+
+const NO_TEMP: TempMap = { names: [], text: (t) => t };
+
+export interface ReplayOptions {
+  /** Maps the text of a recorded child answer (stdout, stderr) into the sandbox; a binary answer stays as recorded. Without it answers are returned as recorded. */
+  mapOut?: (text: string) => string;
+  /** Normaliser of the record's roots. */
+  recordNorm: Normaliser;
+  /** Normaliser of the sandbox roots (what the port passes). */
+  sandboxNorm: Normaliser;
+  /** Env the port sees: the delta of a call is taken against it. */
+  baseEnv: Record<string, string>;
+  /** The cwd a call without `cwd` runs in. */
+  cwd: string;
+  /** Volatile rules applied to both sides of a call match. */
+  volatile?: readonly VolatileField[];
+  /**
+   * Temp names: the record's effects and temp root, the sandbox's temp root and the live effect list of the run (read at every call).
+   * Each side's created temp paths are replaced by `<tmp:n>` in the call match, and a recorded answer's record temp names become the live ones.
+   */
+  temp?: { recordEffects: readonly Effect[]; recordTmp: string; sandboxTmp: string; live: () => readonly Effect[] };
+}
+
+function envDelta(env: Record<string, string> | undefined, base: Record<string, string>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const k of Object.keys(env ?? {}).sort()) if (env![k] !== base[k]) out[k] = env![k]!;
+  return out;
+}
+
+function canonCall(c: ChildCall, n: Normaliser, tm: TempMap = NO_TEMP, vol: readonly VolatileField[] = []): string {
+  const t = (x: string): string => applyVolatile(n.text(tm.text(x)), vol);
+  const env: Record<string, string> = {};
+  for (const k of Object.keys(c.env).sort()) env[k] = t(c.env[k]!);
+  return JSON.stringify({ argv: c.argv.map(t), cwd: t(c.cwd), stdin: t(c.stdin), env });
+}
+
+/** Answers child calls from the record in order. Starts no process. The first unequal call ends the replay. */
+export function replaySpawner(children: readonly RecordedChild[], o: ReplayOptions): Replay {
+  const calls: ChildCall[] = [];
+  let diverged: string | undefined;
+  const stop = (k: number): never => {
+    diverged ??= `diverged at child ${k}`;
+    throw new Error(diverged);
+  };
+  const recTemp = o.temp ? tempMap(o.temp.recordEffects, o.temp.recordTmp) : NO_TEMP;
+  const spawn: Spawner = async (command: string, args: string[], options: SpawnOptions): Promise<SpawnResult> => {
+    const k = calls.length;
+    const call: ChildCall = {
+      argv: [command, ...args],
+      cwd: options.cwd ?? o.cwd,
+      stdin: options.input ?? "",
+      env: envDelta(options.env, o.baseEnv),
+    };
+    calls.push(call);
+    if (diverged) return stop(k);
+    const rec = children[k];
+    if (!rec) return stop(k);
+    const want: ChildCall = { argv: rec.argv, cwd: rec.cwd, stdin: blobText(rec.stdin), env: rec.env };
+    const liveTemp = o.temp ? tempMap(o.temp.live(), o.temp.sandboxTmp) : NO_TEMP;
+    if (canonCall(call, o.sandboxNorm, liveTemp, o.volatile) !== canonCall(want, o.recordNorm, recTemp, o.volatile)) return stop(k);
+    // A record temp name inside an answer is the run's own temp name at the same position.
+    const toLive = recTemp.names.length > 0 && liveTemp.names.length > 0
+      ? recTemp.names.flatMap((n, i) => (liveTemp.names[i] ? [{ form: trimSep(n), repl: liveTemp.names[i]! }] : []))
+      : [];
+    const mapTemp = (t: string): string => (toLive.length === 0 ? t : replaceRoots(t, toLive, TEMP_END));
+    const answer = (b: Blob): string => (o.mapOut && rawOfBlob(b) === undefined ? o.mapOut(mapTemp(blobText(b))) : blobText(b));
+    if (rec.error === "TimeoutExpired") return { code: null, stdout: rec.output === "none" ? "" : answer(rec.stdout), stderr: rec.output === "none" ? "" : answer(rec.stderr), timedOut: true };
+    if (rec.error === "FileNotFoundError" || rec.error === "PermissionError") {
+      const e = Object.assign(new Error(`${rec.error}: ${command}`), { code: rec.error === "FileNotFoundError" ? "ENOENT" : "EACCES" });
+      return { code: null, stdout: "", stderr: "", error: e, timedOut: false };
+    }
+    if (rec.error && rec.error !== "CalledProcessError") return stop(k);
+    return {
+      code: rec.exit,
+      stdout: rec.output === "none" ? "" : answer(rec.stdout),
+      stderr: rec.output === "none" ? "" : answer(rec.stderr),
+      timedOut: false,
+    };
+  };
+  return {
+    spawn,
+    calls,
+    diverged: () => diverged,
+    finish: () => diverged ?? (calls.length < children.length ? `diverged at child ${calls.length}` : undefined),
+  };
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// 4. Comparison (the net-2 table)
+// ---------------------------------------------------------------------------------------------------------------------------------
+
+export type DiffKind = "exit" | "stdout" | "stderr" | "traceback" | "files" | "ops" | "children" | "guard";
+
+export interface Difference {
+  kind: DiffKind;
+  /** The path, program or `child k` the difference is about. */
+  at?: string;
+  expected: string;
+  actual: string;
+}
+
+export interface CompareOptions {
+  expectedNorm: Normaliser;
+  actualNorm: Normaliser;
+  volatile?: readonly VolatileField[];
+  /** Temp roots of each side: with the sides' ordered effects (`Observed.effects`) they give the temp-name maps. */
+  expectedTmpRoot?: string;
+  actualTmpRoot?: string;
+  /** A guard verdict: stdout, stderr (the reason text) and the exit code are compared as bytes, no normalisation. */
+  guard?: boolean;
+  /** Child calls are not observable on one side (the live runner): skip that comparison. */
+  skipChildren?: boolean;
+}
+
+export interface Comparison {
+  equal: boolean;
+  diffs: Difference[];
+  /** A Python traceback on the expected side: listed as "crash" for the parity-exception rule. */
+  crash: boolean;
+  /** `diverged at child k`, when the children differ. */
+  diverged?: string;
+}
+
+const TRACEBACK = "Traceback (most recent call last):";
+/** stderr ends with a traceback: the header, indented frames, and a final exception line. */
+const endsWithTraceback = (s: string): boolean => {
+  const lines = s.split(/\r?\n/);
+  while (lines.length > 0 && lines[lines.length - 1]!.trim() === "") lines.pop();
+  const at = lines.lastIndexOf(TRACEBACK);
+  if (at < 0) return false;
+  // After the header only frame lines (indented, or `File ...`) and the exception line(s) follow; the exception line is the last unindented line.
+  const rest = lines.slice(at + 1);
+  const exc = rest.findIndex((l) => l !== "" && !/^\s/.test(l));
+  return exc >= 0;
+};
+const lastLine = (s: string): string => s.split(/\r?\n/).filter((l) => l.trim() !== "").pop() ?? "";
+const clip = (s: string): string => (s.length > 300 ? `${s.slice(0, 300)}...` : s);
+const isArgparse = (o: Observed): boolean => o.exit === 2 && /^usage: /m.test(o.stderr);
+
+export function compareObserved(expected: Observed, actual: Observed, o: CompareOptions): Comparison {
+  const diffs: Difference[] = [];
+  const vol = o.volatile ?? [];
+  const tmE = o.expectedTmpRoot ? tempMap(expected.effects ?? [], o.expectedTmpRoot) : NO_TEMP;
+  const tmA = o.actualTmpRoot ? tempMap(actual.effects ?? [], o.actualTmpRoot) : NO_TEMP;
+  const normE = (s: string): string => applyVolatile(o.expectedNorm.text(tmE.text(s)), vol);
+  const normA = (s: string): string => applyVolatile(o.actualNorm.text(tmA.text(s)), vol);
+  const push = (kind: DiffKind, expectedText: string, actualText: string, at?: string): void => {
+    diffs.push({ kind, ...(at === undefined ? {} : { at }), expected: clip(expectedText), actual: clip(actualText) });
+  };
+  // Python crashed: an uncaught exception exits non-zero and its traceback ends stderr. A traceback printed with exit 0 is ordinary stderr.
+  const crash = expected.exit !== 0 && !expected.rawStderr && endsWithTraceback(expected.stderr);
+  // A stream that is not valid UTF-8 on either side: exact bytes, nothing normalised (a text side is its UTF-8 bytes).
+  const bytesOf = (raw: Buffer | undefined, text: string): Buffer => raw ?? Buffer.from(text, "utf8");
+  const rawDiff = (name: "stdout" | "stderr", ex: Observed["rawStdout"], ac: Observed["rawStdout"], et: string, at: string): boolean => {
+    if (!ex && !ac) return false;
+    if (!bytesOf(ex, et).equals(bytesOf(ac, at))) push(name, bytesOf(ex, et).toString("latin1"), bytesOf(ac, at).toString("latin1"));
+    return true;
+  };
+
+  if (expected.exit !== actual.exit) push("exit", String(expected.exit), String(actual.exit));
+
+  // Each stream follows its own row; a traceback relaxes the stderr comparison only.
+  // A guard verdict is bytes on both streams (known limit for N4: no root mapping of paths inside a verdict); argparse only on stderr.
+  const bytes = o.guard || (!crash && isArgparse(expected));
+  const kind = o.guard ? "guard" : undefined;
+  if (!o.guard && rawDiff("stdout", expected.rawStdout, actual.rawStdout, expected.stdout, actual.stdout)) {
+    // compared as bytes above
+  } else if (o.guard) {
+    if (expected.stdout !== actual.stdout) push(kind ?? "stdout", expected.stdout, actual.stdout, kind && "stdout");
+  } else {
+    const so = normE(expected.stdout);
+    const sa = normA(actual.stdout);
+    if (so !== sa) push("stdout", so, sa);
+  }
+  if (!o.guard && !crash && rawDiff("stderr", expected.rawStderr, actual.rawStderr, expected.stderr, actual.stderr)) {
+    // compared as bytes above
+  } else if (crash) {
+    // Traceback body is not compared: exit code (above) and the last line (exception type), roots mapped.
+    const a = normE(lastLine(expected.stderr));
+    const b = normA(lastLine(actual.stderr));
+    if (a !== b) push("traceback", a, b);
+  } else if (bytes) {
+    if (expected.stderr !== actual.stderr) push(kind ?? "stderr", expected.stderr, actual.stderr, kind && "stderr");
+  } else {
+    const eo = normE(expected.stderr);
+    const ea = normA(actual.stderr);
+    if (eo !== ea) push("stderr", eo, ea);
+  }
+
+  // Files written: same set of paths, same bytes (no modes, no times).
+  const unknownE = new Set<string>();
+  const unknownA = new Set<string>();
+  const files = (w: Map<string, Buffer>, norm: (s: string) => string, unk: ReadonlySet<string> | undefined, mark: Set<string>): Map<string, string> => {
+    const m = new Map<string, string>();
+    for (const [p, b] of w) {
+      const key = norm(p);
+      m.set(key, norm(decodeBytes(b)));
+      if (unk?.has(p)) mark.add(key);
+    }
+    return m;
+  };
+  const fe = files(expected.writes, normE, expected.unknownWrites, unknownE);
+  const fa = files(actual.writes, normA, actual.unknownWrites, unknownA);
+  for (const p of [...new Set([...fe.keys(), ...fa.keys()])].sort()) {
+    const x = fe.get(p);
+    const y = fa.get(p);
+    if (x === undefined) push("files", "(not written)", "written", p);
+    else if (y === undefined) push("files", "written", "(not written)", p);
+    else if (x !== y && !unknownE.has(p) && !unknownA.has(p)) push("files", x, y, p);
+  }
+
+  const opText = (op: Observed["ops"][number], t: (s: string) => string): string => {
+    return op.op === "rename" || op.op === "copyfile" || op.op === "move" ? `${op.op} ${t(op.from)} -> ${t(op.to)}` : `${op.op} ${t(op.path)}`;
+  };
+  const oe = expected.ops.map((x) => opText(x, normE));
+  const oa = actual.ops.map((x) => opText(x, normA));
+  if (JSON.stringify(oe) !== JSON.stringify(oa)) push("ops", oe.join("\n"), oa.join("\n"));
+
+  let diverged: string | undefined;
+  if (!o.skipChildren) {
+    const n = Math.max(expected.children.length, actual.children.length);
+    for (let k = 0; k < n; k++) {
+      const x = expected.children[k];
+      const y = actual.children[k];
+      const cx = x ? canonCall(x, o.expectedNorm, tmE, vol) : "(none)";
+      const cy = y ? canonCall(y, o.actualNorm, tmA, vol) : "(none)";
+      if (cx !== cy) {
+        diverged = `diverged at child ${k}`;
+        push("children", cx, cy, `child ${k}`);
+        break;
+      }
+    }
+  }
+  return { equal: diffs.length === 0, diffs, crash, ...(diverged ? { diverged } : {}) };
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// 5. Outcomes
+// ---------------------------------------------------------------------------------------------------------------------------------
+
+/** `stale`: the script changed since the recording, so the Python replay differs from the record; assigned by the shadow worker (N4), not by `judge`. */
+export type Outcome = "equal" | "explained" | "unfaithful" | "masked" | "skipped" | "unexplained" | "stale";
+
+/** A committed explained-difference rule: a difference it covers is "explained". */
+export interface ExplainRule {
+  id: string;
+  reason: string;
+  kind: DiffKind;
+  /** Narrows the rule; no `match` covers every difference of the kind. */
+  match?: (d: Difference) => boolean;
+}
+
+export interface Judgement {
+  outcome: Outcome;
+  diffs: Difference[];
+  /** Ids of the rules that covered the differences (outcome `explained`). */
+  rules: string[];
+  crash: boolean;
+  diverged?: string;
+  reason?: string;
+}
+
+export interface JudgeInput {
+  record: ParityRecord;
+  /** The sandbox the run happened in. */
+  sandbox: Sandbox;
+  /** What the TypeScript port did. */
+  actual: Observed;
+  /**
+   * What the Python replay did, when it was run: a difference from the record makes the record `unfaithful`. A replay equal to the record
+   * shows the sandbox is faithful, so a read outside the roots no longer makes a port difference `unfaithful`.
+   */
+  pythonReplay?: Observed;
+  /**
+   * The Python replay is the expected side (the shadow worker: faithful to the record already, its OS-level streams are the reference): the
+   * port is compared with it, in its own sandbox. The record's own checks (flags) still apply. Implies `faithful`.
+   */
+  expectedSide?: { observed: Observed; norm: Normaliser; tmpRoot: string };
+  /** The Python replay was checked equal to the record: a read outside the roots no longer makes a port difference `unfaithful`. */
+  faithful?: boolean;
+  volatile?: readonly VolatileField[];
+  rules?: readonly ExplainRule[];
+  guard?: boolean;
+}
+
+/** One record, one outcome. */
+export function judge(i: JudgeInput): Judgement {
+  const f = i.record.flags2;
+  if (f.interactive || f.detached || f.capped || f.network) {
+    const why = f.interactive ? "interactive" : f.detached ? "detached" : f.capped ? "capped" : "network";
+    return { outcome: "skipped", diffs: [], rules: [], crash: false, reason: why };
+  }
+  if (f.masked) return { outcome: "masked", diffs: [], rules: [], crash: false };
+  const expected = i.expectedSide ? i.expectedSide.observed : observedOfRecord(i.record);
+  const base = {
+    expectedNorm: i.expectedSide ? i.expectedSide.norm : i.sandbox.recordNorm,
+    expectedTmpRoot: i.expectedSide ? i.expectedSide.tmpRoot : i.record.roots.tmp,
+    actualTmpRoot: i.sandbox.roots.tmp,
+    volatile: i.volatile,
+    guard: i.guard,
+  };
+  if (i.pythonReplay) {
+    const p = compareObserved(expected, i.pythonReplay, { ...base, actualNorm: i.sandbox.sandboxNorm });
+    if (!p.equal) return { outcome: "unfaithful", diffs: p.diffs, rules: [], crash: p.crash, ...(p.diverged ? { diverged: p.diverged } : {}) };
+  }
+  const c = compareObserved(expected, i.actual, { ...base, actualNorm: i.sandbox.sandboxNorm });
+  const res = { diffs: c.diffs, crash: c.crash, ...(c.diverged ? { diverged: c.diverged } : {}) };
+  if (c.equal) return { outcome: "equal", rules: [], ...res };
+  // The record holds an input outside the five roots that the sandbox cannot give the port: the run is not faithful, not a port difference.
+  if (i.sandbox.outside.length > 0 && !i.pythonReplay && !i.faithful && !i.expectedSide) {
+    return { outcome: "unfaithful", rules: [], ...res, reason: `record read outside the roots: ${i.sandbox.outside.join(", ")}` };
+  }
+  const used = new Set<string>();
+  for (const d of c.diffs) {
+    const rule = (i.rules ?? []).find((r) => r.kind === d.kind && (!r.match || r.match(d)));
+    if (!rule) return { outcome: "unexplained", rules: [], ...res };
+    used.add(rule.id);
+  }
+  return { outcome: "explained", rules: [...used].sort(), ...res };
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// Running a port on a record (the shadow run, in process)
+// ---------------------------------------------------------------------------------------------------------------------------------
+
+export interface PortRun {
+  observed: Observed;
+  diverged?: string;
+  sandbox: Sandbox;
+}
+
+export interface RunOptions {
+  /** Where the sandbox lives (default: a folder under the OS temp dir). */
+  base?: TmpBase;
+  /** Gives the port's env the host's PATH (the recorded PATH is a hash and never reaches a port). */
+  hostPath?: boolean;
+  /** Volatile rules of the module, applied to the child-call match. */
+  volatile?: readonly VolatileField[];
+  /** Runs the port instead of calling it directly (the worker adds a deadline). */
+  run?: (main: PortMain, argv: string[], io: PortIo) => Promise<PortOutput>;
+}
+
+/** Run `main` on a record: file access in the sandbox, child calls answered by the record, the recorded clock. The caller removes the sandbox. */
+export async function runPortOnRecord(main: PortMain, record: ParityRecord, o: RunOptions = {}): Promise<PortRun> {
+  const sandbox = buildSandbox(record, o.base);
+  // The sandbox redirects (home, agent dir, temp: the same as the live runner) first; the recorded env on top, so a key the record names keeps
+  // its recorded value, with root paths mapped into the sandbox.
+  const env: Record<string, string> = { ...sandboxEnv(sandbox.roots), ...homeEnv(sandbox.roots.home), ...(o.hostPath ? hostPathEnv() : {}) };
+  for (const [k, v] of Object.entries(record.env)) env[k] = sandbox.mapIn(v);
+  const cwd = sandbox.mapPath(record.cwd);
+  fs.mkdirSync(cwd, { recursive: true });
+  const effects: Effect[] = [];
+  const replay = replaySpawner(record.children, {
+    recordNorm: sandbox.recordNorm,
+    sandboxNorm: sandbox.sandboxNorm,
+    baseEnv: env,
+    cwd,
+    mapOut: (t) => sandbox.mapIn(t),
+    ...(o.volatile ? { volatile: o.volatile } : {}),
+    temp: { recordEffects: record.effects, recordTmp: record.roots.tmp, sandboxTmp: sandbox.roots.tmp, live: () => effects },
+  });
+  const io: PortIo = {
+    spawn: replay.spawn,
+    fs: createFileRoot(sandbox.dir, { cwd, onEffect: (e) => effects.push(e) }),
+    now: () => record.clock,
+    stdin: sandbox.mapIn(blobText(record.stdin)),
+    env,
+    cwd,
+    fetch: throwingFetch,
+  };
+  let out: PortOutput;
+  try {
+    out = await (o.run ? o.run(main, record.argv.map((a) => sandbox.mapIn(a)), io) : main(record.argv.map((a) => sandbox.mapIn(a)), io));
+  } catch (e) {
+    out = { exit: 70, stdout: "", stderr: `port threw: ${(e as Error).message}\n` };
+  }
+  const observed = observedOfEffects(out, effects, replay.calls);
+  const div = replay.finish();
+  return { observed, ...(div ? { diverged: div } : {}), sandbox };
+}
+
+function observedOfEffects(out: PortOutput, effects: Effect[], children: ChildCall[]): Observed {
+  const { writes, ops, unknown } = finalState(effects);
+  return { exit: out.exit, stdout: out.stdout, stderr: out.stderr, writes, ...(unknown.size > 0 ? { unknownWrites: unknown } : {}), ops, effects, children };
+}
+
+
+/** The temp redirects of tests/_isolation.py, pointed into a sandbox. */
+export function sandboxEnv(roots: RecordRoots): Record<string, string> {
+  return {
+    FOREMAN_TEST_TMP_ROOT: roots.tmp,
+    PI_FOREMAN_TEST_TMP: roots.tmp,
+    PI_FOREMAN_TEST_AGENT_DIR: roots.agentDir,
+    PI_CODING_AGENT_DIR: roots.agentDir,
+    TMPDIR: roots.tmp,
+    TEMP: roots.tmp,
+    TMP: roots.tmp,
+  };
+}
+
+/** The host's PATH (and, on Windows, SystemRoot) as env entries: a port or a replay needs a PATH that exists, and the record holds only its hash. */
+export function hostPathEnv(env: Record<string, string | undefined> = process.env): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(env)) {
+    if (v !== undefined && (k.toUpperCase() === "PATH" || (process.platform === "win32" && k.toUpperCase() === "SYSTEMROOT"))) out[k] = v;
+  }
+  return out;
+}
+
+/** The variables Python's `expanduser` reads (HOME on POSIX; USERPROFILE, then HOMEDRIVE+HOMEPATH on Windows), all pointed at the sandbox home. */
+export function homeEnv(home: string): Record<string, string> {
+  const env: Record<string, string> = { HOME: home, USERPROFILE: home };
+  if (process.platform === "win32") {
+    const root = path.parse(home).root;
+    env.HOMEDRIVE = root.replace(/[\\/]+$/, "");
+    env.HOMEPATH = home.slice(root.length - 1);
+  }
+  return env;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// The recorder's file (scripts/parity_hook.py `build_record`) -> ParityRecord
+// ---------------------------------------------------------------------------------------------------------------------------------
+
+/** A translated record; `skip` names why it can not be replayed (`unreadable-input`, `partial-io`, `envelope`, `format`, `malformed`). */
+export interface Hooked {
+  record: ParityRecord;
+  skip?: string;
+}
+
+type Json = Record<string, unknown>;
+const isObj = (v: unknown): v is Json => typeof v === "object" && v !== null && !Array.isArray(v);
+const strOf = (v: unknown): string => (typeof v === "string" ? v : "");
+
+/** Interpreter flags of the hook's `sys.flags` dict as a command line, in the order of PY_FLAGS (`-X utf8 -E -s`). */
+export function flagsArgv(f: unknown): string[] {
+  if (!isObj(f)) return [];
+  const on = (k: string): boolean => (typeof f[k] === "number" ? (f[k] as number) > 0 : f[k] === true);
+  const out: string[] = [];
+  if (on("utf8_mode")) out.push("-X", "utf8");
+  if (on("dev_mode")) out.push("-X", "dev");
+  if (on("isolated")) out.push("-I");
+  else {
+    if (on("ignore_environment")) out.push("-E");
+    if (on("no_user_site")) out.push("-s");
+  }
+  if (on("no_site")) out.push("-S");
+  if (on("dont_write_bytecode")) out.push("-B");
+  if (on("safe_path") && !on("isolated")) out.push("-P");
+  if (on("optimize")) out.push("-O");
+  if (on("quiet")) out.push("-q");
+  return out;
+}
+
+/**
+ * Translates the recorder's JSON (and its blob store) into the kit's record. The eleven mismatches of the two formats: (1) `clock` ISO text ->
+ * ms; (2) `flags` dict -> argv flags; (3) null `repoTop` (-> the cwd), null streams -> empty forms and a null child `cwd` (inherited) -> the script's own cwd; (4) blob references -> inline
+ * `Blob`; (5) a read with `hash`/`capped`/`hashOnly`/`error` is unknown content -> `skip: unreadable-input`; (6) `lists.path` -> `dir`;
+ * (7) child `envDelta` -> `env`, null streams, a raw Popen without `exit`, `error`/`output` kept; (8) rename/move/copyfile `path`+`to` ->
+ * `from`+`to`, plus `rmtree`; (9) env `PATH` is a hash: dropped; (10) `exit` null (an envelope record) -> `skip: envelope`; (11)
+ * `flags2.partialIO` -> `skip: partial-io`.
+ */
+export function fromHookRecord(json: unknown, blobsDir: string): Hooked {
+  const empty = (skip: string): Hooked => ({ record: emptyRecord(), skip });
+  if (!isObj(json) || json.v !== 1) return empty("format");
+  let skip: string | undefined;
+  const note = (why: string): void => {
+    skip ??= why;
+  };
+  const blob = (ref: unknown, required: boolean): Blob => {
+    if (ref === null || ref === undefined) return "";
+    if (!isObj(ref)) {
+      note("malformed");
+      return "";
+    }
+    if (typeof ref.blob === "string" && /^[0-9a-f]{8,128}$/.test(ref.blob) && ref.capped !== true) {
+      try {
+        return blobOfBytes(fs.readFileSync(path.join(blobsDir, ref.blob)));
+      } catch {
+        note("unreadable-input");
+        return "";
+      }
+    }
+    if (required || ref.capped !== undefined || ref.hash !== undefined) note("unreadable-input");
+    return "";
+  };
+  try {
+    const f2 = isObj(json.flags2) ? json.flags2 : {};
+    if (f2.partialIO === true) note("partial-io");
+    if (typeof json.exit !== "number") note("envelope");
+    const rootsIn = isObj(json.roots) ? json.roots : {};
+    const cwd = strOf(json.cwd);
+    const roots: RecordRoots = {
+      home: strOf(rootsIn.home),
+      agentDir: strOf(rootsIn.agentDir),
+      cwd: strOf(rootsIn.cwd) || cwd,
+      repoTop: strOf(rootsIn.repoTop) || strOf(rootsIn.cwd) || cwd,
+      tmp: strOf(rootsIn.tmp),
+    };
+    const clock = Date.parse(strOf(json.clock));
+    if (!Number.isFinite(clock)) note("malformed");
+    const env: Record<string, string> = {};
+    if (isObj(json.env)) for (const [k, v] of Object.entries(json.env)) if (typeof v === "string" && !(k.toUpperCase() === "PATH" && v.startsWith("sha256:"))) env[k] = v;
+    const reads: ParityRecord["reads"] = [];
+    for (const r of Array.isArray(json.reads) ? json.reads : []) {
+      if (!isObj(r) || typeof r.path !== "string") {
+        note("malformed");
+        continue;
+      }
+      if (r.absent === true) reads.push({ path: r.path, absent: true });
+      else if (r.blob !== undefined && r.capped !== true && r.hashOnly !== true) reads.push({ path: r.path, blob: blob(r, true) });
+      else note("unreadable-input");
+    }
+    const lists: ParityRecord["lists"] = [];
+    for (const l of Array.isArray(json.lists) ? json.lists : []) {
+      if (!isObj(l) || typeof l.path !== "string" || !Array.isArray(l.names) || l.capped === true) {
+        note("unreadable-input");
+        continue;
+      }
+      lists.push({ dir: l.path, names: l.names.filter((n): n is string => typeof n === "string") });
+    }
+    const children: RecordedChild[] = [];
+    for (const c of Array.isArray(json.children) ? json.children : []) {
+      if (!isObj(c) || !Array.isArray(c.argv)) {
+        note("malformed");
+        continue;
+      }
+      const raw = c.output === "none";
+      children.push({
+        argv: c.argv.map(String),
+        cwd: strOf(c.cwd) || cwd, // null: the child inherits the script's own working directory
+        stdin: blob(c.stdin, false),
+        env: isObj(c.envDelta) ? Object.fromEntries(Object.entries(c.envDelta).filter((kv): kv is [string, string] => typeof kv[1] === "string")) : {},
+        exit: typeof c.exit === "number" ? c.exit : null,
+        stdout: raw ? "" : blob(c.stdout, false),
+        stderr: raw ? "" : blob(c.stderr, false),
+        ...(raw ? { output: "none" as const } : {}),
+        ...(typeof c.error === "string" && c.error !== "" ? { error: c.error } : {}),
+      });
+    }
+    const effects: Effect[] = [];
+    for (const e of Array.isArray(json.effects) ? json.effects : []) {
+      if (!isObj(e) || typeof e.op !== "string") {
+        note("malformed");
+        continue;
+      }
+      const p = strOf(e.path);
+      const to = strOf(e.to);
+      switch (e.op) {
+        case "write":
+          if (e.absent === true) effects.push({ op: "write", path: p, blob: "", unknown: true });
+          else if (e.blob !== undefined && e.capped !== true) effects.push({ op: "write", path: p, blob: blob(e, true) });
+          else note("unreadable-input");
+          break;
+        case "remove":
+        case "rmdir":
+        case "mkdir":
+        case "rmtree":
+          effects.push({ op: e.op, path: p });
+          break;
+        case "rename":
+        case "move":
+        case "copyfile":
+          if (!p || !to) note("malformed");
+          else effects.push({ op: e.op, from: p, to });
+          break;
+        default:
+          note("malformed");
+      }
+    }
+    const stdout = blob(json.stdout, false);
+    const stderr = blob(json.stderr, false);
+    const record: ParityRecord = {
+      v: 1,
+      module: strOf(json.module),
+      scriptHash: strOf(json.scriptHash),
+      entry: strOf(json.entry),
+      flags: flagsArgv(json.flags),
+      ...(typeof json.python === "string" ? { python: json.python } : {}),
+      ...(typeof json.os === "string" ? { os: json.os } : {}),
+      argv: Array.isArray(json.argv) ? json.argv.map(String) : [],
+      stdin: blob(json.stdin, false),
+      env,
+      cwd,
+      roots,
+      clock,
+      reads,
+      lists,
+      children,
+      effects,
+      exit: typeof json.exit === "number" ? json.exit : 0,
+      stdout,
+      stderr,
+      ...(typeof json.ms === "number" ? { ms: json.ms } : {}),
+      flags2: {
+        ...(f2.masked === true ? { masked: true } : {}),
+        ...(f2.capped === true ? { capped: true } : {}),
+        ...(f2.interactive === true ? { interactive: true } : {}),
+        ...(f2.detached === true ? { detached: true } : {}),
+        ...(f2.network === true ? { network: true } : {}),
+        ...(f2.partialIO === true ? { partialIO: true } : {}),
+      },
+    };
+    return { record, ...(skip ? { skip } : {}) };
+  } catch {
+    return empty("malformed");
+  }
+}
+
+export function emptyRecord(): ParityRecord {
+  const roots: RecordRoots = { home: "", agentDir: "", cwd: "", repoTop: "", tmp: "" };
+  return { v: 1, module: "", scriptHash: "", entry: "", flags: [], argv: [], stdin: "", env: {}, cwd: "", roots, clock: 0, reads: [], lists: [], children: [], effects: [], exit: 0, stdout: "", stderr: "", flags2: {} };
+}

@@ -215,6 +215,7 @@ import { STOP_GATE_TYPE, stopGateRenderer } from "./stopgaterender.ts";
 import { blockedConfirmOn, cleanLabel, installBlockedShim, withBlockedOn } from "./herdr.ts";
 import type { BlockClass, DialogOutcome } from "./herdr.ts";
 import { installHerdrMeta } from "./herdrmeta.ts";
+import { startParityShadow } from "./paritystart.ts";
 import { installBgRecords } from "./bgrecords.ts";
 import { RemoteWatcher } from "./remotewatch.ts";
 import { CHILD_BLOCKED_TYPE, ChildBlocked, noticeSeconds, openChildren } from "./childblocked.ts";
@@ -985,6 +986,11 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   let bgTrace: (rec: Record<string, unknown>) => void = () => undefined;
   installBgRecords(pi, { platform: deps.platform ?? process.platform, trace: (r) => bgTrace(r) }); // hc records for the add-on's background tasks (bgrecords.ts)
   const herdrMeta = installHerdrMeta(pi); // group tag (herdrmeta.ts), started at the end of session_start
+<<<<<<< HEAD
+=======
+  startParityShadow(pi); // the parity shadow worker (paritystart.ts): only with the recorder switch on
+  const sidebarLive = installSidebarLive(pi); // session-owned Herdr sidebar row (sidebarlive.ts), same place
+>>>>>>> 87c264fe (ts move N4 B2: shadow worker (kit in production, registry, lock, worker, parity shadow/status/replay/report))
   const askFlag = new AskFlag(); // /foreman flag-ask (askflag.ts): the last ask the owner answered
   const radarTouch = (s: Session | undefined, _ctx: ExtensionContext): void => {
     if (!s) return;

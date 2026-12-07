@@ -471,7 +471,7 @@ describe("no-direct-spawn check", () => {
   });
 
   test("findDirectAccess sees the fs import of the kit file itself", () => {
-    const own = fs.readFileSync(new URL("./_parity.ts", import.meta.url), "utf8");
+    const own = fs.readFileSync(new URL("../paritykit.ts", import.meta.url), "utf8");
     assert.ok(findDirectAccess(own).some((f) => f.what === "fs"), "the check sees fs imports in a real file");
   });
 });
