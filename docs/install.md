@@ -434,9 +434,10 @@ below `keepRecentTokens` + 20000 (such a model gets a warning naming it). It nev
 The window is the one Pi lists for the model after your `models.json` overrides: a `providers.<p>.models` entry or a
 `modelOverrides.<id>.contextWindow` beats the catalog value, so a model you list at 200K with a 1M catalog window gets a reserve
 below 200K. Setup never writes a reserve at or above that window (it warns and keeps what is there), and the compaction point is
-never negative. `/foreman doctor` warns when a configured reserve (a per-model override, or your global `reserveTokens` for the
-current model) is at or above the window Pi lists for that model; it names the model, the reserve and the window. Rerun
-`/foreman setup` or lower the reserve.
+never negative. `/foreman doctor` reports a configured reserve (a per-model override, or your global `reserveTokens` for the
+current model) at or above the window Pi lists for that model as a `FAIL` line, not a warning; it names the model, the reserve
+and the window, and the fix. A reserve at or above the window makes Pi compact after almost every message, so the check fails,
+and `foreman doctor` exits 1. Rerun `/foreman setup` to derive a reserve below the window, or lower the reserve.
 
 Models covered:
 
