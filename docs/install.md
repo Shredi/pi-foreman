@@ -45,7 +45,7 @@ pi install git:github.com/Shredi/pi-foreman            # global; pin with @<tag-
 pi install -l git:github.com/Shredi/pi-foreman         # project scope (.pi/settings.json)
 ```
 
-`npm:pi-foreman` is planned once v0.1.0 is published. Pi clones the repository to
+pi-foreman installs from GitHub only; the npm package named `pi-foreman` is not this project. Pi clones the repository to
 `<agentDir>/git/github.com/Shredi/pi-foreman` (`<agentDir>` is `$PI_CODING_AGENT_DIR`, default `~/.pi/agent`) and runs
 `npm install --omit=dev --legacy-peer-deps` there. That brings the bundled `pi-subagents`, `pi-intercom`, `pi-background-tasks` (the `bg_run` tool) and
 `@juicesharp/rpiv-ask-user-question` (the `ask_user_question` tool with notes), pinned in `package.json` and `package-lock.json` and loaded through `node_modules` resource paths (the
