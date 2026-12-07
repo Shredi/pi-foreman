@@ -11,11 +11,18 @@ import { TARGETS } from "./parity-fuzz-targets.ts";
 const REPO = path.resolve(import.meta.dirname, "..", "..", "..");
 const SCRIPT = path.join(REPO, "scripts", "parity_fuzz.mjs");
 
-function registry(dir: string, tsBody: string): string {
-  const mod = path.join(dir, "sample_mod.py");
-  fs.writeFileSync(mod, "def echo(s):\n    return s\n\ndef upper(s):\n    return s.upper()\n");
+/** The registry module locates the sample next to itself (no runtime path spliced into the code). "echo" is a faithful TS side; "broken" plants a mismatch. */
+function registry(dir: string, mode: "echo" | "broken"): string {
+  fs.writeFileSync(path.join(dir, "sample_mod.py"), "def echo(s):\n    return s\n\ndef upper(s):\n    return s.upper()\n");
+  const echoBody = mode === "echo" ? "s" : 's.replaceAll("\\u2028", "")';
   const reg = path.join(dir, "registry.ts");
-  fs.writeFileSync(reg, `export const TARGETS = [\n  { name: "echo", file: ${JSON.stringify(mod)}, func: "echo", ts: (s: string) => ${tsBody} },\n  { name: "upper", file: ${JSON.stringify(mod)}, func: "upper", ts: (s: string) => s.toUpperCase() },\n];\n`);
+  fs.writeFileSync(reg, `import { fileURLToPath } from "node:url";
+const FILE = fileURLToPath(new URL("./sample_mod.py", import.meta.url));
+export const TARGETS = [
+  { name: "echo", file: FILE, func: "echo", ts: (s: string) => ${echoBody} },
+  { name: "upper", file: FILE, func: "upper", ts: (s: string) => s.toUpperCase() },
+];
+`);
   return reg;
 }
 
@@ -37,7 +44,7 @@ test("default seeds are 1-3, --seeds N and --n change the count", async (t) => {
   if (!py) return;
   const dir = mkTestTmp("pf-fuzzscript-");
   t.after(() => rmTestTmp(dir));
-  const reg = registry(dir, "s");
+  const reg = registry(dir, "echo");
   const dflt = run(["--registry", reg, "--n", "10"]);
   assert.equal(dflt.status, 0, dflt.stderr + dflt.stdout);
   assert.equal(dflt.stdout.trim(), "checked 60 inputs over 3 seeds for 2 targets");
@@ -51,7 +58,7 @@ test("a planted mismatch is shrunk, printed and exits 1", async (t) => {
   if (!py) return;
   const dir = mkTestTmp("pf-fuzzscript-");
   t.after(() => rmTestTmp(dir));
-  const reg = registry(dir, 's.replaceAll("\\u2028", "")');
+  const reg = registry(dir, "broken");
   const r = run(["--registry", reg, "--seeds", "20", "--target", "echo"]);
   assert.equal(r.status, 1, r.stderr + r.stdout);
   assert.match(r.stdout, /MISMATCH target echo seed \d+/);
