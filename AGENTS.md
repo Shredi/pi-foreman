@@ -80,7 +80,7 @@ Repo layout and test commands: `docs/development.md`. Read the page for the area
 - `docs/sessions.md`: `/sync`, `/retro`, `/foreman close`, footer, `bin/foreman`, intercom, Herdr.
 - `docs/cache.md`: idle prompt-cache policy per provider, keep-alive, warm compaction, cost and privacy, trace events.
 - `docs/retro.md`: reporting at the source (`foreman_report`, the report store, states, expiry, `foreman reports`, the start note, migrating the old backlog), what retro reads and prints.
-- `docs/recording.md`: the parity recorder (temporary): switch, what a record holds, masking, caps, the cover run.
+- `docs/recording.md`: the parity recorder and shadow worker (temporary): switch, what a record holds, masking, caps, the cover run, the shadow run, gate rows and export.
 - `docs/herdr.md`: the herdr-app doc: Agents view, symbols, status strip, watch window, open PRs, plan panel.
 - `docs/pages.md`: the per-machine page server (served plan, note and brief pages), URL shape and secrets, `pages.server.*` keys, network address and its threat statement, WSL, remote sessions, fallback, `foreman pages`.
 - `docs/bench.md`: `foreman bench`, columns, price tiers.

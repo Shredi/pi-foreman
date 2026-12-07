@@ -9,10 +9,11 @@ import { listRecords, shadowDir, dayText } from "./paritycorpus.ts";
 import { acquireLock } from "./paritylock.ts";
 import { PORTS, loadInjectedPorts, portHash, portOf } from "./parity-ports.ts";
 import { evaluateGate, buildReport, knownModules, packageHead, readOutcomes, readReport } from "./parityreport.ts";
+import { exportCorpus } from "./parityexport.ts";
 import { shadowRecord } from "./parityreplay.ts";
 import { appendOutcome, lowerPriority, runWorker, spawnShadowOne, sweepTmp } from "./paritywork.ts";
 
-const USAGE = "usage: foreman parity record on [--days N] | off | status\n       foreman parity shadow | status [--module m] [--gate --since YYYY-MM-DD] [--with report.json]... [--coverage f] [--fuzz f]\n       foreman parity replay --module m [--since YYYY-MM-DD] | report [--out f] [--driven]";
+const USAGE = "usage: foreman parity record on [--days N] | off | status\n       foreman parity shadow | status [--module m] [--gate --since YYYY-MM-DD] [--with report.json]... [--coverage f] [--fuzz f]\n       foreman parity replay --module m [--since YYYY-MM-DD] | export --module m --out <dir> | report [--out f] [--driven]";
 export const DEFAULT_DAYS = 120;
 
 export interface ParityDeps {
@@ -71,7 +72,7 @@ function insideGit(p: string): boolean {
 /** The CLI: argv after `parity`. Returns the exit code. */
 export async function main(argv: string[], out: (s: string) => void, err: (s: string) => void, deps: () => ParityDeps = realDeps): Promise<number> {
   const [group, verb, ...rest] = argv;
-  if (group === "shadow" || group === "status" || group === "replay" || group === "report" || group === "shadow-one") return shadowMain(argv, out, err, deps);
+  if (group === "shadow" || group === "status" || group === "replay" || group === "report" || group === "export" || group === "shadow-one") return shadowMain(argv, out, err, deps);
   if (group !== "record" || !["on", "off", "status"].includes(verb ?? "") || (verb !== "on" && rest.length > 0)) {
     err(`${USAGE}\n`);
     return 2;
@@ -201,6 +202,15 @@ async function shadowMain(argv: string[], out: (s: string) => void, err: (s: str
     }
     out(`replayed ${n} records: ${Object.entries(counts).map(([k, v]) => `${k} ${v}`).join(", ") || "none"}\n`);
     return 0;
+  }
+  if (cmd === "export") {
+    const f = parseFlags(rest, ["module", "out"], []);
+    const module = f.opts.get("module")?.[0];
+    const outDir = f.opts.get("out")?.[0];
+    if (f.bad || !module || !outDir || !/^[A-Za-z0-9_.-]+$/.test(module)) return bad("export needs --module m --out <dir>");
+    const r = await exportCorpus({ parityDir: dir, module, outDir: path.resolve(outDir) });
+    (r.code === 0 ? out : err)(`${r.message}\n`);
+    return r.code;
   }
   if (cmd === "report") {
     const f = parseFlags(rest, ["out"], ["driven"]);

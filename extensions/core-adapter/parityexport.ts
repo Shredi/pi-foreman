@@ -1,0 +1,364 @@
+// `foreman parity export` (step N4 of the ts move): the smallest set of recorded calls that still reaches every line the recorded calls
+// reach (greedy set cover over the Python replay's line coverage), rewritten so no private text remains and written as test data for the
+// ports. Roots become placeholders, user, host, repository, branch, session and mail names become stable made-up names (HMAC under the
+// recorder's mask key: the same name on one machine, other names on another), and every rewritten record is replayed once more and dropped when
+// the rewrite broke it. A deny list the owner keeps refuses the whole export. Temporary migration tooling (removed with the worker, step 31).
+import { createHmac } from "node:crypto";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { fromHookRecord, replaceRoots, type ParityRecord, type TmpBase } from "./paritykit.ts";
+import { blobsDir, idNoHashOf, listRecords, loadRecordJson, type RecordRef } from "./paritycorpus.ts";
+import { moduleData } from "./parity-ports.ts";
+import { replayInSandbox, resolveReplayPython, scriptOf } from "./parityreplay.ts";
+import { readOutcomes } from "./parityreport.ts";
+import type { PythonInfo } from "./python.ts";
+
+/** Names that are public anyway (owner ruling): never replaced. */
+export const PUBLIC_NAMES: readonly string[] = ["pi-foreman", "main", "master", "origin"];
+
+type Kind = "user" | "host" | "repo" | "branch" | "session" | "mail";
+const PRIORITY: readonly Kind[] = ["user", "host", "repo", "branch", "session", "mail"];
+const PLACEHOLDERS = ["HOME", "REPO", "AGENT", "TMP"];
+/** Top-level record fields that are never rewritten (no private text; the comparison keys). */
+const KEEP = new Set(["v", "module", "scriptHash", "entry", "os", "python", "clock", "flags", "exit", "ms"]);
+const NAME_CHAR = "[\\p{L}\\p{N}_-]";
+const SHORT = 3;
+
+type Json = Record<string, unknown>;
+const isObj = (v: unknown): v is Json => typeof v === "object" && v !== null && !Array.isArray(v);
+
+function mapStrings(v: unknown, f: (s: string) => string): unknown {
+  if (typeof v === "string") return f(v);
+  if (Array.isArray(v)) return v.map((x) => mapStrings(x, f));
+  if (isObj(v)) return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, mapStrings(x, f)]));
+  return v;
+}
+
+function allStrings(v: unknown, out: string[] = []): string[] {
+  if (typeof v === "string") out.push(v);
+  else if (Array.isArray(v)) for (const x of v) allStrings(x, out);
+  else if (isObj(v)) for (const [k, x] of Object.entries(v)) {
+    out.push(k);
+    allStrings(x, out);
+  }
+  return out;
+}
+
+/** A non-UTF-8 blob anywhere in a translated record. */
+export function hasBinary(v: unknown): boolean {
+  if (Array.isArray(v)) return v.some(hasBinary);
+  if (isObj(v)) return typeof v.b64 === "string" || Object.values(v).some(hasBinary);
+  return false;
+}
+
+const escRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const winForm = (p: string): boolean => /^[A-Za-z]:[\\/]/.test(p);
+const baseName = (p: string): string => p.split(/[\\/]+/).filter(Boolean).pop() ?? "";
+
+export interface RewriteContext {
+  /** The mask key (the pseudonyms are an HMAC under it). */
+  key: Buffer;
+  hostname: string;
+}
+
+export type Rewritten = { ok: true; record: ParityRecord } | { ok: false; reason: "short-name"; kind: Kind };
+
+export const pseudonym = (key: Buffer, kind: Kind, original: string): string => {
+  const h = createHmac("sha256", key).update(original, "utf8").digest("hex").slice(0, 6);
+  return kind === "mail" ? `mail-${h}@example.invalid` : `${kind}-${h}`;
+};
+
+/** Root pairs of a record: its spelling, the real-path spelling, the macOS `/private` spelling and, on Windows, both slash forms. */
+function rootPairs(r: ParityRecord): { form: string; repl: string }[] {
+  const win = [r.roots.home, r.roots.agentDir, r.roots.repoTop, r.roots.tmp].some(winForm) || r.os === "win32";
+  const pairs: { form: string; repl: string }[] = [];
+  const seen = new Set<string>();
+  const add = (root: string, name: string): void => {
+    const form = root.replace(/[\\/]+$/, "");
+    if (form.length < 2 || /^[A-Za-z]:$/.test(form)) return;
+    const repl = win ? `C:\\${name}` : `/${name}`;
+    const forms = new Set<string>([form]);
+    try {
+      forms.add(fs.realpathSync.native(form));
+    } catch {
+      // another machine's path
+    }
+    for (const f of [...forms]) {
+      if (/^\/private\//.test(f)) forms.add(f.slice("/private".length));
+      else if (/^\/(var|tmp|etc)(\/|$)/.test(f)) forms.add(`/private${f}`);
+    }
+    for (const f of [...forms]) {
+      if (win) forms.add(f.replace(/\\/g, "/")).add(f.replace(/\//g, "\\"));
+    }
+    for (const f of forms) {
+      if (seen.has(f)) continue;
+      seen.add(f);
+      pairs.push({ form: f, repl: win && !f.includes("\\") ? repl.replace(/\\/g, "/") : repl });
+    }
+  };
+  add(r.roots.repoTop, "REPO");
+  add(r.roots.agentDir, "AGENT");
+  add(r.roots.home, "HOME");
+  add(r.roots.tmp, "TMP");
+  return pairs;
+}
+
+const gitSub = (argv: string[]): { sub: string; rest: string[] } | undefined => {
+  if (!/^git(\.exe)?$/i.test(baseName(argv[0] ?? ""))) return undefined;
+  for (let i = 1; i < argv.length; i++) {
+    const a = argv[i]!;
+    if (a === "-C" || a === "-c") i++;
+    else if (!a.startsWith("-")) return { sub: a, rest: argv.slice(i + 1) };
+  }
+  return undefined;
+};
+
+const urlPieces = (url: string): string[] => {
+  const m = /^(?:[a-z][a-z0-9+.-]*:\/\/[^/]*\/|[^@\s/]+@[^:\s/]+:|)(.*)$/i.exec(url);
+  return (m?.[1] ?? "").split("/").filter(Boolean).map((s) => s.replace(/\.git$/, ""));
+};
+
+/** The branch name of a ref (`refs/heads/x`, `refs/remotes/origin/x`, `origin/x` -> `x`): the prefixes are public. */
+const branchName = (name: string): string => name.replace(/^refs\/(?:heads|remotes\/[^/]+)\//, "").replace(/^origin\//, "");
+
+/** The private strings of a record whose roots are already placeholders, with their kind. */
+function privateStrings(orig: ParityRecord, r1: ParityRecord, hostname: string): Map<string, Kind> {
+  const found = new Map<string, Kind>();
+  const add = (s: string, kind: Kind): void => {
+    const t = s.trim();
+    if (!t || PUBLIC_NAMES.includes(t) || t === "HEAD" || PLACEHOLDERS.includes(t)) return;
+    const old = found.get(t);
+    if (!old || PRIORITY.indexOf(kind) < PRIORITY.indexOf(old)) found.set(t, kind);
+  };
+  add(baseName(orig.roots.home), "user");
+  add(baseName(orig.roots.repoTop), "repo");
+  add(hostname, "host");
+  add(hostname.split(".")[0] ?? "", "host");
+  const outside = (p: string): string[] => (/^(?:[A-Za-z]:)?[\\/](?:HOME|REPO|AGENT|TMP)(?:[\\/]|$)/.test(p) ? [] : p.split(/[\\/]+/).filter((c) => c && !/^[A-Za-z]:$/.test(c)));
+  for (const p of [r1.cwd, r1.roots.cwd, r1.roots.repoTop]) for (const c of outside(p)) add(c, "repo");
+  for (const [k, v] of Object.entries(r1.env)) if (/SESSION/i.test(k)) add(v, "session");
+  for (const c of r1.children) {
+    const g = gitSub(c.argv);
+    if (!g) continue;
+    const out = [typeof c.stdout === "string" ? c.stdout : "", typeof c.stderr === "string" ? c.stderr : ""].join("\n");
+    if (g.sub === "remote" || g.sub === "ls-remote") {
+      for (const t of [...out.split(/\s+/), ...g.rest]) {
+        if (!t || t.startsWith("(") || t.startsWith("-") || !/[:/@]/.test(t) || /^(?:[A-Za-z]:)?[\\/](?:HOME|REPO|AGENT|TMP)(?:[\\/]|$)/.test(t)) continue;
+        add(t, "repo");
+        for (const piece of urlPieces(t)) add(piece, "repo");
+      }
+    } else if (g.sub === "branch" || g.sub === "symbolic-ref" || (g.sub === "rev-parse" && g.rest.some((a) => a === "--abbrev-ref" || a === "--symbolic-full-name"))) {
+      const names = [...g.rest.filter((a) => !a.startsWith("-")), ...out.split("\n").map((l) => l.replace(/^[*+]?\s+/, "").trim().split(/\s+/)[0] ?? "")];
+      for (const n of names) if (n && !n.startsWith("(") && n !== "HEAD") add(branchName(n), "branch");
+    }
+  }
+  const mails = /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/g;
+  for (const s of allStrings(r1)) for (const m of s.match(mails) ?? []) if (!/^git@/i.test(m)) add(m, "mail");
+  return found;
+}
+
+/** Roots to placeholders, then names to made-up names; whole names only (a match must not touch a letter, digit, `_` or `-`). */
+export function rewriteRecord(record: ParityRecord, ctx: RewriteContext): Rewritten {
+  const pairs = rootPairs(record);
+  const top = (f: (s: string) => string): ParityRecord =>
+    Object.fromEntries(Object.entries(record).map(([k, v]) => [k, KEEP.has(k) ? v : mapStrings(v, f)])) as unknown as ParityRecord;
+  const r1 = top((s) => replaceRoots(s, pairs));
+  const names = privateStrings(record, r1, ctx.hostname);
+  const edge = (alts: string[]): RegExp => new RegExp(`(?<!${NAME_CHAR})(?:${alts.map(escRe).join("|")})(?!${NAME_CHAR})`, "gu");
+  const strings = allStrings(r1);
+  for (const [name, kind] of [...names]) {
+    if (name.length >= SHORT) continue;
+    names.delete(name);
+    const re = new RegExp(edge([name]).source, "u");
+    if (strings.some((s) => re.test(s))) return { ok: false, reason: "short-name", kind };
+  }
+  if (names.size === 0) return { ok: true, record: r1 };
+  const sorted = [...names.keys()].sort((a, b) => b.length - a.length);
+  const re = edge(sorted);
+  const swap = (s: string): string => s.replace(re, (m) => pseudonym(ctx.key, names.get(m) ?? "repo", m));
+  return { ok: true, record: top((s) => swap(replaceRoots(s, pairs))) };
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// Greedy set cover
+// ---------------------------------------------------------------------------------------------------------------------------------
+
+export interface CoverItem {
+  id: string;
+  lines: ReadonlySet<string>;
+  /** Tie-break: the smaller record wins. */
+  size: number;
+}
+
+/** The next item that adds the most lines not yet covered (ties: smaller size, then id); undefined when none adds a line. */
+export function pickNext<T extends CoverItem>(items: readonly T[], covered: ReadonlySet<string>): T | undefined {
+  let best: T | undefined;
+  let bestGain = 0;
+  for (const it of items) {
+    let gain = 0;
+    for (const l of it.lines) if (!covered.has(l)) gain++;
+    if (gain === 0) continue;
+    if (!best || gain > bestGain || (gain === bestGain && (it.size < best.size || (it.size === best.size && it.id < best.id)))) {
+      best = it;
+      bestGain = gain;
+    }
+  }
+  return best;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// The export
+// ---------------------------------------------------------------------------------------------------------------------------------
+
+export interface ExportInput {
+  parityDir: string;
+  module: string;
+  outDir: string;
+  python?: PythonInfo | null;
+  dataDir?: string;
+  hook?: string;
+  script?: string;
+  timeoutMs?: number;
+  hostname?: string;
+  /** A folder for the sandboxes (default: the system temp folder). */
+  tmpBase?: string;
+}
+
+export interface ExportSummary {
+  candidates: number;
+  binary: number;
+  unfaithfulNow: number;
+  dropped: number;
+  written: number;
+  lines: number;
+  coveredLines: number;
+}
+
+export type ExportResult = { code: 0; files: string[]; summary: ExportSummary; message: string } | { code: 1 | 3; message: string };
+
+const folderBase = (dir: string): TmpBase => ({
+  make: (prefix) => fs.mkdtempSync(path.join(dir, prefix)),
+  remove: (d) => fs.rmSync(d, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 }),
+});
+
+/** The deny list: one string per line (blank lines skipped), with its 1-based line numbers. */
+function readDeny(parityDir: string): { text: string; line: number }[] {
+  let raw = "";
+  try {
+    raw = fs.readFileSync(path.join(parityDir, "export-deny.txt"), "utf8");
+  } catch {
+    return [];
+  }
+  return raw
+    .split(/\r?\n/)
+    .map((t, i) => ({ text: t.trim().toLowerCase(), line: i + 1 }))
+    .filter((d) => d.text !== "");
+}
+
+export function denyHit(record: ParityRecord, deny: readonly { text: string; line: number }[]): number | undefined {
+  if (deny.length === 0) return undefined;
+  const hay = `${JSON.stringify(record)}\n${allStrings(record).join("\n")}`.toLowerCase();
+  return deny.find((d) => hay.includes(d.text))?.line;
+}
+
+async function coverOf(file: string): Promise<Set<string>> {
+  const out = new Set<string>();
+  try {
+    const j = JSON.parse(fs.readFileSync(file, "utf8")) as Record<string, unknown>;
+    for (const [f, lines] of Object.entries(j)) if (Array.isArray(lines)) for (const l of lines) out.add(`${f}:${String(l)}`);
+  } catch {
+    // no coverage came back
+  }
+  return out;
+}
+
+/** Writes nothing unless it returns code 0. */
+export async function exportCorpus(i: ExportInput): Promise<ExportResult> {
+  let key: Buffer;
+  try {
+    key = fs.readFileSync(path.join(i.parityDir, "mask.key"));
+    if (key.length < 32) throw new Error("short");
+  } catch {
+    return { code: 1, message: "export needs the recorder's mask key (parity/mask.key): nothing recorded yet" };
+  }
+  const python = i.python === undefined ? await resolveReplayPython() : i.python;
+  if (!python) return { code: 1, message: "export needs a Python interpreter" };
+  const script = i.script ?? scriptOf(i.module);
+  if (!script) return { code: 1, message: `no harness script for module ${i.module}` };
+  const data = moduleData(i.module, i.dataDir);
+  const deny = readDeny(i.parityDir);
+  const ctx: RewriteContext = { key, hostname: i.hostname ?? os.hostname() };
+  const work = fs.mkdtempSync(path.join(i.tmpBase ?? os.tmpdir(), "pf-export-"));
+  const base = folderBase(work);
+  const summary: ExportSummary = { candidates: 0, binary: 0, unfaithfulNow: 0, dropped: 0, written: 0, lines: 0, coveredLines: 0 };
+  try {
+    // Candidates: faithful by the latest outcome, unmasked, uncapped, not network, no binary blob; one per call (the newest of equal calls).
+    const latest = new Map<string, boolean>();
+    for (const o of readOutcomes(i.parityDir, i.module).sort((a, b) => (a.at < b.at ? -1 : 1))) latest.set(o.id, o.faithful);
+    const byCall = new Map<string, { ref: RecordRef; record: ParityRecord }>();
+    for (const ref of listRecords(i.parityDir, i.module)) {
+      if (latest.get(ref.id) !== true) continue;
+      const json = loadRecordJson(i.parityDir, ref);
+      if (json === undefined) continue;
+      const h = fromHookRecord(json, blobsDir(i.parityDir));
+      const f = h.record.flags2;
+      if (h.skip || f.masked || f.capped || f.network || f.interactive || f.detached) continue;
+      if (hasBinary(h.record)) {
+        summary.binary++;
+        continue;
+      }
+      byCall.set(idNoHashOf(json), { ref, record: h.record });
+    }
+    summary.candidates = byCall.size;
+    const items: CoverItem[] = [];
+    let n = 0;
+    for (const [call, c] of byCall) {
+      const coverFile = path.join(work, `cover-${n++}.json`);
+      const rep = await replayInSandbox({ record: c.record, base, python, script, data, coverFile, hook: i.hook, timeoutMs: i.timeoutMs });
+      rep.sandbox.remove();
+      if (!rep.verdict.faithful) {
+        summary.unfaithfulNow++;
+        continue;
+      }
+      items.push({ id: call, lines: await coverOf(coverFile), size: JSON.stringify(c.record).length });
+    }
+    const all = new Set<string>();
+    for (const it of items) for (const l of it.lines) all.add(l);
+    summary.lines = all.size;
+    const covered = new Set<string>();
+    const left = [...items];
+    const chosen: { call: string; record: ParityRecord }[] = [];
+    for (let it = pickNext(left, covered); it; it = pickNext(left, covered)) {
+      left.splice(left.indexOf(it), 1);
+      const c = byCall.get(it.id)!;
+      const rw = rewriteRecord(c.record, ctx);
+      if (!rw.ok) return { code: 3, message: `export refused: a ${rw.kind} name shorter than ${SHORT} characters occurs in record ${c.ref.id}; nothing written` };
+      const hit = denyHit(rw.record, deny);
+      if (hit !== undefined) return { code: 3, message: `export refused: record ${c.ref.id} still holds the entry on line ${hit} of export-deny.txt; nothing written` };
+      const rep = await replayInSandbox({ record: rw.record, base, python, script, data, hook: i.hook, timeoutMs: i.timeoutMs });
+      rep.sandbox.remove();
+      if (!rep.verdict.faithful) {
+        summary.dropped++;
+        continue;
+      }
+      for (const l of it.lines) covered.add(l);
+      chosen.push({ call: it.id, record: rw.record });
+    }
+    summary.coveredLines = covered.size;
+    const files: string[] = [];
+    if (chosen.length > 0) fs.mkdirSync(i.outDir, { recursive: true });
+    for (const c of chosen) {
+      let len = 16;
+      while (files.includes(`${c.call.slice(0, len)}.json`) && len < c.call.length) len += 8;
+      const name = `${c.call.slice(0, len)}.json`;
+      fs.writeFileSync(path.join(i.outDir, name), `${JSON.stringify(c.record, null, 2)}\n`);
+      files.push(name);
+    }
+    summary.written = files.length;
+    const message = `exported ${summary.written} of ${summary.candidates} candidate records (${summary.coveredLines}/${summary.lines} lines); left out: ${summary.binary} with binary data, ${summary.unfaithfulNow} no longer faithful; dropped after the rewrite: ${summary.dropped}`;
+    return { code: 0, files, summary, message };
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+}
