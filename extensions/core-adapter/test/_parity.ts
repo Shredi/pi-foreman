@@ -995,6 +995,26 @@ export interface LiveResult {
   ts: Observed;
 }
 
+/** The parity hook (scripts/parity_hook.py), which cover mode runs a script case through. */
+export const PARITY_HOOK = path.resolve(import.meta.dirname, "..", "..", "..", "scripts", "parity_hook.py");
+
+/**
+ * The Python argv of a live case. With the cover key set (PI_FOREMAN_PARITY_COVER, an absolute dir) a script case runs through the hook's cover mode and a `-c` case,
+ * which the hook cannot follow, is noted to <key>/not-followed-live.jsonl. Key unset: `[...flags, script|-c code, ...argv]`, byte-identical to before.
+ */
+export function liveArgv(flags: string[], c: LiveCase, argv: string[], key: string | undefined = process.env.PI_FOREMAN_PARITY_COVER): string[] {
+  if (!key) return [...flags, ...("script" in c.python ? [c.python.script] : ["-c", c.python.code]), ...argv];
+  const out = path.resolve(key);
+  if ("script" in c.python) return [...flags, PARITY_HOOK, "cover", "--out", out, "--", c.python.script, ...argv];
+  try {
+    fs.mkdirSync(out, { recursive: true });
+    fs.appendFileSync(path.join(out, "not-followed-live.jsonl"), `${JSON.stringify({ kind: "live-c", case: c.python.code })}\n`);
+  } catch {
+    // best effort: a note that cannot be written never fails a parity test
+  }
+  return [...flags, "-c", c.python.code, ...argv];
+}
+
 function liveSandbox(files: Record<string, string>): { dir: string; roots: RecordRoots; cwd: string } {
   const dir = fs.realpathSync.native(mkTestTmp("pf-live-"));
   const roots = liveRoots(dir);
@@ -1024,8 +1044,7 @@ export async function runLive(python: PythonInfo, c: LiveCase): Promise<LiveResu
       const argv = c.argv ?? [];
       const stdin = c.stdin ?? "";
       const pyBefore = snapshot(py.dir);
-      const target = "script" in c.python ? [c.python.script] : ["-c", c.python.code];
-      const r = runPythonRaw(python.executable, [...flags, ...target, ...argv], { input: stdin, env: pyEnv, cwd: py.cwd, timeoutMs: c.timeoutMs ?? 60_000 });
+      const r = runPythonRaw(python.executable, liveArgv(flags, c, argv), { input: stdin, env: pyEnv, cwd: py.cwd, timeoutMs: c.timeoutMs ?? 60_000 });
       if (r.error || r.timedOut) throw new Error(`python did not run: ${r.error?.message ?? "timed out"}`);
       const pyObs = observedOfSnapshots(
         { exit: r.code ?? -1, stdout: decodeBytes(r.stdout), stderr: decodeBytes(r.stderr) },

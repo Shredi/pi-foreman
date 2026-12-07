@@ -23,7 +23,7 @@ DEFAULTS_JSON = SCRIPTS.parent / "config" / "foreman.defaults.json"
 
 CACHES = [".pytest_cache/", ".mypy_cache/", ".ruff_cache/", ".tox/", ".nox/", ".coverage", ".coverage.*", "htmlcov/",
           "*.egg-info/", "*.tsbuildinfo", ".eslintcache", ".nyc_output/", ".next/", ".nuxt/", ".svelte-kit/", ".turbo/",
-          ".parcel-cache/"]
+          ".parcel-cache/", ".parity-cover/"]
 # one concrete ignored path per entry (a file inside the folder, or the file itself)
 SAMPLES = {
     ".pytest_cache/": ".pytest_cache/v/cache/lastfailed",
@@ -43,6 +43,7 @@ SAMPLES = {
     ".svelte-kit/": ".svelte-kit/output/x",
     ".turbo/": ".turbo/log.txt",
     ".parcel-cache/": ".parcel-cache/data.mdb",
+    ".parity-cover/": ".parity-cover/123-1.json",
 }
 
 
