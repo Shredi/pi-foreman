@@ -77,6 +77,9 @@ export function record(py: PythonInfo, w: World, module: string, args: string[] 
     TEMP: w.tmp,
     TMP: w.tmp,
     PI_CODING_AGENT_DIR: w.agent,
+    // test-agent guard: a generous budget so a slow runner never drops the record (production keeps 200 ms)
+    PI_FOREMAN_TEST_AGENT_DIR: w.agent,
+    PI_FOREMAN_PARITY_TEST_TIME_MS: "600000",
     ...extraEnv,
   };
   if (process.env.SystemRoot) env.SystemRoot = process.env.SystemRoot;

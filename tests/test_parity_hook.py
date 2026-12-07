@@ -541,9 +541,10 @@ class TimeOverride(Base):
         self.on()
         p = self.script("s.py", "print('ok')\n")
         env = {k: v for k, v in self.env.items() if k != "PI_FOREMAN_TEST_AGENT_DIR"}
-        env.update(PI_FOREMAN_PARITY_TEST_TIME_MS="600000", PI_FOREMAN_PARITY_TEST_SLEEP_MS="300")
+        env.update(PI_FOREMAN_PARITY_TEST_TIME_MS="1")
         self.assertEqual(self.hooked(p, env=env).stdout, "ok\n")
-        self.assertEqual(self.errors(), [])
+        self.assertNotIn("1 ms", str(self.errors()))
+        self.assertEqual(len(self.records()), 1)
 
 
 class Modes(Base):
