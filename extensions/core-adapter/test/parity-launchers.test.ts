@@ -58,6 +58,7 @@ const sh: Launcher[] = [
 const win: Launcher[] = [
   { name: "bin/foreman.cmd", entry: "launcher:foreman", cmd: "cmd", args: ["/c", L("foreman.cmd"), "retro", "x"], script: path.join(PKG, "scripts", "foreman_retro.py"), flags: FLAGS },
   { name: "bin/ledger.cmd", entry: "launcher:ledger", cmd: "cmd", args: ["/c", L("ledger.cmd"), "x"], script: path.join(PKG, "core", "scripts", "ledger.py"), flags: ["-X", "utf8", ...FLAGS] },
+  { name: "bin/ledger.ps1", entry: "launcher:ledger", cmd: "powershell", args: ["-NoProfile", "-File", L("ledger.ps1"), "x"], script: path.join(PKG, "core", "scripts", "ledger.py"), flags: ["-X", "utf8", ...FLAGS] },
   { name: "bin/foreman.ps1", entry: "launcher:foreman", cmd: "powershell", args: ["-NoProfile", "-File", L("foreman.ps1"), "retro", "x"], script: path.join(PKG, "scripts", "foreman_retro.py"), flags: FLAGS },
 ];
 const nodeInPath = (p: string) => p.split(path.delimiter).some((d) => fs.existsSync(path.join(d, "node")));

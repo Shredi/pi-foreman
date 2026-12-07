@@ -31,7 +31,6 @@ function plantLock(shadow: string, owner: { pid: number; start: number; token: s
   return dir;
 }
 const DEAD = 0x7ffffff0; // no such pid
-const dead = (): boolean => true;
 
 describe("lock", () => {
   test("a second worker exits at once: the lock is held by a live pid", () => {
@@ -409,7 +408,7 @@ describe("start and flag off", () => {
     const agent = mk("pf-");
     const before = snapshot(agent);
     let spawned = 0;
-    assert.equal(startShadowWorker({ agentDir: agent, now: () => NOW, spawn: () => void spawned++ }), "off");
+    assert.equal(startShadowWorker({ agentDir: agent, now: () => NOW, spawn: () => { spawned++; } }), "off");
     assert.equal(spawned, 0);
     assert.deepEqual(snapshot(agent), before);
   });

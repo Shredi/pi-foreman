@@ -85,7 +85,7 @@ function rootPairs(r: ParityRecord): { form: string; repl: string }[] {
       // another machine's path
     }
     for (const f of [...forms]) {
-      if (/^\/private\//.test(f)) forms.add(f.slice("/private".length));
+      if (f.startsWith("/private/")) forms.add(f.slice("/private".length));
       else if (/^\/(var|tmp|etc)(\/|$)/.test(f)) forms.add(`/private${f}`);
     }
     for (const f of [...forms]) {

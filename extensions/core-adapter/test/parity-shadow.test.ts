@@ -4,10 +4,12 @@ import { after, describe, test } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { spawnSync } from "node:child_process";
+import { HOOK_PATH } from "../parityflag.mjs";
 import { findDirectAccess, needPython } from "./_parity.ts";
 import { cleanup, mk, record, TOY_ECHO, TOY_RAND, world, writeScript, type World } from "./_shadow-world.ts";
-import { blobsDir, corpusDir, loadRecordJson, type RecordRef } from "../paritycorpus.ts";
-import { Normaliser, compareObserved, createFileRoot, fromHookRecord, observedOfRecord, replaySpawner, tempMap, type Effect, type PortMain, type RecordedChild } from "../paritykit.ts";
+import { blobsDir, corpusDir, listRecords, loadRecordJson, type RecordRef } from "../paritycorpus.ts";
+import { Normaliser, blobText, compareObserved, createFileRoot, fromHookRecord, observedOfRecord, replaySpawner, tempMap, type Effect, type PortMain, type RecordedChild } from "../paritykit.ts";
 import { PORTS, portHash, pkgVersion } from "../parity-ports.ts";
 import { shadowRecord, type OutcomeLine } from "../parityreplay.ts";
 
@@ -200,7 +202,7 @@ describe("fromHookRecord: the eleven mismatches", () => {
     assert.ok(Array.isArray(r.flags) && r.flags.includes("-B")); // (2)
     assert.equal(r.roots.repoTop, r.roots.cwd); // (3) null repoTop
     assert.equal(typeof r.stdout, "string"); // (4) blob refs inline
-    assert.match(String(r.stdout), /^done git version/);
+    assert.match(blobText(r.stdout), /^done git version/);
     assert.equal(r.env.PATH, undefined); // (9) the hashed PATH is dropped
     assert.equal(r.children[0]!.env && typeof r.children[0]!.env, "object"); // (7)
     assert.equal(r.children[0]!.stdin, "");
@@ -314,5 +316,58 @@ describe("kit additions: file-op shape, child errors, temp boundary, volatile pa
     const kit = fs.readFileSync(new URL("../paritykit.ts", import.meta.url), "utf8");
     assert.ok(!/from\s+["'][^"']*test\//.test(kit), "paritykit.ts must not import from test/");
     assert.ok(findDirectAccess(kit).some((f: { what: string }) => f.what === "fs"));
+  });
+});
+
+describe("N4 revision 1: child cwd equal to the script folder, SystemExit/atexit/thread stderr", () => {
+  async function shadowOf(t: { skip: (m?: string) => void }, module: string, body: string, port: PortMain, failing = false) {
+    const py = await needPython(t as never);
+    if (!py) return undefined;
+    const w = world();
+    writeScript(w, module, body);
+    process.env.PI_FOREMAN_PARITY_SCRIPTS_DIR = w.scripts;
+    let ref: RecordRef;
+    if (failing) {
+      // the script exits nonzero; `record` would throw, so run the hook directly
+      const env: Record<string, string> = { PATH: process.env.PATH ?? "", HOME: w.home, TMPDIR: w.tmp, TEMP: w.tmp, TMP: w.tmp, PI_CODING_AGENT_DIR: w.agent };
+      spawnSync(py.executable, ["-B", HOOK_PATH, "record", "--dir", w.pdir, "--entry", "adapter", "--", path.join(w.scripts, `${module}.py`)], { cwd: w.cwd, env, encoding: "utf8", input: "" });
+      ref = listRecords(w.pdir, module)[0]!;
+    } else {
+      ref = record(py, w, module);
+    }
+    PORTS[module] = { load: async () => port, files: [], ops: [] } as never;
+    try {
+      return await shadowRecord({ parityDir: w.pdir, ref, tmpDir: mk("pt-"), python: py });
+    } finally {
+      delete PORTS[module];
+    }
+  }
+
+  for (const [label, kw] of [["implicit cwd", ""], ["explicit cwd equal to the script folder", ", cwd=os.getcwd()"]] as const) {
+    test(`${label}: faithful in Python and equal to the port`, async (t) => {
+      const module = label.startsWith("impl") ? "cwdimpl" : "cwdexpl";
+      const port: PortMain = async (_a, io) => {
+        const r = await io.spawn("git", ["--version"], label.startsWith("impl") ? { timeoutMs: 5000 } : { cwd: io.cwd, timeoutMs: 5000 });
+        return { exit: 0, stdout: `${r.stdout.trim()}\n`, stderr: "" };
+      };
+      const line = await shadowOf(t, module, `import os, subprocess\nr = subprocess.run(["git", "--version"]${kw}, capture_output=True, text=True)\nprint(r.stdout.strip())\n`, port);
+      if (!line) return;
+      assert.equal(line.faithful, true, JSON.stringify(line));
+      assert.equal(line.outcome, "equal", JSON.stringify(line));
+    });
+  }
+
+  test("stderr from SystemExit, atexit and a thread compares equal", async (t) => {
+    const port: PortMain = async () => ({ exit: 1, stdout: "out\n", stderr: "from thread\nfatal msg\nbye\n" });
+    const body = `import atexit, sys, threading
+atexit.register(lambda: sys.stderr.write("bye\\n"))
+th = threading.Thread(target=lambda: sys.stderr.write("from thread\\n"))
+th.start(); th.join()
+print("out")
+sys.exit("fatal msg")
+`;
+    const line = await shadowOf(t, "exitstderr", body, port, true);
+    if (!line) return;
+    assert.equal(line.outcome, "equal", JSON.stringify(line));
   });
 });

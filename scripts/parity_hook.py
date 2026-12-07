@@ -1846,6 +1846,8 @@ class ReplayRec(Rec):
         else:
             argv = [os.fsdecode(args)] if isinstance(args, (str, bytes, os.PathLike)) else [repr(args)]
         cwd = os.fsdecode(kwargs["cwd"]) if kwargs.get("cwd") is not None else ""
+        if cwd and os.path.realpath(cwd) == os.path.realpath(os.getcwd()):
+            cwd = ""  # an explicit cwd equal to the script's own folder is the same call as none (the manifest stores both as null)
         stdin = kwargs.get("input")
         stdin = stdin.encode("utf-8", "replace") if isinstance(stdin, str) else (bytes(stdin) if isinstance(stdin, (bytes, bytearray)) else b"")
         env = {}
@@ -2029,6 +2031,15 @@ def _install_replay_audit(rec, allowed, exact):
             if os.name == "nt" or (len(a) > 1 and a[1] != 0):  # on Windows every signal value ends the process, 0 included
                 refuse(event)
             return
+        if event == "sqlite3.connect":
+            db = a[0] if a else None
+            try:
+                ok = db in (None, "", ":memory:", b":memory:") or inside(db)
+            except BaseException:
+                ok = False
+            if not ok:
+                refuse(event, str(db))
+            return
         if event == "open":
             path, mode, flags = a[0], a[1], a[2]
             if isinstance(path, int) or path is None:
@@ -2061,6 +2072,15 @@ def _install_replay_audit(rec, allowed, exact):
         except BaseException:
             refuse(event, str(a[spec[0][0]]) if a else "")
     sys.addaudithook(hook)
+
+    # the audit event "open" carries no dir_fd: a relative path against a descriptor would pass as a sandbox path, so a write open through dir_fd is refused
+    orig_open = os.open
+
+    def guarded_open(path, flags, mode=0o777, *, dir_fd=None):
+        if dir_fd is not None and flags & (os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND):
+            refuse("os.open", "dir_fd " + str(path))
+        return orig_open(path, flags, mode, dir_fd=dir_fd)
+    os.open = guarded_open
 
     import shutil
     orig = shutil.rmtree

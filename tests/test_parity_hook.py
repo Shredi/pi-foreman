@@ -865,6 +865,32 @@ class Replay(Base):
         denied = {d["event"] for d in self.observed()["denied"]}
         self.assertTrue({"open", "os.remove", "os.rename", "os.mkdir", "shutil.rmtree"} <= denied, denied)
 
+    def test_dir_fd_write_open_and_sqlite_outside_the_sandbox_are_refused(self):
+        outdir = Path(os.path.realpath(self.tmp.name)) / "outdir2"
+        outdir.mkdir()
+        db = outdir / "x.db"
+        indb = self.sbx / "in.db"
+        src = (
+            "import os, sqlite3\n"
+            "def attempt(name, fn):\n"
+            "    try:\n        fn()\n        print(name, 'allowed')\n    except (PermissionError, sqlite3.Error):\n        print(name, 'refused')\n"
+            "def dirfd():\n"
+            "    fd = os.open(%r, os.O_RDONLY)\n"
+            "    os.close(os.open('escaped.txt', os.O_WRONLY | os.O_CREAT, dir_fd=fd))\n"
+            "if os.name != 'nt':\n    attempt('dir_fd', dirfd)\n"
+            "attempt('sqlite-outside', lambda: sqlite3.connect(%r).execute('create table t(a)'))\n"
+            "attempt('sqlite-memory', lambda: sqlite3.connect(':memory:').execute('create table t(a)'))\n"
+            "os.makedirs(%r, exist_ok=True)\n"
+            "attempt('sqlite-inside', lambda: sqlite3.connect(%r).execute('create table t(a)'))\n"
+        ) % (str(outdir), str(db), str(self.sbx), str(indb))
+        p = self.script("s.py", src, "pkg")
+        r = self.replay(p, self.manifest())
+        self.assertEqual(r.returncode, 0, r.stderr)
+        got = dict(x.split() for x in r.stdout.splitlines())
+        self.assertEqual(got, {**({} if os.name == "nt" else {"dir_fd": "refused"}), "sqlite-outside": "refused", "sqlite-memory": "allowed", "sqlite-inside": "allowed"})
+        self.assertFalse((outdir / "escaped.txt").exists())
+        self.assertFalse(db.exists())
+
     def test_network_is_refused(self):
         src = (
             "import socket\n"

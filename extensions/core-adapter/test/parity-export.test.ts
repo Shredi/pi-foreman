@@ -10,7 +10,7 @@ import { needPython } from "./_parity.ts";
 import { cleanup, mk, record, world, writeScript, type World } from "./_shadow-world.ts";
 import { HOOK_PATH } from "../parityflag.mjs";
 import { shadowDir, type RecordRef } from "../paritycorpus.ts";
-import { emptyRecord, type ParityRecord } from "../paritykit.ts";
+import { blobText, emptyRecord, type ParityRecord } from "../paritykit.ts";
 import { denyHit, exportCorpus, hasBinary, pickNext, pseudonym, rewriteRecord, type ExportResult } from "../parityexport.ts";
 import { main } from "../parity-cli.ts";
 import type { PythonInfo } from "../python.ts";
@@ -236,7 +236,7 @@ describe("export of a toy corpus", () => {
     assert.equal(r.code, 0, r.message);
     const recs = exported(out);
     assert.equal(recs.length, 2, JSON.stringify(recs.map((q) => q.argv)));
-    const printed = new Set(recs.flatMap((q) => String(q.stdout).split("\n")).filter(Boolean));
+    const printed = new Set(recs.flatMap((q) => blobText(q.stdout).split("\n")).filter(Boolean));
     assert.deepEqual([...printed].sort(), ["branch a", "branch b", "branch c"]);
     if (r.code === 0) {
       assert.equal(r.summary.candidates, 5);
@@ -268,7 +268,7 @@ describe("export of a toy corpus", () => {
     assert.ok(!text.includes(x.w.agent) && !text.includes(x.w.home), text);
     assert.equal(rec!.roots.home, "/HOME");
     assert.equal(rec!.argv[0], "/HOME/f.txt");
-    assert.match(String(rec!.stdout), /^\/HOME \/REPO\n\/HOME\/f\.txt\n$/);
+    assert.match(blobText(rec!.stdout), /^\/HOME \/REPO\n\/HOME\/f\.txt\n$/);
   });
   test("a record with a binary blob is left out and counted", async (t) => {
     const x = await toy(t, "import sys\nsys.stdout.buffer.write(b'\\xff\\xfe\\n')\n");

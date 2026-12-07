@@ -1,9 +1,8 @@
 # Parity recorder
 
 > Covers the temporary recorder of the TypeScript move: `foreman parity record on|off|status`, what one record holds,
-> masking, caps, failure behaviour and the cover run, and the shadow worker that checks recorded calls against the TypeScript twins:
-> `foreman parity shadow|status|replay|export|report`, the gate rows and the export with its privacy rules.
-> It is deleted together with `scripts/parity_hook.py` when the harness Python is removed (the worker and the commands follow in the last step).
+> masking, caps, failure behaviour, the cover run and the shadow worker (`foreman parity shadow|status|replay|export|report`, gate rows, export privacy rules).
+> Deleted together with `scripts/parity_hook.py` when the harness Python is removed (the worker and the commands follow in the last step).
 
 The recorder captures what each harness script run reads, does and prints, so a TypeScript port can be checked against real runs. It is off by default.
 
