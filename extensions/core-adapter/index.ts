@@ -9271,7 +9271,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     const sub = await subagentsLines({ python: pyPath(s), pkgRoot: PKG_ROOT, agentDir: s.agentDir, cwd: s.cwd, trusted: safeTrusted(ctx), spawner });
     const settings = sub.settings;
     out.push(...sub.lines);
-    out.push(...compactionLines(s.agentDir));
+    out.push(...compactionLines(s.agentDir, { cwd: s.cwd, window: (p, id) => ctx.modelRegistry?.find?.(p, id)?.contextWindow, model: ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined }));
 
     out.push(...childExtensionFileLines(s.childExtensions));
     if (s.registration) ok(`required child extensions registered (${s.registrationVia}, requireForAllRunners)`);
