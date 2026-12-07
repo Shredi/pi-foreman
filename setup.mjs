@@ -547,9 +547,10 @@ function shimScript(cmd, dir) {
 }
 
 /** The first executable file named `pi` in the PATH directories (no shell, no `which`), or "pi on PATH" when none is found. */
-function posixPiOnPath() {
-  for (const dir of (process.env.PATH || "").split(path.delimiter).filter(Boolean)) {
-    const file = path.join(dir, "pi");
+function posixPiOnPath(cwd = process.cwd()) {
+  // An empty PATH entry means the current directory; pi is spawned with `cwd`, so that is the directory searched.
+  for (const entry of (process.env.PATH || "").split(path.delimiter)) {
+    const file = path.resolve(cwd, entry || ".", "pi");
     try {
       if (fs.statSync(file).isFile()) {
         fs.accessSync(file, fs.constants.X_OK);
@@ -568,10 +569,10 @@ function posixPiOnPath() {
  * .cmd directly; we read the shim, find the JS entry it launches and run that with Node.
  * No user-controlled string ever reaches a shell line.
  */
-function piCommand() {
+function piCommand(cwd = process.cwd()) {
   const bin = process.env.PI_FOREMAN_PI_BIN;
   if (bin) return { command: process.execPath, prefix: [path.resolve(bin)], source: `${path.resolve(bin)} (from PI_FOREMAN_PI_BIN)` };
-  if (!WIN) return { command: "pi", prefix: [], source: posixPiOnPath() };
+  if (!WIN) return { command: "pi", prefix: [], source: posixPiOnPath(cwd) };
   const dirs = (process.env.PATH || process.env.Path || "").split(";").filter(Boolean);
   for (const dir of dirs) {
     const exe = path.join(dir, "pi.exe");
@@ -709,8 +710,8 @@ function checkPi(pi, lock, agentDir, cwd) {
   const timeoutMs = Number(process.env.PI_FOREMAN_PI_VERSION_TIMEOUT_MS) > 0 ? Number(process.env.PI_FOREMAN_PI_VERSION_TIMEOUT_MS) : 90_000;
   let r = runPi(pi, ["--version"], { agentDir, cwd, timeoutMs });
   if (r.error?.code === "ETIMEDOUT") r = runPi(pi, ["--version"], { agentDir, cwd, timeoutMs });
-  if (r.error?.code === "ETIMEDOUT") throw new Fatal(`pi did not answer \`pi --version\` within ${Math.round((timeoutMs / 1000) * 10) / 10} s (tried twice). A first start after an install can be slow: run \`pi --version\` once, then rerun setup.`);
   const where = `${pi.source} (several Pis installed? check \`${WIN ? "where pi" : "which -a pi"}\`)`;
+  if (r.error?.code === "ETIMEDOUT") throw new Fatal(`pi did not answer \`pi --version\` within ${Math.round((timeoutMs / 1000) * 10) / 10} s (tried twice). Pi found: ${where}. A first start after an install can be slow: run \`pi --version\` once, then rerun setup.`);
   if (r.error) throw new Fatal(`Could not run pi: ${r.error.message}. Pi found: ${where}. Install Pi (npm install -g ${lock.pi.name}@${lock.pi.version}) or fix PATH.`);
   const m = /(\d+\.\d+\.\d+)/.exec(`${r.stdout}\n${r.stderr}`);
   if (r.code !== 0 || !m) throw new Fatal(`\`pi --version\` gave no usable answer (exit ${r.code}). Pi found: ${where}.`);
@@ -1323,7 +1324,7 @@ async function main(argv) {
     }
   }
 
-  const pi = piCommand();
+  const pi = piCommand(projectDir);
   const piVersion = checkPi(pi, lock, agentDir, projectDir);
   say(`  node ${process.versions.node}, pi ${piVersion} (supported ${lock.pi.range}, newer minor warns), ${pi.source}`);
 
