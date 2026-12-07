@@ -211,8 +211,35 @@ function netViews(s: string): { raw: string; norm: string }[] {
   return out;
 }
 
-/** The private strings of a record whose roots are already placeholders, with their kind. */
-function privateStrings(orig: ParityRecord, r1: ParityRecord, hostname: string, core: Set<string>): Map<string, Kind> {
+/** Branch prefixes that carry no private text (`round/<topic>`, `feature/<topic>`). */
+const BRANCH_PREFIXES: readonly string[] = ["round", "feature", "feat", "fix", "bugfix", "hotfix", "release", "chore", "docs", "test", "refactor", "wip", "dependabot", "renovate"];
+/** The topic parts of a branch name: every `/`-segment and the part after the first `/`, minus the generic words (a name without `/` is only ever a whole name). */
+export function branchTopics(branch: string): string[] {
+  const segs = branch.split("/").filter(Boolean);
+  if (segs.length < 2) return [];
+  const all = [...segs.filter((x) => x.length >= SHORT), ...(segs.length > 2 ? [segs.slice(1).join("/")] : [])];
+  return [...new Set(all)].filter((x) => !BRANCH_PREFIXES.includes(x) && !NET_GENERIC.includes(x) && !PUBLIC_NAMES.includes(x));
+}
+
+/** Hosts that are public and never private on their own. */
+const PUBLIC_HOSTS: readonly string[] = ["github.com", "gitlab.com", "bitbucket.org"];
+/** Host, organisation, repository and logins in the output of `gh` and of `git config --get remote.<x>.url`. */
+function addForge(out: string, add: (s: string, kind: Kind) => void): void {
+  for (const t of out.split(/[\s"',]+/)) {
+    const u = /^[a-z][a-z0-9+.-]*:\/\/(?:[^@/]*@)?([^/:]+)(?::\d+)?\/(.*)$/i.exec(t) ?? /^[^@\s/]+@([^:\s/]+):(.*)$/.exec(t);
+    if (!u) continue;
+    add(t, "repo");
+    if (!PUBLIC_HOSTS.includes(u[1]!.toLowerCase())) add(u[1]!, "repo");
+    for (const piece of (u[2] ?? "").split("/").filter(Boolean).slice(0, 2).map((x) => x.replace(/\.git$/, ""))) add(piece, "repo");
+  }
+  for (const m of out.matchAll(/"login"\s*:\s*"([^"]+)"/g)) add(m[1]!, "user");
+  for (const m of out.matchAll(/^(?:author|assignees|reviewers|participants|commenters)\s*:?[ \t]*(.*)$/gim)) {
+    for (const n of (m[1] ?? "").split(/[\s,]+/)) if (/^[A-Za-z0-9][A-Za-z0-9-]*(?:\[bot\])?$/.test(n)) add(n, "user");
+  }
+}
+
+/** The private strings of a record whose roots are already placeholders, with their kind; `topics` gets the branch-topic names. */
+function privateStrings(orig: ParityRecord, r1: ParityRecord, hostname: string, core: Set<string>, topics: Set<string>): Map<string, Kind> {
   const found = new Map<string, Kind>();
   const add = (s: string, kind: Kind, isCore = false): void => {
     const t = s.trim();
@@ -242,10 +269,17 @@ function privateStrings(orig: ParityRecord, r1: ParityRecord, hostname: string, 
   for (const p of [r1.cwd, r1.roots.cwd, r1.roots.repoTop]) for (const c of outside(p)) add(c, "repo");
   for (const [k, v] of Object.entries(r1.env)) if (/SESSION/i.test(k)) add(v, "session");
   for (const c of r1.children) {
+    const out = [typeof c.stdout === "string" ? c.stdout : "", typeof c.stderr === "string" ? c.stderr : ""].join("\n");
+    if (/^gh(\.exe)?$/i.test(baseName(c.argv[0] ?? ""))) {
+      addForge(out, add);
+      continue;
+    }
     const g = gitSub(c.argv);
     if (!g) continue;
-    const out = [typeof c.stdout === "string" ? c.stdout : "", typeof c.stderr === "string" ? c.stderr : ""].join("\n");
-    if (g.sub === "remote" || g.sub === "ls-remote") {
+    if (g.sub === "config" && g.rest.some((a) => /^remote\.[^.]+\.(?:push)?url$/i.test(a))) {
+      addForge(out, add);
+    } else if (g.sub === "remote" || g.sub === "ls-remote") {
+      addForge([out, ...g.rest].join("\n"), add);
       for (const t of [...out.split(/\s+/), ...g.rest]) {
         if (!t || t.startsWith("(") || t.startsWith("-") || !/[:/@]/.test(t) || /^(?:[A-Za-z]:)?[\\/](?:HOME|REPO|AGENT|TMP)(?:[\\/]|$)/.test(t)) continue;
         add(t, "repo");
@@ -253,7 +287,14 @@ function privateStrings(orig: ParityRecord, r1: ParityRecord, hostname: string, 
       }
     } else if (g.sub === "branch" || g.sub === "symbolic-ref" || (g.sub === "rev-parse" && g.rest.some((a) => a === "--abbrev-ref" || a === "--symbolic-full-name"))) {
       const names = [...g.rest.filter((a) => !a.startsWith("-")), ...out.split("\n").map((l) => l.replace(/^[*+]?\s+/, "").trim().split(/\s+/)[0] ?? "")];
-      for (const n of names) if (n && !n.startsWith("(") && n !== "HEAD") add(branchName(n), "branch");
+      for (const n of names) {
+        if (!n || n.startsWith("(") || n === "HEAD") continue;
+        add(branchName(n), "branch");
+        for (const t of branchTopics(branchName(n))) {
+          add(t, "branch");
+          topics.add(t);
+        }
+      }
     }
   }
   const mails = /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/g;
@@ -273,7 +314,8 @@ export function rewriteRecord(record: ParityRecord, ctx: RewriteContext): Rewrit
   const ci = winRecord(record);
   const r1 = top((s) => replaceRoots(sessionFolders(s, ctx.key, ci), pairs));
   const core = new Set<string>();
-  const names = privateStrings(record, r1, ctx.hostname, core);
+  const topics = new Set<string>();
+  const names = privateStrings(record, r1, ctx.hostname, core, topics);
   const lc = (x: string): string => (ci ? x.toLowerCase() : x);
   const flags = ci ? "giu" : "gu";
   const edge = (alts: string[], chars: string = NAME_CHAR): RegExp => new RegExp(`(?<!${chars})(?:${alts.map(escRe).join("|")})(?!${chars})`, flags);
@@ -347,6 +389,9 @@ export function rewriteRecord(record: ParityRecord, ctx: RewriteContext): Rewrit
   }
   const forms = [...table.keys()].sort((a, b) => b.length - a.length);
   const re = edge(forms);
+  // A branch topic is also a name inside the harness's own spellings (`LEDGER-<topic>.md`, `plan-<topic>.md`, `result-<topic>`, a worktree folder): bounded by non-alphanumerics only.
+  const topicForms = forms.filter((f) => topics.has(table.get(f)!));
+  const reTopic = topicForms.length > 0 ? edge(topicForms, "[\\p{L}\\p{N}]") : undefined;
   const pathForms = forms.filter((f) => pathKind(names.get(table.get(f)!)));
   const reTok = pathForms.length > 0 ? edge(pathForms, HYPHEN_OK) : undefined;
   const pseudo = (m: string): string => {
@@ -355,7 +400,8 @@ export function rewriteRecord(record: ParityRecord, ctx: RewriteContext): Rewrit
   };
   const swap = (s: string): string => {
     const t = reTok ? s.replace(SESSION_TOKEN, (tok) => tok.replace(reTok, pseudo)) : s;
-    return t.replace(re, pseudo);
+    const u = t.replace(re, pseudo);
+    return reTopic ? u.replace(reTopic, pseudo) : u;
   };
   return net(top((s) => sessionRoots(swap(replaceRoots(sessionFolders(s, ctx.key, ci), pairs)), sess, ci)));
 }

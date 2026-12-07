@@ -1056,25 +1056,59 @@ class Replay(Base):
         r = self.replay(p, self.manifest())
         return r, sorted(os.listdir(out))
 
-    @unittest.skipIf(os.name == "nt", "POSIX file system calls")
-    def test_replay_refuses_multiprocessing_ctypes_and_no_audit_writes(self):
+    def test_replay_refuses_multiprocessing_and_ctypes(self):
         r, left = self.attempts(
             "import multiprocessing\n"
             "def mp():\n    ctx = multiprocessing.get_context('spawn')\n    pr = ctx.Process(target=os.mkdir, args=(os.path.join(O, 'made'),))\n    pr.start()\n    pr.join(20)\n"
             "if __name__ == '__main__':\n"
             "    attempt('multiprocessing', mp)\n"
             "    attempt('ctypes-dlopen', lambda: __import__('ctypes'))\n"
-            "    attempt('mkfifo', lambda: os.mkfifo(os.path.join(O, 'fifo')))\n"
-            "    attempt('mknod', lambda: os.mknod(os.path.join(O, 'node')))\n"
-            "    fd = os.open(O, os.O_RDONLY)\n"
-            "    attempt('mkfifo-dirfd', lambda: os.mkfifo('f2', dir_fd=fd))\n"
-            "    attempt('mkfifo-inside', lambda: os.mkfifo(os.path.join(%r, 'ok-fifo')))\n" % str(self.sbx)
         )
         self.assertEqual(left, [], r.stdout + r.stderr)
-        for name in ("multiprocessing", "ctypes-dlopen", "mkfifo", "mknod", "mkfifo-dirfd"):
+        for name in ("multiprocessing", "ctypes-dlopen"):
+            self.assertIn("refused " + name + " PermissionError", r.stdout, r.stdout + r.stderr)
+
+    @unittest.skipIf(os.name == "nt", "os.mkfifo and os.mknod do not exist on Windows")
+    def test_replay_refuses_no_audit_writes(self):
+        r, left = self.attempts(
+            "attempt('mkfifo', lambda: os.mkfifo(os.path.join(O, 'fifo')))\n"
+            "attempt('mknod', lambda: os.mknod(os.path.join(O, 'node')))\n"
+            "fd = os.open(O, os.O_RDONLY)\n"
+            "attempt('mkfifo-dirfd', lambda: os.mkfifo('f2', dir_fd=fd))\n"
+            "attempt('mkfifo-inside', lambda: os.mkfifo(os.path.join(%r, 'ok-fifo')))\n" % str(self.sbx)
+        )
+        self.assertEqual(left, [], r.stdout + r.stderr)
+        for name in ("mkfifo", "mknod", "mkfifo-dirfd"):
             self.assertIn("refused " + name + " PermissionError", r.stdout, r.stdout + r.stderr)
         self.assertIn("NOT-REFUSED mkfifo-inside", r.stdout)  # inside the sandbox the call still works
         self.assertTrue((self.sbx / "ok-fifo").exists())
+
+    def test_replay_refuses_sqlite_uri_attach_chflags_and_resource_tracker(self):
+        out = self.outside_dir()
+        victim = out / "v"
+        victim.write_text("x")
+        uri = "file:" + (out / "uri.db").as_posix() + "?mode=rwc"
+        r, left = self.attempts(
+            "import sqlite3\n"
+            "def uri():\n    sqlite3.connect(%r, uri=True).execute('create table t(a)')\n"
+            "def attach():\n    c = sqlite3.connect(':memory:')\n    c.execute(\"ATTACH DATABASE '%s' AS x\")\n    c.execute('create table x.t(a)')\n"
+            "def authorizer():\n    c = sqlite3.connect(':memory:')\n    c.set_authorizer(None)\n"
+            "def uri_inside():\n    sqlite3.connect('file:' + %r + '?mode=rwc', uri=True).execute('create table t(a)')\n"
+            "def tracker():\n    import multiprocessing\n    multiprocessing.get_context('spawn').Lock()\n"
+            "def flags():\n    os.chflags(os.path.join(O, 'v'), 0)\n"
+            "attempt('sqlite-uri', uri)\nattempt('sqlite-attach', attach)\nattempt('sqlite-authorizer', authorizer)\nattempt('sqlite-uri-inside', uri_inside)\n"
+            "attempt('resource-tracker', tracker)\n"
+            "if hasattr(os, 'chflags'):\n    attempt('chflags', flags)\n"
+            % (uri, (out / "attach.db").as_posix(), (self.sbx / "in.db").as_posix())
+        )
+        self.assertEqual(left, ["v"], r.stdout + r.stderr)
+        for name in ("sqlite-uri", "sqlite-authorizer", "resource-tracker") + (("chflags",) if hasattr(os, "chflags") else ()):
+            self.assertIn("refused " + name + " ", r.stdout, r.stdout + r.stderr)
+        self.assertIn("refused sqlite-attach ", r.stdout, r.stdout + r.stderr)
+        self.assertIn("NOT-REFUSED sqlite-uri-inside", r.stdout)
+        self.assertTrue((self.sbx / "in.db").exists())
+        events = {d["event"] for d in self.observed()["denied"]}
+        self.assertTrue({"sqlite3.connect", "sqlite3.attach", "multiprocessing.Process.start"} <= events, events)
 
     @unittest.skipIf(not hasattr(os, "setxattr"), "no xattr on this platform")
     def test_replay_refuses_xattr_outside(self):
@@ -1106,7 +1140,6 @@ class Replay(Base):
         o = self.observed()
         self.assertEqual((o["outcome"], o["reason"]), ("skipped", "ctypes"))
 
-    @unittest.skipIf(os.name == "nt", "POSIX file system calls")
     def test_multiprocessing_only_refusal_is_skipped_not_unfaithful(self):
         src = (
             "import multiprocessing\n"

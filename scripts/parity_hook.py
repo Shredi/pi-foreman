@@ -2006,7 +2006,30 @@ _WRITE_EVENTS = {
     "os.chmod": ((0,), (2,)), "os.utime": ((0,), (3,)), "os.chown": ((0,), (3,)),
 }
 # these raise no audit event: _install_replay_audit wraps them with the same outside-the-sandbox check
-_WRAPPED_WRITES = ("mkfifo", "mknod", "setxattr", "removexattr")
+_WRAPPED_WRITES = ("mkfifo", "mknod", "setxattr", "removexattr", "chflags", "lchflags")
+
+
+def _uri_in_sandbox(name, inside):
+    """Is the file a sqlite `file:` URI names inside the sandbox (or in memory)?"""
+    import re
+    import urllib.parse
+    rest = name[5:]
+    query = ""
+    if "#" in rest:
+        rest = rest.split("#", 1)[0]
+    if "?" in rest:
+        rest, query = rest.split("?", 1)
+    if rest.startswith("//"):
+        authority, slash, tail = rest[2:].partition("/")
+        if authority not in ("", "localhost"):
+            return False
+        rest = slash + tail
+    path = urllib.parse.unquote(rest)
+    if re.match(r"^/[A-Za-z]:[\\/]", path):
+        path = path[1:]
+    if path in ("", ":memory:") or "mode=memory" in query.split("&"):
+        return True
+    return inside(path)
 
 
 def _install_replay_audit(rec, allowed, exact):
@@ -2039,7 +2062,10 @@ def _install_replay_audit(rec, allowed, exact):
         if event == "sqlite3.connect":
             db = a[0] if a else None
             try:
-                ok = db in (None, "", ":memory:", b":memory:") or inside(db)
+                if isinstance(db, (str, bytes)) and os.fsdecode(db)[:5].lower() == "file:":
+                    ok = _uri_in_sandbox(os.fsdecode(db), inside)  # a URI name: its path is judged, not the text
+                else:
+                    ok = db in (None, "", ":memory:", b":memory:") or inside(db)
             except BaseException:
                 ok = False
             if not ok:
@@ -2113,6 +2139,57 @@ def _install_replay_audit(rec, allowed, exact):
         def mp_start(self, *args, **kw):
             refuse("multiprocessing.Process.start")
         mp_process.BaseProcess.start = mp_start
+    except ImportError:
+        pass
+
+    # SQL ATTACH opens any file: every connection gets an authorizer that denies it, and the means to replace it are closed
+    try:
+        import sqlite3
+
+        class GuardedConnection(sqlite3.Connection):
+            def __init__(self, *args, **kw):
+                super().__init__(*args, **kw)
+                super().set_authorizer(self._deny_attach)
+
+            @staticmethod
+            def _deny_attach(action, arg1, arg2, dbname, source):
+                if action == sqlite3.SQLITE_ATTACH:
+                    if len(rec.denied) < 20:
+                        rec.denied.append({"event": "sqlite3.attach", "what": str(arg1)[:200]})
+                    return sqlite3.SQLITE_DENY
+                return sqlite3.SQLITE_OK
+
+            def set_authorizer(self, *args, **kw):
+                refuse("sqlite3.set_authorizer")
+
+        orig_connect = sqlite3.connect
+
+        def connect(*args, **kw):
+            if kw.get("factory") is not None or len(args) > 5:
+                refuse("sqlite3.connect", "factory")
+            return orig_connect(*args, factory=GuardedConnection, **kw)
+        sqlite3.connect = connect
+        sqlite3.Connection = GuardedConnection
+    except ImportError:
+        pass
+
+    # the multiprocessing resource tracker is a real process started without Process.start (a Lock or Semaphore starts it)
+    try:
+        import multiprocessing.resource_tracker as mp_tracker
+
+        def tracker_start(*args, **kw):
+            refuse("multiprocessing.Process.start", "resource_tracker")
+        mp_tracker.ResourceTracker.ensure_running = tracker_start
+        mp_tracker.ensure_running = tracker_start
+        mp_tracker.spawnv_passfds = tracker_start
+    except ImportError:
+        pass
+    try:
+        import _posixsubprocess
+
+        def no_fork_exec(*args, **kw):
+            refuse("_posixsubprocess.fork_exec")
+        _posixsubprocess.fork_exec = no_fork_exec  # subprocess keeps its own reference (audited and stubbed already)
     except ImportError:
         pass
 

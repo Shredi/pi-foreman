@@ -141,13 +141,21 @@ export function acquireLock(shadowDir: string, d: LockDeps = {}): Acquired {
   const token = randomBytes(8).toString("hex");
   const me: Owner = { pid: d.pid ?? process.pid, start: (d.startMs ?? ((): number => Date.now() - process.uptime() * 1000))(), token };
   const take = (): Acquired | null => {
+    // null: the directory exists already
     try {
       fs.mkdirSync(lockDir, { mode: 0o700 });
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code === "EEXIST") return null;
       throw e;
     }
-    writeOwner(lockDir, me);
+    try {
+      writeOwner(lockDir, me);
+    } catch (e) {
+      // a racing takeover moved the fresh directory away before the owner file was written: not acquired
+      const code = (e as NodeJS.ErrnoException).code;
+      if (code === "ENOENT" || code === "EINVAL") return { ok: false, reason: "race" };
+      throw e;
+    }
     return { ok: true, lock: handleFor(lockDir, token, d) };
   };
   const first = take();
