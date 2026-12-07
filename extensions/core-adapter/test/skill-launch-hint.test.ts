@@ -23,11 +23,19 @@ test("launchSkillKeys reads a string or a list", () => {
   assert.deepEqual(launchSkillKeys({}), []);
 });
 
-test("the hint line names the launch skill key", () => {
-  assert.match(skillHintLine("builder", ["zebra-quartz"]), /pass skill: \["zebra-quartz"\] in the launch/);
+test("the hint line names skill as a top-level key beside agent and task, never inside options", () => {
+  const line = skillHintLine("builder", ["zebra-quartz"], []);
+  assert.match(line, /pass skill: \["zebra-quartz"\] as a top-level key of the subagent call, beside agent and task/);
+  assert.match(line, /never inside options/);
 });
 
-async function launchText(t: Parameters<typeof r11Rig>[0], name: string, extra: Record<string, unknown>): Promise<{ blocked: boolean; text: string }> {
+test("the hint line lists the role's own skills too, since skill replaces them for the launch", () => {
+  const line = skillHintLine("reviewer", ["zebra-quartz"], ["security-review", "finding-logic-bugs"]);
+  assert.match(line, /pass skill: \["security-review", "finding-logic-bugs", "zebra-quartz"\]/);
+  assert.match(line, /replaces the role's skills/);
+});
+
+async function launchText(t: Parameters<typeof r11Rig>[0], name: string, extra: Record<string, unknown>): Promise<{ blocked: boolean; text: string; input: Record<string, unknown> }> {
   const r = await r11Rig(t, {}, { ctx: reviewAllowOpts().ctx, config: { ...reviewAllowOpts().config }, deps: { mcpChild: { resolveRoot: () => null } } });
   const dir = path.join(r.project, ".pi", "skills", name);
   fs.mkdirSync(dir, { recursive: true });
@@ -35,14 +43,23 @@ async function launchText(t: Parameters<typeof r11Rig>[0], name: string, extra: 
   const input = { agent: "reviewer", task: `check it with ${name}`, ...extra };
   const { id, res } = await r.launch(input);
   const text = JSON.stringify(await r.started(id, input, `run-${id}`));
-  return { blocked: res?.block === true, text };
+  return { blocked: res?.block === true, text, input };
 }
 
 test("a task naming a skill the child cannot load: hint, launch not blocked", async (t) => {
   const out = await launchText(t, "probe-skill-alpha", {});
   assert.equal(out.blocked, false);
   assert.match(out.text, /the task names skill probe-skill-alpha/);
-  assert.match(out.text, /pass skill: \[\\"probe-skill-alpha\\"\]/);
+  assert.match(out.text, /pass skill: \[[^\]]*\\"probe-skill-alpha\\"\]/);
+  assert.match(out.text, /as a top-level key of the subagent call/);
+});
+
+test("a skill given inside options: lifted to the top level, no hint", async (t) => {
+  const out = await launchText(t, "probe-skill-gamma", { options: { skill: ["probe-skill-gamma"] } });
+  assert.equal(out.blocked, false);
+  assert.doesNotMatch(out.text, /the task names skill/);
+  assert.deepEqual(out.input.skill, ["probe-skill-gamma"], "the launch carries skill at the top level");
+  assert.equal("options" in out.input, false, "options is emptied and removed");
 });
 
 test("the same skill in the launch skill key: no hint", async (t) => {

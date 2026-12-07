@@ -115,11 +115,11 @@ export function misplacedHint(errorText: string): string | null {
   return `pi-foreman: size and risk are top-level keys of the subagent call, not options or args. ${FIX}`;
 }
 
-/** The launch keys read from a call's top level; `liftSizing` moves these (not `mcp`, which stays refused inside `options`). */
-const LIFTED_KEYS = ["size", "risk", "reason", "occasion", "items", "attach", "reads", "install", "parts"] as const;
+/** The launch keys read from a call's top level; `liftSizing` moves these (not `mcp`, which stays refused inside `options`). `skill` is pi-subagents' own key, moved for the skill hint. */
+const LIFTED_KEYS = ["size", "risk", "reason", "occasion", "items", "attach", "reads", "install", "parts", "skill"] as const;
 
 /**
- * Move a misplaced `size`/`risk`/`reason`/`occasion`/`items`/`attach`/`reads`/`install` (a launch's `options`, or its `args` when the launch names no `workflow`) to the launch's top level;
+ * Move a misplaced `size`/`risk`/`reason`/`occasion`/`items`/`attach`/`reads`/`install`/`parts`/`skill` (a launch's `options`, or its `args` when the launch names no `workflow`) to the launch's top level;
  * a value already at the top level wins and the misplaced one is dropped. Covers the call and every tasks/chain/parallel entry.
  * `from` lists where values were found and moved; `left` is true when one stays where pi-subagents reads it (args with a workflow).
  */

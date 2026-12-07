@@ -5200,10 +5200,11 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         if (mcpPlan.entries.length > 0) {
           const available = await availableSkillNames(s.cwd);
           for (const e of mcpPlan.entries) {
-            const named = unloadableSkillsNamed(subagentTaskText(e.entry), available, roleSkillNames(get(s.config.config, "roles"), e.role), launchSkillKeys(e.entry));
+            const catalog = roleSkillNames(get(s.config.config, "roles"), e.role);
+            const named = unloadableSkillsNamed(subagentTaskText(e.entry), available, catalog, launchSkillKeys(e.entry));
             if (named.length > 0) {
               s.trace?.emit({ event: "skill_launch_hint", role: e.role, reason: named.join(",") });
-              mcpNotes.push(skillHintLine(e.role, named));
+              mcpNotes.push(skillHintLine(e.role, named, catalog));
             }
           }
         }

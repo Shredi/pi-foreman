@@ -84,7 +84,7 @@ test("real session: the request declares the launch fields on subagent, and a ca
   const declared = requests[0]?.tools.find((x) => x.name === "subagent");
   assert.ok(declared, `the first request declares subagent; declared: ${requests[0]?.tools.map((x) => x.name).join(",")}`);
   const properties = (declared.parameters as { properties: Json }).properties;
-  for (const f of ["reason", "items", "occasion", "reads", "install"]) assert.ok(properties[f], `${f} is declared in the request`);
+  for (const f of ["reason", "items", "occasion", "reads", "install", "skill"]) assert.ok(properties[f], `${f} is declared in the request`);
   assert.equal(seen.length, 1, "the call reached the tool_call handlers");
   assert.deepEqual(seen[0].input, call, "Pi's argument check left every field as the model gave it");
   assert.equal(fs.readFileSync(nodePathFile(agentDir), "utf8"), `${process.execPath}\n`, "session_start recorded the node path under the session's agent dir");

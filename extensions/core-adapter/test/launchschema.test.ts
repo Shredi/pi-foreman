@@ -15,7 +15,7 @@ type Json = Record<string, unknown>;
 const ON = { sizing: true, mcp: true };
 const source = (): Json => createSubagentParamsSchema() as unknown as Json;
 const props = (s: Json): Json => s.properties as Json;
-const FIELDS = ["reason", "items", "attach", "diffBase", "occasion", "reads", "install", "parts", "size", "risk", "mcp"];
+const FIELDS = ["reason", "items", "attach", "diffBase", "occasion", "reads", "install", "parts", "skill", "size", "risk", "mcp"];
 
 /** Pi's argument check of the live tool: what the model's call becomes before `tool_call` runs. */
 const validated = (parameters: Json, args: Json): Json => validateToolArguments({ name: "subagent", description: "d", parameters } as never, { type: "toolCall", id: "c", name: "subagent", arguments: args } as never) as Json;
@@ -34,7 +34,9 @@ test("the extended schema declares every launch field with a type and a static d
   for (const r of RISKS) assert.ok(text("risk").includes(r), `risk names ${r}`);
   assert.match(text("items"), /"V"/);
   assert.match(text("reason"), /strong/);
-  assert.equal(props(ext).skill, undefined, "skill is not declared: no gate reads it");
+  assert.match(text("skill"), /replaces/);
+  assert.match(text("skill"), /false/);
+  assert.match(text("skill"), /Single launches: the skill names from the skill roots/);
   for (const f of FIELDS) {
     const s = JSON.stringify(props(ext)[f]);
     assert.ok(!/"(enum|minimum|minItems|required|additionalProperties)"/.test(s), `${f} adds no constraint`);
@@ -57,9 +59,9 @@ test("the source schema is not mutated; the same source and flags give the same 
 test("flags: sizing off leaves out size and risk, no MCP role leaves out mcp; the other fields are always declared", () => {
   const names = (flags: { sizing: boolean; mcp: boolean }): string[] => Object.keys(launchFieldSchemas(flags)).sort();
   assert.deepEqual(names({ sizing: true, mcp: true }), [...FIELDS].sort());
-  assert.deepEqual(names({ sizing: false, mcp: true }), ["attach", "diffBase", "install", "items", "mcp", "occasion", "parts", "reads", "reason"]);
-  assert.deepEqual(names({ sizing: true, mcp: false }), ["attach", "diffBase", "install", "items", "occasion", "parts", "reads", "reason", "risk", "size"]);
-  assert.deepEqual(names({ sizing: false, mcp: false }), ["attach", "diffBase", "install", "items", "occasion", "parts", "reads", "reason"]);
+  assert.deepEqual(names({ sizing: false, mcp: true }), ["attach", "diffBase", "install", "items", "mcp", "occasion", "parts", "reads", "reason", "skill"]);
+  assert.deepEqual(names({ sizing: true, mcp: false }), ["attach", "diffBase", "install", "items", "occasion", "parts", "reads", "reason", "risk", "size", "skill"]);
+  assert.deepEqual(names({ sizing: false, mcp: false }), ["attach", "diffBase", "install", "items", "occasion", "parts", "reads", "reason", "skill"]);
   const src = source();
   const lean = extendedParameters(src, { sizing: false, mcp: false });
   assert.equal(props(lean).size, undefined);
@@ -111,6 +113,9 @@ const ACCEPTED: [string, Json][] = [
   ["mcp as JSON text", { mcp: '["srv"]' }],
   ["mcp list", { mcp: ["srv", "srv/tool"] }],
   ["reason", { reason: "the default model cannot do it" }],
+  ["skill list", { skill: ["a-b", "c-d"] }],
+  ["skill CSV", { skill: "a-b, c-d" }],
+  ["skill false", { skill: false }],
 ];
 const REFUSED: [string, Json][] = [
   ["install 1", { install: 1 }],

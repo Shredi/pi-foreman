@@ -1,4 +1,4 @@
-// The launch fields the adapter's gates read (`reason`, `items`, `attach`, `occasion`, `reads`, `install`, `parts`, `size`, `risk`, `mcp`) are top-level keys of the foreman's
+// The launch fields the adapter's gates read (`reason`, `items`, `attach`, `diffBase`, `occasion`, `reads`, `install`, `parts`, `skill`, `size`, `risk`, `mcp`) are top-level keys of the foreman's
 // `subagent` call, but pi-subagents' schema does not declare them, and a model that fills in only declared parameters never sends them.
 // The triage tool's `prepareLoadout` (index.ts) therefore sets an extended copy of the schema on Pi's per-refresh wrapper of the declared tool.
 //
@@ -37,6 +37,7 @@ const ALWAYS: Record<string, Schema> = {
   reads: loose("Builder and reviewer launches: the child's read allowance as a positive integer, capped by the configured maximum.", NUMBER, STRING),
   parts: loose("Single builder launches: the number of numbered parts of the task, an integer from 1 to 20; the builder reports each part as done or not-done with `work_report`, and a part left out or not done marks the run as stuck. Not for tasks or chain launches.", NUMBER, STRING),
   install: loose("Builder launches: true lets the child run `npm ci` or `npm install` in its own folders.", BOOLEAN, STRING),
+  skill: loose("Single launches: the skill names from the skill roots this child gets, a list or a comma-separated string; it replaces the role's `roles.<role>.skills` for this launch (name the role's own skills too to keep them), false gives the child no skills, and without it the role's list applies.", { type: "array", items: { anyOf: [STRING, ANY] } }, STRING, BOOLEAN),
 };
 
 const SIZING: Record<string, Schema> = {
