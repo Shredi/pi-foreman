@@ -1117,8 +1117,9 @@ test("compaction: the listing's context cell is read like Pi's formatTokenCount"
   assert.match(r.out, /compaction xb\/k-tenths: reserveTokens unset -> 112150 \(compacts at 150000\) \(no price tiers known\)/);
   assert.match(r.out, /compaction xb\/k-top: reserveTokens unset -> 849999 \(compacts at 150000\)/);
   assert.match(r.out, /compaction xb\/m-int: reserveTokens unset -> 850000 \(compacts at 150000\)/);
-  assert.match(r.out, /compaction xb\/k-small: no override needed \(Pi already compacts at -14934\)/);
-  assert.match(r.out, /compaction xb\/bare: no override needed \(Pi already compacts at -15872\)/);
+  // a window at or below the reserve has no point: a warning, never a negative point
+  assert.match(r.out, /warning: compaction: xb\/k-small: reserveTokens 16384 is at or above the window 1450; no override written, kept as it is/);
+  assert.match(r.out, /warning: compaction: xb\/bare: reserveTokens 16384 is at or above the window 512; no override written, kept as it is/);
   // 1.0M matches a base window that formats identically (1048576), else it is skipped
   const env2 = fresh();
   seed(env2);
@@ -1572,4 +1573,34 @@ test("compaction: claude-bridge/claude-fable-5-2 follows the live window; a 200K
   assert.equal(second.code, 0, second.out);
   assert.equal(overrides(readSettings(env))[key].reserveTokens, 850000);
   assert.deepEqual(derivedOf(env), { [key]: 850000 });
+});
+
+// ---- a models.json window override (Pi applies it on top of the registry model) is the window the reserve is derived from
+
+test("compaction: a models.json contextWindow override (200K) wins over the 1M registry window; the reserve stays below 200K", () => {
+  const env = fresh();
+  seed(env);
+  writeCfg(env, { ...CAP150, providers: { anthropic: { roles: { builder: { model: "anthropic/claude-opus-5-5" } } } } });
+  fs.writeFileSync(path.join(env.agentDir, "models.json"), JSON.stringify({ providers: { anthropic: { modelOverrides: { "claude-opus-5-5": { contextWindow: 200000 } } } } }));
+  const r = run(env, [], dataDir(env, { anthropic: ANTHROPIC }));
+  assert.equal(r.code, 0, r.out);
+  const reserve = overrides(readSettings(env))["anthropic/claude-opus-5-5"].reserveTokens;
+  assert.equal(reserve, 50000, r.out);
+  assert.match(r.out, /compaction anthropic\/claude-opus-5-5: reserveTokens unset -> 50000 \(compacts at 150000\) \(window from models.json\)/);
+  assert.deepEqual(listCalls(env), []);
+});
+
+test("compaction: a models.json models entry with a contextWindow sets the window; an unreadable models.json is one warning and the registry window is used", () => {
+  const env = fresh();
+  seed(env);
+  writeCfg(env, { ...CAP150, providers: { anthropic: { roles: { builder: { model: "anthropic/claude-opus-5-5" } } } } });
+  fs.writeFileSync(path.join(env.agentDir, "models.json"), JSON.stringify({ providers: { anthropic: { models: [{ id: "claude-opus-5-5", contextWindow: 200000 }] } } }));
+  const r = run(env, [], dataDir(env, { anthropic: ANTHROPIC }));
+  assert.equal(r.code, 0, r.out);
+  assert.equal(overrides(readSettings(env))["anthropic/claude-opus-5-5"].reserveTokens, 50000, r.out);
+  fs.writeFileSync(path.join(env.agentDir, "models.json"), "{ not json");
+  const bad = run(env, [], dataDir(env, { anthropic: ANTHROPIC }));
+  assert.equal(bad.code, 0, bad.out);
+  assert.equal(bad.out.match(/models\.json/g).length, 1, bad.out);
+  assert.equal(overrides(readSettings(env))["anthropic/claude-opus-5-5"].reserveTokens, 850000);
 });

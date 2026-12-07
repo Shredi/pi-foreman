@@ -428,6 +428,13 @@ the window minus that point. Setup writes an override only when it makes Pi comp
 below `keepRecentTokens` + 20000 (such a model gets a warning naming it). It never touches `compaction.enabled`,
 `reserveTokens`, `keepRecentTokens` or other fields of an override.
 
+The window is the one Pi lists for the model after your `models.json` overrides: a `providers.<p>.models` entry or a
+`modelOverrides.<id>.contextWindow` beats the catalog value, so a model you list at 200K with a 1M catalog window gets a reserve
+below 200K. Setup never writes a reserve at or above that window (it warns and keeps what is there), and the compaction point is
+never negative. `/foreman doctor` warns when a configured reserve (a per-model override, or your global `reserveTokens` for the
+current model) is at or above the window Pi lists for that model; it names the model, the reserve and the window. Rerun
+`/foreman setup` or lower the reserve.
+
 Models covered:
 
 - the role map, every rung (`model`, `strong.model`, `idle.model`), `providers.<p>.review.model` and `ladder.reviewerClimb.securityRung` (thinking suffixes dropped);

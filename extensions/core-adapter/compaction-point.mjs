@@ -24,6 +24,8 @@ export function compactionPoint(model, settings = {}) {
   if (!isNum(window) || window <= 0) return { point: null, reserve: null, write: false, reason: "unknown-window" };
   const effectiveReserve = isNum(settings.effectiveReserve) ? settings.effectiveReserve : PI_DEFAULT_RESERVE;
   const effectiveKeepRecent = isNum(settings.effectiveKeepRecent) ? settings.effectiveKeepRecent : PI_DEFAULT_KEEP_RECENT;
+  // a reserve at or above the window leaves no point: report it, never a negative point
+  if (effectiveReserve >= window) return { point: null, reserve: null, write: false, reason: "reserve-at-window" };
   const candidates = [window - effectiveReserve];
   const above = Array.isArray(model.tiers) ? model.tiers.map((t) => t?.inputTokensAbove).filter(isNum) : [];
   if (above.length) candidates.push(Math.min(...above) - TIER_HEADROOM);
@@ -49,5 +51,7 @@ export function runtimePoint(model, settings) {
   if (c?.enabled === false || !isNum(window) || window <= 0) return null;
   const own = c?.modelOverrides?.[`${model.provider}/${model.id}`]?.reserveTokens;
   const reserve = isNum(own) ? own : isNum(c?.reserveTokens) ? c.reserveTokens : PI_DEFAULT_RESERVE;
+  // a reserve at or above the window is a misconfiguration: no point (null), not a negative threshold
+  if (reserve >= window) return null;
   return window - reserve;
 }

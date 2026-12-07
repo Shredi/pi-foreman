@@ -570,22 +570,6 @@ function piCommand() {
   throw new Fatal("`pi` was not found on PATH. Install Pi first (npm install -g @earendil-works/pi-coding-agent).");
 }
 
-/** Pi's chat models of one provider: Map<id, { contextWindow, tiers }> from <dir>/<provider>.json ({"<api>":{"chat:<id>":{...}}}); other prefixes are skipped. */
-function readProviderModels(dir, provider) {
-  const text = readText(path.join(dir, `${provider}.json`));
-  const out = new Map();
-  if (text === null) return out;
-  const data = JSON.parse(text);
-  for (const apiBlock of isObj(data) ? Object.values(data) : []) {
-    if (!isObj(apiBlock)) continue;
-    for (const [key, m] of Object.entries(apiBlock)) {
-      if (!key.startsWith("chat:") || !isObj(m)) continue;
-      out.set(key.slice(5), { contextWindow: m.contextWindow, tiers: isObj(m.cost) && Array.isArray(m.cost.tiers) ? m.cost.tiers : [] });
-    }
-  }
-  return out;
-}
-
 /** Pi's formatTokenCount (cli/list-models.js): the `context` column of `pi --list-models`. */
 function formatTokenCount(count) {
   if (count >= 1_000_000) {
@@ -1858,7 +1842,7 @@ async function main(argv) {
         if (dataDir) {
           try {
             registryFile.set(provider, fs.existsSync(path.join(dataDir, `${provider}.json`)));
-            models = readProviderModels(dataDir, provider);
+            models = dataModule.readProviderModels(dataDir, provider);
           } catch (err) {
             registryWarn(`${provider}.json: ${err.message}`);
           }
@@ -1942,6 +1926,7 @@ async function main(argv) {
       }
 
       const actions = [];
+      let modelsJsonWarned = false;
       const keys = new Set([...covered, ...recordedKeys]);
       for (const key of [...keys].sort()) {
         const cur = num(reserveOf(settings, key));
@@ -1951,6 +1936,8 @@ async function main(argv) {
         const line = (text) => out.lines.push(`compaction ${key}: ${text}`);
         let r = null;
         let noTiers = false;
+        let fromModelsJson = false;
+        let listed = null;
         if (covered.has(key)) {
           let model;
           let alsoBase = "";
@@ -1961,6 +1948,16 @@ async function main(argv) {
             if (!model) {
               line(`skipped, no model data; declare providers.${p}.models.${id}`);
               continue;
+            }
+            // Pi applies the user's models.json window on top of the catalog one: the window it lists is the one the reserve is derived from
+            const user = dataModule.modelsJsonWindow(agentDir, p, id);
+            if (user.error && !modelsJsonWarned) {
+              modelsJsonWarned = true;
+              out.lines.push(`  warning: compaction: ${user.error}; its window overrides are not read, catalog windows used`);
+            }
+            if (user.window !== null) {
+              model = { ...model, contextWindow: user.window };
+              fromModelsJson = true;
             }
           } else {
             alsoBase = ` or providers.${p}.modelDataFrom`;
@@ -1983,6 +1980,7 @@ async function main(argv) {
             model = { contextWindow: window, tiers: baseModel?.tiers ?? [] };
             noTiers = !base;
           }
+          listed = model.contextWindow;
           r = compactionPoint(
             { contextWindow: model.contextWindow, tiers: model.tiers },
             { maxTokens, effectiveReserve: effectiveReserve(key), effectiveKeepRecent: effectiveKeep(key) },
@@ -1998,7 +1996,12 @@ async function main(argv) {
             continue;
           }
         }
-        const tail = noTiers ? " (no price tiers known)" : "";
+        const tail = (noTiers ? " (no price tiers known)" : "") + (fromModelsJson ? " (window from models.json)" : "");
+        if (r?.reason === "reserve-at-window") {
+          out.lines.push(`  warning: compaction: ${key}: reserveTokens ${effectiveReserve(key)} is at or above the window ${listed}; no override written, kept as it is`);
+          delete out.record[key];
+          continue;
+        }
         if (r?.write) {
           if (cur === undefined || cur === rec) {
             if (cur !== r.reserve) {

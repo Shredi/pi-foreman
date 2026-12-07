@@ -64,3 +64,10 @@ test("runtimePoint: null when compaction is off or the window is unknown", () =>
   assert.equal(runtimePoint({ provider: "p", id: "m" }, {}), null);
   assert.equal(runtimePoint(null, {}), null);
 });
+
+test("a reserve at or above the window is invalid: no negative point", () => {
+  assert.deepEqual(compactionPoint({ contextWindow: 200_000 }, { maxTokens: null, effectiveReserve: 800_000 }), { point: null, reserve: null, write: false, reason: "reserve-at-window" });
+  assert.equal(compactionPoint({ contextWindow: 200_000, tiers: [{ inputTokensAbove: 10_000 }] }, { maxTokens: null, effectiveReserve: 16_384 }).write, false);
+  assert.equal(runtimePoint({ provider: "p", id: "m", contextWindow: 200_000 }, { compaction: { modelOverrides: { "p/m": { reserveTokens: 800_000 } } } }), null);
+  assert.equal(runtimePoint({ provider: "p", id: "m", contextWindow: 200_000 }, { compaction: { reserveTokens: 200_000 } }), null);
+});

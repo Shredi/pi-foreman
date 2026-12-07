@@ -81,3 +81,58 @@ export function piModelDataDir() {
   for (const dir of [path.join(pkg, "node_modules", rel), path.join(path.dirname(path.dirname(pkg)), rel)]) if (fs.existsSync(dir)) return { dir };
   return { error: `no pi-ai model data under ${pkg}` };
 }
+
+/** Pi's chat models of one provider: Map<id, { contextWindow, tiers }> from <dir>/<provider>.json ({"<api>":{"chat:<id>":{...}}}); other prefixes are skipped. Empty when the file is absent. */
+export function readProviderModels(dir, provider) {
+  const out = new Map();
+  const file = path.join(dir, `${provider}.json`);
+  if (!fs.existsSync(file)) return out;
+  const data = JSON.parse(fs.readFileSync(file, "utf8"));
+  for (const apiBlock of data && typeof data === "object" ? Object.values(data) : []) {
+    if (!apiBlock || typeof apiBlock !== "object") continue;
+    for (const [key, m] of Object.entries(apiBlock)) {
+      if (!key.startsWith("chat:") || !m || typeof m !== "object") continue;
+      out.set(key.slice(5), { contextWindow: m.contextWindow, tiers: m.cost && Array.isArray(m.cost.tiers) ? m.cost.tiers : [] });
+    }
+  }
+  return out;
+}
+
+/**
+ * The context window Pi lists for provider/id from the user's models.json (agentDir/models.json), read the way Pi applies it:
+ * a `providers.<p>.models` entry with a contextWindow, then `providers.<p>.modelOverrides.<id>.contextWindow` on top (Pi's topmost
+ * layer). `window` is null when neither sets one; `error` when the file exists but does not parse (Pi reads it as JSON too).
+ *
+ * @returns {{ window: number | null, error?: string }}
+ */
+export function modelsJsonWindow(agentDir, provider, id) {
+  const file = path.join(agentDir, "models.json");
+  if (!fs.existsSync(file)) return { window: null };
+  let data;
+  try {
+    data = JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch (err) {
+    return { window: null, error: `${file} is not readable JSON (${err.message})` };
+  }
+  const block = data?.providers?.[provider];
+  if (!block || typeof block !== "object") return { window: null };
+  const entry = Array.isArray(block.models) ? block.models.find((m) => m?.id === id) : undefined;
+  let window = null;
+  if (typeof entry?.contextWindow === "number" && entry.contextWindow > 0) window = entry.contextWindow;
+  const override = block.modelOverrides?.[id]?.contextWindow;
+  if (typeof override === "number" && override > 0) window = override;
+  return { window };
+}
+
+/**
+ * The window Pi lists for a registry model: the user's models.json (modelsJsonWindow) over the catalog window in
+ * <dataDir>/<provider>.json. Null when neither knows the model. `error` as in modelsJsonWindow.
+ *
+ * @returns {{ window: number | null, error?: string }}
+ */
+export function listedWindowFromFiles(agentDir, dataDir, provider, id) {
+  const user = modelsJsonWindow(agentDir, provider, id);
+  if (user.window !== null) return user;
+  const catalog = dataDir ? readProviderModels(dataDir, provider).get(id)?.contextWindow : undefined;
+  return { window: typeof catalog === "number" && catalog > 0 ? catalog : null, ...(user.error ? { error: user.error } : {}) };
+}
