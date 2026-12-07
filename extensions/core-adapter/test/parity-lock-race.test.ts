@@ -14,6 +14,8 @@ const LOCK = pathToFileURL(path.resolve(import.meta.dirname, "../paritylock.ts")
 const STARTER = `
 import { acquireLock } from ${JSON.stringify(LOCK)};
 const [dir, at] = process.argv.slice(1);
+const wait = Number(at) - Date.now() - 2;
+if (wait > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, wait);
 while (Date.now() < Number(at)) {}
 let got;
 try { got = acquireLock(dir); } catch (e) { console.log(JSON.stringify({ threw: String(e.code ?? e.message) })); process.exit(0); }
