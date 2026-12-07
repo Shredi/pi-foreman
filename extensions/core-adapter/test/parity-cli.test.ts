@@ -79,3 +79,13 @@ test("logHookError writes nothing through a symlink into a git work tree", { ski
   logHookError(link, "m", "boom");
   assert.equal(fs.existsSync(path.join(repo, "hook-errors.log")), false);
 });
+
+test("status --module and replay --module refuse an unsafe module name without reading", async () => {
+  const d = tmp();
+  for (const argv of [["status", "--module", "../x"], ["status", "--module", "a/b"], ["replay", "--module", "../x"], ["replay", "--module", "a b"]]) {
+    const r = await run(argv, d);
+    assert.notEqual(r.code, 0, argv.join(" "));
+    assert.match(r.e, /\S/);
+    assert.equal(r.o, "");
+  }
+});

@@ -148,6 +148,7 @@ function parseFlags(args: string[], valued: string[], bare: string[]): Flags {
   return f;
 }
 
+const SAFE_MODULE = /^[A-Za-z0-9_.-]+$/;
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 
 async function shadowMain(argv: string[], out: (s: string) => void, err: (s: string) => void, deps: () => ParityDeps): Promise<number> {
@@ -189,7 +190,7 @@ async function shadowMain(argv: string[], out: (s: string) => void, err: (s: str
     const f = parseFlags(rest, ["module", "since"], []);
     const module = f.opts.get("module")?.[0];
     const since = f.opts.get("since")?.[0];
-    if (f.bad || !module || (since !== undefined && !DAY.test(since))) return bad("replay needs --module m [--since YYYY-MM-DD]");
+    if (f.bad || !module || !SAFE_MODULE.test(module) || (since !== undefined && !DAY.test(since))) return bad("replay needs --module m [--since YYYY-MM-DD]");
     const got = acquireLock(shadowDir(dir));
     if (!got.ok) {
       err("worker running, try again later\n");
@@ -224,7 +225,7 @@ async function shadowMain(argv: string[], out: (s: string) => void, err: (s: str
     const f = parseFlags(rest, ["module", "out"], []);
     const module = f.opts.get("module")?.[0];
     const outDir = f.opts.get("out")?.[0];
-    if (f.bad || !module || !outDir || !/^[A-Za-z0-9_.-]+$/.test(module)) return bad("export needs --module m --out <dir>");
+    if (f.bad || !module || !outDir || !SAFE_MODULE.test(module)) return bad("export needs --module m --out <dir>");
     const r = await exportCorpus({ parityDir: dir, module, outDir: path.resolve(outDir) });
     (r.code === 0 ? out : err)(`${r.message}\n`);
     return r.code;
@@ -245,6 +246,7 @@ async function shadowMain(argv: string[], out: (s: string) => void, err: (s: str
   const f = parseFlags(rest, ["module", "since", "with", "coverage", "fuzz"], ["gate"]);
   if (f.bad) return bad(`unknown argument ${f.bad}`);
   const only = f.opts.get("module")?.[0];
+  if (only !== undefined && !SAFE_MODULE.test(only)) return bad("status --module: bad module name");
   const modules = only ? [only] : knownModules(dir, Object.keys(PORTS));
   if (!f.bare.has("gate")) {
     const lines: string[] = [];

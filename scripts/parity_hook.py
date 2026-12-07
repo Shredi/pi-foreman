@@ -211,7 +211,10 @@ class Masker:
         ok = []
         for f in forms:
             hit = []
-            probe = lambda v: hit.append(v) or v
+            def probe(v, hit=hit):
+                hit.append(v)
+                return v
+
             redact_safe_ops(redact_with(f, False, probe, heuristic=False), probe)
             if not hit:
                 ok.append(f)
@@ -2157,7 +2160,7 @@ def _install_replay_audit(rec, allowed, exact):
 def _shift_clock(epoch_ms):
     import datetime
     import time
-    real_time, real_ns, real_dt, real_date = time.time, time.time_ns, datetime.datetime, datetime.date
+    real_ns, real_dt, real_date = time.time_ns, datetime.datetime, datetime.date
     delta_ns = epoch_ms * 1_000_000 - real_ns()
     time.time_ns = lambda: real_ns() + delta_ns
     time.time = lambda: (real_ns() + delta_ns) / 1e9
