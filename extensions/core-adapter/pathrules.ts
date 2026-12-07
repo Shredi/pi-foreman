@@ -64,7 +64,7 @@ export interface GateRoots {
   workFolders?: { path: string; mode: "auto" | "read" }[];
   /** The pi-foreman package root; `install` holds only the roots below it. A work folder never relaxes writes under it. */
   pkgRoot?: string;
-  /** The harness state dir (`<agentDir>/pi-foreman/state`), main session only: reads below it are allowed except `pages/roots` (`stateReadExcept`). A child keeps `selfmod-state-read`. */
+  /** The harness state dir (`<agentDir>/pi-foreman/state`), main session only: reads below it are allowed except `pages/roots` and `share` (`stateReadExcepts`). A child keeps `selfmod-state-read`. */
   state?: string;
   /** Injectable for tests: realpath of an existing path, null when it does not exist. */
   realpath?: (p: string) => string | null;
@@ -73,10 +73,13 @@ export interface GateRoots {
 /** The part of the harness state dir no default read opens: the page server's link secrets (docs/pages.md). */
 export const stateReadExcept = (platform: string, state: string): string => px(platform).join(state, "pages", "roots");
 
+/** All parts of the harness state dir no default read opens: `pages/roots` and `share` (PIN, comments, control key; the judge decides those reads). */
+export const stateReadExcepts = (platform: string, state: string): string[] => [stateReadExcept(platform, state), px(platform).join(state, "share")];
+
 /**
  * The one read-roots list of a session (docs/permissions.md "Read roots"): the worktree, scratch and out dirs, the install roots, the round flow, handoffs and
  * `additionalDirectories` (`readDirs`); the main session also has the owned roots, the temp dirs, its work folders and the harness state dir. It feeds
- * the effect context (`effectCtxOf`), the path rules (`classOf`) and the judge read scope (`judgeReadScope`). `state` is cut by `stateReadExcept`.
+ * the effect context (`effectCtxOf`), the path rules (`classOf`) and the judge read scope (`judgeReadScope`). `state` is cut by `stateReadExcepts`.
  */
 export function readRootsOfGate(r: GateRoots): string[] {
   const all = [r.worktree, ...r.scratch, ...(r.out ? [r.out] : []), ...r.install, ...r.roundFlow, ...r.handoffs, ...(r.readDirs ?? []), ...(r.child ? [] : [...r.owned, ...r.tmp, ...(r.workFolders ?? []).map((f) => f.path), ...(r.state ? [r.state] : [])])];
@@ -297,8 +300,8 @@ function classOf(r: GateRoots, platform: string, abs: string, dir: Dir, link = f
   if (dir === "read" && !inScratchBase && [...r.owned, ...(r.readDirs ?? [])].some(inside)) return "owned";
   if (dir === "read" && !inScratchBase && (r.workFolders ?? []).some((f) => inside(f.path))) return "owned";
   if (dir === "read" && r.state && inside(r.state)) {
-    const cut = stateReadExcept(platform, r.state);
-    if (!inside(cut) && !under(platform, cut, ra, r.worktree)) return "state";
+    const cuts = stateReadExcepts(platform, r.state);
+    if (!cuts.some((cut) => inside(cut) || under(platform, cut, ra, r.worktree))) return "state";
   }
   return null;
 }

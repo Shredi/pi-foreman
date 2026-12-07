@@ -11,7 +11,8 @@ import * as path from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { sameFileId } from "./fileid.ts";
+import { MAX_FILE_BYTES, openedMatches, readGuarded } from "./guardedread.ts";
+import type { RootKind } from "./guardedread.ts";
 import { get, loadMergedConfig, pythonPathHint } from "./config.ts";
 import type { Json } from "./config.ts";
 import { homeFor, piAgentDir } from "./env.ts";
@@ -31,7 +32,6 @@ export const ENSURE_CACHE_MS = 60_000;
 const HEALTH_TIMEOUT_MS = 1000;
 const START_WAIT_MS = 5000;
 const LOCK_STALE_MS = 10_000;
-export const MAX_FILE_BYTES = 8 * 1024 * 1024;
 const LOG_MAX_BYTES = 64 * 1024;
 const B32 = "abcdefghijklmnopqrstuvwxyz234567";
 
@@ -55,7 +55,8 @@ function newRootId(): string {
 
 const ROOT_ID_RE = /^[a-z2-7]{26}$/;
 
-export type RootKind = "dir" | "file";
+export { MAX_FILE_BYTES, openedMatches, readGuarded };
+export type { RootKind };
 
 export interface RootRecord {
   path: string;
@@ -410,44 +411,6 @@ function segmentsOf(raw: string[]): string[] | null {
     out.push(s);
   }
   return out;
-}
-
-/** The opened handle is the lstat'ed file: exact dev/ino, an unknown id does not match. */
-export function openedMatches(lst: fs.BigIntStats, st: fs.BigIntStats): boolean {
-  return sameFileId(st, lst);
-}
-
-/** Opens `target` under the guarded-read rules of show.ts: no symlink in the last component, real path inside the root, one hard link, regular file, dev/ino of the opened handle equal to the lstat. */
-export function readGuarded(rootReal: string, kind: RootKind, target: string): Buffer | null {
-  let fd = -1;
-  try {
-    const lst = fs.lstatSync(target, { bigint: true });
-    if (lst.isSymbolicLink() || !lst.isFile()) return null;
-    const real = realOf(target);
-    if (kind === "file" ? !samePath(real, rootReal) : !(win ? real.toLowerCase() : real).startsWith((win ? rootReal.toLowerCase() : rootReal) + path.sep)) return null;
-    fd = fs.openSync(real, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
-    const st = fs.fstatSync(fd, { bigint: true });
-    if (!st.isFile() || st.nlink !== 1n || st.size > BigInt(MAX_FILE_BYTES)) return null;
-    if (!openedMatches(lst, st)) return null;
-    const buf = Buffer.alloc(Number(st.size));
-    let off = 0;
-    while (off < buf.length) {
-      const n = fs.readSync(fd, buf, off, buf.length - off, off);
-      if (n <= 0) break;
-      off += n;
-    }
-    return off === buf.length ? buf : null;
-  } catch {
-    return null;
-  } finally {
-    if (fd >= 0) {
-      try {
-        fs.closeSync(fd);
-      } catch {
-        // closed
-      }
-    }
-  }
 }
 
 function markdownPage(buf: Buffer, name: string): Buffer {

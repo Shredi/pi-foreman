@@ -47,7 +47,7 @@ export interface EffectCtx {
   child?: boolean;
   /** The read roots (pathrules.ts readRootsOfGate; the 4th `effectCtx` parameter goes through `readRootsOf`): extra places for reads only. */
   readRoots?: string[];
-  /** Parts of the read roots (and of `readAny`) a read never opens (the page server's secrets, `stateReadExcept`). */
+  /** Parts of the read roots (and of `readAny`) a read never opens (the page server's secrets and `state/share`, `stateReadExcepts`). */
   readExclude?: string[];
   platform?: string;
   /** Injectable for tests: realpath of an existing path, lstat existence, a file below root. */
