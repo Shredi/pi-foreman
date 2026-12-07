@@ -350,6 +350,33 @@ export function withVItem(file: string): string | null {
   return `${file}${file === "" || file.endsWith("\n") ? "" : eol}${V_ITEM_LINE}${eol}`;
 }
 
+const TIER_LINE = /^([\s>*_-]*\**\s*Tier\s*\**\s*:\s*\**\s*)(?:trivial|standard|heavy)\b/i;
+
+/**
+ * The ledger after a harness lowering to `tier` (index.ts foreman_triage): its `Tier:` line within the first 40 lines (the ones `parseTierHeader` reads) rewritten in place,
+ * or `Tier: <tier>` inserted directly under the title (a ledger without a line counts as standard, so the line must exist); with `dropOpenV` an open `- [ ] V.` line goes too
+ * (a trivial ledger has no V item; a closed V stays). Line endings are kept.
+ */
+export function withTier(file: string, tier: string, dropOpenV: boolean): string {
+  const lines = file.split(/(?<=\n)/);
+  const eolOf = (l: string): string => (/\r?\n$/.exec(l)?.[0] ?? "");
+  const head = lines.slice(0, 40);
+  const at = head.findIndex((l) => TIER_LINE.test(l.replace(/\r?\n$/, "")));
+  if (at >= 0) {
+    const m = TIER_LINE.exec(lines[at].replace(/\r?\n$/, ""))!;
+    lines[at] = `${m[1]}${tier}${lines[at].replace(/\r?\n$/, "").slice(m[0].length)}${eolOf(lines[at])}`;
+  } else {
+    const title = head.findIndex((l) => /^#\s/.test(l));
+    const eol = /\r\n/.test(file) ? "\r\n" : "\n";
+    const i = title >= 0 && title < 39 ? title + 1 : 0;
+    if (i > 0 && !eolOf(lines[title])) lines[title] += eol;
+    lines.splice(i, 0, `Tier: ${tier}${eol}`);
+  }
+  if (!dropOpenV) return lines.join("");
+  const open = new Set(itemLines(lines.join("")).hits.filter(({ i, m }) => m[2] === "V" && /^\s*[-*] \[ \]/.test(lines[i])).map(({ i }) => i));
+  return lines.filter((_, i) => !open.has(i)).join("");
+}
+
 /** The number of a non-V item whose text is exactly `text`, else null. */
 export function findItemByText(file: string, text: string): string | null {
   const h = itemLines(file).hits.find(({ m }) => m[2] !== "V" && m[3].trimEnd() === text);

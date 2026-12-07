@@ -26,16 +26,14 @@
   },
   "providers": {},
   "fanout": { "max": 3 },
-  "ladder": { "strongAbove": 100000, "childMaxTurns": 60, "maxTurns": { "builder": 100 }, "contextCap": { "builder": 250000 }, "strongOnRevision": true, "sizing": { "enabled": true, "largeFileLines": 1500, "maxModules": 2, "strongRisks": ["guard", "permission", "parser", "concurrency", "security"], "topRisks": ["design"], "topRung": null }, "reviewerClimb": { "enabled": false }, "idleDownshift": { "enabled": true, "causes": ["child", "wake", "intercom", "other"] }, "research": { "factCriticalRung": null }, "reviewPanel": { "shadows": [], "gates": ["pre-pr"], "visible": true, "waitSeconds": 600 } },
+  "ladder": { "strongAbove": 100000, "childMaxTurns": 60, "maxTurns": { "builder": 100 }, "contextCap": { "builder": 250000 }, "strongOnRevision": true, "sizing": { "enabled": true, "strongRisks": ["guard", "permission", "parser", "concurrency", "security"], "topRisks": ["design"], "topRung": null }, "reviewerClimb": { "enabled": false }, "idleDownshift": { "enabled": true, "causes": ["child", "wake", "intercom", "other"] }, "research": { "factCriticalRung": null }, "reviewPanel": { "shadows": [], "gates": ["pre-pr"], "visible": true, "waitSeconds": 600 } },
   "maxThinking": "high",
   "quiet": false,
   "ceremony": {
     "default": "standard",
     "heavySignals": ["delete", "migration", "safety", "auth", "ci", "release", "public-api"],
-    "heavyFileCount": 8,
     "overrides": {},
     "requireTriage": true,
-    "trivialBound": { "files": 2, "lines": 40, "newFiles": 0 },
     "required": { "trivial": ["builder"], "standard": ["builder", "reviewer"], "heavy": ["builder", "reviewer"] },
     "foremanEdits": "scratchpad",
     "scratchDir": ".workflow/scratch",
@@ -57,8 +55,7 @@
     "planReview": { "trivial": false, "standard": false, "heavy": true },
     "planReviewRounds": 2,
     "childTimeoutSeconds": 1800,
-    "launchTimeoutCapMinutes": 120,
-    "heavyThreshold": "strict"
+    "launchTimeoutCapMinutes": 120
   },
   "review": {
     "critic": [

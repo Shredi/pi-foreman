@@ -72,12 +72,15 @@ test("key off: the strong-risk climb is skipped, the builder launches on its nor
   }
 });
 
-test("a size-only climb is skipped, with the key on or off", async (t) => {
+test("a size-only launch has no climb to skip, with the key on or off", async (t) => {
   for (const key of [true, false]) {
     const a = await rig(t, { key });
     fs.writeFileSync(path.join(a.project, "big.py"), BIG);
     const input = builder({ size: { files: ["big.py"] } });
-    assertSkipped(a, (await a.launch(input)).res, input, "sizing:large_file");
+    assert.equal((await a.launch(input)).res, undefined);
+    assert.equal(input.model, "fake/builder");
+    assert.deepEqual(a.events("rung_top"), []);
+    assert.deepEqual(refusals(a), []);
   }
 });
 

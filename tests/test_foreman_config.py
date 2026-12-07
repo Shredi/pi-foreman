@@ -100,7 +100,7 @@ class ConfigTest(unittest.TestCase):
         res = self.load(trusted_project=True)
         self.assertEqual(res["errors"], [])
         cfg = res["config"]
-        self.assertEqual(cfg["ladder"], {"childPolicy": "at-or-below", "strongAbove": 5000, "childMaxTurns": 9, "maxTurns": {"builder": 100}, "contextCap": {"builder": 250000}, "strongOnRevision": True, "sizing": {"enabled": True, "largeFileLines": 1500, "maxModules": 2, "strongRisks": ["guard", "permission", "parser", "concurrency", "security"], "topRisks": ["design"], "topRung": None}, "reviewerClimb": {"enabled": False}, "idleDownshift": {"enabled": True, "causes": ["child", "wake", "intercom", "other"]}, "research": {"factCriticalRung": None}, "reviewPanel": {"shadows": [], "gates": ["pre-pr"], "visible": True, "waitSeconds": 600}})
+        self.assertEqual(cfg["ladder"], {"childPolicy": "at-or-below", "strongAbove": 5000, "childMaxTurns": 9, "maxTurns": {"builder": 100}, "contextCap": {"builder": 250000}, "strongOnRevision": True, "sizing": {"enabled": True, "strongRisks": ["guard", "permission", "parser", "concurrency", "security"], "topRisks": ["design"], "topRung": None}, "reviewerClimb": {"enabled": False}, "idleDownshift": {"enabled": True, "causes": ["child", "wake", "intercom", "other"]}, "research": {"factCriticalRung": None}, "reviewPanel": {"shadows": [], "gates": ["pre-pr"], "visible": True, "waitSeconds": 600}})
         self.assertEqual((cfg["providers"]["p1"]["ranks"], cfg["providers"]["p1"]["strongAbove"]), (p1["ranks"], 6000))
         self.assertEqual(cfg["roles"]["builder"]["childMaxTurns"], 4)
         self.assertIn("project ladder.childPolicy ignored", "\n".join(res["warnings"]))
@@ -112,7 +112,7 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(self.load(trusted_project=True)["config"]["childMaxThinking"], "low")
         self.l2({})
         self.assertNotIn("childMaxThinking", self.load()["config"])
-        self.assertEqual(self.load()["config"]["ladder"], {"strongAbove": 100000, "childMaxTurns": 60, "maxTurns": {"builder": 100}, "contextCap": {"builder": 250000}, "strongOnRevision": True, "sizing": {"enabled": True, "largeFileLines": 1500, "maxModules": 2, "strongRisks": ["guard", "permission", "parser", "concurrency", "security"], "topRisks": ["design"], "topRung": None}, "reviewerClimb": {"enabled": False}, "idleDownshift": {"enabled": True, "causes": ["child", "wake", "intercom", "other"]}, "research": {"factCriticalRung": None}, "reviewPanel": {"shadows": [], "gates": ["pre-pr"], "visible": True, "waitSeconds": 600}})
+        self.assertEqual(self.load()["config"]["ladder"], {"strongAbove": 100000, "childMaxTurns": 60, "maxTurns": {"builder": 100}, "contextCap": {"builder": 250000}, "strongOnRevision": True, "sizing": {"enabled": True, "strongRisks": ["guard", "permission", "parser", "concurrency", "security"], "topRisks": ["design"], "topRung": None}, "reviewerClimb": {"enabled": False}, "idleDownshift": {"enabled": True, "causes": ["child", "wake", "intercom", "other"]}, "research": {"factCriticalRung": None}, "reviewPanel": {"shadows": [], "gates": ["pre-pr"], "visible": True, "waitSeconds": 600}})
         self.l2({"ladder": {"childPolicy": "sometimes"}})
         self.assertTrue(self.load()["errors"])
         presets = sorted((ROOT / "config" / "presets").glob("*.json"))
@@ -577,13 +577,12 @@ class PackageFilesTest(unittest.TestCase):
         text = (ROOT / "instructions" / "foreman.md").read_text(encoding="utf-8").lower()
         # tagged variant lines (<!--key=a|b-->, ledgercall.ts applyVariants): each rendering counts
         for mode in ("tool", "bash", "off"):
-            for heavy in ("strict", "eee843d"):
-                for review in ("on", "off"):
-                    for trivial in ("builder", "off"):
-                        kept = render_prompt(text, {"ledgerhelper": mode, "heavythreshold": heavy, "reviewperrevision": review,
-                                                    "trivialpath": trivial, "ladder": "on", "factrulings": "on", "launchbriefs": "on", "reviewmarks": "on", "research": "on",
-                                                    "planreview": "on", "tools.pr": "on"})
-                        self.assertLessEqual(len(kept.splitlines()), 70, (mode, heavy, review, trivial))
+            for review in ("on", "off"):
+                for trivial in ("builder", "off"):
+                    kept = render_prompt(text, {"ledgerhelper": mode, "reviewperrevision": review,
+                                                "trivialpath": trivial, "ladder": "on", "factrulings": "on", "launchbriefs": "on", "reviewmarks": "on", "research": "on",
+                                                "planreview": "on", "tools.pr": "on"})
+                    self.assertLessEqual(len(kept.splitlines()), 70, (mode, review, trivial))
         for word in ("claude", "sonnet", "opus", "fable", "gpt", "gemini", "copilot", "openrouter"):
             self.assertNotIn(word, text)
 
@@ -619,7 +618,7 @@ class SlimRolesTest(unittest.TestCase):
 
     def test_default_rules_render_has_the_loop_rule_and_names_no_removed_role(self):
         text = (ROOT / "instructions" / "foreman.md").read_text(encoding="utf-8")
-        values = {"ledgerhelper": "tool", "heavythreshold": "strict", "reviewperrevision": "on", "trivialpath": "builder", "ladder": "on",
+        values = {"ledgerhelper": "tool", "reviewperrevision": "on", "trivialpath": "builder", "ladder": "on",
                   "factrulings": "on", "launchbriefs": "on", "reviewmarks": "on", "research": "on", "planreview": "on", "tools.pr": "on"}
         kept = render_prompt(text, values)
         self.assertIn(LOOP_RULE, kept)
@@ -629,7 +628,7 @@ class SlimRolesTest(unittest.TestCase):
 
     def test_default_rules_render_has_the_review_loop_refusal_bullet(self):
         text = (ROOT / "instructions" / "foreman.md").read_text(encoding="utf-8")
-        kept = render_prompt(text, {"ledgerhelper": "tool", "heavythreshold": "strict", "reviewperrevision": "on", "trivialpath": "builder"})
+        kept = render_prompt(text, {"ledgerhelper": "tool", "reviewperrevision": "on", "trivialpath": "builder"})
         self.assertIn("While a `[review_loop]` stop stands, builder and reviewer launches are refused; `occasion: \"second-opinion\"` and a `resume` are not.", kept)
 
 

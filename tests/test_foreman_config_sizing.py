@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 import foreman_config as fc  # noqa: E402
 
-SIZING = {"enabled": False, "largeFileLines": 5, "maxModules": 9, "strongRisks": [], "topRisks": [], "topRung": "x/y"}
+SIZING = {"enabled": False, "strongRisks": [], "topRisks": [], "topRung": "x/y"}
 
 
 class SizingLayerTest(unittest.TestCase):
@@ -36,7 +36,7 @@ class SizingLayerTest(unittest.TestCase):
         res = fc.load_config(project_dir=str(self.project), trusted_project=True, session_json=json.dumps({"ladder": {"sizing": {"enabled": False}}}))
         sizing = res["config"].get("ladder", {}).get("sizing")
         self.assertTrue(sizing is None or sizing.get("enabled") is not False)
-        self.assertNotEqual((sizing or {}).get("largeFileLines"), 5)
+        self.assertNotEqual((sizing or {}).get("topRung"), "x/y")
         text = "\n".join(res["warnings"])
         self.assertIn("project ladder.sizing ignored", text)
         self.assertIn("session ladder.sizing ignored", text)

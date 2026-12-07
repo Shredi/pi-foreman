@@ -185,19 +185,19 @@ test("a legacy session (no dirty-base entry): builder launch and own write appen
 });
 
 test("legacy finish: 30 preexisting files count as before, with the note naming why", async (t) => {
-  const { w, a } = await rig(t, { ceremony: { default: "trivial" }, pre: Array.from({ length: 30 }, (_, i) => `junk/f${i}.txt`), legacy: true });
+  const { w, a } = await rig(t, { ceremony: { default: "trivial" }, pre: Array.from({ length: 30 }, (_, i) => `junk/f${i}.sql`), legacy: true });
   await a.writeLedger(CLOSED("trivial"));
   const b = await a.agentLaunch("builder", "build it");
   assert.equal(b.blocked, null, String(b.blocked));
   a.endRunAs(b.id, "builder", "done", undefined, "built");
   await new Promise((r) => setTimeout(r, 50));
   const r = await settle(a);
-  assert.match(String(r?.entries?.[0]?.content), /Not trivial after all \(files: 30 source files changed \(no session baseline for project: changes made before the session were counted\)\)/);
+  assert.match(String(r?.entries?.[0]?.content), /Not trivial after all \(schema: schema file changed: junk\/f\d+\.sql \(no session baseline for project: changes made before the session were counted\)\)/);
   assert.equal((await events(w, "triage_escalated")).length, 1);
 });
 
-test("30 preexisting files untouched: a trivial builder session stays trivial; two new files escalate", async (t) => {
-  const { w, a } = await rig(t, { ceremony: { default: "trivial" }, pre: Array.from({ length: 30 }, (_, i) => `junk/f${i}.txt`) });
+test("30 preexisting files untouched: a trivial builder session stays trivial; an edited preexisting schema file escalates", async (t) => {
+  const { w, a } = await rig(t, { ceremony: { default: "trivial" }, pre: Array.from({ length: 30 }, (_, i) => `junk/f${i}.sql`) });
   await a.writeLedger(CLOSED("trivial"));
   const b = await a.agentLaunch("builder", "build it");
   assert.equal(b.blocked, null);
@@ -205,10 +205,9 @@ test("30 preexisting files untouched: a trivial builder session stays trivial; t
   await new Promise((r) => setTimeout(r, 50));
   assert.equal(await settle(a), undefined);
   assert.deepEqual(await events(w, "triage_escalated"), []);
-  put(w.project, "junk/f1.txt", "edited by the session\n");
-  put(w.project, "src/new1.txt");
+  put(w.project, "junk/f1.sql", "edited by the session\n");
   const r = await settle(a);
-  assert.match(String(r?.entries?.[0]?.content), /Not trivial after all \(files: 2 source files changed\)/, "one edited preexisting file and one new file");
+  assert.match(String(r?.entries?.[0]?.content), /Not trivial after all \(schema: schema file changed: junk\/f1\.sql\)/, "one edited preexisting schema file");
   assert.equal((await events(w, "triage_escalated")).length, 1);
 });
 
@@ -221,7 +220,7 @@ test("/ceremony trivial holds at finish: a builder run over a dirty tree is not 
     assert.equal(b.blocked, null, String(b.blocked));
     a.endRunAs(b.id, "builder", "done", undefined, "built");
     await new Promise((r) => setTimeout(r, 50));
-    for (const f of ["src/n1.txt", "src/n2.txt", "src/n3.txt"]) put(w.project, f);
+    for (const f of ["src/n1.sql", "src/n2.sql", "src/n3.sql"]) put(w.project, f);
     const r = await finishAnswer(a);
     const esc = await events(w, "triage_escalated");
     if (owner) {

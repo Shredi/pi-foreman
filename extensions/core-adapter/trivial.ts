@@ -1,43 +1,31 @@
 // Trivial tier, builder path (frugal-roles D6, ledger items 9 and 21).
 //
-// trivial = one source file within `ceremony.trivialBound`, no exported signature or schema change,
-// a test that covers the package (a test file in the source file's directory or below it, or a
-// project test command), and no test file touched. The tier is the foreman's triage; the harness
-// does not trust it: at finish, a trivial session that launched a builder has its work diff
-// scanned (diffscan.ts, base = HEAD at the first builder launch) and escalates to standard on the
-// first failed condition, so a reviewer is required again (trace `triage_escalated`).
+// The tier is the foreman's judgement (triage.ts): the harness no longer measures the size of the change. One code check stays: at
+// finish, a trivial session with work (a builder ran, or the foreman edited a project file) has its work diff scanned (diffscan.ts,
+// base = HEAD at the first builder launch) and a schema, migration or wire-format file in it raises the tier to standard, so a
+// reviewer is required again (trace `triage_escalated`). Without a git work tree the diff cannot be read (`unmeasured`): that raises
+// the tier too when a builder ran (the foreman's own edits alone are not checked then).
 //
 // The path: the ledger stays (`Tier: trivial`, the foreman marks items), explorer and
 // reviewer are skipped, one builder on its bottom rung makes the change (a `strong`
 // launch without a ladder trigger escalates). It is on while `ceremony.required.trivial` names
 // `builder` (the default); `required.trivial: []` restores the earlier trivial (no builder, any
-// non-explorer launch escalates). In `bounded` mode the foreman may make the change itself,
-// measured by trivialBound as before (bound.ts), so the builder step is not required there.
+// non-explorer launch escalates). In `bounded` mode the foreman may make the change itself, so the builder step is not required there.
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import type { Step, TrivialBound } from "./bound.ts";
-import { diffWithFacts, git, isTestPath, type DiffFact } from "./diffscan.ts";
+import type { Step } from "./bound.ts";
+import { diffWithFacts, git, isTestPath } from "./diffscan.ts";
 import { worktreeTree } from "./commentonly.ts";
 import { scratchParts } from "./editmode.ts";
 import { workflowDirs } from "./triage.ts";
 import { checkoutKey, unchangedSince, type DirtyBase } from "./dirtybase.ts";
 
-export type TrivialReason = "test_file" | "files" | "signature" | "schema" | "bound" | "no_test" | "unmeasured";
+export type TrivialReason = "schema" | "unmeasured";
 
 export interface TrivialFacts {
   /** Changed non-test files outside `.workflow/` (repo-relative, forward slashes). */
   source: string[];
-  /** Changed test files (isTestPath). */
-  tests: string[];
-  /** Added + removed lines over every changed file, untracked files' lines included. */
-  lines: number;
-  /** Files the diff adds plus untracked files. */
-  newFiles: number;
-  /** diffscan signature / removed facts (exported, or not exported but referenced by a test). */
-  signatures: string[];
-  /** A test file in the source file's directory (or below it), or a project test command. */
-  covered: boolean;
 }
 
 /** The builder path is on while `ceremony.required.trivial` names `builder`. */
@@ -66,93 +54,30 @@ export function isSchemaPath(file: string): boolean {
 
 const isWorkflow = (f: string): boolean => /^(.*\/)?\.workflow\//.test(f);
 
-/** Files, lines and new files of a unified diff, `.workflow/` excluded. */
-export function diffShape(diff: string, skip: (f: string) => boolean = isWorkflow): { files: string[]; lines: number; newFiles: number } {
+/** The files of a unified diff, `.workflow/` (or what `skip` names) excluded. */
+export function diffFiles(diff: string, skip: (f: string) => boolean = isWorkflow): string[] {
   const files: string[] = [];
-  let lines = 0;
-  let newFiles = 0;
-  let file = "";
-  let inHunk = false;
   for (const raw of diff.split("\n")) {
-    if (raw.startsWith("diff --git ")) {
-      const m = /^diff --git a\/(.+?) b\/(.+)$/.exec(raw);
-      file = m && !skip(m[2]) ? m[2] : "";
-      if (file && !files.includes(file)) files.push(file);
-      inHunk = false;
-      continue;
-    }
-    if (!file) continue;
-    if (!inHunk && raw.startsWith("new file mode")) newFiles++;
-    else if (raw.startsWith("@@")) inHunk = true;
-    else if (inHunk && (raw.startsWith("+") || raw.startsWith("-"))) lines++;
+    if (!raw.startsWith("diff --git ")) continue;
+    const m = /^diff --git a\/(.+?) b\/(.+)$/.exec(raw);
+    if (m && !skip(m[2]) && !files.includes(m[2])) files.push(m[2]);
   }
-  return { files, lines, newFiles };
+  return files;
 }
 
-/** A test file in `dir` or below it (`dir` "" = the repo root). */
-export function hasTestNear(source: string, tracked: readonly string[]): boolean {
-  const dir = path.posix.dirname(source);
-  const prefix = dir === "." ? "" : `${dir}/`;
-  return tracked.some((f) => f.startsWith(prefix) && isTestPath(f));
+/** The changed non-test files of the work diff plus the untracked paths. */
+export function trivialFacts(diff: string, untracked: readonly string[], skip: (f: string) => boolean = isWorkflow): TrivialFacts {
+  const extra = untracked.filter((u) => !skip(u));
+  return { source: [...new Set([...diffFiles(diff, skip), ...extra])].filter((f) => !isTestPath(f)) };
 }
 
-/** A project test command at the repo root: package.json `scripts.test`, Cargo.toml, go.mod, pytest/tox config, a Makefile `test:` target. */
-export function hasTestCommand(files: readonly string[], read: (f: string) => string | null): boolean {
-  if (files.includes("Cargo.toml") || files.includes("go.mod") || files.includes("pytest.ini") || files.includes("tox.ini")) return true;
-  if (files.includes("pyproject.toml") && /^\[tool\.pytest/m.test(read("pyproject.toml") ?? "")) return true;
-  if (files.includes("Makefile") && /^test\s*:/m.test(read("Makefile") ?? "")) return true;
-  if (files.includes("package.json")) {
-    try {
-      const scripts = (JSON.parse(read("package.json") ?? "{}") as { scripts?: Record<string, unknown> }).scripts;
-      if (scripts && typeof scripts.test === "string" && scripts.test.trim()) return true;
-    } catch {
-      // not JSON: no command
-    }
-  }
-  return false;
-}
-
-/** Facts from the work diff, the untracked files (path, line count) and the tracked file list. */
-export function trivialFacts(diff: string, facts: readonly DiffFact[], untracked: readonly { path: string; lines: number }[], tracked: readonly string[], testCommand: boolean, skip: (f: string) => boolean = isWorkflow): TrivialFacts {
-  const shape = diffShape(diff, skip);
-  const extra = untracked.filter((u) => !skip(u.path) && !shape.files.includes(u.path));
-  const all = [...shape.files, ...extra.map((u) => u.path)];
-  const source = all.filter((f) => !isTestPath(f));
-  return {
-    source,
-    tests: all.filter((f) => isTestPath(f)),
-    lines: shape.lines + extra.reduce((n, u) => n + u.lines, 0),
-    newFiles: shape.newFiles + extra.length,
-    signatures: facts.filter((f) => f.kind === "signature" || f.kind === "removed").map((f) => f.text),
-    covered: source.length === 1 && (testCommand || hasTestNear(source[0], [...tracked, ...all])),
-  };
-}
-
-/** Why the work is not trivial (the first failed condition), or null when it is. */
-export function trivialVerdict(f: TrivialFacts, bound: TrivialBound): { reason: TrivialReason; detail: string } | null {
-  if (f.tests.length > 0) return { reason: "test_file", detail: `test file changed: ${f.tests.slice(0, 3).join(", ")}` };
-  if (f.source.length > 1) return { reason: "files", detail: `${f.source.length} source files changed` };
-  if (f.signatures.length > 0) return { reason: "signature", detail: f.signatures[0] };
+/** Why the work is not trivial (the schema check), or null when it is. */
+export function trivialVerdict(f: TrivialFacts): { reason: TrivialReason; detail: string } | null {
   const schema = f.source.find(isSchemaPath);
-  if (schema) return { reason: "schema", detail: `schema file changed: ${schema}` };
-  if (f.source.length > bound.files || f.lines > bound.lines || f.newFiles > bound.newFiles) {
-    return { reason: "bound", detail: `${f.source.length} files, ${f.lines} changed lines, ${f.newFiles} new files (bound ${bound.files}, ${bound.lines}, ${bound.newFiles})` };
-  }
-  if (f.source.length === 1 && !f.covered) return { reason: "no_test", detail: `no test covers ${f.source[0]}` };
-  return null;
+  return schema ? { reason: "schema", detail: `schema file changed: ${schema}` } : null;
 }
 
 const MAX_UNTRACKED = 200;
-const MAX_READ = 1024 * 1024;
-
-function readSmall(file: string): string | null {
-  try {
-    if (fs.statSync(file).size > MAX_READ) return null;
-    return fs.readFileSync(file, "utf8");
-  } catch {
-    return null;
-  }
-}
 
 /** `.workflow/` and the foreman's scratch dir (workspace-relative; read as relative to the repo root) are not work. */
 export function skipper(scratchDir: string): (f: string) => boolean {
@@ -160,18 +85,16 @@ export function skipper(scratchDir: string): (f: string) => boolean {
   return (f) => isWorkflow(f) || (prefix !== "" && (f === prefix || f.startsWith(`${prefix}/`)));
 }
 
-const lineCount =(t: string): number => (t === "" ? 0 : t.split(/\r?\n/).length - (t.endsWith("\n") ? 1 : 0));
-
 /**
- * The check over every directory a builder worked in (`dirs`: directory and base; none = `cwd`
- * at HEAD). Null when the work is trivial; a git failure is `unmeasured` (fails closed).
+ * The schema check over every directory the session worked in (`dirs`: directory and base; none = `cwd`
+ * at HEAD). Null when nothing calls for a raise; a git failure is `unmeasured` (the caller decides whether that raises).
  * `dirtyBase` (dirtybase.ts): a path of a checkout it has an entry for counts only when its content differs from the one recorded
  * at the session's first work there; a checkout without a usable entry (and `null`, a session saved before the baseline) is counted
  * whole, and a returned verdict says so. `undefined` = no baseline concept (no note).
  */
-export async function checkTrivial(dirs: readonly [string, string | null][], cwd: string, bound: TrivialBound, scratchDir = "", dirtyBase?: DirtyBase | null, platform: string = process.platform): Promise<{ reason: TrivialReason; detail: string } | null> {
+export async function checkTrivial(dirs: readonly [string, string | null][], cwd: string, scratchDir = "", dirtyBase?: DirtyBase | null, platform: string = process.platform): Promise<{ reason: TrivialReason; detail: string } | null> {
   const targets: [string, string | null][] = dirs.length > 0 ? [...dirs] : [[cwd, null]];
-  const merged: TrivialFacts = { source: [], tests: [], lines: 0, newFiles: 0, signatures: [], covered: true };
+  const merged: TrivialFacts = { source: [] };
   const unbased: string[] = [];
   for (const [dir, base] of targets) {
     const top = (await git(dir, ["rev-parse", "--show-toplevel"]))?.trim();
@@ -181,21 +104,13 @@ export async function checkTrivial(dirs: readonly [string, string | null][], cwd
     if (dirtyBase !== undefined && !entry?.paths) unbased.push(path.basename(top) || top);
     const r = await diffWithFacts(top, base, unchanged.size > 0 ? (f) => unchanged.has(f) : undefined);
     const others = await git(top, ["ls-files", "--others", "--exclude-standard", "-z"]);
-    const tracked = await git(top, ["ls-files", "-z"]);
-    if (r.diff === null || others === null || tracked === null) return { reason: "unmeasured", detail: "git diff failed" };
+    if (r.diff === null || others === null) return { reason: "unmeasured", detail: "git diff failed" };
     const skip = skipper(scratchDir);
     const counts = (f: string): boolean => skip(f) || unchanged.has(f);
-    const untracked = others.split("\0").filter((p) => p !== "" && !counts(p)).slice(0, MAX_UNTRACKED).map((p) => ({ path: p, lines: lineCount(readSmall(path.join(top, p)) ?? "") }));
-    const list = tracked.split("\0").filter(Boolean);
-    const f = trivialFacts(r.diff, r.facts, untracked, list, hasTestCommand(list, (n) => readSmall(path.join(top, n))), counts);
-    for (const s of f.source) if (!merged.source.includes(s)) merged.source.push(s);
-    merged.tests.push(...f.tests);
-    merged.lines += f.lines;
-    merged.newFiles += f.newFiles;
-    merged.signatures.push(...f.signatures);
-    merged.covered = merged.covered && (f.source.length === 0 || f.covered);
+    const untracked = others.split("\0").filter((p) => p !== "" && !counts(p)).slice(0, MAX_UNTRACKED);
+    for (const f of trivialFacts(r.diff, untracked, counts).source) if (!merged.source.includes(f)) merged.source.push(f);
   }
-  const v = trivialVerdict(merged, bound);
+  const v = trivialVerdict(merged);
   return v && unbased.length > 0 ? { reason: v.reason, detail: `${v.detail} (no session baseline for ${unbased.join(", ")}: changes made before the session were counted)` } : v;
 }
 

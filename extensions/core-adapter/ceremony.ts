@@ -20,12 +20,11 @@ export interface CeremonyState {
   tier: Tier;
   source: TierSource;
   spawns: number;
-  files: string[];
   reasons: string[];
+  /** The risk tags the foreman declared (`foreman_triage.risk`) or a builder launch named (tierfloor.ts): their floors keep holding for the session; persisted (planstate.ts). */
+  risks: string[];
   /** The foreman, the user or a ledger header recorded a tier (a later escalation keeps it). */
   triaged?: boolean;
-  /** The edit mode refused a foreman change (editmode.ts): the task needs a builder, so a trivial triage counts as standard. */
-  needsChange?: boolean;
   /** A builder ran at trivial on the builder path: the finish scans its diff (trivial.ts). */
   trivialBuilder?: boolean;
   /** The tier the user set with `/ceremony`: sticky; the ledger header and foreman_triage never raise the tier above it, automatic escalations still do, except the finish diff check (trivial.ts), which is skipped while it holds. Only the next `/ceremony` replaces it. */
@@ -39,7 +38,7 @@ export function isTier(v: unknown): v is Tier {
 }
 
 export function initialCeremony(defaultTier: unknown): CeremonyState {
-  return { tier: isTier(defaultTier) ? defaultTier : "standard", source: "default", spawns: 0, files: [], reasons: [] };
+  return { tier: isTier(defaultTier) ? defaultTier : "standard", source: "default", spawns: 0, reasons: [], risks: [] };
 }
 
 /** Automatic change: only upward. The config default is not a triage, so any tier replaces it. */
@@ -93,19 +92,11 @@ export function afterSpawn(s: CeremonyState): CeremonyState {
   return { ...s, spawns: s.spawns + 1 };
 }
 
-/** The file a successful tool call changed, counted toward `heavyFileCount`: write/edit `path`, foreman_copy/foreman_move `dst`. */
+/** The file a successful tool call changed: write/edit `path`, foreman_copy/foreman_move `dst`. */
 export function changedFileOf(toolName: string, input: Record<string, unknown>): unknown {
   if (toolName === "write" || toolName === "edit") return input.path;
   if (toolName === "foreman_copy" || toolName === "foreman_move") return input.dst;
   return undefined;
-}
-
-/** Count distinct files written/edited outside .workflow/; more than heavyFileCount -> heavy. */
-export function onFileChanged(s: CeremonyState, file: string, heavyFileCount: number): CeremonyState {
-  if (/[\\/]\.workflow[\\/]/i.test(file) || s.files.includes(file)) return s;
-  const next = { ...s, files: [...s.files, file] };
-  if (heavyFileCount > 0 && next.files.length > heavyFileCount) return escalate(next, "heavy", "auto", `more than ${heavyFileCount} files changed`);
-  return next;
 }
 
 function signalPattern(signal: string): RegExp {

@@ -64,15 +64,15 @@ test("a malformed size or risk refuses the foreman's launch with [sizing_invalid
   assert.equal((await a.launch(builder({ size: { files: ["dir"] } }))).res, undefined);
 });
 
-test("a directory in size.files is measured by its files and counts as one module component", async (t) => {
+test("a directory in size.files is measured by its files and counts as one module component; the size alone picks no rung", async (t) => {
   const a = await rig(t);
   fs.mkdirSync(path.join(a.project, "src/pkg"), { recursive: true });
   fs.writeFileSync(path.join(a.project, "src/pkg/big.py"), BIG);
   const input = builder({ size: { files: ["src/pkg"] } });
   assert.equal((await a.launch(input)).res, undefined);
-  assert.equal(input.model, "fake/strong");
+  assert.equal(input.model, "fake/builder");
   const [s] = sizing(a);
-  assert.deepEqual([s.rule, s.files, s.lines, s.modules], ["large_file", 1, 1700, 1]);
+  assert.deepEqual([s.rule, s.files, s.lines, s.modules], ["small", 1, 1700, 1]);
 });
 
 test("a folder of 50 small files stays on the default rung", async (t) => {
@@ -106,15 +106,19 @@ test("the directory walk stops at the entry cap", async (t) => {
   assert.equal(input.model, "fake/builder");
 });
 
-test("a large file sends the builder to strong without a reason: rung_up reason sizing and a launch_sizing record", async (t) => {
+test("a large file alone keeps the default rung; with a strong risk tag it climbs: rung_up reason sizing and a launch_sizing record", async (t) => {
   const a = await rig(t);
   big(a);
-  const input = builder({ size: { files: ["big.py"] } });
+  const plain = builder({ size: { files: ["big.py"] } });
+  assert.equal((await a.launch(plain)).res, undefined);
+  assert.equal(plain.model, "fake/builder");
+  assert.deepEqual(a.events("rung_up"), []);
+  const input = builder({ size: { files: ["big.py"] }, risk: ["guard"] });
   assert.equal((await a.launch(input)).res, undefined);
   assert.equal(input.model, "fake/strong");
   assert.deepEqual(a.events("rung_up").map((r) => [r.role, r.reason]), [["builder", "sizing"]]);
-  const [s] = sizing(a);
-  assert.deepEqual([s.role, s.rule, s.rung, s.base, s.files, s.lines, s.modules], ["builder", "large_file", "strong", "default", 1, 1700, 0]);
+  const s = sizing(a).at(-1)!;
+  assert.deepEqual([s.role, s.rule, s.rung, s.base, s.files, s.lines, s.modules], ["builder", "risk_strong", "strong", "default", 1, 1700, 0]);
   assert.ok(!("note" in s));
 });
 
@@ -131,12 +135,11 @@ test("a small launch stays default; no size and no risk is traced undeclared; a 
   assert.deepEqual(sizing(a).map((r) => [r.role, r.rule, r.rung]), [["builder", "small", "default"], ["builder", "undeclared", "default"], ["explorer", "not_builder", "default"]]);
 });
 
-test("risk tags and modules: the rule ids and the strong rung", async (t) => {
+test("risk tags: the rule ids and the strong rung; many modules pick no rung", async (t) => {
   const a = await rig(t);
   const cases: [Record<string, unknown>, string][] = [
     [{ risk: ["guard"] }, "risk_strong"],
     [{ risk: ["parser"] }, "risk_strong"],
-    [{ size: { files: ["a/x/1.py", "b/y/2.py", "c/z/3.py"] } }, "modules"],
   ];
   for (const [extra, rule] of cases) {
     const input = builder(extra);
@@ -144,24 +147,30 @@ test("risk tags and modules: the rule ids and the strong rung", async (t) => {
     assert.equal(input.model, "fake/strong", rule);
     assert.equal(sizing(a).at(-1)?.rule, rule);
   }
+  for (const extra of [{ size: { files: ["a/x/1.py", "b/y/2.py", "c/z/3.py"] } }]) {
+    const input = builder(extra);
+    await a.launch(input);
+    assert.equal(input.model, "fake/builder", JSON.stringify(extra));
+    assert.equal(sizing(a).at(-1)?.rule, "small");
+  }
 });
 
 test("an explicit default below the sizing rung is refused [sizing_below]; with a reason it wins and is traced override", async (t) => {
   const a = await rig(t);
   big(a);
-  const refused = (await a.launch(builder({ model: "default", size: { files: ["big.py"] } }))).res;
+  const refused = (await a.launch(builder({ model: "default", size: { files: ["big.py"] }, risk: ["guard"] }))).res;
   assert.equal(refused?.block, true);
-  assert.match(refused?.reason ?? "", /\[sizing_below\].*large_file/);
+  assert.match(refused?.reason ?? "", /\[sizing_below\].*risk_strong/);
   assert.ok(a.events("launch_refused").some((r) => r.reason === "sizing_below"));
-  const raw = (await a.launch(builder({ model: "fake/builder", size: { files: ["big.py"] } }))).res;
+  const raw = (await a.launch(builder({ model: "fake/builder", size: { files: ["big.py"] }, risk: ["guard"] }))).res;
   assert.match(raw?.reason ?? "", /\[sizing_below\]/, "the bottom-rung raw id counts as default");
-  const ok = builder({ model: "default", reason: "one-line fix", size: { files: ["big.py"] } });
+  const ok = builder({ model: "default", reason: "one-line fix", size: { files: ["big.py"] }, risk: ["guard"] });
   assert.equal((await a.launch(ok)).res, undefined);
   assert.equal(ok.model, "fake/builder");
   assert.equal(sizing(a).at(-1)?.note, "explicit,override");
   // an explicit strong meets the sizing rung: the existing strong-needs-a-reason rule applies unchanged
-  assert.match((await a.launch(builder({ model: "strong", size: { files: ["big.py"] } }))).res?.reason ?? "", /\[strong_no_reason\]/);
-  const strongOk = builder({ model: "strong", reason: "large file", size: { files: ["big.py"] } });
+  assert.match((await a.launch(builder({ model: "strong", size: { files: ["big.py"] }, risk: ["guard"] }))).res?.reason ?? "", /\[strong_no_reason\]/);
+  const strongOk = builder({ model: "strong", reason: "large file", size: { files: ["big.py"] }, risk: ["guard"] });
   assert.equal((await a.launch(strongOk)).res, undefined);
   assert.equal(strongOk.model, "fake/strong");
   assert.equal(sizing(a).at(-1)?.note, "explicit");
@@ -170,19 +179,19 @@ test("an explicit default below the sizing rung is refused [sizing_below]; with 
 test("without a strong rung nothing is refused: the launch keeps its model and says capped", async (t) => {
   const a = await rig(t, { strong: false });
   big(a);
-  const input = builder({ model: "default", size: { files: ["big.py"] } });
+  const input = builder({ model: "default", size: { files: ["big.py"] }, risk: ["guard"] });
   assert.equal((await a.launch(input)).res, undefined);
   assert.equal(input.model, "fake/builder");
   const plain = builder({ risk: ["security"] });
   assert.equal((await a.launch(plain)).res, undefined);
-  assert.deepEqual(sizing(a).map((r) => [r.rule, r.rung, r.note]), [["large_file", "default", "capped"], ["risk_strong", "default", "capped"]]);
+  assert.deepEqual(sizing(a).map((r) => [r.rule, r.rung, r.note]), [["risk_strong", "default", "capped"], ["risk_strong", "default", "capped"]]);
 });
 
 test("ranks: a lower-ranked raw id is below, a raw id at or above passes", async (t) => {
   const a = await rig(t, { ranks: RANKS });
   big(a);
-  assert.match((await a.launch(builder({ model: "fake/explorer", size: { files: ["big.py"] } }))).res?.reason ?? "", /\[sizing_below\]/);
-  const up = builder({ model: "fake/huge", size: { files: ["big.py"] } });
+  assert.match((await a.launch(builder({ model: "fake/explorer", size: { files: ["big.py"] }, risk: ["guard"] }))).res?.reason ?? "", /\[sizing_below\]/);
+  const up = builder({ model: "fake/huge", size: { files: ["big.py"] }, risk: ["guard"] });
   assert.equal((await a.launch(up)).res, undefined);
   assert.equal(up.model, "fake/huge");
 });
@@ -193,7 +202,7 @@ test("high pressure keeps the sizing climb: strong rung, rung_up sizing, no clim
   const at = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
   fs.mkdirSync(path.dirname(pressurePath(a.agentDir)), { recursive: true });
   fs.writeFileSync(pressurePath(a.agentDir), JSON.stringify({ level: "high", reasons: ["load"], at, host: {} }));
-  const input = builder({ size: { files: ["big.py"] } });
+  const input = builder({ size: { files: ["big.py"] }, risk: ["guard"] });
   assert.equal((await a.launch(input)).res, undefined);
   assert.equal(input.model, "fake/strong");
   assert.deepEqual(a.events("climb_suppressed"), []);
@@ -221,10 +230,10 @@ test("high pressure keeps the sizing top rung; a refused top falls back to stron
   assert.deepEqual([f.model, sizing(none)[0].note, none.events("climb_suppressed")], ["fake/strong", "capped", []]);
 });
 
-test("trivial tier on the builder path: a sizing strong launch escalates to standard", async (t) => {
+test("trivial tier on the builder path: a strong launch escalates to standard", async (t) => {
   const a = await rig(t, { ceremony: { default: "trivial", required: { trivial: ["builder"] } } });
   big(a);
-  const input = builder({ size: { files: ["big.py"] } });
+  const input = builder({ model: "strong", reason: "hard change", size: { files: ["big.py"] } });
   assert.equal((await a.launch(input)).res, undefined);
   assert.equal(input.model, "fake/strong");
   assert.ok(a.events("triage_escalated").some((r) => r.reason === "strong"), JSON.stringify(a.events("triage_escalated")));
@@ -285,11 +294,11 @@ test("high pressure: a queued builder entry is neither sized, refused nor probed
   const at = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
   fs.mkdirSync(path.dirname(pressurePath(a.agentDir)), { recursive: true });
   fs.writeFileSync(pressurePath(a.agentDir), JSON.stringify({ level: "high", reasons: ["load"], at, host: {} }));
-  const first = builder({ size: { files: ["big.py"] } });
+  const first = builder({ size: { files: ["big.py"] }, risk: ["guard"] });
   const queued = builder({ model: "default", size: { files: ["big.py"] }, risk: ["guard"] });
   assert.equal((await a.launch({ tasks: [first, queued] })).res, undefined);
   assert.equal(first.model, "fake/strong");
-  assert.deepEqual(sizing(a).map((r) => r.rule), ["large_file"]);
+  assert.deepEqual(sizing(a).map((r) => r.rule), ["risk_strong"]);
   assert.deepEqual(a.events("launch_refused"), []);
   const next = { agent: "reviewer", task: "[second-opinion] review items 1" };
   await a.launch(next);
