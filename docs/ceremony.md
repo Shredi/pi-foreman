@@ -8,6 +8,8 @@
 
 `/ceremony [trivial|standard|heavy]` shows the current tier, or sets it yourself (you may move it either way).
 
+A version or hash bump is trivial when CI is green on the commit it bumps; the foreman judges that from the CI result it sees.
+
 The foreman records a tier (trivial, standard, heavy) before it changes files itself, and the adapter checks the claim instead of trusting it:
 
 - Trivial builder path (`ceremony.required.trivial: ["builder"]`, default): a trivial change keeps a `Tier: trivial`
