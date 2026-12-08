@@ -23,6 +23,12 @@ test("the page loads its script and style from itself: no inline script, style e
   assert.equal(/@import|url\(\s*["']?https?:/.test(read("app.css")), false);
 });
 
+test("the shell fills the viewport: #app and the .shell it holds both take the full height", () => {
+  const css = read("app.css");
+  assert.match(css, /html, body, #app \{[^}]*height: 100%/);
+  assert.match(css, /\.shell \{[^}]*height: 100%/);
+});
+
 test("app.js accepts frame messages only from the frame's own window, and builds the frame with a sandbox that has no same-origin", () => {
   const js = read("app.js");
   assert.match(js, /e\.source !== ui\.frame\.contentWindow/);

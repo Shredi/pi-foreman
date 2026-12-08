@@ -1,5 +1,5 @@
 * { box-sizing: border-box; }
-html, body { margin: 0; height: 100%; font: 15px/1.4 system-ui, sans-serif; color: #1a1a1a; background: #f6f6f4; }
+html, body, #app { margin: 0; height: 100%; font: 15px/1.4 system-ui, sans-serif; color: #1a1a1a; background: #f6f6f4; }
 .hidden { display: none !important; }
 button { font: inherit; padding: 6px 12px; border: 1px solid #888; border-radius: 6px; background: #fff; cursor: pointer; }
 button.primary { background: #2b6cb0; border-color: #2b6cb0; color: #fff; }
