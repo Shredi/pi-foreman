@@ -64,7 +64,8 @@
 // Reuse: before it queues a non-targeted run, the wrapper looks in the history and the archives for a run with the same commandHash, mode and kind, a non-empty
 // equal repo, prefix and envKey (so a linked worktree of the same repository can reuse and a clone cannot), exit 0, ended within FOREMAN_TEST_REUSE_HOURS (default 24), no reusedFrom, and a non-empty treeStart equal to its tree and to the current tree key; on a
 // hit it prints `foreman_test_run: reused run <id> (passed, same code, ended <time>)`, runs nothing, exits 0 and appends a line with `reusedFrom`. When the source ran in another folder a second line follows:
-// `from <source cwd>; ignored only there: ...; only here: ...; in both: ...` (10 names per part then `+N more`, `none`, `unknown` when a list is null), and the history line carries from, onlyThere, onlyHere, inBoth.
+// `from <source cwd>; ignored only there: ...; only here: ...; in both: ...` (10 names per part then `+N more`, `none`, `unknown` when a list is null), and the history line carries from, onlyThere, onlyHere, inBoth, capped.
+// A capped list (its `+N more` marker is never compared) makes the comparison incomplete, and the line ends with `; lists capped, comparison incomplete`.
 // No code decides from the ignored names: the reviewer judges them. A reuse in the same folder prints no second line.
 // An entry without repo or envKey (older history lines) never matches. Not covered by the keys (accepted gaps): files git ignores, tool settings kept outside the working copy (rustup overrides, Poetry/Pipenv/Hatch
 // environments), a toolchain updated in place, a program the started program picks itself (only the first word is resolved; the Python an npm script starts), the files inside installed packages, and other env settings (for example CI).
@@ -1032,14 +1033,20 @@ export function ignoredEntries(cwd) {
   }
 }
 
-/** The second reuse line and the history fields for a pass found in the folder `from` whose ignored list was `there`, requested with `here`: {line, onlyThere, onlyHere, inBoth} (the three arrays null when either list is unknown). */
+/** The second reuse line and the history fields for a pass found in the folder `from` whose ignored list was `there`, requested with `here`: {line, onlyThere, onlyHere, inBoth, capped} (`+N more` markers are never compared; the three arrays null when either list is unknown). */
 export function ignoredComparison(from, there, here) {
   const known = Array.isArray(there) && Array.isArray(here);
-  const onlyThere = known ? there.filter((p) => !here.includes(p)) : null;
-  const onlyHere = known ? here.filter((p) => !there.includes(p)) : null;
-  const inBoth = known ? here.filter((p) => there.includes(p)) : null;
+  const marker = /^\+\d+ more$/;
+  const real = (l) => l.filter((p) => !marker.test(p));
+  const capped = known && (real(there).length !== there.length || real(here).length !== here.length);
+  const t = known ? real(there) : null;
+  const h = known ? real(here) : null;
+  const onlyThere = known ? t.filter((p) => !h.includes(p)) : null;
+  const onlyHere = known ? h.filter((p) => !t.includes(p)) : null;
+  const inBoth = known ? h.filter((p) => t.includes(p)) : null;
   const part = (l) => (l === null ? "unknown" : l.length === 0 ? "none" : l.length > 10 ? `${l.slice(0, 10).join(", ")}, +${l.length - 10} more` : l.join(", "));
-  return { line: `from ${from}; ignored only there: ${part(onlyThere)}; only here: ${part(onlyHere)}; in both: ${part(inBoth)}`, onlyThere, onlyHere, inBoth };
+  const line = `from ${from}; ignored only there: ${part(onlyThere)}; only here: ${part(onlyHere)}; in both: ${part(inBoth)}${capped ? "; lists capped, comparison incomplete" : ""}`;
+  return { line, onlyThere, onlyHere, inBoth, capped };
 }
 
 const HISTORY_FILE = "history.jsonl";
@@ -1182,7 +1189,7 @@ function reportReuse(historyDir, src, entry, env = process.env) {
   if (there === undefined || realPath(there) !== realPath(entry.cwd)) {
     const c = ignoredComparison(there ?? "unknown", src.ignored, entry.ignored);
     process.stdout.write(`${c.line}\n`);
-    more = { from: there ?? "unknown", onlyThere: c.onlyThere, onlyHere: c.onlyHere, inBoth: c.inBoth };
+    more = { from: there ?? "unknown", onlyThere: c.onlyThere, onlyHere: c.onlyHere, inBoth: c.inBoth, capped: c.capped };
   }
   if (fs.existsSync(log)) process.stdout.write(`foreman_test_run: log ${log}\n`);
   appendHistory(historyDir, { ...entry, ...more, ended: new Date().toISOString(), exit: 0, reusedFrom: src.id });

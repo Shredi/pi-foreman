@@ -460,3 +460,31 @@ test("reuse miss: an ignored program named like a glob (t[ab]) next to a tracked
   fs.utimesSync(prog, new Date(Date.now() - 3_600_000), new Date(Date.now() - 3_600_000));
   ran(wrap(dir, a, argv));
 });
+
+test("ignoredComparison: two capped lists with equal visible entries never show a +N more marker", () => {
+  const a = ["a/", "b/", "+5 more"];
+  const b = ["a/", "b/", "+9 more"];
+  const c = mod.ignoredComparison("/x", a, b);
+  assert.equal(c.capped, true);
+  assert.deepEqual(c.onlyThere, []);
+  assert.deepEqual(c.onlyHere, []);
+  assert.deepEqual(c.inBoth, ["a/", "b/"]);
+  assert.doesNotMatch(c.line, /\+\d+ more/);
+  assert.ok(c.line.endsWith("; lists capped, comparison incomplete"));
+});
+
+test("ignoredComparison: one capped list shows no marker in any part and the incomplete note", () => {
+  const c = mod.ignoredComparison("/x", ["a/", "+3 more"], ["a/", "c/"]);
+  assert.equal(c.capped, true);
+  assert.deepEqual(c.onlyThere, []);
+  assert.deepEqual(c.onlyHere, ["c/"]);
+  assert.deepEqual(c.inBoth, ["a/"]);
+  assert.doesNotMatch(c.line, /\+\d+ more/);
+  assert.ok(c.line.endsWith("; lists capped, comparison incomplete"));
+});
+
+test("ignoredComparison: no capped list leaves the line unchanged", () => {
+  const c = mod.ignoredComparison("/x", ["a/", "b/"], ["a/", "c/"]);
+  assert.equal(c.capped, false);
+  assert.equal(c.line, "from /x; ignored only there: b/; only here: c/; in both: a/");
+});
