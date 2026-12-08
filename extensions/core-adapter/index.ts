@@ -4347,8 +4347,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   const gateStopped = new Set<string>();
   /** The owner's prompts of a session, newest first. */
   const gateOwnerMessages = new Map<string, string[]>();
-  /** Answered `ask_user_question` dialogs of the main session, newest first (the last MAX_ANSWERS lines); the judge reads them next to the owner message. */
-  const gateOwnerAnswers = new Map<string, string[]>();
+  /** Answered `ask_user_question` dialogs of the main session, newest first (the last MAX_ANSWERS dialogs; one entry holds a dialog's lines); the judge reads them next to the owner message. */
+  const gateOwnerAnswers = new Map<string, (string | string[])[]>();
   /** The first user message of a session: the task text of the protected check when no ledger is bound. */
   const gateFirstPrompt = new Map<string, string>();
   /** A helper agent's launch task by session id (see before_agent_start); the judge reads it as context. */
@@ -6992,7 +6992,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     }
     if (s && !s.isChild && event.toolName === ASK_USER_TOOL) {
       const lines = askAnswerLines((event.result as { details?: unknown } | undefined)?.details, event.isError);
-      if (lines.length) gateOwnerAnswers.set(s.id, [...lines.reverse(), ...(gateOwnerAnswers.get(s.id) ?? [])].slice(0, MAX_ANSWERS));
+      if (lines.length) gateOwnerAnswers.set(s.id, [lines, ...(gateOwnerAnswers.get(s.id) ?? [])].slice(0, MAX_ANSWERS));
     }
     // an answered ask_user_question (at least one answer) is the owner's reply to a [review_loop] stop: it lifts it, like a new owner prompt
     if (s && !s.isChild && s.loopStop && event.toolName === ASK_USER_TOOL && askAnsweredSome((event.result as { details?: unknown } | undefined)?.details, event.isError)) {
