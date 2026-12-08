@@ -26,6 +26,9 @@ const watchEntry = (sessionId: string, flags: Record<string, boolean>) => ({
   },
 });
 
+/** The fact lines (`- ...`) of the SESSION OWNS block of a request. */
+const ownsBodyLines = (user: string): number => (user.match(/BEGIN DATA OWNS [0-9a-f]+\n([\s\S]*?)END DATA OWNS/)?.[1] ?? "").split("\n").filter((l) => l.startsWith("- ")).length;
+
 for (const [name, flags, shown] of [["own watch", { own: true }, true], ["bare watch", {}, false]] as const) {
   test(`${name}: the judge request ${shown ? "carries" : "does not carry"} the SESSION OWNS block`, async (t) => {
     const j = judge();
@@ -37,17 +40,18 @@ for (const [name, flags, shown] of [["own watch", { own: true }, true], ["bare w
       assert.match(j.calls[0]!.user, /BEGIN DATA OWNS [0-9a-f]+\n[\s\S]*github\.com acme\/app#7 head aaaaaaaaaaaa/);
       assert.ok(j.calls[0]!.system.endsWith(JUDGE_OWNS_LINE));
     } else {
-      assert.doesNotMatch(j.calls[0]!.user, /OWNS/);
-      assert.ok(!j.calls[0]!.system.includes(JUDGE_OWNS_LINE));
+      // D348: the main session's block always carries the harness command line tool line, and nothing else for a bare watch
+      assert.doesNotMatch(j.calls[0]!.user, /acme\/app#7/);
+      assert.equal(ownsBodyLines(j.calls[0]!.user), 1);
     }
   });
 }
 
-test("no watch and nothing recorded: no block, the system text has no owns line", async (t) => {
+test("no watch and nothing recorded: the block holds only the harness command line tool line (D348)", async (t) => {
   const j = judge();
   const r = await r11Rig(t, {}, { ctx: { hasUI: false, modelRegistry: j.registry }, config });
   await r.call("bash", { command: REMOTE });
   assert.equal(j.calls.length, 1);
-  assert.doesNotMatch(j.calls[0]!.user, /OWNS/);
-  assert.ok(!j.calls[0]!.system.includes(JUDGE_OWNS_LINE));
+  assert.equal(ownsBodyLines(j.calls[0]!.user), 1);
+  assert.ok(j.calls[0]!.system.endsWith(JUDGE_OWNS_LINE));
 });
