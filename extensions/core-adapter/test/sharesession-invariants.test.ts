@@ -615,3 +615,123 @@ test("N7: a new server that answers share null gives only the 'gone' text, not '
   assert.equal(st.notes.filter((n) => /plan share is gone after the server restart/.test(n)).length, 1);
   assert.equal(s.isOpen, false);
 });
+
+// ---- one source of truth for the restart notice: the command, the retry tick and the poll share one rule
+
+function cmdWorld(t: { after(fn: () => void): void }) {
+  const f = fixture(t);
+  const { st } = f;
+  const x = { healthy: true, drops: false, gone: false, spawnNew: false, spawned: 0, rec: { v: 1 as const, pid: 1, controlPort: 1234, controlKey: "k", publicPort: 47318, version: "1", startedAt: 1 } };
+  const share = { shareId: "abcdefghijklmnopqrstuvwxyz", pin: "111111", expiresAt: NOW + 8 * 3_600_000, fingerprint256: "AA", url: "https://h/s/x/" };
+  const io: ShareIo = {
+    now: () => NOW,
+    readServer: () => x.rec,
+    openShare: () => true,
+    health: async () => (x.healthy ? { pid: x.rec.pid, version: "1", controlPort: 1234 } : null),
+    control: async (_r, cmd) => {
+      if (!x.healthy) return null;
+      if (cmd === "status") {
+        if (x.drops) return null;
+        return { status: 200, json: { ok: true, share: x.gone ? null : { ...share, commentsOpen: true, locked: false, comments: 0 } } };
+      }
+      if (cmd === "pending") return { status: 200, json: { ok: true, seq: 0, comments: [] } };
+      return { status: 200, json: { ok: true } };
+    },
+    spawn: () => {
+      x.spawned += 1;
+      if (x.spawnNew) x.rec = { ...x.rec, pid: 2, startedAt: 2 };
+      x.healthy = true;
+    },
+    readCert: () => null,
+    hostname: () => "h",
+    sleep: () => Promise.resolve(),
+  };
+  const s = new ShareSession({
+    io,
+    isChild: false,
+    sessionId: "sid",
+    showDir: () => f.showDir,
+    planSource: () => f.planFile,
+    config: async () => ({ pages: { share: { port: 47318, host: "h" } } }),
+    send: () => undefined,
+    every: (_ms, fn) => (st.timers.push(fn), () => void (st.stopped += 1)),
+    spawnWait: { tries: 3, pauseMs: 0 },
+  });
+  return { s, st, x, ctx: f.ctx };
+}
+
+const restarted = (notes: string[]) => notes.filter((n) => /was restarted/.test(n));
+
+test("C1 (adapted): start spawned a new server (status unanswered), the command while still pending: the later pickup says 'restarted' once", async (t) => {
+  const { s, st, x, ctx } = cmdWorld(t);
+  x.healthy = false;
+  x.spawnNew = true;
+  x.drops = true;
+  await s.resume(ctx);
+  assert.equal(s.isOpen, false);
+  await s.command("", ctx);
+  assert.equal(s.isOpen, false);
+  x.drops = false;
+  st.timers[0]();
+  await tick();
+  await tick();
+  assert.equal(s.isOpen, true);
+  assert.equal(restarted(st.notes).length, 1, JSON.stringify(st.notes));
+});
+
+test("C2 (adapted): resume pending at start, another session restarts the server, then the command: the restart is announced once", async (t) => {
+  const { s, st, x, ctx } = cmdWorld(t);
+  x.drops = true;
+  await s.resume(ctx);
+  x.rec = { ...x.rec, pid: 2, startedAt: 2 };
+  x.drops = false;
+  await s.command("", ctx);
+  assert.equal(s.isOpen, true);
+  assert.equal(restarted(st.notes).length, 1, JSON.stringify(st.notes));
+  await s.pollOnce();
+  assert.equal(restarted(st.notes).length, 1, "once");
+});
+
+test("part 2: the command while a resume tick is in flight does not run a second resume", async (t) => {
+  const { s, st, x, ctx } = cmdWorld(t);
+  x.drops = true;
+  await s.resume(ctx);
+  x.drops = false;
+  let release: () => void = () => undefined;
+  const io = (s as unknown as { deps: { io: ShareIo } }).deps.io;
+  const control = io.control.bind(io);
+  let statusCalls = 0;
+  io.control = async (r, cmd, body) => {
+    if (cmd === "status") {
+      statusCalls += 1;
+      await new Promise<void>((res) => (release = res));
+    }
+    return control(r, cmd, body);
+  };
+  st.timers[0]();
+  await tick();
+  assert.equal(statusCalls, 1);
+  await s.command("", ctx);
+  assert.equal(statusCalls, 1, "the command did not start a second status resume");
+  release();
+  await tick();
+  await tick();
+  assert.equal(s.isOpen, true);
+  assert.equal(st.notes.filter((n) => /still open/.test(n)).length, 1);
+});
+
+test("part 3: a pending resume that later gets an explicit `share: null` tells the owner once that the share is gone", async (t) => {
+  const { s, st, x, ctx } = cmdWorld(t);
+  x.drops = true;
+  await s.resume(ctx);
+  assert.deepEqual(st.notes, []);
+  x.drops = false;
+  x.gone = true;
+  st.timers[0]();
+  await tick();
+  await tick();
+  assert.equal(s.isOpen, false);
+  assert.equal(st.notes.filter((n) => /plan share (is gone|has ended)/.test(n)).length, 1, JSON.stringify(st.notes));
+  assert.equal(st.stopped, 1);
+  for (const n of st.notes) assert.ok(!/111111|abcdefghijklmnopqrstuvwxyz/.test(n));
+});
