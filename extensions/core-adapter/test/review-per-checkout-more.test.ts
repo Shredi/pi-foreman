@@ -15,7 +15,7 @@ const real = (p: string) => fs.realpathSync.native(p);
 
 async function two(t: Parameters<typeof setup>[0], o: Parameters<typeof setup>[1] = {}) {
   const s = await setup(t, o);
-  const b = worktree(s.w, "wtb");
+  const b = worktree(s.w, "wtb", true);
   s.w.state.answer = "allow once";
   return { ...s, b };
 }
@@ -155,10 +155,11 @@ test("reload of an entry from before the per-checkout gate: its single gate is t
   await pass(a2, b);
   await tick(300);
   assert.equal(await settle(a2), "");
-  const bld = await launch(a2, "builder", "more");
-  await end(a2, bld, "builder", "done");
+  const bld = await launch(a2, "builder", "more", { cwd: w.project });
+  chg(w.project); // work in the own checkout itself (not an isolated builder worktree): nothing covers it
+  await end(a2, bld, "builder", "done", w.project);
   assert.match(await settle(a2), /requires reviewer/, "the own checkout is built without a review");
-  await pass(a2);
+  await pass(a2, w.project);
   await tick(300);
   assert.equal(await settle(a2), "", "a PASS in A clears the old shared entry too");
 });

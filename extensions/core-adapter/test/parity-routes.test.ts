@@ -3,13 +3,16 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { spawnSync } from "node:child_process";
 import { HOOK_PATH, hookArgv, parityDir, pythonArgvFor, recordFlag } from "../parityflag.mjs";
+import * as parityflag from "../parityflag.mjs";
 import { pythonArgv, PY_FLAGS } from "../python.ts";
 import { runGuard } from "../runguard.ts";
 import { runSafeOp } from "../safeops.ts";
 import { configCliArgs } from "../config.ts";
 import { remoteRunner } from "../session.ts";
 import type { Spawner } from "../spawn.ts";
+import { needPython } from "./_parity.ts";
 
 const FLAGS = ["-X", "utf8", "-E", "-s"];
 const PKG = path.resolve(import.meta.dirname, "..", "..", "..");
@@ -18,6 +21,11 @@ const made: string[] = [];
 after(() => {
   for (const d of made) fs.rmSync(d, { recursive: true, force: true });
 });
+const tmp = (prefix: string): string => {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  made.push(d);
+  return d;
+};
 function agentDir(on: string | null): string {
   const d = fs.mkdtempSync(path.join(os.tmpdir(), "parity-routes-"));
   made.push(d);
@@ -60,8 +68,57 @@ test("switch on: the hook runs in front of the script, flags unchanged", async (
   const { calls, spawner } = capture();
   await runGuard({ python: "py", coreDir: "/c", guard: "ledger_guard_write", payload: {}, env: {}, cwd: d, spawner, agentDir: d });
   const script = path.join("/c", "scripts", "ledger_guard_write.py");
-  assert.deepEqual(calls[0], [...FLAGS, HOOK_PATH, "record", "--dir", parityDir(d), "--entry", "adapter", "--", script]);
+  assert.deepEqual(calls[0], [...FLAGS, "-c", parityflag.BOOT, path.dirname(HOOK_PATH), "record", "--dir", parityDir(d), "--entry", "adapter", "--", script]);
   assert.deepEqual(pythonArgv("/x/s.py", ["a"], { agentDir: d, detached: true }), hookArgv(PY_FLAGS, "/x/s.py", ["a"], { dir: parityDir(d), entry: "adapter", detached: true }));
+});
+
+test("recording on: the hook is imported behind -c, its dir is the first argument after it, flags first and unchanged", () => {
+  const d = agentDir("2999-01-01");
+  const argv = pythonArgvFor(d, FLAGS, "/x/s.py", ["a"]);
+  const i = FLAGS.length;
+  assert.deepEqual(argv.slice(0, i), FLAGS);
+  assert.equal(argv[i], "-c");
+  assert.equal(argv[i + 2], path.dirname(HOOK_PATH));
+  assert.equal(argv[i + 3], "record");
+  assert.ok(!argv.includes(HOOK_PATH), "the hook path is not a script argument");
+  assert.ok(!argv[i + 1]!.includes(path.dirname(HOOK_PATH)), "the hook dir is never interpolated into the code");
+});
+
+test("recorded call loads the hook as a module: its bytecode cache is written next to a copy of it", async (t) => {
+  const py = await needPython(t);
+  if (!py) return;
+  const d = agentDir("2999-01-01");
+  const copyDir = tmp("parity-routes-copy-");
+  const scriptDir = tmp("parity-routes-script-");
+  const hook = path.join(copyDir, "parity_hook.py");
+  fs.copyFileSync(HOOK_PATH, hook);
+  const script = path.join(scriptDir, "toy.py");
+  fs.writeFileSync(script, 'print("ok")\n');
+  const r = spawnSync(py.executable, pythonArgvFor(d, PY_FLAGS, script, [], { hookPath: hook }), { cwd: scriptDir, encoding: "utf8", input: "" });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout.replace(/\r\n/g, "\n"), "ok\n");
+  const cache = path.join(copyDir, "__pycache__");
+  assert.ok(fs.existsSync(cache) && fs.readdirSync(cache).some((f) => /^parity_hook\.cpython-\d+\.pyc$/.test(f)), "bytecode cache written next to the hook");
+});
+
+test("recorded call from a cwd with a stray json.py and parity_hook.py: same answer as the plain call, record written", async (t) => {
+  const py = await needPython(t);
+  if (!py) return;
+  const scriptDir = tmp("parity-routes-script-");
+  const cwd = tmp("parity-routes-cwd-");
+  fs.writeFileSync(path.join(cwd, "json.py"), 'raise SystemExit("shadowed")\n');
+  fs.writeFileSync(path.join(cwd, "parity_hook.py"), 'raise SystemExit("shadowed")\n');
+  const script = path.join(scriptDir, "toy.py");
+  fs.writeFileSync(script, 'import json\nprint(json.dumps({"a": 1}))\n');
+  const on = agentDir("2999-01-01");
+  const off = agentDir(null);
+  const plain = spawnSync(py.executable, pythonArgvFor(off, PY_FLAGS, script, []), { cwd, encoding: "utf8", input: "" });
+  const rec = spawnSync(py.executable, pythonArgvFor(on, PY_FLAGS, script, []), { cwd, encoding: "utf8", input: "" });
+  assert.equal(plain.stdout.replace(/\r\n/g, "\n"), '{"a": 1}\n');
+  assert.equal(rec.status, plain.status, rec.stderr);
+  assert.equal(rec.stdout, plain.stdout);
+  assert.ok(fs.existsSync(path.join(parityDir(on), "corpus")), "a record was written");
+  assert.equal(fs.existsSync(path.join(parityDir(on), "hook-errors.log")), false);
 });
 
 test("expired or malformed switch is off", () => {

@@ -10,7 +10,7 @@ const OPEN = /wtb: (built, no review yet|revised after the last PASS|last verdic
 
 async function two(t: Parameters<typeof setup>[0]) {
   const s = await setup(t);
-  const b = worktree(s.w, "wtb");
+  const b = worktree(s.w, "wtb", true);
   s.w.state.answer = "allow once";
   return { ...s, b };
 }

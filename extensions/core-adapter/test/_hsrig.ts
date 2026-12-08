@@ -73,10 +73,15 @@ export async function setup(t: Parameters<typeof world>[0], o: SetupOpts = {}) {
   return { w, a, root, seed: git(w.project, "rev-parse", "HEAD") };
 }
 
-/** A worktree of the repo of `w` on a new branch off HEAD. */
-export function worktree(w: World, name: string): string {
+/** A worktree of the repo of `w` on a new branch off HEAD; `own`: with a commit of its own. */
+export function worktree(w: World, name: string, own = false): string {
   const dir = path.join(fs.realpathSync.native(path.join(w.project, "..")), name);
   git(w.project, "worktree", "add", "-q", "-b", name, dir);
+  if (own) { // a commit of its own: the checkout is not inside the head another checkout's review recorded (the finish gate's covered drop)
+    fs.writeFileSync(path.join(dir, `own-${name}.txt`), "own\n");
+    git(dir, "add", "-A");
+    git(dir, "commit", "-q", "-m", `own ${name}`);
+  }
   return dir;
 }
 

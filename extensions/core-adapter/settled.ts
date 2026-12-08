@@ -39,3 +39,20 @@ export async function isSettled(dir: string, scratchDir: string, platform: strin
     return false;
   }
 }
+
+/**
+ * True when `dir` is clean and its HEAD is an ancestor of one of `heads` (the recorded PASS heads of other checkouts that stand): the work in `dir` was already reviewed there.
+ * Returns the index of the first head that contains it, or -1. A head that is not an object of `dir` (another store) or any git failure reads as not covered.
+ */
+export async function coveredByHead(dir: string, heads: readonly string[], scratchDir: string, platform: string = process.platform): Promise<number> {
+  try {
+    if (heads.length === 0 || (await cleanTreeStatus(dir, scratchDir, platform)) !== "") return -1;
+    for (let i = 0; i < heads.length; i++) {
+      if (!/^[0-9a-f]{7,64}$/i.test(heads[i])) continue;
+      if ((await run(dir, ["merge-base", "--is-ancestor", "HEAD", heads[i]])).code === 0) return i;
+    }
+    return -1;
+  } catch {
+    return -1;
+  }
+}
