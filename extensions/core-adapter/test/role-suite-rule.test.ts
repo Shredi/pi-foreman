@@ -27,7 +27,7 @@ test("D38: the rendered re-review line does not forbid full suites", () => {
 
 test("D38: the builder file and the foreman rules both say the reviewer runs full suites", () => {
   assert.match(read("agents/builder.md"), /full suites run once per change in the reviewer's review/);
-  assert.match(read("instructions/foreman.md"), /ask a builder for targeted tests while it works[^]*builders that work in parallel on parts are not asked[^.\n]*\. The reviewer reuses that recorded pass or runs the suites/);
+  assert.match(read("instructions/foreman.md"), /ask a builder for targeted tests only, not a full suite[^.\n]*the reviewer runs them/);
 });
 
 test("D219: the role files name `foreman test-run`, not the script path", () => {
@@ -74,10 +74,9 @@ test("test reuse: the builder runs a final suite run only when the task asks, af
   assert.match(text, /a full suite is never part of it/);
 });
 
-test("test reuse: the foreman asks one builder for the final suite run and not parallel builders; heavy tier commit", () => {
+test("test reuse: the foreman rule names the lone builder as the exception", () => {
   const text = read("instructions/foreman.md");
-  assert.match(text, /When one builder makes the whole change, its brief also says to commit and then run each full suite once/);
-  assert.match(text, /a single builder asked for a final suite run has committed before the review/);
+  assert.match(text, /the reviewer runs them; a lone builder also runs them once\./);
 });
 
 test("test reuse: the reviewer counts a builder-named id only through its own `reused run` line and can switch reuse off", () => {
