@@ -254,7 +254,7 @@ export async function sessionOwns(i: OwnInput): Promise<OwnFacts> {
   facts.children = kids.slice(0, MAX_OWN_PER_LIST).map((k) => ({ label: k.label, ...(k.backend === "hc" && typeof k.address === "string" && k.address && liveAddresses.has(k.address) ? { terminal: k.address.slice(0, 80) } : {}) }));
   const terms: string[] = [];
   if (own) terms.push(own.slice(0, 80));
-  if (hcOwn && hc) for (const t of hc) if (t.parent === hcOwn && t.address !== own) terms.push(t.address.slice(0, 80));
+  if (hcOwn && hc) for (const t of hc) if (t.parent === hcOwn && t.state === "live" && t.address !== own) terms.push(t.address.slice(0, 80));
   facts.terminals = terms.slice(0, MAX_OWN_PER_LIST);
   facts.tests = await bounded(Promise.resolve().then(() => testsSource(i, kids.map((k) => k.cwd))), SOURCE_TIMEOUT_MS, []);
   return facts;

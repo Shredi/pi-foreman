@@ -55,11 +55,23 @@ function walk(argv: string[], step: (i: number) => number, operand: (w: string) 
 
 const plain = (w: string): boolean => !w.startsWith("-") || w === "-";
 
+/** The argv of `foreman rounds` after the subcommand: `--json` and the value options `--workspace`, `--branch`, `--pr`, `--since`, each followed by one plain value (no leading dash). */
+const roundsArgsOk = (a: string[]): boolean => {
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] === "--json") continue;
+    if (!["--workspace", "--branch", "--pr", "--since"].includes(a[i])) return false;
+    const v = a[++i];
+    if (v === undefined || v.startsWith("-") || !SAFE_VALUE.test(v)) return false;
+  }
+  return true;
+};
+
 const TABLE: Record<string, (argv: string[]) => boolean> = {
   sleep: (a) => a.length === 1 && NUM.test(a[0]),
   uptime: (a) => a.length === 0,
   // `foreman doctor` reports (its pressure sampler writes <agentDir>/pi-foreman/state/pressure.json); `doctor warm`, every other subcommand and every extra argument are not listed
-  foreman: (a) => a[0] === "doctor" && (a.length === 1 || (a.length === 2 && (a[1] === "--help" || a[1] === "-h"))),
+  // `foreman rounds` reads the findings store (rounds-cli.ts, read-only): only its five options, each value option with one plain value
+  foreman: (a) => (a[0] === "doctor" && (a.length === 1 || (a.length === 2 && (a[1] === "--help" || a[1] === "-h"))) || (a[0] === "rounds" && roundsArgsOk(a.slice(1)))),
   // `date` prints; every other form (`-s`, `-d`, `--set`) is not listed
   date: (a) => a.every((w) => w.startsWith("+") || /^-(u|R|I(date|hours|minutes|seconds|ns)?)$/.test(w)),
   // `ps` and `pgrep` report; a signal (`-9`, `-HUP`) is none of their options
