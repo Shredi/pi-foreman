@@ -7,7 +7,7 @@ import { SteerWatch, foldSteer, pickupRuling, takeLateSteer } from "./steerwatch
 import type { ExtensionAPI, ExtensionContext, ToolCallEvent } from "@earendil-works/pi-coding-agent";
 import { REWRITTEN_TOOLS, changedField, changedText, gateSnapshotOf, lockInput, noteGateSnapshot, snapshotInput, unsafeField, unsafeText } from "./inputlock.ts";
 import { afterSpawn, beforeSpawn, changedFileOf, escalate, gateThreshold, initialCeremony, isTier, ledgerTier, onStrongLaunch, promptSignals, tierLine, TIERS, userOverride } from "./ceremony.ts";
-import { isSettled, defaultRefOf } from "./settled.ts";
+import { isSettled, defaultRefOf, coveredByHead } from "./settled.ts";
 import { checkTrivial, checkoutBaseline, cleanTreeStatus, effectiveRequired, escalationNote, skipper, trivialBuilderPath } from "./trivial.ts";
 import { baselineAt, dirtyPaths, memoCheckout, nearestDirectory, resolveCheckout, takeBaseline, unchangedSince, type CheckoutMemo, type DirtyBase, type DirtyEntry } from "./dirtybase.ts";
 import type { CeremonyState } from "./ceremony.ts";
@@ -49,7 +49,7 @@ import { forceDetached } from "./detach.ts";
 import { forceUserScope, SHADOW_FIX, shadowedRoles } from "./agentscope.ts";
 import { actionOf, endActive, isManagementCall, launchId, outputPathBlock, recordLaunch, recordLaunchRoles, resumeTarget, trackActive, roundSteps, subagentActionCheck, uncheckedHeavyBlock } from "./actions.ts";
 import { ReviewMemory } from "./reviewmemory.ts";
-import { combined, gateOf, gatesClearFail, gatesRejected, gatesMarkStood, gatesRevise, gatesVerdict, openHint, SESSION_WIDE, standsFor, stands, goneDropped, settledDropped, openPathNote, openPathList, vAccepts, type ReviewGates } from "./reviewgates.ts";
+import { combined, gateOf, gatesClearFail, gatesRejected, gatesMarkStood, gatesRevise, gatesVerdict, openHint, SESSION_WIDE, standsFor, stands, goneDropped, settledDropped, coveredDropped, openPathNote, openPathList, vAccepts, type ReviewGates } from "./reviewgates.ts";
 import { dupRefusalText, repeatSignals, type PassMark, emptySteps, finishLine, finishRefusal, initialReviewGate, openSteps, noChange, dupReview, reopened, rejectedNote, requiredSteps, reviewGateMode, reviewVerdictsOfRunEnd, stepsOfRunEnd } from "./bound.ts";
 import { isCapsResetName, parentApproval, rulingNeeded, rulingOverrideNote, selfRulingRefusal, SelfRulings, snapshotRulings, toolWriteRuling } from "./ruling.ts";
 import type { Step, StepCounts } from "./bound.ts";
@@ -131,6 +131,7 @@ import { parsePhases, tagChecks } from "./prphases.ts";
 import { parseWakeRules } from "./prwake.ts";
 import { PrHost, branchOf, isTrackedKey, resolveGithubHosts } from "./prhost.ts";
 import { PushNotice } from "./pushnotice.ts";
+import { containRefsOf } from "./containrefs.ts";
 import { Where, originRepo } from "./where.ts";
 import { ClaudeUsageHook, StripSampler } from "./strip.ts";
 import { registerSafeOps, runSafeOp } from "./safeops.ts";
@@ -7533,6 +7534,28 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         }
       }
     }
+    // A clean checkout whose HEAD is inside the recorded PASS head of another checkout that stands was reviewed there (a builder worktree merged into the reviewed round branch): left out too.
+    if (gateMode === "pass" && missing.includes("reviewer")) {
+      const scratch = editModeOfSession(s).scratchDir;
+      const coverers = Object.entries(gates).filter(([k, e]) => k !== SESSION_WIDE && stands(e) && s.passMarks[k]?.head).map(([k]) => [k, s.passMarks[k].head as string] as const);
+      const candidates = Object.entries(gates).filter(([k, e]) => k !== SESSION_WIDE && !stands(e) && e.last !== "fail" && !e.failed).map(([k]) => k);
+      const facts = new Map(await Promise.all(candidates.map(async (k) => {
+        const others = coverers.filter(([k2]) => k2 !== k);
+        const i = await coveredByHead(k, others.map(([, h]) => h), scratch, platform);
+        return [k, i >= 0 ? others[i][0] : null] as const;
+      })));
+      const left = coveredDropped(gates, (k) => facts.get(k) ?? null);
+      if (left.covered.length > 0) {
+        gates = left.gates;
+        gate = combined(gates);
+        missing.splice(0, missing.length, ...openSteps(s.steps, requiredOf(s, s.ceremony.tier), gateMode, gate));
+        for (const [k, k2] of left.covered) {
+          if (s.settledNoted.has(k)) continue;
+          s.settledNoted.add(k);
+          ctx.ui.notify(`pi-foreman: ${k}: contained in the reviewed head of ${k2}, not counted at finish`, "info");
+        }
+      }
+    }
     // A rejected plan blocks the heavy finish until a new approval or the user lowers the tier (/ceremony).
     const rejected = s.ceremony.tier === "heavy" && s.plan?.status === "rejected";
     if (rejected) missing.push("plan");
@@ -7568,7 +7591,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       }
     }
     // D28: the count belongs to the state the refusal answers (missing steps, work, review verdict); a new state starts at zero.
-    const stateKey = [missing.join(","), `${s.work.builders}.${s.work.edits}`, Object.entries(gates).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([k, g]) => `${k}:${g.last ?? ""}:${g.failAt ?? ""}`).join(",")].join("|"); // every checkout's verdict, not the combined one
+    const stateKey = [missing.join(","), `${s.work.builders}.${s.work.edits}`, Object.entries(gates).filter(([, g]) => !stands(g)).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([k, g]) => `${k}:${g.last ?? ""}:${g.failAt ?? ""}`).join(",")].join("|"); // every blocking checkout's verdict, not the combined one: a removed checkout that stood does not reset the count
     if (s.finishKey !== stateKey) {
       s.finishKey = stateKey;
       s.finishRefusals = 0;
@@ -7725,6 +7748,10 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       const s = await ensureSession(ctx);
       const target = path.resolve(ctx.cwd, raw);
       return verifiedMergeFor({ run: (op, args, timeoutMs) => prRun(s, target, op, args, timeoutMs), git: async (args) => (await git(target, args))?.trim() || null });
+    },
+    containRefs: async (ctx) => {
+      const s = await ensureSession(ctx);
+      return containRefsOf(liveGates(s), s.pushNotice.pushedBranches(), async (dir, args) => (await git(dir, args))?.trim() || null);
     },
     workflowArchive: (ctx, raw) => {
       const agentDir = piAgentDir(process.env, os.homedir());
