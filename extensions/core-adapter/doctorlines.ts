@@ -10,7 +10,7 @@ import type { PythonResolution } from "./python.ts";
 import type { Spawner } from "./spawn.ts";
 import { missingBundled, noticeChannelsDoctor, packageModulesMissing, worktreeDoctor, worktreesLinkedInto } from "./registry.ts";
 import { worktreeRootDoctor } from "./worktreeroot.ts";
-import { piModelDataDir } from "./pi-model-data.mjs";
+import { listedWindowFromFiles, piModelDataDir } from "./pi-model-data.mjs";
 import { PRESSURE_FIXTURE_ENV, limitsOf, pressureDoctorLine, pressurePath, readPressure, sampleSecondsOf } from "./pressure.ts";
 import { bridgeLoadOrder, PROJECT_BRIDGE_FIX, projectBridgeConfigRisks, userBridgeConfigRisks } from "./bridgeiso.ts";
 import { bridgeTrusted } from "./bridgetrust.ts";
@@ -81,8 +81,44 @@ export async function subagentsLines(i: { python: string | null; pkgRoot: string
   return { lines: [failLine("subagents block in settings.json differs from generate-subagents", "run /foreman setup or the installer to regenerate it.")], settings };
 }
 
+/** What the live doctor knows about Pi's resolved registry: the window it lists for provider/id, the project folder, and the session's model ("provider/id"). */
+export interface CompactionSession {
+  window?: (provider: string, id: string) => number | undefined;
+  cwd?: string;
+  model?: string;
+}
+
+/** A configured reserve (per-model override, or the global one for the session's model) at or above the window Pi lists for that model: a negative compaction point. */
+function reserveWindowLines(agentDir: string, session: CompactionSession): string[] {
+  const out: string[] = [];
+  const dataDir = piModelDataDir().dir;
+  const files = [path.join(agentDir, "settings.json"), ...(session.cwd ? [path.join(session.cwd, ".pi", "settings.json")] : [])];
+  for (const file of files) {
+    let compaction: { reserveTokens?: unknown; modelOverrides?: Record<string, { reserveTokens?: unknown }> } | undefined;
+    try {
+      compaction = JSON.parse(fs.readFileSync(file, "utf8"))?.compaction;
+    } catch {
+      continue;
+    }
+    if (!compaction || typeof compaction !== "object") continue;
+    const reserves = new Map<string, number>();
+    if (typeof compaction.reserveTokens === "number" && session.model) reserves.set(session.model, compaction.reserveTokens);
+    for (const [key, o] of Object.entries(compaction.modelOverrides ?? {})) if (typeof o?.reserveTokens === "number") reserves.set(key, o.reserveTokens);
+    for (const [key, reserve] of reserves) {
+      const slash = key.indexOf("/");
+      if (slash < 1) continue;
+      const provider = key.slice(0, slash);
+      const id = key.slice(slash + 1);
+      const live = session.window?.(provider, id);
+      const window = typeof live === "number" && live > 0 ? live : listedWindowFromFiles(agentDir, dataDir, provider, id).window;
+      if (window !== null && reserve >= window) out.push(failLine(`compaction reserve ${reserve} for ${key} (in ${file}) is at or above the window ${window} Pi lists for it`, "run /foreman setup to derive a reserve below it, or lower the reserve."));
+    }
+  }
+  return out;
+}
+
 /** The compaction overrides setup wrote (managed.json) against their settings files, and the Pi model data note. */
-export function compactionLines(agentDir: string): string[] {
+export function compactionLines(agentDir: string, session: CompactionSession = {}): string[] {
   const out: string[] = [];
   // compaction overrides setup wrote: for every settings file with a record, the recorded value must still be the one in the file
   try {
@@ -104,6 +140,7 @@ export function compactionLines(agentDir: string): string[] {
   } catch {
     // no managed state yet: nothing to compare
   }
+  out.push(...reserveWindowLines(agentDir, session));
   if (piModelDataDir().error) out.push("INFO compaction: Pi model data not found; registry-derived overrides skipped (set PI_FOREMAN_PI_AI_DATA or PI_FOREMAN_PI_BIN)");
   return out;
 }

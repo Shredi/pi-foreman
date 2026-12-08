@@ -34,7 +34,7 @@ interface Out {
 function git(cwd: string, args: string[], timeout: number = GIT_TIMEOUT_MS): Promise<Out> {
   return new Promise((resolve) => {
     try {
-      execFile("git", args, { cwd, encoding: "utf8", timeout, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } }, (err, stdout, stderr) => {
+      execFile("git", args, { cwd, encoding: "utf8", timeout, windowsHide: true, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } }, (err, stdout, stderr) => {
         const code = err ? (typeof (err as { code?: unknown }).code === "number" ? ((err as { code: number }).code) : 1) : 0;
         resolve({ code, out: String(stdout ?? "").trim(), err: String(stderr ?? "").trim() || (err ? err.message : "") });
       });

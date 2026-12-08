@@ -154,6 +154,7 @@ ruff check .                               # from the repo root; `just lint` run
 Use `path.resolve` on drive-letter paths before comparing, `realpathSync.native` for short runner names, quote or
 forward-slash paths interpolated into shell strings, simulate win32 in unit tests by injecting platform and
 separator, never `shutil.rmtree` a `.git` dir (rename it), and keep POSIX-only mechanics in skip-marked tests.
+Every child process the shipped code starts (`extensions/`, `bin/`, `scripts/`, `setup.mjs`, `setup/`) passes `windowsHide: true` in its options, so no console window pops up in the foreground; `extensions/core-adapter/test/windowshide-scan.test.ts` parses those sources and fails on a call without it (its `ALLOW` list names the exceptions, none today).
 
 ## Public-repo rule
 

@@ -181,6 +181,9 @@ export function hideStaleNotice<M>(att: AttentionNotices, m: M): M | null {
  * already sent never changes when the state behind the filters moves on (run ended, notice suppressed, result fetched). Only
  * messages not yet seen take the fresh verdict. Entries for messages no longer in the context (after a compaction) are pruned.
  * Returns the messages to send, or null when none is dropped.
+ * Tail guard: when the context ended with a custom message (a notice that started the turn) and the filtered list would end with an
+ * assistant message, that last message stays (and its verdict is stored as kept): a request ending with an assistant message is a 400
+ * on models without prefill. Only the tail changes, so the sent prefix stays byte-identical.
  * The filters feeding `kept` must stay keep/drop only (never rewrite a message): kept messages are matched by object identity.
  */
 export function stableNoticeFilter<M>(messages: readonly M[], kept: readonly M[], memo: Map<string, boolean>): M[] | null {
@@ -188,7 +191,8 @@ export function stableNoticeFilter<M>(messages: readonly M[], kept: readonly M[]
   const ordinal = new Map<string, number>();
   const next = new Map<string, boolean>();
   const out: M[] = [];
-  for (const m of messages) {
+  const last = messages.length - 1;
+  for (const [i, m] of messages.entries()) {
     if (!isObj(m) || m.role !== "custom") {
       out.push(m);
       continue;
@@ -197,7 +201,9 @@ export function stableNoticeFilter<M>(messages: readonly M[], kept: readonly M[]
     const n = ordinal.get(base) ?? 0;
     ordinal.set(base, n + 1);
     const key = `${n}:${base}`;
-    const keep = memo.get(key) ?? keptSet.has(m);
+    let keep = memo.get(key) ?? keptSet.has(m);
+    const tail = out[out.length - 1];
+    if (!keep && i === last && isObj(tail) && tail.role === "assistant") keep = true;
     next.set(key, keep);
     if (keep) out.push(m);
   }
