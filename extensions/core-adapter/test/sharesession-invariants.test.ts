@@ -10,7 +10,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { ShareSession } from "../sharesession.ts";
 import type { ShareIo } from "../sharesession.ts";
-import { readShareServer } from "../shareserver.ts";
+import { httpShareHealth, readShareServer } from "../shareserver.ts";
 
 const NOW = 1_800_000_000_000;
 
@@ -37,6 +37,12 @@ function fixture(t: { after(fn: () => void): void }) {
     timers: [] as (() => void)[],
     stopped: 0,
     notes: [] as string[],
+    statusAnswer: null as null | (() => { status: number; json: Record<string, unknown> } | null | Promise<{ status: number; json: Record<string, unknown> } | null>),
+    pendingHook: null as null | (() => Promise<{ status: number; json: Record<string, unknown> } | null>),
+    closed: 0,
+    sent: 0,
+    closeGate: null as null | Promise<void>,
+    openGate: null as null | Promise<void>,
   };
   const io: ShareIo = {
     now: () => NOW,
@@ -46,7 +52,13 @@ function fixture(t: { after(fn: () => void): void }) {
     control: async (_r, cmd) => {
       if (!st.up) return null;
       st.calls.push(cmd);
-      if (cmd === "open") return { status: 200, json: { ok: true, ...share } };
+      if (cmd === "open") return (await st.openGate, { status: 200, json: { ok: true, ...share } });
+      if (cmd === "close") {
+        st.closed += 1;
+        await st.closeGate;
+      }
+      if (cmd === "status" && st.statusAnswer) return st.statusAnswer();
+      if (cmd === "pending" && st.pendingHook) return st.pendingHook();
       if (cmd === "status") return { status: 200, json: { ok: true, share: { ...share, commentsOpen: true, locked: false, comments: 0 } } };
       if (cmd === "pending") return st.pendingAnswer();
       return { status: 200, json: { ok: true } };
@@ -67,7 +79,7 @@ function fixture(t: { after(fn: () => void): void }) {
     showDir: () => showDir,
     planSource: () => path.join(root, "plan-x.md"),
     config: async () => ({ pages: { share: { port: 47318, host: "h" } } }),
-    send: () => undefined,
+    send: () => void (st.sent += 1),
     every: (_ms, fn) => (st.timers.push(fn), () => void (st.stopped += 1)),
     spawnWait: { tries: 3, pauseMs: 0 },
   });
@@ -218,4 +230,91 @@ test("I7: a spawned server that comes up gives the 'was restarted' message", asy
   await third;
   assert.equal(st.spawned, 1);
   assert.equal(st.notes.filter((n) => /was restarted/.test(n)).length, 1);
+});
+
+const comment = { id: "c1", seq: 1, name: "Ann", text: "hi", at: NOW, anchor: null };
+
+test("R2: a running but slow server (status unanswered) keeps the share and polling, no 'gone' notice", async (t) => {
+  const { s, st, ctx } = fixture(t);
+  assert.equal((await s.run({ action: "open" }, ctx)).details.ok, true);
+  st.pendingAnswer = () => null;
+  st.statusAnswer = () => null;
+  for (let i = 0; i < 6; i++) await s.pollOnce();
+  assert.equal(st.spawned, 0);
+  assert.deepEqual(st.notes.filter((n) => /gone after the server restart/.test(n)), []);
+  assert.equal(s.isOpen, true);
+  assert.equal(st.stopped, 0, "polling kept");
+});
+
+test("R2b: an explicit `share: null` answer means gone: notice and clear", async (t) => {
+  const { s, st, ctx } = fixture(t);
+  assert.equal((await s.run({ action: "open" }, ctx)).details.ok, true);
+  st.pendingAnswer = () => null;
+  st.statusAnswer = () => ({ status: 200, json: { ok: true, share: null } });
+  for (let i = 0; i < 3; i++) await s.pollOnce();
+  assert.equal(st.notes.filter((n) => /gone after the server restart/.test(n)).length, 1);
+  assert.equal(s.isOpen, false);
+});
+
+test("R1: a poll whose pending is in flight at shutdown(true) does not restart polling", async (t) => {
+  const { s, st, ctx } = fixture(t);
+  assert.equal((await s.run({ action: "open" }, ctx)).details.ok, true);
+  st.pendingAnswer = () => null;
+  await s.pollOnce();
+  await s.pollOnce();
+  let rel: (a: null) => void = () => undefined;
+  st.pendingHook = () => new Promise((r) => (rel = r));
+  const third = s.pollOnce();
+  await tick();
+  let relClose: () => void = () => undefined;
+  st.closeGate = new Promise<void>((r) => (relClose = r));
+  const shut = s.shutdown(true); // awaits the close, state still set
+  await tick();
+  st.manualSleep = true;
+  st.up = false;
+  rel(null); // would be the third failure -> restart
+  await tick();
+  relClose();
+  await shut;
+  st.up = true;
+  st.sleeps.shift()?.();
+  await third;
+  assert.equal(st.timers.length, 1, "poller started again after shutdown");
+  assert.equal(s.isOpen, false);
+  assert.equal(st.spawned, 0, "no restart attempt after shutdown");
+});
+
+test("R3: a poll in flight at shutdown(false) delivers nothing", async (t) => {
+  const { s, st, ctx } = fixture(t);
+  assert.equal((await s.run({ action: "open" }, ctx)).details.ok, true);
+  let rel: (a: { status: number; json: Record<string, unknown> }) => void = () => undefined;
+  st.pendingHook = () => new Promise((r) => (rel = r as never));
+  const p = s.pollOnce();
+  await tick();
+  await s.shutdown(false);
+  rel({ status: 200, json: { ok: true, seq: 1, comments: [comment] } });
+  await p;
+  assert.equal(st.sent, 0);
+});
+
+test("S1: httpShareHealth returns null on a bad port instead of throwing", async () => {
+  const rec = { v: 1 as const, pid: 1, controlPort: 70000, controlKey: "k", publicPort: 1, version: "1", startedAt: 1 };
+  assert.equal(await httpShareHealth(rec), null);
+  assert.equal(await httpShareHealth({ ...rec, controlPort: Number.NaN }), null);
+});
+
+test("S2: a shutdown while an open completes leaves the confirmed share open on the server and starts no polling", async (t) => {
+  const { s, st, ctx } = fixture(t);
+  let release: () => void = () => undefined;
+  st.openGate = new Promise<void>((r) => (release = r));
+  const opening = s.run({ action: "open" }, ctx);
+  await tick();
+  assert.equal(st.calls.includes("open"), true, "the server was asked to open");
+  await s.shutdown(false);
+  release();
+  const r = await opening;
+  assert.equal(r.details.ok, false);
+  assert.equal(st.closed, 0, "the confirmed share must stay open for the next start");
+  assert.equal(st.timers.length, 0);
+  assert.equal(s.isOpen, false);
 });

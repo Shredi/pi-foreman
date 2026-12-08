@@ -366,8 +366,10 @@ export class ShareSession {
     const s = this.state;
     if (!s || this.busy) return;
     this.busy = true;
+    const g = this.gen;
     try {
       const a = await this.call("pending", { shareId: s.shareId });
+      if (g !== this.gen) return;
       if (!a) {
         this.failures += 1;
         if (this.failures >= FAILED_POLLS_BEFORE_RESTART) await this.restart();
@@ -386,11 +388,12 @@ export class ShareSession {
       this.failures = 0;
       this.outageWarned = false;
       await this.syncPlan(false);
+      if (g !== this.gen) return;
       const list = Array.isArray(a.json.comments) ? (a.json.comments as PendingComment[]) : [];
       await this.delivery.step(list);
     } catch {
       // a poll that throws is a failed poll; the message is never shown (it could name a path)
-      this.failures += 1;
+      if (g === this.gen) this.failures += 1;
     } finally {
       this.busy = false;
     }
@@ -416,7 +419,8 @@ export class ShareSession {
     }
     const resumed = await this.resumeNow();
     if (g !== this.gen) return;
-    if (resumed) {
+    if (resumed === "unanswered") return; // the server runs but did not answer: keep the share and polling, try again next round
+    if (resumed === "resumed") {
       this.outageWarned = false;
       if (server === "spawned") this.notify("pi-foreman: the share server was restarted. Everyone logs in again with the same PIN.", "warning");
     } else {
@@ -426,17 +430,20 @@ export class ShareSession {
   }
 
   /** Asks the server for this session's open share and takes it over; sends the plan text again. */
-  private async resumeNow(): Promise<boolean> {
+  private async resumeNow(): Promise<"resumed" | "gone" | "unanswered"> {
     const g = this.gen;
     const a = await this.call("status", { sessionId: this.deps.sessionId });
-    if (g !== this.gen) return false;
-    const share = a?.json?.ok === true ? (a.json.share as Record<string, unknown> | null | undefined) : null;
-    if (!share || typeof share.shareId !== "string") return false;
+    if (g !== this.gen) return "unanswered";
+    // only an explicit `share: null` means gone; no answer (or an error answer) says nothing about the share
+    if (!a || a.json?.ok !== true) return "unanswered";
+    const share = a.json.share as Record<string, unknown> | null | undefined;
+    if (share === null) return "gone";
+    if (!share || typeof share.shareId !== "string") return "unanswered";
     this.adopt(share, null);
     await this.syncPlan(true);
-    if (g !== this.gen) return false;
+    if (g !== this.gen) return "unanswered";
     this.startPolling();
-    return true;
+    return "resumed";
   }
 
   /**
@@ -464,7 +471,7 @@ export class ShareSession {
     }
     const resumed = await this.resumeNow();
     if (g !== this.gen) return;
-    if (resumed) {
+    if (resumed === "resumed") {
       if (restarted) this.notify("pi-foreman: the share server was restarted after the session restart. Everyone logs in again with the same PIN.", "warning");
       else this.notify("pi-foreman: your plan share is still open (/foreman share shows the link).", "info");
     } else if (restarted) this.notify("pi-foreman: your plan share could not be resumed after the server restart. Reopen it with the foreman (foreman_share, action open).", "warning");
@@ -553,11 +560,8 @@ export class ShareSession {
       if (!(await this.ensureServer())) return out(A, false, "the share server could not be started.");
       if (g !== this.gen) return ended();
       const a = await this.call("open", { sessionId: this.deps.sessionId, planFile: page, pagesIndex: path.join(dir, PAGES_JSON), title, hours, master, host, port });
-      if (g !== this.gen) {
-        // opened for a session that is gone: close it again, best effort
-        if (a?.json?.ok === true && typeof a.json.shareId === "string") await this.call("close", { shareId: a.json.shareId }).catch(() => null);
-        return ended();
-      }
+      // a shutdown (reload) during the open leaves the confirmed share open on the server: the next start resumes it by sessionId
+      if (g !== this.gen) return ended();
       if (!a) return out(A, false, "the share server did not answer.");
       if (a.json?.ok !== true) {
         const text = controlErrorText(str(a.json?.error), this.shareInfo);

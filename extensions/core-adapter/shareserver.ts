@@ -1151,7 +1151,9 @@ export function httpShareHealth(rec: ShareServerRecord, timeoutMs = HEALTH_TIMEO
       done = true;
       resolve(h);
     };
-    const req = http.get({ host: "127.0.0.1", port: rec.controlPort, path: `/control/health/${nonce}`, timeout: timeoutMs }, (res) => {
+    let req: http.ClientRequest;
+    try {
+      req = http.get({ host: "127.0.0.1", port: rec.controlPort, path: `/control/health/${nonce}`, timeout: timeoutMs }, (res) => {
       if (res.statusCode !== 200) {
         res.resume();
         return finish(null);
@@ -1177,6 +1179,9 @@ export function httpShareHealth(rec: ShareServerRecord, timeoutMs = HEALTH_TIMEO
       });
       res.on("error", () => finish(null));
     });
+    } catch {
+      return finish(null);
+    }
     req.on("timeout", () => {
       req.destroy();
       finish(null);
