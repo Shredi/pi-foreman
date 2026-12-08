@@ -16,8 +16,8 @@ import { usageFile } from "./usage.ts";
 
 const px = (platform: string): path.PlatformPath => (platform === "win32" ? path.win32 : path.posix);
 
-/** The unremoved worktree entries the foreman session itself recorded (owner = the session id, never a child's). */
-export function roundWorktrees(stateDir: string, sessionId: string, platform: string = process.platform): string[] {
+/** The unremoved worktree entries the foreman session itself recorded (owner = the session id, never a child's), each with the branch the manifest recorded (absent: none). */
+export function roundWorktreeEntries(stateDir: string, sessionId: string, platform: string = process.platform): { path: string; branch?: string }[] {
   const sid = (sessionId || "").split("").filter((c) => /[A-Za-z0-9_-]/.test(c)).join("");
   if (!sid) return [];
   try {
@@ -25,12 +25,17 @@ export function roundWorktrees(stateDir: string, sessionId: string, platform: st
     if (!Array.isArray(m.entries)) return [];
     const x = px(platform);
     return m.entries
-      .filter((e): e is { path: string; kind: string; owner?: unknown; removed?: unknown } => !!e && typeof e === "object" && typeof (e as { path?: unknown }).path === "string")
+      .filter((e): e is { path: string; kind: string; owner?: unknown; removed?: unknown; branch?: unknown } => !!e && typeof e === "object" && typeof (e as { path?: unknown }).path === "string")
       .filter((e) => e.kind === "worktree" && !e.removed && (e.owner === undefined || e.owner === sessionId) && x.isAbsolute(e.path))
-      .map((e) => x.resolve(e.path));
+      .map((e) => ({ path: x.resolve(e.path), ...(typeof e.branch === "string" && e.branch ? { branch: e.branch } : {}) }));
   } catch {
     return [];
   }
+}
+
+/** The unremoved worktree entries the foreman session itself recorded (owner = the session id, never a child's). */
+export function roundWorktrees(stateDir: string, sessionId: string, platform: string = process.platform): string[] {
+  return roundWorktreeEntries(stateDir, sessionId, platform).map((e) => e.path);
 }
 
 /** The dir pi-subagents puts the isolation worktrees of round worktree `round` in: `<repo>.worktrees/worktrees/<round name>`. */

@@ -1172,8 +1172,12 @@ const DRAFT_PAUSE_MAX_MS = 600_000;
 /** The same PR: equal keys, or one of them has no repository (resolution failed) and the numbers match. */
 export const samePr = (a: PrKey, b: PrKey): boolean => a.n === b.n && (!a.repo || !b.repo || keyString(a) === keyString(b));
 
+/** The most failed workflow run ids the watch keeps per head for the judge's facts. */
+const MAX_FAILED_RUNS = 8;
 export class PrWatches {
   private watches = new Map<string, Watch>();
+  /** The failed GitHub Actions workflow run ids of each active watch's head, as of its last tick of an open snapshot (never persisted: empty after a reload until the first tick). */
+  private failedRunIds = new Map<string, { head: string; runIds: string[] }>();
   private reserved: PrKey[] = [];
   /** Watched PRs this session saw merged, oldest first (kept after the watch ended; persisted with the watches). */
   private merged: PrKey[] = [];
@@ -1315,6 +1319,13 @@ export class PrWatches {
   /** Drop `w` from the map by identity, whatever key string it sits under (an empty repository, a re-keyed watch): an ended watch is never served again. */
   private remove(w: Watch): void {
     for (const [id, x] of this.watches) if (x === w) this.watches.delete(id);
+    this.failedRunIds.delete(keyString(w.key));
+  }
+
+  /** The workflow run ids of the failed checks the watch of `key` saw on `head` at its last tick (at most MAX_FAILED_RUNS); empty when the watch is gone, the head differs or no tick has run. */
+  failedRuns(key: PrKey, head: string): string[] {
+    const f = this.failedRunIds.get(keyString(key));
+    return f && head && f.head === head ? [...f.runIds] : [];
   }
 
   /** The active watches as session-entry records. */
@@ -1413,6 +1424,7 @@ export class PrWatches {
       w.ended = true;
       this.timers.clear(w.poller);
       this.watches.delete(id);
+      this.failedRunIds.delete(id);
       count += 1;
     }
     if (count > 0) {
@@ -1473,6 +1485,7 @@ export class PrWatches {
       this.timers.clear(w.poller);
     }
     this.watches.clear();
+    this.failedRunIds.clear();
     this.reserved = [];
     this.trackerDown = false;
     this.deps.changed?.();
@@ -1513,6 +1526,10 @@ export class PrWatches {
       }
     }
     w.busy = false;
+    if (!w.ended && r.kind === "entry" && r.snap.state === "open") {
+      const ids = [...new Set(r.snap.runs.filter((x) => x.bucket === "failed" && x.workflowRunId).map((x) => x.workflowRunId as string))].slice(0, MAX_FAILED_RUNS);
+      this.failedRunIds.set(keyString(w.key), { head: r.snap.head, runIds: ids });
+    }
     await this.settle(w, r);
   }
 
