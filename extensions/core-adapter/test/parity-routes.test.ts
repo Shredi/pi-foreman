@@ -96,7 +96,7 @@ test("recorded call loads the hook as a module: its bytecode cache is written ne
   fs.writeFileSync(script, 'print("ok")\n');
   const r = spawnSync(py.executable, pythonArgvFor(d, PY_FLAGS, script, [], { hookPath: hook }), { cwd: scriptDir, encoding: "utf8", input: "" });
   assert.equal(r.status, 0, r.stderr);
-  assert.equal(r.stdout, "ok\n");
+  assert.equal(r.stdout.replace(/\r\n/g, "\n"), "ok\n");
   const cache = path.join(copyDir, "__pycache__");
   assert.ok(fs.existsSync(cache) && fs.readdirSync(cache).some((f) => /^parity_hook\.cpython-\d+\.pyc$/.test(f)), "bytecode cache written next to the hook");
 });
@@ -114,7 +114,7 @@ test("recorded call from a cwd with a stray json.py and parity_hook.py: same ans
   const off = agentDir(null);
   const plain = spawnSync(py.executable, pythonArgvFor(off, PY_FLAGS, script, []), { cwd, encoding: "utf8", input: "" });
   const rec = spawnSync(py.executable, pythonArgvFor(on, PY_FLAGS, script, []), { cwd, encoding: "utf8", input: "" });
-  assert.equal(plain.stdout, '{"a": 1}\n');
+  assert.equal(plain.stdout.replace(/\r\n/g, "\n"), '{"a": 1}\n');
   assert.equal(rec.status, plain.status, rec.stderr);
   assert.equal(rec.stdout, plain.stdout);
   assert.ok(fs.existsSync(path.join(parityDir(on), "corpus")), "a record was written");
