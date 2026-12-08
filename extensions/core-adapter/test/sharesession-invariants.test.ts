@@ -438,3 +438,121 @@ test("N6: the /foreman share command with a pending resume does not say 'no plan
   await s.command("", ctx);
   assert.deepEqual(st.notes.filter((n) => /no plan share is open/.test(n)), []);
 });
+
+// ---- review 2 (H1-H3): the restart notice follows the server record's identity; a close wins over a status call in flight
+
+function identityWorld(t: { after(fn: () => void): void }) {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "sharesession-id-")));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const showDir = path.join(root, "show", "sid");
+  fs.mkdirSync(path.join(showDir, "pages"), { recursive: true });
+  fs.writeFileSync(path.join(showDir, "pages", "plan.html"), "<html><body><h1>My plan</h1></body></html>");
+  fs.writeFileSync(path.join(showDir, "pages", "pages.json"), JSON.stringify({ v: 1, pages: [{ id: "plan", kind: "plan", title: "My plan", state: "draft", version: 1, at: "2026-01-01T00:00:00Z", file: "plan.html" }], events: [] }));
+  fs.writeFileSync(path.join(root, "plan-x.md"), "# My plan\n");
+  const share = { shareId: "abcdefghijklmnopqrstuvwxyz", pin: "111111", expiresAt: NOW + 8 * 3_600_000, fingerprint256: "AA", url: "https://h/s/x/" };
+  const st = {
+    rec: { v: 1 as const, pid: 1, controlPort: 1234, controlKey: "k", publicPort: 47318, version: "1", startedAt: 1 },
+    healthy: true,
+    onSpawn: (): void => undefined,
+    spawned: 0,
+    stopped: 0,
+    notes: [] as string[],
+    statusGate: null as null | Promise<void>,
+    closedOnServer: false,
+  };
+  type Ans = { status: number; json: Record<string, unknown> } | null;
+  const io: ShareIo = {
+    now: () => NOW,
+    readServer: () => st.rec,
+    openShare: () => false,
+    health: async () => (st.healthy ? { pid: st.rec.pid, version: "1", controlPort: 1234 } : null),
+    control: async (_r, cmd): Promise<Ans> => {
+      if (!st.healthy) return null;
+      if (cmd === "open") return { status: 200, json: { ok: true, ...share } };
+      if (cmd === "close") {
+        st.closedOnServer = true;
+        return { status: 200, json: { ok: true } };
+      }
+      if (cmd === "status") {
+        const answer: Ans = { status: 200, json: { ok: true, share: st.closedOnServer ? null : { ...share, commentsOpen: true, locked: false, comments: 0 } } };
+        await st.statusGate;
+        return answer;
+      }
+      if (cmd === "pending") return { status: 200, json: { ok: true, seq: 0, comments: [] } };
+      return { status: 200, json: { ok: true } };
+    },
+    spawn: () => {
+      st.spawned += 1;
+      st.onSpawn();
+    },
+    readCert: () => null,
+    hostname: () => "h",
+    sleep: () => Promise.resolve(),
+  };
+  const ctx = { hasUI: true, ui: { notify: (text: string) => void st.notes.push(text), confirm: async () => true }, isIdle: () => true };
+  const s = new ShareSession({
+    io,
+    isChild: false,
+    sessionId: "sid",
+    showDir: () => showDir,
+    planSource: () => path.join(root, "plan-x.md"),
+    config: async () => ({}),
+    send: () => undefined,
+    every: () => {
+      let on = true;
+      return () => {
+        if (on) st.stopped += 1;
+        on = false;
+      };
+    },
+    spawnWait: { tries: 3, pauseMs: 1 },
+  });
+  return { s, st, ctx: ctx as never };
+}
+
+test("H1: a slow server that answers again with the same pid and startedAt (the extra spawn exits) gives no 'was restarted' message", async (t) => {
+  const { s, st, ctx } = identityWorld(t);
+  assert.equal((await s.run({ action: "open" }, ctx)).details.ok, true);
+  st.notes.length = 0;
+  st.healthy = false;
+  st.onSpawn = () => {
+    st.healthy = true;
+  };
+  await s.pollOnce();
+  await s.pollOnce();
+  await s.pollOnce();
+  assert.equal(st.spawned, 1);
+  assert.equal(s.isOpen, true);
+  assert.deepEqual(st.notes.filter((n) => /was restarted/.test(n)), []);
+});
+
+test("H2: a server another session restarted (new pid and startedAt) is announced once to this share's owner", async (t) => {
+  const { s, st, ctx } = identityWorld(t);
+  assert.equal((await s.run({ action: "open" }, ctx)).details.ok, true);
+  st.notes.length = 0;
+  st.healthy = false;
+  await s.pollOnce();
+  await s.pollOnce();
+  st.rec = { ...st.rec, pid: 2, startedAt: 2 };
+  st.healthy = true;
+  await s.pollOnce();
+  await s.pollOnce();
+  assert.equal(st.spawned, 0);
+  assert.equal(st.notes.filter((n) => /was restarted/.test(n)).length, 1);
+});
+
+test("H3: a status call in flight while the owner closes the share does not bring the closed share back", async (t) => {
+  const { s, st, ctx } = identityWorld(t);
+  assert.equal((await s.run({ action: "open" }, ctx)).details.ok, true);
+  let release = (): void => undefined;
+  st.statusGate = new Promise<void>((r) => (release = r));
+  const status = s.run({ action: "status" }, ctx);
+  await tick();
+  st.statusGate = null;
+  await s.command("close", ctx);
+  assert.equal(s.isOpen, false);
+  release();
+  await status;
+  assert.equal(st.stopped, 1);
+  assert.equal(s.isOpen, false);
+});

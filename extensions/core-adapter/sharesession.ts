@@ -161,6 +161,8 @@ export class ShareSession {
   /** The "trying again" warning went out for the current outage. */
   private outageWarned = false;
   private opening = false;
+  /** The server record's identity (pid, startedAt) this session last saw; a change means a new server process, whose shares lost their tokens. */
+  private seen: string | null = null;
   private shareInfo = { host: "", port: DEFAULT_PORT };
 
   constructor(deps: ShareDeps) {
@@ -194,10 +196,32 @@ export class ShareSession {
 
   // ------------------------------------------------------------------ server
 
+  private serverIdentity(): string | null {
+    const rec = this.deps.io.readServer();
+    return rec ? `${rec.pid}:${rec.startedAt}` : null;
+  }
+
+  /** Remembers the server identity; true (and the identity updated) when it differs from the one seen before. No record or nothing seen yet: false. */
+  private serverChanged(): boolean {
+    const id = this.serverIdentity();
+    if (id === null) return false;
+    const was = this.seen;
+    this.seen = id;
+    return was !== null && was !== id;
+  }
+
+  private noticeRestarted(): void {
+    this.notify("pi-foreman: the share server was restarted. Everyone logs in again with the same PIN.", "warning");
+  }
+
   /** A control call to a server that proved itself by its health answer; the control key goes to no unverified listener. Null: nothing answers. */
   private async call(command: string, body: Record<string, unknown>): Promise<ControlAnswer | null> {
     const rec = this.deps.io.readServer();
-    if (!rec) return null;
+    if (!rec) {
+      // no record: the server process has ended, so whatever runs next is a new one
+      if (this.seen !== null) this.seen = "none";
+      return null;
+    }
     return this.deps.io.control(rec, command, body);
   }
 
@@ -370,6 +394,7 @@ export class ShareSession {
   }
 
   private clear(): void {
+    this.gen += 1;
     this.stopPolling();
     this.resumeRetry = null;
     this.state = null;
@@ -406,6 +431,7 @@ export class ShareSession {
       }
       this.failures = 0;
       this.outageWarned = false;
+      if (this.serverChanged()) this.noticeRestarted();
       await this.syncPlan(false);
       if (g !== this.gen) return;
       const list = Array.isArray(a.json.comments) ? (a.json.comments as PendingComment[]) : [];
@@ -436,16 +462,16 @@ export class ShareSession {
       this.outageWarned = true;
       return;
     }
+    // a new server process (identity changed) lost the tokens, whoever started it; the same process gives no notice
+    if (this.serverChanged()) this.noticeRestarted();
     const resumed = await this.resumeNow();
     if (g !== this.gen) return;
     if (resumed === "unanswered") {
-      // the server runs but did not answer: keep the share and polling, try again next round; a spawn lost the tokens, so say that now
-      if (server === "spawned") this.notify("pi-foreman: the share server was restarted. Everyone logs in again with the same PIN.", "warning");
+      // the server runs but did not answer: keep the share and polling, try again next round
       return;
     }
     if (resumed === "resumed") {
       this.outageWarned = false;
-      if (server === "spawned") this.notify("pi-foreman: the share server was restarted. Everyone logs in again with the same PIN.", "warning");
     } else {
       this.notify("pi-foreman: the plan share is gone after the server restart.", "warning");
       this.clear();
@@ -460,6 +486,7 @@ export class ShareSession {
     const r = this.readStatus(a);
     if (r === "gone" || r === "unanswered") return r;
     this.adopt(r.share, null);
+    this.serverChanged();
     await this.syncPlan(true);
     if (g !== this.gen) return "unanswered";
     this.startPolling();
@@ -477,6 +504,7 @@ export class ShareSession {
     if (this.state) return;
     const g = this.gen;
     const rec = this.deps.io.readServer();
+    const before = rec ? `${rec.pid}:${rec.startedAt}` : null;
     let restarted = false;
     if (!rec || !(await this.deps.io.health(rec))) {
       if (g !== this.gen) return;
@@ -487,7 +515,8 @@ export class ShareSession {
         this.notify("pi-foreman: your plan share was open, but the share server does not answer. Reopen the share with the foreman (foreman_share, action open).", "warning");
         return;
       }
-      restarted = server === "spawned";
+      // a new process (or none was recorded) lost the tokens; the same process (a spawn that exited at once) did not
+      restarted = before === null || before !== this.serverIdentity();
     }
     await this.finishResume(restarted, g);
   }
@@ -627,6 +656,7 @@ export class ShareSession {
         return out(A, false, `the share did not open: ${text}`);
       }
       const s = this.adopt(a.json as Record<string, unknown>, null);
+      this.seen = this.serverIdentity();
       this.notify(this.ownerLines(s, `pi-foreman: plan share open for ${hours} hours.`), "info");
       await this.syncPlan(true);
       if (g !== this.gen) return ended();
@@ -641,13 +671,16 @@ export class ShareSession {
     const A = "status";
     const s = this.state;
     if (!s) return this.noShare(A);
+    const g = this.gen;
     const a = await this.call("status", { sessionId: this.deps.sessionId });
+    if (g !== this.gen) return this.noShare(A);
     const r = this.readStatus(a);
     if (r === "gone") {
       this.clear();
       return out(A, false, "the plan share has ended.");
     }
     if (r === "unanswered") return out(A, false, "the share server does not answer.");
+    if (this.serverChanged()) this.noticeRestarted();
     const n = this.adopt(r.share, s.planVersion);
     return out(A, true, `The plan share is open until ${stamp(n.expiresAt)}. Comments: ${n.total} (picked up ${n.delivered.size}, answered ${n.answered.size}). New comments are ${n.commentsOpen ? "open" : "closed"}. PIN login is ${n.locked ? "locked" : "not locked"}.`);
   }
@@ -727,13 +760,16 @@ export class ShareSession {
       if (!r.details.ok) ctx.ui.notify(`pi-foreman: ${r.content[0].text}`, "warning");
       return;
     }
+    const g = this.gen;
     const a = await this.call("status", { sessionId: this.deps.sessionId });
+    if (g !== this.gen) return;
     const r = this.readStatus(a);
     if (r === "gone") {
       this.clear();
       return ctx.ui.notify("pi-foreman: the plan share has ended.", "info");
     }
     if (r === "unanswered") return ctx.ui.notify("pi-foreman: the share server does not answer.", "warning");
+    if (this.serverChanged()) this.noticeRestarted();
     ctx.ui.notify(this.ownerLines(this.adopt(r.share, this.state?.planVersion ?? null), "pi-foreman: your plan share"), "info");
   }
 }
