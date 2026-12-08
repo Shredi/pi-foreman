@@ -69,6 +69,7 @@ test("test reuse: the builder runs a final suite run only when the task asks, af
   assert.match(text, /Final suite run, only when the task asks for it/);
   assert.match(text, /a builder that works on one part beside others is not asked/);
   assert.match(text, /after the fast check, commit[^.\n]*then start each full suite[^.\n]*through the `test_run` tool/);
+  assert.ok(!text.includes("such a task also says to commit"), "the ask implies the commit");
   assert.match(text, /`command` in the spelling the doc names, because `tests` is always targeted/);
   assert.match(text, /Report each suite's run id \(or reused id\) and result/);
   assert.match(text, /a full suite is never part of it/);
@@ -76,7 +77,7 @@ test("test reuse: the builder runs a final suite run only when the task asks, af
 
 test("test reuse: the foreman rule names the lone builder as the exception", () => {
   const text = read("instructions/foreman.md");
-  assert.match(text, /the reviewer runs them; a lone builder also runs them once\./);
+  assert.match(text, /the reviewer runs them; ask a lone builder to run them once\./);
 });
 
 test("test reuse: the reviewer counts a builder-named id only through its own `reused run` line and can switch reuse off", () => {
