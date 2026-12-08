@@ -448,12 +448,17 @@ export class ShareServer {
   }
 
   /** With no open share, takes the certificate on disk (`foreman share cert renew` is allowed then) into the live listener, so the next open serves and reports the new one. */
-  private reloadCertIfIdle(): void {
-    if (this.openShares().length > 0) return;
+  private reloadCertIfIdle(): string | null {
+    if (this.openShares().length > 0) return null;
     const disk = readShareCert(this.stateDir);
-    if (!disk || !this.cert || disk.fingerprint256 === this.cert.fingerprint256) return;
-    this.publicServer?.setSecureContext({ cert: disk.certPem, key: disk.keyPem });
+    if (!disk || !this.cert || disk.fingerprint256 === this.cert.fingerprint256) return null;
+    try {
+      this.publicServer?.setSecureContext({ cert: disk.certPem, key: disk.keyPem });
+    } catch (e) {
+      return (e as Error).message; // a bad cert/key pair: the old context and certificate stay
+    }
     this.cert = disk;
+    return null;
   }
 
   private async ensureListener(host: string, port: number): Promise<{ ok: true } | { ok: false; error: string; message: string }> {
@@ -903,7 +908,8 @@ export class ShareServer {
       buf = null;
     }
     if (!buf) return ctl(400, "no-plan-page", "the plan page cannot be read");
-    this.reloadCertIfIdle();
+    const reloadError = this.reloadCertIfIdle();
+    if (reloadError) return ctl(500, "cert", `the certificate on disk cannot be used: ${reloadError}`);
     let cert: ShareCert;
     try {
       cert = this.cert ?? ensureShareCert({ stateDir: this.stateDir, host, now: this.deps.now });

@@ -6,7 +6,9 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { readRegularFile } from "./checkpoint.ts";
 import { get } from "./config.ts";
+import { MAX_FILE_BYTES, readGuarded } from "./guardedread.ts";
 import { htmlToMarkdown } from "./htmlmd.ts";
 import { parsePagesJson } from "./pages.ts";
 import { PAGES_DIR, PAGES_JSON } from "./pages.ts";
@@ -14,6 +16,7 @@ import { readShareCert, shareStateDir } from "./sharecert.ts";
 import type { ShareCert } from "./sharecert.ts";
 import { POLL_MS, ShareDelivery } from "./sharedelivery.ts";
 import type { PendingComment } from "./sharedelivery.ts";
+import { cleanDialogText } from "./ownerdialog.ts";
 import { findOpenShare } from "./sharestore.ts";
 import { httpShareHealth, readShareServer, shareControl, spawnShareServe } from "./shareserver.ts";
 import type { ControlAnswer, ShareHealth, ShareServerRecord } from "./shareserver.ts";
@@ -235,17 +238,30 @@ export class ShareSession {
     }
   }
 
+  private planRefused = false;
+  private planRefusedNotified = false;
+
   /** D18: the markdown plan body, or the in-process conversion of an HTML plan (or of the plan page when the source is gone); capped at 512 KiB. */
   planText(): string {
+    this.planRefused = false;
     const src = this.deps.planSource();
     let text = "";
     try {
-      if (src && fs.statSync(src).isFile()) {
-        const raw = fs.readFileSync(src, "utf8");
-        text = /\.html?$/i.test(src) ? htmlToMarkdown(raw).markdown : raw;
+      // the guarded reads of show: no symlink, one hard link, regular file (checkpoint.ts readRegularFile for the source, guardedread.ts readGuarded for the page)
+      const file = src ? readRegularFile(src, MAX_FILE_BYTES) : { refusal: "missing" as const };
+      if ("bytes" in file) {
+        const raw = file.bytes.toString("utf8");
+        text = /\.html?$/i.test(src ?? "") ? htmlToMarkdown(raw).markdown : raw;
+      } else if (file.refusal !== "missing") {
+        this.planRefused = true;
       } else {
         const page = this.planFile();
-        if (page) text = htmlToMarkdown(fs.readFileSync(page, "utf8")).markdown;
+        const dir = this.pagesDir();
+        if (page && dir) {
+          const buf = readGuarded(fs.realpathSync.native(dir), "dir", page);
+          if (buf) text = htmlToMarkdown(buf.toString("utf8")).markdown;
+          else this.planRefused = true;
+        }
       }
     } catch {
       text = "";
@@ -261,7 +277,14 @@ export class ShareSession {
     const entry = this.planEntry();
     if (!s || !entry) return;
     if (!force && s.planVersion === entry.version) return;
-    const a = await this.call("plan", { shareId: s.shareId, version: entry.version, text: this.planText() });
+    const text = this.planText();
+    if (this.planRefused) {
+      if (!this.planRefusedNotified) this.notify("pi-foreman: the plan text was not sent to the share: the plan file is a symlink, has several hard links or cannot be read safely. The share stays open.", "warning");
+      this.planRefusedNotified = true;
+      return;
+    }
+    this.planRefusedNotified = false;
+    const a = await this.call("plan", { shareId: s.shareId, version: entry.version, text });
     if (a?.json?.ok === true) s.planVersion = entry.version;
   }
 
@@ -484,7 +507,7 @@ export class ShareSession {
       const entry = this.planEntry();
       const title = entry?.title || "Plan";
       const lines = [
-        `Share the plan "${title}" with colleagues?`,
+        `Share the plan "${cleanDialogText(title)}" with colleagues?`,
         `Time limit: ${hours} hours (the longest is ${MAX_HOURS}).`,
         `Address: https://${host}:${port}/ . While the share is open this machine listens on all network addresses on port ${port}.`,
         "Colleagues log in with a name and a PIN, read the plan and comment. Comments reach this session as data; only you approve the plan.",
