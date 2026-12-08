@@ -163,6 +163,8 @@ export class ShareSession {
   /** The "trying again" warning went out for the current outage. */
   private outageWarned = false;
   private opening = false;
+  /** The last `status` answer of a resume said an open is in progress (`share: null, opening: true`): the record may not exist yet. */
+  private statusOpening = false;
   /** The one restart state: the server identity (pid:startedAt) this session last announced or adopted. It changes only together with a restart notice (or when a share is first adopted). */
   private seen: string | null = null;
   private shareInfo = { host: "", port: DEFAULT_PORT };
@@ -493,6 +495,7 @@ export class ShareSession {
     const a = await this.call("status", { sessionId: this.deps.sessionId });
     if (g !== this.gen) return "unanswered";
     const r = this.readStatus(a);
+    this.statusOpening = a?.json?.ok === true && a.json.share === null && a.json.opening === true;
     if (r === "unanswered" || r === "gone") return r;
     this.adopt(r.share, null);
     await this.syncPlan(true);
@@ -546,7 +549,8 @@ export class ShareSession {
     // read after the await, announced with no await between: one restart is announced once
     const id = resumed === "unanswered" ? null : this.identityChange();
     if (resumed === "unanswered") {
-      if (recorded && !this.resumeRetry) {
+      // an open in progress writes its record only after this answer: the next tick finds the share by sessionId
+      if ((recorded || this.statusOpening) && !this.resumeRetry) {
         this.resumeRetry = { left: RESUME_RETRIES };
         this.startPolling();
       }

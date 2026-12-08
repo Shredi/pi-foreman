@@ -837,3 +837,19 @@ test("pending P2: a restart found by a pending resume is announced once even whe
   const restarted = st.notes.filter((n) => /was restarted/.test(n));
   assert.equal(restarted.length, 1, JSON.stringify(st.notes));
 });
+
+test("N4b: a reload with no state record while the server reports an open in progress keeps the resume pending", async (t) => {
+  const { s, st, x, ctx } = startWorld(t);
+  x.exists = false;
+  x.drops = false;
+  x.openingAnswer = true;
+  await s.resume(ctx);
+  assert.equal(s.isOpen, false);
+  assert.equal(st.timers.length, 1, "retry pending although no record exists yet");
+  // the open finished: the record and the share exist now
+  x.exists = true;
+  x.openingAnswer = false;
+  st.timers[0]();
+  await tick();
+  assert.equal(s.isOpen, true, "the share is resumed by sessionId on the next tick");
+});
