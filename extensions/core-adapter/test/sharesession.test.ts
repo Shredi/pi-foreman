@@ -380,6 +380,8 @@ test("the poller restarts the server with the same spawn after 3 failed polls in
   fx.io.spawn = () => {
     fx.server.spawned += 1;
     fx.server.up = true;
+    // a spawned server is a new process: the record changes
+    Object.assign(fx.io.readServer()!, { pid: 99, startedAt: 99 });
   };
   fx.server.handlers.status = () => ({ json: { ok: true, share: { shareId: SECRET.shareId, pin: SECRET.pin, expiresAt: NOW + 8 * 3_600_000, fingerprint256: SECRET.fp, url: SECRET.url, commentsOpen: true, locked: false, comments: 0 } } });
   const planCalls = () => fx.server.calls.filter((c) => c.cmd === "plan").length;

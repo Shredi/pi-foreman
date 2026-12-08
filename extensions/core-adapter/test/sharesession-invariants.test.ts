@@ -26,6 +26,8 @@ function fixture(t: { after(fn: () => void): void }) {
   const share = { shareId: "abcdefghijklmnopqrstuvwxyz", pin: "111111", expiresAt: NOW + 8 * 3_600_000, fingerprint256: "AA", url: "https://h/s/x/" };
   const st = {
     up: true,
+    rec,
+    newServerOnSpawn: false,
     pendingAnswer: (): { status: number; json: Record<string, unknown> } | null => ({ status: 200, json: { ok: true, seq: 0, comments: [] } }),
     calls: [] as string[],
     spawned: 0,
@@ -46,7 +48,7 @@ function fixture(t: { after(fn: () => void): void }) {
   };
   const io: ShareIo = {
     now: () => NOW,
-    readServer: () => (st.up ? rec : null),
+    readServer: () => (st.up ? st.rec : null),
     openShare: () => false,
     health: async () => (st.healthThrows ? Promise.reject(Object.assign(new RangeError("port"), { code: "ERR_SOCKET_BAD_PORT" })) : st.up ? { pid: 1, version: "1", controlPort: 1234 } : null),
     control: async (_r, cmd) => {
@@ -66,6 +68,7 @@ function fixture(t: { after(fn: () => void): void }) {
     spawn: () => {
       if (st.spawnThrows) throw new Error("spawn ENOMEM");
       st.spawned += 1;
+      if (st.newServerOnSpawn) st.rec = { ...rec, pid: 2, startedAt: 2 };
     },
     readCert: () => null,
     hostname: () => "h",
@@ -220,6 +223,7 @@ test("I7: a spawned server that comes up gives the 'was restarted' message", asy
   const { s, st, ctx } = fixture(t);
   assert.equal((await s.run({ action: "open" }, ctx)).details.ok, true);
   st.up = false;
+  st.newServerOnSpawn = true;
   st.manualSleep = true;
   await s.pollOnce();
   await s.pollOnce();
@@ -418,6 +422,7 @@ test("N5: restart that spawned a server whose status gets no answer gives the re
   const { s, st, ctx } = fixture(t);
   assert.equal((await s.run({ action: "open" }, ctx)).details.ok, true);
   st.up = false;
+  st.newServerOnSpawn = true;
   st.statusAnswer = () => null;
   st.manualSleep = true;
   await s.pollOnce();
@@ -478,7 +483,7 @@ function identityWorld(t: { after(fn: () => void): void }) {
         await st.statusGate;
         return answer;
       }
-      if (cmd === "pending") return { status: 200, json: { ok: true, seq: 0, comments: [] } };
+      if (cmd === "pending") return st.closedOnServer ? null : { status: 200, json: { ok: true, seq: 0, comments: [] } };
       return { status: 200, json: { ok: true } };
     },
     spawn: () => {
@@ -554,5 +559,59 @@ test("H3: a status call in flight while the owner closes the share does not brin
   release();
   await status;
   assert.equal(st.stopped, 1);
+  assert.equal(s.isOpen, false);
+});
+
+// ---- review 3: restart notice during a pending resume; no notice on a failed record read; a share the new server lacks gets only "gone"
+
+test("R1 (adapted): resume pending at start, another session restarts the server: the owner hears of the restart", async (t) => {
+  const { s, st, ctx } = identityWorld(t);
+  const timers: (() => void)[] = [];
+  let drops = true;
+  const io = (s as unknown as { deps: { io: ShareIo; every: unknown } }).deps;
+  const origControl = io.io.control.bind(io.io);
+  io.io.control = async (r, cmd, body) => (cmd === "status" && drops ? null : origControl(r, cmd, body));
+  io.io.openShare = () => true;
+  io.every = (_ms: number, fn: () => void) => (timers.push(fn), () => undefined);
+  await s.resume(ctx);
+  assert.equal(s.isOpen, false);
+  assert.equal(timers.length, 1);
+  st.rec = { ...st.rec, pid: 2, startedAt: 2 };
+  drops = false;
+  timers[0]();
+  await tick();
+  await tick();
+  assert.equal(s.isOpen, true);
+  assert.equal(st.notes.filter((n) => /was restarted/.test(n)).length, 1, JSON.stringify(st.notes));
+});
+
+test("R2 (adapted): one failed read of the server record gives no restart notice", async (t) => {
+  const { s, st, ctx } = identityWorld(t);
+  assert.equal((await s.run({ action: "open" }, ctx)).details.ok, true);
+  st.notes.length = 0;
+  const io = (s as unknown as { deps: { io: ShareIo } }).deps.io;
+  const read = io.readServer.bind(io);
+  let once = true;
+  io.readServer = () => (once ? ((once = false), null) : read());
+  await s.pollOnce();
+  await s.pollOnce();
+  assert.equal(s.isOpen, true);
+  assert.deepEqual(st.notes.filter((n) => /was restarted/.test(n)), []);
+});
+
+test("N7: a new server that answers share null gives only the 'gone' text, not 'was restarted'", async (t) => {
+  const { s, st, ctx } = identityWorld(t);
+  assert.equal((await s.run({ action: "open" }, ctx)).details.ok, true);
+  st.notes.length = 0;
+  st.healthy = false;
+  await s.pollOnce();
+  await s.pollOnce();
+  st.rec = { ...st.rec, pid: 2, startedAt: 2 };
+  st.healthy = true;
+  st.closedOnServer = true;
+  await s.pollOnce();
+  await s.pollOnce();
+  assert.equal(st.notes.filter((n) => /was restarted/.test(n)).length, 0, JSON.stringify(st.notes));
+  assert.equal(st.notes.filter((n) => /plan share is gone after the server restart/.test(n)).length, 1);
   assert.equal(s.isOpen, false);
 });

@@ -163,6 +163,8 @@ export class ShareSession {
   private opening = false;
   /** The server record's identity (pid, startedAt) this session last saw; a change means a new server process, whose shares lost their tokens. */
   private seen: string | null = null;
+  /** Set by resumeNow when the server identity changed since the resume began; finishResume turns it into the restart notice. */
+  private changedInResume = false;
   private shareInfo = { host: "", port: DEFAULT_PORT };
 
   constructor(deps: ShareDeps) {
@@ -217,11 +219,7 @@ export class ShareSession {
   /** A control call to a server that proved itself by its health answer; the control key goes to no unverified listener. Null: nothing answers. */
   private async call(command: string, body: Record<string, unknown>): Promise<ControlAnswer | null> {
     const rec = this.deps.io.readServer();
-    if (!rec) {
-      // no record: the server process has ended, so whatever runs next is a new one
-      if (this.seen !== null) this.seen = "none";
-      return null;
-    }
+    if (!rec) return null;
     return this.deps.io.control(rec, command, body);
   }
 
@@ -463,9 +461,11 @@ export class ShareSession {
       return;
     }
     // a new server process (identity changed) lost the tokens, whoever started it; the same process gives no notice
-    if (this.serverChanged()) this.noticeRestarted();
+    const changed = this.serverChanged();
     const resumed = await this.resumeNow();
     if (g !== this.gen) return;
+    // a share the new server does not hold gets only the "gone" text
+    if (changed && resumed !== "gone") this.noticeRestarted();
     if (resumed === "unanswered") {
       // the server runs but did not answer: keep the share and polling, try again next round
       return;
@@ -486,7 +486,7 @@ export class ShareSession {
     const r = this.readStatus(a);
     if (r === "gone" || r === "unanswered") return r;
     this.adopt(r.share, null);
-    this.serverChanged();
+    if (this.serverChanged()) this.changedInResume = true;
     await this.syncPlan(true);
     if (g !== this.gen) return "unanswered";
     this.startPolling();
@@ -518,15 +518,20 @@ export class ShareSession {
       // a new process (or none was recorded) lost the tokens; the same process (a spawn that exited at once) did not
       restarted = before === null || before !== this.serverIdentity();
     }
+    this.seen = this.serverIdentity();
     await this.finishResume(restarted, g);
   }
 
   /** The outcome of a resume at start; `unanswered` keeps a resume pending that the next poll tick retries (no "gone" without an explicit `share: null`). */
   private async finishResume(restarted: boolean, g: number): Promise<void> {
+    this.changedInResume = false;
     const resumed = await this.resumeNow();
     if (g !== this.gen) return;
+    if (this.changedInResume) restarted = true;
+    this.changedInResume = false;
     if (resumed === "unanswered") {
-      if (!this.resumeRetry) {
+      if (this.resumeRetry) this.resumeRetry.restarted = restarted;
+      else {
         this.resumeRetry = { restarted, left: RESUME_RETRIES };
         this.startPolling();
       }
