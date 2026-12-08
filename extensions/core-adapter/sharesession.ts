@@ -28,6 +28,9 @@ export const DEFAULT_PORT = 47318;
 export const PLAN_TEXT_MAX_BYTES = 512 * 1024;
 export const CERT_WARN_DAYS = 30;
 export const FAILED_POLLS_BEFORE_RESTART = 3;
+/** Ticks a pending resume is retried: the server closes an unpolled share after 15 minutes. */
+const RESUME_RETRIES = Math.ceil((15 * 60_000) / POLL_MS);
+
 const DAY_MS = 86_400_000;
 const REPLY_TEXT_MAX = 1000;
 const OUTCOMES = ["accepted", "declined", "noted"] as const;
@@ -151,6 +154,8 @@ export class ShareSession {
   private delivery: ShareDelivery;
   private failures = 0;
   private busy = false;
+  /** A resume at start that got no answer: retried on each poll tick (`left` ticks) until the share is found or the server's 15-minute rule has closed it. */
+  private resumeRetry: { restarted: boolean; left: number } | null = null;
   /** Bumped by shutdown(): work that began before it checks this after every await and drops out. */
   private gen = 0;
   /** The "trying again" warning went out for the current outage. */
@@ -298,6 +303,18 @@ export class ShareSession {
     return ctx.hasUI ? ctx.ui : null;
   }
 
+  /**
+   * The one reading of a `status` answer. Only an explicit `share: null` (and no open in progress, `opening` is not true) means gone;
+   * no answer, an error answer or an open in progress say nothing about the share.
+   */
+  private readStatus(a: { json: Record<string, unknown> | null } | null): { share: Record<string, unknown> } | "gone" | "unanswered" {
+    if (!a || a.json?.ok !== true) return "unanswered";
+    const share = a.json.share as Record<string, unknown> | null | undefined;
+    if (share === null) return a.json.opening === true ? "unanswered" : "gone";
+    if (!share || typeof share.shareId !== "string") return "unanswered";
+    return { share };
+  }
+
   private notify(text: string, level: "info" | "warning" | "error" = "info"): void {
     try {
       this.ctx?.ui.notify(text, level);
@@ -354,6 +371,7 @@ export class ShareSession {
 
   private clear(): void {
     this.stopPolling();
+    this.resumeRetry = null;
     this.state = null;
     this.failures = 0;
     this.delivery = this.newDelivery();
@@ -363,6 +381,7 @@ export class ShareSession {
 
   /** One poll (the timer calls it every 5 s): `pending` (the session's liveness for the server), the plan text on a new version, delivery. */
   async pollOnce(): Promise<void> {
+    if (!this.state && this.resumeRetry) return this.retryResume();
     const s = this.state;
     if (!s || this.busy) return;
     this.busy = true;
@@ -419,7 +438,11 @@ export class ShareSession {
     }
     const resumed = await this.resumeNow();
     if (g !== this.gen) return;
-    if (resumed === "unanswered") return; // the server runs but did not answer: keep the share and polling, try again next round
+    if (resumed === "unanswered") {
+      // the server runs but did not answer: keep the share and polling, try again next round; a spawn lost the tokens, so say that now
+      if (server === "spawned") this.notify("pi-foreman: the share server was restarted. Everyone logs in again with the same PIN.", "warning");
+      return;
+    }
     if (resumed === "resumed") {
       this.outageWarned = false;
       if (server === "spawned") this.notify("pi-foreman: the share server was restarted. Everyone logs in again with the same PIN.", "warning");
@@ -434,12 +457,9 @@ export class ShareSession {
     const g = this.gen;
     const a = await this.call("status", { sessionId: this.deps.sessionId });
     if (g !== this.gen) return "unanswered";
-    // only an explicit `share: null` means gone; no answer (or an error answer) says nothing about the share
-    if (!a || a.json?.ok !== true) return "unanswered";
-    const share = a.json.share as Record<string, unknown> | null | undefined;
-    if (share === null) return "gone";
-    if (!share || typeof share.shareId !== "string") return "unanswered";
-    this.adopt(share, null);
+    const r = this.readStatus(a);
+    if (r === "gone" || r === "unanswered") return r;
+    this.adopt(r.share, null);
     await this.syncPlan(true);
     if (g !== this.gen) return "unanswered";
     this.startPolling();
@@ -469,17 +489,55 @@ export class ShareSession {
       }
       restarted = server === "spawned";
     }
+    await this.finishResume(restarted, g);
+  }
+
+  /** The outcome of a resume at start; `unanswered` keeps a resume pending that the next poll tick retries (no "gone" without an explicit `share: null`). */
+  private async finishResume(restarted: boolean, g: number): Promise<void> {
     const resumed = await this.resumeNow();
     if (g !== this.gen) return;
+    if (resumed === "unanswered") {
+      if (!this.resumeRetry) {
+        this.resumeRetry = { restarted, left: RESUME_RETRIES };
+        this.startPolling();
+      }
+      return;
+    }
+    this.resumeRetry = null;
     if (resumed === "resumed") {
       if (restarted) this.notify("pi-foreman: the share server was restarted after the session restart. Everyone logs in again with the same PIN.", "warning");
       else this.notify("pi-foreman: your plan share is still open (/foreman share shows the link).", "info");
-    } else if (restarted) this.notify("pi-foreman: your plan share could not be resumed after the server restart. Reopen it with the foreman (foreman_share, action open).", "warning");
+    } else {
+      this.stopPolling();
+      if (restarted) this.notify("pi-foreman: your plan share could not be resumed after the server restart. Reopen it with the foreman (foreman_share, action open).", "warning");
+    }
+  }
+
+  /** One tick of a pending resume. A share the server still holds is picked up again; it stops after the server's own 15 minutes. */
+  private async retryResume(): Promise<void> {
+    const r = this.resumeRetry;
+    if (!r || this.busy) return;
+    this.busy = true;
+    const g = this.gen;
+    try {
+      r.left -= 1;
+      if (r.left <= 0) {
+        this.resumeRetry = null;
+        this.stopPolling();
+        return;
+      }
+      await this.finishResume(r.restarted, g);
+    } catch {
+      // a failed tick is retried
+    } finally {
+      this.busy = false;
+    }
   }
 
   /** `session_shutdown`: polling always stops; the share closes only on a deliberate end of the session (not on a reload). */
   async shutdown(realClose: boolean): Promise<void> {
     this.gen += 1;
+    this.resumeRetry = null;
     this.stopPolling();
     const s = this.state;
     if (!s) return;
@@ -584,13 +642,13 @@ export class ShareSession {
     const s = this.state;
     if (!s) return this.noShare(A);
     const a = await this.call("status", { sessionId: this.deps.sessionId });
-    const share = a?.json?.ok === true ? (a.json.share as Record<string, unknown> | null) : undefined;
-    if (a && share === null) {
+    const r = this.readStatus(a);
+    if (r === "gone") {
       this.clear();
       return out(A, false, "the plan share has ended.");
     }
-    if (!share) return out(A, false, "the share server does not answer.");
-    const n = this.adopt(share, s.planVersion);
+    if (r === "unanswered") return out(A, false, "the share server does not answer.");
+    const n = this.adopt(r.share, s.planVersion);
     return out(A, true, `The plan share is open until ${stamp(n.expiresAt)}. Comments: ${n.total} (picked up ${n.delivered.size}, answered ${n.answered.size}). New comments are ${n.commentsOpen ? "open" : "closed"}. PIN login is ${n.locked ? "locked" : "not locked"}.`);
   }
 
@@ -657,6 +715,7 @@ export class ShareSession {
     if (this.deps.isChild) return ctx.ui.notify("Usage: /foreman share (foreman session only)", "warning");
     if (word !== "" && word !== "close" && word !== "pin") return ctx.ui.notify("Usage: /foreman share | /foreman share close | /foreman share pin", "warning");
     if (!this.state) await this.resume(ctx);
+    if (!this.state && this.resumeRetry) return ctx.ui.notify("pi-foreman: the share server did not answer yet; your plan share is checked again every few seconds. Try /foreman share again in a moment.", "info");
     if (!this.state) return ctx.ui.notify("pi-foreman: no plan share is open. Ask the foreman to open one (foreman_share, action open).", "info");
     if (word === "close") {
       const r = await this.close("close");
@@ -669,9 +728,13 @@ export class ShareSession {
       return;
     }
     const a = await this.call("status", { sessionId: this.deps.sessionId });
-    const share = a?.json?.ok === true ? (a.json.share as Record<string, unknown> | null) : undefined;
-    if (!share) return ctx.ui.notify("pi-foreman: the share server does not answer.", "warning");
-    ctx.ui.notify(this.ownerLines(this.adopt(share, this.state?.planVersion ?? null), "pi-foreman: your plan share"), "info");
+    const r = this.readStatus(a);
+    if (r === "gone") {
+      this.clear();
+      return ctx.ui.notify("pi-foreman: the plan share has ended.", "info");
+    }
+    if (r === "unanswered") return ctx.ui.notify("pi-foreman: the share server does not answer.", "warning");
+    ctx.ui.notify(this.ownerLines(this.adopt(r.share, this.state?.planVersion ?? null), "pi-foreman: your plan share"), "info");
   }
 }
 

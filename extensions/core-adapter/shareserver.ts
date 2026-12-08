@@ -939,7 +939,8 @@ export class ShareServer {
   private cStatus(b: Record<string, unknown>): Reply {
     if (typeof b.sessionId !== "string") return ctl(400, "bad-request", "status needs sessionId");
     const s = this.openShares().find((x) => x.rec.sessionId === b.sessionId);
-    if (!s) return ctlOk({ share: null });
+    // an open for this session still in progress: not gone (older clients read `share: null` and ignore `opening`)
+    if (!s) return ctlOk(this.opening.has(b.sessionId) ? { share: null, opening: true } : { share: null });
     return ctlOk({
       share: {
         shareId: s.rec.shareId,

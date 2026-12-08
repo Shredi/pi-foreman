@@ -83,7 +83,7 @@ function fixture(t: { after(fn: () => void): void }) {
     every: (_ms, fn) => (st.timers.push(fn), () => void (st.stopped += 1)),
     spawnWait: { tries: 3, pauseMs: 0 },
   });
-  return { s, st, ctx: ctx as never };
+  return { s, st, ctx: ctx as never, showDir, planFile: path.join(root, "plan-x.md") };
 }
 
 const tick = (): Promise<void> => new Promise((r) => setImmediate(r));
@@ -317,4 +317,124 @@ test("S2: a shutdown while an open completes leaves the confirmed share open on 
   assert.equal(st.closed, 0, "the confirmed share must stay open for the next start");
   assert.equal(st.timers.length, 0);
   assert.equal(s.isOpen, false);
+});
+
+// ---- no answer is never "share gone" (P1-P3 of the third review, adapted)
+
+function startWorld(t: { after(fn: () => void): void }) {
+  const f = fixture(t);
+  const { st } = f;
+  const x = { exists: true, drops: true, openingAnswer: false, spawned: 0 };
+  const rec = { v: 1 as const, pid: 1, controlPort: 1234, controlKey: "k", publicPort: 47318, version: "1", startedAt: 1 };
+  const share = { shareId: "abcdefghijklmnopqrstuvwxyz", pin: "111111", expiresAt: NOW + 8 * 3_600_000, fingerprint256: "AA", url: "https://h/s/x/" };
+  const io: ShareIo = {
+    now: () => NOW,
+    readServer: () => (st.up ? rec : null),
+    openShare: () => x.exists,
+    health: async () => (st.up ? { pid: 1, version: "1", controlPort: 1234 } : null),
+    control: async (_r, cmd) => {
+      if (!st.up) return null;
+      if (cmd === "status") {
+        if (x.drops) return null;
+        if (x.openingAnswer) return { status: 200, json: { ok: true, share: null, opening: true } };
+        return { status: 200, json: { ok: true, share: x.exists ? { ...share, commentsOpen: true, locked: false, comments: 0 } : null } };
+      }
+      if (cmd === "pending") return { status: 200, json: { ok: true, seq: 0, comments: [] } };
+      return { status: 200, json: { ok: true } };
+    },
+    spawn: () => {
+      x.spawned += 1;
+      st.up = true;
+    },
+    readCert: () => null,
+    hostname: () => "h",
+    sleep: () => Promise.resolve(),
+  };
+  const s = new ShareSession({
+    io,
+    isChild: false,
+    sessionId: "sid",
+    showDir: () => f.showDir,
+    planSource: () => f.planFile,
+    config: async () => ({ pages: { share: { port: 47318, host: "h" } } }),
+    send: () => undefined,
+    every: (_ms, fn) => (st.timers.push(fn), () => void (st.stopped += 1)),
+    spawnWait: { tries: 3, pauseMs: 0 },
+  });
+  return { s, st, x, ctx: f.ctx };
+}
+
+test("N1 (P1): at start, a running server that does not answer status keeps a resume pending; the next tick resumes, nothing is dropped or said", async (t) => {
+  const { s, st, x, ctx } = startWorld(t);
+  await s.resume(ctx);
+  assert.equal(s.isOpen, false);
+  assert.equal(st.timers.length, 1, "polling started to retry");
+  assert.deepEqual(st.notes, [], "nothing 'gone' or 'reopen' said");
+  x.drops = false;
+  st.timers[0]();
+  await tick();
+  assert.equal(s.isOpen, true, "resumed on the next tick");
+  assert.equal(st.notes.filter((n) => /still open/.test(n)).length, 1);
+});
+
+test("N2 (P2): at start after a spawn, an unanswered status says no 'reopen'; the later resume gives the restart notice once", async (t) => {
+  const { s, st, x, ctx } = startWorld(t);
+  st.up = false;
+  await s.resume(ctx);
+  assert.equal(x.spawned, 1);
+  assert.deepEqual(st.notes.filter((n) => /could not be resumed|Reopen it|gone/.test(n)), []);
+  x.drops = false;
+  st.timers[0]();
+  await tick();
+  assert.equal(s.isOpen, true);
+  assert.equal(st.notes.filter((n) => /was restarted/.test(n)).length, 1);
+});
+
+test("N3: at start, an explicit `share: null` ends the pending resume without polling", async (t) => {
+  const { s, st, x, ctx } = startWorld(t);
+  await s.resume(ctx);
+  x.drops = false;
+  x.exists = false;
+  st.timers[0]();
+  await tick();
+  assert.equal(s.isOpen, false);
+  assert.equal(st.stopped, 1, "polling stopped");
+});
+
+test("N4 (P3): a status answer of an open still in progress (`opening`) is retried, not taken as gone", async (t) => {
+  const { s, st, x, ctx } = startWorld(t);
+  x.drops = false;
+  x.openingAnswer = true;
+  await s.resume(ctx);
+  assert.equal(s.isOpen, false);
+  assert.equal(st.timers.length, 1, "retry pending");
+  x.openingAnswer = false;
+  st.timers[0]();
+  await tick();
+  assert.equal(s.isOpen, true);
+});
+
+test("N5: restart that spawned a server whose status gets no answer gives the restart notice once and keeps polling", async (t) => {
+  const { s, st, ctx } = fixture(t);
+  assert.equal((await s.run({ action: "open" }, ctx)).details.ok, true);
+  st.up = false;
+  st.statusAnswer = () => null;
+  st.manualSleep = true;
+  await s.pollOnce();
+  await s.pollOnce();
+  const third = s.pollOnce();
+  await tick();
+  st.up = true;
+  st.sleeps.shift()?.();
+  await third;
+  assert.equal(s.isOpen, true);
+  assert.equal(st.notes.filter((n) => /was restarted/.test(n)).length, 1);
+  assert.equal(st.stopped, 0);
+});
+
+test("N6: the /foreman share command with a pending resume does not say 'no plan share is open'", async (t) => {
+  const { s, st, ctx } = startWorld(t);
+  await s.resume(ctx);
+  await s.command("", ctx);
+  assert.deepEqual(st.notes.filter((n) => /no plan share is open/.test(n)), []);
 });

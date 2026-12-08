@@ -40,6 +40,8 @@ A share ends when:
 
 After a reload, or a restart within those 15 minutes, the session finds its share again and resumes.
 
+A share server that does not answer is never read as "the share is gone". The session keeps the share, tries again every few seconds and says nothing about it. Only an explicit answer that the session has no share ends it.
+
 If the share server stops, the session starts it again while the share has time left. Everyone then logs in again. The share files keep the comments and the answers.
 
 The server stops 60 seconds after the last share ends. Closed shares are deleted from the disk after 7 days.
