@@ -186,7 +186,6 @@ export class ShareSession {
   private async call(command: string, body: Record<string, unknown>): Promise<ControlAnswer | null> {
     const rec = this.deps.io.readServer();
     if (!rec) return null;
-    if (!(await this.deps.io.health(rec))) return null;
     return this.deps.io.control(rec, command, body);
   }
 

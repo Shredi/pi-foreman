@@ -14,7 +14,7 @@ import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypt
 import { homeFor, piAgentDir } from "./env.ts";
 import { readGuarded } from "./guardedread.ts";
 import { parsePagesJson } from "./pages.ts";
-import { certCoversHost, ensureShareCert, shareStateDir } from "./sharecert.ts";
+import { certCoversHost, ensureShareCert, readShareCert, shareStateDir } from "./sharecert.ts";
 import type { ShareCert } from "./sharecert.ts";
 import { newPin, newShareId, OUTCOMES, ShareStore } from "./sharestore.ts";
 import type { Anchor, CommentState, Outcome, Share, ShareRecord } from "./sharestore.ts";
@@ -445,6 +445,15 @@ export class ShareServer {
     const run = this.bindChain.then(fn, fn);
     this.bindChain = run.catch(() => undefined);
     return run;
+  }
+
+  /** With no open share, takes the certificate on disk (`foreman share cert renew` is allowed then) into the live listener, so the next open serves and reports the new one. */
+  private reloadCertIfIdle(): void {
+    if (this.openShares().length > 0) return;
+    const disk = readShareCert(this.stateDir);
+    if (!disk || !this.cert || disk.fingerprint256 === this.cert.fingerprint256) return;
+    this.publicServer?.setSecureContext({ cert: disk.certPem, key: disk.keyPem });
+    this.cert = disk;
   }
 
   private async ensureListener(host: string, port: number): Promise<{ ok: true } | { ok: false; error: string; message: string }> {
@@ -894,6 +903,7 @@ export class ShareServer {
       buf = null;
     }
     if (!buf) return ctl(400, "no-plan-page", "the plan page cannot be read");
+    this.reloadCertIfIdle();
     let cert: ShareCert;
     try {
       cert = this.cert ?? ensureShareCert({ stateDir: this.stateDir, host, now: this.deps.now });

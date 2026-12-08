@@ -66,7 +66,9 @@ function fixture(t: { after(fn: () => void): void }, opts: { plan?: boolean; mar
       readServer: () => (server.up ? rec : null),
       openShare: (sid) => fx.recordFor.has(sid),
       health: async () => (server.up ? { pid: 1, version: "1", controlPort: 1234 } : null),
-      control: async (_r, cmd, body) => {
+      control: async (r, cmd, body) => {
+        // the real shareControl proves the listener by its health answer before the key goes out
+        if (!(await fx.io.health(r))) return null;
         server.calls.push({ cmd, body });
         const h = server.handlers[cmd];
         if (!h) return { status: 400, json: { ok: false, error: "unknown-command", message: "unknown command" } };

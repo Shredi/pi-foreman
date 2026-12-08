@@ -167,3 +167,26 @@ test("the HTTPS server's own request timeout stays above the body timer, so Node
   assert.ok(https.requestTimeout > 300, `requestTimeout ${https.requestTimeout}`);
   assert.equal(https.headersTimeout, 300);
 });
+
+test("an open after the last close and a cert renew serves and reports the renewed certificate", async () => {
+  const { renewShareCert, readShareCert } = await import("../sharecert.ts");
+  const tls = await import("node:tls");
+  rig = await mkRig();
+  const a = await rig.open({ port: 0, host: "localhost" });
+  assert.equal((await rig.ctl("close", { shareId: a.shareId })).status, 200);
+  renewShareCert({ stateDir: rig.stateDir, host: "localhost", now: rig.clock.now });
+  const disk = readShareCert(rig.stateDir)!;
+  assert.notEqual(disk.fingerprint256, a.fingerprint256);
+  const b = await rig.open({ port: 0, host: "localhost" });
+  assert.equal(b.fingerprint256, disk.fingerprint256);
+  const port = Number(new URL(String(b.url)).port);
+  const seen = await new Promise<string>((resolve, reject) => {
+    const sock = tls.connect({ port, host: "127.0.0.1", rejectUnauthorized: false }, () => {
+      const f = sock.getPeerCertificate().fingerprint256;
+      sock.destroy();
+      resolve(f);
+    });
+    sock.on("error", reject);
+  });
+  assert.equal(seen, disk.fingerprint256);
+});

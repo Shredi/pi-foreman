@@ -57,7 +57,7 @@ A colleague opens the link and types a name and the PIN once. Then they stay log
 - A new PIN logs everyone out. Colleagues need the new PIN.
 - The name is not checked. It is cut to 40 characters and control characters are removed.
 
-The fingerprint is a short code that identifies the certificate. The login page shows it. Compare it with the fingerprint you were given. A colleague who checks a fingerprint knows they have the right server.
+The fingerprint is a short code that identifies the certificate. Tell it to your colleagues through another channel (chat, phone, in person), not through the share link. A colleague compares it with the SHA-256 fingerprint in the browser's certificate viewer (padlock, certificate details) or with the downloaded certificate file before installing it. The login page also shows a fingerprint, but a wrong server controls that page and `/cert.pem`, so that value is a convenience only and proves nothing. Pinning protects only agents (next round).
 
 ## Keys
 
@@ -223,7 +223,7 @@ It protects:
 - The plan frame loads nothing from outside. Its page sets a strict content policy: no network source, no script from another host.
 - Comments and the agent's side are separate. A comment approves nothing and passes no guard. The agent's normal guards stay active.
 - The certificate cannot sign other certificates. A stolen key cannot impersonate other sites.
-- A wrong server gets no PIN from a colleague who checks the fingerprint.
+- A colleague who compares the fingerprint from another channel (not the login page) with the certificate viewer or the downloaded file knows the certificate is the owner's. The login page value proves nothing, because a wrong server controls that page. Pinning protects only agents (next round).
 - The PIN is six digits. After 20 wrong tries the login locks.
 
 Accepted gaps, which you accept when you share:

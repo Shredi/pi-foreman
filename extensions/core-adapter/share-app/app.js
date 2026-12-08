@@ -39,21 +39,21 @@
     try {
       var j = JSON.parse(localStorage.getItem(KEY) || "null");
       return j && typeof j.token === "string" && typeof j.frame === "string" ? j : null;
-    } catch (e) {
+    } catch {
       return null;
     }
   }
   function saveStore(o) {
     try {
       localStorage.setItem(KEY, JSON.stringify(o));
-    } catch (e) {
+    } catch {
       // storage refused: the login lasts until the page is closed
     }
   }
   function dropStore() {
     try {
       localStorage.removeItem(KEY);
-    } catch (e) {
+    } catch {
       // nothing stored
     }
   }
@@ -82,7 +82,7 @@
         var j = null;
         try {
           j = t ? JSON.parse(t) : null;
-        } catch (e) {
+        } catch {
           j = null;
         }
         return { status: r.status, json: j };
@@ -127,7 +127,7 @@
     try {
       var j = JSON.parse(localStorage.getItem(KEY) || "null");
       if (j && typeof j.name === "string") saved = j.name;
-    } catch (e) {
+    } catch {
       saved = "";
     }
     clear(root);
@@ -155,7 +155,7 @@
     row.appendChild(go);
     var err = el("p", "error", message || "");
     var cert = el("p", "note");
-    cert.appendChild(document.createTextNode("This server uses its own certificate. Compare its SHA-256 fingerprint with the one the owner gave you: "));
+    cert.appendChild(document.createTextNode("This server uses its own certificate. The owner tells you its SHA-256 fingerprint through another channel; compare that with your browser's certificate details or the downloaded file. This value is a convenience only: "));
     var fp = el("code", "", "calculating...");
     cert.appendChild(fp);
     cert.appendChild(document.createTextNode(" "));
@@ -401,7 +401,7 @@
   function commentNode(c) {
     var box = el("div", "comment" + (c.state === "answered" && typeof c.outcome === "string" ? " " + c.outcome : ""));
     var who = typeof c.name === "string" ? c.name : "";
-    if (c.kind === "agent" && typeof c.agent === "string" && c.agent) who += " (agent " + c.agent + ")";
+    if (c.kind === "agent" && typeof c.agent === "string" && c.agent) who = c.agent + " (agent of " + who + ")";
     box.appendChild(el("div", "who", who));
     if (c.anchor && typeof c.anchor.quote === "string") box.appendChild(el("div", "quote", short(c.anchor.quote, 160)));
     box.appendChild(el("div", "body", c.text));
