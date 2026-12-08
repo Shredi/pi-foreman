@@ -78,7 +78,7 @@ class TestTrivialPath(ReplayCase):
         pi.close()
         advice = [t for n, _, t in tool_results(recs) if n == "foreman_triage"]
         self.assertEqual(len(advice), 1, advice)
-        for rule in ("a version or hash bump is trivial", "security hardening inside one component is standard, not heavy", "skip the explorer when your builder brief lists the files and symbols"):
+        for rule in ("a version or hash bump is trivial when CI is green on the commit it bumps", "security hardening inside one component is standard, not heavy", "skip the explorer when your builder brief lists the files and symbols"):
             self.assertIn(rule, advice[0])
         self.assertIn("1.0.1", (rig.project / "version.py").read_text("utf-8"))
         self.assertEqual(gate_messages(recs + done), [])

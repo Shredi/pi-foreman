@@ -41,7 +41,7 @@ export function foremanTriage(c: CeremonyState, tier: Tier, reason: string): { s
 }
 
 /** Tier rules appended to every `foreman_triage` answer (instructions/foreman.md Triage states the same). */
-export const TRIAGE_RULES = "Tier rules: a version or hash bump is trivial; security hardening inside one component is standard, not heavy; at standard you may skip the explorer when your builder brief lists the files and symbols itself.";
+export const TRIAGE_RULES = "Tier rules: a version or hash bump is trivial when CI is green on the commit it bumps (judge that from the CI result you see); security hardening inside one component is standard, not heavy; at standard you may skip the explorer when your builder brief lists the files and symbols itself.";
 
 /** What the foreman may do next at this tier (the tool's answer). */
 export function triageAdvice(tier: Tier): string {
