@@ -21,8 +21,8 @@ const built = async (a: Rig, cwd?: string) => {
 
 test("a PASS in one of three checkouts starts a new refusal count; the open third checkout is not 'ceremony incomplete' after those refusals", async (t) => {
   const { a, w } = await setup(t);
-  const b = worktree(w, "wtb");
-  const c = worktree(w, "wtc");
+  const b = worktree(w, "wtb", true);
+  const c = worktree(w, "wtc", true);
   w.state.answer = "allow once";
   await built(a);
   await built(a, b);

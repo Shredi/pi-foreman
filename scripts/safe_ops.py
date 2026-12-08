@@ -748,12 +748,14 @@ def workflow_has_git(root):
     return None
 
 
-def check_worktree(cwd, raw, cfg, verified_merged=False, top_level=(), archive_workflow=False, copied=None):
+def check_worktree(cwd, raw, cfg, verified_merged=False, top_level=(), archive_workflow=False, copied=None, contain_refs=()):
     """Every worktree_remove precondition for `raw` (relative to `cwd`); raises Precondition.
 
     `cfg` is an ops_config() result. Returns {target, main_dir, branch, head} for remove_worktree.
     `verified_merged`: the caller verified (host PR MERGED, head ref and tip equal) that HEAD is merged, so
     `not_merged` does not apply (a squash merge leaves the tip outside the base); every other check stays.
+    `contain_refs`: remote-tracking refs the adapter names (upstreams of reviewed session checkouts, branches the session pushed); HEAD
+    inside one of them also counts as merged. A ref that is not `refs/remotes/*` or does not resolve is ignored.
     `top_level`: names of ignored paths that count as disposable only at the worktree's top level (not as any component).
     `archive_workflow`: the caller archives `.workflow/` (op_worktree_remove, the reaper): the exemption then holds only for an
     exact-case, untracked `.workflow` (see workflow_archivable); default False keeps the base behaviour.
@@ -849,6 +851,14 @@ def check_worktree(cwd, raw, cfg, verified_merged=False, top_level=(), archive_w
         code, up, _ = git(["rev-parse", "--verify", "--quiet", "--symbolic-full-name", branch + "@{upstream}"], main_dir)
         if code == 0 and up.strip():
             merged = git(["merge-base", "--is-ancestor", head, up.strip()], main_dir)[0] == 0
+    for ref in contain_refs:
+        if merged:
+            break
+        if not isinstance(ref, str) or not ref.startswith("refs/remotes/"):
+            continue
+        if git(["rev-parse", "--verify", "--quiet", ref + "^{commit}"], main_dir)[0] != 0:
+            continue
+        merged = git(["merge-base", "--is-ancestor", head, ref], main_dir)[0] == 0
     if not merged and not verified_merged:
         raise Precondition("not_merged", "HEAD is neither merged into %s nor contained in its pushed upstream" % base_ref)
 
@@ -1098,16 +1108,21 @@ def op_worktree_remove(req):
     """Top-level `verifiedMerged` (the PR host's sha, set by the adapter only; never read from args) and `verifiedBranch`
     give the close path's fact: refused for the default branch, a moved tip or HEAD, or another branch.
     Top-level `workflowArchive` (adapter only, never from args) is an absolute folder: a top-level `.workflow/` is
-    copied there after all other checks pass and removed with the worktree only when the copy is complete."""
+    copied there after all other checks pass and removed with the worktree only when the copy is complete.
+    Top-level `containRefs` (adapter only, never from args): `refs/remotes/*` names HEAD may be contained in instead of the base."""
     args = req.get("args") if isinstance(req.get("args"), dict) else {}
     cfg = ops_config(req.get("config"))
     archive = req.get("workflowArchive")
     if archive is not None and (not isinstance(archive, str) or not archive):
         raise Precondition("bad_request", "workflowArchive must be a folder path")
     top = (".workflow",) if archive else ()
+    refs = req.get("containRefs")
+    if refs is not None and not (isinstance(refs, list) and all(isinstance(r, str) for r in refs)):
+        raise Precondition("bad_request", "containRefs must be a list of ref names")
+    refs = tuple(refs or ())
     sha = req.get("verifiedMerged")
     if not sha:
-        chk = check_worktree(req.get("cwd"), args.get("path"), cfg, top_level=top, archive_workflow=bool(archive))
+        chk = check_worktree(req.get("cwd"), args.get("path"), cfg, top_level=top, archive_workflow=bool(archive), contain_refs=refs)
         done = archive_before_remove(chk, archive) if archive else None
         result = remove_worktree(chk)
     else:
