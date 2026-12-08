@@ -960,7 +960,7 @@ function programRecord(word, cwd, env, top, hasRecord) {
   };
   const realRel = rel(real);
   const inside = realRel !== real;
-  const tracked = inside && spawnSync("git", ["--no-optional-locks", "ls-files", "-z", "--", realRel], { cwd: top, encoding: "utf8", timeout: 10_000, windowsHide: true, env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" } }).stdout.length > 0;
+  const tracked = inside && spawnSync("git", ["--no-optional-locks", "--literal-pathspecs", "ls-files", "-z", "--", realRel], { cwd: top, encoding: "utf8", timeout: 10_000, windowsHide: true, env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" } }).stdout.length > 0;
   if (tracked || (hasRecord && realRel.startsWith("node_modules/"))) return [rel(hit), realRel];
   const st = fs.statSync(real);
   return [rel(hit), realRel, st.size, Math.floor(st.mtimeMs)];

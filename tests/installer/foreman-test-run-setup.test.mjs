@@ -449,3 +449,14 @@ test("resolveProgram win32: cwd before PATH, .com before .exe, the exe next to a
   assert.equal(r("sub/cargo.exe", c2, { PATH: "" }), path.join(c2, "sub", "cargo.exe"));
   assert.equal(r("cargo", c2, { PATH: "" }), undefined);
 });
+
+test("reuse miss: an ignored program named like a glob (t[ab]) next to a tracked ta still counts by size and date", () => {
+  const dir = tmp();
+  const a = mkRepo({ ".gitignore": "t\\[ab\\]\n", ta: "tracked\n" });
+  const prog = path.join(a, "t[ab]");
+  fake(prog, { copy: true });
+  const argv = exec("./t[ab]", "-e", CODE);
+  ran(wrap(dir, a, argv));
+  fs.utimesSync(prog, new Date(Date.now() - 3_600_000), new Date(Date.now() - 3_600_000));
+  ran(wrap(dir, a, argv));
+});
