@@ -70,8 +70,8 @@ test("stopOwnedRuns returns the wrapper's JSON answer; exit 1 with a valid line 
 test("stopOwnedRuns sends --generic --stop-owner <tag> --since <ms> --json", async () => {
   const dir = tmp();
   const out = path.join(dir, "args.json");
-  const script = fakeScript(dir, `fs.writeFileSync(${JSON.stringify(out)}, JSON.stringify(args)); console.log('{"stopped":[],"still":[],"before":[]}');`);
-  await stopOwnedRuns("launch:A", { script, cwd: dir, since: 1234 });
+  const script = fakeScript(dir, `fs.writeFileSync(process.env.ARGS_OUT, JSON.stringify(args)); console.log('{"stopped":[],"still":[],"before":[]}');`);
+  await stopOwnedRuns("launch:A", { script, cwd: dir, since: 1234, env: { ...process.env, ARGS_OUT: out } });
   assert.deepEqual(JSON.parse(fs.readFileSync(out, "utf8")), ["--generic", "--stop-owner", "launch:A", "--since", "1234", "--json"]);
 });
 
@@ -100,9 +100,9 @@ test("stopOwnedRuns ends with an error at the time limit", async () => {
 test("stopOwnedRunsDetached returns at once and the call goes on in the background", async () => {
   const dir = tmp();
   const marker = path.join(dir, "ran");
-  const script = fakeScript(dir, `setTimeout(() => fs.writeFileSync(${JSON.stringify(marker)}, args.join(" ")), 700);`);
+  const script = fakeScript(dir, `setTimeout(() => fs.writeFileSync(process.env.MARKER, args.join(" ")), 700);`);
   const t0 = Date.now();
-  stopOwnedRunsDetached("launch:Z", { script, cwd: dir });
+  stopOwnedRunsDetached("launch:Z", { script, cwd: dir, env: { ...process.env, MARKER: marker } });
   assert.ok(Date.now() - t0 < 500, "returned without waiting");
   assert.ok(!fs.existsSync(marker));
   const end = Date.now() + 10_000;

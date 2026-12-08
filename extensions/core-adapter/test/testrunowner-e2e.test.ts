@@ -57,7 +57,7 @@ test("stopOwnedRuns stops a real queued detached run of its owner and returns it
   const holderDone = out(holder);
   await until(() => fs.existsSync(path.join(dir, "test-lock")));
   const detach = async (owner: string, tag: string): Promise<string> => {
-    const r = await out(spawn(process.execPath, [script, "--detach", "--exec", "--", process.execPath, "-e", `0; // ${tag}`], { cwd, env: wrapperEnv(dir, { FOREMAN_TEST_OWNER: owner }), stdio: ["ignore", "pipe", "pipe"] }));
+    const r = await out(spawn(process.execPath, [script, "--detach", "--exec", "--", process.execPath, "-e", "0", tag], { cwd, env: wrapperEnv(dir, { FOREMAN_TEST_OWNER: owner }), stdio: ["ignore", "pipe", "pipe"] }));
     assert.equal(r.code, 0, r.out);
     return /run ([a-z0-9-]+) detached/.exec(r.out)![1]!;
   };
