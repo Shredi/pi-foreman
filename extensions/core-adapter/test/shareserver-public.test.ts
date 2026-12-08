@@ -371,7 +371,7 @@ test("the shell page and /cert.pem are public; the shell carries the D14 headers
     { "Content-Security-Policy": SHELL_CSP, "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store", "Content-Type": "text/html; charset=utf-8", "Content-Length": undefined },
   );
   assert.equal(r.body, fs.readFileSync(path.join(import.meta.dirname, "..", "share-app", "index.html"), "utf8"));
-  assert.equal((await rig.pub("GET", `/s/${id}/app.js`)).status, 404);
+  assert.equal((await rig.pub("GET", `/s/${id}/other.js`)).status, 404);
   assert.equal((await rig.pub("GET", `/s/${id}/../index.html`)).status, 404);
   assert.equal((await rig.pub("POST", `/s/${id}/`)).status, 404);
   const c = await rig.pub("GET", "/cert.pem");
