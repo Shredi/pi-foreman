@@ -471,7 +471,7 @@ export class ShareSession {
       return;
     }
     // a share the new server does not hold gets only the "gone" text
-    const { result: resumed } = await this.resumeNow();
+    const resumed = await this.resumeNow();
     if (g !== this.gen) return;
     // the server proved itself by health: a changed identity is announced even when the status call got no answer
     if (resumed !== "gone") this.confirmAlive();
@@ -487,20 +487,18 @@ export class ShareSession {
     }
   }
 
-  /** Asks the server for this session's open share and takes it over; sends the plan text again. `id` is the identity change (identityChange) seen with the answer; the caller announces it. */
-  private async resumeNow(): Promise<{ result: "resumed" | "gone" | "unanswered"; id: string | null }> {
+  /** Asks the server for this session's open share and takes it over; sends the plan text again. The caller reads the identity change (identityChange) after this returns. */
+  private async resumeNow(): Promise<"resumed" | "gone" | "unanswered"> {
     const g = this.gen;
     const a = await this.call("status", { sessionId: this.deps.sessionId });
-    if (g !== this.gen) return { result: "unanswered", id: null };
+    if (g !== this.gen) return "unanswered";
     const r = this.readStatus(a);
-    if (r === "unanswered") return { result: r, id: null };
-    const id = this.identityChange();
-    if (r === "gone") return { result: r, id };
+    if (r === "unanswered" || r === "gone") return r;
     this.adopt(r.share, null);
     await this.syncPlan(true);
-    if (g !== this.gen) return { result: "unanswered", id: null };
+    if (g !== this.gen) return "unanswered";
     this.startPolling();
-    return { result: "resumed", id };
+    return "resumed";
   }
 
   /**
@@ -517,12 +515,14 @@ export class ShareSession {
     this.busy = true;
     try {
       const g = this.gen;
+      // a pending resume exists only for a share this session recorded in its state folder
+      const recorded = this.deps.io.openShare(this.deps.sessionId);
       const rec = this.deps.io.readServer();
       // first adoption: the identity this session knew before any spawn of its own; a spawn shows up only as a change
       this.seen = rec ? `${rec.pid}:${rec.startedAt}` : null;
       if (!rec || !(await this.deps.io.health(rec))) {
         if (g !== this.gen) return;
-        if (!this.deps.io.openShare(this.deps.sessionId)) return;
+        if (!recorded) return;
         // no server ran: the one this session starts is a new process, a change from "none"
         if (!rec) this.seen = NO_SERVER;
         const server = await this.ensureServer();
@@ -532,19 +532,21 @@ export class ShareSession {
           return;
         }
       }
-      await this.finishResume(g);
+      await this.finishResume(g, recorded);
     } finally {
       this.busy = false;
     }
   }
 
   /** The outcome of a resume; `unanswered` keeps a resume pending that the next poll tick retries (no "gone" without an explicit `share: null`). */
-  private async finishResume(g: number): Promise<void> {
-    const wasPending = this.resumeRetry !== null;
-    const { result: resumed, id } = await this.resumeNow();
+  private async finishResume(g: number, recorded: boolean): Promise<void> {
+    const wasPending = recorded && this.resumeRetry !== null;
+    const resumed = await this.resumeNow();
     if (g !== this.gen) return;
+    // read after the await, announced with no await between: one restart is announced once
+    const id = resumed === "unanswered" ? null : this.identityChange();
     if (resumed === "unanswered") {
-      if (!this.resumeRetry) {
+      if (recorded && !this.resumeRetry) {
         this.resumeRetry = { left: RESUME_RETRIES };
         this.startPolling();
       }
@@ -559,7 +561,7 @@ export class ShareSession {
       if (wasPending) {
         if (id !== null) this.announce(id, "pi-foreman: the plan share is gone after the server restart.");
         else this.notify("pi-foreman: the plan share has ended.", "info");
-      } else if (id !== null) this.announce(id, "pi-foreman: your plan share could not be resumed after the server restart. Reopen it with the foreman (foreman_share, action open).");
+      } else if (recorded && id !== null) this.announce(id, "pi-foreman: your plan share could not be resumed after the server restart. Reopen it with the foreman (foreman_share, action open).");
     }
   }
 
@@ -576,7 +578,7 @@ export class ShareSession {
         this.stopPolling();
         return;
       }
-      await this.finishResume(g);
+      await this.finishResume(g, true);
     } catch {
       // a failed tick is retried
     } finally {

@@ -735,3 +735,105 @@ test("part 3: a pending resume that later gets an explicit `share: null` tells t
   assert.equal(st.stopped, 1);
   for (const n of st.notes) assert.ok(!/111111|abcdefghijklmnopqrstuvwxyz/.test(n));
 });
+
+// Pending resume only for a recorded share; one restart is announced once (pre-PR review of e7c19221).
+type Ans = { status: number; json: Record<string, unknown> } | null;
+
+function pWorld(t: { after(fn: () => void): void }) {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "sharesession-pending-")));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const showDir = path.join(root, "show", "sid");
+  fs.mkdirSync(path.join(showDir, "pages"), { recursive: true });
+  fs.writeFileSync(path.join(showDir, "pages", "plan.html"), "<html><body><h1>My plan</h1></body></html>");
+  fs.writeFileSync(path.join(showDir, "pages", "pages.json"), JSON.stringify({ v: 1, pages: [{ id: "plan", kind: "plan", title: "My plan", state: "draft", version: 1, at: "2026-01-01T00:00:00Z", file: "plan.html" }], events: [] }));
+  fs.writeFileSync(path.join(root, "plan-x.md"), "# My plan\n");
+  const share = { shareId: "abcdefghijklmnopqrstuvwxyz", pin: "111111", expiresAt: NOW + 8 * 3_600_000, fingerprint256: "AA", url: "https://h/s/x/", commentsOpen: true, locked: false, comments: 0 };
+  const st = {
+    rec: { v: 1 as const, pid: 1, controlPort: 1234, controlKey: "k", publicPort: 47318, version: "1", startedAt: 1 },
+    openShareRecord: false,
+    status: (): Ans | Promise<Ans> => ({ status: 200, json: { ok: true, share } }),
+    planGate: null as null | Promise<void>,
+    planCalls: 0,
+    timers: [] as (() => void)[],
+    notes: [] as string[],
+  };
+  const io: ShareIo = {
+    now: () => NOW,
+    readServer: () => st.rec,
+    openShare: () => st.openShareRecord,
+    health: async () => ({ pid: st.rec.pid, version: "1", controlPort: 1234 }),
+    control: async (_r, cmd) => {
+      if (cmd === "status") return st.status();
+      if (cmd === "plan") {
+        st.planCalls += 1;
+        await st.planGate;
+      }
+      if (cmd === "pending") return { status: 200, json: { ok: true, seq: 0, comments: [] } };
+      return { status: 200, json: { ok: true } };
+    },
+    spawn: () => undefined,
+    readCert: () => null,
+    hostname: () => "h",
+    sleep: () => Promise.resolve(),
+  };
+  const ctx = { hasUI: true, ui: { notify: (text: string) => void st.notes.push(text), confirm: async () => true }, isIdle: () => true };
+  const s = new ShareSession({
+    io,
+    isChild: false,
+    sessionId: "sid",
+    showDir: () => showDir,
+    planSource: () => path.join(root, "plan-x.md"),
+    config: async () => ({ pages: { share: { port: 47318, host: "h" } } }),
+    send: () => undefined,
+    every: (_ms, fn) => (st.timers.push(fn), () => undefined),
+    spawnWait: { tries: 3, pauseMs: 0 },
+  });
+  return { s, st, ctx: ctx as never };
+}
+
+
+test("pending P1: a session without a share whose start-up status got no answer is not told later that 'the plan share has ended'", async (t) => {
+  const { s, st, ctx } = pWorld(t);
+  st.status = () => ({ status: 500, json: { ok: false, error: "busy" } }); // one transient error answer at start
+  await s.resume(ctx);
+  assert.equal(s.isOpen, false);
+  st.status = () => ({ status: 200, json: { ok: true, share: null } }); // this session never had a share
+  st.timers[0]?.();
+  await tick();
+  await tick();
+  assert.deepEqual(st.notes, [], "no share existed, so nothing ended");
+});
+
+test("pending P1b: same, while another session restarts the server: no 'gone after the server restart' notice", async (t) => {
+  const { s, st, ctx } = pWorld(t);
+  st.status = () => null;
+  await s.resume(ctx);
+  st.rec = { ...st.rec, pid: 2, startedAt: 2 };
+  st.status = () => ({ status: 200, json: { ok: true, share: null } });
+  st.timers[0]?.();
+  await tick();
+  await tick();
+  assert.deepEqual(st.notes, [], "no share existed, so nothing is gone");
+});
+
+test("pending P2: a restart found by a pending resume is announced once even when the owner asks for the status while the plan text is sent", async (t) => {
+  const { s, st, ctx } = pWorld(t);
+  st.openShareRecord = true;
+  st.status = () => null;
+  await s.resume(ctx);
+  assert.equal(s.isOpen, false);
+  st.rec = { ...st.rec, pid: 2, startedAt: 2 }; // another session restarted the server
+  st.status = () => ({ status: 200, json: { ok: true, share: { shareId: "abcdefghijklmnopqrstuvwxyz", pin: "111111", expiresAt: NOW + 3_600_000, url: "https://h/s/x/" } } });
+  let release: () => void = () => undefined;
+  st.planGate = new Promise<void>((r) => (release = r));
+  st.timers[0]();
+  await tick();
+  await tick();
+  assert.equal(st.planCalls, 1, "the resume waits on the plan text");
+  assert.equal((await s.run({ action: "status" }, ctx)).details.ok, true);
+  release();
+  await tick();
+  await tick();
+  const restarted = st.notes.filter((n) => /was restarted/.test(n));
+  assert.equal(restarted.length, 1, JSON.stringify(st.notes));
+});
