@@ -39,6 +39,7 @@ export interface CheckEntry {
   conclusion?: string | null;
   url?: string | null;
   startedAt?: string | null;
+  cancelled?: string | null;
 }
 export interface ChecksAnswer {
   pending: CheckEntry[];
@@ -79,6 +80,12 @@ export interface Run {
   expected?: true;
   /** The GitHub Actions workflow run id of the check (pr_ops.py `_workflow_run_id`); absent: a status context, another app's check or an unreadable value. */
   workflowRunId?: string;
+  /** A run GitHub or GitLab marked cancelled (pr_ops.py `cancel_kind`): "before start" when it never started, else "yes". Absent: any other run. */
+  cancelled?: "before start" | "yes";
+}
+/** The cancelled mark of a host row: the two exact strings, anything else is absent. */
+export function cancelledOf(v: unknown): "before start" | "yes" | undefined {
+  return v === "before start" || v === "yes" ? v : undefined;
 }
 /**
  * The expected-set facts of one head (the tracker computes them after the source merge, `expectStep`); stored only while they veto. `missing`: expected check names with no run
@@ -468,7 +475,7 @@ export interface Delta {
   base: string;
   mergeable: string;
   counts: Counts | null;
-  failed: { name: string; url: string; source?: string }[];
+  failed: { name: string; url: string; source?: string; cancelled?: "before start" | "yes" }[];
   missing: string[];
   /** The required checks with no run (host text, data lines only): the merge-time ones of a pass, or the ones the fallback line waits on. */
   waiting?: string[];
@@ -548,7 +555,7 @@ export function prDelta(prev: WatchState, snap: WatchSnapshot, child: boolean, r
   const d: Delta = { events, head: snap.head, base: snap.base, mergeable: snap.mergeable, counts, failed: [], missing: [], newComments: [], moreComments: 0 };
   const wakeOf = (kind: WakeKind, source: string, extra: Partial<WakeEvent> = {}): boolean => wakes(rules, { kind, source, repo, ...extra });
   const gating = gatingOf(snap.runs);
-  const asked = (r: Run): { name: string; url: string; source?: string } => ({ name: r.name, url: r.url, ...(r.source ? { source: r.source } : {}) });
+  const asked = (r: Run): Delta["failed"][number] => ({ name: r.name, url: r.url, ...(r.source ? { source: r.source } : {}), ...(r.cancelled ? { cancelled: r.cancelled } : {}) });
 
   // one check_failed event per fresh failed phase-1 run, before any folding; a gate run's failure is its own event (gate_failed), a not-counted run's none
   const fresh = snap.runs.filter((r) => r.bucket === "failed" && !st.failedIds.includes(rid(r)));
@@ -605,7 +612,7 @@ export function prDelta(prev: WatchState, snap: WatchSnapshot, child: boolean, r
   const rerun = ciFired && s.result === "fail" ? rerunCandidates(snap, st.rerunIds) : [];
   const folded = ciFired && ciWakes && s.result === "fail";
   if (freshWake.length > 0 && !folded) {
-    events.push("check failed");
+    events.push(freshWake.every((r) => r.cancelled) ? "check cancelled" : "check failed");
     d.failed = freshWake.map(asked);
   }
   // the gate (phase 2): its failures are their own event, its result is reported once per head and result, its state rides along while it waits or runs
@@ -768,7 +775,10 @@ export function prMessage(number: number, d: Delta): { customType: string; conte
   if (d.gate) lines.push(`- gate ${d.gate.state}${d.gate.waiting?.length ? ` ${d.gate.waiting.slice(0, 5).map((n) => oneLine(n, 120)).join(", ")}` : ""}`);
   for (const f of (d.gateFailed ?? []).slice(0, 10)) lines.push(`- gate failed ${f.source ? `[${oneLine(f.source, 40)}] ` : ""}${oneLine(f.name, 120)} ${oneLine(f.url, 200)}`.trimEnd());
   if (d.blocked) lines.push("- merge state blocked (gate or reviews still to come)");
-  for (const f of d.failed.slice(0, 10)) lines.push(`- failed ${f.source ? `[${oneLine(f.source, 40)}] ` : ""}${oneLine(f.name, 120)} ${oneLine(f.url, 200)}`.trimEnd());
+  for (const f of d.failed.slice(0, 10)) {
+    const label = f.cancelled ? (f.cancelled === "before start" ? "- cancelled before start" : "- cancelled") : "- failed";
+    lines.push(`${label} ${f.source ? `[${oneLine(f.source, 40)}] ` : ""}${oneLine(f.name, 120)} ${oneLine(f.url, 200)}`.trimEnd());
+  }
   for (const m of d.missing.slice(0, 10)) lines.push(`- missing ${oneLine(m, 120)}`);
   if (d.rerun?.length) lines.push(`CI: cancelled jobs rerun once (run ${d.rerun.slice(0, RERUN_MAX).map((i) => oneLine(i, 20)).join(", ")})`);
   for (const m of (d.unreported ?? []).slice(0, 10)) lines.push(`- not reported ${oneLine(m, 120)}`);
@@ -826,7 +836,7 @@ const bucketOf = (v: unknown): Bucket => (v === "pending" || v === "failed" || v
 
 /** A pr_batch (watch) answer for one PR as a snapshot without comments. */
 function fromBatch(p: Record<string, unknown>): Omit<WatchSnapshot, "comments"> {
-  const runs = list<Record<string, unknown>>(p.runs).map((r): Run => ({ id: text(r.id), name: text(r.name), bucket: bucketOf(r.bucket), url: text(r.url), ...(r.expected === true ? { expected: true as const } : {}), ...(typeof r.workflowRunId === "string" && /^[0-9]{1,20}$/.test(r.workflowRunId) ? { workflowRunId: r.workflowRunId } : {}) }));
+  const runs = list<Record<string, unknown>>(p.runs).map((r): Run => ({ id: text(r.id), name: text(r.name), bucket: bucketOf(r.bucket), url: text(r.url), ...(r.expected === true ? { expected: true as const } : {}), ...(cancelledOf(r.cancelled) ? { cancelled: cancelledOf(r.cancelled) } : {}), ...(typeof r.workflowRunId === "string" && /^[0-9]{1,20}$/.test(r.workflowRunId) ? { workflowRunId: r.workflowRunId } : {}) }));
   const state = p.state === "merged" || p.state === "closed" ? p.state : "open";
   const required = Array.isArray(p.required) ? (p.required as unknown[]).filter((n): n is string => typeof n === "string") : p.required === null ? null : undefined;
   const mergeState = text(p.mergeState);
@@ -901,7 +911,7 @@ async function pollOne(run: RunOp, key: PrKey, seen: { updatedAt: string }): Pro
     const ch = await run("pr_checks", { number: key.n });
     if (ch.kind !== "ran") return gone(ch) ? { gone: true } : { error: ch.message };
     for (const b of ["failed", "pending", "passed"] as const)
-      for (const e of list<CheckEntry>(ch.result[b])) runs.push({ id: `${text(e.name)}@${text(e.startedAt)}`, name: text(e.name), bucket: b, url: text(e.url) });
+      for (const e of list<CheckEntry>(ch.result[b])) runs.push({ id: `${text(e.name)}@${text(e.startedAt)}`, name: text(e.name), bucket: b, url: text(e.url), ...(cancelledOf(e.cancelled) ? { cancelled: cancelledOf(e.cancelled) } : {}) });
     // a failed run keeps its place; a repeated name with the same startedAt is one run
     runs = runs.filter((r, i) => runs.findIndex((x) => x.id === r.id) === i);
   }
@@ -1531,6 +1541,11 @@ export class PrWatches {
       w.state = { ...w.state, reviewedHead: un, unreviewedHead: "" };
       this.persist();
       this.deps.changed?.();
+      // the alert for the head the watch last saw is outdated now: one correction, sent here so no later return path of `settle` loses it
+      if (un === w.state.head) {
+        const d: Delta = { events: [`head ${un.slice(0, 7)} reviewed now`], head: un, base: "", mergeable: w.state.mergeable, counts: null, failed: [], missing: [], newComments: [], moreComments: 0 };
+        this.deps.send(prMessage(w.key.n, d), this.idle());
+      }
     }
     // `down` is a fact about the tracker, the same for every watch: the notice goes out on the up -> down transition only
     if (r.kind === "down") {

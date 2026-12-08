@@ -93,6 +93,10 @@ class NewestRunTest(unittest.TestCase):
         self.assertIn("completedAt", pr_ops._pr_query(1, watch=True, runs=False))
         self.assertIn("workflow { name }", pr_ops._pr_query(1, watch=True, runs=True, merged=[0]).split("merged:")[1])
 
+    def test_merged_query_asks_for_the_author_type(self):
+        q = pr_ops._pr_query(1, watch=True, runs=True, merged=[0]).split("merged:")[1]
+        self.assertIn("author { __typename login }", q)
+
     def test_push_failure_and_later_pull_request_success_stay_two(self):
         def run(event, concl, started):
             nd = ck("j", concl, started, wf="W")

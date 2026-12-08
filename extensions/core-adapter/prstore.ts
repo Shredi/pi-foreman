@@ -11,7 +11,7 @@ import { isTrackedKey, resolveGithubHosts, validNumber, validRepo } from "./prho
 import type { GithubHosts, PrKey } from "./prhost.ts";
 import { dropLock, takeLock, writeAtomic } from "./statefile.ts";
 import type { GateInfo } from "./prphases.ts";
-import { threadsOf } from "./prwatch.ts";
+import { cancelledOf, threadsOf } from "./prwatch.ts";
 import type { Bucket, CommentEntry, ExpectFacts, ExpectState, Mergeable, Run, SourceStatus, StoreRead, WatchSnapshot } from "./prwatch.ts";
 import { strRaw } from "./strof.ts";
 
@@ -241,6 +241,8 @@ export function parseSnap(v: unknown): StoredSnap | null {
     if (r.noAnswer === true) run.noAnswer = true;
     if (r.expected === true) run.expected = true;
     if (typeof r.workflowRunId === "string" && /^[0-9]{1,20}$/.test(r.workflowRunId)) run.workflowRunId = r.workflowRunId;
+    const cancelled = cancelledOf(r.cancelled);
+    if (cancelled) run.cancelled = cancelled;
     runs.push(run);
   }
   const ex = isObj(v.expect) && Array.isArray(v.expect.missing) ? v.expect : null;

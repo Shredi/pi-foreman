@@ -193,3 +193,47 @@ test("reviewStep and reviewFact: reviewed, drifted, no record", () => {
   assert.equal(reviewFact(B, new Set([A]), ""), "no review record");
   assert.equal(reviewFact("", new Set([A]), A), "");
 });
+
+const nowReviewed = (sent: string[]): string[] => sent.filter((c) => c.includes("reviewed now"));
+
+test("a PASS for the alerted head: exactly one `head <sha7> reviewed now` on the next tick, nothing after", async () => {
+  const h = harness([A]);
+  h.w.start(K, snap(A), 1);
+  h.entry(B, 2);
+  await h.tick();
+  assert.equal(drifts(h.sent).length, 1);
+  h.passes.push(B);
+  h.entry(B, 3);
+  await h.tick();
+  assert.equal(nowReviewed(h.sent).length, 1);
+  assert.match(nowReviewed(h.sent)[0], new RegExp(`^pi-foreman-pr: PR #7 head ${B.slice(0, 7)} reviewed now `));
+  h.entry(B, 4);
+  await h.tick();
+  await h.tick();
+  assert.equal(nowReviewed(h.sent).length, 1);
+});
+
+test("the correction is also sent on a tick with no newer store data", async () => {
+  const h = harness([A]);
+  h.w.start(K, snap(A), 1);
+  h.entry(B, 2);
+  await h.tick();
+  h.passes.push(B);
+  await h.tick(); // same okAt: the tick returns early on the store
+  assert.equal(nowReviewed(h.sent).length, 1);
+  await h.tick();
+  assert.equal(nowReviewed(h.sent).length, 1);
+});
+
+test("the head moved on before the PASS: no correction for the old head", async () => {
+  const h = harness([A]);
+  h.w.start(K, snap(A), 1);
+  h.entry(B, 2);
+  await h.tick();
+  h.entry(C, 3);
+  await h.tick();
+  h.passes.push(B);
+  h.entry(C, 4);
+  await h.tick();
+  assert.equal(nowReviewed(h.sent).length, 0);
+});
