@@ -85,7 +85,7 @@ export function foremanTriage(c: CeremonyState, tier: Tier, reason: string, f: T
 }
 
 /** Tier rules appended to every `foreman_triage` answer (instructions/foreman.md Triage states the same). */
-export const TRIAGE_RULES = "Tier rules: you judge how hard the task is and may change the tier at any time (after the explorer, after your plan): a rename across many files can be trivial, a version or hash bump is trivial; security hardening inside one component is standard, not heavy; at standard you may skip the explorer when your builder brief lists the files and symbols itself. Lowering needs `risk` (the risk kinds, [] for none); guard, permission, security, parser and concurrency keep at least standard, format, migration and delete keep heavy.";
+export const TRIAGE_RULES = "Tier rules: you judge how hard the task is and may change the tier at any time (after the explorer, after your plan): a rename across many files can be trivial, a version or hash bump is trivial when CI is green on the commit it bumps (judge that from the CI result you see); security hardening inside one component is standard, not heavy; at standard you may skip the explorer when your builder brief lists the files and symbols itself. Lowering needs `risk` (the risk kinds, [] for none); guard, permission, security, parser and concurrency keep at least standard, format, migration and delete keep heavy.";
 
 /** What the foreman may do next at this tier (the tool's answer). */
 export function triageAdvice(tier: Tier): string {
