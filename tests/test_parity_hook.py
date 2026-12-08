@@ -2,6 +2,7 @@
 import json
 import os
 import re
+import statistics
 import time
 import subprocess
 import sys
@@ -342,15 +343,18 @@ class EscapedSecretMasking(Base):
         m = self.masker()
         units = ['"k\\"x": "v\\\\" , "\n', 'export DB_PASSWORD="zeb\\"ra7" ' + 'x' * 20 + "\n", '{"command": "curl -u \\"bob:p\\\\\\"q\\" ' + 'password=hunter%d ' + '"}\n', "Authorization: Bearer abcdefghijklmnop1234 \\u0041 tok_%d\n"]
         for unit in units:
-            def t(n, unit=unit):
+            def t(n, unit=unit):  # (wall, cpu) seconds
                 s = "".join(unit.replace("%d", str(i)) for i in range(max(1, n // len(unit))))
-                t0 = time.perf_counter()
+                t0, c0 = time.perf_counter(), time.process_time()
                 m.data(s.encode())
-                return time.perf_counter() - t0
+                return time.perf_counter() - t0, time.process_time() - c0
             t(2000)
-            small, big = min(t(64 * 1024) for _ in range(5)), min(t(256 * 1024) for _ in range(5))
-            self.assertLess(big / max(small, 0.02), 6, unit)
-            self.assertLess(big, 1.0, unit)
+            # Small and big samples alternate, so a load burst hits both alike. The ratio is judged on CPU time (a preempted sample
+            # does not count) as the median of the paired ratios; the absolute cap stays on the best wall-clock big sample.
+            samples = [(t(64 * 1024), t(256 * 1024)) for _ in range(7)]
+            ratio = statistics.median(big[1] / max(small[1], 0.02) for small, big in samples)
+            self.assertLess(ratio, 6, unit)  # 4x the input: linear is about 4, quadratic about 16
+            self.assertLess(min(big[0] for _, big in samples), 1.0, unit)
 
 
 class Caps(Base):

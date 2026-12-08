@@ -22,16 +22,41 @@ const tmp = (prefix: string): string => {
 // Owner ruling: one hook file, no cache; the median added by recording is at most max(30 ms, 60 % of a plain call) on Linux and macOS (slow runners scale); Windows only logs the number.
 export const overheadLimit = (plainMs: number): number => Math.max(30, 0.6 * plainMs);
 
-async function median(agentDir: string, env: Record<string, string>): Promise<number> {
-  const ms: number[] = [];
+const median = (xs: number[]): number => {
+  const s = [...xs].sort((a, b) => a - b);
+  return s[Math.floor(s.length / 2)]!;
+};
+
+type Side = { agentDir: string; env: Record<string, string> };
+
+async function timedRun({ agentDir, env }: Side): Promise<number> {
   const payload = { tool_name: "Read", tool_input: { file_path: "x" } };
+  const t0 = performance.now();
+  const r = await runGuard({ python: PY, coreDir: path.join(PKG, "core"), guard: "ledger_guard_write", payload, env, cwd: os.tmpdir(), spawner: defaultSpawner, agentDir });
+  assert.equal(r.status, "ran");
+  return performance.now() - t0;
+}
+
+// Plain and recorded calls alternate, so a load spike hits both sides alike; the order flips each round. The first two rounds warm both sides up and are dropped.
+async function interleaved(off: Side, on: Side): Promise<{ plain: number[]; hooked: number[] }> {
+  const plain: number[] = [];
+  const hooked: number[] = [];
   for (let i = 0; i < RUNS + 2; i++) {
-    const t0 = performance.now();
-    const r = await runGuard({ python: PY, coreDir: path.join(PKG, "core"), guard: "ledger_guard_write", payload, env, cwd: os.tmpdir(), spawner: defaultSpawner, agentDir });
-    assert.equal(r.status, "ran");
-    if (i >= 2) ms.push(performance.now() - t0);
+    let p: number;
+    let h: number;
+    if (i % 2 === 0) {
+      p = await timedRun(off);
+      h = await timedRun(on);
+    } else {
+      h = await timedRun(on);
+      p = await timedRun(off);
+    }
+    if (i >= 2) {
+      plain.push(p);
+      hooked.push(h);
+    }
   }
-  return ms.sort((a, b) => a - b)[Math.floor(ms.length / 2)]!;
+  return { plain, hooked };
 }
 
 const baseEnv = (agent: string): Record<string, string> => ({ ...(Object.fromEntries(Object.entries(process.env).filter((e): e is [string, string] => typeof e[1] === "string" && !e[0].startsWith("PYTHON"))) as Record<string, string>), PI_FOREMAN_TEST_AGENT_DIR: agent });
@@ -41,14 +66,16 @@ test("recording adds at most max(30 ms, 60 % of a plain call) (median) to a guar
   const on = tmp("parity-ovh-on-");
   fs.mkdirSync(parityDir(on), { recursive: true, mode: 0o700 });
   fs.writeFileSync(path.join(parityDir(on), "record.on"), "until=2999-01-01\n");
-  const plain = await median(off, baseEnv(off));
-  const hooked = await median(on, { ...baseEnv(on), PI_FOREMAN_PARITY_TEST_TIME_MS: "600000" });
+  const { plain, hooked } = await interleaved({ agentDir: off, env: baseEnv(off) }, { agentDir: on, env: { ...baseEnv(on), PI_FOREMAN_PARITY_TEST_TIME_MS: "600000" } });
   const records = fs.existsSync(path.join(parityDir(on), "corpus")) ? (fs.readdirSync(path.join(parityDir(on), "corpus"), { recursive: true }) as string[]).filter((f) => String(f).endsWith(".json")) : [];
   assert.ok(records.length > 0, "a record was written");
   assert.equal(fs.existsSync(path.join(parityDir(on), "hook-errors.log")), false);
-  const added = hooked - plain;
-  const limit = overheadLimit(plain);
-  console.log(`parity overhead: plain ${plain.toFixed(1)} ms, recorded ${hooked.toFixed(1)} ms, added ${added.toFixed(1)} ms, limit ${limit.toFixed(1)} ms`);
+  const plainMed = median(plain);
+  const hookedMed = median(hooked);
+  // Judged on the median of the paired differences: each pair ran back to back, so the pair difference cancels slow phases.
+  const added = median(hooked.map((h, i) => h - plain[i]!));
+  const limit = overheadLimit(plainMed);
+  console.log(`parity overhead: plain ${plainMed.toFixed(1)} ms, recorded ${hookedMed.toFixed(1)} ms, added ${added.toFixed(1)} ms, limit ${limit.toFixed(1)} ms`);
   if (process.platform !== "win32") assert.ok(added <= limit, `added ${added.toFixed(1)} ms > limit ${limit.toFixed(1)} ms`);
 });
 
