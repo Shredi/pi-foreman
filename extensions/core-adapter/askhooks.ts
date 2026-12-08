@@ -34,3 +34,22 @@ export function askAnswerLines(details: unknown, isError: boolean): string[] {
   }
   return out;
 }
+
+/** One answered question with its parts kept apart: the agent wrote `question`; `answer` (chosen labels, typed answer) and `note` are the owner's. */
+export type AskAnswerEntry = { question: string; answer: string; note?: string };
+
+/** Like `askAnswerLines`, but with question, answer and note as separate fields (the judge labels each by who wrote it). */
+export function askAnswerEntries(details: unknown, isError: boolean): AskAnswerEntry[] {
+  const d = (details ?? {}) as { decision?: unknown; answers?: unknown };
+  if (isError || !(d.decision === "answered" || askAnswered(details, isError)) || !Array.isArray(d.answers)) return [];
+  const out: AskAnswerEntry[] = [];
+  for (const a of d.answers) {
+    if (!a || typeof a !== "object") continue;
+    const r = a as { question?: unknown; answer?: unknown; selected?: unknown; notes?: unknown };
+    const picked = Array.isArray(r.selected) ? r.selected.filter((x): x is string => typeof x === "string") : [];
+    const answer = [...picked, ...(typeof r.answer === "string" && !picked.includes(r.answer) ? [r.answer] : [])].join("; ");
+    const note = typeof r.notes === "string" ? r.notes : "";
+    if (typeof r.question === "string" && (answer || note)) out.push({ question: r.question, answer, ...(note ? { note } : {}) });
+  }
+  return out;
+}

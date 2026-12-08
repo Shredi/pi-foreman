@@ -45,7 +45,7 @@ test("through the adapter: an answered dialog reaches the judge with the rule li
   await r.fire("tool_execution_end", { toolName: "ask_user_question", toolCallId: "q1", result: { details: answered("Restart the service on host?", "Yes, restart it") }, isError: false });
   await r.call("bash", { command: REMOTE });
   assert.equal(j.calls.length, 1);
-  assert.match(j.calls[0]!.user, /BEGIN DATA OWNER ANSWERS [0-9a-f]+\n- Restart the service on host\? => Yes, restart it\nEND DATA OWNER ANSWERS/);
+  assert.match(j.calls[0]!.user, /BEGIN DATA OWNER ANSWERS [0-9a-f]+\n- asked \(agent\): Restart the service on host\?\n  chosen \(owner\): Yes, restart it\nEND DATA OWNER ANSWERS/);
   assert.ok(j.calls[0]!.system.endsWith(JUDGE_ANSWERS_LINE));
   await r.fire("before_agent_start", { prompt: "now something else", messageType: "user", systemPrompt: "", systemPromptOptions: { sections: {} } });
   await r.call("bash", { command: REMOTE });

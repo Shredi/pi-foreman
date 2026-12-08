@@ -169,7 +169,8 @@ import { importEvent, importText } from "./reportsimport.ts";
 import { TEST_RUN_CONTROL_RULE, TEST_RUN_DESCRIPTION, TEST_RUN_PARAMS, TEST_RUN_TOOL, execTestRun, gateView, isTestRunControl, parseTestRun, wrapperScript } from "./testruntool.ts";
 import { REPORT_DESCRIPTION, REPORT_PARAMS, REPORT_TOOL, REPORTS_DESCRIPTION, REPORTS_PARAMS, REPORTS_TOOL, emitPendingLessons, retroCounters, runReport, runReports, type ReportSession } from "./reportstool.ts";
 import { recordReport, reportContext, storeFor } from "./reports.ts";
-import { ASK_USER_TOOL, askAnswered, askAnsweredSome, askAnswerLines } from "./askhooks.ts";
+import type { AskAnswerEntry } from "./askhooks.ts";
+import { ASK_USER_TOOL, askAnswered, askAnsweredSome, askAnswerEntries } from "./askhooks.ts";
 import { agentDirFlag, harnessId } from "./harnessid.mjs";
 import { OpenDialogs, OPEN_DIALOG_MESSAGE_TYPE, dialogOf, reAskText, readOpenDialogs, removeOpenDialogs } from "./opendialog.ts";
 
@@ -4348,7 +4349,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   /** The owner's prompts of a session, newest first. */
   const gateOwnerMessages = new Map<string, string[]>();
   /** Answered `ask_user_question` dialogs of the main session, newest first (the last MAX_ANSWERS dialogs; one entry holds a dialog's lines); the judge reads them next to the owner message. */
-  const gateOwnerAnswers = new Map<string, (string | string[])[]>();
+  const gateOwnerAnswers = new Map<string, AskAnswerEntry[][]>();
   /** The first user message of a session: the task text of the protected check when no ledger is bound. */
   const gateFirstPrompt = new Map<string, string>();
   /** A helper agent's launch task by session id (see before_agent_start); the judge reads it as context. */
@@ -6991,7 +6992,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       }
     }
     if (s && !s.isChild && event.toolName === ASK_USER_TOOL) {
-      const lines = askAnswerLines((event.result as { details?: unknown } | undefined)?.details, event.isError);
+      const lines = askAnswerEntries((event.result as { details?: unknown } | undefined)?.details, event.isError);
       if (lines.length) gateOwnerAnswers.set(s.id, [lines, ...(gateOwnerAnswers.get(s.id) ?? [])].slice(0, MAX_ANSWERS));
     }
     // an answered ask_user_question (at least one answer) is the owner's reply to a [review_loop] stop: it lifts it, like a new owner prompt
