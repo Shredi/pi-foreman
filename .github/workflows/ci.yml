@@ -81,7 +81,7 @@ jobs:
           python-version: "3.13"
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "22"
+          node-version: "22.23.5"
       - name: install bundled packages (pi-subagents, intercom)
         run: npm ci --ignore-scripts --no-audit --no-fund
       - name: python unit tests
@@ -122,7 +122,7 @@ jobs:
           python-version: "3.13"
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "22"
+          node-version: "22.23.5"
       - name: install bundled packages (pi-subagents, intercom)
         run: npm ci --ignore-scripts --no-audit --no-fund
       - name: python unit tests
@@ -172,7 +172,7 @@ jobs:
           python-version: "3.13"
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "22"
+          node-version: "22.23.5"
       - name: install bundled packages (pi-subagents, intercom)
         run: npm ci --ignore-scripts --no-audit --no-fund
       - name: python suite under the parity hook (cover mode)
@@ -300,7 +300,7 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "22"
+          node-version: "22.23.5"
       - name: npm ci fails with EBADENGINE and EALLOWGIT (npm 11.12.1)
         if: matrix.expect-fail
         shell: bash
@@ -347,7 +347,7 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "22"
+          node-version: "22.23.5"
       - name: npm ci
         shell: bash
         run: |
