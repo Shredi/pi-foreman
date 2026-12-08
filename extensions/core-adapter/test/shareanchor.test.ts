@@ -74,6 +74,16 @@ interface Listener {
   type: string;
   fn: (ev: Record<string, unknown>) => void;
 }
+// The body between the first <script> and the following </script> of the harness's own snippet.
+function anchorScriptBody(html: string): string {
+  const open = html.indexOf("<script>");
+  assert.notEqual(open, -1, "anchorScript has a <script> tag");
+  const start = open + "<script>".length;
+  const end = html.indexOf("</script>", start);
+  assert.notEqual(end, -1, "anchorScript has a </script> tag");
+  return html.slice(start, end);
+}
+
 function fakePage(items: { li: Record<string, unknown>; text: string }[]) {
   const posted: unknown[] = [];
   const docListeners: Listener[] = [];
@@ -95,7 +105,7 @@ function fakePage(items: { li: Record<string, unknown>; text: string }[]) {
   const document = { querySelectorAll: () => lis, addEventListener: (type: string, fn: Listener["fn"]) => void docListeners.push({ type, fn }) };
   const window = { addEventListener: (type: string, fn: Listener["fn"]) => void winListeners.push({ type, fn }) };
   const ctx = vm.createContext({ document, window, parent, Object, Array, String, JSON, Math });
-  vm.runInContext(anchorScript.replace(/^[\s\S]*?<script>/, "").replace(/<\/script>[\s\S]*$/, ""), ctx);
+  vm.runInContext(anchorScriptBody(anchorScript), ctx);
   return { posted, lis, docListeners, winListeners, parent };
 }
 
