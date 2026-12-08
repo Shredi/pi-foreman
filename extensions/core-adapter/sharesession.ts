@@ -151,6 +151,10 @@ export class ShareSession {
   private delivery: ShareDelivery;
   private failures = 0;
   private busy = false;
+  /** Bumped by shutdown(): work that began before it checks this after every await and drops out. */
+  private gen = 0;
+  /** The "trying again" warning went out for the current outage. */
+  private outageWarned = false;
   private opening = false;
   private shareInfo = { host: "", port: DEFAULT_PORT };
 
@@ -193,16 +197,16 @@ export class ShareSession {
   }
 
   /** The running verified server's answer, or a spawn and a bounded wait for one. */
-  private async ensureServer(): Promise<boolean> {
+  private async ensureServer(): Promise<false | "running" | "spawned"> {
     const io = this.deps.io;
     const have = io.readServer();
-    if (have && (await io.health(have))) return true;
+    if (have && (await io.health(have))) return "running";
     io.spawn();
     const { tries, pauseMs } = this.deps.spawnWait ?? { tries: 40, pauseMs: 250 };
     for (let i = 0; i < tries; i++) {
       await io.sleep(pauseMs);
       const rec = io.readServer();
-      if (rec && (await io.health(rec))) return true;
+      if (rec && (await io.health(rec))) return "spawned";
     }
     return false;
   }
@@ -335,7 +339,7 @@ export class ShareSession {
 
   private startPolling(): void {
     if (this.stopTimer) return;
-    const fn = (): void => void this.pollOnce();
+    const fn = (): void => void this.pollOnce().catch(() => undefined);
     this.stopTimer = this.deps.every ? this.deps.every(POLL_MS, fn) : ((): (() => void) => {
       const t = setInterval(fn, POLL_MS);
       t.unref?.();
@@ -380,9 +384,13 @@ export class ShareSession {
         return;
       }
       this.failures = 0;
+      this.outageWarned = false;
       await this.syncPlan(false);
       const list = Array.isArray(a.json.comments) ? (a.json.comments as PendingComment[]) : [];
       await this.delivery.step(list);
+    } catch {
+      // a poll that throws is a failed poll; the message is never shown (it could name a path)
+      this.failures += 1;
     } finally {
       this.busy = false;
     }
@@ -391,6 +399,7 @@ export class ShareSession {
   /** After three failed polls in a row: the same spawn as open while the share has time left; then resume (tokens gone, events kept). */
   private async restart(): Promise<void> {
     const s = this.state;
+    const g = this.gen;
     this.failures = 0;
     if (!s) return;
     if (this.deps.io.now() >= s.expiresAt) {
@@ -398,12 +407,19 @@ export class ShareSession {
       this.clear();
       return;
     }
-    if (!(await this.ensureServer())) {
-      this.notify("pi-foreman: the share server does not answer and could not be restarted; trying again.", "warning");
+    const server = await this.ensureServer();
+    if (g !== this.gen) return;
+    if (!server) {
+      if (!this.outageWarned) this.notify("pi-foreman: the share server does not answer and could not be restarted; trying again.", "warning");
+      this.outageWarned = true;
       return;
     }
-    if (await this.resumeNow()) this.notify("pi-foreman: the share server was restarted. Everyone logs in again with the same PIN.", "warning");
-    else {
+    const resumed = await this.resumeNow();
+    if (g !== this.gen) return;
+    if (resumed) {
+      this.outageWarned = false;
+      if (server === "spawned") this.notify("pi-foreman: the share server was restarted. Everyone logs in again with the same PIN.", "warning");
+    } else {
       this.notify("pi-foreman: the plan share is gone after the server restart.", "warning");
       this.clear();
     }
@@ -411,11 +427,14 @@ export class ShareSession {
 
   /** Asks the server for this session's open share and takes it over; sends the plan text again. */
   private async resumeNow(): Promise<boolean> {
+    const g = this.gen;
     const a = await this.call("status", { sessionId: this.deps.sessionId });
+    if (g !== this.gen) return false;
     const share = a?.json?.ok === true ? (a.json.share as Record<string, unknown> | null | undefined) : null;
     if (!share || typeof share.shareId !== "string") return false;
     this.adopt(share, null);
     await this.syncPlan(true);
+    if (g !== this.gen) return false;
     this.startPolling();
     return true;
   }
@@ -429,17 +448,23 @@ export class ShareSession {
     if (this.deps.isChild) return;
     this.ctx = ctx;
     if (this.state) return;
+    const g = this.gen;
     const rec = this.deps.io.readServer();
     let restarted = false;
     if (!rec || !(await this.deps.io.health(rec))) {
+      if (g !== this.gen) return;
       if (!this.deps.io.openShare(this.deps.sessionId)) return;
-      if (!(await this.ensureServer())) {
+      const server = await this.ensureServer();
+      if (g !== this.gen) return;
+      if (!server) {
         this.notify("pi-foreman: your plan share was open, but the share server does not answer. Reopen the share with the foreman (foreman_share, action open).", "warning");
         return;
       }
-      restarted = true;
+      restarted = server === "spawned";
     }
-    if (await this.resumeNow()) {
+    const resumed = await this.resumeNow();
+    if (g !== this.gen) return;
+    if (resumed) {
       if (restarted) this.notify("pi-foreman: the share server was restarted after the session restart. Everyone logs in again with the same PIN.", "warning");
       else this.notify("pi-foreman: your plan share is still open (/foreman share shows the link).", "info");
     } else if (restarted) this.notify("pi-foreman: your plan share could not be resumed after the server restart. Reopen it with the foreman (foreman_share, action open).", "warning");
@@ -447,6 +472,7 @@ export class ShareSession {
 
   /** `session_shutdown`: polling always stops; the share closes only on a deliberate end of the session (not on a reload). */
   async shutdown(realClose: boolean): Promise<void> {
+    this.gen += 1;
     this.stopPolling();
     const s = this.state;
     if (!s) return;
@@ -497,8 +523,11 @@ export class ShareSession {
     const dir = this.pagesDir();
     if (!page || !dir) return out(A, false, "there is no plan page to share: this session has not published a plan yet.");
     this.opening = true;
+    const g = this.gen;
+    const ended = (): ToolOut => out(A, false, "the session ended while the share was opening.");
     try {
       const cfg = await this.deps.config();
+      if (g !== this.gen) return ended();
       const host = str(get(cfg, "pages.share.host")).trim() || this.deps.io.hostname();
       const portCfg = get(cfg, "pages.share.port");
       const port = typeof portCfg === "number" && Number.isInteger(portCfg) && portCfg > 0 ? portCfg : DEFAULT_PORT;
@@ -519,9 +548,16 @@ export class ShareSession {
         else if (left < CERT_WARN_DAYS * DAY_MS) lines.push(`Warning: the share certificate expires in ${Math.ceil(left / DAY_MS)} days (${stamp(cert.notAfter)}). Renew it with \`foreman share cert renew\`; colleagues must install the new one.`);
       }
       const ok = await ui.confirm("Share this plan?", lines.join("\n"));
+      if (g !== this.gen) return ended();
       if (!ok) return out(A, false, "the owner declined the share.");
       if (!(await this.ensureServer())) return out(A, false, "the share server could not be started.");
+      if (g !== this.gen) return ended();
       const a = await this.call("open", { sessionId: this.deps.sessionId, planFile: page, pagesIndex: path.join(dir, PAGES_JSON), title, hours, master, host, port });
+      if (g !== this.gen) {
+        // opened for a session that is gone: close it again, best effort
+        if (a?.json?.ok === true && typeof a.json.shareId === "string") await this.call("close", { shareId: a.json.shareId }).catch(() => null);
+        return ended();
+      }
       if (!a) return out(A, false, "the share server did not answer.");
       if (a.json?.ok !== true) {
         const text = controlErrorText(str(a.json?.error), this.shareInfo);
@@ -531,6 +567,7 @@ export class ShareSession {
       const s = this.adopt(a.json as Record<string, unknown>, null);
       this.notify(this.ownerLines(s, `pi-foreman: plan share open for ${hours} hours.`), "info");
       await this.syncPlan(true);
+      if (g !== this.gen) return ended();
       this.startPolling();
       return out(A, true, `The share is open until ${stamp(s.expiresAt)}. The owner has the link, the PIN and the certificate fingerprint on screen; you do not get them. Comments arrive as pi-foreman-share messages; answer each with action reply.`);
     } finally {

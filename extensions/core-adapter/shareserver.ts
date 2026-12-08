@@ -174,7 +174,7 @@ export interface ShareServerRecord {
 export function readShareServer(stateDir: string): ShareServerRecord | null {
   try {
     const j = JSON.parse(fs.readFileSync(serverFile(stateDir), "utf8")) as Record<string, unknown>;
-    if (!isObj(j) || j.v !== 1 || !isInt(j.pid) || !isInt(j.controlPort) || typeof j.controlKey !== "string" || typeof j.version !== "string" || !isInt(j.startedAt)) return null;
+    if (!isObj(j) || j.v !== 1 || !isInt(j.pid) || !isInt(j.controlPort) || j.controlPort < 1 || j.controlPort > 65535 || typeof j.controlKey !== "string" || typeof j.version !== "string" || !isInt(j.startedAt)) return null;
     return { v: 1, pid: j.pid, controlPort: j.controlPort, controlKey: j.controlKey, publicPort: isInt(j.publicPort) ? j.publicPort : null, version: j.version, ...(typeof j.build === "string" ? { build: j.build } : {}), startedAt: j.startedAt };
   } catch {
     return null;

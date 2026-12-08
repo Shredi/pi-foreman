@@ -1,0 +1,221 @@
+// Invariants of the session poller: never rejects, stops after shutdown, honest restart notice, one warning per outage.
+// I1: after shutdown() the poller never runs again (comment at sharesession.ts:448 "polling always stops").
+// I2: the timer callback `void this.pollOnce()` never yields a rejected promise (an unhandled rejection ends the Pi process).
+// I3: the owner is told "the share server was restarted" only when a server was started.
+// I4: httpShareHealth resolves null for a record nothing can answer (contract: "Null when nothing answers").
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { ShareSession } from "../sharesession.ts";
+import type { ShareIo } from "../sharesession.ts";
+import { readShareServer } from "../shareserver.ts";
+
+const NOW = 1_800_000_000_000;
+
+function fixture(t: { after(fn: () => void): void }) {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "sharesession-inv-")));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const showDir = path.join(root, "show", "sid");
+  fs.mkdirSync(path.join(showDir, "pages"), { recursive: true });
+  fs.writeFileSync(path.join(showDir, "pages", "plan.html"), "<html><body><h1>My plan</h1></body></html>");
+  fs.writeFileSync(path.join(showDir, "pages", "pages.json"), JSON.stringify({ v: 1, pages: [{ id: "plan", kind: "plan", title: "My plan", state: "draft", version: 1, at: "2026-01-01T00:00:00Z", file: "plan.html" }], events: [] }));
+  fs.writeFileSync(path.join(root, "plan-x.md"), "# My plan\n");
+  const rec = { v: 1 as const, pid: 1, controlPort: 1234, controlKey: "k", publicPort: 47318, version: "1", startedAt: 1 };
+  const share = { shareId: "abcdefghijklmnopqrstuvwxyz", pin: "111111", expiresAt: NOW + 8 * 3_600_000, fingerprint256: "AA", url: "https://h/s/x/" };
+  const st = {
+    up: true,
+    pendingAnswer: (): { status: number; json: Record<string, unknown> } | null => ({ status: 200, json: { ok: true, seq: 0, comments: [] } }),
+    calls: [] as string[],
+    spawned: 0,
+    spawnThrows: false,
+    sleeps: [] as (() => void)[],
+    manualSleep: false,
+    confirmGate: null as null | Promise<void>,
+    healthThrows: false,
+    timers: [] as (() => void)[],
+    stopped: 0,
+    notes: [] as string[],
+  };
+  const io: ShareIo = {
+    now: () => NOW,
+    readServer: () => (st.up ? rec : null),
+    openShare: () => false,
+    health: async () => (st.healthThrows ? Promise.reject(Object.assign(new RangeError("port"), { code: "ERR_SOCKET_BAD_PORT" })) : st.up ? { pid: 1, version: "1", controlPort: 1234 } : null),
+    control: async (_r, cmd) => {
+      if (!st.up) return null;
+      st.calls.push(cmd);
+      if (cmd === "open") return { status: 200, json: { ok: true, ...share } };
+      if (cmd === "status") return { status: 200, json: { ok: true, share: { ...share, commentsOpen: true, locked: false, comments: 0 } } };
+      if (cmd === "pending") return st.pendingAnswer();
+      return { status: 200, json: { ok: true } };
+    },
+    spawn: () => {
+      if (st.spawnThrows) throw new Error("spawn ENOMEM");
+      st.spawned += 1;
+    },
+    readCert: () => null,
+    hostname: () => "h",
+    sleep: () => (st.manualSleep ? new Promise<void>((r) => st.sleeps.push(r)) : Promise.resolve()),
+  };
+  const ctx = { hasUI: true, ui: { notify: (text: string) => void st.notes.push(text), confirm: async () => (await st.confirmGate, true) }, isIdle: () => true };
+  const s = new ShareSession({
+    io,
+    isChild: false,
+    sessionId: "sid",
+    showDir: () => showDir,
+    planSource: () => path.join(root, "plan-x.md"),
+    config: async () => ({ pages: { share: { port: 47318, host: "h" } } }),
+    send: () => undefined,
+    every: (_ms, fn) => (st.timers.push(fn), () => void (st.stopped += 1)),
+    spawnWait: { tries: 3, pauseMs: 0 },
+  });
+  return { s, st, ctx: ctx as never };
+}
+
+const tick = (): Promise<void> => new Promise((r) => setImmediate(r));
+
+test("I1: a restart in flight at shutdown(false) does not start the poller again", async (t) => {
+  const { s, st, ctx } = fixture(t);
+  assert.equal((await s.run({ action: "open" }, ctx)).details.ok, true);
+  assert.equal(st.timers.length, 1);
+  // the server dies: three failed polls, the third starts restart() and waits in ensureServer
+  st.up = false;
+  st.manualSleep = true;
+  await s.pollOnce();
+  await s.pollOnce();
+  const third = s.pollOnce();
+  await tick();
+  assert.equal(st.spawned, 1, "restart spawned");
+  assert.equal(st.sleeps.length, 1, "restart waits for the server");
+  // the session reloads (or is replaced) now
+  await s.shutdown(false);
+  assert.equal(s.isOpen, false);
+  assert.equal(st.stopped, 1);
+  // the spawned server comes up; the old restart finishes
+  st.up = true;
+  st.sleeps.shift()?.();
+  await third;
+  assert.equal(st.timers.length, 1, "the poller was started again after shutdown");
+  assert.equal(s.isOpen, false, "the share was taken over again after shutdown");
+});
+
+test("I2: pollOnce does not reject when the restart's spawn throws", async (t) => {
+  const { s, st, ctx } = fixture(t);
+  assert.equal((await s.run({ action: "open" }, ctx)).details.ok, true);
+  st.up = false;
+  st.spawnThrows = true;
+  await s.pollOnce();
+  await s.pollOnce();
+  await assert.doesNotReject(s.pollOnce());
+});
+
+test("I3: three unanswered polls of a server that still runs give no 'was restarted' message", async (t) => {
+  const { s, st, ctx } = fixture(t);
+  assert.equal((await s.run({ action: "open" }, ctx)).details.ok, true);
+  st.pendingAnswer = () => null; // the control call times out; the health answer still proves the server
+  await s.pollOnce();
+  await s.pollOnce();
+  await s.pollOnce();
+  assert.equal(st.spawned, 0, "no server was started");
+  assert.deepEqual(st.notes.filter((n) => /was restarted/.test(n)), []);
+});
+
+test("I4: a poll whose health or control call rejects (ERR_SOCKET_BAD_PORT) does not reject", async (t) => {
+  const { s, st, ctx } = fixture(t);
+  assert.equal((await s.run({ action: "open" }, ctx)).details.ok, true);
+  st.pendingAnswer = () => null;
+  st.healthThrows = true;
+  for (let i = 0; i < 5; i++) await assert.doesNotReject(s.pollOnce());
+  assert.deepEqual(st.notes.filter((n) => /ERR_|RangeError|port/.test(n)), []);
+});
+
+test("I4b: the timer callback swallows a rejected poll", async (t) => {
+  const { s, st, ctx } = fixture(t);
+  assert.equal((await s.run({ action: "open" }, ctx)).details.ok, true);
+  st.up = false;
+  st.spawnThrows = true;
+  const seen: unknown[] = [];
+  const onRej = (e: unknown): void => void seen.push(e);
+  process.on("unhandledRejection", onRej);
+  t.after(() => process.off("unhandledRejection", onRej));
+  for (let i = 0; i < 4; i++) st.timers[0]();
+  await tick();
+  await tick();
+  assert.deepEqual(seen, []);
+});
+
+test("I4c: readShareServer takes a record with a control port outside 1-65535 as a bad record", (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sharesession-inv-rec-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const rec = { v: 1, pid: 1, controlPort: 70000, controlKey: "k", publicPort: null, version: "1", startedAt: 1 };
+  for (const port of [70000, 0, -1]) {
+    fs.writeFileSync(path.join(dir, "server.json"), JSON.stringify({ ...rec, controlPort: port }));
+    assert.equal(readShareServer(dir), null, `port ${port}`);
+  }
+  fs.writeFileSync(path.join(dir, "server.json"), JSON.stringify({ ...rec, controlPort: 65535 }));
+  assert.equal(readShareServer(dir)?.controlPort, 65535);
+});
+
+test("I5: an open() in flight at shutdown does not adopt the share or start polling", async (t) => {
+  const { s, st, ctx } = fixture(t);
+  let release: () => void = () => undefined;
+  st.confirmGate = new Promise<void>((r) => (release = r));
+  const opening = s.run({ action: "open" }, ctx);
+  await tick();
+  await s.shutdown(false);
+  release();
+  const r = await opening;
+  assert.equal(r.details.ok, false);
+  assert.equal(s.isOpen, false);
+  assert.equal(st.timers.length, 0, "no poller after shutdown");
+  assert.equal(st.calls.includes("open"), false, "the server was never asked to open");
+});
+
+test("I5b: an open() waiting for a spawned server at shutdown does not adopt the share", async (t) => {
+  const { s, st, ctx } = fixture(t);
+  st.manualSleep = true;
+  st.up = false;
+  const opening = s.run({ action: "open" }, ctx);
+  await tick();
+  assert.equal(st.sleeps.length, 1, "waiting for the spawned server");
+  await s.shutdown(false);
+  st.up = true;
+  st.sleeps.shift()?.();
+  const r = await opening;
+  assert.equal(r.details.ok, false);
+  assert.equal(s.isOpen, false);
+  assert.equal(st.timers.length, 0);
+});
+
+test("I6: a server that cannot be restarted gives the 'trying again' warning once; recovery resets it", async (t) => {
+  const { s, st, ctx } = fixture(t);
+  assert.equal((await s.run({ action: "open" }, ctx)).details.ok, true);
+  st.up = false;
+  for (let i = 0; i < 12; i++) await s.pollOnce();
+  assert.ok(st.spawned >= 3, "restart was tried several times");
+  assert.equal(st.notes.filter((n) => /trying again/.test(n)).length, 1);
+  // the server comes back through a spawn: a restart notice, and the next outage warns again
+  st.up = true;
+  await s.pollOnce();
+  st.up = false;
+  for (let i = 0; i < 6; i++) await s.pollOnce();
+  assert.equal(st.notes.filter((n) => /trying again/.test(n)).length, 2);
+});
+
+test("I7: a spawned server that comes up gives the 'was restarted' message", async (t) => {
+  const { s, st, ctx } = fixture(t);
+  assert.equal((await s.run({ action: "open" }, ctx)).details.ok, true);
+  st.up = false;
+  st.manualSleep = true;
+  await s.pollOnce();
+  await s.pollOnce();
+  const third = s.pollOnce();
+  await tick();
+  st.up = true;
+  st.sleeps.shift()?.();
+  await third;
+  assert.equal(st.spawned, 1);
+  assert.equal(st.notes.filter((n) => /was restarted/.test(n)).length, 1);
+});
