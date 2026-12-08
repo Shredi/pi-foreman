@@ -851,7 +851,7 @@ def check_worktree(cwd, raw, cfg, verified_merged=False, top_level=(), archive_w
         code, up, _ = git(["rev-parse", "--verify", "--quiet", "--symbolic-full-name", branch + "@{upstream}"], main_dir)
         if code == 0 and up.strip():
             merged = git(["merge-base", "--is-ancestor", head, up.strip()], main_dir)[0] == 0
-    for ref in contain_refs:  # a detached worktree keeps the old rule: a stale tracking ref must not be its only holder
+    for ref in contain_refs if branch else ():  # a detached worktree keeps the old rule: a stale tracking ref must not be its only holder
         if merged:
             break
         if not isinstance(ref, str) or not ref.startswith("refs/remotes/"):
