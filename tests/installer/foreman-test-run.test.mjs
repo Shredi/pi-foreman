@@ -1384,3 +1384,144 @@ test("a detached run is orphaned by design and still completes after its caller 
   assert.equal(w.code, 0, w.out + w.err);
   assert.ok(fs.existsSync(marker(dir)), "the command ran to the end");
 });
+
+// ---- owner tag: record field, --stop-owner, done file fields ----
+
+const histDirOf = (dir) => path.join(dir, "test-history");
+const doneOf = (dir, id) => {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(histDirOf(dir), `${id}.done.json`), "utf8"));
+  } catch {
+    return undefined;
+  }
+};
+/** Starts a detached run (`--detach --exec -- node -e code`) and returns its id once the start call returned. */
+async function detachOwned(dir, cwd, code, extra = {}) {
+  const r = await finish(spawn(process.execPath, [SCRIPT, "--detach", ...execArgs(code)], { cwd, env: env(dir, extra), stdio: ["ignore", "pipe", "pipe"] }));
+  assert.equal(r.code, 0, r.err);
+  return /run ([a-z0-9-]+) detached/.exec(r.out)[1];
+}
+const stopOwner = async (dir, cwd, tag, more = []) => {
+  const r = await controlRun(dir, cwd, ["--stop-owner", tag, "--json", ...more]);
+  return { ...r, json: r.out.trim() ? JSON.parse(r.out.trim().split("\n").at(-1)) : undefined };
+};
+/** A held lock plus a queued detached run of `owner` behind it; returns {holder, id, cwdB}. */
+async function queuedOwned(dir, owner) {
+  const cwdA = tmp();
+  const cwdB = tmp();
+  const holder = holdRun(dir, cwdA, 4000, 7);
+  const hId = await waitFor(() => holder.id());
+  await waitFor(() => recordOf(dir, hId)?.state === "running");
+  const id = await detachOwned(dir, cwdB, touchMarker(dir), { FOREMAN_TEST_OWNER: owner });
+  await waitFor(() => recordOf(dir, id)?.state === "waiting");
+  return { holder, id, cwdB };
+}
+
+test("--stop-owner stops a queued detached run of that owner; the done file keeps owner and stopped; the holder is untouched", async () => {
+  const dir = tmp();
+  try {
+    const { holder, id, cwdB } = await queuedOwned(dir, "launch:A");
+    assert.equal(recordOf(dir, id).owner, "launch:A");
+    const s = await stopOwner(dir, cwdB, "launch:A");
+    assert.equal(s.code, 0, s.err);
+    assert.deepEqual(s.json, { stopped: [id], still: [], before: [] });
+    const done = await waitFor(() => doneOf(dir, id));
+    assert.equal(done.exit, 130);
+    assert.equal(done.owner, "launch:A");
+    assert.equal(done.stopped, true);
+    assert.ok(!fs.existsSync(marker(dir)), "the stopped run ran nothing");
+    assert.equal(tickets(dir).length, 0);
+    assert.equal(await holder.done, 7);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("--stop-owner stops the running runs of its owner only", async () => {
+  const dir = tmp();
+  try {
+    const ids = {};
+    for (const o of ["launch:A", "launch:B"]) ids[o] = await detachOwned(dir, tmp(), `setInterval(() => {}, 1000); // ${o}`, { FOREMAN_TEST_OWNER: o, FOREMAN_TEST_LOCK: "0" });
+    await waitFor(() => Object.values(ids).every((id) => recordOf(dir, id)?.state === "running"));
+    const s = await stopOwner(dir, dir, "launch:A");
+    assert.equal(s.code, 0, s.err);
+    assert.deepEqual(s.json.stopped, [ids["launch:A"]]);
+    assert.equal((await waitFor(() => doneOf(dir, ids["launch:A"]))).exit, 130);
+    assert.ok(recordOf(dir, ids["launch:B"]), "the other owner's run is alive");
+    const b = await stopOwner(dir, dir, "launch:B");
+    assert.deepEqual(b.json.stopped, [ids["launch:B"]]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a detached run has its record when the start call returns, and a record the worker wrote is not overwritten", async () => {
+  const dir = tmp();
+  try {
+    const cwdA = tmp();
+    const holder = holdRun(dir, cwdA, 4000, 7);
+    await waitFor(() => holder.id());
+    const cwdB = tmp();
+    const id = await detachOwned(dir, cwdB, touchMarker(dir), { FOREMAN_TEST_OWNER: "launch:C" });
+    const first = recordOf(dir, id);
+    assert.ok(first, "record present right after the detach call");
+    assert.equal(first.owner, "launch:C");
+    assert.ok(Number.isInteger(first.pid));
+    // the worker's own record carries the key, so a second identical detach joins the queued run
+    await waitFor(() => recordOf(dir, id)?.key);
+    const again = await finish(spawn(process.execPath, [SCRIPT, "--detach", ...execArgs(touchMarker(dir))], { cwd: cwdB, env: env(dir, { FOREMAN_TEST_OWNER: "launch:C" }), stdio: ["ignore", "pipe", "pipe"] }));
+    assert.match(again.out, new RegExp(`already queued as run ${id}`));
+    const s = await stopOwner(dir, cwdB, "launch:C");
+    assert.deepEqual(s.json.stopped, [id]);
+    assert.equal(await holder.done, 7);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("the started command does not see FOREMAN_TEST_OWNER, and the record owner is cut at 200 characters", async () => {
+  const dir = tmp();
+  try {
+    const long = `launch:${"x".repeat(300)}`;
+    const h = launch(dir, dir, execArgs(`console.log("OWNER=" + process.env.FOREMAN_TEST_OWNER); setTimeout(() => {}, 1500)`), { FOREMAN_TEST_OWNER: long });
+    const id = await waitFor(() => h.id());
+    assert.equal(recordOf(dir, id).owner, long.slice(0, 200));
+    assert.equal(await h.done, 0);
+    assert.match(h.out, /OWNER=undefined/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("--stop-owner --since lists the runs its owner already stopped in before, and not older ones", async () => {
+  const dir = tmp();
+  try {
+    const t0 = Date.now() - 1000;
+    const { holder, id, cwdB } = await queuedOwned(dir, "launch:D");
+    assert.deepEqual((await stopOwner(dir, cwdB, "launch:D")).json.stopped, [id]);
+    await waitFor(() => doneOf(dir, id));
+    const again = await stopOwner(dir, cwdB, "launch:D", ["--since", String(t0)]);
+    assert.equal(again.code, 0);
+    assert.deepEqual(again.json, { stopped: [], still: [], before: [id] });
+    const later = await stopOwner(dir, cwdB, "launch:D", ["--since", String(Date.now() + 60_000)]);
+    assert.deepEqual(later.json, { stopped: [], still: [], before: [] });
+    await holder.done;
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("--stop-owner with no matching run prints empty lists and exits 0; a missing tag is a usage error", async () => {
+  const dir = tmp();
+  try {
+    const s = await stopOwner(dir, dir, "launch:none");
+    assert.equal(s.code, 0);
+    assert.deepEqual(s.json, { stopped: [], still: [], before: [] });
+    const bad = await controlRun(dir, dir, ["--stop-owner"]);
+    assert.equal(bad.code, 2);
+    const viaGeneric = await finish(spawn(process.execPath, [SCRIPT, "--generic", "--stop-owner", "launch:none", "--json"], { env: env(dir), stdio: ["ignore", "pipe", "pipe"] }));
+    assert.equal(viaGeneric.code, 0, viaGeneric.err);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -164,6 +164,7 @@ import { dialogFields, dialogsJson } from "./dialogs.ts";
 import { AskFlag } from "./askflag.ts";
 import { START_NOTE_ENTRY, START_NOTE_TYPE, startNoteRecorded, startNoteText } from "./startnote.ts";
 import { importEvent, importText } from "./reportsimport.ts";
+import { RunStartTimes, SINCE_FALLBACK_MS, defaultStopper, setOwnerEnv, type StopResult, type TestRunStopper } from "./testrunowner.ts";
 import { TEST_RUN_CONTROL_RULE, TEST_RUN_DESCRIPTION, TEST_RUN_PARAMS, TEST_RUN_TOOL, execTestRun, gateView, isTestRunControl, parseTestRun, wrapperScript } from "./testruntool.ts";
 import { REPORT_DESCRIPTION, REPORT_PARAMS, REPORT_TOOL, REPORTS_DESCRIPTION, REPORTS_PARAMS, REPORTS_TOOL, emitPendingLessons, retroCounters, runReport, runReports, type ReportSession } from "./reportstool.ts";
 import { recordReport, reportContext, storeFor } from "./reports.ts";
@@ -697,6 +698,8 @@ export interface AdapterDeps {
   readonlyGit?: GitRunner;
   /** Tests: the deadline of one picture set in ms (default 20 s). */
   readonlyDeadlineMs?: number;
+  /** Tests: replaces the stop calls of the owner-tagged test runs (default: the wrapper's `--stop-owner`; the test preload seeds a no-op). */
+  testRunStopper?: TestRunStopper;
   /** Tests: a read-only view of a session's launch counters; the adapter fills `get` (nothing else reads it). */
   sessionView?: { get?: (id: string) => { builders: number; pendingLaunches: number; launches: number } | undefined };
 }
@@ -1035,6 +1038,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   // A child's launch binding is in the env while its extensions load (usage.ts); read it now. A child removes it from its env
   // after the read, so a pi it starts has no role; the foreman's env stays as it is.
   const launchBinding = process.env.PI_SUBAGENT_CHILD === "1" ? takeBinding(process.env) : readBinding(process.env);
+  // The owner tag of the test runs this process starts (testrunowner.ts): a child's launch id, else this session's own tag; the wrapper writes it into each run's record.
+  const testRunOwner = setOwnerEnv(process.env, { pid: process.pid, child: process.env.PI_SUBAGENT_CHILD === "1", ...(launchBinding?.launchId ? { launchId: launchBinding.launchId } : {}) });
   if (process.env.PI_SUBAGENT_CHILD === "1" && launchBinding?.scratch) process.env[SCRATCH_ENV] = launchBinding.scratch;
   if (process.env.PI_SUBAGENT_CHILD === "1" && launchBinding?.out) process.env[OUT_ENV] = launchBinding.out;
   if (process.env.PI_SUBAGENT_CHILD === "1" && launchBinding?.callLimitSeconds) process.env[CALL_LIMIT_ENV] = String(launchBinding.callLimitSeconds);
@@ -3873,6 +3878,34 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       .catch(() => undefined);
   }
 
+  // Test runs of an ended child (testrunowner.ts): stop the runs with the launch's owner tag, then tell the foreman which runs went. Once per run id; never blocks the event.
+  const testStopper = deps.testRunStopper ?? defaultStopper(wrapperScript(PKG_ROOT));
+  const runStarts = new RunStartTimes();
+  const testRunsHandled = new Set<string>();
+  function stopRunTests(s: Session, runId: string, data: unknown, launch: string | null | undefined): void {
+    if (!launch || testRunsHandled.has(runId)) return;
+    const end = runEndOf(data);
+    if (!end) return;
+    testRunsHandled.add(runId);
+    const since = runStarts.get(runId) ?? Date.now() - SINCE_FALLBACK_MS;
+    const role = end.role ?? (s.launchedRoles.get(runId) ?? [])[0] ?? "?";
+    void testStopper
+      .stop(`launch:${launch}`, { since })
+      .catch((e: Error): StopResult => ({ stopped: [], still: [], before: [], error: e.message }))
+      .then((r) => {
+        const named = [...new Set([...r.stopped, ...r.before])];
+        if (r.error) s.trace?.emit({ event: "test_runs_stopped", runId, launch, stopped: 0, before: 0, still: 0, error: r.error });
+        if (r.error || (named.length === 0 && r.still.length === 0)) return;
+        s.trace?.emit({ event: "test_runs_stopped", runId, launch, stopped: r.stopped.length, before: r.before.length, still: r.still.length, names: named.join(",") });
+        pi.sendMessage({ customType: "pi-foreman-test-runs-stopped", content: `pi-foreman: run ${runId.slice(0, 8)} (${role}) ${end.status}; stopped its test runs: ${named.length ? named.join(", ") : "none"}${r.still.length ? `; still running: ${r.still.join(", ")}` : ""}`, display: true }, { triggerTurn: false });
+      })
+      .catch(() => undefined);
+  }
+  // A quitting session or child stops its own test runs (detached, so quitting stays fast); reload, /new, /resume and fork keep them (the tag survives in process.env).
+  pi.on("session_shutdown", async (event) => {
+    if ((event as { reason?: string } | undefined)?.reason === "quit") testStopper.stopDetached(testRunOwner);
+  });
+
   for (const channel of RUN_END_EVENTS) {
     pi.events?.on(channel, (data) => {
       launchWaits.onRunEnd(data);
@@ -3887,6 +3920,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           finishScratch(s, ended);
           const resumedLaunch = s.isChild ? null : parkFor(s).resumedRunEnd(runId);
           closeChildAskAtRunEnd(s, ended ?? resumedLaunch);
+          if (!s.isChild) stopRunTests(s, runId, data, ended ?? resumedLaunch ?? launchOfRun(s, runId));
         }
         // a completed claim check (claimcheck.ts) counts for the plan versions noted at its launch; any other end drops the note
         if (typeof runId === "string" && !s.isChild) {
@@ -7200,6 +7234,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         if (boundId && runId && !s.isChild) parkFor(s).noteRun(runId, boundId); // a later resume of this run finds its launch
         // a resume names no binding: its scratch is the target launch's, made again at the resume's tool_call
         const resumeScratchLaunch = !boundId && !s.isChild && actionOf(event.input as Record<string, unknown>) === "resume" ? (launchOfRun(s, resumeTarget(event.input as Record<string, unknown>) ?? "") ?? null) : null;
+        if (runId && !s.isChild) runStarts.set(runId, Date.now()); // since of the stop call at this run's end
         const launched = s.scratch.onLaunched(boundId ?? resumeScratchLaunch, runId);
         finishScratch(s, launched);
         const resumedLaunch = s.isChild ? null : parkFor(s).resumeLaunched(event.toolCallId, runId);
