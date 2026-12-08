@@ -45,15 +45,20 @@
 // <tmpdir>/pf-run-XXXXXX and points the command's TMPDIR/TMP/TEMP (POSIX; PI_FOREMAN_TEST_TMP and FOREMAN_TEST_TMP_ROOT everywhere) at it. The root is
 // removed on every exit (also stop, lock give-up and signals); entries a test left in it are named on stderr (a warning, not a failure). A run that finds
 // FOREMAN_TEST_TMP_ROOT set (nested) reuses that root and removes nothing. The lock and the run records never live in the root.
-// History: every wrapped run appends one JSON line {id, mode, kind (exec|node), detached, command, commandHash, cwd, treeStart, tree, enqueued, acquired (null
+// History: every wrapped run appends one JSON line {id, mode, kind (exec|node), detached, command, commandHash, cwd, repo, prefix, envKey, treeStart, tree, enqueued, acquired (null
 // when the lock was never taken), ended, exit} to <lockdir>/test-history/history.jsonl (over 2 MB it is renamed to a unique history-<time>-<pid>.jsonl, the newest two
 // archives are kept; history errors never change the exit code). `tree` is a sha1 of HEAD, the diff against HEAD and the untracked files (size, mtime),
 // "" outside a git checkout; `treeStart` is the same key taken at enqueue, `commandHash` a sha256 of the full argv (`command` is cut at 119 characters).
+// `repo` is the real path of `git rev-parse --git-common-dir` (the same for every linked worktree of one repository; a clone has another), `prefix` the `git rev-parse
+// --show-prefix` (the subfolder of the checkout), `envKey` a sha256 of the setup: process.version, platform, arch, the caller's NODE_OPTIONS, NODE_PATH, VIRTUAL_ENV,
+// CONDA_PREFIX, PI_FOREMAN_PYTHON and every PYTHON* variable, and the hash of <checkout top>/node_modules/.package-lock.json (or `absent`); "" on any failure.
 // `--history [--days N]` (default 7) prints per mode and kind: runs, waited runs (acquired - enqueued > 5 s) with wait median/p90/max, exit 75, exit 124
 // while queued and while running, exit 130, run duration median/p90; a `<mode> <kind>: reused N` line follows when reuse lines exist (they stay out of the other figures).
-// Reuse: before it queues a non-targeted run, the wrapper looks in the history and the archives for a run with the same commandHash, real-path cwd, mode and
-// kind, exit 0, ended within FOREMAN_TEST_REUSE_HOURS (default 24), no reusedFrom, and a non-empty treeStart equal to its tree and to the current tree key; on a
+// Reuse: before it queues a non-targeted run, the wrapper looks in the history and the archives for a run with the same commandHash, mode and kind, a non-empty
+// equal repo, prefix and envKey (so a linked worktree of the same repository can reuse, another working directory of the same checkout or a clone cannot), exit 0, ended within FOREMAN_TEST_REUSE_HOURS (default 24), no reusedFrom, and a non-empty treeStart equal to its tree and to the current tree key; on a
 // hit it prints `foreman_test_run: reused run <id> (passed, same code, ended <time>)`, runs nothing, exits 0 and appends a line with `reusedFrom`.
+// An entry without repo or envKey (older history lines) never matches. Not covered by the keys (accepted gaps): files git ignores (except the installed npm packages),
+// the version of Python and of any program found on PATH, Python's installed packages, and other env settings (for example CI).
 // FOREMAN_TEST_REUSE=0 always runs, =1 wins over CI; a truthy CI otherwise runs. A detached start checks before it starts the background run (a missing done file is a miss).
 // Detach: env FOREMAN_TEST_DETACH=1 or a leading `--detach` starts the run in the background (stdout and stderr to <lockdir>/test-history/<id>.log) and
 // returns at once with the run id, the log path and the --wait command; a second detached start of the same command (same real-path cwd, lane, command and
@@ -854,6 +859,31 @@ export function treeKey(cwd, capMs = TREE_CAP_MS) {
   }
 }
 
+/** {repo, prefix, envKey} of a run in `cwd` (see the header comment); every field "" when git fails or the setup cannot be read, which never matches. */
+export function runIdentity(cwd, env = process.env) {
+  const none = { repo: "", prefix: "", envKey: "" };
+  try {
+    const r = spawnSync("git", ["--no-optional-locks", "rev-parse", "--git-common-dir", "--show-prefix", "--show-toplevel"], { cwd, encoding: "utf8", timeout: 10_000, windowsHide: true, env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" } });
+    if (r.error || r.status !== 0) return none;
+    const [common, prefix, top] = r.stdout.split("\n");
+    if (!common || !top) return none;
+    const repo = realPath(path.resolve(cwd, common));
+    let lock = "absent";
+    try {
+      lock = createHash("sha256").update(fs.readFileSync(path.join(top, "node_modules", ".package-lock.json"))).digest("hex");
+    } catch {}
+    const names = Object.keys(env)
+      .filter((k) => ["NODE_OPTIONS", "NODE_PATH", "VIRTUAL_ENV", "CONDA_PREFIX", "PI_FOREMAN_PYTHON"].includes(k) || k.startsWith("PYTHON"))
+      .sort();
+    const envKey = createHash("sha256")
+      .update(JSON.stringify([process.version, process.platform, process.arch, names.map((k) => [k, env[k]]), lock]))
+      .digest("hex");
+    return { repo, prefix: prefix ?? "", envKey };
+  } catch {
+    return none;
+  }
+}
+
 const HISTORY_FILE = "history.jsonl";
 const ARCHIVE_NAME = /^history-[a-z0-9]+-\d+(-\d+)?\.jsonl$/;
 
@@ -919,10 +949,9 @@ export function reuseEnabled(env = process.env) {
   return ci === "" || ci === "0" || ci === "false";
 }
 
-/** The newest history entry of `dir` that a run with `want` {commandHash, cwd, mode, kind, tree} may reuse (see the header comment), or undefined. */
+/** The newest history entry of `dir` that a run with `want` {commandHash, repo, prefix, envKey, mode, kind, tree} may reuse (see the header comment), or undefined. */
 export function findReusable(dir, want, { hours = 24, now = Date.now() } = {}) {
-  if (!want.tree) return undefined;
-  const cwd = realPath(want.cwd);
+  if (!want.tree || !want.repo || !want.envKey) return undefined;
   const hit = readHistory(dir, hours / 24, now).filter(
     (e) =>
       e.commandHash === want.commandHash &&
@@ -930,8 +959,9 @@ export function findReusable(dir, want, { hours = 24, now = Date.now() } = {}) {
       e.kind === want.kind &&
       e.exit === 0 &&
       e.reusedFrom === undefined &&
-      typeof e.cwd === "string" &&
-      realPath(e.cwd) === cwd &&
+      e.repo === want.repo &&
+      e.prefix === want.prefix &&
+      e.envKey === want.envKey &&
       typeof e.id === "string" &&
       RUN_ID.test(e.id) &&
       e.treeStart === want.tree &&
@@ -1208,7 +1238,7 @@ function reuseCheck(argv, env) {
     args = nodeTestArgs(a, testConcurrency({ env }));
   }
   const kind = a[0] === "--exec" ? "exec" : "node";
-  const want = { commandHash: commandHashOf(cmd, args), cwd: process.cwd(), mode: "suite", kind, tree: treeKey(process.cwd()) };
+  const want = { commandHash: commandHashOf(cmd, args), ...runIdentity(process.cwd(), env), mode: "suite", kind, tree: treeKey(process.cwd()) };
   return { src: findReusable(historyDirOf(env), want, { hours: reuseHours(env) }), want, kind, command: trunc(kind === "exec" ? [cmd, ...args].join(" ") : ["node", ...args].join(" ")) };
 }
 
@@ -1263,7 +1293,7 @@ function detachRun(argv, env, started, generic = false) {
   }
   const reuse = reuseCheck(argv, env);
   if (reuse?.src && fs.existsSync(path.join(dir, `${reuse.src.id}.done.json`))) {
-    const code = reportReuse(dir, reuse.src, { id, mode: "suite", kind: reuse.kind, detached: true, command: reuse.command, commandHash: reuse.want.commandHash, cwd: process.cwd(), treeStart: reuse.want.tree, tree: reuse.want.tree, enqueued: new Date(started).toISOString(), acquired: null }, env);
+    const code = reportReuse(dir, reuse.src, { id, mode: "suite", kind: reuse.kind, detached: true, command: reuse.command, commandHash: reuse.want.commandHash, cwd: process.cwd(), repo: reuse.want.repo, prefix: reuse.want.prefix, envKey: reuse.want.envKey, treeStart: reuse.want.tree, tree: reuse.want.tree, enqueued: new Date(started).toISOString(), acquired: null }, env);
     process.stdout.write(`foreman_test_run: collect with: ${generic ? "foreman test-run" : "node scripts/foreman_test_run.mjs"} --wait ${reuse.src.id}\n`);
     return code;
   }
@@ -1396,13 +1426,14 @@ async function main(rawArgv, env = process.env) {
   }
   // a detached child skips the check: its launcher made it just before
   const treeStart = treeKey(process.cwd());
+  const identity = runIdentity(process.cwd(), env);
   const commandHash = commandHashOf(cmd, args);
   const kind = argv[0] === "--exec" ? "exec" : "node";
   if (!targeted && !light && !detachedRun && reuseEnabled(env)) {
-    const src = findReusable(historyDirOf(env), { commandHash, cwd: process.cwd(), mode: "suite", kind, tree: treeStart }, { hours: reuseHours(env) });
+    const src = findReusable(historyDirOf(env), { commandHash, ...identity, mode: "suite", kind, tree: treeStart }, { hours: reuseHours(env) });
     if (src) {
       const shown = trunc(argv[0] === "--exec" ? [cmd, ...args].join(" ") : ["node", ...args].join(" "));
-      return reportReuse(historyDirOf(env), src, { id: `${started.toString(36)}-${process.pid}`, mode: "suite", kind, detached: false, command: shown, commandHash, cwd: process.cwd(), treeStart, tree: treeStart, enqueued: new Date(started).toISOString(), acquired: null }, env);
+      return reportReuse(historyDirOf(env), src, { id: `${started.toString(36)}-${process.pid}`, mode: "suite", kind, detached: false, command: shown, commandHash, cwd: process.cwd(), ...identity, treeStart, tree: treeStart, enqueued: new Date(started).toISOString(), acquired: null }, env);
     }
   }
   const id = detachedRun && RUN_ID.test(env.FOREMAN_TEST_RUN_ID ?? "") ? env.FOREMAN_TEST_RUN_ID : `${started.toString(36)}-${process.pid}`;
@@ -1495,6 +1526,7 @@ async function main(rawArgv, env = process.env) {
       command: record.command,
       commandHash,
       cwd: record.cwd,
+      ...identity,
       treeStart,
       tree: treeKey(record.cwd),
       enqueued: record.started,

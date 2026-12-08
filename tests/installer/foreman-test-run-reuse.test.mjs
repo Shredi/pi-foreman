@@ -11,7 +11,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const SCRIPT = path.join(ROOT, "scripts", "foreman_test_run.mjs");
-const { treeKey } = await import(pathToFileURL(SCRIPT).href);
+const { treeKey, runIdentity } = await import(pathToFileURL(SCRIPT).href);
 
 const dirs = [];
 function tmp() {
@@ -46,7 +46,8 @@ const hashOf = (code) => createHash("sha256").update(JSON.stringify([process.exe
 const ago = (ms) => new Date(Date.now() - ms).toISOString();
 
 /** A recorded passing run `src1` of CODE in the repo; `extra` overrides fields. */
-const source = (code = CODE, extra = {}) => ({ id: "src1", mode: "suite", kind: "exec", detached: false, command: "x", commandHash: hashOf(code), cwd: repo, treeStart: TREE, tree: TREE, enqueued: ago(5000), acquired: ago(4000), ended: ago(3000), exit: 0, ...extra });
+const ident = (cwd = repo, extra) => runIdentity(cwd, env("unused", extra));
+const source = (code = CODE, extra = {}) => ({ id: "src1", mode: "suite", kind: "exec", detached: false, command: "x", commandHash: hashOf(code), cwd: repo, ...ident(), treeStart: TREE, tree: TREE, enqueued: ago(5000), acquired: ago(4000), ended: ago(3000), exit: 0, ...extra });
 function seed(dir, lines, file = "history.jsonl") {
   fs.mkdirSync(histDir(dir), { recursive: true });
   fs.writeFileSync(path.join(histDir(dir), file), `${lines.map((l) => JSON.stringify(l)).join("\n")}\n`);
@@ -176,9 +177,9 @@ test("reuse: FOREMAN_TEST_REUSE_HOURS widens the window", () => {
   reused(wrap(dir, execArgs(CODE), { FOREMAN_TEST_REUSE_HOURS: "48" }));
 });
 
-test("reuse miss: another cwd", () => {
+test("reuse miss: another cwd of another repository", () => {
   const dir = tmp();
-  seed(dir, [source(CODE, { cwd: tmp() })]);
+  seed(dir, [source(CODE, { cwd: tmp(), repo: path.join(tmp(), ".git") })]);
   ranOnly(wrap(dir, execArgs(CODE)));
 });
 
@@ -256,4 +257,119 @@ test("history: --history counts reuse lines in a separate reused figure and keep
   assert.match(r.stdout, /^suite exec: reused 2$/m);
   seed(dir, [source(CODE, { id: "a" })]);
   assert.doesNotMatch(wrap(dir, ["--history"]).stdout, /reused/);
+});
+
+// ---- cross-worktree reuse and the setup key ----
+
+/** A linked worktree of `repo` at the same commit (a new folder each call). */
+function linked() {
+  const wt = path.join(tmp(), "wt");
+  const r = git("worktree", "add", "-q", "--detach", wt);
+  assert.equal(r.status, 0, r.stderr);
+  return fs.realpathSync(wt);
+}
+const done = (dir, id = "src1") => fs.writeFileSync(path.join(histDir(dir), `${id}.done.json`), JSON.stringify({ id, exit: 0, ended: ago(3000), waitedMs: 0, ranMs: 1000 }));
+
+test("history: a real run records repo, prefix and envKey", () => {
+  const dir = tmp();
+  ranOnly(wrap(dir, execArgs(CODE)));
+  const e = history(dir)[0];
+  const want = ident();
+  assert.ok(want.repo && want.envKey);
+  assert.equal(e.repo, want.repo);
+  assert.equal(e.prefix, "");
+  assert.match(e.envKey, /^[0-9a-f]{64}$/);
+  assert.equal(e.envKey, want.envKey);
+});
+
+test("reuse: a foreground start in a linked worktree is answered by a run in the main checkout", () => {
+  const dir = tmp();
+  ranOnly(wrap(dir, execArgs(CODE)));
+  const first = history(dir)[0];
+  const wt = linked();
+  assert.equal(treeKey(wt), TREE);
+  const r = wrap(dir, execArgs(CODE), undefined, wt);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, new RegExp(`reused run ${first.id} \\(passed, same code, ended `));
+  assert.doesNotMatch(r.stdout, /^ran$/m);
+  const line = history(dir).at(-1);
+  assert.equal(line.reusedFrom, first.id);
+  assert.equal(line.cwd, wt);
+  assert.equal(line.repo, first.repo);
+});
+
+test("reuse: a detached start in a linked worktree is answered by a recorded run with a done file", () => {
+  const dir = tmp();
+  seed(dir, [source()]);
+  done(dir);
+  const r = wrap(dir, execArgs(CODE), { FOREMAN_TEST_DETACH: "1" }, linked());
+  reused(r);
+  assert.match(r.stdout, /--wait src1/);
+});
+
+test("reuse miss: a clone of the repository (another git common dir)", () => {
+  const dir = tmp();
+  seed(dir, [source()]);
+  const clone = path.join(tmp(), "clone");
+  assert.equal(spawnSync("git", ["clone", "-q", repo, clone], { encoding: "utf8" }).status, 0);
+  assert.equal(treeKey(clone), TREE);
+  ranOnly(wrap(dir, execArgs(CODE), undefined, clone));
+});
+
+test("reuse miss: another prefix (a subfolder of the same checkout)", () => {
+  const dir = tmp();
+  seed(dir, [source()]);
+  fs.mkdirSync(path.join(repo, "sub"), { recursive: true });
+  try {
+    assert.equal(ident(path.join(repo, "sub")).prefix, "sub/");
+    ranOnly(wrap(dir, execArgs(CODE), undefined, path.join(repo, "sub")));
+  } finally {
+    fs.rmSync(path.join(repo, "sub"), { recursive: true, force: true });
+  }
+});
+
+test("reuse miss: a changed NODE_OPTIONS", () => {
+  const dir = tmp();
+  seed(dir, [source()]);
+  ranOnly(wrap(dir, execArgs(CODE), { NODE_OPTIONS: "--no-warnings" }));
+});
+
+test("reuse: the same NODE_OPTIONS in source and start still hits", () => {
+  const dir = tmp();
+  seed(dir, [source(CODE, ident(repo, { NODE_OPTIONS: "--no-warnings" }))]);
+  reused(wrap(dir, execArgs(CODE), { NODE_OPTIONS: "--no-warnings" }));
+});
+
+test("reuse miss: a changed or absent node_modules/.package-lock.json", () => {
+  const dir = tmp();
+  const nm = path.join(repo, "node_modules");
+  const lock = path.join(nm, ".package-lock.json");
+  fs.mkdirSync(nm, { recursive: true });
+  fs.appendFileSync(path.join(repo, ".git", "info", "exclude"), "node_modules/\n"); // ignored, as in a real checkout: the tree key stays the same
+  try {
+    fs.writeFileSync(lock, '{"a":1}\n');
+    seed(dir, [source()]);
+    reused(wrap(dir, execArgs(CODE)));
+    fs.writeFileSync(lock, '{"a":2}\n');
+    ranOnly(wrap(dir, execArgs(CODE)));
+    seed(dir, [source()]);
+    fs.rmSync(lock);
+    ranOnly(wrap(dir, execArgs(CODE)));
+  } finally {
+    fs.rmSync(nm, { recursive: true, force: true });
+  }
+});
+
+test("reuse miss: an entry without envKey", () => {
+  const dir = tmp();
+  const { envKey, ...rest } = source();
+  seed(dir, [rest]);
+  ranOnly(wrap(dir, execArgs(CODE)));
+});
+
+test("reuse miss: an entry without repo", () => {
+  const dir = tmp();
+  const { repo: _repo, ...rest } = source();
+  seed(dir, [rest]);
+  ranOnly(wrap(dir, execArgs(CODE)));
 });
