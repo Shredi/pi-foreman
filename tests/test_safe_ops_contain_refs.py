@@ -55,6 +55,11 @@ class ContainRefsTest(rf.WorktreeCase):
             self.failed(self.request(self.wt, containRefs=[ref]), "not_merged")
         self.assertTrue(os.path.isdir(self.wt))
 
+    def test_a_detached_worktree_is_not_accepted_by_a_contain_ref(self):
+        self.git("checkout", "-q", "--detach", cwd=self.wt)
+        self.failed(self.request(self.wt, containRefs=["refs/remotes/origin/round"]), "not_merged")
+        self.assertTrue(os.path.isdir(self.wt))
+
     def test_bad_shape_is_a_bad_request(self):
         self.failed(self.request(self.wt, containRefs="refs/remotes/origin/round"), "bad_request")
 

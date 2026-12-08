@@ -251,7 +251,7 @@ Cleanup runs when `close.autoClean` is on and not `--dry-run`. Per manifest entr
   branch or contained in its pushed upstream, not locked, no stash entry referencing the branch, no live session
   of another id with its cwd inside (a session on another machine never holds a local directory; a missing, empty or
   non-absolute working directory holds nothing). For `foreman_worktree_remove` in a foreman session, `not_merged` is lifted
-  also when HEAD is inside a `refs/remotes/*` ref the adapter names in the request key `containRefs` (never taken from the
+  (for a worktree with a branch checked out, never a detached HEAD) also when HEAD is inside a `refs/remotes/*` ref the adapter names in the request key `containRefs` (never taken from the
   model's arguments): the upstream of every session checkout whose review gate stands, and each branch the session pushed
   (the structured push record, `refs/remotes/<remote>/<branch>`). The script ignores a ref that does not start with
   `refs/remotes/` or does not resolve; the adapter sends the refs only after a `not_merged` refusal. This is how a builder
