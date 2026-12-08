@@ -47,3 +47,9 @@ test("safeops: containRefs travel as a top-level request key after a not_merged 
   assert.deepEqual(JSON.parse(inputs[1]).containRefs, ["refs/remotes/origin/a"]);
   assert.deepEqual(JSON.parse(inputs[1]).args, { path: "wt" });
 });
+
+test("containRefsOf: push records with revision syntax or invalid branch characters are dropped", async () => {
+  const bad = ["round@{1}", "a..b", "a^0", "a~1", "a:b", "a b", "-x", "a\tb", "x/", "x.lock"];
+  const pushed = [...bad.map((name) => ({ name, cwd: "/x", remote: "origin", at: 1 })), { name: "ok/feat-1", cwd: "/x", remote: "o@{1}", at: 1 }, { name: "ok/feat-1", cwd: "/x", remote: "origin", at: 1 }];
+  assert.deepEqual(await containRefsOf({}, pushed, git), ["refs/remotes/origin/ok/feat-1"]);
+});

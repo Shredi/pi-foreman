@@ -856,6 +856,8 @@ def check_worktree(cwd, raw, cfg, verified_merged=False, top_level=(), archive_w
             break
         if not isinstance(ref, str) or not ref.startswith("refs/remotes/"):
             continue
+        if git(["show-ref", "--verify", "--quiet", ref], main_dir)[0] != 0:  # an exact ref name only, never `@{n}`, `^`, `~`
+            continue
         if git(["rev-parse", "--verify", "--quiet", ref + "^{commit}"], main_dir)[0] != 0:
             continue
         merged = git(["merge-base", "--is-ancestor", head, ref], main_dir)[0] == 0

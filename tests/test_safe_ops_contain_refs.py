@@ -48,6 +48,13 @@ class ContainRefsTest(rf.WorktreeCase):
         res = self.request(self.wt, containRefs=["refs/remotes/origin/gone", "refs/heads/feat", "refs/remotes/origin/round"])
         self.assertTrue(res["ok"], res)
 
+    def test_revision_forms_of_a_ref_are_ignored(self):
+        self.git("push", "-q", "-f", "origin", "main:round", cwd=self.wt)  # the remote no longer holds the commit
+        self.git("fetch", "-q", "origin")
+        for ref in ("refs/remotes/origin/round@{1}", "refs/remotes/origin/round^0", "refs/remotes/origin/round~0"):
+            self.failed(self.request(self.wt, containRefs=[ref]), "not_merged")
+        self.assertTrue(os.path.isdir(self.wt))
+
     def test_bad_shape_is_a_bad_request(self):
         self.failed(self.request(self.wt, containRefs="refs/remotes/origin/round"), "bad_request")
 
