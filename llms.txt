@@ -11,6 +11,7 @@ pi-foreman is a Pi package (extensions, agent roles, skills) with a stdlib-only 
 - [AGENTS.md](AGENTS.md): instructions for coding agents working on the repo, and the docs-by-area index
 - [Install and configure](docs/install.md): package install, `foreman setup` (`--profile`, `--enable`, `--disable`, `--addon`, `--pick`), config layers, update and remove
 - [Tools](docs/tools.md): optional git tool pack (`tools.git`), PR tools (`tools.pr`, `tools.prHost`), caps, guards, child inheritance, trace
+- [Plan sharing](docs/share.md): share one session's plan page with colleagues for a limited time: link, PIN, certificate install, limits, threat statement
 - [Idle prompt cache](docs/cache.md): per-provider cache policy, keep-alive, warm compaction, cost and privacy
 - [Parity recorder](docs/recording.md): temporary recorder of script runs for the TypeScript move: switch, record contents, masking, caps, cover run
 - [Permissions](docs/permissions.md): the tool gate: default allow, the judge-first list and the judge, floors, owner dialog, protected targets

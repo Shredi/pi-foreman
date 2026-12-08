@@ -22,6 +22,7 @@ function wiring() {
       if (cmd === "pending") return { status: 200, json: { ok: true, seq: 1, comments } };
       return { status: 200, json: { ok: true } };
     },
+    openShare: () => false,
     spawn: () => undefined,
     readCert: () => null,
     hostname: () => "h",

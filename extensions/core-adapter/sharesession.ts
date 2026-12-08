@@ -14,6 +14,7 @@ import { readShareCert, shareStateDir } from "./sharecert.ts";
 import type { ShareCert } from "./sharecert.ts";
 import { POLL_MS, ShareDelivery } from "./sharedelivery.ts";
 import type { PendingComment } from "./sharedelivery.ts";
+import { findOpenShare } from "./sharestore.ts";
 import { httpShareHealth, readShareServer, shareControl, spawnShareServe } from "./shareserver.ts";
 import type { ControlAnswer, ShareHealth, ShareServerRecord } from "./shareserver.ts";
 
@@ -32,6 +33,8 @@ const ACTIONS = ["open", "status", "reply", "close", "closeComments", "pin"] as 
 export interface ShareIo {
   now(): number;
   readServer(): ShareServerRecord | null;
+  /** Whether the state folder holds an unclosed, unexpired share of this session (a server restart would reopen it). */
+  openShare(sessionId: string): boolean;
   health(rec: ShareServerRecord): Promise<ShareHealth | null>;
   control(rec: ShareServerRecord, command: string, body: Record<string, unknown>): Promise<ControlAnswer | null>;
   spawn(): void;
@@ -45,6 +48,7 @@ export function realShareIo(pkgRoot: string, agentDir: string): ShareIo {
   return {
     now: () => Date.now(),
     readServer: () => readShareServer(stateDir),
+    openShare: (sessionId) => findOpenShare(stateDir, sessionId, Date.now()) !== null,
     health: (rec) => httpShareHealth(rec),
     control: (rec, command, body) => shareControl(rec, command, body),
     spawn: () => spawnShareServe(pkgRoot, agentDir),
@@ -394,14 +398,29 @@ export class ShareSession {
     return true;
   }
 
-  /** Session start or reload: finds the open share of this session on a running server and resumes polling (D26). */
+  /**
+   * Session start or reload: finds the open share of this session and resumes polling (D26). When no server answers but the state
+   * folder still holds an open share of this session (the server crashed), a server is started, which reopens its shares from the files.
+   * No such record means no spawn.
+   */
   async resume(ctx: ExtensionContext): Promise<void> {
     if (this.deps.isChild) return;
     this.ctx = ctx;
     if (this.state) return;
     const rec = this.deps.io.readServer();
-    if (!rec || !(await this.deps.io.health(rec))) return;
-    if (await this.resumeNow()) this.notify("pi-foreman: your plan share is still open (/foreman share shows the link).", "info");
+    let restarted = false;
+    if (!rec || !(await this.deps.io.health(rec))) {
+      if (!this.deps.io.openShare(this.deps.sessionId)) return;
+      if (!(await this.ensureServer())) {
+        this.notify("pi-foreman: your plan share was open, but the share server does not answer. Reopen the share with the foreman (foreman_share, action open).", "warning");
+        return;
+      }
+      restarted = true;
+    }
+    if (await this.resumeNow()) {
+      if (restarted) this.notify("pi-foreman: the share server was restarted after the session restart. Everyone logs in again with the same PIN.", "warning");
+      else this.notify("pi-foreman: your plan share is still open (/foreman share shows the link).", "info");
+    } else if (restarted) this.notify("pi-foreman: your plan share could not be resumed after the server restart. Reopen it with the foreman (foreman_share, action open).", "warning");
   }
 
   /** `session_shutdown`: polling always stops; the share closes only on a deliberate end of the session (not on a reload). */

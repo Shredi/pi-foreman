@@ -31,6 +31,8 @@ interface Fx {
   idle: { value: boolean };
   answer: { confirm: boolean };
   cert: { notAfter: number; names: string[] } | null;
+  /** Session ids with an unclosed, unexpired share record in the state folder (the fake of ShareIo.openShare). */
+  recordFor: Set<string>;
   timers: { fn: (() => void)[]; stopped: number };
   mk(over?: Partial<ShareDeps>): ShareSession;
 }
@@ -57,11 +59,12 @@ function fixture(t: { after(fn: () => void): void }, opts: { plan?: boolean; mar
   const cert: Fx["cert"] = { notAfter: NOW + 400 * DAY, names: ["box.example"] };
   const fx: Fx = {
     root, showDir, agentDir, clock, server,
-    sent: [], notes: [], confirms: [], idle: { value: true }, answer: { confirm: true }, cert,
+    sent: [], notes: [], confirms: [], idle: { value: true }, answer: { confirm: true }, cert, recordFor: new Set(),
     timers: { fn: [], stopped: 0 },
     io: {
       now: () => clock.t,
       readServer: () => (server.up ? rec : null),
+      openShare: (sid) => fx.recordFor.has(sid),
       health: async () => (server.up ? { pid: 1, version: "1", controlPort: 1234 } : null),
       control: async (_r, cmd, body) => {
         server.calls.push({ cmd, body });

@@ -182,6 +182,16 @@ export function parseEvents(text: string): ShareEvent[] {
   return out;
 }
 
+/** The unclosed, unexpired share of one session in the state folder, read only (no folder is created); null when there is none. */
+export function findOpenShare(stateDir: string, sessionId: string, now: number): ShareRecord | null {
+  const store = new ShareStore(stateDir, () => now);
+  store.load();
+  for (const s of store.shares.values()) {
+    if (s.rec.sessionId === sessionId && !s.closed && s.rec.expiresAt > now) return s.rec;
+  }
+  return null;
+}
+
 export class ShareStore {
   readonly shares = new Map<string, Share>();
   readonly stateDir: string;
