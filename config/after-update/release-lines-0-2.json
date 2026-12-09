@@ -1,5 +1,6 @@
 {
   "id": "release-lines-0-2",
   "kind": "manual",
-  "text": "pi-foreman: main is now the 0.2.0 pre-release line (rc). The stable line is 0.1.x, released as tags (now v0.1.3). To stay stable: `pi remove git:github.com/Shredi/pi-foreman`, then `pi install git:github.com/Shredi/pi-foreman@v0.1.3`, then `/foreman setup`. To follow the pre-releases, do nothing."
+  "text": "pi-foreman: main is now the 0.2.0 pre-release line (rc). The stable line is 0.1.x, released as tags (now v0.1.3). To stay stable: `pi remove git:github.com/Shredi/pi-foreman`, then `pi install git:github.com/Shredi/pi-foreman@v0.1.3`, then `/foreman setup`. To follow the pre-releases, do nothing.",
+  "release": "0.2.0-rc.1"
 }
