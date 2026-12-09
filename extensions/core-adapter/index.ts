@@ -2808,11 +2808,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     }
     recordIdentity(s, ctx, event.reason, restored);
     readoptChildAsks(s, ctx);
-    try {
-      await s.share?.resume(ctx); // D26: the session's open share (a reload or restart within the server's 15 minutes) is found again
-    } catch {
-      // a share that cannot be resumed is the owner's to reopen
-    }
+    // D26: the session's open share (a reload or restart within the server's 15 minutes) is found again; the start does not wait for a server that does not answer (the share tool and command do)
+    void s.share?.resume(ctx).catch(() => undefined); // a share that cannot be resumed is the owner's to reopen
     await initSkills(s);
     await mcpChild?.start(get(s.config.config, "roles"), (r) => s.trace?.emit(r), get(s.config.config, "mcp.directProviders"), get(s.config.config, "mcp.directMaxTools"));
     if (hidesDeclaredTools(s.isChild) && get(s.config.config, "retro.report") === false && pi.getActiveTools().includes(REPORT_TOOL)) pi.setActiveTools(pi.getActiveTools().filter((n) => n !== REPORT_TOOL)); // retro.report: false = the tool is not offered (a child keeps a declared tool; execute refuses there)
