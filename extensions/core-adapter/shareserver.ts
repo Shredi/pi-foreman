@@ -31,7 +31,7 @@ export const MAX_PIN_FAILS = 20;
 export const DEFAULT_HOURS = 8;
 export const MAX_HOURS = 72;
 export const TICK_MS = 1000;
-const SLEEP_GAP_MS = 5000;
+export const SLEEP_GAP_MS = 5000;
 const SWEEP_MS = 60_000;
 const LOCK_STALE_MS = 10_000;
 const LOG_MAX_BYTES = 64 * 1024;
@@ -405,7 +405,8 @@ export class ShareServer {
     this.lastTickAt = now;
     if (gap > (this.deps.sleepGapMs ?? SLEEP_GAP_MS)) {
       const slept = gap - TICK_MS;
-      for (const [id, t] of this.lastPoll) this.lastPoll.set(id, t + slept);
+      // never into the future: a poll handled after waking but before this tick is already awake time
+      for (const [id, t] of this.lastPoll) this.lastPoll.set(id, Math.min(t + slept, now));
     }
     for (const s of this.openShares()) {
       if (now >= s.rec.expiresAt) this.closeShare(s, "expired");

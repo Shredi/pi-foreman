@@ -95,6 +95,8 @@ export function pinCertificate(target: ShareTarget, fingerprint: string): Promis
   });
 }
 
+/** A logout must not hold up a quit or reload when the share is unreachable. */
+export const LOGOUT_MS = 1000;
 const CERT_CODES = /CERT|SELF_SIGNED|UNABLE_TO_VERIFY|ERR_TLS|HOSTNAME_MISMATCH|DEPTH_ZERO/i;
 
 export interface RemoteComment {
@@ -302,7 +304,7 @@ export class ShareClient {
   async logout(): Promise<void> {
     if (!this.token) return;
     try {
-      await this.request("POST", "logout", { timeoutMs: 5000 });
+      await this.request("POST", "logout", { timeoutMs: LOGOUT_MS, signal: AbortSignal.timeout(LOGOUT_MS) }); // the request timeout alone fires late on a connect that hangs
     } catch {
       // the share ends the token by itself
     }

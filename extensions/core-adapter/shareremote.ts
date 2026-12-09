@@ -45,7 +45,10 @@ export class ShareRemote {
   private abort: AbortController | null = null;
   /** Bumped when a join ends: a loop of an earlier join sees the change and stops. */
   private gen = 0;
+  /** The latest plan version the presence loop saw. */
   private lastVersion: number | null = null;
+  /** The plan version of the agent's last `read`; a comment goes on it. */
+  private readVersion: number | null = null;
   private joining = false;
 
   constructor(deps: RemoteDeps) {
@@ -77,6 +80,7 @@ export class ShareRemote {
     if (!ctx.hasUI) return this.notify("pi-foreman: joining a shared plan needs a screen to type the link and the PIN; this session has none.", "warning");
     if (this.client || this.joining) return this.notify("pi-foreman: this session already joined a shared plan. Leave it first with /foreman share leave.", "warning");
     this.joining = true;
+    const start = this.gen;
     try {
       const link = await ctx.ui.input(`Join a shared plan. ${JOIN_SENTENCE} Link:`, "https://host:47318/s/.../");
       if (link === undefined) return this.notify("pi-foreman: join cancelled.", "info");
@@ -96,8 +100,14 @@ export class ShareRemote {
         const text = e instanceof ShareClientError ? e.message : "the share could not be joined.";
         return this.notify(`pi-foreman: not joined: ${text}`, "warning");
       }
+      if (start !== this.gen) {
+        // leave or shutdown came while the join was in flight: nothing stays joined
+        await client.logout();
+        return this.notify("pi-foreman: join cancelled: you left while it was joining. Nothing is joined.", "info");
+      }
       this.client = client;
       this.lastVersion = client.planVersion;
+      this.readVersion = null;
       this.abort = new AbortController();
       const g = ++this.gen;
       void this.presence(client, g, this.abort.signal);
@@ -110,7 +120,11 @@ export class ShareRemote {
   async leave(ctx: ExtensionContext): Promise<void> {
     this.ctx = ctx;
     if (this.deps.isChild) return ctx.ui.notify("Usage: /foreman share leave (foreman session only)", "warning");
-    if (!this.client) return this.notify("pi-foreman: no shared plan is joined.", "info");
+    if (!this.client) {
+      if (!this.joining) return this.notify("pi-foreman: no shared plan is joined.", "info");
+      this.gen += 1; // the join in progress sees it and drops its result
+      return this.notify("pi-foreman: the join in progress is cancelled. Nothing is joined.", "info");
+    }
     await this.end();
     this.notify("pi-foreman: left the shared plan.", "info");
   }
@@ -123,6 +137,7 @@ export class ShareRemote {
     this.abort = null;
     this.client = null;
     this.lastVersion = null;
+    this.readVersion = null;
     await c?.logout();
   }
 
@@ -206,7 +221,10 @@ export class ShareRemote {
   private async read(c: ShareClient): Promise<ToolOut> {
     const plan = await c.plan();
     const st = await c.state(0, 0);
-    this.lastVersion = plan.version;
+    if (this.client === c) {
+      this.lastVersion = plan.version;
+      this.readVersion = plan.version;
+    }
     return out("read", true, this.render(c.title, plan, st));
   }
 
@@ -219,9 +237,11 @@ export class ShareRemote {
     if (params.quote !== undefined && !quote) return out(A, false, "quote must be a piece of the plan text.");
     const occ = params.occurrence;
     if (occ !== undefined && (typeof occ !== "number" || !Number.isInteger(occ) || occ < 0)) return out(A, false, "occurrence must be a whole number from 0.");
-    if (this.lastVersion === null) this.lastVersion = (await c.state(0, 0)).planVersion;
-    const id = await c.comment({ text, planVersion: this.lastVersion, ...(quote ? { quote, occurrence: occ ?? 0 } : {}) });
-    return out(A, true, `comment ${id} posted${quote ? " on the quoted text" : " on the whole plan"} (plan version ${this.lastVersion}).`);
+    // the version of the last read; without a read, the latest the presence loop knows
+    let version = this.readVersion ?? this.lastVersion;
+    if (version === null) version = (await c.state(0, 0)).planVersion;
+    const id = await c.comment({ text, planVersion: version, ...(quote ? { quote, occurrence: occ ?? 0 } : {}) });
+    return out(A, true, `comment ${id} posted${quote ? " on the quoted text" : " on the whole plan"} (plan version ${version}).`);
   }
 }
 

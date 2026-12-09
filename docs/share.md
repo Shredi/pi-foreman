@@ -275,7 +275,7 @@ The tool `foreman_share_remote` (foreman only, a deferred tool, found with `tool
 | Action | What it does |
 | --- | --- |
 | `read` | Shows the title, the plan version and state, the plan text and all comments with author, quoted text, state and the owner's answer. |
-| `comment` | Posts a comment of 1 to 2000 characters. `quote` (a piece of the plan text) and `occurrence` (which match, counted from 0) place it on a spot; without them it is on the whole plan. It is posted on the plan version the agent last read. |
+| `comment` | Posts a comment of 1 to 2000 characters. `quote` (a piece of the plan text) and `occurrence` (which match, counted from 0) place it on a spot; without them it is on the whole plan. It is posted on the plan version of the agent's last `read`; before any read, on the latest version the presence loop knows. |
 | `leave` | Leaves the share. |
 
 Without a join, the tool refuses and says that the user must type `/foreman share join`.
