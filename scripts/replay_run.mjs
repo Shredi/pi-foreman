@@ -1,12 +1,14 @@
 #!/usr/bin/env node
-// `node scripts/replay_run.mjs`: the replay suite (tests/replay/test_*.py), run as one `python -m unittest` per module.
-// Modules run in a pool of FOREMAN_REPLAY_JOBS workers (default min(4, availableParallelism)); SERIAL modules run one by one
+// `node scripts/replay_run.mjs`: the replay suite, run as one process per scenario: tests/replay/test_<name>.py with
+// `python -m unittest`, tests/replay/test_<name>.test.ts with `node --test`. The stem is the name without .py or .test.ts;
+// a stem present as both kinds is refused (exit 2). Prints `replay scenarios: P python, T typescript (N total)` (stdout; stderr
+// with --list) before the shard is selected. Scenarios run in a pool of FOREMAN_REPLAY_JOBS workers (default min(4, availableParallelism)); SERIAL scenarios run one by one
 // after the pool. Prints one PASS|FAIL line per module, the slowest 15, the wall time and the last 80 lines of each failure.
 // Exits 0 when every module passed, 1 when one failed, 2 when no module was found or the arguments are wrong.
-// Options (for tests): --dir <path> replaces tests/replay, --serial a,b replaces the SERIAL list (module stems).
+// Options (for tests): --dir <path> replaces tests/replay, --serial a,b replaces the SERIAL list (stems of either kind).
 // Shards: --shard i/n (or FOREMAN_REPLAY_SHARD=i/n; the flag wins) runs shard i of n. Pool modules are dealt round-robin,
 // then SERIAL modules continue the count, so the shards are disjoint and their union is every module.
-// --list prints the stems the selection runs (pool first, then serial) and exits without starting Python.
+// --list prints the stems the selection runs (pool first, then serial) and exits without starting a scenario.
 // The interpreter is PI_FOREMAN_PYTHON, else python on Windows and python3 elsewhere.
 import { spawn } from "node:child_process";
 import * as fs from "node:fs";
@@ -65,14 +67,19 @@ function poolSize() {
 }
 
 /** Runs one module with unittest and resolves with its verdict, test count, wall seconds and combined output. */
-function runModule(py, dir, file) {
+function runModule(py, dir, scenario) {
   return new Promise((resolve) => {
     const started = Date.now();
     const chunks = [];
     let spawnError = null;
-    const child = spawn(py, ["-m", "unittest", "discover", "-s", dir, "-p", file, "-v"], {
+    const ts = scenario.kind === "typescript";
+    const cmd = ts ? process.execPath : py;
+    const args = ts
+      ? ["--test", "--test-reporter=tap", path.join(dir, scenario.file)]
+      : ["-m", "unittest", "discover", "-s", dir, "-p", scenario.file, "-v"];
+    const child = spawn(cmd, args, {
       cwd: root,
-      env: { ...withoutSessionEnv(process.env), PYTHONUNBUFFERED: "1" },
+      env: { ...withoutSessionEnv(process.env), PYTHONUNBUFFERED: "1", ...(ts ? { NODE_TEST_CONTEXT: undefined } : {}) },
       stdio: ["ignore", "pipe", "pipe"],
       windowsHide: true,
     });
@@ -85,9 +92,9 @@ function runModule(py, dir, file) {
     });
     child.on("close", (code) => {
       const out = chunks.join("") + (spawnError ? `\n${spawnError.message}\n` : "");
-      const ran = /^Ran (\d+) tests? in /m.exec(out);
+      const ran = ts ? /^# tests (\d+)$/m.exec(out) || /^# pass (\d+)$/m.exec(out) : /^Ran (\d+) tests? in /m.exec(out);
       resolve({
-        module: file.replace(/\.py$/, ""),
+        module: scenario.stem,
         ok: code === 0 && spawnError === null,
         tests: ran ? Number(ran[1]) : 0,
         secs: (Date.now() - started) / 1000,
@@ -102,13 +109,13 @@ function report(result) {
 }
 
 /** Runs the modules with at most `jobs` in flight; each finished module is reported as it completes. */
-async function runPool(py, dir, files, jobs, results) {
+async function runPool(py, dir, scenarios, jobs, results) {
   let next = 0;
-  const workers = Array.from({ length: Math.min(jobs, files.length) }, async () => {
-    while (next < files.length) {
-      const file = files[next];
+  const workers = Array.from({ length: Math.min(jobs, scenarios.length) }, async () => {
+    while (next < scenarios.length) {
+      const scenario = scenarios[next];
       next += 1;
-      const result = await runModule(py, dir, file);
+      const result = await runModule(py, dir, scenario);
       report(result);
       results.push(result);
     }
@@ -126,20 +133,45 @@ function selectShard(poolFiles, serialFiles, shard) {
   };
 }
 
+/** The scenarios in `dir` sorted by stem as {stem, file, kind}; `.error` is set when one stem exists as both kinds. */
+function discover(dir) {
+  const found = [];
+  const names = fs.existsSync(dir) ? fs.readdirSync(dir) : [];
+  for (const file of names) {
+    const py = /^test_(.*)\.py$/.exec(file);
+    const ts = /^test_(.*)\.test\.ts$/.exec(file);
+    if (py) found.push({ stem: `test_${py[1]}`, file, kind: "python" });
+    else if (ts) found.push({ stem: `test_${ts[1]}`, file, kind: "typescript" });
+  }
+  found.sort((a, b) => (a.stem < b.stem ? -1 : a.stem > b.stem ? 1 : 0));
+  for (let i = 1; i < found.length; i += 1) {
+    if (found[i].stem === found[i - 1].stem) {
+      found.error = `stem ${found[i].stem} exists as both ${found[i - 1].file} and ${found[i].file}; remove one`;
+      break;
+    }
+  }
+  return found;
+}
+
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
-  const all = fs.existsSync(opts.dir)
-    ? fs.readdirSync(opts.dir).filter((f) => /^test_.*\.py$/.test(f)).sort()
-    : [];
-  if (all.length === 0) {
-    console.error(`no replay modules (test_*.py) found in ${opts.dir}`);
+  const all = discover(opts.dir);
+  if (all.error) {
+    console.error(all.error);
     return 2;
   }
-  const serialFiles = opts.serial.map((m) => `${m}.py`).filter((f) => all.includes(f));
-  const poolFiles = all.filter((f) => !serialFiles.includes(f));
+  if (all.length === 0) {
+    console.error(`no replay scenarios (test_*.py, test_*.test.ts) found in ${opts.dir}`);
+    return 2;
+  }
+  const python = all.filter((s) => s.kind === "python").length;
+  const countLine = `replay scenarios: ${python} python, ${all.length - python} typescript (${all.length} total)`;
+  (opts.list ? console.error : console.log)(countLine);
+  const serialFiles = opts.serial.map((stem) => all.find((s) => s.stem === stem)).filter(Boolean);
+  const poolFiles = all.filter((s) => !serialFiles.includes(s));
   const selected = selectShard(poolFiles, serialFiles, opts.shard);
   if (opts.list) {
-    for (const file of [...selected.pool, ...selected.serial]) console.log(file.replace(/\.py$/, ""));
+    for (const s of [...selected.pool, ...selected.serial]) console.log(s.stem);
     return 0;
   }
   const shardLabel = opts.shard ? `shard ${opts.shard.index}/${opts.shard.count}` : "";
@@ -153,8 +185,8 @@ async function main() {
   const started = Date.now();
   const results = [];
   await runPool(py, opts.dir, selected.pool, jobs, results);
-  for (const file of selected.serial) {
-    const result = await runModule(py, opts.dir, file);
+  for (const scenario of selected.serial) {
+    const result = await runModule(py, opts.dir, scenario);
     report(result);
     results.push(result);
   }
