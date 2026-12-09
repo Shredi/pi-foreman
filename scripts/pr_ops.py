@@ -1619,7 +1619,8 @@ def _bounded_body(v):
     """The PR's plain-text body for the answer: at most MAX_BODY_CHARS characters and an escaped JSON form of at most MAX_BODY_JSON
     bytes (a character outside the BMP costs 12), so 50 PRs stay far below the 1 MB the caller reads. None when empty or not text.
     A body that needs a cut first has its whitespace runs joined to one space (the reader does the same) and loses a trailing partial
-    word, so the cut never leaves a token prefix below the reader's redaction floor."""
+    word, so the cut never leaves a token prefix below the reader's redaction floor. A cut whose kept text holds no whitespace has no word
+    boundary to cut back to: it answers None (an empty body), so no partial token survives."""
     if not isinstance(v, str) or not v:
         return None
     full = _fit(v)
@@ -1627,7 +1628,9 @@ def _bounded_body(v):
         return full or None
     joined = re.sub(r"\s+", " ", v)
     out = _fit(joined)
-    if len(out) < len(joined) and not joined[len(out)].isspace() and any(c.isspace() for c in out):
+    if len(out) < len(joined) and not joined[len(out)].isspace():
+        if not any(c.isspace() for c in out):
+            return None
         out = out[:max(i for i, c in enumerate(out) if c.isspace())]
     return out or None
 

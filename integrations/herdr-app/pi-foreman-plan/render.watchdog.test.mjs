@@ -121,3 +121,35 @@ test("tick: a throwing step does not stop the later ones", async () => {
   assert.doesNotThrow(() => tick());
   assert.equal(reloaded, 1, "the reload step ran after the throw");
 });
+
+test("loads: a prefetch and a reload in flight after one given-up load stay within the cap of 2", async () => {
+  reset();
+  world.files.hold(FM);
+  world.files.hold(C1);
+  const { m, cx, fire } = boot();
+  await settle();
+  await fire(); // the first load is given up; its continuation starts the prefetch (C1, held)
+  assert.equal(m.hungLoads, 1);
+  assert.equal(m.prefetching, true);
+  const before = world.reads.length;
+  m.reload(cx); // given-up plus in-flight reach 2: nothing starts
+  await settle();
+  assert.equal(world.reads.length, before, "the reload did not start a third load");
+  await fire();
+  assert.ok(m.hungLoads <= 2, `given-up loads unsettled: ${m.hungLoads}`);
+});
+
+test("loads: a given-up load that finishes late and commits its record redraws the panel", async () => {
+  reset();
+  world.files.hold(FM);
+  const { m, cx, fire } = boot();
+  let notes = 0;
+  cx.notify = () => { notes++; };
+  await settle();
+  await fire();
+  const after = notes;
+  world.files.next(FM); // the abandoned read ends with a page index
+  await settle();
+  assert.ok(m.recs.get([...m.recs.keys()][0]).pages.length > 0, "the late read committed");
+  assert.ok(notes > after, "the panel was told to redraw");
+});

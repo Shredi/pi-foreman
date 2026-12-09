@@ -18,7 +18,7 @@ const OPEN_TIMEOUT_MS = 10000; // exec `timeout` of the platform opener
 const URL_TIMEOUT_MS = 5000; // exec `timeout` of `foreman pages url`
 const POLL_MS = 5000;
 const LOAD_WATCHDOG_MS = 30000; // a page-index load that takes this long is given up: reload and prefetch go on without it
-const HUNG_MAX = 2; // at most this many given-up loads unsettled: with that many, reload and prefetch start nothing until one settles
+const HUNG_MAX = 2; // at most this many loads unsettled (given-up ones and in-flight ones together): at that many, reload and prefetch start nothing until one settles
 const HUNG = Symbol("load watchdog");
 const FAILED = Symbol("read failed");
 const MOD = "pi-foreman-plan";
@@ -191,7 +191,7 @@ export default class PlanPanel extends View {
 
   reload(cx) {
     if (this.busy) { this.again = true; return; }
-    if ((this.hungLoads ?? 0) >= HUNG_MAX) return;
+    if ((this.loadsOut ?? 0) >= HUNG_MAX) return;
     const cur = this.cur;
     this.loadedFor = cur?.key ?? null;
     this.loadedAt = Date.now();
@@ -210,11 +210,14 @@ export default class PlanPanel extends View {
   // The caller carries on at once, so a late finish touches no busy flag and re-runs nothing.
   async loadWatched(job, cx) {
     const run = this.load(job, cx);
+    this.loadsOut = (this.loadsOut ?? 0) + 1; // unsettled loads, in flight or given up: the cap counts both
     const settled = run.then(() => {}, () => {});
+    settled.then(() => { this.loadsOut--; });
     const r = await Promise.race([run, cx.sleep(LOAD_WATCHDOG_MS).then(() => HUNG)]);
     if (r !== HUNG) return r;
     this.hungLoads = (this.hungLoads ?? 0) + 1;
     settled.then(() => { this.hungLoads--; });
+    run.then((changed) => { if (changed) cx.notify(); }, () => {}); // a late finish that committed its record redraws the panel at once
     return false;
   }
 
@@ -234,7 +237,7 @@ export default class PlanPanel extends View {
   // that arrives in a child opens the panel.
   prefetch(cx) {
     const cur = this.cur;
-    if (!cur?.tabs || this.prefetching || (this.hungLoads ?? 0) >= HUNG_MAX) return;
+    if (!cur?.tabs || this.prefetching || (this.loadsOut ?? 0) >= HUNG_MAX) return;
     const jobs = cur.tabs.filter((x) => x.node.show?.dir)
       .map((x) => ({ key: `${cur.raw}|${x.node.show.dir}`, machine: cur.machine, show: x.node.show, tabId: x.id }))
       .filter((j) => j.key !== cur.key);
@@ -242,7 +245,7 @@ export default class PlanPanel extends View {
     this.prefetching = true;
     cx.spawn(async (cx) => {
       for (const j of jobs) {
-        if ((this.hungLoads ?? 0) >= HUNG_MAX) break;
+        if ((this.loadsOut ?? 0) >= HUNG_MAX) break;
         if (await this.loadWatched(j, cx)) cx.notify();
       }
       this.prefetching = false;
