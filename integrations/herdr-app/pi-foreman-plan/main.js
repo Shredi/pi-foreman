@@ -17,6 +17,9 @@ const TICK_MS = 1000;
 const OPEN_TIMEOUT_MS = 10000; // exec `timeout` of the platform opener
 const URL_TIMEOUT_MS = 5000; // exec `timeout` of `foreman pages url`
 const POLL_MS = 5000;
+const LOAD_WATCHDOG_MS = 30000; // a page-index load that takes this long is given up: reload and prefetch go on without it
+const HUNG_MAX = 2; // at most this many given-up loads unsettled: with that many, reload and prefetch start nothing until one settles
+const HUNG = Symbol("load watchdog");
 const FAILED = Symbol("read failed");
 const MOD = "pi-foreman-plan";
 const PAGES_DIR = "pages";
@@ -153,12 +156,15 @@ export default class PlanPanel extends View {
     try { return await readTextFile(path, { on: machine }); } catch { return null; }
   }
 
+  // Each step runs on its own: a throw in one does not stop the others.
   tick(cx) {
     const before = this.cur?.key;
-    this.sync();
-    const minute = Math.floor(Date.now() / 60000);
-    if (this.cur?.key !== before || minute !== this.minute) { this.minute = minute; cx.notify(); }
-    if (this.cur?.key !== this.loadedFor || Date.now() - this.loadedAt >= POLL_MS) this.reload(cx);
+    guard(() => this.sync());
+    guard(() => {
+      const minute = Math.floor(Date.now() / 60000);
+      if (this.cur?.key !== before || minute !== this.minute) { this.minute = minute; cx.notify(); }
+    });
+    guard(() => { if (this.cur?.key !== this.loadedFor || Date.now() - this.loadedAt >= POLL_MS) this.reload(cx); });
   }
 
   // Selects this mod's block in its stack and shows the (hidden) panel around it. The Agents mod says when the layout has no block.
@@ -185,18 +191,31 @@ export default class PlanPanel extends View {
 
   reload(cx) {
     if (this.busy) { this.again = true; return; }
+    if ((this.hungLoads ?? 0) >= HUNG_MAX) return;
     const cur = this.cur;
     this.loadedFor = cur?.key ?? null;
     this.loadedAt = Date.now();
     if (!cur?.key) { this.prefetch(cx); return; }
     this.busy = true;
     cx.spawn(async (cx) => {
-      const changed = await this.load({ key: cur.key, machine: cur.machine, show: cur.show, tabId: cur.tab.id }, cx);
+      const changed = await this.loadWatched({ key: cur.key, machine: cur.machine, show: cur.show, tabId: cur.tab.id }, cx);
       this.busy = false;
       if (changed) cx.notify();
       if (this.again) { this.again = false; this.reload(cx); return; }
       this.prefetch(cx);
     });
+  }
+
+  // `load` against the watchdog: a load that outlives LOAD_WATCHDOG_MS answers HUNG (nothing changed) and counts in hungLoads until it settles.
+  // The caller carries on at once, so a late finish touches no busy flag and re-runs nothing.
+  async loadWatched(job, cx) {
+    const run = this.load(job, cx);
+    const settled = run.then(() => {}, () => {});
+    const r = await Promise.race([run, cx.sleep(LOAD_WATCHDOG_MS).then(() => HUNG)]);
+    if (r !== HUNG) return r;
+    this.hungLoads = (this.hungLoads ?? 0) + 1;
+    settled.then(() => { this.hungLoads--; });
+    return false;
   }
 
   // Reads one session's index into its record; the record is ready after its first read, whatever that found.
@@ -215,14 +234,17 @@ export default class PlanPanel extends View {
   // that arrives in a child opens the panel.
   prefetch(cx) {
     const cur = this.cur;
-    if (!cur?.tabs || this.prefetching) return;
+    if (!cur?.tabs || this.prefetching || (this.hungLoads ?? 0) >= HUNG_MAX) return;
     const jobs = cur.tabs.filter((x) => x.node.show?.dir)
       .map((x) => ({ key: `${cur.raw}|${x.node.show.dir}`, machine: cur.machine, show: x.node.show, tabId: x.id }))
       .filter((j) => j.key !== cur.key);
     if (!jobs.length) return;
     this.prefetching = true;
     cx.spawn(async (cx) => {
-      for (const j of jobs) if (await this.load(j, cx)) cx.notify();
+      for (const j of jobs) {
+        if ((this.hungLoads ?? 0) >= HUNG_MAX) break;
+        if (await this.loadWatched(j, cx)) cx.notify();
+      }
       this.prefetching = false;
     });
   }

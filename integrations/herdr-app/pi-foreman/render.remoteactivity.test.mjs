@@ -41,7 +41,7 @@ function setup({ mirror = false, listedOwn = false, recs = [] } = {}) {
   return mod;
 }
 const has = (root, text) => texts(root).includes(text);
-const recorder = () => { const tasks = []; return { tasks, cx: { spawn: (f) => tasks.push(f), notify() {} } }; };
+const recorder = () => { const tasks = []; return { tasks, cx: { spawn: (f) => tasks.push(f), notify() {}, sleep: () => new Promise(() => {}) } }; };
 
 test("the remote session's row shows the subagents of the records of its remote terminal", () => {
   const root = setup({ recs: [["box1/t7", scout]] }).render({});

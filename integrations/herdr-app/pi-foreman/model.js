@@ -615,6 +615,15 @@ export function fmtAge(s) {
   return `${Math.floor(v / 86400)}d`;
 }
 
+const STRIP_STALE_MS = 20000; // the local radar record older than this no longer shows its strip values
+
+/** "stale <age>" when the local radar record `rec` was last read good more than STRIP_STALE_MS before `now` (the age in s, then m, h, d), else "".
+ *  A record without `okAt` (sample mode) or a failed one is never stale: it says nothing about an age. */
+export function stripStale(rec, now = Date.now()) {
+  if (!rec?.ok || !Number.isFinite(rec.okAt) || now - rec.okAt <= STRIP_STALE_MS) return "";
+  return `stale ${fmtAge((now - rec.okAt) / 1000)}`;
+}
+
 /** A gap in milliseconds as "<1m", minutes, hours or days. */
 export function fmtSince(ms) {
   const mins = Math.floor(Math.max(0, num(ms)) / 60000);
