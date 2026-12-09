@@ -23,7 +23,9 @@ import { baseFloorEnv, unreadableWriteText, denialFragment, denialSentence, gate
 import { protectedBranchHit, protectedSet } from "./floors.ts";
 import type { FloorEnv } from "./floors.ts";
 import { ownWorktreeCheck, sessionGitFacts } from "./ownworktree.ts";
-import { Classifier, CLASSIFIER_ROLE, classifierTarget, denyText, judgeLevel, WITHHELD } from "./classifier.ts";
+import { sessionOwns, hasOwnFacts } from "./sessionowns.ts";
+import { harnessCliFact } from "./harnesscli.ts";
+import { Classifier, CLASSIFIER_ROLE, classifierTarget, denyText, judgeLevel, MAX_ANSWERS, WITHHELD } from "./classifier.ts";
 import { autoClassifierModelText, classifierModelLine, noClassifierModelText } from "./reviewwarn.ts";
 import { PROTECTED_COUNTED_CAUSES, effectiveCheckMode } from "./protected.ts";
 import { PermStore, PROTECTED_CHECK_MODES, cleanProtected, protectedBlock, workFoldersBlock } from "./permconfig.ts";
@@ -172,7 +174,8 @@ import { RunStartTimes, SINCE_FALLBACK_MS, defaultStopper, setOwnerEnv, type Sto
 import { TEST_RUN_CONTROL_RULE, TEST_RUN_DESCRIPTION, TEST_RUN_PARAMS, TEST_RUN_TOOL, execTestRun, gateView, isTestRunControl, parseTestRun, wrapperScript } from "./testruntool.ts";
 import { REPORT_DESCRIPTION, REPORT_PARAMS, REPORT_TOOL, REPORTS_DESCRIPTION, REPORTS_PARAMS, REPORTS_TOOL, emitPendingLessons, retroCounters, runReport, runReports, type ReportSession } from "./reportstool.ts";
 import { recordReport, reportContext, storeFor } from "./reports.ts";
-import { ASK_USER_TOOL, askAnswered, askAnsweredSome } from "./askhooks.ts";
+import type { AskAnswerEntry } from "./askhooks.ts";
+import { ASK_USER_TOOL, askAnswered, askAnsweredSome, askAnswerEntries } from "./askhooks.ts";
 import { agentDirFlag, harnessId } from "./harnessid.mjs";
 import { OpenDialogs, OPEN_DIALOG_MESSAGE_TYPE, dialogOf, reAskText, readOpenDialogs, removeOpenDialogs } from "./opendialog.ts";
 
@@ -3087,6 +3090,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     for (const [id, h] of [...ledgerHolds]) if (h.sid === s.id) releaseLedgerHold(id);
     gateRuntimes.delete(s.id);
     gateOwnerMessages.delete(s.id);
+    gateOwnerAnswers.delete(s.id);
     try {
       s.registration?.dispose();
     } catch {
@@ -3356,7 +3360,10 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     // system text, so the system prompt stays byte-stable between prompts (prompt cache).
     let triageHint = "";
     if (prompt !== null) {
-      if (!s.isChild) gateOwnerMessages.set(s.id, [prompt, ...(gateOwnerMessages.get(s.id) ?? [])].slice(0, MAX_OWNER_MESSAGES));
+      if (!s.isChild) {
+        gateOwnerMessages.set(s.id, [prompt, ...(gateOwnerMessages.get(s.id) ?? [])].slice(0, MAX_OWNER_MESSAGES));
+        gateOwnerAnswers.delete(s.id); // the new message carries the newer intent
+      }
       if (!gateFirstPrompt.has(s.id)) gateFirstPrompt.set(s.id, prompt);
       if (s.isChild && !gateLaunchTask.has(s.id)) {
         // the child's launch task as it received it: the first run's prompt. A reload or a resume restores it from the session entry (this session's id; a fork copies the parent's entry with another id), so a follow-up prompt never replaces it.
@@ -4404,6 +4411,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   const gateStopped = new Set<string>();
   /** The owner's prompts of a session, newest first. */
   const gateOwnerMessages = new Map<string, string[]>();
+  /** Answered `ask_user_question` dialogs of the main session, newest first (the last MAX_ANSWERS dialogs; one entry holds a dialog's lines); the judge reads them next to the owner message. */
+  const gateOwnerAnswers = new Map<string, AskAnswerEntry[][]>();
   /** The first user message of a session: the task text of the protected check when no ledger is bound. */
   const gateFirstPrompt = new Map<string, string>();
   /** A helper agent's launch task by session id (see before_agent_start); the judge reads it as context. */
@@ -4565,12 +4574,17 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         // the task text is not passed for the riskiest kinds: any judge-first label of the call decides (a structured field), never the first one alone
         const labels = dangers ?? [danger.name];
         const withhold = labels.some((n) => WITHHELD.has(n));
+        // what the session itself owns, from the harness's own records (never from the command text); not for the withheld kinds, which judge the target alone
+        // a helper child inherits its parent's terminal ids and session id: it gets no facts block and no owner answers
+        const helper = gs.isChild || process.env.PI_SUBAGENT_CHILD === "1";
+        const ownerAnswers = helper ? [] : gateOwnerAnswers.get(gs.id) ?? [];
+        const owns = withhold || helper ? undefined : await sessionOwns({ piSessionId: gs.id, foremanSession: gs.usage.line.foremanSession, intercomId: openerIntercomId(process.env, gs.agentDir, gs.id), cwd: ctx.cwd, agentDir: gs.agentDir, env: process.env, watches: gs.prWatches.records(), failedRuns: (k, h) => gs.prWatches.failedRuns(k, h) });
         // the judge reads the call first: a clear runs it; an owner answer naming one of six classes asks the owner (a child asks its parent); a refuse, an
         // unsure, an invalid answer and every failure refuse the call with the reason, nobody is asked
         // file reads: not for the withheld kinds (the judge sees no task text for them on purpose); a call on another machine or in a container may read the local files it names (the judge is told the read shows the local copy); a child adds its own output and scratch dirs
         const { readScope, declared } = declaredFor(labels, false, () => judgeReadScope({ cwd: ctx.cwd, worktree: workspaceOf(ctx.cwd).root, ...(gs.isChild && roots?.out ? { out: roots.out } : {}), ...(gs.isChild && roots?.scratch[0] ? { scratch: roots.scratch[0] } : {}), agentDir: gs.agentDir, home: os.homedir(), platform, config: gs.config.config as never, ...(roots ? { readRoots: readRootsOfGate(roots), install: roots.install, writeRoots: [roots.worktree, ...roots.scratch, ...(roots.out ? [roots.out] : [])] } : {}) }), workspaceOf(ctx.cwd).root);
         const judged = await rt.classifier.judge(
-          { tool: gview.toolName, payload, reason: cause, ...(dangers ? { labels: dangers } : {}), kind, role, cwd: ctx.cwd, worktree: workspaceOf(ctx.cwd).root, ...(roots?.roundReadOnly ? { roundReadOnly: true } : {}), defaultBranch: facts.defaultBranch, currentBranch: facts.branch, protectedBranches: [...protectedSet(floorEnvOf(gs, ctx.cwd, sessionDirOf(ctx)))], ...(ownerMessage ? { ownerMessage } : {}), ...(gs.isChild && roots ? { childDirs: { ...(roots.out ? { out: roots.out } : {}), ...(roots.scratch[0] ? { scratch: roots.scratch[0] } : {}) } } : {}), ...(launchTask !== undefined ? { launchTask } : {}), ...(ledger && !withhold ? { ledger } : {}), ...(withhold ? { withhold } : {}), ...(readScope ? { readScope } : {}), ...(declared.length ? { declared } : {}), ...(resolved.allow.length ? { allow: resolved.allow.map((a) => ({ id: a.id, text: a.text, hash: a.hash })) } : {}) },
+          { tool: gview.toolName, payload, reason: cause, ...(dangers ? { labels: dangers } : {}), kind, role, cwd: ctx.cwd, worktree: workspaceOf(ctx.cwd).root, ...(roots?.roundReadOnly ? { roundReadOnly: true } : {}), defaultBranch: facts.defaultBranch, currentBranch: facts.branch, protectedBranches: [...protectedSet(floorEnvOf(gs, ctx.cwd, sessionDirOf(ctx)))], ...(ownerMessage ? { ownerMessage } : {}), ...(ownerAnswers.length ? { ownerAnswers } : {}), ...(gs.isChild && roots ? { childDirs: { ...(roots.out ? { out: roots.out } : {}), ...(roots.scratch[0] ? { scratch: roots.scratch[0] } : {}) } } : {}), ...(launchTask !== undefined ? { launchTask } : {}), ...(ledger && !withhold ? { ledger } : {}), ...(withhold ? { withhold } : {}), ...(readScope ? { readScope } : {}), ...(declared.length ? { declared } : {}), ...(hasOwnFacts(owns) ? { owns } : {}), ...(withhold || helper ? {} : { harnessCli: harnessCliFact() }), ...(resolved.allow.length ? { allow: resolved.allow.map((a) => ({ id: a.id, text: a.text, hash: a.hash })) } : {}) },
           {
             registry: ctx.modelRegistry as never, config: gs.config.config as never, provider: ctx.model?.provider, log: rt.log,
             recordUsage: (m: unknown) => appendUsage(gs.usage.file, usageLine({ ...gs.usage.line, role: CLASSIFIER_ROLE, launchId: null, kind: "foreman" }, m as never)),
@@ -7039,6 +7053,10 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           await waits.dropPressure(ctx, spent);
         } catch { /* best effort: the rest of this handler still runs */ }
       }
+    }
+    if (s && !s.isChild && event.toolName === ASK_USER_TOOL) {
+      const lines = askAnswerEntries((event.result as { details?: unknown } | undefined)?.details, event.isError);
+      if (lines.length) gateOwnerAnswers.set(s.id, [lines, ...(gateOwnerAnswers.get(s.id) ?? [])].slice(0, MAX_ANSWERS));
     }
     // an answered ask_user_question (at least one answer) is the owner's reply to a [review_loop] stop: it lifts it, like a new owner prompt
     if (s && !s.isChild && s.loopStop && event.toolName === ASK_USER_TOOL && askAnsweredSome((event.result as { details?: unknown } | undefined)?.details, event.isError)) {

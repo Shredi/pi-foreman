@@ -25,6 +25,7 @@ import { toolPath } from "./pathnorm.ts";
 import { boundNames, harnessRebound, heredocSpans, namedOutsideExpansion, parseShell } from "./shellast.ts";
 import type { ShellSegment } from "./shellast.ts";
 import { webReadAllow } from "./webread.ts";
+import { REPORT_TOOL } from "./reportstool.ts";
 import { expandOutVar } from "./childscratch.ts";
 import { matchProtected } from "./protected.ts";
 import type { ProtectedMatch } from "./protected.ts";
@@ -600,7 +601,9 @@ function gateRun(toolName: string, input: unknown, cwd: string, deps: GateDeps):
     }
     // own tools carry free text (ledger notes, plans) that may quote a floor pattern: only their prose fields skip the floors
     const proseExempt = PROSE_FIELD_TOOLS.has(toolName) || NOTE_TOOLS.has(toolName) || (deps.noteTools?.includes(toolName) ?? false);
-    const ph = OWN_TOOLS.has(toolName) ? fieldFloors(inp, "", env, true) : payloadFloors(toolName, inp, env, proseExempt);
+    const hit = OWN_TOOLS.has(toolName) ? fieldFloors(inp, "", env, true) : payloadFloors(toolName, inp, env, proseExempt);
+    // a foreman_report is never held for the judge: its fields quote what the agent saw (a push or config line); a deny floor and the protected check still apply
+    const ph = toolName === REPORT_TOOL && hit?.kind === "judge" ? null : hit;
     if (ph && ph.kind === "deny") return decided(blocked(ph, toolName));
     if (!roots) return decided(ph ? askFromFloor(ph) : undefined);
     if (roots.child) {
