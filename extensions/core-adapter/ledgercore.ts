@@ -6,7 +6,7 @@ import { randomBytes } from "node:crypto";
 import * as path from "node:path";
 import type { FileRoot } from "./paritykit.ts";
 import { fenceMask, gettempdir, isLiveLedgerName, ITEM_LINE_MAX, itemLineRefusal, openItemMatch, sessionMarkerPath } from "./ledgerrules.ts";
-import { decodeUtf8Strict, PY_SPACE_CLASS, pyIntOfDigits, pyJsonLoads, pyLen, pyOSError, PyUncaught, pySplitlines, pyStrInt, pyStrip } from "./pytext.ts";
+import { decodeUtf8Strict, PY_SPACE_CLASS, pyCRecursionLimit, pyIntOfDigits, pyJsonLoads, pyLen, pyOSError, PyUncaught, pySplitlines, pyStrInt, pyStrip } from "./pytext.ts";
 
 const S = `[${PY_SPACE_CLASS}]`;
 const END = "(?=\\n?$)";
@@ -28,8 +28,10 @@ export interface LedgerCtx {
 export interface LedgerOpts {
   /** Blocks for `ms` (the rename retry); default `Atomics.wait`. */
   sleep?: (ms: number) => void;
-  /** Platform of the rename retry; default `process.platform`. */
+  /** Platform of the rename retry and of the JSON recursion limit; default `process.platform`. */
   platform?: string;
+  /** CPU architecture (the JSON recursion limit of CPython differs on Windows ARM64); default `process.arch`. */
+  arch?: string;
 }
 
 /** `split_eol`: the line without its trailing `\r` / `\n` characters, and those characters. */
@@ -39,10 +41,11 @@ export function splitEol(line: string): [string, string] {
 }
 
 /** `os.path.abspath`: `path.resolve`, but a POSIX path that starts with exactly two slashes keeps them (posixpath.normpath), three or more collapse to one. */
-const abspath = (cwd: string, p: string): string => {
+export const abspath = (cwd: string, p: string): string => {
   const r = path.resolve(cwd, p);
   if (path.sep !== "/") return r;
-  const joined = p.startsWith("/") ? p : `${cwd}/${p}`;
+  // posixpath.join: an absolute p stands alone; else cwd, a "/" unless cwd ends with one, then p
+  const joined = p.startsWith("/") ? p : cwd.endsWith("/") ? `${cwd}${p}` : `${cwd}/${p}`;
   return joined.startsWith("//") && !joined.startsWith("///") ? `/${r}` : r;
 };
 
@@ -90,12 +93,12 @@ export function probeDir(fs: FileRoot, dir: string, names: () => string = random
 }
 
 /** The ledger this session's hooks bound (marker key "ledger"), if it is still a live ledger file; else null. */
-function sessionLedger(ctx: LedgerCtx): string | null {
+function sessionLedger(ctx: LedgerCtx, opts: LedgerOpts): string | null {
   const marker = sessionMarkerPath(ctx.env.CLAUDE_CODE_SESSION_ID, () => gettempdir(ctx.env, ctx.cwd, (d) => probeDir(ctx.fs, d)));
   if (!marker) return null;
   let bound: unknown;
   try {
-    const doc: unknown = pyJsonLoads(decodeUtf8Strict(ctx.fs.readFile(marker)));
+    const doc: unknown = pyJsonLoads(decodeUtf8Strict(ctx.fs.readFile(marker)), pyCRecursionLimit(opts.platform ?? process.platform, opts.arch ?? process.arch));
     if (typeof doc !== "object" || doc === null || Array.isArray(doc)) return null;
     bound = (doc as Record<string, unknown>).ledger;
   } catch (e) {
@@ -109,13 +112,13 @@ function sessionLedger(ctx: LedgerCtx): string | null {
 }
 
 /** `resolve`: `-f PATH`, else env LEDGER, else the session's bound ledger; nothing else. */
-export function resolve(pathArg: string | null | undefined, ctx: LedgerCtx): string {
+export function resolve(pathArg: string | null | undefined, ctx: LedgerCtx, opts: LedgerOpts = {}): string {
   const arg = pathArg || ctx.env.LEDGER || null;
   if (arg) {
     if (!isFile(ctx.fs, arg)) throw new LedgerError(`no such ledger file: ${arg} (ledger never creates one)`);
     return arg;
   }
-  const bound = sessionLedger(ctx);
+  const bound = sessionLedger(ctx, opts);
   if (bound) return bound;
   throw new LedgerError(
     "this session has no ledger of its own — write a new " +
@@ -237,10 +240,22 @@ export class Ledger {
       if (!taken) break;
       tmp = path.join(dir, `.ledger-${randomName()}.tmp`);
     }
-    let made = false;
+    const st: { phase: "create" | "write" | "rename" } = { phase: "create" };
     try {
-      writeTempLike(fs, this.path, tmp, this.lines.join(""));
-      made = true;
+      try {
+        writeTempLike(fs, this.path, tmp, this.lines.join(""));
+      } catch (e) {
+        // the temp file exists: the failure came from the write (ENOSPC, EIO), which Python's OSError prints without a file name; else mkstemp's, naming the temp file
+        let created = false;
+        try {
+          created = fs.exists(tmp);
+        } catch {
+          // outside the root: not created
+        }
+        if (created) st.phase = "write";
+        throw e;
+      }
+      st.phase = "rename";
       renameWithRetry(() => fs.rename(tmp, this.path), this.opts);
     } catch (e) {
       try {
@@ -248,8 +263,7 @@ export class Ledger {
       } catch {
         // already gone
       }
-      // creating the temp file (mkstemp) names only it; the rename names both
-      throw pyOSError(e, made ? [tmp, this.path] : [tmp]);
+      throw pyOSError(e, st.phase === "rename" ? [tmp, this.path] : st.phase === "write" ? [] : [tmp]);
     }
   }
 }

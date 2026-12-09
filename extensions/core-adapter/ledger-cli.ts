@@ -70,7 +70,7 @@ export function runLedger(argv: string[], ctx: LedgerCtx, opts: LedgerOpts = {})
       }
       if (exit === 0) {
         try {
-          const led = new Ledger(resolve(str(ns, "file"), ctx), ctx, opts);
+          const led = new Ledger(resolve(str(ns, "file"), ctx, opts), ctx, opts);
           const args = { n, note: str(ns, "note"), reason: str(ns, "reason"), text: str(ns, "text"), verifier: ns.get("verifier") === true };
           let msg: string | null;
           switch (ns.get("cmd")) {
@@ -100,7 +100,8 @@ export function runLedger(argv: string[], ctx: LedgerCtx, opts: LedgerOpts = {})
           } else if (e instanceof PyUncaught) {
             throw e;
           } else if (e instanceof Error && e.message.startsWith("file access outside the sandbox: ")) {
-            // the file root refused a path outside its sandbox: the OSError branch of the Python (nothing was touched)
+            // the file root refused a path outside its sandbox: the OSError branch of the Python (nothing was touched). Recognised by the message prefix of
+            // paritykit's sandbox error; a typed error class there is the kit-fix candidate (paritykit.ts is outside this port's scope)
             err += `ledger: ${e.message}\n`;
             exit = 1;
           } else throw e; // any other JS error is a bug of the port: rethrown (PortMain rejects), never turned into a refusal

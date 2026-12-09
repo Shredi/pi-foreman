@@ -7,10 +7,10 @@ import * as path from "node:path";
 import { spawnSync } from "node:child_process";
 import { describe, test } from "node:test";
 import { main, resolveTarget } from "../ledger-cli.ts";
-import { decodeUtf8Strict } from "../pytext.ts";
+import { decodeUtf8Strict, pyCRecursionLimit, pyIntParse, pyJsonLoads, PyUncaught } from "../pytext.ts";
 import { createFileRoot, liveArgv, needPython, runLive, type PortIo, type PortMain } from "./_parity.ts";
 import { genRegexLine, genRun } from "./_ledger-gen.ts";
-import { ID_RE, ITEM_RE, checkLen, LedgerError, probeDir } from "../ledgercore.ts";
+import { ID_RE, ITEM_RE, abspath, checkLen, LedgerError, probeDir } from "../ledgercore.ts";
 import { runLedger } from "../ledger-cli.ts";
 import { PORTS, opOfRecord } from "../parity-ports.ts";
 import { tempdirCandidates } from "../ledgerrules.ts";
@@ -762,5 +762,244 @@ describe("revision 8: only the errors Python catches become `ledger: msg`", () =
     } finally {
       rmTestTmp(d);
     }
+  });
+});
+
+// ---- revision round 2 ----
+
+const pyOut = (py: { executable: string }, code: string, input?: string): string => {
+  const r = spawnSync(py.executable, ["-X", "utf8", "-I", "-c", code], { encoding: "utf8", input, maxBuffer: 1 << 28 });
+  assert.equal(r.status, 0, r.stderr);
+  return r.stdout;
+};
+
+describe("revision 2.1: int() strips its own whitespace set", () => {
+  test("every code point at either end: TS pyIntParse accepts exactly what Python int() accepts", async (t) => {
+    const py = await needPython(t);
+    if (!py) return;
+    const out = pyOut(
+      py,
+      [
+        "import sys",
+        "acc=[]",
+        "for cp in range(0x110000):",
+        "    if 0xD800<=cp<=0xDFFF: continue",
+        "    c=chr(cp)",
+        "    a=b=True",
+        "    try: int(c+'1')",
+        "    except ValueError: a=False",
+        "    try: int('1'+c)",
+        "    except ValueError: b=False",
+        "    acc.append(format(cp,'x')+(':1' if a else ':0')+(':1' if b else ':0'))",
+        "sys.stdout.write(chr(10).join(acc))",
+      ].join("\n"),
+    );
+    let n = 0;
+    for (const row of out.split("\n")) {
+      const [hex, a, b] = row.split(":");
+      const c = String.fromCodePoint(Number.parseInt(hex!, 16));
+      if (/\p{Nd}/u.test(c)) continue; // digits: Node's Unicode tables are newer than this Python's (e.g. U+10D40), covered by the digit tests
+      assert.equal(pyIntParse(`${c}1`) !== null, a === "1", `leading U+${hex}`);
+      assert.equal(pyIntParse(`1${c}`) !== null, b === "1", `trailing U+${hex}`);
+      n++;
+    }
+    assert.ok(n > 1_100_000);
+    assert.equal(pyIntParse("\x1c30"), null);
+    assert.equal(pyIntParse("\x8530\u3000"), 30n);
+  });
+  for (const [name, v] of [["x1c", "30\x1c"], ["x1f", "\x1f30"], ["x85", "\x8530"], ["u3000", "　30　"], ["x0b", "\x0b30\x0b"]] as const) {
+    test(`COLUMNS with ${name} at the ends: same help text`, async (t) => {
+      const py = await needPython(t);
+      if (!py) return;
+      for (const r of await runLive(py, { python: { script: SCRIPT }, main, argv: ["-h"], env: { COLUMNS: v }, flagSets: [MAIN_FLAGS[0]!] })) assert.equal(r.comparison.equal, true, JSON.stringify(r.comparison.diffs));
+    });
+  }
+});
+
+describe("revision 2.2: abspath joins like posixpath.join, then normpath", () => {
+  test("a table of (cwd, path) pairs equals os.path's answer", async (t) => {
+    const py = await needPython(t);
+    if (!py) return;
+    const cwds = ["/", "//", "///", "/a", "/a/", "//a", "/a/b"];
+    const ps = ["p", "p/q", "./p", "../p", "../../p", "/p", "//p", "///p", "////p", "", ".", "..", "a//b", "/a/../p", "//a/../p"];
+    const pairs: [string, string][] = cwds.flatMap((c) => ps.map((p): [string, string] => [c, p]));
+    const out = pyOut(py, "import sys,json,posixpath\nfor c,p in json.load(sys.stdin): print(posixpath.normpath(posixpath.join(c,p)))", JSON.stringify(pairs)).split("\n");
+    pairs.forEach(([c, p], i) => assert.equal(abspath(c, p), out[i], JSON.stringify([c, p])));
+  });
+  test("live: a relative marker path from cwd / prints /private/..., not //private/...", async (t) => {
+    const py = await needPython(t);
+    if (!py) return;
+    if (process.platform === "win32") return;
+    const d = fs.realpathSync.native(mkTestTmp("ledger-cwdroot-"));
+    try {
+      fs.writeFileSync(path.join(d, "LEDGER-x.md"), SHORT_LEDGER);
+      fs.writeFileSync(path.join(d, "fable-orch-model-s1.json"), JSON.stringify({ ledger: `${d.slice(1)}/LEDGER-x.md` }));
+      const env = { CLAUDE_CODE_SESSION_ID: "s1", TMPDIR: d };
+      const r = spawnSync(py.executable, liveArgv(MAIN_FLAGS[0]!, { python: { script: SCRIPT }, main }, ["status"]), { cwd: "/", encoding: "utf8", env });
+      const io: PortIo = { spawn: async () => { throw new Error("no spawn"); }, fs: createFileRoot(d, { cwd: "/" }), now: () => 0, stdin: "", env, cwd: "/", fetch: async () => { throw new Error("no fetch"); } };
+      const out = await main(["status"], io);
+      assert.equal(r.status, 0, r.stderr);
+      assert.match(r.stdout, /^\/[^/]/);
+      assert.deepEqual({ exit: out.exit, stdout: out.stdout, stderr: out.stderr }, { exit: r.status, stdout: r.stdout, stderr: r.stderr });
+    } finally {
+      rmTestTmp(d);
+    }
+  });
+});
+
+describe("revision 2.3/2.4: json.load order of failures and the per-platform recursion limit", () => {
+  const MK2 = "../tmp/fable-orch-model-sess-1.json";
+  const LIM = pyCRecursionLimit(process.platform, process.arch);
+  const nest = (containers: number, tail = ""): string => `{"ledger":"LEDGER-x.md","x":${"[".repeat(containers - 1)}${tail}${"]".repeat(containers - 1)}}`;
+  const cases: [string, string][] = [
+    ["limit-2 containers deep: fine", nest(LIM - 2)],
+    ["limit-1 containers deep: RecursionError", nest(LIM - 1)],
+    ["limit containers deep: RecursionError", nest(LIM)],
+    ["past the limit, then a syntax error: RecursionError", `${nest(LIM + 5)}}`],
+    ["past the limit, open and cut off: RecursionError", `{"ledger":"LEDGER-x.md","x":${"[".repeat(LIM)}`],
+    ["past the limit, then a 4301-digit integer: RecursionError", `{"ledger":"LEDGER-x.md","x":${"[".repeat(LIM)}${"9".repeat(4301)}${"]".repeat(LIM)}}`],
+    ["a syntax error before the deep part: ValueError, no ledger", `{"ledger":"LEDGER-x.md",, "x":${"[".repeat(LIM)}`],
+    ["a 4301-digit integer before the deep part: ValueError, no ledger", `{"x":${"9".repeat(4301)},"ledger":"LEDGER-x.md","y":${"[".repeat(LIM)}`],
+    ["deep objects, past the limit", `{"ledger":"LEDGER-x.md","x":${'{"a":'.repeat(LIM)}1${"}".repeat(LIM)}}`],
+  ];
+  for (const [name, doc] of cases) {
+    test(name, async (t) => {
+      const py = await needPython(t);
+      if (!py) return;
+      for (const r of await runLive(py, { python: { script: SCRIPT }, main, argv: ["status"], files: { ...L(BASIC), [MK2]: doc }, env: ENV_BOUND, flagSets: [MAIN_FLAGS[0]!] })) assert.equal(r.comparison.equal, true, JSON.stringify(r.comparison.diffs).slice(0, 500));
+    });
+  }
+  test("the limit by platform: 10000 posix, 3000 Windows, 1000 Windows ARM64, 3000 Android, 800 s390x", () => {
+    assert.equal(pyCRecursionLimit("linux", "x64"), 10000);
+    assert.equal(pyCRecursionLimit("darwin", "arm64"), 10000);
+    assert.equal(pyCRecursionLimit("win32", "x64"), 3000);
+    assert.equal(pyCRecursionLimit("win32", "arm64"), 1000);
+    assert.equal(pyCRecursionLimit("android", "arm64"), 3000);
+    assert.equal(pyCRecursionLimit("linux", "s390x"), 800);
+  });
+  for (const [plat, arch, lim] of [["linux", "x64", 10000], ["win32", "x64", 3000], ["win32", "arm64", 1000]] as const) {
+    test(`pyJsonLoads at ${plat}/${arch}: ${lim - 2} containers pass, ${lim - 1} raise RecursionError`, () => {
+      const L2 = pyCRecursionLimit(plat, arch);
+      assert.equal(L2, lim);
+      const deep = (k: number): string => "[".repeat(k) + "]".repeat(k);
+      assert.ok(Array.isArray(pyJsonLoads(deep(lim - 2), L2)));
+      assert.throws(() => pyJsonLoads(deep(lim - 1), L2), (e: unknown) => e instanceof PyUncaught && e.type === "RecursionError");
+      assert.throws(() => pyJsonLoads("[".repeat(lim - 1) + "x", L2), (e: unknown) => e instanceof PyUncaught);
+      assert.throws(() => pyJsonLoads("[x" + "[".repeat(lim), L2), (e: unknown) => e instanceof SyntaxError);
+    });
+  }
+  test("an end-to-end limit change: the platform option of runLedger picks the limit (win32 marker of 3000 containers: crash; same marker on linux: no crash)", () => {
+    const d = fs.realpathSync.native(mkTestTmp("ledger-lim-"));
+    try {
+      fs.writeFileSync(path.join(d, "LEDGER-x.md"), SHORT_LEDGER);
+      fs.writeFileSync(path.join(d, "fable-orch-model-s1.json"), nest(3000));
+      const ctx = { fs: createFileRoot(d, { cwd: d }), env: { CLAUDE_CODE_SESSION_ID: "s1", TMPDIR: d }, cwd: d };
+      const win = runLedger(["status"], ctx, { platform: "win32", arch: "x64" });
+      assert.equal(win.exit, 1);
+      assert.match(win.stderr, /RecursionError: maximum recursion depth exceeded while decoding a JSON array/);
+      const arm = runLedger(["status"], ctx, { platform: "win32", arch: "arm64" });
+      assert.match(arm.stderr, /RecursionError/);
+      const lin = runLedger(["status"], ctx, { platform: "linux", arch: "x64" });
+      assert.equal(lin.exit, 0, lin.stderr);
+    } finally {
+      rmTestTmp(d);
+    }
+  });
+  test("seeded token soup: the parser agrees with json.loads on accept, SyntaxError and RecursionError, and on the ledger key", async (t) => {
+    const py = await needPython(t);
+    if (!py) return;
+    const toks = ['{', '}', '[', ']', ',', ':', '"ledger"', '"a"', '"x\\u00e9\\n"', '"\\q"', '"\u0001"', "NaN", "Infinity", "-Infinity", "-NaN", "true", "nul", "null", "0", "-0", "01", "1.5", "1.", "1e5", "1E+2", "9".repeat(4301), " ", "\n", "\t", "\f", " ", "﻿", "\"LEDGER-x.md\"", "[]", "{}", "{\"ledger\":\"LEDGER-x.md\"}"];
+    let seed = 12345;
+    const rnd = (n: number): number => {
+      seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff;
+      return seed % n;
+    };
+    const docs: string[] = [];
+    for (let k = 0; k < 4000; k++) {
+      let doc = "";
+      const len = 1 + rnd(14);
+      for (let j = 0; j < len; j++) doc += toks[rnd(toks.length)]!;
+      docs.push(doc);
+    }
+    for (let k = 0; k < 400; k++) docs.push(`{"ledger":"LEDGER-x.md","k":${JSON.stringify(toks[rnd(toks.length)])},"d":[${rnd(2) ? "1" : "{}"},${"[".repeat(rnd(5))}${"]".repeat(rnd(5))}]}`);
+    const out = pyOut(
+      py,
+      [
+        "import sys,json",
+        "for d in json.load(sys.stdin):",
+        "    try: v=json.loads(d)",
+        "    except RecursionError: print('R'); continue",
+        "    except ValueError: print('E'); continue",
+        "    l=v.get('ledger') if isinstance(v,dict) else None",
+        "    print('O:'+(l if isinstance(l,str) else '-'))",
+      ].join("\n"),
+      JSON.stringify(docs),
+    ).split("\n");
+    docs.forEach((d, i) => {
+      let got: string;
+      try {
+        const v = pyJsonLoads(d) as Record<string, unknown> | null;
+        const l = v !== null && typeof v === "object" && !Array.isArray(v) ? v.ledger : null;
+        got = `O:${typeof l === "string" ? l : "-"}`;
+      } catch (e) {
+        got = e instanceof PyUncaught ? "R" : "E";
+      }
+      assert.equal(got, out[i], JSON.stringify(d).slice(0, 200));
+    });
+  });
+});
+
+describe("revision 2.5: a write that fails after the temp file exists names no file (Python's ENOSPC from f.write)", () => {
+  const SNIP = [
+    "import os, sys, errno, json",
+    "sys.path.insert(0, sys.argv[1])",
+    "import ledger",
+    "class W:",
+    "    def __enter__(self): return self",
+    "    def __exit__(self, *a): return False",
+    "    def write(self, s): raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))",
+    "os.fdopen = lambda fd, *a, **k: (os.close(fd), W())[1]",
+    "rc = ledger.main(['-f', 'LEDGER-x.md', 'note', '1', 'x'])",
+    "sys.stdout.write('LEFT ' + json.dumps(sorted(os.listdir('.'))) + ' rc=' + str(rc) + chr(10))",
+  ].join("\n");
+  test("same exit and stderr as Python; temp file removed; ledger unchanged", async (t) => {
+    const py = await needPython(t);
+    if (!py) return;
+    const mk = (): string => {
+      const d = fs.realpathSync.native(mkTestTmp("ledger-enospc-"));
+      fs.writeFileSync(path.join(d, "LEDGER-x.md"), SHORT_LEDGER);
+      return d;
+    };
+    const a = mk();
+    const b = mk();
+    try {
+      const r = spawnSync(py.executable, ["-X", "utf8", "-I", "-c", SNIP, SCRIPTS_DIR], { cwd: a, encoding: "utf8" });
+      assert.equal(r.status, 0, r.stderr);
+      assert.equal(r.stderr, "ledger: [Errno 28] No space left on device\n");
+      const real = createFileRoot(b, { cwd: b });
+      const full = (p: string): never => {
+        real.writeFile(p, ""); // the file exists, then the write fails
+        throw Object.assign(new Error("ENOSPC"), { code: "ENOSPC" });
+      };
+      const root = { ...real, copyFile: (_from: string, to: string): never => full(to), writeFile: (p: string, d: string | Uint8Array): void => (d === "" ? real.writeFile(p, d) : full(p)) };
+      const io: PortIo = { spawn: async () => { throw new Error("no spawn"); }, fs: root, now: () => 0, stdin: "", env: {}, cwd: b, fetch: async () => { throw new Error("no fetch"); } };
+      const out = await main(["-f", "LEDGER-x.md", "note", "1", "x"], io);
+      assert.equal(out.exit, 1);
+      assert.equal(out.stderr, r.stderr);
+      assert.match(r.stdout, /LEFT \["LEDGER-x.md"\] rc=1/);
+      assert.deepEqual(fs.readdirSync(b), ["LEDGER-x.md"]);
+      assert.equal(fs.readFileSync(path.join(b, "LEDGER-x.md"), "utf8"), SHORT_LEDGER);
+    } finally {
+      rmTestTmp(a);
+      rmTestTmp(b);
+    }
+  });
+});
+
+describe("revision 2.6: the registry import stays lazy", () => {
+  test("parity-ports.ts has no static import of ledger-cli.ts; opOf still answers", () => {
+    const src = fs.readFileSync(path.resolve(import.meta.dirname, "..", "parity-ports.ts"), "utf8");
+    assert.equal(/^import[^\n]*ledger-cli/m.test(src), false);
+    assert.equal(opOfRecord("ledger", { ...emptyRecord(), module: "ledger", argv: ["-f", "P", "note", "1", "x"] }), "note");
   });
 });

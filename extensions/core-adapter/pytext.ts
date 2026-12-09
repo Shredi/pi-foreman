@@ -62,11 +62,18 @@ export function digitValue(ch: string): number {
 }
 
 /**
- * `int(s)` for text: surrounding whitespace (Python's set), an optional sign, decimal digits of any script with single underscores between digits; null where
+ * The whitespace `int(str)` strips at both ends, probed over every code point of CPython 3.13 (a sweep test repeats it): `str.strip`'s set without
+ * U+001C-U+001F (`int()` tests Unicode White_Space, `str.strip` the Python space test, which adds those four).
+ */
+const INT_SPACE_CLASS = "\\t\\n\\v\\f\\r \\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000";
+const INT_TEXT = new RegExp(`^[${INT_SPACE_CLASS}]*([+-]?)(\\p{Nd}+(?:_\\p{Nd}+)*)[${INT_SPACE_CLASS}]*$`, "u");
+
+/**
+ * `int(s)` for text: surrounding whitespace (the set above), an optional sign, decimal digits of any script with single underscores between digits; null where
  * Python raises ValueError (also over the 4300-digit limit).
  */
 export function pyIntParse(s: string): bigint | null {
-  const m = /^([+-]?)(\p{Nd}+(?:_\p{Nd}+)*)$/u.exec(pyStrip(s));
+  const m = INT_TEXT.exec(s);
   if (!m) return null;
   const digits = Array.from(m[2]!.replace(/_/g, ""))
     .map((c) => String(digitValue(c)))
@@ -86,30 +93,174 @@ export function pyStrInt(n: bigint): string {
 }
 
 /**
- * `json.load` of a text: JSON.parse, with Python's differences made equal. Python accepts `NaN`, `Infinity` and `-Infinity` (JSON.parse does not) and refuses an
- * integer (no fraction, no exponent) of more than 4300 digits with ValueError (JSON.parse takes it). Everything else (duplicate keys: the last wins; big
- * floats; control characters; BOM) already agrees. Throws where Python raises ValueError; a valid document nested 9999 containers deep (CPython 3.13's C
- * recursion limit, measured) is Python's uncaught RecursionError (PyUncaught). Known edge: a syntax error after the 9999th level is reported as the crash.
+ * CPython 3.13's `Py_C_RECURSION_LIMIT` (include/cpython/pystate.h) for a release build: 10000, but 3000 on Windows and Android, 1000 on Windows ARM64, 800 on
+ * s390x. (Debug and sanitizer builds, and wasm, cannot be told apart here.)
  */
-export function pyJsonLoads(text: string): unknown {
-  const fixed = text.replace(/"(?:[^"\\]|\\[\s\S])*"|(?<!-)-?Infinity|(?<!-)NaN|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][-+]?\d+)?/g, (tok) => {
-    if (tok.startsWith('"')) return tok;
-    if (/^-?(?:Infinity|NaN)$/.test(tok)) return "null";
-    if (/^-?\d+$/.test(tok) && tok.replace("-", "").length > INT_MAX_STR_DIGITS) throw new SyntaxError("Exceeds the limit for integer string conversion");
-    return tok;
-  });
-  const doc: unknown = JSON.parse(fixed);
-  let depth = 0;
-  for (let i = 0; i < fixed.length; i++) {
-    const c = fixed[i]!;
-    if (c === '"') {
+export function pyCRecursionLimit(platform: string, arch: string): number {
+  if (arch === "s390x") return 800;
+  if (platform === "win32") return arch === "arm64" ? 1000 : 3000;
+  if (platform === "android") return 3000;
+  return 10000;
+}
+
+/** A JSON number of the C scanner (sticky: matched at `lastIndex`). */
+const NUMBER = /-?(?:0|[1-9][0-9]*)(\.[0-9]+)?([eE][-+]?[0-9]+)?/y;
+
+/**
+ * `json.load` of a text, parsed left to right like CPython's C scanner so that the first problem wins: a syntax error (ValueError: null is the caller's
+ * answer, here a thrown SyntaxError), an integer of more than 4300 digits (ValueError), or a container nested too deep (RecursionError, thrown as PyUncaught).
+ * The scanner fails when a container is entered with `limit - 2` containers open already (measured on 3.13: 9998 nested containers pass, 9999 fail, with limit
+ * 10000). Accepts `NaN`, `Infinity` and `-Infinity`; strict strings (no control characters); the last of duplicate keys wins; objects have no prototype.
+ */
+export function pyJsonLoads(text: string, limit: number = pyCRecursionLimit(process.platform, process.arch)): unknown {
+  const n = text.length;
+  let i = 0;
+  const bad = (): never => {
+    throw new SyntaxError(`invalid JSON at ${i}`);
+  };
+  const ws = (): void => {
+    while (i < n && (text[i] === " " || text[i] === "\t" || text[i] === "\n" || text[i] === "\r")) i++;
+  };
+  const str = (): string => {
+    // text[i] is the opening quote
+    i++;
+    let out = "";
+    for (;;) {
+      if (i >= n) bad();
+      const c = text[i]!;
+      if (c === '"') {
+        i++;
+        return out;
+      }
+      if (c < " ") bad();
+      if (c !== "\\") {
+        out += c;
+        i++;
+        continue;
+      }
+      const e = text[i + 1];
+      const simple: Record<string, string> = { '"': '"', "\\": "\\", "/": "/", b: "\b", f: "\f", n: "\n", r: "\r", t: "\t" };
+      if (e !== undefined && Object.hasOwn(simple, e)) {
+        out += simple[e];
+        i += 2;
+      } else if (e === "u" && /^[0-9a-fA-F]{4}$/.test(text.slice(i + 2, i + 6))) {
+        out += String.fromCharCode(Number.parseInt(text.slice(i + 2, i + 6), 16));
+        i += 6;
+      } else bad();
+    }
+  };
+  const scalar = (): unknown => {
+    const c = text[i];
+    if (c === '"') return str();
+    for (const [word, val] of [["null", null], ["true", true], ["false", false], ["NaN", Number.NaN], ["Infinity", Number.POSITIVE_INFINITY], ["-Infinity", Number.NEGATIVE_INFINITY]] as const) {
+      if (text.startsWith(word, i)) {
+        i += word.length;
+        return val;
+      }
+    }
+    NUMBER.lastIndex = i;
+    const m = NUMBER.exec(text);
+    if (!m) return bad();
+    if (m[1] === undefined && m[2] === undefined && m[0].replace("-", "").length > INT_MAX_STR_DIGITS) bad();
+    i += m[0].length;
+    return Number(m[0]);
+  };
+  type Frame = { arr: unknown[] | null; obj: Record<string, unknown> | null; key: string | null };
+  const stack: Frame[] = [];
+  const put = (f: Frame, v: unknown): void => {
+    if (f.arr) f.arr.push(v);
+    else Object.defineProperty(f.obj!, f.key!, { value: v, enumerable: true, writable: true, configurable: true });
+  };
+  const open = (isArr: boolean): void => {
+    if (stack.length >= limit - 2) {
+      throw new PyUncaught("RecursionError", `maximum recursion depth exceeded while decoding a JSON ${isArr ? "array" : "object"} from a unicode string`);
+    }
+    stack.push({ arr: isArr ? [] : null, obj: isArr ? null : Object.create(null), key: null });
+    i++;
+  };
+  let result: unknown;
+  // `want`: a value is expected at i; otherwise a `,` or closer
+  let want = true;
+  ws();
+  for (;;) {
+    if (want) {
+      ws();
+      const c = text[i];
+      const top = stack[stack.length - 1];
+      if (c === "[") {
+        open(true);
+        ws();
+        if (text[i] === "]") {
+          i++;
+          const done = stack.pop()!;
+          if (stack.length === 0) {
+            result = done.arr;
+            break;
+          }
+          put(stack[stack.length - 1]!, done.arr);
+          want = false;
+        }
+        continue;
+      }
+      if (c === "{") {
+        open(false);
+        ws();
+        if (text[i] === "}") {
+          i++;
+          const done = stack.pop()!;
+          if (stack.length === 0) {
+            result = done.obj;
+            break;
+          }
+          put(stack[stack.length - 1]!, done.obj);
+          want = false;
+        } else {
+          if (text[i] !== '"') bad();
+          stack[stack.length - 1]!.key = str();
+          ws();
+          if (text[i] !== ":") bad();
+          i++;
+        }
+        continue;
+      }
+      const v = scalar();
+      if (!top) {
+        result = v;
+        break;
+      }
+      put(top, v);
+      want = false;
+      continue;
+    }
+    // after a value inside a container
+    ws();
+    const top = stack[stack.length - 1]!;
+    const c = text[i];
+    if (c === ",") {
       i++;
-      while (fixed[i] !== '"') i += fixed[i] === "\\" ? 2 : 1;
-    } else if (c === "[" || c === "{") {
-      if (++depth >= 9999) throw new PyUncaught("RecursionError", `maximum recursion depth exceeded while decoding a JSON ${c === "[" ? "array" : "object"} from a unicode string`);
-    } else if (c === "]" || c === "}") depth--;
+      if (top.obj) {
+        ws();
+        if (text[i] !== '"') bad();
+        top.key = str();
+        ws();
+        if (text[i] !== ":") bad();
+        i++;
+      }
+      want = true;
+    } else if ((c === "]" && top.arr) || (c === "}" && top.obj)) {
+      i++;
+      const done = stack.pop()!;
+      const val = done.arr ?? done.obj;
+      if (stack.length === 0) {
+        result = val;
+        break;
+      }
+      put(stack[stack.length - 1]!, val);
+    } else bad();
   }
-  return doc;
+  ws();
+  if (i < n) bad();
+  return result;
 }
 
 /** A Python exception that no handler of the program catches: the program ends with exit 1 and the last traceback line. */
@@ -184,7 +335,7 @@ export function decodeUtf8Strict(buf: Uint8Array): string {
   throw new PyUnicodeDecodeError("'utf-8' codec: invalid data");
 }
 
-/** An OSError as Python prints it: `[Errno N] strerror: 'name'` (`'a' -> 'b'` for two names); Windows spells `[WinError N] text`. */
+/** An OSError as Python prints it: `[Errno N] strerror: 'name'` (`'a' -> 'b'` for two names, no name for a failed write); Windows spells `[WinError N] text`. */
 export class PyOSError extends Error {}
 
 const POSIX_TEXT: Record<string, string> = {
@@ -229,5 +380,5 @@ export function pyOSError(e: unknown, names: string[], platform: string = proces
     label = `[Errno ${errno}]`;
     text = posix;
   } else return e;
-  return new PyOSError(`${label} ${text}: ${names.map(pyRepr).join(" -> ")}`);
+  return new PyOSError(names.length === 0 ? `${label} ${text}` : `${label} ${text}: ${names.map(pyRepr).join(" -> ")}`);
 }
