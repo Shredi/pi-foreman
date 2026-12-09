@@ -57,6 +57,6 @@ test("look-alike labels (full-width, zero-width, Cyrillic) in agent text are neu
 });
 
 test("owner text keeps its characters (only one-lined and label-neutralised)", () => {
-  const shown = block(entries("q", { answer: "café \uff21 a\u200bb" }));
+  const shown = block(entries("q", { kind: "custom", answer: "café \uff21 a\u200bb" }));
   assert.match(shown, /chosen \(owner\): café \uff21 a\u200bb$/);
 });

@@ -30,8 +30,9 @@ export function askAnswerEntries(details: unknown, isError: boolean): AskAnswerE
   const out: AskAnswerEntry[] = [];
   for (const a of d.answers) {
     if (!a || typeof a !== "object") continue;
-    const r = a as { question?: unknown; answer?: unknown; selected?: unknown; notes?: unknown };
-    const picked = Array.isArray(r.selected) ? r.selected.filter((x): x is string => typeof x === "string") : [];
+    const r = a as { question?: unknown; answer?: unknown; selected?: unknown; notes?: unknown; kind?: unknown };
+    // A single-select answer (`kind: "option"`) is an option label the agent wrote, so it counts as picked; typed text stays the owner's.
+    const picked = Array.isArray(r.selected) ? r.selected.filter((x): x is string => typeof x === "string") : r.kind === "option" && typeof r.answer === "string" && r.answer ? [r.answer] : [];
     const answer = [...picked, ...(typeof r.answer === "string" && !picked.includes(r.answer) ? [r.answer] : [])].join("; ");
     const note = typeof r.notes === "string" ? r.notes : "";
     if (typeof r.question === "string" && (answer || note)) out.push({ question: r.question, answer, ...(picked.length ? { picked } : {}), ...(note ? { note } : {}) });

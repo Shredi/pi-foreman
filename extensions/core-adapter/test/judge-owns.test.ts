@@ -30,7 +30,7 @@ test("the block is fenced between the brief and the call, lists every fact kind,
   const at = t.indexOf("BEGIN DATA OWNS n1");
   assert.ok(at > t.indexOf("BEGIN DATA BRIEF n1") && at < t.indexOf("## The call"));
   const body = t.slice(at, t.indexOf("END DATA OWNS n1"));
-  for (const want of ["github.com acme/app#7", "head abcdef123456", "failed runs: 900, 901", "kid terminal t5", "- t1", "- t2", "branch round/one path /r/one", "run abc-12 pid 4242 cwd /w"]) assert.ok(body.includes(want), want);
+  for (const want of ["github.com acme/app#7", "head abcdef123456", "failed runs: 900, 901", "kid terminal t5", "- own: t1", "- t2", "branch round/one path /r/one", "run abc-12 pid 4242 cwd /w"]) assert.ok(body.includes(want), want);
 });
 
 test("a nonce, control characters and line breaks in a fact cannot break out of the block", () => {
