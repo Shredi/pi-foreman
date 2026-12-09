@@ -29,6 +29,13 @@ test("the shell fills the viewport: #app and the .shell it holds both take the f
   assert.match(css, /\.shell \{[^}]*height: 100%/);
 });
 
+test("the connected list shows each agent as '<agent> (agent of <name>)' like the comment author, through textContent", () => {
+  const line = read("app.js").split("\n").find((l) => l.includes("\"Agents (\"")) ?? "";
+  assert.match(line, /ui\.agents\.textContent = /);
+  assert.match(line, /\+ " \(agent of " \+ a\.name \+ "\)"/);
+  assert.doesNotMatch(line, /return a\.name;/);
+});
+
 test("app.js accepts frame messages only from the frame's own window, and builds the frame with a sandbox that has no same-origin", () => {
   const js = read("app.js");
   assert.match(js, /e\.source !== ui\.frame\.contentWindow/);

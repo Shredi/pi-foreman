@@ -88,6 +88,19 @@ test("part 1: a million empty comment objects give a bounded read result", async
   }
 });
 
+test("part 1: a 40 000-character plan of 1-character lines, with the '| ' prefix counted, stays within 65 536 characters", async () => {
+  const h = await hostile(planAndState("a\n".repeat(20_000), [comment(1)]));
+  const remote = await joined(h);
+  try {
+    const t = (await remote.run({ action: "read" })).content[0].text;
+    assert.ok(t.length <= 65_536, `${t.length} characters`);
+    assert.match(t, /\[plan cut at 40000 characters\]/);
+  } finally {
+    await remote.shutdown();
+    h.close();
+  }
+});
+
 test("part 1: a huge plan and big comments together stay under 70 000 characters", async () => {
   const h = await hostile(planAndState("p".repeat(400_000), Array.from({ length: 100 }, (_, i) => comment(i))));
   const remote = await joined(h);

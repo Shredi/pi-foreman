@@ -231,8 +231,10 @@ export class ShareRemote {
 
   private render(title: string, plan: { version: number; state: string; text: string }, st: RemoteState): string {
     // every plan line starts with "| ": no line of the plan can look like a header, a comment or an owner answer below it
-    const cut = plan.text.length > PLAN_SHOWN_CHARS;
-    const planLines = (cut ? plan.text.slice(0, PLAN_SHOWN_CHARS) : plan.text).split("\n").map((l) => `| ${l}`);
+    // the budget counts the prefixed block, so the prefixes take part of it
+    const block = plan.text.split("\n").map((l) => `| ${l}`).join("\n");
+    const cut = block.length > PLAN_SHOWN_CHARS;
+    const planLines = (cut ? block.slice(0, PLAN_SHOWN_CHARS) : block).split("\n");
     const entries = st.comments.map((c) => {
       const e = [`- ${c.id} by ${c.author} (${c.state})`, `  on: ${c.quote ? `"${c.quote}"` : "whole plan"}`, `  text: ${c.text.replace(/\n/g, "\n    ")}`];
       if (c.answer) e.push(`  answer (${c.answer.outcome}): ${c.answer.text.replace(/\n/g, "\n    ")}`);
