@@ -798,7 +798,7 @@ describe("revision 2.1: int() strips its own whitespace set", () => {
     for (const row of out.split("\n")) {
       const [hex, a, b] = row.split(":");
       const c = String.fromCodePoint(Number.parseInt(hex!, 16));
-      if (/\p{Nd}/u.test(c)) continue; // digits: Node's Unicode tables are newer than this Python's (e.g. U+10D40), covered by the digit tests
+      if (/\p{Nd}/u.test(c)) continue; // digits: Node's Unicode tables are newer than this Python's (e.g. U+10D40), pinned by "known parity exception: Unicode 16 digits"
       assert.equal(pyIntParse(`${c}1`) !== null, a === "1", `leading U+${hex}`);
       assert.equal(pyIntParse(`1${c}`) !== null, b === "1", `trailing U+${hex}`);
       n++;
@@ -1001,5 +1001,56 @@ describe("revision 2.6: the registry import stays lazy", () => {
     const src = fs.readFileSync(path.resolve(import.meta.dirname, "..", "parity-ports.ts"), "utf8");
     assert.equal(/^import[^\n]*ledger-cli/m.test(src), false);
     assert.equal(opOfRecord("ledger", { ...emptyRecord(), module: "ledger", argv: ["-f", "P", "note", "1", "x"] }), "note");
+  });
+});
+
+describe("known parity exception: Unicode 16 digits", () => {
+  // Node's \p{Nd} is Unicode 16; CPython 3.13 ships Unicode 15.1 (3.14 agrees with the port). Accepted by ruling; not hidden by a volatile rule.
+  const GURUNG = "\u{10D41}"; // GURUNG KHEMA digit one, new in Unicode 16
+  test("the port reads U+10D41 as a digit (mark id, COLUMNS); Python 15.x refuses", async (t) => {
+    const d = fs.realpathSync.native(mkTestTmp("ledger-u16-"));
+    try {
+      fs.writeFileSync(path.join(d, "LEDGER-x.md"), SHORT_LEDGER);
+      const ctx = { fs: createFileRoot(d, { cwd: d }), env: {}, cwd: d };
+      const ok = runLedger(["-f", "LEDGER-x.md", "note", GURUNG, "n"], ctx);
+      assert.equal(ok.exit, 0, ok.stderr);
+      assert.match(ok.stdout, /^noted 1: /);
+      assert.equal(pyIntParse(`${GURUNG}0`), 10n);
+      const help = runLedger(["-h"], { ...ctx, env: { COLUMNS: "\u{10D43}\u{10D40}" } }); // 30 in Unicode 16 digits
+      const plain = runLedger(["-h"], { ...ctx, env: { COLUMNS: "30" } });
+      assert.equal(help.stdout, plain.stdout);
+      const py = await needPython(t);
+      if (!py) return;
+      const [ver, dec] = pyOut(py, `import unicodedata;print(unicodedata.unidata_version);print(chr(0x10D41).isdecimal())`).trim().split("\n");
+      if (!ver!.startsWith("15.")) return;
+      assert.equal(dec, "False");
+      const r = spawnSync(py.executable, ["-X", "utf8", "-I", SCRIPT, "-f", "LEDGER-x.md", "note", GURUNG, "n"], { cwd: d, encoding: "utf8" });
+      assert.equal(r.status, 2); // Python 15.1: not a number for argparse's item check
+      assert.match(r.stderr, /item must be a number or V/);
+    } finally {
+      rmTestTmp(d);
+    }
+  });
+});
+
+describe("save: a failed create deletes nothing", () => {
+  test("no remove call when creating the temp file failed; one after a failed write", () => {
+    const d = fs.realpathSync.native(mkTestTmp("ledger-nodel-"));
+    try {
+      fs.writeFileSync(path.join(d, "LEDGER-x.md"), SHORT_LEDGER);
+      const real = createFileRoot(d, { cwd: d });
+      const removed: string[] = [];
+      const base = { ...real, remove: (p: string, o?: { recursive?: boolean }): void => { removed.push(p); real.remove(p, o); } };
+      const denied = (): never => { throw Object.assign(new Error("x"), { code: "EACCES" }); };
+      const r1 = runLedger(["-f", "LEDGER-x.md", "note", "1", "x"], { fs: { ...base, copyFile: denied, writeFile: denied }, env: {}, cwd: d });
+      assert.equal(r1.exit, 1);
+      assert.match(r1.stderr, /Permission denied: '.*\.ledger-[a-z0-9_]{8}\.tmp'/);
+      assert.deepEqual(removed, []);
+      const r2 = runLedger(["-f", "LEDGER-x.md", "note", "1", "x"], { fs: { ...base, rename: denied }, env: {}, cwd: d });
+      assert.equal(r2.exit, 1);
+      assert.equal(removed.length, 1);
+    } finally {
+      rmTestTmp(d);
+    }
   });
 });

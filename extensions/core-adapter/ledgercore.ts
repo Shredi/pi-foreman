@@ -163,7 +163,7 @@ function writeTempLike(fs: FileRoot, orig: string, tmp: string, data: string): v
     fs.writeFile(tmp, data);
   } catch {
     try {
-      fs.remove(tmp);
+      if (fs.exists(tmp)) fs.remove(tmp); // a half-made copy only
     } catch {
       // not created
     }
@@ -258,10 +258,13 @@ export class Ledger {
       st.phase = "rename";
       renameWithRetry(() => fs.rename(tmp, this.path), this.opts);
     } catch (e) {
-      try {
-        fs.remove(tmp);
-      } catch {
-        // already gone
+      // Python unlinks after a failed write or rename, never after a failed mkstemp (nothing was created)
+      if (st.phase !== "create") {
+        try {
+          fs.remove(tmp);
+        } catch {
+          // already gone
+        }
       }
       throw pyOSError(e, st.phase === "rename" ? [tmp, this.path] : st.phase === "write" ? [] : [tmp]);
     }
