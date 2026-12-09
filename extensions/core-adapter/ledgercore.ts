@@ -2,7 +2,7 @@
 // add, note or list them in place, with the item-line limit, atomic save (temp file in the same directory, then rename), the file's line endings and trailing
 // newline kept. Synchronous over the `io` file root (the parity fuzz needs a sync call; the rename retry sleeps on Atomics.wait). Every outside access goes
 // through the `ctx` it is given (file root, env, cwd), none direct. Bug-for-bug with the Python; see ledger-cli.ts for argv handling. Temporary migration code.
-import { randomBytes } from "node:crypto";
+import { randomInt } from "node:crypto";
 import * as path from "node:path";
 import type { FileRoot } from "./paritykit.ts";
 import { fenceMask, gettempdir, isLiveLedgerName, ITEM_LINE_MAX, itemLineRefusal, openItemMatch, sessionMarkerPath } from "./ledgerrules.ts";
@@ -65,10 +65,9 @@ function isFile(fs: FileRoot, p: string): boolean {
 }
 
 const TMP_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789_";
-function randomName(): string {
-  const b = randomBytes(8);
+export function randomName(): string {
   let s = "";
-  for (let i = 0; i < 8; i++) s += TMP_CHARS[b[i]! % TMP_CHARS.length];
+  for (let i = 0; i < 8; i++) s += TMP_CHARS[randomInt(TMP_CHARS.length)]!;
   return s;
 }
 

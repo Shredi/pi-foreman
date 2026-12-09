@@ -165,3 +165,8 @@ describe("agreement with the Python functions", () => {
     assert.deepEqual(open.map((s) => ITEM_LINE_RE.exec(s)?.groups?.id ?? null), want.item);
   });
 });
+
+import { randomName } from "../ledgercore.ts";
+test("randomName: 8 characters, only [a-z0-9_]", () => {
+  for (let i = 0; i < 200; i++) assert.match(randomName(), /^[a-z0-9_]{8}$/);
+});
