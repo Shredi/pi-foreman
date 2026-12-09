@@ -47,7 +47,8 @@
 // FOREMAN_TEST_TMP_ROOT set (nested) reuses that root and removes nothing. The lock and the run records never live in the root.
 // History: every wrapped run appends one JSON line {id, mode, kind (exec|node), detached, command, commandHash, cwd, repo, prefix, envKey, treeStart, tree, enqueued, acquired (null
 // when the lock was never taken), ended, exit} to <lockdir>/test-history/history.jsonl (over 2 MB it is renamed to a unique history-<time>-<pid>.jsonl, the newest two
-// archives are kept; history errors never change the exit code). `tree` is a sha1 of HEAD, the diff against HEAD and the untracked files (size, mtime),
+// archives are kept; history errors never change the exit code). `tree` is a sha1 of HEAD, the diff against HEAD and the name and content of every untracked, not ignored file of the checkout,
+// the same for each submodule, "" when a file is marked assume-unchanged or skip-worktree,
 // "" outside a git checkout; `treeStart` is the same key taken at enqueue, `commandHash` a sha256 of the full argv (`command` is cut at 119 characters).
 // `repo` is the real path of `git rev-parse --git-common-dir` (the same for every linked worktree of one repository; a clone has another), `prefix` the `git rev-parse
 // --show-prefix` (the subfolder of the checkout), `envKey` a sha256 of the setup: process.version, platform, arch; the program the command starts (hit path, real path, size and mtime, found the way the
@@ -837,31 +838,56 @@ function liveRuns(dir) {
   return out.sort((a, b) => (a.started < b.started ? -1 : a.started > b.started ? 1 : 0));
 }
 
-/** sha1 over HEAD, the diff against HEAD and the untracked files with size and mtime (approximate: an edit within one mtime tick keeps the key); "" outside a git checkout, on any git failure or after TREE_CAP_MS. */
+/** sha1 over HEAD, the diff against HEAD, the name and content of every untracked, not ignored file of the whole checkout, and the same for each submodule (status line, diff, untracked files; nested ones too). "" (never reused) outside a git checkout, on any git failure, after TREE_CAP_MS, or when a file is marked assume-unchanged or skip-worktree, because git then hides its edits. */
 export function treeKey(cwd, capMs = TREE_CAP_MS) {
   try {
     const end = Date.now() + capMs;
-    const git = (args) => {
+    const git = (dir, args) => {
       const left = end - Date.now();
       if (left <= 0) throw new Error("tree key timed out");
-      const r = spawnSync("git", ["--no-optional-locks", ...args], { cwd, timeout: left, maxBuffer: 64 * 1024 * 1024, windowsHide: true, env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" } });
+      const r = spawnSync("git", ["--no-optional-locks", ...args], { cwd: dir, timeout: left, maxBuffer: 64 * 1024 * 1024, windowsHide: true, env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" } });
       if (r.error || r.status !== 0) throw new Error("git failed");
       return r.stdout;
     };
+    const top = git(cwd, ["rev-parse", "--show-toplevel"]).toString("utf8").replace(/\r?\n$/, "");
     const hash = createHash("sha1");
-    hash.update(git(["rev-parse", "HEAD"]));
-    hash.update("\0");
-    hash.update(git(["diff", "HEAD", "--binary"]));
-    hash.update("\0");
-    const untracked = git(["ls-files", "--others", "--exclude-standard", "-z"]).toString("utf8").split("\0").filter(Boolean);
-    for (const f of untracked) {
-      let st;
-      try {
-        st = fs.statSync(path.join(cwd, f));
-      } catch {
-        continue;
+    /** The diff and the untracked files of the checkout in `dir`, which is `top` or a submodule below it. */
+    const hashCheckout = (dir) => {
+      hash.update(git(dir, ["diff", "HEAD", "--binary"]));
+      hash.update("\0");
+      for (const line of git(dir, ["ls-files", "-v", "-z"]).toString("utf8").split("\0")) {
+        if (line && (/^[a-z]/.test(line) || line.startsWith("S "))) throw new Error("hidden edits");
       }
-      hash.update(`${f}\0${st.size}\0${Math.floor(st.mtimeMs)}\0`);
+      const untracked = git(dir, ["ls-files", "--others", "--exclude-standard", "-z"]).toString("utf8").split("\0").filter(Boolean);
+      for (const f of untracked) {
+        const full = path.join(dir, f);
+        let st;
+        try {
+          st = fs.lstatSync(full);
+        } catch {
+          continue;
+        }
+        hash.update(`${f}\0`);
+        try {
+          if (st.isSymbolicLink()) hash.update(`l${fs.readlinkSync(full)}`);
+          else if (st.isFile()) hash.update(fs.readFileSync(full));
+        } catch {
+          continue;
+        }
+        hash.update("\0");
+      }
+    };
+    hash.update(git(top, ["rev-parse", "HEAD"]));
+    hash.update("\0");
+    hashCheckout(top);
+    const status = git(top, ["submodule", "status", "--recursive"]).toString("utf8");
+    hash.update(status);
+    hash.update("\0");
+    for (const line of status.split("\n").filter(Boolean)) {
+      if (line[0] === "-") continue;
+      const sub = line.slice(1).replace(/^\S+ /, "").replace(/ \(.*\)$/, "");
+      hash.update(`${sub}\0`);
+      hashCheckout(path.join(top, sub));
     }
     return hash.digest("hex");
   } catch {

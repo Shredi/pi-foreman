@@ -103,6 +103,6 @@ test("test reuse: the reviewer reads and judges the ignored lists of a reuse fro
   assert.match(text, /second line, `from <cwd>; ignored only there: …; only here: …; in both: …`[^.\n]*the runner does not judge the files git ignores, so you do/);
   assert.match(text, /decide whether an entry can change the result: an environment such as `\.venv\/`, an install folder with `\(no record\)`, a local config file, build output the suite does not rebuild, a module built in place/);
   assert.match(text, /A folder marked `\(record: …\)` and caches such as `__pycache__\/` are no reason to doubt/);
-  assert.match(text, /When you doubt a pass \(such an ignored entry, an `unknown` list, the change touches the test runner/);
+  assert.match(text, /When you doubt a pass \(such an ignored entry, an `unknown` or a capped list, the change touches the test runner/);
   assert.match(text, /FOREMAN_TEST_REUSE=0 foreman test-run --detach -- <cmd>/);
 });

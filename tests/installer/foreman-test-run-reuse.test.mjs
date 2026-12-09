@@ -373,3 +373,127 @@ test("reuse miss: an entry without repo", () => {
   seed(dir, [rest]);
   ranOnly(wrap(dir, execArgs(CODE)));
 });
+
+// ---- tree key: what the suite can read must be in it (review fix, ledger item 8) ----
+
+const { findReusable } = await import(pathToFileURL(SCRIPT).href);
+const gitIn = (cwd, ...a) => {
+  const r = spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "-c", "protocol.file.allow=always", ...a], { cwd, encoding: "utf8" });
+  assert.equal(r.status, 0, `git ${a.join(" ")}: ${r.stderr}`);
+  return r.stdout;
+};
+/** A repo `a` with tracked lib.js and sub/test.js, one commit. */
+function keyRepo() {
+  const top = path.join(tmp(), "a");
+  fs.mkdirSync(path.join(top, "sub"), { recursive: true });
+  gitIn(path.dirname(top), "init", "-q", "-b", "main", top);
+  fs.writeFileSync(path.join(top, "lib.js"), "export const v = 1;\n");
+  fs.writeFileSync(path.join(top, "sub", "test.js"), "import '../lib.js';\n");
+  gitIn(top, "add", "-A");
+  gitIn(top, "commit", "-q", "-m", "one");
+  return top;
+}
+function keyLinked(top) {
+  const wt = path.join(tmp(), "b");
+  gitIn(top, "worktree", "add", "-q", "--detach", wt);
+  return fs.realpathSync(wt);
+}
+function keyWithSubmodule() {
+  const depSrc = path.join(tmp(), "dep-src");
+  fs.mkdirSync(depSrc);
+  gitIn(depSrc, "init", "-q", "-b", "main");
+  fs.writeFileSync(path.join(depSrc, "dep.js"), "export const d = 1;\n");
+  gitIn(depSrc, "add", "-A");
+  gitIn(depSrc, "commit", "-q", "-m", "dep");
+  const a = keyRepo();
+  gitIn(a, "submodule", "add", "-q", depSrc, "dep");
+  gitIn(a, "commit", "-q", "-m", "add dep");
+  return a;
+}
+const KH = "c".repeat(64);
+/** Whether a pass recorded with the keys of `src` is reused for a start in `cwd`. */
+function reusesAcross(src, cwd) {
+  const dir = tmp();
+  const entry = { id: "k1", mode: "suite", kind: "exec", detached: false, command: "x", commandHash: KH, cwd: src, ...runIdentity(src), treeStart: treeKey(src), tree: treeKey(src), enqueued: ago(3000), acquired: ago(2000), ended: ago(1000), exit: 0 };
+  fs.writeFileSync(path.join(dir, "history.jsonl"), `${JSON.stringify(entry)}\n`);
+  return findReusable(dir, { commandHash: KH, ...runIdentity(cwd), mode: "suite", kind: "exec", tree: treeKey(cwd) })?.id === "k1";
+}
+
+test("tree key control: an unchanged checkout and an unchanged linked worktree reuse", () => {
+  const a = keyRepo();
+  assert.match(treeKey(a), /^[0-9a-f]{40}$/);
+  assert.equal(treeKey(a), treeKey(a));
+  assert.equal(reusesAcross(path.join(a, "sub"), path.join(a, "sub")), true);
+  assert.equal(reusesAcross(a, keyLinked(a)), true);
+});
+
+test("tree key: an untracked file at the top counts when the cwd is a subfolder", () => {
+  const a = keyRepo();
+  const sub = path.join(a, "sub");
+  const before = treeKey(sub);
+  assert.ok(before);
+  fs.writeFileSync(path.join(a, "helper.js"), "throw new Error('x');\n");
+  assert.notEqual(treeKey(sub), before);
+  const b = keyLinked(a);
+  fs.writeFileSync(path.join(b, "conftest.py"), "raise SystemExit(1)\n");
+  assert.equal(reusesAcross(path.join(a, "sub"), path.join(b, "sub")), false);
+});
+
+test("tree key: untracked content counts, not only size and mtime", () => {
+  const a = keyRepo();
+  const b = keyLinked(a);
+  const when = new Date(Date.now() - 60_000);
+  for (const [d, text] of [[a, "export const ok = 1;\n"], [b, "export const ok = 0;\n"]]) {
+    fs.writeFileSync(path.join(d, "local.js"), text);
+    fs.utimesSync(path.join(d, "local.js"), when, when);
+  }
+  assert.notEqual(treeKey(a), treeKey(b));
+  assert.equal(reusesAcross(a, b), false);
+});
+
+test("tree key: a submodule that is not checked out differs from one that is", () => {
+  const a = keyWithSubmodule();
+  const b = keyLinked(a);
+  assert.ok(!fs.existsSync(path.join(b, "dep", "dep.js")));
+  assert.equal(reusesAcross(a, b), false);
+});
+
+test("tree key: a second edit inside an already dirty submodule changes the key", () => {
+  const a = keyWithSubmodule();
+  fs.writeFileSync(path.join(a, "dep", "dep.js"), "export const d = 2;\n");
+  const first = treeKey(a);
+  assert.ok(first);
+  fs.writeFileSync(path.join(a, "dep", "dep.js"), "throw new Error('longer text');\n");
+  assert.notEqual(treeKey(a), first);
+});
+
+test("tree key: an untracked file inside a submodule changes the key", () => {
+  const a = keyWithSubmodule();
+  const first = treeKey(a);
+  assert.ok(first);
+  fs.writeFileSync(path.join(a, "dep", "extra.js"), "1;\n");
+  const second = treeKey(a);
+  assert.notEqual(second, first);
+  fs.writeFileSync(path.join(a, "dep", "extra.js"), "2;\n");
+  assert.notEqual(treeKey(a), second);
+});
+
+test("tree key: a moved submodule commit changes the key", () => {
+  const a = keyWithSubmodule();
+  const first = treeKey(a);
+  fs.writeFileSync(path.join(a, "dep", "dep.js"), "export const d = 5;\n");
+  gitIn(path.join(a, "dep"), "commit", "-q", "-am", "next");
+  assert.notEqual(treeKey(a), first);
+});
+
+test("tree key: an assume-unchanged or skip-worktree file gives an empty key", () => {
+  for (const flag of ["--assume-unchanged", "--skip-worktree"]) {
+    const a = keyRepo();
+    const b = keyLinked(a);
+    assert.ok(treeKey(b));
+    gitIn(b, "update-index", flag, "lib.js");
+    fs.writeFileSync(path.join(b, "lib.js"), "throw new Error('x');\n");
+    assert.equal(treeKey(b), "", flag);
+    assert.equal(reusesAcross(a, b), false, flag);
+  }
+});
