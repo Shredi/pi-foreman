@@ -177,3 +177,20 @@ test("part 6: a nested submodule is covered; initialised or not, commit and dirt
   assert.match(treeKey(b), /^[0-9a-f]{40}$/);
   assert.notEqual(treeKey(b), treeKey(a));
 });
+
+test("an untracked symlink and an untracked file that holds `l<target>` give different keys", (t) => {
+  const a = repo();
+  try {
+    fs.symlinkSync("../x", path.join(a, "cfg"));
+  } catch {
+    t.skip("symlinks cannot be made here");
+    return;
+  }
+  const withLink = treeKey(a);
+  fs.rmSync(path.join(a, "cfg"));
+  fs.writeFileSync(path.join(a, "cfg"), "l../x");
+  const withFile = treeKey(a);
+  assert.match(withLink, /^[0-9a-f]{40}$/);
+  assert.match(withFile, /^[0-9a-f]{40}$/);
+  assert.notEqual(withLink, withFile);
+});

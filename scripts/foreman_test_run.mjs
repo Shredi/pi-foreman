@@ -48,8 +48,8 @@
 // History: every wrapped run appends one JSON line {id, mode, kind (exec|node), detached, command, commandHash, cwd, repo, prefix, envKey, treeStart, tree, enqueued, acquired (null
 // when the lock was never taken), ended, exit} to <lockdir>/test-history/history.jsonl (over 2 MB it is renamed to a unique history-<time>-<pid>.jsonl, the newest two
 // archives are kept; history errors never change the exit code). `tree` is a sha1 of HEAD, the diff against HEAD and the name and content of every untracked, not ignored file of the checkout,
-// the same for each submodule, "" when a file is marked assume-unchanged or skip-worktree,
-// "" outside a git checkout; `treeStart` is the same key taken at enqueue, `commandHash` a sha256 of the full argv (`command` is cut at 119 characters).
+// the same for each submodule (each entry behind a type tag, file or symlink). The key is "" (never reused) outside a git checkout and for: an embedded repository (an untracked folder), an
+// uninitialised submodule folder that holds files, an unreadable or special untracked file, and a file marked assume-unchanged or skip-worktree; `treeStart` is the same key taken at enqueue, `commandHash` a sha256 of the full argv (`command` is cut at 119 characters).
 // `repo` is the real path of `git rev-parse --git-common-dir` (the same for every linked worktree of one repository; a clone has another), `prefix` the `git rev-parse
 // --show-prefix` (the subfolder of the checkout), `envKey` a sha256 of the setup: process.version, platform, arch; the program the command starts (hit path, real path, size and mtime, found the way the
 // spawn finds it, see resolveProgram; no size or mtime for a git-tracked file or one under node_modules/ with an install record); the toolchain settings of the caller's env after the session variables are
@@ -870,8 +870,14 @@ export function treeKey(cwd, capMs = TREE_CAP_MS) {
         const full = path.join(dir, f);
         const st = fs.lstatSync(full);
         put(f);
-        if (st.isSymbolicLink()) put(`l${fs.readlinkSync(full)}`);
-        else if (st.isFile()) put(fs.readFileSync(full));
+        // A type tag per entry, so a link to "x" and a file that holds "lx" never give the same bytes.
+        if (st.isSymbolicLink()) {
+          put("symlink");
+          put(fs.readlinkSync(full));
+        } else if (st.isFile()) {
+          put("file");
+          put(fs.readFileSync(full));
+        }
         else throw new Error("untracked entry that is not a file");
       }
       const gitlinks = git(dir, ["ls-files", "-s", "-z"]).toString("utf8").split("\0").filter((l) => l.startsWith("160000 "));
