@@ -43,9 +43,9 @@ export interface DefaultCtx {
   floor?: FloorEnv;
 }
 
-/** pi-foreman's own tools that carry no file path and no shell payload (plan Addendum 2, "B, own-tools default"). `foreman_share` carries text to people outside (its `reply` action): its owner dialogs and the data framing of what comes back are its controls (docs/share.md). */
+/** pi-foreman's own tools that carry no file path and no shell payload (plan Addendum 2, "B, own-tools default"). `foreman_share` carries text to people outside (its `reply` action): its owner dialogs and the data framing of what comes back are its controls (docs/share.md). `foreman_share_remote` reads and comments in a colleague's share the user joined by typing `/foreman share join`: its only target is that one pinned share, and what comes back is data (docs/share.md). */
 export const OWN_TOOLS: ReadonlySet<string> = new Set([
-  "plan_mode_question", "plan_mode_complete", "ask_user_question", "foreman_ledger", "review_verdict", "work_report", "foreman_triage", "foreman_checkpoint", "foreman_dialogs", "foreman_script", "foreman_share", "foreman_wait", "foreman_hold", "foreman_protect", "foreman_report", "foreman_reports",
+  "plan_mode_question", "plan_mode_complete", "ask_user_question", "foreman_ledger", "review_verdict", "work_report", "foreman_triage", "foreman_checkpoint", "foreman_dialogs", "foreman_script", "foreman_share", "foreman_share_remote", "foreman_wait", "foreman_hold", "foreman_protect", "foreman_report", "foreman_reports",
   "contact_supervisor", "subagent_supervisor", "bg_wait", "bg_status", "bg_logs", "bg_kill",
   "pr_status", "pr_checks", "pr_comments", "pr_watch", "pr_unwatch",
   "git_status", "git_log", "git_diff_stat", "git_branch_state", "subagents_enable",

@@ -82,7 +82,7 @@ Repo layout and test commands: `docs/development.md`. Read the page for the area
 - `docs/retro.md`: reporting at the source (`foreman_report`, the report store, states, expiry, `foreman reports`, the start note, migrating the old backlog), what retro reads and prints.
 - `docs/recording.md`: the parity recorder and shadow worker (temporary): switch, what a record holds, masking, caps, the cover run, the shadow run, gate rows and export.
 - `docs/herdr.md`: the herdr-app doc: Agents view, symbols, status strip, watch window, open PRs, plan panel.
-- `docs/share.md`: plan sharing with colleagues: start and end, link, PIN, certificate install per OS, limits, threat statement, `foreman_share`, `pages.share.*` keys.
+- `docs/share.md`: plan sharing with colleagues: start and end, link, PIN, certificate install per OS, limits, threat statement, `foreman_share`, joining as a colleague's agent (`/foreman share join`, `foreman_share_remote`, certificate pinning, the public API), `pages.share.*` keys.
 - `docs/pages.md`: the per-machine page server (served plan, note and brief pages), URL shape and secrets, `pages.server.*` keys, network address and its threat statement, WSL, remote sessions, fallback, `foreman pages`.
 - `docs/bench.md`: `foreman bench`, columns, price tiers.
 - `docs/tools.md`: optional git tool pack (`tools.git`), PR tools (`tools.pr`, `tools.prHost`), read tools, caps, guards, child inheritance, trace.

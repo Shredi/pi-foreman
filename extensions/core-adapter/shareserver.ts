@@ -20,6 +20,7 @@ import { newPin, newShareId, OUTCOMES, ShareStore } from "./sharestore.ts";
 import type { Anchor, CommentState, Outcome, Share, ShareRecord } from "./sharestore.ts";
 import { dropLock, takeLock, writeAtomic } from "./statefile.ts";
 import { anchorScript } from "./shareanchor.ts";
+import { cleanOutsideText } from "./sharetext.ts";
 import { injectZoom } from "./zoom.ts";
 
 export const IDLE_EXIT_MS = 60_000;
@@ -30,6 +31,7 @@ export const MAX_PIN_FAILS = 20;
 export const DEFAULT_HOURS = 8;
 export const MAX_HOURS = 72;
 export const TICK_MS = 1000;
+export const SLEEP_GAP_MS = 5000;
 const SWEEP_MS = 60_000;
 const LOCK_STALE_MS = 10_000;
 const LOG_MAX_BYTES = 64 * 1024;
@@ -105,15 +107,13 @@ const sha = (s: string): string => createHash("sha256").update(s).digest("hex");
 const sameSecret = (a: string, b: string): boolean => timingSafeEqual(createHash("sha256").update(a).digest(), createHash("sha256").update(b).digest());
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 const isInt = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v);
-const CONTROL_CHARS = /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g;
-/** D12: control characters removed, trimmed, cut at 40; null when nothing is left. */
+/** D12: hidden and control characters removed, trimmed, cut at 40; null when nothing is left. */
 export function cleanName(v: unknown): string | null {
-  if (typeof v !== "string") return null;
-  const s = v.replace(CONTROL_CHARS, "").trim().slice(0, 40).trim();
+  const s = cleanOutsideText(v, 40, { newlines: "remove" });
   return s.length > 0 ? s : null;
 }
-/** Free text: control characters other than newline and tab removed (a carriage return becomes nothing). */
-const cleanText = (s: string): string => s.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g, "").trim();
+/** Free text: hidden characters removed; newline and tab stay, a carriage return becomes a newline. No cap here (the callers check their limit). */
+const cleanText = (s: string): string => cleanOutsideText(s, Number.POSITIVE_INFINITY, { newlines: "keep" });
 /** A host the link can carry unchanged: an IP address (IPv6 with or without brackets) or a DNS name that `domainToASCII` returns as it is (lower case aside). Catches `a/b` (becomes `a`) and `1.2.3` (becomes `1.2.0.3`). */
 export function plainHost(h: string): boolean {
   const bare = h.startsWith("[") && h.endsWith("]") ? h.slice(1, -1) : h;
@@ -247,6 +247,8 @@ export interface ShareDeps {
   transformFrame?: (html: string) => string;
   /** Folder of the shell page files (D14). */
   appDir?: string;
+  /** A gap between two ticks longer than this counts as machine sleep (carry-over 1); default 5 s. Tests that move the clock in big steps set a larger value. */
+  sleepGapMs?: number;
 }
 
 interface Token {
@@ -286,6 +288,7 @@ export class ShareServer {
   private controlServer: http.Server | null = null;
   private idleSince: number | null;
   private lastSweep: number;
+  private lastTickAt: number;
   private ended = false;
   record!: ShareServerRecord;
 
@@ -297,6 +300,7 @@ export class ShareServer {
     this.store = new ShareStore(this.stateDir, deps.now);
     this.idleSince = deps.now();
     this.lastSweep = deps.now();
+    this.lastTickAt = deps.now();
   }
 
   get publicPort(): number | null {
@@ -396,6 +400,14 @@ export class ShareServer {
   tick(): void {
     if (this.ended) return;
     const now = this.deps.now();
+    // a gap far beyond one tick is the machine asleep: the silence of a session counts awake time only (expiry stays wall clock)
+    const gap = now - this.lastTickAt;
+    this.lastTickAt = now;
+    if (gap > (this.deps.sleepGapMs ?? SLEEP_GAP_MS)) {
+      const slept = gap - TICK_MS;
+      // never into the future: a poll handled after waking but before this tick is already awake time
+      for (const [id, t] of this.lastPoll) this.lastPoll.set(id, Math.min(t + slept, now));
+    }
     for (const s of this.openShares()) {
       if (now >= s.rec.expiresAt) this.closeShare(s, "expired");
       else if (now - (this.lastPoll.get(s.rec.shareId) ?? 0) >= SESSION_GONE_MS) this.closeShare(s, "session-gone");
@@ -800,7 +812,7 @@ export class ShareServer {
     if (b.anchor !== null && b.anchor !== undefined) {
       const a = b.anchor;
       if (!isObj(a) || typeof a.quote !== "string" || !isInt(a.occurrence) || a.occurrence < 0 || a.occurrence > 100_000) return bad("anchor");
-      anchor = { quote: a.quote.replace(CONTROL_CHARS, " ").trim().slice(0, 300), occurrence: a.occurrence };
+      anchor = { quote: cleanOutsideText(a.quote, 300), occurrence: a.occurrence };
     }
     const now = this.deps.now();
     t.commentTimes = t.commentTimes.filter((x) => now - x < 60_000);
@@ -899,8 +911,8 @@ export class ShareServer {
     const hoursRaw = b.hours === undefined ? DEFAULT_HOURS : b.hours;
     if (typeof hoursRaw !== "number" || !Number.isFinite(hoursRaw) || hoursRaw <= 0) return ctl(400, "bad-request", "hours must be a positive number");
     const hours = Math.min(hoursRaw, MAX_HOURS);
-    const title = cleanText(typeof b.title === "string" ? b.title : "").slice(0, 200);
-    const master = cleanText(typeof b.master === "string" ? b.master : "").slice(0, 80);
+    const title = cleanOutsideText(b.title, 200);
+    const master = cleanOutsideText(b.master, 80);
     for (const s of this.openShares()) if (s.rec.sessionId === sessionId) return ctl(409, "already-open", "this session already has an open share");
     let buf: Buffer | null = null;
     try {

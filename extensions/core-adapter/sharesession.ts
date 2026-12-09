@@ -157,7 +157,9 @@ export class ShareSession {
   private failures = 0;
   private busy = false;
   /** A resume at start that got no answer: retried on each poll tick (`left` ticks) until the share is found or the server's 15-minute rule has closed it. */
-  private resumeRetry: { left: number } | null = null;
+  private resumeRetry: { left: number; opening: boolean } | null = null;
+  /** The resume in flight (session start does not wait for it; the tool, the command, open and status do). */
+  private resuming: Promise<void> | null = null;
   /** Bumped by shutdown(): work that began before it checks this after every await and drops out. */
   private gen = 0;
   /** The "trying again" warning went out for the current outage. */
@@ -509,9 +511,23 @@ export class ShareSession {
    * folder still holds an open share of this session (the server crashed), a server is started, which reopens its shares from the files.
    * No such record means no spawn. A resume still pending goes through the retry path, never a second resume.
    */
-  async resume(ctx: ExtensionContext): Promise<void> {
-    if (this.deps.isChild) return;
+  resume(ctx: ExtensionContext): Promise<void> {
+    if (this.deps.isChild) return Promise.resolve();
     this.ctx = ctx;
+    if (this.resuming) return this.resuming;
+    const p: Promise<void> = this.resumeOnce().finally(() => {
+      if (this.resuming === p) this.resuming = null;
+    });
+    this.resuming = p;
+    return p;
+  }
+
+  /** Waits for a resume in flight; its failure is not the caller's. */
+  private async settled(): Promise<void> {
+    await this.resuming?.catch(() => undefined);
+  }
+
+  private async resumeOnce(): Promise<void> {
     if (this.state) return;
     if (this.resumeRetry) return this.retryResume(false);
     if (this.busy) return;
@@ -544,6 +560,7 @@ export class ShareSession {
   /** The outcome of a resume; `unanswered` keeps a resume pending that the next poll tick retries (no "gone" without an explicit `share: null`). */
   private async finishResume(g: number, recorded: boolean): Promise<void> {
     const wasPending = recorded && this.resumeRetry !== null;
+    const wasOpening = this.resumeRetry?.opening === true;
     const resumed = await this.resumeNow();
     if (g !== this.gen) return;
     // read after the await, announced with no await between: one restart is announced once
@@ -551,9 +568,9 @@ export class ShareSession {
     if (resumed === "unanswered") {
       // an open in progress writes its record only after this answer: the next tick finds the share by sessionId
       if ((recorded || this.statusOpening) && !this.resumeRetry) {
-        this.resumeRetry = { left: RESUME_RETRIES };
+        this.resumeRetry = { left: RESUME_RETRIES, opening: this.statusOpening };
         this.startPolling();
-      }
+      } else if (this.resumeRetry && this.statusOpening) this.resumeRetry.opening = true;
       return;
     }
     this.resumeRetry = null;
@@ -562,7 +579,8 @@ export class ShareSession {
       else this.notify("pi-foreman: your plan share is still open (/foreman share shows the link).", "info");
     } else {
       this.stopPolling();
-      if (wasPending) {
+      if (wasOpening) this.notify("pi-foreman: the plan share you started before the reload did not open. Ask the foreman to open it again (foreman_share, action open).", "warning");
+      else if (wasPending) {
         if (id !== null) this.announce(id, "pi-foreman: the plan share is gone after the server restart.");
         else this.notify("pi-foreman: the plan share has ended.", "info");
       } else if (recorded && id !== null) this.announce(id, "pi-foreman: your plan share could not be resumed after the server restart. Reopen it with the foreman (foreman_share, action open).");
@@ -607,6 +625,7 @@ export class ShareSession {
     const action = str(params.action);
     if (this.deps.isChild) return out(action, false, `${SHARE_TOOL} is for the foreman only.`);
     this.ctx = ctx;
+    await this.settled();
     switch (action) {
       case "open":
         return this.open(params.hours, ctx);
@@ -771,9 +790,10 @@ export class ShareSession {
   /** `/foreman share [close|pin]`: owner-typed, no model. */
   async command(args: string, ctx: ExtensionContext): Promise<void> {
     this.ctx = ctx;
+    await this.settled();
     const word = args.trim();
     if (this.deps.isChild) return ctx.ui.notify("Usage: /foreman share (foreman session only)", "warning");
-    if (word !== "" && word !== "close" && word !== "pin") return ctx.ui.notify("Usage: /foreman share | /foreman share close | /foreman share pin", "warning");
+    if (word !== "" && word !== "close" && word !== "pin") return ctx.ui.notify("Usage: /foreman share | /foreman share close | /foreman share pin | /foreman share join | /foreman share leave", "warning");
     if (!this.state) await this.resume(ctx);
     if (!this.state && this.resumeRetry) return ctx.ui.notify("pi-foreman: the share server did not answer yet; your plan share is checked again every few seconds. Try /foreman share again in a moment.", "info");
     if (!this.state) return ctx.ui.notify("pi-foreman: no plan share is open. Ask the foreman to open one (foreman_share, action open).", "info");

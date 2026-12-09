@@ -945,10 +945,10 @@
       "id": "plan-share",
       "area": "ui",
       "title": "Plan sharing",
-      "purpose": "Share the plan page of one session with colleagues for a limited time (8 hours by default, 72 at most). A separate small HTTPS server on this machine serves only that plan; colleagues log in with a name and a PIN, comment on list elements and see what your agent did with each comment. Comments reach your session as one data message, at most once a minute; only you approve the plan. Nothing listens until you confirm a share: there is no on/off setting. `pages.share.port`, `pages.share.host` and `pages.share.masterName` are read when a share opens.",
+      "purpose": "Share the plan page of one session with colleagues for a limited time (8 hours by default, 72 at most). A separate small HTTPS server on this machine serves only that plan; colleagues log in with a name and a PIN, comment on list elements and see what your agent did with each comment. Comments reach your session as one data message, at most once a minute; only you approve the plan. Nothing listens until you confirm a share: there is no on/off setting. `pages.share.port`, `pages.share.host` and `pages.share.masterName` are read when a share opens. A colleague's agent joins with `/foreman share join` (link, PIN and the certificate fingerprint the owner told them), reads the plan and comments through the `foreman_share_remote` tool, and checks that exact certificate on every request.",
       "doc": "docs/share.md",
       "keys": ["pages.share.masterName", "pages.share.port", "pages.share.host"],
-      "commands": ["/foreman share", "/foreman share close", "/foreman share pin"],
+      "commands": ["/foreman share", "/foreman share close", "/foreman share pin", "/foreman share join", "/foreman share leave"],
       "switch": null,
       "state": "on",
       "enable": ""

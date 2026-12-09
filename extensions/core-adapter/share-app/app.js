@@ -377,7 +377,7 @@
       ui.master.appendChild(el("span", "dot" + (sess.master.connected ? " on" : "")));
       ui.master.appendChild(document.createTextNode("Main agent: " + sess.master.name + (sess.master.connected ? " (connected)" : " (not connected)")));
     }
-    ui.agents.textContent = sess.agents.length === 0 ? "No other agents" : "Agents (" + sess.agents.length + "): " + sess.agents.map(function (a) { return a.name; }).join(", ");
+    ui.agents.textContent = sess.agents.length === 0 ? "No other agents" : "Agents (" + sess.agents.length + "): " + sess.agents.map(function (a) { return (typeof a.agent === "string" && a.agent ? a.agent : "agent") + " (agent of " + a.name + ")"; }).join(", ");
     ui.expires.textContent = sess.expiresAt ? "Ends " + new Date(sess.expiresAt).toLocaleString() : "";
     var changed = sess.planVersion !== sess.loadedVersion;
     ui.banner.classList.toggle("hidden", !changed);
