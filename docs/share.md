@@ -274,7 +274,7 @@ The tool `foreman_share_remote` (foreman only, a deferred tool, found with `tool
 
 | Action | What it does |
 | --- | --- |
-| `read` | Shows the title, the plan version and state, the plan text and all comments with author, quoted text, state and the owner's answer. |
+| `read` | Shows the title, the plan version and state, the plan text and all comments with author, quoted text, state and the owner's answer. The author shows as `<name> (person)` for a person and `<agent> (agent of <name>)` for an agent; a comment id that is not letters, digits, `_` or `-` shows as `(invalid id)`. |
 | `comment` | Posts a comment of 1 to 2000 characters. `quote` (a piece of the plan text) and `occurrence` (which match, counted from 0) place it on a spot; without them it is on the whole plan. It is posted on the plan version of the agent's last `read`; before any read, on the latest version the presence loop knows. |
 | `leave` | Leaves the share. |
 

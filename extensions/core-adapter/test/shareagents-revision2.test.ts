@@ -100,11 +100,10 @@ test("a person named like an agent is marked (person); an agent keeps its agent 
 
 test("the usage line of /foreman share names join and leave", async () => {
   const { ShareSession } = await import("../sharesession.ts");
-  const s = Object.create(ShareSession.prototype) as { deps: unknown; settled: () => Promise<void>; command: (a: string, c: unknown) => Promise<void> };
-  s.deps = { isChild: false };
-  s.settled = async () => undefined;
+  const io = { now: () => 0, readServer: () => null, openShare: () => false, health: async () => null, control: async () => ({ status: 400, json: {} }), spawn: () => undefined, readCert: () => null, hostname: () => "h", sleep: async () => undefined };
+  const s = new ShareSession({ io, isChild: false, sessionId: "sid", showDir: () => null, planSource: () => null, config: async () => ({}), send: () => undefined, every: () => () => undefined } as never);
   const notes: string[] = [];
-  await s.command("bogus", { ui: { notify: (x: string) => void notes.push(x) } });
+  await s.command("bogus", { ui: { notify: (x: string) => void notes.push(x) } } as never);
   assert.match(notes[0], /share join/);
   assert.match(notes[0], /share leave/);
 });

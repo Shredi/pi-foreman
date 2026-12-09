@@ -100,7 +100,10 @@ export class ShareRemote {
         const v = await ctx.ui.input(q, ph);
         return v === undefined || start !== this.gen ? null : v;
       };
-      const cancelled = (): void => this.notify("pi-foreman: join cancelled.", "info");
+      const say = (text: string, level: "info" | "warning" | "error" = "info"): void => {
+        if (this.joinSeq === mine) this.notify(text, level); // a newer join owns the notices
+      };
+      const cancelled = (): void => say("pi-foreman: join cancelled.", "info");
       const link = await ask(`Join a shared plan. ${JOIN_SENTENCE} Link:`, "https://host:47318/s/.../");
       if (link === null) return cancelled();
       const pin = await ask("PIN of the share:", "6 digits");
@@ -110,7 +113,7 @@ export class ShareRemote {
       const name = await ask("Your name (the page shows it next to this agent):", "your name");
       if (name === null) return cancelled();
       const who = cleanOutsideText(name, 40, { newlines: "remove" });
-      if (!who) return this.notify("pi-foreman: join cancelled: a name is needed.", "warning");
+      if (!who) return say("pi-foreman: join cancelled: a name is needed.", "warning");
       const agent = await this.agentName();
       if (start !== this.gen) return cancelled();
       let client: ShareClient;
@@ -118,12 +121,12 @@ export class ShareRemote {
         client = await (this.deps.join ?? ((o) => ShareClient.join(o)))({ link, fingerprint, pin, name: who, agent });
       } catch (e) {
         const text = e instanceof ShareClientError ? e.message : "the share could not be joined.";
-        return this.notify(`pi-foreman: not joined: ${text}`, "warning");
+        return say(`pi-foreman: not joined: ${text}`, "warning");
       }
       if (start !== this.gen) {
         // leave or shutdown came while the join was in flight: nothing stays joined
         await client.logout();
-        return this.notify("pi-foreman: join cancelled: you left while it was joining. Nothing is joined.", "info");
+        return say("pi-foreman: join cancelled: you left while it was joining. Nothing is joined.", "info");
       }
       this.client = client;
       this.lastVersion = client.planVersion;
@@ -131,7 +134,7 @@ export class ShareRemote {
       this.abort = new AbortController();
       const g = ++this.gen;
       void this.presence(client, g, this.abort.signal);
-      this.notify(`pi-foreman: joined the plan "${client.title || "Plan"}" as ${agent}. The agent can read it and comment with ${REMOTE_TOOL}. Leave with /foreman share leave.`, "info");
+      say(`pi-foreman: joined the plan "${client.title || "Plan"}" as ${agent}. The agent can read it and comment with ${REMOTE_TOOL}. Leave with /foreman share leave.`, "info");
     } finally {
       if (this.joinSeq === mine) this.joining = false;
     }

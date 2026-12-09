@@ -14,6 +14,11 @@ import { cleanOutsideText } from "./sharetext.ts";
 export type ClientErrorKind = "bad-input" | "cert-mismatch" | "cert-changed" | "cert-expired" | "gone" | "refused" | "network" | "bad-answer";
 
 /** An error with a text that is safe to show: it never holds the link, the host, the PIN, the share id or the token. */
+/** A comment id from the server: only letters, digits, `_` and `-` (up to 40) pass, so an id never closes a quote or adds a line; anything else shows as "(invalid id)". */
+export function safeId(v: unknown): string {
+  return typeof v === "string" && /^[A-Za-z0-9_-]{1,40}$/.test(v) ? v : "(invalid id)";
+}
+
 export class ShareClientError extends Error {
   readonly kind: ClientErrorKind;
   readonly status: number | null;
@@ -301,7 +306,7 @@ export class ShareClient {
       const anchor = isObj(c.anchor) ? cleanOutsideText(c.anchor.quote, QUOTE_CHARS) : "";
       const answer = isObj(c.answer) ? { outcome: word(c.outcome), text: cleanOutsideText(c.answer.text, ANSWER_CHARS, { newlines: "keep" }) } : null;
       comments.push({
-        id: cleanOutsideText(c.id, 40) || "?",
+        id: safeId(c.id),
         author: c.kind === "agent" ? `${agent || "agent"} (agent of ${name})` : name,
         kind: c.kind === "agent" ? "agent" : "human",
         quote: anchor || null,
@@ -325,7 +330,7 @@ export class ShareClient {
   async comment(o: { text: string; planVersion: number; quote?: string; occurrence?: number }, signal?: AbortSignal): Promise<string> {
     const body: Record<string, unknown> = { text: o.text, planVersion: o.planVersion, anchor: o.quote ? { quote: o.quote, occurrence: o.occurrence ?? 0 } : null };
     const r = await this.authed("POST", "comments", { body, ...(signal ? { signal } : {}) });
-    if (r.status === 200 && isObj(r.json) && typeof r.json.id === "string") return cleanOutsideText(r.json.id, 24) || "?";
+    if (r.status === 200 && isObj(r.json) && typeof r.json.id === "string") return safeId(r.json.id);
     const key = isObj(r.json) && typeof r.json.reason === "string" ? r.json.reason : "";
     const reason = Object.hasOwn(COMMENT_REASONS, key) ? COMMENT_REASONS[key] : "";
     throw new ShareClientError("refused", `the share refused the comment (${r.status}${reason ? `: ${reason}` : ""}).`, r.status);
