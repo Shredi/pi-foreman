@@ -845,7 +845,7 @@ function liveRuns(dir) {
 }
 
 /** sha1 over HEAD, the diff against HEAD, the name and content of every untracked, not ignored file of the whole checkout, and the same for each submodule (its recorded and checked-out commit, diff, untracked files; nested ones too). Every name and content is hashed behind its byte length, so two different lists cannot give the same bytes. "" (never reused) outside a git checkout, on any git failure, after TREE_CAP_MS, and whenever the key cannot vouch for the code: a file marked assume-unchanged or skip-worktree (git hides its edits), an untracked folder (an embedded repository), an untracked file that cannot be read or is not a plain file or link, a submodule that is not initialised but whose folder holds entries. The diff runs without external diff drivers and textconv filters. */
-export function treeKey(cwd, capMs = TREE_CAP_MS) {
+export function treeKey(cwd, capMs = TREE_CAP_MS, co = checkoutOf(cwd)) {
   try {
     const end = Date.now() + capMs;
     const git = (dir, args) => {
@@ -855,7 +855,8 @@ export function treeKey(cwd, capMs = TREE_CAP_MS) {
       if (r.error || r.status !== 0) throw new Error("git failed");
       return r.stdout;
     };
-    const top = git(cwd, ["rev-parse", "--show-toplevel"]).toString("utf8").replace(/\r?\n$/, "");
+    if (!co?.head) throw new Error("no HEAD");
+    const { top } = co;
     const hash = createHash("sha1");
     /** Adds `data` (string or Buffer) behind its byte length. */
     const put = (data) => {
@@ -868,7 +869,9 @@ export function treeKey(cwd, capMs = TREE_CAP_MS) {
     /** The diff, the untracked files and the submodules of the checkout in `dir`, which is `top` or a submodule below it. */
     const hashCheckout = (dir) => {
       put(git(dir, ["diff", "HEAD", "--binary", "--no-ext-diff", "--no-textconv"]));
-      for (const line of git(dir, ["ls-files", "-v", "-z"]).toString("utf8").split("\0")) {
+      // one listing for the tag (-v: a lower-case letter or S hides edits) and the mode (-s: 160000 is a submodule); a line reads `<tag> <mode> <sha> <stage>\t<path>`
+      const listed = git(dir, ["ls-files", "-v", "-s", "-z"]).toString("utf8").split("\0");
+      for (const line of listed) {
         if (line && (/^[a-z]/.test(line) || line.startsWith("S "))) throw new Error("hidden edits");
       }
       const untracked = git(dir, ["ls-files", "--others", "--exclude-standard", "-z"]).toString("utf8").split("\0").filter(Boolean);
@@ -886,9 +889,9 @@ export function treeKey(cwd, capMs = TREE_CAP_MS) {
         }
         else throw new Error("untracked entry that is not a file");
       }
-      const gitlinks = git(dir, ["ls-files", "-s", "-z"]).toString("utf8").split("\0").filter((l) => l.startsWith("160000 "));
+      const gitlinks = listed.filter((l) => l.slice(2).startsWith("160000 "));
       for (const l of gitlinks) {
-        const m = /^160000 (\S+) \d\t([\s\S]*)$/.exec(l);
+        const m = /^. 160000 (\S+) \d\t([\s\S]*)$/.exec(l);
         if (!m) throw new Error("unreadable submodule entry");
         const subDir = path.join(dir, m[2]);
         put(m[2]);
@@ -908,7 +911,7 @@ export function treeKey(cwd, capMs = TREE_CAP_MS) {
         hashCheckout(subDir);
       }
     };
-    put(git(top, ["rev-parse", "HEAD"]));
+    put(co.head);
     hashCheckout(top);
     return hash.digest("hex");
   } catch {
@@ -989,12 +992,15 @@ export function resolveProgram(word, cwd, env, platform = process.platform) {
   return undefined;
 }
 
-/** [real top of the checkout, common git dir, prefix] of `cwd`, or undefined outside a checkout. */
-function checkoutOf(cwd) {
-  const r = spawnSync("git", ["--no-optional-locks", "rev-parse", "--git-common-dir", "--show-prefix", "--show-toplevel"], { cwd, encoding: "utf8", timeout: 10_000, windowsHide: true, env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" } });
+/** {top, common, prefix, head} of the checkout of `cwd` (git's top, the common git dir, the prefix of `cwd` below the top, HEAD; head is undefined in a checkout without a commit), or undefined outside a checkout. One git call (a second one only when HEAD does not resolve); a start takes it once and hands it to treeKey, runIdentity and ignoredEntries. */
+export function checkoutOf(cwd) {
+  const ask = (...extra) => spawnSync("git", ["--no-optional-locks", "rev-parse", "--git-common-dir", "--show-prefix", "--show-toplevel", ...extra], { cwd, encoding: "utf8", timeout: 10_000, windowsHide: true, env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" } });
+  let r = ask("HEAD");
+  const withHead = !r.error && r.status === 0;
+  if (!withHead) r = ask();
   if (r.error || r.status !== 0) return undefined;
-  const [common, prefix, top] = r.stdout.split("\n");
-  return common && top ? { top, common, prefix: prefix ?? "" } : undefined;
+  const [common, prefix, top, head] = r.stdout.split("\n");
+  return common && top ? { top, common, prefix: prefix ?? "", head: withHead && head ? head : undefined } : undefined;
 }
 
 /** The started program as data for the setup key: [hit path, real path, size, mtime] with paths relative to `top` when inside it (else absolute); size and mtime are left out for a file git tracks and for one under node_modules/ that has an install record (those differ per working copy and are covered elsewhere). Undefined when `word` does not resolve. */
@@ -1025,10 +1031,9 @@ function installRecord(top) {
 }
 
 /** {repo, prefix, envKey} of a run of `program` (default: this Node) in `cwd` (see the header comment); every field "" when git fails or the setup cannot be read, which never matches. */
-export function runIdentity(cwd, env = process.env, program = process.execPath) {
+export function runIdentity(cwd, env = process.env, program = process.execPath, co = checkoutOf(cwd)) {
   const none = { repo: "", prefix: "", envKey: "" };
   try {
-    const co = checkoutOf(cwd);
     if (!co) return none;
     // git prints the top in its long, real form (on Windows `runneradmin`, never `RUNNER~1`), while `cwd` may be a link or a short name: both go through the same real path, else paths below `cwd` never read as inside `top` and a working copy's own folder lands in the key.
     const { prefix } = co;
@@ -1055,7 +1060,7 @@ export function runIdentity(cwd, env = process.env, program = process.execPath) 
   }
 }
 
-/** The real path of `p` as the file system reports it (no case change), or `p` when it cannot be resolved. */
+/** The real path of `p` as the file system reports it (symlinks resolved, the case stored on disk), or `p` when it cannot be resolved. */
 function nativeRealPath(p) {
   try {
     return fs.realpathSync.native(p);
@@ -1074,9 +1079,8 @@ function ancestors(dir) {
 }
 
 /** The ignored entries of the checkout of `cwd`, as `git ls-files --others --ignored --exclude-standard --directory` prints them (sorted; an ignored folder is one path such as `target/`, a symlink has no slash), at most IGNORED_CAP then `+N more`; `node_modules` carries its install record: `node_modules/ (record: <file>)` or `(no record)`. null on any failure. */
-export function ignoredEntries(cwd) {
+export function ignoredEntries(cwd, co = checkoutOf(cwd)) {
   try {
-    const co = checkoutOf(cwd);
     if (!co) return null;
     const r = spawnSync("git", ["--no-optional-locks", "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"], { cwd: co.top, encoding: "utf8", timeout: 20_000, maxBuffer: 64 * 1024 * 1024, windowsHide: true, env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" } });
     if (r.error || r.status !== 0) return null;
@@ -1528,7 +1532,7 @@ async function control(argv, env) {
 }
 
 /** For a full-suite run (not targeted, not light) of `argv` (leading `--timeout <s>` allowed) with reuse on: {src (the reusable run or undefined), want, kind, command}; undefined when reuse does not apply. */
-function reuseCheck(argv, env, identity) {
+function reuseCheck(argv, env, identity, co) {
   if (!reuseEnabled(env)) return undefined;
   const a = argv[0] === "--timeout" ? argv.slice(2) : argv;
   if (a[0] === "--targeted" || a[0] === "--light") return undefined;
@@ -1543,7 +1547,7 @@ function reuseCheck(argv, env, identity) {
     args = nodeTestArgs(a, testConcurrency({ env }));
   }
   const kind = a[0] === "--exec" ? "exec" : "node";
-  const want = { commandHash: commandHashOf(cmd, args), ...identity, mode: "suite", kind, tree: treeKey(process.cwd()) };
+  const want = { commandHash: commandHashOf(cmd, args), ...identity, mode: "suite", kind, tree: treeKey(process.cwd(), undefined, co) };
   return { src: findReusable(historyDirOf(env), want, { hours: reuseHours(env) }), want, kind, command: trunc(kind === "exec" ? [cmd, ...args].join(" ") : ["node", ...args].join(" ")) };
 }
 
@@ -1611,9 +1615,10 @@ function detachRun(argv, env, started, generic = false) {
     return 0;
   }
   // the setup and the ignored entries are taken here, at enqueue, and handed to the detached child
-  const identity = runIdentity(process.cwd(), env, programOf(argv));
-  const ignored = ignoredEntries(process.cwd());
-  const reuse = reuseCheck(argv, env, identity);
+  const co = checkoutOf(process.cwd());
+  const identity = runIdentity(process.cwd(), env, programOf(argv), co);
+  const ignored = ignoredEntries(process.cwd(), co);
+  const reuse = reuseCheck(argv, env, identity, co);
   if (reuse?.src && fs.existsSync(path.join(dir, `${reuse.src.id}.done.json`))) {
     const code = reportReuse(dir, reuse.src, { id, mode: "suite", kind: reuse.kind, detached: true, command: reuse.command, commandHash: reuse.want.commandHash, cwd: process.cwd(), repo: reuse.want.repo, prefix: reuse.want.prefix, envKey: reuse.want.envKey, ignored, treeStart: reuse.want.tree, tree: reuse.want.tree, enqueued: new Date(started).toISOString(), acquired: null }, env);
     process.stdout.write(`foreman_test_run: collect with: ${generic ? "foreman test-run" : "node scripts/foreman_test_run.mjs"} --wait ${reuse.src.id}\n`);
@@ -1748,11 +1753,12 @@ async function main(rawArgv, env = process.env) {
     args = nodeTestArgs(argv, targeted ? targetedCfg.concurrency : testConcurrency({ env }));
   }
   // a detached child skips the check: its launcher made it just before
-  const treeStart = treeKey(process.cwd());
+  const checkout = checkoutOf(process.cwd());
+  const treeStart = treeKey(process.cwd(), undefined, checkout);
   // a detached child records what its launcher took at enqueue (read only here, strictly); a start without them takes them now
-  const identity = (detachedRun ? handedIdentity(env.FOREMAN_TEST_IDENTITY) : undefined) ?? runIdentity(process.cwd(), env, cmd);
+  const identity = (detachedRun ? handedIdentity(env.FOREMAN_TEST_IDENTITY) : undefined) ?? runIdentity(process.cwd(), env, cmd, checkout);
   const handedList = detachedRun ? handedIgnored(env.FOREMAN_TEST_IGNORED) : undefined;
-  const ignored = handedList === undefined ? ignoredEntries(process.cwd()) : handedList;
+  const ignored = handedList === undefined ? ignoredEntries(process.cwd(), checkout) : handedList;
   const commandHash = commandHashOf(cmd, args);
   const kind = argv[0] === "--exec" ? "exec" : "node";
   if (!targeted && !light && !detachedRun && reuseEnabled(env)) {
@@ -1845,6 +1851,8 @@ async function main(rawArgv, env = process.env) {
       if (left.length) process.stderr.write(`test-run: ${left.length} temp entries left by this run: ${left.slice(0, 5).join(", ")}\n`);
       removeRunRoot(runRoot);
     }
+    // the checkout as it is now: the end tree key and the setup recheck share one git call
+    const endCheckout = checkoutOf(record.cwd);
     appendHistory(historyDir, {
       id,
       mode: record.mode,
@@ -1855,10 +1863,10 @@ async function main(rawArgv, env = process.env) {
       cwd: record.cwd,
       ...identity,
       // a setup that changed during the queue wait or the run (an install, a toolchain file) never matches
-      envKey: identity.envKey !== "" && runIdentity(record.cwd, env, cmd).envKey === identity.envKey ? identity.envKey : "",
+      envKey: identity.envKey !== "" && runIdentity(record.cwd, env, cmd, endCheckout).envKey === identity.envKey ? identity.envKey : "",
       ignored,
       treeStart,
-      tree: treeKey(record.cwd),
+      tree: treeKey(record.cwd, undefined, endCheckout),
       enqueued: record.started,
       acquired: acquiredAt === undefined ? null : new Date(acquiredAt).toISOString(),
       ended: new Date(ended).toISOString(),
