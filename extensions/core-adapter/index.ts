@@ -121,6 +121,7 @@ import type { ScriptRunDetached, ScriptRunResult } from "./scriptrun.ts";
 import { configResultText, parseConfigArgs } from "./configcmd.ts";
 import type { ScriptRunAction } from "./scriptapproval.ts";
 import { ShareSession, realShareIo, registerShareTool } from "./sharesession.ts";
+import { ShareRemote, registerRemoteTool } from "./shareremote.ts";
 import type { ShareIo } from "./sharesession.ts";
 import { runGuard } from "./runguard.ts";
 import { PR_FOLLOW, applyGitPack, applyPrPack, gitPackOn, prHostLabel, prPackOn, isOwnTool, registerGitPack, registerPrFollow, registerPrPack } from "./gitpack.ts";
@@ -664,6 +665,8 @@ interface Session {
   show: Show | null;
   /** Foreman only: the owner's plan share (sharesession.ts); its state lives in memory, never in a session entry. */
   share: ShareSession | null;
+  /** This session as a colleague's agent in somebody else's shared plan (shareremote.ts). */
+  remote: ShareRemote | null;
   /** Foreman only: the pressure sampler timer (pressure.ts), and the launches queued behind the one that runs under high pressure (per assistant message). */
   pressureSampler: PressureSampler | null;
   stripSampler: StripSampler | null;
@@ -1385,6 +1388,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       paneResume: null,
       show: null,
       share: null,
+      remote: null,
       openPrs: null,
       pageCfg: new ReloadingConfig(agentDir, config, () => loadMergedConfig({ python: python.ok ? python.info.executable : null, pkgRoot: PKG_ROOT, provider, agentDir, projectDir: cwd, trusted, spawner }), (c) => c.source === "cli"),
       pressureSampler: null,
@@ -1404,6 +1408,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       send: (m) => pi.sendMessage(m, { triggerTurn: true }),
       ...(deps.shareEvery ? { every: deps.shareEvery } : {}),
     });
+    s.remote = new ShareRemote({ isChild, config: () => pagesConfigOf(s), label: () => labelOfHandoff(process.env.PI_FOREMAN_HANDOFF_DIR?.trim()) });
     setFactBase(s);
     // the session's scratch location goes in the step that sets `owned.childScratchRoot`; the foreman removes lanes older than 7 days, in the worktree base and under the temp folder
     const applyScratchBase = (): void => {
@@ -3068,6 +3073,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     closingSessions.add(s.id); // a dialog cut off from here on stays in its open-dialog file: the restart asks again
     const viaClose = close.shutdownByClose(s.id); // the close flow's own mark (set just before its ctx.shutdown()); an active flow alone is no close: a reload or signal during it keeps the file
     const realClose = viaClose || (event?.reason === "quit" && signalEnded() === undefined); // D307: a deliberate close (the close flow, an owner /quit) drops the open-dialog file; reload, resume, new, fork, a signal (SIGTERM, SIGHUP: Pi also sends quit) and a crash keep it
+    await s.remote?.shutdown(); // a joined share is told, best effort; the loop stops
     await s.share?.shutdown(realClose); // D26: the share closes on a deliberate end only; a reload leaves it open for the next start to find
     s.scriptDialog?.abort.abort(); // the owner-script dialog is session-owned (it outlives its call): dismissed here, no wake follows
     shutdownAborts.get(s.id)?.abort(); // closes every open permission dialog of this session without an answer
@@ -8279,6 +8285,13 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       return s.share;
     },
   });
+  registerRemoteTool(pi, {
+    remote: async (ctx) => {
+      const s = await ensureSession(ctx);
+      if (!s.remote) throw new Error("foreman_share_remote: no share state in this session");
+      return s.remote;
+    },
+  });
   pi.registerTool({
     name: REPORT_TOOL,
     label: "Report a fault",
@@ -9153,12 +9166,14 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   });
 
   pi.registerCommand("foreman", {
-    description: "pi-foreman commands: /foreman doctor [warm] | /foreman status | /foreman waits | /foreman cost [workspace] | /foreman budget lift | /foreman update-check | /foreman setup [args] | /foreman config apply-preset <name> [--foreman <model id>] [--dry-run] | /foreman config validate | /foreman close [result-path] | /foreman share [close|pin] | /foreman session open|brief|close|list | /foreman plan [off] | /foreman trust bridge | /foreman perms list | protect add|remove",
+    description: "pi-foreman commands: /foreman doctor [warm] | /foreman status | /foreman waits | /foreman cost [workspace] | /foreman budget lift | /foreman update-check | /foreman setup [args] | /foreman config apply-preset <name> [--foreman <model id>] [--dry-run] | /foreman config validate | /foreman close [result-path] | /foreman share [close|pin|join|leave] | /foreman session open|brief|close|list | /foreman plan [off] | /foreman trust bridge | /foreman perms list | protect add|remove",
     handler: async (args, ctx) => {
       const [sub = "", ...rest] = args.trim().split(/\s+/);
       if (sub === "close") return close.command(args.trim().slice(sub.length), ctx);
       if (sub === "share") {
         const s = await ensureSession(ctx);
+        if (rest[0] === "join" && rest.length === 1) return s.remote?.join(ctx);
+        if (rest[0] === "leave" && rest.length === 1) return s.remote?.leave(ctx);
         return s.share?.command(rest.join(" "), ctx);
       }
       if (sub === "plan") {
