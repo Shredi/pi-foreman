@@ -639,11 +639,13 @@ export function radarKey(rec) {
   return JSON.stringify([stripNodes(rec), rec.openPrs ?? null, rec.openPrsAt ?? null, rec.strip ?? null]);
 }
 
-/** The nodes of a radar record as `radarKey` has them (every age as its `fmtAge` label). */
+/** The nodes of a radar record as `radarKey` has them (every age as its `fmtAge` label, ended runs left out: the mod draws only runs
+ *  that have not ended, so 400 finished runs cost the key nothing and a run that ends changes it). */
 function stripNodes(rec) {
   const age = (v) => (v === null || v === undefined ? null : fmtAge(v));
+  const live = (c) => !(isObj(c) && c.kind === "run" && c.ended); // an ended run is not drawn, so it is not in the key
   const strip = (n) => (isObj(n)
-    ? { ...n, blockedS: age(n.blockedS), waits: listOf(n.waits).map((w) => ({ ...w, ageS: age(w?.ageS), leftS: age(w?.leftS) })), tasks: listOf(n.tasks).map((t) => ({ ...t, ageS: age(t?.ageS) })), children: listOf(n.children).map(strip) }
+    ? { ...n, blockedS: age(n.blockedS), waits: listOf(n.waits).map((w) => ({ ...w, ageS: age(w?.ageS), leftS: age(w?.leftS) })), tasks: listOf(n.tasks).map((t) => ({ ...t, ageS: age(t?.ageS) })), children: listOf(n.children).filter(live).map(strip) }
     : n);
   return listOf(rec.nodes).map(strip);
 }

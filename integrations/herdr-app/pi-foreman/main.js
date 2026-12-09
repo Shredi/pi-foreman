@@ -420,9 +420,26 @@ export default class ForemanAgents extends View {
     guard(() => notify({ title, body: why(e), level: "error" }));
   }
 
-  // `guard` for the PR parts: a fallback also sets `prFault`, which the next tick turns into the render notice.
+  // `guard` for the PR parts: a fallback also sets `prFault`, which the next tick turns into the render notice. The first error since the
+  // last log line (name and message, 200 characters) is kept for that tick's log line.
   prGuard(f, fallback) {
-    try { return f(); } catch { this.prFault = true; return fallback; }
+    try { return f(); } catch (e) {
+      this.prFault = true;
+      if (this.prErr === undefined) {
+        try { this.prErr = `${e?.name ?? "Error"}: ${e?.message ?? e}`.slice(0, 200); } catch { this.prErr = "Error"; }
+      }
+      return fallback;
+    }
+  }
+
+  // The kept PR error goes to the log (the channel of `traceSlowRenders`), on the tick only, at most once per RENDER_NOTICE_MS, whether or
+  // not the toast is shown.
+  logPrError(now) {
+    if (this.prErr === undefined || (this.prErrLogAt !== undefined && now - this.prErrLogAt < RENDER_NOTICE_MS)) return;
+    const text = this.prErr;
+    this.prErr = undefined;
+    this.prErrLogAt = now;
+    try { console.log(`pi-foreman: a PR part of the Agents view fell back: ${text}`); } catch { /* no console here */ }
   }
 
   // One trace line per tick that saw renders over SLOW_RENDER_MS (D292): how many, the slowest and the agents drawn. Printed on the tick, never from render.
@@ -435,9 +452,10 @@ export default class ForemanAgents extends View {
 
   // The Agents view did not finish drawing: a render cut short (`renderOpen` still set at the tick) or a PR part that fell back since
   // the last tick. Read and cleared here, on the tick only, so no host call is made from render. One warning per RENDER_NOTICE_MS at
-  // most; it names the state, never an error text.
+  // most; the toast names the state, never an error text: the first PR error since the last log line goes to the log instead (`logPrError`).
   renderNotice() {
     this.traceSlowRenders();
+    this.logPrError(Date.now());
     const broke = this.renderBroke === true || this.prFault === true || this.renderOpen === true;
     this.renderBroke = false;
     this.prFault = false;
