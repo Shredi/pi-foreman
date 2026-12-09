@@ -46,3 +46,14 @@ test("a loader that rejects after the timeout is not an unhandled rejection", as
   rej?.(new Error("late"));
   await new Promise((r) => setTimeout(r, 20));
 });
+
+test("a loader that resolves after the timeout: the result is the timeout failure and the main is never called", async (t) => {
+  let release: (() => void) | undefined;
+  let called = false;
+  t.after(injectBoard({ lateok: () => new Promise((res) => (release = () => res(async () => ((called = true), { exit: 0, stdout: "", stderr: "" })))) }));
+  const r = await boardRun("lateok", { spawner: pySpawner().spawner as never, args: [], timeoutMs: 10 });
+  assert.equal(r?.timedOut, true);
+  release?.();
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(called, false);
+});
