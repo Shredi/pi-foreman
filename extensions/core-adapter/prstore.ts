@@ -1,6 +1,6 @@
 // The shared PR tracker store (docs/herdr.md#open-prs), four JSON files under <agent dir>/pi-foreman/state/:
 //   tracked-prs.json           {v:1, prs:[{repo, number, addedAt, host}]}   Pi adds (addTracked), `foreman prs poll` drops
-//   tracked-prs-state.json     {v:1, trackedAt, off?, prs:{<k>:{repo, number, snap?, meta?, okAt?, error?, errorAt?, gone?, endedAt?, at}}}
+//   tracked-prs-state.json     {v:1, trackedAt, off?, prs:{<k>:{repo, number, snap?, meta?{url, title, draft, headRefName, headRepo, bodyText?}, okAt?, error?, errorAt?, gone?, endedAt?, at}}}
 //   tracked-prs-comments.json  {v:1, prs:{<k>:{updatedAt, comments}}}
 //   open-prs.json              the search feed (openprs.ts)
 // <k> is `owner/name#n`, lowercased. Every time is epoch milliseconds. The state and comments files are written by the poll CLI
@@ -53,6 +53,8 @@ export interface StateMeta {
   draft: boolean;
   headRefName: string;
   headRepo: string;
+  /** The PR's plain-text body, cleaned like the open-PR feed's (redacted, whitespace joined, at most 500 characters). Optional: older state files lack it. */
+  bodyText?: string;
 }
 export type StoredSnap = Omit<WatchSnapshot, "comments">;
 export interface StateEntry {

@@ -615,6 +615,15 @@ export function fmtAge(s) {
   return `${Math.floor(v / 86400)}d`;
 }
 
+const STRIP_STALE_MS = 20000; // the local radar record older than this no longer shows its strip values
+
+/** "stale <age>" when the local radar record `rec` was last read good more than STRIP_STALE_MS before `now` (the age in s, then m, h, d), else "".
+ *  A record without `okAt` (sample mode) or a failed one is never stale: it says nothing about an age. */
+export function stripStale(rec, now = Date.now()) {
+  if (!rec?.ok || !Number.isFinite(rec.okAt) || now - rec.okAt <= STRIP_STALE_MS) return "";
+  return `stale ${fmtAge((now - rec.okAt) / 1000)}`;
+}
+
 /** A gap in milliseconds as "<1m", minutes, hours or days. */
 export function fmtSince(ms) {
   const mins = Math.floor(Math.max(0, num(ms)) / 60000);
@@ -630,11 +639,13 @@ export function radarKey(rec) {
   return JSON.stringify([stripNodes(rec), rec.openPrs ?? null, rec.openPrsAt ?? null, rec.strip ?? null]);
 }
 
-/** The nodes of a radar record as `radarKey` has them (every age as its `fmtAge` label). */
+/** The nodes of a radar record as `radarKey` has them (every age as its `fmtAge` label, ended runs left out: the mod draws only runs
+ *  that have not ended, so 400 finished runs cost the key nothing and a run that ends changes it). */
 function stripNodes(rec) {
   const age = (v) => (v === null || v === undefined ? null : fmtAge(v));
+  const live = (c) => !(isObj(c) && c.kind === "run" && c.ended); // an ended run is not drawn, so it is not in the key
   const strip = (n) => (isObj(n)
-    ? { ...n, blockedS: age(n.blockedS), waits: listOf(n.waits).map((w) => ({ ...w, ageS: age(w?.ageS), leftS: age(w?.leftS) })), tasks: listOf(n.tasks).map((t) => ({ ...t, ageS: age(t?.ageS) })), children: listOf(n.children).map(strip) }
+    ? { ...n, blockedS: age(n.blockedS), waits: listOf(n.waits).map((w) => ({ ...w, ageS: age(w?.ageS), leftS: age(w?.leftS) })), tasks: listOf(n.tasks).map((t) => ({ ...t, ageS: age(t?.ageS) })), children: listOf(n.children).filter(live).map(strip) }
     : n);
   return listOf(rec.nodes).map(strip);
 }

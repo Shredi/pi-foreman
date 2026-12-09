@@ -692,7 +692,7 @@ terminal behaves like `--once`, which also prints the footer). `--json` prints o
 `--follow` prints one such line every `--interval` seconds until stopped (no ANSI, no keys): `{"v":1,"now","symbols","roots":[node]}`, each node with `key`, `kind`, `name`, `role`, `rung`, `state`,
 `sym`, `glyph`, `paneId`, `pid`, `cwd`, `age_s`, `blocked_s`, `own` and `tot` (`in`, `out`, `uncached`, `cost`), `done_children` and
 `children`. The header also has `recentRunSeconds` (`radar.recentRunSeconds`, default 8: how long a finished run stays visible
-as `✓ role` before it joins the done count), run nodes have `ended_s` (seconds since the run ended, or `null`) and session
+as `✓ role` before it joins the done count; the done count counts only the runs still kept, see `radar.doneTtlMinutes`), run nodes have `ended_s` (seconds since the run ended, or `null`) and session
 nodes have `sid` (session id) and, when the live file has a `lastEventAt`, `idle_s` (seconds since that last event; unlike `age_s` it ignores the trace file, so idle keepalive warms do not lower it; registry nodes of `--machine` have none). `uncached` is fresh input plus cache writes; `in` still includes cache reads. `--symbols unicode|emoji|nerd|ascii` overrides `ui.symbols`. `--agent-dir` (default `PI_CODING_AGENT_DIR`, else `~/.pi/agent`). `--since HOURS`
 (default 24) hides finished or lost sessions whose last activity is older, unless a descendant is still shown.
 `--no-color` or `NO_COLOR` turns off colors (and with them the selection band).
@@ -745,7 +745,7 @@ on the remote machine, so a parent shows no plan for it.
 
 A `done` session expires sooner: once its last activity (newest of `heartbeatAt`, `lastEventAt`, the trace mtime) is older
 than `radar.doneTtlMinutes` (default 30; `--done-ttl MINUTES` overrides it) its row is hidden, unless a shown descendant
-keeps it, and on each refresh radar deletes the presence file of a `done` session whose `heartbeatAt` and `lastEventAt`
+keeps it. Finished runs whose end is older than the TTL are dropped from their session too (their cost stays in the session's total; with a TTL of 0 every ended run is dropped at once). On each refresh radar deletes the presence file of a `done` session whose `heartbeatAt` and `lastEventAt`
 are both older than the TTL (file mtime when neither parses). Only presence files with `state: "done"`, and the lost or stale file of a closed session (below), are ever
 deleted; unparseable or unreadable files are skipped. `working`, `blocked`, `lost` and `stale` rows never expire by age
 (only by `--since`). A session that is not `done` and has had no heartbeat for 15 minutes shows the state `stale`
@@ -906,7 +906,7 @@ the presence file (`waits[].note`) shows.
 |---|---|
 | `sync.runRetro` | Run the retro step during `/sync`, before the repository commits (default `true`). |
 | `sessions.hc.resume` | `auto` (default) or `off`: restart a Pi session in its kept `hc` terminal after a crash (see [Crash restart](#crash-restart)). User or overlay config only. |
-| `radar.doneTtlMinutes` | A presence file that a pane note names is kept for up to 14 days. Minutes after which `foreman radar` hides a finished session and deletes its presence file (default 30). Radar reads the harness, organisation and user layers, no project file. |
+| `radar.doneTtlMinutes` | A presence file that a pane note names is kept for up to 14 days. Minutes after which `foreman radar` hides a finished session and deletes its presence file (default 30). Finished runs ended longer ago than this are dropped from the tree (their cost stays in the session total; 0 drops every ended run). Radar reads the harness, organisation and user layers, no project file. |
 | `retro.proposalMinReviews` | No effect (the retro permission proposals are gone); accepted so old configs load, and `/foreman doctor` prints one INFO line when it is set. |
 | `retro.enabled`, `retro.report`, `retro.startNote`, `retro.workspaceKey`, `retro.expireDays` | Retro and report switches (see [retro](retro.md)). `retro.enabled` null is on in tui and rpc, off in json and print. `workspaceKey` is user or overlay config only. |
 | `steward.enabled`, `steward.minNew`, `steward.maxWaitHours`, `steward.checkMinutes`, `steward.maxProposals` | The optional report steward (see [retro](retro.md#steward)). `steward.enabled` (default false) allows `/foreman steward on`; the others set when the steward is woken (3 new reports, 24 hours, checked every 30 minutes) and how many rounds it proposes at once (3). |
