@@ -60,6 +60,8 @@ export class ShareRemote {
   /** The plan version of the agent's last `read`; a comment goes on it. */
   private readVersion: number | null = null;
   private joining = false;
+  /** Numbers each join attempt: a join that was cancelled by a leave must not clear the flag of a newer one. */
+  private joinSeq = 0;
 
   constructor(deps: RemoteDeps) {
     this.deps = deps;
@@ -90,6 +92,7 @@ export class ShareRemote {
     if (!ctx.hasUI) return this.notify("pi-foreman: joining a shared plan needs a screen to type the link and the PIN; this session has none.", "warning");
     if (this.client || this.joining) return this.notify("pi-foreman: this session already joined a shared plan. Leave it first with /foreman share leave.", "warning");
     this.joining = true;
+    const mine = ++this.joinSeq;
     const start = this.gen;
     try {
       // after each answer: a leave or shutdown during the questions ends the join before anything is sent
@@ -130,7 +133,7 @@ export class ShareRemote {
       void this.presence(client, g, this.abort.signal);
       this.notify(`pi-foreman: joined the plan "${client.title || "Plan"}" as ${agent}. The agent can read it and comment with ${REMOTE_TOOL}. Leave with /foreman share leave.`, "info");
     } finally {
-      this.joining = false;
+      if (this.joinSeq === mine) this.joining = false;
     }
   }
 
@@ -139,7 +142,9 @@ export class ShareRemote {
     if (this.deps.isChild) return ctx.ui.notify("Usage: /foreman share leave (foreman session only)", "warning");
     if (!this.client) {
       if (!this.joining) return this.notify("pi-foreman: no shared plan is joined.", "info");
-      this.gen += 1; // the join in progress sees it and drops its result
+      this.gen += 1;
+      this.joining = false; // the cancelled join no longer counts: a new join may start
+      // the join in progress sees it and drops its result
       return this.notify("pi-foreman: the join in progress is cancelled. Nothing is joined.", "info");
     }
     await this.end();
@@ -216,13 +221,14 @@ export class ShareRemote {
       return action === "read" ? await this.read(c, signal) : await this.comment(c, params, signal);
     } catch (e) {
       if (e instanceof ShareClientError && (e.kind === "gone" || e.kind === "cert-changed" || e.kind === "cert-expired")) {
+        // only the one that ends the join tells the user: the presence loop may have done it already
         if (this.client === c) {
           this.gen += 1;
           this.abort?.abort();
           this.abort = null;
           this.client = null;
+          this.notify(e.kind === "gone" ? "pi-foreman: the shared plan was closed or this agent was logged out. Join again with /foreman share join if it is still open." : certText(e.kind), "warning");
         }
-        this.notify(e.kind === "gone" ? "pi-foreman: the shared plan was closed or this agent was logged out. Join again with /foreman share join if it is still open." : certText(e.kind), "warning");
         return out(action, false, `the share is gone (${e.kind === "gone" ? "closed or logged out" : e.kind === "cert-expired" ? "its certificate expired or is not valid yet" : "its certificate changed"}). The user can join again with /foreman share join.`);
       }
       return out(action, false, e instanceof ShareClientError ? e.message : "the share did not answer.");
@@ -234,9 +240,12 @@ export class ShareRemote {
     // the budget counts the prefixed block, so the prefixes take part of it
     const block = plan.text.split("\n").map((l) => `| ${l}`).join("\n");
     const cut = block.length > PLAN_SHOWN_CHARS;
-    const planLines = (cut ? block.slice(0, PLAN_SHOWN_CHARS) : block).split("\n");
+    // a cut never splits a surrogate pair
+    let head = cut ? block.slice(0, PLAN_SHOWN_CHARS) : block;
+    if (cut && /[\ud800-\udbff]$/.test(head)) head = head.slice(0, -1);
+    const planLines = head.split("\n");
     const entries = st.comments.map((c) => {
-      const e = [`- ${c.id} by ${c.author} (${c.state})`, `  on: ${c.quote ? `"${c.quote}"` : "whole plan"}`, `  text: ${c.text.replace(/\n/g, "\n    ")}`];
+      const e = [`- ${c.id} by ${c.kind === "agent" ? c.author : `${c.author} (person)`} (${c.state})`, `  on: ${c.quote ? `"${c.quote}"` : "whole plan"}`, `  text: ${c.text.replace(/\n/g, "\n    ")}`];
       if (c.answer) e.push(`  answer (${c.answer.outcome}): ${c.answer.text.replace(/\n/g, "\n    ")}`);
       return e.join("\n");
     });
@@ -275,7 +284,7 @@ export class ShareRemote {
     let version = this.readVersion ?? this.lastVersion;
     if (version === null) version = (await c.state(0, 0, signal)).planVersion;
     const id = await c.comment({ text, planVersion: version, ...(quote ? { quote, occurrence: occ ?? 0 } : {}) }, signal);
-    return out(A, true, `comment ${id} posted${quote ? " on the quoted text" : " on the whole plan"} (plan version ${version}).`);
+    return out(A, true, `${REMOTE_FIRST_LINE}\ncomment posted, id (data): "${id}"${quote ? " on the quoted text" : " on the whole plan"} (plan version ${version}).`);
   }
 }
 

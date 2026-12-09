@@ -118,6 +118,8 @@ const COMMENT_REASONS: Record<string, string> = {
 export interface RemoteComment {
   id: string;
   author: string;
+  /** What the server says the author is: an agent shows as `<agent> (agent of <name>)`, a person as the plain name. */
+  kind: "agent" | "human";
   quote: string | null;
   text: string;
   state: string;
@@ -301,6 +303,7 @@ export class ShareClient {
       comments.push({
         id: cleanOutsideText(c.id, 40) || "?",
         author: c.kind === "agent" ? `${agent || "agent"} (agent of ${name})` : name,
+        kind: c.kind === "agent" ? "agent" : "human",
         quote: anchor || null,
         text: cleanOutsideText(c.text, COMMENT_CHARS, { newlines: "keep" }),
         state: word(c.state),
@@ -322,7 +325,7 @@ export class ShareClient {
   async comment(o: { text: string; planVersion: number; quote?: string; occurrence?: number }, signal?: AbortSignal): Promise<string> {
     const body: Record<string, unknown> = { text: o.text, planVersion: o.planVersion, anchor: o.quote ? { quote: o.quote, occurrence: o.occurrence ?? 0 } : null };
     const r = await this.authed("POST", "comments", { body, ...(signal ? { signal } : {}) });
-    if (r.status === 200 && isObj(r.json) && typeof r.json.id === "string") return cleanOutsideText(r.json.id, 40);
+    if (r.status === 200 && isObj(r.json) && typeof r.json.id === "string") return cleanOutsideText(r.json.id, 24) || "?";
     const key = isObj(r.json) && typeof r.json.reason === "string" ? r.json.reason : "";
     const reason = Object.hasOwn(COMMENT_REASONS, key) ? COMMENT_REASONS[key] : "";
     throw new ShareClientError("refused", `the share refused the comment (${r.status}${reason ? `: ${reason}` : ""}).`, r.status);

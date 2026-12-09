@@ -793,7 +793,7 @@ export class ShareSession {
     await this.settled();
     const word = args.trim();
     if (this.deps.isChild) return ctx.ui.notify("Usage: /foreman share (foreman session only)", "warning");
-    if (word !== "" && word !== "close" && word !== "pin") return ctx.ui.notify("Usage: /foreman share | /foreman share close | /foreman share pin", "warning");
+    if (word !== "" && word !== "close" && word !== "pin") return ctx.ui.notify("Usage: /foreman share | /foreman share close | /foreman share pin | /foreman share join | /foreman share leave", "warning");
     if (!this.state) await this.resume(ctx);
     if (!this.state && this.resumeRetry) return ctx.ui.notify("pi-foreman: the share server did not answer yet; your plan share is checked again every few seconds. Try /foreman share again in a moment.", "info");
     if (!this.state) return ctx.ui.notify("pi-foreman: no plan share is open. Ask the foreman to open one (foreman_share, action open).", "info");
