@@ -24,6 +24,8 @@ export default {
   foreman_sync: async () => async () => ts(97, "x"),
   foreman_radar: async () => async () => { throw new Error("radar crashed"); },
   foreman_bench: async () => async (_argv, io) => ts(0, "stdin=" + io.stdin),
+  foreman_findings: async () => async () => ({ stdout: "no exit\\n" }),
+  foreman_close: async () => async () => "a string",
   ledger: async () => async (argv) => ts(5, "TS-LEDGER " + argv.join(" ") + "\\n"),
 };
 `;
@@ -43,7 +45,7 @@ function tree(keys: string[]): { dir: string; env: NodeJS.ProcessEnv; foreman: s
   }
   fs.writeFileSync(path.join(adapter, "board-keys.txt"), keys.map((k) => `${k}\n`).join(""));
   fs.mkdirSync(path.join(dir, "scripts"));
-  for (const s of ["config", "retro", "sync", "radar", "bench"]) fs.writeFileSync(path.join(dir, "scripts", `foreman_${s}.py`), "");
+  for (const s of ["config", "retro", "sync", "radar", "bench", "findings", "close"]) fs.writeFileSync(path.join(dir, "scripts", `foreman_${s}.py`), "");
   const py = path.join(dir, "fakepy");
   fs.writeFileSync(py, '#!/bin/sh\nprintf "PY"\nfor a in "$@"; do printf " %s" "${a##*/}"; done\nprintf "\\n"\ncat\n', { mode: 0o755 });
   const entries = path.join(dir, "entries.mjs");
@@ -149,4 +151,38 @@ test("ledger-run.mjs: a `ledger` entry runs the main (its code and output); an u
   const legacy = run(process.execPath, ["--no-warnings", "--experimental-strip-types", path.join(t.dir, "bin", "ledger-run.mjs"), "/x/ledger.py", "/nonexistent-python", "--", "status"], { ...t.env, PI_FOREMAN_BOARD_KEYS: keys, PI_FOREMAN_LEGACY_PYTHON: "ledger" });
   assert.notEqual(legacy.out, "TS-LEDGER status\n");
   assert.match(legacy.err, /ledger/);
+});
+
+test("board-run.mjs: a main result without an integer exit (or a non-object) is a failed run, never exit 0", { skip: !POSIX }, () => {
+  const t = tree(["foreman_findings", "foreman_close"]);
+  for (const sub of ["findings", "close"]) {
+    const r = run(t.foreman, [sub], t.env);
+    assert.equal(r.code, 1, sub);
+    assert.match(r.err, /no integer exit code/, sub);
+    assert.equal(r.out, "", sub);
+  }
+});
+
+test("bin/foreman: an unreadable board-keys.txt prints nothing and falls to Python", { skip: !POSIX || process.getuid?.() === 0 }, () => {
+  const t = tree(["foreman_config"]);
+  fs.chmodSync(path.join(t.dir, "extensions", "core-adapter", "board-keys.txt"), 0o000);
+  const r = run(t.foreman, ["config", "a"], t.env);
+  assert.deepEqual([r.code, r.out, r.err], [0, "PY -E -s foreman_config.py a\n", ""]);
+});
+
+test("bin/foreman: a listed key that falls through does not leak the node-path PATH change into the Python route", { skip: !POSIX }, () => {
+  const t = tree(["foreman_retro"]);
+  const bare = fs.mkdtempSync(path.join(os.tmpdir(), "board-bare-"));
+  made.push(bare);
+  for (const c of ["dirname", "cat"]) fs.symlinkSync(spawnSync("sh", ["-c", `command -v ${c}`], { encoding: "utf8" }).stdout.trim(), path.join(bare, c));
+  const nodeDir = fs.mkdtempSync(path.join(os.tmpdir(), "board-node-"));
+  made.push(nodeDir);
+  fs.symlinkSync(process.execPath, path.join(nodeDir, "node"));
+  const state = path.join(t.env.PI_CODING_AGENT_DIR as string, "pi-foreman", "state");
+  fs.mkdirSync(state, { recursive: true });
+  fs.writeFileSync(path.join(state, "node-path"), path.join(nodeDir, "node") + "\n");
+  const py = path.join(t.dir, "pathpy");
+  fs.writeFileSync(py, '#!/bin/sh\nprintf "%s" "$PATH"\n', { mode: 0o755 });
+  const r = run("/bin/sh", [t.foreman, "retro"], { ...t.env, PATH: bare, PI_FOREMAN_PYTHON: py });
+  assert.deepEqual([r.code, r.out], [0, bare], "Python sees the original PATH");
 });

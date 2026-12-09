@@ -26,7 +26,10 @@ if (!key || sep !== 1) {
   try {
     const out = await runBoardMain(key, argv.slice(2), process.env, readStdin);
     if (!out) process.exitCode = BOARD_FALLTHROUGH_EXIT;
-    else if (out.exit === BOARD_FALLTHROUGH_EXIT) {
+    else if (typeof out !== "object" || !Number.isInteger(out.exit)) {
+      process.stderr.write(`board-run: the ${key} main returned no integer exit code; treated as a failed run\n`);
+      process.exitCode = 1;
+    } else if (out.exit === BOARD_FALLTHROUGH_EXIT) {
       process.stderr.write(`board-run: the ${key} main returned the reserved exit code ${BOARD_FALLTHROUGH_EXIT}; refused\n`);
       process.exitCode = 1;
     } else {

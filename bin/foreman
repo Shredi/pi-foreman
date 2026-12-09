@@ -148,12 +148,13 @@ shift
 bk="${script##*/}"; bk="${bk%.py}"
 bkf="$here/../extensions/core-adapter/board-keys.txt"
 bkhit=""
-if [ -f "$bkf" ]; then
+if [ -r "$bkf" ]; then
     while IFS= read -r bl || [ -n "$bl" ]; do
         if [ "$bl" = "$bk" ]; then bkhit=1; fi
     done < "$bkf"
 fi
 if [ -n "$bkhit" ]; then
+    bkpath="$PATH"
     if ! command -v node >/dev/null 2>&1; then
         nrec="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/pi-foreman/state/node-path"
         nbin=""
@@ -168,6 +169,8 @@ if [ -n "$bkhit" ]; then
         node --no-warnings --experimental-strip-types "$here/board-run.mjs" "$bk" -- "$@" || rc=$?
         [ "$rc" -eq 97 ] || exit "$rc"
     fi
+    # a fall-through to Python must not carry the node-path PATH change
+    PATH="$bkpath"; export PATH
 fi
 py="${PI_FOREMAN_PYTHON:-}"
 if [ -z "$py" ]; then
