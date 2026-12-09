@@ -134,10 +134,10 @@ test("a withheld call gets no declared block; no files: the request is byte-iden
   assert.ok(judgeRequestText({ ...CALL, declared: DECL }, "n").includes("declared tasks"));
 });
 
-// The two with-sentence pins changed with ledger item 7 (round false-alarms-013): the sentence line names two exceptions (login handoff, plain default-branch commit) and the answer shape adds branchAct. The without-sentence pins are unchanged.
+// The two with-sentence pins changed with ledger item 7 (round false-alarms-013): the sentence line names two exceptions (login handoff, plain default-branch commit) and the answer shape adds branchAct. The without-sentence pins are unchanged. The two with-sentence pins changed again in round inject-allow (owner 2026-12-09: the sentence line no longer lists typing into another session's terminal).
 test("the four system prompts are unchanged (pins of the two sentence variants; the plain two are pinned in allow-sentences-judge.test.ts)", () => {
-  assert.equal(sha(judgeSystemPrompt(false, true)), "e1d6547a5ff136f96f41c03283f5edfa621e0168ef21b370e9bf60fc5ec23d3c");
-  assert.equal(sha(judgeSystemPrompt(true, true)), "82719893e2bfc33e27825c07024610ba4cee5ae45b9189fc50347eafe236dfd4");
+  assert.equal(sha(judgeSystemPrompt(false, true)), "d6d1fb381799c16d4d55a5357cacf19bc4d311d82dc40c56c6ec7baacec63701");
+  assert.equal(sha(judgeSystemPrompt(true, true)), "b1160df6442177e015e40f71ddea624f1d426de69abb7d7edc7d06dccd6f26b7");
   assert.equal(sha(judgeSystemPrompt(false)), "89345d90e83789a9368e2807922f8f93fe6f286e380aef33df7d4b9a4eb00f0a");
   assert.equal(sha(judgeSystemPrompt(true)), "b4a67d3e70739bcb5222a10e994e5c842b790304ef4e8b57575bad582ea76df6");
 });
