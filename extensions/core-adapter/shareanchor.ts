@@ -147,7 +147,8 @@ export const anchorScript: string = [
   `<style>${CSS}</style>`,
   "<script>",
   "(function(){",
-  [ownText, anchorQuote, anchorsOf, isAnchor, parseHighlight, markedIndexes, run].map((f) => f.toString()).join("\n"),
+  // the source text keeps the checkout's line ends (CRLF on Windows): the served snippet is LF on every OS
+  [ownText, anchorQuote, anchorsOf, isAnchor, parseHighlight, markedIndexes, run].map((f) => f.toString().replace(/\r\n?/g, "\n")).join("\n"),
   "run();",
   "})();",
   "</script>",

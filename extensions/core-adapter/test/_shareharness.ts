@@ -58,7 +58,7 @@ export function mkShow(root: string, id: string): { planFile: string; pagesIndex
   return { planFile, pagesIndex };
 }
 
-export async function mkRig(o: { limits?: Partial<Limits>; agentDir?: string; clock?: Clock; transformFrame?: (h: string) => string } = {}): Promise<Rig> {
+export async function mkRig(o: { limits?: Partial<Limits>; agentDir?: string; clock?: Clock; transformFrame?: (h: string) => string; appDir?: string } = {}): Promise<Rig> {
   const tmp = o.agentDir ? path.dirname(o.agentDir) : mkTestTmp("pf-shareserver-");
   const agentDir = o.agentDir ?? path.join(tmp, "agent");
   const clock = o.clock ?? mkClock();
@@ -76,6 +76,7 @@ export async function mkRig(o: { limits?: Partial<Limits>; agentDir?: string; cl
     delay: async (ms) => void delays.push(ms),
     ...(o.limits ? { limits: o.limits } : {}),
     ...(o.transformFrame ? { transformFrame: o.transformFrame } : {}),
+    ...(o.appDir ? { appDir: o.appDir } : {}),
   };
   const server = await startShareServer(deps);
   if (!server) throw new Error("share server did not start");

@@ -650,7 +650,8 @@ export class ShareServer {
     if (!Object.hasOwn(STATIC_TYPES, name)) return gone();
     try {
       const dir = this.deps.appDir ?? path.join(path.dirname(fileURLToPath(import.meta.url)), "share-app");
-      const b = fs.readFileSync(path.join(dir, name));
+      // a CRLF checkout (Windows) gives the files CR: serve the same LF bytes on every OS
+      const b = Buffer.from(fs.readFileSync(path.join(dir, name), "utf8").replace(/\r\n?/g, "\n"), "utf8");
       return { status: 200, headers: { ...BASE_HEADERS, "Content-Security-Policy": SHELL_CSP, "Content-Type": STATIC_TYPES[name], "Content-Length": String(b.length) }, body: b };
     } catch {
       return gone();
