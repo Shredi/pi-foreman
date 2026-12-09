@@ -40,10 +40,14 @@ if not defined PF_SCRIPT (echo usage: foreman setup^|update-check^|retro^|sync^|
 shift
 set "PF_ARGS=%PF_FIRST%"
 :collect
-if "%~1"=="" goto pick
+if "%~1"=="" goto boardcheck
 set PF_ARGS=%PF_ARGS% %1
 shift
 goto collect
+:boardcheck
+rem switch board (extensions/core-adapter/board.ts; temporary, ts move): only a key listed in board-keys.txt (empty now) starts Node; exit 97 (no entry, PI_FOREMAN_LEGACY_PYTHON, or "not ported") continues with the unchanged Python route
+set "PF_BKEY=%PF_SCRIPT:.py=%"
+if exist "%PF_HERE%..\extensions\core-adapter\board-keys.txt" for /f "usebackq delims=" %%k in ("%PF_HERE%..\extensions\core-adapter\board-keys.txt") do if /i "%%k"=="%PF_BKEY%" goto boardnode
 :pick
 if defined PF_PY goto run
 set "PF_FOUND=none"
@@ -68,6 +72,15 @@ call "%PF_PY%" %PF_PYARGS% -c "import sys; sys.exit(sys.version_info < (3, 13))"
 set "PF_RC=%ERRORLEVEL%"
 if "%PF_FOUND%"=="none" for /f "delims=" %%v in ('call "%PF_PY%" %PF_PYARGS% -c "import sys; print(sys.version.split()[0])" 2^>nul') do if defined PF_PYARGS (set "PF_FOUND=%PF_PY% %PF_PYARGS% %%v") else (set "PF_FOUND=%PF_PY% %%v")
 exit /b %PF_RC%
+:boardnode
+where node >nul 2>nul
+if errorlevel 1 goto pick
+node -e "const [a,b]=process.versions.node.split('.').map(Number);process.exit(a>22||(a===22&&b>=6)?0:1)" >nul 2>nul
+if errorlevel 1 goto pick
+node --no-warnings --experimental-strip-types "%PF_HERE%board-run.mjs" %PF_BKEY% -- %PF_ARGS%
+set "PF_RC=%ERRORLEVEL%"
+if not "%PF_RC%"=="97" exit /b %PF_RC%
+goto pick
 :dialogs
 node -e "const [a,b]=process.versions.node.split('.').map(Number);process.exit(a>22||(a===22&&b>=6)?0:1)" >nul 2>nul
 if errorlevel 1 (echo foreman dialogs needs Node ^>= 22.6 ^(--experimental-strip-types^) 1>&2 & exit /b 1)

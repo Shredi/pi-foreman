@@ -114,6 +114,7 @@ import { extendSubagentDeclaration } from "./launchschema.ts";
 import { ITEM_LINE_MAX, absent, applyVariants, findItemByText, isLedgerOnlyCommand, isPermissionDeny, itemLineLength, itemLineRefusal, LEDGER_TOOL, LEDGER_TOOL_ACTIONS, ledgerHelperMode, ledgerInitContent, marksVerifierCommand, mentionsLedger, planLedgerCall, planLedgerInit, retryLedgerRun, rewriteItemText, withTier, withVItem } from "./ledgercall.ts";
 import { postToolPayload, preToolPayload, resolveToolPath, stopPayload, subagentAgents, subagentTaskText } from "./payload.ts";
 import type { PayloadContext } from "./payload.ts";
+import { BOARD_RUNNER, boardEntry, spawnScript } from "./board.ts";
 import { NO_PYTHON_FIX, PythonCache, pythonArgv, resolvePython } from "./python.ts";
 import type { PythonResolution } from "./python.ts";
 import { beginRun, beginUndo, cleanText, decideScript, newScriptState, proposeScript, recordRealRun, recordRun, recordUndo, SCRIPT_CHOICES, SCRIPT_FIX_LINES_DEFAULT, SCRIPT_MAX_ATTEMPTS, SCRIPT_TOOL, scriptNoticeLines, scriptSelectTitle, scriptUndoLine, scriptStatus, shortHash } from "./scriptapproval.ts";
@@ -7949,7 +7950,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         const py = pyPath(s);
         const script = path.join(PKG_ROOT, "scripts", "foreman_close.py");
         if (!handoff || !py || !req.pr) return { lines: ["cleanup: not started (no handoff dir or no usable Python)"] };
-        return selfFinish({ cwd: s.cwd, handoff, sessionId: s.id, stateDir: path.join(s.agentDir, "pi-foreman", "state"), trusted: safeTrusted(c), pid: process.pid, status: (n) => prRun(s, s.cwd, "pr_status", { number: n }), sinceMs: Date.now() - process.uptime() * 1000, git: async (args, dir) => (await git(dir ?? s.cwd, args))?.trim() ?? null, closeScript: async (args) => (await runScript(s, "foreman_close.py", args, 120_000)).text, spawnCleanup: (args) => spawnDetached(py, pythonArgv(script, args, { agentDir: s.agentDir, detached: true }), handoff) }, req.pr.n);
+        return selfFinish({ cwd: s.cwd, handoff, sessionId: s.id, stateDir: path.join(s.agentDir, "pi-foreman", "state"), trusted: safeTrusted(c), pid: process.pid, status: (n) => prRun(s, s.cwd, "pr_status", { number: n }), sinceMs: Date.now() - process.uptime() * 1000, git: async (args, dir) => (await git(dir ?? s.cwd, args))?.trim() ?? null, closeScript: async (args) => (await runScript(s, "foreman_close.py", args, 120_000)).text, spawnCleanup: (args) => (boardEntry("foreman_close") ? spawnDetached(process.execPath, ["--no-warnings", "--experimental-strip-types", BOARD_RUNNER, "foreman_close", "--", ...args], handoff) : spawnDetached(py, pythonArgv(script, args, { agentDir: s.agentDir, detached: true }), handoff)) }, req.pr.n);
       }, pushNotice: (c) => startPushNotice(s, c), runSync: (c) => runSync(s, c), report: (c, file) => closeReport(s, c, file), retro: async (c) => (await runScript(s, "foreman_retro.py", retroInputs(s, c, "--session"))).text, markClosed: (file, pending) => void markOwnClosed(s.agentDir, process.env, path.resolve(s.cwd, file), pending), remoteReply: (kind, arg) => remoteReplier({ python: pyPath(s), spawner, pkgRoot: PKG_ROOT, agentDir: s.agentDir, cwd: s.cwd, env: process.env })(kind, arg), closeChildren: (send) => closeChildren({ agentDir: s.agentDir, opener: openerIntercomId(process.env, s.agentDir, s.id), send, waitMs: Math.max(0, Number(get(s.config.config, "close.childWaitMs") ?? 60_000) || 0), sleep: (ms) => new Promise((r) => setTimeout(r, ms)), runRemote: remoteRunner({ python: pyPath(s), spawner, pkgRoot: PKG_ROOT, agentDir: s.agentDir }) }) };
     },
   });
@@ -8569,11 +8570,14 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     // The lock target is the file ledger.py will write: `-f`, else the bound ledger. ledger.py reads $LEDGER before the binding, so
     // with it set the core resolver itself says which file that is (never a second resolver here); none resolves: unlocked.
     let lockFile = file ?? boundLedger(s.markerDir, s.id);
-    if (!file && env.LEDGER) {
+    // a board entry for `ledger` runs the TypeScript main: no resolver spawn and no Python retry (what the entry does with the lock is step 07's)
+    const viaBoard = boardEntry("ledger") !== undefined;
+    if (!file && env.LEDGER && !viaBoard) {
       const rr = await spawner(py, ["-I", "-c", RESOLVE_SNIPPET, coreDir, ...args], { cwd: s.cwd, env, timeoutMs: 30_000 });
       lockFile = !rr.error && !rr.timedOut && rr.code === 0 ? rr.stdout.trim() || null : null;
     }
-    const retried = () => retryLedgerRun(() => spawner(py, pythonArgv(script, [...(file ? ["-f", file] : []), ...args], { agentDir: s.agentDir }), { cwd: s.cwd, env, timeoutMs: 30_000 }), (ms) => new Promise<void>((res) => setTimeout(res, ms)));
+    const attempt = () => spawnScript({ spawner, python: py, script, args: [...(file ? ["-f", file] : []), ...args], agentDir: s.agentDir, options: { cwd: s.cwd, env, timeoutMs: 30_000 } });
+    const retried = () => (viaBoard ? attempt() : retryLedgerRun(attempt, (ms) => new Promise<void>((res) => setTimeout(res, ms))));
     // Around the whole retry loop: the in-process gate first (same-process runs queue), then the `<ledger>.lock` file lock that
     // shim runs and rewriteLocked also take. Residual races: see ledgerlockfs.ts. A lock held past the wait runs nothing.
     const run = lockFile
@@ -9042,7 +9046,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   async function runScript(s: Session, script: string, args: string[], timeoutMs = 60_000, input?: string, signal?: AbortSignal): Promise<{ text: string; ok: boolean }> {
     const py = pyPath(s);
     if (!py) return { text: `${script}: no usable Python (run /foreman doctor).`, ok: false };
-    const r = await spawner(py, pythonArgv(path.join(PKG_ROOT, "scripts", script), args, { agentDir: s.agentDir }), { timeoutMs, cwd: s.cwd, input, signal });
+    const r = await spawnScript({ spawner, python: py, script: path.join(PKG_ROOT, "scripts", script), args, agentDir: s.agentDir, options: { timeoutMs, cwd: s.cwd, input, signal } });
     const text = (r.stdout.trim() || r.stderr.trim() || `${script} produced no output.`);
     return { text, ok: !r.error && !r.timedOut && r.code === 0 };
   }

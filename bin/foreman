@@ -143,6 +143,32 @@ case "$sub" in
        echo "usage: foreman setup|update-check|retro|sync|session|radar|config|bench|findings|close|worktree|machine|dialogs|prs|parity|watch|pages|share|rounds|doctor|reports|pane-resume|features|knowledge|test-run [args]" >&2; exit 2 ;;
 esac
 shift
+# switch board (extensions/core-adapter/board.ts; temporary, ts move): only a key listed in board-keys.txt (empty now) starts Node, so the Python route below
+# costs no Node start. Node runs the key's TypeScript main; exit 97 (no entry, PI_FOREMAN_LEGACY_PYTHON, or "not ported") continues with the unchanged Python route.
+bk="${script##*/}"; bk="${bk%.py}"
+bkf="$here/../extensions/core-adapter/board-keys.txt"
+bkhit=""
+if [ -f "$bkf" ]; then
+    while IFS= read -r bl || [ -n "$bl" ]; do
+        if [ "$bl" = "$bk" ]; then bkhit=1; fi
+    done < "$bkf"
+fi
+if [ -n "$bkhit" ]; then
+    if ! command -v node >/dev/null 2>&1; then
+        nrec="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/pi-foreman/state/node-path"
+        nbin=""
+        [ -f "$nrec" ] && IFS= read -r nbin < "$nrec" 2>/dev/null
+        if [ -n "$nbin" ]; then
+            ndir=$(dirname -- "$nbin")
+            if [ -f "$ndir/node" ] && [ -x "$ndir/node" ]; then PATH="$ndir:$PATH"; export PATH; fi
+        fi
+    fi
+    if command -v node >/dev/null 2>&1 && node -e 'const [a,b]=process.versions.node.split(".").map(Number);process.exit(a>22||(a===22&&b>=6)?0:1)' 2>/dev/null; then
+        rc=0
+        node --no-warnings --experimental-strip-types "$here/board-run.mjs" "$bk" -- "$@" || rc=$?
+        [ "$rc" -eq 97 ] || exit "$rc"
+    fi
+fi
 py="${PI_FOREMAN_PYTHON:-}"
 if [ -z "$py" ]; then
     found=none
