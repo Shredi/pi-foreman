@@ -31,7 +31,7 @@ const markV = async (a: Rig): Promise<string> => {
 
 async function two(t: Parameters<typeof setup>[0]) {
   const s = await setup(t);
-  const b = worktree(s.w, "wtb");
+  const b = worktree(s.w, "wtb", true);
   s.w.state.answer = "allow once"; // a launch in another checkout asks the gate
   return { ...s, b, real: (p: string) => fs.realpathSync.native(p) };
 }
@@ -116,6 +116,9 @@ test("a project edit in a never-reviewed B (a worktree inside the workspace) aft
   const { a, w } = await two(t);
   const inner = path.join(w.project, "inner");
   git(w.project, "worktree", "add", "-q", "-b", "inner", inner);
+  fs.writeFileSync(path.join(inner, "own.txt"), "own\n"); // a commit of its own: not inside A's reviewed head (the covered drop)
+  git(inner, "add", "-A");
+  git(inner, "commit", "-q", "-m", "own");
   await build(a, {}, w.project);
   await tick(300);
   await edit(a, path.join(inner, "x.ts"));

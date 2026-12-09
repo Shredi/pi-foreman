@@ -99,9 +99,19 @@ export function logHookError(dir, module, message) {
   }
 }
 
-/** `<flags> <hook> record --dir <dir> --entry <entry> [--detached] -- <script> <args...>`; the flags are never changed. */
+/**
+ * Fixed code for `python -c`: the hook is imported as the module `parity_hook`, so Python's bytecode cache is used. The hook dir is the first argument (never
+ * in this text). `sys.path[0]` is the cwd entry `''` under `-c`: it is replaced by the hook dir, so a stray module in the cwd cannot shadow the stdlib
+ * (`-E`'s guarantee). Without that entry (`-I`/`-P`) the hook dir is put in front instead. `main` gets the argv exactly as the script would.
+ */
+export const BOOT = "import sys;d=sys.argv.pop(1);(sys.path.__setitem__(0,d) if sys.path[:1]==[''] else sys.path.insert(0,d));import parity_hook as h;sys.exit(h.main(sys.argv[1:]))";
+
+/**
+ * `<flags> -c <BOOT> <hook dir> record --dir <dir> --entry <entry> [--detached] -- <script> <args...>`; the flags are never changed.
+ * `hookPath` must be named parity_hook.py: BOOT imports that module name from the hook's dir.
+ */
 export function hookArgv(flags, script, args, { dir, entry, detached = false, hookPath = HOOK_PATH }) {
-  return [...flags, hookPath, "record", "--dir", dir, "--entry", entry, ...(detached ? ["--detached"] : []), "--", script, ...args];
+  return [...flags, "-c", BOOT, path.dirname(hookPath), "record", "--dir", dir, "--entry", entry, ...(detached ? ["--detached"] : []), "--", script, ...args];
 }
 
 /**

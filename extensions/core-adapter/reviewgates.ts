@@ -68,6 +68,21 @@ export function settledDropped(g: ReviewGates, settled: (key: string) => boolean
   return { gates, settled: out };
 }
 
+/**
+ * The finish gate's view after the covered checkouts are left out: an entry that does not stand, whose last verdict is not FAIL, that holds no failed review and whose checkout `covered` calls clean and already inside the recorded PASS head of another entry that stands.
+ * A standing entry is never touched, a FAIL entry stays, and the session-wide entry is never covered and never covers (its PASS head names no checkout). `covered` returns the key of the covering entry, or null. `covered` names each left-out key with its coverer.
+ */
+export function coveredDropped(g: ReviewGates, covered: (key: string) => string | null): { gates: ReviewGates; covered: Array<[string, string]> } {
+  const gates: ReviewGates = {};
+  const out: Array<[string, string]> = [];
+  for (const [k, e] of Object.entries(g)) {
+    const by = k !== SESSION_WIDE && !stands(e) && e.last !== "fail" && !e.failed ? covered(k) : null;
+    if (by !== null && by !== k && by !== SESSION_WIDE && g[by] && stands(g[by])) out.push([k, by]);
+    else gates[k] = e;
+  }
+  return { gates, covered: out };
+}
+
 /** V may close when the gate's last verdict is PASS, or a counting reviewer PASS run exists and no checkout's last reviewer verdict is FAIL; work after the PASS (`revised`) and a review that ended without a verdict do not matter. */
 export const vOpen = (g: { last: string | null; passRun?: string; failed?: boolean }): boolean => g.last === "pass" || (g.passRun !== undefined && g.last !== "fail" && !g.failed);
 

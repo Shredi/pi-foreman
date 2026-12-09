@@ -13,6 +13,7 @@ import { plansNamed, runClaimCheck } from "./_claimcheck-rig.ts";
 import { probeSpawner } from "./_probe-memo.ts";
 import { writeFromReport, writeSpec, type RecSpec } from "./_verdict-rig.ts";
 import type { Spawner } from "../spawn.ts";
+import type { TestRunStopper } from "../testrunowner.ts";
 
 type Handler = (event: unknown, ctx: unknown) => Promise<unknown>;
 type Fn = (...a: unknown[]) => Promise<unknown>;
@@ -44,6 +45,8 @@ export interface WorldOpts {
   subdir?: string;
   /** Collects the custom messages the adapter sends (`pi.sendMessage`) with their options. */
   sent?: { message: { customType: string; content: string }; options: unknown }[];
+  /** Replaces the owner-tagged test-run stop calls (testrunowner.ts); by default the test preload's no-op. */
+  testRunStopper?: TestRunStopper;
 }
 
 export function world(t: { after(fn: () => void | Promise<void>): void }, o: WorldOpts = {}) {
@@ -128,7 +131,7 @@ export function world(t: { after(fn: () => void | Promise<void>): void }, o: Wor
       setThinkingLevel: () => undefined,
       sendMessage: (message: { customType: string; content: string }, options?: unknown) => void o.sent?.push({ message, options }),
     };
-    coreAdapter(pi as never, { env: {}, pressureNow: () => Date.now(), pressureRun: async () => ({ ok: true, text: "" }), spawner: o.spawner ?? probeSpawner(), ...(o.realSnapshot ? {} : { worktreeSnapshot: async () => null }) });
+    coreAdapter(pi as never, { env: {}, pressureNow: () => Date.now(), pressureRun: async () => ({ ok: true, text: "" }), spawner: o.spawner ?? probeSpawner(), ...(o.realSnapshot ? {} : { worktreeSnapshot: async () => null }), ...(o.testRunStopper ? { testRunStopper: o.testRunStopper } : {}) });
     const ctx = {
       sessionManager: { getSessionId: () => sessionId, getSessionFile: () => sessionFile, getEntries: () => entries, getBranch: () => entries },
       cwd: o.subdir ? path.join(project, o.subdir) : project,
@@ -142,7 +145,7 @@ export function world(t: { after(fn: () => void | Promise<void>): void }, o: Wor
       ui: { notify: (m: string) => void notes.push(m), confirm: async () => false, select: async () => state.answer, input: async () => undefined, setStatus: () => undefined, setWidget: () => undefined },
     };
     await handlers.get("session_start")!({ reason }, ctx);
-    const down = async () => handlers.get("session_shutdown")?.({}, ctx);
+    const down = async (reason?: string) => handlers.get("session_shutdown")?.(reason ? { reason } : {}, ctx);
     shutdowns.push(down);
     let calls = 0;
     const checkpoint = async (): Promise<{ decision: string; text: string }> => {

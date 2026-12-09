@@ -7,7 +7,7 @@ import { SteerWatch, foldSteer, pickupRuling, takeLateSteer } from "./steerwatch
 import type { ExtensionAPI, ExtensionContext, ToolCallEvent } from "@earendil-works/pi-coding-agent";
 import { REWRITTEN_TOOLS, changedField, changedText, gateSnapshotOf, lockInput, noteGateSnapshot, snapshotInput, unsafeField, unsafeText } from "./inputlock.ts";
 import { afterSpawn, beforeSpawn, changedFileOf, escalate, gateThreshold, initialCeremony, isTier, ledgerTier, onStrongLaunch, promptSignals, tierLine, TIERS, userOverride } from "./ceremony.ts";
-import { isSettled, defaultRefOf } from "./settled.ts";
+import { isSettled, defaultRefOf, coveredByHead } from "./settled.ts";
 import { checkTrivial, checkoutBaseline, cleanTreeStatus, effectiveRequired, escalationNote, skipper, trivialBuilderPath } from "./trivial.ts";
 import { baselineAt, dirtyPaths, memoCheckout, nearestDirectory, resolveCheckout, takeBaseline, unchangedSince, type CheckoutMemo, type DirtyBase, type DirtyEntry } from "./dirtybase.ts";
 import type { CeremonyState } from "./ceremony.ts";
@@ -49,7 +49,7 @@ import { forceDetached } from "./detach.ts";
 import { forceUserScope, SHADOW_FIX, shadowedRoles } from "./agentscope.ts";
 import { actionOf, endActive, isManagementCall, launchId, outputPathBlock, recordLaunch, recordLaunchRoles, resumeTarget, trackActive, roundSteps, subagentActionCheck, uncheckedHeavyBlock } from "./actions.ts";
 import { ReviewMemory } from "./reviewmemory.ts";
-import { combined, gateOf, gatesClearFail, gatesRejected, gatesMarkStood, gatesRevise, gatesVerdict, openHint, SESSION_WIDE, standsFor, stands, goneDropped, settledDropped, openPathNote, openPathList, vAccepts, type ReviewGates } from "./reviewgates.ts";
+import { combined, gateOf, gatesClearFail, gatesRejected, gatesMarkStood, gatesRevise, gatesVerdict, openHint, SESSION_WIDE, standsFor, stands, goneDropped, settledDropped, coveredDropped, openPathNote, openPathList, vAccepts, type ReviewGates } from "./reviewgates.ts";
 import { dupRefusalText, repeatSignals, type PassMark, emptySteps, finishLine, finishRefusal, initialReviewGate, openSteps, noChange, dupReview, reopened, rejectedNote, requiredSteps, reviewGateMode, reviewVerdictsOfRunEnd, stepsOfRunEnd } from "./bound.ts";
 import { isCapsResetName, parentApproval, rulingNeeded, rulingOverrideNote, selfRulingRefusal, SelfRulings, snapshotRulings, toolWriteRuling } from "./ruling.ts";
 import type { Step, StepCounts } from "./bound.ts";
@@ -133,6 +133,7 @@ import { parsePhases, tagChecks } from "./prphases.ts";
 import { parseWakeRules } from "./prwake.ts";
 import { PrHost, branchOf, isTrackedKey, resolveGithubHosts } from "./prhost.ts";
 import { PushNotice } from "./pushnotice.ts";
+import { containRefsOf } from "./containrefs.ts";
 import { Where, originRepo } from "./where.ts";
 import { ClaudeUsageHook, StripSampler } from "./strip.ts";
 import { registerSafeOps, runSafeOp } from "./safeops.ts";
@@ -166,6 +167,7 @@ import { dialogFields, dialogsJson } from "./dialogs.ts";
 import { AskFlag } from "./askflag.ts";
 import { START_NOTE_ENTRY, START_NOTE_TYPE, startNoteRecorded, startNoteText } from "./startnote.ts";
 import { importEvent, importText } from "./reportsimport.ts";
+import { RunStartTimes, SINCE_FALLBACK_MS, defaultStopper, setOwnerEnv, type StopResult, type TestRunStopper } from "./testrunowner.ts";
 import { TEST_RUN_CONTROL_RULE, TEST_RUN_DESCRIPTION, TEST_RUN_PARAMS, TEST_RUN_TOOL, execTestRun, gateView, isTestRunControl, parseTestRun, wrapperScript } from "./testruntool.ts";
 import { REPORT_DESCRIPTION, REPORT_PARAMS, REPORT_TOOL, REPORTS_DESCRIPTION, REPORTS_PARAMS, REPORTS_TOOL, emitPendingLessons, retroCounters, runReport, runReports, type ReportSession } from "./reportstool.ts";
 import { recordReport, reportContext, storeFor } from "./reports.ts";
@@ -705,6 +707,8 @@ export interface AdapterDeps {
   readonlyGit?: GitRunner;
   /** Tests: the deadline of one picture set in ms (default 20 s). */
   readonlyDeadlineMs?: number;
+  /** Tests: replaces the stop calls of the owner-tagged test runs (default: the wrapper's `--stop-owner`; the test preload seeds a no-op). */
+  testRunStopper?: TestRunStopper;
   /** Tests: a read-only view of a session's launch counters; the adapter fills `get` (nothing else reads it). */
   sessionView?: { get?: (id: string) => { builders: number; pendingLaunches: number; launches: number } | undefined };
 }
@@ -1043,6 +1047,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   // A child's launch binding is in the env while its extensions load (usage.ts); read it now. A child removes it from its env
   // after the read, so a pi it starts has no role; the foreman's env stays as it is.
   const launchBinding = process.env.PI_SUBAGENT_CHILD === "1" ? takeBinding(process.env) : readBinding(process.env);
+  // The owner tag of the test runs this process starts (testrunowner.ts): a child's launch id, else this session's own tag; the wrapper writes it into each run's record.
+  const testRunOwner = setOwnerEnv(process.env, { pid: process.pid, child: process.env.PI_SUBAGENT_CHILD === "1", ...(launchBinding?.launchId ? { launchId: launchBinding.launchId } : {}) });
   if (process.env.PI_SUBAGENT_CHILD === "1" && launchBinding?.scratch) process.env[SCRATCH_ENV] = launchBinding.scratch;
   if (process.env.PI_SUBAGENT_CHILD === "1" && launchBinding?.out) process.env[OUT_ENV] = launchBinding.out;
   if (process.env.PI_SUBAGENT_CHILD === "1" && launchBinding?.callLimitSeconds) process.env[CALL_LIMIT_ENV] = String(launchBinding.callLimitSeconds);
@@ -3898,6 +3904,34 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       .catch(() => undefined);
   }
 
+  // Test runs of an ended child (testrunowner.ts): stop the runs with the launch's owner tag, then tell the foreman which runs went. Once per run id; never blocks the event.
+  const testStopper = deps.testRunStopper ?? defaultStopper(wrapperScript(PKG_ROOT));
+  const runStarts = new RunStartTimes();
+  const testRunsHandled = new Set<string>();
+  function stopRunTests(s: Session, runId: string, data: unknown, launch: string | null | undefined): void {
+    if (!launch || testRunsHandled.has(runId)) return;
+    const end = runEndOf(data);
+    if (!end) return;
+    testRunsHandled.add(runId);
+    const since = runStarts.get(runId) ?? Date.now() - SINCE_FALLBACK_MS;
+    const role = end.role ?? (s.launchedRoles.get(runId) ?? [])[0] ?? "?";
+    void testStopper
+      .stop(`launch:${launch}`, { since })
+      .catch((e: Error): StopResult => ({ stopped: [], still: [], before: [], error: e.message }))
+      .then((r) => {
+        const named = [...new Set([...r.stopped, ...r.before])];
+        if (r.error) s.trace?.emit({ event: "test_runs_stopped", runId, launch, stopped: 0, before: 0, still: 0, error: r.error });
+        if (r.error || (named.length === 0 && r.still.length === 0)) return;
+        s.trace?.emit({ event: "test_runs_stopped", runId, launch, stopped: r.stopped.length, before: r.before.length, still: r.still.length, names: named.join(",") });
+        pi.sendMessage({ customType: "pi-foreman-test-runs-stopped", content: `pi-foreman: run ${runId.slice(0, 8)} (${role}) ${end.status}; stopped its test runs: ${named.length ? named.join(", ") : "none"}${r.still.length ? `; still running: ${r.still.join(", ")}` : ""}`, display: true }, { triggerTurn: false });
+      })
+      .catch(() => undefined);
+  }
+  // A quitting session or child stops its own test runs (detached, so quitting stays fast); reload, /new, /resume and fork keep them (the tag survives in process.env).
+  pi.on("session_shutdown", async (event) => {
+    if ((event as { reason?: string } | undefined)?.reason === "quit") testStopper.stopDetached(testRunOwner);
+  });
+
   for (const channel of RUN_END_EVENTS) {
     pi.events?.on(channel, (data) => {
       launchWaits.onRunEnd(data);
@@ -3912,6 +3946,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           finishScratch(s, ended);
           const resumedLaunch = s.isChild ? null : parkFor(s).resumedRunEnd(runId);
           closeChildAskAtRunEnd(s, ended ?? resumedLaunch);
+          if (!s.isChild) stopRunTests(s, runId, data, ended ?? resumedLaunch ?? launchOfRun(s, runId));
         }
         // a completed claim check (claimcheck.ts) counts for the plan versions noted at its launch; any other end drops the note
         if (typeof runId === "string" && !s.isChild) {
@@ -7225,6 +7260,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         if (boundId && runId && !s.isChild) parkFor(s).noteRun(runId, boundId); // a later resume of this run finds its launch
         // a resume names no binding: its scratch is the target launch's, made again at the resume's tool_call
         const resumeScratchLaunch = !boundId && !s.isChild && actionOf(event.input as Record<string, unknown>) === "resume" ? (launchOfRun(s, resumeTarget(event.input as Record<string, unknown>) ?? "") ?? null) : null;
+        if (runId && !s.isChild) runStarts.set(runId, Date.now()); // since of the stop call at this run's end
         const launched = s.scratch.onLaunched(boundId ?? resumeScratchLaunch, runId);
         finishScratch(s, launched);
         const resumedLaunch = s.isChild ? null : parkFor(s).resumeLaunched(event.toolCallId, runId);
@@ -7558,6 +7594,28 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         }
       }
     }
+    // A clean checkout whose HEAD is inside the recorded PASS head of another checkout that stands was reviewed there (a builder worktree merged into the reviewed round branch): left out too.
+    if (gateMode === "pass" && missing.includes("reviewer")) {
+      const scratch = editModeOfSession(s).scratchDir;
+      const coverers = Object.entries(gates).filter(([k, e]) => k !== SESSION_WIDE && stands(e) && s.passMarks[k]?.head).map(([k]) => [k, s.passMarks[k].head as string] as const);
+      const candidates = Object.entries(gates).filter(([k, e]) => k !== SESSION_WIDE && !stands(e) && e.last !== "fail" && !e.failed).map(([k]) => k);
+      const facts = new Map(await Promise.all(candidates.map(async (k) => {
+        const others = coverers.filter(([k2]) => k2 !== k);
+        const i = await coveredByHead(k, others.map(([, h]) => h), scratch, platform);
+        return [k, i >= 0 ? others[i][0] : null] as const;
+      })));
+      const left = coveredDropped(gates, (k) => facts.get(k) ?? null);
+      if (left.covered.length > 0) {
+        gates = left.gates;
+        gate = combined(gates);
+        missing.splice(0, missing.length, ...openSteps(s.steps, requiredOf(s, s.ceremony.tier), gateMode, gate));
+        for (const [k, k2] of left.covered) {
+          if (s.settledNoted.has(k)) continue;
+          s.settledNoted.add(k);
+          ctx.ui.notify(`pi-foreman: ${k}: contained in the reviewed head of ${k2}, not counted at finish`, "info");
+        }
+      }
+    }
     // A rejected plan blocks the heavy finish until a new approval or the user lowers the tier (/ceremony).
     const rejected = s.ceremony.tier === "heavy" && s.plan?.status === "rejected";
     if (rejected) missing.push("plan");
@@ -7593,7 +7651,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       }
     }
     // D28: the count belongs to the state the refusal answers (missing steps, work, review verdict); a new state starts at zero.
-    const stateKey = [missing.join(","), `${s.work.builders}.${s.work.edits}`, Object.entries(gates).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([k, g]) => `${k}:${g.last ?? ""}:${g.failAt ?? ""}`).join(",")].join("|"); // every checkout's verdict, not the combined one
+    const stateKey = [missing.join(","), `${s.work.builders}.${s.work.edits}`, Object.entries(gates).filter(([, g]) => !stands(g)).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([k, g]) => `${k}:${g.last ?? ""}:${g.failAt ?? ""}`).join(",")].join("|"); // every blocking checkout's verdict, not the combined one: a removed checkout that stood does not reset the count
     if (s.finishKey !== stateKey) {
       s.finishKey = stateKey;
       s.finishRefusals = 0;
@@ -7750,6 +7808,10 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       const s = await ensureSession(ctx);
       const target = path.resolve(ctx.cwd, raw);
       return verifiedMergeFor({ run: (op, args, timeoutMs) => prRun(s, target, op, args, timeoutMs), git: async (args) => (await git(target, args))?.trim() || null });
+    },
+    containRefs: async (ctx) => {
+      const s = await ensureSession(ctx);
+      return containRefsOf(liveGates(s), s.pushNotice.pushedBranches(), async (dir, args) => (await git(dir, args))?.trim() || null);
     },
     workflowArchive: (ctx, raw) => {
       const agentDir = piAgentDir(process.env, os.homedir());

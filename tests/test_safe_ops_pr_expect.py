@@ -30,6 +30,11 @@ def merged(base, at, *nodes):
     return {"baseRefName": base, "mergedAt": at, "commits": {"nodes": [{"commit": {"statusCheckRollup": prt.rollup(*nodes)}}]}}
 
 
+def by(author, nd):
+    nd["author"] = author
+    return nd
+
+
 def answer(own=(), nodes=(), errors=None, **kw):
     pr = prt.gql_pr(5, prt.rollup(*own), headRefOid="abc1234567", baseRefName="main", updatedAt="2026-01-02T00:00:00Z", **kw)
     out = {"data": {"r0": dict(pr, merged={"nodes": list(nodes)})}}
@@ -73,6 +78,32 @@ class ExpectBatchTest(prt.RepoLessCase):
         nodes = [merged("main", "2026-01-05T00:00:00Z"), merged("main", "2026-01-04T00:00:00Z", ck("a"), ck("shared")),
                  merged("main", "2026-01-03T00:00:00Z", ck("b"), ck("shared")), merged("main", "2026-01-02T00:00:00Z", ck("fourth"))]
         self.assertEqual(self.batch(answer(nodes=nodes))["baseline"]["names"], ["a", "shared", "b"])
+
+    def test_a_bot_authored_merged_pr_does_not_add_its_checks_to_the_expected_names(self):
+        bot = {"__typename": "Bot", "login": "renovate"}
+        nodes = [by(bot, merged("main", "2026-01-05T00:00:00Z", ck("renovate/stability-days"))),
+                 merged("main", "2026-01-04T00:00:00Z", ck("build")), merged("main", "2026-01-03T00:00:00Z", ck("test")),
+                 merged("main", "2026-01-02T00:00:00Z", ck("lint"))]
+        got = self.batch(answer(nodes=nodes))["baseline"]
+        self.assertEqual(got["names"], ["build", "test", "lint"])
+        self.assertEqual(got["learn"]["ran"], ["renovate/stability-days", "build", "test"])
+
+    def test_a_bot_login_suffix_without_the_type_name_is_a_bot_too(self):
+        nodes = [by({"login": "dependabot[bot]"}, merged("main", "2026-01-05T00:00:00Z", ck("dependabot-status"))),
+                 merged("main", "2026-01-04T00:00:00Z", ck("build"))]
+        self.assertEqual(self.batch(answer(nodes=nodes))["baseline"]["names"], ["build"])
+
+    def test_a_merged_pr_of_a_deleted_user_with_a_null_author_counts_as_human(self):
+        nodes = [by(None, merged("main", "2026-01-05T00:00:00Z", ck("build"))), merged("main", "2026-01-04T00:00:00Z", ck("test"))]
+        self.assertEqual(self.batch(answer(nodes=nodes))["baseline"]["names"], ["build", "test"])
+
+    def test_a_window_of_only_bot_prs_leaves_no_expected_name_but_keeps_learn(self):
+        bot = {"__typename": "Bot", "login": "renovate"}
+        nodes = [by(bot, merged("main", "2026-01-05T00:00:00Z", ck("build"))), by(bot, merged("main", "2026-01-04T00:00:00Z", ck("build"))),
+                 by(bot, merged("main", "2026-01-03T00:00:00Z", ck("build")))]
+        got = self.batch(answer(nodes=nodes))["baseline"]
+        self.assertEqual(got["names"], [])
+        self.assertEqual(got["learn"], {"ran": ["build"], "merged": 3})
 
     def test_no_merged_pull_request_with_that_base_is_a_known_empty_baseline(self):
         got = self.batch(answer(nodes=[merged("release", MERGE, ck("a"))]))
