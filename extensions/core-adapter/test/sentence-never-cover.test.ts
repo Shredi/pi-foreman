@@ -79,3 +79,25 @@ test("a sentence-cited clear cached under a label outside the set is voided for 
   const c = await cl.judge(callOf("danger-remote"), r.c);
   assert.equal(c.clear, true);
 });
+
+test("danger-inject is not a never-cover label: a clear citing a known sentence is used and keeps its sentence", async () => {
+  assert.equal(SENTENCE_NEVER_COVER.has("danger-inject"), false);
+  assert.equal(SENTENCE_NEVER_COVER.size, 10);
+  for (const payload of ['hc send 2 "run the tests"', "herdr pane send-keys 1-2 Enter"]) {
+    const r = rig(citedL);
+    const a = await new Classifier().judge(callOf("danger-inject", { payload }), r.c);
+    assert.deepEqual([a.clear, (a as { sentence?: string }).sentence], [true, "A1"]);
+    assert.notEqual(r.traces.at(-1)!.why, "sentence_void:danger-inject");
+    assert.equal(r.rows.at(-1)!.verdict, "allow");
+  }
+});
+
+test("SENTENCE_NEVER_COVER is exactly the ten remaining labels with their classes; the sentence line drops the inject phrase and keeps the rest", () => {
+  assert.deepEqual([...SENTENCE_NEVER_COVER], [
+    ["danger-delete-unknown-target", "outside-write"], ["danger-write-outside", "outside-write"], ["danger-unknown-write-target", "outside-write"], ["danger-net-write", "outbound"], ["danger-login-file", "secrets"],
+    ["danger-git-config", "secrets"], ["danger-policy-file", "outside-write"], ["danger-config-keys", "outside-write"], ["danger-git-push", "default-branch"], ["danger-disk-wipe", "outside-write"],
+  ]);
+  const t = judgeSystemPrompt(false, true);
+  assert.equal(t.includes("typing into another session's terminal"), false);
+  for (const never of ["credentials, secrets or login files", "git options that run another program", "the owner's permission files, the harness config"]) assert.ok(t.includes(never), never);
+});
