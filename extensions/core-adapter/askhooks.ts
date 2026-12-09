@@ -18,15 +18,15 @@ export function askAnsweredSome(details: unknown, isError: boolean): boolean {
 }
 
 /** One answered question with its parts kept apart: the agent wrote `question`; `answer` (chosen labels, typed answer) and `note` are the owner's. */
-export type AskAnswerEntry = { question: string; answer: string; note?: string };
+export type AskAnswerEntry = { question: string; answer: string; note?: string; picked?: string[] };
 
 /**
  * The answers of an answered dialog with question, answer and note as separate fields (the judge labels each by who wrote it). Nothing for a dismissed,
  * cancelled, timed-out or failed dialog. An answered dialog carries `details.decision === "answered"` or the package's `cancelled === false`.
  */
 export function askAnswerEntries(details: unknown, isError: boolean): AskAnswerEntry[] {
-  const d = (details ?? {}) as { decision?: unknown; answers?: unknown };
-  if (isError || !(d.decision === "answered" || askAnswered(details, isError)) || !Array.isArray(d.answers)) return [];
+  const d = (details ?? {}) as { decision?: unknown; answers?: unknown; cancelled?: unknown; error?: unknown };
+  if (d.cancelled === true || d.error !== undefined || isError || !(d.decision === "answered" || askAnswered(details, isError)) || !Array.isArray(d.answers)) return [];
   const out: AskAnswerEntry[] = [];
   for (const a of d.answers) {
     if (!a || typeof a !== "object") continue;
@@ -34,7 +34,7 @@ export function askAnswerEntries(details: unknown, isError: boolean): AskAnswerE
     const picked = Array.isArray(r.selected) ? r.selected.filter((x): x is string => typeof x === "string") : [];
     const answer = [...picked, ...(typeof r.answer === "string" && !picked.includes(r.answer) ? [r.answer] : [])].join("; ");
     const note = typeof r.notes === "string" ? r.notes : "";
-    if (typeof r.question === "string" && (answer || note)) out.push({ question: r.question, answer, ...(note ? { note } : {}) });
+    if (typeof r.question === "string" && (answer || note)) out.push({ question: r.question, answer, ...(picked.length ? { picked } : {}), ...(note ? { note } : {}) });
   }
   return out;
 }

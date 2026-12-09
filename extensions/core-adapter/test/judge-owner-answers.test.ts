@@ -21,7 +21,7 @@ const answered = (q: string, a: string) => ({ cancelled: false, answers: [{ ques
 test("askAnswerEntries: answered gives one entry per question; dismissed, cancelled, error and empty give none", () => {
   assert.deepEqual(askAnswerEntries(answered("Restart it?", "Yes"), false), [{ question: "Restart it?", answer: "Yes" }]);
   assert.deepEqual(askAnswerEntries({ decision: "answered", answers: [{ question: "q", answer: "typed", notes: "n" }] }, false), [{ question: "q", answer: "typed", note: "n" }]);
-  assert.deepEqual(askAnswerEntries({ cancelled: false, answers: [{ question: "q", kind: "multi", answer: null, selected: ["a", "b"] }] }, false), [{ question: "q", answer: "a; b" }]);
+  assert.deepEqual(askAnswerEntries({ cancelled: false, answers: [{ question: "q", kind: "multi", answer: null, selected: ["a", "b"] }] }, false), [{ question: "q", answer: "a; b", picked: ["a", "b"] }]);
   for (const d of [{ cancelled: true, answers: [] }, { cancelled: true, answers: [{ question: "q", answer: "a" }] }, { decision: "dismissed", answers: [{ question: "q", answer: "a" }] }, { cancelled: false, error: "x", answers: [] }, { cancelled: false, answers: [] }, undefined, null]) assert.deepEqual(askAnswerEntries(d, false), []);
   assert.deepEqual(askAnswerEntries(answered("q", "a"), true), []);
 });
