@@ -56,7 +56,7 @@ describe("driver helpers", () => {
       };
       assert.deepEqual(piCliCandidates({}, broken, home), [path.join(install, "releases", "1.2.0", "node_modules", ...pkg, "dist", "cli.js")]);
       fs.writeFileSync(path.join(install, "current-version"), "../evil\n");
-      assert.deepEqual(piCliCandidates({}, null, home), [path.join(install, "current-version")]);
+      assert.deepEqual(piCliCandidates({}, "", home), [path.join(install, "current-version")]);
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
