@@ -111,6 +111,7 @@ export interface BoardCall {
 export async function boardRun(key: string, call: BoardCall, env: Env = process.env): Promise<SpawnResult | undefined> {
   const load = boardEntry(key, env);
   if (!load) return undefined;
+  if (call.signal?.aborted) return failed(new Error("aborted")); // already aborted: the main is neither loaded nor run
   let timer: ReturnType<typeof setTimeout> | undefined;
   let onAbort: (() => void) | undefined;
   try {
@@ -134,6 +135,15 @@ export async function boardRun(key: string, call: BoardCall, env: Env = process.
     clearTimeout(timer);
     if (onAbort) call.signal?.removeEventListener("abort", onAbort);
   }
+}
+
+/** Why a main's result cannot end a launcher run (null: it can): an exit must be an integer 0..255 and not the reserved fall-through 97. */
+export function boardExitProblem(key: string, out: unknown): string | null {
+  const exit = out && typeof out === "object" ? (out as { exit?: unknown }).exit : undefined;
+  if (typeof exit !== "number" || !Number.isInteger(exit)) return `the ${key} main returned no integer exit code; treated as a failed run`;
+  if (exit === BOARD_FALLTHROUGH_EXIT) return `the ${key} main returned the reserved exit code ${BOARD_FALLTHROUGH_EXIT}; refused`;
+  if (exit < 0 || exit > 255) return `the ${key} main returned the exit code ${exit}, outside 0..255; treated as a failed run`;
+  return null;
 }
 
 /** The key of a script path: its file name without `.py`. */

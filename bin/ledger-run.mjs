@@ -90,8 +90,9 @@ async function viaBoard(argv) {
     return 1;
   }
   if (!out) return null;
-  if (out.exit === b.BOARD_FALLTHROUGH_EXIT) {
-    process.stderr.write("ledger: the ledger main returned the reserved exit code; refused\n");
+  const problem = b.boardExitProblem("ledger", out);
+  if (problem) {
+    process.stderr.write(`ledger: ${problem}\n`);
     return 1;
   }
   if (out.stdout) process.stdout.write(out.stdout);
