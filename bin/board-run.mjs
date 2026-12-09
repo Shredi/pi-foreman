@@ -25,10 +25,12 @@ if (!key || sep !== 1) {
   process.exitCode = 2;
 } else {
   try {
-    const out = await runBoardMain(key, argv.slice(2), process.env, readStdin);
-    if (!out) process.exitCode = BOARD_FALLTHROUGH_EXIT;
-    else if (boardExitProblem(key, out)) {
-      process.stderr.write(`board-run: ${boardExitProblem(key, out)}\n`);
+    const ran = await runBoardMain(key, argv.slice(2), process.env, readStdin);
+    const out = ran?.out;
+    const problem = ran ? boardExitProblem(key, out) : null;
+    if (!ran) process.exitCode = BOARD_FALLTHROUGH_EXIT;
+    else if (problem) {
+      process.stderr.write(`board-run: ${problem}\n`);
       process.exitCode = 1;
     } else {
       if (out.stdout) process.stdout.write(out.stdout);

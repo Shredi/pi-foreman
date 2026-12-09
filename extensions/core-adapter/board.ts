@@ -116,6 +116,7 @@ export async function boardRun(key: string, call: BoardCall, env: Env = process.
   let onAbort: (() => void) | undefined;
   try {
     const main = await load();
+    if (call.signal?.aborted) return failed(new Error("aborted")); // aborted while the module loaded: the main is not called
     const io = boardIo({ spawner: call.spawner, stdin: call.input ?? "", env: call.env ?? process.env, cwd: call.cwd });
     const limit = new Promise<SpawnResult>((resolve) => {
       timer = setTimeout(() => resolve({ code: null, stdout: "", stderr: "", timedOut: true }), call.timeoutMs);
@@ -174,15 +175,16 @@ export async function spawnScript(o: ScriptSpawn): Promise<SpawnResult> {
 
 /**
  * The launcher side: runs the key's main with the real io, for `bin/board-run.mjs` and `bin/ledger-run.mjs`. undefined: the Python route runs
- * (no entry, forced legacy, or NOT_PORTED). A throw passes through.
+ * (no entry, forced legacy, or NOT_PORTED). Otherwise `{ out }` holds whatever the main returned (any value, falsy ones too): once a main ran,
+ * Python never runs after it. A throw passes through.
  */
-export async function runBoardMain(key: string, argv: string[], env: Env = process.env, readStdin: () => string = () => ""): Promise<PortOutput | undefined> {
+export async function runBoardMain(key: string, argv: string[], env: Env = process.env, readStdin: () => string = () => ""): Promise<{ out: unknown } | undefined> {
   await loadInjectedBoard(env);
   const load = boardEntry(key, env);
   if (!load) return undefined;
   const main = await load();
   const out = await main(argv, boardIo({ stdin: readStdin, env }));
-  return out === NOT_PORTED ? undefined : out;
+  return out === NOT_PORTED ? undefined : { out };
 }
 
 /** The module part of the board's keys, sorted and unique: what `board-keys.txt` must hold. */

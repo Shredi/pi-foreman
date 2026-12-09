@@ -76,9 +76,9 @@ async function viaBoard(argv) {
   const sep = argv.indexOf("--");
   if (sep < 2) return null;
   const b = await import("../extensions/core-adapter/board.ts");
-  let out;
+  let ran;
   try {
-    out = await b.runBoardMain("ledger", argv.slice(sep + 1), process.env, () => {
+    ran = await b.runBoardMain("ledger", argv.slice(sep + 1), process.env, () => {
       try {
         return process.stdin.isTTY ? "" : fs.readFileSync(0, "utf8");
       } catch {
@@ -89,7 +89,8 @@ async function viaBoard(argv) {
     process.stderr.write(`ledger: ${err instanceof Error ? err.message : String(err)}\n`);
     return 1;
   }
-  if (!out) return null;
+  if (!ran) return null;
+  const out = ran.out;
   const problem = b.boardExitProblem("ledger", out);
   if (problem) {
     process.stderr.write(`ledger: ${problem}\n`);
