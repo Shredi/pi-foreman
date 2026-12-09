@@ -28,7 +28,19 @@ export interface PortEntry {
   unrecorded?: boolean;
 }
 
-export const PORTS: Record<string, PortEntry> = {};
+export const PORTS: Record<string, PortEntry> = {
+  ledger: {
+    load: async () => (await import("./ledger-cli.ts")).main,
+    files: [
+      "extensions/core-adapter/ledger-cli.ts",
+      "extensions/core-adapter/ledgercore.ts",
+      "extensions/core-adapter/ledgerargs.ts",
+      "extensions/core-adapter/ledgerrules.ts",
+      "extensions/core-adapter/pytext.ts",
+    ],
+    ops: ["status", "mark", "defer", "add", "note"],
+  },
+};
 
 /**
  * Test seam: `PI_FOREMAN_PARITY_PORTS=<file>` names an ES module whose default export (a module -> entry record) is merged into the registry

@@ -1,0 +1,379 @@
+// Live parity of the TypeScript ledger (ledger-cli.ts `main`) with core/scripts/ledger.py: the same argv, env and file tree through both, compared on stdout, stderr,
+// exit code and the resulting files (the live runner of _parity.ts). Entry flag sets: `-X utf8 -E -s` (bin/ledger-run.mjs) and `-I` (the adapter's isolated
+// run); the resolve path of RESOLVE_SNIPPET (`-I -c`) has its own cases. Skips cleanly without Python (needPython; fails under CI).
+import assert from "node:assert/strict";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { spawnSync } from "node:child_process";
+import { describe, test } from "node:test";
+import { main, resolveTarget } from "../ledger-cli.ts";
+import { decodeUtf8Strict } from "../pytext.ts";
+import { createFileRoot, needPython, runLive, type PortIo, type PortMain } from "./_parity.ts";
+import { mkTestTmp, rmTestTmp } from "./_tmpbase.ts";
+
+const SCRIPT = path.resolve(import.meta.dirname, "..", "..", "..", "core", "scripts", "ledger.py");
+const SCRIPTS_DIR = path.dirname(SCRIPT);
+const MAIN_FLAGS = [["-X", "utf8", "-E", "-s"], ["-I"]];
+
+const BASIC = [
+  "# Ledger: demo",
+  "",
+  "- [ ] 1. first",
+  "- [x] 2. second — done",
+  "- [~] 3. deferred: why — third",
+  "- [ ] 4. fourth",
+  "```",
+  "- [ ] 9. fenced open",
+  "```",
+  "- [ ] V. verify",
+  "",
+].join("\n");
+const CRLF = BASIC.replace(/\n/g, "\r\n");
+const NO_EOL = "- [ ] 1. a\n- [ ] 2. b";
+const NO_V = "- [ ] 1. a\n- [x] 2. b\n";
+const NESTED = "  - [ ] 1. indented\n  * [ ] 2. star\n\t- [ ] 3. tab\n- [ ] V. v\n";
+const DUP = "- [ ] 1. a\n- [ ] 1. again\n- [ ] 2. b\n";
+const WEIRD = "- [ ] 007. zero padded\n- [ ] ٣. arabic digit\n- [X] 5. big X\n- [?] 6. other box\n- [ ] deferred: r — 8. odd open deferred\n- [ ] V. v\n";
+const LONG_OK = `- [ ] 1. ${"a".repeat(1000 - 9)}\n- [ ] V. v\n`;
+const LONG_ITEM = `- [ ] 1. ${"w".repeat(1100)}\n- [ ] V. v\n`;
+const NONASCII = "- [ ] 1. größe — ünï 日本語 😀\n- [ ] V. v\n";
+const MARK_V = "- [ ] 1. a\n- [ ] V. verify\n";
+const ENV_BOUND = { CLAUDE_CODE_SESSION_ID: "sess-1" };
+const MARKER = "../tmp/fable-orch-model-sess-1.json";
+
+interface Case {
+  name: string;
+  argv: string[];
+  files?: Record<string, string>;
+  env?: Record<string, string>;
+  flags?: string[][];
+}
+
+const L = (text: string, name = "LEDGER-x.md"): Record<string, string> => ({ [name]: text });
+const f = ["-f", "LEDGER-x.md"];
+
+const CASES: Case[] = [
+  // status
+  { name: "status", argv: [...f, "status"], files: L(BASIC) },
+  { name: "status after the subcommand -f", argv: ["status", ...f], files: L(BASIC) },
+  { name: "status of a CRLF ledger", argv: [...f, "status"], files: L(CRLF) },
+  { name: "status, no items", argv: [...f, "status"], files: L("# nothing\n") },
+  { name: "status, indented and star bullets", argv: [...f, "status"], files: L(NESTED) },
+  { name: "status, odd ids", argv: [...f, "status"], files: L(WEIRD) },
+  { name: "status of an empty file", argv: [...f, "status"], files: L("") },
+  { name: "status with non-ASCII text", argv: [...f, "status"], files: L(NONASCII) },
+  { name: "status with an unclosed fence", argv: [...f, "status"], files: L("- [ ] 1. a\n```\n- [ ] 2. b\n") },
+  { name: "status, fence with leading unicode space", argv: [...f, "status"], files: L("\u3000```\n- [ ] 1. a\n```\n- [ ] 2. b\n") },
+  { name: "status with form feed and NEL breaks", argv: [...f, "status"], files: L("- [ ] 1. a\f- [ ] 2. b\u0085- [ ] 3. c\u2028- [ ] 4. d\n") },
+  // mark
+  { name: "mark", argv: [...f, "mark", "1"], files: L(BASIC) },
+  { name: "mark with a note", argv: [...f, "mark", "1", "all good"], files: L(BASIC) },
+  { name: "mark with an empty note", argv: [...f, "mark", "1", ""], files: L(BASIC) },
+  { name: "mark CRLF", argv: [...f, "mark", "4", "n"], files: L(CRLF) },
+  { name: "mark last line without newline", argv: [...f, "mark", "2"], files: L(NO_EOL) },
+  { name: "mark an already done item", argv: [...f, "mark", "2"], files: L(BASIC) },
+  { name: "mark a deferred item", argv: [...f, "mark", "3"], files: L(BASIC) },
+  { name: "mark a missing item", argv: [...f, "mark", "7"], files: L(BASIC) },
+  { name: "mark a fenced item", argv: [...f, "mark", "9"], files: L(BASIC) },
+  { name: "mark an ambiguous item", argv: [...f, "mark", "1"], files: L(DUP) },
+  { name: "mark V without --verifier", argv: [...f, "mark", "V"], files: L(MARK_V) },
+  { name: "mark v lowercase with --verifier", argv: [...f, "mark", "v", "--verifier"], files: L(MARK_V) },
+  { name: "mark V with --verifier abbreviation", argv: [...f, "mark", "V", "--ver"], files: L(MARK_V) },
+  { name: "mark 1 --verifier after", argv: [...f, "mark", "1", "--verifier"], files: L(MARK_V) },
+  { name: "mark --verifier before the id", argv: [...f, "mark", "--verifier", "1"], files: L(MARK_V) },
+  { name: "mark zero padded id finds nothing", argv: [...f, "mark", "007"], files: L(WEIRD) },
+  { name: "mark with the id 7", argv: [...f, "mark", "7"], files: L(WEIRD) },
+  { name: "mark an Arabic-digit argument", argv: [...f, "mark", "٣"], files: L(WEIRD) },
+  { name: "mark a box other than space", argv: [...f, "mark", "6"], files: L(WEIRD) },
+  { name: "mark an uppercase X item", argv: [...f, "mark", "5"], files: L(WEIRD) },
+  { name: "mark non-ASCII note", argv: [...f, "mark", "1", "größe — ok 😀"], files: L(NONASCII) },
+  { name: "mark note exactly at the limit", argv: [...f, "mark", "1", "n".repeat(1000 - 9 - 3 - 15)], files: L("- [ ] 1. " + "a".repeat(15) + "\n- [ ] V. v\n") },
+  { name: "mark note one over the limit", argv: [...f, "mark", "1", "n".repeat(1000 - 9 - 3 - 15 + 1)], files: L("- [ ] 1. " + "a".repeat(15) + "\n- [ ] V. v\n") },
+  { name: "mark of a deferred-open line (id after the reason)", argv: [...f, "mark", "8"], files: L(WEIRD) },
+  // defer
+  { name: "defer", argv: [...f, "defer", "1", "later"], files: L(BASIC) },
+  { name: "defer CRLF", argv: [...f, "defer", "4", "later — x"], files: L(CRLF) },
+  { name: "defer a done item", argv: [...f, "defer", "2", "x"], files: L(BASIC) },
+  { name: "defer without reason", argv: [...f, "defer", "1"], files: L(BASIC) },
+  { name: "defer V", argv: [...f, "defer", "V", "later"], files: L(MARK_V) },
+  { name: "defer an open item with a deferred prefix", argv: [...f, "defer", "8", "x"], files: L(WEIRD) },
+  { name: "defer over the limit", argv: [...f, "defer", "1", "r".repeat(1001)], files: L(BASIC) },
+  { name: "defer in an indented item", argv: [...f, "defer", "2", "r"], files: L(NESTED) },
+  // add
+  { name: "add", argv: [...f, "add", "new thing"], files: L(BASIC) },
+  { name: "add CRLF", argv: [...f, "add", "new thing"], files: L(CRLF) },
+  { name: "add without V", argv: [...f, "add", "new thing"], files: L(NO_V) },
+  { name: "add without trailing newline", argv: [...f, "add", "new thing"], files: L(NO_EOL) },
+  { name: "add to a file without items", argv: [...f, "add", "first"], files: L("# t\n") },
+  { name: "add to an empty file", argv: [...f, "add", "first"], files: L("") },
+  { name: "add copies the indent", argv: [...f, "add", "more"], files: L(NESTED) },
+  { name: "add after odd ids", argv: [...f, "add", "more"], files: L(WEIRD) },
+  { name: "add at the limit", argv: [...f, "add", "a".repeat(1000 - 9)], files: L(MARK_V) },
+  { name: "add over the limit", argv: [...f, "add", "a".repeat(1000 - 9 + 1)], files: L(MARK_V) },
+  { name: "add non-ASCII", argv: [...f, "add", "日本語 😀"], files: L(NONASCII) },
+  { name: "add text with a leading dash", argv: [...f, "add", "--", "-dash text"], files: L(BASIC) },
+  { name: "add text with dash and space", argv: [...f, "add", "-dash text"], files: L(BASIC) },
+  { name: "add fenced-only items", argv: [...f, "add", "x"], files: L("```\n- [ ] 4. z\n```\n") },
+  // note
+  { name: "note", argv: [...f, "note", "1", "remark"], files: L(BASIC) },
+  { name: "note on a done item", argv: [...f, "note", "2", "remark"], files: L(BASIC) },
+  { name: "note on V", argv: [...f, "note", "V", "remark"], files: L(MARK_V) },
+  { name: "note CRLF", argv: [...f, "note", "1", "remark"], files: L(CRLF) },
+  { name: "note over the limit", argv: [...f, "note", "1", "n".repeat(1000)], files: L("- [ ] 1. short\n- [ ] V. verify\n") },
+  { name: "note on an item already over the limit", argv: [...f, "note", "1", "x"], files: L(LONG_ITEM) },
+  { name: "note exactly 1000 characters total", argv: [...f, "note", "1", "x"], files: L(LONG_OK.replace("a".repeat(991), "a".repeat(991 - 4))) },
+  { name: "note with a newline", argv: [...f, "note", "1", "a\nb"], files: L(BASIC) },
+  { name: "note with a carriage return", argv: [...f, "note", "1", "a\rb"], files: L(BASIC) },
+  { name: "note with an em dash and astral text", argv: [...f, "note", "1", "x — y 😀 z"], files: L(BASIC) },
+  { name: "note an item id with a non-number", argv: [...f, "note", "x1", "t"], files: L(BASIC) },
+  { name: "note id with a trailing newline", argv: [...f, "note", "1\n", "t"], files: L(BASIC) },
+  { name: "note item id negative", argv: [...f, "note", "-1", "t"], files: L(BASIC) },
+  { name: "note item id empty", argv: [...f, "note", "", "t"], files: L(BASIC) },
+  { name: "note id with quote in the error", argv: [...f, "note", "it's", "t"], files: L(BASIC) },
+  { name: "note id with both quotes", argv: [...f, "note", "it's \"x\"", "t"], files: L(BASIC) },
+  { name: "note id with a control character", argv: [...f, "note", "a\u0007b\u00e9\u200b", "t"], files: L(BASIC) },
+  { name: "note id huge number", argv: [...f, "note", "9".repeat(30), "t"], files: L(BASIC) },
+  // argparse behaviour
+  { name: "no arguments", argv: [], files: {} },
+  { name: "unknown command", argv: [...f, "zap"], files: L(BASIC) },
+  { name: "abbreviated command is not a command", argv: [...f, "sta"], files: L(BASIC) },
+  { name: "mark without id", argv: [...f, "mark"], files: L(BASIC) },
+  { name: "defer without args", argv: [...f, "defer"], files: L(BASIC) },
+  { name: "add without text", argv: [...f, "add"], files: L(BASIC) },
+  { name: "extra positional", argv: [...f, "mark", "1", "n", "extra"], files: L(BASIC) },
+  { name: "extra positionals on status", argv: [...f, "status", "a", "b"], files: L(BASIC) },
+  { name: "unknown option before the command", argv: ["--zz", ...f, "status"], files: L(BASIC) },
+  { name: "unknown option after the command", argv: [...f, "status", "--zz"], files: L(BASIC) },
+  { name: "unknown options in both places", argv: ["--yy", ...f, "status", "--zz", "q"], files: L(BASIC) },
+  { name: "-f without value", argv: ["-f"], files: {} },
+  { name: "--file without value", argv: ["--file"], files: {} },
+  { name: "subcommand -f without value", argv: ["status", "-f"], files: L(BASIC) },
+  { name: "--file=PATH", argv: ["--file=LEDGER-x.md", "status"], files: L(BASIC) },
+  { name: "--fi=PATH abbreviation", argv: ["--fi=LEDGER-x.md", "status"], files: L(BASIC) },
+  { name: "--f PATH abbreviation", argv: ["--f", "LEDGER-x.md", "status"], files: L(BASIC) },
+  { name: "-fPATH attached", argv: ["-fLEDGER-x.md", "status"], files: L(BASIC) },
+  { name: "-f=PATH", argv: ["-f=LEDGER-x.md", "status"], files: L(BASIC) },
+  { name: "subcommand -fPATH", argv: ["status", "-fLEDGER-x.md"], files: L(BASIC) },
+  { name: "subcommand --file=PATH", argv: ["note", "1", "t", "--file=LEDGER-x.md"], files: L(BASIC) },
+  { name: "-f given twice, last wins", argv: ["-f", "nothere.md", "-f", "LEDGER-x.md", "status"], files: L(BASIC) },
+  { name: "main -f and subcommand -f, sub wins", argv: ["-f", "nothere.md", "status", "-f", "LEDGER-x.md"], files: L(BASIC) },
+  { name: "main -f wins when sub has none", argv: ["-f", "LEDGER-x.md", "status"], files: L(BASIC) },
+  { name: "-h", argv: ["-h"], files: {} },
+  { name: "--help", argv: ["--help"], files: {} },
+  { name: "--he abbreviation", argv: ["--he"], files: {} },
+  { name: "-hx glued", argv: ["-hx"], files: {} },
+  { name: "-hf glued short options", argv: ["-hfx"], files: {} },
+  { name: "-fh glued is a path", argv: ["-fh", "status"], files: {} },
+  { name: "-h=1 explicit argument", argv: ["-h=1"], files: {} },
+  { name: "--help=1", argv: ["--help=1"], files: {} },
+  { name: "mark -h", argv: ["mark", "-h"], files: {} },
+  { name: "status --help", argv: ["status", "--help"], files: {} },
+  { name: "defer -h", argv: ["defer", "-h"], files: {} },
+  { name: "add -h", argv: ["add", "-h"], files: {} },
+  { name: "note -h", argv: ["note", "-h"], files: {} },
+  { name: "help after an error argument", argv: ["mark", "--verifier=x", "-h"], files: {} },
+  { name: "help wins over a missing positional", argv: ["note", "-h", "1"], files: {} },
+  { name: "help at COLUMNS 40", argv: ["-h"], files: {}, env: { COLUMNS: "40" } },
+  { name: "mark help at COLUMNS 40", argv: ["mark", "-h"], files: {}, env: { COLUMNS: "40" } },
+  { name: "help at COLUMNS 60", argv: ["-h"], files: {}, env: { COLUMNS: "60" } },
+  { name: "help at COLUMNS 100", argv: ["-h"], files: {}, env: { COLUMNS: "100" } },
+  { name: "help at COLUMNS 20", argv: ["-h"], files: {}, env: { COLUMNS: "20" } },
+  { name: "help at COLUMNS 13", argv: ["-h"], files: {}, env: { COLUMNS: "13" } },
+  { name: "note help at COLUMNS 30", argv: ["note", "-h"], files: {}, env: { COLUMNS: "30" } },
+  { name: "error usage at COLUMNS 30", argv: ["mark"], files: {}, env: { COLUMNS: "30" } },
+  { name: "error usage at COLUMNS 45", argv: [], files: {}, env: { COLUMNS: "45" } },
+  { name: "COLUMNS not a number", argv: ["-h"], files: {}, env: { COLUMNS: "wide" } },
+  { name: "--verifier=x", argv: ["mark", "1", "--verifier=x"], files: L(MARK_V) },
+  { name: "--ver=x", argv: ["mark", "1", "--ver=x"], files: L(MARK_V) },
+  { name: "--verifier glued short", argv: ["mark", "1", "-v"], files: L(MARK_V) },
+  { name: "--v ambiguous with nothing", argv: ["mark", "1", "--v"], files: L(MARK_V) },
+  { name: "mark abbreviation of --file and --help clash", argv: ["mark", "1", "--"], files: L(MARK_V) },
+  { name: "double dash before id", argv: [...f, "mark", "--", "1"], files: L(MARK_V) },
+  { name: "double dash before command", argv: [...f, "--", "status"], files: L(BASIC) },
+  { name: "double dash twice", argv: [...f, "note", "--", "1", "--", "x"], files: L(BASIC) },
+  { name: "double dash then option-like text", argv: [...f, "note", "1", "--", "--file"], files: L(BASIC) },
+  { name: "negative number as a note", argv: [...f, "note", "1", "-5"], files: L(BASIC) },
+  { name: "negative decimal as a note", argv: [...f, "note", "1", "-.5"], files: L(BASIC) },
+  { name: "dash alone as a note", argv: [...f, "note", "1", "-"], files: L(BASIC) },
+  { name: "option-like text with a space", argv: [...f, "note", "1", "-a b"], files: L(BASIC) },
+  { name: "option-like text without a space", argv: [...f, "note", "1", "-ab"], files: L(BASIC) },
+  { name: "empty argument as -f", argv: ["-f", "", "status"], files: {} },
+  { name: "empty command", argv: [...f, ""], files: L(BASIC) },
+  { name: "command with unicode in the error", argv: [...f, "ünï😀"], files: L(BASIC) },
+  { name: "mark options between positionals", argv: [...f, "mark", "1", "--verifier", "n"], files: L(MARK_V) },
+  { name: "status -f abbreviation -fi", argv: ["status", "-fi", "x"], files: L(BASIC) },
+  // resolution
+  { name: "no ledger and no session", argv: ["status"], files: {} },
+  { name: "-f to a missing file", argv: ["-f", "nope.md", "status"], files: {} },
+  { name: "-f to a directory", argv: ["-f", "dir", "status"], files: { "dir/x.md": "x" } },
+  { name: "LEDGER env", argv: ["status"], files: L(BASIC), env: { LEDGER: "LEDGER-x.md" } },
+  { name: "-f wins over LEDGER env", argv: [...f, "status"], files: L(BASIC), env: { LEDGER: "nothere.md" } },
+  { name: "LEDGER env to a missing file", argv: ["status"], files: {}, env: { LEDGER: "nothere.md" } },
+  { name: "empty LEDGER env falls through", argv: ["status"], files: {}, env: { LEDGER: "" } },
+  { name: "session marker binds a ledger", argv: ["status"], files: { ...L(BASIC), [MARKER]: '{"ledger": "LEDGER-x.md"}' }, env: ENV_BOUND },
+  { name: "session marker with a non-live name", argv: ["status"], files: { ...L(BASIC, "notes.md"), [MARKER]: '{"ledger": "notes.md"}' }, env: ENV_BOUND },
+  { name: "session marker with an archive name", argv: ["status"], files: { ...L(BASIC, "LEDGER-x-archive.md"), [MARKER]: '{"ledger": "LEDGER-x-archive.md"}' }, env: ENV_BOUND },
+  { name: "session marker with a missing file", argv: ["status"], files: { [MARKER]: '{"ledger": "LEDGER-gone.md"}' }, env: ENV_BOUND },
+  { name: "session marker, invalid JSON", argv: ["status"], files: { [MARKER]: "{nope" }, env: ENV_BOUND },
+  { name: "session marker, JSON list", argv: ["status"], files: { [MARKER]: "[1]" }, env: ENV_BOUND },
+  { name: "session marker, ledger not a string", argv: ["status"], files: { [MARKER]: '{"ledger": 3}' }, env: ENV_BOUND },
+  { name: "session marker, empty ledger", argv: ["status"], files: { [MARKER]: '{"ledger": ""}' }, env: ENV_BOUND },
+  { name: "session marker, no key", argv: ["status"], files: { [MARKER]: "{}" }, env: ENV_BOUND },
+  { name: "session id with odd characters", argv: ["status"], files: { ...L(BASIC), "../tmp/fable-orch-model-abc-d_e.json": '{"ledger": "LEDGER-x.md"}' }, env: { CLAUDE_CODE_SESSION_ID: "a/b\\c-d_e!" } },
+  { name: "session id with unicode letters", argv: ["status"], files: { ...L(BASIC), "../tmp/fable-orch-model-größe1.json": '{"ledger": "LEDGER-x.md"}' }, env: { CLAUDE_CODE_SESSION_ID: "größe1" } },
+  { name: "session without a marker", argv: ["status"], files: L(BASIC), env: ENV_BOUND },
+  { name: "ledger name case-insensitive live", argv: ["status"], files: { ...L(BASIC, "Ledger_topic.MD"), [MARKER]: '{"ledger": "Ledger_topic.MD"}' }, env: ENV_BOUND },
+  { name: "ledger name without a separator is not live", argv: ["status"], files: { ...L(BASIC, "LEDGERX.md"), [MARKER]: '{"ledger": "LEDGERX.md"}' }, env: ENV_BOUND },
+  { name: "ledger in a subdirectory by -f", argv: ["-f", ".workflow/LEDGER-t.md", "add", "x"], files: { ".workflow/LEDGER-t.md": BASIC } },
+  { name: "marker with a relative path in a subdirectory", argv: ["mark", "1"], files: { ".workflow/LEDGER-t.md": BASIC, [MARKER]: '{"ledger": ".workflow/LEDGER-t.md"}' }, env: ENV_BOUND },
+  { name: "TMPDIR unset falls back to /tmp candidates", argv: ["status"], files: L(BASIC), env: { CLAUDE_CODE_SESSION_ID: "x1", TMPDIR: "" } },
+  // file content
+  { name: "invalid UTF-8 cannot be written here; BOM ledger", argv: [...f, "status"], files: L("\ufeff- [ ] 1. a\n") },
+  { name: "BOM before an item hides it", argv: [...f, "note", "1", "t"], files: L("\ufeff- [ ] 1. a\n- [ ] V. v\n") },
+  { name: "mixed line endings keep each eol", argv: [...f, "add", "n"], files: L("- [ ] 1. a\r\n- [ ] V. v\n") },
+  { name: "mixed line endings, add at eof", argv: [...f, "add", "n"], files: L("- [ ] 1. a\r\n- [x] 2. b\n") },
+  { name: "lone CR line endings", argv: [...f, "mark", "1"], files: L("- [ ] 1. a\r- [ ] 2. b\r") },
+  { name: "add with a lone CR file eol", argv: [...f, "add", "n"], files: L("- [ ] 1. a\r- [ ] 2. b\r") },
+  { name: "trailing whitespace on the item line", argv: [...f, "mark", "1", "n"], files: L("- [ ] 1. a   \n- [ ] V. v\n") },
+  { name: "item line with only an id", argv: [...f, "mark", "1"], files: L("- [ ] 1.\n- [ ] V.\n") },
+  { name: "item id followed by no space", argv: [...f, "mark", "1"], files: L("- [ ] 1.x\n- [ ] V. v\n") },
+  { name: "box with several spaces", argv: [...f, "mark", "1"], files: L("-  [ ] 1. a\n- [ ]   2. b\n- [ ] V. v\n") },
+  { name: "unicode space before the bullet", argv: [...f, "status"], files: L("\u3000- [ ] 1. a\n\u00a0* [ ] 2. b\n\u0085- [ ] 3. c\n") },
+  { name: "feff before the bullet", argv: [...f, "status"], files: L("\ufeff- [ ] 1. a\n \ufeff- [ ] 2. b\n") },
+  { name: "x1c separator inside an item line", argv: [...f, "status"], files: L("- [ ] 1. a\x1cb\n- [ ] 2. c\x1f\n") },
+  { name: "open item whose text holds [ ]", argv: [...f, "mark", "1"], files: L("- [ ] 1. a [ ] b\n") },
+  { name: "deferred line with an em dash in the reason", argv: [...f, "note", "3", "x"], files: L("- [~] 3. deferred: a — b — c\n") },
+  { name: "deferred line, lazy reason match", argv: [...f, "mark", "3"], files: L("- [ ] deferred: a — 3. t — 4. u\n") },
+  { name: "large ids", argv: [...f, "add", "x"], files: L(`- [ ] ${"9".repeat(40)}. big\n`) },
+  { name: "id over the int digit limit in the file", argv: [...f, "add", "x"], files: L(`- [ ] ${"9".repeat(5000)}. big\n`) },
+  { name: "id over the int digit limit as argument", argv: [...f, "note", "9".repeat(5000), "x"], files: L(BASIC) },
+  { name: "100 items", argv: [...f, "add", "x"], files: L(Array.from({ length: 100 }, (_, i) => `- [ ] ${i + 1}. item ${i + 1}`).join("\n") + "\n- [ ] V. v\n") },
+];
+
+describe("ledger.py parity", () => {
+  for (const c of CASES) {
+    test(c.name, async (t) => {
+      const py = await needPython(t);
+      if (!py) return;
+      const results = await runLive(py, { python: { script: SCRIPT }, main, argv: c.argv, files: c.files ?? {}, env: c.env ?? {}, flagSets: c.flags ?? MAIN_FLAGS });
+      for (const r of results) assert.equal(r.comparison.equal, true, `${r.flags.join(" ")}: ${JSON.stringify(r.comparison.diffs)}`);
+    });
+  }
+});
+
+describe("RESOLVE_SNIPPET parity (-I -c)", () => {
+  const SNIPPET = [
+    "import sys, io, contextlib",
+    "sys.path.insert(0, sys.argv[1])",
+    "import ledger",
+    "try:",
+    "    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):",
+    "        p = ledger.resolve(ledger.build_parser().parse_args(sys.argv[2:]).file)",
+    "except BaseException:",
+    "    sys.exit(0)",
+    "print(p)",
+  ].join("\n");
+  const resolveMain: PortMain = async (argv, io: PortIo) => {
+    const p = resolveTarget(argv.slice(1), { fs: io.fs, env: io.env, cwd: io.cwd });
+    return { exit: 0, stdout: p === null ? "" : `${p}\n`, stderr: "" };
+  };
+  const RESOLVE_CASES: Case[] = [
+    { name: "-f path", argv: ["-f", "LEDGER-x.md", "status"], files: L(BASIC) },
+    { name: "subcommand -f path", argv: ["mark", "1", "-f", "LEDGER-x.md"], files: L(BASIC) },
+    { name: "-f missing", argv: ["-f", "nope.md", "status"], files: {} },
+    { name: "LEDGER env", argv: ["status"], files: L(BASIC), env: { LEDGER: "LEDGER-x.md" } },
+    { name: "session marker", argv: ["status"], files: { ...L(BASIC), [MARKER]: '{"ledger": "LEDGER-x.md"}' }, env: ENV_BOUND },
+    { name: "nothing resolves", argv: ["status"], files: {} },
+    { name: "parse error prints nothing", argv: ["--zz", "status"], files: L(BASIC), env: { LEDGER: "LEDGER-x.md" } },
+    { name: "help prints nothing", argv: ["-h"], files: L(BASIC), env: { LEDGER: "LEDGER-x.md" } },
+    { name: "no command prints nothing", argv: ["-f", "LEDGER-x.md"], files: L(BASIC) },
+    { name: "abbreviated option", argv: ["--fi", "LEDGER-x.md", "status"], files: L(BASIC) },
+  ];
+  for (const c of RESOLVE_CASES) {
+    test(c.name, async (t) => {
+      const py = await needPython(t);
+      if (!py) return;
+      const results = await runLive(py, { python: { code: SNIPPET }, main: resolveMain, argv: [SCRIPTS_DIR, ...c.argv], files: c.files ?? {}, env: c.env ?? {}, flagSets: [["-I"]] });
+      for (const r of results) assert.equal(r.comparison.equal, true, JSON.stringify(r.comparison.diffs));
+    });
+  }
+});
+
+describe("decoder error texts", () => {
+  const SAMPLES = ["ff", "c3", "c328", "e282", "e28228", "ed a0 80", "f0 9f 98", "f0 9f 9828", "c0 80", "e0 80 80", "f4 90 80 80", "41 42 e2 82", "80", "f5 80 80 80", "e2 28 a1", "f0 28 8c bc", "f0 90 28 bc", "ed 41", "e2 82 28"].map((s) => s.replace(/ /g, ""));
+  for (const hex of SAMPLES) {
+    test(`bytes ${hex}`, async (tt) => {
+      const py = await needPython(tt);
+      if (!py) return;
+      const code = "import sys\ntry:\n    bytes.fromhex(sys.argv[1]).decode('utf-8')\n    sys.stdout.write('ok')\nexcept UnicodeDecodeError as e:\n    sys.stdout.write(str(e))";
+      const r = spawnSync(py.executable, ["-I", "-c", code, hex], { encoding: "utf8" });
+      let ours = "ok";
+      try {
+        decodeUtf8Strict(Buffer.from(hex, "hex"));
+      } catch (e) {
+        ours = (e as Error).message;
+      }
+      assert.equal(ours, r.stdout);
+    });
+  }
+});
+
+describe("known parity exception: file mode of a read-only ledger", () => {
+  // ledger.py copies the original's mode to the new file (chmod); FileRoot has no chmod, so the TS save copies the original first (mode comes along) and writes into
+  // the copy. That fails for a ledger its owner cannot write (0444, not root); the temp file is then written plainly and keeps the default mode. Pinned here.
+  const skip = process.platform === "win32" || (typeof process.getuid === "function" && process.getuid() === 0) ? "no read-only mode here (Windows or root)" : false;
+  test("0444 ledger: Python keeps 0444, the TS twin gives the default mode (content equal)", { skip }, async (t) => {
+    const py = await needPython(t);
+    if (!py) return;
+    const mk = (): { dir: string; file: string } => {
+      const dir = fs.realpathSync.native(mkTestTmp("ledger-mode-"));
+      const file = path.join(dir, "LEDGER-x.md");
+      fs.writeFileSync(file, "- [ ] 1. a\n- [ ] V. v\n");
+      fs.chmodSync(file, 0o444);
+      return { dir, file };
+    };
+    const a = mk();
+    const b = mk();
+    try {
+      const r = spawnSync(py.executable, ["-X", "utf8", "-E", "-s", SCRIPT, "-f", a.file, "note", "1", "x"], { encoding: "utf8" });
+      assert.equal(r.status, 0, r.stderr);
+      const io: PortIo = {
+        spawn: async () => {
+          throw new Error("no spawn");
+        },
+        fs: createFileRoot(b.dir),
+        now: () => 0,
+        stdin: "",
+        env: {},
+        cwd: b.dir,
+        fetch: async () => {
+          throw new Error("no fetch");
+        },
+      };
+      const out = await main(["-f", b.file, "note", "1", "x"], io);
+      assert.equal(out.exit, 0, out.stderr);
+      assert.equal(fs.readFileSync(a.file, "utf8"), fs.readFileSync(b.file, "utf8"));
+      assert.equal(fs.statSync(a.file).mode & 0o777, 0o444, "Python keeps the mode");
+      assert.notEqual(fs.statSync(b.file).mode & 0o777, 0o444, "TS twin: the documented gap");
+      assert.deepEqual(fs.readdirSync(b.dir), ["LEDGER-x.md"], "no temp file left behind");
+    } finally {
+      rmTestTmp(a.dir);
+      rmTestTmp(b.dir);
+    }
+  });
+
+  test("a normal 0640 ledger keeps its mode in the TS twin", { skip: process.platform === "win32" ? "no modes" : false }, async () => {
+    const dir = fs.realpathSync.native(mkTestTmp("ledger-mode-"));
+    try {
+      const file = path.join(dir, "LEDGER-x.md");
+      fs.writeFileSync(file, "- [ ] 1. a\n");
+      fs.chmodSync(file, 0o640);
+      const io: PortIo = { spawn: async () => ({ code: 0, stdout: "", stderr: "" }) as never, fs: createFileRoot(dir), now: () => 0, stdin: "", env: {}, cwd: dir, fetch: async () => new Response() };
+      const out = await main(["-f", file, "mark", "1"], io);
+      assert.equal(out.exit, 0, out.stderr);
+      assert.equal(fs.statSync(file).mode & 0o777, 0o640);
+    } finally {
+      rmTestTmp(dir);
+    }
+  });
+});
