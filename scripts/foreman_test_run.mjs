@@ -838,7 +838,7 @@ function liveRuns(dir) {
   return out.sort((a, b) => (a.started < b.started ? -1 : a.started > b.started ? 1 : 0));
 }
 
-/** sha1 over HEAD, the diff against HEAD, the name and content of every untracked, not ignored file of the whole checkout, and the same for each submodule (status line, diff, untracked files; nested ones too). "" (never reused) outside a git checkout, on any git failure, after TREE_CAP_MS, or when a file is marked assume-unchanged or skip-worktree, because git then hides its edits. */
+/** sha1 over HEAD, the diff against HEAD, the name and content of every untracked, not ignored file of the whole checkout, and the same for each submodule (its recorded and checked-out commit, diff, untracked files; nested ones too). Every name and content is hashed behind its byte length, so two different lists cannot give the same bytes. "" (never reused) outside a git checkout, on any git failure, after TREE_CAP_MS, and whenever the key cannot vouch for the code: a file marked assume-unchanged or skip-worktree (git hides its edits), an untracked folder (an embedded repository), an untracked file that cannot be read or is not a plain file or link, a submodule that is not initialised but whose folder holds entries. The diff runs without external diff drivers and textconv filters. */
 export function treeKey(cwd, capMs = TREE_CAP_MS) {
   try {
     const end = Date.now() + capMs;
@@ -851,44 +851,53 @@ export function treeKey(cwd, capMs = TREE_CAP_MS) {
     };
     const top = git(cwd, ["rev-parse", "--show-toplevel"]).toString("utf8").replace(/\r?\n$/, "");
     const hash = createHash("sha1");
-    /** The diff and the untracked files of the checkout in `dir`, which is `top` or a submodule below it. */
+    /** Adds `data` (string or Buffer) behind its byte length. */
+    const put = (data) => {
+      const buf = Buffer.isBuffer(data) ? data : Buffer.from(data);
+      const len = Buffer.alloc(8);
+      len.writeBigUInt64BE(BigInt(buf.length));
+      hash.update(len);
+      hash.update(buf);
+    };
+    /** The diff, the untracked files and the submodules of the checkout in `dir`, which is `top` or a submodule below it. */
     const hashCheckout = (dir) => {
-      hash.update(git(dir, ["diff", "HEAD", "--binary"]));
-      hash.update("\0");
+      put(git(dir, ["diff", "HEAD", "--binary", "--no-ext-diff", "--no-textconv"]));
       for (const line of git(dir, ["ls-files", "-v", "-z"]).toString("utf8").split("\0")) {
         if (line && (/^[a-z]/.test(line) || line.startsWith("S "))) throw new Error("hidden edits");
       }
       const untracked = git(dir, ["ls-files", "--others", "--exclude-standard", "-z"]).toString("utf8").split("\0").filter(Boolean);
       for (const f of untracked) {
         const full = path.join(dir, f);
-        let st;
-        try {
-          st = fs.lstatSync(full);
-        } catch {
+        const st = fs.lstatSync(full);
+        put(f);
+        if (st.isSymbolicLink()) put(`l${fs.readlinkSync(full)}`);
+        else if (st.isFile()) put(fs.readFileSync(full));
+        else throw new Error("untracked entry that is not a file");
+      }
+      const gitlinks = git(dir, ["ls-files", "-s", "-z"]).toString("utf8").split("\0").filter((l) => l.startsWith("160000 "));
+      for (const l of gitlinks) {
+        const m = /^160000 (\S+) \d\t([\s\S]*)$/.exec(l);
+        if (!m) throw new Error("unreadable submodule entry");
+        const subDir = path.join(dir, m[2]);
+        put(m[2]);
+        put(m[1]);
+        if (!fs.existsSync(path.join(subDir, ".git"))) {
+          let entries = [];
+          try {
+            entries = fs.readdirSync(subDir);
+          } catch (e) {
+            if (e?.code !== "ENOENT") throw e;
+          }
+          if (entries.length) throw new Error("files in a submodule folder that is not initialised");
+          put("uninitialised");
           continue;
         }
-        hash.update(`${f}\0`);
-        try {
-          if (st.isSymbolicLink()) hash.update(`l${fs.readlinkSync(full)}`);
-          else if (st.isFile()) hash.update(fs.readFileSync(full));
-        } catch {
-          continue;
-        }
-        hash.update("\0");
+        put(git(subDir, ["rev-parse", "HEAD"]));
+        hashCheckout(subDir);
       }
     };
-    hash.update(git(top, ["rev-parse", "HEAD"]));
-    hash.update("\0");
+    put(git(top, ["rev-parse", "HEAD"]));
     hashCheckout(top);
-    const status = git(top, ["submodule", "status", "--recursive"]).toString("utf8");
-    hash.update(status);
-    hash.update("\0");
-    for (const line of status.split("\n").filter(Boolean)) {
-      if (line[0] === "-") continue;
-      const sub = line.slice(1).replace(/^\S+ /, "").replace(/ \(.*\)$/, "");
-      hash.update(`${sub}\0`);
-      hashCheckout(path.join(top, sub));
-    }
     return hash.digest("hex");
   } catch {
     return "";
