@@ -1616,10 +1616,23 @@ MAX_BODY_JSON = 4000  # bytes of the ASCII-escaped JSON form (json.dumps, as saf
 
 
 def _bounded_body(v):
-    """The PR's plain-text body, raw, for the answer: at most MAX_BODY_CHARS characters and an escaped JSON form of at most MAX_BODY_JSON
-    bytes (a character outside the BMP costs 12), so 50 PRs stay far below the 1 MB the caller reads. None when empty or not text."""
+    """The PR's plain-text body for the answer: at most MAX_BODY_CHARS characters and an escaped JSON form of at most MAX_BODY_JSON
+    bytes (a character outside the BMP costs 12), so 50 PRs stay far below the 1 MB the caller reads. None when empty or not text.
+    A body that needs a cut first has its whitespace runs joined to one space (the reader does the same) and loses a trailing partial
+    word, so the cut never leaves a token prefix below the reader's redaction floor."""
     if not isinstance(v, str) or not v:
         return None
+    full = _fit(v)
+    if len(full) == len(v):
+        return full or None
+    joined = re.sub(r"\s+", " ", v)
+    out = _fit(joined)
+    if len(out) < len(joined) and not joined[len(out)].isspace() and any(c.isspace() for c in out):
+        out = out[:max(i for i, c in enumerate(out) if c.isspace())]
+    return out or None
+
+
+def _fit(v):
     size = 2  # the quotes
     out = []
     for ch in v[:MAX_BODY_CHARS]:
@@ -1627,7 +1640,7 @@ def _bounded_body(v):
         if size > MAX_BODY_JSON:
             break
         out.append(ch)
-    return "".join(out) or None
+    return "".join(out)
 
 
 def _batch_args(args):

@@ -42,12 +42,16 @@ const feedText = (body: string): string | undefined => {
 
 test("the stored body equals the feed's text for a body over 500 characters with newline runs and a token across char 500", async () => {
   const token = "Ab1Cd2Ef3Gh4Ij5Kl6Mn7Op8Qr9St0UvWxYz"; // 36 characters, many distinct: redacted whole, never shown as a prefix
-  const body = `${"intro\n\n\n\n   ".repeat(40)}${"w ".repeat(10)}${token} ${"tail text ".repeat(60)}`;
+  const body = `${"intro\n\n\n\n   ".repeat(78)}${"w ".repeat(10)}${token} ${"tail text ".repeat(60)}`;
   assert.ok(body.length > 500);
   const meta = await stored(body);
   assert.equal(meta.bodyText, feedText(body));
   assert.ok(String(meta.bodyText).length > 0 && String(meta.bodyText).length <= 500);
-  assert.ok(!String(meta.bodyText).includes(token.slice(0, 8)), "no visible prefix of the token");
+  const prefix = "intro ".repeat(78) + "w ".repeat(10); // 488 cleaned characters: the token starts there and crosses char 500
+  assert.equal(prefix.length, 488);
+  for (let k = 3; k <= token.length; k++) assert.ok(!String(meta.bodyText).includes(token.slice(0, k)), `no visible ${k}-character prefix of the token`);
+  assert.ok(String(meta.bodyText).startsWith(prefix), "the text before the token is kept as written");
+  assert.ok(String(meta.bodyText).length <= 500 && String(meta.bodyText).length > 488 - 1);
   assert.ok(!/\s{2}/.test(String(meta.bodyText)), "whitespace runs are joined before the cut");
 });
 

@@ -35,7 +35,7 @@ class RunPrune(unittest.TestCase):
 
     def snap(self, runs, ttl):
         d = {"v": 1, "sessionId": "s1", "intercomId": "fm-s1", "label": "s1", "cwd": "/w", "pid": 101, "mode": "tui",
-             "startedAt": iso(7200), "heartbeatAt": iso(5), "lastEventAt": iso(5), "state": "working", "runs": runs}
+             "startedAt": iso(7200), "heartbeatAt": iso(5), "lastEventAt": iso(5), "state": "working", "tokensIn": 7, "tokensOut": 3, "cost": 0.1, "runs": runs}
         p = self.adir / "pi-foreman" / "state" / "live" / "s1.json"
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(json.dumps(d), "utf-8")
@@ -51,7 +51,7 @@ class RunPrune(unittest.TestCase):
         self.assertEqual(len(kept["children"]), 400)
         self.assertEqual(pruned["children"], [])
         self.assertEqual(pruned["tot"], kept["tot"])
-        self.assertGreater(pruned["tot"][2], 0)
+        self.assertGreater(pruned["tot"][2], 200)  # 400 runs at 0.5 each reached the total
 
     def test_recent_running_and_unended_runs_stay(self):
         runs = [run(1, "done", 7200), run(2, "done", 60), run(3, "working"), run(4, "done")]

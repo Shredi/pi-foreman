@@ -6,6 +6,7 @@ import test_safe_ops_pr as prt
 import pr_ops
 
 EMOJI = "\U0001F600"  # 12 bytes in the ASCII-escaped JSON form
+TOKEN = "Zq9Xw8Er7Ty6Ui5Op4As3"  # 21 characters: below the reader's redaction floor of 24
 
 
 class BodyTest(prt.RepoLessCase):
@@ -33,6 +34,20 @@ class BodyTest(prt.RepoLessCase):
         self.assertLessEqual(len(json.dumps(got)), 4000)
         self.assertGreater(len(got), 300)
         self.assertTrue(set(got) == {EMOJI})
+
+    def test_a_cut_never_leaves_a_token_prefix_after_newline_runs(self):
+        body = "ab\n\n\n\n" * 666 + TOKEN + " tail words"  # joined, the token starts at char 1998
+        got = self.rows([body])["prs"][0]["bodyText"]
+        self.assertNotIn(TOKEN[:3], got)
+        self.assertEqual(got, " ".join(["ab"] * 666)[:2000].rstrip())
+        self.assertNotIn("\n", got)
+
+    def test_a_cut_never_leaves_a_token_prefix_in_an_emoji_body(self):
+        body = (EMOJI + "\n\n\n") * 307 + TOKEN + " tail words"  # joined, 307 * 13 = 3991 bytes, then room for 7 token bytes
+        got = self.rows([body])["prs"][0]["bodyText"]
+        self.assertLessEqual(len(json.dumps(got)), 4000)
+        self.assertNotIn(TOKEN[:3], got)
+        self.assertTrue(set(got) <= {EMOJI, " "})
 
     def test_an_empty_or_missing_body_leaves_the_key_out(self):
         for b in ("", None, 5):
