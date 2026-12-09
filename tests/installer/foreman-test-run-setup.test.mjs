@@ -31,6 +31,8 @@ function mkRepo(files, { parent = tmp(), exec = [] } = {}) {
   const a = path.join(parent, "a");
   fs.mkdirSync(a, { recursive: true });
   assert.equal(gitIn(a, "init", "-q").status, 0);
+  // Windows git defaults to autocrlf: a linked worktree would check tracked files out with CRLF while these LF files stay as written, and a config file would hash differently.
+  assert.equal(gitIn(a, "config", "core.autocrlf", "false").status, 0);
   for (const [f, text] of Object.entries(files)) {
     fs.mkdirSync(path.dirname(path.join(a, f)), { recursive: true });
     fs.writeFileSync(path.join(a, f), text);
@@ -262,7 +264,8 @@ test("ignored report: a symlinked node_modules gets the record label too", (t) =
     t.skip("a symlink cannot be created here");
     return;
   }
-  assert.deepEqual(mod.ignoredEntries(a), ["node_modules (record: .package-lock.json)"]);
+  // git prints a symlink without a slash, a Windows junction as a folder with one
+  assert.deepEqual(mod.ignoredEntries(a), [WIN ? "node_modules/ (record: .package-lock.json)" : "node_modules (record: .package-lock.json)"]);
 });
 
 test("reuse: node_modules with .package-lock.json reuses across working copies and is shown with its record; another record misses", () => {
@@ -450,7 +453,7 @@ test("resolveProgram win32: cwd before PATH, .com before .exe, the exe next to a
   assert.equal(r("cargo", c2, { PATH: "" }), undefined);
 });
 
-test("reuse miss: an ignored program named like a glob (t[ab]) next to a tracked ta still counts by size and date", () => {
+test("reuse miss: an ignored program named like a glob (t[ab]) next to a tracked ta still counts by size and date", { skip: WIN && "an extensionless program does not spawn on win32" }, () => {
   const dir = tmp();
   const a = mkRepo({ ".gitignore": "t\\[ab\\]\n", ta: "tracked\n" });
   const prog = path.join(a, "t[ab]");
@@ -487,4 +490,24 @@ test("ignoredComparison: no capped list leaves the line unchanged", () => {
   const c = mod.ignoredComparison("/x", ["a/", "b/"], ["a/", "c/"]);
   assert.equal(c.capped, false);
   assert.equal(c.line, "from /x; ignored only there: b/; only here: c/; in both: a/");
+});
+
+test("setup key: the same working copy reached through a link or a short name gives the same key as its real path (config file in the folder)", (t) => {
+  const a = mkRepo({ ".gitignore": "go.work\n", "a.txt": "a\n" });
+  const b = linked(a);
+  const links = path.join(tmp(), "l");
+  fs.mkdirSync(links);
+  try {
+    fs.symlinkSync(a, path.join(links, "a"), "junction");
+    fs.symlinkSync(b, path.join(links, "b"), "junction");
+  } catch {
+    t.skip("a symlink cannot be created here");
+    return;
+  }
+  put(a, "go.work", "go 1.22\n");
+  put(b, "go.work", "go 1.22\n");
+  const key = (cwd) => mod.runIdentity(cwd, process.env, process.execPath).envKey;
+  assert.match(key(a), /^[0-9a-f]{64}$/);
+  assert.equal(key(path.join(links, "a")), key(a));
+  assert.equal(key(path.join(links, "b")), key(a));
 });

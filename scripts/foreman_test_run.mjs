@@ -1030,7 +1030,10 @@ export function runIdentity(cwd, env = process.env, program = process.execPath) 
   try {
     const co = checkoutOf(cwd);
     if (!co) return none;
-    const { top, prefix } = co;
+    // git prints the top in its long, real form (on Windows `runneradmin`, never `RUNNER~1`), while `cwd` may be a link or a short name: both go through the same real path, else paths below `cwd` never read as inside `top` and a working copy's own folder lands in the key.
+    const { prefix } = co;
+    const top = nativeRealPath(co.top);
+    cwd = nativeRealPath(cwd);
     const repo = realPath(path.resolve(cwd, co.common));
     const record = installRecord(top);
     const started = programRecord(program, cwd, env, top, record[0] !== "");
@@ -1049,6 +1052,15 @@ export function runIdentity(cwd, env = process.env, program = process.execPath) 
     return { repo, prefix, envKey };
   } catch {
     return none;
+  }
+}
+
+/** The real path of `p` as the file system reports it (no case change), or `p` when it cannot be resolved. */
+function nativeRealPath(p) {
+  try {
+    return fs.realpathSync.native(p);
+  } catch {
+    return p;
   }
 }
 
