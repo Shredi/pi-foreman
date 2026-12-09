@@ -38,6 +38,7 @@ export const PORTS: Record<string, PortEntry> = {
       "extensions/core-adapter/ledgerargs.ts",
       "extensions/core-adapter/ledgerrules.ts",
       "extensions/core-adapter/pytext.ts",
+      "extensions/core-adapter/pydifflib.ts",
     ],
     ops: ["status", "mark", "defer", "add", "note"],
     // adapter runs start with `-f PATH`: the subcommand is found by the port's own argparse twin, loaded on first use (a sync require of the ESM file keeps the registry import lazy)

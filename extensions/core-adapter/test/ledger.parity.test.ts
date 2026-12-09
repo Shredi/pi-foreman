@@ -13,6 +13,7 @@ import { genRegexLine, genRun } from "./_ledger-gen.ts";
 import { ID_RE, ITEM_RE, abspath, checkLen, LedgerError, probeDir } from "../ledgercore.ts";
 import { runLedger } from "../ledger-cli.ts";
 import { PORTS, opOfRecord } from "../parity-ports.ts";
+import { closestMatch } from "../pydifflib.ts";
 import { tempdirCandidates } from "../ledgerrules.ts";
 import { emptyRecord } from "../paritykit.ts";
 import { mkTestTmp, rmTestTmp } from "./_tmpbase.ts";
@@ -54,6 +55,19 @@ interface Case {
   env?: Record<string, string>;
   flags?: string[][];
 }
+
+/** Text with Windows line ends (Python's text mode) turned into "\n", for comparing the output of a Python helper run with the port's. */
+const nl = (text: string): string => text.replace(/\r\n/g, "\n");
+/** Text with every spelling of `dir` (plain, and with doubled backslashes as repr prints a Windows path) replaced by <dir>. */
+const normDir = (text: string, dir: string): string => text.split(dir.replace(/\\/g, "\\\\")).join("<dir>").split(dir).join("<dir>");
+const WIN = process.platform === "win32" ? "POSIX-only case (a Windows path or CPython behaviour differs)" : false;
+
+const STACK_JSON = "CPython 3.14+ checks the JSON nesting by stack size, not by a fixed count: known parity exception (the port models the 3.13 count)";
+/** True when the host Python is 3.14 or newer (stack-based recursion check in the json scanner). */
+const stackBasedJson = (py: { executable: string }): boolean => {
+  const r = spawnSync(py.executable, ["-I", "-c", "import sys;print(sys.version_info[:2] >= (3, 14))"], { encoding: "utf8" });
+  return r.stdout.trim() === "True";
+};
 
 const L = (text: string, name = "LEDGER-x.md"): Record<string, string> => ({ [name]: text });
 const f = ["-f", "LEDGER-x.md"];
@@ -141,8 +155,6 @@ const CASES: Case[] = [
   { name: "note id huge number", argv: [...f, "note", "9".repeat(30), "t"], files: L(BASIC) },
   // argparse behaviour
   { name: "no arguments", argv: [], files: {} },
-  { name: "unknown command", argv: [...f, "zap"], files: L(BASIC) },
-  { name: "abbreviated command is not a command", argv: [...f, "sta"], files: L(BASIC) },
   { name: "mark without id", argv: [...f, "mark"], files: L(BASIC) },
   { name: "defer without args", argv: [...f, "defer"], files: L(BASIC) },
   { name: "add without text", argv: [...f, "add"], files: L(BASIC) },
@@ -204,8 +216,6 @@ const CASES: Case[] = [
   { name: "option-like text with a space", argv: [...f, "note", "1", "-a b"], files: L(BASIC) },
   { name: "option-like text without a space", argv: [...f, "note", "1", "-ab"], files: L(BASIC) },
   { name: "empty argument as -f", argv: ["-f", "", "status"], files: {} },
-  { name: "empty command", argv: [...f, ""], files: L(BASIC) },
-  { name: "command with unicode in the error", argv: [...f, "ünï😀"], files: L(BASIC) },
   { name: "mark options between positionals", argv: [...f, "mark", "1", "--verifier", "n"], files: L(MARK_V) },
   { name: "status -f abbreviation -fi", argv: ["status", "-fi", "x"], files: L(BASIC) },
   // resolution
@@ -281,7 +291,7 @@ describe("RESOLVE_SNIPPET parity (-I -c)", () => {
   ].join("\n");
   const resolveMain: PortMain = async (argv, io: PortIo) => {
     const p = resolveTarget(argv.slice(1), { fs: io.fs, env: io.env, cwd: io.cwd });
-    return { exit: 0, stdout: p === null ? "" : `${p}\n`, stderr: "" };
+    return { exit: 0, stdout: p === null ? "" : `${p}${process.platform === "win32" ? "\r\n" : "\n"}`, stderr: "" }; // Python text mode: CRLF on Windows
   };
   const RESOLVE_CASES: Case[] = [
     { name: "-f path", argv: ["-f", "LEDGER-x.md", "status"], files: L(BASIC) },
@@ -515,7 +525,7 @@ describe("save failure path (ledger.py lines 134-139: os.replace fails): Python 
     "sys.path.insert(0, sys.argv[1])",
     "import ledger",
     "def bad(a, b):",
-    "    raise OSError(errno.EPERM, os.strerror(errno.EPERM), a, None, b)",
+    "    raise OSError(errno.EACCES, 'Access is denied', a, 5, b) if os.name == 'nt' else OSError(errno.EPERM, os.strerror(errno.EPERM), a, None, b)",
     "os.replace = bad",
     "rc = ledger.main(['-f', 'LEDGER-x.md', 'note', '1', 'x'])",
     "sys.stdout.write('LEFT ' + json.dumps(sorted(os.listdir('.'))) + ' rc=' + str(rc) + chr(10))",
@@ -533,7 +543,7 @@ describe("save failure path (ledger.py lines 134-139: os.replace fails): Python 
     try {
       const r = spawnSync(py.executable, ["-X", "utf8", "-I", "-c", SNIP, SCRIPTS_DIR], { cwd: a, encoding: "utf8" });
       assert.equal(r.status, 0, r.stderr);
-      const norm = (text: string, dir: string): string => text.split(dir).join("<dir>").replace(/\.ledger-[a-z0-9_]{8}\.tmp/g, "<tmp>");
+      const norm = (text: string, dir: string): string => normDir(nl(text), dir).replace(/\.ledger-[a-z0-9_]{8}\.tmp/g, "<tmp>");
       const real = createFileRoot(b, { cwd: b });
       const root = { ...real, rename: () => { throw Object.assign(new Error("EPERM"), { code: "EPERM" }); } };
       const io: PortIo = { spawn: async () => { throw new Error("no spawn"); }, fs: root, now: () => 0, stdin: "", env: {}, cwd: b, fetch: async () => { throw new Error("no fetch"); } };
@@ -566,7 +576,7 @@ async function sideBySide(
   };
   const a = mk();
   const b = mk();
-  const norm = (text: string, dir: string): string => text.split(dir).join("<dir>").replace(/\.ledger-[a-z0-9_]{8}\.tmp/g, "<tmp>");
+  const norm = (text: string, dir: string): string => normDir(nl(text), dir).replace(/\.ledger-[a-z0-9_]{8}\.tmp/g, "<tmp>");
   try {
     const r = spawnSync(py.executable, liveArgv(MAIN_FLAGS[0]!, { python: { script: SCRIPT }, main }, o.argv(a)), { cwd: a, encoding: "utf8", env: o.env?.(a) ?? {} });
     const io: PortIo = { spawn: async () => { throw new Error("no spawn"); }, fs: createFileRoot(b, { cwd: b }), now: () => 0, stdin: "", env: o.env?.(b) ?? {}, cwd: b, fetch: async () => { throw new Error("no fetch"); } };
@@ -638,9 +648,10 @@ describe("revision 3: the session marker is read like json.load", () => {
     ["lone surrogate escape", '{"ledger": "LEDGER-x.md", "x": "\\ud800"}'],
   ];
   for (const [name, doc] of DOCS) {
-    test(name, async (t) => {
+    test(name, { skip: name === "deep nesting" && WIN }, async (t) => {
       const py = await needPython(t);
       if (!py) return;
+      if (name === "deep nesting" && stackBasedJson(py)) return t.skip(STACK_JSON);
       for (const r of await runLive(py, { python: { script: SCRIPT }, main, argv: ["status"], files: { ...L(BASIC), [MK]: doc }, env: ENV_BOUND, flagSets: [MAIN_FLAGS[0]!] })) assert.equal(r.comparison.equal, true, JSON.stringify(r.comparison.diffs).slice(0, 600));
     });
   }
@@ -655,7 +666,7 @@ describe("revision 4: add after an id whose successor has more than 4300 digits"
     for (const r of await runLive(py, { python: { script: SCRIPT }, main, argv: ["-f", "LEDGER-x.md", "add", "x"], files: L(ledger), flagSets: MAIN_FLAGS })) {
       assert.equal(r.comparison.equal, true, JSON.stringify(r.comparison.diffs));
       assert.equal(r.comparison.crash, true);
-      assert.match(r.python.stderr, /ValueError: Exceeds the limit \(4300 digits\) for integer string conversion; use sys\.set_int_max_str_digits\(\) to increase the limit\n$/);
+      assert.match(r.python.stderr, /ValueError: Exceeds the limit \(4300 digits\) for integer string conversion; use sys\.set_int_max_str_digits\(\) to increase the limit\r?\n$/);
     }
   });
 });
@@ -663,7 +674,7 @@ describe("revision 4: add after an id whose successor has more than 4300 digits"
 describe("revision 5: a leading // is kept by abspath, three or more slashes collapse", () => {
   // the marker holds `<lead>` + the absolute dir (which starts with one slash): 1 slash stays 1, 2 are kept, 3 collapse to 1
   for (const [name, lead] of [["one slash", ""], ["two slashes", "/"], ["three slashes", "//"]] as const) {
-    test(name, async (t) => {
+    test(name, { skip: WIN }, async (t) => {
       const r = await sideBySide(t, {
         setup: (d) => {
           fs.writeFileSync(path.join(d, "LEDGER-x.md"), SHORT_LEDGER);
@@ -758,7 +769,7 @@ describe("revision 8: only the errors Python catches become `ledger: msg`", () =
       const root = { ...real, readFile: (): Buffer => { throw Object.assign(new Error("x"), { code: "EACCES" }); } };
       const r = runLedger(["-f", "LEDGER-x.md", "status"], { fs: root, env: {}, cwd: d });
       assert.equal(r.exit, 1);
-      assert.match(r.stderr, /^ledger: \[Errno 13\] Permission denied: 'LEDGER-x\.md'\n$/);
+      assert.match(r.stderr, /^ledger: \[(?:Errno 13\] Permission denied|WinError 5\] Access is denied): 'LEDGER-x\.md'\r?\n$/);
     } finally {
       rmTestTmp(d);
     }
@@ -770,7 +781,7 @@ describe("revision 8: only the errors Python catches become `ledger: msg`", () =
 const pyOut = (py: { executable: string }, code: string, input?: string): string => {
   const r = spawnSync(py.executable, ["-X", "utf8", "-I", "-c", code], { encoding: "utf8", input, maxBuffer: 1 << 28 });
   assert.equal(r.status, 0, r.stderr);
-  return r.stdout;
+  return nl(r.stdout);
 };
 
 describe("revision 2.1: int() strips its own whitespace set", () => {
@@ -817,7 +828,7 @@ describe("revision 2.1: int() strips its own whitespace set", () => {
 });
 
 describe("revision 2.2: abspath joins like posixpath.join, then normpath", () => {
-  test("a table of (cwd, path) pairs equals os.path's answer", async (t) => {
+  test("a table of (cwd, path) pairs equals os.path's answer", { skip: WIN }, async (t) => {
     const py = await needPython(t);
     if (!py) return;
     const cwds = ["/", "//", "///", "/a", "/a/", "//a", "/a/b"];
@@ -863,9 +874,12 @@ describe("revision 2.3/2.4: json.load order of failures and the per-platform rec
     ["deep objects, past the limit", `{"ledger":"LEDGER-x.md","x":${'{"a":'.repeat(LIM)}1${"}".repeat(LIM)}}`],
   ];
   for (const [name, doc] of cases) {
-    test(name, async (t) => {
+    const crash = name.includes("RecursionError") || name.includes("deep objects");
+    // Windows CPython (and 3.14+) answer a too deep document by the stack size ("Stack overflow (used N kB)"), not by this count: known parity exception, unit-tested above
+    test(name, { skip: crash && WIN }, async (t) => {
       const py = await needPython(t);
       if (!py) return;
+      if (crash && stackBasedJson(py)) return t.skip(STACK_JSON);
       for (const r of await runLive(py, { python: { script: SCRIPT }, main, argv: ["status"], files: { ...L(BASIC), [MK2]: doc }, env: ENV_BOUND, flagSets: [MAIN_FLAGS[0]!] })) assert.equal(r.comparison.equal, true, JSON.stringify(r.comparison.diffs).slice(0, 500));
     });
   }
@@ -975,7 +989,7 @@ describe("revision 2.5: a write that fails after the temp file exists names no f
     try {
       const r = spawnSync(py.executable, ["-X", "utf8", "-I", "-c", SNIP, SCRIPTS_DIR], { cwd: a, encoding: "utf8" });
       assert.equal(r.status, 0, r.stderr);
-      assert.equal(r.stderr, "ledger: [Errno 28] No space left on device\n");
+      assert.equal(nl(r.stderr), "ledger: [Errno 28] No space left on device\n");
       const real = createFileRoot(b, { cwd: b });
       const full = (p: string): never => {
         real.writeFile(p, ""); // the file exists, then the write fails
@@ -985,7 +999,7 @@ describe("revision 2.5: a write that fails after the temp file exists names no f
       const io: PortIo = { spawn: async () => { throw new Error("no spawn"); }, fs: root, now: () => 0, stdin: "", env: {}, cwd: b, fetch: async () => { throw new Error("no fetch"); } };
       const out = await main(["-f", "LEDGER-x.md", "note", "1", "x"], io);
       assert.equal(out.exit, 1);
-      assert.equal(out.stderr, r.stderr);
+      assert.equal(nl(out.stderr), nl(r.stderr));
       assert.match(r.stdout, /LEFT \["LEDGER-x.md"\] rc=1/);
       assert.deepEqual(fs.readdirSync(b), ["LEDGER-x.md"]);
       assert.equal(fs.readFileSync(path.join(b, "LEDGER-x.md"), "utf8"), SHORT_LEDGER);
@@ -1044,7 +1058,7 @@ describe("save: a failed create deletes nothing", () => {
       const denied = (): never => { throw Object.assign(new Error("x"), { code: "EACCES" }); };
       const r1 = runLedger(["-f", "LEDGER-x.md", "note", "1", "x"], { fs: { ...base, copyFile: denied, writeFile: denied }, env: {}, cwd: d });
       assert.equal(r1.exit, 1);
-      assert.match(r1.stderr, /Permission denied: '.*\.ledger-[a-z0-9_]{8}\.tmp'/);
+      assert.match(r1.stderr, /(?:Permission denied|Access is denied): '.*\.ledger-[a-z0-9_]{8}\.tmp'/);
       assert.deepEqual(removed, []);
       const r2 = runLedger(["-f", "LEDGER-x.md", "note", "1", "x"], { fs: { ...base, rename: denied }, env: {}, cwd: d });
       assert.equal(r2.exit, 1);
@@ -1052,5 +1066,54 @@ describe("save: a failed create deletes nothing", () => {
     } finally {
       rmTestTmp(d);
     }
+  });
+});
+
+describe("known parity exception: argparse invalid-choice quoting", () => {
+  // The text of an invalid subcommand changed inside CPython: 3.13.5-3.13.12 and 3.14 print `(choose from status, mark, ...)` or the quoted list; newer 3.13.x and
+  // 3.15 (the CI interpreter) quote every choice and add `, maybe you meant 'x'?` when a close match exists (argparse change backported into 3.13.x). The port prints the newest
+  // form. With an older host Python the stderr text alone may differ; the exit code (2) and everything else must stay equal.
+  const OLD_PLAIN = "(choose from status, mark, defer, add, note)";
+  const NEW_QUOTED = "(choose from 'status', 'mark', 'defer', 'add', 'note')";
+  const older = (text: string): string => text.replace(/, maybe you meant (?:'[^\n']*'|"[^\n"]*")\?/, "").replace(OLD_PLAIN, NEW_QUOTED);
+  const WORDS = ["zap", "sta", "", "ünï😀", "stats", "ma", "mar", "marks", "defe", "nott", "ad", "adds", "x", "STATUS", "it's", 'a"b', "statuss mark", "n", "no", "st"];
+  for (const w of WORDS) {
+    test(`subcommand ${JSON.stringify(w)}`, async (t) => {
+      const py = await needPython(t);
+      if (!py) return;
+      for (const r of await runLive(py, { python: { script: SCRIPT }, main, argv: [w], files: L(BASIC), flagSets: MAIN_FLAGS })) {
+        assert.equal(r.python.exit, 2);
+        assert.equal(r.ts.exit, 2);
+        if (r.comparison.equal) continue;
+        // the Python on this host prints an older form: only stderr may differ, and only in the invalid-choice line
+        assert.deepEqual(r.comparison.diffs.map((d) => d.kind), ["stderr"], JSON.stringify(r.comparison.diffs));
+        assert.match(r.python.stderr, /invalid choice: .* \(choose from (status, mark, defer, add, note|'status', 'mark', 'defer', 'add', 'note')\)/);
+        assert.equal(older(r.ts.stderr), older(r.python.stderr));
+        assert.match(r.ts.stderr, /\(choose from 'status', 'mark', 'defer', 'add', 'note'\)/);
+      }
+    });
+  }
+  test("the suggestion matches difflib.get_close_matches on 3000 seeded words", async (t) => {
+    const py = await needPython(t);
+    if (!py) return;
+    const choices = ["status", "mark", "defer", "add", "note"];
+    let seed = 99;
+    const rnd = (n: number): number => {
+      seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff;
+      return seed % n;
+    };
+    const alpha = "statusmarkdefernoteadd xyé😀";
+    const words: string[] = [];
+    for (let k = 0; k < 3000; k++) {
+      let w = "";
+      const len = rnd(12);
+      for (let j = 0; j < len; j++) w += Array.from(alpha)[rnd(Array.from(alpha).length)]!;
+      words.push(rnd(3) === 0 ? choices[rnd(5)]!.slice(0, 1 + rnd(5)) + w.slice(0, 2) : w);
+    }
+    words.push("a".repeat(250), "status".repeat(40), "m".repeat(199) + "ark");
+    const out = JSON.parse(
+      pyOut(py, "import difflib,sys,json\nch=['status','mark','defer','add','note']\nprint(json.dumps([(difflib.get_close_matches(w,ch,1) or [None])[0] for w in json.load(sys.stdin)]))", JSON.stringify(words)),
+    ) as (string | null)[];
+    words.forEach((w, i) => assert.equal(closestMatch(w, choices), out[i], JSON.stringify(w)));
   });
 });

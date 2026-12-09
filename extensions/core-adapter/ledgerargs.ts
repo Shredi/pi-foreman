@@ -1,6 +1,7 @@
 // The slice of Python's argparse (3.13) that core/scripts/ledger.py uses, ported statement by statement (step 02 of the ts move): option and positional
 // classification, abbreviations, `--`, `-fPATH` / `-f=PATH` / `--file=PATH`, nargs None / "?" / 0 / PARSER, sub-parsers, required checks, the usage, error and help
 // texts (help is wrapped to the terminal width, `COLUMNS` as `shutil.get_terminal_size` reads it) and exit code 2. Pure: no I/O. Temporary migration code.
+import { closestMatch } from "./pydifflib.ts";
 import { pyIntParse, pyRepr } from "./pytext.ts";
 
 export const SUPPRESS = "==SUPPRESS==";
@@ -219,7 +220,12 @@ export class Parser {
     if (a.nargs === "A...") {
       const name = strings[0]!;
       if (!a.parsers!.has(name)) {
-        throw new ArgumentError(a, `invalid choice: ${pyRepr(name)} (choose from ${[...a.parsers!.keys()].join(", ")})`);
+        // CPython 3.15 / current 3.13.x: quoted choices, and a close match is suggested (suggest_on_error is on); 3.13.5-3.13.12 and 3.14 print less, see the
+        // parity test "known parity exception: argparse invalid-choice quoting"
+        const choices = [...a.parsers!.keys()];
+        const closest = closestMatch(name, choices);
+        const hint = closest === null ? "" : `, maybe you meant ${pyRepr(closest)}?`;
+        throw new ArgumentError(a, `invalid choice: ${pyRepr(name)}${hint} (choose from ${choices.map(pyRepr).join(", ")})`);
       }
       return [...strings];
     }
