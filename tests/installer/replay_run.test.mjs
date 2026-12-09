@@ -132,7 +132,7 @@ test("exit 2 when the directory holds no replay module", () => {
   const dir = makeDir("empty", { "helper.py": "" });
   const r = run(dir, { jobs: 2, log: tmp });
   assert.equal(r.status, 2, r.stdout + r.stderr);
-  assert.match(r.stderr, /no replay modules \(test_\*\.py\) found/);
+  assert.match(r.stderr, /no replay scenarios \(test_\*\.py, test_\*\.test\.ts\) found/);
 });
 
 test("exit 2 for a FOREMAN_REPLAY_JOBS that is not a positive integer", () => {
@@ -255,4 +255,178 @@ test("a sharded run executes only its modules and names the shard in the summary
   assert.doesNotMatch(r.stdout, /test_fake_a/);
   assert.match(r.stdout, /replay modules: 1 passed, 0 failed \(1 modules, \d+ workers, 0 serial, shard 2\/2, wall /);
   assert.equal(readStamps(log, "test_fake_a").start, null, "shard 2/2 ran test_fake_a");
+});
+
+// TypeScript scenarios (test_<name>.test.ts) beside the Python ones: discovery, the count line, duplicate stems, serial and shards.
+/** A node:test module that stamps its start and end (seconds, as time.time() in the Python fakes) in the log dir, sleeps, then runs `body`. */
+function fakeTsModule(name, body) {
+  return `import * as fs from "node:fs";
+import { test } from "node:test";
+import assert from "node:assert/strict";
+
+const mark = (ev) => fs.writeFileSync(process.env.REPLAY_RUN_LOG + "/${name}." + ev, String(Date.now() / 1000));
+test("${name}", async () => {
+  mark("start");
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+${body.map((l) => `    ${l}`).join("\n")}
+  } finally {
+    mark("end");
+  }
+});
+`;
+}
+
+/** Two quick passing tests: the runner must count both. */
+const passingTs = (name) => `import { test } from "node:test";
+
+test("${name} one", () => {});
+test("${name} two", () => {});
+`;
+
+const failingTs = (name) => `import { test } from "node:test";
+import assert from "node:assert/strict";
+
+test("${name}", () => {
+${Array.from({ length: 120 }, (_, i) => `  // filler line ${String(i).padStart(3, "0")}`).join("\n")}
+  assert.fail("boom-marker");
+});
+`;
+
+/** A mixed fixture: `pool` Python and TypeScript stems dealt in name order, `serial` stems run after the pool. */
+const MIXED_POOL = [
+  "test_mix_p00.py", "test_mix_p01.test.ts", "test_mix_p02.py", "test_mix_p03.test.ts", "test_mix_p04.py",
+  "test_mix_p05.test.ts", "test_mix_p06.py", "test_mix_p07.test.ts", "test_mix_p08.py", "test_mix_p09.test.ts",
+];
+const MIXED_SERIAL = ["test_mix_s0.test.ts", "test_mix_s1.py"];
+const MIXED_STEMS = [...MIXED_POOL, ...MIXED_SERIAL].map((f) => f.replace(/\.test\.ts$/, "").replace(/\.py$/, ""));
+
+let mixedFixture;
+function mixedDir() {
+  if (!mixedFixture) {
+    mixedFixture = makeDir("mixed-fixture", Object.fromEntries([...MIXED_POOL, ...MIXED_SERIAL].map((f) => [f, ""])));
+  }
+  return mixedFixture;
+}
+
+/** Runs the runner on `dir` with `args`; FOREMAN_REPLAY_SHARD is cleared unless the env names it. */
+function runIn(dir, args, env = {}) {
+  const childEnv = { ...process.env, ...env };
+  if (!("FOREMAN_REPLAY_SHARD" in env)) delete childEnv.FOREMAN_REPLAY_SHARD;
+  return spawnSync(process.execPath, [runner, "--dir", dir, ...args], { env: childEnv, encoding: "utf8", timeout: 180_000 });
+}
+
+const COUNT_LINE = /^replay scenarios: (\d+) python, (\d+) typescript \((\d+) total\)$/m;
+
+test("a TypeScript scenario is discovered, run with node --test and its tests counted", () => {
+  const log = makeLog("log-ts-run");
+  const dir = makeDir("ts-run", { "test_fake_ts.test.ts": passingTs("test_fake_ts") });
+  const r = spawnSync(process.execPath, [runner, "--dir", dir], {
+    env: { ...process.env, REPLAY_RUN_LOG: log },
+    encoding: "utf8",
+    timeout: 180_000,
+  });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /^PASS test_fake_ts 2 tests [\d.]+s$/m);
+  assert.match(r.stdout, /replay modules: 1 passed, 0 failed/);
+});
+
+test("a Python and a TypeScript scenario run together and the count line names both kinds", () => {
+  const log = makeLog("log-mixed-pair");
+  const dir = makeDir("mixed-pair", {
+    "test_fake_a.py": passing("test_fake_a"),
+    "test_fake_ts.test.ts": passingTs("test_fake_ts"),
+  });
+  const r = spawnSync(process.execPath, [runner, "--dir", dir], {
+    env: { ...process.env, REPLAY_RUN_LOG: log },
+    encoding: "utf8",
+    timeout: 180_000,
+  });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /^PASS test_fake_a 1 tests/m);
+  assert.match(r.stdout, /^PASS test_fake_ts 2 tests/m);
+  assert.match(r.stdout, /replay modules: 2 passed, 0 failed/);
+  assert.match(r.stdout, /^replay scenarios: 1 python, 1 typescript \(2 total\)$/m);
+});
+
+test("the count line gives the discovered totals, before the shard is selected", () => {
+  const r = runIn(mixedDir(), ["--serial", MIXED_SERIAL.map((f) => f.replace(/\.test\.ts$/, "").replace(/\.py$/, "")).join(","), "--shard", "1/3", "--list"]);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stderr, /^replay scenarios: 6 python, 6 typescript \(12 total\)$/m);
+});
+
+test("--list prints stems only on stdout and the count line on stderr", () => {
+  const r = runIn(mixedDir(), ["--list", "--serial", "test_mix_s0,test_mix_s1"]);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const lines = r.stdout.split(/\r?\n/).filter(Boolean);
+  assert.deepEqual(lines.filter((l) => !/^test_mix_[ps]\d\d?$/.test(l)), [], `non-stem stdout: ${r.stdout}`);
+  assert.equal(lines.length, MIXED_STEMS.length, r.stdout);
+  assert.match(r.stderr, COUNT_LINE);
+  assert.doesNotMatch(r.stdout, /replay scenarios/);
+});
+
+test("a stem present as both .py and .test.ts exits 2 and names both files", () => {
+  const dir = makeDir("dup-stem", {
+    "test_fake_dup.py": passing("test_fake_dup"),
+    "test_fake_dup.test.ts": passingTs("test_fake_dup"),
+  });
+  const r = runIn(dir, []);
+  assert.equal(r.status, 2, r.stdout + r.stderr);
+  assert.match(r.stderr, /test_fake_dup\.py/);
+  assert.match(r.stderr, /test_fake_dup\.test\.ts/);
+  assert.match(r.stderr, /both/);
+  assert.doesNotMatch(r.stdout, /PASS|FAIL/);
+  const listed = runIn(dir, ["--list"]);
+  assert.equal(listed.status, 2, listed.stdout + listed.stderr);
+});
+
+test("--serial with a TypeScript stem runs that scenario after the pool", () => {
+  const log = makeLog("log-serial-ts");
+  const dir = makeDir("serial-ts", {
+    "test_fake_a.py": passing("test_fake_a"),
+    "test_fake_b.py": passing("test_fake_b"),
+    "test_fake_ts.test.ts": fakeTsModule("test_fake_ts", ["assert.ok(true);"]),
+  });
+  const r = spawnSync(process.execPath, [runner, "--dir", dir, "--serial", "test_fake_ts"], {
+    env: { ...process.env, REPLAY_RUN_LOG: log, FOREMAN_REPLAY_JOBS: "2" },
+    encoding: "utf8",
+    timeout: 180_000,
+  });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const pool = ["test_fake_a", "test_fake_b"].map((m) => readStamps(log, m));
+  for (const s of pool) assert.ok(s.start !== null && s.end !== null, "every pool module ran");
+  const ts = readStamps(log, "test_fake_ts");
+  assert.ok(ts.start !== null, "serial TypeScript scenario ran");
+  assert.ok(ts.start >= Math.max(...pool.map((s) => s.end)), "serial TypeScript scenario started before the pool finished");
+  assert.ok(r.stdout.indexOf("PASS test_fake_ts") > r.stdout.indexOf("PASS test_fake_a"), r.stdout);
+});
+
+test("a failing TypeScript scenario exits 1 with its FAIL line and the failure tail", () => {
+  const dir = makeDir("ts-fail", { "test_fake_tsfail.test.ts": failingTs("test_fake_tsfail") });
+  const r = runIn(dir, []);
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /^FAIL test_fake_tsfail /m);
+  assert.match(r.stdout, /--- FAIL test_fake_tsfail: last 80 lines ---/);
+  assert.match(r.stdout, /boom-marker/);
+});
+
+test("shards 1..n over Python and TypeScript stems are disjoint and their union is every module", () => {
+  const all = [...MIXED_STEMS].sort();
+  for (const n of [1, 2, 3, 4, 20]) {
+    const seen = [];
+    for (let i = 1; i <= n; i += 1) {
+      const r = runIn(mixedDir(), ["--list", "--serial", "test_mix_s0,test_mix_s1", "--shard", `${i}/${n}`]);
+      assert.equal(r.status, 0, r.stdout + r.stderr);
+      seen.push(...r.stdout.split(/\r?\n/).filter(Boolean));
+    }
+    assert.equal(new Set(seen).size, seen.length, `n=${n}: a module is in two shards`);
+    assert.deepEqual([...seen].sort(), all, `n=${n}: union is not every module`);
+  }
+});
+
+test("a mixed run with two workers keeps the TypeScript stems in the pool order", () => {
+  const r = runIn(mixedDir(), ["--list", "--serial", "test_mix_s0,test_mix_s1"], { FOREMAN_REPLAY_JOBS: "2" });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const stems = r.stdout.split(/\r?\n/).filter(Boolean);
+  assert.deepEqual(stems, [...MIXED_POOL.map((f) => f.replace(/\.test\.ts$/, "").replace(/\.py$/, "")).sort(), "test_mix_s0", "test_mix_s1"]);
 });
