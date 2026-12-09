@@ -68,10 +68,13 @@ test("the reserved code in the launchers is the one board.ts exports", () => {
 test("foreman.cmd and foreman.ps1 read board-keys.txt and board-run.mjs before the Python pick, and keep the Python flags", () => {
   const cmd = fs.readFileSync(path.join(PKG, "bin", "foreman.cmd"), "utf8");
   const ps1 = fs.readFileSync(path.join(PKG, "bin", "foreman.ps1"), "utf8");
-  for (const [name, text, pick] of [["cmd", cmd, ":pick\n"], ["ps1", ps1, "$py = $env:PI_FOREMAN_PYTHON"]] as const) {
+  // The cmd pick label is found by line (a CRLF checkout ends it with \r), so the position check holds for both line ends.
+  const cmdPick = /^:pick\r?$/m.exec(cmd);
+  for (const [name, text, pickAt] of [["cmd", cmd, cmdPick ? cmdPick.index : -1], ["ps1", ps1, ps1.indexOf("$py = $env:PI_FOREMAN_PYTHON")]] as const) {
     assert.match(text, /board-keys\.txt/, name);
     assert.match(text, /board-run\.mjs/, name);
-    assert.ok(text.indexOf("board-keys.txt") < text.indexOf(pick), `${name}: the key list is read before the Python pick`);
+    assert.ok(pickAt >= 0, `${name}: the Python pick is in the launcher`);
+    assert.ok(text.indexOf("board-keys.txt") < pickAt, `${name}: the key list is read before the Python pick`);
     assert.ok(!/-X utf8/.test(text), `${name}: no -X utf8 added`);
     assert.match(text, /-E -s/, name);
   }
