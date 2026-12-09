@@ -30,6 +30,7 @@ export const MAX_PIN_FAILS = 20;
 export const DEFAULT_HOURS = 8;
 export const MAX_HOURS = 72;
 export const TICK_MS = 1000;
+const SLEEP_GAP_MS = 5000;
 const SWEEP_MS = 60_000;
 const LOCK_STALE_MS = 10_000;
 const LOG_MAX_BYTES = 64 * 1024;
@@ -247,6 +248,8 @@ export interface ShareDeps {
   transformFrame?: (html: string) => string;
   /** Folder of the shell page files (D14). */
   appDir?: string;
+  /** A gap between two ticks longer than this counts as machine sleep (carry-over 1); default 5 s. Tests that move the clock in big steps set a larger value. */
+  sleepGapMs?: number;
 }
 
 interface Token {
@@ -286,6 +289,7 @@ export class ShareServer {
   private controlServer: http.Server | null = null;
   private idleSince: number | null;
   private lastSweep: number;
+  private lastTickAt: number;
   private ended = false;
   record!: ShareServerRecord;
 
@@ -297,6 +301,7 @@ export class ShareServer {
     this.store = new ShareStore(this.stateDir, deps.now);
     this.idleSince = deps.now();
     this.lastSweep = deps.now();
+    this.lastTickAt = deps.now();
   }
 
   get publicPort(): number | null {
@@ -396,6 +401,13 @@ export class ShareServer {
   tick(): void {
     if (this.ended) return;
     const now = this.deps.now();
+    // a gap far beyond one tick is the machine asleep: the silence of a session counts awake time only (expiry stays wall clock)
+    const gap = now - this.lastTickAt;
+    this.lastTickAt = now;
+    if (gap > (this.deps.sleepGapMs ?? SLEEP_GAP_MS)) {
+      const slept = gap - TICK_MS;
+      for (const [id, t] of this.lastPoll) this.lastPoll.set(id, t + slept);
+    }
     for (const s of this.openShares()) {
       if (now >= s.rec.expiresAt) this.closeShare(s, "expired");
       else if (now - (this.lastPoll.get(s.rec.shareId) ?? 0) >= SESSION_GONE_MS) this.closeShare(s, "session-gone");

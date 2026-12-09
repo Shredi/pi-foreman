@@ -61,7 +61,7 @@ export function mkShow(root: string, id: string): { planFile: string; pagesIndex
   return { planFile, pagesIndex };
 }
 
-export async function mkRig(o: { limits?: Partial<Limits>; agentDir?: string; clock?: Clock; transformFrame?: (h: string) => string; appDir?: string } = {}): Promise<Rig> {
+export async function mkRig(o: { limits?: Partial<Limits>; agentDir?: string; clock?: Clock; transformFrame?: (h: string) => string; appDir?: string; sleepGapMs?: number } = {}): Promise<Rig> {
   const tmp = o.agentDir ? path.dirname(o.agentDir) : mkTestTmp("pf-shareserver-");
   const agentDir = o.agentDir ?? path.join(tmp, "agent");
   const clock = o.clock ?? mkClock();
@@ -77,6 +77,8 @@ export async function mkRig(o: { limits?: Partial<Limits>; agentDir?: string; cl
     log: (l) => logs.push(l),
     exit: (c) => exits.push(c),
     delay: async (ms) => void delays.push(ms),
+    // most tests move the clock in big steps and tick by hand: no sleep detection unless a test asks for it
+    sleepGapMs: o.sleepGapMs ?? Number.POSITIVE_INFINITY,
     ...(o.limits ? { limits: o.limits } : {}),
     ...(o.transformFrame ? { transformFrame: o.transformFrame } : {}),
     ...(o.appDir ? { appDir: o.appDir } : {}),
