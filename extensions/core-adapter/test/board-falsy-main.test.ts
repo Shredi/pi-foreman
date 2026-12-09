@@ -37,11 +37,11 @@ function setup(): { dir: string; env: NodeJS.ProcessEnv; log: string } {
   const py = path.join(dir, "fakepy");
   fs.writeFileSync(py, '#!/bin/sh\nprintf "PY\\n"\n', { mode: 0o755 });
   const entries = Object.entries(VALUES)
-    .map(([k, v]) => `  ${k}: async () => async () => { fs.appendFileSync(${JSON.stringify(log)}, "ran\\n"); return ${v}; },`)
+    .map(([k, v]) => `  ${k}: async () => async () => { fs.appendFileSync(process.env.FALSY_LOG, "ran\\n"); return ${v}; },`)
     .join("\n");
   const file = path.join(dir, "entries.mjs");
   fs.writeFileSync(file, `import * as fs from "node:fs";\nconst e = {\n${entries}\n};\nexport default { foreman_config: e[process.env.FALSY_CASE], ledger: e[process.env.FALSY_CASE] };\n`);
-  const env: NodeJS.ProcessEnv = { ...process.env, PI_FOREMAN_PYTHON: py, PI_CODING_AGENT_DIR: path.join(dir, "agent"), PI_FOREMAN_TEST: "1", PI_FOREMAN_BOARD_ENTRIES: file };
+  const env: NodeJS.ProcessEnv = { ...process.env, PI_FOREMAN_PYTHON: py, PI_CODING_AGENT_DIR: path.join(dir, "agent"), PI_FOREMAN_TEST: "1", PI_FOREMAN_BOARD_ENTRIES: file, FALSY_LOG: log };
   delete env.PI_FOREMAN_LEGACY_PYTHON;
   return { dir, env, log };
 }
