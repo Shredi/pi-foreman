@@ -114,22 +114,24 @@ export async function boardRun(key: string, call: BoardCall, env: Env = process.
   if (call.signal?.aborted) return failed(new Error("aborted")); // already aborted: the main is neither loaded nor run
   let timer: ReturnType<typeof setTimeout> | undefined;
   let onAbort: (() => void) | undefined;
-  try {
+  // the timeout and the abort bound the load as well as the main, as they bound the Python spawn
+  const limit = new Promise<SpawnResult>((resolve) => {
+    timer = setTimeout(() => resolve({ code: null, stdout: "", stderr: "", timedOut: true }), call.timeoutMs);
+    if (call.signal) {
+      onAbort = () => resolve(failed(new Error("aborted")));
+      call.signal.addEventListener("abort", onAbort, { once: true });
+    }
+  });
+  const ran = (async (): Promise<SpawnResult | undefined> => {
     const main = await load();
     if (call.signal?.aborted) return failed(new Error("aborted")); // aborted while the module loaded: the main is not called
     const io = boardIo({ spawner: call.spawner, stdin: call.input ?? "", env: call.env ?? process.env, cwd: call.cwd });
-    const limit = new Promise<SpawnResult>((resolve) => {
-      timer = setTimeout(() => resolve({ code: null, stdout: "", stderr: "", timedOut: true }), call.timeoutMs);
-      if (call.signal) {
-        onAbort = () => resolve(failed(new Error("aborted")));
-        if (call.signal.aborted) onAbort();
-        else call.signal.addEventListener("abort", onAbort, { once: true });
-      }
-    });
-    const ran = main(call.args, io).then((out) => (out === NOT_PORTED ? undefined : asSpawnResult(out)));
-    ran.catch(() => undefined); // a main that settles after the timeout is not an unhandled rejection
-    const r = await Promise.race([ran, limit]);
-    return r;
+    const out = await main(call.args, io);
+    return out === NOT_PORTED ? undefined : asSpawnResult(out);
+  })();
+  ran.catch(() => undefined); // a load or main that settles after the timeout is not an unhandled rejection
+  try {
+    return await Promise.race([ran, limit]);
   } catch (err) {
     return failed(err instanceof Error ? err : new Error(String(err)));
   } finally {
