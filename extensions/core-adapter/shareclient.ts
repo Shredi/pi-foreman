@@ -11,7 +11,7 @@ import * as net from "node:net";
 import * as tls from "node:tls";
 import { cleanOutsideText } from "./sharetext.ts";
 
-export type ClientErrorKind = "bad-input" | "cert-mismatch" | "cert-changed" | "gone" | "refused" | "network" | "bad-answer";
+export type ClientErrorKind = "bad-input" | "cert-mismatch" | "cert-changed" | "cert-expired" | "gone" | "refused" | "network" | "bad-answer";
 
 /** An error with a text that is safe to show: it never holds the link, the host, the PIN, the share id or the token. */
 export class ShareClientError extends Error {
@@ -26,7 +26,10 @@ export class ShareClientError extends Error {
 
 const ID_RE = /^[A-Za-z0-9]{26}$/;
 const CONNECT_MS = 10_000;
-const REQUEST_MS = 15_000;
+/** The whole request, from connect to the last byte (a share that drips bytes cannot keep a call pending). */
+const REQUEST_MS = 30_000;
+/** The most comments one state answer is parsed into (the newest are kept); the share holds far fewer. */
+export const MAX_COMMENTS = 500;
 const LONG_POLL_SLACK_MS = 15_000;
 const MAX_ANSWER_BYTES = 4 * 1024 * 1024;
 export const PLAN_CHARS = 512 * 1024;
@@ -98,6 +101,19 @@ export function pinCertificate(target: ShareTarget, fingerprint: string): Promis
 /** A logout must not hold up a quit or reload when the share is unreachable. */
 export const LOGOUT_MS = 1000;
 const CERT_CODES = /CERT|SELF_SIGNED|UNABLE_TO_VERIFY|ERR_TLS|HOSTNAME_MISMATCH|DEPTH_ZERO/i;
+const CERT_DATE_CODES = /CERT_HAS_EXPIRED|CERT_NOT_YET_VALID/i;
+
+/** Fixed texts for the reasons a share gives when it refuses a comment; any other reason is not shown. */
+const COMMENT_REASONS: Record<string, string> = {
+  "comments-closed": "new comments are closed",
+  "text-too-long": "the comment is too long",
+  "text-empty": "the comment is empty",
+  rate: "too many comments this minute",
+  "share-full": "the share holds no more comments",
+  planVersion: "the plan version was not accepted",
+  anchor: "the quoted text was not accepted",
+  "body-too-large": "the comment is too large",
+};
 
 export interface RemoteComment {
   id: string;
@@ -130,6 +146,7 @@ interface ReqOpts {
   body?: Record<string, unknown>;
   query?: { after: number; wait: number };
   signal?: AbortSignal;
+  /** The deadline of the whole request; default: the client's. */
   timeoutMs?: number;
 }
 
@@ -138,25 +155,27 @@ export class ShareClient {
   private readonly pem: string;
   private readonly fingerprint: string;
   private token: string | null = null;
+  private readonly requestMs: number;
   /** The share's title and plan version at login (cleaned). */
   title = "";
   planVersion = 0;
 
-  private constructor(target: ShareTarget, pem: string, fingerprint: string) {
+  private constructor(target: ShareTarget, pem: string, fingerprint: string, requestMs: number) {
+    this.requestMs = requestMs;
     this.target = target;
     this.pem = pem;
     this.fingerprint = fingerprint;
   }
 
   /** Pins the certificate, then logs in. The PIN is a parameter of this call only. */
-  static async join(o: { link: string; fingerprint: string; pin: string; name: string; agent: string }): Promise<ShareClient> {
+  static async join(o: { link: string; fingerprint: string; pin: string; name: string; agent: string; requestMs?: number }): Promise<ShareClient> {
     const target = parseShareLink(o.link);
     const fp = parseFingerprint(o.fingerprint);
     if (!fp) throw new ShareClientError("bad-input", "the fingerprint must be 64 hexadecimal digits (colons are fine).");
     const pin = o.pin.trim();
     if (!/^\d{4,12}$/.test(pin)) throw new ShareClientError("bad-input", "the PIN is a number of 4 to 12 digits.");
     const pem = await pinCertificate(target, fp);
-    const c = new ShareClient(target, pem, fp);
+    const c = new ShareClient(target, pem, fp, o.requestMs ?? REQUEST_MS);
     const r = await c.request("POST", "login", { body: { name: o.name, kind: "agent", agent: o.agent, pin } });
     if (r.status === 401) throw new ShareClientError("refused", "the share refused the PIN.", 401);
     if (r.status === 403) throw new ShareClientError("refused", "the share refused the login (too many wrong PINs).", 403);
@@ -184,7 +203,11 @@ export class ShareClient {
       headers["content-length"] = data.length;
     }
     const pinned = this.fingerprint;
-    return new Promise((resolve, reject) => {
+    return new Promise((resolveRaw, rejectRaw) => {
+      // one absolute deadline for the whole request, not an idle timeout
+      let timer: NodeJS.Timeout | undefined;
+      const resolve = (v: { status: number; json: unknown }): void => (clearTimeout(timer), resolveRaw(v));
+      const reject = (e: ShareClientError): void => (clearTimeout(timer), rejectRaw(e));
       const req = https.request(
         {
           host: this.target.host,
@@ -198,7 +221,6 @@ export class ShareClient {
           ...(net.isIP(this.target.host) ? {} : { servername: this.target.host }),
           // the host name check is replaced by the pin (D28): the certificate must be exactly the one pinned
           checkServerIdentity: (_host: string, cert: tls.PeerCertificate): Error | undefined => (cert.fingerprint256 === pinned ? undefined : Object.assign(new Error("certificate is not the pinned one"), { code: "ERR_TLS_CERT_ALTNAME_INVALID" })),
-          timeout: o.timeoutMs ?? REQUEST_MS,
           ...(o.signal ? { signal: o.signal } : {}),
         },
         (res) => {
@@ -224,9 +246,14 @@ export class ShareClient {
           res.on("error", () => reject(new ShareClientError("network", "the connection to the share broke.")));
         },
       );
-      req.on("timeout", () => req.destroy(new Error("timeout")));
+      timer = setTimeout(() => {
+        reject(new ShareClientError("network", "the share took too long to answer."));
+        req.destroy();
+      }, o.timeoutMs ?? this.requestMs);
+      timer.unref?.();
       req.on("error", (e: Error & { code?: string }) => {
         if (o.signal?.aborted) return reject(new ShareClientError("network", "stopped."));
+        if (CERT_DATE_CODES.test(String(e.code ?? ""))) return reject(new ShareClientError("cert-expired", "the share's certificate has expired or is not valid yet (check this computer's clock and ask the owner for a new certificate and fingerprint)."));
         if (CERT_CODES.test(String(e.code ?? ""))) return reject(new ShareClientError("cert-changed", "the share's certificate is not the one you pinned any more."));
         reject(new ShareClientError("network", "the share could not be reached."));
       });
@@ -241,7 +268,7 @@ export class ShareClient {
     try {
       r = await this.request(method, sub, o);
     } catch (e) {
-      if (e instanceof ShareClientError && e.kind === "cert-changed") this.token = null;
+      if (e instanceof ShareClientError && (e.kind === "cert-changed" || e.kind === "cert-expired")) this.token = null;
       throw e;
     }
     if (r.status === 404) {
@@ -251,8 +278,8 @@ export class ShareClient {
     return r;
   }
 
-  async plan(): Promise<RemotePlan> {
-    const r = await this.authed("GET", "plan");
+  async plan(signal?: AbortSignal): Promise<RemotePlan> {
+    const r = await this.authed("GET", "plan", signal ? { signal } : {});
     if (r.status !== 200 || !isObj(r.json)) throw new ShareClientError("bad-answer", `the share answered ${r.status}.`, r.status);
     return { version: num(r.json.version), state: word(r.json.state), text: cleanOutsideText(r.json.text, PLAN_CHARS, { newlines: "keep" }) };
   }
@@ -265,7 +292,7 @@ export class ShareClient {
     const share = isObj(j.share) ? j.share : {};
     const master = isObj(j.master) ? j.master : {};
     const comments: RemoteComment[] = [];
-    for (const c of Array.isArray(j.comments) ? j.comments : []) {
+    for (const c of (Array.isArray(j.comments) ? j.comments : []).slice(-MAX_COMMENTS)) {
       if (!isObj(c)) continue;
       const name = cleanOutsideText(c.name, NAME_CHARS) || "?";
       const agent = cleanOutsideText(c.agent, NAME_CHARS);
@@ -292,11 +319,12 @@ export class ShareClient {
   }
 
   /** Posts a comment on the plan version the caller last saw; `quote` anchors it (occurrence counts from 0). Returns the comment id. */
-  async comment(o: { text: string; planVersion: number; quote?: string; occurrence?: number }): Promise<string> {
+  async comment(o: { text: string; planVersion: number; quote?: string; occurrence?: number }, signal?: AbortSignal): Promise<string> {
     const body: Record<string, unknown> = { text: o.text, planVersion: o.planVersion, anchor: o.quote ? { quote: o.quote, occurrence: o.occurrence ?? 0 } : null };
-    const r = await this.authed("POST", "comments", { body });
+    const r = await this.authed("POST", "comments", { body, ...(signal ? { signal } : {}) });
     if (r.status === 200 && isObj(r.json) && typeof r.json.id === "string") return cleanOutsideText(r.json.id, 40);
-    const reason = isObj(r.json) ? word(r.json.reason, 40) : "";
+    const key = isObj(r.json) && typeof r.json.reason === "string" ? r.json.reason : "";
+    const reason = Object.hasOwn(COMMENT_REASONS, key) ? COMMENT_REASONS[key] : "";
     throw new ShareClientError("refused", `the share refused the comment (${r.status}${reason ? `: ${reason}` : ""}).`, r.status);
   }
 
