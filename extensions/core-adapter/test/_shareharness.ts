@@ -1,11 +1,15 @@
 // Fixture for the share server tests: a started server (control listener on 127.0.0.1 port 0, public listener on the port `open` names) with an injected
 // clock, a show dir with plan.html and pages.json, and small helpers for control commands and handler-level public requests (no sockets).
 import * as fs from "node:fs";
+import * as http from "node:http";
 import * as path from "node:path";
 import { startShareServer, shareControl } from "../shareserver.ts";
 import type { Limits, Reply, ShareDeps, ShareServer } from "../shareserver.ts";
 import { shareStateDir } from "../sharecert.ts";
 import { mkTestTmp, rmTestTmp } from "./_tmpbase.ts";
+
+// A shell file as the server serves it: read from disk with CRLF/CR turned into LF (a Windows checkout may hold CRLF), the same rule as shareserver.ts.
+export const readShellFile = (file: string): string => fs.readFileSync(file, "utf8").replace(/\r\n?/g, "\n");
 
 export const PLAN_HTML = "<!doctype html><html><body><h1>Plan</h1><ul><li>one</li><li>two</li></ul></body></html>";
 
@@ -57,7 +61,7 @@ export function mkShow(root: string, id: string): { planFile: string; pagesIndex
   return { planFile, pagesIndex };
 }
 
-export async function mkRig(o: { limits?: Partial<Limits>; agentDir?: string; clock?: Clock; transformFrame?: (h: string) => string } = {}): Promise<Rig> {
+export async function mkRig(o: { limits?: Partial<Limits>; agentDir?: string; clock?: Clock; transformFrame?: (h: string) => string; appDir?: string } = {}): Promise<Rig> {
   const tmp = o.agentDir ? path.dirname(o.agentDir) : mkTestTmp("pf-shareserver-");
   const agentDir = o.agentDir ?? path.join(tmp, "agent");
   const clock = o.clock ?? mkClock();
@@ -75,6 +79,7 @@ export async function mkRig(o: { limits?: Partial<Limits>; agentDir?: string; cl
     delay: async (ms) => void delays.push(ms),
     ...(o.limits ? { limits: o.limits } : {}),
     ...(o.transformFrame ? { transformFrame: o.transformFrame } : {}),
+    ...(o.appDir ? { appDir: o.appDir } : {}),
   };
   const server = await startShareServer(deps);
   if (!server) throw new Error("share server did not start");
@@ -90,7 +95,9 @@ export async function mkRig(o: { limits?: Partial<Limits>; agentDir?: string; cl
     planFile,
     pagesIndex,
     async ctl(cmd, body = {}, key) {
-      const rec = { ...server.record, ...(key !== undefined ? { controlKey: key } : {}) };
+      // a given key is sent as it is, without the health check shareControl does first (that check would refuse to send a wrong key at all)
+      if (key !== undefined) return rawControl(server.record.controlPort, cmd, body, key);
+      const rec = server.record;
       const a = await shareControl(rec, cmd, body);
       if (!a || !a.json) throw new Error(`no control answer for ${cmd}`);
       return { status: a.status, json: a.json };
@@ -123,4 +130,18 @@ export async function mkRig(o: { limits?: Partial<Limits>; agentDir?: string; cl
     },
   };
   return rig;
+}
+
+/** One control request with exactly the key given (a test of the server's own key check). */
+export function rawControl(port: number, cmd: string, body: Record<string, unknown>, key: string): Promise<{ status: number; json: Record<string, unknown> }> {
+  return new Promise((resolve, reject) => {
+    const data = Buffer.from(JSON.stringify(body));
+    const req = http.request({ host: "127.0.0.1", port, path: `/control/${cmd}`, method: "POST", headers: { "Content-Type": "application/json", "Content-Length": String(data.length), "X-Share-Control-Key": key } }, (res) => {
+      const chunks: Buffer[] = [];
+      res.on("data", (c: Buffer) => chunks.push(c));
+      res.on("end", () => resolve({ status: res.statusCode ?? 0, json: JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown> }));
+    });
+    req.on("error", reject);
+    req.end(data);
+  });
 }

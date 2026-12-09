@@ -6,18 +6,20 @@ import * as fs from "node:fs";
 import * as http from "node:http";
 import * as https from "node:https";
 import * as os from "node:os";
+import * as net from "node:net";
 import * as path from "node:path";
 import { spawn } from "node:child_process";
-import { fileURLToPath } from "node:url";
+import { domainToASCII, fileURLToPath } from "node:url";
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { homeFor, piAgentDir } from "./env.ts";
 import { readGuarded } from "./guardedread.ts";
 import { parsePagesJson } from "./pages.ts";
-import { certCoversHost, ensureShareCert, shareStateDir } from "./sharecert.ts";
+import { certCoversHost, ensureShareCert, readShareCert, shareStateDir } from "./sharecert.ts";
 import type { ShareCert } from "./sharecert.ts";
 import { newPin, newShareId, OUTCOMES, ShareStore } from "./sharestore.ts";
 import type { Anchor, CommentState, Outcome, Share, ShareRecord } from "./sharestore.ts";
 import { dropLock, takeLock, writeAtomic } from "./statefile.ts";
+import { anchorScript } from "./shareanchor.ts";
 import { injectZoom } from "./zoom.ts";
 
 export const IDLE_EXIT_MS = 60_000;
@@ -112,6 +114,12 @@ export function cleanName(v: unknown): string | null {
 }
 /** Free text: control characters other than newline and tab removed (a carriage return becomes nothing). */
 const cleanText = (s: string): string => s.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g, "").trim();
+/** A host the link can carry unchanged: an IP address (IPv6 with or without brackets) or a DNS name that `domainToASCII` returns as it is (lower case aside). Catches `a/b` (becomes `a`) and `1.2.3` (becomes `1.2.0.3`). */
+export function plainHost(h: string): boolean {
+  const bare = h.startsWith("[") && h.endsWith("]") ? h.slice(1, -1) : h;
+  if (net.isIP(bare.split("%")[0]) !== 0) return h === bare || net.isIPv6(bare.split("%")[0]);
+  return h.length > 0 && domainToASCII(h) === h.toLowerCase();
+}
 const bracket = (h: string): string => (h.includes(":") && !h.startsWith("[") ? `[${h}]` : h);
 
 /** Socket address as compared for the health proof: lower case, IPv4-mapped IPv6 as plain IPv4 (the page server's rule). */
@@ -166,7 +174,7 @@ export interface ShareServerRecord {
 export function readShareServer(stateDir: string): ShareServerRecord | null {
   try {
     const j = JSON.parse(fs.readFileSync(serverFile(stateDir), "utf8")) as Record<string, unknown>;
-    if (!isObj(j) || j.v !== 1 || !isInt(j.pid) || !isInt(j.controlPort) || typeof j.controlKey !== "string" || typeof j.version !== "string" || !isInt(j.startedAt)) return null;
+    if (!isObj(j) || j.v !== 1 || !isInt(j.pid) || !isInt(j.controlPort) || j.controlPort < 1 || j.controlPort > 65535 || typeof j.controlKey !== "string" || typeof j.version !== "string" || !isInt(j.startedAt)) return null;
     return { v: 1, pid: j.pid, controlPort: j.controlPort, controlKey: j.controlKey, publicPort: isInt(j.publicPort) ? j.publicPort : null, version: j.version, ...(typeof j.build === "string" ? { build: j.build } : {}), startedAt: j.startedAt };
   } catch {
     return null;
@@ -254,6 +262,8 @@ interface Token {
 }
 interface Waiter {
   shareId: string;
+  /** The token whose long poll this is (a logout ends it at once). */
+  token?: Token;
   wake(): void;
 }
 
@@ -353,7 +363,7 @@ export class ShareServer {
     // shares that survived a restart (events kept, tokens gone) get their listener back
     const first = this.openShares()[0];
     if (first) {
-      const r = await this.ensureListener(first.rec.host, first.rec.port);
+      const r = await this.serialised(() => this.ensureListener(first.rec.host, first.rec.port));
       if (!r.ok) for (const s of this.openShares()) this.closeShare(s, "bind-failed");
     }
     return true;
@@ -429,6 +439,28 @@ export class ShareServer {
 
   // ------------------------------------------------------------ listeners
 
+  /** The tail of the open sections that touch the public listener: one at a time, so two opens never bind twice or see each other half done. */
+  private bindChain: Promise<unknown> = Promise.resolve();
+  private serialised<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.bindChain.then(fn, fn);
+    this.bindChain = run.catch(() => undefined);
+    return run;
+  }
+
+  /** With no open share, takes the certificate on disk (`foreman share cert renew` is allowed then) into the live listener, so the next open serves and reports the new one. */
+  private reloadCertIfIdle(): string | null {
+    if (this.openShares().length > 0) return null;
+    const disk = readShareCert(this.stateDir);
+    if (!disk || !this.cert || disk.fingerprint256 === this.cert.fingerprint256) return null;
+    try {
+      this.publicServer?.setSecureContext({ cert: disk.certPem, key: disk.keyPem });
+    } catch (e) {
+      return (e as Error).message; // a bad cert/key pair: the old context and certificate stay
+    }
+    this.cert = disk;
+    return null;
+  }
+
   private async ensureListener(host: string, port: number): Promise<{ ok: true } | { ok: false; error: string; message: string }> {
     const bound = this.publicPort;
     if (bound !== null && (port === 0 || port === bound)) return { ok: true };
@@ -439,7 +471,8 @@ export class ShareServer {
       this.publicServer = null;
     }
     this.cert ??= ensureShareCert({ stateDir: this.stateDir, host, now: this.deps.now });
-    const server = https.createServer({ cert: this.cert.certPem, key: this.cert.keyPem, handshakeTimeout: this.limits.requestMs, requestTimeout: this.limits.requestMs, headersTimeout: this.limits.requestMs, connectionsCheckingInterval: Math.max(50, Math.min(1000, this.limits.requestMs / 2)) }, (req, res) => void this.servePublic(req, res));
+    // requestTimeout stays above our own body timer (readBody): when both were equal, Node's check could destroy the socket right after our 429, and the client saw "socket hang up" on a loaded machine
+    const server = https.createServer({ cert: this.cert.certPem, key: this.cert.keyPem, handshakeTimeout: this.limits.requestMs, requestTimeout: this.limits.requestMs * 2, headersTimeout: this.limits.requestMs, connectionsCheckingInterval: Math.max(50, Math.min(1000, this.limits.requestMs / 2)) }, (req, res) => void this.servePublic(req, res));
     server.maxConnections = this.limits.connections;
     server.on("tlsClientError", () => undefined);
     server.on("clientError", (_e, socket) => socket.destroy());
@@ -617,7 +650,8 @@ export class ShareServer {
     if (!Object.hasOwn(STATIC_TYPES, name)) return gone();
     try {
       const dir = this.deps.appDir ?? path.join(path.dirname(fileURLToPath(import.meta.url)), "share-app");
-      const b = fs.readFileSync(path.join(dir, name));
+      // a CRLF checkout (Windows) gives the files CR: serve the same LF bytes on every OS
+      const b = Buffer.from(fs.readFileSync(path.join(dir, name), "utf8").replace(/\r\n?/g, "\n"), "utf8");
       return { status: 200, headers: { ...BASE_HEADERS, "Content-Security-Policy": SHELL_CSP, "Content-Type": STATIC_TYPES[name], "Content-Length": String(b.length) }, body: b };
     } catch {
       return gone();
@@ -670,6 +704,7 @@ export class ShareServer {
         this.tokens.delete(h);
         this.frameTokens.delete(t.frameToken);
       }
+      for (const w of [...this.waiters]) if (w.token === t) w.wake();
       return jsonReply(200, {});
     }
     if (sub === "plan" && req.method === "GET") {
@@ -730,7 +765,7 @@ export class ShareServer {
     t.openPolls++;
     try {
       await new Promise<void>((resolve) => {
-        const waiter: Waiter = { shareId: s.rec.shareId, wake: () => end() };
+        const waiter: Waiter = { shareId: s.rec.shareId, token: t, wake: () => end() };
         const end = (): void => {
           clearTimeout(timer);
           this.waiters.delete(waiter);
@@ -859,6 +894,7 @@ export class ShareServer {
     const host = str("host", 253)?.trim() ?? null;
     if (!sessionId || !planFile || !pagesIndex || !host) return ctl(400, "bad-request", "open needs sessionId, planFile, pagesIndex and host");
     if (!path.isAbsolute(planFile) || path.basename(planFile) !== "plan.html" || path.basename(path.dirname(planFile)) !== "pages" || !path.isAbsolute(pagesIndex) || path.basename(pagesIndex) !== "pages.json") return ctl(400, "bad-plan", "planFile must be the session's pages/plan.html and pagesIndex its pages.json");
+    if (!plainHost(host)) return ctl(400, "bad-host", `the host "${host.slice(0, 80)}" is not a plain DNS name or IP address (it must survive the browser's name conversion unchanged); set pages.share.host to such a name`);
     if (!isInt(b.port) || b.port < 0 || b.port > 65535) return ctl(400, "bad-request", "port is not a port");
     const hoursRaw = b.hours === undefined ? DEFAULT_HOURS : b.hours;
     if (typeof hoursRaw !== "number" || !Number.isFinite(hoursRaw) || hoursRaw <= 0) return ctl(400, "bad-request", "hours must be a positive number");
@@ -873,6 +909,8 @@ export class ShareServer {
       buf = null;
     }
     if (!buf) return ctl(400, "no-plan-page", "the plan page cannot be read");
+    const reloadError = this.reloadCertIfIdle();
+    if (reloadError) return ctl(500, "cert", `the certificate on disk cannot be used: ${reloadError}`);
     let cert: ShareCert;
     try {
       cert = this.cert ?? ensureShareCert({ stateDir: this.stateDir, host, now: this.deps.now });
@@ -880,26 +918,30 @@ export class ShareServer {
       return ctl(500, "cert", `the certificate cannot be created: ${(e as Error).message}`);
     }
     if (!certCoversHost(cert.certPem, host)) return ctl(409, "cert-host", `the certificate does not name ${host}; run: foreman share cert renew (colleagues must install the new certificate)`);
-    const l = await this.ensureListener(host, b.port);
-    if (!l.ok) return ctl(409, l.error, l.message);
-    const now = this.deps.now();
-    const rec: ShareRecord = { v: 1, shareId: newShareId(), sessionId, planFile, pagesIndex, title, pin: newPin(), pinFails: 0, createdAt: now, expiresAt: now + Math.round(hours * 3_600_000), commentsOpen: true, master, host, port: this.publicPort ?? b.port };
-    let share: Share;
-    try {
-      share = this.store.create(rec);
-    } catch {
-      return ctl(500, "store", "the share record cannot be written");
-    }
-    this.lastPoll.set(rec.shareId, now);
-    this.idleSince = null;
-    this.deps.log(`share opened (${this.openShares().length} open)`);
-    return ctlOk({ shareId: rec.shareId, pin: rec.pin, expiresAt: rec.expiresAt, fingerprint256: (this.cert ?? cert).fingerprint256, url: this.shareUrl(share.rec) });
+    const port = b.port;
+    return this.serialised(async () => {
+      const l = await this.ensureListener(host, port);
+      if (!l.ok) return ctl(409, l.error, l.message);
+      const now = this.deps.now();
+      const rec: ShareRecord = { v: 1, shareId: newShareId(), sessionId, planFile, pagesIndex, title, pin: newPin(), pinFails: 0, createdAt: now, expiresAt: now + Math.round(hours * 3_600_000), commentsOpen: true, master, host, port: this.publicPort ?? port };
+      let share: Share;
+      try {
+        share = this.store.create(rec);
+      } catch {
+        return ctl(500, "store", "the share record cannot be written");
+      }
+      this.lastPoll.set(rec.shareId, now);
+      this.idleSince = null;
+      this.deps.log(`share opened (${this.openShares().length} open)`);
+      return ctlOk({ shareId: rec.shareId, pin: rec.pin, expiresAt: rec.expiresAt, fingerprint256: (this.cert ?? cert).fingerprint256, url: this.shareUrl(share.rec) });
+    });
   }
 
   private cStatus(b: Record<string, unknown>): Reply {
     if (typeof b.sessionId !== "string") return ctl(400, "bad-request", "status needs sessionId");
     const s = this.openShares().find((x) => x.rec.sessionId === b.sessionId);
-    if (!s) return ctlOk({ share: null });
+    // an open for this session still in progress: not gone (older clients read `share: null` and ignore `opening`)
+    if (!s) return ctlOk(this.opening.has(b.sessionId) ? { share: null, opening: true } : { share: null });
     return ctlOk({
       share: {
         shareId: s.rec.shareId,
@@ -963,11 +1005,11 @@ export class ShareServer {
         default: {
           // pin
           const pin = newPin();
+          this.store.append(s, "pin-changed"); // the event first: when it cannot be written, the old PIN stays in memory and on disk
           s.rec.pin = pin;
           s.rec.pinFails = 0; // a live PIN change unlocks; a rebuild keeps the persisted count
-          this.store.append(s, "pin-changed");
-          this.store.saveRecord(s);
           this.dropTokens(s.rec.shareId);
+          this.store.saveRecord(s);
           return ctlOk({ pin });
         }
       }
@@ -1025,6 +1067,7 @@ export function realShareDeps(env: NodeJS.ProcessEnv = process.env, pkgRoot: str
     agentDir,
     version: pkgVersion(pkgRoot),
     build: buildIdentity(),
+    transformFrame: (h) => injectZoom(injectBeforeBodyEnd(h, anchorScript)),
     now: Date.now,
     log: (line) => {
       try {
@@ -1069,7 +1112,13 @@ export interface ControlAnswer {
 }
 
 /** One control command: `POST /control/<command>` on the recorded control port with the key. Null when nothing answers within `timeoutMs`. */
-export function shareControl(rec: ShareServerRecord, command: string, body: Record<string, unknown> = {}, timeoutMs = 5000): Promise<ControlAnswer | null> {
+export async function shareControl(rec: ShareServerRecord, command: string, body: Record<string, unknown> = {}, timeoutMs = 5000): Promise<ControlAnswer | null> {
+  // the key goes only to a listener that proved itself (HMAC under the key, its own pid): never to whatever sits on the recorded port
+  if (!(await httpShareHealth(rec, Math.min(timeoutMs, HEALTH_TIMEOUT_MS)))) return null;
+  return sendControl(rec, command, body, timeoutMs);
+}
+
+function sendControl(rec: ShareServerRecord, command: string, body: Record<string, unknown>, timeoutMs: number): Promise<ControlAnswer | null> {
   return new Promise((resolve) => {
     const data = Buffer.from(JSON.stringify(body), "utf8");
     const req = http.request({ host: "127.0.0.1", port: rec.controlPort, path: `/control/${command}`, method: "POST", timeout: timeoutMs, headers: { "Content-Type": "application/json", "Content-Length": String(data.length), "X-Share-Control-Key": rec.controlKey } }, (res) => {
@@ -1104,7 +1153,9 @@ export function httpShareHealth(rec: ShareServerRecord, timeoutMs = HEALTH_TIMEO
       done = true;
       resolve(h);
     };
-    const req = http.get({ host: "127.0.0.1", port: rec.controlPort, path: `/control/health/${nonce}`, timeout: timeoutMs }, (res) => {
+    let req: http.ClientRequest;
+    try {
+      req = http.get({ host: "127.0.0.1", port: rec.controlPort, path: `/control/health/${nonce}`, timeout: timeoutMs }, (res) => {
       if (res.statusCode !== 200) {
         res.resume();
         return finish(null);
@@ -1130,6 +1181,9 @@ export function httpShareHealth(rec: ShareServerRecord, timeoutMs = HEALTH_TIMEO
       });
       res.on("error", () => finish(null));
     });
+    } catch {
+      return finish(null);
+    }
     req.on("timeout", () => {
       req.destroy();
       finish(null);
