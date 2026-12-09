@@ -34,7 +34,7 @@ test("the block carries the fact alone, one-lined and with the path as the last 
   assert.equal(ownsBlockText({ harnessCli: { bin, subcommands: [] } }), "");
   assert.equal(ownsBlockText({}), "");
   const t = judgeRequestText({ tool: "bash", payload: "foreman rounds", reason: "r", kind: "main", role: "x", cwd: "/w", worktree: "/w", harnessCli: harnessCliFact() } as never, "n1");
-  assert.match(t, /BEGIN DATA OWNS n1\n[\s\S]*read-only subcommands: rounds; path [^\n]*bin\/foreman\n[\s\S]*END DATA OWNS n1/);
+  assert.match(t, /BEGIN DATA OWNS n1\n[\s\S]*read-only subcommands: rounds; path [^\n]*bin[\\/]foreman\n[\s\S]*END DATA OWNS n1/);
   assert.ok(JUDGE_OWNS_LINE.includes("read-only subcommands"));
 });
 
