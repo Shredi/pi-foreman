@@ -1,6 +1,5 @@
 // R37 item 4: a write outside the session's workspace (ruling files and a ledger inside a child's handoff dir) never
-// binds a ledger and never counts toward the heavy file count, so the tier does not change. Control: nine writes
-// inside the workspace still escalate, and the tier trace event carries a reason.
+// binds a ledger and so the tier does not change. Control: nine writes inside the workspace change no tier either (no file count).
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
@@ -43,11 +42,9 @@ test("r37: ruling files and a ledger in a child's handoff dir change neither tie
   assert.equal(a.events("tier").filter((r) => r.tier === "heavy").length, 0);
 });
 
-test("r37 control: nine writes inside the workspace still escalate, and the tier event carries a reason", { skip }, async (t) => {
+test("r37 control: nine writes inside the workspace no longer escalate (the tier is the foreman's judgement)", { skip }, async (t) => {
   const a = await r11Rig(t);
   fs.mkdirSync(path.join(a.project, "src"), { recursive: true });
   for (let i = 1; i <= 9; i++) await write(a, path.join(a.project, "src", `f${i}.ts`), "export {};\n");
-  const heavy = a.events("tier").filter((r) => r.tier === "heavy");
-  assert.equal(heavy.length, 1);
-  assert.match(String(heavy[0].reason), /^more /, "the reason is traced (the trace scrubber shortens the path-like words)");
+  assert.equal(a.events("tier").filter((r) => r.tier === "heavy").length, 0);
 });

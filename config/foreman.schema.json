@@ -216,7 +216,7 @@
             "causes": { "type": "array", "items": { "type": "string", "enum": ["child", "wake", "intercom", "other"] }, "description": "Turn causes that may downshift (L1: child, wake, intercom, other). A project or session can only remove entries." }
           }
         },
-        "sizing": { "type": "object", "additionalProperties": false, "description": "Launch sizing: a builder launch's size and risk fields pick its rung (docs/ladder.md; L1: enabled). Sizing only raises the rung; an explicit lower model needs a reason. User or overlay config only.", "properties": { "enabled": { "type": "boolean", "description": "Read size/risk on builder launches and apply the rules (L1: true). false: the fields are stripped and ignored." }, "largeFileLines": { "type": "integer", "minimum": 1, "description": "A named file over this many measured lines sends the builder to strong (L1: 1500)." }, "maxModules": { "type": "integer", "minimum": 1, "description": "More components than this (first two directory segments; root files, docs, *.md and test dirs excluded) send the builder to strong (L1: 2)." }, "strongRisks": { "type": "array", "items": { "type": "string", "enum": ["guard", "permission", "parser", "concurrency", "security", "design"] }, "description": "Risk tags that send the builder to strong and ask the next item or pre-pr reviewer for bypass probes (L1: guard, permission, parser, concurrency, security)." }, "topRisks": { "type": "array", "items": { "type": "string", "enum": ["guard", "permission", "parser", "concurrency", "security", "design"] }, "description": "Risk tags that send the builder to the top rung (L1: design)." }, "topRung": { "type": ["string", "null"], "minLength": 1, "description": "Model of the top rung, <provider>/<model>[:<level>]. Unset: the next rank above the builder's strong rung (providers.<p>.ranks), else strong. Subject to ladder.childPolicy; a refused top falls back to strong." } } },
+        "sizing": { "type": "object", "additionalProperties": false, "description": "Launch sizing: a builder launch's size and risk fields pick its rung (a risk kind also raises the tier to its floor) (docs/ladder.md; L1: enabled). Sizing only raises the rung; an explicit lower model needs a reason. User or overlay config only.", "properties": { "enabled": { "type": "boolean", "description": "Read size/risk on builder launches and apply the rules (L1: true). false: the fields are stripped and ignored." }, "strongRisks": { "type": "array", "items": { "type": "string", "enum": ["guard", "permission", "parser", "concurrency", "security", "design"] }, "description": "Risk tags that send the builder to strong and ask the next item or pre-pr reviewer for bypass probes (L1: guard, permission, parser, concurrency, security)." }, "topRisks": { "type": "array", "items": { "type": "string", "enum": ["guard", "permission", "parser", "concurrency", "security", "design"] }, "description": "Risk tags that send the builder to the top rung (L1: design)." }, "topRung": { "type": ["string", "null"], "minLength": 1, "description": "Model of the top rung, <provider>/<model>[:<level>]. Unset: the next rank above the builder's strong rung (providers.<p>.ranks), else strong. Subject to ladder.childPolicy; a refused top falls back to strong." } } },
         "maxTurns": { "type": "object", "additionalProperties": { "type": "integer", "minimum": 1 }, "description": "Assistant-turn cap per role (L1: builder 100); wins over childMaxTurns, which stays the fallback for roles without an entry. A child that reaches it traces child_turn_limit. User or overlay config only." },
         "contextCap": { "type": "object", "additionalProperties": { "type": "integer", "minimum": 0 }, "description": "Absolute context cap per role, in tokens of one call (L1: builder 250000; 0 = off). A single-launch child at or above it is steered once to stop and hand off (RUNG_UP: context); the foreman then relaunches a fresh run with its report. Only helps on models with a larger context window. User or overlay config only." },
         "rolePolicy": { "type": "object", "additionalProperties": { "type": "string", "enum": ["below", "at-or-below", "any"] }, "description": "Per-role override of childPolicy, e.g. {\"reviewer\": \"at-or-below\", \"builder\": \"below\"}. Unset role = childPolicy. User or overlay config only." },
@@ -261,34 +261,23 @@
       "properties": {
         "default": { "type": "string", "enum": ["trivial", "standard", "heavy"], "description": "Tier assumed when no signal applies." },
         "heavySignals": { "type": "array", "items": { "type": "string" }, "description": "Keywords or areas that make a task heavy." },
-        "heavyFileCount": { "type": "integer", "minimum": 1, "description": "A task touching more files than this is heavy." },
         "overrides": {
           "type": "object",
           "description": "Per-repository-path tier, {path: tier}.",
           "additionalProperties": { "type": "string", "enum": ["trivial", "standard", "heavy"] }
         },
         "requireTriage": { "type": "boolean", "description": "The foreman records a tier before it edits workspace files itself. A project or session can only set true." },
-        "trivialBound": {
-          "type": "object",
-          "additionalProperties": false,
-          "description": "How much the foreman may change itself at tier trivial (project files outside .workflow/, counted per session): distinct files, changed lines (added + removed) and new files. A call that would exceed any of them is refused and the tier escalates to standard. A project or session can only lower each value.",
-          "properties": {
-            "files": { "type": "integer", "minimum": 0 },
-            "lines": { "type": "integer", "minimum": 0 },
-            "newFiles": { "type": "integer", "minimum": 0 }
-          }
-        },
         "required": {
           "type": "object",
           "additionalProperties": false,
           "description": "Steps a session at this tier completes before the foreman may finish: builder (a builder run that completed), reviewer (see reviewGate). A project or session can only add steps.",
           "properties": {
-            "trivial": { "type": "array", "items": { "type": "string", "enum": ["builder", "reviewer"] }, "description": "Naming builder turns on the trivial builder path: a trivial task keeps its ledger and one builder on the default model makes the change; at finish a diff check (one source file within trivialBound, no exported signature or schema change, no test file touched, a test present) escalates to standard otherwise. Applies once a ledger is bound; builder is dropped in bounded mode. [] restores the earlier trivial tier (no builder)." },
+            "trivial": { "type": "array", "items": { "type": "string", "enum": ["builder", "reviewer"] }, "description": "Naming builder turns on the trivial builder path: a trivial task keeps its ledger and one builder on the default model makes the change; at finish a diff check (a schema file in the diff) escalates to standard. Applies once a ledger is bound; builder is dropped in bounded mode. [] restores the earlier trivial tier (no builder)." },
             "standard": { "type": "array", "items": { "type": "string", "enum": ["builder", "reviewer"] } },
             "heavy": { "type": "array", "items": { "type": "string", "enum": ["builder", "reviewer"] } }
           }
         },
-        "foremanEdits": { "type": "string", "enum": ["readonly", "scratchpad", "bounded"], "description": "What the foreman may change itself: readonly = only .workflow/; scratchpad = .workflow/ and ceremony.scratchDir; bounded = workspace files at tier trivial within ceremony.trivialBound. A refused edit tool call raises a trivial tier to standard; a refused shell write does not. A project or session can only tighten it (readonly < scratchpad < bounded)." },
+        "foremanEdits": { "type": "string", "enum": ["readonly", "scratchpad", "bounded"], "description": "What the foreman may change itself: readonly = only .workflow/; scratchpad = .workflow/ and ceremony.scratchDir; bounded = workspace files at tier trivial. A project or session can only tighten it (readonly < scratchpad < bounded)." },
         "scratchDir": { "type": "string", "description": "Workspace-relative folder the foreman may write in scratchpad mode (notes, drafts, commit messages). Not absolute, no '..', not the workspace root, must resolve inside the workspace. A project or session can only narrow it to a subfolder." },
         "reviewBeforePr": { "type": "boolean", "description": "A pull request opened with the PR tool (pr_create) needs a reviewer PASS on the current HEAD; the tool refuses without it. A PR opened from the shell is not refused; the watch reports a head the reviewer never passed. A project or session can only set true." },
         "foremanReads": {
@@ -343,8 +332,7 @@
         "launchTimeoutCapMinutes": { "type": "integer", "minimum": 1, "description": "The only hard ceiling on a child run deadline, in minutes: the role timeoutMinutes is the default and a launch timeoutMs wins, but no written deadline exceeds this. Default 120. A project or session can only lower it." },
         "longCommands": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "Regular expressions matched against the first command of a child's bash call (after cd and env assignments). A 'Subagent needs attention' notice for a bash call that matches is not shown: a test runner is expected to run long. Default: the common test runners. Free per layer." },
         "childBashTimeoutSeconds": { "type": "integer", "minimum": 1, "description": "Default timeout in seconds of a child's bash call that names no timeout. Capped at childBashTimeoutMaxSeconds. Default 600. Free per layer." },
-        "childBashTimeoutMaxSeconds": { "type": "integer", "minimum": 1, "description": "Cap in seconds on the timeout a child's bash call names. The effective ceiling is the lower of this and childTimeoutSeconds (the per-tool-call limit of the child run). Default 1800. Free per layer." },
-        "heavyThreshold": { "type": "string", "enum": ["strict", "eee843d"], "description": "strict = heavy is for multi-component or risky changes (prompt criteria); heavySignals keyword hits in a request are only a hint to the foreman; heavyFileCount still escalates. eee843d = the old prompt line and keyword auto-escalation. A project or session can only move toward eee843d." }
+        "childBashTimeoutMaxSeconds": { "type": "integer", "minimum": 1, "description": "Cap in seconds on the timeout a child's bash call names. The effective ceiling is the lower of this and childTimeoutSeconds (the per-tool-call limit of the child run). Default 1800. Free per layer." }
       }
     },
     "review": {

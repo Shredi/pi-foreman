@@ -48,7 +48,7 @@ def gate_messages(records):
 
 @unittest.skipIf(REASON is not None, "replay prerequisites missing: %s" % REASON)
 class TestTrivialBound(ReplayCase):
-    def test_small_edit_crossing_write_and_new_file(self):
+    def test_small_edit_crossing_the_old_bound_stays_trivial(self):
         rig = self.rig("cg-bound", script(), config={"ceremony": {"foremanEdits": "bounded"}})
         a_txt = rig.project / "a.txt"
         a_txt.write_text("alpha\n", "utf-8")
@@ -66,24 +66,18 @@ class TestTrivialBound(ReplayCase):
         pi = rig.start()
         sid = pi.session_id()
         res = tool_results(pi.prompt("[[replay:cross]] fix it", timeout=90))
-        self.assertEqual([(n, e) for n, e, _ in res], [("foreman_triage", False), ("edit", False), ("write", True), ("edit", True)], res)
-        self.assertIn("refused: at tier trivial the foreman changes at most 2 files, 40 changed lines", res[2][2])
-        self.assertIn("delegate the rest to a builder", res[2][2])
-        self.assertIn("the tier is standard", res[3][2])
-        self.assertEqual(a_txt.read_text("utf-8"), "beta\n", "the crossing write must not land")
-        [esc] = events(rig, sid, "triage_escalated")
-        self.assertEqual((esc["from"], esc["to"], esc["files"], esc["newFiles"]), ("trivial", "standard", 1, 0))
-        self.assertGreater(esc["lines"], 40)
+        # no size limit at trivial: the write lands, the tier stays; the last edit fails on its own (its old text is gone)
+        self.assertEqual([(n, e) for n, e, _ in res], [("foreman_triage", False), ("edit", False), ("write", False), ("edit", True)], res)
+        self.assertNotEqual(a_txt.read_text("utf-8"), "beta\n", "the big write landed")
+        self.assertEqual(events(rig, sid, "triage_escalated"), [])
         pi.close()
 
         pi = rig.start()
         sid = pi.session_id()
         res = tool_results(pi.prompt("[[replay:newfile]] add a note", timeout=60))
-        self.assertEqual([(n, e) for n, e, _ in res], [("foreman_triage", False), ("write", True)], res)
-        self.assertIn("1 new files", res[1][2])
-        self.assertFalse((rig.project / "new.txt").exists())
-        [esc] = events(rig, sid, "triage_escalated")
-        self.assertEqual(esc["newFiles"], 1)
+        self.assertEqual([(n, e) for n, e, _ in res], [("foreman_triage", False), ("write", False)], res)
+        self.assertTrue((rig.project / "new.txt").exists())
+        self.assertEqual(events(rig, sid, "triage_escalated"), [])
         pi.close()
 
 

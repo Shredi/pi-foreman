@@ -1,6 +1,6 @@
 // Launch sizing (R39): a builder launch declares `size: {files, largestFileLines?, modules?}` and `risk: [...]`;
 // the adapter strips both fields from every launch, measures the named files itself and picks the rung
-// from the rule table (docs/ladder.md). Sizing only raises the rung: an explicit lower `model` needs a `reason`.
+// from the rule table (docs/ladder.md; the risk rows only: the measured size no longer picks the rung and fills the launch trace). Sizing only raises the rung: an explicit lower `model` needs a `reason`.
 // Rungs only, never model names. Without `ladder.sizing` in the config the L1 values below apply.
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -14,9 +14,9 @@ import { workspaceOf } from "./python.ts";
 import { partCountOf } from "./worktool.ts";
 import { nextRankAboveStrong, cappedRung } from "./reviewerclimb.ts";
 import type { Rank } from "./ranks.ts";
+import { RISKS, type Risk } from "./tierfloor.ts";
 
-export const RISKS = ["guard", "permission", "parser", "concurrency", "security", "design"] as const;
-export type Risk = (typeof RISKS)[number];
+export { RISKS, type Risk };
 export type Rung = "default" | "strong" | "top";
 const ORDER: readonly Rung[] = ["default", "strong", "top"];
 export const rungIndex = (r: Rung): number => ORDER.indexOf(r);
@@ -32,8 +32,6 @@ const isObj = (v: unknown): v is Json => !!v && typeof v === "object" && !Array.
 
 export interface SizingConfig {
   enabled: boolean;
-  largeFileLines: number;
-  maxModules: number;
   strongRisks: string[];
   topRisks: string[];
   topRung: string | null;
@@ -41,13 +39,10 @@ export interface SizingConfig {
 
 /** `ladder.sizing` of the merged config with the L1 values as fallbacks. */
 export function sizingConfig(config: Json | undefined): SizingConfig {
-  const posInt = (v: unknown, d: number): number => (typeof v === "number" && Number.isInteger(v) && v >= 1 ? v : d);
   const tags = (v: unknown, d: string[]): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : d);
   const top = get(config, "ladder.sizing.topRung");
   return {
     enabled: get(config, "ladder.sizing.enabled") !== false,
-    largeFileLines: posInt(get(config, "ladder.sizing.largeFileLines"), 1500),
-    maxModules: posInt(get(config, "ladder.sizing.maxModules"), 2),
     strongRisks: tags(get(config, "ladder.sizing.strongRisks"), ["guard", "permission", "parser", "concurrency", "security"]),
     topRisks: tags(get(config, "ladder.sizing.topRisks"), ["design"]),
     topRung: typeof top === "string" && top.trim() ? top.trim() : null,
@@ -59,7 +54,7 @@ export interface Declared {
   risk: Risk[] | null;
 }
 
-export const FIX = "Fix: size: {files: [\"path\", ...], largestFileLines?: n, modules?: n} and risk: [guard|permission|parser|concurrency|security|design] (a subset).";
+export const FIX = "Fix: size: {files: [\"path\", ...], largestFileLines?: n, modules?: n} and risk: [guard|permission|parser|concurrency|security|design|format|migration|delete] (a subset).";
 const invalid = (why: string): string => `pi-foreman: launch refused [sizing_invalid]: ${why}. ${FIX}`;
 
 function count(v: unknown): boolean {
@@ -463,11 +458,9 @@ export interface Decision {
 }
 
 /** The sizing rung from the first matching row of the rule table. */
-export function decide(m: Measured, risk: readonly string[], cfg: SizingConfig): Decision {
+export function decide(_m: Measured, risk: readonly string[], cfg: SizingConfig): Decision {
   if (risk.some((r) => cfg.topRisks.includes(r))) return { rule: "risk_top", rung: "top" };
   if (risk.some((r) => cfg.strongRisks.includes(r))) return { rule: "risk_strong", rung: "strong" };
-  if (m.lines > cfg.largeFileLines || m.large) return { rule: "large_file", rung: "strong" };
-  if (m.modules > cfg.maxModules) return { rule: "modules", rung: "strong" };
   return { rule: "small", rung: "default" };
 }
 

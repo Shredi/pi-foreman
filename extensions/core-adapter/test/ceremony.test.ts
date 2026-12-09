@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { afterSpawn, beforeSpawn, escalate, gateThreshold, initialCeremony, ledgerTier, onFileChanged, parseTierHeader, promptSignals, userOverride } from "../ceremony.ts";
+import { afterSpawn, beforeSpawn, escalate, gateThreshold, initialCeremony, ledgerTier, parseTierHeader, promptSignals, userOverride } from "../ceremony.ts";
 
 test("automatic changes only escalate", () => {
   let s = escalate(initialCeremony("standard"), "heavy", "auto", "signal");
@@ -42,13 +42,10 @@ test("trivial allows one explorer launch; the next launch escalates to standard"
   assert.equal(beforeSpawn(userOverride(initialCeremony("standard"), "trivial"), ["builder"]).tier, "standard");
 });
 
-test("ledger header, file count and prompt signals", () => {
+test("ledger header and prompt signals", () => {
   assert.equal(parseTierHeader("# LEDGER\n\nTier: heavy\n- [ ] 1. x"), "heavy");
   assert.equal(parseTierHeader("# L\n**Tier:** standard"), "standard");
   assert.equal(parseTierHeader("# L\n- [ ] 1. tier: heavy later"), null);
-  let s = initialCeremony("standard");
-  for (const f of ["/r/a", "/r/b", "/r/b", "/r/.workflow/LEDGER-x.md", "/r/c"]) s = onFileChanged(s, f, 2);
-  assert.equal(s.tier, "heavy");
   assert.deepEqual(promptSignals("Please fix CI and the public API docs", ["ci", "public-api", "auth"]), ["ci", "public-api"]);
   assert.deepEqual(promptSignals("decide on a city", ["ci"]), []);
   assert.deepEqual(promptSignals("we are deleting old rows", ["delete"]), ["delete"]);

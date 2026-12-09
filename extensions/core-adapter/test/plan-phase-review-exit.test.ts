@@ -256,3 +256,20 @@ test("PlanReviews: a write after the launch's run ended does not refresh the fin
   pr.keepReviewed("/p/plan-x.md", "h3");
   assert.equal(pr.reviewedText("/p/plan-x.md"), null, "the new bytes need a new review");
 });
+
+// Tier judge: a lowering below heavy runs the end check at once, over a plan-review PASS that already stands on the current version.
+test("heavy child opened plan-first: a PASS leaves the phase on; lowering to standard then ends it without a second review", async (t) => {
+  const w = world(t, { handoff: true, parent: true, ceremony: { default: "standard" } });
+  process.env.PI_FOREMAN_PLAN_PHASE = "1";
+  const a = await w.adapter("startup");
+  await ready(w, a, false);
+  await triage(a, "heavy");
+  await a.writeLedger("# Ledger: x\n\nTier: heavy\n\n- [ ] 1. item\n");
+  assert.equal(await a.review("PASS"), null);
+  assert.ok(planPhase(await a.launch("builder")), "at heavy the PASS alone does not end the phase");
+  const lowered = await a.tool("foreman_triage")!.execute("tr", { tier: "standard", reason: "smaller than thought", risk: [] }, undefined, undefined, a.ctx) as { details: { decision?: string } };
+  assert.equal(lowered.details.decision, "lowered");
+  assert.equal(planPhase(await a.launch("builder")), false, "the PASS on the current plan version ends the phase at the lowering");
+  assert.equal(entry(w).planPhase, false);
+  assert.ok((await w.traceEvents()).some((e) => e.event === "plan_phase" && e.decision === "off" && e.cause === "lowered"));
+});

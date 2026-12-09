@@ -13,7 +13,7 @@ const raw = fs.readFileSync(path.join(root, "instructions", "foreman.md"), "utf8
 
 /** The settings of a default session (promptVariants in index.ts with the default config; reviewPanel is off without shadow models). */
 const DEFAULTS: Record<string, string> = {
-  ledgerHelper: "tool", heavyThreshold: "strict", reviewPerRevision: "on", trivialPath: "builder", ladder: "on", sizing: "on", multiSession: "on",
+  ledgerHelper: "tool", reviewPerRevision: "on", trivialPath: "builder", ladder: "on", sizing: "on", multiSession: "on",
   "tools.pr": "on", "retro.report": "on", factRulings: "on", launchBriefs: "on", research: "on", orientationRoots: "on", reviewMarks: "on", show: "on",
   protect: "on", ownerScript: "on", ownerReadable: "on", proactive: "on", planReview: "on", reviewPanel: "off",
 };

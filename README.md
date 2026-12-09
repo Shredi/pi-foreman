@@ -151,9 +151,8 @@ The defaults suit most setups. Change one when the "when to change" column fits 
 | `providers.<p>.roles.<role>.strong.model` | unset | Give a role a stronger second model. A helper climbs to it when its context grows, it runs out of turns or it is stuck, and a builder revision after a failed review goes straight to it. |
 | `ladder.strongOnRevision` | `true` | Set `false` to keep a builder on its first model after a failed review. |
 | `ladder.strongAbove` | `100000` | Tokens of context growth above a helper's first call before it steps up to its strong model (the explorer's own default is `200000`). |
-| `ceremony.default` | `"standard"` | The tier when no signal applies; `/ceremony trivial\|standard\|heavy` sets it yourself. |
-| `ceremony.trivialBound` | 2 files, 40 lines, 0 new files | The size of a trivial change; with `ceremony.foremanEdits` `bounded` it is also the most the foreman edits itself. |
-| `ceremony.foremanEdits` | `"scratchpad"` | The foreman never changes project files itself; `bounded` lets it make trivial edits within `ceremony.trivialBound`. |
+| `ceremony.default` | `"standard"` | The tier when no signal applies; the foreman then records the real tier with its triage tool and may raise or lower it as it learns more (risk kinds keep a minimum); `/ceremony trivial\|standard\|heavy` sets it yourself. |
+| `ceremony.foremanEdits` | `"scratchpad"` | The foreman never changes project files itself; `bounded` lets it make trivial edits itself. |
 
 A provider outside that table has no cache lifetime, so nothing warms its idle sessions until you set the
 lifetime and the keep-alive. This is easy to miss. In `foreman.json`:
