@@ -142,6 +142,8 @@ and `runId` (the launch id); see [retro](retro.md). `tasks` and `chain` launches
 
 ## Owned paths
 
+The plan share server and its `state/share` folder have their own threat statement in [share](share.md#threat-statement).
+
 The gate's path rules allow the foreman's own artifacts outside the workspace without a prompt, computed at runtime from the session's roots: the handoff
 dirs, the session's `subagent-artifacts`, the worktree root's round dir (`close.worktreeDir`, default `../<repo>.worktrees`; see below), the children's scratch root, reads of
 `<agentDir>/pi-foreman` and the global npm root. A child's **writes** outside its worktree, its scratch dir and its own handoff files are refused by the gate (`child-write-outside`): sibling worktrees, other children's scratch dirs, other sessions' handoff dirs and `pi-foreman/claude-config`; so are the self-modification paths (`<agent dir>/settings.json` as `selfmod-agent-settings`, `pi-foreman/state` as `selfmod-state`, the worktree's `.pi/foreman.json` as `selfmod-project-pi`). In the round worktree a write-tool write of `.workflow/LEDGER-x.md` is allowed for a builder and refused for a reviewer or explorer (`child-readonly-write`). The `parent` and

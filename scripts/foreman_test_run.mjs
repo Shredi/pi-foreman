@@ -25,7 +25,10 @@
 // Orphan check: a caller that is aborted (a tool timeout, a SIGKILL) can die without signalling the wrapper. The wrapper records process.ppid at start and checks it on the
 // wait poll (250 ms) and the stop poll (200 ms): POSIX, the ppid changed (reparented to 1 or a subreaper); Windows, the start parent pid is no longer alive. Then it stops
 // like `--stop` (waiting: ticket dropped; running: tree stopped, lock released), prints `foreman_test_run: run <id> caller gone ...` and exits 125. The detached worker
-// (FOREMAN_TEST_DETACHED, orphaned by design) is exempt. The dead caller's stdout/stderr pipes are closed: stream errors (EPIPE) are ignored so the stop path always ends. Known limit: a wrapper whose parent is already gone at start (ppid 1 from the start) is not seen as orphaned, since ppid 1 is also a legitimate parent (init, a container). `--stop-cwd` stops this worktree's runs only; `--list` prints the holder and the runs. No signals, no pattern kill.
+// (FOREMAN_TEST_DETACHED, orphaned by design) is exempt. The dead caller's stdout/stderr pipes are closed: stream errors (EPIPE) are ignored so the stop path always ends. Known limit: a wrapper whose parent is already gone at start (ppid 1 from the start) is not seen as orphaned, since ppid 1 is also a legitimate parent (init, a container). `--stop-cwd` stops this worktree's runs only; `--stop-owner <tag> [--since <epoch ms>] [--json]` stops the live runs whose record `owner` is <tag>
+// (env FOREMAN_TEST_OWNER, set by the harness per session or child run; cut at 200 characters, not passed to the started command): --json prints one line {stopped, still, before}
+// (before: runs of that owner whose done file has stopped:true and ended >= --since); exit 0 when none is still alive, 1 otherwise, 2 on a usage error. The done file also carries owner and stopped:true
+// (the run ended on a stop request). A detached start writes the run record right after the spawn (worker pid, flag wx, no key). `--list` prints the holder and the runs. No signals, no pattern kill.
 // The holder touches the lock file every 5 s (heartbeat); a lock is stale when its pid is dead or the heartbeat is older than 60 s (a lock without an id, written by the old wrapper, instead when `started` is older than the max minutes). A live
 // holder is never taken over: it caps its own run at FOREMAN_TEST_LOCK_MAX_MINUTES (default 30; 60 for a full `npm run test:ci`) and exits 124.
 // `--targeted <node args and globs/files...>` is a node-mode run that takes one of FOREMAN_TEST_TARGETED_SLOTS (default 2) machine-wide
@@ -111,6 +114,9 @@ const CALL_MARGIN_MIN_S = 60;
 const HEARTBEAT_MS = 5000;
 const HEARTBEAT_STALE_MS = 60_000;
 const STOP_WAIT_MS = 15_000;
+/** The owner tag a run carries (env FOREMAN_TEST_OWNER, set by the harness): a non-empty string, cut at OWNER_MAX characters; undefined when unset. */
+const OWNER_MAX = 200;
+const ownerOf = (env) => (typeof env.FOREMAN_TEST_OWNER === "string" && env.FOREMAN_TEST_OWNER ? env.FOREMAN_TEST_OWNER.slice(0, OWNER_MAX) : undefined);
 const STOP_POLL_MS = 200;
 const WAIT_POLL_MS = 500;
 const WAIT_DEFAULT_S = 240;
@@ -778,7 +784,7 @@ const logFileOf = (env, id) => {
   const g = path.join(genericLogDirOf(env), `${id}.log`);
   return fs.existsSync(g) ? g : path.join(historyDirOf(env), `${id}.log`);
 };
-const CONTROL_FLAGS = new Set(["--wait", "--stop", "--stop-cwd", "--list", "--history"]);
+const CONTROL_FLAGS = new Set(["--wait", "--stop", "--stop-cwd", "--stop-owner", "--list", "--history"]);
 
 /** The internal argv for the arguments after `--generic`: `[--detach] [--timeout <s>] [--targeted|--light] -- <cmd...>` becomes `[--detach] [--timeout <s>] [--targeted|--light] --exec -- <cmd...>` (`--light` needs a command and excludes `--targeted`); `--targeted <node args and files...>` (no `--`) stays the node-mode targeted run; control flags pass through; undefined on a usage error. */
 export function genericArgs(a) {
@@ -1403,8 +1409,8 @@ function historyCommand(argv, env) {
 
 const runLine = (r) => `run ${r.id} (pid ${r.pid}, cwd ${r.cwd}), ${r.state}, since ${hhmm(Date.parse(r.started))}: ${r.command}`;
 
-/** Writes the stop file of each run and waits up to STOP_WAIT_MS for their records to vanish; returns the exit code. */
-async function stopRuns(dir, recs) {
+/** Writes the stop file of each run and waits up to STOP_WAIT_MS for their records to vanish; prints one line per run unless `quiet`; returns {stopped, still} (run ids). */
+async function stopRuns(dir, recs, { quiet = false } = {}) {
   for (const r of recs) fs.writeFileSync(path.join(dir, `${r.id}.stop`), "");
   const end = Date.now() + STOP_WAIT_MS;
   let left = recs;
@@ -1413,14 +1419,58 @@ async function stopRuns(dir, recs) {
     left = left.filter((r) => fs.existsSync(path.join(dir, `${r.id}.json`)) && pidAlive(r.pid));
   }
   for (const r of recs) if (!left.includes(r)) fs.rmSync(path.join(dir, `${r.id}.stop`), { force: true });
-  for (const r of recs) {
-    if (left.includes(r)) process.stderr.write(`foreman_test_run: run ${r.id} (pid ${r.pid}) is still running ${STOP_WAIT_MS / 1000} s after the stop request\n`);
-    else process.stdout.write(`foreman_test_run: run ${r.id} stopped\n`);
+  if (!quiet) {
+    for (const r of recs) {
+      if (left.includes(r)) process.stderr.write(`foreman_test_run: run ${r.id} (pid ${r.pid}) is still running ${STOP_WAIT_MS / 1000} s after the stop request\n`);
+      else process.stdout.write(`foreman_test_run: run ${r.id} stopped\n`);
+    }
   }
-  return left.length ? 1 : 0;
+  return { stopped: recs.filter((r) => !left.includes(r)).map((r) => r.id), still: left.map((r) => r.id) };
 }
 
-/** `--stop <id>`, `--stop-cwd`, `--list`, `--history` and `--wait`; undefined when argv[0] is none of them. */
+/** The ids of runs of `owner` that ended through a stop request at or after `since` (epoch ms): done files with owner, stopped true and ended. */
+function stoppedBefore(env, owner, since) {
+  const dir = historyDirOf(env);
+  let names = [];
+  try {
+    names = fs.readdirSync(dir).filter((n) => n.endsWith(".done.json"));
+  } catch {}
+  const ids = [];
+  for (const n of names.sort()) {
+    const d = readJson(path.join(dir, n));
+    if (d && d.owner === owner && d.stopped === true && typeof d.id === "string" && Date.parse(d.ended) >= since) ids.push(d.id);
+  }
+  return ids;
+}
+
+/** `--stop-owner <tag> [--since <epoch ms>] [--json]`: stops the live runs whose record owner is exactly <tag>. With --json one line {stopped, still, before} replaces the text lines (before: runs of that owner that ended on a stop request since --since). Exit 0 when nothing is still running, 1 otherwise, 2 on a usage error. */
+async function stopOwner(argv, env, dir) {
+  const usage = "usage: foreman_test_run.mjs --stop-owner <tag> [--since <epoch ms>] [--json]\n";
+  const tag = argv[1];
+  let since;
+  let json = false;
+  for (let i = 2; i < argv.length; i++) {
+    if (argv[i] === "--json") json = true;
+    else if (argv[i] === "--since" && i + 1 < argv.length) since = Number(argv[++i]);
+    else {
+      process.stderr.write(usage);
+      return 2;
+    }
+  }
+  if (!tag || tag.startsWith("--") || (since !== undefined && !Number.isFinite(since))) {
+    process.stderr.write(usage);
+    return 2;
+  }
+  const recs = liveRuns(dir).filter((r) => r.owner === tag);
+  const { stopped, still } = recs.length ? await stopRuns(dir, recs, { quiet: json }) : { stopped: [], still: [] };
+  if (json) {
+    const before = since === undefined ? [] : stoppedBefore(env, tag, since).filter((id) => !stopped.includes(id));
+    process.stdout.write(`${JSON.stringify({ stopped, still, before })}\n`);
+  } else if (!recs.length) process.stdout.write(`foreman_test_run: no runs of owner ${tag}\n`);
+  return still.length ? 1 : 0;
+}
+
+/** `--stop <id>`, `--stop-cwd`, `--stop-owner`, `--list`, `--history` and `--wait`; undefined when argv[0] is none of them. */
 async function control(argv, env) {
   const dir = runsDirOf(env);
   if (argv[0] === "--list") {
@@ -1450,8 +1500,9 @@ async function control(argv, env) {
       process.stderr.write(`foreman_test_run: no running run ${id}\n`);
       return 1;
     }
-    return stopRuns(dir, [rec]);
+    return (await stopRuns(dir, [rec])).still.length ? 1 : 0;
   }
+  if (argv[0] === "--stop-owner") return stopOwner(argv, env, dir);
   if (argv[0] === "--stop-cwd") {
     const cwd = realPath(process.cwd());
     const recs = liveRuns(dir).filter((r) => typeof r.cwd === "string" && realPath(r.cwd) === cwd);
@@ -1459,7 +1510,7 @@ async function control(argv, env) {
       process.stdout.write(`foreman_test_run: no runs in ${cwd}\n`);
       return 0;
     }
-    return stopRuns(dir, recs);
+    return (await stopRuns(dir, recs)).still.length ? 1 : 0;
   }
   return undefined;
 }
@@ -1523,6 +1574,20 @@ function queuedDetachedRun(key, env) {
   return undefined;
 }
 
+/** The record of a detached run written by its parent right after the spawn (worker pid, no key), so a stop request right after the detach call finds the run. Created only when absent (flag wx): a record the worker already wrote, with its key, stays; the worker overwrites this one. Errors are ignored. */
+function preWriteRecord(argv, env, id, pid, logFile, started) {
+  if (!Number.isInteger(pid)) return;
+  const dir = runsDirOf(env);
+  const a = argv[0] === "--timeout" ? argv.slice(2) : argv;
+  const owner = ownerOf(env);
+  const record = { id, pid, cwd: process.cwd(), command: trunc(a.join(" ")), started: new Date(started).toISOString(), mode: a[0] === "--light" ? "light" : a[0] === "--targeted" ? "targeted" : "suite", state: lockDisabled(env) ? "running" : "waiting", log: logFile, ...(owner ? { owner } : {}) };
+  try {
+    if (fs.existsSync(path.join(historyDirOf(env), `${id}.done.json`))) return;
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, `${id}.json`), JSON.stringify(record), { flag: "wx" });
+  } catch {}
+}
+
 /** Starts this script again in the background with the same arguments (argv without the detach flag); prints the run id, the log path and the --wait command. A start of the same command while that run still waits in the queue returns the waiting run (it keeps its place). */
 function detachRun(argv, env, started, generic = false) {
   const id = `${started.toString(36)}-${process.pid}`;
@@ -1555,6 +1620,7 @@ function detachRun(argv, env, started, generic = false) {
     const child = spawn(process.execPath, [fileURLToPath(import.meta.url), ...argv], { detached: true, stdio: ["ignore", fd, fd], windowsHide: true, env: childEnv, cwd: process.cwd() });
     child.unref();
     fs.closeSync(fd);
+    preWriteRecord(argv, env, id, child.pid, logFile, started);
   } catch (e) {
     process.stderr.write(`foreman_test_run: could not start the detached run: ${e.message}\n`);
     return 1;
@@ -1687,7 +1753,7 @@ async function main(rawArgv, env = process.env) {
   const id = detachedRun && RUN_ID.test(env.FOREMAN_TEST_RUN_ID ?? "") ? env.FOREMAN_TEST_RUN_ID : `${started.toString(36)}-${process.pid}`;
   // the started command must not see this run's detach settings (a nested wrapper run gets its own id)
   let runEnv = { ...env };
-  for (const k of ["FOREMAN_TEST_RUN_ID", "FOREMAN_TEST_DETACHED", "FOREMAN_TEST_DETACH", "FOREMAN_TEST_GENERIC", "FOREMAN_TEST_OUTER_RUN", "FOREMAN_TEST_LOG_FILE", "FOREMAN_TEST_IDENTITY", "FOREMAN_TEST_IGNORED"]) delete runEnv[k];
+  for (const k of ["FOREMAN_TEST_RUN_ID", "FOREMAN_TEST_DETACHED", "FOREMAN_TEST_DETACH", "FOREMAN_TEST_GENERIC", "FOREMAN_TEST_OUTER_RUN", "FOREMAN_TEST_LOG_FILE", "FOREMAN_TEST_IDENTITY", "FOREMAN_TEST_IGNORED", "FOREMAN_TEST_OWNER"]) delete runEnv[k];
   if (generic) runEnv.FOREMAN_TEST_OUTER_RUN = id;
   const runsDir = runsDirOf(env);
   const historyDir = historyDirOf(env);
@@ -1699,6 +1765,7 @@ async function main(rawArgv, env = process.env) {
     started: new Date(started).toISOString(),
     mode: light ? "light" : targeted ? "targeted" : "suite",
     state: lockDisabled(env) ? "running" : "waiting",
+    ...(ownerOf(env) ? { owner: ownerOf(env) } : {}),
     ...(detachedRun && env.FOREMAN_TEST_LOG_FILE ? { log: env.FOREMAN_TEST_LOG_FILE } : {}),
     ...(detachedRun && !lockDisabled(env) ? { key: queueKeyOf(light ? "light" : targeted ? "targeted" : "suite", commandHash, env) } : {}),
   };
@@ -1789,7 +1856,7 @@ async function main(rawArgv, env = process.env) {
       fs.mkdirSync(historyDir, { recursive: true });
       const doneFile = path.join(historyDir, `${id}.done.json`);
       const tmp = path.join(historyDir, `.${id}.done.tmp`);
-      fs.writeFileSync(tmp, JSON.stringify({ id, exit: exitCode, ended: new Date(ended).toISOString(), waitedMs: (acquiredAt ?? ended) - started, ranMs: acquiredAt === undefined ? 0 : ended - acquiredAt, ...(record.log ? { log: record.log } : {}) }));
+      fs.writeFileSync(tmp, JSON.stringify({ id, exit: exitCode, ended: new Date(ended).toISOString(), waitedMs: (acquiredAt ?? ended) - started, ranMs: acquiredAt === undefined ? 0 : ended - acquiredAt, ...(record.log ? { log: record.log } : {}), ...(record.owner ? { owner: record.owner } : {}), ...(fs.existsSync(stopFile) ? { stopped: true } : {}) }));
       fs.renameSync(tmp, doneFile);
     } catch {}
     for (const f of [recordFile, stopFile]) {

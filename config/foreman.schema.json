@@ -424,6 +424,15 @@
             "bind": { "type": "string", "minLength": 1, "description": "Address the page server listens on (default 127.0.0.1, this machine only). Any other address, for example a VPN address for a phone, is an opt-in with the risks of docs/pages.md. User or overlay config only." },
             "baseUrl": { "type": "string", "description": "Base of served links, for example the URL a proxy or VPN name gives the server; empty = http://127.0.0.1:<port>. Used as written. User or overlay config only." }
           }
+        },
+        "share": {
+          "type": "object", "additionalProperties": false,
+          "description": "Shared, commentable plan pages (docs/share.md). Read when a share opens. User or overlay config only.",
+          "properties": {
+            "masterName": { "type": "string", "description": "Name the share page shows for your main agent; empty (default) = the display name of the foreman role. User or overlay config only." },
+            "port": { "type": "integer", "minimum": 1, "maximum": 65535, "description": "HTTPS port of the share server (default 47318). When another program holds it, the share does not open. User or overlay config only." },
+            "host": { "type": "string", "description": "Host name in the share link and in the certificate; empty (default) = this machine's host name. User or overlay config only." }
+          }
         }
       }
     },

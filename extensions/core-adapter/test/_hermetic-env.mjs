@@ -11,6 +11,9 @@ const { keys, prefixes } = JSON.parse(fs.readFileSync(new URL("./session-env.jso
 for (const k of keys) delete process.env[k];
 // foreman_test_run.mjs must not answer a test's run from an earlier recorded pass; reuse tests set FOREMAN_TEST_REUSE=1.
 process.env.FOREMAN_TEST_REUSE ??= "0";
+// The adapter's owner-tagged test-run stop (testrunowner.ts) is a no-op here: a test that ends a run or quits a session starts no wrapper process.
+// Tests of the stop calls inject their own through the adapter dependency `testRunStopper`.
+globalThis[Symbol.for("pi-foreman.test-run-stopper")] = { stop: async () => ({ stopped: [], still: [], before: [] }), stopDetached: () => undefined };
 // pi-subagents resolves the global npm root with `npm root -g` on the first skill lookup (a launch hint reads it), cached per module with no seam;
 // offline makes it return early, so no test starts npm (spawn guard).
 process.env.PI_OFFLINE ??= "1";

@@ -79,3 +79,14 @@ test("a [pre-pr] FAIL without suites gets no suites line", async (t) => {
   const text = await end(a, pre.id, { verdict: "fail", items: [], findings: [{ kind: "defect", text: "broken", file: "a.ts", line: 1 }] }, path.join(w.project, "fail.md"));
   assert.doesNotMatch(text, /^suites:/m);
 });
+
+test("a [pre-pr] task that says no full suite still carries the suites line, and the line is a minimum", async (t) => {
+  const w = world(t, { ceremony: { default: "standard" } });
+  const a = await w.adapter("startup");
+  await a.writeLedger(LEDGER);
+  const pre = await a.reviewLaunch("[pre-pr] review the diff; no full suite, targeted tests only");
+  assert.equal(pre.blocked, null, String(pre.blocked));
+  assert.equal(pre.task.split(PRE_PR_SUITES_LINE).length - 1, 1);
+  assert.match(PRE_PR_SUITES_LINE, /sets the minimum for this review/);
+  assert.match(PRE_PR_SUITES_LINE, /task text may add suites or checks but never removes one of these suites/);
+});

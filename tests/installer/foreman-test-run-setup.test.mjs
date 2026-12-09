@@ -291,7 +291,7 @@ test("reuse: a record file of pnpm or yarn that differs between the working copi
     put(b, `node_modules/${name}`, "one\n");
     const r = wrap(dir, b, node());
     reused(r);
-    assert.match(fromLine(r), new RegExp(`in both: node_modules/ \\(record: ${name.replace(/[.]/g, "\\.")}\\)$`), name);
+    assert.match(fromLine(r), new RegExp(`in both: node_modules/ \\(record: ${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\)$`), name);
   }
 });
 

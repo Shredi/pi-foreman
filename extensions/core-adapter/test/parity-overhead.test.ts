@@ -19,7 +19,7 @@ const tmp = (prefix: string): string => {
   made.push(d);
   return d;
 };
-// Owner ruling: one hook file, no cache; the median added by recording is at most max(30 ms, 60 % of a plain call) on Linux and macOS (slow runners scale); Windows only logs the number.
+// Owner ruling (2026-12-08): one hook file, no own cache; Python's bytecode cache for the hook is allowed. The median added by recording is at most max(30 ms, 60 % of a plain call) on Linux and macOS (slow runners scale); Windows only logs the number.
 export const overheadLimit = (plainMs: number): number => Math.max(30, 0.6 * plainMs);
 
 const median = (xs: number[]): number => {

@@ -396,6 +396,8 @@ def is_bot(who, name):
     if isinstance(who, dict):
         if isinstance(who.get("is_bot"), bool):
             return who["is_bot"]
+        if who.get("__typename") == "Bot":
+            return True
         if isinstance(who.get("type"), str):
             return who["type"] == "Bot"
     return isinstance(name, str) and name.endswith("[bot]")
@@ -415,7 +417,8 @@ def norm_entry(e):
         raise ValueError("entry")
     return {"name": title_or_none(e.get("name")), "status": s_or_none(e.get("status"), 40),
             "conclusion": s_or_none(e.get("conclusion"), 40), "url": s_or_none(e.get("url"), 1024),
-            "startedAt": s_or_none(e.get("startedAt"), 40), "completedAt": s_or_none(e.get("completedAt"), 40)}
+            "startedAt": s_or_none(e.get("startedAt"), 40), "completedAt": s_or_none(e.get("completedAt"), 40),
+            **({"cancelled": e["cancelled"]} if e.get("cancelled") in CANCEL_KINDS else {})}
 
 
 def finish_checks(pending, failed, passed, required=False):
@@ -545,6 +548,8 @@ def gh_checks(items):
         entry = {"name": e.get("name"), "status": "completed" if done else state,
                  "conclusion": state if done else None, "url": e.get("link"),
                  "startedAt": e.get("startedAt"), "completedAt": e.get("completedAt")}
+        if bucket == "cancel":
+            entry["cancelled"] = cancel_kind(e.get("startedAt"))
         (pending if bucket == "pending" else failed if bucket in ("fail", "cancel") else passed).append(entry)
     return finish_checks(pending, failed, passed)
 
@@ -561,6 +566,8 @@ def glab_checks(items):
             passed.append(entry)
         elif st in ("failed", "canceled"):
             entry["status"], entry["conclusion"] = "completed", st
+            if st == "canceled":
+                entry["cancelled"] = cancel_kind(e.get("started_at"))
             failed.append(entry)
         elif st in ("success", "skipped", "manual"):
             entry["status"], entry["conclusion"] = "completed", st
@@ -1240,6 +1247,17 @@ def _gh_only(pr_host, root, key):
 
 
 ZERO_TIME = ("0001-01-01T00:00:00Z", "0001-01-01T00:00:00")
+CANCEL_KINDS = ("before start", "yes")
+
+
+def never_started(started_at):
+    """Whether a check never started: no start time, or the zero time GitHub reports for a job that never got a runner."""
+    return not started_at or started_at in ZERO_TIME
+
+
+def cancel_kind(started_at):
+    """The mark of a cancelled check run: "before start" when it never started, else "yes"."""
+    return "before start" if never_started(started_at) else "yes"
 
 
 def _node_group(nd):
@@ -1373,6 +1391,8 @@ def watch_runs(roll, required=None):
                  "bucket": group, "url": s_or_none(url, 300)}
         if _counts_expected(nd):
             entry["expected"] = True
+        if group == "failed" and str(nd.get("conclusion") or "").upper() == "CANCELLED":
+            entry["cancelled"] = cancel_kind(nd.get("startedAt"))
         wid = _workflow_run_id(nd)
         if wid:
             entry["workflowRunId"] = wid
@@ -1452,9 +1472,16 @@ def _ran_before_merge(nd, merged_at):
     return t is None or t < merged_at
 
 
+def _head_commit(nd):
+    """The head commit (the last commit) of one merged pull request node, or None."""
+    commits = nd.get("commits")
+    cn = commits.get("nodes") if isinstance(commits, dict) else None
+    return cn[0].get("commit") if isinstance(cn, list) and cn and isinstance(cn[0], dict) else None
+
+
 def baseline_names(node, alias, base, errs):
     """The check names the newest merged pull requests into `base` ran, from the `merged` field of one repository answer: {"names": [...]}
-    (at most 100; the union over the newest three by merge time; empty when none has that base) or {"error": True} when the list or a merged
+    (at most 100; the union over the newest three human-authored merged pull requests by merge time, a bot's author is skipped before the cut; empty when none has that base or none is human) or {"error": True} when the list or a merged
     head's commit or check list could not be read. An error under one check's check suite or workflow run only drops that run.
     `learn` {"ran": [...], "merged": n} (every check name started before the merge on the merged heads read, at most 200, and how many heads were read)
     is added only when that list is complete: no error under the merged path at all, no head with more checks than were read, the cap not reached,
@@ -1471,13 +1498,12 @@ def baseline_names(node, alias, base, errs):
         if at is not None and nd.get("baseRefName") == base:
             cand.append((at, nd))
     cand.sort(key=lambda c: -c[0])
+    human = [c for c in cand if not is_bot(c[1].get("author"), login(c[1].get("author")))]
     names = []
     ran = []
     complete = not all_mine and bool(cand)
     for at, nd in cand[:BASELINE_MERGED]:
-        commits = nd.get("commits")
-        cn = commits.get("nodes") if isinstance(commits, dict) else None
-        commit = cn[0].get("commit") if isinstance(cn, list) and cn and isinstance(cn[0], dict) else None
+        commit = _head_commit(nd)
         roll = commit.get("statusCheckRollup") if isinstance(commit, dict) else None
         if commit is None:
             complete = False
@@ -1488,10 +1514,15 @@ def baseline_names(node, alias, base, errs):
                 complete = False
         for c in _latest_nodes(roll):
             name = title_or_none(_node_group(c)[0])
-            if name and name not in names and _counts_expected(c, at):
-                names.append(name)
             if name and name not in ran and _ran_before_merge(c, at):
                 ran.append(name)
+    for at, nd in human[:BASELINE_MERGED]:
+        commit = _head_commit(nd)
+        roll = commit.get("statusCheckRollup") if isinstance(commit, dict) else None
+        for c in _latest_nodes(roll):
+            name = title_or_none(_node_group(c)[0])
+            if name and name not in names and _counts_expected(c, at):
+                names.append(name)
     out = {"names": names[:MAX_BASELINE]}
     if complete and len(ran) < MAX_LEARN:
         out["learn"] = {"ran": ran, "merged": min(len(cand), BASELINE_MERGED)}
@@ -1529,7 +1560,7 @@ def _merged_query():
     nodes = ("__typename ... on CheckRun { name status conclusion startedAt completedAt checkSuite { app { slug } workflowRun { event workflow { name } } } } "
              "... on StatusContext { context state createdAt }")
     return (" merged: pullRequests(states: MERGED, first: 10, orderBy: {field: UPDATED_AT, direction: DESC}) { nodes { baseRefName mergedAt "
-            "commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { totalCount nodes { %s } } } } } } } }" % nodes)
+            "author { __typename login } commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { totalCount nodes { %s } } } } } } } }" % nodes)
 
 
 THREADS_QUERY = "reviewThreads(first: 100) { pageInfo { hasNextPage } nodes { isResolved comments(first: 1) { nodes { body } } } } "
@@ -2011,7 +2042,7 @@ def classify_check_runs(runs, total=None):
             running += 1
         elif concl in CI_RED:
             failed.append(name)
-        elif concl in CI_CANCELLED or not r.get("started_at"):
+        elif concl in CI_CANCELLED or never_started(r.get("started_at")):
             cancelled.append(name)
         else:
             ok += 1

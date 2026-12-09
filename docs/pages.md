@@ -96,7 +96,7 @@ When the server is off (`enabled: false`), cannot start, the config call fails, 
 
 ## Share server
 
-`foreman share` is the share server for commentable plan pages; the session side comes in a later release. `foreman share serve` runs the server. `foreman share cert` creates the server's certificate when it is missing or expired, and `foreman share cert renew` replaces it.
+`foreman share` is the share server for commentable plan pages; the session side and the setup steps are in [share](share.md). `foreman share serve` runs the server. `foreman share cert` creates the server's certificate when it is missing or expired, and `foreman share cert renew` replaces it.
 
 ## Rotation and logs
 

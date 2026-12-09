@@ -324,3 +324,19 @@ test("two parallel opens for one session give one share and one already-open", a
   const st = await rig.ctl("status", { sessionId: "sp" });
   assert.ok(st.json.share);
 });
+
+test("status: while an open for the session is in progress the answer says `opening: true`; after it, the share; an unknown session has no `opening`", async () => {
+  const args = { sessionId: "s-open", planFile: rig.planFile, pagesIndex: rig.pagesIndex, host: "localhost", port: 0 };
+  // straight into the handler (no health check between the two calls): the status is handled while the open waits for its listener
+  const raw = (cmd: string, body: Record<string, unknown>) =>
+    rig.server.handleControl({ method: "POST", url: `/control/${cmd}`, headers: { "x-share-control-key": rig.server.record.controlKey }, body: Buffer.from(JSON.stringify(body)) }, { address: "127.0.0.1" });
+  const openP = raw("open", args);
+  const during = JSON.parse((await raw("status", { sessionId: "s-open" })).body.toString("utf8")) as Record<string, unknown>;
+  assert.equal((await openP).status, 200);
+  assert.equal(during.share, null);
+  assert.equal(during.opening, true);
+  const after = await rig.ctl("status", { sessionId: "s-open" });
+  assert.ok(after.json.share);
+  assert.equal(after.json.opening, undefined);
+  assert.equal((await rig.ctl("status", { sessionId: "nobody" })).json.opening, undefined);
+});
