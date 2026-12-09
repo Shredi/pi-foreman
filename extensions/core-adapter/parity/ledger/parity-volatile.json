@@ -1,0 +1,7 @@
+[
+  {
+    "field": "ledger-temp-name",
+    "pattern": "\\.ledger-[a-z0-9_]{8}\\.tmp",
+    "reason": "the atomic save's temp file next to the ledger: tempfile.mkstemp(prefix='.ledger-', suffix='.tmp') names it with eight random characters of [a-z0-9_]; the TS save draws the same shape"
+  }
+]

@@ -3,7 +3,7 @@
 // `re` and RegExp differ (Unicode `\s`, `\d`; `.` stops at "\n" only; `$` also matches before a final "\n"; `re.M` splits lines at "\n" only), so each
 // pattern is spelled out in JavaScript terms that keep the Python meaning. Steps 05 and 06 import this module. Temporary migration code (removed with the Python scripts).
 import * as path from "node:path";
-import { PY_SPACE_CLASS, pyLstrip, pySplitlines } from "./pytext.ts";
+import { PY_SPACE_CLASS, pyLen, pyLstrip, pySplitlines } from "./pytext.ts";
 
 const S = `[${PY_SPACE_CLASS}]`;
 /** Python `$` without re.M: the end, or before a final "\n". */
@@ -111,4 +111,19 @@ export const ITEM_LINE_RE = new RegExp(`^${S}*[-*] \\[[^\\n]\\]${S}+(?:deferred:
 /** `ledger_guard_write.item_line_refusal`: the refusal text for an item line of `length` characters. */
 export function itemLineRefusal(ident: string | number | bigint, length: number): string {
   return `item ${ident} would be ${length} characters, over the limit of ${ITEM_LINE_MAX} for an item line (text and notes); keep evidence in a file and link it`;
+}
+
+/** `ledger_guard_write._item_lengths`: {id: [line length in characters, ...]} of the item lines outside ``` fences (its own fence toggle, not `fenceMask`'s). */
+export function itemLengths(text: string): Record<string, number[]> {
+  const out: Record<string, number[]> = {};
+  let fenced = false;
+  for (const line of pySplitlines(text)) {
+    if (pyLstrip(line).startsWith("```")) {
+      fenced = !fenced;
+      continue;
+    }
+    const id = fenced ? undefined : ITEM_LINE_RE.exec(line)?.groups?.id;
+    if (id !== undefined) (out[id] ??= []).push(pyLen(line));
+  }
+  return out;
 }

@@ -35,10 +35,10 @@ function run(args: string[], env: Record<string, string | undefined> = {}) {
 test("the shipped registry runs its targets (the ledger functions) and they agree with Python", async (t) => {
   const py = await needPython(t);
   if (!py) return;
-  assert.deepEqual(TARGETS.map((x) => x.name), ["ledger_guard_stop._outside_fences", "ledger_guard_write._is_live_ledger_name"]);
+  assert.deepEqual(TARGETS.map((x) => x.name), ["ledger_guard_stop._outside_fences", "ledger_guard_write._is_live_ledger_name", "ledger_guard_write._item_lengths", "ledger.split_eol"]);
   const r = run(["--seeds", "5"]);
   assert.equal(r.status, 0, r.stderr);
-  assert.equal(r.stdout.trim(), "checked 1000 inputs over 5 seeds for 2 targets");
+  assert.equal(r.stdout.trim(), "checked 2000 inputs over 5 seeds for 4 targets");
 });
 
 test("default seeds are 1-3, --seeds N and --n change the count", async (t) => {

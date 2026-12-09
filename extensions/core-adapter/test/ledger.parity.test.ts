@@ -8,7 +8,9 @@ import { spawnSync } from "node:child_process";
 import { describe, test } from "node:test";
 import { main, resolveTarget } from "../ledger-cli.ts";
 import { decodeUtf8Strict } from "../pytext.ts";
-import { createFileRoot, needPython, runLive, type PortIo, type PortMain } from "./_parity.ts";
+import { createFileRoot, liveArgv, needPython, runLive, type PortIo, type PortMain } from "./_parity.ts";
+import { genRegexLine, genRun } from "./_ledger-gen.ts";
+import { ID_RE, ITEM_RE, checkLen, LedgerError } from "../ledgercore.ts";
 import { mkTestTmp, rmTestTmp } from "./_tmpbase.ts";
 
 const SCRIPT = path.resolve(import.meta.dirname, "..", "..", "..", "core", "scripts", "ledger.py");
@@ -374,6 +376,172 @@ describe("known parity exception: file mode of a read-only ledger", () => {
       assert.equal(fs.statSync(file).mode & 0o777, 0o640);
     } finally {
       rmTestTmp(dir);
+    }
+  });
+});
+
+const SEEDS = 200;
+
+describe("generated runs (seeded): whole subcommands, Python vs TS", () => {
+  for (let seed = 1; seed <= SEEDS; seed++) {
+    test(`seed ${seed}`, async (t) => {
+      const py = await needPython(t);
+      if (!py) return;
+      const g = genRun(seed);
+      const results = await runLive(py, { python: { script: SCRIPT }, main, argv: g.argv, files: { "LEDGER-x.md": g.ledger }, flagSets: [MAIN_FLAGS[0]!] });
+      for (const r of results) assert.equal(r.comparison.equal, true, `${JSON.stringify({ argv: g.argv, ledger: g.ledger })}: ${JSON.stringify(r.comparison.diffs)}`);
+    });
+  }
+});
+
+describe("generated lines (seeded): ITEM_RE, ID_RE and the item-limit check against Python", () => {
+  const BATCH = [
+    "import sys, json",
+    "sys.path.insert(0, sys.argv[1])",
+    "import ledger",
+    "out = []",
+    "for line in json.load(sys.stdin):",
+    "    m = ledger.ITEM_RE.match(line)",
+    "    d = ledger.ID_RE.match(line)",
+    "    try:",
+    "        ledger._check_len(line, '7')",
+    "        c = None",
+    "    except ledger.LedgerError as e:",
+    "        c = str(e)",
+    "    out.append({'item': m and m.groupdict(), 'id': d and d.groupdict(), 'len': c})",
+    "sys.stdout.buffer.write(json.dumps(out).encode())",
+  ].join("\n");
+  test(`${SEEDS} seeds x 100 lines`, async (t) => {
+    const py = await needPython(t);
+    if (!py) return;
+    const lines: string[] = [];
+    for (let seed = 1; seed <= SEEDS; seed++) for (let i = 0; i < 100; i++) lines.push(genRegexLine(seed, i));
+    const r = spawnSync(py.executable, ["-X", "utf8", "-I", "-c", BATCH, SCRIPTS_DIR], { input: JSON.stringify(lines), encoding: "utf8", maxBuffer: 1 << 28 });
+    assert.equal(r.status, 0, r.stderr);
+    const want = JSON.parse(r.stdout) as { item: unknown; id: unknown; len: string | null }[];
+    assert.equal(want.length, lines.length);
+    const groups = (m: RegExpExecArray | null): unknown => (m ? { ...m.groups } : null);
+    lines.forEach((line, i) => {
+      const w = want[i]!;
+      assert.deepEqual(groups(ITEM_RE.exec(line)), w.item, `ITEM_RE ${JSON.stringify(line)}`);
+      assert.deepEqual(groups(ID_RE.exec(line)), w.id, `ID_RE ${JSON.stringify(line)}`);
+      let got: string | null = null;
+      try {
+        checkLen(line, "7");
+      } catch (e) {
+        if (!(e instanceof LedgerError)) throw e;
+        got = e.message;
+      }
+      assert.equal(got, w.len, `check_len ${JSON.stringify(line)}`);
+    });
+    assert.ok(want.some((w) => w.item) && want.some((w) => w.id) && want.some((w) => w.len), "the generator reaches match and refusal");
+  });
+});
+
+describe("ledger files that are no valid text (bytes written to both trees): the OSError / UnicodeDecodeError branch of main", () => {
+  const BYTES: [string, Buffer][] = [
+    ["a lone 0xff", Buffer.from([0xff])],
+    ["a good item then a bad byte", Buffer.concat([Buffer.from("- [ ] 1. a\n"), Buffer.from([0xe2, 0x82]), Buffer.from("\n- [ ] V. v\n")])],
+    ["a truncated 4-byte sequence at the end", Buffer.concat([Buffer.from("- [ ] 1. a\n"), Buffer.from([0xf0, 0x9f, 0x98])])],
+    ["an overlong encoding", Buffer.from([0xc0, 0x80])],
+    ["an encoded surrogate", Buffer.from([0xed, 0xa0, 0x80])],
+    ["a BOM then a bad byte", Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from([0x80])])],
+    ["a long file with the bad byte late", Buffer.concat([Buffer.from("- [ ] 1. a\n".repeat(2000)), Buffer.from([0xff])])],
+  ];
+  for (const [name, bytes] of BYTES) {
+    for (const cmd of [["status"], ["note", "1", "x"]]) {
+      test(`${name}: ${cmd[0]}`, async (t) => {
+        const py = await needPython(t);
+        if (!py) return;
+        const mk = (): string => {
+          const d = fs.realpathSync.native(mkTestTmp("ledger-bytes-"));
+          fs.writeFileSync(path.join(d, "LEDGER-x.md"), bytes);
+          return d;
+        };
+        const a = mk();
+        const b = mk();
+        try {
+          const r = spawnSync(py.executable, liveArgv(MAIN_FLAGS[0]!, { python: { script: SCRIPT }, main }, ["-f", "LEDGER-x.md", ...cmd]), { cwd: a, encoding: "utf8" });
+          const io: PortIo = { spawn: async () => { throw new Error("no spawn"); }, fs: createFileRoot(b, { cwd: b }), now: () => 0, stdin: "", env: {}, cwd: b, fetch: async () => { throw new Error("no fetch"); } };
+          const out = await main(["-f", "LEDGER-x.md", ...cmd], io);
+          assert.deepEqual({ exit: out.exit, stdout: out.stdout, stderr: out.stderr }, { exit: r.status, stdout: r.stdout, stderr: r.stderr });
+          assert.deepEqual(fs.readFileSync(path.join(b, "LEDGER-x.md")), bytes, "the file is untouched");
+          assert.deepEqual(fs.readdirSync(b), ["LEDGER-x.md"]);
+          assert.equal(out.exit, 1);
+        } finally {
+          rmTestTmp(a);
+          rmTestTmp(b);
+        }
+      });
+    }
+  }
+
+  const unreadable = process.platform === "win32" || (typeof process.getuid === "function" && process.getuid() === 0) ? "no unreadable file here (Windows or root)" : false;
+  test("a ledger the owner cannot read (mode 000): the same OSError line", { skip: unreadable }, async (t) => {
+    const py = await needPython(t);
+    if (!py) return;
+    const mk = (): string => {
+      const d = fs.realpathSync.native(mkTestTmp("ledger-bytes-"));
+      const f = path.join(d, "LEDGER-x.md");
+      fs.writeFileSync(f, SHORT_LEDGER);
+      fs.chmodSync(f, 0o000);
+      return d;
+    };
+    const a = mk();
+    const b = mk();
+    try {
+      const r = spawnSync(py.executable, liveArgv(MAIN_FLAGS[0]!, { python: { script: SCRIPT }, main }, ["-f", "LEDGER-x.md", "status"]), { cwd: a, encoding: "utf8" });
+      const io: PortIo = { spawn: async () => { throw new Error("no spawn"); }, fs: createFileRoot(b, { cwd: b }), now: () => 0, stdin: "", env: {}, cwd: b, fetch: async () => { throw new Error("no fetch"); } };
+      const out = await main(["-f", "LEDGER-x.md", "status"], io);
+      assert.deepEqual({ exit: out.exit, stdout: out.stdout, stderr: out.stderr }, { exit: r.status, stdout: r.stdout, stderr: r.stderr });
+      assert.equal(out.exit, 1);
+    } finally {
+      for (const d of [a, b]) {
+        fs.chmodSync(path.join(d, "LEDGER-x.md"), 0o600);
+        rmTestTmp(d);
+      }
+    }
+  });
+});
+const SHORT_LEDGER = "- [ ] 1. a\n- [ ] V. v\n";
+
+describe("save failure path (ledger.py lines 134-139: os.replace fails): Python with a failing os.replace vs the TS twin with a failing rename", () => {
+  const SNIP = [
+    "import os, sys, errno, json",
+    "sys.path.insert(0, sys.argv[1])",
+    "import ledger",
+    "def bad(a, b):",
+    "    raise OSError(errno.EPERM, os.strerror(errno.EPERM), a, None, b)",
+    "os.replace = bad",
+    "rc = ledger.main(['-f', 'LEDGER-x.md', 'note', '1', 'x'])",
+    "sys.stdout.write('LEFT ' + json.dumps(sorted(os.listdir('.'))) + ' rc=' + str(rc) + chr(10))",
+  ].join("\n");
+  test("same exit, same OSError line (temp path aside), temp file removed, ledger unchanged", async (t) => {
+    const py = await needPython(t);
+    if (!py) return;
+    const mk = (): string => {
+      const d = fs.realpathSync.native(mkTestTmp("ledger-fail-"));
+      fs.writeFileSync(path.join(d, "LEDGER-x.md"), SHORT_LEDGER);
+      return d;
+    };
+    const a = mk();
+    const b = mk();
+    try {
+      const r = spawnSync(py.executable, ["-X", "utf8", "-I", "-c", SNIP, SCRIPTS_DIR], { cwd: a, encoding: "utf8" });
+      assert.equal(r.status, 0, r.stderr);
+      const norm = (text: string, dir: string): string => text.split(dir).join("<dir>").replace(/\.ledger-[a-z0-9_]{8}\.tmp/g, "<tmp>");
+      const real = createFileRoot(b, { cwd: b });
+      const root = { ...real, rename: () => { throw Object.assign(new Error("EPERM"), { code: "EPERM" }); } };
+      const io: PortIo = { spawn: async () => { throw new Error("no spawn"); }, fs: root, now: () => 0, stdin: "", env: {}, cwd: b, fetch: async () => { throw new Error("no fetch"); } };
+      const out = await main(["-f", "LEDGER-x.md", "note", "1", "x"], io);
+      assert.equal(out.exit, 1);
+      assert.equal(norm(out.stderr, b), norm(r.stderr, a));
+      assert.match(r.stdout, /LEFT \["LEDGER-x.md"\] rc=1/);
+      assert.deepEqual(fs.readdirSync(b), ["LEDGER-x.md"]);
+      assert.equal(fs.readFileSync(path.join(b, "LEDGER-x.md"), "utf8"), SHORT_LEDGER);
+    } finally {
+      rmTestTmp(a);
+      rmTestTmp(b);
     }
   });
 });
