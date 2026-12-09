@@ -8,6 +8,9 @@ import type { Limits, Reply, ShareDeps, ShareServer } from "../shareserver.ts";
 import { shareStateDir } from "../sharecert.ts";
 import { mkTestTmp, rmTestTmp } from "./_tmpbase.ts";
 
+// A shell file as the server serves it: read from disk with CRLF/CR turned into LF (a Windows checkout may hold CRLF), the same rule as shareserver.ts.
+export const readShellFile = (file: string): string => fs.readFileSync(file, "utf8").replace(/\r\n?/g, "\n");
+
 export const PLAN_HTML = "<!doctype html><html><body><h1>Plan</h1><ul><li>one</li><li>two</li></ul></body></html>";
 
 export interface Clock {

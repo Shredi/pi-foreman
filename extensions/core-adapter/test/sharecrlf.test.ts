@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
-import { mkRig } from "./_shareharness.ts";
+import { mkRig, readShellFile } from "./_shareharness.ts";
 import { mkTestTmp, rmTestTmp } from "./_tmpbase.ts";
 
 const pkg = path.join(import.meta.dirname, "..");
@@ -45,7 +45,7 @@ test("the shell files are served without CR when the share-app files come from a
       const r = await rig.pub("GET", `/s/${shareId}/${n}`);
       assert.equal(r.status, 200, n);
       assert.equal(r.body.includes("\r"), false, `${n}: no CR`);
-      assert.equal(r.body, fs.readFileSync(path.join(pkg, "share-app", n), "utf8"), n);
+      assert.equal(r.body, readShellFile(path.join(pkg, "share-app", n)), n);
     }
   } finally {
     rig.close();

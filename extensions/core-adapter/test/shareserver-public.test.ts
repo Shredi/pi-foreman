@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { DEFAULT_LIMITS, cleanName } from "../shareserver.ts";
-import { mkRig, pagesJson, PLAN_HTML } from "./_shareharness.ts";
+import { mkRig, pagesJson, PLAN_HTML, readShellFile } from "./_shareharness.ts";
 import type { Rig } from "./_shareharness.ts";
 
 let rig: Rig;
@@ -370,7 +370,7 @@ test("the shell page and /cert.pem are public; the shell carries the D14 headers
     { ...r.headers, "Content-Length": undefined },
     { "Content-Security-Policy": SHELL_CSP, "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store", "Content-Type": "text/html; charset=utf-8", "Content-Length": undefined },
   );
-  assert.equal(r.body, fs.readFileSync(path.join(import.meta.dirname, "..", "share-app", "index.html"), "utf8"));
+  assert.equal(r.body, readShellFile(path.join(import.meta.dirname, "..", "share-app", "index.html")));
   assert.equal((await rig.pub("GET", `/s/${id}/other.js`)).status, 404);
   assert.equal((await rig.pub("GET", `/s/${id}/../index.html`)).status, 404);
   assert.equal((await rig.pub("POST", `/s/${id}/`)).status, 404);

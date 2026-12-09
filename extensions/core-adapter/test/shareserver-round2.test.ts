@@ -8,7 +8,7 @@ import * as net from "node:net";
 import * as path from "node:path";
 import { plainHost, shareControl, SHELL_CSP } from "../shareserver.ts";
 import type { ShareServerRecord } from "../shareserver.ts";
-import { mkRig, mkShow } from "./_shareharness.ts";
+import { mkRig, mkShow, readShellFile } from "./_shareharness.ts";
 import type { Rig } from "./_shareharness.ts";
 
 let rig: Rig | undefined;
@@ -155,7 +155,7 @@ test("the shell serves app.js and app.css with the D14 headers", async () => {
     assert.equal(r.headers["Referrer-Policy"], "no-referrer");
     assert.equal(r.headers["X-Content-Type-Options"], "nosniff");
     assert.equal(r.headers["Cache-Control"], "no-store");
-    assert.equal(r.body, fs.readFileSync(path.join(dir, name), "utf8"));
+    assert.equal(r.body, readShellFile(path.join(dir, name)));
   }
   assert.equal((await rig.pub("GET", `/s/${o.shareId}/app.js.map`)).status, 404);
 });
