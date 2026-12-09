@@ -11,7 +11,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const SCRIPT = path.join(ROOT, "scripts", "foreman_test_run.mjs");
-const { treeKey } = await import(pathToFileURL(SCRIPT).href);
+const { treeKey, runIdentity } = await import(pathToFileURL(SCRIPT).href);
 
 const dirs = [];
 function tmp() {
@@ -46,7 +46,8 @@ const hashOf = (code) => createHash("sha256").update(JSON.stringify([process.exe
 const ago = (ms) => new Date(Date.now() - ms).toISOString();
 
 /** A recorded passing run `src1` of CODE in the repo; `extra` overrides fields. */
-const source = (code = CODE, extra = {}) => ({ id: "src1", mode: "suite", kind: "exec", detached: false, command: "x", commandHash: hashOf(code), cwd: repo, treeStart: TREE, tree: TREE, enqueued: ago(5000), acquired: ago(4000), ended: ago(3000), exit: 0, ...extra });
+const ident = (cwd = repo, extra) => runIdentity(cwd, env("unused", extra));
+const source = (code = CODE, extra = {}) => ({ id: "src1", mode: "suite", kind: "exec", detached: false, command: "x", commandHash: hashOf(code), cwd: repo, ...ident(), treeStart: TREE, tree: TREE, enqueued: ago(5000), acquired: ago(4000), ended: ago(3000), exit: 0, ...extra });
 function seed(dir, lines, file = "history.jsonl") {
   fs.mkdirSync(histDir(dir), { recursive: true });
   fs.writeFileSync(path.join(histDir(dir), file), `${lines.map((l) => JSON.stringify(l)).join("\n")}\n`);
@@ -176,9 +177,9 @@ test("reuse: FOREMAN_TEST_REUSE_HOURS widens the window", () => {
   reused(wrap(dir, execArgs(CODE), { FOREMAN_TEST_REUSE_HOURS: "48" }));
 });
 
-test("reuse miss: another cwd", () => {
+test("reuse miss: another cwd of another repository", () => {
   const dir = tmp();
-  seed(dir, [source(CODE, { cwd: tmp() })]);
+  seed(dir, [source(CODE, { cwd: tmp(), repo: path.join(tmp(), ".git") })]);
   ranOnly(wrap(dir, execArgs(CODE)));
 });
 
@@ -256,4 +257,243 @@ test("history: --history counts reuse lines in a separate reused figure and keep
   assert.match(r.stdout, /^suite exec: reused 2$/m);
   seed(dir, [source(CODE, { id: "a" })]);
   assert.doesNotMatch(wrap(dir, ["--history"]).stdout, /reused/);
+});
+
+// ---- cross-worktree reuse and the setup key ----
+
+/** A linked worktree of `repo` at the same commit (a new folder each call). */
+function linked() {
+  const wt = path.join(tmp(), "wt");
+  const r = git("worktree", "add", "-q", "--detach", wt);
+  assert.equal(r.status, 0, r.stderr);
+  return fs.realpathSync(wt);
+}
+const done = (dir, id = "src1") => fs.writeFileSync(path.join(histDir(dir), `${id}.done.json`), JSON.stringify({ id, exit: 0, ended: ago(3000), waitedMs: 0, ranMs: 1000 }));
+
+test("history: a real run records repo, prefix and envKey", () => {
+  const dir = tmp();
+  ranOnly(wrap(dir, execArgs(CODE)));
+  const e = history(dir)[0];
+  const want = ident();
+  assert.ok(want.repo && want.envKey);
+  assert.equal(e.repo, want.repo);
+  assert.equal(e.prefix, "");
+  assert.match(e.envKey, /^[0-9a-f]{64}$/);
+  assert.equal(e.envKey, want.envKey);
+});
+
+test("reuse: a foreground start in a linked worktree is answered by a run in the main checkout", () => {
+  const dir = tmp();
+  ranOnly(wrap(dir, execArgs(CODE)));
+  const first = history(dir)[0];
+  const wt = linked();
+  assert.equal(treeKey(wt), TREE);
+  const r = wrap(dir, execArgs(CODE), undefined, wt);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, new RegExp(`reused run ${first.id} \\(passed, same code, ended `));
+  assert.doesNotMatch(r.stdout, /^ran$/m);
+  const line = history(dir).at(-1);
+  assert.equal(line.reusedFrom, first.id);
+  assert.equal(line.cwd, wt);
+  assert.equal(line.repo, first.repo);
+});
+
+test("reuse: a detached start in a linked worktree is answered by a recorded run with a done file", () => {
+  const dir = tmp();
+  seed(dir, [source()]);
+  done(dir);
+  const r = wrap(dir, execArgs(CODE), { FOREMAN_TEST_DETACH: "1" }, linked());
+  reused(r);
+  assert.match(r.stdout, /--wait src1/);
+});
+
+test("reuse miss: a clone of the repository (another git common dir)", () => {
+  const dir = tmp();
+  seed(dir, [source()]);
+  const clone = path.join(tmp(), "clone");
+  assert.equal(spawnSync("git", ["clone", "-q", repo, clone], { encoding: "utf8" }).status, 0);
+  assert.equal(treeKey(clone), TREE);
+  ranOnly(wrap(dir, execArgs(CODE), undefined, clone));
+});
+
+test("reuse miss: another prefix (a subfolder of the same checkout)", () => {
+  const dir = tmp();
+  seed(dir, [source()]);
+  fs.mkdirSync(path.join(repo, "sub"), { recursive: true });
+  try {
+    assert.equal(ident(path.join(repo, "sub")).prefix, "sub/");
+    ranOnly(wrap(dir, execArgs(CODE), undefined, path.join(repo, "sub")));
+  } finally {
+    fs.rmSync(path.join(repo, "sub"), { recursive: true, force: true });
+  }
+});
+
+test("reuse miss: a changed NODE_OPTIONS", () => {
+  const dir = tmp();
+  seed(dir, [source()]);
+  ranOnly(wrap(dir, execArgs(CODE), { NODE_OPTIONS: "--no-warnings" }));
+});
+
+test("reuse: the same NODE_OPTIONS in source and start still hits", () => {
+  const dir = tmp();
+  seed(dir, [source(CODE, ident(repo, { NODE_OPTIONS: "--no-warnings" }))]);
+  reused(wrap(dir, execArgs(CODE), { NODE_OPTIONS: "--no-warnings" }));
+});
+
+test("reuse miss: a changed or absent node_modules/.package-lock.json", () => {
+  const dir = tmp();
+  const nm = path.join(repo, "node_modules");
+  const lock = path.join(nm, ".package-lock.json");
+  fs.mkdirSync(nm, { recursive: true });
+  fs.appendFileSync(path.join(repo, ".git", "info", "exclude"), "node_modules/\n"); // ignored, as in a real checkout: the tree key stays the same
+  try {
+    fs.writeFileSync(lock, '{"a":1}\n');
+    seed(dir, [source()]);
+    reused(wrap(dir, execArgs(CODE)));
+    fs.writeFileSync(lock, '{"a":2}\n');
+    ranOnly(wrap(dir, execArgs(CODE)));
+    seed(dir, [source()]);
+    fs.rmSync(lock);
+    ranOnly(wrap(dir, execArgs(CODE)));
+  } finally {
+    fs.rmSync(nm, { recursive: true, force: true });
+  }
+});
+
+test("reuse miss: an entry without envKey", () => {
+  const dir = tmp();
+  const { envKey, ...rest } = source();
+  seed(dir, [rest]);
+  ranOnly(wrap(dir, execArgs(CODE)));
+});
+
+test("reuse miss: an entry without repo", () => {
+  const dir = tmp();
+  const { repo: _repo, ...rest } = source();
+  seed(dir, [rest]);
+  ranOnly(wrap(dir, execArgs(CODE)));
+});
+
+// ---- tree key: what the suite can read must be in it (review fix, ledger item 8) ----
+
+const { findReusable } = await import(pathToFileURL(SCRIPT).href);
+const gitIn = (cwd, ...a) => {
+  const r = spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "-c", "protocol.file.allow=always", ...a], { cwd, encoding: "utf8" });
+  assert.equal(r.status, 0, `git ${a.join(" ")}: ${r.stderr}`);
+  return r.stdout;
+};
+/** A repo `a` with tracked lib.js and sub/test.js, one commit. */
+function keyRepo() {
+  const top = path.join(tmp(), "a");
+  fs.mkdirSync(path.join(top, "sub"), { recursive: true });
+  gitIn(path.dirname(top), "init", "-q", "-b", "main", top);
+  fs.writeFileSync(path.join(top, "lib.js"), "export const v = 1;\n");
+  fs.writeFileSync(path.join(top, "sub", "test.js"), "import '../lib.js';\n");
+  gitIn(top, "add", "-A");
+  gitIn(top, "commit", "-q", "-m", "one");
+  return top;
+}
+function keyLinked(top) {
+  const wt = path.join(tmp(), "b");
+  gitIn(top, "worktree", "add", "-q", "--detach", wt);
+  return fs.realpathSync(wt);
+}
+function keyWithSubmodule() {
+  const depSrc = path.join(tmp(), "dep-src");
+  fs.mkdirSync(depSrc);
+  gitIn(depSrc, "init", "-q", "-b", "main");
+  fs.writeFileSync(path.join(depSrc, "dep.js"), "export const d = 1;\n");
+  gitIn(depSrc, "add", "-A");
+  gitIn(depSrc, "commit", "-q", "-m", "dep");
+  const a = keyRepo();
+  gitIn(a, "submodule", "add", "-q", depSrc, "dep");
+  gitIn(a, "commit", "-q", "-m", "add dep");
+  return a;
+}
+const KH = "c".repeat(64);
+/** Whether a pass recorded with the keys of `src` is reused for a start in `cwd`. */
+function reusesAcross(src, cwd) {
+  const dir = tmp();
+  const entry = { id: "k1", mode: "suite", kind: "exec", detached: false, command: "x", commandHash: KH, cwd: src, ...runIdentity(src), treeStart: treeKey(src), tree: treeKey(src), enqueued: ago(3000), acquired: ago(2000), ended: ago(1000), exit: 0 };
+  fs.writeFileSync(path.join(dir, "history.jsonl"), `${JSON.stringify(entry)}\n`);
+  return findReusable(dir, { commandHash: KH, ...runIdentity(cwd), mode: "suite", kind: "exec", tree: treeKey(cwd) })?.id === "k1";
+}
+
+test("tree key control: an unchanged checkout and an unchanged linked worktree reuse", () => {
+  const a = keyRepo();
+  assert.match(treeKey(a), /^[0-9a-f]{40}$/);
+  assert.equal(treeKey(a), treeKey(a));
+  assert.equal(reusesAcross(path.join(a, "sub"), path.join(a, "sub")), true);
+  assert.equal(reusesAcross(a, keyLinked(a)), true);
+});
+
+test("tree key: an untracked file at the top counts when the cwd is a subfolder", () => {
+  const a = keyRepo();
+  const sub = path.join(a, "sub");
+  const before = treeKey(sub);
+  assert.ok(before);
+  fs.writeFileSync(path.join(a, "helper.js"), "throw new Error('x');\n");
+  assert.notEqual(treeKey(sub), before);
+  const b = keyLinked(a);
+  fs.writeFileSync(path.join(b, "conftest.py"), "raise SystemExit(1)\n");
+  assert.equal(reusesAcross(path.join(a, "sub"), path.join(b, "sub")), false);
+});
+
+test("tree key: untracked content counts, not only size and mtime", () => {
+  const a = keyRepo();
+  const b = keyLinked(a);
+  const when = new Date(Date.now() - 60_000);
+  for (const [d, text] of [[a, "export const ok = 1;\n"], [b, "export const ok = 0;\n"]]) {
+    fs.writeFileSync(path.join(d, "local.js"), text);
+    fs.utimesSync(path.join(d, "local.js"), when, when);
+  }
+  assert.notEqual(treeKey(a), treeKey(b));
+  assert.equal(reusesAcross(a, b), false);
+});
+
+test("tree key: a submodule that is not checked out differs from one that is", () => {
+  const a = keyWithSubmodule();
+  const b = keyLinked(a);
+  assert.ok(!fs.existsSync(path.join(b, "dep", "dep.js")));
+  assert.equal(reusesAcross(a, b), false);
+});
+
+test("tree key: a second edit inside an already dirty submodule changes the key", () => {
+  const a = keyWithSubmodule();
+  fs.writeFileSync(path.join(a, "dep", "dep.js"), "export const d = 2;\n");
+  const first = treeKey(a);
+  assert.ok(first);
+  fs.writeFileSync(path.join(a, "dep", "dep.js"), "throw new Error('longer text');\n");
+  assert.notEqual(treeKey(a), first);
+});
+
+test("tree key: an untracked file inside a submodule changes the key", () => {
+  const a = keyWithSubmodule();
+  const first = treeKey(a);
+  assert.ok(first);
+  fs.writeFileSync(path.join(a, "dep", "extra.js"), "1;\n");
+  const second = treeKey(a);
+  assert.notEqual(second, first);
+  fs.writeFileSync(path.join(a, "dep", "extra.js"), "2;\n");
+  assert.notEqual(treeKey(a), second);
+});
+
+test("tree key: a moved submodule commit changes the key", () => {
+  const a = keyWithSubmodule();
+  const first = treeKey(a);
+  fs.writeFileSync(path.join(a, "dep", "dep.js"), "export const d = 5;\n");
+  gitIn(path.join(a, "dep"), "commit", "-q", "-am", "next");
+  assert.notEqual(treeKey(a), first);
+});
+
+test("tree key: an assume-unchanged or skip-worktree file gives an empty key", () => {
+  for (const flag of ["--assume-unchanged", "--skip-worktree"]) {
+    const a = keyRepo();
+    const b = keyLinked(a);
+    assert.ok(treeKey(b));
+    gitIn(b, "update-index", flag, "lib.js");
+    fs.writeFileSync(path.join(b, "lib.js"), "throw new Error('x');\n");
+    assert.equal(treeKey(b), "", flag);
+    assert.equal(reusesAcross(a, b), false, flag);
+  }
 });
