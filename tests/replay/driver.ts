@@ -15,7 +15,7 @@
 //   FOREMAN_REPLAY_KEEP=1  keep temp roots for inspection
 //
 // Python -> TypeScript names (keyword arguments became options objects; every method that waits on a process is async, timeouts stay in seconds):
-//   npm_root_global -> npmRootGlobal        pi_cli_candidates -> piCliCandidates   resolve_pi_cli -> resolvePiCli    pi_cli -> piCli
+//   npm_root_global -> npmRootGlobal        pi_cli_candidates(npm_root=None) -> piCliCandidates(environ, npmRoot: null or undefined = default lookup)   resolve_pi_cli -> resolvePiCli    pi_cli -> piCli
 //   bundled_check -> bundledCheck           deep_merge -> deepMerge                provider_map -> providerMap
 //   scenario_tmp_base -> scenarioTmpBase    stop_intercom_broker -> stopIntercomBroker
 //   Rig(name, script, providers=, config=, settings=, unmapped=, project_config=, l2_providers=, intercom=)
@@ -68,7 +68,7 @@ function pyJson(v: unknown): string {
   if (typeof v === "object") {
     return `{${Object.entries(v).filter(([, x]) => x !== undefined).map(([k, x]) => `${pyJson(k)}: ${pyJson(x)}`).join(", ")}}`;
   }
-  return String(v);
+  return String(v as number | boolean | bigint);
 }
 
 /** repr() of a Python str: single quotes unless the text holds a single quote and no double quote. */
@@ -84,9 +84,15 @@ function pyRepr(v: unknown): string {
   if (v === true) return "True";
   if (v === false) return "False";
   if (typeof v === "string") return pyStr(v);
+  if (typeof v === "number" || typeof v === "boolean" || typeof v === "bigint") return String(v);
   if (Array.isArray(v)) return `[${v.map(pyRepr).join(", ")}]`;
   if (typeof v === "object") return `{${Object.entries(v).map(([k, x]) => `${pyStr(k)}: ${pyRepr(x)}`).join(", ")}}`;
-  return String(v);
+  return String(v as string); // symbols and functions never come from JSON
+}
+
+/** str() of a JSON-like value as Python's `%s` prints it: a string as is, anything else as its repr. */
+export function pyText(v: unknown): string {
+  return typeof v === "string" ? v : pyRepr(v);
 }
 
 const isObject = (v: unknown): v is Rec => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -140,11 +146,11 @@ function piPin(): [string, string] {
 }
 
 /** Pi CLI paths to try, in order. FOREMAN_PI_CLI, when set, is the only candidate. Otherwise the global npm install, then Pi's managed
- * install (the user's ~/.pi/agent; the rig's temp agent dir has none). `npmRoot` may be a function (called lazily); a failing npm lookup
+ * install (the user's ~/.pi/agent; the rig's temp agent dir has none). `npmRoot` may be a function (called lazily); null or undefined means the default `npm root -g` lookup; a failing npm lookup
  * just drops that candidate. */
 export function piCliCandidates(
   environ: Record<string, string | undefined> = process.env,
-  npmRoot: string | null | (() => string) = npmRootGlobal,
+  npmRoot?: string | null | (() => string),
   home: string = os.homedir(),
 ): string[] {
   const explicit = environ.FOREMAN_PI_CLI;
@@ -152,7 +158,8 @@ export function piCliCandidates(
   const out: string[] = [];
   let root: string | null;
   try {
-    root = typeof npmRoot === "function" ? npmRoot() : npmRoot;
+    const lookup = npmRoot ?? npmRootGlobal; // null or undefined: the default npm lookup, like Python's npm_root=None
+    root = typeof lookup === "function" ? lookup() : lookup;
   } catch {
     root = null;
   }
@@ -255,6 +262,8 @@ export function stopIntercomBroker(agent: string): void {
   } catch {
     return;
   }
+  // driver.py has the same gap (a pid of 0 or a negative one would signal a process group); step 30 deletes it, so it is not edited here.
+  if (!Number.isSafeInteger(pid) || pid <= 0) return;
   try {
     process.kill(pid, "SIGTERM");
   } catch {
@@ -301,7 +310,7 @@ export class Rig {
     try {
       this.setup(script, opts);
     } catch (err) {
-      this.removeRoot(); // same pf-replay- prefix and tmp-root check; the caller's cleanup is not registered yet
+      this.cleanup(); // like Python's self.close(): honours FOREMAN_REPLAY_KEEP; the caller's cleanup is not registered yet
       throw err;
     }
   }
@@ -494,6 +503,11 @@ export class Rig {
 
   async close(): Promise<void> {
     for (const p of this.procs) await p.close();
+    this.cleanup();
+  }
+
+  /** The synchronous end of close(): stop the broker, then keep the root (FOREMAN_REPLAY_KEEP=1) or remove it. */
+  private cleanup(): void {
     stopIntercomBroker(this.agent);
     if (process.env.FOREMAN_REPLAY_KEEP === "1") {
       process.stderr.write(`replay: kept ${this.root}\n`);
@@ -677,7 +691,7 @@ export class PiRpc {
       out.push(rec);
       this.answer(rec, answers);
       if (rec.type === "response" && rec.id === rid) {
-        if (!rec.success) throw new Error(`prompt rejected: ${pyRepr(rec.error ?? null)}`);
+        if (!rec.success) throw new Error(`prompt rejected: ${pyText(rec.error ?? null)}`);
         if ((rec.data || {}).disposition === "handled") {
           // A command ran instead of a model turn: collect its notifications briefly.
           handled = true;
@@ -696,7 +710,7 @@ export class PiRpc {
     while (true) {
       const rec = await this.next(deadline);
       if (rec.type === "response" && rec.id === rid) {
-        if (!rec.success) throw new Error(`${record.type} failed: ${pyRepr(rec.error ?? null)}`);
+        if (!rec.success) throw new Error(`${record.type} failed: ${pyText(rec.error ?? null)}`);
         return rec.data || {};
       }
     }

@@ -6,7 +6,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { after, before, describe, test } from "node:test";
-import { PROVIDER_A, PiRpc, Rig, bundledCheck, normaliseWake, piCli, piCliCandidates, shape, toolResults } from "./driver.ts";
+import { PROVIDER_A, PiRpc, Rig, bundledCheck, normaliseWake, piCli, piCliCandidates, pyText, shape, toolResults } from "./driver.ts";
 
 function unavailable(): string | null {
   piCli(); // throws: no Pi CLI fails the run loudly instead of skipping every scenario
@@ -22,6 +22,22 @@ const REASON = unavailable();
 if (REASON && process.env.FOREMAN_REPLAY_REQUIRED === "1") throw new Error(`replay prerequisites missing: ${REASON}`);
 
 describe("driver helpers", () => {
+  test("pyText prints a string as Python's %s does and anything else as its repr", () => {
+    assert.equal(pyText("msg"), "msg");
+    assert.equal(pyText(null), "None");
+    assert.equal(pyText({ a: "x", b: [true, 1] }), "{'a': 'x', 'b': [True, 1]}");
+  });
+
+  test("Pi CLI candidates: a null npmRoot means the default lookup, as undefined does", () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "pf-ts-driver-"));
+    try {
+      const env = { PATH: process.env.PATH };
+      assert.deepEqual(piCliCandidates(env, null, home), piCliCandidates(env, undefined, home));
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   test("Pi CLI candidates: FOREMAN_PI_CLI alone, else the global npm root, then the managed install", () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "pf-ts-driver-"));
     try {
@@ -72,7 +88,7 @@ describe("driver end to end", { skip: REASON ? `replay prerequisites missing: ${
   });
 
   after(async () => {
-    await rig.close();
+    await rig?.close();
   });
 
   test("a prompt runs the scripted tool call and settles; the trace records the run", async () => {
