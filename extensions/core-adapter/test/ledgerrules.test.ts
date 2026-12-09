@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import * as path from "node:path";
 import { describe, test } from "node:test";
-import { ITEM_RE } from "../ledgercore.ts";
+import { ITEM_RE, randomName } from "../ledgercore.ts";
 import {
   fenceMask,
   gettempdir,
@@ -166,7 +166,6 @@ describe("agreement with the Python functions", () => {
   });
 });
 
-import { randomName } from "../ledgercore.ts";
 test("randomName: 8 characters, only [a-z0-9_]", () => {
   for (let i = 0; i < 200; i++) assert.match(randomName(), /^[a-z0-9_]{8}$/);
 });

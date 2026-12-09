@@ -1075,7 +1075,13 @@ describe("known parity exception: argparse invalid-choice quoting", () => {
   // form. With an older host Python the stderr text alone may differ; the exit code (2) and everything else must stay equal.
   const OLD_PLAIN = "(choose from status, mark, defer, add, note)";
   const NEW_QUOTED = "(choose from 'status', 'mark', 'defer', 'add', 'note')";
-  const older = (text: string): string => text.replace(/, maybe you meant (?:'[^\n']*'|"[^\n"]*")\?/, "").replace(OLD_PLAIN, NEW_QUOTED);
+  const HINT = /, maybe you meant (?:'[^\n']*'|"[^\n"]*")\?/;
+  /** The port's text reduced to the form the host prints: a host that prints the hint gets the port's text unchanged (exact compare); only a host without the hint loses it, and only a plain-list host loses the quotes. */
+  const asHost = (ts: string, host: string): string => {
+    if (HINT.test(host)) return ts;
+    const noHint = ts.replace(HINT, "");
+    return host.includes(OLD_PLAIN) ? noHint.replace(NEW_QUOTED, OLD_PLAIN) : noHint;
+  };
   const WORDS = ["zap", "sta", "", "ünï😀", "stats", "ma", "mar", "marks", "defe", "nott", "ad", "adds", "x", "STATUS", "it's", 'a"b', "statuss mark", "n", "no", "st"];
   for (const w of WORDS) {
     test(`subcommand ${JSON.stringify(w)}`, async (t) => {
@@ -1088,11 +1094,33 @@ describe("known parity exception: argparse invalid-choice quoting", () => {
         // the Python on this host prints an older form: only stderr may differ, and only in the invalid-choice line
         assert.deepEqual(r.comparison.diffs.map((d) => d.kind), ["stderr"], JSON.stringify(r.comparison.diffs));
         assert.match(r.python.stderr, /invalid choice: .* \(choose from (status, mark, defer, add, note|'status', 'mark', 'defer', 'add', 'note')\)/);
-        assert.equal(older(r.ts.stderr), older(r.python.stderr));
+        assert.equal(asHost(r.ts.stderr, r.python.stderr), r.python.stderr);
         assert.match(r.ts.stderr, /\(choose from 'status', 'mark', 'defer', 'add', 'note'\)/);
       }
     });
   }
+  test("the port's own text, whatever the host Python prints: quoted choices, the hint only with a close match", async () => {
+    const d = fs.realpathSync.native(mkTestTmp("ledger-choice-"));
+    try {
+      const ctx = { fs: createFileRoot(d, { cwd: d }), env: {}, cwd: d };
+      const head = "usage: ledger [-h] [-f FILE] {status,mark,defer,add,note} ...\nledger: error: argument cmd: invalid choice: ";
+      const list = "(choose from 'status', 'mark', 'defer', 'add', 'note')\n";
+      const want: [string, string][] = [
+        ["sta", `'sta', maybe you meant 'status'? ${list}`],
+        ["ma", `'ma', maybe you meant 'mark'? ${list}`],
+        ["zap", `'zap' ${list}`],
+        ["", `'' ${list}`],
+        ["it's", `"it's" ${list}`],
+      ];
+      for (const [w, tail] of want) {
+        const r = runLedger([w], ctx);
+        assert.equal(r.exit, 2);
+        assert.equal(r.stderr.replace(/\r\n/g, "\n"), head + tail, JSON.stringify(w));
+      }
+    } finally {
+      rmTestTmp(d);
+    }
+  });
   test("the suggestion matches difflib.get_close_matches on 3000 seeded words", async (t) => {
     const py = await needPython(t);
     if (!py) return;
