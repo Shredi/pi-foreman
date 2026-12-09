@@ -71,9 +71,13 @@ export function tempdirCandidates(env: Record<string, string | undefined>, cwd: 
     if (v) list.push(v);
   }
   if (platform === "win32") {
-    const home = env.USERPROFILE ?? env.HOME;
-    if (home) list.push(path.win32.join(home, "AppData", "Local", "Temp"));
-    if (env.SYSTEMROOT) list.push(path.win32.join(env.SYSTEMROOT, "Temp"));
+    // ntpath.expanduser("~\\AppData\\Local\\Temp"): USERPROFILE, else HOMEDRIVE + HOMEPATH (when HOMEPATH is set), else the text as written (HOME is not read)
+    let userhome: string | null = null;
+    if (env.USERPROFILE !== undefined) userhome = env.USERPROFILE;
+    else if (env.HOMEPATH !== undefined) userhome = path.win32.join(env.HOMEDRIVE ?? "", env.HOMEPATH);
+    list.push(userhome === null ? "~\\AppData\\Local\\Temp" : `${userhome}\\AppData\\Local\\Temp`);
+    // ntpath.expandvars("%SYSTEMROOT%\\Temp"): an unset variable stays as written
+    list.push(`${env.SYSTEMROOT ?? "%SYSTEMROOT%"}\\Temp`);
     list.push("c:\\temp", "c:\\tmp", "\\temp", "\\tmp");
   } else {
     list.push("/tmp", "/var/tmp", "/usr/tmp");

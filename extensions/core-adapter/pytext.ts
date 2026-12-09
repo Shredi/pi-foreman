@@ -61,6 +61,57 @@ export function digitValue(ch: string): number {
   return back % 10;
 }
 
+/**
+ * `int(s)` for text: surrounding whitespace (Python's set), an optional sign, decimal digits of any script with single underscores between digits; null where
+ * Python raises ValueError (also over the 4300-digit limit).
+ */
+export function pyIntParse(s: string): bigint | null {
+  const m = /^([+-]?)(\p{Nd}+(?:_\p{Nd}+)*)$/u.exec(pyStrip(s));
+  if (!m) return null;
+  const digits = Array.from(m[2]!.replace(/_/g, ""))
+    .map((c) => String(digitValue(c)))
+    .join("");
+  if (digits.length > INT_MAX_STR_DIGITS) return null;
+  const v = BigInt(digits);
+  return m[1] === "-" ? -v : v;
+}
+
+/** `str(n)` of a big int: CPython refuses more than 4300 digits (ValueError, which no handler of ledger.py catches). */
+export function pyStrInt(n: bigint): string {
+  const s = n.toString();
+  if (s.replace("-", "").length > INT_MAX_STR_DIGITS) {
+    throw new PyUncaught("ValueError", `Exceeds the limit (${INT_MAX_STR_DIGITS} digits) for integer string conversion; use sys.set_int_max_str_digits() to increase the limit`);
+  }
+  return s;
+}
+
+/**
+ * `json.load` of a text: JSON.parse, with Python's differences made equal. Python accepts `NaN`, `Infinity` and `-Infinity` (JSON.parse does not) and refuses an
+ * integer (no fraction, no exponent) of more than 4300 digits with ValueError (JSON.parse takes it). Everything else (duplicate keys: the last wins; big
+ * floats; control characters; BOM) already agrees. Throws where Python raises ValueError; a valid document nested 9999 containers deep (CPython 3.13's C
+ * recursion limit, measured) is Python's uncaught RecursionError (PyUncaught). Known edge: a syntax error after the 9999th level is reported as the crash.
+ */
+export function pyJsonLoads(text: string): unknown {
+  const fixed = text.replace(/"(?:[^"\\]|\\[\s\S])*"|(?<!-)-?Infinity|(?<!-)NaN|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][-+]?\d+)?/g, (tok) => {
+    if (tok.startsWith('"')) return tok;
+    if (/^-?(?:Infinity|NaN)$/.test(tok)) return "null";
+    if (/^-?\d+$/.test(tok) && tok.replace("-", "").length > INT_MAX_STR_DIGITS) throw new SyntaxError("Exceeds the limit for integer string conversion");
+    return tok;
+  });
+  const doc: unknown = JSON.parse(fixed);
+  let depth = 0;
+  for (let i = 0; i < fixed.length; i++) {
+    const c = fixed[i]!;
+    if (c === '"') {
+      i++;
+      while (fixed[i] !== '"') i += fixed[i] === "\\" ? 2 : 1;
+    } else if (c === "[" || c === "{") {
+      if (++depth >= 9999) throw new PyUncaught("RecursionError", `maximum recursion depth exceeded while decoding a JSON ${c === "[" ? "array" : "object"} from a unicode string`);
+    } else if (c === "]" || c === "}") depth--;
+  }
+  return doc;
+}
+
 /** A Python exception that no handler of the program catches: the program ends with exit 1 and the last traceback line. */
 export class PyUncaught extends Error {
   readonly type: string;

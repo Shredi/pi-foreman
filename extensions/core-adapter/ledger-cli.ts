@@ -99,11 +99,11 @@ export function runLedger(argv: string[], ctx: LedgerCtx, opts: LedgerOpts = {})
             exit = 1;
           } else if (e instanceof PyUncaught) {
             throw e;
-          } else if (e instanceof Error && !(e instanceof ArgExit)) {
-            // an io error without a Python name (a path outside the root): the OSError branch of the Python
+          } else if (e instanceof Error && e.message.startsWith("file access outside the sandbox: ")) {
+            // the file root refused a path outside its sandbox: the OSError branch of the Python (nothing was touched)
             err += `ledger: ${e.message}\n`;
             exit = 1;
-          } else throw e;
+          } else throw e; // any other JS error is a bug of the port: rethrown (PortMain rejects), never turned into a refusal
         }
       }
     }
@@ -131,6 +131,16 @@ export function resolveTarget(argv: string[], ctx: LedgerCtx): string | null {
     return resolve(str(ns, "file"), ctx);
   } catch {
     return null;
+  }
+}
+
+/** The subcommand argv selects (`status`, `mark`, ...), by the port's own parser; "other" when argparse would stop or refuse. For the shadow registry's `opOf`. */
+export function ledgerCommand(argv: string[]): string {
+  try {
+    const c = buildParser(80).parseArgs(argv).get("cmd");
+    return typeof c === "string" ? c : "other";
+  } catch {
+    return "other";
   }
 }
 

@@ -7,6 +7,7 @@ import * as path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { DiffKind, Difference, ExplainRule, ParityRecord, PortMain, VolatileField } from "./paritykit.ts";
 import { blobText } from "./paritykit.ts";
+import { ledgerCommand } from "./ledger-cli.ts";
 
 /** The package root (`extensions/core-adapter/..` twice up). */
 export const PACKAGE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -39,6 +40,8 @@ export const PORTS: Record<string, PortEntry> = {
       "extensions/core-adapter/pytext.ts",
     ],
     ops: ["status", "mark", "defer", "add", "note"],
+    // adapter runs start with `-f PATH`: the subcommand is found by the port's own argparse twin
+    opOf: (record) => ledgerCommand(record.argv),
   },
 };
 

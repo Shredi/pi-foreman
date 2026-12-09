@@ -1,7 +1,7 @@
 // The slice of Python's argparse (3.13) that core/scripts/ledger.py uses, ported statement by statement (step 02 of the ts move): option and positional
 // classification, abbreviations, `--`, `-fPATH` / `-f=PATH` / `--file=PATH`, nargs None / "?" / 0 / PARSER, sub-parsers, required checks, the usage, error and help
 // texts (help is wrapped to the terminal width, `COLUMNS` as `shutil.get_terminal_size` reads it) and exit code 2. Pure: no I/O. Temporary migration code.
-import { pyRepr } from "./pytext.ts";
+import { pyIntParse, pyRepr } from "./pytext.ts";
 
 export const SUPPRESS = "==SUPPRESS==";
 const UNRECOGNIZED = "_unrecognized_args";
@@ -558,12 +558,8 @@ class Formatter {
   }
 }
 
-/** `shutil.get_terminal_size().columns` without a terminal: `COLUMNS` when it is a positive integer, else 80. */
+/** `shutil.get_terminal_size().columns` without a terminal: `COLUMNS` when `int()` reads it as a positive integer, else 80. */
 export function terminalColumns(env: Record<string, string | undefined>): number {
-  const v = env.COLUMNS;
-  if (v !== undefined && /^[ \t]*[+-]?\d+[ \t]*$/.test(v)) {
-    const n = Number.parseInt(v, 10);
-    if (n > 0) return n;
-  }
-  return 80;
+  const n = env.COLUMNS === undefined ? null : pyIntParse(env.COLUMNS);
+  return n !== null && n > 0n ? Number(n > 2n ** 31n ? 2n ** 31n : n) : 80;
 }

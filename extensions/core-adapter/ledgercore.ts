@@ -6,7 +6,7 @@ import { randomBytes } from "node:crypto";
 import * as path from "node:path";
 import type { FileRoot } from "./paritykit.ts";
 import { fenceMask, gettempdir, isLiveLedgerName, ITEM_LINE_MAX, itemLineRefusal, openItemMatch, sessionMarkerPath } from "./ledgerrules.ts";
-import { decodeUtf8Strict, PY_SPACE_CLASS, pyIntOfDigits, pyLen, pyOSError, PyUncaught, pySplitlines, pyStrip } from "./pytext.ts";
+import { decodeUtf8Strict, PY_SPACE_CLASS, pyIntOfDigits, pyJsonLoads, pyLen, pyOSError, PyUncaught, pySplitlines, pyStrInt, pyStrip } from "./pytext.ts";
 
 const S = `[${PY_SPACE_CLASS}]`;
 const END = "(?=\\n?$)";
@@ -38,7 +38,13 @@ export function splitEol(line: string): [string, string] {
   return [body, line.slice(body.length)];
 }
 
-const abspath = (cwd: string, p: string): string => path.resolve(cwd, p);
+/** `os.path.abspath`: `path.resolve`, but a POSIX path that starts with exactly two slashes keeps them (posixpath.normpath), three or more collapse to one. */
+const abspath = (cwd: string, p: string): string => {
+  const r = path.resolve(cwd, p);
+  if (path.sep !== "/") return r;
+  const joined = p.startsWith("/") ? p : `${cwd}/${p}`;
+  return joined.startsWith("//") && !joined.startsWith("///") ? `/${r}` : r;
+};
 
 /** `os.path.isfile`: false for anything that is not an existing regular file (a directory has a listing; a missing path or one outside the root is no file). */
 function isFile(fs: FileRoot, p: string): boolean {
@@ -63,16 +69,24 @@ function randomName(): string {
   return s;
 }
 
-/** `usable` of `tempfile.gettempdir()`: a probe file can be created and removed in the directory. */
-function probeDir(fs: FileRoot, dir: string): boolean {
-  const probe = path.join(dir, `tmp${randomName()}`);
-  try {
-    fs.writeFile(probe, "blat");
-    fs.remove(probe);
-    return true;
-  } catch {
-    return false;
+/**
+ * `_get_default_tempdir`'s test of a candidate: up to 100 random names, each created exclusively (a name that exists is skipped, an existing file is never
+ * overwritten), written and removed; any other failure ends the directory. FileRoot has no O_EXCL create, so "exists, then write" stands for it (no race
+ * inside one port run). `names` is the name source (tests only).
+ */
+export function probeDir(fs: FileRoot, dir: string, names: () => string = randomName): boolean {
+  for (let seq = 0; seq < 100; seq++) {
+    const probe = path.join(dir, `tmp${names()}`);
+    try {
+      if (fs.exists(probe)) continue;
+      fs.writeFile(probe, "blat");
+      fs.remove(probe);
+      return true;
+    } catch {
+      return false;
+    }
   }
+  return false;
 }
 
 /** The ledger this session's hooks bound (marker key "ledger"), if it is still a live ledger file; else null. */
@@ -81,10 +95,11 @@ function sessionLedger(ctx: LedgerCtx): string | null {
   if (!marker) return null;
   let bound: unknown;
   try {
-    const doc: unknown = JSON.parse(decodeUtf8Strict(ctx.fs.readFile(marker)));
+    const doc: unknown = pyJsonLoads(decodeUtf8Strict(ctx.fs.readFile(marker)));
     if (typeof doc !== "object" || doc === null || Array.isArray(doc)) return null;
     bound = (doc as Record<string, unknown>).ledger;
-  } catch {
+  } catch (e) {
+    if (e instanceof PyUncaught) throw e; // json.load's RecursionError is no ValueError: the program ends
     return null;
   }
   if (typeof bound !== "string" || !bound) return null;
@@ -222,8 +237,10 @@ export class Ledger {
       if (!taken) break;
       tmp = path.join(dir, `.ledger-${randomName()}.tmp`);
     }
+    let made = false;
     try {
       writeTempLike(fs, this.path, tmp, this.lines.join(""));
+      made = true;
       renameWithRetry(() => fs.rename(tmp, this.path), this.opts);
     } catch (e) {
       try {
@@ -231,7 +248,8 @@ export class Ledger {
       } catch {
         // already gone
       }
-      throw pyOSError(e, [tmp, this.path]);
+      // creating the temp file (mkstemp) names only it; the rename names both
+      throw pyOSError(e, made ? [tmp, this.path] : [tmp]);
     }
   }
 }
@@ -315,7 +333,7 @@ export function cmdAdd(led: Ledger, a: Args): string {
     at = led.lines.length;
     indent = "";
   }
-  const line = `${indent}- [ ] ${newN}. ${a.text}`;
+  const line = `${indent}- [ ] ${pyStrInt(newN)}. ${a.text}`;
   checkLen(line, newN);
   if (at === led.lines.length) {
     if (led.lines.length > 0 && !splitEol(led.lines[led.lines.length - 1]!)[1]) {

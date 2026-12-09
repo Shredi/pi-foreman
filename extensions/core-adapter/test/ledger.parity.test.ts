@@ -10,7 +10,11 @@ import { main, resolveTarget } from "../ledger-cli.ts";
 import { decodeUtf8Strict } from "../pytext.ts";
 import { createFileRoot, liveArgv, needPython, runLive, type PortIo, type PortMain } from "./_parity.ts";
 import { genRegexLine, genRun } from "./_ledger-gen.ts";
-import { ID_RE, ITEM_RE, checkLen, LedgerError } from "../ledgercore.ts";
+import { ID_RE, ITEM_RE, checkLen, LedgerError, probeDir } from "../ledgercore.ts";
+import { runLedger } from "../ledger-cli.ts";
+import { PORTS, opOfRecord } from "../parity-ports.ts";
+import { tempdirCandidates } from "../ledgerrules.ts";
+import { emptyRecord } from "../paritykit.ts";
 import { mkTestTmp, rmTestTmp } from "./_tmpbase.ts";
 
 const SCRIPT = path.resolve(import.meta.dirname, "..", "..", "..", "core", "scripts", "ledger.py");
@@ -542,6 +546,221 @@ describe("save failure path (ledger.py lines 134-139: os.replace fails): Python 
     } finally {
       rmTestTmp(a);
       rmTestTmp(b);
+    }
+  });
+});
+
+// ---- revision round: the five differences the pre-PR review found, and the advice items ----
+
+/** Python and the TS twin on two equal trees (`setup(dir)`), with `argv(dir)` and `env(dir)`; stderr/stdout of both with the dir and the random temp name normalised. */
+async function sideBySide(
+  t: Parameters<typeof needPython>[0],
+  o: { setup: (dir: string) => void; argv: (dir: string) => string[]; env?: (dir: string) => Record<string, string>; cleanup?: (dir: string) => void },
+): Promise<{ py: { exit: number | null; stdout: string; stderr: string }; ts: { exit: number; stdout: string; stderr: string } } | null> {
+  const py = await needPython(t);
+  if (!py) return null;
+  const mk = (): string => {
+    const d = fs.realpathSync.native(mkTestTmp("ledger-rev-"));
+    o.setup(d);
+    return d;
+  };
+  const a = mk();
+  const b = mk();
+  const norm = (text: string, dir: string): string => text.split(dir).join("<dir>").replace(/\.ledger-[a-z0-9_]{8}\.tmp/g, "<tmp>");
+  try {
+    const r = spawnSync(py.executable, liveArgv(MAIN_FLAGS[0]!, { python: { script: SCRIPT }, main }, o.argv(a)), { cwd: a, encoding: "utf8", env: o.env?.(a) ?? {} });
+    const io: PortIo = { spawn: async () => { throw new Error("no spawn"); }, fs: createFileRoot(b, { cwd: b }), now: () => 0, stdin: "", env: o.env?.(b) ?? {}, cwd: b, fetch: async () => { throw new Error("no fetch"); } };
+    const out = await main(o.argv(b), io);
+    return { py: { exit: r.status, stdout: norm(r.stdout, a), stderr: norm(r.stderr, a) }, ts: { exit: out.exit, stdout: norm(out.stdout, b), stderr: norm(out.stderr, b) } };
+  } finally {
+    for (const d of [a, b]) {
+      o.cleanup?.(d);
+      rmTestTmp(d);
+    }
+  }
+}
+
+const rootOrWin = process.platform === "win32" || (typeof process.getuid === "function" && process.getuid() === 0) ? "no unwritable directory here (Windows or root)" : false;
+
+describe("revision 1: a ledger in a directory the owner cannot write", () => {
+  test("stderr names only the temp file, as mkstemp's error does", { skip: rootOrWin }, async (t) => {
+    const r = await sideBySide(t, {
+      setup: (d) => {
+        fs.writeFileSync(path.join(d, "LEDGER-x.md"), SHORT_LEDGER);
+        fs.chmodSync(d, 0o555);
+      },
+      argv: () => ["-f", "LEDGER-x.md", "note", "1", "x"],
+      cleanup: (d) => fs.chmodSync(d, 0o755),
+    });
+    if (!r) return;
+    assert.equal(r.py.exit, 1);
+    assert.match(r.py.stderr, /^ledger: \[Errno 13\] Permission denied: '<dir>\/<tmp>'\n$/);
+    assert.deepEqual(r.ts, r.py);
+  });
+});
+
+describe("revision 2: COLUMNS is read like Python's int()", () => {
+  const VALUES = ["3_0", "٣٠", "30\n", "\u00a030", " 3_0 ", "+30", "-30", "3__0", "_30", "30_", "٣_٠", "1٣", "\u2003٣٠\u2003", "0", "0_0", "+ 30", "3 0", "030", "1_000", "9".repeat(4301), "٠٠٣٠"];
+  VALUES.forEach((v, i) => {
+    test(`COLUMNS=${JSON.stringify(v.length > 20 ? v.slice(0, 8) + "..." : v)} (#${i})`, async (t) => {
+      const py = await needPython(t);
+      if (!py) return;
+      for (const r of await runLive(py, { python: { script: SCRIPT }, main, argv: ["-h"], env: { COLUMNS: v }, flagSets: [MAIN_FLAGS[0]!] })) assert.equal(r.comparison.equal, true, JSON.stringify(r.comparison.diffs));
+    });
+  });
+});
+
+describe("revision 3: the session marker is read like json.load", () => {
+  const MK = "../tmp/fable-orch-model-sess-1.json";
+  const BIG = "9".repeat(4301);
+  const DOCS: [string, string][] = [
+    ["NaN value", '{"ledger": "LEDGER-x.md", "x": NaN}'],
+    ["Infinity value", '{"x": Infinity, "ledger": "LEDGER-x.md"}'],
+    ["-Infinity value", '{"ledger": "LEDGER-x.md", "x": [-Infinity]}'],
+    ["NaN top level", "NaN"],
+    ["-NaN is no number", '{"ledger": "LEDGER-x.md", "x": -NaN}'],
+    ["--Infinity is no number", '{"ledger": "LEDGER-x.md", "x": --Infinity}'],
+    ["NaN.5 is no number", '{"ledger": "LEDGER-x.md", "x": NaN.5}'],
+    ["NaN as a key", '{NaN: 1, "ledger": "LEDGER-x.md"}'],
+    ["Infinityx", '{"ledger": "LEDGER-x.md", "x": Infinityx}'],
+    ["NaN inside a string stays text", '{"ledger": "LEDGER-x.md", "x": "NaN Infinity"}'],
+    ["duplicate keys, last wins", '{"ledger": "nope.md", "ledger": "LEDGER-x.md"}'],
+    ["duplicate keys, last is bad", '{"ledger": "LEDGER-x.md", "ledger": 3}'],
+    ["1e400", '{"ledger": "LEDGER-x.md", "x": 1e400}'],
+    ["a 4301-digit integer (ValueError in Python)", `{"ledger": "LEDGER-x.md", "x": ${BIG}}`],
+    ["a 4301-digit float is fine", `{"ledger": "LEDGER-x.md", "x": ${BIG}.0}`],
+    ["a 4300-digit integer is fine", `{"ledger": "LEDGER-x.md", "x": ${"9".repeat(4300)}}`],
+    ["a 4301-digit negative integer", `{"ledger": "LEDGER-x.md", "x": -${BIG}}`],
+    ["leading zero", '{"ledger": "LEDGER-x.md", "x": 01}'],
+    ["trailing comma", '{"ledger": "LEDGER-x.md",}'],
+    ["single quotes", "{'ledger': 'LEDGER-x.md'}"],
+    ["deep nesting", `{"ledger": "LEDGER-x.md", "x": ${"[".repeat(100000)}${"]".repeat(100000)}}`],
+    ["lone surrogate escape", '{"ledger": "LEDGER-x.md", "x": "\\ud800"}'],
+  ];
+  for (const [name, doc] of DOCS) {
+    test(name, async (t) => {
+      const py = await needPython(t);
+      if (!py) return;
+      for (const r of await runLive(py, { python: { script: SCRIPT }, main, argv: ["status"], files: { ...L(BASIC), [MK]: doc }, env: ENV_BOUND, flagSets: [MAIN_FLAGS[0]!] })) assert.equal(r.comparison.equal, true, JSON.stringify(r.comparison.diffs).slice(0, 600));
+    });
+  }
+});
+
+describe("revision 4: add after an id whose successor has more than 4300 digits", () => {
+  test("Python's ValueError from str(new_n): exit 1 and the last line", async (t) => {
+    const py = await needPython(t);
+    if (!py) return;
+    const ledger = `- [ ] ${"9".repeat(4300)}. big\n- [ ] V. v\n`;
+    // the kit compares a Python crash on exit code and the last traceback line (Comparison.crash): the TS twin prints that line only
+    for (const r of await runLive(py, { python: { script: SCRIPT }, main, argv: ["-f", "LEDGER-x.md", "add", "x"], files: L(ledger), flagSets: MAIN_FLAGS })) {
+      assert.equal(r.comparison.equal, true, JSON.stringify(r.comparison.diffs));
+      assert.equal(r.comparison.crash, true);
+      assert.match(r.python.stderr, /ValueError: Exceeds the limit \(4300 digits\) for integer string conversion; use sys\.set_int_max_str_digits\(\) to increase the limit\n$/);
+    }
+  });
+});
+
+describe("revision 5: a leading // is kept by abspath, three or more slashes collapse", () => {
+  // the marker holds `<lead>` + the absolute dir (which starts with one slash): 1 slash stays 1, 2 are kept, 3 collapse to 1
+  for (const [name, lead] of [["one slash", ""], ["two slashes", "/"], ["three slashes", "//"]] as const) {
+    test(name, async (t) => {
+      const r = await sideBySide(t, {
+        setup: (d) => {
+          fs.writeFileSync(path.join(d, "LEDGER-x.md"), SHORT_LEDGER);
+          fs.writeFileSync(path.join(d, "fable-orch-model-s1.json"), JSON.stringify({ ledger: `${lead}${d}/LEDGER-x.md` }));
+        },
+        argv: () => ["status"],
+        env: (d) => ({ CLAUDE_CODE_SESSION_ID: "s1", TMPDIR: d }),
+      });
+      if (!r) return;
+      // the marker text names the dir of its own side, so compare after the dir is normalised
+      assert.equal(r.py.exit, 0, r.py.stderr);
+      assert.match(r.py.stdout, name === "two slashes" ? /^\/<dir>\/LEDGER-x\.md: / : /^<dir>\/LEDGER-x\.md: /);
+      assert.deepEqual(r.ts, r.py);
+    });
+  }
+});
+
+describe("revision 6: the op of a record whose argv starts with -f", () => {
+  const rec = (argv: string[]) => ({ ...emptyRecord(), module: "ledger", argv });
+  for (const [argv, op] of [
+    [["status"], "status"],
+    [["-f", "P", "note", "1", "x"], "note"],
+    [["--file", "P", "mark", "1"], "mark"],
+    [["--file=P", "add", "t"], "add"],
+    [["-fP", "defer", "1", "r"], "defer"],
+    [["--fi", "P", "status"], "status"],
+    [["status", "-f", "P"], "status"],
+    [["-f", "mark", "status"], "status"],
+    [["-f", "P"], "other"],
+    [["zap"], "other"],
+    [["-h"], "other"],
+    [[], "other"],
+  ] as [string[], string][]) {
+    test(`${JSON.stringify(argv)} -> ${op}`, () => assert.equal(opOfRecord("ledger", rec(argv)), op));
+  }
+  test("the entry covers the five commands", () => assert.deepEqual(PORTS.ledger!.ops, ["status", "mark", "defer", "add", "note"]));
+});
+
+describe("revision 7: win32 temp dir candidates follow tempfile._candidate_tempdir_list", () => {
+  const C = "C:\\work";
+  test("TMPDIR, TEMP, TMP, USERPROFILE temp, SYSTEMROOT temp, the literal fallbacks, the cwd", () => {
+    assert.deepEqual(tempdirCandidates({ TMPDIR: "D:\\a", TEMP: "rel", USERPROFILE: "C:\\Users\\u", SYSTEMROOT: "C:\\Windows" }, C, "win32"), [
+      "D:\\a", "C:\\work\\rel", "C:\\Users\\u\\AppData\\Local\\Temp", "C:\\Windows\\Temp", "c:\\temp", "c:\\tmp", "C:\\temp", "C:\\tmp", C,
+    ]);
+  });
+  test("expanduser: without USERPROFILE, HOMEDRIVE + HOMEPATH; HOME is ignored", () => {
+    const c = tempdirCandidates({ HOME: "C:\\ignored", HOMEDRIVE: "H:", HOMEPATH: "\\home\\u" }, C, "win32");
+    assert.equal(c[0], "H:\\home\\u\\AppData\\Local\\Temp");
+    assert.equal(tempdirCandidates({ HOME: "C:\\ignored" }, C, "win32")[0], "C:\\work\\~\\AppData\\Local\\Temp");
+    assert.equal(tempdirCandidates({ HOMEPATH: "\\h" }, C, "win32")[0], "C:\\h\\AppData\\Local\\Temp");
+  });
+  test("expandvars: an unset SYSTEMROOT leaves the text, which abspath puts under the cwd", () => {
+    assert.equal(tempdirCandidates({ USERPROFILE: "C:\\u" }, C, "win32")[1], "C:\\work\\%SYSTEMROOT%\\Temp");
+  });
+  test("the posix list is unchanged", () => {
+    assert.deepEqual(tempdirCandidates({}, "/w", "linux"), ["/tmp", "/var/tmp", "/usr/tmp", "/w"]);
+  });
+  test("probeDir never overwrites an existing file: a taken name is skipped (O_EXCL)", () => {
+    const d = fs.realpathSync.native(mkTestTmp("ledger-probe-"));
+    try {
+      fs.writeFileSync(path.join(d, "tmptaken"), "keep me");
+      const names = ["taken", "free"];
+      assert.equal(probeDir(createFileRoot(d, { cwd: d }), d, () => names.shift()!), true);
+      assert.equal(fs.readFileSync(path.join(d, "tmptaken"), "utf8"), "keep me");
+      assert.deepEqual(fs.readdirSync(d), ["tmptaken"]);
+      // every one of the 100 names taken: the directory is no candidate
+      assert.equal(probeDir(createFileRoot(d, { cwd: d }), d, () => "taken"), false);
+      assert.equal(fs.readFileSync(path.join(d, "tmptaken"), "utf8"), "keep me");
+    } finally {
+      rmTestTmp(d);
+    }
+  });
+});
+
+describe("revision 8: only the errors Python catches become `ledger: msg`", () => {
+  test("a JS error of the port itself is not masked: it is rethrown", () => {
+    const d = fs.realpathSync.native(mkTestTmp("ledger-rev8-"));
+    try {
+      fs.writeFileSync(path.join(d, "LEDGER-x.md"), SHORT_LEDGER);
+      const real = createFileRoot(d, { cwd: d });
+      const root = { ...real, readFile: (): Buffer => { throw new TypeError("port bug"); } };
+      assert.throws(() => runLedger(["-f", "LEDGER-x.md", "status"], { fs: root, env: {}, cwd: d }), /port bug/);
+    } finally {
+      rmTestTmp(d);
+    }
+  });
+  test("an errno error becomes the OSError line (exit 1)", () => {
+    const d = fs.realpathSync.native(mkTestTmp("ledger-rev8-"));
+    try {
+      fs.writeFileSync(path.join(d, "LEDGER-x.md"), SHORT_LEDGER);
+      const real = createFileRoot(d, { cwd: d });
+      const root = { ...real, readFile: (): Buffer => { throw Object.assign(new Error("x"), { code: "EACCES" }); } };
+      const r = runLedger(["-f", "LEDGER-x.md", "status"], { fs: root, env: {}, cwd: d });
+      assert.equal(r.exit, 1);
+      assert.match(r.stderr, /^ledger: \[Errno 13\] Permission denied: 'LEDGER-x\.md'\n$/);
+    } finally {
+      rmTestTmp(d);
     }
   });
 });
