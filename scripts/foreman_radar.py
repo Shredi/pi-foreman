@@ -409,6 +409,9 @@ def _tracked_entries(adir):
             v = src.get(key)
             if isinstance(v, str) and v:
                 ent[dst] = v[:255]
+        body = meta.get("bodyText")  # the tracker's cleaned body (at most 500 characters); a search twin's bodyText still wins
+        if isinstance(body, str) and body:
+            ent["bodyText"] = body[:500]
         if e.get("hiddenRepo") is True:  # the PR tracker's mark (radar.openPrs.hideRepos)
             ent["hiddenRepo"] = True
         # the host is the store key's prefix (`<host>/o/r#n`); a key without one is github.com
@@ -450,7 +453,8 @@ def tracked_meta(adir):
 def read_pr_feed(adir, now):
     """(entries, search fetched-at stamp or None, (trackedAt, trackedN, trackedOff)), or None when neither source has anything.
     All search entries are listed; a tracked entry replaces its search twin while display-fresh (okAt within 15 min) or when its time (okAt, else the
-    state `at` of an entry without `error`) is not older than the search file's fetchedAt, keeping the twin's author and bodyText. A tracked entry without a twin is listed whatever its age, with `tracked: true`. Sorted by repo (case-insensitive), number."""
+    state `at` of an entry without `error`) is not older than the search file's fetchedAt, keeping the twin's author and, when it has one, its bodyText
+    (a tracked entry carries its own `bodyText` from the poll's meta; a non-empty twin body wins). A tracked entry without a twin is listed whatever its age, with `tracked: true`. Sorted by repo (case-insensitive), number."""
     search = read_open_prs(adir)
     tracked = _tracked_entries(adir)
     if search is None and not tracked:
@@ -1129,7 +1133,8 @@ def rank(n):
 
 def finish(n, now, since_h, done_ttl=None):
     """Sum subtrees, sort children, prune finished or lost nodes older than since_h and done nodes older than
-    done_ttl minutes (a done node with a shown descendant stays). True = keep."""
+    done_ttl minutes (a done node with a shown descendant stays). Done runs that ended more than done_ttl minutes ago
+    are dropped from the children after the totals are summed. True = keep."""
     kids = [c for c in n["children"] if c["kind"] == "run" or finish(c, now, since_h, done_ttl)]
     runs = [c for c in kids if c["kind"] == "run"]
     subs = sorted([c for c in kids if c["kind"] == "session"],
@@ -1141,6 +1146,10 @@ def finish(n, now, since_h, done_ttl=None):
             n["tot"][i] += c["tot"][i]
     for c in subs:  # unc_self already holds the runs (usage file)
         n["tot"][3] = None if n["tot"][3] is None or c["tot"][3] is None else n["tot"][3] + c["tot"][3]
+    if done_ttl is not None:  # after the sums: a dropped run's cost stays in the total
+        n["children"] = [c for c in n["children"] if not (
+            c["kind"] == "run" and c["state"] == "done" and c.get("ended") is not None
+            and now - c["ended"] > done_ttl * 60)]
     if n["glyph"] in ACTIVE or subs:
         return True
     if done_ttl is not None and n["state"] == "done" and n["last"] is not None and now - n["last"] > done_ttl * 60:

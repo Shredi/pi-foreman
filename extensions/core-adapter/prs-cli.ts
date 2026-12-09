@@ -7,7 +7,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { loadMergedConfig, get, pythonPathHint } from "./config.ts";
 import type { Json, MergedConfig } from "./config.ts";
 import { homeFor, piAgentDir } from "./env.ts";
-import { clearOpenPrs, hiddenRepo, openPrsConfig, openPrsFile, realGh, refreshOpenPrs, remarkOpenPrs, MAX_BODY } from "./openprs.ts";
+import { clearOpenPrs, hiddenRepo, openPrsConfig, openPrsFile, realGh, refreshOpenPrs, remarkOpenPrs, MAX_BODY, cleanBody } from "./openprs.ts";
 import type { OpenPrsConfig, RefreshResult } from "./openprs.ts";
 import { NO_PYTHON_FIX, resolvePython } from "./python.ts";
 import type { PythonResolution } from "./python.ts";
@@ -625,7 +625,8 @@ function expectSteps(pick: TrackedPr[], polls: WatchPoll[], rows: Map<string, { 
 
 function metaOf(row: Record<string, unknown>): StateMeta {
   const s = (v: unknown, n: number): string => (typeof v === "string" ? v.slice(0, n) : "");
-  return { url: s(row.url, 2048), title: s(row.title, 300), draft: row.draft === true, headRefName: s(row.headRefName, 200), headRepo: s(row.headRepo, 140) };
+  const body = typeof row.bodyText === "string" ? cleanBody(row.bodyText) : "";
+  return { url: s(row.url, 2048), title: s(row.title, 300), draft: row.draft === true, headRefName: s(row.headRefName, 200), headRepo: s(row.headRepo, 140), ...(body ? { bodyText: body } : {}) };
 }
 
 export function realDeps(env: NodeJS.ProcessEnv = process.env): PollDeps {

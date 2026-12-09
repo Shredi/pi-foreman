@@ -16,7 +16,7 @@ function mod(radar = []) {
 }
 const recorder = () => { const tasks = []; return { tasks, cx: { spawn: (f) => tasks.push(f), notify() {}, sleep: () => new Promise(() => {}) } }; };
 
-test("a radar poll that never came back is not polled again, however old (its key frees when the exec settles)", () => {
+test("a radar poll whose watchdog has not fired (here sleep never resolves) is not polled again, however old", () => {
   const m = mod();
   const a = recorder();
   m.poll(a.cx);
@@ -25,10 +25,10 @@ test("a radar poll that never came back is not polled again, however old (its ke
   assert.equal(a.tasks.length, 1, "still busy");
   m.busy.set("local", Date.now() - 46000);
   m.poll(a.cx);
-  assert.equal(a.tasks.length, 1, "an unsettled exec is never issued again");
+  assert.equal(a.tasks.length, 1, "the watchdog never fired: the key stays busy");
 });
 
-test("an hc records poll that never came back is not polled again either", () => {
+test("an hc records poll whose watchdog has not fired is not polled again either", () => {
   stubs.world.agents = [{ address: "a/1", app: "pi" }];
   const m = mod([["local", { ...GOOD, tried: Date.now() }]]);
   const a = recorder();
