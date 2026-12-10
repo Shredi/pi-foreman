@@ -9196,7 +9196,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   });
 
   pi.registerCommand("foreman", {
-    description: "pi-foreman commands: /foreman doctor [warm] | /foreman status | /foreman waits | /foreman cost [workspace] | /foreman budget lift | /foreman update-check | /foreman setup [args] | /foreman config apply-preset <name> [--foreman <model id>] [--dry-run] | /foreman config validate | /foreman close [result-path] | /foreman share [close|pin|join|leave] | /foreman session open|brief|close|list | /foreman plan [off] | /foreman trust bridge | /foreman perms list | protect add|remove",
+    description: "pi-foreman commands: /foreman doctor [warm] | /foreman status | /foreman waits | /foreman cost [workspace] | /foreman budget lift | /foreman update-check | /foreman setup [args] | /foreman config apply-preset <name> [--foreman <model id>] [--dry-run] | /foreman config validate | /foreman close [result-path] | /foreman share [close|pin|join|leave] | /foreman session open|brief|close|list | /foreman strip take | /foreman plan [off] | /foreman trust bridge | /foreman perms list | protect add|remove",
     handler: async (args, ctx) => {
       const [sub = "", ...rest] = args.trim().split(/\s+/);
       if (sub === "close") return close.command(args.trim().slice(sub.length), ctx);
@@ -9269,6 +9269,24 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           return;
         }
         ctx.ui.notify("pi-foreman: the read budget only reminds; it never refuses a read, so there is nothing to lift.", "info");
+        return;
+      }
+      if (sub === "strip") {
+        const s = await ensureSession(ctx);
+        if (rest[0] !== "take" || rest.length !== 1) {
+          ctx.ui.notify("Usage: /foreman strip take", "warning");
+          return;
+        }
+        if (s.isChild) {
+          ctx.ui.notify("Strip take refused: a child session never fills the status strip; type it in a main session.", "warning");
+          return;
+        }
+        const got = s.stripSampler?.take() ?? { ok: false as const, reason: "off" as const };
+        if (!got.ok) {
+          ctx.ui.notify(got.reason === "write" ? "Strip take failed: could not write the strip lease." : "Strip take refused: the status strip is off in this session (sidebar.strip.enabled is false, or it was off when the session started).", got.reason === "write" ? "error" : "warning");
+          return;
+        }
+        ctx.ui.notify(got.already ? "This session already fills the status strip." : `This session now fills the status strip (${got.previousPid === null ? "no session held it" : `took it from pid ${got.previousPid}`}).`, "info");
         return;
       }
       if (sub === "steward") {
@@ -9367,7 +9385,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         return;
       }
       if (sub !== "doctor") {
-        ctx.ui.notify("Usage: /foreman doctor | /foreman status | /foreman waits | /foreman cost [workspace] | /foreman budget lift | /foreman flag-ask [note] | /foreman steward on|off|status | /foreman update-check | /foreman setup [args] | /foreman config apply-preset <name> [--foreman <model id>] [--dry-run] | /foreman config validate | /foreman close [result-path] | /foreman share [close|pin] | /foreman session open|brief|close|list | /foreman plan [off]", "warning");
+        ctx.ui.notify("Usage: /foreman doctor | /foreman status | /foreman waits | /foreman cost [workspace] | /foreman budget lift | /foreman flag-ask [note] | /foreman steward on|off|status | /foreman update-check | /foreman setup [args] | /foreman config apply-preset <name> [--foreman <model id>] [--dry-run] | /foreman config validate | /foreman close [result-path] | /foreman share [close|pin] | /foreman session open|brief|close|list | /foreman strip take | /foreman plan [off]", "warning");
         return;
       }
       if (rest.length === 1 && rest[0] === "warm") {

@@ -109,6 +109,8 @@ place and the percentages line up on the right; a name or extra text that is too
 dot, the load word and its reason (with the dot turned off it reads "Status"). Folded, the strip is one line: the dot, `CPU`, `Mem` and the first disk.
 The spark line, the bars and the pace marker are drawn as small boxes, not as text characters; `[bar]` stands for a bar.
 
+Only one session fills the strip at a time. `/foreman strip take` makes the session you type it in the one that fills it, and it measures at once. Use it to check a strip change live before it is merged, or when the wrong session fills the strip. The session that filled it before stands by on its next step; when the new one closes, it gives the strip back and another open session takes over.
+
 A timer in the main Pi session measures every `sidebar.strip.sampleSeconds` (10 s) and writes
 `<agent dir>/pi-foreman/state/strip.json`; `foreman radar --json` passes it on as the top-level `strip` field (without the
 forecast samples). It shows the computer where Pi runs: for a Windows host with Pi inside WSL, point the `local` entry of the
