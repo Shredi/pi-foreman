@@ -1019,7 +1019,8 @@ describe("revision 2.6: the registry import stays lazy", () => {
 });
 
 describe("known parity exception: Unicode 16 digits", () => {
-  // Node's \p{Nd} is Unicode 16; CPython 3.13 ships Unicode 15.1 (3.14 agrees with the port). Accepted by ruling; not hidden by a volatile rule.
+  // Node's \p{Nd} is Unicode 17; CPython 3.13 ships Unicode 15.1 (3.14 agrees with the port). Accepted by ruling; not hidden by a volatile rule.
+  // Since step 06 pyIntParse (COLUMNS) and pyFloat use CPython's own table (DECIMAL_DIGIT_RUNS) and refuse U+10D41; the item-id patterns of the ledger port still use \p{Nd}.
   const GURUNG = "\u{10D41}"; // GURUNG KHEMA digit one, new in Unicode 16
   test("the port reads U+10D41 as a digit (mark id, COLUMNS); Python 15.x refuses", async (t) => {
     const d = fs.realpathSync.native(mkTestTmp("ledger-u16-"));
@@ -1029,9 +1030,9 @@ describe("known parity exception: Unicode 16 digits", () => {
       const ok = runLedger(["-f", "LEDGER-x.md", "note", GURUNG, "n"], ctx);
       assert.equal(ok.exit, 0, ok.stderr);
       assert.match(ok.stdout, /^noted 1: /);
-      assert.equal(pyIntParse(`${GURUNG}0`), 10n);
-      const help = runLedger(["-h"], { ...ctx, env: { COLUMNS: "\u{10D43}\u{10D40}" } }); // 30 in Unicode 16 digits
-      const plain = runLedger(["-h"], { ...ctx, env: { COLUMNS: "30" } });
+      assert.equal(pyIntParse(`${GURUNG}0`), null); // the parser is exact since step 06 (the sweep is in py-digits-sweep.test.ts)
+      const help = runLedger(["-h"], { ...ctx, env: { COLUMNS: "\u{10D43}\u{10D40}" } }); // Unicode 16 digits: not a number, as in Python
+      const plain = runLedger(["-h"], { ...ctx, env: {} });
       assert.equal(help.stdout, plain.stdout);
       const py = await needPython(t);
       if (!py) return;

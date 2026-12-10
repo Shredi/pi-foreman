@@ -23,6 +23,8 @@ const stop = (extra: Record<string, unknown> = {}): Record<string, unknown> => (
 const c = (name: string, stdin: unknown, more: Partial<GuardCase> = {}): GuardCase => ({ name, stdin, ...more, env: { ...PI_ENV, ...more.env }, files: { ...(more.noGit ? {} : GIT), ...more.files } });
 const many = (n: number): string => Array.from({ length: n }, (_, i) => `- [ ] ${i + 1}. item ${i + 1}`).join("\n") + "\n";
 
+const LOOP_FILES = { "a/.workflow/LEDGER-a.md": OPEN, "a/b/f": "" };
+const LOOP_LINKS = { loop: "loop", lnk: "a/b" };
 const LINK_CHAIN: Record<string, string> = Object.fromEntries(Array.from({ length: 45 }, (_, i) => [`.workflow/LEDGER-c${i}.md`, i === 44 ? "LEDGER-real.md" : `LEDGER-c${i + 1}.md`]));
 
 const CASES: GuardCase[] = [
@@ -149,8 +151,6 @@ const CASES: GuardCase[] = [
   c("cwd NUL, unbound marker", stop({ cwd: "sub\u0000x" }), { files: { [LEDGER]: OPEN, "sub/f": "", [MARKER("s1")]: "{}" } }),
   c("cwd NUL, plugin install without marker", stop({ cwd: "sub\u0000x" }), { env: { CLAUDE_PLUGIN_ROOT: "/p" }, files: { [LEDGER]: OPEN, "sub/f": "" } }),
   // `..` in a path: the kernel resolves the part before it first
-  c("marker ledger path ends in a separator", stop(), { files: { [LEDGER]: OPEN, [MARKER("s1")]: `{"ledger": "${LEDGER}/"}` } }),
-  c("marker ledger path ends in a separator and dot", stop(), { files: { [LEDGER]: OPEN, [MARKER("s1")]: `{"ledger": "${LEDGER}/."}` } }),
   c("marker ledger dotdot through an existing dir", stop(), { files: { [LEDGER]: OPEN, "sub/f": "", [MARKER("s1")]: `{"ledger": "sub/../${LEDGER}"}` } }),
   c("marker ledger dotdot through a missing dir", stop(), { files: { [LEDGER]: OPEN, [MARKER("s1")]: `{"ledger": "missing/../${LEDGER}", "o": 1}` } }),
   c("marker ledger dotdot through a link", stop(), { files: { "sub/.workflow/LEDGER-x.md": OPEN, "sub/deep/f": "", [MARKER("s1")]: '{"ledger": "lnk/../.workflow/LEDGER-x.md"}' }, links: { lnk: "sub/deep" } }),
@@ -165,6 +165,9 @@ const CASES: GuardCase[] = [
   c("bound ledger: chain of 45 links", stop(), { files: { ".workflow/LEDGER-real.md": OPEN, [MARKER("s1")]: '{"ledger": ".workflow/LEDGER-c0.md"}' }, links: LINK_CHAIN }),
   c("bound ledger: chain of 20 links (control)", stop(), { files: { ".workflow/LEDGER-real.md": OPEN, [MARKER("s1")]: '{"ledger": ".workflow/LEDGER-c25.md"}' }, links: LINK_CHAIN }),
   c("marker is a link: missing dotdot", stop(), { files: { [LEDGER]: OPEN, "../tmp/real-marker.json": `{"ledger": "${LEDGER}"}` }, links: { [MARKER("s1")]: "missing/../real-marker.json" } }),
+  // CPython 3.13 realpath keeps resolving the parts after a link loop (3.12 stopped at the loop): `loop/../lnk` is `<root>/a/b`, where the ledger one level up is found
+  c("payload cwd: loop, dotdot, link (legacy discovery)", { cwd: "loop/../lnk" }, { files: LOOP_FILES, links: LOOP_LINKS }),
+  c("payload cwd: link without a loop (control)", { cwd: "lnk" }, { files: LOOP_FILES, links: LOOP_LINKS }),
   // expanduser without HOME asks the passwd entry (metrics off: the passwd home is the real one)
   c("HOME unset", stop(), { unsetHome: true, env: { FABLE_ORCH_METRICS: "0" }, files: { [LEDGER]: OPEN } }),
   c("HOME unset, no git, discovery climbs", stop(), { unsetHome: true, noGit: true, env: { FABLE_ORCH_METRICS: "0" }, files: { [LEDGER]: OPEN } }),

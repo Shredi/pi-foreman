@@ -54,14 +54,25 @@ function textOfBytes(b: Buffer): string {
 const insideRoot = (base: string, p: string): boolean => p === base || p.startsWith(base.endsWith("/") ? base : `${base}/`);
 
 /**
+ * The kernel path on Windows: the checked, fully qualified `resolved` plus what `path.win32.resolve` dropped from the end of `p`: a trailing separator (`<resolved>\`) or a
+ * trailing `.` part (`<resolved>\.`). Pure, for the unit test with `path.win32` semantics.
+ */
+export function winKernelPath(resolved: string, p: string, sep = "\\"): string {
+  if (/[\\/]$/.test(p)) return resolved.endsWith(sep) ? resolved : resolved + sep;
+  if (/(?:^|[\\/])\.$/.test(p)) return resolved.endsWith(sep) ? `${resolved}.` : `${resolved}${sep}.`;
+  return resolved;
+}
+
+/**
  * The path as the kernel must see it: the sandbox check first (the real resolution must stay inside the root, like `root.resolve`), then the RAW text as written, so the
  * kernel decides as in Python: `a/missing/../b` fails, a link target with `..`, a trailing `/` or a chain of more than 40 links fails with ENOENT, ENOTDIR or ELOOP.
  * Known gap: check and open are two steps (a link swapped between them is followed); step 05's kit closes it.
- * Windows: the lexical check is `root.resolve`, then the kernel gets the absolute raw text (a trailing separator or `.` part kept; `path.win32.resolve` would drop it).
+ * Windows: the kernel gets the fully qualified `root.resolve(p)` (drive and root included: a raw `\x`, `/x` or `C:x` would resolve on the process drive or directory), with a
+ * trailing separator or trailing `.` part appended explicitly where `p` ended that way (`path.win32.resolve` drops it; nothing else of `p` reaches the kernel).
  */
 function actual(root: FileRoot, p: string): string | Buffer {
-  root.resolve(p);
-  if (path.sep !== "/") return path.isAbsolute(p) ? p : `${root.resolve(".")}${path.sep}${p}`;
+  const resolved = root.resolve(p);
+  if (path.sep !== "/") return winKernelPath(resolved, p);
   const raw = path.isAbsolute(p) ? p : `${root.resolve(".")}/${p}`;
   if (!insideRoot(bytesOf(root.root), posixRealpath(bytesOf(raw)))) throw new Error(`file access outside the sandbox: ${p}`);
   return toBuf(bytesOf(raw));
@@ -151,7 +162,7 @@ export function passwdHome(): string | null {
 }
 
 /**
- * `os.path.realpath(p)` (non-strict): symlinks resolved component by component like `posixpath._joinrealpath`, `..` after a link going up from the link's target, a
+ * `os.path.realpath(p)` (non-strict): symlinks resolved component by component like CPython 3.13's iterative `posixpath.realpath`, `..` going up on the resolved path, a
  * missing tail kept as written, a link loop left as it is; the result is absolute. Throws when `p` lies outside the root (the sandbox check).
  * Windows: the existing prefix by `realpath.native`, the rest as written (ntpath differs in detail).
  */
@@ -187,72 +198,55 @@ function realpathOfExisting(p: string): string {
   }
 }
 
+/**
+ * CPython 3.13's iterative `posixpath.realpath(filename)` (non-strict) on an ABSOLUTE `filename` (both callers make it absolute). A stack of unresolved parts; a link's target
+ * parts are pushed on it, so a link LOOP keeps the link path as it is (`path = newpath`) and the parts after it are still resolved (3.12's `_joinrealpath` stopped there).
+ * `..` goes up on the already resolved path. Python 3.13 keeps the result as built (no abspath at the end).
+ */
 function posixRealpath(filename: string): string {
+  const rest: (string | null)[] = filename.split("/").reverse();
+  let partCount = rest.length;
+  let cur = "/";
   const seen = new Map<string, string | null>();
-  const [res] = joinRealpath("", filename, seen);
-  return posixAbspath(res);
-}
-
-function posixAbspath(p: string): string {
-  const joined = p.startsWith("/") ? p : `/${p}`;
-  return joined.startsWith("//") && !joined.startsWith("///") ? `/${path.posix.normalize(joined)}` : path.posix.normalize(joined);
-}
-
-const pyJoin = (a: string, b: string): string => (b.startsWith("/") || a === "" ? b : a.endsWith("/") ? a + b : `${a}/${b}`);
-
-function pySplit(p: string): [string, string] {
-  const i = p.lastIndexOf("/") + 1;
-  let head = p.slice(0, i);
-  const tail = p.slice(i);
-  if (head && head !== "/".repeat(head.length)) head = head.replace(/\/+$/, "");
-  return [head, tail];
-}
-
-function joinRealpath(start: string, rest0: string, seen: Map<string, string | null>): [string, boolean] {
-  let cur = start;
-  let rest = rest0;
-  if (rest.startsWith("/")) {
-    rest = rest.slice(1);
-    cur = "/";
-  }
-  while (rest) {
-    const at = rest.indexOf("/");
-    const name = at < 0 ? rest : rest.slice(0, at);
-    rest = at < 0 ? "" : rest.slice(at + 1);
-    if (!name || name === ".") continue;
-    if (name === "..") {
-      if (cur) {
-        const [head, tail] = pySplit(cur);
-        cur = head;
-        if (tail === "..") cur = pyJoin(pyJoin(cur, ".."), "..");
-      } else cur = "..";
+  while (partCount) {
+    const name = rest.pop();
+    if (name === null) {
+      // a resolved symlink target: the link path is below it on the stack
+      seen.set(rest.pop() as string, cur);
       continue;
     }
-    const newpath = pyJoin(cur, name);
-    if (newpath.includes("\0")) throw new Error("ValueError: embedded null byte");
-    let isLink = false;
-    try {
-      isLink = fs.lstatSync(toBuf(newpath)).isSymbolicLink();
-    } catch {
-      isLink = false;
+    partCount--;
+    if (name === undefined || name === "" || name === ".") continue;
+    if (name === "..") {
+      cur = cur.slice(0, cur.lastIndexOf("/")) || "/";
+      continue;
     }
-    if (!isLink) {
+    const newpath = cur === "/" ? `/${name}` : `${cur}/${name}`;
+    if (newpath.includes("\0")) throw new Error("ValueError: embedded null byte");
+    let target: string | null = null;
+    try {
+      if (fs.lstatSync(toBuf(newpath)).isSymbolicLink()) {
+        if (seen.has(newpath)) {
+          const done = seen.get(newpath);
+          // a cached result is used; a link not yet resolved is a loop: the link path stays
+          cur = done === null || done === undefined ? newpath : done;
+          continue;
+        }
+        target = fs.readlinkSync(toBuf(newpath), { encoding: "buffer" }).toString("latin1");
+      }
+    } catch {
+      target = null; // an OSError of lstat or readlink is ignored: the path continues as written
+    }
+    if (target === null) {
       cur = newpath;
       continue;
     }
-    if (seen.has(newpath)) {
-      const done = seen.get(newpath);
-      if (done !== null && done !== undefined) {
-        cur = done;
-        continue;
-      }
-      return [pyJoin(newpath, rest), false];
-    }
+    if (target.startsWith("/")) cur = "/";
     seen.set(newpath, null);
-    const [r, ok] = joinRealpath(cur, fs.readlinkSync(toBuf(newpath), { encoding: "buffer" }).toString("latin1"), seen);
-    cur = r;
-    if (!ok) return [pyJoin(cur, rest), false];
-    seen.set(newpath, cur);
+    rest.push(newpath, null);
+    const parts = target.split("/").reverse();
+    rest.push(...parts);
+    partCount += parts.length;
   }
-  return [cur, true];
+  return cur;
 }

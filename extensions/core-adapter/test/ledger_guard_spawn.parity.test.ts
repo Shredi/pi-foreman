@@ -21,6 +21,8 @@ const big = (n: number): string => "x".repeat(n);
 const agent = (prompt: string, extra: Record<string, unknown> = {}): Record<string, unknown> => ({ tool_name: "Agent", tool_input: { prompt }, session_id: "s1", ...extra });
 const c = (name: string, stdin: unknown, more: Partial<GuardCase> = {}): GuardCase => ({ name, stdin, ...more, files: { ...(more.noGit ? {} : GIT), ...more.files } });
 
+const LOOP_FILES = { "a/.workflow/LEDGER-a.md": OPEN, "a/b/f": "" };
+const LOOP_LINKS = { loop: "loop", lnk: "a/b" };
 const LINK_CHAIN: Record<string, string> = Object.fromEntries(Array.from({ length: 45 }, (_, i) => [`.workflow/LEDGER-c${i}.md`, i === 44 ? "LEDGER-real.md" : `LEDGER-c${i + 1}.md`]));
 
 const CASES: GuardCase[] = [
@@ -140,8 +142,6 @@ const CASES: GuardCase[] = [
   c("cwd NUL, no ledger in reach", agent(big(1501), { cwd: "sub\u0000x" }), { files: { "sub/f": "" } }),
   c("cwd NUL, session id empty (discovery)", agent(big(1501), { cwd: "x\u0000", session_id: "" }), { files: { [LEDGER]: OPEN } }),
   // `..` in a path: the kernel resolves the part before it first (a missing part fails, a link is followed)
-  c("marker ledger path ends in a separator", agent(big(1501)), { files: { [LEDGER]: OPEN, [MARKER("s1")]: `{"ledger": "${LEDGER}/"}` } }),
-  c("marker ledger path ends in a separator and dot", agent(big(1501)), { files: { [LEDGER]: OPEN, [MARKER("s1")]: `{"ledger": "${LEDGER}/."}` } }),
   c("marker ledger dotdot through an existing dir", agent(big(1501)), { files: { [LEDGER]: OPEN, "sub/f": "", [MARKER("s1")]: `{"ledger": "sub/../${LEDGER}"}` } }),
   c("marker ledger dotdot through a missing dir", agent(big(1501)), { files: { [LEDGER]: OPEN, [MARKER("s1")]: `{"ledger": "missing/../${LEDGER}", "o": 1}` } }),
   c("marker ledger dotdot through a link", agent(big(1501)), { files: { "sub/.workflow/LEDGER-x.md": OPEN, "sub/deep/f": "", [MARKER("s1")]: '{"ledger": "lnk/../.workflow/LEDGER-x.md"}' }, links: { lnk: "sub/deep" } }),
@@ -157,6 +157,13 @@ const CASES: GuardCase[] = [
   c("bound ledger: chain of 20 links (control)", agent(big(1501)), { files: { ".workflow/LEDGER-real.md": OPEN, [MARKER("s1")]: '{"ledger": ".workflow/LEDGER-c25.md"}' }, links: LINK_CHAIN }),
   c("marker is a link: missing dotdot", agent(big(1501)), { files: { [LEDGER]: OPEN, "../tmp/real-marker.json": `{"ledger": "${LEDGER}"}` }, links: { [MARKER("s1")]: "missing/../real-marker.json" } }),
   c("task sidecar is a link: missing dotdot", { tool_name: "TaskCreate", session_id: "s1" }, { env: { LEDGER_GUARD_TASKS: "1" }, links: { "../tmp/fable-orch-tasks-s1.json": "missing/../real-tasks.json" } }),
+  // CPython 3.13 realpath keeps resolving the parts after a link loop (3.12 stopped at the loop): `loop/../lnk` is `<root>/a/b`, where the ledger one level up is found
+  c("payload cwd: loop, dotdot, link (legacy discovery)", { tool_name: "Agent", tool_input: { prompt: big(1501) }, cwd: "loop/../lnk" }, { files: LOOP_FILES, links: LOOP_LINKS }),
+  c("payload cwd: link without a loop (control)", { tool_name: "Agent", tool_input: { prompt: big(1501) }, cwd: "lnk" }, { files: LOOP_FILES, links: LOOP_LINKS }),
+  // decimal digits: CPython 3.13 knows Unicode 15.1, Node more (U+11BF1 Sunuwar, U+11BF2 Sunuwar are Nd only from Unicode 16)
+  c("marker started is a Unicode 16 digit (float() raises)", agent(big(1501)), { files: { [LEDGER]: CLOSED, [MARKER("s1")]: JSON.stringify({ ledger: LEDGER, started: "\u{11BF1}" }) }, ago: { [LEDGER]: 100 } }),
+  c("marker started is a Unicode 15 digit (control)", agent(big(1501)), { files: { [LEDGER]: CLOSED, [MARKER("s1")]: JSON.stringify({ ledger: LEDGER, started: "\u{1D7D8}" }) }, ago: { [LEDGER]: 100 } }),
+  c("task sidecar count is two Unicode 16 digits (int() raises)", { tool_name: "TaskCreate", session_id: "s1" }, { files: { "../tmp/fable-orch-tasks-s1.json": JSON.stringify({ count: "\u{11BF2}\u{11BF2}" }) } }),
   // expanduser without HOME asks the passwd entry (metrics off: the passwd home is the real one)
   c("HOME unset", agent(big(1501)), { unsetHome: true, env: { FABLE_ORCH_METRICS: "0" }, files: { [LEDGER]: OPEN } }),
   c("HOME unset, no git, discovery climbs", agent(big(1501), { session_id: "" }), { unsetHome: true, noGit: true, env: { FABLE_ORCH_METRICS: "0" } }),

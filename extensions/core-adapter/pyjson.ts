@@ -2,7 +2,7 @@
 // A JS object cannot stand for a Python dict (integer-like keys reorder) and a JS number cannot tell `1` from `1.0`, and the guards write the marker and the
 // sidecars back, so the model is: null, boolean, bigint (int), number (float), string, array (list), Map (dict, insertion order). Pure functions; no I/O.
 // Temporary migration code (removed with the Python scripts).
-import { digitValue, pyJsonLoads, pyRepr, pyStrInt, INT_SPACE_CLASS } from "./pytext.ts";
+import { DECIMAL_DIGIT_CLASS, digitValue, pyJsonLoads, pyRepr, pyStrInt, INT_SPACE_CLASS } from "./pytext.ts";
 
 export type PyVal = null | boolean | bigint | number | string | PyVal[] | PyDict;
 export type PyDict = Map<string, PyVal>;
@@ -198,7 +198,7 @@ function dumpStr(s: string): string {
 export const dict = (pairs: [string, PyVal][]): PyDict => new Map(pairs);
 
 const FLOAT_TEXT = new RegExp(
-  `^[${INT_SPACE_CLASS}]*([+-]?)(?:(inf|infinity)|(nan)|((?:\\p{Nd}+(?:_\\p{Nd}+)*)(?:\\.(?:\\p{Nd}+(?:_\\p{Nd}+)*)?)?|\\.\\p{Nd}+(?:_\\p{Nd}+)*)(?:[eE]([+-]?\\p{Nd}+(?:_\\p{Nd}+)*))?)[${INT_SPACE_CLASS}]*$`,
+  `^[${INT_SPACE_CLASS}]*([+-]?)(?:(inf|infinity)|(nan)|((?:[${DECIMAL_DIGIT_CLASS}]+(?:_[${DECIMAL_DIGIT_CLASS}]+)*)(?:\\.(?:[${DECIMAL_DIGIT_CLASS}]+(?:_[${DECIMAL_DIGIT_CLASS}]+)*)?)?|\\.[${DECIMAL_DIGIT_CLASS}]+(?:_[${DECIMAL_DIGIT_CLASS}]+)*)(?:[eE]([+-]?[${DECIMAL_DIGIT_CLASS}]+(?:_[${DECIMAL_DIGIT_CLASS}]+)*))?)[${INT_SPACE_CLASS}]*$`,
   "iu",
 );
 

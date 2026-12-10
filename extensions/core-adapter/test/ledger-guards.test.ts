@@ -1,7 +1,7 @@
 // Unit tests of the two ledger guard ports (ledger-guard-spawn.ts, ledger-guard-stop.ts): they reach the outside through `io` only, they answer well inside the
 // 5 s guard timeout, and the task-count bump holds its lock (forced concurrency, and the unlocked fallback). Live parity with the Python is in the two *.parity tests.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -204,14 +204,24 @@ describe("guardfs append helpers", () => {
 });
 
 describe("guardfs trailing separator and dot parts", () => {
-  test("f/, f/., f//, lf/ and d/ answer as Python's os.path does (a file with a trailing part is not a file; a directory is)", { skip: process.platform === "win32" && "Windows answers are measured by the parity cases for trailing separators (real Python on CI)" }, async () => {
+  const PROBES = ["f/", "f/.", "f//", "lf/", "d/", "d/.", "f", "d", "f/./", "missing/"];
+  const mkTree = (): string => {
+    const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "pf-gfs-sep-"))); // native: expands the Windows 8.3 short temp name
+    fs.writeFileSync(path.join(dir, "f"), "x");
+    fs.mkdirSync(path.join(dir, "d"));
+    try {
+      fs.symlinkSync("f", path.join(dir, "lf"));
+    } catch {
+      // no link right (Windows without developer mode): `lf/` then answers as a missing path in both
+    }
+    return dir;
+  };
+
+  test("POSIX pins: f/, f/., f//, lf/ are not files; d/ is a directory (Python's os.path answers)", { skip: process.platform === "win32" && "POSIX pins; Windows is measured against real Python in the next test" }, async () => {
     const { createFileRoot } = await import("./_parity.ts");
     const g = await import("../guardfs.ts");
-    const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "pf-gfs-sep-"))); // native: expands the Windows 8.3 short temp name
+    const dir = mkTree();
     try {
-      fs.writeFileSync(path.join(dir, "f"), "x");
-      fs.symlinkSync("f", path.join(dir, "lf"));
-      fs.mkdirSync(path.join(dir, "d"));
       const root = createFileRoot(dir, { cwd: dir });
       // Python: isfile, exists, access(R_OK), getmtime ok, open(rb).read() ok
       const pinned: Record<string, boolean[]> = {
@@ -234,6 +244,65 @@ describe("guardfs trailing separator and dot parts", () => {
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  test("on every OS: guardfs answers isfile, exists and isdir (readdir) as real Python's os.path does for f/, f/., f//, lf/, d/ and others", async (t) => {
+    const { createFileRoot, needPython } = await import("./_parity.ts");
+    const g = await import("../guardfs.ts");
+    const py = await needPython(t);
+    if (!py) return;
+    const dir = mkTree();
+    try {
+      const code = "import os,sys,json\nout={}\nfor p in json.load(sys.stdin):\n  try:\n    os.listdir(p); d=True\n  except OSError:\n    d=False\n  out[p]=[os.path.isfile(p),os.path.exists(p),d]\nprint(json.dumps(out))";
+      const r = spawnSync(py.executable, ["-X", "utf8", "-I", "-c", code], { cwd: dir, input: JSON.stringify(PROBES), encoding: "utf8" });
+      assert.equal(r.status, 0, r.stderr);
+      const want = JSON.parse(r.stdout) as Record<string, boolean[]>;
+      const root = createFileRoot(dir, { cwd: dir });
+      for (const p of PROBES) {
+        let dirOk = true;
+        try {
+          g.readdir(root, p);
+        } catch {
+          dirOk = false;
+        }
+        assert.deepEqual([g.isFile(root, p), g.exists(root, p), dirOk], want[p], `${p}: isfile, exists, isdir`);
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("guardfs winKernelPath (Windows: the kernel gets the checked, fully qualified path)", () => {
+  // path.win32 semantics on any OS: the resolver is path.win32.resolve on a root on C:, as `root.resolve` is on Windows
+  const resolveIn = (p: string): string => path.win32.resolve("C:\\sb\\cwd", p);
+  const kernel = async (p: string): Promise<string> => (await import("../guardfs.ts")).winKernelPath(resolveIn(p), p);
+
+  test("a drive-less absolute path or a drive-relative path reaches the kernel with drive and root, never as written", async () => {
+    for (const p of ["\\x", "/x", "\\sb\\x", "/sb/x", "C:x", "C:x\\y", "C:\\sb\\x"]) {
+      const k = await kernel(p);
+      assert.equal(k, resolveIn(p), p);
+      assert.match(k, /^C:\\/, p);
+      assert.equal(path.win32.isAbsolute(k) && path.win32.parse(k).root, "C:\\", p);
+    }
+    assert.equal(await kernel("\\x"), "C:\\x");
+    assert.equal(await kernel("/x"), "C:\\x");
+    assert.equal(await kernel("C:x"), "C:\\sb\\cwd\\x");
+  });
+
+  test("a trailing separator or `.` part is appended to the resolved path, nothing else of p", async () => {
+    assert.equal(await kernel("f"), "C:\\sb\\cwd\\f");
+    assert.equal(await kernel("f/"), "C:\\sb\\cwd\\f\\");
+    assert.equal(await kernel("f\\"), "C:\\sb\\cwd\\f\\");
+    assert.equal(await kernel("f//"), "C:\\sb\\cwd\\f\\");
+    assert.equal(await kernel("f/."), "C:\\sb\\cwd\\f\\.");
+    assert.equal(await kernel("f\\."), "C:\\sb\\cwd\\f\\.");
+    assert.equal(await kernel("f/./"), "C:\\sb\\cwd\\f\\");
+    assert.equal(await kernel("f/.."), "C:\\sb\\cwd");
+    assert.equal(await kernel("f.."), "C:\\sb\\cwd\\f..");
+    assert.equal(await kernel("C:x/"), "C:\\sb\\cwd\\x\\");
+    assert.equal(await kernel("\\x\\"), "C:\\x\\");
+    assert.equal(await kernel("/"), "C:\\");
   });
 });
 
