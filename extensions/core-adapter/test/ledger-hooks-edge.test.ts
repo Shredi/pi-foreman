@@ -153,6 +153,64 @@ describe("stricter than Python: the session marker lies outside the io root (a t
   });
 });
 
+describe("stricter than Python: the session marker FILE is a link leading out of the io root fails closed", () => {
+  const dirs: string[] = [];
+  after(() => dirs.forEach(rmTestTmp));
+  function world(bound: "own" | "other" | "missing") {
+    const base = fs.realpathSync.native(mkTestTmp("edge-ml-"));
+    const outside = fs.realpathSync.native(mkTestTmp("edge-mlout-"));
+    dirs.push(base, outside);
+    fs.mkdirSync(path.join(base, ".workflow"));
+    fs.mkdirSync(path.join(base, "tmp"));
+    const ledger = path.join(base, ".workflow", "LEDGER-a.md");
+    fs.writeFileSync(ledger, BASE);
+    fs.writeFileSync(path.join(base, ".workflow", "LEDGER-b.md"), BASE);
+    if (bound !== "missing") {
+      const target = path.join(outside, "m.json");
+      fs.writeFileSync(target, JSON.stringify({ started: 1, ledger: bound === "own" ? ledger : path.join(base, ".workflow", "LEDGER-b.md") }));
+      fs.symlinkSync(target, path.join(base, "tmp", `fable-orch-model-${SID}.json`));
+    }
+    return { base, ledger, env: { TMPDIR: path.join(base, "tmp"), FABLE_ORCH_METRICS: "0" } };
+  }
+  const run = async (w: ReturnType<typeof world>, stdin: string) => guardMain([], { ...guardedIo(w.base), stdin, env: w.env, cwd: w.base });
+  const stdin = payload({ tool_input: { file_path: LED, content: "y" } });
+  const oracle = (py: { executable: string }, w: ReturnType<typeof world>) =>
+    spawnSync(py.executable, ["-I", GUARD], { input: stdin, cwd: w.base, env: { ...w.env, PATH: process.env.PATH ?? "" }, encoding: "utf8" }).stdout;
+
+  test("the marker link leads to a marker binding ANOTHER ledger: deny with the plain reason (Python denies too)", async (t) => {
+    if (process.platform === "win32") return t.skip("POSIX symlinks");
+    const w = world("other");
+    const r = await run(w, stdin);
+    assert.match(r.stdout, /"permissionDecision": "deny".*session marker lies outside the root the harness can read/);
+    const py = await needPython(t);
+    if (!py) return;
+    assert.match(oracle(py, w), /"permissionDecision": "deny"/);
+  });
+  test("the marker link leads to a marker binding the SAME ledger: Python allows, the port denies (stricter, pinned)", async (t) => {
+    if (process.platform === "win32") return t.skip("POSIX symlinks");
+    const w = world("own");
+    const r = await run(w, stdin);
+    assert.match(r.stdout, /"permissionDecision": "deny".*session marker lies outside the root the harness can read/);
+    const py = await needPython(t);
+    if (!py) return;
+    assert.equal(oracle(py, w), "", "Python follows the link and allows the bound ledger");
+  });
+  test("the item-limit check still comes first, a brand-new ledger is allowed", async (t) => {
+    if (process.platform === "win32") return t.skip("POSIX symlinks");
+    const w = world("other");
+    const lim = await run(w, payload({ tool_input: { file_path: LED, content: LONG } }));
+    assert.match(lim.stdout, /item 1 would be \d+ characters/);
+    assert.equal((await run(w, payload({ tool_input: { file_path: ".workflow/LEDGER-new.md", content: "y" } }))).stdout, "");
+  });
+  test("no marker at all INSIDE the root keeps the Python fail-open answer", async (t) => {
+    const w = world("missing");
+    assert.equal((await run(w, stdin)).stdout, "");
+    const py = await needPython(t);
+    if (!py) return;
+    assert.equal(oracle(py, w), "");
+  });
+});
+
 describe("parity exception: `~user` and `~` without HOME (the port has no user database)", () => {
   const cmd = (p: string): string => JSON.stringify({ session_id: SID, tool_name: "Bash", cwd: ".", tool_input: { command: `ledger -f ${p} mark 1` } });
   test("expanduser keeps `~user` and a HOME-less `~` as written (Python asks the user database)", async (t) => {

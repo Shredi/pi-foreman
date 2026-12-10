@@ -75,15 +75,23 @@ export function realpathOf(fs: FileRoot, p: string, platform: string): string | 
   }
 }
 
-/** `os.path.isfile(p)`; a path the sandbox refuses is no file (the callers pass paths `realpathOf` or the marker rule already placed inside the root). */
-export function isFileOf(fs: FileRoot, p: string, platform: string): boolean {
-  if (pyRawByteName(p, platform)) return false; // parity exception: a raw-byte file name cannot be looked at
+/**
+ * `os.path.isfile(p)` with the sandbox refusal told apart: "refused" when the root will not look at the path (outside the root, or a link leading out of it), "file"
+ * or "none" otherwise. A raw-byte file name is "none" (parity exception: it cannot be looked at).
+ */
+export function fileProbe(fs: FileRoot, p: string, platform: string): "file" | "none" | "refused" {
+  if (pyRawByteName(p, platform)) return "none";
   try {
-    return fs.isFile(p);
+    return fs.isFile(p) ? "file" : "none";
   } catch (e) {
-    if (isSandboxRefusal(e)) return false;
+    if (isSandboxRefusal(e)) return "refused";
     throw e;
   }
+}
+
+/** `os.path.isfile(p)`; a path the sandbox refuses is no file (the callers pass paths `realpathOf` or the marker rule already placed inside the root). */
+export function isFileOf(fs: FileRoot, p: string, platform: string): boolean {
+  return fileProbe(fs, p, platform) === "file";
 }
 
 /** The session marker's temp dir lies outside the root `io.fs` can read (a Windows temp dir on another drive): Python would use it, the port cannot look. */

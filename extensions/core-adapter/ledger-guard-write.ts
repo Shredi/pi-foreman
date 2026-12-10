@@ -5,7 +5,7 @@
 // Temporary migration code (removed with the Python script).
 import type { FileRoot, PortIo, PortMain, PortOutput } from "./paritykit.ts";
 import { ITEM_LINE_MAX, ITEM_LINE_RE, isLiveLedgerName, itemLengths, itemLineRefusal, sessionMarkerPath } from "./ledgerrules.ts";
-import { catching, isFileOf, MarkerOutsideRoot, memoTempdir, printed, pyRawByteName, pyUnencodable, realpathOf } from "./hookio.ts";
+import { catching, fileProbe, isFileOf, MarkerOutsideRoot, memoTempdir, printed, pyRawByteName, pyUnencodable, realpathOf } from "./hookio.ts";
 import { isPyDict, isJsonFailure, pyJsonDumps, pyJsonLoadExact, pyStr, pyTruthy, type PyDict } from "./pyjson.ts";
 import { pyPathFor, type PyPath } from "./pypath.ts";
 import { decodeUtf8Strict, pyCRecursionLimit, pyLen, pyLstrip, pySplitlines, pyStrip } from "./pytext.ts";
@@ -156,7 +156,10 @@ function guard(data: PyDict, ctx: GuardCtx, platform: string, px: PyPath, opts: 
     if (e instanceof MarkerOutsideRoot) return printed(verdict(`LEDGER GUARD: ${real}${DENY_OUTSIDE_MARKER}`), platform); // fail closed
     throw e;
   }
-  if (!cache || !isFileOf(ctx.fs, cache, platform)) return ""; // no marker at all -> fail open (manual install)
+  if (!cache) return "";
+  const markerState = fileProbe(ctx.fs, cache, platform);
+  if (markerState === "refused") return printed(verdict(`LEDGER GUARD: ${real}${DENY_OUTSIDE_MARKER}`), platform); // fail closed: the marker is behind a link out of the root
+  if (markerState === "none") return ""; // no marker at all -> fail open (manual install)
 
   const bound = boundPath(ctx.fs, cache, opts);
   if (bound && pathsEqual(ctx.fs, bound, real, px)) return ""; // this session's own ledger -> Write is fine
