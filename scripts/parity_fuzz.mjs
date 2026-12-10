@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { genInputs, shrinkInput } from "../extensions/core-adapter/test/_fuzz-gen.ts";
+import { pySourceFile } from "../extensions/core-adapter/test/_fuzz-py.ts";
 import { findPythonInfo, pyBatch } from "../extensions/core-adapter/test/_parity-fuzz.ts";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -72,7 +73,7 @@ if (targets.length > 0) {
   const python = await findPythonInfo();
   if (!python) fail("no Python 3.13+ found");
   for (const t of targets) {
-    const file = path.resolve(root, t.file);
+    const file = t.py ? pySourceFile(t.name, t.py) : path.resolve(root, t.file);
     const drawn = [];
     for (let seed = 1; seed <= opts.seeds; seed++) for (const input of genInputs(seed, opts.n, { classes: t.classes })) drawn.push({ seed, input });
     const answers = pyBatch(python, { file, func: t.func, inputs: drawn.map((d) => d.input.text) });

@@ -1,7 +1,7 @@
 // Unit and parity tests of pyjson.ts: json.loads with Python's error texts and value model, json.dumps, float repr, %g and the value-equality helpers.
 // The fuzz targets json_loads, json_loads_quoted, json_dumps and json_dumps_str sweep loads and dumps too.
+import { HELPERS_PY, pySourceFile } from "./_fuzz-py.ts";
 import assert from "node:assert/strict";
-import * as path from "node:path";
 import { test } from "node:test";
 import {
   JSONDecodeError,
@@ -23,7 +23,7 @@ import { needPython } from "./_parity.ts";
 import { pyBatch } from "./_parity-fuzz.ts";
 import { mulberry32 } from "./_prng.ts";
 
-const HELPERS = path.resolve(import.meta.dirname, "..", "..", "..", "tests", "test_parity_fuzz_helpers.py");
+const HELPERS = pySourceFile("helpers", HELPERS_PY);
 const loadsText = (s: string): string => {
   try {
     return `ok:${pyValueRepr(pyJsonParse(s))}`;

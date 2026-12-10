@@ -36,6 +36,12 @@ export interface FileRoot {
   isDir?(p: string): boolean;
   /** `os.path.lexists()`: true when the path itself exists, a broken symlink included (no link is followed). Same escape rule and optionality as `isDir`. */
   lexists?(p: string): boolean;
+  /**
+   * `os.readlink(p)` that answers null instead of raising: the target text when `p` itself is a symbolic link, null for anything else (missing, not a link, any
+   * error). No link is followed, not even for the last name; the parent directories are resolved, so a path that leaves the root through a link throws like
+   * every member. Optional; fsroot-compat.ts builds `realpath` on it.
+   */
+  readlink?(p: string): string | null;
   /** The names in a directory, in the order the OS gives them (sort them yourself for `sorted(Path.iterdir())`; `isDir` tells directories from files). */
   readdir(p: string): string[];
   writeFile(p: string, data: string | Uint8Array): void;
@@ -120,6 +126,16 @@ export function createFileRoot(root: string, opts: { cwd?: string; onEffect?: (e
         return true;
       } catch {
         return false;
+      }
+    },
+    readlink(p) {
+      const abs = path.resolve(cwd, p);
+      const parent = path.dirname(abs);
+      if (!inside(base, abs) || !inside(base, realpathOfExisting(parent))) throw new Error(`file access outside the sandbox: ${p}`);
+      try {
+        return fs.readlinkSync(abs);
+      } catch {
+        return null;
       }
     },
     readdir: (p) => fs.readdirSync(resolve(p)),

@@ -15,6 +15,8 @@ export interface Action {
   nargs: null | "?" | "A..." | 0;
   kind: "store" | "storeTrue" | "append" | "help" | "parsers";
   help?: string;
+  /** `metavar=`: the name shown for the value (default: the upper-cased dest). */
+  metavar?: string;
   required: boolean;
   default: unknown;
   /** The parsers action: name -> parser, and the help rows of the names. */
@@ -71,8 +73,11 @@ export class Parser {
     if (addHelp) this.addOption(["-h", "--help"], { kind: "help", dest: SUPPRESS, nargs: 0, default: SUPPRESS, help: "show this help message and exit" });
   }
 
-  addOption(optionStrings: string[], o: { kind: Action["kind"]; dest: string; nargs: Action["nargs"]; default: unknown; help?: string }): Action {
-    const a: Action = { optionStrings, dest: o.dest, nargs: o.nargs, kind: o.kind, required: false, default: o.default, ...(o.help ? { help: o.help } : {}) };
+  addOption(optionStrings: string[], o: { kind: Action["kind"]; dest: string; nargs: Action["nargs"]; default: unknown; help?: string; metavar?: string; required?: boolean }): Action {
+    const a: Action = {
+      optionStrings, dest: o.dest, nargs: o.nargs, kind: o.kind, required: o.required ?? false, default: o.default,
+      ...(o.help ? { help: o.help } : {}), ...(o.metavar ? { metavar: o.metavar } : {}),
+    };
     this.actions.push(a);
     for (const s of optionStrings) this.optionMap.set(s, a);
     return a;
@@ -439,6 +444,7 @@ class Formatter {
 
   private metavar(a: Action): string {
     if (a.parsers) return `{${[...a.parsers.keys()].join(",")}}`;
+    if (a.metavar) return a.metavar;
     return a.optionStrings.length > 0 ? a.dest.toUpperCase() : a.dest;
   }
   private formatArgs(a: Action): string {

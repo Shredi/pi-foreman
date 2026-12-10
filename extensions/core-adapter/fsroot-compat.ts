@@ -9,9 +9,9 @@
 //   lexists(fs, p)    `os.path.lexists(p)`; the fallback (no member) is `exists`, which misses a broken symlink
 // A path outside the root throws (the kit's rule), also in the fallbacks: they all go through `fs.resolve(p)` first.
 //
-// Not matched by the realpath fallback: a symlink loop (Python gives up at the first link it meets again; here after 40 links); on win32 the existing prefix
-// is resolved by Node's `realpath.native`, the rest kept as written.
-import * as nodefs from "node:fs";
+// The realpath fallback walks the path with `FileRoot.readlink` (no node:fs import any more): the walk starts at the root of the file root (a real path), so a
+// link whose target leaves the root throws at the first component outside. Not matched: a symlink loop (Python gives up at the first link it meets again; here
+// after 40 links); on win32 the path is only made absolute and normalised (junctions, 8.3 names and case are not resolved).
 import * as path from "node:path";
 import type { FileRoot } from "./paritykit.ts";
 
@@ -48,23 +48,13 @@ export function lexists(fs: CompatRoot, p: string): boolean {
 export function realpath(fs: CompatRoot, p: string): string {
   if (fs.realpath) return fs.realpath(p);
   const abs = fs.resolve(p);
-  if (process.platform === "win32") {
-    let cur = abs;
-    const tail: string[] = [];
-    for (;;) {
-      try {
-        return path.join(nodefs.realpathSync.native(cur), ...tail.reverse());
-      } catch {
-        const parent = path.dirname(cur);
-        if (parent === cur) return abs;
-        tail.push(path.basename(cur));
-        cur = parent;
-      }
-    }
-  }
+  if (process.platform === "win32") return path.win32.normalize(abs); // no readlink walk for Windows paths: lexical (junctions, 8.3 names and case are not resolved)
+  // The root of the file root is already a real path: the walk starts there when `p` lies below it (the components above it are never asked), else at "/".
   const raw = p.startsWith("/") ? p : `${fs.resolve(".")}/${p}`;
-  const todo = raw.split("/").filter((x) => x !== "" && x !== ".").reverse();
-  let cur = "/";
+  const base = fs.root;
+  const below = raw === base || raw.startsWith(base.endsWith("/") ? base : `${base}/`);
+  let cur = below ? base : "/";
+  const todo = (below ? raw.slice(base.length) : raw).split("/").filter((x) => x !== "" && x !== ".").reverse();
   let links = 0;
   while (todo.length > 0) {
     const name = todo.pop()!;
@@ -73,12 +63,7 @@ export function realpath(fs: CompatRoot, p: string): string {
       continue;
     }
     const next = cur === "/" ? `/${name}` : `${cur}/${name}`;
-    let target: string | null = null;
-    try {
-      if (nodefs.lstatSync(next).isSymbolicLink()) target = nodefs.readlinkSync(next);
-    } catch {
-      target = null;
-    }
+    const target = fs.readlink ? fs.readlink(next) : null;
     if (target === null) {
       cur = next;
       continue;
