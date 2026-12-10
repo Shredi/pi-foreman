@@ -12,7 +12,7 @@ import { realTimers } from "./prwatch.ts";
 import type { Timers } from "./prwatch.ts";
 import { dropLock, ownsLock, takeLock, withFileLock, writeAtomic } from "./statefile.ts";
 import {
-  SAMPLE_KEEP_MS, STRIP_VERSION, arrangeRows, claudeValues, cpuPercent, diskDoc, diskPathOf, memDoc, parseClaudeHeaders, parseSourceOutput,
+  SAMPLE_KEEP_MS, STRIP_VERSION, arrangeRows, claudeValues, cpuPercent, diskDoc, diskPathOf, foldGroups, memDoc, parseClaudeHeaders, parseSourceOutput,
   pushHistory, quotaDoc, recordSample, samplesOf, stripConfigOf, toneLoad, usedOf,
 } from "./strip-model.ts";
 import type { ClaudeWindow, CpuTimes, DiskDoc, MemDoc, QuotaDoc, QuotaValue, Sample, SourceRow, SourceSetting, StatFs, Tone } from "./strip-model.ts";
@@ -309,6 +309,7 @@ export class StripSampler {
       values.push(...this.sourceValues(src));
     }
     const docs: QuotaDoc[] = [];
+    const kept: QuotaValue[] = [];
     const seen = new Set<string>();
     for (const v of values) {
       if (seen.has(v.key)) continue;
@@ -322,19 +323,30 @@ export class StripSampler {
       if (v.used !== null && (v.resetsAt === null || v.resetsAt > now)) list = recordSample(list, Math.round(now / 1000), v.used, v.periodMs);
       this.samples[v.key] = list;
       docs.push(quotaDoc(v, now, list));
+      kept.push(v);
     }
     for (const [key, list] of Object.entries(this.samples)) {
       const last = list[list.length - 1];
       if (!seen.has(key) && (!last || now - last[0] * 1000 > SAMPLE_KEEP_MS)) delete this.samples[key];
     }
-    return arrangeRows(docs, cfg.hide, cfg.order);
+    return arrangeRows(foldGroups(kept, docs, now), cfg.hide, cfg.order);
   }
 
   private sourceValues(src: SourceSetting): QuotaValue[] {
     const st = this.sources.get(src.name);
     if (!st || !st.rows || st.rows.length === 0) return [{ key: `${src.name}:*`, label: src.name, used: null, resetsAt: null, periodMs: null }];
     const dash = st.failures >= 2;
-    return st.rows.map((r) => ({ key: `${src.name}:${r.id}`, label: r.label, used: dash ? null : r.used, resetsAt: dash ? null : r.resetsAt, periodMs: dash ? null : r.periodMs }));
+    return st.rows.map((r) => {
+      const v: QuotaValue = { key: `${src.name}:${r.id}`, label: r.label, used: dash ? null : r.used, resetsAt: dash ? null : r.resetsAt, periodMs: dash ? null : r.periodMs };
+      if (r.group) v.group = r.group;
+      if (r.groupLabel) v.groupLabel = r.groupLabel;
+      if (r.capacity !== undefined) v.capacity = r.capacity;
+      if (!dash && r.amount !== undefined) {
+        v.amount = r.amount;
+        if (r.unit) v.unit = r.unit;
+      }
+      return v;
+    });
   }
 
   private runSource(src: SourceSetting, now: number): void {

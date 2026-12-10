@@ -148,6 +148,13 @@ an agent dir, one holds a lease (`strip.lease`) and measures; the others stand b
   points ahead of that pace, amber further ahead, red when the recent rate would use the limit up before the reset (from
   the row's own samples over the last seventh of the period) or at 100 % and beyond. A row without a reset has no marker.
   A value whose reset has passed, a failed script and a value above 200 % show a dash.
+- **Combined and money rows.** A usage script can mark rows as one `group` (several accounts of one provider): the strip draws one
+  combined bar for them, `<source>:<group>` is its key for `hide` and `order`, and its marker counts each account's own reset
+  (fields and rules in [overlays](overlays.md#usage-sources)). A row with an `amount` (a credit balance) shows
+  `41.20 €` in the extra column; without `used` it has no bar and no percent. In `strip.json` and `radar --json` a quota row
+  may carry `amount` (number) and `unit` (text, at most 4 characters); a combined row never does, and a dash row carries none.
+- **Hiding the 5-hour row.** Set `sidebar.strip.quotas.hide` to `["claude:5h"]`. To show only your own script's rows (the built-in
+  rows see the active login only), turn the built-in rows off with `sidebar.strip.quotas.claude: false`.
 - **Claude rows.** Rows are named "Claude 5h", "Claude week" and "Fable week" (the `7d_oi` window); a variant such as `7d_xyz` reads
   "Week (xyz)", `5h_xyz` "5h (xyz)", and any other window "Claude <id>". Claude replies carry the subscription windows as `anthropic-ratelimit-unified-<window>-utilization` and
   `-reset` headers. Every session notes them (at most every 30 s) in `strip-claude.json`; a row stays hidden until a
