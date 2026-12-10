@@ -119,6 +119,22 @@ describe("FileRoot.realpath", () => {
       assert.throws(() => f.fx.realpath("outdangling"), /outside the sandbox/);
     }));
 
+  test("a link target with a raw non-UTF-8 byte is refused like a path outside the sandbox (no silent U+FFFD)", { skip: !POSIX && "posix algorithm" }, (t) =>
+    withFx((f) => {
+      if (!links(f, t)) return;
+      const bad = Buffer.concat([Buffer.from("d/in"), Buffer.from([0xff]), Buffer.from(".txt")]);
+      try {
+        fs.symlinkSync(bad, path.join(f.root, "badlink"));
+      } catch {
+        t.skip("this file system refuses non-UTF-8 names");
+        return;
+      }
+      assert.throws(() => f.fx.realpath("badlink"), /outside the sandbox/);
+      assert.throws(() => f.fx.realpath("badlink/x"), /outside the sandbox/);
+      // a file whose name holds the replacement character itself is a different name and still resolves
+      assert.equal(f.fx.realpath("lfile"), path.join(f.root, "f.txt"));
+    }));
+
   test("a NUL in the name is no OSError: it throws (Python: ValueError)", { skip: !POSIX && "posix algorithm" }, () =>
     withFx((f) => {
       assert.throws(() => f.fx.realpath("a\0b"));

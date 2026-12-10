@@ -214,3 +214,33 @@ describe("the item-limit check keeps Python's place", () => {
     assert.match(r.stdout, /item 1 would be \d+ characters/);
   });
 });
+
+describe("stricter than Python: a link whose target name has a raw non-UTF-8 byte (review round 4)", () => {
+  const rawName = Buffer.concat([Buffer.from("LEDGER-"), Buffer.from([0xff]), Buffer.from(".md")]);
+  const mk = (w: World, linkRel: string, linkParent: string, target: Buffer | string): boolean => {
+    try {
+      fs.writeFileSync(Buffer.concat([Buffer.from(path.join(w.base, ".workflow") + path.sep), rawName]), BASE);
+      fs.symlinkSync(target, path.join(w.base, linkParent, linkRel));
+      return true;
+    } catch {
+      return false; // this file system refuses non-UTF-8 names
+    }
+  };
+  for (const [name, linkRel, parent, target, wr] of [
+    [".workflow/LEDGER-a.md -> LEDGER-<0xFF>.md", "LEDGER-a.md", ".workflow", rawName, ".workflow/LEDGER-a.md"],
+    ["notes.md -> .workflow/LEDGER-<0xFF>.md", "notes.md", ".", Buffer.concat([Buffer.from(".workflow/"), rawName]), "notes.md"],
+  ] as const)
+    test(`${name}: denied (Python denies too), no bind`, async (t) => {
+      const w = world();
+      fs.mkdirSync(path.join(w.base, ".workflow"));
+      if (!mk(w, linkRel, parent, target)) return t.skip("this file system refuses non-UTF-8 names");
+      marker(w, "s1", "other.md");
+      const r = await ts(w, write("s1", wr));
+      assert.equal(r.exit, 0);
+      assert.equal(deny(r.stdout), true, r.stdout);
+      const p = await py(t, w, write("s1", wr));
+      if (p !== null) assert.equal(deny(p), true, "Python denies a foreign ledger behind the link");
+      const b = await bindMain(["-f", wr], { ...guardedIo(w.base), stdin: JSON.stringify({ session_id: "s2" }), env: w.env, cwd: w.base });
+      assert.equal(fs.existsSync(path.join(w.base, "tmp", "fable-orch-model-s2.json")), false, `no bind: ${JSON.stringify(b)}`);
+    });
+});

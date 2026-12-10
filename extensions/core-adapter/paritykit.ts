@@ -126,6 +126,7 @@ function posixRealpath(filename: string, cwd: string): string {
     }
     const newpath = p === "/" ? `/${name}` : `${p}/${name}`;
     let target: string;
+    let raw: Buffer;
     try {
       if (!fs.lstatSync(newpath).isSymbolicLink()) {
         p = newpath;
@@ -136,11 +137,17 @@ function posixRealpath(filename: string, cwd: string): string {
         p = cached ?? newpath; // a link that is still being resolved is a loop: kept as it is
         continue;
       }
-      target = fs.readlinkSync(newpath);
+      raw = fs.readlinkSync(newpath, { encoding: "buffer" });
     } catch (e) {
       if (!errnoCode(e)) throw e;
       p = newpath;
       continue;
+    }
+    // A link target with a raw non-UTF-8 byte cannot be held as a string without turning it into U+FFFD (another name): refused like a path outside the sandbox.
+    try {
+      target = new TextDecoder("utf-8", { fatal: true }).decode(raw);
+    } catch {
+      throw new Error(`file access outside the sandbox: link target is not valid UTF-8: ${newpath}`);
     }
     if (target.startsWith("/")) p = "/";
     seen.set(newpath, null);
