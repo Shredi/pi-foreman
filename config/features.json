@@ -496,7 +496,7 @@
       "purpose": "Shows CPU, memory, the load guard's level, disk free space and usage rows (the Claude week and 5-hour windows from reply headers, plus rows from usage scripts you configure) in a strip at the top of the herdr-app Agents view; the numbers come from the computer Pi runs on and the whole block is read from user or overlay config only.",
       "doc": "docs/herdr.md#status-strip",
       "keys": ["sidebar.strip"],
-      "commands": [],
+      "commands": ["/foreman strip"],
       "switch": null,
       "state": "on",
       "enable": ""
