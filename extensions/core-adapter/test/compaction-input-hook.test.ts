@@ -17,12 +17,9 @@ const BASE = `## Goal\nsynthetic goal\n\n## Next Steps\n- n\n\n${LISTS}`;
 const CLEAN = "## Goal\nsynthetic goal\n\n## Next Steps\n- n";
 const PI_ENTRY = { type: "compaction", summary: "x", details: { readFiles: ["a.ts"], modifiedFiles: ["b.ts"] } };
 
-// The adapter writes a live-state file about 1.5 s after the session start, so a folder removed earlier is created again:
-// every rig folder is removed once, after the last rig is old enough.
+// Every rig fires session_shutdown and waits until its state folder is quiet; the folders are removed once at the end.
 const roots: string[] = [];
-let lastStart = 0;
-after(async () => {
-  await new Promise((res) => setTimeout(res, Math.max(0, 2500 - (Date.now() - lastStart))));
+after(() => {
   for (const dir of roots) rmTestTmp(dir);
 });
 
@@ -35,7 +32,6 @@ async function rig(t: { after(fn: () => unknown): void }, child: boolean) {
   let shutdown: (() => Promise<unknown>) | undefined;
   const root = fs.realpathSync.native(mkTestTmp("pf-cih-"));
   roots.push(root);
-  lastStart = Date.now();
   t.after(async () => {
     try { await shutdown?.(); } catch { /* best effort */ }
     await waitQuiet(path.join(root, "agent", "pi-foreman", "state"));

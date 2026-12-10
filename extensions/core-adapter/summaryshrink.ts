@@ -95,12 +95,24 @@ function foldSection(heading: string, body: string[], cap: number): { lines: str
     merged = Number(foldRe.exec(blocks[0][lead])?.[1] ?? 0);
     blocks = blocks.slice(1);
   }
+  // Running size: join("\n") length = sum of line lengths + (line count - 1); no rejoin per drop (linear).
+  const lineCount = (b: string[]): number => b.length;
+  const chars = (b: string[]): number => b.reduce((a, l) => a + l.length, 0);
+  const sizes = blocks.map(chars);
+  const counts = blocks.map(lineCount);
+  let keptChars = sizes.reduce((a, n) => a + n, 0);
+  let keptLines = counts.reduce((a, n) => a + n, 0);
+  let first = 0;
   let dropped = 0;
-  while (blocks.length > 1) {
+  while (blocks.length - first > 1) {
     dropped++;
-    blocks = blocks.slice(1);
-    if (size([heading, foldLine(merged + dropped), ...blocks.flat()]) <= cap) break;
+    keptChars -= sizes[first];
+    keptLines -= counts[first];
+    first++;
+    const total = heading.length + foldLine(merged + dropped).length + keptChars + (keptLines + 2 - 1);
+    if (total <= cap) break;
   }
+  blocks = blocks.slice(first);
   if (dropped === 0) return null;
   return { lines: [heading, foldLine(merged + dropped), ...blocks.flat()], dropped };
 }

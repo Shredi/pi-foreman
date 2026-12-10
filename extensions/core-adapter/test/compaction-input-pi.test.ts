@@ -18,13 +18,16 @@ const PREVIOUS = `## Goal\nsynthetic goal marker\n\n## Critical Context\n- copie
 
 test("T7: Pi summarizes the preparation object the hook edited (previous summary shrunk, one file-list block stored)", async (t) => {
   const root = fs.realpathSync.native(mkTestTmp("pf-cipi-"));
-  const startedAt = Date.now();
-  // the adapter writes a live-state file about 1.5 s after the start: remove the folder after that
+  const cwd = path.join(root, "proj");
+  // `void onForemanCompact` runs foreman_retro.py after the compaction and writes proj/.workflow/retro/<id>.md later:
+  // wait (bounded) for that file before the folder is removed, so no late write recreates it.
   t.after(async () => {
-    await new Promise((res) => setTimeout(res, Math.max(0, 2500 - (Date.now() - startedAt))));
+    const dir = path.join(cwd, ".workflow", "retro");
+    const deadline = Date.now() + 30_000;
+    while (Date.now() < deadline && !(fs.existsSync(dir) && fs.readdirSync(dir).some((f) => f.endsWith(".md")))) await new Promise((res) => setTimeout(res, 100));
+    await new Promise((res) => setTimeout(res, 200));
     rmTestTmp(root);
   });
-  const cwd = path.join(root, "proj");
   const agentDir = path.join(root, "agent");
   const fakeHome = path.join(root, "home");
   for (const d of [cwd, agentDir, fakeHome]) fs.mkdirSync(d, { recursive: true });

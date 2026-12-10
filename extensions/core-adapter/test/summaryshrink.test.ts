@@ -99,10 +99,11 @@ test("T5: an existing fold line is merged; a single block above the cap stays al
   assert.equal(done.match(/older entries folded/g)?.length, 1);
   const n = Number(/\) (\d+) older/.exec(done)?.[1]);
   assert.equal(n, 7 + r.folded["### Done"]);
-  const big = `## Goal\n${"g".repeat(30_000)}\n\n## Key Decisions\n- ${"z".repeat(9_000)}\n\n## Next Steps\n- n`;
+  const big = `## Goal\n${"g".repeat(31_000)}\n\n## Key Decisions\n- ${"z".repeat(9_000)}\n\n## Next Steps\n- n`;
   const r2 = shrinkPreviousSummary(big, { keepFileLists: true });
   assert.equal(r2.text, big, "one block only: nothing to fold");
-  assert.equal(r2.overBudget, false);
+  assert.ok(big.length > SUMMARY_BUDGET, "the case reaches the one-block path above the budget");
+  assert.equal(r2.overBudget, true);
   const huge = `## Goal\n${"g".repeat(41_000)}\n\n## Key Decisions\n- a\n- ${"z".repeat(9_000)}`;
   const r3 = shrinkPreviousSummary(huge, { keepFileLists: true });
   assert.match(r3.text, /## Key Decisions\n- \(pi-foreman\) 1 older entries folded[^\n]*\n- z{9000}$/);
@@ -114,4 +115,14 @@ test("T5: split-turn tail inside Critical Context is kept; sections after the ta
   const r = shrinkPreviousSummary(text, { keepFileLists: true });
   assert.equal(r.text, text);
   assert.equal(r.overBudget, true);
+});
+
+test("T5: a Done section of 50,000 short blocks folds in linear time", () => {
+  const items = Array.from({ length: 50_000 }, (_, i) => `- [x] ${i}`).join("\n");
+  const text = `## Goal\n${"g".repeat(30_000)}\n\n### Done\n${items}\n\n## Next Steps\n- n`;
+  const t0 = Date.now();
+  const r = shrinkPreviousSummary(text, { keepFileLists: true });
+  assert.ok(Date.now() - t0 < 2000, `took ${Date.now() - t0} ms`);
+  assert.ok(section(r.text, "### Done").length <= FOLD_CAPS["### Done"]);
+  assert.ok(r.folded["### Done"] > 40_000);
 });
