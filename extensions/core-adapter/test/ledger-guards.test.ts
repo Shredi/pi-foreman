@@ -176,3 +176,27 @@ describe("the task-count bump holds <sidecar>.lock", () => {
     }
   });
 });
+
+describe("guardfs append helpers", () => {
+  test("openAppendPlus creates a missing file, fails for a missing parent and a directory; appendBytes appends", async () => {
+    const fsm = await import("node:fs");
+    const osm = await import("node:os");
+    const pm = await import("node:path");
+    const { createFileRoot } = await import("./_parity.ts");
+    const { openAppendPlus, appendBytes } = await import("../guardfs.ts");
+    const dir = fsm.realpathSync(fsm.mkdtempSync(pm.join(osm.tmpdir(), "pf-gfs-")));
+    try {
+      const root = createFileRoot(dir, { cwd: dir });
+      openAppendPlus(root, pm.join(dir, "a.json"));
+      assert.equal(fsm.existsSync(pm.join(dir, "a.json")), true);
+      assert.throws(() => openAppendPlus(root, pm.join(dir, "nope", "a.json")));
+      fsm.mkdirSync(pm.join(dir, "d"));
+      assert.throws(() => openAppendPlus(root, pm.join(dir, "d")));
+      appendBytes(root, pm.join(dir, "a.json"), Buffer.from("x\n"));
+      appendBytes(root, pm.join(dir, "a.json"), Buffer.from("y\n"));
+      assert.equal(fsm.readFileSync(pm.join(dir, "a.json"), "utf8"), "x\ny\n");
+    } finally {
+      fsm.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

@@ -150,6 +150,10 @@ const CASES: GuardCase[] = [
   c("TaskCreate in plan mode still denies", { tool_name: "TaskCreate", session_id: "s1", permission_mode: "plan" }, { env: { LEDGER_GUARD_TASKS: "1" } }),
   c("TaskCreate metrics suppressed", { tool_name: "TaskCreate", session_id: "s1" }, { env: { LEDGER_GUARD_TASKS: "1" }, files: { "../tmp/fable-orch-tasks-s1.json": '{"count": 4, "denied": true}' } }),
   c("TaskCreate large count", { tool_name: "TaskCreate", session_id: "s1" }, { env: { LEDGER_GUARD_TASKS: "1" }, files: { "../tmp/fable-orch-tasks-s1.json": `{"count": ${"9".repeat(30)}}` } }),
+  // sidecar that Python's open(path, "a+") cannot open: the hook passes (returns None) and keeps passing
+  c("TaskCreate read-only sidecar passes", { tool_name: "TaskCreate", session_id: "s1" }, { env: { LEDGER_GUARD_TASKS: "1" }, files: { "../tmp/fable-orch-tasks-s1.json": '{"count": 5}' }, modes: { "../tmp/fable-orch-tasks-s1.json": 0o444 } }),
+  c("TaskCreate read-only sidecar, below the limit", { tool_name: "TaskCreate", session_id: "s1" }, { files: { "../tmp/fable-orch-tasks-s1.json": '{"count": 0}' }, modes: { "../tmp/fable-orch-tasks-s1.json": 0o444 } }),
+  c("TaskCreate sidecar is a directory passes", { tool_name: "TaskCreate", session_id: "s1" }, { env: { LEDGER_GUARD_TASKS: "1" }, files: { "../tmp/fable-orch-tasks-s1.json/x": "" } }),
 ];
 
 describe("ledger_guard_spawn.py parity", () => {

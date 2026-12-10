@@ -4,7 +4,7 @@
 // root, env, cwd, clock, stdin); the file metadata the kit lacks comes from guardfs.ts (sandbox-checked). Temporary migration code (removed with the Python scripts).
 import * as path from "node:path";
 import type { FileRoot } from "./paritykit.ts";
-import { exists, isFile, mtime, readable, realpath } from "./guardfs.ts";
+import { appendBytes, exists, isFile, mtime, readable, realpath } from "./guardfs.ts";
 import { probeDir } from "./ledgercore.ts";
 import { gettempdir, isLiveLedgerName, sessionMarkerPath } from "./ledgerrules.ts";
 import { dict, isDict, pyDumps, pyJsonModel, pyStr, pyTruthy, type PyDict, type PyVal } from "./pyjson.ts";
@@ -126,8 +126,7 @@ export class Guard {
       if (harness) map.set("harness", harness);
       const file = this.join(d, "metrics.jsonl");
       const line = Buffer.from(`${pyDumps(map)}\n`, "utf8");
-      const before = this.fs.exists(file) ? this.fs.readFile(file) : Buffer.alloc(0);
-      this.fs.writeFile(file, Buffer.concat([before, line]));
+      appendBytes(this.fs, file, line);
     } catch {
       // best effort
     }

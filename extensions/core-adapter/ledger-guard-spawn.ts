@@ -6,7 +6,7 @@
 // Temporary migration code (removed with ledger_guard_spawn.py).
 import type { PortIo, PortMain, PortOutput } from "./paritykit.ts";
 import { Guard, type GuardCtx, type GuardResult } from "./guardcommon.ts";
-import { isFile, mtime } from "./guardfs.ts";
+import { isFile, mtime, openAppendPlus } from "./guardfs.ts";
 import { takeLedgerLock } from "./ledgerlockfs.ts";
 import { openItemFindAll } from "./ledgerrules.ts";
 import { dict, isDict, pyDumps, pyFloat, pyIntOf, pyJsonModel, pyStr, pyTruthy, type PyDict, type PyVal } from "./pyjson.ts";
@@ -44,9 +44,8 @@ const taskSidecar = (g: Guard, sessionId: PyVal | undefined): string | null => g
  */
 function bumpTaskCount(g: Guard, file: string): [bigint, boolean] | null {
   try {
-    // open(path, "a+"): creates a missing file, fails where the file cannot be opened for reading and appending
-    if (!g.fs.exists(file)) g.fs.writeFile(file, "");
-    else g.fs.readFile(file);
+    // open(path, "a+"): creates a missing file, fails exactly where the real open fails (read-only file, directory, missing parent)
+    openAppendPlus(g.fs, file);
   } catch {
     return null;
   }

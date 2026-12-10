@@ -1,6 +1,6 @@
 """Fuzz bridge of the TypeScript guard ports (scripts/parity_fuzz.mjs): one-string-argument functions over the Python guards.
 
-Not a test (it holds no TestCase). The fuzz runner calls `getattr(module, func)(text)` and the guards expose regexes, a list function and a stdin/stdout `main`;
+The fuzz bridge the parity fuzz tests use (it holds no TestCase). The fuzz runner calls `getattr(module, func)(text)` and the guards expose regexes, a list function and a stdin/stdout `main`;
 these wrappers give each of them the one-string shape. Temporary migration code (removed with ledger_guard_spawn.py / ledger_guard_stop.py).
 """
 import contextlib

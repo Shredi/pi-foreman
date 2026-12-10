@@ -45,6 +45,16 @@ export function isFile(root: FileRoot, p: string): boolean {
   }
 }
 
+/** `open(p, "a+")` then close: creates a missing file; throws where Python raises OSError (read-only file, directory, missing parent, outside the root). */
+export function openAppendPlus(root: FileRoot, p: string): void {
+  fs.closeSync(fs.openSync(root.resolve(p), "a+"));
+}
+
+/** `open(p, "a")` + `write(bytes)`: a real append (O_APPEND), so two writers at once do not lose a line. Throws where Python raises OSError. */
+export function appendBytes(root: FileRoot, p: string, bytes: Uint8Array): void {
+  fs.appendFileSync(root.resolve(p), bytes);
+}
+
 /** `os.path.exists` (follows links); false for a missing path and for one outside the root. */
 export function exists(root: FileRoot, p: string): boolean {
   try {
