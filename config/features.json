@@ -756,7 +756,7 @@
       "commands": ["/foreman calm"],
       "switch": null,
       "state": "opt-in",
-      "enable": ""
+      "enable": "/foreman calm on"
     },
     {
       "id": "trace",

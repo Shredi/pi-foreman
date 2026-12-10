@@ -290,3 +290,49 @@ test("latestCalm: no valid entry gives null", () => {
   assert.equal(core.latestCalm([]), null);
   assert.equal(core.latestCalm([{ type: "custom", customType: core.CALM_ENTRY, data: null }]), null);
 });
+
+test("on: the moved notice types fold to one line and expand to Pi's box", async () => {
+  const f = await started([], false);
+  f.cv.command("on", { ui: { notify() {}, getToolsExpanded: () => false, setToolsExpanded() {} } } as never);
+  for (const t of ["pi-foreman-panel", "pi-foreman-steward", "pi-foreman-review-reminder", "pi-foreman-remote-notice", "pi-foreman-remote-receipt", "pi-foreman-restart", "pi-foreman-ask-answered", "pi-foreman-readonly-state", "pi-foreman-start-note", "foreman_close"]) {
+    assert.equal(core.FOLD_MESSAGES.includes(t), true, `${t} folds`);
+    assert.equal(core.NEVER_FOLD_MESSAGES.includes(t), false, `${t} is not never-fold`);
+    const r = f.msgRenderers.get(t)!;
+    const line = r({ customType: t, content: "first\nsecond", display: true } as never, msgOpts(false), theme as never) as { render(w: number): string[] };
+    assert.equal(line.render(120)[0]!.startsWith("▸ "), true, t);
+    assert.equal(line.render(120)[0]!.endsWith("· first"), true, t);
+    assert.equal(r({ customType: t, content: "x", display: true } as never, msgOpts(true), theme as never), undefined, t);
+  }
+});
+
+test("on: fold then expand never hands the folded component to Pi's real write and edit renderers", async () => {
+  const root = path.resolve(CORE_DIR, "..", "..");
+  const piDist = path.join(root, "node_modules/@earendil-works/pi-coding-agent/dist");
+  const renderers = (await import(path.join(piDist, "core/tools/renderers/index.js"))) as { writeRenderers: unknown; editRenderers: unknown };
+  const th = (await import(path.join(piDist, "modes/interactive/theme/theme.js"))) as { initTheme(n: string): void };
+  th.initTheme("dark");
+  const rtheme = { fg: (_c: string, t: string) => t, bg: (_c: string, t: string) => t, bold: (t: string) => t, italic: (t: string) => t };
+  const f = await started([], false);
+  f.cv.command("on", { ui: { notify() {}, getToolsExpanded: () => false, setToolsExpanded() {} } } as never);
+  const cases = [
+    ["write", renderers.writeRenderers, { path: "a.ts", content: "x\ny\n" }, { content: [{ type: "text", text: "Successfully wrote to a.ts" }], details: undefined }],
+    ["edit", renderers.editRenderers, { path: "a.ts", edits: [{ oldText: "a", newText: "b" }] }, { content: [{ type: "text", text: "ok" }], details: { diff: "-1 a\n+1 b", firstChangedLine: 1 } }],
+  ] as const;
+  for (const [name, inner, args, result] of cases) {
+    const row = f.toolResolvers[0]!(name, () => inner) as { renderCall: Fn; renderResult: Fn };
+    const state: Record<string, unknown> = {};
+    const ctx = (expanded: boolean, last: unknown) => ({ args, toolCallId: `t-${name}`, invalidate() {}, lastComponent: last, state, cwd: root, executionStarted: true, argsComplete: true, isPartial: false, expanded, showImages: false, isError: false, outputPad: 1, keyText: () => "", keyHint: () => "" });
+    const foldedCall = row.renderCall(args, rtheme, ctx(false, undefined));
+    const foldedRes = row.renderResult(result, { expanded: false, isPartial: false }, rtheme, ctx(false, undefined));
+    // Ctrl+O: Pi passes the components it kept from the last draw, which are the folded ones.
+    const call = row.renderCall(args, rtheme, ctx(true, foldedCall)) as { render(w: number): string[] };
+    const res = row.renderResult(result, { expanded: true, isPartial: false }, rtheme, ctx(true, foldedRes)) as { render(w: number): string[] };
+    assert.notEqual(call, foldedCall, `${name} call is a new component`);
+    assert.equal(call.render(80).join("\n").includes("a.ts"), true, `${name} call draws the path`);
+    assert.notEqual(res, foldedRes, `${name} result is a new component`);
+    res.render(80);
+    // A second expanded draw reuses the inner's own previous component.
+    const call2 = row.renderCall(args, rtheme, ctx(true, call)) as { render(w: number): string[] };
+    assert.equal(call2.render(80).join("\n").includes("a.ts"), true);
+  }
+});

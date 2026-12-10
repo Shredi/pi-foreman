@@ -38,17 +38,56 @@ export function register(pi: ExtensionAPI): CalmView {
   }
 
   // Tool rows: only write and edit are wrapped; every other tool gets the renderers Pi would use (the same object).
+  // Pi hands a renderer the component it drew last (`context.lastComponent`). After a fold that is our one-line Text, which the
+  // built-in write/edit renderers cannot reuse (they throw), so the inner one never gets it: it gets its own last component or none.
+  const slots = new Map<string, { component: unknown; folded: boolean }>();
+  const SLOTS_MAX = 2000;
+  const slotKey = (ctx: { toolCallId?: string }, slot: string): string => `${ctx.toolCallId ?? ""}:${slot}`;
+  const markFolded = (key: string): void => {
+    const mem = slots.get(key);
+    if (mem) mem.folded = true;
+    else {
+      if (slots.size >= SLOTS_MAX) slots.delete(slots.keys().next().value as string);
+      slots.set(key, { component: undefined, folded: true });
+    }
+  };
+  const callInner = (key: string, call: (lastComponent: unknown) => unknown): Component => {
+    const mem = slots.get(key);
+    const out = call(mem && !mem.folded ? mem.component : undefined);
+    if (slots.size >= SLOTS_MAX && !slots.has(key)) slots.delete(slots.keys().next().value as string);
+    slots.set(key, { component: out, folded: false });
+    return out as Component;
+  };
   pi.registerToolRenderer((name, next) => {
     const inner = next();
     if (!inner || !FOLD_TOOLS.includes(name)) return inner;
-    const folds = (ctx: { expanded: boolean; isError: boolean }): boolean => on && !ctx.expanded && !ctx.isError;
+    type Row = { expanded: boolean; isError: boolean; toolCallId?: string };
+    const folds = (ctx: Row): boolean => on && !ctx.expanded && !ctx.isError;
     return {
       ...inner,
       ...(inner.renderCall
-        ? { renderCall: (args: unknown, theme: { fg(color: string, text: string): string }, ctx: { expanded: boolean; isError: boolean }) => (folds(ctx) ? new OneLine(theme.fg("dim", toolLine(name, args))) : inner.renderCall!(args as never, theme as never, ctx as never)) }
+        ? {
+            renderCall: (args: unknown, theme: { fg(color: string, text: string): string }, ctx: Row): Component => {
+              const key = slotKey(ctx, "call");
+              if (folds(ctx)) {
+                markFolded(key);
+                return new OneLine(theme.fg("dim", toolLine(name, args)));
+              }
+              return callInner(key, (last) => inner.renderCall!(args as never, theme as never, { ...ctx, lastComponent: last } as never));
+            },
+          }
         : {}),
       ...(inner.renderResult
-        ? { renderResult: (result: unknown, options: unknown, theme: unknown, ctx: { expanded: boolean; isError: boolean }) => (folds(ctx) ? new Text("", 0, 0) : inner.renderResult!(result as never, options as never, theme as never, ctx as never)) }
+        ? {
+            renderResult: (result: unknown, options: unknown, theme: unknown, ctx: Row): Component => {
+              const key = slotKey(ctx, "result");
+              if (folds(ctx)) {
+                markFolded(key);
+                return new Text("", 0, 0);
+              }
+              return callInner(key, (last) => inner.renderResult!(result as never, options as never, theme as never, { ...ctx, lastComponent: last } as never));
+            },
+          }
         : {}),
     };
   });

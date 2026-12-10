@@ -12,7 +12,20 @@ export const CALM_FLAG = "calm";
 export const FOLD_TOOLS: readonly string[] = ["write", "edit"];
 
 /** Message types that may fold (an allowlist: any other type keeps its normal look). `foreman_wake` folds only by its kinds. */
-export const FOLD_MESSAGES: readonly string[] = ["foreman_wait_note", "foreman_wake"];
+export const FOLD_MESSAGES: readonly string[] = [
+  "foreman_wait_note",
+  "foreman_wake",
+  "pi-foreman-panel",
+  "pi-foreman-steward",
+  "pi-foreman-review-reminder",
+  "pi-foreman-remote-notice",
+  "pi-foreman-remote-receipt",
+  "pi-foreman-restart",
+  "pi-foreman-ask-answered",
+  "pi-foreman-readonly-state",
+  "pi-foreman-start-note",
+  "foreman_close",
+];
 
 /** Wake kinds that fold: waits on timers, files, pids and child sessions. `ci`, `pressure`, `session_open`, `script` never fold. */
 export const FOLD_WAKE_KINDS: readonly string[] = ["timer", "file", "pid", "child"];
@@ -33,7 +46,6 @@ export const NEVER_FOLD_MESSAGES: readonly string[] = [
   "pi-foreman-test-runs-stopped",
   "pi-foreman-blocked",
   "pi-foreman-ask-open",
-  "pi-foreman-ask-answered",
   "pi-foreman-child-blocked",
   "pi-foreman-open-dialog",
   "pi-foreman-stop-gate",
@@ -41,18 +53,9 @@ export const NEVER_FOLD_MESSAGES: readonly string[] = [
   "pi-foreman-ceremony-gate",
   "pi-foreman-parts-not-done",
   "pi-foreman-review-record-rejected",
-  "pi-foreman-review-reminder",
   "pi-foreman-plan-review-lost",
-  "pi-foreman-steward",
   "pi-foreman-steward-text",
   "pi-foreman-share",
-  "pi-foreman-panel",
-  "pi-foreman-restart",
-  "pi-foreman-readonly-state",
-  "pi-foreman-remote-notice",
-  "pi-foreman-remote-receipt",
-  "pi-foreman-start-note",
-  "foreman_close",
 ];
 
 /** `details.kinds` of a wake message: folds only when it is a non-empty list whose every kind is in FOLD_WAKE_KINDS. A form without kinds (lost waits, unreadable timer file, runtime notices) never folds. */
@@ -65,7 +68,7 @@ export function wakeFolds(details: unknown): boolean {
 export function foldsMessage(customType: unknown, details: unknown): boolean {
   if (customType === "foreman_wait_note") return true;
   if (customType === "foreman_wake") return wakeFolds(details);
-  return false;
+  return typeof customType === "string" && FOLD_MESSAGES.includes(customType);
 }
 
 /** Text of a custom message: a string, or the text parts of a content array. */
@@ -85,7 +88,7 @@ export function firstLine(text: string): string {
 
 /** One line for a folded message: `▸ <label> · <first line>`; the width clip happens in the renderer. */
 export function messageLine(customType: string, content: unknown): string {
-  const label = customType === "foreman_wait_note" ? "wait" : "wake";
+  const label = customType === "foreman_wait_note" ? "wait" : customType === "foreman_wake" ? "wake" : customType.replace(/^pi-foreman-/, "").replace(/^foreman_/, "");
   return `▸ ${label} · ${firstLine(messageText(content))}`;
 }
 
