@@ -1,4 +1,5 @@
 // pi-foreman core adapter: wires the Python core into Pi (design §§5-7, 9).
+import { shrinkPreviousSummary } from "./summaryshrink.ts";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -3213,14 +3214,30 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     if (!ctx.hasUI) process.stderr.write(`${b.reason}\n`);
     return { cancel: true };
   }
-  pi.on("session_before_compact", async (_event, ctx) => {
+  pi.on("session_before_compact", async (event, ctx) => {
     sessionFor(ctx)?.selfWarm.onCompactStart(); // no warm goes out while a compaction runs
     const r = await bridgeSummaryGate(ctx, "claude-bridge compaction summary");
     const s = sessionFor(ctx);
     if (r) s?.selfWarm.onCompactFailed(); // cancelled by the gate: the cache is as warm as before
     if (!r && s && !s.isChild) s.retro.prepare(boundLedger(s.markerDir, s.id));
+    if (!r) shrinkCompactionInput(s, event);
     return r;
   });
+  /**
+   * Fix 2 of compact-size: clean the previous summary before Pi's summarizer reads it. Pi hands the hook the same
+   * preparation object it then summarizes, so the edit is in place (pinned by compaction-input-pi.test.ts).
+   */
+  function shrinkCompactionInput(s: Session | undefined, event: { preparation?: { previousSummary?: unknown }; branchEntries?: unknown[]; reason?: string }): void {
+    const prep = event.preparation;
+    if (!prep || typeof prep.previousSummary !== "string") return;
+    // Pi carries the cumulative file lists itself only from a Pi-written entry that stored both arrays.
+    const prev = [...(event.branchEntries ?? [])].reverse().find((e) => (e as { type?: string }).type === "compaction") as { fromHook?: boolean; details?: { readFiles?: unknown; modifiedFiles?: unknown } } | undefined;
+    const keepFileLists = !prev || !!prev.fromHook || !Array.isArray(prev.details?.readFiles) || !Array.isArray(prev.details?.modifiedFiles);
+    const before = prep.previousSummary;
+    const r = shrinkPreviousSummary(before, { keepFileLists });
+    prep.previousSummary = r.text;
+    s?.trace?.emit({ event: "compaction_input", reason: event.reason, before: before.length, after: r.text.length, removed: r.fileListBlocksRemoved, foldedDone: r.folded["### Done"] ?? 0, foldedDecisions: r.folded["## Key Decisions"] ?? 0, foldedConstraints: r.folded["## Constraints & Preferences"] ?? 0, keepFileLists, ...(r.overBudget ? { overBudget: true } : {}) });
+  }
   pi.on("session_compact", async (event, ctx) => {
     const s = sessionFor(ctx);
     if (!s) return;
