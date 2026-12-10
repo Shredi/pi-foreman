@@ -167,14 +167,16 @@ const CONFIG = { roles: { builder: { mcp: ["alpha", "my-srv/ping"] }, explorer: 
 
 test("namedCeilingServers: whole words only, both - and _ forms, any case, ceiling servers only", () => {
   const named = (task: string, role = "builder") => namedCeilingServers(CONFIG.roles, role, task);
-  assert.deepEqual(named("ask alpha for the list"), ["alpha"]);
-  assert.deepEqual(named("Ask ALPHA."), ["alpha"]);
-  assert.deepEqual(named("use `alpha` and my_srv"), ["alpha", "my-srv"]);
-  assert.deepEqual(named("call My-Srv/ping"), ["my-srv"]);
+  assert.deepEqual(named("ask the alpha MCP for the list"), ["alpha"]);
+  assert.deepEqual(named("Ask ALPHA mcp."), ["alpha"]);
+  assert.deepEqual(named("use mcp `alpha` and mcp my_srv"), ["alpha", "my-srv"]);
+  assert.deepEqual(named("call mcp__My-Srv__ping"), ["my-srv"]);
+  assert.deepEqual(named("ask alpha for the list"), [], "a bare server name in prose is not an explicit form");
+  assert.deepEqual(named("call My-Srv/ping"), [], "server/tool in prose is not an explicit form");
   assert.deepEqual(named("the alphabet, alpha2, alpha_x, alpha-x and xalpha"), []);
   assert.deepEqual(named("use gamma"), []);
   assert.deepEqual(named(""), []);
-  assert.deepEqual(named("ask alpha", "explorer"), ["alpha"], "a launch naming the server lifts the role's denyTools (D289), so it is hinted");
+  assert.deepEqual(named("ask the alpha MCP", "explorer"), ["alpha"], "a launch naming the server lifts the role's denyTools (D289), so it is hinted");
   assert.deepEqual(named("ask alpha", "reviewer"), []);
 });
 
@@ -192,10 +194,17 @@ const receipt = async (r: Awaited<ReturnType<typeof rig>>, input: Record<string,
 
 test("a launch without mcp whose task names a ceiling server gets the hint in its receipt and a trace event", async (t) => {
   const r = await rig(t);
-  const text = await receipt(r, { agent: "builder", task: "read the state through alpha" });
+  const text = await receipt(r, { agent: "builder", task: "read the state through the alpha MCP" });
   assert.ok(text.includes("the task names MCP server alpha (roles.builder.mcp)"), text);
   assert.ok(text.includes('mcp: [\\"alpha\\"]'), text);
   assert.deepEqual(r.events("mcp_launch_hint").map((e) => [e.role, e.reason]), [["builder", "alpha"]]);
+});
+
+test("a launch whose task names a ceiling server only in prose gets no hint", async (t) => {
+  const r = await rig(t);
+  const text = await receipt(r, { agent: "builder", task: "read the state through alpha" });
+  assert.ok(!text.includes("the task names MCP server"), text);
+  assert.deepEqual(r.events("mcp_launch_hint"), []);
 });
 
 test("no hint for a name outside the ceiling, for a substring, or when mcp is given", async (t) => {

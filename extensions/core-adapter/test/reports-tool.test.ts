@@ -176,6 +176,18 @@ test("foreman_reports: list opens with the data line; group and set change the e
   }
 });
 
+test("foreman_reports set on a group member is refused and names the group; the group key works", async (t) => {
+  const a = await rig(t);
+  await a.call("foreman_report", { ...REPORT, subject: "alpha" });
+  await a.call("foreman_report", { ...REPORT, subject: "beta" });
+  const keys = foldRows(a.rows()).map((e) => e.key);
+  await a.call("foreman_reports", { action: "group", keys, name: "both" });
+  const res = await a.call("foreman_reports", { action: "set", key: keys[1], state: "planned" });
+  assert.equal(res.isError, true);
+  assert.match(res.text, new RegExp(`is in group ${keys[0]}.*use key ${keys[0]}`));
+  assert.match((await a.call("foreman_reports", { action: "set", key: keys[0], state: "planned" })).text, /is now planned/);
+});
+
 test("/foreman flag-ask writes a report with the command masked and capped; the trace keeps the full command", async (t) => {
   const a = await rig(t, { config: { trace: { enabled: true } } });
   // no ask answered yet: nothing is written

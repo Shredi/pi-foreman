@@ -30,7 +30,7 @@ test("session open: the opener's own model is shown but not passed as --model (n
   const own = "p/own-model";
   const d = deps({ model: own });
   const r = await runSessionCommand(d, "open demo b.md --dry-run");
-  assert.match(r.text, /^session model: p\/own-model\n/);
+  assert.match(r.text, /^start model: p\/own-model \(the opener's; the role map's foreman model may replace it at start\)\n/);
   assert.equal(d.spawned[0].includes("--model"), false);
   assert.equal(d.spawned[0].at(-1), "--dry-run");
   assert.equal(d.spawned[0].includes("--own-model"), false);

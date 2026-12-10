@@ -66,11 +66,11 @@ test("a changed block is replaced in place on a re-run; text around it stays", (
   const rc = path.join(env.home, ".zshrc");
   assert.equal(run(env, ["--no-addons"]).code, 0);
   const good = read(rc);
-  fs.writeFileSync(rc, `before\n${good.replace(/__pi_foreman_resume_ran/g, "stale")}after\n`);
+  fs.writeFileSync(rc, `before\n${good.replace(/__pi_foreman_resume_ran/g, "ZZ_OLD_BLOCK_SENTINEL_9f3")}after\n`);
   assert.equal(run(env, ["--no-addons"]).code, 0);
   const text = read(rc);
   assert.equal(count(text), 1);
-  assert.ok(!text.includes("stale"));
+  assert.ok(!text.includes("ZZ_OLD_BLOCK_SENTINEL_9f3"));
   assert.ok(text.startsWith("before\n") && text.endsWith("after\n"));
 });
 
