@@ -184,6 +184,11 @@ function remoteOperands(rest: string[]): boolean {
   return rest.length <= 2 && (rest.length === 0 || (rest[0] === "origin" && (rest.length === 1 || (NAME.test(rest[1]) && noDots(rest[1])))));
 }
 
+/** The arguments of a plain `git fetch`: a few flags and operands none, `origin` or `origin <name>`: no colon refspec (no local branch as a target), no `--update-head-ok`, no `--upload-pack`. */
+function fetchFormOk(rest: string[]): boolean {
+  return rest.filter((w) => w.startsWith("-")).every((w) => ["-q", "--quiet", "-p", "--prune", "--tags", "--no-tags", "-v", "--verbose"].includes(w)) && remoteOperands(rest.filter((w) => !w.startsWith("-")));
+}
+
 const ADD_FLAGS = new Set(["-A", "--all", "-u", "--update", "-n", "--dry-run", "-v", "--verbose", "-N", "--intent-to-add"]);
 
 function addOk(ec: EffectCtx, cwd: string, rest: string[]): boolean {
@@ -274,6 +279,14 @@ function cdIntoOwn(argv: string[], cwd: string, c: DefaultCtx): boolean {
   return abs !== null && c.facts.isOwnWorktree(abs);
 }
 
+/** A fetch into `dir` may run by default (`default-git-fetch-own-repo`): the main session, `dir` lies in an `auto` work folder (`workFolderOf`: not a protected place), it is neither the worktree, scratch nor an own worktree (those keep today's path), not under the package root, an install root or the state dir, and in no read-only root. */
+function fetchOwnRepoDir(c: DefaultCtx, dir: string): boolean {
+  const r = c.roots;
+  if (r.child || workFolderOf(r, c.platform, dir)?.mode !== "auto" || ownGitRoot(c, dir) || c.facts.isOwnWorktree?.(dir)) return false;
+  if ([r.pkgRoot, ...r.install, ...(r.state ? [r.state] : [])].some((d) => !!d && rootHolds(d, dir, c.platform, r.realpath, r.worktree))) return false;
+  return !foreignReadRoot(c, dir);
+}
+
 /** `cwd` lies in a work folder (the session is not a child). */
 function inWorkFolder(c: DefaultCtx, cwd: string): boolean {
   return !c.roots.child && (c.roots.workFolders ?? []).some((f) => rootHolds(f.path, cwd, c.platform, c.roots.realpath, c.roots.worktree));
@@ -301,10 +314,12 @@ function gitDefault(argv: string[], text: string, cwd: string, c: DefaultCtx, ec
   const sub = argv[0];
   const rest = argv.slice(1);
   if (sub === "-C") {
-    // `git -C <dir> <sub> ...`: <dir> (the segment's cwd) inside the read roots classifies like the plain form; any other dir is judged first (`danger-git-other-dir`)
+    // `git -C <dir> <sub> ...`: <dir> (the segment's cwd) inside the read roots classifies like the plain form; any other dir is judged first (`danger-git`)
     const after = gitC(argv);
     if (after[0] !== "push") {
       if (!gitDirReadable(c.roots, cwd, c.platform)) return null;
+      // a plain fetch (remote-tracking refs and tags only) into a repository of an auto work folder: its own default; no other write form gets one there
+      if (after[0] === "fetch" && fetchFormOk(after.slice(1)) && fetchOwnRepoDir(c, cwd)) return "default-git-fetch-own-repo";
       const plain = gitDefault(after, text, cwd, c, ec, { ...chain, words: [chain.words[0], ...after] });
       // a read-only root (`additionalDirectories`, an install root) is no place for a git write: only the worktree and scratch dirs keep a write default
       return plain === null || plain === "default-git-read" || ownGitRoot(c, cwd) ? plain : null;
@@ -338,7 +353,7 @@ function gitDefault(argv: string[], text: string, cwd: string, c: DefaultCtx, ec
     case "commit":
       return commitOk(rest) && !(rest.includes("--amend") && c.facts.hasUpstream?.(cwd)) ? "default-git-commit" : null;
     case "fetch":
-      return rest.filter((w) => w.startsWith("-")).every((w) => ["-q", "--quiet", "-p", "--prune", "--tags", "--no-tags", "-v", "--verbose"].includes(w)) && remoteOperands(rest.filter((w) => !w.startsWith("-"))) ? "default-git-fetch" : null;
+      return fetchFormOk(rest) ? "default-git-fetch" : null;
     case "pull": {
       const opts = rest.filter((w) => w.startsWith("-"));
       return opts.includes("--ff-only") && opts.every((w) => ["--ff-only", "-q", "--quiet", "-v", "--verbose"].includes(w)) && remoteOperands(rest.filter((w) => !w.startsWith("-"))) ? "default-git-pull" : null;
