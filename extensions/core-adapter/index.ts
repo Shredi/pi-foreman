@@ -66,7 +66,7 @@ import { BUNDLED_PACKAGE_ROOTS, collectOrientation } from "./orient.ts";
 import type { PiRoots } from "./orient.ts";
 import { applyRootsBlock } from "./childbrief.ts";
 import { ExplorerBrief } from "./builderbrief.ts";
-import { ChildReads, childReadLimits, launchReadAllowance } from "./childreads.ts";
+import { ChildReads, childReadLimits, launchReadAllowance, roleReadMax } from "./childreads.ts";
 import { bgWaitLocations, coordinationCall, launchLocations, inRecorded, noticeLocations, isReadCall, ReadBudget, topLevelId, READ_CLASS, readLimits, recordFiles } from "./budget.ts";
 import { roleToolDenied } from "./roledeny.ts";
 import { McpChild, configuredServers, searchableOf } from "./mcpchild.ts";
@@ -3738,7 +3738,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     if (!s || !s.isChild) return undefined;
     const role = s.usage.line.role;
     const found = childReadLimits(s.config.config, role, launchBinding?.reads);
-    const limits = found ? { ...found, role } : null;
+    const limits = found ? { ...found, role, max: roleReadMax(s.config.config, role) } : null;
     const d = s.childReads.check(toolName, callId, input, limits);
     if (d.kind === "warn") {
       s.readNotices.set(topLevelId(callId), d.text); // a read nested in a codemode script: the notice goes on the outer result, never into the file text the script gets
