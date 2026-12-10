@@ -113,7 +113,8 @@ export function wrapperArgs(call: TestRunCall): string[] {
       const lead = [...(call.detach ? ["--detach"] : []), ...(call.timeout !== undefined ? ["--timeout", String(call.timeout)] : [])];
       // the user argv always follows the wrapper's `--`: no word of command, tests or nodeArgs is read as a wrapper flag, and it is exactly the argv gateCommand quotes
       if (call.tests) return [...lead, "--targeted", "--", ...innerArgv(call)];
-      return [...lead, ...(call.lane === "targeted" ? ["--targeted"] : call.lane === "light" ? ["--light"] : []), "--", ...innerArgv(call)];
+      // a command in the targeted or light lane keeps the session's working folders ($FOREMAN_OUT, $FOREMAN_SCRATCH); the exclusive lane and `tests` never do
+      return [...lead, ...(call.lane === "targeted" ? ["--targeted", "--session-paths"] : call.lane === "light" ? ["--light", "--session-paths"] : []), "--", ...innerArgv(call)];
     }
   }
 }

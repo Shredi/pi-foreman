@@ -371,7 +371,7 @@ async function main() {
     const targets = TARGETS.filter((t) => realOf(path.resolve(root, t.file)) === modulePath);
     if (tests.length === 0 && targets.length === 0) parityNone = true;
     else {
-      if (tests.length > 0) runPass("parity", parityDir, ["--import", "./extensions/core-adapter/test/_hermetic-env.mjs", ...tests]);
+      if (tests.length > 0) runPass("parity", parityDir, ["--targeted", "--import", "./extensions/core-adapter/test/_hermetic-env.mjs", ...tests]);
       for (const t of targets) {
         fs.mkdirSync(parityDir, { recursive: true });
         const r = spawnSync(process.execPath, [path.join(root, "scripts", "parity_fuzz.mjs"), "--target", t.name], {

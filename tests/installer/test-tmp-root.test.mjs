@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { spawnSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -138,4 +139,166 @@ test("leftovers leaves tool caches out of the count", () => {
   assert.deepEqual(leftovers(b), []);
   fs.mkdirSync(path.join(b, "pf-leak"));
   assert.deepEqual(leftovers(b), ["pf-leak"]);
+});
+
+const { removeTree, makeRemovable, writeOwner } = await import(pathToFileURL(path.join(ROOT, "scripts", "test_tmp_root.mjs")).href);
+const posixOnly = { skip: process.platform === "win32" || process.getuid?.() === 0 };
+
+test("removeRunRoot removes a root with a 0o555 folder that holds a file", posixOnly, () => {
+  const b = base();
+  const { root } = createRunRoot(b);
+  fs.mkdirSync(path.join(root, "ro", "inner"), { recursive: true });
+  fs.writeFileSync(path.join(root, "ro", "inner", "f"), "x");
+  fs.writeFileSync(path.join(root, "ro", "f"), "x");
+  fs.chmodSync(path.join(root, "ro", "inner"), 0o555);
+  fs.chmodSync(path.join(root, "ro"), 0o555);
+  assert.deepEqual(removeRunRoot(root), { removed: true });
+  assert.ok(!fs.existsSync(root));
+});
+
+test("removeRunRoot never follows a symlink: the mode of an outside 0o555 folder stays", posixOnly, () => {
+  const b = base();
+  const outside = path.join(base(), "outside");
+  fs.mkdirSync(outside);
+  fs.writeFileSync(path.join(outside, "keep"), "x");
+  fs.chmodSync(outside, 0o555);
+  try {
+    const { root } = createRunRoot(b);
+    fs.mkdirSync(path.join(root, "ro"));
+    fs.chmodSync(path.join(root, "ro"), 0o555);
+    fs.symlinkSync(outside, path.join(root, "link"));
+    assert.equal(removeRunRoot(root).removed, true);
+    assert.ok(!fs.existsSync(root));
+    assert.equal(fs.statSync(outside).mode & 0o777, 0o555);
+    assert.ok(fs.existsSync(path.join(outside, "keep")));
+  } finally {
+    fs.chmodSync(outside, 0o755);
+  }
+});
+
+test("removeRunRoot returns the code when the root cannot be removed", posixOnly, () => {
+  const b = base();
+  const { root } = createRunRoot(b);
+  fs.chmodSync(b, 0o555);
+  try {
+    const r = removeRunRoot(root);
+    assert.equal(r.removed, false);
+    assert.equal(r.code, "EACCES");
+  } finally {
+    fs.chmodSync(b, 0o755);
+  }
+});
+
+/** A fake fs over a plain tree {name: {mode, nlink, link, kids}}; records chmod calls and refuses rmSync until `ok`. */
+function fakeIo(tree, { rmOk }) {
+  const calls = [];
+  const at = (p) => p.split("/").filter(Boolean).reduce((n, k) => n.kids[k], { kids: tree });
+  const stat = (n) => ({ mode: n.mode, nlink: n.nlink ?? 1, isSymbolicLink: () => !!n.link, isDirectory: () => !!n.kids });
+  let removed = 0;
+  return {
+    calls,
+    lstatSync: (p) => stat(at(p)),
+    readdirSync: (p) => Object.keys(at(p).kids),
+    chmodSync: (p, m) => calls.push([p, m]),
+    rmSync: () => {
+      if (!rmOk(calls)) throw Object.assign(new Error("x"), { code: "EPERM" });
+      removed++;
+    },
+    get removed() {
+      return removed;
+    },
+  };
+}
+
+test("the walk (injected fs): folders get mode|0o700, a link is skipped, files only on win32 and not with nlink > 1", () => {
+  const tree = { r: { mode: 0o40555, kids: { d: { mode: 0o40500, kids: { f: { mode: 0o100444 }, h: { mode: 0o100444, nlink: 2 } } }, l: { mode: 0o120777, link: true, kids: { x: { mode: 0 } } } } } };
+  const posix = fakeIo(tree, { rmOk: () => true });
+  makeRemovable("/r", { io: posix, platform: "linux" });
+  assert.deepEqual(posix.calls, [["/r", 0o755], ["/r/d", 0o700]]);
+  const win = fakeIo(tree, { rmOk: () => true });
+  makeRemovable("/r", { io: win, platform: "win32" });
+  assert.deepEqual(win.calls.map(([p]) => p), ["/r", "/r/d", "/r/d/f"]);
+  assert.equal(win.calls.at(-1)[1], 0o666);
+});
+
+test("removeTree retries once after the walk; no retry help gives the code", () => {
+  const tree = { r: { mode: 0o40555, kids: {} } };
+  const io = fakeIo(tree, { rmOk: (calls) => calls.length > 0 });
+  assert.deepEqual(removeTree("/r", { io, platform: "linux", maxRetries: 0 }), { removed: true });
+  const stuck = fakeIo(tree, { rmOk: () => false });
+  assert.deepEqual(removeTree("/r", { io: stuck, platform: "linux", maxRetries: 0 }), { removed: false, code: "EPERM" });
+});
+
+test("win32: a read-only file is removed", { skip: process.platform !== "win32" }, () => {
+  const b = base();
+  const { root } = createRunRoot(b);
+  const f = path.join(root, "ro.txt");
+  fs.writeFileSync(f, "x");
+  fs.chmodSync(f, 0o444);
+  assert.equal(removeRunRoot(root).removed, true);
+  assert.ok(!fs.existsSync(root));
+});
+
+test("leftovers leaves the .owner file out", () => {
+  const b = base();
+  const { root } = createRunRoot(b);
+  writeOwner(root);
+  assert.deepEqual(leftovers(root), []);
+  fs.writeFileSync(path.join(root, "x"), "");
+  assert.deepEqual(leftovers(root), ["x"]);
+});
+
+function deadPid() {
+  // a pid that existed and is gone
+  const r = spawnSync(process.execPath, ["-e", "process.stdout.write(String(process.pid))"], { encoding: "utf8" });
+  return Number(r.stdout);
+}
+
+test("sweepStale removes a young pf-run root whose owner pid is dead, keeps a live one, an own one and one without .owner", () => {
+  const b = base();
+  const mk = (n, owner) => {
+    const p = path.join(b, `${RUN_PREFIX}${n}`);
+    fs.mkdirSync(p);
+    fs.writeFileSync(path.join(p, "f"), "x");
+    if (owner !== undefined) fs.writeFileSync(path.join(p, ".owner"), JSON.stringify({ pid: owner, started: Date.now() }));
+    return p;
+  };
+  const dead = mk("dead", deadPid());
+  const live = mk("live", process.pid);
+  const none = mk("none");
+  const bad = path.join(b, `${RUN_PREFIX}bad`);
+  fs.mkdirSync(bad);
+  fs.writeFileSync(path.join(bad, ".owner"), "{");
+  const res = sweepStale({ bases: [b] });
+  assert.equal(res.removed, 1);
+  assert.ok(!fs.existsSync(dead));
+  for (const p of [live, none, bad]) assert.ok(fs.existsSync(p), p);
+});
+
+test("sweepStale keeps the caller's own young root even when its owner pid is dead", () => {
+  const b = base();
+  const p = path.join(b, `${RUN_PREFIX}mine`);
+  fs.mkdirSync(p);
+  fs.writeFileSync(path.join(p, ".owner"), JSON.stringify({ pid: deadPid(), started: Date.now() }));
+  const saved = process.env.FOREMAN_TEST_TMP_ROOT;
+  process.env.FOREMAN_TEST_TMP_ROOT = p;
+  try {
+    assert.equal(sweepStale({ bases: [b] }).removed, 0);
+  } finally {
+    if (saved === undefined) delete process.env.FOREMAN_TEST_TMP_ROOT;
+    else process.env.FOREMAN_TEST_TMP_ROOT = saved;
+  }
+  assert.ok(fs.existsSync(p));
+});
+
+test("sweepStale removes an old root with a 0o555 folder", posixOnly, () => {
+  const b = base();
+  const p = entry(b, "pf-old", 2 * DAY);
+  fs.mkdirSync(path.join(p, "ro"));
+  fs.writeFileSync(path.join(p, "ro", "f"), "x");
+  fs.chmodSync(path.join(p, "ro"), 0o555);
+  const t = new Date(Date.now() - 2 * DAY);
+  fs.utimesSync(p, t, t);
+  assert.equal(sweepStale({ bases: [b] }).removed, 1);
+  assert.ok(!fs.existsSync(p));
 });
