@@ -87,15 +87,45 @@ function liveRoots(dir: string): RecordRoots {
 // Known limit for N4: the live runner sees effects only as the difference of two snapshots, so removes and renames come out sorted, not in call order.
 function snapshot(dir: string): Map<string, Buffer> {
   const out = new Map<string, Buffer>();
-  const walk = (d: string): void => {
-    for (const e of fs.readdirSync(d, { withFileTypes: true })) {
-      const p = path.join(d, e.name);
-      if (e.isDirectory()) walk(p);
-      else if (e.isFile()) out.set(p, fs.readFileSync(p));
+  // Entry names are read as bytes: a non-UTF-8 name would decode to U+FFFD and its path would no longer exist. The key uses the
+  // surrogateescape mapping of Python's os.fsdecode (a stray byte 0x80-0xFF becomes U+DC80+), the read uses the raw bytes.
+  const walk = (dirKey: string, dirRaw: Buffer): void => {
+    for (const e of fs.readdirSync(dirRaw, { encoding: "buffer", withFileTypes: true })) {
+      const nameRaw = Buffer.from(e.name as unknown as Uint8Array);
+      const key = path.join(dirKey, fsdecode(nameRaw));
+      const raw = Buffer.concat([dirRaw, Buffer.from(path.sep), nameRaw]);
+      if (e.isDirectory()) walk(key, raw);
+      else if (e.isFile()) out.set(key, fs.readFileSync(raw));
     }
   };
-  walk(dir);
+  walk(dir, Buffer.from(dir));
   return out;
+}
+
+/** Python's os.fsdecode on POSIX (UTF-8 with surrogateescape): valid sequences decode, each other byte becomes U+DC00+byte. */
+function fsdecode(b: Buffer): string {
+  const dec = new TextDecoder("utf-8", { fatal: true });
+  let s = "";
+  for (let i = 0; i < b.length; ) {
+    const lead = b[i]!;
+    const len = lead < 0x80 ? 1 : lead >= 0xf0 ? 4 : lead >= 0xe0 ? 3 : lead >= 0xc2 ? 2 : 0;
+    let piece: string | undefined;
+    if (len > 0 && i + len <= b.length) {
+      try {
+        piece = dec.decode(b.subarray(i, i + len));
+      } catch {
+        piece = undefined;
+      }
+    }
+    if (piece === undefined) {
+      s += String.fromCharCode(0xdc00 + lead);
+      i += 1;
+    } else {
+      s += piece;
+      i += len;
+    }
+  }
+  return s;
 }
 
 /** The live Python process with its output as raw bytes (the repo spawner decodes UTF-8 and would lose invalid bytes). */
