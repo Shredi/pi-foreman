@@ -44,6 +44,36 @@ export const PORTS: Record<string, PortEntry> = {
     // adapter runs start with `-f PATH`: the subcommand is found by the port's own argparse twin, loaded on first use (a sync require of the ESM file keeps the registry import lazy)
     opOf: (record) => (createRequire(import.meta.url)("./ledger-cli.ts") as typeof import("./ledger-cli.ts")).ledgerCommand(record.argv),
   },
+  // Step 05: the two hook scripts. They are checked outside the shadow run (live parity tests; Ruling 4/5) and are not wired in: nothing calls the ports yet.
+  "ledger-guard-write": {
+    load: async () => (await import("./ledger-guard-write.ts")).main,
+    files: [
+      "extensions/core-adapter/ledger-guard-write.ts",
+      "extensions/core-adapter/ledgerrules.ts",
+      "extensions/core-adapter/hookio.ts",
+      "extensions/core-adapter/pyjson.ts",
+      "extensions/core-adapter/pypath.ts",
+      "extensions/core-adapter/pytext.ts",
+    ],
+    ops: ["guard"],
+    opOf: () => "guard",
+    unrecorded: true,
+  },
+  "ledger-bind": {
+    load: async () => (await import("./ledger-bind.ts")).main,
+    files: [
+      "extensions/core-adapter/ledger-bind.ts",
+      "extensions/core-adapter/ledgerrules.ts",
+      "extensions/core-adapter/hookio.ts",
+      "extensions/core-adapter/pyshlex.ts",
+      "extensions/core-adapter/pyjson.ts",
+      "extensions/core-adapter/pypath.ts",
+      "extensions/core-adapter/pytext.ts",
+    ],
+    ops: ["bind"],
+    opOf: () => "bind",
+    unrecorded: true,
+  },
 };
 
 /**

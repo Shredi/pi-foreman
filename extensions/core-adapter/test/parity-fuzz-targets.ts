@@ -3,6 +3,7 @@
 
 import { splitEol } from "../ledgercore.ts";
 import { isLiveLedgerName, itemLengths, outsideFences } from "../ledgerrules.ts";
+import { ledgerCliTargets, toolFailed } from "../ledger-bind.ts";
 
 export interface FuzzTarget {
   /** Name for --target. */
@@ -23,5 +24,8 @@ export const TARGETS: FuzzTarget[] = [
   { name: "ledger_guard_stop._outside_fences", file: "core/scripts/ledger_guard_stop.py", func: "_outside_fences", ts: outsideFences },
   { name: "ledger_guard_write._is_live_ledger_name", file: "core/scripts/ledger_guard_write.py", func: "_is_live_ledger_name", ts: isLiveLedgerName },
   { name: "ledger_guard_write._item_lengths", file: "core/scripts/ledger_guard_write.py", func: "_item_lengths", ts: itemLengths },
+  { name: "ledger_bind._is_live_ledger_name", file: "core/scripts/ledger_bind.py", func: "_is_live_ledger_name", ts: isLiveLedgerName },
+  { name: "ledger_bind.ledger_cli_targets", file: "core/scripts/ledger_bind.py", func: "ledger_cli_targets", ts: (input) => ledgerCliTargets(input) },
+  { name: "ledger_bind._tool_failed", file: "core/scripts/ledger_bind.py", func: "_tool_failed", ts: toolFailed },
   { name: "ledger.split_eol", file: "core/scripts/ledger.py", func: "split_eol", ts: splitEol },
 ];

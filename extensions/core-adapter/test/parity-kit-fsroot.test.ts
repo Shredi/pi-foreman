@@ -1,0 +1,254 @@
+// Kit tests of the read-only and metadata calls of FileRoot (paritykit.ts): realpath, isFile, mtime, utime. The real file root on a throw-away directory;
+// FileRoot has one implementation (createFileRoot), the tests that wrap it check that the calls are part of the contract. realpath is compared with CPython's.
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { describe, test, type TestContext } from "node:test";
+import { createFileRoot, needPython, type Effect, type FileRoot } from "./_parity.ts";
+import { mkTestTmp, rmTestTmp } from "./_tmpbase.ts";
+
+const POSIX = process.platform !== "win32";
+
+interface Fx {
+  dir: string;
+  root: string;
+  outside: string;
+  fx: FileRoot;
+  effects: Effect[];
+  symlinks: boolean;
+}
+
+/** root/ holds a file, a dir, links; outside/ holds a file the root must never reach. */
+function fixture(): Fx {
+  const dir = fs.realpathSync.native(mkTestTmp("pf-fsroot-"));
+  const root = path.join(dir, "root");
+  const outside = path.join(dir, "outside");
+  fs.mkdirSync(path.join(root, "d", "sub"), { recursive: true });
+  fs.mkdirSync(path.join(root, "LEDGER-dir.md"));
+  fs.mkdirSync(outside);
+  fs.writeFileSync(path.join(root, "f.txt"), "x");
+  fs.writeFileSync(path.join(root, "d", "in.txt"), "y");
+  fs.writeFileSync(path.join(outside, "o.txt"), "z");
+  let symlinks = true;
+  try {
+    fs.symlinkSync("d", path.join(root, "ldir"), "dir");
+    fs.symlinkSync("f.txt", path.join(root, "lfile"));
+    fs.symlinkSync("d/sub", path.join(root, "lsub"), "dir");
+    fs.symlinkSync("missing.txt", path.join(root, "dangling"));
+    fs.symlinkSync("loop2", path.join(root, "loop1"));
+    fs.symlinkSync("loop1", path.join(root, "loop2"));
+    fs.symlinkSync(outside, path.join(root, "out"), "dir");
+    fs.symlinkSync(path.join(outside, "o.txt"), path.join(root, "outfile"));
+    fs.symlinkSync(path.join(outside, "gone.txt"), path.join(root, "outdangling"));
+    fs.symlinkSync("../../d", path.join(root, "d", "sub", "up"), "dir");
+  } catch {
+    symlinks = false; // no symlink right (Windows without developer mode)
+  }
+  const effects: Effect[] = [];
+  return { dir, root, outside, fx: createFileRoot(root, { cwd: root, onEffect: (e) => effects.push(e) }), effects, symlinks };
+}
+
+const withFx = async (body: (f: Fx) => void | Promise<void>): Promise<void> => {
+  const f = fixture();
+  try {
+    await body(f);
+  } finally {
+    rmTestTmp(f.dir);
+  }
+};
+const links = (f: Fx, t: TestContext): boolean => {
+  if (!f.symlinks) t.skip("no symlink right");
+  return f.symlinks;
+};
+
+describe("FileRoot.realpath", () => {
+  test("an existing file and directory: the canonical absolute path", () =>
+    withFx((f) => {
+      assert.equal(f.fx.realpath("f.txt"), path.join(f.root, "f.txt"));
+      assert.equal(f.fx.realpath(path.join(f.root, "d", "..", "f.txt")), path.join(f.root, "f.txt"));
+      assert.equal(f.fx.realpath("d/./sub//"), path.join(f.root, "d", "sub"));
+      assert.equal(f.fx.realpath("."), f.root);
+    }));
+
+  test("the part that does not exist is kept as written (non-strict)", () =>
+    withFx((f) => {
+      assert.equal(f.fx.realpath("nope/deeper/x.md"), path.join(f.root, "nope", "deeper", "x.md"));
+      assert.equal(f.fx.realpath("f.txt/after"), path.join(f.root, "f.txt", "after"));
+    }));
+
+  test("a symlinked directory and a symlinked file resolve to their targets", { skip: !POSIX && "posix algorithm" }, (t) =>
+    withFx((f) => {
+      if (!links(f, t)) return;
+      assert.equal(f.fx.realpath("ldir/in.txt"), path.join(f.root, "d", "in.txt"));
+      assert.equal(f.fx.realpath("ldir"), path.join(f.root, "d"));
+      assert.equal(f.fx.realpath("lfile"), path.join(f.root, "f.txt"));
+      assert.equal(f.fx.realpath("ldir/new.md"), path.join(f.root, "d", "new.md"));
+    }));
+
+  test("a dangling link resolves to its target text; a loop stays as it is", { skip: !POSIX && "posix algorithm" }, (t) =>
+    withFx((f) => {
+      if (!links(f, t)) return;
+      assert.equal(f.fx.realpath("dangling"), path.join(f.root, "missing.txt"));
+      assert.equal(f.fx.realpath("loop1"), path.join(f.root, "loop1"));
+    }));
+
+  test("a .. after a symlink goes up from the link's target, not from the link", { skip: !POSIX && "posix algorithm" }, (t) =>
+    withFx((f) => {
+      if (!links(f, t)) return;
+      assert.equal(f.fx.realpath("lsub/../in.txt"), path.join(f.root, "d", "in.txt"));
+      assert.equal(f.fx.realpath("d/sub/up/in.txt"), path.join(f.root, "d", "in.txt"));
+    }));
+
+  test("a relative path starts at the cwd of the root", () =>
+    withFx((f) => {
+      const sub = createFileRoot(f.root, { cwd: path.join(f.root, "d") });
+      assert.equal(sub.realpath("in.txt"), path.join(f.root, "d", "in.txt"));
+      assert.equal(sub.realpath("../f.txt"), path.join(f.root, "f.txt"));
+    }));
+
+  test("outside the root: a lexical path, a .. escape, a symlink pointing out (existing or dangling) all throw", (t) =>
+    withFx((f) => {
+      assert.throws(() => f.fx.realpath(path.join(f.outside, "o.txt")), /outside the sandbox/);
+      assert.throws(() => f.fx.realpath("../outside/o.txt"), /outside the sandbox/);
+      assert.throws(() => f.fx.realpath("/"), /outside the sandbox/);
+      if (!links(f, t)) return;
+      assert.throws(() => f.fx.realpath("out"), /outside the sandbox/);
+      assert.throws(() => f.fx.realpath("out/o.txt"), /outside the sandbox/);
+      assert.throws(() => f.fx.realpath("outfile"), /outside the sandbox/);
+      assert.throws(() => f.fx.realpath("outdangling"), /outside the sandbox/);
+    }));
+
+  test("a NUL in the name is no OSError: it throws (Python: ValueError)", { skip: !POSIX && "posix algorithm" }, () =>
+    withFx((f) => {
+      assert.throws(() => f.fx.realpath("a\0b"));
+    }));
+
+  test("the same answers as CPython's os.path.realpath, on a table of inputs", { skip: !POSIX && "posix algorithm" }, async (t) =>
+    withFx(async (f) => {
+      const py = await needPython(t);
+      if (!py || !links(f, t)) return;
+      const inputs = ["f.txt", "d/./sub//", "ldir/in.txt", "ldir/new.md", "lfile", "dangling", "loop1", "lsub/../in.txt", "d/sub/up/in.txt", "nope/deeper/x.md", "f.txt/after", "LEDGER-dir.md", "ldir/../f.txt", "./d/../d/in.txt", "", "."];
+      const r = spawnSync(py.executable, ["-I", "-c", "import os,sys,json\nprint(json.dumps([os.path.realpath(x) for x in json.loads(sys.stdin.read())]))"], { input: JSON.stringify(inputs), cwd: f.root, encoding: "utf8" });
+      assert.equal(r.status, 0, r.stderr);
+      const want = JSON.parse(r.stdout) as string[];
+      assert.deepEqual(inputs.map((x) => f.fx.realpath(x)), want);
+    }));
+
+  test("no effect is noted", () =>
+    withFx((f) => {
+      f.fx.realpath("f.txt");
+      assert.deepEqual(f.effects, []);
+    }));
+});
+
+describe("FileRoot.isFile", () => {
+  test("true for a regular file, false for a directory, a missing path, a path below a file", () =>
+    withFx((f) => {
+      assert.equal(f.fx.isFile("f.txt"), true);
+      assert.equal(f.fx.isFile("d"), false);
+      assert.equal(f.fx.isFile("."), false);
+      assert.equal(f.fx.isFile("nope.md"), false);
+      assert.equal(f.fx.isFile("f.txt/x"), false);
+    }));
+
+  test("a directory named like a ledger is no file", () =>
+    withFx((f) => {
+      assert.equal(f.fx.isFile("LEDGER-dir.md"), false);
+    }));
+
+  test("a symlink is followed: to a file true, to a directory false, dangling false, a loop false", (t) =>
+    withFx((f) => {
+      if (!links(f, t)) return;
+      assert.equal(f.fx.isFile("lfile"), true);
+      assert.equal(f.fx.isFile("ldir"), false);
+      assert.equal(f.fx.isFile("ldir/in.txt"), true);
+      assert.equal(f.fx.isFile("dangling"), false);
+      assert.equal(f.fx.isFile("loop1"), false);
+    }));
+
+  test("outside the root, and a symlink out of it, throw (a sandbox refusal, not an I/O error)", (t) =>
+    withFx((f) => {
+      assert.throws(() => f.fx.isFile(path.join(f.outside, "o.txt")), /outside the sandbox/);
+      if (!links(f, t)) return;
+      assert.throws(() => f.fx.isFile("outfile"), /outside the sandbox/);
+      assert.throws(() => f.fx.isFile("out/o.txt"), /outside the sandbox/);
+    }));
+
+  test("a path with a NUL is no file (Python 3.8+: False)", () =>
+    withFx((f) => {
+      assert.equal(f.fx.isFile("a\0b"), false);
+    }));
+
+  test("a Windows-style drive path stays under the root rules (only testable on Windows)", { skip: process.platform === "win32" ? false : "Windows paths" }, () =>
+    withFx((f) => {
+      assert.equal(f.fx.isFile(path.join(f.root, "f.txt").toUpperCase()), true);
+      assert.throws(() => f.fx.isFile("C:\\Windows\\win.ini"), /outside the sandbox/);
+    }));
+});
+
+describe("FileRoot.mtime", () => {
+  test("float seconds like os.path.getmtime; null for a missing path", () =>
+    withFx((f) => {
+      const t = f.fx.mtime("f.txt");
+      assert.equal(typeof t, "number");
+      assert.ok(Math.abs((t as number) - fs.statSync(path.join(f.root, "f.txt")).mtimeMs / 1000) < 0.001);
+      assert.equal(f.fx.mtime("nope.md"), null);
+      assert.equal(f.fx.mtime("f.txt/x"), null);
+      assert.equal(typeof f.fx.mtime("d"), "number");
+    }));
+
+  test("the same float as CPython (sec + nsec * 1e-9)", async (t) =>
+    withFx(async (f) => {
+      const py = await needPython(t);
+      if (!py) return;
+      fs.utimesSync(path.join(f.root, "f.txt"), 1700000000.123456, 1700000000.123456);
+      const r = spawnSync(py.executable, ["-I", "-c", "import os,sys;print(repr(os.path.getmtime(sys.argv[1])))", path.join(f.root, "f.txt")], { encoding: "utf8" });
+      assert.equal(r.status, 0, r.stderr);
+      assert.equal(String(f.fx.mtime("f.txt")), r.stdout.trim());
+    }));
+
+  test("outside the root throws", (t) =>
+    withFx((f) => {
+      assert.throws(() => f.fx.mtime(path.join(f.outside, "o.txt")), /outside the sandbox/);
+      if (!links(f, t)) return;
+      assert.throws(() => f.fx.mtime("outfile"), /outside the sandbox/);
+    }));
+});
+
+describe("FileRoot.utime", () => {
+  test("sets the modification time to now (a file and a directory); a missing path throws; no effect is noted", () =>
+    withFx((f) => {
+      const old = new Date("2001-01-01T00:00:00Z");
+      fs.utimesSync(path.join(f.root, "f.txt"), old, old);
+      const before = Date.now() / 1000;
+      f.fx.utime("f.txt");
+      const m = f.fx.mtime("f.txt") as number;
+      assert.ok(m >= before - 2 && m <= Date.now() / 1000 + 2, `mtime ${m}`);
+      f.fx.utime("d");
+      assert.throws(() => f.fx.utime("nope.md"), /ENOENT/);
+      assert.deepEqual(f.effects, []);
+    }));
+
+  test("a symlink inside the root is followed", (t) =>
+    withFx((f) => {
+      if (!links(f, t)) return;
+      const old = new Date("2001-01-01T00:00:00Z");
+      fs.utimesSync(path.join(f.root, "f.txt"), old, old);
+      f.fx.utime("lfile");
+      assert.ok((f.fx.mtime("f.txt") as number) > 1e9 + 5e8);
+    }));
+
+  test("outside the root throws and changes nothing, a symlink out of it included", (t) =>
+    withFx((f) => {
+      const o = path.join(f.outside, "o.txt");
+      const old = new Date("2001-01-01T00:00:00Z");
+      fs.utimesSync(o, old, old);
+      assert.throws(() => f.fx.utime(o), /outside the sandbox/);
+      if (links(f, t)) {
+        assert.throws(() => f.fx.utime("outfile"), /outside the sandbox/);
+        assert.throws(() => f.fx.utime("out/o.txt"), /outside the sandbox/);
+      }
+      assert.equal(fs.statSync(o).mtimeMs, old.getTime());
+    }));
+});

@@ -125,6 +125,8 @@ export interface LiveCase {
   env?: Record<string, string>;
   /** Files of the starting tree, relative to the cwd directory of the sandbox. */
   files?: Record<string, string>;
+  /** Runs once per side after the files are written (symlinks, a tree the files cannot name); gets the roots of that side's sandbox. */
+  setup?: (roots: RecordRoots) => void;
   /** Interpreter flag sets the module declares (one run each); default one run without flags. */
   flagSets?: string[][];
   volatile?: readonly VolatileField[];
@@ -162,7 +164,7 @@ export function liveArgv(flags: string[], c: LiveCase, argv: string[], key: stri
   return [...flags, "-c", c.python.code, ...argv];
 }
 
-function liveSandbox(files: Record<string, string>): { dir: string; roots: RecordRoots; cwd: string } {
+function liveSandbox(files: Record<string, string>, setup?: (roots: RecordRoots) => void): { dir: string; roots: RecordRoots; cwd: string } {
   const dir = fs.realpathSync.native(mkTestTmp("pf-live-"));
   const roots = liveRoots(dir);
   for (const r of Object.values(roots)) fs.mkdirSync(r, { recursive: true });
@@ -171,6 +173,7 @@ function liveSandbox(files: Record<string, string>): { dir: string; roots: Recor
     fs.mkdirSync(path.dirname(abs), { recursive: true });
     fs.writeFileSync(abs, content);
   }
+  setup?.(roots);
   return { dir, roots, cwd: roots.cwd };
 }
 
@@ -181,8 +184,8 @@ function liveSandbox(files: Record<string, string>): { dir: string; roots: Recor
 export async function runLive(python: PythonInfo, c: LiveCase): Promise<LiveResult[]> {
   const results: LiveResult[] = [];
   for (const flags of c.flagSets ?? [[]]) {
-    const py = liveSandbox(c.files ?? {});
-    const ts = liveSandbox(c.files ?? {});
+    const py = liveSandbox(c.files ?? {}, c.setup);
+    const ts = liveSandbox(c.files ?? {}, c.setup);
     try {
       const baseEnv = c.env ?? {};
       const sysRoot: Record<string, string> = process.platform === "win32" && process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {};

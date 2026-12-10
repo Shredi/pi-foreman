@@ -38,6 +38,23 @@ export interface FileRoot {
   copyFile(from: string, to: string): void;
   /** Moves a file or directory (effect `move`; no separate `rename` follows, like the recorder after its file-shape collapse). */
   move(from: string, to: string): void;
+  /**
+   * `os.path.realpath(p)`, non-strict: every symlink on the way is followed (a dangling one too), the part that does not exist is kept as written. Throws outside the
+   * root like `resolve`, and when the answer lies outside it (a symlink pointing out). Read-only.
+   */
+  realpath(p: string): string;
+  /**
+   * `os.path.isfile(p)`: true only for an existing regular file after following symlinks; false for a directory, a missing path and any I/O error. A path outside the
+   * root throws (a sandbox refusal is no I/O error, same as `exists`). Read-only.
+   */
+  isFile(p: string): boolean;
+  /** `os.path.getmtime(p)`: the modification time in float seconds (CPython's `sec + nsec * 1e-9`); null when the path is missing. Read-only. */
+  mtime(p: string): number | null;
+  /**
+   * `os.utime(p, None)`: sets the access and modification time to now. A write like `writeFile`: throws outside the root, a symlink out of it included. No effect is
+   * noted: `Effect` is the vocabulary of file content and structure, the recorder (scripts/parity_hook.py) has no utime op, and the comparison ignores times.
+   */
+  utime(p: string): void;
 }
 
 /** What every port takes: no spawn, file access, clock, stdin, environment or network outside it. */
@@ -81,6 +98,60 @@ function realpathOfExisting(p: string): string {
   }
 }
 
+const errnoCode = (e: unknown): boolean => {
+  const c = (e as NodeJS.ErrnoException | undefined)?.code;
+  return typeof c === "string" && /^E[A-Z0-9]+$/.test(c) && !c.startsWith("ERR_");
+};
+
+/**
+ * CPython's `posixpath.realpath(filename)` (non-strict): `filename` is taken as written (a `..` after a symlink goes up from the link's target), a relative one starts at
+ * `cwd`. An OSError of lstat or readlink keeps the part as it is; any other error (a NUL in the name: ValueError in Python) is thrown.
+ */
+function posixRealpath(filename: string, cwd: string): string {
+  const rest: (string | null)[] = filename.split("/").reverse();
+  let partCount = rest.length;
+  let p = filename.startsWith("/") ? "/" : cwd;
+  const seen = new Map<string, string | null>();
+  while (partCount) {
+    const name = rest.pop();
+    if (name === null) {
+      seen.set(rest.pop() as string, p);
+      continue;
+    }
+    partCount--;
+    if (!name || name === ".") continue;
+    if (name === "..") {
+      p = p.slice(0, p.lastIndexOf("/")) || "/";
+      continue;
+    }
+    const newpath = p === "/" ? `/${name}` : `${p}/${name}`;
+    let target: string;
+    try {
+      if (!fs.lstatSync(newpath).isSymbolicLink()) {
+        p = newpath;
+        continue;
+      }
+      if (seen.has(newpath)) {
+        const cached = seen.get(newpath);
+        p = cached ?? newpath; // a link that is still being resolved is a loop: kept as it is
+        continue;
+      }
+      target = fs.readlinkSync(newpath);
+    } catch (e) {
+      if (!errnoCode(e)) throw e;
+      p = newpath;
+      continue;
+    }
+    if (target.startsWith("/")) p = "/";
+    seen.set(newpath, null);
+    rest.push(newpath, null);
+    const parts = target.split("/").reverse();
+    rest.push(...parts);
+    partCount += parts.length;
+  }
+  return p;
+}
+
 /** A real file root on a directory; `onEffect` sees every change in call order. */
 export function createFileRoot(root: string, opts: { cwd?: string; onEffect?: (e: Effect) => void } = {}): FileRoot {
   const base = fs.realpathSync.native(root);
@@ -91,9 +162,40 @@ export function createFileRoot(root: string, opts: { cwd?: string; onEffect?: (e
     return abs;
   };
   const note = (e: Effect): void => opts.onEffect?.(e);
+  const win = process.platform === "win32";
   return {
     root: base,
     resolve,
+    realpath(p) {
+      const abs = resolve(p); // refuses a path that is outside, or leads out through an existing symlink
+      const real = win ? realpathOfExisting(abs) : posixRealpath(p, posixRealpath(cwd, "/"));
+      if (!inside(base, real)) throw new Error(`file access outside the sandbox: ${p}`);
+      return real;
+    },
+    isFile(p) {
+      const abs = resolve(p);
+      try {
+        return fs.statSync(abs).isFile();
+      } catch {
+        return false;
+      }
+    },
+    mtime(p) {
+      const abs = resolve(p);
+      let st: fs.BigIntStats;
+      try {
+        st = fs.statSync(abs, { bigint: true });
+      } catch (e) {
+        const code = (e as NodeJS.ErrnoException).code;
+        if (code === "ENOENT" || code === "ENOTDIR") return null;
+        throw e;
+      }
+      return Number(st.mtimeNs / 1_000_000_000n) + Number(st.mtimeNs % 1_000_000_000n) * 1e-9;
+    },
+    utime(p) {
+      const t = Date.now() / 1000;
+      fs.utimesSync(resolve(p), t, t);
+    },
     readFile: (p) => fs.readFileSync(resolve(p)),
     exists: (p) => fs.existsSync(resolve(p)),
     readdir: (p) => fs.readdirSync(resolve(p)),

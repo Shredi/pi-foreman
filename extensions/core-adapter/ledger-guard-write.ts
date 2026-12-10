@@ -1,0 +1,157 @@
+// `main(argv, io)` of the TypeScript twin of core/scripts/ledger_guard_write.py (step 05 of the ts move): the PreToolUse guard of a Write of a live ledger. A Write of an
+// EXISTING live ledger (in a `.workflow` directory) that this session's marker does not bind is denied, and a new or longer item line over the limit is denied.
+// Same stdin JSON, stdout bytes (`json.dumps` of the verdict, ensure_ascii), exit code (always 0) and reason texts as the Python; the metrics line goes through `io.fs`.
+// The rules (item-line regex, limit, fence mask, live name, marker path) are ledgerrules.ts's, not copies. The port touches the outside only through `io`.
+// Temporary migration code (removed with the Python script).
+import type { FileRoot, PortIo, PortMain, PortOutput } from "./paritykit.ts";
+import { ITEM_LINE_MAX, ITEM_LINE_RE, isLiveLedgerName, itemLengths, itemLineRefusal, sessionMarkerPath } from "./ledgerrules.ts";
+import { catching, isFileOf, memoTempdir, printed, realpathOf } from "./hookio.ts";
+import { isPyDict, isJsonFailure, pyJsonDumps, pyJsonLoadExact, pyStr, pyTruthy, type PyDict } from "./pyjson.ts";
+import { pyPathFor, type PyPath } from "./pypath.ts";
+import { decodeUtf8Strict, pyCRecursionLimit, pyLen, pyLstrip, pySplitlines, pyStrip } from "./pytext.ts";
+
+export interface GuardCtx {
+  fs: FileRoot;
+  env: Record<string, string>;
+  cwd: string;
+  /** ms since the epoch (`io.now()`). */
+  now: () => number;
+}
+
+export interface GuardOpts {
+  /** Platform of `os.path` and of the line ending; default `process.platform`. */
+  platform?: string;
+  /** CPU architecture (the JSON recursion limit); default `process.arch`. */
+  arch?: string;
+}
+
+/** `over_limit`: [id, length] of the first item line of `newText` longer than ITEM_LINE_MAX that is new or longer than the line of that id in `oldText`; else null. */
+export function overLimit(oldText: string, newText: string): [string, number] | null {
+  const old = itemLengths(oldText || "");
+  const seen = new Map<string, number>();
+  let fenced = false;
+  for (const line of pySplitlines(newText)) {
+    if (pyLstrip(line).startsWith("```")) {
+      fenced = !fenced;
+      continue;
+    }
+    const m = fenced ? null : ITEM_LINE_RE.exec(line);
+    const len = pyLen(line);
+    if (!m || len <= ITEM_LINE_MAX) continue;
+    const ident = m.groups!.id!;
+    const k = seen.get(ident) ?? 0;
+    seen.set(ident, k + 1);
+    const before = Object.hasOwn(old, ident) ? old[ident]! : [];
+    if (k >= before.length || len > before[k]!) return [ident, len];
+  }
+  return null;
+}
+
+const text = (v: unknown): string | null => (typeof v === "string" ? v : null);
+const get = (d: PyDict, k: string): unknown => d.get(k);
+
+const DENY_EXISTING =
+  " is an EXISTING live ledger — likely another session's or a previous task's. Overwriting it destroys that task's state (.workflow/ is shared and not git-tracked). " +
+  "Create a NEW topic-named ledger at ./.workflow/LEDGER-<topic>.md instead. If you genuinely mean to continue THIS ledger, use Edit (surgical, content-preserving) " +
+  "rather than Write. Set LEDGER_WRITE_GUARD=0 to disable this guard.";
+
+const verdict = (reason: string): string =>
+  pyJsonDumps(new Map<string, unknown>([["hookSpecificOutput", new Map<string, unknown>([["hookEventName", "PreToolUse"], ["permissionDecision", "deny"], ["permissionDecisionReason", reason]])]]));
+
+/** `_metric`: one event line appended to `<metrics dir>/metrics.jsonl` (best effort: every Python-exception failure is swallowed). */
+function metric(ctx: GuardCtx, platform: string, event: string, sessionId: unknown, extra: [string, unknown][]): void {
+  if (pyStrip(ctx.env.FABLE_ORCH_METRICS ?? "") === "0") return;
+  catching(() => {
+    const px = pyPathFor(platform);
+    let dir = px.expanduser(pyStrip(ctx.env.FABLE_ORCH_METRICS_DIR ?? ""), ctx.env);
+    if (!dir) {
+      const home = px.expanduser("~", ctx.env);
+      if (home === "~") return; // no home in the env: Python asks the user database, which io has not (the line is lost)
+      dir = px.join(px.join(home, ".claude"), "fable-orch");
+    }
+    ctx.fs.mkdir(dir);
+    const rec = new Map<string, unknown>([["ts", Number((ctx.now() / 1000).toFixed(3))], ["event", event]]);
+    if (pyTruthy(sessionId)) rec.set("session", Array.from(pyStr(sessionId)).slice(0, 8).join(""));
+    for (const [k, v] of extra) rec.set(k, v);
+    const harness = pyStrip(ctx.env.FABLE_ORCH_HARNESS ?? "");
+    if (harness) rec.set("harness", harness);
+    const file = px.join(dir, "metrics.jsonl");
+    const old = ctx.fs.exists(file) ? ctx.fs.readFile(file) : Buffer.alloc(0);
+    ctx.fs.writeFile(file, Buffer.concat([old, Buffer.from(printed(pyJsonDumps(rec), platform))])); // open(..., "a"): FileRoot has no append
+  }, undefined);
+}
+
+/** The program, synchronously (the fuzz target and the live tests call it; `main` wraps it). */
+export function runGuard(stdin: string, ctx: GuardCtx, opts: GuardOpts = {}): PortOutput {
+  const platform = opts.platform ?? process.platform;
+  const px = pyPathFor(platform);
+  let data: unknown;
+  try {
+    data = pyJsonLoadExact(stdin, pyCRecursionLimit(platform, opts.arch ?? process.arch));
+  } catch (e) {
+    if (isJsonFailure(e)) return { exit: 0, stdout: "", stderr: "" }; // malformed input -> never block
+    throw e;
+  }
+  if (!isPyDict(data)) return { exit: 0, stdout: "", stderr: "" };
+  if (pyStrip(ctx.env.FABLE_ORCH_MODE ?? "").toLowerCase() === "plain") return { exit: 0, stdout: "", stderr: "" };
+  const out = catching(() => guard(data, ctx, platform, px, opts), "");
+  return { exit: 0, stdout: out, stderr: "" };
+}
+
+function guard(data: PyDict, ctx: GuardCtx, platform: string, px: PyPath, opts: GuardOpts): string {
+  if (pyStrip(ctx.env.LEDGER_WRITE_GUARD ?? "") === "0") return "";
+  const toolInput = get(data, "tool_input");
+  if (!isPyDict(toolInput)) return "";
+  const filePath = text(get(toolInput, "file_path"));
+  if (!filePath) return "";
+
+  const real = realpathOf(ctx.fs, ctx.cwd, filePath, platform);
+  const exists = isFileOf(ctx.fs, real);
+  if (!isLiveLedgerName(px.basename(real))) return "";
+  // the raw path's parent or the realpath's parent is named .workflow (a symlinked .workflow/ resolves to its target's name)
+  const rawParent = px.basename(px.dirname(filePath)).toLowerCase();
+  const realParent = px.basename(px.dirname(real)).toLowerCase();
+  if (rawParent !== ".workflow" && realParent !== ".workflow") return "";
+
+  const sessionId = get(data, "session_id");
+  const content = text(get(toolInput, "content"));
+  if (content !== null) {
+    let old = "";
+    if (exists) {
+      // open(real, encoding="utf-8", errors="replace").read(): universal newlines, bad bytes become U+FFFD; an OSError leaves ""
+      old = catching(() => ctx.fs.readFile(real).toString("utf8").replace(/\r\n?/g, "\n"), "");
+    }
+    const hit = overLimit(old, content);
+    if (hit) {
+      metric(ctx, platform, "write_deny_item_limit", sessionId, [["path", px.basename(real)], ["item", hit[0]]]);
+      return printed(verdict(`LEDGER GUARD: ${itemLineRefusal(hit[0], hit[1])}.`), platform);
+    }
+  }
+
+  if (!exists) return ""; // brand-new file: this IS how a ledger gets created
+
+  const tempdir = memoTempdir(ctx.fs, ctx.env, ctx.cwd, platform);
+  const cache = pyTruthy(sessionId) ? sessionMarkerPath(pyStr(sessionId), tempdir) : null;
+  if (!cache || !isFileOf(ctx.fs, cache)) return ""; // no marker at all -> fail open (manual install)
+
+  const bound = boundPath(ctx.fs, cache, opts);
+  if (bound && pathsEqual(ctx.fs, bound, real, px)) return ""; // this session's own ledger -> Write is fine
+
+  metric(ctx, platform, "write_deny", sessionId, [["path", px.basename(real)], ["bound", bound ? px.basename(bound) : null]]);
+  return printed(verdict(`LEDGER GUARD: ${real}${DENY_EXISTING}`), platform);
+}
+
+/** `_bound_path`: the `ledger` key of the marker, or null (no readable marker, no dict, no non-empty string). */
+function boundPath(fs: FileRoot, cache: string, opts: GuardOpts): string | null {
+  const marker = catching<unknown>(() => pyJsonLoadExact(decodeUtf8Strict(fs.readFile(cache)), pyCRecursionLimit(opts.platform ?? process.platform, opts.arch ?? process.arch)), null);
+  if (!isPyDict(marker)) return null;
+  const ledger = marker.get("ledger");
+  return typeof ledger === "string" && ledger ? ledger : null;
+}
+
+/** `_paths_equal`: `normcase(realpath(a)) == normcase(realpath(b))`; a failure answers false. */
+function pathsEqual(fs: FileRoot, a: string, b: string, px: PyPath): boolean {
+  return catching(() => px.normcase(fs.realpath(a)) === px.normcase(fs.realpath(b)), false);
+}
+
+export const main: PortMain = async (_argv: string[], io: PortIo): Promise<PortOutput> => runGuard(io.stdin, { fs: io.fs, env: io.env, cwd: io.cwd, now: () => io.now() });
