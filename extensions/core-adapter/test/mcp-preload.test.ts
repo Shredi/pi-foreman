@@ -105,9 +105,9 @@ test("a provider known only at a later before_agent_start still preloads, once",
   assert.deepEqual(c.trace, [{ event: "mcp_child_direct", provider: "p1", servers: "fx", count: 2 }]);
 });
 
-// Pi 1.9: a normal tool arrives as `deferred`; a `direct` tool with undeclarable parameter names is demoted to `codemode`.
-// A tool a launch names is declared in both cases (current behaviour; the demoted case is the known 1.8-equivalent gap).
-test("1.9 exposures: a launch-named deferred tool is declared, and so is a named codemode-demoted one; an unnamed codemode tool is not", async () => {
+// Pi 1.9: a normal tool arrives as `deferred`. In a child filterMcpConfig turns `direct` into `deferred`, so the 1.9 demotion cannot reach a child.
+// A tool a launch names is declared whether its exposure is `deferred` or `codemode`; an unnamed `codemode` tool is not.
+test("1.9 exposures: a launch-named deferred tool is declared, and so is a named codemode tool; an unnamed codemode tool is not", async () => {
   const tools = [
     { name: "mcp__fx__echo", label: "fx/echo", exposure: "deferred" },
     { name: "mcp__fx__shout", label: "fx/shout", exposure: "codemode" },

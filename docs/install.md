@@ -541,7 +541,7 @@ Pi's install does and leaves it unchanged.
 ### Updating Pi
 
 The pinned Pi version lives in `packages.lock.json` (currently 1.9.0, range 1.9.x); `setup.mjs` refuses a Pi older than the
-range or of a different major version; a newer minor of the same major (1.9, 1.12) only prints a warning, since
+range or of a different major version; a newer minor of the same major (1.10, 1.12) only prints a warning, since
 a Pi change can break a feature at runtime. The messages name the `pi` that setup found; with several Pis
 installed, check `which -a pi` (Windows: `where pi`). After a pin change, update the global Pi and re-run setup:
 
