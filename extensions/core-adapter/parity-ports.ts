@@ -45,7 +45,7 @@ export const PORTS: Record<string, PortEntry> = {
     opOf: (record) => (createRequire(import.meta.url)("./ledger-cli.ts") as typeof import("./ledger-cli.ts")).ledgerCommand(record.argv),
   },
   // Step 05: the two hook scripts. They are checked outside the shadow run (live parity tests; Ruling 4/5) and are not wired in: nothing calls the ports yet.
-  "ledger-guard-write": {
+  ledger_guard_write: {
     load: async () => (await import("./ledger-guard-write.ts")).main,
     files: [
       "extensions/core-adapter/ledger-guard-write.ts",
@@ -59,7 +59,7 @@ export const PORTS: Record<string, PortEntry> = {
     opOf: () => "guard",
     unrecorded: true,
   },
-  "ledger-bind": {
+  ledger_bind: {
     load: async () => (await import("./ledger-bind.ts")).main,
     files: [
       "extensions/core-adapter/ledger-bind.ts",

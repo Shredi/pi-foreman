@@ -61,7 +61,7 @@ describe("stricter than Python: a ledger path that leaves the io root (a link to
   test("guard: a foreign ledger behind a link out of the root is denied by both (the texts differ)", async (t) => {
     const py = await needPython(t);
     if (!py) return;
-    const [r] = await runLive(py, { python: { script: GUARD }, main: guardMain, stdin: payload({}), files: marker("x"), setup: linkOut, flagSets: [FLAGS[0]!], volatile: vol("ledger-guard-write") });
+    const [r] = await runLive(py, { python: { script: GUARD }, main: guardMain, stdin: payload({}), files: marker("x"), setup: linkOut, flagSets: [FLAGS[0]!], volatile: vol("ledger_guard_write") });
     assert.equal(deny(r!.python.stdout), true, r!.python.stdout);
     assert.equal(deny(r!.ts.stdout), true, r!.ts.stdout);
     assert.match(r!.ts.stdout, /resolves outside the root the harness can read \(for example a link to another drive\)/);
@@ -69,7 +69,7 @@ describe("stricter than Python: a ledger path that leaves the io root (a link to
   test("guard, stricter: the session's own ledger behind a link out of the root is denied by the port, allowed by Python", async (t) => {
     const py = await needPython(t);
     if (!py) return;
-    const [r] = await runLive(py, { python: { script: GUARD }, main: guardMain, stdin: payload({}), files: marker(outsideLedger), setup: linkOut, flagSets: [FLAGS[0]!], volatile: vol("ledger-guard-write") });
+    const [r] = await runLive(py, { python: { script: GUARD }, main: guardMain, stdin: payload({}), files: marker(outsideLedger), setup: linkOut, flagSets: [FLAGS[0]!], volatile: vol("ledger_guard_write") });
     assert.equal(r!.python.stdout, "");
     assert.equal(deny(r!.ts.stdout), true, r!.ts.stdout);
     assert.equal(r!.ts.exit, 0);
@@ -82,14 +82,14 @@ describe("stricter than Python: a ledger path that leaves the io root (a link to
       fs.writeFileSync(f, BASE);
       fs.symlinkSync(f, path.join(r.cwd, "plain.md"), "file");
     };
-    const [r] = await runLive(py, { python: { script: GUARD }, main: guardMain, stdin: payload({ tool_input: { file_path: "plain.md", content: "y" } }), files: marker("x"), setup, flagSets: [FLAGS[0]!], volatile: vol("ledger-guard-write") });
+    const [r] = await runLive(py, { python: { script: GUARD }, main: guardMain, stdin: payload({ tool_input: { file_path: "plain.md", content: "y" } }), files: marker("x"), setup, flagSets: [FLAGS[0]!], volatile: vol("ledger_guard_write") });
     assert.equal(r!.python.stdout, "");
     assert.equal(deny(r!.ts.stdout), true, r!.ts.stdout);
   });
   test("bind: a ledger behind a link out of the root is not bound (Python binds the real path)", async (t) => {
     const py = await needPython(t);
     if (!py) return;
-    const [r] = await runLive(py, { python: { script: BIND }, main: bindMain, stdin: bindPayload(), files: marker("x"), setup: linkOut, flagSets: [FLAGS[0]!], volatile: vol("ledger-bind") });
+    const [r] = await runLive(py, { python: { script: BIND }, main: bindMain, stdin: bindPayload(), files: marker("x"), setup: linkOut, flagSets: [FLAGS[0]!], volatile: vol("ledger_bind") });
     assert.equal(r!.python.writes.size, 1, "Python binds");
     assert.equal(r!.ts.writes.size, 0, "the port does not bind");
     assert.equal(r!.ts.exit, 0);
@@ -189,7 +189,7 @@ describe("parity exception: `~user` and `~` without HOME (the port has no user d
     if (!py) return;
     const files = { "../home/.workflow/LEDGER-h.md": BASE, [MARKER]: JSON.stringify({ started: 1 }) };
     for (const p of ["~/.workflow/LEDGER-h.md", "~//.workflow/LEDGER-h.md"]) {
-      const [a, b] = await runLive(py, { python: { script: BIND }, main: bindMain, stdin: cmd(p), files, flagSets: FLAGS, volatile: vol("ledger-bind"), clock: 1_700_000_000_000 });
+      const [a, b] = await runLive(py, { python: { script: BIND }, main: bindMain, stdin: cmd(p), files, flagSets: FLAGS, volatile: vol("ledger_bind"), clock: 1_700_000_000_000 });
       for (const r of [a!, b!]) {
         assert.equal(r.comparison.equal, true, JSON.stringify(r.comparison.diffs));
         assert.equal(r.ts.writes.size, 1, `${p}: the port binds`);
@@ -225,7 +225,7 @@ describe("stricter than Python: a raw non-UTF-8 byte in a file name (a U+DC80..U
       files: { [MARKER]: JSON.stringify({ started: 1 }) },
       setup,
       flagSets: [FLAGS[0]!],
-      volatile: vol("ledger-bind"),
+      volatile: vol("ledger_bind"),
     });
     assert.equal(r!.python.writes.size, 1, "Python binds");
     assert.equal(r!.ts.writes.size, 0, "the port does not");

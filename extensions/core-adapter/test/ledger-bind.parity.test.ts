@@ -15,7 +15,7 @@ import type { RecordRoots } from "../paritykit.ts";
 const SCRIPT = path.resolve(import.meta.dirname, "..", "..", "..", "core", "scripts", "ledger_bind.py");
 const SCRIPTS_DIR = path.dirname(SCRIPT);
 const FLAGS = [["-X", "utf8", "-E", "-s"], ["-I"]];
-const VOLATILE: VolatileField[] = JSON.parse(fs.readFileSync(path.resolve(import.meta.dirname, "..", "parity", "ledger-bind", "parity-volatile.json"), "utf8")).map(
+const VOLATILE: VolatileField[] = JSON.parse(fs.readFileSync(path.resolve(import.meta.dirname, "..", "parity", "ledger_bind", "parity-volatile.json"), "utf8")).map(
   (v: { field: string; pattern: string; reason: string }) => ({ name: v.field, pattern: new RegExp(v.pattern), reason: v.reason }),
 );
 
