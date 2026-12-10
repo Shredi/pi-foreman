@@ -48,7 +48,7 @@ describe("test_role_skills.RoleSkillsConfig", () => {
   test("test_project_and_session_layers_cannot_set_skills", () => {
     const f = fx();
     const res = load(f, { proj: { roles: { builder: { skills: ["evil"] } } }, session: { roles: { explorer: { skills: ["evil2"] } } } });
-    const roles = plain(res.config).roles as any;
+    const roles = (plain(res.config) as any).roles;
     assert.deepEqual(roles.builder.skills, []);
     assert.deepEqual(roles.explorer.skills, []);
     assert.ok(res.warnings.some((w) => w.includes("roles.builder.skills")));

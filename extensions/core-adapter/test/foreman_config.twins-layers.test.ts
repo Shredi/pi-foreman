@@ -87,7 +87,7 @@ describe("test_config_layers.LayerRulesTest", () => {
   });
   test("test_trace_dir_must_stay_in_workspace", () => {
     const { sb, outside, load } = lr();
-    let { cfg } = load({ proj: { trace: { dir: "logs/trace" } } });
+    const { cfg } = load({ proj: { trace: { dir: "logs/trace" } } });
     assert.equal(cfg.trace.dir, "logs/trace");
     const values = [outside, "../outside"];
     try {
@@ -99,7 +99,6 @@ describe("test_config_layers.LayerRulesTest", () => {
       assert.equal(r.cfg.trace.dir, null, value);
       assert.ok(joined(r.res.warnings).includes("project trace.dir ignored"));
     }
-    void cfg;
   });
 });
 
@@ -122,12 +121,11 @@ describe("test_config_layers.LayerRulesTest", () => {
   });
   test("test_tools_git_project_true_dropped_false_kept", () => {
     const { load } = lr();
-    let { cfg } = load({ l2: { tools: { git: true } }, proj: { tools: { git: false } } });
+    const { cfg } = load({ l2: { tools: { git: true } }, proj: { tools: { git: false } } });
     assert.equal(cfg.tools.git, false);
     let r = load({ l2: {}, proj: { tools: { git: true } } });
     assert.equal(r.cfg.tools.git, false);
     assert.ok(joined(r.res.warnings).includes("project tools.git ignored"));
-    void cfg;
   });
   test("test_tools_pr_tighten_only_and_pr_host_user_layer_only", () => {
     const { load } = lr();

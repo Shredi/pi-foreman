@@ -12,7 +12,7 @@ const P = (v: V): any => plain(v);
 /** `self.load(user, project, session)` of SearchableTest. */
 function load(user?: Record<string, unknown>, project?: unknown, session?: unknown) {
   const f = fx();
-  f.l2({ providers: PROV, ...(user ?? {}) });
+  f.l2({ providers: PROV, ...user });
   if (project !== undefined) f.proj(project);
   const res = f.load({ trustedProject: true, sessionJson: session ? J(session) : null });
   return { f, res, cfg: res.config };
