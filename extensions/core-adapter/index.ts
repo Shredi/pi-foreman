@@ -6051,7 +6051,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           const findings = s.mem.findings(root);
           reReviews.set(e, { sha: s.mem.failHead(root), ...(findings ? { findings } : {}) });
         }
-        for (const r of applyLedgerItems(input, lg, new Set(climbs.filter((c) => c.handoff).map((c) => c.entry)), lf, criticOf(get(s.config.config, "review.critic")), (e) => reReviews.get(e) ?? null, pickLedger, occasions, (e) => (givenItems.has(e) || (reReviews.has(e) && occasions.get(e) === "item") ? allowedItems(verdictItems.get(e), hsLaunch !== null) : []), (e) => givenItems.get(e) ?? [])) s.trace?.emit(r);
+        for (const r of applyLedgerItems(input, lg, new Set(climbs.filter((c) => c.handoff).map((c) => c.entry)), lf, criticOf(get(s.config.config, "review.critic")), (e) => reReviews.get(e) ?? null, pickLedger, occasions, (e) => allowedItems(verdictItems.get(e), hsLaunch !== null), (e) => givenItems.get(e) ?? [])) s.trace?.emit(r);
         // The re-review line tells a reviewer to check the revision diff; numbered items of its `items` beyond the failed set get one sentence: check them against the whole change.
         for (const [e, ids] of givenItems) {
           const re = reReviews.get(e);

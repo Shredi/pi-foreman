@@ -250,6 +250,29 @@ export function ledgerLines(ledger: string | null, task: string): string[] {
   return pick.slice(0, LEDGER_LINES_MAX).map((i) => i.line);
 }
 
+/** The id ("3", "V") of a ledger item line, null for any other line. */
+export const ledgerLineId = (line: string): string | null => ITEM_LINE.exec(line)?.[2].toUpperCase() ?? null;
+
+/** The ledger text without the item lines of `ids` and the note lines (`  > ...`) directly under them. */
+export function ledgerWithout(ledger: string, ids: ReadonlySet<string>): string {
+  const out: string[] = [];
+  let fenced = false;
+  let drop = false;
+  for (const line of ledger.split(/\r?\n/)) {
+    if (line.trimStart().startsWith("```")) fenced = !fenced;
+    const m = fenced ? null : ITEM_LINE.exec(line);
+    if (m) {
+      drop = ids.has(m[2].toUpperCase());
+      if (!drop) out.push(line);
+    } else if (drop && !fenced && /^\s+>/.test(line)) continue;
+    else {
+      drop = false;
+      out.push(line);
+    }
+  }
+  return out.join("\n");
+}
+
 /** The item lines of a structured id list (every listed item that exists), else every open item; at most `LEDGER_LINES_MAX` lines, `more` counts the rest. */
 export function ledgerLinesOf(ledger: string | null, ids: readonly (number | string)[]): { lines: string[]; more: number } {
   if (!ledger) return { lines: [], more: 0 };

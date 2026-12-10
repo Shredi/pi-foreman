@@ -7,7 +7,7 @@
 // The rung-up path already carries the same lines in its handoff (ladder.ts handoffBlock), so an
 // entry that gets a handoff is skipped. Foreman side, in memory.
 import { BRIEF_CLOSE, BRIEF_OPEN, HANDOFF_CLOSE, HANDOFF_OPEN, LEDGER_ITEMS_CLOSE, LEDGER_ITEMS_OPEN_PREFIX, neutraliseMarkers } from "./blockmarkers.ts";
-import { ledgerLines, ledgerLinesOf } from "./ladder.ts";
+import { ledgerLineId, ledgerLines, ledgerLinesOf, ledgerWithout } from "./ladder.ts";
 import { occasionOf, type Occasion } from "./occasion.ts";
 import { failedItemIds, type VerdictFinding, type VerdictItem } from "./verdict.ts";
 
@@ -66,15 +66,36 @@ export function stripLeadingBlocks(text: string): string {
 const REVIEW_AGENTS = new Set(["reviewer"]);
 
 /**
- * The block of a review task: the items the task cites, else the whole ledger (header and items); "" without a ledger. A task that cites items lists
- * the `allowed` items of its launch instead (the ids `review_verdict` takes, finding 131) when that set is not empty and the ledger has them.
+ * The block of a review task. With `allowed` (the ids `review_verdict` takes for the launch, the list the verdict items line names; an empty list when the
+ * launch takes none) it opens with those items under a heading that says they are the items for the verdict, or says no item is up for a verdict; below
+ * it, as scope context with no verdict on it, come the items the task cites (else the whole ledger) minus the verdict items. Without `allowed` (the
+ * high-stakes fallback) it is the cited items, else the whole ledger (header and items). "" without a ledger.
  */
-export function reviewLedgerBlock(ledger: string | null, task: string, ledgerPath?: string | null, allowed: readonly (number | string)[] = []): string {
+export function reviewLedgerBlock(ledger: string | null, task: string, ledgerPath?: string | null, allowed?: readonly (number | string)[]): string {
   const where = ledgerPath ? [`Ledger file (absolute path, readable from any directory): ${ledgerPath}`] : [];
-  const cited = (allowed.length > 0 && CITES.test(task) ? ledgerItemsBlock(ledger, `items ${allowed.join(", ")}`) : "") || ledgerItemsBlock(ledger, task);
-  if (cited) return where.length ? cited.replace(/\n/, `\n${where[0]}\n`) : cited;
+  if (allowed === undefined) {
+    const cited = ledgerItemsBlock(ledger, task);
+    if (cited) return where.length ? cited.replace(/\n/, `\n${where[0]}\n`) : cited;
+    if (!ledger || !ledger.trim()) return "";
+    return ["[pi-foreman ledger] The ledger of this round; a fact is in scope only when an item asks for it.", ...where, ledger.trim(), "[end of ledger]", ""].join("\n");
+  }
   if (!ledger || !ledger.trim()) return "";
-  return ["[pi-foreman ledger] The ledger of this round; a fact is in scope only when an item asks for it.", ...where, ledger.trim(), "[end of ledger]", ""].join("\n");
+  const { lines, more } = allowed.length > 0 ? ledgerLinesOf(ledger, allowed) : { lines: [], more: 0 };
+  const verdictIds = new Set(allowed.map((i) => String(i).toUpperCase()));
+  const head = lines.length > 0 ? "Items for the verdict of this review (review_verdict takes results for these; they are the contract):" : "No ledger item is up for a verdict in this review.";
+  const context = CITES.test(task) ? ledgerLines(ledger, task).filter((l) => !verdictIds.has(ledgerLineId(l) ?? "")) : ledgerWithout(ledger.trim(), verdictIds).trim().split("\n");
+  const ctxLines = context.filter((l) => l.trim() !== "");
+  if (lines.length === 0 && ctxLines.length === 0) return "";
+  const ctxHead = "Scope context (no verdict on these; a fact is in scope only when an item asks for it):";
+  return [
+    `${LEDGER_ITEMS_OPEN_PREFIX} ${head}`,
+    ...where,
+    ...lines.map(neutraliseMarkers),
+    ...(more > 0 ? [`(+${more} more items on the ledger, not shown)`] : []),
+    ...(ctxLines.length > 0 ? [ctxHead, ...context.map(neutraliseMarkers)] : []),
+    LEDGER_ITEMS_CLOSE,
+    "",
+  ].join("\n");
 }
 
 /** The configured `review.critic` as a string list (anything else reads as no questions). */
