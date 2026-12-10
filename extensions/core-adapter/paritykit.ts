@@ -79,9 +79,10 @@ export interface PortOutput {
 export type PortMain = (argv: string[], io: PortIo) => Promise<PortOutput>;
 
 /**
- * Thrown by every FileRoot method for a path with a lone surrogate (U+D800..U+DFFF): Node would turn it into U+FFFD and reach an entry really named so, another file.
- * `kind` tells the callers what Python does with it: "unencodable" (U+D800..U+DC7F) raises UnicodeEncodeError; "rawbyte" (U+DC80..U+DCFF, `surrogateescape`) stands for a
- * raw byte 0x80..0xFF that a string-typed root cannot address. Not a sandbox refusal (`isSandboxRefusal` is false): the hooks decide per kind, anything else is a bug.
+ * Thrown by every FileRoot method for a path with a lone surrogate Node cannot be given: Node would turn it into U+FFFD and reach an entry really named so, another file.
+ * On POSIX that is U+D800..U+DC7F ("unencodable": Python's `os.fsencode` raises UnicodeEncodeError); U+DC80..U+DCFF (`surrogateescape`, a raw byte 0x80..0xFF, what
+ * `os.fsdecode` gives for a name that is not UTF-8) is encoded to its byte and handed to Node as a Buffer. On Windows every lone surrogate is refused (kind "rawbyte" for
+ * U+DC80..U+DCFF). Not a sandbox refusal (`isSandboxRefusal` is false): the hooks decide per kind, anything else is a bug.
  */
 export class LoneSurrogatePathError extends Error {
   readonly kind: "unencodable" | "rawbyte";
@@ -92,12 +93,59 @@ export class LoneSurrogatePathError extends Error {
   }
 }
 
-/** Throws LoneSurrogatePathError for a path with a lone surrogate (the first one decides the kind). */
-export function refuseLoneSurrogate(p: string): void {
+/** Throws LoneSurrogatePathError for a path with a lone surrogate Node cannot be given (the first one decides the kind); U+DC80..U+DCFF pass on POSIX (see `fsArg`). */
+export function refuseLoneSurrogate(p: string, platform: string = process.platform): void {
   for (const ch of p) {
     const cp = ch.codePointAt(0)!;
-    if (cp >= 0xd800 && cp <= 0xdfff) throw new LoneSurrogatePathError(p, cp);
+    if (cp < 0xd800 || cp > 0xdfff) continue;
+    if (platform !== "win32" && cp >= 0xdc80 && cp <= 0xdcff) continue;
+    throw new LoneSurrogatePathError(p, cp);
   }
+}
+
+/** `os.fsencode` on POSIX: UTF-8, and each lone U+DC80..U+DCFF its raw byte. The path must have passed `refuseLoneSurrogate` (no other lone surrogate). */
+function fsencode(s: string): Buffer {
+  const parts: Buffer[] = [];
+  let from = 0;
+  let i = 0;
+  for (const ch of s) {
+    const cp = ch.codePointAt(0)!;
+    if (cp >= 0xdc80 && cp <= 0xdcff) {
+      parts.push(Buffer.from(s.slice(from, i), "utf8"), Buffer.from([cp - 0xdc00]));
+      from = i + 1;
+    }
+    i += ch.length;
+  }
+  parts.push(Buffer.from(s.slice(from), "utf8"));
+  return Buffer.concat(parts);
+}
+
+/** `os.fsdecode` on POSIX: valid UTF-8 is decoded, each other byte becomes the lone surrogate U+DC00 + byte (surrogateescape). */
+function fsdecode(b: Buffer): string {
+  const dec = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+  let out = "";
+  let i = 0;
+  while (i < b.length) {
+    const c = b[i]!;
+    const n = c < 0x80 ? 1 : c >= 0xc2 && c <= 0xdf ? 2 : c >= 0xe0 && c <= 0xef ? 3 : c >= 0xf0 && c <= 0xf4 ? 4 : 0;
+    if (n > 0 && i + n <= b.length) {
+      try {
+        out += dec.decode(b.subarray(i, i + n));
+        i += n;
+        continue;
+      } catch {
+        // not a whole character: escape the byte below
+      }
+    }
+    out += String.fromCharCode(0xdc00 + c);
+    i += 1;
+  }
+  return out;
+}
+
+/** What Node gets for a checked path: the string, or on POSIX a Buffer when it carries surrogate escapes (so no raw byte becomes U+FFFD). */
+function fsArg(p: string): string | Buffer {
+  return process.platform !== "win32" && /[\ud800-\udfff]/.test(p) ? fsencode(p) : p;
 }
 
 function inside(root: string, p: string): boolean {
@@ -127,27 +175,35 @@ function walkRealpath(p: string, hops: { n: number }): string {
   const tail: string[] = [];
   for (;;) {
     try {
-      return path.join(fs.realpathSync.native(cur), ...tail.reverse());
+      return path.join(nativeRealpath(cur), ...tail.reverse());
     } catch {
       let link: string | undefined;
       let isLink = false;
+      let raw: Buffer;
       try {
-        isLink = fs.lstatSync(cur).isSymbolicLink();
+        isLink = fs.lstatSync(fsArg(cur)).isSymbolicLink();
       } catch {
         // not there (or not readable): go up
       }
       if (isLink) {
         try {
-          link = fs.readlinkSync(cur);
+          raw = fs.readlinkSync(fsArg(cur), { encoding: "buffer" });
         } catch {
           throw new Error(`file access outside the sandbox: link cannot be read: ${cur}`);
+        }
+        // A target with a raw non-UTF-8 byte cannot be held as a string without turning it into U+FFFD (another name): refused like a path outside the sandbox.
+        try {
+          link = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(raw);
+        } catch {
+          throw new Error(`file access outside the sandbox: link target is not valid UTF-8: ${cur}`);
         }
       }
       if (link !== undefined) {
         if (++hops.n > 40) throw new LinkLoop();
         const root = path.isAbsolute(link) ? path.parse(link).root : "";
         let acc = root || walkRealpath(path.dirname(cur), hops);
-        for (const comp of link.slice(root.length).split(/[\\/]/)) {
+        // a backslash separates names on Windows only: on POSIX it is part of a name
+        for (const comp of link.slice(root.length).split(process.platform === "win32" ? /[\\/]/ : "/")) {
           if (comp === "" || comp === ".") continue;
           acc = comp === ".." ? path.dirname(acc) : walkRealpath(path.join(acc, comp), hops);
         }
@@ -159,6 +215,12 @@ function walkRealpath(p: string, hops: { n: number }): string {
       cur = parent;
     }
   }
+}
+
+/** `fs.realpathSync.native` without the UTF-8 round trip: the answer keeps a raw byte as its surrogate escape. */
+function nativeRealpath(p: string): string {
+  if (process.platform === "win32") return fs.realpathSync.native(p);
+  return fsdecode(fs.realpathSync.native(fsArg(p), { encoding: "buffer" }));
 }
 
 const errnoCode = (e: unknown): boolean => {
@@ -191,7 +253,7 @@ function posixRealpath(filename: string, cwd: string): string {
     let target: string;
     let raw: Buffer;
     try {
-      if (!fs.lstatSync(newpath).isSymbolicLink()) {
+      if (!fs.lstatSync(fsArg(newpath)).isSymbolicLink()) {
         p = newpath;
         continue;
       }
@@ -200,7 +262,7 @@ function posixRealpath(filename: string, cwd: string): string {
         p = cached ?? newpath; // a link that is still being resolved is a loop: kept as it is
         continue;
       }
-      raw = fs.readlinkSync(newpath, { encoding: "buffer" });
+      raw = fs.readlinkSync(fsArg(newpath), { encoding: "buffer" });
     } catch (e) {
       if (!errnoCode(e)) throw e;
       p = newpath;
@@ -246,7 +308,7 @@ export function createFileRoot(root: string, opts: { cwd?: string; onEffect?: (e
     isFile(p) {
       const abs = resolve(p);
       try {
-        return fs.statSync(abs).isFile();
+        return fs.statSync(fsArg(abs)).isFile();
       } catch {
         return false;
       }
@@ -255,7 +317,7 @@ export function createFileRoot(root: string, opts: { cwd?: string; onEffect?: (e
       const abs = resolve(p);
       let st: fs.BigIntStats;
       try {
-        st = fs.statSync(abs, { bigint: true });
+        st = fs.statSync(fsArg(abs), { bigint: true });
       } catch (e) {
         const code = (e as NodeJS.ErrnoException).code;
         if (code === "ENOENT" || code === "ENOTDIR") return null;
@@ -265,49 +327,49 @@ export function createFileRoot(root: string, opts: { cwd?: string; onEffect?: (e
     },
     utime(p) {
       const t = Date.now() / 1000;
-      fs.utimesSync(resolve(p), t, t);
+      fs.utimesSync(fsArg(resolve(p)), t, t);
     },
-    readFile: (p) => fs.readFileSync(resolve(p)),
-    exists: (p) => fs.existsSync(resolve(p)),
-    readdir: (p) => fs.readdirSync(resolve(p)),
+    readFile: (p) => fs.readFileSync(fsArg(resolve(p))),
+    exists: (p) => fs.existsSync(fsArg(resolve(p))),
+    readdir: (p) => (win ? fs.readdirSync(resolve(p)) : fs.readdirSync(fsArg(resolve(p)), { encoding: "buffer" }).map(fsdecode)),
     writeFile(p, data) {
       const abs = resolve(p);
-      fs.writeFileSync(abs, data);
+      fs.writeFileSync(fsArg(abs), data);
       note({ op: "write", path: abs, blob: typeof data === "string" ? data : { b64: Buffer.from(data).toString("base64") } });
     },
     remove(p, o) {
       const abs = resolve(p);
-      const dir = fs.lstatSync(abs).isDirectory();
-      fs.rmSync(abs, { recursive: o?.recursive ?? false });
+      const dir = fs.lstatSync(fsArg(abs)).isDirectory();
+      fs.rmSync(fsArg(abs), { recursive: o?.recursive ?? false });
       note({ op: o?.recursive && dir ? "rmtree" : "remove", path: abs });
     },
     rename(from, to) {
       const a = resolve(from);
       const b = resolve(to);
-      fs.renameSync(a, b);
+      fs.renameSync(fsArg(a), fsArg(b));
       note({ op: "rename", from: a, to: b });
     },
     mkdir(p) {
       const abs = resolve(p);
-      fs.mkdirSync(abs, { recursive: true });
+      fs.mkdirSync(fsArg(abs), { recursive: true });
       note({ op: "mkdir", path: abs });
     },
     rmdir(p) {
       const abs = resolve(p);
-      fs.rmdirSync(abs);
+      fs.rmdirSync(fsArg(abs));
       note({ op: "rmdir", path: abs });
     },
     copyFile(from, to) {
       const a = resolve(from);
       const b = resolve(to);
-      fs.copyFileSync(a, b);
+      fs.copyFileSync(fsArg(a), fsArg(b));
       note({ op: "copyfile", from: a, to: b });
-      note({ op: "write", path: b, blob: blobOfBytes(fs.readFileSync(b)) });
+      note({ op: "write", path: b, blob: blobOfBytes(fs.readFileSync(fsArg(b))) });
     },
     move(from, to) {
       const a = resolve(from);
       const b = resolve(to);
-      fs.renameSync(a, b);
+      fs.renameSync(fsArg(a), fsArg(b));
       note({ op: "move", from: a, to: b });
     },
   };

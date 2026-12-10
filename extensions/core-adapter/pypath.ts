@@ -93,7 +93,7 @@ const ntJoin = (path: string, p: string): string => {
  * `ntpath.normcase`'s lowering on a Windows host: `_LCMapStringEx(LOCALE_NAME_INVARIANT, LCMAP_LOWERCASE, s)` maps one UTF-16 character to one (no context: a final sigma
  * stays σ), where `str.lower()` (the branch of every other host) may produce two ("İ" -> "i̇") or look at the neighbours. Windows' table is the inverse of its upcase table:
  * a character is lowered only when it is the uppercase of its lowercase, so U+0130, the Kelvin sign U+212A, the Ohm sign U+2126 and the Angstrom sign U+212B stay (CI measured
- * U+0130 and U+212A on Windows CPython). The rule is checked against live `ntpath.normcase` over every BMP code point by a win32-only test (ledger-hooks.test.ts).
+ * U+0130 and U+212A on Windows CPython). The rule is checked against live `ntpath.normcase` over every BMP code point by a win32-only test (pypath-nt-normcase.test.ts).
  */
 const winLowercase = (s: string): string =>
   Array.from(s, (c) => {

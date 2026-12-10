@@ -6,7 +6,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { describe, test, type TestContext } from "node:test";
 import { createFileRoot, needPython, type Effect, type FileRoot } from "./_parity.ts";
-import { LoneSurrogatePathError } from "../paritykit.ts";
+import { LoneSurrogatePathError, refuseLoneSurrogate } from "../paritykit.ts";
 import { mkTestTmp, rmTestTmp } from "./_tmpbase.ts";
 
 const POSIX = process.platform !== "win32";
@@ -303,13 +303,16 @@ describe("FileRoot refuses a path with a lone surrogate: Node would resolve it t
       f.fx.utime(`l${FFFD}`);
       assert.equal(f.fx.exists("😀"), false, "a valid surrogate pair is no lone surrogate");
     }));
+  // POSIX: U+DC80..U+DCFF is a raw byte (os.fsencode semantics), handed to Node as a Buffer; the other lone surrogates are refused. Windows: every lone surrogate is refused.
+  const refused: (readonly [string, "rawbyte" | "unencodable"])[] = [["l\ud800", "unencodable"], ["l\udc7f", "unencodable"], ["l\udfff", "unencodable"], ["a\ud83dx", "unencodable"]];
+  const rawBytes: (readonly [string, "rawbyte" | "unencodable"])[] = [["l\udc80", "rawbyte"], ["l\udcff", "rawbyte"], ["d\udc80/in.txt", "rawbyte"]];
   for (const [name, call] of calls)
-    test(`${name}: U+DC80 (raw byte) and U+D800 are refused, not resolved through l<U+FFFD>`, () =>
+    test(`${name}: a lone surrogate Node cannot be given is refused, never resolved through l<U+FFFD>; a raw byte never reaches the alias`, () =>
       withFx((f) => {
         fs.writeFileSync(path.join(f.root, `l${FFFD}`), "alias");
         fs.mkdirSync(path.join(f.root, `d${FFFD}`));
         const before = fs.readdirSync(f.root).sort();
-        for (const [p, kind] of [["l\udc80", "rawbyte"], ["l\ud800", "unencodable"], ["l\udc7f", "unencodable"], ["l\udcff", "rawbyte"], ["l\udfff", "unencodable"], ["d\udc80/in.txt", "rawbyte"], ["a\ud83dx", "unencodable"]] as const) {
+        for (const [p, kind] of POSIX ? refused : [...refused, ...rawBytes]) {
           let thrown: unknown;
           try {
             call(f.fx, p);
@@ -321,12 +324,29 @@ describe("FileRoot refuses a path with a lone surrogate: Node would resolve it t
         }
         assert.deepEqual(fs.readdirSync(f.root).sort(), before, "nothing was created, moved or removed");
         assert.equal(fs.readFileSync(path.join(f.root, `l${FFFD}`), "utf8"), "alias");
+        if (POSIX) {
+          for (const [p] of rawBytes) {
+            try {
+              call(f.fx, p); // the raw name may not exist (ENOENT) or the file system refuses it (EILSEQ): any answer but the alias
+            } catch {
+              // fine
+            }
+          }
+          assert.ok(fs.existsSync(path.join(f.root, `l${FFFD}`)) && fs.existsSync(path.join(f.root, `d${FFFD}`)), "the alias entries are untouched");
+          assert.equal(fs.readFileSync(path.join(f.root, `l${FFFD}`), "utf8"), "alias");
+        }
       }));
   test("the refusal is no sandbox refusal and carries the kind", () =>
     withFx((f) => {
-      assert.throws(() => f.fx.realpath("l\udc80"), (e: Error) => e instanceof LoneSurrogatePathError && e.kind === "rawbyte" && !/outside the sandbox/.test(e.message));
-      assert.throws(() => f.fx.realpath("l\ud800"), (e: Error) => e instanceof LoneSurrogatePathError && e.kind === "unencodable");
+      assert.throws(() => f.fx.realpath("l\ud800"), (e: Error) => e instanceof LoneSurrogatePathError && e.kind === "unencodable" && !/outside the sandbox/.test(e.message));
+      if (!POSIX) assert.throws(() => f.fx.realpath("l\udc80"), (e: Error) => e instanceof LoneSurrogatePathError && e.kind === "rawbyte" && !/outside the sandbox/.test(e.message));
     }));
+  test("refuseLoneSurrogate by platform: win32 refuses U+DC80..U+DCFF, POSIX lets it pass", () => {
+    assert.throws(() => refuseLoneSurrogate("a\udc80", "win32"), (e: Error) => e instanceof LoneSurrogatePathError && e.kind === "rawbyte");
+    assert.doesNotThrow(() => refuseLoneSurrogate("a\udc80", "linux"));
+    assert.throws(() => refuseLoneSurrogate("a\ud800", "linux"), (e: Error) => e instanceof LoneSurrogatePathError && e.kind === "unencodable");
+    assert.doesNotThrow(() => refuseLoneSurrogate("a\ud83d\ude00", "win32")); // a pair is no lone surrogate
+  });
 });
 
 describe("FileRoot: a dangling symlink that points out of the root is refused by every call (a write through it would create the target)", () => {

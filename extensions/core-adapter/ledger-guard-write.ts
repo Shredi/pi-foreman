@@ -64,6 +64,10 @@ const DENY_OUTSIDE_MARKER =
   " is an EXISTING live ledger, and the session marker lies outside the root the harness can read (for example on another drive), so the guard cannot tell whether this " +
   "session owns it. Use Edit (surgical, content-preserving) rather than Write, or create a NEW topic-named ledger. Set LEDGER_WRITE_GUARD=0 to disable this guard.";
 
+const DENY_RAW_TEMP =
+  " is an EXISTING live ledger, and the name of this session's temp directory is not valid UTF-8, which the harness cannot read, so the guard cannot tell whether this " +
+  "session owns it. Use Edit (surgical, content-preserving) rather than Write, or create a NEW topic-named ledger. Set LEDGER_WRITE_GUARD=0 to disable this guard.";
+
 const DENY_RAW_MARKER =
   " is an EXISTING live ledger, and this session's recorded ledger has a file name that is not valid UTF-8, which the harness cannot read, so the guard cannot tell whether " +
   "this session owns it. Use Edit (surgical, content-preserving) rather than Write, or create a NEW topic-named ledger. Set LEDGER_WRITE_GUARD=0 to disable this guard.";
@@ -158,7 +162,7 @@ function guard(data: PyDict, ctx: GuardCtx, platform: string, px: PyPath, opts: 
   try {
     cache = pyTruthy(sessionId) ? sessionMarkerPath(pyStr(sessionId ?? null), tempdir) : null;
   } catch (e) {
-    if (e instanceof MarkerOutsideRoot) return printed(verdict(`LEDGER GUARD: ${real}${DENY_OUTSIDE_MARKER}`), platform); // fail closed
+    if (e instanceof MarkerOutsideRoot) return printed(verdict(`LEDGER GUARD: ${real}${e.rawName ? DENY_RAW_TEMP : DENY_OUTSIDE_MARKER}`), platform); // fail closed
     throw e;
   }
   if (!cache) return "";

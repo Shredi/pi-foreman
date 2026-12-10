@@ -1,7 +1,7 @@
 // What the two hook ports of the ts move (ledger-guard-write.ts, ledger-bind.ts: steps 05) share: which thrown errors stand for a Python exception (the scripts catch
 // every Exception and fail open; any other JS error is a bug of the port and is rethrown), the file calls that answer like Python outside the sandbox, the memoized temp
 // dir, and the stdout line ending. Temporary migration code (removed with the Python scripts).
-import { refuseLoneSurrogate, type FileRoot } from "./paritykit.ts";
+import type { FileRoot } from "./paritykit.ts";
 import { gettempdir } from "./ledgerrules.ts";
 import { probeDir } from "./ledgercore.ts";
 import { PyOSError, PyUncaught, PyUnicodeDecodeError } from "./pytext.ts";
@@ -60,16 +60,12 @@ export function pyRawByteName(p: string, platform: string): boolean {
  * THE gate every path passes before it reaches `io.fs` (file_path, marker ledger, `-f` targets, Bash cwd, temp dir, metrics dir): Node would turn a lone surrogate into
  * U+FFFD and reach another entry. A lone U+D800..U+DC7F throws what `os.fsencode` raises (a Python exception: the hook scripts fail open on it, or swallow it).
  * A raw-byte one (U+DC80..U+DCFF; on Windows any lone surrogate, which the kit refuses too) answers "raw": a name `io.fs` cannot address, each caller fails CLOSED
- * (stricter than Python). Else "ok". The kit refuses the same paths (paritykit `refuseLoneSurrogate`): a route that skips this gate throws there, a loud bug.
+ * (stricter than Python). Else "ok". The kit refuses a lone surrogate it cannot hand to Node (paritykit `refuseLoneSurrogate`): a route that skips this gate throws there, a loud bug.
  */
 export function gatePath(p: string, platform: string): "ok" | "raw" {
   if (pyUnencodable(p, platform)) throw new PyUncaught("UnicodeEncodeError", "'utf-8' codec can't encode character: surrogates not allowed");
   if (pyRawByteName(p, platform)) return "raw";
-  try {
-    refuseLoneSurrogate(p);
-  } catch {
-    return "raw"; // Windows: Python takes a lone surrogate, the kit cannot hand it to Node
-  }
+  if (platform === "win32" && /[\ud800-\udfff]/.test(p.replace(/[\ud800-\udbff][\udc00-\udfff]/g, ""))) return "raw"; // Windows: Python takes a lone surrogate, the kit cannot hand it to Node
   return "ok";
 }
 
@@ -109,8 +105,11 @@ export function isFileOf(fs: FileRoot, p: string, platform: string): boolean {
 
 /** The session marker's temp dir lies outside the root `io.fs` can read (a Windows temp dir on another drive): Python would use it, the port cannot look. */
 export class MarkerOutsideRoot extends Error {
-  constructor(dir: string) {
+  /** True when the temp dir name holds a raw non-UTF-8 byte (`io.fs` cannot address it), not when it lies on another drive. */
+  readonly rawName: boolean;
+  constructor(dir: string, rawName = false) {
     super(`the session marker's directory lies outside the file root: ${dir}`);
+    this.rawName = rawName;
   }
 }
 
@@ -122,7 +121,7 @@ export function memoTempdir(fs: FileRoot, env: Record<string, string>, cwd: stri
   let dir: string | undefined;
   const usable = (d: string): boolean => {
     try {
-      if (gatePath(d, platform) === "raw") throw new MarkerOutsideRoot(d); // Python would use it, io cannot address it: fail closed
+      if (gatePath(d, platform) === "raw") throw new MarkerOutsideRoot(d, true); // Python would use it, io cannot address it: fail closed
       fs.realpath(d);
     } catch (e) {
       if (e instanceof MarkerOutsideRoot) throw e;

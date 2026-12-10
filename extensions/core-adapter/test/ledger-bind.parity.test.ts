@@ -152,17 +152,24 @@ const CASES: Case[] = [
   { name: "bash: recreate", stdin: bash(`ledger -f ${LED} mark 1`), files: { [LED]: BASE }, env: PLUGIN },
 ];
 
-// Windows forbids a double quote in a file name (the fixture cannot create it); Windows CPython answers a too deep document by the stack size, not by the count the port
-// models (known parity exception, see ledger.parity.test.ts STACK_JSON)
+// Windows forbids a double quote in a file name (the fixture cannot create it). A CPython that checks the JSON nesting by stack size (3.14+; Windows CPython 3.13 too) answers a
+// too deep document by the stack, not by the count the port models: parity exception 1, skipped by stackBasedJson as in ledger.parity.test.ts.
 const WIN_SKIPS: Record<string, string> = {
   "bash: double-quoted escape": "Windows forbids a double quote in a file name: the fixture cannot create it",
-  "marker too deep": "Windows CPython checks the JSON nesting by stack size, not by the count the port models: known parity exception",
+};
+const STACK_JSON = "CPython checks the JSON nesting by stack size, not by a fixed count: known parity exception 1 (the port models the 3.13 count)";
+/** True when the host Python checks the JSON nesting by stack size: 3.14 or newer, or Windows CPython (measured: 3.13.17 on Windows loads a marker 5000 levels deep). */
+const stackBasedJson = (py: { executable: string }): boolean => {
+  if (process.platform === "win32") return true;
+  const r = spawnSync(py.executable, ["-I", "-c", "import sys;print(sys.version_info[:2] >= (3, 14))"], { encoding: "utf8" });
+  return r.stdout.trim() === "True";
 };
 describe("ledger_bind.py parity", () => {
   for (const c of CASES) {
     test(c.name, { skip: process.platform === "win32" ? WIN_SKIPS[c.name] ?? false : false }, async (t) => {
       const py = await needPython(t);
       if (!py) return;
+      if (c.name === "marker too deep" && stackBasedJson(py)) return t.skip(STACK_JSON);
       const results = await runLive(py, { python: { script: SCRIPT }, main, stdin: c.stdin, files: c.files ?? {}, env: c.env ?? {}, setup: c.setup, flagSets: FLAGS, volatile: VOLATILE, clock: 1_700_000_000_000 });
       for (const r of results) assert.equal(r.comparison.equal, true, `${r.flags.join(" ")}: ${JSON.stringify(r.comparison.diffs)}`);
     });
