@@ -9,8 +9,47 @@ import type { FileRoot } from "./paritykit.ts";
 
 // The resolution works on BYTES, like the kernel and like Python: a path is held as a "latin1" string (one char per byte; only the ASCII bytes "/", "." and NUL have a
 // meaning), links are read as Buffers and every fs call gets the Buffer, so a link target that is not valid UTF-8 is followed as the kernel follows it.
-const bytesOf = (s: string): string => Buffer.from(s, "utf8").toString("latin1");
+// A path TEXT may carry Python's surrogateescape: a lone U+DC80..U+DCFF stands for the raw byte 0x80..0xFF (what `os.fsdecode` gives for a name that is not UTF-8).
+const bytesOf = (s: string): string => {
+  let out = "";
+  let from = 0;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c < 0xdc80 || c > 0xdcff) continue;
+    const prev = i > 0 ? s.charCodeAt(i - 1) : 0;
+    if (prev >= 0xd800 && prev <= 0xdbff) continue; // the low half of a real pair
+    out += Buffer.from(s.slice(from, i), "utf8").toString("latin1") + String.fromCharCode(c - 0xdc00);
+    from = i + 1;
+  }
+  return out + Buffer.from(s.slice(from), "utf8").toString("latin1");
+};
 const toBuf = (s: string): Buffer => Buffer.from(s, "latin1");
+
+/** The bytes as path text, like `os.fsdecode`: valid UTF-8 is decoded, each other byte becomes the lone surrogate U+DC00 + byte (surrogateescape). */
+function textOfBytes(b: Buffer): string {
+  const dec = new TextDecoder("utf-8", { fatal: true });
+  let out = "";
+  let i = 0;
+  while (i < b.length) {
+    const c = b[i]!;
+    const n = c < 0x80 ? 1 : c >= 0xc2 && c <= 0xdf ? 2 : c >= 0xe0 && c <= 0xef ? 3 : c >= 0xf0 && c <= 0xf4 ? 4 : 0;
+    let ok = false;
+    if (n > 0 && i + n <= b.length) {
+      try {
+        out += dec.decode(b.subarray(i, i + n));
+        i += n;
+        ok = true;
+      } catch {
+        ok = false;
+      }
+    }
+    if (!ok) {
+      out += String.fromCharCode(0xdc00 + c);
+      i += 1;
+    }
+  }
+  return out;
+}
 
 const insideRoot = (base: string, p: string): boolean => p === base || p.startsWith(base.endsWith("/") ? base : `${base}/`);
 
@@ -19,12 +58,12 @@ const insideRoot = (base: string, p: string): boolean => p === base || p.startsW
  * kernel decides as in Python: `a/missing/../b` fails, a link target with `..`, a trailing `/` or a chain of more than 40 links fails with ENOENT, ENOTDIR or ELOOP.
  * Known gap: check and open are two steps (a link swapped between them is followed); step 05's kit closes it. Windows keeps the kit's resolved path.
  */
-function actual(root: FileRoot, p: string): string {
+function actual(root: FileRoot, p: string): string | Buffer {
   const lexical = root.resolve(p);
   if (path.sep !== "/") return lexical;
   const raw = path.isAbsolute(p) ? p : `${root.resolve(".")}/${p}`;
   if (!insideRoot(bytesOf(root.root), posixRealpath(bytesOf(raw)))) throw new Error(`file access outside the sandbox: ${p}`);
-  return raw;
+  return toBuf(bytesOf(raw));
 }
 
 /** `os.path.getmtime` in seconds, as CPython computes the float (whole seconds plus nanoseconds times 1e-9); null where Python raises OSError (or the path is outside the root). */
@@ -114,7 +153,12 @@ export function realpath(root: FileRoot, p: string): string {
   const abs = root.resolve(p);
   if (path.sep !== "/") return realpathOfExisting(abs);
   actual(root, p);
-  return Buffer.from(posixRealpath(bytesOf(path.isAbsolute(p) ? p : `${root.resolve(".")}/${p}`)), "latin1").toString("utf8");
+  return textOfBytes(toBuf(posixRealpath(bytesOf(path.isAbsolute(p) ? p : `${root.resolve(".")}/${p}`))));
+}
+
+/** `os.listdir(p)`: the names as path text (surrogateescape for a name that is not UTF-8); throws where Python raises OSError. */
+export function readdir(root: FileRoot, p: string): string[] {
+  return fs.readdirSync(actual(root, p), { encoding: "buffer" }).map(textOfBytes);
 }
 
 function realpathOfExisting(p: string): string {

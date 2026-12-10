@@ -9,6 +9,7 @@ import { describe, test } from "node:test";
 import { main as spawnMain, runSpawnGuard } from "../ledger-guard-spawn.ts";
 import { main as stopMain } from "../ledger-guard-stop.ts";
 import { Guard } from "../guardcommon.ts";
+import { restoreModes } from "./_guard-parity.ts";
 import { checkPortFile, createFileRoot, guardedIo, throwingFetch, throwingSpawner } from "./_parity.ts";
 import { mkTestTmp, rmTestTmp } from "./_tmpbase.ts";
 
@@ -307,6 +308,49 @@ describe("guardfs link target that is not valid UTF-8", () => {
     } finally {
       fs.rmSync(base, { recursive: true, force: true });
     }
+  });
+});
+
+describe("findLedger keeps the bytes of a non-UTF-8 directory name (Linux)", () => {
+  test("cwd root/l with l -> real<0xff> holding an open ledger: the Stop is blocked, and the ledger path keeps the raw byte as a surrogate escape", { skip: process.platform !== "linux" }, async (t) => {
+    const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pf-fl-u8-")));
+    try {
+      const realDir = Buffer.concat([Buffer.from(`${base}/real`), Buffer.from([0xff])]);
+      try {
+        fs.mkdirSync(Buffer.concat([realDir, Buffer.from("/.workflow")]), { recursive: true });
+      } catch (e) {
+        t.skip(`the filesystem refuses non-UTF-8 names (${(e as NodeJS.ErrnoException).code})`);
+        return;
+      }
+      fs.writeFileSync(Buffer.concat([realDir, Buffer.from("/.workflow/LEDGER-x.md")]), OPEN);
+      fs.symlinkSync(realDir, path.join(base, "l"));
+      const tmp = path.join(base, "tmp");
+      fs.mkdirSync(tmp);
+      const io = guardedIo(base, { stdin: JSON.stringify({ session_id: "s9", cwd: path.join(base, "l") }), env: { TMPDIR: tmp, FABLE_ORCH_METRICS: "0", HOME: base }, now: () => Date.now() });
+      const r = await stopMain([], io);
+      assert.equal(r.exit, 0, r.stderr);
+      assert.match(r.stdout, /LEDGER GUARD/);
+      assert.match(r.stdout, /real\\udcff\/\.workflow\/LEDGER-x\.md/);
+    } finally {
+      fs.rmSync(base, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("the parity build cleans up read-only folders", () => {
+  test("restoreModes lets rmTestTmp remove a tree with 0o555 folders (POSIX)", { skip: process.platform === "win32" || process.getuid?.() === 0 }, () => {
+    const dir = fs.realpathSync.native(mkTestTmp("pf-guard-modes-"));
+    const m = path.join(dir, "cwd", "m");
+    fs.mkdirSync(path.join(m, "inner"), { recursive: true });
+    fs.writeFileSync(path.join(m, "inner", "f"), "x");
+    fs.chmodSync(path.join(m, "inner"), 0o555);
+    fs.chmodSync(m, 0o555);
+    assert.throws(() => fs.rmSync(dir, { recursive: true }), /ENOTEMPTY|EACCES|EPERM/);
+    const leftBefore = fs.existsSync(dir);
+    restoreModes(dir);
+    rmTestTmp(dir);
+    assert.equal(fs.existsSync(dir), false);
+    assert.equal(leftBefore, true, "without the restore the read-only folders stay behind");
   });
 });
 

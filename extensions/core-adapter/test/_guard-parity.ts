@@ -66,6 +66,19 @@ function build(dir: string, files: Record<string, string>, ago: Record<string, n
   return { roots, cwd: roots.cwd };
 }
 
+/** Gives every directory below `dir` (and `dir`) u+rwx again, so a case that made one read-only (c.modes) can be removed. Links are not followed. */
+export function restoreModes(dir: string): void {
+  let st: fs.Stats;
+  try {
+    st = fs.lstatSync(dir);
+  } catch {
+    return;
+  }
+  if (!st.isDirectory()) return;
+  if (process.platform !== "win32") fs.chmodSync(dir, st.mode | 0o700);
+  for (const name of fs.readdirSync(dir)) restoreModes(path.join(dir, name));
+}
+
 function snapshot(dir: string): Map<string, string> {
   const out = new Map<string, string>();
   const walk = (d: string): void => {
@@ -117,6 +130,8 @@ export async function runLiveTimed(py: PythonInfo, script: string, main: PortMai
       }
       out.push({ flags, equal: diffs.length === 0, detail: diffs.join("; ") });
     } finally {
+      restoreModes(pyDir);
+      restoreModes(tsDir);
       rmTestTmp(pyDir);
       rmTestTmp(tsDir);
     }

@@ -4,7 +4,7 @@
 // root, env, cwd, clock, stdin); the file metadata the kit lacks comes from guardfs.ts (sandbox-checked). Temporary migration code (removed with the Python scripts).
 import * as path from "node:path";
 import type { FileRoot } from "./paritykit.ts";
-import { appendBytes, exists, isFile, makedirs, mtime, passwdHome, readable, readBytes, realpath } from "./guardfs.ts";
+import { appendBytes, exists, isFile, makedirs, mtime, passwdHome, readable, readBytes, readdir, realpath } from "./guardfs.ts";
 import { probeDir } from "./ledgercore.ts";
 import { gettempdir, isLiveLedgerName, sessionMarkerPath } from "./ledgerrules.ts";
 import { dict, isDict, pyDumps, pyJsonModel, pyStr, pyTruthy, type PyDict, type PyVal } from "./pyjson.ts";
@@ -199,7 +199,7 @@ export class Guard {
     let names: string[];
     try {
       // sorted by UTF-16 code unit order (documented difference: Python takes the listdir order), so the equal-mtime tie is the same on every platform
-      names = this.fs.readdir(workflow).slice().sort();
+      names = readdir(this.fs, workflow).slice().sort();
     } catch {
       return null;
     }
