@@ -149,6 +149,8 @@ const CASES: GuardCase[] = [
   c("cwd NUL, unbound marker", stop({ cwd: "sub\u0000x" }), { files: { [LEDGER]: OPEN, "sub/f": "", [MARKER("s1")]: "{}" } }),
   c("cwd NUL, plugin install without marker", stop({ cwd: "sub\u0000x" }), { env: { CLAUDE_PLUGIN_ROOT: "/p" }, files: { [LEDGER]: OPEN, "sub/f": "" } }),
   // `..` in a path: the kernel resolves the part before it first
+  c("marker ledger path ends in a separator", stop(), { files: { [LEDGER]: OPEN, [MARKER("s1")]: `{"ledger": "${LEDGER}/"}` } }),
+  c("marker ledger path ends in a separator and dot", stop(), { files: { [LEDGER]: OPEN, [MARKER("s1")]: `{"ledger": "${LEDGER}/."}` } }),
   c("marker ledger dotdot through an existing dir", stop(), { files: { [LEDGER]: OPEN, "sub/f": "", [MARKER("s1")]: `{"ledger": "sub/../${LEDGER}"}` } }),
   c("marker ledger dotdot through a missing dir", stop(), { files: { [LEDGER]: OPEN, [MARKER("s1")]: `{"ledger": "missing/../${LEDGER}", "o": 1}` } }),
   c("marker ledger dotdot through a link", stop(), { files: { "sub/.workflow/LEDGER-x.md": OPEN, "sub/deep/f": "", [MARKER("s1")]: '{"ledger": "lnk/../.workflow/LEDGER-x.md"}' }, links: { lnk: "sub/deep" } }),

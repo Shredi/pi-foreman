@@ -56,11 +56,12 @@ const insideRoot = (base: string, p: string): boolean => p === base || p.startsW
 /**
  * The path as the kernel must see it: the sandbox check first (the real resolution must stay inside the root, like `root.resolve`), then the RAW text as written, so the
  * kernel decides as in Python: `a/missing/../b` fails, a link target with `..`, a trailing `/` or a chain of more than 40 links fails with ENOENT, ENOTDIR or ELOOP.
- * Known gap: check and open are two steps (a link swapped between them is followed); step 05's kit closes it. Windows keeps the kit's resolved path.
+ * Known gap: check and open are two steps (a link swapped between them is followed); step 05's kit closes it.
+ * Windows: the lexical check is `root.resolve`, then the kernel gets the absolute raw text (a trailing separator or `.` part kept; `path.win32.resolve` would drop it).
  */
 function actual(root: FileRoot, p: string): string | Buffer {
-  const lexical = root.resolve(p);
-  if (path.sep !== "/") return lexical;
+  root.resolve(p);
+  if (path.sep !== "/") return path.isAbsolute(p) ? p : `${root.resolve(".")}${path.sep}${p}`;
   const raw = path.isAbsolute(p) ? p : `${root.resolve(".")}/${p}`;
   if (!insideRoot(bytesOf(root.root), posixRealpath(bytesOf(raw)))) throw new Error(`file access outside the sandbox: ${p}`);
   return toBuf(bytesOf(raw));

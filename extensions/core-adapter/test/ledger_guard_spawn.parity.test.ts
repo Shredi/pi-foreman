@@ -140,6 +140,8 @@ const CASES: GuardCase[] = [
   c("cwd NUL, no ledger in reach", agent(big(1501), { cwd: "sub\u0000x" }), { files: { "sub/f": "" } }),
   c("cwd NUL, session id empty (discovery)", agent(big(1501), { cwd: "x\u0000", session_id: "" }), { files: { [LEDGER]: OPEN } }),
   // `..` in a path: the kernel resolves the part before it first (a missing part fails, a link is followed)
+  c("marker ledger path ends in a separator", agent(big(1501)), { files: { [LEDGER]: OPEN, [MARKER("s1")]: `{"ledger": "${LEDGER}/"}` } }),
+  c("marker ledger path ends in a separator and dot", agent(big(1501)), { files: { [LEDGER]: OPEN, [MARKER("s1")]: `{"ledger": "${LEDGER}/."}` } }),
   c("marker ledger dotdot through an existing dir", agent(big(1501)), { files: { [LEDGER]: OPEN, "sub/f": "", [MARKER("s1")]: `{"ledger": "sub/../${LEDGER}"}` } }),
   c("marker ledger dotdot through a missing dir", agent(big(1501)), { files: { [LEDGER]: OPEN, [MARKER("s1")]: `{"ledger": "missing/../${LEDGER}", "o": 1}` } }),
   c("marker ledger dotdot through a link", agent(big(1501)), { files: { "sub/.workflow/LEDGER-x.md": OPEN, "sub/deep/f": "", [MARKER("s1")]: '{"ledger": "lnk/../.workflow/LEDGER-x.md"}' }, links: { lnk: "sub/deep" } }),
