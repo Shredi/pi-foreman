@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import * as path from "node:path";
 import { describe, test } from "node:test";
 import { main } from "../ledger-guard-spawn.ts";
-import { needPython } from "./_parity.ts";
+import { needPython, pyUnidataVersion } from "./_parity.ts";
 import { runGuardCase, type GuardCase } from "./_guard-parity.ts";
 
 const SCRIPT = path.resolve(import.meta.dirname, "..", "..", "..", "core", "scripts", "ledger_guard_spawn.py");
@@ -199,11 +199,21 @@ const CASES: GuardCase[] = [
   c("TaskCreate sidecar is a directory passes", { tool_name: "TaskCreate", session_id: "s1" }, { env: { LEDGER_GUARD_TASKS: "1" }, files: { "../tmp/fable-orch-tasks-s1.json/x": "" } }),
 ];
 
+// The port's digit table is CPython 3.13's (Unicode 15.1.0); an interpreter with newer unicodedata (the Windows `py -3` pick) accepts these digits.
+const UNICODE_16_CASES = new Set(["marker started is a Unicode 16 digit (float() raises)", "task sidecar count is two Unicode 16 digits (int() raises)"]);
+
 describe("ledger_guard_spawn.py parity", () => {
   for (const k of CASES) {
     test(k.name, async (t) => {
       const py = await needPython(t);
       if (!py) return;
+      if (UNICODE_16_CASES.has(k.name)) {
+        const ver = pyUnidataVersion(py);
+        if (ver !== "15.1.0") {
+          t.skip(`the interpreter's unicodedata.unidata_version is ${ver}, the digit table is Unicode 15.1.0 (CPython 3.13)`);
+          return;
+        }
+      }
       for (const r of await runGuardCase(py, SCRIPT, main, MODULE, k)) assert.equal(r.equal, true, `${r.flags.join(" ")}: ${r.detail}`);
     });
   }

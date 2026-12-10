@@ -1037,7 +1037,10 @@ describe("known parity exception: Unicode 16 digits", () => {
       const py = await needPython(t);
       if (!py) return;
       const [ver, dec] = pyOut(py, `import unicodedata;print(unicodedata.unidata_version);print(chr(0x10D41).isdecimal())`).trim().split("\n");
-      if (!ver!.startsWith("15.")) return;
+      if (ver !== "15.1.0") {
+        t.skip(`the interpreter's unicodedata.unidata_version is ${ver}, the digit table is Unicode 15.1.0 (CPython 3.13)`);
+        return;
+      }
       assert.equal(dec, "False");
       const r = spawnSync(py.executable, ["-X", "utf8", "-I", SCRIPT, "-f", "LEDGER-x.md", "note", GURUNG, "n"], { cwd: d, encoding: "utf8" });
       assert.equal(r.status, 2); // Python 15.1: not a number for argparse's item check
