@@ -1577,7 +1577,10 @@ def open_session(p, remote=None):
     say("handoff: %s" % handoff)
     say("child intercom id: %s" % child)
     if launch_model:
-        say("session model: %s" % launch_model)
+        if model:
+            say("session model: %s" % launch_model)
+        else:  # the opener's start model: the child's role map may replace it at start
+            say("start model: %s (the opener's; the role map's foreman model may replace it at start)" % launch_model)
     info = {"handoff": str(handoff), "child": child}
     if p.get("worktree"):
         info["worktree"] = p["worktree"]

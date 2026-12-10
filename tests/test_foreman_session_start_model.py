@@ -69,6 +69,20 @@ class RemoteVerbTest(StartModelBase):
         self.assertNotIn(START, launch)
         self.assertEqual(self.remote_registry()[0]["model"], "openai/gpt-9")
 
+    def test_the_model_line_names_a_start_model_and_an_explicit_model_apart(self):
+        real, said = fsn.open_session, []
+
+        def spy(p, remote=None):
+            remote["say"] = said.append
+            return real(p, remote)
+
+        with mock.patch.object(fsn, "open_session", side_effect=spy):
+            self.remote("open", self.open_params(dryRun=True, startModel=START))
+            self.remote("open", self.open_params(dryRun=True, model="openai/gpt-9"))
+        self.assertIn("start model: %s (the opener's; the role map's foreman model may replace it at start)" % START, said)
+        self.assertNotIn("session model: %s" % START, said)
+        self.assertIn("session model: openai/gpt-9", said)
+
     def test_no_model_no_start_model_is_unchanged(self):
         launch = self.launch_of(self.remote_open())
         self.assertNotIn("--model", launch)

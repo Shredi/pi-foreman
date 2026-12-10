@@ -59,7 +59,7 @@ test("session open: model is --model, else the mapping, else the own model; dry-
 
   d = deps({ model: own, config: { providers: { "claude-bridge": { ranks } } } });
   r = await runSessionCommand(d, "open demo b.md --dry-run");
-  assert.match(r.text, /^session model: claude-bridge\/claude-opus-5-5\n/);
+  assert.match(r.text, /^start model: claude-bridge\/claude-opus-5-5 \(the opener's; the role map's foreman model may replace it at start\)\n/);
 
   d = deps({ model: "claude-bridge/claude-sonnet-5-5", config });
   r = await runSessionCommand(d, "open demo b.md --model claude-bridge/claude-sonnet-5-5 --dry-run");

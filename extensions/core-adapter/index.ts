@@ -80,7 +80,7 @@ import type { McpChildOpts } from "./mcpchild.ts";
 import { mcpHintLine, namedCeilingServers, PER_ENTRY_BINDINGS, planMcpLaunch, unknownServerLine, unknownServers, wholeOnlyServers, wholeServerLine, workflowBindingBlock } from "./mcplaunch.ts";
 import { allowedMcpNamed, directMaxTools, directProviders, namedEntries, roleMcpEntries } from "./mcpscope.ts";
 import { availableSkillNames, childSkillRefs, roleSkillNames } from "./skilldirs.ts";
-import { launchSkillKeys, skillHintLine, unloadableSkillsNamed } from "./skillhint.ts";
+import { launchSkillKeys, roleSkillsDropped, skillAdviceLine, skillDropLine, unloadableSkillsNamed } from "./skillhint.ts";
 import { compareRunEnd, launchRunCwds, noticeText, readonlyRoles, spawnGit, takeStartEntry, traceLines } from "./readonlystate.ts";
 import type { GitRunner, StartEntry } from "./readonlystate.ts";
 import { RUN_END_EVENTS, SUPERVISOR_TOOL, SupervisorWindow, roleToolsFrom } from "./supervisor.ts";
@@ -5254,10 +5254,18 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         if (mcpPlan.entries.length > 0) {
           const available = await availableSkillNames(s.cwd);
           for (const e of mcpPlan.entries) {
-            const named = unloadableSkillsNamed(subagentTaskText(e.entry), available, roleSkillNames(get(s.config.config, "roles"), e.role), launchSkillKeys(e.entry));
+            const roleSkills = roleSkillNames(get(s.config.config, "roles"), e.role);
+            const launchKey = launchSkillKeys(e.entry);
+            const named = unloadableSkillsNamed(subagentTaskText(e.entry), available, roleSkills, launchKey);
             if (named.length > 0) {
               s.trace?.emit({ event: "skill_launch_hint", role: e.role, reason: named.join(",") });
-              mcpNotes.push(skillHintLine(e.role, named));
+              mcpNotes.push(skillAdviceLine(e.role, named, roleSkills, launchKey));
+            }
+            // a launch key replaces the role's list: a role skill the key leaves out is named, so the owner can add it back
+            const dropped = roleSkillsDropped(e.entry, roleSkills);
+            if (dropped.length > 0) {
+              s.trace?.emit({ event: "skill_drop_hint", role: e.role, reason: dropped.join(",") });
+              mcpNotes.push(skillDropLine(e.role, dropped));
             }
           }
         }
