@@ -44,7 +44,7 @@ test("a child run starts detached and waits 200 s in the same call; a not-done r
   const log = path.join(r.dir, "x.log");
   fs.writeFileSync(path.join(r.dir, "plan.json"), JSON.stringify({ run: { out: START("run-1", log) }, wait: { out: "foreman_test_run: run run-1 queued, position 1 of 2\n", exit: 3 } }));
   const res = await execTestRun(call({ command: ["npm", "test"], lane: "targeted" }), r.exec());
-  assert.deepEqual(r.calls(), [["--detach", "--targeted", "--", "npm", "test"], ["--wait", "run-1", "--max", "200"]]);
+  assert.deepEqual(r.calls(), [["--detach", "--targeted", "--session-paths", "--", "npm", "test"], ["--wait", "run-1", "--max", "200"]]);
   assert.equal(res.exit, 3);
   assert.equal(res.id, "run-1");
   const l = res.text.split("\n");

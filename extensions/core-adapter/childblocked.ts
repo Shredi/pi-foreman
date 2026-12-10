@@ -303,17 +303,17 @@ export class ChildBlocked {
     }
   }
 
-  /** True when the child's live state file (fresh heartbeat) shows work now: a run without `endedAt`, a bg task, or a state other than idle. Not readable or stale: false. */
+  /** True when the child's live state file (fresh heartbeat) shows work now: a run without `endedAt`, a bg task, or the presence `working`. Not readable or stale: false. */
   private workingNow(e: SessionEntry): boolean {
     if (typeof e.machine === "string" || typeof e.handoff !== "string" || !e.handoff) return false;
     const id = readLive(e.handoff)?.piSessionId;
     if (!id || !SAFE_ID.test(id)) return false;
     try {
-      const f = JSON.parse(fs.readFileSync(path.join(liveDir(this.d.agentDir), `${id}.json`), "utf8")) as { runs?: unknown; tasks?: unknown; heartbeatAt?: unknown; state?: unknown };
+      const f = JSON.parse(fs.readFileSync(path.join(liveDir(this.d.agentDir), `${id}.json`), "utf8")) as { runs?: unknown; tasks?: unknown; heartbeatAt?: unknown; presence?: unknown };
       const beat = typeof f.heartbeatAt === "string" ? Date.parse(f.heartbeatAt) : NaN;
       if (!Number.isFinite(beat) || (this.d.now ?? Date.now)() - beat > STALE_LIVE_MS) return false;
       const busy = (Array.isArray(f.runs) && f.runs.some((r) => !r || typeof r !== "object" || (r as { endedAt?: unknown }).endedAt === null)) || (Array.isArray(f.tasks) && f.tasks.length > 0);
-      return busy || (typeof f.state === "string" && f.state !== "idle");
+      return busy || f.presence === "working";
     } catch {
       return false;
     }

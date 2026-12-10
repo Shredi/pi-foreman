@@ -41,9 +41,9 @@ test("a child that works at reminder time gets no reminder and its record goes",
   r.carry.note("fm-job-1", "job", r.at());
   r.live({ state: "idle", lastEventAt: new Date(r.at() + 5_000).toISOString() });
   r.advance(9 * MIN);
-  r.live({ state: "working", lastEventAt: new Date(r.at()).toISOString() });
+  r.live({ state: "working", presence: "working", lastEventAt: new Date(r.at()).toISOString() });
   r.advance(MIN);
-  r.live({ state: "working", lastEventAt: new Date(r.at()).toISOString() });
+  r.live({ state: "working", presence: "working", lastEventAt: new Date(r.at()).toISOString() });
   r.cb.tick();
   assert.equal(r.sent.length, 0);
   assert.equal(r.carry.records.size, 0);
@@ -79,7 +79,7 @@ test("a stale live file (no heartbeat for minutes) does not hide the reminder", 
   const r = rig();
   t.after(r.cleanup);
   r.carry.note("fm-job-1", "job", r.at());
-  r.live({ state: "working" });
+  r.live({ state: "working", presence: "waiting-external" });
   r.advance(10 * MIN);
   r.cb.tick();
   assert.equal(r.sent.length, 1);
@@ -151,7 +151,7 @@ async function arig() {
 test("adapter: a later non-question message of the child drops its open question", async () => {
   const x = await arig();
   await x.inbound("Question: which?");
-  await x.inbound("Update: went on with option A");
+  await x.inbound("Update from job: went on with option A");
   x.tick(12);
   assert.equal(x.reminders().length, 0);
 });
@@ -159,7 +159,7 @@ test("adapter: a later non-question message of the child drops its open question
 test("adapter: a question after the update is a new record and is reminded", async () => {
   const x = await arig();
   await x.inbound("Question: first?");
-  await x.inbound("Update: went on");
+  await x.inbound("Update from job: went on");
   await x.inbound("Question: second?");
   x.tick(11);
   assert.equal(x.reminders().length, 1);
@@ -172,4 +172,34 @@ test("adapter: the same answered question delivered again makes no record", asyn
   await x.inbound("Question: which?", "same-id-1");
   x.tick(12);
   assert.equal(x.reminders().length, 0);
+});
+
+test("a child with a PR watch (state working, presence waiting-external) and no answer is reminded; presence working is not", (t) => {
+  const r = rig();
+  t.after(r.cleanup);
+  r.carry.note("fm-job-1", "job", r.at());
+  r.advance(10 * MIN);
+  r.live({ state: "working", presence: "waiting-external", runs: [], tasks: [] });
+  r.cb.tick();
+  assert.equal(r.sent.length, 1);
+  const w = rig();
+  t.after(w.cleanup);
+  w.carry.note("fm-job-1", "job", w.at());
+  w.advance(10 * MIN);
+  w.live({ state: "working", presence: "working", runs: [], tasks: [] });
+  w.cb.tick();
+  assert.equal(w.sent.length, 0);
+});
+
+test("adapter: an automatic PR notice from the child keeps its open question; Update from drops it", async () => {
+  const x = await arig();
+  await x.inbound("Question: which?");
+  await x.inbound("pi-foreman-pr: PR #7 merged");
+  x.tick(11);
+  assert.equal(x.reminders().length, 1, "the notice kept the record");
+  const y = await arig();
+  await y.inbound("Question: again?");
+  await y.inbound("Update from job: went on");
+  y.tick(12);
+  assert.equal(y.reminders().length, 0);
 });

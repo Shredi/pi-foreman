@@ -1,4 +1,5 @@
 // scripts/test_tmp_root.mjs: the per-run temp root and the start sweep. Every test uses its own bases; the real temp dir is never swept.
+import "./_sandbox-home.mjs";
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";

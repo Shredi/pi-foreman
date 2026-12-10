@@ -61,6 +61,9 @@ export function firstLineOf(details: unknown): string {
 /** A question: the first line starts with the word `Question`. A `Plan from` line is not one. */
 export const isQuestion = (details: unknown): boolean => /^Question\b/.test(firstLineOf(details));
 
+/** A report of the child in a format the harness defines: the first line starts with `Update from`, `Result from` or `Plan from`. An automatic notice (a PR notice) is none. */
+export const isReport = (details: unknown): boolean => /^(?:Update|Result|Plan) from\b/.test(firstLineOf(details));
+
 export interface QuestionRecord {
   child: string;
   label: string;

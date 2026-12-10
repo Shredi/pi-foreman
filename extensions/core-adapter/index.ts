@@ -232,7 +232,7 @@ import { RemoteWatcher } from "./remotewatch.ts";
 import { CHILD_BLOCKED_TYPE, ChildBlocked, noticeSeconds, openChildren } from "./childblocked.ts";
 import { REMOTE_NOTICE_TYPE, RemoteNoticeBatch } from "./remotenotice.ts";
 import { RECEIPT_ENTRY, RECEIPT_STATUS_KEY, REMOTE_RECEIPT_TYPE, ReceiptWatch } from "./remotereceipt.ts";
-import { IntercomCarry, addresses, deliveredSendTo, isQuestion, messageIdOf, parentIdsOf, senderOf } from "./intercomcarry.ts";
+import { IntercomCarry, addresses, deliveredSendTo, isQuestion, isReport, messageIdOf, parentIdsOf, senderOf } from "./intercomcarry.ts";
 import { LAUNCH_TASK_ENTRY, ledgerJudgeText, ledgerTaskText, readBrief, restoreLaunchTask } from "./judgecontext.ts";
 import { captureIdentity, IDENTITY_ENTRY, latestIdentity, restoreIdentity, writeLive } from "./identity.ts";
 import type { IdentityRestore } from "./identity.ts";
@@ -6333,9 +6333,9 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     s.carry.seen(details);
     const from = senderOf(details);
     if (!from) return;
-    // a later message that is no question (an update or a result): the child went on, so its open question needs no reminder
+    // a later report of the child (`Update from`, `Result from`, `Plan from`): the child went on, so its open question needs no reminder; an automatic notice leaves the record
     if (!isQuestion(details)) {
-      s.carry.clear(from.id);
+      if (isReport(details)) s.carry.clear(from.id);
       return;
     }
     if ((details as { message?: { crossMachine?: unknown } }).message?.crossMachine) return;
