@@ -6,10 +6,12 @@
 // exit code, stdout and stderr are ledger.py's. On Windows a scanner can hold the file ledger.py just renamed
 // (os.replace: access denied), so a run is repeated on that marker, bounded, like the shim loop in bin/ledger.
 import { spawnSync } from "node:child_process";
+import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { pythonArgvFor, processAgentDir } from "../extensions/core-adapter/parityflag.mjs";
 
+const BOARD_KEYS = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "extensions", "core-adapter", "board-keys.txt");
 const RETRY_DELAYS_MS = [10, 20, 40, 80, 160, 200, 200, 200, 200];
 const RETRY_MARKER = /\[WinError 5\]|\[WinError 32\]|PermissionError/;
 
@@ -62,7 +64,46 @@ function unlocked(plan, why) {
   return runLedger(plan.run);
 }
 
-function main() {
+/** The switch board (board.ts): a `ledger` entry runs its TypeScript main instead of ledger.py. Asked only when board-keys.txt lists `ledger`, so an empty board costs a file read. true: handled (the exit code is in `code`). */
+async function viaBoard(argv) {
+  let keys = "";
+  try {
+    keys = fs.readFileSync((process.env.NODE_TEST_CONTEXT || process.env.PI_FOREMAN_TEST === "1") && process.env.PI_FOREMAN_BOARD_KEYS ? process.env.PI_FOREMAN_BOARD_KEYS : BOARD_KEYS, "utf8");
+  } catch {
+    return null;
+  }
+  if (!keys.split(/\r?\n/).some((l) => l.trim() === "ledger")) return null;
+  const sep = argv.indexOf("--");
+  if (sep < 2) return null;
+  const b = await import("../extensions/core-adapter/board.ts");
+  let ran;
+  try {
+    ran = await b.runBoardMain("ledger", argv.slice(sep + 1), process.env, () => {
+      try {
+        return process.stdin.isTTY ? "" : fs.readFileSync(0, "utf8");
+      } catch {
+        return "";
+      }
+    });
+  } catch (err) {
+    process.stderr.write(`ledger: ${err instanceof Error ? err.message : String(err)}\n`);
+    return 1;
+  }
+  if (!ran) return null;
+  const out = ran.out;
+  const problem = b.boardExitProblem("ledger", out);
+  if (problem) {
+    process.stderr.write(`ledger: ${problem}\n`);
+    return 1;
+  }
+  if (out.stdout) process.stdout.write(out.stdout);
+  if (out.stderr) process.stderr.write(out.stderr);
+  return out.exit;
+}
+
+async function main() {
+  const handled = await viaBoard(process.argv.slice(2));
+  if (handled !== null) return handled;
   let lockMod = null;
   return import("../extensions/core-adapter/ledgerlockfs.ts").then(
     (m) => (lockMod = m),

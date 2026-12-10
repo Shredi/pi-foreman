@@ -111,6 +111,17 @@ switch ($sub) {
     default { if ("$sub" -eq 'backlog') { [Console]::Error.WriteLine('foreman backlog is retired: use foreman reports (list|show|set|expire|migrate)'); exit 2 }; [Console]::Error.WriteLine('usage: foreman setup|update-check|retro|sync|session|radar|config|bench|findings|close|worktree|machine|dialogs|prs|parity|watch|pages|share|rounds|doctor|reports|pane-resume|features|knowledge|test-run [args]'); exit 2 }
 }
 $script = Join-Path $PSScriptRoot "..\scripts\$name"
+# switch board (extensions/core-adapter/board.ts; temporary, ts move): only a key listed in board-keys.txt (empty now) starts Node; exit 97 (no entry, PI_FOREMAN_LEGACY_PYTHON, or "not ported") continues with the unchanged Python route
+$bkFile = Join-Path $PSScriptRoot '..\extensions\core-adapter\board-keys.txt'
+if ((Test-Path -LiteralPath $bkFile -PathType Leaf) -and (@(Get-Content -LiteralPath $bkFile) -contains [IO.Path]::GetFileNameWithoutExtension($name))) {
+    if (Get-Command node -CommandType Application -ErrorAction SilentlyContinue) {
+        & node -e "const [a,b]=process.versions.node.split('.').map(Number);process.exit(a>22||(a===22&&b>=6)?0:1)" 2>$null
+        if ($LASTEXITCODE -eq 0) {
+            & node --no-warnings --experimental-strip-types (Join-Path $PSScriptRoot 'board-run.mjs') ([IO.Path]::GetFileNameWithoutExtension($name)) '--' @rest
+            if ($LASTEXITCODE -ne 97) { exit $LASTEXITCODE }
+        }
+    }
+}
 $py = $env:PI_FOREMAN_PYTHON
 $pre = @()
 if (-not $py) {

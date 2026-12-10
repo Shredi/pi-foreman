@@ -3,3 +3,4 @@ banner.svg -text
 bench/review-samples/** -text
 tests/installer/screens/*.snap.txt -text
 extensions/core-adapter/test/python-files.txt -text
+extensions/core-adapter/board-keys.txt eol=lf

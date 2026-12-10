@@ -2,7 +2,7 @@
 import * as path from "node:path";
 import { asciiJson } from "./payload.ts";
 import type { Spawner } from "./spawn.ts";
-import { pythonArgv } from "./python.ts";
+import { spawnScript } from "./board.ts";
 import type { GuardName } from "./toolmap.ts";
 
 export const GUARD_TIMEOUT_MS = 5_000;
@@ -31,11 +31,13 @@ export async function runGuard(input: RunGuardInput): Promise<GuardRun> {
   if (!input.python) return { status: "failed", failure: "no-python", detail: "no Python >= 3.13 found" };
   const script = path.join(input.coreDir, "scripts", `${input.guard}.py`);
   // -E: ignore PYTHONPATH & co. (a stray json.py must not shadow the stdlib); -s: no user site.
-  const r = await input.spawner(input.python, pythonArgv(script, input.args ?? [], { agentDir: input.agentDir }), {
-    input: asciiJson(input.payload),
-    env: input.env,
-    cwd: input.cwd,
-    timeoutMs: input.timeoutMs ?? GUARD_TIMEOUT_MS,
+  const r = await spawnScript({
+    spawner: input.spawner,
+    python: input.python,
+    script,
+    args: input.args ?? [],
+    agentDir: input.agentDir,
+    options: { input: asciiJson(input.payload), env: input.env, cwd: input.cwd, timeoutMs: input.timeoutMs ?? GUARD_TIMEOUT_MS },
   });
   if (r.error) return { status: "failed", failure: "spawn", detail: r.error.message };
   if (r.timedOut) return { status: "failed", failure: "timeout", detail: `no answer within ${(input.timeoutMs ?? GUARD_TIMEOUT_MS) / 1000} s` };

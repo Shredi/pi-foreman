@@ -2,6 +2,7 @@
 // fallback to the L1 defaults file when the CLI cannot run.
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { spawnScript } from "./board.ts";
 import { pythonArgv } from "./python.ts";
 import type { Spawner } from "./spawn.ts";
 
@@ -84,12 +85,19 @@ export interface LoadInput {
   env?: Record<string, string>;
 }
 
-export function configCliArgs(input: LoadInput): string[] {
-  const args = pythonArgv(path.join(input.pkgRoot, "scripts", "foreman_config.py"), ["merged", "--json"], { agentDir: input.agentDir });
+const configScript = (pkgRoot: string): string => path.join(pkgRoot, "scripts", "foreman_config.py");
+
+/** The arguments of `foreman_config.py merged` after the script. */
+function mergedScriptArgs(input: LoadInput): string[] {
+  const args = ["merged", "--json"];
   if (input.provider) args.push("--provider", input.provider);
   args.push("--agent-dir", input.agentDir, "--project-dir", input.projectDir);
   if (input.trusted) args.push("--trusted-project");
   return args;
+}
+
+export function configCliArgs(input: LoadInput): string[] {
+  return pythonArgv(configScript(input.pkgRoot), mergedScriptArgs(input), { agentDir: input.agentDir });
 }
 
 /** The L1 defaults with presence forced off: a failed config CLI must not turn the away-mode deny on by itself. */
@@ -109,7 +117,7 @@ function fallback(pkgRoot: string, why: string): MergedConfig {
 
 export async function loadMergedConfig(input: LoadInput): Promise<MergedConfig> {
   if (!input.python) return fallback(input.pkgRoot, "no Python ≥ 3.13");
-  const r = await input.spawner(input.python, configCliArgs(input), { timeoutMs: CONFIG_TIMEOUT_MS, env: input.env, cwd: input.projectDir });
+  const r = await spawnScript({ spawner: input.spawner, python: input.python, script: configScript(input.pkgRoot), args: mergedScriptArgs(input), agentDir: input.agentDir, options: { timeoutMs: CONFIG_TIMEOUT_MS, env: input.env, cwd: input.projectDir } });
   if (r.error) return fallback(input.pkgRoot, r.error.message);
   if (r.timedOut) return fallback(input.pkgRoot, "timed out");
   let data: Json;
@@ -135,9 +143,9 @@ export async function loadMergedConfig(input: LoadInput): Promise<MergedConfig> 
 /** `generate-subagents --json` -> `{subagents: {...}}`, or null. */
 export async function generateSubagents(input: { python: string | null; pkgRoot: string; agentDir: string; projectDir: string; trusted: boolean; spawner: Spawner; env?: Record<string, string> }): Promise<Json | null> {
   if (!input.python) return null;
-  const args = pythonArgv(path.join(input.pkgRoot, "scripts", "foreman_config.py"), ["generate-subagents", "--json", "--agent-dir", input.agentDir, "--project-dir", input.projectDir], { agentDir: input.agentDir });
+  const args = ["generate-subagents", "--json", "--agent-dir", input.agentDir, "--project-dir", input.projectDir];
   if (input.trusted) args.push("--trusted-project");
-  const r = await input.spawner(input.python, args, { timeoutMs: CONFIG_TIMEOUT_MS, env: input.env, cwd: input.projectDir });
+  const r = await spawnScript({ spawner: input.spawner, python: input.python, script: configScript(input.pkgRoot), args, agentDir: input.agentDir, options: { timeoutMs: CONFIG_TIMEOUT_MS, env: input.env, cwd: input.projectDir } });
   if (r.error || r.timedOut || r.code !== 0) return null;
   try {
     const data = JSON.parse(r.stdout) as Json;
