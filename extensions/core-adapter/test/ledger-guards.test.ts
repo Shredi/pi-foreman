@@ -186,7 +186,7 @@ describe("guardfs append helpers", () => {
     const pm = await import("node:path");
     const { createFileRoot } = await import("./_parity.ts");
     const { openAppendPlus, appendBytes } = await import("../guardfs.ts");
-    const dir = fsm.realpathSync(fsm.mkdtempSync(pm.join(osm.tmpdir(), "pf-gfs-")));
+    const dir = fsm.realpathSync.native(fsm.mkdtempSync(pm.join(osm.tmpdir(), "pf-gfs-"))); // native: expands the Windows 8.3 short temp name (RUNNER~1) like the kit does
     try {
       const root = createFileRoot(dir, { cwd: dir });
       openAppendPlus(root, pm.join(dir, "a.json"));
@@ -207,7 +207,7 @@ describe("guardfs trailing separator and dot parts", () => {
   test("f/, f/., f//, lf/ and d/ answer as Python's os.path does (a file with a trailing part is not a file; a directory is)", async () => {
     const { createFileRoot } = await import("./_parity.ts");
     const g = await import("../guardfs.ts");
-    const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pf-gfs-sep-")));
+    const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "pf-gfs-sep-"))); // native: expands the Windows 8.3 short temp name
     try {
       fs.writeFileSync(path.join(dir, "f"), "x");
       fs.symlinkSync("f", path.join(dir, "lf"));
@@ -378,5 +378,19 @@ describe("the io clock and the passwd home", () => {
     assert.equal(mk({}).expanduser("~/x"), `${pw}/x`);
     assert.equal(mk({}).expanduser("~"), pw || "/");
     assert.equal(mk({}).expanduser("~other/x"), "~other/x");
+  });
+});
+
+describe("guardfs realpath with an embedded NUL", () => {
+  test("throws on every platform (Python raises ValueError; on Windows too)", async () => {
+    const { createFileRoot } = await import("./_parity.ts");
+    const g = await import("../guardfs.ts");
+    const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "pf-gfs-nul-")));
+    try {
+      const root = createFileRoot(dir, { cwd: dir });
+      assert.throws(() => g.realpath(root, "sub\u0000x"), /embedded null/);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

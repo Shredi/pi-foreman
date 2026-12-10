@@ -151,7 +151,11 @@ export function passwdHome(): string | null {
 // switch to FileRoot.realpath after step 05 merges
 export function realpath(root: FileRoot, p: string): string {
   const abs = root.resolve(p);
-  if (path.sep !== "/") return realpathOfExisting(abs);
+  if (path.sep !== "/") {
+    // Python's ntpath.realpath raises ValueError for an embedded NUL (the CI parity run on Windows shows the guard then passes); the POSIX walk below raises the same
+    if (p.includes("\0")) throw new Error("ValueError: embedded null byte");
+    return realpathOfExisting(abs);
+  }
   actual(root, p);
   return textOfBytes(toBuf(posixRealpath(bytesOf(path.isAbsolute(p) ? p : `${root.resolve(".")}/${p}`))));
 }

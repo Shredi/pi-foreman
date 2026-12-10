@@ -129,7 +129,8 @@ export class Guard {
       const harness = this.envStrip("FABLE_ORCH_HARNESS");
       if (harness) map.set("harness", harness);
       const file = this.join(d, "metrics.jsonl");
-      const line = Buffer.from(`${pyDumps(map)}\n`, "utf8");
+      // Python's text-mode "a" writes os.linesep: CRLF on a Windows host (the real OS, not the simulated `platform`)
+      const line = Buffer.from(`${pyDumps(map)}${process.platform === "win32" ? "\r\n" : "\n"}`, "utf8");
       appendBytes(this.fs, file, line);
     } catch {
       // best effort
