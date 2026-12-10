@@ -350,3 +350,97 @@ describe("FileRoot: a dangling symlink that points out of the root is refused by
       assert.equal(fs.existsSync(path.join(f.root, "f.txt")), true);
     }));
 });
+
+describe("FileRoot: a dangling link is followed like the OS does (real directory of the link, .. from the real path so far)", () => {
+  /** top/g/root with p/q/r and b inside; `top` is outside the root. */
+  const world = async (t: TestContext, body: (w: { top: string; root: string; mk: () => FileRoot }) => void | Promise<void>): Promise<void> => {
+    const top = fs.realpathSync.native(mkTestTmp("pf-dangle-"));
+    try {
+      const root = path.join(top, "g", "root");
+      fs.mkdirSync(path.join(root, "p", "q", "r"), { recursive: true });
+      fs.mkdirSync(path.join(root, "b"));
+      try {
+        fs.symlinkSync(root, path.join(top, "probe-link"), "dir");
+      } catch {
+        t.skip("no symlink right");
+        return;
+      }
+      await body({ top, root, mk: () => createFileRoot(root, { cwd: root }) });
+    } finally {
+      rmTestTmp(top);
+    }
+  };
+  const refused = (fx: FileRoot, p: string): void => {
+    assert.throws(() => fx.writeFile(p, "pwned"), /outside the sandbox/);
+    assert.throws(() => fx.mkdir(p), /outside the sandbox/);
+    assert.throws(() => fx.utime(p), /outside the sandbox/);
+  };
+
+  test("root/p/s -> root, root/p/dl -> s/../../x.txt: refused, nothing created outside", (t) =>
+    world(t, ({ top, root, mk }) => {
+      fs.symlinkSync(root, path.join(root, "p", "s"), "dir");
+      fs.symlinkSync("s/../../x.txt", path.join(root, "p", "dl"));
+      refused(mk(), "p/dl");
+      assert.equal(fs.existsSync(path.join(top, "x.txt")), false);
+    }));
+
+  test("root/p/q/r/a -> root/b, root/b/dl -> ../../../escaped.txt: refused through a/dl and b/dl", (t) =>
+    world(t, ({ top, root, mk }) => {
+      fs.symlinkSync(path.join(root, "b"), path.join(root, "p", "q", "r", "a"), "dir");
+      fs.symlinkSync("../../../escaped.txt", path.join(root, "b", "dl"));
+      refused(mk(), "p/q/r/a/dl");
+      refused(mk(), "b/dl");
+      assert.equal(fs.existsSync(path.join(top, "escaped.txt")), false);
+    }));
+
+  test("a chain of two dangling links ending outside is refused", (t) =>
+    world(t, ({ top, root, mk }) => {
+      fs.symlinkSync("l2", path.join(root, "l1"));
+      fs.symlinkSync("../../out.txt", path.join(root, "l2"));
+      refused(mk(), "l1");
+      assert.equal(fs.existsSync(path.join(top, "out.txt")), false);
+    }));
+
+  test("a chain of two dangling links staying inside is allowed and lands on the real target", (t) =>
+    world(t, ({ root, mk }) => {
+      fs.symlinkSync("l2", path.join(root, "l1"));
+      fs.symlinkSync("b/new.txt", path.join(root, "l2"));
+      mk().writeFile("l1", "ok");
+      assert.equal(fs.readFileSync(path.join(root, "b", "new.txt"), "utf8"), "ok");
+    }));
+
+  test("a dangling link with an absolute target inside the root is allowed, outside refused", (t) =>
+    world(t, ({ top, root, mk }) => {
+      fs.symlinkSync(path.join(root, "b", "abs.txt"), path.join(root, "in"));
+      fs.symlinkSync(path.join(top, "abs-out.txt"), path.join(root, "outabs"));
+      mk().writeFile("in", "ok");
+      assert.equal(fs.readFileSync(path.join(root, "b", "abs.txt"), "utf8"), "ok");
+      refused(mk(), "outabs");
+      assert.equal(fs.existsSync(path.join(top, "abs-out.txt")), false);
+    }));
+
+  test("a loop creates nothing: the call fails", (t) =>
+    world(t, ({ root, mk }) => {
+      fs.symlinkSync("l2", path.join(root, "l1"));
+      fs.symlinkSync("l1", path.join(root, "l2"));
+      assert.throws(() => mk().writeFile("l1", "x"));
+      fs.symlinkSync("loop/../../z.txt", path.join(root, "loop"));
+      assert.throws(() => mk().writeFile("loop", "x"));
+    }));
+
+  test("the same answers as CPython's os.path.realpath on dangling-link tables", { skip: !POSIX && "posix algorithm" }, async (t) =>
+    world(t, async ({ root, mk }) => {
+      const py = await needPython(t);
+      if (!py) return;
+      fs.symlinkSync(root, path.join(root, "p", "s"), "dir");
+      fs.symlinkSync("s/b/../b/x.txt", path.join(root, "p", "dl"));
+      fs.symlinkSync(path.join(root, "b"), path.join(root, "p", "q", "r", "a"), "dir");
+      fs.symlinkSync("../p/q/new.txt", path.join(root, "b", "dl2"));
+      fs.symlinkSync("l2", path.join(root, "l1"));
+      fs.symlinkSync("b/y.txt", path.join(root, "l2"));
+      const inputs = ["p/dl", "p/q/r/a/dl2", "b/dl2", "l1", "p/s/b/dl2"];
+      const r = spawnSync(py.executable, ["-I", "-c", "import os,sys,json\nprint(json.dumps([os.path.realpath(x) for x in json.loads(sys.stdin.read())]))"], { input: JSON.stringify(inputs), cwd: root, encoding: "utf8" });
+      assert.equal(r.status, 0, r.stderr);
+      assert.deepEqual(inputs.map((x) => mk().realpath(x)), JSON.parse(r.stdout));
+    }));
+});

@@ -105,12 +105,24 @@ function inside(root: string, p: string): boolean {
   return rel === "" || (rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
 }
 
+class LinkLoop extends Error {}
+
 /**
- * The real path of `p` for the sandbox check: the longest existing prefix resolved by the OS, the rest appended. A symlink that cannot be resolved (dangling: its target
- * does not exist) is followed by hand, since a write through it creates the target; without that, a dangling link pointing out of the root looked like an in-root name
- * (Windows `realpath.native` throws on it, and then the parent directory was all that was checked). A link loop is kept as it is (the OS call will fail on it).
+ * The real path of the absolute `p` for the sandbox check: the longest existing prefix resolved by the OS, the rest appended. A symlink that cannot be resolved
+ * (dangling: its target does not exist) is followed by hand like the OS does, since a write through it creates the target: the target is walked component by
+ * component from the link's REAL directory, each component that is a link is followed, and a `..` goes up from the real path so far (never folded lexically).
+ * An unreadable link throws the sandbox error (fail closed). More than 40 hops (a loop) leaves `p` as it is: the OS fails every call through a loop with ELOOP (nothing is created), and the Python oracle keeps a loop as it is.
  */
-function realpathOfExisting(p: string, depth = 0): string {
+function realpathOfExisting(p: string, hops = { n: 0 }): string {
+  try {
+    return walkRealpath(p, hops);
+  } catch (e) {
+    if (e instanceof LinkLoop) return p;
+    throw e;
+  }
+}
+
+function walkRealpath(p: string, hops: { n: number }): string {
   let cur = p;
   const tail: string[] = [];
   for (;;) {
@@ -118,14 +130,28 @@ function realpathOfExisting(p: string, depth = 0): string {
       return path.join(fs.realpathSync.native(cur), ...tail.reverse());
     } catch {
       let link: string | undefined;
+      let isLink = false;
       try {
-        if (fs.lstatSync(cur).isSymbolicLink()) link = fs.readlinkSync(cur);
+        isLink = fs.lstatSync(cur).isSymbolicLink();
       } catch {
-        // not a link, or not readable: go up
+        // not there (or not readable): go up
+      }
+      if (isLink) {
+        try {
+          link = fs.readlinkSync(cur);
+        } catch {
+          throw new Error(`file access outside the sandbox: link cannot be read: ${cur}`);
+        }
       }
       if (link !== undefined) {
-        if (depth >= 40) return p;
-        return realpathOfExisting(path.join(path.resolve(path.dirname(cur), link), ...tail.reverse()), depth + 1);
+        if (++hops.n > 40) throw new LinkLoop();
+        const root = path.isAbsolute(link) ? path.parse(link).root : "";
+        let acc = root || walkRealpath(path.dirname(cur), hops);
+        for (const comp of link.slice(root.length).split(/[\\/]/)) {
+          if (comp === "" || comp === ".") continue;
+          acc = comp === ".." ? path.dirname(acc) : walkRealpath(path.join(acc, comp), hops);
+        }
+        return path.join(acc, ...tail.reverse());
       }
       const parent = path.dirname(cur);
       if (parent === cur) return p;
