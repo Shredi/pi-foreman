@@ -4,7 +4,7 @@
 // root counts as missing; a path with a NUL character as Python treats it). Pure functions over `io.fs`. Temporary migration code.
 //
 // Exports (step 10 imports them with the core module): typeName, isDict, isList, isInt, isNum, orDict, get, orGet, items, pyList, pyJoin, clone, uncaughtOS,
-// P (pathlib join), pname, pparent, pparents, isFileP, isDirP, lexistsP, realpathP, cmpCodePoints.
+// P (pathlib join), pname, pparent, pparents, isFileP, isDirP, realpathP, cmpCodePoints.
 import * as path from "node:path";
 import { PyUncaught, PyOSError, PyUnicodeDecodeError, pyRepr } from "./pytext.ts";
 import { ValueError, type PyDict, type PyValue } from "./pyjson.ts";
@@ -187,17 +187,6 @@ export function isDirP(fs: CompatRoot, p: string): boolean {
   }
 }
 
-/** `os.path.lexists(p)`, same rules. */
-export function lexistsP(fs: CompatRoot, p: string): boolean {
-  if (p.includes("\0")) return false;
-  try {
-    return lexists(fs, p);
-  } catch (e) {
-    if (sandbox(e)) return false;
-    throw e;
-  }
-}
-
 /**
  * `os.path.realpath(p)`: a NUL character is the ValueError of CPython's lstat; a path outside the file root is kept as written, made absolute and normalised
  * (nothing outside the root can be a link here). `abspath` is the caller's lexical absolute form.
@@ -218,7 +207,7 @@ export function inFileRoot(fs: CompatRoot, abs: string): boolean {
   const m = win ? path.win32 : path.posix;
   const fold = (x: string): string => (win ? x.toLowerCase() : x);
   const rel = m.relative(fold(m.resolve(fs.root)), fold(m.resolve(abs)));
-  return rel === "" || (!rel.startsWith("..") && !m.isAbsolute(rel));
+  return rel === "" || (rel !== ".." && !rel.startsWith(".." + m.sep) && !m.isAbsolute(rel));
 }
 
 /**
@@ -236,7 +225,7 @@ export function realpathStrictP(fs: CompatRoot, p: string, abspath: (p: string) 
   }
 }
 
-/** `lexistsP` that answers null (a refusal) instead of false for a path inside the file root that the root refuses. */
+/** `os.path.lexists` that answers null (a refusal) instead of false for a path inside the file root that the root refuses. */
 export function lexistsStrictP(fs: CompatRoot, p: string): boolean | null {
   if (p.includes("\0")) return false;
   try {

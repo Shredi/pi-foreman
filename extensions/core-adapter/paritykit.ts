@@ -4,6 +4,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { fileURLToPath } from "node:url";
 import type { SpawnOptions, SpawnResult, Spawner } from "./spawn.ts";
 
 // ---------------------------------------------------------------------------------------------------------------------------------
@@ -65,6 +66,13 @@ export interface PortIo {
   cwd: string;
   /** Node's built-in fetch behind the seam (Ruling 3). */
   fetch: typeof fetch;
+  /**
+   * The package root (the directory with `config/`, `scripts/`, ...) as `fs` can read it, for a port that reads the package's own files. Optional: when
+   * unset the port uses the real package root, which is right where `fs` is rooted at the file-system root (the live runner, `boardIo`). The shadow and
+   * replay runner (`runPortOnRecord`) sets it to where a recording of the package root lands in the sandbox, by the same mapping as a recorded read
+   * (`Sandbox.mapPath`): under the sandbox home, the repo top, or `other/`, whichever the record's roots make of it.
+   */
+  packageRoot?: string;
 }
 
 export interface PortOutput {
@@ -1133,6 +1141,9 @@ export interface RunOptions {
   run?: (main: PortMain, argv: string[], io: PortIo) => Promise<PortOutput>;
 }
 
+/** The package root of this checkout (paritykit.ts is in `extensions/core-adapter/`): the path a recording's reads of the package files carry. */
+const KIT_PACKAGE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
+
 /** Run `main` on a record: file access in the sandbox, child calls answered by the record, the recorded clock. The caller removes the sandbox. */
 export async function runPortOnRecord(main: PortMain, record: ParityRecord, o: RunOptions = {}): Promise<PortRun> {
   const sandbox = buildSandbox(record, o.base);
@@ -1160,6 +1171,7 @@ export async function runPortOnRecord(main: PortMain, record: ParityRecord, o: R
     env,
     cwd,
     fetch: throwingFetch,
+    packageRoot: sandbox.mapPath(KIT_PACKAGE_ROOT),
   };
   let out: PortOutput;
   try {

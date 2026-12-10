@@ -1,58 +1,83 @@
-// The registered `main` in the sandbox the shadow worker builds (paritykit runPortOnRecord: createFileRoot(sandbox.dir)): the package's config files are not
-// below the sandbox, a record keeps its read of them under `<sandbox>/other/<package path>`, and Python exits 0 there.
+// The registered `main` in the sandbox the shadow worker builds: real records run through `runPortOnRecord`. The record's read of the package's config files is
+// where the sandbox puts it (under the sandbox home, under the repo top, or under `other/`), and `io.packageRoot` tells `main` where: Python exits 0 and prints the
+// live result in each case. Without the package files in the sandbox: exit 2 like a missing file.
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { test } from "node:test";
 import { PORTS } from "../parity-ports.ts";
-import { createFileRoot } from "../paritykit.ts";
+import { createFileRoot, emptyRecord, throwingFetch, type ParityRecord, type PortIo } from "../paritykit.ts";
 import { PACKAGE_ROOT } from "../foreman-config-cli.ts";
+import { runPortOnRecord } from "./_parity.ts";
 
-function ioOf(dir: string, cwd: string, env: Record<string, string>) {
-  return {
-    spawn: async () => {
-      throw new Error("spawn");
-    },
-    fs: createFileRoot(dir, { cwd }),
-    now: () => 0,
-    stdin: "",
-    env,
-    cwd,
-    fetch: async () => {
-      throw new Error("fetch");
-    },
-  };
+const FILES = ["foreman.defaults.json", "foreman.schema.json"];
+const text = (f: string): string => fs.readFileSync(path.join(PACKAGE_ROOT, "config", f), "utf8");
+
+function recordOf(roots: { home: string; repoTop: string }, withFiles: boolean): ParityRecord {
+  const r = emptyRecord();
+  r.module = "foreman_config";
+  r.entry = "adapter";
+  r.argv = ["merged", "--json"];
+  r.roots = { home: roots.home, repoTop: roots.repoTop, agentDir: "/pf-rec-other/agent", cwd: "/pf-rec-other/cwd", tmp: "/pf-rec-other/tmp" };
+  r.cwd = "/pf-rec-other/cwd";
+  if (withFiles) r.reads = FILES.map((f) => ({ path: path.join(PACKAGE_ROOT, "config", f), blob: text(f) }));
+  return r;
 }
 
-test("registered main finds the package files where a record's read of them lands in the sandbox", async () => {
-  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pf-cfgsb-")));
+/** The result of the live run (`io.fs` at the file-system root, no `packageRoot`) with an empty agent dir and cwd, paths of its temp folder made neutral. */
+async function liveStdout(): Promise<string> {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pf-cfglive-")));
   try {
-    const cwd = path.join(dir, "cwd");
-    fs.mkdirSync(path.join(dir, "agent"), { recursive: true });
-    fs.mkdirSync(cwd);
-    const other = path.join(dir, "other", ...PACKAGE_ROOT.replace(/^([A-Za-z]):/, "$1").split(/[\\/]/).filter(Boolean), "config");
-    fs.mkdirSync(other, { recursive: true });
-    for (const f of ["foreman.defaults.json", "foreman.schema.json"]) fs.copyFileSync(path.join(PACKAGE_ROOT, "config", f), path.join(other, f));
-    const main = await PORTS.foreman_config!.load();
-    const r = await main(["merged", "--json"], ioOf(dir, cwd, { PI_CODING_AGENT_DIR: path.join(dir, "agent") }));
-    assert.equal(r.exit, 0, `port exit ${r.exit}: ${r.stderr}`);
-    assert.match(r.stdout, /"layers"/);
+    fs.mkdirSync(path.join(dir, "agent"));
+    fs.mkdirSync(path.join(dir, "cwd"));
+    const io: PortIo = {
+      spawn: async () => {
+        throw new Error("spawn");
+      },
+      fs: createFileRoot(path.parse(dir).root, { cwd: path.join(dir, "cwd") }),
+      now: () => 0,
+      stdin: "",
+      env: { PI_CODING_AGENT_DIR: path.join(dir, "agent") },
+      cwd: path.join(dir, "cwd"),
+      fetch: throwingFetch,
+    };
+    const r = await (await PORTS.foreman_config!.load())(["merged", "--json"], io);
+    assert.equal(r.exit, 0, r.stderr);
+    return r.stdout.split(dir).join("<D>");
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
-});
+}
 
-test("registered main with no package files in the sandbox: unreadable L1, exit 2 like a missing file", async () => {
-  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pf-cfgsb-")));
-  try {
-    const cwd = path.join(dir, "cwd");
-    fs.mkdirSync(cwd);
+const cases: [string, { home: string; repoTop: string }][] = [
+  ["the package below the recorded home (the usual install)", { home: path.dirname(PACKAGE_ROOT), repoTop: "/pf-rec-other/repo" }],
+  ["the package below the recorded repo top", { home: "/pf-rec-other/home", repoTop: path.dirname(PACKAGE_ROOT) }],
+  ["the package outside every recorded root", { home: "/pf-rec-other/home", repoTop: "/pf-rec-other/repo" }],
+];
+
+for (const [name, roots] of cases) {
+  test(`registered main in a replay sandbox: ${name}: exit 0, the live stdout`, async () => {
     const main = await PORTS.foreman_config!.load();
-    const r = await main(["merged", "--json"], ioOf(dir, cwd, { PI_CODING_AGENT_DIR: path.join(dir, "agent") }));
-    assert.equal(r.exit, 2);
-    assert.match(r.stderr, /cannot read L1 defaults or schema/);
+    const run = await runPortOnRecord(main, recordOf(roots, true));
+    try {
+      assert.equal(run.observed.exit, 0, `port exit ${run.observed.exit}: ${run.observed.stderr}`);
+      assert.equal(run.observed.stdout.split(run.sandbox.roots.agentDir).join("<A>").split(run.sandbox.roots.cwd).join("<C>").includes('"layers"'), true);
+      const live = (await liveStdout()).replace(/<D>\/agent/g, "<A>").replace(/<D>\/cwd/g, "<C>");
+      assert.equal(run.observed.stdout.split(run.sandbox.roots.agentDir).join("<A>").split(run.sandbox.roots.cwd).join("<C>"), live);
+    } finally {
+      run.sandbox.remove();
+    }
+  });
+}
+
+test("registered main in a replay sandbox without the package files: unreadable L1, exit 2 like a missing file", async () => {
+  const main = await PORTS.foreman_config!.load();
+  const run = await runPortOnRecord(main, recordOf({ home: path.dirname(PACKAGE_ROOT), repoTop: "/pf-rec-other/repo" }, false));
+  try {
+    assert.equal(run.observed.exit, 2);
+    assert.match(run.observed.stderr, /cannot read L1 defaults or schema/);
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    run.sandbox.remove();
   }
 });
