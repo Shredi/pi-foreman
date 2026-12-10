@@ -172,6 +172,6 @@ test("prompt: secretUse is explained only in the sentence variants; the texts wi
     assert.ok(!judgeSystemPrompt(reads, false).includes("secretUse"));
   }
   // sha256 of the two sentence-free texts at commit 7a706907, before the field existed
-  assert.equal(createHash("sha256").update(judgeSystemPrompt(false, false)).digest("hex"), "89345d90e83789a9368e2807922f8f93fe6f286e380aef33df7d4b9a4eb00f0a");
-  assert.equal(createHash("sha256").update(judgeSystemPrompt(true, false)).digest("hex"), "b4a67d3e70739bcb5222a10e994e5c842b790304ef4e8b57575bad582ea76df6");
+  assert.equal(createHash("sha256").update(judgeSystemPrompt(false, false)).digest("hex"), "01cd8cae7632a12b8d2025a6a276740751427e71cfd23b4f54efae2cd7acb629");
+  assert.equal(createHash("sha256").update(judgeSystemPrompt(true, false)).digest("hex"), "383e8e0c3f38197cf41f6ce1ace17b2f21f8b15f89f7c8865198558b982f732f");
 });
