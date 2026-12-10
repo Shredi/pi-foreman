@@ -215,7 +215,8 @@ import { rewriteLocked, sameStamp, stampOf, type FileStamp } from "./ledgerfile.
 import { citedItems, hintFailTrace, ledgerHint, writeHint as writeHintNow, type HintWriteOpts, type HintLog } from "./hints.ts";
 import { ledgerGate, type LedgerGate } from "./ledgerlock.ts";
 import { ledgerRunWaitMs, LedgerLockedError, RESOLVE_SNIPPET, takeLedgerLockAsync } from "./ledgerlockfs.ts";
-import { appendCompactionRetro, appendModelRetro, appendStateRetro, RetroState, retroEnabled, sessionTrace, withDigest } from "./retro.ts";
+import { appendCompactionRetro, appendModelRetro, appendStateRetro, RetroState, retroEnabled, sessionTrace } from "./retro.ts";
+import { STATE_TYPE, StateMessage } from "./statemsg.ts";
 import { extractRetro, lastAssistantText, knownLimitsArg, modelRetroPrompt, RETRO_INSTRUCTIONS } from "./retrodigest.ts";
 import { UsageFooter, cacheStatus, footerStyleOf, lookupRate, type CacheSource } from "./footer.ts";
 import { symbolSet } from "./symbols.ts";
@@ -391,7 +392,7 @@ interface Session {
   stopContinued: boolean;
   /** The start note was handled (sent, or nothing qualified) for this process; the session entry covers a reload. */
   startNoteDone: boolean;
-  /** The pi-foreman section text the last before_agent_start set (review N2: put back after a compaction). */
+  /** The pi-foreman section text the last before_agent_start set: fixed text only (review N2: put back after a compaction). */
   foremanSection?: string;
   /** Orientation packet, built on the first foreman prompt ("" = none). */
   orientation?: string;
@@ -640,6 +641,8 @@ interface Session {
   ladder: LadderState;
   /** Foreman: ledger hints, compaction digest, auto-retro and /retro --model state (retro.ts). */
   retro: RetroState;
+  /** What the hidden state message (tier line, finish line, digest) last carried in this process. */
+  foremanState: StateMessage;
   childLadder: ChildLadder;
   /** Foreman: latest explorer report for the next builder launch (builderbrief.ts). Child: its read-class call count (childreads.ts). */
   brief: ExplorerBrief;
@@ -1378,6 +1381,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       trimmedLines: new Map(),
       ladder: new LadderState(),
       retro: new RetroState(),
+      foremanState: new StateMessage(),
       childLadder: new ChildLadder(isChild ? b?.ladder : undefined),
       brief: new ExplorerBrief(),
       childReads: new ChildReads(),
@@ -3237,10 +3241,19 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     s.selfWarm.onCompactFailed();
     s.retro.drop();
   });
-  /** D8: re-put the section with the digest; append the retro entry (counters + Retro section) and a V hint. */
+  /** The tier line and the finish line of the foreman's state message. */
+  function stateHead(s: Session): string {
+    return [tierLine(s.ceremony), finishLine({ [s.ceremony.tier]: requiredOf(s, s.ceremony.tier) }, s.ceremony.tier)].filter(Boolean).join("\n");
+  }
+  /**
+   * D8: the compaction's digest and the current tier reach the model as a hidden message, never as system text (a changed section rewrites the whole
+   * prompt cache). `triggerTurn: false` like the steward's resend: appended at once while idle, held inside a run until the next turn_end or the run
+   * end, and it starts no model turn (a steer would, after a compaction at the end of a run). Then append the retro entry (counters + Retro section) and a V hint.
+   */
   async function onForemanCompact(s: Session, ctx: ExtensionContext, summary: string, reason: string): Promise<void> {
-    const section = s.retro.commit();
-    if (section) s.foremanSection = section;
+    s.retro.commit();
+    const state = s.foremanState.next(stateHead(s), s.retro.digest, true);
+    if (state) pi.sendMessage({ customType: STATE_TYPE, content: state, display: false }, { triggerTurn: false });
     const r = await runScript(s, "foreman_retro.py", [...retroInputs(s, ctx, "--session"), "--json"]);
     let counters: unknown = null;
     try {
@@ -3425,11 +3438,20 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       s.orientation = get(s.config.config, "ceremony.orientation.enabled") === false ? "" : await collectOrientation(ctx.cwd, { reads: readLimits(get(s.config.config, "ceremony.foremanReads")).before, maxLines: Math.max(1, Number(get(s.config.config, "ceremony.orientation.maxLines")) || 120), roots: await piRootsOf(s), platform, msysNoPathconv: Object.keys(msysEnv(platform, s.config.config)).length > 0 });
       s.trace?.emit({ event: "orientation", lines: s.orientation ? s.orientation.split("\n").length : 0 });
     }
-    const text = [applyVariants(instructionsCache ?? "", promptVariants(s)), tierLine(s.ceremony), finishLine({ [s.ceremony.tier]: requiredOf(s, s.ceremony.tier) }, s.ceremony.tier)].concat(s.orientation).filter(Boolean).join("\n\n");
-    s.retro.base = text;
-    s.foremanSection = withDigest(text, s.retro.digest);
+    // fixed text only: the tier line, the finish line and the digest change during the session and go in the state message below (prompt cache)
+    const text = [applyVariants(instructionsCache ?? "", promptVariants(s))].concat(s.orientation).filter(Boolean).join("\n\n");
+    s.foremanSection = text;
     event.systemPromptOptions.sections["pi-foreman"] = s.foremanSection;
     return triageHint ? { message: { customType: "foreman_triage_hint", content: triageHint, display: false } } : undefined;
+  });
+  // The foreman's state message: its own handler, because Pi collects one message per handler and the triage hint above must not be dropped.
+  // Sent at the first prompt of a process and whenever the tier or finish line changed since the last one (`foreman_triage` and its result
+  // are unchanged); a compaction sends it itself (onForemanCompact). A child gets none.
+  pi.on("before_agent_start", async (_event, ctx) => {
+    const s = sessionFor(ctx);
+    if (!s || s.isChild) return;
+    const text = s.foremanState.next(stateHead(s), s.retro.digest, false);
+    return text ? { message: { customType: STATE_TYPE, content: text, display: false } } : undefined;
   });
   /** The notice of a node_modules link replaced before a tool call ran, carried to that call's result. */
   const linkNotes = new Map<string, string>();
