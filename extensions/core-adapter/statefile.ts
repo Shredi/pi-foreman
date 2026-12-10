@@ -56,7 +56,7 @@ export function takeLock(lock: string, now: number, staleMs: number): string | n
 }
 
 /** The pid a lock token (`pid-time-random`) names, or null. */
-function tokenPid(token: string): number | null {
+export function tokenPid(token: string): number | null {
   const n = Number(token.split("-")[0]);
   return Number.isInteger(n) && n > 0 ? n : null;
 }

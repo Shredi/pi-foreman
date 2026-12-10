@@ -1024,6 +1024,7 @@ Switch: `providers.*.cache.keepalive.enabled` is true.
 | [read-budgets](#read-budgets) | `/foreman budget` |
 | [waits](#waits) | `/foreman waits` |
 | [protected-targets](#protected-targets) | `/foreman perms protect add\|remove <host\|path\|command> <glob> [--note ..] [--user]` |
+| [sidebar-strip](#sidebar-strip) | `/foreman strip` |
 | [sidebar-watch](#sidebar-watch) | `foreman watch`, `foreman watch poll` |
 | [bridge-isolation](#bridge-isolation) | `/foreman trust`, `/foreman trust bridge` |
 | [sessions](#sessions) | `/foreman session`, `foreman session` |
