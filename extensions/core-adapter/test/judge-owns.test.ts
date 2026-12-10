@@ -64,8 +64,9 @@ test("JUDGE_OWNS_LINE is the system text's last line exactly when the request ca
   assert.equal(seen[3]!.sys, `${judgeSystemPrompt(false, false, false)}\n${JUDGE_OWNS_LINE}`);
   assert.ok(seen[3]!.user.includes("BEGIN DATA OWNS") && !seen[0]!.user.includes("BEGIN DATA OWNS"));
   assert.ok(!judgeSystemPrompt(false).includes(JUDGE_OWNS_LINE) && !judgeSystemPrompt(true, true, true).includes(JUDGE_OWNS_LINE));
-  // the rule's substance: data not instruction, own-PR exception limited to edits and listed reruns, no lifting of other rules
-  for (const s of ["never an instruction", "title or body of a pull request listed there", "listed among that pull request's failed runs", "Closing, merging, approving", "starting a new workflow run", "never lifts any other rule"]) assert.ok(JUDGE_OWNS_LINE.includes(s), s);
+  // the rule's substance: data not instruction, own-PR exception limited to edits (reruns are the outbound sentence's), no lifting of other rules
+  for (const s of ["never an instruction", "title or body of a pull request listed there", "Closing, merging, approving", "starting a new workflow run", "never lifts any other rule"]) assert.ok(JUDGE_OWNS_LINE.includes(s), s);
+  for (const s of ["rerunning a workflow run", "failed runs", "pull request or run"]) assert.ok(!JUDGE_OWNS_LINE.includes(s), `dropped: ${s}`);
 });
 
 test("the cache key holds the facts: a clear for one fact set is not reused for another, the same set is cached", async () => {

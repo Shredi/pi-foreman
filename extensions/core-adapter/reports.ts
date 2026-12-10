@@ -333,6 +333,7 @@ export function setState(store: Store, q: string, change: StateChange, by: strin
   return withFileLock(store.lock, () => {
     const e = findEntry(foldRows(readRows(store.file)), q);
     if (!e) return { ok: false as const, error: `no entry for key ${q.slice(0, 40)}` };
+    if (q !== e.key && !e.key.startsWith(q)) return { ok: false as const, error: `key ${q.slice(0, 40)} is in group ${e.key}; a state change acts on the whole group: use key ${e.key}` };
     const row = { row: "state", key: e.key, state: change.state, label: textOf(change.label, CAPS.label), pr: typeof change.pr === "number" ? change.pr : null, reason: textOf(change.reason, CAPS.reason), by, ts: new Date(now).toISOString() };
     fs.appendFileSync(store.file, `${JSON.stringify(row)}\n`);
     if (!lessonText) return { ok: true as const, key: e.key, state: change.state as State };

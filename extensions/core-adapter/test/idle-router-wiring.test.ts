@@ -72,7 +72,7 @@ test("downshifted: foreman_session_open shows the base model", async (t) => {
   const open = r.tools.get("foreman_session_open")!;
   fs.writeFileSync(path.join((r.ctx as { cwd: string }).cwd, "b.md"), "brief\n");
   const ok = await open.execute("o1", { label: "demo", brief: "b.md", dryRun: true }, undefined, undefined, r.ctx);
-  assert.match(ok.content?.[0]?.text ?? "", /^session model: pa\/big\n/);
+  assert.match(ok.content?.[0]?.text ?? "", /^start model: pa\/big \(the opener's; the role map's foreman model may replace it at start\)\n/);
   assert.equal(r.spawned[0].includes("--own-model"), false);
   // no rank rule any more: pa/top outranking the base pa/big opens
   const higher = await open.execute("o2", { label: "demo", brief: "b.md", model: "pa/top", dryRun: true }, undefined, undefined, r.ctx);
