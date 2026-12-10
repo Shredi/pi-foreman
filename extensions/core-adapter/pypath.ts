@@ -89,6 +89,13 @@ const ntJoin = (path: string, p: string): string => {
   return rd + rr + rp;
 };
 
+/**
+ * `ntpath.normcase`'s lowering on a Windows host: `_LCMapStringEx(LOCALE_NAME_INVARIANT, LCMAP_LOWERCASE, s)` maps one UTF-16 character to one (no context: a final sigma
+ * stays σ), where `str.lower()` (the branch of every other host) may produce two ("İ" -> "i̇") or look at the neighbours. A character whose full lowering is not a single
+ * character stays as it is (what CI measured on Windows for U+0130). Only Windows CI can confirm the rest of the table.
+ */
+const winLowercase = (s: string): string => Array.from(s, (c) => (Array.from(c.toLowerCase()).length === 1 ? c.toLowerCase() : c)).join("");
+
 const nt: PyPath = {
   basename: (p) => ntSplit(p)[1],
   dirname: (p) => ntSplit(p)[0],
@@ -97,7 +104,7 @@ const nt: PyPath = {
     return s.startsWith(":\\", 1) || s.startsWith("\\\\");
   },
   join: ntJoin,
-  normcase: (p) => p.replace(/\//g, "\\").toLowerCase(),
+  normcase: (p) => (process.platform === "win32" ? winLowercase(p.replace(/\//g, "\\")) : p.replace(/\//g, "\\").toLowerCase()),
   expanduser(p, env) {
     if (!p.startsWith("~")) return p;
     let i = 1;

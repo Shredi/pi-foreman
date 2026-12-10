@@ -152,9 +152,15 @@ const CASES: Case[] = [
   { name: "bash: recreate", stdin: bash(`ledger -f ${LED} mark 1`), files: { [LED]: BASE }, env: PLUGIN },
 ];
 
+// Windows forbids a double quote in a file name (the fixture cannot create it); Windows CPython answers a too deep document by the stack size, not by the count the port
+// models (known parity exception, see ledger.parity.test.ts STACK_JSON)
+const WIN_SKIPS: Record<string, string> = {
+  "bash: double-quoted escape": "Windows forbids a double quote in a file name: the fixture cannot create it",
+  "marker too deep": "Windows CPython checks the JSON nesting by stack size, not by the count the port models: known parity exception",
+};
 describe("ledger_bind.py parity", () => {
   for (const c of CASES) {
-    test(c.name, async (t) => {
+    test(c.name, { skip: process.platform === "win32" ? WIN_SKIPS[c.name] ?? false : false }, async (t) => {
       const py = await needPython(t);
       if (!py) return;
       const results = await runLive(py, { python: { script: SCRIPT }, main, stdin: c.stdin, files: c.files ?? {}, env: c.env ?? {}, setup: c.setup, flagSets: FLAGS, volatile: VOLATILE, clock: 1_700_000_000_000 });

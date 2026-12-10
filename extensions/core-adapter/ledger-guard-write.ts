@@ -5,7 +5,7 @@
 // Temporary migration code (removed with the Python script).
 import type { FileRoot, PortIo, PortMain, PortOutput } from "./paritykit.ts";
 import { ITEM_LINE_MAX, ITEM_LINE_RE, isLiveLedgerName, itemLengths, itemLineRefusal, sessionMarkerPath } from "./ledgerrules.ts";
-import { catching, fileProbe, isFileOf, MarkerOutsideRoot, memoTempdir, printed, pyRawByteName, pyUnencodable, realpathOf } from "./hookio.ts";
+import { catching, fileProbe, gatePath, isFileOf, MarkerOutsideRoot, memoTempdir, printed, realpathOf } from "./hookio.ts";
 import { isPyDict, isJsonFailure, pyJsonDumps, pyJsonLoadExact, pyStr, pyTruthy, type PyDict } from "./pyjson.ts";
 import { pyPathFor, type PyPath } from "./pypath.ts";
 import { decodeUtf8Strict, pyCRecursionLimit, pyLen, pyLstrip, pySplitlines, pyStrip } from "./pytext.ts";
@@ -64,6 +64,10 @@ const DENY_OUTSIDE_MARKER =
   " is an EXISTING live ledger, and the session marker lies outside the root the harness can read (for example on another drive), so the guard cannot tell whether this " +
   "session owns it. Use Edit (surgical, content-preserving) rather than Write, or create a NEW topic-named ledger. Set LEDGER_WRITE_GUARD=0 to disable this guard.";
 
+const DENY_RAW_MARKER =
+  " is an EXISTING live ledger, and this session's recorded ledger has a file name that is not valid UTF-8, which the harness cannot read, so the guard cannot tell whether " +
+  "this session owns it. Use Edit (surgical, content-preserving) rather than Write, or create a NEW topic-named ledger. Set LEDGER_WRITE_GUARD=0 to disable this guard.";
+
 const verdict = (reason: string): string =>
   pyJsonDumps(new Map<string, unknown>([["hookSpecificOutput", new Map<string, unknown>([["hookEventName", "PreToolUse"], ["permissionDecision", "deny"], ["permissionDecisionReason", reason]])]]));
 
@@ -78,6 +82,7 @@ function metric(ctx: GuardCtx, platform: string, event: string, sessionId: unkno
       if (home === "~") return; // no home in the env: Python asks the user database, which io has not (the line is lost)
       dir = px.join(px.join(home, ".claude"), "fable-orch");
     }
+    if (gatePath(dir, platform) === "raw") return; // a raw-byte name io cannot address: the line is lost (best effort); a lone U+D800..U+DC7F raises like Python's, swallowed
     ctx.fs.mkdir(dir);
     const rec = new Map<string, unknown>([["ts", Number((ctx.now() / 1000).toFixed(3))], ["event", event]]);
     if (pyTruthy(sessionId)) rec.set("session", Array.from(pyStr(sessionId)).slice(0, 8).join(""));
@@ -116,7 +121,7 @@ function guard(data: PyDict, ctx: GuardCtx, platform: string, px: PyPath, opts: 
 
   // Stricter than Python (fail CLOSED), whatever the path is named: a raw non-UTF-8 byte in the name (io.fs is string-typed) and a path io.fs refuses (outside its
   // root, or a link out of it) cannot be looked at, and Python's verdict depends on the real target. A lone surrogate Python cannot encode still fails open (realpathOf throws).
-  if (pyRawByteName(filePath, platform) && !pyUnencodable(filePath, platform)) {
+  if (gatePath(filePath, platform) === "raw") {
     // Python's order: the item-limit check of a live ledger name under .workflow comes first; the old text of a raw-byte file cannot be read, so every item line counts as new
     const content0 = text(get(toolInput, "content"));
     if (content0 !== null && isLiveLedgerName(px.basename(filePath)) && px.basename(px.dirname(filePath)).toLowerCase() === ".workflow") {
@@ -162,7 +167,12 @@ function guard(data: PyDict, ctx: GuardCtx, platform: string, px: PyPath, opts: 
   if (markerState === "none") return ""; // no marker at all -> fail open (manual install)
 
   const bound = boundPath(ctx.fs, cache, opts);
-  if (bound && pathsEqual(ctx.fs, bound, real, px)) return ""; // this session's own ledger -> Write is fine
+  // the marker's value is a path like file_path: U+D800..U+DC7F -> Python's except branch (not equal, denied below); a raw-byte name -> fail closed with its own reason
+  if (bound && catching(() => gatePath(bound, platform) === "raw", false)) {
+    metric(ctx, platform, "write_deny", sessionId, [["path", px.basename(real)], ["bound", null]]);
+    return printed(verdict(`LEDGER GUARD: ${real}${DENY_RAW_MARKER}`), platform);
+  }
+  if (bound && pathsEqual(ctx.fs, bound, real, px, platform)) return ""; // this session's own ledger -> Write is fine
 
   metric(ctx, platform, "write_deny", sessionId, [["path", px.basename(real)], ["bound", bound ? px.basename(bound) : null]]);
   return printed(verdict(`LEDGER GUARD: ${real}${DENY_EXISTING}`), platform);
@@ -182,8 +192,12 @@ function boundPath(fs: FileRoot, cache: string, opts: GuardOpts): string | null 
 }
 
 /** `_paths_equal`: `normcase(realpath(a)) == normcase(realpath(b))`; a failure answers false. */
-function pathsEqual(fs: FileRoot, a: string, b: string, px: PyPath): boolean {
-  return catching(() => px.normcase(fs.realpath(a)) === px.normcase(fs.realpath(b)), false);
+function pathsEqual(fs: FileRoot, a: string, b: string, px: PyPath, platform: string): boolean {
+  return catching(() => {
+    const ra = realpathOf(fs, a, platform);
+    const rb = realpathOf(fs, b, platform);
+    return ra !== null && rb !== null && px.normcase(ra) === px.normcase(rb);
+  }, false);
 }
 
 export const main: PortMain = async (_argv: string[], io: PortIo): Promise<PortOutput> => runGuard(io.stdin, { fs: io.fs, env: io.env, cwd: io.cwd, now: () => io.now() });

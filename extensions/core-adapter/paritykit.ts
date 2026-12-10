@@ -78,18 +78,55 @@ export interface PortOutput {
 /** The shape a port module exports as `main`. */
 export type PortMain = (argv: string[], io: PortIo) => Promise<PortOutput>;
 
+/**
+ * Thrown by every FileRoot method for a path with a lone surrogate (U+D800..U+DFFF): Node would turn it into U+FFFD and reach an entry really named so, another file.
+ * `kind` tells the callers what Python does with it: "unencodable" (U+D800..U+DC7F) raises UnicodeEncodeError; "rawbyte" (U+DC80..U+DCFF, `surrogateescape`) stands for a
+ * raw byte 0x80..0xFF that a string-typed root cannot address. Not a sandbox refusal (`isSandboxRefusal` is false): the hooks decide per kind, anything else is a bug.
+ */
+export class LoneSurrogatePathError extends Error {
+  readonly kind: "unencodable" | "rawbyte";
+  constructor(p: string, cp: number) {
+    super(`file access refused: lone surrogate U+${cp.toString(16).toUpperCase()} in the path ${JSON.stringify(p)}`);
+    this.name = "LoneSurrogatePathError";
+    this.kind = cp >= 0xdc80 && cp <= 0xdcff ? "rawbyte" : "unencodable";
+  }
+}
+
+/** Throws LoneSurrogatePathError for a path with a lone surrogate (the first one decides the kind). */
+export function refuseLoneSurrogate(p: string): void {
+  for (const ch of p) {
+    const cp = ch.codePointAt(0)!;
+    if (cp >= 0xd800 && cp <= 0xdfff) throw new LoneSurrogatePathError(p, cp);
+  }
+}
+
 function inside(root: string, p: string): boolean {
   const rel = path.relative(root, p);
   return rel === "" || (rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
 }
 
-function realpathOfExisting(p: string): string {
+/**
+ * The real path of `p` for the sandbox check: the longest existing prefix resolved by the OS, the rest appended. A symlink that cannot be resolved (dangling: its target
+ * does not exist) is followed by hand, since a write through it creates the target; without that, a dangling link pointing out of the root looked like an in-root name
+ * (Windows `realpath.native` throws on it, and then the parent directory was all that was checked). A link loop is kept as it is (the OS call will fail on it).
+ */
+function realpathOfExisting(p: string, depth = 0): string {
   let cur = p;
   const tail: string[] = [];
   for (;;) {
     try {
       return path.join(fs.realpathSync.native(cur), ...tail.reverse());
     } catch {
+      let link: string | undefined;
+      try {
+        if (fs.lstatSync(cur).isSymbolicLink()) link = fs.readlinkSync(cur);
+      } catch {
+        // not a link, or not readable: go up
+      }
+      if (link !== undefined) {
+        if (depth >= 40) return p;
+        return realpathOfExisting(path.join(path.resolve(path.dirname(cur), link), ...tail.reverse()), depth + 1);
+      }
       const parent = path.dirname(cur);
       if (parent === cur) return p;
       tail.push(path.basename(cur));
@@ -164,6 +201,7 @@ export function createFileRoot(root: string, opts: { cwd?: string; onEffect?: (e
   const base = fs.realpathSync.native(root);
   const cwd = opts.cwd ?? base;
   const resolve = (p: string): string => {
+    refuseLoneSurrogate(p);
     const abs = path.resolve(cwd, p);
     if (!inside(base, abs) || !inside(base, realpathOfExisting(abs))) throw new Error(`file access outside the sandbox: ${p}`);
     return abs;

@@ -6,6 +6,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { describe, test, type TestContext } from "node:test";
 import { createFileRoot, needPython, type Effect, type FileRoot } from "./_parity.ts";
+import { LoneSurrogatePathError } from "../paritykit.ts";
 import { mkTestTmp, rmTestTmp } from "./_tmpbase.ts";
 
 const POSIX = process.platform !== "win32";
@@ -266,5 +267,86 @@ describe("FileRoot.utime", () => {
         assert.throws(() => f.fx.utime("out/o.txt"), /outside the sandbox/);
       }
       assert.equal(fs.statSync(o).mtimeMs, old.getTime());
+    }));
+});
+
+describe("FileRoot refuses a path with a lone surrogate: Node would resolve it through an entry named with U+FFFD", () => {
+  const FFFD = "\uFFFD";
+  const calls: [string, (fx: FileRoot, p: string) => unknown][] = [
+    ["resolve", (fx, p) => fx.resolve(p)],
+    ["readFile", (fx, p) => fx.readFile(p)],
+    ["exists", (fx, p) => fx.exists(p)],
+    ["readdir", (fx, p) => fx.readdir(p)],
+    ["writeFile", (fx, p) => fx.writeFile(p, "x")],
+    ["remove", (fx, p) => fx.remove(p)],
+    ["rename (from)", (fx, p) => fx.rename(p, "to.txt")],
+    ["rename (to)", (fx, p) => fx.rename("f.txt", p)],
+    ["mkdir", (fx, p) => fx.mkdir(p)],
+    ["rmdir", (fx, p) => fx.rmdir(p)],
+    ["copyFile (from)", (fx, p) => fx.copyFile(p, "c.txt")],
+    ["copyFile (to)", (fx, p) => fx.copyFile("f.txt", p)],
+    ["move (from)", (fx, p) => fx.move(p, "m.txt")],
+    ["realpath", (fx, p) => fx.realpath(p)],
+    ["isFile", (fx, p) => fx.isFile(p)],
+    ["mtime", (fx, p) => fx.mtime(p)],
+    ["utime", (fx, p) => fx.utime(p)],
+  ];
+  const kindOf = (e: unknown): string | undefined => (e instanceof LoneSurrogatePathError ? e.kind : undefined);
+  test("the alias entry named with U+FFFD is a normal file (control: every call sees it by its real name)", () =>
+    withFx((f) => {
+      fs.writeFileSync(path.join(f.root, `l${FFFD}`), "alias");
+      assert.equal(f.fx.exists(`l${FFFD}`), true);
+      assert.equal(f.fx.isFile(`l${FFFD}`), true);
+      assert.equal(f.fx.readFile(`l${FFFD}`).toString(), "alias");
+      assert.equal(f.fx.realpath(`l${FFFD}`), path.join(f.root, `l${FFFD}`));
+      assert.ok(f.fx.mtime(`l${FFFD}`) !== null);
+      f.fx.utime(`l${FFFD}`);
+      assert.equal(f.fx.exists("😀"), false, "a valid surrogate pair is no lone surrogate");
+    }));
+  for (const [name, call] of calls)
+    test(`${name}: U+DC80 (raw byte) and U+D800 are refused, not resolved through l<U+FFFD>`, () =>
+      withFx((f) => {
+        fs.writeFileSync(path.join(f.root, `l${FFFD}`), "alias");
+        fs.mkdirSync(path.join(f.root, `d${FFFD}`));
+        const before = fs.readdirSync(f.root).sort();
+        for (const [p, kind] of [["l\udc80", "rawbyte"], ["l\ud800", "unencodable"], ["l\udc7f", "unencodable"], ["l\udcff", "rawbyte"], ["l\udfff", "unencodable"], ["d\udc80/in.txt", "rawbyte"], ["a\ud83dx", "unencodable"]] as const) {
+          let thrown: unknown;
+          try {
+            call(f.fx, p);
+          } catch (e) {
+            thrown = e;
+          }
+          assert.equal(kindOf(thrown), kind, `${JSON.stringify(p)}: ${String(thrown)}`);
+          assert.match((thrown as Error).message, /lone surrogate/);
+        }
+        assert.deepEqual(fs.readdirSync(f.root).sort(), before, "nothing was created, moved or removed");
+        assert.equal(fs.readFileSync(path.join(f.root, `l${FFFD}`), "utf8"), "alias");
+      }));
+  test("the refusal is no sandbox refusal and carries the kind", () =>
+    withFx((f) => {
+      assert.throws(() => f.fx.realpath("l\udc80"), (e: Error) => e instanceof LoneSurrogatePathError && e.kind === "rawbyte" && !/outside the sandbox/.test(e.message));
+      assert.throws(() => f.fx.realpath("l\ud800"), (e: Error) => e instanceof LoneSurrogatePathError && e.kind === "unencodable");
+    }));
+});
+
+describe("FileRoot: a dangling symlink that points out of the root is refused by every call (a write through it would create the target)", () => {
+  test("realpath, writeFile, mkdir, utime, rename, copyFile, exists throw and nothing is created outside", (t) =>
+    withFx((f) => {
+      if (!links(f, t)) return;
+      const gone = path.join(f.outside, "gone.txt");
+      for (const call of [
+        () => f.fx.realpath("outdangling"),
+        () => f.fx.writeFile("outdangling", "x"),
+        () => f.fx.mkdir("outdangling"),
+        () => f.fx.utime("outdangling"),
+        () => f.fx.isFile("outdangling"),
+        () => f.fx.exists("outdangling"),
+        () => f.fx.copyFile("f.txt", "outdangling"),
+        () => f.fx.rename("f.txt", "outdangling"),
+        () => f.fx.writeFile("outdangling/sub.txt", "x"),
+      ])
+        assert.throws(call, /outside the sandbox/);
+      assert.equal(fs.existsSync(gone), false);
+      assert.equal(fs.existsSync(path.join(f.root, "f.txt")), true);
     }));
 });

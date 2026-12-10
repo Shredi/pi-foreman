@@ -244,3 +244,73 @@ describe("stricter than Python: a link whose target name has a raw non-UTF-8 byt
       assert.equal(fs.existsSync(path.join(w.base, "tmp", "fable-orch-model-s2.json")), false, `no bind: ${JSON.stringify(b)}`);
     });
 });
+
+// A lone surrogate in a path string reaches Node as U+FFFD (another entry), so io.fs would resolve `l\udc80` through an entry really named `l<U+FFFD>`; Python maps
+// U+DC80..U+DCFF to a raw byte (another name) and raises UnicodeEncodeError on U+D800..U+DC7F. Every path that reaches io.fs goes through the one gate (hookio.gatePath):
+// raw byte -> fail closed (guard denies, binder does not bind); U+D800..U+DC7F -> Python's raise (guard: marker value "not equal"; binder: fail open). No raw-byte file is needed:
+// only an entry named with U+FFFD, which every file system takes (so these run on macOS too).
+describe("stricter than Python: a lone surrogate never resolves through an entry named with U+FFFD (review round 5)", () => {
+  const FFFD = "\uFFFD";
+  const ledgerWorld = (): World => {
+    const w = world();
+    fs.mkdirSync(path.join(w.base, ".workflow"));
+    fs.writeFileSync(path.join(w.base, ".workflow", "LEDGER-a.md"), BASE);
+    fs.writeFileSync(path.join(w.base, ".workflow", "LEDGER-b.md"), BASE);
+    fs.symlinkSync(".workflow/LEDGER-a.md", path.join(w.base, `l${FFFD}`)); // alias of the ledger
+    fs.symlinkSync(".workflow", path.join(w.base, `d${FFFD}`)); // alias of the directory
+    fs.symlinkSync("LEDGER-a.md", path.join(w.base, ".workflow", `n${FFFD}.md`)); // alias of the ledger, next to it
+    return w;
+  };
+  const OWN = "marker value is a path like file_path";
+  for (const [name, ledger, reason] of [
+    ["l\\udc80 (raw byte)", "l\udc80", /session's recorded ledger has a file name that is not valid UTF-8/],
+    ["l\\ud800 (Python raises: not equal)", "l\ud800", /EXISTING live ledger .{1,12}likely another session/],
+    ["d\\udc80/LEDGER-a.md (raw byte in the directory)", "d\udc80/LEDGER-a.md", /session's recorded ledger has a file name that is not valid UTF-8/],
+  ] as const)
+    test(`guard: ${OWN}: marker ledger ${name} is no alias of the written ledger: denied (Python denies too)`, async (t) => {
+      if (process.platform === "win32") return t.skip("the wide-character API takes any name");
+      const w = ledgerWorld();
+      marker(w, "s1", ledger);
+      const stdin = write("s1", ".workflow/LEDGER-a.md");
+      const r = await ts(w, stdin);
+      assert.equal(deny(r.stdout), true, r.stdout);
+      assert.match(r.stdout, reason);
+      const p = await py(t, w, stdin);
+      if (p !== null) assert.equal(deny(p), true, "Python denies: the marker's name is no file of this ledger");
+    });
+  test("guard: the marker ledger of a real own ledger still allows the Write (control)", async () => {
+    const w = ledgerWorld();
+    marker(w, "s1", path.join(w.base, ".workflow", "LEDGER-a.md"));
+    assert.equal((await ts(w, write("s1", ".workflow/LEDGER-a.md"))).stdout, "");
+  });
+
+  const bindIn = (w: World, o: Record<string, unknown>): string => JSON.stringify({ session_id: "s1", ...o });
+  const markerFile = (w: World): string => path.join(w.base, "tmp", "fable-orch-model-s1.json");
+  for (const [name, extra, input] of [
+    ["Write d\\udc80/LEDGER-a.md", {}, { tool_name: "Write", tool_input: { file_path: "d\udc80/LEDGER-a.md" } }],
+    ["Write .workflow/n\\udc80.md", {}, { tool_name: "Write", tool_input: { file_path: ".workflow/n\udc80.md" } }],
+    ["Bash ledger add -f d\\udc80/LEDGER-b.md", { cwd: "BASE" }, { tool_name: "Bash", tool_input: { command: "ledger add -f d\udc80/LEDGER-b.md x" } }],
+    ["Bash ledger add -f LEDGER-b.md, cwd d\\udc80", { cwd: "BASE/d\udc80" }, { tool_name: "Bash", tool_input: { command: "ledger add -f LEDGER-b.md x" } }],
+  ] as const)
+    test(`bind: ${name} (with a U+FFFD-named alias): not bound (Python does not bind it either)`, async (t) => {
+      if (process.platform === "win32") return t.skip("the wide-character API takes any name");
+      const w = ledgerWorld();
+      marker(w, "s1", "other.md");
+      const before = fs.readFileSync(markerFile(w), "utf8");
+      const stdin = bindIn(w, { ...input, ...("cwd" in extra ? { cwd: extra.cwd.replace("BASE", w.base) } : {}) });
+      const r = await bindMain([], { ...guardedIo(w.base), stdin, env: w.env, cwd: w.base });
+      assert.deepEqual(r, { exit: 0, stdout: "", stderr: "" });
+      assert.equal(fs.readFileSync(markerFile(w), "utf8"), before, "the marker is untouched");
+      const info = await needPython(t);
+      if (!info) return;
+      spawnSync(info.executable, ["-I", BIND], { input: stdin, cwd: w.base, env: { ...w.env, PATH: process.env.PATH ?? "" }, encoding: "utf8" });
+      assert.equal(fs.readFileSync(markerFile(w), "utf8"), before, "Python does not bind it");
+    });
+  test("bind: the alias names themselves (U+FFFD, a real character) still bind (control)", async () => {
+    const w = ledgerWorld();
+    marker(w, "s1", "other.md");
+    const stdin = bindIn(w, { tool_name: "Write", tool_input: { file_path: `d${FFFD}/LEDGER-a.md` } });
+    await bindMain([], { ...guardedIo(w.base), stdin, env: w.env, cwd: w.base });
+    assert.match(fs.readFileSync(markerFile(w), "utf8"), /LEDGER-a\.md/);
+  });
+});

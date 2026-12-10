@@ -149,9 +149,11 @@ const CASES: Case[] = [
   { name: "TMPDIR unusable", stdin: write(LED, BASE), files: { [LED]: BASE }, env: { TMPDIR: "/nonexistent-dir-xyz/none" } },
 ];
 
+// Windows forbids a double quote in a file name: the fixture (and Python) cannot create the file
+const NO_QUOTE_ON_WINDOWS = "Windows forbids a double quote in a file name: the fixture cannot create it";
 describe("ledger_guard_write.py parity", () => {
   for (const c of CASES) {
-    test(c.name, async (t) => {
+    test(c.name, { skip: process.platform === "win32" && c.name === "existing, quote in path" ? NO_QUOTE_ON_WINDOWS : false }, async (t) => {
       const py = await needPython(t);
       if (!py) return;
       const results = await runLive(py, { python: { script: SCRIPT }, main, stdin: c.stdin, files: c.files ?? {}, env: c.env ?? {}, setup: c.setup, flagSets: FLAGS, volatile: VOLATILE, clock: 1_700_000_000_000 });

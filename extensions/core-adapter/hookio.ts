@@ -1,7 +1,7 @@
 // What the two hook ports of the ts move (ledger-guard-write.ts, ledger-bind.ts: steps 05) share: which thrown errors stand for a Python exception (the scripts catch
 // every Exception and fail open; any other JS error is a bug of the port and is rethrown), the file calls that answer like Python outside the sandbox, the memoized temp
 // dir, and the stdout line ending. Temporary migration code (removed with the Python scripts).
-import type { FileRoot } from "./paritykit.ts";
+import { refuseLoneSurrogate, type FileRoot } from "./paritykit.ts";
 import { gettempdir } from "./ledgerrules.ts";
 import { probeDir } from "./ledgercore.ts";
 import { PyOSError, PyUncaught, PyUnicodeDecodeError } from "./pytext.ts";
@@ -56,17 +56,29 @@ export function pyRawByteName(p: string, platform: string): boolean {
   return platform !== "win32" && /[\udc80-\udcff]/.test(p.replace(/[\ud800-\udbff][\udc00-\udfff]/g, ""));
 }
 
-/** Throws what `os.fsencode` raises for a path with such a lone surrogate (a Python exception: the hook scripts fail open on it). */
-const fsEncodable = (p: string, platform: string): void => {
+/**
+ * THE gate every path passes before it reaches `io.fs` (file_path, marker ledger, `-f` targets, Bash cwd, temp dir, metrics dir): Node would turn a lone surrogate into
+ * U+FFFD and reach another entry. A lone U+D800..U+DC7F throws what `os.fsencode` raises (a Python exception: the hook scripts fail open on it, or swallow it).
+ * A raw-byte one (U+DC80..U+DCFF; on Windows any lone surrogate, which the kit refuses too) answers "raw": a name `io.fs` cannot address, each caller fails CLOSED
+ * (stricter than Python). Else "ok". The kit refuses the same paths (paritykit `refuseLoneSurrogate`): a route that skips this gate throws there, a loud bug.
+ */
+export function gatePath(p: string, platform: string): "ok" | "raw" {
   if (pyUnencodable(p, platform)) throw new PyUncaught("UnicodeEncodeError", "'utf-8' codec can't encode character: surrogates not allowed");
-};
+  if (pyRawByteName(p, platform)) return "raw";
+  try {
+    refuseLoneSurrogate(p);
+  } catch {
+    return "raw"; // Windows: Python takes a lone surrogate, the kit cannot hand it to Node
+  }
+  return "ok";
+}
 
 /**
- * `os.path.realpath(p)`. A path the sandbox refuses (outside the root, or leading out of it through a link) cannot be looked at: the answer is null and each caller
- * fails CLOSED (a stricter-than-Python case: Python would follow the link). A lone surrogate throws like Python. Other errors are thrown.
+ * `os.path.realpath(p)`. A path the sandbox refuses (outside the root, or leading out of it through a link) or a raw-byte name cannot be looked at: the answer is null
+ * and each caller fails CLOSED (a stricter-than-Python case: Python would follow the link). A lone surrogate Python cannot encode throws like Python. Other errors are thrown.
  */
 export function realpathOf(fs: FileRoot, p: string, platform: string): string | null {
-  fsEncodable(p, platform);
+  if (gatePath(p, platform) === "raw") return null;
   try {
     return fs.realpath(p);
   } catch (e) {
@@ -80,11 +92,12 @@ export function realpathOf(fs: FileRoot, p: string, platform: string): string | 
  * or "none" otherwise. A raw-byte file name is "none" (parity exception: it cannot be looked at).
  */
 export function fileProbe(fs: FileRoot, p: string, platform: string): "file" | "none" | "refused" {
-  if (pyRawByteName(p, platform)) return "none";
   try {
+    if (gatePath(p, platform) === "raw") return "none";
     return fs.isFile(p) ? "file" : "none";
   } catch (e) {
     if (isSandboxRefusal(e)) return "refused";
+    if (e instanceof PyUncaught) return "none"; // Python's isfile answers false on a ValueError
     throw e;
   }
 }
@@ -109,8 +122,10 @@ export function memoTempdir(fs: FileRoot, env: Record<string, string>, cwd: stri
   let dir: string | undefined;
   const usable = (d: string): boolean => {
     try {
+      if (gatePath(d, platform) === "raw") throw new MarkerOutsideRoot(d); // Python would use it, io cannot address it: fail closed
       fs.realpath(d);
     } catch (e) {
+      if (e instanceof MarkerOutsideRoot) throw e;
       if (isSandboxRefusal(e)) throw new MarkerOutsideRoot(d);
       return false; // any other failure: the candidate is unusable, like probeDir's own
     }
