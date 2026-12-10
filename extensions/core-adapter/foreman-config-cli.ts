@@ -149,9 +149,25 @@ export function runConfig(argv: string[], ctx: ConfigCtx): PortOutput | null {
 /** The port: `NOT_PORTED` for `generate-subagents` and `apply-preset` (after the parse), the Python's output for the rest. */
 export const main: PortMain = async (argv: string[], io: PortIo): Promise<PortOutput> => runConfigWith(argv, io, {});
 
+/**
+ * The package root as `io.fs` can read it. The live runner roots `io.fs` at the file-system root, so it is `PACKAGE_ROOT`. The shadow worker and the replay root it
+ * at the sandbox, where a recorded read outside the five roots lies under `<sandbox>/other/<the path without the drive colon>` (paritykit `buildSandbox`):
+ * the recording's package root is the one of this checkout, so the files Python read land there. (A package inside the recorded repo top maps below that root
+ * instead; `main` does not know the record's roots and then reads as an unreadable L1, like a missing file.)
+ */
+function rootIn(fsRoot: string): string {
+  const win = /^[A-Za-z]:|\\/.test(PACKAGE_ROOT);
+  const m = win ? path.win32 : path.posix;
+  const fold = (x: string): string => (win ? x.toLowerCase() : x);
+  const base = m.resolve(fsRoot);
+  const rel = m.relative(fold(base), fold(PACKAGE_ROOT));
+  if (rel === "" || (!rel.startsWith("..") && !m.isAbsolute(rel))) return PACKAGE_ROOT;
+  return m.join(base, "other", ...PACKAGE_ROOT.replace(/\\/g, "/").replace(/^([A-Za-z]):/, "$1").split("/").filter(Boolean));
+}
+
 /** `main` with the platform and the package root of a run chosen by the caller (tests; the shadow worker uses `main`). */
 export async function runConfigWith(argv: string[], io: PortIo, opts: ConfigOpts): Promise<PortOutput> {
-  const r = runConfig(argv, { fs: io.fs, env: io.env, cwd: io.cwd, platform: opts.platform ?? process.platform, root: opts.root ?? PACKAGE_ROOT });
+  const r = runConfig(argv, { fs: io.fs, env: io.env, cwd: io.cwd, platform: opts.platform ?? process.platform, root: opts.root ?? rootIn(io.fs.root) });
   return r ?? NOT_PORTED;
 }
 

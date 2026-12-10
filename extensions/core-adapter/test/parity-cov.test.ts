@@ -352,7 +352,8 @@ test("a pass that ran tests but wrote no cover file is exit 2, never 'never reac
   const dir = tmpDir(t);
   const quiet = path.join(dir, "quiet.test.ts");
   fs.writeFileSync(quiet, 'import { test } from "node:test";\ntest("writes no cover file", () => {});\n');
-  const r = cli(["safe_ops", "--tests", quiet]);
+  // pr_ops has no registered fuzz target. A module with one (safe_ops: norm) also runs it, which writes a cover file, so the parity pass is not empty and the unit pass starts.
+  const r = cli(["pr_ops", "--tests", quiet]);
   assert.equal(r.status, 2, r.stdout + r.stderr);
   assert.match(r.stderr, /pass parity wrote no cover file/);
 });

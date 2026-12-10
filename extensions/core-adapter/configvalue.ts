@@ -5,6 +5,7 @@
 //
 // Exports (step 10 imports them with the core module): typeName, isDict, isList, isInt, isNum, orDict, get, orGet, items, pyList, pyJoin, clone, uncaughtOS,
 // P (pathlib join), pname, pparent, pparents, isFileP, isDirP, lexistsP, realpathP, cmpCodePoints.
+import * as path from "node:path";
 import { PyUncaught, PyOSError, PyUnicodeDecodeError, pyRepr } from "./pytext.ts";
 import { ValueError, type PyDict, type PyValue } from "./pyjson.ts";
 import { isDir, isFile, lexists, realpath, type CompatRoot } from "./fsroot-compat.ts";
@@ -208,6 +209,41 @@ export function realpathP(fs: CompatRoot, p: string, abspath: (p: string) => str
   } catch (e) {
     if (sandbox(e)) return abspath(p);
     throw e;
+  }
+}
+
+/** True when the absolute path `abs` lies at or below the root of the file root (a path the root can answer for; outside it every member throws). */
+export function inFileRoot(fs: CompatRoot, abs: string): boolean {
+  const win = /^[A-Za-z]:|\\/.test(fs.root);
+  const m = win ? path.win32 : path.posix;
+  const fold = (x: string): string => (win ? x.toLowerCase() : x);
+  const rel = m.relative(fold(m.resolve(fs.root)), fold(m.resolve(abs)));
+  return rel === "" || (!rel.startsWith("..") && !m.isAbsolute(rel));
+}
+
+/**
+ * `realpathP` that tells a refusal from "outside the file root": null when the root refuses a path that lies inside it (a link whose target is not valid UTF-8,
+ * or leaves the root: no realpath is known), the `realpathP` answer otherwise. Each caller takes the stricter outcome for null.
+ */
+export function realpathStrictP(fs: CompatRoot, p: string, abspath: (p: string) => string): string | null {
+  if (p.includes("\0")) throw new PyUncaught("ValueError", "lstat: embedded null character in path");
+  try {
+    return realpath(fs, p);
+  } catch (e) {
+    if (!sandbox(e)) throw e;
+    const abs = abspath(p);
+    return inFileRoot(fs, abs) ? null : abs;
+  }
+}
+
+/** `lexistsP` that answers null (a refusal) instead of false for a path inside the file root that the root refuses. */
+export function lexistsStrictP(fs: CompatRoot, p: string): boolean | null {
+  if (p.includes("\0")) return false;
+  try {
+    return lexists(fs, p);
+  } catch (e) {
+    if (!sandbox(e)) throw e;
+    return inFileRoot(fs, p) ? null : false;
   }
 }
 

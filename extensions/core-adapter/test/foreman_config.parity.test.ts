@@ -19,7 +19,9 @@ const main: PortMain = (argv, io: PortIo) => runConfigWith(argv, io, { root: pat
 
 const A = "../agent";
 const PKG = { "../pkg/config/foreman.defaults.json": DEFAULTS, "../pkg/config/foreman.schema.json": SCHEMA };
-const J = (o: unknown): string => JSON.stringify(o);
+/** JSON text; the marker string `"__RAW_<text>__"` is written as `<text>` by hand (JSON.stringify writes 1.0 as 1, an integer). */
+const J = (o: unknown): string => JSON.stringify(o).replace(/"__RAW_([^"]+)__"/g, "$1");
+const FLOAT1 = "__RAW_1.0__";
 
 interface Case {
   name: string;
@@ -258,11 +260,11 @@ add("session safety fallback", ["merged", ...DIRS, "--json", "--session-json", J
 // schema error kinds
 const SCHEMA_CASES: [string, unknown][] = [
   ["string type", { quiet: "x" }],
-  ["integer vs float", { wait: { maxSeconds: 1.0 } }],
+  ["integer vs float", { wait: { maxSeconds: FLOAT1 } }],
   ["integer vs float 2", { wait: { maxSeconds: 5.5 } }],
   ["integer vs bool", { wait: { maxSeconds: true } }],
   ["number vs bool", { resources: { maxLoadPerCore: true } }],
-  ["number float", { resources: { maxLoadPerCore: 1.0, minFreeDiskGB: 2.5e-3 } }],
+  ["number float", { resources: { maxLoadPerCore: FLOAT1, minFreeDiskGB: "__RAW_2.5e-3__" } }],
   ["enum", { ceremony: { default: "zzz" } }],
   ["enum number", { ceremony: { launchWait: 5 } }],
   ["pattern", { sessions: { machines: { "bad name": {} } } }],
@@ -277,7 +279,7 @@ const SCHEMA_CASES: [string, unknown][] = [
   ["object where array", { tools: { deferred: {} } }],
   ["null where string", { profile: null }],
   ["list as root key value", { version: [] }],
-  ["version float", { version: 1.0 }],
+  ["version float", { version: FLOAT1 }],
   ["version string", { version: "1" }],
   ["wait big", { wait: { maxSeconds: 10 ** 30 } }],
   ["null object", { ceremony: null }],

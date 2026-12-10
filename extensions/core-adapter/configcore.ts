@@ -17,7 +17,7 @@ import { ValueError, pyEq, pyFormatG, pyIn, pyStr, pyTruthy, pyValueRepr } from 
 import { pyShlexSplit } from "./pyshlex.ts";
 import { norm as pyNorm, pyPathFor } from "./pynorm.ts";
 import {
-  P, clone, cmpCodePoints, get, isDict, isInt, isList, isNum, items, lexistsP, orDict, orGet, pparents, pyJoin, realpathP, typeName,
+  P, clone, cmpCodePoints, get, isDict, isInt, isList, isNum, items, lexistsStrictP, orDict, orGet, pparents, pyJoin, realpathP, realpathStrictP, typeName,
   type D, type V,
 } from "./configvalue.ts";
 
@@ -219,6 +219,9 @@ export const abspath = (ctx: ConfigCtx, p: string): string => pyPathFor(ctx.plat
 /** `os.path.realpath(p)` of the ctx (see `realpathP`). */
 export const realpath = (ctx: ConfigCtx, p: string): string => realpathP(ctx.fs, p, (x) => abspath(ctx, x));
 
+/** `realpath` of the ctx, or null when the file root refuses a path inside it (a link with a non-UTF-8 target): the callers take the stricter outcome. */
+const realpathOrRefused = (ctx: ConfigCtx, p: string): string | null => realpathStrictP(ctx.fs, p, (x) => abspath(ctx, x));
+
 function nonDictCache(node: D, name: string, path: string[], who: string, warnings: string[]): boolean {
   if (isDict(node.get(name)) || path.length < 3 || path[0] !== "providers" || path[2] !== "cache") return false;
   node.delete(name);
@@ -345,9 +348,17 @@ function tightenPattern(node: V, base: V, keys: string[], rule: Rule, done: stri
 
 /** The nearest directory at or above project_dir holding `.git` (symlinks resolved), else project_dir. */
 export function workspaceRoot(ctx: ConfigCtx, projectDir: string): string {
-  const start = P(realpath(ctx, projectDir));
+  // A refused path (a link with a non-UTF-8 target) is an error, never a wider or different root: the Python resolves the link, this port cannot.
+  const refused = (): never => {
+    throw new ConfigError(`cannot resolve the workspace root of ${projectDir}: a symbolic link on the path has a target that is not valid UTF-8`);
+  };
+  const real = realpathOrRefused(ctx, projectDir);
+  if (real === null) return refused();
+  const start = P(real);
   for (const d of [start, ...pparents(start)]) {
-    if (lexistsP(ctx.fs, P(d, ".git"))) return d;
+    const git = lexistsStrictP(ctx.fs, P(d, ".git"));
+    if (git === null) return refused();
+    if (git) return d;
   }
   return start;
 }
@@ -367,7 +378,9 @@ export function scratchDirEscape(ctx: ConfigCtx, val: V, projectDir: string): st
   const parts = scratchDirParts(ctx, val);
   if (typeof parts === "string") return parts;
   const root = workspaceRoot(ctx, projectDir);
-  const target = P(realpath(ctx, pyPathFor(ctx.platform).join(root, ...parts)));
+  const real = realpathOrRefused(ctx, pyPathFor(ctx.platform).join(root, ...parts));
+  if (real === null) return "it must resolve inside the workspace and not to its root"; // a refused link counts as an escape
+  const target = P(real);
   if (target === root || !pparents(target).includes(root)) return "it must resolve inside the workspace and not to its root";
   const fold = ctx.platform === "darwin" || ctx.platform === "win32" ? (s: string): string => s.toLowerCase() : (s: string): string => s;
   if (fold(target) !== fold(P(root, ...parts))) return "it must not pass through a symlink";
@@ -552,8 +565,9 @@ export function restrictLayer(ctx: ConfigCtx, base: D, proj: D, who: string, war
   const trace = proj.get("trace") ?? null;
   if (isDict(trace) && typeof trace.get("dir") === "string") {
     const root = workspaceRoot(ctx, projectDir);
-    const target = P(realpath(ctx, pyPathFor(ctx.platform).join(projectDir, trace.get("dir") as string)));
-    if (target !== root && !pparents(target).includes(root)) {
+    const real = realpathOrRefused(ctx, pyPathFor(ctx.platform).join(projectDir, trace.get("dir") as string));
+    const target = P(real ?? "/");
+    if (real === null || (target !== root && !pparents(target).includes(root))) { // a refused link counts as an escape
       trace.delete("dir");
       warnings.push(`${who} trace.dir ignored: it must resolve inside the workspace`);
     } else if (relativeParts(target, root).some((part) => part.toLowerCase() === ".git" || part.toLowerCase() === ".pi")) {

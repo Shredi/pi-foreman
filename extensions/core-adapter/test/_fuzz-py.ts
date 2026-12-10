@@ -171,7 +171,11 @@ export const CONFIG_PY = `FC_PATH = ${JSON.stringify(FC_PATH)}\n${BASE_PY}${FC_P
 let dir: string | undefined;
 /** Writes a Python source to a temp file once per name and returns the path (the fuzz bridge and the unit tests load helpers by file). */
 export function pySourceFile(name: string, source: string): string {
-  dir ??= fs.mkdtempSync(path.join(os.tmpdir(), "pf-fuzzpy-"));
+  if (dir === undefined) {
+    const made = fs.mkdtempSync(path.join(os.tmpdir(), "pf-fuzzpy-"));
+    dir = made;
+    process.on("exit", () => fs.rmSync(made, { recursive: true, force: true }));
+  }
   const file = path.join(dir, `${name}.py`);
   fs.writeFileSync(file, source);
   return file;
