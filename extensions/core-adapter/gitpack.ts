@@ -828,6 +828,7 @@ async function armWatch(s: PrPackSession, ctx: ExtensionContext, n: number, url:
       if (createdHead) await s.cover?.(cwd ?? ctx.cwd, createdHead).catch(() => undefined);
       const seed = createdHead && (await s.reviewed()).includes(createdHead) ? createdHead : undefined;
       s.watches.startPending(key, undefined, seed, owned, created, bodyMark, hold, named, cwd);
+      if (created && createdHead) s.watches.setCreatedHead(key, createdHead);
     }
     s.trace({ event: "pr_watch", outcome: "started" });
     return { key, snap: st?.kind === "entry" ? st.snap : null, down: st?.kind === "down", tracked, owned };

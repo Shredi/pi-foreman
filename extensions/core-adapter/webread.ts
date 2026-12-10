@@ -85,6 +85,7 @@ function outputCheck(seg: ShellSegment, ctx: WebReadCtx, cwd: string, files: str
   let toStdout = files.length === 0 && remoteDir === null;
   for (const f of files) {
     if (f === "-") toStdout = true;
+    else if (f === "/dev/null") continue; // the exact target: the body is thrown away (as the redirect exemption below)
     else if (!inScratch(f, cwd, ctx)) return fail("(d) output file outside the scratch dir");
   }
   if (remoteDir !== null && !ctx.scratch.some((s) => inRoot(remoteDir, s, cwd, ctx))) return fail("(d) remote-name output outside the scratch dir");

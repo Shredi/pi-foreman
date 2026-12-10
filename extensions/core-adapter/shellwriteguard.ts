@@ -8,7 +8,7 @@ import * as path from "node:path";
 import { HANDOFF_CHILD_NAMES } from "./pathrules.ts";
 import { preToolPayload } from "./payload.ts";
 import type { PayloadContext } from "./payload.ts";
-import { runGuard } from "./runguard.ts";
+import { retriesOnTimeout, runGuard } from "./runguard.ts";
 import type { GuardRun } from "./runguard.ts";
 import type { Spawner } from "./spawn.ts";
 import { evaluateRun } from "./translate.ts";
@@ -33,10 +33,12 @@ export interface ShellWriteRunInput {
   cwd: string;
   spawner: Spawner;
   timeoutMs?: number;
+  /** Called once when the guard is retried after a timeout. */
+  onRetry?: () => void;
 }
 
 export function runShellWriteGuard(input: ShellWriteRunInput): Promise<GuardRun> {
-  return runGuard({ python: input.python, coreDir: input.pkgRoot, guard: "shell_write_guard", payload: input.payload, env: input.env, cwd: input.cwd, spawner: input.spawner, timeoutMs: input.timeoutMs });
+  return runGuard({ python: input.python, coreDir: input.pkgRoot, guard: "shell_write_guard", payload: input.payload, env: input.env, cwd: input.cwd, spawner: input.spawner, timeoutMs: input.timeoutMs, retryOnTimeout: retriesOnTimeout("shell_write_guard"), onRetry: input.onRetry });
 }
 
 export type ShellWriteVerdict =
