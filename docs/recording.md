@@ -20,7 +20,7 @@ With the switch off, every spawn uses the same argv as before and nothing is wri
 
 ## What a record holds
 
-One JSON file per call under `parity/corpus/<module>/<yyyymmdd>/<id>.json`, large payloads as `parity/blobs/<sha256>`: the argv, selected environment, cwd, clock, the files read, the effects in order (write, rename, remove, mkdir, rmdir, copy, move, child processes), folder listings, stdin, stdout, stderr, exit code and time. A detached cleanup run keeps the envelope only. A call with a TTY on stdin is not recorded. A script that connects a socket gets `flags2.network`.
+One JSON file per call under `parity/corpus/<module>/<yyyymmdd>/<id>.json`, large payloads as `parity/blobs/<sha256>`: the argv, selected environment, cwd, clock, the files read, the effects in order (write, rename, remove, mkdir, rmdir, copy, move, child processes), folder listings, stdin, stdout, stderr, exit code and time. A detached cleanup run keeps the envelope only. A call with a TTY on stdin is not recorded. A helper child may read `parity/corpus`, `parity/blobs`, `parity/hook-errors.log` and `parity/record.on` (read only); `parity/mask.key`, `parity/shadow/` and the rest of the state folder stay closed to it. A script that connects a socket gets `flags2.network`.
 
 ## Masking and secrets
 
