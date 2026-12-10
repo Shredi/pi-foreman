@@ -12,6 +12,8 @@
 // The realpath fallback walks the path with `FileRoot.readlink` (no node:fs import any more): the walk starts at the root of the file root (a real path), so a
 // link whose target leaves the root throws at the first component outside. Not matched: a symlink loop (Python gives up at the first link it meets again; here
 // after 40 links); on win32 the path is only made absolute and normalised (junctions, 8.3 names and case are not resolved).
+// A link target that is not valid UTF-8 throws, like a path outside the root (step 05's FileRoot.realpath does the same). The readlink member decodes the
+// bytes as UTF-8, so a bad byte arrives as U+FFFD: a target holding U+FFFD is refused, which also refuses a target that really holds that character.
 import * as path from "node:path";
 import type { FileRoot } from "./paritykit.ts";
 
@@ -68,6 +70,7 @@ export function realpath(fs: CompatRoot, p: string): string {
       cur = next;
       continue;
     }
+    if (target.includes("\uFFFD")) throw new Error(`file access outside the sandbox: ${p} (link target is not valid UTF-8)`);
     if (++links > 40) return path.posix.join(next, ...todo.reverse());
     if (target.startsWith("/")) cur = "/";
     todo.push(...target.split("/").filter((x) => x !== "" && x !== ".").reverse());

@@ -149,3 +149,21 @@ test("realpath fallback agrees with os.path.realpath on the same tree", { skip: 
     f.done();
   }
 });
+
+test("realpath fallback refuses a link target that is not valid UTF-8, as it refuses a path outside the root (step 05's FileRoot.realpath)", { skip: process.platform === "win32" }, () => {
+  const f = fixture();
+  try {
+    const root = createFileRoot(f.base, { cwd: f.base });
+    // "t" then the byte 0xff: not UTF-8. The link sits at the top of the root and under a folder.
+    fs.symlinkSync(Buffer.from([0x74, 0xff]), path.join(f.base, "badt"));
+    fs.symlinkSync(Buffer.from([0x74, 0xff]), path.join(f.base, "d", "badu"));
+    assert.throws(() => realpath(root, "badt"), /outside the sandbox.*not valid UTF-8/);
+    assert.throws(() => realpath(root, "badt/../f.txt"), /not valid UTF-8/);
+    assert.throws(() => realpath(root, "d/badu"), /not valid UTF-8/);
+    assert.throws(() => realpath(root, "d/badu/x"), /not valid UTF-8/);
+    // a valid link next to them still resolves
+    assert.equal(realpath(root, "lf"), path.join(f.base, "f.txt"));
+  } finally {
+    f.done();
+  }
+});

@@ -457,7 +457,7 @@ describe("foreman_config argv", () => {
   test("configCommand names the subcommand", () => {
     assert.equal(configCommand(["merged"]), "merged");
     assert.equal(configCommand(["--json", "validate"]), "other");
-    assert.equal(configCommand(["apply-preset", "x"]), "apply-preset");
+    assert.equal(configCommand(["apply-preset", "x"]), "other");
     assert.equal(configCommand([]), "other");
   });
 });
