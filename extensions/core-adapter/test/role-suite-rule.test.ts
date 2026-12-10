@@ -36,7 +36,7 @@ test("D219: the role files name `foreman test-run`, not the script path", () => 
     assert.match(text, /`foreman test-run /);
     assert.doesNotMatch(text, /foreman_test_run\.mjs/);
   }
-  assert.match(read("agents/reviewer.md"), /foreman test-run --wait <id> --max 540/);
+  assert.match(read("agents/reviewer.md"), /foreman test-run --wait <id> --max 200/);
   assert.match(read("agents/builder.md"), /foreman test-run --targeted <node args and files>/);
 });
 
@@ -105,4 +105,13 @@ test("test reuse: the reviewer reads and judges the ignored lists of a reuse fro
   assert.match(text, /A folder marked `\(record: …\)` and caches such as `__pycache__\/` are no reason to doubt/);
   assert.match(text, /When you doubt a pass \(such an ignored entry, an `unknown` or a capped list, the change touches the test runner/);
   assert.match(text, /FOREMAN_TEST_REUSE=0 foreman test-run --detach -- <cmd>/);
+});
+
+test("test_run waits: the reviewer calls wait again on a not-finished result and loops no waits in a codemode script; the builder's foreground suite names the bash form or the not-finished result", () => {
+  const reviewer = read("agents/reviewer.md");
+  assert.doesNotMatch(reviewer, /--max 540|max: 540/);
+  assert.match(reviewer, /`not finished`[^.\n]*call `action: "wait"` with that id again/);
+  assert.match(reviewer, /no test wait in a loop inside one codemode script/);
+  const builder = read("agents/builder.md");
+  assert.match(builder, /foreground goes through the bash form `foreman test-run -- <cmd>` with a bash `timeout`, or through `test_run`[^.\n]*`not finished`/);
 });
