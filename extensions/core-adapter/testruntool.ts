@@ -265,7 +265,7 @@ function withNotes(text: string, notes: string[]): string {
   return [first, ...notes, ...rest].join("\n");
 }
 
-/** A child's wait on run `id` (`--wait <id> --max <s>`; an abort stops the run only when `stopOnAbort`, i.e. the same `run` call started it): done gives the log path and the last lines of that log; anything else gives the id, the state line, the log path when known and the call-again line. */
+/** A child's wait on run `id` (`--wait <id> --max <s>`; an abort stops the run only when `stopOnAbort`, i.e. the same `run` call started it, not when it joined a run queued earlier): done gives the log path and the last lines of that log; anything else gives the id, the state line, the log path when known and the call-again line. */
 async function childWait(id: string, maxS: number, exec: TestRunExec, notes: string[], stopOnAbort: boolean, logHint?: string): Promise<TestRunResult> {
   const r = await runWrapper(exec, ["--wait", id, "--max", String(maxS)], stopOnAbort, id);
   const state = [...r.output.matchAll(STATE_LINE)].pop()?.[1] ?? "";
@@ -300,7 +300,7 @@ export async function execTestRun(call: TestRunCall, exec: TestRunExec): Promise
     const id = started.seen?.id ?? started.id;
     // a reuse is a finished pass: returned at once with its `reused run` line; no id line at all is a wrapper error, returned as it is
     if (!id || started.seen?.reused || exec.signal?.aborted) return { text: withNotes(shapeOutput(started.exit, started.output), notes), exit: started.exit, ...(id ? { id } : {}) };
-    return childWait(id, CHILD_WAIT_S, exec, notes, true, /; log (.+?); collect with/.exec(started.output)?.[1]);
+    return childWait(id, CHILD_WAIT_S, exec, notes, !started.seen, /; log (.+?); collect with/.exec(started.output)?.[1]);
   }
   const r = await runWrapper(exec, wrapperArgs(call), call.action === "run");
   const id = r.id ?? (call.action === "wait" || call.action === "stop" ? call.id : undefined);

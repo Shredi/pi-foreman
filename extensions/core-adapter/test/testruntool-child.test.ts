@@ -1,5 +1,5 @@
 // The test_run tool in a child session (testruntool.ts, ledger r1-small-fixes item 3): a `run` starts detached and waits at most 200 s in the same call,
-// a not-done result keeps the id, a done result returns the log path and the last 200 lines of the log, `wait` is capped at 200, an abort stops the run.
+// a not-done result keeps the id, a done result returns the log path and the last 200 lines of the log, `wait` is capped at 200, an abort stops the run the call started.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
@@ -139,6 +139,19 @@ test("an abort during the child's wait stops the run with --stop <id>", async (t
   const end2 = Date.now() + 8000;
   while (!r.calls().some((c) => c.includes("--stop")) && Date.now() < end2) await new Promise((x) => setTimeout(x, 20));
   assert.deepEqual(r.calls().find((c) => c.includes("--stop")), ["--stop", "run-7"]);
+});
+
+test("an abort during the wait of a run that joined an already queued run sends no --stop", async (t) => {
+  const r = rig(t, { run: { out: "foreman_test_run: same command already queued as run run-9; collect it with --wait run-9\n" }, wait: { out: "", hang: true }, stop: { out: "" } });
+  const ac = new AbortController();
+  const p = execTestRun(call({ command: ["npm", "test"] }), r.exec({ signal: ac.signal }));
+  const end = Date.now() + 8000;
+  while (r.calls().length < 2 && Date.now() < end) await new Promise((x) => setTimeout(x, 20));
+  assert.deepEqual(r.calls()[1], ["--wait", "run-9", "--max", "200"]);
+  ac.abort();
+  await p;
+  await new Promise((x) => setTimeout(x, 500));
+  assert.ok(!r.calls().some((c) => c.includes("--stop")), JSON.stringify(r.calls()));
 });
 
 test("a main session run is unchanged: no detach, no wait, the wrapper's exit and output", async (t) => {
