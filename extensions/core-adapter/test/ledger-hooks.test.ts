@@ -40,7 +40,7 @@ describe("io-only (the ports reach the outside only through io)", () => {
       f.done();
     }
   });
-  test("a run with a path outside the sandbox root never touches it: the guard answers, the file is not read", async () => {
+  test("a run with a ledger path outside the sandbox root never touches it: the guard fails closed (denies), the file is not read", async () => {
     const f = sandbox();
     try {
       const outside = fs.realpathSync.native(mkTestTmp("hooks-out-"));
@@ -51,7 +51,7 @@ describe("io-only (the ports reach the outside only through io)", () => {
         const stdin = JSON.stringify({ session_id: "s", tool_name: "Write", tool_input: { file_path: target, content: "x" } });
         const r = await guardMain([], { ...guardedIo(f.base), stdin, env: { TMPDIR: path.join(f.base, "tmp") } });
         assert.equal(r.exit, 0);
-        assert.equal(r.stdout, "");
+        assert.match(r.stdout, /"permissionDecision": "deny".*outside the root the harness can read/);
         assert.equal(fs.readFileSync(target, "utf8"), "- [ ] 1. z\n");
       } finally {
         rmTestTmp(outside);
@@ -140,21 +140,23 @@ describe("pyjson and pypath against Python", () => {
   test("os.path.basename, dirname, isabs, join, normcase, expanduser of posixpath and ntpath agree", async (t) => {
     const py = await needPython(t);
     if (!py) return;
-    const inputs = ["", "a", "/", "//", "a/b", "a/b/", "/a//b", "C:\\x\\y", "C:x", "c:/X/Y.md", "\\\\srv\\sh\\f", "a\\b/c", "~", "~/x", "~\\x", ".workflow/LEDGER-a.md", "/tmp/.WorkFlow/", "é/ü"];
+    const inputs = ["", "a", "/", "//", "a/b", "a/b/", "/a//b", "C:\\x\\y", "C:x", "c:/X/Y.md", "\\\\srv\\sh\\f", "a\\b/c", "~", "~/x", "~\\x", ".workflow/LEDGER-a.md", "/tmp/.WorkFlow/", "é/ü", "İx\\Y", "\u212AELVIN/ß", "ΑΣ", "~x"];
     const code = [
       "import sys, json, posixpath, ntpath",
       "out = {}",
       "xs = json.load(sys.stdin)",
       "for name, m in (('posix', posixpath), ('nt', ntpath)):",
-      "    out[name] = [[m.basename(x), m.dirname(x), m.isabs(x), m.join(x, 'z'), m.join('q', x), m.normcase(x)] for x in xs]",
+      "    out[name] = [[m.basename(x), m.dirname(x), m.isabs(x), m.join(x, 'z'), m.join('q', x), m.normcase(x), m.expanduser(x)] for x in xs]",
       "sys.stdout.write(json.dumps(out))",
     ].join("\n");
-    const r = spawnSync(py.executable, ["-I", "-c", code], { input: JSON.stringify(inputs), encoding: "utf8" });
+    // the live Python of the host is the oracle: on a Windows host ntpath.normcase is the LCMapStringEx branch (no table made on another OS stands in for it)
+    const env = { HOME: "/h/me", USERPROFILE: "C:\\Users\\me", USERNAME: "me", ...(process.platform === "win32" ? { SystemRoot: process.env.SystemRoot ?? "" } : {}) };
+    const r = spawnSync(py.executable, ["-I", "-c", code], { input: JSON.stringify(inputs), encoding: "utf8", env });
     assert.equal(r.status, 0, r.stderr);
     const expected = JSON.parse(r.stdout) as Record<string, unknown[][]>;
     for (const [name, platform] of [["posix", "linux"], ["nt", "win32"]] as const) {
       const px = pyPathFor(platform);
-      inputs.forEach((x, i) => assert.deepEqual([px.basename(x), px.dirname(x), px.isabs(x), px.join(x, "z"), px.join("q", x), px.normcase(x)], expected[name]![i], `${name} ${JSON.stringify(x)}`));
+      inputs.forEach((x, i) => assert.deepEqual([px.basename(x), px.dirname(x), px.isabs(x), px.join(x, "z"), px.join("q", x), px.normcase(x), px.expanduser(x, env)], expected[name]![i], `${name} ${JSON.stringify(x)}`));
     }
   });
 });

@@ -5,7 +5,7 @@
 // Temporary migration code (removed with the Python script).
 import type { FileRoot, PortIo, PortMain, PortOutput } from "./paritykit.ts";
 import { ITEM_LINE_MAX, ITEM_LINE_RE, isLiveLedgerName, itemLengths, itemLineRefusal, sessionMarkerPath } from "./ledgerrules.ts";
-import { catching, isFileOf, memoTempdir, printed, realpathOf } from "./hookio.ts";
+import { catching, isFileOf, MarkerOutsideRoot, memoTempdir, printed, realpathOf } from "./hookio.ts";
 import { isPyDict, isJsonFailure, pyJsonDumps, pyJsonLoadExact, pyStr, pyTruthy, type PyDict } from "./pyjson.ts";
 import { pyPathFor, type PyPath } from "./pypath.ts";
 import { decodeUtf8Strict, pyCRecursionLimit, pyLen, pyLstrip, pySplitlines, pyStrip } from "./pytext.ts";
@@ -54,6 +54,14 @@ const DENY_EXISTING =
   " is an EXISTING live ledger — likely another session's or a previous task's. Overwriting it destroys that task's state (.workflow/ is shared and not git-tracked). " +
   "Create a NEW topic-named ledger at ./.workflow/LEDGER-<topic>.md instead. If you genuinely mean to continue THIS ledger, use Edit (surgical, content-preserving) " +
   "rather than Write. Set LEDGER_WRITE_GUARD=0 to disable this guard.";
+
+// Stricter than Python (step 07 stop item: io must reach every drive): the two refusals of a file root that cannot see a path Python would follow.
+const DENY_OUTSIDE_LEDGER =
+  " is a live ledger path that resolves outside the root the harness can read (for example a link to another drive), so the guard cannot tell whose ledger it is. " +
+  "Write it through its real location instead, or Edit it. Set LEDGER_WRITE_GUARD=0 to disable this guard.";
+const DENY_OUTSIDE_MARKER =
+  " is an EXISTING live ledger, and the session marker lies outside the root the harness can read (for example on another drive), so the guard cannot tell whether this " +
+  "session owns it. Use Edit (surgical, content-preserving) rather than Write, or create a NEW topic-named ledger. Set LEDGER_WRITE_GUARD=0 to disable this guard.";
 
 const verdict = (reason: string): string =>
   pyJsonDumps(new Map<string, unknown>([["hookSpecificOutput", new Map<string, unknown>([["hookEventName", "PreToolUse"], ["permissionDecision", "deny"], ["permissionDecisionReason", reason]])]]));
@@ -105,8 +113,13 @@ function guard(data: PyDict, ctx: GuardCtx, platform: string, px: PyPath, opts: 
   const filePath = text(get(toolInput, "file_path"));
   if (!filePath) return "";
 
-  const real = realpathOf(ctx.fs, ctx.cwd, filePath, platform);
-  const exists = isFileOf(ctx.fs, real);
+  const real = realpathOf(ctx.fs, filePath, platform);
+  if (real === null) {
+    // the root cannot look at the path (a link out of it): fail closed when the path as written is a live ledger under .workflow
+    if (isLiveLedgerName(px.basename(filePath)) && px.basename(px.dirname(filePath)).toLowerCase() === ".workflow") return printed(verdict(`LEDGER GUARD: ${filePath}${DENY_OUTSIDE_LEDGER}`), platform);
+    return "";
+  }
+  const exists = isFileOf(ctx.fs, real, platform);
   if (!isLiveLedgerName(px.basename(real))) return "";
   // the raw path's parent or the realpath's parent is named .workflow (a symlinked .workflow/ resolves to its target's name)
   const rawParent = px.basename(px.dirname(filePath)).toLowerCase();
@@ -131,8 +144,14 @@ function guard(data: PyDict, ctx: GuardCtx, platform: string, px: PyPath, opts: 
   if (!exists) return ""; // brand-new file: this IS how a ledger gets created
 
   const tempdir = memoTempdir(ctx.fs, ctx.env, ctx.cwd, platform);
-  const cache = pyTruthy(sessionId) ? sessionMarkerPath(pyStr(sessionId), tempdir) : null;
-  if (!cache || !isFileOf(ctx.fs, cache)) return ""; // no marker at all -> fail open (manual install)
+  let cache: string | null;
+  try {
+    cache = pyTruthy(sessionId) ? sessionMarkerPath(pyStr(sessionId), tempdir) : null;
+  } catch (e) {
+    if (e instanceof MarkerOutsideRoot) return printed(verdict(`LEDGER GUARD: ${real}${DENY_OUTSIDE_MARKER}`), platform); // fail closed
+    throw e;
+  }
+  if (!cache || !isFileOf(ctx.fs, cache, platform)) return ""; // no marker at all -> fail open (manual install)
 
   const bound = boundPath(ctx.fs, cache, opts);
   if (bound && pathsEqual(ctx.fs, bound, real, px)) return ""; // this session's own ledger -> Write is fine

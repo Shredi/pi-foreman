@@ -115,6 +115,13 @@ const CASES: Case[] = [
   { name: "dangling symlink", stdin: payload({}), files: { ...M0 }, setup: link("nowhere", LED, "file") },
   { name: "symlink loop", stdin: payload({}), files: { ...M0 }, setup: (r) => { link("LEDGER-b.md", LED, "file")(r); link("LEDGER-a.md", ".workflow/LEDGER-b.md", "file")(r); } },
   { name: "marker is a symlink", stdin: payload({}), files: { [LED]: BASE, "../tmp/real.json": "{}" }, setup: (r) => fs.symlinkSync(path.join(r.tmp, "real.json"), path.join(r.tmp, `fable-orch-model-${SID}.json`)) },
+  { name: "lone high surrogate in file_path (realpath raises: no bind), a U+FFFD-named ledger exists", stdin: payload({ tool_input: { file_path: ".workflow/LEDGER-\ud800.md" } }), files: { ".workflow/LEDGER-\ufffd.md": BASE, ...M0 } },
+  { name: "lone low surrogate U+DC00 in file_path", stdin: payload({ tool_input: { file_path: ".workflow/LEDGER-\udc00.md" } }), files: { ".workflow/LEDGER-\ufffd.md": BASE, ...M0 } },
+  { name: "U+DC80 in file_path (a surrogateescape byte)", stdin: payload({ tool_input: { file_path: ".workflow/LEDGER-\udc80.md" } }), files: { ".workflow/LEDGER-\ufffd.md": BASE, ...M0 } },
+  { name: "surrogate pair in file_path binds", stdin: payload({ tool_input: { file_path: ".workflow/LEDGER-😀.md" } }), files: { ".workflow/LEDGER-😀.md": BASE, ...M0 } },
+  { name: "lone surrogate in a ledger -f path", stdin: bash("ledger -f .workflow/LEDGER-\ud800.md mark 1"), files: { ".workflow/LEDGER-\ufffd.md": BASE, ...M0 } },
+  { name: "lone surrogate in the Bash cwd", stdin: bash("ledger -f LEDGER-a.md mark 1", { cwd: ".workflow\ud800" }), files: { ".workflow\ufffd/LEDGER-a.md": BASE, ...M0 } },
+  { name: "lone surrogate in session_id (dropped from the marker name)", stdin: payload({ session_id: "s\ud800x" }), files: { [LED]: BASE, "../tmp/fable-orch-model-sx.json": "{}" } },
   { name: "nul in path", stdin: payload({ tool_input: { file_path: `${LED}\u0000x` } }), files: { [LED]: BASE, ...M0 } },
   { name: "TMPDIR unusable", stdin: payload({}), files: { [LED]: BASE }, env: { TMPDIR: "/nonexistent-dir-xyz/none" } },
   // Bash: ledger -f PATH <write>

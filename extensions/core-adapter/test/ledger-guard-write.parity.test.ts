@@ -5,12 +5,11 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { spawnSync } from "node:child_process";
-import { after, describe, test } from "node:test";
+import { describe, test } from "node:test";
 import { mulberry32 } from "./_prng.ts";
 import { main, overLimit } from "../ledger-guard-write.ts";
 import { needPython, runLive, type VolatileField } from "./_parity.ts";
 import { ITEM_LINE_MAX } from "../ledgerrules.ts";
-import { mkTestTmp, rmTestTmp } from "./_tmpbase.ts";
 import type { RecordRoots } from "../paritykit.ts";
 
 const SCRIPT = path.resolve(import.meta.dirname, "..", "..", "..", "core", "scripts", "ledger_guard_write.py");
@@ -137,9 +136,15 @@ const CASES: Case[] = [
   { name: "symlink: dangling ledger", stdin: write(LED, BASE), files: { ...marker("x") }, setup: link("nowhere", LED, "file") },
   { name: "symlink: loop", stdin: write(LED, BASE), files: { ...marker("x") }, setup: (r) => { link("LEDGER-b.md", LED, "file")(r); link("LEDGER-a.md", ".workflow/LEDGER-b.md", "file")(r); } },
   { name: "symlink: marker is a link to the marker", stdin: write(LED, BASE), files: { [LED]: BASE, "../tmp/real.json": JSON.stringify({ ledger: LED }) }, setup: (r) => fs.symlinkSync(path.join(r.tmp, "real.json"), path.join(r.tmp, `fable-orch-model-${SID}.json`)) },
-  // candidate parity exceptions (the sandbox refuses a path that leaves the root): kept out of CASES, see the tests below
   { name: "dotdot in path", stdin: write("x/../.workflow/LEDGER-a.md", BASE), files: { [LED]: BASE, ...marker("x") } },
   { name: "absolute-style trailing slash", stdin: write(`${LED}/`, BASE), files: { [LED]: BASE, ...marker("x") } },
+  { name: "marker ledger holds a NUL (_paths_equal raises, answers false)", stdin: write(LED, BASE), files: { [LED]: BASE, ...marker("x\u0000y") } },
+  { name: "lone high surrogate in file_path (realpath raises: fail open)", stdin: write(".workflow/LEDGER-\ud800.md", `- [ ] 1. ${LONG}\n`) },
+  { name: "lone high surrogate in file_path, a U+FFFD-named ledger exists", stdin: write(".workflow/LEDGER-\ud800.md", `- [ ] 1. ${LONG}\n`), files: { ".workflow/LEDGER-\ufffd.md": BASE, ...marker("x") } },
+  { name: "lone low surrogate U+DC00 in file_path", stdin: write(".workflow/LEDGER-\udc00.md", `- [ ] 1. ${LONG}\n`), files: { ".workflow/LEDGER-\ufffd.md": BASE, ...marker("x") } },
+  { name: "U+DC80 in file_path (a surrogateescape byte: realpath does not raise)", stdin: write(".workflow/LEDGER-\udc80.md", `- [ ] 1. ${LONG}\n`) },
+  { name: "U+DC80 in file_path, new file, no limit hit", stdin: write(".workflow/LEDGER-\udcff.md", "x") },
+  { name: "surrogate pair in file_path is fine", stdin: write(".workflow/LEDGER-😀.md", `- [ ] 1. ${LONG}\n`), files: { ".workflow/LEDGER-😀.md": BASE, ...marker("x") } },
   { name: "nul in path", stdin: write(`${LED}\u0000x`, BASE), files: { [LED]: BASE, ...marker("x") } },
   { name: "TMPDIR unusable", stdin: write(LED, BASE), files: { [LED]: BASE }, env: { TMPDIR: "/nonexistent-dir-xyz/none" } },
 ];
@@ -162,28 +167,7 @@ describe("ledger-guard-write.ts units", () => {
   });
 });
 
-// A ledger symlinked to a file OUTSIDE the sandbox root: Python follows the link, the port's io.fs refuses it; the port then answers with the lexical path (hookio.realpathOf).
-// Recorded as a candidate exception, not hidden: these cases show what differs (if anything).
-describe("candidate exceptions: a symlink out of the root", () => {
-  const OUTSIDE = fs.realpathSync.native(mkTestTmp("pf-out-"));
-  after(() => rmTestTmp(OUTSIDE));
-  const outside = (r: RecordRoots): void => {
-    const dir = path.join(OUTSIDE, ".workflow");
-    fs.mkdirSync(dir, { recursive: true });
-    const o = path.join(dir, "LEDGER-o.md");
-    fs.writeFileSync(o, BASE);
-    link(o, LED, "file")(r);
-  };
-  test("existing ledger that is a link to a file outside: guard answer", async (t) => {
-    const py = await needPython(t);
-    if (!py) return;
-    const results = await runLive(py, { python: { script: SCRIPT }, main, stdin: write(LED, BASE), files: { ...marker("x") }, setup: outside, flagSets: [FLAGS[0]!], volatile: VOLATILE });
-    for (const r of results) console.log("symlink-out guard:", JSON.stringify({ equal: r.comparison.equal, diffs: r.comparison.diffs, py: r.python.stdout.slice(0, 80), ts: r.ts.stdout.slice(0, 80) }));
-    // Python denies (the link leads to a live ledger the marker does not bind); the port cannot look outside its root and lets the write pass
-    assert.equal(results[0]!.python.stdout.includes("permissionDecision"), true);
-    assert.equal(results[0]!.ts.stdout, "");
-  });
-});
+// A ledger path that leaves the io root (a link out of it): the port fails closed where Python follows the link; see ledger-hooks-edge.test.ts ("Stricter than Python").
 
 describe("generated texts (seeded): over_limit and the whole guard against Python", () => {
   const PARTS = ["- [ ] 1. a", "- [x] 2. b", "- [ ] V. v", "  - [ ] 3. nested", "```", "   ```", "- [ ] deferred: r — 4. d", "plain line", "", "- [ ] ٣. arabic", "- [~] 1. dup"];

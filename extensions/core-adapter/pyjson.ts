@@ -1,7 +1,7 @@
 // Python's data model for JSON, for the hook ports of the ts move (steps 05 and 06): `json.load` into ints (bigint), floats (number), `None` (null), dicts (Map, in
 // insertion order), `json.dumps` / `json.dump` with their defaults (ensure_ascii, ", " and ": "), `str()`, `repr()` and the truthiness of such values. The parser is
 // pytext's `pyJsonLoads` in its `exact` mode. Temporary migration code (removed with the Python scripts).
-import { PyUncaught, pyJsonLoads, pyRepr } from "./pytext.ts";
+import { PyUncaught, pyJsonLoadsExact, pyRepr } from "./pytext.ts";
 
 export type PyDict = Map<string, unknown>;
 
@@ -59,7 +59,7 @@ export function pyTruthy(v: unknown): boolean {
 }
 
 /** `json.load` of a text in Python's data model; a syntax error throws a SyntaxError, a nesting too deep a PyUncaught (RecursionError), like `pyJsonLoads`. */
-export const pyJsonLoadExact = (text: string, limit?: number): unknown => pyJsonLoads(text, limit, true);
+export const pyJsonLoadExact = (text: string, limit?: number): unknown => pyJsonLoadsExact(text, limit);
 
 /** True for the error `pyJsonLoads` throws for a text `json.load` refuses (ValueError: a syntax error, a too long int) or cannot nest (RecursionError). */
 export const isJsonFailure = (e: unknown): boolean => e instanceof SyntaxError || e instanceof PyUncaught;

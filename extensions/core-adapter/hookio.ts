@@ -1,7 +1,6 @@
 // What the two hook ports of the ts move (ledger-guard-write.ts, ledger-bind.ts: steps 05) share: which thrown errors stand for a Python exception (the scripts catch
 // every Exception and fail open; any other JS error is a bug of the port and is rethrown), the file calls that answer like Python outside the sandbox, the memoized temp
 // dir, and the stdout line ending. Temporary migration code (removed with the Python scripts).
-import * as path from "node:path";
 import type { FileRoot } from "./paritykit.ts";
 import { gettempdir } from "./ledgerrules.ts";
 import { probeDir } from "./ledgercore.ts";
@@ -23,7 +22,10 @@ export function isPyException(e: unknown): boolean {
   return typeof code === "string" && (/^E[A-Z0-9]+$/.test(code) || code === "ERR_INVALID_ARG_VALUE");
 }
 
-/** Runs `fn`: a Python-exception error becomes `onPyError`'s answer, any other error is rethrown. */
+/**
+ * Runs `fn`: a Python-exception error becomes `onPyError`'s answer, any other error is rethrown. A rethrown error (a bug of the port) makes `main` REJECT where Python
+ * would have failed open (no output, exit 0): step 07, which wires the ports in, must turn a rejected `main` into that fail-open answer.
+ */
 export function catching<T>(fn: () => T, onPyError: T): T {
   try {
     return fn();
@@ -34,20 +36,48 @@ export function catching<T>(fn: () => T, onPyError: T): T {
 }
 
 /**
- * `os.path.realpath(p)`. A path the sandbox refuses (outside the root, or leading out of it) cannot be looked at: it is answered with its lexical absolute path
- * (candidate parity exception: Python would follow the symlinks there). Other errors are thrown.
+ * A string Python's POSIX file calls cannot encode: a lone surrogate other than U+DC80..U+DCFF (those are `surrogateescape` bytes). `os.path.realpath` raises
+ * UnicodeEncodeError on it (a ValueError, so `os.path.isfile` answers false). On Windows the wide-character API takes it, so nothing raises there.
  */
-export function realpathOf(fs: FileRoot, cwd: string, p: string, platform: string): string {
+export function pyUnencodable(p: string, platform: string): boolean {
+  if (platform === "win32") return false;
+  for (const ch of p) {
+    const cp = ch.codePointAt(0)!;
+    if (cp >= 0xd800 && cp <= 0xdfff && !(cp >= 0xdc80 && cp <= 0xdcff)) return true;
+  }
+  return false;
+}
+
+/**
+ * A POSIX path with a `surrogateescape` character (U+DC80..U+DCFF): Python's file calls turn it into a raw non-UTF-8 byte of the name, which `io.fs` (strings, UTF-8)
+ * cannot address. Parity exception: the port treats such a file as missing (Python would look for the raw-byte name).
+ */
+export function pyRawByteName(p: string, platform: string): boolean {
+  return platform !== "win32" && /[\udc80-\udcff]/.test(p.replace(/[\ud800-\udbff][\udc00-\udfff]/g, ""));
+}
+
+/** Throws what `os.fsencode` raises for a path with such a lone surrogate (a Python exception: the hook scripts fail open on it). */
+const fsEncodable = (p: string, platform: string): void => {
+  if (pyUnencodable(p, platform)) throw new PyUncaught("UnicodeEncodeError", "'utf-8' codec can't encode character: surrogates not allowed");
+};
+
+/**
+ * `os.path.realpath(p)`. A path the sandbox refuses (outside the root, or leading out of it through a link) cannot be looked at: the answer is null and each caller
+ * fails CLOSED (a stricter-than-Python case: Python would follow the link). A lone surrogate throws like Python. Other errors are thrown.
+ */
+export function realpathOf(fs: FileRoot, p: string, platform: string): string | null {
+  fsEncodable(p, platform);
   try {
     return fs.realpath(p);
   } catch (e) {
-    if (isSandboxRefusal(e)) return (platform === "win32" ? path.win32 : path.posix).resolve(cwd, p);
+    if (isSandboxRefusal(e)) return null;
     throw e;
   }
 }
 
-/** `os.path.isfile(p)`; a path the sandbox refuses is no file (candidate parity exception: Python would look). */
-export function isFileOf(fs: FileRoot, p: string): boolean {
+/** `os.path.isfile(p)`; a path the sandbox refuses is no file (the callers pass paths `realpathOf` or the marker rule already placed inside the root). */
+export function isFileOf(fs: FileRoot, p: string, platform: string): boolean {
+  if (pyRawByteName(p, platform)) return false; // parity exception: a raw-byte file name cannot be looked at
   try {
     return fs.isFile(p);
   } catch (e) {
@@ -56,10 +86,29 @@ export function isFileOf(fs: FileRoot, p: string): boolean {
   }
 }
 
-/** `tempfile.gettempdir()`: found once per run (Python caches it; the probe of a candidate dir writes and removes a file). */
+/** The session marker's temp dir lies outside the root `io.fs` can read (a Windows temp dir on another drive): Python would use it, the port cannot look. */
+export class MarkerOutsideRoot extends Error {
+  constructor(dir: string) {
+    super(`the session marker's directory lies outside the file root: ${dir}`);
+  }
+}
+
+/**
+ * `tempfile.gettempdir()`: found once per run (Python caches it; the probe of a candidate dir writes and removes a file). A candidate the root refuses cannot be
+ * probed, and Python might pick it: the run then throws MarkerOutsideRoot (candidates before it are still tried first, in Python's order).
+ */
 export function memoTempdir(fs: FileRoot, env: Record<string, string>, cwd: string, platform: string): () => string {
   let dir: string | undefined;
-  return () => (dir ??= gettempdir(env, cwd, (d) => probeDir(fs, d), platform));
+  const usable = (d: string): boolean => {
+    try {
+      fs.realpath(d);
+    } catch (e) {
+      if (isSandboxRefusal(e)) throw new MarkerOutsideRoot(d);
+      return false; // any other failure: the candidate is unusable, like probeDir's own
+    }
+    return probeDir(fs, d);
+  };
+  return () => (dir ??= gettempdir(env, cwd, usable, platform));
 }
 
 /** `print(text)`: on Windows text mode turns "\n" into "\r\n". */

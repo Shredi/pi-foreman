@@ -5,7 +5,7 @@
 // Temporary migration code (removed with the Python script).
 import type { PortIo, PortMain, PortOutput } from "./paritykit.ts";
 import { isLiveLedgerName, sessionMarkerPath } from "./ledgerrules.ts";
-import { catching, isFileOf, isPyException, memoTempdir, realpathOf } from "./hookio.ts";
+import { catching, isFileOf, isPyException, MarkerOutsideRoot, memoTempdir, realpathOf } from "./hookio.ts";
 import { isJsonFailure, isPyDict, pyJsonDumpStream, pyJsonLoadExact, pyStr, pyTruthy, type PyDict } from "./pyjson.ts";
 import { pyPathFor, type PyPath } from "./pypath.ts";
 import { PyUncaught, decodeUtf8Strict, pyCRecursionLimit, pyLstrip, pyStrip } from "./pytext.ts";
@@ -94,10 +94,16 @@ function bind(data: PyDict, ctx: GuardCtx, platform: string, px: PyPath, opts: G
   if (toolFailed(data.get("tool_response"))) return;
   if (pyTruthy(data.get("agent_id"))) return; // a subagent shares the chair's session_id: it never binds
   const sessionId = data.get("session_id");
-  const cache = pyTruthy(sessionId) ? sessionMarkerPath(pyStr(sessionId), memoTempdir(ctx.fs, ctx.env, ctx.cwd, platform)) : null;
+  let cache: string | null;
+  try {
+    cache = pyTruthy(sessionId) ? sessionMarkerPath(pyStr(sessionId), memoTempdir(ctx.fs, ctx.env, ctx.cwd, platform)) : null;
+  } catch (e) {
+    if (e instanceof MarkerOutsideRoot) return; // stricter than Python: the marker is out of the root io can read, nothing binds
+    throw e;
+  }
   if (!cache) return;
   let recreate = false;
-  if (!isFileOf(ctx.fs, cache)) {
+  if (!isFileOf(ctx.fs, cache, platform)) {
     if (!pluginInstall(ctx.env)) return; // manual install: nothing to bind onto
     recreate = true;
   }
@@ -121,8 +127,9 @@ function bind(data: PyDict, ctx: GuardCtx, platform: string, px: PyPath, opts: G
   }
   if (typeof filePath !== "string" || !filePath) return;
 
-  const real = realpathOf(ctx.fs, ctx.cwd, filePath, platform);
-  if (!isFileOf(ctx.fs, real)) return; // Write payload for a path that was never actually created
+  const real = realpathOf(ctx.fs, filePath, platform);
+  if (real === null) return; // stricter than Python: the path leads out of the root io can read (a link to another drive), nothing binds
+  if (!isFileOf(ctx.fs, real, platform)) return; // Write payload for a path that was never actually created
   if (!isLiveLedgerName(px.basename(real))) return;
   // the raw path's parent or the realpath's parent is named .workflow (a symlinked .workflow/ resolves to its target's name)
   const rawParent = px.basename(px.dirname(filePath)).toLowerCase();

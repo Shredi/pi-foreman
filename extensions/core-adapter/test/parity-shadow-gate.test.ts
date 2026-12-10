@@ -349,7 +349,8 @@ describe("report", () => {
 describe("port registry and module data", () => {
   test("PORTS holds only the shipped ports (no test leftovers) and portHash of an unregistered module is none", async () => {
     const mod = await import("../parity-ports.ts");
-    assert.deepEqual(Object.keys(mod.PORTS).filter((k) => !["ledger", "ledger-guard-write", "ledger-bind"].includes(k)), []);
+    // exact names: the shipped ports; `ledger` alone may be gone (the gate tests above delete it from the shared registry), anything else is a test leftover
+    assert.deepEqual(Object.keys(mod.PORTS).filter((k) => k !== "ledger").sort(), ["ledger-bind", "ledger-guard-write"]);
     assert.equal(portHash("nothing"), "none");
   });
   test("portHash is over the sorted files' names and bytes: a changed byte or file changes it", () => {

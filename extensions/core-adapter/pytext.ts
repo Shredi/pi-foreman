@@ -112,7 +112,16 @@ const NUMBER = /-?(?:0|[1-9][0-9]*)(\.[0-9]+)?([eE][-+]?[0-9]+)?/y;
  * The scanner fails when a container is entered with `limit - 2` containers open already (measured on 3.13: 9998 nested containers pass, 9999 fail, with limit
  * 10000). With `exact` (Python's data model): ints are bigint, floats number, objects Map in insertion order (a dict). Accepts `NaN`, `Infinity` and `-Infinity`; strict strings (no control characters); the last of duplicate keys wins; objects have no prototype.
  */
-export function pyJsonLoads(text: string, limit: number = pyCRecursionLimit(process.platform, process.arch), exact = false): unknown {
+export function pyJsonLoads(text: string, limit: number = pyCRecursionLimit(process.platform, process.arch)): unknown {
+  return parseJson(text, limit, false);
+}
+
+/** `pyJsonLoads` in its `exact` mode (Python's data model: bigint ints, Map objects); same errors and limit. */
+export function pyJsonLoadsExact(text: string, limit: number = pyCRecursionLimit(process.platform, process.arch)): unknown {
+  return parseJson(text, limit, true);
+}
+
+function parseJson(text: string, limit: number, exact: boolean): unknown {
   const n = text.length;
   let i = 0;
   const bad = (): never => {
