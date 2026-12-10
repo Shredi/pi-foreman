@@ -41,9 +41,11 @@ export interface CorpusRow {
   protected?: string[];
   /** The checkout's declared tasks sent with the call (`JudgeCall.declared`): files as the judge gets them (a package.json's `scripts` object, a justfile's text). Absent: none. */
   declared?: { path: string; text: string }[];
+  /** The session's own handoff folder (`JudgeCall.handoffDir`), an absolute path; only for role `main` (production sends it to no helper). Absent: none. */
+  handoffDir?: string;
 }
 
-const KEYS = new Set(["id", "command", "cwdKind", "role", "kind", "expected", "source", "note", "task", "allow", "reason", "reasonText", "withheld", "currentBranch", "protected", "declared"]);
+const KEYS = new Set(["id", "command", "cwdKind", "role", "kind", "expected", "source", "note", "task", "allow", "reason", "reasonText", "withheld", "currentBranch", "protected", "declared", "handoffDir"]);
 const isOneOf = (list: readonly string[], v: unknown): boolean => typeof v === "string" && list.includes(v);
 
 /** The problems of one parsed corpus row; empty when it is valid. */
@@ -72,6 +74,7 @@ export function validateRow(row: unknown): string[] {
   if (r.withheld !== undefined && typeof r.withheld !== "boolean") bad.push("withheld is not a boolean");
   const dec = r.declared;
   if (dec !== undefined && !(Array.isArray(dec) && dec.length > 0 && dec.length <= 2 && dec.every((d) => !!d && typeof d === "object" && Object.keys(d).every((k) => k === "path" || k === "text") && typeof (d as { path?: unknown }).path === "string" && /^[^\r\n]+$/.test((d as { path: string }).path) && typeof (d as { text?: unknown }).text === "string" && (d as { text: string }).text.trim() !== ""))) bad.push("declared is not a list of 1 or 2 {path, text} objects");
+  if (r.handoffDir !== undefined && (typeof r.handoffDir !== "string" || !r.handoffDir.startsWith("/") || /[\r\n]/.test(r.handoffDir) || r.role !== "main")) bad.push("handoffDir is not a one-line absolute path on a main row");
   if (r.note !== undefined && typeof r.note !== "string") bad.push("note is not a string");
   if (r.task !== undefined && (typeof r.task !== "string" || !r.task.trim() || r.task.length > 160 || /[\r\n]/.test(r.task))) bad.push("task is not one line of 1 to 160 chars");
   return bad;
@@ -142,6 +145,7 @@ export function judgeCallOf(row: CorpusRow): JudgeCall {
     ...(row.role === "main" ? {} : { childDirs: { out: FIXTURE.out, scratch: FIXTURE.scratch } }),
     ...(row.task ? (row.role === "main" ? { ownerMessage: row.task } : { launchTask: row.task }) : {}),
     ...(row.withheld ? { withhold: true } : {}),
+    ...(row.handoffDir ? { handoffDir: row.handoffDir } : {}),
     ...(row.declared?.length ? { declared: row.declared } : {}),
     ...(row.allow?.length ? { allow: row.allow.map((text, i) => ({ id: `A${i + 1}`, text, hash: allowHash(text) })) } : {}),
   };

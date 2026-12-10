@@ -1,4 +1,4 @@
-// The `child-write-outside` refusal names the refused path (or the cwd), the worktree root it was compared with and the sanctioned targets.
+// The `child-write-outside` refusal names the refused path (or the cwd), every write root of the child (worktree, scratch dir, output folder), which the target is outside, and the sanctioned targets.
 // Behaviour is pinned too: the same calls stay blocked, `git pull --ff-only` in the worktree stays allowed.
 import { test, after } from "node:test";
 import assert from "node:assert/strict";

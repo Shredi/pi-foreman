@@ -180,7 +180,10 @@ test("fold: groups merge keys, states apply in row order, an expired entry opens
   assert.equal(entries.length, 2);
   const merged = entries.find((e) => e.key === a.key)!;
   assert.deepEqual([merged.count, merged.keys.length, merged.name], [2, 2, "alpha and beta"]);
-  assert.deepEqual(setState(store, b.key, { state: "planned", label: "round 7" }, "test"), { ok: true, key: a.key, state: "planned" });
+  const refused = setState(store, b.key, { state: "planned", label: "round 7" }, "test");
+  assert.deepEqual(refused, { ok: false, error: `key ${b.key} is in group ${a.key}; a state change acts on the whole group: use key ${a.key}` });
+  assert.equal(setState(store, b.key.slice(0, 5), { state: "planned" }, "test").ok, false);
+  assert.deepEqual(setState(store, a.key, { state: "planned", label: "round 7" }, "test"), { ok: true, key: a.key, state: "planned" });
   entries = foldRows(readRows(store.file));
   assert.deepEqual([entries.find((e) => e.key === a.key)!.state, entries.find((e) => e.key === a.key)!.label], ["planned", "round 7"]);
   assert.equal(setState(store, a.key.slice(0, 5), { state: "done", pr: 12 }, "test").ok, true);

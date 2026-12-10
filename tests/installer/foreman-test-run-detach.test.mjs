@@ -274,3 +274,58 @@ test("a done file is not taken for a run record by --list", () => {
     cleanup(dir);
   }
 });
+
+const queuedDetach = (dir, extra) => spawnSync(process.execPath, [SCRIPT, "--exec", "--", process.execPath, "-e", "0"], { env: env(dir, { FOREMAN_TEST_DETACH: "1", FOREMAN_TEST_REUSE: "0", ...extra }), encoding: "utf8", timeout: 20_000 });
+const recordOf = (dir, id) => {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(runsDir(dir), `${id}.json`), "utf8"));
+  } catch {
+    return undefined;
+  }
+};
+const until = async (cond, ms = 8000) => {
+  const end = Date.now() + ms;
+  while (!cond()) {
+    assert.ok(Date.now() < end, "condition not reached in time");
+    await new Promise((r) => setTimeout(r, 20));
+  }
+};
+
+test("detach dedupe: the same command with another NODE_OPTIONS is a separate run; the same env is deduped", async () => {
+  const dir = tmp();
+  try {
+    holdLock(dir);
+    const a = queuedDetach(dir, { NODE_OPTIONS: "--max-old-space-size=256" });
+    const idA = /run ([a-z0-9-]+) detached/.exec(a.stdout)?.[1];
+    assert.ok(idA, a.stdout + a.stderr);
+    await until(() => recordOf(dir, idA)?.state === "waiting" && recordOf(dir, idA)?.key);
+    const b = queuedDetach(dir, { NODE_OPTIONS: "--max-old-space-size=512" });
+    assert.match(b.stdout, /run [a-z0-9-]+ detached/, "another toolchain env starts its own run");
+    assert.doesNotMatch(b.stdout, /already queued/);
+    const c = queuedDetach(dir, { NODE_OPTIONS: "--max-old-space-size=256" });
+    assert.equal(c.stdout, `foreman_test_run: same command already queued as run ${idA}; collect it with --wait ${idA}\n`);
+  } finally {
+    cleanup(dir);
+  }
+});
+
+test("wait: prints the log path line before the log tail and the state line on done and on died", async () => {
+  const dir = tmp();
+  try {
+    const r = exec(dir, 'console.log("tail-line"); process.exit(0)', { FOREMAN_TEST_DETACH: "1" });
+    const id = /run ([a-z0-9-]+) detached; log (.+?);/.exec(r.stdout);
+    assert.ok(id, r.stdout);
+    const w = wrapper(dir, ["--wait", id[1], "--max", "30"]);
+    assert.equal(w.status, 0, w.stdout + w.stderr);
+    assert.match(w.stdout, new RegExp(`^foreman_test_run: log ${id[2].replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\n[^]*tail-line\\nforeman_test_run: run ${id[1]} done, exit 0`));
+    const logFile = path.join(histDir(dir), "gone-9.log");
+    fs.writeFileSync(logFile, "some output\n");
+    const old = new Date(Date.now() - 120_000);
+    fs.utimesSync(logFile, old, old);
+    const g = wrapper(dir, ["--wait", "gone-9", "--max", "1"]);
+    assert.equal(g.status, 1);
+    assert.match(g.stdout, /^foreman_test_run: log .*gone-9\.log\nsome output\nforeman_test_run: run gone-9 died/);
+  } finally {
+    cleanup(dir);
+  }
+});

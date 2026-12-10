@@ -180,6 +180,32 @@ no shell, its own process group, 10 s timeout, stdout up to 16 KB. It prints a J
   kept per source. The row key is `<source>:<id>`. Output is display data only and never reaches the model.
 - Bad output keeps the last good rows for one more run, then they show dashes. A source that never printed a valid row
   shows one dash row named after the source, so a broken script stays visible.
+- Optional row fields (old scripts keep working without them):
+  - `group` (same rule as `id`): rows of one source with the same `group` fold into one combined row with the key
+    `<source>:<group>`, drawn where the first member is. The bar is the capacity-weighted mean of the members' `used` (each
+    capped at 1, so one overrun account cannot hide another's room); the marker is the weighted mean of the members' own
+    pace, so every member's reset day counts, and shows only when every member has a reset and a period. The row's time
+    text is the earliest reset. It turns red at 100 % or when every member is red on its own; a member whose reset has
+    passed counts as 0 % used and not red until the script reports again. Group like rows only (week with week, not 5h with
+    week). A row without a `group` whose `id` equals a group id is dropped. Hide or order the combined key.
+  - `groupLabel`: label of the combined row (24 characters; the first member that has one wins; default the group id).
+  - `capacity`: weight of a member, above 0 and at most 100 (default 1, a bigger plan counts more).
+  - `amount` and `unit`: a money amount (under 1e9 in size, rounded to 2 decimals) and its sign (control characters removed, at most 4 characters). The strip shows
+    `41.20 €` in the right column instead of the reset text; a row with `amount` and no `used` has no bar and no percent.
+    Amounts are never summed over a group. An amount shows only while its row is current: after two failed runs, or after
+    the row's `resetsAt`, the row is a plain dash.
+- The 8-row cap counts the rows a script prints, before the fold. With three or more accounts, split into two scripts
+  (week rows, balance rows).
+
+```json
+[
+  {"id": "acct-a", "label": "Account A", "used": 0.20, "resetsAt": "2026-12-15T00:00:00Z", "period": "7d", "group": "week", "groupLabel": "Team week"},
+  {"id": "acct-b", "label": "Account B", "used": 0.30, "resetsAt": "2026-12-18T00:00:00Z", "period": "7d", "group": "week", "capacity": 2},
+  {"id": "credits-a", "label": "Credits A", "amount": 41.2, "unit": "€"},
+  {"id": "credits-b", "label": "Credits B", "amount": 12, "unit": "€"}
+]
+```
+
 - A weekly row your own script supplies can replace the built-in Claude rows: set `sidebar.strip.quotas.claude` to `false`,
   or hide single rows with `sidebar.strip.quotas.hide`.
 

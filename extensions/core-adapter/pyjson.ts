@@ -16,12 +16,13 @@
 //   pyJsonReadFile(bytes)       `json.load(open(path, encoding="utf-8"))`: strict UTF-8 (PyUnicodeDecodeError), universal newlines, then pyJsonParse
 //   pyJsonDumps(v, {indent?})   `json.dumps(v)` / `json.dumps(v, indent=n)`; ensure_ascii on, NaN allowed
 //   pyFloatRepr(x)              `repr(float)` ("1e+16", "1.0", "nan", "inf")
+//   guard model (step 06): PyVal (= PyValue), isDict, dict, pyJsonModel(text) (accept/reject by pytext.pyJsonLoads), pyDumps(v), pyFloat(v), pyIntOf(v, parse)
 //   pyEq(a, b), pyIn(x, list), pyTruthy(v), pyStr(v), pyValueRepr(v), pyFormatG(x, precision?)
 //
 // Not matched: a lone surrogate followed by its partner as two separate characters of the input text (a JS string cannot hold them apart); NaN identity is
 // modelled as every NaN being the one `json` constant object (so `[nan] == [nan]` and `nan in [nan]` are true, `nan == nan` false, as for loads results);
 // `pyJsonDumps` and the repr helpers recurse (a nesting thousands deep ends in a JS RangeError where Python raises RecursionError).
-import { PyUncaught, decodeUtf8Strict, pyCRecursionLimit, pyRepr, pyStrInt } from "./pytext.ts";
+import { DECIMAL_DIGIT_CLASS, INT_SPACE_CLASS, PyUncaught, decodeUtf8Strict, digitValue, pyCRecursionLimit, pyJsonLoads, pyRepr, pyStrInt } from "./pytext.ts";
 
 export type PyDict = Map<string, PyValue>;
 export type PyValue = null | boolean | bigint | number | string | PyValue[] | PyDict;
@@ -420,9 +421,9 @@ export const pyEq = (a: PyValue, b: PyValue): boolean => eq(a, b, false);
 /** `x in list`: identity or equality per element (so a NaN is found in a list holding one). */
 export const pyIn = (x: PyValue, list: readonly PyValue[]): boolean => list.some((e) => eq(x, e, true));
 
-/** `bool(v)`: None, False, 0, 0.0, "", [] and {} are false (NaN is true). */
-export function pyTruthy(v: PyValue): boolean {
-  if (v === null) return false;
+/** `bool(v)`: None, False, 0, 0.0, "", [] and {} are false (NaN is true); an absent value (`dict.get` miss) is false too, as the guards use it. */
+export function pyTruthy(v: PyValue | undefined): boolean {
+  if (v === null || v === undefined) return false;
   if (typeof v === "boolean") return v;
   if (typeof v === "bigint") return v !== 0n;
   if (typeof v === "number") return v !== 0;
@@ -443,3 +444,186 @@ export function pyValueRepr(v: PyValue): string {
 
 /** `str(v)`: a str as it is, everything else as its repr. */
 export const pyStr = (v: PyValue): string => (typeof v === "string" ? v : pyValueRepr(v));
+
+// ---------------------------------------------------------------------------------------------------------------------------------- step 06 guard model
+// The JSON model of the two ledger guards (step 06): the same value model under the name PyVal. Kept apart from pyJsonParse/pyJsonDumps on purpose: the guards
+// decide accept/reject by pytext.pyJsonLoads and dump with their own string escaping, bug for bug as their parity tests pin it.
+export type PyVal = PyValue;
+export const isDict = (v: unknown): v is PyDict => v instanceof Map;
+
+const NUMBER = /-?(?:0|[1-9][0-9]*)(\.[0-9]+)?([eE][-+]?[0-9]+)?/y;
+const SIMPLE: Record<string, string> = { '"': '"', "\\": "\\", "/": "/", b: "\b", f: "\f", n: "\n", r: "\r", t: "\t" };
+
+/**
+ * `json.load` of a text into the model. The text is first checked by `pytext.pyJsonLoads` (the same accept/reject decision and the same RecursionError), which
+ * throws for anything Python refuses; then the model is built by an explicit-stack parser (no recursion, so a deep document costs no JS stack).
+ */
+export function pyJsonModel(text: string): PyVal {
+  pyJsonLoads(text);
+  const n = text.length;
+  let i = 0;
+  const ws = (): void => {
+    while (i < n && (text[i] === " " || text[i] === "\t" || text[i] === "\n" || text[i] === "\r")) i++;
+  };
+  const str = (): string => {
+    i++; // the opening quote
+    let out = "";
+    for (;;) {
+      const c = text[i]!;
+      if (c === '"') {
+        i++;
+        return out;
+      }
+      if (c !== "\\") {
+        out += c;
+        i++;
+        continue;
+      }
+      const e = text[i + 1]!;
+      if (e === "u") {
+        out += String.fromCharCode(Number.parseInt(text.slice(i + 2, i + 6), 16));
+        i += 6;
+      } else {
+        out += SIMPLE[e]!;
+        i += 2;
+      }
+    }
+  };
+  const scalar = (): PyVal => {
+    const c = text[i];
+    if (c === '"') return str();
+    for (const [word, val] of [["null", null], ["true", true], ["false", false], ["NaN", Number.NaN], ["Infinity", Number.POSITIVE_INFINITY], ["-Infinity", Number.NEGATIVE_INFINITY]] as const) {
+      if (text.startsWith(word, i)) {
+        i += word.length;
+        return val;
+      }
+    }
+    NUMBER.lastIndex = i;
+    const m = NUMBER.exec(text)!;
+    i += m[0].length;
+    return m[1] === undefined && m[2] === undefined ? BigInt(m[0]) : Number(m[0]);
+  };
+  type Frame = { arr: PyVal[] | null; obj: PyDict | null; key: string };
+  const stack: Frame[] = [];
+  const put = (f: Frame, v: PyVal): void => {
+    if (f.arr) f.arr.push(v);
+    else f.obj!.set(f.key, v);
+  };
+  const key = (f: Frame): void => {
+    ws();
+    f.key = str();
+    ws();
+    i++; // the colon
+  };
+  ws();
+  for (;;) {
+    ws();
+    const c = text[i];
+    let value: PyVal;
+    let have = false;
+    if (c === "[" || c === "{") {
+      i++;
+      ws();
+      const isArr = c === "[";
+      const f: Frame = { arr: isArr ? [] : null, obj: isArr ? null : new Map(), key: "" };
+      if (text[i] === (isArr ? "]" : "}")) {
+        i++;
+        value = isArr ? f.arr! : f.obj!;
+        have = true;
+      } else {
+        stack.push(f);
+        if (!isArr) key(f);
+        continue;
+      }
+    } else {
+      value = scalar();
+      have = true;
+    }
+    // a finished value: hand it up, closing every container that ends right after it
+    while (have) {
+      const top = stack[stack.length - 1];
+      if (!top) return value!;
+      put(top, value!);
+      ws();
+      if (text[i] === ",") {
+        i++;
+        if (top.obj) key(top);
+        have = false;
+      } else {
+        i++; // the closer
+        stack.pop();
+        value = top.arr ?? top.obj!;
+      }
+    }
+  }
+}
+
+/** `json.dumps` default (ensure_ascii, `", "` and `": "`, NaN and Infinity as words). */
+export function pyDumps(v: PyVal): string {
+  if (v === null) return "null";
+  if (typeof v === "boolean") return v ? "true" : "false";
+  if (typeof v === "bigint") return pyStrInt(v);
+  if (typeof v === "number") return Number.isNaN(v) ? "NaN" : v === Number.POSITIVE_INFINITY ? "Infinity" : v === Number.NEGATIVE_INFINITY ? "-Infinity" : pyFloatRepr(v);
+  if (typeof v === "string") return dumpStr(v);
+  if (Array.isArray(v)) return `[${v.map(pyDumps).join(", ")}]`;
+  return `{${[...v].map(([k, x]) => `${dumpStr(k)}: ${pyDumps(x)}`).join(", ")}}`;
+}
+
+function dumpStr(s: string): string {
+  let out = '"';
+  for (let k = 0; k < s.length; k++) {
+    const c = s[k]!;
+    const code = s.charCodeAt(k);
+    if (c === '"') out += '\\"';
+    else if (c === "\\") out += "\\\\";
+    else if (c === "\n") out += "\\n";
+    else if (c === "\r") out += "\\r";
+    else if (c === "\t") out += "\\t";
+    else if (c === "\b") out += "\\b";
+    else if (c === "\f") out += "\\f";
+    else if (code < 0x20 || code > 0x7e) out += `\\u${code.toString(16).padStart(4, "0")}`;
+    else out += c;
+  }
+  return `${out}"`;
+}
+
+/** An ordered dict from pairs (the dicts the guards write). */
+export const dict = (pairs: [string, PyVal][]): PyDict => new Map(pairs);
+
+const FLOAT_TEXT = new RegExp(
+  `^[${INT_SPACE_CLASS}]*([+-]?)(?:(inf|infinity)|(nan)|((?:[${DECIMAL_DIGIT_CLASS}]+(?:_[${DECIMAL_DIGIT_CLASS}]+)*)(?:\\.(?:[${DECIMAL_DIGIT_CLASS}]+(?:_[${DECIMAL_DIGIT_CLASS}]+)*)?)?|\\.[${DECIMAL_DIGIT_CLASS}]+(?:_[${DECIMAL_DIGIT_CLASS}]+)*)(?:[eE]([+-]?[${DECIMAL_DIGIT_CLASS}]+(?:_[${DECIMAL_DIGIT_CLASS}]+)*))?)[${INT_SPACE_CLASS}]*$`,
+  "iu",
+);
+
+/** `float(value)` of a JSON value: a float, an int (OverflowError beyond the float range), a bool, or text; anything else is a TypeError. Throws like Python. */
+export function pyFloat(v: PyVal): number {
+  if (typeof v === "number") return v;
+  if (typeof v === "boolean") return v ? 1 : 0;
+  if (typeof v === "bigint") {
+    const f = Number(v);
+    if (!Number.isFinite(f)) throw new Error("OverflowError: int too large to convert to float");
+    return f;
+  }
+  if (typeof v !== "string") throw new Error("TypeError: float() argument must be a string or a real number");
+  const m = FLOAT_TEXT.exec(v);
+  if (!m) throw new Error("ValueError: could not convert string to float");
+  const sign = m[1] === "-" ? -1 : 1;
+  if (m[2] !== undefined) return sign * Number.POSITIVE_INFINITY;
+  if (m[3] !== undefined) return Number.NaN;
+  const dig = (s: string): string => Array.from(s.replace(/_/g, "")).map((c) => (c === "." ? "." : String(digitValue(c)))).join("");
+  const body = dig(m[4]!) + (m[5] !== undefined ? `e${m[5].startsWith("-") || m[5].startsWith("+") ? m[5][0] : ""}${dig(m[5].replace(/^[+-]/, ""))}` : "");
+  return sign * Number(body);
+}
+
+/** `int(value)` of a JSON value as the guards call it (`int(state.get("count") or 0)`): bigint, or null where Python raises TypeError / ValueError (OverflowError throws). */
+export function pyIntOf(v: PyVal, parse: (s: string) => bigint | null): bigint | null {
+  if (typeof v === "bigint") return v;
+  if (typeof v === "boolean") return v ? 1n : 0n;
+  if (typeof v === "number") {
+    if (Number.isNaN(v)) return null;
+    if (!Number.isFinite(v)) throw new Error("OverflowError: cannot convert float infinity to integer");
+    return BigInt(Math.trunc(v));
+  }
+  if (typeof v === "string") return parse(v);
+  return null;
+}

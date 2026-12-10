@@ -62,6 +62,39 @@ export const PORTS: Record<string, PortEntry> = {
     ops: ["merged", "validate", "resolve", "display-name"],
     opOf: (record) => (createRequire(import.meta.url)("./foreman-config-cli.ts") as typeof import("./foreman-config-cli.ts")).configCommand(record.argv),
   },
+  // step 06: the PreToolUse spawn gate and the Stop gate. Both read one JSON payload on stdin and take no argv, so the operation is the payload's tool name (spawn) or `stop`.
+  ledger_guard_spawn: {
+    load: async () => (await import("./ledger-guard-spawn.ts")).main,
+    files: [
+      "extensions/core-adapter/ledger-guard-spawn.ts",
+      "extensions/core-adapter/guardcommon.ts",
+      "extensions/core-adapter/guardfs.ts",
+      "extensions/core-adapter/pyjson.ts",
+      "extensions/core-adapter/ledgerrules.ts",
+      "extensions/core-adapter/ledgercore.ts",
+      "extensions/core-adapter/ledgerlockfs.ts",
+      "extensions/core-adapter/pytext.ts",
+    ],
+    ops: ["Agent", "Task", "Workflow", "TaskCreate"],
+    opOf: (record) => {
+      const tool = (JSON.parse(blobText(record.stdin)) as { tool_name?: unknown }).tool_name;
+      return typeof tool === "string" ? tool : "other";
+    },
+  },
+  ledger_guard_stop: {
+    load: async () => (await import("./ledger-guard-stop.ts")).main,
+    files: [
+      "extensions/core-adapter/ledger-guard-stop.ts",
+      "extensions/core-adapter/guardcommon.ts",
+      "extensions/core-adapter/guardfs.ts",
+      "extensions/core-adapter/pyjson.ts",
+      "extensions/core-adapter/ledgerrules.ts",
+      "extensions/core-adapter/ledgercore.ts",
+      "extensions/core-adapter/pytext.ts",
+    ],
+    ops: ["stop"],
+    opOf: () => "stop",
+  },
 };
 
 /**

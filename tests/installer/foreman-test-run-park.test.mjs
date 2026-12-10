@@ -232,3 +232,16 @@ test("a parked wait closes its marker without acquire", async () => {
   assert.equal(m.acquired, null);
   assert.equal(typeof m.ended, "number");
 });
+
+test("a parked ticket is adopted only by a re-run with the same toolchain env", async () => {
+  const dir = tmp();
+  liveLock(dir);
+  await finish(start(dir, appendCode(dir, "A"), { ...LIMIT, NODE_OPTIONS: "--max-old-space-size=256" }));
+  const [first] = tickets(dir);
+  assert.equal(tickets(dir).length, 1);
+  await finish(start(dir, appendCode(dir, "A"), { ...LIMIT, NODE_OPTIONS: "--max-old-space-size=512" }));
+  assert.equal(tickets(dir).length, 2, "another env got its own ticket");
+  assert.ok(tickets(dir).includes(first));
+  await finish(start(dir, appendCode(dir, "A"), { ...LIMIT, NODE_OPTIONS: "--max-old-space-size=256" }));
+  assert.equal(tickets(dir).length, 2, "the same env adopted the parked ticket");
+});

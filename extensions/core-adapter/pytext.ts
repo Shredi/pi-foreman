@@ -51,11 +51,35 @@ export function pyRepr(s: string): string {
   return out + quote;
 }
 
+/**
+ * The decimal digits of CPython 3.13 (`unicodedata.decimal(ch, None) is not None`, which `int()` and `float()` accept): 680 code points of Unicode 15.1.0, as runs of whole
+ * sets of ten, each run starting at a digit zero. NOT `\p{Nd}`: Node's tables are newer (Unicode 17: 770 digits), and CPython 3.13 refuses the 90 later ones.
+ * Generated with python3.13 (unidata_version 15.1.0): `runs = merge consecutive c in range(0x110000) with unicodedata.decimal(chr(c), None) is not None`, asserting that every
+ * run has a multiple of ten code points and that `decimal(chr(start + i)) == i % 10`. A sweep test (py-digits-sweep.test.ts) repeats the probe against the local Python.
+ */
+export const DECIMAL_DIGIT_RUNS: readonly (readonly [number, number])[] = [
+  [0x30, 0x39], [0x660, 0x669], [0x6f0, 0x6f9], [0x7c0, 0x7c9], [0x966, 0x96f], [0x9e6, 0x9ef], [0xa66, 0xa6f], [0xae6, 0xaef], [0xb66, 0xb6f], [0xbe6, 0xbef],
+  [0xc66, 0xc6f], [0xce6, 0xcef], [0xd66, 0xd6f], [0xde6, 0xdef], [0xe50, 0xe59], [0xed0, 0xed9], [0xf20, 0xf29], [0x1040, 0x1049], [0x1090, 0x1099],
+  [0x17e0, 0x17e9], [0x1810, 0x1819], [0x1946, 0x194f], [0x19d0, 0x19d9], [0x1a80, 0x1a89], [0x1a90, 0x1a99], [0x1b50, 0x1b59], [0x1bb0, 0x1bb9],
+  [0x1c40, 0x1c49], [0x1c50, 0x1c59], [0xa620, 0xa629], [0xa8d0, 0xa8d9], [0xa900, 0xa909], [0xa9d0, 0xa9d9], [0xa9f0, 0xa9f9], [0xaa50, 0xaa59],
+  [0xabf0, 0xabf9], [0xff10, 0xff19], [0x104a0, 0x104a9], [0x10d30, 0x10d39], [0x11066, 0x1106f], [0x110f0, 0x110f9], [0x11136, 0x1113f], [0x111d0, 0x111d9],
+  [0x112f0, 0x112f9], [0x11450, 0x11459], [0x114d0, 0x114d9], [0x11650, 0x11659], [0x116c0, 0x116c9], [0x11730, 0x11739], [0x118e0, 0x118e9],
+  [0x11950, 0x11959], [0x11c50, 0x11c59], [0x11d50, 0x11d59], [0x11da0, 0x11da9], [0x11f50, 0x11f59], [0x16a60, 0x16a69], [0x16ac0, 0x16ac9],
+  [0x16b50, 0x16b59], [0x1d7ce, 0x1d7ff], [0x1e140, 0x1e149], [0x1e2f0, 0x1e2f9], [0x1e4f0, 0x1e4f9], [0x1e950, 0x1e959], [0x1fbf0, 0x1fbf9],
+];
+
+/** The runs as the inside of a regex character class (for the `u` flag). */
+export const DECIMAL_DIGIT_CLASS = DECIMAL_DIGIT_RUNS.map(([a, b]) => `\\u{${a.toString(16)}}-\\u{${b.toString(16)}}`).join("");
+
 const ND = /^\p{Nd}$/u;
 
-/** The decimal value (0-9) of a Unicode `Nd` character: every run of `Nd` code points is made of aligned sets of ten from zero. */
+/**
+ * The decimal value (0-9) of a decimal digit character: from the runs above, and for a newer `Nd` character (the item-id patterns of the ledger port still use `\p{Nd}`)
+ * from its position in its run of Node's `Nd` code points (every run is made of aligned sets of ten from zero).
+ */
 export function digitValue(ch: string): number {
   const cp = ch.codePointAt(0)!;
+  for (const [a, b] of DECIMAL_DIGIT_RUNS) if (cp >= a && cp <= b) return (cp - a) % 10;
   let back = 0;
   while (cp - back - 1 >= 0 && ND.test(String.fromCodePoint(cp - back - 1))) back++;
   return back % 10;
@@ -65,8 +89,8 @@ export function digitValue(ch: string): number {
  * The whitespace `int(str)` strips at both ends, probed over every code point of CPython 3.13 (a sweep test repeats it): `str.strip`'s set without
  * U+001C-U+001F (`int()` tests Unicode White_Space, `str.strip` the Python space test, which adds those four).
  */
-const INT_SPACE_CLASS = "\\t\\n\\v\\f\\r \\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000";
-const INT_TEXT = new RegExp(`^[${INT_SPACE_CLASS}]*([+-]?)(\\p{Nd}+(?:_\\p{Nd}+)*)[${INT_SPACE_CLASS}]*$`, "u");
+export const INT_SPACE_CLASS = "\\t\\n\\v\\f\\r \\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000";
+const INT_TEXT = new RegExp(`^[${INT_SPACE_CLASS}]*([+-]?)([${DECIMAL_DIGIT_CLASS}]+(?:_[${DECIMAL_DIGIT_CLASS}]+)*)[${INT_SPACE_CLASS}]*$`, "u");
 
 /**
  * `int(s)` for text: surrounding whitespace (the set above), an optional sign, decimal digits of any script with single underscores between digits; null where

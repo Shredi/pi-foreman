@@ -207,7 +207,8 @@ function prsSource(i: OwnInput): OwnFacts["prs"] {
   const out: OwnFacts["prs"] = [];
   for (const w of i.watches) {
     if (!(w.own || w.created || w.opened)) continue;
-    const head = typeof w.state?.head === "string" ? w.state.head : "";
+    // a watch pr_create just armed has no head until the first poll: the head it opened the PR on stands in
+    const head = (typeof w.state?.head === "string" && w.state.head) || (typeof w.state?.createdHead === "string" ? w.state.createdHead : "");
     if (!head || !w.key || typeof w.key.repo !== "string" || typeof w.key.host !== "string" || !Number.isInteger(w.key.n)) continue;
     let failed: string[] = [];
     try {

@@ -32,11 +32,12 @@ function run(args: string[], env: Record<string, string | undefined> = {}) {
   return spawnSync(process.execPath, [SCRIPT, ...args], { encoding: "utf8", env: e, timeout: 120_000 });
 }
 
-test("the shipped registry runs its targets (the ledger functions) and they agree with Python", async (t) => {
+test("the shipped registry runs its targets (the ledger and guard functions) and they agree with Python", async (t) => {
   const py = await needPython(t);
   if (!py) return;
   assert.deepEqual(TARGETS.map((x) => x.name), [
-    "ledger_guard_stop._outside_fences", "ledger_guard_write._is_live_ledger_name", "ledger_guard_write._item_lengths", "ledger.split_eol",
+    "ledger_guard_stop._outside_fences", "ledger_guard_write._is_live_ledger_name", "ledger_guard_write._item_lengths", "ledger_guard_stop.OPEN_ITEM_RE", "ledger_guard_spawn.OPEN_ITEM_RE", "ledger_guard_stop._fence_mask",
+    "ledger_guard_spawn.main", "ledger_guard_stop.main", "ledger.split_eol",
     "norm", "norm_nt", "path_ops_posix", "path_ops_nt", "json_loads", "json_loads_quoted", "json_dumps", "json_dumps_str", "shlex_split",
     "sanitize_key", "derive_key", "validate_schema", "layer_merge",
   ]);

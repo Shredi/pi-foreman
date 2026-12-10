@@ -75,13 +75,13 @@
 // environments), a toolchain updated in place, a program the started program picks itself (only the first word is resolved; the Python an npm script starts), the files inside installed packages, and other env settings (for example CI).
 // FOREMAN_TEST_REUSE=0 always runs, =1 wins over CI; a truthy CI otherwise runs. A detached start checks before it starts the background run (a missing done file is a miss).
 // Detach: env FOREMAN_TEST_DETACH=1 or a leading `--detach` starts the run in the background (stdout and stderr to <lockdir>/test-history/<id>.log) and
-// returns at once with the run id, the log path and the --wait command; a second detached start of the same command (same real-path cwd, lane, command and
-// FOREMAN_OUT; the record carries the key) while that run still waits in the queue starts nothing and prints `foreman_test_run: same command already queued as
+// returns at once with the run id, the log path and the --wait command; a second detached start of the same command (same real-path cwd, lane, command,
+// FOREMAN_OUT and toolchain settings; the record carries the key) while that run still waits in the queue starts nothing and prints `foreman_test_run: same command already queued as
 // run <id>; collect it with --wait <id>` (exit 0), so it keeps its place; a running or finished run is not matched. A detached run ignores FOREMAN_TEST_TIMEOUT and --timeout (lock rules, FIFO,
 // give-up and the run cap stay). Each detach start removes done files and logs older than 7 days. Every run appends its history line first on exit, then writes
 // <lockdir>/test-history/<id>.done.json {exit, ended, waitedMs, ranMs} (a done file implies the history line), then removes its record.
 // `--wait <id> [--max <s>]` (default 240, at most 540) polls and ends with one state line `foreman_test_run: run <id> <state>`: done (exit = the run's exit,
-// last 40 log lines before the line), queued with position and holder or running (exit 3, the run goes on), starting (log younger than 30 s, no record
+// the line `foreman_test_run: log <path>` and the last 40 log lines before the line; died prints the same two parts), queued with position and holder or running (exit 3, the run goes on), starting (log younger than 30 s, no record
 // yet; exit 3), died (no done file and the record gone or its pid dead; exit 1), unsettled (the deadline passed with a done file that has no integer exit and
 // no live record, or a record without pid; `record present|gone`; exit 3, ask again), unknown run (exit 2). The deadline is checked on every pass, so --max
 // always ends the wait. The run's own exit can equal 1, 2 or 3: the state line decides.
@@ -1367,6 +1367,7 @@ async function waitRun(argv, env) {
   for (;;) {
     const done = readJson(doneFile);
     if (done && Number.isInteger(done.exit)) {
+      process.stdout.write(`foreman_test_run: log ${logOf()}\n`);
       for (const l of tailLines(logOf())) process.stdout.write(`${l}\n`);
       say(`done, exit ${done.exit}, waited ${minutes(done.waitedMs ?? 0)} min, ran ${Math.round((done.ranMs ?? 0) / 1000)} s`);
       return done.exit;
@@ -1394,6 +1395,7 @@ async function waitRun(argv, env) {
       else died = true;
     }
     if (died && !fs.existsSync(doneFile)) {
+      process.stdout.write(`foreman_test_run: log ${logOf()}\n`);
       for (const l of tailLines(logOf())) process.stdout.write(`${l}\n`);
       say("died: no done file and the run is gone; see the log above");
       return 1;
@@ -1551,9 +1553,9 @@ function reuseCheck(argv, env, identity, co) {
   return { src: findReusable(historyDirOf(env), want, { hours: reuseHours(env) }), want, kind, command: trunc(kind === "exec" ? [cmd, ...args].join(" ") : ["node", ...args].join(" ")) };
 }
 
-/** The queue key of a run: the same command in the same directory, lane and output folder (sha256 of [real-path cwd, mode, commandHash, FOREMAN_OUT]). */
+/** The queue key of a run: the same command in the same directory, lane, output folder and toolchain settings (sha256 of [real-path cwd, mode, commandHash, FOREMAN_OUT, toolchainEnv(env)]); a changed NODE_OPTIONS or the like is another run, so a dedupe or an adopted ticket never starts the command under other settings. */
 function queueKeyOf(mode, commandHash, env) {
-  return createHash("sha256").update(JSON.stringify([fs.realpathSync(process.cwd()), mode, commandHash, env.FOREMAN_OUT ?? ""])).digest("hex");
+  return createHash("sha256").update(JSON.stringify([fs.realpathSync(process.cwd()), mode, commandHash, env.FOREMAN_OUT ?? "", toolchainEnv(env)])).digest("hex");
 }
 
 /** The queue key of the run `argv` (leading `--timeout <s>` allowed) would start; undefined when argv names no command. */
