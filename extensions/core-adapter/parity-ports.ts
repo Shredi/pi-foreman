@@ -3,6 +3,7 @@
 // each port step adds its entry. Temporary migration tooling: removed with the worker (step 31).
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
+import { createRequire } from "node:module";
 import * as path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { DiffKind, Difference, ExplainRule, ParityRecord, PortMain, VolatileField } from "./paritykit.ts";
@@ -28,7 +29,22 @@ export interface PortEntry {
   unrecorded?: boolean;
 }
 
-export const PORTS: Record<string, PortEntry> = {};
+export const PORTS: Record<string, PortEntry> = {
+  ledger: {
+    load: async () => (await import("./ledger-cli.ts")).main,
+    files: [
+      "extensions/core-adapter/ledger-cli.ts",
+      "extensions/core-adapter/ledgercore.ts",
+      "extensions/core-adapter/ledgerargs.ts",
+      "extensions/core-adapter/ledgerrules.ts",
+      "extensions/core-adapter/pytext.ts",
+      "extensions/core-adapter/pydifflib.ts",
+    ],
+    ops: ["status", "mark", "defer", "add", "note"],
+    // adapter runs start with `-f PATH`: the subcommand is found by the port's own argparse twin, loaded on first use (a sync require of the ESM file keeps the registry import lazy)
+    opOf: (record) => (createRequire(import.meta.url)("./ledger-cli.ts") as typeof import("./ledger-cli.ts")).ledgerCommand(record.argv),
+  },
+};
 
 /**
  * Test seam: `PI_FOREMAN_PARITY_PORTS=<file>` names an ES module whose default export (a module -> entry record) is merged into the registry
