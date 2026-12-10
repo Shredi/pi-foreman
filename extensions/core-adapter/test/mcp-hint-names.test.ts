@@ -34,3 +34,10 @@ test("namedCeilingServers: the server inside mcp__server__tool gives the hint; s
 test("namedCeilingServers: another server's tool name that starts with the name gives no hint", () => {
   assert.deepEqual(named("call mcp__hazard__x"), []);
 });
+
+test("namedCeilingServers: a longer name next to the word mcp gives no hint (whole-name boundary)", () => {
+  assert.deepEqual(named("hazard MCP"), []);
+  assert.deepEqual(named("MCP hazard"), []);
+  assert.deepEqual(named("light MCP"), []);
+  assert.deepEqual(named("mcp: [\"hazard\"]"), []);
+});

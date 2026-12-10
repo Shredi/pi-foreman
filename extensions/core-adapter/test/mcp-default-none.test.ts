@@ -180,6 +180,16 @@ test("namedCeilingServers: whole words only, both - and _ forms, any case, ceili
   assert.deepEqual(named("ask alpha", "reviewer"), []);
 });
 
+test("namedCeilingServers: a longer name next to the word mcp gives no hint (whole-name boundary)", () => {
+  const named = (task: string) => namedCeilingServers(CONFIG.roles, "builder", task);
+  assert.deepEqual(named("alpha_x mcp"), []);
+  assert.deepEqual(named("mcp alpha-x"), []);
+  assert.deepEqual(named("mcp-alpha"), []);
+  assert.deepEqual(named("alpha2 MCP"), []);
+  assert.deepEqual(named("the alphabet MCP"), []);
+  assert.deepEqual(named("mcp xalpha"), []);
+});
+
 test("mcpHintLine names the server and the field to pass", () => {
   assert.equal(mcpHintLine("builder", ["alpha"]), 'pi-foreman: the task names MCP server alpha (roles.builder.mcp) but the launch has no mcp field, so the child runs without MCP; pass mcp: ["alpha"] to give it that server.');
   assert.ok(mcpHintLine("builder", ["alpha", "my-srv"]).includes('mcp: ["alpha", "my-srv"]'));
