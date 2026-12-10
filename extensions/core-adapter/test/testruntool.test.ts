@@ -39,7 +39,7 @@ test("field validation: a wrong action, both command and tests, a max over 540, 
   assert.match(error({ action: "wait", max: 10 }), /field id/);
   assert.match(error({ action: "stop", id: "-x" }), /field id/);
   assert.match(error({ command: ["a"], nodeArgs: ["--x"] }), /field nodeArgs/);
-  assert.match(error({ tests: ["a.test.ts"], lane: "light" }), /field lane/);
+  assert.match(error({ tests: ["a.test.ts"], lane: "exclusive" }), /field lane/);
   assert.match(error({ command: ["a"], lane: "fast" }), /field lane/);
   assert.match(error({ command: ["a"], detach: true, timeout: 5 }), /field timeout/);
   assert.match(error({ action: "list", id: "x" }), /field id does not belong to action list/);

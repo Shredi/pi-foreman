@@ -68,7 +68,18 @@ export interface QuestionRecord {
   at: number;
   /** The reminder went out. */
   reminded: boolean;
+  /** The intercom message id of the question, when it had one (never its text). */
+  messageId?: string;
 }
+
+/** Answered question message ids kept in memory (not written): a replayed one makes no new record. */
+const MAX_ANSWERED_IDS = 200;
+
+/** `details.message.id` of an inbound intercom message, or undefined. */
+export const messageIdOf = (details: unknown): string | undefined => {
+  const id = obj(obj(details).message).id;
+  return typeof id === "string" && id ? id : undefined;
+};
 
 const MAX_NAMES = 64;
 
@@ -76,6 +87,8 @@ export class IntercomCarry {
   /** Names senders used, by intercom id: a send by name is matched against them. */
   private names = new Map<string, Set<string>>();
   readonly records = new Map<string, QuestionRecord>();
+  /** Message ids of questions whose record is gone (answered, or the child went on), oldest first. */
+  private closedIds = new Set<string>();
 
   /** An inbound intercom message: remember the sender's name. */
   seen(details: unknown): void {
@@ -91,12 +104,24 @@ export class IntercomCarry {
   }
 
   /** A question of an open child: one record per child; a question that comes while one is open keeps the older time. */
-  note(child: string, label: string, now: number): void {
-    if (!this.records.has(child)) this.records.set(child, { child, label, at: now, reminded: false });
+  note(child: string, label: string, now: number, messageId?: string): void {
+    if (this.records.has(child) || (messageId !== undefined && this.closedIds.has(messageId))) return;
+    this.records.set(child, { child, label, at: now, reminded: false, ...(messageId !== undefined ? { messageId } : {}) });
+  }
+
+  /** Drop the record of `child` (answered, closed, or the child went on) and remember its question's message id, so a replay of that message makes no new record. */
+  clear(child: string): void {
+    const r = this.records.get(child);
+    if (!r) return;
+    this.records.delete(child);
+    if (r.messageId === undefined) return;
+    this.closedIds.delete(r.messageId);
+    this.closedIds.add(r.messageId);
+    if (this.closedIds.size > MAX_ANSWERED_IDS) this.closedIds.delete(this.closedIds.values().next().value as string);
   }
 
   /** The parent sent `to` a message: drop the record of the child it addresses. */
   answered(to: string): void {
-    for (const r of [...this.records.values()]) if (addresses(to, r.child, [r.label, ...this.namesOf(r.child)])) this.records.delete(r.child);
+    for (const r of [...this.records.values()]) if (addresses(to, r.child, [r.label, ...this.namesOf(r.child)])) this.clear(r.child);
   }
 }
