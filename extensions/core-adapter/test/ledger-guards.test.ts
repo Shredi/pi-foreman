@@ -1,0 +1,178 @@
+// Unit tests of the two ledger guard ports (ledger-guard-spawn.ts, ledger-guard-stop.ts): they reach the outside through `io` only, they answer well inside the
+// 5 s guard timeout, and the task-count bump holds its lock (forced concurrency, and the unlocked fallback). Live parity with the Python is in the two *.parity tests.
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { describe, test } from "node:test";
+import { main as spawnMain, runSpawnGuard } from "../ledger-guard-spawn.ts";
+import { main as stopMain } from "../ledger-guard-stop.ts";
+import { checkPortFile, createFileRoot, guardedIo, throwingFetch, throwingSpawner } from "./_parity.ts";
+import { mkTestTmp, rmTestTmp } from "./_tmpbase.ts";
+
+const here = (n: string): string => path.resolve(import.meta.dirname, "..", n);
+const OPEN = "- [ ] 1. a\n- [ ] V. v\n";
+const TASK = JSON.stringify({ tool_name: "TaskCreate", session_id: "s1" });
+const BIG = JSON.stringify({ tool_name: "Agent", tool_input: { prompt: "x".repeat(2000) }, session_id: "s1" });
+const STOP = JSON.stringify({ session_id: "s1" });
+
+function sandbox(): { dir: string; done: () => void } {
+  const dir = fs.realpathSync.native(mkTestTmp("guards-"));
+  return { dir, done: () => rmTestTmp(dir) };
+}
+
+describe("io only: the guard ports reach the outside through `io`", () => {
+  test("no port file imports fs, child_process or a network module, or calls a global fetch (guardfs.ts is the one exempt metadata helper)", () => {
+    for (const n of ["ledger-guard-spawn.ts", "ledger-guard-stop.ts", "guardcommon.ts", "pyjson.ts"]) assert.deepEqual(checkPortFile(here(n)), [], n);
+  });
+
+  test("spawner and fetch of the kit throw; a run starts no process and fetches nothing", async () => {
+    const s = sandbox();
+    try {
+      const io = guardedIo(s.dir);
+      assert.equal(io.spawn, throwingSpawner);
+      assert.equal(io.fetch, throwingFetch);
+      await assert.rejects(io.spawn("echo", [], {} as never), /spawn outside io/);
+      await assert.rejects(io.fetch("http://example.invalid"), /fetch outside io/);
+      for (const m of [spawnMain, stopMain]) {
+        const r = await m([], guardedIo(s.dir, { stdin: BIG, env: { TMPDIR: s.dir }, now: () => Date.now() }));
+        assert.equal(r.exit, 0);
+      }
+    } finally {
+      s.done();
+    }
+  });
+
+  test("a temp dir, a ledger or a marker outside the file root is never read or written", async () => {
+    const s = sandbox();
+    const outside = fs.realpathSync.native(mkTestTmp("guards-outside-"));
+    try {
+      fs.mkdirSync(path.join(outside, ".workflow"));
+      fs.writeFileSync(path.join(outside, ".workflow", "LEDGER-o.md"), OPEN);
+      fs.writeFileSync(path.join(outside, "fable-orch-model-s1.json"), "{}");
+      const before = fs.readFileSync(path.join(outside, "fable-orch-model-s1.json"), "utf8");
+      for (const [m, stdin] of [[spawnMain, BIG], [stopMain, STOP], [spawnMain, TASK]] as const) {
+        const io = guardedIo(s.dir, { stdin: JSON.stringify({ ...(JSON.parse(stdin) as object), cwd: outside }), env: { TMPDIR: outside, LEDGER_GUARD_TASKS: "1" }, now: () => Date.now() });
+        const r = await m([], io);
+        assert.equal(r.exit, 0, r.stderr);
+        assert.equal(r.stdout, "", "outside the root nothing is found, so nothing is decided");
+      }
+      assert.equal(fs.readFileSync(path.join(outside, "fable-orch-model-s1.json"), "utf8"), before);
+      assert.deepEqual(fs.readdirSync(outside).sort(), [".workflow", "fable-orch-model-s1.json"]);
+      assert.deepEqual(fs.readdirSync(s.dir), []);
+    } finally {
+      s.done();
+      rmTestTmp(outside);
+    }
+  });
+
+  test("the file root of a run is the sandbox only", () => {
+    const s = sandbox();
+    try {
+      assert.throws(() => createFileRoot(s.dir, { cwd: s.dir }).readFile(path.join(s.dir, "..", "x")), /outside the sandbox/);
+    } finally {
+      s.done();
+    }
+  });
+});
+
+describe("latency: a guard answers far inside its 5 s timeout", () => {
+  test("a deny, a block and a pass each take well under 1 s", async () => {
+    const s = sandbox();
+    try {
+      fs.mkdirSync(path.join(s.dir, ".workflow"));
+      fs.writeFileSync(path.join(s.dir, ".git"), "");
+      fs.writeFileSync(path.join(s.dir, ".workflow", "LEDGER-x.md"), Array.from({ length: 300 }, (_, i) => `- [ ] ${i + 1}. item`).join("\n") + "\n");
+      const io = (stdin: string) => guardedIo(s.dir, { stdin, env: { TMPDIR: s.dir }, now: () => Date.now() });
+      const t0 = Date.now();
+      const stop = await stopMain([], io(STOP));
+      assert.match(stop.stdout, /"decision": "block"/);
+      fs.rmSync(path.join(s.dir, ".workflow", "LEDGER-x.md"));
+      const deny = await spawnMain([], io(BIG));
+      assert.match(deny.stdout, /permissionDecision/);
+      const pass = await spawnMain([], io(JSON.stringify({ tool_name: "Agent", tool_input: { prompt: "x" } })));
+      assert.equal(pass.stdout, "");
+      assert.ok(Date.now() - t0 < 1000, `took ${Date.now() - t0} ms`);
+    } finally {
+      s.done();
+    }
+  });
+});
+
+describe("the task-count bump holds <sidecar>.lock", () => {
+  const sidecar = (dir: string): string => path.join(dir, "fable-orch-tasks-race.json");
+
+  test("8 processes bump at one instant: the count ends at 8, exactly one deny, and no lock file is left", async () => {
+    const s = sandbox();
+    try {
+      const N = 8;
+      const start = Date.now() + 1500;
+      const worker = path.resolve(import.meta.dirname, "_guard-bump-worker.ts");
+      const runs = Array.from({ length: N }, () =>
+        new Promise<{ code: number | null; out: string; err: string }>((resolve) => {
+          const p = spawn(process.execPath, [worker, s.dir, String(start)], { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+          let out = "";
+          let err = "";
+          p.stdout.on("data", (d: Buffer) => (out += d.toString()));
+          p.stderr.on("data", (d: Buffer) => (err += d.toString()));
+          p.on("close", (code) => resolve({ code, out, err }));
+        }),
+      );
+      const results = await Promise.all(runs);
+      for (const r of results) assert.equal(r.code, 0, r.err);
+      assert.equal(results.filter((r) => r.out.includes("permissionDecision")).length, 1, JSON.stringify(results.map((r) => r.out.length)));
+      assert.deepEqual(JSON.parse(fs.readFileSync(sidecar(s.dir), "utf8")), { count: N, denied: true });
+      assert.deepEqual(fs.readdirSync(s.dir).sort(), ["fable-orch-tasks-race.json"], "the transient lock is gone");
+    } finally {
+      s.done();
+    }
+  });
+
+  const run = (dir: string): ReturnType<typeof runSpawnGuard> =>
+    runSpawnGuard({ fs: createFileRoot(dir, { cwd: dir }), env: { TMPDIR: dir, LEDGER_GUARD_TASKS: "3", FABLE_ORCH_METRICS: "0" }, cwd: dir, now: () => Date.now() }, JSON.stringify({ tool_name: "TaskCreate", session_id: "race" }));
+
+  test("a lock held by a live process for longer than the 2 s wait: the bump runs unlocked, correct, and leaves the holder's lock alone", () => {
+    const s = sandbox();
+    try {
+      const lock = `${sidecar(s.dir)}.lock`;
+      const mine = `${process.pid} ${Date.now()} abc ${os.hostname().replace(/\s+/g, "_")}/${process.platform}\n`;
+      fs.writeFileSync(lock, mine);
+      fs.writeFileSync(sidecar(s.dir), JSON.stringify({ count: 2, denied: false }));
+      const t0 = Date.now();
+      const r = run(s.dir);
+      assert.equal(r.exit, 0);
+      assert.match(r.stdout, /permissionDecision/);
+      assert.ok(Date.now() - t0 < 4500, "bounded wait");
+      assert.deepEqual(JSON.parse(fs.readFileSync(sidecar(s.dir), "utf8")), { count: 3, denied: true });
+      assert.equal(fs.readFileSync(lock, "utf8"), mine, "a lock the run never took is never removed");
+    } finally {
+      s.done();
+    }
+  });
+
+  test("a broken lock (a folder at the lock path) still gives a correct unlocked bump, exit 0", () => {
+    const s = sandbox();
+    try {
+      fs.mkdirSync(`${sidecar(s.dir)}.lock`);
+      const first = run(s.dir);
+      assert.equal(first.exit, 0);
+      assert.equal(first.stdout, "");
+      assert.deepEqual(JSON.parse(fs.readFileSync(sidecar(s.dir), "utf8")), { count: 1, denied: false });
+    } finally {
+      s.done();
+    }
+  });
+
+  test("a stale lock (dead holder) is taken over and removed after the bump", () => {
+    const s = sandbox();
+    try {
+      fs.writeFileSync(`${sidecar(s.dir)}.lock`, `999999999 ${Date.now()} abc ${os.hostname().replace(/\s+/g, "_")}/${process.platform}\n`);
+      const r = run(s.dir);
+      assert.equal(r.exit, 0);
+      assert.deepEqual(fs.readdirSync(s.dir), ["fable-orch-tasks-race.json"]);
+    } finally {
+      s.done();
+    }
+  });
+});
