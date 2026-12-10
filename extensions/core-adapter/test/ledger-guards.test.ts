@@ -202,6 +202,40 @@ describe("guardfs append helpers", () => {
   });
 });
 
+describe("guardfs trailing separator and dot parts", () => {
+  test("f/, f/., f//, lf/ and d/ answer as Python's os.path does (a file with a trailing part is not a file; a directory is)", async () => {
+    const { createFileRoot } = await import("./_parity.ts");
+    const g = await import("../guardfs.ts");
+    const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pf-gfs-sep-")));
+    try {
+      fs.writeFileSync(path.join(dir, "f"), "x");
+      fs.symlinkSync("f", path.join(dir, "lf"));
+      fs.mkdirSync(path.join(dir, "d"));
+      const root = createFileRoot(dir, { cwd: dir });
+      // Python: isfile, exists, access(R_OK), getmtime ok, open(rb).read() ok
+      const pinned: Record<string, boolean[]> = {
+        "f/": [false, false, false, false, false],
+        "f/.": [false, false, false, false, false],
+        "f//": [false, false, false, false, false],
+        "lf/": [false, false, false, false, false],
+        "d/": [false, true, true, true, false],
+        "f": [true, true, true, true, true],
+      };
+      for (const [p, want] of Object.entries(pinned)) {
+        let read = true;
+        try {
+          g.readBytes(root, p);
+        } catch {
+          read = false;
+        }
+        assert.deepEqual([g.isFile(root, p), g.exists(root, p), g.readable(root, p), g.mtime(root, p) !== null, read], want, p);
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("the io clock and the passwd home", () => {
   test("the stop guard touches the session files with the io clock, not the system clock", async () => {
     const s = sandbox();

@@ -21,8 +21,10 @@ function actual(root: FileRoot, p: string, keepRaw = false): string {
   const resolved = posixRealpath(raw);
   if (!insideRoot(root.root, resolved)) throw new Error(`file access outside the sandbox: ${p}`);
   // The call gets the path that passed the check (links resolved), so a link swapped afterwards is not followed. A path with a `..` part keeps the raw text: the realpath folds
-  // `..` after a missing part, the kernel (and Python) fails there, and makedirs must create the part before the `..`.
-  return keepRaw || raw.split("/").includes("..") ? raw : resolved;
+  // `..` after a missing part, the kernel (and Python) fails there, and makedirs must create the part before the `..`. A trailing `/` or `.` part keeps the raw text too: the
+  // realpath drops it, the kernel (and Python) rejects `file/` and `file/.` with ENOTDIR.
+  const parts = raw.split("/").slice(1);
+  return keepRaw || parts.some((x) => x === ".." || x === "." || x === "") ? raw : resolved;
 }
 
 /** `os.path.getmtime` in seconds, as CPython computes the float (whole seconds plus nanoseconds times 1e-9); null where Python raises OSError (or the path is outside the root). */
