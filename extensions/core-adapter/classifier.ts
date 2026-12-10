@@ -102,11 +102,11 @@ export type EscalateCause = "model" | "invalid_verdict" | "wrong_entry" | "timeo
 
 /**
  * The judge's answer: a clear (the call runs); `cause` `owner` with its `class` (the owner or the parent is asked); any other cause is a refusal with
- * its reason (`model` for a `refuse` or `unsure` answer; nobody is asked). A clear may carry `sentence`, the id of the owner's allow sentence the judge cited (logged; on a call with a never-cover label a clear that carries a `sentence` key, known or not, is voided: see `SENTENCE_NEVER_COVER`).
+ * its reason (`model` for a `refuse` or `unsure` answer; nobody is asked). The one exception is `invalid_verdict` with `ask: true`: the judge's answer was unreadable twice, so the owner (or the parent) is asked as for an `owner` answer, with no class. A clear may carry `sentence`, the id of the owner's allow sentence the judge cited (logged; on a call with a never-cover label a clear that carries a `sentence` key, known or not, is voided: see `SENTENCE_NEVER_COVER`).
  */
 export type JudgeResult =
   | { clear: true; reason: string; cached: boolean; latencyMs: number; sentence?: string }
-  | { clear: false; cause: EscalateCause | "owner"; class?: JudgeClass; reason: string; latencyMs: number };
+  | { clear: false; cause: EscalateCause | "owner"; class?: JudgeClass; reason: string; latencyMs: number; ask?: true };
 
 /** The call as the judge sees it. */
 export interface JudgeCall {
@@ -687,13 +687,15 @@ export class Classifier {
         ctx.trace?.({ decision: r.clear ? "allow" : "escalate", entry: "judge", cached, latencyMs: r.latencyMs, reasoning: level, ...(rounds > 0 ? { reads: records.length, rounds } : {}), ...(voidWhy ? { why: `sentence_void:${voidWhy}` } : ignoredWhy ? { why: `sentence_ignored:${ignoredWhy}` } : {}) });
         const paths = scope && records.length ? readLogPaths(records, scope) : [];
         const cited = r.clear && r.sentence ? call.allow?.find((a) => a.id === r.sentence) : undefined;
-        ctx.log?.record({ tool: call.tool, layer: cached ? "cache" : "classifier", verdict: r.clear ? "allow" : r.cause === "owner" ? "ask" : "deny", rule: "cause" in r ? `judge:${r.cause}${r.class ? `:${r.class}` : ""}` : "judge", reason: r.reason, input: call.payload, role: call.role, kind: call.kind, latencyMs: r.latencyMs, cached, reasoning: level, ...(cited ? { sentence: `${cited.id}#${cited.hash}` } : {}), promptChars, timeoutMs: ctx.timeoutMs ?? target?.timeoutMs ?? reviewTimeoutMs(ctx.config), ...(model ? { model } : {}), ...(raw ? { raw } : {}), ...(stop ? { stopReason: stop } : {}), ...(paths.length ? { reads: paths, readBytes: MAX_READ_BUDGET - budget.left, rounds } : {}) });
+        ctx.log?.record({ tool: call.tool, layer: cached ? "cache" : "classifier", verdict: r.clear ? "allow" : r.cause === "owner" || r.ask ? "ask" : "deny", rule: "cause" in r ? `judge:${r.cause}${r.class ? `:${r.class}` : ""}` : "judge", reason: r.reason, input: call.payload, role: call.role, kind: call.kind, latencyMs: r.latencyMs, cached, reasoning: level, ...(cited ? { sentence: `${cited.id}#${cited.hash}` } : {}), promptChars, timeoutMs: ctx.timeoutMs ?? target?.timeoutMs ?? reviewTimeoutMs(ctx.config), ...(model ? { model } : {}), ...(raw ? { raw } : {}), ...(stop ? { stopReason: stop } : {}), ...(paths.length ? { reads: paths, readBytes: MAX_READ_BUDGET - budget.left, rounds } : {}) });
       } catch {
         // trace and log are best effort
       }
       return r;
     };
     const refuse = (cause: EscalateCause, reason: string, raw?: string, stop?: string): JudgeResult => done({ clear: false, cause, reason, latencyMs: now() - t0 }, false, raw, stop);
+    // an answer that stayed unreadable after the one retry goes to the owner (or the parent) like an owner answer, with the cause kept and no class
+    const unreadable = (reason: string, raw?: string, stop?: string): JudgeResult => done({ clear: false, cause: "invalid_verdict", ask: true, reason, latencyMs: now() - t0 }, false, raw, stop);
     const voided = (sentence: string): JudgeResult | undefined => {
       const never = neverCoverLabel(call);
       if (!never) return undefined;
@@ -761,7 +763,7 @@ export class Classifier {
           voidWhy = "class:default-branch:invalid_branch_act";
           return done({ clear: false, cause: "owner", class: "default-branch", reason: `sentence_void:class:default-branch:invalid_branch_act: the judge named class default-branch for a clear (sentence ${sentenceCited(p)}) without a valid branchAct`, latencyMs: now() - t0 }, false, raw, stop);
         }
-        if (retry.used) return refuse(p.error, redactCommand(`the judge verdict was invalid and ${RETRY_USED} (${p.detail})`).slice(0, MAX_REASON), raw, stop);
+        if (retry.used) return unreadable(redactCommand(`the judge verdict was invalid and ${RETRY_USED} (${p.detail})`).slice(0, MAX_REASON), raw, stop);
         retry.used = true;
         try {
           ctx.onRetry?.("invalid_verdict");
@@ -781,7 +783,7 @@ export class Classifier {
       request = judgeFollowUpText(prompt + trustedSection(trustedPaths), blocks, nonce, rounds < MAX_READ_ROUNDS);
       promptChars += request.length;
     }
-    if (!p || "error" in p) return refuse("invalid_verdict", "the judge verdict was invalid", raw, stop);
+    if (!p || "error" in p) return unreadable("the judge verdict was invalid", raw, stop);
     if (p.verdict === "owner") return done({ clear: false, cause: "owner", class: p.class, reason: p.reason || `the judge asks the user (${p.class})`, latencyMs: now() - t0 });
     if (p.verdict !== "clear") return refuse("model", p.reason || "the judge refused it");
     const sentenceKey = p.sentence ?? (p.ignored === "unknown_id" || p.ignored === "wrong_type" ? IGNORED_SENTENCE_KEY : undefined);
