@@ -47,8 +47,8 @@ test("a known absolute cd into scratch keeps its allow", () => {
 test("an absolute outside target keeps the old text", () => {
   const v = run("touch /etc/x");
   assert.equal(v?.rule, "child-write-outside");
-  // the gate names the target as path.resolve spells it (on win32 with the current drive: C:\etc\x)
-  assert.ok((v?.reason ?? "").includes(`Refused: ${path.resolve("/etc/x")}, which is outside every write root`), v?.reason);
+  // the gate resolves the absolute target against the child's worktree, so the expectation resolves against the same base (on win32 the worktree's drive, not the test process cwd's)
+  assert.ok((v?.reason ?? "").includes(`Refused: ${path.resolve(wt, "/etc/x")}, which is outside every write root`), v?.reason);
 });
 
 test("a relative write after an unreadable cd word (cd \"$X\" && touch f) says the folder is unknown and names f, not the worktree", () => {
