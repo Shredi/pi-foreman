@@ -4,7 +4,7 @@
 // a call nothing names is left to index.ts, which sends it to the judge under `gate.unclassified: judge` (the default) and runs it under `allow`. Shell, path and payload tools all pass through here. A handler failure denies (fail-safe).
 import { execFileSync } from "node:child_process";
 import * as os from "node:os";
-import { JUDGE_FIRST, OWN_TOOLS, braceWriteTargets, createsPullRequest, dangerMatch, mergesPullRequest, effectCtxOf, folderOwnsUnclassified, gitOutputWords, gitPlainSegment, gitWriteForm, outsideTarget, segmentDefault, shellWriteTargets, toolDefault, unresolvedShellWriteWords, writesIntoCheckout, writesOutside } from "./defaults.ts";
+import { JUDGE_FIRST, OWN_TOOLS, braceWriteTargets, createsPullRequest, dangerMatch, mergesPullRequest, effectCtxOf, folderOwnsUnclassified, gitOutputWords, gitPlainSegment, gitWriteForm, outsideTarget, unknownCwdTarget, segmentDefault, shellWriteTargets, toolDefault, unresolvedShellWriteWords, writesIntoCheckout, writesOutside } from "./defaults.ts";
 import { FIND_BAD, segmentAlias } from "./effects.ts";
 import { psSkipOnlyOk, readGlobSegment } from "./fastallow.ts";
 import { psWords } from "./pswords.ts";
@@ -234,7 +234,10 @@ function childDenied(tool: string, input: unknown, segments: ShellSegment[] | un
     const bd = boundDirs(r);
     const roots = [`worktree ${r.worktree}`, ...(bd.scratch ? [`scratch dir ${bd.scratch} ($FOREMAN_SCRATCH)`] : []), ...(bd.out ? [`output dir ${bd.out}`] : [])].join("; ");
     const handoff = r.childHandoff ? `the handoff files in ${r.childHandoff} (plan.md, result.md, ask.md only when intercom cannot reach the parent, ask-<n>.md and anything below work/)` : "no handoff dir is set";
-    return deny("child-write-outside", `Children write only inside their own worktree${boundDirs(r).scratch ? " and their scratch dir ($FOREMAN_SCRATCH)" : ""}, never the parent's checkout, .workflow/ or other directories. Refused: ${outside}, which is outside every write root of this child (${roots}). Sanctioned targets: the worktree ${r.worktree}; ${scratch}; ${handoff}.${tmpHint} For another worktree, the foreman launches a child with cwd set to it.`);
+    // a refusal for a relative write after a `cd` the parser cannot follow: the folder is unknown, so no path (the launch folder resolved) is named as the target
+    const unknown = unknownCwdTarget(call, env);
+    const refused = unknown === null ? `${outside}, which is outside every write root of this child (${roots})` : `a write${unknown.word !== null ? ` to \`${unknown.word}\`` : ""} after a \`cd\` whose folder is unknown here (the line reassigns a variable or runs code before it), so it cannot be placed in a write root of this child (${roots}). Write to an absolute target instead${bd.scratch ? `, such as $FOREMAN_SCRATCH/<name> (${bd.scratch}/<name>)` : ""}`;
+    return deny("child-write-outside", `Children write only inside their own worktree${boundDirs(r).scratch ? " and their scratch dir ($FOREMAN_SCRATCH)" : ""}, never the parent's checkout, .workflow/ or other directories. Refused: ${refused}. Sanctioned targets: the worktree ${r.worktree}; ${scratch}; ${handoff}.${tmpHint} For another worktree, the foreman launches a child with cwd set to it.`);
   }
   if (env.roots.roundReadOnly) {
     const target = readonlyWrite(tool, input, segments, cmd, env);
