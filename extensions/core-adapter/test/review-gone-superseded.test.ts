@@ -11,7 +11,7 @@ import type { Rig } from "./_hsrig.ts";
 const real = (p: string) => fs.realpathSync.native(p);
 const gone = (...dirs: string[]) => (d: string) => !dirs.includes(d);
 
-test("goneDropped: a gone entry is dropped whatever its state, with or without a PASS elsewhere, and named", () => {
+test("goneDropped: a gone entry that does not stand is dropped (a standing PASS is kept, D361), with or without a PASS elsewhere, and named", () => {
   const g: ReviewGates = {
     "/a": { last: "pass", revised: false },
     "/b": { last: null, revised: true },
@@ -24,13 +24,13 @@ test("goneDropped: a gone entry is dropped whatever its state, with or without a
   const failed: ReviewGates = { "/a": { last: "pass", revised: false }, "/b": { last: "fail", revised: false, failAt: 300 } };
   assert.deepEqual(goneDropped(failed, gone("/b")).dropped, ["/b"], "a FAIL");
   const bothGone: ReviewGates = { "/a": { last: "pass", revised: false }, "/b": { last: null, revised: true } };
-  assert.deepEqual(goneDropped(bothGone, gone("/b", "/a")).dropped, ["/a", "/b"]);
+  assert.deepEqual(goneDropped(bothGone, gone("/b", "/a")).dropped, ["/b"], "the standing gone PASS stays (D361)");
 });
 
 test("goneDropped: a live entry and the session-wide one are never dropped", () => {
   const live: ReviewGates = { "/a": { last: "pass", revised: false }, "/b": { last: null, revised: true }, "": { last: null, revised: true } };
   assert.deepEqual(Object.keys(goneDropped(live, () => true).gates).sort(), ["", "/a", "/b"]);
-  assert.deepEqual(Object.keys(goneDropped(live, () => false).gates), [""]);
+  assert.deepEqual(Object.keys(goneDropped(live, () => false).gates), ["/a", ""], "only the standing PASS stays besides the session-wide entry (D361)");
 });
 
 async function two(t: Parameters<typeof setup>[0]) {

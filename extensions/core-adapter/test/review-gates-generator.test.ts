@@ -3,7 +3,7 @@
 // points (gatesRevise, gatesVerdict, goneDropped, vAccepts, standsFor, combined, planLedgerCall, withVItem and, through a temp agent dir, ChildBlocked) and a model written from the events
 // alone is the oracle. After every step:
 //   A. the finish verdict (combined of the gates that are not dropped) is a PASS iff every kept checkout stands (a PASS with no work since), and one exists;
-//      a gone checkout is dropped exactly when its directory no longer exists, whatever its state (D189b)
+//      a gone checkout is dropped exactly when its directory no longer exists and its entry does not stand (D189b); a standing PASS of a removed checkout is kept (D361)
 //   B. `mark V` is accepted iff a counted PASS exists in a kept checkout and no kept checkout's last review failed (later revisions do not reopen V); the mark event closes the V line when it is accepted
 //   E. a reviewer launch in an existing checkout is refused as a repeat iff that checkout stands and `mark V` is accepted; so while `mark V` is refused no launch is (D203, never both refused)
 //   D. the ledger holds one V line once the tier rose above trivial and none before (D164: withVItem appends once, also after V was closed), and a closed V stays closed
@@ -120,11 +120,11 @@ export function step(s: S, ev: Ev, impl: Impl, words: Map<string, [Words, Words]
   }
   // expected: which entries are dropped, and the finish verdict and V over the rest
   const stands = (m: M): boolean => m.last === "pass" && !m.revised;
-  const dropped = new Set([...model.keys()].filter((k) => gone.has(k)));
+  const dropped = new Set([...model].filter(([k, m]) => gone.has(k) && !stands(m)).map(([k]) => k));
   const kept = [...model].filter(([k]) => !dropped.has(k)).map(([, m]) => m);
   const wantSettled = [...model].filter(([k, m]) => !dropped.has(k) && fact.has(k) && !stands(m) && m.last !== "fail").map(([k]) => k);
   const afterSettle = [...model].filter(([k]) => !dropped.has(k) && !wantSettled.includes(k));
-  const wantCovered = afterSettle.filter(([k, m]) => cov.has(k) && !stands(m) && m.last !== "fail" && afterSettle.some(([k2, m2]) => k2 !== k && stands(m2))).map(([k]) => k);
+  const wantCovered = afterSettle.filter(([k, m]) => cov.has(k) && !stands(m) && m.last !== "fail" && afterSettle.some(([k2, m2]) => k2 !== k && !gone.has(k2) && stands(m2))).map(([k]) => k);
   const view = afterSettle.filter(([k]) => !wantCovered.includes(k)).map(([, m]) => m);
   const wantFinish = view.length > 0 && view.every(stands);
   const wantV = kept.some((m) => m.hasPass) && !kept.some((m) => m.last === "fail");
@@ -134,7 +134,7 @@ export function step(s: S, ev: Ev, impl: Impl, words: Map<string, [Words, Words]
   const c = combined(r.gates);
   const accepted = impl.mark(c);
   const sr = impl.settle(r.gates, (k) => fact.has(k));
-  const coverer = (k: string): string | null => (cov.has(k) ? (Object.entries(sr.gates).find(([k2, e]) => k2 !== k && gateStands(e))?.[0] ?? null) : null); // the real fact names a standing other entry whose PASS head holds the checkout
+  const coverer = (k: string): string | null => (cov.has(k) ? (Object.entries(sr.gates).find(([k2, e]) => k2 !== k && gateStands(e) && !gone.has(k2))?.[0] ?? null) : null); // the real fact names a standing other entry whose PASS head holds the checkout
   const cr = impl.cover(sr.gates, coverer);
   const cf = combined(cr.gates);
   const gotFinish = cf.last === "pass" && !cf.revised;
@@ -262,16 +262,17 @@ test("self-check: the walk reaches each outcome (a dropped checkout, a settled c
   assert.ok(Object.values(total).every(Boolean), JSON.stringify(total));
 });
 
-test("self-test: broken rules are each reported with a shrunk case: a drop that never drops, a drop that keeps a failed entry, a V rule that reads only the last verdict, a launch refusal that ignores V (the old rule), a V line appended on every tier rise, the old dialog words, a settle that leaves out a FAIL entry, a cover that leaves out a FAIL or a standing-less entry", () => {
+test("self-test: broken rules are each reported with a shrunk case: a drop that never drops, a drop that keeps a failed entry, a drop that also drops a standing PASS (D361), a V rule that reads only the last verdict, a launch refusal that ignores V (the old rule), a V line appended on every tier rise, the old dialog words, a settle that leaves out a FAIL entry, a cover that leaves out a FAIL or a standing-less entry", () => {
   const neverDrops: Impl = { ...REAL, drop: (g) => ({ gates: g, dropped: [] }) };
   const keepsFailed: Impl = { ...REAL, drop: (g, exists) => { const r = goneDropped(g, exists); return { gates: { ...r.gates, ...Object.fromEntries(r.dropped.filter((d) => g[d].last === "fail").map((d) => [d, g[d]])) }, dropped: r.dropped.filter((d) => g[d].last !== "fail") }; } };
+  const dropsStanding: Impl = { ...REAL, drop: (g, exists) => ({ gates: Object.fromEntries(Object.entries(g).filter(([k]) => k === "" || exists(k))), dropped: Object.keys(g).filter((k) => k !== "" && !exists(k)) }) }; // the old rule: a gone standing PASS dropped too (D361)
   const lastOnly: Impl = { ...REAL, mark: (gate) => gate.last === "pass" };
   const launchIgnoresV: Impl = { ...REAL, launchRefused: (g, key) => standsFor(g, [key]) }; // the old rule: both can be refused at once
   const vTwice: Impl = { ...REAL, withV: (file) => `${file}- [ ] V. fresh-eyes verification passed\n` }; // no check for an existing V line
   const oldWords: Impl = { ...REAL, words: (sc) => (sc.stale || sc.events.includes("answer") ? "answered" : sc.events.includes("restart") ? "restart" : "none") };
   const settlesFail: Impl = { ...REAL, settle: (g, f) => ({ gates: Object.fromEntries(Object.entries(g).filter(([k]) => !f(k))), settled: Object.keys(g).filter((k) => f(k)) }) }; // settles every entry the fact names, a FAIL included
   const coversFail: Impl = { ...REAL, cover: (g, f) => { const out = Object.keys(g).filter((k) => k !== "" && f(k) !== null); return { gates: Object.fromEntries(Object.entries(g).filter(([k]) => !out.includes(k))), covered: out.map((k) => [k, f(k)!] as [string, string]) }; } }; // covers every entry the fact names, a FAIL or standing one included
-  for (const broken of [neverDrops, keepsFailed, lastOnly, launchIgnoresV, vTwice, oldWords, settlesFail, coversFail]) {
+  for (const broken of [neverDrops, keepsFailed, dropsStanding, lastOnly, launchIgnoresV, vTwice, oldWords, settlesFail, coversFail]) {
     const found = walk(broken, 4).failures;
     assert.ok(found.length > 0 && /rerun: node scripts\/foreman_test_run/.test(found[0]));
     assert.ok(found[0].split("\n")[0].split(": ")[0].split("; ").length <= 5, found[0]);

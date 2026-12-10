@@ -7641,7 +7641,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     // A clean checkout whose HEAD is inside the recorded PASS head of another checkout that stands was reviewed there (a builder worktree merged into the reviewed round branch): left out too.
     if (gateMode === "pass" && missing.includes("reviewer")) {
       const scratch = editModeOfSession(s).scratchDir;
-      const coverers = Object.entries(gates).filter(([k, e]) => k !== SESSION_WIDE && stands(e) && s.passMarks[k]?.head).map(([k]) => [k, s.passMarks[k].head as string] as const);
+      const coverers = Object.entries(gates).filter(([k, e]) => k !== SESSION_WIDE && stands(e) && s.passMarks[k]?.head && fs.existsSync(k)) // a removed checkout is no coverer (D361)
+        .map(([k]) => [k, s.passMarks[k].head as string] as const);
       const candidates = Object.entries(gates).filter(([k, e]) => k !== SESSION_WIDE && !stands(e) && e.last !== "fail" && !e.failed).map(([k]) => k);
       const facts = new Map(await Promise.all(candidates.map(async (k) => {
         const others = coverers.filter(([k2]) => k2 !== k);
