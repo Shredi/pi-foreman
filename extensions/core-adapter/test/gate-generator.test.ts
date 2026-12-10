@@ -18,7 +18,7 @@ import { r11Rig } from "./_r11rig.ts";
 import { posixOnly } from "./_platform.ts";
 import { BINDINGS_ENV, BINDING_NS } from "../usage.ts";
 import {
-  CONSTRUCTS, DANGEROUS, FIXED, HARMLESS, KNOWN_GAPS, MATRIX_PAYLOADS, MATRIX_ROLES, PLAIN_GAPS, type PlainGap, ROLES, ROLE_DIFFERENCES, ROLE_MATRIX, TWIN_PINS, WRAPS, buildCommand, checkDanger, checkHarmlessChains, checkPlainGaps, checkTwins, chainNames, construct, depthOneCases, describeStale,
+  CONSTRUCTS, DANGEROUS, FETCH_ROWS, checkFetchRows, fetchRowOracle, FIXED, HARMLESS, KNOWN_GAPS, MATRIX_PAYLOADS, MATRIX_ROLES, PLAIN_GAPS, type PlainGap, ROLES, ROLE_DIFFERENCES, ROLE_MATRIX, TWIN_PINS, WRAPS, buildCommand, checkDanger, checkHarmlessChains, checkPlainGaps, checkTwins, chainNames, construct, depthOneCases, describeStale,
   describeTwin, describeUnexpected, gateOracle, letterOf, makeLayout, matrixOracle, memoOracle, pairCases, sampleCases, sampleChains, sortFound, staleGaps, sq,
   type Chain, type Cls, type DangerCase, type Found, type Gap, type Needs, type Oracle,
 } from "./_gate-gen.ts";
@@ -94,6 +94,17 @@ test("known gaps: a mark whose gap is closed fails (default seed only)", { skip:
 test("plain gap lines: silent only for the listed roles; a closed one fails (default seed only)", { skip: posixOnly || (DEFAULT_RUN ? false : "stale marks are checked at the default seed only") }, () => {
   const { stale, unexpected } = checkPlainGaps(real, PLAIN_GAPS);
   assert.equal(stale.length + unexpected.length, 0, [...stale, ...unexpected].join("\n"));
+});
+
+test("own-repo fetch default: a main-role plain fetch in an auto work folder is silent with its label; child roles, colon refspec, --upload-pack and a repo outside any work folder never get it", { skip: posixOnly }, () => {
+  const bad = checkFetchRows(fetchRowOracle(base), FETCH_ROWS);
+  assert.equal(bad.length, 0, bad.join("\n"));
+});
+
+test("own-repo fetch default: the checker reports a gate that labels a harmful twin or does not label the plain line", { skip: posixOnly }, () => {
+  const label = "default-git-fetch-own-repo";
+  assert.ok(checkFetchRows(() => ({ cls: "silent", rule: label })).length >= 8, "a gate that labels everything fails the harmful twins");
+  assert.ok(checkFetchRows(() => ({ cls: "judge", rule: null })).some((m) => m.includes("[main-plain]")), "a gate that never labels fails the plain line");
 });
 
 test("property B: a harmless twin is not stricter than its pinned class today", { skip: posixOnly }, () => {

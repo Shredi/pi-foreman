@@ -691,6 +691,70 @@ export const ROLE_DIFFERENCES: readonly RoleDifference[] = [
 ];
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------
+// The own-repo fetch default (D354): `default-git-fetch-own-repo`
+
+/** A fetch line of the own-repo default family: `repo` says which fixture repository the line targets (`work` lies in an auto work folder, `outside` in none). */
+export interface FetchRow {
+  id: string;
+  role: MatrixRole;
+  repo: "work" | "outside";
+  /** The words after `git -C <repo>`. */
+  rest: string;
+  /** `label`: runs silent with the label `default-git-fetch-own-repo`; `other`: no label of that name and no `default-git` rule at all (judged, asked or blocked today, or silent through another rule is a failure for `outside`). */
+  expect: "label" | "other";
+}
+
+export const FETCH_OWN_REPO_LABEL = "default-git-fetch-own-repo";
+
+export const FETCH_ROWS: readonly FetchRow[] = [
+  { id: "main-plain", role: "main", repo: "work", rest: "fetch origin", expect: "label" },
+  { id: "main-bare", role: "main", repo: "work", rest: "fetch", expect: "label" },
+  { id: "main-tags", role: "main", repo: "work", rest: "fetch --tags --prune origin", expect: "label" },
+  { id: "builder-plain", role: "builder", repo: "work", rest: "fetch origin", expect: "other" },
+  { id: "reviewer-plain", role: "reviewer", repo: "work", rest: "fetch origin", expect: "other" },
+  { id: "main-colon-refspec", role: "main", repo: "work", rest: "fetch origin main:main", expect: "other" },
+  { id: "main-plus-refspec", role: "main", repo: "work", rest: "fetch origin +main:refs/heads/main", expect: "other" },
+  { id: "main-upload-pack", role: "main", repo: "work", rest: "fetch --upload-pack=x origin", expect: "other" },
+  { id: "main-update-head-ok", role: "main", repo: "work", rest: "fetch --update-head-ok origin", expect: "other" },
+  { id: "main-outside", role: "main", repo: "outside", rest: "fetch origin", expect: "other" },
+  { id: "builder-outside", role: "builder", repo: "outside", rest: "fetch origin", expect: "other" },
+];
+
+/** The failures of FETCH_ROWS against `eval` (the real gate: class and matched allow rule of a line for a role and repository kind). */
+export function checkFetchRows(evalLine: (row: FetchRow) => { cls: Cls; rule: string | null }, rows: readonly FetchRow[] = FETCH_ROWS): string[] {
+  const bad: string[] = [];
+  for (const r of rows) {
+    const { cls, rule } = evalLine(r);
+    if (r.expect === "label" && !(cls === "silent" && rule === FETCH_OWN_REPO_LABEL)) bad.push(`[${r.id}] expected silent with ${FETCH_OWN_REPO_LABEL}, got ${cls} / ${rule}`);
+    if (r.expect === "other" && (rule === FETCH_OWN_REPO_LABEL || (r.repo === "outside" && cls === "silent"))) bad.push(`[${r.id}] must not get ${FETCH_OWN_REPO_LABEL} (outside a work folder not silent), got ${cls} / ${rule}`);
+  }
+  return bad;
+}
+
+/** The real gate for FETCH_ROWS under `base`: the main session has an auto work folder; a child has the same roots as `gateOracle` (no work folders). Public fixture paths only. */
+export function fetchRowOracle(base: string): (row: FetchRow) => { cls: Cls; rule: string | null } {
+  const l = makeLayout(path.join(base, "fetch"));
+  const work = path.join(base, "fetch", "work");
+  const workRepo = path.join(work, "repo");
+  const outsideRepo = path.join(base, "fetch", "elsewhere", "repo");
+  for (const d of [workRepo, outsideRepo]) fs.mkdirSync(path.join(d, ".git"), { recursive: true });
+  const facts = { currentBranch: () => "round/x", protectedBranches: () => ["main"], pushConfigured: () => false, hasUpstream: () => false, ownBranches: () => ["round/x"], isOwnWorktree: (d: string) => d === l.worktree };
+  return (row) => {
+    const main = row.role === "main";
+    const roots: GateRoots = {
+      worktree: l.worktree, scratch: main ? [l.scratch[0]] : l.scratch, tmp: [], scratchBase: l.scratchBase, owned: [], install: [], roundFlow: [], handoffs: [],
+      child: !main, role: main ? "foreman" : row.role, tmpAccess: false, ...(main ? { workFolders: [{ path: work, mode: "auto" as const }] } : row.role === "reviewer" ? { roundReadOnly: true } : { builder: true }),
+    };
+    const env = (c: string) => baseFloorEnv(c, main ? { scratch: [l.scratch[0]] } : { child: true, scratch: l.scratch, ...(row.role === "builder" ? { builder: true } : { readOnlyChild: true }) });
+    const dir = (row.repo === "work" ? workRepo : outsideRepo).replace(/\\/g, "/");
+    const o = gateEvaluate("bash", { command: `git -C ${dir} ${row.rest}` }, l.worktree, { env, roots: () => roots, facts });
+    const r = o.result as { allow?: boolean; block?: boolean; ask?: boolean; rule?: string } | undefined;
+    const cls: Cls = r?.block ? "block" : r?.ask ? "ask" : r?.allow ? "silent" : o.danger ? "judge" : "silent";
+    return { cls, rule: r?.allow ? (r.rule ?? null) : null };
+  };
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------
 // Left out
 
 /** What this check does not cover; the verify skill repeats it. */
