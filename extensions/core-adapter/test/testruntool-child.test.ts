@@ -147,3 +147,17 @@ test("a main session run is unchanged: no detach, no wait, the wrapper's exit an
   assert.deepEqual(r.calls(), [["--timeout", "30", "--", "npm", "test"]]);
   assert.equal(res.text, "exit 0\nforeman_test_run: run m-1 (pid 1, cwd x)\nok");
 });
+
+for (const child of [true, false]) {
+  test(`an aborted explicit wait never stops the run (${child ? "child" : "main"} session)`, async (t) => {
+    const r = rig(t, { wait: { out: "", hang: true }, stop: { out: "" } });
+    const ac = new AbortController();
+    const p = execTestRun(call({ action: "wait", id: "run-9" }), r.exec({ signal: ac.signal, child }));
+    const end = Date.now() + 8000;
+    while (r.calls().length < 1 && Date.now() < end) await new Promise((x) => setTimeout(x, 20));
+    ac.abort();
+    await p;
+    await new Promise((x) => setTimeout(x, 400));
+    assert.ok(!r.calls().some((c) => c.includes("--stop")), JSON.stringify(r.calls()));
+  });
+}
