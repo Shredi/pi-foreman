@@ -246,6 +246,38 @@ describe("guardfs trailing separator and dot parts", () => {
     }
   });
 
+  test("Windows pins: the measured answers of real Python 3.x (isfile, exists, isdir) on Windows CI", { skip: process.platform !== "win32" && "win32-only pins" }, async () => {
+    const { createFileRoot } = await import("./_parity.ts");
+    const g = await import("../guardfs.ts");
+    const dir = mkTree();
+    try {
+      const root = createFileRoot(dir, { cwd: dir });
+      const measured: Record<string, boolean[]> = {
+        "f/": [false, false, false],
+        "f/.": [true, true, false],
+        "f//": [false, false, false],
+        "lf/": [false, false, false],
+        "d/": [false, true, true],
+        "d/.": [false, true, true],
+        "f": [true, true, false],
+        "d": [false, true, true],
+        "f/./": [false, false, false],
+        "missing/": [false, false, false],
+      };
+      for (const [p, want] of Object.entries(measured)) {
+        let dirOk = true;
+        try {
+          g.readdir(root, p);
+        } catch {
+          dirOk = false;
+        }
+        assert.deepEqual([g.isFile(root, p), g.exists(root, p), dirOk], want, p);
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test("on every OS: guardfs answers isfile, exists and isdir (readdir) as real Python's os.path does for f/, f/., f//, lf/, d/ and others", async (t) => {
     const { createFileRoot, needPython } = await import("./_parity.ts");
     const g = await import("../guardfs.ts");
@@ -278,10 +310,10 @@ describe("guardfs trailing separator and dot parts", () => {
 });
 
 describe("guardfs winNeedsDir (path.win32 semantics, every OS)", () => {
-  test("a trailing separator or a trailing `.` part demands a directory; `..`, `f.` and plain names do not", async () => {
+  test("only a trailing separator demands a directory; a trailing `.` part without a separator after it, `..`, `f.` and plain names do not", async () => {
     const { winNeedsDir } = await import("../guardfs.ts");
-    for (const p of ["f/", "f\\", "f//", "f/.", "f\\.", "f/./", "lf/", "d/", "C:x/", "."]) assert.equal(winNeedsDir(p), true, p);
-    for (const p of ["f", "f.", "f..", "f/..", "f/.x", "d", "missing"]) assert.equal(winNeedsDir(p), false, p);
+    for (const p of ["f/", "f\\", "f//", "f/./", "f\\.\\", "lf/", "d/", "C:x/", "missing/"]) assert.equal(winNeedsDir(p), true, p);
+    for (const p of ["f/.", "f\\.", "d/.", ".", "f", "f.", "f..", "f/..", "f/.x", "d", "missing"]) assert.equal(winNeedsDir(p), false, p);
   });
 });
 

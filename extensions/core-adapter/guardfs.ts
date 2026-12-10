@@ -64,12 +64,13 @@ export function winKernelPath(resolved: string, p: string, sep = "\\"): string {
 }
 
 /**
- * Windows: does `p` as written demand a directory? Win32 path normalisation (GetFullPathName, run by CreateFileW) collapses repeated separators (`f//` -> `f\`) and removes
- * a trailing `.` component but keeps the separator in front of it (`f\.` -> `f\`), so `f/`, `f//`, `f/.` and `f/./` all reach the kernel as `f\`; a trailing separator
- * makes CreateFileW fail on a file (Python: isfile, exists false, open fails), which libuv does not replicate (Node drops it). Pure, for the unit test with `path.win32` semantics.
+ * Windows: does `p` as written demand a directory? Only a path that ends in a separator (`/` and `\` alike) does: `f/`, `f//`, `f/./`. A trailing `.` part with no separator
+ * after it does not (`f/.`): Win32 normalisation strips the `\.` and leaves `f`, so Python answers as for a file. This rule is MEASURED on Windows CI against real Python
+ * (isfile, exists, isdir: `f/` false,false,false; `f/.` true,true,false; `f//` and `f/./` false,false,false), not reasoned; the win32-only pins in ledger-guards.test.ts keep it.
+ * A trailing separator makes CreateFileW fail on a file, which libuv does not replicate (Node drops it). Pure, for the unit test with `path.win32` semantics.
  */
 export function winNeedsDir(p: string): boolean {
-  return /[\\/]$/.test(p) || /(?:^|[\\/])\.$/.test(p);
+  return /[\\/]$/.test(p);
 }
 
 /**
@@ -82,7 +83,7 @@ export function winNeedsDir(p: string): boolean {
 function actual(root: FileRoot, p: string): string | Buffer {
   const resolved = root.resolve(p);
   if (path.sep !== "/") {
-    // an existing non-directory (a file, or a link to one) with a trailing separator or `.` part is missing for Python on Windows; a missing target stays the caller's call (makedirs)
+    // an existing non-directory (a file, or a link to one) with a trailing separator is missing for Python on Windows; a missing target stays the caller's call (makedirs)
     if (winNeedsDir(p)) {
       let st: fs.Stats | null = null;
       try {
