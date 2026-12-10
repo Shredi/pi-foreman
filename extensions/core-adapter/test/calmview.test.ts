@@ -336,3 +336,42 @@ test("on: fold then expand never hands the folded component to Pi's real write a
     assert.equal(call2.render(80).join("\n").includes("a.ts"), true);
   }
 });
+
+test("off: the write and edit inner renderers get Pi's lastComponent as Pi passed it, after an inner throw and on a chat rebuild", async () => {
+  const f = await started([], false);
+  const seen: { lastComponent: unknown; args: unknown }[] = [];
+  let throwNext = false;
+  const inner = {
+    renderShell: "default" as const,
+    renderCall: (args: unknown, _t: unknown, ctx: { lastComponent?: unknown }) => {
+      seen.push({ lastComponent: ctx.lastComponent, args });
+      if (throwNext) {
+        throwNext = false;
+        throw new Error("inner boom");
+      }
+      return new Text("CALL", 0, 0);
+    },
+    renderResult: (_r: unknown, _o: unknown, _t: unknown, ctx: { lastComponent?: unknown }) => {
+      seen.push({ lastComponent: ctx.lastComponent, args: undefined });
+      return new Text("RESULT", 0, 0);
+    },
+  };
+  const row = f.toolResolvers[0]!("write", () => inner) as { renderCall: Fn; renderResult: Fn };
+  const args = { path: "a.ts" };
+  const prev = new Text("PREVIOUS", 0, 0);
+  row.renderCall(args, theme, { expanded: false, isError: false, toolCallId: "t1", lastComponent: prev });
+  assert.equal(seen.at(-1)!.lastComponent, prev, "same lastComponent Pi passed");
+  assert.equal(seen.at(-1)!.args, args, "same args");
+
+  throwNext = true;
+  const prev2 = new Text("PREVIOUS2", 0, 0);
+  assert.throws(() => row.renderCall(args, theme, { expanded: false, isError: false, toolCallId: "t1", lastComponent: prev2 }), /inner boom/);
+  row.renderCall(args, theme, { expanded: false, isError: false, toolCallId: "t1", lastComponent: prev2 });
+  assert.equal(seen.at(-1)!.lastComponent, prev2, "still the lastComponent Pi passed after an inner throw");
+
+  row.renderResult({}, {}, theme, { expanded: false, isError: false, toolCallId: "t1", lastComponent: prev });
+  assert.equal(seen.at(-1)!.lastComponent, prev, "the result gets Pi's lastComponent too");
+
+  row.renderCall(args, theme, { expanded: false, isError: false, toolCallId: "t1", lastComponent: undefined });
+  assert.equal(seen.at(-1)!.lastComponent, undefined, "a chat rebuild (Pi passes undefined) reaches the inner as undefined");
+});
