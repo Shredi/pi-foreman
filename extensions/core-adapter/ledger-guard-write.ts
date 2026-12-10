@@ -5,7 +5,7 @@
 // Temporary migration code (removed with the Python script).
 import type { FileRoot, PortIo, PortMain, PortOutput } from "./paritykit.ts";
 import { ITEM_LINE_MAX, ITEM_LINE_RE, isLiveLedgerName, itemLengths, itemLineRefusal, sessionMarkerPath } from "./ledgerrules.ts";
-import { catching, isFileOf, MarkerOutsideRoot, memoTempdir, printed, realpathOf } from "./hookio.ts";
+import { catching, isFileOf, MarkerOutsideRoot, memoTempdir, printed, pyRawByteName, pyUnencodable, realpathOf } from "./hookio.ts";
 import { isPyDict, isJsonFailure, pyJsonDumps, pyJsonLoadExact, pyStr, pyTruthy, type PyDict } from "./pyjson.ts";
 import { pyPathFor, type PyPath } from "./pypath.ts";
 import { decodeUtf8Strict, pyCRecursionLimit, pyLen, pyLstrip, pySplitlines, pyStrip } from "./pytext.ts";
@@ -55,10 +55,11 @@ const DENY_EXISTING =
   "Create a NEW topic-named ledger at ./.workflow/LEDGER-<topic>.md instead. If you genuinely mean to continue THIS ledger, use Edit (surgical, content-preserving) " +
   "rather than Write. Set LEDGER_WRITE_GUARD=0 to disable this guard.";
 
-// Stricter than Python (step 07 stop item: io must reach every drive): the two refusals of a file root that cannot see a path Python would follow.
-const DENY_OUTSIDE_LEDGER =
-  " is a live ledger path that resolves outside the root the harness can read (for example a link to another drive), so the guard cannot tell whose ledger it is. " +
+// Stricter than Python (step 07 stop item: io must reach every drive): the three refusals of a file root that cannot see a path Python would follow.
+const DENY_OUTSIDE_PATH =
+  ": the path resolves outside the root the harness can read (for example a link to another drive), so the guard cannot tell whether it is a live ledger or whose. " +
   "Write it through its real location instead, or Edit it. Set LEDGER_WRITE_GUARD=0 to disable this guard.";
+const DENY_RAW_BYTE = ": the file name is not valid UTF-8; the harness cannot read it. Use a file name in plain UTF-8. Set LEDGER_WRITE_GUARD=0 to disable this guard.";
 const DENY_OUTSIDE_MARKER =
   " is an EXISTING live ledger, and the session marker lies outside the root the harness can read (for example on another drive), so the guard cannot tell whether this " +
   "session owns it. Use Edit (surgical, content-preserving) rather than Write, or create a NEW topic-named ledger. Set LEDGER_WRITE_GUARD=0 to disable this guard.";
@@ -113,12 +114,19 @@ function guard(data: PyDict, ctx: GuardCtx, platform: string, px: PyPath, opts: 
   const filePath = text(get(toolInput, "file_path"));
   if (!filePath) return "";
 
-  const real = realpathOf(ctx.fs, filePath, platform);
-  if (real === null) {
-    // the root cannot look at the path (a link out of it): fail closed when the path as written is a live ledger under .workflow
-    if (isLiveLedgerName(px.basename(filePath)) && px.basename(px.dirname(filePath)).toLowerCase() === ".workflow") return printed(verdict(`LEDGER GUARD: ${filePath}${DENY_OUTSIDE_LEDGER}`), platform);
-    return "";
+  // Stricter than Python (fail CLOSED), whatever the path is named: a raw non-UTF-8 byte in the name (io.fs is string-typed) and a path io.fs refuses (outside its
+  // root, or a link out of it) cannot be looked at, and Python's verdict depends on the real target. A lone surrogate Python cannot encode still fails open (realpathOf throws).
+  if (pyRawByteName(filePath, platform) && !pyUnencodable(filePath, platform)) {
+    // Python's order: the item-limit check of a live ledger name under .workflow comes first; the old text of a raw-byte file cannot be read, so every item line counts as new
+    const content0 = text(get(toolInput, "content"));
+    if (content0 !== null && isLiveLedgerName(px.basename(filePath)) && px.basename(px.dirname(filePath)).toLowerCase() === ".workflow") {
+      const hit0 = overLimit("", content0);
+      if (hit0) return itemLimitDeny(ctx, platform, px, get(data, "session_id"), filePath, hit0);
+    }
+    return printed(verdict(`LEDGER GUARD: ${filePath}${DENY_RAW_BYTE}`), platform);
   }
+  const real = realpathOf(ctx.fs, filePath, platform);
+  if (real === null) return printed(verdict(`LEDGER GUARD: ${filePath}${DENY_OUTSIDE_PATH}`), platform);
   const exists = isFileOf(ctx.fs, real, platform);
   if (!isLiveLedgerName(px.basename(real))) return "";
   // the raw path's parent or the realpath's parent is named .workflow (a symlinked .workflow/ resolves to its target's name)
@@ -135,10 +143,7 @@ function guard(data: PyDict, ctx: GuardCtx, platform: string, px: PyPath, opts: 
       old = catching(() => ctx.fs.readFile(real).toString("utf8").replace(/\r\n?/g, "\n"), "");
     }
     const hit = overLimit(old, content);
-    if (hit) {
-      metric(ctx, platform, "write_deny_item_limit", sessionId, [["path", px.basename(real)], ["item", hit[0]]]);
-      return printed(verdict(`LEDGER GUARD: ${itemLineRefusal(hit[0], hit[1])}.`), platform);
-    }
+    if (hit) return itemLimitDeny(ctx, platform, px, sessionId, real, hit);
   }
 
   if (!exists) return ""; // brand-new file: this IS how a ledger gets created
@@ -158,6 +163,11 @@ function guard(data: PyDict, ctx: GuardCtx, platform: string, px: PyPath, opts: 
 
   metric(ctx, platform, "write_deny", sessionId, [["path", px.basename(real)], ["bound", bound ? px.basename(bound) : null]]);
   return printed(verdict(`LEDGER GUARD: ${real}${DENY_EXISTING}`), platform);
+}
+
+function itemLimitDeny(ctx: GuardCtx, platform: string, px: PyPath, sessionId: unknown, file: string, hit: [string, number]): string {
+  metric(ctx, platform, "write_deny_item_limit", sessionId, [["path", px.basename(file)], ["item", hit[0]]]);
+  return printed(verdict(`LEDGER GUARD: ${itemLineRefusal(hit[0], hit[1])}.`), platform);
 }
 
 /** `_bound_path`: the `ledger` key of the marker, or null (no readable marker, no dict, no non-empty string). */

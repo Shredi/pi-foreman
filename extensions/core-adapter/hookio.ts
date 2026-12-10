@@ -50,7 +50,7 @@ export function pyUnencodable(p: string, platform: string): boolean {
 
 /**
  * A POSIX path with a `surrogateescape` character (U+DC80..U+DCFF): Python's file calls turn it into a raw non-UTF-8 byte of the name, which `io.fs` (strings, UTF-8)
- * cannot address. Parity exception: the port treats such a file as missing (Python would look for the raw-byte name).
+ * cannot address. Stricter than Python: the binder treats such a file as missing (no bind), the guard denies the Write (ledger-guard-write.ts).
  */
 export function pyRawByteName(p: string, platform: string): boolean {
   return platform !== "win32" && /[\udc80-\udcff]/.test(p.replace(/[\ud800-\udbff][\udc00-\udfff]/g, ""));

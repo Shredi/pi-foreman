@@ -143,7 +143,7 @@ const CASES: Case[] = [
   { name: "lone high surrogate in file_path, a U+FFFD-named ledger exists", stdin: write(".workflow/LEDGER-\ud800.md", `- [ ] 1. ${LONG}\n`), files: { ".workflow/LEDGER-\ufffd.md": BASE, ...marker("x") } },
   { name: "lone low surrogate U+DC00 in file_path", stdin: write(".workflow/LEDGER-\udc00.md", `- [ ] 1. ${LONG}\n`), files: { ".workflow/LEDGER-\ufffd.md": BASE, ...marker("x") } },
   { name: "U+DC80 in file_path (a surrogateescape byte: realpath does not raise)", stdin: write(".workflow/LEDGER-\udc80.md", `- [ ] 1. ${LONG}\n`) },
-  { name: "U+DC80 in file_path, new file, no limit hit", stdin: write(".workflow/LEDGER-\udcff.md", "x") },
+  // (a raw-byte name with no limit hit is a "stricter than Python" case: the port denies; pinned in ledger-guard-stricter.test.ts)
   { name: "surrogate pair in file_path is fine", stdin: write(".workflow/LEDGER-😀.md", `- [ ] 1. ${LONG}\n`), files: { ".workflow/LEDGER-😀.md": BASE, ...marker("x") } },
   { name: "nul in path", stdin: write(`${LED}\u0000x`, BASE), files: { [LED]: BASE, ...marker("x") } },
   { name: "TMPDIR unusable", stdin: write(LED, BASE), files: { [LED]: BASE }, env: { TMPDIR: "/nonexistent-dir-xyz/none" } },

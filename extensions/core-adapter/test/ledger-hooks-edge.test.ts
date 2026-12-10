@@ -1,6 +1,6 @@
 // Edge cases of the two hook ports of step 05 (ledger-guard-write.ts, ledger-bind.ts) beyond the live parity corpus: the exported pyJsonLoads signature, the cases where the port
 // is STRICTER than Python (the io root cannot see a ledger path or the session marker: the guard denies, the binder does not bind), and the named parity exceptions of
-// `~user` / `~` without HOME and of raw-byte file names. Python is the oracle where a Python run is possible.
+// `~user` / `~` without HOME (and the raw-byte names of the binder). Python is the oracle where a Python run is possible.
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -66,7 +66,7 @@ describe("stricter than Python: a ledger path that leaves the io root (a link to
     assert.equal(deny(r!.ts.stdout), true, r!.ts.stdout);
     assert.match(r!.ts.stdout, /resolves outside the root the harness can read \(for example a link to another drive\)/);
   });
-  test("guard, the ONE stricter case: the session's own ledger behind a link out of the root is denied by the port, allowed by Python", async (t) => {
+  test("guard, stricter: the session's own ledger behind a link out of the root is denied by the port, allowed by Python", async (t) => {
     const py = await needPython(t);
     if (!py) return;
     const [r] = await runLive(py, { python: { script: GUARD }, main: guardMain, stdin: payload({}), files: marker(outsideLedger), setup: linkOut, flagSets: [FLAGS[0]!], volatile: vol("ledger-guard-write") });
@@ -74,7 +74,7 @@ describe("stricter than Python: a ledger path that leaves the io root (a link to
     assert.equal(deny(r!.ts.stdout), true, r!.ts.stdout);
     assert.equal(r!.ts.exit, 0);
   });
-  test("guard: a link out of the root that is no live ledger path is no business of the guard (allowed, like Python)", async (t) => {
+  test("guard: a link out of the root that is no live ledger name is denied too (the guard runs on every Write; Python allows a plain file)", async (t) => {
     const py = await needPython(t);
     if (!py) return;
     const setup = (r: RecordRoots): void => {
@@ -84,7 +84,7 @@ describe("stricter than Python: a ledger path that leaves the io root (a link to
     };
     const [r] = await runLive(py, { python: { script: GUARD }, main: guardMain, stdin: payload({ tool_input: { file_path: "plain.md", content: "y" } }), files: marker("x"), setup, flagSets: [FLAGS[0]!], volatile: vol("ledger-guard-write") });
     assert.equal(r!.python.stdout, "");
-    assert.equal(r!.ts.stdout, "");
+    assert.equal(deny(r!.ts.stdout), true, r!.ts.stdout);
   });
   test("bind: a ledger behind a link out of the root is not bound (Python binds the real path)", async (t) => {
     const py = await needPython(t);
@@ -198,8 +198,8 @@ describe("parity exception: `~user` and `~` without HOME (the port has no user d
   });
 });
 
-describe("parity exception: a raw non-UTF-8 byte in a file name (a U+DC80..U+DCFF character in the path) is a file the port cannot look at", () => {
-  test("Python binds the raw-byte ledger, the port treats it as missing (skipped where the file system refuses such a name)", async (t) => {
+describe("stricter than Python: a raw non-UTF-8 byte in a file name (a U+DC80..U+DCFF character in the path) is a file the port cannot look at", () => {
+  test("Python binds the raw-byte ledger, the port does not (skipped where the file system refuses such a name)", async (t) => {
     const py = await needPython(t);
     if (!py) return;
     const setup = (r: RecordRoots): void => {
