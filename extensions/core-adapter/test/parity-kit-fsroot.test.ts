@@ -440,12 +440,38 @@ describe("FileRoot: a dangling link is followed like the OS does (real directory
     }));
 
   test("a loop creates nothing: the call fails", (t) =>
-    world(t, ({ root, mk }) => {
+    world(t, ({ top, root, mk }) => {
       fs.symlinkSync("l2", path.join(root, "l1"));
       fs.symlinkSync("l1", path.join(root, "l2"));
       assert.throws(() => mk().writeFile("l1", "x"));
       fs.symlinkSync("loop/../../z.txt", path.join(root, "loop"));
       assert.throws(() => mk().writeFile("loop", "x"));
+      assert.equal(fs.existsSync(path.join(top, "g", "z.txt")), false);
+      assert.equal(fs.existsSync(path.join(top, "z.txt")), false);
+      assert.equal(fs.existsSync(path.join(root, "z.txt")), false);
+    }));
+
+  test("win32: a loop through a backslash target (loop -> loop\\..\\..\\z.txt) is refused, nothing is created outside", { skip: POSIX && "Windows link resolution" }, (t) =>
+    world(t, ({ top, root, mk }) => {
+      fs.symlinkSync("loop\\..\\..\\z.txt", path.join(root, "loop"));
+      refused(mk(), "loop");
+      assert.equal(fs.existsSync(path.join(top, "g", "z.txt")), false);
+    }));
+
+  test("win32: root/p/s -> root/p/q/r, root/p/dl -> s\\..\\..\\..\\x.txt folds as text to top/g/x.txt: refused, nothing created outside", { skip: POSIX && "Windows link resolution" }, (t) =>
+    world(t, ({ top, root, mk }) => {
+      fs.symlinkSync(path.join(root, "p", "q", "r"), path.join(root, "p", "s"), "dir");
+      fs.symlinkSync("s\\..\\..\\..\\x.txt", path.join(root, "p", "dl"));
+      refused(mk(), "p/dl");
+      for (const d of [top, path.join(top, "g"), root]) assert.equal(fs.existsSync(path.join(d, "x.txt")), false);
+    }));
+
+  test("win32: root/p/dl -> s\\..\\in.txt lands at root/p/in.txt", { skip: POSIX && "Windows link resolution" }, (t) =>
+    world(t, ({ root, mk }) => {
+      fs.symlinkSync(path.join(root, "p", "q", "r"), path.join(root, "p", "s"), "dir");
+      fs.symlinkSync("s\\..\\in.txt", path.join(root, "p", "dl"));
+      mk().writeFile("p/dl", "ok");
+      assert.equal(fs.readFileSync(path.join(root, "p", "in.txt"), "utf8"), "ok");
     }));
 
   test("the same answers as CPython's os.path.realpath on dangling-link tables", { skip: !POSIX && "posix algorithm" }, async (t) =>

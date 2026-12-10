@@ -6,7 +6,7 @@
 import type { PortIo, PortMain, PortOutput } from "./paritykit.ts";
 import { isLiveLedgerName, sessionMarkerPath } from "./ledgerrules.ts";
 import { catching, isFileOf, isPyException, MarkerOutsideRoot, memoTempdir, realpathOf } from "./hookio.ts";
-import { isJsonFailure, isDict, pyJsonDumpStream, pyJsonModel, pyStr, pyTruthy, type PyDict, type PyVal } from "./pyjson.ts";
+import { isJsonFailure, isDict, pyJsonDumpStream, pyJsonModelLimit, pyStr, pyTruthy, type PyDict, type PyVal } from "./pyjson.ts";
 import { pyPathFor, type PyPath } from "./pypath.ts";
 import { PyUncaught, decodeUtf8Strict, pyCRecursionLimit, pyLstrip, pyStrip } from "./pytext.ts";
 import { shlexSplit } from "./pyshlex.ts";
@@ -77,7 +77,7 @@ export function runBind(stdin: string, ctx: GuardCtx, opts: GuardOpts = {}): Por
   const none: PortOutput = { exit: 0, stdout: "", stderr: "" };
   let data: unknown;
   try {
-    data = pyJsonModel(stdin, pyCRecursionLimit(platform, opts.arch ?? process.arch));
+    data = pyJsonModelLimit(stdin, pyCRecursionLimit(platform, opts.arch ?? process.arch));
   } catch (e) {
     if (isJsonFailure(e)) return none; // malformed input -> never block
     throw e;
@@ -136,7 +136,7 @@ function bind(data: PyDict, ctx: GuardCtx, platform: string, px: PyPath, opts: G
   const realParent = px.basename(px.dirname(real)).toLowerCase();
   if (rawParent !== ".workflow" && realParent !== ".workflow") return;
 
-  let marker = catching<PyVal>(() => pyJsonModel(decodeUtf8Strict(ctx.fs.readFile(cache)), pyCRecursionLimit(platform, opts.arch ?? process.arch)), new Map<string, PyVal>());
+  let marker = catching<PyVal>(() => pyJsonModelLimit(decodeUtf8Strict(ctx.fs.readFile(cache)), pyCRecursionLimit(platform, opts.arch ?? process.arch)), new Map<string, PyVal>());
   if (!isDict(marker)) marker = new Map<string, PyVal>();
   if (recreate) marker = new Map<string, PyVal>([["started", Number((ctx.now() / 1000).toFixed(3))]]);
   (marker as PyDict).set("ledger", real);

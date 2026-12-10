@@ -63,9 +63,14 @@ const SIMPLE: Record<string, string> = { '"': '"', "\\": "\\", "/": "/", b: "\b"
 
 /**
  * `json.load` of a text into the model. The text is first checked by `pytext.pyJsonLoads` (the same accept/reject decision and the same RecursionError), which
- * (with the nesting `limit` of the platform, default the running one) throws for anything Python refuses; then the model is built by an explicit-stack parser (no recursion, so a deep document costs no JS stack).
+ * throws for anything Python refuses; then the model is built by an explicit-stack parser (no recursion, so a deep document costs no JS stack).
  */
-export function pyJsonModel(text: string, limit?: number): PyVal {
+export function pyJsonModel(text: string): PyVal {
+  return pyJsonModelLimit(text);
+}
+
+/** `pyJsonModel` with the nesting `limit` of another platform (default the running one); for the ports that model a platform's RecursionError. */
+export function pyJsonModelLimit(text: string, limit?: number): PyVal {
   pyJsonLoads(text, limit);
   const n = text.length;
   let i = 0;

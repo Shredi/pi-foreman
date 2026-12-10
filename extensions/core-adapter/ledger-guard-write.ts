@@ -6,7 +6,7 @@
 import type { FileRoot, PortIo, PortMain, PortOutput } from "./paritykit.ts";
 import { ITEM_LINE_MAX, ITEM_LINE_RE, isLiveLedgerName, itemLengths, itemLineRefusal, sessionMarkerPath } from "./ledgerrules.ts";
 import { catching, fileProbe, gatePath, isFileOf, MarkerOutsideRoot, memoTempdir, printed, realpathOf } from "./hookio.ts";
-import { isDict, isJsonFailure, pyDumps, pyJsonModel, pyStr, pyTruthy, type PyDict, type PyVal } from "./pyjson.ts";
+import { isDict, isJsonFailure, pyDumps, pyJsonModelLimit, pyStr, pyTruthy, type PyDict, type PyVal } from "./pyjson.ts";
 import { pyPathFor, type PyPath } from "./pypath.ts";
 import { decodeUtf8Strict, pyCRecursionLimit, pyLen, pyLstrip, pySplitlines, pyStrip } from "./pytext.ts";
 
@@ -86,7 +86,8 @@ function metric(ctx: GuardCtx, platform: string, event: string, sessionId: PyVal
       if (home === "~") return; // no home in the env: Python asks the user database, which io has not (the line is lost)
       dir = px.join(px.join(home, ".claude"), "fable-orch");
     }
-    if (gatePath(dir, platform) === "raw") return; // a raw-byte name io cannot address: the line is lost (best effort); a lone U+D800..U+DC7F raises like Python's, swallowed
+    // a lone U+D800..U+DC7F raises like Python's (swallowed); a raw-byte name is written like Python on POSIX (the kit encodes it), on Windows the kit refuses a lone surrogate (the line is lost, best effort)
+    if (gatePath(dir, platform) === "raw" && platform === "win32") return;
     ctx.fs.mkdir(dir);
     const rec = new Map<string, PyVal>([["ts", Number((ctx.now() / 1000).toFixed(3))], ["event", event]]);
     if (pyTruthy(sessionId)) rec.set("session", Array.from(pyStr(sessionId ?? null)).slice(0, 8).join(""));
@@ -105,7 +106,7 @@ export function runGuard(stdin: string, ctx: GuardCtx, opts: GuardOpts = {}): Po
   const px = pyPathFor(platform);
   let data: unknown;
   try {
-    data = pyJsonModel(stdin, pyCRecursionLimit(platform, opts.arch ?? process.arch));
+    data = pyJsonModelLimit(stdin, pyCRecursionLimit(platform, opts.arch ?? process.arch));
   } catch (e) {
     if (isJsonFailure(e)) return { exit: 0, stdout: "", stderr: "" }; // malformed input -> never block
     throw e;
@@ -189,7 +190,7 @@ function itemLimitDeny(ctx: GuardCtx, platform: string, px: PyPath, sessionId: P
 
 /** `_bound_path`: the `ledger` key of the marker, or null (no readable marker, no dict, no non-empty string). */
 function boundPath(fs: FileRoot, cache: string, opts: GuardOpts): string | null {
-  const marker = catching<PyVal | null>(() => pyJsonModel(decodeUtf8Strict(fs.readFile(cache)), pyCRecursionLimit(opts.platform ?? process.platform, opts.arch ?? process.arch)), null);
+  const marker = catching<PyVal | null>(() => pyJsonModelLimit(decodeUtf8Strict(fs.readFile(cache)), pyCRecursionLimit(opts.platform ?? process.platform, opts.arch ?? process.arch)), null);
   if (!isDict(marker)) return null;
   const ledger = marker.get("ledger");
   return typeof ledger === "string" && ledger ? ledger : null;

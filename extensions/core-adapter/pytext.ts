@@ -134,18 +134,9 @@ const NUMBER = /-?(?:0|[1-9][0-9]*)(\.[0-9]+)?([eE][-+]?[0-9]+)?/y;
  * `json.load` of a text, parsed left to right like CPython's C scanner so that the first problem wins: a syntax error (ValueError: null is the caller's
  * answer, here a thrown SyntaxError), an integer of more than 4300 digits (ValueError), or a container nested too deep (RecursionError, thrown as PyUncaught).
  * The scanner fails when a container is entered with `limit - 2` containers open already (measured on 3.13: 9998 nested containers pass, 9999 fail, with limit
- * 10000). With `exact` (Python's data model): ints are bigint, floats number, objects Map in insertion order (a dict). Accepts `NaN`, `Infinity` and `-Infinity`; strict strings (no control characters); the last of duplicate keys wins; objects have no prototype.
+ * 10000). Accepts `NaN`, `Infinity` and `-Infinity`; strict strings (no control characters); the last of duplicate keys wins; objects have no prototype.
  */
 export function pyJsonLoads(text: string, limit: number = pyCRecursionLimit(process.platform, process.arch)): unknown {
-  return parseJson(text, limit, false);
-}
-
-/** `pyJsonLoads` in its `exact` mode (Python's data model: bigint ints, Map objects); same errors and limit. */
-export function pyJsonLoadsExact(text: string, limit: number = pyCRecursionLimit(process.platform, process.arch)): unknown {
-  return parseJson(text, limit, true);
-}
-
-function parseJson(text: string, limit: number, exact: boolean): unknown {
   const n = text.length;
   let i = 0;
   const bad = (): never => {
@@ -196,21 +187,19 @@ function parseJson(text: string, limit: number, exact: boolean): unknown {
     if (!m) return bad();
     if (m[1] === undefined && m[2] === undefined && m[0].replace("-", "").length > INT_MAX_STR_DIGITS) bad();
     i += m[0].length;
-    // exact: Python's data model (an int is a bigint, a float a number, so 1 and 1.0 stay apart and a big int keeps its digits)
-    return exact && m[1] === undefined && m[2] === undefined ? BigInt(m[0]) : Number(m[0]);
+    return Number(m[0]);
   };
-  type Frame = { arr: unknown[] | null; obj: Record<string, unknown> | Map<string, unknown> | null; key: string | null };
+  type Frame = { arr: unknown[] | null; obj: Record<string, unknown> | null; key: string | null };
   const stack: Frame[] = [];
   const put = (f: Frame, v: unknown): void => {
     if (f.arr) f.arr.push(v);
-    else if (f.obj instanceof Map) f.obj.set(f.key!, v);
     else Object.defineProperty(f.obj!, f.key!, { value: v, enumerable: true, writable: true, configurable: true });
   };
   const open = (isArr: boolean): void => {
     if (stack.length >= limit - 2) {
       throw new PyUncaught("RecursionError", `maximum recursion depth exceeded while decoding a JSON ${isArr ? "array" : "object"} from a unicode string`);
     }
-    stack.push({ arr: isArr ? [] : null, obj: isArr ? null : exact ? new Map() : Object.create(null), key: null });
+    stack.push({ arr: isArr ? [] : null, obj: isArr ? null : Object.create(null), key: null });
     i++;
   };
   let result: unknown;

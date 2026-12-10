@@ -169,10 +169,36 @@ describe("ledger_bind.py parity", () => {
     test(c.name, { skip: process.platform === "win32" ? WIN_SKIPS[c.name] ?? false : false }, async (t) => {
       const py = await needPython(t);
       if (!py) return;
-      if (c.name === "marker too deep" && stackBasedJson(py)) return t.skip(STACK_JSON);
+      if (c.name === "marker too deep" && stackBasedJson(py)) return t.skip(process.platform === "win32" ? `${STACK_JSON}; pinned by "marker too deep: parity exception 1 on Windows"` : STACK_JSON);
       const results = await runLive(py, { python: { script: SCRIPT }, main, stdin: c.stdin, files: c.files ?? {}, env: c.env ?? {}, setup: c.setup, flagSets: FLAGS, volatile: VOLATILE, clock: 1_700_000_000_000 });
       for (const r of results) assert.equal(r.comparison.equal, true, `${r.flags.join(" ")}: ${JSON.stringify(r.comparison.diffs)}`);
     });
+  }
+});
+
+const writtenTexts = (o: { writes: Map<string, Buffer> }): string[] => [...o.writes.values()].map((b) => b.toString("utf8"));
+
+// Parity exception 1 on Windows, pinned: Windows CPython reads the 5000 levels of the marker (the port stops at its modelled 3000), so Python holds a dict whose json.dump
+// then fails with RecursionError (no bind, the marker stays, a partial temp file is left) where the port starts from an empty marker and binds (the marker's other keys are dropped).
+test("marker too deep: parity exception 1 on Windows", { skip: process.platform !== "win32" && "Windows only: the other hosts compare the count in the table above" }, async (t) => {
+  const py = await needPython(t);
+  if (!py) return;
+  const c = CASES.find((x) => x.name === "marker too deep")!;
+  const results = await runLive(py, { python: { script: SCRIPT }, main, stdin: c.stdin, files: c.files ?? {}, flagSets: [FLAGS[1]!], volatile: VOLATILE, clock: 1_700_000_000_000 });
+  for (const r of results) {
+    assert.notEqual(r.python.exit, 0, "Python: RecursionError while dumping, no bind");
+    assert.equal(
+      writtenTexts(r.python).some((x) => x.includes(`"ledger"`)),
+      false,
+      "Python: the marker is not rewritten with a ledger",
+    );
+    assert.equal(r.ts.exit, 0, "port: binds");
+    assert.equal(
+      writtenTexts(r.ts).some((x) => x.includes(`"ledger"`) && !x.includes(`"d"`)),
+      true,
+      "port: the marker is rewritten with the ledger only (the deep key is dropped)",
+    );
+    assert.equal(r.comparison.equal, false, "the exception is a real difference");
   }
 });
 

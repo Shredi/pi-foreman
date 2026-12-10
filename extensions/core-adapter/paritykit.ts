@@ -159,13 +159,18 @@ class LinkLoop extends Error {}
  * The real path of the absolute `p` for the sandbox check: the longest existing prefix resolved by the OS, the rest appended. A symlink that cannot be resolved
  * (dangling: its target does not exist) is followed by hand like the OS does, since a write through it creates the target: the target is walked component by
  * component from the link's REAL directory, each component that is a link is followed, and a `..` goes up from the real path so far (never folded lexically).
- * An unreadable link throws the sandbox error (fail closed). More than 40 hops (a loop) leaves `p` as it is: the OS fails every call through a loop with ELOOP (nothing is created), and the Python oracle keeps a loop as it is.
+ * An unreadable link throws the sandbox error (fail closed). On POSIX more than 40 hops (a loop) leaves `p` as it is: the OS fails every call through a loop with ELOOP (nothing is created), and the Python oracle keeps a loop as it is.
+ * On Windows a relative link target is resolved as TEXT (joined to the link's real directory, `..` folded lexically) and the result is walked again, each link in it a new hop;
+ * more than 40 hops throw the sandbox error (the kit cannot tell where the OS would write, so it fails closed).
  */
 function realpathOfExisting(p: string, hops = { n: 0 }): string {
   try {
     return walkRealpath(p, hops);
   } catch (e) {
-    if (e instanceof LinkLoop) return p;
+    if (e instanceof LinkLoop) {
+      if (process.platform === "win32") throw new Error(`file access outside the sandbox: too many links: ${p}`);
+      return p;
+    }
     throw e;
   }
 }
@@ -200,10 +205,14 @@ function walkRealpath(p: string, hops: { n: number }): string {
       }
       if (link !== undefined) {
         if (++hops.n > 40) throw new LinkLoop();
+        if (process.platform === "win32") {
+          // Windows joins a relative target to the link's directory and folds `..` as text before it follows the result.
+          return path.join(walkRealpath(path.win32.resolve(walkRealpath(path.dirname(cur), hops), link), hops), ...tail.reverse());
+        }
         const root = path.isAbsolute(link) ? path.parse(link).root : "";
         let acc = root || walkRealpath(path.dirname(cur), hops);
-        // a backslash separates names on Windows only: on POSIX it is part of a name
-        for (const comp of link.slice(root.length).split(process.platform === "win32" ? /[\\/]/ : "/")) {
+        // POSIX from here (Windows returned above): a backslash is part of a name
+        for (const comp of link.slice(root.length).split("/")) {
           if (comp === "" || comp === ".") continue;
           acc = comp === ".." ? path.dirname(acc) : walkRealpath(path.join(acc, comp), hops);
         }

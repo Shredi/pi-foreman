@@ -104,20 +104,20 @@ describe("raw bytes in link targets and names (needs a file system that takes no
     const { top, root } = world();
     if (!need(t, top, root)) return;
     try {
-      fs.writeFileSync(path.join(root, "a�b"), "alias");
+      fs.writeFileSync(path.join(root, "a\ufffdb"), "alias");
       fs.writeFileSync(rawName(root, [0x80], "b").subarray(0), "raw", { flag: "w" }); // root/<0x80>b
       const fx = createFileRoot(root, { cwd: root });
       assert.equal(fx.readFile("\udc80b").toString(), "raw");
-      assert.deepEqual(fx.readdir(".").filter((n) => n.includes("b")).sort(), ["a�b", "\udc80b"].sort());
+      assert.deepEqual(fx.readdir(".").filter((n) => n.includes("b")).sort(), ["a\ufffdb", "\udc80b"].sort());
       assert.equal(fx.isFile("\udc80b"), true);
       assert.equal(fx.exists("\udc81b"), false);
       fx.writeFile("\udc80b", "raw2");
       assert.equal(fs.readFileSync(rawName(root, [0x80], "b"), "utf8"), "raw2");
-      assert.equal(fs.readFileSync(path.join(root, "a�b"), "utf8"), "alias");
+      assert.equal(fs.readFileSync(path.join(root, "a\ufffdb"), "utf8"), "alias");
       assert.equal(fx.realpath("\udc80b"), path.join(root, "\udc80b"));
       fx.remove("\udc80b");
       assert.equal(fs.existsSync(rawName(root, [0x80], "b")), false);
-      assert.equal(fs.readFileSync(path.join(root, "a�b"), "utf8"), "alias");
+      assert.equal(fs.readFileSync(path.join(root, "a\ufffdb"), "utf8"), "alias");
     } finally {
       rmTestTmp(top);
     }

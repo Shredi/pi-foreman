@@ -9,7 +9,8 @@ import { spawnSync } from "node:child_process";
 import { after, describe, test } from "node:test";
 import { main as bindMain } from "../ledger-bind.ts";
 import { main as guardMain } from "../ledger-guard-write.ts";
-import { pyJsonLoads, pyJsonLoadsExact } from "../pytext.ts";
+import { pyJsonLoads } from "../pytext.ts";
+import { pyJsonModel, pyJsonModelLimit } from "../pyjson.ts";
 import { pyPathFor } from "../pypath.ts";
 import type { RecordRoots } from "../paritykit.ts";
 import { guardedIo, needPython, runLive, type VolatileField } from "./_parity.ts";
@@ -31,17 +32,19 @@ const LONG = `- [ ] 1. ${"x".repeat(1100)}\n`;
 const payload = (o: Record<string, unknown>): string => JSON.stringify({ session_id: SID, tool_name: "Write", tool_input: { file_path: LED, content: "y" }, ...o });
 const bindPayload = (o: Record<string, unknown> = {}): string => JSON.stringify({ session_id: SID, tool_name: "Write", tool_input: { file_path: LED }, ...o });
 
-describe("pytext.pyJsonLoads keeps its exported signature (text, limit); the exact mode is its own function", () => {
+describe("pytext.pyJsonLoads keeps its exported signature (text, limit); the model is pyjson.pyJsonModel(text), the limit variant pyJsonModelLimit", () => {
   test("a third argument is ignored: ints stay numbers and objects stay plain", () => {
     const v = (pyJsonLoads as (t: string, l?: number, x?: boolean) => unknown)('{"a": 1}', 10000, true) as Record<string, unknown>;
     assert.equal(v instanceof Map, false);
     assert.equal(v.a, 1);
     assert.equal(pyJsonLoads.length, 1);
   });
-  test("pyJsonLoadsExact: bigint ints, Map objects", () => {
-    const v = pyJsonLoadsExact('{"a": 1, "b": 1.0}') as Map<string, unknown>;
+  test("pyJsonModel: bigint ints, Map objects; one parameter", () => {
+    const v = pyJsonModel('{"a": 1, "b": 1.0}') as Map<string, unknown>;
     assert.equal(v.get("a"), 1n);
     assert.equal(v.get("b"), 1);
+    assert.equal(pyJsonModel.length, 1);
+    assert.deepEqual(pyJsonModelLimit('{"a": 1}', 10000), pyJsonModel('{"a": 1}'));
   });
 });
 

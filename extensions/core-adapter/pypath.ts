@@ -95,9 +95,32 @@ const ntJoin = (path: string, p: string): string => {
  * a character is lowered only when it is the uppercase of its lowercase, so U+0130, the Kelvin sign U+212A, the Ohm sign U+2126 and the Angstrom sign U+212B stay (CI measured
  * U+0130 and U+212A on Windows CPython). The rule is checked against live `ntpath.normcase` over every BMP code point by a win32-only test (pypath-nt-normcase.test.ts).
  */
-const winLowercase = (s: string): string =>
+const WIN_KEPT: readonly (readonly [number, number])[] = [
+  [0x37f, 0x37f], [0x524, 0x524], [0x526, 0x526], [0x528, 0x528], [0x52a, 0x52a], [0x52c, 0x52c], [0x52e, 0x52e], [0x10c7, 0x10c7], [0x10cd, 0x10cd],
+  [0x13a0, 0x13f5], [0x1c89, 0x1c89], [0x1c90, 0x1cba], [0x1cbd, 0x1cbf], [0x2c2f, 0x2c2f], [0x2c70, 0x2c70], [0x2c7e, 0x2c7f], [0x2ceb, 0x2ceb],
+  [0x2ced, 0x2ced], [0x2cf2, 0x2cf2], [0xa660, 0xa660], [0xa698, 0xa698], [0xa69a, 0xa69a], [0xa78d, 0xa78d], [0xa790, 0xa790], [0xa792, 0xa792],
+  [0xa796, 0xa796], [0xa798, 0xa798], [0xa79a, 0xa79a], [0xa79c, 0xa79c], [0xa79e, 0xa79e], [0xa7a0, 0xa7a0], [0xa7a2, 0xa7a2], [0xa7a4, 0xa7a4],
+  [0xa7a6, 0xa7a6], [0xa7a8, 0xa7a8], [0xa7aa, 0xa7ae], [0xa7b0, 0xa7b4], [0xa7b6, 0xa7b6], [0xa7b8, 0xa7b8], [0xa7ba, 0xa7ba], [0xa7bc, 0xa7bc],
+  [0xa7be, 0xa7be], [0xa7c0, 0xa7c0], [0xa7c2, 0xa7c2], [0xa7c4, 0xa7c7], [0xa7c9, 0xa7c9], [0xa7cb, 0xa7cc], [0xa7ce, 0xa7ce], [0xa7d0, 0xa7d0],
+  [0xa7d2, 0xa7d2], [0xa7d4, 0xa7d4], [0xa7d6, 0xa7d6], [0xa7d8, 0xa7d8], [0xa7da, 0xa7da], [0xa7dc, 0xa7dc], [0xa7f5, 0xa7f5],
+];
+/** BMP code points whose Windows lowering the CI host measured and the uppercase test below misses: the Greek titlecase letters (U+1F88.., U+1FBC, U+1FCC, U+1FFC) are lowered by Windows to their single-character lowercase. */
+const WIN_LOWERED: readonly (readonly [number, number])[] = [[0x1f88, 0x1f8f], [0x1f98, 0x1f9f], [0x1fa8, 0x1faf], [0x1fbc, 0x1fbc], [0x1fcc, 0x1fcc], [0x1ffc, 0x1ffc]];
+const inTable = (t: readonly (readonly [number, number])[], cp: number): boolean => t.some(([a, b]) => cp >= a && cp <= b);
+
+/**
+ * `ntpath.normcase`'s lowering on a Windows host: `_LCMapStringEx(LOCALE_NAME_INVARIANT, LCMAP_LOWERCASE, s)` maps one UTF-16 character to one (no context: a final sigma
+ * stays σ), where `str.lower()` (the branch of every other host) may produce two ("İ" -> "i̇") or look at the neighbours. Windows' table is the inverse of its upcase table:
+ * a character is lowered only when it is the uppercase of its lowercase, so U+0130, the Kelvin sign U+212A, the Ohm sign U+2126 and the Angstrom sign U+212B stay (CI measured
+ * U+0130 and U+212A on Windows CPython). The rule is checked against live `ntpath.normcase` over every BMP code point by a win32-only test (pypath-nt-normcase.test.ts);
+ * the 225 code points where the rule differs from the CI host's answer (Cherokee, Georgian Mtavruli, newer Latin and Cyrillic capitals, Greek titlecase letters) are pinned in the two tables above.
+ */
+export const winLowercase = (s: string): string =>
   Array.from(s, (c) => {
+    const cp = c.codePointAt(0)!;
     const l = c.toLowerCase();
+    if (cp <= 0xffff && inTable(WIN_KEPT, cp)) return c;
+    if (cp <= 0xffff && inTable(WIN_LOWERED, cp)) return l;
     return Array.from(l).length === 1 && l !== c && l.toUpperCase() === c ? l : c;
   }).join("");
 
