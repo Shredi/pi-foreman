@@ -13,14 +13,14 @@ Install the prerequisites first, then Pi (the version range is the one setup che
 ```sh
 # macOS
 brew install node python@3.13 git
-npm install -g @earendil-works/pi-coding-agent@1.8
+npm install -g @earendil-works/pi-coding-agent@1.9
 ```
 
 ```sh
 # Linux: Debian 13 or Ubuntu 25.04 and later (their python3 is 3.13)
 sudo apt-get update && sudo apt-get install -y curl git python3
 curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash - && sudo apt-get install -y nodejs
-sudo npm install -g @earendil-works/pi-coding-agent@1.8
+sudo npm install -g @earendil-works/pi-coding-agent@1.9
 ```
 
 ```powershell
@@ -33,12 +33,12 @@ winget install Python.Python.3.13
 Open a new terminal, then:
 
 ```powershell
-npm install -g @earendil-works/pi-coding-agent@1.8
+npm install -g @earendil-works/pi-coding-agent@1.9
 ```
 
 On another Linux distribution, install Node 22.19+, Python 3.13+ and git with its package manager, then the Pi line.
 
-Needs Node 22.19+, Pi 1.8 or a newer 1.x on `PATH` (a newer minor only warns) and Python 3.13+. npm 11.9 to 11.12 cannot install pi-foreman (see [npm stops with EALLOWGIT](#npm-stops-with-eallowgit)); use npm 10, npm 11.8 or older, or npm 11.13 and later. CI tests the minimum, Node 22, on Linux, macOS and Windows, and Node 26 on Linux. pi-foreman is a [Pi package](https://pi.dev/docs/latest/packages):
+Needs Node 22.19+, Pi 1.9 or a newer 1.x on `PATH` (a newer minor only warns) and Python 3.13+. npm 11.9 to 11.12 cannot install pi-foreman (see [npm stops with EALLOWGIT](#npm-stops-with-eallowgit)); use npm 10, npm 11.8 or older, or npm 11.13 and later. CI tests the minimum, Node 22, on Linux, macOS and Windows, and Node 26 on Linux. pi-foreman is a [Pi package](https://pi.dev/docs/latest/packages):
 
 ```sh
 pi install git:github.com/Shredi/pi-foreman@v0.1.3    # stable: a pinned release tag (move the pin by hand)
@@ -540,13 +540,13 @@ Pi's install does and leaves it unchanged.
 
 ### Updating Pi
 
-The pinned Pi version lives in `packages.lock.json` (currently 1.8.0, range 1.8.x); `setup.mjs` refuses a Pi older than the
+The pinned Pi version lives in `packages.lock.json` (currently 1.9.0, range 1.9.x); `setup.mjs` refuses a Pi older than the
 range or of a different major version; a newer minor of the same major (1.9, 1.12) only prints a warning, since
 a Pi change can break a feature at runtime. The messages name the `pi` that setup found; with several Pis
 installed, check `which -a pi` (Windows: `where pi`). After a pin change, update the global Pi and re-run setup:
 
 ```sh
-npm i -g @earendil-works/pi-coding-agent@1.8.0
+npm i -g @earendil-works/pi-coding-agent@1.9.0
 /foreman setup --dry-run   # inside Pi
 /foreman setup             # inside Pi
 ```
@@ -613,7 +613,7 @@ Pi's `bash` tool and the add-on's `bg_run` run commands in Git Bash, so Git for 
 1. **Git for Windows**: `winget install Git.Git` (or the installer from git-scm.com). Keep the default location (`C:\Program Files\Git`); setup also finds `bash.exe` on `PATH`, but never the WSL launcher in `C:\Windows\System32`.
 2. **Node 22.19 or newer**: `winget install OpenJS.NodeJS.LTS`. Check with `node --version`.
 3. **Python 3.13 or newer** with the py launcher: `winget install Python.Python.3.13`. Check with `py -3 --version`.
-4. **Open a new terminal**, so `PATH` has all three, then **Pi**: `npm i -g @earendil-works/pi-coding-agent@1.8.0` (the pinned version is in `packages.lock.json`). Check with `pi --version`.
+4. **Open a new terminal**, so `PATH` has all three, then **Pi**: `npm i -g @earendil-works/pi-coding-agent@1.9.0` (the pinned version is in `packages.lock.json`). Check with `pi --version`.
 5. **The package**: `pi install git:github.com/Shredi/pi-foreman@v0.1.3` (the stable release tag; without `@<tag>` you follow `main`, the 0.2.0 pre-release line).
 6. **Setup**: `/foreman setup --dry-run` in Pi, read it, then `/foreman setup` (or `node <agentDir>/git/github.com/Shredi/pi-foreman/setup.mjs` before Pi has loaded the package; `<agentDir>` is `%USERPROFILE%\.pi\agent` unless `PI_CODING_AGENT_DIR` is set).
 
