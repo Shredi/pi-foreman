@@ -6,7 +6,7 @@
 import type { FileRoot, PortIo, PortMain, PortOutput } from "./paritykit.ts";
 import { ITEM_LINE_MAX, ITEM_LINE_RE, isLiveLedgerName, itemLengths, itemLineRefusal, sessionMarkerPath } from "./ledgerrules.ts";
 import { catching, fileProbe, gatePath, isFileOf, MarkerOutsideRoot, memoTempdir, printed, realpathOf } from "./hookio.ts";
-import { isPyDict, isJsonFailure, pyJsonDumps, pyJsonLoadExact, pyStr, pyTruthy, type PyDict } from "./pyjson.ts";
+import { isDict, isJsonFailure, pyDumps, pyJsonModel, pyStr, pyTruthy, type PyDict, type PyVal } from "./pyjson.ts";
 import { pyPathFor, type PyPath } from "./pypath.ts";
 import { decodeUtf8Strict, pyCRecursionLimit, pyLen, pyLstrip, pySplitlines, pyStrip } from "./pytext.ts";
 
@@ -48,7 +48,7 @@ export function overLimit(oldText: string, newText: string): [string, number] | 
 }
 
 const text = (v: unknown): string | null => (typeof v === "string" ? v : null);
-const get = (d: PyDict, k: string): unknown => d.get(k);
+const get = (d: PyDict, k: string): PyVal | undefined => d.get(k);
 
 const DENY_EXISTING =
   " is an EXISTING live ledger — likely another session's or a previous task's. Overwriting it destroys that task's state (.workflow/ is shared and not git-tracked). " +
@@ -69,10 +69,10 @@ const DENY_RAW_MARKER =
   "this session owns it. Use Edit (surgical, content-preserving) rather than Write, or create a NEW topic-named ledger. Set LEDGER_WRITE_GUARD=0 to disable this guard.";
 
 const verdict = (reason: string): string =>
-  pyJsonDumps(new Map<string, unknown>([["hookSpecificOutput", new Map<string, unknown>([["hookEventName", "PreToolUse"], ["permissionDecision", "deny"], ["permissionDecisionReason", reason]])]]));
+  pyDumps(new Map<string, PyVal>([["hookSpecificOutput", new Map<string, PyVal>([["hookEventName", "PreToolUse"], ["permissionDecision", "deny"], ["permissionDecisionReason", reason]])]]));
 
 /** `_metric`: one event line appended to `<metrics dir>/metrics.jsonl` (best effort: every Python-exception failure is swallowed). */
-function metric(ctx: GuardCtx, platform: string, event: string, sessionId: unknown, extra: [string, unknown][]): void {
+function metric(ctx: GuardCtx, platform: string, event: string, sessionId: PyVal | undefined, extra: [string, PyVal][]): void {
   if (pyStrip(ctx.env.FABLE_ORCH_METRICS ?? "") === "0") return;
   catching(() => {
     const px = pyPathFor(platform);
@@ -84,14 +84,14 @@ function metric(ctx: GuardCtx, platform: string, event: string, sessionId: unkno
     }
     if (gatePath(dir, platform) === "raw") return; // a raw-byte name io cannot address: the line is lost (best effort); a lone U+D800..U+DC7F raises like Python's, swallowed
     ctx.fs.mkdir(dir);
-    const rec = new Map<string, unknown>([["ts", Number((ctx.now() / 1000).toFixed(3))], ["event", event]]);
-    if (pyTruthy(sessionId)) rec.set("session", Array.from(pyStr(sessionId)).slice(0, 8).join(""));
+    const rec = new Map<string, PyVal>([["ts", Number((ctx.now() / 1000).toFixed(3))], ["event", event]]);
+    if (pyTruthy(sessionId)) rec.set("session", Array.from(pyStr(sessionId ?? null)).slice(0, 8).join(""));
     for (const [k, v] of extra) rec.set(k, v);
     const harness = pyStrip(ctx.env.FABLE_ORCH_HARNESS ?? "");
     if (harness) rec.set("harness", harness);
     const file = px.join(dir, "metrics.jsonl");
     const old = ctx.fs.exists(file) ? ctx.fs.readFile(file) : Buffer.alloc(0);
-    ctx.fs.writeFile(file, Buffer.concat([old, Buffer.from(printed(pyJsonDumps(rec), platform))])); // open(..., "a"): FileRoot has no append
+    ctx.fs.writeFile(file, Buffer.concat([old, Buffer.from(printed(pyDumps(rec), platform))])); // open(..., "a"): FileRoot has no append
   }, undefined);
 }
 
@@ -101,12 +101,12 @@ export function runGuard(stdin: string, ctx: GuardCtx, opts: GuardOpts = {}): Po
   const px = pyPathFor(platform);
   let data: unknown;
   try {
-    data = pyJsonLoadExact(stdin, pyCRecursionLimit(platform, opts.arch ?? process.arch));
+    data = pyJsonModel(stdin, pyCRecursionLimit(platform, opts.arch ?? process.arch));
   } catch (e) {
     if (isJsonFailure(e)) return { exit: 0, stdout: "", stderr: "" }; // malformed input -> never block
     throw e;
   }
-  if (!isPyDict(data)) return { exit: 0, stdout: "", stderr: "" };
+  if (!isDict(data)) return { exit: 0, stdout: "", stderr: "" };
   if (pyStrip(ctx.env.FABLE_ORCH_MODE ?? "").toLowerCase() === "plain") return { exit: 0, stdout: "", stderr: "" };
   const out = catching(() => guard(data, ctx, platform, px, opts), "");
   return { exit: 0, stdout: out, stderr: "" };
@@ -115,7 +115,7 @@ export function runGuard(stdin: string, ctx: GuardCtx, opts: GuardOpts = {}): Po
 function guard(data: PyDict, ctx: GuardCtx, platform: string, px: PyPath, opts: GuardOpts): string {
   if (pyStrip(ctx.env.LEDGER_WRITE_GUARD ?? "") === "0") return "";
   const toolInput = get(data, "tool_input");
-  if (!isPyDict(toolInput)) return "";
+  if (!isDict(toolInput)) return "";
   const filePath = text(get(toolInput, "file_path"));
   if (!filePath) return "";
 
@@ -156,7 +156,7 @@ function guard(data: PyDict, ctx: GuardCtx, platform: string, px: PyPath, opts: 
   const tempdir = memoTempdir(ctx.fs, ctx.env, ctx.cwd, platform);
   let cache: string | null;
   try {
-    cache = pyTruthy(sessionId) ? sessionMarkerPath(pyStr(sessionId), tempdir) : null;
+    cache = pyTruthy(sessionId) ? sessionMarkerPath(pyStr(sessionId ?? null), tempdir) : null;
   } catch (e) {
     if (e instanceof MarkerOutsideRoot) return printed(verdict(`LEDGER GUARD: ${real}${DENY_OUTSIDE_MARKER}`), platform); // fail closed
     throw e;
@@ -178,15 +178,15 @@ function guard(data: PyDict, ctx: GuardCtx, platform: string, px: PyPath, opts: 
   return printed(verdict(`LEDGER GUARD: ${real}${DENY_EXISTING}`), platform);
 }
 
-function itemLimitDeny(ctx: GuardCtx, platform: string, px: PyPath, sessionId: unknown, file: string, hit: [string, number]): string {
+function itemLimitDeny(ctx: GuardCtx, platform: string, px: PyPath, sessionId: PyVal | undefined, file: string, hit: [string, number]): string {
   metric(ctx, platform, "write_deny_item_limit", sessionId, [["path", px.basename(file)], ["item", hit[0]]]);
   return printed(verdict(`LEDGER GUARD: ${itemLineRefusal(hit[0], hit[1])}.`), platform);
 }
 
 /** `_bound_path`: the `ledger` key of the marker, or null (no readable marker, no dict, no non-empty string). */
 function boundPath(fs: FileRoot, cache: string, opts: GuardOpts): string | null {
-  const marker = catching<unknown>(() => pyJsonLoadExact(decodeUtf8Strict(fs.readFile(cache)), pyCRecursionLimit(opts.platform ?? process.platform, opts.arch ?? process.arch)), null);
-  if (!isPyDict(marker)) return null;
+  const marker = catching<PyVal | null>(() => pyJsonModel(decodeUtf8Strict(fs.readFile(cache)), pyCRecursionLimit(opts.platform ?? process.platform, opts.arch ?? process.arch)), null);
+  if (!isDict(marker)) return null;
   const ledger = marker.get("ledger");
   return typeof ledger === "string" && ledger ? ledger : null;
 }

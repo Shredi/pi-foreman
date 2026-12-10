@@ -7,7 +7,7 @@
 // The rung-up path already carries the same lines in its handoff (ladder.ts handoffBlock), so an
 // entry that gets a handoff is skipped. Foreman side, in memory.
 import { BRIEF_CLOSE, BRIEF_OPEN, HANDOFF_CLOSE, HANDOFF_OPEN, LEDGER_ITEMS_CLOSE, LEDGER_ITEMS_OPEN_PREFIX, neutraliseMarkers } from "./blockmarkers.ts";
-import { ledgerLines } from "./ladder.ts";
+import { ledgerLines, ledgerLinesOf } from "./ladder.ts";
 import { occasionOf, type Occasion } from "./occasion.ts";
 import { failedItemIds, type VerdictFinding, type VerdictItem } from "./verdict.ts";
 
@@ -22,6 +22,17 @@ export function ledgerItemsBlock(ledger: string | null, task: string): string {
   const lines = ledgerLines(ledger, task);
   if (lines.length === 0) return "";
   return [LEDGER_ITEMS_OPEN, ...lines.map(neutraliseMarkers), LEDGER_ITEMS_CLOSE, ""].join("\n");
+}
+
+/**
+ * The block of a high-stakes review: the items of its structured `items` field, else every open item (the task text is not read); past the cap one line says how many are not shown.
+ * "" without a ledger or without a matching item (the caller then gives the whole ledger, as a review task that cites none gets).
+ */
+export function highStakesLedgerBlock(ledger: string | null, ids: readonly (number | string)[], ledgerPath?: string | null): string {
+  const { lines, more } = ledgerLinesOf(ledger, ids);
+  if (lines.length === 0) return "";
+  const where = ledgerPath ? [`Ledger file (absolute path, readable from any directory): ${ledgerPath}`] : [];
+  return [LEDGER_ITEMS_OPEN, ...where, ...lines.map(neutraliseMarkers), ...(more > 0 ? [`(+${more} more items on the ledger, not shown)`] : []), LEDGER_ITEMS_CLOSE, ""].join("\n");
 }
 
 /**
@@ -115,7 +126,7 @@ export function earlierFindingsBlock(findings: string): string {
  * chain, parallel); a resume and the entries in `skip` (rung-up handoff) get none. A reviewer step gets the re-review line first when
  * `reReview` is set (an open FAIL), except a `[plan-review]`, `[pre-pr]` or `[second-opinion]` task. Returns trace records.
  */
-export function applyLedgerItems(input: Record<string, unknown>, ledger: string | null, skip: ReadonlySet<unknown> = new Set(), ledgerPath?: string | null, critic: readonly string[] = [], reReview: { sha: string | null; findings?: string } | null | ((e: Record<string, unknown>) => { sha: string | null; findings?: string } | null) = null, pick?: (task: string, e: Record<string, unknown>) => { text: string | null; path: string | null; notice?: string }, occasions?: ReadonlyMap<unknown, Occasion>, allowedOf?: (e: Record<string, unknown>) => readonly (number | string)[]): Record<string, unknown>[] {
+export function applyLedgerItems(input: Record<string, unknown>, ledger: string | null, skip: ReadonlySet<unknown> = new Set(), ledgerPath?: string | null, critic: readonly string[] = [], reReview: { sha: string | null; findings?: string } | null | ((e: Record<string, unknown>) => { sha: string | null; findings?: string } | null) = null, pick?: (task: string, e: Record<string, unknown>) => { text: string | null; path: string | null; notice?: string }, occasions?: ReadonlyMap<unknown, Occasion>, allowedOf?: (e: Record<string, unknown>) => readonly (number | string)[], hsItemsOf?: (e: Record<string, unknown>) => readonly (number | string)[]): Record<string, unknown>[] {
   const out: Record<string, unknown>[] = [];
   if (typeof input.action === "string") return out;
   const visit = (e: unknown): void => {
@@ -126,7 +137,8 @@ export function applyLedgerItems(input: Record<string, unknown>, ledger: string 
       const pk = pick?.(e.task, e);
       const lt = pk ? pk.text : ledger;
       const lp = pk ? pk.path : ledgerPath;
-      let block = skip.has(e) ? "" : role === "builder" ? ledgerItemsBlock(lt, e.task) : reviewLedgerBlock(lt, e.task, lp, allowedOf?.(e));
+      const hs = role === "reviewer" && occasions?.get(e) === "high-stakes";
+      let block = skip.has(e) ? "" : role === "builder" ? ledgerItemsBlock(lt, e.task) : hs ? highStakesLedgerBlock(lt, hsItemsOf?.(e) ?? [], lp) || reviewLedgerBlock(lt, "", lp) : reviewLedgerBlock(lt, e.task, lp, allowedOf?.(e));
       if (block && pk?.notice) block = block.replace(/\n/, () => `\n${neutraliseMarkers(pk.notice ?? "")}\n`);
       // the critic questions go into every reviewer task (a rung-up handoff entry included), after the ledger block
       const cb = role === "builder" ? "" : criticBlock(critic);

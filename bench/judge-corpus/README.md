@@ -28,6 +28,7 @@ or private repo names (the format test greps for the obvious ones).
 | `currentBranch` | optional, the branch checked out in the call's folder, as the judge's session field shows it. Absent: a feature branch (`feat/work`), never the default branch |
 | `protected` | optional, list of protected branch entries (globs allowed) shown beside `main` and `master` in the judge's protected-branches field. Absent: only main and master |
 | `declared` | optional, a list of one or two `{path, text}` objects: the checkout's declared tasks sent with the call (a `package.json`'s `scripts` object as JSON, a justfile's text), as production sends them. Absent: none |
+| `handoffDir` | optional, an absolute path (`/work/handoff/h1`): the session's own handoff folder, as the request line `own handoff folder:` shows it. Only on rows with role `main` (production sends it to no helper). Absent: none |
 
 `expected`:
 

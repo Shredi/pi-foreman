@@ -231,8 +231,10 @@ function childDenied(tool: string, input: unknown, segments: ShellSegment[] | un
     const r = env.roots;
     const scratch = r.scratch.length ? `the scratch dir ${r.scratch.join(", ")}` : "no scratch dir is set";
     const tmpHint = [...r.tmp, "/tmp", ...(env.platform === "darwin" ? ["/private/tmp"] : [])].some((t) => under(env.platform, t, outside)) ? (boundDirs(r).scratch ? ` Use $FOREMAN_SCRATCH (${boundDirs(r).scratch}), not /tmp.` : " No scratch dir is bound for this child; write inside the worktree, not /tmp.") : "";
+    const bd = boundDirs(r);
+    const roots = [`worktree ${r.worktree}`, ...(bd.scratch ? [`scratch dir ${bd.scratch} ($FOREMAN_SCRATCH)`] : []), ...(bd.out ? [`output dir ${bd.out}`] : [])].join("; ");
     const handoff = r.childHandoff ? `the handoff files in ${r.childHandoff} (plan.md, result.md, ask.md only when intercom cannot reach the parent, ask-<n>.md and anything below work/)` : "no handoff dir is set";
-    return deny("child-write-outside", `Children write only inside their own worktree${boundDirs(r).scratch ? " and their scratch dir ($FOREMAN_SCRATCH)" : ""}, never the parent's checkout, .workflow/ or other directories. Refused: ${outside}, compared with the worktree root ${r.worktree}. Sanctioned targets: the worktree ${r.worktree}; ${scratch}; ${handoff}.${tmpHint} For another worktree, the foreman launches a child with cwd set to it.`);
+    return deny("child-write-outside", `Children write only inside their own worktree${boundDirs(r).scratch ? " and their scratch dir ($FOREMAN_SCRATCH)" : ""}, never the parent's checkout, .workflow/ or other directories. Refused: ${outside}, which is outside every write root of this child (${roots}). Sanctioned targets: the worktree ${r.worktree}; ${scratch}; ${handoff}.${tmpHint} For another worktree, the foreman launches a child with cwd set to it.`);
   }
   if (env.roots.roundReadOnly) {
     const target = readonlyWrite(tool, input, segments, cmd, env);

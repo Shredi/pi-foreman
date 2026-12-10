@@ -6,7 +6,7 @@
 import type { PortIo, PortMain, PortOutput } from "./paritykit.ts";
 import { isLiveLedgerName, sessionMarkerPath } from "./ledgerrules.ts";
 import { catching, isFileOf, isPyException, MarkerOutsideRoot, memoTempdir, realpathOf } from "./hookio.ts";
-import { isJsonFailure, isPyDict, pyJsonDumpStream, pyJsonLoadExact, pyStr, pyTruthy, type PyDict } from "./pyjson.ts";
+import { isJsonFailure, isDict, pyJsonDumpStream, pyJsonModel, pyStr, pyTruthy, type PyDict, type PyVal } from "./pyjson.ts";
 import { pyPathFor, type PyPath } from "./pypath.ts";
 import { PyUncaught, decodeUtf8Strict, pyCRecursionLimit, pyLstrip, pyStrip } from "./pytext.ts";
 import { shlexSplit } from "./pyshlex.ts";
@@ -63,7 +63,7 @@ export function ledgerCliTargets(command: unknown, windows: boolean = process.pl
 
 /** `_tool_failed`: the PostToolUse payload reports a failed call (`success: false`, `is_error`, an `error` field, a bare error string). */
 export function toolFailed(response: unknown): boolean {
-  if (isPyDict(response)) return response.get("success") === false || pyTruthy(response.get("is_error")) || pyTruthy(response.get("error"));
+  if (isDict(response)) return response.get("success") === false || pyTruthy(response.get("is_error")) || pyTruthy(response.get("error"));
   if (typeof response === "string") return pyLstrip(response).toLowerCase().startsWith("error");
   return false;
 }
@@ -77,12 +77,12 @@ export function runBind(stdin: string, ctx: GuardCtx, opts: GuardOpts = {}): Por
   const none: PortOutput = { exit: 0, stdout: "", stderr: "" };
   let data: unknown;
   try {
-    data = pyJsonLoadExact(stdin, pyCRecursionLimit(platform, opts.arch ?? process.arch));
+    data = pyJsonModel(stdin, pyCRecursionLimit(platform, opts.arch ?? process.arch));
   } catch (e) {
     if (isJsonFailure(e)) return none; // malformed input -> never block
     throw e;
   }
-  if (!isPyDict(data)) return none;
+  if (!isDict(data)) return none;
   if (pyStrip(ctx.env.FABLE_ORCH_MODE ?? "").toLowerCase() === "plain") return none;
   catching(() => bind(data, ctx, platform, pyPathFor(platform), opts), undefined);
   return none;
@@ -96,7 +96,7 @@ function bind(data: PyDict, ctx: GuardCtx, platform: string, px: PyPath, opts: G
   const sessionId = data.get("session_id");
   let cache: string | null;
   try {
-    cache = pyTruthy(sessionId) ? sessionMarkerPath(pyStr(sessionId), memoTempdir(ctx.fs, ctx.env, ctx.cwd, platform)) : null;
+    cache = pyTruthy(sessionId) ? sessionMarkerPath(pyStr(sessionId ?? null), memoTempdir(ctx.fs, ctx.env, ctx.cwd, platform)) : null;
   } catch (e) {
     if (e instanceof MarkerOutsideRoot) return; // stricter than Python: the marker is out of the root io can read, nothing binds
     throw e;
@@ -109,7 +109,7 @@ function bind(data: PyDict, ctx: GuardCtx, platform: string, px: PyPath, opts: G
   }
 
   const toolInput = data.get("tool_input");
-  if (!isPyDict(toolInput)) return;
+  if (!isDict(toolInput)) return;
   let filePath: unknown;
   if (toolName === "Bash") {
     // `ledger -f PATH <write>`: the last explicitly named ledger wins; a relative PATH is relative to the command's cwd
@@ -136,9 +136,9 @@ function bind(data: PyDict, ctx: GuardCtx, platform: string, px: PyPath, opts: G
   const realParent = px.basename(px.dirname(real)).toLowerCase();
   if (rawParent !== ".workflow" && realParent !== ".workflow") return;
 
-  let marker = catching<unknown>(() => pyJsonLoadExact(decodeUtf8Strict(ctx.fs.readFile(cache)), pyCRecursionLimit(platform, opts.arch ?? process.arch)), new Map<string, unknown>());
-  if (!isPyDict(marker)) marker = new Map<string, unknown>();
-  if (recreate) marker = new Map<string, unknown>([["started", Number((ctx.now() / 1000).toFixed(3))]]);
+  let marker = catching<PyVal>(() => pyJsonModel(decodeUtf8Strict(ctx.fs.readFile(cache)), pyCRecursionLimit(platform, opts.arch ?? process.arch)), new Map<string, PyVal>());
+  if (!isDict(marker)) marker = new Map<string, PyVal>();
+  if (recreate) marker = new Map<string, PyVal>([["started", Number((ctx.now() / 1000).toFixed(3))]]);
   (marker as PyDict).set("ledger", real);
 
   // atomic replace: temp file, then rename (os.replace); the pid of the name is the process's (io has none), the name is volatile

@@ -256,6 +256,12 @@ export interface QuotaValue {
   /** ms */
   resetsAt: number | null;
   periodMs: number | null;
+  /** Usage-source grouping and money fields (see SourceRow). */
+  group?: string;
+  groupLabel?: string;
+  capacity?: number;
+  amount?: number;
+  unit?: string;
 }
 export interface QuotaDoc {
   key: string;
@@ -264,19 +270,98 @@ export interface QuotaDoc {
   pace?: number;
   resetsAt?: string;
   tone: QuotaTone;
+  amount?: number;
+  unit?: string;
 }
 
 const isoSec = (ms: number): string => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
 
 /** The row of one value: a dash row when it has no value or its reset has passed. */
 export function quotaDoc(v: QuotaValue, now: number, samples: Sample[]): QuotaDoc {
-  if (v.used === null || (v.resetsAt !== null && v.resetsAt <= now)) return { key: v.key, label: v.label, used: null, tone: "neutral" };
+  if (v.resetsAt !== null && v.resetsAt <= now) return { key: v.key, label: v.label, used: null, tone: "neutral" };
+  if (v.used === null) {
+    const dash: QuotaDoc = { key: v.key, label: v.label, used: null, tone: "neutral" };
+    if (v.amount !== undefined) {
+      dash.amount = v.amount;
+      if (v.unit) dash.unit = v.unit;
+    }
+    return dash;
+  }
   const pace = paceOf(now, v.resetsAt, v.periodMs);
   const red = pace !== null && v.resetsAt !== null && v.periodMs !== null && forecastRed(samples, v.used, now, v.resetsAt, v.periodMs);
   const doc: QuotaDoc = { key: v.key, label: v.label, used: Math.round(v.used * 10000) / 10000, tone: quotaTone(v.used, pace, red) };
   if (pace !== null) doc.pace = Math.round(pace * 10000) / 10000;
   if (v.resetsAt !== null) doc.resetsAt = isoSec(v.resetsAt);
+  if (v.amount !== undefined) {
+    doc.amount = v.amount;
+    if (v.unit) doc.unit = v.unit;
+  }
   return doc;
+}
+
+const round4 = (n: number): number => Math.round(n * 10000) / 10000;
+
+/**
+ * Folds the rows that share a `group` (same source) into one combined row at the first member's position, key `<source>:<group>`.
+ * `docs[i]` is the doc of `values[i]` (so a member's own forecast tone is read from it). A member counts when it has a used value;
+ * one past its reset counts as used 0, pace 0, not red. Used and pace are capacity-weighted means over the counting members (each
+ * used capped at 1); the pace only when every counting member has one. The row is red at used 1 or when every counting member is red
+ * on its own. A row without a group whose id equals a group id of its source is dropped. No counting member gives a dash row.
+ */
+export function foldGroups(values: QuotaValue[], docs: QuotaDoc[], now: number): QuotaDoc[] {
+  const sourceOf = (key: string): string => key.slice(0, key.indexOf(":"));
+  const groupKeys = new Set<string>();
+  for (const v of values) if (v.group) groupKeys.add(`${sourceOf(v.key)}:${v.group}`);
+  if (groupKeys.size === 0) return docs;
+  const out: QuotaDoc[] = [];
+  const done = new Set<string>();
+  values.forEach((v, i) => {
+    if (!v.group) {
+      if (!groupKeys.has(v.key)) out.push(docs[i]);
+      return;
+    }
+    const key = `${sourceOf(v.key)}:${v.group}`;
+    if (done.has(key)) return;
+    done.add(key);
+    const idx = values.map((_, j) => j).filter((j) => values[j].group && `${sourceOf(values[j].key)}:${values[j].group}` === key);
+    const label = values[idx.find((j) => values[j].groupLabel) ?? i].groupLabel ?? v.group;
+    let wsum = 0;
+    let used = 0;
+    let pace = 0;
+    let paced = true;
+    let allRed = true;
+    let counting = 0;
+    let reset: number | null = null;
+    for (const j of idx) {
+      const m = values[j];
+      if (m.used === null) continue;
+      const c = m.capacity ?? 1;
+      counting += 1;
+      wsum += c;
+      if (m.resetsAt !== null && m.resetsAt <= now) {
+        allRed = false; // past its reset: full room again, used 0, pace 0
+        continue;
+      }
+      used += Math.min(m.used, 1) * c;
+      const p = paceOf(now, m.resetsAt, m.periodMs);
+      if (p === null) paced = false;
+      else pace += p * c;
+      if (docs[j].tone !== "red") allRed = false;
+      if (m.resetsAt !== null && (reset === null || m.resetsAt < reset)) reset = m.resetsAt;
+    }
+    if (counting === 0) {
+      out.push({ key, label, used: null, tone: "neutral" });
+      return;
+    }
+    const u = used / wsum;
+    const doc: QuotaDoc = { key, label, used: round4(u), tone: "neutral" };
+    const p = paced ? pace / wsum : null;
+    doc.tone = quotaTone(u, p, allRed);
+    if (p !== null) doc.pace = round4(p);
+    if (reset !== null) doc.resetsAt = isoSec(reset);
+    out.push(doc);
+  });
+  return out;
 }
 
 /** A used fraction: 0..2 is taken (above 1 is an overrun), anything else is a likely unit mistake. */
@@ -343,7 +428,17 @@ export interface SourceRow {
   used: number | null;
   resetsAt: number | null;
   periodMs: number | null;
+  /** Rows of one source with the same group fold into one combined row. */
+  group?: string;
+  groupLabel?: string;
+  /** Weight in the group, 0 < c <= 100 (default 1). */
+  capacity?: number;
+  /** A money amount (2 decimals) and its unit sign (at most 4 characters). */
+  amount?: number;
+  unit?: string;
 }
+
+const CONTROL_RE = /[\u0000-\u001f\u007f-\u009f]/g;
 
 /** Rows of a usage script's stdout, or null when the output as a whole is bad (not a JSON array). A bad row is dropped, an unusable `used` gives a dash. */
 export function parseSourceOutput(stdout: string): SourceRow[] | null {
@@ -360,7 +455,19 @@ export function parseSourceOutput(stdout: string): SourceRow[] | null {
     if (!isObj(e) || typeof e.id !== "string" || !ID_RE.test(e.id) || rows.some((r) => r.id === e.id)) continue;
     const label = typeof e.label === "string" ? cleanLabel(e.label, LABEL_MAX) : "";
     const resetsAt = parseTime(e.resetsAt);
-    rows.push({ id: e.id, label: label || e.id, used: usedOf(e.used), resetsAt, periodMs: periodOf(e.period, e.periodStart, resetsAt) });
+    const row: SourceRow = { id: e.id, label: label || e.id, used: usedOf(e.used), resetsAt, periodMs: periodOf(e.period, e.periodStart, resetsAt) };
+    if (typeof e.group === "string" && ID_RE.test(e.group)) {
+      row.group = e.group;
+      const gl = typeof e.groupLabel === "string" ? cleanLabel(e.groupLabel, LABEL_MAX) : "";
+      if (gl) row.groupLabel = gl;
+    }
+    if (row.group || e.capacity !== undefined) row.capacity = isNum(e.capacity) && e.capacity > 0 && e.capacity <= 100 ? e.capacity : 1;
+    if (isNum(e.amount) && Math.abs(e.amount) < 1e9) {
+      row.amount = Math.round(e.amount * 100) / 100;
+      const unit = typeof e.unit === "string" ? Array.from(e.unit.replace(CONTROL_RE, "")).slice(0, 4).join("") : "";
+      if (unit) row.unit = unit;
+    }
+    rows.push(row);
   }
   return rows;
 }

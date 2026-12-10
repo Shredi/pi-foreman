@@ -80,7 +80,7 @@ import type { McpChildOpts } from "./mcpchild.ts";
 import { mcpHintLine, namedCeilingServers, PER_ENTRY_BINDINGS, planMcpLaunch, unknownServerLine, unknownServers, wholeOnlyServers, wholeServerLine, workflowBindingBlock } from "./mcplaunch.ts";
 import { allowedMcpNamed, directMaxTools, directProviders, namedEntries, roleMcpEntries } from "./mcpscope.ts";
 import { availableSkillNames, childSkillRefs, roleSkillNames } from "./skilldirs.ts";
-import { launchSkillKeys, skillHintLine, unloadableSkillsNamed } from "./skillhint.ts";
+import { launchSkillKeys, roleSkillsDropped, skillAdviceLine, skillDropLine, unloadableSkillsNamed } from "./skillhint.ts";
 import { compareRunEnd, launchRunCwds, noticeText, readonlyRoles, spawnGit, takeStartEntry, traceLines } from "./readonlystate.ts";
 import type { GitRunner, StartEntry } from "./readonlystate.ts";
 import { RUN_END_EVENTS, SUPERVISOR_TOOL, SupervisorWindow, roleToolsFrom } from "./supervisor.ts";
@@ -126,7 +126,7 @@ import type { ScriptRunAction } from "./scriptapproval.ts";
 import { ShareSession, realShareIo, registerShareTool } from "./sharesession.ts";
 import { ShareRemote, registerRemoteTool } from "./shareremote.ts";
 import type { ShareIo } from "./sharesession.ts";
-import { runGuard } from "./runguard.ts";
+import { retriesOnTimeout, runGuard } from "./runguard.ts";
 import { PR_FOLLOW, applyGitPack, applyPrPack, gitPackOn, prHostLabel, prPackOn, isOwnTool, registerGitPack, registerPrFollow, registerPrPack } from "./gitpack.ts";
 import type { PrPackSession } from "./gitpack.ts";
 import { pageServerDoctorLine } from "./pageserver.ts";
@@ -921,6 +921,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   const resumeCheckouts = new Map<string, string>();
   /** Per launch call, the roles' rung phrase from the ladder's climbs and the sizing plans (launchreceipt.ts); read and deleted with bottomNotes. */
   const climbNotes = new Map<string, Map<string, string>>();
+  /** Per launch call, the line that tells the foreman a high-stakes review replaced the model its launch named (read and deleted at the tool result). */
+  const hsModelNotes = new Map<string, string[]>();
   /** Per launch call, the occasions its review children were recorded with (taken before any rewrite); read and deleted at the tool result for the occasion lines. */
   const launchOccasions = new Map<string, Occasion[]>();
   /** The ledger items a launch cited, taken before the high-stakes findings block went into its task (for the ledger notes at the tool result). */
@@ -2722,7 +2724,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   async function run(s: Session, ctx: ExtensionContext, guard: GuardName, payload: unknown, toolFamily: string | null) {
     const env = buildGuardEnv({ base: process.env, coreDir: CORE_DIR, sessionId: s.id, guard, markerDir: s.markerDir, threshold: guard === "ledger_guard_spawn" ? gateThreshold(s.ceremony) : null });
     const started = Date.now();
-    const r = await runGuard({ python: pyPath(s), coreDir: CORE_DIR, guard, payload, env, cwd: ctx.cwd, spawner, agentDir: s.agentDir });
+    const r = await runGuard({ python: pyPath(s), coreDir: CORE_DIR, guard, payload, env, cwd: ctx.cwd, spawner, agentDir: s.agentDir, retryOnTimeout: retriesOnTimeout(guard), onRetry: () => s.trace?.emit({ event: "guard_retry", guard }) });
     const outcome = evaluateRun(guard, r, pyPath(s));
     const decision = outcome.kind === "failure" ? "error" : outcome.d.decision;
     // a deny keeps its reason and redacted command like the gate's denials (trace.ts isDeny)
@@ -4585,7 +4587,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         // file reads: not for the withheld kinds (the judge sees no task text for them on purpose); a call on another machine or in a container may read the local files it names (the judge is told the read shows the local copy); a child adds its own output and scratch dirs
         const { readScope, declared } = declaredFor(labels, false, () => judgeReadScope({ cwd: ctx.cwd, worktree: workspaceOf(ctx.cwd).root, ...(gs.isChild && roots?.out ? { out: roots.out } : {}), ...(gs.isChild && roots?.scratch[0] ? { scratch: roots.scratch[0] } : {}), agentDir: gs.agentDir, home: os.homedir(), platform, config: gs.config.config as never, ...(roots ? { readRoots: readRootsOfGate(roots), install: roots.install, writeRoots: [roots.worktree, ...roots.scratch, ...(roots.out ? [roots.out] : [])] } : {}) }), workspaceOf(ctx.cwd).root);
         const judged = await rt.classifier.judge(
-          { tool: gview.toolName, payload, reason: cause, ...(dangers ? { labels: dangers } : {}), kind, role, cwd: ctx.cwd, worktree: workspaceOf(ctx.cwd).root, ...(roots?.roundReadOnly ? { roundReadOnly: true } : {}), defaultBranch: facts.defaultBranch, currentBranch: facts.branch, protectedBranches: [...protectedSet(floorEnvOf(gs, ctx.cwd, sessionDirOf(ctx)))], ...(ownerMessage ? { ownerMessage } : {}), ...(ownerAnswers.length ? { ownerAnswers } : {}), ...(gs.isChild && roots ? { childDirs: { ...(roots.out ? { out: roots.out } : {}), ...(roots.scratch[0] ? { scratch: roots.scratch[0] } : {}) } } : {}), ...(launchTask !== undefined ? { launchTask } : {}), ...(ledger && !withhold ? { ledger } : {}), ...(withhold ? { withhold } : {}), ...(readScope ? { readScope } : {}), ...(declared.length ? { declared } : {}), ...(hasOwnFacts(owns) ? { owns } : {}), ...(withhold || helper ? {} : { harnessCli: harnessCliFact() }), ...(resolved.allow.length ? { allow: resolved.allow.map((a) => ({ id: a.id, text: a.text, hash: a.hash })) } : {}) },
+          { tool: gview.toolName, payload, reason: cause, ...(dangers ? { labels: dangers } : {}), kind, role, cwd: ctx.cwd, worktree: workspaceOf(ctx.cwd).root, ...(roots?.roundReadOnly ? { roundReadOnly: true } : {}), defaultBranch: facts.defaultBranch, currentBranch: facts.branch, protectedBranches: [...protectedSet(floorEnvOf(gs, ctx.cwd, sessionDirOf(ctx)))], ...(ownerMessage ? { ownerMessage } : {}), ...(ownerAnswers.length ? { ownerAnswers } : {}), ...(withhold || helper ? {} : (() => { const handoffDir = ownChildHandoff(gs); return handoffDir ? { handoffDir } : {}; })()), ...(gs.isChild && roots ? { childDirs: { ...(roots.out ? { out: roots.out } : {}), ...(roots.scratch[0] ? { scratch: roots.scratch[0] } : {}) } } : {}), ...(launchTask !== undefined ? { launchTask } : {}), ...(ledger && !withhold ? { ledger } : {}), ...(withhold ? { withhold } : {}), ...(readScope ? { readScope } : {}), ...(declared.length ? { declared } : {}), ...(hasOwnFacts(owns) ? { owns } : {}), ...(withhold || helper ? {} : { harnessCli: harnessCliFact() }), ...(resolved.allow.length ? { allow: resolved.allow.map((a) => ({ id: a.id, text: a.text, hash: a.hash })) } : {}) },
           {
             registry: ctx.modelRegistry as never, config: gs.config.config as never, provider: ctx.model?.provider, log: rt.log,
             recordUsage: (m: unknown) => appendUsage(gs.usage.file, usageLine({ ...gs.usage.line, role: CLASSIFIER_ROLE, launchId: null, kind: "foreman" }, m as never)),
@@ -5103,6 +5105,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       let sizedPlans: EntryPlan[] = [];
       let sizingRecords: Record<string, unknown>[] = [];
       let pendingBottom: Map<string, string> | null = null;
+      const hsModelNoteList: string[] = [];
       let heavyDefault: Json[] = []; // builder entries the heavy tier put on the strong rung (launchModel's tier default; no Climb record)
       let sizingClimbs: ReadonlySet<Json> = new Set();
       let sizingTop: string | null = null;
@@ -5254,10 +5257,18 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         if (mcpPlan.entries.length > 0) {
           const available = await availableSkillNames(s.cwd);
           for (const e of mcpPlan.entries) {
-            const named = unloadableSkillsNamed(subagentTaskText(e.entry), available, roleSkillNames(get(s.config.config, "roles"), e.role), launchSkillKeys(e.entry));
+            const roleSkills = roleSkillNames(get(s.config.config, "roles"), e.role);
+            const launchKey = launchSkillKeys(e.entry);
+            const named = unloadableSkillsNamed(subagentTaskText(e.entry), available, roleSkills, launchKey);
             if (named.length > 0) {
               s.trace?.emit({ event: "skill_launch_hint", role: e.role, reason: named.join(",") });
-              mcpNotes.push(skillHintLine(e.role, named));
+              mcpNotes.push(skillAdviceLine(e.role, named, roleSkills, launchKey));
+            }
+            // a launch key replaces the role's list: a role skill the key leaves out is named, so the owner can add it back
+            const dropped = roleSkillsDropped(e.entry, roleSkills);
+            if (dropped.length > 0) {
+              s.trace?.emit({ event: "skill_drop_hint", role: e.role, reason: dropped.join(",") });
+              mcpNotes.push(skillDropLine(e.role, dropped));
             }
           }
         }
@@ -5438,7 +5449,10 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           hsLaunch = hs;
         }
         // ceremony.reviewPerRevision (D5): a second review of unchanged, already passed work is refused (a pre-pr, high-stakes or plan review is no repeat).
-        const ownOccasion = hsLaunch !== null || [...occasions.values()].some((o) => o === "pre-pr" || o === "plan-review" || o === "high-stakes");
+        // a resume keeps the occasion of its target run (a [pre-pr] review stays one)
+        const ownOcc = (o: string | undefined): boolean => o === "pre-pr" || o === "plan-review" || o === "high-stakes";
+        const resumedOcc = !s.isChild && actionOf(input) === "resume" ? s.ledgerByRun.get(resumeTarget(input) ?? "")?.review?.occasion : undefined;
+        const ownOccasion = hsLaunch !== null || [...occasions.values()].some(ownOcc) || ownOcc(resumedOcc);
         const dupOn = !s.isChild && !ownOccasion && shadow.kind !== "launch" && get(s.config.config, "ceremony.reviewPerRevision") !== false;
         // an uncleared high-stakes FAIL whose findings this launch gets is a change in itself: no "nothing changed" refusal (a resume gets no findings)
         // the FAIL's record lands in reviewSync (hsRunEnd): a slow host (Windows git) must not read the state before it
@@ -5614,6 +5628,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         }
         const foremanAt0 = foremanBaseModel(ctx);
         const unmodelled = new Set(launchEntries(input).filter((e) => typeof (e.model ?? input.model) !== "string" || String(e.model ?? input.model).trim() === ""));
+        // the model each entry's launch named, before applyLaunchModels fills e.model for every entry (the high-stakes rule may replace it)
+        const namedModels = new Map<Json, string>(launchEntries(input).filter((e) => !unmodelled.has(e)).map((e) => [e, String(e.model ?? input.model).trim()]));
         const explicitHonoured = new Set<string>();
         const explicitReviewers = new Set<string>(); // base ids the launch call set explicitly and explicitModelAllowed honoured (a pair never replaces them)
         const launched = applyLaunchModels(input, resolution.roles, get(s.config.config, "maxThinking"), { tier: s.ceremony.tier, provider: resolution.provider, preferStrong, capped: new Set(climbs.filter((c) => c.skipped).map((c) => c.entry)), childMaxThinking: get(s.config.config, "childMaxThinking"), top: topLaunch.length > 0 ? topRoleEntry(s.config.config, resolution.roles) : null, explicit: (role, m) => { const ok = explicitModelAllowed(s.config.config, foremanAt0, m, role); if (ok && role === "reviewer") explicitReviewers.add(m); if (ok) explicitHonoured.add(splitLevel(m).base); return ok; } });
@@ -5658,6 +5674,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
             const requested = typeof e.model === "string" ? e.model : null;
             e.model = cappedRung(hsForced, get(s.config.config, "maxThinking"), get(s.config.config, "childMaxThinking"));
             if (requested !== e.model) s.trace?.emit({ event: "model_override", role: "reviewer", model: e.model, ...(requested ? { requested } : {}) });
+            const named = namedModels.get(e);
+            if (named && named !== e.model) hsModelNoteList.push(`pi-foreman: high-stakes review runs on ${String(e.model)}, not the requested ${named}.`);
             pinned.set(e, "high_stakes");
           }
           const occ = applyOccasionOverrides(input, occasions, reviewerClimbs, { config: s.config.config, maxThinking: get(s.config.config, "maxThinking"), childMaxThinking: get(s.config.config, "childMaxThinking") });
@@ -5894,6 +5912,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         }
       }
       if (pendingBottom) capSet(bottomNotes, event.toolCallId, pendingBottom);
+      if (hsModelNoteList.length > 0) capSet(hsModelNotes, event.toolCallId, hsModelNoteList);
       const reviewOccasions = [...occasions].filter(([e]) => typeof e.agent === "string" && REVIEW_ROLES.includes(e.agent)).map(([, o]) => o);
       if (reviewOccasions.length > 0) capSet(launchOccasions, event.toolCallId, reviewOccasions);
       if (climbs.length > 0 || heavyDefault.length > 0) {
@@ -6031,7 +6050,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           const findings = s.mem.findings(root);
           reReviews.set(e, { sha: s.mem.failHead(root), ...(findings ? { findings } : {}) });
         }
-        for (const r of applyLedgerItems(input, lg, new Set(climbs.filter((c) => c.handoff).map((c) => c.entry)), lf, criticOf(get(s.config.config, "review.critic")), (e) => reReviews.get(e) ?? null, pickLedger, occasions, (e) => (givenItems.has(e) || (reReviews.has(e) && occasions.get(e) === "item") ? allowedItems(verdictItems.get(e), hsLaunch !== null) : []))) s.trace?.emit(r);
+        for (const r of applyLedgerItems(input, lg, new Set(climbs.filter((c) => c.handoff).map((c) => c.entry)), lf, criticOf(get(s.config.config, "review.critic")), (e) => reReviews.get(e) ?? null, pickLedger, occasions, (e) => (givenItems.has(e) || (reReviews.has(e) && occasions.get(e) === "item") ? allowedItems(verdictItems.get(e), hsLaunch !== null) : []), (e) => givenItems.get(e) ?? [])) s.trace?.emit(r);
         // The re-review line tells a reviewer to check the revision diff; numbered items of its `items` beyond the failed set get one sentence: check them against the whole change.
         for (const [e, ids] of givenItems) {
           const re = reReviews.get(e);
@@ -6876,7 +6895,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       const { mode, scratchDir } = editModeOfSession(s);
       const ownHandoff = ownChildHandoff(s);
       const payload = shellWriteGuardPayload(input, payloadCtx(s, ctx), workspaceOf(ctx.cwd).root, toolName, allowedShellDirs(mode, scratchDir, ctx.cwd, platform), s.isChild ? [] : literalOwnedDirs(s.owned.readWrite, s.owned.childScratchRoot), { ...(ownHandoff ? { handoffDir: ownHandoff } : {}) });
-      const v = shellWriteVerdict(await runShellWriteGuard({ python: pyPath(s), pkgRoot: PKG_ROOT, payload, env, cwd: ctx.cwd, spawner }), pyPath(s));
+      const v = shellWriteVerdict(await runShellWriteGuard({ python: pyPath(s), pkgRoot: PKG_ROOT, payload, env, cwd: ctx.cwd, spawner, onRetry: () => s.trace?.emit({ event: "guard_retry", guard: "shell_write_guard" }) }), pyPath(s));
       if (v.decision === "allow") return undefined;
       if (v.decision !== "refuse") return { block: true, reason: v.reason };
       // r29: the foreman's branch-only git on a clean tree (a refusal names the precondition that failed)
@@ -7392,11 +7411,13 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       const modelLine = s && !s.isChild && !event.isError && launchedOn.size > 0 ? `pi-foreman: launched ${[...launchedOn].map(([role, model]) => `${role} on ${model}${rungNote(bottomNotes.get(event.toolCallId)?.get(role), climbNotes.get(event.toolCallId)?.get(role))}`).join(", ")}.` : null;
       bottomNotes.delete(event.toolCallId);
       climbNotes.delete(event.toolCallId);
+      const hsNotes = hsModelNotes.get(event.toolCallId) ?? [];
+      hsModelNotes.delete(event.toolCallId);
       const recordedOccasions = launchOccasions.get(event.toolCallId) ?? [];
       launchOccasions.delete(event.toolCallId);
       // R27 item 4: a non-item review occasion is named in the launch result, so a misclassified review is visible before it runs.
       const occasionLines = s && !s.isChild && !event.isError ? occasionLinesOf(recordedOccasions, (recordedOccasions.includes("pre-pr") || recordedOccasions.includes("item")) && (await hsRequired(s, reviewDirs(ctx, event.input as Record<string, unknown>)[0])), dueReminder(hsDue(s))) : [];
-      const notices = modelLine || occasionLines.length > 0 ? [...(s?.launchNotices.get(event.toolCallId) ?? []), ...(modelLine ? [modelLine] : []), ...occasionLines] : s?.launchNotices.get(event.toolCallId);
+      const notices = modelLine || hsNotes.length > 0 || occasionLines.length > 0 ? [...(s?.launchNotices.get(event.toolCallId) ?? []), ...(modelLine ? [modelLine] : []), ...(s && !s.isChild && !event.isError ? hsNotes : []), ...occasionLines] : s?.launchNotices.get(event.toolCallId);
       if (s && notices) s.launchNotices.delete(event.toolCallId);
       const held = s ? await holdLaunch(s, ctx, event.toolCallId, event.input, event.details, event.isError) : null;
       // A detached launch (the default) returns its receipt and one line: the completion notice starts the next turn.
@@ -8333,7 +8354,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     async execute(_id: string, params: Record<string, unknown>, signal: AbortSignal | undefined, _onUpdate: unknown, ctx: ExtensionContext) {
       const p = parseTestRun(params);
       if (!p.ok) return { content: [{ type: "text" as const, text: p.error }], details: { exit: 2 }, isError: true };
-      const r = await execTestRun(p.call, { script: wrapperScript(PKG_ROOT), cwd: ctx.cwd, ...(signal ? { signal } : {}) });
+      const s = await ensureSession(ctx);
+      const r = await execTestRun(p.call, { script: wrapperScript(PKG_ROOT), cwd: ctx.cwd, ...(signal ? { signal } : {}), ...(s.isChild ? { child: true } : {}) });
       return { content: [{ type: "text" as const, text: r.text }], details: { exit: r.exit, ...(r.id ? { id: r.id } : {}) } };
     },
   } as never);
@@ -9188,7 +9210,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   });
 
   pi.registerCommand("foreman", {
-    description: "pi-foreman commands: /foreman doctor [warm] | /foreman status | /foreman waits | /foreman cost [workspace] | /foreman budget lift | /foreman update-check | /foreman setup [args] | /foreman config apply-preset <name> [--foreman <model id>] [--dry-run] | /foreman config validate | /foreman close [result-path] | /foreman share [close|pin|join|leave] | /foreman session open|brief|close|list | /foreman plan [off] | /foreman trust bridge | /foreman perms list | protect add|remove",
+    description: "pi-foreman commands: /foreman doctor [warm] | /foreman status | /foreman waits | /foreman cost [workspace] | /foreman budget lift | /foreman update-check | /foreman setup [args] | /foreman config apply-preset <name> [--foreman <model id>] [--dry-run] | /foreman config validate | /foreman close [result-path] | /foreman share [close|pin|join|leave] | /foreman session open|brief|close|list | /foreman strip take | /foreman plan [off] | /foreman trust bridge | /foreman perms list | protect add|remove",
     handler: async (args, ctx) => {
       const [sub = "", ...rest] = args.trim().split(/\s+/);
       if (sub === "close") return close.command(args.trim().slice(sub.length), ctx);
@@ -9261,6 +9283,24 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           return;
         }
         ctx.ui.notify("pi-foreman: the read budget only reminds; it never refuses a read, so there is nothing to lift.", "info");
+        return;
+      }
+      if (sub === "strip") {
+        const s = await ensureSession(ctx);
+        if (rest[0] !== "take" || rest.length !== 1) {
+          ctx.ui.notify("Usage: /foreman strip take", "warning");
+          return;
+        }
+        if (s.isChild) {
+          ctx.ui.notify("Strip take refused: a child session never fills the status strip; type it in a main session.", "warning");
+          return;
+        }
+        const got = s.stripSampler?.take() ?? { ok: false as const, reason: "off" as const };
+        if (!got.ok) {
+          ctx.ui.notify(got.reason === "write" ? "Strip take failed: could not write the strip lease." : "Strip take refused: the status strip is off in this session (sidebar.strip.enabled is false, or it was off when the session started).", got.reason === "write" ? "error" : "warning");
+          return;
+        }
+        ctx.ui.notify(got.already ? "This session already fills the status strip." : `This session now fills the status strip (${got.previousPid === null ? "no session held it" : `took it from pid ${got.previousPid}`}).`, "info");
         return;
       }
       if (sub === "steward") {
@@ -9359,7 +9399,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         return;
       }
       if (sub !== "doctor") {
-        ctx.ui.notify("Usage: /foreman doctor | /foreman status | /foreman waits | /foreman cost [workspace] | /foreman budget lift | /foreman flag-ask [note] | /foreman steward on|off|status | /foreman update-check | /foreman setup [args] | /foreman config apply-preset <name> [--foreman <model id>] [--dry-run] | /foreman config validate | /foreman close [result-path] | /foreman share [close|pin] | /foreman session open|brief|close|list | /foreman plan [off]", "warning");
+        ctx.ui.notify("Usage: /foreman doctor | /foreman status | /foreman waits | /foreman cost [workspace] | /foreman budget lift | /foreman flag-ask [note] | /foreman steward on|off|status | /foreman update-check | /foreman setup [args] | /foreman config apply-preset <name> [--foreman <model id>] [--dry-run] | /foreman config validate | /foreman close [result-path] | /foreman share [close|pin] | /foreman session open|brief|close|list | /foreman strip take | /foreman plan [off]", "warning");
         return;
       }
       if (rest.length === 1 && rest[0] === "warm") {

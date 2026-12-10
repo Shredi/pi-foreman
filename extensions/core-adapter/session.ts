@@ -722,7 +722,7 @@ export async function sessionOpen(d: SessionDeps, c: Extract<SessionCommand, { s
   if (c.dryRun) argv.push("--dry-run");
   if (c.worktree) argv.push("--worktree");
   if (c.base !== undefined) argv.push("--base", c.base);
-  if (c.dryRun) return (await spawnOpen(d, c, argv, model)).r;
+  if (c.dryRun) return (await spawnOpen(d, c, argv, model, explicit)).r;
   const open = openEntryOf(d, c.label);
   if (open) return { text: describeEntry(open, `session ${c.label} is already open`), ok: false };
   if (!d.confirm) return { text: NO_UI_REFUSAL, ok: false };
@@ -745,9 +745,9 @@ export async function sessionOpen(d: SessionDeps, c: Extract<SessionCommand, { s
   };
   if (!d.pendingOpens) {
     if ((await ask()) !== true) return DECLINED(c.label);
-    return (await spawnOpen(d, c, argv, model)).r;
+    return (await spawnOpen(d, c, argv, model, explicit)).r;
   }
-  return confirmThenOpen(d, c, argv, model, ask);
+  return confirmThenOpen(d, c, argv, model, ask, explicit);
 }
 
 const DECLINED = (label: string): SessionResult => ({ text: `session open refused [owner_declined]: the user declined to open session ${label}`, ok: false });
@@ -763,7 +763,7 @@ interface OpenOutcome {
  * "pending", the dialog stays and its answer (Yes: the open runs; No; a failed open) is sent as a wake message. A cancelled call
  * (abort signal) withdraws the dialog and opens nothing; an answer that still arrives from a UI that could not withdraw is reported.
  */
-async function confirmThenOpen(d: SessionDeps, c: Extract<SessionCommand, { sub: "open" }>, argv: string[], model: string | undefined, ask: (signal?: AbortSignal) => Promise<boolean>): Promise<SessionResult> {
+async function confirmThenOpen(d: SessionDeps, c: Extract<SessionCommand, { sub: "open" }>, argv: string[], model: string | undefined, ask: (signal?: AbortSignal) => Promise<boolean>, explicit?: string): Promise<SessionResult> {
   const pend = d.pendingOpens!;
   const label = c.label;
   const have = pend.get(label);
@@ -794,7 +794,7 @@ async function confirmThenOpen(d: SessionDeps, c: Extract<SessionCommand, { sub:
       }
       if (yes !== true) return { kind: "declined", r: DECLINED(label) };
       entry.opening = true;
-      return await spawnOpen(d, c, argv, model);
+      return await spawnOpen(d, c, argv, model, explicit);
     } catch (err) {
       return { kind: "failed", r: { text: (err as Error).message, ok: false } };
     } finally {
@@ -896,12 +896,14 @@ function openEnv(): Record<string, string> {
 }
 
 /** The spawn of `foreman_session.py open` (never killed by an abort: it ends with the registry entry or a message) and its result. */
-async function spawnOpen(d: SessionDeps, c: Extract<SessionCommand, { sub: "open" }>, argv: string[], model: string | undefined): Promise<OpenOutcome> {
+async function spawnOpen(d: SessionDeps, c: Extract<SessionCommand, { sub: "open" }>, argv: string[], model: string | undefined, explicit?: string): Promise<OpenOutcome> {
   const r = await spawnScript({ spawner: d.spawner, python: d.python!, script: argv[0]!, args: argv.slice(1), agentDir: d.agentDir, options: { timeoutMs: c.worktree ? OPEN_WORKTREE_TIMEOUT_MS : OPEN_TIMEOUT_MS, cwd: d.cwd, env: openEnv() } });
   const out = r.stdout.trim();
   const ok = !r.error && !r.timedOut && r.code === 0;
   if (c.worktree && !c.dryRun && ok) await noteWorktree(d, c.label, out);
-  let text = [model && !/^session model: /m.test(out) ? `session model: ${model}` : "", out, r.stderr.trim()].filter(Boolean).join("\n") || (r.error ? r.error.message : r.timedOut ? "foreman_session.py timed out" : "foreman_session.py produced no output.");
+  // an explicit model is the child's model; the opener's own is only a start model that the child's role map may replace at start
+  const modelLine = !model || /^session model: /m.test(out) ? "" : explicit ? `session model: ${model}` : `start model: ${model} (the opener's; the role map's foreman model may replace it at start)`;
+  let text = [modelLine, out, r.stderr.trim()].filter(Boolean).join("\n") || (r.error ? r.error.message : r.timedOut ? "foreman_session.py timed out" : "foreman_session.py produced no output.");
   if (!ok) text = namePathOwner(d, text);
   return { kind: ok ? "opened" : "failed", r: { text, ok } };
 }

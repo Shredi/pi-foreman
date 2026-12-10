@@ -219,6 +219,8 @@ export interface WatchState {
   reviewedHead?: string;
   /** The head the not-reviewed event was sent for, "" (or absent) when none. */
   unreviewedHead?: string;
+  /** The head `pr_create` opened the PR on, kept while `head` is still empty (before the first poll); the own-PR fact reads it, no review or check does. */
+  createdHead?: string;
   /** A would-be pass waiting out the settle time: the head, the signature of the gating run set and when the watch first saw that set (epoch ms); absent when none. */
   passSince?: { head: string; sig: string; at: number };
   /** Child sessions: `<head>:<merge state>` the checks-passed-but-blocked/behind line was reported for, "" (or absent) when none. */
@@ -1008,7 +1010,7 @@ function parseState(v: unknown): WatchState | null {
   const label = lb && typeof lb === "object" && typeof lb.name === "string" && lb.name && typeof lb.own === "boolean" && typeof lb.onHead === "string" && typeof lb.selfOff === "string" ? { label: { name: lb.name, own: lb.own, onHead: lb.onHead, selfOff: lb.selfOff } } : {};
   const overdue = { ...(typeof s.overdueHead === "string" && s.overdueHead ? { overdueHead: s.overdueHead } : {}), ...(typeof s.overdueDraft === "boolean" && typeof s.overdueHead === "string" && s.overdueHead ? { overdueDraft: s.overdueDraft } : {}) };
   const rerunIds = strings(s.rerunIds) && s.rerunIds.length > 0 ? { rerunIds: s.rerunIds.slice(-MAX_IDS) } : {};
-  return { head: s.head, failedIds: s.failedIds, ...rerunIds, ci: s.ci, mergeable: s.mergeable, commentIds: s.commentIds, updatedAt: s.updatedAt, noCi: s.noCi, noCiHead: s.noCiHead, readyHead: s.readyHead, ...draft, ...label, ...overdue, ...(typeof s.draftHead === "string" && s.draftHead ? { draftHead: s.draftHead } : {}), ...(typeof s.notReadyKey === "string" && s.notReadyKey ? { notReadyKey: s.notReadyKey } : {}), ...passSince, ...review, ...(typeof s.waitingHead === "string" && s.waitingHead ? { waitingHead: s.waitingHead } : {}), ...(typeof s.waitingReportHead === "string" && s.waitingReportHead ? { waitingReportHead: s.waitingReportHead } : {}), ...(typeof s.gateCi === "string" && s.gateCi ? { gateCi: s.gateCi } : {}), ...(typeof s.gateReportHead === "string" && s.gateReportHead ? { gateReportHead: s.gateReportHead } : {}), ...(typeof s.threadKey === "string" && s.threadKey ? { threadKey: s.threadKey.slice(0, 1000) } : {}), last: s.last };
+  return { head: s.head, failedIds: s.failedIds, ...rerunIds, ci: s.ci, mergeable: s.mergeable, commentIds: s.commentIds, updatedAt: s.updatedAt, noCi: s.noCi, noCiHead: s.noCiHead, readyHead: s.readyHead, ...draft, ...label, ...overdue, ...(typeof s.draftHead === "string" && s.draftHead ? { draftHead: s.draftHead } : {}), ...(typeof s.notReadyKey === "string" && s.notReadyKey ? { notReadyKey: s.notReadyKey } : {}), ...passSince, ...review, ...(typeof s.waitingHead === "string" && s.waitingHead ? { waitingHead: s.waitingHead } : {}), ...(typeof s.waitingReportHead === "string" && s.waitingReportHead ? { waitingReportHead: s.waitingReportHead } : {}), ...(typeof s.gateCi === "string" && s.gateCi ? { gateCi: s.gateCi } : {}), ...(typeof s.gateReportHead === "string" && s.gateReportHead ? { gateReportHead: s.gateReportHead } : {}), ...(typeof s.createdHead === "string" && s.createdHead ? { createdHead: s.createdHead } : {}), ...(typeof s.threadKey === "string" && s.threadKey ? { threadKey: s.threadKey.slice(0, 1000) } : {}), last: s.last };
 }
 
 /** One stored record (v2, or a v1 one converted: its seen comment ids kept, an empty check baseline), or null when it is unreadable. */
@@ -1274,6 +1276,14 @@ export class PrWatches {
     this.persist();
     this.deps.changed?.();
     if (created) this.milestone("pr_opened", key.n);
+  }
+
+  /** Keep the head `pr_create` opened the PR on in a pending watch (called right after `startPending`); a watch that already has a head, or none, is left as it is. */
+  setCreatedHead(key: PrKey, head: string): void {
+    const w = this.watches.get(keyString(key));
+    if (!w || w.state.head || !head) return;
+    w.state.createdHead = head;
+    this.persist();
   }
 
   /** The session's PASS heads, null when the watch does not judge reviews (no dep, or it threw). */

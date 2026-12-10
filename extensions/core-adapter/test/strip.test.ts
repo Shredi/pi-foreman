@@ -558,13 +558,15 @@ async function adapter(t: { after(fn: () => void | Promise<void>): void }, o: { 
   delete process.env.PI_FOREMAN_PRESSURE_FIXTURE;
   fs.writeFileSync(path.join(agentDir, "foreman.json"), JSON.stringify(o.config ?? {}));
   const handlers = new Map<string, Handler>();
+  const commands = new Map<string, { handler: (args: string, ctx: unknown) => Promise<void> }>();
+  const notes: string[] = [];
   const pi = {
     events: { on: () => undefined, emit: () => undefined },
     on: (n: string, h: Handler) => {
       const prev = handlers.get(n);
       handlers.set(n, !prev ? h : async (e, c) => { const a = await prev(e, c); const b = await h(e, c); return a ?? b; });
     },
-    registerCommand: () => undefined,
+    registerCommand: (n: string, c: { handler: (args: string, ctx: unknown) => Promise<void> }) => void commands.set(n, c),
     registerTool: () => undefined,
     getActiveTools: () => [] as string[],
     getAllTools: () => [{ name: "bash" }],
@@ -585,11 +587,11 @@ async function adapter(t: { after(fn: () => void | Promise<void>): void }, o: { 
     isProjectTrusted: () => false,
     isIdle: () => true,
     modelRegistry: { find: () => undefined, getProviderAuthStatus: () => ({ configured: false }) },
-    ui: { notify: () => undefined, confirm: async () => false, select: async () => undefined, setStatus: () => undefined, setWidget: () => undefined },
+    ui: { notify: (m: string) => void notes.push(m), confirm: async () => false, select: async () => undefined, setStatus: () => undefined, setWidget: () => undefined },
   };
   await handlers.get("session_start")!({ reason: "startup" }, ctx);
   shutdown = async () => handlers.get("session_shutdown")?.({}, ctx);
-  return { agentDir, handlers, ctx, shutdown: () => shutdown!() };
+  return { agentDir, handlers, commands, notes, ctx, shutdown: () => shutdown!() };
 }
 
 const until = async (ok: () => boolean, ms = 3000): Promise<boolean> => {
@@ -694,4 +696,146 @@ test("hand-over: a standby takes the lease on its next tick after the holder sto
   r.advance(10_000);
   standby.tick();
   assert.equal(standby.holdsLease(), true);
+});
+
+// ---- take: /foreman strip take ----
+
+const leaseOf = (r: { agentDir: string }): string => fs.readFileSync(stripLeasePath(r.agentDir), "utf8");
+const foreignLease = (r: { agentDir: string }, pid: number, token = `${pid}-1-abc`): void => {
+  fs.mkdirSync(path.dirname(stripLeasePath(r.agentDir)), { recursive: true });
+  fs.writeFileSync(stripLeasePath(r.agentDir), token);
+};
+
+test("take: makes this sampler the holder at once, names the previous pid, ticks in the same call; a second take is already", (t) => {
+  const r = rig();
+  t.after(r.done);
+  foreignLease(r, 4242);
+  const s = r.mk();
+  s.start();
+  assert.equal(s.holdsLease(), false);
+  const got = s.take();
+  assert.deepEqual(got, { ok: true, already: false, previousPid: 4242 });
+  assert.equal(s.holdsLease(), true);
+  assert.match(leaseOf(r), new RegExp(`^${process.pid}-`));
+  assert.equal(r.exists(), true);
+  assert.equal(r.read().at, iso(r.clock.now));
+  assert.deepEqual(s.take(), { ok: true, already: true });
+  void s.stop();
+});
+
+test("take: with no lease the previous pid is null", (t) => {
+  const r = rig();
+  t.after(r.done);
+  const s = r.mk();
+  s.start();
+  void s.stop();
+  const s2 = r.mk();
+  s2.start();
+  fs.rmSync(stripLeasePath(r.agentDir), { force: true });
+  assert.deepEqual(s2.take(), { ok: true, already: false, previousPid: null });
+  void s2.stop();
+});
+
+test("take: the old holder stands by and writes nothing, never re-takes while the taker ticks, takes again after the taker stops", (t) => {
+  const r = rig();
+  t.after(r.done);
+  const a = r.mk();
+  const b = r.mk();
+  a.start();
+  b.start();
+  a.tick();
+  assert.equal(a.holdsLease(), true);
+  assert.equal(b.take().ok, true);
+  const before = fs.readFileSync(stripPath(r.agentDir), "utf8");
+  r.advance(10_000);
+  a.tick();
+  assert.equal(a.holdsLease(), false);
+  assert.equal(fs.readFileSync(stripPath(r.agentDir), "utf8"), before, "A writes nothing");
+  for (let i = 0; i < 5; i++) {
+    r.advance(10_000);
+    b.tick();
+    a.tick();
+    assert.equal(a.holdsLease(), false);
+    assert.equal(b.holdsLease(), true);
+  }
+  void b.stop();
+  assert.equal(fs.existsSync(stripLeasePath(r.agentDir)), false);
+  r.advance(10_000);
+  a.tick();
+  assert.equal(a.holdsLease(), true);
+  void a.stop();
+});
+
+test("take: the write is atomic and a failed write changes nothing", (t) => {
+  const r = rig();
+  t.after(r.done);
+  foreignLease(r, 4242, "4242-1-keepme");
+  const s = r.mk();
+  s.start();
+  const tmp = `${stripLeasePath(r.agentDir)}.${process.pid}.tmp`;
+  fs.mkdirSync(tmp);
+  assert.deepEqual(s.take(), { ok: false, reason: "write" });
+  assert.equal(leaseOf(r), "4242-1-keepme");
+  assert.equal(s.holdsLease(), false);
+  fs.rmSync(tmp, { recursive: true });
+  assert.equal(s.take().ok, true);
+  assert.deepEqual(fs.readdirSync(path.dirname(stripLeasePath(r.agentDir))).filter((n) => n.endsWith(".tmp")), []);
+  void s.stop();
+});
+
+test("take: a stopped or never-started sampler refuses and leaves the lease alone", (t) => {
+  const r = rig();
+  t.after(r.done);
+  foreignLease(r, 4242, "4242-1-keepme");
+  const s = r.mk();
+  s.start();
+  void s.stop();
+  assert.deepEqual(s.take(), { ok: false, reason: "off" });
+  const off = rig({ config: strip({ enabled: false }) });
+  t.after(off.done);
+  foreignLease(off, 4242, "4242-1-keepme");
+  const n = off.mk();
+  n.start();
+  assert.deepEqual(n.take(), { ok: false, reason: "off" });
+  const never = r.mk();
+  assert.deepEqual(never.take(), { ok: false, reason: "off" });
+  assert.equal(leaseOf(r), "4242-1-keepme");
+  assert.equal(leaseOf(off), "4242-1-keepme");
+});
+
+test("take: the taker's stop gives the lease back and a standby takes it on its next tick", (t) => {
+  const r = rig();
+  t.after(r.done);
+  const a = r.mk();
+  const b = r.mk();
+  a.start();
+  a.tick();
+  b.start();
+  assert.equal(b.take().ok, true);
+  void b.stop();
+  assert.equal(fs.existsSync(stripLeasePath(r.agentDir)), false);
+  r.advance(10_000);
+  a.tick();
+  r.advance(10_000);
+  a.tick();
+  assert.equal(a.holdsLease(), true);
+  void a.stop();
+});
+
+test("adapter: /foreman strip take in a child session is refused and writes no lease", async (t) => {
+  const a = await adapter(t, { child: true });
+  await a.commands.get("foreman")!.handler("strip take", a.ctx);
+  assert.match(a.notes.at(-1)!, /^Strip take refused: a child session/);
+  assert.equal(fs.existsSync(stripLeasePath(a.agentDir)), false);
+});
+
+test("adapter: /foreman strip take names the previous holder and writes this pid into the lease", async (t) => {
+  const a = await adapter(t);
+  assert.equal(await until(() => fs.existsSync(stripLeasePath(a.agentDir))), true);
+  fs.writeFileSync(stripLeasePath(a.agentDir), "4242-1-abc");
+  await a.commands.get("foreman")!.handler("strip take", a.ctx);
+  assert.match(a.notes.at(-1)!, /took it from pid 4242/);
+  assert.match(fs.readFileSync(stripLeasePath(a.agentDir), "utf8"), new RegExp(`^${process.pid}-`));
+  await a.commands.get("foreman")!.handler("strip", a.ctx);
+  assert.match(a.notes.at(-1)!, /Usage: \/foreman strip take/);
 });

@@ -8,7 +8,7 @@ import { spawnSync } from "node:child_process";
 import { describe, test } from "node:test";
 import { main as bindMain } from "../ledger-bind.ts";
 import { main as guardMain } from "../ledger-guard-write.ts";
-import { pyFloatRepr, pyJsonDumps, pyJsonLoadExact } from "../pyjson.ts";
+import { pyFloatRepr, pyDumps, pyJsonModel } from "../pyjson.ts";
 import { pyPathFor } from "../pypath.ts";
 import { GUARD_TIMEOUT_MS } from "../runguard.ts";
 import { checkPortFile, createFileRoot, guardedIo, needPython, throwingSpawner, type FileRoot } from "./_parity.ts";
@@ -128,7 +128,7 @@ describe("pyjson and pypath against Python", () => {
     const r = spawnSync(py.executable, ["-I", "-c", "import sys, json\nsys.stdout.write(json.dumps([json.dumps(json.loads(x)) for x in json.load(sys.stdin)]))"], { input: JSON.stringify(VALUES), encoding: "utf8" });
     assert.equal(r.status, 0, r.stderr);
     const expected = JSON.parse(r.stdout) as string[];
-    VALUES.forEach((v, i) => assert.equal(pyJsonDumps(pyJsonLoadExact(v)), expected[i], v));
+    VALUES.forEach((v, i) => assert.equal(pyDumps(pyJsonModel(v)), expected[i], v));
   });
   test("repr(float) agrees", async (t) => {
     const py = await needPython(t);

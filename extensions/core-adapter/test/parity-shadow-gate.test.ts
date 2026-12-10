@@ -156,7 +156,7 @@ describe("gate rows", () => {
       put(w, many("foreman_config", 200, DAYS7, ["merged"]));
       assert.equal(rowOf(gate(w, "foreman_config"), "compared-calls").met, true);
     } finally {
-      for (const m of ["ledger", "other_mod", "raised", "foreman_config"]) delete PORTS[m];
+      for (const m of ["ledger", "ledger_guard_spawn", "ledger_guard_stop", "other_mod", "raised", "foreman_config"]) delete PORTS[m];
     }
   });
   test("compared calls are distinct faithful records by idNoHash", () => {
@@ -349,8 +349,8 @@ describe("report", () => {
 describe("port registry and module data", () => {
   test("PORTS holds only the shipped ports (no test leftovers) and portHash of an unregistered module is none", async () => {
     const mod = await import("../parity-ports.ts");
-    // exact names: the shipped ports; `ledger` alone may be gone (the gate tests above delete it from the shared registry), anything else is a test leftover
-    assert.deepEqual(Object.keys(mod.PORTS).filter((k) => k !== "ledger").sort(), ["ledger_bind", "ledger_guard_write"]);
+    // exact names: the shipped ports; `ledger`, `ledger_guard_spawn` and `ledger_guard_stop` may be gone (the gate tests above delete them from the shared registry), anything else is a test leftover
+    assert.deepEqual(Object.keys(mod.PORTS).filter((k) => !["ledger", "ledger_guard_spawn", "ledger_guard_stop"].includes(k)).sort(), ["ledger_bind", "ledger_guard_write"]);
     assert.equal(portHash("nothing"), "none");
   });
   test("portHash is over the sorted files' names and bytes: a changed byte or file changes it", () => {

@@ -299,3 +299,70 @@ test("gateEvaluate emits the remote labels the task rule keys on", { skip: posix
     fs.rmSync(base, { recursive: true, force: true });
   }
 });
+
+// ------------------------------------------------------------------ the own handoff folder in the request (r2-judge, B1 part 1)
+
+const HANDOFF_LINE = /^own handoff folder: (.+?) \(own files there: (.*), anything below work\/\)$/m;
+
+/** Runs `fn` with PI_FOREMAN_HANDOFF_DIR (and optionally PI_SUBAGENT_CHILD) set, then restores both. */
+async function withHandoffEnv<T2>(dir: string, subagent: boolean, fn: () => Promise<T2>): Promise<T2> {
+  const prevDir = process.env.PI_FOREMAN_HANDOFF_DIR;
+  const prevSub = process.env.PI_SUBAGENT_CHILD;
+  process.env.PI_FOREMAN_HANDOFF_DIR = dir;
+  if (subagent) process.env.PI_SUBAGENT_CHILD = "1";
+  try {
+    return await fn();
+  } finally {
+    if (prevDir === undefined) delete process.env.PI_FOREMAN_HANDOFF_DIR;
+    else process.env.PI_FOREMAN_HANDOFF_DIR = prevDir;
+    if (prevSub === undefined) delete process.env.PI_SUBAGENT_CHILD;
+    else process.env.PI_SUBAGENT_CHILD = prevSub;
+  }
+}
+
+test("handoff fact: a session child with a handoff dir sends the own-handoff line with the HANDOFF_CHILD_NAMES; no dir, no line", async (t) => {
+  const { HANDOFF_CHILD_NAMES } = await import("../pathrules.ts");
+  const r = await rig(t, { child: false });
+  const dir = fs.mkdtempSync(path.join(r.agentDir, "handoff-fact-"));
+  await withHandoffEnv(dir, false, async () => {
+    await r.gitCall();
+    const m = HANDOFF_LINE.exec(r.last());
+    assert.ok(m, r.last());
+    assert.equal(m[1], dir);
+    assert.deepEqual(m[2]!.split(", "), [...HANDOFF_CHILD_NAMES, "ask-<n>.md"]);
+  });
+  // no handoff dir for this session: no line
+  const none = await rig(t, { child: false });
+  await none.gitCall();
+  assert.doesNotMatch(none.last(), /own handoff folder/);
+});
+
+test("handoff fact: a helper child (subagent binding or PI_SUBAGENT_CHILD=1) gets no line even with PI_FOREMAN_HANDOFF_DIR set", async (t) => {
+  const a = await rig(t, { child: true });
+  const dir = fs.mkdtempSync(path.join(a.agentDir, "handoff-helper-"));
+  await a.prompt(TASK);
+  await withHandoffEnv(dir, false, async () => {
+    await a.gitCall();
+    assert.ok(a.rec.requests.length > 0);
+    assert.doesNotMatch(a.last(), /own handoff folder/);
+  });
+  const b = await rig(t, { child: false });
+  await withHandoffEnv(dir, true, async () => {
+    await b.gitCall();
+    assert.ok(b.rec.requests.length > 0);
+    assert.doesNotMatch(b.last(), /own handoff folder/);
+  });
+});
+
+// A withheld call of a non-helper session cannot reach the judge through the real adapter (the foreman's shell-write guard refuses it first), so the withheld
+// condition alone is not driven here; this pins the helper-and-withheld shape, and the earlier test pins the non-withheld line.
+test("handoff fact: a withheld call of a helper gets no line even with PI_FOREMAN_HANDOFF_DIR set", async (t) => {
+  const r = await rig(t, { child: true });
+  const dir = fs.mkdtempSync(path.join(r.agentDir, "handoff-withheld-"));
+  await r.prompt(TASK);
+  await withHandoffEnv(dir, false, async () => {
+    await r.call("bash", { command: `rm -rf "$D" # ${++n}` });
+    assert.ok(r.last().includes("(not shown for this kind of call)"), "the withheld call reached the judge");
+    assert.doesNotMatch(r.last(), /own handoff folder/);
+  });
+});

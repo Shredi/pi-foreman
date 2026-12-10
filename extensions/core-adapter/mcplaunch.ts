@@ -136,13 +136,23 @@ export function unknownServers(configRoles: unknown, role: string, launchMcp: st
 export const unknownServerLine = (role: string, servers: string[]): string =>
   `pi-foreman: MCP server ${servers.join(", ")} (role ${role}) is not in Pi's mcp.json (global file, or the project file when trusted); the child cannot load it.`;
 
-/** Servers of the role's ceiling that `task` names as a whole word (or inside `mcp__server__tool`), in the `-` or the `_` form, any case. */
+/**
+ * Servers of the role's ceiling that `task` names on purpose, in the `-` or the `_` form, any case: inside `mcp__server__tool`, or as a
+ * whole word within two words of the word `mcp` (`chrome MCP`, `MCP server chrome`, `mcp: ["chrome"]`). A bare name in prose, or
+ * `server/tool` alone, does not count.
+ */
 export function namedCeilingServers(configRoles: unknown, role: string, task: string): string[] {
   const ceiling = allowedMcp(configRoles, role, roleMcpEntries(configRoles, role));
   return [...ceiling.servers, ...Object.keys(ceiling.tools)].filter((server) => {
     const name = server.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/[-_]/g, "[-_]");
-    // also right after `mcp__` (a tool name `mcp__server__tool`); `server_x` and `server-x` stay other words
-    return new RegExp(`(?:(?<![A-Za-z0-9_-])|(?<=mcp__))${name}(?![A-Za-z0-9-])(?!_[A-Za-z0-9])`, "i").test(task);
+    const word = "[A-Za-z0-9_-]";
+    const tok = `(?<!${word})${name}(?![A-Za-z0-9-])(?!_[A-Za-z0-9])`;
+    const mcp = `(?<!${word})mcp(?!${word})`;
+    const gap = `(?:[^A-Za-z0-9_-]+${word}+){0,2}`;
+    const sep = "[^A-Za-z0-9_-]+";
+    // `mcp__server__tool`: the server right after `mcp__`; `server_x` and `server-x` stay other words
+    const forms = [`(?<!${word})mcp__${name}(?![A-Za-z0-9-])(?!_[A-Za-z0-9])`, `${mcp}${gap}${sep}${tok}`, `${tok}${gap}${sep}${mcp}`].join("|");
+    return new RegExp(forms, "i").test(task);
   });
 }
 

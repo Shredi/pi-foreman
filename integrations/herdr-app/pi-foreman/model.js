@@ -341,8 +341,11 @@ export function parseStrip(raw) {
   const quotas = listOf(raw.quotas).filter(isObj).slice(0, STRIP_MAX_QUOTAS).map((q) => {
     const used = finite(q.used);
     const reset = typeof q.resetsAt === "string" ? Date.parse(q.resetsAt) : NaN;
+    const amount = finite(q.amount) !== null && Math.abs(q.amount) < 1e9 ? Math.round(q.amount * 100) / 100 : null;
     return {
       label: label(q.label) || label(q.key),
+      amount,
+      unit: amount === null ? "" : label(q.unit, 4),
       used: used === null ? null : clamp(used, 0, 2),
       pace: finite(q.pace) === null ? null : clamp(q.pace, 0, 1),
       resetsAt: Number.isFinite(reset) ? reset : null,
@@ -429,12 +432,14 @@ export function stripRows(strip, now = Date.now()) {
     });
   });
   strip.quotas.forEach((q, i) => {
-    const dash = q.used === null;
+    const money = q.amount !== null && q.amount !== undefined;
+    const dash = q.used === null && !money; // an amount-only row is a balance, not a dash
+    const extra = money ? `${q.amount.toFixed(2)} ${q.unit ?? ""}`.trim() : dash || q.used === null ? "" : resetText(q.resetsAt, now);
     rows.push({
       id: `quota:${i}`, kind: "quota", name: q.label, spark: null,
-      bar: dash ? null : { frac: fillFraction(q.used, 1), marker: markerFraction(q.pace) },
-      value: dash ? value("—", "neutral", false) : value(`${Math.round(q.used * 100)}%`, q.tone, true),
-      extra: dash ? "" : resetText(q.resetsAt, now),
+      bar: q.used === null ? null : { frac: fillFraction(q.used, 1), marker: markerFraction(q.pace) },
+      value: q.used === null ? (dash ? value("—", "neutral", false) : value("", "neutral", false)) : value(`${Math.round(q.used * 100)}%`, q.tone, true),
+      extra,
     });
   });
   const level = strip.level ? { text: `● ${strip.level.level}`, tone: levelTone(strip.level) } : null;
