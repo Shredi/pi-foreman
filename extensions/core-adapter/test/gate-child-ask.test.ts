@@ -273,13 +273,23 @@ test("child ask: gate.askTimeoutMs has no effect; the wait goes on past it and a
   assert.equal(r.events("dialog").at(-1)!.decision, "parent-allow");
 });
 
-test("child ask: an unusable classifier reply is a refusal with its reason; the parent is not asked", async (t) => {
+test("child ask: an unusable classifier reply goes to the parent as a normal ask; a DENY ruling blocks, no run without a parent yes", async (t) => {
   const dir = tmpAskDir(t);
   const r = await childRig(t, dir, "this is not json");
-  const res = await r.call("bash", CMD);
+  const p = r.call("bash", CMD);
+  const text = await until(() => (fs.existsSync(path.join(dir, "ask.md")) ? fs.readFileSync(path.join(dir, "ask.md"), "utf8") : false));
+  assert.match(text, /could not be read/);
+  fs.writeFileSync(path.join(dir, "ruling-1.md"), "DENY\nnot this one\n");
+  const res = await p;
   assert.ok(res?.block);
-  assert.match(String(res?.reason), /^pi-foreman: refused: the permission judge's answer could not be/);
-  assert.equal(fs.existsSync(path.join(dir, "ask.md")), false);
+  assert.match(String(res.reason), /denied by the parent: not this one/);
+});
+
+test("child ask: an unusable classifier reply with no way to the parent is a denial naming the unreadable answer, no ask written", async (t) => {
+  const none = await childRig(t, null, "this is not json");
+  const res = await none.call("bash", CMD);
+  assert.ok(res?.block);
+  assert.match(String(res?.reason), /^pi-foreman: denied: nobody is at this session \(no pane\)[\s\S]*could not be read/);
 });
 
 test("child ask: gate.childAsk deny, or no askDir in the binding, denies with the no-pane text and writes no ask", async (t) => {
