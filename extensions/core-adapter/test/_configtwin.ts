@@ -52,3 +52,33 @@ export function sandbox(prefix = "cfgtwin-", env: Record<string, string> = {}): 
 }
 
 export type { D, V };
+
+import * as nodePath from "node:path";
+import { pyJsonParse } from "../pyjson.ts";
+
+/** Plain JS data -> port value (Map dict, bigint int): what the port gets from a JSON file. */
+export const mk = (o: unknown): V => pyJsonParse(JSON.stringify(o));
+/** Nested `.get` chain on a port value (every step a dict). */
+export function at(v: V | undefined, ...keys: string[]): V {
+  let cur = v;
+  for (const k of keys) cur = (cur as D).get(k);
+  return cur as V;
+}
+
+export interface Fx extends Sandbox {
+  l2(data: unknown): void;
+  proj(data: unknown): void;
+  /** `self.load(**kw)` -> result with `config` as a port value; `p(res.config)` is plain. */
+  cfg(kw?: Partial<LoadOptions>): D;
+}
+
+/** The `ConfigTest` fixture of tests/test_foreman_config.py: `l2`, `proj`, `load`. */
+export function fx(prefix?: string): Fx {
+  const sb = sandbox(prefix);
+  return {
+    ...sb,
+    l2: (data) => void sb.write(nodePath.join(sb.agent, "foreman.json"), J(data)),
+    proj: (data) => void sb.write(nodePath.join(sb.project, ".pi", "foreman.json"), J(data)),
+    cfg: (kw = {}) => sb.load(kw).config,
+  };
+}
