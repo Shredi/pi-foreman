@@ -12,7 +12,7 @@ import { mkTestTmp, rmTestTmp } from "./_tmpbase.ts";
 const mk = (env: Record<string, string>, root = os.tmpdir()): Guard => new Guard({ fs: createFileRoot(root), env, cwd: root, now: () => 0 });
 
 describe("parity exception 1: equal mtime in legacy ledger discovery", () => {
-  test("two live ledgers with the same mtime: the first in name order wins (documented difference: Python takes the listdir order, which is not name-sorted)", () => {
+  test("two live ledgers with the same mtime: the first in names sorted by UTF-16 code unit order wins (documented difference: Python takes the listdir order, which is not name-sorted)", () => {
     const dir = fs.realpathSync.native(mkTestTmp("guards-tie-"));
     try {
       const wf = path.join(dir, ".workflow");
@@ -25,6 +25,25 @@ describe("parity exception 1: equal mtime in legacy ledger discovery", () => {
       }
       const found = mk({}, dir).activeLedgerIn(dir);
       assert.equal(found && path.basename(found), "LEDGER-a.md");
+    } finally {
+      rmTestTmp(dir);
+    }
+  });
+});
+
+describe("parity exception 1b: the tie order is code unit order, not case-insensitive", () => {
+  test("LEDGER-B.md beats LEDGER-a.md at an equal mtime (code unit order, not the case-insensitive order of NTFS)", () => {
+    const dir = fs.realpathSync.native(mkTestTmp("guards-tie-case-"));
+    try {
+      const wf = path.join(dir, ".workflow");
+      fs.mkdirSync(wf);
+      const when = new Date(Date.now() - 50_000);
+      for (const n of ["LEDGER-a.md", "LEDGER-B.md"]) {
+        fs.writeFileSync(path.join(wf, n), "- [ ] 1. x\n");
+        fs.utimesSync(path.join(wf, n), when, when);
+      }
+      const found = mk({}, dir).activeLedgerIn(dir);
+      assert.equal(found && path.basename(found), "LEDGER-B.md");
     } finally {
       rmTestTmp(dir);
     }

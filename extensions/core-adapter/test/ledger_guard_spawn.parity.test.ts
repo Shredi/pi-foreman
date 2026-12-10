@@ -121,6 +121,8 @@ const CASES: GuardCase[] = [
   c("metrics harness", agent(big(1501)), { env: { FABLE_ORCH_HARNESS: " pi " } }),
   c("metrics pass line", agent(big(1501)), { files: { [LEDGER]: OPEN }, env: { FABLE_ORCH_HARNESS: "pi" } }),
   c("metrics dir is a file", agent(big(1501)), { files: { "m": "x" }, env: { FABLE_ORCH_METRICS_DIR: "m" } }),
+  c("metrics dir dotdot through a missing folder", agent(big(1501)), { env: { FABLE_ORCH_METRICS_DIR: "a/b/../c" } }),
+  c("metrics dir dotdot through an existing folder", agent(big(1501)), { files: { "a/b/keep": "x" }, env: { FABLE_ORCH_METRICS_DIR: "a/b/../c" } }),
   c("metrics appends to an existing file", agent(big(1501)), { files: { "../home/.claude/fable-orch/metrics.jsonl": '{"old":1}\n' } }),
   c("metrics session truncated to 8", agent(big(1501), { session_id: "abcdefghijkl" })),
   c("metrics non-ascii session", agent(big(1501), { session_id: "ünï😀cödé-xyz" })),

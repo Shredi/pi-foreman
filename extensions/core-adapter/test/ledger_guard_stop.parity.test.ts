@@ -133,6 +133,8 @@ const CASES: GuardCase[] = [
   c("metrics no-marker line", stop(), { env: { CLAUDE_PLUGIN_ROOT: "/p" }, files: { [LEDGER]: OPEN } }),
   c("metrics appends to an existing file", stop(), { files: { [LEDGER]: OPEN, "../home/.claude/fable-orch/metrics.jsonl": '{"old":1}\n' } }),
   c("metrics dir is a file", stop(), { env: { FABLE_ORCH_METRICS_DIR: "m" }, files: { m: "x", [LEDGER]: OPEN } }),
+  c("metrics dir dotdot through a missing folder", stop(), { env: { FABLE_ORCH_METRICS_DIR: "a/b/../c" }, files: { [LEDGER]: OPEN } }),
+  c("metrics dir dotdot through an existing folder", stop(), { files: { "a/b/keep": "x", [LEDGER]: OPEN }, env: { FABLE_ORCH_METRICS_DIR: "a/b/../c" } }),
   c("metrics session truncated", stop({ session_id: "abcdefghijkl" }), { files: { [LEDGER]: OPEN } }),
   // started text with U+001C-U+001F in the marker (the stop gate does not read it: pinned as unchanged decisions)
   ...["\u001c7", "7\u001f", "\u001f4102444800\u001f", "\u00a07"].map((st) =>

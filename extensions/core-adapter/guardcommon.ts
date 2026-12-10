@@ -4,7 +4,7 @@
 // root, env, cwd, clock, stdin); the file metadata the kit lacks comes from guardfs.ts (sandbox-checked). Temporary migration code (removed with the Python scripts).
 import * as path from "node:path";
 import type { FileRoot } from "./paritykit.ts";
-import { appendBytes, exists, isFile, mtime, passwdHome, readable, readBytes, realpath } from "./guardfs.ts";
+import { appendBytes, exists, isFile, makedirs, mtime, passwdHome, readable, readBytes, realpath } from "./guardfs.ts";
 import { probeDir } from "./ledgercore.ts";
 import { gettempdir, isLiveLedgerName, sessionMarkerPath } from "./ledgerrules.ts";
 import { dict, isDict, pyDumps, pyJsonModel, pyStr, pyTruthy, type PyDict, type PyVal } from "./pyjson.ts";
@@ -118,7 +118,7 @@ export class Guard {
     try {
       const fromEnv = this.expanduser(this.envStrip("FABLE_ORCH_METRICS_DIR"));
       const d = fromEnv || this.join(this.join(this.expanduser("~"), ".claude"), "fable-orch");
-      this.fs.mkdir(d);
+      makedirs(this.fs, d);
       const rec: [string, PyVal][] = [["ts", this.stamp()], ["event", event]];
       if (sessionId !== undefined && pyTruthy(sessionId)) rec.push(["session", Array.from(pyStr(sessionId)).slice(0, 8).join("")]);
       const map = dict(rec);
@@ -198,7 +198,8 @@ export class Guard {
     const workflow = this.join(dirpath, WORKFLOW);
     let names: string[];
     try {
-      names = this.fs.readdir(workflow);
+      // sorted by UTF-16 code unit order (documented difference: Python takes the listdir order), so the equal-mtime tie is the same on every platform
+      names = this.fs.readdir(workflow).slice().sort();
     } catch {
       return null;
     }

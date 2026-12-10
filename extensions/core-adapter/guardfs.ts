@@ -14,12 +14,15 @@ const insideRoot = (base: string, p: string): boolean => p === base || p.startsW
  * `a/missing` does not exist and a link resolves before the `..` after it, as in Python. A path whose real resolution leaves the root is refused like `root.resolve` does.
  * Windows keeps the kit's resolved path.
  */
-function actual(root: FileRoot, p: string): string {
+function actual(root: FileRoot, p: string, keepRaw = false): string {
   const lexical = root.resolve(p);
   if (path.sep !== "/") return lexical;
   const raw = path.isAbsolute(p) ? p : `${root.resolve(".")}/${p}`;
-  if (!insideRoot(root.root, posixRealpath(raw))) throw new Error(`file access outside the sandbox: ${p}`);
-  return raw;
+  const resolved = posixRealpath(raw);
+  if (!insideRoot(root.root, resolved)) throw new Error(`file access outside the sandbox: ${p}`);
+  // The call gets the path that passed the check (links resolved), so a link swapped afterwards is not followed. A path with a `..` part keeps the raw text: the realpath folds
+  // `..` after a missing part, the kernel (and Python) fails there, and makedirs must create the part before the `..`.
+  return keepRaw || raw.split("/").includes("..") ? raw : resolved;
 }
 
 /** `os.path.getmtime` in seconds, as CPython computes the float (whole seconds plus nanoseconds times 1e-9); null where Python raises OSError (or the path is outside the root). */
@@ -68,6 +71,11 @@ export function openAppendPlus(root: FileRoot, p: string): void {
 /** `open(p, "a")` + `write(bytes)`: a real append (O_APPEND), so two writers at once do not lose a line. Throws where Python raises OSError. */
 export function appendBytes(root: FileRoot, p: string, bytes: Uint8Array): void {
   fs.appendFileSync(actual(root, p), bytes);
+}
+
+/** `os.makedirs(p, exist_ok=True)`: the path as written, so `a/b/../c` creates `a/b` and `a/c`; throws where Python raises OSError (a part is a file, outside the root). */
+export function makedirs(root: FileRoot, p: string): void {
+  fs.mkdirSync(actual(root, p, true), { recursive: true });
 }
 
 /** `os.path.exists` (follows links); false for a missing path and for one outside the root. */
