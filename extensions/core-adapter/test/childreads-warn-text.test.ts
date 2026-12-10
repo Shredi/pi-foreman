@@ -19,14 +19,23 @@ for (const role of ["reviewer", "explorer"]) {
   });
 }
 
-test("deny text of a reviewer and a builder is unchanged", () => {
-  const deny = (role: string) => {
-    const c = new ChildReads();
-    c.check("read", "1", {}, { warn: 1, deny: 1, role });
-    return (c.check("read", "2", {}, { warn: 1, deny: 1, role }) as { reason: string }).reason;
-  };
-  assert.equal(deny("reviewer"), `pi-foreman: [child_read_budget_exceeded] 1 read calls (limit 1). Stop reading: return your report now with what you have. If you cannot finish, start it with "STATUS: stuck" and say what is missing.`);
-  assert.equal(deny("builder"), "pi-foreman: [child_read_budget_exceeded] 1 read calls (limit 1). Further reads are refused. Make your edits now with what you know. If you cannot edit without more reads, end with STATUS: stuck and say what is missing.");
+// D347+: the deny text names the top-level launch key `reads` below the role maximum, says no higher allowance is possible at the maximum (split the
+// work), and says reads inside one codemode script count once. The counting is unchanged.
+const denyOf = (limits: { warn: number; deny: number; role: string; max?: number }) => {
+  const c = new ChildReads();
+  for (let i = 1; i <= limits.deny; i++) c.check("read", String(i), {}, limits);
+  return (c.check("read", String(limits.deny + 1), {}, limits) as { reason: string }).reason;
+};
+
+test("deny text of a reviewer and a builder names the reads launch key below the role maximum", () => {
+  const tail = " The top-level launch key reads raises this limit on a relaunch, up to 3. Reads inside one codemode script count once.";
+  assert.equal(denyOf({ warn: 1, deny: 1, role: "reviewer", max: 3 }), `pi-foreman: [child_read_budget_exceeded] 1 read calls (limit 1). Stop reading: return your report now with what you have. If you cannot finish, start it with "STATUS: stuck" and say what is missing.${tail}`);
+  assert.equal(denyOf({ warn: 1, deny: 1, role: "builder", max: 3 }), `pi-foreman: [child_read_budget_exceeded] 1 read calls (limit 1). Further reads are refused. Make your edits now with what you know. If you cannot edit without more reads, end with STATUS: stuck and say what is missing.${tail}`);
+});
+
+test("deny text at the role maximum says no higher allowance is possible and asks for the work to be split", () => {
+  const tail = " This launch is at the role maximum of 1 reads: no higher allowance is possible, so split the work into smaller launches. Reads inside one codemode script count once.";
+  assert.equal(denyOf({ warn: 1, deny: 1, role: "reviewer", max: 1 }), `pi-foreman: [child_read_budget_exceeded] 1 read calls (limit 1). Stop reading: return your report now with what you have. If you cannot finish, start it with "STATUS: stuck" and say what is missing.${tail}`);
 });
 
 test("builder warn text is unchanged", () => {

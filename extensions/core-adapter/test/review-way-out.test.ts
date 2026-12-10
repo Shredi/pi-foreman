@@ -42,11 +42,11 @@ test("the session's own checkout and the session-wide entry get only the re-revi
   assert.match(openHint(fresh, own), /re-review needed: \/w\/side: revised after the last PASS\) - run a reviewer in that checkout again; /);
 });
 
-test("goneDropped: every gone entry but the session-wide one is dropped, an existing one never; one entry per gone checkout", () => {
+test("goneDropped: every gone entry but the session-wide one and a standing PASS is dropped, an existing one never; one entry per gone checkout", () => {
   const g = { "": { last: null, revised: true }, "/a": passed(), "/b": { last: "fail" as const, revised: false }, "/c": { last: null, revised: true } };
   const r = goneDropped(g, () => false);
-  assert.deepEqual(r.dropped, ["/a", "/b", "/c"]);
-  assert.deepEqual(Object.keys(r.gates), [""]);
+  assert.deepEqual(r.dropped, ["/b", "/c"]);
+  assert.deepEqual(Object.keys(r.gates), ["", "/a"]);
   const live = goneDropped(g, () => true);
   assert.deepEqual(live.dropped, []);
   assert.deepEqual(Object.keys(live.gates), ["", "/a", "/b", "/c"]);

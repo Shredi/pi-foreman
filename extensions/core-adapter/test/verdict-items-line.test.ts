@@ -46,14 +46,14 @@ test("a launch whose items field names V lists V, and the tool takes it", async 
   assert.ok("call" in checkVerdictCall(call(idsOf(r.task)), allowed));
 });
 
-test("the line names no item to the ledger block: a plain reviewer task still gets the whole ledger", async (t) => {
+test("the line names the verdict items at the head of the ledger block; a plain reviewer task still gets the whole ledger as context", async (t) => {
   const w = world(t);
   const a = await w.adapter("startup");
   await a.writeLedger(LEDGER);
   const r = await a.reviewLaunch("review the diff");
   assert.equal(r.blocked, null, String(r.blocked));
-  assert.match(r.task, /\[pi-foreman ledger\] The ledger of this round/);
-  assert.doesNotMatch(r.task, /\[pi-foreman ledger items\]/);
+  assert.match(r.task, /^\[pi-foreman ledger items\] Items for the verdict of this review/);
+  assert.match(r.task, /Scope context \(no verdict on these[^\n]*\n# Ledger: x\nTier: standard\n\n- \[ \] V\. fresh-eyes/);
   assert.deepEqual(idsOf(r.task), [1, 2]);
 });
 
@@ -101,30 +101,56 @@ test("re-review line: with an items field the line lists the failed items that f
 const LEDGER10 = `# Ledger: x\nTier: standard\n\n${Array.from({ length: 10 }, (_, i) => `- [ ] ${i + 1}. thing ${i + 1}`).join("\n")}\n`;
 const blockIds = (task: string): string[] => [...(/\[pi-foreman ledger items\][^\n]*\n([\s\S]*?)\[end of ledger items\]/.exec(task)?.[1] ?? "").matchAll(/\[ \] (\d+)\./g)].map((m) => m[1]);
 
-test("finding 131: a task citing 8, 9, 10 with items [4, 6, 10] gets a block of 4, 6, 10 and the tail line", async (t) => {
+test("finding 131: a task citing 8, 9, 10 with items [4, 6, 10] gets a block that opens with 4, 6, 10, the cited 8 and 9 as context, and the tail line", async (t) => {
   const w = world(t);
   const a = await w.adapter("startup");
   await a.writeLedger(LEDGER10);
   const r = await a.reviewLaunch("review items 8, 9 and 10 of the diff", { items: [4, 6, 10] });
   assert.equal(r.blocked, null, String(r.blocked));
-  assert.deepEqual(blockIds(r.task), ["4", "6", "10"]);
+  assert.deepEqual(blockIds(r.task), ["4", "6", "10", "8", "9"]);
   assert.deepEqual(idsOf(r.task), [4, 6, 10]);
 });
 
-test("finding 131: a task citing nothing keeps the whole ledger; a task citing items without an items field keeps its cited block", async (t) => {
+test("finding 131: a task citing nothing gets the whole ledger as context; a task citing items without an items field gets the verdict items first and its cited items as context", async (t) => {
   const w = world(t);
   const a = await w.adapter("startup");
   await a.writeLedger(LEDGER10);
   const plain = await a.reviewLaunch("review the diff", { items: [4, 6] });
-  assert.match(plain.task, /\[pi-foreman ledger\] The ledger of this round/);
+  assert.match(plain.task, /Scope context[^\n]*\n# Ledger: x/);
   assert.match(plain.task, /- \[ \] 9\. thing 9/);
+  assert.deepEqual(blockIds(plain.task).slice(0, 2), ["4", "6"]);
   const cited = await a.reviewLaunch("review items 2 and 3 of the diff");
-  assert.deepEqual(blockIds(cited.task), ["2", "3"]);
+  const all = Array.from({ length: 10 }, (_, i) => i + 1);
+  assert.deepEqual(idsOf(cited.task), all); // no items field: every open item is a verdict item, the cited 2 and 3 among them
+  assert.deepEqual(blockIds(cited.task), all.map(String)); // all of them listed as verdict items, none left as context
 });
 
-test("finding 131: a high-stakes launch (no allowed items) keeps the cited block", async () => {
+test("finding 131: a launch with an empty verdict list keeps the cited items as context after the no-verdict line", async () => {
   const { reviewLedgerBlock } = await import("../ledgerblock.ts");
   const ids = (b: string) => [...b.matchAll(/\[ \] (\d+)\./g)].map((m) => m[1]);
-  assert.deepEqual(ids(reviewLedgerBlock(LEDGER10, "review items 8, 9 and 10", null, allowedItems([4, 6], true))), ["8", "9", "10"]);
-  assert.deepEqual(ids(reviewLedgerBlock(LEDGER10, "review items 8, 9 and 10", null, [4, 6])), ["4", "6"]);
+  const empty = reviewLedgerBlock(LEDGER10, "review items 8, 9 and 10", null, allowedItems([4, 6], true));
+  assert.match(empty, /^\[pi-foreman ledger items\] No ledger item is up for a verdict in this review\./);
+  assert.deepEqual(ids(empty), ["8", "9", "10"]);
+  assert.deepEqual(ids(reviewLedgerBlock(LEDGER10, "review items 8, 9 and 10", null, [4, 6])), ["4", "6", "8", "9", "10"]);
+  assert.deepEqual(ids(reviewLedgerBlock(LEDGER10, "review items 8, 9 and 10")), ["8", "9", "10"]);
+});
+
+test("item 1: no items field, 15 open items with notes: every verdict item (13-15 too) and every note is in the block", async () => {
+  const { reviewLedgerBlock } = await import("../ledgerblock.ts");
+  const L = `# Ledger: x\nTier: standard\n\n${Array.from({ length: 15 }, (_, i) => `- [ ] ${i + 1}. thing ${i + 1}\n  > note ${i + 1}`).join("\n")}\n`;
+  const b = reviewLedgerBlock(L, "review the diff", null, Array.from({ length: 15 }, (_, i) => i + 1));
+  for (let i = 1; i <= 15; i++) {
+    assert.ok(b.includes(`- [ ] ${i}. thing ${i}`), `item ${i}`);
+    assert.ok(b.includes(`> note ${i}`), `note ${i}`);
+  }
+  assert.ok(!/not shown/.test(b), b);
+});
+
+test("item 1: a verdict item's note shows under it, a context item keeps its note", async () => {
+  const { reviewLedgerBlock } = await import("../ledgerblock.ts");
+  const L = "# Ledger: x\n\n- [ ] 1. a\n  > note a\n- [ ] 2. b\n  > note b\n";
+  const b = reviewLedgerBlock(L, "review the diff", null, [1]);
+  assert.match(b, /- \[ \] 1\. a\n> note a\n/);
+  assert.match(b, /Scope context[^\n]*\n[\s\S]*- \[ \] 2\. b\n {2}> note b/);
+  assert.ok(b.split("note a").length === 2, b);
 });

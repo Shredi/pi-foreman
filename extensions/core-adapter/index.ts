@@ -66,7 +66,7 @@ import { BUNDLED_PACKAGE_ROOTS, collectOrientation } from "./orient.ts";
 import type { PiRoots } from "./orient.ts";
 import { applyRootsBlock } from "./childbrief.ts";
 import { ExplorerBrief } from "./builderbrief.ts";
-import { ChildReads, childReadLimits, launchReadAllowance } from "./childreads.ts";
+import { ChildReads, childReadLimits, launchReadAllowance, roleReadMax } from "./childreads.ts";
 import { bgWaitLocations, coordinationCall, launchLocations, inRecorded, noticeLocations, isReadCall, ReadBudget, topLevelId, READ_CLASS, readLimits, recordFiles } from "./budget.ts";
 import { roleToolDenied } from "./roledeny.ts";
 import { McpChild, configuredServers, searchableOf } from "./mcpchild.ts";
@@ -80,7 +80,7 @@ import type { McpChildOpts } from "./mcpchild.ts";
 import { mcpHintLine, namedCeilingServers, PER_ENTRY_BINDINGS, planMcpLaunch, unknownServerLine, unknownServers, wholeOnlyServers, wholeServerLine, workflowBindingBlock } from "./mcplaunch.ts";
 import { allowedMcpNamed, directMaxTools, directProviders, namedEntries, roleMcpEntries } from "./mcpscope.ts";
 import { availableSkillNames, childSkillRefs, roleSkillNames } from "./skilldirs.ts";
-import { launchSkillKeys, roleSkillsDropped, skillAdviceLine, skillDropLine, unloadableSkillsNamed } from "./skillhint.ts";
+import { launchSkillKeys, launchSkillValue, roleSkillsDropped, skillAdviceLine, skillDropLine, unloadableSkillsNamed } from "./skillhint.ts";
 import { compareRunEnd, launchRunCwds, noticeText, readonlyRoles, spawnGit, takeStartEntry, traceLines } from "./readonlystate.ts";
 import type { GitRunner, StartEntry } from "./readonlystate.ts";
 import { RUN_END_EVENTS, SUPERVISOR_TOOL, SupervisorWindow, roleToolsFrom } from "./supervisor.ts";
@@ -1688,7 +1688,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     }
   }
 
-  /** The gates the finish readers see (D189b): an entry whose checkout no longer exists is left out (`goneDropped`); `ctx` gives each dropped checkout one visible line. */
+  /** The gates the finish readers see (D189b): an entry whose checkout no longer exists is left out unless its PASS stands (`goneDropped`); `ctx` gives each dropped checkout one visible line. */
   function liveGates(s: Session, ctx?: ExtensionContext): ReviewGates {
     const { gates, dropped } = goneDropped(s.reviewGates, fs.existsSync);
     for (const d of dropped) {
@@ -3738,7 +3738,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     if (!s || !s.isChild) return undefined;
     const role = s.usage.line.role;
     const found = childReadLimits(s.config.config, role, launchBinding?.reads);
-    const limits = found ? { ...found, role } : null;
+    const limits = found ? { ...found, role, max: roleReadMax(s.config.config, role) } : null;
     const d = s.childReads.check(toolName, callId, input, limits);
     if (d.kind === "warn") {
       s.readNotices.set(topLevelId(callId), d.text); // a read nested in a codemode script: the notice goes on the outer result, never into the file text the script gets
@@ -5258,14 +5258,15 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           const available = await availableSkillNames(s.cwd);
           for (const e of mcpPlan.entries) {
             const roleSkills = roleSkillNames(get(s.config.config, "roles"), e.role);
-            const launchKey = launchSkillKeys(e.entry);
+            const resolved = { skill: launchSkillValue(e.entry, input) }; // D360: the key from the entry, the call's top level or its options
+            const launchKey = launchSkillKeys(resolved);
             const named = unloadableSkillsNamed(subagentTaskText(e.entry), available, roleSkills, launchKey);
             if (named.length > 0) {
               s.trace?.emit({ event: "skill_launch_hint", role: e.role, reason: named.join(",") });
               mcpNotes.push(skillAdviceLine(e.role, named, roleSkills, launchKey));
             }
             // a launch key replaces the role's list: a role skill the key leaves out is named, so the owner can add it back
-            const dropped = roleSkillsDropped(e.entry, roleSkills);
+            const dropped = roleSkillsDropped(resolved, roleSkills);
             if (dropped.length > 0) {
               s.trace?.emit({ event: "skill_drop_hint", role: e.role, reason: dropped.join(",") });
               mcpNotes.push(skillDropLine(e.role, dropped));
@@ -6050,7 +6051,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           const findings = s.mem.findings(root);
           reReviews.set(e, { sha: s.mem.failHead(root), ...(findings ? { findings } : {}) });
         }
-        for (const r of applyLedgerItems(input, lg, new Set(climbs.filter((c) => c.handoff).map((c) => c.entry)), lf, criticOf(get(s.config.config, "review.critic")), (e) => reReviews.get(e) ?? null, pickLedger, occasions, (e) => (givenItems.has(e) || (reReviews.has(e) && occasions.get(e) === "item") ? allowedItems(verdictItems.get(e), hsLaunch !== null) : []), (e) => givenItems.get(e) ?? [])) s.trace?.emit(r);
+        for (const r of applyLedgerItems(input, lg, new Set(climbs.filter((c) => c.handoff).map((c) => c.entry)), lf, criticOf(get(s.config.config, "review.critic")), (e) => reReviews.get(e) ?? null, pickLedger, occasions, (e) => allowedItems(verdictItems.get(e), hsLaunch !== null), (e) => givenItems.get(e) ?? [])) s.trace?.emit(r);
         // The re-review line tells a reviewer to check the revision diff; numbered items of its `items` beyond the failed set get one sentence: check them against the whole change.
         for (const [e, ids] of givenItems) {
           const re = reReviews.get(e);
@@ -7640,7 +7641,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     // A clean checkout whose HEAD is inside the recorded PASS head of another checkout that stands was reviewed there (a builder worktree merged into the reviewed round branch): left out too.
     if (gateMode === "pass" && missing.includes("reviewer")) {
       const scratch = editModeOfSession(s).scratchDir;
-      const coverers = Object.entries(gates).filter(([k, e]) => k !== SESSION_WIDE && stands(e) && s.passMarks[k]?.head).map(([k]) => [k, s.passMarks[k].head as string] as const);
+      const coverers = Object.entries(gates).filter(([k, e]) => k !== SESSION_WIDE && stands(e) && s.passMarks[k]?.head && fs.existsSync(k)) // a removed checkout is no coverer (D361)
+        .map(([k]) => [k, s.passMarks[k].head as string] as const);
       const candidates = Object.entries(gates).filter(([k, e]) => k !== SESSION_WIDE && !stands(e) && e.last !== "fail" && !e.failed).map(([k]) => k);
       const facts = new Map(await Promise.all(candidates.map(async (k) => {
         const others = coverers.filter(([k2]) => k2 !== k);
