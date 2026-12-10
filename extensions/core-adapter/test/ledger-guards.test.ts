@@ -381,8 +381,23 @@ describe("the io clock and the passwd home", () => {
   });
 });
 
+describe("guardfs openAppendPlus on a directory", () => {
+  test("throws on every OS (Python's open(dir, 'a+') raises; Node on Windows would open it)", async () => {
+    const { createFileRoot } = await import("./_parity.ts");
+    const g = await import("../guardfs.ts");
+    const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "pf-gfs-dir-")));
+    try {
+      const root = createFileRoot(dir, { cwd: dir });
+      fs.mkdirSync(path.join(dir, "d"));
+      assert.throws(() => g.openAppendPlus(root, path.join(dir, "d")));
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("guardfs realpath with an embedded NUL", () => {
-  test("throws on every platform (Python raises ValueError; on Windows too)", async () => {
+  test("throws on every platform (POSIX realpath raises ValueError; on Windows the ValueError comes later from os.listdir, same fail-open outcome)", async () => {
     const { createFileRoot } = await import("./_parity.ts");
     const g = await import("../guardfs.ts");
     const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "pf-gfs-nul-")));

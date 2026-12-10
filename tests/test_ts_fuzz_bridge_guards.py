@@ -95,7 +95,8 @@ def _whole(name, payload, text):
                 mod.main()
         except SystemExit as e:
             rc = e.code or 0
-        return {"rc": rc, "out": out.getvalue().replace(base, "<d>"), "err": err.getvalue().replace(base, "<d>")}
+        # the real script writes in text mode: "\n" becomes os.linesep on the wire (CRLF on Windows), as the TS port's wire() does; the StringIO keeps "\n"
+        return {"rc": rc, "out": out.getvalue().replace(base, "<d>").replace("\n", os.linesep), "err": err.getvalue().replace(base, "<d>").replace("\n", os.linesep)}
     finally:
         os.chdir(saved[0])
         os.environ.clear()

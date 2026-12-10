@@ -106,7 +106,13 @@ export function isFile(root: FileRoot, p: string): boolean {
 
 /** `open(p, "a+")` then close: creates a missing file; throws where Python raises OSError (read-only file, directory, missing parent, outside the root). */
 export function openAppendPlus(root: FileRoot, p: string): void {
-  fs.closeSync(fs.openSync(actual(root, p), "a+"));
+  const fd = fs.openSync(actual(root, p), "a+");
+  try {
+    // Node on Windows opens a directory without error; Python's open() raises PermissionError there (POSIX raises EISDIR in openSync itself)
+    if (fs.fstatSync(fd).isDirectory()) throw Object.assign(new Error("EISDIR: illegal operation on a directory, open"), { code: "EISDIR" });
+  } finally {
+    fs.closeSync(fd);
+  }
 }
 
 /** `open(p, "a")` + `write(bytes)`: a real append (O_APPEND), so two writers at once do not lose a line. Throws where Python raises OSError. */
@@ -152,7 +158,7 @@ export function passwdHome(): string | null {
 export function realpath(root: FileRoot, p: string): string {
   const abs = root.resolve(p);
   if (path.sep !== "/") {
-    // Python's ntpath.realpath raises ValueError for an embedded NUL (the CI parity run on Windows shows the guard then passes); the POSIX walk below raises the same
+    // Python 3.13 ntpath.realpath does not raise on an embedded NUL (it returns the normpath); the ValueError comes later from os.listdir in active_ledger_in, which `except OSError` does not catch, so the guard fails open. Throwing here gives the same outcome; the POSIX walk below raises too
     if (p.includes("\0")) throw new Error("ValueError: embedded null byte");
     return realpathOfExisting(abs);
   }
