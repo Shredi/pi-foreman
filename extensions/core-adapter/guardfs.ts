@@ -10,21 +10,16 @@ import type { FileRoot } from "./paritykit.ts";
 const insideRoot = (base: string, p: string): boolean => p === base || p.startsWith(base.endsWith("/") ? base : `${base}/`);
 
 /**
- * The path as the kernel must see it: the sandbox check of the joined path first, then the text kept as written (no lexical `..` folding), so `a/missing/../b` fails when
- * `a/missing` does not exist and a link resolves before the `..` after it, as in Python. A path whose real resolution leaves the root is refused like `root.resolve` does.
- * Windows keeps the kit's resolved path.
+ * The path as the kernel must see it: the sandbox check first (the real resolution must stay inside the root, like `root.resolve`), then the RAW text as written, so the
+ * kernel decides as in Python: `a/missing/../b` fails, a link target with `..`, a trailing `/` or a chain of more than 40 links fails with ENOENT, ENOTDIR or ELOOP.
+ * Known gap: check and open are two steps (a link swapped between them is followed); step 05's kit closes it. Windows keeps the kit's resolved path.
  */
-function actual(root: FileRoot, p: string, keepRaw = false): string {
+function actual(root: FileRoot, p: string): string {
   const lexical = root.resolve(p);
   if (path.sep !== "/") return lexical;
   const raw = path.isAbsolute(p) ? p : `${root.resolve(".")}/${p}`;
-  const resolved = posixRealpath(raw);
-  if (!insideRoot(root.root, resolved)) throw new Error(`file access outside the sandbox: ${p}`);
-  // The call gets the path that passed the check (links resolved), so a link swapped afterwards is not followed. A path with a `..` part keeps the raw text: the realpath folds
-  // `..` after a missing part, the kernel (and Python) fails there, and makedirs must create the part before the `..`. A trailing `/` or `.` part keeps the raw text too: the
-  // realpath drops it, the kernel (and Python) rejects `file/` and `file/.` with ENOTDIR.
-  const parts = raw.split("/").slice(1);
-  return keepRaw || parts.some((x) => x === ".." || x === "." || x === "") ? raw : resolved;
+  if (!insideRoot(root.root, posixRealpath(raw))) throw new Error(`file access outside the sandbox: ${p}`);
+  return raw;
 }
 
 /** `os.path.getmtime` in seconds, as CPython computes the float (whole seconds plus nanoseconds times 1e-9); null where Python raises OSError (or the path is outside the root). */
@@ -77,7 +72,7 @@ export function appendBytes(root: FileRoot, p: string, bytes: Uint8Array): void 
 
 /** `os.makedirs(p, exist_ok=True)`: the path as written, so `a/b/../c` creates `a/b` and `a/c`; throws where Python raises OSError (a part is a file, outside the root). */
 export function makedirs(root: FileRoot, p: string): void {
-  fs.mkdirSync(actual(root, p, true), { recursive: true });
+  fs.mkdirSync(actual(root, p), { recursive: true });
 }
 
 /** `os.path.exists` (follows links); false for a missing path and for one outside the root. */

@@ -21,6 +21,8 @@ const big = (n: number): string => "x".repeat(n);
 const agent = (prompt: string, extra: Record<string, unknown> = {}): Record<string, unknown> => ({ tool_name: "Agent", tool_input: { prompt }, session_id: "s1", ...extra });
 const c = (name: string, stdin: unknown, more: Partial<GuardCase> = {}): GuardCase => ({ name, stdin, ...more, files: { ...(more.noGit ? {} : GIT), ...more.files } });
 
+const LINK_CHAIN: Record<string, string> = Object.fromEntries(Array.from({ length: 45 }, (_, i) => [`.workflow/LEDGER-c${i}.md`, i === 44 ? "LEDGER-real.md" : `LEDGER-c${i + 1}.md`]));
+
 const CASES: GuardCase[] = [
   // threshold
   c("1499 chars passes", agent(big(1499))),
@@ -144,6 +146,15 @@ const CASES: GuardCase[] = [
   c("payload cwd dotdot through a link", agent(big(1501), { cwd: "lnk/.." , session_id: "" }), { files: { "sub/.workflow/LEDGER-x.md": OPEN, "sub/deep/f": "" }, links: { lnk: "sub/deep" } }),
   c("payload cwd dotdot through a missing dir", agent(big(1501), { cwd: "missing/..", session_id: "" }), { files: { [LEDGER]: OPEN } }),
   c("payload cwd through a link", agent(big(1501), { cwd: "lnk", session_id: "" }), { files: { "sub/.workflow/LEDGER-x.md": OPEN }, links: { lnk: "sub" } }),
+  // a link whose target the kernel refuses (`..` after a missing part, a trailing `/` or `/.` on a file, more than 40 links): not a file, the same as in Python
+  ...[["missing dotdot", "missing/../LEDGER-real.md"], ["trailing slash", "LEDGER-real.md/"], ["trailing dot", "LEDGER-real.md/."], ["dotdot after a file", "LEDGER-real.md/../LEDGER-real.md"]].flatMap(([n, t]) => [
+    c(`bound ledger is a link: ${n}`, agent(big(1501)), { files: { ".workflow/LEDGER-real.md": OPEN, [MARKER("s1")]: `{"ledger": "${LEDGER}"}` }, links: { [LEDGER]: t } }),
+    c(`legacy ledger is a link: ${n}`, agent(big(1501)), { files: { ".workflow/real.txt": OPEN }, links: { [LEDGER]: t.replace("LEDGER-real.md", "real.txt") } }),
+  ]),
+  c("bound ledger: chain of 45 links", agent(big(1501)), { files: { ".workflow/LEDGER-real.md": OPEN, [MARKER("s1")]: '{"ledger": ".workflow/LEDGER-c0.md"}' }, links: LINK_CHAIN }),
+  c("bound ledger: chain of 20 links (control)", agent(big(1501)), { files: { ".workflow/LEDGER-real.md": OPEN, [MARKER("s1")]: '{"ledger": ".workflow/LEDGER-c25.md"}' }, links: LINK_CHAIN }),
+  c("marker is a link: missing dotdot", agent(big(1501)), { files: { [LEDGER]: OPEN, "../tmp/real-marker.json": `{"ledger": "${LEDGER}"}` }, links: { [MARKER("s1")]: "missing/../real-marker.json" } }),
+  c("task sidecar is a link: missing dotdot", { tool_name: "TaskCreate", session_id: "s1" }, { env: { LEDGER_GUARD_TASKS: "1" }, links: { "../tmp/fable-orch-tasks-s1.json": "missing/../real-tasks.json" } }),
   // expanduser without HOME asks the passwd entry (metrics off: the passwd home is the real one)
   c("HOME unset", agent(big(1501)), { unsetHome: true, env: { FABLE_ORCH_METRICS: "0" }, files: { [LEDGER]: OPEN } }),
   c("HOME unset, no git, discovery climbs", agent(big(1501), { session_id: "" }), { unsetHome: true, noGit: true, env: { FABLE_ORCH_METRICS: "0" } }),

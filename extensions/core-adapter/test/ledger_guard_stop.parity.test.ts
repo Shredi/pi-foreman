@@ -23,6 +23,8 @@ const stop = (extra: Record<string, unknown> = {}): Record<string, unknown> => (
 const c = (name: string, stdin: unknown, more: Partial<GuardCase> = {}): GuardCase => ({ name, stdin, ...more, env: { ...PI_ENV, ...more.env }, files: { ...(more.noGit ? {} : GIT), ...more.files } });
 const many = (n: number): string => Array.from({ length: n }, (_, i) => `- [ ] ${i + 1}. item ${i + 1}`).join("\n") + "\n";
 
+const LINK_CHAIN: Record<string, string> = Object.fromEntries(Array.from({ length: 45 }, (_, i) => [`.workflow/LEDGER-c${i}.md`, i === 44 ? "LEDGER-real.md" : `LEDGER-c${i + 1}.md`]));
+
 const CASES: GuardCase[] = [
   // payload shape
   c("malformed json", "{nope"),
@@ -153,6 +155,14 @@ const CASES: GuardCase[] = [
   c("payload cwd dotdot through a link", stop({ cwd: "lnk/.." }), { files: { "sub/.workflow/LEDGER-x.md": OPEN, "sub/deep/f": "" }, links: { lnk: "sub/deep" } }),
   c("payload cwd dotdot through a missing dir", stop({ cwd: "missing/.." }), { files: { [LEDGER]: OPEN } }),
   c("payload cwd through a link", stop({ cwd: "lnk" }), { files: { "sub/.workflow/LEDGER-x.md": OPEN }, links: { lnk: "sub" } }),
+  // a link whose target the kernel refuses (`..` after a missing part, a trailing `/` or `/.` on a file, more than 40 links): not a file, the same as in Python
+  ...[["missing dotdot", "missing/../LEDGER-real.md"], ["trailing slash", "LEDGER-real.md/"], ["trailing dot", "LEDGER-real.md/."], ["dotdot after a file", "LEDGER-real.md/../LEDGER-real.md"]].flatMap(([n, t]) => [
+    c(`bound ledger is a link: ${n}`, stop(), { files: { ".workflow/LEDGER-real.md": OPEN, [MARKER("s1")]: `{"ledger": "${LEDGER}"}` }, links: { [LEDGER]: t } }),
+    c(`legacy ledger is a link: ${n}`, stop(), { files: { ".workflow/real.txt": OPEN }, links: { [LEDGER]: t.replace("LEDGER-real.md", "real.txt") } }),
+  ]),
+  c("bound ledger: chain of 45 links", stop(), { files: { ".workflow/LEDGER-real.md": OPEN, [MARKER("s1")]: '{"ledger": ".workflow/LEDGER-c0.md"}' }, links: LINK_CHAIN }),
+  c("bound ledger: chain of 20 links (control)", stop(), { files: { ".workflow/LEDGER-real.md": OPEN, [MARKER("s1")]: '{"ledger": ".workflow/LEDGER-c25.md"}' }, links: LINK_CHAIN }),
+  c("marker is a link: missing dotdot", stop(), { files: { [LEDGER]: OPEN, "../tmp/real-marker.json": `{"ledger": "${LEDGER}"}` }, links: { [MARKER("s1")]: "missing/../real-marker.json" } }),
   // expanduser without HOME asks the passwd entry (metrics off: the passwd home is the real one)
   c("HOME unset", stop(), { unsetHome: true, env: { FABLE_ORCH_METRICS: "0" }, files: { [LEDGER]: OPEN } }),
   c("HOME unset, no git, discovery climbs", stop(), { unsetHome: true, noGit: true, env: { FABLE_ORCH_METRICS: "0" }, files: { [LEDGER]: OPEN } }),
