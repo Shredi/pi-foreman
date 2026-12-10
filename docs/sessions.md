@@ -628,6 +628,18 @@ with `ui.symbols`) while the prompt cache has expired, and a downshift glyph (`â
 model ([ladder](ladder.md#idle-rung-foreman-downshift)). The glyphs live in `config/symbols.json` (`keepalive`, `cold`,
 `downshift`); the Herdr sidebar leaves all three out.
 
+## Calm view
+
+An optional view for reading the conversation instead of the harness. `/foreman calm on|off|status` switches it live in the open window; `pi --calm` starts a session with it on. The choice is kept per session in a custom entry (`pi-foreman-calm-view`; the last valid one of the branch wins, also after a reload or a resume), so a new session starts in the normal view unless it got `--calm`. Sessions that pi-foreman opens for you start in the normal view; switch them on in their own window. There is no config key.
+
+In calm view these draw one dim line each: the wait notes, the wake notices of timers, files, processes and child sessions, and the rows of `write` and `edit` (`Â· edit <path>`). Ctrl+O shows the full text again, and a click on a tool row expands it as today; a pi-foreman notice expands with Ctrl+O only. Only a fixed list of message kinds folds; any other kind keeps its normal look. The normal view is unchanged byte for byte, thinking stays visible, and the model sees the same text in both views (the module draws only: it adds no context, prompt or tool hook).
+
+Never fold: questions and permission asks (`ask_user_question`, `contact_supervisor`, `foreman_checkpoint`, `foreman_script`, the plan-mode questions), a tool row with an error, refusals and blocked notices, pull request notices (they can report a failed check), wake notices of a check run (CI), a session open, an owner script, host pressure, lost waits and unreadable timer files, shared plans and the steward's, review and ceremony notices. `extensions/core-adapter/calmview-core.ts` holds both lists and a test scans every displayed message type of the extension, so a new type must be put on one list.
+
+Messages from other sessions and the rows of the `intercom` tool are drawn by pi-intercom. The module sends it the switch on the extension event bus (`intercom:calm-view`, `{on}`); a pi-intercom that does not listen draws them as before. Subagent rows stay as they are (Pi has no compact form for them).
+
+Gaps: each item is its own row, and Pi puts a blank line before each message, so a group row such as "3 harness events" needs a change in Pi. In the normal (not full-screen) terminal, lines already scrolled into the terminal history cannot change; `/reload` redraws everything. Switching redraws all rows, so a row opened by click closes again. A folded tool row keeps Pi's shell around it.
+
 ## Knowledge sources
 
 The bundled skills and design notes digest a few outside pages: skill-authoring guidance, per-model prompting guides and an article on folding subagents. `config/knowledge.json` lists them, one entry per source: `id`, `url`, `target` (the repo file that digests it), `sha256` (of the normalised page text, or of the raw bytes for a PDF), `checkedOn` (the day the digest was last read against it) and, for index pages, `discover: {pattern, label}`. The digests are written in our own words; the full text is never committed.

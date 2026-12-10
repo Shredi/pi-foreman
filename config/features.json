@@ -747,6 +747,18 @@
       "enable": ""
     },
     {
+      "id": "calm-view",
+      "area": "sessions",
+      "title": "Calm view",
+      "purpose": "Opt-in display mode. `/foreman calm on` (or `pi --calm`) draws pi-foreman's wait notes, timer, file, process and child wake notices and file writes and edits as one dim line each; Ctrl+O shows the full text. Questions, refusals, errors, failed checks and pull request notices never shrink. Drawing only: the model reads the same text in both views.",
+      "doc": "docs/sessions.md#calm-view",
+      "keys": [],
+      "commands": ["/foreman calm"],
+      "switch": null,
+      "state": "opt-in",
+      "enable": ""
+    },
+    {
       "id": "trace",
       "area": "ops",
       "toggle": {"on": {"trace.enabled": null}, "off": {"trace.enabled": false}},
