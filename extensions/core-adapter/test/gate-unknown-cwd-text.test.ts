@@ -20,6 +20,8 @@ const run = (command: string): V =>
     roots: () => ({ worktree: wt, scratch: [scr], tmp: [], scratchBase: path.join(base, "tmp", "pi-foreman-scratch"), owned: [], install: [], roundFlow: [], handoffs: [], child: true, role: "builder", tmpAccess: false }),
   }).result as V;
 
+// a win32 path has backslashes, which the shell parser reads as escapes: the commands spell the scratch dir with `/` there (as gate-child-scratch-missing.test.ts does)
+const slash = (p: string): string => (process.platform === "win32" ? p.replace(/\\/g, "/") : p);
 const PRE = "FOREMAN_SCRATCH=$FOREMAN_SCRATCH node -e 1; cd $FOREMAN_SCRATCH; ";
 const refusedText = (v: V): string => /Refused: (.*?)\. Sanctioned targets/s.exec(v?.reason ?? "")?.[1] ?? "";
 
@@ -38,14 +40,15 @@ for (const [line, word] of [[PRE + "mkdir out", "out"], [PRE + "tar -xf x.tar", 
 }
 
 test("a known absolute cd into scratch keeps its allow", () => {
-  const v = run(`cd ${scr} && mkdir out`);
+  const v = run(`cd ${slash(scr)} && mkdir out`);
   assert.ok(!v?.block, JSON.stringify(v));
 });
 
 test("an absolute outside target keeps the old text", () => {
   const v = run("touch /etc/x");
   assert.equal(v?.rule, "child-write-outside");
-  assert.match(v?.reason ?? "", /Refused: \/etc\/x, which is outside every write root/);
+  // the gate names the target as path.resolve spells it (on win32 with the current drive: C:\etc\x)
+  assert.ok((v?.reason ?? "").includes(`Refused: ${path.resolve("/etc/x")}, which is outside every write root`), v?.reason);
 });
 
 test("a relative write after an unreadable cd word (cd \"$X\" && touch f) says the folder is unknown and names f, not the worktree", () => {
