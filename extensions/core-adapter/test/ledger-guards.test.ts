@@ -8,6 +8,7 @@ import * as path from "node:path";
 import { describe, test } from "node:test";
 import { main as spawnMain, runSpawnGuard } from "../ledger-guard-spawn.ts";
 import { main as stopMain } from "../ledger-guard-stop.ts";
+import { Guard } from "../guardcommon.ts";
 import { checkPortFile, createFileRoot, guardedIo, throwingFetch, throwingSpawner } from "./_parity.ts";
 import { mkTestTmp, rmTestTmp } from "./_tmpbase.ts";
 
@@ -198,5 +199,32 @@ describe("guardfs append helpers", () => {
     } finally {
       fsm.rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("the io clock and the passwd home", () => {
+  test("the stop guard touches the session files with the io clock, not the system clock", async () => {
+    const s = sandbox();
+    try {
+      const tmp = path.join(s.dir, "tmp");
+      fs.mkdirSync(tmp);
+      const file = path.join(tmp, "fable-orch-reads-s1.json");
+      fs.writeFileSync(file, "{}");
+      const fixed = 1_000_000_000_000; // 2001-09-09, in ms
+      const r = await stopMain([], guardedIo(s.dir, { stdin: STOP, env: { TMPDIR: tmp, FABLE_ORCH_METRICS: "0" }, now: () => fixed }));
+      assert.equal(r.exit, 0, r.stderr);
+      assert.ok(Math.abs(fs.statSync(file).mtimeMs - fixed) < 2000, `file mtime ${fs.statSync(file).mtimeMs}`);
+    } finally {
+      s.done();
+    }
+  });
+
+  test("expanduser without HOME gives the passwd home, with HOME the variable (POSIX)", { skip: process.platform === "win32" }, () => {
+    const mk = (env: Record<string, string>): Guard => new Guard({ fs: createFileRoot(os.tmpdir()), env, cwd: os.tmpdir(), now: () => 0 });
+    assert.equal(mk({ HOME: "/h/" }).expanduser("~/x"), "/h/x");
+    const pw = os.userInfo().homedir.replace(/\/+$/, "");
+    assert.equal(mk({}).expanduser("~/x"), `${pw}/x`);
+    assert.equal(mk({}).expanduser("~"), pw || "/");
+    assert.equal(mk({}).expanduser("~other/x"), "~other/x");
   });
 });

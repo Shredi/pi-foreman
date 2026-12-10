@@ -52,7 +52,7 @@ function touchSessionFiles(g: Guard, sessionId: PyVal | undefined): void {
     const file = g.tmpJson(prefix, sessionId);
     if (file !== null && isFile(g.fs, file)) {
       try {
-        utime(g.fs, file);
+        utime(g.fs, file, g.nowSec());
       } catch {
         // OSError: skipped
       }

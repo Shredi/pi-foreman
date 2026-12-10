@@ -4,7 +4,7 @@
 // root, env, cwd, clock, stdin); the file metadata the kit lacks comes from guardfs.ts (sandbox-checked). Temporary migration code (removed with the Python scripts).
 import * as path from "node:path";
 import type { FileRoot } from "./paritykit.ts";
-import { appendBytes, exists, isFile, mtime, readable, realpath } from "./guardfs.ts";
+import { appendBytes, exists, isFile, mtime, passwdHome, readable, readBytes, realpath } from "./guardfs.ts";
 import { probeDir } from "./ledgercore.ts";
 import { gettempdir, isLiveLedgerName, sessionMarkerPath } from "./ledgerrules.ts";
 import { dict, isDict, pyDumps, pyJsonModel, pyStr, pyTruthy, type PyDict, type PyVal } from "./pyjson.ts";
@@ -86,14 +86,15 @@ export class Guard {
     return b.startsWith("/") || a === "" ? b : a.endsWith("/") ? a + b : `${a}/${b}`;
   }
 
-  /** `os.path.expanduser` for `~` and `~/x`: HOME (USERPROFILE on Windows); `~user` and a missing HOME keep the text (no passwd lookup in a port). */
+  /** `os.path.expanduser` for `~` and `~/x`: HOME (USERPROFILE on Windows); a missing HOME asks the passwd entry (POSIX); `~user` keeps the text. */
   expanduser(p: string): string {
     if (!p.startsWith("~")) return p;
     const sep = this.platform === "win32" ? /[\\/]/ : /\//;
     const m = sep.exec(p.slice(1));
     const i = m ? m.index + 1 : p.length;
     if (i !== 1) return p;
-    const home = this.platform === "win32" ? (this.env("USERPROFILE") ?? undefined) : this.env("HOME");
+    let home = this.platform === "win32" ? (this.env("USERPROFILE") ?? undefined) : this.env("HOME");
+    if (home === undefined && this.platform !== "win32") home = passwdHome() ?? undefined;
     if (home === undefined) return p;
     const userhome = this.platform === "win32" ? home.replace(/[\\/]+$/, "") : home.replace(/\/+$/, "");
     return userhome + p.slice(i) || (this.platform === "win32" ? "\\" : "/");
@@ -101,7 +102,7 @@ export class Guard {
 
   /** A text file as Python's `open(p, encoding="utf-8", errors=...)` reads it: universal newlines; `strict` throws on a bad byte, `replace` keeps U+FFFD. */
   readText(p: string, errors: "strict" | "replace"): string {
-    const buf = this.fs.readFile(p);
+    const buf = readBytes(this.fs, p);
     const text = errors === "strict" ? decodeUtf8Strict(buf) : buf.toString("utf8");
     return text.replace(/\r\n?/g, "\n");
   }

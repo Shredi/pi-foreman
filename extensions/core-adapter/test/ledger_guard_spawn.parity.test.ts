@@ -124,6 +124,27 @@ const CASES: GuardCase[] = [
   c("metrics appends to an existing file", agent(big(1501)), { files: { "../home/.claude/fable-orch/metrics.jsonl": '{"old":1}\n' } }),
   c("metrics session truncated to 8", agent(big(1501), { session_id: "abcdefghijkl" })),
   c("metrics non-ascii session", agent(big(1501), { session_id: "ünï😀cödé-xyz" })),
+  // CPython float() strips only the Unicode White_Space set: U+001C-U+001F are not stripped (a started text with one falls back to the marker mtime)
+  ...["\u001c7", "\u001f7 ", "7\u001f", "7\u001c", " \u001d7", "\u001e4102444800", "4102444800\u001d", "\u001f4102444800\u001f", "\u00a07", "7\u2003", "\u00857\u3000", " 7 "].map((st) =>
+    c(`started ${JSON.stringify(st)}`, agent(big(1501)), { files: { [LEDGER]: CLOSED, [MARKER("s1")]: `{"ledger": "${LEDGER}", "started": ${JSON.stringify(st)}}` }, ago: { [LEDGER]: 100 } }),
+  ),
+  c("started with U+001F, stale ledger denied by the mtime fallback", agent(big(1501)), { files: { [LEDGER]: CLOSED, [MARKER("s1")]: `{"ledger": "${LEDGER}", "started": "\u001f7 "}` }, ago: { [LEDGER]: 100, [MARKER("s1")]: 10 } }),
+  // NUL in the payload cwd: os.path.realpath raises ValueError, the hook fails open (no metrics line either)
+  c("cwd NUL, legacy discovery, open ledger in the parent", agent(big(1501), { cwd: "sub\u0000x" }), { files: { [LEDGER]: OPEN, "sub/f": "" } }),
+  c("cwd NUL, no session id", { tool_name: "Agent", tool_input: { prompt: big(1501) }, cwd: "sub/\u0000" }, { files: { [LEDGER]: OPEN, "sub/f": "" } }),
+  c("cwd NUL deeper", agent(big(1501), { cwd: "sub/a\u0000x/b" }), { files: { [LEDGER]: OPEN, "sub/f": "" } }),
+  c("cwd NUL, no ledger in reach", agent(big(1501), { cwd: "sub\u0000x" }), { files: { "sub/f": "" } }),
+  c("cwd NUL, session id empty (discovery)", agent(big(1501), { cwd: "x\u0000", session_id: "" }), { files: { [LEDGER]: OPEN } }),
+  // `..` in a path: the kernel resolves the part before it first (a missing part fails, a link is followed)
+  c("marker ledger dotdot through an existing dir", agent(big(1501)), { files: { [LEDGER]: OPEN, "sub/f": "", [MARKER("s1")]: `{"ledger": "sub/../${LEDGER}"}` } }),
+  c("marker ledger dotdot through a missing dir", agent(big(1501)), { files: { [LEDGER]: OPEN, [MARKER("s1")]: `{"ledger": "missing/../${LEDGER}", "o": 1}` } }),
+  c("marker ledger dotdot through a link", agent(big(1501)), { files: { "sub/.workflow/LEDGER-x.md": OPEN, "sub/deep/f": "", [MARKER("s1")]: '{"ledger": "lnk/../.workflow/LEDGER-x.md"}' }, links: { lnk: "sub/deep" } }),
+  c("payload cwd dotdot through a link", agent(big(1501), { cwd: "lnk/.." , session_id: "" }), { files: { "sub/.workflow/LEDGER-x.md": OPEN, "sub/deep/f": "" }, links: { lnk: "sub/deep" } }),
+  c("payload cwd dotdot through a missing dir", agent(big(1501), { cwd: "missing/..", session_id: "" }), { files: { [LEDGER]: OPEN } }),
+  c("payload cwd through a link", agent(big(1501), { cwd: "lnk", session_id: "" }), { files: { "sub/.workflow/LEDGER-x.md": OPEN }, links: { lnk: "sub" } }),
+  // expanduser without HOME asks the passwd entry (metrics off: the passwd home is the real one)
+  c("HOME unset", agent(big(1501)), { unsetHome: true, env: { FABLE_ORCH_METRICS: "0" }, files: { [LEDGER]: OPEN } }),
+  c("HOME unset, no git, discovery climbs", agent(big(1501), { session_id: "" }), { unsetHome: true, noGit: true, env: { FABLE_ORCH_METRICS: "0" } }),
   // TaskCreate
   c("TaskCreate 1st", { tool_name: "TaskCreate", session_id: "s1" }),
   c("TaskCreate 2nd", { tool_name: "TaskCreate", session_id: "s1" }, { files: { "../tmp/fable-orch-tasks-s1.json": '{"count": 1, "denied": false}' } }),

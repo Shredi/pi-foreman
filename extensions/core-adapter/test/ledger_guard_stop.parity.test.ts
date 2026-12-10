@@ -134,6 +134,26 @@ const CASES: GuardCase[] = [
   c("metrics appends to an existing file", stop(), { files: { [LEDGER]: OPEN, "../home/.claude/fable-orch/metrics.jsonl": '{"old":1}\n' } }),
   c("metrics dir is a file", stop(), { env: { FABLE_ORCH_METRICS_DIR: "m" }, files: { m: "x", [LEDGER]: OPEN } }),
   c("metrics session truncated", stop({ session_id: "abcdefghijkl" }), { files: { [LEDGER]: OPEN } }),
+  // started text with U+001C-U+001F in the marker (the stop gate does not read it: pinned as unchanged decisions)
+  ...["\u001c7", "7\u001f", "\u001f4102444800\u001f", "\u00a07"].map((st) =>
+    c(`marker started ${JSON.stringify(st)}`, stop(), { files: { [LEDGER]: OPEN, [MARKER("s1")]: `{"ledger": "${LEDGER}", "started": ${JSON.stringify(st)}}` } }),
+  ),
+  // NUL in the payload cwd: os.path.realpath raises ValueError, the hook fails open
+  c("cwd NUL, legacy discovery, open ledger in the parent", stop({ cwd: "sub\u0000x" }), { files: { [LEDGER]: OPEN, "sub/f": "" } }),
+  c("cwd NUL deeper", stop({ cwd: "sub/a\u0000x/b" }), { files: { [LEDGER]: OPEN, "sub/f": "" } }),
+  c("cwd NUL, no ledger in reach", stop({ cwd: "sub\u0000x" }), { files: { "sub/f": "" } }),
+  c("cwd NUL, unbound marker", stop({ cwd: "sub\u0000x" }), { files: { [LEDGER]: OPEN, "sub/f": "", [MARKER("s1")]: "{}" } }),
+  c("cwd NUL, plugin install without marker", stop({ cwd: "sub\u0000x" }), { env: { CLAUDE_PLUGIN_ROOT: "/p" }, files: { [LEDGER]: OPEN, "sub/f": "" } }),
+  // `..` in a path: the kernel resolves the part before it first
+  c("marker ledger dotdot through an existing dir", stop(), { files: { [LEDGER]: OPEN, "sub/f": "", [MARKER("s1")]: `{"ledger": "sub/../${LEDGER}"}` } }),
+  c("marker ledger dotdot through a missing dir", stop(), { files: { [LEDGER]: OPEN, [MARKER("s1")]: `{"ledger": "missing/../${LEDGER}", "o": 1}` } }),
+  c("marker ledger dotdot through a link", stop(), { files: { "sub/.workflow/LEDGER-x.md": OPEN, "sub/deep/f": "", [MARKER("s1")]: '{"ledger": "lnk/../.workflow/LEDGER-x.md"}' }, links: { lnk: "sub/deep" } }),
+  c("payload cwd dotdot through a link", stop({ cwd: "lnk/.." }), { files: { "sub/.workflow/LEDGER-x.md": OPEN, "sub/deep/f": "" }, links: { lnk: "sub/deep" } }),
+  c("payload cwd dotdot through a missing dir", stop({ cwd: "missing/.." }), { files: { [LEDGER]: OPEN } }),
+  c("payload cwd through a link", stop({ cwd: "lnk" }), { files: { "sub/.workflow/LEDGER-x.md": OPEN }, links: { lnk: "sub" } }),
+  // expanduser without HOME asks the passwd entry (metrics off: the passwd home is the real one)
+  c("HOME unset", stop(), { unsetHome: true, env: { FABLE_ORCH_METRICS: "0" }, files: { [LEDGER]: OPEN } }),
+  c("HOME unset, no git, discovery climbs", stop(), { unsetHome: true, noGit: true, env: { FABLE_ORCH_METRICS: "0" }, files: { [LEDGER]: OPEN } }),
   // stale / old ledgers (the stop guard has no staleness rule: pinned)
   c("old open ledger still blocks", stop(), { files: { [LEDGER]: OPEN }, ago: { [LEDGER]: 1_000_000 } }),
 ];

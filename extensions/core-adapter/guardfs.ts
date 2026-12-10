@@ -3,32 +3,47 @@
 // This is the one file of the two guard ports that imports node:fs; the io-only test exempts it by name.
 // Temporary migration code: the kit gets FileRoot.mtime/utime/realpath/isFile (parent decision), and this file is then deleted.
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import type { FileRoot } from "./paritykit.ts";
+
+const insideRoot = (base: string, p: string): boolean => p === base || p.startsWith(base.endsWith("/") ? base : `${base}/`);
+
+/**
+ * The path as the kernel must see it: the sandbox check of the joined path first, then the text kept as written (no lexical `..` folding), so `a/missing/../b` fails when
+ * `a/missing` does not exist and a link resolves before the `..` after it, as in Python. A path whose real resolution leaves the root is refused like `root.resolve` does.
+ * Windows keeps the kit's resolved path.
+ */
+function actual(root: FileRoot, p: string): string {
+  const lexical = root.resolve(p);
+  if (path.sep !== "/") return lexical;
+  const raw = path.isAbsolute(p) ? p : `${root.resolve(".")}/${p}`;
+  if (!insideRoot(root.root, posixRealpath(raw))) throw new Error(`file access outside the sandbox: ${p}`);
+  return raw;
+}
 
 /** `os.path.getmtime` in seconds, as CPython computes the float (whole seconds plus nanoseconds times 1e-9); null where Python raises OSError (or the path is outside the root). */
 // switch to FileRoot.mtime/utime once the kit has them (parent decision pending)
 export function mtime(root: FileRoot, p: string): number | null {
   try {
-    const st = fs.statSync(root.resolve(p), { bigint: true });
+    const st = fs.statSync(actual(root, p), { bigint: true });
     return Number(st.mtimeNs / 1_000_000_000n) + Number(st.mtimeNs % 1_000_000_000n) * 1e-9;
   } catch {
     return null;
   }
 }
 
-/** `os.utime(p, None)`: the modification and access time become now. Throws where Python raises OSError. */
+/** `os.utime(p, None)`: the modification and access time become `nowSeconds` (the io clock). Throws where Python raises OSError. */
 // switch to FileRoot.mtime/utime once the kit has them (parent decision pending)
-export function utime(root: FileRoot, p: string): void {
-  const now = new Date();
-  fs.utimesSync(root.resolve(p), now, now);
+export function utime(root: FileRoot, p: string, nowSeconds: number): void {
+  fs.utimesSync(actual(root, p), nowSeconds, nowSeconds);
 }
 
 /** `os.access(p, os.R_OK)`; false for a path outside the root. */
 // switch to FileRoot.readable once the kit has it (parent decision pending)
 export function readable(root: FileRoot, p: string): boolean {
   try {
-    fs.accessSync(root.resolve(p), fs.constants.R_OK);
+    fs.accessSync(actual(root, p), fs.constants.R_OK);
     return true;
   } catch {
     return false;
@@ -39,7 +54,7 @@ export function readable(root: FileRoot, p: string): boolean {
 // switch to FileRoot.isFile after step 05 merges
 export function isFile(root: FileRoot, p: string): boolean {
   try {
-    return fs.statSync(root.resolve(p)).isFile();
+    return fs.statSync(actual(root, p)).isFile();
   } catch {
     return false;
   }
@@ -47,20 +62,35 @@ export function isFile(root: FileRoot, p: string): boolean {
 
 /** `open(p, "a+")` then close: creates a missing file; throws where Python raises OSError (read-only file, directory, missing parent, outside the root). */
 export function openAppendPlus(root: FileRoot, p: string): void {
-  fs.closeSync(fs.openSync(root.resolve(p), "a+"));
+  fs.closeSync(fs.openSync(actual(root, p), "a+"));
 }
 
 /** `open(p, "a")` + `write(bytes)`: a real append (O_APPEND), so two writers at once do not lose a line. Throws where Python raises OSError. */
 export function appendBytes(root: FileRoot, p: string, bytes: Uint8Array): void {
-  fs.appendFileSync(root.resolve(p), bytes);
+  fs.appendFileSync(actual(root, p), bytes);
 }
 
 /** `os.path.exists` (follows links); false for a missing path and for one outside the root. */
 export function exists(root: FileRoot, p: string): boolean {
   try {
-    return root.exists(p);
+    return fs.existsSync(actual(root, p));
   } catch {
     return false;
+  }
+}
+
+/** `open(p, "rb").read()`; throws where Python raises. */
+export function readBytes(root: FileRoot, p: string): Buffer {
+  return fs.readFileSync(actual(root, p));
+}
+
+/** The home directory of the passwd entry of the current user (`pwd.getpwuid(os.getuid()).pw_dir`); null where there is none. POSIX only. */
+// temporary like the rest of this file: the kit gets an expanduser helper after step 05
+export function passwdHome(): string | null {
+  try {
+    return os.userInfo().homedir;
+  } catch {
+    return null;
   }
 }
 
@@ -73,7 +103,8 @@ export function exists(root: FileRoot, p: string): boolean {
 export function realpath(root: FileRoot, p: string): string {
   const abs = root.resolve(p);
   if (path.sep !== "/") return realpathOfExisting(abs);
-  return posixRealpath(path.isAbsolute(p) ? p : path.posix.join(root.resolve("."), p));
+  actual(root, p);
+  return posixRealpath(path.isAbsolute(p) ? p : `${root.resolve(".")}/${p}`);
 }
 
 function realpathOfExisting(p: string): string {
@@ -133,6 +164,7 @@ function joinRealpath(start: string, rest0: string, seen: Map<string, string | n
       continue;
     }
     const newpath = pyJoin(cur, name);
+    if (newpath.includes("\0")) throw new Error("ValueError: embedded null byte");
     let isLink = false;
     try {
       isLink = fs.lstatSync(newpath).isSymbolicLink();

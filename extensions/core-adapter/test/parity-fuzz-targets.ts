@@ -27,6 +27,14 @@ export function ledgerize(text: string): string {
   return out.join("");
 }
 
+const STARTED_PADS = ["", "\x1c", "\x1f", " ", "\u00a0", "\x1e", "\x1d", "\u2003"];
+
+/** The marker `started` of the whole-guard runs, as the Python bridge `_started` builds it: the far-future time as text, padded by whitespace-like characters picked from the input. */
+export function startedOf(text: string): string {
+  const n = Array.from(text).length;
+  return `${STARTED_PADS[n % STARTED_PADS.length]!}4102444800${STARTED_PADS[(n * 7 + 3) % STARTED_PADS.length]!}`;
+}
+
 /** The whole guard on a fresh sandbox, as the Python bridge `_whole` builds it: a ledger holding `text`, bound by a marker whose `started` lies far ahead. */
 function whole(run: typeof runSpawnGuard, payload: string, text: string): { rc: number; out: string; err: string } {
   const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "pf-fuzz-guard-")));
@@ -38,7 +46,7 @@ function whole(run: typeof runSpawnGuard, payload: string, text: string): { rc: 
     fs.writeFileSync(ledger, ledgerize(text), "utf8");
     const old = Date.now() / 1000 - 86400; // untouched since before the session: a closed ledger is stale
     fs.utimesSync(ledger, old, old);
-    fs.writeFileSync(path.join(tmp, "fable-orch-model-s1.json"), JSON.stringify({ ledger: ".workflow/LEDGER-x.md", started: 4102444800 }));
+    fs.writeFileSync(path.join(tmp, "fable-orch-model-s1.json"), JSON.stringify({ ledger: ".workflow/LEDGER-x.md", started: startedOf(text) }));
     const env = { TMPDIR: tmp, HOME: home, FABLE_ORCH_METRICS: "0", FABLE_ORCH_SWARM_CLEANUP: "0", FABLE_ORCH_TEAMMATE_STOP: "1" };
     const r = run({ fs: createFileRoot(base, { cwd }), env, cwd, now: () => Date.now() }, payload);
     return { rc: r.exit, out: r.stdout.split(base).join("<d>"), err: r.stderr.split(base).join("<d>") };

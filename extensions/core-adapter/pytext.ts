@@ -65,7 +65,7 @@ export function digitValue(ch: string): number {
  * The whitespace `int(str)` strips at both ends, probed over every code point of CPython 3.13 (a sweep test repeats it): `str.strip`'s set without
  * U+001C-U+001F (`int()` tests Unicode White_Space, `str.strip` the Python space test, which adds those four).
  */
-const INT_SPACE_CLASS = "\\t\\n\\v\\f\\r \\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000";
+export const INT_SPACE_CLASS = "\\t\\n\\v\\f\\r \\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000";
 const INT_TEXT = new RegExp(`^[${INT_SPACE_CLASS}]*([+-]?)(\\p{Nd}+(?:_\\p{Nd}+)*)[${INT_SPACE_CLASS}]*$`, "u");
 
 /**

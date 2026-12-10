@@ -57,6 +57,15 @@ def stop_fence_mask(text):
     return _load("ledger_guard_stop")._fence_mask(_ledgerize(text).splitlines())
 
 
+_STARTED_PADS = ["", "\x1c", "\x1f", " ", "\u00a0", "\x1e", "\x1d", "\u2003"]
+
+
+def _started(text):
+    """The marker `started` of the whole-guard runs: the far-future time as text, padded by whitespace-like characters picked from the input (U+001C-U+001F among them: float() keeps them)."""
+    n = len(text)
+    return _STARTED_PADS[n % len(_STARTED_PADS)] + "4102444800" + _STARTED_PADS[(n * 7 + 3) % len(_STARTED_PADS)]
+
+
 def _whole(name, payload, text):
     """Runs `main()` of the guard in a fresh sandbox (cwd with a .git and a ledger holding `text`, a bound marker, own temp and home dirs)."""
     mod = _load(name)
@@ -73,7 +82,7 @@ def _whole(name, payload, text):
         old = time.time() - 86400  # untouched since before the session: a closed ledger is stale
         os.utime(ledger, (old, old))
         with open(os.path.join(tmp, "fable-orch-model-s1.json"), "w", encoding="utf-8") as f:
-            json.dump({"ledger": ".workflow/LEDGER-x.md", "started": 4102444800}, f)
+            json.dump({"ledger": ".workflow/LEDGER-x.md", "started": _started(text)}, f)
         os.chdir(cwd)
         os.environ.clear()
         os.environ.update({"TMPDIR": tmp, "HOME": home, "FABLE_ORCH_METRICS": "0", "FABLE_ORCH_SWARM_CLEANUP": "0", "FABLE_ORCH_TEAMMATE_STOP": "1"})

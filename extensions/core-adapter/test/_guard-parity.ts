@@ -22,6 +22,10 @@ export interface GuardCase {
   ago?: Record<string, number>;
   /** File modes (chmod) applied to both trees after the files are written. Needs `runLiveTimed`. */
   modes?: Record<string, number>;
+  /** Symlinks made in the cwd of both trees: link path -> target text (as `fs.symlinkSync` takes it). Needs `runLiveTimed`. */
+  links?: Record<string, string>;
+  /** HOME is left out of both environments (Python then asks the passwd entry). Needs `runLiveTimed`; FABLE_ORCH_METRICS must be "0" so neither side writes into the real home. */
+  unsetHome?: boolean;
   /** No `.git` marker in the cwd (the ledger search then climbs to the root). */
   noGit?: boolean;
   flags?: string[][];
@@ -40,12 +44,12 @@ export const volatileOf = (module: string): readonly VolatileField[] => moduleDa
 
 /** The Python side as the kit's `runLive` takes it. */
 export async function runGuardCase(py: PythonInfo, script: string, main: PortMain, module: string, c: GuardCase): Promise<GuardResultLive[]> {
-  if (c.ago || c.modes) return runLiveTimed(py, script, main, module, c);
+  if (c.ago || c.modes || c.links || c.unsetHome) return runLiveTimed(py, script, main, module, c);
   const results = await runLive(py, { python: { script }, main, argv: [], stdin: payload(c), files: c.files ?? {}, env: c.env ?? {}, flagSets: c.flags ?? GUARD_FLAGS, volatile: volatileOf(module) });
   return results.map((r) => ({ flags: r.flags, equal: r.comparison.equal, detail: JSON.stringify(r.comparison.diffs) }));
 }
 
-function build(dir: string, files: Record<string, string>, ago: Record<string, number>, base: number, modes: Record<string, number> = {}): { roots: RecordRoots; cwd: string } {
+function build(dir: string, files: Record<string, string>, ago: Record<string, number>, base: number, modes: Record<string, number> = {}, links: Record<string, string> = {}): { roots: RecordRoots; cwd: string } {
   const roots: RecordRoots = { home: path.join(dir, "home"), agentDir: path.join(dir, "agent"), cwd: path.join(dir, "cwd"), repoTop: path.join(dir, "repo"), tmp: path.join(dir, "tmp") };
   for (const r of Object.values(roots)) fs.mkdirSync(r, { recursive: true });
   for (const [rel, content] of Object.entries(files)) {
@@ -57,6 +61,7 @@ function build(dir: string, files: Record<string, string>, ago: Record<string, n
     const t = base - secs;
     fs.utimesSync(path.join(roots.cwd, ...rel.split("/")), t, t);
   }
+  for (const [rel, target] of Object.entries(links)) fs.symlinkSync(target, path.join(roots.cwd, ...rel.split("/")));
   for (const [rel, mode] of Object.entries(modes)) fs.chmodSync(path.join(roots.cwd, ...rel.split("/")), mode);
   return { roots, cwd: roots.cwd };
 }
@@ -83,9 +88,14 @@ export async function runLiveTimed(py: PythonInfo, script: string, main: PortMai
     const pyDir = fs.realpathSync.native(mkTestTmp("pf-guard-py-"));
     const tsDir = fs.realpathSync.native(mkTestTmp("pf-guard-ts-"));
     try {
-      const a = build(pyDir, c.files ?? {}, c.ago ?? {}, base, c.modes);
-      const b = build(tsDir, c.files ?? {}, c.ago ?? {}, base, c.modes);
-      const env = (r: RecordRoots): Record<string, string> => ({ ...c.env, ...sandboxEnv(r), ...homeEnv(r.home) });
+      const a = build(pyDir, c.files ?? {}, c.ago ?? {}, base, c.modes, c.links);
+      const b = build(tsDir, c.files ?? {}, c.ago ?? {}, base, c.modes, c.links);
+      if (c.unsetHome && c.env?.FABLE_ORCH_METRICS !== "0") throw new Error("unsetHome needs FABLE_ORCH_METRICS=0: the passwd home is the real one");
+      const env = (r: RecordRoots): Record<string, string> => {
+        const e: Record<string, string> = { ...c.env, ...sandboxEnv(r), ...homeEnv(r.home) };
+        if (c.unsetHome) delete e.HOME;
+        return e;
+      };
       const r = spawnSync(py.executable, liveArgv(flags, { python: { script } } as LiveCase, []), { input: payload(c), env: env(a.roots), cwd: a.cwd, encoding: "utf8", timeout: 60_000 });
       if (r.error) throw new Error(`python did not run: ${r.error.message}`);
       const io = { spawn: throwingSpawner, fs: createFileRoot(tsDir, { cwd: b.cwd }), now: () => Date.now(), stdin: payload(c), env: env(b.roots), cwd: b.cwd, fetch: throwingFetch };
