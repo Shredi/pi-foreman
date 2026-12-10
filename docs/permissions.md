@@ -326,7 +326,7 @@ A plain download needs no dialog. `fetch` GET/HEAD, or `curl`/`wget` writing int
 - (a) GET/HEAD only: no body, no upload, no other method, an http(s) URL;
 - (b) no auth or cookie material (`-u`, `-n`, `@file` headers, `Authorization`, `Cookie`), no userinfo in the URL;
 - (c) nothing runs the download: no pipe or substitution into a shell or interpreter, no config file;
-- (d) the output goes into scratch (`-o` with `--output-dir` is resolved), or to a non-executing reader.
+- (d) the output goes into scratch (`-o` with `--output-dir` is resolved), to the exact target `/dev/null` (`-o /dev/null`, `wget -O /dev/null`: the body is thrown away), or to a non-executing reader.
 
 A candidate that passes is a read: it runs. A candidate that fails is not a read and goes on to the other rules (a network write is judged: `danger-net-write`, or `danger-unclassified` under the default `gate.unclassified: judge`); the web-read allow is the only built-in rule here. There is no host list. Loopback hosts (`127.0.0.1`, `::1`, `localhost`, any port) are plain URLs here: a GET to them is a read. Starting a local app is a different call and follows the normal rules. Running a downloaded file is a normal call too.
 

@@ -228,9 +228,7 @@ export function climbHint(h: Handoff): string {
 // Same line format as core/scripts/ledger.py ITEM_RE (ledgercall.ts ITEM_LINE).
 const ITEM_LINE = /^\s*[-*] \[(.)\]\s+(?:deferred:.*? — )?(\d+|V)\.(?:\s+|$)/;
 
-/** Ledger item lines the task names ("item 3", "items 1, 2 and 4", "#5"); with none named, the open items. */
-export function ledgerLines(ledger: string | null, task: string): string[] {
-  if (!ledger) return [];
+const ledgerItemRows = (ledger: string): { line: string; id: string; open: boolean }[] => {
   const items: { line: string; id: string; open: boolean }[] = [];
   let fenced = false;
   for (const line of ledger.split(/\r?\n/)) {
@@ -238,11 +236,27 @@ export function ledgerLines(ledger: string | null, task: string): string[] {
     const m = fenced ? null : ITEM_LINE.exec(line);
     if (m) items.push({ line: line.trim(), id: m[2], open: m[1] === " " });
   }
+  return items;
+};
+
+/** Ledger item lines the task names ("item 3", "items 1, 2 and 4", "#5"); with none named, the open items. */
+export function ledgerLines(ledger: string | null, task: string): string[] {
+  if (!ledger) return [];
+  const items = ledgerItemRows(ledger);
   const named = new Set<string>();
   for (const m of task.matchAll(/\bitems?\s+((?:\d+|V)(?:\s*(?:,|and|&)\s*(?:\d+|V))*)/gi)) for (const id of m[1].split(/\s*(?:,|and|&)\s*/i)) named.add(id.toUpperCase());
   for (const m of task.matchAll(/#(\d+)\b/g)) named.add(m[1]);
   const pick = named.size ? items.filter((i) => named.has(i.id)) : items.filter((i) => i.open);
   return pick.slice(0, LEDGER_LINES_MAX).map((i) => i.line);
+}
+
+/** The item lines of a structured id list (every listed item that exists), else every open item; at most `LEDGER_LINES_MAX` lines, `more` counts the rest. */
+export function ledgerLinesOf(ledger: string | null, ids: readonly (number | string)[]): { lines: string[]; more: number } {
+  if (!ledger) return { lines: [], more: 0 };
+  const items = ledgerItemRows(ledger);
+  const want = new Set(ids.map((i) => String(i).toUpperCase()));
+  const pick = want.size ? items.filter((i) => want.has(i.id)) : items.filter((i) => i.open);
+  return { lines: pick.slice(0, LEDGER_LINES_MAX).map((i) => i.line), more: Math.max(0, pick.length - LEDGER_LINES_MAX) };
 }
 
 /**

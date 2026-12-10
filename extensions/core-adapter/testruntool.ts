@@ -3,6 +3,7 @@
 // is gated as a bash call whose command is the POSIX-quoted join of the inner argv (string building, no parsing); wait, stop, list and history only read
 // or stop test runs and pass with the rule `test_run-control`. Pure functions plus one spawn; no Pi imports.
 import { spawn } from "node:child_process";
+import * as fs from "node:fs";
 import * as path from "node:path";
 
 export const TEST_RUN_TOOL = "test_run";
@@ -12,8 +13,10 @@ export const TEST_RUN_TAIL_LINES = 200;
 export const WAIT_DEFAULT_S = 240;
 /** The wrapper's own cap of one `--wait` call. */
 export const WAIT_CAP_S = 540;
+/** A child session's one call waits at most this long (a longer call risks the 240 s notice and the per-tool limit); the run keeps its place and the caller asks again. */
+export const CHILD_WAIT_S = 200;
 
-export const TEST_RUN_DESCRIPTION = "Runs tests or another long command through the machine-wide test queue (the same script as `foreman test-run`, in your working folder). action run (default): give `command` (the argv as a list of words, no shell) or `tests` (node test files or globs, with optional `nodeArgs` such as [\"--import\", \"./x.mjs\"] before them; this is a targeted node run); `lane` exclusive (default for command), targeted or light (short checks); a `command` without `lane` waits for the exclusive lock behind full suites, so give short checks (lint, typecheck, a few files) `lane: \"light\"`; `detach` true starts it in the background and returns the run id; `timeout` seconds for a foreground run. action wait: `id` (and `max` seconds, default 240, at most 540) collects a detached run; read the state line (done, queued, running, starting, unsettled: ask again with exit 3). action stop: `id`. action list: the holders and queued runs. action history: `days` (default 7). The tool text starts with `exit <n>` and holds the last 200 lines of output; the full log path is in it. `$FOREMAN_OUT` and `$FOREMAN_SCRATCH` are not set inside the run: keep a reusable probe under `$FOREMAN_OUT` and pass its literal path.";
+export const TEST_RUN_DESCRIPTION = "Runs tests or another long command through the machine-wide test queue (the same script as `foreman test-run`, in your working folder). action run (default): give `command` (the argv as a list of words, no shell) or `tests` (node test files or globs, with optional `nodeArgs` such as [\"--import\", \"./x.mjs\"] before them; this is a targeted node run); `lane` exclusive (default for command), targeted or light (short checks); a `command` without `lane` waits for the exclusive lock behind full suites, so give short checks (lint, typecheck, a few files) `lane: \"light\"`; `detach` true starts it in the background and returns the run id; `timeout` seconds for a foreground run (main session only). In a child session a `run` without `detach` starts the run in the background and waits for it at most 200 seconds in the same call: a result that says `not finished` carries the run id; call `action: wait` with that id again, as often as needed (the run keeps its place in the queue). action wait: `id` (and `max` seconds, default 240, at most 540; in a child session at most 200) collects a run; read the state line (done, queued, running, starting, unsettled: ask again with exit 3). action stop: `id`. action list: the holders and queued runs. action history: `days` (default 7). The tool text starts with `exit <n>` and holds the last 200 lines of output; the full log path is in it. In a child session a finished run returns the log path and the last 200 lines of its log. `$FOREMAN_OUT` and `$FOREMAN_SCRATCH` are not set inside the run: keep a reusable probe under `$FOREMAN_OUT` and pass its literal path.";
 
 export const TEST_RUN_PARAMS = {
   type: "object",
@@ -24,9 +27,9 @@ export const TEST_RUN_PARAMS = {
     nodeArgs: { type: "array", items: { type: "string" }, description: "run with `tests`: node options placed before the files, for example [\"--import\", \"./setup.mjs\"]." },
     lane: { type: "string", enum: ["exclusive", "targeted", "light"], description: "run with `command`: exclusive (default: waits behind full suites), targeted (shared slot) or light (short checks such as lint, typecheck or a few files, 10 minute cap). `tests` always runs targeted." },
     detach: { type: "boolean", description: "run: start in the background and return the run id." },
-    timeout: { type: "number", description: "run, foreground only: seconds for the lock wait plus the run." },
+    timeout: { type: "number", description: "run, foreground only (main session; ignored in a child session, which waits at most 200 s per call): seconds for the lock wait plus the run." },
     id: { type: "string", description: "wait, stop: the run id." },
-    max: { type: "number", description: "wait: seconds to wait, default 240, at most 540." },
+    max: { type: "number", description: "wait: seconds to wait, default 240, at most 540; a child session waits at most 200." },
     days: { type: "number", description: "history: how many days, default 7." },
   },
   additionalProperties: false,
@@ -157,6 +160,8 @@ export interface TestRunExec {
   cwd: string;
   env?: NodeJS.ProcessEnv;
   signal?: AbortSignal;
+  /** A child session (`s.isChild`): a `run` starts detached and waits at most CHILD_WAIT_S in the same call; the main session runs and waits as before. */
+  child?: boolean;
 }
 
 export interface TestRunResult {
@@ -168,15 +173,26 @@ export interface TestRunResult {
 /** The wrapper script of a pi-foreman package root. */
 export const wrapperScript = (pkgRoot: string): string => path.join(pkgRoot, "scripts", "foreman_test_run.mjs");
 
-function startWrapper(exec: TestRunExec, args: string[]): { child: ReturnType<typeof spawn>; done: Promise<{ exit: number; output: string }>; id: () => string | undefined } {
+const ID = "[A-Za-z0-9][A-Za-z0-9_.-]*";
+// the wrapper's own id lines (our output format, not command text): the start line `run <id> (pid ...` or `run <id> detached`, the dedupe line and the reuse line
+const START_LINE = new RegExp(`foreman_test_run: run (${ID}) `);
+const SEEN_LINE = new RegExp(`foreman_test_run: (reused run|same command already queued as run) (${ID})[ ;]`);
+const LOG_LINE = /^foreman_test_run: log (.+)$/m;
+const STATE_LINE = /^foreman_test_run: run \S+ (.+)$/gm;
+
+function startWrapper(exec: TestRunExec, args: string[]): { child: ReturnType<typeof spawn>; done: Promise<{ exit: number; output: string }>; id: () => string | undefined; seen: () => { id: string; reused: boolean } | undefined } {
   const child = spawn(process.execPath, [exec.script, "--generic", ...args], { cwd: exec.cwd, env: exec.env ?? process.env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
   let output = "";
   let id: string | undefined;
+  let seen: { id: string; reused: boolean } | undefined;
   const take = (b: Buffer): void => {
     const t = b.toString("utf8");
     output += t;
-    // the wrapper's own id line: `foreman_test_run: run <id> (pid ...` (our output format, not command text)
-    if (!id) id = /foreman_test_run: run ([A-Za-z0-9][A-Za-z0-9_.-]*) /.exec(output)?.[1];
+    if (!id) id = START_LINE.exec(output)?.[1];
+    if (!seen) {
+      const m = SEEN_LINE.exec(output);
+      if (m) seen = { id: m[2] as string, reused: m[1] === "reused run" };
+    }
   };
   child.stdout?.on("data", take);
   child.stderr?.on("data", take);
@@ -184,20 +200,48 @@ function startWrapper(exec: TestRunExec, args: string[]): { child: ReturnType<ty
     child.on("error", (e) => resolve({ exit: 127, output: `${output}test_run: could not start the wrapper: ${e.message}\n` }));
     child.on("close", (code, sig) => resolve({ exit: code ?? (sig ? 128 : 1), output }));
   });
-  return { child, done, id: () => id };
+  return { child, done, id: () => id, seen: () => seen };
 }
 
-/** Runs one valid call: spawns the wrapper in `exec.cwd` and returns `exit <n>` plus the last lines of its output. An abort stops the run with the wrapper's own `--stop <id>` first, then ends the wrapper. */
-export async function execTestRun(call: TestRunCall, exec: TestRunExec): Promise<TestRunResult> {
-  const w = startWrapper(exec, wrapperArgs(call));
-  const onAbort = (): void => {
-    const id = w.id();
-    if (id && (call.action === "run")) {
-      try {
-        const s = spawn(process.execPath, [exec.script, "--generic", "--stop", id], { cwd: exec.cwd, env: exec.env ?? process.env, stdio: "ignore", windowsHide: true });
-        s.on("error", () => undefined);
-      } catch { /* the SIGTERM below still ends the wrapper */ }
+/** The last `n` lines of the file at `file` (reads at most the last 1 MiB), or undefined when it cannot be read. */
+export function tailOfFile(file: string, n = TEST_RUN_TAIL_LINES): { lines: string[]; cut: boolean } | undefined {
+  try {
+    const fd = fs.openSync(file, "r");
+    try {
+      const size = fs.fstatSync(fd).size;
+      const len = Math.min(size, 1024 * 1024);
+      const buf = Buffer.alloc(len);
+      fs.readSync(fd, buf, 0, len, size - len);
+      let lines = buf.toString("utf8").replace(/\n+$/, "").split("\n");
+      let cut = len < size;
+      if (cut) lines = lines.slice(1);
+      if (lines.length > n) {
+        lines = lines.slice(-n);
+        cut = true;
+      }
+      return { lines: size === 0 ? [] : lines, cut };
+    } finally {
+      fs.closeSync(fd);
     }
+  } catch {
+    return undefined;
+  }
+}
+
+/** Starts the wrapper's own `--stop <id>` (fire and forget). */
+function stopRun(exec: TestRunExec, id: string): void {
+  try {
+    const s = spawn(process.execPath, [exec.script, "--generic", "--stop", id], { cwd: exec.cwd, env: exec.env ?? process.env, stdio: "ignore", windowsHide: true });
+    s.on("error", () => undefined);
+  } catch { /* the SIGTERM of the caller still ends the wrapper */ }
+}
+
+/** Runs one wrapper call; an abort stops the run it names (`stopId`, else the id it printed when `stopOnAbort`), then ends the wrapper. */
+async function runWrapper(exec: TestRunExec, args: string[], stopOnAbort: boolean, stopId?: string): Promise<{ exit: number; output: string; id?: string; seen?: { id: string; reused: boolean } }> {
+  const w = startWrapper(exec, args);
+  const onAbort = (): void => {
+    const id = stopId ?? w.id();
+    if (id && stopOnAbort) stopRun(exec, id);
     w.child.kill("SIGTERM");
   };
   if (exec.signal) {
@@ -206,9 +250,59 @@ export async function execTestRun(call: TestRunCall, exec: TestRunExec): Promise
   }
   try {
     const r = await w.done;
-    const id = w.id() ?? (call.action === "wait" || call.action === "stop" ? call.id : undefined);
-    return { text: shapeOutput(r.exit, r.output), exit: r.exit, ...(id ? { id } : {}) };
+    const id = w.id();
+    const seen = w.seen();
+    return { ...r, ...(id ? { id } : {}), ...(seen ? { seen } : {}) };
   } finally {
     exec.signal?.removeEventListener("abort", onAbort);
   }
+}
+
+/** `exit <n>`, then the notes, then the lines (the same cut rule as shapeOutput for a long `lines`). */
+function withNotes(text: string, notes: string[]): string {
+  if (!notes.length) return text;
+  const [first, ...rest] = text.split("\n");
+  return [first, ...notes, ...rest].join("\n");
+}
+
+/** A child's wait on run `id` (`--wait <id> --max <s>`; an abort stops the run only when `stopOnAbort`, i.e. the same `run` call started it, not when it joined a run queued earlier): done gives the log path and the last lines of that log; anything else gives the id, the state line, the log path when known and the call-again line. */
+async function childWait(id: string, maxS: number, exec: TestRunExec, notes: string[], stopOnAbort: boolean, logHint?: string): Promise<TestRunResult> {
+  const r = await runWrapper(exec, ["--wait", id, "--max", String(maxS)], stopOnAbort, id);
+  const state = [...r.output.matchAll(STATE_LINE)].pop()?.[1] ?? "";
+  const log = LOG_LINE.exec(r.output)?.[1]?.trim() ?? logHint;
+  if (state.startsWith("done,")) {
+    const tail = log ? tailOfFile(log) : undefined;
+    if (log && tail) {
+      const text = [`exit ${r.exit}`, ...notes, `foreman_test_run: log ${log}`, ...(tail.cut ? [`(only the last ${TEST_RUN_TAIL_LINES} lines of the log; the log path is above)`] : []), ...tail.lines, `foreman_test_run: run ${id} ${state}`].join("\n");
+      return { text, exit: r.exit, id };
+    }
+    return { text: withNotes(shapeOutput(r.exit, r.output), [...notes, "test_run: the log could not be read; this is the wrapper's own output"]), exit: r.exit, id };
+  }
+  if (r.exit === 3) {
+    const text = [`exit 3`, ...notes, `foreman_test_run: run ${id} ${state}`, ...(log ? [`foreman_test_run: log ${log}`] : []), "not finished; call test_run with action wait and this id again"].join("\n");
+    return { text, exit: 3, id };
+  }
+  return { text: withNotes(shapeOutput(r.exit, r.output), notes), exit: r.exit, id };
+}
+
+/** Runs one valid call: spawns the wrapper in `exec.cwd` and returns `exit <n>` plus the last lines of its output. An abort stops the run with the wrapper's own `--stop <id>` first, then ends the wrapper.
+ * In a child session (`exec.child`) a `run` without `detach` starts detached and waits CHILD_WAIT_S at most; a `wait` is capped at CHILD_WAIT_S. */
+export async function execTestRun(call: TestRunCall, exec: TestRunExec): Promise<TestRunResult> {
+  if (exec.child && call.action === "wait") {
+    const asked = call.max ?? CHILD_WAIT_S;
+    const notes = asked > CHILD_WAIT_S ? [`test_run: max lowered from ${asked} to ${CHILD_WAIT_S} seconds (a child session waits at most ${CHILD_WAIT_S} s per call)`] : [];
+    return childWait(call.id as string, Math.min(asked, CHILD_WAIT_S), exec, notes, false);
+  }
+  if (exec.child && call.action === "run" && !call.detach) {
+    const notes = call.timeout !== undefined ? ["test_run: timeout ignored (a child session starts the run in the background and waits at most 200 s per call)"] : [];
+    const { timeout: _t, ...rest } = call;
+    const started = await runWrapper(exec, wrapperArgs({ ...rest, detach: true }), true);
+    const id = started.seen?.id ?? started.id;
+    // a reuse is a finished pass: returned at once with its `reused run` line; no id line at all is a wrapper error, returned as it is
+    if (!id || started.seen?.reused || exec.signal?.aborted) return { text: withNotes(shapeOutput(started.exit, started.output), notes), exit: started.exit, ...(id ? { id } : {}) };
+    return childWait(id, CHILD_WAIT_S, exec, notes, !started.seen, /; log (.+?); collect with/.exec(started.output)?.[1]);
+  }
+  const r = await runWrapper(exec, wrapperArgs(call), call.action === "run");
+  const id = r.id ?? (call.action === "wait" || call.action === "stop" ? call.id : undefined);
+  return { text: shapeOutput(r.exit, r.output), exit: r.exit, ...(id ? { id } : {}) };
 }
