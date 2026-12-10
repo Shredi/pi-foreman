@@ -18,7 +18,7 @@ type Plan = Partial<Record<"run" | "wait" | "stop", { out: string; exit?: number
 /** A fake wrapper: it records each argv in calls.jsonl and answers by the plan (run = no --wait/--stop). */
 function rig(t: { after: (f: () => void) => void }, plan: Plan) {
   const dir = mkTestTmp("test-run-child");
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 }));
   const script = path.join(dir, "fake.mjs");
   fs.writeFileSync(script, [
     'import fs from "node:fs";',

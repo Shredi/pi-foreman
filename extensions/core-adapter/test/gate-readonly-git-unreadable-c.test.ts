@@ -59,7 +59,7 @@ test("the refusal says the target is outside every write root, names them, keeps
   assert.equal(v?.rule, "child-write-outside");
   const r = v?.reason ?? "";
   // The gate names the resolved target (`C:\etc\x` on Windows, `/etc/x` on POSIX), so the expected form is resolved the same way.
-  const target = path.resolve("/etc/x");
+  const target = path.resolve(wt, "/etc/x");
   assert.ok(r.includes(`Refused: ${target}, which is outside every write root of this child`), r);
   assert.ok(r.includes(`worktree ${wt}`) && r.includes(`scratch dir ${scr}`) && r.includes(`output dir ${out}`), r);
   assert.ok(r.includes("$FOREMAN_SCRATCH"), r);
