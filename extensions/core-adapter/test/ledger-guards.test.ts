@@ -236,6 +236,80 @@ describe("guardfs trailing separator and dot parts", () => {
   });
 });
 
+describe("guardfs link target that is not valid UTF-8", () => {
+  // The kernel follows the bytes; a text readlink turned 0xff into U+FFFD and the check followed another name than the kernel (escape). Skipped where the filesystem
+  // refuses such a name (macOS APFS: EILSEQ).
+  function nonUtf8Fs(dir: string): string | null {
+    try {
+      fs.symlinkSync("x", Buffer.concat([Buffer.from(`${dir}/`), Buffer.from([0xfe])]));
+      fs.rmSync(Buffer.concat([Buffer.from(`${dir}/`), Buffer.from([0xfe])]));
+      return null;
+    } catch (e) {
+      return `the filesystem refuses non-UTF-8 names (${(e as NodeJS.ErrnoException).code})`;
+    }
+  }
+  const mk = (): { base: string; out: string; root: string } => {
+    const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pf-gfs-u8-")));
+    return { base, out: path.join(base, "out"), root: path.join(base, "root") };
+  };
+  const ff = (dir: string): Buffer => Buffer.concat([Buffer.from(`${dir}/`), Buffer.from([0xff])]);
+
+  test("l/../secret.txt (l -> 0xff -> <out>/sub) does not reach <out>: every helper refuses", async (t) => {
+    const { createFileRoot } = await import("./_parity.ts");
+    const g = await import("../guardfs.ts");
+    const { base, out, root } = mk();
+    try {
+      fs.mkdirSync(path.join(out, "sub"), { recursive: true });
+      fs.mkdirSync(root);
+      const skip = nonUtf8Fs(root);
+      if (skip) {
+        t.skip(skip);
+        return;
+      }
+      fs.writeFileSync(path.join(out, "secret.txt"), "OUTSIDE");
+      fs.symlinkSync(path.join(out, "sub"), ff(root));
+      fs.symlinkSync(Buffer.from([0xff]), path.join(root, "l"));
+      const r = createFileRoot(root, { cwd: root });
+      const p = "l/../secret.txt";
+      const before = fs.statSync(path.join(out, "secret.txt")).mtimeMs;
+      assert.throws(() => g.readBytes(r, p));
+      assert.throws(() => g.utime(r, p, 1000));
+      assert.throws(() => g.openAppendPlus(r, "l/../created.txt"));
+      assert.throws(() => g.makedirs(r, "l/../newdir/sub"));
+      assert.equal(g.isFile(r, p), false);
+      assert.equal(g.exists(r, p), false);
+      assert.equal(g.mtime(r, p), null);
+      assert.equal(fs.statSync(path.join(out, "secret.txt")).mtimeMs, before);
+      assert.deepEqual(fs.readdirSync(out).sort(), ["secret.txt", "sub"]);
+    } finally {
+      fs.rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  test("a path inside the root through a non-UTF-8 link still resolves (the bytes are followed as Python does)", async (t) => {
+    const { createFileRoot } = await import("./_parity.ts");
+    const g = await import("../guardfs.ts");
+    const { base, root } = mk();
+    try {
+      fs.mkdirSync(path.join(root, "sub"), { recursive: true });
+      const skip = nonUtf8Fs(root);
+      if (skip) {
+        t.skip(skip);
+        return;
+      }
+      fs.writeFileSync(path.join(root, "sub", "f.txt"), "inside");
+      fs.symlinkSync(path.join(root, "sub"), ff(root));
+      fs.symlinkSync(Buffer.from([0xff]), path.join(root, "l"));
+      const r = createFileRoot(root, { cwd: root });
+      assert.equal(g.readBytes(r, "l/f.txt").toString(), "inside");
+      assert.equal(g.isFile(r, "l/f.txt"), true);
+      assert.equal(g.readBytes(r, "l/../sub/f.txt").toString(), "inside");
+    } finally {
+      fs.rmSync(base, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("the io clock and the passwd home", () => {
   test("the stop guard touches the session files with the io clock, not the system clock", async () => {
     const s = sandbox();

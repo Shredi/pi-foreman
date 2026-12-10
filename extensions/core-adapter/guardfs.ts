@@ -7,6 +7,11 @@ import * as os from "node:os";
 import * as path from "node:path";
 import type { FileRoot } from "./paritykit.ts";
 
+// The resolution works on BYTES, like the kernel and like Python: a path is held as a "latin1" string (one char per byte; only the ASCII bytes "/", "." and NUL have a
+// meaning), links are read as Buffers and every fs call gets the Buffer, so a link target that is not valid UTF-8 is followed as the kernel follows it.
+const bytesOf = (s: string): string => Buffer.from(s, "utf8").toString("latin1");
+const toBuf = (s: string): Buffer => Buffer.from(s, "latin1");
+
 const insideRoot = (base: string, p: string): boolean => p === base || p.startsWith(base.endsWith("/") ? base : `${base}/`);
 
 /**
@@ -18,7 +23,7 @@ function actual(root: FileRoot, p: string): string {
   const lexical = root.resolve(p);
   if (path.sep !== "/") return lexical;
   const raw = path.isAbsolute(p) ? p : `${root.resolve(".")}/${p}`;
-  if (!insideRoot(root.root, posixRealpath(raw))) throw new Error(`file access outside the sandbox: ${p}`);
+  if (!insideRoot(bytesOf(root.root), posixRealpath(bytesOf(raw)))) throw new Error(`file access outside the sandbox: ${p}`);
   return raw;
 }
 
@@ -109,7 +114,7 @@ export function realpath(root: FileRoot, p: string): string {
   const abs = root.resolve(p);
   if (path.sep !== "/") return realpathOfExisting(abs);
   actual(root, p);
-  return posixRealpath(path.isAbsolute(p) ? p : `${root.resolve(".")}/${p}`);
+  return Buffer.from(posixRealpath(bytesOf(path.isAbsolute(p) ? p : `${root.resolve(".")}/${p}`)), "latin1").toString("utf8");
 }
 
 function realpathOfExisting(p: string): string {
@@ -172,7 +177,7 @@ function joinRealpath(start: string, rest0: string, seen: Map<string, string | n
     if (newpath.includes("\0")) throw new Error("ValueError: embedded null byte");
     let isLink = false;
     try {
-      isLink = fs.lstatSync(newpath).isSymbolicLink();
+      isLink = fs.lstatSync(toBuf(newpath)).isSymbolicLink();
     } catch {
       isLink = false;
     }
@@ -189,7 +194,7 @@ function joinRealpath(start: string, rest0: string, seen: Map<string, string | n
       return [pyJoin(newpath, rest), false];
     }
     seen.set(newpath, null);
-    const [r, ok] = joinRealpath(cur, fs.readlinkSync(newpath), seen);
+    const [r, ok] = joinRealpath(cur, fs.readlinkSync(toBuf(newpath), { encoding: "buffer" }).toString("latin1"), seen);
     cur = r;
     if (!ok) return [pyJoin(cur, rest), false];
     seen.set(newpath, cur);
