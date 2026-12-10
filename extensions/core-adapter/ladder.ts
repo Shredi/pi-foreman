@@ -303,6 +303,25 @@ export function ledgerOpenBlocks(ledger: string | null): string[] {
   return out;
 }
 
+/** The item lines of `ids` (every one that exists, open or closed, in file order, no cap) with the note lines (`  > ...`) directly under each; structure only. */
+export function ledgerBlocksOf(ledger: string | null, ids: readonly (number | string)[]): string[] {
+  if (!ledger) return [];
+  const want = new Set(ids.map((i) => String(i).toUpperCase()));
+  const out: string[] = [];
+  let fenced = false;
+  let take = false;
+  for (const line of ledger.split(/\r?\n/)) {
+    if (line.trimStart().startsWith("```")) fenced = !fenced;
+    const m = fenced ? null : ITEM_LINE.exec(line);
+    if (m) {
+      take = want.has(m[2].toUpperCase());
+      if (take) out.push(line.trim());
+    } else if (take && !fenced && /^\s+>/.test(line)) out.push(line.trim());
+    else take = false;
+  }
+  return out;
+}
+
 export { HANDOFF_CLOSE, HANDOFF_OPEN };
 
 /** The block prepended to the strong launch's task. */

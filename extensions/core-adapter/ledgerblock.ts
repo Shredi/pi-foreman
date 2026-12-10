@@ -7,7 +7,7 @@
 // The rung-up path already carries the same lines in its handoff (ladder.ts handoffBlock), so an
 // entry that gets a handoff is skipped. Foreman side, in memory.
 import { BRIEF_CLOSE, BRIEF_OPEN, HANDOFF_CLOSE, HANDOFF_OPEN, LEDGER_ITEMS_CLOSE, LEDGER_ITEMS_OPEN_PREFIX, neutraliseMarkers } from "./blockmarkers.ts";
-import { ledgerLineId, ledgerLines, ledgerLinesOf, ledgerWithout } from "./ladder.ts";
+import { ledgerBlocksOf, ledgerLineId, ledgerLines, ledgerLinesOf, ledgerWithout } from "./ladder.ts";
 import { occasionOf, type Occasion } from "./occasion.ts";
 import { failedItemIds, type VerdictFinding, type VerdictItem } from "./verdict.ts";
 
@@ -80,9 +80,9 @@ export function reviewLedgerBlock(ledger: string | null, task: string, ledgerPat
     return ["[pi-foreman ledger] The ledger of this round; a fact is in scope only when an item asks for it.", ...where, ledger.trim(), "[end of ledger]", ""].join("\n");
   }
   if (!ledger || !ledger.trim()) return "";
-  const { lines, more } = allowed.length > 0 ? ledgerLinesOf(ledger, allowed) : { lines: [], more: 0 };
+  const lines = allowed.length > 0 ? ledgerBlocksOf(ledger, allowed) : [];
   const verdictIds = new Set(allowed.map((i) => String(i).toUpperCase()));
-  const head = lines.length > 0 ? "Items for the verdict of this review (review_verdict takes results for these; they are the contract):" : "No ledger item is up for a verdict in this review.";
+  const head = lines.some((l) => ledgerLineId(l) !== null) ? "Items for the verdict of this review (review_verdict takes results for these; they are the contract):" : "No ledger item is up for a verdict in this review.";
   const context = CITES.test(task) ? ledgerLines(ledger, task).filter((l) => !verdictIds.has(ledgerLineId(l) ?? "")) : ledgerWithout(ledger.trim(), verdictIds).trim().split("\n");
   const ctxLines = context.filter((l) => l.trim() !== "");
   if (lines.length === 0 && ctxLines.length === 0) return "";
@@ -91,7 +91,6 @@ export function reviewLedgerBlock(ledger: string | null, task: string, ledgerPat
     `${LEDGER_ITEMS_OPEN_PREFIX} ${head}`,
     ...where,
     ...lines.map(neutraliseMarkers),
-    ...(more > 0 ? [`(+${more} more items on the ledger, not shown)`] : []),
     ...(ctxLines.length > 0 ? [ctxHead, ...context.map(neutraliseMarkers)] : []),
     LEDGER_ITEMS_CLOSE,
     "",

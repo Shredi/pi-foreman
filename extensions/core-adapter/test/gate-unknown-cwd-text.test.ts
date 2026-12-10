@@ -53,3 +53,11 @@ test("a relative write after an unreadable cd word (cd \"$X\" && touch f) says t
   assert.match(t, /^a write to `f` after a `cd` whose folder is unknown/);
   assert.ok(!t.split("(worktree")[0].includes(wt), t);
 });
+
+test("the refusal text does not claim the line reassigns a variable or runs code (a plain cd \"$X\" does neither)", () => {
+  for (const line of ['cd "$X" && touch f', PRE + "mkdir out"]) {
+    const t = refusedText(run(line));
+    assert.match(t, /unknown/);
+    assert.ok(!/reassigns a variable|runs code/.test(t), t);
+  }
+});

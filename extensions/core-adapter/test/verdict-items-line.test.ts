@@ -120,8 +120,9 @@ test("finding 131: a task citing nothing gets the whole ledger as context; a tas
   assert.match(plain.task, /- \[ \] 9\. thing 9/);
   assert.deepEqual(blockIds(plain.task).slice(0, 2), ["4", "6"]);
   const cited = await a.reviewLaunch("review items 2 and 3 of the diff");
-  assert.deepEqual(blockIds(cited.task).slice(0, 2), idsOf(cited.task).map(String).slice(0, 2)); // the verdict items first (the line's list), the cited 3 as context
-  assert.ok(blockIds(cited.task).includes("3"));
+  const all = Array.from({ length: 10 }, (_, i) => i + 1);
+  assert.deepEqual(idsOf(cited.task), all); // no items field: every open item is a verdict item, the cited 2 and 3 among them
+  assert.deepEqual(blockIds(cited.task), all.map(String)); // all of them listed as verdict items, none left as context
 });
 
 test("finding 131: a launch with an empty verdict list keeps the cited items as context after the no-verdict line", async () => {
@@ -132,4 +133,24 @@ test("finding 131: a launch with an empty verdict list keeps the cited items as 
   assert.deepEqual(ids(empty), ["8", "9", "10"]);
   assert.deepEqual(ids(reviewLedgerBlock(LEDGER10, "review items 8, 9 and 10", null, [4, 6])), ["4", "6", "8", "9", "10"]);
   assert.deepEqual(ids(reviewLedgerBlock(LEDGER10, "review items 8, 9 and 10")), ["8", "9", "10"]);
+});
+
+test("item 1: no items field, 15 open items with notes: every verdict item (13-15 too) and every note is in the block", async () => {
+  const { reviewLedgerBlock } = await import("../ledgerblock.ts");
+  const L = `# Ledger: x\nTier: standard\n\n${Array.from({ length: 15 }, (_, i) => `- [ ] ${i + 1}. thing ${i + 1}\n  > note ${i + 1}`).join("\n")}\n`;
+  const b = reviewLedgerBlock(L, "review the diff", null, Array.from({ length: 15 }, (_, i) => i + 1));
+  for (let i = 1; i <= 15; i++) {
+    assert.ok(b.includes(`- [ ] ${i}. thing ${i}`), `item ${i}`);
+    assert.ok(b.includes(`> note ${i}`), `note ${i}`);
+  }
+  assert.ok(!/not shown/.test(b), b);
+});
+
+test("item 1: a verdict item's note shows under it, a context item keeps its note", async () => {
+  const { reviewLedgerBlock } = await import("../ledgerblock.ts");
+  const L = "# Ledger: x\n\n- [ ] 1. a\n  > note a\n- [ ] 2. b\n  > note b\n";
+  const b = reviewLedgerBlock(L, "review the diff", null, [1]);
+  assert.match(b, /- \[ \] 1\. a\n> note a\n/);
+  assert.match(b, /Scope context[^\n]*\n[\s\S]*- \[ \] 2\. b\n {2}> note b/);
+  assert.ok(b.split("note a").length === 2, b);
 });

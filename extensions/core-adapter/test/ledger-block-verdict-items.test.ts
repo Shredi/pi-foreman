@@ -31,7 +31,7 @@ test("D352: an empty verdict list says no item is up for a verdict, then the cit
   assert.deepEqual(itemsOf(empty), ["12"]);
   const whole = reviewLedgerBlock(LEDGER, "review the diff", null, [7]);
   assert.deepEqual(itemsOf(whole), ["7", "1", "2", "3", "4", "5", "6", "8", "9", "10", "11", "12"]);
-  assert.equal(whole.match(/> note 7/g)?.length ?? 0, 0, "the verdict item's note lines are not repeated in the context");
+  assert.equal(whole.match(/> note 7/g)?.length, 1, "the verdict item's note shows once, under the verdict item, not repeated in the context");
   assert.equal(whole.match(/> note 8/g)?.length, 1);
 });
 
