@@ -1688,7 +1688,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     }
   }
 
-  /** The gates the finish readers see (D189b): an entry whose checkout no longer exists is left out (`goneDropped`); `ctx` gives each dropped checkout one visible line. */
+  /** The gates the finish readers see (D189b): an entry whose checkout no longer exists is left out unless its PASS stands (`goneDropped`); `ctx` gives each dropped checkout one visible line. */
   function liveGates(s: Session, ctx?: ExtensionContext): ReviewGates {
     const { gates, dropped } = goneDropped(s.reviewGates, fs.existsSync);
     for (const d of dropped) {

@@ -75,7 +75,11 @@ export function reviewLedgerBlock(ledger: string | null, task: string, ledgerPat
   const where = ledgerPath ? [`Ledger file (absolute path, readable from any directory): ${ledgerPath}`] : [];
   if (allowed === undefined) {
     const cited = ledgerItemsBlock(ledger, task);
-    if (cited) return where.length ? cited.replace(/\n/, `\n${where[0]}\n`) : cited;
+    if (cited) {
+      // the path line goes after the first line; a text without a newline is returned as it is
+      const at = cited.indexOf("\n");
+      return where.length && at >= 0 ? `${cited.slice(0, at)}\n${where[0]}\n${cited.slice(at + 1)}` : cited;
+    }
     if (!ledger || !ledger.trim()) return "";
     return ["[pi-foreman ledger] The ledger of this round; a fact is in scope only when an item asks for it.", ...where, ledger.trim(), "[end of ledger]", ""].join("\n");
   }
