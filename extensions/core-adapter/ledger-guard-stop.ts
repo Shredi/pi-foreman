@@ -98,6 +98,8 @@ function runGuard(g: Guard, data: PyDict): string {
   // Teammate check (ledger_guard_stop.py:673-676): dead under Pi (env.ts:46 sets FABLE_ORCH_TEAMMATE_STOP=1, so the Python skips it); here always "not a teammate".
 
   const sessionId = data.get("session_id");
+  const badPath = g.loneSurrogateReason(data); // stricter than Python (ledger item 10)
+  if (badPath !== null) return `${pyDumps(dict([["decision", "block"], ["reason", badPath]]))}\n`;
   const marker = g.markerDict(sessionId);
   let ledger: string | null;
   if (marker !== null) {

@@ -40,6 +40,9 @@ export function basename(p: string, platform: string = process.platform): string
 }
 
 /** The state of one guard run: the context, the temp dir (found once, like `tempfile.gettempdir()` caches it) and the helpers below. */
+/** An unpaired UTF-16 code unit in U+D800-U+DFFF (a pair is one character in u mode). */
+const LONE_SURROGATE = /\p{Surrogate}/u;
+
 export class Guard {
   readonly ctx: GuardCtx;
   readonly platform: string;
@@ -190,6 +193,19 @@ export class Guard {
     if (isLiveLedgerName(basename(ledger, this.platform)) && isFile(this.fs, ledger)) return ledger;
     marker.delete("ledger");
     this.writeMarkerDict(sessionId, marker);
+    return null;
+  }
+
+  /**
+   * Stricter than Python (ledger item 10): the payload `cwd` or the ledger path of the session marker holds an unpaired surrogate (U+D800-U+DFFF). Checked on these two
+   * entry texts before they reach guardfs, which carries its own surrogateescape strings (U+DC80-U+DCFF) for disk names. Returns the plain reason, or null.
+   */
+  loneSurrogateReason(data: PyDict): string | null {
+    const cwd = data.get("cwd");
+    if (typeof cwd === "string" && LONE_SURROGATE.test(cwd)) return "ledger guard: the working folder path holds an unpaired surrogate; refusing";
+    const marker = this.markerDict(data.get("session_id"));
+    const ledger = marker === null ? undefined : marker.get("ledger");
+    if (typeof ledger === "string" && LONE_SURROGATE.test(ledger)) return "ledger guard: the ledger path in the session marker holds an unpaired surrogate; refusing";
     return null;
   }
 

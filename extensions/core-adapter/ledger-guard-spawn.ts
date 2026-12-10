@@ -134,6 +134,8 @@ function guardTaskCreate(g: Guard, data: PyDict): string {
   const limit = taskLimit(g);
   if (limit <= 0n) return "";
   const sessionId = data.get("session_id");
+  const badPath = g.loneSurrogateReason(data); // stricter than Python (ledger item 10)
+  if (badPath !== null) return hookDeny(badPath);
   const ledger = sessionLedger(g, data);
   const stale = ledger !== null && ledger !== "" && !ledgerSatisfies(g, ledger, sessionId);
   if (ledger && !stale) return "";
@@ -200,6 +202,11 @@ function guard(g: Guard, data: PyDict): { stdout: string; stderr: string } {
   if (chars <= limit) return { stdout: "", stderr: "" };
 
   const sessionId = data.get("session_id");
+  const badPath = g.loneSurrogateReason(data); // stricter than Python (ledger item 10)
+  if (badPath !== null) {
+    g.metric("spawn_deny", sessionId, [["chars", chars], ["threshold", limit], ["tool", toolName], ["stale", false]]);
+    return { stdout: hookDeny(badPath), stderr: "" };
+  }
   const ledger = sessionLedger(g, data);
   const stale = ledger !== null && ledger !== "" && !ledgerSatisfies(g, ledger, sessionId);
   if (ledger && !stale) {

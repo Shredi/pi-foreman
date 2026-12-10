@@ -6,6 +6,8 @@ import * as path from "node:path";
 import { describe, test } from "node:test";
 import { buildGuardEnv } from "../env.ts";
 import { Guard } from "../guardcommon.ts";
+import { runSpawnGuard } from "../ledger-guard-spawn.ts";
+import { runStopGuard } from "../ledger-guard-stop.ts";
 import { createFileRoot } from "./_parity.ts";
 import { mkTestTmp, rmTestTmp } from "./_tmpbase.ts";
 
@@ -75,4 +77,100 @@ describe("parity exception precondition: the guard env", () => {
       });
     }
   }
+});
+
+describe("stricter than Python (ledger item 10): an unpaired surrogate in the payload cwd or a marker ledger path fails closed", () => {
+  const LONG = "x".repeat(2000);
+  const sandbox = (marker: Record<string, unknown> | null) => {
+    const base = fs.realpathSync.native(mkTestTmp("guards-lone-"));
+    const tmp = path.join(base, "tmp");
+    fs.mkdirSync(tmp);
+    fs.mkdirSync(path.join(base, ".workflow"));
+    fs.writeFileSync(path.join(base, ".git"), "");
+    fs.writeFileSync(path.join(base, ".workflow", "LEDGER-x.md"), "- [ ] 1. open\n");
+    if (marker !== null) fs.writeFileSync(path.join(tmp, "fable-orch-model-s1.json"), JSON.stringify(marker));
+    const ctx = { fs: createFileRoot(base, { cwd: base }), env: { TMPDIR: tmp, HOME: base, FABLE_ORCH_METRICS: "0", FABLE_ORCH_SWARM_CLEANUP: "0", FABLE_ORCH_TEAMMATE_STOP: "1" }, cwd: base, now: () => Date.now() };
+    return { base, ctx, done: () => rmTestTmp(base) };
+  };
+  const spawn = (cwd: string | undefined) => JSON.stringify({ tool_name: "Agent", tool_input: { prompt: LONG }, session_id: "s1", cwd });
+  const stop = (cwd: string | undefined) => JSON.stringify({ session_id: "s1", cwd });
+  const bad = ["\udcff", "\ud800"];
+
+  for (const lone of bad) {
+    const code = lone.charCodeAt(0).toString(16);
+    test(`spawn guard denies on a payload cwd holding a lone surrogate (u${code})`, () => {
+      const s = sandbox(null);
+      try {
+        const r = runSpawnGuard(s.ctx, spawn(`${s.base}/a${lone}b`));
+        assert.equal(r.exit, 0);
+        const out = JSON.parse(r.stdout).hookSpecificOutput;
+        assert.equal(out.permissionDecision, "deny");
+        assert.match(out.permissionDecisionReason, /working folder path holds an unpaired surrogate; refusing/);
+      } finally {
+        s.done();
+      }
+    });
+    test(`spawn guard denies on a marker ledger path holding a lone surrogate (u${code})`, () => {
+      const s = sandbox({ ledger: `/tmp/LEDGER-${lone}.md` });
+      try {
+        const r = runSpawnGuard(s.ctx, spawn(s.base));
+        const out = JSON.parse(r.stdout).hookSpecificOutput;
+        assert.equal(out.permissionDecision, "deny");
+        assert.match(out.permissionDecisionReason, /ledger path in the session marker holds an unpaired surrogate; refusing/);
+      } finally {
+        s.done();
+      }
+    });
+    test(`stop guard blocks on a payload cwd holding a lone surrogate (u${code})`, () => {
+      const s = sandbox(null);
+      try {
+        const r = runStopGuard(s.ctx, stop(`${s.base}/a${lone}b`));
+        assert.equal(r.exit, 0);
+        const out = JSON.parse(r.stdout);
+        assert.equal(out.decision, "block");
+        assert.match(out.reason, /working folder path holds an unpaired surrogate; refusing/);
+      } finally {
+        s.done();
+      }
+    });
+    test(`stop guard blocks on a marker ledger path holding a lone surrogate (u${code})`, () => {
+      const s = sandbox({ ledger: `/tmp/LEDGER-${lone}.md` });
+      try {
+        const out = JSON.parse(runStopGuard(s.ctx, stop(s.base)).stdout);
+        assert.equal(out.decision, "block");
+        assert.match(out.reason, /ledger path in the session marker holds an unpaired surrogate; refusing/);
+      } finally {
+        s.done();
+      }
+    });
+  }
+
+  test("a paired surrogate (an emoji) in the cwd stays allowed: no unpaired-surrogate reason from either guard", () => {
+    const s = sandbox(null);
+    try {
+      const cwd = `${s.base}/\u{1F600}`;
+      assert.doesNotMatch(runSpawnGuard(s.ctx, spawn(cwd)).stdout, /unpaired surrogate/);
+      assert.doesNotMatch(runStopGuard(s.ctx, stop(cwd)).stdout, /unpaired surrogate/);
+    } finally {
+      s.done();
+    }
+  });
+
+  test("a paired surrogate in the bound ledger path behaves as before: the spawn passes and the stop blocks on the open item", () => {
+    const base = fs.realpathSync.native(mkTestTmp("guards-emoji-"));
+    try {
+      const tmp = path.join(base, "tmp");
+      fs.mkdirSync(tmp);
+      fs.mkdirSync(path.join(base, ".workflow"));
+      const ledger = path.join(base, ".workflow", "LEDGER-\u{1F600}.md");
+      fs.writeFileSync(ledger, "- [ ] 1. open\n");
+      fs.writeFileSync(path.join(tmp, "fable-orch-model-s1.json"), JSON.stringify({ ledger }));
+      const ctx = { fs: createFileRoot(base, { cwd: base }), env: { TMPDIR: tmp, HOME: base, FABLE_ORCH_METRICS: "0", FABLE_ORCH_SWARM_CLEANUP: "0", FABLE_ORCH_TEAMMATE_STOP: "1" }, cwd: base, now: () => Date.now() };
+      assert.equal(runSpawnGuard(ctx, spawn(base)).stdout, "");
+      assert.equal(JSON.parse(runStopGuard(ctx, stop(base)).stdout).decision, "block");
+      assert.doesNotMatch(runStopGuard(ctx, stop(base)).stdout, /unpaired surrogate/);
+    } finally {
+      rmTestTmp(base);
+    }
+  });
 });
