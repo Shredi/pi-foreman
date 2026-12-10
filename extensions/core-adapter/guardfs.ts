@@ -64,6 +64,15 @@ export function winKernelPath(resolved: string, p: string, sep = "\\"): string {
 }
 
 /**
+ * Windows: does `p` as written demand a directory? Win32 path normalisation (GetFullPathName, run by CreateFileW) collapses repeated separators (`f//` -> `f\`) and removes
+ * a trailing `.` component but keeps the separator in front of it (`f\.` -> `f\`), so `f/`, `f//`, `f/.` and `f/./` all reach the kernel as `f\`; a trailing separator
+ * makes CreateFileW fail on a file (Python: isfile, exists false, open fails), which libuv does not replicate (Node drops it). Pure, for the unit test with `path.win32` semantics.
+ */
+export function winNeedsDir(p: string): boolean {
+  return /[\\/]$/.test(p) || /(?:^|[\\/])\.$/.test(p);
+}
+
+/**
  * The path as the kernel must see it: the sandbox check first (the real resolution must stay inside the root, like `root.resolve`), then the RAW text as written, so the
  * kernel decides as in Python: `a/missing/../b` fails, a link target with `..`, a trailing `/` or a chain of more than 40 links fails with ENOENT, ENOTDIR or ELOOP.
  * Known gap: check and open are two steps (a link swapped between them is followed); step 05's kit closes it.
@@ -72,7 +81,19 @@ export function winKernelPath(resolved: string, p: string, sep = "\\"): string {
  */
 function actual(root: FileRoot, p: string): string | Buffer {
   const resolved = root.resolve(p);
-  if (path.sep !== "/") return winKernelPath(resolved, p);
+  if (path.sep !== "/") {
+    // an existing non-directory (a file, or a link to one) with a trailing separator or `.` part is missing for Python on Windows; a missing target stays the caller's call (makedirs)
+    if (winNeedsDir(p)) {
+      let st: fs.Stats | null = null;
+      try {
+        st = fs.statSync(resolved);
+      } catch {
+        // missing: the real call below fails or creates as it should
+      }
+      if (st && !st.isDirectory()) throw Object.assign(new Error(`ENOENT: no such file or directory (trailing separator on a non-directory): ${p}`), { code: "ENOENT" });
+    }
+    return winKernelPath(resolved, p);
+  }
   const raw = path.isAbsolute(p) ? p : `${root.resolve(".")}/${p}`;
   if (!insideRoot(bytesOf(root.root), posixRealpath(bytesOf(raw)))) throw new Error(`file access outside the sandbox: ${p}`);
   return toBuf(bytesOf(raw));

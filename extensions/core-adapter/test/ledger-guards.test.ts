@@ -258,6 +258,7 @@ describe("guardfs trailing separator and dot parts", () => {
       assert.equal(r.status, 0, r.stderr);
       const want = JSON.parse(r.stdout) as Record<string, boolean[]>;
       const root = createFileRoot(dir, { cwd: dir });
+      const bad: string[] = [];
       for (const p of PROBES) {
         let dirOk = true;
         try {
@@ -265,11 +266,22 @@ describe("guardfs trailing separator and dot parts", () => {
         } catch {
           dirOk = false;
         }
-        assert.deepEqual([g.isFile(root, p), g.exists(root, p), dirOk], want[p], `${p}: isfile, exists, isdir`);
+        const got = [g.isFile(root, p), g.exists(root, p), dirOk];
+        if (JSON.stringify(got) !== JSON.stringify(want[p])) bad.push(`${p}: guardfs ${JSON.stringify(got)}, Python ${JSON.stringify(want[p])}`);
       }
+      // one assertion at the end: a failing run prints the Python answers of every form ([isfile, exists, isdir])
+      assert.equal(bad.length, 0, `mismatches (isfile, exists, isdir); all Python answers: ${JSON.stringify(want)}\n${bad.join("\n")}`);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("guardfs winNeedsDir (path.win32 semantics, every OS)", () => {
+  test("a trailing separator or a trailing `.` part demands a directory; `..`, `f.` and plain names do not", async () => {
+    const { winNeedsDir } = await import("../guardfs.ts");
+    for (const p of ["f/", "f\\", "f//", "f/.", "f\\.", "f/./", "lf/", "d/", "C:x/", "."]) assert.equal(winNeedsDir(p), true, p);
+    for (const p of ["f", "f.", "f..", "f/..", "f/.x", "d", "missing"]) assert.equal(winNeedsDir(p), false, p);
   });
 });
 
