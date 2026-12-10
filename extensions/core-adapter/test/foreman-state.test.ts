@@ -5,8 +5,6 @@
 // no duplicate, none in a child, the triage hint still arrives).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import * as fs from "node:fs";
-import * as path from "node:path";
 import { r11Rig } from "./_r11rig.ts";
 
 type Msg = { role: string } & Record<string, unknown>;
@@ -43,12 +41,6 @@ async function sim(t: Parameters<typeof r11Rig>[0], o: { child?: boolean; ceremo
         else session.push(msg);
       },
     },
-  });
-
-  // a late async write of the adapter can recreate the rig's folder after the rig removed it; this hook runs after the rig's own
-  t.after(async () => {
-    await new Promise((res) => setImmediate(res));
-    fs.rmSync(path.dirname(r.agentDir), { recursive: true, force: true });
   });
 
   // one system options object per run, as Pi builds it (a copy of the base); the request renders the latest run's options
@@ -213,6 +205,7 @@ test("G1: the system text is byte-identical across ledger ops, hints, every kind
   }
 
   // a reload: the new session object sends the state again at its first prompt; the system text is the same bytes
+  await r.fire("session_shutdown", { reason: "reload" }); // Pi ends the old session before it starts the new one; the old presence writer stops here
   await r.restart();
   const afterReload = w.states().length;
   await w.startPrompt("after the reload");
