@@ -13,6 +13,7 @@ import type { AddonTask } from "./bg.ts";
 import type { PrKey } from "./prhost.ts";
 import type { WatchRecord } from "./prwatch.ts";
 import { roundWorktreeEntries } from "./roundsurface.ts";
+import { readRegistryStrict } from "./session.ts";
 
 export interface OwnFacts {
   /** Open PRs the session opened or watches by number: `host repo#n`, its checkout, the short head, the failed workflow run ids of that head. */
@@ -23,6 +24,8 @@ export interface OwnFacts {
   terminals: string[];
   /** Worktrees the session made (unremoved manifest entries) with their branch. */
   worktrees: { path: string; branch?: string }[];
+  /** Finished hc terminals this session started, by address: parent is the own terminal, not a child session's terminal (registry, or `fm-` named). The one `hc rm <address>` of such a terminal is own work. */
+  finishedTerminals?: string[];
   /** Running test runs of the session or of a child session (matched by the checkout): the run id, the wrapper's pid and the cwd that matched. */
   tests: { id: string; pid: number; cwd: string }[];
 }
@@ -34,8 +37,8 @@ export const HC_LS_CACHE_MS = 15_000;
 const SOURCE_TIMEOUT_MS = 2000;
 
 type Env = Record<string, string | undefined>;
-export const noOwnFacts = (): OwnFacts => ({ prs: [], children: [], terminals: [], worktrees: [], tests: [] });
-export const hasOwnFacts = (o: OwnFacts | undefined): o is OwnFacts => !!o && (o.prs.length > 0 || o.children.length > 0 || o.terminals.length > 0 || o.worktrees.length > 0 || o.tests.length > 0);
+export const noOwnFacts = (): OwnFacts => ({ prs: [], children: [], terminals: [], finishedTerminals: [], worktrees: [], tests: [] });
+export const hasOwnFacts = (o: OwnFacts | undefined): o is OwnFacts => !!o && (o.prs.length > 0 || o.children.length > 0 || o.terminals.length > 0 || (o.finishedTerminals?.length ?? 0) > 0 || o.worktrees.length > 0 || o.tests.length > 0);
 
 export interface OwnInput {
   piSessionId: string;
@@ -78,8 +81,8 @@ function bounded<T>(p: Promise<T> | T, ms: number, empty: T): Promise<T> {
 
 const str = (v: unknown, max = 200): string => (typeof v === "string" ? v.slice(0, max) : "");
 
-/** `hc ls --json` without a shell: the parsed output, undefined on an error, a timeout, an oversize or unparsable reply. */
-export function runHcLs(env: Env, timeoutMs: number = HC_LS_TIMEOUT_MS): Promise<unknown> {
+/** One `hc ls <args>` without a shell: the parsed output, undefined on an error, a non-zero exit, a timeout, an oversize or unparsable reply. */
+function runHcLsOnce(env: Env, args: string[], timeoutMs: number): Promise<unknown> {
   return new Promise((resolve) => {
     let done = false;
     let child: ReturnType<typeof spawn> | undefined;
@@ -96,7 +99,7 @@ export function runHcLs(env: Env, timeoutMs: number = HC_LS_TIMEOUT_MS): Promise
       finish(undefined);
     }, timeoutMs);
     try {
-      child = spawn(env.HC_BIN?.trim() || "hc", ["ls", "--json"], { shell: false, windowsHide: true, stdio: ["ignore", "pipe", "ignore"], env: env as NodeJS.ProcessEnv });
+      child = spawn(env.HC_BIN?.trim() || "hc", args, { shell: false, windowsHide: true, stdio: ["ignore", "pipe", "ignore"], env: env as NodeJS.ProcessEnv });
     } catch {
       finish(undefined);
       return;
@@ -122,8 +125,18 @@ export function runHcLs(env: Env, timeoutMs: number = HC_LS_TIMEOUT_MS): Promise
   });
 }
 
+/** `hc ls --all --json` (finished terminals too); an `hc` that rejects `--all` (non-zero exit) is asked once more with `hc ls --json`, which lists no finished terminal. The timeout covers both runs. */
+export async function runHcLs(env: Env, timeoutMs: number = HC_LS_TIMEOUT_MS): Promise<unknown> {
+  const t0 = Date.now();
+  const all = await runHcLsOnce(env, ["ls", "--all", "--json"], timeoutMs);
+  if (all !== undefined) return all;
+  const left = timeoutMs - (Date.now() - t0);
+  return left > 0 ? runHcLsOnce(env, ["ls", "--json"], left) : undefined;
+}
+
 interface HcTerminal {
   address: string;
+  name: string;
   parent: string;
   state: string;
 }
@@ -137,7 +150,7 @@ export function hcTerminals(v: unknown): HcTerminal[] | null {
     if (!t || typeof t !== "object") continue;
     const r = t as Record<string, unknown>;
     if (typeof r.address !== "string" || !r.address) continue;
-    out.push({ address: r.address, parent: typeof r.parent === "string" ? r.parent : "", state: typeof r.state === "string" ? r.state : "" });
+    out.push({ address: r.address, name: typeof r.name === "string" ? r.name : "", parent: typeof r.parent === "string" ? r.parent : "", state: typeof r.state === "string" ? r.state : "" });
   }
   return out;
 }
@@ -222,6 +235,20 @@ function prsSource(i: OwnInput): OwnFacts["prs"] {
   return out;
 }
 
+/** The finished hc terminals this session started (by address): its own children by parent, not its own terminal, not a child session's terminal (a registry entry's hc address, open or closed, or the harness's `fm-` name), and only rows that name a parent and a state. An unreadable registry gives none. */
+function finishedSource(agentDir: string, hc: HcTerminal[], hcOwn: string, own: string): string[] {
+  const reg = readRegistryStrict(agentDir);
+  if (!reg) return [];
+  const kidAddresses = new Set(reg.sessions.flatMap((e) => ((e.hc as { address?: unknown } | undefined)?.address && typeof (e.hc as { address?: unknown }).address === "string" ? [(e.hc as { address: string }).address] : [])));
+  const out: string[] = [];
+  for (const t of hc) {
+    if (t.parent !== hcOwn || !t.state || t.state === "live" || t.address === own || t.address === hcOwn || t.name.startsWith("fm-") || kidAddresses.has(t.address)) continue;
+    out.push(t.address.slice(0, 80));
+    if (out.length >= MAX_OWN_PER_LIST) break;
+  }
+  return out;
+}
+
 /** The facts of one session. Never throws; each source has its own try/catch and timeout. */
 export async function sessionOwns(i: OwnInput): Promise<OwnFacts> {
   const facts = noOwnFacts();
@@ -257,6 +284,7 @@ export async function sessionOwns(i: OwnInput): Promise<OwnFacts> {
   if (own) terms.push(own.slice(0, 80));
   if (hcOwn && hc) for (const t of hc) if (t.parent === hcOwn && t.state === "live" && t.address !== own) terms.push(t.address.slice(0, 80));
   facts.terminals = terms.slice(0, MAX_OWN_PER_LIST);
+  facts.finishedTerminals = hcOwn && hc ? finishedSource(i.agentDir, hc, hcOwn, own) : [];
   facts.tests = await bounded(Promise.resolve().then(() => testsSource(i, kids.map((k) => k.cwd))), SOURCE_TIMEOUT_MS, []);
   return facts;
 }
