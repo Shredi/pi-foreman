@@ -1,0 +1,69 @@
+// Unit and parity tests of pynorm.ts (safe_ops.norm and the os.path flavours). The fuzz targets norm, norm_nt, path_ops_posix and path_ops_nt sweep the same code.
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { isCaseInsensitive, norm, ntpath, posixpath, pyPathFor } from "../pynorm.ts";
+import { needPython } from "./_parity.ts";
+import { pyBatch } from "./_parity-fuzz.ts";
+import * as path from "node:path";
+
+const REPO = path.resolve(import.meta.dirname, "..", "..", "..");
+
+test("posixpath: normpath keeps two leading slashes, collapses one or three, resolves dots", () => {
+  const n = (p: string): string => posixpath.normpath(p);
+  assert.equal(n(""), ".");
+  assert.equal(n("//a"), "//a");
+  assert.equal(n("///a"), "/a");
+  assert.equal(n("/../a"), "/a");
+  assert.equal(n("a/../.."), "..");
+  assert.equal(n("a//b/./c/"), "a/b/c");
+  assert.equal(n("../a/.."), "..");
+});
+
+test("posixpath: join and abspath", () => {
+  assert.equal(posixpath.join("a", "b"), "a/b");
+  assert.equal(posixpath.join("a/", "b"), "a/b");
+  assert.equal(posixpath.join("a", "/b"), "/b");
+  assert.equal(posixpath.join("", "b"), "b");
+  assert.equal(posixpath.abspath("x/../y", "/cwd"), "/cwd/y");
+  assert.equal(posixpath.abspath("/p//q", "/cwd"), "/p/q");
+  assert.equal(posixpath.isabs("/x"), true);
+  assert.equal(posixpath.isabs("x"), false);
+});
+
+test("ntpath: splitroot, isabs, join, normpath, normcase", () => {
+  assert.deepEqual(ntpath.splitroot("C:\\a\\b"), ["C:", "\\", "a\\b"]);
+  assert.deepEqual(ntpath.splitroot("C:a"), ["C:", "", "a"]);
+  assert.deepEqual(ntpath.splitroot("//srv/share/x"), ["//srv/share", "/", "x"]);
+  assert.deepEqual(ntpath.splitroot("\\\\srv"), ["\\\\srv", "", ""]);
+  assert.deepEqual(ntpath.splitroot("/a"), ["", "/", "a"]);
+  assert.equal(ntpath.isabs("C:/x"), true);
+  assert.equal(ntpath.isabs("C:x"), false);
+  assert.equal(ntpath.isabs("\\x"), false);
+  assert.equal(ntpath.isabs("\\\\h\\s"), true);
+  assert.equal(ntpath.join("C:\\a", "b"), "C:\\a\\b");
+  assert.equal(ntpath.join("C:\\a", "D:\\b"), "D:\\b");
+  assert.equal(ntpath.join("C:\\a", "\\b"), "C:\\b");
+  assert.equal(ntpath.join("C:", "b"), "C:b");
+  assert.equal(ntpath.normpath("C:/a/./b/../c"), "C:\\a\\c");
+  assert.equal(ntpath.normpath("C:\\.."), "C:\\");
+  assert.equal(ntpath.normpath(""), ".");
+  assert.equal(ntpath.normcase("C:/Users/X"), "c:\\users\\x");
+});
+
+test("norm: normcase of abspath, lower-cased on win32 and darwin only", () => {
+  assert.equal(norm("/A/b/../C", { cwd: "/w", platform: "linux" }), "/A/C");
+  assert.equal(norm("/A/b/../C", { cwd: "/w", platform: "darwin" }), "/a/c");
+  assert.equal(norm("Rel/X", { cwd: "/W", platform: "darwin" }), "/w/rel/x");
+  assert.equal(norm("Rel/X", { cwd: "C:\\W", platform: "win32" }), "c:\\w\\rel\\x");
+  assert.equal(isCaseInsensitive("win32") && isCaseInsensitive("darwin") && !isCaseInsensitive("linux"), true);
+  assert.equal(pyPathFor("win32"), ntpath);
+  assert.equal(pyPathFor("linux"), posixpath);
+});
+
+test("norm agrees with safe_ops.norm on the host platform for a fixed list", async (t) => {
+  const py = await needPython(t);
+  if (!py) return;
+  const inputs = ["", ".", "a/b", "/A//b/../C", "//x", "///x", "..", "../..", "/..", "~/x", "ÄÖ/ß", "a\\b", "C:\\x"];
+  const answers = pyBatch(py, { file: path.join(REPO, "scripts", "safe_ops.py"), func: "norm", inputs });
+  assert.deepEqual(answers, inputs.map((i) => ({ ok: norm(i, { cwd: process.cwd(), platform: process.platform }) })));
+});

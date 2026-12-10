@@ -13,7 +13,7 @@ export interface Action {
   dest: string;
   /** null: one argument; "?" optional; "A..." the sub-command and everything after it; 0 none. */
   nargs: null | "?" | "A..." | 0;
-  kind: "store" | "storeTrue" | "help" | "parsers";
+  kind: "store" | "storeTrue" | "append" | "help" | "parsers";
   help?: string;
   required: boolean;
   default: unknown;
@@ -63,11 +63,12 @@ export class Parser {
   readonly prog: string;
   readonly description: string | undefined;
   readonly columns: number;
-  constructor(prog: string, description?: string, columns: number = 80) {
+  /** `addHelp` false is `add_help=False`: a parser made only to be another parser's `parents` entry (see `addParser`). */
+  constructor(prog: string, description?: string, columns: number = 80, addHelp: boolean = true) {
     this.prog = prog;
     this.description = description;
     this.columns = columns;
-    this.addOption(["-h", "--help"], { kind: "help", dest: SUPPRESS, nargs: 0, default: SUPPRESS, help: "show this help message and exit" });
+    if (addHelp) this.addOption(["-h", "--help"], { kind: "help", dest: SUPPRESS, nargs: 0, default: SUPPRESS, help: "show this help message and exit" });
   }
 
   addOption(optionStrings: string[], o: { kind: Action["kind"]; dest: string; nargs: Action["nargs"]; default: unknown; help?: string }): Action {
@@ -75,6 +76,15 @@ export class Parser {
     this.actions.push(a);
     for (const s of optionStrings) this.optionMap.set(s, a);
     return a;
+  }
+
+  /** `_add_container_actions` of one parent. */
+  addParentActions(parent: Parser): void {
+    for (const a of parent.actions) {
+      this.actions.push(a);
+      for (const o of a.optionStrings) this.optionMap.set(o, a);
+    }
+    for (const [k, v] of parent.defaults) this.defaults.set(k, v);
   }
 
   addPositional(dest: string, nargs: Action["nargs"], help?: string): Action {
@@ -89,10 +99,15 @@ export class Parser {
     return a;
   }
 
-  addParser(sub: Action, name: string, help: string): Parser {
+  /**
+   * `parents=[...]`: the actions of each parent are shared (the same objects, in order) by the new parser, after its own `-h`. `help` undefined is a
+   * `add_parser(name)` without `help=`: the name is a choice but has no row in the help of the parent.
+   */
+  addParser(sub: Action, name: string, help: string | undefined, parents: readonly Parser[] = []): Parser {
     const p = new Parser(`${this.prog} ${name}`, undefined, this.columns);
+    for (const parent of parents) p.addParentActions(parent);
     sub.parsers!.set(name, p);
-    sub.choiceHelp!.push({ name, help });
+    if (help !== undefined) sub.choiceHelp!.push({ name, help });
     return p;
   }
 
@@ -259,6 +274,7 @@ export class Parser {
       if (a.kind === "help") throw new ArgExit(0, this.formatHelp(), "");
       if (a.kind === "storeTrue") ns.set(a.dest, true);
       else if (a.kind === "store") ns.set(a.dest, value === undefined ? null : value);
+      else if (a.kind === "append") ns.set(a.dest, [...((ns.get(a.dest) as unknown[] | null | undefined) ?? []), value === undefined ? null : value]);
       else {
         const [name, ...rest] = value as string[];
         if (a.dest !== SUPPRESS) ns.set(a.dest, name!);

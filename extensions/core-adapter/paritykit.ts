@@ -28,6 +28,15 @@ export interface FileRoot {
   resolve(p: string): string;
   readFile(p: string): Buffer;
   exists(p: string): boolean;
+  /**
+   * `Path.is_dir()`: true for a directory, or a symlink to one; false for anything else and on any file-system error (missing, no permission). A path outside
+   * the root throws like every member (a symlink inside the root whose target leaves it included). Optional: a root built elsewhere may lack it
+   * (fsroot-compat.ts has the fallback).
+   */
+  isDir?(p: string): boolean;
+  /** `os.path.lexists()`: true when the path itself exists, a broken symlink included (no link is followed). Same escape rule and optionality as `isDir`. */
+  lexists?(p: string): boolean;
+  /** The names in a directory, in the order the OS gives them (sort them yourself for `sorted(Path.iterdir())`; `isDir` tells directories from files). */
   readdir(p: string): string[];
   writeFile(p: string, data: string | Uint8Array): void;
   remove(p: string, opts?: { recursive?: boolean }): void;
@@ -96,6 +105,23 @@ export function createFileRoot(root: string, opts: { cwd?: string; onEffect?: (e
     resolve,
     readFile: (p) => fs.readFileSync(resolve(p)),
     exists: (p) => fs.existsSync(resolve(p)),
+    isDir(p) {
+      const abs = resolve(p);
+      try {
+        return fs.statSync(abs).isDirectory();
+      } catch {
+        return false;
+      }
+    },
+    lexists(p) {
+      const abs = resolve(p);
+      try {
+        fs.lstatSync(abs);
+        return true;
+      } catch {
+        return false;
+      }
+    },
     readdir: (p) => fs.readdirSync(resolve(p)),
     writeFile(p, data) {
       const abs = resolve(p);
