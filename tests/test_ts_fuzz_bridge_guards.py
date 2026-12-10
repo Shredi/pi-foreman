@@ -66,7 +66,7 @@ def _whole(name, payload, text):
         cwd, tmp, home = (os.path.join(base, d) for d in ("cwd", "tmp", "home"))
         for d in (cwd, tmp, home, os.path.join(cwd, ".workflow")):
             os.makedirs(d)
-        open(os.path.join(cwd, ".git"), "w").close()
+        open(os.path.join(cwd, ".git"), "w", encoding="utf-8").close()
         ledger = os.path.join(cwd, ".workflow", "LEDGER-x.md")
         with open(ledger, "w", encoding="utf-8", newline="") as f:
             f.write(_ledgerize(text))
