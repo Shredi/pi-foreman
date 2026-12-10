@@ -145,7 +145,7 @@ function posixRealpath(filename: string, cwd: string): string {
     }
     // A link target with a raw non-UTF-8 byte cannot be held as a string without turning it into U+FFFD (another name): refused like a path outside the sandbox.
     try {
-      target = new TextDecoder("utf-8", { fatal: true }).decode(raw);
+      target = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(raw);
     } catch {
       throw new Error(`file access outside the sandbox: link target is not valid UTF-8: ${newpath}`);
     }

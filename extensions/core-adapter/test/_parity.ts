@@ -85,7 +85,7 @@ function liveRoots(dir: string): RecordRoots {
 
 
 // Known limit for N4: the live runner sees effects only as the difference of two snapshots, so removes and renames come out sorted, not in call order.
-function snapshot(dir: string): Map<string, Buffer> {
+export function snapshot(dir: string): Map<string, Buffer> {
   const out = new Map<string, Buffer>();
   // Entry names are read as bytes: a non-UTF-8 name would decode to U+FFFD and its path would no longer exist. The key uses the
   // surrogateescape mapping of Python's os.fsdecode (a stray byte 0x80-0xFF becomes U+DC80+), the read uses the raw bytes.
@@ -103,8 +103,8 @@ function snapshot(dir: string): Map<string, Buffer> {
 }
 
 /** Python's os.fsdecode on POSIX (UTF-8 with surrogateescape): valid sequences decode, each other byte becomes U+DC00+byte. */
-function fsdecode(b: Buffer): string {
-  const dec = new TextDecoder("utf-8", { fatal: true });
+export function fsdecode(b: Buffer): string {
+  const dec = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
   let s = "";
   for (let i = 0; i < b.length; ) {
     const lead = b[i]!;
