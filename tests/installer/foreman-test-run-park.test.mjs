@@ -23,7 +23,7 @@ const tmp = () => {
 };
 function env(dir, extra = {}) {
   const e = { ...process.env, FOREMAN_TEST_LOCK_DIR: dir, FOREMAN_TEST_REUSE: "0" };
-  for (const k of ["CI", "NODE_TEST_CONTEXT", "FOREMAN_TEST_LOCK", "FOREMAN_TEST_DETACH", "FOREMAN_TEST_OUTER_RUN", "FOREMAN_OUT", "FOREMAN_CALL_LIMIT_SECONDS"]) delete e[k];
+  for (const k of ["CI", "NODE_TEST_CONTEXT", "FOREMAN_TEST_LOCK", "FOREMAN_TEST_DETACH", "FOREMAN_TEST_OUTER_RUN", "FOREMAN_OUT", "PI_SUBAGENT_CHILD", "FOREMAN_CALL_LIMIT_SECONDS"]) delete e[k];
   return { ...e, ...extra };
 }
 const lockFile = (dir) => path.join(dir, "test-lock");
@@ -203,7 +203,7 @@ test("with FOREMAN_OUT the wrapper writes a queue-wait marker at enqueue, sets a
   const out = tmp();
   const marks = () => (fs.existsSync(path.join(out, "test-queue")) ? fs.readdirSync(path.join(out, "test-queue")).filter((n) => n.endsWith(".json")) : []);
   liveLock(dir);
-  const child = start(dir, "0", { FOREMAN_OUT: out });
+  const child = start(dir, "0", { FOREMAN_OUT: out, PI_SUBAGENT_CHILD: "1" });
   const done = finish(child);
   await until(() => marks().length === 1);
   const open = JSON.parse(fs.readFileSync(path.join(out, "test-queue", marks()[0]), "utf8"));
@@ -224,7 +224,7 @@ test("a parked wait closes its marker without acquire", async () => {
   const dir = tmp();
   const out = tmp();
   liveLock(dir);
-  const r = await finish(start(dir, "0", { ...LIMIT, FOREMAN_OUT: out }));
+  const r = await finish(start(dir, "0", { ...LIMIT, FOREMAN_OUT: out, PI_SUBAGENT_CHILD: "1" }));
   assert.equal(r.code, 75, r.err);
   const names = fs.readdirSync(path.join(out, "test-queue")).filter((n) => n.endsWith(".json"));
   assert.equal(names.length, 1);

@@ -226,7 +226,9 @@ test("item 6: findings that cite an item and carry review, research and panel ma
   assert.ok(!/\[(high-stakes|second-opinion)\]/.test(task.slice(0, task.indexOf("[end of high-stakes findings]"))), "review tags are defused inside the block");
   assert.equal(String(s.input.model).split(":")[0], "fake/reviewer", "no research marker raised the model");
   assert.equal((await traces(w, "role_launch")).filter((e) => e.role === "reviewer").at(-1)?.occasion, "pre-pr", "the occasion is read before the block is added");
-  assert.match(task.slice(task.indexOf("[end of high-stakes findings]")), /\[pi-foreman ledger\]/, "the whole-ledger block follows (the task cites no item)");
+  const after = task.slice(task.indexOf("[end of high-stakes findings]"));
+  assert.match(after, /\[pi-foreman ledger items\] No ledger item is up for a verdict in this review\./, "the normal launch takes no verdict item: the ledger block says so");
+  assert.match(after, /Scope context \(no verdict on these[^\n]*\n(?:[^\n]*\n)*?# Ledger: x\n/, "the whole ledger follows as scope context (the task cites no item)");
   assert.equal(task.split("[pi-foreman high-stakes findings]").length, 2, "one block");
   assert.deepEqual(await traces(w, "rung_up"), [], "no marker climbed");
 });

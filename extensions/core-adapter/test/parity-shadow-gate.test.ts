@@ -156,7 +156,7 @@ describe("gate rows", () => {
       put(w, many("foreman_config", 200, DAYS7, ["merged"]));
       assert.equal(rowOf(gate(w, "foreman_config"), "compared-calls").met, true);
     } finally {
-      for (const m of ["ledger", "other_mod", "raised", "foreman_config"]) delete PORTS[m];
+      for (const m of ["ledger", "ledger_guard_spawn", "ledger_guard_stop", "other_mod", "raised", "foreman_config"]) delete PORTS[m];
     }
   });
   test("compared calls are distinct faithful records by idNoHash", () => {

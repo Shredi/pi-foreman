@@ -1264,6 +1264,21 @@ const shown = (env: DangerEnv, cwd: string | null, w: string): string => resolve
 
 /** A shell segment that writes (a redirect, an in-place or output-flag form, a write-class effect) outside the worktree, scratch and tmp: the first such target (a write-class effect: its cwd), else null. */
 function shellOutsideTarget(c: DangerCall, env: DangerEnv): string | null {
+  return shellOutside(c, env).target;
+}
+
+/**
+ * The refused target of `outsideTarget` when it came from a segment whose folder is unknown (a null cwd after a `cd` the parser cannot follow) and the target is
+ * a relative word, or a write-class effect of a non-git segment with such a cwd: `{ word }` is the word as written (null for the write-class form, which has none).
+ * Null for every other refusal. Text only: the refusal itself is decided by `outsideTarget`.
+ */
+export function unknownCwdTarget(call: DangerCall, env: DangerEnv): { word: string | null } | null {
+  if (pathOutsideTarget(call, env) !== null) return null;
+  const r = shellOutside(call, env);
+  return r.target !== null && r.unknownCwd ? { word: r.word ?? null } : null;
+}
+
+function shellOutside(c: DangerCall, env: DangerEnv): { target: string | null; unknownCwd?: boolean; word?: string } {
   // work folders count only when every live segment is a built-in default with them as write roots; otherwise today's context
   const fa = folderAware(c, env);
   // a cp source is a read here: only the destination is a write target (writeTargets)
@@ -1271,28 +1286,33 @@ function shellOutsideTarget(c: DangerCall, env: DangerEnv): string | null {
   for (const s of live(c)) {
     const bad = intoDirTargets(s, env, ec).find((w) => !writable(w, s.cwd, env, !!fa, linkOperand(s, w)));
     // a git call whose `-C` target or `cd` cannot be read has no folder: the refusal names that word, not the cwd the relative `.` would resolve against
-    if (bad !== undefined) return s.cwd === null && progOf(s) === "git" ? gitCWord(s) ?? cdWord(c, s) ?? shown(env, s.cwd, bad) : shown(env, s.cwd, bad);
+    if (bad !== undefined) {
+      if (s.cwd === null && progOf(s) === "git") return { target: gitCWord(s) ?? cdWord(c, s) ?? shown(env, s.cwd, bad) };
+      const unknownCwd = s.cwd === null && !path.isAbsolute(bad) && !path.win32.isAbsolute(bad);
+      return { target: shown(env, s.cwd, bad), ...(unknownCwd ? { unknownCwd, word: bad } : {}) };
+    }
   }
   for (const s of live(c)) {
     const cwd = s.cwd ?? env.cwd;
     const chain = toChain(s);
     if (!chain) continue;
-    for (const r of chain.redirects) if (r.op !== "<" && r.op !== "dup" && !redirectOk(r, ec, cwd, ec.scratch ?? [], env.platform) && !contained(ec, cwd, r.target, true)) return shown(env, cwd, r.target);
+    for (const r of chain.redirects) if (r.op !== "<" && r.op !== "dup" && !redirectOk(r, ec, cwd, ec.scratch ?? [], env.platform) && !contained(ec, cwd, r.target, true)) return { target: shown(env, cwd, r.target) };
     // the redirects are judged above; the effect class of the words alone (a redirect into the worktree is write-out to segmentEffect)
     if (segmentEffect(ec, cwd, { ...chain, redirects: [] }).cls === "write-out") {
       // a cp / mv refused for its destination names it; the cwd only when the cwd is what was refused
       const dest = progOf(s) === "cp" || progOf(s) === "mv" ? operands(s.argv).slice(-1)[0] : undefined;
-      if (dest !== undefined && s.cwd !== null) return shown(env, s.cwd, dest);
-      return s.cwd === null && progOf(s) === "git" ? gitCWord(s) ?? cdWord(c, s) ?? cwd : cwd;
+      if (dest !== undefined && s.cwd !== null) return { target: shown(env, s.cwd, dest) };
+      if (s.cwd === null && progOf(s) === "git") return { target: gitCWord(s) ?? cdWord(c, s) ?? cwd };
+      return { target: cwd, ...(s.cwd === null ? { unknownCwd: true } : {}) };
     }
   }
   // a builtin the parser reads as opaque (`exec 2> f` with no command makes the redirect last for the rest of the shell, `trap -p > f`, `alias > f`) still writes its redirect targets
   for (const s of c.segments ?? []) {
     if (s.opaque !== "shell_builtin" || s.program === "") continue;
     const cwd = s.cwd ?? env.cwd;
-    for (const r of s.redirects) if (r.op !== "<" && r.op !== "dup" && !redirectOk(r as Redirect, ec, cwd, ec.scratch ?? [], env.platform) && !contained(ec, cwd, r.target, true)) return shown(env, cwd, r.target);
+    for (const r of s.redirects) if (r.op !== "<" && r.op !== "dup" && !redirectOk(r as Redirect, ec, cwd, ec.scratch ?? [], env.platform) && !contained(ec, cwd, r.target, true)) return { target: shown(env, cwd, r.target) };
   }
-  return null;
+  return { target: null };
 }
 
 /**

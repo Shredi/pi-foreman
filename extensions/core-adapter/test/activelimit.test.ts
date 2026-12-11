@@ -78,12 +78,12 @@ test("a closed marker without acquire counts to its end; no marker dir counts no
   assert.equal(queueWaitMs(path.join(out, "nope"), T0), 0);
 });
 
-test("single reviewer launch writes the cap as timeoutMs and keeps the active limit; tasks and chain are unchanged", () => {
+test("single reviewer launch writes limit plus cap as timeoutMs and keeps the active limit; tasks and chain are unchanged", () => {
   const cfg = { reviewer: { timeoutMinutes: 60 } };
   const single: Record<string, unknown> = { agent: "reviewer", task: "x" };
   applyLaunchTimeouts(single, cfg, 1800, 120);
   applyActiveLimit(single, 120);
-  assert.equal(single.timeoutMs, 120 * MIN);
+  assert.equal(single.timeoutMs, 180 * MIN);
   assert.equal(activeLimitOf(single), 60 * MIN);
   const tasks: Record<string, unknown> = { tasks: [{ agent: "reviewer", task: "x" }] };
   applyLaunchTimeouts(tasks, cfg, 1800, 120);

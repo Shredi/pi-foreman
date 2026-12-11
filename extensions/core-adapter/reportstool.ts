@@ -132,6 +132,17 @@ export function emitPendingLessons(s: ReportSession): number {
   }
 }
 
+/** What a `keys` value was, for the refusal: a string, null, nothing, or an array with a non-string item. */
+function receivedKind(v: unknown): string {
+  if (v === undefined) return "nothing";
+  if (v === null) return "null";
+  if (Array.isArray(v)) {
+    const bad = v.find((k) => typeof k !== "string");
+    return bad === undefined ? "an array of strings" : `an array with a ${bad === null ? "null" : typeof bad} item`;
+  }
+  return `a ${typeof v}`;
+}
+
 /** One `foreman_reports` call; refused in a child. */
 export function runReports(s: ReportSession, params: Record<string, unknown>): ToolText {
   if (s.isChild) return done(`${REPORTS_TOOL} is for the foreman session only.`, "refused", true);
@@ -145,7 +156,11 @@ export function runReports(s: ReportSession, params: Record<string, unknown>): T
       return done(renderList(entries.sort((a, b) => b.count - a.count || (a.last < b.last ? 1 : -1))), "listed");
     }
     if (params.action === "group") {
-      const r = groupKeys(store, Array.isArray(params.keys) ? params.keys.filter((k): k is string => typeof k === "string") : [], params.name, by);
+      const keys = params.keys;
+      if (!Array.isArray(keys) || !keys.every((k): k is string => typeof k === "string")) {
+        return done(`${REPORTS_TOOL}: keys must be an array of key strings, keys: ["<key>", "<key>"]; got ${receivedKind(keys)}`, "invalid", true);
+      }
+      const r = groupKeys(store, keys, params.name, by);
       return "error" in r ? done(`${REPORTS_TOOL}: ${r.error}`, "invalid", true) : done(`grouped ${r.keys.length} keys under ${r.key}`, "grouped");
     }
     if (params.action === "set") {

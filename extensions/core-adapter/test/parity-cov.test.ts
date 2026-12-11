@@ -373,6 +373,23 @@ test("a pass whose runner ends with exit 75 is 'did not finish', not 'wrote no c
   assert.doesNotMatch(r.stderr, /wrote no cover file/);
 });
 
+test("the parity pass runs on the targeted lane", async (t) => {
+  const py = await needPython(t);
+  if (!py) return;
+  const dir = tmpDir(t);
+  const runner = path.join(dir, "fake-runner.mjs");
+  const seen = path.join(dir, "argv.json");
+  fs.writeFileSync(runner, `import fs from "node:fs";\nfs.writeFileSync(${JSON.stringify(seen)}, JSON.stringify(process.argv.slice(2)));\nprocess.exit(75);\n`);
+  spawnSync(process.execPath, [COV, "safe_ops", "--tests", path.join(dir, "x.test.ts")], {
+    encoding: "utf8",
+    env: { ...process.env, FOREMAN_TEST_LOCK: "0", PI_FOREMAN_PARITY_COV_RUNNER: runner },
+    timeout: 120_000,
+  });
+  const argv = JSON.parse(fs.readFileSync(seen, "utf8"));
+  assert.equal(argv[0], "--targeted");
+  assert.ok(argv.includes("--import"));
+});
+
 test("usage errors are exit 2", () => {
   assert.equal(cli([]).status, 2);
   assert.equal(cli(["no_such_module"]).status, 2);
