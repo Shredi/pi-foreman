@@ -19,7 +19,7 @@ test("twin sandbox: the package root of the context lies inside the file root an
 });
 
 test("a message ends with CRLF on win32 and LF elsewhere", async () => {
-  const tmp = fs.realpathSync(mkTestTmp("cfgwin-nl-"));
+  const tmp = fs.realpathSync.native(mkTestTmp("cfgwin-nl-"));
   try {
     const io = { spawn: async () => { throw new Error("spawn"); }, fs: createFileRoot(tmp, { cwd: tmp }), now: () => 0, stdin: "", env: {}, cwd: tmp, fetch: async () => { throw new Error("fetch"); } };
     const run = (platform: string) => runConfigWith(["merged", "--agent-dir", path.join(tmp, "a")], io, { root: path.join(tmp, "pkg"), platform });

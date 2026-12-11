@@ -244,8 +244,8 @@ export function realpathP(fs: CompatRoot, p: string, abspath: (p: string) => str
 
 /**
  * True when the absolute path `abs` lies at or below the root of the file root (a path the root can answer for; outside it every member throws). The root is a
- * long, resolved name (Windows: `C:/Users/runneradmin`), `abs` may be spelled with an 8.3 short name (`C:/Users/RUNNER~1`): a path that is not inside by its
- * spelling is compared again by its resolved form (the nearest ancestor the root can resolve, with the rest appended).
+ * resolved name; the comparison is by spelling (case-folded on Windows). The production root is the drive root (`board.ts`), so every path on the drive is inside
+ * whatever its spelling; a short 8.3 spelling can only miss a root that is a sub-directory, and then `FileRoot.resolve` refuses it too (it checks the same spelling).
  */
 export function inFileRoot(fs: CompatRoot, abs: string): boolean {
   const win = /^[A-Za-z]:|\\/.test(fs.root);
@@ -255,19 +255,7 @@ export function inFileRoot(fs: CompatRoot, abs: string): boolean {
     const rel = m.relative(fold(m.resolve(fs.root)), fold(m.resolve(x)));
     return rel === "" || (rel !== ".." && !rel.startsWith(".." + m.sep) && !m.isAbsolute(rel));
   };
-  if (under(abs)) return true;
-  const rest: string[] = [];
-  let cur = m.resolve(abs);
-  for (;;) {
-    try {
-      return under(m.join(realpath(fs, cur), ...rest));
-    } catch {
-      const parent = m.dirname(cur);
-      if (parent === cur) return false;
-      rest.unshift(m.basename(cur));
-      cur = parent;
-    }
-  }
+  return under(abs);
 }
 
 /**

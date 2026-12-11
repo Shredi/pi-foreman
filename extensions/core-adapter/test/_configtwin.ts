@@ -32,7 +32,7 @@ export interface Sandbox {
 }
 
 export function sandbox(prefix = "cfgtwin-", env: Record<string, string> = {}): Sandbox {
-  const tmp = fs.realpathSync(mkTestTmp(prefix));
+  const tmp = fs.realpathSync.native(mkTestTmp(prefix));
   after(() => rmTestTmp(tmp));
   const agent = path.join(tmp, "agent");
   const project = path.join(tmp, "proj");

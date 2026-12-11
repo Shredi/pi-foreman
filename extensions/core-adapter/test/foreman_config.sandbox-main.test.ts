@@ -27,7 +27,7 @@ function recordOf(roots: { home: string; repoTop: string }, withFiles: boolean):
 
 /** The result of the live run (`io.fs` at the file-system root, no `packageRoot`) with an empty agent dir and cwd, paths of its temp folder made neutral. */
 async function liveStdout(): Promise<string> {
-  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pf-cfglive-")));
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "pf-cfglive-")));
   try {
     fs.mkdirSync(path.join(dir, "agent"));
     fs.mkdirSync(path.join(dir, "cwd"));
