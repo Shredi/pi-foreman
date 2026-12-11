@@ -375,3 +375,10 @@ test("off: the write and edit inner renderers get Pi's lastComponent as Pi passe
   row.renderCall(args, theme, { expanded: false, isError: false, toolCallId: "t1", lastComponent: undefined });
   assert.equal(seen.at(-1)!.lastComponent, undefined, "a chat rebuild (Pi passes undefined) reaches the inner as undefined");
 });
+
+test("a bare host without the optional pi APIs (registerFlag, renderers, events, entries) still loads, and status answers", () => {
+  const notes: { msg: string; level: string }[] = [];
+  const cv = calmview.register({} as unknown as ExtensionAPI);
+  cv.command("status", { ui: { notify: (msg: string, level: string) => notes.push({ msg, level }) } } as never);
+  assert.deepEqual(notes, [{ msg: "pi-foreman calm view: off", level: "info" }]);
+});

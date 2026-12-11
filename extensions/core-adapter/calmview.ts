@@ -27,14 +27,19 @@ export interface CalmView {
 export function register(pi: ExtensionAPI): CalmView {
   let on = false;
 
-  pi.registerFlag(CALM_FLAG, { type: "boolean", description: "Start with pi-foreman's calm view on (one dim line for wait notes, wake notices and file edits; Ctrl+O expands)." });
+  // A host that lacks an optional API (a test rig's fake pi, an older Pi) gets the part of calm view that API carries; the rest is skipped.
+  if (typeof pi.registerFlag === "function") {
+    pi.registerFlag(CALM_FLAG, { type: "boolean", description: "Start with pi-foreman's calm view on (one dim line for wait notes, wake notices and file edits; Ctrl+O expands)." });
+  }
 
   // Message rows: Pi's default box when off or expanded (undefined), else one line.
-  for (const type of FOLD_MESSAGES) {
-    pi.registerMessageRenderer(type, (message, options, theme) => {
-      if (!on || options.expanded || !foldsMessage(message.customType, message.details)) return undefined;
-      return new OneLine(theme.fg("dim", messageLine(message.customType, messageText(message.content))));
-    });
+  if (typeof pi.registerMessageRenderer === "function") {
+    for (const type of FOLD_MESSAGES) {
+      pi.registerMessageRenderer(type, (message, options, theme) => {
+        if (!on || options.expanded || !foldsMessage(message.customType, message.details)) return undefined;
+        return new OneLine(theme.fg("dim", messageLine(message.customType, messageText(message.content))));
+      });
+    }
   }
 
   // Tool rows: only write and edit are wrapped; every other tool gets the renderers Pi would use (the same object).
@@ -49,7 +54,7 @@ export function register(pi: ExtensionAPI): CalmView {
     folded.add(line);
     return line;
   };
-  pi.registerToolRenderer((name, next) => {
+  if (typeof pi.registerToolRenderer === "function") pi.registerToolRenderer((name, next) => {
     const inner = next();
     if (!inner || !FOLD_TOOLS.includes(name)) return inner;
     const folds = (ctx: Row): boolean => on && !ctx.expanded && !ctx.isError;
@@ -79,16 +84,21 @@ export function register(pi: ExtensionAPI): CalmView {
   });
 
   // The state of this session: the last calm entry of the branch, else the start option. Other sessions' entries never count.
-  pi.on("session_start", (_event, ctx: ExtensionContext) => {
-    const restored = latestCalm((ctx.sessionManager.getBranch?.() ?? []) as unknown[]);
-    on = restored ?? pi.getFlag(CALM_FLAG) === true;
-    pi.events.emit(CALM_EVENT, { on });
-  });
+  const emit = (data: { on: boolean }): void => {
+    if (typeof pi.events?.emit === "function") pi.events.emit(CALM_EVENT, data);
+  };
+  if (typeof pi.on === "function") {
+    pi.on("session_start", (_event, ctx: ExtensionContext) => {
+      const restored = latestCalm((ctx.sessionManager.getBranch?.() ?? []) as unknown[]);
+      on = restored ?? (typeof pi.getFlag === "function" && pi.getFlag(CALM_FLAG) === true);
+      emit({ on });
+    });
+  }
 
   function set(next: boolean, ctx: ExtensionCommandContext): void {
     on = next;
-    pi.appendEntry(CALM_ENTRY, { on });
-    pi.events.emit(CALM_EVENT, { on });
+    if (typeof pi.appendEntry === "function") pi.appendEntry(CALM_ENTRY, { on });
+    emit({ on });
     // Pi redraws a row only when its expansion changes: flip it and flip back, so every shrunk row draws again with the new state.
     const expanded = ctx.ui.getToolsExpanded();
     ctx.ui.setToolsExpanded(!expanded);
