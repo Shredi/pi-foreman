@@ -217,5 +217,5 @@ test("a kept run that moves to another bucket still updates a full checks list",
   const b = prDelta(a, snap(moved), false).state;
   assert.equal(b.checks?.items.length, 100);
   assert.notEqual(JSON.stringify(b.checks), JSON.stringify(a.checks));
-  assert.equal(b.checks?.items.find((i) => i.runId.endsWith("5") && i.name === "c5")?.conclusion, "failure");
+  assert.equal(b.checks?.items.find((i) => i.runId.endsWith("5") && i.name === "c5")?.conclusion, "fail");
 });
