@@ -36,13 +36,14 @@ test("the shipped registry runs its targets (the ledger and guard functions) and
   const py = await needPython(t);
   if (!py) return;
   assert.deepEqual(TARGETS.map((x) => x.name), [
-    "ledger_guard_stop._outside_fences", "ledger_guard_write._is_live_ledger_name", "ledger_guard_write._item_lengths", "ledger_guard_stop.OPEN_ITEM_RE", "ledger_guard_spawn.OPEN_ITEM_RE", "ledger_guard_stop._fence_mask",
+    "ledger_guard_stop._outside_fences", "ledger_guard_write._is_live_ledger_name", "ledger_guard_write._item_lengths", "ledger_bind._is_live_ledger_name", "ledger_bind.ledger_cli_targets", "ledger_bind._tool_failed",
+    "ledger_guard_stop.OPEN_ITEM_RE", "ledger_guard_spawn.OPEN_ITEM_RE", "ledger_guard_stop._fence_mask",
     "ledger_guard_spawn.main", "ledger_guard_stop.main", "ledger.split_eol",
     "norm", "norm_nt", "path_ops_posix", "path_ops_nt", "json_loads", "json_loads_quoted", "json_dumps", "json_dumps_str", "shlex_split",
     "sanitize_key", "derive_key", "validate_schema", "layer_merge",
   ]);
   const r = run(["--seeds", "5"]);
-  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.status, 0, `${r.stdout}\n${r.stderr}`);
   assert.equal(r.stdout.trim(), `checked ${TARGETS.length * 500} inputs over 5 seeds for ${TARGETS.length} targets`);
 });
 

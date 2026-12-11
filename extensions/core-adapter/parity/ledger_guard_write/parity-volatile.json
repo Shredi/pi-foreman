@@ -1,0 +1,7 @@
+[
+  {
+    "field": "metrics-ts",
+    "pattern": "\"ts\": [0-9]+(?:\\.[0-9]+)?",
+    "reason": "the metrics line of a denial carries time.time() rounded to milliseconds; the port reads io.now(), which the live test pins to a different instant than the Python process's clock"
+  }
+]

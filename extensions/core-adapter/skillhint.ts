@@ -4,6 +4,17 @@ const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 
 /** Skill names shorter than this are common words (`plan`, `test`): never matched in a task. */
 export const MIN_SKILL_NAME = 6;
 
+/**
+ * The launch `skill` value that applies to one launch entry (D360). A call's top-level key wins, then its `options.skill`; a single launch is
+ * its own call. A group's top-level key and `options.skill` reach every entry (pi-subagents applies them to each child); an entry's own key is
+ * the fallback. `false` and an absent key are returned as they are: the callers read only a string or a list.
+ */
+export function launchSkillValue(entry: unknown, call: unknown): unknown {
+  const fromCall = isObj(call) ? (call.skill !== undefined ? call.skill : isObj(call.options) ? call.options.skill : undefined) : undefined;
+  if (fromCall !== undefined) return fromCall;
+  return isObj(entry) ? entry.skill : undefined;
+}
+
 /** The skill names a launch entry passes in its `skill` key (a string, comma separated, or a list). */
 export function launchSkillKeys(entry: unknown): string[] {
   const v = isObj(entry) ? entry.skill : undefined;

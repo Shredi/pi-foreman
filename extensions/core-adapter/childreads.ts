@@ -17,6 +17,8 @@ export interface ChildLimits {
   deny: number;
   /** Set by the caller (index.ts) for the texts; childReadLimits never sets it. */
   role?: string;
+  /** The role's max reads (roleReadMax), set by the caller for the deny text; childReadLimits never sets it. */
+  max?: number;
 }
 
 export const DEFAULT_CHILD_READS: Record<string, ChildLimits> = { reviewer: { warn: 15, deny: 30 } };
@@ -50,6 +52,12 @@ export function childReadLimits(config: Json | undefined, role: string, allowanc
   const warn = Math.min(posInt(o.warn) ? o.warn : d.warn, base);
   const deny = Math.min(maxOf(o), posInt(allowance) ? allowance : base);
   return { warn: Math.max(1, Math.min(deny - (base - warn), deny)), deny };
+}
+
+/** The highest read allowance a launch of `role` can ask for (its `max`), or undefined when the role has no budget. */
+export function roleReadMax(config: Json | undefined, role: string): number | undefined {
+  const e = roleEntry(config, role);
+  return e ? maxOf(e) : undefined;
 }
 
 /** The deny a launch asks for: an explicit `reads` (clamped to `max`), else the size formula; `allowance` is absent when nothing changes. */
@@ -89,6 +97,14 @@ export function isReadOnlyBash(command: unknown): boolean {
   });
 }
 
+/** The deny text's last sentences (D347+): the launch key `reads` raises the limit below the role maximum; at the maximum, the work is split. */
+function allowanceSentence(limits: ChildLimits): string {
+  const count = " Reads inside one codemode script count once.";
+  if (limits.max === undefined) return count;
+  if (limits.deny < limits.max) return ` The top-level launch key reads raises this limit on a relaunch, up to ${limits.max}.${count}`;
+  return ` This launch is at the role maximum of ${limits.max} reads: no higher allowance is possible, so split the work into smaller launches.${count}`;
+}
+
 export type ChildReadDecision =
   | { kind: "allow" }
   | { kind: "warn"; count: number; text: string }
@@ -108,8 +124,8 @@ export class ChildReads {
     if (this.ids.has(top)) return { kind: "allow" };
     const n = this.ids.size + 1;
     if (n > limits.deny) {
-      if (limits.role === "builder") return { kind: "deny", count: n - 1, reason: `pi-foreman: [child_read_budget_exceeded] ${n - 1} read calls (limit ${limits.deny}). Further reads are refused. Make your edits now with what you know. If you cannot edit without more reads, end with STATUS: stuck and say what is missing.` };
-      return { kind: "deny", count: n - 1, reason: `pi-foreman: [child_read_budget_exceeded] ${n - 1} read calls (limit ${limits.deny}). Stop reading: return your report now with what you have. If you cannot finish, start it with "STATUS: stuck" and say what is missing.` };
+      if (limits.role === "builder") return { kind: "deny", count: n - 1, reason: `pi-foreman: [child_read_budget_exceeded] ${n - 1} read calls (limit ${limits.deny}). Further reads are refused. Make your edits now with what you know. If you cannot edit without more reads, end with STATUS: stuck and say what is missing.${allowanceSentence(limits)}` };
+      return { kind: "deny", count: n - 1, reason: `pi-foreman: [child_read_budget_exceeded] ${n - 1} read calls (limit ${limits.deny}). Stop reading: return your report now with what you have. If you cannot finish, start it with "STATUS: stuck" and say what is missing.${allowanceSentence(limits)}` };
     }
     this.ids.add(top);
     if (n >= limits.warn && limits.role === "builder") return { kind: "warn", count: n, text: `pi-foreman: read budget ${n} of ${limits.deny} read calls. Stop reading and write the code now with what you know; at ${limits.deny} further reads are refused.` };

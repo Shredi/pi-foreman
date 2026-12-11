@@ -459,7 +459,12 @@ const SIMPLE: Record<string, string> = { '"': '"', "\\": "\\", "/": "/", b: "\b"
  * throws for anything Python refuses; then the model is built by an explicit-stack parser (no recursion, so a deep document costs no JS stack).
  */
 export function pyJsonModel(text: string): PyVal {
-  pyJsonLoads(text);
+  return pyJsonModelLimit(text);
+}
+
+/** `pyJsonModel` with the nesting `limit` of another platform (default the running one); for the ports that model a platform's RecursionError. */
+export function pyJsonModelLimit(text: string, limit?: number): PyVal {
+  pyJsonLoads(text, limit);
   const n = text.length;
   let i = 0;
   const ws = (): void => {
@@ -585,6 +590,53 @@ function dumpStr(s: string): string {
     else out += c;
   }
   return `${out}"`;
+}
+
+/** True for the error `pyJsonModel` throws for a text `json.load` refuses (ValueError: a syntax error, a too long int) or cannot nest (RecursionError). */
+export const isJsonFailure = (e: unknown): boolean => e instanceof SyntaxError || e instanceof PyUncaught;
+
+/** Nesting of containers CPython 3.13's pure-Python `json.dump` encoder survives under `ledger_bind.main` (measured: 995 open containers pass, the 996th raises RecursionError). */
+export const DUMP_MAX_DEPTH = 995;
+
+/**
+ * `json.dump(value, f)` as the stream sees it: `json.dump` runs the pure-Python chunked encoder, one generator frame per container, so a value nested deeper than
+ * `maxDepth` containers writes everything before the first container that does not fit and then raises RecursionError. `ok` is false then, `text` the partial file.
+ */
+export function pyJsonDumpStream(v: PyVal, maxDepth: number = DUMP_MAX_DEPTH): { text: string; ok: boolean } {
+  const out: string[] = [];
+  class Overflow extends Error {}
+  const walk = (x: PyVal, depth: number): void => {
+    if (!Array.isArray(x) && !isDict(x)) {
+      out.push(pyDumps(x));
+      return;
+    }
+    if (depth > maxDepth) throw new Overflow();
+    if (Array.isArray(x)) {
+      if (x.length === 0) return void out.push("[]");
+      out.push("[");
+      x.forEach((e, i) => {
+        if (i > 0) out.push(", ");
+        walk(e, depth + 1);
+      });
+      out.push("]");
+      return;
+    }
+    if (x.size === 0) return void out.push("{}");
+    out.push("{");
+    [...x].forEach(([k, e], i) => {
+      if (i > 0) out.push(", ");
+      out.push(`${dumpStr(k)}: `);
+      walk(e, depth + 1);
+    });
+    out.push("}");
+  };
+  try {
+    walk(v, 1);
+    return { text: out.join(""), ok: true };
+  } catch (e) {
+    if (e instanceof Overflow) return { text: out.join(""), ok: false };
+    throw e;
+  }
 }
 
 /** An ordered dict from pairs (the dicts the guards write). */

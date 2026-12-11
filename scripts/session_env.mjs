@@ -4,10 +4,10 @@ import * as fs from "node:fs";
 
 const { keys, prefixes } = JSON.parse(fs.readFileSync(new URL("../extensions/core-adapter/test/session-env.json", import.meta.url), "utf8"));
 
-/** A copy of `env` without the listed session variables; unrelated variables stay. */
-export function withoutSessionEnv(env) {
+/** A copy of `env` without the listed session variables (those named in `keep` stay); unrelated variables stay. */
+export function withoutSessionEnv(env, keep = []) {
   const out = {};
-  for (const [k, v] of Object.entries(env)) if (!keys.includes(k) && !prefixes.some((p) => k.startsWith(p))) out[k] = v;
+  for (const [k, v] of Object.entries(env)) if (keep.includes(k) || (!keys.includes(k) && !prefixes.some((p) => k.startsWith(p)))) out[k] = v;
   return out;
 }
 

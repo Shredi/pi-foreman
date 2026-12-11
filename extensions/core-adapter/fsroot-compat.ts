@@ -1,6 +1,6 @@
-// Stopgap for file checks a Python-faithful port needs and FileRoot (paritykit.ts) may not carry yet: `realpath` and `isFile` (step 05 adds them to FileRoot),
-// `isDir` and `lexists` (optional members of FileRoot since step 08). Each helper uses the member of the root when it has one, else a local fallback built
-// on `resolve`, `exists` and `readdir`. When step 05 has merged, a port switches to the members and this file goes away. Temporary migration code.
+// Helpers for the file checks a Python-faithful port needs. Step 05's FileRoot (paritykit.ts) carries `realpath` and `isFile`: each helper uses the member of the
+// root when it has one. What step 05 lacks stays local: `isDir`, `lexists` and `readlink` (optional members added by step 08), and the fallbacks for a root
+// without the member, which only the test doubles are (a Windows-shaped root on a POSIX host, a bare root); the real roots always take the member. Temporary migration code.
 //
 // Exports (all take the root first):
 //   realpath(fs, p)   `os.path.realpath(p)` (non-strict): symlinks of the existing prefix resolved, a missing rest kept, `..` applied to the resolved path
@@ -16,9 +16,10 @@
 // bytes as UTF-8, so a bad byte arrives as U+FFFD: a target holding U+FFFD is refused, which also refuses a target that really holds that character.
 import * as path from "node:path";
 import type { FileRoot } from "./paritykit.ts";
+import { ntpath } from "./pynorm.ts";
 
-/** A FileRoot that may carry step 05's members. */
-export type CompatRoot = FileRoot & { realpath?(p: string): string; isFile?(p: string): boolean };
+/** A FileRoot whose step 05 members (`realpath`, `isFile`) may be missing (a test double). */
+export type CompatRoot = Omit<FileRoot, "realpath" | "isFile"> & { realpath?(p: string): string; isFile?(p: string): boolean };
 
 export function isDir(fs: CompatRoot, p: string): boolean {
   if (fs.isDir) return fs.isDir(p);
@@ -66,6 +67,8 @@ export function realpath(fs: CompatRoot, p: string): string {
   else if (/^[A-Za-z]:[\\/]|^[\\/]{2}/.test(p)) raw = p;
   else if (/^[\\/]/.test(p)) raw = m.parse(cwd).root.slice(0, 2) + p;
   else raw = `${cwd}\\${p}`;
+  // CPython's `ntpath.realpath` runs `normpath` first: a `..` folds into the text before any link is followed (and Windows itself opens `a\..\x` that way)
+  if (win) raw = ntpath.normpath(raw);
   // The root of the file root is already a real path: the walk starts there when `p` lies below it (the components above it are never asked), else at the
   // root of the path (`/`, `C:\`).
   const base = fs.root;
