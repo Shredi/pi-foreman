@@ -26,10 +26,7 @@ test("the extension registers the renderer for the stop gate type", () => {
   } catch {
     // the factory may need more of the host than this fake offers; registration happens before that point
   }
-  // calm view registers its own renderers (FOLD_MESSAGES) on the same host, so compare by membership, not the whole list
-  assert.equal(registered.filter((t) => t === STOP_GATE_TYPE).length, 1, `registered: ${registered.join(", ")}`);
-  for (const t of registered) {
-    if (t !== STOP_GATE_TYPE) assert.ok(FOLD_MESSAGES.includes(t), `stray renderer for ${t}`);
-  }
+  // the exact list, in factory order: the stop gate renderer first, then calm view's FOLD_MESSAGES
+  assert.deepEqual(registered, [STOP_GATE_TYPE, ...FOLD_MESSAGES]);
   assert.equal(FOLD_MESSAGES.includes(STOP_GATE_TYPE), false, "the stop gate type is not a calm view type");
 });
