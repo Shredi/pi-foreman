@@ -39,10 +39,8 @@ export class RetroState {
   /** Closed item ids at the last compaction (digest "closed since"). */
   private closedBefore = new Set<string>();
   private pending: { text: string; closed: Set<string> } | null = null;
-  /** The digest appended to the pi-foreman section since the last compaction ("" before the first). */
+  /** The digest of the last successful compaction ("" before the first); it reaches the model in the state message (statemsg.ts). */
   digest = "";
-  /** The pi-foreman section without the digest (set by before_agent_start). */
-  base = "";
   /** Foreman: ledger items a launch cited, by run id until its run end. */
   readonly launchItems = new Map<string, string[]>();
   /** `/retro --model`: the file the next foreman agent_end appends its reply to. */
@@ -59,23 +57,18 @@ export class RetroState {
     this.pending = buildDigest({ ledgerPath, ledger, closedBefore: this.closedBefore, hints: this.hints.last(8) });
   }
 
-  /** session_compact: commit the prepared digest; the section to re-put, or null when unchanged. */
-  commit(): string | null {
-    if (!this.pending) return null;
+  /** session_compact: commit the prepared digest. */
+  commit(): void {
+    if (!this.pending) return;
     this.digest = this.pending.text;
     this.closedBefore = this.pending.closed;
     this.pending = null;
-    return this.base ? withDigest(this.base, this.digest) : null;
   }
 
   /** session_compact_failed: drop the prepared digest. */
   drop(): void {
     this.pending = null;
   }
-}
-
-export function withDigest(base: string, digest: string): string {
-  return [base, digest].filter(Boolean).join("\n\n");
 }
 
 /** A session id as a file name. */
