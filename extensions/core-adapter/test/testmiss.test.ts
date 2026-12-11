@@ -111,3 +111,39 @@ test("baseBranchExec: the env handoff only when a base branch is set", async () 
   assert.equal(e.FOREMAN_TEST_BASE_BRANCH, "develop");
   assert.equal(e.PATH, process.env.PATH);
 });
+
+test("local results: dirty, changedDuringRun, empty tree key, reuse lines and other heads are left out; two commands with one 120-char prefix stay apart by commandHash", async () => {
+  const r = repo();
+  const common = fs.realpathSync(path.join(r.dir, ".git"));
+  const repoKey = process.platform === "win32" ? common.toLowerCase() : common;
+  fs.mkdirSync(r.hist, { recursive: true });
+  const prefix = "npm run suite -- " + "x".repeat(103); // 120 characters: both commands cut to the same text
+  const base = { repo: repoKey, head: r.head, dirty: false, tree: "t1", treeStart: "t1", exit: 0 };
+  const rows = [
+    { ...base, id: "ok1", command: prefix, commandHash: "h-a", group: "unit", ended: "2026-01-01T00:00:01.000Z" },
+    { ...base, id: "ok2", command: prefix, commandHash: "h-b", exit: 1, ended: "2026-01-01T00:00:02.000Z" },
+    { ...base, id: "dirty", command: "d", commandHash: "h-d", dirty: true, ended: "2026-01-01T00:00:03.000Z" },
+    { ...base, id: "during", command: "c", commandHash: "h-c", tree: "t2", changedDuringRun: true, ended: "2026-01-01T00:00:04.000Z" },
+    { ...base, id: "notree", command: "n", commandHash: "h-n", tree: "", treeStart: "", ended: "2026-01-01T00:00:05.000Z" },
+    { ...base, id: "reuse", command: "r", commandHash: "h-r", reusedFrom: "ok1", ended: "2026-01-01T00:00:06.000Z" },
+    { ...base, id: "other", command: "o", commandHash: "h-o", head: "d".repeat(40), ended: "2026-01-01T00:00:07.000Z" },
+  ];
+  fs.writeFileSync(path.join(r.hist, "history.jsonl"), rows.map((x) => JSON.stringify(x)).join("\n") + "\n");
+  await recordMisses({ key: K, cwd: r.dir, snap: snapOf(r.head, [run("1", "unit")]), runs: [run("1", "unit")] }, { dir: r.hist });
+  const m = readRows(r.hist, "misses")[0]!;
+  assert.deepEqual((m.local as { id: string }[]).map((l) => l.id).sort(), ["ok1", "ok2"]);
+});
+
+test("a budget that runs out: the row is still written with changedError, and the answer line is returned", async () => {
+  const r = repo();
+  const lines = await recordMisses({ key: K, cwd: r.dir, snap: snapOf(r.head, [run("1", "unit")]), runs: [run("1", "unit")] }, { dir: r.hist, budgetMs: 0 });
+  assert.equal(lines.length, 1);
+  assert.equal(lines[0]!.unknown, true);
+  const rows = readRows(r.hist, "misses");
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0]!.changedPaths, null);
+  assert.match(String(rows[0]!.changedError), /timed out/);
+  assert.equal(rows[0]!.head, r.head);
+  assert.equal(rows[0]!.pr, 7);
+  assert.equal((rows[0]!.checks as unknown[]).length, 1);
+});

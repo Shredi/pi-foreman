@@ -68,11 +68,11 @@ export function matchPattern(pattern, file) {
   const parts = [];
   for (const s of ps) if (!(s === "**" && parts[parts.length - 1] === "**")) parts.push(s);
   // dp over pattern parts, one row per path segment: cur[i] = the first j path segments match the first i parts
-  let cur = new Array(parts.length + 1).fill(false);
+  let cur = Array.from({ length: parts.length + 1 }, () => false);
   cur[0] = true;
   for (let i = 1; i <= parts.length; i++) cur[i] = cur[i - 1] && parts[i - 1] === "**";
   for (let j = 1; j <= segs.length; j++) {
-    const next = new Array(parts.length + 1).fill(false);
+    const next = Array.from({ length: parts.length + 1 }, () => false);
     for (let i = 1; i <= parts.length; i++) {
       next[i] = parts[i - 1] === "**" ? next[i - 1] || cur[i] : cur[i - 1] && segMatch(parts[i - 1], segs[j - 1]);
     }
@@ -349,6 +349,6 @@ export async function changedFromBase(git, baseBranch) {
     if (wt === null) return { error: "git diff failed" };
     dirty = splitZ(wt).length > 0;
   }
-  const paths = [...new Set([...splitZ(tracked), ...loose])].sort();
+  const paths = [...new Set([...splitZ(tracked), ...loose])].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   return { paths, dirty, mergeBase: mb ? mb.sha : null, base: mb ? mb.ref : null };
 }

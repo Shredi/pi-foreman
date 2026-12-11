@@ -169,3 +169,25 @@ test("checks round-trips through the stored record; an older record without it l
     assert.equal(r.status === "ok" ? r.watches[0]!.state.checks : "x", undefined);
   }
 });
+
+test("a watch armed over a head that already has a miss row writes no second row and still sends the message with the miss line", async () => {
+  const { recordMisses } = await import("../testmiss.ts");
+  const { readRows } = await import("../../../scripts/foreman_test_groups.mjs");
+  const { trackedTmp } = await import("./_tmpbase.ts");
+  const dir = trackedTmp("prw-miss-");
+  const real = (job: Parameters<typeof recordMisses>[0]) => recordMisses(job, { dir });
+  const failed = snap([run("2", "lint", "failed")]);
+  const x1 = harness({ miss: (job) => real({ key: K, snap: failed, ...job }) });
+  x1.set(failed);
+  await x1.tick();
+  assert.equal(readRows(dir, "misses").length, 1);
+  const id = readRows(dir, "misses")[0]!.id as string;
+  // a second watch of the same PR (last === "arming"): the same failed run is fresh to it again
+  const x2 = harness({ miss: (job) => real({ key: K, snap: failed, ...job }) });
+  x2.set(failed);
+  await x2.tick();
+  assert.equal(readRows(dir, "misses").filter((r) => r.row === "miss").length, 1);
+  assert.equal(x2.jobs.length, 1);
+  assert.match(x2.last(), /- failed lint /);
+  assert.ok(x2.last().includes(`- miss record ${id}: lint on`), x2.last());
+});

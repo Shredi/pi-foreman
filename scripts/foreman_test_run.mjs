@@ -1917,7 +1917,7 @@ async function main(rawArgv, env = process.env) {
       acquired: acquiredAt === undefined ? null : new Date(acquiredAt).toISOString(),
       ended: new Date(ended).toISOString(),
       exit: exitCode,
-      ...(facts?.fields ?? {}),
+      ...facts?.fields,
       ...(changedDuringRun ? { changedDuringRun: true } : {}),
     });
     if (facts?.row) appendLine(path.join(historyDir, CHANGES_FILE), { id, ended: new Date(ended).toISOString(), head: facts.fields.head ?? null, ...facts.row }, { maxBytes: CHANGES_MAX_BYTES, archives: CHANGES_ARCHIVES, stem: "changes" });
