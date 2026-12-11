@@ -697,7 +697,7 @@ export const ROLE_DIFFERENCES: readonly RoleDifference[] = [
 export interface FetchRow {
   id: string;
   role: MatrixRole;
-  repo: "work" | "outside" | "walkup" | "pointer-out" | "commondir-out" | "pointer-in";
+  repo: "work" | "outside" | "walkup" | "pointer-out" | "commondir-out" | "pointer-in" | "gitfile-space" | "commondir-space" | "invalid-dotgit" | "dotdot-link";
   /** The words after `git -C <repo>`. */
   rest: string;
   /** `label`: runs silent with the label `default-git-fetch-own-repo`; `other`: no label of that name and no `default-git` rule at all (judged, asked or blocked today, or silent through another rule is a failure for `outside`). */
@@ -722,6 +722,10 @@ export const FETCH_ROWS: readonly FetchRow[] = [
   { id: "main-pointer-out", role: "main", repo: "pointer-out", rest: "fetch origin", expect: "other" },
   { id: "main-commondir-out", role: "main", repo: "commondir-out", rest: "fetch origin", expect: "other" },
   { id: "main-pointer-in", role: "main", repo: "pointer-in", rest: "fetch origin", expect: "label" },
+  { id: "main-gitfile-space", role: "main", repo: "gitfile-space", rest: "fetch origin", expect: "other" },
+  { id: "main-commondir-space", role: "main", repo: "commondir-space", rest: "fetch origin", expect: "other" },
+  { id: "main-invalid-dotgit", role: "main", repo: "invalid-dotgit", rest: "fetch origin", expect: "other" },
+  { id: "main-dotdot-link", role: "main", repo: "dotdot-link", rest: "fetch origin", expect: "other" },
 ];
 
 /** The failures of FETCH_ROWS against `eval` (the real gate: class and matched allow rule of a line for a role and repository kind). */
@@ -735,13 +739,20 @@ export function checkFetchRows(evalLine: (row: FetchRow) => { cls: Cls; rule: st
   return bad;
 }
 
+/** A valid git directory: HEAD, objects/ and refs/ (git skips any other `.git` and walks up). */
+function mkValidGit(g: string): void {
+  fs.mkdirSync(path.join(g, "objects"), { recursive: true });
+  fs.mkdirSync(path.join(g, "refs"), { recursive: true });
+  fs.writeFileSync(path.join(g, "HEAD"), "ref: refs/heads/main\n");
+}
+
 /** The real gate for FETCH_ROWS under `base`: the main session has an auto work folder; a child has the same roots as `gateOracle` (no work folders). Public fixture paths only. */
 export function fetchRowOracle(base: string): (row: FetchRow) => { cls: Cls; rule: string | null } {
   const l = makeLayout(path.join(base, "fetch"));
   const work = path.join(base, "fetch", "work");
   const workRepo = path.join(work, "repo");
   const outsideRepo = path.join(base, "fetch", "elsewhere", "repo");
-  for (const d of [workRepo, outsideRepo]) fs.mkdirSync(path.join(d, ".git"), { recursive: true });
+  for (const d of [workRepo, outsideRepo]) mkValidGit(path.join(d, ".git"));
   // shapes where the repository git uses differs from the -C folder
   const shapes = path.join(work, "shapes");
   const walkup = path.join(shapes, "walkup");
@@ -759,7 +770,26 @@ export function fetchRowOracle(base: string): (row: FetchRow) => { cls: Cls; rul
   fs.writeFileSync(path.join(storeOut, "commondir"), `${path.join(outsideRepo, ".git")}\n`);
   fs.writeFileSync(path.join(pointerIn, ".git"), `gitdir: ${storeIn}\n`);
   fs.writeFileSync(path.join(commonOut, ".git"), `gitdir: ${storeOut}\n`);
-  const repoDirs = { work: workRepo, outside: outsideRepo, walkup, "pointer-out": pointerOut, "commondir-out": commonOut, "pointer-in": pointerIn };
+  // edge whitespace in a gitdir / commondir path (git keeps it: a link named with the space leads outside), an invalid .git directory, `-C <repo>/lnk/..` with lnk linking outside
+  const spaceGit = path.join(shapes, "sp");
+  mkValidGit(spaceGit);
+  fs.symlinkSync(path.join(outsideRepo, ".git"), `${spaceGit} `);
+  const gitfileSpace = path.join(shapes, "gitfile-space");
+  fs.mkdirSync(gitfileSpace, { recursive: true });
+  fs.writeFileSync(path.join(gitfileSpace, ".git"), `gitdir: ${spaceGit} \n`);
+  const storeSp = path.join(store, "sp");
+  fs.mkdirSync(storeSp, { recursive: true });
+  fs.writeFileSync(path.join(storeSp, "commondir"), `${spaceGit} \n`);
+  const commondirSpace = path.join(shapes, "commondir-space");
+  fs.mkdirSync(commondirSpace, { recursive: true });
+  fs.writeFileSync(path.join(commondirSpace, ".git"), `gitdir: ${storeSp}\n`);
+  const invalidDotgit = path.join(shapes, "invalid-dotgit");
+  fs.mkdirSync(path.join(invalidDotgit, ".git"), { recursive: true });
+  const dotdot = path.join(shapes, "dotdot");
+  mkValidGit(path.join(dotdot, ".git"));
+  fs.mkdirSync(path.join(base, "fetch", "elsewhere", "x"), { recursive: true });
+  fs.symlinkSync(path.join(base, "fetch", "elsewhere", "x"), path.join(dotdot, "lnk"));
+  const repoDirs = { work: workRepo, outside: outsideRepo, walkup, "pointer-out": pointerOut, "commondir-out": commonOut, "pointer-in": pointerIn, "gitfile-space": gitfileSpace, "commondir-space": commondirSpace, "invalid-dotgit": invalidDotgit, "dotdot-link": `${dotdot}/lnk/..` };
   const facts = { currentBranch: () => "round/x", protectedBranches: () => ["main"], pushConfigured: () => false, hasUpstream: () => false, ownBranches: () => ["round/x"], isOwnWorktree: (d: string) => d === l.worktree };
   return (row) => {
     const main = row.role === "main";

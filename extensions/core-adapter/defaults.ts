@@ -279,39 +279,71 @@ function cdIntoOwn(argv: string[], cwd: string, c: DefaultCtx): boolean {
   return abs !== null && c.facts.isOwnWorktree(abs);
 }
 
+/** A git path line as git reads it: only a trailing `\r`/`\n` is dropped; empty, leading or trailing whitespace and an inner newline give null. */
+function gitPathLine(raw: string): string | null {
+  const t = raw.replace(/[\r\n]+$/, "");
+  return t === "" || /^\s|\s$|[\r\n\0]/.test(t) ? null : t;
+}
+
 /**
- * The repository git uses for `-C <dir>` lies in the work folder `folder`, read from the filesystem only: `<dir>/.git` is a directory, or a file whose `gitdir:` target
- * (relative to `dir`) is a directory in the folder; a `commondir` of that git dir must lie in the folder too. No `.git` in `dir` (git would walk up), a link, an unreadable file or any other shape: false.
+ * The repository git uses for `-C <dir>` (`dir`: the real path git chdirs into) lies in the work folder `folder`, read from the filesystem only: `<dir>/.git` is a valid git directory (HEAD file, `objects/` and `refs/`),
+ * or a file holding exactly `gitdir: <path>` whose target (relative to `dir`) is a directory in the folder; a `commondir` of that git dir (read the same exact way) must lie in the folder too.
+ * No `.git` in `dir` (git would walk up), an invalid `.git` directory, a link, an unreadable file or any other shape: false.
  */
 function repoInFolder(c: DefaultCtx, dir: string, folder: string): boolean {
   const inside = (p: string): boolean => rootHolds(folder, p, c.platform, c.roots.realpath, c.roots.worktree);
+  const kind = (p: string, dirOk: boolean): boolean => {
+    const s = fs.lstatSync(p);
+    return dirOk ? s.isDirectory() : s.isFile();
+  };
   try {
+    if (!inside(dir)) return false;
     const dot = path.join(dir, ".git");
     const st = fs.lstatSync(dot);
     let gitDir = dot;
     if (st.isFile()) {
-      const m = /^gitdir:[ \t]*(.+?)[ \t]*(?:\r?\n|$)/.exec(fs.readFileSync(dot, "utf8"));
-      if (!m) return false;
-      gitDir = path.resolve(dir, m[1]);
-    } else if (!st.isDirectory()) return false;
+      const raw = fs.readFileSync(dot, "utf8");
+      const target = raw.startsWith("gitdir: ") ? gitPathLine(raw.slice(8)) : null;
+      if (target === null) return false;
+      gitDir = path.resolve(dir, target);
+    } else if (st.isDirectory()) {
+      if (!kind(path.join(dot, "HEAD"), false) || !kind(path.join(dot, "objects"), true) || !kind(path.join(dot, "refs"), true)) return false;
+    } else return false;
     if (!fs.statSync(gitDir).isDirectory() || !inside(gitDir)) return false;
     let common: string | null = null;
     try {
-      common = fs.readFileSync(path.join(gitDir, "commondir"), "utf8").trim();
+      common = gitPathLine(fs.readFileSync(path.join(gitDir, "commondir"), "utf8"));
+      if (common === null) return false;
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== "ENOENT") return false;
     }
-    return common === null || (common !== "" && inside(path.resolve(gitDir, common)));
+    return common === null || inside(path.resolve(gitDir, common));
   } catch {
     return false;
   }
 }
 
+/** The directory git really chdirs into for the leading `-C` words of `argv`: the words joined to `base` without textual `..` normalization (the OS resolves links before `..`), then its real path (`realpathSync.native`: the JS one folds `..` by text). Null when it does not match the gate's own resolution `cwd` or cannot be resolved. */
+function realCDir(argv: string[], base: string, cwd: string): string | null {
+  let at = base;
+  for (let i = 0; argv[i] === "-C"; i += 2) {
+    const w = argv[i + 1];
+    if (typeof w !== "string" || w === "") return null;
+    at = path.isAbsolute(w) ? w : `${at}/${w}`;
+  }
+  try {
+    if (path.normalize(at) !== path.normalize(cwd)) return null;
+    return fs.realpathSync.native(at);
+  } catch {
+    return null;
+  }
+}
+
 /** A fetch into `dir` may run by default (`default-git-fetch-own-repo`): the main session, `dir` lies in an `auto` work folder (`workFolderOf`: not a protected place), it is neither the worktree, scratch nor an own worktree (those keep today's path), not under the package root, an install root or the state dir, and in no read-only root. */
-function fetchOwnRepoDir(c: DefaultCtx, dir: string): boolean {
+function fetchOwnRepoDir(c: DefaultCtx, dir: string, real: string | null): boolean {
   const r = c.roots;
   const folder = workFolderOf(r, c.platform, dir);
-  if (r.child || folder?.mode !== "auto" || ownGitRoot(c, dir) || c.facts.isOwnWorktree?.(dir) || !repoInFolder(c, dir, folder.path)) return false;
+  if (r.child || folder?.mode !== "auto" || ownGitRoot(c, dir) || c.facts.isOwnWorktree?.(dir) || real === null || !repoInFolder(c, real, folder.path)) return false;
   if ([r.pkgRoot, ...r.install, ...(r.state ? [r.state] : [])].some((d) => !!d && rootHolds(d, dir, c.platform, r.realpath, r.worktree))) return false;
   return !foreignReadRoot(c, dir);
 }
@@ -348,7 +380,7 @@ function gitDefault(argv: string[], text: string, cwd: string, c: DefaultCtx, ec
     if (after[0] !== "push") {
       if (!gitDirReadable(c.roots, cwd, c.platform)) return null;
       // a plain fetch (remote-tracking refs and tags only) into a repository of an auto work folder: its own default; no other write form gets one there
-      if (after[0] === "fetch" && fetchFormOk(after.slice(1)) && fetchOwnRepoDir(c, cwd)) return "default-git-fetch-own-repo";
+      if (after[0] === "fetch" && fetchFormOk(after.slice(1)) && fetchOwnRepoDir(c, cwd, realCDir(argv, c.cwd, cwd))) return "default-git-fetch-own-repo";
       const plain = gitDefault(after, text, cwd, c, ec, { ...chain, words: [chain.words[0], ...after] });
       // a read-only root (`additionalDirectories`, an install root) is no place for a git write: only the worktree and scratch dirs keep a write default
       return plain === null || plain === "default-git-read" || ownGitRoot(c, cwd) ? plain : null;

@@ -22,7 +22,13 @@ const homeRepo = path.join(base, "home", "other");
 const pkg = path.join(work, "pkg");
 const pkgRepo = path.join(pkg, "sub");
 const wtInWork = path.join(work, "own-wt");
-for (const d of [wt, scr, repo, readRepo, homeRepo, pkgRepo, wtInWork]) fs.mkdirSync(path.join(d, ".git"), { recursive: true });
+/** A valid git directory (git skips a `.git` without HEAD, objects and refs and walks up). */
+const mkGit = (g: string): void => {
+  fs.mkdirSync(path.join(g, "objects"), { recursive: true });
+  fs.mkdirSync(path.join(g, "refs"), { recursive: true });
+  fs.writeFileSync(path.join(g, "HEAD"), "ref: refs/heads/main\n");
+};
+for (const d of [wt, scr, repo, readRepo, homeRepo, pkgRepo, wtInWork]) mkGit(path.join(d, ".git"));
 after(() => fs.rmSync(base, { recursive: true, force: true }));
 
 const roots = (o: Partial<GateRoots> = {}): GateRoots => ({
@@ -102,7 +108,7 @@ test("git -C into a folder without .git (git walks up into a parent repository o
   const d = mkDir(path.join(work, "nogit"));
   assert.ok(!/default-git/.test(rule(sh(`git -C ${shPath(d)} fetch origin`)) ?? ""));
   const plain = path.join(work, "plainrepo");
-  mkDir(path.join(plain, ".git"));
+  mkGit(path.join(plain, ".git"));
   assert.equal(rule(sh(`git -C ${shPath(plain)} fetch origin`)), LABEL);
 });
 
@@ -135,4 +141,59 @@ test("an unreadable or malformed .git file, and -C <repo>/.git, get no label", (
   fs.writeFileSync(path.join(bad, ".git"), "nonsense\n");
   assert.notEqual(rule(sh(`git -C ${shPath(bad)} fetch origin`)), LABEL);
   assert.notEqual(rule(sh(`git -C ${shPath(repo)}/.git fetch origin`)), LABEL);
+});
+
+// ledger item 9, revision: the exact git forms (a path with edge whitespace or a newline, an invalid .git directory, a `-C` word with `..` after a link)
+const outsideLink = (name: string, target: string): void => fs.symlinkSync(target, path.join(work, name));
+
+test("case A: a .git file with gitdir path edge whitespace, two spaces after gitdir:, or a newline in the path gets no label", () => {
+  const g = mkDir(path.join(work, "gA"));
+  mkGit(g);
+  outsideLink("gA ", path.join(outsideParent, ".git"));
+  for (const [n, body] of [["a-trail", `gitdir: ${g} \n`], ["a-two", `gitdir:  ${g}\n`], ["a-nl", `gitdir: ${g}\n${g}\n`], ["a-lead", `gitdir: \t${g}\n`], ["a-noprefix", `gitdir:${g}\n`]] as const) {
+    const d = mkDir(path.join(work, n));
+    fs.writeFileSync(path.join(d, ".git"), body);
+    const o = sh(`git -C ${shPath(d)} fetch origin`);
+    assert.notEqual(rule(o), LABEL, `${n}: ${shape(o)}`);
+  }
+  const ok = mkDir(path.join(work, "a-ok"));
+  fs.writeFileSync(path.join(ok, ".git"), `gitdir: ${g}\r\n`);
+  assert.equal(rule(sh(`git -C ${shPath(ok)} fetch origin`)), LABEL);
+});
+
+test("case B: a commondir with edge whitespace or an inner newline gets no label; a clean one gets it", () => {
+  const common = mkDir(path.join(work, "cB"));
+  mkGit(common);
+  outsideLink("cB ", path.join(outsideParent, ".git"));
+  for (const [n, body] of [["b-trail", `${common} \n`], ["b-lead", ` ${common}\n`], ["b-nl", `${common}\n${common}\n`], ["b-ok", `${common}\r\n`]] as const) {
+    const gd = mkDir(path.join(work, `gd-${n}`));
+    fs.writeFileSync(path.join(gd, "commondir"), body);
+    const d = mkDir(path.join(work, n));
+    fs.writeFileSync(path.join(d, ".git"), `gitdir: ${gd}\n`);
+    const o = sh(`git -C ${shPath(d)} fetch origin`);
+    if (n === "b-ok") assert.equal(rule(o), LABEL, shape(o));
+    else assert.notEqual(rule(o), LABEL, `${n}: ${shape(o)}`);
+  }
+});
+
+test("case E: an invalid .git directory (git walks up) gets no label", () => {
+  for (const [n, parts] of [["e-empty", []], ["e-nohead", ["objects/", "refs/"]], ["e-noobjects", ["HEAD", "refs/"]], ["e-norefs", ["HEAD", "objects/"]], ["e-headdir", ["HEAD/", "objects/", "refs/"]]] as const) {
+    const d = mkDir(path.join(work, n));
+    const g = mkDir(path.join(d, ".git"));
+    for (const p of parts) p.endsWith("/") ? mkDir(path.join(g, p)) : fs.writeFileSync(path.join(g, p), "x\n");
+    const o = sh(`git -C ${shPath(d)} fetch origin`);
+    assert.notEqual(rule(o), LABEL, `${n}: ${shape(o)}`);
+  }
+});
+
+test("case F: -C <repo>/lnk/.. where lnk links outside (the OS resolves the link before ..) gets no label", () => {
+  const f = mkDir(path.join(work, "F"));
+  mkGit(path.join(f, ".git"));
+  fs.mkdirSync(path.join(outsideParent, "x"), { recursive: true });
+  fs.symlinkSync(path.join(outsideParent, "x"), path.join(f, "lnk"));
+  const o = sh(`git -C ${shPath(f)}/lnk/.. fetch origin`);
+  assert.notEqual(rule(o), LABEL, shape(o));
+  const real = mkDir(path.join(f, "sub"));
+  assert.ok(real);
+  assert.equal(rule(sh(`git -C ${shPath(f)}/sub/.. fetch origin`)), LABEL);
 });
