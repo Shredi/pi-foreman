@@ -9,7 +9,7 @@ import { agents, terminals, focused, spaces, run, theme, setAgentOrder, exec, pr
 import {
   parseRadarDoc, buildTree, joinAgents, joinChildren, nestedAgents, sessionTree, hcChildItems, bareChildren, displayStatus, urgentStatus, detailLine, statusLine, prDotState, prGateText, splitPrs, prCard, prCardHeight, prCardKey, prTooltip, radarKey, PR_LEGEND, placeCardBox, prTones, enrichPrs, openPrGroups, openPrsAge, shownSet,
   radarBinary, foremanArgvFor, hasForemanProp, parseRecords, recsKey, parseAttachTarget, remoteClick, attachNests, agentStatus, glyphSpec, isSafeHttpsUrl, openerArgv, openFailure, prUrl, fmtSince, workerStatus, childTerminals,
-  stripRows, stripSummary, slimRadar, joinPath, parseShowMeta, showRows, allSessions, findPanelBlock, clashingTabs, agentLabel, remoteNodesOf, endedRemoteNodesOf, remoteTwins, remoteTarget, drawnRemoteTargets, dropDrawnEndedMirrors, spaceGroups, mergeFeeds, blockNeedsYou, needsYouItems, idleHour,
+  stripRows, stripSummary, stripStale, slimRadar, joinPath, parseShowMeta, showRows, allSessions, findPanelBlock, clashingTabs, agentLabel, remoteNodesOf, endedRemoteNodesOf, remoteTwins, remoteTarget, drawnRemoteTargets, dropDrawnEndedMirrors, spaceGroups, mergeFeeds, blockNeedsYou, needsYouItems, idleHour,
 } from "./model.js";
 import { prsStaleText, PR_STALE_WORDS, isBotPr, mergeWatch, watchEntries, newKeys, nextSeen, updateCleared, prWatchKey, watchMarks, watchBases, sessionsKey } from "./model.js";
 import { SAMPLE, SAMPLE_MANY, sampleSeen } from "./sample.mjs";
@@ -23,12 +23,13 @@ const LOCAL_MS = 3000;
 const REMOTE_MS = 15000;
 const RETRY_MS = 30000;
 const SHOW_EVERY_MS = 30000; // plan.json / note.json of a session are re-read this often (sooner when its version hint moves)
-const WATCHDOG_MS = 35000; // a radar exec running this long (from its start, not from the queue) is given up
-const REMOTE_CAP = 2; // at most this many mod-issued execs in flight per remote machine; the rest wait in the mod's queue
+const WATCHDOG_MS = 35000; // a radar exec running this long (from its start, not from the queue) is given up: its key is freed and the next call goes out at its normal time
+const REMOTE_CAP = 2; // at most this many mod-issued execs in flight per remote machine (the rest wait in the mod's queue), and at most this many abandoned ones (an exec the watchdog gave up that has not settled) before the machine is asked nothing new
+const ABANDON_MAX = 2; // at most this many abandoned execs (or reads) per key: with that many unsettled, the key is not issued again until one settles
 const LONG_EXEC_MS = 60000; // an exec with a longer timeout (prs, watch) holds one slot at most per machine, so radar and hc get still pass
 const PRS_EVERY_MS = 30000; // `foreman prs poll` starts this long after its previous run ended
 const WATCH_EVERY_MS = 30000; // `foreman watch poll` starts this long after its previous run ended
-const PRS_WATCHDOG_MS = 20 * 60000; // a prs poll exec that started and is older than this is given up (its key stays busy until it settles)
+const PRS_WATCHDOG_MS = 20 * 60000; // a prs poll exec that started and is older than this is given up (its key is freed then, the exec is counted as abandoned until it settles)
 const PRESS_MS = 1500; // a clicked element shows its pending state this long (the 1 s timer then redraws it)
 const RENDER_NOTICE_MS = 600000; // the render notice comes at most this often
 const SLOW_RENDER_MS = 16; // a render over one 60 Hz frame is traced on the next tick
@@ -152,6 +153,9 @@ const hashOf = (s) => {
 };
 
 const guard = (f, fallback) => { try { return f(); } catch { return fallback; } };
+// Adds `d` to a counter map entry; an entry at zero is removed, so the map never grows with keys long gone.
+const HUNG = Symbol("watchdog"); // what a watchdog race answers when the clock won
+const bump = (map, key, d) => { const n = (map.get(key) ?? 0) + d; if (n > 0) map.set(key, n); else map.delete(key); };
 // The counts an Open PRs group is sorted and folded by; `prs` is null for a group without a PR list.
 const openPrInfo = (g) => {
   const prs = Array.isArray(g?.prs) ? g.prs : null;
@@ -220,7 +224,8 @@ export default class ForemanAgents extends View {
     this.cleared = {}; // watch window: {key: clearedAt} of the keys seen red that turned not red or went away (sidebar copy, in memory)
     if (this.view === "watch") {
       this.watchRefresh(cx);
-      cx.timer.every(1000, (cx) => { this.unpress(cx); this.tickClocks(cx); this.watchRefresh(cx); });
+      // Each step runs on its own: a throw in one does not stop the others.
+      cx.timer.every(1000, (cx) => { for (const step of [() => this.unpress(cx), () => this.tickClocks(cx), () => this.watchRefresh(cx)]) guard(step); });
       return;
     }
     this.poll(cx);
@@ -228,7 +233,10 @@ export default class ForemanAgents extends View {
     this.pollWatch(cx, Date.now());
     this.ensurePages(cx);
     if (this.sample) this.publishWatch(cx);
-    cx.timer.every(1000, (cx) => { this.listenCommands(cx); this.poll(cx); this.pollPrs(cx, Date.now()); this.pollWatch(cx, Date.now()); this.publishWatch(cx); this.unpress(cx); this.tickClocks(cx); });
+    cx.timer.every(1000, (cx) => {
+      const steps = [() => this.listenCommands(cx), () => this.poll(cx), () => this.pollPrs(cx, Date.now()), () => this.pollWatch(cx, Date.now()), () => this.publishWatch(cx), () => this.unpress(cx), () => this.tickClocks(cx)];
+      for (const step of steps) guard(step); // each step on its own: a throw in one does not stop the others
+    });
   }
 
   // `foreman pages ensure` once at mod start, so the page server runs when the plan panel links a page; the result is ignored.
@@ -304,9 +312,9 @@ export default class ForemanAgents extends View {
   }
 
   // Runs foreman on a machine with the argv foremanArgvFor gives: argv[0] is the program, the rest comes before `args`.
-  execForeman(machine, args, options, timeout, onStart, prio) {
+  execForeman(machine, args, options, timeout, onStart, prio, handle) {
     const argv = foremanArgvFor(this.foremanProp, machine, this.localMachines);
-    return this.execT(argv[0], [...argv.slice(1), ...args], options, timeout, onStart, prio);
+    return this.execT(argv[0], [...argv.slice(1), ...args], options, timeout, onStart, prio, handle);
   }
 
   // A remote machine without a `foreman` prop entry waits for the first try of the local radar (it may list the machine's argv).
@@ -317,18 +325,20 @@ export default class ForemanAgents extends View {
   // exec with a `timeout`. If the call throws or rejects because of the option itself (an app that predates it), it runs once more
   // without it and this copy stops passing it; every other rejection (no binary, a run stopped by the timeout) goes to the caller.
   // A remote exec (`on` a machine) first waits for a slot of its machine (see gate); `onStart` runs when it gets one. Local execs and
-  // the URL opener never wait.
-  execT(command, args, options, timeout, onStart, prio = P_OTHER) {
+  // the URL opener never wait. A caller whose watchdog gives the exec up passes a `handle` object: a remote exec sets `handle.release`, which
+  // hands its gate slot back (once); a local exec has no slot and leaves it unset.
+  execT(command, args, options, timeout, onStart, prio = P_OTHER, handle = undefined) {
     const machine = typeof options?.on === "string" && options.on ? options.on : null;
     if (!machine || this.sample) { onStart?.(); return this.execRaw(command, args, options, timeout); }
-    return this.gate(machine, timeout, onStart, prio, () => this.execRaw(command, args, options, timeout));
+    return this.gate(machine, timeout, onStart, prio, () => this.execRaw(command, args, options, timeout), handle);
   }
 
   // Per-machine cap of REMOTE_CAP execs in flight. A waiting exec starts when one settles: by its explicit priority (P_RADAR, then
   // P_HC, then P_OTHER), in order within one priority, so the radar waits for one exec at most however many hc gets are queued;
   // a long one (prs, watch) only when no other long one runs on that machine. The hc gets hold REMOTE_CAP-1 slots at most, so the
-  // other slot always serves the radar and the polls and a long queue of hc gets cannot starve them.
-  gate(machine, timeout, onStart, prio, go) {
+  // other slot always serves the radar and the polls and a long queue of hc gets cannot starve them. A slot is given back when the exec settles
+  // or, earlier, when its caller's watchdog gave it up (`handle.release`, at most once): the freed slot serves only the calls already waiting.
+  gate(machine, timeout, onStart, prio, go, handle) {
     this.gates ??= new Map();
     let g = this.gates.get(machine);
     if (!g) { g = { active: 0, long: 0, hc: 0, wait: [] }; this.gates.set(machine, g); }
@@ -336,10 +346,13 @@ export default class ForemanAgents extends View {
     return new Promise((resolve, reject) => {
       g.wait.push({ prio, long, run: () => {
         g.active++; if (long) g.long++; if (prio === P_HC) g.hc++;
+        let freed = false;
+        const release = () => { if (freed) return; freed = true; g.active--; if (long) g.long--; if (prio === P_HC) g.hc--; this.drain(g); };
+        if (handle) handle.release = release;
         try { onStart?.(); } catch { /* a watchdog hook must not break the queue */ }
         let p;
         try { p = Promise.resolve(go()); } catch (e) { p = Promise.reject(e); }
-        p.then(resolve, reject).finally(() => { g.active--; if (long) g.long--; if (prio === P_HC) g.hc--; this.drain(g); });
+        p.then(resolve, reject).finally(release);
       } });
       this.drain(g);
     });
@@ -352,6 +365,39 @@ export default class ForemanAgents extends View {
       if (best < 0) return;
       g.wait.splice(best, 1)[0].run();
     }
+  }
+
+  // A key's task: `claim` marks it busy under a new token; `free` frees it only while that token is still the key's newest, so the late settle
+  // of a task the watchdog gave up never touches a newer task's key. `giveUp` is the watchdog path: it frees the key, counts the exec as
+  // abandoned for its key and (remote) its machine, hands back its gate slot and returns the call that undoes the count when the exec settles.
+  // `capped` is true while the key, or its remote machine, has too many abandoned execs: nothing new is issued for it.
+  claim(key, now) {
+    this.gen ??= new Map();
+    const token = (this.genSeq = (this.genSeq ?? 0) + 1);
+    this.busy.set(key, now);
+    this.gen.set(key, token);
+    return token;
+  }
+
+  free(key, token) {
+    if (this.gen?.get(key) !== token) return false;
+    this.busy.delete(key);
+    this.gen.delete(key);
+    return true;
+  }
+
+  capped(key, machine) {
+    return (this.abandoned?.get(key) ?? 0) >= ABANDON_MAX || (!!machine && (this.abandonedOn?.get(machine) ?? 0) >= REMOTE_CAP);
+  }
+
+  giveUp(key, token, machine, handle) {
+    this.free(key, token);
+    this.abandoned ??= new Map();
+    this.abandonedOn ??= new Map();
+    bump(this.abandoned, key, 1);
+    if (machine) bump(this.abandonedOn, machine, 1);
+    handle?.release?.();
+    return () => { bump(this.abandoned, key, -1); if (machine) bump(this.abandonedOn, machine, -1); };
   }
 
   async execRaw(command, args, options, timeout) {
@@ -374,9 +420,26 @@ export default class ForemanAgents extends View {
     guard(() => notify({ title, body: why(e), level: "error" }));
   }
 
-  // `guard` for the PR parts: a fallback also sets `prFault`, which the next tick turns into the render notice.
+  // `guard` for the PR parts: a fallback also sets `prFault`, which the next tick turns into the render notice. The first error since the
+  // last log line (name and message, 200 characters) is kept for that tick's log line.
   prGuard(f, fallback) {
-    try { return f(); } catch { this.prFault = true; return fallback; }
+    try { return f(); } catch (e) {
+      this.prFault = true;
+      if (this.prErr === undefined) {
+        try { this.prErr = `${e?.name ?? "Error"}: ${e?.message ?? e}`.slice(0, 200); } catch { this.prErr = "Error"; }
+      }
+      return fallback;
+    }
+  }
+
+  // The kept PR error goes to the log (the channel of `traceSlowRenders`), on the tick only, at most once per RENDER_NOTICE_MS, whether or
+  // not the toast is shown.
+  logPrError(now) {
+    if (this.prErr === undefined || (this.prErrLogAt !== undefined && now - this.prErrLogAt < RENDER_NOTICE_MS)) return;
+    const text = this.prErr;
+    this.prErr = undefined;
+    this.prErrLogAt = now;
+    try { console.log(`pi-foreman: a PR part of the Agents view fell back: ${text}`); } catch { /* no console here */ }
   }
 
   // One trace line per tick that saw renders over SLOW_RENDER_MS (D292): how many, the slowest and the agents drawn. Printed on the tick, never from render.
@@ -389,9 +452,10 @@ export default class ForemanAgents extends View {
 
   // The Agents view did not finish drawing: a render cut short (`renderOpen` still set at the tick) or a PR part that fell back since
   // the last tick. Read and cleared here, on the tick only, so no host call is made from render. One warning per RENDER_NOTICE_MS at
-  // most; it names the state, never an error text.
+  // most; the toast names the state, never an error text: the first PR error since the last log line goes to the log instead (`logPrError`).
   renderNotice() {
     this.traceSlowRenders();
+    this.logPrError(Date.now());
     const broke = this.renderBroke === true || this.prFault === true || this.renderOpen === true;
     this.renderBroke = false;
     this.prFault = false;
@@ -414,22 +478,26 @@ export default class ForemanAgents extends View {
       const key = machine ?? "local";
       const rec = this.radar.get(key);
       const every = !rec ? 0 : !rec.ok ? RETRY_MS : machine ? REMOTE_MS : LOCAL_MS;
-      // A key is busy until its exec settles: an unsettled exec is never issued again.
-      if (this.busy.has(key) || (rec && now - rec.tried < every) || this.waitsForLocal(machine)) continue;
-      this.busy.set(key, now);
+      // A key is busy while its exec runs; when the watchdog gives the exec up the key is freed (the exec counts as abandoned, see giveUp),
+      // and a key with ABANDON_MAX abandoned execs (or a machine with REMOTE_CAP of them) is not issued again until one settles.
+      if (this.busy.has(key) || this.capped(key, machine) || (rec && now - rec.tried < every) || this.waitsForLocal(machine)) continue;
+      const token = this.claim(key, now);
       cx.spawn(async (cx) => {
         let next;
         let execDone = Promise.resolve();
+        let undo = null;
+        const handle = {};
         try {
-          // The watchdog starts when the exec leaves the mod's queue; the key stays busy until the exec settles.
+          // The watchdog starts when the exec leaves the mod's queue.
           let started;
           const startedP = new Promise((r) => { started = r; });
-          const p = this.execForeman(machine, ["radar", "--json"], { on: machine }, T_RADAR, started, P_RADAR);
+          const p = this.execForeman(machine, ["radar", "--json"], { on: machine }, T_RADAR, started, P_RADAR, handle);
           execDone = p.then(() => {}, () => {});
           const r = await Promise.race([
             p,
-            startedP.then(() => cx.sleep(WATCHDOG_MS)).then(() => ({ code: -1, stdout: "" })),
+            startedP.then(() => cx.sleep(WATCHDOG_MS)).then(() => ({ code: -1, stdout: "", watchdog: true })),
           ]);
+          if (r.watchdog) undo = this.giveUp(key, token, machine, handle);
           const doc = r.code === 0 ? parseRadarDoc(r.stdout, machine) : null;
           if (doc && !machine) this.localMachines = doc.machines ?? {}; // a good local doc without `machines` clears the kept list
           next = doc ? { ok: true, tree: buildTree(doc.nodes), nodes: doc.nodes, openPrs: doc.openPrs, openPrsAt: doc.openPrsAt ?? null, trackedAt: doc.trackedAt, trackedN: doc.trackedN, trackedOff: doc.trackedOff, strip: doc.strip ?? null, watch: doc.watch ?? {}, watchSources: doc.watchSources ?? 0, prAuthors: doc.prAuthors ?? [], tried: Date.now(), okAt: Date.now() } : null;
@@ -438,8 +506,8 @@ export default class ForemanAgents extends View {
         }
         next = next ?? keepRadar(this.radar.get(key), machine);
         this.radar.set(key, next);
-        // The key is freed when the exec settles, not when the watchdog fired.
-        execDone.then(() => { this.busy.delete(key); });
+        // Not given up: the key is freed when the exec settles. Given up: it was freed at the watchdog and only the count is undone.
+        execDone.then(() => { if (undo) undo(); else this.free(key, token); });
         this.publish();
         // Stored always (fresh ages and `tried`); redrawn only when what it shows changed (ages by their label, see radarKey).
         this.radarKeys ??= new Map();
@@ -517,17 +585,28 @@ export default class ForemanAgents extends View {
         this.shows ??= new Map();
         const have = this.shows.get(id);
         const bk = `show:${id}`;
-        if (this.busy.has(bk) || (have && have.hint === hint && now - have.read < SHOW_EVERY_MS)) continue;
-        this.busy.set(bk, now);
+        if (this.busy.has(bk) || this.capped(bk, machine) || (have && have.hint === hint && now - have.read < SHOW_EVERY_MS)) continue;
+        const token = this.claim(bk, now);
         cx.spawn(async (cx) => {
+          // One watchdog for the run: a read that outlives it counts as null (no age on the row), the key is freed and the read stays
+          // counted as abandoned until it settles; the second read is not started after that.
+          const dog = cx.sleep(WATCHDOG_MS).then(() => HUNG);
+          let undo = null;
           const one = async (name) => {
-            try { const text = await readTextFile(joinPath(s.dir, name), { on: machine }); return text === null ? null : parseShowMeta(text); } catch { return null; }
+            if (undo) return null;
+            try {
+              const read = readTextFile(joinPath(s.dir, name), { on: machine });
+              const settled = Promise.resolve(read).then(() => {}, () => {});
+              const text = await Promise.race([read, dog]);
+              if (text === HUNG) { const off = this.giveUp(bk, token, machine); undo = off; settled.then(off); return null; }
+              return text === null ? null : parseShowMeta(text);
+            } catch { return null; }
           };
           const plan = s.plan === undefined ? null : await one("plan.json");
           const note = s.note === undefined ? null : await one("note.json");
           const before = this.shows.get(id);
           this.shows.set(id, { hint, read: Date.now(), plan, note });
-          this.busy.delete(bk);
+          this.free(bk, token);
           if (JSON.stringify([before?.plan ?? null, before?.note ?? null]) !== JSON.stringify([plan, note])) cx.notify();
         });
       }
@@ -557,20 +636,24 @@ export default class ForemanAgents extends View {
       const key = `prs:${machine ?? "local"}`;
       this.prsRan ??= new Map();
       const ended = this.prsRan.get(key);
-      if (this.busy.has(key) || (ended !== undefined && now - ended < PRS_EVERY_MS) || this.waitsForLocal(machine)) continue;
-      this.busy.set(key, now);
+      if (this.busy.has(key) || this.capped(key, machine) || (ended !== undefined && now - ended < PRS_EVERY_MS) || this.waitsForLocal(machine)) continue;
+      const token = this.claim(key, now);
       cx.spawn(async (cx) => {
         let execDone = Promise.resolve();
+        let undo = null;
+        const handle = {};
         try {
-          // The watchdog starts when the exec leaves the mod's queue; the key stays busy until the exec settles.
+          // The watchdog starts when the exec leaves the mod's queue; when it fires the key is freed (see giveUp) and the next run
+          // waits its interval from then.
           let started;
           const startedP = new Promise((r) => { started = r; });
-          const p = this.execForeman(machine, ["prs", "poll", "--json"], { on: machine }, T_PRS, started);
+          const p = this.execForeman(machine, ["prs", "poll", "--json"], { on: machine }, T_PRS, started, undefined, handle);
           execDone = p.then(() => {}, () => {});
           const r = await Promise.race([
             p,
             startedP.then(() => cx.sleep(PRS_WATCHDOG_MS)).then(() => ({ code: -1, stdout: "", watchdog: true })),
           ]);
+          if (r?.watchdog) { undo = this.giveUp(key, token, machine, handle); this.prsRan.set(key, Date.now()); }
           this.failed?.delete(`${key}:bin`);
           if (r?.watchdog) this.fail(key, "Foreman PR poll timed out", `on ${machine ?? "this computer"}`);
           else if (typeof r?.code === "number" && r.code !== 0) this.fail(key, "Foreman PR poll failed", openFailure({ ...r, stderr: String(r.stderr || r.stdout || "") }));
@@ -584,7 +667,7 @@ export default class ForemanAgents extends View {
             this.fail(key, "Foreman PR poll failed", e);
           }
         }
-        execDone.then(() => { this.prsRan.set(key, Date.now()); this.busy.delete(key); });
+        execDone.then(() => { if (undo) undo(); else if (this.free(key, token)) this.prsRan.set(key, Date.now()); });
       });
     }
   }
@@ -599,27 +682,31 @@ export default class ForemanAgents extends View {
       if (!(this.radar.get(machine ?? "local")?.watchSources > 0)) continue;
       this.prsRan ??= new Map();
       const ended = this.prsRan.get(key);
-      if (this.busy.has(key) || (ended !== undefined && now - ended < WATCH_EVERY_MS) || this.waitsForLocal(machine)) continue;
-      this.busy.set(key, now);
+      if (this.busy.has(key) || this.capped(key, machine) || (ended !== undefined && now - ended < WATCH_EVERY_MS) || this.waitsForLocal(machine)) continue;
+      const token = this.claim(key, now);
       cx.spawn(async (cx) => {
         let execDone = Promise.resolve();
+        let undo = null;
+        const handle = {};
         try {
-          // The watchdog starts when the exec leaves the mod's queue; the key stays busy until the exec settles.
+          // The watchdog starts when the exec leaves the mod's queue; when it fires the key is freed (see giveUp) and the next run
+          // waits its interval from then.
           let started;
           const startedP = new Promise((r) => { started = r; });
-          const p = this.execForeman(machine, ["watch", "poll", "--json"], { on: machine }, T_WATCH, started);
+          const p = this.execForeman(machine, ["watch", "poll", "--json"], { on: machine }, T_WATCH, started, undefined, handle);
           execDone = p.then(() => {}, () => {});
           const r = await Promise.race([
             p,
             startedP.then(() => cx.sleep(PRS_WATCHDOG_MS)).then(() => ({ code: -1, stdout: "", watchdog: true })),
           ]);
+          if (r?.watchdog) { undo = this.giveUp(key, token, machine, handle); this.prsRan.set(key, Date.now()); }
           if (r?.watchdog) this.fail(key, "Foreman watch poll failed", `timed out on ${machine ?? "this computer"}`);
           else if (typeof r?.code === "number" && r.code !== 0) this.fail(key, "Foreman watch poll failed", openFailure({ ...r, stderr: String(r.stderr || r.stdout || "") }));
           else this.failed?.delete(key);
         } catch (e) {
           this.fail(key, "Foreman watch poll failed", e);
         }
-        execDone.then(() => { this.prsRan.set(key, Date.now()); this.busy.delete(key); });
+        execDone.then(() => { if (undo) undo(); else if (this.free(key, token)) this.prsRan.set(key, Date.now()); });
       });
     }
   }
@@ -778,20 +865,31 @@ export default class ForemanAgents extends View {
       const rec = this.recs.get(addr);
       const cut = addr.indexOf("/");
       const machine = cut > 0 ? addr.slice(0, cut) : null;
-      if (this.busy.has(`hc:${addr}`) || (rec && now - rec.tried < (machine ? REMOTE_MS : LOCAL_MS))) continue;
-      this.busy.set(`hc:${addr}`, now);
+      const bk = `hc:${addr}`;
+      if (this.busy.has(bk) || this.capped(bk, machine) || (rec && now - rec.tried < (machine ? REMOTE_MS : LOCAL_MS))) continue;
+      const token = this.claim(bk, now);
       cx.spawn(async (cx) => {
         let recs = [];
         let attach = "";
         let good = false;
+        let undo = null;
+        let execDone = Promise.resolve();
+        const handle = {};
+        const timeout = machine ? T_HC_REMOTE : T_HC_LOCAL;
         try {
-          const r = await this.execT(radarBinary(this.hcProp, machine, "hc"), ["get", addr.slice(cut + 1), "--json"], { on: machine }, machine ? T_HC_REMOTE : T_HC_LOCAL, undefined, P_HC);
-          if (r.code === 0) { recs = parseRecords(r.stdout); attach = parseAttachTarget(r.stdout); good = true; }
+          // The watchdog (the exec's timeout and 5 s) counts from the exec start; a read it gives up counts as failed.
+          let started;
+          const startedP = new Promise((r) => { started = r; });
+          const p = this.execT(radarBinary(this.hcProp, machine, "hc"), ["get", addr.slice(cut + 1), "--json"], { on: machine }, timeout, started, P_HC, handle);
+          execDone = p.then(() => {}, () => {});
+          const r = await Promise.race([p, startedP.then(() => cx.sleep(timeout + 5000)).then(() => ({ code: -1, stdout: "", watchdog: true }))]);
+          if (r.watchdog) undo = this.giveUp(bk, token, machine, handle);
+          else if (r.code === 0) { recs = parseRecords(r.stdout); attach = parseAttachTarget(r.stdout); good = true; }
         } catch { /* no hc here: no records */ }
         // A failed or timed-out read of a remote terminal keeps its last good records, marked stale (`stale: true`).
         const prev = this.recs.get(addr);
         const keep = !good && machine && prev ? { recs: prev.recs, attach: prev.attach, stale: true } : null;
-        this.busy.delete(`hc:${addr}`);
+        if (undo) execDone.then(undo); else this.free(bk, token);
         if (this.childPi.has(addr) || this.remoteTargets?.has(addr) || guard(() => agents().some((a) => a?.address === addr), false)) {
           const before = this.recs.get(addr);
           this.recs.set(addr, keep ? { ...keep, tried: Date.now() } : { recs, attach, tried: Date.now() });
@@ -1206,7 +1304,11 @@ export default class ForemanAgents extends View {
     const strip = this.radar.get("local")?.ok ? this.radar.get("local").strip : null;
     const model = guard(() => (strip ? stripRows(strip, now) : null), null);
     if (!model) return null;
-    const { head: top, rows } = model;
+    // Data older than STRIP_STALE_MS is not drawn as current: the head says "stale <age>" (a clock, so the age counts up and the flip redraws), no rows.
+    // It wins over the radar's own `strip.stale` head, which describes data that is old too.
+    const staleText = this.clock("strip-stale", (n) => stripStale(this.radar.get("local"), n), now);
+    const { head: top } = model;
+    const rows = staleText ? [] : model.rows;
     const fid = "strip";
     const folded = this.folded.has(fid);
     const color = { ...tones(t), neutral: t.muted };
@@ -1228,8 +1330,9 @@ export default class ForemanAgents extends View {
         .child(div().flex_none().w(STRIP_EXTRA_W).truncate().whitespace_nowrap().child(r.extra));
     };
     const summary = () => h_flex().id("strip-line").flex_1().min_w(0).items_center().overflow_hidden().text_size(10.5).text_color(t.muted)
-      .children(stripSummary(strip).map((g) => cell(g.text, inkOf(g.tone, g.value === true))));
+      .children(staleText ? [cell(`● ${staleText}`, t.muted)] : stripSummary(strip).map((g) => cell(g.text, inkOf(g.tone, g.value === true))));
     const label = () => {
+      if (staleText) return h_flex().id("strip-level").flex_1().min_w(0).items_center().gap(6).text_size(10.5).child(div().flex_none().whitespace_nowrap().text_color(t.muted).child(`● ${staleText}`));
       const lv = top.level;
       if (!lv) return div().flex_none().text_color(t.muted).child("Status");
       return h_flex().id("strip-level").flex_1().min_w(0).items_center().gap(6).text_size(10.5)

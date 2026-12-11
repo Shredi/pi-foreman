@@ -1573,11 +1573,46 @@ def _pr_query(count, watch=False, policy=True, runs=False, merged=(), threads=Fa
     for i in range(count):
         parts.append(
             "r%d: repository(owner: $owner%d, name: $name%d) { pullRequest(number: $n%d) { number url title state "
-            "isDraft mergeable reviewDecision headRefName %s commits(last: 1) { nodes { commit { statusCheckRollup { state "
+            "isDraft mergeable reviewDecision headRefName bodyText %s commits(last: 1) { nodes { commit { statusCheckRollup { state "
             "contexts(first: 100) { totalCount nodes { __typename ... on CheckRun { name status conclusion startedAt %s"
             "isRequired(pullRequestNumber: $n%d) } ... on StatusContext { context state %s"
             "isRequired(pullRequestNumber: $n%d) } } } } } } } }%s }" % (i, i, i, i, pr_extra, run_extra, i, ctx_extra, i, _merged_query() if i in merged else ""))
     return "query(%s) { %s }" % (decl, " ".join(parts))
+
+
+MAX_BODY_CHARS = 2000
+MAX_BODY_JSON = 4000  # bytes of the ASCII-escaped JSON form (json.dumps, as safe_ops writes the answer)
+
+
+def _bounded_body(v):
+    """The PR's plain-text body for the answer: at most MAX_BODY_CHARS characters and an escaped JSON form of at most MAX_BODY_JSON
+    bytes (a character outside the BMP costs 12), so 50 PRs stay far below the 1 MB the caller reads. None when empty or not text.
+    A body that needs a cut first has its whitespace runs joined to one space (the reader does the same) and loses a trailing partial
+    word, so the cut never leaves a token prefix below the reader's redaction floor. A cut whose kept text holds no whitespace has no word
+    boundary to cut back to: it answers None (an empty body), so no partial token survives."""
+    if not isinstance(v, str) or not v:
+        return None
+    full = _fit(v)
+    if len(full) == len(v):
+        return full or None
+    joined = re.sub(r"\s+", " ", v)
+    out = _fit(joined)
+    if len(out) < len(joined) and not joined[len(out)].isspace():
+        if not any(c.isspace() for c in out):
+            return None
+        out = out[:max(i for i, c in enumerate(out) if c.isspace())]
+    return out or None
+
+
+def _fit(v):
+    size = 2  # the quotes
+    out = []
+    for ch in v[:MAX_BODY_CHARS]:
+        size += len(json.dumps(ch)) - 2
+        if size > MAX_BODY_JSON:
+            break
+        out.append(ch)
+    return "".join(out)
 
 
 def _batch_args(args):
@@ -1721,6 +1756,9 @@ def op_pr_batch(req):
                     "mergeable": "mergeable" if mer == "MERGEABLE" else "conflicting" if mer == "CONFLICTING" else "unknown",
                     "reviewDecision": _enum(pr.get("reviewDecision"), ("approved", "changes_requested", "review_required")),
                     "headRefName": s_or_none(pr.get("headRefName"), 200), "checks": map_rollup(roll)}
+        body = _bounded_body(pr.get("bodyText"))
+        if body is not None:
+            item["bodyText"] = body
         if watch:
             required = required_checks(pr, [x for x in errs if isinstance(x.get("path"), list) and x["path"][:1] == [alias]])
             runs = watch_runs(roll, required)

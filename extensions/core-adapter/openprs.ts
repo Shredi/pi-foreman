@@ -101,6 +101,8 @@ export const openPrsFile = (agentDir: string): string => path.join(agentDir, "pi
 const GRAPHQL = "query($q:String!){search(query:$q,type:ISSUE,first:50){nodes{... on PullRequest{number title url isDraft updatedAt headRefName baseRefName bodyText mergeable repository{nameWithOwner} headRepository{nameWithOwner} author{login} commits(last:1){nodes{commit{statusCheckRollup{state contexts(first:20){nodes{__typename ... on CheckRun{name status conclusion startedAt completedAt checkSuite{app{slug} workflowRun{event workflow{name}}}} ... on StatusContext{context state createdAt}}}}}}}}}}}";
 
 const clean = (v: unknown, max: number): string => (typeof v === "string" ? v.replace(/[\p{Cc}\p{Cf}]/gu, "").slice(0, max) : "");
+/** The text of a PR body as the feed and the tracked state keep it: secrets redacted, whitespace runs joined, control characters dropped, then cut to MAX_BODY (in that order). */
+export const cleanBody = (text: string): string => clean(redactCommand(text).replace(/\s+/g, " ").trim(), MAX_BODY);
 const isObj = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
 
 export function safeHttpsUrl(v: unknown): v is string {
@@ -283,7 +285,7 @@ export function parseSearch(text: string, phases: readonly PhaseRule[] = []): Op
     const head = clean(x.headRefName, 255);
     const base = clean(x.baseRefName, 255);
     const headRepo = isObj(x.headRepository) ? clean(x.headRepository.nameWithOwner, 140) : "";
-    const body = typeof x.bodyText === "string" ? clean(redactCommand(x.bodyText).replace(/\s+/g, " ").trim(), MAX_BODY) : "";
+    const body = typeof x.bodyText === "string" ? cleanBody(x.bodyText) : "";
     const checks = checksOf(commit?.statusCheckRollup);
     const sorted = phases.length > 0 ? sortChecks(phases, repo, checks) : null;
     out.push({

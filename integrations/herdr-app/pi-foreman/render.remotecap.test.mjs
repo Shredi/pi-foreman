@@ -90,17 +90,26 @@ test("50 remote terminals through pollRecords, 10 s per exec start: the radar re
   cleanup();
 });
 
-test("an exec that has not settled is never issued again for the same key, whatever its age", async () => {
+test("a hung remote machine: the watchdogs free the keys, but with 2 abandoned execs nothing new goes out until one settles", async () => {
   cleanup();
   world.spaces = [{ id: 1, machine: "box" }];
   const { m, cx, advance } = rig();
   m.radar.set("local", { ok: true, tree: [], nodes: [], openPrs: [], tried: Date.now() });
   m.remoteTargets = new Set(["box/t1"]);
-  world.execFn = (cmd, args, opts) => (opts?.on === "box" ? new Promise(() => {}) : { code: 1, stdout: "" });
+  const hung = [];
+  world.execFn = (cmd, args, opts) => (opts?.on === "box" ? new Promise((r) => hung.push(r)) : { code: 1, stdout: "" });
   for (let s = 0; s < 200; s++) { m.poll(cx); await advance(1000); }
   const on = (word) => world.execCalls.filter((c) => c[2]?.on === "box" && c[1].includes(word)).length;
   assert.equal(on("radar"), 1, "one radar exec");
   assert.equal(on("get"), 1, "one hc get");
+  assert.equal(m.busy.has("box"), false, "the watchdog freed the radar key");
+  assert.equal(m.abandonedOn.get("box"), 2, "both abandoned execs count against the machine");
+  assert.equal(m.gates.get("box").active, 0, "both slots were handed back");
+  // One of them settles at last: the machine is asked again.
+  hung[0]({ code: 1, stdout: "" });
+  await advance(1000);
+  for (let s = 0; s < 40; s++) { m.poll(cx); await advance(1000); }
+  assert.ok(on("radar") + on("get") > 2, "a new exec went out once one abandoned exec had settled");
   cleanup();
 });
 
