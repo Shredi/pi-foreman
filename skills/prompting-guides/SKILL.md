@@ -1,6 +1,6 @@
 ---
 name: prompting-guides
-description: Writes or reviews system prompts, role files (agents/*.md), instructions, skill bodies, launch briefs and tool descriptions for a given target model, using that model family's prompting guide. For changes to AGENTS.md, instructions, role files and hooks or gates, it also holds the agent-design page (when to use agents, what to enforce in code). Use when asked to "write a system prompt", "write a role file", "review this prompt", "tune this prompt for <model>", "write a launch brief", "port this prompt to another model" or "remove instructions written for older models". Covers Claude (Fable, Opus, Sonnet, Haiku) and OpenAI GPT-6 (Luna, Sol, Terra). Not for choosing a model or ladder rung, and not for user-facing docs.
+description: Writes or reviews system prompts, role files (agents/*.md), instructions, skill bodies, launch briefs and tool descriptions for a given target model, using that model family's prompting guide. For changes to AGENTS.md, instructions, role files and hooks or gates, it also holds the agent-design page (when to use agents, what to enforce in code). Audits prompt text and harness code against the model that reads them. Use when asked to "write a system prompt", "write a role file", "review this prompt", "tune this prompt for <model>", "write a launch brief", "port this prompt to another model", "remove instructions written for older models", "audit the prompts", "prompt audit", "harness audit" or "find outdated rules in the harness". Covers Claude (Fable, Opus, Sonnet, Haiku) and OpenAI GPT-6 (Luna, Sol, Terra). Not for choosing a model or ladder rung, and not for user-facing docs.
 ---
 
 # Prompting guides
@@ -32,7 +32,7 @@ For a change to `AGENTS.md`, `instructions/*`, `agents/*.md`, a `SKILL.md` or a 
 
 `references/claude.md` is the index of the Claude pages: the model table, the techniques shared by all current Claude models, and migration notes. Read it too when the prompt must work on more than one Claude model. Read only the file or section for your family, not all of them.
 
-The reference pages are digests written on the date at their top. For the full source text in the foreman session only: when `foreman knowledge check` has run, read `<agentDir>/pi-foreman/knowledge/<id>.md` (a PDF id is `<id>.pdf`; ids `claude-prompting`, `claude-fable-5-2`, `fable-5-2-whats-new`, `fable-5-2-migration`, `claude-fable-5-1`, `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`, `gpt-6-luna`, `gpt-6-1-sol`, `gpt-6-1-terra`; for the agent-design page `agents-pdf`, `cc-best-practices`, `cc-memory`, `cc-skills`, `cc-sub-agents`, `cc-hooks-guide`). If a digest looks stale next to a newer model, say so in the report.
+The reference pages are digests written on the date at their top. For the full source text in the foreman session only: when `foreman knowledge check` has run, read `<agentDir>/pi-foreman/knowledge/<id>.md` (a PDF id is `<id>.pdf`; ids `claude-prompting`, `claude-fable-5-2`, `fable-5-2-whats-new`, `fable-5-2-migration`, `claude-fable-5-1`, `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`, `gpt-6-luna`, `gpt-6-1-sol`, `gpt-6-1-terra`; for the agent-design page `agents-pdf`, `cc-best-practices`, `cc-memory`, `cc-skills`, `cc-sub-agents`, `cc-hooks-guide`; for the audit pages `claude-api-prompt-audit` and `claude-api-harness-audit`). If a digest looks stale next to a newer model, say so in the report.
 
 ## 3. Rules for every model
 
@@ -60,3 +60,13 @@ For the wording of skill bodies and descriptions, also read the `skill-authoring
 - [ ] The prompt was tried on real tasks.
 
 Further reading for plain owner text: https://github.com/danyuchn/asd-ste100-skill (STE-flavored mode, MIT).
+
+## 5. Audit mode
+
+Use this when the job is to find outdated text or outdated harness rules in existing files, not to write new ones.
+
+- Prompt audit, `references/prompt-audit.md`: text the model reads (role files, `instructions/*`, `AGENTS.md` at each level, skill bodies, tool descriptions, launch-brief templates, and the code that assembles them). Pick it when the question is about wording.
+- Harness audit, `references/harness-audit.md`: the code around the model (loop and turn limits, gates and hooks, tool results, context management, sub-agent and reviewer rules, request settings). Pick it when the question is about mechanics or about rules enforced in code.
+- Read the step 2 reference for the target model first, then the audit page. Both audits are one pass over the surface the reference names.
+- The output is a findings report (location, quoted evidence, confidence, action) and a proposed diff for the high and medium findings. Edit no file unless the requester asked for edits.
+- Close the report with this sentence: "This audit ran nothing and measured nothing, so each change must be tested before you rely on it."

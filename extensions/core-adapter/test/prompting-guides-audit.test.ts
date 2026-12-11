@@ -1,0 +1,107 @@
+// The prompting-guides skill ships with the package and carries the audit mode: Pi's loader accepts it, its description keeps the old trigger and the boundary and adds the audit triggers, its body names the two audit reference pages, and each reference page opens with its source and check date.
+import { test, beforeEach, afterEach } from "node:test";
+import assert from "node:assert/strict";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { fileURLToPath } from "node:url";
+import { loadSkills } from "@earendil-works/pi-coding-agent";
+import { mkTestTmp, rmTestTmp } from "./_tmpbase.ts";
+
+const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
+const SKILL_DIR = path.join(REPO, "skills", "prompting-guides");
+const ENV_KEYS = ["HOME", "USERPROFILE", "PI_CODING_AGENT_DIR"] as const;
+let saved: Record<string, string | undefined> = {};
+let tmp = "";
+
+beforeEach(() => {
+  saved = Object.fromEntries(ENV_KEYS.map((k) => [k, process.env[k]]));
+  tmp = fs.realpathSync(mkTestTmp("prompting-guides-audit-"));
+  fs.mkdirSync(path.join(tmp, "home"), { recursive: true });
+  process.env.HOME = path.join(tmp, "home");
+  process.env.USERPROFILE = path.join(tmp, "home");
+  process.env.PI_CODING_AGENT_DIR = path.join(tmp, "agent");
+});
+
+afterEach(() => {
+  for (const k of ENV_KEYS) {
+    if (saved[k] === undefined) delete process.env[k];
+    else process.env[k] = saved[k];
+  }
+  rmTestTmp(tmp);
+});
+
+const PROMPT_AUDIT = "references/prompt-audit.md";
+const HARNESS_AUDIT = "references/harness-audit.md";
+
+test("the skills/ dir loads prompting-guides through Pi's loadSkills with zero diagnostics", () => {
+  const result = loadSkills({ cwd: tmp, agentDir: process.env.PI_CODING_AGENT_DIR as string, skillPaths: [path.join(REPO, "skills")], includeDefaults: false });
+  assert.deepEqual(result.diagnostics, []);
+  const skill = result.skills.find((s) => s.name === "prompting-guides");
+  assert.ok(skill, JSON.stringify(result.skills.map((s) => s.name)));
+  assert.equal(skill.disableModelInvocation, false);
+});
+
+test("the description keeps the old trigger and the boundary, and adds the four audit triggers", () => {
+  const result = loadSkills({ cwd: tmp, agentDir: process.env.PI_CODING_AGENT_DIR as string, skillPaths: [path.join(REPO, "skills")], includeDefaults: false });
+  const skill = result.skills.find((s) => s.name === "prompting-guides");
+  assert.ok(skill);
+  const d = skill.description;
+  assert.ok(d.length > 0 && d.length <= 1024, `description is ${d.length} chars`);
+  assert.ok(d.includes("remove instructions written for older models"));
+  assert.ok(d.includes("Not for"));
+  for (const phrase of ["audit the prompts", "prompt audit", "harness audit", "find outdated rules in the harness"]) {
+    assert.ok(d.includes(`"${phrase}"`) || d.includes(`'${phrase}'`), `missing trigger phrase: ${phrase}`);
+  }
+});
+
+test("the body stays under 200 lines, has the Audit mode section naming both references, and states the measured-nothing sentence", () => {
+  const body = fs.readFileSync(path.join(SKILL_DIR, "SKILL.md"), "utf8");
+  assert.ok(body.split("\n").length <= 200, "the body stays under about 200 lines");
+  const start = body.indexOf("\n## 5. Audit mode");
+  assert.ok(start >= 0, "missing ## 5. Audit mode heading");
+  const section = body.slice(start + 1).split(/\n## /)[0];
+  assert.ok(section.includes(PROMPT_AUDIT), "Audit mode does not name the prompt-audit reference");
+  assert.ok(section.includes(HARNESS_AUDIT), "Audit mode does not name the harness-audit reference");
+  assert.ok(section.includes("ran nothing and measured nothing"), "Audit mode lacks the measured-nothing sentence");
+  assert.ok(body.includes("claude-api-prompt-audit") && body.includes("claude-api-harness-audit"), "step 2 does not list the two new knowledge ids");
+});
+
+test("both reference pages open with Source and Checked lines, list their contents first, and forbid editing unless asked", () => {
+  for (const rel of [PROMPT_AUDIT, HARNESS_AUDIT]) {
+    const file = path.join(SKILL_DIR, rel);
+    assert.ok(fs.existsSync(file), `${rel} does not exist`);
+    const text = fs.readFileSync(file, "utf8");
+    const head = text.split("\n").slice(0, 10).join("\n");
+    assert.match(head, /^Source: https:\/\/raw\.githubusercontent\.com\/anthropics\/skills\/main\/skills\/claude-api\/shared\/[a-z-]+\.md$/m, `${rel}: Source line`);
+    assert.match(head, /^Checked: \d{4}-\d{2}-\d{2}$/m, `${rel}: Checked line`);
+    const lines = text.split("\n");
+    const first = lines.findIndex((l) => l.startsWith("## "));
+    assert.equal(lines[first], "## Contents", `${rel}: first ## section is not Contents`);
+    const next = lines.findIndex((l, i) => i > first && l.startsWith("## "));
+    const bullets = lines.slice(first + 1, next < 0 ? undefined : next).filter((l) => l.startsWith("- "));
+    assert.ok(bullets.length >= 3, `${rel}: contents list has ${bullets.length} entries`);
+    assert.match(text, /\bno file\b[^.]*\bunless\b/i, `${rel}: no-edit-unless-asked rule missing`);
+  }
+});
+
+test("NOTICE credits the claude-api audit guides from anthropics/skills under Apache License 2.0", () => {
+  const notice = fs.readFileSync(path.join(REPO, "NOTICE"), "utf8");
+  assert.ok(notice.includes("anthropics/skills"), "NOTICE does not name anthropics/skills");
+  assert.ok(notice.includes("Apache License 2.0"), "NOTICE does not name Apache License 2.0");
+});
+
+test("config/knowledge.json has both audit sources, each pointing at an existing target", () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(REPO, "config", "knowledge.json"), "utf8"));
+  const byId = new Map(manifest.sources.map((s: { id: string }) => [s.id, s]));
+  const expect: Array<[string, string, string]> = [
+    ["claude-api-prompt-audit", "prompt-audit.md", PROMPT_AUDIT],
+    ["claude-api-harness-audit", "harness-audit.md", HARNESS_AUDIT],
+  ];
+  for (const [id, page, target] of expect) {
+    const src = byId.get(id) as { url: string; target: string } | undefined;
+    assert.ok(src, `missing knowledge source ${id}`);
+    assert.equal(src.url, `https://raw.githubusercontent.com/anthropics/skills/main/skills/claude-api/shared/${page}`);
+    assert.equal(src.target, `skills/prompting-guides/${target}`);
+    assert.ok(fs.existsSync(path.join(REPO, src.target)), `${id}: target ${src.target} does not exist`);
+  }
+});
