@@ -185,7 +185,7 @@ function ntParents(p: string): string[] {
 
 /** `Path(p).name` of the Windows flavour: the last part below the anchor ("" for none). */
 function ntName(p: string): string {
-  const tail = ntpath.splitroot(ntP(p))[2].split("\\").filter((x) => x !== "");
+  const tail = ntpath.splitroot(ntP(p))[2].split("\\").filter((x) => x !== "" && x !== ".");
   return tail.length === 0 ? "" : tail[tail.length - 1]!;
 }
 
@@ -215,6 +215,8 @@ export function pathlibFor(platform: string): {
 // ---------------------------------------------------------------------------------------------------------------------------------- file probes
 
 const sandbox = (e: unknown): boolean => e instanceof Error && e.message.startsWith("file access outside the sandbox: ");
+/** Step 05's FileRoot also refuses a path with a lone surrogate Node cannot be given (`LoneSurrogatePathError`, matched by name: a value import would pull the kit's `node:fs` into the port): nothing is known about it, so it is refused like a sandbox escape. */
+const refused = (e: unknown): boolean => sandbox(e) || (e instanceof Error && e.name === "LoneSurrogatePathError");
 
 /** `Path.is_file()`: false on a NUL character (ValueError caught by pathlib) and for a path outside the file root (nothing exists there). */
 export function isFileP(fs: CompatRoot, p: string): boolean {
@@ -222,7 +224,7 @@ export function isFileP(fs: CompatRoot, p: string): boolean {
   try {
     return isFile(fs, p);
   } catch (e) {
-    if (sandbox(e)) return false;
+    if (refused(e)) return false;
     throw e;
   }
 }
@@ -233,7 +235,7 @@ export function isDirP(fs: CompatRoot, p: string): boolean {
   try {
     return isDir(fs, p);
   } catch (e) {
-    if (sandbox(e)) return false;
+    if (refused(e)) return false;
     throw e;
   }
 }
@@ -284,7 +286,7 @@ export function realpathStrictP(fs: CompatRoot, p: string, abspath: (p: string) 
   try {
     return realpath(fs, p);
   } catch (e) {
-    if (!sandbox(e)) throw e;
+    if (!refused(e)) throw e;
     const abs = abspath(p);
     return inFileRoot(fs, abs) ? null : abs;
   }
@@ -296,7 +298,7 @@ export function lexistsStrictP(fs: CompatRoot, p: string): boolean | null {
   try {
     return lexists(fs, p);
   } catch (e) {
-    if (!sandbox(e)) throw e;
+    if (!refused(e)) throw e;
     return inFileRoot(fs, p) ? null : false;
   }
 }

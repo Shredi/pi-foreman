@@ -34,14 +34,6 @@ export function resolveAgentDir(ctx: ConfigCtx, agentDir: string | null): string
 }
 
 /**
- * The count at which the C JSON scanner of the Python gives up on nesting (RecursionError). Posix and the 3.13 builds of other platforms: `pyCRecursionLimit`.
- * Windows: the live parity runs of CI parse 5000 and 20000 nested brackets, so the 3000 of the 3.13 source (pytext.ts, kept for the ledger guards) is not what
- * the Python of those runs does (a stack-size check, as 3.14 has: no count). The port does not raise below 100000 there, the nesting CPython's own test suite
- * expects a RecursionError for; the exact depth of a Windows stack overflow is not modelled.
- */
-export const jsonLimit = (platform: string): number => (platform === "win32" ? 100000 : pyCRecursionLimit(platform, process.arch));
-
-/**
  * The OSError `open()` raises on Windows (`_wopen` sets errno, not a WinError): a missing path (also one below a file) is `[Errno 2]`, a directory, a sharing
  * violation or an access error is `[Errno 13] Permission denied`. Other errors keep `pyOSError`'s text. `null` where this is not Windows.
  */
@@ -64,7 +56,7 @@ export function readJson(ctx: ConfigCtx, path: string): V {
     if (sandbox(e)) throw new PyOSError(`[Errno 2] No such file or directory: ${pyRepr(path)}`);
     throw winOpenError(e, path, ctx.platform) ?? pyOSError(e, [path], ctx.platform);
   }
-  return pyJsonReadFile(bytes, jsonLimit(ctx.platform));
+  return pyJsonReadFile(bytes, pyCRecursionLimit(ctx.platform, process.arch));
 }
 
 const ioError = (e: unknown): e is Error => e instanceof PyOSError || isValueError(e);
@@ -222,7 +214,7 @@ export function loadConfig(ctx: ConfigCtx, o: LoadOptions): ConfigResult {
   }
   if (o.sessionJson) {
     try {
-      const data = pyJsonParse(o.sessionJson, jsonLimit(ctx.platform));
+      const data = pyJsonParse(o.sessionJson, pyCRecursionLimit(ctx.platform, process.arch));
       if (!isDict(data)) throw new ValueError("not an object");
       warnRemovedCompaction("session", data, warnings);
       const comp = data.get("compaction") ?? null;

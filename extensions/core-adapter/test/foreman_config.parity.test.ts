@@ -102,9 +102,8 @@ add("--session-json list", ["validate", ...DIRS, "--session-json", "[1]"]);
 add("--session-json empty", ["validate", ...DIRS, "--session-json", ""]);
 add("--session-json compaction.maxTokens", ["validate", ...DIRS, "--session-json", J({ compaction: { maxTokens: 60000 } })]);
 add("--session-json nan", ["validate", ...DIRS, "--session-json", '{"quiet": NaN}']);
-// Windows caps a command line at 32767 characters (ENAMETOOLONG), so 100000 brackets cannot be passed as one argument there; 20000 is passed instead. The live
-// Python of the Windows CI parses 20000 (and 5000) nested brackets and fails at the end ("Expecting value ... char 20000"), so it is no count of 3000 there:
-// the port does not raise RecursionError on win32 (configload.ts `jsonLimit`). A host Python that does the other thing skips the case (see HOST_DIFFERS).
+// Windows caps a command line at 32767 characters (ENAMETOOLONG), so 100000 brackets cannot be passed as one argument there; 20000 is passed instead (that is the
+// only reason for the win32 special case: 20000 is deeper than every 3.13 limit, so the answer is the same RecursionError). A host Python >= 3.14 skips the case (see HOST_DIFFERS).
 add("--session-json deep", ["validate", ...DIRS, "--session-json", "[".repeat(process.platform === "win32" ? 20000 : 100000)]);
 add("--session-json safety loosen", ["validate", ...DIRS, "--session-json", J({ safety: { subagents: { allowWorkflow: true }, review: { required: false } } })]);
 add("--session-json trailing", ["validate", ...DIRS, "--session-json", '{"a": 1} x']);
@@ -413,25 +412,21 @@ add("apply-preset", ["apply-preset", "x"]);
 add("apply-preset full", ["apply-preset", "x", "--foreman", "m", "--dry-run", "--agent-dir", A]);
 
 /**
- * Cases where CPython differs from the model of the port for this platform, and the probe that tells: the nesting at which the JSON scanner gives up (Windows:
- * none below 100000; elsewhere 10000) and the text of an unhashable dict key (`cannot use 'list' as a dict key (...)` on Windows and CPython 3.14, the short text
- * on 3.13 of Linux and macOS). A host Python that answers otherwise (a 3.14 on macOS, a 3.13 on Windows) skips these cases only.
+ * Cases where CPython 3.14 differs from the 3.13 the port models, on every platform: the JSON scanner has no nesting count (a stack-size check; 20000 brackets
+ * parse and fail at the end) and an unhashable dict key says `cannot use 'list' as a dict key (...)`. A host Python >= 3.14 skips these cases only; the skip is
+ * keyed by the version the Python found reports, never by platform.
  */
-const HOST_DIFFERS: Record<string, "deep" | "unhashable"> = { "--session-json deep": "deep", "nondict display-name displayNames list": "unhashable" };
-const hostProbed = new Map<string, { deepRaises: boolean; unhashable: string }>();
-function hostDiffers(py: { executable: string }, what: "deep" | "unhashable"): string | null {
-  let h = hostProbed.get(py.executable);
-  if (!h) {
-    const code = "import json\ntry:\n json.loads('['*20000)\nexcept RecursionError:\n print('deep')\nexcept ValueError:\n print('fine')\ntry:\n {}.get([])\nexcept TypeError as e:\n print(e)";
-    const r = spawnSync(py.executable, ["-I", "-c", code], { encoding: "utf8" });
-    const [deep, hash] = r.stdout.split(/\r?\n/);
-    h = { deepRaises: deep === "deep", unhashable: hash ?? "" };
-    hostProbed.set(py.executable, h);
+const HOST_DIFFERS = new Set(["--session-json deep", "nondict display-name displayNames list"]);
+const hostVersion = new Map<string, string>();
+function hostSkip(py: { executable: string }): string | null {
+  let v = hostVersion.get(py.executable);
+  if (v === undefined) {
+    const r = spawnSync(py.executable, ["-I", "-c", "import sys\nprint('%d.%d.%d' % sys.version_info[:3])"], { encoding: "utf8" });
+    v = r.stdout.trim();
+    hostVersion.set(py.executable, v);
   }
-  const win = process.platform === "win32";
-  if (what === "deep") return h.deepRaises === !win ? null : `this Python ${h.deepRaises ? "raises RecursionError at" : "parses"} 20000 nested brackets: not the model of ${process.platform}`;
-  const want = win ? "cannot use 'list' as a dict key (unhashable type: 'list')" : "unhashable type: 'list'";
-  return h.unhashable === want ? null : `this Python says "${h.unhashable}": not the model of ${process.platform}`;
+  const [major, minor] = v.split(".").map(Number);
+  return major! > 3 || (major === 3 && minor! >= 14) ? `this Python is ${v}: its JSON nesting and unhashable-key text are 3.14's, the port models 3.13` : null;
 }
 
 describe("foreman_config.py parity", () => {
@@ -440,7 +435,7 @@ describe("foreman_config.py parity", () => {
     test(c.name, async (t) => {
       const py = await needPython(t);
       if (!py) return;
-      const why = HOST_DIFFERS[c.name] ? hostDiffers(py, HOST_DIFFERS[c.name]!) : null;
+      const why = HOST_DIFFERS.has(c.name) ? hostSkip(py) : null;
       if (why) return t.skip(why);
       const files = { ...PKG, ...c.files };
       const results = await runLive(py, { python: { script: SCRIPT }, main, argv: c.argv, files, env: c.env ?? {}, flagSets: c.flags ?? FLAGS });

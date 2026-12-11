@@ -69,15 +69,6 @@ function wire(s: string, platform: string): string {
   return platform === "win32" ? s.replace(/\n/g, "\r\n") : s;
 }
 
-/**
- * The text of an unhashable dict key. The live runs of the Windows CI print `cannot use 'list' as a dict key (unhashable type: 'list')` (the text of CPython 3.14;
- * the 3.13 of the Linux and macOS runs prints `unhashable type: 'list'`). Every unhashable key of the program is a dict key, so on win32 the port prints the longer text.
- */
-function unhashableText(e: PyUncaught, platform: string): string {
-  const m = platform === "win32" && e.type === "TypeError" ? /^unhashable type: '(\w+)'$/.exec(e.message) : null;
-  return m ? `cannot use '${m[1]}' as a dict key (${e.message})` : e.message;
-}
-
 /** The result of one run: the output, or `null` when the call is not ported (the Python script must run). */
 export function runConfig(argv: string[], ctx: ConfigCtx): PortOutput | null {
   let out = "";
@@ -148,7 +139,7 @@ export function runConfig(argv: string[], ctx: ConfigCtx): PortOutput | null {
       exit = e.code;
     } else if (e instanceof PyUncaught) {
       // An uncaught Python exception: exit 1 and the traceback; the parity contract keeps the exit code and the exception line only.
-      err += `${e.type}: ${unhashableText(e, ctx.platform)}\n`;
+      err += `${e.type}: ${e.message}\n`;
       exit = 1;
     } else throw e;
   }

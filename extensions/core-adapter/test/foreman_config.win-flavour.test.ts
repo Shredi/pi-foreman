@@ -2,7 +2,7 @@
 //  - layer paths in labels and messages are WindowsPath text (`..\agent\foreman.json`), the L3 label is the file name
 //  - `open()` of a missing file is `[Errno 2]`, of a directory `[Errno 13]` (not a WinError, not Errno 21); a NUL in a name says "embedded null character"
 //  - a NUL in trace.dir / scratchDir is no error on Windows (ntpath.realpath returns the path)
-//  - JSON nesting of 20000 is no RecursionError on Windows
+//  - JSON nesting of 20000 is a RecursionError on every platform (the port models CPython 3.13; no win32 special case)
 //  - the realpath fallback follows links through the file root on a Windows-shaped root: an escaping trace.dir / scratchDir is refused
 // Only the Windows CI can show the real Python and file-system side of each; these tests pin the port's side.
 import assert from "node:assert/strict";
@@ -108,11 +108,11 @@ test("win32: a NUL in scratchDir / trace.dir is no error (ntpath.realpath keeps 
   assert.throws(() => scratchDirEscape({ ...ctx, platform: "linux" }, "a\0b", "/ws"), /lstat: embedded null character in path/);
 });
 
-test("win32: 20000 nested brackets are no RecursionError (the live Windows runs parse them); a posix platform still raises it", () => {
+test("20000 nested brackets are a RecursionError on win32 as on posix (3.13 model on every platform)", () => {
   const deep = "[".repeat(20000);
-  const win = loadConfig(ctxOf(), opts({ sessionJson: deep }));
-  assert.deepEqual(win.errors, ["session config invalid: Expecting value: line 1 column 20001 (char 20000)"]);
-  assert.throws(() => loadConfig(ctxOf({}, "linux"), opts({ sessionJson: deep })), /maximum recursion depth exceeded/);
+  for (const platform of ["win32", "linux", "darwin"]) {
+    assert.throws(() => loadConfig(ctxOf({}, platform), opts({ sessionJson: deep })), /maximum recursion depth exceeded/, platform);
+  }
 });
 
 // ---------------------------------------------------------------------------------------------------------------------------------- links
@@ -150,10 +150,10 @@ test("win32: a link whose target is not valid UTF-8 is refused (the stricter out
 
 // ---------------------------------------------------------------------------------------------------------------------------------- unhashable key
 
-test("an unhashable dict key: the Windows live text names the key type; elsewhere CPython 3.13's short text", () => {
+test("an unhashable dict key: CPython 3.13's short text on every platform (win32 only adds the CRLF of a text-mode stream)", () => {
   const files = { [`${WS}\\agent\\foreman.json`]: '{"displayNames": []}' };
   const run = (platform: string) => runConfig(["display-name", "--agent-dir", "agent", "--role", "builder"], ctxOf({ files }, platform))!;
   const win = run("win32");
   assert.equal(win.exit, 1, win.stderr);
-  assert.equal(win.stderr, "TypeError: cannot use 'list' as a dict key (unhashable type: 'list')\r\n");
+  assert.equal(win.stderr, "TypeError: unhashable type: 'list'\r\n");
 });
