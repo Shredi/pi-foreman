@@ -39,6 +39,8 @@ function capture(): { calls: string[][]; spawner: Spawner } {
   const calls: string[][] = [];
   return { calls, spawner: async (_c, a) => (calls.push(a), { code: 0, stdout: "{}", stderr: "", timedOut: false }) };
 }
+/** Env of a recorded call: the hook's test time limit (0.2 s by default, too short on a busy machine) applies only with the agent dir in `PI_FOREMAN_TEST_AGENT_DIR`, as in parity-overhead.test.ts. */
+const hookEnv = (agent: string): NodeJS.ProcessEnv => ({ ...process.env, PI_FOREMAN_TEST_AGENT_DIR: agent, PI_FOREMAN_PARITY_TEST_TIME_MS: "600000" });
 const snapshot = (d: string) => fs.readdirSync(d, { recursive: true }).map(String).sort();
 
 test("HOOK_PATH is the hook of this checkout", () => {
@@ -94,7 +96,7 @@ test("recorded call loads the hook as a module: its bytecode cache is written ne
   fs.copyFileSync(HOOK_PATH, hook);
   const script = path.join(scriptDir, "toy.py");
   fs.writeFileSync(script, 'print("ok")\n');
-  const r = spawnSync(py.executable, pythonArgvFor(d, PY_FLAGS, script, [], { hookPath: hook }), { cwd: scriptDir, encoding: "utf8", input: "" });
+  const r = spawnSync(py.executable, pythonArgvFor(d, PY_FLAGS, script, [], { hookPath: hook }), { cwd: scriptDir, encoding: "utf8", input: "", env: hookEnv(d) });
   assert.equal(r.status, 0, r.stderr);
   assert.equal(r.stdout.replace(/\r\n/g, "\n"), "ok\n");
   const cache = path.join(copyDir, "__pycache__");
@@ -113,12 +115,13 @@ test("recorded call from a cwd with a stray json.py and parity_hook.py: same ans
   const on = agentDir("2999-01-01");
   const off = agentDir(null);
   const plain = spawnSync(py.executable, pythonArgvFor(off, PY_FLAGS, script, []), { cwd, encoding: "utf8", input: "" });
-  const rec = spawnSync(py.executable, pythonArgvFor(on, PY_FLAGS, script, []), { cwd, encoding: "utf8", input: "" });
+  const rec = spawnSync(py.executable, pythonArgvFor(on, PY_FLAGS, script, []), { cwd, encoding: "utf8", input: "", env: hookEnv(on) });
   assert.equal(plain.stdout.replace(/\r\n/g, "\n"), '{"a": 1}\n');
   assert.equal(rec.status, plain.status, rec.stderr);
   assert.equal(rec.stdout, plain.stdout);
   assert.ok(fs.existsSync(path.join(parityDir(on), "corpus")), "a record was written");
-  assert.equal(fs.existsSync(path.join(parityDir(on), "hook-errors.log")), false);
+  const errLog = path.join(parityDir(on), "hook-errors.log");
+  assert.equal(fs.existsSync(errLog), false, fs.existsSync(errLog) ? `hook-errors.log: ${fs.readFileSync(errLog, "utf8")}` : "");
 });
 
 test("expired or malformed switch is off", () => {

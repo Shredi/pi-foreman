@@ -268,7 +268,7 @@ The rule needs `ceremony.reviewBeforePr`. With it off there is no draft handling
 
 **Setting.** `tools.prDraft` (boolean, default on, effective only with the PR tools on). Off: `pr_create` opens the PR as before and nothing changes a draft state. The report rule and the pill still apply.
 
-**Which PRs are managed.** Only a PR the session opened with `pr_create` (without `holdDraft`), on a GitHub host of `tools.prGithubHosts`, with the PR feed on (`tools.prHost` `auto` or `gh`, and `radar.openPrs` on). The watch that `pr_create` arms owns it. A PR you only watch (`pr_watch`), only follow (`pr_follow`) or opened from a shell is never managed, and neither is a PR of another session. The harness asks the host with the repository and host of the owned watch, never the checkout's default. GitLab and template hosts get no draft handling.
+**Which PRs are managed.** Only a PR the session opened with `pr_create` (without `holdDraft`), on a GitHub host of `tools.prGithubHosts`, with the PR feed on (`tools.prHost` `auto` or `gh`, and `radar.openPrs` on). The watch that `pr_create` arms owns it. A PR you only watch (`pr_watch`), only follow (`pr_follow`) or opened from a shell is never managed, and neither is a PR of another session. The answer of a `pr_watch` on a draft PR (or one whose first poll is pending) says so: `a draft stays a draft: only a watch that pr_create armed takes a PR out of draft`; a non-draft PR gets no such note. The harness asks the host with the repository and host of the owned watch, never the checkout's default. GitLab and template hosts get no draft handling.
 
 **Into and out of draft.**
 

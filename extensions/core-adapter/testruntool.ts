@@ -229,20 +229,32 @@ export function tailOfFile(file: string, n = TEST_RUN_TAIL_LINES): { lines: stri
   }
 }
 
-/** Starts the wrapper's own `--stop <id>` (fire and forget). */
-function stopRun(exec: TestRunExec, id: string): void {
-  try {
-    const s = spawn(process.execPath, [exec.script, "--generic", "--stop", id], { cwd: exec.cwd, env: exec.env ?? process.env, stdio: "ignore", windowsHide: true });
-    s.on("error", () => undefined);
-  } catch { /* the SIGTERM of the caller still ends the wrapper */ }
+/** How long a stop of `stopRun` is waited for: the wrapper's own `--stop` waits up to 15 s itself, a hung helper must not hold the call. */
+const STOP_WAIT_MS = 10_000;
+
+/** Starts the wrapper's own `--stop <id>`; the promise settles when the stop process exits or fails to start, at the latest after STOP_WAIT_MS. */
+function stopRun(exec: TestRunExec, id: string): Promise<void> {
+  return new Promise((resolve) => {
+    const cap = setTimeout(resolve, STOP_WAIT_MS);
+    const end = (): void => {
+      clearTimeout(cap);
+      resolve();
+    };
+    try {
+      const s = spawn(process.execPath, [exec.script, "--generic", "--stop", id], { cwd: exec.cwd, env: exec.env ?? process.env, stdio: "ignore", windowsHide: true });
+      s.on("error", end);
+      s.on("close", end);
+    } catch { /* the SIGTERM of the caller still ends the wrapper */ end(); }
+  });
 }
 
-/** Runs one wrapper call; an abort stops the run it names (`stopId`, else the id it printed when `stopOnAbort`), then ends the wrapper. */
+/** Runs one wrapper call; an abort stops the run it names (`stopId`, else the id it printed when `stopOnAbort`), then ends the wrapper; the call returns once the stop process has ended (10 s at most), so a caller that removes the run's folders afterwards does not race it. */
 async function runWrapper(exec: TestRunExec, args: string[], stopOnAbort: boolean, stopId?: string): Promise<{ exit: number; output: string; id?: string; seen?: { id: string; reused: boolean } }> {
   const w = startWrapper(exec, args);
+  let stopped: Promise<void> | undefined;
   const onAbort = (): void => {
     const id = stopId ?? w.id();
-    if (id && stopOnAbort) stopRun(exec, id);
+    if (id && stopOnAbort) stopped = stopRun(exec, id);
     w.child.kill("SIGTERM");
   };
   if (exec.signal) {
@@ -251,6 +263,7 @@ async function runWrapper(exec: TestRunExec, args: string[], stopOnAbort: boolea
   }
   try {
     const r = await w.done;
+    await stopped;
     const id = w.id();
     const seen = w.seen();
     return { ...r, ...(id ? { id } : {}), ...(seen ? { seen } : {}) };
