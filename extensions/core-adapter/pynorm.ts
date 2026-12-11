@@ -10,9 +10,9 @@
 //   isCaseInsensitive(platform)  `CASE_INSENSITIVE`: platform is "win32" or "darwin"
 //   norm(p, { cwd, platform })   `os.path.normcase(os.path.abspath(p))`, then `.lower()` when case insensitive
 //
-// On a Windows host (process.platform) `ntpath.abspath` models GetFullPathNameW for drive-relative paths (ntAbspath) and `ntpath.normcase` lowers with step 05's
-// winLowercase (LCMapStringEx); on other hosts abspath is `join(cwd, p)` then normpath and normcase is `str.lower`. Not matched: device names and trailing dots of
-// GetFullPathNameW. Strings are indexed by code point where Python does.
+// On a Windows host (process.platform) `ntpath.abspath` models GetFullPathNameW (ntAbspath: drive-relative paths, the UNC / drive prefix, folded separators, trailing
+// spaces and dots) and `ntpath.normcase` lowers with step 05's winLowercase (LCMapStringEx); on other hosts abspath is `join(cwd, p)` then normpath and normcase is
+// `str.lower`. Not matched: DOS device names (`nul`). Strings are indexed by code point where Python does.
 
 import { winLowercase } from "./pypath.ts";
 
@@ -171,24 +171,74 @@ export interface NtHost {
   readonly env: Readonly<Record<string, string | undefined>>;
 }
 
+/** Split a full path text (separators `\\`) into the prefix GetFullPathNameW never touches and the rest; null for a `\\.\` / `\\?\` device path, which it leaves as written. */
+function fullPrefix(s: string): { prefix: string; body: string } | null {
+  if (s.startsWith("\\\\")) {
+    if (/^\\\\[.?](\\|$)/.test(s)) return null;
+    // `\\server\share`: the prefix ends at the end of the share part, which may be empty (`\\c:\` then `\n`: the separator after it folds into the prefix's own)
+    let i = s.indexOf("\\", 2);
+    if (i !== -1) {
+      i++;
+      const j = s.indexOf("\\", i);
+      i = j === -1 ? s.length : j;
+    } else i = s.length;
+    return { prefix: s.slice(0, i), body: s.slice(i) };
+  }
+  const cs = Array.from(s.slice(0, 4));
+  if (cs[1] === ":") {
+    const n = cs[0]!.length + 1;
+    return { prefix: s.slice(0, n), body: s.slice(n) };
+  }
+  return { prefix: "", body: s };
+}
+
 /**
- * `ntpath.abspath(p)` (3.13): `normpath(_getfullpathname(p))` on a Windows host, `_abspath_fallback` elsewhere. Modelled from GetFullPathNameW: a drive-relative path
- * `Z:rest` is resolved against the working directory of drive Z: the cwd itself when Z: is the cwd's drive, else the process's per-drive directory (the `=Z:` environment
- * entry, when the host has one), else the root `Z:\`. The fallback joins with the cwd, which leaves `Z:rest` as it is for another drive. Other GetFullPathNameW effects
- * (device names, trailing dots) are not modelled.
+ * GetFullPathNameW on an absolute path text: runs of separators fold to one, `.` goes, `..` removes a component but never reaches into the prefix (`C:`, `\\server\share`),
+ * and trailing spaces and dots of the last component go (a component of nothing else goes whole, its separator stays). A device path (`\\?\`, `\\.\`) stays as written.
+ */
+function ntFullPath(s: string): string {
+  const f = fullPrefix(s.replace(/\//g, "\\"));
+  if (f === null) return s.replace(/\//g, "\\");
+  const comps: string[] = [];
+  for (const c of f.body.split("\\")) {
+    if (c === "" || c === ".") continue;
+    if (c === "..") comps.pop();
+    else comps.push(c);
+  }
+  let keepSep = false;
+  if (comps.length > 0) {
+    const last = comps[comps.length - 1]!.replace(/[ .]+$/, "");
+    if (last === "") {
+      comps.pop();
+      keepSep = true;
+    } else comps[comps.length - 1] = last;
+  }
+  const isDrive = f.prefix !== "" && !f.prefix.startsWith("\\\\");
+  const sep = comps.length > 0 || keepSep || isDrive || f.body.endsWith("\\") ? "\\" : "";
+  return f.prefix + (f.prefix.endsWith("\\") ? "" : sep) + comps.join("\\") + (keepSep && comps.length > 0 ? "\\" : "");
+}
+
+/**
+ * `ntpath.abspath(p)` (3.13): `_getfullpathname(normpath(p))` on a Windows host, `_abspath_fallback` elsewhere and for a path with a NUL (ValueError). GetFullPathNameW
+ * (ntFullPath) resolves the normalised text against the working directory: a drive-relative path `Z:rest` against the cwd itself when Z: is the cwd's drive, else against the
+ * process's per-drive directory (the `=Z:` environment entry, taken as it is, when the host has one), else against the root `Z:\` (drive letter upper-cased). The fallback joins with
+ * the cwd, which leaves `Z:rest` as it is for another drive. Not matched: DOS device names (`nul`, `con`) and paths over the length limit.
  */
 export function ntAbspath(p: string, cwd: string, host: NtHost): string {
-  if (host.win32 && !ntIsabs(p)) {
-    const [pd, pr, pp] = ntSplitroot(p);
+  if (host.win32 && !p.includes("\0")) {
+    const q = ntNormpath(p);
+    if (fullPrefix(q) === null) return q;
+    const [pd, pr, pp] = ntSplitroot(q);
     if (/^[^\\/]:$/u.test(pd) && !pr) {
       const [cd] = ntSplitroot(cwd);
       if (pd.toLowerCase() !== cd.toLowerCase()) {
         const per = host.env[`=${pd.toUpperCase()}`];
-        const base = per !== undefined && per !== "" && ntSplitroot(per)[0].toLowerCase() === pd.toLowerCase() ? per : `${pd}\\`;
-        return ntNormpath(pp === "" ? base : ntJoin(base, pp));
+        const base = per !== undefined && per !== "" && ntSplitroot(per)[0].toLowerCase() === pd.toLowerCase() ? per : `${pd.toUpperCase()}\\`;
+        return ntFullPath(pp === "" ? base : ntJoin(base, pp));
       }
-      return ntNormpath(pp === "" ? cwd : ntJoin(cwd, pp));
+      return ntFullPath(pp === "" ? cwd : ntJoin(cwd, pp));
     }
+    return ntFullPath(ntIsabs(q) ? q : ntJoin(cwd, q));
   }
   return ntNormpath(ntIsabs(p) ? p : ntJoin(cwd, p));
 }

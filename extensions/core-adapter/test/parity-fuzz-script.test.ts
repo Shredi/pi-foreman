@@ -82,3 +82,18 @@ test("an unknown target and a bad --seeds are errors (exit 2)", () => {
   assert.equal(run(["--seeds", "0"]).status, 2);
   assert.equal(run(["--bogus"]).status, 2);
 });
+
+test("a target with several kinds of mismatch reports each kind, not only the first", async (t) => {
+  const py = await needPython(t);
+  if (!py) return;
+  const dir = mkTestTmp("pf-fuzzscript-");
+  t.after(() => rmTestTmp(dir));
+  const reg = registry(dir, "broken");
+  // a second planted kind: the TS side also drops U+0085
+  fs.writeFileSync(reg, fs.readFileSync(reg, "utf8").replace('s.replaceAll("\\u2028", "")', 's.replaceAll("\\u2028", "").replaceAll("\\u0085", "")'));
+  const r = run(["--registry", reg, "--seeds", "20", "--target", "echo"]);
+  assert.equal(r.status, 1, r.stderr + r.stdout);
+  assert.match(r.stdout, /tokens: \["\\u2028"\]/);
+  assert.match(r.stdout, /tokens: \["\\u0085"\]/);
+  assert.equal((r.stdout.match(/^MISMATCH target echo/gm) ?? []).length, 2);
+});

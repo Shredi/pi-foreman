@@ -241,6 +241,12 @@ export function isDirP(fs: CompatRoot, p: string): boolean {
 }
 
 /**
+ * A Windows path that opens with `\\` but names no complete `\\server\share` (`\\`, `\\srv`): no file system answers for it, CPython's realpath keeps it as written and
+ * Node's path.resolve would turn it into a path on the cwd's drive. A `\\?\` / `\\.\` device path is not one.
+ */
+const incompleteUnc = (abs: string): boolean => /^[\\/]{2}(?![.?][\\/]|[.?]$)/.test(abs) && ntpath.splitroot(abs)[1] === "";
+
+/**
  * `os.path.realpath(p)`: a NUL character is the ValueError of CPython's lstat on posix, and on Windows (ntpath.realpath, gh-106242) the path as it is, made
  * absolute and normalised; a path outside the file root is kept as written, made absolute and normalised (nothing outside the root can be a link here).
  * `abspath` is the caller's lexical absolute form.
@@ -250,6 +256,7 @@ export function realpathP(fs: CompatRoot, p: string, abspath: (p: string) => str
     if (platform === "win32") return abspath(p);
     throw new PyUncaught("ValueError", "lstat: embedded null character in path");
   }
+  if (platform === "win32" && incompleteUnc(abspath(p))) return abspath(p);
   try {
     return realpath(fs, p);
   } catch (e) {
@@ -283,6 +290,7 @@ export function realpathStrictP(fs: CompatRoot, p: string, abspath: (p: string) 
     if (platform === "win32") return abspath(p);
     throw new PyUncaught("ValueError", "lstat: embedded null character in path");
   }
+  if (platform === "win32" && incompleteUnc(abspath(p))) return abspath(p);
   try {
     return realpath(fs, p);
   } catch (e) {

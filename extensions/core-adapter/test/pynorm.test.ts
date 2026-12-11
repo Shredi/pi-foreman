@@ -70,16 +70,16 @@ test("norm agrees with safe_ops.norm on the host platform for a fixed list", asy
 
 test("ntAbspath on a win32 host: a drive-relative path on another drive resolves against the drive root (GetFullPathNameW)", () => {
   const host = { win32: true, env: {} };
-  assert.equal(ntAbspath("z:rel", "C:\\work", host), "z:\\rel");
-  assert.equal(ntAbspath("z:", "C:\\work", host), "z:\\");
-  assert.equal(ntAbspath("z:a\\..\\b", "C:\\work", host), "z:\\b");
+  assert.equal(ntAbspath("z:rel", "C:\\work", host), "Z:\\rel");
+  assert.equal(ntAbspath("z:", "C:\\work", host), "Z:\\");
+  assert.equal(ntAbspath("z:a\\..\\b", "C:\\work", host), "Z:\\b");
 });
 
 test("ntAbspath on a win32 host: the cwd's own drive is cwd-relative (any case), a per-drive `=Z:` directory wins over the root", () => {
   assert.equal(ntAbspath("c:rel", "C:\\work", { win32: true, env: {} }), "C:\\work\\rel");
   assert.equal(ntAbspath("C:", "C:\\work", { win32: true, env: {} }), "C:\\work");
   assert.equal(ntAbspath("z:rel", "C:\\work", { win32: true, env: { "=Z:": "Z:\\proj" } }), "Z:\\proj\\rel");
-  assert.equal(ntAbspath("z:rel", "C:\\work", { win32: true, env: { "=Z:": "C:\\other" } }), "z:\\rel");
+  assert.equal(ntAbspath("z:rel", "C:\\work", { win32: true, env: { "=Z:": "C:\\other" } }), "Z:\\rel");
 });
 
 test("ntAbspath on a non-win32 host keeps the pure-Python fallback: join(cwd, p) then normpath", () => {
@@ -90,4 +90,23 @@ test("ntAbspath on a non-win32 host keeps the pure-Python fallback: join(cwd, p)
 test("ntNormcase on a win32 host keeps U+0130 (LCMapStringEx); elsewhere str.lower", () => {
   assert.equal(ntNormcase("A/İ", true), "a\\İ");
   assert.equal(ntNormcase("A/İ", false), "a\\i\u0307");
+});
+
+test("ntAbspath on a win32 host models GetFullPathNameW: the log's fuzz kinds (empty UNC share, trailing spaces and dots, drive letter case kept)", () => {
+  const host = { win32: true, env: {} };
+  const abs = (p: string): string => ntAbspath(p, "C:\\work", host);
+  assert.equal(abs("\\\\c:/\\n"), "\\\\c:\\n"); // empty share: the doubled separator folds
+  assert.equal(abs("\\\\srv\\share\\a\\..\\..\\b"), "\\\\srv\\share\\b"); // `..` stops at the share
+  assert.equal(abs("\\\\"), "\\\\");
+  assert.equal(abs("\\\\srv"), "\\\\srv");
+  assert.equal(abs("\\\\srv\\share\\"), "\\\\srv\\share\\");
+  assert.equal(abs("\\\\?\\c:\\a. "), "\\\\?\\c:\\a. "); // device paths stay as written
+  assert.equal(abs("a\\bD:\\Users\\xtrail "), "C:\\work\\a\\bD:\\Users\\xtrail");
+  assert.equal(abs("x.\\y. . "), "C:\\work\\x.\\y");
+  assert.equal(abs("c:\\a\\..."), "c:\\a\\");
+  assert.equal(abs("c:\\A\\b"), "c:\\A\\b"); // the drive letter's case is kept for an absolute path
+  assert.equal(abs("\\x"), "C:\\x");
+  assert.equal(abs(".."), "C:\\");
+  assert.equal(abs("a\0b"), "C:\\work\\a\0b"); // a NUL: the pure-Python fallback
+  assert.equal(ntAbspath("\\\\c:/\\n", "C:\\work", { win32: false, env: {} }), "\\\\c:\\\\n"); // other hosts keep normpath's result
 });
