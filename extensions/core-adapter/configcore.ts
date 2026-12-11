@@ -17,7 +17,7 @@ import { ValueError, pyEq, pyFormatG, pyIn, pyStr, pyTruthy, pyValueRepr } from 
 import { pyShlexSplit } from "./pyshlex.ts";
 import { norm as pyNorm, pyPathFor } from "./pynorm.ts";
 import {
-  P, clone, cmpCodePoints, get, isDict, isInt, isList, isNum, items, lexistsStrictP, orDict, orGet, pparents, pyJoin, realpathP, realpathStrictP, typeName,
+  clone, cmpCodePoints, get, isDict, isInt, isList, isNum, items, lexistsStrictP, orDict, orGet, pathlibFor, pyJoin, realpathP, realpathStrictP, typeName,
   type D, type V,
 } from "./configvalue.ts";
 
@@ -354,9 +354,10 @@ export function workspaceRoot(ctx: ConfigCtx, projectDir: string): string {
   };
   const real = realpathOrRefused(ctx, projectDir);
   if (real === null) return refused();
-  const start = P(real);
-  for (const d of [start, ...pparents(start)]) {
-    const git = lexistsStrictP(ctx.fs, P(d, ".git"));
+  const pl = pathlibFor(ctx.platform);
+  const start = pl.join(real);
+  for (const d of [start, ...pl.parents(start)]) {
+    const git = lexistsStrictP(ctx.fs, pl.join(d, ".git"));
     if (git === null) return refused();
     if (git) return d;
   }
@@ -380,10 +381,11 @@ export function scratchDirEscape(ctx: ConfigCtx, val: V, projectDir: string): st
   const root = workspaceRoot(ctx, projectDir);
   const real = realpathOrRefused(ctx, pyPathFor(ctx.platform).join(root, ...parts));
   if (real === null) return "it must resolve inside the workspace and not to its root"; // a refused link counts as an escape
-  const target = P(real);
-  if (target === root || !pparents(target).includes(root)) return "it must resolve inside the workspace and not to its root";
+  const pl = pathlibFor(ctx.platform);
+  const target = pl.join(real);
+  if (pl.same(target, root) || !pl.parents(target).some((x) => pl.same(x, root))) return "it must resolve inside the workspace and not to its root";
   const fold = ctx.platform === "darwin" || ctx.platform === "win32" ? (s: string): string => s.toLowerCase() : (s: string): string => s;
-  if (fold(target) !== fold(P(root, ...parts))) return "it must not pass through a symlink";
+  if (fold(target) !== fold(pl.join(root, ...parts))) return "it must not pass through a symlink";
   return null;
 }
 
@@ -566,22 +568,16 @@ export function restrictLayer(ctx: ConfigCtx, base: D, proj: D, who: string, war
   if (isDict(trace) && typeof trace.get("dir") === "string") {
     const root = workspaceRoot(ctx, projectDir);
     const real = realpathOrRefused(ctx, pyPathFor(ctx.platform).join(projectDir, trace.get("dir") as string));
-    const target = P(real ?? "/");
-    if (real === null || (target !== root && !pparents(target).includes(root))) { // a refused link counts as an escape
+    const pl = pathlibFor(ctx.platform);
+    const target = pl.join(real ?? "/");
+    if (real === null || (!pl.same(target, root) && !pl.parents(target).some((x) => pl.same(x, root)))) { // a refused link counts as an escape
       trace.delete("dir");
       warnings.push(`${who} trace.dir ignored: it must resolve inside the workspace`);
-    } else if (relativeParts(target, root).some((part) => part.toLowerCase() === ".git" || part.toLowerCase() === ".pi")) {
+    } else if (pl.partsBelow(target, root).some((part) => part.toLowerCase() === ".git" || part.toLowerCase() === ".pi")) {
       trace.delete("dir");
       warnings.push(`${who} trace.dir ignored: it must not be inside a .git or .pi directory`);
     }
   }
-}
-
-/** `target.relative_to(root).parts` for a target equal to root or below it. */
-function relativeParts(target: string, root: string): string[] {
-  const a = target.split("/").filter((x) => x !== "");
-  const b = root.split("/").filter((x) => x !== "");
-  return a.slice(b.length);
 }
 
 /** Remove LOOSEN_ONLY keys from a layer dict in place, with a warning each. */

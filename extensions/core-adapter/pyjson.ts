@@ -102,13 +102,13 @@ function scanString(s: Uint32Array, end0: number): [string, number] {
       c = 0;
       next++;
       end = next + 4;
-      if (end >= len) fail("Invalid \\uXXXX escape", next - 1);
+      if (end > len) fail("Invalid \\uXXXX escape", next - 1);
       for (; next < end; next++) {
         const h = hexValue(s[next]!);
         if (h < 0) fail("Invalid \\uXXXX escape", end - 5);
         c = (c << 4) | h;
       }
-      if (c >= 0xd800 && c <= 0xdbff && end + 6 < len && s[next++] === 92 && s[next++] === 117) {
+      if (c >= 0xd800 && c <= 0xdbff && end + 6 <= len && s[next++] === 92 && s[next++] === 117) {
         let c2 = 0;
         end += 6;
         for (; next < end; next++) {

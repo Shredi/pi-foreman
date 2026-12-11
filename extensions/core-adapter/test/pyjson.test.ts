@@ -144,7 +144,16 @@ test("loads agrees with Python on malformed and edge texts (value repr or exact 
   const py = await needPython(t);
   if (!py) return;
   const answers = pyBatch(py, { file: HELPERS, func: "json_loads_text", inputs: MALFORMED });
-  assert.deepEqual(answers, MALFORMED.map((s) => ({ ok: loadsText(s) })));
+  // CPython fixed an off-by-one of its C scanner (a `\uXXXX` escape or surrogate pair that ends exactly at the end of the text is "Unterminated string", not
+  // "Invalid \uXXXX escape"): 3.15 and the 3.13 patch releases after it (CI's 3.13.17) answer the first, older patch releases the second. The port follows the
+  // fixed scanner; a live Python of the older kind is compared without the texts that end that way.
+  const legacy = pyBatch(py, { file: HELPERS, func: "json_loads_text", inputs: ['"\\u1234'] })[0] as { ok: string };
+  const skip = (s: string): boolean => legacy.ok.startsWith("err:Invalid") && /\\u[0-9a-fA-F]{4}$/.test(s);
+  const keep = MALFORMED.map((s, i) => i).filter((i) => !skip(MALFORMED[i]!));
+  assert.deepEqual(keep.map((i) => answers[i]), keep.map((i) => ({ ok: loadsText(MALFORMED[i]!) })));
+  assert.equal(loadsText('"\\u1234'), "err:Unterminated string starting at: line 1 column 1 (char 0)");
+  assert.equal(loadsText('"\\ud800\\udc00'), "err:Unterminated string starting at: line 1 column 1 (char 0)");
+  assert.equal(loadsText('"\\u123'), "err:Invalid \\uXXXX escape: line 1 column 3 (char 2)");
 });
 
 /** Compact JSON text of a random tree: random doubles of every magnitude, big ints, integer-like and duplicate keys, escapes and non-BMP text. */

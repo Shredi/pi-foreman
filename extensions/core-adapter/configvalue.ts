@@ -9,6 +9,7 @@ import * as path from "node:path";
 import { PyUncaught, PyOSError, PyUnicodeDecodeError, pyRepr } from "./pytext.ts";
 import { ValueError, type PyDict, type PyValue } from "./pyjson.ts";
 import { isDir, isFile, lexists, realpath, type CompatRoot } from "./fsroot-compat.ts";
+import { ntpath } from "./pynorm.ts";
 
 export type V = PyValue;
 export type D = PyDict;
@@ -159,6 +160,46 @@ export function pparents(p: string): string[] {
     out.push(up);
     cur = up;
   }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------- pathlib (platform flavour)
+
+/** `str(PureWindowsPath(a, b, ...))`: parts joined (an absolute or drive part restarts), `/` read as `\`, empty and `.` parts dropped, `..` kept. */
+function ntP(...segs: string[]): string {
+  const [drive, root, tail] = ntpath.splitroot(segs.length === 0 ? "" : ntpath.join(segs[0]!, ...segs.slice(1)));
+  const anchor = drive.replace(/\//g, "\\") + (root === "" ? "" : "\\");
+  const body = tail.split(/[\\/]+/).filter((x) => x !== "" && x !== ".").join("\\");
+  return body === "" ? (anchor === "" ? "." : anchor) : anchor + body;
+}
+
+/** `[str(x) for x in PureWindowsPath(p).parents]`. */
+function ntParents(p: string): string[] {
+  const n = ntP(p);
+  const [drive, root, tail] = ntpath.splitroot(n);
+  const anchor = drive + root;
+  const parts = tail.split("\\").filter((x) => x !== "");
+  const out: string[] = [];
+  for (let i = parts.length - 1; i >= 0; i--) out.push(i === 0 ? (anchor === "" ? "." : anchor) : anchor + parts.slice(0, i).join("\\"));
+  return out;
+}
+
+/** The pathlib of a `sys.platform`: `join` = `str(Path(...))`, `parents`, `same` = `Path.__eq__` (case-insensitive on Windows), `parts` below a root. */
+export function pathlibFor(platform: string): {
+  join: (...segs: string[]) => string;
+  parents: (p: string) => string[];
+  same: (a: string, b: string) => boolean;
+  partsBelow: (target: string, root: string) => string[];
+} {
+  const nt = platform === "win32";
+  const join = nt ? ntP : P;
+  const fold = (s: string): string => (nt ? s.toLowerCase() : s);
+  const split = (s: string): string[] => (nt ? ntpath.splitroot(s)[2].split(/[\\/]+/) : s.split("/")).filter((x) => x !== "");
+  return {
+    join,
+    parents: nt ? ntParents : pparents,
+    same: (a, b) => fold(join(a)) === fold(join(b)),
+    partsBelow: (target, root) => split(target).slice(split(root).length),
+  };
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------- file probes
