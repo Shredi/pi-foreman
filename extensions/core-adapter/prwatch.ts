@@ -217,6 +217,8 @@ export interface MissLine {
   all?: true;
   /** The changed paths are not known. */
   unknown?: true;
+  /** The selection ran out of its time budget. */
+  selectError?: string;
 }
 
 // ---------------------------------------------------------------- state and events
@@ -825,7 +827,7 @@ export function prDelta(prev: WatchState, snap: WatchSnapshot, child: boolean, r
 }
 
 /** What a smaller test run would have picked, as the miss line says it. */
-const missSelect = (m: MissLine): string => (m.unknown ? "unknown (changed paths not available)" : m.wouldSelect === null ? "nothing (no map)" : m.all ? "every group" : m.wouldSelect.length > 0 ? m.wouldSelect.slice(0, 20).map((g) => oneLine(g, 64)).join(", ") : "nothing (no changed files)");
+const missSelect = (m: MissLine): string => (m.unknown ? (m.selectError === "budget" ? "unknown (group selection ran out of its time budget)" : "unknown (changed paths not available)") : m.wouldSelect === null ? "nothing (no map)" : m.all ? "every group" : m.wouldSelect.length > 0 ? m.wouldSelect.slice(0, 20).map((g) => oneLine(g, 64)).join(", ") : "nothing (no changed files)");
 
 export const oneLine = (s: string, max = 300): string => s.replace(/\s+/g, " ").trim().slice(0, max);
 

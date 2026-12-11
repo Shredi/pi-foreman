@@ -158,7 +158,7 @@ function compileMap(map) {
 /**
  * What a smaller run would pick for `paths` (record only): every group when a path matches a selectAll pattern, is the map file or is claimed by no group; else the groups
  * whose inputs match. `wouldSelect` is the sorted list of names ([] without a map or without paths); `selectAllBy` up to 5 paths that caused "all", `selectAllReason` that of the first.
- * The patterns are compiled once per map and the scan stops once every group is picked. `deadline` (absolute ms, optional) is checked before every path and group: past it the
+ * The patterns are compiled once per map; once every group is picked the scan goes on over the remaining paths for the selectAll record only. `deadline` (absolute ms, optional) is checked before every path and group: past it the
  * answer is `{ wouldSelect: null, selectAllBy: [], selectError: "budget" }`.
  * @param {{ groups: { name: string; inputs: string[] }[]; selectAll: string[] } | null} map
  * @param {string[]} paths
@@ -175,7 +175,6 @@ export function selectGroups(map, paths, deadline) {
   const picked = new Set();
   let all = false;
   for (const p of paths) {
-    if (picked.size === c.groups.length) break;
     if (over()) return budget();
     const segs = segsOf(p);
     let reason;

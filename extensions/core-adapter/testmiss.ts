@@ -169,6 +169,7 @@ const lineOf = (row: Row, run: string): MissLine => {
     wouldSelect: groups.length > 0 ? ((row.wouldSelect as string[] | undefined) ?? []) : null,
     ...(row.selectAllReason !== undefined ? { all: true as const } : {}),
     ...(row.changedPaths === null || row.selectError !== undefined ? { unknown: true as const } : {}),
+    ...(row.selectError !== undefined ? { selectError: String(row.selectError) } : {}),
   };
 };
 

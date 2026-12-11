@@ -293,3 +293,11 @@ test("changedFromBase: a clean branch is not dirty; no merge base gives the work
   assert.equal(w.dirty, true);
   assert.deepEqual(await G.changedFromBase(async () => null, "main"), { error: "git diff failed" });
 });
+
+test("selectGroups: selectAllBy is recorded after every group is already selected", () => {
+  const map = { groups: [{ name: "a", inputs: ["a/**"] }, { name: "b", inputs: ["b/**"] }], selectAll: ["package.json"] };
+  const sel = G.selectGroups(map, ["a/1", "b/1", "package.json"]);
+  assert.deepEqual(sel.wouldSelect, ["a", "b"]);
+  assert.equal(sel.selectAllReason, "selectAll");
+  assert.deepEqual(sel.selectAllBy, ["package.json"]);
+});

@@ -191,3 +191,8 @@ test("a watch armed over a head that already has a miss row writes no second row
   assert.match(x2.last(), /- failed lint /);
   assert.ok(x2.last().includes(`- miss record ${id}: lint on`), x2.last());
 });
+
+test("a miss line with a budget selectError says the selection ran out of time", () => {
+  const c = prMessage(7, { events: ["x"], head: A, base: "main", mergeable: "mergeable", counts: null, failed: [], missing: [], newComments: [], moreComments: 0, misses: [line("a", { wouldSelect: [], unknown: true, selectError: "budget" })] }).content;
+  assert.match(c, /would select unknown \(group selection ran out of its time budget\);/);
+});
