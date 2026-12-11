@@ -173,7 +173,8 @@ import { AskFlag } from "./askflag.ts";
 import { START_NOTE_ENTRY, START_NOTE_TYPE, startNoteRecorded, startNoteText } from "./startnote.ts";
 import { importEvent, importText } from "./reportsimport.ts";
 import { RunStartTimes, SINCE_FALLBACK_MS, defaultStopper, setOwnerEnv, type StopResult, type TestRunStopper } from "./testrunowner.ts";
-import { TEST_RUN_CONTROL_RULE, TEST_RUN_DESCRIPTION, TEST_RUN_PARAMS, TEST_RUN_TOOL, execTestRun, gateView, isTestRunControl, parseTestRun, wrapperScript } from "./testruntool.ts";
+import { TEST_RUN_CONTROL_RULE, TEST_RUN_DESCRIPTION, TEST_RUN_PARAMS, TEST_RUN_TOOL, baseBranchExec, execTestRun, gateView, isTestRunControl, parseTestRun, wrapperScript } from "./testruntool.ts";
+import { TEST_MISS_DESCRIPTION, TEST_MISS_PARAMS, TEST_MISS_TOOL, recordCause, recordMisses } from "./testmiss.ts";
 import { REPORT_DESCRIPTION, REPORT_PARAMS, REPORT_TOOL, REPORTS_DESCRIPTION, REPORTS_PARAMS, REPORTS_TOOL, emitPendingLessons, retroCounters, runReport, runReports, type ReportSession } from "./reportstool.ts";
 import { recordReport, reportContext, storeFor } from "./reports.ts";
 import type { AskAnswerEntry } from "./askhooks.ts";
@@ -1226,6 +1227,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
             status: (n) => prRun(s, dir, "pr_status", { number: n, ...(key.repo ? { repo: key.repo, ...(key.host ? { host: key.host } : {}) } : {}) }),
           }, { cwd: dir, number: key.n });
         },
+        testMiss: (job) => recordMisses(job),
         notice: (text) => s.prCtx?.ui.notify(text, "info"),
         milestone: (kind, n) => s.show?.milestone(kind, `PR #${n} ${kind === "pr_opened" ? "opened" : kind === "pr_ready" ? "is ready to merge" : "was merged"}`),
         rememberMerged: () => !!process.env[HANDOFF_DIR_ENV]?.trim(),
@@ -8402,8 +8404,21 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       const p = parseTestRun(params);
       if (!p.ok) return { content: [{ type: "text" as const, text: p.error }], details: { exit: 2 }, isError: true };
       const s = await ensureSession(ctx);
-      const r = await execTestRun(p.call, { script: wrapperScript(PKG_ROOT), cwd: ctx.cwd, ...(signal ? { signal } : {}), ...(s.isChild ? { child: true } : {}) });
+      // the base branch (safety.ops.baseBranch) reaches the wrapper's changed-path record as an internal handoff, never as a setting of its own; the wrapper removes it from the started command's env
+      const base = get(s.config.config, "safety.ops.baseBranch");
+      const r = await execTestRun(p.call, { script: wrapperScript(PKG_ROOT), cwd: ctx.cwd, ...baseBranchExec(base), ...(signal ? { signal } : {}), ...(s.isChild ? { child: true } : {}) });
       return { content: [{ type: "text" as const, text: r.text }], details: { exit: r.exit, ...(r.id ? { id: r.id } : {}) } };
+    },
+  } as never);
+  // foreman_test_miss (testmiss.ts, deferred): the cause of a miss record the PR watch wrote; it appends one row to the harness's own record file
+  pi.registerTool({
+    name: TEST_MISS_TOOL,
+    label: "Test miss cause",
+    description: TEST_MISS_DESCRIPTION,
+    parameters: TEST_MISS_PARAMS as never,
+    async execute(_id: string, params: Record<string, unknown>) {
+      const r = recordCause(params);
+      return { content: [{ type: "text" as const, text: r.text }], details: { recorded: r.ok }, ...(r.ok ? {} : { isError: true }) };
     },
   } as never);
   pi.registerTool({

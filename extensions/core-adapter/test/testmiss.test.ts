@@ -1,0 +1,113 @@
+// The miss rows and the cause rows of the test group measurement (testmiss.ts): a real git repository, a map at the head commit, a temp record folder.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { CAUSES, recordCause, recordMisses } from "../testmiss.ts";
+import { readRows } from "../../../scripts/foreman_test_groups.mjs";
+import type { Run, WatchSnapshot } from "../prwatch.ts";
+import { trackedTmp } from "./_tmpbase.ts";
+
+const K = { host: "github.com", repo: "acme/app", n: 7 };
+const g = (cwd: string, ...a: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t.invalid", "-c", "commit.gpgsign=false", ...a], { cwd, encoding: "utf8" }).trim();
+const run = (id: string, name: string): Run => ({ id, name, bucket: "failed", url: "u" });
+
+function repo() {
+  const root = trackedTmp("tgmiss-");
+  const dir = path.join(root, "r");
+  fs.mkdirSync(path.join(dir, ".pi"), { recursive: true });
+  g(dir, "init", "-q", "-b", "main");
+  fs.writeFileSync(path.join(dir, "a.txt"), "1");
+  fs.writeFileSync(path.join(dir, ".pi/foreman-test-groups.json"), JSON.stringify({ version: 1, groups: [{ name: "unit", command: "npm t", inputs: ["src/**"] }, { name: "docs", command: "npm run d", inputs: ["docs/**"] }] }));
+  g(dir, "add", "-f", ".");
+  g(dir, "commit", "-qm", "base");
+  const base = g(dir, "rev-parse", "HEAD");
+  g(dir, "switch", "-qc", "feat");
+  fs.mkdirSync(path.join(dir, "src"), { recursive: true });
+  fs.writeFileSync(path.join(dir, "src/x.ts"), "x");
+  g(dir, "add", "-f", ".");
+  g(dir, "commit", "-qm", "change");
+  const head = g(dir, "rev-parse", "HEAD");
+  return { root, dir, base, head, hist: path.join(root, "hist") };
+}
+const snapOf = (head: string, runs: Run[]): WatchSnapshot => ({ state: "open", mergeable: "mergeable", head, base: "main", updatedAt: "t", runs, comments: [] });
+
+test("a miss row: changed paths, would-select from the head's map, checks, id dedupe, candidate/missedGroup", async () => {
+  const r = repo();
+  const s = snapOf(r.head, [run("1", "unit"), run("2", "lint")]);
+  const lines = await recordMisses({ key: K, cwd: r.dir, snap: s, runs: [run("1", "unit")] }, { dir: r.hist });
+  assert.equal(lines.length, 1);
+  assert.deepEqual(lines[0]!.wouldSelect, ["unit"]);
+  const rows = readRows(r.hist, "misses");
+  assert.equal(rows.length, 1);
+  const m = rows[0]!;
+  assert.equal(m.row, "miss");
+  assert.deepEqual(m.changedPaths, ["src/x.ts"]);
+  assert.deepEqual(m.groups, ["unit", "docs"]);
+  assert.equal(m.missedGroup, "unit");
+  assert.equal(m.candidate, false);
+  assert.equal((m.checks as unknown[]).length, 2);
+  // the same run again: no second row, the same id
+  const again = await recordMisses({ key: K, cwd: r.dir, snap: s, runs: [run("1", "unit")] }, { dir: r.hist });
+  assert.equal(readRows(r.hist, "misses").length, 1);
+  assert.equal(again[0]!.id, lines[0]!.id);
+});
+
+test("no checkout, bad head, head not in checkout: a row with changedError and null paths", async () => {
+  const r = repo();
+  for (const [cwd, head, err] of [["", r.head, "no checkout"], [r.dir, "zz", "bad head"], [r.dir, "c".repeat(40), "head not in checkout"]] as const) {
+    const lines = await recordMisses({ key: K, cwd, snap: snapOf(head, [run("9", "x")]), runs: [run("9", "x")] }, { dir: path.join(r.hist, err) });
+    const m = readRows(path.join(r.hist, err), "misses")[0]!;
+    assert.equal(m.changedPaths, null);
+    assert.equal(m.changedError, err);
+    assert.equal(lines[0]!.unknown, true);
+  }
+});
+
+test("a local pass of the group on this commit makes the row a candidate", async () => {
+  const r = repo();
+  const common = fs.realpathSync(path.join(r.dir, ".git"));
+  fs.mkdirSync(r.hist, { recursive: true });
+  const row = { id: "h1", command: "npm t", commandHash: "c1", group: "unit", repo: process.platform === "win32" ? common.toLowerCase() : common, head: r.head, dirty: false, tree: "t1", treeStart: "t1", exit: 0, ended: new Date().toISOString() };
+  fs.writeFileSync(path.join(r.hist, "history.jsonl"), JSON.stringify(row) + "\n");
+  await recordMisses({ key: K, cwd: r.dir, snap: snapOf(r.head, [run("1", "unit")]), runs: [run("1", "unit")] }, { dir: r.hist });
+  const m = readRows(r.hist, "misses")[0]!;
+  assert.equal((m.local as unknown[]).length, 1);
+  assert.equal(m.candidate, true);
+});
+
+test("foreman_test_miss: validations, unknown id, last cause wins", async () => {
+  const r = repo();
+  const [l] = await recordMisses({ key: K, cwd: r.dir, snap: snapOf(r.head, [run("1", "unit")]), runs: [run("1", "unit")] }, { dir: r.hist });
+  const id = l!.id;
+  assert.equal(recordCause({ id: "nope", cause: "unknown" }, { dir: r.hist }).ok, false);
+  assert.equal(recordCause({ id, cause: "bogus" }, { dir: r.hist }).ok, false);
+  assert.equal(recordCause({ id: "0".repeat(12), cause: "unknown" }, { dir: r.hist }).ok, false);
+  assert.equal(recordCause({ id, cause: "unknown", failingTest: "x".repeat(301) }, { dir: r.hist }).ok, false);
+  assert.equal(recordCause({ id, cause: "unknown", group: "nothere" }, { dir: r.hist }).ok, false);
+  assert.equal(recordCause({ id, cause: CAUSES[0], group: "unit" }, { dir: r.hist }).ok, true);
+  assert.equal(recordCause({ id, cause: "unstable", failingTest: "t" }, { dir: r.hist }).ok, true);
+  const causes = readRows(r.hist, "misses").filter((x) => x.row === "cause");
+  assert.equal(causes.length, 2);
+  assert.equal(causes.at(-1)!.cause, "unstable");
+});
+
+test("foreman_test_miss is a deferred own tool and in no child role's tools", async () => {
+  const cfg = JSON.parse(fs.readFileSync(new URL("../../../config/foreman.defaults.json", import.meta.url), "utf8"));
+  assert.ok(cfg.tools.deferred.includes("foreman_test_miss"));
+  for (const r of Object.values(cfg.roles) as { tools?: string[]; searchable?: string[] }[]) {
+    assert.ok(!(r.tools ?? []).includes("foreman_test_miss") && !(r.searchable ?? []).includes("foreman_test_miss"));
+  }
+  const { OWN_TOOLS } = await import("../defaults.ts");
+  assert.ok(OWN_TOOLS.has("foreman_test_miss"));
+});
+
+test("baseBranchExec: the env handoff only when a base branch is set", async () => {
+  const { baseBranchExec } = await import("../testruntool.ts");
+  assert.deepEqual(baseBranchExec(""), {});
+  assert.deepEqual(baseBranchExec(undefined), {});
+  const e = baseBranchExec(" develop ").env!;
+  assert.equal(e.FOREMAN_TEST_BASE_BRANCH, "develop");
+  assert.equal(e.PATH, process.env.PATH);
+});

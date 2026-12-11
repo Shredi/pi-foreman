@@ -857,7 +857,7 @@ No config key.
 
 | Key | Default | Layer |
 |---|---|---|
-| `tools.deferred` | `["fusion_*", "bg_delegate", "bg_run_pi_attested", "bg_result", "bg_kill", "foreman_session_open", "foreman_reports", "foreman_dialogs", "foreman_script", "foreman_share", "foreman_share_remote", "foreman_worktree_remove", "foreman_worktree_add", "foreman_move", "foreman_copy", "pr_comments", "test_run", "plan_mode_question", "plan_mode_complete"]` | tighten-only (entries are added, never removed) |
+| `tools.deferred` | `["fusion_*", "bg_delegate", "bg_run_pi_attested", "bg_result", "bg_kill", "foreman_session_open", "foreman_reports", "foreman_dialogs", "foreman_script", "foreman_share", "foreman_share_remote", "foreman_worktree_remove", "foreman_worktree_add", "foreman_move", "foreman_copy", "pr_comments", "test_run", "foreman_test_miss", "plan_mode_question", "plan_mode_complete"]` | tighten-only (entries are added, never removed) |
 
 ### skill-visibility
 
