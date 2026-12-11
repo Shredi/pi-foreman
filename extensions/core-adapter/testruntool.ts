@@ -13,16 +13,16 @@ export const WAIT_DEFAULT_S = 240;
 /** The wrapper's own cap of one `--wait` call. */
 export const WAIT_CAP_S = 540;
 
-export const TEST_RUN_DESCRIPTION = "Runs tests or another long command through the machine-wide test queue (the same script as `foreman test-run`, in your working folder). action run (default): give `command` (the argv as a list of words, no shell) or `tests` (node test files or globs, with optional `nodeArgs` such as [\"--import\", \"./x.mjs\"] before them; this is a targeted node run); `lane` exclusive (default for command), targeted or light (short checks); `detach` true starts it in the background and returns the run id; `timeout` seconds for a foreground run. action wait: `id` (and `max` seconds, default 240, at most 540) collects a detached run; read the state line (done, queued, running, starting, unsettled: ask again with exit 3). action stop: `id`. action list: the holders and queued runs. action history: `days` (default 7). The tool text starts with `exit <n>` and holds the last 200 lines of output; the full log path is in it. `$FOREMAN_OUT` and `$FOREMAN_SCRATCH` are not set inside the run: keep a reusable probe under `$FOREMAN_OUT` and pass its literal path.";
+export const TEST_RUN_DESCRIPTION = "Runs tests or another long command through the machine-wide test queue (the same script as `foreman test-run`, in your working folder). action run (default): give `command` (the argv as a list of words, no shell) or `tests` (node test files or globs, with optional `nodeArgs` such as [\"--import\", \"./x.mjs\"] before them; this is a targeted node run, or a light one with `lane: \"light\"`); `lane` exclusive (default for command), targeted or light (short checks); `detach` true starts it in the background and returns the run id; `timeout` seconds for a foreground run. action wait: `id` (and `max` seconds, default 240, at most 540) collects a detached run; read the state line (done, queued, running, starting, unsettled: ask again with exit 3). action stop: `id`. action list: the holders and queued runs. action history: `days` (default 7). The tool text starts with `exit <n>` and holds the last 200 lines of output; the full log path is in it. `$FOREMAN_OUT` and `$FOREMAN_SCRATCH` are set inside a `command` run in the targeted or light lane; a `tests` run or a full suite does not get them, so pass literal paths there. Keep a reusable probe under `$FOREMAN_OUT`. The queue wait of a child's run does not count against its work-time limit; a hard limit on the total run time (work limit plus the cap) still counts it.";
 
 export const TEST_RUN_PARAMS = {
   type: "object",
   properties: {
     action: { type: "string", enum: ["run", "wait", "stop", "list", "history"], description: "run (default), wait, stop, list or history." },
     command: { type: "array", items: { type: "string" }, description: "run: the command as an argv list (no shell). Not with `tests`." },
-    tests: { type: "array", items: { type: "string" }, description: "run: node test files or globs (a targeted node run). Not with `command`." },
+    tests: { type: "array", items: { type: "string" }, description: "run: node test files or globs (a targeted node run, light with `lane: light`). Not with `command`." },
     nodeArgs: { type: "array", items: { type: "string" }, description: "run with `tests`: node options placed before the files, for example [\"--import\", \"./setup.mjs\"]." },
-    lane: { type: "string", enum: ["exclusive", "targeted", "light"], description: "run with `command`: exclusive (default), targeted (shared slot) or light (short checks, 10 minute cap). `tests` always runs targeted." },
+    lane: { type: "string", enum: ["exclusive", "targeted", "light"], description: "run with `command`: exclusive (default), targeted (shared slot) or light (short checks, 10 minute cap). `tests` runs targeted, or light for a failing-first run of a few test files (not exclusive)." },
     detach: { type: "boolean", description: "run: start in the background and return the run id." },
     timeout: { type: "number", description: "run, foreground only: seconds for the lock wait plus the run." },
     id: { type: "string", description: "wait, stop: the run id." },
@@ -78,7 +78,7 @@ export function parseTestRun(input: unknown): { ok: true; call: TestRunCall } | 
     if (hasTests && (!strings(raw.tests) || raw.tests.length === 0 || raw.tests.some((t) => t === "" || t.startsWith("-")))) return bad("field tests must be a non-empty list of file names or globs");
     if (raw.nodeArgs !== undefined && (!hasTests || !strings(raw.nodeArgs))) return bad("field nodeArgs is a list of strings and only goes with tests");
     if (raw.lane !== undefined && (typeof raw.lane !== "string" || !LANES.includes(raw.lane))) return bad(`field lane must be one of ${LANES.join(", ")}`);
-    if (hasTests && raw.lane !== undefined && raw.lane !== "targeted") return bad("field lane must be targeted (or left out) with tests");
+    if (hasTests && raw.lane !== undefined && raw.lane !== "targeted" && raw.lane !== "light") return bad("field lane must be targeted, light (or left out) with tests");
     if (raw.detach !== undefined && typeof raw.detach !== "boolean") return bad("field detach must be true or false");
     if (raw.timeout !== undefined && !positive(raw.timeout)) return bad("field timeout must be a positive number of seconds");
     if (raw.timeout !== undefined && raw.detach === true) return bad("field timeout does not apply to a detached run");
@@ -109,8 +109,9 @@ export function wrapperArgs(call: TestRunCall): string[] {
     default: {
       const lead = [...(call.detach ? ["--detach"] : []), ...(call.timeout !== undefined ? ["--timeout", String(call.timeout)] : [])];
       // the user argv always follows the wrapper's `--`: no word of command, tests or nodeArgs is read as a wrapper flag, and it is exactly the argv gateCommand quotes
-      if (call.tests) return [...lead, "--targeted", "--", ...innerArgv(call)];
-      return [...lead, ...(call.lane === "targeted" ? ["--targeted"] : call.lane === "light" ? ["--light"] : []), "--", ...innerArgv(call)];
+      if (call.tests) return [...lead, call.lane === "light" ? "--light" : "--targeted", "--", ...innerArgv(call)];
+      // a command in the targeted or light lane keeps the session's working folders ($FOREMAN_OUT, $FOREMAN_SCRATCH); the exclusive lane and `tests` never do
+      return [...lead, ...(call.lane === "targeted" ? ["--targeted", "--session-paths"] : call.lane === "light" ? ["--light", "--session-paths"] : []), "--", ...innerArgv(call)];
     }
   }
 }

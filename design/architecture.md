@@ -346,7 +346,7 @@ Direction: **tighten** keys may be set by every layer; the project file (`.pi/fo
 | `ceremony.required.standard`, `.heavy` | 6 | removing a step loosens (heavy default: `builder`, `reviewer`) | steps are added (union; unknown steps dropped) |
 | `ceremony` not an object | 6 | `null` drops every escalation | ignored |
 | `roles.*.timeoutMinutes` | launch | higher loosens | only a lower value |
-| `ceremony.launchTimeoutCapMinutes` | launch | higher loosens (the only hard ceiling on a child run) | only a lower value, minimum 1 |
+| `ceremony.launchTimeoutCapMinutes` | launch | higher loosens (the cap on a child run's active limit; a single builder or reviewer launch's deadline is limit plus cap) | only a lower value, minimum 1 |
 | `bridge.isolateClaudeConfig` | bridge | `false` loosens | ignored |
 | `trace.dir` | trace | writes outside the workspace | only inside the workspace (symlinks resolved) |
 

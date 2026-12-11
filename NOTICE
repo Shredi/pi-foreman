@@ -40,6 +40,11 @@ Copyright (c) 2026 juicesharp, is released under the MIT License (its LICENSE sh
 The idea for skills/creating-verify-skills comes from the pstack skills create-formal-verification-skill and
 statechart (MIT License, Copyright (c) 2026 Lauren Tan, github.com/cursor/plugins, folder pstack); no text was taken.
 
+The audit method and the structure of its check lists in skills/prompting-guides/references/prompt-audit.md and
+skills/prompting-guides/references/harness-audit.md are adapted from the prompt-audit and harness-audit guides of the
+claude-api skill in github.com/anthropics/skills (Apache License 2.0, Copyright 2026 Anthropic, PBC; licence file
+skills/claude-api/LICENSE.txt in that repository); the wording is our own, no text was copied.
+
 The ledger and gate rules in instructions/foreman.md are partly derived from the
 instruction text of that core, and are released under the same MIT License.
 

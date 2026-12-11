@@ -224,14 +224,14 @@ const activeLimits = new WeakMap<object, number>();
 
 /**
  * A single builder/reviewer launch: its run limit (the `timeoutMs` written by applyLaunchTimeouts) counts active time only, checked
- * inside the child (activelimit.ts), so the written pi-subagents deadline becomes the cap as the hard safety net. Records the limit
- * for `activeLimitOf`; tasks/chain launches and other roles stay as they are.
+ * inside the child (activelimit.ts) without the test-queue wait, so the written pi-subagents deadline is the limit plus the cap
+ * (room for queue wait, at most twice the cap) as the hard safety net. Records the limit for `activeLimitOf`; tasks/chain launches and other roles stay as they are.
  */
 export function applyActiveLimit(input: Json, capMinutes?: unknown): void {
   if (!isObj(input) || isActionCall(input) || input.tasks !== undefined || input.chain !== undefined) return;
   if (typeof input.agent !== "string" || !CHILD_TIMEOUT_ROLES.includes(input.agent) || !posInt(input.timeoutMs)) return;
   activeLimits.set(input, input.timeoutMs);
-  input.timeoutMs = Math.max(input.timeoutMs, launchTimeoutCapMs(capMinutes));
+  input.timeoutMs = input.timeoutMs + launchTimeoutCapMs(capMinutes);
 }
 
 /** The active-time limit in ms `applyActiveLimit` took from this launch input, if any. */
@@ -264,7 +264,7 @@ export interface LaunchTimeoutClamp {
   written_ms: number;
 }
 
-/** `ceremony.launchTimeoutCapMinutes` (default 120) in ms: the only hard ceiling on a child run deadline. */
+/** `ceremony.launchTimeoutCapMinutes` (default 120) in ms: the cap on a child run's active limit; a single builder/reviewer launch's deadline is its limit plus this cap. */
 export function launchTimeoutCapMs(v: unknown): number {
   return (posInt(v) ? v : 120) * 60_000;
 }
