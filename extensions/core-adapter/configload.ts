@@ -3,7 +3,7 @@
 //
 // Exports (step 10 imports them): loadConfig, resolveRole, resolveAll, childRoles, displayName, effectiveCodemode, resolveAgentDir, discoverL3,
 // absolutizeRoleFiles, readJson, homeDir, ConfigResult.
-import { PyOSError, PyUncaught, pyOSError, pyRepr } from "./pytext.ts";
+import { PyOSError, PyUncaught, pyCRecursionLimit, pyOSError, pyRepr } from "./pytext.ts";
 import { ValueError, pyJsonParse, pyJsonReadFile, pyStr, pyTruthy, pyValueRepr, pyIn } from "./pyjson.ts";
 import { pyPathFor } from "./pynorm.ts";
 import {
@@ -12,7 +12,7 @@ import {
   withGitPack, withPrPack, withReviewTools, withToolSearch, withWorkTools, type ConfigCtx, type Issue,
 } from "./configcore.ts";
 import {
-  P, clone, cmpCodePoints, get, isDict, isValueError, isDirP, isFileP, orDict, pname, pparent, pyList, typeName, uncaughtOS, type D, type V,
+  clone, cmpCodePoints, get, isDict, isValueError, isDirP, isFileP, orDict, pathlibFor, pyList, typeName, uncaughtOS, type D, type V,
 } from "./configvalue.ts";
 
 
@@ -26,23 +26,45 @@ export function homeDir(ctx: ConfigCtx): string {
 }
 
 export function resolveAgentDir(ctx: ConfigCtx, agentDir: string | null): string {
-  if (agentDir) return P(agentDir);
+  const pl = pathlibFor(ctx.platform);
+  if (agentDir) return pl.join(agentDir);
   const env = ctx.env.PI_CODING_AGENT_DIR;
-  if (env) return P(env);
-  return P(homeDir(ctx), ".pi", "agent");
+  if (env) return pl.join(env);
+  return pl.join(homeDir(ctx), ".pi", "agent");
+}
+
+/**
+ * The count at which the C JSON scanner of the Python gives up on nesting (RecursionError). Posix and the 3.13 builds of other platforms: `pyCRecursionLimit`.
+ * Windows: the live parity runs of CI parse 5000 and 20000 nested brackets, so the 3000 of the 3.13 source (pytext.ts, kept for the ledger guards) is not what
+ * the Python of those runs does (a stack-size check, as 3.14 has: no count). The port does not raise below 100000 there, the nesting CPython's own test suite
+ * expects a RecursionError for; the exact depth of a Windows stack overflow is not modelled.
+ */
+export const jsonLimit = (platform: string): number => (platform === "win32" ? 100000 : pyCRecursionLimit(platform, process.arch));
+
+/**
+ * The OSError `open()` raises on Windows (`_wopen` sets errno, not a WinError): a missing path (also one below a file) is `[Errno 2]`, a directory, a sharing
+ * violation or an access error is `[Errno 13] Permission denied`. Other errors keep `pyOSError`'s text. `null` where this is not Windows.
+ */
+function winOpenError(e: unknown, path: string, platform: string): PyOSError | null {
+  if (platform !== "win32") return null;
+  const code = (e as NodeJS.ErrnoException | undefined)?.code;
+  if (code === "ENOENT" || code === "ENOTDIR") return new PyOSError(`[Errno 2] No such file or directory: ${pyRepr(path)}`);
+  if (code === "EISDIR" || code === "EACCES" || code === "EPERM" || code === "EBUSY") return new PyOSError(`[Errno 13] Permission denied: ${pyRepr(path)}`);
+  return null;
 }
 
 /** `read_json(path)`: `json.load(open(str(path), encoding="utf-8"))`. A path outside the file root reads as missing. */
 export function readJson(ctx: ConfigCtx, path: string): V {
-  if (path.includes("\0")) throw new ValueError("embedded null byte");
+  // `open` converts the name by PyUnicode_FSConverter on posix ("embedded null byte") and PyUnicode_AsWideCharString on Windows ("embedded null character")
+  if (path.includes("\0")) throw new ValueError(ctx.platform === "win32" ? "embedded null character" : "embedded null byte");
   let bytes: Uint8Array;
   try {
     bytes = ctx.fs.readFile(path);
   } catch (e) {
     if (sandbox(e)) throw new PyOSError(`[Errno 2] No such file or directory: ${pyRepr(path)}`);
-    throw pyOSError(e, [path], ctx.platform);
+    throw winOpenError(e, path, ctx.platform) ?? pyOSError(e, [path], ctx.platform);
   }
-  return pyJsonReadFile(bytes);
+  return pyJsonReadFile(bytes, jsonLimit(ctx.platform));
 }
 
 const ioError = (e: unknown): e is Error => e instanceof PyOSError || isValueError(e);
@@ -61,6 +83,8 @@ function readdirSorted(ctx: ConfigCtx, p: string): string[] {
 
 /** `discover_l3`: (package name, config path) of every installed package with `pi.foreman.config`. */
 export function discoverL3(ctx: ConfigCtx, agentDir: string): [string, string][] {
+  const pl = pathlibFor(ctx.platform);
+  const P = pl.join;
   const nm = P(agentDir, "npm", "node_modules");
   if (!isDirP(ctx.fs, nm)) return [];
   const dirs: string[] = [];
@@ -81,7 +105,7 @@ export function discoverL3(ctx: ConfigCtx, agentDir: string): [string, string][]
       if (ioError(e) || e instanceof NavFail) continue;
       throw e;
     }
-    if (typeof rel === "string") out.push([pyStr(pyTruthy(get(data, "name")) ? get(data, "name") : pname(d)), P(d, rel)]);
+    if (typeof rel === "string") out.push([pyStr(pyTruthy(get(data, "name")) ? get(data, "name") : pl.name(d)), P(d, rel)]);
   }
   return out;
 }
@@ -129,6 +153,8 @@ export function loadConfig(ctx: ConfigCtx, o: LoadOptions): ConfigResult {
   const warnings: string[] = [];
   const errors: string[] = [];
   const layers = ["L1"];
+  const pl = pathlibFor(ctx.platform);
+  const P = pl.join;
   let l1: D;
   let schema: V;
   try {
@@ -165,11 +191,11 @@ export function loadConfig(ctx: ConfigCtx, o: LoadOptions): ConfigResult {
     return data;
   };
 
-  const l3 = [...discoverL3(ctx, agent), ...o.l3Paths.map((p): [string, string] => [pname(p), P(p)])];
+  const l3 = [...discoverL3(ctx, agent), ...o.l3Paths.map((p): [string, string] => [pl.name(p), P(p)])];
   for (const [pkg, path] of l3) {
     const data = loadLayer(`L3:${pkg}`, path);
     if (data !== null) {
-      absolutizeRoleFiles(ctx, data, pparent(path));
+      absolutizeRoleFiles(ctx, data, pl.parent(path));
       cfg = deepMerge(cfg, data) as D;
       layers.push(`L3:${pkg}`);
     }
@@ -178,7 +204,7 @@ export function loadConfig(ctx: ConfigCtx, o: LoadOptions): ConfigResult {
   if (isFileP(ctx.fs, l2)) {
     const data = loadLayer("L2", l2);
     if (data !== null) {
-      absolutizeRoleFiles(ctx, data, pparent(l2));
+      absolutizeRoleFiles(ctx, data, pl.parent(l2));
       cfg = deepMerge(cfg, data) as D;
       layers.push("L2");
     }
@@ -196,7 +222,7 @@ export function loadConfig(ctx: ConfigCtx, o: LoadOptions): ConfigResult {
   }
   if (o.sessionJson) {
     try {
-      const data = pyJsonParse(o.sessionJson);
+      const data = pyJsonParse(o.sessionJson, jsonLimit(ctx.platform));
       if (!isDict(data)) throw new ValueError("not an object");
       warnRemovedCompaction("session", data, warnings);
       const comp = data.get("compaction") ?? null;

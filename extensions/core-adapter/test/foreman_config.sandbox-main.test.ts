@@ -25,12 +25,18 @@ function recordOf(roots: { home: string; repoTop: string }, withFiles: boolean):
   return r;
 }
 
-/** The result of the live run (`io.fs` at the file-system root, no `packageRoot`) with an empty agent dir and cwd, paths of its temp folder made neutral. */
+/**
+ * The result of the live run (`io.fs` at the file-system root of the temp folder's drive) with an empty agent dir and cwd, paths of its temp folder made neutral.
+ * The package files are read from a copy inside the temp folder (`io.packageRoot`): on Windows the package may lie on another drive than the temp folder, and a
+ * file root holds one drive only.
+ */
 async function liveStdout(): Promise<string> {
   const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "pf-cfglive-")));
   try {
     fs.mkdirSync(path.join(dir, "agent"));
     fs.mkdirSync(path.join(dir, "cwd"));
+    fs.mkdirSync(path.join(dir, "pkg", "config"), { recursive: true });
+    for (const f of FILES) fs.writeFileSync(path.join(dir, "pkg", "config", f), text(f));
     const io: PortIo = {
       spawn: async () => {
         throw new Error("spawn");
@@ -41,6 +47,7 @@ async function liveStdout(): Promise<string> {
       env: { PI_CODING_AGENT_DIR: path.join(dir, "agent") },
       cwd: path.join(dir, "cwd"),
       fetch: throwingFetch,
+      packageRoot: path.join(dir, "pkg"),
     };
     const r = await (await PORTS.foreman_config!.load())(["merged", "--json"], io);
     assert.equal(r.exit, 0, r.stderr);

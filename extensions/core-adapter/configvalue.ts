@@ -183,9 +183,17 @@ function ntParents(p: string): string[] {
   return out;
 }
 
-/** The pathlib of a `sys.platform`: `join` = `str(Path(...))`, `parents`, `same` = `Path.__eq__` (case-insensitive on Windows), `parts` below a root. */
+/** `Path(p).name` of the Windows flavour: the last part below the anchor ("" for none). */
+function ntName(p: string): string {
+  const tail = ntpath.splitroot(ntP(p))[2].split("\\").filter((x) => x !== "");
+  return tail.length === 0 ? "" : tail[tail.length - 1]!;
+}
+
+/** The pathlib of a `sys.platform`: `join` = `str(Path(...))`, `name`, `parent`, `parents`, `same` = `Path.__eq__` (case-insensitive on Windows), `parts` below a root. */
 export function pathlibFor(platform: string): {
   join: (...segs: string[]) => string;
+  name: (p: string) => string;
+  parent: (p: string) => string;
   parents: (p: string) => string[];
   same: (a: string, b: string) => boolean;
   partsBelow: (target: string, root: string) => string[];
@@ -196,6 +204,8 @@ export function pathlibFor(platform: string): {
   const split = (s: string): string[] => (nt ? ntpath.splitroot(s)[2].split(/[\\/]+/) : s.split("/")).filter((x) => x !== "");
   return {
     join,
+    name: nt ? ntName : pname,
+    parent: nt ? (p) => ntParents(p)[0] ?? ntP(p) : pparent,
     parents: nt ? ntParents : pparents,
     same: (a, b) => fold(join(a)) === fold(join(b)),
     partsBelow: (target, root) => split(target).slice(split(root).length),
@@ -229,11 +239,15 @@ export function isDirP(fs: CompatRoot, p: string): boolean {
 }
 
 /**
- * `os.path.realpath(p)`: a NUL character is the ValueError of CPython's lstat; a path outside the file root is kept as written, made absolute and normalised
- * (nothing outside the root can be a link here). `abspath` is the caller's lexical absolute form.
+ * `os.path.realpath(p)`: a NUL character is the ValueError of CPython's lstat on posix, and on Windows (ntpath.realpath, gh-106242) the path as it is, made
+ * absolute and normalised; a path outside the file root is kept as written, made absolute and normalised (nothing outside the root can be a link here).
+ * `abspath` is the caller's lexical absolute form.
  */
-export function realpathP(fs: CompatRoot, p: string, abspath: (p: string) => string): string {
-  if (p.includes("\0")) throw new PyUncaught("ValueError", "lstat: embedded null character in path");
+export function realpathP(fs: CompatRoot, p: string, abspath: (p: string) => string, platform: string): string {
+  if (p.includes("\0")) {
+    if (platform === "win32") return abspath(p);
+    throw new PyUncaught("ValueError", "lstat: embedded null character in path");
+  }
   try {
     return realpath(fs, p);
   } catch (e) {
@@ -262,8 +276,11 @@ export function inFileRoot(fs: CompatRoot, abs: string): boolean {
  * `realpathP` that tells a refusal from "outside the file root": null when the root refuses a path that lies inside it (a link whose target is not valid UTF-8,
  * or leaves the root: no realpath is known), the `realpathP` answer otherwise. Each caller takes the stricter outcome for null.
  */
-export function realpathStrictP(fs: CompatRoot, p: string, abspath: (p: string) => string): string | null {
-  if (p.includes("\0")) throw new PyUncaught("ValueError", "lstat: embedded null character in path");
+export function realpathStrictP(fs: CompatRoot, p: string, abspath: (p: string) => string, platform: string): string | null {
+  if (p.includes("\0")) {
+    if (platform === "win32") return abspath(p);
+    throw new PyUncaught("ValueError", "lstat: embedded null character in path");
+  }
   try {
     return realpath(fs, p);
   } catch (e) {

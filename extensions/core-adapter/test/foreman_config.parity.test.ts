@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { spawnSync } from "node:child_process";
 import { describe, test } from "node:test";
 import { runConfigWith, configCommand, PACKAGE_ROOT } from "../foreman-config-cli.ts";
 import { mkTestTmp, rmTestTmp } from "./_tmpbase.ts";
@@ -101,8 +102,9 @@ add("--session-json list", ["validate", ...DIRS, "--session-json", "[1]"]);
 add("--session-json empty", ["validate", ...DIRS, "--session-json", ""]);
 add("--session-json compaction.maxTokens", ["validate", ...DIRS, "--session-json", J({ compaction: { maxTokens: 60000 } })]);
 add("--session-json nan", ["validate", ...DIRS, "--session-json", '{"quiet": NaN}']);
-// Windows caps a command line at 32767 characters (ENAMETOOLONG), so 100000 brackets cannot be passed as one argument there; 20000 still exceeds the
-// recursion limit of every Windows build (3000, 1000 on ARM64: pyCRecursionLimit), so the same RecursionError path runs.
+// Windows caps a command line at 32767 characters (ENAMETOOLONG), so 100000 brackets cannot be passed as one argument there; 20000 is passed instead. The live
+// Python of the Windows CI parses 20000 (and 5000) nested brackets and fails at the end ("Expecting value ... char 20000"), so it is no count of 3000 there:
+// the port does not raise RecursionError on win32 (configload.ts `jsonLimit`). A host Python that does the other thing skips the case (see HOST_DIFFERS).
 add("--session-json deep", ["validate", ...DIRS, "--session-json", "[".repeat(process.platform === "win32" ? 20000 : 100000)]);
 add("--session-json safety loosen", ["validate", ...DIRS, "--session-json", J({ safety: { subagents: { allowWorkflow: true }, review: { required: false } } })]);
 add("--session-json trailing", ["validate", ...DIRS, "--session-json", '{"a": 1} x']);
@@ -410,12 +412,36 @@ add("generate-subagents", ["generate-subagents", ...DIRS]);
 add("apply-preset", ["apply-preset", "x"]);
 add("apply-preset full", ["apply-preset", "x", "--foreman", "m", "--dry-run", "--agent-dir", A]);
 
+/**
+ * Cases where CPython differs from the model of the port for this platform, and the probe that tells: the nesting at which the JSON scanner gives up (Windows:
+ * none below 100000; elsewhere 10000) and the text of an unhashable dict key (`cannot use 'list' as a dict key (...)` on Windows and CPython 3.14, the short text
+ * on 3.13 of Linux and macOS). A host Python that answers otherwise (a 3.14 on macOS, a 3.13 on Windows) skips these cases only.
+ */
+const HOST_DIFFERS: Record<string, "deep" | "unhashable"> = { "--session-json deep": "deep", "nondict display-name displayNames list": "unhashable" };
+const hostProbed = new Map<string, { deepRaises: boolean; unhashable: string }>();
+function hostDiffers(py: { executable: string }, what: "deep" | "unhashable"): string | null {
+  let h = hostProbed.get(py.executable);
+  if (!h) {
+    const code = "import json\ntry:\n json.loads('['*20000)\nexcept RecursionError:\n print('deep')\nexcept ValueError:\n print('fine')\ntry:\n {}.get([])\nexcept TypeError as e:\n print(e)";
+    const r = spawnSync(py.executable, ["-I", "-c", code], { encoding: "utf8" });
+    const [deep, hash] = r.stdout.split(/\r?\n/);
+    h = { deepRaises: deep === "deep", unhashable: hash ?? "" };
+    hostProbed.set(py.executable, h);
+  }
+  const win = process.platform === "win32";
+  if (what === "deep") return h.deepRaises === !win ? null : `this Python ${h.deepRaises ? "raises RecursionError at" : "parses"} 20000 nested brackets: not the model of ${process.platform}`;
+  const want = win ? "cannot use 'list' as a dict key (unhashable type: 'list')" : "unhashable type: 'list'";
+  return h.unhashable === want ? null : `this Python says "${h.unhashable}": not the model of ${process.platform}`;
+}
+
 describe("foreman_config.py parity", () => {
   for (const c of CASES) {
     if (c.argv[0] === "generate-subagents" || c.argv[0] === "apply-preset") continue;
     test(c.name, async (t) => {
       const py = await needPython(t);
       if (!py) return;
+      const why = HOST_DIFFERS[c.name] ? hostDiffers(py, HOST_DIFFERS[c.name]!) : null;
+      if (why) return t.skip(why);
       const files = { ...PKG, ...c.files };
       const results = await runLive(py, { python: { script: SCRIPT }, main, argv: c.argv, files, env: c.env ?? {}, flagSets: c.flags ?? FLAGS });
       for (const r of results) assert.equal(r.comparison.equal, true, `${r.flags.join(" ")}: ${JSON.stringify(r.comparison.diffs).slice(0, 1500)}`);
