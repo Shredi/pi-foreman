@@ -91,3 +91,48 @@ test("the cd form keeps today's result", () => {
   const o = sh(`cd ${shPath(repo)} && git fetch origin`);
   assert.ok(!/default-git/.test(rule(o) ?? ""), shape(o));
 });
+
+// ledger item 9: the label needs the repository git really uses (not just the -C folder) inside the same auto work folder
+const outsideParent = path.join(base, "outer");
+fs.mkdirSync(path.join(outsideParent, ".git"), { recursive: true });
+const outsideGit = path.join(outsideParent, ".git");
+const mkDir = (p: string): string => (fs.mkdirSync(p, { recursive: true }), p);
+
+test("git -C into a folder without .git (git walks up into a parent repository outside the work folder) gets no label", () => {
+  const d = mkDir(path.join(work, "nogit"));
+  assert.ok(!/default-git/.test(rule(sh(`git -C ${shPath(d)} fetch origin`)) ?? ""));
+  const plain = path.join(work, "plainrepo");
+  mkDir(path.join(plain, ".git"));
+  assert.equal(rule(sh(`git -C ${shPath(plain)} fetch origin`)), LABEL);
+});
+
+test("a .git file whose gitdir points outside the work folder gets no label; one pointing inside gets it", () => {
+  const out = mkDir(path.join(work, "ptr-out"));
+  fs.writeFileSync(path.join(out, ".git"), `gitdir: ${outsideGit}\n`);
+  const o = sh(`git -C ${shPath(out)} fetch origin`);
+  assert.notEqual(rule(o), LABEL, shape(o));
+  const rel = mkDir(path.join(work, "ptr-rel"));
+  fs.writeFileSync(path.join(rel, ".git"), "gitdir: ../../outer/.git\n");
+  assert.notEqual(rule(sh(`git -C ${shPath(rel)} fetch origin`)), LABEL);
+  const mainGit = mkDir(path.join(work, "main-repo", ".git", "worktrees", "linked"));
+  const linked = mkDir(path.join(work, "linked-wt"));
+  fs.writeFileSync(path.join(mainGit, "commondir"), "../..\n");
+  fs.writeFileSync(path.join(linked, ".git"), `gitdir: ${mainGit}\n`);
+  assert.equal(rule(sh(`git -C ${shPath(linked)} fetch origin`)), LABEL);
+});
+
+test("a linked worktree whose commondir lies outside the work folder gets no label", () => {
+  const gd = mkDir(path.join(work, "gd-store", "worktrees", "w"));
+  fs.writeFileSync(path.join(gd, "commondir"), `${outsideGit}\n`);
+  const w = mkDir(path.join(work, "linked-out"));
+  fs.writeFileSync(path.join(w, ".git"), `gitdir: ${gd}\n`);
+  const o = sh(`git -C ${shPath(w)} fetch origin`);
+  assert.notEqual(rule(o), LABEL, shape(o));
+});
+
+test("an unreadable or malformed .git file, and -C <repo>/.git, get no label", () => {
+  const bad = mkDir(path.join(work, "badfile"));
+  fs.writeFileSync(path.join(bad, ".git"), "nonsense\n");
+  assert.notEqual(rule(sh(`git -C ${shPath(bad)} fetch origin`)), LABEL);
+  assert.notEqual(rule(sh(`git -C ${shPath(repo)}/.git fetch origin`)), LABEL);
+});

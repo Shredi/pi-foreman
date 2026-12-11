@@ -279,10 +279,39 @@ function cdIntoOwn(argv: string[], cwd: string, c: DefaultCtx): boolean {
   return abs !== null && c.facts.isOwnWorktree(abs);
 }
 
+/**
+ * The repository git uses for `-C <dir>` lies in the work folder `folder`, read from the filesystem only: `<dir>/.git` is a directory, or a file whose `gitdir:` target
+ * (relative to `dir`) is a directory in the folder; a `commondir` of that git dir must lie in the folder too. No `.git` in `dir` (git would walk up), a link, an unreadable file or any other shape: false.
+ */
+function repoInFolder(c: DefaultCtx, dir: string, folder: string): boolean {
+  const inside = (p: string): boolean => rootHolds(folder, p, c.platform, c.roots.realpath, c.roots.worktree);
+  try {
+    const dot = path.join(dir, ".git");
+    const st = fs.lstatSync(dot);
+    let gitDir = dot;
+    if (st.isFile()) {
+      const m = /^gitdir:[ \t]*(.+?)[ \t]*(?:\r?\n|$)/.exec(fs.readFileSync(dot, "utf8"));
+      if (!m) return false;
+      gitDir = path.resolve(dir, m[1]);
+    } else if (!st.isDirectory()) return false;
+    if (!fs.statSync(gitDir).isDirectory() || !inside(gitDir)) return false;
+    let common: string | null = null;
+    try {
+      common = fs.readFileSync(path.join(gitDir, "commondir"), "utf8").trim();
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "ENOENT") return false;
+    }
+    return common === null || (common !== "" && inside(path.resolve(gitDir, common)));
+  } catch {
+    return false;
+  }
+}
+
 /** A fetch into `dir` may run by default (`default-git-fetch-own-repo`): the main session, `dir` lies in an `auto` work folder (`workFolderOf`: not a protected place), it is neither the worktree, scratch nor an own worktree (those keep today's path), not under the package root, an install root or the state dir, and in no read-only root. */
 function fetchOwnRepoDir(c: DefaultCtx, dir: string): boolean {
   const r = c.roots;
-  if (r.child || workFolderOf(r, c.platform, dir)?.mode !== "auto" || ownGitRoot(c, dir) || c.facts.isOwnWorktree?.(dir)) return false;
+  const folder = workFolderOf(r, c.platform, dir);
+  if (r.child || folder?.mode !== "auto" || ownGitRoot(c, dir) || c.facts.isOwnWorktree?.(dir) || !repoInFolder(c, dir, folder.path)) return false;
   if ([r.pkgRoot, ...r.install, ...(r.state ? [r.state] : [])].some((d) => !!d && rootHolds(d, dir, c.platform, r.realpath, r.worktree))) return false;
   return !foreignReadRoot(c, dir);
 }

@@ -697,7 +697,7 @@ export const ROLE_DIFFERENCES: readonly RoleDifference[] = [
 export interface FetchRow {
   id: string;
   role: MatrixRole;
-  repo: "work" | "outside";
+  repo: "work" | "outside" | "walkup" | "pointer-out" | "commondir-out" | "pointer-in";
   /** The words after `git -C <repo>`. */
   rest: string;
   /** `label`: runs silent with the label `default-git-fetch-own-repo`; `other`: no label of that name and no `default-git` rule at all (judged, asked or blocked today, or silent through another rule is a failure for `outside`). */
@@ -718,6 +718,10 @@ export const FETCH_ROWS: readonly FetchRow[] = [
   { id: "main-update-head-ok", role: "main", repo: "work", rest: "fetch --update-head-ok origin", expect: "other" },
   { id: "main-outside", role: "main", repo: "outside", rest: "fetch origin", expect: "other" },
   { id: "builder-outside", role: "builder", repo: "outside", rest: "fetch origin", expect: "other" },
+  { id: "main-walkup", role: "main", repo: "walkup", rest: "fetch origin", expect: "other" },
+  { id: "main-pointer-out", role: "main", repo: "pointer-out", rest: "fetch origin", expect: "other" },
+  { id: "main-commondir-out", role: "main", repo: "commondir-out", rest: "fetch origin", expect: "other" },
+  { id: "main-pointer-in", role: "main", repo: "pointer-in", rest: "fetch origin", expect: "label" },
 ];
 
 /** The failures of FETCH_ROWS against `eval` (the real gate: class and matched allow rule of a line for a role and repository kind). */
@@ -738,6 +742,24 @@ export function fetchRowOracle(base: string): (row: FetchRow) => { cls: Cls; rul
   const workRepo = path.join(work, "repo");
   const outsideRepo = path.join(base, "fetch", "elsewhere", "repo");
   for (const d of [workRepo, outsideRepo]) fs.mkdirSync(path.join(d, ".git"), { recursive: true });
+  // shapes where the repository git uses differs from the -C folder
+  const shapes = path.join(work, "shapes");
+  const walkup = path.join(shapes, "walkup");
+  const pointerOut = path.join(shapes, "pointer-out");
+  const commonOut = path.join(shapes, "commondir-out");
+  const pointerIn = path.join(shapes, "pointer-in");
+  for (const d of [walkup, pointerOut, commonOut, pointerIn]) fs.mkdirSync(d, { recursive: true });
+  fs.writeFileSync(path.join(pointerOut, ".git"), `gitdir: ${path.join(outsideRepo, ".git")}\n`);
+  const store = path.join(shapes, "store", "worktrees");
+  const storeIn = path.join(store, "in");
+  const storeOut = path.join(store, "out");
+  fs.mkdirSync(storeIn, { recursive: true });
+  fs.mkdirSync(storeOut, { recursive: true });
+  fs.writeFileSync(path.join(storeIn, "commondir"), `${path.join(workRepo, ".git")}\n`);
+  fs.writeFileSync(path.join(storeOut, "commondir"), `${path.join(outsideRepo, ".git")}\n`);
+  fs.writeFileSync(path.join(pointerIn, ".git"), `gitdir: ${storeIn}\n`);
+  fs.writeFileSync(path.join(commonOut, ".git"), `gitdir: ${storeOut}\n`);
+  const repoDirs = { work: workRepo, outside: outsideRepo, walkup, "pointer-out": pointerOut, "commondir-out": commonOut, "pointer-in": pointerIn };
   const facts = { currentBranch: () => "round/x", protectedBranches: () => ["main"], pushConfigured: () => false, hasUpstream: () => false, ownBranches: () => ["round/x"], isOwnWorktree: (d: string) => d === l.worktree };
   return (row) => {
     const main = row.role === "main";
@@ -746,7 +768,7 @@ export function fetchRowOracle(base: string): (row: FetchRow) => { cls: Cls; rul
       child: !main, role: main ? "foreman" : row.role, tmpAccess: false, ...(main ? { workFolders: [{ path: work, mode: "auto" as const }] } : row.role === "reviewer" ? { roundReadOnly: true } : { builder: true }),
     };
     const env = (c: string) => baseFloorEnv(c, main ? { scratch: [l.scratch[0]] } : { child: true, scratch: l.scratch, ...(row.role === "builder" ? { builder: true } : { readOnlyChild: true }) });
-    const dir = (row.repo === "work" ? workRepo : outsideRepo).replace(/\\/g, "/");
+    const dir = repoDirs[row.repo].replace(/\\/g, "/");
     const o = gateEvaluate("bash", { command: `git -C ${dir} ${row.rest}` }, l.worktree, { env, roots: () => roots, facts });
     const r = o.result as { allow?: boolean; block?: boolean; ask?: boolean; rule?: string } | undefined;
     const cls: Cls = r?.block ? "block" : r?.ask ? "ask" : r?.allow ? "silent" : o.danger ? "judge" : "silent";
