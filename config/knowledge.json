@@ -161,6 +161,20 @@
       }
     },
     {
+      "id": "claude-api-prompt-audit",
+      "url": "https://raw.githubusercontent.com/anthropics/skills/main/skills/claude-api/shared/prompt-audit.md",
+      "target": "skills/prompting-guides/references/prompt-audit.md",
+      "sha256": "d30a3bbafe2c0f249793b1606dc75ebbe2f18fec9636cbda0d458903a41bd298",
+      "checkedOn": "2026-12-11"
+    },
+    {
+      "id": "claude-api-harness-audit",
+      "url": "https://raw.githubusercontent.com/anthropics/skills/main/skills/claude-api/shared/harness-audit.md",
+      "target": "skills/prompting-guides/references/harness-audit.md",
+      "sha256": "955df669fc73305b43e3972fa39b7bd34c6c6098d3e1603a29a3a86e6414bb55",
+      "checkedOn": "2026-12-11"
+    },
+    {
       "id": "quality-layers-talk",
       "url": "https://ai.engineer/talks/O_zcc6Xl12g-all-code-is-slop-except-mine",
       "target": "skills/repo-audit/SKILL.md",
