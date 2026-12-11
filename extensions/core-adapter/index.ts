@@ -223,7 +223,7 @@ import { RemoteWatcher } from "./remotewatch.ts";
 import { CHILD_BLOCKED_TYPE, ChildBlocked, noticeSeconds, openChildren } from "./childblocked.ts";
 import { REMOTE_NOTICE_TYPE, RemoteNoticeBatch } from "./remotenotice.ts";
 import { RECEIPT_ENTRY, RECEIPT_STATUS_KEY, REMOTE_RECEIPT_TYPE, ReceiptWatch } from "./remotereceipt.ts";
-import { IntercomCarry, addresses, deliveredSendTo, isQuestion, parentIdsOf, senderOf } from "./intercomcarry.ts";
+import { IntercomCarry, addresses, deliveredSendTo, isQuestion, isReport, messageIdOf, parentIdsOf, senderOf } from "./intercomcarry.ts";
 import { LAUNCH_TASK_ENTRY, ledgerJudgeText, ledgerTaskText, readBrief, restoreLaunchTask } from "./judgecontext.ts";
 import { captureIdentity, IDENTITY_ENTRY, latestIdentity, restoreIdentity, writeLive } from "./identity.ts";
 import type { IdentityRestore } from "./identity.ts";
@@ -6241,9 +6241,15 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   function noteQuestion(s: Session, details: unknown): void {
     s.carry.seen(details);
     const from = senderOf(details);
-    if (!from || !isQuestion(details) || (details as { message?: { crossMachine?: unknown } }).message?.crossMachine) return;
+    if (!from) return;
+    // a later report of the child (`Update from`, `Result from`, `Plan from`): the child went on, so its open question needs no reminder; an automatic notice leaves the record
+    if (!isQuestion(details)) {
+      if (isReport(details)) s.carry.clear(from.id);
+      return;
+    }
+    if ((details as { message?: { crossMachine?: unknown } }).message?.crossMachine) return;
     const e = openChildren(s.agentDir, openerIntercomId(process.env, s.agentDir, s.id)).find((x) => x.child === from.id);
-    if (e) s.carry.note(e.child, cleanLabel(e.label), Date.now());
+    if (e) s.carry.note(e.child, cleanLabel(e.label), Date.now(), messageIdOf(details));
   }
 
   /** A delivered intercom `send`: to this session's parent it lets the turn end without the finish checks (cleared by the next inbound message, wake or typed input); to an open child it answers that child's recorded question. */

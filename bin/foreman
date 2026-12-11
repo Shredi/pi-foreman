@@ -1,5 +1,5 @@
 #!/bin/sh
-# pi-foreman: `foreman setup|update-check|retro|sync|session|radar|config|bench|findings|close|worktree|machine|dialogs|prs|watch|pages|rounds|doctor|reports|pane-resume|features|knowledge|test-run [args]` -> scripts/foreman_<name>.py (features, knowledge, test-run: .mjs; test-run runs any command behind the machine-wide test lock: `foreman test-run [--detach] [--targeted|--light] -- <cmd>`, `--wait <id>`, `--stop <id>`). reports takes list|show|set|expire|import|migrate (import: a session reports.jsonl; migrate: old backlog import).
+# pi-foreman: `foreman setup|update-check|retro|sync|session|radar|config|bench|findings|close|worktree|machine|dialogs|prs|watch|pages|rounds|doctor|reports|pane-resume|features|knowledge|test-run [args]` -> scripts/foreman_<name>.py (features, knowledge, test-run: .mjs; test-run runs any command behind the machine-wide test lock: `foreman test-run [--detach] [--targeted|--light [--session-paths]] -- <cmd>`, `--wait <id>`, `--stop <id>`). reports takes list|show|set|expire|import|migrate (import: a session reports.jsonl; migrate: old backlog import).
 # native Windows path under MSYS (node and python get `C:/...`, not `/c/...`): pwd -W, then cygpath -m, then pwd
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && { pwd -W 2>/dev/null || cygpath -m "$(pwd)" 2>/dev/null || pwd; })
 sub="${1:-}"

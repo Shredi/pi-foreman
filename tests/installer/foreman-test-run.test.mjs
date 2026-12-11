@@ -1051,7 +1051,7 @@ test("entries a test left in the run root are named on stderr (a warning, exit c
   const mk = (n) => `require("fs").mkdirSync(require("path").join(process.env.FOREMAN_TEST_TMP_ROOT, ${JSON.stringify(n)}))`;
   const r = await spawnExec(e, `${mk("pf-leak-a")}; ${mk("pf-leak-b")}; process.exit(0)`);
   assert.equal(r.code, 0);
-  assert.match(r.err, /test-run: 2 temp entries left by this run: pf-leak-a, pf-leak-b\n/);
+  assert.match(r.err, /test-run: 2 temp entries left by this run: pf-leak-a, pf-leak-b; removed\n/);
   assert.deepEqual(runRoots(bases), []);
 });
 
@@ -1060,7 +1060,7 @@ test("the end warning names at most five leftovers", async () => {
   const { e } = rootEnv(dir);
   const code = `for (let i = 0; i < 7; i++) require("fs").mkdirSync(require("path").join(process.env.FOREMAN_TEST_TMP_ROOT, "pf-l" + i))`;
   const r = await spawnExec(e, code);
-  assert.match(r.err, /test-run: 7 temp entries left by this run: pf-l0, pf-l1, pf-l2, pf-l3, pf-l4\n/);
+  assert.match(r.err, /test-run: 7 temp entries left by this run: pf-l0, pf-l1, pf-l2, pf-l3, pf-l4; removed\n/);
 });
 
 test("a nested run reuses the outer root and does not remove it", { skip: process.platform === "win32" }, async () => {
@@ -1383,4 +1383,32 @@ test("a detached run is orphaned by design and still completes after its caller 
   const w = await finish(spawn(process.execPath, [SCRIPT, "--wait", id, "--max", "30"], { env: e, stdio: ["ignore", "pipe", "pipe"] }));
   assert.equal(w.code, 0, w.out + w.err);
   assert.ok(fs.existsSync(marker(dir)), "the command ran to the end");
+});
+
+test("a run root that cannot be removed is reported: NOT removed and the could-not-remove line with the code", { skip: process.platform === "win32" || process.getuid?.() === 0 }, async () => {
+  const dir = tmp();
+  const { e, bases } = rootEnv(dir);
+  // the command makes the folder that holds the run root read-only, so the root's removal fails (EACCES); the test restores it
+  const code = `const p = require("path"), fs = require("fs"); const root = process.env.FOREMAN_TEST_TMP_ROOT; fs.mkdirSync(p.join(root, "pf-leak-x")); fs.chmodSync(p.dirname(root), 0o555)`;
+  try {
+    const r = await spawnExec(e, code);
+    assert.equal(r.code, 0, r.err);
+    assert.match(r.err, /test-run: 1 temp entries left by this run: pf-leak-x; NOT removed\n/);
+    assert.match(r.err, /test-run: could not remove \S*pf-run-\S+: EACCES\n/);
+  } finally {
+    for (const b of bases) if (fs.existsSync(b)) fs.chmodSync(b, 0o755);
+  }
+  assert.equal(runRoots(bases).length, 1);
+});
+
+test("a run root holds an .owner file that is not a leftover", { skip: process.platform === "win32" }, async () => {
+  const dir = tmp();
+  const { e } = rootEnv(dir);
+  const code = `const o = JSON.parse(require("fs").readFileSync(require("path").join(process.env.FOREMAN_TEST_TMP_ROOT, ".owner"), "utf8")); console.log(JSON.stringify({ pid: o.pid, started: typeof o.started }))`;
+  const r = await spawnExec(e, code);
+  assert.equal(r.code, 0, r.err);
+  const seen = JSON.parse(r.out);
+  assert.ok(Number.isInteger(seen.pid) && seen.pid > 0);
+  assert.equal(seen.started, "number");
+  assert.doesNotMatch(r.err, /temp entries left/);
 });

@@ -37,10 +37,36 @@ export function createRunRoot(base = realTmpBase()) {
   return { root, env };
 }
 
+const OWNER_FILE = ".owner";
+
+/** Writes `<root>/.owner` {pid, started} so a later sweep can tell a dead run's root from a live one. Never throws. */
+export function writeOwner(root, pid = process.pid) {
+  try {
+    fs.writeFileSync(path.join(root, OWNER_FILE), JSON.stringify({ pid, started: Date.now() }));
+  } catch {}
+}
+
+/** Whether the owner of a run root is gone: the owner file names a pid that does not exist (ESRCH; EPERM counts as alive). No owner file or a bad one: false. */
+function ownerDead(root) {
+  let pid;
+  try {
+    pid = JSON.parse(fs.readFileSync(path.join(root, OWNER_FILE), "utf8")).pid;
+  } catch {
+    return false;
+  }
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (e) {
+    return e?.code === "ESRCH";
+  }
+}
+
 /** Caches that Node and tools create on purpose in TMPDIR; not a test leak. */
 const TOOL_CACHES = new Set(["node-compile-cache", "jiti"]);
 /** tsx keeps `tsx-<uid>`. */
-const isToolCache = (n) => TOOL_CACHES.has(n) || /^tsx-\d+$/.test(n);
+const isToolCache = (n) => n === OWNER_FILE || TOOL_CACHES.has(n) || /^tsx-\d+$/.test(n);
 
 /** Top-level entry names of a run root (for the end warning), tool caches left out; [] when it is gone. */
 export function leftovers(root) {
@@ -51,13 +77,55 @@ export function leftovers(root) {
   }
 }
 
-/** Removes a run root; on win32 EBUSY/EPERM/ENOTEMPTY are ignored like `rmTestTmp`. Never throws. */
-export function removeRunRoot(root) {
+/**
+ * Makes a tree removable: lstat walk (a symlink is never followed and never chmodded, nor is its target); a folder gets mode|0o700
+ * before it is read; on win32 a file gets 0o666 (clears the read-only attribute) unless it has more than one hard link, because
+ * the chmod would change the linked file outside the tree. Errors per entry are ignored. `io` is injectable for tests.
+ */
+export function makeRemovable(p, { io = fs, platform = process.platform } = {}) {
+  let st;
   try {
-    fs.rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
-  } catch (e) {
-    if (process.platform === "win32" && ["EBUSY", "EPERM", "ENOTEMPTY"].includes(e?.code)) return;
+    st = io.lstatSync(p);
+  } catch {
+    return;
   }
+  if (st.isSymbolicLink()) return;
+  if (st.isDirectory()) {
+    try {
+      io.chmodSync(p, (st.mode & 0o7777) | 0o700);
+    } catch {}
+    let names = [];
+    try {
+      names = io.readdirSync(p);
+    } catch {}
+    for (const n of names) makeRemovable(path.join(p, n), { io, platform });
+  } else if (platform === "win32" && st.nlink <= 1) {
+    try {
+      io.chmodSync(p, 0o666);
+    } catch {}
+  }
+}
+
+/** Removes a tree; on a failure makes it removable (makeRemovable) and retries once. Never throws; { removed, code? }. */
+export function removeTree(p, { io = fs, platform = process.platform, maxRetries = platform === "win32" ? 20 : 4, retryDelay = 250 } = {}) {
+  const attempt = (retries) => io.rmSync(p, { recursive: true, force: true, maxRetries: retries, retryDelay });
+  // the first try does not wait on POSIX: a folder without write permission fails at once and is fixed by the walk below
+  try {
+    attempt(platform === "win32" ? maxRetries : 0);
+    return { removed: true };
+  } catch {}
+  makeRemovable(p, { io, platform });
+  try {
+    attempt(maxRetries);
+    return { removed: true };
+  } catch (e) {
+    return { removed: false, code: e?.code ?? "UNKNOWN" };
+  }
+}
+
+/** Removes a run root with the chmod-retry of removeTree. Never throws; returns { removed, code? }. */
+export function removeRunRoot(root) {
+  return removeTree(root);
 }
 
 /**
@@ -101,9 +169,9 @@ export function sweepStale({ bases = sweepBases(), now = Date.now(), maxAgeMs = 
       try {
         const st = fs.lstatSync(p);
         if (uid !== undefined && st.uid !== uid) continue;
-        if (now - st.mtimeMs <= maxAgeMs) continue;
-        fs.rmSync(p, { recursive: true, force: true, maxRetries: process.platform === "win32" ? 20 : 0, retryDelay: 250 });
-        result.removed++;
+        const own = process.env.FOREMAN_TEST_TMP_ROOT && path.resolve(process.env.FOREMAN_TEST_TMP_ROOT) === path.resolve(p);
+        if (now - st.mtimeMs <= maxAgeMs && (own || !name.startsWith(RUN_PREFIX) || !st.isDirectory() || !ownerDead(p))) continue;
+        if (removeTree(p, { maxRetries: process.platform === "win32" ? 20 : 0 }).removed) result.removed++;
       } catch {}
     }
   }
