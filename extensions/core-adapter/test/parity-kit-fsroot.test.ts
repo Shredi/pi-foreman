@@ -396,11 +396,16 @@ describe("FileRoot: a dangling link is followed like the OS does (real directory
     assert.throws(() => fx.utime(p), /outside the sandbox/);
   };
 
-  test("root/p/s -> root, root/p/dl -> s/../../x.txt: refused, nothing created outside", (t) =>
+  // POSIX walks `s` (a link to root) then goes up from root: top/x.txt, outside. Windows folds `p\\s\\..\\..\\x.txt` as text to root\\x.txt, inside.
+  test("root/p/s -> root, root/p/dl -> s/../../x.txt: POSIX refused and nothing created outside; win32 folds it lexically to root/x.txt (allowed, nothing outside)", (t) =>
     world(t, ({ top, root, mk }) => {
       fs.symlinkSync(root, path.join(root, "p", "s"), "dir");
       fs.symlinkSync("s/../../x.txt", path.join(root, "p", "dl"));
-      refused(mk(), "p/dl");
+      if (POSIX) refused(mk(), "p/dl");
+      else {
+        mk().writeFile("p/dl", "ok");
+        assert.equal(fs.readFileSync(path.join(root, "x.txt"), "utf8"), "ok");
+      }
       assert.equal(fs.existsSync(path.join(top, "x.txt")), false);
     }));
 
@@ -437,6 +442,17 @@ describe("FileRoot: a dangling link is followed like the OS does (real directory
       assert.equal(fs.readFileSync(path.join(root, "b", "abs.txt"), "utf8"), "ok");
       refused(mk(), "outabs");
       assert.equal(fs.existsSync(path.join(top, "abs-out.txt")), false);
+    }));
+
+  test("a loop: reads give Python's answer (realpath leaves it, isFile and exists false), writes fail", (t) =>
+    world(t, ({ root, mk }) => {
+      fs.symlinkSync("l2", path.join(root, "l1"));
+      fs.symlinkSync("l1", path.join(root, "l2"));
+      const fx = mk();
+      assert.equal(fx.isFile("l1"), false);
+      assert.equal(fx.exists("l1"), false);
+      assert.ok(fx.realpath("l1").startsWith(root));
+      for (const call of [() => fx.writeFile("l1", "x"), () => fx.mkdir("l1"), () => fx.utime("l1")]) assert.throws(call);
     }));
 
   test("a loop creates nothing: the call fails", (t) =>

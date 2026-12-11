@@ -161,14 +161,14 @@ class LinkLoop extends Error {}
  * component from the link's REAL directory, each component that is a link is followed, and a `..` goes up from the real path so far (never folded lexically).
  * An unreadable link throws the sandbox error (fail closed). On POSIX more than 40 hops (a loop) leaves `p` as it is: the OS fails every call through a loop with ELOOP (nothing is created), and the Python oracle keeps a loop as it is.
  * On Windows a relative link target is resolved as TEXT (joined to the link's real directory, `..` folded lexically) and the result is walked again, each link in it a new hop;
- * more than 40 hops throw the sandbox error (the kit cannot tell where the OS would write, so it fails closed).
+ * more than 40 hops (a loop: the OS fails it with ERROR_CANT_RESOLVE_FILENAME) leave `p` as it is for a read, as on POSIX and in the Python oracle, and throw the sandbox error for a write (fail closed).
  */
-function realpathOfExisting(p: string, hops = { n: 0 }): string {
+function realpathOfExisting(p: string, write = false, hops = { n: 0 }): string {
   try {
     return walkRealpath(p, hops);
   } catch (e) {
     if (e instanceof LinkLoop) {
-      if (process.platform === "win32") throw new Error(`file access outside the sandbox: too many links: ${p}`);
+      if (process.platform === "win32" && write) throw new Error(`file access outside the sandbox: too many links: ${p}`);
       return p;
     }
     throw e;
@@ -297,10 +297,10 @@ function posixRealpath(filename: string, cwd: string): string {
 export function createFileRoot(root: string, opts: { cwd?: string; onEffect?: (e: Effect) => void } = {}): FileRoot {
   const base = fs.realpathSync.native(root);
   const cwd = opts.cwd ?? base;
-  const resolve = (p: string): string => {
+  const resolve = (p: string, write = true): string => {
     refuseLoneSurrogate(p);
     const abs = path.resolve(cwd, p);
-    if (!inside(base, abs) || !inside(base, realpathOfExisting(abs))) throw new Error(`file access outside the sandbox: ${p}`);
+    if (!inside(base, abs) || !inside(base, realpathOfExisting(abs, write))) throw new Error(`file access outside the sandbox: ${p}`);
     return abs;
   };
   const note = (e: Effect): void => opts.onEffect?.(e);
@@ -309,13 +309,13 @@ export function createFileRoot(root: string, opts: { cwd?: string; onEffect?: (e
     root: base,
     resolve,
     realpath(p) {
-      const abs = resolve(p); // refuses a path that is outside, or leads out through an existing symlink
-      const real = win ? realpathOfExisting(abs) : posixRealpath(p, posixRealpath(cwd, "/"));
+      const abs = resolve(p, false); // refuses a path that is outside, or leads out through an existing symlink
+      const real = win ? realpathOfExisting(abs, false) : posixRealpath(p, posixRealpath(cwd, "/"));
       if (!inside(base, real)) throw new Error(`file access outside the sandbox: ${p}`);
       return real;
     },
     isFile(p) {
-      const abs = resolve(p);
+      const abs = resolve(p, false);
       try {
         return fs.statSync(fsArg(abs)).isFile();
       } catch {
@@ -323,7 +323,7 @@ export function createFileRoot(root: string, opts: { cwd?: string; onEffect?: (e
       }
     },
     mtime(p) {
-      const abs = resolve(p);
+      const abs = resolve(p, false);
       let st: fs.BigIntStats;
       try {
         st = fs.statSync(fsArg(abs), { bigint: true });
@@ -338,9 +338,9 @@ export function createFileRoot(root: string, opts: { cwd?: string; onEffect?: (e
       const t = Date.now() / 1000;
       fs.utimesSync(fsArg(resolve(p)), t, t);
     },
-    readFile: (p) => fs.readFileSync(fsArg(resolve(p))),
-    exists: (p) => fs.existsSync(fsArg(resolve(p))),
-    readdir: (p) => (win ? fs.readdirSync(resolve(p)) : fs.readdirSync(fsArg(resolve(p)), { encoding: "buffer" }).map(fsdecode)),
+    readFile: (p) => fs.readFileSync(fsArg(resolve(p, false))),
+    exists: (p) => fs.existsSync(fsArg(resolve(p, false))),
+    readdir: (p) => (win ? fs.readdirSync(resolve(p, false)) : fs.readdirSync(fsArg(resolve(p, false)), { encoding: "buffer" }).map(fsdecode)),
     writeFile(p, data) {
       const abs = resolve(p);
       fs.writeFileSync(fsArg(abs), data);

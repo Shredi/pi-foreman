@@ -179,22 +179,22 @@ describe("ledger_bind.py parity", () => {
 const writtenTexts = (o: { writes: Map<string, Buffer> }): string[] => [...o.writes.values()].map((b) => b.toString("utf8"));
 
 // Parity exception 1 on Windows, pinned: Windows CPython reads the 5000 levels of the marker (the port stops at its modelled 3000), so Python holds a dict whose json.dump
-// then fails with RecursionError (no bind, the marker stays, a partial temp file is left) where the port starts from an empty marker and binds (the marker's other keys are dropped).
+// then fails with RecursionError. Python's main catches it and exits 0 with nothing on stdout (CI run 48622996623: exit 0), so the exit code does not show it: the files do.
+// Python leaves only a partial temp file (os.replace never ran, the marker stays as it was); the port starts from an empty marker and binds (the marker's other keys are dropped).
 test("marker too deep: parity exception 1 on Windows", { skip: process.platform !== "win32" && "Windows only: the other hosts compare the count in the table above" }, async (t) => {
   const py = await needPython(t);
   if (!py) return;
   const c = CASES.find((x) => x.name === "marker too deep")!;
   const results = await runLive(py, { python: { script: SCRIPT }, main, stdin: c.stdin, files: c.files ?? {}, flagSets: [FLAGS[1]!], volatile: VOLATILE, clock: 1_700_000_000_000 });
+  const markerName = `fable-orch-model-${SID}.json`;
   for (const r of results) {
-    assert.notEqual(r.python.exit, 0, "Python: RecursionError while dumping, no bind");
+    assert.equal(r.python.exit, 0, "Python: the RecursionError is caught, exit 0 (fails open)");
+    assert.equal(r.ts.exit, 0, "port: binds, exit 0");
+    assert.equal([...r.python.writes.keys()].some((k) => k.endsWith(markerName)), false, "Python: the marker is not replaced");
+    assert.equal(writtenTexts(r.python).some((x) => x.includes(`"ledger"`)), false, "Python: no ledger in what it left behind");
+    assert.equal([...r.python.writes.keys()].length > 0, true, "Python: a partial temp file is left");
     assert.equal(
-      writtenTexts(r.python).some((x) => x.includes(`"ledger"`)),
-      false,
-      "Python: the marker is not rewritten with a ledger",
-    );
-    assert.equal(r.ts.exit, 0, "port: binds");
-    assert.equal(
-      writtenTexts(r.ts).some((x) => x.includes(`"ledger"`) && !x.includes(`"d"`)),
+      [...r.ts.writes.entries()].some(([k, b]) => k.endsWith(markerName) && b.toString("utf8").includes(`"ledger"`) && !b.toString("utf8").includes(`"d"`)),
       true,
       "port: the marker is rewritten with the ledger only (the deep key is dropped)",
     );
