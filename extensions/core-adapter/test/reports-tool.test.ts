@@ -195,3 +195,28 @@ test("/foreman flag-ask writes a report with the command masked and capped; the 
   assert.equal(fs.existsSync(storeFor(a.project).file), false);
   assert.ok(a.notes.some((n) => /no ask answered/.test(n)));
 });
+
+test("foreman_reports group: a keys value that is not an array of strings names the type received and the array form", async (t) => {
+  const a = await rig(t);
+  await a.call("foreman_report", { ...REPORT, subject: "alpha" });
+  await a.call("foreman_report", { ...REPORT, subject: "beta" });
+  const keys = foldRows(a.rows()).map((e) => e.key);
+  const asString = await a.call("foreman_reports", { action: "group", keys: keys.join(","), name: "both" });
+  assert.equal(asString.isError, true);
+  assert.match(asString.text, /got a string/);
+  assert.match(asString.text, /keys: \["<key>", "<key>"\]/);
+  const asNumbers = await a.call("foreman_reports", { action: "group", keys: [1, 2], name: "both" });
+  assert.equal(asNumbers.isError, true);
+  assert.match(asNumbers.text, /got an array with a number item/);
+  assert.match(asNumbers.text, /keys: \["<key>", "<key>"\]/);
+  assert.equal(foldRows(a.rows()).length, 2, "a refused group writes no row");
+});
+
+test("foreman_reports group: a new key joins a group that already exists", async (t) => {
+  const a = await rig(t);
+  for (const subject of ["alpha", "beta", "gamma"]) await a.call("foreman_report", { ...REPORT, subject });
+  const [k1, k2, k3] = foldRows(a.rows()).map((e) => e.key);
+  assert.match((await a.call("foreman_reports", { action: "group", keys: [k1, k2], name: "both" })).text, /grouped 2 keys/);
+  assert.match((await a.call("foreman_reports", { action: "group", keys: [k2, k3], name: "all" })).text, /grouped 2 keys under/);
+  assert.equal(foldRows(a.rows()).length, 1, "the three keys are one entry");
+});

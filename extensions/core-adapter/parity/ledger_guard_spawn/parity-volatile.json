@@ -1,0 +1,12 @@
+[
+  {
+    "field": "epoch-seconds",
+    "pattern": "\\b1\\d{9}(?:\\.\\d+)?\\b",
+    "reason": "a wall-clock stamp the guard writes into its metrics line or sidecar (`round(time.time(), 3)`: the `ts` of metrics.jsonl); the two runs of a comparison happen at different instants"
+  },
+  {
+    "field": "marker-temp-pid",
+    "pattern": "\\.\\d+\\.tmp\\.json",
+    "reason": "the temp file of the atomic marker rewrite is named with the writer's process id (`<marker>.<pid>.tmp.json`); the Python and the TypeScript run have different ids"
+  }
+]

@@ -75,7 +75,9 @@ export async function r11Rig(t: { after(fn: () => void | Promise<void>): void },
       allHandlers.set(n, [...(allHandlers.get(n) ?? []), h]);
       const prev = handlers.get(n);
       // tool_call: the first block wins; any other event runs every handler (the first result is kept)
-      handlers.set(n, !prev ? h : n === "tool_call" ? async (e, c) => (await prev(e, c)) ?? (await h(e, c)) : async (e, c) => { const r = await prev(e, c); const r2 = await h(e, c); return r ?? r2; });
+      // before_agent_start: Pi keeps every handler's message; `fire` returns the first result that is not the hidden `foreman_state` message (a test of another feature looks for its own message, or for none; foreman-state.test.ts runs `handlersOf` itself)
+      const own = (x: unknown): boolean => x !== undefined && (x as { message?: { customType?: string } }).message?.customType !== "foreman_state";
+      handlers.set(n, !prev ? h : n === "tool_call" ? async (e, c) => (await prev(e, c)) ?? (await h(e, c)) : n === "before_agent_start" ? async (e, c) => { const r = await prev(e, c); const r2 = await h(e, c); return own(r) ? r : own(r2) ? r2 : undefined; } : async (e, c) => { const r = await prev(e, c); const r2 = await h(e, c); return r ?? r2; });
     },
     registerCommand: () => undefined,
     registerTool: () => undefined,

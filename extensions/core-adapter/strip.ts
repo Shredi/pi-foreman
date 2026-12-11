@@ -10,7 +10,7 @@ import type { StatusSpawner } from "./extstatus.ts";
 import { limitsOf, pressurePath, readPressure, sampleSecondsOf } from "./pressure.ts";
 import { realTimers } from "./prwatch.ts";
 import type { Timers } from "./prwatch.ts";
-import { dropLock, ownsLock, takeLock, withFileLock, writeAtomic } from "./statefile.ts";
+import { dropLock, ownsLock, takeLock, tokenPid, withFileLock, writeAtomic, writeTextAtomic } from "./statefile.ts";
 import {
   SAMPLE_KEEP_MS, STRIP_VERSION, arrangeRows, claudeValues, cpuPercent, diskDoc, diskPathOf, foldGroups, memDoc, parseClaudeHeaders, parseSourceOutput,
   pushHistory, quotaDoc, recordSample, samplesOf, stripConfigOf, toneLoad, usedOf,
@@ -133,6 +133,8 @@ export interface StripDoc {
   samples: Record<string, Sample[]>;
 }
 
+export type TakeResult = { ok: true; already: true } | { ok: true; already: false; previousPid: number | null } | { ok: false; reason: "off" | "write" };
+
 export class StripSampler {
   private readonly d: StripDeps;
   private readonly timers: Timers;
@@ -166,6 +168,33 @@ export class StripSampler {
     this.started = true;
     process.once("exit", this.onExit);
     this.arm(0);
+  }
+
+  /** `/foreman strip take`: this sampler becomes the holder now (the old holder stands by on its next round) and measures at once. */
+  take(): TakeResult {
+    const cfg = stripConfigOf(this.d.config());
+    if (this.stopped || !this.started || !cfg.enabled) return { ok: false, reason: "off" };
+    const lock = stripLeasePath(this.d.agentDir);
+    if (this.token && ownsLock(lock, this.token)) return { ok: true, already: true };
+    let previousPid: number | null = null;
+    try {
+      previousPid = tokenPid(fs.readFileSync(lock, "utf8"));
+    } catch {
+      // no lease file
+    }
+    const now = this.now();
+    const token = `${process.pid}-${now}-${Math.random().toString(36).slice(2)}`;
+    try {
+      writeTextAtomic(lock, token);
+    } catch {
+      return { ok: false, reason: "write" };
+    }
+    this.token = token;
+    this.prevCpu = null;
+    this.load(cfg.sampleSeconds, now);
+    this.tick();
+    this.arm(cfg.sampleSeconds * 1000);
+    return { ok: true, already: false, previousPid };
   }
 
   /** Last resort when the process ends without `session_shutdown`: gives the lease back synchronously. */

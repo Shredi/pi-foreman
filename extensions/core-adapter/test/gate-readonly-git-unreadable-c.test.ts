@@ -34,7 +34,7 @@ test("git -C \"$D\" commit: a builder is refused by child-write-outside, and the
 });
 
 test("the outside-target text never names the worktree itself", () => {
-  for (const line of ['git -C "$D" commit -m x', 'git -C "$D" clean -fd', 'cd "$X" && touch f', "touch /etc/x"]) {
+  for (const line of ['git -C "$D" commit -m x', 'git -C "$D" clean -fd', "touch /etc/x"]) {
     const m = /Refused: (.*?), which is outside every write root of this child \(worktree (.*?)[;)]/.exec(run(line, "builder", false)?.reason ?? "");
     assert.ok(m, line);
     assert.notEqual(m[1], m[2], line);

@@ -56,8 +56,8 @@ Init ==
 (***************************************************************************)
 Stands(c) == last[c] = "pass" /\ ~revised[c]
 
-\* reviewgates.ts goneDropped: an entry whose checkout no longer exists is dropped, whatever its state
-Dropped(c) == seen[c] /\ gone[c]
+\* reviewgates.ts goneDropped: an entry whose checkout no longer exists is dropped unless it stands (D361: a PASS on the last build stays a pass after the worktree is removed)
+Dropped(c) == seen[c] /\ gone[c] /\ ~Stands(c)
 
 \* reviewgates.ts settledDropped: the finish view also leaves out a settled checkout that does not stand and whose last verdict is not FAIL
 SettledOut(c) == settled[c] /\ ~Stands(c) /\ last[c] /= "fail"
@@ -167,14 +167,14 @@ Spec == Init /\ [][Next]_vars
 (***************************************************************************)
 (* The rules, stated on the events (history variables), not on time stamps.*)
 (***************************************************************************)
-\* A drop is justified: dropped exactly when the checkout was deleted (and has an entry)
-DropJustified == \A c \in Checkouts : Dropped(c) <=> (seen[c] /\ gone[c])
+\* A drop is justified: dropped exactly when the checkout was deleted (and has an entry) and does not stand (D361: a standing PASS of a deleted checkout is kept)
+DropJustified == \A c \in Checkouts : Dropped(c) <=> (seen[c] /\ gone[c] /\ ~Stands(c))
 
 \* The finish verdict passes only when no existing checkout with unreviewed work is kept
 \* (a settled checkout without a FAIL is left out: it holds nothing to review); at least one checkout stands
 NoUnreviewedFinish == Finish =>
   /\ \A c \in Checkouts : (seen[c] /\ ~Stands(c)) => (gone[c] \/ (settled[c] /\ last[c] /= "fail") \/ (coveredBy[c] /= 0 /\ last[c] /= "fail"))
-  /\ \E c \in Checkouts : seen[c] /\ ~gone[c] /\ Stands(c)
+  /\ \E c \in Checkouts : seen[c] /\ Stands(c)    \* D361: the standing PASS may sit in a removed checkout
 
 \* ledger finish-stale-checkouts: a checkout whose last review failed is never left out as settled
 SettledKeepsFail == \A c \in Checkouts : (seen[c] /\ ~gone[c] /\ last[c] = "fail") => c \in FinishKept

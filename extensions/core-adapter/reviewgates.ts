@@ -41,14 +41,14 @@ export function gatesRevise(g: ReviewGates, root: string | null): ReviewGates {
 }
 
 /**
- * The gates the finish gate reads (D189b): every entry whose checkout no longer exists (`exists` false) is dropped, whatever its state, a running builder or a PASS elsewhere.
- * The session-wide entry and an existing checkout are never dropped. `dropped` names each dropped directory.
+ * The gates the finish gate reads (D189b): an entry whose checkout no longer exists (`exists` false) is dropped unless it stands (D361): a PASS on the last build stays a pass after the worktree is removed, since a removed directory cannot be edited after it.
+ * Every other gone state (FAIL, none, not reviewed, revised since a PASS) is dropped, a running builder or a PASS elsewhere notwithstanding. The session-wide entry and an existing checkout are never dropped. `dropped` names each dropped directory.
  */
 export function goneDropped(g: ReviewGates, exists: (dir: string) => boolean): { gates: ReviewGates; dropped: string[] } {
   const gates: ReviewGates = {};
   const dropped: string[] = [];
   for (const [k, e] of Object.entries(g)) {
-    if (k !== SESSION_WIDE && !exists(k)) dropped.push(k);
+    if (k !== SESSION_WIDE && !exists(k) && !stands(e)) dropped.push(k);
     else gates[k] = e;
   }
   return { gates, dropped };

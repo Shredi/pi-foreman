@@ -1,4 +1,5 @@
 // pi-foreman core adapter: wires the Python core into Pi (design §§5-7, 9).
+import { shrinkPreviousSummary } from "./summaryshrink.ts";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -66,7 +67,7 @@ import { BUNDLED_PACKAGE_ROOTS, collectOrientation } from "./orient.ts";
 import type { PiRoots } from "./orient.ts";
 import { applyRootsBlock } from "./childbrief.ts";
 import { ExplorerBrief } from "./builderbrief.ts";
-import { ChildReads, childReadLimits, launchReadAllowance } from "./childreads.ts";
+import { ChildReads, childReadLimits, launchReadAllowance, roleReadMax } from "./childreads.ts";
 import { bgWaitLocations, coordinationCall, launchLocations, inRecorded, noticeLocations, isReadCall, ReadBudget, topLevelId, READ_CLASS, readLimits, recordFiles } from "./budget.ts";
 import { roleToolDenied } from "./roledeny.ts";
 import { McpChild, configuredServers, searchableOf } from "./mcpchild.ts";
@@ -80,7 +81,7 @@ import type { McpChildOpts } from "./mcpchild.ts";
 import { mcpHintLine, namedCeilingServers, PER_ENTRY_BINDINGS, planMcpLaunch, unknownServerLine, unknownServers, wholeOnlyServers, wholeServerLine, workflowBindingBlock } from "./mcplaunch.ts";
 import { allowedMcpNamed, directMaxTools, directProviders, namedEntries, roleMcpEntries } from "./mcpscope.ts";
 import { availableSkillNames, childSkillRefs, roleSkillNames } from "./skilldirs.ts";
-import { launchSkillKeys, roleSkillsDropped, skillAdviceLine, skillDropLine, unloadableSkillsNamed } from "./skillhint.ts";
+import { launchSkillKeys, launchSkillValue, roleSkillsDropped, skillAdviceLine, skillDropLine, unloadableSkillsNamed } from "./skillhint.ts";
 import { compareRunEnd, launchRunCwds, noticeText, readonlyRoles, spawnGit, takeStartEntry, traceLines } from "./readonlystate.ts";
 import type { GitRunner, StartEntry } from "./readonlystate.ts";
 import { RUN_END_EVENTS, SUPERVISOR_TOOL, SupervisorWindow, roleToolsFrom } from "./supervisor.ts";
@@ -215,7 +216,8 @@ import { rewriteLocked, sameStamp, stampOf, type FileStamp } from "./ledgerfile.
 import { citedItems, hintFailTrace, ledgerHint, writeHint as writeHintNow, type HintWriteOpts, type HintLog } from "./hints.ts";
 import { ledgerGate, type LedgerGate } from "./ledgerlock.ts";
 import { ledgerRunWaitMs, LedgerLockedError, RESOLVE_SNIPPET, takeLedgerLockAsync } from "./ledgerlockfs.ts";
-import { appendCompactionRetro, appendModelRetro, appendStateRetro, RetroState, retroEnabled, sessionTrace, withDigest } from "./retro.ts";
+import { appendCompactionRetro, appendModelRetro, appendStateRetro, RetroState, retroEnabled, sessionTrace } from "./retro.ts";
+import { STATE_TYPE, StateMessage } from "./statemsg.ts";
 import { extractRetro, lastAssistantText, knownLimitsArg, modelRetroPrompt, RETRO_INSTRUCTIONS } from "./retrodigest.ts";
 import { UsageFooter, cacheStatus, footerStyleOf, lookupRate, type CacheSource } from "./footer.ts";
 import { symbolSet } from "./symbols.ts";
@@ -231,7 +233,7 @@ import { RemoteWatcher } from "./remotewatch.ts";
 import { CHILD_BLOCKED_TYPE, ChildBlocked, noticeSeconds, openChildren } from "./childblocked.ts";
 import { REMOTE_NOTICE_TYPE, RemoteNoticeBatch } from "./remotenotice.ts";
 import { RECEIPT_ENTRY, RECEIPT_STATUS_KEY, REMOTE_RECEIPT_TYPE, ReceiptWatch } from "./remotereceipt.ts";
-import { IntercomCarry, addresses, deliveredSendTo, isQuestion, parentIdsOf, senderOf } from "./intercomcarry.ts";
+import { IntercomCarry, addresses, deliveredSendTo, isQuestion, isReport, messageIdOf, parentIdsOf, senderOf } from "./intercomcarry.ts";
 import { LAUNCH_TASK_ENTRY, ledgerJudgeText, ledgerTaskText, readBrief, restoreLaunchTask } from "./judgecontext.ts";
 import { captureIdentity, IDENTITY_ENTRY, latestIdentity, restoreIdentity, writeLive } from "./identity.ts";
 import type { IdentityRestore } from "./identity.ts";
@@ -392,7 +394,7 @@ interface Session {
   stopContinued: boolean;
   /** The start note was handled (sent, or nothing qualified) for this process; the session entry covers a reload. */
   startNoteDone: boolean;
-  /** The pi-foreman section text the last before_agent_start set (review N2: put back after a compaction). */
+  /** The pi-foreman section text the last before_agent_start set: fixed text only (review N2: put back after a compaction). */
   foremanSection?: string;
   /** Orientation packet, built on the first foreman prompt ("" = none). */
   orientation?: string;
@@ -641,6 +643,8 @@ interface Session {
   ladder: LadderState;
   /** Foreman: ledger hints, compaction digest, auto-retro and /retro --model state (retro.ts). */
   retro: RetroState;
+  /** What the hidden state message (tier line, finish line, digest) last carried in this process. */
+  foremanState: StateMessage;
   childLadder: ChildLadder;
   /** Foreman: latest explorer report for the next builder launch (builderbrief.ts). Child: its read-class call count (childreads.ts). */
   brief: ExplorerBrief;
@@ -1380,6 +1384,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       trimmedLines: new Map(),
       ladder: new LadderState(),
       retro: new RetroState(),
+      foremanState: new StateMessage(),
       childLadder: new ChildLadder(isChild ? b?.ladder : undefined),
       brief: new ExplorerBrief(),
       childReads: new ChildReads(),
@@ -1690,7 +1695,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     }
   }
 
-  /** The gates the finish readers see (D189b): an entry whose checkout no longer exists is left out (`goneDropped`); `ctx` gives each dropped checkout one visible line. */
+  /** The gates the finish readers see (D189b): an entry whose checkout no longer exists is left out unless its PASS stands (`goneDropped`); `ctx` gives each dropped checkout one visible line. */
   function liveGates(s: Session, ctx?: ExtensionContext): ReviewGates {
     const { gates, dropped } = goneDropped(s.reviewGates, fs.existsSync);
     for (const d of dropped) {
@@ -3215,14 +3220,30 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     if (!ctx.hasUI) process.stderr.write(`${b.reason}\n`);
     return { cancel: true };
   }
-  pi.on("session_before_compact", async (_event, ctx) => {
+  pi.on("session_before_compact", async (event, ctx) => {
     sessionFor(ctx)?.selfWarm.onCompactStart(); // no warm goes out while a compaction runs
     const r = await bridgeSummaryGate(ctx, "claude-bridge compaction summary");
     const s = sessionFor(ctx);
     if (r) s?.selfWarm.onCompactFailed(); // cancelled by the gate: the cache is as warm as before
     if (!r && s && !s.isChild) s.retro.prepare(boundLedger(s.markerDir, s.id));
+    if (!r) shrinkCompactionInput(s, event);
     return r;
   });
+  /**
+   * Fix 2 of compact-size: clean the previous summary before Pi's summarizer reads it. Pi hands the hook the same
+   * preparation object it then summarizes, so the edit is in place (pinned by compaction-input-pi.test.ts).
+   */
+  function shrinkCompactionInput(s: Session | undefined, event: { preparation?: { previousSummary?: unknown }; branchEntries?: unknown[]; reason?: string }): void {
+    const prep = event.preparation;
+    if (!prep || typeof prep.previousSummary !== "string") return;
+    // Pi carries the cumulative file lists itself only from a Pi-written entry that stored both arrays.
+    const prev = [...(event.branchEntries ?? [])].reverse().find((e) => (e as { type?: string }).type === "compaction") as { fromHook?: boolean; details?: { readFiles?: unknown; modifiedFiles?: unknown } } | undefined;
+    const keepFileLists = !prev || !!prev.fromHook || !Array.isArray(prev.details?.readFiles) || !Array.isArray(prev.details?.modifiedFiles);
+    const before = prep.previousSummary;
+    const r = shrinkPreviousSummary(before, { keepFileLists });
+    prep.previousSummary = r.text;
+    s?.trace?.emit({ event: "compaction_input", reason: event.reason, before: before.length, after: r.text.length, removed: r.fileListBlocksRemoved, foldedDone: r.folded["### Done"] ?? 0, foldedDecisions: r.folded["## Key Decisions"] ?? 0, foldedConstraints: r.folded["## Constraints & Preferences"] ?? 0, keepFileLists, ...(r.overBudget ? { overBudget: true } : {}) });
+  }
   pi.on("session_compact", async (event, ctx) => {
     const s = sessionFor(ctx);
     if (!s) return;
@@ -3239,10 +3260,19 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     s.selfWarm.onCompactFailed();
     s.retro.drop();
   });
-  /** D8: re-put the section with the digest; append the retro entry (counters + Retro section) and a V hint. */
+  /** The tier line and the finish line of the foreman's state message. */
+  function stateHead(s: Session): string {
+    return [tierLine(s.ceremony), finishLine({ [s.ceremony.tier]: requiredOf(s, s.ceremony.tier) }, s.ceremony.tier)].filter(Boolean).join("\n");
+  }
+  /**
+   * D8: the compaction's digest and the current tier reach the model as a hidden message, never as system text (a changed section rewrites the whole
+   * prompt cache). `triggerTurn: false` like the steward's resend: appended at once while idle, held inside a run until the next turn_end or the run
+   * end, and it starts no model turn (a steer would, after a compaction at the end of a run). Then append the retro entry (counters + Retro section) and a V hint.
+   */
   async function onForemanCompact(s: Session, ctx: ExtensionContext, summary: string, reason: string): Promise<void> {
-    const section = s.retro.commit();
-    if (section) s.foremanSection = section;
+    s.retro.commit();
+    const state = s.foremanState.next(stateHead(s), s.retro.digest, true);
+    if (state) pi.sendMessage({ customType: STATE_TYPE, content: state, display: false }, { triggerTurn: false });
     const r = await runScript(s, "foreman_retro.py", [...retroInputs(s, ctx, "--session"), "--json"]);
     let counters: unknown = null;
     try {
@@ -3427,11 +3457,20 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       s.orientation = get(s.config.config, "ceremony.orientation.enabled") === false ? "" : await collectOrientation(ctx.cwd, { reads: readLimits(get(s.config.config, "ceremony.foremanReads")).before, maxLines: Math.max(1, Number(get(s.config.config, "ceremony.orientation.maxLines")) || 120), roots: await piRootsOf(s), platform, msysNoPathconv: Object.keys(msysEnv(platform, s.config.config)).length > 0 });
       s.trace?.emit({ event: "orientation", lines: s.orientation ? s.orientation.split("\n").length : 0 });
     }
-    const text = [applyVariants(instructionsCache ?? "", promptVariants(s)), tierLine(s.ceremony), finishLine({ [s.ceremony.tier]: requiredOf(s, s.ceremony.tier) }, s.ceremony.tier)].concat(s.orientation).filter(Boolean).join("\n\n");
-    s.retro.base = text;
-    s.foremanSection = withDigest(text, s.retro.digest);
+    // fixed text only: the tier line, the finish line and the digest change during the session and go in the state message below (prompt cache)
+    const text = [applyVariants(instructionsCache ?? "", promptVariants(s))].concat(s.orientation).filter(Boolean).join("\n\n");
+    s.foremanSection = text;
     event.systemPromptOptions.sections["pi-foreman"] = s.foremanSection;
     return triageHint ? { message: { customType: "foreman_triage_hint", content: triageHint, display: false } } : undefined;
+  });
+  // The foreman's state message: its own handler, because Pi collects one message per handler and the triage hint above must not be dropped.
+  // Sent at the first prompt of a process and whenever the tier or finish line changed since the last one (`foreman_triage` and its result
+  // are unchanged); a compaction sends it itself (onForemanCompact). A child gets none.
+  pi.on("before_agent_start", async (_event, ctx) => {
+    const s = sessionFor(ctx);
+    if (!s || s.isChild) return;
+    const text = s.foremanState.next(stateHead(s), s.retro.digest, false);
+    return text ? { message: { customType: STATE_TYPE, content: text, display: false } } : undefined;
   });
   /** The notice of a node_modules link replaced before a tool call ran, carried to that call's result. */
   const linkNotes = new Map<string, string>();
@@ -3740,7 +3779,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     if (!s || !s.isChild) return undefined;
     const role = s.usage.line.role;
     const found = childReadLimits(s.config.config, role, launchBinding?.reads);
-    const limits = found ? { ...found, role } : null;
+    const limits = found ? { ...found, role, max: roleReadMax(s.config.config, role) } : null;
     const d = s.childReads.check(toolName, callId, input, limits);
     if (d.kind === "warn") {
       s.readNotices.set(topLevelId(callId), d.text); // a read nested in a codemode script: the notice goes on the outer result, never into the file text the script gets
@@ -5260,14 +5299,15 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           const available = await availableSkillNames(s.cwd);
           for (const e of mcpPlan.entries) {
             const roleSkills = roleSkillNames(get(s.config.config, "roles"), e.role);
-            const launchKey = launchSkillKeys(e.entry);
+            const resolved = { skill: launchSkillValue(e.entry, input) }; // D360: the key from the entry, the call's top level or its options
+            const launchKey = launchSkillKeys(resolved);
             const named = unloadableSkillsNamed(subagentTaskText(e.entry), available, roleSkills, launchKey);
             if (named.length > 0) {
               s.trace?.emit({ event: "skill_launch_hint", role: e.role, reason: named.join(",") });
               mcpNotes.push(skillAdviceLine(e.role, named, roleSkills, launchKey));
             }
             // a launch key replaces the role's list: a role skill the key leaves out is named, so the owner can add it back
-            const dropped = roleSkillsDropped(e.entry, roleSkills);
+            const dropped = roleSkillsDropped(resolved, roleSkills);
             if (dropped.length > 0) {
               s.trace?.emit({ event: "skill_drop_hint", role: e.role, reason: dropped.join(",") });
               mcpNotes.push(skillDropLine(e.role, dropped));
@@ -6052,7 +6092,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           const findings = s.mem.findings(root);
           reReviews.set(e, { sha: s.mem.failHead(root), ...(findings ? { findings } : {}) });
         }
-        for (const r of applyLedgerItems(input, lg, new Set(climbs.filter((c) => c.handoff).map((c) => c.entry)), lf, criticOf(get(s.config.config, "review.critic")), (e) => reReviews.get(e) ?? null, pickLedger, occasions, (e) => (givenItems.has(e) || (reReviews.has(e) && occasions.get(e) === "item") ? allowedItems(verdictItems.get(e), hsLaunch !== null) : []), (e) => givenItems.get(e) ?? [])) s.trace?.emit(r);
+        for (const r of applyLedgerItems(input, lg, new Set(climbs.filter((c) => c.handoff).map((c) => c.entry)), lf, criticOf(get(s.config.config, "review.critic")), (e) => reReviews.get(e) ?? null, pickLedger, occasions, (e) => allowedItems(verdictItems.get(e), hsLaunch !== null), (e) => givenItems.get(e) ?? [])) s.trace?.emit(r);
         // The re-review line tells a reviewer to check the revision diff; numbered items of its `items` beyond the failed set get one sentence: check them against the whole change.
         for (const [e, ids] of givenItems) {
           const re = reReviews.get(e);
@@ -6294,9 +6334,15 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   function noteQuestion(s: Session, details: unknown): void {
     s.carry.seen(details);
     const from = senderOf(details);
-    if (!from || !isQuestion(details) || (details as { message?: { crossMachine?: unknown } }).message?.crossMachine) return;
+    if (!from) return;
+    // a later report of the child (`Update from`, `Result from`, `Plan from`): the child went on, so its open question needs no reminder; an automatic notice leaves the record
+    if (!isQuestion(details)) {
+      if (isReport(details)) s.carry.clear(from.id);
+      return;
+    }
+    if ((details as { message?: { crossMachine?: unknown } }).message?.crossMachine) return;
     const e = openChildren(s.agentDir, openerIntercomId(process.env, s.agentDir, s.id)).find((x) => x.child === from.id);
-    if (e) s.carry.note(e.child, cleanLabel(e.label), Date.now());
+    if (e) s.carry.note(e.child, cleanLabel(e.label), Date.now(), messageIdOf(details));
   }
 
   /** A delivered intercom `send`: to this session's parent it lets the turn end without the finish checks (cleared by the next inbound message, wake or typed input); to an open child it answers that child's recorded question. */
@@ -7642,7 +7688,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     // A clean checkout whose HEAD is inside the recorded PASS head of another checkout that stands was reviewed there (a builder worktree merged into the reviewed round branch): left out too.
     if (gateMode === "pass" && missing.includes("reviewer")) {
       const scratch = editModeOfSession(s).scratchDir;
-      const coverers = Object.entries(gates).filter(([k, e]) => k !== SESSION_WIDE && stands(e) && s.passMarks[k]?.head).map(([k]) => [k, s.passMarks[k].head as string] as const);
+      const coverers = Object.entries(gates).filter(([k, e]) => k !== SESSION_WIDE && stands(e) && s.passMarks[k]?.head && fs.existsSync(k)) // a removed checkout is no coverer (D361)
+        .map(([k]) => [k, s.passMarks[k].head as string] as const);
       const candidates = Object.entries(gates).filter(([k, e]) => k !== SESSION_WIDE && !stands(e) && e.last !== "fail" && !e.failed).map(([k]) => k);
       const facts = new Map(await Promise.all(candidates.map(async (k) => {
         const others = coverers.filter(([k2]) => k2 !== k);
@@ -9212,7 +9259,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   });
 
   pi.registerCommand("foreman", {
-    description: "pi-foreman commands: /foreman doctor [warm] | /foreman status | /foreman waits | /foreman cost [workspace] | /foreman budget lift | /foreman update-check | /foreman setup [args] | /foreman config apply-preset <name> [--foreman <model id>] [--dry-run] | /foreman config validate | /foreman close [result-path] | /foreman share [close|pin|join|leave] | /foreman session open|brief|close|list | /foreman plan [off] | /foreman trust bridge | /foreman perms list | protect add|remove",
+    description: "pi-foreman commands: /foreman doctor [warm] | /foreman status | /foreman waits | /foreman cost [workspace] | /foreman budget lift | /foreman update-check | /foreman setup [args] | /foreman config apply-preset <name> [--foreman <model id>] [--dry-run] | /foreman config validate | /foreman close [result-path] | /foreman share [close|pin|join|leave] | /foreman session open|brief|close|list | /foreman strip take | /foreman calm on|off|status | /foreman plan [off] | /foreman trust bridge | /foreman perms list | protect add|remove",
     handler: async (args, ctx) => {
       const [sub = "", ...rest] = args.trim().split(/\s+/);
       if (sub === "close") return close.command(args.trim().slice(sub.length), ctx);
@@ -9288,6 +9335,24 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         return;
       }
       if (sub === "calm") return calm.command(rest.join(" "), ctx);
+      if (sub === "strip") {
+        const s = await ensureSession(ctx);
+        if (rest[0] !== "take" || rest.length !== 1) {
+          ctx.ui.notify("Usage: /foreman strip take", "warning");
+          return;
+        }
+        if (s.isChild) {
+          ctx.ui.notify("Strip take refused: a child session never fills the status strip; type it in a main session.", "warning");
+          return;
+        }
+        const got = s.stripSampler?.take() ?? { ok: false as const, reason: "off" as const };
+        if (!got.ok) {
+          ctx.ui.notify(got.reason === "write" ? "Strip take failed: could not write the strip lease." : "Strip take refused: the status strip is off in this session (sidebar.strip.enabled is false, or it was off when the session started).", got.reason === "write" ? "error" : "warning");
+          return;
+        }
+        ctx.ui.notify(got.already ? "This session already fills the status strip." : `This session now fills the status strip (${got.previousPid === null ? "no session held it" : `took it from pid ${got.previousPid}`}).`, "info");
+        return;
+      }
       if (sub === "steward") {
         const s = await ensureSession(ctx);
         const arg = rest[0];
@@ -9384,7 +9449,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         return;
       }
       if (sub !== "doctor") {
-        ctx.ui.notify("Usage: /foreman doctor | /foreman status | /foreman waits | /foreman cost [workspace] | /foreman budget lift | /foreman flag-ask [note] | /foreman steward on|off|status | /foreman update-check | /foreman setup [args] | /foreman config apply-preset <name> [--foreman <model id>] [--dry-run] | /foreman config validate | /foreman close [result-path] | /foreman share [close|pin] | /foreman session open|brief|close|list | /foreman plan [off]", "warning");
+        ctx.ui.notify("Usage: /foreman doctor | /foreman status | /foreman waits | /foreman cost [workspace] | /foreman budget lift | /foreman flag-ask [note] | /foreman steward on|off|status | /foreman update-check | /foreman setup [args] | /foreman config apply-preset <name> [--foreman <model id>] [--dry-run] | /foreman config validate | /foreman close [result-path] | /foreman share [close|pin] | /foreman session open|brief|close|list | /foreman strip take | /foreman calm on|off|status | /foreman plan [off]", "warning");
         return;
       }
       if (rest.length === 1 && rest[0] === "warm") {

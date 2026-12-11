@@ -78,6 +78,18 @@ export async function needPython(
   return undefined;
 }
 
+const unidataOnce = new Map<string, string>();
+/** unicodedata.unidata_version of the interpreter, measured once per interpreter with the flags of the guard parity harness (`-X utf8 -E -s`). */
+export function pyUnidataVersion(py: { executable: string }): string {
+  let v = unidataOnce.get(py.executable);
+  if (v === undefined) {
+    const r = spawnSync(py.executable, ["-X", "utf8", "-E", "-s", "-c", "import unicodedata;print(unicodedata.unidata_version)"], { encoding: "utf8" });
+    v = r.status === 0 ? r.stdout.trim() : `unknown (exit ${r.status})`;
+    unidataOnce.set(py.executable, v);
+  }
+  return v;
+}
+
 /** The names of the sandbox directories of the live runner: the same five roots as a record. */
 function liveRoots(dir: string): RecordRoots {
   return { home: path.join(dir, "home"), agentDir: path.join(dir, "agent"), cwd: path.join(dir, "cwd"), repoTop: path.join(dir, "repo"), tmp: path.join(dir, "tmp") };

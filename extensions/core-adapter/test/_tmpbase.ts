@@ -5,6 +5,7 @@ import * as fs from "node:fs";
 import { after } from "node:test";
 import * as os from "node:os";
 import * as path from "node:path";
+import { removeTree } from "../../../scripts/test_tmp_root.mjs";
 
 function underTmp(p: string): boolean {
   const win = process.platform === "win32";
@@ -113,12 +114,9 @@ export function rmTestTmp(dir: string): void {
     if (cwd === target || cwd.startsWith(target + path.sep)) process.chdir(os.tmpdir());
   } catch { /* cwd may already be gone */ }
   stopBrokersUnder(dir);
-  try {
-    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
-  } catch (e) {
-    // Windows: a detached child can keep the dir open past the retries; a leaked temp dir on a runner is harmless.
-    const code = (e as NodeJS.ErrnoException)?.code;
-    if (process.platform === "win32" && (code === "EBUSY" || code === "EPERM" || code === "ENOTEMPTY")) return;
-    throw e;
-  }
+  const r = removeTree(dir);
+  if (r.removed) return;
+  // Windows: a detached child can keep the dir open past the retries; a leaked temp dir on a runner is harmless.
+  if (process.platform === "win32" && (r.code === "EBUSY" || r.code === "EPERM" || r.code === "ENOTEMPTY")) return;
+  throw Object.assign(new Error(`could not remove ${dir}: ${r.code}`), { code: r.code });
 }

@@ -39,7 +39,7 @@ test("field validation: a wrong action, both command and tests, a max over 540, 
   assert.match(error({ action: "wait", max: 10 }), /field id/);
   assert.match(error({ action: "stop", id: "-x" }), /field id/);
   assert.match(error({ command: ["a"], nodeArgs: ["--x"] }), /field nodeArgs/);
-  assert.match(error({ tests: ["a.test.ts"], lane: "light" }), /field lane/);
+  assert.match(error({ tests: ["a.test.ts"], lane: "exclusive" }), /field lane/);
   assert.match(error({ command: ["a"], lane: "fast" }), /field lane/);
   assert.match(error({ command: ["a"], detach: true, timeout: 5 }), /field timeout/);
   assert.match(error({ action: "list", id: "x" }), /field id does not belong to action list/);
@@ -48,13 +48,22 @@ test("field validation: a wrong action, both command and tests, a max over 540, 
   assert.equal(call({ command: ["npm", "test"] }).action, "run");
 });
 
+test("--session-paths only for a command in the targeted or light lane", () => {
+  const args = (input: unknown) => wrapperArgs(call(input));
+  assert.ok(args({ command: ["x"], lane: "targeted" }).includes("--session-paths"));
+  assert.ok(args({ command: ["x"], lane: "light" }).includes("--session-paths"));
+  assert.ok(!args({ command: ["x"] }).includes("--session-paths"));
+  assert.ok(!args({ command: ["x"], lane: "exclusive" }).includes("--session-paths"));
+  assert.ok(!args({ tests: ["a.test.ts"] }).includes("--session-paths"));
+});
+
 test("the wrapper gets the right words per action", () => {
   const args = (input: unknown) => wrapperArgs(call(input));
   assert.deepEqual(args({ command: ["npm", "test"] }), ["--", "npm", "test"]);
   assert.deepEqual(args({ command: ["npm", "test"], detach: true }), ["--detach", "--", "npm", "test"]);
   assert.deepEqual(args({ command: ["npm", "test"], timeout: 90 }), ["--timeout", "90", "--", "npm", "test"]);
-  assert.deepEqual(args({ command: ["x"], lane: "targeted" }), ["--targeted", "--", "x"]);
-  assert.deepEqual(args({ command: ["x"], lane: "light", detach: true }), ["--detach", "--light", "--", "x"]);
+  assert.deepEqual(args({ command: ["x"], lane: "targeted" }), ["--targeted", "--session-paths", "--", "x"]);
+  assert.deepEqual(args({ command: ["x"], lane: "light", detach: true }), ["--detach", "--light", "--session-paths", "--", "x"]);
   assert.deepEqual(args({ tests: ["a.test.ts", "b/*.test.ts"], nodeArgs: ["--import", "./h.mjs"] }), ["--targeted", "--", "node", "--import", "./h.mjs", "--test", "a.test.ts", "b/*.test.ts"]);
   assert.deepEqual(args({ action: "wait", id: "r1", max: 300 }), ["--wait", "r1", "--max", "300"]);
   assert.deepEqual(args({ action: "wait", id: "r1" }), ["--wait", "r1"]);
@@ -184,8 +193,9 @@ test("the argv after the wrapper's -- is exactly the gate view's argv; nothing f
     const dash = w.indexOf("--");
     assert.ok(dash >= 0, JSON.stringify(c));
     const lead = w.slice(0, dash);
-    assert.ok(lead.every((x) => ["--targeted", "--light"].includes(x)), `only lane flags before the --: ${JSON.stringify(w)}`);
-    assert.equal(lead.length, c.tests || c.lane ? 1 : 0, JSON.stringify(w));
+    assert.ok(lead.every((x) => ["--targeted", "--light", "--session-paths"].includes(x)), `only lane flags before the --: ${JSON.stringify(w)}`);
+    assert.equal(lead.length, c.tests ? 1 : c.lane ? 2 : 0, JSON.stringify(w));
+    assert.equal(lead.includes("--session-paths"), !c.tests && !!c.lane, JSON.stringify(w));
     const after = w.slice(dash + 1);
     assert.deepEqual(after, innerArgv(c));
     const [seg, ...more] = parseShell(gateCommand(c), { cwd: "/w", platform: "linux" });
