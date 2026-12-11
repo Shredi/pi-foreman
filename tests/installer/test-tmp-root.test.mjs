@@ -193,7 +193,8 @@ test("removeRunRoot returns the code when the root cannot be removed", posixOnly
 /** A fake fs over a plain tree {name: {mode, nlink, link, kids}}; records chmod calls and refuses rmSync until `ok`. */
 function fakeIo(tree, { rmOk }) {
   const calls = [];
-  const at = (p) => p.split("/").filter(Boolean).reduce((n, k) => n.kids[k], { kids: tree });
+  // the walk joins with path.join (a backslash on win32): split on both separators so the lookup works on every platform
+  const at = (p) => p.split(/[\\/]/).filter(Boolean).reduce((n, k) => n.kids[k], { kids: tree });
   const stat = (n) => ({ mode: n.mode, nlink: n.nlink ?? 1, isSymbolicLink: () => !!n.link, isDirectory: () => !!n.kids });
   let removed = 0;
   return {
@@ -215,10 +216,11 @@ test("the walk (injected fs): folders get mode|0o700, a link is skipped, files o
   const tree = { r: { mode: 0o40555, kids: { d: { mode: 0o40500, kids: { f: { mode: 0o100444 }, h: { mode: 0o100444, nlink: 2 } } }, l: { mode: 0o120777, link: true, kids: { x: { mode: 0 } } } } } };
   const posix = fakeIo(tree, { rmOk: () => true });
   makeRemovable("/r", { io: posix, platform: "linux" });
-  assert.deepEqual(posix.calls, [["/r", 0o755], ["/r/d", 0o700]]);
+  // the root is recorded as passed; children are joined with path.join (backslashes on win32)
+  assert.deepEqual(posix.calls, [["/r", 0o755], [path.join("/r", "d"), 0o700]]);
   const win = fakeIo(tree, { rmOk: () => true });
   makeRemovable("/r", { io: win, platform: "win32" });
-  assert.deepEqual(win.calls.map(([p]) => p), ["/r", "/r/d", "/r/d/f"]);
+  assert.deepEqual(win.calls.map(([p]) => p), ["/r", path.join("/r", "d"), path.join("/r", "d", "f")]);
   assert.equal(win.calls.at(-1)[1], 0o666);
 });
 
