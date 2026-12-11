@@ -10,8 +10,11 @@
 //   isCaseInsensitive(platform)  `CASE_INSENSITIVE`: platform is "win32" or "darwin"
 //   norm(p, { cwd, platform })   `os.path.normcase(os.path.abspath(p))`, then `.lower()` when case insensitive
 //
-// Not matched: on a real Windows host `ntpath.abspath` calls `_getfullpathname` (drive-relative `C:x`, devices); here, as in `ntpath` on POSIX, abspath is
-// `join(cwd, p)` then normpath. `ntpath.normcase` on Windows lowercases with LCMapStringEx; here `str.lower`. Strings are indexed by code point where Python does.
+// On a Windows host (process.platform) `ntpath.abspath` models GetFullPathNameW for drive-relative paths (ntAbspath) and `ntpath.normcase` lowers with step 05's
+// winLowercase (LCMapStringEx); on other hosts abspath is `join(cwd, p)` then normpath and normcase is `str.lower`. Not matched: device names and trailing dots of
+// GetFullPathNameW. Strings are indexed by code point where Python does.
+
+import { winLowercase } from "./pypath.ts";
 
 export type PathFlavour = "posix" | "nt";
 
@@ -161,13 +164,48 @@ function ntNormpath(path: string): string {
   return prefix + comps.join("\\");
 }
 
+/** What a Windows host adds to `ntpath.abspath`: CPython calls `GetFullPathNameW`, other hosts run the pure-Python `_abspath_fallback`. */
+export interface NtHost {
+  readonly win32: boolean;
+  /** Environment holding the per-drive working directories `=Z:` (Windows sets one per drive a process has changed directory on). */
+  readonly env: Readonly<Record<string, string | undefined>>;
+}
+
+/**
+ * `ntpath.abspath(p)` (3.13): `normpath(_getfullpathname(p))` on a Windows host, `_abspath_fallback` elsewhere. Modelled from GetFullPathNameW: a drive-relative path
+ * `Z:rest` is resolved against the working directory of drive Z: the cwd itself when Z: is the cwd's drive, else the process's per-drive directory (the `=Z:` environment
+ * entry, when the host has one), else the root `Z:\`. The fallback joins with the cwd, which leaves `Z:rest` as it is for another drive. Other GetFullPathNameW effects
+ * (device names, trailing dots) are not modelled.
+ */
+export function ntAbspath(p: string, cwd: string, host: NtHost): string {
+  if (host.win32 && !ntIsabs(p)) {
+    const [pd, pr, pp] = ntSplitroot(p);
+    if (/^[^\\/]:$/u.test(pd) && !pr) {
+      const [cd] = ntSplitroot(cwd);
+      if (pd.toLowerCase() !== cd.toLowerCase()) {
+        const per = host.env[`=${pd.toUpperCase()}`];
+        const base = per !== undefined && per !== "" && ntSplitroot(per)[0].toLowerCase() === pd.toLowerCase() ? per : `${pd}\\`;
+        return ntNormpath(pp === "" ? base : ntJoin(base, pp));
+      }
+      return ntNormpath(pp === "" ? cwd : ntJoin(cwd, pp));
+    }
+  }
+  return ntNormpath(ntIsabs(p) ? p : ntJoin(cwd, p));
+}
+
+/** `ntpath.normcase`: slashes to backslashes, then lowered with LCMapStringEx on a Windows host (winLowercase) and `str.lower` elsewhere. */
+export const ntNormcase = (p: string, win32Host: boolean): string => {
+  const q = p.replace(/\//g, "\\");
+  return win32Host ? winLowercase(q) : q.toLowerCase();
+};
+
 export const ntpath: PyPath = {
   flavour: "nt",
   isabs: ntIsabs,
   join: ntJoin,
   normpath: ntNormpath,
-  normcase: (p) => p.replace(/\//g, "\\").toLowerCase(),
-  abspath: (p, cwd) => ntNormpath(ntIsabs(p) ? p : ntJoin(cwd, p)),
+  normcase: (p) => ntNormcase(p, process.platform === "win32"),
+  abspath: (p, cwd) => ntAbspath(p, cwd, { win32: process.platform === "win32", env: process.env }),
   splitroot: ntSplitroot,
 };
 

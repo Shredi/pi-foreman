@@ -1,7 +1,7 @@
-import { ValueError } from "./pyjson.ts";
 // `shlex.shlex(text, posix=True, punctuation_chars=";&|()")` with `whitespace_split = True` (and `escape = ""` when asked), iterated to a list: a port of CPython's
 // `shlex.read_token` state machine (3.13 and 3.14 have the same one), for ledger_bind.py's `ledger_cli_targets` (step 05 of the ts move). Characters are code points,
 // as Python reads them. Temporary migration code (removed with the Python scripts).
+import { ValueError } from "./pyjson.ts";
 
 /** `ValueError("No closing quotation")` / `ValueError("No escaped character")`. */
 export class ShlexValueError extends Error {}

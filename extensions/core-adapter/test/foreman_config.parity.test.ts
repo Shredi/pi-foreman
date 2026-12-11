@@ -416,7 +416,7 @@ add("apply-preset full", ["apply-preset", "x", "--foreman", "m", "--dry-run", "-
  * parse and fail at the end) and an unhashable dict key says `cannot use 'list' as a dict key (...)`. A host Python >= 3.14 skips these cases only; the skip is
  * keyed by the version the Python found reports, never by platform.
  */
-const HOST_DIFFERS = new Set(["--session-json deep", "nondict display-name displayNames list"]);
+const HOST_DIFFERS = new Set(["--session-json deep", "nondict display-name displayNames list", "json error L2: deep nesting", "json error session: deep nesting"]);
 const hostVersion = new Map<string, string>();
 function hostSkip(py: { executable: string }): string | null {
   let v = hostVersion.get(py.executable);

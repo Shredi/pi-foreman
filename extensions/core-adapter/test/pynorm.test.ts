@@ -1,7 +1,7 @@
 // Unit and parity tests of pynorm.ts (safe_ops.norm and the os.path flavours). The fuzz targets norm, norm_nt, path_ops_posix and path_ops_nt sweep the same code.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { isCaseInsensitive, norm, ntpath, posixpath, pyPathFor } from "../pynorm.ts";
+import { isCaseInsensitive, norm, ntAbspath, ntNormcase, ntpath, posixpath, pyPathFor } from "../pynorm.ts";
 import { needPython } from "./_parity.ts";
 import { pyBatch } from "./_parity-fuzz.ts";
 import * as path from "node:path";
@@ -66,4 +66,28 @@ test("norm agrees with safe_ops.norm on the host platform for a fixed list", asy
   const inputs = ["", ".", "a/b", "/A//b/../C", "//x", "///x", "..", "../..", "/..", "~/x", "ÄÖ/ß", "a\\b", "C:\\x"];
   const answers = pyBatch(py, { file: path.join(REPO, "scripts", "safe_ops.py"), func: "norm", inputs });
   assert.deepEqual(answers, inputs.map((i) => ({ ok: norm(i, { cwd: process.cwd(), platform: process.platform }) })));
+});
+
+test("ntAbspath on a win32 host: a drive-relative path on another drive resolves against the drive root (GetFullPathNameW)", () => {
+  const host = { win32: true, env: {} };
+  assert.equal(ntAbspath("z:rel", "C:\\work", host), "z:\\rel");
+  assert.equal(ntAbspath("z:", "C:\\work", host), "z:\\");
+  assert.equal(ntAbspath("z:a\\..\\b", "C:\\work", host), "z:\\b");
+});
+
+test("ntAbspath on a win32 host: the cwd's own drive is cwd-relative (any case), a per-drive `=Z:` directory wins over the root", () => {
+  assert.equal(ntAbspath("c:rel", "C:\\work", { win32: true, env: {} }), "C:\\work\\rel");
+  assert.equal(ntAbspath("C:", "C:\\work", { win32: true, env: {} }), "C:\\work");
+  assert.equal(ntAbspath("z:rel", "C:\\work", { win32: true, env: { "=Z:": "Z:\\proj" } }), "Z:\\proj\\rel");
+  assert.equal(ntAbspath("z:rel", "C:\\work", { win32: true, env: { "=Z:": "C:\\other" } }), "z:\\rel");
+});
+
+test("ntAbspath on a non-win32 host keeps the pure-Python fallback: join(cwd, p) then normpath", () => {
+  assert.equal(ntAbspath("z:rel", "C:\\work", { win32: false, env: {} }), "z:rel");
+  assert.equal(ntAbspath("rel", "C:\\work", { win32: true, env: {} }), "C:\\work\\rel");
+});
+
+test("ntNormcase on a win32 host keeps U+0130 (LCMapStringEx); elsewhere str.lower", () => {
+  assert.equal(ntNormcase("A/İ", true), "a\\İ");
+  assert.equal(ntNormcase("A/İ", false), "a\\i\u0307");
 });
