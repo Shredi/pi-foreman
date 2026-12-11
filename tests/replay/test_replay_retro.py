@@ -5,7 +5,7 @@ whose PASS (no per-item lines, so the harness marks nothing) adds a verdict hint
 above the final-warm gate (0.6 x the 200000 window = 120000) and below Pi's threshold (160000), so only the final warm compaction runs (docs/cache.md), with
 the Retro instructions (docs/retro.md); the fake summary then ends with `## Retro`. After it:
 `.workflow/retro/<session>.md` holds the counters and that section, V has a `retro written` hint and
-the next request's pi-foreman section carries the digest naming the ledger. `/retro --model` sent as
+the next request carries the digest naming the ledger in the hidden state message (never in the system text). `/retro --model` sent as
 an RPC prompt runs the extension command, and the foreman's one reply is appended to the state file.
 The warm path is set up as in test_replay_idle_cache.py: fake claude-bridge provider with prompt cache, keep-alive
 with warmCompact and compactMinTokens 0, priced fake models so the quarter tier allows no warm (the compaction runs at the
@@ -75,9 +75,14 @@ class TestRetro(ReplayCase):
         last = wait_until(lambda: read(reqs).splitlines()[before:],
                           describe=lambda _: "request log lines: %d" % len(read(reqs).splitlines()))
         req = last[0]
-        self.assertIn("## Compaction digest", req)
-        self.assertIn("LEDGER-rt.md is the source of truth", req)
-        self.assertIn("Closed since the last compaction: 1", req)
+        # the digest rides in the hidden foreman_state message (a user-role message to the provider), never in a system message (prompt cache)
+        msgs = json.loads(req)
+        carrying = [m for m in msgs if "## Compaction digest" in json.dumps(m)]
+        self.assertEqual([m.get("role") for m in carrying], ["user"], carrying)
+        digest = json.dumps(carrying[0])
+        self.assertIn("Current ceremony tier:", digest)
+        self.assertIn("LEDGER-rt.md is the source of truth", digest)
+        self.assertIn("Closed since the last compaction: 1", digest)
 
         pi.prompt("/retro --model", timeout=30)
         state = rig.state_dir / "retro" / ("retro-%s.md" % re.sub(r"[^A-Za-z0-9._-]", "_", sid))

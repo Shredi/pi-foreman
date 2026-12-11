@@ -97,6 +97,8 @@ Claims check: before the first `[plan-review]` the foreman has an inexpensive ex
 
 One tier source: `/ceremony <tier>` sets a sticky `userTier`, persisted in the entry above. While it is set, the ledger `Tier:` line and `foreman_triage` neither raise the tier above it nor lower it. Automatic escalations from a new signal (a second launch, a builder's risk kind) still apply, but a later ledger refresh cannot raise the tier further. The trivial finish schema check is the exception: it does not raise a tier you set. Only the next `/ceremony` replaces `userTier`. The tier line reads `set by the user (ledger says heavy)` when they differ.
 
+Where the tier reaches the model: the tier line and the "before you finish" line are not part of the system text (a changed section rewrites the prompt cache, see [cache](cache.md#stable-prefix)). They ride in a hidden `foreman_state` message, sent at the first prompt of a process, at the next prompt after either line changed, and after each compaction together with the compaction digest. `foreman_triage` also returns both lines in its own result at once.
+
 Plan phase: the harness-native replacement for plan mode. It starts with `foreman session open --plan-first` (the CLI and the `foreman_session_open` tool's `planFirst: true` pass `PI_FOREMAN_PLAN_PHASE=1` to the child), or with the user command `/foreman plan`. While it is on:
 
 - the foreman changes files only under `.workflow/` (write, edit, `foreman_move`, `foreman_copy` and shell write words), in every edit mode;
