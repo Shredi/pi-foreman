@@ -30,6 +30,11 @@ afterEach(() => {
   rmTestTmp(tmp);
 });
 
+// Read text with LF line endings: a Windows checkout (core.autocrlf) gives CRLF, and the line checks split on "\n".
+function readText(file: string): string {
+  return fs.readFileSync(file, "utf8").replace(/\r\n/g, "\n");
+}
+
 const PROMPT_AUDIT = "references/prompt-audit.md";
 const HARNESS_AUDIT = "references/harness-audit.md";
 
@@ -55,7 +60,7 @@ test("the description keeps the old trigger and the boundary, and adds the four 
 });
 
 test("the body stays under 200 lines, has the Audit mode section naming both references, and states the measured-nothing sentence", () => {
-  const body = fs.readFileSync(path.join(SKILL_DIR, "SKILL.md"), "utf8");
+  const body = readText(path.join(SKILL_DIR, "SKILL.md"));
   assert.ok(body.split("\n").length <= 200, "the body stays under about 200 lines");
   const start = body.indexOf("\n## 5. Audit mode");
   assert.ok(start >= 0, "missing ## 5. Audit mode heading");
@@ -70,7 +75,7 @@ test("both reference pages open with Source and Checked lines, list their conten
   for (const rel of [PROMPT_AUDIT, HARNESS_AUDIT]) {
     const file = path.join(SKILL_DIR, rel);
     assert.ok(fs.existsSync(file), `${rel} does not exist`);
-    const text = fs.readFileSync(file, "utf8");
+    const text = readText(file);
     const head = text.split("\n").slice(0, 10).join("\n");
     assert.match(head, /^Source: https:\/\/raw\.githubusercontent\.com\/anthropics\/skills\/main\/skills\/claude-api\/shared\/[a-z-]+\.md$/m, `${rel}: Source line`);
     assert.match(head, /^Checked: \d{4}-\d{2}-\d{2}$/m, `${rel}: Checked line`);
@@ -85,13 +90,13 @@ test("both reference pages open with Source and Checked lines, list their conten
 });
 
 test("NOTICE credits the claude-api audit guides from anthropics/skills under Apache License 2.0", () => {
-  const notice = fs.readFileSync(path.join(REPO, "NOTICE"), "utf8");
+  const notice = readText(path.join(REPO, "NOTICE"));
   assert.ok(notice.includes("anthropics/skills"), "NOTICE does not name anthropics/skills");
   assert.ok(notice.includes("Apache License 2.0"), "NOTICE does not name Apache License 2.0");
 });
 
 test("config/knowledge.json has both audit sources, each pointing at an existing target", () => {
-  const manifest = JSON.parse(fs.readFileSync(path.join(REPO, "config", "knowledge.json"), "utf8"));
+  const manifest = JSON.parse(readText(path.join(REPO, "config", "knowledge.json")));
   const byId = new Map(manifest.sources.map((s: { id: string }) => [s.id, s]));
   const expect: Array<[string, string, string]> = [
     ["claude-api-prompt-audit", "prompt-audit.md", PROMPT_AUDIT],
@@ -117,7 +122,7 @@ function sectionOf(text: string, heading: string): string {
 
 test("both audit pages list a Keep entry in their contents and carry a ## Keep section", () => {
   for (const rel of [PROMPT_AUDIT, HARNESS_AUDIT]) {
-    const text = fs.readFileSync(path.join(SKILL_DIR, rel), "utf8");
+    const text = readText(path.join(SKILL_DIR, rel));
     const contents = sectionOf(text, "## Contents");
     assert.match(contents, /^- Keep/m, `${rel}: contents lacks a Keep entry`);
     assert.ok(text.split("\n").some((l) => l.startsWith("## Keep")), `${rel}: no ## Keep section`);
@@ -125,7 +130,7 @@ test("both audit pages list a Keep entry in their contents and carry a ## Keep s
 });
 
 test("harness-audit Keep names checks against written criteria and hidden-criterion graders", () => {
-  const text = fs.readFileSync(path.join(SKILL_DIR, HARNESS_AUDIT), "utf8");
+  const text = readText(path.join(SKILL_DIR, HARNESS_AUDIT));
   const keep = sectionOf(text, "## Keep");
   assert.match(keep, /written criteria/i, "Keep lacks checks against written criteria");
   assert.match(keep, /hidden-criterion/i, "Keep lacks hidden-criterion graders");
@@ -135,7 +140,7 @@ test("harness-audit Keep names checks against written criteria and hidden-criter
 });
 
 test("prompt-audit Keep names format-pinning examples, and Group 3 excludes them", () => {
-  const text = fs.readFileSync(path.join(SKILL_DIR, PROMPT_AUDIT), "utf8");
+  const text = readText(path.join(SKILL_DIR, PROMPT_AUDIT));
   const keep = sectionOf(text, "## Keep");
   assert.match(keep, /format-pinning/i, "Keep lacks format-pinning examples");
   assert.match(keep, /length alone/i, "Keep lacks the length-alone rule");
@@ -145,10 +150,10 @@ test("prompt-audit Keep names format-pinning examples, and Group 3 excludes them
 });
 
 test("each SKILL.md names the other skill: repo-audit body points at prompting-guides audit mode, prompting-guides section 5 points at repo-audit", () => {
-  const repoAudit = fs.readFileSync(path.join(REPO, "skills", "repo-audit", "SKILL.md"), "utf8");
+  const repoAudit = readText(path.join(REPO, "skills", "repo-audit", "SKILL.md"));
   assert.ok(repoAudit.includes("prompting-guides"), "repo-audit body does not name prompting-guides");
   assert.ok(repoAudit.includes("audit mode"), "repo-audit body does not name the audit mode");
-  const guides = fs.readFileSync(path.join(SKILL_DIR, "SKILL.md"), "utf8");
+  const guides = readText(path.join(SKILL_DIR, "SKILL.md"));
   const section = sectionOf(guides, "## 5. Audit mode");
   assert.ok(section.includes("repo-audit"), "prompting-guides section 5 does not name repo-audit");
 });
