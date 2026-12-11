@@ -371,7 +371,7 @@ describe("test_foreman_config.ConfigTest", () => {
   test("test_cli_contract", async () => {
     const f = fx();
     f.l2({ providers: PROV });
-    const run = (argv: string[]) => runConfigWith(argv, { fs: f.ctx.fs, cwd: f.tmp, env: f.env, stdin: "", now: () => 0, fetch: globalThis.fetch, spawn: async () => { throw new Error("no spawn"); } } as never, { root: fs.realpathSync(PACKAGE_ROOT), platform: process.platform });
+    const run = (argv: string[]) => runConfigWith(argv, { fs: f.ctx.fs, cwd: f.tmp, env: f.env, stdin: "", now: () => 0, fetch: globalThis.fetch, spawn: async () => { throw new Error("no spawn"); } } as never, { root: f.pkg, platform: process.platform });
     let r = await run(["resolve", "--role", "explorer", "--provider", "p1", "--json", "--project-dir", f.project]);
     assert.equal(r.exit, 0, r.stderr);
     const tools = JSON.parse(r.stdout).tools as string[];

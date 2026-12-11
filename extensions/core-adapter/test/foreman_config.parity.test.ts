@@ -101,7 +101,9 @@ add("--session-json list", ["validate", ...DIRS, "--session-json", "[1]"]);
 add("--session-json empty", ["validate", ...DIRS, "--session-json", ""]);
 add("--session-json compaction.maxTokens", ["validate", ...DIRS, "--session-json", J({ compaction: { maxTokens: 60000 } })]);
 add("--session-json nan", ["validate", ...DIRS, "--session-json", '{"quiet": NaN}']);
-add("--session-json deep", ["validate", ...DIRS, "--session-json", "[".repeat(100000)]);
+// Windows caps a command line at 32767 characters (ENAMETOOLONG), so 100000 brackets cannot be passed as one argument there; 20000 still exceeds the
+// recursion limit of every Windows build (3000, 1000 on ARM64: pyCRecursionLimit), so the same RecursionError path runs.
+add("--session-json deep", ["validate", ...DIRS, "--session-json", "[".repeat(process.platform === "win32" ? 20000 : 100000)]);
 add("--session-json safety loosen", ["validate", ...DIRS, "--session-json", J({ safety: { subagents: { allowWorkflow: true }, review: { required: false } } })]);
 add("--session-json trailing", ["validate", ...DIRS, "--session-json", '{"a": 1} x']);
 add("--session-json dup keys", ["merged", ...DIRS, "--json", "--session-json", '{"quiet": true, "quiet": false}']);
@@ -444,14 +446,14 @@ describe("foreman_config missing package files", () => {
     const py = await needPython(t);
     if (!py) return;
     const results = await runLive(py, { python: { script: SCRIPT }, main, argv: ["merged", ...DIRS], files: { "../pkg/config/foreman.defaults.json": DEFAULTS }, flagSets: [FLAGS[0]!] });
-    assert.match(results[0]!.ts.stderr, /foreman\.schema\.json'\n$/);
+    assert.match(results[0]!.ts.stderr, /foreman\.schema\.json'\r?\n$/);
   });
   test("defaults file with bad JSON: ValueError text of the loader", async (t) => {
     const py = await needPython(t);
     if (!py) return;
     const results = await runLive(py, { python: { script: SCRIPT }, main, argv: ["merged", ...DIRS], files: { "../pkg/config/foreman.defaults.json": "{", "../pkg/config/foreman.schema.json": SCHEMA }, flagSets: [FLAGS[0]!] });
     assert.equal(results[0]!.ts.exit, 2);
-    assert.match(results[0]!.ts.stderr, /^cannot read L1 defaults or schema: Expecting property name enclosed in double quotes: line 1 column 2 \(char 1\)\n$/);
+    assert.match(results[0]!.ts.stderr, /^cannot read L1 defaults or schema: Expecting property name enclosed in double quotes: line 1 column 2 \(char 1\)\r?\n$/);
   });
 });
 

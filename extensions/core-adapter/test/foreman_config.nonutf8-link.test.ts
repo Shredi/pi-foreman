@@ -9,6 +9,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { test } from "node:test";
+import { inFileRoot, realpathStrictP } from "../configvalue.ts";
 import { ConfigError, projectApply, scratchDirEscape, workspaceRoot, type ConfigCtx, type D } from "../configcore.ts";
 import { createFileRoot, type FileRoot } from "../paritykit.ts";
 import { runConfigWith } from "../foreman-config-cli.ts";
@@ -110,3 +111,26 @@ test("a real symlink with a non-UTF-8 target (where the OS allows such names): t
   const ctx = ctxOf(createFileRoot(dir, { cwd: dir }), dir);
   assert.equal(scratchDirEscape(ctx, "scratch", dir), ESCAPE);
 }));
+
+test("an 8.3 short spelling of the root: a refused link below it is still inside the root (null), a path outside is not", () => {
+  // The root is the long name (realpathSync.native); the caller's path spells a parent with its short name. The double resolves the short parent to the long one
+  // and refuses the link itself, like the real root on Windows.
+  const base = path.resolve(path.sep, "pf-short");
+  const longRoot = path.join(base, "runneradmin", "work");
+  const shortRoot = path.join(base, "RUNNER~1", "work");
+  const link = path.join(shortRoot, "scratch");
+  const root = {
+    root: longRoot,
+    realpath(p: string): string {
+      const abs = path.resolve(p);
+      if (abs === link) throw REFUSE(p);
+      if (abs === shortRoot || abs.startsWith(shortRoot + path.sep)) return path.join(longRoot, abs.slice(shortRoot.length));
+      if (abs === longRoot || abs.startsWith(longRoot + path.sep)) return abs;
+      throw new Error(`file access outside the sandbox: ${p}`);
+    },
+  } as unknown as FileRoot;
+  assert.equal(inFileRoot(root, link), true, "the short spelling is inside the long root");
+  assert.equal(realpathStrictP(root, link, (p) => path.resolve(p)), null, "the refusal is reported as a refusal, so each caller takes the stricter outcome");
+  assert.equal(inFileRoot(root, path.join(base, "other", "x")), false);
+  assert.equal(realpathStrictP(root, path.join(base, "other", "x"), (p) => path.resolve(p)), path.join(base, "other", "x"));
+});

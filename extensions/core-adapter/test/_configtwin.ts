@@ -23,6 +23,8 @@ export interface Sandbox {
   tmp: string;
   agent: string;
   project: string;
+  /** The sandbox copy of the package (its `config/` defaults and schema): `ctx.root`. */
+  pkg: string;
   ctx: ConfigCtx;
   env: Record<string, string>;
   write(p: string, text: string): string;
@@ -36,16 +38,20 @@ export function sandbox(prefix = "cfgtwin-", env: Record<string, string> = {}): 
   const project = path.join(tmp, "proj");
   fs.mkdirSync(agent, { recursive: true });
   fs.mkdirSync(path.join(project, ".pi"), { recursive: true });
+  // The file root is the temp dir's drive and the package may lie on another one (Windows CI: C: and D:): the L1 files are read from a copy inside the sandbox.
+  const pkg = path.join(tmp, "pkg");
+  fs.mkdirSync(path.join(pkg, "config"), { recursive: true });
+  for (const f of ["foreman.defaults.json", "foreman.schema.json"]) fs.copyFileSync(path.join(PACKAGE_ROOT, "config", f), path.join(pkg, "config", f));
   const e: Record<string, string> = { PI_CODING_AGENT_DIR: agent, ...env };
   const ctx: ConfigCtx = {
     fs: createFileRoot(path.parse(tmp).root, { cwd: tmp }),
     env: e,
     cwd: tmp,
     platform: process.platform,
-    root: fs.realpathSync(PACKAGE_ROOT),
+    root: pkg,
   };
   return {
-    tmp, agent, project, ctx, env: e,
+    tmp, agent, project, pkg, ctx, env: e,
     write: (p, text) => { fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, text); return p; },
     load: (o = {}) => loadConfig(ctx, { agentDir: null, projectDir: project, trustedProject: false, sessionJson: null, l3Paths: [], userFile: null, ...o }),
   };
