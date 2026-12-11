@@ -1,0 +1,12 @@
+[
+  {
+    "field": "marker-started",
+    "pattern": "\"started\": [0-9]+(?:\\.[0-9]+)?",
+    "reason": "a recreated marker carries time.time() rounded to milliseconds; the port reads io.now(), a different instant than the Python process's clock"
+  },
+  {
+    "field": "marker-temp-name",
+    "pattern": "\\.[0-9]+\\.tmp\\.json",
+    "reason": "the atomic save's temp name is <marker>.<pid>.tmp.json, the pid of the writing process; the port has no pid of the Python process (the temp file is renamed away, so only a failed run could show it)"
+  }
+]

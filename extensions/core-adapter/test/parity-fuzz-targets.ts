@@ -6,6 +6,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { splitEol } from "../ledgercore.ts";
+import { ledgerCliTargets, toolFailed } from "../ledger-bind.ts";
 import { createFileRoot } from "../paritykit.ts";
 import { runSpawnGuard } from "../ledger-guard-spawn.ts";
 import { runStopGuard } from "../ledger-guard-stop.ts";
@@ -76,6 +77,9 @@ export const TARGETS: FuzzTarget[] = [
   { name: "ledger_guard_stop._outside_fences", file: "core/scripts/ledger_guard_stop.py", func: "_outside_fences", ts: outsideFences },
   { name: "ledger_guard_write._is_live_ledger_name", file: "core/scripts/ledger_guard_write.py", func: "_is_live_ledger_name", ts: isLiveLedgerName },
   { name: "ledger_guard_write._item_lengths", file: "core/scripts/ledger_guard_write.py", func: "_item_lengths", ts: itemLengths },
+  { name: "ledger_bind._is_live_ledger_name", file: "core/scripts/ledger_bind.py", func: "_is_live_ledger_name", ts: isLiveLedgerName },
+  { name: "ledger_bind.ledger_cli_targets", file: "core/scripts/ledger_bind.py", func: "ledger_cli_targets", ts: (input) => ledgerCliTargets(input) },
+  { name: "ledger_bind._tool_failed", file: "core/scripts/ledger_bind.py", func: "_tool_failed", ts: toolFailed },
   { name: "ledger_guard_stop.OPEN_ITEM_RE", file: BRIDGE, func: "stop_open_item_re", ts: (text) => openItemFindAll(ledgerize(text)) },
   { name: "ledger_guard_spawn.OPEN_ITEM_RE", file: BRIDGE, func: "spawn_open_item_re", ts: (text) => openItemFindAll(ledgerize(text)) },
   { name: "ledger_guard_stop._fence_mask", file: BRIDGE, func: "stop_fence_mask", ts: (text) => fenceMask(pySplitlines(ledgerize(text))) },

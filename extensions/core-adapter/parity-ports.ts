@@ -44,6 +44,36 @@ export const PORTS: Record<string, PortEntry> = {
     // adapter runs start with `-f PATH`: the subcommand is found by the port's own argparse twin, loaded on first use (a sync require of the ESM file keeps the registry import lazy)
     opOf: (record) => (createRequire(import.meta.url)("./ledger-cli.ts") as typeof import("./ledger-cli.ts")).ledgerCommand(record.argv),
   },
+  // Step 05: the two hook scripts. They are checked outside the shadow run (live parity tests; Ruling 4/5) and are not wired in: nothing calls the ports yet.
+  ledger_guard_write: {
+    load: async () => (await import("./ledger-guard-write.ts")).main,
+    files: [
+      "extensions/core-adapter/ledger-guard-write.ts",
+      "extensions/core-adapter/ledgerrules.ts",
+      "extensions/core-adapter/hookio.ts",
+      "extensions/core-adapter/pyjson.ts",
+      "extensions/core-adapter/pypath.ts",
+      "extensions/core-adapter/pytext.ts",
+    ],
+    ops: ["guard"],
+    opOf: () => "guard",
+    unrecorded: true,
+  },
+  ledger_bind: {
+    load: async () => (await import("./ledger-bind.ts")).main,
+    files: [
+      "extensions/core-adapter/ledger-bind.ts",
+      "extensions/core-adapter/ledgerrules.ts",
+      "extensions/core-adapter/hookio.ts",
+      "extensions/core-adapter/pyshlex.ts",
+      "extensions/core-adapter/pyjson.ts",
+      "extensions/core-adapter/pypath.ts",
+      "extensions/core-adapter/pytext.ts",
+    ],
+    ops: ["bind"],
+    opOf: () => "bind",
+    unrecorded: true,
+  },
   // step 06: the PreToolUse spawn gate and the Stop gate. Both read one JSON payload on stdin and take no argv, so the operation is the payload's tool name (spawn) or `stop`.
   ledger_guard_spawn: {
     load: async () => (await import("./ledger-guard-spawn.ts")).main,

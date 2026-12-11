@@ -347,9 +347,13 @@ describe("report", () => {
 });
 
 describe("port registry and module data", () => {
-  test("PORTS is empty in this round and portHash of an unregistered module is none", async () => {
+  test("PORTS holds only the shipped ports (no test leftovers) and portHash of an unregistered module is none", async () => {
     const mod = await import("../parity-ports.ts");
-    assert.deepEqual(Object.keys(mod.PORTS), []);
+    // the exact shipped list is ledger, ledger_bind, ledger_guard_spawn, ledger_guard_stop, ledger_guard_write; the gate tests above delete `ledger`, `ledger_guard_spawn` and `ledger_guard_stop` from the shared registry, so what remains is an exact, known subset
+    const SHIPPED = ["ledger", "ledger_bind", "ledger_guard_spawn", "ledger_guard_stop", "ledger_guard_write"];
+    const keys = Object.keys(mod.PORTS).sort();
+    assert.deepEqual(keys.filter((k) => !SHIPPED.includes(k)), [], "no test leftover");
+    assert.deepEqual(keys.filter((k) => ["ledger_bind", "ledger_guard_write"].includes(k)), ["ledger_bind", "ledger_guard_write"]);
     assert.equal(portHash("nothing"), "none");
   });
   test("portHash is over the sorted files' names and bytes: a changed byte or file changes it", () => {
