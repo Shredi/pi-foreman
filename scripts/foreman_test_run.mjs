@@ -1281,9 +1281,10 @@ async function groupFacts(checkout, env, command) {
       return { fields, row: { changedPaths: null, changedTotal: null, selectAllBy: [] } };
     }
     const rec = pathsRecord(r.paths);
-    const sel = selectGroups(map, r.paths);
+    const sel = selectGroups(map, r.paths, deadline);
     Object.assign(fields, { dirty: r.dirty, base: r.base, mergeBase: r.mergeBase, changedTotal: rec.changedTotal, wouldSelect: sel.wouldSelect });
     if (sel.selectAllReason) fields.selectAllReason = sel.selectAllReason;
+    if (sel.selectError) fields.selectError = sel.selectError;
     return { fields, row: { ...rec, selectAllBy: sel.selectAllBy } };
   } catch (e) {
     fields.changedError = String(e?.message ?? e).slice(0, 200);

@@ -1715,6 +1715,7 @@ export class PrWatches {
     w.state = state;
     // the miss rows of the fresh failed runs are written before the message goes (so it can name them); after `w.state = state` and before `persist`, so a `labelStep` or `reconcile` of an earlier tick that updates `w.state` during the wait is not overwritten
     const missLines = await this.missStep(w, snap, from, state);
+    if (w.ended) return;
     const named = (delta00?.failed ?? []).map((f) => f.name).concat((delta00?.gateFailed ?? []).map((f) => f.name));
     const shown = missLines.filter((m) => named.includes(m.check));
     const delta0 = delta00 && shown.length > 0 ? { ...delta00, misses: shown } : delta00;

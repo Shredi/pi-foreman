@@ -55,18 +55,25 @@ function segMatch(pat, seg) {
   return p === pat.length;
 }
 
-/**
- * Whether `pattern` matches the repository-relative `file` (`/` separators, case-sensitive). `*` matches within one segment, `?` one character of a segment, `**` as a whole segment
- * zero or more segments; a pattern without `*` and `?` matches the path itself and everything below it. No braces, negation or character classes.
- */
-export function matchPattern(pattern, file) {
+/** A pattern split once: `{ lit, parts }` (`lit`: no `*` or `?`, then `parts` are the literal segments; else `parts` are the segments with runs of `**` merged) or null for an empty pattern. */
+function compilePattern(pattern) {
   const pat = normalizePattern(pattern);
-  if (pat === "") return false;
-  const segs = String(file).split("/").filter((s) => s !== "");
+  if (pat === "") return null;
   const ps = pat.split("/");
-  if (!/[*?]/.test(pat)) return ps.length <= segs.length && ps.every((s, i) => s === segs[i]);
+  if (!/[*?]/.test(pat)) return { lit: true, parts: ps };
   const parts = [];
   for (const s of ps) if (!(s === "**" && parts[parts.length - 1] === "**")) parts.push(s);
+  return { lit: false, parts };
+}
+
+/** The non-empty segments of a repository-relative path. */
+const segsOf = (file) => String(file).split("/").filter((s) => s !== "");
+
+/** `compilePattern` result against the segments of one path. */
+function matchSegs(c, segs) {
+  if (!c) return false;
+  const { parts } = c;
+  if (c.lit) return parts.length <= segs.length && parts.every((s, i) => s === segs[i]);
   // dp over pattern parts, one row per path segment: cur[i] = the first j path segments match the first i parts
   let cur = Array.from({ length: parts.length + 1 }, () => false);
   cur[0] = true;
@@ -79,6 +86,14 @@ export function matchPattern(pattern, file) {
     cur = next;
   }
   return cur[parts.length];
+}
+
+/**
+ * Whether `pattern` matches the repository-relative `file` (`/` separators, case-sensitive). `*` matches within one segment, `?` one character of a segment, `**` as a whole segment
+ * zero or more segments; a pattern without `*` and `?` matches the path itself and everything below it. No braces, negation or character classes.
+ */
+export function matchPattern(pattern, file) {
+  return matchSegs(compilePattern(pattern), segsOf(file));
 }
 
 const NAME = /^[A-Za-z0-9._-]{1,64}$/;
@@ -99,8 +114,8 @@ export function parseMap(text) {
   let o;
   try {
     o = JSON.parse(text);
-  } catch (e) {
-    return bad(`not JSON (${String(e?.message ?? e).slice(0, 80)})`);
+  } catch {
+    return bad("invalid JSON");
   }
   if (!o || typeof o !== "object" || Array.isArray(o)) return bad("not a JSON object");
   if (o.version !== 1) return bad("version must be 1");
@@ -129,24 +144,54 @@ export function parseMap(text) {
   return { map: { groups, selectAll } };
 }
 
+/** The compiled patterns of a map, made once per map object. */
+const compiled = new WeakMap();
+function compileMap(map) {
+  let c = compiled.get(map);
+  if (!c) {
+    c = { selectAll: map.selectAll.map(compilePattern), groups: map.groups.map((g) => ({ name: g.name, inputs: g.inputs.map(compilePattern) })) };
+    compiled.set(map, c);
+  }
+  return c;
+}
+
 /**
  * What a smaller run would pick for `paths` (record only): every group when a path matches a selectAll pattern, is the map file or is claimed by no group; else the groups
  * whose inputs match. `wouldSelect` is the sorted list of names ([] without a map or without paths); `selectAllBy` up to 5 paths that caused "all", `selectAllReason` that of the first.
+ * The patterns are compiled once per map and the scan stops once every group is picked. `deadline` (absolute ms, optional) is checked before every path and group: past it the
+ * answer is `{ wouldSelect: null, selectAllBy: [], selectError: "budget" }`.
+ * @param {{ groups: { name: string; inputs: string[] }[]; selectAll: string[] } | null} map
+ * @param {string[]} paths
+ * @param {number} [deadline]
+ * @returns {{ wouldSelect: string[] | null; selectAllBy: string[]; selectAllReason?: string; selectError?: "budget" }}
  */
-export function selectGroups(map, paths) {
-  /** @type {{ wouldSelect: string[]; selectAllBy: string[]; selectAllReason?: string }} */
+export function selectGroups(map, paths, deadline) {
+  /** @type {ReturnType<typeof selectGroups>} */
   const out = { wouldSelect: [], selectAllBy: [] };
+  const budget = () => ({ wouldSelect: null, selectAllBy: [], selectError: /** @type {const} */ ("budget") });
   if (!map) return out;
+  const c = compileMap(map);
+  const over = () => deadline !== undefined && Date.now() > deadline;
   const picked = new Set();
   let all = false;
   for (const p of paths) {
+    if (picked.size === c.groups.length) break;
+    if (over()) return budget();
+    const segs = segsOf(p);
     let reason;
-    if (map.selectAll.some((pat) => matchPattern(pat, p))) reason = "selectAll";
+    if (c.selectAll.some((pat) => matchSegs(pat, segs))) reason = "selectAll";
     else if (p === MAP_FILE) reason = "map";
     else {
-      const hit = map.groups.filter((g) => g.inputs.some((pat) => matchPattern(pat, p)));
-      if (hit.length === 0) reason = "unclaimed";
-      else for (const g of hit) picked.add(g.name);
+      let hit = false;
+      for (const g of c.groups) {
+        if (over()) return budget();
+        if (hit && picked.has(g.name)) continue;
+        if (g.inputs.some((pat) => matchSegs(pat, segs))) {
+          hit = true;
+          picked.add(g.name);
+        }
+      }
+      if (!hit) reason = "unclaimed";
     }
     if (reason) {
       all = true;
@@ -183,7 +228,8 @@ export function readMapFile(top) {
   const file = path.join(top, ...MAP_FILE.split("/"));
   let text;
   try {
-    const st = fs.statSync(file);
+    const st = fs.lstatSync(file);
+    if (st.isSymbolicLink()) return bad("map is a symlink");
     if (!st.isFile()) return {};
     if (st.size > MAP_MAX_BYTES) return bad("file larger than 256 KB");
     text = fs.readFileSync(file, "utf8");

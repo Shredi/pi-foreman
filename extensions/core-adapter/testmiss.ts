@@ -86,9 +86,11 @@ interface Facts {
   changedError?: string;
   mergeBase?: string | null;
   groups: string[];
-  wouldSelect: string[];
+  /** null: the selection ran out of its budget (`selectError`). */
+  wouldSelect: string[] | null;
   selectAllBy: string[];
   selectAllReason?: string;
+  selectError?: string;
   mapError?: string;
   local: Row[];
   map?: Parameters<typeof selectGroups>[0];
@@ -132,10 +134,11 @@ async function gather(job: MissJob, dir: string, f: Facts, deadline: number): Pr
       const rec = pathsRecord(paths);
       f.changedPaths = rec.changedPaths;
       f.changedTotal = rec.changedTotal;
-      const sel = selectGroups(f.map ?? null, paths);
+      const sel = selectGroups(f.map ?? null, paths, deadline);
       f.wouldSelect = sel.wouldSelect;
       f.selectAllBy = sel.selectAllBy;
       if (sel.selectAllReason) f.selectAllReason = sel.selectAllReason;
+      if (sel.selectError) f.selectError = sel.selectError;
     }
   }
   // the local results on this very tree: the repository's key by the runner's rule (a linked worktree shares it)
@@ -165,7 +168,7 @@ const lineOf = (row: Row, run: string): MissLine => {
     head: String(row.head),
     wouldSelect: groups.length > 0 ? ((row.wouldSelect as string[] | undefined) ?? []) : null,
     ...(row.selectAllReason !== undefined ? { all: true as const } : {}),
-    ...(row.changedPaths === null ? { unknown: true as const } : {}),
+    ...(row.changedPaths === null || row.selectError !== undefined ? { unknown: true as const } : {}),
   };
 };
 
@@ -202,7 +205,7 @@ export async function recordMisses(job: MissJob, o: MissOptions = {}): Promise<M
     const checks = job.snap.runs.slice(0, MAX_CHECKS).map((r) => ({ name: r.name, conclusion: conclusionOf(r) }));
     for (const { run, id } of todo) {
       const failedGroup = f.groups.includes(run.name) ? run.name : undefined;
-      const picked = f.wouldSelect;
+      const picked = f.wouldSelect ?? [];
       const candidate = picked.length > 0 && picked.every((g) => f.local.some((l) => l.group === g && l.exit === 0));
       const row: Row = {
         row: "miss",
@@ -223,6 +226,7 @@ export async function recordMisses(job: MissJob, o: MissOptions = {}): Promise<M
         wouldSelect: f.wouldSelect,
         selectAllBy: f.selectAllBy,
         ...(f.selectAllReason !== undefined ? { selectAllReason: f.selectAllReason } : {}),
+        ...(f.selectError !== undefined ? { selectError: f.selectError } : {}),
         ...(f.mapError !== undefined ? { mapError: f.mapError } : {}),
         local: f.local,
         candidate,

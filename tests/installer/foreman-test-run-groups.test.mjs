@@ -204,7 +204,7 @@ test("a malformed map: one stderr line, the record carries mapError, the run goe
   const warn = r.stderr.split("\n").filter((l) => l.includes("test group map .pi/foreman-test-groups.json ignored:"));
   assert.equal(warn.length, 1);
   const [h] = history(lock);
-  assert.match(h.mapError, /not JSON/);
+  assert.match(h.mapError, /invalid JSON/);
   assert.deepEqual(h.wouldSelect, []);
   assert.equal(h.group, undefined);
   assert.ok(h.changedTotal >= 1);
