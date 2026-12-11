@@ -236,6 +236,9 @@ const WORKTREE_HOOK_TIMEOUT_MS = 600000;
 // pi-subagents delivers a child's attention notice on every channel of control.notifyChannels (default event, async, intercom):
 // the event copy and the pi-intercom copy both start a parent turn. Only the event copy is deduped, so setup keeps that one.
 const NOTICE_CHANNELS = ["event"];
+// pi-subagents' open-tool watchdog (control.activeNoticeAfterMs, default 240000) tells the parent, with a model turn, when one tool call of a child stays open
+// that long: a child waiting for a test run inside one script call trips it. Setup raises the limit to 10 minutes when the key is unset (a user value stays).
+const ACTIVE_NOTICE_AFTER_MS = 600000;
 const noticeChannelsSet = (cfg) => isObj(cfg.control) && JSON.stringify(cfg.control.notifyChannels) === JSON.stringify(NOTICE_CHANNELS);
 // Defaults for pi-intercom's config.json when it is absent: wake on every inbound message, the human's input first.
 const INTERCOM_CONFIG = { inboundTrigger: "always", busyDelivery: "human-first" };
@@ -1443,16 +1446,17 @@ async function main(argv) {
       for (const k of ownedKeys) dropOverride(next, k);
     }
     if (next) say(unifiedDiff(path.basename(settingsFile), settingsText, toJson(next)));
-    // pi-subagents config: only control.notifyChannels is ours here (the worktree hook stays, as before)
+    // pi-subagents config: only control.notifyChannels and a control.activeNoticeAfterMs of 600000 are ours here (the worktree hook stays, as before)
     const subCfgFile = path.join(agentDir, "extensions", "subagent", "config.json");
     const subCfgText = readText(subCfgFile);
     const subCfg = parseJsonObject(subCfgText, subCfgFile) ?? {};
     let subCfgNext = null;
-    if (isObj(subCfg.control) && "notifyChannels" in subCfg.control) {
+    const ownedNoticeKeys = (c) => (isObj(c) ? [..."notifyChannels" in c ? ["notifyChannels"] : [], ...c.activeNoticeAfterMs === ACTIVE_NOTICE_AFTER_MS ? ["activeNoticeAfterMs"] : []] : []);
+    if (ownedNoticeKeys(subCfg.control).length) {
       subCfgNext = structuredClone(subCfg);
-      delete subCfgNext.control.notifyChannels;
+      for (const k of ownedNoticeKeys(subCfg.control)) delete subCfgNext.control[k];
       if (Object.keys(subCfgNext.control).length === 0) delete subCfgNext.control;
-      say("subagent notices: removing control.notifyChannels from the subagent config");
+      say(`subagent notices: removing control.${ownedNoticeKeys(subCfg.control).join(" and control.")} from the subagent config`);
       say(unifiedDiff("extensions/subagent/config.json", subCfgText, toJson(subCfgNext)));
     }
     // the hc relay launcher and its argv file (written by --intercom-hc); only these two files
@@ -1476,7 +1480,7 @@ async function main(argv) {
     if (subCfgNext) {
       const freshCfg = parseJsonObject(readText(subCfgFile), subCfgFile) ?? {};
       if (isObj(freshCfg.control)) {
-        delete freshCfg.control.notifyChannels;
+        for (const k of ownedNoticeKeys(freshCfg.control)) delete freshCfg.control[k];
         if (Object.keys(freshCfg.control).length === 0) delete freshCfg.control;
       }
       writeFile(subCfgFile, toJson(freshCfg));
@@ -2132,12 +2136,21 @@ async function main(argv) {
         say(`worktree setup hook: ${dry ? "would write" : "writing"} worktreeSetupHook=${hookLauncher} and worktreeSetupHookTimeoutMs=${e.worktreeSetupHookTimeoutMs} to ${hookFile}`);
       }
     }
-    // one attention notice per child: every platform, other control keys kept
+    // one attention notice per child and a 10-minute watchdog limit: every platform, other control keys kept, both keys in one control edit
+    const control = { ...(isObj(hookCur.control) ? hookCur.control : {}) };
     if (noticeChannelsSet(hookCur)) say("subagent notices: control.notifyChannels already [\"event\"]");
     else {
-      hookEdit().control = { ...(isObj(hookCur.control) ? hookCur.control : {}), notifyChannels: [...NOTICE_CHANNELS] };
-      anyChange = true;
+      control.notifyChannels = [...NOTICE_CHANNELS];
       say(`subagent notices: ${dry ? "would write" : "writing"} control.notifyChannels=["event"] to ${hookFile} (the intercom copy of a child's attention notice is off, so the parent gets one)`);
+    }
+    if (control.activeNoticeAfterMs !== undefined) say(`subagent notices: control.activeNoticeAfterMs already ${JSON.stringify(control.activeNoticeAfterMs)}, left alone`);
+    else {
+      control.activeNoticeAfterMs = ACTIVE_NOTICE_AFTER_MS;
+      say(`subagent notices: ${dry ? "would write" : "writing"} control.activeNoticeAfterMs=${ACTIVE_NOTICE_AFTER_MS} to ${hookFile} (a child's open tool call is reported after 10 minutes, not 4)`);
+    }
+    if (JSON.stringify(control) !== JSON.stringify(isObj(hookCur.control) ? hookCur.control : {})) {
+      hookEdit().control = control;
+      anyChange = true;
     }
     if (hookNext) say(unifiedDiff("extensions/subagent/config.json", hookText, toJson(hookNext)));
 
