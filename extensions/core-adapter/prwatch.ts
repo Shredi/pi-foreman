@@ -587,6 +587,8 @@ function settledChecks(st: WatchState, snap: WatchSnapshot): void {
     const runId = rid(r);
     const at = items.findIndex((i) => i.runId === runId);
     if (at < 0) {
+      // stable cap: once the list holds CHECKS_MAX runs, a further new run is not added (first-seen wins), so an unchanged snapshot never rotates the list
+      if (items.length >= CHECKS_MAX) continue;
       items.push({ name: r.name, conclusion, runId });
       changed = true;
     } else if (items[at]?.conclusion !== conclusion || items[at]?.name !== r.name) {
@@ -596,7 +598,7 @@ function settledChecks(st: WatchState, snap: WatchSnapshot): void {
   }
   if (!changed) return;
   if (items.length === 0) delete st.checks;
-  else st.checks = { head: snap.head, items: items.slice(-CHECKS_MAX) };
+  else st.checks = { head: snap.head, items };
 }
 
 /**

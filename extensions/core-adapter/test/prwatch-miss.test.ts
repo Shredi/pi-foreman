@@ -196,3 +196,26 @@ test("a miss line with a budget selectError says the selection ran out of time",
   const c = prMessage(7, { events: ["x"], head: A, base: "main", mergeable: "mergeable", counts: null, failed: [], missing: [], newComments: [], moreComments: 0, misses: [line("a", { wouldSelect: [], unknown: true, selectError: "budget" })] }).content;
   assert.match(c, /would select unknown \(group selection ran out of its time budget\);/);
 });
+
+// the settled-check list is capped at 100 runs; an unchanged snapshot leaves it byte-equal (no rotation, no change)
+for (const n of [100, 101, 150]) {
+  test(`${n} settled runs, the same snapshot three times: checks stay equal from the second poll on`, () => {
+    const s = snap(Array.from({ length: n }, (_, i) => run(String(i + 1), `c${i + 1}`, "passed")));
+    const a = prDelta(baselineOf(s), s, false).state;
+    const b = prDelta(a, s, false).state;
+    const c = prDelta(b, s, false).state;
+    assert.equal(a.checks?.items.length, Math.min(n, 100));
+    assert.equal(JSON.stringify(b.checks), JSON.stringify(a.checks));
+    assert.equal(JSON.stringify(c), JSON.stringify(b));
+  });
+}
+
+test("a kept run that moves to another bucket still updates a full checks list", () => {
+  const runs = Array.from({ length: 150 }, (_, i) => run(String(i + 1), `c${i + 1}`, "passed"));
+  const a = prDelta(baselineOf(snap(runs)), snap(runs), false).state;
+  const moved = runs.map((r) => (r.id === "5" ? { ...r, bucket: "failed" as const } : r));
+  const b = prDelta(a, snap(moved), false).state;
+  assert.equal(b.checks?.items.length, 100);
+  assert.notEqual(JSON.stringify(b.checks), JSON.stringify(a.checks));
+  assert.equal(b.checks?.items.find((i) => i.runId.endsWith("5") && i.name === "c5")?.conclusion, "failure");
+});
