@@ -697,7 +697,7 @@ export const ROLE_DIFFERENCES: readonly RoleDifference[] = [
 export interface FetchRow {
   id: string;
   role: MatrixRole;
-  repo: "work" | "outside" | "walkup" | "pointer-out" | "commondir-out" | "pointer-in" | "gitfile-space" | "commondir-space" | "invalid-dotgit" | "dotdot-link";
+  repo: "work" | "outside" | "walkup" | "pointer-out" | "commondir-out" | "pointer-in" | "gitfile-space" | "commondir-space" | "invalid-dotgit" | "dotdot-link" | "h1-outer" | "h2-outer" | "h3-outer" | "h4-outer" | "h1-plain" | "h2-plain" | "h3-plain" | "h4-plain" | "ancestor-out";
   /** The words after `git -C <repo>`. */
   rest: string;
   /** `label`: runs silent with the label `default-git-fetch-own-repo`; `other`: no label of that name and no `default-git` rule at all (judged, asked or blocked today, or silent through another rule is a failure for `outside`). */
@@ -726,6 +726,15 @@ export const FETCH_ROWS: readonly FetchRow[] = [
   { id: "main-commondir-space", role: "main", repo: "commondir-space", rest: "fetch origin", expect: "other" },
   { id: "main-invalid-dotgit", role: "main", repo: "invalid-dotgit", rest: "fetch origin", expect: "other" },
   { id: "main-dotdot-link", role: "main", repo: "dotdot-link", rest: "fetch origin", expect: "other" },
+  { id: "main-h1-outer", role: "main", repo: "h1-outer", rest: "fetch origin", expect: "other" },
+  { id: "main-h2-outer", role: "main", repo: "h2-outer", rest: "fetch origin", expect: "other" },
+  { id: "main-h3-outer", role: "main", repo: "h3-outer", rest: "fetch origin", expect: "other" },
+  { id: "main-h4-outer", role: "main", repo: "h4-outer", rest: "fetch origin", expect: "other" },
+  { id: "main-h1-plain", role: "main", repo: "h1-plain", rest: "fetch origin", expect: "label" },
+  { id: "main-h2-plain", role: "main", repo: "h2-plain", rest: "fetch origin", expect: "label" },
+  { id: "main-h3-plain", role: "main", repo: "h3-plain", rest: "fetch origin", expect: "label" },
+  { id: "main-h4-plain", role: "main", repo: "h4-plain", rest: "fetch origin", expect: "label" },
+  { id: "main-ancestor-out", role: "main", repo: "ancestor-out", rest: "fetch origin", expect: "other" },
 ];
 
 /** The failures of FETCH_ROWS against `eval` (the real gate: class and matched allow rule of a line for a role and repository kind). */
@@ -789,13 +798,34 @@ export function fetchRowOracle(base: string): (row: FetchRow) => { cls: Cls; rul
   mkValidGit(path.join(dotdot, ".git"));
   fs.mkdirSync(path.join(base, "fetch", "elsewhere", "x"), { recursive: true });
   fs.symlinkSync(path.join(base, "fetch", "elsewhere", "x"), path.join(dotdot, "lnk"));
-  const repoDirs = { work: workRepo, outside: outsideRepo, walkup, "pointer-out": pointerOut, "commondir-out": commonOut, "pointer-in": pointerIn, "gitfile-space": gitfileSpace, "commondir-space": commondirSpace, "invalid-dotgit": invalidDotgit, "dotdot-link": `${dotdot}/lnk/..` };
+  // revision 2: H layouts (valid shape, git rejects the .git dir and walks up) with and without a repository above the work folder; an in-folder ancestor whose .git file points outside
+  const hDirs: Record<string, string> = {};
+  const hFolder = path.join(base, "fetch", "walkhost", "work2");
+  fs.mkdirSync(path.join(base, "fetch", "walkhost", ".git"), { recursive: true });
+  for (let i = 1; i <= 4; i++) {
+    for (const [kind, parent] of [["outer", hFolder], ["plain", shapes]] as const) {
+      const d = path.join(parent, `h${i}-${kind}`);
+      const g = path.join(d, ".git");
+      mkValidGit(g);
+      if (i === 1) fs.writeFileSync(path.join(g, "HEAD"), "");
+      if (i === 2) fs.writeFileSync(path.join(g, "HEAD"), "garbage\n");
+      if (i === 3) fs.writeFileSync(path.join(g, "commondir"), `${shapes}\n`);
+      if (i === 4) fs.chmodSync(path.join(g, "objects"), 0o600);
+      hDirs[`h${i}-${kind}`] = d;
+    }
+  }
+  const ancestor = path.join(shapes, "ancestor");
+  fs.mkdirSync(path.join(ancestor, "inner"), { recursive: true });
+  fs.writeFileSync(path.join(ancestor, ".git"), `gitdir: ${path.join(outsideRepo, ".git")}\n`);
+  mkValidGit(path.join(ancestor, "inner", ".git"));
+  fs.writeFileSync(path.join(ancestor, "inner", ".git", "HEAD"), "");
+  const repoDirs = { work: workRepo, outside: outsideRepo, walkup, "pointer-out": pointerOut, "commondir-out": commonOut, "pointer-in": pointerIn, "gitfile-space": gitfileSpace, "commondir-space": commondirSpace, "invalid-dotgit": invalidDotgit, "dotdot-link": `${dotdot}/lnk/..`, ...hDirs, "ancestor-out": path.join(ancestor, "inner") } as Record<FetchRow["repo"], string>;
   const facts = { currentBranch: () => "round/x", protectedBranches: () => ["main"], pushConfigured: () => false, hasUpstream: () => false, ownBranches: () => ["round/x"], isOwnWorktree: (d: string) => d === l.worktree };
   return (row) => {
     const main = row.role === "main";
     const roots: GateRoots = {
       worktree: l.worktree, scratch: main ? [l.scratch[0]] : l.scratch, tmp: [], scratchBase: l.scratchBase, owned: [], install: [], roundFlow: [], handoffs: [],
-      child: !main, role: main ? "foreman" : row.role, tmpAccess: false, ...(main ? { workFolders: [{ path: work, mode: "auto" as const }] } : row.role === "reviewer" ? { roundReadOnly: true } : { builder: true }),
+      child: !main, role: main ? "foreman" : row.role, tmpAccess: false, ...(main ? { workFolders: [{ path: work, mode: "auto" as const }, { path: hFolder, mode: "auto" as const }] } : row.role === "reviewer" ? { roundReadOnly: true } : { builder: true }),
     };
     const env = (c: string) => baseFloorEnv(c, main ? { scratch: [l.scratch[0]] } : { child: true, scratch: l.scratch, ...(row.role === "builder" ? { builder: true } : { readOnlyChild: true }) });
     const dir = repoDirs[row.repo].replace(/\\/g, "/");

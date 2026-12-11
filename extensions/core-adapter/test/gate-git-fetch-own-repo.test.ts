@@ -197,3 +197,60 @@ test("case F: -C <repo>/lnk/.. where lnk links outside (the OS resolves the link
   assert.ok(real);
   assert.equal(rule(sh(`git -C ${shPath(f)}/sub/.. fetch origin`)), LABEL);
 });
+
+// ledger item 9, revision 2: outer guard (no `.git` above the work folder) and inner guard (every `.git` up to the folder root points inside)
+const walkFolder = path.join(base, "walkhost", "work2");
+const walkRoots = (): GateRoots => roots({ workFolders: [{ path: work, mode: "auto" }, { path: walkFolder, mode: "auto" }] });
+const gitFiles = (g: string, f: string, body: string): void => (fs.writeFileSync(path.join(mkDir(g), f), body), undefined);
+/** The H layouts: a `.git` directory of valid shape that git itself still rejects (it then walks up). */
+const hLayouts: Array<[string, (d: string) => void]> = [
+  ["H1-empty-HEAD", (d) => { mkGit(path.join(d, ".git")); fs.writeFileSync(path.join(d, ".git", "HEAD"), ""); }],
+  ["H2-garbage-HEAD", (d) => { mkGit(path.join(d, ".git")); fs.writeFileSync(path.join(d, ".git", "HEAD"), "garbage\n"); }],
+  ["H3-commondir-bare", (d) => { mkGit(path.join(d, ".git")); fs.writeFileSync(path.join(d, ".git", "commondir"), `${mkDir(path.join(d, "..", "emptycommon"))}\n`); }],
+  ["H4-objects-noexec", (d) => { mkGit(path.join(d, ".git")); fs.chmodSync(path.join(d, ".git", "objects"), 0o000); }],
+];
+
+test("the fixture root has no .git above it (the outer guard is judged by the fixtures only)", () => {
+  for (let p = base; ; p = path.dirname(p)) {
+    assert.ok(!fs.existsSync(path.join(p, ".git")), p);
+    if (path.dirname(p) === p) break;
+  }
+});
+
+test("H1-H4: git walks up into a repository above the work folder: no label; without one the label stays", () => {
+  mkGit(path.join(base, "walkhost", ".git"));
+  for (const [n, make] of hLayouts) {
+    const out = mkDir(path.join(walkFolder, n));
+    make(out);
+    const o = sh(`git -C ${shPath(out)} fetch origin`, walkRoots());
+    assert.notEqual(rule(o), LABEL, `${n} with outer repo: ${shape(o)}`);
+    const inn = mkDir(path.join(work, `inner-${n}`));
+    make(inn);
+    assert.equal(rule(sh(`git -C ${shPath(inn)} fetch origin`)), LABEL, `${n} without outer repo`);
+  }
+  for (const [n] of hLayouts) fs.chmodSync(path.join(walkFolder, n, ".git", "objects"), 0o755);
+  for (const [n] of hLayouts) fs.chmodSync(path.join(work, `inner-${n}`, ".git", "objects"), 0o755);
+});
+
+test("an outer .git file above the work folder also gives no label", () => {
+  const host = path.join(base, "walkhost2");
+  const folder = mkDir(path.join(host, "work3"));
+  gitFiles(host, ".git", "gitdir: nowhere\n");
+  const d = mkDir(path.join(folder, "r"));
+  mkGit(path.join(d, ".git"));
+  const o = sh(`git -C ${shPath(d)} fetch origin`, roots({ workFolders: [{ path: folder, mode: "auto" }] }));
+  assert.notEqual(rule(o), LABEL, shape(o));
+});
+
+test("an ancestor inside the work folder whose .git file points outside, with an invalid inner .git, gets no label", () => {
+  const anc = mkDir(path.join(work, "anc"));
+  fs.writeFileSync(path.join(anc, ".git"), `gitdir: ${outsideGit}\n`);
+  const inner = mkDir(path.join(anc, "inner"));
+  mkGit(path.join(inner, ".git"));
+  fs.writeFileSync(path.join(inner, ".git", "HEAD"), "");
+  const o = sh(`git -C ${shPath(inner)} fetch origin`);
+  assert.notEqual(rule(o), LABEL, shape(o));
+  const sub = mkDir(path.join(anc, "plainsub"));
+  mkGit(path.join(sub, ".git"));
+  assert.notEqual(rule(sh(`git -C ${shPath(sub)} fetch origin`)), LABEL);
+});

@@ -286,30 +286,35 @@ function gitPathLine(raw: string): string | null {
 }
 
 /**
- * The repository git uses for `-C <dir>` (`dir`: the real path git chdirs into) lies in the work folder `folder`, read from the filesystem only: `<dir>/.git` is a valid git directory (HEAD file, `objects/` and `refs/`),
- * or a file holding exactly `gitdir: <path>` whose target (relative to `dir`) is a directory in the folder; a `commondir` of that git dir (read the same exact way) must lie in the folder too.
- * No `.git` in `dir` (git would walk up), an invalid `.git` directory, a link, an unreadable file or any other shape: false.
+ * The repository git uses for `-C <dir>` (`dir`: the real path git chdirs into) cannot lie outside the work folder `folder`, read from the filesystem only, failing closed:
+ * outer guard: no ancestor of the folder root (up to the filesystem root) has a `.git` entry of any kind, so git's walk-up cannot leave the folder;
+ * inner guard: `dir` has a `.git` (a git directory with HEAD, `objects/` and `refs/`, or a file holding exactly `gitdir: <path>`), and every `.git` from `dir` up to the folder root is such a directory or file whose target (real path) and any `commondir` (read the same exact way) lie in the folder.
+ * Anything unreadable or of another shape: false.
  */
 function repoInFolder(c: DefaultCtx, dir: string, folder: string): boolean {
   const inside = (p: string): boolean => rootHolds(folder, p, c.platform, c.roots.realpath, c.roots.worktree);
-  const kind = (p: string, dirOk: boolean): boolean => {
+  const isKind = (p: string, wantDir: boolean): boolean => {
     const s = fs.lstatSync(p);
-    return dirOk ? s.isDirectory() : s.isFile();
+    return wantDir ? s.isDirectory() : s.isFile();
   };
-  try {
-    if (!inside(dir)) return false;
-    const dot = path.join(dir, ".git");
+  const realIn = (p: string): boolean => {
+    const real = fs.realpathSync.native(p);
+    return fs.statSync(real).isDirectory() && inside(real);
+  };
+  /** One `.git` of a directory of the walk: its git directory and `commondir` lie in the folder. */
+  const dotGitOk = (d: string, needShape: boolean): boolean => {
+    const dot = path.join(d, ".git");
     const st = fs.lstatSync(dot);
     let gitDir = dot;
     if (st.isFile()) {
       const raw = fs.readFileSync(dot, "utf8");
       const target = raw.startsWith("gitdir: ") ? gitPathLine(raw.slice(8)) : null;
       if (target === null) return false;
-      gitDir = path.resolve(dir, target);
+      gitDir = path.resolve(d, target);
+      if (!realIn(gitDir)) return false;
     } else if (st.isDirectory()) {
-      if (!kind(path.join(dot, "HEAD"), false) || !kind(path.join(dot, "objects"), true) || !kind(path.join(dot, "refs"), true)) return false;
+      if (needShape && (!isKind(path.join(dot, "HEAD"), false) || !isKind(path.join(dot, "objects"), true) || !isKind(path.join(dot, "refs"), true))) return false;
     } else return false;
-    if (!fs.statSync(gitDir).isDirectory() || !inside(gitDir)) return false;
     let common: string | null = null;
     try {
       common = gitPathLine(fs.readFileSync(path.join(gitDir, "commondir"), "utf8"));
@@ -317,7 +322,31 @@ function repoInFolder(c: DefaultCtx, dir: string, folder: string): boolean {
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== "ENOENT") return false;
     }
-    return common === null || inside(path.resolve(gitDir, common));
+    return common === null || realIn(path.resolve(gitDir, common));
+  };
+  const has = (d: string): boolean => {
+    try {
+      fs.lstatSync(path.join(d, ".git"));
+      return true;
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === "ENOENT" || (e as NodeJS.ErrnoException).code === "ENOTDIR") return false;
+      throw e;
+    }
+  };
+  try {
+    if (!inside(dir) || !has(dir)) return false;
+    let top = dir;
+    for (let cur = dir; ; ) {
+      if (has(cur) && !dotGitOk(cur, cur === dir)) return false;
+      const up = path.dirname(cur);
+      if (up === cur || !inside(up)) break;
+      top = cur = up;
+    }
+    for (let cur = path.dirname(top); ; cur = path.dirname(cur)) {
+      if (has(cur)) return false;
+      if (path.dirname(cur) === cur) break;
+    }
+    return true;
   } catch {
     return false;
   }
