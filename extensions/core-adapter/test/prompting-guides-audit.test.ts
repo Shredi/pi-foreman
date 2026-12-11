@@ -105,3 +105,50 @@ test("config/knowledge.json has both audit sources, each pointing at an existing
     assert.ok(fs.existsSync(path.join(REPO, src.target)), `${id}: target ${src.target} does not exist`);
   }
 });
+
+// Keep sections: what is never a removal finding. Each page lists a Keep entry and carries its section.
+function sectionOf(text: string, heading: string): string {
+  const lines = text.split("\n");
+  const start = lines.findIndex((l) => l === heading);
+  assert.ok(start >= 0, `missing heading ${heading}`);
+  const next = lines.findIndex((l, i) => i > start && l.startsWith("## "));
+  return lines.slice(start, next < 0 ? undefined : next).join("\n");
+}
+
+test("both audit pages list a Keep entry in their contents and carry a ## Keep section", () => {
+  for (const rel of [PROMPT_AUDIT, HARNESS_AUDIT]) {
+    const text = fs.readFileSync(path.join(SKILL_DIR, rel), "utf8");
+    const contents = sectionOf(text, "## Contents");
+    assert.match(contents, /^- Keep/m, `${rel}: contents lacks a Keep entry`);
+    assert.ok(text.split("\n").some((l) => l.startsWith("## Keep")), `${rel}: no ## Keep section`);
+  }
+});
+
+test("harness-audit Keep names checks against written criteria and hidden-criterion graders", () => {
+  const text = fs.readFileSync(path.join(SKILL_DIR, HARNESS_AUDIT), "utf8");
+  const keep = sectionOf(text, "## Keep");
+  assert.match(keep, /written criteria/i, "Keep lacks checks against written criteria");
+  assert.match(keep, /hidden-criterion/i, "Keep lacks hidden-criterion graders");
+  assert.match(keep, /criteria or policy|named policy/i, "Keep lacks the named-policy rule for reviewers");
+  assert.match(keep, /flag/i, "Keep does not give a reviewer with no named policy the flag action");
+  assert.match(keep, /request/i, "Keep does not say the request-assembly group runs in the harness audit");
+});
+
+test("prompt-audit Keep names format-pinning examples, and Group 3 excludes them", () => {
+  const text = fs.readFileSync(path.join(SKILL_DIR, PROMPT_AUDIT), "utf8");
+  const keep = sectionOf(text, "## Keep");
+  assert.match(keep, /format-pinning/i, "Keep lacks format-pinning examples");
+  assert.match(keep, /length alone/i, "Keep lacks the length-alone rule");
+  const group3 = text.split("\n").find((l) => l.includes("examples that no longer match the output")) as string;
+  assert.ok(group3, "Group 3 line missing");
+  assert.match(group3, /format-pinning/i, "Group 3 does not exclude format-pinning examples");
+});
+
+test("each SKILL.md names the other skill: repo-audit body points at prompting-guides audit mode, prompting-guides section 5 points at repo-audit", () => {
+  const repoAudit = fs.readFileSync(path.join(REPO, "skills", "repo-audit", "SKILL.md"), "utf8");
+  assert.ok(repoAudit.includes("prompting-guides"), "repo-audit body does not name prompting-guides");
+  assert.ok(repoAudit.includes("audit mode"), "repo-audit body does not name the audit mode");
+  const guides = fs.readFileSync(path.join(SKILL_DIR, "SKILL.md"), "utf8");
+  const section = sectionOf(guides, "## 5. Audit mode");
+  assert.ok(section.includes("repo-audit"), "prompting-guides section 5 does not name repo-audit");
+});

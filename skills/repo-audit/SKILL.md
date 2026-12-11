@@ -11,6 +11,8 @@ Find the decisions a repository still makes by hand, in review or in prose, that
 
 The audit changes nothing in the repository. It reads the tree, the history and any stores, and returns one list.
 
+For outdated prompt text or harness rules checked against the current model, use the audit mode of the `prompting-guides` skill (`skills/prompting-guides/SKILL.md`, section 5); this skill does not judge wording.
+
 ## Rules of the run
 
 - Use read-only commands only: file reads, `git log`, `git grep`, `git show`, `ls`, read modes of the host CLI, and test or lint commands that write no files. Check `git status --short` before and after; the audit leaves it as it found it.

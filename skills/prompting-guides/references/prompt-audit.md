@@ -12,6 +12,7 @@ Own-words method for finding outdated prompt text. The steps follow the source's
 - Step 2: provenance
 - Step 3: classify each line
 - Step 4: check groups
+- Keep: never a removal finding
 - Step 5: report
 - Step 6: proposed diff
 - Step 7: verification
@@ -52,12 +53,28 @@ Scan each file against these groups. A match is a candidate, not yet a finding.
 
 1. Pressure and emphasis: capital letters or stacked "must" and "never" written for an older model; "be thorough"; "if in doubt, use the tool"; hedged wording on a real requirement; calls to be extra careful.
 2. Scaffolds a runtime setting now covers: "think step by step" or reasoning tags on a model that reasons by default; requests to write out reasoning; word or length ceilings the model already keeps; reasoning depth steered in prose where an effort setting exists.
-3. Over-specification: numbered step lists for judgement tasks; long prohibition lists where one stated reason would do; examples that no longer match the output; a rule repeated in several places.
+3. Over-specification: numbered step lists for judgement tasks; long prohibition lists where one stated reason would do; examples that no longer match the output (format-pinning examples stay; see Keep); a rule repeated in several places.
 4. Fossils: workarounds named for a model version; discouraging tool use; standing orders to delegate; verification rituals that repeat a check already run; lines the transcripts show are not followed; "do not narrate" style update suppressors; time limits that nothing enforces.
 5. Output choreography: fixed update cadences; numeric output ceilings; formatting rules for a reply that a program parses anyway.
 6. Brittle skill and config text: volatile specifics (paths, flags, version numbers) a tool could read instead; two files that contradict each other; incident IDs or PR numbers used as history; approval rules that cover a whole class of action instead of the specific action; trigger lists so long they hide the purpose.
 7. Tool descriptions: under-described tools (add the missing contract); worked protocols or scolding inside the description (move to the body); near-duplicate tools that make the choice hard. Judge a description by precision, not by length.
 8. Request assembly: code that sends settings the target does not accept; history edited between calls; user text placed in a tool result; volatile values such as timestamps placed before the stable prefix.
+
+## Keep
+
+A line in any group above is never a removal finding for these reasons:
+
+- Context facts: a fact about the project, the task or the run that the model cannot see is never cruft.
+- Length alone is not a finding; a long line that carries a reason stays.
+- Exact scripts for fragile operations stay word for word.
+- Tool contract detail (parameters, formats, limits a caller must know) stays.
+- Prohibitions against failures still seen in current transcripts stay.
+- Skill trigger text may carry calibrated urgency.
+- Format-pinning examples: an example that fixes the output shape stays, even when its content is dated.
+- Working redundancy: a rule repeated where a second check depends on it stays.
+- A one-line role stays.
+- A deliberate recap at the end of a long prompt stays.
+- Safety checks stay.
 
 ## Step 5: report
 

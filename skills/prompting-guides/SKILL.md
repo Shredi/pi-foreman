@@ -69,4 +69,5 @@ Use this when the job is to find outdated text or outdated harness rules in exis
 - Harness audit, `references/harness-audit.md`: the code around the model (loop and turn limits, gates and hooks, tool results, context management, sub-agent and reviewer rules, request settings). Pick it when the question is about mechanics or about rules enforced in code.
 - Read the step 2 reference for the target model first, then the audit page. Both audits are one pass over the surface the reference names.
 - The output is a findings report (location, quoted evidence, confidence, action) and a proposed diff for the high and medium findings. Edit no file unless the requester asked for edits.
+- For findings that keep coming back in reviews, and for which layer (design, static check, test or prose) should fix them, use the `repo-audit` skill (`skills/repo-audit/SKILL.md`).
 - Close the report with this sentence: "This audit ran nothing and measured nothing, so each change must be tested before you rely on it."
