@@ -65,6 +65,8 @@ export type GroupExec = (program: string, args: string[], timeoutMs: number) => 
 export interface EndGroupDeps {
   /** Runs pgrep and ps (tests inject a runner); `failed`: the binary is missing or the call timed out. */
   exec?: GroupExec;
+  /** `process.kill` (tests inject one that fails with EPERM). */
+  kill?: (pid: number, signal: NodeJS.Signals | number) => unknown;
 }
 
 const GROUP_LIST_TIMEOUT_MS = 2000;
@@ -96,7 +98,7 @@ const groupGone = (pid: number): boolean => {
 };
 
 /**
- * End a script's process group and say what was in it. POSIX: SIGSTOP freezes the group (ESRCH: empty, nothing to report), pgrep -g lists it,
+ * End a script's process group and say what was in it. POSIX: SIGSTOP freezes the group (ESRCH: empty, nothing to report; EPERM with an empty `pgrep -g`: a group of unreaped zombies, empty too), pgrep -g lists it,
  * ps names the members (no environment read), SIGKILL ends it always (also when the listing failed), then up to 1 s of probes.
  * win32: the tree kill as before, nothing reported. Never throws.
  */
@@ -107,17 +109,28 @@ export async function endGroup(pid: number | undefined, platform: string = proce
     return undefined;
   }
   const exec = deps.exec ?? defaultGroupExec;
+  const kill = deps.kill ?? ((p: number, sig: NodeJS.Signals | number) => process.kill(p, sig));
   let stopped = false;
   let unknown = false;
   let members: number[] = [];
   let commands = new Map<number, string>();
   try {
     try {
-      process.kill(-pid, "SIGSTOP");
+      kill(-pid, "SIGSTOP");
       stopped = true;
     } catch (err) {
-      if ((err as { code?: string }).code === "ESRCH") return undefined;
+      const code = (err as { code?: string }).code;
+      if (code === "ESRCH") return undefined;
       unknown = true; // cannot freeze or list: still kill below
+      if (code === "EPERM") {
+        // macOS answers EPERM for a group whose only members are unreaped zombies: an empty listing means the group is empty
+        try {
+          const listed = await exec("pgrep", ["-g", String(pid)], GROUP_LIST_TIMEOUT_MS);
+          if (!listed.failed && listed.code === 1 && listed.stdout.trim() === "") return undefined;
+        } catch {
+          // unknown stays
+        }
+      }
     }
     if (stopped) {
       try {
@@ -139,7 +152,7 @@ export async function endGroup(pid: number | undefined, platform: string = proce
     }
   } finally {
     try {
-      process.kill(-pid, "SIGKILL");
+      kill(-pid, "SIGKILL");
     } catch {
       // already gone
     }
