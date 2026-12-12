@@ -132,3 +132,10 @@ test("the report gives the share of commits or replayed runs that select every g
 test("check 4 greps path literals per top-level folder before it reads imports", () => {
   assert.match(readReference(), /^\| 4 \|.*top-level folder.*imports/m);
 });
+
+test("check 4 names the import-path and folder-scan patterns, sys.path and rglob", () => {
+  const row = readReference().split("\n").find((l) => l.startsWith("| 4 |")) ?? "";
+  assert.ok(row, "check 4 row missing");
+  assert.match(row, /sys\.path/);
+  assert.match(row, /rglob/);
+});
