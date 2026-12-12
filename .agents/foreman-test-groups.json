@@ -100,6 +100,8 @@
         "config",
         "agents",
         "docs/install.md",
+        "skills",
+        ".pi",
         "bench",
         "integrations",
         "extensions/core-adapter/test/session-env.json",
@@ -114,6 +116,7 @@
       "command": "node scripts/replay_run.mjs",
       "inputs": [
         "tests/replay",
+        "tests/fixtures",
         "extensions",
         "agents",
         "instructions",

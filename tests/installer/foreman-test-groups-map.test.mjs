@@ -73,3 +73,17 @@ test("python and parity-cover cover the whole-tree scans of extensions/ and test
     assert.ok(w.includes("parity-cover"), `${p} selects parity-cover`);
   }
 });
+
+test("replay claims tests/fixtures (its pr tests put it on sys.path for fake_pr_host.py)", () => {
+  const map = G.readMapFile(ROOT).map;
+  const w = G.selectGroups(map, ["tests/fixtures/fake_pr_host.py"]).wouldSelect;
+  assert.ok(w.includes("replay"), "tests/fixtures/fake_pr_host.py selects replay");
+});
+
+test("installer claims skills and .pi (setup.mjs runs foreman_config.py over ROOT/skills and reads ROOT/.pi/settings.json)", () => {
+  const map = G.readMapFile(ROOT).map;
+  for (const p of ["skills/creating-verify-skills/SKILL.md", ".pi/settings.json"]) {
+    const r = G.selectGroups(map, [p]);
+    assert.ok(r.wouldSelect.includes("installer"), `${p} selects installer`);
+  }
+});
