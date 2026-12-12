@@ -192,9 +192,17 @@ function fullPrefix(s: string): { prefix: string; body: string } | null {
   return { prefix: "", body: s };
 }
 
+/** GetFullPathNameW on an inner (not last) component: one trailing period goes unless the rest of the component ends in a period too (`a.` is `a`, `a .` is `a `, `a..` stays; `.` and `..` keep their meaning). */
+function ntInnerTrim(c: string): string {
+  return c.length > 1 && c.endsWith(".") && !c.endsWith("..") ? c.slice(0, -1) : c;
+}
+
 /** A `\\?\` / `\\.\` device path (already normalised) as GetFullPathNameW leaves it: its last component (the one after the last separator, wherever the splitroot ends) loses trailing spaces and dots (a component of nothing else goes whole, its separator stays). */
 function ntDeviceFullPath(s: string): string {
   const at = s.lastIndexOf("\\") + 1;
+  const [d, r] = ntSplitroot(s);
+  const pre = (d + r).length;
+  if (at > pre) s = s.slice(0, pre) + s.slice(pre, at).split("\\").map(ntInnerTrim).join("\\") + s.slice(at);
   const last = s.slice(at).replace(/[ .]+$/, "");
   return last === "" && at < s.length ? s.slice(0, at) : s.slice(0, at) + last;
 }
@@ -212,6 +220,7 @@ function ntFullPath(s: string): string {
     if (c === "..") comps.pop();
     else comps.push(c);
   }
+  for (let i = 0; i < comps.length - 1; i++) comps[i] = ntInnerTrim(comps[i]!);
   let keepSep = false;
   if (comps.length > 0) {
     const last = comps[comps.length - 1]!.replace(/[ .]+$/, "");

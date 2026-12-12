@@ -1,0 +1,15 @@
+{"in": "C:\\a.\\b", "abspath": "C:\\a\\b", "normpath": "C:\\a.\\b", "realpath": "C:\\a.\\b", "real_of_abs": "C:\\a\\b"}
+{"in": "C:\\a..\\b", "abspath": "C:\\a..\\b", "normpath": "C:\\a..\\b", "realpath": "C:\\a..\\b", "real_of_abs": "C:\\a..\\b"}
+{"in": "C:\\a. \\b", "abspath": "C:\\a. \\b", "normpath": "C:\\a. \\b", "realpath": "C:\\a. \\b", "real_of_abs": "C:\\a. \\b"}
+{"in": "C:\\a .\\b", "abspath": "C:\\a \\b", "normpath": "C:\\a .\\b", "realpath": "C:\\a .\\b", "real_of_abs": "C:\\a \\b"}
+{"in": "C:\\ws\\.git.\\config", "abspath": "C:\\ws\\.git\\config", "normpath": "C:\\ws\\.git.\\config", "realpath": "C:\\ws\\.git.\\config", "real_of_abs": "C:\\ws\\.git\\config"}
+{"in": "C:\\a.\\b.", "abspath": "C:\\a\\b", "normpath": "C:\\a.\\b.", "realpath": "C:\\a.\\b.", "real_of_abs": "C:\\a\\b"}
+{"in": "C:\\.\\b", "abspath": "C:\\b", "normpath": "C:\\b", "realpath": "C:\\b", "real_of_abs": "C:\\b"}
+{"in": "C:\\..\\b", "abspath": "C:\\b", "normpath": "C:\\b", "realpath": "C:\\b", "real_of_abs": "C:\\b"}
+{"in": "C:\\a...\\b", "abspath": "C:\\a...\\b", "normpath": "C:\\a...\\b", "realpath": "C:\\a...\\b", "real_of_abs": "C:\\a...\\b"}
+{"in": "\\\\srv\\share\\a.\\b", "abspath": "\\\\srv\\share\\a\\b", "normpath": "\\\\srv\\share\\a.\\b", "realpath": "\\\\srv\\share\\a.\\b", "real_of_abs": "\\\\srv\\share\\a\\b"}
+{"in": "\\\\?\\C:\\a.\\b", "abspath": "\\\\?\\C:\\a\\b", "normpath": "\\\\?\\C:\\a.\\b", "realpath": "\\\\?\\C:\\a.\\b", "real_of_abs": "\\\\?\\C:\\a\\b"}
+{"in": "C:\\a.b.\\c", "abspath": "C:\\a.b\\c", "normpath": "C:\\a.b.\\c", "realpath": "C:\\a.b.\\c", "real_of_abs": "C:\\a.b\\c"}
+{"in": "C:\\a \\b", "abspath": "C:\\a \\b", "normpath": "C:\\a \\b", "realpath": "C:\\a \\b", "real_of_abs": "C:\\a \\b"}
+{"in": "C:\\Windows.\\System32", "abspath": "C:\\Windows\\System32", "normpath": "C:\\Windows.\\System32", "realpath": "C:\\Windows\\System32", "real_of_abs": "C:\\Windows\\System32"}
+{"in": "C:\\Windows.\\System32.", "abspath": "C:\\Windows\\System32", "normpath": "C:\\Windows.\\System32.", "realpath": "C:\\Windows\\System32", "real_of_abs": "C:\\Windows\\System32"}

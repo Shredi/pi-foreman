@@ -102,7 +102,7 @@ test("ntAbspath on a win32 host models GetFullPathNameW: the log's fuzz kinds (e
   assert.equal(abs("\\\\srv\\share\\"), "\\\\srv\\share\\");
   assert.equal(abs("\\\\?\\c:\\a. "), "\\\\?\\c:\\a"); // a device path loses the trailing spaces and dots of its last component (real Windows host)
   assert.equal(abs("a\\bD:\\Users\\xtrail "), "C:\\work\\a\\bD:\\Users\\xtrail");
-  assert.equal(abs("x.\\y. . "), "C:\\work\\x.\\y");
+  assert.equal(abs("x.\\y. . "), "C:\\work\\x\\y"); // the inner `x.` loses its one trailing period (real Windows host, test/ntpath-probe4-rows.jsonl)
   assert.equal(abs("c:\\a\\..."), "c:\\a\\");
   assert.equal(abs("c:\\A\\b"), "c:\\A\\b"); // the drive letter's case is kept for an absolute path
   assert.equal(abs("\\x"), "C:\\x");
