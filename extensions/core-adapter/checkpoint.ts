@@ -115,20 +115,21 @@ function appendixOffset(text: string): number {
 }
 
 /**
- * The plan body: the bytes before the first appendix line. With an appendix, trailing whitespace of the
- * body is normalised to one newline, so appending `\n## Ruling ...` to a file that ended in a newline keeps
- * the body (and so the version) unchanged. With no appendix the body is the whole file.
+ * The plan body: the bytes before the first appendix line (the whole file without one), with trailing blank space (`[ \t\r\n]`, not `\s`: on latin1 that
+ * would eat a trailing 0xA0 byte of a UTF-8 character) normalised to one newline; an empty body stays empty. So appending `\n## Ruling ...` to a file,
+ * whatever it ended in (blank lines, spaces, no newline), keeps the body and so the version.
  */
 export function planBody(bytes: Buffer): Buffer {
   const at = appendixOffset(bytes.toString("latin1"));
-  if (at < 0) return bytes;
-  return Buffer.from(bytes.subarray(0, at).toString("latin1").replace(/\s+$/, "") + "\n", "latin1");
+  const body = at < 0 ? bytes : bytes.subarray(0, at);
+  if (body.length === 0) return body;
+  return Buffer.from(body.toString("latin1").replace(/[ \t\r\n]+$/, "") + "\n", "latin1");
 }
 
 /**
  * Version hash of a plan: sha256 of the body (planBody). Rulings, decision logs and addenda appended below
  * an appendix heading are outside review and approval; a body edit is a new version. Equals sha256(bytes)
- * when the file has no appendix.
+ * when the file has no appendix and ends in exactly one newline.
  */
 export function planVersionHash(bytes: Buffer): string {
   return sha256(planBody(bytes));

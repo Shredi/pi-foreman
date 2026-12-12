@@ -294,3 +294,36 @@ test("a record of an older state file with `ask: true` is dropped: it ends no ep
   assert.equal(r.sent.length, 1);
   assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(file, "utf8")).sent).length, 1, "only the owner episode is stored");
 });
+
+test("remote child: the notice goes out on the first pass that sees it blocked, once per wait; a local child still waits the delay; 0 stays off", (t) => {
+  const since = new Date(T0).toISOString();
+  const blocked = { machine: "box", handoff: undefined, remoteLive: { state: "blocked", seenAt: since, address: "box/t1" } };
+  const r = rig({ contact: () => T0 });
+  t.after(r.cleanup);
+  r.reg(blocked);
+  r.advance(1000);
+  const cb = r.mk();
+  cb.tick();
+  assert.equal(r.sent.length, 1, "a remote child is reported at once");
+  assert.match(r.sent[0].text, /^Child session job has waited on the user since 2026-11-13 08:00 UTC \(dialog\)/);
+  assert.equal(r.sent[0].wake, false);
+  r.advance(MIN);
+  cb.tick();
+  assert.equal(r.sent.length, 1, "once per wait");
+
+  const l = rig();
+  t.after(l.cleanup);
+  l.reg();
+  l.owner("approval");
+  l.advance(MIN);
+  l.owner("approval");
+  l.mk().tick();
+  assert.equal(l.sent.length, 0, "a local child still waits the delay");
+
+  const off = rig({ contact: () => T0, seconds: () => 0 });
+  t.after(off.cleanup);
+  off.reg(blocked);
+  off.advance(1000);
+  off.mk().tick();
+  assert.equal(off.sent.length, 0, "0 turns the notice off");
+});

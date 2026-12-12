@@ -4222,7 +4222,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   function launchPlanKey(s: Session, ctx: ExtensionContext, input: Record<string, unknown>, occasions: Map<Record<string, unknown>, Occasion>): string | null {
     for (const [e, occ] of occasions) {
       if (occ !== "plan-review" || typeof e.agent !== "string" || !REVIEW_ROLES.includes(e.agent)) continue;
-      const rp = readPlansOnce(planPathsOf(planReviewFiles(strOf(e.task), null), editModeOfSession(s).scratchDir), planOptsAt(s, ctx, hsDirOf(ctx, input, e)))[0];
+      const rp = readPlansFound(s, ctx.cwd, planPathsOf(planReviewFiles(strOf(e.task), null), editModeOfSession(s).scratchDir), hsDirOf(ctx, input, e))[0];
       if (rp) return rp.plan.path;
     }
     return s.plan?.path ?? null;
@@ -4281,6 +4281,27 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     return out;
   }
 
+  /**
+   * The readable plans among `paths`, each looked up in the session's own folder first and in the launch folder second (a launch in a linked worktree has no copy of the
+   * git-ignored plan, and the checkpoint reads it in the session folder). `dir` is the folder the plan was found in; one plan per resolved path.
+   */
+  function readPlansFound(s: Session, sessionDir: string, paths: readonly string[], launchDir: string): { plan: PlanFile; raw: string; dir: string }[] {
+    const seen = new Set<string>();
+    const out: { plan: PlanFile; raw: string; dir: string }[] = [];
+    for (const p of paths) {
+      for (const dir of new Set([sessionDir, launchDir])) {
+        const rp = readPlan(p, { cwd: dir, home: os.homedir(), platform, scratchDir: editModeOfSession(s).scratchDir });
+        if (!("plan" in rp)) continue;
+        if (!seen.has(rp.plan.path)) {
+          seen.add(rp.plan.path);
+          out.push({ plan: rp.plan, raw: p, dir });
+        }
+        break;
+      }
+    }
+    return out;
+  }
+
   /** Whether a tool call of the assistant message that holds the launch (LaunchBatch.toolCalls) may write the plan `plan-<topic>`: a `write`/`edit` naming it, or a `bash`/`codemode` call whose arguments name it. */
   function sameBatchPlanWrite(s: Session, ctx: ExtensionContext, topic: string): boolean {
     const stem = `plan-${topic}.`;
@@ -4331,7 +4352,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         delete process.env.PI_FOREMAN_PLAN_PHASE; // child shells must not see the ended phase
         s.trace?.emit({ event: "plan_phase", decision: "off", cause: "plan_review" });
       } else if (s.planPhase && s.planPhaseOrigin === "parent") {
-        const cause = s.ceremony.tier === "heavy" ? "heavy" : s.planReviews.lineage(p)?.latest.verdict !== "pass" ? "not_pass" : !current.has(p) ? "no_reviewed_text" : s.planReviews.reviewedText(p) === null ? "no_reviewed_text" : "untriaged";
+        const cause = s.ceremony.tier === "heavy" ? "heavy" : s.planReviews.lineage(p)?.latest.verdict !== "pass" ? "not_pass" : !current.has(p) ? "changed_since_review" : s.planReviews.reviewedText(p) === null ? "no_reviewed_text" : "untriaged";
         s.trace?.emit({ event: "plan_phase", decision: "kept", cause });
       }
     }
@@ -4808,6 +4829,16 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   /** The refusal text of a judge answer that is no clear and no owner: why, the judge's reason and the way out. */
   function judgeRefusalText(cause: string, judgeReason: string): string {
     const why = cause === "model" ? "the permission judge refused it" : cause === "timeout" ? "the permission judge did not answer in time" : cause === "invalid_verdict" ? "the permission judge's answer could not be read" : cause === "no_model" ? "no permission judge model is configured" : "the permission judge failed";
+    if (cause === "no_model") {
+      const way = "Nobody is asked. No call on the judge-first list can run until the session has a working review model";
+      const report = "Report it to the foreman or the user.";
+      // callModel's not-found detail names the configured model; the other no_model detail means no review model is set at all
+      const missing = /^classifier model \S+ not found$/.exec(judgeReason);
+      if (missing) return `pi-foreman: refused: no permission judge model: the configured model ${judgeReason.slice("classifier model ".length, -" not found".length)} was not found in the model registry. ${way}: fix the model id in providers.<p>.roles.review.model in foreman.json and restart the session (the config is read at session start), or switch back to a provider that has a working one. ${report}`;
+      // noModelDetail (classifier.ts) names the provider: "... for provider <name>: it has no review model ..."
+      const prov = /for provider (\S+?): /.exec(judgeReason)?.[1];
+      return `pi-foreman: refused: no permission judge model: no review role model is set for ${prov ? `provider ${prov}` : "the current provider"}, so there is no permission judge. ${way}: set providers.<p>.roles.review.model in foreman.json and restart the session (the config is read at session start), or switch back to a provider that has one. ${report}`;
+    }
     return `pi-foreman: refused: ${why}${judgeReason ? `: ${judgeReason}` : "."} Nobody is asked. Rewrite the call (split it, use a tool, use paths the gate can read) or report it to the foreman.`;
   }
   /**
@@ -5250,7 +5281,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           for (const e of claim.entries) {
             if (e.agent !== "explorer") return refuse("claim_check_role", CLAIM_CHECK_ROLE_TEXT);
             if (e.model !== undefined && !filler(e.model)) return refuse("claim_check_model", CLAIM_CHECK_MODEL_TEXT);
-            const plans = readPlansOnce(planPathsOf(planReviewFiles(strOf(e.task), null), editModeOfSession(s).scratchDir), planOptsAt(s, ctx, hsDirOf(ctx, input, e)));
+            const plans = readPlansFound(s, ctx.cwd, planPathsOf(planReviewFiles(strOf(e.task), null), editModeOfSession(s).scratchDir), hsDirOf(ctx, input, e));
             if (plans.length === 0) return refuse("claim_check_no_plan", CLAIM_CHECK_NO_PLAN_TEXT);
             claimLaunch.push({ entry: e, plans: plans.map((rp) => ({ path: rp.plan.path, hash: rp.plan.hash, raw: rp.raw })) });
           }
@@ -5459,7 +5490,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
             if (r.prepend && r.occasion !== "item" && typeof e.task === "string") e.task = withOccasionMarker(e.task, r.occasion);
           }
           // a claim check: the check instructions head the explorer's task (the occasion path above prepends for reviewers only)
-          for (const c of claimLaunch) if (typeof c.entry.task === "string") c.entry.task = `${c.plans.map((p) => claimCheckInstructions(p.raw)).join("\n")}\n\n${c.entry.task}`;
+          for (const c of claimLaunch) if (typeof c.entry.task === "string") c.entry.task = `${c.plans.map((p) => claimCheckInstructions(p.path)).join("\n")}\n\n${c.entry.task}`;
         } else if (s.isChild && actionOf(input) === null) {
           for (const e of launchEntries(input)) {
             const kind = takenOccasions.get(e);
@@ -5577,7 +5608,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           const stale: string[] = [];
           for (const [e, occ] of occasions) {
             if (occ !== "plan-review" || typeof e.agent !== "string" || !REVIEW_ROLES.includes(e.agent)) continue;
-            for (const rp of readPlansOnce(planPathsOf(planReviewFiles(strOf(e.task), null), editModeOfSession(s).scratchDir), planOptsAt(s, ctx, hsDirOf(ctx, input, e)))) {
+            for (const rp of readPlansFound(s, ctx.cwd, planPathsOf(planReviewFiles(strOf(e.task), null), editModeOfSession(s).scratchDir), hsDirOf(ctx, input, e))) {
               const issues = planFormIssues(rp.plan.markdown, { requiredHeadings: PLAN_REQUIRED_HEADINGS });
               if (issues.length > 0) faults.push(`${rp.raw}: ${issues.join("; ")}`);
               const why = copyStale(rp.plan);
@@ -5598,7 +5629,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           const missing: string[] = [];
           for (const [e, occ] of occasions) {
             if (occ !== "plan-review" || typeof e.agent !== "string" || !REVIEW_ROLES.includes(e.agent)) continue;
-            for (const rp of readPlansOnce(planPathsOf(planReviewFiles(strOf(e.task), null), editModeOfSession(s).scratchDir), planOptsAt(s, ctx, hsDirOf(ctx, input, e)))) {
+            for (const rp of readPlansFound(s, ctx.cwd, planPathsOf(planReviewFiles(strOf(e.task), null), editModeOfSession(s).scratchDir), hsDirOf(ctx, input, e))) {
               if (!s.claimChecks.isChecked(rp.plan.path, rp.plan.hash) && !missing.includes(rp.plan.path)) missing.push(rp.plan.path);
             }
           }
@@ -5926,21 +5957,26 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           if (rl && first && occ === "plan-review") {
             // each plan-review entry's plan is read in that entry's folder at the run end
             const ledgerOf = boundLedger(s.markerDir, s.id);
-            rl.planReads = launchEntries(input).filter((e) => typeof e.agent === "string" && REVIEW_ROLES.includes(e.agent) && occasions.get(e) === "plan-review").map((e) => ({ cwd: hsDirOf(ctx, input, e), files: planReviewFiles(strOf(e.task), ledgerOf) }));
+            rl.planReads = launchEntries(input).filter((e) => typeof e.agent === "string" && REVIEW_ROLES.includes(e.agent) && occasions.get(e) === "plan-review").map((e) => {
+              // the verdict reads each plan in the folder the launch found it in (the session folder first, the launch folder second)
+              const files = planReviewFiles(strOf(e.task), ledgerOf);
+              const launchDir = hsDirOf(ctx, input, e);
+              return { cwd: readPlansFound(s, ctx.cwd, planPathsOf(files, editModeOfSession(s).scratchDir), launchDir)[0]?.dir ?? launchDir, files };
+            });
           }
           if (rl) capSet(s.reviewRuns.byCall, event.toolCallId, rl);
         }
         const planLedger = boundLedger(s.markerDir, s.id);
         const factCount = await reviewFacts.augment(input, ctx.cwd, (task, step) => {
           if ((occasions.get(step) ?? occasionOf(task)) !== "plan-review") return null;
-          // the plan is read in the folder of the launch entry (a linked worktree has its own plan), as the reviewer there reads it
+          // the plan is read in the session folder first, in the folder of the launch entry second (a linked worktree can have its own plan)
           const launchDir = hsDirOf(ctx, input, step);
           const factOpts = planOptsAt(s, ctx, launchDir);
           const lg = (() => { try { return planLedger ? fs.readFileSync(planLedger, "utf8") : null; } catch { return null; } })();
           const planPaths = planPathsOf(planReviewFiles(task, null), editModeOfSession(s).scratchDir);
           const rereview: string[] = [];
           const hiddenFacts: string[] = [];
-          const readable = readPlansOnce(planPaths, factOpts);
+          const readable = readPlansFound(s, ctx.cwd, planPaths, launchDir);
           for (const rp of readable) {
             // The key is the real path and the text is what the reviewer reads now (the markdown copy of a page); the last reviewed text is in memory only.
             const p = rp.raw;
@@ -5962,9 +5998,11 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           }
           // one entry per plan (a page and its copy named together are one); a plan that cannot be read stays listed
           const raws = new Set(readable.map((rp) => rp.raw));
-          const once = planPaths.filter((p) => raws.has(p) || !("plan" in readPlan(p, factOpts)));
-          const copyOf = new Map(readable.filter((rp) => rp.plan.kind === "html").map((rp) => [rp.raw, rp.plan.copyPath ?? rp.plan.path]));
-          return [planFactsBlock(once.map((p) => copyOf.get(p) ?? p), planLedger, lg), ...hiddenFacts, ...ownerFactsLines(once, launchDir, factOpts), ...rereview].join("\n");
+          const once = planPaths.filter((p) => raws.has(p) || (!("plan" in readPlan(p, factOpts)) && !("plan" in readPlan(p, planOptsAt(s, ctx, ctx.cwd)))));
+          // the reviewer is told the absolute real path of the file the harness found (the markdown copy of a page), not the path as the task wrote it
+          const foundOf = new Map(readable.map((rp) => [rp.raw, rp]));
+          const shown = (p: string): string => { const rp = foundOf.get(p); return rp ? (rp.plan.kind === "html" ? rp.plan.copyPath ?? rp.plan.path : rp.plan.path) : p; };
+          return [planFactsBlock(once.map(shown), planLedger, lg), ...hiddenFacts, ...once.flatMap((p) => { const dir = foundOf.get(p)?.dir ?? launchDir; return ownerFactsLines([p], dir, planOptsAt(s, ctx, dir)); }), ...rereview].join("\n");
         });
         if (factCount > 0) s.trace?.emit({ event: "review_facts", count: factCount });
         // PR gate (B-M4): HEAD at a reviewer's launch; the verdict keeps a head only if it is unchanged at run end.
@@ -6751,7 +6789,11 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       const roles = launchRoles(s, input);
       if (roles.includes("builder")) {
         s.trace?.emit({ event: "launch_refused", reason: "plan_phase", tier, ...launchDeny(input) });
-        return launchRefusalText("plan_phase", s.plan, planOpts(s, ctx).scratchDir, parentPhaseByReview(s));
+        const o = planOpts(s, ctx);
+        const byReview = parentPhaseByReview(s);
+        // a PASS on an older version of the plan: say that the body changed (an appended ruling does not count, it leaves the version as it was)
+        const stale = byReview && s.planReviews.all().some((l) => { const r = l.latest.verdict === "pass" ? readPlan(l.path, o) : null; return !!r && "plan" in r && r.plan.hash !== l.latest.hash; }) ? " The plan body changed since its last plan review passed, so a new plan review is needed (an appended ruling does not count)." : "";
+        return launchRefusalText("plan_phase", s.plan, o.scratchDir, byReview) + stale;
       }
     }
     if (tier !== "heavy" || !launchRoles(s, input).includes("builder")) return undefined;
@@ -8913,6 +8955,24 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           return note ? { ...r, content: [{ type: "text" as const, text: `${r.content[0].text}${note}` }] } : r;
         };
 
+        /** The skipped allow sentences (`Resolved.allowNotes`) before a real run or an undo; the run's result lists them when the list changed during the run. */
+        let skippedBefore: string[] | undefined;
+        const skippedList = (): string[] => {
+          try {
+            return gateRuntimeOf(s).store.resolve().allowNotes;
+          } catch {
+            return [];
+          }
+        };
+        const skippedSnapshot = (): void => {
+          skippedBefore = skippedList();
+        };
+        const skippedText = (): string => {
+          if (!skippedBefore) return "";
+          const now = skippedList();
+          return now.length && now.join("\n") !== skippedBefore.join("\n") ? `\nAllow sentences the gate skipped (the list changed during this run):\n${now.map((n) => `- ${cleanText(n).slice(0, 300)}`).join("\n")}` : "";
+        };
+
         /** What a finished dry or real run records and reports: state, trace, the text for the model. */
         const finishRun = (kind: ScriptRunAction, plan: { hash: string }, r: ScriptRunResult) => {
           const exit = r.error ? null : r.exitCode;
@@ -8933,7 +8993,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
                   ? `The real run failed and the approval is used up (${SCRIPT_MAX_ATTEMPTS} attempts); another run needs a new propose.`
                   : `The real run failed; ${Math.max(0, SCRIPT_MAX_ATTEMPTS - (p?.attempts ?? 0))} attempt(s) left.`;
           const left = leftoversText(r.leftovers);
-          return out(kind, `${head}\n${r.tail ? `Last lines:\n${r.tail}\n` : "(no output)\n"}${left ? `${left}\n` : ""}${next}`, { status, exit, logPath: r.logPath, hash: plan.hash, ...(r.stopped ? { stopped: true } : {}), ...(r.leftovers ? { leftovers: r.leftovers } : {}) }, exit !== 0);
+          return out(kind, `${head}\n${r.tail ? `Last lines:\n${r.tail}\n` : "(no output)\n"}${left ? `${left}\n` : ""}${next}${kind === "run" ? skippedText() : ""}`, { status, exit, logPath: r.logPath, hash: plan.hash, ...(r.stopped ? { stopped: true } : {}), ...(r.leftovers ? { leftovers: r.leftovers } : {}) }, exit !== 0);
         };
 
         type RunResult = ReturnType<typeof out>;
@@ -8974,6 +9034,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
             s.trace?.emit({ event: "script_fix", from: plan.fix.from, to: plan.fix.to, added: plan.fix.added, removed: plan.fix.removed });
           }
           if ("error" in plan) return refusal(plan);
+          if (kind === "run") skippedSnapshot();
           const r = await runScriptDetachable({ bytes: plan.bytes, kind, cwd: workspaceOf(cwd).root, logPath: plan.logPath, timeoutSeconds: typeof params.timeoutSeconds === "number" ? params.timeoutSeconds : undefined, signal: bg ? undefined : signal, platform, config: s.config.config, shellPath: shellPathSetting(s.agentDir, cwd), detachOnAbort: kind === "run", detachAtStart: !!bg });
           if ("detached" in r) return detachRun(r, plan, kind, bg ?? abortedBg(), !!bg);
           if ("code" in r) {
@@ -8989,6 +9050,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           const plan = beginUndo(s.script, o, Date.now());
           if ("error" in plan) return refusal(plan);
           ctx.ui.notify(`Undo of ${cleanText(s.script.proposal?.rel ?? "the script")} through foreman_script: running the script that ran (sha256 ${shortHash(plan.hash)}) with the argument undo, attempt ${plan.attempt} of ${SCRIPT_MAX_ATTEMPTS}.`, "warning");
+          skippedSnapshot();
           const r = await runOwnerScript({ bytes: plan.bytes, kind: "undo", cwd: workspaceOf(cwd).root, logPath: plan.logPath, timeoutSeconds: typeof params.timeoutSeconds === "number" ? params.timeoutSeconds : undefined, signal, platform, config: s.config.config, shellPath: shellPathSetting(s.agentDir, cwd) });
           if ("code" in r || !r.started) {
             // nothing spawned (refused or aborted before the start): not one of the attempts
@@ -9008,7 +9070,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           const how = r.error ?? (r.timedOut ? "stopped at the time limit" : r.aborted ? "aborted" : exit === null ? `ended by ${r.signal ?? "a signal"}` : `exit ${exit}`);
           const next = exit === 0 ? "The undo is done; it counts once." : plan.attempt >= SCRIPT_MAX_ATTEMPTS ? "The undo failed and no attempt is left; a new propose is the way." : `The undo failed; ${SCRIPT_MAX_ATTEMPTS - plan.attempt} attempt(s) left.`;
           const left = leftoversText(r.leftovers);
-          return withNote(out("undo", `Undo of ${p?.rel ?? "the script"} (sha256 ${shortHash(plan.hash)}), attempt ${plan.attempt} of ${SCRIPT_MAX_ATTEMPTS}: ${how} after ${r.seconds} s. Log: ${r.logPath}\n${r.tail ? `Last lines:\n${r.tail}\n` : "(no output)\n"}${left ? `${left}\n` : ""}${next}`, { exit, logPath: r.logPath, hash: plan.hash, ...(r.leftovers ? { leftovers: r.leftovers } : {}) }, exit !== 0));
+          return withNote(out("undo", `Undo of ${p?.rel ?? "the script"} (sha256 ${shortHash(plan.hash)}), attempt ${plan.attempt} of ${SCRIPT_MAX_ATTEMPTS}: ${how} after ${r.seconds} s. Log: ${r.logPath}\n${r.tail ? `Last lines:\n${r.tail}\n` : "(no output)\n"}${left ? `${left}\n` : ""}${next}${skippedText()}`, { exit, logPath: r.logPath, hash: plan.hash, ...(r.leftovers ? { leftovers: r.leftovers } : {}) }, exit !== 0));
         };
 
         if (action === "dry" || action === "run" || action === "status" || action === "undo") {

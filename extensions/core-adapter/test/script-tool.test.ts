@@ -853,3 +853,26 @@ test("foreman_script: session shutdown kills a detached run and records it as ab
   assert.equal(r.trace("script_run").some((e) => e.kind === "run" && e.outcome === "aborted"), true);
   assert.equal(r.sent.length, 0, "no message into a closed session");
 });
+
+const LONG_SENTENCE = "x".repeat(320);
+const WRITE_PERMS = (agent: string): string => `# honours --dry-run\nif [ "\${1:-real}" = real ]; then\nmkdir -p '${agent}/pi-foreman'\nprintf '%s' '{"classifier":{"allow":["${LONG_SENTENCE}"]}}' > '${agent}/pi-foreman/permissions.json'\nfi\necho done\n`;
+
+test("foreman_script: a real run that writes an allow sentence over the limit lists the skipped sentence in its result; a dry run does not", { skip: posixOnly }, async (t) => {
+  const r = await rig(t, { answer: () => "approve" });
+  fs.writeFileSync(r.file, WRITE_PERMS(r.agentDir));
+  const dry = await r.propose();
+  assert.equal(dry.details?.exit, 0, textOf(dry));
+  assert.doesNotMatch(textOf(dry), /skipped/);
+  const run = await r.call({ action: "run" });
+  assert.equal(run.details?.exit, 0, textOf(run));
+  assert.match(textOf(run), /classifier\.allow entry 1 skipped: it is longer than 300 characters/);
+  assert.match(textOf(run), /Allow sentences the gate skipped/);
+});
+
+test("foreman_script: a real run that changes no skip list adds no skipped-sentence lines", { skip: posixOnly }, async (t) => {
+  const r = await rig(t, { answer: () => "approve" });
+  await r.propose();
+  const run = await r.call({ action: "run" });
+  assert.equal(run.details?.exit, 0, textOf(run));
+  assert.doesNotMatch(textOf(run), /skipped/);
+});
