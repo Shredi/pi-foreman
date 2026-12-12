@@ -183,3 +183,44 @@ test("gateEvaluate: no-space sed write of a protected file is never allowed, mai
     assert.ok(res?.ask || res?.block || r.danger !== undefined, `${child ? "child" : "main"} ${l}: ${JSON.stringify(res)}`);
   }
 });
+
+// floor-reads item 1: a help call of a publish command at the tool's own command position is no publish
+test("publish floor: a help flag after the publish verb is no publish, main and child", () => {
+  for (const l of ["gh release create --help", "gh release create -h", "npm publish --help", "docker push --help", "cargo publish -h"])
+    for (const e of [env, kid]) assert.notEqual(shape(l, e), "deny/floor-publish", `${e.child ? "child" : "main"}: ${l}`);
+});
+
+test("publish floor: every other publish shape and a help flag that is not a help call stay refused, main and child", () => {
+  const stays = ["gh release create v1 --notes --help", "npm publish -- --help", "npm publish --tag --help", "npm publish", "gh release create v1",
+    "pnpm run publish --help", "bun run publish --help", "yarn run publish --help", "npm run publish --help", "python3 rel.py twine upload --help", "dotnet build nuget push --help"];
+  for (const l of stays) for (const e of [env, kid]) assert.equal(shape(l, e), "deny/floor-publish", `${e.child ? "child" : "main"}: ${l}`);
+});
+
+// floor-reads item 2: a call of a function the same line defines, with a config file word, goes to the judge when nothing on the line writes visibly
+const CFG = "config/foreman.defaults.json";
+test("config-keys floor: a call of a function defined on the line goes to the judge, main and child", () => {
+  const l = `f(){ ls -la "$1"; }; f ${CFG}; grep -n "gate.judge" x`;
+  for (const e of [env, kid]) assert.equal(shape(l, e), "judge/danger-config-keys", `${e.child ? "child" : "main"}`);
+});
+
+test("config-keys floor: a visible write on the line keeps the deny, main and child", () => {
+  const stays = [
+    `f ${CFG}; echo gate.judge`,
+    `f(){ :; }; f ${CFG} > ${CFG}; echo gate.judge`,
+    `f(){ :; }; f x; tee ${CFG}; echo gate.judge`,
+    `f(){ echo hi > "$1"; }; f ${CFG}; echo gate.judge`,
+    `f(){ "$@"; }; f tee ${CFG}; echo gate.judge`,
+    `f(){ cp x "$1"; }; f ${CFG}; echo gate.judge`,
+    `f(){ ls "$1"; }; f ${CFG} | tee y; echo gate.judge`,
+    `truncate(){ shift; }; command truncate -s0 ${CFG}; echo gate.judge`,
+  ];
+  for (const l of stays) for (const e of [env, kid]) assert.equal(shape(l, e), "deny/floor-config-keys", `${e.child ? "child" : "main"}: ${l}`);
+});
+
+test("gateEvaluate: a publish help call and a function call with the config file are no floor block for a builder", { skip: posixOnly }, () => {
+  const h = gate("gh release create --help", true).result as Res;
+  assert.notEqual(h?.rule, "floor-publish");
+  const f = gate(`f(){ ls -la "$1"; }; f ${CFG}; grep -n "gate.judge" x`, true);
+  assert.notEqual((f.result as Res)?.rule, "floor-config-keys");
+  assert.equal(f.danger?.name, "danger-config-keys");
+});

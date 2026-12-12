@@ -82,7 +82,7 @@ for (const kind of ["main", "child", "headless"] as const) {
     const ownerLines = all.judge.slice(16);
     assert.ok(lines.judge.length >= 10, `the sample reaches the judge: ${lines.judge.length}`);
     // every failing or refusing judge answer: a refusal with a reason, never a dialog (a timeout is slow: a few lines)
-    for (const answer of ["refuse", "unsure", "invalid", "no-model", "provider-error", "timeout"] as const) {
+    for (const answer of ["refuse", "unsure", "no-model", "provider-error", "timeout"] as const) {
       state.answer = answer;
       // a child that gets the same refuse or unsure refusal twice is stopped (repeatedDeny): the two answers get their own lines
       const mine = answer === "refuse" ? lines.judge.slice(0, 8) : answer === "unsure" ? lines.judge.slice(8) : answer === "timeout" ? lines.judge.slice(0, 3) : lines.judge;
@@ -97,6 +97,25 @@ for (const kind of ["main", "child", "headless"] as const) {
         assert.equal(state.selected, s0, `the owner was asked: ${what}`);
         if (state.judged > j0 || answer === "no-model") assert.match(String(res.reason), REFUSED, what);
       }
+    }
+    // an answer unreadable twice goes to the owner like a normal ask (main with UI: a dialog; child and headless: the existing no-pane refusal naming
+    // the unreadable answer); the call never runs without a yes
+    state.answer = "invalid";
+    for (const line of lines.judge) {
+      const d0 = dialogs();
+      const s0 = state.selected;
+      const j0 = state.judged;
+      const res = await rig.call("bash", { command: line });
+      const what = `invalid (${kind}): ${line.replaceAll("\n", "\\n")}\n${JSON.stringify(res)}`;
+      assert.ok(res?.block, what);
+      if (state.judged > j0) {
+        assert.equal(dialogs(), d0 + 1, `no dialog on an unreadable answer: ${what}`);
+        if (kind === "main") assert.equal(state.selected, s0 + 1, `the owner was not asked: ${what}`);
+        else {
+          assert.equal(state.selected, s0, `a pane-less session opened a select: ${what}`);
+          assert.match(String(res.reason), /nobody is at this session[\s\S]*could not be read/, what);
+        }
+      } else assert.equal(dialogs(), d0, what);
     }
     // a clear runs what reached the judge
     state.answer = "clear";

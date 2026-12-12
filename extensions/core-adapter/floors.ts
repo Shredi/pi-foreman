@@ -943,7 +943,27 @@ function injectFloor(seg: ShellSegment, prog: string): FloorHit | null {
   return judgeHit("inject", `Typing into another terminal pane: ${why}. Such input drives dialogs and commands of the other session.`);
 }
 
+/** Index of the publish verb where the tool's own command position holds it (`npm publish`, `gh release create`, `python -m twine upload`); -1 when it sits elsewhere (`pnpm run publish`, `python3 rel.py twine upload`). */
+function publishVerbAt(prog: string, a: string[]): number {
+  const si = a.findIndex((w) => !w.startsWith("-"));
+  if (["npm", "pnpm", "yarn", "bun"].includes(prog)) return /^(publish|unpublish|deprecate)$/.test(a[si] ?? "") ? si : -1;
+  if (/^python[0-9.]*$/.test(prog)) return a[0] === "-m" && a[1] === "twine" && a[2] === "upload" ? 2 : -1;
+  if (prog === "dotnet") return a[0] === "nuget" && a[1] === "push" ? 1 : -1;
+  if (prog === "gh") return a[0] === "release" ? 1 : -1;
+  return si;
+}
+
+/** A help flag after the verb, before any `--`, and no option word right before it (it could be that option's value, `--notes --help`): the call prints help and publishes nothing. */
+function publishHelp(prog: string, a: string[]): boolean {
+  const v = publishVerbAt(prog, a);
+  if (v < 0) return false;
+  const end = a.includes("--") ? a.indexOf("--") : a.length;
+  for (let i = v + 1; i < end; i++) if ((a[i] === "--help" || a[i] === "-h") && !a[i - 1].startsWith("-")) return true;
+  return false;
+}
+
 function publishFloor(prog: string, a: string[]): string | null {
+  if (publishHelp(prog, a)) return null;
   const sub = a.find((w) => !w.startsWith("-"));
   if (["npm", "pnpm", "yarn", "bun"].includes(prog) && (a.some((w) => w === "publish") || /^(unpublish|deprecate)$/.test(sub ?? ""))) return `\`${prog} ${a.includes("publish") ? "publish" : sub}\``;
   if ((prog === "cargo" || prog === "poetry" || prog === "uv" || prog === "hatch" || prog === "flit") && sub === "publish") return `\`${prog} publish\``;
@@ -2354,6 +2374,18 @@ const hasKey = (line: ShellSegment[]): boolean => {
 /** A program the write knowledge names: the verbs of `WRITE_FLAGS` (`tee` and `cp` included), `sed` (here only with `-i`) and `rsync`. The words it is given may be written. */
 const knownWriter = (prog: string): boolean => Object.hasOwn(WRITE_FLAGS, prog) || prog === "sed" || prog === "rsync";
 
+/** A call of a function the same line defines: the parser marks the program unknown, no wrapper runs another program (`command truncate` with a `truncate` function runs the real one), and a `function_def` of that name is on the line. */
+function lineFunctionCall(seg: ShellSegment, line: ShellSegment[]): boolean {
+  return seg.programUnknown === true && seg.opaque !== "function_def" && seg.wrappers.length === 0 && line.some((d) => d.opaque === "function_def" && d.program === seg.program);
+}
+
+const writesToFile = (s: ShellSegment): boolean => s.redirects.some((r) => r.op !== "<" && r.op !== "dup" && !NULL_TARGET.test(r.target));
+
+/** No segment of the line writes visibly: each is a non-writing segment, a function definition (its body is walked as segments of its own), or a call of such a function, none with a write redirect. */
+function readingCfg(line: ShellSegment[], env: FloorEnv, text = ""): boolean {
+  return line.length > 0 && line.every((s) => nonWritingSegment(s, env, text) || ((s.opaque === "function_def" && s.argv.length === 0 || lineFunctionCall(s, line)) && !writesToFile(s)));
+}
+
 /**
  * Floor: a shell write to a permissions file or harness state file, or to a foreman config file in a line that carries a floored key. A Pi session file
  * (`.jsonl`) named as an argument of a program that is no known writer (`node s.mjs <session.jsonl>`) is no write the line shows: `hold` keeps it as a
@@ -2385,7 +2417,13 @@ function protectedWrite(seg: ShellSegment, prog: string, env: FloorEnv, line: Sh
       }
       return protHit(`\`${prog}\` writes`, w);
     }
-    if (configWord(w)) return configHit(`\`${prog}\` writes`, w);
+    if (configWord(w)) {
+      if (hold && lineFunctionCall(seg, line) && !knownWriter(prog) && readingCfg(line, env)) {
+        hold(judgeHit("config-keys", `\`${prog}\` is a function this line defines; the gate cannot tell whether its body reads or writes the config file '${w.slice(0, 120)}'.`, w));
+        continue;
+      }
+      return configHit(`\`${prog}\` writes`, w);
+    }
   }
   return null;
 }
@@ -2472,7 +2510,7 @@ function opaqueProtected(text: string, env: FloorEnv, deny = false, line: ShellS
     const c = cfgWords.find((x) => CONFIG_FILE.test(x) && !inOwnTemp([path.resolve(env.cwd, x)], env) && !(!/[$`*?[{~]/.test(x) && editableSchema(path.resolve(env.cwd, x), env)) && !((!reading || silent) && reads.has(x) && !others.has(x)));
     if (c !== undefined) {
       const why = `The unparsed line names the foreman config file '${c.slice(0, 120)}' next to a safety.permissions*, safety.policy* or gate.* key.`;
-      return reading && !embedded(c) ? judgeHit("config-keys", why, c) : flag("config-keys", why, c);
+      return readingCfg(line, env, text) && !embedded(c) ? judgeHit("config-keys", why, c) : flag("config-keys", why, c);
     }
   }
   return null;

@@ -1,7 +1,7 @@
 """A child's ask goes to its parent (PR C): the child's `git branch -D old-topic` is on the judge-first list (`danger-git`), the judge (a fake
 model, `review-<kind>`) answers `owner` with a class (docs/permissions.md "Who decides": only that asks), the child's gate writes ask.md in the
 parent-owned ask dir, the parent's pane shows one dialog naming the child, and the answer decides the child's call. A clear runs the call;
-an unsure or invalid judge refuses the call with a reason and asks nobody.
+an unsure judge refuses the call with a reason and asks nobody; a reply that stays unreadable after the retry asks the parent like an owner answer.
 Same prerequisites and skips as test_replay.py."""
 from __future__ import annotations
 
@@ -75,9 +75,12 @@ class TestChildAsk(ReplayCase):
         # plan D1 / Who decides: an unsure judge gives the child a refusal with the reason; nobody is asked
         self.assert_refused_without_dialog("ask")
 
-    def test_invalid_verdict_refuses_without_a_parent_dialog(self):
-        # plan D1 / Who decides: an unusable judge reply (a verdict outside the closed set) is no clear and no owner: a refusal, nobody is asked
-        self.assert_refused_without_dialog("invalid")
+    def test_invalid_verdict_asks_the_parent(self):
+        # judge-asks item 1: a judge reply that stays unusable after the one retry goes to the parent like an owner answer, with no class
+        seen, dialogs, _, _ = self.run_child("invalid", ALLOW)
+        self.assertEqual(len(seen), 1, "one dialog for the child's ask")
+        self.assertIn("the judge's answer could not be read (twice)", seen[0]["title"])
+        self.assertIn("parent-allow", [d.get("decision") for d in dialogs])
 
     def test_clear_runs_without_a_parent_dialog(self):
         seen, dialogs, notice, _ = self.run_child("allow", {"value": "deny with reason"})

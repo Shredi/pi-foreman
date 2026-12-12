@@ -193,6 +193,34 @@ export function countRuns(runs: Run[]): Counts {
   return c;
 }
 
+/** The stored result of a check: pass, fail, cancelled (a failed run the host marked cancelled), pending or missing. */
+export type CheckConclusion = "pass" | "fail" | "cancelled" | "pending" | "missing";
+/** The conclusion of a run by its bucket and cancelled mark (the exact host word, for example "timed out", is not available to the watch). */
+export function conclusionOf(r: Run): CheckConclusion {
+  if (r.bucket === "passed") return "pass";
+  if (r.bucket === "failed") return r.cancelled ? "cancelled" : "fail";
+  return r.bucket;
+}
+const CHECKS_MAX = 100;
+const SETTLED_CONCLUSIONS: readonly string[] = ["pass", "fail", "cancelled"];
+
+/** One miss row of the test group measurement as the watch's message needs it (testmiss.ts recordMisses writes the row). */
+export interface MissLine {
+  /** The failed run (`Run.id`, else its name). */
+  run: string;
+  id: string;
+  check: string;
+  head: string;
+  /** The groups a smaller run would have picked; null: the head has no map. */
+  wouldSelect: string[] | null;
+  /** Every group would be selected. */
+  all?: true;
+  /** The changed paths are not known. */
+  unknown?: true;
+  /** The selection ran out of its time budget. */
+  selectError?: string;
+}
+
 // ---------------------------------------------------------------- state and events
 
 /** What the watch has reported so far; persisted (record v2). */
@@ -243,6 +271,8 @@ export interface WatchState {
   gateReportHead?: string;
   /** The open review threads last reported (`<count>:<lines>`); absent: none open when last seen. */
   threadKey?: string;
+  /** The settled checks (pass, fail, cancelled) of the current head, replaced on a new head, at most 100; absent: none seen yet. A pending or missing run is not stored, so its flips never change the state. */
+  checks?: { head: string; items: { name: string; conclusion: CheckConclusion; runId: string }[] };
   /** The last event text (the pr_watch wait entry of the live file). */
   last: string;
 }
@@ -517,6 +547,8 @@ export interface Delta {
   leavingDraft?: "child" | "alone";
   /** The workflow run ids the watch reran this tick (every failed job of them was cancelled): the line `CI: cancelled jobs rerun once (run <id>)`. */
   rerun?: string[];
+  /** The miss rows written for failed runs this message names (data lines `- miss record <id>: ...`). */
+  misses?: MissLine[];
 }
 
 /** The most workflow runs one rerun call takes (pr_ops.py RERUN_MAX). */
@@ -543,6 +575,32 @@ const sourceOf = (x: { source?: string }): string => x.source ?? "github";
 /** A source check's name without its `<source>/` prefix, the name `tools.prWake` `checks` globs match. */
 const rawName = (r: Run): string => (r.source && r.name.startsWith(`${r.source}/`) ? r.name.slice(r.source.length + 1) : r.name);
 
+/** Updates `st.checks` from the settled runs of `snap` (a new head replaces the list; a pending or missing run changes nothing). */
+function settledChecks(st: WatchState, snap: WatchSnapshot): void {
+  if (!snap.head) return;
+  const same = st.checks?.head === snap.head;
+  const items = same && st.checks ? st.checks.items.map((i) => ({ ...i })) : [];
+  let changed = !same;
+  for (const r of snap.runs) {
+    const conclusion = conclusionOf(r);
+    if (!SETTLED_CONCLUSIONS.includes(conclusion)) continue;
+    const runId = rid(r);
+    const at = items.findIndex((i) => i.runId === runId);
+    if (at < 0) {
+      // stable cap: once the list holds CHECKS_MAX runs, a further new run is not added (first-seen wins), so an unchanged snapshot never rotates the list
+      if (items.length >= CHECKS_MAX) continue;
+      items.push({ name: r.name, conclusion, runId });
+      changed = true;
+    } else if (items[at]?.conclusion !== conclusion || items[at]?.name !== r.name) {
+      items[at] = { name: r.name, conclusion, runId };
+      changed = true;
+    }
+  }
+  if (!changed) return;
+  if (items.length === 0) delete st.checks;
+  else st.checks = { head: snap.head, items };
+}
+
 /**
  * The new state and the events of one poll against the reported state. Pure. `child`: a child foreman session.
  * Events are built first, then filtered by the wake rules (`repo`: `owner/name` for their `repos` globs). The state is updated for every event
@@ -562,6 +620,7 @@ export function prDelta(prev: WatchState, snap: WatchSnapshot, child: boolean, r
   // one check_failed event per fresh failed phase-1 run, before any folding; a gate run's failure is its own event (gate_failed), a not-counted run's none
   const fresh = snap.runs.filter((r) => r.bucket === "failed" && !st.failedIds.includes(rid(r)));
   for (const r of fresh) st.failedIds.push(rid(r));
+  settledChecks(st, snap);
   st.failedIds = st.failedIds.slice(-MAX_IDS);
   const freshWake = fresh.filter((r) => r.phase === undefined && wakeOf("check_failed", sourceOf(r), { check: rawName(r) }));
   const gateWake = fresh.filter((r) => r.phase === 2 && wakeOf("gate_failed", sourceOf(r), { check: rawName(r) }));
@@ -769,6 +828,9 @@ export function prDelta(prev: WatchState, snap: WatchSnapshot, child: boolean, r
   return { state: st, delta: events.length > 0 ? d : null, ...(rerun.length > 0 ? { rerun } : {}) };
 }
 
+/** What a smaller test run would have picked, as the miss line says it. */
+const missSelect = (m: MissLine): string => (m.unknown ? (m.selectError === "budget" ? "unknown (group selection ran out of its time budget)" : "unknown (changed paths not available)") : m.wouldSelect === null ? "nothing (no map)" : m.all ? "every group" : m.wouldSelect.length > 0 ? m.wouldSelect.slice(0, 20).map((g) => oneLine(g, 64)).join(", ") : "nothing (no changed files)");
+
 export const oneLine = (s: string, max = 300): string => s.replace(/\s+/g, " ").trim().slice(0, max);
 
 export function prMessage(number: number, d: Delta): { customType: string; content: string; display: true; details: Record<string, unknown> } {
@@ -781,6 +843,7 @@ export function prMessage(number: number, d: Delta): { customType: string; conte
     const label = f.cancelled ? (f.cancelled === "before start" ? "- cancelled before start" : "- cancelled") : "- failed";
     lines.push(`${label} ${f.source ? `[${oneLine(f.source, 40)}] ` : ""}${oneLine(f.name, 120)} ${oneLine(f.url, 200)}`.trimEnd());
   }
+  for (const m of (d.misses ?? []).slice(0, 10)) lines.push(`- miss record ${m.id}: ${oneLine(m.check, 120)} on ${m.head.slice(0, 7) || "?"}; would select ${missSelect(m)}; set the cause with foreman_test_miss`);
   for (const m of d.missing.slice(0, 10)) lines.push(`- missing ${oneLine(m, 120)}`);
   if (d.rerun?.length) lines.push(`CI: cancelled jobs rerun once (run ${d.rerun.slice(0, RERUN_MAX).map((i) => oneLine(i, 20)).join(", ")})`);
   for (const m of (d.unreported ?? []).slice(0, 10)) lines.push(`- not reported ${oneLine(m, 120)}`);
@@ -792,7 +855,7 @@ export function prMessage(number: number, d: Delta): { customType: string; conte
     for (const l of d.threads.lines.slice(0, 5)) lines.push(`- open thread: ${oneLine(l, 160)}`);
   }
   for (const c of d.newComments) lines.push(`- ${c.source ? `[${oneLine(c.source, 40)}] ` : ""}${c.kind} ${oneLine(c.author, 60)}${c.state ? ` (${oneLine(c.state, 40)})` : ""}${c.path ? ` ${oneLine(c.path, 120)}${c.line !== undefined ? `:${c.line}` : ""}` : ""}: ${oneLine(c.body)}`);
-  let more = d.moreComments + Math.max(0, d.failed.length - 10) + Math.max(0, (d.gateFailed?.length ?? 0) - 10) + Math.max(0, d.missing.length - 10) + Math.max(0, (d.unreported?.length ?? 0) - 10) + Math.max(0, (d.gateWaiting?.length ?? 0) - 10) + Math.max(0, (d.waiting?.length ?? 0) - 10);
+  let more = d.moreComments + Math.max(0, (d.misses?.length ?? 0) - 10) + Math.max(0, d.failed.length - 10) + Math.max(0, (d.gateFailed?.length ?? 0) - 10) + Math.max(0, d.missing.length - 10) + Math.max(0, (d.unreported?.length ?? 0) - 10) + Math.max(0, (d.gateWaiting?.length ?? 0) - 10) + Math.max(0, (d.waiting?.length ?? 0) - 10);
   let content = "";
   for (let i = 0; i < lines.length; i++) {
     const next = (content ? content + "\n" : "") + lines[i];
@@ -1010,7 +1073,13 @@ function parseState(v: unknown): WatchState | null {
   const label = lb && typeof lb === "object" && typeof lb.name === "string" && lb.name && typeof lb.own === "boolean" && typeof lb.onHead === "string" && typeof lb.selfOff === "string" ? { label: { name: lb.name, own: lb.own, onHead: lb.onHead, selfOff: lb.selfOff } } : {};
   const overdue = { ...(typeof s.overdueHead === "string" && s.overdueHead ? { overdueHead: s.overdueHead } : {}), ...(typeof s.overdueDraft === "boolean" && typeof s.overdueHead === "string" && s.overdueHead ? { overdueDraft: s.overdueDraft } : {}) };
   const rerunIds = strings(s.rerunIds) && s.rerunIds.length > 0 ? { rerunIds: s.rerunIds.slice(-MAX_IDS) } : {};
-  return { head: s.head, failedIds: s.failedIds, ...rerunIds, ci: s.ci, mergeable: s.mergeable, commentIds: s.commentIds, updatedAt: s.updatedAt, noCi: s.noCi, noCiHead: s.noCiHead, readyHead: s.readyHead, ...draft, ...label, ...overdue, ...(typeof s.draftHead === "string" && s.draftHead ? { draftHead: s.draftHead } : {}), ...(typeof s.notReadyKey === "string" && s.notReadyKey ? { notReadyKey: s.notReadyKey } : {}), ...passSince, ...review, ...(typeof s.waitingHead === "string" && s.waitingHead ? { waitingHead: s.waitingHead } : {}), ...(typeof s.waitingReportHead === "string" && s.waitingReportHead ? { waitingReportHead: s.waitingReportHead } : {}), ...(typeof s.gateCi === "string" && s.gateCi ? { gateCi: s.gateCi } : {}), ...(typeof s.gateReportHead === "string" && s.gateReportHead ? { gateReportHead: s.gateReportHead } : {}), ...(typeof s.createdHead === "string" && s.createdHead ? { createdHead: s.createdHead } : {}), ...(typeof s.threadKey === "string" && s.threadKey ? { threadKey: s.threadKey.slice(0, 1000) } : {}), last: s.last };
+  const ck = s.checks as Record<string, unknown> | null | undefined;
+  const items = ck && typeof ck === "object" && Array.isArray(ck.items) ? ck.items : undefined;
+  const checks =
+    ck && typeof ck.head === "string" && ck.head && items && items.length <= CHECKS_MAX && items.every((i) => !!i && typeof i === "object" && typeof (i as Record<string, unknown>).name === "string" && typeof (i as Record<string, unknown>).runId === "string" && SETTLED_CONCLUSIONS.includes(String((i as Record<string, unknown>).conclusion)))
+      ? { checks: { head: ck.head, items: items.map((i) => ({ name: (i as { name: string }).name, conclusion: (i as { conclusion: CheckConclusion }).conclusion, runId: (i as { runId: string }).runId })) } }
+      : {};
+  return { head: s.head, failedIds: s.failedIds, ...rerunIds, ...checks, ci: s.ci, mergeable: s.mergeable, commentIds: s.commentIds, updatedAt: s.updatedAt, noCi: s.noCi, noCiHead: s.noCiHead, readyHead: s.readyHead, ...draft, ...label, ...overdue, ...(typeof s.draftHead === "string" && s.draftHead ? { draftHead: s.draftHead } : {}), ...(typeof s.notReadyKey === "string" && s.notReadyKey ? { notReadyKey: s.notReadyKey } : {}), ...passSince, ...review, ...(typeof s.waitingHead === "string" && s.waitingHead ? { waitingHead: s.waitingHead } : {}), ...(typeof s.waitingReportHead === "string" && s.waitingReportHead ? { waitingReportHead: s.waitingReportHead } : {}), ...(typeof s.gateCi === "string" && s.gateCi ? { gateCi: s.gateCi } : {}), ...(typeof s.gateReportHead === "string" && s.gateReportHead ? { gateReportHead: s.gateReportHead } : {}), ...(typeof s.createdHead === "string" && s.createdHead ? { createdHead: s.createdHead } : {}), ...(typeof s.threadKey === "string" && s.threadKey ? { threadKey: s.threadKey.slice(0, 1000) } : {}), last: s.last };
 }
 
 /** One stored record (v2, or a v1 one converted: its seen comment ids kept, an empty check baseline), or null when it is unreadable. */
@@ -1126,6 +1195,11 @@ export interface PrWatchesDeps {
   returnToBase?(info: { key: PrKey; cwd: string }): Promise<{ line: string; outcome: "returned" | "kept" } | null>;
   /** The watched PR's head commit changed from one known head to another (the add-on event `foreman:pr_head_changed`, addon.ts). Called once per new head; never on a first sighting. A throw is ignored. */
   headChanged?(info: { key: PrKey; from: string; to: string }): void;
+  /**
+   * The test group measurement (testmiss.ts recordMisses): write the miss rows of the fresh failed runs of a poll (git in `cwd`, the watch's checkout) and answer one line per run, bounded by its own
+   * 10 s budget. Absent: no rows. A throw gives no lines; the message goes out without them.
+   */
+  testMiss?(job: { key: PrKey; cwd: string; snap: WatchSnapshot; runs: Run[] }): Promise<MissLine[]>;
   /** A line for the UI only (no message, no turn): the return of a PR that merged before a close. */
   notice?(text: string): void;
   /** One fresh state of a watched PR (a pr_status; `cwd` is the arming directory); "unknown" = could not tell. */
@@ -1640,9 +1714,15 @@ export class PrWatches {
     // a pending start: comments count as reported, CI does not (failed runs and a settled result are sent once), and mergeable has
     // no baseline: a first CONFLICTING is news, a first MERGEABLE is the baseline
     const from = w.state.last === "arming" ? { ...baselineOf(snap), failedIds: [], ci: "", gateCi: "", noCi: 0, mergeable: "" as const, ...(w.state.reviewedHead ? { reviewedHead: w.state.reviewedHead } : {}) } : w.state;
-    const { state, delta: delta0, rerun: toRerun } = prDelta(from, snap, child, this.deps.wakeRules?.() ?? DEFAULT_RULES, w.key.repo, passed ?? undefined, this.deps.reviewGate?.() ?? true, { settleMs: this.deps.settleMs?.() ?? 0, now: this.deps.now() }, this.ruleOf(w, snap.head));
+    const { state, delta: delta00, rerun: toRerun } = prDelta(from, snap, child, this.deps.wakeRules?.() ?? DEFAULT_RULES, w.key.repo, passed ?? undefined, this.deps.reviewGate?.() ?? true, { settleMs: this.deps.settleMs?.() ?? 0, now: this.deps.now() }, this.ruleOf(w, snap.head));
     const changed = JSON.stringify(state) !== JSON.stringify(w.state);
     w.state = state;
+    // the miss rows of the fresh failed runs are written before the message goes (so it can name them); after `w.state = state` and before `persist`, so a `labelStep` or `reconcile` of an earlier tick that updates `w.state` during the wait is not overwritten
+    const missLines = await this.missStep(w, snap, from, state);
+    if (w.ended) return;
+    const named = (delta00?.failed ?? []).map((f) => f.name).concat((delta00?.gateFailed ?? []).map((f) => f.name));
+    const shown = missLines.filter((m) => named.includes(m.check));
+    const delta0 = delta00 && shown.length > 0 ? { ...delta00, misses: shown } : delta00;
     if (changed) this.persist();
     // the head moved since the watch last held one (a first sighting has no head to move from; after a reload the stored head is the baseline): once per new head
     if (from.head && snap.head && from.head !== snap.head) {
@@ -1667,6 +1747,19 @@ export class PrWatches {
     }
     if (changed || delta) this.deps.changed?.();
     this.arm(w);
+  }
+
+  /** The miss rows of the runs this poll found failed for the first time (`state.failedIds` minus the reported ones); never throws, never stops the watch. */
+  private async missStep(w: Watch, snap: WatchSnapshot, from: WatchState, state: WatchState): Promise<MissLine[]> {
+    if (!this.deps.testMiss) return [];
+    try {
+      const fresh = new Set(state.failedIds.filter((i) => !from.failedIds.includes(i)));
+      const runs = snap.runs.filter((r) => r.bucket === "failed" && fresh.has(rid(r)));
+      if (runs.length === 0) return [];
+      return await this.deps.testMiss({ key: w.key, cwd: w.cwd || this.deps.cwd?.() || "", snap, runs });
+    } catch {
+      return [];
+    }
   }
 
   /**

@@ -29,7 +29,7 @@ CONSTANTS
 Calls == {1, 2}            \* a call is its input hash: call 2 is the one on a protected target
 Prot == {2}
 TryMax(c) == IF c = 1 THEN MaxTry ELSE 1   \* the second attempt is only needed on the call that is asked, parked and asked again
-Verdicts == {"clear", "refuse", "owner", "other", "timeout"}   \* unsure and invalid_verdict take the same branch as refuse
+Verdicts == {"clear", "refuse", "owner", "invalid_verdict", "other", "timeout"}   \* unsure takes the same branch as refuse; invalid_verdict (unreadable twice) takes the owner's branch (an ask with no class)
 Parents == {"present", "away", "restarted", "closed"}
 Ends == {"allow", "deny", "timeout", "gone"}
 
@@ -96,7 +96,7 @@ JudgeReadAtCap(c) ==
   /\ phase' = [phase EXCEPT ![c] = "refused"]
   /\ UNCHANGED <<parent, tries, rounds, rule, askSt, askOf, nAsks, cur, age, runEnded, first, parked, runs>>
 
-\* the judge's final answer and what the gate does with it (index.ts tool_call, judgeRefusalText): only clear runs, owner asks, anything else refuses
+\* the judge's final answer and what the gate does with it (index.ts tool_call, judgeRefusalText): only clear runs, owner and an answer unreadable twice (invalid_verdict) ask, anything else refuses
 \* (remote-asks: a protected allow with a judge-first danger goes on to the main judge, and a model-mode write verdict no longer asks; both stay one answer here: run needs the judge's clear and, on call 2, the route; the judge's retry is one more attempt of the same call)
 JudgeAnswer(c, v) ==
   /\ phase[c] = "judging"
@@ -107,10 +107,10 @@ JudgeAnswer(c, v) ==
                   /\ runs' = runs
              ELSE /\ phase' = [phase EXCEPT ![c] = "ran"]
                   /\ runs' = runs \cup {Record(c, "clear", v, 0)}
-     \/ /\ v = "owner"
+     \/ /\ v \in {"owner", "invalid_verdict"}
         /\ phase' = [phase EXCEPT ![c] = "toask"]
         /\ runs' = runs
-     \/ /\ v \notin {"clear", "owner"}
+     \/ /\ v \notin {"clear", "owner", "invalid_verdict"}
         /\ phase' = [phase EXCEPT ![c] = "refused"]
         /\ runs' = runs
   /\ UNCHANGED <<parent, tries, rounds, rule, askSt, askOf, nAsks, cur, age, runEnded, first, parked>>

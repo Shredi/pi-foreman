@@ -15,6 +15,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { get, type Json } from "./config.ts";
 import { git as gitIn } from "./diffscan.ts";
+import { mergeBaseAt } from "../../scripts/foreman_test_groups.mjs";
 import { overFinalGate, type ContextUsageLike } from "./compaction.ts";
 import type { Verdict } from "./rounds.ts";
 
@@ -518,29 +519,7 @@ export async function descendsFrom(run: HsRun, cwd: string, head: string | null)
  * when it exists, else against the local branch. Null when nothing resolves.
  */
 export async function mergeBaseOf(git: Git, baseBranch: string | null): Promise<string | null> {
-  const branch = ((await git(["symbolic-ref", "--quiet", "--short", "HEAD"])) ?? "").trim();
-  let remote = branch ? ((await git(["config", "--get", `branch.${branch}.remote`])) ?? "").trim() : "";
-  if (!remote || remote === "." || remote.startsWith("-") || !/^[A-Za-z0-9._/-]+$/.test(remote)) remote = "origin";
-  let base: string | null = null;
-  const conf = typeof baseBranch === "string" ? baseBranch.trim() : "";
-  if (conf) {
-    base = conf;
-    for (const pre of ["refs/heads/", `refs/remotes/${remote}/`, `${remote}/`]) {
-      if (conf.startsWith(pre)) {
-        base = conf.slice(pre.length);
-        break;
-      }
-    }
-  } else {
-    const head = ((await git(["symbolic-ref", "--quiet", "--short", `refs/remotes/${remote}/HEAD`])) ?? "").trim();
-    if (head) base = head.startsWith(`${remote}/`) ? head.slice(remote.length + 1) : head;
-  }
-  if (!base || base.startsWith("-")) return null;
-  for (const ref of [`refs/remotes/${remote}/${base}`, `refs/heads/${base}`]) {
-    const mb = ((await git(["merge-base", "HEAD", ref])) ?? "").trim().toLowerCase();
-    if (/^[0-9a-f]{40,64}$/.test(mb)) return mb;
-  }
-  return null;
+  return (await mergeBaseAt(git, baseBranch, "HEAD"))?.sha ?? null;
 }
 
 /** The base a `[high-stakes]` review of `cwd` reads against: the merge-base, else `recorded` (the first HEAD the session saw in the repository) when it is an ancestor of HEAD; else null. */
