@@ -172,3 +172,15 @@ test("owner: a clicked popup terminal is no owner; the focused placed local term
   assert.deepEqual(chooseOwner({ ...base, clicked: "t1", focusedTerm: "r1", focusedTab: "tab2" }), { owner: "t1", store: true });
   assert.deepEqual(chooseOwner({ ...base, stored: "r1", clicked: "t1", focusedTerm: null }), { owner: "t1", store: true }, "a stored owner that is not placed is dropped");
 });
+
+test("owner: a clicked popup terminal stands in by its parent, up to 4 levels, the first placed local one; a remote parent gives none", () => {
+  const live2 = new Set(["t1", "t1k2", "t1k3", "r1"]);
+  const placed = (a) => placedLocal(PANES, SPACES, a);
+  const par = { t1k2: "t1", t1k3: "t1k2" };
+  const base = { stored: undefined, live: live2, isBrowser, tab: "", focusedTab: "tab9", focusedTerm: "r1", clicked: "t1k2", placed, parentOf: (a) => par[a] ?? null };
+  assert.deepEqual(chooseOwner(base), { owner: "t1", store: false }, "placed parent beats a remote focus");
+  assert.deepEqual(chooseOwner({ ...base, clicked: "t1k3" }), { owner: "t1", store: false }, "grandparent");
+  assert.deepEqual(chooseOwner({ ...base, parentOf: () => null }), { owner: null, store: false }, "no parent: the existing fallback (remote focus)");
+  assert.deepEqual(chooseOwner({ ...base, parentOf: () => null, focusedTerm: "t1", focusedTab: "tab1" }), { owner: "t1", store: false }, "no parent: focused terminal");
+  assert.deepEqual(chooseOwner({ ...base, parentOf: () => "box/t7", focusedTerm: "t1", focusedTab: "tab1" }), { owner: null, store: false }, "remote parent: none");
+});

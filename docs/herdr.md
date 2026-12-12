@@ -567,7 +567,7 @@ Without the plugin the click passes to Herdr's normal opener; a file link in a t
 used with an owner terminal that is placed in a tab of this computer: `herdr-web-browser` splits the focused pane when its owner is in no tab, and that pane may be
 on another machine, where the plugin does not exist. So a page clicked in a remote tab, or in a terminal shown only as a popup or float (in no tab), uses a placed
 local terminal when one is known (the focused one), else the system browser, with the usual notice and `opener.log` line (`browser pane: the clicked terminal sits in
-no tab of this computer`).
+no tab of this computer`). A link clicked in such a popup opens beside the popup's origin terminal (its `parent` in `terminals()`, up to 4 levels up) when that one sits in a local tab; a remote origin gives the system browser.
 
 **Known limits.** A tab of another computer never uses the browser view. The list window is a snapshot taken when it opens. Seen keys compare paths as the radar reports them.
 

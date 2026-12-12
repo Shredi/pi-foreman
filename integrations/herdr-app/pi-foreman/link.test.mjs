@@ -188,3 +188,11 @@ test("the clicked terminal sits in a tab of a remote space: no owner, no plugin 
   assert.equal(await h.handle({ link: url(URL1), source: src() }), "pass");
   assert.equal(h.plugged().length, 0);
 });
+
+test("a clicked popup terminal whose parent sits in a local tab opens beside the parent", async () => {
+  const h = setup();
+  h.terminals = () => [{ address: "t1k2", parent: "t1" }, { address: "t1" }];
+  h.sh["pi-foreman.pageRoots"] = { [ROOT]: "/s/a" };
+  assert.equal(await h.handle({ link: url(URL1), source: src({ terminal: "t1k2", tab: "" }) }), "handled");
+  assert.deepEqual(h.plugged().map(([, a]) => a[1]), ["t1"]);
+});

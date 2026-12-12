@@ -29,7 +29,7 @@ export function createLinkHandler(host) {
     const v = host.shared("pi-foreman.browserOwner");
     const map = isObj(v) ? v : {};
     const tab = source.tab ?? "";
-    const r = chooseOwner({ stored: map[tab], live: new Set(live.keys()), isBrowser, tab, focusedTab: tab, focusedTerm: source.terminal, clicked: source.terminal, placed: (a) => placedLocal(host.panes(), host.spaces(), a) });
+    const r = chooseOwner({ stored: map[tab], live: new Set(live.keys()), isBrowser, tab, focusedTab: tab, focusedTerm: source.terminal, clicked: source.terminal, parentOf: (a) => live.get(a)?.parent ?? null, placed: (a) => placedLocal(host.panes(), host.spaces(), a) });
     if (r.store) host.setShared("pi-foreman.browserOwner", { ...map, [tab]: r.owner });
     return r.owner;
   }

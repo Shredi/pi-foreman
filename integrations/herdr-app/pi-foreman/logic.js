@@ -86,12 +86,24 @@ export function placedLocal(panes, spaces, terminal) {
  *  no browser view and is placed, else the focused terminal when it is on that tab, else the clicked session's terminal, else the focused terminal of another
  *  tab (a browser view never). Only a terminal for which `placed(address)` holds (a tab of this computer; default: any) is picked: a clicked popup terminal
  *  or a focused remote one gives none. `{owner, store}`: store is true when a new owner was picked for the tab of the click and is to be kept. */
-export function chooseOwner({ stored, live, isBrowser, tab, focusedTab, focusedTerm, clicked, placed = () => true }) {
+export function chooseOwner({ stored, live, isBrowser, tab, focusedTab, focusedTerm, clicked, placed = () => true, parentOf = () => null }) {
   const ok = (a) => typeof a === "string" && a !== "" && !isBrowser(a) && placed(a);
   if (typeof stored === "string" && live.has(stored) && ok(stored)) return { owner: stored, store: false };
   const onTab = focusedTab === tab || tab === "" || tab === undefined || tab === null;
-  const pick = [onTab ? focusedTerm : null, clicked].find(ok) ?? (ok(focusedTerm) ? focusedTerm : null);
-  return { owner: pick, store: pick !== null && pick !== undefined && (onTab || pick === clicked) && typeof tab === "string" && tab !== "" };
+  let origin = null; // a clicked popup/float terminal sits in no tab: its parent (opener), up to 4 levels, standing in; a remote one ends the walk with no owner
+  let remoteOrigin = false;
+  if (typeof clicked === "string" && clicked !== "" && !ok(clicked)) {
+    let a = clicked;
+    for (let i = 0; i < 4; i++) {
+      a = parentOf(a);
+      if (typeof a !== "string" || a === "") break;
+      if (a.includes("/")) { remoteOrigin = true; break; }
+      if (ok(a)) { origin = a; break; }
+    }
+  }
+  if (remoteOrigin) return { owner: null, store: false };
+  const pick = [onTab ? focusedTerm : null, clicked, origin].find(ok) ?? origin ?? (ok(focusedTerm) ? focusedTerm : null);
+  return { owner: pick, store: pick !== null && pick !== undefined && (onTab || pick === clicked || pick === origin) && typeof tab === "string" && tab !== "" };
 }
 
 /** True when the herdr tab `tab` is on another computer: its space's `machine` is set (`spaces()`, `herdr.d.ts` SpaceInfo.machine; null is this computer).
