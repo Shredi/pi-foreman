@@ -8,6 +8,9 @@ const CODE = `
 const scen = process.argv[1];
 const emit = (r) => process.stdout.write(JSON.stringify(r) + "\\n");
 let states = 0;
+let settled = false;
+// the busy run ends on its own, 300 ms after its first get_state: a record, then the settle
+const runEnds = () => { emit({ type: "message_end" }); emit({ type: "agent_settled" }); settled = true; };
 let buf = "";
 process.stdin.on("data", (d) => {
   buf += d;
@@ -18,10 +21,10 @@ process.stdin.on("data", (d) => {
     emit({ type: "echo", cmd: c });
     if (c.type === "get_state") {
       states += 1;
-      const busy = scen === "busy" && states === 1;
+      const busy = scen === "busy" && (states === 1 || !settled);
       const compacting = scen === "compact" && states === 1;
       emit({ type: "response", id: c.id, success: true, data: { isStreaming: busy, isCompacting: compacting } });
-      if (busy) emit({ type: "agent_settled" });
+      if (scen === "busy" && states === 1) setTimeout(runEnds, 300);
     } else if (c.type === "prompt") {
       if (scen === "early_settle") emit({ type: "agent_settled" });
       emit({ type: "response", id: c.id, success: true, data: { disposition: scen === "queued" ? "queued" : "started" } });
@@ -50,8 +53,13 @@ describe("driver prompt waits for an idle session", () => {
   test("(a) a busy session is waited for, then asked again before the prompt", async () => {
     const { out } = await run("busy");
     assert.deepEqual(cmds(out), ["get_state", "get_state", "prompt"]);
+    const settle = types(out).indexOf("agent_settled");
+    // a record of the busy run arrives before its settle, so the driver reads more than one record while it waits
+    assert.ok(types(out).slice(0, settle).includes("message_end"), "message_end comes before the settle");
     const secondState = out.findIndex((r, i) => r.type === "echo" && r.cmd.type === "get_state" && i > 0 && out.slice(0, i).some((x) => x.type === "agent_settled"));
-    assert.ok(secondState > 0, "the busy run's settle comes before the second get_state");
+    assert.ok(secondState > settle, "the busy run's settle comes before the second get_state");
+    const promptAt = out.findIndex((r) => r.type === "echo" && r.cmd.type === "prompt");
+    assert.ok(promptAt > settle, "the prompt is sent only after the settle");
     assert.equal(types(out).at(-1), "agent_settled");
   });
 

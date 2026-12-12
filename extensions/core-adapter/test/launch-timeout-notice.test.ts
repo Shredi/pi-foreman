@@ -8,7 +8,7 @@ const texts = (res: unknown): string => ((res as { content: { text: string }[] }
 
 test("the launch result names a time limit the cap cut, and nothing at or below the cap", async (t) => {
   const base = reviewAllowOpts();
-  const a = await r11Rig(t, { default: "standard" }, { ctx: { ...base.ctx, model: { provider: "fake", id: "foreman" } }, config: { providers: { fake: { review: { model: "m" }, roles: { reviewer: { model: "fake/reviewer" } } } } } });
+  const a = await r11Rig(t, { default: "standard" }, { ctx: { ...base.ctx, model: { provider: "fake", id: "foreman" } }, config: { providers: { fake: { review: { model: "m" }, roles: { reviewer: { model: "fake/reviewer" }, builder: { model: "fake/builder" } } } } } });
 
   await t.test("above the cap: the line names the asked and the written value and the key", async () => {
     const input = { agent: "reviewer", task: "review item 1", timeoutMs: CAP_MS + 60_000 };
@@ -17,6 +17,15 @@ test("the launch result names a time limit the cap cut, and nothing at or below 
     const text = texts(await a.started(id, input, "run-t1"));
     assert.match(text, new RegExp(`^pi-foreman: the time limit ${CAP_MS + 60_000} ms asked for the reviewer was cut to ${CAP_MS} ms by ceremony\\.launchTimeoutCapMinutes\\.$`, "m"));
     assert.equal(a.events("launch_timeout").length, 1, "the trace event stays");
+  });
+
+  await t.test("a tasks launch above the cap: the line names the tasks launch, not a role", async () => {
+    const input = { tasks: [{ agent: "builder", task: "build item 5" }], timeoutMs: CAP_MS + 60_000 };
+    const { id, res } = await a.launch(input);
+    assert.equal(res, undefined, res?.reason);
+    const text = texts(await a.started(id, input, "run-t5"));
+    assert.match(text, new RegExp(`^pi-foreman: the time limit ${CAP_MS + 60_000} ms asked for the tasks launch was cut to ${CAP_MS} ms by ceremony\\.launchTimeoutCapMinutes\\.$`, "m"));
+    assert.doesNotMatch(text, /asked for the tasks was/);
   });
 
   await t.test("in options (moved up by D96): the same line", async () => {

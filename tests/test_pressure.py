@@ -313,7 +313,8 @@ class SampleHoldCliTest(unittest.TestCase):
 
     def test_stale_previous_record_holds_nothing(self):
         self.sample(3.2)
-        old = json.load(open(self.state, encoding="utf-8"))
+        with open(self.state, encoding="utf-8") as f:
+            old = json.load(f)
         old["at"] = (datetime.now(timezone.utc) - timedelta(seconds=200)).strftime("%Y-%m-%dT%H:%M:%SZ")
         Path(self.state).write_text(json.dumps(old))
         self.assertEqual(self.sample(2.55, "--sample-seconds", "30")["level"], "high")
