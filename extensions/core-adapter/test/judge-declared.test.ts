@@ -136,8 +136,8 @@ test("a withheld call gets no declared block; no files: the request is byte-iden
 
 // The two with-sentence pins changed with ledger item 7 (round false-alarms-013): the sentence line names two exceptions (login handoff, plain default-branch commit) and the answer shape adds branchAct. The without-sentence pins are unchanged. The two with-sentence pins changed again in round inject-allow (owner 2026-12-09: the sentence line no longer lists typing into another session's terminal).
 test("the four system prompts are unchanged (pins of the two sentence variants; the plain two are pinned in allow-sentences-judge.test.ts)", () => {
-  assert.equal(sha(judgeSystemPrompt(false, true)), "7a885a088ce68e47ed7872690df15c46e26566208e8de36e4f44546fccd3118c");
-  assert.equal(sha(judgeSystemPrompt(true, true)), "657c8cdfeb1e09db9520fc05450e0d93f67829a33a32345990a4d9c6d25770cd");
+  assert.equal(sha(judgeSystemPrompt(false, true)), "dbbe92c57fd144480dcab470564d45dedb098fe23af2f77f4efd8907df8097f6");
+  assert.equal(sha(judgeSystemPrompt(true, true)), "45cfe27d6c05da27ec324941f44f491b146108b8bda07cd7b53d50a9b978cf08");
   assert.equal(sha(judgeSystemPrompt(false)), "835e70c2611f7d11beb3965b046073563960edbfa3c3abd8a6206d8d271110fa");
   assert.equal(sha(judgeSystemPrompt(true)), "56e63feba6b145db236b4b00626817ad6e7e8e39c94a5a4413911eba50885e73");
 });
