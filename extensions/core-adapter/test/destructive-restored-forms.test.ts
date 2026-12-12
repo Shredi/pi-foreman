@@ -193,3 +193,9 @@ test("T11: the own-restore allow needs the git command alone on the call: no cd,
   }
   assert.equal(orRun("git restore src/a.ts"), "allow:default-git-own-restore");
 });
+
+test("T12: a redirect, heredoc or here-string on the restore segment is no own-restore: danger-git judge under judge and allow", () => {
+  for (const l of ["git restore src/a.ts > src/b.ts", "git restore src/a.ts 2>/dev/null", "git restore src/a.ts <<EOF\nx\nEOF", "git restore src/a.ts <<< x"]) {
+    for (const unclassified of ["judge", "allow"] as const) assert.equal(orRun(l, { unclassified }), "danger-git:judge", `${unclassified}: ${l}`);
+  }
+});

@@ -787,7 +787,7 @@ function gitRedirected(s: ShellSegment, env: DangerEnv): boolean {
  */
 function ownRestoreSeg(s: ShellSegment, env: Pick<DangerEnv, "roots" | "platform" | "cwd" | "facts" | "behind">, lineClean = true): boolean {
   const r = env.roots;
-  if (env.behind || !lineClean || !r.child || s.cwd === null || s.wrappers.length > 0 || s.assignPrefix || s.opaque !== null || s.dynamicArgs?.length || s.programUnknown === true || s.inLoop) return false;
+  if (env.behind || !lineClean || !r.child || s.cwd === null || s.wrappers.length > 0 || s.assignPrefix || s.opaque !== null || s.dynamicArgs?.length || s.programUnknown === true || s.inLoop || s.redirects.length > 0 || s.heredoc) return false;
   if (s.program !== "git" || s.cwd !== env.cwd) return false;
   if (s.argv[0] !== "restore" && s.argv[0] !== "checkout") return false;
   if (env.facts?.isLinkedWorktree?.(r.worktree) !== true) return false;
