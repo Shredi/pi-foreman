@@ -4624,11 +4624,11 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         const ownerAnswers = helper ? [] : gateOwnerAnswers.get(gs.id) ?? [];
         const owns = withhold || helper ? undefined : await sessionOwns({ piSessionId: gs.id, foremanSession: gs.usage.line.foremanSession, intercomId: openerIntercomId(process.env, gs.agentDir, gs.id), cwd: ctx.cwd, agentDir: gs.agentDir, env: process.env, watches: gs.prWatches.records(), failedRuns: (k, h) => gs.prWatches.failedRuns(k, h) });
         // the judge reads the call first: a clear runs it; an owner answer naming one of six classes asks the owner (a child asks its parent); a refuse, an
-        // unsure, an invalid answer and every failure refuse the call with the reason, nobody is asked
+        // unsure and every failure refuse the call with the reason, nobody is asked; an answer that stayed unreadable after the one retry asks the owner (a child its parent) like an owner answer, with no class
         // file reads: not for the withheld kinds (the judge sees no task text for them on purpose); a call on another machine or in a container may read the local files it names (the judge is told the read shows the local copy); a child adds its own output and scratch dirs
         const { readScope, declared } = declaredFor(labels, false, () => judgeReadScope({ cwd: ctx.cwd, worktree: workspaceOf(ctx.cwd).root, ...(gs.isChild && roots?.out ? { out: roots.out } : {}), ...(gs.isChild && roots?.scratch[0] ? { scratch: roots.scratch[0] } : {}), agentDir: gs.agentDir, home: os.homedir(), platform, config: gs.config.config as never, ...(roots ? { readRoots: readRootsOfGate(roots), install: roots.install, writeRoots: [roots.worktree, ...roots.scratch, ...(roots.out ? [roots.out] : [])] } : {}) }), workspaceOf(ctx.cwd).root);
         const judged = await rt.classifier.judge(
-          { tool: gview.toolName, payload, reason: cause, ...(dangers ? { labels: dangers } : {}), kind, role, cwd: ctx.cwd, worktree: workspaceOf(ctx.cwd).root, ...(roots?.roundReadOnly ? { roundReadOnly: true } : {}), defaultBranch: facts.defaultBranch, currentBranch: facts.branch, protectedBranches: [...protectedSet(floorEnvOf(gs, ctx.cwd, sessionDirOf(ctx)))], ...(ownerMessage ? { ownerMessage } : {}), ...(ownerAnswers.length ? { ownerAnswers } : {}), ...(withhold || helper ? {} : (() => { const handoffDir = ownChildHandoff(gs); return handoffDir ? { handoffDir } : {}; })()), ...(gs.isChild && roots ? { childDirs: { ...(roots.out ? { out: roots.out } : {}), ...(roots.scratch[0] ? { scratch: roots.scratch[0] } : {}) } } : {}), ...(launchTask !== undefined ? { launchTask } : {}), ...(ledger && !withhold ? { ledger } : {}), ...(withhold ? { withhold } : {}), ...(readScope ? { readScope } : {}), ...(declared.length ? { declared } : {}), ...(hasOwnFacts(owns) ? { owns } : {}), ...(withhold || helper ? {} : { harnessCli: harnessCliFact() }), ...(resolved.allow.length ? { allow: resolved.allow.map((a) => ({ id: a.id, text: a.text, hash: a.hash })) } : {}) },
+          { tool: gview.toolName, payload, reason: cause, ...(dangers ? { labels: dangers } : {}), kind, role, cwd: ctx.cwd, worktree: workspaceOf(ctx.cwd).root, ...(roots?.roundReadOnly ? { roundReadOnly: true } : {}), defaultBranch: facts.defaultBranch, currentBranch: facts.branch, protectedBranches: [...protectedSet(floorEnvOf(gs, ctx.cwd, sessionDirOf(ctx)))], ...(ownerMessage ? { ownerMessage } : {}), ...(helper ? {} : { ownerBlock: ownerMessage ?? "" }), ...(ownerAnswers.length ? { ownerAnswers } : {}), ...(withhold || helper ? {} : (() => { const handoffDir = ownChildHandoff(gs); return handoffDir ? { handoffDir } : {}; })()), ...(gs.isChild && roots ? { childDirs: { ...(roots.out ? { out: roots.out } : {}), ...(roots.scratch[0] ? { scratch: roots.scratch[0] } : {}) } } : {}), ...(launchTask !== undefined ? { launchTask } : {}), ...(ledger && !withhold ? { ledger } : {}), ...(withhold ? { withhold } : {}), ...(readScope ? { readScope } : {}), ...(declared.length ? { declared } : {}), ...(hasOwnFacts(owns) ? { owns } : {}), ...(withhold || helper ? {} : { harnessCli: harnessCliFact() }), ...(resolved.allow.length ? { allow: resolved.allow.map((a) => ({ id: a.id, text: a.text, hash: a.hash })) } : {}) },
           {
             registry: ctx.modelRegistry as never, config: gs.config.config as never, provider: ctx.model?.provider, log: rt.log,
             recordUsage: (m: unknown) => appendUsage(gs.usage.file, usageLine({ ...gs.usage.line, role: CLASSIFIER_ROLE, launchId: null, kind: "foreman" }, m as never)),
@@ -4640,7 +4640,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         );
         if (judged.clear) return allowed(danger.name, judged.cached ? "cache" : "classifier", `judge:${danger.name}${judged.sentence ? `:sentence:${judged.sentence}` : ""}`);
         if (judged.cause === "owner") return decideByDialog(gs, ctx, rt, resolved, { ...base, cause: `${cause} (judge: ${judged.class})`, classifierReason: judged.reason, dangerName: danger.name });
-        // a refusal: nobody is asked. The judge logged its own `deny` row; only a refuse or unsure answer counts towards a child's repeat stop (a timeout, an invalid answer and a missing model never do)
+        if (judged.cause === "invalid_verdict" && judged.ask) return decideByDialog(gs, ctx, rt, resolved, { ...base, cause: `${cause} (${UNREADABLE_JUDGE_TEXT})`, classifierReason: `${UNREADABLE_JUDGE_TEXT}: ${judged.reason}`, dangerName: danger.name, unreadable: true });
+        // a refusal: nobody is asked. The judge logged its own `deny` row; only a refuse or unsure answer counts towards a child's repeat stop (a timeout and a missing model never do)
         const count = judged.cause === "model" ? "judge-refused" : null;
         // a child's write the gate cannot read (and no other judge-first label on the line): the refusal names the way out
         if (gs.isChild && labels.includes("danger-write-outside") && labels.every((n) => n === "danger-write-outside" || n === "danger-unknown-write-target")) {
@@ -4750,6 +4751,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     classifierReason?: string;
     /** The `danger-*` name, when the dialog opened for a judge-first call. */
     dangerName?: string;
+    /** True: the dialog opened because the judge's answer was unreadable twice; a refusal without a real answer (no UI, no route to the parent) never counts towards the repeat stop. */
+    unreadable?: true;
     segments?: import("./shellast.ts").ShellSegment[];
     roots?: GateRoots;
     allowed: (rule: string, layer: GateLayer, label: string, folder?: boolean, reason?: string) => undefined;
@@ -4768,6 +4771,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   function childAskRoute(gs: Session): string | undefined {
     return launchBinding?.askDir && get(gs.config.config, "gate.childAsk") === "parent" ? launchBinding.askDir : undefined;
   }
+  const UNREADABLE_JUDGE_TEXT = "the judge's answer could not be read (twice)";
   /** The refusal text of a judge answer that is no clear and no owner: why, the judge's reason and the way out. */
   function judgeRefusalText(cause: string, judgeReason: string): string {
     const why = cause === "model" ? "the permission judge refused it" : cause === "timeout" ? "the permission judge did not answer in time" : cause === "invalid_verdict" ? "the permission judge's answer could not be read" : cause === "no_model" ? "no permission judge model is configured" : "the permission judge failed";
@@ -4792,7 +4796,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     // a refusal of a child's ask that counts towards the repeat stop: no parent to ask, or the parent's deny (a gone or aborted parent never counts)
     const denyCounted = (answer: string, reason: string, repeat: string): { block: true; reason: string } | undefined => {
       const d = done(answer, false, reason);
-      return (d ? refusalRepeat(gs, ctx, reason, repeat, tool, input) : undefined) ?? d;
+      return (d && !(a.unreadable && answer === "no-parent") ? refusalRepeat(gs, ctx, reason, repeat, tool, input) : undefined) ?? d;
     };
     if (kind === "child") {
       const askDir = childAskRoute(gs);
@@ -4835,7 +4839,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         free();
       }
     }
-    if (kind !== "owner") return done("no-ui", false, NO_PANE_TEXT); // no UI: an immediate deny
+    if (kind !== "owner") return done("no-ui", false, a.unreadable ? `${NO_PANE_TEXT} The call was: ${cause}.` : NO_PANE_TEXT); // no UI: an immediate deny
     const ans: OwnerAnswer = await withBlockedOn(herdrEvents, BLOCK_APPROVAL, `pi-foreman: ${tool} asks`, () => askOwner({ tool, payload, cwd: ctx.cwd, cause, ...(a.classifierReason ? { classifierReason: a.classifierReason } : {}) }, ownerDeps(gs, ctx, rt, ctx.signal)), { tool, summary: typeof payload === "string" ? payload : "" }, (r) => r.how === "aborted");
     if (ans.allow === true) return done("allow-once", true);
     if (ans.how === "stop") gateStopped.add(gs.id);

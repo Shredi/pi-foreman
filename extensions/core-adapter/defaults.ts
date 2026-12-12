@@ -301,7 +301,7 @@ function gitDefault(argv: string[], text: string, cwd: string, c: DefaultCtx, ec
   const sub = argv[0];
   const rest = argv.slice(1);
   if (sub === "-C") {
-    // `git -C <dir> <sub> ...`: <dir> (the segment's cwd) inside the read roots classifies like the plain form; any other dir is judged first (`danger-git-other-dir`)
+    // `git -C <dir> <sub> ...`: <dir> (the segment's cwd) inside the read roots classifies like the plain form; any other dir is judged first (`danger-git`)
     const after = gitC(argv);
     if (after[0] !== "push") {
       if (!gitDirReadable(c.roots, cwd, c.platform)) return null;

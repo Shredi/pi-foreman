@@ -38,7 +38,7 @@ Tool and why: a TLA+ model (`model/PermissionFlow.tla`, checked by TLC) because 
 
 Covered: `childask.ts` (`writeChildAsk`, `ChildAskWatch`, `awaitChildRuling`), `childaskpark.ts`, `gatedialog.ts` (`DEFAULT_ASK_TIMEOUT_MS`), `presencewait.ts` (the child's texts), the child branch of `decideByDialog` and `childAskRoute` in `index.ts`, the protected-target route check. Properties: P1 `RunsAuthorised`, P2 `AnswerOnlyForItsCall`, P3 `WaitingHasOpenAsk` and `AskEnds`.
 
-Bound (`.cfg`): 2 calls (call 2 is on a protected target and gets one attempt, call 1 two), 1 judge read round, 2 asks, 1 tick to the deadline; 418220 distinct states, about 15 s on a 10-core Mac with Java 25. The judge words unsure and invalid_verdict are the same branch as refuse and are not separate. Left out: a resume while an ask is still open, several children, the repeat stop, the judge's own quality.
+Bound (`.cfg`): 2 calls (call 2 is on a protected target and gets one attempt, call 1 two), 1 judge read round, 2 asks, 1 tick to the deadline; 418220 distinct states, about 15 s on a 10-core Mac with Java 25. The judge word unsure is the same branch as refuse and is not separate. The judge's unreadable answer (invalid_verdict, after the one retry) is the same branch as an owner answer: it asks (the model's `Verdicts` set carries it as `invalid_verdict`). Left out: a resume while an ask is still open, several children, the repeat stop, the judge's own quality.
 
 Run (jar and Java as in the `verifying-review-gates` skill, "The model (TLC)"; CI runs it as a second step of the Linux job `review-gates-model`):
 
