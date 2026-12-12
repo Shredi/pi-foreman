@@ -184,6 +184,28 @@ test("appendLine: rotation keeps the newest archives; readRows reads them all an
   assert.equal(G.readRows(d, "history").length, 1);
 });
 
+test("appendLine: rotations in one frozen millisecond with equal mtimes keep the newest archives by counter (stem changes)", () => {
+  const d = tmp();
+  const file = path.join(d, "changes.jsonl");
+  const realNow = Date.now;
+  try {
+    Date.now = () => 1_700_000_000_000;
+    for (let i = 0; i < 15; i++) {
+      G.appendLine(file, { n: i, pad: "x".repeat(50) }, { maxBytes: 10, archives: 3, stem: "changes" });
+      // Equal mtimes for every archive, so only the rotation order can tell them apart.
+      const past = new Date(1_700_000_000_000);
+      for (const n of fs.readdirSync(d)) if (/^changes-/.test(n)) fs.utimesSync(path.join(d, n), past, past);
+    }
+    const archives = fs.readdirSync(d).filter((n) => /^changes-[a-z0-9]+-\d+(-\d+)?\.jsonl$/.test(n));
+    assert.equal(archives.length, 3, `archives: ${archives}`);
+    const kept = archives.map((n) => JSON.parse(fs.readFileSync(path.join(d, n), "utf8")).n).sort((a, b) => a - b);
+    assert.deepEqual(kept, [11, 12, 13], `newest archives kept: ${kept}`);
+    assert.equal(JSON.parse(fs.readFileSync(file, "utf8")).n, 14, "live file holds the last line");
+  } finally {
+    Date.now = realNow;
+  }
+});
+
 test("appendLine: 8 processes x 25 lines of about 30 KB into one file, every line parses", async () => {
   const d = tmp();
   const file = path.join(d, "changes.jsonl");

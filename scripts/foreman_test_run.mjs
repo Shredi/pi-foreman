@@ -1116,7 +1116,8 @@ export function ignoredComparison(from, there, here) {
 }
 
 const HISTORY_FILE = "history.jsonl";
-const ARCHIVE_NAME = /^history-[a-z0-9]+-\d+(-\d+)?\.jsonl$/;
+// Groups: the base-36 time, the pid, the rotation counter (absent for the first archive of a millisecond).
+const ARCHIVE_NAME = /^history-([a-z0-9]+)-\d+(?:-(\d+))?\.jsonl$/;
 
 /** Appends one JSON line to <dir>/history.jsonl (foreman_test_groups.mjs appendLine: one write per line; over `maxBytes` the file is first renamed to a unique archive name and archives beyond the newest `keep` are deleted). Never throws. */
 export function appendHistory(dir, entry, { maxBytes = HISTORY_MAX_BYTES, keep = HISTORY_ARCHIVES } = {}) {
