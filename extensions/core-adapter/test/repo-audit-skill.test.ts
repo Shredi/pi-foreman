@@ -10,6 +10,8 @@ import { isHiddenSkill, parseFrontmatter, readVisibility } from "../skillvisibil
 import { parseMap } from "../../../scripts/foreman_test_groups.mjs";
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
+// Windows checkouts hand the skill and reference text back with CRLF: every read goes through readText, so the line-based checks see LF.
+const readText = (file: string) => fs.readFileSync(file, "utf8").replace(/\r\n/g, "\n");
 const ENV_KEYS = ["HOME", "USERPROFILE", "PI_CODING_AGENT_DIR"] as const;
 let saved: Record<string, string | undefined> = {};
 let tmp = "";
@@ -38,7 +40,7 @@ test("the skills/ dir loads repo-audit through Pi's loadSkills with zero diagnos
   assert.ok(skill, JSON.stringify(result.skills.map((s) => s.name)));
   assert.ok(skill.description.length > 0 && skill.description.length <= 1024);
   assert.equal(skill.disableModelInvocation, false);
-  const body = fs.readFileSync(path.join(REPO, "skills", "repo-audit", "SKILL.md"), "utf8");
+  const body = readText(path.join(REPO, "skills", "repo-audit", "SKILL.md"));
   assert.ok(body.includes("'audit the repo'"));
   assert.ok(skill.description.includes("'which review findings keep coming back'"));
   assert.ok(skill.description.includes("Not for security audits"));
@@ -56,7 +58,7 @@ test("the repo-audit description names the test-group trigger phrases and keeps 
 });
 
 test("SKILL.md has a Part: test groups section that names both modes, keeps the run rules and links the reference", () => {
-  const body = fs.readFileSync(path.join(REPO, "skills", "repo-audit", "SKILL.md"), "utf8");
+  const body = readText(path.join(REPO, "skills", "repo-audit", "SKILL.md"));
   const at = body.indexOf("## Part: test groups");
   assert.ok(at >= 0, "missing the ## Part: test groups heading");
   const section = body.slice(at);
@@ -68,7 +70,7 @@ test("SKILL.md has a Part: test groups section that names both modes, keeps the 
 test("references/test-groups.md names the eight checks, the 14-day skip and the record rules", () => {
   const file = path.join(REPO, "skills", "repo-audit", "references", "test-groups.md");
   assert.ok(fs.existsSync(file), "the reference file exists");
-  const text = fs.readFileSync(file, "utf8");
+  const text = readText(file);
   for (let i = 1; i <= 8; i++) assert.ok(new RegExp(`^\\| ${i} \\|`, "m").test(text), `check row ${i} is missing`);
   assert.ok(!/^\| 9 \|/m.test(text), "the check table has exactly eight rows");
   for (const label of ["each group runs alone", "run time per group", "single-file command", "hidden inputs", "shared rigs", "select-all paths", "ci jobs", "unstable tests"]) {
@@ -80,11 +82,22 @@ test("references/test-groups.md names the eight checks, the 14-day skip and the 
 });
 
 test("the JSON map example in references/test-groups.md parses with the harness's parseMap", () => {
-  const text = fs.readFileSync(path.join(REPO, "skills", "repo-audit", "references", "test-groups.md"), "utf8");
+  const text = readReference();
   const m = /```json\n([\s\S]*?)\n```/.exec(text);
   assert.ok(m, "the reference holds a json example");
   const parsed = parseMap(m[1]);
   assert.equal((parsed as { error?: string }).error, undefined, JSON.stringify(parsed));
+});
+
+test("CRLF copies of the reference keep the JSON example, the section slices and the check rows", () => {
+  const crlf = path.join(tmp, "test-groups-crlf.md");
+  fs.writeFileSync(crlf, readReference().replace(/\n/g, "\r\n"));
+  const text = readText(crlf);
+  const m = /```json\n([\s\S]*?)\n```/.exec(text);
+  assert.ok(m, "the CRLF reference holds a json example");
+  assert.equal((parseMap(m[1]) as { error?: string }).error, undefined);
+  assert.match(sectionOf(text, "## Tune without a record"), /file type/);
+  assert.match(text, /^\| 4 \|.*top-level folder.*imports/m);
 });
 
 test("repo-audit names its directory and its frontmatter marks it searchable", () => {
@@ -97,7 +110,7 @@ test("repo-audit names its directory and its frontmatter marks it searchable", (
   assert.ok(isHiddenSkill("repo-audit", { visible: cfg.skills.visible, hidden: cfg.skills.hidden }, "search"));
 });
 
-const readReference = () => fs.readFileSync(path.join(REPO, "skills", "repo-audit", "references", "test-groups.md"), "utf8");
+const readReference = () => readText(path.join(REPO, "skills", "repo-audit", "references", "test-groups.md"));
 const sectionOf = (text: string, heading: string) => {
   const at = text.indexOf(heading);
   assert.ok(at >= 0, `missing ${heading}`);
