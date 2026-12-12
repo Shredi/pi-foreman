@@ -101,6 +101,7 @@ State is the fresh-install state with the package defaults: `on`, `off` (a switc
 | [reports](#reports) | retro | toggle | on | Every role reports a fault of the harness, a rule, a prompt, a permission, routing or a skill with one `foreman_report` call at the moment it happens. The reports go to a small list in the notes of the repository (`.workflow/reports/`, never committed), each entry with a state; the foreman session manages it with `foreman_reports` and every session with `foreman reports`. `/foreman flag-ask` writes a report too. A main session without a parent gets the repeated open entries once at its first prompt (`retro.startNote`); `foreman reports migrate` moves the retired backlog over, and the reports of a remote or parent-opened session are imported when its notice arrives (`foreman reports import`). | `{"retro": {"report": true}}` | [retro](retro.md#reporting-at-the-source) |
 | [steward](#steward) | retro | toggle | off | Opt-in. `/foreman steward on` makes one main session the steward of the repository's report list: it groups the reports, starts one read-only helper on the strongest ranked model (`model: "top"`) to check each group, writes a steward report with the review-round numbers and proposes rounds, one question per round; it never starts a round without the owner's yes. A watch wakes it when enough new reports arrived or the oldest waited too long. Without a steward the main session is shown the repeated open reports at its start. | `{"steward": {"enabled": true}}` | [retro](retro.md#steward) |
 | [close](#close) | sessions |  | on | Records what a session creates, prints a CLOSE report and removes its own worktrees and scratch only when every precondition passes. | on by default | [close](close.md#config) |
+| [calm-view](#calm-view) | sessions |  | opt-in | Opt-in display mode. `/foreman calm on` (or `pi --calm`) draws pi-foreman's wait notes, timer, file, process and child wake notices, its info notices (panel, steward, review reminder, remote notice and receipt, restart, answered ask, read-only state, start note, close) and file writes and edits as one dim line each; Ctrl+O shows the full text. Questions, refusals, errors, failed checks, pull request notices and the other notices that stop a run never shrink. Drawing only: the model reads the same text in both views. | `/foreman calm on` | [sessions](sessions.md#calm-view) |
 | [trace](#trace) | ops | toggle | on | Writes allowlisted trace records per session and child (no command lines or file contents); by default it follows the effective retro switch. | on by default | [safety](safety.md#further-safety-and-runtime-keys) |
 | [parity-recorder](#parity-recorder) | ops |  | opt-in | Temporary (ts move, step N1): records what each harness Python script reads, writes and prints, with secrets masked, into a private folder under the agent dir for later comparison against a TypeScript port. It is controlled by a switch file with an expiry date and does nothing until you turn it on; a failure of the recorder never changes the script's behaviour. While it is on, a low-priority background worker started by the adapter replays new records and compares them with the port. | `foreman parity record on` | [recording](recording.md) |
 | [footer-ui](#footer-ui) | ui | toggle | on | Shows tokens and list-price cost in the footer, and the glyph set, with `/foreman cost` for a summary. | on by default | [sessions](sessions.md#commands) |
@@ -819,6 +820,12 @@ Switch: `steward.enabled` is true.
 | `close.worktreeDir` | `"../<repo>.worktrees"` | not in project/session (the worktree convention comes from the user or overlay config) |
 | `close.childWaitMs` | `60000` | not in project/session (the child close wait comes from the user or overlay config) |
 
+### calm-view
+
+**Calm view.** Opt-in display mode. `/foreman calm on` (or `pi --calm`) draws pi-foreman's wait notes, timer, file, process and child wake notices, its info notices (panel, steward, review reminder, remote notice and receipt, restart, answered ask, read-only state, start note, close) and file writes and edits as one dim line each; Ctrl+O shows the full text. Questions, refusals, errors, failed checks, pull request notices and the other notices that stop a run never shrink. Drawing only: the model reads the same text in both views.
+
+No config key.
+
 ### trace
 
 **Trace.** Writes allowlisted trace records per session and child (no command lines or file contents); by default it follows the effective retro switch.
@@ -1038,6 +1045,7 @@ Switch: `providers.*.cache.keepalive.enabled` is true.
 | [reports](#reports) | `foreman reports`, `/foreman flag-ask` |
 | [steward](#steward) | `/foreman steward` |
 | [close](#close) | `/foreman close`, `foreman close`, `foreman worktree` |
+| [calm-view](#calm-view) | `/foreman calm` |
 | [parity-recorder](#parity-recorder) | `foreman parity`, `foreman parity record on\|off\|status`, `foreman parity shadow`, `foreman parity status [--gate]`, `foreman parity replay`, `foreman parity export`, `foreman parity report` |
 | [footer-ui](#footer-ui) | `/foreman cost`, `/foreman dialogs` |
 | [dialogs-cli](#dialogs-cli) | `foreman dialogs` |
