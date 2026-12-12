@@ -13,9 +13,9 @@ export const CLAIM_CHECK_ENTRY = "pi-foreman-claim-check";
 /** Completed checks kept (newest). */
 export const CLAIM_CHECKS_MAX = 32;
 
-/** What the claim check is told to do; the adapter prepends it to the explorer's task, the advice line quotes it. */
+/** What the claim check is told to do; the adapter prepends it to the explorer's task (the refusal and advice lines quote claimCheckCall instead). */
 export function claimCheckInstructions(planPath: string): string {
-  return `Read ${planPath}. List every claim it makes about code (file:line, symbol, caller, consumer, test named) and check each against the code with file:line. Report claims that are wrong, unverifiable or unread; if the plan makes no claim about code, say so.`;
+  return `Read ${planPath}. List every claim it makes about code (file:line, symbol, caller, consumer, test named) and check each against the code with file:line. Report claims that are wrong, unverifiable or unread; if the plan makes no claim about code, say so. Then report three lists, each "none" when empty: (a) Summary against parts: every point where the plan's Summary section says something its later parts, or the ledger, do not say or say otherwise; the ledger is the LEDGER-*.md file the task names, else the only LEDGER-*.md in the plan's .workflow folder; with none or several, say so and compare with the parts only. (b) Changed names: every export, user-visible text or default the plan changes, with its callers, consumers and pinning tests found by a search (file:line), marking each one the plan does not name. (c) Platform premises: every statement about Windows, macOS, Linux, paths, shells, file locks, processes or file-system behaviour the plan gives without a probe output or a read source; quote it. Keep the run short: one search per changed name, no test runs.`;
 }
 
 /** The launch call a refusal or an advice line names. */
