@@ -72,7 +72,7 @@ test("D7: the system line is appended at the call site only with the field; the 
   assert.equal(calls.length, 2, "same fact cached");
   await k.judge({ ...BASE, approvedPlan: { ...plan, at: "2026-05-02T10:00:00Z" } }, ctx);
   assert.equal(calls.length, 3);
-  const texts = (task: string) => ({ ...BASE, launchTask: "t", readScope: { ...SCOPE, texts: { task } } as never });
+  const texts = (task: string) => ({ ...BASE, launchTask: "t", readScope: { cwd: "/w", roots: [], platform: "linux", floorEnv: {}, texts: { task } } as never });
   await k.judge(texts("A"), ctx);
   await k.judge(texts("A"), ctx);
   assert.equal(calls.length, 4);
