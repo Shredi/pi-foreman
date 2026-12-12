@@ -219,7 +219,7 @@ export const abspath = (ctx: ConfigCtx, p: string): string => pyPathFor(ctx.plat
 /** `os.path.realpath(p)` of the ctx (see `realpathP`). */
 export const realpath = (ctx: ConfigCtx, p: string): string => realpathP(ctx.fs, p, (x) => abspath(ctx, x), ctx.platform);
 
-/** `realpath` of the ctx, or null when the file root refuses a path inside it (a link with a non-UTF-8 target): the callers take the stricter outcome. */
+/** `realpath` of the ctx, or null when the file root refuses the path (outside it, or a link with a non-UTF-8 target): the callers take the stricter outcome. */
 const realpathOrRefused = (ctx: ConfigCtx, p: string): string | null => realpathStrictP(ctx.fs, p, (x) => abspath(ctx, x), ctx.platform);
 
 function nonDictCache(node: D, name: string, path: string[], who: string, warnings: string[]): boolean {
@@ -350,7 +350,7 @@ function tightenPattern(node: V, base: V, keys: string[], rule: Rule, done: stri
 export function workspaceRoot(ctx: ConfigCtx, projectDir: string): string {
   // A refused path (a link with a non-UTF-8 target) is an error, never a wider or different root: the Python resolves the link, this port cannot.
   const refused = (): never => {
-    throw new ConfigError(`cannot resolve the workspace root of ${projectDir}: a symbolic link on the path has a target that is not valid UTF-8 or leaves the file root`);
+    throw new ConfigError(`cannot resolve the workspace root of ${projectDir}: the path is outside the file root, or a symbolic link on it has a target that is not valid UTF-8 or leaves the file root`);
   };
   const real = realpathOrRefused(ctx, projectDir);
   if (real === null) return refused();

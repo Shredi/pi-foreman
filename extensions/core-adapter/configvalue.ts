@@ -240,6 +240,30 @@ export function isDirP(fs: CompatRoot, p: string): boolean {
   }
 }
 
+/** `isFileP` that answers null instead of false for a path the file root refuses as outside it (a config layer there must not count as missing). */
+export function isFileStrictP(fs: CompatRoot, p: string): boolean | null {
+  if (p.includes("\0")) return false;
+  try {
+    return isFile(fs, p);
+  } catch (e) {
+    if (sandbox(e)) return null;
+    if (refused(e)) return false;
+    throw e;
+  }
+}
+
+/** `isDirP` that answers null for a path outside the file root, like `isFileStrictP`. */
+export function isDirStrictP(fs: CompatRoot, p: string): boolean | null {
+  if (p.includes("\0")) return false;
+  try {
+    return isDir(fs, p);
+  } catch (e) {
+    if (sandbox(e)) return null;
+    if (refused(e)) return false;
+    throw e;
+  }
+}
+
 /**
  * The `os.path.realpath(p)` text of a Windows path the file root cannot place, else null. Node's `path.win32.resolve` is what the file root runs on a path: it keeps a path that is
  * already absolute and normal (and drops the separator that ends a path with a tail), but it moves an empty-server UNC path (`\\\x\y`: three or more leading separators) onto the cwd's
@@ -258,7 +282,8 @@ export function ntUnplaced(p: string, abspath: (p: string) => string): string | 
 
 /**
  * `os.path.realpath(p)`: a NUL character is the ValueError of CPython's lstat on posix, and on Windows (ntpath.realpath, gh-106242) the path as it is, made
- * absolute and normalised; a path outside the file root is kept as written, made absolute and normalised (nothing outside the root can be a link here).
+ * absolute and normalised; a path outside the file root is kept as written, made absolute and normalised. That is the lexical answer only: the root cannot see a link
+ * there, so a caller that decides on the result (trace.dir, scratchDir, the workspace root) uses `realpathStrictP`, which refuses such a path.
  * `abspath` is the caller's lexical absolute form.
  */
 export function realpathP(fs: CompatRoot, p: string, abspath: (p: string) => string, platform: string): string {
@@ -295,8 +320,9 @@ export function inFileRoot(fs: CompatRoot, abs: string): boolean {
 }
 
 /**
- * `realpathP` that tells a refusal from "outside the file root": null when the root refuses a path that lies inside it (a link whose target is not valid UTF-8,
- * or leaves the root: no realpath is known), the `realpathP` answer otherwise. Each caller takes the stricter outcome for null.
+ * `realpathP` that tells a refusal from an answer: null when the root refuses the path, whether it lies inside the root (a link whose target is not valid UTF-8 or
+ * leaves the root) or outside it (the root cannot see the links there, so no realpath is known; the lexical form could be a different place). The only paths kept as
+ * written are those `ntUnplaced` models. Each caller takes the stricter outcome for null.
  */
 export function realpathStrictP(fs: CompatRoot, p: string, abspath: (p: string) => string, platform: string): string | null {
   if (p.includes("\0")) {
@@ -311,8 +337,7 @@ export function realpathStrictP(fs: CompatRoot, p: string, abspath: (p: string) 
     return realpath(fs, p);
   } catch (e) {
     if (!refused(e)) throw e;
-    const abs = abspath(p);
-    return inFileRoot(fs, abs) ? null : abs;
+    return null;
   }
 }
 

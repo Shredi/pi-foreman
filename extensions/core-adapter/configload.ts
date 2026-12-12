@@ -12,7 +12,7 @@ import {
   withGitPack, withPrPack, withReviewTools, withToolSearch, withWorkTools, type ConfigCtx, type Issue,
 } from "./configcore.ts";
 import {
-  clone, cmpCodePoints, get, isDict, isValueError, isDirP, isFileP, orDict, pathlibFor, pyList, typeName, uncaughtOS, type D, type V,
+  clone, cmpCodePoints, get, isDict, isValueError, isDirStrictP, isFileStrictP, orDict, pathlibFor, pyList, typeName, uncaughtOS, type D, type V,
 } from "./configvalue.ts";
 
 
@@ -73,18 +73,25 @@ function readdirSorted(ctx: ConfigCtx, p: string): string[] {
   return names.sort(cmpCodePoints);
 }
 
+/** A config layer path as `Path.is_file()` / `is_dir()` read it; a path outside the file root is a ConfigError (exit 2), never a missing layer. */
+function layerProbe(ctx: ConfigCtx, probe: (fs: ConfigCtx["fs"], p: string) => boolean | null, p: string, what: string): boolean {
+  const r = probe(ctx.fs, p);
+  if (r === null) throw new ConfigError(`cannot read the ${what} ${p}: the path is outside the file root`);
+  return r;
+}
+
 /** `discover_l3`: (package name, config path) of every installed package with `pi.foreman.config`. */
 export function discoverL3(ctx: ConfigCtx, agentDir: string): [string, string][] {
   const pl = pathlibFor(ctx.platform);
   const P = pl.join;
   const nm = P(agentDir, "npm", "node_modules");
-  if (!isDirP(ctx.fs, nm)) return [];
+  if (!layerProbe(ctx, isDirStrictP, nm, "agent directory")) return [];
   const dirs: string[] = [];
   for (const name of readdirSorted(ctx, nm)) {
     const entry = P(nm, name);
-    if (name.startsWith("@") && isDirP(ctx.fs, entry)) {
-      for (const sub of readdirSorted(ctx, entry)) if (isDirP(ctx.fs, P(entry, sub))) dirs.push(P(entry, sub));
-    } else if (isDirP(ctx.fs, entry)) dirs.push(entry);
+    if (name.startsWith("@") && layerProbe(ctx, isDirStrictP, entry, "package directory")) {
+      for (const sub of readdirSorted(ctx, entry)) if (layerProbe(ctx, isDirStrictP, P(entry, sub), "package directory")) dirs.push(P(entry, sub));
+    } else if (layerProbe(ctx, isDirStrictP, entry, "package directory")) dirs.push(entry);
   }
   const out: [string, string][] = [];
   for (const d of dirs) {
@@ -193,7 +200,7 @@ export function loadConfig(ctx: ConfigCtx, o: LoadOptions): ConfigResult {
     }
   }
   const l2 = o.userFile ? P(o.userFile) : P(agent, "foreman.json");
-  if (isFileP(ctx.fs, l2)) {
+  if (layerProbe(ctx, isFileStrictP, l2, "user config")) {
     const data = loadLayer("L2", l2);
     if (data !== null) {
       absolutizeRoleFiles(ctx, data, pl.parent(l2));
@@ -204,7 +211,7 @@ export function loadConfig(ctx: ConfigCtx, o: LoadOptions): ConfigResult {
   let basePermissions = clone(get(orDict(get(cfg, "safety")), "permissions"));
   if (o.trustedProject) {
     const pf = P(projectDir, ".pi", "foreman.json");
-    if (isFileP(ctx.fs, pf)) {
+    if (layerProbe(ctx, isFileStrictP, pf, "project config")) {
       const data = loadLayer("project", pf);
       if (data !== null) {
         cfg = projectApply(ctx, cfg, data, warnings, "project", projectDir);
