@@ -5794,6 +5794,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         notices = [...launched.notices.map((n) => n.text), ...switchedLines, ...equalLines, ...topLines, ...cappedLines, ...handoffLines];
         const clamp = applyLaunchTimeouts(input, get(s.config.config, "roles"), get(s.config.config, "ceremony.childTimeoutSeconds"), get(s.config.config, "ceremony.launchTimeoutCapMinutes"));
         if (clamp) s.trace?.emit({ event: "launch_timeout", ...clamp, reason: "cap" });
+        if (clamp) notices.push(`pi-foreman: the time limit ${clamp.requested_ms} ms asked for the ${clamp.role} was cut to ${clamp.written_ms} ms by ceremony.launchTimeoutCapMinutes.`);
         applyActiveLimit(input, get(s.config.config, "ceremony.launchTimeoutCapMinutes"));
       }
       const pc = payloadCtx(s, ctx);
