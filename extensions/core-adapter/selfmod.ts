@@ -27,7 +27,7 @@ const HITS = {
   "selfmod-agent-harness": "this writes a harness folder or file of the Pi agent dir (extensions, npm, agents, intercom, claude-config, foreman.json, claude-bridge.json), which changes what Pi loads and runs",
   "selfmod-user-config": "this writes the user's git config or Claude folder (~/.gitconfig, ~/.config/git, $XDG_CONFIG_HOME/git, ~/.claude), which change how git and Claude run commands as the user",
   "selfmod-agent-dir": "this removes or renames the Pi agent dir, the folder that holds it, or its pi-foreman folder, which breaks every running session",
-  "selfmod-state-read": "this reads pi-foreman session state of other sessions, which a child does not read, except the parity corpus and blobs folders, hook-errors.log and record.on under state/parity",
+  "selfmod-state-read": "this reads pi-foreman state, which a child does not read, except its own handoff and scratch dirs, the parity corpus and blobs folders, hook-errors.log and record.on under state/parity, and the test-history folder",
 } as const;
 type SelfmodRule = keyof typeof HITS;
 const hit = (rule: SelfmodRule): SelfmodHit => ({ rule, reason: HITS[rule] });
@@ -110,6 +110,12 @@ function parityReadable(platform: string, states: string[], c: string): boolean 
   });
 }
 
+/** The test-history folder a helper child may read: `<state>/test-history` and everything below. Reads only; every spelling is judged on its own, so a link out of it is caught by its real path. */
+function testHistoryReadable(platform: string, states: string[], c: string): boolean {
+  const x = platform === "win32" ? path.win32 : path.posix;
+  return states.some((s) => under(platform, x.join(s, "test-history"), c));
+}
+
 function classify(abs: string, dir: Dir, cwd: string, r: GateRoots, platform: string): SelfmodHit | undefined {
   const real = r.realpath ?? (platform === process.platform ? realDefault : () => null);
   const x = platform === "win32" ? path.win32 : path.posix;
@@ -133,7 +139,7 @@ function classify(abs: string, dir: Dir, cwd: string, r: GateRoots, platform: st
   const real_ = spellings(platform, abs, real).flatMap((s) => [...new Set([s, dotFold(platform, s)])]);
   for (const c of [...real_, ...real_.flatMap((s) => shortNameSpellings(platform, s, RULE_NAMES))]) {
     if (dir === "read") {
-      if (r.child && states.some((s) => under(platform, s, c)) && !own.some((d) => under(platform, d, c)) && !parityReadable(platform, states, c)) return hit("selfmod-state-read");
+      if (r.child && states.some((s) => under(platform, s, c)) && !own.some((d) => under(platform, d, c)) && !parityReadable(platform, states, c) && !testHistoryReadable(platform, states, c)) return hit("selfmod-state-read");
       continue;
     }
     if (sessionDirs.includes(c)) return hit("selfmod-session-dir");
