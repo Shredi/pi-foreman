@@ -542,7 +542,7 @@ export default class ForemanAgents extends View {
     this.planNoticed = true;
     guard(() => notify({
       title: "Pages moved to the sidebar",
-      body: "The plan block of this layout is now a one-line stub; remove {\"mod\": \"pi-foreman-plan\"} from its stack (layouts/<name>.json). See docs/herdr.md#pages-in-the-sidebar.",
+      body: "The plan block of this layout is now a one-line stub; remove {\"mod\": \"pi-foreman-plan\"} from its stack (layouts/<name>.json). To open page links from another personal layout, add \"link_handlers\": [\"pi-foreman\"] to it. See docs/herdr.md#pages-in-the-sidebar.",
       level: "info",
     }));
   }

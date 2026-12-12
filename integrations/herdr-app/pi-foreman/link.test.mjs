@@ -211,3 +211,12 @@ test("a plugin open beside a terminal in a hidden tab selects that tab once; a s
   assert.equal(await t.handle({ link: url(URL1), source: src() }), "handled");
   assert.match([...t.files.entries()].find(([p]) => p.endsWith("opener.log"))[1], /could not show the owner's tab/);
 });
+
+test("the production host has every call the handler uses, run included", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { linkHost } = await import("./link.js");
+  const code = readFileSync(new URL("./link.js", import.meta.url), "utf8");
+  const used = new Set([...code.matchAll(/\bhost\.(\w+)/g)].map((m) => m[1]));
+  assert.ok(used.has("run"));
+  for (const k of used) assert.equal(typeof linkHost[k], "function", `production host lacks ${k}`);
+});

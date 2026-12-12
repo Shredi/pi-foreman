@@ -539,7 +539,7 @@ Plans, notes and results of a session open from its card in the sidebar (`integr
 the newest page (`Plan · title · new`, or the age once seen), else `no pages yet`; right, a group of three buttons: the plan (with a blue dot while unread), the
 newest note (with the note count) and the list of all pages. A button with nothing behind it is greyed with a "No plan/note/pages yet" tooltip. The group shows
 on the hovered card and on the shown session. A section header with unread pages shows an accent pill `N new` that opens the list window with only those pages.
-Remote sessions get the same line and group; their pages are read on that machine and open as a copy.
+Remote sessions get the same line and group; their pages are read on that machine and open as a copy; a click on such a card button from a remote tab goes to the system browser.
 
 **Reading pages.** The mod reads `<show dir>/pages/pages.json` of each session: when the plan/note version hint of the radar moves, else every 30 s (a new
 `result.html` changes no hint, so it shows within 30 s); a remote session with neither a plan nor a note version at most every 5 minutes. Every read has its own key

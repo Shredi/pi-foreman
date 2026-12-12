@@ -45,3 +45,10 @@ test("the layout walk is cached by layout name", () => {
   m.planBlockNotice();
   assert.equal(world.notices.length, 1, "another layout is looked at again");
 });
+
+test("the notice tells how to add the link handler to another layout", () => {
+  world.notices = []; world.shared = { layout: "lh1" }; world.layout = withBlock;
+  const m = mod();
+  m.planBlockNotice();
+  assert.match(world.notices[0].body, /"link_handlers": \["pi-foreman"\]/);
+});
