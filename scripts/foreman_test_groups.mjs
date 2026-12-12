@@ -274,17 +274,27 @@ export function appendLine(file, obj, { maxBytes, archives, stem = path.basename
     } catch {}
     if (size > maxBytes) {
       const base = `${stem}-${Date.now().toString(36)}-${process.pid}`;
-      let target = path.join(dir, `${base}.jsonl`);
-      for (let n = 1; fs.existsSync(target); n++) target = path.join(dir, `${base}-${n}.jsonl`);
+      // One more than the highest counter already used for this base (bare name = 0), so a freed lower name is never reused.
+      const own = new RegExp(`^${escapeRe(base)}(?:-(\\d+))?\\.jsonl$`);
+      let top = -1;
+      for (const n of fs.readdirSync(dir)) {
+        const m = own.exec(n);
+        if (m) top = Math.max(top, m[1] === undefined ? 0 : Number(m[1]));
+      }
+      const target = path.join(dir, top < 0 ? `${base}.jsonl` : `${base}-${top + 1}.jsonl`);
       try {
         fs.renameSync(file, target);
       } catch {}
-      const name = new RegExp(`^${escapeRe(stem)}-[a-z0-9]+-\\d+(-\\d+)?\\.jsonl$`);
+      // Groups: the base-36 time, the pid, the rotation counter (absent for the first archive of a millisecond).
+      const name = new RegExp(`^${escapeRe(stem)}-([a-z0-9]+)-\\d+(?:-(\\d+))?\\.jsonl$`);
       const old = fs
         .readdirSync(dir)
         .filter((n) => name.test(n))
-        .map((n) => ({ n, t: fs.statSync(path.join(dir, n)).mtimeMs }))
-        .sort((a, b) => b.t - a.t || (a.n < b.n ? 1 : -1));
+        .map((n) => {
+          const m = name.exec(n);
+          return { n, time: parseInt(m[1], 36), counter: Number(m[2] ?? 0), t: fs.statSync(path.join(dir, n)).mtimeMs };
+        })
+        .sort((a, b) => b.time - a.time || b.counter - a.counter || b.t - a.t || (a.n < b.n ? 1 : -1));
       for (const a of old.slice(archives)) fs.rmSync(path.join(dir, a.n), { force: true });
     }
     const buf = Buffer.from(`${JSON.stringify(obj)}\n`);
