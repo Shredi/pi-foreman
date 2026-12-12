@@ -88,7 +88,7 @@ import { RUN_END_EVENTS, SUPERVISOR_TOOL, SupervisorWindow, roleToolsFrom } from
 import { branchMergedFact, branchMove, chainHint, runShellWriteGuard, shellWriteGuardPayload, shellWriteVerdict } from "./shellwriteguard.ts";
 import { childRoleIds, roleLaunchBlock, roleModelBlock } from "./roles.ts";
 import { BRIDGE_PROVIDER, BridgeIsolation, bridgeAuthNotice, providersLine, isolationDir, isolationDoctor, isolationOn, loadOrderNotice, PROJECT_BRIDGE_FIX, PROJECT_CLAUDE_FIX, projectBridgeConfigRisks, projectClaudeRisks } from "./bridgeiso.ts";
-import { activeLimitOf, applyActiveLimit, applyLaunchModels, applyLaunchTimeouts, childCallLimitSeconds, roleModelsOf, roleTimeoutMs, rowModelOf, splitLevel, STRENGTHS } from "./launchmodel.ts";
+import { activeLimitLaunchNotice, activeLimitOf, applyActiveLimit, applyLaunchModels, applyLaunchTimeouts, childCallLimitSeconds, roleModelsOf, roleTimeoutMs, rowModelOf, splitLevel, STRENGTHS } from "./launchmodel.ts";
 import { hubWorkflowDriftLines } from "./hubdrift.ts";
 import { userPromptOf } from "./review.ts";
 import { git, resolveDiffBase, ReviewFacts, setFactMergeBase } from "./diffscan.ts";
@@ -1068,7 +1068,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   if (process.env.PI_SUBAGENT_CHILD === "1" && launchBinding?.scratch) process.env[SCRATCH_ENV] = launchBinding.scratch;
   if (process.env.PI_SUBAGENT_CHILD === "1" && launchBinding?.out) process.env[OUT_ENV] = launchBinding.out;
   if (process.env.PI_SUBAGENT_CHILD === "1" && launchBinding?.callLimitSeconds) process.env[CALL_LIMIT_ENV] = String(launchBinding.callLimitSeconds);
-  // Active-time limit (activelimit.ts): a builder/reviewer child refuses every tool call once its run time minus its test-queue wait passes the limit.
+  // Active-time limit (activelimit.ts): a builder/reviewer child refuses every tool call once its run time minus its test-queue wait and test-run time passes the limit.
   const activeLimit = process.env.PI_SUBAGENT_CHILD === "1" && launchBinding?.activeLimitSeconds && launchBinding.out
     ? activeLimiter({ out: launchBinding.out, limitMs: launchBinding.activeLimitSeconds * 1000, startMs: Date.now() - process.uptime() * 1000 })
     : undefined;
@@ -5795,6 +5795,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         const clamp = applyLaunchTimeouts(input, get(s.config.config, "roles"), get(s.config.config, "ceremony.childTimeoutSeconds"), get(s.config.config, "ceremony.launchTimeoutCapMinutes"));
         if (clamp) s.trace?.emit({ event: "launch_timeout", ...clamp, reason: "cap" });
         applyActiveLimit(input, get(s.config.config, "ceremony.launchTimeoutCapMinutes"));
+        const limitLine = activeLimitLaunchNotice(input, get(s.config.config, "ceremony.launchTimeoutCapMinutes"));
+        if (limitLine) notices.push(limitLine);
       }
       const pc = payloadCtx(s, ctx);
       // safety.preBash.hooks (prebash.ts): user-configured hooks before a bash call; a hook error is traced and ignored unless safety.preBash.strict
