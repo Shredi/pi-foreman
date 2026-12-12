@@ -487,23 +487,27 @@ class Failure(Base):
             with self.subTest(size=size):
                 unit = "password=SeA%dAbAcA\\u0041 \n"
                 text = "".join(unit.replace("%d", "%dx%d" % (1000 + i % 300, i % 300)) for i in range(size // 36))
-                self.parity.mkdir(parents=True, exist_ok=True)
-                for f in self.parity.rglob("*"):
-                    if f.is_file() and f.name != "record.on":
-                        f.unlink()
                 self.on()
                 p = self.script("s.py", "import sys\nsys.stdout.write(%r)\n" % text)
-                t0 = time.perf_counter()
-                plain = self.direct(p)
-                t_plain = time.perf_counter() - t0
-                t0 = time.perf_counter()
-                r = self.hooked(p)
-                t_hook = time.perf_counter() - t0
-                self.assertEqual((r.returncode, r.stdout, r.stderr), (plain.returncode, plain.stdout, plain.stderr))
+                t_plain, t_hook = [], []
+                for _ in range(3):
+                    t0 = time.perf_counter()
+                    plain = self.direct(p)
+                    t_plain.append(time.perf_counter() - t0)
+                for _ in range(3):
+                    # each hooked run appends one line to hook-errors.log: start from a clean folder (record.on stays)
+                    for f in self.parity.rglob("*"):
+                        if f.is_file() and f.name != "record.on":
+                            f.unlink()
+                    t0 = time.perf_counter()
+                    r = self.hooked(p)
+                    t_hook.append(time.perf_counter() - t0)
+                    self.assertEqual((r.returncode, r.stdout, r.stderr), (plain.returncode, plain.stdout, plain.stderr))
+                    self.assertEqual(self.records(), [])
+                    self.assertEqual(len(self.errors()), 1, self.errors())
                 if size > 100 * 1024:
-                    self.assertLessEqual(t_hook - t_plain, 0.3)
-                self.assertEqual(self.records(), [])
-                self.assertEqual(len(self.errors()), 1, self.errors())
+                    # noise only adds time to a run, so each minimum estimates its own run time
+                    self.assertLessEqual(min(t_hook) - min(t_plain), 0.3)
 
     def test_slow_injection_ignored_outside_test_agent_dir(self):
         self.on()

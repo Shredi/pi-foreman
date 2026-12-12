@@ -1,0 +1,110 @@
+// A Windows create error on a lock file that is being deleted (EPERM/EACCES/EBUSY) is "busy", not a hard failure.
+import assert from "node:assert/strict";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { afterEach, test } from "node:test";
+import { mkTestTmp } from "./_tmpbase.ts";
+import { createFileRoot } from "../paritykit.ts";
+import { runSpawnGuard } from "../ledger-guard-spawn.ts";
+import { LedgerLockedError, setLockFsForTest, takeLedgerLock, takeLedgerLockAsync } from "../ledgerlockfs.ts";
+
+afterEach(() => setLockFsForTest(null));
+const mk = () => fs.realpathSync.native(mkTestTmp("llwb-"));
+const eperm = (code = "EPERM") => Object.assign(new Error(`${code}: simulated`), { code });
+
+/** openSync that fails `n` times with `code` (removing a placeholder at the path on each failure: the delete finishes), then really creates. */
+function flaky(n: number, code: string, calls: { n: number }): typeof fs.openSync {
+  return ((p: fs.PathLike, flags: fs.OpenMode) => {
+    calls.n++;
+    if (calls.n <= n) {
+      fs.rmSync(p as string, { force: true });
+      throw eperm(code);
+    }
+    return fs.openSync(p, flags);
+  }) as typeof fs.openSync;
+}
+
+test("win32: EPERM with a file at the lock path, then success: the lock is taken (sync and async)", async () => {
+  const dir = mk();
+  try {
+    for (const code of ["EPERM", "EACCES", "EBUSY"]) {
+      for (const mode of ["sync", "async"]) {
+        const file = path.join(dir, `L-${code}-${mode}.md`);
+        fs.writeFileSync(`${file}.lock`, "placeholder");
+        const calls = { n: 0 };
+        setLockFsForTest({ platform: "win32", openSync: flaky(1, code, calls) });
+        const release = mode === "sync" ? takeLedgerLock(file, 2000) : await takeLedgerLockAsync(file, 2000);
+        assert.equal(calls.n, 2);
+        assert.match(fs.readFileSync(`${file}.lock`, "utf8"), new RegExp(`^${process.pid} `));
+        release();
+        assert.equal(fs.existsSync(`${file}.lock`), false);
+      }
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("win32: EPERM with nothing at the lock path rethrows quickly", async () => {
+  const dir = mk();
+  try {
+    const file = path.join(dir, "L.md");
+    const calls = { n: 0 };
+    setLockFsForTest({ platform: "win32", openSync: (() => { calls.n++; throw eperm(); }) as typeof fs.openSync });
+    const t0 = Date.now();
+    assert.throws(() => takeLedgerLock(file, 2000), { code: "EPERM" });
+    await assert.rejects(takeLedgerLockAsync(file, 2000), { code: "EPERM" });
+    assert.ok(Date.now() - t0 < 500, `took ${Date.now() - t0} ms`);
+    assert.equal(calls.n, 6, "one create and two immediate retries per call");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("win32: EPERM with a file at the path until the deadline rethrows the create error, not LedgerLockedError", async () => {
+  const dir = mk();
+  try {
+    const file = path.join(dir, "L.md");
+    fs.writeFileSync(`${file}.lock`, "placeholder");
+    setLockFsForTest({ platform: "win32", openSync: (() => { throw eperm(); }) as typeof fs.openSync });
+    for (const take of [() => takeLedgerLock(file, 100), () => takeLedgerLockAsync(file, 100)]) {
+      await assert.rejects(async () => take(), (e: Error) => (e as NodeJS.ErrnoException).code === "EPERM" && !(e instanceof LedgerLockedError));
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("linux: EPERM rethrows at once, even with a file at the path", () => {
+  const dir = mk();
+  try {
+    const file = path.join(dir, "L.md");
+    fs.writeFileSync(`${file}.lock`, "placeholder");
+    const calls = { n: 0 };
+    setLockFsForTest({ platform: "linux", openSync: (() => { calls.n++; throw eperm(); }) as typeof fs.openSync });
+    assert.throws(() => takeLedgerLock(file, 2000), { code: "EPERM" });
+    assert.equal(calls.n, 1);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("win32: the task-count bump holds the lock across a transient EPERM (not unlocked)", () => {
+  const dir = mk();
+  try {
+    const lock = path.join(dir, "fable-orch-tasks-wbusy.json.lock");
+    fs.writeFileSync(lock, "placeholder");
+    const calls = { n: 0 };
+    setLockFsForTest({ platform: "win32", openSync: flaky(1, "EPERM", calls) });
+    const r = runSpawnGuard(
+      { fs: createFileRoot(dir, { cwd: dir }), env: { TMPDIR: dir, LEDGER_GUARD_TASKS: "3", FABLE_ORCH_METRICS: "0" }, cwd: dir, now: () => Date.now() },
+      JSON.stringify({ tool_name: "TaskCreate", session_id: "wbusy" }),
+    );
+    assert.equal(r.exit, 0);
+    assert.equal(calls.n, 2, "the second create took the lock");
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, "fable-orch-tasks-wbusy.json"), "utf8")), { count: 1, denied: false });
+    assert.equal(fs.existsSync(lock), false, "the lock is released");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
