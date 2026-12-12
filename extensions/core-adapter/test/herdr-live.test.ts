@@ -5,7 +5,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { mkTestTmp, rmTestTmp } from "./_tmpbase.ts";
 import {
-  maskPageIds, validName, pngSize, parseShotArgs, cropRect, imageCommands, normalizeWindows, findHerdrWindow, toScreenPoint, coverCheck, findRoot, main, SIDEBAR_PX,
+  maskPageIds, validName, pngSize, parseShotArgs, cropRect, imageCommands, normalizeWindows, findHerdrWindow, toScreenPoint, coverCheck, findRoot, main, SIDEBAR_PT, sidebarWidthPx,
 } from "../../../scripts/herdr_live.mjs";
 
 const ID = "abcdefghijklmnopqrstuvwxyz"; // 26 chars, none outside a-z (no 0, 1, 8, 9)
@@ -81,8 +81,8 @@ test("pngSize reads the header", () => {
 // ---- shot planning ------------------------------------------------------------------------------------------------------------------------
 
 test("parseShotArgs: name, crop, sidebar, width; bad input is an error", () => {
-  assert.deepEqual(parseShotArgs(["a"]), { name: "a", crop: null, sidebar: false, sidebarPx: SIDEBAR_PX, width: null });
-  assert.deepEqual(parseShotArgs(["a", "--crop", "1,2,30,40", "--width", "800"]), { name: "a", crop: { x: 1, y: 2, w: 30, h: 40 }, sidebar: false, sidebarPx: SIDEBAR_PX, width: 800 });
+  assert.deepEqual(parseShotArgs(["a"]), { name: "a", crop: null, sidebar: false, sidebarPx: null, width: null });
+  assert.deepEqual(parseShotArgs(["a", "--crop", "1,2,30,40", "--width", "800"]), { name: "a", crop: { x: 1, y: 2, w: 30, h: 40 }, sidebar: false, sidebarPx: null, width: 800 });
   assert.equal(parseShotArgs(["a", "--sidebar", "--sidebar-px", "500"]).sidebarPx, 500);
   for (const bad of [[], ["../x"], ["a/b"], ["a", "--crop"], ["a", "--crop", "1,2,3"], ["a", "--crop", "1,2,0,4"], ["a", "--crop", "1,2,3,4", "--sidebar"], ["a", "--width", "0"], ["a", "--x"], ["a", "b"], ["a", "--sidebar-px", "x"]]) {
     assert.ok(parseShotArgs(bad).error, JSON.stringify(bad));
@@ -92,7 +92,11 @@ test("parseShotArgs: name, crop, sidebar, width; bad input is an error", () => {
 test("cropRect clamps to the frame, fills the sidebar, and refuses a crop outside", () => {
   const size = { w: 4112, h: 2580 };
   assert.equal(cropRect(parseShotArgs(["a"]), size), null);
-  assert.deepEqual(cropRect(parseShotArgs(["a", "--sidebar"]), size), { x: 0, y: 0, w: SIDEBAR_PX, h: 2580 });
+  assert.deepEqual(cropRect(parseShotArgs(["a", "--sidebar"]), size), { x: 0, y: 0, w: 960, h: 2580 });
+  assert.deepEqual(cropRect(parseShotArgs(["a", "--sidebar"]), size, 3), { x: 0, y: 0, w: 1440, h: 2580 });
+  assert.deepEqual(cropRect(parseShotArgs(["a", "--sidebar", "--sidebar-px", "500"]), size, 3), { x: 0, y: 0, w: 500, h: 2580 });
+  assert.equal(sidebarWidthPx(2), SIDEBAR_PT * 2);
+  assert.equal(sidebarWidthPx(NaN), SIDEBAR_PT * 2);
   assert.deepEqual(cropRect(parseShotArgs(["a", "--crop", "4000,0,500,100"]), size), { x: 4000, y: 0, w: 112, h: 100 });
   assert.ok(cropRect(parseShotArgs(["a", "--crop", "5000,0,5,5"]), size)?.error);
 });
@@ -238,13 +242,27 @@ test("shot: a plain shot goes to .workflow/shots/<name>.png and prints the path;
   assert.deepEqual(a.calls[0].args, ["shot", p]);
   const b = deps(() => undefined);
   assert.equal(main(["shot", "two", "--sidebar", "--width", "600"], b.d), 0);
-  assert.deepEqual(b.calls.map((c) => c.cmd), ["herdr-app", "sips", "sips"]);
-  assert.deepEqual(b.calls[1].args.slice(0, 6), ["-c", "2580", String(SIDEBAR_PX), "--cropOffset", "0", "0"]);
-  assert.ok(b.calls[1].args[6].endsWith("two-full.png"));
+  assert.deepEqual(b.calls.map((c) => c.cmd), ["herdr-app", "osascript", "sips", "sips"]);
+  assert.deepEqual(b.calls[2].args.slice(0, 6), ["-c", "2580", "960", "--cropOffset", "0", "0"]);
+  assert.ok(b.calls[2].args[6].endsWith("two-full.png"));
   assert.ok(b.out[0].endsWith("two.png"));
   const c = deps(() => undefined, { platform: "linux" });
   assert.equal(main(["shot", "three", "--crop", "1,2,3,4"], c.d), 0);
   assert.equal(c.calls[1].cmd, "magick");
+});
+
+test("shot --sidebar takes its default width from the window list scale (480 points), 2 without a window", () => {
+  const wide = JSON.stringify([{ o: "Herdr", l: 0, b: { X: 0, Y: 39, Width: 1371, Height: 800 } }]);
+  const a = deps((c) => (c.cmd === "osascript" ? { stdout: wide } : undefined));
+  assert.equal(main(["shot", "s", "--sidebar"], a.d), 0);
+  assert.equal(a.calls.find((c) => c.cmd === "sips")?.args[2], "1440");
+  const b = deps((c) => (c.cmd === "osascript" ? { stdout: "[]" } : undefined));
+  assert.equal(main(["shot", "s", "--sidebar"], b.d), 0);
+  assert.equal(b.calls.find((c) => c.cmd === "sips")?.args[2], "960");
+  const c = deps((x) => (x.cmd === "osascript" ? { stdout: wide } : undefined));
+  assert.equal(main(["shot", "s", "--sidebar", "--sidebar-px", "500"], c.d), 0);
+  assert.equal(c.calls.find((x) => x.cmd === "sips")?.args[2], "500");
+  assert.equal(c.calls.some((x) => x.cmd === "osascript"), false);
 });
 
 test("shot refuses a bad name and a failing image tool", () => {

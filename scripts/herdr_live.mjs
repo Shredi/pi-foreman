@@ -15,8 +15,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
-/** Default width of the --sidebar crop in frame pixels (the frame is 2x the logical window on a Retina screen). */
-export const SIDEBAR_PX = 700;
+/** Default width of the --sidebar crop in points (logical window pixels); the crop is this times the frame scale. */
+export const SIDEBAR_PT = 480;
+/** The frame scale used when the window list is unavailable (a Retina screen). */
+export const DEFAULT_SCALE = 2;
 /** The app name `tell application` activates, and the text the window's owner name must contain (case-insensitive). */
 export const APP_NAME = "Herdr";
 const NAME_RE = /^[A-Za-z0-9._-]+$/;
@@ -46,7 +48,7 @@ const intArg = (s) => (/^\d+$/.test(String(s)) && Number(s) > 0 ? Number(s) : nu
  * @returns {any}
  */
 export function parseShotArgs(args) {
-  const out = { name: null, crop: null, sidebar: false, sidebarPx: SIDEBAR_PX, width: null };
+  const out = { name: null, crop: null, sidebar: false, sidebarPx: null, width: null };
   const rest = [...args];
   while (rest.length) {
     const a = rest.shift();
@@ -71,13 +73,19 @@ export function parseShotArgs(args) {
   return out;
 }
 
+/** The default sidebar width in frame pixels for a frame scale. */
+export function sidebarWidthPx(scale) {
+  return SIDEBAR_PT * (Number.isFinite(scale) && scale > 0 ? scale : DEFAULT_SCALE);
+}
+
 /** The crop rectangle of the options inside a frame of `size`, clamped to the frame; null for no crop. 
  * @param {any} opts
  * @param {{w: number, h: number}} size
+ * @param {number} [scale]
  * @returns {any}
  */
-export function cropRect(opts, size) {
-  const r = opts.crop ?? (opts.sidebar ? { x: 0, y: 0, w: opts.sidebarPx, h: size.h } : null);
+export function cropRect(opts, size, scale = DEFAULT_SCALE) {
+  const r = opts.crop ?? (opts.sidebar ? { x: 0, y: 0, w: opts.sidebarPx ?? Math.round(sidebarWidthPx(scale)), h: size.h } : null);
   if (!r) return null;
   if (r.x >= size.w || r.y >= size.h) return { error: "shot: the crop lies outside the frame" };
   return { x: r.x, y: r.y, w: Math.min(r.w, size.w - r.x), h: Math.min(r.h, size.h - r.y) };
@@ -299,6 +307,18 @@ function takeFrame(d, file) {
   return size ?? { error: `herdr-app shot: ${path.basename(file)} is no PNG` };
 }
 
+/** Frame width / Herdr window width from the window list (macOS), else DEFAULT_SCALE. */
+function frameScale(d, size) {
+  if (d.platform !== "darwin") return DEFAULT_SCALE;
+  try {
+    const wl = d.run("osascript", ["-l", "JavaScript", "-e", JXA_WINDOWS]);
+    const win = findHerdrWindow(normalizeWindows(JSON.parse(wl.stdout)));
+    return win ? size.w / win.w : DEFAULT_SCALE;
+  } catch {
+    return DEFAULT_SCALE;
+  }
+}
+
 function cmdShot(d, args) {
   const o = parseShotArgs(args);
   if (o.error) return fail(d, o.error);
@@ -310,7 +330,7 @@ function cmdShot(d, args) {
   const size = takeFrame(d, fullPath);
   if (size.error) return fail(d, size.error);
   if (processed) {
-    const rect = cropRect(o, size);
+    const rect = cropRect(o, size, o.sidebar && o.sidebarPx === null ? frameScale(d, size) : DEFAULT_SCALE);
     if (rect?.error) return fail(d, rect.error);
     for (const [cmd, a] of imageCommands(d.platform, fullPath, finalPath, rect, o.width)) {
       const r = d.run(cmd, a);
