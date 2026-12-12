@@ -51,10 +51,10 @@ test("win32: EPERM with nothing at the lock path rethrows quickly", async () => 
     const file = path.join(dir, "L.md");
     const calls = { n: 0 };
     setLockFsForTest({ platform: "win32", openSync: (() => { calls.n++; throw eperm(); }) as typeof fs.openSync });
-    const t0 = Date.now();
     assert.throws(() => takeLedgerLock(file, 2000), { code: "EPERM" });
     await assert.rejects(takeLedgerLockAsync(file, 2000), { code: "EPERM" });
-    assert.ok(Date.now() - t0 < 1500, `took ${Date.now() - t0} ms`);
+    // No wall-clock bound (flakes under load): without the cap the deadline would end the wait with the same EPERM, after
+    // many more creates, so the exact create count below is what proves the rethrow came from the cap.
     assert.equal(calls.n, 120, "20 attempts of one create and two immediate retries, per call");
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -196,10 +196,9 @@ test("win32: EPERM + lstat ENOENT forever rethrows EPERM after the cap, well und
       const file = path.join(dir, `L-forever-${mode}.md`);
       const calls = { n: 0 };
       setLockFsForTest(ghostFs(() => true, calls));
-      const t0 = Date.now();
       if (mode === "sync") assert.throws(() => takeLedgerLock(file, 5000), { code: "EPERM" });
       else await assert.rejects(takeLedgerLockAsync(file, 5000), { code: "EPERM" });
-      assert.ok(Date.now() - t0 < 1000, `took ${Date.now() - t0} ms`);
+      // No wall-clock bound (flakes under load): a deadline rethrow is also EPERM but follows far more than 60 creates.
       assert.equal(calls.n, 60, "20 attempts of 3 creates");
     }
   } finally {
