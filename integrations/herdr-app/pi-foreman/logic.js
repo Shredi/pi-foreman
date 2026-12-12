@@ -69,14 +69,29 @@ export function pruneSeen(seen, listed, good) {
 
 // ---- the owner of a browser view -----------------------------------------------------------------------------------------
 
-/** The owner terminal of a browser open in herdr tab `tab`: the stored owner of that tab while its terminal still exists (`live`: a Set of addresses) and is
- *  no browser view, else the focused terminal when it is on that tab, else the clicked session's terminal (a browser view never). `{owner, store}`: store is true
- *  when a new owner was picked and is to be kept for the tab. */
-export function chooseOwner({ stored, live, isBrowser, tab, focusedTab, focusedTerm, clicked }) {
-  if (typeof stored === "string" && live.has(stored) && !isBrowser(stored)) return { owner: stored, store: false };
+/** True when `terminal` is placed in a tab of THIS computer: a `panes()` entry names it and that entry's tab sits in a `spaces()` entry whose `machine` is null
+ *  (`herdr.d.ts`). A popup, float or hidden terminal has no pane, a remote one sits in a space with a machine. herdr-web-browser finds its owner in the tabs
+ *  and, when it is in none, splits whatever pane has focus (possibly a remote one), so only a placed local terminal may be an owner. */
+export function placedLocal(panes, spaces, terminal) {
+  if (typeof terminal !== "string" || terminal === "") return false;
+  const tabs = new Set();
+  for (const s of Array.isArray(spaces) ? spaces : []) {
+    if (!s || (s.machine !== null && s.machine !== undefined && s.machine !== "")) continue;
+    for (const t of Array.isArray(s.tabs) ? s.tabs : []) if (typeof t?.id === "string") tabs.add(t.id);
+  }
+  return (Array.isArray(panes) ? panes : []).some((p) => p?.terminal === terminal && tabs.has(p.tab));
+}
+
+/** The owner terminal of a browser open in herdr tab `tab`: the stored owner of that tab while its terminal still exists (`live`: a Set of addresses), is
+ *  no browser view and is placed, else the focused terminal when it is on that tab, else the clicked session's terminal, else the focused terminal of another
+ *  tab (a browser view never). Only a terminal for which `placed(address)` holds (a tab of this computer; default: any) is picked: a clicked popup terminal
+ *  or a focused remote one gives none. `{owner, store}`: store is true when a new owner was picked for the tab of the click and is to be kept. */
+export function chooseOwner({ stored, live, isBrowser, tab, focusedTab, focusedTerm, clicked, placed = () => true }) {
+  const ok = (a) => typeof a === "string" && a !== "" && !isBrowser(a) && placed(a);
+  if (typeof stored === "string" && live.has(stored) && ok(stored)) return { owner: stored, store: false };
   const onTab = focusedTab === tab || tab === "" || tab === undefined || tab === null;
-  const pick = [onTab ? focusedTerm : null, clicked].find((a) => typeof a === "string" && a !== "" && !isBrowser(a)) ?? null;
-  return { owner: pick, store: pick !== null && typeof tab === "string" && tab !== "" };
+  const pick = [onTab ? focusedTerm : null, clicked].find(ok) ?? (ok(focusedTerm) ? focusedTerm : null);
+  return { owner: pick, store: pick !== null && pick !== undefined && (onTab || pick === clicked) && typeof tab === "string" && tab !== "" };
 }
 
 /** True when the herdr tab `tab` is on another computer: its space's `machine` is set (`spaces()`, `herdr.d.ts` SpaceInfo.machine; null is this computer).

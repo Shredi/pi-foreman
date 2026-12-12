@@ -176,13 +176,14 @@ export function createOpener(host) {
     } catch (e) { return { ok: false, why: `browser pane: ${openFailure(e) || "failed"}` }; }
   }
 
-  // The route of one open: plugin first (never without owner, never for a tab of another computer), else the system opener `argv`.
+  // The route of one open: plugin first (never without owner, never for a tab of another computer, never for an owner that `host.placed` says sits in no tab here: the plugin would split the focused pane), else the system opener `argv`.
   // ctx: {owner, remote (the tab is on another computer), session (the key of the once-per-session notice)}.
   async function route(url, argv, ctx) {
     let why = "";
     let bin = null;
     if (ctx.remote === true) why = "the browser pane works in tabs of this computer only";
     else if (typeof ctx.owner !== "string" || ctx.owner === "") why = "browser pane: no owner terminal for this tab";
+    else if (typeof host.placed === "function" && !guard(() => host.placed(ctx.owner), false)) why = "browser pane: the owner terminal sits in no tab of this computer";
     else {
       const f = await pluginBinary();
       if (f.bin) {

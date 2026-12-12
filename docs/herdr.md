@@ -555,9 +555,19 @@ session and a capped log line in `mods/pi-foreman/cache/opener.log`. A local pag
 local one without a server, opens a copy in `mods/pi-foreman/cache/pages/slot-0..7.html` (at most 1 MiB).
 
 **Links in the terminal.** The mod declares `link_handlers` in `mod.json` (`link.js`): a Cmd/Ctrl-click on a served page URL or a `show/<id>/pages/<page>.html`
-file link a pi terminal prints opens in the browser view of the tab when the plugin is found, and marks the page read. Herdr adds the mod to your personal layout
-the first time; a layout cloned earlier that already lists `link_handlers` may need the mod added (`link_handlers` in the layout). Without the plugin the click
-passes to Herdr's normal opener; a file link in a tab of another computer opens a copy in the system browser.
+file link a pi terminal prints opens in the browser view of the tab when the plugin is found, and marks the page read. Herdr adds the mod to the personal layout that
+is active when it first loads the mod, and to that one only; every other personal layout needs the mod at its root (a layout cloned earlier that already lists
+`link_handlers` needs it added too):
+
+```json
+{ "link_handlers": ["pi-foreman"] }
+```
+
+Without the plugin the click passes to Herdr's normal opener; a file link in a tab of another computer opens a copy in the system browser. The browser view is only
+used with an owner terminal that is placed in a tab of this computer: `herdr-web-browser` splits the focused pane when its owner is in no tab, and that pane may be
+on another machine, where the plugin does not exist. So a page clicked in a remote tab, or in a terminal shown only as a popup or float (in no tab), uses a placed
+local terminal when one is known (the focused one), else the system browser, with the usual notice and `opener.log` line (`browser pane: the clicked terminal sits in
+no tab of this computer`).
 
 **Known limits.** A tab of another computer never uses the browser view. The list window is a snapshot taken when it opens. Seen keys compare paths as the radar reports them.
 

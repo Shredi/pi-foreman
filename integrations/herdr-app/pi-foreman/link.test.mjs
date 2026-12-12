@@ -29,6 +29,8 @@ function setup({ plugin = true, pluginOpen = { code: 0 }, files = {}, sh = {} } 
   h.appHome = () => "/app";
   h.home = () => "/home/u";
   h.terminals = () => [{ address: "t1" }];
+  h.panes = () => [{ pane: "p1", terminal: "t1", tab: "tab1" }];
+  h.spaces = () => [{ id: "s", machine: null, tabs: [{ id: "tab1" }] }];
   h.handle = createLinkHandler(h);
   h.plugged = () => h.calls.filter(([c, a]) => c === "herdr-web-browser" && a[0] === "--owner");
   return h;
@@ -160,4 +162,29 @@ test("a failed open leaves the page unread (served URL, local file link, remote 
   c.handle = createLinkHandler(c);
   assert.equal(await c.handle({ link: { kind: "file", raw: path, path: null }, source: src({ machine: "box" }) }), "handled");
   assert.equal(c.sh["pi-foreman.seen"], undefined, "remote copy");
+});
+
+test("a clicked popup terminal (in no tab) is no owner: no plugin call, no split of the focused pane, a log line says why", async () => {
+  const h = setup();
+  h.terminals = () => [{ address: "t1k2" }];
+  const dir = "/s/a";
+  h.files.set(`${dir}/pages/pages.json`, INDEX);
+  assert.equal(await h.handle({ link: url(URL1), source: src({ terminal: "t1k2", tab: "" }) }), "pass");
+  assert.equal(h.plugged().length, 0);
+  assert.equal(h.sh["pi-foreman.browserOwner"], undefined);
+  assert.match([...h.files.values()].join(""), /sits in no tab of this computer/);
+});
+
+test("a clicked terminal placed in a local tab is the owner", async () => {
+  const h = setup();
+  h.sh["pi-foreman.pageRoots"] = { [ROOT]: "/s/a" };
+  assert.equal(await h.handle({ link: url(URL1), source: src() }), "handled");
+  assert.deepEqual(h.plugged().map(([, a]) => a[1]), ["t1"]);
+});
+
+test("the clicked terminal sits in a tab of a remote space: no owner, no plugin call", async () => {
+  const h = setup();
+  h.spaces = () => [{ id: "s", machine: "mgmt01", tabs: [{ id: "tab1" }] }];
+  assert.equal(await h.handle({ link: url(URL1), source: src() }), "pass");
+  assert.equal(h.plugged().length, 0);
 });

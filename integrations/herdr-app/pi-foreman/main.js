@@ -8,7 +8,7 @@
 
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex, Collapsible, HoverCard } from "gpui-base";
-import { agents, terminals, focused, spaces, run, theme, setAgentOrder, exec, props, window, setShared, readTextFile, writeTextFile, shared, layout, notify, openOverlay, closeOverlay, nextCommand, appHome, home } from "herdr";
+import { agents, terminals, focused, spaces, panes, run, theme, setAgentOrder, exec, props, window, setShared, readTextFile, writeTextFile, shared, layout, notify, openOverlay, closeOverlay, nextCommand, appHome, home } from "herdr";
 import {
   parseRadarDoc, buildTree, joinAgents, joinChildren, nestedAgents, sessionTree, hcChildItems, bareChildren, displayStatus, urgentStatus, detailLine, statusLine, prDotState, prGateText, splitPrs, prCard, prCardHeight, prCardKey, prTooltip, radarKey, PR_LEGEND, placeCardBox, prTones, enrichPrs, openPrGroups, openPrsAge, shownSet,
   radarBinary, foremanArgvFor, hasForemanProp, parseRecords, recsKey, parseAttachTarget, remoteClick, attachNests, agentStatus, glyphSpec, isSafeHttpsUrl, openerArgv, openFailure, prUrl, fmtSince, workerStatus, childTerminals,
@@ -17,7 +17,7 @@ import {
 import { prsStaleText, PR_STALE_WORDS, isBotPr, mergeWatch, watchEntries, newKeys, nextSeen, updateCleared, prWatchKey, watchMarks, watchBases, sessionsKey } from "./model.js";
 import { SAMPLE, SAMPLE_MANY, sampleSeen } from "./sample.mjs";
 import { parsePages, pagePath, pageStamp, pageUnseen, chipText, PAGE_FILE, MAX_PAGE_CHARS } from "./pages.js";
-import { unreadPages, pageInfo, line2Kind, groupOf, seenOfDir, markSeen, pruneSeen, pruneRoots, chooseOwner, tabIsRemote, windowPages, servedRoot, withRoot } from "./logic.js";
+import { unreadPages, pageInfo, line2Kind, groupOf, seenOfDir, markSeen, pruneSeen, pruneRoots, chooseOwner, placedLocal, tabIsRemote, windowPages, servedRoot, withRoot } from "./logic.js";
 import { createOpener, dirFileUrl, rewriteRelative, PLUGIN } from "./opener.js";
 
 const STRIP_NAME_W = 64; // status strip grid columns (px): name, percent, extra text; the bar takes the rest (at least STRIP_BAR_MIN)
@@ -293,7 +293,7 @@ export default class ForemanAgents extends View {
     cx.notify();
   }
 
-  // The title bar's pills (Needs me, the legend's ?, Plan) share one look: an outline at rest, the hover fill, and the fill of an active one.
+  // The title bar's pills (Needs me, the legend's ?, the watch bell) share one look: an outline at rest, the hover fill, and the fill of an active one.
   pill(t, id, on = false) {
     return h_flex().id(id).h(22).items_center().rounded(11).border(1).border_color(t.border).cursor_pointer().text_size(11)
       .text_color(on ? t.foreground : t.muted)
@@ -663,14 +663,16 @@ export default class ForemanAgents extends View {
     const tab = guard(() => agents().find((a) => a.address === address)?.tab, undefined) ?? live.get(address)?.tab ?? foc?.tab ?? "";
     const v = guard(() => shared("pi-foreman.browserOwner"), null);
     const map = isObjLike(v) ? v : {};
-    const { owner, store } = chooseOwner({ stored: map[tab], live: new Set(live.keys()), isBrowser, tab, focusedTab: foc?.tab ?? null, focusedTerm: foc?.terminal ?? null, clicked: address ?? null });
+    const { owner, store } = chooseOwner({ stored: map[tab], live: new Set(live.keys()), isBrowser, tab, focusedTab: foc?.tab ?? null, focusedTerm: foc?.terminal ?? null, clicked: address ?? null, placed: (a) => this.ownerPlaced(a) });
     if (store) guard(() => setShared("pi-foreman.browserOwner", { ...map, [tab]: owner }));
     return { tab, owner, remote: tabIsRemote(guard(() => spaces(), []), tab, owner) };
   }
 
+  ownerPlaced(a) { return placedLocal(guard(() => panes(), []), guard(() => spaces(), []), a); }
+
   get pageOpener() {
     this._opener ??= createOpener({
-      exec: (c, a, o) => this.execT(c, a, {}, o?.timeout), window, notify, readTextFile, writeTextFile, appHome, home, slotPrefix: this.view === "pages" ? "w" : "s",
+      exec: (c, a, o) => this.execT(c, a, {}, o?.timeout), window, notify, readTextFile, writeTextFile, appHome, home, placed: (a) => this.ownerPlaced(a), slotPrefix: this.view === "pages" ? "w" : "s",
     });
     return this._opener;
   }
@@ -1690,7 +1692,7 @@ export default class ForemanAgents extends View {
     return noDrag(isSafeHttpsUrl(i.url) ? row.cursor_pointer().hover((x) => x.bg(t.hover)).on_click((_e, cx) => { cx.stop_propagation?.(); this.press(id, cx); this.openUrl(i.url, cx); }) : row);
   }
 
-  // The bell right of Plan: quiet at 0, a red-tinted pill with the count while something is new. A click opens the watch window.
+  // The bell right of the legend's ?: quiet at 0, a red-tinted pill with the count while something is new. A click opens the watch window.
   bellPill(t) {
     const n = this.bell;
     const red = n > 0;

@@ -32,7 +32,7 @@ const reset = () => {
   world.files = new Map();
   world.reads = [];
   world.notices = [];
-  world.spaces = []; world.focus = null; world.props = undefined; world.execFn = undefined; world.execCalls = []; world.overlays = [];
+  world.spaces = []; world.panes = []; world.focus = null; world.props = undefined; world.execFn = undefined; world.execCalls = []; world.overlays = [];
 };
 const cxOf = () => { const cx = { spawn: (f) => f(cx), notify() { cx.n = (cx.n ?? 0) + 1; }, sleep: () => new Promise(() => {}) }; return cx; };
 const tick = () => new Promise((r) => setImmediate(r));
@@ -215,6 +215,8 @@ test("a remote page opens a slot copy read over the machine; a page over 1 MiB i
 test("the list window props carry the tab and owner of each page's session; the window never calls focused()", async () => {
   reset();
   world.focus = { terminal: "tX", tab: "tab9" };
+  world.spaces = [{ id: 1, machine: null, tabs: [{ id: "tab1" }] }];
+  world.panes = [{ pane: "p1", terminal: "t1", tab: "tab1" }];
   world.agents = [{ address: "t1", pane: "p1", space: 1, space_name: "s", tab: "tab1", status: "idle", program: { name: "pi" } }];
   const m = mod(radar({ dir: "/s/fm", plan: 1 }));
   world.files.set("/s/fm/pages/pages.json", index({ file: "plan.html" }, { file: "note-1.html" }));
@@ -273,6 +275,7 @@ test("with the plugin found, a click on a local card opens in the browser pane w
   world.terminals = [{ address: "t1", state: "live", argv: ["pi"] }, { address: "t2", state: "live", argv: ["pi"] }];
   world.focus = { terminal: "t2", tab: "tab1" };
   world.spaces = [{ id: 1, machine: null, tabs: [{ id: "tab1" }] }];
+  world.panes = [{ pane: "p1", terminal: "t1", tab: "tab1" }, { pane: "p2", terminal: "t2", tab: "tab1" }];
   const m = mod(radar({ dir: "/s/fm", plan: 1 }));
   world.files.set("/s/fm/pages/pages.json", index({ file: "plan.html" }));
   m.pollShows(cxOf(), Date.now());

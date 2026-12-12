@@ -1,17 +1,17 @@
 // The terminal link handler (herdr-app `link_handlers` of mod.json, D15/D16): a Cmd/Ctrl-click on a page link a pi terminal shows opens in the browser pane
 // of the tab when the herdr-web-browser plugin is found, through the same opener and owner rules as the sidebar buttons. Anything it does not own passes.
-import { exec, readTextFile, writeTextFile, shared, setShared, notify, window, appHome, home, terminals } from "herdr";
+import { exec, readTextFile, writeTextFile, shared, setShared, notify, window, appHome, home, terminals, panes, spaces } from "herdr";
 import { createOpener, PLUGIN, fileUrl } from "./opener.js";
 import { parsePages, pageStamp, MAX_PAGE_CHARS, parsePagePath, pagePath } from "./pages.js";
-import { chooseOwner, servedRoot, markSeen } from "./logic.js";
+import { chooseOwner, placedLocal, servedRoot, markSeen } from "./logic.js";
 import { remotePage } from "./linkpath.js";
 import { joinPath } from "./model.js";
 
 const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 
-/** The handler on host calls (`exec, readTextFile, writeTextFile, shared, setShared, notify, window, appHome, home, terminals`), so node tests drive it. */
+/** The handler on host calls (`exec, readTextFile, writeTextFile, shared, setShared, notify, window, appHome, home, terminals, panes, spaces`), so node tests drive it. */
 export function createLinkHandler(host) {
-  const opener = createOpener({ exec: (c, a, o) => host.exec(c, a, { timeout: o?.timeout }), window: host.window, notify: host.notify, readTextFile: host.readTextFile, writeTextFile: host.writeTextFile, appHome: host.appHome, home: host.home, slotPrefix: "l" });
+  const opener = createOpener({ exec: (c, a, o) => host.exec(c, a, { timeout: o?.timeout }), window: host.window, notify: host.notify, readTextFile: host.readTextFile, writeTextFile: host.writeTextFile, appHome: host.appHome, home: host.home, slotPrefix: "l", placed: (a) => placedLocal(host.panes(), host.spaces(), a) });
   // No timer here: a link handler has no cx and Herdr ends a handler after 30 s (a hung read ends with it).
   const read = (path, machine) => host.readTextFile(path, { on: machine });
 
@@ -29,7 +29,7 @@ export function createLinkHandler(host) {
     const v = host.shared("pi-foreman.browserOwner");
     const map = isObj(v) ? v : {};
     const tab = source.tab ?? "";
-    const r = chooseOwner({ stored: map[tab], live: new Set(live.keys()), isBrowser, tab, focusedTab: tab, focusedTerm: source.terminal, clicked: source.terminal });
+    const r = chooseOwner({ stored: map[tab], live: new Set(live.keys()), isBrowser, tab, focusedTab: tab, focusedTerm: source.terminal, clicked: source.terminal, placed: (a) => placedLocal(host.panes(), host.spaces(), a) });
     if (r.store) host.setShared("pi-foreman.browserOwner", { ...map, [tab]: r.owner });
     return r.owner;
   }
@@ -52,7 +52,7 @@ export function createLinkHandler(host) {
       if (!found.bin) return "pass";
       if (source.machine) { await opener.log({ route: "link-pass", reason: "the browser pane works in tabs of this computer only", url: String(link.raw ?? "").slice(0, 300) }); return "pass"; }
       const who = owner(source);
-      if (!who) return "pass";
+      if (!who) { await opener.log({ route: "link-pass", reason: "browser pane: the clicked terminal sits in no tab of this computer", url: String(link.raw ?? "").slice(0, 300) }); return "pass"; }
       const ctx = { owner: who, remote: false, session: `link|${source.tab ?? ""}` };
       if (link.kind === "url") {
         const root = servedRoot(link.url);
@@ -77,5 +77,5 @@ export function createLinkHandler(host) {
   };
 }
 
-const real = createLinkHandler({ exec, readTextFile, writeTextFile, shared, setShared, notify, window, appHome, home, terminals });
+const real = createLinkHandler({ exec, readTextFile, writeTextFile, shared, setShared, notify, window, appHome, home, terminals, panes, spaces });
 export const handleLink = (click) => real(click);

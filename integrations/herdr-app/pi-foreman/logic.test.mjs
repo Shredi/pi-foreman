@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { pageStamp, pagePath, parsePagePath } from "./pages.js";
 import {
-  kindLabel, unreadPages, pageInfo, line2Kind, groupOf, seenKey, seenOfDir, markSeen, pruneSeen, chooseOwner, tabIsRemote, windowPages, servedRoot, withRoot,
+  kindLabel, unreadPages, pageInfo, line2Kind, groupOf, seenKey, seenOfDir, markSeen, pruneSeen, chooseOwner, placedLocal, tabIsRemote, windowPages, servedRoot, withRoot,
 } from "./logic.js";
 
 const page = (id, o = {}) => ({ id, kind: id.startsWith("plan") ? "plan" : id.startsWith("note") ? "note" : "result", file: `${id}.html`, title: id, state: "draft", version: 1, at: 1000, ...o });
@@ -150,4 +150,25 @@ test("page roots of vanished local sessions are pruned; the same object when not
   const same = { r1: "/s/a" };
   assert.equal(pruneRoots(same, new Set(["/s/a", "/s/b"])), same);
   assert.equal(pruneRoots(undefined, new Set()), undefined);
+});
+
+const PANES = [{ terminal: "t1", tab: "tab1" }, { terminal: "r1", tab: "tab2" }, { terminal: "t3", tab: "tab9" }];
+const SPACES = [{ machine: null, tabs: [{ id: "tab1" }] }, { machine: "mgmt01", tabs: [{ id: "tab2" }] }];
+
+test("placedLocal: a terminal in a local tab only; a popup, a remote tab or a tab of no known space is not placed", () => {
+  assert.equal(placedLocal(PANES, SPACES, "t1"), true);
+  assert.equal(placedLocal(PANES, SPACES, "t1k2"), false, "popup: no pane");
+  assert.equal(placedLocal(PANES, SPACES, "r1"), false, "remote space");
+  assert.equal(placedLocal(PANES, SPACES, "t3"), false, "unknown tab");
+  assert.equal(placedLocal(undefined, undefined, "t1"), false);
+});
+
+test("owner: a clicked popup terminal is no owner; the focused placed local terminal stands in, a remote focus gives none", () => {
+  const live2 = new Set(["t1", "t1k2", "r1"]);
+  const placed = (a) => placedLocal(PANES, SPACES, a);
+  const base = { stored: undefined, live: live2, isBrowser, tab: "tabX", focusedTab: "tab1", clicked: "t1k2", placed };
+  assert.deepEqual(chooseOwner({ ...base, focusedTerm: "t1" }), { owner: "t1", store: false });
+  assert.deepEqual(chooseOwner({ ...base, focusedTerm: "r1", focusedTab: "tab2" }), { owner: null, store: false });
+  assert.deepEqual(chooseOwner({ ...base, clicked: "t1", focusedTerm: "r1", focusedTab: "tab2" }), { owner: "t1", store: true });
+  assert.deepEqual(chooseOwner({ ...base, stored: "r1", clicked: "t1", focusedTerm: null }), { owner: "t1", store: true }, "a stored owner that is not placed is dropped");
 });

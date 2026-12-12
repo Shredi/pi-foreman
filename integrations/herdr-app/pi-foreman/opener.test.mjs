@@ -216,3 +216,15 @@ test("platform names and file URLs of copies", () => {
   assert.equal(fileUrl("C:\\h\\x.html"), "file:///C:/h/x.html");
   assert.equal(fileUrl("rel/x.html"), null);
 });
+
+test("an owner that is placed in no tab of this computer never reaches the plugin: system opener, notice and log say why", async () => {
+  const h = host({ plugin: ["herdr-web-browser"] });
+  h.placed = (a) => a === "t7";
+  const o = createOpener(h);
+  assert.equal(await o.openUrl(URL1, { owner: "t1k2", remote: false, session: "s1" }), true);
+  assert.equal(pluginCalls(h).length, 0);
+  assert.equal(systemCalls(h).length, 1);
+  assert.match(h.notices[0].body, /sits in no tab of this computer/);
+  assert.equal(await o.openUrl(URL1, { owner: "t7", remote: false, session: "s2" }), true);
+  assert.equal(pluginCalls(h).length, 1);
+});
