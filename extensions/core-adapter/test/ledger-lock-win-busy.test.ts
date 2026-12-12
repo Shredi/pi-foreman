@@ -221,7 +221,7 @@ test("win32: a present-path attempt between ghost attempts resets the count: end
           if (++calls.n <= 120) throw eperm();
           return fs.openSync(p, f);
         }) as typeof fs.openSync,
-        lstatSync: ((p: fs.PathLike) => {
+        lstatSync: ((_p: fs.PathLike) => {
           if (calls.n % 4 !== 0) throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
           return fs.lstatSync(dir);
         }) as typeof fs.lstatSync,
