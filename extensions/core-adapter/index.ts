@@ -4792,7 +4792,14 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   /** The refusal text of a judge answer that is no clear and no owner: why, the judge's reason and the way out. */
   function judgeRefusalText(cause: string, judgeReason: string): string {
     const why = cause === "model" ? "the permission judge refused it" : cause === "timeout" ? "the permission judge did not answer in time" : cause === "invalid_verdict" ? "the permission judge's answer could not be read" : cause === "no_model" ? "no permission judge model is configured" : "the permission judge failed";
-    if (cause === "no_model") return `pi-foreman: refused: ${why}${judgeReason ? `: ${judgeReason}` : "."} Nobody is asked. No call on the judge-first list can run until a review model is set and the session is restarted: report it to the foreman or the user.`;
+    if (cause === "no_model") {
+      const way = "Nobody is asked. No call on the judge-first list can run until the session has a working review model";
+      const report = "Report it to the foreman or the user.";
+      // callModel's not-found detail names the configured model; the other no_model detail means no review model is set at all
+      const missing = /^classifier model \S+ not found$/.exec(judgeReason);
+      if (missing) return `pi-foreman: refused: the permission judge model ${judgeReason.slice("classifier model ".length, -" not found".length)} was not found in the model registry. ${way}: fix the model id in providers.<p>.roles.review.model in foreman.json and restart the session (the config is read at session start), or switch back to a provider that has a working one. ${report}`;
+      return `pi-foreman: refused: no review role model is set for the current provider, so there is no permission judge. ${way}: set providers.<p>.roles.review.model in foreman.json and restart the session (the config is read at session start), or switch back to a provider that has one. ${report}`;
+    }
     return `pi-foreman: refused: ${why}${judgeReason ? `: ${judgeReason}` : "."} Nobody is asked. Rewrite the call (split it, use a tool, use paths the gate can read) or report it to the foreman.`;
   }
   /**
