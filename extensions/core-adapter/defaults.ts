@@ -184,11 +184,6 @@ function remoteOperands(rest: string[]): boolean {
   return rest.length <= 2 && (rest.length === 0 || (rest[0] === "origin" && (rest.length === 1 || (NAME.test(rest[1]) && noDots(rest[1])))));
 }
 
-/** The arguments of a plain `git fetch`: a few flags and operands none, `origin` or `origin <name>`: no colon refspec (no local branch as a target), no `--update-head-ok`, no `--upload-pack`. */
-function fetchFormOk(rest: string[]): boolean {
-  return rest.filter((w) => w.startsWith("-")).every((w) => ["-q", "--quiet", "-p", "--prune", "--tags", "--no-tags", "-v", "--verbose"].includes(w)) && remoteOperands(rest.filter((w) => !w.startsWith("-")));
-}
-
 const ADD_FLAGS = new Set(["-A", "--all", "-u", "--update", "-n", "--dry-run", "-v", "--verbose", "-N", "--intent-to-add"]);
 
 function addOk(ec: EffectCtx, cwd: string, rest: string[]): boolean {
@@ -279,104 +274,6 @@ function cdIntoOwn(argv: string[], cwd: string, c: DefaultCtx): boolean {
   return abs !== null && c.facts.isOwnWorktree(abs);
 }
 
-/** A git path line as git reads it: only a trailing `\r`/`\n` is dropped; empty, leading or trailing whitespace and an inner newline give null. */
-function gitPathLine(raw: string): string | null {
-  const t = raw.replace(/[\r\n]+$/, "");
-  return t === "" || /^\s|\s$|[\r\n\0]/.test(t) ? null : t;
-}
-
-/**
- * The repository git uses for `-C <dir>` (`dir`: the real path git chdirs into) cannot lie outside the work folder `folder`, read from the filesystem only, failing closed:
- * outer guard: no ancestor of the folder root (up to the filesystem root) has a `.git` entry of any kind, so git's walk-up cannot leave the folder;
- * inner guard: `dir` has a `.git` (a git directory with HEAD, `objects/` and `refs/`, or a file holding exactly `gitdir: <path>`), and every `.git` from `dir` up to the folder root is such a directory or file whose target (real path) and any `commondir` (read the same exact way) lie in the folder.
- * Anything unreadable or of another shape: false.
- */
-function repoInFolder(c: DefaultCtx, dir: string, folder: string): boolean {
-  const inside = (p: string): boolean => rootHolds(folder, p, c.platform, c.roots.realpath, c.roots.worktree);
-  const isKind = (p: string, wantDir: boolean): boolean => {
-    const s = fs.lstatSync(p);
-    return wantDir ? s.isDirectory() : s.isFile();
-  };
-  const realIn = (p: string): boolean => {
-    const real = fs.realpathSync.native(p);
-    return fs.statSync(real).isDirectory() && inside(real);
-  };
-  /** One `.git` of a directory of the walk: its git directory and `commondir` lie in the folder. */
-  const dotGitOk = (d: string, needShape: boolean): boolean => {
-    const dot = path.join(d, ".git");
-    const st = fs.lstatSync(dot);
-    let gitDir = dot;
-    if (st.isFile()) {
-      const raw = fs.readFileSync(dot, "utf8");
-      const target = raw.startsWith("gitdir: ") ? gitPathLine(raw.slice(8)) : null;
-      if (target === null) return false;
-      gitDir = path.resolve(d, target);
-      if (!realIn(gitDir)) return false;
-    } else if (st.isDirectory()) {
-      if (needShape && (!isKind(path.join(dot, "HEAD"), false) || !isKind(path.join(dot, "objects"), true) || !isKind(path.join(dot, "refs"), true))) return false;
-    } else return false;
-    let common: string | null = null;
-    try {
-      common = gitPathLine(fs.readFileSync(path.join(gitDir, "commondir"), "utf8"));
-      if (common === null) return false;
-    } catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== "ENOENT") return false;
-    }
-    return common === null || realIn(path.resolve(gitDir, common));
-  };
-  const has = (d: string): boolean => {
-    try {
-      fs.lstatSync(path.join(d, ".git"));
-      return true;
-    } catch (e) {
-      if ((e as NodeJS.ErrnoException).code === "ENOENT" || (e as NodeJS.ErrnoException).code === "ENOTDIR") return false;
-      throw e;
-    }
-  };
-  try {
-    if (!inside(dir) || !has(dir)) return false;
-    let top = dir;
-    for (let cur = dir; ; ) {
-      if (has(cur) && !dotGitOk(cur, cur === dir)) return false;
-      const up = path.dirname(cur);
-      if (up === cur || !inside(up)) break;
-      top = cur = up;
-    }
-    for (let cur = path.dirname(top); ; cur = path.dirname(cur)) {
-      if (has(cur)) return false;
-      if (path.dirname(cur) === cur) break;
-    }
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-/** The directory git really chdirs into for the leading `-C` words of `argv`: the words joined to `base` without textual `..` normalization (the OS resolves links before `..`), then its real path (`realpathSync.native`: the JS one folds `..` by text). Null when it does not match the gate's own resolution `cwd` or cannot be resolved. */
-function realCDir(argv: string[], base: string, cwd: string): string | null {
-  let at = base;
-  for (let i = 0; argv[i] === "-C"; i += 2) {
-    const w = argv[i + 1];
-    if (typeof w !== "string" || w === "") return null;
-    at = path.isAbsolute(w) ? w : `${at}/${w}`;
-  }
-  try {
-    if (path.normalize(at) !== path.normalize(cwd)) return null;
-    return fs.realpathSync.native(at);
-  } catch {
-    return null;
-  }
-}
-
-/** A fetch into `dir` may run by default (`default-git-fetch-own-repo`): the main session, `dir` lies in an `auto` work folder (`workFolderOf`: not a protected place), it is neither the worktree, scratch nor an own worktree (those keep today's path), not under the package root, an install root or the state dir, and in no read-only root. */
-function fetchOwnRepoDir(c: DefaultCtx, dir: string, real: string | null): boolean {
-  const r = c.roots;
-  const folder = workFolderOf(r, c.platform, dir);
-  if (r.child || folder?.mode !== "auto" || ownGitRoot(c, dir) || c.facts.isOwnWorktree?.(dir) || real === null || !repoInFolder(c, real, folder.path)) return false;
-  if ([r.pkgRoot, ...r.install, ...(r.state ? [r.state] : [])].some((d) => !!d && rootHolds(d, dir, c.platform, r.realpath, r.worktree))) return false;
-  return !foreignReadRoot(c, dir);
-}
-
 /** `cwd` lies in a work folder (the session is not a child). */
 function inWorkFolder(c: DefaultCtx, cwd: string): boolean {
   return !c.roots.child && (c.roots.workFolders ?? []).some((f) => rootHolds(f.path, cwd, c.platform, c.roots.realpath, c.roots.worktree));
@@ -408,8 +305,6 @@ function gitDefault(argv: string[], text: string, cwd: string, c: DefaultCtx, ec
     const after = gitC(argv);
     if (after[0] !== "push") {
       if (!gitDirReadable(c.roots, cwd, c.platform)) return null;
-      // a plain fetch (remote-tracking refs and tags only) into a repository of an auto work folder: its own default; no other write form gets one there
-      if (after[0] === "fetch" && fetchFormOk(after.slice(1)) && fetchOwnRepoDir(c, cwd, realCDir(argv, c.cwd, cwd))) return "default-git-fetch-own-repo";
       const plain = gitDefault(after, text, cwd, c, ec, { ...chain, words: [chain.words[0], ...after] });
       // a read-only root (`additionalDirectories`, an install root) is no place for a git write: only the worktree and scratch dirs keep a write default
       return plain === null || plain === "default-git-read" || ownGitRoot(c, cwd) ? plain : null;
@@ -443,7 +338,7 @@ function gitDefault(argv: string[], text: string, cwd: string, c: DefaultCtx, ec
     case "commit":
       return commitOk(rest) && !(rest.includes("--amend") && c.facts.hasUpstream?.(cwd)) ? "default-git-commit" : null;
     case "fetch":
-      return fetchFormOk(rest) ? "default-git-fetch" : null;
+      return rest.filter((w) => w.startsWith("-")).every((w) => ["-q", "--quiet", "-p", "--prune", "--tags", "--no-tags", "-v", "--verbose"].includes(w)) && remoteOperands(rest.filter((w) => !w.startsWith("-"))) ? "default-git-fetch" : null;
     case "pull": {
       const opts = rest.filter((w) => w.startsWith("-"));
       return opts.includes("--ff-only") && opts.every((w) => ["--ff-only", "-q", "--quiet", "-v", "--verbose"].includes(w)) && remoteOperands(rest.filter((w) => !w.startsWith("-"))) ? "default-git-pull" : null;
