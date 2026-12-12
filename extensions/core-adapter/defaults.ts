@@ -12,6 +12,7 @@ import type { EffectCtx } from "./effects.ts";
 import { BRACE_LIMIT, lineFloors, ownStdinText, braceVariants, gitGlobalWidth, gitOptSpellings, injection, nestedSegments as nestedSegmentsOf, remoteCommand, unknownTargetDelete } from "./floors.ts";
 import type { FloorEnv } from "./floors.ts";
 import { protectedMatch } from "./protectedmatch.ts";
+import { pathSelfmod } from "./selfmod.ts";
 import { childHandoffWrite, folderProtected, inOneAutoFolder, opsOf, PATH_TOOL_NAMES, pathDecide, realDefault, readRootsOfGate, realSpelling, resolveWord, rootHolds, stateReadExcepts, under, workFolderOf } from "./pathrules.ts";
 import type { GateRoots } from "./pathrules.ts";
 import { nullDevice } from "./pathnorm.ts";
@@ -779,11 +780,11 @@ function gitRedirected(s: ShellSegment, env: DangerEnv): boolean {
  * A child's plain `git restore [--worktree|-W] [--] <files>` / `git checkout -- <files>` in the linked worktree it works in (never the main checkout, the
  * round session's worktree included): the one discard that is no judge-first form and a built-in allow (`default-git-own-restore`). `lineClean`: no other
  * segment of the line is opaque, assigns a prefix or is of unknown program (an `export GIT_WORK_TREE=...` beside the git segment may point git elsewhere).
- * Only parsed segment facts, `gitDirsAbove` and the `ownRestore` path checks are read.
+ * `inLoop`: a segment in a `while`/`until` loop never counts (its cwd moves with the loop, which the walk cannot follow). Only parsed segment facts, `gitDirsAbove`, `pathSelfmod` and the `ownRestore` path checks are read.
  */
 function ownRestoreSeg(s: ShellSegment, env: Pick<DangerEnv, "roots" | "platform" | "cwd" | "facts" | "behind">, lineClean = true): boolean {
   const r = env.roots;
-  if (env.behind || !lineClean || !r.child || s.cwd === null || s.wrappers.length > 0 || s.assignPrefix || s.opaque !== null || s.dynamicArgs?.length || s.programUnknown === true) return false;
+  if (env.behind || !lineClean || !r.child || s.cwd === null || s.wrappers.length > 0 || s.assignPrefix || s.opaque !== null || s.dynamicArgs?.length || s.programUnknown === true || s.inLoop) return false;
   if (s.argv[0] !== "restore" && s.argv[0] !== "checkout") return false;
   if (env.facts?.isLinkedWorktree?.(r.worktree) !== true) return false;
   const ec = effectCtxOf(env);
@@ -791,6 +792,8 @@ function ownRestoreSeg(s: ShellSegment, env: Pick<DangerEnv, "roots" | "platform
   let top: string | undefined;
   try { top = fs.realpathSync(r.worktree); } catch { return false; }
   if (gitDirsAbove(s.cwd)?.top !== top) return false;
+  // a path the self-modification rules protect (`.pi/`, `.mcp.json`, `.claude/settings*.json`) is never restored here: it keeps the judge
+  if (s.argv.slice(1).some((w) => !w.startsWith("-") && pathSelfmod("write", { path: w }, s.cwd!, r, env.platform))) return false;
   return ownRestore(ec, s.cwd, ["git", ...s.argv]);
 }
 

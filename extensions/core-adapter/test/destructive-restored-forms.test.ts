@@ -150,3 +150,25 @@ test("T8: a git restore behind another program is no own-restore: judge-first as
     assert.equal(got, "danger-unknown-program:judge", `${unclassified}: ${l}`);
   }
 });
+
+test("T9: a path the self-modification rules protect keeps the judge, under gate.unclassified judge and allow", () => {
+  fs.mkdirSync(path.join(orWt, ".pi", "extensions"), { recursive: true });
+  fs.mkdirSync(path.join(orWt, ".claude"), { recursive: true });
+  for (const f of [".pi/settings.json", ".pi/foreman.json", ".pi/extensions/x.ts", ".claude/settings.json", ".mcp.json"]) fs.writeFileSync(path.join(orWt, f), "{}\n");
+  try {
+    for (const f of [".pi/settings.json", ".pi/foreman.json", ".pi/extensions/x.ts", ".claude/settings.json", ".mcp.json"]) for (const l of [`git restore ${f}`, `git checkout -- ${f}`]) for (const unclassified of ["judge", "allow"] as const) {
+      assert.equal(orRun(l, { unclassified }), "danger-git:judge", `${unclassified}: ${l}`);
+    }
+  } finally {
+    fs.rmSync(path.join(orWt, ".pi"), { recursive: true, force: true });
+    fs.rmSync(path.join(orWt, ".claude"), { recursive: true, force: true });
+    fs.rmSync(path.join(orWt, ".mcp.json"), { force: true });
+  }
+});
+
+test("T10: a git restore inside a while or until loop (condition or body) keeps the judge; a for loop is as before", () => {
+  for (const l of ["until git restore src/a.ts; do cd ..; done", "while ! git restore src/a.ts; do cd ..; done", "while true; do git restore src/a.ts; cd ..; done", "until true; do git checkout -- src/a.ts; done"]) for (const unclassified of ["judge", "allow"] as const) {
+    assert.equal(orRun(l, { unclassified }), "danger-git:judge", `${unclassified}: ${l}`);
+  }
+  for (const unclassified of ["judge", "allow"] as const) assert.doesNotMatch(orRun("for i in 1; do git restore src/a.ts; done", { unclassified }), /^allow:default-git-own-restore$/, unclassified);
+});
