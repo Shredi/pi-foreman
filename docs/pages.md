@@ -77,11 +77,11 @@ Under WSL a Windows browser reaches the server through WSL's localhost forwardin
 
 ## Remote sessions
 
-A session on a remote machine (`PI_FOREMAN_REMOTE_PARENT=1` or `SSH_CONNECTION` set) keeps file links, because a loopback link would point at the wrong machine, unless that machine has its own `pages.server.baseUrl` set. The herdr-app plan mod asks `foreman pages url` for local sessions only; a remote session's page is copied and opened as before.
+A session on a remote machine (`PI_FOREMAN_REMOTE_PARENT=1` or `SSH_CONNECTION` set) keeps file links, because a loopback link would point at the wrong machine, unless that machine has its own `pages.server.baseUrl` set. The sidebar mod (`integrations/herdr-app/pi-foreman`, its page buttons and link handler) asks `foreman pages url` for local sessions only; a remote session's page is copied and opened as before.
 
 ## Fallback
 
-When the server is off (`enabled: false`), cannot start, the config call fails, the port is taken while `baseUrl` is set, or the session is remote without a `baseUrl`, links stay exactly what they were: a `file://` link in the dialogs and the notify line ("a path on this session's machine"), the slot copy in the herdr-app plan mod. A failed start is remembered for 60 seconds, so a link never waits twice in a minute.
+When the server is off (`enabled: false`), cannot start, the config call fails, the port is taken while `baseUrl` is set, or the session is remote without a `baseUrl`, links stay exactly what they were: a `file://` link in the dialogs and the notify line ("a path on this session's machine"), the slot copy in the sidebar mod (pi-foreman, `cache/pages`). A failed start is remembered for 60 seconds, so a link never waits twice in a minute.
 
 ## Commands
 

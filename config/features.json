@@ -505,7 +505,7 @@
       "id": "sidebar-watch",
       "area": "ui",
       "title": "Watch window",
-      "purpose": "A bell right of Plan in the herdr-app Agents view opens a floating window with failing CI jobs (from scripts you configure under sidebar.watch.sources, user or overlay config only), bot PRs and your open PRs; the bell counts the items new since the window was last opened. Rows new or changed since the last open get a new/changed badge with a reason; sources with kind issues list GitHub issues (or any tracker) in an Issues section; Open PRs leaves out PRs a session row already shows.",
+      "purpose": "A bell at the right end of the title bar of the herdr-app Agents view (after the Needs me and Idle 1h+ chips and the legend) opens a floating window with failing CI jobs (from scripts you configure under sidebar.watch.sources, user or overlay config only), bot PRs and your open PRs; the bell counts the items new since the window was last opened. Rows new or changed since the last open get a new/changed badge with a reason; sources with kind issues list GitHub issues (or any tracker) in an Issues section; Open PRs leaves out PRs a session row already shows.",
       "doc": "docs/herdr.md#watch-window",
       "keys": ["sidebar.watch"],
       "commands": ["foreman watch", "foreman watch poll"],
