@@ -162,6 +162,29 @@ test("history: rotation keeps the newest archives by counter when the mtimes tie
   }
 });
 
+test("history: rotations in one frozen millisecond keep the newest archives", () => {
+  const dir = tmp();
+  const realNow = Date.now;
+  try {
+    Date.now = () => 1_700_000_000_000;
+    for (let i = 0; i < 15; i++) {
+      appendHistory(dir, { n: i, pad: "x".repeat(50) }, { maxBytes: 10, keep: 3 });
+      // Equal mtimes for every archive, so only the rotation order can tell them apart.
+      const past = new Date(1_700_000_000_000);
+      for (const n of fs.readdirSync(dir)) if (/^history-/.test(n)) fs.utimesSync(path.join(dir, n), past, past);
+    }
+    const kept = fs
+      .readdirSync(dir)
+      .filter((n) => /^history-.*\.jsonl$/.test(n))
+      .map((n) => JSON.parse(fs.readFileSync(path.join(dir, n), "utf8")).n)
+      .sort((a, b) => a - b);
+    assert.deepEqual(kept, [11, 12, 13], `newest archives kept: ${kept}`);
+  } finally {
+    Date.now = realNow;
+    cleanup(dir);
+  }
+});
+
 test("history: an unwritable history leaves the exit code unchanged", () => {
   const dir = tmp();
   try {

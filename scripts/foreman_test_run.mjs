@@ -1130,8 +1130,16 @@ export function appendHistory(dir, entry, { maxBytes = HISTORY_MAX_BYTES, keep =
     } catch {}
     if (size > maxBytes) {
       const base = `history-${Date.now().toString(36)}-${process.pid}`;
-      let target = path.join(dir, `${base}.jsonl`);
-      for (let n = 1; fs.existsSync(target); n++) target = path.join(dir, `${base}-${n}.jsonl`);
+      // One more than the highest counter already used for this base, so a freed lower name is never reused.
+      let top = -1;
+      for (const name of fs.readdirSync(dir)) {
+        if (name === `${base}.jsonl`) top = Math.max(top, 0);
+        else if (name.startsWith(`${base}-`)) {
+          const m = /^-(\d+)\.jsonl$/.exec(name.slice(base.length));
+          if (m) top = Math.max(top, Number(m[1]));
+        }
+      }
+      const target = path.join(dir, top < 0 ? `${base}.jsonl` : `${base}-${top + 1}.jsonl`);
       try {
         fs.renameSync(file, target);
       } catch {}
