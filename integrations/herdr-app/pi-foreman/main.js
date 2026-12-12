@@ -17,7 +17,7 @@ import {
 import { prsStaleText, PR_STALE_WORDS, isBotPr, mergeWatch, watchEntries, newKeys, nextSeen, updateCleared, prWatchKey, watchMarks, watchBases, sessionsKey } from "./model.js";
 import { SAMPLE, SAMPLE_MANY, sampleSeen } from "./sample.mjs";
 import { parsePages, pagePath, pageStamp, pageUnseen, chipText, PAGE_FILE, MAX_PAGE_CHARS } from "./pages.js";
-import { unreadPages, pageInfo, line2Kind, groupOf, seenOfDir, markSeen, pruneSeen, pruneRoots, chooseOwner, placedLocal, tabIsRemote, windowPages, servedRoot, withRoot } from "./logic.js";
+import { unreadPages, pageInfo, line2Kind, groupOf, seenOfDir, markSeen, pruneSeen, pruneRoots, chooseOwner, placedLocal, raiseCalls, tabIsRemote, windowPages, servedRoot, withRoot } from "./logic.js";
 import { createOpener, dirFileUrl, rewriteRelative, PLUGIN } from "./opener.js";
 
 const STRIP_NAME_W = 64; // status strip grid columns (px): name, percent, extra text; the bar takes the rest (at least STRIP_BAR_MIN)
@@ -672,7 +672,7 @@ export default class ForemanAgents extends View {
 
   get pageOpener() {
     this._opener ??= createOpener({
-      exec: (c, a, o) => this.execT(c, a, {}, o?.timeout), window, notify, readTextFile, writeTextFile, appHome, home, placed: (a) => this.ownerPlaced(a), slotPrefix: this.view === "pages" ? "w" : "s",
+      exec: (c, a, o) => this.execT(c, a, {}, o?.timeout), window, notify, readTextFile, writeTextFile, appHome, home, placed: (a) => this.ownerPlaced(a), raise: (a) => { for (const [n, g] of raiseCalls(guard(() => panes(), []), guard(() => spaces(), []), a)) run(n, g); }, slotPrefix: this.view === "pages" ? "w" : "s",
     });
     return this._opener;
   }

@@ -550,7 +550,7 @@ dir (for link clicks) and `pi-foreman.browserOwner` maps a Herdr tab to its brow
 
 **How a page opens.** One opener (`opener.js`): when the `herdr-web-browser` plugin is found (on `PATH`, else `~/.local/bin`; a miss is looked for again after a
 minute) and the tab is on this computer, `herdr-web-browser --owner <terminal> open <url> --show` opens it in the tab's browser view (one view per tab, never without
-`--owner`). Otherwise, on a plugin failure, and in a tab of another computer (the plugin fails there), the page opens in the system browser, with one notice per
+`--owner`); a page opened beside a terminal in another tab or space switches there (`space.select` / `tab.select` after the open; a failure of that switch is logged and the open still counts; open floats and popups are left as they are). Otherwise, on a plugin failure, and in a tab of another computer (the plugin fails there), the page opens in the system browser, with one notice per
 session and a capped log line in `mods/pi-foreman/cache/opener.log`. A local page opens its served URL (`foreman pages url`, docs/pages.md); a remote page, or a
 local one without a server, opens a copy in `mods/pi-foreman/cache/pages/slot-0..7.html` (at most 1 MiB).
 

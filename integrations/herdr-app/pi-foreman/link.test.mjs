@@ -196,3 +196,18 @@ test("a clicked popup terminal whose parent sits in a local tab opens beside the
   assert.equal(await h.handle({ link: url(URL1), source: src({ terminal: "t1k2", tab: "" }) }), "handled");
   assert.deepEqual(h.plugged().map(([, a]) => a[1]), ["t1"]);
 });
+
+test("a plugin open beside a terminal in a hidden tab selects that tab once; a shown tab gets no call; a throwing run keeps the open", async () => {
+  const mk = (tabActive, run) => { const h = setup(); h.spaces = () => [{ id: "s", machine: null, active: true, tabs: [{ id: "tab1", active: tabActive }] }]; h.run = run; h.handle = createLinkHandler(h); return h; };
+  const calls = [];
+  const h = mk(false, (...c) => calls.push(c));
+  await h.handle({ link: url(URL1), source: src() });
+  assert.equal(h.plugged().length, 1);
+  assert.deepEqual(calls, [["tab.select", { id: "tab1" }]]);
+  const none = [];
+  await mk(true, (...c) => none.push(c)).handle({ link: url(URL1), source: src() });
+  assert.deepEqual(none, []);
+  const t = mk(false, () => { throw new Error("boom"); });
+  assert.equal(await t.handle({ link: url(URL1), source: src() }), "handled");
+  assert.match([...t.files.entries()].find(([p]) => p.endsWith("opener.log"))[1], /could not show the owner's tab/);
+});

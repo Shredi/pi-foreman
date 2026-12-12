@@ -189,7 +189,13 @@ export function createOpener(host) {
       if (f.bin) {
         bin = f.bin;
         const first = await viaPlugin(f.bin, ctx.owner, url);
-        if (first.ok) return true;
+        if (first.ok) {
+          // The view opens in the owner's tab: bring that tab forward when it is not the shown one. A failure here never undoes the open.
+          if (typeof host.raise === "function") {
+            try { await host.raise(ctx.owner); } catch (e) { await log({ route: "raise", url, owner: ctx.owner, bin, reason: `could not show the owner's tab: ${openFailure(e) || "failed"}` }); }
+          }
+          return true;
+        }
         why = first.why;
       } else why = `browser pane: plugin ${f.why === "not found" ? "not found" : f.why}`;
     }

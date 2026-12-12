@@ -3,7 +3,7 @@
 import { exec, readTextFile, writeTextFile, shared, setShared, notify, window, appHome, home, terminals, panes, spaces } from "herdr";
 import { createOpener, PLUGIN, fileUrl } from "./opener.js";
 import { parsePages, pageStamp, MAX_PAGE_CHARS, parsePagePath, pagePath } from "./pages.js";
-import { chooseOwner, placedLocal, servedRoot, markSeen } from "./logic.js";
+import { chooseOwner, placedLocal, raiseCalls, servedRoot, markSeen } from "./logic.js";
 import { remotePage } from "./linkpath.js";
 import { joinPath } from "./model.js";
 
@@ -11,7 +11,7 @@ const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 
 /** The handler on host calls (`exec, readTextFile, writeTextFile, shared, setShared, notify, window, appHome, home, terminals, panes, spaces`), so node tests drive it. */
 export function createLinkHandler(host) {
-  const opener = createOpener({ exec: (c, a, o) => host.exec(c, a, { timeout: o?.timeout }), window: host.window, notify: host.notify, readTextFile: host.readTextFile, writeTextFile: host.writeTextFile, appHome: host.appHome, home: host.home, slotPrefix: "l", placed: (a) => placedLocal(host.panes(), host.spaces(), a) });
+  const opener = createOpener({ exec: (c, a, o) => host.exec(c, a, { timeout: o?.timeout }), window: host.window, notify: host.notify, readTextFile: host.readTextFile, writeTextFile: host.writeTextFile, appHome: host.appHome, home: host.home, slotPrefix: "l", placed: (a) => placedLocal(host.panes(), host.spaces(), a), raise: (a) => { for (const [n, g] of raiseCalls(host.panes(), host.spaces(), a)) host.run?.(n, g); } });
   // No timer here: a link handler has no cx and Herdr ends a handler after 30 s (a hung read ends with it).
   const read = (path, machine) => host.readTextFile(path, { on: machine });
 

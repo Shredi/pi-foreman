@@ -69,6 +69,22 @@ export function pruneSeen(seen, listed, good) {
 
 // ---- the owner of a browser view -----------------------------------------------------------------------------------------
 
+/** The `run` calls that bring the tab of `terminal` forward: `space.select {id}` when its space is not the shown one, `tab.select {id}` when its tab is not
+ *  its space's shown one; `[]` when both are shown or the terminal is in no tab. Selecting changes what is shown only: it closes or hides no float or popup. */
+export function raiseCalls(panes, spaces, terminal) {
+  const tab = (Array.isArray(panes) ? panes : []).find((p) => typeof terminal === "string" && terminal !== "" && p?.terminal === terminal)?.tab;
+  if (typeof tab !== "string") return [];
+  for (const s of Array.isArray(spaces) ? spaces : []) {
+    const t = (Array.isArray(s?.tabs) ? s.tabs : []).find((x) => x?.id === tab);
+    if (!t) continue;
+    const out = [];
+    if (s.active !== true && typeof s.id === "string") out.push(["space.select", { id: s.id }]);
+    if (t.active !== true) out.push(["tab.select", { id: tab }]);
+    return out;
+  }
+  return [];
+}
+
 /** True when `terminal` is placed in a tab of THIS computer: a `panes()` entry names it and that entry's tab sits in a `spaces()` entry whose `machine` is null
  *  (`herdr.d.ts`). A popup, float or hidden terminal has no pane, a remote one sits in a space with a machine. herdr-web-browser finds its owner in the tabs
  *  and, when it is in none, splits whatever pane has focus (possibly a remote one), so only a placed local terminal may be an owner. */
