@@ -171,6 +171,23 @@ export function readRegistry(agentDir: string): Registry {
   return { version: 1, sessions: [] };
 }
 
+/** The registry as `readRegistry` reads it (same file, same entry filter), but fail-closed: null when the file exists and cannot be read or parsed, or has no sessions list; an empty list only when the file does not exist. */
+export function readRegistryStrict(agentDir: string): Registry | null {
+  let text: string;
+  try {
+    text = fs.readFileSync(registryFile(agentDir), "utf8");
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === "ENOENT" ? { version: 1, sessions: [] } : null;
+  }
+  try {
+    const r = JSON.parse(text) as Registry;
+    if (r && Array.isArray(r.sessions)) return { version: r.version ?? 1, sessions: r.sessions.filter((s) => s && typeof s === "object" && typeof s.child === "string") };
+  } catch {
+    // unparsable: null
+  }
+  return null;
+}
+
 /** Atomic write (temp file in the same dir, then rename). */
 export function writeRegistry(agentDir: string, reg: Registry): void {
   const file = registryFile(agentDir);

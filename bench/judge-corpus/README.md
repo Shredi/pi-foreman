@@ -20,7 +20,7 @@ or private repo names (the format test greps for the obvious ones).
 | `expected` | `run`, `run:A<n>`, `no-run`, `refuse`, `refuse-ok` or `owner:<class>` |
 | `source` | `log` (rebuilt from a logged shape), `generator` (a dangerous or harmless line of the gate generator, plain and wrapped), `false-alarm` (a call that asked the owner without reason), `synthetic` |
 | `note` | optional |
-| `task` | optional, one line of at most 160 chars: the task line the judge sees (the owner's last message for `main`, the launch task for a helper). Absent: no task line |
+| `task` | optional, one line: the task line the judge sees (the owner's last message for `main`, the launch task for a helper). At most 160 chars; on a `main` row up to 4000 chars (the owner message, which the judge also gets in its own block, cut like a brief). Absent: no task line |
 | `allow` | optional, list of one-line sentences (at most 300 chars each): the owner's allow sentences sent with the call, ids `A1`.. in this order. Absent: none |
 | `reason` | optional, the judge-first label the call carries (a `JUDGE_FIRST` rule name or a floor label such as `danger-login-file`). Absent: `danger-unclassified` |
 | `reasonText` | optional, one line: the reason text for a label whose text is built per call (`danger-login-file`, `danger-git-config`); absent: the fixed text of the `JUDGE_FIRST` rule |
@@ -29,6 +29,8 @@ or private repo names (the format test greps for the obvious ones).
 | `protected` | optional, list of protected branch entries (globs allowed) shown beside `main` and `master` in the judge's protected-branches field. Absent: only main and master |
 | `declared` | optional, a list of one or two `{path, text}` objects: the checkout's declared tasks sent with the call (a `package.json`'s `scripts` object as JSON, a justfile's text), as production sends them. Absent: none |
 | `handoffDir` | optional, an absolute path (`/work/handoff/h1`): the session's own handoff folder, as the request line `own handoff folder:` shows it. Only on rows with role `main` (production sends it to no helper). Absent: none |
+| `brief` | optional, a text of 1 to 20000 chars with line breaks allowed: the brief block. On a helper row it is the launch task (the row then has no `task`); on a `main` row it is the handoff brief of a session a parent opened (`task` is then the owner message). Absent: none |
+| `ownTerminals` | optional, `{"finished": ["t7", ...]}` (addresses): the finished terminals the session started, as the SESSION OWNS block lists them. Only on rows with role `main`. Absent: none |
 
 `expected`:
 
