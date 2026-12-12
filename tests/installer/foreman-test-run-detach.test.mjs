@@ -135,6 +135,33 @@ test("history: rotation renames to unique archives and keeps the newest two", ()
   }
 });
 
+test("history: rotation keeps the newest archives by counter when the mtimes tie", () => {
+  const dir = tmp();
+  try {
+    // Archives of one millisecond and one pid: base, base-1 ... base-10, all with the same mtime, each holding its counter as `n`.
+    const old = (Date.now() - 3_600_000).toString(36);
+    const base = `history-${old}-${process.pid}`;
+    const past = new Date(Date.now() - 3_600_000);
+    const counters = [undefined, ...Array.from({ length: 10 }, (_, i) => i + 1)];
+    for (const c of counters) {
+      const name = `${base}${c === undefined ? "" : `-${c}`}.jsonl`;
+      fs.writeFileSync(path.join(dir, name), `${JSON.stringify({ n: c ?? 0 })}\n`);
+      fs.utimesSync(path.join(dir, name), past, past);
+    }
+    // The live file is over the limit, so the next append renames it to a newer archive (time now) and prunes to the newest two.
+    fs.writeFileSync(path.join(dir, "history.jsonl"), `${JSON.stringify({ n: 99, pad: "x".repeat(50) })}\n`);
+    appendHistory(dir, { n: 100 }, { maxBytes: 10, keep: 2 });
+    const kept = fs
+      .readdirSync(dir)
+      .filter((n) => /^history-.*\.jsonl$/.test(n))
+      .map((n) => JSON.parse(fs.readFileSync(path.join(dir, n), "utf8")).n)
+      .sort((a, b) => a - b);
+    assert.deepEqual(kept, [10, 99], `newest archives kept: ${kept}`);
+  } finally {
+    cleanup(dir);
+  }
+});
+
 test("history: an unwritable history leaves the exit code unchanged", () => {
   const dir = tmp();
   try {

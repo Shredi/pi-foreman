@@ -1116,9 +1116,10 @@ export function ignoredComparison(from, there, here) {
 }
 
 const HISTORY_FILE = "history.jsonl";
-const ARCHIVE_NAME = /^history-[a-z0-9]+-\d+(-\d+)?\.jsonl$/;
+// Groups: the base-36 time, the pid, the rotation counter (absent for the first archive of a millisecond).
+const ARCHIVE_NAME = /^history-([a-z0-9]+)-\d+(?:-(\d+))?\.jsonl$/;
 
-/** Appends one JSON line to <dir>/history.jsonl; over `maxBytes` the file is first renamed to a unique archive name and archives beyond the newest `keep` are deleted. Never throws. */
+/** Appends one JSON line to <dir>/history.jsonl; over `maxBytes` the file is first renamed to a unique archive name and archives beyond the newest `keep` are deleted (newest by rotation order: time, then counter as a number, then mtime, then name). Never throws. */
 export function appendHistory(dir, entry, { maxBytes = HISTORY_MAX_BYTES, keep = HISTORY_ARCHIVES } = {}) {
   try {
     fs.mkdirSync(dir, { recursive: true });
@@ -1137,8 +1138,11 @@ export function appendHistory(dir, entry, { maxBytes = HISTORY_MAX_BYTES, keep =
       const archives = fs
         .readdirSync(dir)
         .filter((n) => ARCHIVE_NAME.test(n))
-        .map((n) => ({ n, t: fs.statSync(path.join(dir, n)).mtimeMs }))
-        .sort((a, b) => b.t - a.t || (a.n < b.n ? 1 : -1));
+        .map((n) => {
+          const m = ARCHIVE_NAME.exec(n);
+          return { n, time: parseInt(m[1], 36), counter: Number(m[2] ?? 0), t: fs.statSync(path.join(dir, n)).mtimeMs };
+        })
+        .sort((a, b) => b.time - a.time || b.counter - a.counter || b.t - a.t || (a.n < b.n ? 1 : -1));
       for (const a of archives.slice(keep)) fs.rmSync(path.join(dir, a.n), { force: true });
     }
     fs.appendFileSync(file, `${JSON.stringify(entry)}\n`);
