@@ -59,7 +59,8 @@ const env: FloorEnv = { cwd: wt, home: path.join(base, "home"), agentDir: agent,
 const read = (p: string): GateResult => gateDecide("read", { path: p }, wt, { env: () => env, roots });
 const ruleOf = (r: GateResult): string => (r ? ("ask" in r ? `ask:${r.rule}` : "block" in r ? `block:${r.rule}` : `allow:${r.rule}`) : "pass");
 
-test("a child may read its own $FOREMAN_OUT/test-runs log; the state test-history log stays refused", () => {
+test("a child may read its own $FOREMAN_OUT/test-runs log; a test-history read is allowed; other state stays refused", () => {
   assert.ok(!ruleOf(read(ownLog)).startsWith("block:"), ruleOf(read(ownLog)));
-  assert.equal(ruleOf(read(stateLog)), "block:selfmod-state-read");
+  assert.ok(!ruleOf(read(stateLog)).startsWith("block:"), ruleOf(read(stateLog)));
+  assert.equal(ruleOf(read(path.join(agent, "pi-foreman", "state", "gate", "log.jsonl"))), "block:selfmod-state-read");
 });

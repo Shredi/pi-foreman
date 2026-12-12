@@ -4421,6 +4421,15 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   const manifest = new ManifestRecorder((p) => fs.existsSync(p));
   const manifestCtx = (s: Session, cwd: string) => ({ cwd, stateDir: path.join(s.agentDir, "pi-foreman", "state"), platform });
 
+  // The report folder per resolved worktree path (storeFor walks the filesystem, gateRootsOf runs on every tool call). A path reused by another repository in this process can go stale; accepted, as for mainOfRound (roundsurface.ts).
+  const reportDirs = new Map<string, string>();
+  const reportStoreDirOf = (worktree: string): string => {
+    const key = path.resolve(worktree);
+    let d = reportDirs.get(key);
+    if (d === undefined) reportDirs.set(key, (d = storeFor(key).dir));
+    return d;
+  };
+
   /** The session's roots for the gate's path rules and defaults (pathrules.ts GateRoots). */
   async function gateRootsOf(s: Session, cwd: string, sessionDir: string | undefined, extraReadDirs: string[] = [], folders: Resolved["workFolders"] = []): Promise<GateRoots> {
     const state = path.join(s.agentDir, "pi-foreman", "state");
@@ -4450,6 +4459,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       readOnlyRoots: [...owned.read, ...extraReadDirs],
       install: [pi.installRoot, pi.npmRoot, PKG_ROOT, ...BUNDLED_PACKAGE_ROOTS.map((r) => path.join(PKG_ROOT, r))].filter((x): x is string => !!x),
       roundFlow: mainWorkflowReadable(rounds, platform).filter((d) => !d.endsWith("/*")),
+      ...(s.isChild ? { reportStore: reportStoreDirOf(worktree) } : {}),
       handoffs: ownHandoffDirs(handoffsRoot(s), intercomIdOf(process.env, s.agentDir, s.id)),
       ...(s.isChild && launchBinding?.handoffDir ? { childHandoff: launchBinding.handoffDir } : {}),
       ...(!s.isChild && ownChildHandoff(s) ? { ownHandoff: ownChildHandoff(s) } : {}),
