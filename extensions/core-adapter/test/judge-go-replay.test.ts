@@ -37,7 +37,7 @@ test("replay with reads on: cut with the read hint, the judge reads pi-foreman:t
   assert.ok(!r.calls[0].includes(GO), "the go sits in the cut middle");
   assert.doesNotMatch(r.calls[0], /approved plan:/);
   assert.ok(r.calls[1].includes(GO), "the read of pi-foreman:task returns the middle");
-  assert.match(r.calls[1], /pi-foreman:task -> the text the harness holds/);
+  assert.match(r.calls[1], /pi-foreman:task -> agent text the harness holds/);
 });
 
 test("replay with reads off: cut without a read hint, one judge call", async (t) => {

@@ -430,7 +430,7 @@ export function readStored(agentDir: string, hash: string): StoredPlan | null {
 /**
  * The fact "the owner approved this plan" for a helper agent's judge call, checked fresh: the plan file at `ref.path` (a regular file, one link, at most 1 MiB) must still have the version hash
  * `ref.hash` (the record's own rule `planHash`: a markdown body above any ruling heading, a page whole), and the harness-only approval store must hold an approval of that version given by the
- * owner (`by: "user"`, not a non-interactive run) with a time that parses. The topic comes from the store (a safe name). Any failure is null (fails closed).
+ * owner (`by: "user"`, not a non-interactive run) with a time that parses. The topic comes from the bound path's file name (`plan-<topic>.md|html`, the name the adapter wrote from the dialog record), never from the store: the store topic is overwritten by every later save (a plan review of a renamed copy of the same body), so an agent could set it. A name that does not parse is null. Any failure is null (fails closed).
  */
 export function approvedPlanFact(agentDir: string, ref: { path: string; hash: string }): { topic: string; at: string } | null {
   if (!path.isAbsolute(ref.path) || !HASH_RE.test(ref.hash)) return null;
@@ -439,7 +439,9 @@ export function approvedPlanFact(agentDir: string, ref: { path: string; hash: st
   if (planHash(path.basename(ref.path), file.bytes) !== ref.hash) return null;
   const st = readStored(agentDir, ref.hash);
   if (!st || st.approval?.by !== "user" || !Number.isFinite(new Date(st.approval.at).getTime())) return null;
-  return { topic: st.topic, at: st.approval.at };
+  const m = PLAN_NAME.exec(path.basename(ref.path));
+  if (!m) return null;
+  return { topic: m[1], at: st.approval.at };
 }
 
 /** Merge `patch` into the stored entry of a plan version (temp file + rename); a failure is not fatal and returns false. */

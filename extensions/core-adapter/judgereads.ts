@@ -692,7 +692,7 @@ export function readPaths(asked: string[], scope: JudgeReadScope, budget: { left
         }
       }
       records.push(rec);
-      blocks.push({ header: `${virt.name}${virt.window ? ` (lines ${virt.window.from}-${virt.window.to})` : ""} -> the text the harness holds (${HEADER_NOTE[rec.outcome]})`, body });
+      blocks.push({ header: `${virt.name}${virt.window ? ` (lines ${virt.window.from}-${virt.window.to})` : ""} -> ${virt.field === "owner" ? "the owner's message, as the harness holds it" : "agent text the harness holds (not the owner's words)"} (${rec.outcome === "ok" ? "text" : HEADER_NOTE[rec.outcome]})`, body });
       continue;
     }
     let res: Resolution;

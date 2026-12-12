@@ -14,7 +14,9 @@ const agent = path.join(tmp, "agent");
 fs.mkdirSync(agent, { recursive: true });
 let n = 0;
 const planAt = (name: string, body: string): { file: string; hash: string } => {
-  const file = path.join(tmp, `${++n}-${name}`);
+  const sub = path.join(tmp, String(++n));
+  fs.mkdirSync(sub);
+  const file = path.join(sub, name);
   fs.writeFileSync(file, body);
   return { file, hash: planHash(name, Buffer.from(body)) };
 };
@@ -138,4 +140,20 @@ test("a pending or revised checkpoint keeps its record across a reload (the lowe
   const l = await b.agentLaunch("explorer", "look around");
   assert.equal(planOf(b.inputOf(l.id)), undefined);
   await b.down();
+});
+
+test("approvedPlanFact: the topic comes from the bound file name; a review save of a renamed copy cannot change it", () => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "judge-plan-topic-")));
+  const ag = path.join(dir, "agent");
+  fs.mkdirSync(ag, { recursive: true });
+  const body = "# Plan\n\n## Summary\n\nTidy the docs.\n";
+  const file = path.join(dir, "plan-docs-cleanup.md");
+  fs.writeFileSync(file, body);
+  const hash = planHash("plan-docs-cleanup.md", Buffer.from(body));
+  saveStored(ag, hash, "docs-cleanup", { approval: { at: AT, by: "user" } });
+  saveStored(ag, hash, "prod-deploy-go", { review: { verdict: "fail", model: null, rounds: 1 } });
+  assert.deepEqual(approvedPlanFact(ag, { path: file, hash }), { topic: "docs-cleanup", at: AT });
+  const odd = path.join(dir, "notes.md");
+  fs.writeFileSync(odd, body);
+  assert.equal(approvedPlanFact(ag, { path: odd, hash: planHash("notes.md", Buffer.from(body)) }), null, "a name that is no plan name");
 });
