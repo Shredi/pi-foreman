@@ -44,8 +44,8 @@ export function openFailure(resultOrError) {
     return line.length > 160 ? `${line.slice(0, 159)}…` : line;
   } catch { return ""; }
 }
-/** Hides every 26-character root-id-shaped path segment of a URL. Used before any cut so a cut cannot split the id. */
-export const maskSecret = (v) => String(v).replace(/https?:\/\/[^\s"')\]]*/gi, (u) => u.replace(/(\/)[a-z2-7]{26}(?=[/?#]|$)/gi, "$1<secret>"));
+/** Hides every standalone 26-character [a-z2-7] token (the root id shape), URL-agnostic; may also hide an unrelated 26-char token in a log line, accepted. Used before any cut. */
+export const maskSecret = (v) => String(v).replace(/(?<![A-Za-z0-9])[a-z2-7]{26}(?![A-Za-z0-9])/gi, "<secret>");
 const plainLine = (s) => String(s ?? "").replace(/\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b[@-_]/g, "").replace(/[\x00-\x1f\x7f-\x9f]+/g, " ").replace(/\s+/g, " ").trim();
 
 /** The foreman binary for a machine from the `foreman` prop: a string (local only) or an object keyed by machine name
