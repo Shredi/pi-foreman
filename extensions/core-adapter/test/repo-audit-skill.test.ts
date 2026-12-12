@@ -96,3 +96,39 @@ test("repo-audit names its directory and its frontmatter marks it searchable", (
   const cfg = JSON.parse(fs.readFileSync(path.join(REPO, "config", "foreman.defaults.json"), "utf8"));
   assert.ok(isHiddenSkill("repo-audit", { visible: cfg.skills.visible, hidden: cfg.skills.hidden }, "search"));
 });
+
+const readReference = () => fs.readFileSync(path.join(REPO, "skills", "repo-audit", "references", "test-groups.md"), "utf8");
+const sectionOf = (text: string, heading: string) => {
+  const at = text.indexOf(heading);
+  assert.ok(at >= 0, `missing ${heading}`);
+  const next = text.indexOf("\n## ", at + heading.length);
+  return text.slice(at, next < 0 ? undefined : next);
+};
+
+test("tune without a record gathers CI history once: --log-failed only for unmapped steps, file type kept, push runs from diff-tree", () => {
+  const sec = sectionOf(readReference(), "## Tune without a record");
+  assert.match(sec, /[Tt]ake `--log-failed` only for runs whose failing step name does not map to a group/);
+  assert.match(sec, /file type/);
+  assert.match(sec, /per-call timeout/);
+  assert.match(sec, /cache file/);
+  assert.match(sec, /git diff-tree --no-commit-id --name-only -r/);
+  assert.match(sec, /not replayable/);
+});
+
+test("a would-be miss on an unstable test is not a widening, and without cause rows the catch rate is raw plus a filtered rate", () => {
+  const sec = sectionOf(readReference(), "## Tune without a record");
+  assert.ok(sec.includes("is an `unstable` finding, not a widening"), "unstable miss rule missing");
+  assert.match(sec, /raw catch rate/);
+  assert.match(sec, /3 or more unrelated branches/);
+  assert.match(sec, /main-push cluster/);
+});
+
+test("the report gives the share of commits or replayed runs that select every group, with and without a record", () => {
+  const ref = readReference();
+  assert.match(sectionOf(ref, "## Tune without a record"), /share of .{0,80}select every group/);
+  assert.match(sectionOf(ref, "## Tune with a record"), /share of .{0,80}select every group/);
+});
+
+test("check 4 greps path literals per top-level folder before it reads imports", () => {
+  assert.match(readReference(), /^\| 4 \|.*top-level folder.*imports/m);
+});

@@ -42,7 +42,7 @@ Run all eight on the tree, in this order. Each row gives the finding and the pro
 | 1 | Each group runs alone | Run each group's command on a clean checkout, with no other group run first. | A group that fails alone needs a setup step: add it to the group's command, or merge the two groups that depend on each other. |
 | 2 | Run time per group | Time each command, or read `ended` minus `acquired` from the suite rows of the record. | A group that takes most of the total time: split it by folder or module. Groups of a few seconds each: merge them. |
 | 3 | Single-file command | Check whether the runner takes one test file as an argument. | Without one, the group is the smallest unit. Say so, and name the file-level command as a later step. |
-| 4 | Hidden inputs | Grep each group's tests for file reads, directory walks, spawned commands and fixture paths outside its folder; read their imports. | Add each path to the group's `inputs`. A path that many groups read goes to `selectAll`. |
+| 4 | Hidden inputs | Grep path literals per group by top-level folder first. Then read the imports only of files that name a path outside the group, and check for file reads, directory walks, spawned commands and fixture paths outside its folder. | Add each path to the group's `inputs`. A path that many groups read goes to `selectAll`. |
 | 5 | Shared rigs | Find the helpers imported by the tests of two or more groups. | Move a shared rig to `selectAll`, or split it so each group imports only the part it needs. |
 | 6 | Select-all paths and change frequency | List the `selectAll` patterns and count the commits in a window that touched each one (`git log --since=<date> --name-only --format=%h -- <paths>`). | A pattern that changes often and so selects every group: narrow it only with evidence, as a `DECISION:` line. A path that no group claims: add it to the group it belongs to. |
 | 7 | CI jobs | Read the CI config. Does each group run as its own job, named like the group? | When not, the CI cannot name the group of a failure. The session names it by hand when it labels a miss (the `group` field of `foreman_test_miss`). When CI splits jobs by operating system, say so. |
@@ -89,10 +89,11 @@ Steps:
 2. Propose the smallest widening: add the changed path to that group's `inputs`. When several groups need the path, add it to `selectAll`.
 3. Narrow the map (drop a pattern or an input) only with evidence from the window: rows showing that the path never mattered. Mark each narrowing as a line `DECISION: <what and why>` for the owner. The tune never narrows on its own.
 4. Report, with the window and the counts:
-   - Catch rate: among the failed CI runs with a change-caused fault, the share whose `wouldSelect` held the failing group. Give both counts.
+   - Catch rate: among the failed CI runs with a change-caused fault (a cause other than `unstable`, `base-broken`, `ci-fault` or `unknown`), the share whose `wouldSelect` held the failing group. Give both counts. The without-record rate drops the same kinds of run, by recurrence.
    - Saved share of test time: the run time of the groups a change would not select, against the run time of all groups, from the suite rows. Name the method and the runs counted; this is an estimate.
    - Unstable tests: the `unstable` causes, and the tests that failed and passed on the same `tree` with a different `exit`.
    - Rows still `unknown`: the count.
+   - Selection share: the share of commits in the window (or of replayed runs) that select every group. A high catch rate with near-total selection means little.
 
 ## Tune without a record
 
@@ -100,11 +101,13 @@ Use this when the repository has no record: the stable release line, a host othe
 
 1. List the failed runs: `gh run list --status failure --limit 100 --json databaseId,headSha,headBranch,event,createdAt`.
 2. Skip, and count each skip by reason: dependency-update changes (a bot as author, or an update title), cancelled runs, and runs whose failing log names no test.
-3. For each remaining run: `gh run view <id> --json jobs` for the jobs and their conclusions, and `gh run view <id> --log-failed` for the failing test's file or name.
-4. Take the changed paths of the run's head against its merge-base: `git merge-base <head> origin/<base>`, then `git diff --name-only <merge-base> <head>`.
+3. Gather the jobs once, in one script: for each remaining run, `gh run view <id> --json jobs`, with a per-call timeout, written to a cache file that the analysis reads. Take `--log-failed` only for runs whose failing step name does not map to a group. In that log keep only the test file names of the failed step's file type, because logs also name helper files.
+4. Take the changed paths: for a PR run, the head against its merge-base (`git merge-base <head> origin/<base>`, then `git diff --name-only <merge-base> <head>`). A PR's current file list is only an approximation of an older head; the report says so. For a push or `workflow_dispatch` run, `git diff-tree --no-commit-id --name-only -r <sha>` when the commit exists locally; otherwise count the run as not replayable.
 5. Would the map have selected the group that holds the failing test? Use the draft or current map. A group is selected when a changed path matches its `inputs`; every group is selected when a path matches `selectAll` or no group claims it.
 6. Matching a job to a group is an inference, unless the job and the group have the same name. Say which one you used.
 7. Report the counts and the proposals, with the same narrowing rule as the record: `DECISION:` lines only.
+
+Without cause rows, report two catch rates: the raw catch rate (replayed failed PR runs whose `wouldSelect` held the failing group, over those runs), and the rate after dropping the runs whose failing test failed on 3 or more unrelated branches or in a main-push cluster. A would-be miss on such a test is an `unstable` finding, not a widening. Also report the share of commits in the window (or of replayed runs) that select every group: a high catch rate with near-total selection means little.
 
 ## Cadence and the report
 
