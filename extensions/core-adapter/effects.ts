@@ -578,14 +578,14 @@ function restorePaths(words: string[]): string[] | null {
 }
 
 /** Each restore path is a plain relative word that resolves inside `c.root`; `each` adds a check on the resolved path. */
-function restoreOk(c: EffectCtx, cwd: string | null, words: string[], each: (abs: string) => boolean): boolean {
+function restoreOk(c: EffectCtx, cwd: string | null, words: string[], each: (abs: string) => boolean, noBackslash = false): boolean {
   const paths = restorePaths(words);
   if (!paths || !c.root) return false;
   const x = px(c);
   return (
     paths.length > 0 &&
     paths.every((p) => {
-      if (!p || p.startsWith("-") || p.startsWith(":") || /[*?[\]]/.test(p) || x.isAbsolute(p) || /^[A-Za-z]:/.test(p)) return false;
+      if (!p || p.startsWith("-") || p.startsWith(":") || /[*?[\]]/.test(p) || (noBackslash && p.includes("\\")) || x.isAbsolute(p) || /^[A-Za-z]:/.test(p)) return false;
       const abs = resolveWord(c, cwd, p);
       if (!abs || !contained(c, cwd, p, true, [c.root!])) return false;
       return each(abs);
@@ -598,7 +598,7 @@ export function testRestore(c: EffectCtx, cwd: string | null, words: string[]): 
   return restoreOk(c, cwd, words, (abs) => isTestPath(px(c).relative(px(c).resolve(c.root!), abs)));
 }
 
-/** The same shapes as `testRestore`, every path a file inside the worktree: an existing path must be a regular file (no folder, no link), a missing one (a deleted file) is allowed, the root itself never. */
+/** The same shapes as `testRestore` (a path with a backslash is refused too: git reads it as a pathspec escape), every path a file inside the worktree: an existing path must be a regular file (no folder, no link), a missing one (a deleted file) is allowed, the root itself never. */
 export function ownRestore(c: EffectCtx, cwd: string | null, words: string[]): boolean {
   return restoreOk(c, cwd, words, (abs) => {
     if (px(c).resolve(abs) === px(c).resolve(c.root!)) return false;
@@ -607,7 +607,7 @@ export function ownRestore(c: EffectCtx, cwd: string | null, words: string[]): b
     } catch (e) {
       return (e as NodeJS.ErrnoException).code === "ENOENT";
     }
-  });
+  }, true);
 }
 
 // ------------------------------------------------------------------ manifest (build-test)

@@ -6,7 +6,7 @@ import { execFileSync } from "node:child_process";
 import type { GitFacts } from "./defaults.ts";
 import { linkedWorktrees } from "./gate.ts";
 import { realDeep } from "./triage.ts";
-import { gitDirsAbove, nestedCheckout } from "./worktreeroot.ts";
+import { configValue, gitDirsAbove, nestedCheckout } from "./worktreeroot.ts";
 
 /** `p` as a comparison key: resolved on the platform's path flavour, trailing separators dropped, case-folded on win32 and darwin (as manifest.ts does). */
 export function pathKey(p: string, platform: string): string {
@@ -53,11 +53,13 @@ export function ownWorktreeCheck(
   };
 }
 
-/** `dir` is the top of a linked worktree (a `.git` file whose git dir has a `commondir`), never the main checkout, a subfolder, a submodule or a non-repository. Reads the layout, no subprocess; any failure is false. */
+/** `dir` is the top of a linked worktree (a `.git` file whose git dir has a `commondir`), never the main checkout, a subfolder, a submodule or a non-repository, and never one whose `config.worktree` or common `config` sets `core.worktree`. Reads the layout, no subprocess; any failure is false. */
 function linkedWorktreeTop(dir: string): boolean {
   try {
     const g = gitDirsAbove(dir);
-    return g !== null && g.top === fs.realpathSync(dir) && g.gitDir !== g.common;
+    if (g === null || g.top !== fs.realpathSync(dir) || g.gitDir === g.common) return false;
+    // git takes the work tree from `core.worktree` when set: then a restore here may write in another checkout
+    return configValue(path.join(g.gitDir, "config.worktree"), "core", "worktree") === null && configValue(path.join(g.common, "config"), "core", "worktree") === null;
   } catch {
     return false;
   }
