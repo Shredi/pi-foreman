@@ -54,8 +54,8 @@ test("win32: EPERM with nothing at the lock path rethrows quickly", async () => 
     const t0 = Date.now();
     assert.throws(() => takeLedgerLock(file, 2000), { code: "EPERM" });
     await assert.rejects(takeLedgerLockAsync(file, 2000), { code: "EPERM" });
-    assert.ok(Date.now() - t0 < 500, `took ${Date.now() - t0} ms`);
-    assert.equal(calls.n, 6, "one create and two immediate retries per call");
+    assert.ok(Date.now() - t0 < 1500, `took ${Date.now() - t0} ms`);
+    assert.equal(calls.n, 120, "20 attempts of one create and two immediate retries, per call");
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -149,6 +149,85 @@ test("win32: lstat of a delete-pending lock gives EPERM (not ENOENT): busy, wait
       const release = mode === "sync" ? takeLedgerLock(file, 2000) : await takeLedgerLockAsync(file, 2000);
       assert.ok(Date.now() - t0 >= 20, `slept: ${Date.now() - t0} ms`);
       assert.equal(calls.n, 4, "no immediate-retry exhaustion into a rethrow");
+      release();
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+/** Windows delete race: create EPERM, and lstat ENOENT right after (the delete finished in between). `ghost(n)` says whether call n (1-based) is such a fail. */
+function ghostFs(ghost: (n: number) => boolean, calls: { n: number }) {
+  let last = 0;
+  return {
+    platform: "win32" as const,
+    openSync: ((p: fs.PathLike, f: fs.OpenMode) => {
+      last = ++calls.n;
+      if (ghost(last)) throw eperm();
+      return fs.openSync(p, f);
+    }) as typeof fs.openSync,
+    lstatSync: ((p: fs.PathLike) => {
+      if (String(p).endsWith(".lock") && ghost(last)) throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+      return fs.lstatSync(p);
+    }) as typeof fs.lstatSync,
+  };
+}
+
+test("win32: EPERM + lstat ENOENT for many attempts in a row, then success: the lock is taken (sync and async)", async () => {
+  const dir = mk();
+  try {
+    for (const mode of ["sync", "async"]) {
+      const file = path.join(dir, `L-ghost-${mode}.md`);
+      const calls = { n: 0 };
+      setLockFsForTest(ghostFs((n) => n <= 15, calls)); // 5 attempts of 3 creates, then free
+      const release = mode === "sync" ? takeLedgerLock(file, 2000) : await takeLedgerLockAsync(file, 2000);
+      assert.equal(calls.n, 16);
+      release();
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("win32: EPERM + lstat ENOENT forever rethrows EPERM after the cap, well under the wait (sync and async)", async () => {
+  const dir = mk();
+  try {
+    for (const mode of ["sync", "async"]) {
+      const file = path.join(dir, `L-forever-${mode}.md`);
+      const calls = { n: 0 };
+      setLockFsForTest(ghostFs(() => true, calls));
+      const t0 = Date.now();
+      if (mode === "sync") assert.throws(() => takeLedgerLock(file, 5000), { code: "EPERM" });
+      else await assert.rejects(takeLedgerLockAsync(file, 5000), { code: "EPERM" });
+      assert.ok(Date.now() - t0 < 1000, `took ${Date.now() - t0} ms`);
+      assert.equal(calls.n, 60, "20 attempts of 3 creates");
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("win32: a present-path attempt between ghost attempts resets the count: ends in success (sync and async)", async () => {
+  const dir = mk();
+  try {
+    for (const mode of ["sync", "async"]) {
+      const file = path.join(dir, `L-mix-${mode}.md`);
+      const calls = { n: 0 };
+      // Cycle of 4 creates: 3 fail with lstat ENOENT (one ghost attempt), the 4th fails with lstat ok (a busy attempt).
+      // 30 cycles: without a reset the 30 ghost attempts pass the cap of 20; with it the count never passes 1.
+      setLockFsForTest({
+        platform: "win32",
+        openSync: ((p: fs.PathLike, f: fs.OpenMode) => {
+          if (++calls.n <= 120) throw eperm();
+          return fs.openSync(p, f);
+        }) as typeof fs.openSync,
+        lstatSync: ((p: fs.PathLike) => {
+          if (calls.n % 4 !== 0) throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+          return fs.lstatSync(dir);
+        }) as typeof fs.lstatSync,
+      });
+      const release = mode === "sync" ? takeLedgerLock(file, 5000) : await takeLedgerLockAsync(file, 5000);
+      assert.equal(calls.n, 121);
       release();
     }
   } finally {

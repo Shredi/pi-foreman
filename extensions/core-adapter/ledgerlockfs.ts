@@ -23,7 +23,10 @@
 // Windows only: a create on a lock file another process is just deleting fails with EPERM/EACCES (EBUSY for a sharing
 // violation) instead of EEXIST. When something sits at the lock path that is "busy" like a held lock: the waiter sleeps and
 // retries. When nothing is there (a real permission fault, or the delete just finished) the create is retried at once, at most
-// twice, and then the create error is rethrown. When the wait ends while the last attempt failed with a busy create error, that
+// twice; the attempt then counts as busy too (sleep and retry), because a probe showed create EPERM followed by lstat ENOENT
+// in a third of the cases while a delete ran. Only GHOST_LIMIT such attempts in a row (any attempt that sees EEXIST, a
+// present path, another lstat error or takes the lock resets the count) rethrow the create error: a lasting permission fault
+// reaches the callers in about 200 ms. When the wait ends while the last attempt failed with a busy create error, that
 // create error is rethrown instead of LedgerLockedError, so a caller treats a lasting fault as it always did (bumpTaskCount
 // and the runners go on unlocked, rewriteLocked fails). Other platforms and other codes rethrow at once.
 
@@ -40,6 +43,12 @@ export function ledgerRunWaitMs(env: NodeJS.ProcessEnv = process.env): number {
   return Number.isFinite(n) && n > 0 ? n : LEDGER_RUN_WAIT_MS;
 }
 
+/** State shared by the attempts of one take: the last busy create error, and the attempts in a row that saw a busy create and no file. */
+interface LockState {
+  busy?: Error;
+  ghosts?: number;
+}
+const GHOST_LIMIT = 20;
 const BUSY_CODES = new Set(["EPERM", "EACCES", "EBUSY"]);
 
 let lockFs: { platform: NodeJS.Platform; openSync: typeof fs.openSync; lstatSync: typeof fs.lstatSync } | null = null;
@@ -120,7 +129,7 @@ function isLink(p: string): boolean {
 }
 
 /** One attempt: the content this holder wrote when taken; null when a live holder has it. Takes over a stale lock. */
-function tryTake(lock: string, st: { busy?: Error }): string | null {
+function tryTake(lock: string, st: LockState): string | null {
   st.busy = undefined;
   let retries = 0;
   for (;;) {
@@ -132,18 +141,24 @@ function tryTake(lock: string, st: { busy?: Error }): string | null {
       } finally {
         fs.closeSync(fd); // closed before any delete (Windows)
       }
+      st.ghosts = 0;
       return mine;
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code;
       if (code !== "EEXIST") {
         if ((lockFs?.platform ?? process.platform) !== "win32" || !BUSY_CODES.has(code ?? "")) throw err;
         if (isLink(lock)) {
+          st.ghosts = 0;
           st.busy = err as Error; // being deleted or held: wait like for a held lock
           return null;
         }
         if (retries++ < 2) continue; // nothing there: the delete just finished, or a real fault
-        throw err;
+        st.ghosts = (st.ghosts ?? 0) + 1;
+        if (st.ghosts >= GHOST_LIMIT) throw err;
+        st.busy = err as Error;
+        return null;
       }
+      st.ghosts = 0;
     }
     try {
       const first = judge(lock);
@@ -164,7 +179,7 @@ function tryTake(lock: string, st: { busy?: Error }): string | null {
 export function takeLedgerLock(file: string, waitMs = LOCK_WAIT_MS): () => void {
   const lock = `${file}.lock`;
   const deadline = Date.now() + waitMs;
-  const st: { busy?: Error } = {};
+  const st: LockState = {};
   for (;;) {
     const mine = tryTake(lock, st);
     if (mine !== null) return releaseOwn(lock, mine);
@@ -177,7 +192,7 @@ export function takeLedgerLock(file: string, waitMs = LOCK_WAIT_MS): () => void 
 export async function takeLedgerLockAsync(file: string, waitMs = LOCK_WAIT_MS): Promise<() => void> {
   const lock = `${file}.lock`;
   const deadline = Date.now() + waitMs;
-  const st: { busy?: Error } = {};
+  const st: LockState = {};
   for (;;) {
     const mine = tryTake(lock, st);
     if (mine !== null) return releaseOwn(lock, mine);
