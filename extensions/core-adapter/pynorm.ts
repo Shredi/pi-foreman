@@ -242,6 +242,27 @@ function ntFullPath(s: string): string {
 }
 
 /**
+ * The name the Win32 OPEN (CreateFileW) reaches for an absolute drive or UNC path text, a rule apart from the abspath model above (probe5, a real host: the realpath of the
+ * existing `C:\Windows \System32` is `C:\Windows\System32`, though its abspath keeps `Windows `). Win32 cannot create a name that ends in a period or a space, so the only
+ * thing an open can reach is the name with them stripped: every component loses all its trailing periods and spaces (`.` and `..` keep their meaning). Stripping can only make a
+ * guard see the real `.git` or link instead of a name nothing can be at, never a different folder, so it is the stricter-or-equal side. Idempotent. A component of nothing else
+ * (`...`) gives null (refuse). A device path (`\\?\`, `\\.\`) is returned as it is (the open does not normalise it); the server and share of a UNC prefix stay as written.
+ */
+export function ntOpenName(p: string): string | null {
+  const t = p.replace(/\//g, "\\");
+  const f = fullPrefix(t);
+  if (f === null) return p;
+  let refuse = false;
+  const body = f.body.replace(/[^\\]+/g, (c) => {
+    if (c === "." || c === "..") return c;
+    const k = c.replace(/[ .]+$/, "");
+    if (k === "") refuse = true;
+    return k;
+  });
+  return refuse ? null : f.prefix + body;
+}
+
+/**
  * `ntpath.abspath(p)` (3.13): `_getfullpathname(normpath(p))` on a Windows host, `_abspath_fallback` elsewhere and for a path with a NUL (ValueError). GetFullPathNameW
  * (ntFullPath) resolves the normalised text against the working directory: a drive-relative path `Z:rest` against the cwd itself when Z: is the cwd's drive, else against the
  * process's per-drive directory (the `=Z:` environment entry, taken as it is, when the host has one), else against the root `Z:\` (drive letter upper-cased). The fallback joins with

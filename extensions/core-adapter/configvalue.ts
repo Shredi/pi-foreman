@@ -9,7 +9,7 @@ import * as path from "node:path";
 import { PyUncaught, PyOSError, PyUnicodeDecodeError, pyRepr } from "./pytext.ts";
 import { ValueError, type PyDict, type PyValue } from "./pyjson.ts";
 import { isDir, isFile, lexists, realpath, type CompatRoot } from "./fsroot-compat.ts";
-import { ntpath, ntRealpathUnresolved } from "./pynorm.ts";
+import { ntOpenName, ntpath, ntRealpathUnresolved } from "./pynorm.ts";
 
 export type V = PyValue;
 export type D = PyDict;
@@ -214,6 +214,34 @@ export function pathlibFor(platform: string): {
 
 // ---------------------------------------------------------------------------------------------------------------------------------- file probes
 
+/**
+ * The name `realpath` asks a Windows file root for: the open name (`openName`) when a component it changed exists under its stripped name, else the path as written (no
+ * file system answers for the stripped one either, and Python keeps the text of a path that does not exist, probe5: `C:\a\.git.` stays).
+ */
+const realOpenName = (fs: CompatRoot, p: string): string => {
+  const n = openName(fs, p);
+  if (n === p) return p;
+  const q = p.replace(/\//g, "\\");
+  const f = ntpath.splitroot(q);
+  const pre = f[0] + f[1];
+  const raw = q.slice(pre.length).split("\\");
+  const cut = n.slice(pre.length).split("\\");
+  let acc = pre;
+  for (let i = 0; i < cut.length; i++) {
+    acc += (i > 0 ? "\\" : "") + cut[i];
+    if (raw[i] !== cut[i] && lexists(fs, acc)) return n;
+  }
+  return p;
+};
+
+/** The name a Windows file root is asked for: Win32 trims trailing periods and spaces before it opens a name (`ntOpenName`), so the root, the links and the guards see the trimmed one. */
+const openName = (fs: CompatRoot, p: string): string => {
+  if (!/^[A-Za-z]:|\\/.test(fs.root) || !ntpath.isabs(p)) return p;
+  const n = ntOpenName(p);
+  if (n === null) throw new Error(`file access outside the sandbox: ${p}`); // a component of nothing but periods and spaces: refused like a path the root cannot place
+  return n;
+};
+
 const sandbox = (e: unknown): boolean => e instanceof Error && e.message.startsWith("file access outside the sandbox: ");
 /** Step 05's FileRoot also refuses a path with a lone surrogate Node cannot be given (`LoneSurrogatePathError`, matched by name: a value import would pull the kit's `node:fs` into the port): nothing is known about it, so it is refused like a sandbox escape. */
 const refused = (e: unknown): boolean => sandbox(e) || (e instanceof Error && e.name === "LoneSurrogatePathError");
@@ -222,7 +250,7 @@ const refused = (e: unknown): boolean => sandbox(e) || (e instanceof Error && e.
 export function isFileP(fs: CompatRoot, p: string): boolean {
   if (p.includes("\0")) return false;
   try {
-    return isFile(fs, p);
+    return isFile(fs, openName(fs, p));
   } catch (e) {
     if (refused(e)) return false;
     throw e;
@@ -233,7 +261,7 @@ export function isFileP(fs: CompatRoot, p: string): boolean {
 export function isDirP(fs: CompatRoot, p: string): boolean {
   if (p.includes("\0")) return false;
   try {
-    return isDir(fs, p);
+    return isDir(fs, openName(fs, p));
   } catch (e) {
     if (refused(e)) return false;
     throw e;
@@ -244,7 +272,7 @@ export function isDirP(fs: CompatRoot, p: string): boolean {
 export function isFileStrictP(fs: CompatRoot, p: string): boolean | null {
   if (p.includes("\0")) return false;
   try {
-    return isFile(fs, p);
+    return isFile(fs, openName(fs, p));
   } catch (e) {
     if (sandbox(e)) return null;
     if (refused(e)) return false;
@@ -256,7 +284,7 @@ export function isFileStrictP(fs: CompatRoot, p: string): boolean | null {
 export function isDirStrictP(fs: CompatRoot, p: string): boolean | null {
   if (p.includes("\0")) return false;
   try {
-    return isDir(fs, p);
+    return isDir(fs, openName(fs, p));
   } catch (e) {
     if (sandbox(e)) return null;
     if (refused(e)) return false;
@@ -296,7 +324,7 @@ export function realpathP(fs: CompatRoot, p: string, abspath: (p: string) => str
     if (unplaced !== null) return unplaced;
   }
   try {
-    return realpath(fs, p);
+    return realpath(fs, platform === "win32" ? realOpenName(fs, ntpath.isabs(p) ? p : abspath(p)) : p);
   } catch (e) {
     if (sandbox(e)) return abspath(p);
     throw e;
@@ -334,7 +362,7 @@ export function realpathStrictP(fs: CompatRoot, p: string, abspath: (p: string) 
     if (unplaced !== null) return unplaced;
   }
   try {
-    return realpath(fs, p);
+    return realpath(fs, platform === "win32" ? realOpenName(fs, ntpath.isabs(p) ? p : abspath(p)) : p);
   } catch (e) {
     if (!refused(e)) throw e;
     return null;
@@ -345,7 +373,7 @@ export function realpathStrictP(fs: CompatRoot, p: string, abspath: (p: string) 
 export function lexistsStrictP(fs: CompatRoot, p: string): boolean | null {
   if (p.includes("\0")) return false;
   try {
-    return lexists(fs, p);
+    return lexists(fs, openName(fs, p));
   } catch (e) {
     if (!refused(e)) throw e;
     return inFileRoot(fs, p) ? null : false;
