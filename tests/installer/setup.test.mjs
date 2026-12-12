@@ -1203,18 +1203,18 @@ test("setup registers the pi-subagents worktree setup hook when unset, keeps a h
   assert.equal(r.code, 0, r.out);
   const launcher = path.join(ROOT, "bin", "foreman-worktree-setup");
   assert.match(r.out, new RegExp(`worktreeSetupHookTimeoutMs=600000 to ${hookConfig(env).replace(/[\\^$.*+?()[\]{}|]/g, "\\$&")}`));
-  assert.deepEqual(JSON.parse(fs.readFileSync(hookConfig(env), "utf8")), { worktreeSetupHook: launcher, worktreeSetupHookTimeoutMs: 600000, control: { notifyChannels: ["event"] } });
+  assert.deepEqual(JSON.parse(fs.readFileSync(hookConfig(env), "utf8")), { worktreeSetupHook: launcher, worktreeSetupHookTimeoutMs: 600000, control: { notifyChannels: ["event"], activeNoticeAfterMs: 600000 } });
   assert.ok(fs.existsSync(launcher));
   assert.match(run(env, []).out, /up to date/);
   // a hook somebody else set is left alone
   fs.writeFileSync(hookConfig(env), `${JSON.stringify({ worktreeSetupHook: "/opt/own-hook.sh", other: 1 })}\n`);
   const r2 = run(env, []);
   assert.match(r2.out, /already set to \/opt\/own-hook\.sh, left alone/);
-  assert.deepEqual(JSON.parse(fs.readFileSync(hookConfig(env), "utf8")), { worktreeSetupHook: "/opt/own-hook.sh", other: 1, control: { notifyChannels: ["event"] } });
+  assert.deepEqual(JSON.parse(fs.readFileSync(hookConfig(env), "utf8")), { worktreeSetupHook: "/opt/own-hook.sh", other: 1, control: { notifyChannels: ["event"], activeNoticeAfterMs: 600000 } });
   // a stale path of our own launcher is repaired
   fs.writeFileSync(hookConfig(env), `${JSON.stringify({ worktreeSetupHook: "/gone/bin/foreman-worktree-setup", worktreeSetupHookTimeoutMs: 5000 })}\n`);
   run(env, []);
-  assert.deepEqual(JSON.parse(fs.readFileSync(hookConfig(env), "utf8")), { worktreeSetupHook: launcher, worktreeSetupHookTimeoutMs: 5000, control: { notifyChannels: ["event"] } });
+  assert.deepEqual(JSON.parse(fs.readFileSync(hookConfig(env), "utf8")), { worktreeSetupHook: launcher, worktreeSetupHookTimeoutMs: 5000, control: { notifyChannels: ["event"], activeNoticeAfterMs: 600000 } });
 });
 
 test("setup writes control.notifyChannels [event] into the subagent config, keeps other keys, on every platform", () => {
@@ -1225,14 +1225,14 @@ test("setup writes control.notifyChannels [event] into the subagent config, keep
   assert.equal(fs.existsSync(hookConfig(env)), false);
   const r = run(env, []);
   assert.equal(r.code, 0, r.out);
-  assert.deepEqual(JSON.parse(fs.readFileSync(hookConfig(env), "utf8")).control, { notifyChannels: ["event"] });
+  assert.deepEqual(JSON.parse(fs.readFileSync(hookConfig(env), "utf8")).control, { notifyChannels: ["event"], activeNoticeAfterMs: 600000 });
   assert.match(run(env, []).out, /up to date/);
   // a user's other control keys and top-level keys stay; a user value of notifyChannels is replaced
   fs.writeFileSync(hookConfig(env), `${JSON.stringify({ other: 1, control: { needsAttentionAfterMs: 5, notifyChannels: ["event", "async", "intercom"] } })}\n`);
   const r2 = run(env, []);
   assert.equal(r2.code, 0, r2.out);
   const cfg = JSON.parse(fs.readFileSync(hookConfig(env), "utf8"));
-  assert.deepEqual(cfg.control, { needsAttentionAfterMs: 5, notifyChannels: ["event"] });
+  assert.deepEqual(cfg.control, { needsAttentionAfterMs: 5, notifyChannels: ["event"], activeNoticeAfterMs: 600000 });
   assert.equal(cfg.other, 1);
   assert.match(r2.out, /^-.*"intercom"/m);
 });
@@ -1243,7 +1243,7 @@ test("setup keeps a worktree hook and writes the notice setting in one write", p
   fs.mkdirSync(path.dirname(hookConfig(env)), { recursive: true });
   fs.writeFileSync(hookConfig(env), `${JSON.stringify({ worktreeSetupHook: "/opt/own-hook.sh" })}\n`);
   assert.equal(run(env, []).code, 0);
-  assert.deepEqual(JSON.parse(fs.readFileSync(hookConfig(env), "utf8")), { worktreeSetupHook: "/opt/own-hook.sh", control: { notifyChannels: ["event"] } });
+  assert.deepEqual(JSON.parse(fs.readFileSync(hookConfig(env), "utf8")), { worktreeSetupHook: "/opt/own-hook.sh", control: { notifyChannels: ["event"], activeNoticeAfterMs: 600000 } });
 });
 
 test("--remove drops only control.notifyChannels (and an emptied control) from the subagent config", () => {
@@ -1262,6 +1262,50 @@ test("--remove drops only control.notifyChannels (and an emptied control) from t
   assert.equal(run(env, ["--remove"]).code, 0);
   assert.deepEqual(JSON.parse(fs.readFileSync(hookConfig(env), "utf8")), { other: 1 });
   assert.match(run(env, ["--remove"]).out, /nothing to remove/);
+});
+
+test("setup writes control.activeNoticeAfterMs=600000 with notifyChannels in one edit; a dry run writes nothing", () => {
+  const env = fresh();
+  seed(env);
+  const dry = run(env, ["--dry-run"]);
+  assert.match(dry.out, /subagent notices: would write control\.activeNoticeAfterMs=600000/);
+  assert.match(dry.out, /subagent notices: would write control\.notifyChannels=\["event"\]/);
+  assert.equal(fs.existsSync(hookConfig(env)), false);
+  assert.equal(run(env, []).code, 0);
+  assert.deepEqual(JSON.parse(fs.readFileSync(hookConfig(env), "utf8")).control, { notifyChannels: ["event"], activeNoticeAfterMs: 600000 });
+});
+
+test("notifyChannels already [event] and activeNoticeAfterMs missing: the key is still added, other control keys stay", () => {
+  const env = fresh();
+  seed(env);
+  fs.mkdirSync(path.dirname(hookConfig(env)), { recursive: true });
+  fs.writeFileSync(hookConfig(env), `${JSON.stringify({ control: { needsAttentionAfterMs: 5, notifyChannels: ["event"] } })}\n`);
+  const r = run(env, []);
+  assert.equal(r.code, 0, r.out);
+  assert.match(r.out, /control\.notifyChannels already \["event"\]/);
+  assert.deepEqual(JSON.parse(fs.readFileSync(hookConfig(env), "utf8")).control, { needsAttentionAfterMs: 5, notifyChannels: ["event"], activeNoticeAfterMs: 600000 });
+  assert.match(run(env, []).out, /up to date/);
+});
+
+test("a user value of control.activeNoticeAfterMs is kept; --remove deletes the key only when it is 600000", () => {
+  const env = fresh();
+  seed(env);
+  fs.mkdirSync(path.dirname(hookConfig(env)), { recursive: true });
+  fs.writeFileSync(hookConfig(env), `${JSON.stringify({ control: { activeNoticeAfterMs: 300000 } })}\n`);
+  const r = run(env, []);
+  assert.equal(r.code, 0, r.out);
+  assert.match(r.out, /control\.activeNoticeAfterMs already 300000, left alone/);
+  assert.deepEqual(JSON.parse(fs.readFileSync(hookConfig(env), "utf8")).control, { activeNoticeAfterMs: 300000, notifyChannels: ["event"] });
+  const rm = run(env, ["--remove"]);
+  assert.equal(rm.code, 0, rm.out);
+  assert.equal(fs.existsSync(hookConfig(env)) ? JSON.parse(fs.readFileSync(hookConfig(env), "utf8")).control?.activeNoticeAfterMs : undefined, 300000, "a user value stays after --remove");
+  // ours (600000) goes with notifyChannels
+  fs.writeFileSync(hookConfig(env), `${JSON.stringify({ other: 1, control: { notifyChannels: ["event"], activeNoticeAfterMs: 600000 } })}\n`);
+  const dry = run(env, ["--remove", "--dry-run"]);
+  assert.match(dry.out, /removing control\.notifyChannels and control\.activeNoticeAfterMs/);
+  assert.deepEqual(JSON.parse(fs.readFileSync(hookConfig(env), "utf8")).control, { notifyChannels: ["event"], activeNoticeAfterMs: 600000 });
+  assert.equal(run(env, ["--remove"]).code, 0);
+  assert.deepEqual(JSON.parse(fs.readFileSync(hookConfig(env), "utf8")), { other: 1 });
 });
 
 test("setup keeps the top-level bundled copies when a manifest entry does not resolve under the package root", posix, () => {

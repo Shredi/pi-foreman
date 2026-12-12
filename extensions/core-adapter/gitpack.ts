@@ -790,6 +790,12 @@ function draftRefused(o: SafeOpOutcome): boolean {
   return /draft/i.test(m) && /(not|n't|un)\s*(be\s+)?(supported|available|allowed|enabled)|unsupported|disabled|cannot|can't/i.test(m);
 }
 
+/** The answer note of a hand-started watch (pr_watch): only a watch that pr_create armed takes a PR out of draft (docs/tools.md, "Which PRs are managed"). */
+function watchDraftNote(snap: WatchSnapshot | null): string {
+  if (snap === null) return "; a draft stays a draft: only a watch that pr_create armed takes a PR out of draft";
+  return snap.draft === true ? "; the PR is a draft and stays one: only a watch that pr_create armed takes a PR out of draft" : "";
+}
+
 function armNote(a: { snap: WatchSnapshot | null; down: boolean }): string {
   if (a.down) return `; ${TRACKER_DOWN}`;
   return a.snap ? "" : "; waiting for the PR tracker's first poll";
@@ -898,5 +904,5 @@ async function watch(s: PrPackSession, ctx: ExtensionContext, params: Record<str
   const srcErrors = Object.entries(armed.snap?.sources ?? {}).filter(([, v]) => !v.ok).map(([name, v]) => `${name}: ${oneLine(v.error ?? "no answer", 100)}`);
   const state = armed.snap ? { head: armed.snap.head.slice(0, 7), checks: countRuns(armed.snap.runs), mergeable: armed.snap.mergeable, ...(srcErrors.length > 0 ? { sourceErrors: srcErrors } : {}) } : {};
   const lost = armed.tracked === "full" ? `; not tracked: ${FULL_TEXT}` : armed.tracked === "unavailable" ? "; not tracked: could not update the tracked list (busy, unreadable or not writable)" : "";
-  return { content: [{ type: "text" as const, text: `pr_watch: ${JSON.stringify({ ...base, ...state })}${armNote(armed)}${lost}` }], details: { decision: "watching", number: n, ...tracked } };
+  return { content: [{ type: "text" as const, text: `pr_watch: ${JSON.stringify({ ...base, ...state })}${armNote(armed)}${watchDraftNote(armed.snap)}${lost}` }], details: { decision: "watching", number: n, ...tracked } };
 }

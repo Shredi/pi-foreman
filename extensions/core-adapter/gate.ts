@@ -213,6 +213,19 @@ function installRootWrite(tool: string, input: unknown, segments: ShellSegment[]
 }
 
 /**
+ * The hint of a refused win32 write whose resolved target has the shape `<drive>:\<one letter>[\...]`: a Git Bash word `/c/x` resolves to the folder `c` of the
+ * current drive, because a shell word keeps the raw spelling (bash runs with MSYS_NO_PATHCONV=1). Read from the resolved target alone; Pi's file tools are left
+ * out (their path already went through `toolPathInput`). A real folder with a one-letter name has the same shape, so the sentence is conditional (text only).
+ */
+function gitBashDriveHint(tool: string, target: string, platform: string): string {
+  if (platform !== "win32" || PI_FILE_TOOLS.has(tool)) return "";
+  const m = /^([A-Za-z]):\\([A-Za-z])(?=\\|$)(.*)$/.exec(target);
+  if (!m) return "";
+  const [, drive, l, rest] = m;
+  return ` If \`/${l}/...\` meant drive ${l.toUpperCase()}, the gate reads it as the folder \`${drive}:\\${l}\`; write the path as \`${l.toUpperCase()}:${rest.replaceAll("\\", "/") || "/"}\`.`;
+}
+
+/**
  * The child deny set (r79 item 2; marked `childDeny` in the launch binding): a child never writes outside its worktree and its own scratch dir, and never
  * opens a pull or merge request (the foreman does). It runs before the deny rules, allow rules, built-in allows, classifier and mode step, so no allow rule,
  * classifier verdict or mode lifts it. The child floors and self-modification rules run before it.
@@ -237,7 +250,7 @@ function childDenied(tool: string, input: unknown, segments: ShellSegment[] | un
     // a refusal for a relative write after a `cd` the parser cannot follow: the folder is unknown, so no path (the launch folder resolved) is named as the target
     const unknown = unknownCwdTarget(call, env);
     const refused = unknown === null ? `${outside}, which is outside every write root of this child (${roots})` : `a write${unknown.word !== null ? ` to \`${unknown.word}\`` : ""} after a \`cd\` whose folder is unknown here (the gate cannot work out where that cd leads), so it cannot be placed in a write root of this child (${roots}). Write to an absolute target instead${bd.scratch ? `, such as $FOREMAN_SCRATCH/<name> (${bd.scratch}/<name>)` : ""}`;
-    return deny("child-write-outside", `Children write only inside their own worktree${boundDirs(r).scratch ? " and their scratch dir ($FOREMAN_SCRATCH)" : ""}, never the parent's checkout, .workflow/ or other directories. Refused: ${refused}. Sanctioned targets: the worktree ${r.worktree}; ${scratch}; ${handoff}.${tmpHint} For another worktree, the foreman launches a child with cwd set to it.`);
+    return deny("child-write-outside", `Children write only inside their own worktree${boundDirs(r).scratch ? " and their scratch dir ($FOREMAN_SCRATCH)" : ""}, never the parent's checkout, .workflow/ or other directories. Refused: ${refused}.${unknown === null ? gitBashDriveHint(tool, outside, env.platform) : ""} Sanctioned targets: the worktree ${r.worktree}; ${scratch}; ${handoff}.${tmpHint} For another worktree, the foreman launches a child with cwd set to it.`);
   }
   if (env.roots.roundReadOnly) {
     const target = readonlyWrite(tool, input, segments, cmd, env);

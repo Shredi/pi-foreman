@@ -356,7 +356,7 @@ permission config: the tool gate decides from the shipped policy and your own po
 `settings.json`: run `node scripts/foreman_migrate_gate.mjs settings --dry-run`, then `node scripts/foreman_migrate_gate.mjs settings`
 yourself (the doctor prints a `FAIL` line until you do). The way back is the previous pi-foreman release plus those
 backups ([migration](permissions.md#from-the-permission-package)). Setup writes the generated `subagents` block into `settings.json` (backup
-`settings.json.bak-<timestamp>` first), and creates `<agent dir>/foreman.json` only if absent. Unless
+`settings.json.bak-<timestamp>` first), and creates `<agent dir>/foreman.json` only if absent. It also writes `control.notifyChannels: ["event"]` and, only when unset, `control.activeNoticeAfterMs: 600000` (the open-tool watchdog of pi-subagents, 10 minutes instead of 4; a value you set stays; `--remove` deletes only a 600000) into `<agent dir>/extensions/subagent/config.json`. Unless
 `--no-intercom`, it writes `<agent dir>/intercom/config.json`
 (`{"inboundTrigger":"always","busyDelivery":"human-first"}`) only if absent; an existing file that sets
 `brokerCommand`, `brokerArgs` or `crossMachine` gets a warning. `--intercom-hc` (off by default) sets
