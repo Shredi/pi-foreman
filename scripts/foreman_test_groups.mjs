@@ -1,12 +1,12 @@
 // Test group map (measuring only): the shared parts of the test runner (scripts/foreman_test_run.mjs) and the adapter (PR watch miss records, the cause tool).
-// A repository may hold .pi/foreman-test-groups.json: groups {name, command, inputs} and optional selectAll patterns. The harness records which groups a smaller
+// A repository may hold .agents/foreman-test-groups.json: groups {name, command, inputs} and optional selectAll patterns. The harness records which groups a smaller
 // run would have picked for the changed paths of a branch; nothing is skipped. See docs/tools.md "Test group map (measuring only)".
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 
 /** The map's path below the repository top level. */
-export const MAP_FILE = ".pi/foreman-test-groups.json";
+export const MAP_FILE = ".agents/foreman-test-groups.json";
 export const MAP_MAX_BYTES = 256 * 1024;
 export const MAX_GROUPS = 200;
 const MAX_PATTERN = 500;

@@ -16,10 +16,10 @@ const run = (id: string, name: string): Run => ({ id, name, bucket: "failed", ur
 function repo() {
   const root = trackedTmp("tgmiss-");
   const dir = path.join(root, "r");
-  fs.mkdirSync(path.join(dir, ".pi"), { recursive: true });
+  fs.mkdirSync(path.join(dir, ".agents"), { recursive: true });
   g(dir, "init", "-q", "-b", "main");
   fs.writeFileSync(path.join(dir, "a.txt"), "1");
-  fs.writeFileSync(path.join(dir, ".pi/foreman-test-groups.json"), JSON.stringify({ version: 1, groups: [{ name: "unit", command: "npm t", inputs: ["src/**"] }, { name: "docs", command: "npm run d", inputs: ["docs/**"] }] }));
+  fs.writeFileSync(path.join(dir, ".agents/foreman-test-groups.json"), JSON.stringify({ version: 1, groups: [{ name: "unit", command: "npm t", inputs: ["src/**"] }, { name: "docs", command: "npm run d", inputs: ["docs/**"] }] }));
   g(dir, "add", "-f", ".");
   g(dir, "commit", "-qm", "base");
   const base = g(dir, "rev-parse", "HEAD");

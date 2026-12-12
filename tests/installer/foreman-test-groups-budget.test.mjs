@@ -63,8 +63,8 @@ test("readMapFile: a map that is a symlink is malformed and none of the target's
   const secret = path.join(d, "token");
   fs.writeFileSync(secret, "ghp_SECRETSECRETSECRET1234567890\n");
   const top = path.join(d, "repo");
-  fs.mkdirSync(path.join(top, ".pi"), { recursive: true });
-  fs.symlinkSync(secret, path.join(top, ".pi", "foreman-test-groups.json"));
+  fs.mkdirSync(path.join(top, ".agents"), { recursive: true });
+  fs.symlinkSync(secret, path.join(top, ".agents", "foreman-test-groups.json"));
   const r = G.readMapFile(top);
   assert.deepEqual(r, { error: "map is a symlink" });
   assert.ok(!/SECRET/.test(JSON.stringify(r)));

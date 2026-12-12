@@ -580,13 +580,13 @@ The reply never adds a hint about the note's opening; the instructions ask for a
 
 #### Test group map (measuring only)
 
-A repository may hold `.pi/foreman-test-groups.json`: `{"version": 1, "groups": [{"name", "command", "inputs": [pattern, ...]}], "selectAll": [pattern, ...]}`. A group names a test command and the file patterns it depends on; `selectAll` lists files whose change means every group. This only measures: the harness records which groups a smaller run would have picked, and every test still runs. There is no config key.
+A repository may hold `.agents/foreman-test-groups.json`: `{"version": 1, "groups": [{"name", "command", "inputs": [pattern, ...]}], "selectAll": [pattern, ...]}`. A group names a test command and the file patterns it depends on; `selectAll` lists files whose change means every group. This only measures: the harness records which groups a smaller run would have picked, and every test still runs. There is no config key.
 
 **Patterns.** Paths are relative to the repository top level with `/` separators, matched case-sensitively; `\` in a pattern counts as `/`. `*` matches within one path segment, `?` one character, `**` as a whole segment any number of segments. A pattern without `*` or `?` matches that path and everything below it. There are no braces, negation or character classes. A changed file that no group's `inputs` and no `selectAll` pattern claims selects every group.
 
 **Missing and malformed.** No file: nothing is selected and nothing else changes. A malformed file (not JSON, `version` not 1, no groups, a bad name or pattern, over 256 KB) gives one `foreman_test_run: test group map ... ignored: <reason>` stderr line per run and is then treated as missing; the records carry `mapError`.
 
-**Commit the file.** Many repositories ignore the whole `.pi` folder with a `.gitignore` line; add an exception such as `!.pi/foreman-test-groups.json` and commit the file. The watch reads the map from the PR head commit.
+**Commit the file.** The watch reads the map from the PR head commit.
 
 **Changed paths.** Read from git only, at the checkout's top level, against the merge-base with the base branch (`safety.ops.baseBranch`, else the remote's default branch). A run of the test runner started from a shell does not see `safety.ops.baseBranch` and uses the remote default (the shell-run gap). The git calls share a 10 s budget; on a timeout or an error the record has `changedError` and no paths.
 

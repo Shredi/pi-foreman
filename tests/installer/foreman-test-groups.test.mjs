@@ -133,7 +133,7 @@ test("selectGroups: group inputs, selectAll, map file, unclaimed and no paths", 
   const un = s(["README.md", "src/a.ts"]);
   assert.deepEqual(un.wouldSelect, ["docs", "unit"]);
   assert.equal(un.selectAllReason, "unclaimed");
-  const mp = s([".pi/foreman-test-groups.json"]);
+  const mp = s([".agents/foreman-test-groups.json"]);
   assert.equal(mp.selectAllReason, "map");
   assert.deepEqual(mp.wouldSelect, ["docs", "unit"]);
   assert.equal(s(Array.from({ length: 9 }, (_, i) => `u${i}.txt`)).selectAllBy.length, 5);

@@ -48,8 +48,8 @@ function mkRepo({ remote = true, map } = {}) {
   }
   git("checkout", "-q", "-b", "feat");
   if (map !== undefined) {
-    fs.mkdirSync(path.join(work, ".pi"));
-    fs.writeFileSync(path.join(work, ".pi", "foreman-test-groups.json"), typeof map === "string" ? map : JSON.stringify(map));
+    fs.mkdirSync(path.join(work, ".agents"));
+    fs.writeFileSync(path.join(work, ".agents", "foreman-test-groups.json"), typeof map === "string" ? map : JSON.stringify(map));
   }
   return { root, work, git };
 }
@@ -172,7 +172,7 @@ test("with a map: wouldSelect, selectAllReason and the group of the command; the
   // the command line the runner builds is the argv joined with single spaces: node -e <code>
   const line = `${process.execPath} -e ${CODE}`;
   const withGroup = { ...MAP, groups: [{ ...MAP.groups[0], command: line }, MAP.groups[1]] };
-  fs.writeFileSync(path.join(work, ".pi", "foreman-test-groups.json"), JSON.stringify(withGroup));
+  fs.writeFileSync(path.join(work, ".agents", "foreman-test-groups.json"), JSON.stringify(withGroup));
   git("add", ".");
   git("commit", "-q", "-m", "map");
   let r = wrap(lock, work, execArgs(CODE));
@@ -184,7 +184,7 @@ test("with a map: wouldSelect, selectAllReason and the group of the command; the
   assert.equal(h.mapError, undefined);
   // put the map file on the base: only src/ differs
   git("checkout", "-q", "main");
-  git("checkout", "-q", "feat", "--", ".pi");
+  git("checkout", "-q", "feat", "--", ".agents");
   git("commit", "-q", "-m", "map on main");
   git("push", "-q", "origin", "main");
   git("checkout", "-q", "feat");
@@ -203,13 +203,26 @@ test("a malformed map: one stderr line, the record carries mapError, the run goe
   const lock = tmp();
   const r = wrap(lock, work, execArgs(CODE));
   assert.equal(r.status, 0, r.stderr);
-  const warn = r.stderr.split("\n").filter((l) => l.includes("test group map .pi/foreman-test-groups.json ignored:"));
+  const warn = r.stderr.split("\n").filter((l) => l.includes("test group map .agents/foreman-test-groups.json ignored:"));
   assert.equal(warn.length, 1);
   const [h] = history(lock);
   assert.match(h.mapError, /invalid JSON/);
   assert.deepEqual(h.wouldSelect, []);
   assert.equal(h.group, undefined);
   assert.ok(h.changedTotal >= 1);
+});
+
+test("a map at the old .pi path is not read", () => {
+  const { work } = mkRepo();
+  fs.mkdirSync(path.join(work, ".pi"));
+  fs.writeFileSync(path.join(work, ".pi", "foreman-test-groups.json"), JSON.stringify(MAP));
+  const lock = tmp();
+  const r = wrap(lock, work, execArgs(CODE));
+  assert.equal(r.status, 0, r.stderr);
+  const [h] = history(lock);
+  assert.deepEqual(h.wouldSelect, []);
+  assert.equal(h.group, undefined);
+  assert.equal(h.mapError, undefined);
 });
 
 test("the records of a suite run only: no fields on a targeted or light run, no changes row, none on a reuse line", () => {
