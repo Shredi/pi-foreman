@@ -73,7 +73,8 @@ test("endGroup: a real group of one unreaped zombie is empty (darwin)", { skip: 
     assert.ok(Number.isInteger(pgid) && pgid > 1, `pgid ${pgid}`);
     process.kill(pgid, "SIGKILL"); // the python parent never waits: the child stays a zombie and the sole member of its group
     let code: string | undefined;
-    for (let i = 0; i < 50 && code !== "EPERM"; i++) {
+    // polls up to ~10 s, ends at once on EPERM: a loaded runner may need longer than 1 s for the SIGKILL to land
+    for (let i = 0; i < 500 && code !== "EPERM"; i++) {
       await new Promise((r) => setTimeout(r, 20));
       try {
         process.kill(-pgid, 0);
