@@ -690,7 +690,7 @@ function walkNode(n: any, sc: Scope): string | null {
       const nm = String(n.name.text);
       const listed = n.wordlist !== undefined && (n.wordlist as Word[]).every((w) => wordOf(w).value !== null);
       if (!(listed && (HARMLESS.has(nm) || nm.startsWith("LC_")))) seg(sc, "for", [], "assignment");
-      return walkLists([n.body], sc);
+      return walkLists([n.body], { ...sc, inLoop: true });
     }
     case "Case": {
       walkWords([n.word, ...n.items.flatMap((i: any) => i.pattern)], sc);

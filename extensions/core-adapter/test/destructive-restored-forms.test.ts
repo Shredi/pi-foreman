@@ -77,11 +77,13 @@ const orGit = (cwd: string, ...a: string[]): void => { execFileSync("git", ["-c"
 fs.mkdirSync(path.join(orMain, "src"), { recursive: true });
 fs.mkdirSync(orScr, { recursive: true });
 for (const f of ["a.ts", "b.ts", "gone.ts"]) fs.writeFileSync(path.join(orMain, "src", f), `${f}\n`);
+fs.symlinkSync("../orMain/src", path.join(orMain, "lgone")); // a tracked link that leaves the worktree
 orGit(orMain, "init", "-q", "-b", "main");
 orGit(orMain, "add", "-A");
 orGit(orMain, "commit", "-q", "-m", "x");
 orGit(orMain, "worktree", "add", "-q", "-b", "side", orWt);
 fs.rmSync(path.join(orWt, "src", "gone.ts"));
+fs.rmSync(path.join(orWt, "lgone")); // an allowed child write; a restore of it brings the link back
 fs.symlinkSync(path.join(orWt, "src", "a.ts"), path.join(orWt, "link.ts"));
 fs.mkdirSync(path.join(orWt, "nested"));
 fs.writeFileSync(path.join(orWt, "nested", "n.ts"), "n\n");
@@ -139,8 +141,8 @@ test("T6: a reviewer and an explorer in a read-only round worktree are refused",
   for (const role of ["reviewer", "explorer"]) assert.equal(orRun("git restore src/a.ts", { r: { role, roundReadOnly: true } }), "child-readonly-write:block", role);
 });
 
-test("T7: a harmless literal assignment on the line is allowed, a steering one is not", () => {
-  assert.equal(orRun("FOO=1; git restore src/a.ts"), "allow:default-assign+default-git-own-restore");
+test("T7: any other segment on the call (even a harmless assignment) keeps the judge, a steering one too", () => {
+  assert.equal(orRun("FOO=1; git restore src/a.ts"), "danger-git:judge");
   assert.doesNotMatch(orRun("GIT_WORK_TREE=/x; git restore src/a.ts"), /^allow/);
 });
 
@@ -171,4 +173,23 @@ test("T10: a git restore inside a while or until loop (condition or body) keeps 
     assert.equal(orRun(l, { unclassified }), "danger-git:judge", `${unclassified}: ${l}`);
   }
   for (const unclassified of ["judge", "allow"] as const) assert.doesNotMatch(orRun("for i in 1; do git restore src/a.ts; done", { unclassified }), /^allow:default-git-own-restore$/, unclassified);
+});
+
+test("T11: the own-restore allow needs the git command alone on the call: no cd, no other command, program exactly `git`; never an allow, under judge and allow", () => {
+  const lines = [
+    "cd nope; git restore .", "cd nope; git restore src", "cd nope; git checkout -- .", "cd nope 2>/dev/null; git restore .", "cd nope\ngit restore .", "cd src/a.ts; git restore .", "cd nope; git restore lx",
+    "git restore lgone && cd lgone && git restore a.ts",
+    "./git restore src/a.ts", "bin/git restore src/a.ts", "/usr/bin/git restore src/a.ts",
+    `for LANG in 1 2; do git restore src/a.ts; cd ${orMain}; done`, "for x in 1 2; do git restore src/a.ts; done",
+    `git config core.worktree ${orMain}; git restore src/a.ts`, `ln -s ${orMain}/src nl && cd nl && git restore a.ts`,
+    "cd src && git restore a.ts", "true && git restore src/a.ts", "git restore src/a.ts; git restore src/b.ts", "git restore src/a.ts && echo ok",
+  ];
+  for (const l of lines) {
+    assert.doesNotMatch(orRun(l, { unclassified: "judge" }), /^allow:.*default-git-own-restore|^pass$/, `judge: ${l}`);
+    const got = orRun(l, { unclassified: "allow" });
+    assert.doesNotMatch(got, /default-git-own-restore/, `allow: ${l}`);
+    // a form main sends to the judge (`danger-git`) is no silent pass either
+    assert.doesNotMatch(got, /^pass$|^allow/, `allow: ${l} -> ${got}`);
+  }
+  assert.equal(orRun("git restore src/a.ts"), "allow:default-git-own-restore");
 });

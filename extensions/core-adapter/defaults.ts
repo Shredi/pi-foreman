@@ -45,6 +45,8 @@ export interface DefaultCtx {
   cwd: string;
   /** The gate's floor env (home, agent dir); the `danger-harness-folder` label fires only when it is set. */
   floor?: FloorEnv;
+  /** How many segments the whole call has; the own-restore default (`ownRestoreSeg`) applies only when it is 1. Absent: the default stays off. */
+  lineSegments?: number;
 }
 
 /** pi-foreman's own tools that carry no file path and no shell payload (plan Addendum 2, "B, own-tools default"). `foreman_share` carries text to people outside (its `reply` action): its owner dialogs and the data framing of what comes back are its controls (docs/share.md). `foreman_share_remote` reads and comments in a colleague's share the user joined by typing `/foreman share join`: its only target is that one pinned share, and what comes back is data (docs/share.md). */
@@ -349,10 +351,10 @@ function gitDefault(argv: string[], text: string, cwd: string, c: DefaultCtx, ec
     }
     case "restore":
       // a child's plain restore of named files in its own linked worktree (`ownRestoreSeg`); `seg` is absent in the `-C` recursion
-      return seg && ownRestoreSeg(seg, c) ? "default-git-own-restore" : null;
+      return seg && ownRestoreSeg(seg, c, c.lineSegments === 1) ? "default-git-own-restore" : null;
     case "switch":
     case "checkout": {
-      if (sub === "checkout" && seg && ownRestoreSeg(seg, c)) return "default-git-own-restore";
+      if (sub === "checkout" && seg && ownRestoreSeg(seg, c, c.lineSegments === 1)) return "default-git-own-restore";
       const cur = c.facts.currentBranch(cwd);
       return cur !== null && rest.length === 1 && rest[0] === cur ? "default-git-switch" : null;
     }
@@ -526,8 +528,9 @@ export function lineDefault(text: string, segs: ShellSegment[], c: DefaultCtx): 
   if (segs.length === 0) return null;
   const ec = effectCtxOf(c);
   const rules: string[] = [];
+  const lc = { ...c, lineSegments: segs.length };
   for (const s of segs) {
-    const r = segmentDefault(s, text, c, ec);
+    const r = segmentDefault(s, text, lc, ec);
     if (r === null) return null;
     if (!rules.includes(r)) rules.push(r);
   }
@@ -778,13 +781,14 @@ function gitRedirected(s: ShellSegment, env: DangerEnv): boolean {
 
 /**
  * A child's plain `git restore [--worktree|-W] [--] <files>` / `git checkout -- <files>` in the linked worktree it works in (never the main checkout, the
- * round session's worktree included): the one discard that is no judge-first form and a built-in allow (`default-git-own-restore`). `lineClean`: no other
- * segment of the line is opaque, assigns a prefix or is of unknown program (an `export GIT_WORK_TREE=...` beside the git segment may point git elsewhere).
- * `inLoop`: a segment in a `while`/`until` loop never counts (its cwd moves with the loop, which the walk cannot follow). Only parsed segment facts, `gitDirsAbove`, `pathSelfmod` and the `ownRestore` path checks are read.
+ * round session's worktree included): the one discard that is no judge-first form and a built-in allow (`default-git-own-restore`). `lineClean`: the git
+ * segment is the only segment of the call (nothing before it can move the cwd, set `GIT_WORK_TREE`, rewrite the config or recreate a link) and the program word is exactly `git`.
+ * Its cwd is the call's start cwd (no `cd` before it); `inLoop`: a segment in a loop never counts. Only parsed segment facts, `gitDirsAbove`, `pathSelfmod` and the `ownRestore` path checks are read.
  */
 function ownRestoreSeg(s: ShellSegment, env: Pick<DangerEnv, "roots" | "platform" | "cwd" | "facts" | "behind">, lineClean = true): boolean {
   const r = env.roots;
   if (env.behind || !lineClean || !r.child || s.cwd === null || s.wrappers.length > 0 || s.assignPrefix || s.opaque !== null || s.dynamicArgs?.length || s.programUnknown === true || s.inLoop) return false;
+  if (s.program !== "git" || s.cwd !== env.cwd) return false;
   if (s.argv[0] !== "restore" && s.argv[0] !== "checkout") return false;
   if (env.facts?.isLinkedWorktree?.(r.worktree) !== true) return false;
   const ec = effectCtxOf(env);
@@ -1453,8 +1457,8 @@ function netWrite(c: DangerCall, e: DangerEnv): boolean {
 export const JUDGE_FIRST: readonly DangerRule[] = [
   { name: "danger-write-outside", reason: "a child's write whose target cannot be resolved (a variable, a substitution, `~`, a brace list, a changed directory), so it may lie outside its worktree", test: (c, e) => !!e.roots.child && (unresolvedShellWriteWords(c.segments ?? [], e.platform).length > 0 || (c.segments ?? []).some((s) => progOf(s) === "git" && s.cwd === null && gitWriteForm(s))) },
   { name: "danger-git", reason: "changes git history or discards work (hard reset, clean, discarding checkout, branch delete, rebase, amend, stash drop, pop or apply, worktree removal), runs a program or moves credentials through git, or runs git with -C on a folder outside the read roots", test: (c, e) => {
-    // an opaque, prefix-assigning or unknown segment elsewhere on the line (`export GIT_WORK_TREE=/x; git restore a`) keeps the own-restore form judge-first
-    const lineClean = (c.segments ?? []).every((s) => s.opaque === null && !s.assignPrefix && s.programUnknown !== true);
+    // any other segment on the call (`cd x; git restore a`, `export GIT_WORK_TREE=/x; git restore a`) keeps the own-restore form judge-first
+    const lineClean = (c.segments ?? []).length === 1;
     return live(c).some((s) => gitSeg(s, e, lineClean));
   } },
   { name: "danger-git-push", reason: "pushes to a remote; the judge checks it never force pushes, deletes or overwrites the default or a protected branch", test: (c, e) => nestedSegments(c.segments ?? [], e).some((s) => s.program !== "" && progOf(s) === "git" && gitParts(s.argv).sub === "push") },
