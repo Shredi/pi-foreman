@@ -19,8 +19,8 @@ const LOG_FIELD = 300; // a logged text is cut here
 
 const guard = (f, fallback) => { try { return f(); } catch { return fallback; } };
 const cut = (v, n = LOG_FIELD) => String(v ?? "").slice(0, n);
-// A served page URL is `<base>/<26 base32 characters>/<file>`: that secret never reaches the log (docs/pages.md, no request log for the same reason).
-const maskSecret = (v) => String(v).replace(/(https?:\/\/[^\s/]+)\/[a-z2-7]{26}(?=[/\s"')\]]|$)/gi, "$1/<secret>");
+// A served page URL is `<base>/<26 base32 characters>/<file>` (the base may carry a path prefix): that secret never reaches the log (docs/pages.md, no request log for the same reason).
+const maskSecret = (v) => String(v).replace(/(https?:\/\/[^\s/]+(?:\/[^\s/]+)*?\/)[a-z2-7]{26}(?=[/\s"')\]]|$)/gi, "$1<secret>");
 
 // ---- the moved helpers of the plan mod: system openers, copy slots, file URLs -------------------------------------------
 

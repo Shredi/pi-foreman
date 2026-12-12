@@ -8,7 +8,9 @@ const { createLinkHandler } = await import("./link.js");
 const { rawPath, remoteFilePath, remotePage } = await import("./linkpath.js");
 const { pageStamp } = await import("./pages.js");
 
+import { createHash } from "node:crypto";
 const ROOT = "a2c4e6g7iajbkclddemfngpqrs";
+const sha = (id) => createHash("sha256").update(id).digest("hex");
 const URL1 = `http://127.0.0.1:8123/${ROOT}/plan.html`;
 const INDEX = JSON.stringify({ v: 1, pages: [{ file: "plan.html", title: "P", state: "draft", version: 1, at: "2026-01-01T00:00:00.000Z" }] });
 const STAMP = pageStamp({ at: Date.parse("2026-01-01T00:00:00.000Z"), version: 1, state: "draft" });
@@ -46,7 +48,7 @@ test("a URL that is no served page, and a file outside a show folder, pass", asy
 });
 
 test("a served URL opens with the clicked terminal as owner and marks the page seen when the root id is known", async () => {
-  const h = setup({ files: { "/s/a/pages/pages.json": INDEX }, sh: { "pi-foreman.pageRoots": { [ROOT]: "/s/a" } } });
+  const h = setup({ files: { "/s/a/pages/pages.json": INDEX }, sh: { "pi-foreman.pageRoots": { [sha(ROOT)]: "/s/a" } } });
   assert.equal(await h.handle({ link: url(URL1), source: src() }), "handled");
   assert.deepEqual(h.plugged()[0][1], ["--owner", "t1", "open", URL1, "--show"]);
   assert.deepEqual(h.sh["pi-foreman.seen"], { "local:/s/a|plan": STAMP });
@@ -134,7 +136,7 @@ test("the handler works with no setTimeout at all, and its source holds no timer
   globalThis.setTimeout = undefined;
   try {
     const dir = "/w/.pi/show/abc-1";
-    const h = setup({ files: { [`${dir}/pages/plan.html`]: "<p>x</p>", [`${dir}/pages/pages.json`]: INDEX, "/s/a/pages/pages.json": INDEX }, sh: { "pi-foreman.pageRoots": { [ROOT]: "/s/a" } } });
+    const h = setup({ files: { [`${dir}/pages/plan.html`]: "<p>x</p>", [`${dir}/pages/pages.json`]: INDEX, "/s/a/pages/pages.json": INDEX }, sh: { "pi-foreman.pageRoots": { [sha(ROOT)]: "/s/a" } } });
     assert.equal(await h.handle({ link: url(URL1), source: src() }), "handled");
     assert.ok(h.sh["pi-foreman.seen"]);
     assert.equal(await h.handle({ link: { kind: "file", raw: `${dir}/pages/plan.html`, path: null }, source: src({ machine: "box" }) }), "handled");
@@ -144,7 +146,7 @@ test("the handler works with no setTimeout at all, and its source holds no timer
 test("a failed open leaves the page unread (served URL, local file link, remote copy)", async () => {
   const dir = "/w/.pi/show/abc-1";
   const files = { "/s/a/pages/pages.json": INDEX, [`${dir}/pages/pages.json`]: INDEX, [`${dir}/pages/plan.html`]: "<p>x</p>" };
-  const sh = { "pi-foreman.pageRoots": { [ROOT]: "/s/a" } };
+  const sh = { "pi-foreman.pageRoots": { [sha(ROOT)]: "/s/a" } };
   // plugin refuses and the system opener fails
   const bad = (h) => { const e = h.exec; h.exec = async (c, a) => (c === "xdg-open" ? { code: 1 } : e(c, a)); h.handle = createLinkHandler(h); return h; };
   const a = bad(setup({ pluginOpen: { code: 1 }, files, sh }));
@@ -177,7 +179,7 @@ test("a clicked popup terminal (in no tab) is no owner: no plugin call, no split
 
 test("a clicked terminal placed in a local tab is the owner", async () => {
   const h = setup();
-  h.sh["pi-foreman.pageRoots"] = { [ROOT]: "/s/a" };
+  h.sh["pi-foreman.pageRoots"] = { [sha(ROOT)]: "/s/a" };
   assert.equal(await h.handle({ link: url(URL1), source: src() }), "handled");
   assert.deepEqual(h.plugged().map(([, a]) => a[1]), ["t1"]);
 });
@@ -192,7 +194,7 @@ test("the clicked terminal sits in a tab of a remote space: no owner, no plugin 
 test("a clicked popup terminal whose parent sits in a local tab opens beside the parent", async () => {
   const h = setup();
   h.terminals = () => [{ address: "t1k2", parent: "t1" }, { address: "t1" }];
-  h.sh["pi-foreman.pageRoots"] = { [ROOT]: "/s/a" };
+  h.sh["pi-foreman.pageRoots"] = { [sha(ROOT)]: "/s/a" };
   assert.equal(await h.handle({ link: url(URL1), source: src({ terminal: "t1k2", tab: "" }) }), "handled");
   assert.deepEqual(h.plugged().map(([, a]) => a[1]), ["t1"]);
 });

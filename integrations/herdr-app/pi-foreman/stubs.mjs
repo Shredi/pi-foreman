@@ -1,6 +1,9 @@
 // Recording stand-ins for gpui-kit, gpui-base and herdr, so main.js can be rendered under node.
 // An element records its kind, every chained call as a prop, and its children; `when` applies its callback when the flag holds.
 // The kit consumes an element when it becomes a child or fills a slot; using it again throws (gpui-kit.d.ts, "Element"). The stub keeps the same rule.
+// Herdr's runtime has `crypto.createHash` (checked with `herdr-app check`); node's webcrypto has not, so logic.js rootKey finds this stand-in.
+import { createHash } from "node:crypto";
+globalThis.crypto.createHash ??= createHash;
 const used = new WeakSet();
 const consume = (c) => {
   if (c === null || typeof c !== "object") return;

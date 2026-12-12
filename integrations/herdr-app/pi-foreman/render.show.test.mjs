@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { register } from "node:module";
 
 register("./stubs-hooks.mjs", import.meta.url);
@@ -155,7 +156,7 @@ test("a click on the plan button opens through the opener and marks the page see
   assert.ok(world.execCalls.some(([c, a]) => c === "xdg-open" && a[0] === "http://127.0.0.1:8123/a2c4e6g7iajbkclddemfngpqrs/plan.html"), JSON.stringify(world.execCalls.map(([c, a]) => [c, a])));
   const seen = world.shared["pi-foreman.seen"];
   assert.ok(seen["local:/s/fm|plan"], "marked seen");
-  assert.deepEqual(world.shared["pi-foreman.pageRoots"], { a2c4e6g7iajbkclddemfngpqrs: "/s/fm" }, "the root id is learnt from the served URL");
+  assert.deepEqual(world.shared["pi-foreman.pageRoots"], { [createHash("sha256").update("a2c4e6g7iajbkclddemfngpqrs").digest("hex")]: "/s/fm" }, "the root digest is learnt from the served URL");
   assert.equal(world.notices.filter((n) => n.level === "error").length, 0);
 });
 

@@ -3,7 +3,7 @@
 import { exec, readTextFile, writeTextFile, shared, setShared, notify, window, appHome, home, terminals, panes, spaces, run } from "herdr";
 import { createOpener, PLUGIN, fileUrl } from "./opener.js";
 import { parsePages, pageStamp, MAX_PAGE_CHARS, parsePagePath, pagePath } from "./pages.js";
-import { chooseOwner, placedLocal, raiseCalls, servedRoot, markSeen } from "./logic.js";
+import { chooseOwner, placedLocal, raiseCalls, servedRoot, rootKey, markSeen } from "./logic.js";
 import { remotePage } from "./linkpath.js";
 import { joinPath } from "./model.js";
 
@@ -58,7 +58,7 @@ export function createLinkHandler(host) {
         const root = servedRoot(link.url);
         if (!root) return "pass";
         const opened = await opener.openUrl(link.url, ctx);
-        const dir = (host.shared("pi-foreman.pageRoots") ?? {})[root];
+        const dir = (host.shared("pi-foreman.pageRoots") ?? {})[rootKey(root) ?? ""];
         if (opened && typeof dir === "string") await markSeenOf(null, dir, link.url.slice(link.url.lastIndexOf("/") + 1));
         return "handled";
       }

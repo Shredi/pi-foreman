@@ -330,7 +330,7 @@ that option, the call is repeated once without it and the mod stops passing it (
 A run stopped by its timeout is no option error; the PR poll and the attach post one error notification per failure. A missing `foreman` (the program does not start: "cannot start ...: program not found" or "cannot run ...: No such file or directory") is a setup state, not a failed poll: the PR poll posts no notice for it, and the radar shows its hint.
 
 Herdr 0.1.14 runs a mod's top level once per source version, shared by all copies of the mod, so per-copy state lives in
-`init`. These stay app-global on purpose: the keys `pi-foreman.filter` (it holds `{"needsMe": true}` or `{"idleHour": true}`, never both), `pi-foreman.watch` (the list the watch window shows, written by the sidebar copy only when its content changed), `pi-foreman.watch-clock` (a heartbeat with the ages, at most once a minute) and `pi-foreman.watch-seen` (what the bell counts against, per machine; written by the window copy only), `pi-foreman.seen` (read marks of pages), `pi-foreman.pageRoots` (served page root id to show dir), `pi-foreman.browserOwner` (Herdr tab to browser owner terminal), and the Agents order. The window is a second copy of the mod (props `{"view": "watch"}`); it reads the three watch keys and starts no program.
+`init`. These stay app-global on purpose: the keys `pi-foreman.filter` (it holds `{"needsMe": true}` or `{"idleHour": true}`, never both), `pi-foreman.watch` (the list the watch window shows, written by the sidebar copy only when its content changed), `pi-foreman.watch-clock` (a heartbeat with the ages, at most once a minute) and `pi-foreman.watch-seen` (what the bell counts against, per machine; written by the window copy only), `pi-foreman.seen` (read marks of pages), `pi-foreman.pageRoots` (digest of the served page root id to show dir), `pi-foreman.browserOwner` (Herdr tab to browser owner terminal), and the Agents order. The window is a second copy of the mod (props `{"view": "watch"}`); it reads the three watch keys and starts no program.
 
 ### Agent row labels
 
@@ -545,8 +545,8 @@ Remote sessions get the same line and group; their pages are read on that machin
 `result.html` changes no hint, so it shows within 30 s); a remote session with neither a plan nor a note version at most every 5 minutes. Every read has its own key
 and a 35 s watchdog; a read that outlives it stays counted as abandoned (two per key, two per machine) until it settles. A new page shows a dot and `new`; nothing
 opens by itself. Read marks are kept in the shared state `pi-foreman.seen` (`<machine or local>:<show dir>|<page id>`: stamp), written once per successful open and
-pruned for sessions the radar no longer lists (per machine, only after a good read of that machine). `pi-foreman.pageRoots` maps a served page root id to its show
-dir (for link clicks) and `pi-foreman.browserOwner` maps a Herdr tab to its browser owner terminal.
+pruned for sessions the radar no longer lists (per machine, only after a good read of that machine). `pi-foreman.pageRoots` maps a served page root to its show
+dir (for link clicks); only a SHA-256 digest of the root id is kept in Herdr's shared state (the id is a secret) and `opener.log` masks it. `pi-foreman.browserOwner` maps a Herdr tab to its browser owner terminal.
 
 **How a page opens.** One opener (`opener.js`): when the `herdr-web-browser` plugin is found (on `PATH`, else `~/.local/bin`; a miss is looked for again after a
 minute) and the tab is on this computer, `herdr-web-browser --owner <terminal> open <url> --show` opens it in the tab's browser view (one view per tab, never without

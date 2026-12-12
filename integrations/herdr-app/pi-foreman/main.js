@@ -17,7 +17,7 @@ import {
 import { prsStaleText, PR_STALE_WORDS, isBotPr, mergeWatch, watchEntries, newKeys, nextSeen, updateCleared, prWatchKey, watchMarks, watchBases, sessionsKey } from "./model.js";
 import { SAMPLE, SAMPLE_MANY, sampleSeen } from "./sample.mjs";
 import { parsePages, pagePath, pageStamp, pageUnseen, chipText, PAGE_FILE, MAX_PAGE_CHARS } from "./pages.js";
-import { unreadPages, pageInfo, line2Kind, groupOf, seenOfDir, markSeen, pruneSeen, pruneRoots, chooseOwner, placedLocal, raiseCalls, tabIsRemote, windowPages, servedRoot, withRoot } from "./logic.js";
+import { unreadPages, pageInfo, line2Kind, groupOf, seenOfDir, markSeen, pruneSeen, pruneRoots, chooseOwner, placedLocal, raiseCalls, tabIsRemote, windowPages, servedRoot, withRoot, rootKey, dropRawRoots } from "./logic.js";
 import { createOpener, dirFileUrl, rewriteRelative, PLUGIN } from "./opener.js";
 
 const STRIP_NAME_W = 64; // status strip grid columns (px): name, percent, extra text; the bar takes the rest (at least STRIP_BAR_MIN)
@@ -196,6 +196,8 @@ export default class ForemanAgents extends View {
     this.hcProp = given.hc;
     // The sample view (docs/development.md): the radar comes from sample.mjs once; nothing is polled and nothing is started.
     this.sample = given.sample === true;
+    // An older version stored raw root ids as keys of pi-foreman.pageRoots; they are secrets, so they go (the keys are digests now, see rootKey).
+    if (!this.sample) { const roots = guard(() => shared("pi-foreman.pageRoots"), null); const clean = dropRawRoots(roots); if (clean !== roots) guard(() => setShared("pi-foreman.pageRoots", clean)); }
     // The watch window is a second copy of this mod (props `{view: "watch"}`): it reads the shared keys the sidebar copy publishes and starts nothing.
     // The list window of a session's pages (props `{view: "pages", pages: [...]}`) is a third copy of this mod, like the watch window: it draws the snapshot
     // the sidebar put into its props and opens pages through the same opener; it never asks for the focused terminal (the props carry tab and owner per page).
@@ -647,9 +649,10 @@ export default class ForemanAgents extends View {
 
   noteRoot(dir, url) {
     const id = servedRoot(url);
-    if (!id) return;
+    const key = rootKey(id);
+    if (!key) return;
     const roots = guard(() => shared("pi-foreman.pageRoots"), null);
-    const next = withRoot(roots, id, dir);
+    const next = withRoot(roots, key, dir);
     if (next !== roots) guard(() => setShared("pi-foreman.pageRoots", next));
   }
 

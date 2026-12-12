@@ -154,7 +154,23 @@ export function servedRoot(url) {
   return m ? m[1] : null;
 }
 
-/** `roots` (`{root id: show dir}`) with `id` pointing to `dir`; the same object when it already does. */
+/** The key `pi-foreman.pageRoots` holds for a page root id: the SHA-256 of the id in hex (the id is a secret, and shared state is readable by every mod
+ *  and kept in a plain file). `createHash` is the host's `crypto.createHash`; null when the host has none (nothing is stored or found then). */
+export function rootKey(id, createHash = globalThis.crypto?.createHash?.bind(globalThis.crypto)) {
+  if (typeof id !== "string" || !ROOT_ID.test(id) || typeof createHash !== "function") return null;
+  try { return createHash("sha256").update(id).digest("hex"); } catch { return null; }
+}
+
+const ROOT_ID = /^[a-z2-7]{26}$/;
+
+/** `roots` without the keys that are raw root ids (an older version stored them); the same object when there are none. */
+export function dropRawRoots(roots) {
+  if (!isObj(roots)) return roots;
+  const keep = Object.entries(roots).filter(([k]) => !ROOT_ID.test(k));
+  return keep.length === Object.keys(roots).length ? roots : Object.fromEntries(keep);
+}
+
+/** `roots` (`{root key: show dir}`, see rootKey) with `id` pointing to `dir`; the same object when it already does. */
 export function withRoot(roots, id, dir) {
   const cur = isObj(roots) ? roots : {};
   return cur[id] === dir ? roots : { ...cur, [id]: dir };
