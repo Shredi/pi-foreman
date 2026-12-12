@@ -7,6 +7,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { criticalReason, limitsOf, narrowTasks, PressureSampler, pressureOutcome, pressurePath, queuedReason, readPressure, sampleSecondsOf } from "../pressure.ts";
+import { pressureLines } from "../doctorlines.ts";
 import { parseStart, TOOL_WAIT_KINDS, WAIT_KINDS, WaitRuntime } from "../wait.ts";
 import type { Outcome, Timers, WaitLimits } from "../wait.ts";
 import { rmTestTmp } from "./_tmpbase.ts";
@@ -108,7 +109,7 @@ test("sampler: ticks at start and every interval through the injected runner; ne
   s.start();
   s.start();
   assert.equal(interval, 7000);
-  assert.deepEqual(calls[0], ["sample", "--workspace", "/ws", "--state", "/state/pressure.json", "--limits", '{"minFreeMemMB":100}', "--fixture", "/fx.json"]);
+  assert.deepEqual(calls[0], ["sample", "--workspace", "/ws", "--state", "/state/pressure.json", "--limits", '{"minFreeMemMB":100}', "--sample-seconds", "7", "--fixture", "/fx.json"]);
   ticker();
   assert.equal(calls.length, 1, "a tick while one is in flight is skipped");
   release();
@@ -244,4 +245,12 @@ test("queue wait: wakes with every queued launch once no run is active, or when 
   assert.ok("id" in s3 && third.rt.cancel(s3.id));
   third.clock.advance(100_000);
   assert.equal(third.wakes.length, 0);
+});
+
+test("doctor pressureLines passes the configured sample seconds to the sampler", async () => {
+  const calls: string[][] = [];
+  await pressureLines({ agentDir: "/nonexistent-agent", cwd: "/ws", config: { resources: { sampleSeconds: 45 } }, env: {}, now: () => NOW, run: async (a) => void calls.push(a) });
+  await pressureLines({ agentDir: "/nonexistent-agent", cwd: "/ws", config: {}, env: {}, now: () => NOW, run: async (a) => void calls.push(a) });
+  assert.deepEqual(calls[0].slice(-2), ["--sample-seconds", "45"]);
+  assert.deepEqual(calls[1].slice(-2), ["--sample-seconds", "30"]);
 });
