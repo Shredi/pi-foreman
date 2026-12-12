@@ -14,7 +14,7 @@ const rootWith = (existing: string[]): CompatRoot =>
   ({ root: "C:\\", realpath: (p: string) => p, lexists: (p: string) => existing.includes(p), lstat: () => null }) as unknown as CompatRoot;
 
 test("existing `C:\\Windows…` forms: the open name is the real path of the host", () => {
-  for (const r of ROWS.filter((x) => /^C:\\Windows/.test(x.in))) assert.equal(ntOpenName(r.in), r.realpath, r.in);
+  for (const r of ROWS.filter((x) => x.in.startsWith("C:\\Windows"))) assert.equal(ntOpenName(r.in), r.realpath, r.in);
 });
 
 test("a device path (`\\\\?\\`, `\\\\.\\`) keeps its text: the open does not normalise it", () => {
@@ -29,7 +29,7 @@ test("idempotent on every row (a name already stripped stays)", () => {
 });
 
 test("realpath asks the root for the stripped name when it exists, and keeps the text when nothing is there", () => {
-  for (const r of ROWS.filter((x) => /^C:\\Windows/.test(x.in))) {
+  for (const r of ROWS.filter((x) => x.in.startsWith("C:\\Windows"))) {
     assert.equal(realpathP(rootWith([r.realpath, "C:\\Windows"]), r.in, abs, "win32"), r.realpath, r.in);
   }
   for (const r of ROWS.filter((x) => /^C:\\(ws|a)\\/.test(x.in) && /[. ]\\/.test(x.in) && !x.in.includes("..\\"))) {
