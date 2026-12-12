@@ -111,8 +111,6 @@ const OPTIONS_WITH_VALUE = new Set(["--import", "--require", "-r", "--loader", "
 const POLL_MS = 250;
 const ORPHAN_EXIT = 125;
 const TICKET_STALE_MS = 30_000;
-/** How often a waiting run refreshes its queue-wait marker (the reader treats a marker not touched for 90 s as dead). */
-const MARKER_TOUCH_MS = 20_000;
 /** A parked ticket (a waiter that returned before its call limit) keeps its place this long; a re-run of the same command claims it. */
 const PARKED_STALE_MS = 120_000;
 const CALL_MARGIN_MIN_S = 60;
@@ -1116,7 +1114,8 @@ export function ignoredComparison(from, there, here) {
 }
 
 const HISTORY_FILE = "history.jsonl";
-const ARCHIVE_NAME = /^history-[a-z0-9]+-\d+(-\d+)?\.jsonl$/;
+// Groups: the base-36 time, the pid, the rotation counter (absent for the first archive of a millisecond).
+const ARCHIVE_NAME = /^history-([a-z0-9]+)-\d+(?:-(\d+))?\.jsonl$/;
 
 /** Appends one JSON line to <dir>/history.jsonl (foreman_test_groups.mjs appendLine: one write per line; over `maxBytes` the file is first renamed to a unique archive name and archives beyond the newest `keep` are deleted). Never throws. */
 export function appendHistory(dir, entry, { maxBytes = HISTORY_MAX_BYTES, keep = HISTORY_ARCHIVES } = {}) {
@@ -1923,8 +1922,8 @@ async function main(rawArgv, env = process.env) {
     }
   }
   let acquiredAt = lockDisabled(env) ? started : undefined; // epoch ms the lock was taken; with the lock off the enqueue time
-  // The queue-wait marker $FOREMAN_OUT/test-queue/<id>.json {id, pid, enqueued, acquired, ended}: the child's harness reads it so the
-  // time waited here does not count against the child's run limit. Written only for a run that really queues; errors never change the run.
+  // The test marker $FOREMAN_OUT/test-queue/<id>.json {id, pid, enqueued, acquired, ended}: the child's harness reads it so the
+  // time waited here and the time the run takes do not count against the child's run limit; it is touched until the run ends. Written only for a run that really queues; errors never change the run.
   const queueMarker = env.FOREMAN_OUT && env.PI_SUBAGENT_CHILD === "1" && !lockDisabled(env) ? path.join(env.FOREMAN_OUT, "test-queue", `${id}.json`) : undefined;
   let markerEnded = null;
   const writeMarker = () => {
@@ -1937,8 +1936,10 @@ async function main(rawArgv, env = process.env) {
     } catch {}
   };
   writeMarker();
-  // a fresh mtime tells the reader the wait is still live
-  const markerTouch = queueMarker ? setInterval(writeMarker, MARKER_TOUCH_MS) : undefined;
+  // a fresh mtime tells the reader the wait or the run is still live; the reader treats a marker not touched for 90 s as dead.
+  // FOREMAN_TEST_MARKER_TOUCH_MS is a test-only override of the 20 s interval.
+  const markerTouchMs = Number(env.FOREMAN_TEST_MARKER_TOUCH_MS) > 0 ? Number(env.FOREMAN_TEST_MARKER_TOUCH_MS) : 20_000;
+  const markerTouch = queueMarker ? setInterval(writeMarker, markerTouchMs) : undefined;
   markerTouch?.unref();
   process.on("exit", (exitCode) => {
     const ended = Date.now();
@@ -2091,8 +2092,7 @@ async function main(rawArgv, env = process.env) {
     return 130;
   }
   acquiredAt ??= Date.now() - skewMs;
-  clearInterval(markerTouch);
-  writeMarker();
+  writeMarker(); // the touch interval keeps running through the run; the exit handler clears it
   record.state = "running";
   writeRecord();
   const countDir = argv[0] === "--exec" ? undefined : fs.mkdtempSync(path.join(runRoot ?? os.tmpdir(), "pf-spawn-count-"));
