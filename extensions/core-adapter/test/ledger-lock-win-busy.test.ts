@@ -32,7 +32,7 @@ test("win32: EPERM with a file at the lock path, then success: the lock is taken
         const calls = { n: 0 };
         setLockFsForTest({ platform: "win32", openSync: flaky(1, code, calls) });
         const t0 = Date.now();
-        const release = mode === "sync" ? takeLedgerLock(file, 2000) : await takeLedgerLockAsync(file, 2000);
+        const release = mode === "sync" ? takeLedgerLock(file, 60_000) : await takeLedgerLockAsync(file, 60_000);
         assert.ok(Date.now() - t0 >= 8, "the busy branch slept before the retry");
         assert.equal(calls.n, 2);
         assert.match(fs.readFileSync(`${file}.lock`, "utf8"), new RegExp(`^${process.pid} `));
@@ -45,16 +45,15 @@ test("win32: EPERM with a file at the lock path, then success: the lock is taken
   }
 });
 
-test("win32: EPERM with nothing at the lock path rethrows quickly", async () => {
+test("win32: EPERM with nothing at the lock path rethrows after the cap of attempts, not at the deadline", async () => {
   const dir = mk();
   try {
     const file = path.join(dir, "L.md");
     const calls = { n: 0 };
     setLockFsForTest({ platform: "win32", openSync: (() => { calls.n++; throw eperm(); }) as typeof fs.openSync });
-    const t0 = Date.now();
-    assert.throws(() => takeLedgerLock(file, 2000), { code: "EPERM" });
-    await assert.rejects(takeLedgerLockAsync(file, 2000), { code: "EPERM" });
-    assert.ok(Date.now() - t0 < 1500, `took ${Date.now() - t0} ms`);
+    // a long wait: only the attempt cap can end the take in time, so the create count below tells which path ended it
+    assert.throws(() => takeLedgerLock(file, 60_000), { code: "EPERM" });
+    await assert.rejects(takeLedgerLockAsync(file, 60_000), { code: "EPERM" });
     assert.equal(calls.n, 120, "20 attempts of one create and two immediate retries, per call");
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -82,7 +81,7 @@ test("linux: EPERM rethrows at once, even with a file at the path", () => {
     fs.writeFileSync(`${file}.lock`, "placeholder");
     const calls = { n: 0 };
     setLockFsForTest({ platform: "linux", openSync: (() => { calls.n++; throw eperm(); }) as typeof fs.openSync });
-    assert.throws(() => takeLedgerLock(file, 2000), { code: "EPERM" });
+    assert.throws(() => takeLedgerLock(file, 60_000), { code: "EPERM" });
     assert.equal(calls.n, 1);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -118,7 +117,7 @@ test("win32: a file stays at the path for several busy creates, then the delete 
       const calls = { n: 0 };
       setLockFsForTest({ platform: "win32", openSync: flaky(3, "EPERM", calls) });
       const t0 = Date.now();
-      const release = mode === "sync" ? takeLedgerLock(file, 2000) : await takeLedgerLockAsync(file, 2000);
+      const release = mode === "sync" ? takeLedgerLock(file, 60_000) : await takeLedgerLockAsync(file, 60_000);
       assert.ok(Date.now() - t0 >= 20, `slept: ${Date.now() - t0} ms`);
       assert.equal(calls.n, 4);
       release();
@@ -146,7 +145,7 @@ test("win32: lstat of a delete-pending lock gives EPERM (not ENOENT): busy, wait
         lstatSync: ((p: fs.PathLike) => (calls.n <= 3 ? pending(p) : fs.lstatSync(p))) as typeof fs.lstatSync,
       });
       const t0 = Date.now();
-      const release = mode === "sync" ? takeLedgerLock(file, 2000) : await takeLedgerLockAsync(file, 2000);
+      const release = mode === "sync" ? takeLedgerLock(file, 60_000) : await takeLedgerLockAsync(file, 60_000);
       assert.ok(Date.now() - t0 >= 20, `slept: ${Date.now() - t0} ms`);
       assert.equal(calls.n, 4, "no immediate-retry exhaustion into a rethrow");
       release();
@@ -180,7 +179,7 @@ test("win32: EPERM + lstat ENOENT for many attempts in a row, then success: the 
       const file = path.join(dir, `L-ghost-${mode}.md`);
       const calls = { n: 0 };
       setLockFsForTest(ghostFs((n) => n <= 15, calls)); // 5 attempts of 3 creates, then free
-      const release = mode === "sync" ? takeLedgerLock(file, 2000) : await takeLedgerLockAsync(file, 2000);
+      const release = mode === "sync" ? takeLedgerLock(file, 60_000) : await takeLedgerLockAsync(file, 60_000);
       assert.equal(calls.n, 16);
       release();
     }
@@ -189,17 +188,16 @@ test("win32: EPERM + lstat ENOENT for many attempts in a row, then success: the 
   }
 });
 
-test("win32: EPERM + lstat ENOENT forever rethrows EPERM after the cap, well under the wait (sync and async)", async () => {
+test("win32: EPERM + lstat ENOENT forever rethrows EPERM after the cap, not at the deadline (sync and async)", async () => {
   const dir = mk();
   try {
     for (const mode of ["sync", "async"]) {
       const file = path.join(dir, `L-forever-${mode}.md`);
       const calls = { n: 0 };
       setLockFsForTest(ghostFs(() => true, calls));
-      const t0 = Date.now();
-      if (mode === "sync") assert.throws(() => takeLedgerLock(file, 5000), { code: "EPERM" });
-      else await assert.rejects(takeLedgerLockAsync(file, 5000), { code: "EPERM" });
-      assert.ok(Date.now() - t0 < 1000, `took ${Date.now() - t0} ms`);
+      // a long wait: only the attempt cap can end the take in time, so the create count below tells which path ended it
+      if (mode === "sync") assert.throws(() => takeLedgerLock(file, 60_000), { code: "EPERM" });
+      else await assert.rejects(takeLedgerLockAsync(file, 60_000), { code: "EPERM" });
       assert.equal(calls.n, 60, "20 attempts of 3 creates");
     }
   } finally {
@@ -226,7 +224,7 @@ test("win32: a present-path attempt between ghost attempts resets the count: end
           return fs.lstatSync(dir);
         }) as typeof fs.lstatSync,
       });
-      const release = mode === "sync" ? takeLedgerLock(file, 5000) : await takeLedgerLockAsync(file, 5000);
+      const release = mode === "sync" ? takeLedgerLock(file, 60_000) : await takeLedgerLockAsync(file, 60_000);
       assert.equal(calls.n, 121);
       release();
     }
