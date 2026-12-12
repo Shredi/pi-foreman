@@ -24,7 +24,7 @@ Linux, macOS and Windows. Do the four parts in order.
 | Node.js | 22.19 | Runs Pi and pi-foreman. npm 11.9 to 11.12 cannot install pi-foreman ([fix](docs/install.md#npm-stops-with-eallowgit)). |
 | Python | 3.13 | Runs setup, the checklist (the ledger), the config commands and other harness scripts. |
 | git | any current version | Pi downloads pi-foreman with it, and the foreman works in git repositories. |
-| [Pi](https://pi.dev) | 1.9.x (a newer 1.x warns) | The coding agent that pi-foreman extends. |
+| [Pi](https://pi.dev) | 1.10.x (a newer 1.x warns) | The coding agent that pi-foreman extends. |
 | A model login | | A subscription or an API key for a Pi provider. |
 | GitHub CLI `gh` | optional, 2.40 | Only for the pull-request tools (`glab` 1.36 for GitLab). Log in with `gh auth login`. |
 | [herdr-app](#herdr-app-recommended) | optional, 0.1.13 | Recommended: a window with one tab per session and a status sidebar. |
@@ -35,7 +35,7 @@ macOS (Homebrew):
 
 ```sh
 brew install node python@3.13 git
-npm install -g @earendil-works/pi-coding-agent@1.9
+npm install -g @earendil-works/pi-coding-agent@1.10
 ```
 
 Linux, Debian 13 or Ubuntu 25.04 and later (their `python3` is 3.13). On another distribution, install Node, Python and git with its package manager, then run the last line.
@@ -43,7 +43,7 @@ Linux, Debian 13 or Ubuntu 25.04 and later (their `python3` is 3.13). On another
 ```sh
 sudo apt-get update && sudo apt-get install -y curl git python3
 curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash - && sudo apt-get install -y nodejs
-sudo npm install -g @earendil-works/pi-coding-agent@1.9
+sudo npm install -g @earendil-works/pi-coding-agent@1.10
 ```
 
 Windows (PowerShell). Open a new terminal before the last line.
@@ -52,7 +52,7 @@ Windows (PowerShell). Open a new terminal before the last line.
 winget install Git.Git
 winget install OpenJS.NodeJS.LTS
 winget install Python.Python.3.13
-npm install -g @earendil-works/pi-coding-agent@1.9
+npm install -g @earendil-works/pi-coding-agent@1.10
 ```
 
 ### 2. Install
@@ -105,7 +105,7 @@ Install and set up pi-foreman (https://github.com/Shredi/pi-foreman) on this mac
 
 Done means: pi-foreman is installed, setup has run, a model map fits my subscription, and I know what changed.
 
-1. Check what is installed: Node (22.19 or later), npm (not 11.9 to 11.12), Python (3.13 or later, as `python3` or on Windows `py -3`), git, and `pi --version` (1.9.x; a newer 1.x only warns). Also check the optional tools: `gh` and `herdr-app`. Show me the result as a short table.
+1. Check what is installed: Node (22.19 or later), npm (not 11.9 to 11.12), Python (3.13 or later, as `python3` or on Windows `py -3`), git, and `pi --version` (1.10.x; a newer 1.x only warns). Also check the optional tools: `gh` and `herdr-app`. Show me the result as a short table.
 2. If a required tool is missing or too old, show me the install command for my system from the README and ask before you run it.
 3. Run `pi install git:github.com/Shredi/pi-foreman@v0.1.3` (the stable release tag; `pi update` does not move a pin, I move it by hand when a new tag comes).
 4. Find Pi's agent folder: the folder in PI_CODING_AGENT_DIR, else `~/.pi/agent` (on Windows `%USERPROFILE%\.pi\agent`). The package is in `<agent folder>/git/github.com/Shredi/pi-foreman`.

@@ -15,6 +15,7 @@
 | Pin update | 2026-11-27: Pi 1.6.1 -> 1.7.0 (range 1.7.x), pi-subagents 0.89.1 -> 0.90.0, @inquirer/prompts 8.8.0 -> 8.8.1, unbash 6.0.4 -> 6.0.5. Extension types (`dist/core/extensions`) byte-identical 1.6.1 -> 1.7.0, no harness change. Pi 1.7.0 removes install telemetry (`PI_TELEMETRY` is now a no-op). pi-subagents 0.90.0 is additive. oxlint 1.95 `no-meaningless-void-operator` errors fixed in the tests. |
 | Pin update | 2026-12-03: Pi 1.7.0 -> 1.8.0 (range 1.8.x); sub-packages all 1.8.0. Pi 1.8 `getShellConfig` returns `commandTransport: "env"` for Git Bash on win32 (command in `PI_BASH_COMMAND`); scriptrun.ts and bgshell.ts read only `shell` and pass their own argv, so no harness change; `ShellConfigFn` types the new transport, and a win32-only test runs a script and a bg-style command through the real `getShellConfig`. `SessionManager.open`/`usesDefaultSessionDir` change and the `openrouter-images` rename touch no harness code. Lockfile also moved transitive patches (@aws-sdk, @babel/runtime, standardwebhooks 1.4.1). |
 | Pin update | 2026-12-10: Pi 1.8.0 -> 1.9.0 (range 1.9.x); sub-packages all 1.9.0. `types.d.ts` only gains `ToolInfo.outputSchema`; the provider model config types move to `provider-composer.ts`. pi-mcp adds `isMcpInputSchemaDeclarable`: the MCP extension demotes a `direct` tool whose parameter names are undeclarable to exposure `codemode`, and Pi's `tool_search` skips undeclarable tools; normal codemode tools now arrive as `deferred`. The demotion does not reach children: `filterMcpConfig` (mcpscope.ts) turns `direct` into `deferred`. mcpchild.ts declaring a launch-named tool with undeclarable parameter names is an unchanged 1.8/1.9 gap, left for a later round. codemode adds discovery.js and ranking.js and changes its prompt section and description. pi-ai adds google-interactions and google-ai-ultra. Lockfile also moved transitive packages. |
+| Pin update | 2026-12-12: Pi 1.9.0 -> 1.10.0 (range 1.10.x); sub-packages all 1.10.0. codemode's `reachesTools` option is replaced by `pi.registerPendingNamespace()`; the harness used neither (the tool_search path reads `all`, pinned by `toolsearch.test.ts`). Pi 1.9.1 adds a `model` system-prompt section; `alignSections` keeps the cache prefix stable (tests in `align-sections.test.ts`). `gpt-6.3-astra` rejects thinking off (and minimal on the openai provider); Pi raises it to low, as for the earlier astra models ([roles](../docs/roles.md)). Lockfile also moved transitive `@babel/runtime` and `@smithy/core` patches; the intercom fork's `resolved` stays `git+https`. |
 | Latency run | historical: a CI probe of the legacy guard's warm spawn time, since removed (its figures are under Latency below) |
 | Upstream core | Python core from `Shredi/fable5-opus5-orchestrator` (MIT), a fork of `Rylaa/fable5-opus5-orchestrator` (now `Rylaa/fable5-opus5.5-orchestrator`), credited in `NOTICE` |
 
@@ -34,7 +35,7 @@
 
 | Layer | Form | Pins | Owns |
 |---|---|---|---|
-| L1 pi-foreman (public) | Pi package `pi-foreman` (installed from GitHub): `extensions/`, `agents/`, `skills/`, `core/` (own legacy Python), `scripts/` (own Python), `config/` (defaults + schema), `setup.mjs` | Pi 1.9.x, its third-party packages (§13) | Mechanisms, neutral roles, default policy |
+| L1 pi-foreman (public) | Pi package `pi-foreman` (installed from GitHub): `extensions/`, `agents/`, `skills/`, `core/` (own legacy Python), `scripts/` (own Python), `config/` (defaults + schema), `setup.mjs` | Pi 1.10.x, its third-party packages (§13) | Mechanisms, neutral roles, default policy |
 | L2 private overlay | A user's own Pi package plus `foreman.json` in the Pi agent dir | `pi-foreman@x.y.z` exactly | Model maps, extra roles, MCP servers, repository list, personal preferences |
 | L3 organisation overlay | Organisation-owned Pi package declaring `pi.foreman.config` in its `package.json` | `pi-foreman@x.y.z` exactly | Provider gateways (via `registerProvider`), internal tools and skills, default policy for its users |
 
@@ -593,7 +594,7 @@ pi-foreman installs as a Pi package; details in `docs/install.md`.
 
 | Capability | Choice | Version tested | Evidence summary |
 |---|---|---|---|
-| Runtime | adopt Pi | `@earendil-works/pi-coding-agent` 1.9.0 | All runs; signatures read from installed types |
+| Runtime | adopt Pi | `@earendil-works/pi-coding-agent` 1.10.0 | All runs; signatures read from installed types |
 | Subagents | **adopt** `pi-subagents`, every role detached | 0.75.0 | Hands-on: package roles discovered and launched; provider switch changes child model; full-id thinking override; codemode in child; required child extension blocks; strict tool allowlist. FAIL: foreground ask forwarding. |
 | Subagents (fallback) | fallback `@gotgenes/pi-subagents`, used only if the primary blocks | 22.0.0 | Hands-on: forwards foreground asks. Role and provider features not tested. |
 | Permission map | **replaced** by the own tool gate (r41); formerly `@gotgenes/pi-permission-system` 39.0.2 | n/a | Hands-on in the earlier layer notes; see `docs/permissions.md` |

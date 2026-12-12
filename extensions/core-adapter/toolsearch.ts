@@ -145,6 +145,7 @@ export function createToolSearchTool(deps: ToolSearchDeps) {
     parameters: { type: "object", properties: { query: { type: "string", description: "Search query for tools and skills." }, limit: { type: "number", description: `Maximum number of results. Defaults to ${DEFAULT_LIMIT}.` } }, required: ["query"], additionalProperties: false } as never,
     // Searching is not something scripts need; it changes what the model sees.
     exposure: "model-only" as const,
+    // "all": Pi 1.10 codemode answers [] for its own tools, and Pi's MCP tool_call handler still waits on every server only for "all". registerPendingNamespace is for a namespace that connects late; tool_search needs every server.
     reachesTools: () => "all" as const,
     prepareLoadout(loadout: { declared: readonly { name: string }[] }) {
       const declared = new Set(loadout.declared.map((t) => t.name));

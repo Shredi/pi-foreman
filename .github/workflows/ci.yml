@@ -55,7 +55,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y zsh fish
       - name: installer tests (dry-run, idempotent second run, remove)
         run: node --import ./tests/installer/_hermetic-env.mjs --test "tests/installer/*.test.mjs"
-      - name: typescript type check (extensions, Pi 1.9.0 types)
+      - name: typescript type check (extensions, Pi 1.10.0 types)
         if: runner.os == 'Linux'
         run: npx tsc --noEmit -p tsconfig.json
   test-macos:
@@ -197,7 +197,7 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ matrix.node }}
-      - name: install bundled packages (pi-subagents, intercom, Pi 1.9.0 from the lockfile)
+      - name: install bundled packages (pi-subagents, intercom, Pi 1.10.0 from the lockfile)
         run: npm ci --ignore-scripts --no-audit --no-fund
       - name: replay scenarios (fake provider only, no secrets), one shard
         env:

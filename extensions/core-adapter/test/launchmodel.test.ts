@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { applyLaunchModels, applyLaunchTimeouts, launchModel } from "../launchmodel.ts";
+import { applyLaunchModels, applyLaunchTimeouts, launchModel, splitLevel } from "../launchmodel.ts";
 
 const ROLES = {
   explorer: { model: "p1/small", thinking: "low" },
@@ -126,4 +126,16 @@ test("timeouts: a foreman value on a call without a role limit is clamped to the
   const none: Record<string, unknown> = { agent: "overlay", task: "t" };
   applyLaunchTimeouts(none, cfg);
   assert.equal(none.timeoutMs, undefined);
+});
+
+test("splitLevel on an astra model: no suffix, :off and :high keep the base id and the level as written", () => {
+  assert.deepEqual(splitLevel("openai-codex/gpt-6.3-astra"), { base: "openai-codex/gpt-6.3-astra", level: null });
+  assert.deepEqual(splitLevel("openai-codex/gpt-6.3-astra:off"), { base: "openai-codex/gpt-6.3-astra", level: "off" });
+  assert.deepEqual(splitLevel("openai-codex/gpt-6.3-astra:high"), { base: "openai-codex/gpt-6.3-astra", level: "high" });
+});
+
+test("a role map naming an astra model with :off or no thinking launches it as written (Pi raises an unsupported level itself)", () => {
+  const roles = { reviewer: { model: "openai-codex/gpt-6.3-astra", thinking: "off" }, builder: { model: "openai-codex/gpt-6.3-astra", thinking: null } };
+  assert.equal(launchModel("reviewer", roles, undefined, "high")?.model, "openai-codex/gpt-6.3-astra:off");
+  assert.equal(launchModel("builder", roles, undefined, "high")?.model, "openai-codex/gpt-6.3-astra");
 });
