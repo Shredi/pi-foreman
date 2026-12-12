@@ -291,7 +291,7 @@ test("14: the claim-check text keeps its three sentences and adds the three list
   assert.ok(text.startsWith(old), "the current three sentences stay byte-identical at the head");
   assert.match(text, / Then report three lists, each "none" when empty:/);
   assert.match(text, /\(a\) Summary against parts:[^]*Summary section says something its later parts, or the ledger, do not say or say otherwise/);
-  assert.match(text, /the ledger is the LEDGER-\*\.md file the task names, else the only LEDGER-\*\.md in the \.workflow folder/);
+  assert.match(text, /the ledger is the LEDGER-\*\.md file the task names, else the only LEDGER-\*\.md in the plan's \.workflow folder/);
   assert.match(text, /\(b\) Changed names:[^]*callers, consumers and pinning tests found by a search \(file:line\), marking each one the plan does not name/);
   assert.match(text, /\(c\) Platform premises:[^]*Windows, macOS, Linux, paths, shells, file locks, processes or file-system behaviour[^]*quote it/);
   assert.match(text, /one search per changed name, no test runs/);
