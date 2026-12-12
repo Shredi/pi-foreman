@@ -43,7 +43,7 @@ export function pngSize(buf) {
 
 const intArg = (s) => (/^\d+$/.test(String(s)) && Number(s) > 0 ? Number(s) : null);
 
-/** `shot` arguments -> {name, crop: {x,y,w,h}|null, sidebar, sidebarPx, width|null}, or {error}. 
+/** `shot` arguments -> {name, crop: {x,y,w,h}|null, sidebar, sidebarPx, width|null}, or {error}.
  * @param {string[]} args
  * @returns {any}
  */
@@ -78,7 +78,7 @@ export function sidebarWidthPx(scale) {
   return SIDEBAR_PT * (Number.isFinite(scale) && scale > 0 ? scale : DEFAULT_SCALE);
 }
 
-/** The crop rectangle of the options inside a frame of `size`, clamped to the frame; null for no crop. 
+/** The crop rectangle of the options inside a frame of `size`, clamped to the frame; null for no crop.
  * @param {any} opts
  * @param {{w: number, h: number}} size
  * @param {number} [scale]
@@ -193,7 +193,7 @@ export function realDeps() {
     out: (s) => process.stdout.write(s + "\n"),
     err: (s) => process.stderr.write(s + "\n"),
     run: (cmd, args) => {
-      const r = spawnSync(cmd, args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+      const r = spawnSync(cmd, args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, windowsHide: true });
       return { code: r.error ? 127 : (r.status ?? 1), stdout: r.stdout ?? "", stderr: r.error ? String(r.error.message) : (r.stderr ?? "") };
     },
     sleep: (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms),
@@ -402,7 +402,7 @@ function cmdClick(d, args) {
 
 const COMMANDS = { status: cmdStatus, snap: cmdSnap, restore: cmdRestore, focus: cmdFocus, do: cmdDo, shot: cmdShot, click: cmdClick };
 
-/** Runs one command; returns the exit code. 
+/** Runs one command; returns the exit code.
  * @param {string[]} argv
  * @param {any} [d]
  * @returns {number}
