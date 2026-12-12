@@ -4,6 +4,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { fileURLToPath } from "node:url";
 import type { SpawnOptions, SpawnResult, Spawner } from "./spawn.ts";
 
 // ---------------------------------------------------------------------------------------------------------------------------------
@@ -28,6 +29,21 @@ export interface FileRoot {
   resolve(p: string): string;
   readFile(p: string): Buffer;
   exists(p: string): boolean;
+  /**
+   * `Path.is_dir()`: true for a directory, or a symlink to one; false for anything else and on any file-system error (missing, no permission). A path outside
+   * the root throws like every member (a symlink inside the root whose target leaves it included). Optional: a root built elsewhere may lack it
+   * (fsroot-compat.ts has the fallback).
+   */
+  isDir?(p: string): boolean;
+  /** `os.path.lexists()`: true when the path itself exists, a broken symlink included (no link is followed). Same escape rule and optionality as `isDir`. */
+  lexists?(p: string): boolean;
+  /**
+   * `os.readlink(p)` that answers null instead of raising: the target text when `p` itself is a symbolic link, null for anything else (missing, not a link, any
+   * error). No link is followed, not even for the last name; the parent directories are resolved, so a path that leaves the root through a link throws like
+   * every member. Optional; fsroot-compat.ts builds `realpath` on it.
+   */
+  readlink?(p: string): string | null;
+  /** The names in a directory, in the order the OS gives them (sort them yourself for `sorted(Path.iterdir())`; `isDir` tells directories from files). */
   readdir(p: string): string[];
   writeFile(p: string, data: string | Uint8Array): void;
   remove(p: string, opts?: { recursive?: boolean }): void;
@@ -67,6 +83,13 @@ export interface PortIo {
   cwd: string;
   /** Node's built-in fetch behind the seam (Ruling 3). */
   fetch: typeof fetch;
+  /**
+   * The package root (the directory with `config/`, `scripts/`, ...) as `fs` can read it, for a port that reads the package's own files. Optional: when
+   * unset the port uses the real package root, which is right where `fs` is rooted at the file-system root (the live runner, `boardIo`). The shadow and
+   * replay runner (`runPortOnRecord`) sets it to where a recording of the package root lands in the sandbox, by the same mapping as a recorded read
+   * (`Sandbox.mapPath`): under the sandbox home, the repo top, or `other/`, whichever the record's roots make of it.
+   */
+  packageRoot?: string;
 }
 
 export interface PortOutput {
@@ -340,6 +363,34 @@ export function createFileRoot(root: string, opts: { cwd?: string; onEffect?: (e
     },
     readFile: (p) => fs.readFileSync(fsArg(resolve(p, false))),
     exists: (p) => fs.existsSync(fsArg(resolve(p, false))),
+    isDir(p) {
+      const abs = resolve(p, false);
+      try {
+        return fs.statSync(fsArg(abs)).isDirectory();
+      } catch {
+        return false;
+      }
+    },
+    lexists(p) {
+      const abs = resolve(p, false);
+      try {
+        fs.lstatSync(fsArg(abs));
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    readlink(p) {
+      refuseLoneSurrogate(p);
+      const abs = path.resolve(cwd, p);
+      const parent = path.dirname(abs);
+      if (!inside(base, abs) || !inside(base, realpathOfExisting(parent, false))) throw new Error(`file access outside the sandbox: ${p}`);
+      try {
+        return fs.readlinkSync(fsArg(abs));
+      } catch {
+        return null;
+      }
+    },
     readdir: (p) => (win ? fs.readdirSync(resolve(p, false)) : fs.readdirSync(fsArg(resolve(p, false)), { encoding: "buffer" }).map(fsdecode)),
     writeFile(p, data) {
       const abs = resolve(p);
@@ -1335,6 +1386,9 @@ export interface RunOptions {
   run?: (main: PortMain, argv: string[], io: PortIo) => Promise<PortOutput>;
 }
 
+/** The package root of this checkout (paritykit.ts is in `extensions/core-adapter/`): the path a recording's reads of the package files carry. */
+const KIT_PACKAGE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
+
 /** Run `main` on a record: file access in the sandbox, child calls answered by the record, the recorded clock. The caller removes the sandbox. */
 export async function runPortOnRecord(main: PortMain, record: ParityRecord, o: RunOptions = {}): Promise<PortRun> {
   const sandbox = buildSandbox(record, o.base);
@@ -1362,6 +1416,7 @@ export async function runPortOnRecord(main: PortMain, record: ParityRecord, o: R
     env,
     cwd,
     fetch: throwingFetch,
+    packageRoot: sandbox.mapPath(KIT_PACKAGE_ROOT),
   };
   let out: PortOutput;
   try {

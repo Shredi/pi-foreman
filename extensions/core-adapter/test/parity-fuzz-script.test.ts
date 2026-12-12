@@ -35,10 +35,16 @@ function run(args: string[], env: Record<string, string | undefined> = {}) {
 test("the shipped registry runs its targets (the ledger and guard functions) and they agree with Python", async (t) => {
   const py = await needPython(t);
   if (!py) return;
-  assert.deepEqual(TARGETS.map((x) => x.name), ["ledger_guard_stop._outside_fences", "ledger_guard_write._is_live_ledger_name", "ledger_guard_write._item_lengths", "ledger_bind._is_live_ledger_name", "ledger_bind.ledger_cli_targets", "ledger_bind._tool_failed", "ledger_guard_stop.OPEN_ITEM_RE", "ledger_guard_spawn.OPEN_ITEM_RE", "ledger_guard_stop._fence_mask", "ledger_guard_spawn.main", "ledger_guard_stop.main", "ledger.split_eol"]);
+  assert.deepEqual(TARGETS.map((x) => x.name), [
+    "ledger_guard_stop._outside_fences", "ledger_guard_write._is_live_ledger_name", "ledger_guard_write._item_lengths", "ledger_bind._is_live_ledger_name", "ledger_bind.ledger_cli_targets", "ledger_bind._tool_failed",
+    "ledger_guard_stop.OPEN_ITEM_RE", "ledger_guard_spawn.OPEN_ITEM_RE", "ledger_guard_stop._fence_mask",
+    "ledger_guard_spawn.main", "ledger_guard_stop.main", "ledger.split_eol",
+    "norm", "norm_nt", "path_ops_posix", "path_ops_nt", "json_loads", "json_loads_quoted", "json_dumps", "json_dumps_str", "shlex_split",
+    "sanitize_key", "derive_key", "validate_schema", "layer_merge",
+  ]);
   const r = run(["--seeds", "5"]);
-  assert.equal(r.status, 0, r.stderr);
-  assert.equal(r.stdout.trim(), "checked 6000 inputs over 5 seeds for 12 targets");
+  assert.equal(r.status, 0, `${r.stdout}\n${r.stderr}`);
+  assert.equal(r.stdout.trim(), `checked ${TARGETS.length * 500} inputs over 5 seeds for ${TARGETS.length} targets`);
 });
 
 test("default seeds are 1-3, --seeds N and --n change the count", async (t) => {
@@ -75,4 +81,19 @@ test("an unknown target and a bad --seeds are errors (exit 2)", () => {
   assert.match(r.stderr, /no target named nope/);
   assert.equal(run(["--seeds", "0"]).status, 2);
   assert.equal(run(["--bogus"]).status, 2);
+});
+
+test("a target with several kinds of mismatch reports each kind, not only the first", async (t) => {
+  const py = await needPython(t);
+  if (!py) return;
+  const dir = mkTestTmp("pf-fuzzscript-");
+  t.after(() => rmTestTmp(dir));
+  const reg = registry(dir, "broken");
+  // a second planted kind: the TS side also drops U+0085
+  fs.writeFileSync(reg, fs.readFileSync(reg, "utf8").replace('s.replaceAll("\\u2028", "")', 's.replaceAll("\\u2028", "").replaceAll("\\u0085", "")'));
+  const r = run(["--registry", reg, "--seeds", "20", "--target", "echo"]);
+  assert.equal(r.status, 1, r.stderr + r.stdout);
+  assert.match(r.stdout, /tokens: \["\\u2028"\]/);
+  assert.match(r.stdout, /tokens: \["\\u0085"\]/);
+  assert.equal((r.stdout.match(/^MISMATCH target echo/gm) ?? []).length, 2);
 });
