@@ -88,7 +88,7 @@ import { RUN_END_EVENTS, SUPERVISOR_TOOL, SupervisorWindow, roleToolsFrom } from
 import { branchMergedFact, branchMove, chainHint, runShellWriteGuard, shellWriteGuardPayload, shellWriteVerdict } from "./shellwriteguard.ts";
 import { childRoleIds, roleLaunchBlock, roleModelBlock } from "./roles.ts";
 import { BRIDGE_PROVIDER, BridgeIsolation, bridgeAuthNotice, providersLine, isolationDir, isolationDoctor, isolationOn, loadOrderNotice, PROJECT_BRIDGE_FIX, PROJECT_CLAUDE_FIX, projectBridgeConfigRisks, projectClaudeRisks } from "./bridgeiso.ts";
-import { activeLimitOf, applyActiveLimit, applyLaunchModels, applyLaunchTimeouts, childCallLimitSeconds, roleModelsOf, roleTimeoutMs, rowModelOf, splitLevel, STRENGTHS } from "./launchmodel.ts";
+import { activeLimitLaunchNotice, activeLimitOf, applyActiveLimit, applyLaunchModels, applyLaunchTimeouts, childCallLimitSeconds, roleModelsOf, roleTimeoutMs, rowModelOf, splitLevel, STRENGTHS } from "./launchmodel.ts";
 import { hubWorkflowDriftLines } from "./hubdrift.ts";
 import { userPromptOf } from "./review.ts";
 import { git, resolveDiffBase, ReviewFacts, setFactMergeBase } from "./diffscan.ts";
@@ -173,7 +173,8 @@ import { AskFlag } from "./askflag.ts";
 import { START_NOTE_ENTRY, START_NOTE_TYPE, startNoteRecorded, startNoteText } from "./startnote.ts";
 import { importEvent, importText } from "./reportsimport.ts";
 import { RunStartTimes, SINCE_FALLBACK_MS, defaultStopper, setOwnerEnv, type StopResult, type TestRunStopper } from "./testrunowner.ts";
-import { TEST_RUN_CONTROL_RULE, TEST_RUN_DESCRIPTION, TEST_RUN_PARAMS, TEST_RUN_TOOL, execTestRun, gateView, isTestRunControl, parseTestRun, wrapperScript } from "./testruntool.ts";
+import { TEST_RUN_CONTROL_RULE, TEST_RUN_DESCRIPTION, TEST_RUN_PARAMS, TEST_RUN_TOOL, baseBranchExec, execTestRun, gateView, isTestRunControl, parseTestRun, wrapperScript } from "./testruntool.ts";
+import { TEST_MISS_DESCRIPTION, TEST_MISS_PARAMS, TEST_MISS_TOOL, recordCause, recordMisses } from "./testmiss.ts";
 import { REPORT_DESCRIPTION, REPORT_PARAMS, REPORT_TOOL, REPORTS_DESCRIPTION, REPORTS_PARAMS, REPORTS_TOOL, emitPendingLessons, retroCounters, runReport, runReports, type ReportSession } from "./reportstool.ts";
 import { recordReport, reportContext, storeFor } from "./reports.ts";
 import type { AskAnswerEntry } from "./askhooks.ts";
@@ -255,7 +256,8 @@ const BLOCK_CONFIRM: BlockClass = { on: "owner", kind: "confirm" };
 const BLOCK_PARENT: BlockClass = { on: "parent", kind: "parent-ask" };
 import { completedAgents, CritiqueCounter, initialRounds, isOwnerPrompt, NOTIFY_TYPE, onReviewDone, REVIEW_ROLES, rulingReset, walkLaunch, type Verdict } from "./rounds.ts";
 import type { LaunchRounds, RoundState } from "./rounds.ts";
-import { loopRefusal, loopRefusalParented, loopVerdictOf, sigOf, stopApplies } from "./reviewloop.ts";
+import { chaseKeysOf, chaseOf, loopRefusal, loopRefusalParented, loopVerdictOf, sigOf, stopApplies } from "./reviewloop.ts";
+import type { ChaseEntry } from "./reviewloop.ts";
 import type { LoopStop, ReviewKind } from "./reviewloop.ts";
 import { getShellConfig as piGetShellConfig } from "@earendil-works/pi-coding-agent";
 import { applyBgAddonDefaults, bgBashNotice, resolveBgShell } from "./bgshell.ts";
@@ -1067,7 +1069,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   if (process.env.PI_SUBAGENT_CHILD === "1" && launchBinding?.scratch) process.env[SCRATCH_ENV] = launchBinding.scratch;
   if (process.env.PI_SUBAGENT_CHILD === "1" && launchBinding?.out) process.env[OUT_ENV] = launchBinding.out;
   if (process.env.PI_SUBAGENT_CHILD === "1" && launchBinding?.callLimitSeconds) process.env[CALL_LIMIT_ENV] = String(launchBinding.callLimitSeconds);
-  // Active-time limit (activelimit.ts): a builder/reviewer child refuses every tool call once its run time minus its test-queue wait passes the limit.
+  // Active-time limit (activelimit.ts): a builder/reviewer child refuses every tool call once its run time minus its test-queue wait and test-run time passes the limit.
   const activeLimit = process.env.PI_SUBAGENT_CHILD === "1" && launchBinding?.activeLimitSeconds && launchBinding.out
     ? activeLimiter({ out: launchBinding.out, limitMs: launchBinding.activeLimitSeconds * 1000, startMs: Date.now() - process.uptime() * 1000 })
     : undefined;
@@ -1228,6 +1230,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
             status: (n) => prRun(s, dir, "pr_status", { number: n, ...(key.repo ? { repo: key.repo, ...(key.host ? { host: key.host } : {}) } : {}) }),
           }, { cwd: dir, number: key.n });
         },
+        testMiss: (job) => recordMisses(job),
         notice: (text) => s.prCtx?.ui.notify(text, "info"),
         milestone: (kind, n) => s.show?.milestone(kind, `PR #${n} ${kind === "pr_opened" ? "opened" : kind === "pr_ready" ? "is ready to merge" : "was merged"}`),
         rememberMerged: () => !!process.env[HANDOFF_DIR_ENV]?.trim(),
@@ -1982,6 +1985,9 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       const h = await reviewedHeadVia(start, trees, dir, await headOf(dir));
       const n = verdict === "fail" ? s.hs.recordFail(root, h.head, r.text, { repoKey: await repoKeyOf(root), gateKey: key || null, failAt }) : s.hs.record(root, verdict, h.head, r.text);
       if (n === 0) return;
+      const chase = verdict === "fail" ? chaseKeysOf(r.findings, root) : [];
+      s.hs.tagRound(root, { seq: nextRoundSeq(s), ...(chase.length > 0 ? { chase } : {}) });
+      chaseCheck(s, runId, s.hs.state().runs.findLast((x) => x.cwd === root));
       if (verdict === "fail") {
         const live = liveRecords(s.reviews, s.hs.state().runs);
         if (live.length !== s.reviews.length) s.reviews.splice(0, s.reviews.length, ...live); // stale aliases do not persist
@@ -4134,7 +4140,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
               const launched = s.ledgerByRun.get(runId)?.review?.attach;
               const prRiskTags = full?.occasion === "pre-pr" ? s.riskByRun.get(runId) ?? s.ledgerByRun.get(runId)?.review?.risk : undefined;
               const released = launched && top && r.verdict === "pass" && full?.occasion === "pre-pr" ? rehashAttach(launched, top) : null;
-              const rec: ReviewRecord = { role: r.role, verdict: r.verdict, head: h.head, ...(top ? { cwd: top } : {}), ...(h.why ? { why: h.why } : {}), ...(full && (full.occasion === "pre-pr" || full.occasion === "item") ? { occasion: full.occasion } : {}), ...(await loopFieldsOf(s, runId, full, "code", Promise.resolve(endTree))), ...(tree ? { tree } : {}), ...(startAt !== undefined ? { at: startAt } : {}), run: runId, ...(full?.suites.length ? { suites: full.suites } : {}), ...(released?.kept.length ? { attach: released.kept } : {}), ...(prRiskTags?.length ? { risk: [...prRiskTags] } : {}) };
+              const chase = r.verdict === "fail" && top && full ? chaseKeysOf(full.findings, top) : [];
+              const rec: ReviewRecord = { role: r.role, verdict: r.verdict, head: h.head, ...(top ? { cwd: top } : {}), ...(chase.length > 0 ? { chase } : {}), seq: nextRoundSeq(s), ...(h.why ? { why: h.why } : {}), ...(full && (full.occasion === "pre-pr" || full.occasion === "item") ? { occasion: full.occasion } : {}), ...(await loopFieldsOf(s, runId, full, "code", Promise.resolve(endTree))), ...(tree ? { tree } : {}), ...(startAt !== undefined ? { at: startAt } : {}), run: runId, ...(full?.suites.length ? { suites: full.suites } : {}), ...(released?.kept.length ? { attach: released.kept } : {}), ...(prRiskTags?.length ? { risk: [...prRiskTags] } : {}) };
               appendReview(s.reviews, rec);
               if (rec.verdict === "fail") s.mem.setFailHead(factsRoot, rec.head ?? null); // the head the next re-review there starts from
               if (rec.verdict === "pass" && (rec.occasion === "pre-pr" || rec.occasion === "item")) await hsNormalPass(s, rec.cwd ?? cwd, runId, rec.head).catch(() => undefined); // clears a high-stakes FAIL when this run got its findings
@@ -4228,9 +4235,28 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   function loopCheck(s: Session, runId: string, prev: ReviewRecord | undefined, cur: ReviewRecord, plan: string | null = s.plan?.path ?? null): void {
     if (!cur.kind) return;
     const rule = loopVerdictOf(cur.kind, prev ? { verdict: prev.verdict, state: prev.state ?? "", sig: prev.sig ?? [], ...(prev.work !== undefined ? { work: prev.work } : {}) } : null, { verdict: cur.verdict, state: cur.state ?? "", sig: cur.sig ?? [], ...(cur.work !== undefined ? { work: cur.work } : {}) });
-    if (!rule) return;
+    if (!rule) {
+      if (cur.kind === "code") chaseCheck(s, runId, cur);
+      return;
+    }
     s.loopStop = { rule, kind: cur.kind, sig: cur.sig ?? [], ...(plan ? { plan } : {}) };
     s.trace?.emit({ event: "review_loop", rule, kind: cur.kind, runId });
+    persistCeremonyState(s);
+  }
+
+  /** The record order number of the next code review record or high-stakes run: 1 + the highest of both in the session. */
+  function nextRoundSeq(s: Session): number {
+    return 1 + Math.max(0, ...s.reviews.map((x) => x.seq ?? 0), ...s.hs.state().runs.map((x) => x.seq ?? 0));
+  }
+
+  /** Loop guard, chase rule (reviewloop.ts chaseOf): `cur`, a code record or high-stakes run just recorded, against the round before it in the same checkout over all code records and high-stakes runs; a trip sets the stop. */
+  function chaseCheck(s: Session, runId: string, cur: ChaseEntry | undefined, plan: string | null = s.plan?.path ?? null): void {
+    if (!cur) return;
+    const rounds: ChaseEntry[] = [...s.reviews.filter((x) => x.kind === "code" && !x.via), ...s.hs.state().runs];
+    const shared = chaseOf(rounds, cur);
+    if (!shared) return;
+    s.loopStop = { rule: "chase", kind: "code", sig: shared, ...(plan ? { plan } : {}) };
+    s.trace?.emit({ event: "review_loop", rule: "chase", kind: "code", runId });
     persistCeremonyState(s);
   }
 
@@ -4645,11 +4671,11 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         const ownerAnswers = helper ? [] : gateOwnerAnswers.get(gs.id) ?? [];
         const owns = withhold || helper ? undefined : await sessionOwns({ piSessionId: gs.id, foremanSession: gs.usage.line.foremanSession, intercomId: openerIntercomId(process.env, gs.agentDir, gs.id), cwd: ctx.cwd, agentDir: gs.agentDir, env: process.env, watches: gs.prWatches.records(), failedRuns: (k, h) => gs.prWatches.failedRuns(k, h) });
         // the judge reads the call first: a clear runs it; an owner answer naming one of six classes asks the owner (a child asks its parent); a refuse, an
-        // unsure, an invalid answer and every failure refuse the call with the reason, nobody is asked
+        // unsure and every failure refuse the call with the reason, nobody is asked; an answer that stayed unreadable after the one retry asks the owner (a child its parent) like an owner answer, with no class
         // file reads: not for the withheld kinds (the judge sees no task text for them on purpose); a call on another machine or in a container may read the local files it names (the judge is told the read shows the local copy); a child adds its own output and scratch dirs
         const { readScope, declared } = declaredFor(labels, false, () => judgeReadScope({ cwd: ctx.cwd, worktree: workspaceOf(ctx.cwd).root, ...(gs.isChild && roots?.out ? { out: roots.out } : {}), ...(gs.isChild && roots?.scratch[0] ? { scratch: roots.scratch[0] } : {}), agentDir: gs.agentDir, home: os.homedir(), platform, config: gs.config.config as never, ...(roots ? { readRoots: readRootsOfGate(roots), install: roots.install, writeRoots: [roots.worktree, ...roots.scratch, ...(roots.out ? [roots.out] : [])] } : {}) }), workspaceOf(ctx.cwd).root);
         const judged = await rt.classifier.judge(
-          { tool: gview.toolName, payload, reason: cause, ...(dangers ? { labels: dangers } : {}), kind, role, cwd: ctx.cwd, worktree: workspaceOf(ctx.cwd).root, ...(roots?.roundReadOnly ? { roundReadOnly: true } : {}), defaultBranch: facts.defaultBranch, currentBranch: facts.branch, protectedBranches: [...protectedSet(floorEnvOf(gs, ctx.cwd, sessionDirOf(ctx)))], ...(ownerMessage ? { ownerMessage } : {}), ...(ownerAnswers.length ? { ownerAnswers } : {}), ...(withhold || helper ? {} : (() => { const handoffDir = ownChildHandoff(gs); return handoffDir ? { handoffDir } : {}; })()), ...(gs.isChild && roots ? { childDirs: { ...(roots.out ? { out: roots.out } : {}), ...(roots.scratch[0] ? { scratch: roots.scratch[0] } : {}) } } : {}), ...(launchTask !== undefined ? { launchTask } : {}), ...(ledger && !withhold ? { ledger } : {}), ...(withhold ? { withhold } : {}), ...(readScope ? { readScope } : {}), ...(declared.length ? { declared } : {}), ...(hasOwnFacts(owns) ? { owns } : {}), ...(withhold || helper ? {} : { harnessCli: harnessCliFact() }), ...(resolved.allow.length ? { allow: resolved.allow.map((a) => ({ id: a.id, text: a.text, hash: a.hash })) } : {}) },
+          { tool: gview.toolName, payload, reason: cause, ...(dangers ? { labels: dangers } : {}), kind, role, cwd: ctx.cwd, worktree: workspaceOf(ctx.cwd).root, ...(roots?.roundReadOnly ? { roundReadOnly: true } : {}), defaultBranch: facts.defaultBranch, currentBranch: facts.branch, protectedBranches: [...protectedSet(floorEnvOf(gs, ctx.cwd, sessionDirOf(ctx)))], ...(ownerMessage ? { ownerMessage } : {}), ...(helper ? {} : { ownerBlock: ownerMessage ?? "" }), ...(ownerAnswers.length ? { ownerAnswers } : {}), ...(withhold || helper ? {} : (() => { const handoffDir = ownChildHandoff(gs); return handoffDir ? { handoffDir } : {}; })()), ...(gs.isChild && roots ? { childDirs: { ...(roots.out ? { out: roots.out } : {}), ...(roots.scratch[0] ? { scratch: roots.scratch[0] } : {}) } } : {}), ...(launchTask !== undefined ? { launchTask } : {}), ...(ledger && !withhold ? { ledger } : {}), ...(withhold ? { withhold } : {}), ...(readScope ? { readScope } : {}), ...(declared.length ? { declared } : {}), ...(hasOwnFacts(owns) ? { owns } : {}), ...(withhold || helper ? {} : { harnessCli: harnessCliFact() }), ...(resolved.allow.length ? { allow: resolved.allow.map((a) => ({ id: a.id, text: a.text, hash: a.hash })) } : {}) },
           {
             registry: ctx.modelRegistry as never, config: gs.config.config as never, provider: ctx.model?.provider, log: rt.log,
             recordUsage: (m: unknown) => appendUsage(gs.usage.file, usageLine({ ...gs.usage.line, role: CLASSIFIER_ROLE, launchId: null, kind: "foreman" }, m as never)),
@@ -4661,7 +4687,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         );
         if (judged.clear) return allowed(danger.name, judged.cached ? "cache" : "classifier", `judge:${danger.name}${judged.sentence ? `:sentence:${judged.sentence}` : ""}`);
         if (judged.cause === "owner") return decideByDialog(gs, ctx, rt, resolved, { ...base, cause: `${cause} (judge: ${judged.class})`, classifierReason: judged.reason, dangerName: danger.name });
-        // a refusal: nobody is asked. The judge logged its own `deny` row; only a refuse or unsure answer counts towards a child's repeat stop (a timeout, an invalid answer and a missing model never do)
+        if (judged.cause === "invalid_verdict" && judged.ask) return decideByDialog(gs, ctx, rt, resolved, { ...base, cause: `${cause} (${UNREADABLE_JUDGE_TEXT})`, classifierReason: `${UNREADABLE_JUDGE_TEXT}: ${judged.reason}`, dangerName: danger.name, unreadable: true });
+        // a refusal: nobody is asked. The judge logged its own `deny` row; only a refuse or unsure answer counts towards a child's repeat stop (a timeout and a missing model never do)
         const count = judged.cause === "model" ? "judge-refused" : null;
         // a child's write the gate cannot read (and no other judge-first label on the line): the refusal names the way out
         if (gs.isChild && labels.includes("danger-write-outside") && labels.every((n) => n === "danger-write-outside" || n === "danger-unknown-write-target")) {
@@ -4771,6 +4798,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     classifierReason?: string;
     /** The `danger-*` name, when the dialog opened for a judge-first call. */
     dangerName?: string;
+    /** True: the dialog opened because the judge's answer was unreadable twice; a refusal without a real answer (no UI, no route to the parent) never counts towards the repeat stop. */
+    unreadable?: true;
     segments?: import("./shellast.ts").ShellSegment[];
     roots?: GateRoots;
     allowed: (rule: string, layer: GateLayer, label: string, folder?: boolean, reason?: string) => undefined;
@@ -4789,6 +4818,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   function childAskRoute(gs: Session): string | undefined {
     return launchBinding?.askDir && get(gs.config.config, "gate.childAsk") === "parent" ? launchBinding.askDir : undefined;
   }
+  const UNREADABLE_JUDGE_TEXT = "the judge's answer could not be read (twice)";
   /** The refusal text of a judge answer that is no clear and no owner: why, the judge's reason and the way out. */
   function judgeRefusalText(cause: string, judgeReason: string): string {
     const why = cause === "model" ? "the permission judge refused it" : cause === "timeout" ? "the permission judge did not answer in time" : cause === "invalid_verdict" ? "the permission judge's answer could not be read" : cause === "no_model" ? "no permission judge model is configured" : "the permission judge failed";
@@ -4823,7 +4853,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     // a refusal of a child's ask that counts towards the repeat stop: no parent to ask, or the parent's deny (a gone or aborted parent never counts)
     const denyCounted = (answer: string, reason: string, repeat: string): { block: true; reason: string } | undefined => {
       const d = done(answer, false, reason);
-      return (d ? refusalRepeat(gs, ctx, reason, repeat, tool, input) : undefined) ?? d;
+      return (d && !(a.unreadable && answer === "no-parent") ? refusalRepeat(gs, ctx, reason, repeat, tool, input) : undefined) ?? d;
     };
     if (kind === "child") {
       const askDir = childAskRoute(gs);
@@ -4866,7 +4896,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         free();
       }
     }
-    if (kind !== "owner") return done("no-ui", false, NO_PANE_TEXT); // no UI: an immediate deny
+    if (kind !== "owner") return done("no-ui", false, a.unreadable ? `${NO_PANE_TEXT} The call was: ${cause}.` : NO_PANE_TEXT); // no UI: an immediate deny
     const ans: OwnerAnswer = await withBlockedOn(herdrEvents, BLOCK_APPROVAL, `pi-foreman: ${tool} asks`, () => askOwner({ tool, payload, cwd: ctx.cwd, cause, ...(a.classifierReason ? { classifierReason: a.classifierReason } : {}) }, ownerDeps(gs, ctx, rt, ctx.signal)), { tool, summary: typeof payload === "string" ? payload : "" }, (r) => r.how === "aborted");
     if (ans.allow === true) return done("allow-once", true);
     if (ans.how === "stop") gateStopped.add(gs.id);
@@ -5820,6 +5850,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         const clamp = applyLaunchTimeouts(input, get(s.config.config, "roles"), get(s.config.config, "ceremony.childTimeoutSeconds"), get(s.config.config, "ceremony.launchTimeoutCapMinutes"));
         if (clamp) s.trace?.emit({ event: "launch_timeout", ...clamp, reason: "cap" });
         applyActiveLimit(input, get(s.config.config, "ceremony.launchTimeoutCapMinutes"));
+        const limitLine = activeLimitLaunchNotice(input, get(s.config.config, "ceremony.launchTimeoutCapMinutes"));
+        if (limitLine) notices.push(limitLine);
       }
       const pc = payloadCtx(s, ctx);
       // safety.preBash.hooks (prebash.ts): user-configured hooks before a bash call; a hook error is traced and ignored unless safety.preBash.strict
@@ -8446,8 +8478,21 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       const p = parseTestRun(params);
       if (!p.ok) return { content: [{ type: "text" as const, text: p.error }], details: { exit: 2 }, isError: true };
       const s = await ensureSession(ctx);
-      const r = await execTestRun(p.call, { script: wrapperScript(PKG_ROOT), cwd: ctx.cwd, ...(signal ? { signal } : {}), ...(s.isChild ? { child: true } : {}) });
+      // the base branch (safety.ops.baseBranch) reaches the wrapper's changed-path record as an internal handoff, never as a setting of its own; the wrapper removes it from the started command's env
+      const base = get(s.config.config, "safety.ops.baseBranch");
+      const r = await execTestRun(p.call, { script: wrapperScript(PKG_ROOT), cwd: ctx.cwd, ...baseBranchExec(base), ...(signal ? { signal } : {}), ...(s.isChild ? { child: true } : {}) });
       return { content: [{ type: "text" as const, text: r.text }], details: { exit: r.exit, ...(r.id ? { id: r.id } : {}) } };
+    },
+  } as never);
+  // foreman_test_miss (testmiss.ts, deferred): the cause of a miss record the PR watch wrote; it appends one row to the harness's own record file
+  pi.registerTool({
+    name: TEST_MISS_TOOL,
+    label: "Test miss cause",
+    description: TEST_MISS_DESCRIPTION,
+    parameters: TEST_MISS_PARAMS as never,
+    async execute(_id: string, params: Record<string, unknown>) {
+      const r = recordCause(params);
+      return { content: [{ type: "text" as const, text: r.text }], details: { recorded: r.ok }, ...(r.ok ? {} : { isError: true }) };
     },
   } as never);
   pi.registerTool({

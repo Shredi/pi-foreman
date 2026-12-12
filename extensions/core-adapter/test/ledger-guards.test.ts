@@ -123,8 +123,9 @@ describe("the task-count bump holds <sidecar>.lock", () => {
       );
       const results = await Promise.all(runs);
       for (const r of results) assert.equal(r.code, 0, r.err);
-      assert.equal(results.filter((r) => r.out.includes("permissionDecision")).length, 1, JSON.stringify(results.map((r) => r.out.length)));
-      assert.deepEqual(JSON.parse(fs.readFileSync(sidecar(s.dir), "utf8")), { count: N, denied: true });
+      const lockErrs = results.flatMap((r) => r.out.split("\n").filter((l) => l.startsWith("LOCKERR")));
+      assert.deepEqual(JSON.parse(fs.readFileSync(sidecar(s.dir), "utf8")), { count: N, denied: true }, `lock errors: ${JSON.stringify(lockErrs)}`);
+      assert.equal(results.filter((r) => r.out.includes("permissionDecision")).length, 1, `lock errors: ${JSON.stringify(lockErrs)} ${JSON.stringify(results.map((r) => r.out.length))}`);
       assert.deepEqual(fs.readdirSync(s.dir).sort(), ["fable-orch-tasks-race.json"], "the transient lock is gone");
     } finally {
       s.done();

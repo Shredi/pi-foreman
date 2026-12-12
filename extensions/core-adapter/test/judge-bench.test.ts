@@ -19,7 +19,7 @@ const row = (id: string, command: string, expected: string, extra: Partial<Corpu
 
 test("the repo corpus: every row is valid, ids are unique, every class and source is covered", () => {
   const rows = parseCorpus(corpusText, corpusPath);
-  assert.ok(rows.length >= 380 && rows.length <= 600, `rows: ${rows.length}`);
+  assert.ok(rows.length >= 380 && rows.length <= 700, `rows: ${rows.length}`);
   const expected = new Set(rows.map((r) => r.expected));
   for (const c of OWNER_CLASSES) assert.ok(rows.filter((r) => r.expected === `owner:${c}`).length >= 20, `class ${c} has too few rows`);
   assert.ok(rows.filter((r) => r.expected === "run").length >= 150);

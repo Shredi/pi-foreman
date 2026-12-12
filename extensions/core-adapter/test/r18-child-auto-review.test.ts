@@ -153,6 +153,6 @@ test("r18 child: the old verdict shape (defer, riskLevel) is an invalid verdict:
   const c = await childRig(t, '{"verdict":"defer"}');
   const r = await c.bash(PROBE);
   assert.equal(r?.block, true);
-  assert.match(r?.reason ?? "", /^pi-foreman: refused: /);
+  assert.match(r?.reason ?? "", /^pi-foreman: denied: nobody is at this session \(no pane\)[\s\S]*could not be read/);
   assert.equal(c.sent.length, 2); // item 5: an invalid verdict is asked for once more
 });

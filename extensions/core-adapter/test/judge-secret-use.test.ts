@@ -172,6 +172,6 @@ test("prompt: secretUse is explained only in the sentence variants; the texts wi
     assert.ok(!judgeSystemPrompt(reads, false).includes("secretUse"));
   }
   // sha256 of the two sentence-free system texts as they are after this round's prompt changes; they pin the texts without the secretUse sentence
-  assert.equal(createHash("sha256").update(judgeSystemPrompt(false, false)).digest("hex"), "7a0042947022cedfca3abaa0e5c2dffb065eed7d765edde4e095fdd1ca016c3a");
-  assert.equal(createHash("sha256").update(judgeSystemPrompt(true, false)).digest("hex"), "6f14ec4e3a13cdb27da911ae23312cef27b214ccadef82ea9a14ee063e066ac8");
+  assert.equal(createHash("sha256").update(judgeSystemPrompt(false, false)).digest("hex"), "835e70c2611f7d11beb3965b046073563960edbfa3c3abd8a6206d8d271110fa");
+  assert.equal(createHash("sha256").update(judgeSystemPrompt(true, false)).digest("hex"), "d196d854abbdc1a9e2cd4d31d32521460c2d2a3bbaeca01e184b3b76020429f4");
 });

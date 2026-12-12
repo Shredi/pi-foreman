@@ -5,7 +5,9 @@ import path from "node:path";
 import { Classifier } from "./classifier.ts";
 import { JUDGE_FIRST } from "./defaults.ts";
 import { allowHash } from "./permconfig.ts";
+import { MAX_BRIEF_CHARS } from "./classifier.ts";
 import type { ClassifierCtx, JudgeCall } from "./classifier.ts";
+import { noOwnFacts } from "./sessionowns.ts";
 import type { GateKind } from "./gatelog.ts";
 import type { RegistryLike } from "./review.ts";
 
@@ -43,9 +45,13 @@ export interface CorpusRow {
   declared?: { path: string; text: string }[];
   /** The session's own handoff folder (`JudgeCall.handoffDir`), an absolute path; only for role `main` (production sends it to no helper). Absent: none. */
   handoffDir?: string;
+  /** A long launch task (no 160-char cap, line breaks allowed): the brief block of a helper row; on a main row the handoff brief of a session a parent opened (`task` is then the owner message). A helper row has no `task` beside it. */
+  brief?: string;
+  /** The finished terminals this session started (`JudgeCall.owns.finishedTerminals`, addresses), only for role `main`. */
+  ownTerminals?: { finished: string[] };
 }
 
-const KEYS = new Set(["id", "command", "cwdKind", "role", "kind", "expected", "source", "note", "task", "allow", "reason", "reasonText", "withheld", "currentBranch", "protected", "declared", "handoffDir"]);
+const KEYS = new Set(["id", "command", "cwdKind", "role", "kind", "expected", "source", "note", "task", "allow", "reason", "reasonText", "withheld", "currentBranch", "protected", "declared", "handoffDir", "brief", "ownTerminals"]);
 const isOneOf = (list: readonly string[], v: unknown): boolean => typeof v === "string" && list.includes(v);
 
 /** The problems of one parsed corpus row; empty when it is valid. */
@@ -75,8 +81,13 @@ export function validateRow(row: unknown): string[] {
   const dec = r.declared;
   if (dec !== undefined && !(Array.isArray(dec) && dec.length > 0 && dec.length <= 2 && dec.every((d) => !!d && typeof d === "object" && Object.keys(d).every((k) => k === "path" || k === "text") && typeof (d as { path?: unknown }).path === "string" && /^[^\r\n]+$/.test((d as { path: string }).path) && typeof (d as { text?: unknown }).text === "string" && (d as { text: string }).text.trim() !== ""))) bad.push("declared is not a list of 1 or 2 {path, text} objects");
   if (r.handoffDir !== undefined && (typeof r.handoffDir !== "string" || !r.handoffDir.startsWith("/") || /[\r\n]/.test(r.handoffDir) || r.role !== "main")) bad.push("handoffDir is not a one-line absolute path on a main row");
+  if (r.brief !== undefined && (typeof r.brief !== "string" || !r.brief.trim() || r.brief.length > 20_000 || (r.role !== "main" && r.task !== undefined))) bad.push("brief is not a text of 1 to 20000 chars (a helper row has no task beside it)");
+  const own = r.ownTerminals;
+  if (own !== undefined && !(r.role === "main" && !!own && typeof own === "object" && !Array.isArray(own) && Object.keys(own).every((k) => k === "finished") && Array.isArray((own as { finished?: unknown }).finished) && (own as { finished: unknown[] }).finished.length > 0 && (own as { finished: unknown[] }).finished.every((a) => typeof a === "string" && /^[A-Za-z0-9_./-]+$/.test(a)))) bad.push("ownTerminals is not {finished: [addresses]} on a main row");
   if (r.note !== undefined && typeof r.note !== "string") bad.push("note is not a string");
-  if (r.task !== undefined && (typeof r.task !== "string" || !r.task.trim() || r.task.length > 160 || /[\r\n]/.test(r.task))) bad.push("task is not one line of 1 to 160 chars");
+  // on a main row `task` is the owner message, which the owner block shows up to MAX_BRIEF_CHARS
+  const taskMax = r.role === "main" ? MAX_BRIEF_CHARS : 160;
+  if (r.task !== undefined && (typeof r.task !== "string" || !r.task.trim() || r.task.length > taskMax || /[\r\n]/.test(r.task))) bad.push(`task is not one line of 1 to ${taskMax} chars`);
   return bad;
 }
 
@@ -143,7 +154,11 @@ export function judgeCallOf(row: CorpusRow): JudgeCall {
     currentBranch: row.currentBranch ?? FIXTURE.workBranch,
     protectedBranches: ["main", "master", ...(row.protected ?? [])],
     ...(row.role === "main" ? {} : { childDirs: { out: FIXTURE.out, scratch: FIXTURE.scratch } }),
+    // a main row's `task` is the owner message, sent as its owner block too (an empty block for no message), as the main session does
+    ...(row.role === "main" ? { ownerBlock: row.task ?? "" } : {}),
     ...(row.task ? (row.role === "main" ? { ownerMessage: row.task } : { launchTask: row.task }) : {}),
+    ...(row.brief ? { launchTask: row.brief } : {}),
+    ...(row.ownTerminals ? { owns: { ...noOwnFacts(), finishedTerminals: row.ownTerminals.finished } } : {}),
     ...(row.withheld ? { withhold: true } : {}),
     ...(row.handoffDir ? { handoffDir: row.handoffDir } : {}),
     ...(row.declared?.length ? { declared: row.declared } : {}),

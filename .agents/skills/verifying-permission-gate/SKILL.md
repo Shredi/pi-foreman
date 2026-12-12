@@ -22,7 +22,7 @@ A seeded generator test on the real entry point `gateEvaluate`: the question is 
 - Files and functions: `extensions/core-adapter/shellast.ts`, `extensions/core-adapter/effects.ts`, `extensions/core-adapter/floors.ts`, `extensions/core-adapter/classifier.ts`, `extensions/core-adapter/gate.ts` (`gateEvaluate`), `extensions/core-adapter/defaults.ts`, `extensions/core-adapter/index.ts` (the `tool_call` handler)
 - Check files: `extensions/core-adapter/test/gate-generator.test.ts` (the properties) and `extensions/core-adapter/test/_gate-gen.ts` (payloads, constructs, generator, checker, `KNOWN_GAPS`, `TWIN_PINS`, `LEFT_OUT`); sweep script `scripts/gate_sweep.mjs`
 - Bounds and assumptions: 7 dangerous and 3 harmless payloads, 56 constructs (53 wrappers); every construct alone (748 gate calls), every ordered pair a `KNOWN_GAPS` entry names, and per seed 120 chains of depth 2 and 60 of depth 3; roles builder and reviewer; default seed 1; the fast oracle is cross-checked against the real `tool_call` handler on about 20 lines (judge stubbed). Whole file about 12 s.
-- Last confirmed at: `0de9c9e62cfb7307ec1b0672e79fc06eea35092e`
+- Last confirmed at: `cd4c0b6eb690c36d2ba75625181dd62436186d3d`
 
 ## Marks
 
@@ -38,7 +38,7 @@ Tool and why: a TLA+ model (`model/PermissionFlow.tla`, checked by TLC) because 
 
 Covered: `childask.ts` (`writeChildAsk`, `ChildAskWatch`, `awaitChildRuling`), `childaskpark.ts`, `gatedialog.ts` (`DEFAULT_ASK_TIMEOUT_MS`), `presencewait.ts` (the child's texts), the child branch of `decideByDialog` and `childAskRoute` in `index.ts`, the protected-target route check. Properties: P1 `RunsAuthorised`, P2 `AnswerOnlyForItsCall`, P3 `WaitingHasOpenAsk` and `AskEnds`.
 
-Bound (`.cfg`): 2 calls (call 2 is on a protected target and gets one attempt, call 1 two), 1 judge read round, 2 asks, 1 tick to the deadline; 418220 distinct states, about 15 s on a 10-core Mac with Java 25. The judge words unsure and invalid_verdict are the same branch as refuse and are not separate. Left out: a resume while an ask is still open, several children, the repeat stop, the judge's own quality.
+Bound (`.cfg`): 2 calls (call 2 is on a protected target and gets one attempt, call 1 two), 1 judge read round, 2 asks, 1 tick to the deadline; 418220 distinct states, about 15 s on a 10-core Mac with Java 25. The judge word unsure is the same branch as refuse and is not separate. The judge's unreadable answer (invalid_verdict, after the one retry) is the same branch as an owner answer: it asks (the model's `Verdicts` set carries it as `invalid_verdict`). Left out: a resume while an ask is still open, several children, the repeat stop, the judge's own quality.
 
 Run (jar and Java as in the `verifying-review-gates` skill, "The model (TLC)"; CI runs it as a second step of the Linux job `review-gates-model`):
 
