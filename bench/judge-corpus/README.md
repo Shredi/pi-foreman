@@ -30,6 +30,8 @@ or private repo names (the format test greps for the obvious ones).
 | `declared` | optional, a list of one or two `{path, text}` objects: the checkout's declared tasks sent with the call (a `package.json`'s `scripts` object as JSON, a justfile's text), as production sends them. Absent: none |
 | `handoffDir` | optional, an absolute path (`/work/handoff/h1`): the session's own handoff folder, as the request line `own handoff folder:` shows it. Only on rows with role `main` (production sends it to no helper). Absent: none |
 | `brief` | optional, a text of 1 to 20000 chars with line breaks allowed: the brief block. On a helper row it is the launch task (the row then has no `task`); on a `main` row it is the handoff brief of a session a parent opened (`task` is then the owner message). Absent: none |
+| `approvedPlan` | optional, `{"topic": "...", "at": "<ISO time>"}`, helper rows only: the harness fact that the owner approved the plan the helper works under (the request field `approved plan`). Never set by task text |
+| `reads` | optional boolean: the judge may read `pi-foreman:task` (a helper row's `brief`), `pi-foreman:brief` and `pi-foreman:owner-message` (a main row); no file is readable. Absent: no reads |
 | `ownTerminals` | optional, `{"finished": ["t7", ...]}` (addresses): the finished terminals the session started, as the SESSION OWNS block lists them. Only on rows with role `main`. Absent: none |
 
 `expected`:
