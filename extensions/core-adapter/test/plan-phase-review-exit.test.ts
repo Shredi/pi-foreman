@@ -210,7 +210,7 @@ test("a plan write nested in a codemode call of the launch's batch: the PASS end
   assert.equal(planPhase(await a.launch("builder")), false);
 });
 
-test("a plan edit in a later batch than the launch keeps the phase and traces kept no_reviewed_text", async (t) => {
+test("a plan edit in a later batch than the launch keeps the phase and traces kept changed_since_review", async (t) => {
   const w = world(t, { handoff: true, parent: true, ceremony: { default: "standard" } });
   process.env.PI_FOREMAN_PLAN_PHASE = "1";
   const a = await w.adapter("startup");
@@ -224,7 +224,7 @@ test("a plan edit in a later batch than the launch keeps the phase and traces ke
   a.endRun(run.id, "Overall verdict: PASS");
   await tick();
   assert.ok(planPhase(await a.launch("builder")));
-  assert.deepEqual(await kept(w), ["no_reviewed_text"]);
+  assert.deepEqual(await kept(w), ["changed_since_review"]);
 });
 
 test("an untriaged tier traces kept untriaged; heavy traces kept heavy", async (t) => {
