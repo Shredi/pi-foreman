@@ -280,8 +280,8 @@ function ntSplit(p: string): [string, string] {
  * What `ntpath.realpath` (non-strict) returns for an absolute path no file system answers for, so every `_getfinalpathname` of it and of each of its parents fails with an allowed
  * error (winerror 161 for the `\\\x` forms, 2 for a missing file, 123 for a bare `\\`) and no link can be read: `_getfinalpathname_nonstrict` splits off the last part and retries,
  * then puts the parts it split off back together until the head is a root or has no tail. The parts are joined with a plain `head + "\\" + tail` as CPython 3.14 and the 3.13
- * releases that took gh-102475 (the CI's 3.13.17) do; the 3.13.5 of the probe host still used `ntpath.join`, which dropped a head such as `?` and the separator when the part
- * after it carried a drive (`\\\?\C:\x` became `\\\?\C:x`): the CI key `x-590303f7` is the hash of the form with the separator.
+ * releases from 3.13.16 on (the gh-102475 backport) do; CPython 3.13.5 (a real Windows host, the probe host) still used `ntpath.join`, which dropped a head such as `?` and the
+ * separator when the part after it carried a drive (`\\\?\C:\x` became `\\\?\C:x`). The CI key `x-590303f7` (from `py -3`, CPython 3.15.2) is the hash of the form with the separator.
  */
 export function ntRealpathUnresolved(path: string): string {
   const join = (head: string, tail: string): string => (head.endsWith("\\") || tail === "" ? head + tail : `${head}\\${tail}`);

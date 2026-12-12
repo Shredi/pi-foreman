@@ -1,5 +1,5 @@
-// The win32-host model of `os.path.realpath(os.path.abspath(p))` (CPython 3.13.5, real Windows host, cwd C:) for paths the file root cannot place: every row of the parent's probe tables
-// (.workflow/scratch/ntpath-probe2-mgmt01.md and ntpath-probe3-mgmt01.jsonl), the guards (a kept-out path is outside the workspace; the file root is not asked) and the derive_key keys.
+// The win32-host model of `os.path.realpath(os.path.abspath(p))` (a real Windows host, CPython 3.13.5, cwd C:) for paths the file root cannot place: every row of the probe table
+// in test/ntpath-probe3-rows.jsonl, the guards (a kept-out path is outside the workspace; the file root is not asked) and the derive_key keys.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import * as path from "node:path";

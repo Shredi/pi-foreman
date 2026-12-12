@@ -1,5 +1,5 @@
-// The win32-host model of ntpath against a real Windows host (Windows Server, CPython 3.13.5, cwd on C:): every row of the parent's probe table
-// (.workflow/scratch/ntpath-probe-mgmt01.md): abspath (GetFullPathNameW), normpath and splitroot. `␠` stands for a trailing space; `|` stands for one backslash.
+// The win32-host model of ntpath against a real Windows host (CPython 3.13.5, cwd on C:): every row of the probe table in this file:
+// abspath (GetFullPathNameW), normpath and splitroot. `␠` stands for a trailing space; `|` stands for one backslash.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ntAbspath, ntpath } from "../pynorm.ts";
