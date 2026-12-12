@@ -85,6 +85,7 @@ keeps your other keys, backs up the old file; see [install](install.md)), or cop
 - `openai.json` (astra > sol > terra > luna: `gpt-6-astra`, `gpt-6.1-sol`, `gpt-6.1-terra`, `gpt-6-luna`; Sol only as the reviewer's strong rung) and `google.json`
   (`gemini-*-pro*` > `gemini-*-flash*`; `at-or-below`, because the strong rung is the foreman's own pro model). Ids
   are from Pi's model registry; tiers follow capability class so cross-provider comparisons hold.
+- Astra models (`gpt-6-astra`, `gpt-6.2-astra`, `gpt-6.3-astra`) reject thinking `off` (on the `openai` provider also `minimal`); Pi raises an unsupported level upward, to `low`, without a message. A judge or reviewer set to `:off` on such a model therefore runs on `low`. The harness passes the suffix as written; the presets are unchanged.
 
 To keep Opus for children (for example `strong` under a Fable foreman), name it in that
 role and either set `ladder.childPolicy: "any"` (every model available) or rank the foreman above it.
