@@ -1,6 +1,6 @@
 ---
 name: repo-audit
-description: Audits a repository read-only and writes one ranked list of proposals, each with evidence, for where a design change or an automated check should replace a recurring review finding, a workaround or a written rule, and where an agent can run and drive the product itself. Use when asked to 'audit the repo', 'which review findings keep coming back', 'what should become a lint rule', 'where can a check replace this rule' or 'can an agent verify its own changes here'. Not for security audits (use security-review), not for reviewing one diff, and not for building the checks it proposes.
+description: Audits a repository read-only and writes one ranked list of proposals, each with evidence, for where a design change or an automated check should replace a recurring review finding, a workaround or a written rule, and where an agent can run and drive the product itself. Use when asked to 'audit the repo', 'which review findings keep coming back', 'what should become a lint rule', 'where can a check replace this rule' or 'can an agent verify its own changes here'; also for the test-group part, when asked to 'prepare test groups', 'draft a test group map' or 'tune the test groups'. Not for security audits (use security-review), not for reviewing one diff, and not for building the checks it proposes.
 metadata:
   visibility: search
 ---
@@ -84,3 +84,16 @@ Close the list with a short section that names the sources read, the windows sam
 - [ ] Sampled windows, missing sources and environment gaps are listed at the end.
 - [ ] Inferences are marked as inferences.
 - [ ] The output file was written only if the caller named one.
+
+## Part: test groups
+
+This part helps a repository split its test suites into groups, so a later change can run only the groups it touches. It proposes a group file and changes nothing in the repository. Read `references/test-groups.md` before the run: it holds the map format, the eight checks, the build-tool rules and the record rules.
+
+Two modes:
+
+- **Prepare** ('prepare test groups', 'draft a test group map'): run the eight checks on the tree and return a draft map, a split list and the hidden inputs that are still open. Use it for a repository with no map, or before the first tuning.
+- **Tune** ('tune the test groups'): read the record of past runs and CI failures and propose the smallest map change that the evidence supports. Without a record, read the host's CI history instead (`references/test-groups.md`, "Tune without a record").
+
+The Rules of the run above still apply: read-only, evidence for every proposal, output only to the notes file the caller names.
+
+Before the run, look in the notes folder the caller names for the newest earlier test-group report. If it is less than 14 days old, reply with one line that gives its date and stop. The reference, "Cadence and the report", has the rule.

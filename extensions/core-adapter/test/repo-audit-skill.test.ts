@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { loadSkills } from "@earendil-works/pi-coding-agent";
 import { mkTestTmp, rmTestTmp } from "./_tmpbase.ts";
 import { isHiddenSkill, parseFrontmatter, readVisibility } from "../skillvisibility.ts";
+import { parseMap } from "../../../scripts/foreman_test_groups.mjs";
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const ENV_KEYS = ["HOME", "USERPROFILE", "PI_CODING_AGENT_DIR"] as const;
@@ -42,6 +43,48 @@ test("the skills/ dir loads repo-audit through Pi's loadSkills with zero diagnos
   assert.ok(skill.description.includes("'which review findings keep coming back'"));
   assert.ok(skill.description.includes("Not for security audits"));
   assert.ok(body.split("\n").length <= 200, "the body stays under about 200 lines");
+});
+
+test("the repo-audit description names the test-group trigger phrases and keeps the existing ones", () => {
+  const result = loadSkills({ cwd: tmp, agentDir: process.env.PI_CODING_AGENT_DIR as string, skillPaths: [path.join(REPO, "skills")], includeDefaults: false });
+  const skill = result.skills.find((s) => s.name === "repo-audit");
+  assert.ok(skill);
+  assert.ok(skill.description.length <= 1024);
+  for (const phrase of ["'prepare test groups'", "'draft a test group map'", "'tune the test groups'", "'audit the repo'", "'which review findings keep coming back'", "Not for security audits"]) {
+    assert.ok(skill.description.includes(phrase), `description lacks ${phrase}`);
+  }
+});
+
+test("SKILL.md has a Part: test groups section that names both modes, keeps the run rules and links the reference", () => {
+  const body = fs.readFileSync(path.join(REPO, "skills", "repo-audit", "SKILL.md"), "utf8");
+  const at = body.indexOf("## Part: test groups");
+  assert.ok(at >= 0, "missing the ## Part: test groups heading");
+  const section = body.slice(at);
+  assert.ok(section.includes("prepare") && section.includes("tune"), "the section names the prepare and tune modes");
+  assert.ok(section.includes("Rules of the run"), "the section says the run rules still apply");
+  assert.ok(section.includes("references/test-groups.md"), "the section links the reference");
+});
+
+test("references/test-groups.md names the eight checks, the 14-day skip and the record rules", () => {
+  const file = path.join(REPO, "skills", "repo-audit", "references", "test-groups.md");
+  assert.ok(fs.existsSync(file), "the reference file exists");
+  const text = fs.readFileSync(file, "utf8");
+  for (let i = 1; i <= 8; i++) assert.ok(new RegExp(`^\\| ${i} \\|`, "m").test(text), `check row ${i} is missing`);
+  assert.ok(!/^\| 9 \|/m.test(text), "the check table has exactly eight rows");
+  for (const label of ["each group runs alone", "run time per group", "single-file command", "hidden inputs", "shared rigs", "select-all paths", "ci jobs", "unstable tests"]) {
+    assert.ok(text.toLowerCase().includes(label), `check label missing: ${label}`);
+  }
+  assert.ok(text.includes("14 days"), "the 14-day skip is stated");
+  assert.ok(text.includes("DECISION:"), "narrowing is marked DECISION:");
+  assert.ok(text.includes("state folder"), "the record location is named");
+});
+
+test("the JSON map example in references/test-groups.md parses with the harness's parseMap", () => {
+  const text = fs.readFileSync(path.join(REPO, "skills", "repo-audit", "references", "test-groups.md"), "utf8");
+  const m = /```json\n([\s\S]*?)\n```/.exec(text);
+  assert.ok(m, "the reference holds a json example");
+  const parsed = parseMap(m[1]);
+  assert.equal((parsed as { error?: string }).error, undefined, JSON.stringify(parsed));
 });
 
 test("repo-audit names its directory and its frontmatter marks it searchable", () => {
