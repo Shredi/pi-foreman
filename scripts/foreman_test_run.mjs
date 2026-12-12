@@ -1250,7 +1250,7 @@ const CHANGES_ARCHIVES = 2;
  * group, mapError, changedError); `row` (null outside a checkout) is the changes.jsonl row without id and ended. The changed paths come from git only, at the checkout top, within one shared
  * 10 s budget; the base branch is the handoff FOREMAN_TEST_BASE_BRANCH of test_run (safety.ops.baseBranch), else the remote default branch. Never throws; never changes the run.
  */
-async function groupFacts(checkout, env, command) {
+async function groupFacts(checkout, env, command, procs = new Set(), aborted = () => false) {
   if (!checkout) return { fields: { changedError: "not a git checkout" }, row: null };
   const fields = {};
   try {
@@ -1271,9 +1271,47 @@ async function groupFacts(checkout, env, command) {
         failure ||= "timed out";
         return null;
       }
-      const r = spawnSync("git", ["--no-optional-locks", "-c", "core.quotepath=off", ...args], { cwd: checkout.top, encoding: "utf8", timeout: left, maxBuffer: GIT_MAX_BUFFER, windowsHide: true, env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" } });
-      if (r.error) failure ||= r.error.code === "ETIMEDOUT" ? "timed out" : String(r.error.code ?? r.error.message).slice(0, 60);
-      return !r.error && r.status === 0 ? r.stdout : null;
+      if (aborted()) return null;
+      return await new Promise((resolve) => {
+        let out = "";
+        let over = false;
+        let child;
+        const timer = setTimeout(() => {
+          failure ||= "timed out";
+          child?.kill();
+          child?.stdout.destroy();
+          resolve(null);
+        }, left);
+        try {
+          child = spawn("git", ["--no-optional-locks", "-c", "core.quotepath=off", ...args], { cwd: checkout.top, stdio: ["ignore", "pipe", "ignore"], windowsHide: true, env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" } });
+        } catch (e) {
+          clearTimeout(timer);
+          failure ||= String(e?.code ?? e?.message).slice(0, 60);
+          resolve(null);
+          return;
+        }
+        procs.add(child);
+        child.stdout.setEncoding("utf8");
+        child.stdout.on("data", (d) => {
+          out += d;
+          if (out.length > GIT_MAX_BUFFER && !over) {
+            over = true;
+            failure ||= "ENOBUFS";
+            child.kill();
+          }
+        });
+        child.on("error", (e) => {
+          failure ||= String(e.code ?? e.message).slice(0, 60);
+          clearTimeout(timer);
+          procs.delete(child);
+          resolve(null);
+        });
+        child.on("close", (code) => {
+          clearTimeout(timer);
+          procs.delete(child);
+          resolve(!over && code === 0 ? out : null);
+        });
+      });
     };
     const r = await changedFromBase(git, env.FOREMAN_TEST_BASE_BRANCH || null);
     if ("error" in r) {
@@ -1760,7 +1798,8 @@ async function main(rawArgv, env = process.env) {
     }
   }
   const limitMs = limitS === undefined ? undefined : limitS * 1000;
-  const elapsedS = () => ((Date.now() - started) / 1000).toFixed(1);
+  let skewMs = 0; // time spent awaiting the facts after the lock was taken: not part of the time limit
+  const elapsedS = () => ((Date.now() - started - skewMs) / 1000).toFixed(1);
   let cmd;
   let args;
   const targeted = argv[0] === "--targeted";
@@ -1808,8 +1847,25 @@ async function main(rawArgv, env = process.env) {
       return reportReuse(historyDirOf(env), src, { id: `${started.toString(36)}-${process.pid}`, mode: "suite", kind, detached: false, command: shown, commandHash, cwd: process.cwd(), ...identity, ignored, treeStart, tree: treeStart, enqueued: new Date(started).toISOString(), acquired: null }, env);
     }
   }
-  // a full-suite run records what git says it changes (and, with a map, what a smaller run would pick); a reused run made no such call
-  const facts = !targeted && !light ? await groupFacts(checkout, env, argv[0] === "--exec" ? [cmd, ...args].join(" ") : ["node", ...args].join(" ")) : undefined;
+  // A full-suite run records what git says it changes (and, with a map, what a smaller run would pick); a reused run made no such call.
+  // The git calls start here and overlap the queue wait; they are awaited once the lock is taken, so they never delay the enqueue or count against the time limit.
+  const factProcs = new Set();
+  let factsAborted = false;
+  const abortFacts = () => {
+    factsAborted = true;
+    for (const c of factProcs) {
+      try {
+        c.kill();
+        c.stdout?.destroy(); // a descendant of the killed process may hold the pipe open and keep this process alive
+      } catch {}
+    }
+  };
+  const factsPromise =
+    !targeted && !light
+      ? groupFacts(checkout, env, argv[0] === "--exec" ? [cmd, ...args].join(" ") : ["node", ...args].join(" "), factProcs, () => factsAborted).catch((e) => ({ fields: { changedError: String(e?.message ?? e).slice(0, 200) }, row: null }))
+      : undefined;
+  if (factsPromise) process.once("exit", abortFacts);
+  let facts;
   const id = detachedRun && RUN_ID.test(env.FOREMAN_TEST_RUN_ID ?? "") ? env.FOREMAN_TEST_RUN_ID : `${started.toString(36)}-${process.pid}`;
   // the started command must not see this run's detach settings (a nested wrapper run gets its own id)
   let runEnv = { ...env };
@@ -1990,6 +2046,7 @@ async function main(rawArgv, env = process.env) {
         command: record.command,
       });
     } catch (e) {
+      abortFacts();
       if (e instanceof LockStopped) {
         if (!stopRequested() && orphaned()) {
           process.stderr.write(orphanLine);
@@ -2014,7 +2071,12 @@ async function main(rawArgv, env = process.env) {
     }
   }
   for (const [s, h] of waitSignals) process.off(s, h);
-  acquiredAt ??= Date.now();
+  if (factsPromise) {
+    const t0 = Date.now();
+    facts = await factsPromise;
+    skewMs = Date.now() - t0;
+  }
+  acquiredAt ??= Date.now() - skewMs;
   clearInterval(markerTouch);
   writeMarker();
   record.state = "running";
@@ -2082,7 +2144,7 @@ async function main(rawArgv, env = process.env) {
       resolve(reason === "signal" || reason === "orphan" ? signalExit : reason === "stop" ? 130 : reason ? 124 : code);
     };
     if (limitMs !== undefined) {
-      timer = setTimeout(() => stopRun("limit", limitLine()), Math.max(0, limitMs - (Date.now() - started)));
+      timer = setTimeout(() => stopRun("limit", limitLine()), Math.max(0, limitMs - (Date.now() - started - skewMs)));
     }
     if (!lockDisabled(env)) {
       capTimer = setTimeout(() => stopRun("cap", `foreman_test_run: run ${id} passed the ${light ? "light run cap" : "run cap"} of ${maxMinutes} min; stopped the run${light ? "; run it without --light" : ""}\n`), maxMinutes * 60_000);

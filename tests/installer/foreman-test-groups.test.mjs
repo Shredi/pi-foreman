@@ -245,6 +245,7 @@ function repoWith(init) {
   init?.(d, git);
   return { d, git };
 }
+const NL_NAME = process.platform !== "win32";
 const gitAt = (cwd) => async (args) => {
   const r = spawnSync("git", ["--no-optional-locks", ...args], { cwd, encoding: "utf8", maxBuffer: G.GIT_MAX_BUFFER });
   return r.status === 0 ? r.stdout : null;
@@ -262,12 +263,12 @@ test("changedFromBase: committed, working-tree and untracked changes, a rename, 
     git("commit", "-q", "-m", "work");
     fs.writeFileSync(path.join(d, "moved.txt"), "changed\n");
     fs.writeFileSync(path.join(d, "ignored.txt"), "i\n");
-    fs.writeFileSync(path.join(d, "new\nline.txt"), "n\n");
+    if (NL_NAME) fs.writeFileSync(path.join(d, "new\nline.txt"), "n\n"); // Windows cannot have a newline in a file name
   });
   git("config", "diff.relative", "true");
   const r = await G.changedFromBase(gitAt(d), "main");
   assert.equal(r.error, undefined);
-  assert.deepEqual(r.paths, ["a.txt", "b c.txt", "moved.txt", "new\nline.txt"]);
+  assert.deepEqual(r.paths, ["a.txt", "b c.txt", "moved.txt", ...(NL_NAME ? ["new\nline.txt"] : [])]);
   assert.equal(r.dirty, true);
   assert.equal(r.base, "main");
   assert.match(r.mergeBase, /^[0-9a-f]{40}$/);

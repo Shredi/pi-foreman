@@ -5,7 +5,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { CAUSES, recordCause, recordMisses } from "../testmiss.ts";
-import { readRows } from "../../../scripts/foreman_test_groups.mjs";
+import { readRows, repoKeyPath } from "../../../scripts/foreman_test_groups.mjs";
 import type { Run, WatchSnapshot } from "../prwatch.ts";
 import { trackedTmp } from "./_tmpbase.ts";
 
@@ -67,9 +67,9 @@ test("no checkout, bad head, head not in checkout: a row with changedError and n
 
 test("a local pass of the group on this commit makes the row a candidate", async () => {
   const r = repo();
-  const common = fs.realpathSync(path.join(r.dir, ".git"));
+  const repoKey = repoKeyPath(path.join(r.dir, ".git")); // the key of the code under test (native real path; lower case on Windows, where the temp dir may be an 8.3 short name)
   fs.mkdirSync(r.hist, { recursive: true });
-  const row = { id: "h1", command: "npm t", commandHash: "c1", group: "unit", repo: process.platform === "win32" ? common.toLowerCase() : common, head: r.head, dirty: false, tree: "t1", treeStart: "t1", exit: 0, ended: new Date().toISOString() };
+  const row = { id: "h1", command: "npm t", commandHash: "c1", group: "unit", repo: repoKey, head: r.head, dirty: false, tree: "t1", treeStart: "t1", exit: 0, ended: new Date().toISOString() };
   fs.writeFileSync(path.join(r.hist, "history.jsonl"), JSON.stringify(row) + "\n");
   await recordMisses({ key: K, cwd: r.dir, snap: snapOf(r.head, [run("1", "unit")]), runs: [run("1", "unit")] }, { dir: r.hist });
   const m = readRows(r.hist, "misses")[0]!;
@@ -109,13 +109,13 @@ test("baseBranchExec: the env handoff only when a base branch is set", async () 
   assert.deepEqual(baseBranchExec(undefined), {});
   const e = baseBranchExec(" develop ").env!;
   assert.equal(e.FOREMAN_TEST_BASE_BRANCH, "develop");
-  assert.equal(e.PATH, process.env.PATH);
+  const pathKey = (o: NodeJS.ProcessEnv) => Object.keys(o).find((k) => k.toUpperCase() === "PATH"); // `Path` on Windows
+  assert.equal(e[pathKey(e)!], process.env[pathKey(process.env)!]);
 });
 
 test("local results: dirty, changedDuringRun, empty tree key, reuse lines and other heads are left out; two commands with one 120-char prefix stay apart by commandHash", async () => {
   const r = repo();
-  const common = fs.realpathSync(path.join(r.dir, ".git"));
-  const repoKey = process.platform === "win32" ? common.toLowerCase() : common;
+  const repoKey = repoKeyPath(path.join(r.dir, ".git"));
   fs.mkdirSync(r.hist, { recursive: true });
   const prefix = "npm run suite -- " + "x".repeat(103); // 120 characters: both commands cut to the same text
   const base = { repo: repoKey, head: r.head, dirty: false, tree: "t1", treeStart: "t1", exit: 0 };

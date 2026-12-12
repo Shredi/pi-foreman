@@ -22,6 +22,7 @@ test.after(() => {
   for (const d of dirs) fs.rmSync(d, { recursive: true, force: true });
 });
 
+const NL_NAME = process.platform !== "win32";
 const GIT_ID = ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"];
 /** A work checkout on branch `feat` (two commits ahead of main); `remote`: it has an `origin` whose default branch is main. */
 function mkRepo({ remote = true, map } = {}) {
@@ -36,6 +37,7 @@ function mkRepo({ remote = true, map } = {}) {
     fs.mkdirSync(work);
     git("init", "-q", "-b", "main");
   }
+  git("config", "core.longpaths", "true"); // the 360-character path of the cap test needs it on Windows
   fs.writeFileSync(path.join(work, "a.txt"), "a\n");
   fs.writeFileSync(path.join(work, ".gitignore"), "ignored.txt\n");
   git("add", "a.txt", ".gitignore");
@@ -73,7 +75,7 @@ test("changed paths: committed, working-tree and untracked files at the top leve
   git("commit", "-q", "-m", "work");
   fs.writeFileSync(path.join(work, "sub", "s.txt"), "changed\n");
   fs.writeFileSync(path.join(work, "top level.txt"), "t\n");
-  fs.writeFileSync(path.join(work, "new\nline.txt"), "n\n");
+  if (NL_NAME) fs.writeFileSync(path.join(work, "new\nline.txt"), "n\n"); // Windows cannot have a newline in a file name
   fs.writeFileSync(path.join(work, "ignored.txt"), "i\n");
   git("config", "diff.relative", "true");
   const lock = tmp();
@@ -85,13 +87,13 @@ test("changed paths: committed, working-tree and untracked files at the top leve
   assert.equal(h.dirty, true);
   assert.equal(h.base, "origin/main");
   assert.match(h.mergeBase, /^[0-9a-f]{40}$/);
-  assert.equal(h.changedTotal, 5);
+  assert.equal(h.changedTotal, NL_NAME ? 5 : 4);
   assert.deepEqual(h.wouldSelect, []);
   const [c] = rows(lock, "changes.jsonl");
   assert.equal(c.id, h.id);
   assert.equal(c.head, h.head);
   assert.deepEqual([...c.changedPaths].sort(), c.changedPaths);
-  for (const p of ["a.txt", "moved.txt", "new\nline.txt", "sub/s.txt", "top level.txt"]) assert.ok(c.changedPaths.includes(p), p);
+  for (const p of ["a.txt", "moved.txt", ...(NL_NAME ? ["new\nline.txt"] : []), "sub/s.txt", "top level.txt"]) assert.ok(c.changedPaths.includes(p), p);
   assert.ok(!c.changedPaths.includes("ignored.txt"));
 });
 
