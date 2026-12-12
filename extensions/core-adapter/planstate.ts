@@ -178,7 +178,7 @@ export function buildCeremonyState(o: { plan: PlanRecord | null; lineages: Persi
     ...(o.risks && o.risks.length > 0 ? { risks: riskSet(o.risks) } : {}),
     planPhase: o.planPhase,
     ...(o.planPhase && o.planPhaseOrigin === "parent" ? { planPhaseOrigin: "parent" as const } : {}),
-    reviews: (o.reviews ?? []).map((r) => ({ role: r.role, verdict: r.verdict, head: r.head, ...(r.cwd ? { cwd: r.cwd } : {}), ...(r.why ? { why: r.why } : {}), ...(r.kind ? { kind: r.kind } : {}), ...(r.state !== undefined ? { state: r.state } : {}), ...(r.sig ? { sig: r.sig } : {}), ...(r.work !== undefined ? { work: r.work } : {}), ...(r.occasion ? { occasion: r.occasion } : {}), ...(r.tree ? { tree: r.tree } : {}), ...(r.via ? { via: r.via } : {}), ...(r.at !== undefined ? { at: r.at } : {}), ...(r.run ? { run: r.run } : {}), ...(r.suites ? { suites: r.suites } : {}), ...(r.attach ? { attach: r.attach } : {}) })),
+    reviews: (o.reviews ?? []).map((r) => ({ role: r.role, verdict: r.verdict, head: r.head, ...(r.cwd ? { cwd: r.cwd } : {}), ...(r.why ? { why: r.why } : {}), ...(r.kind ? { kind: r.kind } : {}), ...(r.state !== undefined ? { state: r.state } : {}), ...(r.sig ? { sig: r.sig } : {}), ...(r.work !== undefined ? { work: r.work } : {}), ...(r.chase ? { chase: r.chase } : {}), ...(r.seq !== undefined ? { seq: r.seq } : {}), ...(r.occasion ? { occasion: r.occasion } : {}), ...(r.tree ? { tree: r.tree } : {}), ...(r.via ? { via: r.via } : {}), ...(r.at !== undefined ? { at: r.at } : {}), ...(r.run ? { run: r.run } : {}), ...(r.suites ? { suites: r.suites } : {}), ...(r.attach ? { attach: r.attach } : {}) })),
     ...(o.loopStop ? { loopStop: o.loopStop } : {}),
     ...(o.gate ? { gate: o.gate } : {}),
     ...(o.sentBack ? { sentBack: true } : {}),
@@ -235,7 +235,7 @@ export function latestCeremonyState(entries: unknown[]): CeremonyStateEntry | nu
     if (out.planPhase && d.planPhaseOrigin === "parent") out.planPhaseOrigin = "parent";
     out.reviews = reviewsOfEntry(d.reviews);
     const ls = d.loopStop as Record<string, unknown> | null | undefined;
-    if (ls && typeof ls === "object" && (ls.rule === "repeat" || ls.rule === "stalled") && (ls.kind === "plan" || ls.kind === "code") && Array.isArray(ls.sig) && ls.sig.every((x) => typeof x === "string")) out.loopStop = { rule: ls.rule, kind: ls.kind, sig: ls.sig as string[], ...(typeof ls.plan === "string" && ls.plan ? { plan: ls.plan } : {}) };
+    if (ls && typeof ls === "object" && (ls.rule === "repeat" || ls.rule === "stalled" || ls.rule === "chase") && (ls.kind === "plan" || ls.kind === "code") && Array.isArray(ls.sig) && ls.sig.every((x) => typeof x === "string")) out.loopStop = { rule: ls.rule, kind: ls.kind, sig: ls.sig as string[], ...(typeof ls.plan === "string" && ls.plan ? { plan: ls.plan } : {}) };
     const g = gateOfEntry(d.gate);
     if (g) out.gate = g;
     if (d.sentBack === true) out.sentBack = true;

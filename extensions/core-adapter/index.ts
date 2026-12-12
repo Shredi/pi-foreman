@@ -168,6 +168,8 @@ import { workspaceOf } from "./python.ts";
 import { defuseLinkedNodeModules, linkNotice, nodeModulesIsLink } from "./linkguard.ts";
 import { declaredFor } from "./judgedeclared.ts";
 import { judgeReadScope } from "./judgereads.ts";
+import type { JudgeReadScope } from "./judgereads.ts";
+import { siblingFacts } from "./judgesiblings.ts";
 import { dialogFields, dialogsJson } from "./dialogs.ts";
 import { AskFlag } from "./askflag.ts";
 import { START_NOTE_ENTRY, START_NOTE_TYPE, startNoteRecorded, startNoteText } from "./startnote.ts";
@@ -256,7 +258,8 @@ const BLOCK_CONFIRM: BlockClass = { on: "owner", kind: "confirm" };
 const BLOCK_PARENT: BlockClass = { on: "parent", kind: "parent-ask" };
 import { completedAgents, CritiqueCounter, initialRounds, isOwnerPrompt, NOTIFY_TYPE, onReviewDone, REVIEW_ROLES, rulingReset, walkLaunch, type Verdict } from "./rounds.ts";
 import type { LaunchRounds, RoundState } from "./rounds.ts";
-import { loopRefusal, loopRefusalParented, loopVerdictOf, sigOf, stopApplies } from "./reviewloop.ts";
+import { chaseKeysOf, chaseOf, loopRefusal, loopRefusalParented, loopVerdictOf, sigOf, stopApplies } from "./reviewloop.ts";
+import type { ChaseEntry } from "./reviewloop.ts";
 import type { LoopStop, ReviewKind } from "./reviewloop.ts";
 import { getShellConfig as piGetShellConfig } from "@earendil-works/pi-coding-agent";
 import { applyBgAddonDefaults, bgBashNotice, resolveBgShell } from "./bgshell.ts";
@@ -1984,6 +1987,9 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       const h = await reviewedHeadVia(start, trees, dir, await headOf(dir));
       const n = verdict === "fail" ? s.hs.recordFail(root, h.head, r.text, { repoKey: await repoKeyOf(root), gateKey: key || null, failAt }) : s.hs.record(root, verdict, h.head, r.text);
       if (n === 0) return;
+      const chase = verdict === "fail" ? chaseKeysOf(r.findings, root) : [];
+      s.hs.tagRound(root, { seq: nextRoundSeq(s), ...(chase.length > 0 ? { chase } : {}) });
+      chaseCheck(s, runId, s.hs.state().runs.findLast((x) => x.cwd === root));
       if (verdict === "fail") {
         const live = liveRecords(s.reviews, s.hs.state().runs);
         if (live.length !== s.reviews.length) s.reviews.splice(0, s.reviews.length, ...live); // stale aliases do not persist
@@ -4136,7 +4142,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
               const launched = s.ledgerByRun.get(runId)?.review?.attach;
               const prRiskTags = full?.occasion === "pre-pr" ? s.riskByRun.get(runId) ?? s.ledgerByRun.get(runId)?.review?.risk : undefined;
               const released = launched && top && r.verdict === "pass" && full?.occasion === "pre-pr" ? rehashAttach(launched, top) : null;
-              const rec: ReviewRecord = { role: r.role, verdict: r.verdict, head: h.head, ...(top ? { cwd: top } : {}), ...(h.why ? { why: h.why } : {}), ...(full && (full.occasion === "pre-pr" || full.occasion === "item") ? { occasion: full.occasion } : {}), ...(await loopFieldsOf(s, runId, full, "code", Promise.resolve(endTree))), ...(tree ? { tree } : {}), ...(startAt !== undefined ? { at: startAt } : {}), run: runId, ...(full?.suites.length ? { suites: full.suites } : {}), ...(released?.kept.length ? { attach: released.kept } : {}), ...(prRiskTags?.length ? { risk: [...prRiskTags] } : {}) };
+              const chase = r.verdict === "fail" && top && full ? chaseKeysOf(full.findings, top) : [];
+              const rec: ReviewRecord = { role: r.role, verdict: r.verdict, head: h.head, ...(top ? { cwd: top } : {}), ...(chase.length > 0 ? { chase } : {}), seq: nextRoundSeq(s), ...(h.why ? { why: h.why } : {}), ...(full && (full.occasion === "pre-pr" || full.occasion === "item") ? { occasion: full.occasion } : {}), ...(await loopFieldsOf(s, runId, full, "code", Promise.resolve(endTree))), ...(tree ? { tree } : {}), ...(startAt !== undefined ? { at: startAt } : {}), run: runId, ...(full?.suites.length ? { suites: full.suites } : {}), ...(released?.kept.length ? { attach: released.kept } : {}), ...(prRiskTags?.length ? { risk: [...prRiskTags] } : {}) };
               appendReview(s.reviews, rec);
               if (rec.verdict === "fail") s.mem.setFailHead(factsRoot, rec.head ?? null); // the head the next re-review there starts from
               if (rec.verdict === "pass" && (rec.occasion === "pre-pr" || rec.occasion === "item")) await hsNormalPass(s, rec.cwd ?? cwd, runId, rec.head).catch(() => undefined); // clears a high-stakes FAIL when this run got its findings
@@ -4230,9 +4237,28 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   function loopCheck(s: Session, runId: string, prev: ReviewRecord | undefined, cur: ReviewRecord, plan: string | null = s.plan?.path ?? null): void {
     if (!cur.kind) return;
     const rule = loopVerdictOf(cur.kind, prev ? { verdict: prev.verdict, state: prev.state ?? "", sig: prev.sig ?? [], ...(prev.work !== undefined ? { work: prev.work } : {}) } : null, { verdict: cur.verdict, state: cur.state ?? "", sig: cur.sig ?? [], ...(cur.work !== undefined ? { work: cur.work } : {}) });
-    if (!rule) return;
+    if (!rule) {
+      if (cur.kind === "code") chaseCheck(s, runId, cur);
+      return;
+    }
     s.loopStop = { rule, kind: cur.kind, sig: cur.sig ?? [], ...(plan ? { plan } : {}) };
     s.trace?.emit({ event: "review_loop", rule, kind: cur.kind, runId });
+    persistCeremonyState(s);
+  }
+
+  /** The record order number of the next code review record or high-stakes run: 1 + the highest of both in the session. */
+  function nextRoundSeq(s: Session): number {
+    return 1 + Math.max(0, ...s.reviews.map((x) => x.seq ?? 0), ...s.hs.state().runs.map((x) => x.seq ?? 0));
+  }
+
+  /** Loop guard, chase rule (reviewloop.ts chaseOf): `cur`, a code record or high-stakes run just recorded, against the round before it in the same checkout over all code records and high-stakes runs; a trip sets the stop. */
+  function chaseCheck(s: Session, runId: string, cur: ChaseEntry | undefined, plan: string | null = s.plan?.path ?? null): void {
+    if (!cur) return;
+    const rounds: ChaseEntry[] = [...s.reviews.filter((x) => x.kind === "code" && !x.via), ...s.hs.state().runs];
+    const shared = chaseOf(rounds, cur);
+    if (!shared) return;
+    s.loopStop = { rule: "chase", kind: "code", sig: shared, ...(plan ? { plan } : {}) };
+    s.trace?.emit({ event: "review_loop", rule: "chase", kind: "code", runId });
     persistCeremonyState(s);
   }
 
@@ -4611,6 +4637,11 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         if (shellWrite) return shellWrite;
       }
       // the judge step of a judge-first danger: also the second look after a protected-target check allowed the call (both get file reads)
+      // the write and edit calls beside this one in its assistant message (Pi preflights all calls of a message before any runs): the judge may read what a sibling write is about to create
+      const withSiblings = (scope: JudgeReadScope | undefined): JudgeReadScope | undefined => {
+        const siblings = scope ? siblingFacts((ctx.sessionManager.getBranch?.() ?? []) as unknown[], event.toolCallId, ctx.cwd, os.homedir(), platform) : undefined;
+        return scope && siblings ? { ...scope, siblings } : scope;
+      };
       const judgeDanger = async (danger: { name: string; reason: string }, dangers: string[] | undefined) => {
         const cause = `${danger.name}: ${danger.reason}`;
         const facts = reviewGitFacts(ctx.cwd);
@@ -4628,7 +4659,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         // the judge reads the call first: a clear runs it; an owner answer naming one of six classes asks the owner (a child asks its parent); a refuse, an
         // unsure and every failure refuse the call with the reason, nobody is asked; an answer that stayed unreadable after the one retry asks the owner (a child its parent) like an owner answer, with no class
         // file reads: not for the withheld kinds (the judge sees no task text for them on purpose); a call on another machine or in a container may read the local files it names (the judge is told the read shows the local copy); a child adds its own output and scratch dirs
-        const { readScope, declared } = declaredFor(labels, false, () => judgeReadScope({ cwd: ctx.cwd, worktree: workspaceOf(ctx.cwd).root, ...(gs.isChild && roots?.out ? { out: roots.out } : {}), ...(gs.isChild && roots?.scratch[0] ? { scratch: roots.scratch[0] } : {}), agentDir: gs.agentDir, home: os.homedir(), platform, config: gs.config.config as never, ...(roots ? { readRoots: readRootsOfGate(roots), install: roots.install, writeRoots: [roots.worktree, ...roots.scratch, ...(roots.out ? [roots.out] : [])] } : {}) }), workspaceOf(ctx.cwd).root);
+        const { readScope, declared } = declaredFor(labels, false, () => withSiblings(judgeReadScope({ cwd: ctx.cwd, worktree: workspaceOf(ctx.cwd).root, ...(gs.isChild && roots?.out ? { out: roots.out } : {}), ...(gs.isChild && roots?.scratch[0] ? { scratch: roots.scratch[0] } : {}), agentDir: gs.agentDir, home: os.homedir(), platform, config: gs.config.config as never, ...(roots ? { readRoots: readRootsOfGate(roots), install: roots.install, writeRoots: [roots.worktree, ...roots.scratch, ...(roots.out ? [roots.out] : [])] } : {}) })), workspaceOf(ctx.cwd).root);
         const judged = await rt.classifier.judge(
           { tool: gview.toolName, payload, reason: cause, ...(dangers ? { labels: dangers } : {}), kind, role, cwd: ctx.cwd, worktree: workspaceOf(ctx.cwd).root, ...(roots?.roundReadOnly ? { roundReadOnly: true } : {}), defaultBranch: facts.defaultBranch, currentBranch: facts.branch, protectedBranches: [...protectedSet(floorEnvOf(gs, ctx.cwd, sessionDirOf(ctx)))], ...(ownerMessage ? { ownerMessage } : {}), ...(helper ? {} : { ownerBlock: ownerMessage ?? "" }), ...(ownerAnswers.length ? { ownerAnswers } : {}), ...(withhold || helper ? {} : (() => { const handoffDir = ownChildHandoff(gs); return handoffDir ? { handoffDir } : {}; })()), ...(gs.isChild && roots ? { childDirs: { ...(roots.out ? { out: roots.out } : {}), ...(roots.scratch[0] ? { scratch: roots.scratch[0] } : {}) } } : {}), ...(launchTask !== undefined ? { launchTask } : {}), ...(ledger && !withhold ? { ledger } : {}), ...(withhold ? { withhold } : {}), ...(readScope ? { readScope } : {}), ...(declared.length ? { declared } : {}), ...(hasOwnFacts(owns) ? { owns } : {}), ...(withhold || helper ? {} : { harnessCli: harnessCliFact() }), ...(resolved.allow.length ? { allow: resolved.allow.map((a) => ({ id: a.id, text: a.text, hash: a.hash })) } : {}) },
           {
@@ -5794,6 +5825,11 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         notices = [...launched.notices.map((n) => n.text), ...switchedLines, ...equalLines, ...topLines, ...cappedLines, ...handoffLines];
         const clamp = applyLaunchTimeouts(input, get(s.config.config, "roles"), get(s.config.config, "ceremony.childTimeoutSeconds"), get(s.config.config, "ceremony.launchTimeoutCapMinutes"));
         if (clamp) s.trace?.emit({ event: "launch_timeout", ...clamp, reason: "cap" });
+        if (clamp) {
+          // a group launch (tasks, chain) has no role of its own: clamp.role then names the launch
+          const who = clamp.role === "tasks" || clamp.role === "chain" ? `the ${clamp.role} launch` : `the ${clamp.role}`;
+          notices.push(`pi-foreman: the time limit ${clamp.requested_ms} ms asked for ${who} was cut to ${clamp.written_ms} ms by ceremony.launchTimeoutCapMinutes.`);
+        }
         applyActiveLimit(input, get(s.config.config, "ceremony.launchTimeoutCapMinutes"));
         const limitLine = activeLimitLaunchNotice(input, get(s.config.config, "ceremony.launchTimeoutCapMinutes"));
         if (limitLine) notices.push(limitLine);

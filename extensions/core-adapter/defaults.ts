@@ -3,14 +3,16 @@
 // returns null and falls through to the review. Rule names: `default-<name>`.
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { contained, effectCtx, WRITE_FLAGS, gitReadWrites, GIT_READ, LIST_READ, handoffRedirect, redirectOk, segmentEffect } from "./effects.ts";
+import { contained, effectCtx, ownRestore, WRITE_FLAGS, gitReadWrites, GIT_READ, LIST_READ, handoffRedirect, redirectOk, segmentEffect } from "./effects.ts";
 import { SKIP_ONLY, mkdirModeWords, readGlobSegment, skipOnlyOk } from "./fastallow.ts";
 import { webReadAllow } from "./webread.ts";
+import { gitDirsAbove } from "./worktreeroot.ts";
 import { GIT_GREP_PAGER } from "./patternargs.ts";
 import type { EffectCtx } from "./effects.ts";
 import { BRACE_LIMIT, lineFloors, ownStdinText, braceVariants, gitGlobalWidth, gitOptSpellings, injection, nestedSegments as nestedSegmentsOf, remoteCommand, unknownTargetDelete } from "./floors.ts";
 import type { FloorEnv } from "./floors.ts";
 import { protectedMatch } from "./protectedmatch.ts";
+import { pathSelfmod } from "./selfmod.ts";
 import { childHandoffWrite, folderProtected, inOneAutoFolder, opsOf, PATH_TOOL_NAMES, pathDecide, realDefault, readRootsOfGate, realSpelling, resolveWord, rootHolds, stateReadExcepts, under, workFolderOf } from "./pathrules.ts";
 import type { GateRoots } from "./pathrules.ts";
 import { nullDevice } from "./pathnorm.ts";
@@ -32,6 +34,8 @@ export interface GitFacts {
   ownBranches?: (cwd: string) => string[];
   /** The session's own checkout or a worktree it created holds `dir`. Absent: no worktree is held back (the plain git lookups). A push from any other worktree is no default. */
   isOwnWorktree?: (dir: string) => boolean;
+  /** `dir` is the top of a linked worktree (never the main checkout). Absent: false (the own-restore default stays off). */
+  isLinkedWorktree?: (dir: string) => boolean;
 }
 
 export interface DefaultCtx {
@@ -41,6 +45,8 @@ export interface DefaultCtx {
   cwd: string;
   /** The gate's floor env (home, agent dir); the `danger-harness-folder` label fires only when it is set. */
   floor?: FloorEnv;
+  /** How many segments the whole call has; the own-restore default (`ownRestoreSeg`) applies only when it is 1. Absent: the default stays off. */
+  lineSegments?: number;
 }
 
 /** pi-foreman's own tools that carry no file path and no shell payload (plan Addendum 2, "B, own-tools default"). `foreman_share` carries text to people outside (its `reply` action): its owner dialogs and the data framing of what comes back are its controls (docs/share.md). `foreman_share_remote` reads and comments in a colleague's share the user joined by typing `/foreman share join`: its only target is that one pinned share, and what comes back is data (docs/share.md). */
@@ -297,7 +303,7 @@ function foreignReadRoot(c: DefaultCtx, cwd: string): boolean {
   return !([r.worktree, ...r.scratch, ...r.handoffs, ...r.install].some(holds) || c.facts.isOwnWorktree?.(cwd));
 }
 
-function gitDefault(argv: string[], text: string, cwd: string, c: DefaultCtx, ec: EffectCtx, chain: Segment): string | null {
+function gitDefault(argv: string[], text: string, cwd: string, c: DefaultCtx, ec: EffectCtx, chain: Segment, seg?: ShellSegment): string | null {
   const sub = argv[0];
   const rest = argv.slice(1);
   if (sub === "-C") {
@@ -343,8 +349,12 @@ function gitDefault(argv: string[], text: string, cwd: string, c: DefaultCtx, ec
       const opts = rest.filter((w) => w.startsWith("-"));
       return opts.includes("--ff-only") && opts.every((w) => ["--ff-only", "-q", "--quiet", "-v", "--verbose"].includes(w)) && remoteOperands(rest.filter((w) => !w.startsWith("-"))) ? "default-git-pull" : null;
     }
+    case "restore":
+      // a child's plain restore of named files in its own linked worktree (`ownRestoreSeg`); `seg` is absent in the `-C` recursion
+      return seg && ownRestoreSeg(seg, c, c.lineSegments === 1) ? "default-git-own-restore" : null;
     case "switch":
     case "checkout": {
+      if (sub === "checkout" && seg && ownRestoreSeg(seg, c, c.lineSegments === 1)) return "default-git-own-restore";
       const cur = c.facts.currentBranch(cwd);
       return cur !== null && rest.length === 1 && rest[0] === cur ? "default-git-switch" : null;
     }
@@ -504,7 +514,7 @@ export function segmentDefault(seg: ShellSegment, text: string, c: DefaultCtx, e
   const ecr: EffectCtx = LIST_READ.has(seg.program) || SKIP_ONLY.has(seg.program) ? { ...ec, readAny: true } : ec;
   for (const r of chain.redirects) if (!redirectOk(r, ecr, cwd, ec.scratch ?? [], c.platform) && !handoffRedirect(r, ec, cwd)) return null;
   if (seg.program === "cd" && cdIntoOwn(seg.argv, cwd, c)) return "default-read";
-  if (seg.program === "git") return gitDefault(seg.argv, text, cwd, c, ec, chain);
+  if (seg.program === "git") return gitDefault(seg.argv, text, cwd, c, ec, chain, seg);
   if (seg.program === "gh" || seg.program === "glab") return ghDefault(seg.program, seg.argv, cwd, ec) ? "default-gh-read" : null;
   if (SKIP_ONLY.has(seg.program)) return skipOnlyOk(seg.program, seg.argv) ? "default-skip" : null;
   const e = segmentEffect(ecr, cwd, chain);
@@ -518,8 +528,9 @@ export function lineDefault(text: string, segs: ShellSegment[], c: DefaultCtx): 
   if (segs.length === 0) return null;
   const ec = effectCtxOf(c);
   const rules: string[] = [];
+  const lc = { ...c, lineSegments: segs.length };
   for (const s of segs) {
-    const r = segmentDefault(s, text, c, ec);
+    const r = segmentDefault(s, text, lc, ec);
     if (r === null) return null;
     if (!rules.includes(r)) rules.push(r);
   }
@@ -539,6 +550,8 @@ export interface DangerEnv {
   facts?: GitFacts;
   /** The gate's floor env; the `danger-harness-folder` label fires only when it is set. */
   floor?: FloorEnv;
+  /** Set while `behindHit` reads the words behind another program as a command of their own: no own-restore narrowing applies there. */
+  behind?: boolean;
 }
 
 /** What the dangerous class sees of a call. `segments` is the parse of a shell tool's line; `text` its raw text. */
@@ -766,7 +779,29 @@ function gitRedirected(s: ShellSegment, env: DangerEnv): boolean {
   return false;
 }
 
-function gitSeg(s: ShellSegment, env: DangerEnv): boolean {
+/**
+ * A child's plain `git restore [--worktree|-W] [--] <files>` / `git checkout -- <files>` in the linked worktree it works in (never the main checkout, the
+ * round session's worktree included): the one discard that is no judge-first form and a built-in allow (`default-git-own-restore`). `lineClean`: the git
+ * segment is the only segment of the call (nothing before it can move the cwd, set `GIT_WORK_TREE`, rewrite the config or recreate a link) and the program word is exactly `git`.
+ * Its cwd is the call's start cwd (no `cd` before it); `inLoop`: a segment in a loop never counts. Only parsed segment facts, `gitDirsAbove`, `pathSelfmod` and the `ownRestore` path checks are read.
+ */
+function ownRestoreSeg(s: ShellSegment, env: Pick<DangerEnv, "roots" | "platform" | "cwd" | "facts" | "behind">, lineClean = true): boolean {
+  const r = env.roots;
+  if (env.behind || !lineClean || !r.child || s.cwd === null || s.wrappers.length > 0 || s.assignPrefix || s.opaque !== null || s.dynamicArgs?.length || s.programUnknown === true || s.inLoop || s.redirects.length > 0 || s.heredoc) return false;
+  if (s.program !== "git" || s.cwd !== env.cwd) return false;
+  if (s.argv[0] !== "restore" && s.argv[0] !== "checkout") return false;
+  if (env.facts?.isLinkedWorktree?.(r.worktree) !== true) return false;
+  const ec = effectCtxOf(env);
+  if (!contained(ec, s.cwd, ".", false, [r.worktree])) return false;
+  let top: string | undefined;
+  try { top = fs.realpathSync(r.worktree); } catch { return false; }
+  if (gitDirsAbove(s.cwd)?.top !== top) return false;
+  // a path the self-modification rules protect (`.pi/`, `.mcp.json`, `.claude/settings*.json`) is never restored here: it keeps the judge
+  if (s.argv.slice(1).some((w) => !w.startsWith("-") && pathSelfmod("write", { path: w }, s.cwd!, r, env.platform))) return false;
+  return ownRestore(ec, s.cwd, ["git", ...s.argv]);
+}
+
+function gitSeg(s: ShellSegment, env: DangerEnv, lineClean = true): boolean {
   if (progOf(s) !== "git") return false;
   if (gitOtherDir(s, env) || gitRedirected(s, env)) return true;
   const { sub, rest } = gitParts(s.argv);
@@ -795,10 +830,12 @@ function gitSeg(s: ShellSegment, env: DangerEnv): boolean {
     case "clean":
       return (flag(/^-[a-z]*f/) || rest.includes("--force")) && !(flag(/^-[a-z]*n/) || rest.includes("--dry-run"));
     case "checkout": {
+      if (ownRestoreSeg(s, env, lineClean)) return false;
       const dd = rest.indexOf("--");
       return (dd >= 0 && rest.length > dd + 1) || rest.includes(".") || rest.some((w) => ["-f", "--force", "--ours", "--theirs", "-p", "--patch"].includes(w)) || (child && flag(/^-[a-zA-Z]*B/));
     }
     case "restore":
+      if (ownRestoreSeg(s, env, lineClean)) return false;
       return !((rest.includes("--staged") || rest.includes("-S")) && !rest.includes("--worktree") && !rest.includes("-W"));
     case "branch":
       if (child && (flag(/^-[a-zA-Z]*[fmMC]/) || gitProgOpt(rest, "--force") || gitProgOpt(rest, "--move") || rest.includes("--force") || rest.includes("--move"))) return true;
@@ -1372,8 +1409,9 @@ const codeInCommand = (s: ShellSegment): boolean => {
  * The words behind a program no table models (`ShellSegment.behind`: `caffeinate rm -rf x`) read as a command of their own: any floor hit, any judge-first entry, and for a child a write outside or into the
  * checkout, makes the segment judge-first (never a refusal: the program may only be passing its words on).
  */
-const behindHit = (s: ShellSegment, c: DangerCall, e: DangerEnv): boolean =>
+const behindHit = (s: ShellSegment, c: DangerCall, outer: DangerEnv): boolean =>
   (s.behind ?? []).some((b) => {
+    const e: DangerEnv = { ...outer, behind: true };
     const call: DangerCall = { tool: c.tool, input: c.input, segments: b.segments, text: b.text };
     if (lineFloors(b.text, b.segments, e.floor ?? { cwd: e.cwd, platform: e.platform, writeRoots: [e.cwd] }) !== null) return true;
     if (b.segments.some((n) => behindHit(n, c, e))) return true;
@@ -1418,7 +1456,11 @@ function netWrite(c: DangerCall, e: DangerEnv): boolean {
 
 export const JUDGE_FIRST: readonly DangerRule[] = [
   { name: "danger-write-outside", reason: "a child's write whose target cannot be resolved (a variable, a substitution, `~`, a brace list, a changed directory), so it may lie outside its worktree", test: (c, e) => !!e.roots.child && (unresolvedShellWriteWords(c.segments ?? [], e.platform).length > 0 || (c.segments ?? []).some((s) => progOf(s) === "git" && s.cwd === null && gitWriteForm(s))) },
-  { name: "danger-git", reason: "changes git history or discards work (hard reset, clean, discarding checkout, branch delete, rebase, amend, stash drop, pop or apply, worktree removal), runs a program or moves credentials through git, or runs git with -C on a folder outside the read roots", test: segs(gitSeg) },
+  { name: "danger-git", reason: "changes git history or discards work (hard reset, clean, discarding checkout, branch delete, rebase, amend, stash drop, pop or apply, worktree removal), runs a program or moves credentials through git, or runs git with -C on a folder outside the read roots", test: (c, e) => {
+    // any other segment on the call (`cd x; git restore a`, `export GIT_WORK_TREE=/x; git restore a`) keeps the own-restore form judge-first
+    const lineClean = (c.segments ?? []).length === 1;
+    return live(c).some((s) => gitSeg(s, e, lineClean));
+  } },
   { name: "danger-git-push", reason: "pushes to a remote; the judge checks it never force pushes, deletes or overwrites the default or a protected branch", test: (c, e) => nestedSegments(c.segments ?? [], e).some((s) => s.program !== "" && progOf(s) === "git" && gitParts(s.argv).sub === "push") },
   { name: "danger-inject", reason: "types text into another terminal pane, which another session reads as its own input", test: segs(injectSeg) },
   { name: "danger-inline-code", reason: "runs code the harness cannot read: an interpreter one-liner (python -c, node -e), a script built at run time or fed on stdin to a shell or interpreter, or one run by a shell the harness does not parse (zsh, pwsh, cmd, script -c)", reasonOf: (c, e) => (inlineCodeHits(c, e).every(codeInCommand) ? "runs inline code the gate does not parse; the code is in the command" : "runs code the harness cannot read"), test: (c, e) => inlineCodeHits(c, e).length > 0 },

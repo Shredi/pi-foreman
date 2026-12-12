@@ -553,7 +553,7 @@ def render_prompt(text, values):
 
 # The review-loop rule: the stop's lift list and the refusal text are in the harness's own refusal; the rules text keeps the decision.
 LOOP_RULE = ("- Review and revise until a review passes; no count limits the rounds. The adapter stops you with `[review_loop]` when a review FAIL repeats the findings of the round before, "
-             "or brings no new finding and no change to the work since then. Then stop: report the open findings to the user and ask with `ask_user_question` (an answer lifts the stop) or wait for a new prompt. A new user prompt, an answered `ask_user_question`, a parent brief, "
+             "or brings no new finding and no change to the work since then, or a code FAIL names the same file and fault class as the FAIL before it in that checkout. Then stop: report the open findings to the user and ask with `ask_user_question` (an answer lifts the stop) or wait for a new prompt. A new user prompt, an answered `ask_user_question`, a parent brief, "
              "or a `/ceremony` tier change by the user lifts the stop; your own `foreman_triage`, a ledger `Tier:` line or an automatic escalation does not.\n")
 
 

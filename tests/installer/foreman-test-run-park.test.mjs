@@ -58,7 +58,8 @@ test("a wait that reaches the budget parks its ticket, prints the kept-place lin
   const r = await finish(start(dir, appendCode(dir, "A"), LIMIT));
   assert.equal(r.code, 75, r.err);
   assert.match(r.err, KEPT);
-  assert.ok(Date.now() - t0 < 2000, "returned before the call limit");
+  // Windows CI runners are slow to spawn node; a 2122 ms return was seen there once (D10 of the test-groups plan).
+  assert.ok(Date.now() - t0 < (process.platform === "win32" ? 4000 : 2000), "returned before the call limit");
   assert.ok(!fs.existsSync(orderFile(dir)), "nothing ran");
   const names = tickets(dir);
   assert.equal(names.length, 1);

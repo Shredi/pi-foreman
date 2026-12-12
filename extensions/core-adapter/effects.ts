@@ -565,27 +565,49 @@ function gitDryRun(sub: string, rest: string[]): boolean {
   return opts.some((a) => a === "--dry-run" || /^-[A-Za-z]*n[A-Za-z]*$/.test(a));
 }
 
-/** `git restore [--worktree|-W] [--] <paths>` / `git checkout -- <paths>`, every path a test file inside the worktree. */
-export function testRestore(c: EffectCtx, cwd: string | null, words: string[]): boolean {
-  if (words[0] !== "git" || !c.root) return false;
-  let paths: string[];
+/** The path words of `git restore [--worktree|-W]... [--] <paths>` / `git checkout -- <paths>` (`words` include the program), or null for any other shape. */
+function restorePaths(words: string[]): string[] | null {
+  if (words[0] !== "git") return null;
   if (words[1] === "restore") {
     let k = 2;
     while (words[k] === "--worktree" || words[k] === "-W") k++;
     if (words[k] === "--") k++;
-    paths = words.slice(k);
-  } else if (words[1] === "checkout" && words[2] === "--") paths = words.slice(3);
-  else return false;
+    return words.slice(k);
+  }
+  return words[1] === "checkout" && words[2] === "--" ? words.slice(3) : null;
+}
+
+/** Each restore path is a plain relative word that resolves inside `c.root`; `each` adds a check on the resolved path. */
+function restoreOk(c: EffectCtx, cwd: string | null, words: string[], each: (abs: string) => boolean, noBackslash = false): boolean {
+  const paths = restorePaths(words);
+  if (!paths || !c.root) return false;
   const x = px(c);
   return (
     paths.length > 0 &&
     paths.every((p) => {
-      if (!p || p.startsWith("-") || p.startsWith(":") || /[*?[\]]/.test(p) || x.isAbsolute(p) || /^[A-Za-z]:/.test(p)) return false;
+      if (!p || p.startsWith("-") || p.startsWith(":") || /[*?[\]]/.test(p) || (noBackslash && p.includes("\\")) || x.isAbsolute(p) || /^[A-Za-z]:/.test(p)) return false;
       const abs = resolveWord(c, cwd, p);
       if (!abs || !contained(c, cwd, p, true, [c.root!])) return false;
-      return isTestPath(x.relative(x.resolve(c.root!), abs));
+      return each(abs);
     })
   );
+}
+
+/** `git restore [--worktree|-W] [--] <paths>` / `git checkout -- <paths>`, every path a test file inside the worktree. */
+export function testRestore(c: EffectCtx, cwd: string | null, words: string[]): boolean {
+  return restoreOk(c, cwd, words, (abs) => isTestPath(px(c).relative(px(c).resolve(c.root!), abs)));
+}
+
+/** The same shapes as `testRestore` (a path with a backslash is refused too: git reads it as a pathspec escape), every path a file inside the worktree: an existing path must be a regular file (no folder, no link), a missing one (a deleted file) is allowed, the root itself never. */
+export function ownRestore(c: EffectCtx, cwd: string | null, words: string[]): boolean {
+  return restoreOk(c, cwd, words, (abs) => {
+    if (px(c).resolve(abs) === px(c).resolve(c.root!)) return false;
+    try {
+      return fs.lstatSync(abs).isFile();
+    } catch (e) {
+      return (e as NodeJS.ErrnoException).code === "ENOENT";
+    }
+  }, true);
 }
 
 // ------------------------------------------------------------------ manifest (build-test)
