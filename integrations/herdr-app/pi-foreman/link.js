@@ -50,9 +50,9 @@ export function createLinkHandler(host) {
       }
       const found = await opener.pluginBinary();
       if (!found.bin) return "pass";
-      if (source.machine) { await opener.log({ route: "link-pass", reason: "the browser pane works in tabs of this computer only", url: String(link.raw ?? "").slice(0, 300) }); return "pass"; }
+      if (source.machine) { await opener.log({ route: "link-pass", reason: "the browser pane works in tabs of this computer only", url: link.raw }); return "pass"; }
       const who = owner(source);
-      if (!who) { await opener.log({ route: "link-pass", reason: "browser pane: the clicked terminal sits in no tab of this computer", url: String(link.raw ?? "").slice(0, 300) }); return "pass"; }
+      if (!who) { await opener.log({ route: "link-pass", reason: "browser pane: the clicked terminal sits in no tab of this computer", url: link.raw }); return "pass"; }
       const ctx = { owner: who, remote: false, session: `link|${source.tab ?? ""}` };
       if (link.kind === "url") {
         const root = servedRoot(link.url);
@@ -71,7 +71,7 @@ export function createLinkHandler(host) {
       }
       return "pass";
     } catch (e) {
-      try { await opener.log({ route: "link-error", reason: String(e?.message ?? e).slice(0, 200) }); } catch { /* nothing more to do */ }
+      try { await opener.log({ route: "link-error", reason: String(e?.message ?? e) }); } catch { /* nothing more to do */ }
       return "pass";
     }
   };

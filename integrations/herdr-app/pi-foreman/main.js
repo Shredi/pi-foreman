@@ -14,7 +14,7 @@ import {
   radarBinary, foremanArgvFor, hasForemanProp, parseRecords, recsKey, parseAttachTarget, remoteClick, attachNests, agentStatus, glyphSpec, isSafeHttpsUrl, openerArgv, openFailure, prUrl, fmtSince, workerStatus, childTerminals,
   stripRows, stripSummary, stripStale, joinPath, allSessions, findPanelBlock, clashingTabs, agentLabel, remoteNodesOf, endedRemoteNodesOf, remoteTwins, remoteTarget, drawnRemoteTargets, dropDrawnEndedMirrors, spaceGroups, mergeFeeds, blockNeedsYou, needsYouItems, idleHour,
 } from "./model.js";
-import { prsStaleText, PR_STALE_WORDS, isBotPr, mergeWatch, watchEntries, newKeys, nextSeen, updateCleared, prWatchKey, watchMarks, watchBases, sessionsKey } from "./model.js";
+import { maskSecret, prsStaleText, PR_STALE_WORDS, isBotPr, mergeWatch, watchEntries, newKeys, nextSeen, updateCleared, prWatchKey, watchMarks, watchBases, sessionsKey } from "./model.js";
 import { SAMPLE, SAMPLE_MANY, sampleSeen } from "./sample.mjs";
 import { parsePages, pagePath, pageStamp, pageUnseen, chipText, PAGE_FILE, MAX_PAGE_CHARS } from "./pages.js";
 import { unreadPages, pageInfo, line2Kind, groupOf, seenOfDir, markSeen, pruneSeen, pruneRoots, chooseOwner, placedLocal, raiseCalls, tabIsRemote, windowPages, servedRoot, withRoot, rootKey, dropRawRoots } from "./logic.js";
@@ -172,7 +172,7 @@ const openPrInfo = (g) => {
 // A throw about the `timeout` option itself (a synchronous TypeError for the options argument, or an option message), never a run that
 // timed out or a network text such as `dial tcp ...: i/o timeout`.
 const optionError = (e) => e instanceof TypeError || /timeout must|unknown (option|field|key)|invalid option|unexpected (option|field)/i.test(String(e?.message ?? e));
-const why = (e) => String(e?.message ?? e ?? "").slice(0, 200);
+const why = (e) => maskSecret(String(e?.message ?? e ?? "")).slice(0, 200);
 // No foreman on this machine: Herdr 0.1.14's texts for a program that does not start (mods.rs `cannot run`, the core's `cannot start ... program not found`).
 // A setup state that still stops every PR report: the poll posts one notice that names the machine and the fix (`foreman` prop or PATH).
 const missingBinary = (e) => /cannot (start|run) [^:]+: (program not found|No such file or directory)/.test(String(e?.message ?? e ?? ""));
@@ -440,7 +440,7 @@ export default class ForemanAgents extends View {
     try { return f(); } catch (e) {
       this.prFault = true;
       if (this.prErr === undefined) {
-        try { this.prErr = `${e?.name ?? "Error"}: ${e?.message ?? e}`.slice(0, 200); } catch { this.prErr = "Error"; }
+        try { this.prErr = maskSecret(`${e?.name ?? "Error"}: ${e?.message ?? e}`).slice(0, 200); } catch { this.prErr = "Error"; }
       }
       return fallback;
     }

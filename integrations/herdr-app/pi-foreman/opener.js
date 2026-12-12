@@ -205,7 +205,7 @@ export function createOpener(host) {
       // A `file:` link has no system opener by design (only the plugin opens it): the reason is why the plugin did not.
       const reason = why || "no opener for this platform";
       await log({ route: "failed", url, owner: ctx.owner ?? null, bin, reason });
-      guard(() => notify({ title, body: reason, level: "error" }));
+      guard(() => notify({ title, body: maskSecret(reason), level: "error" }));
       return false;
     }
     try {
@@ -215,14 +215,14 @@ export function createOpener(host) {
     } catch (e) {
       const reason = `${why ? `${why}; ` : ""}system browser: ${openFailure(e) || "failed"}`;
       await log({ route: "failed", url, owner: ctx.owner ?? null, bin, reason });
-      guard(() => notify({ title, body: reason, level: "error" }));
+      guard(() => notify({ title, body: maskSecret(reason), level: "error" }));
       return false;
     }
     await log({ route: "system", url, owner: ctx.owner ?? null, bin, reason: why });
     const key = String(ctx.session ?? "");
     if (!noticed.has(key)) {
       noticed.add(key);
-      guard(() => notify({ title: "Opened in the system browser", body: why || "browser pane not used", level: "info" }));
+      guard(() => notify({ title: "Opened in the system browser", body: maskSecret(why || "browser pane not used"), level: "info" }));
     }
     return true;
   }
