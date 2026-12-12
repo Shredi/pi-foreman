@@ -44,3 +44,15 @@ for (const [name, f] of [["Agents", openFailure]]) {
     assert.equal(f({ code: 1.5, stderr: 7 }), "exit 1.5");
   });
 }
+
+test("openFailure masks a root id before the cut, even when the id straddles the 159-char cut", () => {
+  const id = "abcdefghijklmnopqrstuvwxyz".replace(/[^a-z]/g, "a").slice(0, 26).replace(/./g, (c, i) => "abcdefghijklmnopqrstuvwxyz"[i]);
+  const secretId = "mfrgg2dfmzthi3tpnzsxg5dpoa"; // 26 chars a-z2-7
+  assert.equal(secretId.length, 26);
+  const head = "https://h.example/pages/";
+  for (const pad of [130, 135, 140, 145]) {
+    const line = `${"x".repeat(pad - head.length)}${head}${secretId}/plan.html trailing`;
+    const out = openFailure(new Error(line));
+    for (let i = 0; i + 12 <= secretId.length; i++) assert.ok(!out.includes(secretId.slice(i, i + 12)), `${pad}: ${out}`);
+  }
+});

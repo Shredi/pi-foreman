@@ -40,10 +40,12 @@ export function openFailure(resultOrError) {
       const first = (typeof r.stderr === "string" ? r.stderr : "").split(/\r?\n/).map(plainLine).find(Boolean) ?? "";
       text = `exit ${typeof r.code === "number" || typeof r.code === "string" ? r.code : "?"}${first ? `: ${first}` : ""}`;
     } else text = typeof r === "string" ? r : r?.message ?? "";
-    const line = plainLine(text);
+    const line = maskSecret(plainLine(text));
     return line.length > 160 ? `${line.slice(0, 159)}…` : line;
   } catch { return ""; }
 }
+/** Hides a 26-character root id that follows a URL path. Used before any cut so a cut cannot split the id. */
+export const maskSecret = (v) => String(v).replace(/(https?:\/\/[^\s/]+(?:\/[^\s/]+)*?\/)[a-z2-7]{26}(?=[/\s"')\]]|$)/gi, "$1<secret>");
 const plainLine = (s) => String(s ?? "").replace(/\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b[@-_]/g, "").replace(/[\x00-\x1f\x7f-\x9f]+/g, " ").replace(/\s+/g, " ").trim();
 
 /** The foreman binary for a machine from the `foreman` prop: a string (local only) or an object keyed by machine name

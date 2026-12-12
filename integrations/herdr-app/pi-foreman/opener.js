@@ -6,7 +6,7 @@
 // Every other case (no plugin, the plugin failed, a tab of another computer, no owner) goes to the platform opener, with one notice per session and a
 // line in <app home>/mods/pi-foreman/cache/opener.log. The plugin is found on PATH, then in <home>/.local/bin (its `install-cli` target); nothing of it
 // is read or vendored.
-import { openFailure } from "./model.js";
+import { openFailure, maskSecret } from "./model.js";
 
 export const PLUGIN = "herdr-web-browser";
 const PLUGIN_TIMEOUT_MS = 10000;
@@ -20,7 +20,6 @@ const LOG_FIELD = 300; // a logged text is cut here
 const guard = (f, fallback) => { try { return f(); } catch { return fallback; } };
 const cut = (v, n = LOG_FIELD) => String(v ?? "").slice(0, n);
 // A served page URL is `<base>/<26 base32 characters>/<file>` (the base may carry a path prefix): that secret never reaches the log (docs/pages.md, no request log for the same reason).
-const maskSecret = (v) => String(v).replace(/(https?:\/\/[^\s/]+(?:\/[^\s/]+)*?\/)[a-z2-7]{26}(?=[/\s"')\]]|$)/gi, "$1<secret>");
 
 // ---- the moved helpers of the plan mod: system openers, copy slots, file URLs -------------------------------------------
 
