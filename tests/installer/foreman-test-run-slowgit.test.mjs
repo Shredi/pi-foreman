@@ -38,7 +38,7 @@ function setup(delayS) {
   const bin = path.join(root, "bin");
   fs.mkdirSync(bin);
   const mark = path.join(root, "shim.pids");
-  fs.writeFileSync(path.join(bin, "git"), `#!/bin/sh\ncase " $* " in *" core.quotepath=off "*) echo $$ >> "${mark}"; sleep ${delayS};; esac\nexec "${realGit}" "$@"\n`, { mode: 0o755 });
+  fs.writeFileSync(path.join(bin, "git"), `#!/bin/sh\ncase " $* " in *" core.quotepath=off "*) echo $$ >> "${mark}"; exec sleep ${delayS};; esac\nexec "${realGit}" "$@"\n`, { mode: 0o755 });
   return { work, bin, mark, lock: path.join(root, "lock") };
 }
 
@@ -107,4 +107,37 @@ test("--stop during the git calls leaves no git shim process behind", { skip }, 
   await waitFor(() => pids.every((p) => !alive(p)), 5000);
   spawnSync(process.execPath, [SCRIPT, "--stop", a.id()], { cwd: s.work, env: { ...process.env, FOREMAN_TEST_LOCK_DIR: s.lock } });
   await a.done;
+});
+
+const lockFile = (s) => path.join(s.lock, "test-lock");
+
+test("a signal while the facts are awaited after the lock is taken releases the lock and leaves no git process", { skip }, async () => {
+  const s = setup(30);
+  const hist = path.join(s.lock, "test-history");
+  const runs = path.join(s.lock, "test-runs");
+  const h = launch(s, exec('console.log("ran")'));
+  await waitFor(() => fs.existsSync(lockFile(s)));
+  await waitFor(() => fs.existsSync(s.mark) && fs.readFileSync(s.mark, "utf8").trim().length > 0);
+  const id = await waitFor(() => h.id());
+  h.child.kill("SIGTERM");
+  assert.equal(await h.done, 128 + os.constants.signals.SIGTERM);
+  assert.ok(!fs.existsSync(lockFile(s)), "lock left behind");
+  assert.ok(!fs.existsSync(path.join(runs, `${id}.json`)), "run record left behind");
+  assert.ok(fs.existsSync(path.join(hist, `${id}.done.json`)), "no done file");
+  assert.doesNotMatch(h.out, /ran/);
+  const pids = fs.readFileSync(s.mark, "utf8").trim().split("\n").map(Number);
+  await waitFor(() => pids.every((p) => !alive(p)), 5000);
+});
+
+test("a stop requested while the facts are awaited after the lock is taken starts no child", { skip }, async () => {
+  const s = setup(2);
+  const h = launch(s, exec('console.log("ran")'));
+  await waitFor(() => fs.existsSync(lockFile(s)));
+  const id = await waitFor(() => h.id());
+  await waitFor(() => fs.existsSync(s.mark) && fs.readFileSync(s.mark, "utf8").trim().length > 0);
+  const stop = spawnSync(process.execPath, [SCRIPT, "--stop", id], { cwd: s.work, env: { ...process.env, FOREMAN_TEST_LOCK_DIR: s.lock }, encoding: "utf8" });
+  assert.equal(stop.status, 0, stop.stderr);
+  assert.equal(await h.done, 130);
+  assert.doesNotMatch(h.out, /ran/);
+  assert.ok(!fs.existsSync(lockFile(s)), "lock left behind");
 });

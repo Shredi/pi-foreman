@@ -2018,7 +2018,15 @@ async function main(rawArgv, env = process.env) {
   const limitLine = () =>
     `foreman_test_run: time limit of ${limitS} s reached after ${elapsedS()} s; stopped the run${holder ? `; waited for the ${targeted || light ? "slots held by" : "lock held by"} ${[holder].flat().map(holderText).join("; ")}` : ""}\n`;
   // a signal while waiting ends the process; the exit handlers remove the record, the stop file and the ticket
-  const waitSignals = ["SIGINT", "SIGTERM", "SIGHUP"].map((s) => [s, () => process.exit(128 + os.constants.signals[s])]);
+  // (the lock may be taken already while the facts are awaited: release it and kill the git children first)
+  const waitSignals = ["SIGINT", "SIGTERM", "SIGHUP"].map((s) => [
+    s,
+    () => {
+      abortFacts();
+      release();
+      process.exit(128 + os.constants.signals[s]);
+    },
+  ]);
   for (const [s, h] of waitSignals) process.on(s, h);
   if (!lockDisabled(env)) {
     const waitMin = Number(env.FOREMAN_TEST_LOCK_WAIT_MINUTES) > 0 ? Number(env.FOREMAN_TEST_LOCK_WAIT_MINUTES) : 20;
@@ -2070,11 +2078,17 @@ async function main(rawArgv, env = process.env) {
       return 75;
     }
   }
-  for (const [s, h] of waitSignals) process.off(s, h);
   if (factsPromise) {
     const t0 = Date.now();
     facts = await factsPromise;
     skewMs = Date.now() - t0;
+  }
+  for (const [s, h] of waitSignals) process.off(s, h);
+  // a stop requested while the facts were awaited ends the run before the child starts
+  if (stopRequested()) {
+    release();
+    process.stderr.write(stoppedLine);
+    return 130;
   }
   acquiredAt ??= Date.now() - skewMs;
   clearInterval(markerTouch);
