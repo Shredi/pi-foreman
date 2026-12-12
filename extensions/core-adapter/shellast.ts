@@ -1456,7 +1456,20 @@ function childValue(a: Assignment, rn: Run, sc: Scope, cmd: Command): string | u
 function childAssigns(script: Script, src: string, rn: Run, sc: Scope): Map<string, [string, number, Command]> {
   const out = new Map<string, [string, number, Command]>();
   if (!rn.env.FOREMAN_SCRATCH || runsCode(script)) return out;
-  const plain = (n: any): boolean => n.type === "Command" && !n.name && n.prefix.length === 1 && n.prefix[0].type === "Assignment" && n.suffix.length === 0;
+  // `export` / `readonly` sets its operands like a plain `X=v` line only when it runs as written: no prefix assignment, no redirect and no option or other word among its operands,
+  // and no builtin on the line that could turn it off or into an alias (`enable -n export`, `alias export=:`)
+  let builtins = false;
+  preorder(script, (n) => {
+    const x = n as any;
+    if (x.type === "Command" && x.name && BUILTINS.has(baseName(x.name.value ?? x.name.text))) builtins = true;
+    return !builtins;
+  });
+  const assigns = (n: any): Assignment[] | null => {
+    if (n.type !== "Command") return null;
+    if (!n.name) return n.prefix.length === 1 && n.prefix[0].type === "Assignment" && n.suffix.length === 0 ? [n.prefix[0]] : null;
+    if ((n.name.text !== "export" && n.name.text !== "readonly") || n.name.value !== n.name.text || builtins || n.prefix.length > 0 || n.suffix.length === 0) return null;
+    return n.suffix.every((x: any) => x.type === "Assignment") ? n.suffix : null;
+  };
   const cands: ChildAssign[] = [];
   const cmdAt = new Map<number, Command>();
   for (const st of script.commands) {
@@ -1464,13 +1477,14 @@ function childAssigns(script: Script, src: string, rn: Run, sc: Scope): Map<stri
     const node: any = st.command;
     const parts: any[] = node.type === "AndOr" ? node.commands : [node];
     // line start or after `;` / newline (a statement of its own), and after `&&` only following another such assignment
-    for (let k = 0; k < parts.length && plain(parts[k]); k++) {
-      const a = parts[k].prefix[0] as Assignment;
-      const cand: ChildAssign = { name: a.name, pos: a.pos, end: a.end };
-      const canon = childValue(a, rn, sc, parts[k]);
-      if (canon !== undefined) cand.canon = canon;
-      cands.push(cand);
-      cmdAt.set(a.pos, parts[k]);
+    for (let k = 0, as: Assignment[] | null; k < parts.length && (as = assigns(parts[k])); k++) {
+      for (const a of as) {
+        const cand: ChildAssign = { name: a.name, pos: a.pos, end: a.end };
+        const canon = childValue(a, rn, sc, parts[k]);
+        if (canon !== undefined) cand.canon = canon;
+        cands.push(cand);
+        cmdAt.set(a.pos, parts[k]);
+      }
       if (node.operators?.[k] !== "&&") break;
     }
   }

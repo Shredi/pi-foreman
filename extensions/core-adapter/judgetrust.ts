@@ -48,6 +48,8 @@ async function trusted(rec: ReadRecord, real: string, scope: JudgeReadScope, run
  * and identical to HEAD. `seen` holds the answers of this verdict by real path. The checks of one round run in parallel.
  */
 export async function trustedReads(records: ReadRecord[], scope: JudgeReadScope, seen: Map<string, boolean>, run: GitRun = gitRun): Promise<string[]> {
+  // a write or edit call of the same message may change any file before the run: no file gets the mark (a hard link to a written file included)
+  if (scope.siblings?.changes) return [];
   const pf = scope.platform;
   const cands = records.filter((r) => r.outcome === "ok" && r.real && !CONTROL.test(r.real) && (scope.trusted ?? []).some((t) => inside(pf, r.real as string, t)) && !(scope.writable ?? []).some((w) => inside(pf, r.real as string, w)));
   const fresh = [...new Map(cands.filter((r) => !seen.has(r.real as string)).map((r) => [r.real as string, r])).values()];

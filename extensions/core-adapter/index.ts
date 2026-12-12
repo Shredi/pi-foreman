@@ -168,6 +168,8 @@ import { workspaceOf } from "./python.ts";
 import { defuseLinkedNodeModules, linkNotice, nodeModulesIsLink } from "./linkguard.ts";
 import { declaredFor } from "./judgedeclared.ts";
 import { judgeReadScope } from "./judgereads.ts";
+import type { JudgeReadScope } from "./judgereads.ts";
+import { siblingFacts } from "./judgesiblings.ts";
 import { dialogFields, dialogsJson } from "./dialogs.ts";
 import { AskFlag } from "./askflag.ts";
 import { START_NOTE_ENTRY, START_NOTE_TYPE, startNoteRecorded, startNoteText } from "./startnote.ts";
@@ -4635,6 +4637,11 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         if (shellWrite) return shellWrite;
       }
       // the judge step of a judge-first danger: also the second look after a protected-target check allowed the call (both get file reads)
+      // the write and edit calls beside this one in its assistant message (Pi preflights all calls of a message before any runs): the judge may read what a sibling write is about to create
+      const withSiblings = (scope: JudgeReadScope | undefined): JudgeReadScope | undefined => {
+        const siblings = scope ? siblingFacts((ctx.sessionManager.getBranch?.() ?? []) as unknown[], event.toolCallId, ctx.cwd, os.homedir(), platform) : undefined;
+        return scope && siblings ? { ...scope, siblings } : scope;
+      };
       const judgeDanger = async (danger: { name: string; reason: string }, dangers: string[] | undefined) => {
         const cause = `${danger.name}: ${danger.reason}`;
         const facts = reviewGitFacts(ctx.cwd);
@@ -4652,7 +4659,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         // the judge reads the call first: a clear runs it; an owner answer naming one of six classes asks the owner (a child asks its parent); a refuse, an
         // unsure and every failure refuse the call with the reason, nobody is asked; an answer that stayed unreadable after the one retry asks the owner (a child its parent) like an owner answer, with no class
         // file reads: not for the withheld kinds (the judge sees no task text for them on purpose); a call on another machine or in a container may read the local files it names (the judge is told the read shows the local copy); a child adds its own output and scratch dirs
-        const { readScope, declared } = declaredFor(labels, false, () => judgeReadScope({ cwd: ctx.cwd, worktree: workspaceOf(ctx.cwd).root, ...(gs.isChild && roots?.out ? { out: roots.out } : {}), ...(gs.isChild && roots?.scratch[0] ? { scratch: roots.scratch[0] } : {}), agentDir: gs.agentDir, home: os.homedir(), platform, config: gs.config.config as never, ...(roots ? { readRoots: readRootsOfGate(roots), install: roots.install, writeRoots: [roots.worktree, ...roots.scratch, ...(roots.out ? [roots.out] : [])] } : {}) }), workspaceOf(ctx.cwd).root);
+        const { readScope, declared } = declaredFor(labels, false, () => withSiblings(judgeReadScope({ cwd: ctx.cwd, worktree: workspaceOf(ctx.cwd).root, ...(gs.isChild && roots?.out ? { out: roots.out } : {}), ...(gs.isChild && roots?.scratch[0] ? { scratch: roots.scratch[0] } : {}), agentDir: gs.agentDir, home: os.homedir(), platform, config: gs.config.config as never, ...(roots ? { readRoots: readRootsOfGate(roots), install: roots.install, writeRoots: [roots.worktree, ...roots.scratch, ...(roots.out ? [roots.out] : [])] } : {}) })), workspaceOf(ctx.cwd).root);
         const judged = await rt.classifier.judge(
           { tool: gview.toolName, payload, reason: cause, ...(dangers ? { labels: dangers } : {}), kind, role, cwd: ctx.cwd, worktree: workspaceOf(ctx.cwd).root, ...(roots?.roundReadOnly ? { roundReadOnly: true } : {}), defaultBranch: facts.defaultBranch, currentBranch: facts.branch, protectedBranches: [...protectedSet(floorEnvOf(gs, ctx.cwd, sessionDirOf(ctx)))], ...(ownerMessage ? { ownerMessage } : {}), ...(helper ? {} : { ownerBlock: ownerMessage ?? "" }), ...(ownerAnswers.length ? { ownerAnswers } : {}), ...(withhold || helper ? {} : (() => { const handoffDir = ownChildHandoff(gs); return handoffDir ? { handoffDir } : {}; })()), ...(gs.isChild && roots ? { childDirs: { ...(roots.out ? { out: roots.out } : {}), ...(roots.scratch[0] ? { scratch: roots.scratch[0] } : {}) } } : {}), ...(launchTask !== undefined ? { launchTask } : {}), ...(ledger && !withhold ? { ledger } : {}), ...(withhold ? { withhold } : {}), ...(readScope ? { readScope } : {}), ...(declared.length ? { declared } : {}), ...(hasOwnFacts(owns) ? { owns } : {}), ...(withhold || helper ? {} : { harnessCli: harnessCliFact() }), ...(resolved.allow.length ? { allow: resolved.allow.map((a) => ({ id: a.id, text: a.text, hash: a.hash })) } : {}) },
           {

@@ -35,7 +35,7 @@ const clear = (extra: Record<string, unknown> = {}): string => JSON.stringify({ 
 
 test("without sentences the system texts and the request are pinned: hashes updated by the push judge rule (git facts in the request, push rule in the text)", () => {
   assert.equal(sha(judgeSystemPrompt(false)), "835e70c2611f7d11beb3965b046073563960edbfa3c3abd8a6206d8d271110fa");
-  assert.equal(sha(judgeSystemPrompt(true)), "56e63feba6b145db236b4b00626817ad6e7e8e39c94a5a4413911eba50885e73");
+  assert.equal(sha(judgeSystemPrompt(true)), "a0444f8f813f1677d9e199a171a90cd22538b74ebac4939f7cb219b388872f1e");
   assert.equal(sha(judgeRequestText(CALL, "abc")), "70824775fb7146b876b785bd1a6859a49e46beee9fe47299e9b9fb1e20ea8f3f");
   assert.equal(judgeRequestText({ ...CALL, allow: [] }, "abc"), judgeRequestText(CALL, "abc"));
   assert.equal(judgeSystemPrompt(false, false), judgeSystemPrompt(false));

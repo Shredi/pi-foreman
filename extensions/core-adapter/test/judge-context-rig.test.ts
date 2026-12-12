@@ -140,7 +140,7 @@ test("the bound ledger rides in the judge request as context of unknown author: 
 
 // ------------------------------------------------------------------ withholding
 
-// remote-asks: a call on another machine (danger-remote, danger-remote-command) now sends the task text and only gets no file reads; the lines moved to REMOTE_LINES, the new test below pins them
+// remote-asks: a call on another machine (danger-remote, danger-remote-command) now sends the task text and may read files like any other call (pinned in judge-context.test.ts); the lines moved to REMOTE_LINES, the new test below pins them
 const REMOTE_LINES: [string, string][] = [
   ["danger-remote", "ssh host ls"],
   ["danger-remote-command", "docker exec c rm -rf /srv/x"],
@@ -269,7 +269,7 @@ test("protected check, child: the launch task is sent for a host entry in mode m
   assert.ok(!r.requests[0].includes("(not shown for this kind of call)"));
 });
 
-test("a call on another machine carries the task and gets no file reads (owner session and child)", async (t) => {
+test("a call on another machine carries the task and may read files (owner session and child)", async (t) => {
   for (const child of [true, false]) {
     const r = await rig(t, { child });
     await r.prompt(TASK);
