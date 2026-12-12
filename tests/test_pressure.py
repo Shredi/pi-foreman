@@ -1,3 +1,4 @@
+import io
 import json
 import os
 import subprocess
@@ -227,6 +228,98 @@ class FiveMinuteGateTest(unittest.TestCase):
     def test_one_minute_value_never_decides(self):
         rec = fp.classify(host(load1PerCore=99.0), LIMITS, NOW)
         self.assertEqual(rec["level"], "ok")
+
+
+class HysteresisTest(unittest.TestCase):
+    """Entry lines stay at 2x / 0.5x; a critical reason is kept until the value passes the exit line (1.5x / 0.75x)."""
+
+    def prev(self, **kw):
+        h = host(**kw)
+        return fp.classify(h, LIMITS, NOW)
+
+    def test_severe_written(self):
+        self.assertEqual(fp.classify(host(loadPerCore=3.0, freeDiskGB=1.0), LIMITS, NOW)["severe"], ["load", "disk"])
+        self.assertEqual(fp.classify(host(loadPerCore=2.0), LIMITS, NOW)["severe"], [])
+        self.assertEqual(fp.classify(OK_HOST, LIMITS, NOW)["severe"], [])
+
+    def test_enter_at_entry_line_only(self):
+        # 1.7x max (2.55) is below the 2x entry line (3.0): high without a previous critical record
+        rec = fp.classify(host(loadPerCore=2.55), LIMITS, NOW, prev=None)
+        self.assertEqual((rec["level"], rec["reasons"]), ("high", ["load"]))
+        rec = fp.classify(host(loadPerCore=3.0), LIMITS, NOW, prev=None)
+        self.assertEqual(rec["level"], "critical")
+
+    def test_load_hold_and_leave(self):
+        prev = self.prev(loadPerCore=3.2)
+        held = fp.classify(host(loadPerCore=2.55), LIMITS, NOW, prev=prev)
+        self.assertEqual((held["level"], held["reasons"], held["severe"]), ("critical", ["load"], ["load"]))
+        left = fp.classify(host(loadPerCore=2.1), LIMITS, NOW, prev=prev)  # 1.4x
+        self.assertEqual((left["level"], left["severe"]), ("high", []))
+
+    def test_load_hold_needs_both_windows(self):
+        prev = self.prev(loadPerCore=3.2)
+        rec = fp.classify(host(loadPerCore=2.55, load1PerCore=2.0), LIMITS, NOW, prev=prev)
+        self.assertEqual(rec["level"], "high")
+
+    def test_mem_hold_and_leave(self):
+        prev = self.prev(freeMemMB=400)
+        self.assertEqual(fp.classify(host(freeMemMB=700), LIMITS, NOW, prev=prev)["level"], "critical")  # < 768
+        self.assertEqual(fp.classify(host(freeMemMB=800), LIMITS, NOW, prev=prev)["level"], "high")
+
+    def test_disk_hold_and_leave(self):
+        prev = self.prev(freeDiskGB=2.0)
+        self.assertEqual(fp.classify(host(freeDiskGB=3.5), LIMITS, NOW, prev=prev)["level"], "critical")  # < 3.75
+        self.assertEqual(fp.classify(host(freeDiskGB=4.0), LIMITS, NOW, prev=prev)["level"], "high")
+
+    def test_hold_only_for_a_reason_that_was_severe(self):
+        prev = self.prev(loadPerCore=3.2)  # load severe, disk not
+        rec = fp.classify(host(loadPerCore=2.55, freeDiskGB=3.5), LIMITS, NOW, prev=prev)
+        self.assertEqual((rec["reasons"], rec["severe"]), (["load", "disk"], ["load"]))
+
+    def test_no_hold_when_prev_was_only_high(self):
+        prev = self.prev(loadPerCore=2.0)
+        self.assertEqual(fp.classify(host(loadPerCore=2.55), LIMITS, NOW, prev=prev)["level"], "high")
+
+    def test_no_hold_without_severe_field(self):
+        prev = dict(self.prev(loadPerCore=3.2))
+        del prev["severe"]
+        self.assertEqual(fp.classify(host(loadPerCore=2.55), LIMITS, NOW, prev=prev)["level"], "high")
+
+    def test_no_hold_when_prev_not_critical(self):
+        prev = dict(self.prev(loadPerCore=3.2), level="ok", reasons=["stale"])
+        self.assertEqual(fp.classify(host(loadPerCore=2.55), LIMITS, NOW, prev=prev)["level"], "high")
+
+
+class SampleHoldCliTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.state = os.path.join(self.tmp.name, "pressure.json")
+
+    def sample(self, load, *extra):
+        fixture = os.path.join(self.tmp.name, "host.json")
+        Path(fixture).write_text(json.dumps(host(loadPerCore=load)))
+        out = io.StringIO()
+        argv = ["sample", "--state", self.state, "--limits", json.dumps(LIMITS), "--fixture", fixture, *extra]
+        with mock.patch("sys.stdout", out):
+            self.assertEqual(fp.main(argv), 0)
+        return json.loads(out.getvalue())
+
+    def test_second_sample_holds_critical(self):
+        self.assertEqual(self.sample(3.2)["level"], "critical")
+        self.assertEqual(self.sample(2.55)["level"], "critical")
+        self.assertEqual(self.sample(2.1)["level"], "high")
+        self.assertEqual(self.sample(2.55)["level"], "high")
+
+    def test_stale_previous_record_holds_nothing(self):
+        self.sample(3.2)
+        old = json.load(open(self.state, encoding="utf-8"))
+        old["at"] = (datetime.now(timezone.utc) - timedelta(seconds=200)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        Path(self.state).write_text(json.dumps(old))
+        self.assertEqual(self.sample(2.55, "--sample-seconds", "30")["level"], "high")
+        # a longer configured interval keeps the same record fresh
+        Path(self.state).write_text(json.dumps(old))
+        self.assertEqual(self.sample(2.55, "--sample-seconds", "100")["level"], "critical")
 
 
 if __name__ == "__main__":

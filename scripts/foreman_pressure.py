@@ -2,7 +2,7 @@
 """Host pressure sampler: load per core, free memory, free workspace disk. Stdlib only, Python 3.13+.
 
 sample() never raises: a probe that fails yields None. classify() turns a sample and the
-resources limits into {level, reasons, at, host}; the load reason needs both the 5-minute and the 1-minute
+resources limits into {level, reasons, severe, at, host}; the load reason needs both the 5-minute and the 1-minute
 load per core over the limit (a load that has already dropped does not gate); write_state()/read_state() keep it in
 <agentDir>/pi-foreman/state/pressure.json.
 """
@@ -97,17 +97,23 @@ def _iso(now):
     return now.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def classify(host, limits, now=None):
-    """{level, reasons, at, host} from a sample and the resources limits."""
-    now = now or datetime.now(timezone.utc)
-    reasons, level = [], "ok"
+def classify(host, limits, now=None, prev=None):
+    """{level, reasons, severe, at, host} from a sample and the resources limits.
 
-    def hit(token, crossed, severe):
+    `severe` lists the reasons that are critical. `prev` is the previous fresh record: a reason that was severe in it stays severe
+    until its value passes the exit line (load 1.5x the limit, free memory and disk 0.75x), so a short dip does not end critical.
+    """
+    now = now or datetime.now(timezone.utc)
+    reasons, severe_tokens, level = [], [], "ok"
+    held = set(prev.get("severe") or []) if isinstance(prev, dict) and prev.get("level") == "critical" else set()
+
+    def hit(token, crossed, severe, holds):
         nonlocal level
         if not crossed:
             return
         reasons.append(token)
-        if severe:
+        if severe or (token in held and holds):
+            severe_tokens.append(token)
             level = "critical"
         elif level == "ok":
             level = "high"
@@ -116,12 +122,13 @@ def classify(host, limits, now=None):
     mem, disk = host.get("freeMemMB"), host.get("freeDiskGB")
     max_load, min_mem, min_disk = (limits.get(k) for k in ("maxLoadPerCore", "minFreeMemMB", "minFreeDiskGB"))
     if load is not None and load1 is not None and max_load is not None:
-        hit("load", load > max_load and load1 > max_load, load >= 2 * max_load and load1 >= 2 * max_load)
+        hit("load", load > max_load and load1 > max_load, load >= 2 * max_load and load1 >= 2 * max_load,
+            load >= 1.5 * max_load and load1 >= 1.5 * max_load)
     if mem is not None and min_mem is not None:
-        hit("mem", mem < min_mem, mem < min_mem / 2.0)
+        hit("mem", mem < min_mem, mem < min_mem / 2.0, mem < min_mem * 0.75)
     if disk is not None and min_disk is not None:
-        hit("disk", disk < min_disk, disk < min_disk / 2.0)
-    return {"level": level, "reasons": reasons, "at": _iso(now), "host": host}
+        hit("disk", disk < min_disk, disk < min_disk / 2.0, disk < min_disk * 0.75)
+    return {"level": level, "reasons": reasons, "severe": severe_tokens, "at": _iso(now), "host": host}
 
 
 def write_state(path, rec):
@@ -165,6 +172,7 @@ def main(argv=None):
     s.add_argument("--state", required=True)
     s.add_argument("--limits", required=True)
     s.add_argument("--fixture")
+    s.add_argument("--sample-seconds", type=int, default=30)
     r = sub.add_parser("read")
     r.add_argument("--state", required=True)
     r.add_argument("--sample-seconds", type=int, default=30)
@@ -182,7 +190,7 @@ def main(argv=None):
         except (ValueError, OSError) as exc:
             print("foreman_pressure: %s" % exc, file=sys.stderr)
             return 2
-        rec = classify(host, limits)
+        rec = classify(host, limits, prev=read_state(args.state, args.sample_seconds))
         if sys.platform != "win32":
             # A stop kills the sampler: unwind through write_state so its temp file is unlinked.
             # Not on Windows: Node's kill terminates the process outright, so a handler is useless there.

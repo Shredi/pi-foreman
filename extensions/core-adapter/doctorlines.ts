@@ -175,7 +175,7 @@ export function unusedKeyLines(config: unknown): string[] {
 export async function pressureLines(i: { agentDir: string; cwd: string; config: unknown; env: NodeJS.ProcessEnv; now: () => number; run: (args: string[]) => Promise<unknown> }): Promise<string[]> {
   try {
     const file = pressurePath(i.agentDir);
-    const args = ["sample", "--workspace", i.cwd, "--state", file, "--limits", JSON.stringify(limitsOf(i.config))];
+    const args = ["sample", "--workspace", i.cwd, "--state", file, "--limits", JSON.stringify(limitsOf(i.config)), "--sample-seconds", String(sampleSecondsOf(i.config))];
     const fx = i.env[PRESSURE_FIXTURE_ENV]?.trim();
     if (fx) args.push("--fixture", fx);
     await i.run(args);

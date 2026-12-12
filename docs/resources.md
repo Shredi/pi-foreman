@@ -25,6 +25,7 @@ The project layer can only tighten: it may lower `maxLoadPerCore` and raise `min
 
 - `high`: a limit is crossed (`load`, `mem` or `disk`). `load` needs both the 5-minute and the 1-minute load per core above `maxLoadPerCore`.
 - `critical`: both load values are at least twice `maxLoadPerCore`, or free memory or disk is below half its limit.
+  `critical` has a safety band: it starts at those lines and ends only at the exit lines, load 1.5 times `maxLoadPerCore` (both values) and free memory or disk 0.75 times its limit, so a short dip does not end it. The record lists the critical reasons in `severe`; the sampler keeps a reason critical while the previous record (not older than three sample intervals) had it in `severe` and the value is still past its exit line.
 - `ok`: nothing is crossed, or a probe is `unknown` (a field whose probe fails is skipped, never counted as a hit).
 
 ## What the gate does
