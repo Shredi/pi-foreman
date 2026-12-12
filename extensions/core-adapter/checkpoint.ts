@@ -46,8 +46,8 @@ export interface PlanRecord {
   status: PlanStatus;
   approvedAt: string | null;
   by: "user" | "rig" | null;
-  /** Where the approval came from (planstate.ts persists it): always the owner's dialog; no file from a parent approves a plan. */
-  source?: "dialog";
+  /** Where the approval came from (planstate.ts persists it): the owner's dialog, or `store` for an approval found again after a reload by plan text alone; no file from a parent approves a plan. */
+  source?: "dialog" | "store";
   note?: string;
 }
 
@@ -425,6 +425,21 @@ export function readStored(agentDir: string, hash: string): StoredPlan | null {
   } catch {
     return null;
   }
+}
+
+/**
+ * The fact "the owner approved this plan" for a helper agent's judge call, checked fresh: the plan file at `ref.path` (a regular file, one link, at most 1 MiB) must still have the version hash
+ * `ref.hash` (the record's own rule `planHash`: a markdown body above any ruling heading, a page whole), and the harness-only approval store must hold an approval of that version given by the
+ * owner (`by: "user"`, not a non-interactive run) with a time that parses. The topic comes from the store (a safe name). Any failure is null (fails closed).
+ */
+export function approvedPlanFact(agentDir: string, ref: { path: string; hash: string }): { topic: string; at: string } | null {
+  if (!path.isAbsolute(ref.path) || !HASH_RE.test(ref.hash)) return null;
+  const file = readRegularFile(ref.path, 1024 * 1024);
+  if ("refusal" in file) return null;
+  if (planHash(path.basename(ref.path), file.bytes) !== ref.hash) return null;
+  const st = readStored(agentDir, ref.hash);
+  if (!st || st.approval?.by !== "user" || !Number.isFinite(new Date(st.approval.at).getTime())) return null;
+  return { topic: st.topic, at: st.approval.at };
 }
 
 /** Merge `patch` into the stored entry of a plan version (temp file + rename); a failure is not fatal and returns false. */

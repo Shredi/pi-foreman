@@ -81,6 +81,12 @@ export interface LaunchBinding {
   workDir?: string;
   /** A builder launch with `parts`: the number of numbered parts the task has (1..20). */
   parts?: number;
+  /**
+   * The plan the launching session's owner approved in its own plan dialog: the plan file (absolute path) and its version hash. Written only by the adapter at the launch (index.ts recordLaunchUsage), from a plan
+   * record with status approved, by the user, source dialog and an unchanged hash; a foreman-supplied binding is dropped (`stripBinding`). The helper only names the plan here: it re-checks the file and the
+   * approval store at every judge call (`approvedPlanFact`), so a ref alone never gives the judge a fact.
+   */
+  plan?: { path: string; hash: string };
 }
 
 export interface LadderLimits {
@@ -292,9 +298,10 @@ export function readBinding(env: Env): LaunchBinding | null {
     const noAsk = b.noAsk === "deny" || b.noAsk === "no-pane" ? b.noAsk : undefined;
     const verdictDir = str(b.verdictDir);
     const workDir = str(b.workDir);
+    const planRef = isObj(b.plan) && typeof b.plan.path === "string" && path.isAbsolute(b.plan.path) && typeof b.plan.hash === "string" && /^[0-9a-f]{64}$/.test(b.plan.hash) ? { plan: { path: b.plan.path, hash: b.plan.hash } } : {};
     const items = Array.isArray(b.items) ? b.items.map(itemId).filter((x): x is number | "V" => x !== null) : null;
     const mcp = b.mcp === undefined ? {} : { mcp: Array.isArray(b.mcp) && b.mcp.every((x) => typeof x === "string") ? (b.mcp as string[]) : [] }; // malformed fails closed
-    return { foremanSession, workspace: str(b.workspace) ?? "", role, launchId, kind, model: str(b.model), ...limit, ...(scratch && path.isAbsolute(scratch) ? { scratch } : {}), ...(scratch && out && path.isAbsolute(scratch) && path.isAbsolute(out) ? { out } : {}), ...(askDir && path.isAbsolute(askDir) ? { askDir } : {}), ...(noAsk ? { noAsk } : {}), ...(verdictDir && path.isAbsolute(verdictDir) ? { verdictDir } : {}), ...(items ? { items } : {}), ...(workDir && path.isAbsolute(workDir) ? { workDir } : {}), ...(pos(b.parts) && (b.parts as number) <= 20 ? { parts: b.parts as number } : {}), ...(handoffDir && (path.isAbsolute(handoffDir) || path.win32.isAbsolute(handoffDir)) ? { handoffDir } : {}), ...(b.retro === true ? { retro: true } : {}), ...mcp, ...(pos(b.reads) ? { reads: b.reads as number } : {}), ...(b.install === true ? { install: true as const } : {}), ...(b.worktree === true ? { worktree: true as const } : {}), ...(b.highStakes === true ? { highStakes: true as const } : {}), ...(pos(b.callLimitSeconds) ? { callLimitSeconds: b.callLimitSeconds as number } : {}), ...(pos(b.activeLimitSeconds) ? { activeLimitSeconds: b.activeLimitSeconds as number } : {}) };
+    return { foremanSession, workspace: str(b.workspace) ?? "", role, launchId, kind, model: str(b.model), ...limit, ...(scratch && path.isAbsolute(scratch) ? { scratch } : {}), ...(scratch && out && path.isAbsolute(scratch) && path.isAbsolute(out) ? { out } : {}), ...(askDir && path.isAbsolute(askDir) ? { askDir } : {}), ...(noAsk ? { noAsk } : {}), ...(verdictDir && path.isAbsolute(verdictDir) ? { verdictDir } : {}), ...(items ? { items } : {}), ...(workDir && path.isAbsolute(workDir) ? { workDir } : {}), ...(pos(b.parts) && (b.parts as number) <= 20 ? { parts: b.parts as number } : {}), ...(handoffDir && (path.isAbsolute(handoffDir) || path.win32.isAbsolute(handoffDir)) ? { handoffDir } : {}), ...(b.retro === true ? { retro: true } : {}), ...mcp, ...(pos(b.reads) ? { reads: b.reads as number } : {}), ...(b.install === true ? { install: true as const } : {}), ...(b.worktree === true ? { worktree: true as const } : {}), ...(b.highStakes === true ? { highStakes: true as const } : {}), ...(pos(b.callLimitSeconds) ? { callLimitSeconds: b.callLimitSeconds as number } : {}), ...(pos(b.activeLimitSeconds) ? { activeLimitSeconds: b.activeLimitSeconds as number } : {}), ...planRef };
   } catch {
     return null;
   }
