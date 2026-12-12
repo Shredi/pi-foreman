@@ -214,11 +214,26 @@ test("a high-stakes FAIL, then a normal PASS recorded before it, then a FAIL on 
 test("plan reviews never trip a chase", async (t) => {
   const { w, a } = await rig(t);
   const plan = { verdict: "fail" as const, findings: [def("plan.md", "other", "a")] };
+  let ran = 0;
   for (const n of [1, 2, 3]) {
     const r = await a.reviewLaunch(`[plan-review] review .workflow/scratch/plan-widget.md round ${n}`);
-    if (r.blocked) break;
+    if (r.blocked) break; // a later round may meet the plan's own repeat stop; only the rule is judged below
+    ran++;
     a.endRunRecord(r.id, { ...plan, findings: [def("plan.md", "other", `finding ${n}`)] });
     await settled();
   }
   assert.equal((await chases(w)).length, 0);
+  const data = w.ceremonyEntries().at(-1)?.data as { reviews?: { kind?: string }[]; lineages?: { reviews?: number }[]; loopStop?: { rule?: string } } | undefined;
+  assert.ok(ran >= 2, "at least two plan rounds ran");
+  assert.ok((data?.reviews?.filter((x) => x.kind === "plan").length ?? 0) >= 2, "plan records of kind plan were recorded");
+  assert.equal(data?.lineages?.[0]?.reviews, ran, "the plan lineage counts every round that ran");
+  assert.notEqual(data?.loopStop?.rule, "chase");
+});
+
+test("a long fc: key is cut to 60 characters with … in the refusal, the stored key stays full", () => {
+  const key = `fc:${"d/".repeat(40)}x.ts:race`;
+  const stop: LoopStop = { rule: "chase", kind: "code", sig: [key] };
+  assert.ok(loopRefusal(stop).includes(`${key.slice(0, 59)}…`));
+  assert.ok(!loopRefusal(stop).includes(key));
+  assert.equal(stop.sig[0], key);
 });

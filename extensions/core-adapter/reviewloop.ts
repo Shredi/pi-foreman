@@ -118,8 +118,8 @@ export function chaseOf(rounds: readonly ChaseEntry[], cur: ChaseEntry): string[
   return prev && prev.cwd === cur.cwd ? chaseVerdict(prev, cur) : null;
 }
 
-/** A sig key as the refusal text shows it: a `txt:` key cut to 60 characters with `…` (the stored key keeps the full text). */
-const shownKey = (k: string): string => (k.startsWith("txt:") && k.length > 60 ? `${k.slice(0, 59)}…` : k);
+/** A sig key as the refusal text shows it: a `txt:` or `fc:` key cut to 60 characters with `…` (the stored key keeps the full text). */
+const shownKey = (k: string): string => ((k.startsWith("txt:") || k.startsWith("fc:")) && k.length > 60 ? `${k.slice(0, 59)}…` : k);
 
 /** Why a stop refuses: the reason clause of the refusal text. */
 function whyOf(stop: LoopStop): string {
