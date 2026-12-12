@@ -406,13 +406,58 @@ class PiRpc:
             ans.update({"type": "extension_ui_response", "id": rec["id"]})
             self.send(ans)
 
+    def _wait_idle(self, answers, out, deadline):
+        """Block until `get_state` says the session is neither streaming nor compacting (a late background wake may still be running).
+
+        Streaming: consume records until `agent_settled`, then ask again. Only compacting (a compaction outside a run may end without
+        `agent_settled`): consume records for up to 0.5 s, then ask again. Every record read goes to `out`; dialogs are answered from `answers`.
+        """
+        while True:
+            rid = self.next_id()
+            self.send({"id": rid, "type": "get_state"})
+            settled, state = False, None
+            while state is None:
+                rec = self._next(deadline)
+                out.append(rec)
+                self._answer(rec, answers)
+                if rec.get("type") == "agent_settled":
+                    settled = True
+                if rec.get("type") == "response" and rec.get("id") == rid:
+                    if not rec.get("success"):
+                        raise RuntimeError("get_state failed: %s" % rec.get("error"))
+                    state = rec.get("data") or {}
+            if state.get("isStreaming"):
+                # A settle that landed before the response ended that run already: ask again instead of waiting for another.
+                while not settled:
+                    rec = self._next(deadline)
+                    out.append(rec)
+                    self._answer(rec, answers)
+                    settled = rec.get("type") == "agent_settled"
+            elif state.get("isCompacting"):
+                until = min(deadline, time.time() + 0.5)
+                while True:
+                    try:
+                        rec = self._next(until)
+                    except TimeoutError:
+                        break
+                    out.append(rec)
+                    self._answer(rec, answers)
+            else:
+                return
+
     def prompt(self, text, answers=None, timeout=60.0):
-        """Send a prompt and collect records until `agent_settled` (or a handled disposition)."""
+        """Wait until the session is idle, send a prompt and collect records until `agent_settled` (or a handled disposition).
+
+        The prompt goes with `streamingBehavior: "followUp"`, so a wake that starts in the gap queues it instead of failing with
+        "Agent is already processing". An `agent_settled` counts as the end only after the prompt's own response arrived.
+        """
         answers = list(answers or [])
-        rid = self.next_id()
-        self.send({"id": rid, "type": "prompt", "message": text})
         deadline = time.time() + timeout
         out = []
+        self._wait_idle(answers, out, deadline)
+        rid = self.next_id()
+        self.send({"id": rid, "type": "prompt", "message": text, "streamingBehavior": "followUp"})
+        responded = False
         handled = False
         while True:
             try:
@@ -426,11 +471,12 @@ class PiRpc:
             if rec.get("type") == "response" and rec.get("id") == rid:
                 if not rec.get("success"):
                     raise RuntimeError("prompt rejected: %s" % rec.get("error"))
+                responded = True
                 if (rec.get("data") or {}).get("disposition") == "handled":
                     # A command ran instead of a model turn: collect its notifications briefly.
                     handled = True
                     deadline = min(deadline, time.time() + 1.0)
-            if rec.get("type") == "agent_settled" and not handled:
+            if rec.get("type") == "agent_settled" and responded and not handled:
                 return out
 
     def request(self, record, timeout=15.0):

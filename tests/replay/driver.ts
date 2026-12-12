@@ -672,13 +672,67 @@ export class PiRpc {
     }
   }
 
-  /** Send a prompt and collect records until `agent_settled` (or a handled disposition). */
+  /**
+   * Block until `get_state` says the session is neither streaming nor compacting (a late background wake may still be running).
+   * Streaming: consume records until `agent_settled`, then ask again. Only compacting (a compaction outside a run may end without
+   * `agent_settled`): consume records for up to 0.5 s, then ask again. Every record read goes to `out`; dialogs are answered from `answers`.
+   */
+  private async waitIdle(answers: Answer[], out: Rec[], deadline: number): Promise<void> {
+    while (true) {
+      const rid = this.nextId();
+      this.send({ id: rid, type: "get_state" });
+      let settled = false;
+      let state: Rec | null = null;
+      while (state === null) {
+        const rec = await this.next(deadline);
+        out.push(rec);
+        this.answer(rec, answers);
+        if (rec.type === "agent_settled") settled = true;
+        if (rec.type === "response" && rec.id === rid) {
+          if (!rec.success) throw new Error(`get_state failed: ${pyText(rec.error ?? null)}`);
+          state = rec.data || {};
+        }
+      }
+      if (state.isStreaming) {
+        // A settle that landed before the response ended that run already: ask again instead of waiting for another.
+        while (!settled) {
+          const rec = await this.next(deadline);
+          out.push(rec);
+          this.answer(rec, answers);
+          settled = rec.type === "agent_settled";
+        }
+      } else if (state.isCompacting) {
+        const until = Math.min(deadline, nowSecs() + 0.5);
+        while (true) {
+          let rec: Rec;
+          try {
+            rec = await this.next(until);
+          } catch (err) {
+            if (err instanceof TimeoutError) break;
+            throw err;
+          }
+          out.push(rec);
+          this.answer(rec, answers);
+        }
+      } else {
+        return;
+      }
+    }
+  }
+
+  /**
+   * Wait until the session is idle, send a prompt and collect records until `agent_settled` (or a handled disposition).
+   * The prompt goes with `streamingBehavior: "followUp"`, so a wake that starts in the gap queues it instead of failing; an
+   * `agent_settled` counts as the end only after the prompt's own response arrived.
+   */
   async prompt(text: string, opts: { answers?: Answer[]; timeout?: number } = {}): Promise<Rec[]> {
     const answers = [...(opts.answers ?? [])];
-    const rid = this.nextId();
-    this.send({ id: rid, type: "prompt", message: text });
     let deadline = nowSecs() + (opts.timeout ?? 60);
     const out: Rec[] = [];
+    await this.waitIdle(answers, out, deadline);
+    const rid = this.nextId();
+    this.send({ id: rid, type: "prompt", message: text, streamingBehavior: "followUp" });
+    let responded = false;
     let handled = false;
     while (true) {
       let rec: Rec;
@@ -692,13 +746,14 @@ export class PiRpc {
       this.answer(rec, answers);
       if (rec.type === "response" && rec.id === rid) {
         if (!rec.success) throw new Error(`prompt rejected: ${pyText(rec.error ?? null)}`);
+        responded = true;
         if ((rec.data || {}).disposition === "handled") {
           // A command ran instead of a model turn: collect its notifications briefly.
           handled = true;
           deadline = Math.min(deadline, nowSecs() + 1.0);
         }
       }
-      if (rec.type === "agent_settled" && !handled) return out;
+      if (rec.type === "agent_settled" && responded && !handled) return out;
     }
   }
 
