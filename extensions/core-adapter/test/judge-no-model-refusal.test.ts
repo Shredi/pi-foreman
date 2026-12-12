@@ -14,7 +14,7 @@ async function refusal(t: Parameters<typeof r11Rig>[0], roles: Record<string, un
 
 test("no review role model: the refusal names the cause, the setting, the restart and the switch back", async (t) => {
   const text = await refusal(t, {}, true);
-  assert.match(text, /no review role model is set for the current provider/);
+  assert.match(text, /no review role model is set for provider fake,/);
   assert.match(text, /providers\.<p>\.roles\.review\.model/);
   assert.match(text, /restart the session/);
   assert.match(text, /switch back to a provider that has one/);
