@@ -64,3 +64,12 @@ test("the checker reports a made-up path and a made-up command (fails on a bad m
 test("the checker reports a map that does not parse", () => {
   assert.deepEqual(mapProblems(ROOT, () => ({ error: "invalid JSON" })), ["map does not parse: invalid JSON"]);
 });
+
+test("python and parity-cover cover the whole-tree scans of extensions/ and tests/", () => {
+  const map = G.readMapFile(ROOT).map;
+  for (const p of ["extensions/core-adapter/profiles.mjs", "tests/replay/driver.py"]) {
+    const w = G.selectGroups(map, [p]).wouldSelect;
+    assert.ok(w.includes("python"), `${p} selects python`);
+    assert.ok(w.includes("parity-cover"), `${p} selects parity-cover`);
+  }
+});
