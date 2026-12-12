@@ -534,19 +534,68 @@ const hhmm = (ms) => {
   return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 };
 
-/** `run <id> (pid N, cwd X), since HH:MM: <command>` for a lock holder (`unknown` for fields an older lock file lacks). */
-export function holderText(h) {
-  return `run ${h.id ?? "unknown"} (pid ${h.pid}, cwd ${h.cwd ?? "unknown"}), since ${hhmm(h.started)}: ${h.command ?? "unknown"}`;
+/** The holder's run time is over its usual time when it is more than this many times the median. */
+const OVER_USUAL_FACTOR = 1.5;
+const USUAL_MIN_RUNS = 3;
+const USUAL_DAYS = 7;
+const USUAL_CACHE_MS = 60_000;
+/** history dir -> {at, byCommand: Map<command, median ms | undefined>}; one history read per dir per minute. */
+const usualCache = new Map();
+
+/** The median run time (ms) of `command` over the last 7 days of `dir`'s history (reuse lines skipped, never-acquired runs skipped); undefined below 3 runs, without a dir or without a command. */
+export function usualRunMs(dir, command, now = Date.now()) {
+  if (!dir || !command) return undefined;
+  let c = usualCache.get(dir);
+  if (!c || now - c.at >= USUAL_CACHE_MS || now < c.at) {
+    const durations = new Map();
+    for (const e of readHistory(dir, USUAL_DAYS, now)) {
+      if (typeof e.command !== "string" || !e.acquired || e.reusedFrom !== undefined) continue;
+      const ms = Date.parse(e.ended) - Date.parse(e.acquired);
+      if (!Number.isFinite(ms) || ms < 0) continue;
+      (durations.get(e.command) ?? durations.set(e.command, []).get(e.command)).push(ms);
+    }
+    const byCommand = new Map();
+    for (const [cmd, list] of durations) {
+      if (list.length < USUAL_MIN_RUNS) continue;
+      list.sort((a, b) => a - b);
+      const mid = list.length >> 1;
+      byCommand.set(cmd, list.length % 2 ? list[mid] : (list[mid - 1] + list[mid]) / 2);
+    }
+    c = { at: now, byCommand };
+    usualCache.set(dir, c);
+  }
+  return c.byCommand.get(command);
 }
 
+/** `(h) => usual run time of h's command` for the history in `dir`, the `usualOf` of the wait lines. */
+export const usualOfDir = (dir) => (h) => usualRunMs(dir, h?.command);
+
+/**
+ * `run <id> (pid N, cwd X), since HH:MM (running M min[, usual U min][, over its usual time]): <command>` for a lock holder (`unknown` for fields an
+ * older lock file lacks). `opts.now` (default now) dates the age, `opts.usualMs` is the usual run time of the command; a non-finite `started` shows no age.
+ */
+export function holderText(h, opts = {}) {
+  const now = opts.now ?? Date.now();
+  let age = "";
+  if (Number.isFinite(h.started)) {
+    const run = now - h.started;
+    const usual = Number.isFinite(opts.usualMs) && opts.usualMs > 0 ? opts.usualMs : undefined;
+    age = ` (running ${minutes(Math.max(0, run))} min${usual === undefined ? "" : `, usual ${minutes(usual)} min`}${usual !== undefined && run > OVER_USUAL_FACTOR * usual ? ", over its usual time" : ""})`;
+  }
+  return `run ${h.id ?? "unknown"} (pid ${h.pid}, cwd ${h.cwd ?? "unknown"}), since ${hhmm(h.started)}${age}: ${h.command ?? "unknown"}`;
+}
+
+/** The text of every holder in `holders`, joined by "; "; `usualOf` maps a holder to its usual run time. */
+const holdersText = (holders, usualOf) => holders.map((h) => holderText(h, { usualMs: usualOf?.(h) })).join("; ");
+
 /** The wait line of a targeted run: `waiting for a targeted test slot (B of N busy), <place>; held by: <holder>; <holder>`. */
-export function slotWaitLine(holders, slots, place) {
-  return `waiting for a targeted test slot (${holders.length} of ${slots} busy), ${place}; held by: ${holders.map(holderText).join("; ")}`;
+export function slotWaitLine(holders, slots, place, usualOf) {
+  return `waiting for a targeted test slot (${holders.length} of ${slots} busy), ${place}; held by: ${holdersText(holders, usualOf)}`;
 }
 
 /** The wait line of a light run: `waiting for a light test slot (B of N busy), <place>; held by: <holder>; <holder>`. */
-export function lightSlotWaitLine(holders, slots, place) {
-  return `waiting for a light test slot (${holders.length} of ${slots} busy), ${place}; held by: ${holders.map(holderText).join("; ")}`;
+export function lightSlotWaitLine(holders, slots, place, usualOf) {
+  return `waiting for a light test slot (${holders.length} of ${slots} busy), ${place}; held by: ${holdersText(holders, usualOf)}`;
 }
 
 const minutes = (ms) => Number((ms / 60_000).toFixed(1));
@@ -567,8 +616,9 @@ const minutes = (ms) => Number((ms / 60_000).toFixed(1));
  */
 export async function acquireLock(
   file,
-  { files: slotFiles, light = false, pollMs = POLL_MS, stderr = process.stderr, maxWaitMs, deadlineAt, announceMs = 60_000, onHolder, shouldStop, id, command, heartbeatMs = HEARTBEAT_MS, heartbeatStaleMs = HEARTBEAT_STALE_MS, legacyMaxMs = 30 * 60_000, key, parkAt, graceMs = PARKED_STALE_MS, onDrop } = {},
+  { files: slotFiles, light = false, pollMs = POLL_MS, stderr = process.stderr, maxWaitMs, deadlineAt, announceMs = 60_000, onHolder, shouldStop, id, command, heartbeatMs = HEARTBEAT_MS, heartbeatStaleMs = HEARTBEAT_STALE_MS, legacyMaxMs = 30 * 60_000, key, parkAt, graceMs = PARKED_STALE_MS, onDrop, historyDir } = {},
 ) {
+  const usualOf = historyDir ? usualOfDir(historyDir) : undefined;
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const slotMode = slotFiles !== undefined;
   const files = slotFiles ?? [file];
@@ -657,7 +707,7 @@ export async function acquireLock(
         if (key !== holderKey || now - lastAnnounce >= announceMs) {
           if (holderKey !== undefined && key !== holderKey) progressStart = now;
           holderKey = key;
-          stderr.write(`${(light ? lightSlotWaitLine : slotWaitLine)(holders, files.length, place)}\n`);
+          stderr.write(`${(light ? lightSlotWaitLine : slotWaitLine)(holders, files.length, place, usualOf)}\n`);
           lastAnnounce = now;
         }
       }
@@ -672,10 +722,10 @@ export async function acquireLock(
         if (key !== holderKey) {
           if (holderKey !== undefined) progressStart = now;
           holderKey = key;
-          stderr.write(`waiting for the test lock held by ${holderText(info)}, ${place}\n`);
+          stderr.write(`waiting for the test lock held by ${holderText(info, { usualMs: usualOf?.(info) })}, ${place}\n`);
           lastAnnounce = now;
         } else if (now - lastAnnounce >= announceMs) {
-          stderr.write(`still waiting for the test lock held by ${holderText(info)}, ${place}; waited ${minutes(now - waitStart)} min\n`);
+          stderr.write(`still waiting for the test lock held by ${holderText(info, { usualMs: usualOf?.(info) })}, ${place}; waited ${minutes(now - waitStart)} min\n`);
           lastAnnounce = now;
         }
       }
@@ -1401,7 +1451,7 @@ function queueText(env, rec) {
     if (mine >= 0) parts.push(`position ${mine + 1} of ${names.length}`);
   } catch {}
   const holders = (rec.mode === "light" ? lightSlotPaths(env) : rec.mode === "targeted" ? slotPaths(env) : [lock]).map((f) => readLock(f)).filter(Boolean);
-  if (holders.length) parts.push(`${rec.mode === "light" ? "light slots" : rec.mode === "targeted" ? "slots" : "lock"} held by ${holders.map(holderText).join("; ")}`);
+  if (holders.length) parts.push(`${rec.mode === "light" ? "light slots" : rec.mode === "targeted" ? "slots" : "lock"} held by ${holdersText(holders, usualOfDir(historyDirOf(env)))}`);
   return parts.length ? `, ${parts.join(", ")}` : "";
 }
 
@@ -1564,14 +1614,16 @@ async function control(argv, env) {
   const dir = runsDirOf(env);
   if (argv[0] === "--list") {
     const h = readLock(lockPath(env));
-    process.stdout.write(`holder: ${h ? holderText(h) : "none"}\n`);
+    const usualOf = usualOfDir(historyDirOf(env));
+    const text = (x) => holderText(x, { usualMs: usualOf(x) });
+    process.stdout.write(`holder: ${h ? text(h) : "none"}\n`);
     slotPaths(env).forEach((f, k) => {
       const sh = readLock(f);
-      if (sh) process.stdout.write(`slot ${k}: ${holderText(sh)}\n`);
+      if (sh) process.stdout.write(`slot ${k}: ${text(sh)}\n`);
     });
     lightSlotPaths(env).forEach((f, k) => {
       const sh = readLock(f);
-      if (sh) process.stdout.write(`light slot ${k}: ${holderText(sh)}\n`);
+      if (sh) process.stdout.write(`light slot ${k}: ${text(sh)}\n`);
     });
     for (const r of liveRuns(dir)) process.stdout.write(`${runLine(r)}\n`);
     return 0;
@@ -2016,7 +2068,7 @@ async function main(rawArgv, env = process.env) {
   let holder; // the holder waited on, or the list of slot holders in targeted mode
   const maxMinutes = light ? lightSettings({ env }).maxMinutes : runCapMinutes({ env, cmd, args, targeted });
   const limitLine = () =>
-    `foreman_test_run: time limit of ${limitS} s reached after ${elapsedS()} s; stopped the run${holder ? `; waited for the ${targeted || light ? "slots held by" : "lock held by"} ${[holder].flat().map(holderText).join("; ")}` : ""}\n`;
+    `foreman_test_run: time limit of ${limitS} s reached after ${elapsedS()} s; stopped the run${holder ? `; waited for the ${targeted || light ? "slots held by" : "lock held by"} ${holdersText([holder].flat(), usualOfDir(historyDirOf(env)))}` : ""}\n`;
   // a signal while waiting ends the process; the exit handlers remove the record, the stop file and the ticket
   // (the lock may be taken already while the facts are awaited: release it and kill the git children first)
   const waitSignals = ["SIGINT", "SIGTERM", "SIGHUP"].map((s) => [
@@ -2052,6 +2104,7 @@ async function main(rawArgv, env = process.env) {
         onDrop: (reason) => process.stderr.write(`foreman_test_run: dropped a test-queue ticket: ${reason}\n`),
         id,
         command: record.command,
+        historyDir: historyDirOf(env),
       });
     } catch (e) {
       abortFacts();
@@ -2064,7 +2117,7 @@ async function main(rawArgv, env = process.env) {
         return 130;
       }
       if (e instanceof LockParked) {
-        if (e.reason === "no-progress") process.stderr.write(`foreman_test_run: gave up waiting for the ${waitWhat} after ${minutes(e.waitedMs)} min${e.holder && !slotted ? `; held by ${holderText(e.holder)}` : ""}\n`);
+        if (e.reason === "no-progress") process.stderr.write(`foreman_test_run: gave up waiting for the ${waitWhat} after ${minutes(e.waitedMs)} min${e.holder && !slotted ? `; held by ${holderText(e.holder, { usualMs: usualOfDir(historyDirOf(env))(e.holder) })}` : ""}\n`);
         process.stderr.write(`foreman_test_run: still waiting for the ${waitWhat} (queue position ${e.position} of ${e.total}); your place is kept, run the same command again\n`);
         return 75;
       }
@@ -2073,7 +2126,7 @@ async function main(rawArgv, env = process.env) {
         process.stderr.write(limitLine());
         return 124;
       }
-      const heldBy = slotted ? e.holders?.map(holderText).join("; ") : e.holder && holderText(e.holder);
+      const heldBy = slotted ? e.holders && holdersText(e.holders, usualOfDir(historyDirOf(env))) : e.holder && holderText(e.holder, { usualMs: usualOfDir(historyDirOf(env))(e.holder) });
       process.stderr.write(`foreman_test_run: gave up waiting for the ${waitWhat} after ${minutes(e.waitedMs)} min; held by ${heldBy || "an unknown run"}\n`);
       return 75;
     }

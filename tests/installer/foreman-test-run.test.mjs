@@ -75,7 +75,7 @@ test("a second run waits with one line until the first releases", async () => {
     assert.match(second.out, /second ran/);
     const lines = noStart(second.err).trim().split("\n");
     assert.equal(lines.length, 1);
-    assert.match(lines[0], /^waiting for the test lock held by run \S+ \(pid \d+, cwd .+\), since \d\d:\d\d: .+, queue position 1 of 1$/);
+    assert.match(lines[0], /^waiting for the test lock held by run \S+ \(pid \d+, cwd .+\), since \d\d:\d\d \(running [\d.]+ min\): .+, queue position 1 of 1$/);
     assert.ok(!fs.existsSync(lockFile(dir)));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -327,9 +327,9 @@ test("acquireLock names a live holder, repeats the line and throws LockWaitTimeo
       (e) => e instanceof LockWaitTimeout && e.holder.pid === process.pid && e.holder.cwd === "/some/where",
     );
     const lines = err.trim().split("\n");
-    assert.match(lines[0], /^waiting for the test lock held by run unknown \(pid \d+, cwd \/some\/where\), since \d\d:\d\d: unknown, queue position 1 of 1$/);
+    assert.match(lines[0], /^waiting for the test lock held by run unknown \(pid \d+, cwd \/some\/where\), since \d\d:\d\d \(running [\d.]+ min\): unknown, queue position 1 of 1$/);
     assert.ok(lines.length >= 2);
-    assert.match(lines[1], /^still waiting for the test lock held by run unknown \(pid \d+, cwd \/some\/where\), since \d\d:\d\d: unknown, queue position 1 of 1; waited [\d.]+ min$/);
+    assert.match(lines[1], /^still waiting for the test lock held by run unknown \(pid \d+, cwd \/some\/where\), since \d\d:\d\d \(running [\d.]+ min\): unknown, queue position 1 of 1; waited [\d.]+ min$/);
     assert.equal(seen[0].pid, process.pid);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -342,7 +342,7 @@ test("a lock file without a cwd prints cwd unknown", async () => {
     fs.writeFileSync(lockFile(dir), JSON.stringify({ pid: process.pid, started: new Date().toISOString() }));
     let err = "";
     await assert.rejects(acquireLock(lockFile(dir), { pollMs: 10, maxWaitMs: 50, stderr: { write: (s) => (err += s) } }), LockWaitTimeout);
-    assert.match(err, /^waiting for the test lock held by run unknown \(pid \d+, cwd unknown\), since \d\d:\d\d: unknown, queue position 1 of 1\n$/);
+    assert.match(err, /^waiting for the test lock held by run unknown \(pid \d+, cwd unknown\), since \d\d:\d\d \(running [\d.]+ min\): unknown, queue position 1 of 1\n$/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -367,8 +367,8 @@ test("a live holder that outlasts FOREMAN_TEST_LOCK_WAIT_MINUTES ends the run wi
     liveLock(dir, "/held/here");
     const r = await finish(runRaw(dir, execArgs(touchMarker(dir)), { FOREMAN_TEST_LOCK_WAIT_MINUTES: "0.02" }));
     assert.equal(r.code, 75);
-    assert.match(noStart(r.err), /^waiting for the test lock held by run unknown \(pid \d+, cwd \/held\/here\), since \d\d:\d\d: unknown, queue position 1 of 1\n/);
-    assert.match(r.err, /foreman_test_run: gave up waiting for the test lock after [\d.]+ min; held by run unknown \(pid \d+, cwd \/held\/here\), since \d\d:\d\d: unknown\n$/);
+    assert.match(noStart(r.err), /^waiting for the test lock held by run unknown \(pid \d+, cwd \/held\/here\), since \d\d:\d\d \(running [\d.]+ min\): unknown, queue position 1 of 1\n/);
+    assert.match(r.err, /foreman_test_run: gave up waiting for the test lock after [\d.]+ min; held by run unknown \(pid \d+, cwd \/held\/here\), since \d\d:\d\d \(running [\d.]+ min\): unknown\n$/);
     assert.ok(!fs.existsSync(marker(dir)));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -381,7 +381,7 @@ test("the time limit during the lock wait exits 124, names the holder and does n
     liveLock(dir, "/held/here");
     const r = await finish(runRaw(dir, ["--timeout", "1", ...execArgs(touchMarker(dir))]));
     assert.equal(r.code, 124);
-    assert.match(r.err, /time limit of 1 s reached after 1\.\d s; stopped the run; waited for the lock held by run unknown \(pid \d+, cwd \/held\/here\), since \d\d:\d\d: unknown\n$/);
+    assert.match(r.err, /time limit of 1 s reached after 1\.\d s; stopped the run; waited for the lock held by run unknown \(pid \d+, cwd \/held\/here\), since \d\d:\d\d \(running [\d.]+ min\): unknown\n$/);
     assert.ok(!fs.existsSync(marker(dir)));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -701,7 +701,7 @@ test("--list prints the holder and the runs, one line each", async () => {
     const r = await controlRun(dir, dir, ["--list"]);
     assert.equal(r.code, 0);
     const lines = r.out.trim().split("\n");
-    assert.match(lines[0], new RegExp(`^holder: run ${aId} \\(pid \\d+, cwd .+\\), since \\d\\d:\\d\\d: .+`));
+    assert.match(lines[0], new RegExp(`^holder: run ${aId} \\(pid \\d+, cwd .+\\), since \\d\\d:\\d\\d \\(running [\\d.]+ min\\): .+`));
     assert.match(lines[1], new RegExp(`^run ${aId} \\(pid \\d+, cwd .+\\), running, since \\d\\d:\\d\\d: .+`));
     assert.equal((await controlRun(dir, dir, ["--stop", aId])).code, 0);
     assert.equal(await a.done, 130);
@@ -721,7 +721,7 @@ test("the wait line names id, cwd, since, command and queue position, and is pri
     let err = "";
     const p = acquireLock(lockFile(dir), { pollMs: 10, announceMs: 600_000, maxWaitMs: 2000, stderr: { write: (s) => (err += s) } });
     await until(() => err.includes("aaa-1"));
-    assert.match(err, /^waiting for the test lock held by run aaa-1 \(pid \d+, cwd \/h\), since \d\d:\d\d: cmd aaa-1, queue position 1 of 1\n$/);
+    assert.match(err, /^waiting for the test lock held by run aaa-1 \(pid \d+, cwd \/h\), since \d\d:\d\d \(running [\d.]+ min\): cmd aaa-1, queue position 1 of 1\n$/);
     await new Promise((r) => setTimeout(r, 100));
     assert.equal(err.split("\n").length, 2, "no repeat without a holder change");
     writeHolder(dir, "bbb-2");
@@ -841,7 +841,7 @@ test("targeted: two runs hold slots at once, a third waits and prints both holde
     const c = targetedRun(dir, cwd, gateTest(cwd, rel[2]));
     const cId = await waitFor(() => c.id());
     await waitFor(() => /waiting for a targeted test slot/.test(c.err));
-    assert.match(c.err, /waiting for a targeted test slot \(2 of 2 busy\), queue position 1 of 1; held by: run \S+ \(pid \d+, cwd [^)]*\), since \d\d:\d\d: [^;]*; run /);
+    assert.match(c.err, /waiting for a targeted test slot \(2 of 2 busy\), queue position 1 of 1; held by: run \S+ \(pid \d+, cwd [^)]*\), since \d\d:\d\d \(running [\d.]+ min\): [^;]*; run /);
     assert.ok(c.err.includes(`run ${aId} `) && c.err.includes(`run ${bId} `));
     assert.equal(recordOf(dir, cId).state, "waiting");
     fs.writeFileSync(rel[0], "");
