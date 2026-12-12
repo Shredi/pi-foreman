@@ -15,7 +15,7 @@ import type { FileRoot } from "./paritykit.ts";
 import { PY_SPACE_CLASS, PyUncaught, pyIntOfDigits, pyLen, pyRepr, pyStrip } from "./pytext.ts";
 import { ValueError, pyEq, pyFormatG, pyIn, pyStr, pyTruthy, pyValueRepr } from "./pyjson.ts";
 import { pyShlexSplit } from "./pyshlex.ts";
-import { norm as pyNorm, pyPathFor } from "./pynorm.ts";
+import { norm as pyNorm, ntpath, pyPathFor } from "./pynorm.ts";
 import {
   clone, cmpCodePoints, get, isDict, isInt, isList, isNum, items, lexistsStrictP, orDict, orGet, pathlibFor, pyJoin, realpathP, realpathStrictP, typeName,
   type D, type V,
@@ -1020,9 +1020,11 @@ export function workspaceKey(ctx: ConfigCtx, workspace: string, cfg: V = null, k
   return typeof k === "string" && pyStrip(k) !== "" ? sanitizeKey(k) : deriveKey(ctx, workspace);
 }
 
-/** `os.path.basename` (posix: after the last `/`; ntpath also after `\` and a drive). */
-function basename(p: string, platform: string): string {
-  return p.slice(Math.max(p.lastIndexOf("/"), platform === "win32" ? p.lastIndexOf("\\") : -1) + 1);
+/** `os.path.basename` of the platform's flavour: posix after the last `/`; ntpath `split(p)[1]` (the tail of `splitroot`, so `C:`, `C:\`, `\\server\share` and `\` have none). */
+export function basename(p: string, platform: string): string {
+  if (platform !== "win32") return p.slice(p.lastIndexOf("/") + 1);
+  const tail = ntpath.splitroot(p)[2];
+  return tail.slice(Math.max(tail.lastIndexOf("/"), tail.lastIndexOf("\\")) + 1);
 }
 
 /** `s.encode("utf-8")`: a lone surrogate is a UnicodeEncodeError. */

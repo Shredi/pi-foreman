@@ -241,7 +241,7 @@ export function isDirP(fs: CompatRoot, p: string): boolean {
 }
 
 /**
- * A Windows path that opens with `\\` but names no complete `\\server\share` (`\\`, `\\srv`): no file system answers for it, CPython's realpath keeps it as written and
+ * A Windows path that opens with `\\` but names no share root (`\\`, `\\srv`, `\\srv\share`, whose splitroot has no root): no file system answers for it, CPython's realpath keeps it as written and
  * Node's path.resolve would turn it into a path on the cwd's drive. A `\\?\` / `\\.\` device path is not one.
  */
 const incompleteUnc = (abs: string): boolean => /^[\\/]{2}(?![.?][\\/]|[.?]$)/.test(abs) && ntpath.splitroot(abs)[1] === "";

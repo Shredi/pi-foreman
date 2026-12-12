@@ -100,13 +100,15 @@ test("ntAbspath on a win32 host models GetFullPathNameW: the log's fuzz kinds (e
   assert.equal(abs("\\\\"), "\\\\");
   assert.equal(abs("\\\\srv"), "\\\\srv");
   assert.equal(abs("\\\\srv\\share\\"), "\\\\srv\\share\\");
-  assert.equal(abs("\\\\?\\c:\\a. "), "\\\\?\\c:\\a. "); // device paths stay as written
+  assert.equal(abs("\\\\?\\c:\\a. "), "\\\\?\\c:\\a"); // a device path loses the trailing spaces and dots of its last component (real Windows host)
   assert.equal(abs("a\\bD:\\Users\\xtrail "), "C:\\work\\a\\bD:\\Users\\xtrail");
   assert.equal(abs("x.\\y. . "), "C:\\work\\x.\\y");
   assert.equal(abs("c:\\a\\..."), "c:\\a\\");
   assert.equal(abs("c:\\A\\b"), "c:\\A\\b"); // the drive letter's case is kept for an absolute path
   assert.equal(abs("\\x"), "C:\\x");
   assert.equal(abs(".."), "C:\\");
-  assert.equal(abs("a\0b"), "C:\\work\\a\0b"); // a NUL: the pure-Python fallback
+  assert.equal(abs("a\0b"), "C:\\work\\a\0b"); // a NUL, no drive or root: joined with the cwd
+  assert.equal(abs("z:rel\0"), "Z:\\rel\0"); // a NUL: the fallback joins the full name of `z:` (no =Z: entry: the root) with the rest
+  assert.equal(abs("\\x\0"), "C:\\x\0"); // a root without a drive: the cwd's drive
   assert.equal(ntAbspath("\\\\c:/\\n", "C:\\work", { win32: false, env: {} }), "\\\\c:\\\\n"); // other hosts keep normpath's result
 });

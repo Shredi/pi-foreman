@@ -192,13 +192,21 @@ function fullPrefix(s: string): { prefix: string; body: string } | null {
   return { prefix: "", body: s };
 }
 
+/** A `\\?\` / `\\.\` device path (already normalised) as GetFullPathNameW leaves it: the last component of its tail loses trailing spaces and dots (a component of nothing else goes whole, its separator stays). */
+function ntDeviceFullPath(s: string): string {
+  const [d, r, tail] = ntSplitroot(s);
+  const at = tail.lastIndexOf("\\") + 1;
+  const last = tail.slice(at).replace(/[ .]+$/, "");
+  return last === "" && at < tail.length ? d + r + tail.slice(0, at) : d + r + tail.slice(0, at) + last;
+}
+
 /**
  * GetFullPathNameW on an absolute path text: runs of separators fold to one, `.` goes, `..` removes a component but never reaches into the prefix (`C:`, `\\server\share`),
  * and trailing spaces and dots of the last component go (a component of nothing else goes whole, its separator stays). A device path (`\\?\`, `\\.\`) stays as written.
  */
 function ntFullPath(s: string): string {
   const f = fullPrefix(s.replace(/\//g, "\\"));
-  if (f === null) return s.replace(/\//g, "\\");
+  if (f === null) return ntDeviceFullPath(ntNormpath(s));
   const comps: string[] = [];
   for (const c of f.body.split("\\")) {
     if (c === "" || c === ".") continue;
@@ -213,6 +221,12 @@ function ntFullPath(s: string): string {
       keepSep = true;
     } else comps[comps.length - 1] = last;
   }
+  // A bare `\\server` or `\\server\share` ends in its last component, which loses trailing spaces and dots like any other (an inner server or share part keeps them).
+  if (comps.length === 0 && f.body === "" && f.prefix.startsWith("\\\\")) {
+    const at = f.prefix.lastIndexOf("\\") + 1;
+    const last = f.prefix.slice(at).replace(/[ .]+$/, "");
+    if (last !== "") return f.prefix.slice(0, at) + last;
+  }
   const isDrive = f.prefix !== "" && !f.prefix.startsWith("\\\\");
   const sep = comps.length > 0 || keepSep || isDrive || f.body.endsWith("\\") ? "\\" : "";
   return f.prefix + (f.prefix.endsWith("\\") ? "" : sep) + comps.join("\\") + (keepSep && comps.length > 0 ? "\\" : "");
@@ -222,12 +236,12 @@ function ntFullPath(s: string): string {
  * `ntpath.abspath(p)` (3.13): `_getfullpathname(normpath(p))` on a Windows host, `_abspath_fallback` elsewhere and for a path with a NUL (ValueError). GetFullPathNameW
  * (ntFullPath) resolves the normalised text against the working directory: a drive-relative path `Z:rest` against the cwd itself when Z: is the cwd's drive, else against the
  * process's per-drive directory (the `=Z:` environment entry, taken as it is, when the host has one), else against the root `Z:\` (drive letter upper-cased). The fallback joins with
- * the cwd, which leaves `Z:rest` as it is for another drive. Not matched: DOS device names (`nul`, `con`) and paths over the length limit.
+ * the cwd, which leaves `Z:rest` as it is for another drive. On a Windows host a NUL in a relative path takes the fallback of `ntpath.abspath`: the full name of `drive + root` joined with the rest. Not matched: DOS device names (`nul`, `con`) and paths over the length limit.
  */
 export function ntAbspath(p: string, cwd: string, host: NtHost): string {
   if (host.win32 && !p.includes("\0")) {
     const q = ntNormpath(p);
-    if (fullPrefix(q) === null) return q;
+    if (fullPrefix(q) === null) return ntDeviceFullPath(q);
     const [pd, pr, pp] = ntSplitroot(q);
     if (/^[^\\/]:$/u.test(pd) && !pr) {
       const [cd] = ntSplitroot(cwd);
@@ -239,6 +253,11 @@ export function ntAbspath(p: string, cwd: string, host: NtHost): string {
       return ntFullPath(pp === "" ? cwd : ntJoin(cwd, pp));
     }
     return ntFullPath(ntIsabs(q) ? q : ntJoin(cwd, q));
+  }
+  if (host.win32 && !ntIsabs(p)) {
+    // `_getfullpathname` raised (a NUL): the fallback joins the full name of `drive + root` with the rest; a NUL in the drive itself (`\0:`) uses `drive + "\\"` instead.
+    const [d, r, rest] = ntSplitroot(p);
+    if (d !== "" || r !== "") return ntNormpath((d + r).includes("\0") ? `${d}\\${rest}` : ntJoin(ntAbspath(d + r, cwd, host), rest));
   }
   return ntNormpath(ntIsabs(p) ? p : ntJoin(cwd, p));
 }
