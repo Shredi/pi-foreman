@@ -10,7 +10,7 @@ import type { CfgResult, EnsureDeps, Health, ServeDeps, ServerRecord } from "./p
 
 export const USAGE = "usage: foreman pages serve|ensure|url <path>|status|stop|rotate";
 
-/** Copy of PAGE_FILE in integrations/herdr-app/pi-foreman-plan/model.js:148 (a mod cannot import this package): the names `fileOfId` in pages.ts makes. */
+/** Copy of PAGE_FILE in integrations/herdr-app/pi-foreman/pages.js (a mod cannot import this package): the names `fileOfId` in pages.ts makes. */
 const PAGE_FILE = /^(?:plan|result|note-\d{1,6})\.html$/;
 
 export interface CliDeps {

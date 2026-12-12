@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { parsePages, chipText, pageOpenerArgv, slotPath, dirFileUrl, rewriteRelative, PAGE_FILE } from "./model.js";
+import { parsePages, chipText, PAGE_FILE } from "./pages.js";
+import { pageOpenerArgv, slotPath, dirFileUrl, rewriteRelative } from "./opener.js";
 
 const entry = (file, o = {}) => ({ id: file.replace(/\.html$/, ""), kind: "plan", title: "T", state: "draft", version: 1, at: "2026-11-06T10:00:00Z", file, ...o });
 const idx = (pages, events = []) => JSON.stringify({ v: 1, pages, events });
@@ -48,43 +49,43 @@ test("the state chip: kind, version, state; a result has no version", () => {
 });
 
 const HOME = "/app";
-const slot = (n) => `/app/mods/pi-foreman-plan/cache/pages/slot-${n}.html`;
+const slot = (n) => `/app/mods/pi-foreman/cache/pages/slot-${n}.html`;
 
 test("pageOpenerArgv: the exact slot path only, argv without a shell", () => {
   for (let n = 0; n < 8; n++) {
     assert.deepEqual(pageOpenerArgv("linux", HOME, slot(n)), ["xdg-open", slot(n)]);
     assert.deepEqual(pageOpenerArgv("darwin", HOME, slot(n)), ["open", slot(n)]);
   }
-  assert.deepEqual(pageOpenerArgv("win32", "C:\\h", "C:\\h\\mods\\pi-foreman-plan\\cache\\pages\\slot-3.html"), ["rundll32", "url.dll,FileProtocolHandler", "C:\\h\\mods\\pi-foreman-plan\\cache\\pages\\slot-3.html"]);
+  assert.deepEqual(pageOpenerArgv("win32", "C:\\h", "C:\\h\\mods\\pi-foreman\\cache\\pages\\slot-3.html"), ["rundll32", "url.dll,FileProtocolHandler", "C:\\h\\mods\\pi-foreman\\cache\\pages\\slot-3.html"]);
   assert.equal(slotPath(HOME, 8), null);
   assert.equal(slotPath(HOME, -1), null);
 });
 
 test("pageOpenerArgv: outside paths, .., other extensions, slot 8, prefix tricks and other platforms answer null", () => {
   const no = [
-    "/etc/passwd", "/app/mods/pi-foreman-plan/cache/pages/slot-0.htm", "/app/mods/pi-foreman-plan/cache/pages/slot-8.html", "/app/mods/pi-foreman-plan/cache/pages/slot-00.html",
-    "/app/mods/pi-foreman-plan/cache/pages/../pages/slot-0.html", "/app/mods/pi-foreman-plan/cache/pages-x/slot-0.html", "/app/mods/pi-foreman-plan/cache/pages/x/slot-0.html",
-    "/app/../etc/mods/pi-foreman-plan/cache/pages/slot-0.html", "/appx/mods/pi-foreman-plan/cache/pages/slot-0.html", "/app/mods/pi-foreman-plan/cache/pages/slot-0.html/",
-    "/app/mods/pi-foreman-plan/cache/pages/slot-0.html\n", "/app/mods/pi-foreman-plan/cache/slot-0.html", "mods/pi-foreman-plan/cache/pages/slot-0.html", "", "https://example.org/x",
-    "/APP/mods/pi-foreman-plan/cache/pages/slot-0.html", "/app/MODS/pi-foreman-plan/cache/pages/slot-0.html",
+    "/etc/passwd", "/app/mods/pi-foreman/cache/pages/slot-0.htm", "/app/mods/pi-foreman/cache/pages/slot-8.html", "/app/mods/pi-foreman/cache/pages/slot-00.html",
+    "/app/mods/pi-foreman/cache/pages/../pages/slot-0.html", "/app/mods/pi-foreman/cache/pages-x/slot-0.html", "/app/mods/pi-foreman/cache/pages/x/slot-0.html",
+    "/app/../etc/mods/pi-foreman/cache/pages/slot-0.html", "/appx/mods/pi-foreman/cache/pages/slot-0.html", "/app/mods/pi-foreman/cache/pages/slot-0.html/",
+    "/app/mods/pi-foreman/cache/pages/slot-0.html\n", "/app/mods/pi-foreman/cache/slot-0.html", "mods/pi-foreman/cache/pages/slot-0.html", "", "https://example.org/x",
+    "/APP/mods/pi-foreman/cache/pages/slot-0.html", "/app/MODS/pi-foreman/cache/pages/slot-0.html",
   ];
   for (const p of no) assert.equal(pageOpenerArgv("linux", HOME, p), null, JSON.stringify(p));
   assert.equal(pageOpenerArgv("freebsd", HOME, slot(0)), null);
   assert.equal(pageOpenerArgv("linux", HOME, undefined), null);
   assert.equal(pageOpenerArgv("linux", undefined, slot(0)), null);
-  assert.equal(pageOpenerArgv("linux", "app", "app/mods/pi-foreman-plan/cache/pages/slot-0.html"), null, "a relative home");
-  assert.equal(pageOpenerArgv("linux", "/a/../b", "/a/../b/mods/pi-foreman-plan/cache/pages/slot-0.html"), null, "a home with ..");
+  assert.equal(pageOpenerArgv("linux", "app", "app/mods/pi-foreman/cache/pages/slot-0.html"), null, "a relative home");
+  assert.equal(pageOpenerArgv("linux", "/a/../b", "/a/../b/mods/pi-foreman/cache/pages/slot-0.html"), null, "a home with ..");
 });
 
 test("pageOpenerArgv: the path compare ignores case on macOS and Windows only", () => {
-  const up = "/APP/Mods/Pi-Foreman-Plan/Cache/Pages/Slot-0.HTML";
+  const up = "/APP/Mods/Pi-Foreman/Cache/Pages/Slot-0.HTML";
   assert.deepEqual(pageOpenerArgv("darwin", HOME, up), ["open", up]);
   assert.equal(pageOpenerArgv("linux", HOME, up), null);
-  const win = "c:/H/MODS/pi-foreman-plan/cache/pages/SLOT-1.html";
+  const win = "c:/H/MODS/pi-foreman/cache/pages/SLOT-1.html";
   assert.deepEqual(pageOpenerArgv("win32", "C:\\h", win), ["rundll32", "url.dll,FileProtocolHandler", win], "either separator, any case");
   assert.equal(pageOpenerArgv("linux", "C:\\h", win), null);
-  assert.equal(pageOpenerArgv("win32", "C:\\h", "C:\\h\\mods\\pi-foreman-plan\\cache\\pages\\..\\slot-1.html"), null);
-  assert.equal(pageOpenerArgv("win32", "C:\\h", "C:\\h2\\mods\\pi-foreman-plan\\cache\\pages\\slot-1.html"), null);
+  assert.equal(pageOpenerArgv("win32", "C:\\h", "C:\\h\\mods\\pi-foreman\\cache\\pages\\..\\slot-1.html"), null);
+  assert.equal(pageOpenerArgv("win32", "C:\\h", "C:\\h2\\mods\\pi-foreman\\cache\\pages\\slot-1.html"), null);
 });
 
 test("dirFileUrl: an absolute folder as an encoded file URL with a trailing slash", () => {

@@ -31,32 +31,6 @@ const reset = () => {
   world.runCalls = [];
 };
 
-test("a click on the header Plan button and a plan row shows a pending state in the render it causes", async () => {
-  reset();
-  const m = mod(radar({ dir: "/s/fm", plan: 1 }));
-  world.files.set("/s/fm/plan.json", JSON.stringify({ v: 1, at: new Date().toISOString() }));
-  const cx0 = { spawn: (f) => f(cx0), notify() {}, sleep: () => new Promise(() => {}) };
-  m.pollShows(cx0, Date.now());
-  await new Promise((r) => setImmediate(r));
-  let notified = 0;
-  const cx = { notify: () => { notified++; } };
-  const find = (prefix) => walk(m.render({})).find((e) => String(e.props?.id ?? "").startsWith(prefix));
-
-  assert.ok(texts(m.render({})).includes("📄 Plan"));
-  find("plan-open").props.on_click({}, cx);
-  assert.equal(notified, 1, "the click asks for a render");
-  assert.ok(texts(m.render({})).includes("📄 Plan …"), "and that render shows the pending state");
-
-  const row = find("show:plan:");
-  assert.ok(row);
-  const before = row.kids[0];
-  assert.ok(!before.endsWith("…"));
-  row.props.on_click({}, cx);
-  assert.equal(notified, 2);
-  assert.ok(find("show:plan:").kids[0].endsWith("…"));
-  assert.ok(world.runCalls.length >= 4, "the panel was still brought forward");
-});
-
 test("the pending state ends by itself: the 1 s timer drops it after PRESS_MS and redraws", () => {
   reset();
   const m = mod(radar(undefined));

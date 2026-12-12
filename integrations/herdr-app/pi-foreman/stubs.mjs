@@ -48,6 +48,7 @@ export const setAgentOrder = (order) => { (world.agentOrder ??= []).push([...ord
 export const exec = async (...call) => { world.execCalls.push(call); return world.execFn ? world.execFn(...call) : { code: 1, stdout: "" }; };
 export const props = () => world.props ?? ({});
 export const appHome = () => "/app";
+export const home = () => world.home ?? "/home/u";
 export const settings = () => ({ font_family: "Mono" });
 export const layout = () => world.layout ?? null;
 export const notify = (n) => { (world.notices ??= []).push(n); return "n1"; };

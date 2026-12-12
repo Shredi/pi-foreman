@@ -28,7 +28,7 @@ Served links appear in UI lines only, never in a tool result, a project file or 
 - the checkpoint notify line and the dialog link ("The page is served by this machine's page server.");
 - one notify line after `foreman_show` (`Note page: <url>`); the tool result text stays as it was;
 - the brief link of the `foreman session open` dialog;
-- the herdr-app Plan panel: a click on a page of a local session runs `foreman pages url <page file>` and opens the URL it prints.
+- the herdr-app sidebar: a page button of a local session runs `foreman pages url <page file>` and opens the URL it prints (in the browser pane when the herdr-web-browser plugin is found); a Cmd/Ctrl-click on such a link in a terminal does the same through the mod's link handler.
 
 Under a clickable link the dialog's dim line still shows the file link. An agent that runs `foreman pages url <page file>` itself sees the URL of that one page in its tool result; the command answers only for a page file of a show `pages/` folder (see Threat statement).
 

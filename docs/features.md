@@ -67,7 +67,7 @@ State is the fresh-install state with the package defaults: `on`, `off` (a switc
 | [read-budgets](#read-budgets) | ceremony |  | on | Reminds the foreman to delegate once its own reads pass a budget (never refuses a read; coordination calls do not count), and gives child roles their own read budgets. | on by default | [ceremony](ceremony.md#triage-and-delegation) |
 | [launch-wait](#launch-wait) | ceremony |  | on | Returns a foreman launch at once with its receipt (the completion notice starts the next turn; "block" holds it until the child ends, for replay rigs and bench), drops duplicate completion notices and caps concurrent children. | on by default | [ceremony](ceremony.md#triage-and-delegation) |
 | [waits](#waits) | sessions |  | on | The foreman-only `foreman_wait` tool waits on timers (seconds, a clock time, or a repeating schedule that survives a reload or restart), files, processes, CI runs and child sessions within concurrency limits; the first notice wakes the agent at once, later ones inside the batch window are batched, and event waits open for a day are listed in a daily note. | on by default | [sessions](sessions.md#further-session-keys) |
-| [foreman-show](#foreman-show) | tools |  | on | The foreman-only `foreman_show` tool publishes a markdown or HTML note as a page (text, tables, code fences, mermaid diagrams) that the Herdr plan panel lists and opens in the browser; each call adds a page. | on by default | [herdr](herdr.md#notes) |
+| [foreman-show](#foreman-show) | tools |  | on | The foreman-only `foreman_show` tool publishes a markdown or HTML note as a page (text, tables, code fences, mermaid diagrams) that the Herdr sidebar lists as a page button on the session card and opens in the browser; each call adds a page. | on by default | [herdr](herdr.md#notes) |
 | [background-tasks-addon](#background-tasks-addon) | tools |  | on | The pi-background-tasks add-on ships with pi-foreman and runs background commands with its `bg_run` tool (status, logs and kill beside it), in the foreman session only. pi-foreman starts it with `PI_BG_FEATURES=process` and `PI_BG_DISABLE_UPDATE_CHECK=1` unless you set them: `/foreman doctor` reports it, `/foreman waits` lists its tasks, and `bg_run` passes the same bash guards as a foreground call. | on by default | [herdr](herdr.md#bundled-add-on-background-tasks) |
 | [orientation](#orientation) | ceremony | toggle | on | Adds a short repository overview (file tree, AGENTS.md or README head, build and test commands) to the foreman's system prompt once per session. | on by default | [ceremony](ceremony.md#triage-and-delegation) |
 | [child-scratch](#child-scratch) | ceremony |  | on | Gives every single-child launch its own scratch dir (`$FOREMAN_SCRATCH`, under the worktree root, else the temp dir) that the guards allow writes in and the harness removes when the run ends. | on by default | [safety](safety.md#child-scratch) |
@@ -460,7 +460,7 @@ No config key.
 
 ### foreman-show
 
-**Notes for the side panel.** The foreman-only `foreman_show` tool publishes a markdown or HTML note as a page (text, tables, code fences, mermaid diagrams) that the Herdr plan panel lists and opens in the browser; each call adds a page.
+**Notes as page buttons.** The foreman-only `foreman_show` tool publishes a markdown or HTML note as a page (text, tables, code fences, mermaid diagrams) that the Herdr sidebar lists as a page button on the session card and opens in the browser; each call adds a page.
 
 No config key.
 

@@ -8198,11 +8198,11 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         if (!s.show) return refuse(`${SHOW_TOOL}: no side panel is available in this session (the scratch dir is disabled).`);
         try {
           const r = await s.show.note(title, markdown ?? "", html);
-          // the harness knows the Herdr pane (env) but not the layout: without a pane no panel can show the note, with one only the block is in doubt
+          // the harness knows the Herdr pane (env): without a pane the sidebar cannot list the note
           const inHerdr = !!((process.env.HERDR_PANE_ID ?? "").trim() || (process.env.HC_TERMINAL_ID ?? "").trim());
           const hint = inHerdr
-            ? " It is shown in the Herdr plan panel if your layout has a pi-foreman-plan block (see docs/herdr.md#notes)."
-            : ` No Herdr pane was detected, so no panel can show it: the note is written at ${r.path}, and the Herdr layout needs a pi-foreman-plan panel block (see docs/herdr.md#notes).`;
+            ? " It is listed as a page button on the session's card in the Herdr sidebar (see docs/herdr.md#notes)."
+            : ` No Herdr pane was detected, so the sidebar cannot list it: the note is written at ${r.path} (see docs/herdr.md#notes).`;
           const page = r.page ? ` It writes a page the user opens in the browser: ${r.page}.` : " Its page could not be written.";
           // the served URL goes to the owner's screen only, never into the tool result (the model sees no secret link)
           if (r.page && ctx.hasUI) {

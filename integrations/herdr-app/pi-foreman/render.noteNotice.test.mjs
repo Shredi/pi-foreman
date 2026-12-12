@@ -5,50 +5,43 @@ import { register } from "node:module";
 register("./stubs-hooks.mjs", import.meta.url);
 const stubs = await import("./stubs.mjs");
 const { default: Mod } = await import("./main.js");
-const { parseRadarDoc, buildTree } = await import("./model.js");
-const { sess } = await import("./fixtures.mjs");
 const { world } = stubs;
 
-const radar = (note) => {
-  const doc = parseRadarDoc(JSON.stringify({ v: 1, roots: [sess("fm", "foreman", { hcTerminal: "t1", show: { dir: "/s/fm", note } })] }));
-  return { ok: true, tree: buildTree(doc.nodes), nodes: doc.nodes, openPrs: [], tried: Date.now() };
-};
-const mod = (note) => {
-  const m = Object.create(Mod.prototype);
-  m.radar = new Map([["local", radar(note)]]);
-  return m;
-};
+const mod = () => Object.create(Mod.prototype);
 const withBlock = { id: "root", type: "column", children: [{ id: "tabs", type: "stack", children: [{ id: "pp", type: "block", content: { mod: "pi-foreman-plan" } }] }] };
 const withoutBlock = { id: "root", type: "column", children: [{ id: "x", type: "block", content: { mod: "files" } }] };
 
-test("a note that rises in a layout without the plan block posts one notice per version; the first sight does not", () => {
-  world.notices = []; world.shared = { layout: "main" }; world.layout = withoutBlock;
-  const m = mod(1);
-  m.noteNotice();
-  assert.equal(world.notices.length, 0, "first sight only records the version");
-  m.noteNotice();
-  assert.equal(world.notices.length, 0, "an unchanged version stays quiet");
-  m.radar = new Map([["local", radar(2)]]);
-  m.noteNotice(); m.noteNotice();
-  assert.equal(world.notices.length, 1);
-  assert.match(world.notices[0].body, /"mod": "pi-foreman-plan"/);
-  assert.match(world.notices[0].body, /docs\/herdr\.md#notes/);
-  m.radar = new Map([["local", radar(3)]]);
-  m.noteNotice();
-  assert.equal(world.notices.length, 2, "the next version is announced again");
+test("a layout that still has the plan block gets one notice per Herdr run that the pages moved", () => {
+  world.notices = []; world.shared = { layout: "foreman" }; world.layout = withBlock;
+  const m = mod();
+  m.planBlockNotice();
+  m.planBlockNotice();
+  assert.equal(world.notices.length, 1, "once");
+  assert.match(world.notices[0].title, /Pages moved to the sidebar/);
+  assert.match(world.notices[0].body, /pi-foreman-plan/);
+  assert.match(world.notices[0].body, /docs\/herdr\.md#pages-in-the-sidebar/);
 });
 
-test("no notice when the layout has the block or cannot be read", () => {
-  world.notices = []; world.shared = { layout: "foreman" }; world.layout = withBlock;
-  let m = mod(1);
-  m.noteNotice();
-  m.radar = new Map([["local", radar(2)]]);
-  m.noteNotice();
+test("no notice when the layout has no plan block or cannot be read, and none for a note that rises", () => {
+  world.notices = []; world.shared = { layout: "main" }; world.layout = withoutBlock;
+  let m = mod();
+  m.planBlockNotice();
   assert.equal(world.notices.length, 0);
   world.shared = { layout: "other" }; world.layout = null;
-  m = mod(1);
-  m.noteNotice();
-  m.radar = new Map([["local", radar(2)]]);
-  m.noteNotice();
+  m = mod();
+  m.planBlockNotice();
   assert.equal(world.notices.length, 0);
+  assert.equal(typeof m.noteNotice, "undefined", "the old no-plan-block note notice is gone");
+});
+
+test("the layout walk is cached by layout name", () => {
+  world.notices = []; world.shared = { layout: "a" }; world.layout = withoutBlock;
+  const m = mod();
+  m.planBlockNotice();
+  world.layout = withBlock;
+  m.planBlockNotice();
+  assert.equal(world.notices.length, 0, "same name: the cached answer");
+  world.shared = { layout: "b" };
+  m.planBlockNotice();
+  assert.equal(world.notices.length, 1, "another layout is looked at again");
 });

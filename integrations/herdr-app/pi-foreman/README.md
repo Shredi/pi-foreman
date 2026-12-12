@@ -91,15 +91,13 @@ A PR line opens the PR page when the installed pi-foreman reports PR URLs (the `
 
 A bell right of Plan in the title row opens a floating window (`openOverlay`, kind window, kept across restarts until its × closes it) with four parts: CI failures, Issues (sources with `kind: "issues"`) (from the programs of foreman's `sidebar.watch.sources`, user or overlay config only), Bot PRs and Open PRs. The bell shows the count of items new since the window was last opened; in the window a new or changed row has a `new`/`changed` badge and a reason line, and Open PRs leaves out the PRs a session row of the sidebar already shows. The window is a second copy of this mod (props `{"view": "watch"}`): it reads the shared keys `pi-foreman.watch`, `pi-foreman.watch-clock` and `pi-foreman.watch-seen`, starts no program, writes no radar, watch or clock key, sets no Agents order and posts no notice; only the sidebar copy polls (`foreman watch poll --json` on a machine whose radar has `watchSources` above 0, 30 s after the previous run) and publishes. Only the window copy writes `pi-foreman.watch-seen`. The app command `pi-foreman:watch` (bind e.g. `"alt-w": "pi-foreman:watch"` in keys.json) opens the window like a bell click; only the sidebar copy listens. See `docs/herdr.md#watch-window`.
 
-## Plan panel feed
+## Page buttons
 
-After each radar poll the mod publishes the parsed sessions with `setShared("pi-foreman.radar", …)` (only when their content changed;
-herdr-app keeps shared values in `shared.json`) for the sibling mod `pi-foreman-plan`. A session whose radar node carries `show`
-gets a "📄 plan vN · age" and a "📝 note · age" row; the version and age come from `plan.json` / `note.json` in `show.dir`, read
-with `readTextFile` (every 30 s or when the version hint moves). A click on a row pins the panel to that session's tab and brings it forward
-(`layout.select` on the `panel-body` stack, then `layout.show`). When a session's note version rises and the shown layout (read
-with `layout()`, cached by `shared("layout")` name) has no `pi-foreman-plan` block, the mod posts one notification per version
-saying how to add it. Install the two mods together. See `docs/herdr.md#plan-panel`.
+A session card with a `show` dir has a second line: the first PR row, else the status or waits text, else the newest page, else `no pages yet`; and a group of three
+buttons (plan, newest note, list). `pages.json` of `show.dir` is read with `readTextFile` (every 30 s or when the plan/note version hint moves; a remote show
+without either, every 5 minutes). A click opens the page with `opener.js`: the herdr-web-browser plugin (`--owner`, one view per tab) when found, else the system
+browser. The shared keys are `pi-foreman.seen`, `pi-foreman.pageRoots` and `pi-foreman.browserOwner`. `link.js` opens page links of a terminal the same way
+(`link_handlers` in `mod.json`). When the shown layout still has a `pi-foreman-plan` block the mod posts one notice that the pages moved. See `docs/herdr.md#pages-in-the-sidebar`.
 
 ## Limits
 

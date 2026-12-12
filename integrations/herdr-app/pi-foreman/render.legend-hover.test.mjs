@@ -27,12 +27,13 @@ const hasText = (el, text) => (el.kids ?? []).includes(text);
 const card = (root) => els(root).find((e) => e.kind === "HoverCard" && e.cardId === "legend-card");
 const textOf = (el) => els(el).flatMap((e) => (e.kids ?? []).filter((k) => typeof k === "string"));
 
-test("the title bar has the legend's ? directly before Plan", () => {
+test("the title bar has the legend's ? and no Plan button any more", () => {
   const root = view().render({});
-  const bar = els(root).find((e) => e.kids?.some((k) => k?.props?.id === "plan-open"));
+  const bar = els(root).find((e) => e.kids?.some((k) => k?.props?.id === "needs-me"));
   assert.ok(bar, "title bar");
   const ids = bar.kids.map((k) => k?.props?.id ?? (k?.kind === "HoverCard" ? k.props.trigger?.props?.id : undefined));
-  assert.equal(ids.indexOf("legend-open") + 1, ids.indexOf("plan-open"), "legend-open sits right before plan-open");
+  assert.ok(ids.includes("legend-open"), "the legend's ? is in the bar");
+  assert.equal(els(root).some((e) => e.props?.id === "plan-open"), false, "the Plan header pill is gone");
   assert.ok(els(card(root).props.trigger).some((e) => hasText(e, "?")));
 });
 

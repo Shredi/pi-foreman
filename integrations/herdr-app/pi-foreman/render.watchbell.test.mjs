@@ -37,12 +37,12 @@ test("no bell before a radar answered; quiet at 0; the count when something is n
   assert.ok(texts(bell(r)).includes("3"));
 });
 
-test("99+ above 99, bell right of Plan, click opens a window overlay", () => {
+test("99+ above 99, bell in the title bar, click opens a window overlay", () => {
   const m = mod(120);
   m.publishWatch(cx);
   assert.ok(texts(bell(m)).includes("99+"));
   const ids = walk(m.render({})).map((e) => e.props?.id).filter((x) => x === "plan-open" || x === "watch-open");
-  assert.deepEqual(ids, ["plan-open", "watch-open"]);
+  assert.deepEqual(ids, ["watch-open"], "no Plan pill; the bell stays");
   bell(m).props.on_click({}, cx);
   assert.deepEqual(world.overlays[0], { mod: "pi-foreman", kind: "window", key: "pi-foreman.watch", keep: true, width: 520, height: 0.7, props: { view: "watch" } });
 });

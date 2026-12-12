@@ -1797,49 +1797,14 @@ export function placeCardBox(rect, view, card = { w: CARD_W, h: 200 }) {
   return { anchor: right >= card.w || right >= left ? "left_center" : "right_center", maxH: Math.floor(view.h - 2 * m) };
 }
 
-// ---- plan panel hand-off -------------------------------------------------------------------------------------------
-
-/** The radar nodes the plan panel needs, as plain data: sessions only, with the join keys and the `show` pointer. Stable
- *  across polls while no session changes (no ages or costs), so a published copy is rewritten only when something real moved. */
-export function slimRadar(nodes) {
-  const walk = (n, depth) => {
-    if (!isObj(n) || n.kind !== "session" || depth > MAX_DEPTH) return null;
-    return {
-      key: n.key, kind: "session", name: n.name, state: n.state, hcTerminal: n.hcTerminal, pid: n.pid, machine: n.machine, parent: n.parent,
-      ...(n.show ? { show: n.show } : {}), children: listOf(n.children).map((c) => walk(c, depth + 1)).filter(Boolean),
-    };
-  };
-  return listOf(nodes).map((n) => walk(n, 0)).filter(Boolean);
-}
-
 /** The path of the file `name` below `dir`, with the separator `dir` uses. */
 export function joinPath(dir, name) {
   const sep = dir.includes("\\") && !dir.includes("/") ? "\\" : "/";
   return dir.replace(/[\\/]+$/, "") + sep + name;
 }
 
-/** `{v, at}` (ms since the epoch or null) from the text of a plan.json or note.json, or null. */
-export function parseShowMeta(text) {
-  let d;
-  try { d = JSON.parse(text); } catch { return null; }
-  if (!isObj(d)) return null;
-  const at = typeof d.at === "string" ? Date.parse(d.at) : NaN;
-  return { v: int(d.v) ?? 0, at: Number.isFinite(at) ? at : null };
-}
-
-/** The sidebar rows of a session's published documents: `[{kind: "plan" | "note", text}]`. `meta` is `{plan, note}` of
- *  parseShowMeta results (either may be missing, then the row shows without an age). A session without a hint has no row. */
-export function showRows(show, meta, now) {
-  if (!isObj(show)) return [];
-  const out = [];
-  const tail = (m) => (m?.at ? ` · ${fmtSince(now - m.at)}` : "");
-  if (int(show.plan) !== null) out.push({ kind: "plan", text: `📄 plan v${show.plan}${tail(meta?.plan)}` });
-  if (int(show.note) !== null) out.push({ kind: "note", text: `📝 note${tail(meta?.note)}` });
-  return out;
-}
-
-/** Where the panel block of `mod` sits in a layout tree: `{stack, show}` ids to pass to layout.select (the stack and the block)
- *  and layout.show (the hidden ancestor, else the stack's parent), or null when the tree has no such block. */
+/** Where the block of `mod` sits in a layout tree (`{block, stack, show}` ids), or null when the tree has no such block. The sidebar uses it to see
+ *  whether a layout still lists the old pi-foreman-plan block. */
 export function findPanelBlock(tree, mod) {
   const walk = (n, chain) => {
     if (!isObj(n)) return null;

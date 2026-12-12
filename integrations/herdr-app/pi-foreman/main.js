@@ -1,18 +1,24 @@
 // pi-foreman mod for herdr-app: an Agents view with the foreman rows built in under each agent that is a foreman session.
 // Reads `foreman radar --json` and, per agent terminal, `hc get <terminal> --json` (exec, argv only; the child records of
 // pi-subagents), joins on hcTerminal, never writes; `foreman prs poll` fetches.
-// At start it runs `foreman pages ensure` once (the page server of docs/pages.md; the answer is ignored). The other execs are `foreman prs poll --json` per machine and the platform opener on a PR chip click, after the URL passed the https rule (model.js).
+// At start it runs `foreman pages ensure` once (the page server of docs/pages.md; the answer is ignored). The other execs are `foreman prs poll --json` per machine,
+// the platform opener on a PR chip click (after the URL passed the https rule, model.js) and, for the page buttons, `foreman pages url <page file>` and the page
+// opener of opener.js (the herdr-web-browser plugin when found, else the platform opener). It reads <show dir>/pages/pages.json of each session and writes the
+// page copies of opener.js, its log, and the shared keys pi-foreman.seen, pi-foreman.pageRoots and pi-foreman.browserOwner.
 
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex, Collapsible, HoverCard } from "gpui-base";
-import { agents, terminals, focused, spaces, run, theme, setAgentOrder, exec, props, window, setShared, readTextFile, shared, layout, notify, openOverlay, closeOverlay, nextCommand } from "herdr";
+import { agents, terminals, focused, spaces, run, theme, setAgentOrder, exec, props, window, setShared, readTextFile, writeTextFile, shared, layout, notify, openOverlay, closeOverlay, nextCommand, appHome, home } from "herdr";
 import {
   parseRadarDoc, buildTree, joinAgents, joinChildren, nestedAgents, sessionTree, hcChildItems, bareChildren, displayStatus, urgentStatus, detailLine, statusLine, prDotState, prGateText, splitPrs, prCard, prCardHeight, prCardKey, prTooltip, radarKey, PR_LEGEND, placeCardBox, prTones, enrichPrs, openPrGroups, openPrsAge, shownSet,
   radarBinary, foremanArgvFor, hasForemanProp, parseRecords, recsKey, parseAttachTarget, remoteClick, attachNests, agentStatus, glyphSpec, isSafeHttpsUrl, openerArgv, openFailure, prUrl, fmtSince, workerStatus, childTerminals,
-  stripRows, stripSummary, stripStale, slimRadar, joinPath, parseShowMeta, showRows, allSessions, findPanelBlock, clashingTabs, agentLabel, remoteNodesOf, endedRemoteNodesOf, remoteTwins, remoteTarget, drawnRemoteTargets, dropDrawnEndedMirrors, spaceGroups, mergeFeeds, blockNeedsYou, needsYouItems, idleHour,
+  stripRows, stripSummary, stripStale, joinPath, allSessions, findPanelBlock, clashingTabs, agentLabel, remoteNodesOf, endedRemoteNodesOf, remoteTwins, remoteTarget, drawnRemoteTargets, dropDrawnEndedMirrors, spaceGroups, mergeFeeds, blockNeedsYou, needsYouItems, idleHour,
 } from "./model.js";
 import { prsStaleText, PR_STALE_WORDS, isBotPr, mergeWatch, watchEntries, newKeys, nextSeen, updateCleared, prWatchKey, watchMarks, watchBases, sessionsKey } from "./model.js";
 import { SAMPLE, SAMPLE_MANY, sampleSeen } from "./sample.mjs";
+import { parsePages, pagePath, pageStamp, pageUnseen, chipText, PAGE_FILE, MAX_PAGE_CHARS } from "./pages.js";
+import { unreadPages, pageInfo, line2Kind, groupOf, seenOfDir, markSeen, pruneSeen, pruneRoots, chooseOwner, tabIsRemote, windowPages, servedRoot, withRoot } from "./logic.js";
+import { createOpener, dirFileUrl, rewriteRelative, PLUGIN } from "./opener.js";
 
 const STRIP_NAME_W = 64; // status strip grid columns (px): name, percent, extra text; the bar takes the rest (at least STRIP_BAR_MIN)
 const STRIP_VALUE_W = 32;
@@ -22,7 +28,8 @@ const STRIP_BAR_MIN = 24;
 const LOCAL_MS = 3000;
 const REMOTE_MS = 15000;
 const RETRY_MS = 30000;
-const SHOW_EVERY_MS = 30000; // plan.json / note.json of a session are re-read this often (sooner when its version hint moves)
+const SHOW_EVERY_MS = 30000; // pages.json of a session is re-read this often (sooner when its plan/note version hint moves)
+const SHOW_REMOTE_IDLE_MS = 300000; // a remote session without a plan or note version: its pages.json is read this often at most
 const WATCHDOG_MS = 35000; // a radar exec running this long (from its start, not from the queue) is given up: its key is freed and the next call goes out at its normal time
 const REMOTE_CAP = 2; // at most this many mod-issued execs in flight per remote machine (the rest wait in the mod's queue), and at most this many abandoned ones (an exec the watchdog gave up that has not settled) before the machine is asked nothing new
 const ABANDON_MAX = 2; // at most this many abandoned execs (or reads) per key: with that many unsettled, the key is not issued again until one settles
@@ -50,6 +57,7 @@ const T_HC_REMOTE = 15000;
 const T_ATTACH = 15000;
 const T_PAGES = 5000; // `foreman pages ensure` at start
 const T_OPEN = 10000;
+const T_URL = 5000; // `foreman pages url <file>`
 const T_RESTART = 120000; // a remote restart probes and starts on the other machine
 const BELL = "mods/pi-foreman/bell.svg";
 const SPINNER = "mods/workspace-chrome/spinner.svg";
@@ -162,7 +170,7 @@ const openPrInfo = (g) => {
   return { g, prs, failing: (prs ?? []).filter(prFailing).length, conflicts: (prs ?? []).filter(prConflict).length };
 };
 // A throw about the `timeout` option itself (a synchronous TypeError for the options argument, or an option message), never a run that
-// timed out or a network text such as `dial tcp ...: i/o timeout`. Same logic as in ../pi-foreman-plan/main.js (separate mod folders, no import).
+// timed out or a network text such as `dial tcp ...: i/o timeout`.
 const optionError = (e) => e instanceof TypeError || /timeout must|unknown (option|field|key)|invalid option|unexpected (option|field)/i.test(String(e?.message ?? e));
 const why = (e) => String(e?.message ?? e ?? "").slice(0, 200);
 // No foreman on this machine: Herdr 0.1.14's texts for a program that does not start (mods.rs `cannot run`, the core's `cannot start ... program not found`).
@@ -189,7 +197,10 @@ export default class ForemanAgents extends View {
     // The sample view (docs/development.md): the radar comes from sample.mjs once; nothing is polled and nothing is started.
     this.sample = given.sample === true;
     // The watch window is a second copy of this mod (props `{view: "watch"}`): it reads the shared keys the sidebar copy publishes and starts nothing.
-    this.view = given.view === "watch" ? "watch" : "sidebar";
+    // The list window of a session's pages (props `{view: "pages", pages: [...]}`) is a third copy of this mod, like the watch window: it draws the snapshot
+    // the sidebar put into its props and opens pages through the same opener; it never asks for the focused terminal (the props carry tab and owner per page).
+    this.view = given.view === "watch" ? "watch" : given.view === "pages" ? "pages" : "sidebar";
+    this.given = given;
     this.overlayId = given.overlay;
     this.manyPrs = given.manyPrs === true; // with the sample: the 52-PR feed of sample.mjs (SAMPLE_MANY) instead of the legend's
     // The Needs-me filter: its state is the app-global shared value; in sample mode the prop `needsMe` overrides it (docs/development.md).
@@ -206,8 +217,8 @@ export default class ForemanAgents extends View {
     this.recs = new Map(); // agent address -> {recs, tried}
     this.childPi = new Set(); // pane-less pi child terminals (set by render), polled for records too
     this.remoteTargets = new Set(); // `<machine>/<t>` of the remote sessions drawn as registry rows (set by render), polled for records too
-    this.noteSeen = new Map(); // `${machine}|${session key}` -> last note version seen on the radar
-    this.shows = new Map(); // `${machine}|${dir}` -> what was read of a session's plan.json / note.json
+    this.pgs = new Map(); // `${machine}|${show dir}` -> {hint, read, idx}: what was read of a session's pages.json (idx: parsePages, null when none or not an index)
+    this.rootAsked = new Set(); // local show dirs whose served page root `foreman pages url` was asked this run (pi-foreman.pageRoots)
     this.prsRan = new Map(); // busy key -> when its prs poll last ended
     this.noTimeout = false; // true once this copy's exec rejected the `timeout` option itself (Herdr app 0.1.13)
     this.failed = new Set(); // keys of runs whose last try failed: one error notice per failure, not per retry
@@ -228,6 +239,7 @@ export default class ForemanAgents extends View {
       cx.timer.every(1000, (cx) => { for (const step of [() => this.unpress(cx), () => this.tickClocks(cx), () => this.watchRefresh(cx)]) guard(step); });
       return;
     }
+    if (this.view === "pages") { this.foremanProp = given.foreman; return; }
     this.poll(cx);
     this.pollPrs(cx, Date.now());
     this.pollWatch(cx, Date.now());
@@ -239,7 +251,7 @@ export default class ForemanAgents extends View {
     });
   }
 
-  // `foreman pages ensure` once at mod start, so the page server runs when the plan panel links a page; the result is ignored.
+  // `foreman pages ensure` once at mod start, so the page server runs when a page button opens a served page; the result is ignored.
   ensurePages(cx) {
     if (this.sample) return;
     cx.spawn(async (cx) => {
@@ -508,7 +520,6 @@ export default class ForemanAgents extends View {
         this.radar.set(key, next);
         // Not given up: the key is freed when the exec settles. Given up: it was freed at the watchdog and only the count is undone.
         execDone.then(() => { if (undo) undo(); else this.free(key, token); });
-        this.publish();
         // Stored always (fresh ages and `tried`); redrawn only when what it shows changed (ages by their label, see radarKey).
         this.radarKeys ??= new Map();
         const shown = radarKey(next);
@@ -519,113 +530,188 @@ export default class ForemanAgents extends View {
     }
     this.pollRecords(cx, now);
     this.pollShows(cx, now);
-    this.noteNotice();
+    this.planBlockNotice();
+    this.pruneShared();
   }
 
-  // A tracked session's note version that rose while the layout has no pi-foreman-plan block: the note is written but nothing shows
-  // it, so say once per version how to add the panel. This mod runs in every layout; the plan mod only where the block exists. The
-  // first sight of a session only records its version. The layout walk is cached by layout name.
-  noteNotice() {
-    let blockless;
+  // The layout still has the old Pages panel (a `plan` block): one notice per Herdr run says the pages moved to the sidebar and the block can go.
+  // This mod runs in every layout; the layout walk is cached by layout name.
+  planBlockNotice() {
+    if (this.planNoticed === true || this.sample) return;
+    if (!this.layoutHasPlan()) return;
+    this.planNoticed = true;
+    guard(() => notify({
+      title: "Pages moved to the sidebar",
+      body: "The plan block of this layout is now a one-line stub; remove {\"mod\": \"pi-foreman-plan\"} from its stack (layouts/<name>.json). See docs/herdr.md#pages-in-the-sidebar.",
+      level: "info",
+    }));
+  }
+
+  // True only when the layout is readable and has a pi-foreman-plan block; an unreadable layout counts as having none.
+  layoutHasPlan() {
+    const raw = guard(() => shared("layout"), undefined);
+    const name = typeof raw === "string" ? raw : isObjLike(raw) && typeof raw.name === "string" ? raw.name : "";
+    if (this.layoutCache?.name === name) return this.layoutCache.has;
+    const tree = guard(() => layout(), null);
+    const has = isObjLike(tree) ? findPanelBlock(tree, "pi-foreman-plan") !== null : false;
+    this.layoutCache = { name, has };
+    return has;
+  }
+
+  // The shared state of the page buttons is shared with the list window and the link handler, so it is app-global (every mod copy re-renders on a write):
+  // `pi-foreman.seen` {<machine>:<show dir>|<page id>: stamp}, `pi-foreman.pageRoots` {<served root id>: <show dir>}, `pi-foreman.browserOwner` {<herdr tab>: <terminal>}.
+  seenObj() { const v = guard(() => shared("pi-foreman.seen"), null); return isObjLike(v) ? v : {}; }
+
+  markPageSeen(e) { guard(() => setShared("pi-foreman.seen", markSeen(this.seenObj(), e.machine, e.dir, e.id, pageStamp(e)))); }
+
+  // Entries of sessions the radar no longer lists go from `pi-foreman.seen` (and the served roots of local ones from `pi-foreman.pageRoots`), per machine and only
+  // for a machine whose radar read in this Herdr run was good (a kept record after a miss is no read); written only when something went.
+  pruneShared() {
+    if (this.sample) return;
+    const listed = new Map();
+    const good = new Set();
     for (const [mk, rec] of this.radar) {
-      if (!rec.ok) continue;
-      for (const n of allSessions(rec.tree)) {
-        const v = Number.isInteger(n.show?.note) ? n.show.note : null;
-        if (v === null) continue;
-        const id = `${mk}|${n.key}`;
-        this.noteSeen ??= new Map();
-        const seen = this.noteSeen.get(id);
-        this.noteSeen.set(id, v);
-        if (seen === undefined || v <= seen) continue;
-        blockless ??= this.layoutLacksPlan();
-        if (!blockless) continue;
-        guard(() => notify({
-          title: "Foreman note: no plan panel in this layout",
-          body: "Add a block {\"mod\": \"pi-foreman-plan\"} to a stack in your layout (layouts/<name>.json), for example next to the files block in a hidden panel; see docs/herdr.md#notes.",
-          level: "info",
-        }));
-      }
+      if (!rec.ok || (rec.misses ?? 0) > 0) continue;
+      good.add(mk);
+      listed.set(mk, new Set(allSessions(rec.tree).map((n) => n.show?.dir).filter((d) => typeof d === "string" && d)));
+    }
+    if (good.size === 0) return;
+    const seen = this.seenObj();
+    const next = pruneSeen(seen, listed, good);
+    if (next !== seen) guard(() => setShared("pi-foreman.seen", next));
+    if (good.has("local")) {
+      const roots = guard(() => shared("pi-foreman.pageRoots"), null);
+      const kept = pruneRoots(roots, listed.get("local"));
+      if (kept !== roots) guard(() => setShared("pi-foreman.pageRoots", kept));
     }
   }
 
-  // True only when the layout is readable and has no pi-foreman-plan block; an unreadable layout counts as having one.
-  layoutLacksPlan() {
-    const raw = guard(() => shared("layout"), undefined);
-    const name = typeof raw === "string" ? raw : isObjLike(raw) && typeof raw.name === "string" ? raw.name : "";
-    if (this.layoutCache?.name === name) return this.layoutCache.lacks;
-    const tree = guard(() => layout(), null);
-    const lacks = isObjLike(tree) ? findPanelBlock(tree, "pi-foreman-plan") === null : false;
-    this.layoutCache = { name, lacks };
-    return lacks;
-  }
+  // The pages of a session as the last good pages.json read lists them (newest first); none before the first read or when it is missing.
+  pagesOf(mk, dir) { return this.pgs?.get(`${mk}|${dir}`)?.idx?.pages ?? []; }
 
-  // The sessions of every machine's radar as shared state for the plan panel, rewritten only when they changed (shared values
-  // are persisted and every mod re-renders on a write).
-  publish() {
-    const machines = {};
-    for (const [key, rec] of this.radar) if (rec.ok) machines[key] = slimRadar(rec.nodes ?? []);
-    const text = JSON.stringify(machines);
-    if (text === this.published) return;
-    this.published = text;
-    // Deliberately app-global: the plan panel (another mod, any copy) reads this key; every copy writes the same radar view.
-    guard(() => setShared("pi-foreman.radar", { machines }));
-  }
-
-  // plan.json / note.json of each session with a `show` pointer, for the age on its plan and note rows: re-read when the
-  // version hint changed, else every 30 s. A missing or bad file leaves the row without an age.
+  // pages.json of each session with a show folder, for line 2 and the page buttons: re-read when the plan/note version hint of the radar changed, else every 30 s
+  // (a new result.html changes no hint, so it shows within 30 s). A remote session without a plan or note version is read every 5 minutes at most. The read
+  // runs under its own key (`pages:<machine>|<dir>`) with its own watchdog, apart from the other reads. A missing or bad file leaves the old list (a failed read)
+  // or none (no index).
   pollShows(cx, now) {
     for (const [mk, rec] of this.radar) {
       if (!rec.ok) continue;
       const machine = mk === "local" ? null : mk;
       for (const n of allSessions(rec.tree)) {
         const s = n.show;
-        if (!s || (s.plan === undefined && s.note === undefined)) continue;
+        if (!s || typeof s.dir !== "string" || !s.dir) continue;
         const id = `${mk}|${s.dir}`;
         const hint = `${s.plan ?? ""}/${s.note ?? ""}`;
-        this.shows ??= new Map();
-        const have = this.shows.get(id);
-        const bk = `show:${id}`;
-        if (this.busy.has(bk) || this.capped(bk, machine) || (have && have.hint === hint && now - have.read < SHOW_EVERY_MS)) continue;
+        const every = machine && s.plan === undefined && s.note === undefined ? SHOW_REMOTE_IDLE_MS : SHOW_EVERY_MS;
+        const have = this.pgs.get(id);
+        const bk = `pages:${id}`;
+        if (this.busy.has(bk) || this.capped(bk, machine) || (have && have.hint === hint && now - have.read < every)) continue;
         const token = this.claim(bk, now);
         cx.spawn(async (cx) => {
-          // One watchdog for the run: a read that outlives it counts as null (no age on the row), the key is freed and the read stays
-          // counted as abandoned until it settles; the second read is not started after that.
-          const dog = cx.sleep(WATCHDOG_MS).then(() => HUNG);
-          let undo = null;
-          const one = async (name) => {
-            if (undo) return null;
-            try {
-              const read = readTextFile(joinPath(s.dir, name), { on: machine });
-              const settled = Promise.resolve(read).then(() => {}, () => {});
-              const text = await Promise.race([read, dog]);
-              if (text === HUNG) { const off = this.giveUp(bk, token, machine); undo = off; settled.then(off); return null; }
-              return text === null ? null : parseShowMeta(text);
-            } catch { return null; }
-          };
-          const plan = s.plan === undefined ? null : await one("plan.json");
-          const note = s.note === undefined ? null : await one("note.json");
-          const before = this.shows.get(id);
-          this.shows.set(id, { hint, read: Date.now(), plan, note });
+          // One watchdog for the read: a read that outlives it is given up (the key is freed, the old list stays and the next try waits its interval).
+          let idx = have?.idx ?? null;
+          try {
+            const read = readTextFile(joinPath(joinPath(s.dir, "pages"), "pages.json"), { on: machine });
+            const settled = Promise.resolve(read).then(() => {}, () => {});
+            const text = await Promise.race([read, cx.sleep(WATCHDOG_MS).then(() => HUNG)]);
+            if (text === HUNG) settled.then(this.giveUp(bk, token, machine)); // the read stays counted as abandoned until it settles
+            else idx = text === null ? null : parsePages(text);
+          } catch { /* a failed read keeps the last list and is tried again at the next round */ }
+          this.pgs.set(id, { hint, read: Date.now(), idx });
           this.free(bk, token);
-          if (JSON.stringify([before?.plan ?? null, before?.note ?? null]) !== JSON.stringify([plan, note])) cx.notify();
+          if (JSON.stringify(have?.idx ?? null) !== JSON.stringify(idx)) cx.notify();
+          if (!machine) this.learnRoot(s.dir, idx, cx);
         });
       }
     }
   }
 
-  // A click on a plan or note row: pin the panel to that session and document, bring the plan panel forward.
-  // The header button passes no node: it only brings the panel forward.
-  openPanel(node, kind) {
-    // Deliberately app-global: the pin is read by the plan panel, a different mod, wherever it sits.
-    if (node) {
-      const req = { key: node.key, kind, n: Date.now() };
-      guard(() => setShared("pi-foreman.show", req));
-      // Deliberately app-global too: the plan block is not mounted while its panel is hidden, so it cannot see the change above;
-      // it reads this request when it mounts and clears it (a mounted copy clears it on the change).
-      guard(() => setShared("pi-foreman.show-pending", req));
+  // The served URL of one page file (`foreman pages url`), or null (no answer, an error, a non-http answer).
+  async servedUrl(file) {
+    try {
+      const r = await this.execT(radarBinary(this.foremanProp, null), ["pages", "url", file], {}, T_URL);
+      if (!r || (r.code !== undefined && r.code !== 0)) return null;
+      const u = String(r.stdout ?? "").trim();
+      return /^https?:\/\//.test(u) ? u : null;
+    } catch { return null; }
+  }
+
+  // The served root id of a local session, learnt once per Herdr run from `foreman pages url` of its first page, and again from every served open (an open that
+  // returns another root id, after `foreman pages rotate`, replaces the dir's mapping): link.js maps a served URL clicked in a terminal to its show dir with it.
+  learnRoot(dir, idx, cx) {
+    if (this.rootAsked.has(dir) || !idx?.pages?.length) return;
+    this.rootAsked.add(dir);
+    const file = pagePath(dir, idx.pages[0].file);
+    if (file) cx.spawn(async () => { const url = await this.servedUrl(file); if (url) this.noteRoot(dir, url); });
+  }
+
+  noteRoot(dir, url) {
+    const id = servedRoot(url);
+    if (!id) return;
+    const roots = guard(() => shared("pi-foreman.pageRoots"), null);
+    const next = withRoot(roots, id, dir);
+    if (next !== roots) guard(() => setShared("pi-foreman.pageRoots", next));
+  }
+
+  // The herdr tab, the owner terminal and whether the tab is on another computer, for a page open of the session whose terminal is `address` (null: its card has
+  // none). One browser view per tab: the owner of a tab is stored in `pi-foreman.browserOwner` and kept while its terminal exists (see chooseOwner). Called at
+  // click time only, never from render; the list window gets its result in its props and never calls focused().
+  resolveOwner(address) {
+    const live = new Map(guard(() => terminals(), []).filter((x) => x && typeof x.address === "string").map((x) => [x.address, x]));
+    const isBrowser = (a) => { const x = live.get(a); return x !== undefined && JSON.stringify([x.argv, x.program, x.name, x.template]).includes(PLUGIN); };
+    const foc = guard(() => focused(), null);
+    const tab = guard(() => agents().find((a) => a.address === address)?.tab, undefined) ?? live.get(address)?.tab ?? foc?.tab ?? "";
+    const v = guard(() => shared("pi-foreman.browserOwner"), null);
+    const map = isObjLike(v) ? v : {};
+    const { owner, store } = chooseOwner({ stored: map[tab], live: new Set(live.keys()), isBrowser, tab, focusedTab: foc?.tab ?? null, focusedTerm: foc?.terminal ?? null, clicked: address ?? null });
+    if (store) guard(() => setShared("pi-foreman.browserOwner", { ...map, [tab]: owner }));
+    return { tab, owner, remote: tabIsRemote(guard(() => spaces(), []), tab, owner) };
+  }
+
+  get pageOpener() {
+    this._opener ??= createOpener({
+      exec: (c, a, o) => this.execT(c, a, {}, o?.timeout), window, notify, readTextFile, writeTextFile, appHome, home,
+    });
+    return this._opener;
+  }
+
+  // Opens one page: `e` is `{machine, dir, id, file, version, state, at, owner, remote, ...}` (the sidebar fills tab/owner at click time, the list window reads
+  // them from its props). Seen only after the page opened; a failed open keeps the dot and has raised its notice.
+  openPage(e, cx) {
+    if (!PAGE_FILE.test(String(e?.file))) return;
+    cx.spawn(async (cx) => {
+      let ok = false;
+      try { ok = await this.openPageNow(e, cx); } catch (err) { guard(() => notify({ title: "Could not open the page", body: why(err) || "the page could not be prepared", level: "error" })); }
+      if (ok) { this.markPageSeen(e); cx.notify(); }
+    });
+  }
+
+  // A local page opens its served URL when `foreman pages url` answers one; otherwise, and always for a remote session's page, a copy opens: the page is read
+  // (over the machine, up to 1 MiB, under the watchdog), its relative `src`/`poster` values made absolute for a local page, and written into a slot file.
+  async openPageNow(e, cx) {
+    const file = pagePath(e.dir, e.file);
+    const machine = e.machine || null;
+    const ctx = { owner: e.owner ?? null, remote: e.remote === true, session: `${machine ?? "local"}|${e.dir}` };
+    const title = "Could not open the page";
+    if (!machine) {
+      const url = await this.servedUrl(file);
+      if (url) { this.noteRoot(e.dir, url); return this.pageOpener.openUrl(url, ctx); }
     }
-    guard(() => run("layout.select", { stack: "panel-body", child: "plan" }));
-    guard(() => run("layout.show", { id: "panel" }));
+    let text = null;
+    try { text = await Promise.race([readTextFile(file, { on: machine }), cx.sleep(WATCHDOG_MS).then(() => HUNG)]); } catch { text = null; }
+    if (text === HUNG || text === null) { guard(() => notify({ title, body: "the page could not be read", level: "error" })); return false; }
+    if (text.length > MAX_PAGE_CHARS) { guard(() => notify({ title, body: "the page is larger than 1 MiB", level: "error" })); return false; }
+    const base = machine ? null : dirFileUrl(joinPath(e.dir, "pages"));
+    return this.pageOpener.openCopy(base ? rewriteRelative(text, base) : text, ctx);
+  }
+
+  // The list window of one session's pages, or of the unread pages of several sessions (a section's "N new"). `sessions`: [{machine, dir, label, address}].
+  // The tab and owner of each session are resolved here, at click time, and travel in the props.
+  openList(sessions, label, unreadOnly, key) {
+    const seen = this.seenObj();
+    const rows = sessions.map((s) => ({ ...s, ...this.resolveOwner(s.address), pages: this.pagesOf(s.machine ?? "local", s.dir) }));
+    const pages = windowPages(rows, seen, unreadOnly);
+    guard(() => openOverlay({ mod: "pi-foreman", kind: "window", key, width: 420, height: 0.5, props: { view: "pages", label, unread: unreadOnly, pages, foreman: this.foremanProp } }));
   }
 
   // `foreman prs poll --json` per machine, 30 s after its previous run ended: it polls the tracked PRs and the PR search and writes
@@ -1080,31 +1166,131 @@ export default class ForemanAgents extends View {
     return h_flex().flex_none().items_stretch().child(column).child(this.node(t, item, 0, carded).flex_1().min_w(0));
   }
 
-  // Under a session row: one line per PR (`splitPrs(item.prs).below` via prLines), then the show lines, then the status line.
-  // `x` is the left of the connector line when children follow (see rail): every extras row then carries it, so the line runs
-  // unbroken from the row's chevron through these rows to the first child.
-  extras(t, item, ind, x = null) {
+  // Under a session row of a card with a show dir: a fixed second line (22 px): left the first PR row (the further PR rows stay below as sub-lines), else the
+  // status or waits text, else the newest page ("Plan · title · new" or "· 3d"), else "no pages yet"; right the page group. A card without a show dir keeps the
+  // PR rows and the status line as before. `x` is the left of the connector line when children follow (see rail): every extras row then carries it, so the line
+  // runs unbroken from the row's chevron through these rows to the first child. `own`: the agent row that carries the root's extras (its terminal owns the clicks).
+  extras(t, item, ind, x = null, own = null) {
     if (item.type !== "session") return [];
     const detail = detailLine(item.node, item.recs);
     const line = statusLine(detail);
     const blocked = detail.blocked;
-    const meta = item.node?.show ? this.shows?.get(`${this.machineOf?.get(item.node) ?? "local"}|${item.node.show.dir}`) : null;
-    const shows = item.node?.show ? showRows(item.node.show, meta, Date.now()) : [];
-    if (shows.length) this.clock(`show:${item.id}`, (n) => showRows(item.node.show, meta, n).map((r) => r.text).join("\n"), Date.now());
+    const ref = this.sessionRef(item, own);
+    const grp = ref ? this.pageGroup(t, item, ref) : null;
     const below = splitPrs(item.prs ?? []).below;
+    const prOn2 = grp !== null && below.length > 0;
+    const statusOn2 = grp !== null && !prOn2 && line.text !== "";
+    const prSlot = (list) => (list.length ? this.prGuard(() => this.prLines(t, item, list, ind), div()) : null);
+    const prRows = [prSlot(prOn2 ? below.slice(1) : below)].filter((r) => r !== null);
+    const statusEl = () => (detail.waits ? this.waitsRow(t, item, detail.waits, ind) : div().truncate().pl(ind + 20).text_size(line.icon ? 10 : 11.5).text_color(blocked ? t.blocked : t.dim).child(line.icon ? `${line.icon} ${line.text}` : line.text));
+    const infoEl = () => {
+      const pages = this.pagesOf(ref.mk, ref.dir);
+      const info = pageInfo(pages[0] ?? null, seenOfDir(this.seenObj(), ref.machine, ref.dir), Date.now());
+      if (!pages[0]) return div().truncate().pl(ind + 20).text_size(11.5).text_color(t.dim).child(info.text);
+      if (!info.fresh && pages[0].at) this.clock(`page:${item.id}`, (n) => pageInfo(pages[0], seenOfDir(this.seenObj(), ref.machine, ref.dir), n).text, Date.now());
+      return h_flex().id(`pginfo:${item.id}`).min_w(0).overflow_hidden().items_center().gap(4).ml(ind + 14).pl(6).pr(6).h(18).rounded(4).text_size(11.5).text_color(t.dim)
+        .cursor_pointer().hover((el) => el.bg(t.hover).text_color(t.foreground)).tooltip("Open this page")
+        .on_click((_e, cx) => { cx.stop_propagation?.(); this.openFrom(ref, pages[0], cx); })
+        .child(div().min_w(0).truncate().child(info.fresh ? `${info.head} ·` : info.text))
+        .when(info.fresh, (el) => el.child(div().flex_none().font_semibold().text_color(t.accent).child("new")));
+    };
+    const line2 = grp === null ? [] : [h_flex().id(`l2:${item.id}`).flex_none().h(22).pr(8).items_center()
+      .child(div().flex_1().min_w(0).overflow_hidden().child(prOn2 ? (prSlot(below.slice(0, 1)) ?? div()) : statusOn2 ? statusEl() : infoEl()))
+      .child(grp)];
     const rows = [
-      ...(below.length ? [this.prGuard(() => this.prLines(t, item, below, ind), div())] : []),
-      ...(shows.length ? [h_flex().pl(ind + 20).pr(8).h(18).flex_none().items_center().gap(10)
-        .children(shows.map((r) => {
-          const id = `show:${r.kind}:${item.id}`;
-          const on = this.pressing(id);
-          return div().id(id).flex_none().cursor_pointer().text_size(10.5).text_color(on ? t.working : t.dim).hover((el) => el.text_color(t.foreground))
-            .on_click((_e, cx) => { this.press(id, cx); this.openPanel(item.node, r.kind); }).child(on ? `${r.text} …` : r.text);
-        }))] : []),
-      ...(line.text ? [detail.waits ? this.waitsRow(t, item, detail.waits, ind) : h_flex().pl(ind + 20).pr(8).h(line.icon ? 16 : 20).flex_none().items_center().gap(6)
-        .child(div().truncate().text_size(line.icon ? 10 : 11.5).text_color(blocked ? t.blocked : t.dim).child(line.icon ? `${line.icon} ${line.text}` : line.text))] : []),
+      ...line2,
+      ...prRows,
+      ...(line.text && !statusOn2 ? [detail.waits ? this.waitsRow(t, item, detail.waits, ind) : h_flex().pl(ind + 20).pr(8).h(line.icon ? 16 : 20).flex_none().items_center().gap(6)
+        .child(div().flex_1().min_w(0).truncate().text_size(line.icon ? 10 : 11.5).text_color(blocked ? t.blocked : t.dim).child(line.icon ? `${line.icon} ${line.text}` : line.text))] : []),
     ];
     return x === null ? rows : rows.map((r, i) => div().relative().flex_none().child(r).child(this.rail(t, `${item.id}/x${i}`, x)));
+  }
+
+  // What a click on a page of this session needs: the machine key and name (null: this computer), the show dir, a label and the terminal that owns the click
+  // (the agent row's, else the card's own); null for a card without a show dir.
+  sessionRef(item, own) {
+    const dir = item.node?.show?.dir;
+    if (typeof dir !== "string" || !dir) return null;
+    const mk = this.machineOf?.get(item.node) ?? "local";
+    return { mk, machine: mk === "local" ? null : mk, dir, label: String(item.node?.title ?? item.node?.name ?? "session"), address: (own ?? item).address ?? null };
+  }
+
+  // A click on a page of a session: the owner and tab are resolved now (never in render), then the page opens (openPage).
+  openFrom(ref, page, cx) {
+    const o = this.resolveOwner(ref.address);
+    this.openPage({ ...page, machine: ref.machine, dir: ref.dir, ...o }, cx);
+  }
+
+  // The row the pointer rests on (its card or its agent box): the page group shows on it and on the shown session; other rows keep the info text only.
+  hoverFn(id) {
+    return (hovered, cx) => {
+      if (hovered) { if (this.hoverRow !== id) { this.hoverRow = id; cx?.notify?.(); } } else if (this.hoverRow === id) { this.hoverRow = null; cx?.notify?.(); }
+    };
+  }
+
+  // The sessions under `items` (item trees, children followed) with unread pages: [{machine, dir, label, address, n}], one per show dir.
+  unreadSessions(items, fallback) {
+    const seen = this.seenObj();
+    const out = new Map();
+    const walk = (it) => {
+      if (!it) return;
+      const ref = it.type === "session" ? this.sessionRef(it, fallback && it.address === undefined ? { address: fallback } : null) : null;
+      if (ref && !out.has(`${ref.mk}|${ref.dir}`)) {
+        const n = unreadPages(this.pagesOf(ref.mk, ref.dir), seenOfDir(seen, ref.machine, ref.dir)).length;
+        out.set(`${ref.mk}|${ref.dir}`, { ...ref, address: ref.address ?? fallback ?? null, n });
+      }
+      for (const c of it.children ?? []) walk(c);
+    };
+    for (const it of items) walk(it);
+    return [...out.values()].filter((e) => e.n > 0);
+  }
+
+  // The page group on line 2, right: one bordered chip of three buttons split by 1 px dividers: the plan (accent icon, a dot while unread), the newest note
+  // (icon and the note count), the list window. A button with nothing behind it is dimmed to 0.55 and not clickable, with a "No plan/note/pages yet" tooltip.
+  // Shown on the hovered row and on the shown session; other rows draw it invisible at the same width so line 2 never jumps. Every element is built here, once.
+  pageGroup(t, item, ref) {
+    const pages = this.pagesOf(ref.mk, ref.dir);
+    const g = groupOf(pages, seenOfDir(this.seenObj(), ref.machine, ref.dir));
+    const icon = (name) => `mods/workspace-chrome/${name}.svg`;
+    const visible = this.hoverRow === item.id || (item.address !== undefined && item.address === this.shown) || (ref.address !== null && ref.address === this.shown);
+    const seg = (id, path, on, fn, tip, color, ...more) => h_flex().id(`${id}:${item.id}`).flex_none().h_full().px(6).gap(3).items_center()
+      .text_color(on ? t.muted : t.dim)
+      .when(!on, (el) => el.opacity(0.55).tooltip(tip))
+      .when(on, (el) => el.cursor_pointer().hover((e) => e.bg(t.hover).text_color(t.foreground)).tooltip(tip).on_click((_e, cx) => { cx.stop_propagation?.(); fn(cx); }))
+      .child(svg(path).flex_none().size(12).when(on && color, (el) => el.text_color(color)))
+      .children(more);
+    const divider = (k) => div().id(`${k}:${item.id}`).flex_none().w(1).h_full().bg(t.border);
+    return h_flex().id(`pg:${item.id}`).flex_none().h(20).ml(3).rounded(5).border(1).border_color(t.border).bg(t.raised).overflow_hidden().items_center()
+      .when(!visible, (el) => el.opacity(0))
+      .child(seg("pg-plan", icon("file-text"), g.plan !== null, (cx) => this.openFrom(ref, g.plan, cx), g.plan ? `Plan: ${g.plan.title || g.plan.id}${g.planUnseen ? " (new)" : ""}` : "No plan yet", t.accent,
+        ...(g.planUnseen ? [div().flex_none().size(5).rounded(3).bg(t.accent)] : [])))
+      .child(divider("pg-d1"))
+      .child(seg("pg-note", icon("square-pen"), g.note !== null, (cx) => this.openFrom(ref, g.note, cx), g.note ? `Note: ${g.note.title || g.note.id}` : "No note yet", null,
+        ...(g.notes > 0 ? [div().flex_none().text_size(11).text_color(t.dim).child(String(g.notes))] : [])))
+      .child(divider("pg-d2"))
+      .child(seg("pg-list", icon("files"), g.list, () => this.openList([ref], ref.label, false, `pi-foreman.pages:${ref.mk}|${ref.dir}`), g.list ? "All pages" : "No pages yet", null));
+  }
+
+  // The list window: the snapshot of the pages the sidebar put into the props (every page with the tab and owner of its own session). It reads the shared seen
+  // state and opens through the same opener; it never calls focused().
+  renderPages() {
+    const t = theme();
+    const pages = Array.isArray(this.given.pages) ? this.given.pages.filter((p) => isObjLike(p) && typeof p.dir === "string") : [];
+    const unreadMode = this.given.unread === true;
+    const seen = this.seenObj();
+    return v_flex().id("pages-win").size_full().min_h(0).rounded(10).overflow_hidden().bg(t.background).border_1().border_color(t.border).text_color(t.foreground).text_size(13)
+      .child(h_flex().h(40).flex_none().px(12).gap(6).items_center().border_b(1).border_color(t.border)
+        .child(div().flex_1().min_w(0).truncate().font_semibold().child(`${unreadMode ? "New pages" : "Pages"}: ${this.given.label ?? ""}`))
+        .child(noDrag(div().id("pages-close").flex_none().w(22).h(22).items_center().justify_center().rounded(4).cursor_pointer().text_color(t.muted)
+          .hover((el) => el.bg(t.hover).text_color(t.foreground)).on_click((_e, cx) => { guard(() => closeOverlay(this.overlayId)); cx?.notify?.(); }).child("×"))))
+      .child(div().id("pages-body").flex_1().min_h(0).overflow_y_scrollbar().p(8).children(pages.length ? pages.map((p, i) => {
+        const un = pageUnseen(p, seenOfDir(seen, p.machine ?? null, p.dir));
+        return noDrag(h_flex().id(`pw-${i}-${p.id}`).w_full().flex_none().gap(8).px(8).py(6).items_center().rounded(6).cursor_pointer().hover((el) => el.bg(t.hover))
+          .on_click((_e, cx) => { cx.stop_propagation?.(); this.openPage(p, cx); })
+          .child(div().flex_none().w(10).text_color(t.accent).child(un ? "●" : ""))
+          .child(div().flex_1().min_w(0).truncate().child(unreadMode && p.session ? `${p.session} · ${p.title || p.id}` : (p.title || p.id)))
+          .child(div().flex_none().text_size(10).text_color(t.muted).child(chipText(p))));
+      }) : [div().p(8).text_color(t.dim).child(unreadMode ? "No new pages" : "No pages")]));
   }
 
   // The wait row of a session with several waits: a count pill, `next: <note>` (cut with an ellipsis), the time left as its own dim right-aligned
@@ -1147,7 +1333,8 @@ export default class ForemanAgents extends View {
     const kids = item.children.length > 0;
     const slot = this.foldSlot(t, item.id, kids);
     const session = item.type === "session";
-    const row = h_flex().id(`row:${item.id}`).flex_none().h(session ? (root ? 22 : 26) : 20).pl(ind).pr(8).gap(3).items_center()
+    const rowH = session ? (root ? 22 : 26) : 20;
+    const row = h_flex().id(`row:${item.id}`).flex_none().h(rowH).pl(ind).pr(8).gap(3).items_center()
       .text_size(session ? 12.5 : 11)
       .child(slot);
     if (item.type === "more") return row.child(div().flex_1().truncate().text_color(t.dim).child(item.label));
@@ -1175,7 +1362,7 @@ export default class ForemanAgents extends View {
       .when(Boolean(item.costText), (el) => el.child(div().mr(3).text_size(11).text_color(root ? t.muted : t.dim).child(item.costText)))
       .when(root && item.sessions > 1, (el) => el.child(div().text_size(10.5).text_color(t.dim).child(`${item.sessions} sessions`)))
       .child(glyphRight)
-      .when(x !== null, (el) => el.relative().child(this.rail(t, `${item.id}/row`, x, Math.floor(((root ? 22 : 26) + 16) / 2))));
+      .when(x !== null, (el) => el.relative().child(this.rail(t, `${item.id}/row`, x, Math.floor((rowH + 16) / 2))));
   }
 
   // A tree node: a session is a small bordered card holding its row, extras and its own agent rows (connector inside the card);
@@ -1194,6 +1381,7 @@ export default class ForemanAgents extends View {
     const active = item.address !== undefined && item.address === this.shown;
     const card = v_flex().id(`card:${item.id}`).flex_none().mx(4).mt(2).mb(after ? 0 : 2).pt(2).pb(after ? 0 : 2).rounded(6).border(1).border_color(active ? t.working : t.border)
       .when(active, (el) => el.bg(t.raised))
+      .on_hover(this.hoverFn(item.id))
       .child(this.nodeRow(t, item, ind, x)).children(this.extras(t, item, ind, x))
       .when(open && agents.length > 0, (el) => el.child(v_flex().flex_none().ml(ind + 2).children(agents.map((c, i) => this.link(t, c, !after && i === agents.length - 1, true)))));
     return node.child(card)
@@ -1233,9 +1421,12 @@ export default class ForemanAgents extends View {
   // `drawn`: the children to draw (the Needs-me filter prunes them); the row's status and counts come from all of `items`.
   agentBlock(t, a, now, status, items, root = null, drawn = items) {
     const kids = drawn.length > 0;
-    return Collapsible.new().flex().flex_col().flex_none().open(kids && !this.folded.has(`agent:${a.address}`))
+    // The block's row and its line 2 sit in one box that owns the root's hover, so a move between them is no leave (the page group stays up).
+    const box = v_flex().id(`agentbox:${a.address}`).flex_none().when(root !== null, (el) => el.on_hover(this.hoverFn(root.id)))
       .child(this.agentLine(t, a, now, status, items, root, drawn))
-      .children(root ? this.extras(t, root, 8, kids && !this.folded.has(`agent:${a.address}`) ? 16 : null) : [])
+      .children(root ? this.extras(t, root, 8, kids && !this.folded.has(`agent:${a.address}`) ? 16 : null, a) : []);
+    return Collapsible.new().flex().flex_col().flex_none().open(kids && !this.folded.has(`agent:${a.address}`))
+      .child(box)
       .when(kids, (el) => el.content(this.childBody(t, drawn, 8)));
   }
 
@@ -1505,6 +1696,7 @@ export default class ForemanAgents extends View {
   }
 
   render(cx) {
+    if (this.view === "pages") return this.renderPages();
     if (this.view === "watch") return this.renderWatch();
     if (this.renderOpen) this.renderBroke = true; // the previous render never reached its end
     this.renderOpen = true;
@@ -1599,7 +1791,13 @@ export default class ForemanAgents extends View {
     const header = (g, rule) => {
       const machine = machineOf(g);
       const rec = this.radar.get(machine ?? "local");
-      const out = [sectionHead(t, g.id, g.label, { rule })];
+      // Unread pages across this section's sessions: an accent pill "N new" (hidden at 0); a click opens the list window with only those pages.
+      const unread = g.members.flatMap((a) => { const tr = trees.get(a.address); return tr ? this.unreadSessions([...(tr.root ? [tr.root] : []), ...tr.items], a.address) : []; });
+      const total = unread.reduce((n, e) => n + e.n, 0);
+      const out = [sectionHead(t, g.id, g.label, { rule })
+        .when(total > 0, (el) => el.child(h_flex().id(`new:${g.id}`).flex_none().h(16).px(6).items_center().rounded(8).border(1).border_color(t.accent + "55").bg(t.accent + "2e")
+          .cursor_pointer().text_size(10.5).font_medium().text_color(t.accent).tooltip("Show unread pages")
+          .on_click((_e, cx) => { cx.stop_propagation?.(); this.openList(unread, String(g.label), true, `pi-foreman.pages-new:${g.id}`); }).child(`${total} new`)))];
       if (rec && !rec.ok && !(machine && knownMachines.has(machine))) out.push(div().px(8).h(18).flex_none().text_size(10.5).text_color(t.dim).child(`No foreman radar on ${machine ?? "this computer"} (set props.foreman)`));
       return out;
     };
@@ -1660,7 +1858,6 @@ export default class ForemanAgents extends View {
       .child(div().w(4).flex_none())
       .child(idleChip)
       .child(this.prGuard(() => this.legend(t), div()))
-      .child(this.pill(t, "plan-open").px(8).on_click((_e, cx) => { this.press("plan-open", cx); this.openPanel(null, null); }).child(this.pressing("plan-open") ? "📄 Plan …" : "📄 Plan"))
       .when(typeof this.bell === "number", (el) => el.child(this.bellPill(t)));
     const empty = div().px(14).pb(4).text_size(12).text_color(t.dim).child("No agent status yet.");
     const scroller = v_flex().id("foreman-list").flex_1().min_h(0).px(6).gap(1)

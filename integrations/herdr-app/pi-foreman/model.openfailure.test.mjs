@@ -1,11 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { openFailure } from "./model.js";
-import * as plan from "../pi-foreman-plan/model.js";
 
 const LSO = "_LSOpenURLsWithCompletionHandler() failed with error -600 for the URL https://example.org/o/r/pull/1.";
 
-for (const [name, f] of [["Agents", openFailure], ["Plan", plan.openFailure]]) {
+for (const [name, f] of [["Agents", openFailure]]) {
   test(`${name} mod: openFailure is empty for a clean exit`, () => {
     assert.equal(f({ code: 0, stdout: "", stderr: "noise" }), "");
   });

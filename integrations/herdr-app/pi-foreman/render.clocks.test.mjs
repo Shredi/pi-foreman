@@ -8,6 +8,7 @@ const { default: Mod } = await import("./main.js");
 const { asWatch } = await import("./watchhelp.mjs");
 const { parseRadarDoc, buildTree } = await import("./model.js");
 const { sess } = await import("./fixtures.mjs");
+const { pageStamp } = await import("./pages.js");
 const { world } = stubs;
 
 const T0 = 1_800_000_000_000;
@@ -27,7 +28,7 @@ const prs = () => parseRadarDoc(JSON.stringify({ v: 1, roots: [], openPrs: [{
 }] })).openPrs;
 const mod = (rec) => {
   const m = Object.create(Mod.prototype);
-  m.changed = {}; m.feed = []; m.folded = new Set(); m.busy = new Map(); m.recs = new Map(); m.childPi = new Set(); m.vp = { width: 1200, height: 900 };
+  m.pgs = new Map(); m.rootAsked = new Set(); m.changed = {}; m.feed = []; m.folded = new Set(); m.busy = new Map(); m.recs = new Map(); m.childPi = new Set(); m.vp = { width: 1200, height: 900 };
   m.radar = new Map([["local", rec]]);
   m.poll = () => {};
   m.machineOf = new Map([[rec.tree[0], "local"]]);
@@ -43,6 +44,11 @@ const reset = () => {
   world.shared = {};
   world.files = new Map();
   world.reads = [];
+};
+// A page "plan.html" at T0-4 min, seen at its stamp (a seen page shows its age, an unread one says "new").
+const withPage = (m) => {
+  world.files.set("/s/fm/pages/pages.json", JSON.stringify({ v: 1, pages: [{ file: "plan.html", title: "Plan", state: "draft", version: 3, at: new Date(T0 - 4 * MIN).toISOString() }] }));
+  world.shared["pi-foreman.seen"] = { "local:/s/fm|plan": pageStamp({ at: T0 - 4 * MIN, version: 3, state: "draft" }) };
 };
 
 // Draws `m` at T0, then ticks 30 s later (same label: no notify) and 61 s later (the label moved: notify). Returns the first render's text.
@@ -60,14 +66,14 @@ function crossing(m, expectText, prefix) {
   assert.equal(c.n, 1, "label moved: notify");
 }
 
-test("a plan row's age notifies the tick only when its label moves", async () => {
+test("a page's age on line 2 notifies the tick only when its label moves", async () => {
   reset();
   const m = mod(radar({ dir: "/s/fm", plan: 3 }));
-  world.files.set("/s/fm/plan.json", JSON.stringify({ v: 3, at: new Date(T0 - 4 * MIN).toISOString() }));
+  withPage(m);
   const c = cx();
   m.pollShows(c, now);
   await new Promise((r) => setImmediate(r));
-  crossing(m, "📄 plan v3 · 4m", "show:");
+  crossing(m, "Plan · Plan · 4m", "page:");
 });
 
 test("an agent row's status age notifies the tick only when its label moves", () => {
@@ -86,15 +92,15 @@ test("the Open PRs header age notifies the tick only when its label moves", () =
 test("the clocks are those of the last render: a row no longer drawn stops notifying", async () => {
   reset();
   const m = mod(radar({ dir: "/s/fm", plan: 3 }));
-  world.files.set("/s/fm/plan.json", JSON.stringify({ v: 3, at: new Date(T0 - 4 * MIN).toISOString() }));
+  withPage(m);
   m.pollShows(cx(), now);
   await new Promise((r) => setImmediate(r));
-  assert.ok(texts(m.render({})).includes("📄 plan v3 · 4m"));
-  assert.ok([...m.clocks.keys()].some((k) => k.startsWith("show:")));
+  assert.ok(texts(m.render({})).includes("Plan · Plan · 4m"));
+  assert.ok([...m.clocks.keys()].some((k) => k.startsWith("page:")));
   m.radar.set("local", radar(undefined));
   m.machineOf = new Map([[m.radar.get("local").tree[0], "local"]]);
   m.render({});
-  assert.ok(![...m.clocks.keys()].some((k) => k.startsWith("show:")), "the plan clock is gone");
+  assert.ok(![...m.clocks.keys()].some((k) => k.startsWith("page:")), "the page clock is gone");
   for (const k of [...m.clocks.keys()]) if (k.startsWith("since:")) m.clocks.delete(k); // the agent row's own age moves too
   const c = cx();
   now = T0 + 5 * MIN; m.tickClocks(c);

@@ -1,4 +1,14 @@
 {
   "place": "none",
-  "title": "Foreman"
+  "title": "Foreman",
+  "link_handlers": [
+    {
+      "kind": "url",
+      "pattern": "^https?://.+/[a-z2-7]{26}/[^/?#]+\\.(html|md|txt)$"
+    },
+    {
+      "kind": "file",
+      "pattern": "(?i)/show/[^/]+/pages/[^/]+\\.html$"
+    }
+  ]
 }

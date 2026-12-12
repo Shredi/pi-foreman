@@ -1,10 +1,10 @@
 # Herdr integration
 
 > Covers pi-foreman's Herdr integration: the Agents view and the herdr-app mod (status strip, watch window, open PRs,
-> plan panel), pane status for remote clients, the `ui.symbols` glyph sets and the known limits.
+> pages in the sidebar), pane status for remote clients, the `ui.symbols` glyph sets and the known limits.
 > The old Herdr pane plugin (`fm_*` tokens, rows snippet, daemon) was removed; its rows are not documented here.
 
-The session tree, the activity lines, the status strip, the watch window, the open PRs and the plan panel are shown by the herdr-app mod; radar
+The session tree, the activity lines, the status strip, the watch window, the open PRs and the page buttons are shown by the herdr-app mod; radar
 (`foreman radar --json`) and the presence files are its data. Pane-level session features (blocked shim, group tag) are in
 [sessions](sessions.md#herdr).
 
@@ -530,60 +530,40 @@ The TUI pane plugin, its `fm_*` tokens, the braille activity frame and the plugi
 | `herdr pane open` backend | `foreman_session.py` `open_in_herdr` | replaced by `hc run` | no | TUI support dropped |
 | Remote sessions | `remotesession.ts`, `cmd_open_remote` | replaced by `hc exec --on` and a local `hc run` on the remote | no | done |
 
-## Plan panel
+## Pages in the sidebar
 
-**Experimental.** Two more herdr-app mods show what a session wants you to read, rendered, next to the Files and Changes panels:
-`integrations/herdr-app/pi-foreman-plan/` (the panel) and the Agents mod's "📄 Plan" header button that opens it. The panel is a list. It shows, for the foreman that owns the tab and for each of its child sessions (one tab each), the session's pages newest first, each with a state chip ("plan v3 · waits for you") and its age, and below them the milestones (plan review PASS/FAIL, checkpoint answered, PR opened, PR ready, PR merged, result written), newest first; a milestone that holds an `https://` link opens it. A click on a page opens it in the system browser (see Data). The panel does not render markdown, diagrams or diffs itself; the pages (see [Pages](#pages)) do. It only reads; approval stays in the Pi session. It needs the `pi-foreman` Agents mod
-(above): that mod publishes the radar the panel joins on, and it adds the "📄 plan vN · age" row under a session that has a plan, whose
-click opens the panel on that session's tab, even when the panel is closed: the click also leaves the request in `pi-foreman.show-pending`, which the
-panel reads when it mounts, applies once and clears. The panel follows a click in the next render. A tab already read lists at once; a tab not read yet says "Loading pages…". A new page (a new id, or a higher version of a page) opens the panel by itself on the session's tab, as a new note did; the first good read of a session's index only records its pages (a session with no index yet counts as empty, so its first page opens the panel; a read that fails is not a first read, the next good one only records). A page not opened yet at its current state carries a ● on its entry, and a tab that is not on screen shows a ● on its label while one of its pages is unseen; opening the page clears the entry's dot. All sessions of the tab are read in the background after the first paint and again every 5 s. Clicked rows, chips and buttons in the Agents mod show a pending state (a lit row, a trailing …)
-in the same render. Install the panel together with the Agents mod; the two are one install.
+Plans, notes and results of a session open from its card in the sidebar (`integrations/herdr-app/pi-foreman/`, the Agents mod). The earlier Pages panel
+(`pi-foreman-plan`) is a one-line stub for one release and its block can be removed from your layout; the mod posts one notice per Herdr run while a layout still lists it.
 
-Install:
+**The card.** A session card with a show folder has two lines. Line 1 is as before. Line 2 shows, left, the first PR row, else the status or waits text, else
+the newest page (`Plan · title · new`, or the age once seen), else `no pages yet`; right, a group of three buttons: the plan (with a blue dot while unread), the
+newest note (with the note count) and the list of all pages. A button with nothing behind it is greyed with a "No plan/note/pages yet" tooltip. The group shows
+on the hovered card and on the shown session. A section header with unread pages shows an accent pill `N new` that opens the list window with only those pages.
+Remote sessions get the same line and group; their pages are read on that machine and open as a copy.
 
-1. Copy `integrations/herdr-app/pi-foreman-plan/` to `~/.config/herdr-app/mods/`, next to `pi-foreman/`; copy `pi-foreman/` again, the Agents
-   mod gained the plan rows and the header button.
-2. In your cloned layout (`~/.config/herdr-app/layouts/foreman.json`) add the panel to the `panel-body` stack, next to `files` and `changes`:
+**Reading pages.** The mod reads `<show dir>/pages/pages.json` of each session: when the plan/note version hint of the radar moves, else every 30 s (a new
+`result.html` changes no hint, so it shows within 30 s); a remote session with neither a plan nor a note version at most every 5 minutes. Every read has its own key
+and a 35 s watchdog; a read that outlives it stays counted as abandoned (two per key, two per machine) until it settles. A new page shows a dot and `new`; nothing
+opens by itself. Read marks are kept in the shared state `pi-foreman.seen` (`<machine or local>:<show dir>|<page id>`: stamp), written once per successful open and
+pruned for sessions the radar no longer lists (per machine, only after a good read of that machine). `pi-foreman.pageRoots` maps a served page root id to its show
+dir (for link clicks) and `pi-foreman.browserOwner` maps a Herdr tab to its browser owner terminal.
 
-   ```json
-   { "id": "plan", "type": "block", "content": { "mod": "pi-foreman-plan" } }
-   ```
+**How a page opens.** One opener (`opener.js`): when the `herdr-web-browser` plugin is found (on `PATH`, else `~/.local/bin`; a miss is looked for again after a
+minute) and the tab is on this computer, `herdr-web-browser --owner <terminal> open <url> --show` opens it in the tab's browser view (one view per tab, never without
+`--owner`). Otherwise, on a plugin failure, and in a tab of another computer (the plugin fails there), the page opens in the system browser, with one notice per
+session and a capped log line in `mods/pi-foreman/cache/opener.log`. A local page opens its served URL (`foreman pages url`, docs/pages.md); a remote page, or a
+local one without a server, opens a copy in `mods/pi-foreman/cache/pages/slot-0..7.html` (at most 1 MiB).
 
-3. The "📄 Plan" button in the Agents header selects the `plan` block (the page list) in the panel's body stack and shows the panel; the plan and note rows
-   under a session do the same and also pin the list to that session's tab. (A floating button over the panel's tab strip covered the Changes tab in the live check, and the shipped
-   `tabs` mod has no slot for a third panel button, so the button lives in the Agents header.)
-4. `herdr-app check ~/.config/herdr-app/mods/pi-foreman-plan`, then switch to the layout.
+**Links in the terminal.** The mod declares `link_handlers` in `mod.json` (`link.js`): a Cmd/Ctrl-click on a served page URL or a `show/<id>/pages/<page>.html`
+file link a pi terminal prints opens in the browser view of the tab when the plugin is found, and marks the page read. Herdr adds the mod to your personal layout
+the first time; a layout cloned earlier that already lists `link_handlers` may need the mod added (`link_handlers` in the layout). Without the plugin the click
+passes to Herdr's normal opener; a file link in a tab of another computer opens a copy in the system browser.
 
-Updating: `foreman setup --mods` refreshes both installed mods from the package, as described for `pi-foreman` above; the plan mod's `cache/` is kept.
-
-**Anchor.** The panel belongs to the tab it sits in: it shows the foreman of the agent terminal that owns the tab's pane, joined to its radar
-session like the Agents mod does, not the terminal that has keyboard focus. A floating or peek child window (a child session opened with
-`hc run` has no tab labels and shows over the parent's tab) never switches the panel away; focusing it at most selects that child's tab
-inside the panel. Child sessions are tabs joined by the radar `parent` field, not by herdr tab membership. With two agent panes in one tab the
-focused pane's agent is the anchor. A click on a plan or note row in the sidebar pins the panel to that session until the tab's
-foreman changes; a pin already stored when the panel copy starts (herdr persists shared values) is stale and ignored.
-
-**Data.** The panel reads `shared("pi-foreman.radar")` (published by the Agents mod after each radar poll, only when the sessions changed;
-herdr-app persists shared values in `shared.json`), and for each session of the tab `<show.dir>/pages/pages.json`, with `show.dir` from the
-session's presence file as radar carries it. Every 5 s it re-reads those index files (local sessions also through `watchFolder`; remote spaces
-poll). An index entry counts only when its `file` is `plan.html`, `result.html` or `note-<n>.html`; any other entry is dropped before a path is built, and the
-id and kind come from that name. The panel writes only its page copies (below) and the clearing of `pi-foreman.show-pending`.
-
-**Opening a page.** For a local session a click first runs `<foreman binary> pages url <page file>` (the binary of the mod's `foreman` prop, same rule as the Agents mod, `local` for this computer; 5 s limit): when it prints an `http:` or `https:` URL, the platform opener opens that served page and nothing is copied. An empty answer, an error, any other answer or a remote session falls back to the copy below. The Agents mod runs `<foreman binary> pages ensure` once at start so the server is up (its answer is ignored). Without the served page: a click reads the page (local or remote, at most 1 MiB), writes a copy into one of eight fixed files
-`mods/pi-foreman-plan/cache/pages/slot-<0-7>.html` in the app home (round robin, overwritten, never deleted)
-and starts the platform opener on that copy and nothing else: `open` on macOS, `xdg-open` on Linux, `rundll32 url.dll,FileProtocolHandler` on
-Windows, no shell, only the exact slot path accepted. The opener runs the handler of the file type, so opening only our own `.html` copy keeps it to
-the browser, also when the source file is a symlink. For a local session the copy has its relative `src` and `poster` values (no scheme, not starting with `/`
-or `#`) made absolute against the `pages/` folder, so relative pictures and videos load; remote pages are copied as they are. Known limits: the
-rewrite does not touch `srcset`, `<link href>` or CSS `url()`, links and `#` anchors stay as written, and a `result.md` written by `cp` or a heredoc gets
-no page; the unseen dots are kept in memory only, so they return when the panel is hidden and shown again or the app restarts. An opener that fails raises an error notice ("Could not open the page"; "Could not open the link" for a milestone link) with the exit code and the first error line.
-The page itself runs in the browser as written, with no script or network restriction.
+**Known limits.** A tab of another computer never uses the browser view. The list window is a snapshot taken when it opens. Seen keys compare paths as the radar reports them.
 
 ### Pages
 
-Besides `plan.json` and `note.json`, the harness writes standalone HTML pages into `<show dir>/pages/` (made one level at a time and checked like `diagrams/`; the page server of [pages](pages.md) serves them, and the file links stay the fallback) and an index `pages.json` (`{v:1, pages, events}`). Pages are `plan.html` (title, version, hash prefix and a state: `draft`, `in review`, `waits for you`, `approved`, `revise`, `rejected`), `note-<n>.html` (one per `foreman_show` call, the last 20 kept) and `result.html` (a session's own `result.md`, read through the same guarded reader as a child's `plan.md`; no page when it is written some other way). The plan page is written on every plan write, `[plan-review]` launch, checkpoint call and plan notice, on the checkpoint answer and on a plan-review verdict, and again when its diagrams are ready. `file` of each entry is derived from its `id`, never taken from the file. `events` (at most 50) lists plan review PASS/FAIL, the checkpoint answer, PR opened, PR ready, PR merged and result written. Markdown is converted by `pages.ts` (raw HTML is escaped, links keep only http, https and relative targets; a blockquote whose first line is exactly `[!NOTE]`, `[!TIP]`, `[!IMPORTANT]`, `[!WARNING]` or `[!CAUTION]` becomes a coloured box on every page, and the plan page is a wide two-column layout of cards, light and dark, see [ceremony](ceremony.md)); mermaid fences become a `<picture>` with both themes as data URIs, or stay a code block; a whole page over 900 KiB drops its diagrams, and still over it says it is too large and names the markdown file. An `html` note is stored as the model wrote it. For an HTML plan (`plan-<topic>.html`) the plan page is the model's page as written, with a state banner after the `<body>` open tag, each `<pre class="mermaid">` replaced by the rendered `<picture>` once its diagrams are ready, and the rulings (`rulings-<topic>.md`, escaped) in a block before `</body>`; over 900 KiB the diagrams go back to text, and still over it the page names the file. A page and its generated markdown copy are one tracked plan, and a child's handoff `plan.md` never replaces a tracked page. A child's pages go with its worktree when its session closes. The checkpoint dialog shows `Plan page: <served URL>` when the page server is on, else `Plan page: <file URL>` (a path on that session's machine), or why there is none. `plan.json`, `note.json`, `note.md` and the snapshots are written as before.
-
-Brief pages: a session brief written as `.html` ([sessions](sessions.md#brief-pages)) is rendered with the same renderer as a plan page (banner `Session brief`, diagrams inline), written to `<agent dir>/pi-foreman/state/brief-pages/` (not the show folder) and linked from the session-open dialog; the page server serves it as a one-file root, and the file link stays the fallback. Click to enlarge works only when the page server serves it.
+A page is a standalone HTML file the foreman writes (plan, result, note); `pages.json` lists them (`plan.html`, `result.html`, `note-<n>.html`). See docs/pages.md.
 
 ### Notes
 
@@ -591,12 +571,12 @@ The foreman can put a document in front of you with the `foreman_show({title, ma
 things you should read rendered, not for status or questions, and it takes the text itself, never a path. Each call writes a new note and its page (the last 20 pages stay; `note.md` and `note.json` hold the latest
 note; title up to 120 characters, text up to 256 KiB, larger input is refused with the limit named). The harness writes `note.md`, `note.json`
 (`v`, `title`, `at`, `hash`, `prevHash`, `fences`, `diagrams`) and, only while the title stays the same, the previous text as `note.prev.md`; the
-panel lists its page and bumps the `note` row's version. A new title drops the previous version, so there is nothing to compare.
+sidebar lists its page and bumps the `note` row's version. A new title drops the previous version, so there is nothing to compare.
 
 **Contract for the mod.** `note.json` is written last, atomically, and its `v` rises by one with every call (it continues across a reload of the
 session), with `at` the ISO time of the write. Code fence info strings (`ts`, `python title=x`, ...) are kept exactly as written in `note.md`. The
 harness cannot see the Herdr layout, only the pane (`HERDR_PANE_ID` or `HC_TERMINAL_ID`): the `foreman_show` result says so when no pane is
-detected, and otherwise only that the note shows if the layout has a `pi-foreman-plan` block.
+detected, and otherwise only that the note shows as a page button on the session's card.
 
 **Diagrams.** A fence whose first info word is `mermaid` (opening fence at column 0, closing fence of the same character and at least the same length)
 is rendered by the harness after the document is published, never on the tool-result path: a `worker_threads` worker with a 2 s limit per
@@ -608,14 +588,8 @@ refused, over a limit, timed out, or rendered without the optional `beautiful-me
 dependency; a missing one is traced once per session (`show_diagram`, `module_missing`).
 
 Limits: a plan written through the shell is not observed; remote child sessions have no live file on this computer, so a parent shows no tab
-for them; sidecars of older versions stay in the session's show dir until the session's live file is gone and the dir is pruned; the panel's
-`mods/pi-foreman-plan/cache/pages/` holds at most the eight slot copies (older versions of the mod also left `cache/<sha>-<theme>.svg` files, which are no longer used and can be deleted).
-
-**What the mod does.** A new page (a new id, or a higher version of a page; the first good read of a session's index only records the pages there; a missing index counts as empty) selects the panel block and shows
-its hidden panel, on the tab of the session that wrote it. Block and panel ids come from the shown layout, with the `foreman.json` ids as fallback. If the
-layout has no `pi-foreman-plan` block, this mod cannot run, so the Agents mod (`pi-foreman`, present in every layout) posts one notification per note version saying to add it (layout checked by name, cached).
-
-Tests: `node --test "integrations/herdr-app/pi-foreman-plan/*.test.mjs"`.
+for them; sidecars of older versions stay in the session's show dir until the session's live file is gone and the dir is pruned; the sidebar mod's
+`mods/pi-foreman/cache/pages/` holds at most the eight slot copies (older versions of the mod also left `cache/<sha>-<theme>.svg` files, which are no longer used and can be deleted).
 
 ## Known limits
 
