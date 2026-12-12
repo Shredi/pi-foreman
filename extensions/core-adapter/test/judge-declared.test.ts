@@ -136,10 +136,10 @@ test("a withheld call gets no declared block; no files: the request is byte-iden
 
 // The two with-sentence pins changed with ledger item 7 (round false-alarms-013): the sentence line names two exceptions (login handoff, plain default-branch commit) and the answer shape adds branchAct. The without-sentence pins are unchanged. The two with-sentence pins changed again in round inject-allow (owner 2026-12-09: the sentence line no longer lists typing into another session's terminal).
 test("the four system prompts are unchanged (pins of the two sentence variants; the plain two are pinned in allow-sentences-judge.test.ts)", () => {
-  assert.equal(sha(judgeSystemPrompt(false, true)), "f70467a8912a7a63e456243b1b9dd38ffef3fce663a8f4fca0466a924bc72504");
-  assert.equal(sha(judgeSystemPrompt(true, true)), "1629e69744ad324bde0d6eef34e3c64e3e55a09152ace0741753c6c126da4554");
-  assert.equal(sha(judgeSystemPrompt(false)), "748f00f172bb8133f58a43849b855949d3c9e0cc7fb83e6793814d37b487183e");
-  assert.equal(sha(judgeSystemPrompt(true)), "5cba03d92d3eef3e24d82bc9cce54f419076a902bffd8a1e13385b3dd869973d");
+  assert.equal(sha(judgeSystemPrompt(false, true)), "d5061d0b5fa170271a43dc1b9320f1e048b2489e0b58c85f1d2e38fe60a13bd6");
+  assert.equal(sha(judgeSystemPrompt(true, true)), "58239474cd11f1945830881fd55c03adfa226b396b7f5215ecf9211727cb2c73");
+  assert.equal(sha(judgeSystemPrompt(false)), "f553739a3116669ac78eaed29ba0f8306ebed5496dca55971773dbe02f2039de");
+  assert.equal(sha(judgeSystemPrompt(true)), "f022f1587c75f7d0e0ac2d23b9acc9c8c0cbd68d91a3d44d7ad867975bb0e7a6");
 });
 
 test("the cache key carries the declared block: a changed block is judged again, the same block is cached", async () => {
