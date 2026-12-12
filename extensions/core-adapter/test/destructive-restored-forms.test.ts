@@ -3,7 +3,10 @@ import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { baseFloorEnv, gateEvaluate } from "../gate.ts";
+import { execFileSync } from "node:child_process";
+import { baseFloorEnv, gateEvaluate, gitFacts } from "../gate.ts";
+import type { GitFacts } from "../defaults.ts";
+import { sessionGitFacts } from "../ownworktree.ts";
 import type { GateRoots } from "../pathrules.ts";
 import { mkTestTmp } from "./_tmpbase.ts";
 
@@ -63,4 +66,177 @@ test("lines the old check let run still run: narrowed redirect, ssh rm, literal 
   // remote commands are judge-first since the PR C security round: the judge decides, the floors add nothing
   for (const l of ["ssh host 'rm -rf /data'", "ssh host shred /x", "docker exec c shred /x"]) assert.equal(run("bash", l), "danger-remote:judge", l);
   assert.equal(run("powershell", "iex 'Get-Date'"), "allow");
+});
+
+// own-restore: a child's plain `git restore <files>` / `git checkout -- <files>` in its own linked worktree is a built-in allow (default-git-own-restore);
+// every other form, session and place keeps the judge-first `danger-git`. Real temp repository with `git worktree add`, so the facts are the production ones.
+const orMain = path.join(base, "orMain");
+const orWt = path.join(base, "orWt");
+const orScr = path.join(base, "tmp", "pi-foreman-scratch", "ownrestore");
+const orGit = (cwd: string, ...a: string[]): void => { execFileSync("git", ["-c", "core.autocrlf=false", "-c", "user.name=t", "-c", "user.email=t@t", ...a], { cwd, stdio: "ignore" }); };
+fs.mkdirSync(path.join(orMain, "src"), { recursive: true });
+fs.mkdirSync(orScr, { recursive: true });
+for (const f of ["a.ts", "b.ts", "gone.ts"]) fs.writeFileSync(path.join(orMain, "src", f), `${f}\n`);
+fs.symlinkSync("../orMain/src", path.join(orMain, "lgone")); // a tracked link that leaves the worktree
+orGit(orMain, "init", "-q", "-b", "main");
+orGit(orMain, "add", "-A");
+orGit(orMain, "commit", "-q", "-m", "x");
+orGit(orMain, "worktree", "add", "-q", "-b", "side", orWt);
+fs.rmSync(path.join(orWt, "src", "gone.ts"));
+fs.rmSync(path.join(orWt, "lgone")); // an allowed child write; a restore of it brings the link back
+fs.symlinkSync(path.join(orWt, "src", "a.ts"), path.join(orWt, "link.ts"));
+fs.mkdirSync(path.join(orWt, "nested"));
+fs.writeFileSync(path.join(orWt, "nested", "n.ts"), "n\n");
+orGit(path.join(orWt, "nested"), "init", "-q");
+
+const orRoots = (o: Partial<GateRoots> = {}): GateRoots => ({ worktree: orWt, scratch: [orScr], tmp: [path.join(base, "tmp")], scratchBase: path.join(base, "tmp", "pi-foreman-scratch"), owned: [], install: [], roundFlow: [], handoffs: [], child: true, role: "builder", tmpAccess: true, ...o });
+const orLinked: GitFacts = sessionGitFacts(gitFacts, () => true);
+/** "allow:<rule>", "<rule>:block", "<rule>:ask", "<danger>:judge" or "pass". */
+const orRun = (line: string, o: { cwd?: string; r?: Partial<GateRoots>; facts?: GitFacts; unclassified?: "judge" | "allow" } = {}): string => {
+  const cwd = o.cwd ?? orWt;
+  const r = orRoots(o.r);
+  const out = gateEvaluate("bash", { command: line }, cwd, {
+    env: (c) => baseFloorEnv(c, { scratch: [orScr], home: "/Users/fixture", ...(r.child ? { child: true, builder: r.role === "builder" } : {}) }),
+    roots: () => r, facts: o.facts ?? orLinked, unclassified: o.unclassified ?? "judge",
+  });
+  const x = out.result;
+  return x && "block" in x ? `${x.rule}:block` : x && "ask" in x ? `${x.rule}:ask` : x && "allow" in x ? `allow:${x.rule}` : out.danger ? `${out.danger.name}:judge` : "pass";
+};
+const orSub = path.join(orWt, "src");
+
+test("T1: a builder's plain restore of named files in its linked worktree is a built-in allow", () => {
+  for (const cwd of [orWt, orSub]) {
+    const p = cwd === orWt ? "src/" : "";
+    for (const l of [`git restore ${p}a.ts`, `git restore -- ${p}a.ts`, `git restore --worktree ${p}a.ts`, `git restore -W ${p}a.ts ${p}b.ts`, `git checkout -- ${p}a.ts`, `git restore ${p}gone.ts`]) assert.equal(orRun(l, { cwd }), "allow:default-git-own-restore", `${cwd}: ${l}`);
+  }
+  // the round session's worktree (orRoots.checkout equal to the worktree) and no checkout at all
+  for (const r of [{ checkout: orWt }, { checkout: undefined }]) assert.equal(orRun("git restore src/a.ts", { r }), "allow:default-git-own-restore", JSON.stringify(r));
+});
+
+test("T2: every other form keeps the judge, also under gate.unclassified allow", () => {
+  const forms = ["git restore .", "git restore ./", "git restore src", "git restore src/..", "git checkout -- .", "git restore link.ts", "git restore ../x", `git restore ${orWt}/src/a.ts`, "git restore 'src/*.ts'", "git restore :/a",
+    "git restore --source=HEAD~1 src/a.ts", "git restore -s HEAD src/a.ts", "git restore --staged --worktree src/a.ts", "git restore -SW src/a.ts", "git restore --ours src/a.ts", "git restore --theirs src/a.ts", "git restore -p src/a.ts", "git restore --patch src/a.ts",
+    "git restore --merge src/a.ts", "git restore --conflict=diff3 src/a.ts", "git restore --overlay src/a.ts", "git restore --pathspec-from-file=f", "git checkout -f -- src/a.ts", "git checkout HEAD -- src/a.ts",
+    "X=1 git restore src/a.ts", "env GIT_WORK_TREE=/ git restore src/a.ts", "export GIT_WORK_TREE=/x; git restore src/a.ts", "declare -x GIT_DIR=/x; git restore src/a.ts", "git -C . restore src/a.ts", "git --git-dir=x restore src/a.ts", "git --work-tree=x restore src/a.ts",
+    "git -c alias.r=restore r src/a.ts", "set -a; GIT_WORK_TREE=/x; git restore src/a.ts", "GIT_WORK_TREE=/x; git restore src/a.ts", "F=src/a.ts; git restore $F", 'git restore "$(echo src/a.ts)"'];
+  for (const l of forms) for (const unclassified of ["judge", "allow"] as const) {
+    const got = orRun(l, { unclassified });
+    if (unclassified === "judge") assert.doesNotMatch(got, /^allow|^pass$/, l);
+    else assert.match(got, /:(judge|block|ask)$/, `${unclassified}: ${l}`);
+    assert.notEqual(got, "allow:default-git-own-restore", l);
+  }
+  // no `--`: not judge-first today either; it reaches the judge as unclassified (and runs only under `allow`)
+  assert.equal(orRun("git checkout src/a.ts"), "danger-unclassified:judge");
+  for (const [l, cwd] of [["git restore .", orSub], ["git checkout -- .", orSub], ["git restore a", path.join(orWt, "nested")], ["git restore n.ts", path.join(orWt, "nested")], ["git restore a.ts", base]] as const) assert.doesNotMatch(orRun(l, { cwd }), /^allow|^pass$/, `${cwd}: ${l}`);
+});
+
+test("T3: the foreman, a builder in the main checkout and facts without the fact keep the judge", () => {
+  assert.equal(orRun("git restore src/a.ts", { r: { child: false, role: "foreman" } }), "danger-git:judge");
+  assert.equal(orRun("git restore src/a.ts", { r: { worktree: orMain }, cwd: orMain }), "danger-git:judge");
+  assert.equal(orRun("git restore src/a.ts", { facts: gitFacts }), "danger-git:judge");
+  assert.equal(orRun("git restore src/a.ts", { facts: { ...gitFacts, isLinkedWorktree: () => false } }), "danger-git:judge");
+});
+
+test("T6: a reviewer and an explorer in a read-only round worktree are refused", () => {
+  for (const role of ["reviewer", "explorer"]) assert.equal(orRun("git restore src/a.ts", { r: { role, roundReadOnly: true } }), "child-readonly-write:block", role);
+});
+
+test("T7: any other segment on the call (even a harmless assignment) keeps the judge, a steering one too", () => {
+  assert.equal(orRun("FOO=1; git restore src/a.ts"), "danger-git:judge");
+  assert.doesNotMatch(orRun("GIT_WORK_TREE=/x; git restore src/a.ts"), /^allow/);
+});
+
+test("T8: a git restore behind another program is no own-restore: judge-first as on main, never an allow, also under gate.unclassified allow", () => {
+  for (const l of ["find src -execdir git restore a.ts \\;", "find . -exec git restore {} +", "caffeinate git restore src/a.ts"]) for (const unclassified of ["judge", "allow"] as const) {
+    const got = orRun(l, { unclassified });
+    assert.equal(got, "danger-unknown-program:judge", `${unclassified}: ${l}`);
+  }
+});
+
+test("T9: a path the self-modification rules protect keeps the judge, under gate.unclassified judge and allow", () => {
+  fs.mkdirSync(path.join(orWt, ".pi", "extensions"), { recursive: true });
+  fs.mkdirSync(path.join(orWt, ".claude"), { recursive: true });
+  for (const f of [".pi/settings.json", ".pi/foreman.json", ".pi/extensions/x.ts", ".claude/settings.json", ".mcp.json"]) fs.writeFileSync(path.join(orWt, f), "{}\n");
+  try {
+    for (const f of [".pi/settings.json", ".pi/foreman.json", ".pi/extensions/x.ts", ".claude/settings.json", ".mcp.json"]) for (const l of [`git restore ${f}`, `git checkout -- ${f}`]) for (const unclassified of ["judge", "allow"] as const) {
+      assert.equal(orRun(l, { unclassified }), "danger-git:judge", `${unclassified}: ${l}`);
+    }
+  } finally {
+    fs.rmSync(path.join(orWt, ".pi"), { recursive: true, force: true });
+    fs.rmSync(path.join(orWt, ".claude"), { recursive: true, force: true });
+    fs.rmSync(path.join(orWt, ".mcp.json"), { force: true });
+    orGit(orWt, "checkout", "--", ".pi/settings.json", ".mcp.json"); // back to the committed fixture content for later tests
+  }
+});
+
+test("T10: a git restore inside a while or until loop (condition or body) keeps the judge; a for loop is as before", () => {
+  for (const l of ["until git restore src/a.ts; do cd ..; done", "while ! git restore src/a.ts; do cd ..; done", "while true; do git restore src/a.ts; cd ..; done", "until true; do git checkout -- src/a.ts; done"]) for (const unclassified of ["judge", "allow"] as const) {
+    assert.equal(orRun(l, { unclassified }), "danger-git:judge", `${unclassified}: ${l}`);
+  }
+  for (const unclassified of ["judge", "allow"] as const) assert.doesNotMatch(orRun("for i in 1; do git restore src/a.ts; done", { unclassified }), /^allow:default-git-own-restore$/, unclassified);
+});
+
+test("T11: the own-restore allow needs the git command alone on the call: no cd, no other command, program exactly `git`; never an allow, under judge and allow", () => {
+  const lines = [
+    "cd nope; git restore .", "cd nope; git restore src", "cd nope; git checkout -- .", "cd nope 2>/dev/null; git restore .", "cd nope\ngit restore .", "cd src/a.ts; git restore .", "cd nope; git restore lx",
+    "git restore lgone && cd lgone && git restore a.ts",
+    "./git restore src/a.ts", "bin/git restore src/a.ts", "/usr/bin/git restore src/a.ts",
+    `for LANG in 1 2; do git restore src/a.ts; cd ${orMain}; done`, "for x in 1 2; do git restore src/a.ts; done",
+    `git config core.worktree ${orMain}; git restore src/a.ts`, `ln -s ${orMain}/src nl && cd nl && git restore a.ts`,
+    "cd src && git restore a.ts", "true && git restore src/a.ts", "git restore src/a.ts; git restore src/b.ts", "git restore src/a.ts && echo ok",
+  ];
+  for (const l of lines) {
+    assert.doesNotMatch(orRun(l, { unclassified: "judge" }), /^allow:.*default-git-own-restore|^pass$/, `judge: ${l}`);
+    const got = orRun(l, { unclassified: "allow" });
+    assert.doesNotMatch(got, /default-git-own-restore/, `allow: ${l}`);
+    // a form main sends to the judge (`danger-git`) is no silent pass either
+    assert.doesNotMatch(got, /^pass$|^allow/, `allow: ${l} -> ${got}`);
+  }
+  assert.equal(orRun("git restore src/a.ts"), "allow:default-git-own-restore");
+});
+
+test("T12: a redirect, heredoc or here-string on the restore segment is no own-restore: danger-git judge under judge and allow", () => {
+  for (const l of ["git restore src/a.ts > src/b.ts", "git restore src/a.ts 2>/dev/null", "git restore src/a.ts <<EOF\nx\nEOF", "git restore src/a.ts <<< x"]) {
+    for (const unclassified of ["judge", "allow"] as const) assert.equal(orRun(l, { unclassified }), "danger-git:judge", `${unclassified}: ${l}`);
+  }
+});
+
+// Backslash in a pathspec word is never an own-restore allow (git reads it as a glob escape: `\\.mcp.json` names `.mcp.json`).
+// Protected files and a link are committed on the worktree's branch so a real restore brings back a known content.
+fs.mkdirSync(path.join(orWt, ".pi"), { recursive: true });
+fs.writeFileSync(path.join(orWt, ".mcp.json"), "committed\n");
+fs.writeFileSync(path.join(orWt, ".pi", "settings.json"), "committed\n");
+fs.symlinkSync("src", path.join(orWt, "lx"));
+orGit(orWt, "add", "-f", ".mcp.json", ".pi/settings.json", "lx");
+orGit(orWt, "commit", "-q", "-m", "protected");
+
+for (const [word, rel, co] of [
+  ["\\.mcp.json", ".mcp.json", false],
+  [".mcp.jso\\n", ".mcp.json", false],
+  [".p\\i/settings.json", ".pi/settings.json", false],
+  ["\\.pi/settings.json", ".pi/settings.json", true],
+] as const) {
+  const line = `git ${co ? "checkout -- " : "restore "}'${word}'`;
+  test(`I4: ${line} never restores the protected ${rel} without a look`, { skip: process.platform === "win32" }, () => {
+    fs.mkdirSync(path.dirname(path.join(orWt, rel)), { recursive: true });
+    fs.writeFileSync(path.join(orWt, rel), "uncommitted owner-approved change\n");
+    const plain = orRun(`git restore ${rel}`);
+    assert.doesNotMatch(plain, /^allow|^pass$/, `the plain spelling keeps the judge: ${plain}`);
+    const verdict = orRun(line);
+    orGit(orWt, ...(co ? ["checkout", "--", word] : ["restore", word]));
+    assert.equal(fs.readFileSync(path.join(orWt, rel), "utf8"), "committed\n", `precondition: run for real, git restores ${rel}`);
+    assert.doesNotMatch(verdict, /^allow|^pass$/, `gate verdict for ${JSON.stringify(line)}: ${verdict}`);
+  });
+}
+
+test("I3: git restore 'l\\x' never restores an existing symlink without a look", { skip: process.platform === "win32" }, () => {
+  fs.rmSync(path.join(orWt, "lx"));
+  fs.symlinkSync("src/a.ts", path.join(orWt, "lx"));
+  const plain = orRun("git restore lx");
+  assert.doesNotMatch(plain, /^allow|^pass$/, `the plain spelling keeps the judge: ${plain}`);
+  const line = "git restore 'l\\x'";
+  const verdict = orRun(line);
+  orGit(orWt, "restore", "l\\x");
+  assert.equal(fs.readlinkSync(path.join(orWt, "lx")), "src", "precondition: run for real, git restores the link");
+  assert.doesNotMatch(verdict, /^allow|^pass$/, `gate verdict for ${JSON.stringify(line)}: ${verdict}`);
 });

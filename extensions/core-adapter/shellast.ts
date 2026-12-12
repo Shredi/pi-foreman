@@ -95,6 +95,8 @@ export interface ShellSegment {
    * body text once (as before) and spend their per-line budget on these copies alone.
    */
   walked?: boolean;
+  /** Set (true only; not enumerable, handed on by `carryFacts`) on a segment the walk emitted inside a `while` or `until` loop (condition or body): a `cd` there repeats, so the walk's cwd for it may be wrong. */
+  inLoop?: boolean;
   /** Set (true only; not enumerable, handed on by `carryFacts`) on a segment whose command word carried an assignment prefix (`NAME=value cmd`). */
   assignPrefix?: true;
 }
@@ -104,6 +106,7 @@ export function carryFacts<S extends object>(copy: S, from: ShellSegment): S {
   if (from.programUnknown !== undefined) Object.defineProperty(copy, "programUnknown", { value: from.programUnknown, enumerable: false, configurable: true, writable: true });
   if (from.harnessRebound !== undefined) Object.defineProperty(copy, "harnessRebound", { value: from.harnessRebound, enumerable: false, configurable: true, writable: true });
   if (from.walked) Object.defineProperty(copy, "walked", { value: true, enumerable: false, configurable: true, writable: true });
+  if (from.inLoop) Object.defineProperty(copy, "inLoop", { value: true, enumerable: false, configurable: true, writable: true });
   if (from.assignPrefix) Object.defineProperty(copy, "assignPrefix", { value: true, enumerable: false, configurable: true, writable: true });
   if (from.behind !== undefined) Object.defineProperty(copy, "behind", { value: from.behind, enumerable: false, configurable: true, writable: true });
   return copy;
@@ -261,6 +264,8 @@ interface Scope {
   depth: number;
   /** The commands walked here sit inside a select body: the body is also kept as a text (`bodies`) that the floors read again one level deeper, so the bodies of what stands in it are left to that read. */
   inSelect?: boolean;
+  /** The commands walked here sit inside a `while` or `until` loop (`ShellSegment.inLoop`). */
+  inLoop?: boolean;
   /** stdin comes from a pipe, a heredoc, a here-string or `<`. */
   stdin: boolean;
   redirects: ShellRedirect[];
@@ -490,6 +495,7 @@ function seg(sc: Scope, program: string, argv: string[], reason: OpaqueReason | 
   Object.defineProperty(out, "harnessRebound", { value: reboundAt(sc), enumerable: false, configurable: true, writable: true });
   // the shell is in a folder a variable or a substitution named: a file run by a relative name is not the file the walk's cwd says (not in a look-behind trial: a word after an unknown program is mostly an operand, `curl -o a https://x`)
   if (sc.run.flow?.dyn && (!sc.run.behind || sc.run.behindRuns) && runsRelative(program, argv)) Object.defineProperty(out, "programUnknown", { value: true, enumerable: false, configurable: true, writable: true });
+  if (sc.inLoop) Object.defineProperty(out, "inLoop", { value: true, enumerable: false, configurable: true, writable: true });
   if (sc.fnStack?.length) Object.defineProperty(out, "walked", { value: true, enumerable: false, configurable: true, writable: true });
   sc.run.out.push(out);
 }
@@ -678,13 +684,13 @@ function walkNode(n: any, sc: Scope): string | null {
     case "If":
       return walkLists([n.clause, n.then, ...n.elif.flatMap((e: any) => [e.clause, e.then]), n.else], sc);
     case "While":
-      return walkLists([n.clause, n.body], sc);
+      return walkLists([n.clause, n.body], { ...sc, inLoop: true });
     case "For": {
       walkWords(n.wordlist, sc);
       const nm = String(n.name.text);
       const listed = n.wordlist !== undefined && (n.wordlist as Word[]).every((w) => wordOf(w).value !== null);
       if (!(listed && (HARMLESS.has(nm) || nm.startsWith("LC_")))) seg(sc, "for", [], "assignment");
-      return walkLists([n.body], sc);
+      return walkLists([n.body], { ...sc, inLoop: true });
     }
     case "Case": {
       walkWords([n.word, ...n.items.flatMap((i: any) => i.pattern)], sc);

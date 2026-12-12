@@ -197,3 +197,16 @@ test("rig: a floor block and a default allow each write a gate guard record", as
   const ok = rig.trace().slice(n1).filter((r) => r.event === "guard" && r.guard === "gate");
   assert.deepEqual(ok.map((r) => [r.decision, r.rule]), [["allowed", "default-own-tool"]]);
 });
+
+test("default-git-own-restore: a child with the linked-worktree fact; no fact, no child, or a `-C` form gets no default", () => {
+  const lw = { isLinkedWorktree: (d: string) => d === wt };
+  // the worktree top is found by its `.git` entry (the fact itself is stubbed here)
+  fs.mkdirSync(path.join(wt, ".git"));
+  try {
+    assert.equal(rule(sh("git restore src/a.ts", { r: CHILD, f: lw })), "default-git-own-restore");
+    assert.equal(rule(sh("git checkout -- a.txt", { r: CHILD, f: lw })), "default-git-own-restore");
+    for (const [l, o] of [["git restore src/a.ts", { r: CHILD }], ["git restore src/a.ts", { f: lw }], ["git -C . restore src/a.ts", { r: CHILD, f: lw }], ["git restore .", { r: CHILD, f: lw }]] as const) assert.notEqual(kind(sh(l, o)), "allow", l);
+  } finally {
+    fs.rmSync(path.join(wt, ".git"), { recursive: true, force: true });
+  }
+});
