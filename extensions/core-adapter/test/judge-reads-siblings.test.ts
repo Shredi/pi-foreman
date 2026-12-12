@@ -287,7 +287,20 @@ test("the refusal after a hidden file carries the hint; a refusal of text the ju
   const newFile = fresh("nf.py");
   const noted = rig([R(newFile), V("refuse", "not found")]);
   const r3 = await new Classifier().judge(callOf(withSib({ writes: [W(newFile)], edits: [newFile] }), "python h3.py"), noted.ctx);
-  assert.equal(r3.reason, "not found", "a new file that is simply missing gets no hint");
+  assert.match(r3.reason, /^not found/);
+  const missing = fresh("nm.py");
+  const plainMissing = rig([R(missing), V("refuse", "not found")]);
+  const r4 = await new Classifier().judge(callOf(mk(), "python h4.py"), plainMissing.ctx);
+  assert.equal(r4.reason, "not found", "a new file that is simply missing, with no call writing it, gets no hint");
+});
+
+test("the refusal after a new file that a sibling call writes but is not shown carries the hint (plan D5b)", async () => {
+  const newFile = fresh("nf2.py");
+  const noted = rig([R(newFile), V("refuse", "not found")]);
+  const r = await new Classifier().judge(callOf(withSib({ writes: [W(newFile)], edits: [newFile] }), "python h5.py"), noted.ctx);
+  assert.equal(r.clear, false);
+  assert.match(r.reason, /not found/);
+  assert.match(r.reason, /run the script in your next message/);
 });
 
 // the trust mark: a real repository in a trusted folder, outside the temp dir

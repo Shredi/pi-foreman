@@ -25,13 +25,13 @@ for (const d of [path.join(wt, "sub"), scr, out, handoff, elsewhere]) fs.mkdirSy
 fs.symlinkSync(elsewhere, path.join(out, "lnk"));
 after(() => fs.rmSync(base, { recursive: true, force: true }));
 
-const roots = (): GateRoots => ({
+const roots = (child = true): GateRoots => ({
   worktree: wt, scratch: [scr, out], out, tmp: [], scratchBase: path.join(base, "tmp", "pi-foreman-scratch"), owned: [], install: [], roundFlow: [], handoffs: [], childHandoff: handoff,
-  child: true, role: "builder", tmpAccess: false,
+  child, role: "builder", tmpAccess: false,
 });
 /** `block:<rule>` / `allow:<rule>` / `-` for the result, then the judge-first labels of the line. */
 const gate = (command: string, child = true): string => {
-  const o = gateEvaluate("bash", { command }, wt, { env: (c) => baseFloorEnv(c, child ? { child: true, scratch: [scr, out], out } : {}), roots: () => roots(), unclassified: "judge" });
+  const o = gateEvaluate("bash", { command }, wt, { env: (c) => baseFloorEnv(c, child ? { child: true, scratch: [scr, out], out } : {}), roots: () => roots(child), unclassified: "judge" });
   const r = o.result as { block?: boolean; allow?: boolean; rule?: string } | undefined;
   return `${r?.block ? `block:${r.rule}` : r?.allow ? `allow:${r.rule}` : "-"}|${(o.dangers ?? (o.danger ? [o.danger.name] : [])).join(",")}`;
 };

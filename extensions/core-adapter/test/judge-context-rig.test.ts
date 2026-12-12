@@ -269,7 +269,7 @@ test("protected check, child: the launch task is sent for a host entry in mode m
   assert.ok(!r.requests[0].includes("(not shown for this kind of call)"));
 });
 
-test("a call on another machine carries the task and gets no file reads (owner session and child)", async (t) => {
+test("a call on another machine carries the task and may read files (owner session and child)", async (t) => {
   for (const child of [true, false]) {
     const r = await rig(t, { child });
     await r.prompt(TASK);
