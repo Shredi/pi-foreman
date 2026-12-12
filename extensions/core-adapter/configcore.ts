@@ -17,7 +17,7 @@ import { ValueError, pyEq, pyFormatG, pyIn, pyStr, pyTruthy, pyValueRepr } from 
 import { pyShlexSplit } from "./pyshlex.ts";
 import { norm as pyNorm, ntpath, pyPathFor } from "./pynorm.ts";
 import {
-  clone, cmpCodePoints, get, isDict, isInt, isList, isNum, items, lexistsStrictP, orDict, orGet, pathlibFor, pyJoin, realpathP, realpathStrictP, typeName,
+  clone, cmpCodePoints, get, isDict, isInt, isList, isNum, items, lexistsStrictP, ntUnplaced, orDict, orGet, pathlibFor, pyJoin, realpathP, realpathStrictP, typeName,
   type D, type V,
 } from "./configvalue.ts";
 
@@ -357,6 +357,8 @@ export function workspaceRoot(ctx: ConfigCtx, projectDir: string): string {
   const pl = pathlibFor(ctx.platform);
   const start = pl.join(real);
   for (const d of [start, ...pl.parents(start)]) {
+    // a path the file root cannot place has nothing in it to find (the root would answer for the cwd drive's path it moves it to)
+    if (ctx.platform === "win32" && ntUnplaced(pl.join(d, ".git"), (x) => abspath(ctx, x)) !== null) continue;
     const git = lexistsStrictP(ctx.fs, pl.join(d, ".git"));
     if (git === null) return refused();
     if (git) return d;

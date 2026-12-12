@@ -1,0 +1,17 @@
+{"in": "\\\\?\\C: ", "normpath": "\\\\?\\C: ", "splitroot": ["\\\\?\\C: ", "", ""], "abspath": "\\\\?\\C:", "real_of_abs": "\\\\?\\C:"}
+{"in": "\\\\?\\C:.", "normpath": "\\\\?\\C:.", "splitroot": ["\\\\?\\C:.", "", ""], "abspath": "\\\\?\\C:", "real_of_abs": "\\\\?\\C:"}
+{"in": "\\\\.\\C: ", "normpath": "\\\\.\\C: ", "splitroot": ["\\\\.\\C: ", "", ""], "abspath": "\\\\.\\C:", "real_of_abs": "\\\\.\\C:"}
+{"in": "\\\\?\\UNC\\srv\\share ", "normpath": "\\\\?\\UNC\\srv\\share ", "splitroot": ["\\\\?\\UNC\\srv\\share ", "", ""], "abspath": "\\\\?\\UNC\\srv\\share", "real_of_abs": "\\\\?\\UNC\\srv\\share"}
+{"in": "\\\\?\\UNC\\srv ", "normpath": "\\\\?\\UNC\\srv ", "splitroot": ["\\\\?\\UNC\\srv ", "", ""], "abspath": "\\\\?\\UNC\\srv", "real_of_abs": "\\\\?\\UNC\\srv"}
+{"in": "\\\\.\\UNC\\srv\\share ", "normpath": "\\\\.\\UNC\\srv\\share ", "splitroot": ["\\\\.\\UNC", "\\", "srv\\share "], "abspath": "\\\\.\\UNC\\srv\\share", "real_of_abs": "\\\\.\\UNC\\srv\\share"}
+{"in": "\\\\.\\pipe ", "normpath": "\\\\.\\pipe ", "splitroot": ["\\\\.\\pipe ", "", ""], "abspath": "\\\\.\\pipe", "real_of_abs": "\\\\.\\pipe"}
+{"in": "\\\\?\\x.", "normpath": "\\\\?\\x.", "splitroot": ["\\\\?\\x.", "", ""], "abspath": "\\\\?\\x", "real_of_abs": "\\\\?\\x"}
+{"in": "\\\\?\\UNC\\ ", "normpath": "\\\\?\\UNC\\ ", "splitroot": ["\\\\?\\UNC\\ ", "", ""], "abspath": "\\\\?\\UNC\\", "real_of_abs": "\\\\?\\UNC\\"}
+{"in": "\\\\?\\C:\\ .", "normpath": "\\\\?\\C:\\ .", "splitroot": ["\\\\?\\C:", "\\", " ."], "abspath": "\\\\?\\C:\\", "real_of_abs": "\\\\?\\C:\\"}
+{"in": "\\\\?\\C:\\x\\ .", "normpath": "\\\\?\\C:\\x\\ .", "splitroot": ["\\\\?\\C:", "\\", "x\\ ."], "abspath": "\\\\?\\C:\\x\\", "real_of_abs": "\\\\?\\C:\\x"}
+{"in": "C:\\x\\ .", "normpath": "C:\\x\\ .", "splitroot": ["C:", "\\", "x\\ ."], "abspath": "C:\\x\\", "real_of_abs": "C:\\x"}
+{"in": "\\\\srv\\ .", "normpath": "\\\\srv\\ .", "splitroot": ["\\\\srv\\ .", "", ""], "abspath": "\\\\srv\\", "real_of_abs": "\\\\srv\\"}
+{"in": "\\\\ .", "normpath": "\\\\ .", "splitroot": ["\\\\ .", "", ""], "abspath": "\\\\", "real_of_abs": "\\\\"}
+{"in": "\\\\srv \\", "normpath": "\\\\srv \\", "splitroot": ["\\\\srv \\", "", ""], "abspath": "\\\\srv \\", "real_of_abs": "\\\\srv \\"}
+{"in": "\\\\srv\\share \\", "normpath": "\\\\srv\\share \\", "splitroot": ["\\\\srv\\share ", "\\", ""], "abspath": "\\\\srv\\share \\", "real_of_abs": "\\\\srv\\share \\"}
+{"in": "\\\\srv\\share \\x", "normpath": "\\\\srv\\share \\x", "splitroot": ["\\\\srv\\share ", "\\", "x"], "abspath": "\\\\srv\\share \\x", "real_of_abs": "\\\\srv\\share \\x"}

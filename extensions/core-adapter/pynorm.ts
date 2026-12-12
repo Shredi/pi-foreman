@@ -171,7 +171,7 @@ export interface NtHost {
   readonly env: Readonly<Record<string, string | undefined>>;
 }
 
-/** Split a full path text (separators `\\`) into the prefix GetFullPathNameW never touches and the rest; null for a `\\.\` / `\\?\` device path, which it leaves as written. */
+/** Split a full path text (separators `\\`) into the prefix GetFullPathNameW never touches and the rest; null for a `\\.\` / `\\?\` device path (it only trims the end of the last component, see `ntDeviceFullPath`). */
 function fullPrefix(s: string): { prefix: string; body: string } | null {
   if (s.startsWith("\\\\")) {
     if (/^\\\\[.?](\\|$)/.test(s)) return null;
@@ -192,17 +192,16 @@ function fullPrefix(s: string): { prefix: string; body: string } | null {
   return { prefix: "", body: s };
 }
 
-/** A `\\?\` / `\\.\` device path (already normalised) as GetFullPathNameW leaves it: the last component of its tail loses trailing spaces and dots (a component of nothing else goes whole, its separator stays). */
+/** A `\\?\` / `\\.\` device path (already normalised) as GetFullPathNameW leaves it: its last component (the one after the last separator, wherever the splitroot ends) loses trailing spaces and dots (a component of nothing else goes whole, its separator stays). */
 function ntDeviceFullPath(s: string): string {
-  const [d, r, tail] = ntSplitroot(s);
-  const at = tail.lastIndexOf("\\") + 1;
-  const last = tail.slice(at).replace(/[ .]+$/, "");
-  return last === "" && at < tail.length ? d + r + tail.slice(0, at) : d + r + tail.slice(0, at) + last;
+  const at = s.lastIndexOf("\\") + 1;
+  const last = s.slice(at).replace(/[ .]+$/, "");
+  return last === "" && at < s.length ? s.slice(0, at) : s.slice(0, at) + last;
 }
 
 /**
  * GetFullPathNameW on an absolute path text: runs of separators fold to one, `.` goes, `..` removes a component but never reaches into the prefix (`C:`, `\\server\share`),
- * and trailing spaces and dots of the last component go (a component of nothing else goes whole, its separator stays). A device path (`\\?\`, `\\.\`) stays as written.
+ * and trailing spaces and dots of the last component go (a component of nothing else goes whole, its separator stays). A device path (`\\?\`, `\\.\`) is not folded (`ntDeviceFullPath`).
  */
 function ntFullPath(s: string): string {
   const f = fullPrefix(s.replace(/\//g, "\\"));
@@ -226,6 +225,7 @@ function ntFullPath(s: string): string {
     const at = f.prefix.lastIndexOf("\\") + 1;
     const last = f.prefix.slice(at).replace(/[ .]+$/, "");
     if (last !== "") return f.prefix.slice(0, at) + last;
+    if (at < f.prefix.length) return f.prefix.slice(0, at); // a last part of nothing else goes whole, its separator stays
   }
   const isDrive = f.prefix !== "" && !f.prefix.startsWith("\\\\");
   const sep = comps.length > 0 || keepSep || isDrive || f.body.endsWith("\\") ? "\\" : "";
@@ -267,6 +267,33 @@ export const ntNormcase = (p: string, win32Host: boolean): string => {
   const q = p.replace(/\//g, "\\");
   return win32Host ? winLowercase(q) : q.toLowerCase();
 };
+
+/** `ntpath.split` (head without its trailing separators unless it is the root, tail after the last separator). */
+function ntSplit(p: string): [string, string] {
+  const [d, r, rest] = ntSplitroot(p);
+  let i = rest.length;
+  while (i > 0 && !"\\/".includes(rest[i - 1]!)) i--;
+  return [d + r + rest.slice(0, i).replace(/[\\/]+$/, ""), rest.slice(i)];
+}
+
+/**
+ * What `ntpath.realpath` (non-strict) returns for an absolute path no file system answers for, so every `_getfinalpathname` of it and of each of its parents fails with an allowed
+ * error (winerror 161 for the `\\\x` forms, 2 for a missing file, 123 for a bare `\\`) and no link can be read: `_getfinalpathname_nonstrict` splits off the last part and retries,
+ * then puts the parts it split off back together until the head is a root or has no tail. The parts are joined with a plain `head + "\\" + tail` as CPython 3.14 and the 3.13
+ * releases that took gh-102475 (the CI's 3.13.17) do; the 3.13.5 of the probe host still used `ntpath.join`, which dropped a head such as `?` and the separator when the part
+ * after it carried a drive (`\\\?\C:\x` became `\\\?\C:x`): the CI key `x-590303f7` is the hash of the form with the separator.
+ */
+export function ntRealpathUnresolved(path: string): string {
+  const join = (head: string, tail: string): string => (head.endsWith("\\") || tail === "" ? head + tail : `${head}\\${tail}`);
+  let tail = "";
+  while (path) {
+    const [head, name] = ntSplit(path);
+    path = head;
+    if (path && !name) return path + tail;
+    tail = join(name, tail);
+  }
+  return tail;
+}
 
 export const ntpath: PyPath = {
   flavour: "nt",

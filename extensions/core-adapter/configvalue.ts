@@ -9,7 +9,7 @@ import * as path from "node:path";
 import { PyUncaught, PyOSError, PyUnicodeDecodeError, pyRepr } from "./pytext.ts";
 import { ValueError, type PyDict, type PyValue } from "./pyjson.ts";
 import { isDir, isFile, lexists, realpath, type CompatRoot } from "./fsroot-compat.ts";
-import { ntpath } from "./pynorm.ts";
+import { ntpath, ntRealpathUnresolved } from "./pynorm.ts";
 
 export type V = PyValue;
 export type D = PyDict;
@@ -241,10 +241,20 @@ export function isDirP(fs: CompatRoot, p: string): boolean {
 }
 
 /**
- * A Windows path that opens with `\\` but names no share root (`\\`, `\\srv`, `\\srv\share`, whose splitroot has no root): no file system answers for it, CPython's realpath keeps it as written and
- * Node's path.resolve would turn it into a path on the cwd's drive. A `\\?\` / `\\.\` device path is not one.
+ * The `os.path.realpath(p)` text of a Windows path the file root cannot place, else null. Node's `path.win32.resolve` is what the file root runs on a path: it keeps a path that is
+ * already absolute and normal (and drops the separator that ends a path with a tail), but it moves an empty-server UNC path (`\\\x\y`: three or more leading separators) onto the cwd's
+ * drive, reads `\\srv` and `\\` as a path on that drive, and drops the root separator of `\\?\C:\`. Nothing is there to ask for such a path (no file system answers for it, so
+ * every `_getfinalpathname` of it fails), so it is never given to the file root and gets what CPython's `_getfinalpathname_nonstrict` makes of a path that does not exist
+ * (`ntRealpathUnresolved`), which also keeps it outside any workspace.
  */
-const incompleteUnc = (abs: string): boolean => /^[\\/]{2}(?![.?][\\/]|[.?]$)/.test(abs) && ntpath.splitroot(abs)[1] === "";
+export function ntUnplaced(p: string, abspath: (p: string) => string): string | null {
+  const n = ntpath.normpath(p);
+  const q = ntpath.isabs(n) ? n : ntpath.join(abspath("."), n);
+  if (!ntpath.isabs(q)) return null; // a drive-relative `D:x` joined onto another drive's cwd: the file root answers for it
+  const r = path.win32.resolve("C:\\", q);
+  if (r === q || (q.endsWith("\\") && ntpath.splitroot(q)[2] !== "" && r === q.slice(0, -1))) return null;
+  return ntRealpathUnresolved(q);
+}
 
 /**
  * `os.path.realpath(p)`: a NUL character is the ValueError of CPython's lstat on posix, and on Windows (ntpath.realpath, gh-106242) the path as it is, made
@@ -256,7 +266,10 @@ export function realpathP(fs: CompatRoot, p: string, abspath: (p: string) => str
     if (platform === "win32") return abspath(p);
     throw new PyUncaught("ValueError", "lstat: embedded null character in path");
   }
-  if (platform === "win32" && incompleteUnc(abspath(p))) return abspath(p);
+  if (platform === "win32") {
+    const unplaced = ntUnplaced(p, abspath);
+    if (unplaced !== null) return unplaced;
+  }
   try {
     return realpath(fs, p);
   } catch (e) {
@@ -290,7 +303,10 @@ export function realpathStrictP(fs: CompatRoot, p: string, abspath: (p: string) 
     if (platform === "win32") return abspath(p);
     throw new PyUncaught("ValueError", "lstat: embedded null character in path");
   }
-  if (platform === "win32" && incompleteUnc(abspath(p))) return abspath(p);
+  if (platform === "win32") {
+    const unplaced = ntUnplaced(p, abspath);
+    if (unplaced !== null) return unplaced;
+  }
   try {
     return realpath(fs, p);
   } catch (e) {
