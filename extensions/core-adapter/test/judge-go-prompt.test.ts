@@ -46,7 +46,7 @@ test("D7: the approved plan field and the system line only with the fact; the ti
   const plain = judgeRequestText(BASE, "zq9");
   assert.doesNotMatch(plain, /approved plan:/);
   const t = judgeRequestText({ ...BASE, approvedPlan: { topic: "widget", at: "2026-05-01T10:00:00+02:00" } }, "zq9");
-  assert.match(t, /protected branches: -\napproved plan: widget, approved by the owner in the plan dialog at 2026-05-01T08:00:00\.000Z; the approved plan version is unchanged \(checked by the harness for this call\)\n/);
+  assert.match(t, /protected branches: -\napproved plan: widget, approved by the owner in the plan dialog at 2026-05-01T08:00:00\.000Z; the plan body the owner approved is unchanged \(text appended below a ruling heading is not covered; checked by the harness for this call\)\n/);
   assert.doesNotMatch(judgeRequestText({ ...BASE, approvedPlan: { topic: "w", at: "not a date" } }, "zq9"), /approved plan:/);
   assert.doesNotMatch(judgeRequestText({ ...BASE, withhold: true, approvedPlan: { topic: "w", at: "2026-05-01T10:00:00Z" } }, "zq9"), /approved plan:/);
   assert.match(JUDGE_PLAN_LINE, /a sentence whose condition is an approved plan is met by this field/);
