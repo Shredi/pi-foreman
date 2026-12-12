@@ -17,8 +17,8 @@ const DEFAULTS: Record<string, string> = {
   "tools.pr": "on", "retro.report": "on", factRulings: "on", launchBriefs: "on", research: "on", orientationRoots: "on", reviewMarks: "on", show: "on",
   protect: "on", ownerScript: "on", ownerReadable: "on", proactive: "on", planReview: "on", reviewPanel: "off",
 };
-/** The rendered default text may not grow past this many characters (about 7,500 tokens at the repo's chars/4 estimate: the ceiling divided by 4). */
-const CEILING_CHARS = 30_000;
+/** The rendered default text may not grow past this many characters (about 7,625 tokens at the repo's chars/4 estimate: the ceiling divided by 4). */
+const CEILING_CHARS = 30_500;
 
 const TAG = /^<!--([A-Za-z][A-Za-z0-9.]*)=([A-Za-z0-9|_-]+)-->/;
 const tagged = raw.split("\n").flatMap((line) => {

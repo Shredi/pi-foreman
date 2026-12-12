@@ -235,7 +235,8 @@ export class ChildBlocked {
           continue;
         }
         const key = `${label}\n${obs.since}`;
-        if (this.sent.has(key) || now - obs.since < secs * 1000) continue;
+        // a remote child is reported on the first pass that sees it blocked: an approval there ends unanswered at the child's own limit (15 minutes by default), earlier than the delay
+        if (this.sent.has(key) || (!obs.remote && now - obs.since < secs * 1000)) continue;
         this.sent.set(key, { child: e.child, label, since: obs.since, ...(obs.kind === "hold" ? { hold: true as const } : {}) });
         dirty = true;
         this.d.trace?.({ event: "child_blocked_notice", label, waitedMs: now - obs.since });

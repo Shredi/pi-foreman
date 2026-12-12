@@ -6,7 +6,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { world, tick, PLAN } from "./_r46world.ts";
 import type { World } from "./_r46world.ts";
-import { CLAIM_CHECKS_MAX, CLAIM_CHECK_ENTRY, ClaimChecks, claimCheckCompleted, latestClaimChecks, takeClaimCheck } from "../claimcheck.ts";
+import { CLAIM_CHECKS_MAX, CLAIM_CHECK_ENTRY, ClaimChecks, claimCheckCompleted, claimCheckInstructions, latestClaimChecks, takeClaimCheck } from "../claimcheck.ts";
 import { claimsHintLine, planReviewLostNotice, planReviewRefusalText } from "../planreview.ts";
 import { launchRefusalText, parentPhaseCheckpointText } from "../checkpoint.ts";
 import { extendedParameters } from "../launchschema.ts";
@@ -283,4 +283,16 @@ test("13: a plan review that names no readable plan passes this gate", async (t)
   const a = await w.adapter("startup");
   assert.equal((await bare(a, "[plan-review] review the plan in the ledger")).blocked, null);
   await tick(1);
+});
+
+test("14: the claim-check text keeps its three sentences and adds the three lists, the ledger lookup and the run bound", () => {
+  const text = claimCheckInstructions(".workflow/scratch/plan-widget.md");
+  const old = "Read .workflow/scratch/plan-widget.md. List every claim it makes about code (file:line, symbol, caller, consumer, test named) and check each against the code with file:line. Report claims that are wrong, unverifiable or unread; if the plan makes no claim about code, say so.";
+  assert.ok(text.startsWith(old), "the current three sentences stay byte-identical at the head");
+  assert.match(text, / Then report three lists, each "none" when empty:/);
+  assert.match(text, /\(a\) Summary against parts:[^]*Summary section says something its later parts, or the ledger, do not say or say otherwise/);
+  assert.match(text, /the ledger is the LEDGER-\*\.md file the task names, else the only LEDGER-\*\.md in the plan's \.workflow folder/);
+  assert.match(text, /\(b\) Changed names:[^]*callers, consumers and pinning tests found by a search \(file:line\), marking each one the plan does not name/);
+  assert.match(text, /\(c\) Platform premises:[^]*Windows, macOS, Linux, paths, shells, file locks, processes or file-system behaviour[^]*quote it/);
+  assert.match(text, /one search per changed name, no test runs/);
 });
