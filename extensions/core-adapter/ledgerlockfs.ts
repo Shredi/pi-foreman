@@ -42,10 +42,11 @@ export function ledgerRunWaitMs(env: NodeJS.ProcessEnv = process.env): number {
 
 const BUSY_CODES = new Set(["EPERM", "EACCES", "EBUSY"]);
 
-let lockFs: { platform: NodeJS.Platform; openSync: typeof fs.openSync } | null = null;
-/** Test only: replace the platform and the create call of the lock; null restores both. */
-export function setLockFsForTest(o: { platform?: NodeJS.Platform; openSync?: typeof fs.openSync } | null): void {
-  lockFs = o === null ? null : { platform: o.platform ?? process.platform, openSync: o.openSync ?? fs.openSync };
+let lockFs: { platform: NodeJS.Platform; openSync: typeof fs.openSync; lstatSync: typeof fs.lstatSync } | null = null;
+/** Test only: replace the platform, the create call and the lstat of the lock; null restores all. */
+export function setLockFsForTest(o: { platform?: NodeJS.Platform; openSync?: typeof fs.openSync; lstatSync?: typeof fs.lstatSync } | null): void {
+  lockFs =
+    o === null ? null : { platform: o.platform ?? process.platform, openSync: o.openSync ?? fs.openSync, lstatSync: o.lstatSync ?? fs.lstatSync };
 }
 
 export class LedgerLockedError extends Error {
@@ -108,13 +109,13 @@ function releaseOwn(lock: string, mine: string): () => void {
   };
 }
 
-/** Is something (a link, even a dangling one) at `p`? A dangling link reads as ENOENT but is no vanished lock. */
+/** Is something at `p` (a file, a link even a dangling one)? Only an lstat ENOENT says nothing is there; any other lstat error (EPERM on a delete-pending file) counts as something. */
 function isLink(p: string): boolean {
   try {
-    fs.lstatSync(p);
+    (lockFs?.lstatSync ?? fs.lstatSync)(p);
     return true;
-  } catch {
-    return false;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code !== "ENOENT";
   }
 }
 

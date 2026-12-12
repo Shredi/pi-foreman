@@ -12,14 +12,12 @@ afterEach(() => setLockFsForTest(null));
 const mk = () => fs.realpathSync.native(mkTestTmp("llwb-"));
 const eperm = (code = "EPERM") => Object.assign(new Error(`${code}: simulated`), { code });
 
-/** openSync that fails `n` times with `code` (removing a placeholder at the path on each failure: the delete finishes), then really creates. */
+/** openSync that fails `n` times with `code` while the placeholder stays at the path (the delete is pending), then the delete finishes and it really creates. */
 function flaky(n: number, code: string, calls: { n: number }): typeof fs.openSync {
   return ((p: fs.PathLike, flags: fs.OpenMode) => {
     calls.n++;
-    if (calls.n <= n) {
-      fs.rmSync(p as string, { force: true });
-      throw eperm(code);
-    }
+    if (calls.n <= n) throw eperm(code);
+    fs.rmSync(p as string, { force: true });
     return fs.openSync(p, flags);
   }) as typeof fs.openSync;
 }
@@ -33,7 +31,9 @@ test("win32: EPERM with a file at the lock path, then success: the lock is taken
         fs.writeFileSync(`${file}.lock`, "placeholder");
         const calls = { n: 0 };
         setLockFsForTest({ platform: "win32", openSync: flaky(1, code, calls) });
+        const t0 = Date.now();
         const release = mode === "sync" ? takeLedgerLock(file, 2000) : await takeLedgerLockAsync(file, 2000);
+        assert.ok(Date.now() - t0 >= 8, "the busy branch slept before the retry");
         assert.equal(calls.n, 2);
         assert.match(fs.readFileSync(`${file}.lock`, "utf8"), new RegExp(`^${process.pid} `));
         release();
@@ -104,6 +104,53 @@ test("win32: the task-count bump holds the lock across a transient EPERM (not un
     assert.equal(calls.n, 2, "the second create took the lock");
     assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, "fable-orch-tasks-wbusy.json"), "utf8")), { count: 1, denied: false });
     assert.equal(fs.existsSync(lock), false, "the lock is released");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("win32: a file stays at the path for several busy creates, then the delete finishes: the lock is taken after a sleep (sync and async)", async () => {
+  const dir = mk();
+  try {
+    for (const mode of ["sync", "async"]) {
+      const file = path.join(dir, `L-wait-${mode}.md`);
+      fs.writeFileSync(`${file}.lock`, "placeholder");
+      const calls = { n: 0 };
+      setLockFsForTest({ platform: "win32", openSync: flaky(3, "EPERM", calls) });
+      const t0 = Date.now();
+      const release = mode === "sync" ? takeLedgerLock(file, 2000) : await takeLedgerLockAsync(file, 2000);
+      assert.ok(Date.now() - t0 >= 20, `slept: ${Date.now() - t0} ms`);
+      assert.equal(calls.n, 4);
+      release();
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("win32: lstat of a delete-pending lock gives EPERM (not ENOENT): busy, waits, then takes the lock", async () => {
+  const dir = mk();
+  try {
+    for (const mode of ["sync", "async"]) {
+      const file = path.join(dir, `L-lstat-${mode}.md`);
+      const calls = { n: 0 };
+      const pending = (p: fs.PathLike) => {
+        if (String(p) === `${file}.lock`) throw eperm();
+      };
+      setLockFsForTest({
+        platform: "win32",
+        openSync: ((p: fs.PathLike, f: fs.OpenMode) => {
+          if (++calls.n <= 3) throw eperm();
+          return fs.openSync(p, f);
+        }) as typeof fs.openSync,
+        lstatSync: ((p: fs.PathLike) => (calls.n <= 3 ? pending(p) : fs.lstatSync(p))) as typeof fs.lstatSync,
+      });
+      const t0 = Date.now();
+      const release = mode === "sync" ? takeLedgerLock(file, 2000) : await takeLedgerLockAsync(file, 2000);
+      assert.ok(Date.now() - t0 >= 20, `slept: ${Date.now() - t0} ms`);
+      assert.equal(calls.n, 4, "no immediate-retry exhaustion into a rethrow");
+      release();
+    }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
