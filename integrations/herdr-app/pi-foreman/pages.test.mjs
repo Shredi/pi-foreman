@@ -138,3 +138,19 @@ test("rewriteRelative: a non-BMP character is encoded as one code point and a lo
   assert.equal(rewriteRelative('<img src="a 🎉.png">', "file:///d/"), '<img src="file:///d/a%20%F0%9F%8E%89.png">');
   assert.equal(rewriteRelative('<img src="a\ud83d.png">', "file:///d/"), '<img src="file:///d/a%EF%BF%BD.png">');
 });
+
+test("slot copies: each instance kind owns its own slot names (s, w, l); an unknown prefix is refused", async () => {
+  const { createOpener } = await import("./opener.js");
+  assert.equal(slotPath(HOME, 3, "s"), "/app/mods/pi-foreman/cache/pages/slot-s3.html");
+  assert.equal(slotPath(HOME, 3, "x"), null);
+  for (const p of ["s", "w", "l"]) assert.deepEqual(pageOpenerArgv("linux", HOME, slotPath(HOME, 7, p)), ["xdg-open", slotPath(HOME, 7, p)]);
+  assert.equal(pageOpenerArgv("linux", HOME, "/app/mods/pi-foreman/cache/pages/slot-x0.html"), null);
+  const files = new Map();
+  const mk = (slotPrefix) => createOpener({ exec: async () => ({ code: 0 }), window: () => ({ platform: "linux" }), notify() {}, readTextFile: async (p) => files.get(p) ?? null, writeTextFile: async (p, t) => { files.set(p, t); return null; }, appHome: () => HOME, home: () => "/h", slotPrefix });
+  await mk("s").openCopy("sidebar", {});
+  await mk("w").openCopy("window", {});
+  await mk("l").openCopy("link", {});
+  assert.equal(files.get(slotPath(HOME, 0, "s")), "sidebar");
+  assert.equal(files.get(slotPath(HOME, 0, "w")), "window");
+  assert.equal(files.get(slotPath(HOME, 0, "l")), "link");
+});

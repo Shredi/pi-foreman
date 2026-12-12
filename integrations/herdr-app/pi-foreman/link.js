@@ -8,12 +8,12 @@ import { remotePage } from "./linkpath.js";
 import { joinPath } from "./model.js";
 
 const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
-const READ_MS = 20000;
 
 /** The handler on host calls (`exec, readTextFile, writeTextFile, shared, setShared, notify, window, appHome, home, terminals`), so node tests drive it. */
 export function createLinkHandler(host) {
-  const opener = createOpener({ exec: (c, a, o) => host.exec(c, a, { timeout: o?.timeout }), window: host.window, notify: host.notify, readTextFile: host.readTextFile, writeTextFile: host.writeTextFile, appHome: host.appHome, home: host.home });
-  const read = (path, machine) => Promise.race([host.readTextFile(path, { on: machine }), new Promise((r) => setTimeout(() => r(undefined), READ_MS))]);
+  const opener = createOpener({ exec: (c, a, o) => host.exec(c, a, { timeout: o?.timeout }), window: host.window, notify: host.notify, readTextFile: host.readTextFile, writeTextFile: host.writeTextFile, appHome: host.appHome, home: host.home, slotPrefix: "l" });
+  // No timer here: a link handler has no cx and Herdr ends a handler after 30 s (a hung read ends with it).
+  const read = (path, machine) => host.readTextFile(path, { on: machine });
 
   async function markSeenOf(machine, showDir, file) {
     try {
@@ -44,8 +44,8 @@ export function createLinkHandler(host) {
         const path = pagePath(page.showDir, page.file);
         const text = await read(path, source.machine);
         if (typeof text !== "string" || text.length > MAX_PAGE_CHARS) { host.notify({ title: "Could not open the page", body: typeof text === "string" ? "the page is larger than 1 MiB" : "the page could not be read", level: "error" }); return "handled"; }
-        await opener.openCopy(text, { owner: null, remote: true, session: `${source.machine}|${page.showDir}` });
-        await markSeenOf(source.machine, page.showDir, page.file);
+        const opened = await opener.openCopy(text, { owner: null, remote: true, session: `${source.machine}|${page.showDir}` });
+        if (opened) await markSeenOf(source.machine, page.showDir, page.file);
         return "handled";
       }
       const found = await opener.pluginBinary();
@@ -57,17 +57,16 @@ export function createLinkHandler(host) {
       if (link.kind === "url") {
         const root = servedRoot(link.url);
         if (!root) return "pass";
-        await opener.openUrl(link.url, ctx);
+        const opened = await opener.openUrl(link.url, ctx);
         const dir = (host.shared("pi-foreman.pageRoots") ?? {})[root];
-        if (typeof dir === "string") await markSeenOf(null, dir, link.url.slice(link.url.lastIndexOf("/") + 1));
+        if (opened && typeof dir === "string") await markSeenOf(null, dir, link.url.slice(link.url.lastIndexOf("/") + 1));
         return "handled";
       }
       if (link.kind === "file" && typeof link.path === "string") {
         const page = parsePagePath(link.path);
         const url = page ? fileUrl(link.path) : null;
         if (!url) return "pass";
-        await opener.openUrl(url, ctx);
-        await markSeenOf(null, page.showDir, page.file);
+        if (await opener.openUrl(url, ctx)) await markSeenOf(null, page.showDir, page.file);
         return "handled";
       }
       return "pass";

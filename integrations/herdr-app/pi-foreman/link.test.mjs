@@ -84,7 +84,7 @@ test("a file link of a remote terminal: path derived, shape checked, read over t
   const click = (raw, extra = {}, srcOver = {}) => ({ link: { kind: "file", raw, path: null, ...extra }, source: src({ machine: "box", terminal: "box/t1", ...srcOver }) });
   assert.equal(await h.handle(click(`file://${dir}/pages/plan.html`)), "handled");
   assert.deepEqual(h.reads[0], [`${dir}/pages/plan.html`, "box"]);
-  assert.equal(h.files.get("/app/mods/pi-foreman/cache/pages/slot-0.html"), "<p>x</p>");
+  assert.equal(h.files.get("/app/mods/pi-foreman/cache/pages/slot-l0.html"), "<p>x</p>");
   assert.equal(h.plugged().length, 0);
   assert.ok(h.calls.some(([c]) => c === "xdg-open"));
   assert.ok(h.sh["pi-foreman.seen"][`box:${dir}|plan`]);
@@ -122,4 +122,42 @@ test("linkpath: file URI decode, suffix only via line, relative join, no cwd", (
   assert.equal(remoteFilePath({ raw: "rel.html", cwd: null }), null);
   assert.equal(remotePage({ raw: "show/abc/pages/result.html", cwd: "/w" }).showDir, "/w/show/abc");
   assert.equal(remotePage({ raw: "show/../pages/result.html", cwd: "/w" }), null);
+});
+
+test("the handler works with no setTimeout at all, and its source holds no timer", async () => {
+  const { readFileSync } = await import("node:fs");
+  const code = readFileSync(new URL("./link.js", import.meta.url), "utf8");
+  assert.ok(!/setTimeout|setInterval/.test(code), "no timer in link.js");
+  const saved = globalThis.setTimeout;
+  globalThis.setTimeout = undefined;
+  try {
+    const dir = "/w/.pi/show/abc-1";
+    const h = setup({ files: { [`${dir}/pages/plan.html`]: "<p>x</p>", [`${dir}/pages/pages.json`]: INDEX, "/s/a/pages/pages.json": INDEX }, sh: { "pi-foreman.pageRoots": { [ROOT]: "/s/a" } } });
+    assert.equal(await h.handle({ link: url(URL1), source: src() }), "handled");
+    assert.ok(h.sh["pi-foreman.seen"]);
+    assert.equal(await h.handle({ link: { kind: "file", raw: `${dir}/pages/plan.html`, path: null }, source: src({ machine: "box" }) }), "handled");
+  } finally { globalThis.setTimeout = saved; }
+});
+
+test("a failed open leaves the page unread (served URL, local file link, remote copy)", async () => {
+  const dir = "/w/.pi/show/abc-1";
+  const files = { "/s/a/pages/pages.json": INDEX, [`${dir}/pages/pages.json`]: INDEX, [`${dir}/pages/plan.html`]: "<p>x</p>" };
+  const sh = { "pi-foreman.pageRoots": { [ROOT]: "/s/a" } };
+  // plugin refuses and the system opener fails
+  const bad = (h) => { const e = h.exec; h.exec = async (c, a) => (c === "xdg-open" ? { code: 1 } : e(c, a)); h.handle = createLinkHandler(h); return h; };
+  const a = bad(setup({ pluginOpen: { code: 1 }, files, sh }));
+  assert.equal(await a.handle({ link: url(URL1), source: src() }), "handled");
+  assert.equal(a.sh["pi-foreman.seen"], undefined, "served URL");
+  const b = bad(setup({ pluginOpen: { code: 1 }, files }));
+  const path = `${dir}/pages/plan.html`;
+  assert.equal(await b.handle({ link: { kind: "file", raw: path, path }, source: src() }), "handled");
+  assert.equal(b.sh["pi-foreman.seen"], undefined, "local file link");
+  const note = b.notices.find((n) => n.level === "error");
+  assert.ok(note && !/no opener for this platform/.test(note.body), `real reason, got: ${note?.body}`);
+  assert.match(note.body, /browser pane/);
+  const c = bad(setup({ files }));
+  c.writeTextFile = async () => { throw new Error("disk"); };
+  c.handle = createLinkHandler(c);
+  assert.equal(await c.handle({ link: { kind: "file", raw: path, path: null }, source: src({ machine: "box" }) }), "handled");
+  assert.equal(c.sh["pi-foreman.seen"], undefined, "remote copy");
 });

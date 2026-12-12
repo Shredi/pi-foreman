@@ -670,7 +670,7 @@ export default class ForemanAgents extends View {
 
   get pageOpener() {
     this._opener ??= createOpener({
-      exec: (c, a, o) => this.execT(c, a, {}, o?.timeout), window, notify, readTextFile, writeTextFile, appHome, home,
+      exec: (c, a, o) => this.execT(c, a, {}, o?.timeout), window, notify, readTextFile, writeTextFile, appHome, home, slotPrefix: this.view === "pages" ? "w" : "s",
     });
     return this._opener;
   }

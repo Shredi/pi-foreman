@@ -25,11 +25,15 @@ const cut = (v, n = LOG_FIELD) => String(v ?? "").slice(0, n);
 export const SLOTS = 8;
 const SLOT_DIR = ["mods", "pi-foreman", "cache", "pages"];
 
-/** `<appHome>/mods/pi-foreman/cache/pages/slot-<n>.html` in the separator of `appHome`, or null for a bad home or slot. */
-export function slotPath(appHome, n) {
-  if (typeof appHome !== "string" || !appHome || !Number.isInteger(n) || n < 0 || n >= SLOTS) return null;
+/** The slot name prefixes of the instance kinds: the sidebar (`s`), the list window (`w`) and the link handler (`l`) each own eight slots, so
+ *  near-simultaneous opens of two kinds never overwrite each other's copy. The empty prefix is the plain `slot-<n>` of the first version. */
+export const SLOT_PREFIXES = ["", "s", "w", "l"];
+
+/** `<appHome>/mods/pi-foreman/cache/pages/slot-<prefix><n>.html` in the separator of `appHome`, or null for a bad home, slot or prefix. */
+export function slotPath(appHome, n, prefix = "") {
+  if (typeof appHome !== "string" || !appHome || !Number.isInteger(n) || n < 0 || n >= SLOTS || !SLOT_PREFIXES.includes(prefix)) return null;
   const sep = appHome.includes("\\") && !appHome.includes("/") ? "\\" : "/";
-  return [appHome.replace(/[\\/]+$/, ""), ...SLOT_DIR, `slot-${n}.html`].join(sep);
+  return [appHome.replace(/[\\/]+$/, ""), ...SLOT_DIR, `slot-${prefix}${n}.html`].join(sep);
 }
 
 const SAFE_PAGE_URL = /^https?:\/\/[A-Za-z0-9[][A-Za-z0-9\-._~:/?#[\]@!$()*+,;=%]*$/;
@@ -56,7 +60,7 @@ export function pageOpenerArgv(platform, appHome, copyPath) {
     return platform === "darwin" || platform === "win32" ? a.toLowerCase() : a;
   };
   let hit = false;
-  for (let n = 0; n < SLOTS && !hit; n++) hit = norm(slotPath(appHome, n)) === norm(copyPath);
+  for (const p of SLOT_PREFIXES) for (let n = 0; n < SLOTS && !hit; n++) hit = norm(slotPath(appHome, n, p)) === norm(copyPath);
   if (!hit) return null;
   if (platform === "darwin") return ["open", copyPath];
   if (platform === "linux") return ["xdg-open", copyPath];
@@ -115,6 +119,7 @@ export function pluginPaths(home, platform) {
  *  `{openUrl, openCopy, pluginBinary, log}`. One instance per mod copy: the plugin lookup, the slot counter and the once-per-session notices live in it. */
 export function createOpener(host) {
   const { exec, window, notify, readTextFile, writeTextFile, appHome, home } = host;
+  const prefix = SLOT_PREFIXES.includes(host.slotPrefix) ? host.slotPrefix : "";
   const now = host.now ?? Date.now;
   let found = null; // the plugin binary of the last successful `--version` answer, kept for this Herdr run
   let missAt = null; // when the last lookup found nothing: a new lookup waits MISS_RECHECK_MS
@@ -189,7 +194,8 @@ export function createOpener(host) {
     }
     const title = "Could not open the page";
     if (!argv) {
-      const reason = `${why ? `${why}; ` : ""}no opener for this platform`;
+      // A `file:` link has no system opener by design (only the plugin opens it): the reason is why the plugin did not.
+      const reason = why || "no opener for this platform";
       await log({ route: "failed", url, owner: ctx.owner ?? null, bin, reason });
       guard(() => notify({ title, body: reason, level: "error" }));
       return false;
@@ -228,7 +234,7 @@ export function createOpener(host) {
    *  `true` when something opened it. */
   async function openCopy(html, ctx = {}) {
     const app = guard(() => appHome(), "");
-    const copy = slotPath(app, slot);
+    const copy = slotPath(app, slot, prefix);
     const os = platformOf(window);
     const argv = copy ? pageOpenerArgv(os, app, copy) : null;
     const url = copy ? fileUrl(copy) : null;

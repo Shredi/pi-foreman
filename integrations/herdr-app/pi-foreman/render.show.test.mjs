@@ -200,8 +200,8 @@ test("a remote page opens a slot copy read over the machine; a page over 1 MiB i
   walk(m.render({})).find((e) => e.props?.id?.startsWith("pg-plan:")).props.on_click({}, cxOf());
   for (let i = 0; i < 10; i++) await tick();
   assert.deepEqual(world.reads[0], ["/s/r/pages/plan.html", "m"]);
-  assert.equal(world.files.get("/app/mods/pi-foreman/cache/pages/slot-0.html"), "<p>remote</p>");
-  assert.ok(world.execCalls.some(([c, a]) => c === "xdg-open" && a[0] === "/app/mods/pi-foreman/cache/pages/slot-0.html"));
+  assert.equal(world.files.get("/app/mods/pi-foreman/cache/pages/slot-s0.html"), "<p>remote</p>");
+  assert.ok(world.execCalls.some(([c, a]) => c === "xdg-open" && a[0] === "/app/mods/pi-foreman/cache/pages/slot-s0.html"));
   assert.ok(!world.execCalls.some(([, a]) => a[0] === "pages"), "no served URL for a remote page");
   assert.ok(world.shared["pi-foreman.seen"]["m:/s/r|plan"]);
   world.files.set("/s/r/pages/plan.html", "x".repeat(1024 * 1024 + 1));
