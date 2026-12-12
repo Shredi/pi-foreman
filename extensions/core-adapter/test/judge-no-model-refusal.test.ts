@@ -14,6 +14,7 @@ async function refusal(t: Parameters<typeof r11Rig>[0], roles: Record<string, un
 
 test("no review role model: the refusal names the cause, the setting, the restart and the switch back", async (t) => {
   const text = await refusal(t, {}, true);
+  assert.match(text, /no permission judge model/);
   assert.match(text, /no review role model is set for provider fake,/);
   assert.match(text, /providers\.<p>\.roles\.review\.model/);
   assert.match(text, /restart the session/);
@@ -23,6 +24,7 @@ test("no review role model: the refusal names the cause, the setting, the restar
 
 test("a configured model id the registry does not find: the refusal names the model and says to fix the id, not to set the key", async (t) => {
   const text = await refusal(t, { review: { model: "m" } }, false);
+  assert.match(text, /no permission judge model/);
   assert.match(text, /fake\/m was not found/);
   assert.match(text, /fix the model id in providers\.<p>\.roles\.review\.model/);
   assert.match(text, /restart the session/);
