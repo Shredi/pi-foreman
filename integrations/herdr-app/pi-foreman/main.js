@@ -1221,10 +1221,15 @@ export default class ForemanAgents extends View {
     this.openPage({ ...page, machine: ref.machine, dir: ref.dir, ...o }, cx);
   }
 
-  // The row the pointer rests on (its card or its agent box): the page group shows on it and on the shown session; other rows keep the info text only.
+  // The rows the pointer rests on (its card or its agent box; a card and the agent box inside it can both be hovered): the page group shows on them and on the shown
+  // session; other rows keep the info text only. A set, not one id: with one id two hovered regions overwrite each other, and a host that fires both handlers again
+  // after every re-render would flip them forever (each flip a notify, each notify a render). A handler notifies only when its own row's state changes.
   hoverFn(id) {
     return (hovered, cx) => {
-      if (hovered) { if (this.hoverRow !== id) { this.hoverRow = id; cx?.notify?.(); } } else if (this.hoverRow === id) { this.hoverRow = null; cx?.notify?.(); }
+      this.hovering ??= new Set();
+      if (hovered === this.hovering.has(id)) return;
+      if (hovered) this.hovering.add(id); else this.hovering.delete(id);
+      cx?.notify?.();
     };
   }
 
@@ -1232,8 +1237,10 @@ export default class ForemanAgents extends View {
   unreadSessions(items, fallback) {
     const seen = this.seenObj();
     const out = new Map();
+    const visited = new Set(); // an item tree is a tree; a node reached twice (a shared child, a cycle through a parent link) is walked once
     const walk = (it) => {
-      if (!it) return;
+      if (!it || visited.has(it)) return;
+      visited.add(it);
       const ref = it.type === "session" ? this.sessionRef(it, fallback && it.address === undefined ? { address: fallback } : null) : null;
       if (ref && !out.has(`${ref.mk}|${ref.dir}`)) {
         const n = unreadPages(this.pagesOf(ref.mk, ref.dir), seenOfDir(seen, ref.machine, ref.dir)).length;
@@ -1252,7 +1259,7 @@ export default class ForemanAgents extends View {
     const pages = this.pagesOf(ref.mk, ref.dir);
     const g = groupOf(pages, seenOfDir(this.seenObj(), ref.machine, ref.dir));
     const icon = (name) => `mods/workspace-chrome/${name}.svg`;
-    const visible = this.hoverRow === item.id || (item.address !== undefined && item.address === this.shown) || (ref.address !== null && ref.address === this.shown);
+    const visible = this.hovering?.has(item.id) === true || (item.address !== undefined && item.address === this.shown) || (ref.address !== null && ref.address === this.shown);
     const seg = (id, path, on, fn, tip, color, ...more) => h_flex().id(`${id}:${item.id}`).flex_none().h_full().px(6).gap(3).items_center()
       .text_color(on ? t.muted : t.dim)
       .when(!on, (el) => el.opacity(0.55).tooltip(tip))

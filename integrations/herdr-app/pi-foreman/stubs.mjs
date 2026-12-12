@@ -1,16 +1,24 @@
 // Recording stand-ins for gpui-kit, gpui-base and herdr, so main.js can be rendered under node.
 // An element records its kind, every chained call as a prop, and its children; `when` applies its callback when the flag holds.
+// The kit consumes an element when it becomes a child or fills a slot; using it again throws (gpui-kit.d.ts, "Element"). The stub keeps the same rule.
+const used = new WeakSet();
+const consume = (c) => {
+  if (c === null || typeof c !== "object") return;
+  if (used.has(c)) throw new Error("element used twice (consumed elements cannot be attached again)");
+  used.add(c);
+};
+const SLOTS = new Set(["trigger", "image", "fallback", "header", "footer", "panel", "input"]);
 class El {
   constructor(kind) { this.kind = kind; this.props = {}; this.kids = []; }
   when(flag, fn) { return flag ? fn(this) : this; }
-  child(c) { if (c !== undefined && c !== null) this.kids.push(c); return this; }
+  child(c) { if (c !== undefined && c !== null) { consume(c); this.kids.push(c); } return this; }
   children(list) { for (const c of list ?? []) this.child(c); return this; }
-  content(c) { this.contentEl = c; return this; }
+  content(c) { consume(c); this.contentEl = c; return this; }
 }
 const element = (kind) => new Proxy(new El(kind), {
   get(t, k, r) {
     if (k in t || typeof k === "symbol") return Reflect.get(t, k, r);
-    return (...args) => { t.props[k] = args.length > 1 ? args : args[0] ?? true; return r; };
+    return (...args) => { if (SLOTS.has(k)) consume(args[0]); t.props[k] = args.length > 1 ? args : args[0] ?? true; return r; };
   },
 });
 export const make = (kind) => element(kind);
