@@ -79,7 +79,7 @@ test("reviewsWithOutput: the output file path of the result rides along when pre
 // own-restore: the `isLinkedWorktree` git fact (ownworktree.ts) and `ownRestore` (effects.ts).
 const orMain = path.join(base, "orMain");
 const orWt = path.join(base, "orWt");
-const orSh = (cwd: string, ...a: string[]): void => { execFileSync("git", a, { cwd, stdio: "ignore" }); };
+const orSh = (cwd: string, ...a: string[]): void => { execFileSync("git", ["-c", "core.autocrlf=false", ...a], { cwd, stdio: "ignore" }); };
 fs.mkdirSync(path.join(orMain, "src"), { recursive: true });
 fs.writeFileSync(path.join(orMain, "src", "a.ts"), "a\n");
 orSh(orMain, "init", "-q", "-b", "main");
@@ -128,7 +128,7 @@ const orGate = (line: string, unclassified: "judge" | "allow" = "judge"): string
   const x = out.result;
   return x && "block" in x ? `${x.rule}:block` : x && "ask" in x ? `${x.rule}:ask` : x && "allow" in x ? `allow:${x.rule}` : out.danger ? `${out.danger.name}:judge` : "pass";
 };
-const orGitIn = (...a: string[]): string => execFileSync("git", a, { cwd: orWt, encoding: "utf8" });
+const orGitIn = (...a: string[]): string => execFileSync("git", ["-c", "core.autocrlf=false", ...a], { cwd: orWt, encoding: "utf8" });
 
 test("I1/I2: with core.worktree set in the worktree's config.worktree by earlier calls, `git restore src/a.ts` is not a built-in allow", () => {
   const prep = [["config", "extensions.worktreeConfig", "true"], ["config", "--worktree", "core.worktree", orMain]];

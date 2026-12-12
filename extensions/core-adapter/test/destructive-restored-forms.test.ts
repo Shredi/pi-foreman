@@ -73,7 +73,7 @@ test("lines the old check let run still run: narrowed redirect, ssh rm, literal 
 const orMain = path.join(base, "orMain");
 const orWt = path.join(base, "orWt");
 const orScr = path.join(base, "tmp", "pi-foreman-scratch", "ownrestore");
-const orGit = (cwd: string, ...a: string[]): void => { execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...a], { cwd, stdio: "ignore" }); };
+const orGit = (cwd: string, ...a: string[]): void => { execFileSync("git", ["-c", "core.autocrlf=false", "-c", "user.name=t", "-c", "user.email=t@t", ...a], { cwd, stdio: "ignore" }); };
 fs.mkdirSync(path.join(orMain, "src"), { recursive: true });
 fs.mkdirSync(orScr, { recursive: true });
 for (const f of ["a.ts", "b.ts", "gone.ts"]) fs.writeFileSync(path.join(orMain, "src", f), `${f}\n`);
@@ -165,6 +165,7 @@ test("T9: a path the self-modification rules protect keeps the judge, under gate
     fs.rmSync(path.join(orWt, ".pi"), { recursive: true, force: true });
     fs.rmSync(path.join(orWt, ".claude"), { recursive: true, force: true });
     fs.rmSync(path.join(orWt, ".mcp.json"), { force: true });
+    orGit(orWt, "checkout", "--", ".pi/settings.json", ".mcp.json"); // back to the committed fixture content for later tests
   }
 });
 
