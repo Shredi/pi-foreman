@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { test } from "node:test";
 import ts from "typescript";
 import { Text, visibleWidth } from "@earendil-works/pi-tui";
@@ -308,8 +308,8 @@ test("on: the moved notice types fold to one line and expand to Pi's box", async
 test("on: fold then expand never hands the folded component to Pi's real write and edit renderers", async () => {
   const root = path.resolve(CORE_DIR, "..", "..");
   const piDist = path.join(root, "node_modules/@earendil-works/pi-coding-agent/dist");
-  const renderers = (await import(path.join(piDist, "core/tools/renderers/index.js"))) as { writeRenderers: unknown; editRenderers: unknown };
-  const th = (await import(path.join(piDist, "modes/interactive/theme/theme.js"))) as { initTheme(n: string): void };
+  const renderers = (await import(pathToFileURL(path.join(piDist, "core/tools/renderers/index.js")).href)) as { writeRenderers: unknown; editRenderers: unknown };
+  const th = (await import(pathToFileURL(path.join(piDist, "modes/interactive/theme/theme.js")).href)) as { initTheme(n: string): void };
   th.initTheme("dark");
   const rtheme = { fg: (_c: string, t: string) => t, bg: (_c: string, t: string) => t, bold: (t: string) => t, italic: (t: string) => t };
   const f = await started([], false);
