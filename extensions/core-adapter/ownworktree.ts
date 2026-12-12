@@ -1,11 +1,12 @@
 // Which worktrees count as the session's own for the push guard: the session's checkout and the worktrees this session created (the session
 // manifest, roundsurface.ts roundWorktrees). A plain push of the branch checked out in one of them is routine; any other linked worktree is not own.
+import * as fs from "node:fs";
 import * as path from "node:path";
 import { execFileSync } from "node:child_process";
 import type { GitFacts } from "./defaults.ts";
 import { linkedWorktrees } from "./gate.ts";
 import { realDeep } from "./triage.ts";
-import { nestedCheckout } from "./worktreeroot.ts";
+import { gitDirsAbove, nestedCheckout } from "./worktreeroot.ts";
 
 /** `p` as a comparison key: resolved on the platform's path flavour, trailing separators dropped, case-folded on win32 and darwin (as manifest.ts does). */
 export function pathKey(p: string, platform: string): string {
@@ -52,11 +53,22 @@ export function ownWorktreeCheck(
   };
 }
 
+/** `dir` is the top of a linked worktree (a `.git` file whose git dir has a `commondir`), never the main checkout, a subfolder, a submodule or a non-repository. Reads the layout, no subprocess; any failure is false. */
+function linkedWorktreeTop(dir: string): boolean {
+  try {
+    const g = gitDirsAbove(dir);
+    return g !== null && g.top === fs.realpathSync(dir) && g.gitDir !== g.common;
+  } catch {
+    return false;
+  }
+}
+
 /** The git facts of a session: `base` with `ownBranches` limited to the linked worktrees `isOwn` accepts, and `isOwnWorktree` set. */
 export function sessionGitFacts(base: GitFacts, isOwn: (dir: string) => boolean): GitFacts {
   return {
     ...base,
     isOwnWorktree: isOwn,
+    isLinkedWorktree: linkedWorktreeTop,
     ownBranches: (cwd) => linkedWorktrees(cwd).filter((w) => w.branch !== null && isOwn(w.path)).map((w) => w.branch as string),
   };
 }
