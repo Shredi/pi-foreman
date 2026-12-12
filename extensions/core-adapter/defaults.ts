@@ -546,6 +546,8 @@ export interface DangerEnv {
   facts?: GitFacts;
   /** The gate's floor env; the `danger-harness-folder` label fires only when it is set. */
   floor?: FloorEnv;
+  /** Set while `behindHit` reads the words behind another program as a command of their own: no own-restore narrowing applies there. */
+  behind?: boolean;
 }
 
 /** What the dangerous class sees of a call. `segments` is the parse of a shell tool's line; `text` its raw text. */
@@ -779,9 +781,9 @@ function gitRedirected(s: ShellSegment, env: DangerEnv): boolean {
  * segment of the line is opaque, assigns a prefix or is of unknown program (an `export GIT_WORK_TREE=...` beside the git segment may point git elsewhere).
  * Only parsed segment facts, `gitDirsAbove` and the `ownRestore` path checks are read.
  */
-function ownRestoreSeg(s: ShellSegment, env: Pick<DangerEnv, "roots" | "platform" | "cwd" | "facts">, lineClean = true): boolean {
+function ownRestoreSeg(s: ShellSegment, env: Pick<DangerEnv, "roots" | "platform" | "cwd" | "facts" | "behind">, lineClean = true): boolean {
   const r = env.roots;
-  if (!lineClean || !r.child || s.cwd === null || s.wrappers.length > 0 || s.assignPrefix || s.opaque !== null || s.dynamicArgs?.length || s.programUnknown === true) return false;
+  if (env.behind || !lineClean || !r.child || s.cwd === null || s.wrappers.length > 0 || s.assignPrefix || s.opaque !== null || s.dynamicArgs?.length || s.programUnknown === true) return false;
   if (s.argv[0] !== "restore" && s.argv[0] !== "checkout") return false;
   if (env.facts?.isLinkedWorktree?.(r.worktree) !== true) return false;
   const ec = effectCtxOf(env);
@@ -1400,8 +1402,9 @@ const codeInCommand = (s: ShellSegment): boolean => {
  * The words behind a program no table models (`ShellSegment.behind`: `caffeinate rm -rf x`) read as a command of their own: any floor hit, any judge-first entry, and for a child a write outside or into the
  * checkout, makes the segment judge-first (never a refusal: the program may only be passing its words on).
  */
-const behindHit = (s: ShellSegment, c: DangerCall, e: DangerEnv): boolean =>
+const behindHit = (s: ShellSegment, c: DangerCall, outer: DangerEnv): boolean =>
   (s.behind ?? []).some((b) => {
+    const e: DangerEnv = { ...outer, behind: true };
     const call: DangerCall = { tool: c.tool, input: c.input, segments: b.segments, text: b.text };
     if (lineFloors(b.text, b.segments, e.floor ?? { cwd: e.cwd, platform: e.platform, writeRoots: [e.cwd] }) !== null) return true;
     if (b.segments.some((n) => behindHit(n, c, e))) return true;
