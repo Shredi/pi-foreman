@@ -7,7 +7,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { Classifier, NO_READS, ProtectedCache, WITHHELD, WITHHELD_TEXT, judgeRequestText, judgeSystemPrompt, protectedRequestText, protectedSystemPrompt } from "../classifier.ts";
 import type { ClassifierCtx, JudgeCall, ProtectedCall, ProtectedCheckCtx } from "../classifier.ts";
-import { LAUNCH_TASK_ENTRY, cutHead, cutTo, cutTask, ledgerTaskText, readBrief, restoreLaunchTask, stripBriefFooter } from "../judgecontext.ts";
+import { LAUNCH_TASK_ENTRY, cutHead, cutTo, cutTask, ledgerTaskText, readBrief, readBriefFull, restoreLaunchTask, stripBriefFooter } from "../judgecontext.ts";
 import type { ProtectedMatch } from "../protected.ts";
 
 type Reply = string | Error | ((text: string) => string);
@@ -350,4 +350,27 @@ test("restoreLaunchTask takes the entry of this session id and skips a copied on
 test("ledgerTaskText: the title and the open items, empty without a ledger", () => {
   assert.equal(ledgerTaskText(null), "");
   assert.equal(ledgerTaskText("# judge-context\nTier: standard\n\n- [ ] 1. open item\n- [x] 2. done item\n"), "judge-context\n- [ ] 1. open item");
+});
+
+test("readBrief keeps the opening's last 400 characters (the go at its end) next to its first 1000; readBriefFull returns every brief whole", () => {
+  const open = `${"h".repeat(1000)}${"m".repeat(3000)}${"t".repeat(399)}Z`;
+  withDir({ "brief.md": open, "brief-1.md": "n".repeat(2500) }, (dir) => {
+    const t = readBrief(dir)!;
+    assert.ok(t.length <= 4000, `length ${t.length}`);
+    assert.ok(t.startsWith(open.slice(0, 1000)));
+    assert.ok(t.includes(open.slice(-400)), "the last 400 characters of the opening stay");
+    assert.ok(!t.includes("m".repeat(3000)));
+    const full = readBriefFull(dir)!;
+    assert.equal(full, `${open}\n\n[later brief brief-1.md]\n${"n".repeat(2500)}`);
+    assert.equal(readBriefFull(path.join(dir, "missing")), null);
+    assert.equal(readBriefFull("relative"), null);
+  });
+});
+
+test("readBriefFull: capped at 256 KB with a cut marker", () => {
+  withDir({ "brief.md": "x".repeat(300 * 1024) }, (dir) => {
+    const full = readBriefFull(dir)!;
+    assert.ok(full.length <= 256 * 1024);
+    assert.match(full, /cut/);
+  });
 });
