@@ -184,7 +184,7 @@ test("a clicked terminal placed in a local tab is the owner", async () => {
 
 test("the clicked terminal sits in a tab of a remote space: no owner, no plugin call", async () => {
   const h = setup();
-  h.spaces = () => [{ id: "s", machine: "mgmt01", tabs: [{ id: "tab1" }] }];
+  h.spaces = () => [{ id: "s", machine: "box", tabs: [{ id: "tab1" }] }];
   assert.equal(await h.handle({ link: url(URL1), source: src() }), "pass");
   assert.equal(h.plugged().length, 0);
 });
@@ -219,4 +219,12 @@ test("the production host has every call the handler uses, run included", async 
   const used = new Set([...code.matchAll(/\bhost\.(\w+)/g)].map((m) => m[1]));
   assert.ok(used.has("run"));
   for (const k of used) assert.equal(typeof linkHost[k], "function", `production host lacks ${k}`);
+});
+
+test("a pass logs the clicked URL without its root secret", async () => {
+  const h = setup();
+  assert.equal(await h.handle({ link: url(URL1), source: src({ machine: "box", terminal: "box/t1" }) }), "pass");
+  const log = [...h.files.entries()].find(([p]) => p.endsWith("opener.log"));
+  assert.ok(!log[1].includes(ROOT), log[1]);
+  assert.match(log[1], /<secret>\/plan\.html/);
 });

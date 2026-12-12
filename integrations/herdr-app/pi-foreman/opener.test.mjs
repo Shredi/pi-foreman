@@ -67,7 +67,7 @@ test("the plugin fails: the system opener opens it, one notice per session and o
   assert.match(h.notices[0].body, /browser pane: exit 1: herdr-app do: \{/);
   const log = logOf(h);
   assert.equal(log.length, 3);
-  assert.deepEqual([log[0].route, log[0].owner, log[0].url], ["system", "t7", URL1]);
+  assert.deepEqual([log[0].route, log[0].owner, log[0].url], ["system", "t7", "http://127.0.0.1:8123/<secret>/plan.html"]);
   assert.match(log[0].reason, /exit 1/);
   assert.equal(systemCalls(h).filter(([, a]) => a[0] !== "--version").length, 3);
 });
@@ -227,4 +227,15 @@ test("an owner that is placed in no tab of this computer never reaches the plugi
   assert.match(h.notices[0].body, /sits in no tab of this computer/);
   assert.equal(await o.openUrl(URL1, { owner: "t7", remote: false, session: "s2" }), true);
   assert.equal(pluginCalls(h).length, 1);
+});
+
+test("the log never holds the root secret of a served URL, in any field", async () => {
+  const h = host({ plugin: ["herdr-web-browser"], pluginOpen: { code: 1, stderr: `cannot open ${URL1}` } });
+  const o = createOpener(h);
+  await o.openUrl(URL1, { owner: "t7", session: "s1" });
+  await o.log({ route: "link-error", url: URL1, reason: `failed ${URL1} twice` });
+  const raw = [...h.files.entries()].filter(([p]) => p.endsWith("opener.log")).map(([, t]) => t).join("");
+  assert.ok(raw.length > 0);
+  assert.ok(!raw.includes("a2c4e6g7iajbkclddemfngpqrs"), raw);
+  assert.match(raw, /127\.0\.0\.1:8123\/<secret>\/plan\.html/);
 });

@@ -153,7 +153,7 @@ test("page roots of vanished local sessions are pruned; the same object when not
 });
 
 const PANES = [{ terminal: "t1", tab: "tab1" }, { terminal: "r1", tab: "tab2" }, { terminal: "t3", tab: "tab9" }];
-const SPACES = [{ machine: null, tabs: [{ id: "tab1" }] }, { machine: "mgmt01", tabs: [{ id: "tab2" }] }];
+const SPACES = [{ machine: null, tabs: [{ id: "tab1" }] }, { machine: "box", tabs: [{ id: "tab2" }] }];
 
 test("placedLocal: a terminal in a local tab only; a popup, a remote tab or a tab of no known space is not placed", () => {
   assert.equal(placedLocal(PANES, SPACES, "t1"), true);

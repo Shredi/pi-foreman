@@ -19,6 +19,8 @@ const LOG_FIELD = 300; // a logged text is cut here
 
 const guard = (f, fallback) => { try { return f(); } catch { return fallback; } };
 const cut = (v, n = LOG_FIELD) => String(v ?? "").slice(0, n);
+// A served page URL is `<base>/<26 base32 characters>/<file>`: that secret never reaches the log (docs/pages.md, no request log for the same reason).
+const maskSecret = (v) => String(v).replace(/(https?:\/\/[^\s/]+)\/[a-z2-7]{26}(?=[/\s"')\]]|$)/gi, "$1/<secret>");
 
 // ---- the moved helpers of the plan mod: system openers, copy slots, file URLs -------------------------------------------
 
@@ -136,7 +138,7 @@ export function createOpener(host) {
       const sep = app.includes("\\") && !app.includes("/") ? "\\" : "/";
       const path = [app.replace(/[\\/]+$/, ""), ...SLOT_DIR.slice(0, 3), LOG_FILE].join(sep);
       const prev = await readTextFile(path);
-      const line = JSON.stringify({ at: new Date(now()).toISOString(), ...Object.fromEntries(Object.entries(entry).map(([k, v]) => [k, typeof v === "string" ? cut(v) : v])) });
+      const line = JSON.stringify({ at: new Date(now()).toISOString(), ...Object.fromEntries(Object.entries(entry).map(([k, v]) => [k, typeof v === "string" ? cut(maskSecret(v)) : v])) });
       await writeTextFile(path, `${prev ?? ""}${line}\n`.slice(-LOG_KEEP), prev);
     } catch { /* not logged */ }
   }
