@@ -111,8 +111,6 @@ const OPTIONS_WITH_VALUE = new Set(["--import", "--require", "-r", "--loader", "
 const POLL_MS = 250;
 const ORPHAN_EXIT = 125;
 const TICKET_STALE_MS = 30_000;
-/** How often a queued or running run refreshes its marker (the reader treats a marker not touched for 90 s as dead). FOREMAN_TEST_MARKER_TOUCH_MS is a test-only override. */
-const MARKER_TOUCH_MS = Number(process.env.FOREMAN_TEST_MARKER_TOUCH_MS) > 0 ? Number(process.env.FOREMAN_TEST_MARKER_TOUCH_MS) : 20_000;
 /** A parked ticket (a waiter that returned before its call limit) keeps its place this long; a re-run of the same command claims it. */
 const PARKED_STALE_MS = 120_000;
 const CALL_MARGIN_MIN_S = 60;
@@ -1937,8 +1935,10 @@ async function main(rawArgv, env = process.env) {
     } catch {}
   };
   writeMarker();
-  // a fresh mtime tells the reader the wait or the run is still live
-  const markerTouch = queueMarker ? setInterval(writeMarker, MARKER_TOUCH_MS) : undefined;
+  // a fresh mtime tells the reader the wait or the run is still live; the reader treats a marker not touched for 90 s as dead.
+  // FOREMAN_TEST_MARKER_TOUCH_MS is a test-only override of the 20 s interval.
+  const markerTouchMs = Number(env.FOREMAN_TEST_MARKER_TOUCH_MS) > 0 ? Number(env.FOREMAN_TEST_MARKER_TOUCH_MS) : 20_000;
+  const markerTouch = queueMarker ? setInterval(writeMarker, markerTouchMs) : undefined;
   markerTouch?.unref();
   process.on("exit", (exitCode) => {
     const ended = Date.now();

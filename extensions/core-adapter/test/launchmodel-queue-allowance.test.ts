@@ -26,7 +26,7 @@ test("a lowered cap lowers the limit and the deadline: cap 30 + limit 30 = 60", 
   assert.equal(activeLimitOf(b), 30 * MIN);
 });
 
-test("explorer and tasks launches keep their deadline", () => {
+test("explorer launches keep their deadline", () => {
   const ex = launch("explorer", { explorer: { timeoutMinutes: 20 } });
   assert.equal(ex.timeoutMs, 20 * MIN);
   assert.equal(activeLimitOf(ex), undefined);
