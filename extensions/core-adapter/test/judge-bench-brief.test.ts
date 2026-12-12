@@ -2,6 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { fileURLToPath } from "node:url";
 import { judgeCallOf, loadCorpus, validateRow } from "../judgebench.ts";
 import { judgeRequestText, MAX_BRIEF_CHARS } from "../classifier.ts";
 
@@ -51,7 +52,7 @@ test("ownTerminals: {finished: [...]} on a main row reaches the call's own facts
 });
 
 test("the shipped corpus loads and the judge-asks rows are present", () => {
-  const rows = loadCorpus(new URL("../../../bench/judge-corpus/corpus.jsonl", import.meta.url).pathname);
+  const rows = loadCorpus(fileURLToPath(new URL("../../../bench/judge-corpus/corpus.jsonl", import.meta.url)));
   const ids = new Set(rows.map((r) => r.id));
   for (const id of ["c599", "c600", "c601", "c602", "c603", "c604", "c605"]) assert.ok(ids.has(id), id);
   assert.ok(fs.readFileSync(new URL("../../../bench/judge-corpus/README.md", import.meta.url), "utf8").includes("`ownTerminals`"));
