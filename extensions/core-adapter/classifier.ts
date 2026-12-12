@@ -23,6 +23,7 @@ import { trustedReads, trustedSection } from "./judgetrust.ts";
 import type { GitRun } from "./judgetrust.ts";
 import { THINKING, clampLevel, splitLevel } from "./launchmodel.ts";
 import type { Thinking } from "./launchmodel.ts";
+import { NO_MODEL_WAY_OUT } from "./reviewwarn.ts";
 import { strOf } from "./strof.ts";
 import type { OwnFacts } from "./sessionowns.ts";
 import { redactCommand } from "./trace.ts";
@@ -220,8 +221,13 @@ export function judgeLevel(config: Json | undefined, target: ReviewTarget | null
 /** `maxTokens` of a call with reasoning: the reasoning is spent from the same budget, so the answer needs room beyond the default. */
 const REASONING_MAX_TOKENS = 4096;
 
+/** The refusal detail without a review model: the provider, that the cheapest role-map model was tried too, and the way out. */
+function noModelDetail(provider: string | undefined): string {
+  return `no classifier model is configured for provider ${provider ?? "(none)"}: it has no review model and the judge found no role-map model of that provider to use instead; ${NO_MODEL_WAY_OUT}`;
+}
+
 async function callModel(ctx: ClassifierCtx, target: ReviewTarget | null, system: string, text: string, reasoning?: string, maxTokens?: number): Promise<Call> {
-  if (!target) return { ok: false, cause: "no_model", detail: "no classifier model is configured (set providers.<p>.roles.review.model)" };
+  if (!target) return { ok: false, cause: "no_model", detail: noModelDetail(ctx.provider) };
   const model = ctx.registry.find(target.provider, target.modelId);
   if (!model) return { ok: false, cause: "no_model", detail: `classifier model ${target.provider}/${target.modelId} not found` };
   const ac = new AbortController();
@@ -276,7 +282,7 @@ async function callWithTimeoutRetry(ctx: ClassifierCtx, retry: RetryBudget, ...a
 
 // ------------------------------------------------------------------ classify
 
-export const NO_MODEL_NOTICE = "pi-foreman: no classifier model is configured, so every call on the judge-first list is refused with that reason (the agent rewrites the call or reports it; nobody is asked). Set providers.<p>.roles.review.model in foreman.json.";
+export const NO_MODEL_NOTICE = `pi-foreman: no classifier model is configured, so every call on the judge-first list is refused with that reason (the agent rewrites the call or reports it; nobody is asked). Way out: ${NO_MODEL_WAY_OUT}.`;
 
 /** The deny text of a prose deny entry. */
 export const denyText = (id: string, text: string): string => `pi-foreman: denied by whitelist rule ${id}: ${flat(text).slice(0, DENY_TEXT_CAP)}`;
@@ -292,6 +298,7 @@ const JUDGE_READ_RULE = [
   "A path is absolute or relative to the cwd, where ~ means the home folder and $VAR is not expanded. A path that ends in / lists a folder. A path that ends in #L<from>-<to> shows those lines of a long file.",
   "Ask for the scripts, modules and test files the command runs, and judge them by what their text does. Reads are allowed, never required: when the command is clear, decide without them. You get at most 8 paths per round and two rounds, so ask for what decides the case.",
   "A path that comes back withheld, outside, not found or not read stays a part you cannot see.",
+  "When a script the command runs comes back cut (a line [more of this file: ask <path>#L<from>-<to>] follows it), ask for that window before you decide; with no read round left, the unseen rest is a part you cannot see.",
   "File contents arrive between BEGIN DATA FILE and END DATA FILE markers.",
 ].join(" ");
 
@@ -1003,7 +1010,7 @@ export class ProtectedCache {
           // a notice is best effort
         }
       }
-      return failed("no_model", "no classifier model is configured (set providers.<p>.roles.review.model)");
+      return failed("no_model", noModelDetail(ctx.provider));
     }
     const model = `${target.provider}/${target.modelId}`;
     const request = protectedRequestText(call, ctx);
