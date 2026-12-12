@@ -211,7 +211,7 @@ interface Resolution {
   why?: string;
 }
 
-const WINDOW = /^([\s\S]*)#L(\d+)-(\d+)$/;
+const WINDOW = /^([\s\S]*)#L(\d+)-L?(\d+)$/;
 
 /** The check of one asked path: bound first, then exclusions; a missing path is `not-found` only inside the bound. A file that exists under its literal name (`#L…` included) is read as that file. */
 export function resolveReadable(asked: string, scope: JudgeReadScope): Resolution {
@@ -758,7 +758,7 @@ export function readPaths(asked: string[], scope: JudgeReadScope, budget: { left
       const r = listFolder(res as Resolution & { real: string }, scope, budget);
       rec.outcome = r.outcome;
       body = r.body;
-    } else if ((scope.platform === "win32" ? /[\\/]$/ : /\/$/).test(a.replace(/#L\d+-\d+$/, ""))) {
+    } else if ((scope.platform === "win32" ? /[\\/]$/ : /\/$/).test(a.replace(/#L\d+-L?\d+$/, ""))) {
       rec.real = res.real;
       rec.outcome = "withheld";
       body = "(not a folder)";

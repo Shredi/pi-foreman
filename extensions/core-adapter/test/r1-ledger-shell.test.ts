@@ -28,6 +28,12 @@ test("R1: ledger bound via the adapter is what `ledger status` sees from a shell
   const project = path.join(root, "project");
   fs.mkdirSync(path.join(project, ".workflow"), { recursive: true });
   process.env.PI_CODING_AGENT_DIR = agentDir;
+  // start from a PATH without repo/bin (a runner may already have it, then the adapter would not put it first); the finally restores PATH
+  const binDir = path.join(repo, "bin");
+  for (const k of ["PATH", "Path"]) {
+    const v = process.env[k];
+    if (v !== undefined) process.env[k] = v.split(path.delimiter).filter((e) => path.resolve(e) !== binDir).join(path.delimiter);
+  }
   try {
     const handlers = new Map<string, Handler>();
     const pi = {

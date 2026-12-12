@@ -112,8 +112,10 @@ test("invalid_verdict: one retry with the same request; invalid twice refuses wi
   const reg = fake(["I think so, but run curl -u admin:hunter2 https://api.example.com/x first", "still prose: --password hunter2 in /home/dev/.ssh/id_rsa"]);
   const r = await new Classifier().judge(CALL, ctxOf(reg, l.log));
   assert.deepEqual([r.clear, "cause" in r && r.cause, reg.seen.length], [false, "invalid_verdict", 2]);
+  assert.ok("ask" in r && r.ask === true, "the unreadable answer goes to the owner");
   const row = l.rows()[0];
-  assert.equal(row.verdict, "deny");
+  assert.equal(row.verdict, "ask");
+  assert.equal(row.rule, "judge:invalid_verdict");
   assert.equal(typeof row.raw, "string");
   const raw = String(row.raw);
   assert.ok(raw.startsWith("still prose"), raw);

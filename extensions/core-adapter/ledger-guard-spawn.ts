@@ -39,7 +39,7 @@ const taskSidecar = (g: Guard, sessionId: PyVal | undefined): string | null => g
 
 /**
  * `_bump_task_count`: read, increment and write the sidecar under a lock. Returns [count, denied_before], or null when the file cannot be used.
- * Python holds flock on the open file; the port holds `<sidecar>.lock` (takeLedgerLock, bounded wait). When the lock cannot be taken (held, or any error) the bump runs
+ * Python holds flock on the open file; the port holds `<sidecar>.lock` (takeLedgerLock, bounded wait). When the lock cannot be taken (held past the wait, or any error, among them a Windows create error that stayed busy to the deadline) the bump runs
  * unlocked, like Python's `except OSError: pass` around flock. The lock is always released.
  */
 function bumpTaskCount(g: Guard, file: string): [bigint, boolean] | null {

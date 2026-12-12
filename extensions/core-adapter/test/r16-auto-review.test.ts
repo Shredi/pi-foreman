@@ -122,7 +122,7 @@ type Expect = [string, number, number, boolean?];
 // later guard (self_ruling, the shell write guard) still refuses is marked blocked: the gate's allow does not skip those.
 const ALLOWING: Record<string, Expect> = {
   own_bg_output_cat: ["allowed:default-read", 0, 0],
-  own_async_results_python_read: ["blocked:judge:danger-inline-code", 0, 2, true], // a refusal now, not a dialog; item 5: an unreadable verdict is asked for once more (2 calls); PR C security round: an interpreter one-liner is judge-first (danger-inline-code); this stub is no valid judge verdict, so the call is refused
+  own_async_results_python_read: ["dialog:danger:comment", 1, 2, true], // PR C security round: an interpreter one-liner is judge-first (danger-inline-code); this stub is no valid judge verdict: asked for once more (2 calls), then the owner is asked (judge-asks item 1); the dialog is dismissed, so the call does not run
   handoff_ruling_for_cat: [CLASSIFIED, 0, 0],
   cp_ruling_into_scratch: ["allowed:default-write-in+default-read", 0, 0], // gate-verify D2: fast allow (own-folder write plus read), no mode step
   usage_ls_grep_node_version: [OK, 0, 0],
@@ -207,10 +207,10 @@ for (const c of FX.selfModTool) {
 // item 6: the closed verdict. Every reply is checked with a line of its own (a deny is cached per session by input).
 // the judge answers clear, refuse, owner (+ class) or read; every fixture reply (the old allow/deny/escalate/unsure shapes included) is no valid clear and is refused
 FX.verdicts.forEach((c, i) => {
-  const want = "blocked:judge:danger-git";
+  const want = "dialog:danger:comment"; // unreadable twice: the owner is asked (judge-asks item 1); the stub UI dismisses it, so the call is blocked
   test(`r16 verdict ${c.name}: ${want}`, async () => {
     const r = await bash(`${DANGEROUS} # v${i}`, { reply: c.reply });
-    assert.deepEqual([r.outcome, r.dialogs, r.calls, r.block?.block], [want, 0, 2, true]); // an unreadable verdict is asked for once more
+    assert.deepEqual([r.outcome, r.dialogs, r.calls, r.block?.block], [want, 1, 2, true]); // an unreadable verdict is asked for once more, then the owner
   });
 });
 
@@ -231,14 +231,14 @@ test("r16 unreachable review (throw, hang, no model): a refusal, no dialog; a ti
   }
 });
 
-test("r16 no UI: an escalate under a headless owner session is a silent deny with the no-pane text, no dialog", async () => {
+test("r16 no UI: an unreadable escalate under a headless owner session is a silent deny with the no-pane text naming the unreadable answer", async () => {
   const ctx = rig.ctx as { mode: string; hasUI: boolean };
   for (const env of [{ mode: "print", hasUI: false }, { mode: "json", hasUI: false }]) {
     Object.assign(ctx, env);
     try {
       const r = await bash(`${DANGEROUS} # nui-${env.mode}`, { reply: verdict("escalate", null as never) });
       assert.deepEqual([r.dialogs, r.calls, r.block?.block], [0, 2, true]); // an unreadable verdict is asked for once more
-      assert.match(r.block?.reason ?? "", /^pi-foreman: refused: /);
+      assert.match(r.block?.reason ?? "", /^pi-foreman: denied: nobody is at this session \(no pane\)[\s\S]*could not be read/);
     } finally {
       Object.assign(ctx, { mode: "tui", hasUI: true });
     }

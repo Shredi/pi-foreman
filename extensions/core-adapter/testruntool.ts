@@ -171,6 +171,9 @@ export interface TestRunResult {
   id?: string;
 }
 
+/** The environment handoff of the base branch (`safety.ops.baseBranch`) to the wrapper's changed-path record: the whole process env plus FOREMAN_TEST_BASE_BRANCH, or nothing when the setting is empty (`TestRunExec.env` replaces the environment, so none keeps it as it is). */
+export const baseBranchExec = (base: unknown): { env?: NodeJS.ProcessEnv } => (typeof base === "string" && base.trim() ? { env: { ...process.env, FOREMAN_TEST_BASE_BRANCH: base.trim() } } : {});
+
 /** The wrapper script of a pi-foreman package root. */
 export const wrapperScript = (pkgRoot: string): string => path.join(pkgRoot, "scripts", "foreman_test_run.mjs");
 

@@ -502,3 +502,19 @@ test("a trailing backslash is no separator on POSIX: the answer does not depend 
   };
   assert.equal(run(true), run(false));
 });
+
+test("a window may be asked as #L<a>-<b> or #L<a>-L<b>; both read the same lines, and a folder with a window is still not a folder", () => {
+  put(path.join(cwd, "win.sh"), `${Array.from({ length: 50 }, (_, i) => `echo ${i + 1}`).join("\n")}\n`);
+  const plain = one("win.sh#L5-8");
+  const withL = one("win.sh#L5-L8");
+  assert.equal(plain.rec.outcome, "ok");
+  assert.equal(withL.rec.outcome, "ok");
+  assert.notEqual(withL.rec.real, undefined);
+  assert.equal(withL.block.body, plain.block.body);
+  assert.ok(withL.block.body.startsWith("lines 5-8\n"), withL.block.body.slice(0, 30));
+  assert.equal(withL.rec.real, plain.rec.real);
+  const dirPlain = one("sub/#L1-3");
+  const dir = one("sub/#L1-L3");
+  assert.equal(dir.rec.outcome, dirPlain.rec.outcome);
+  assert.equal(dir.block.body, dirPlain.block.body);
+});
