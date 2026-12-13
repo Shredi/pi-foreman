@@ -172,7 +172,7 @@ test("foreground: another program takes the terminal during the key calls, Enter
   const hc = r.d.hc;
   r.d.hc = async (a, ...rest) => {
     const h = await hc(a, ...rest);
-    if (r.keys.length === 5) r.st.get(UUID_A)!.fg = 777;
+    if (r.keys.length === 3) r.st.get(UUID_A)!.fg = 777; // exit key plus the line-clear chunk (typing is three chunks since the target revision)
     return h;
   };
   await r.call(go);

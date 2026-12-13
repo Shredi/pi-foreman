@@ -268,6 +268,8 @@ export function quitOutcome(i: QuitInput): { outcome: QuitOutcome; hint?: string
   } else {
     if (finished) return { outcome: "terminal-closed" };
     if (i.piAlive === false && h && num(h.foreground?.pid)) return h.foreground!.pid === i.rootPid ? { outcome: "quit" } : end("shell-not-in-front");
+    // Pi is gone but the terminal does not say what stands in front: the quit is real, its state is not proven
+    if (i.piAlive === false && h) return end("not-verified");
   }
   if (i.piAlive === null) return end("not-verified");
   return end("did-not-quit", ESC_HINT);
@@ -290,8 +292,8 @@ export function resumeKeyGroups(sessionId: string, platform: string): string[][]
 }
 
 /** The terminal still shows the shell the quit left in front: same terminal state, root and foreground pid and program as `base`, folder unchanged. */
-export function shellFront(h: HcGet | null, base: { pid: number; foregroundPid: number; app: string | undefined }, cwd: string, sameDir: (a: string, b: string) => boolean): boolean {
-  return !!h && h.state === "live" && h.pid === base.pid && h.foreground?.pid === base.foregroundPid && h.status?.app === base.app && str(h.foreground?.cwd) && sameDir(h.foreground!.cwd!, cwd);
+export function shellFront(h: HcGet | null, base: { pid: number; foregroundPid: number; app: string | undefined; address?: string }, cwd: string, sameDir: (a: string, b: string) => boolean): boolean {
+  return !!h && h.state === "live" && (base.address === undefined || h.address === base.address) && h.pid === base.pid && h.foreground?.pid === base.foregroundPid && h.status?.app === base.app && str(h.foreground?.cwd) && sameDir(h.foreground!.cwd!, cwd);
 }
 
 /** A word that may stand in a printed command: a label, child id or machine name (the registry's label form, dots allowed in names). */
@@ -304,7 +306,8 @@ export interface HandInput {
   label?: string | null;
   child?: string | null;
   machine?: string | null;
-  cwd: string;
+  /** Absent or empty (a remote record without a folder): the line names no folder. */
+  cwd?: string;
   /** ` --agent-dir '<dir>'` for a custom settings folder, else "". */
   agentFlag?: string;
   /** The session has quit already (a resume line): the line is only the start command. */
@@ -324,7 +327,7 @@ export function handCommand(i: HandInput): string {
     return `${prefix}restart it from the session that opened it (its name or machine has no safe form, so no command is printed)`;
   }
   if (!UUID_RE.test(i.sessionId)) return `${prefix}resume it from its own terminal (its session id is not a valid UUID, so no command is printed)`;
-  const start = `in the folder ${JSON.stringify(noControls(i.cwd))}: pi --session ${i.sessionId}${i.agentFlag ?? ""}`;
+  const start = `${str(i.cwd) ? `in the folder ${JSON.stringify(noControls(i.cwd))}` : "in its folder"}: pi --session ${i.sessionId}${i.agentFlag ?? ""}`;
   return `${prefix}${i.alreadyQuit ? "" : "quit it (/quit), then "}${start}`;
 }
 

@@ -105,7 +105,7 @@ export function rig(t: { after(fn: () => void): void }, sessions: Sess[], o: { i
       return g ? ok(JSON.stringify(g)) : { code: 1, stdout: Buffer.alloc(0), stderr: "no terminal", timedOut: false, overflow: false };
     }
     if (args[0] === "keys") {
-      onKey(args[1]!, args[2]!);
+      for (const k of args.slice(2)) onKey(args[1]!, k);
       return ok("");
     }
     return ok("");

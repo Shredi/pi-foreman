@@ -17,7 +17,7 @@ import type { HcRun } from "./remotewatch.ts";
 import { CHILD_REFUSAL, openerIntercomId, ownerConfirmShaped, remoteRunner, sessionRestart } from "./session.ts";
 import type { SessionDeps, SessionHost } from "./session.ts";
 import type { Spawner } from "./spawn.ts";
-import { QUIT_WAIT_MS, VERIFY_WAIT_MS, checkSession, dialogEntry, dialogText, handCommand, lostWaits, makeQuitEntry, olderCode, orderEntries, parseQuitList, pruneQuit, quitOutcome, remoteAddress, remoteTerminalOk, resumeDecision, resumeKeyGroups, roundParentRemote, sessionKind, shellFront, startAgain, verifyStart } from "./sessionops-core.ts";
+import { QUIT_WAIT_MS, VERIFY_WAIT_MS, checkSession, dialogEntry, dialogText, handCommand, isRunning, lostWaits, makeQuitEntry, olderCode, orderEntries, parseQuitList, pruneQuit, quitOutcome, remoteAddress, remoteTerminalOk, resumeDecision, resumeKeyGroups, roundParentRemote, sessionKind, shellFront, startAgain, verifyStart } from "./sessionops-core.ts";
 import type { DialogEntry, HcGet, Installed, QuitEntry, Reason, ResumeDecision, RoundFacts, SessionKind, StartDecision } from "./sessionops-core.ts";
 import { realDeps } from "./sessionops-cli.ts";
 import type { MachineFacts, RegRow, SessionFacts } from "./sessionops-facts.ts";
@@ -62,6 +62,8 @@ export interface OpsDeps {
   confirm?: (spec: DialogSpec, signal?: AbortSignal) => Promise<boolean>;
   /** `foreman_session.py restart <target>` through sessionRestart. */
   restart: (target: string) => Promise<{ text: string; ok: boolean }>;
+  /** A usable Python exists for the restart command (a round restart needs it); absent counts as yes. */
+  pythonOk?: boolean;
   /** Real-path compare of two folders on this machine. */
   sameDirLocal: (a: string, b: string) => boolean;
   trace?: (rec: Record<string, unknown>) => void;
@@ -199,17 +201,29 @@ async function hcGetOf(d: OpsDeps, address: string): Promise<HcGet | null> {
 }
 /** `sent`: hc said yes. `failed`: hc answered with an error, the key did not go. `unknown`: no clean answer (timeout, spawn error): the key may have gone. */
 type KeyResult = "sent" | "failed" | "unknown";
-async function hcKeyOf(d: OpsDeps, address: string, key: string): Promise<KeyResult> {
-  const r = await d.hc(["keys", address, key], HC_TIMEOUT_MS);
+async function hcKeysOf(d: OpsDeps, address: string, keys: string[]): Promise<KeyResult> {
+  const r = await d.hc(["keys", address, ...keys], HC_TIMEOUT_MS);
   if (!r.error && !r.timedOut && r.code === 0) return "sent";
   return !r.error && !r.timedOut && r.code !== null ? "failed" : "unknown";
 }
 
 // ---- the one check ----------------------------------------------------------------------------------------------------------------------
 
-/** What the dialog showed for a session; a re-check compares against it. */
-interface Snap {
+/**
+ * The one approved target of a session, built when the dialog is shown and never changed after: every check before a key (the exit key, the line clear,
+ * each typed chunk, Enter) reads the terminal and the live facts afresh and compares them with it. Any difference stops that session with no further key.
+ */
+interface Target {
+  machine: string | null;
+  /** The `hc` address (`<machine>/<id>` there) and the bare terminal id of the live file. */
+  address: string;
+  terminal: string;
   sessionId: string;
+  kind: SessionKind;
+  /** The folder the live file shows, and the folder of the registry row (round). */
+  cwd: string;
+  rowCwd: string | null;
+  /** Pi's pid. */
   pid: number;
   intercomId: string | null;
   parentIntercom: string | null;
@@ -217,6 +231,17 @@ interface Snap {
   rowParent: string | null;
   /** The waits a quit loses, as the dialog listed them. */
   lost: string[];
+  /** The terminal's root program pid and the program in front. */
+  rootPid: number;
+  foregroundPid: number;
+  app: string | undefined;
+  /** The machine's settings folder state when the dialog showed. */
+  defaultAgentDir: boolean;
+  agentDir: string | undefined;
+}
+/** The terminal as a start expects it when it types: the shell in front after the quit. */
+interface Front {
+  terminal: string;
   rootPid: number;
   foregroundPid: number;
   app: string | undefined;
@@ -241,7 +266,7 @@ interface Verdict {
   roundTarget?: string;
   address: string | null;
   hc: HcGet | null;
-  snap: Snap | null;
+  target: Target | null;
   /** A session with a parent may act only on the sessions it opened. */
   notOwned: boolean;
 }
@@ -271,28 +296,42 @@ function hcBare(machine: string | null, address: string | null, hc: HcGet | null
   return { ...hc, address: address.slice(machine.length + 1) };
 }
 
-const ownsSession = (d: OpsDeps, rows: RegRow[], machine: string | null, intercomId: string | null | undefined, child: string | undefined | null): boolean =>
-  rows.some((e) => e.parent === d.selfIntercomId && (machine ? e.machine === machine : !e.machine) && !!e.child && (e.child === intercomId || e.child === child));
+/** An open registry row of this caller that names the same child, terminal (bare, or `<machine>/<id>` for a mirrored remote one) and session as the target; a closed or mismatched row never authorizes. */
+const ownsTarget = (d: OpsDeps, rows: RegRow[], machine: string | null, children: (string | undefined | null)[], terminal: string | null | undefined, sessionId: string): boolean =>
+  !!terminal &&
+  rows.some(
+    (e) =>
+      e.status === "open" &&
+      e.parent === d.selfIntercomId &&
+      (machine ? e.machine === machine : !e.machine) &&
+      !!e.child &&
+      children.includes(e.child) &&
+      (e.hc?.address === terminal || (!!machine && e.hc?.address === `${machine}/${terminal}`)) &&
+      (!e.liveJsonSessionId || e.liveJsonSessionId === sessionId),
+  );
 
 /**
  * Every check of Decision 6 and the revision rules, for one session, on the facts given. The dry run and the dialog plan call it with no `prior`;
  * the re-check after the Yes and the last check before the key call it with the snapshot the dialog showed, which adds: ownership and the live
  * identity unchanged, no new wait a quit would lose, and the same foreground program in the terminal.
  */
-function judge(d: OpsDeps, machine: string | null, f: Fresh, prior: Snap | null): Verdict {
+function judge(d: OpsDeps, machine: string | null, f: Fresh, prior: Target | null): Verdict {
   const { facts, sf, localRows } = f;
   const l = sf.live;
   const row = rowOf(facts, l);
   const terminal = typeof l.hcTerminal === "string" ? l.hcTerminal : null;
   const address = terminal ? addressOf(machine, terminal) : null;
   const hc = hcBare(machine, address, f.hc);
-  const notOwned = d.hasParent && !ownsSession(d, localRows, machine, l.intercomId, row?.child);
+  const notOwned = d.hasParent && !ownsTarget(d, localRows, machine, [l.intercomId, row?.child], terminal, l.sessionId);
   let { kind, why } = sessionKind({ live: l, registry: facts.registry, hc, defaultAgentDir: facts.defaultAgentDir });
   const round = roundFactsOf(row);
   let roundTarget: string | undefined;
   if (!machine && l.sessionId === d.selfSessionId) {
     kind = "hand";
     why = "this is your own session (it cannot restart itself)";
+  } else if (typeof l.cwd !== "string" || l.cwd.length === 0) {
+    kind = "hand";
+    why = "its live file names no folder";
   } else if (terminal && !address) {
     kind = "hand";
     why = "the terminal id has the wrong form";
@@ -301,7 +340,10 @@ function judge(d: OpsDeps, machine: string | null, f: Fresh, prior: Snap | null)
       const mine = localRows.find((e) => e.machine === machine && !!e.child && (e.child === l.intercomId || e.child === row?.child));
       if (mine?.label) roundTarget = `${mine.label}@${machine}`;
     } else roundTarget = row?.child;
-    if (roundParentRemote(round?.parent)) {
+    if (d.pythonOk === false) {
+      kind = "hand";
+      why = "no usable Python for the restart command (run /foreman doctor)";
+    } else if (roundParentRemote(round?.parent)) {
       kind = "hand";
       why = "its parent is on another machine (the restart command does not handle that round from here)";
     } else if (!roundTarget) {
@@ -311,17 +353,20 @@ function judge(d: OpsDeps, machine: string | null, f: Fresh, prior: Snap | null)
   }
   const chk = checkSession({ live: l, now: facts.now, pidAlive: (p) => facts.alive.includes(p), kind, hc, testRuns: facts.testRuns, shares: facts.shares, round, ...(sf.hasHistory === undefined ? {} : { hasHistory: sf.hasHistory }) });
   const failures = chk.failures.filter((x) => x.code !== "hand");
-  if (kind === "round" && row?.cwd && !sameDirFor(d, machine)(row.cwd, l.cwd)) failures.push({ code: "round-folder", text: "the folder in the registry differs from the folder the round runs in (the restart would start it elsewhere than the dialog shows)" });
+  if (kind === "round" && row?.cwd && typeof l.cwd === "string" && !sameDirFor(d, machine)(row.cwd, l.cwd)) failures.push({ code: "round-folder", text: "the folder in the registry differs from the folder the round runs in (the restart would start it elsewhere than the dialog shows)" });
   const lost = lostWaits(l.waits);
   const usable = !!hc && typeof hc.pid === "number" && typeof hc.foreground?.pid === "number";
   if (prior) {
     if (prior.sessionId !== l.sessionId || prior.pid !== l.pid || prior.intercomId !== (l.intercomId ?? null) || prior.parentIntercom !== (l.parentIntercom ?? null) || prior.rowChild !== (row?.child ?? null) || prior.rowParent !== (row?.parent ?? null)) failures.push({ code: "owner-changed", text: "it changed since the dialog (another process, another parent or another registry entry)" });
     if (lost.some((w) => !prior.lost.includes(w))) failures.push({ code: "wait-new", text: "a new wait appeared since the dialog (a quit would lose it)" });
     if (usable && (hc!.foreground!.pid !== prior.foregroundPid || hc!.pid !== prior.rootPid || hc!.status?.app !== prior.app)) failures.push({ code: "foreground-moved", text: "the program in front in the terminal changed since the dialog" });
+    if (prior.address !== address || prior.terminal !== terminal) failures.push({ code: "terminal-changed", text: "its terminal changed since the dialog" });
+    if (typeof l.cwd !== "string" || !sameDirFor(d, machine)(l.cwd, prior.cwd) || (row?.cwd ?? null) !== prior.rowCwd) failures.push({ code: "folder-changed", text: "its folder (live file or registry) changed since the dialog" });
+    if (facts.defaultAgentDir !== prior.defaultAgentDir || facts.agentDir !== prior.agentDir) failures.push({ code: "agent-dir", text: "its settings folder changed since the dialog" });
   }
   if (notOwned) failures.push({ code: "not-owned", text: "this session did not open it" });
-  const snap: Snap | null = usable ? { sessionId: l.sessionId, pid: l.pid, intercomId: l.intercomId ?? null, parentIntercom: l.parentIntercom ?? null, rowChild: row?.child ?? null, rowParent: row?.parent ?? null, lost, rootPid: hc!.pid!, foregroundPid: hc!.foreground!.pid!, app: hc!.status?.app } : null;
-  return { kind, handWhy: why, failures, notes: chk.notes, row, round, ...(roundTarget ? { roundTarget } : {}), address, hc, snap, notOwned };
+  const target: Target | null = usable && address && terminal && typeof l.cwd === "string" ? { machine, address, terminal, sessionId: l.sessionId, kind, cwd: l.cwd, rowCwd: row?.cwd ?? null, pid: l.pid, intercomId: l.intercomId ?? null, parentIntercom: l.parentIntercom ?? null, rowChild: row?.child ?? null, rowParent: row?.parent ?? null, lost, rootPid: hc!.pid!, foregroundPid: hc!.foreground!.pid!, app: hc!.status?.app, defaultAgentDir: facts.defaultAgentDir, agentDir: facts.agentDir } : null;
+  return { kind, handWhy: why, failures, notes: chk.notes, row, round, ...(roundTarget ? { roundTarget } : {}), address, hc, target, notOwned };
 }
 
 // ---- candidates -------------------------------------------------------------------------------------------------------------------------
@@ -340,11 +385,11 @@ interface Plan {
 }
 
 /** The line to run by hand; the settings folder of a session with a custom one is named. */
-function handLineOf(facts: MachineFacts, machine: string | null, agentDir: string, l: SessionFacts["live"], kind: SessionKind, row: RegRow | null): string {
+function handLineOf(facts: MachineFacts, machine: string | null, agentDir: string, l: SessionFacts["live"], kind: SessionKind, row: RegRow | null, alreadyQuit = false): string {
   const custom = !facts.defaultAgentDir;
   const dir = machine ? facts.agentDir : agentDir;
   const roundish = kind === "round" || (!!(row?.label ?? l.label) && !!l.parentIntercom);
-  return handCommand({ kind: roundish ? "round" : "shell", sessionId: l.sessionId, label: row?.label ?? l.label ?? null, child: row?.child ?? l.intercomId ?? null, machine, cwd: l.cwd, ...(custom && dir ? { agentFlag: agentDirFlag(dir, machine ? "/" : undefined) as string } : {}) });
+  return handCommand({ kind: roundish ? "round" : "shell", sessionId: l.sessionId, label: row?.label ?? l.label ?? null, child: row?.child ?? l.intercomId ?? null, machine, cwd: l.cwd, ...(alreadyQuit ? { alreadyQuit } : {}), ...(custom && dir ? { agentFlag: agentDirFlag(dir, machine ? "/" : undefined) as string } : {}) });
 }
 const handOf = (d: OpsDeps, c: Cand): string => handLineOf(c.facts, c.machine, d.agentDir, c.sf.live, c.v.kind, c.v.row);
 
@@ -465,26 +510,51 @@ function entryHand(d: OpsDeps, e: QuitEntry, facts: MachineFacts | null = null):
   return !known && line.includes(`pi --session ${e.sessionId}`) ? `${line} ${SETTINGS_UNKNOWN}` : line;
 }
 
-/** What a resume does with one quit-list entry, on fresh facts; `prior` (the registry row the dialog showed) turns it into the re-check after the Yes. */
-type RVerdict = { kind: "start"; dec: Extract<StartDecision, { action: "keys" | "restart" }>; address: string; hc: HcGet | null; oldPid: number; platform: string; rowChild: string | null; rowParent: string | null; facts: MachineFacts } | { kind: "drop"; reason: Reason } | { kind: "hand"; reason: Reason; facts?: MachineFacts } | { kind: "skip"; reasons: Reason[] };
+/** What the dialog of a resume showed for one entry: a re-check after the Yes compares against it, like `Target` does for a restart. */
+interface ResumeTarget {
+  rowChild: string | null;
+  rowParent: string | null;
+  rowCwd: string | null;
+  /** The shell in front of the terminal (null: a round, which types nothing). */
+  front: Front | null;
+  defaultAgentDir: boolean;
+  agentDir: string | undefined;
+}
 
-async function resumeVerdict(d: OpsDeps, e: QuitEntry, localRows: RegRow[], prior: { rowChild: string | null; rowParent: string | null } | null, signal?: AbortSignal): Promise<RVerdict> {
+/** What a resume does with one quit-list entry, on fresh facts; `prior` (the target the dialog showed) turns it into the re-check after the Yes. */
+type RVerdict = { kind: "start"; dec: Extract<StartDecision, { action: "keys" | "restart" }>; address: string; oldPid: number; piPid: number | null; platform: string; target: ResumeTarget; facts: MachineFacts } | { kind: "drop"; reason: Reason } | { kind: "hand"; reason: Reason; facts?: MachineFacts } | { kind: "skip"; reasons: Reason[] };
+
+const frontOf = (h: HcGet | null, terminal: string): Front | null => (h && h.address === terminal && typeof h.pid === "number" && typeof h.foreground?.pid === "number" ? { terminal, rootPid: h.pid, foregroundPid: h.foreground.pid, app: h.status?.app } : null);
+
+async function resumeVerdict(d: OpsDeps, e: QuitEntry, localRows: RegRow[], prior: ResumeTarget | null, signal?: AbortSignal): Promise<RVerdict> {
   if (e.machine && !d.machines.includes(e.machine)) return { kind: "skip", reasons: [{ code: "machine", text: `${e.machine} is not in sessions.machines any more` }] };
-  if (d.hasParent && !(!!e.child && localRows.some((r) => r.parent === d.selfIntercomId && (e.machine ? r.machine === e.machine : !r.machine) && r.child === e.child))) return { kind: "skip", reasons: [{ code: "not-owned", text: "this session did not open it" }] };
+  if (d.hasParent && !ownsTarget(d, localRows, e.machine, [e.child], e.terminal, e.sessionId)) return { kind: "skip", reasons: [{ code: "not-owned", text: "this session did not open it" }] };
   const address = addressOf(e.machine, e.terminal);
   if (!address) return { kind: "hand", reason: { code: "terminal-id", text: "the terminal id has the wrong form" } };
   const fr = await d.facts(e.machine, signal);
   if (!fr.ok) return { kind: "skip", reasons: [{ code: "facts", text: fr.why }] };
   const sf = fr.facts.sessions.find((s) => s.live.sessionId === e.sessionId);
-  const hc = await hcGetOf(d, address);
+  // an answer for another terminal address is no answer for this one
+  const raw = hcBare(e.machine, address, await hcGetOf(d, address));
+  const hc = raw && raw.address === e.terminal ? raw : null;
   const row = fr.facts.registry.find((r) => r.backend === "hc" && !!r.child && (r.child === e.child || r.liveJsonSessionId === e.sessionId)) ?? null;
   const round = roundFactsOf(row);
-  if (prior && (prior.rowChild !== (row?.child ?? null) || prior.rowParent !== (row?.parent ?? null))) return { kind: "skip", reasons: [{ code: "owner-changed", text: "its registry entry changed since the dialog" }] };
   if (e.kind === "round" && row?.cwd && !sameDirFor(d, e.machine)(row.cwd, e.cwd)) return { kind: "skip", reasons: [{ code: "round-folder", text: "the folder in the registry differs from the folder in the quit list" }] };
   const dec: ResumeDecision = resumeDecision({ entry: e, live: sf?.live ?? null, now: fr.facts.now, pidAlive: (p) => fr.facts.alive.includes(p), hc, round, sameDir: sameDirFor(d, e.machine), platform: e.machine ? fr.facts.platform : d.platform });
   if (dec.action === "drop") return { kind: "drop", reason: dec.reason };
   if (dec.action === "hand") return { kind: "hand", reason: dec.reason, facts: fr.facts };
-  return { kind: "start", dec, address, hc, oldPid: sf?.live.pid ?? e.rootPid, platform: e.machine ? fr.facts.platform : d.platform, rowChild: row?.child ?? null, rowParent: row?.parent ?? null, facts: fr.facts };
+  if (!fr.facts.defaultAgentDir) return { kind: "hand", reason: { code: "agent-dir", text: "that machine uses a custom settings folder now, which the typed command would not name" }, facts: fr.facts };
+  if (dec.action === "restart" && d.pythonOk === false) return { kind: "hand", reason: { code: "no-python", text: "no usable Python for the restart command (run /foreman doctor)" }, facts: fr.facts };
+  const front = dec.action === "keys" ? frontOf(hc, e.terminal) : null;
+  if (dec.action === "keys" && !front) return { kind: "hand", reason: { code: "hc-field", text: "the terminal cannot be read" }, facts: fr.facts };
+  const target: ResumeTarget = { rowChild: row?.child ?? null, rowParent: row?.parent ?? null, rowCwd: row?.cwd ?? null, front, defaultAgentDir: fr.facts.defaultAgentDir, agentDir: fr.facts.agentDir };
+  if (prior) {
+    if (prior.rowChild !== target.rowChild || prior.rowParent !== target.rowParent) return { kind: "skip", reasons: [{ code: "owner-changed", text: "its registry entry changed since the dialog" }] };
+    if (prior.rowCwd !== target.rowCwd) return { kind: "skip", reasons: [{ code: "folder-changed", text: "its registry folder changed since the dialog" }] };
+    if (prior.defaultAgentDir !== target.defaultAgentDir || prior.agentDir !== target.agentDir) return { kind: "skip", reasons: [{ code: "agent-dir", text: "its settings folder changed since the dialog" }] };
+    if (prior.front?.rootPid !== front?.rootPid || prior.front?.foregroundPid !== front?.foregroundPid || prior.front?.app !== front?.app || prior.front?.terminal !== front?.terminal) return { kind: "skip", reasons: [{ code: "foreground-moved", text: "the terminal changed since the dialog" }] };
+  }
+  return { kind: "start", dec, address, oldPid: sf?.live.pid ?? e.rootPid, piPid: sf?.live.pid ?? null, platform: e.machine ? fr.facts.platform : d.platform, target, facts: fr.facts };
 }
 
 // ---- execution --------------------------------------------------------------------------------------------------------------------------
@@ -506,17 +576,22 @@ function emit(d: OpsDeps, mode: Mode, kind: SessionKind, outcome: string, reason
   }
 }
 
-/** Types the groups of keys; before each group the terminal is read and must still show the same program in front, and a cancelled call stops before the next key. */
-async function typeGroups(d: OpsDeps, address: string, groups: string[][], same: (h: HcGet | null) => boolean, signal: AbortSignal | undefined, honorAbort: boolean): Promise<"done" | "moved" | "failed" | "aborted"> {
-  for (const g of groups) {
-    const h = await hcGetOf(d, address);
-    if (!same(h)) return "moved";
-    for (const k of g) {
-      if (honorAbort && signal?.aborted) return "aborted";
-      if ((await hcKeyOf(d, address, k)) !== "sent") return "failed";
-    }
-  }
-  return "done";
+/**
+ * The check before each typed chunk of a start: a fresh `hc get` shows the same terminal, root and foreground program and folder the approved target
+ * expected, and a fresh read of the machine's live files shows the same settings folder state, no Pi process of the old session and no new run of the
+ * session. Null: nothing changed; else the reason, and the caller types nothing more.
+ */
+async function typingStill(d: OpsDeps, a: { machine: string | null; address: string; cwd: string; sessionId: string; piPid: number | null; defaultAgentDir: boolean; agentDir: string | undefined }, front: Front): Promise<string | null> {
+  const h = hcBare(a.machine, a.address, await hcGetOf(d, a.address));
+  if (!shellFront(h, { pid: front.rootPid, foregroundPid: front.foregroundPid, app: front.app, address: front.terminal }, a.cwd, sameDirFor(d, a.machine))) return "the terminal changed";
+  const fr = await d.facts(a.machine);
+  if (!fr.ok) return "its machine's state cannot be read";
+  const f = fr.facts;
+  if (f.defaultAgentDir !== a.defaultAgentDir || f.agentDir !== a.agentDir) return "its settings folder changed";
+  if (a.piPid !== null && f.alive.includes(a.piPid)) return "its old Pi process still lives";
+  const sf = f.sessions.find((s) => s.live.sessionId === a.sessionId);
+  if (sf && isRunning(sf.live, f.now, (p) => f.alive.includes(p))) return "the session runs again";
+  return null;
 }
 
 async function verify(d: OpsDeps, machine: string | null, sessionId: string, oldPid: number): Promise<{ ok: boolean; why: string }> {
@@ -549,11 +624,15 @@ interface StartArgs {
   sessionId: string;
   cwd: string;
   oldPid: number;
+  /** The old Pi process: it must be gone when the resume line is typed. Null when no live file names it. */
+  piPid: number | null;
   hand: string;
   decision: StartDecision;
   platform: string;
-  /** The terminal as the start decision read it. */
-  hc: HcGet | null;
+  /** The shell in front of the terminal as the approved target expects it; null: the terminal could not be read. */
+  front: Front | null;
+  defaultAgentDir: boolean;
+  agentDir: string | undefined;
   signal: AbortSignal | undefined;
   /** A cancel stops the typing (a resume call has quit nothing yet); false after the exit key, so a started restart is finished. */
   honorAbort: boolean;
@@ -567,12 +646,15 @@ async function start(d: OpsDeps, a: StartArgs): Promise<Line> {
   if (a.decision.action === "keys") {
     const groups = resumeKeyGroups(a.sessionId, a.platform);
     if (!groups || groups.flat().join(" ") !== a.decision.keys.join(" ")) return line("quit-hand", `quit, not started again (the resume keys do not match the fixed template); ${a.hand}`, "keys-template");
-    const h = a.hc;
-    const base = { pid: h?.pid ?? -1, foregroundPid: h?.foreground?.pid ?? -1, app: h?.status?.app };
-    const typed = await typeGroups(d, a.address, groups, (g) => shellFront(g, base, a.cwd, sameDirFor(d, a.machine)), a.signal, a.honorAbort);
-    if (typed === "moved") return line("quit-hand", `quit, but the terminal changed before the resume line was complete, so nothing more was typed; ${a.hand}`, "foreground-moved");
-    if (typed === "aborted") return line("quit-hand", `quit; the call was cancelled before the resume line was typed; ${a.hand}`, "cancelled");
-    if (typed === "failed") return line("quit-hand", `quit, but typing the resume command failed; ${a.hand}`, "keys-failed");
+    if (!a.front) return line("quit-hand", `quit, not started again (the terminal cannot be read); ${a.hand}`, "hc-field");
+    // three chunks (the line clear, the command words with the id, Enter), each one `hc keys` call after a fresh check against the approved target
+    const [clear, words, id, enter] = groups as [string[], string[], string[], string[]];
+    for (const chunk of [clear, [...words, ...id], enter]) {
+      if (a.honorAbort && a.signal?.aborted) return line("quit-hand", `quit; the call was cancelled before the resume line was typed; ${a.hand}`, "cancelled");
+      const why = await typingStill(d, a, a.front);
+      if (why) return line("quit-hand", `quit, but ${why} before the resume line was complete, so nothing more was typed; ${a.hand}`, "foreground-moved");
+      if ((await hcKeysOf(d, a.address, chunk)) !== "sent") return line("quit-hand", `quit, but typing the resume command failed; ${a.hand}`, "keys-failed");
+    }
   } else {
     const r = await d.restart(a.decision.target);
     restartText = r.text.split("\n")[0]?.slice(0, 200) ?? "";
@@ -587,71 +669,90 @@ async function start(d: OpsDeps, a: StartArgs): Promise<Line> {
 async function quitOne(d: OpsDeps, mode: Mode, c: Cand, signal: AbortSignal | undefined): Promise<Line> {
   const tag = `${c.name}${machineTag(c.machine)}`;
   const l = c.sf.live;
+  const t = c.v.target;
   const skip = (reasons: Reason[]): Line => ({ name: tag, kind: c.v.kind, outcome: "skipped", text: `skipped: ${reasons.map((r) => r.text).join("; ")}`, reason: reasons[0]?.code });
-  const address = c.v.address;
-  if (!address || !c.v.snap) return skip([{ code: "terminal", text: "no usable terminal id" }]);
-  // the check once more, on fresh facts and a fresh hc get, against what the dialog showed
-  const fr = await d.facts(c.machine, signal);
-  if (!fr.ok) return skip([{ code: "facts", text: fr.why }]);
-  const sf = fr.facts.sessions.find((s) => s.live.sessionId === l.sessionId);
-  if (!sf) return skip([{ code: "gone", text: "its live file is gone" }]);
-  let localRows = fr.facts.registry;
-  if (c.machine) {
-    const lf = await d.facts(null, signal);
-    localRows = lf.ok ? lf.facts.registry : [];
-  }
-  const recheck = async (): Promise<Verdict> => judge(d, c.machine, { facts: fr.facts, sf, hc: await hcGetOf(d, address), localRows }, c.v.snap);
-  const v1 = await recheck();
-  if (v1.kind !== c.v.kind) return skip([{ code: "kind-changed", text: `it is not a ${c.v.kind} session any more (${v1.handWhy})` }]);
-  if (v1.failures.length > 0) return skip(v1.failures);
-  const rootPid = v1.hc!.pid!;
-  const entry = makeQuitEntry({ machine: c.machine, terminal: l.hcTerminal as string, sessionId: l.sessionId, label: c.v.row?.label ?? l.label ?? null, child: c.v.row?.child ?? l.intercomId ?? null, kind: c.v.kind, cwd: l.cwd, rootPid, quitAt: d.now() });
+  if (!t) return skip([{ code: "terminal", text: "no usable terminal id" }]);
+  const address = t.address;
+  // The check against the approved target, on a fresh read of the live files and a fresh `hc get` (each call reads both again, none reuses an earlier read).
+  const recheck = async (): Promise<{ v: Verdict; facts: MachineFacts } | { line: Line }> => {
+    const fr = await d.facts(c.machine, signal);
+    if (!fr.ok) return { line: skip([{ code: "facts", text: fr.why }]) };
+    const sf = fr.facts.sessions.find((s) => s.live.sessionId === l.sessionId);
+    if (!sf) return { line: skip([{ code: "gone", text: "its live file is gone" }]) };
+    let localRows = fr.facts.registry;
+    if (c.machine) {
+      const lf = await d.facts(null, signal);
+      localRows = lf.ok ? lf.facts.registry : [];
+    }
+    const v = judge(d, c.machine, { facts: fr.facts, sf, hc: await hcGetOf(d, address), localRows }, t);
+    if (v.kind !== t.kind) return { line: skip([{ code: "kind-changed", text: `it is not a ${t.kind} session any more (${v.handWhy})` }]) };
+    if (v.failures.length > 0) return { line: skip(v.failures) };
+    return { v, facts: fr.facts };
+  };
+  const first = await recheck();
+  if ("line" in first) return first.line;
+  const entry = makeQuitEntry({ machine: c.machine, terminal: t.terminal, sessionId: t.sessionId, label: c.v.row?.label ?? l.label ?? null, child: c.v.row?.child ?? l.intercomId ?? null, kind: t.kind, cwd: t.cwd, rootPid: t.rootPid, quitAt: d.now() });
+  if (parseQuitList([entry]).length !== 1) return skip([{ code: "quit-entry", text: "the quit list could not record it, so a later resume could not find it" }]);
   addQuit(d, entry); // before the key: a call that dies between quit and start leaves the entry for a later resume
   // the last check before the key: the same rules on a fresh read, then the cancel check, then the key at once
-  const v2 = await recheck();
-  if (v2.kind !== c.v.kind || v2.failures.length > 0) {
+  const last = await recheck();
+  if ("line" in last) {
     removeQuit(d, entry);
-    return skip(v2.failures.length > 0 ? v2.failures : [{ code: "kind-changed", text: "it is not the same kind of session any more" }]);
+    return last.line;
   }
   if (signal?.aborted) {
     removeQuit(d, entry);
     return skip([{ code: "cancelled", text: "the call was cancelled before the exit key" }]);
   }
-  const sent = await hcKeyOf(d, address, "ctrl+d");
+  const sent = await hcKeysOf(d, address, ["ctrl+d"]);
   if (sent === "failed") {
     removeQuit(d, entry);
-    return { name: tag, kind: c.v.kind, outcome: "did-not-quit", text: "the key did not reach the terminal; nothing quit", reason: "key-failed" };
+    return { name: tag, kind: t.kind, outcome: "did-not-quit", text: "the key did not reach the terminal; nothing quit", reason: "key-failed" };
   }
   // from here on Pi may have exited: the entry stays until a start is verified
   const polls = Math.ceil(QUIT_WAIT_MS / POLL_QUIT_MS);
+  const t0 = d.now();
   let q: ReturnType<typeof quitOutcome> = { outcome: "pending" };
   for (let i = 0; i < polls; i++) {
     await d.sleep(POLL_QUIT_MS);
     refreshLock(d);
     const h = hcBare(c.machine, address, await hcGetOf(d, address));
-    // Pi's state is known from the process list on this machine, else from the terminal; a shell terminal that cannot be read leaves a dead pid unproven
-    const pidLives = d.pidAlive(l.pid);
-    const piAlive: boolean | null = c.machine ? (h ? h.state !== "finished" && h.foreground?.pid === l.pid : null) : pidLives || h || c.v.kind === "round" ? pidLives : null;
-    q = quitOutcome({ kind: c.v.kind, rootPid, piPid: l.pid, hc: h, piAlive, final: i === polls - 1 });
-    if (q.outcome !== "pending") break;
+    // Pi's state: on this machine from the process list; on another machine from the terminal while Pi is plainly in front, else from a fresh read of that machine's live files
+    // (a shell back in front does not prove Pi is gone); a shell terminal that cannot be read here leaves a dead pid unproven
+    let piAlive: boolean | null;
+    if (c.machine) {
+      if (!h) piAlive = null;
+      else if (h.state !== "finished" && h.foreground?.pid === l.pid) piAlive = true;
+      else {
+        const rf = await d.facts(c.machine, signal);
+        piAlive = rf.ok ? rf.facts.alive.includes(l.pid) : null;
+      }
+    } else {
+      const pidLives = d.pidAlive(l.pid);
+      piAlive = pidLives || h || t.kind === "round" ? pidLives : null;
+    }
+    const final = i === polls - 1 || d.now() - t0 >= QUIT_WAIT_MS;
+    q = quitOutcome({ kind: t.kind, rootPid: t.rootPid, piPid: l.pid, hc: h, piAlive, final });
+    if (q.outcome !== "pending" || final) break;
   }
   const hand = handOf(d, c);
-  const out = (outcome: Outcome, text: string, reason: string): Line => ({ name: tag, kind: c.v.kind, outcome, text, reason });
+  const handQuit = handLineOf(c.facts, c.machine, d.agentDir, l, t.kind, c.v.row, true); // after a verified exit the line is only the start command
+  const out = (outcome: Outcome, text: string, reason: string): Line => ({ name: tag, kind: t.kind, outcome, text, reason });
   if (q.outcome === "did-not-quit") {
     removeQuit(d, entry);
     return out("did-not-quit", `did not quit; ${q.hint ?? "press Esc in that terminal"}`, "did-not-quit");
   }
   if (q.outcome === "not-verified") return out("quit-unverified", `quit not verified (the terminal could not be read, Pi may have exited); the quit list keeps it; ${hand}`, "quit-not-verified");
-  if (q.outcome === "terminal-closed") return out("quit-hand", `quit, and its terminal closed; ${hand}`, "terminal-closed");
-  if (q.outcome === "shell-not-in-front") return out("quit-hand", `quit, shell not in front; ${hand}`, "shell-not-in-front");
+  if (q.outcome === "terminal-closed") return out("quit-hand", `quit, and its terminal closed; ${handQuit}`, "terminal-closed");
+  if (q.outcome === "shell-not-in-front") return out("quit-hand", `quit, shell not in front; ${handQuit}`, "shell-not-in-front");
   if (mode === "quit") return out("quit", "quit; start it again with mode resume", "quit");
   const h3 = hcBare(c.machine, address, await hcGetOf(d, address));
-  const platform = c.machine ? fr.facts.platform : d.platform;
-  const decision = startAgain({ kind: c.v.kind, sessionId: l.sessionId, cwd: l.cwd, ...(c.v.roundTarget ? { roundTarget: c.v.roundTarget } : {}), hc: h3, sameDir: sameDirFor(d, c.machine), platform, expectRootPid: rootPid });
-  return start(d, { mode, name: c.name, kind: c.v.kind, machine: c.machine, address, entry, sessionId: l.sessionId, cwd: l.cwd, oldPid: l.pid, hand, decision, platform, hc: h3, signal, honorAbort: false });
+  const platform = c.machine ? last.facts.platform : d.platform;
+  const decision = startAgain({ kind: t.kind, sessionId: t.sessionId, cwd: t.cwd, ...(c.v.roundTarget ? { roundTarget: c.v.roundTarget } : {}), hc: h3, sameDir: sameDirFor(d, c.machine), platform, expectRootPid: t.rootPid });
+  return start(d, { mode, name: c.name, kind: t.kind, machine: c.machine, address, entry, sessionId: t.sessionId, cwd: t.cwd, oldPid: l.pid, piPid: l.pid, hand: handQuit, decision, platform, front: frontOf(h3, t.terminal), defaultAgentDir: t.defaultAgentDir, agentDir: t.agentDir, signal, honorAbort: false });
 }
 
-async function resumeOne(d: OpsDeps, e: QuitEntry, prior: { rowChild: string | null; rowParent: string | null }, signal: AbortSignal | undefined): Promise<Line> {
+async function resumeOne(d: OpsDeps, e: QuitEntry, prior: ResumeTarget, signal: AbortSignal | undefined): Promise<Line> {
   const tag = entryName(e);
   const line = (outcome: Outcome, text: string, reason?: string): Line => ({ name: tag, kind: e.kind, outcome, text, ...(reason ? { reason } : {}) });
   let localRows: RegRow[] = [];
@@ -667,7 +768,7 @@ async function resumeOne(d: OpsDeps, e: QuitEntry, prior: { rowChild: string | n
   }
   if (v.kind === "hand") return line("quit-hand", `not started (${v.reason.text}); ${entryHand(d, e, v.facts)}`, v.reason.code);
   if (signal?.aborted) return line("skipped", "skipped: the call was cancelled before the first key", "cancelled");
-  return start(d, { mode: "resume", name: e.label ?? e.sessionId.slice(0, 8), kind: e.kind, machine: e.machine, address: v.address, entry: e, sessionId: e.sessionId, cwd: e.cwd, oldPid: v.oldPid, hand: entryHand(d, e, v.facts), decision: v.dec, platform: v.platform, hc: v.hc, signal, honorAbort: true });
+  return start(d, { mode: "resume", name: e.label ?? e.sessionId.slice(0, 8), kind: e.kind, machine: e.machine, address: v.address, entry: e, sessionId: e.sessionId, cwd: e.cwd, oldPid: v.oldPid, piPid: v.piPid, hand: entryHand(d, e, v.facts), decision: v.dec, platform: v.platform, front: v.target.front, defaultAgentDir: v.target.defaultAgentDir, agentDir: v.target.agentDir, signal, honorAbort: true });
 }
 
 // ---- the call ---------------------------------------------------------------------------------------------------------------------------
@@ -769,7 +870,7 @@ export async function runSessionRestart(d: OpsDeps, raw: Record<string, unknown>
       for (const { e, v } of rp.act) {
         if (signal?.aborted) break;
         refreshLock(d);
-        const l = await resumeOne(d, e, { rowChild: v.rowChild, rowParent: v.rowParent }, signal);
+        const l = await resumeOne(d, e, v.target, signal);
         emit(d, "resume", l.kind, l.outcome, l.reason);
         lines.push(l);
       }
@@ -785,7 +886,7 @@ export async function runSessionRestart(d: OpsDeps, raw: Record<string, unknown>
   }
   const ordered = orderEntries(pl.act.map((c) => ({ c, kind: c.v.kind, id: c.sf.live.intercomId ?? null, parent: c.sf.live.parentIntercom ?? null }))).map((x) => x.c);
   pl.act = ordered;
-  const dialogEntries: DialogEntry[] = ordered.map((c) => ({ name: c.name, machine: c.machine, cwd: c.sf.live.cwd, kind: c.v.kind, losses: c.v.snap?.lost ?? lostWaits(c.sf.live.waits), notes: c.v.notes }));
+  const dialogEntries: DialogEntry[] = ordered.map((c) => ({ name: c.name, machine: c.machine, cwd: c.sf.live.cwd, kind: c.v.kind, losses: c.v.target?.lost ?? lostWaits(c.sf.live.waits), notes: c.v.notes }));
   const warn = p.mode !== "quit" && ordered.some((c) => c.v.kind === "shell") ? [SHELL_CLEAR_WARNING] : [];
   if (p.dryRun) {
     const steps = ordered.flatMap((c, n) => [
@@ -942,6 +1043,7 @@ export function registerSessionRestartTool(pi: ExtensionAPI, deps: { session: (c
         machines,
         confirm: ownerConfirmShaped(ctx, pi.events as never),
         restart: (target) => sessionRestart({ runRemote: remoteRunner({ python: s.python, spawner: deps.spawner, pkgRoot: deps.pkgRoot, agentDir: s.agentDir }) } as unknown as SessionDeps, target),
+        pythonOk: !!s.python,
         sameDirLocal: (a, b) => {
           try {
             return fs.realpathSync.native(a) === fs.realpathSync.native(b);
