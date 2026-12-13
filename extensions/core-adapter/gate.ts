@@ -545,7 +545,7 @@ function gateRun(toolName: string, input: unknown, cwd: string, deps: GateDeps):
       // the words of a powershell line are write targets for the self-modification rules and the protected folders (`.git`); no word earns an allow
       const sm = selfmodResult(shellSelfmod(psSeg ? [psSeg] : fsegs, cwd, roots, platform), roots.child);
       if (sm) return decided(sm);
-      const dctx = { roots, facts, platform, cwd, floor: env };
+      const dctx = { roots, facts, platform, cwd, floor: env, lineSegments: segs.length };
       if (roots.child) {
         // a powershell child: only its words inside a `.git` get the child deny set (what a bash write there gets: child-write-outside); the other words stay free
         const gitWords = psSeg ? psSeg.redirects.filter((r) => r.target.split(/[\\/]+/).some((s) => segmentAlias(platform, ".git", s))) : [];

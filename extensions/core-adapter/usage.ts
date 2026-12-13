@@ -67,7 +67,7 @@ export interface LaunchBinding {
   highStakes?: true;
   /** Builder and reviewer: seconds a child tool call may take (launchmodel.ts childCallLimitSeconds); the child exports it as FOREMAN_CALL_LIMIT_SECONDS. */
   callLimitSeconds?: number;
-  /** Single builder/reviewer launch: seconds of active time (run time minus test-queue wait) the child may use; the child's tool calls are refused past it (activelimit.ts). */
+  /** Single builder/reviewer launch: seconds of active time (run time minus test-queue wait and test runs) the child may use; the child's tool calls are refused past it (activelimit.ts). */
   activeLimitSeconds?: number;
   /** The parent-owned ask dir (childask.ts) where the child's gate writes `ask.md` for a policy ask; absent = the child cannot ask. */
   askDir?: string;

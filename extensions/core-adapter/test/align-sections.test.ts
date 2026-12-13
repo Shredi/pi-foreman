@@ -72,6 +72,27 @@ test("keepSection re-put plus alignSections: a compacted head gets the sections 
   assert.equal(replay(out), want);
 });
 
+// Pi 1.9.1+ puts a `model` section after the skills and before cwd and the extension sections ("You are powered by the model ...").
+test("alignSections: a model section that first appears mid-session is put after the skills and before cwd", () => {
+  const model = "You are powered by the model m1 (id-1, prov).";
+  const want = canonicalOf({ "pi-foreman-skills": "skills hint", model, cwd: "cwd: /x", "pi-foreman": "foreman block" });
+  const messages: Msg[] = [head({ cwd: "cwd: /x", "pi-foreman": "foreman block" }), user, patch({ "pi-foreman-skills": "skills hint", model })];
+  assert.notEqual(replay(messages), want);
+  const out = alignSections(messages, want);
+  assert.ok(out);
+  assert.equal(replay(out), want);
+  assert.equal(out.length, messages.length);
+});
+
+test("alignSections: a model switch patches the model section in place and needs no alignment", () => {
+  const before = "You are powered by the model m1 (id-1, prov).";
+  const after = "You are powered by the model m2 (id-2, prov).";
+  const messages: Msg[] = [head({ "pi-foreman-skills": "skills hint", model: before, cwd: "cwd: /x", "pi-foreman": "foreman block" }), user, patch({ model: after })];
+  const want = canonicalOf({ "pi-foreman-skills": "skills hint", model: after, cwd: "cwd: /x", "pi-foreman": "foreman block" });
+  assert.equal(replay(messages), want);
+  assert.equal(alignSections(messages, want), null);
+});
+
 type Out = { messages: Msg[] } | undefined;
 async function rig(t: Parameters<typeof r11Rig>[0], hidden: string[]) {
   const prompt = { text: "" };

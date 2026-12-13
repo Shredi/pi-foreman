@@ -53,7 +53,7 @@
  },
  "reviewer": {
   "r-c2": [{"tools": [{"name": "review_verdict", "arguments": {"verdict": "fail", "items": [{"id": 1, "result": "fail"}], "findings": [{"kind": "defect", "text": "add returns a - b", "file": "calc.py", "line": 2, "class": "off-by-one"}]}}]}, {"text": "[[replay:c2]] reviewed"}],
-  "r-c3": [{"tools": [{"name": "review_verdict", "arguments": {"verdict": "fail", "items": [{"id": 1, "result": "fail"}], "findings": [{"kind": "defect", "text": "add still returns a - b", "file": "calc.py", "line": 7, "class": "off-by-one"}]}}]}, {"text": "[[replay:c3]] reviewed"}],
+  "r-c3": [{"tools": [{"name": "review_verdict", "arguments": {"verdict": "fail", "items": [{"id": 1, "result": "fail"}], "findings": [{"kind": "defect", "text": "add still returns a - b", "file": "calc.py", "line": 7, "class": "other"}]}}]}, {"text": "[[replay:c3]] reviewed"}],
   "r-p2": [{"tools": [{"name": "review_verdict", "arguments": {"verdict": "pass", "items": [{"id": 1, "result": "pass"}]}}]}, {"text": "[[replay:p2]] reviewed"}],
   "r-q2": [{"tools": [{"name": "review_verdict", "arguments": {"verdict": "pass"}}]}, {"text": "[[replay:q2]] reviewed"}]
  },

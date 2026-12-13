@@ -89,6 +89,17 @@ export function configValue(file: string, section: string, key: string): string 
   return found;
 }
 
+/** True when the config file `file` cannot be trusted to be read as a whole: it exists but cannot be read, or it has an `[include]` or `[includeIf ...]` section (configValue ignores includes). A missing file is false. */
+export function configUnreadOrIncluding(file: string): boolean {
+  let text: string;
+  try {
+    text = fs.readFileSync(file, "utf8");
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code !== "ENOENT";
+  }
+  return text.split(/\r?\n/).some((l) => /^\s*\[\s*include(if)?(\s|\]|")/i.test(l));
+}
+
 function realOrNull(p: string): string | null {
   try {
     return fs.realpathSync(p);

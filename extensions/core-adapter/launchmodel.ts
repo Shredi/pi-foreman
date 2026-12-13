@@ -204,7 +204,7 @@ export function roleTimeoutMs(configRoles: unknown, role: string): number | unde
 /**
  * Write the run-time limit into a `subagent` launch in place (D7): top-level `timeoutMs` = the
  * role's `timeoutMinutes` when the launch sets none; a foreman `timeoutMs` (or its alias `maxRuntimeMs`, which is dropped)
- * wins in either direction. Every written value is capped at `ceremony.launchTimeoutCapMinutes`. pi-subagents 0.75.0 honours the top-level value as the run
+ * wins in either direction. Every written value is capped at `ceremony.launchTimeoutCapMinutes`. pi-subagents (0.90.0 bundled) honours the top-level value as the run
  * deadline of a detached single launch, and for tasks/chain as the parent deadline of the whole
  * run; it reads no per-entry `timeoutMs`, so none is written. A composite therefore gets the
  * deadline its slowest allowed run needs: `tasks` = the highest entry limit, `chain` = the sum
@@ -224,14 +224,49 @@ const activeLimits = new WeakMap<object, number>();
 
 /**
  * A single builder/reviewer launch: its run limit (the `timeoutMs` written by applyLaunchTimeouts) counts active time only, checked
- * inside the child (activelimit.ts) without the test-queue wait, so the written pi-subagents deadline is the limit plus the cap
- * (room for queue wait, at most twice the cap) as the hard safety net. Records the limit for `activeLimitOf`; tasks/chain launches and other roles stay as they are.
+ * inside the child (activelimit.ts) without the test-queue wait and the test runs, so the written pi-subagents deadline is the limit plus the cap
+ * (room for test time, at most twice the cap) as the hard safety net. Records the limit for `activeLimitOf`. A tasks/chain launch with a
+ * builder/reviewer entry gets the same headroom (its limit is recorded for `groupLimitOf`; its children have no binding, so no clock). Other roles stay as they are.
  */
 export function applyActiveLimit(input: Json, capMinutes?: unknown): void {
-  if (!isObj(input) || isActionCall(input) || input.tasks !== undefined || input.chain !== undefined) return;
+  if (!isObj(input) || isActionCall(input)) return;
+  if (input.tasks !== undefined || input.chain !== undefined) {
+    if (posInt(input.timeoutMs) && (hasChildRole(input.tasks) || hasChildRole(input.chain))) {
+      groupLimits.set(input, input.timeoutMs);
+      input.timeoutMs = input.timeoutMs + launchTimeoutCapMs(capMinutes);
+    }
+    return;
+  }
   if (typeof input.agent !== "string" || !CHILD_TIMEOUT_ROLES.includes(input.agent) || !posInt(input.timeoutMs)) return;
   activeLimits.set(input, input.timeoutMs);
   input.timeoutMs = input.timeoutMs + launchTimeoutCapMs(capMinutes);
+}
+
+const groupLimits = new WeakMap<object, number>();
+
+function hasChildRole(list: unknown): boolean {
+  return Array.isArray(list) && list.some((e) => isObj(e) && ((typeof e.agent === "string" && CHILD_TIMEOUT_ROLES.includes(e.agent)) || hasChildRole(e.parallel)));
+}
+
+/** The launch line about the active-time limit: single (limit, rule, hard end) or tasks/chain (hard end, no clock); undefined when the launch got no headroom. */
+export function activeLimitLaunchNotice(input: Json, capMinutes?: unknown): string | undefined {
+  const min = (ms: number): number => Math.round(ms / 60_000);
+  const hard = isObj(input) && posInt(input.timeoutMs) ? min(input.timeoutMs) : undefined;
+  if (hard === undefined || !isObj(input)) return undefined;
+  const single = activeLimitOf(input);
+  if (single !== undefined) {
+    return `pi-foreman: ${String(input.agent)} time limit ${min(single)} min of active time (test queue and test runs not counted); hard end after ${hard} min.`;
+  }
+  const group = groupLimitOf(input);
+  if (group !== undefined) {
+    return `pi-foreman: ${input.tasks !== undefined ? "tasks" : "chain"} run ends after ${hard} min (limit ${min(group)} min plus ${min(launchTimeoutCapMs(capMinutes))} min room for test time; group helpers have no active-time check).`;
+  }
+  return undefined;
+}
+
+/** The group limit in ms (before the headroom) `applyActiveLimit` raised on this tasks/chain launch, if any. */
+export function groupLimitOf(input: object): number | undefined {
+  return groupLimits.get(input);
 }
 
 /** The active-time limit in ms `applyActiveLimit` took from this launch input, if any. */

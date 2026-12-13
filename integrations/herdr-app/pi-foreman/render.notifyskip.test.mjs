@@ -49,7 +49,7 @@ const { world } = await import("./stubs.mjs");
 const GOOD = { ok: true, tree: [], openPrs: [], openPrsAt: null, tried: 0 };
 const pollMod = (radar = []) => {
   const m = Object.create(Mod.prototype);
-  m.radar = new Map(radar); m.busy = new Map(); m.recs = new Map(); m.childPi = new Set();
+  m.radar = new Map(radar); m.pgs = new Map(); m.rootAsked = new Set(); m.busy = new Map(); m.recs = new Map(); m.childPi = new Set();
   m.foremanProp = undefined; m.hcProp = undefined; m.changed = {};
   return m;
 };
@@ -106,31 +106,31 @@ test("a radar age moving inside its fmtAge label does not redraw; across a label
   }
 });
 
-test("a plan/note read redraws only when the meta changed, and always stores the read", async () => {
+test("a pages.json read redraws only when the list changed, and always stores the read", async () => {
   const node = { kind: "session", key: "k", sessions: [], show: { dir: "/d", plan: 1, note: 1 } };
   const m = pollMod([["local", { ...GOOD, tree: [node], tried: Date.now() }]]);
   const c = live();
   const read = async () => {
     c.tasks.length = 0;
-    const have = m.shows?.get("local|/d");
+    const have = m.pgs?.get("local|/d");
     if (have) have.read = 0;
     m.busy.clear();
     m.pollShows(c, Date.now());
     await c.tasks[0](c);
   };
-  world.files.set("/d/plan.json", JSON.stringify({ v: 1, at: "2026-01-01T00:00:00Z" }));
-  world.files.set("/d/note.json", JSON.stringify({ v: 1, at: "2026-01-01T00:00:00Z" }));
+  const idx = (version) => JSON.stringify({ v: 1, pages: [{ file: "plan.html", title: "P", state: "draft", version, at: "2026-01-01T00:00:00Z" }] });
+  world.files.set("/d/pages/pages.json", idx(1));
   await read();
   assert.equal(c.n, 1, "first read redraws");
-  const readAt = m.shows.get("local|/d").read;
+  const readAt = m.pgs.get("local|/d").read;
   await new Promise((r) => setTimeout(r, 5));
   await read();
   assert.equal(c.n, 1, "equal read: no redraw");
-  assert.ok(m.shows.get("local|/d").read > readAt, "the stored read time is new");
-  world.files.set("/d/plan.json", JSON.stringify({ v: 2, at: "2026-01-01T00:00:00Z" }));
+  assert.ok(m.pgs.get("local|/d").read > readAt, "the stored read time is new");
+  world.files.set("/d/pages/pages.json", idx(2));
   await read();
-  assert.equal(c.n, 2, "changed plan redraws");
-  world.files.delete("/d/plan.json"); world.files.delete("/d/note.json");
+  assert.equal(c.n, 2, "changed list redraws");
+  world.files.delete("/d/pages/pages.json");
 });
 
 test("an hc get poll redraws only when records or the attach target changed, and always stores tried", async () => {

@@ -257,7 +257,7 @@ test("hc get: two abandoned reads, no third; one settles, the next goes out", as
   cleanup();
 });
 
-// pollShows: reads of plan.json that never answer.
+// pollShows: reads of pages.json that never answer.
 const showMod = (rg) => {
   const doc = parseRadarDoc(JSON.stringify({ v: 1, roots: [sess("fm", "foreman", { hcTerminal: "t1", show: { dir: "/s/fm", plan: 3 } })] }));
   rg.m.radar = new Map([["local", { ok: true, tree: buildTree(doc.nodes), nodes: doc.nodes, openPrs: [], tried: Date.now() }]]);
@@ -276,16 +276,16 @@ test("pollShows: after the watchdog the next pollShows reads again; a late finis
   await advance(0);
   assert.equal(world.reads.length, 1);
   await advance(35_000);
-  assert.equal(m.busy.has("show:local|/s/fm"), false, "freed at the watchdog");
-  const read = m.shows.get("local|/s/fm").read;
+  assert.equal(m.busy.has("pages:local|/s/fm"), false, "freed at the watchdog");
+  const read = m.pgs.get("local|/s/fm").read;
   await advance(31_000);
   m.pollShows(cx, Date.now());
   await advance(0);
   assert.equal(world.reads.length, 2);
   ends[0]('{"v":1}');
   await advance(0);
-  assert.equal(m.busy.has("show:local|/s/fm"), true, "the newer key is left alone");
-  assert.equal(m.shows.get("local|/s/fm").read, read, "the late finish wrote nothing");
+  assert.equal(m.busy.has("pages:local|/s/fm"), true, "the newer key is left alone");
+  assert.equal(m.pgs.get("local|/s/fm").read, read, "the late finish wrote nothing");
   cleanup();
 });
 

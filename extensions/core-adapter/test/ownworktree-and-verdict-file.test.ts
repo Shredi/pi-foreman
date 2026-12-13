@@ -3,9 +3,13 @@ import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { ownWorktreeCheck, pathKey, pathWithin } from "../ownworktree.ts";
+import { execFileSync } from "node:child_process";
+import { ownWorktreeCheck, pathKey, pathWithin, sessionGitFacts } from "../ownworktree.ts";
+import { effectCtx, ownRestore, testRestore } from "../effects.ts";
+import { baseFloorEnv, gateEvaluate, gitFacts } from "../gate.ts";
 import { appendHeadLine, headLine, lastHeadLine, reviewedHeadWhy, reviewsWithOutput } from "../reviews.ts";
 import { PASS_SPEC, resultsOf } from "./_verdict-rig.ts";
+import type { GateRoots } from "../pathrules.ts";
 import { mkTestTmp } from "./_tmpbase.ts";
 
 const base = fs.realpathSync(mkTestTmp("pf-ownwt-"));
@@ -70,4 +74,97 @@ test("reviewsWithOutput: the output file path of the result rides along when pre
   const data = { agent: "reviewer", status: "completed", cwd: "/w", output: "report", artifactPaths: { outputPath: "/a/run_reviewer_output.md" } };
   const r = reviewsWithOutput(data, resultsOf(data, PASS_SPEC));
   assert.deepEqual(r, [{ role: "reviewer", verdict: "pass", cwd: "/w", outputPath: "/a/run_reviewer_output.md" }]);
+});
+
+// own-restore: the `isLinkedWorktree` git fact (ownworktree.ts) and `ownRestore` (effects.ts).
+const orMain = path.join(base, "orMain");
+const orWt = path.join(base, "orWt");
+const orSh = (cwd: string, ...a: string[]): void => { execFileSync("git", ["-c", "core.autocrlf=false", ...a], { cwd, stdio: "ignore" }); };
+fs.mkdirSync(path.join(orMain, "src"), { recursive: true });
+fs.writeFileSync(path.join(orMain, "src", "a.ts"), "a\n");
+orSh(orMain, "init", "-q", "-b", "main");
+orSh(orMain, "-c", "user.name=t", "-c", "user.email=t@t", "add", "-A");
+orSh(orMain, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "x");
+orSh(orMain, "worktree", "add", "-q", "-b", "side", orWt);
+
+test("isLinkedWorktree: true only at the top of a linked worktree", () => {
+  const f = sessionGitFacts(gitFacts, () => true);
+  assert.equal(f.isLinkedWorktree?.(orWt), true);
+  assert.equal(f.isLinkedWorktree?.(path.join(orWt, "src")), false);
+  assert.equal(f.isLinkedWorktree?.(orMain), false);
+  assert.equal(f.isLinkedWorktree?.(base), false);
+  assert.equal(f.isLinkedWorktree?.(path.join(base, "missing")), false);
+});
+
+test("ownRestore: file paths inside the root; folders, links, the root, options and globs are refused; a missing path is allowed", () => {
+  fs.symlinkSync(path.join(orWt, "src", "a.ts"), path.join(orWt, "link.ts"));
+  const c = effectCtx(orWt, []);
+  c.root = orWt;
+  const ok = (cwd: string, ...w: string[]): boolean => ownRestore(c, cwd, ["git", ...w]);
+  assert.ok(ok(orWt, "restore", "src/a.ts"));
+  assert.ok(ok(orWt, "restore", "--", "src/a.ts"));
+  assert.ok(ok(orWt, "restore", "-W", "--worktree", "src/a.ts", "src/gone.ts"));
+  assert.ok(ok(path.join(orWt, "src"), "checkout", "--", "a.ts"));
+  for (const w of [["restore", "."], ["restore", "./"], ["restore", "src"], ["restore", "src/.."], ["checkout", "--", "."], ["restore", "link.ts"], ["restore", "../x"], ["restore", "'*.ts'".slice(1, -1)], ["restore", ":/a"], ["restore", "--source=HEAD", "src/a.ts"], ["restore", "-s", "HEAD", "src/a.ts"], ["checkout", "src/a.ts"], ["checkout", "HEAD", "--", "src/a.ts"], ["restore", path.join(orWt, "src", "a.ts")], ["restore"], ["status"]]) assert.ok(!ok(orWt, ...w), w.join(" "));
+  assert.ok(!ok(path.join(orWt, "src"), "restore", ".."));
+  assert.ok(ok(orWt, "restore", "gonedir"), "a missing path (a deleted tracked folder) is allowed: git may bring it back, no work is lost");
+  assert.ok(!ownRestore({ ...c, root: null }, orWt, ["git", "restore", "src/a.ts"]));
+});
+
+test("testRestore still takes only test files", () => {
+  const c = effectCtx(orWt, []);
+  c.root = orWt;
+  assert.ok(testRestore(c, orWt, ["git", "restore", "src/a.test.ts"]));
+  assert.ok(!testRestore(c, orWt, ["git", "restore", "src/a.ts"]));
+});
+
+// core.worktree, config includes and unreadable config: no own-restore allow (the plain `git restore src/a.ts` would act in the main checkout).
+const orScr = path.join(base, "tmp", "pi-foreman-scratch", "ownrestore");
+fs.mkdirSync(orScr, { recursive: true });
+const orRoots: GateRoots = { worktree: orWt, scratch: [orScr], tmp: [path.join(base, "tmp")], scratchBase: path.join(base, "tmp", "pi-foreman-scratch"), owned: [], install: [], roundFlow: [], handoffs: [], child: true, role: "builder", tmpAccess: true };
+const orFacts = sessionGitFacts(gitFacts, () => true);
+const orGate = (line: string, unclassified: "judge" | "allow" = "judge"): string => {
+  const out = gateEvaluate("bash", { command: line }, orWt, { env: (c) => baseFloorEnv(c, { scratch: [orScr], home: "/Users/fixture", child: true, builder: true }), roots: () => orRoots, facts: orFacts, unclassified });
+  const x = out.result;
+  return x && "block" in x ? `${x.rule}:block` : x && "ask" in x ? `${x.rule}:ask` : x && "allow" in x ? `allow:${x.rule}` : out.danger ? `${out.danger.name}:judge` : "pass";
+};
+const orGitIn = (...a: string[]): string => execFileSync("git", ["-c", "core.autocrlf=false", ...a], { cwd: orWt, encoding: "utf8" });
+
+test("I1/I2: with core.worktree set in the worktree's config.worktree by earlier calls, `git restore src/a.ts` is not a built-in allow", () => {
+  const prep = [["config", "extensions.worktreeConfig", "true"], ["config", "--worktree", "core.worktree", orMain]];
+  const prepVerdicts = prep.map((a) => { const l = `git ${a.join(" ")}`; return `${orGate(l, "judge")} | ${orGate(l, "allow")}`; });
+  for (const a of prep) orGitIn(...a);
+  fs.writeFileSync(path.join(orMain, "src", "a.ts"), "owner edit in the main checkout\n");
+  fs.writeFileSync(path.join(orWt, "src", "a.ts"), "child edit\n");
+  const line = "git restore src/a.ts";
+  const verdict = orGate(line);
+  orGitIn("restore", "src/a.ts");
+  assert.equal(fs.readFileSync(path.join(orMain, "src", "a.ts"), "utf8"), "a\n", "precondition: run for real, the line resets the main checkout's file");
+  assert.equal(fs.readFileSync(path.join(orWt, "src", "a.ts"), "utf8"), "child edit\n", "the child's own file is untouched: git acted in the main checkout");
+  assert.doesNotMatch(verdict, /^allow|^pass$/, `gate verdict for ${JSON.stringify(line)}: ${verdict} (the two earlier config calls: ${prepVerdicts.join(" ; ")})`);
+});
+
+test("I1/I2: a config.worktree that includes another file (holding core.worktree) is not a built-in allow", () => {
+  const cfg = path.join(base, "inc.cfg");
+  fs.writeFileSync(cfg, `[core]\n\tworktree = ${orMain}\n`);
+  orGitIn("config", "extensions.worktreeConfig", "true");
+  orGitIn("config", "--worktree", "--unset", "core.worktree");
+  orGitIn("config", "--worktree", "include.path", cfg);
+  fs.writeFileSync(path.join(orMain, "src", "a.ts"), "owner edit in the main checkout\n");
+  const verdict = orGate("git restore src/a.ts");
+  // conservative on purpose: git's early setup may not read includes, but another git version or reader might
+  assert.doesNotMatch(verdict, /^allow|^pass$/, `gate verdict: ${verdict}`);
+});
+
+test("I1/I2: an unreadable config.worktree is not a built-in allow", { skip: process.platform === "win32" || (process.getuid?.() ?? 1) === 0 }, () => {
+  const wc = orGitIn("rev-parse", "--absolute-git-dir").trim();
+  const f = path.join(wc, "config.worktree");
+  fs.writeFileSync(f, "[core]\n\tbare = false\n");
+  fs.chmodSync(f, 0);
+  try {
+    const verdict = orGate("git restore src/a.ts");
+    assert.doesNotMatch(verdict, /^allow|^pass$/, `gate verdict: ${verdict}`);
+  } finally {
+    fs.chmodSync(f, 0o644);
+  }
 });

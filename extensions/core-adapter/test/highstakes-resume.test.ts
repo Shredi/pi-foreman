@@ -196,3 +196,15 @@ test("the incomplete record carries the model the run ran on, and a resume after
   assert.deepEqual(check(null), {});
   assert.match(check("fake/other").block ?? "", /ran on fake\/other, the high-stakes model now is fake\/hs/);
 });
+
+test("a high-stakes model naming an astra model with no suffix, :off or :high is compared by its base id on resume", () => {
+  const ASTRA = "openai-codex/gpt-6.3-astra";
+  const call = { action: "resume", id: "run-x" };
+  const ctx = { allowWorkflow: false, runs: new Map(), allowed: [] as string[], resolution: {} as never, maxThinking: undefined };
+  for (const hsModel of [ASTRA, `${ASTRA}:off`, `${ASTRA}:high`]) {
+    const check = (ranOn: string | null) => subagentActionCheck(call, { ...ctx, hs: { run: () => true, model: hsModel, ranOn: () => ranOn } });
+    assert.deepEqual(check(ASTRA), {}, hsModel);
+    assert.deepEqual(check(null), {}, hsModel);
+    assert.match(check("fake/other").block ?? "", /ran on fake\/other, the high-stakes model now is openai-codex\/gpt-6\.3-astra\b/, hsModel);
+  }
+});

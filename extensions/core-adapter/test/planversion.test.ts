@@ -8,7 +8,7 @@ const v = (s: string): string => planVersionHash(Buffer.from(s));
 test("plan version: without an appendix it is sha256 of the whole file", () => {
   assert.equal(v(BODY), sha256(Buffer.from(BODY)));
   assert.equal(v(""), sha256(Buffer.from("")));
-  assert.equal(v("no newline at end"), sha256(Buffer.from("no newline at end")));
+  assert.equal(v("no newline at end"), sha256(Buffer.from("no newline at end\n"))); // a missing final newline is normalised to one
 });
 
 test("plan version: the exact appendix headings end the body", () => {

@@ -34,13 +34,19 @@ function linkedWorktree(t: { after(fn: () => void): void }, plan: string): strin
 test("a plan-review launch with cwd = a linked worktree gets the facts and the form check of that worktree's plan", async (t) => {
   const w = world(t);
   const wt = linkedWorktree(t, GOOD);
-  fs.writeFileSync(w.planFile, NO_SECTION); // the session's own plan would be refused for its form
   const a = await w.adapter("startup");
+  fs.rmSync(w.planFile); // the session folder is read first, so only a plan kept in the worktree alone is the worktree's
   const r = await a.reviewLaunch(undefined, { cwd: wt });
   assert.equal(r.blocked, null, String(r.blocked));
   assert.match(r.task, /Summary section \(\.workflow\/scratch\/plan-widget\.md\): present \(checked by the harness\)/);
-  const own = await a.reviewLaunch();
-  assert.match(own.blocked ?? "", /\[plan_form\]/, "without cwd the session's own plan is read");
+});
+
+test("a plan in both folders: the session folder's plan is the one read (as at the checkpoint)", async (t) => {
+  const w = world(t);
+  const wt = linkedWorktree(t, GOOD);
+  fs.writeFileSync(w.planFile, NO_SECTION); // the session's own plan is refused for its form
+  const a = await w.adapter("startup");
+  assert.match((await a.reviewLaunch(undefined, { cwd: wt })).blocked ?? "", /\[plan_form\]/);
 });
 
 test("the verdict of a plan-review run in a linked worktree is recorded for the worktree's plan", async (t) => {

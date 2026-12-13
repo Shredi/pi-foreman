@@ -122,11 +122,8 @@ test("a session-card line in the same render reads PR #n with its own badge and 
   assert.equal(openLine(root, 201), undefined, "the watch window leaves #201 out: a session row of the sidebar shows it");
 });
 
-test("the session's plan and status lines are dim while its PR title is the foreground", () => {
-  const show = walk(sideRoot).find((e) => /^show:plan:/.test(String(e.props?.id ?? "")));
-  assert.ok(show, "the plan line");
-  assert.ok(hasKid(show, "📄 plan v3"));
-  assert.equal(show.props.text_color, "#dim", "plan line");
+test("the session's status line is dim while its PR title is the foreground, and the show rows are gone", () => {
+  assert.equal(walk(sideRoot).some((e) => /^show:/.test(String(e.props?.id ?? ""))), false, "no plan or note text rows");
   const status = walk(sideRoot).find((e) => (e.kids ?? []).some((k) => typeof k === "string" && k.includes("1 pr watch")));
   assert.ok(status, "the status line");
   assert.equal(status.props.text_color, "#dim", "status line");

@@ -141,7 +141,7 @@ export class PressureSampler {
   private async sample(signal: AbortSignal): Promise<void> {
     try {
       const cfg = this.d.config();
-      const args = ["sample", "--workspace", this.d.workspace, "--state", this.d.file, "--limits", JSON.stringify(limitsOf(cfg))];
+      const args = ["sample", "--workspace", this.d.workspace, "--state", this.d.file, "--limits", JSON.stringify(limitsOf(cfg)), "--sample-seconds", String(sampleSecondsOf(cfg))];
       if (this.d.fixture) args.push("--fixture", this.d.fixture);
       const r = await this.d.run(args, signal);
       if (!r.ok && !signal.aborted) this.fail("sampler_failed");

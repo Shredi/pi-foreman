@@ -1,0 +1,163 @@
+// skills/adding-allow-sentences/scripts/add-allow-sentences.sh: the template the foreman fills, proposes through foreman_script and the harness runs with `--dry-run`, nothing or `undo`.
+// Runs it with a temp HOME and PI_CODING_AGENT_DIR; skipped where no POSIX sh exists.
+import { test, beforeEach, afterEach } from "node:test";
+import assert from "node:assert/strict";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { mkTestTmp, rmTestTmp } from "./_tmpbase.ts";
+
+const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
+const TEMPLATE = path.join(REPO, "skills", "adding-allow-sentences", "scripts", "add-allow-sentences.sh");
+const PLACEHOLDER = "Replace this line with the first sentence.";
+const SH = process.platform === "win32" || spawnSync("/bin/sh", ["-c", "exit 0"]).status !== 0 ? false : "/bin/sh";
+const skip = SH === false ? "no POSIX sh" : false;
+
+let tmp = "";
+let agent = "";
+beforeEach(() => {
+  tmp = fs.realpathSync(mkTestTmp("allow-sentences-"));
+  fs.mkdirSync(path.join(tmp, "home"), { recursive: true });
+  agent = path.join(tmp, "agent");
+});
+afterEach(() => rmTestTmp(tmp));
+
+const userFile = (): string => path.join(agent, "pi-foreman", "permissions.json");
+const readAllow = (f = userFile()): string[] => JSON.parse(fs.readFileSync(f, "utf8")).classifier.allow;
+
+/** A filled copy of the template (the way the agent fills it), run as the harness runs it: from a temp file, one optional argument. */
+function run(sentences: string[], arg?: string, opts: { target?: string; env?: Record<string, string> } = {}) {
+  const text = fs.readFileSync(TEMPLATE, "utf8").replace(PLACEHOLDER, sentences.join("\n")).replace("TARGET=user", `TARGET=${opts.target ?? "user"}`);
+  const copy = path.join(tmp, "copy.sh");
+  fs.writeFileSync(copy, text);
+  const env = { PATH: process.env.PATH ?? "", HOME: path.join(tmp, "home"), PI_CODING_AGENT_DIR: agent, ...opts.env };
+  const r = spawnSync(SH as string, arg === undefined ? [copy] : [copy, arg], { env, encoding: "utf8" });
+  return { code: r.status, out: r.stdout, err: r.stderr };
+}
+
+test("the template carries the undo marker as a whole line and uses LF only", () => {
+  const text = fs.readFileSync(TEMPLATE, "utf8");
+  assert.ok(text.split("\n").includes("# foreman-undo: supported"));
+  assert.ok(!text.includes("\r"));
+  assert.ok(text.includes("--dry-run") && text.includes("DRY_RUN"));
+  assert.match(fs.readFileSync(path.join(REPO, ".gitattributes"), "utf8"), /^skills\/\*\*\/\*\.sh text eol=lf$/m);
+});
+
+test("dry run prints what it would add and changes nothing", { skip }, () => {
+  for (const r of [run(["Alpha is fine."], "--dry-run"), run(["Alpha is fine."], undefined, { env: { DRY_RUN: "1" } })]) {
+    assert.equal(r.code, 0, r.err);
+    assert.match(r.out, /would add: Alpha is fine\./);
+  }
+  assert.equal(fs.existsSync(path.join(agent)), false);
+});
+
+test("a real run creates the user file when missing and writes an absent marker; undo removes the file again", { skip }, () => {
+  const r = run(["Alpha is fine.", "Beta is fine."]);
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual(readAllow(), ["Alpha is fine.", "Beta is fine."]);
+  assert.ok(fs.existsSync(userFile() + ".before-allow-sentences.absent"));
+  const u = run(["Alpha is fine."], "undo");
+  assert.equal(u.code, 0, u.err);
+  assert.equal(fs.existsSync(userFile()), false);
+  assert.equal(fs.existsSync(userFile() + ".before-allow-sentences.absent"), false);
+});
+
+test("a real run keeps the other keys, appends, backs the old file up and undo restores it", { skip }, () => {
+  fs.mkdirSync(path.dirname(userFile()), { recursive: true });
+  const before = JSON.stringify({ protected: [{ host: "x.example" }], classifier: { allow: ["Old one."], deny: ["No."] } }, null, 2) + "\n";
+  fs.writeFileSync(userFile(), before);
+  const r = run(["New one."]);
+  assert.equal(r.code, 0, r.err);
+  const doc = JSON.parse(fs.readFileSync(userFile(), "utf8"));
+  assert.deepEqual(doc.classifier.allow, ["Old one.", "New one."]);
+  assert.deepEqual(doc.classifier.deny, ["No."]);
+  assert.deepEqual(doc.protected, [{ host: "x.example" }]);
+  assert.equal(fs.readFileSync(userFile() + ".before-allow-sentences", "utf8"), before);
+  assert.equal(run(["x"], "undo").code, 0);
+  assert.equal(fs.readFileSync(userFile(), "utf8"), before);
+  assert.equal(fs.existsSync(userFile() + ".before-allow-sentences"), false);
+});
+
+test("a sentence already in the file is skipped and nothing is written", { skip }, () => {
+  assert.equal(run(["Alpha is fine."]).code, 0);
+  const first = fs.readFileSync(userFile(), "utf8");
+  const r = run(["Alpha is fine.", "Alpha is fine."]);
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /already there, skipped: Alpha is fine\./);
+  assert.match(r.out, /nothing to add/);
+  assert.equal(fs.readFileSync(userFile(), "utf8"), first);
+  // the second run left the first run's record alone: undo still removes the file the first run created
+  assert.equal(run(["x"], "undo").code, 0);
+  assert.equal(fs.existsSync(userFile()), false);
+});
+
+test("a sentence over 300 characters is refused and no file is touched", { skip }, () => {
+  const r = run(["A".repeat(301)]);
+  assert.equal(r.code, 1);
+  assert.match(r.err, /301 characters/);
+  assert.equal(fs.existsSync(agent), false);
+  assert.equal(run(["B".repeat(300)]).code, 0);
+});
+
+test("a sentence with an invisible or direction-changing character is refused", { skip }, () => {
+  for (const ch of ["\u200b", "\u202e", "\u0007", "\u2028", "\ufeff"]) {
+    const r = run([`Alpha${ch}is fine.`]);
+    assert.equal(r.code, 1, JSON.stringify(ch));
+    assert.match(r.err, /invisible or direction-changing/);
+  }
+  assert.equal(fs.existsSync(agent), false);
+});
+
+test("a refused run after a good one leaves the file and the record as they were", { skip }, () => {
+  assert.equal(run(["Alpha is fine."]).code, 0);
+  const first = fs.readFileSync(userFile(), "utf8");
+  assert.equal(run(["Beta\u200bis fine."]).code, 1);
+  assert.equal(fs.readFileSync(userFile(), "utf8"), first);
+  assert.equal(run(["x"], "undo").code, 0);
+  assert.equal(fs.existsSync(userFile()), false);
+});
+
+test("undo with no record changes nothing and exits 0", { skip }, () => {
+  fs.mkdirSync(path.dirname(userFile()), { recursive: true });
+  fs.writeFileSync(userFile(), '{"classifier":{"allow":["Keep me."]}}\n');
+  const u = run(["x"], "undo");
+  assert.equal(u.code, 0, u.err);
+  assert.match(u.out, /no record/);
+  assert.deepEqual(readAllow(), ["Keep me."]);
+  // and with no file at all
+  fs.rmSync(userFile());
+  assert.equal(run(["x"], "undo").code, 0);
+  assert.equal(fs.existsSync(userFile()), false);
+});
+
+test("undo removes its record, so a second undo does nothing", { skip }, () => {
+  assert.equal(run(["Alpha is fine."]).code, 0);
+  assert.equal(run(["x"], "undo").code, 0);
+  fs.mkdirSync(path.dirname(userFile()), { recursive: true });
+  fs.writeFileSync(userFile(), '{"classifier":{"allow":["Later."]}}\n');
+  assert.equal(run(["x"], "undo").code, 0);
+  assert.deepEqual(readAllow(), ["Later."]);
+});
+
+test("TARGET can be an absolute project permissions.json; any other value is refused", { skip }, () => {
+  const proj = path.join(tmp, "main", ".workflow", "permissions.json");
+  const r = run(["Alpha is fine."], undefined, { target: proj });
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual(readAllow(proj), ["Alpha is fine."]);
+  assert.equal(fs.existsSync(agent), false);
+  for (const bad of ["relative/permissions.json", "/etc/passwd"]) {
+    const b = run(["Alpha is fine."], undefined, { target: bad });
+    assert.equal(b.code, 1, bad);
+  }
+});
+
+test("a file that is not valid JSON or has a wrong shape is refused untouched", { skip }, () => {
+  fs.mkdirSync(path.dirname(userFile()), { recursive: true });
+  for (const content of ["{not json", "[]", '{"classifier":{"allow":"x"}}', '{"classifier":[]}']) {
+    fs.writeFileSync(userFile(), content);
+    const r = run(["Alpha is fine."]);
+    assert.equal(r.code, 1, content);
+    assert.equal(fs.readFileSync(userFile(), "utf8"), content);
+  }
+});

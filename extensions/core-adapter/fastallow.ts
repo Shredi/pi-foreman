@@ -60,6 +60,8 @@ const TABLE: Record<string, (argv: string[]) => boolean> = {
   uptime: (a) => a.length === 0,
   // `foreman doctor` reports (its pressure sampler writes <agentDir>/pi-foreman/state/pressure.json); `doctor warm`, every other subcommand and every extra argument are not listed
   foreman: (a) => a[0] === "doctor" && (a.length === 1 || (a.length === 2 && (a[1] === "--help" || a[1] === "-h"))),
+  // `herdr-app` reports in exactly one word: ls, status, commands, --help, --version, --skill; `do`, `shot` (writes a file), `check` (runs a mod's init) and `feedback` are not listed
+  "herdr-app": (a) => a.length === 1 && ["ls", "status", "commands", "--help", "--version", "--skill"].includes(a[0]),
   // `date` prints; every other form (`-s`, `-d`, `--set`) is not listed
   date: (a) => a.every((w) => w.startsWith("+") || /^-(u|R|I(date|hours|minutes|seconds|ns)?)$/.test(w)),
   // `ps` and `pgrep` report; a signal (`-9`, `-HUP`) is none of their options

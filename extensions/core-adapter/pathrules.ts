@@ -30,6 +30,8 @@ export interface GateRoots {
   install: string[];
   /** The registered round-parent `.workflow` dirs of this session (reads only). */
   roundFlow: string[];
+  /** A child only: the repository's report folder (`<main checkout>/.workflow/reports`, reports.ts storeFor); a read root, never written. */
+  reportStore?: string;
   /** The session's own handoff dirs: `plan.md` and `result.md` may be written, the dir read (the other child-written names come from `ownHandoff` / `childHandoff`). */
   handoffs: string[];
   /** Handoff dirs of sessions this session opened (its id is in the dir's `parent` file): `ruling*.md` and `brief*.md` may be written there. */
@@ -82,7 +84,7 @@ export const stateReadExcepts = (platform: string, state: string): string[] => [
  * the effect context (`effectCtxOf`), the path rules (`classOf`) and the judge read scope (`judgeReadScope`). `state` is cut by `stateReadExcepts`.
  */
 export function readRootsOfGate(r: GateRoots): string[] {
-  const all = [r.worktree, ...r.scratch, ...(r.out ? [r.out] : []), ...r.install, ...r.roundFlow, ...r.handoffs, ...(r.readDirs ?? []), ...(r.child ? [] : [...r.owned, ...r.tmp, ...(r.workFolders ?? []).map((f) => f.path), ...(r.state ? [r.state] : [])])];
+  const all = [r.worktree, ...r.scratch, ...(r.out ? [r.out] : []), ...r.install, ...r.roundFlow, ...(r.child && r.reportStore ? [r.reportStore] : []), ...r.handoffs, ...(r.readDirs ?? []), ...(r.child ? [] : [...r.owned, ...r.tmp, ...(r.workFolders ?? []).map((f) => f.path), ...(r.state ? [r.state] : [])])];
   return [...new Set(all.filter((d) => !!d && !d.includes("*")))];
 }
 
@@ -279,6 +281,7 @@ function classOf(r: GateRoots, platform: string, abs: string, dir: Dir, link = f
   if (inside(r.worktree) && (!noWrite || gitFree(r.worktree))) return "worktree";
   if (r.scratch.some((d) => inside(d) && (!noWrite || gitFree(d)))) return "scratch";
   if (dir === "read" && r.roundFlow.some(inside)) return "round-workflow";
+  if (dir === "read" && r.child && r.reportStore && inside(r.reportStore)) return "report-store";
   if (dir === "read" && r.install.some(inside)) return "install";
   if (dir === "read" && r.handoffs.some(inside)) return "handoff";
   if (dir === "write") {

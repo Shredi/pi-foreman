@@ -2,6 +2,8 @@
 // those paths is shown. Any absolute path is shown (labelled by the worktree, cwd or a helper's own folder it lies in, else by its filesystem root) except inside
 // the Pi agent dir outside its allow-listed parts (the agent dir wins over a project root that contains it), and when an exclusion (secret paths, login and token
 // files, git and Claude folders, histories) names it. The gate parses no command text: the model names the paths, this module checks the folder bound and the exclusions.
+// A file that a write call of the same assistant message creates or replaces (`JudgeReadScope.siblings`, built by judgesiblings.ts from structured tool-call fields) is shown with the write text when
+// exactly one write stands there and nothing else changes things; otherwise it is marked not shown. A helper child's `$FOREMAN_OUT` / `$FOREMAN_SCRATCH` in an asked path come from its own roots.
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -50,7 +52,12 @@ export interface JudgeReadScope {
   writable?: string[];
   /** The FULL texts the judge may read by the virtual names of `virtualName` (the launch task of a helper, the brief of a child session, the owner's last message); set by the gate at the judge call, never by `judgeReadScope`. */
   texts?: { task?: string; brief?: string; owner?: string };
+  /** A helper child's own folders, from its roots (never from the process environment): `$FOREMAN_OUT` / `$FOREMAN_SCRATCH` in an asked path expand to them. */
+  vars?: { FOREMAN_OUT?: string; FOREMAN_SCRATCH?: string };
+  /** What the other tool calls of the assistant message of the judged call do (structured tool-call fields; `judgesiblings.ts`); absent: nothing is known and reads are as they always were. */
+  siblings?: SiblingFacts;
 }
+
 
 /** The three virtual read names and the text field each one is served from. */
 const VIRTUAL: Readonly<Record<string, "task" | "brief" | "owner">> = { "pi-foreman:task": "task", "pi-foreman:brief": "brief", "pi-foreman:owner-message": "owner" };
@@ -64,6 +71,17 @@ export function virtualName(asked: string): { name: string; field: "task" | "bri
   const m = VIRTUAL_RE.exec(asked);
   if (!m) return null;
   return { name: m[1], field: VIRTUAL[m[1]], ...(m[2] !== undefined ? { window: { from: Math.max(1, Number(m[2])), to: Math.max(1, Number(m[3])) } } : {}) };
+}
+
+/** The write and edit calls beside the judged call in one assistant message, with absolute paths as Pi's tools resolve them. */
+export interface SiblingFacts {
+  writes: { path: string; content: string }[];
+  /** Paths of edit calls, and of write calls whose text is not a string. */
+  edits: string[];
+  /** Calls that are neither a write, an edit nor a built-in read tool (a shell call, an MCP tool, a write or edit whose path cannot be resolved). */
+  other: number;
+  /** True when a write or edit call stands in the message: the run is judged afresh (no cached verdict) and no file gets the owner's trust mark. */
+  changes: boolean;
 }
 
 export type ReadOutcome = "ok" | "dir" | "not-found" | "withheld" | "outside" | "changed" | "binary" | "budget";
@@ -80,6 +98,8 @@ export interface ReadRecord {
   mtimeMs?: number;
   ctimeMs?: number;
   ancestor?: string;
+  /** Set when a write or edit call of the same message names this file: `shown` the written text was given to the judge, `hidden` an existing file was withheld, `noted` a missing file got the note. Never reused from the cache. */
+  sibling?: "shown" | "hidden" | "noted";
 }
 
 export interface ReadBlock {
@@ -154,6 +174,7 @@ export function judgeReadScope(a: { cwd: string; worktree: string; out?: string;
     platform,
     floorEnv: { cwd: a.cwd, platform, agentDir: a.agentDir, ...(a.home ? { home: a.home } : {}) },
     ...(trusted.length ? { trusted, writable } : {}),
+    ...(a.out || a.scratch ? { vars: { ...(a.out ? { FOREMAN_OUT: a.out } : {}), ...(a.scratch ? { FOREMAN_SCRATCH: a.scratch } : {}) } } : {}),
   };
 }
 
@@ -225,7 +246,11 @@ export function resolveReadable(asked: string, scope: JudgeReadScope): Resolutio
 
 /** The asked path with a leading `~` expanded, as a raw string: no normalizing, so the OS resolves `..` after the links before it. */
 function expandAsked(asked: string, scope: JudgeReadScope): string {
-  // A leading `~` is the home folder (headers and hints show it that way); `~user` and `$VAR` stay as they are. The expanded path is checked like any absolute one.
+  // A helper child's `$FOREMAN_OUT` and `$FOREMAN_SCRATCH` (also in braces) are its own folders, as the whole path or followed by `/`; the values come from its roots, never from the environment.
+  for (const [name, value] of Object.entries(scope.vars ?? {})) {
+    for (const form of [`$${name}`, `\${${name}}`]) if (value && (asked === form || asked.startsWith(`${form}/`))) return value + asked.slice(form.length);
+  }
+  // A leading `~` is the home folder (headers and hints show it that way); `~user` and other `$VAR` stay as they are. The expanded path is checked like any absolute one.
   const home = scope.floorEnv.home ?? os.homedir();
   if (home && (asked === "~" || asked.startsWith("~/") || (scope.platform === "win32" && asked.startsWith("~\\")))) return home + asked.slice(1);
   return asked;
@@ -532,6 +557,12 @@ function maskPem(text: string, R: string): string {
   return at === 0 ? text : out + text.slice(at);
 }
 
+/** The text of a file (or of a write call) as the judge sees it: binary check, then `shapeText`. `data` is at most `MAX_SCAN_BYTES`; `partial`: the file is longer. */
+function textBlock(data: Buffer, partial: boolean, res: { real: string; window?: { from: number; to: number }; literal?: boolean }, asked: string, budget: { left: number }): { outcome: ReadOutcome; body: string } {
+  if (data.subarray(0, 8192).includes(0)) return { outcome: "binary", body: "binary file, not shown" };
+  return shapeText(data.toString("utf8"), { window: res.window, jsonl: /\.jsonl$/i.test(res.real), partial, base: (res.literal ? asked : WINDOW.exec(asked)?.[1] ?? asked).replace(/[\\/]+$/, "") }, budget);
+}
+
 /**
  * The block of one text as the judge gets it (a file's bytes, or a virtual name's text): masked as a whole first, then the line window, the line cap, the character cap and the
  * shared budget. `base` is the name the "more of this file" hint asks again; `partial` is true for a file the scan stopped inside.
@@ -596,10 +627,7 @@ function readFileBlock(res: Resolution & { real: string; st: fs.BigIntStats }, a
     const size = Number(st.size);
     const buf = Buffer.alloc(Math.min(size, MAX_SCAN_BYTES));
     const n = buf.length ? fs.readSync(fd, buf, 0, buf.length, 0) : 0;
-    const data = buf.subarray(0, n);
-    if (data.subarray(0, 8192).includes(0)) return { outcome: "binary", body: "binary file, not shown" };
-    const partial = size > MAX_SCAN_BYTES;
-    return shapeText(data.toString("utf8"), { window: res.window, jsonl: /\.jsonl$/i.test(res.real), partial, base: (res.literal ? asked : WINDOW.exec(asked)?.[1] ?? asked).replace(/[\\/]+$/, "") }, budget);
+    return textBlock(buf.subarray(0, n), size > MAX_SCAN_BYTES, res, asked, budget);
   } catch {
     return { outcome: "changed", body: "changed while it was read: not shown" };
   } finally {
@@ -670,10 +698,52 @@ function askable(real: string, scope: JudgeReadScope): string {
 
 const HEADER_NOTE: Record<ReadOutcome, string> = { ok: "file", dir: "folder", "not-found": "not found", withheld: "withheld: not shown", outside: "outside the places you may read", changed: "changed while it was read: not shown", binary: "binary", budget: "not read: read budget used up" };
 
+/** The real path of `p` as the OS would reach it: the nearest existing ancestor through realpath, then the rest as named. */
+function realTarget(p: string): string {
+  let anc = p;
+  const tail: string[] = [];
+  for (;;) {
+    const r = realOf(anc);
+    if (r) return tail.length ? path.join(r, ...tail) : r;
+    const parent = path.dirname(anc);
+    if (parent === anc) return p;
+    tail.unshift(path.basename(anc));
+    anc = parent;
+  }
+}
+
+const SIBLING_NEW = "not on disk yet: a write call in this message creates it with this text; it may run partly written, and the call you judge may itself change it";
+const SIBLING_OLD = "the text on disk now; a write call in this message replaces this file, so the old text, the new text or a mix may run";
+const SIBLING_TEXT = "the text a write call in this message gives this file";
+const SIBLING_HIDDEN = "changed by another call in this message: not shown";
+
+/**
+ * The write and edit calls of the same assistant message that name exactly this real path (no prefix, name or nearest match), and whether the written text may be shown: exactly one write
+ * of it, no edit of it, and no other call in the message but built-in read tools.
+ */
+function siblingsOf(real: string, scope: JudgeReadScope): { write?: string; named: boolean } {
+  const sib = scope.siblings;
+  if (!sib) return { named: false };
+  const pf = scope.platform;
+  const same = (p: string): boolean => fold(pf, realTarget(p)) === fold(pf, real);
+  const writes = sib.writes.filter((w) => same(w.path));
+  const edits = sib.edits.filter(same);
+  if (!writes.length && !edits.length) return { named: false };
+  const clean = writes.length === 1 && edits.length === 0 && sib.writes.length === 1 && sib.edits.length === 0 && sib.other === 0;
+  return clean ? { named: true, write: writes[0].content } : { named: true };
+}
+
+/** The write text as a block body, shaped like a disk file (masked, windowed, capped, on the shared budget). */
+function writtenBlock(content: string, res: Resolution & { real: string }, asked: string, budget: { left: number }): { outcome: ReadOutcome; body: string } {
+  const buf = Buffer.from(content, "utf8");
+  return textBlock(buf.subarray(0, MAX_SCAN_BYTES), buf.length > MAX_SCAN_BYTES, res, asked, budget);
+}
+
 /** Reads the asked paths of one round (at most `MAX_PATHS_PER_ROUND` are expected; the parser checks). `budget.left` is shared over the rounds of a verdict. */
 export function readPaths(asked: string[], scope: JudgeReadScope, budget: { left: number }): { blocks: ReadBlock[]; records: ReadRecord[] } {
   const blocks: ReadBlock[] = [];
   const records: ReadRecord[] = [];
+  const header = (a: string, rec: ReadRecord, res: Resolution, note: string): string => `${redactCommand(escapeControl(a))} -> ${rec.real ? redactCommand(escapeControl(askable(rec.real, scope))) : "-"} (${note}${res.literal ? "; read by its literal name, no line window" : ""})`;
   for (const a of asked) {
     // a virtual name is answered from the harness's own texts, before any filesystem resolution: masked, windowed and capped like a file, and counted in the shared budget
     const virt = virtualName(a);
@@ -704,10 +774,25 @@ export function readPaths(asked: string[], scope: JudgeReadScope, budget: { left
     const rec: ReadRecord = { asked: a, outcome: res.outcome };
     let body = "";
     let fileText = false; // file text is masked by `maskKeys` already
+    // a write or edit call of the same message that names this very file (only where the file is readable at all: a closed place stays closed)
+    const sib = (res.outcome === "ok" || res.outcome === "not-found") && res.real ? siblingsOf(res.real, scope) : { named: false };
+    let note: string | undefined;
+    let extra: ReadBlock | undefined;
     if (res.outcome === "not-found") {
       rec.real = res.real;
       rec.ancestor = res.ancestor;
       body = res.ancestor ? `(not found; nearest existing folder: ${escapeControl(res.ancestor)})` : "(not found)";
+      if (sib.named && sib.write === undefined) {
+        rec.sibling = "noted";
+        body += "\na call in this message writes this path";
+      } else if (sib.write !== undefined) {
+        const r = writtenBlock(sib.write, res as Resolution & { real: string }, a, budget);
+        rec.outcome = r.outcome;
+        rec.sibling = "shown";
+        body = r.body;
+        fileText = true;
+        note = `file; ${SIBLING_NEW}`;
+      }
     } else if (res.outcome === "withheld") {
       rec.real = res.real;
       body = "(withheld: this path is never shown)";
@@ -723,6 +808,13 @@ export function readPaths(asked: string[], scope: JudgeReadScope, budget: { left
       rec.real = res.real;
       rec.outcome = "withheld";
       body = "(not a folder)";
+    } else if (sib.named && sib.write === undefined) {
+      // another call of the message changes this file, or the written text cannot be trusted: the file is not shown
+      rec.real = res.real;
+      rec.outcome = "changed";
+      rec.sibling = "hidden";
+      body = `(${SIBLING_HIDDEN})`;
+      note = SIBLING_HIDDEN;
     } else {
       rec.real = res.real;
       Object.assign(rec, ofStat(res.st as fs.BigIntStats));
@@ -734,10 +826,17 @@ export function readPaths(asked: string[], scope: JudgeReadScope, budget: { left
         rec.outcome = r.outcome;
         body = r.body;
         fileText = true;
+        if (sib.write !== undefined) {
+          rec.sibling = "shown";
+          note = `file; ${SIBLING_OLD}`;
+          const w = writtenBlock(sib.write, res as Resolution & { real: string }, a, budget);
+          extra = { header: header(a, rec, res, `file; ${SIBLING_TEXT}`), body: w.body };
+        }
       }
     }
     records.push(rec);
-    blocks.push({ header: `${redactCommand(escapeControl(a))} -> ${rec.real ? redactCommand(escapeControl(askable(rec.real, scope))) : "-"} (${HEADER_NOTE[rec.outcome]}${res.literal ? "; read by its literal name, no line window" : ""})`, body: fileText ? body : body.split("\n").map((l) => redactCommand(l)).join("\n") });
+    blocks.push({ header: header(a, rec, res, note ?? HEADER_NOTE[rec.outcome]), body: fileText ? body : body.split("\n").map((l) => redactCommand(l)).join("\n") });
+    if (extra) blocks.push(extra);
   }
   return { blocks, records };
 }
@@ -751,8 +850,9 @@ export function readsUnchanged(records: ReadRecord[], scope: JudgeReadScope): bo
   try {
     for (const r of records) {
       // a virtual name is answered from texts the cache key already covers; every other name (`./pi-foreman:task` included) is statted
+      // a virtual name is answered from texts the cache key already covers; every other name (`./pi-foreman:task` included) is statted
       if (virtualName(r.asked)) continue;
-      if (r.outcome === "changed") return false;
+      if (r.outcome === "changed" || r.sibling) return false;
       const now = resolveReadable(r.asked, scope);
       if (now.outcome !== classOf(r.outcome)) return false;
       if ((now.real ?? undefined) !== r.real) return false;

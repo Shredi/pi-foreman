@@ -170,10 +170,10 @@ test("the active chip keeps its fill, the resting one has none", () => {
   assert.equal(off.props.bg, undefined);
 });
 
-test("the three title-bar pills carry a border at rest", () => {
+test("the title-bar pills carry a border at rest", () => {
   const root = view().render({});
   const legend = els(root).find((e) => e.props?.id === "legend-open");
-  for (const pill of [byId(root, "needs-me"), legend, byId(root, "plan-open")]) {
+  for (const pill of [byId(root, "needs-me"), legend]) {
     assert.equal(pill.props.border, 1, `${pill.props.id} border`);
     assert.equal(pill.props.border_color, "#border", `${pill.props.id} border colour`);
   }

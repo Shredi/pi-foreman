@@ -1,7 +1,7 @@
 """Replay: reviewer repeat-fail climb, review panel and plan review on the fake provider.
 
 Repeat-fail: `ladder.reviewerClimb` enabled with reviewer.strong = senior-reviewer; the reviewer FAILs
-item 1 twice, first at `calc.py:2` and then at `calc.py:7` (another finding, so the loop guard does not read it as a repeat), so the third reviewer launch goes to the strong rung
+item 1 twice, first at `calc.py:2` and then at `calc.py:7` (another finding, with another fault class, so the loop guard reads it neither as a repeat nor as a chase), so the third reviewer launch goes to the strong rung
 (`rung_up` review_fail_repeat), whose PASS ends the round.
 Panel: `ladder.reviewPanel` with a senior-reviewer shadow on `pre-pr`. The primary reviewer runs alone; its run end
 lists the shadow launch, the foreman issues `[panel-shadow:<strong>] [pre-pr]` (`panel {decision: launched}`), the

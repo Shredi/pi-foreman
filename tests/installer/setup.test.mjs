@@ -339,25 +339,25 @@ test("--remove keeps a hand-edited block", () => {
   assert.deepEqual(readSettings(env).subagents.agentOverrides.builder.tools, ["read"]);
 });
 
-test("Pi outside 1.9.x is refused and nothing is written", () => {
+test("Pi outside 1.10.x is refused and nothing is written", () => {
   const env = fresh();
   seed(env);
   const before = snapshot(env.base);
   const r = run(env, [], { FAKE_PI_VERSION: "1.2.0" });
   assert.notEqual(r.code, 0);
-  assert.match(r.out, /outside the supported range 1\.9\.x/);
-  assert.match(r.out, /pi-coding-agent@1\.9\.0 \(pinned\)/);
+  assert.match(r.out, /outside the supported range 1\.10\.x/);
+  assert.match(r.out, /pi-coding-agent@1\.10\.0 \(pinned\)/);
   assert.deepEqual(snapshot(env.base), before);
   assert.deepEqual(installs(env), []);
 });
 
-test("Pi on an older minor (1.8.0) stops, names the PI_FOREMAN_PI_BIN path and writes nothing", () => {
+test("Pi on an older minor (1.9.0) stops, names the PI_FOREMAN_PI_BIN path and writes nothing", () => {
   const env = fresh();
   seed(env);
   const before = snapshot(env.base);
-  const r = run(env, [], { FAKE_PI_VERSION: "1.8.0" });
+  const r = run(env, [], { FAKE_PI_VERSION: "1.9.0" });
   assert.notEqual(r.code, 0);
-  assert.match(r.out, /Pi 1\.8\.0 is outside the supported range 1\.9\.x/);
+  assert.match(r.out, /Pi 1\.9\.0 is outside the supported range 1\.10\.x/);
   assert.ok(r.out.includes(FAKE_PI) && r.out.includes("PI_FOREMAN_PI_BIN"), r.out);
   assert.match(r.out, /which -a pi|where pi/);
   assert.deepEqual(snapshot(env.base), before);
@@ -370,16 +370,16 @@ test("Pi on a new major (2.0.0) stops and writes nothing", () => {
   const r = run(env, [], { FAKE_PI_VERSION: "2.0.0" });
   assert.notEqual(r.code, 0);
   assert.match(r.out, /Pi 2\.0\.0 is outside the supported range/);
-  assert.match(r.out, /pi-coding-agent@1\.9\.0 \(pinned\)/);
+  assert.match(r.out, /pi-coding-agent@1\.10\.0 \(pinned\)/);
   assert.deepEqual(snapshot(env.base), before);
 });
 
-for (const v of ["1.10.0", "1.12.0"]) {
+for (const v of ["1.11.0", "1.12.0"]) {
   test(`Pi on a newer minor (${v}) warns and setup completes`, () => {
     const env = fresh();
     const r = run(env, [], { FAKE_PI_VERSION: v });
     assert.equal(r.code, 0, r.out);
-    assert.ok(r.out.includes(`Warning: Pi ${v} is newer than the supported line 1.9.x`), r.out);
+    assert.ok(r.out.includes(`Warning: Pi ${v} is newer than the supported line 1.10.x`), r.out);
     assert.match(r.out, /break a feature at runtime/);
     assert.match(r.out, /report problems/);
     assert.ok(r.out.includes(FAKE_PI), r.out);
