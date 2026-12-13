@@ -1,0 +1,516 @@
+"""`foreman session prune --dry-run` previews every phase of the real run (mark, remote terminals, local terminals and worktrees)
+without changing session state, and in a session `prune` touches only the entries that session opened.
+
+All tests use temp agent dirs, the fake hc of tests/fakes (found through PATH) and temp git repos: no real hc, herdr or session."""
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+TESTS = Path(__file__).resolve().parent
+sys.path.insert(0, str(TESTS))
+sys.path.insert(0, str(TESTS.parent / "scripts"))
+from test_foreman_session_remote import RemoteBase, lines_of  # noqa: E402
+import foreman_session as fs  # noqa: E402
+import safe_ops  # noqa: E402
+
+SKIP = "(opened by another session; --all includes it)"
+CLOSED = "4:closed:-:0"
+LINE = re.compile(r"^(would|may|unknown) (.+?) (\S+)  (fm-\S+)(?:  \((.*)\))?$")
+
+
+def child_of(label):
+    return "fm-%s-abc123" % label
+
+
+class PreviewBase(RemoteBase):
+    """One `world` is an agent dir, a fake-hc state dir, a repo with managed worktrees; `build` makes two identical ones."""
+
+    def setUp(self):
+        super().setUp()
+        self.now = time.time()
+
+    def git(self, cwd, *args):
+        return subprocess.run(["git", "-C", str(cwd), "-c", "core.autocrlf=false", "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+                              + list(args), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=True).stdout.decode()
+
+    def world(self, name="w"):
+        root = self.tmp / name
+        w = {"root": root, "adir": root / "agent", "hc": root / "hcstate", "log": root / "hc.log", "entries": [], "terminals": {},
+             "repo": root / "repo"}
+        w["adir"].mkdir(parents=True)
+        w["hc"].mkdir()
+        w["repo"].mkdir()
+        (w["adir"] / "foreman.json").write_text(json.dumps({"close": {"worktreeDir": str(root / "wts" / "<repo>")},
+                                                            "sessions": {"machines": {"alpha": {"parentName": "beta"}}}}), "utf-8")
+        self.git(w["repo"], "init", "-q", "-b", "main")
+        (w["repo"] / "a.txt").write_text("a\n", "utf-8")
+        self.git(w["repo"], "add", "a.txt")
+        self.git(w["repo"], "commit", "-q", "-m", "init")
+        return w
+
+    def worktree(self, w, name, detach=False):
+        path = w["root"] / "wts" / "repo" / name
+        self.git(w["repo"], "worktree", "add", "-q", *(["--detach", str(path)] if detach else ["-b", name, str(path)]))
+        return str(path)
+
+    def add(self, w, label, status="closed", terminal=None, address=None, **over):
+        """A registry entry; `terminal` a dict for the fake hc (state/name/...), put at `address` (default tN)."""
+        child = child_of(label)
+        entry = {"label": label, "child": child, "handoff": str(w["root"] / "handoffs" / label), "status": status, "backend": "hc",
+                 "parent": "me"}
+        if terminal is not None:
+            address = address or "t%d" % (len(w["terminals"]) + 1)
+            entry["hc"] = {"address": address, "space": None}
+            w["terminals"][address] = dict({"address": address, "name": fs.hc_name(child), "state": "finished", "labels": {}}, **terminal)
+        entry.update(over)
+        w["entries"].append(entry)
+        return entry
+
+    def save(self, w):
+        fs.write_registry(w["adir"], {"version": 1, "sessions": w["entries"]})
+        (w["hc"] / "terminals.json").write_text(json.dumps(w["terminals"]), "utf-8")
+        (w["hc"] / "counter").write_text("50", "utf-8")
+
+    def prune(self, w, *args, alive=False, **env):
+        """`prune` against the world; (code, stdout, stderr, hc calls)."""
+        w["log"].unlink(missing_ok=True)
+        env = dict({"PI_CODING_AGENT_DIR": str(w["adir"]), "FAKE_HC_STATE": str(w["hc"]), "FAKE_HC_LOG": str(w["log"])}, **env)
+        with mock.patch.object(fs, "process_alive", return_value=alive), mock.patch.object(fs.time, "time", return_value=self.now):
+            code, out, err = self.run_main("prune", "--agent-dir", str(w["adir"]), *args, **env)
+        return code, out, err, lines_of(w["log"])
+
+    def registry(self, w):
+        return {s["child"]: s for s in fs.read_registry(w["adir"])["sessions"]}
+
+    @staticmethod
+    def actions(out):
+        """{(certainty, verb, child)} of the preview lines after the pruned count."""
+        rows = [LINE.match(l) for l in out.splitlines()]
+        return {(m.group(1), m.group(2), m.group(4)) for m in rows if m}
+
+    def snapshot(self, root):
+        rows = {}
+        for dirpath, dirs, files in os.walk(root):
+            for name in files + dirs:
+                p = Path(dirpath) / name
+                st = p.lstat()
+                digest = hashlib.sha256(p.read_bytes()).hexdigest() if p.is_file() and not p.is_symlink() else None
+                rows[str(p.relative_to(root))] = (st.st_size, st.st_mtime_ns, digest)
+        return rows
+
+
+class NoSideEffects(PreviewBase):
+    """T1: the preview reads only; the tree, the hc calls, the repo and the worktrees stay as they were."""
+
+    def test_nothing_changes_and_only_read_verbs_reach_hc(self):
+        w = self.world()
+        wt = self.worktree(w, "fin")
+        os.utime(Path(wt) / "a.txt", (self.now - 500, self.now - 500))  # a stale index entry: a plain `git status` would refresh it
+        self.add(w, "fin", terminal={}, cwd=wt, worktreePending=True)
+        self.add(w, "old", terminal={"state": "live"}, reapSeenAt=self.now - 600)
+        self.add(w, "gone", "open", hc={"address": "t77", "space": None}, cwd=str(w["root"]))
+        self.add(w, "rcl", "closing", machine="alpha", hc={"address": "alpha/t5", "space": None}, attach={"address": "t8"})
+        w["terminals"]["alpha/t5"] = {"address": "alpha/t5", "state": "finished", "labels": {}}
+        w["terminals"]["t8"] = {"address": "t8", "state": "live", "labels": {}}
+        self.save(w)
+        before_tree, before_git = self.snapshot(w["root"]), self.git(w["repo"], "worktree", "list") + self.git(w["repo"], "branch")
+        with mock.patch.object(safe_ops, "archive_before_remove") as archive, mock.patch.object(safe_ops, "remove_worktree") as remove:
+            code, out, err, calls = self.prune(w, "--dry-run")
+        self.assertEqual(code, 0, err)
+        archive.assert_not_called()
+        remove.assert_not_called()
+        self.assertEqual({c[0] for c in calls}, {"ls", "get"}, calls)
+        self.assertFalse((w["adir"] / "pi-foreman" / "state" / "sessions.lock").exists())
+        after_tree = self.snapshot(w["root"])
+        after_tree.pop("hc.log", None)
+        before_tree.pop("hc.log", None)
+        self.assertEqual(after_tree, before_tree)
+        self.assertEqual(self.git(w["repo"], "worktree", "list") + self.git(w["repo"], "branch"), before_git)
+        self.assertIn("would prune gone", out)
+        self.assertIn("further actions", out)
+
+    def test_git_optional_locks_is_set_during_the_preview_and_restored(self):
+        w = self.world()
+        self.add(w, "a", "open", hc={"address": "t77", "space": None})
+        self.save(w)
+        seen = []
+        real = fs.reap_local_closed
+
+        def spy(*a, **k):
+            seen.append(os.environ.get("GIT_OPTIONAL_LOCKS"))
+            return real(*a, **k)
+        with mock.patch.object(fs, "reap_local_closed", side_effect=spy), mock.patch.dict(os.environ):
+            os.environ.pop("GIT_OPTIONAL_LOCKS", None)
+            self.prune(w, "--dry-run")
+            self.assertNotIn("GIT_OPTIONAL_LOCKS", os.environ)
+            self.prune(w)
+        self.assertEqual(seen, ["0", None])
+        self.assertIsNone(fs.PREVIEW)
+
+    def test_the_registry_a_preview_returns_is_a_copy(self):
+        w = self.world()
+        self.add(w, "a", "open", hc={"address": "t77", "space": None})
+        self.save(w)
+        fs.PREVIEW = fs.Preview(None)
+        try:
+            first = fs.read_registry(w["adir"])
+            first["sessions"][0]["status"] = "changed"
+            self.assertEqual(fs.read_registry(w["adir"])["sessions"][0]["status"], "open")
+            fs.write_registry(w["adir"], first)
+            first["sessions"][0]["status"] = "again"
+            self.assertEqual(fs.read_registry(w["adir"])["sessions"][0]["status"], "changed")
+        finally:
+            fs.PREVIEW = None
+        self.assertEqual(self.registry(w)["fm-a-abc123"]["status"], "open")  # disk untouched
+
+
+class Equivalence(PreviewBase):
+    """T2: the same world, previewed and then run for real, names what the real run does."""
+
+    def build(self, name):
+        w = self.world(name)
+        wt = self.worktree(w, "fin")
+        self.add(w, "fin", terminal={}, cwd=wt, worktreePending=True)  # finished terminal, close-flow closed, worktree to go
+        self.add(w, "old", terminal={"state": "live"}, reapSeenAt=self.now - 600)  # live past the grace: ended and removed
+        self.add(w, "new", terminal={"state": "live"})  # first sighting: nothing yet
+        self.add(w, "gone", "open", hc={"address": "t77", "space": None})  # phase 1 prunes it; the reap then sees no terminal
+        self.add(w, "rcl", "closing", machine="alpha", hc={"address": "alpha/t5", "space": None}, attach={"address": "t8"})
+        self.add(w, "rlive", "closing", machine="alpha", hc={"address": "alpha/t6", "space": None}, closeTriedAt=self.now - 10000)
+        w["terminals"]["alpha/t5"] = {"address": "alpha/t5", "state": "finished", "labels": {}}
+        w["terminals"]["alpha/t6"] = {"address": "alpha/t6", "state": "live", "labels": {}, "foreground": {"name": "bash"}}
+        w["terminals"]["t8"] = {"address": "t8", "state": "live", "labels": {}}
+        self.save(w)
+        return w, wt
+
+    def effects(self, w, calls, wt, before):
+        by_address = {e["hc"]["address"]: e["child"] for e in w["entries"] if isinstance(e.get("hc"), dict)}
+        found = {("remove terminal", by_address[c[1]]) for c in calls if c[0] == "rm"}
+        found |= {("end program", by_address[c[1]]) for c in calls if c[0] == "kill" and c[1] in by_address}
+        found |= {("end attach terminal", child_of("rcl")) for c in calls if c[0] == "kill" and c[1] == "t8"}
+        if not Path(wt).exists():
+            found.add(("remove worktree (and branch if merged)", child_of("fin")))
+        now = self.registry(w)
+        found |= {("close", c) for c, s in now.items() if s["status"] == "closed" and before[c]["status"] in ("closing", "open") and s.get("machine")}
+        found |= {("reopen", c) for c, s in now.items() if s["status"] == "open" and before[c]["status"] == "closing"}
+        removed = {c for v, c in found if v == "remove terminal"}
+        found |= {("mark reaped", c) for c, s in now.items() if s.get("reaped") and not before[c].get("reaped") and c not in removed}
+        return found
+
+    def test_would_is_done_and_everything_done_is_named(self):
+        pw, pwt = self.build("p")
+        rw, rwt = self.build("r")
+        before = self.registry(rw)
+        code, preview, err, calls = self.prune(pw, "--dry-run")
+        self.assertEqual(code, 0, err)
+        code, real, err, calls = self.prune(rw)
+        self.assertEqual(code, 0, err)
+        named = self.actions(preview)
+        done = self.effects(rw, calls, rwt, before)
+        would = {(v, c) for (cert, v, c) in named if cert == "would"}
+        named_any = {(v, c) for (_, v, c) in named}
+        # phase 1's own marks are the `would prune` lines (they have no verb here)
+        self.assertEqual(sorted(re.findall(r"would prune \S+  (\S+)", preview)), [child_of("gone")])
+        for item in would:
+            self.assertIn(item, done, "previewed but not done: %s" % (item,))
+        for item in done:
+            self.assertIn(item, named_any, "done but not previewed: %s" % (item,))
+        # the entry the first phase prunes reaches the local pass and the reap in the preview as it does in the real run
+        self.assertIn(("would", "mark reaped", child_of("gone")), named)
+        self.assertTrue(self.registry(rw)[child_of("gone")]["reaped"])
+        self.assertIn(("may", "end program", child_of("new")), named)
+        self.assertEqual(self.registry(rw)[child_of("new")].get("reaped"), None)
+        self.assertEqual(preview.count("further actions"), 1)
+
+    def test_a_preview_counts_what_it_names_and_the_uncertain_ones(self):
+        w, _ = self.build("c")
+        _, out, _, _ = self.prune(w, "--dry-run")
+        lines = [m for m in map(LINE.match, out.splitlines()) if m]
+        total = re.search(r"^(\d+) further actions \((\d+) uncertain\)$", out, re.M)
+        self.assertEqual((int(total.group(1)), int(total.group(2))), (len(lines), len([m for m in lines if m.group(1) != "would"])))
+
+    def test_a_prune_closed_entry_blocks_a_worktree_in_both_runs(self):
+        for dry in (True, False):
+            with self.subTest(dry=dry):
+                w = self.world("k%d" % dry)
+                wt = self.worktree(w, "shared")
+                self.add(w, "h", terminal={}, cwd=wt, worktreePending=True)
+                self.add(w, "p", "open", hc={"address": "t77", "space": None}, cwd=wt)  # `prune` closes it: it may be restarted
+                self.save(w)
+                code, out, err, calls = self.prune(w, *(["--dry-run"] if dry else []))
+                self.assertEqual(code, 0, err)
+                self.assertTrue(Path(wt).exists())
+                if dry:
+                    self.assertTrue([a for a in self.actions(out) if a[1].startswith("keep worktree: ") and a[2] == child_of("h")], out)
+                else:
+                    self.assertIn("worktree kept: a restartable session uses the folder", self.registry(w)[child_of("h")]["lastError"])
+
+
+class Scope(PreviewBase):
+    """T3, T4: the parent's id scopes every phase, in the preview and in the real run."""
+
+    def build(self, name="s"):
+        w = self.world(name)
+        wts = {n: self.worktree(w, n) for n in ("mine", "theirs")}
+        self.add(w, "mine", terminal={}, cwd=wts["mine"], worktreePending=True)
+        self.add(w, "theirs", terminal={}, cwd=wts["theirs"], worktreePending=True, parent="other")
+        self.add(w, "orphan", terminal={}, parent=None)
+        self.add(w, "theirsdone", terminal=None, parent="other", reaped=True, hc={"address": "t60", "space": None})
+        self.add(w, "rmine", "closing", machine="alpha", hc={"address": "alpha/t5", "space": None})
+        self.add(w, "rtheirs", "closing", machine="alpha", hc={"address": "alpha/t6", "space": None}, parent="other")
+        self.add(w, "gonetheirs", "open", hc={"address": "t77", "space": None}, parent="other")
+        w["terminals"]["alpha/t5"] = {"address": "alpha/t5", "state": "finished", "labels": {}}
+        w["terminals"]["alpha/t6"] = {"address": "alpha/t6", "state": "finished", "labels": {}}
+        self.save(w)
+        return w, wts
+
+    def test_only_own_entries_are_touched_and_foreign_ones_named_skipped(self):
+        for dry in (True, False):
+            with self.subTest(dry=dry):
+                w, wts = self.build("s%d" % dry)
+                code, out, err, calls = self.prune(w, "--parent-id", "me", *(["--dry-run"] if dry else []))
+                self.assertEqual(code, 0, err)
+                for label in ("theirs", "orphan", "rtheirs", "gonetheirs"):
+                    self.assertIn("skipped %s  %s  %s" % (label, child_of(label), SKIP), out)
+                    self.assertEqual(out.count("skipped %s " % label), 1)
+                self.assertNotIn("theirsdone", out)  # nothing left to do for it: not even a skipped line
+                if not dry:
+                    self.assertEqual(sorted(c[1] for c in calls if c[0] == "rm"), ["alpha/t5", "t1"])
+                    self.assertTrue(Path(wts["theirs"]).exists())
+                    self.assertFalse(Path(wts["mine"]).exists())
+                    self.assertEqual(self.registry(w)[child_of("gonetheirs")]["status"], "open")
+                else:
+                    self.assertEqual({c[0] for c in calls}, {"ls", "get"})
+                    self.assertFalse([a for a in self.actions(out) if a[2] in {child_of(n) for n in ("theirs", "orphan", "rtheirs", "gonetheirs")}])
+
+    def test_all_and_a_plain_shell_take_every_entry(self):
+        for extra, env in ((("--parent-id", "me", "--all"), {}), ((), {"PI_INTERCOM_SESSION_ID": "", "PI_INTERCOM_STABLE_ID": ""})):
+            for dry in (True, False):
+                with self.subTest(extra=extra, dry=dry):
+                    w, wts = self.build("a%d%d" % (len(extra), dry))
+                    code, out, err, calls = self.prune(w, *extra, *(["--dry-run"] if dry else []), **env)
+                    self.assertEqual(code, 0, err)
+                    self.assertNotIn("skipped", out)
+                    if dry:
+                        for label in ("theirs", "orphan", "rtheirs"):
+                            self.assertTrue([a for a in self.actions(out) if a[2] == child_of(label)], label)
+                        self.assertIn("would prune gonetheirs", out)
+                    else:
+                        self.assertFalse(Path(wts["theirs"]).exists())
+                        self.assertEqual(self.registry(w)[child_of("gonetheirs")]["status"], "closed")
+
+    def test_the_list_pass_keeps_its_scope(self):
+        w, wts = self.build("l")
+        with mock.patch.object(fs, "hc_terminal_addresses", return_value=set()):
+            code, out, err = self.run_main("list", "--agent-dir", str(w["adir"]), PI_CODING_AGENT_DIR=str(w["adir"]),
+                                           FAKE_HC_STATE=str(w["hc"]), PI_INTERCOM_SESSION_ID="me")
+        self.assertEqual(code, 0, err)
+        self.assertFalse(Path(wts["theirs"]).exists())  # `list` reaps every session's closed child, as documented
+
+
+class OpenEntries(PreviewBase):
+    """T5: an open entry with a live process, a listed terminal or an unreadable listing is left alone."""
+
+    def test_nothing_happens_to_a_live_or_unknown_entry(self):
+        for dry in (True, False):
+            with self.subTest(dry=dry):
+                w = self.world("o%d" % dry)
+                self.add(w, "listed", "open", terminal={"state": "live"})
+                self.add(w, "alive", "open", hc={"address": "t77", "space": None})
+                (w["adir"] / "pi-foreman" / "state" / "live").mkdir(parents=True)
+                (w["adir"] / "pi-foreman" / "state" / "live" / "0.json").write_text(json.dumps({"intercomId": child_of("alive"), "pid": 4242}), "utf-8")
+                self.save(w)
+                code, out, err, calls = self.prune(w, *(["--dry-run"] if dry else []), alive=True)
+                self.assertEqual(code, 0, err)
+                self.assertEqual({s["status"] for s in self.registry(w).values()}, {"open"})
+                self.assertNotIn("prune", out.replace("0 would be pruned", "").replace("0 pruned", ""))
+                self.assertEqual([c for c in calls if c[0] in ("kill", "rm")], [])
+        w = self.world("unreadable")
+        self.add(w, "listing", "open", hc={"address": "t77", "space": None})
+        self.save(w)
+        code, out, err, calls = self.prune(w, "--dry-run", FAKE_HC_FAIL="1")
+        self.assertEqual(self.registry(w)[child_of("listing")]["status"], "open")
+        self.assertIn("0 would be pruned", out)
+
+
+class Remote(PreviewBase):
+    """T6, T7: the remote pass in the preview."""
+
+    def remote(self, w, label, status, state, address="alpha/t5", notice=None, **over):
+        self.add(w, label, status, machine="alpha", hc={"address": address, "space": None}, **over)
+        w["terminals"][address] = {"address": address, "state": state, "labels": {"fm.notice": notice} if notice else {},
+                                   "foreground": {"name": "bash"}}
+
+    def test_expired_finished_closing_closes_and_removes(self):
+        w = self.world()
+        self.remote(w, "e", "closing", "finished", closeTriedAt=self.now - 10000)
+        self.save(w)
+        _, out, _, calls = self.prune(w, "--dry-run")
+        self.assertEqual(self.actions(out), {("would", "remove terminal", child_of("e")), ("would", "close", child_of("e"))})
+        self.assertEqual(self.registry(w)[child_of("e")]["status"], "closing")
+
+    def test_a_closed_leftover_that_is_gone_is_marked_reaped(self):
+        w = self.world()
+        self.add(w, "g", "closed", machine="alpha", hc={"address": "alpha/t5", "space": None})
+        self.save(w)
+        _, out, _, _ = self.prune(w, "--dry-run")
+        self.assertEqual(self.actions(out), {("would", "mark reaped", child_of("g"))})
+
+    def test_a_closed_label_seen_just_now_may_end_the_program_later_an_old_one_does(self):
+        w = self.world()
+        self.remote(w, "young", "closing", "live", notice=CLOSED, closeTriedAt=self.now - 10000, closedSeenAt=self.now - 5, closedSeenSeq=4,
+                    address="alpha/t5")
+        self.remote(w, "older", "closing", "live", notice=CLOSED, closeTriedAt=self.now - 10000, closedSeenAt=self.now - 500, closedSeenSeq=4,
+                    address="alpha/t6")
+        self.save(w)
+        _, out, _, calls = self.prune(w, "--dry-run")
+        named = self.actions(out)
+        self.assertIn(("may", "end program", child_of("young")), named)
+        self.assertIn(("would", "end program", child_of("older")), named)
+        self.assertIn(("may", "remove terminal", child_of("older")), named)
+        self.assertIn(("may", "close", child_of("older")), named)
+        self.assertEqual([c for c in calls if c[0] in ("kill", "rm")], [])
+        w2 = self.world("real")
+        self.remote(w2, "older", "closing", "live", notice=CLOSED, closeTriedAt=self.now - 10000, closedSeenAt=self.now - 500, closedSeenSeq=4,
+                    address="alpha/t6")
+        self.save(w2)
+        _, _, _, calls = self.prune(w2)
+        self.assertEqual([c for c in calls if c[0] == "kill"], [["kill", "alpha/t6"]])
+
+    def test_a_live_terminal_without_the_label_clears_the_attempt(self):
+        w = self.world()
+        for label, status in (("c", "closing"), ("o", "open"), ("p", "pending")):
+            self.remote(w, label, status, "live", address="alpha/t%d" % (10 + len(w["entries"])), closeTriedAt=self.now - 10000)
+        self.save(w)
+        _, out, _, _ = self.prune(w, "--dry-run")
+        self.assertIn(("would", "reopen", child_of("c")), self.actions(out))
+        self.assertIn("would clear close attempt o  %s  (still open)" % child_of("o"), out)
+        self.assertIn("would clear close attempt p  %s  (pending)" % child_of("p"), out)
+
+    def test_an_unreadable_terminal_is_unknown_in_the_preview_and_paused_by_the_real_run(self):
+        for dry in (True, False):
+            with self.subTest(dry=dry):
+                w = self.world("u%d" % dry)
+                self.remote(w, "x", "closing", "finished", closeTriedAt=self.now - 10000)
+                self.remote(w, "y", "closed", "finished", address="alpha/t6")  # a leftover on the machine that did not answer
+                self.save(w)
+                code, out, err, _ = self.prune(w, *(["--dry-run"] if dry else []), FAKE_HC_FAIL="1")
+                self.assertEqual(code, 0, err)
+                if dry:
+                    self.assertIn(("unknown", "close", child_of("x")), self.actions(out))
+                    self.assertIn(("unknown", "remove terminal", child_of("y")), self.actions(out))
+                    self.assertIn("preview: pi-foreman session: remote terminal could not be removed", err)
+                    self.assertNotIn("passRetryAt", self.registry(w)[child_of("x")])
+                else:
+                    self.assertIsNotNone(self.registry(w)[child_of("x")].get("passRetryAt"))
+                    self.assertTrue(err.startswith("pi-foreman session: remote terminal could not be removed"))
+
+
+class LocalPass(PreviewBase):
+    """T7 (local), T8, T8b, T9."""
+
+    def test_a_live_terminal_seen_first_may_be_ended_later(self):
+        w = self.world()
+        self.add(w, "l", terminal={"state": "live"})
+        self.save(w)
+        _, out, _, calls = self.prune(w, "--dry-run")
+        self.assertIn(("may", "end program", child_of("l")), self.actions(out))
+        self.assertNotIn("reapSeenAt", self.registry(w)[child_of("l")])
+        self.assertEqual([c for c in calls if c[0] in ("kill", "rm")], [])
+
+    def test_an_unreadable_local_terminal_is_unknown(self):
+        w = self.world()
+        self.add(w, "l", terminal={})
+        self.save(w)
+        _, out, _, _ = self.prune(w, "--dry-run", FAKE_HC_FAIL="1")
+        self.assertIn(("unknown", "remove terminal", child_of("l")), self.actions(out))
+
+    def test_a_pending_worktree_may_go_a_dirty_one_is_kept(self):
+        w = self.world()
+        clean, dirty = self.worktree(w, "clean"), self.worktree(w, "dirty")
+        (Path(dirty) / "a.txt").write_text("changed\n", "utf-8")
+        self.add(w, "clean", terminal={}, cwd=clean, worktreePending=True)
+        self.add(w, "dirty", terminal={}, cwd=dirty, worktreePending=True)
+        self.add(w, "prunedone", "closed", terminal={}, cwd=self.worktree(w, "pc"), worktreePending=True, closedBy="prune")
+        self.save(w)
+        _, out, _, _ = self.prune(w, "--dry-run")
+        named = self.actions(out)
+        self.assertIn(("may", "remove worktree (and branch if merged)", child_of("clean")), named)
+        self.assertTrue([a for a in named if a[1].startswith("keep worktree: ") and a[2] == child_of("dirty")], out)
+        self.assertFalse([a for a in named if "worktree" in a[1] and a[2] == child_of("prunedone")])
+        self.assertTrue(Path(clean).exists() and Path(dirty).exists())
+        self.assertIn("retried after the reap pause", out)
+
+    def test_silent_bookkeeping_is_shown(self):
+        w = self.world()
+        plain = w["root"] / "plain"
+        plain.mkdir()
+        detached = self.worktree(w, "det", detach=True)
+        self.add(w, "nofolder", terminal={}, cwd=str(w["root"] / "missing"), worktreePending=True)
+        self.add(w, "unmanaged", terminal={}, cwd=str(plain), worktreePending=True)
+        self.add(w, "detached", terminal={}, cwd=detached, worktreePending=True)
+        self.add(w, "noaddress", "closed")
+        self.add(w, "othername", terminal={"name": "someone-else"})
+        self.save(w)
+        _, out, _, _ = self.prune(w, "--dry-run")
+        for label, why in (("nofolder", "the folder does not exist"), ("unmanaged", "not a managed worktree"),
+                           ("detached", "detached HEAD or the default branch")):
+            self.assertIn("would mark worktree done, folder kept %s  %s  (%s)" % (label, child_of(label), why), out)
+        self.assertIn("would mark reaped noaddress  %s  (no or invalid terminal address: terminal not read)" % child_of("noaddress"), out)
+        self.assertIn("would mark reaped othername  %s  (terminal has another name: left alone)" % child_of("othername"), out)
+
+    def test_hc_not_found_is_named_in_the_mark_reaped_line(self):
+        w = self.world()
+        self.add(w, "nohc", terminal={})
+        self.save(w)
+        _, out, _, _ = self.prune(w, "--dry-run", HC_BIN=str(w["root"] / "no-such-hc"))
+        self.assertIn("would mark reaped nohc  %s  (hc not found: terminal not read)" % child_of("nohc"), out)
+
+    def test_a_paused_entry_is_held_and_nothing_else(self):
+        for dry in (True, False):
+            with self.subTest(dry=dry):
+                w = self.world("h%d" % dry)
+                self.add(w, "p", terminal={}, reapRetryAt=self.now - 10)
+                self.save(w)
+                code, out, err, calls = self.prune(w, *(["--dry-run"] if dry else []))
+                self.assertEqual([c for c in calls if c[0] in ("kill", "rm")], [])
+                if dry:
+                    self.assertIn("held p  %s  (retry paused)" % child_of("p"), out)
+                    self.assertIn("0 further actions (0 uncertain)", out)
+                else:
+                    self.assertNotIn("held", out)
+                self.assertFalse(self.registry(w)[child_of("p")].get("reaped"))
+
+
+class ReapScope(PreviewBase):
+    """D4: `reap_local_closed` names only a foreign entry that would get work; the default scope is unchanged."""
+
+    def test_owner_and_skipped(self):
+        w = self.world()
+        self.add(w, "mine", terminal={})
+        self.add(w, "theirs", terminal={}, parent="other")
+        self.add(w, "old", terminal=None, parent="other", reaped=True)
+        self.save(w)
+        skipped = {}
+        with mock.patch.dict(os.environ, {"PI_CODING_AGENT_DIR": str(w["adir"]), "FAKE_HC_STATE": str(w["hc"])}):
+            fs.reap_local_closed(w["adir"], io.StringIO(), owner="me", skipped=skipped)
+        self.assertEqual(list(skipped), [child_of("theirs")])
+        self.assertTrue(self.registry(w)[child_of("mine")]["reaped"])
+        self.assertFalse(self.registry(w)[child_of("theirs")].get("reaped"))
+        with mock.patch.dict(os.environ, {"PI_CODING_AGENT_DIR": str(w["adir"]), "FAKE_HC_STATE": str(w["hc"])}):
+            fs.reap_local_closed(w["adir"], io.StringIO())
+        self.assertTrue(self.registry(w)[child_of("theirs")]["reaped"])
+
+
+if __name__ == "__main__":
+    unittest.main()

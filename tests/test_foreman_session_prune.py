@@ -27,6 +27,10 @@ class Prune(unittest.TestCase):
         self.adir = Path(self.tmp.name) / "agent"
         (self.adir / "pi-foreman" / "state" / "live").mkdir(parents=True)
         self.addCleanup(self.tmp.cleanup)
+        # a missing hc: the phases after the marking read no real terminal
+        patch = mock.patch.dict(os.environ, {"HC_BIN": str(Path(self.tmp.name) / "no-such-hc")})
+        patch.start()
+        self.addCleanup(patch.stop)
 
     def write(self, entries, lives=()):
         fs.write_registry(self.adir, {"sessions": entries})
