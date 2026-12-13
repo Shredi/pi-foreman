@@ -4,6 +4,7 @@
 // Seeds are 1..N (default 1-3). The registry (default extensions/core-adapter/test/parity-fuzz-targets.ts) exports TARGETS. A mismatch is shrunk, printed
 // (input, Python answer, TS answer) and ends the run with exit 1. Per target, up to 20 mismatching inputs are shrunk and each distinct
 // shrunk input is printed. With PI_FOREMAN_PARITY_COVER set the Python side runs under the hook's cover mode.
+// Exit codes: 0 every answer agrees; 1 a mismatch; 2 a usage error, no Python 3.13+, or a Python error (the batch did not start, failed to load the module, or timed out twice): its message is printed to stderr.
 import assert from "node:assert/strict";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";

@@ -250,9 +250,7 @@ test("the time limit stops the run and a grandchild that ignores SIGTERM, releas
     const parent = `require("child_process").spawn(process.execPath, ["-e", ${JSON.stringify(grand)}], { stdio: "ignore" }); setInterval(() => {}, 1000)`;
     const r = await finish(runRaw(dir, ["--timeout", "3", ...execArgs(parent)]));
     assert.equal(r.code, 124);
-    const m3 = /^foreman_test_run: time limit of 3 s reached after (\d+\.\d) s; stopped the run\n$/.exec(noStart(r.err));
-    assert.ok(m3, noStart(r.err));
-    assert.ok(Number(m3[1]) >= 3, `the reported figure ${m3[1]} is at least the limit`);
+    assert.match(noStart(r.err), /^foreman_test_run: time limit of 3 s reached after 3\.\d s; stopped the run\n$/);
     assert.ok(!fs.existsSync(lockFile(dir)));
     assert.ok(fs.existsSync(pidFile), "the grandchild started");
     assert.ok(await gone(Number(fs.readFileSync(pidFile, "utf8"))), "the grandchild is gone");
@@ -270,6 +268,8 @@ test("the time limit through the env applies with the lock off", async () => {
     const m = /time limit of 0\.5 s reached after (\d+\.\d) s/.exec(r.err);
     assert.ok(m, r.err);
     assert.ok(Number(m[1]) >= 0.5, `the reported figure ${m[1]} is at least the limit`);
+    // an unapplied limit would run until the test runner gives up, so a figure of 10 s or more means the limit did not stop the run in time
+    assert.ok(Number(m[1]) < 10, `the reported figure ${m[1]} is under 10 s`);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

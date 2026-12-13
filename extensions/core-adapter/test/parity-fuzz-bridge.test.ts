@@ -85,7 +85,7 @@ test("pyBatch retries once after a timeout and names the timeout when the retry 
   // the module stalls on its first load only (a marker file), like a runner that hangs one process
   const once = path.join(dir, "once_mod.py");
   fs.writeFileSync(once, `import os, time\nm = ${JSON.stringify(marker)}\nif not os.path.exists(m):\n    open(m, 'w').close()\n    time.sleep(60)\ndef echo(s):\n    return s\n`);
-  assert.deepEqual(pyBatch(py, { file: once, func: "echo", inputs: ["a"], timeoutMs: 4000 }), [{ ok: "a" }]);
+  assert.deepEqual(pyBatch(py, { file: once, func: "echo", inputs: ["a"], timeoutMs: 2000 }), [{ ok: "a" }]);
   const always = path.join(dir, "always_mod.py");
   fs.writeFileSync(always, "import time\ntime.sleep(60)\ndef echo(s):\n    return s\n");
   assert.throws(() => pyBatch(py, { file: always, func: "echo", inputs: ["a"], timeoutMs: 1500 }), /timed out twice \(timeout 1500 ms each\)/);
