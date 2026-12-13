@@ -1,5 +1,5 @@
 // judge-go D6, D8, D9: the approved-plan fact for a helper's judge call, who gets the plan ref, and the forgery rules.
-import { test } from "node:test";
+import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -10,6 +10,7 @@ import { latestCeremonyState, restorableApproval } from "../planstate.ts";
 import { PLAN, sharedWorld, world } from "./_r46world.ts";
 
 const tmp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "judge-plan-")));
+after(() => fs.rmSync(tmp, { recursive: true, force: true }));
 const agent = path.join(tmp, "agent");
 fs.mkdirSync(agent, { recursive: true });
 let n = 0;
@@ -87,7 +88,8 @@ test("a helper launched after the owner's dialog approval carries the plan ref, 
   assert.equal(l.blocked, null);
   const ref = planOf(a.inputOf(l.id));
   assert.ok(ref, "binding plan set");
-  assert.equal(ref!.path, w.planFile);
+  // the harness binds the canonical path; os.tmpdir() may be an 8.3 name on win32
+  assert.equal(ref!.path, fs.realpathSync.native(w.planFile));
   assert.equal(ref!.hash, w.hash());
   assert.deepEqual(approvedPlanFact(path.join(w.project, "..", "agent"), ref!)?.topic, "widget");
   await a.down();
@@ -144,6 +146,7 @@ test("a pending or revised checkpoint keeps its record across a reload (the lowe
 
 test("approvedPlanFact: the topic comes from the bound file name; a review save of a renamed copy cannot change it", () => {
   const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "judge-plan-topic-")));
+  try {
   const ag = path.join(dir, "agent");
   fs.mkdirSync(ag, { recursive: true });
   const body = "# Plan\n\n## Summary\n\nTidy the docs.\n";
@@ -156,4 +159,7 @@ test("approvedPlanFact: the topic comes from the bound file name; a review save 
   const odd = path.join(dir, "notes.md");
   fs.writeFileSync(odd, body);
   assert.equal(approvedPlanFact(ag, { path: odd, hash: planHash("notes.md", Buffer.from(body)) }), null, "a name that is no plan name");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

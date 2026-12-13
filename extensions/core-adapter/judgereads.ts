@@ -850,7 +850,6 @@ export function readsUnchanged(records: ReadRecord[], scope: JudgeReadScope): bo
   try {
     for (const r of records) {
       // a virtual name is answered from texts the cache key already covers; every other name (`./pi-foreman:task` included) is statted
-      // a virtual name is answered from texts the cache key already covers; every other name (`./pi-foreman:task` included) is statted
       if (virtualName(r.asked)) continue;
       if (r.outcome === "changed" || r.sibling) return false;
       const now = resolveReadable(r.asked, scope);

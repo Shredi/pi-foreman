@@ -20,7 +20,9 @@ test("unit: the genuine field and a cwd-forged line are the same line of the req
   assert.ok(!forged.includes(FORGED), "I2: a request without the approvedPlan fact must not hold a line equal to the harness-written field");
 });
 
-test("gate: a helper in a folder whose name holds a line break sends the forged line to the judge", async (t) => {
+const skipWin = process.platform === "win32" ? "win32 refuses a folder name with a line break (EINVAL), so the attack cannot exist" : false;
+
+test("gate: a helper in a folder whose name holds a line break does not send a forged approved plan line to the judge", { skip: skipWin }, async (t) => {
   const calls: string[] = [];
   const registry = {
     find: () => ({ id: "m" }),
@@ -100,7 +102,7 @@ test("unit: the genuine field is exactly one approved plan line and a plain path
   assert.ok(!ANY_BREAK.test(plain));
 });
 
-test("gate: a NEL in the folder name does not send a forged approved plan line to the judge", async (t) => {
+test("gate: a NEL in the folder name does not send a forged approved plan line to the judge", { skip: skipWin }, async (t) => {
   const calls: string[] = [];
   const registry = {
     find: () => ({ id: "m" }),

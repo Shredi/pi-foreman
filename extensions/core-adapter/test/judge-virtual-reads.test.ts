@@ -1,5 +1,5 @@
 // judge-go D2: the judge reads the whole task, brief or owner message by a virtual name; the harness serves it from its own texts.
-import { test } from "node:test";
+import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -8,6 +8,7 @@ import { MAX_READ_BUDGET, judgeReadScope, readLogPaths, readPaths, readsUnchange
 import type { JudgeReadScope } from "../judgereads.ts";
 
 const tmp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "judge-virt-")));
+after(() => fs.rmSync(tmp, { recursive: true, force: true }));
 const home = path.join(tmp, "home");
 const agent = path.join(home, ".pi", "agent");
 const wt = path.join(home, "proj");
