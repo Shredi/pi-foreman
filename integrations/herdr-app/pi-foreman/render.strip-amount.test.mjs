@@ -26,10 +26,12 @@ test("strip: an amount row is drawn with its name and amount, no percent", () =>
   m.changed = {}; m.feed = []; m.folded = new Set(); m.busy = new Map(); m.recs = new Map(); m.childPi = new Set(); m.poll = () => {};
   m.hotCard = null; m.seenChips = new Set(); m.vp = { width: 1200, height: 900 };
   m.radar = new Map([["local", { ok: true, tree: buildTree(doc.nodes), nodes: doc.nodes, openPrs: doc.openPrs, openPrsAt: null, strip: doc.strip ?? null, tried: Date.now() }]]);
-  const row = walk(m.render({})).find((e) => idOf(e) === "strip-quota:0");
-  assert.ok(row, "the row is drawn");
+  const all = walk(m.render({}));
+  const row = all.find((e) => idOf(e) === "strip-quota:0");
+  const name = all.find((e) => idOf(e) === "strip-name-quota:0");
+  assert.ok(row && name, "the name and the row are drawn");
+  assert.match(texts(name).join("|"), /Credits A/, "the name is in its name cell");
   const t = texts(row).join("|");
-  assert.match(t, /Credits A/);
   assert.match(t, /41\.20 €/);
   assert.doesNotMatch(t, /%|—/);
 });
