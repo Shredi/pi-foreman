@@ -50,10 +50,27 @@ export interface JudgeReadScope {
   trusted?: string[];
   /** Real paths of the session's writable folders (the git worktree root when the cwd is in a repository, out, scratch, the temp dir): no trusted mark inside them. */
   writable?: string[];
+  /** The FULL texts the judge may read by the virtual names of `virtualName` (the launch task of a helper, the brief of a child session, the owner's last message); set by the gate at the judge call, never by `judgeReadScope`. */
+  texts?: { task?: string; brief?: string; owner?: string };
   /** A helper child's own folders, from its roots (never from the process environment): `$FOREMAN_OUT` / `$FOREMAN_SCRATCH` in an asked path expand to them. */
   vars?: { FOREMAN_OUT?: string; FOREMAN_SCRATCH?: string };
   /** What the other tool calls of the assistant message of the judged call do (structured tool-call fields; `judgesiblings.ts`); absent: nothing is known and reads are as they always were. */
   siblings?: SiblingFacts;
+}
+
+
+/** The three virtual read names and the text field each one is served from. */
+const VIRTUAL: Readonly<Record<string, "task" | "brief" | "owner">> = { "pi-foreman:task": "task", "pi-foreman:brief": "brief", "pi-foreman:owner-message": "owner" };
+const VIRTUAL_RE = /^(pi-foreman:(?:task|brief|owner-message))(?:#L(\d+)-L?(\d+))?$/;
+
+/**
+ * The exact matcher of the virtual read names `pi-foreman:task`, `pi-foreman:brief` and `pi-foreman:owner-message`, each optionally followed by `#L<from>-<to>`; nothing else
+ * (no prefix match, no `./` form, no case folding): any other name is an ordinary path. `name` is the name without its window.
+ */
+export function virtualName(asked: string): { name: string; field: "task" | "brief" | "owner"; window?: { from: number; to: number } } | null {
+  const m = VIRTUAL_RE.exec(asked);
+  if (!m) return null;
+  return { name: m[1], field: VIRTUAL[m[1]], ...(m[2] !== undefined ? { window: { from: Math.max(1, Number(m[2])), to: Math.max(1, Number(m[3])) } } : {}) };
 }
 
 /** The write and edit calls beside the judged call in one assistant message, with absolute paths as Pi's tools resolve them. */
@@ -540,15 +557,24 @@ function maskPem(text: string, R: string): string {
   return at === 0 ? text : out + text.slice(at);
 }
 
-/** The text of a file (or of a write call) as the judge sees it: binary check, masking, the line window and the size caps, the shared budget. `data` is at most `MAX_SCAN_BYTES`; `partial`: the file is longer. */
+/** The text of a file (or of a write call) as the judge sees it: binary check, then `shapeText`. `data` is at most `MAX_SCAN_BYTES`; `partial`: the file is longer. */
 function textBlock(data: Buffer, partial: boolean, res: { real: string; window?: { from: number; to: number }; literal?: boolean }, asked: string, budget: { left: number }): { outcome: ReadOutcome; body: string } {
   if (data.subarray(0, 8192).includes(0)) return { outcome: "binary", body: "binary file, not shown" };
-  const text = maskKeys(data.toString("utf8"));
+  return shapeText(data.toString("utf8"), { window: res.window, jsonl: /\.jsonl$/i.test(res.real), partial, base: (res.literal ? asked : WINDOW.exec(asked)?.[1] ?? asked).replace(/[\\/]+$/, "") }, budget);
+}
+
+/**
+ * The block of one text as the judge gets it (a file's bytes, or a virtual name's text): masked as a whole first, then the line window, the line cap, the character cap and the
+ * shared budget. `base` is the name the "more of this file" hint asks again; `partial` is true for a file the scan stopped inside.
+ */
+function shapeText(raw: string, o: { window?: { from: number; to: number }; jsonl: boolean; partial: boolean; base: string }, budget: { left: number }): { outcome: ReadOutcome; body: string } {
+  const jsonl = o.jsonl;
+  const partial = o.partial;
+  const text = maskKeys(raw);
   const lines = text.split("\n");
   if (text.endsWith("\n")) lines.pop();
-  const jsonl = /\.jsonl$/i.test(res.real);
-  const from = res.window?.from ?? 1;
-  const wanted = res.window ? Math.max(1, res.window.to - from + 1) : MAX_FILE_LINES;
+  const from = o.window?.from ?? 1;
+  const wanted = o.window ? Math.max(1, o.window.to - from + 1) : MAX_FILE_LINES;
   const count = Math.min(MAX_FILE_LINES, wanted, jsonl ? MAX_JSONL_LINES : MAX_FILE_LINES);
   if (from > lines.length) return { outcome: "ok", body: `(no lines from ${from}: the file has ${lines.length} lines${partial ? " in its first 1 MiB" : ""})` };
   // The text is masked as a whole before any window or cut, so a cut never leaves half a secret; the last line of a file the scan stopped inside carries `[cut]`.
@@ -583,7 +609,7 @@ function textBlock(data: Buffer, partial: boolean, res: { real: string; window?:
   budget.left -= cut ? cap : body.length; // a cut file used its whole share
   const last = from + Math.max(k, 1) - 1;
   const note = cut ? `\n[cut at ${cap} characters]` : "";
-  const base = (res.literal ? asked : WINDOW.exec(asked)?.[1] ?? asked).replace(/[\\/]+$/, "");
+  const base = o.base;
   const next = more || cut ? `\n[more of this file: ask ${base}#L${last + 1}-${last + MAX_FILE_LINES}]` : "";
   return { outcome: "ok", body: `lines ${from}-${last}\n${body}${note}${next}` };
 }
@@ -719,6 +745,26 @@ export function readPaths(asked: string[], scope: JudgeReadScope, budget: { left
   const records: ReadRecord[] = [];
   const header = (a: string, rec: ReadRecord, res: Resolution, note: string): string => `${redactCommand(escapeControl(a))} -> ${rec.real ? redactCommand(escapeControl(askable(rec.real, scope))) : "-"} (${note}${res.literal ? "; read by its literal name, no line window" : ""})`;
   for (const a of asked) {
+    // a virtual name is answered from the harness's own texts, before any filesystem resolution: masked, windowed and capped like a file, and counted in the shared budget
+    const virt = virtualName(a);
+    if (virt) {
+      const text = scope.texts?.[virt.field];
+      const rec: ReadRecord = { asked: a, outcome: text && text.trim() ? "ok" : "not-found" };
+      let body = "(not found)";
+      if (rec.outcome === "ok") {
+        if (budget.left <= 0) {
+          rec.outcome = "budget";
+          body = "not read: read budget used up";
+        } else {
+          const r = shapeText(text as string, { window: virt.window, jsonl: false, partial: false, base: virt.name }, budget);
+          rec.outcome = r.outcome;
+          body = r.body;
+        }
+      }
+      records.push(rec);
+      blocks.push({ header: `${virt.name}${virt.window ? ` (lines ${virt.window.from}-${virt.window.to})` : ""} -> ${virt.field === "owner" ? "the owner's message, as the harness holds it" : "agent text the harness holds (not the owner's words)"} (${rec.outcome === "ok" ? "text" : HEADER_NOTE[rec.outcome]})`, body });
+      continue;
+    }
     let res: Resolution;
     try {
       res = resolveReadable(a, scope);
@@ -803,6 +849,8 @@ const classOf = (o: ReadOutcome): string => (o === "ok" || o === "binary" || o =
 export function readsUnchanged(records: ReadRecord[], scope: JudgeReadScope): boolean {
   try {
     for (const r of records) {
+      // a virtual name is answered from texts the cache key already covers; every other name (`./pi-foreman:task` included) is statted
+      if (virtualName(r.asked)) continue;
       if (r.outcome === "changed" || r.sibling) return false;
       const now = resolveReadable(r.asked, scope);
       if (now.outcome !== classOf(r.outcome)) return false;
@@ -820,6 +868,8 @@ export function readsUnchanged(records: ReadRecord[], scope: JudgeReadScope): bo
 /** The gate-log form of the records: root label plus relative tail, then `:outcome` unless the path was shown; secrets masked, 200 characters each. */
 export function readLogPaths(records: ReadRecord[], scope: JudgeReadScope): string[] {
   return records.map((r) => {
+    const virt = virtualName(r.asked);
+    if (virt) return `${virt.name}${r.outcome === "ok" ? "" : `:${r.outcome}`}`;
     const place = r.real ? placeOf(r.real, scope) : null;
     const base = place ? [place.label, ...place.rel].join("/") : "<outside>";
     const tag = r.outcome === "ok" ? "" : r.outcome === "dir" ? "/" : `:${r.outcome}`;

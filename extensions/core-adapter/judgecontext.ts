@@ -54,10 +54,11 @@ export function stripBriefFooter(text: string): string {
 
 /** All briefs of a child session together are at most this many characters (= `LAUNCH_HEAD + LAUNCH_TAIL`, so neither the judge request nor the protected check cuts them again). */
 export const BRIEF_BUDGET = LAUNCH_HEAD + LAUNCH_TAIL;
-/** The opening brief keeps at least this many of its first characters when later briefs compete for the budget. */
+/** The opening brief keeps at least this many of its first characters, and at least `OPEN_TAIL_KEEP` of its last ones, when later briefs compete for the budget. */
 const OPEN_KEEP = 1000;
-/** Longest head-cut marker `cutHead` adds (a cut count of up to 7 digits). */
-export const OPEN_MARK_MAX = "\n[… 9999999 chars cut …]".length;
+const OPEN_TAIL_KEEP = 400;
+/** Longest cut marker `cutHead` and `cutHeadTail` add (a cut count of up to 7 digits; the tail form has one more newline). */
+export const OPEN_MARK_MAX = "\n[… 9999999 chars cut …]\n".length;
 /** Longest omit line (with its separator): up to 999 later briefs are named `brief-<n>.md`. */
 const OMIT_MARK_MAX = "\n\n[… 999 earlier later briefs not shown …]".length;
 
@@ -80,13 +81,18 @@ export function cutHead(text: string, max: number): string {
   return `${text.slice(0, keep)}\n[… ${text.length - keep} chars cut …]`.slice(0, Math.max(0, max));
 }
 
-/** The brief text of a handoff dir as the judge reads it: the opening `brief.md`, then every later `brief-<n>.md` (n 1..999, a regular file, no link) in number order, newest last,
- * each labelled with its file name, footers dropped; null when none is readable. Only `dir` itself is listed. The whole text is at most `BRIEF_BUDGET` characters: the newest
- * later brief gets the space first (cut when it alone is too long), the opening keeps at least its first 1000 characters, older later briefs follow newest first while they fit
- * whole (the first misfit and all older ones are left out, a line counts them). With no later brief the result is the opening text unchanged. The text stays data for the judge. */
-export function readBrief(handoffDir: string | undefined): string | null {
-  const dir = handoffDir?.trim();
-  if (!dir || !path.isAbsolute(dir)) return null;
+/** `text` whole when it fits `max`, else its start, a cut marker and its last `tail` characters; the result is never longer than `max` (with too little room the tail gives way first). */
+export function cutHeadTail(text: string, max: number, tail: number): string {
+  if (text.length <= max) return text;
+  const marker = `\n[… ${text.length} chars cut …]\n`.length;
+  const rest = Math.max(0, max - marker);
+  const t = Math.min(tail, rest);
+  const head = rest - t;
+  return `${text.slice(0, head)}\n[… ${text.length - head - t} chars cut …]\n${t ? text.slice(text.length - t) : ""}`.slice(0, Math.max(0, max));
+}
+
+/** The opening brief and the later briefs of a handoff dir, footers dropped: `brief.md` (empty when unreadable) and every `brief-<n>.md` (n 1..999, a regular file, no link) in number order, a file without text left out. */
+function readBriefFiles(dir: string): { opening: string; later: { name: string; text: string }[] } {
   let opening = "";
   try {
     opening = stripBriefFooter(fs.readFileSync(path.join(dir, "brief.md"), "utf8"));
@@ -109,9 +115,32 @@ export function readBrief(handoffDir: string | undefined): string | null {
   } catch {
     /* no listing */
   }
+  return { opening, later };
+}
+
+/** The most the whole brief text (`readBriefFull`) holds; a longer one ends with a cut marker. */
+export const BRIEF_FULL_CAP = 256 * 1024;
+
+/** The whole brief text of a handoff dir: the opening and every later brief whole, labelled like `readBrief` (`[later brief brief-<n>.md]`), footers dropped, at most `BRIEF_FULL_CAP` characters; null when none is readable. What the judge reads by the name `pi-foreman:brief`. */
+export function readBriefFull(handoffDir: string | undefined): string | null {
+  const dir = handoffDir?.trim();
+  if (!dir || !path.isAbsolute(dir)) return null;
+  const { opening, later } = readBriefFiles(dir);
+  const text = [...(opening ? [opening] : []), ...later.map((b) => `[later brief ${b.name}]\n${b.text}`)].join("\n\n");
+  return text ? cutHead(text, BRIEF_FULL_CAP) : null;
+}
+
+/** The brief text of a handoff dir as the judge reads it: the opening `brief.md`, then every later `brief-<n>.md` (n 1..999, a regular file, no link) in number order, newest last,
+ * each labelled with its file name, footers dropped; null when none is readable. Only `dir` itself is listed. The whole text is at most `BRIEF_BUDGET` characters: the newest
+ * later brief gets the space first (cut when it alone is too long), the opening keeps at least its first 1000 and its last 400 characters (cut in the middle), older later briefs follow newest first while they fit
+ * whole (the first misfit and all older ones are left out, a line counts them). With no later brief the result is the opening text unchanged. The text stays data for the judge. */
+export function readBrief(handoffDir: string | undefined): string | null {
+  const dir = handoffDir?.trim();
+  if (!dir || !path.isAbsolute(dir)) return null;
+  const { opening, later } = readBriefFiles(dir);
   if (later.length === 0) return opening || null;
   const piece = (b: { name: string; text: string }, text: string) => `[later brief ${b.name}]\n${text}`;
-  const reserve = Math.min(OPEN_KEEP, opening.length) + (opening.length > OPEN_KEEP ? OPEN_MARK_MAX : 0);
+  const reserve = Math.min(OPEN_KEEP + OPEN_TAIL_KEEP, opening.length) + (opening.length > OPEN_KEEP + OPEN_TAIL_KEEP ? OPEN_MARK_MAX : 0);
   const newest = later[later.length - 1];
   const newestHead = piece(newest, "").length + 2;
   const newestPiece = piece(newest, cutTo(newest.text, BRIEF_BUDGET - reserve - OMIT_MARK_MAX - newestHead));
@@ -129,5 +158,5 @@ export function readBrief(handoffDir: string | undefined): string | null {
   const tailParts = omitLine ? [omitLine, ...kept] : kept;
   const tailText = tailParts.join("\n\n");
   const room = BRIEF_BUDGET - tailText.length - (opening ? 2 : 0);
-  return opening ? `${cutHead(opening, room)}\n\n${tailText}` : tailText;
+  return opening ? `${cutHeadTail(opening, room, OPEN_TAIL_KEEP)}\n\n${tailText}` : tailText;
 }

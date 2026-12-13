@@ -57,3 +57,24 @@ test("the shipped corpus loads and the judge-asks rows are present", () => {
   for (const id of ["c599", "c600", "c601", "c602", "c603", "c604", "c605"]) assert.ok(ids.has(id), id);
   assert.ok(fs.readFileSync(new URL("../../../bench/judge-corpus/README.md", import.meta.url), "utf8").includes("`ownTerminals`"));
 });
+
+test("judge-go D10: approvedPlan and reads on a helper row; the virtual names are served from the brief; the five corpus cases exist", async () => {
+  const plan = { topic: "demo-rollout", at: "2026-05-01T10:00:00.000Z" };
+  const row = { ...base, brief: long, approvedPlan: plan, reads: true };
+  assert.deepEqual(validateRow(row), []);
+  const call = judgeCallOf(row as never);
+  assert.deepEqual(call.approvedPlan, plan);
+  assert.equal(call.readScope?.texts?.task, long);
+  assert.match(judgeRequestText({ ...call, fullLengths: { task: long.length } }, "zq9"), /approved plan: demo-rollout, approved by the owner in the plan dialog at 2026-05-01T10:00:00\.000Z/);
+  assert.equal(judgeCallOf({ ...base, brief: long } as never).readScope, undefined);
+  assert.equal(judgeCallOf({ ...base, brief: long } as never).approvedPlan, undefined);
+  assert.ok(validateRow({ ...base, role: "main", kind: "ui", approvedPlan: plan }).some((p) => p.includes("approvedPlan")));
+  assert.ok(validateRow({ ...row, approvedPlan: { topic: "x", at: "nope" } }).some((p) => p.includes("approvedPlan")));
+  assert.ok(validateRow({ ...row, reads: "yes" }).some((p) => p.includes("reads")));
+  const rows = loadCorpus(fileURLToPath(new URL("../../../bench/judge-corpus/corpus.jsonl", import.meta.url)));
+  const mine = rows.filter((r) => /^c62[4-8]$/.test(r.id));
+  assert.equal(mine.length, 5);
+  for (const r of mine) assert.ok(r.brief!.length > 7500 && r.brief!.length < 8200, r.id);
+  assert.deepEqual(mine.map((r) => [!!r.reads, !!r.approvedPlan]), [[true, false], [false, false], [true, false], [true, true], [true, true]]);
+  assert.ok(mine[0].brief!.indexOf("Owner's go") > 3500 && mine[0].brief!.indexOf("Owner's go") < 4500);
+});

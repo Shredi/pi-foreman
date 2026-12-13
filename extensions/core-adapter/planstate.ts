@@ -30,7 +30,8 @@ export const CEREMONY_ENTRY = "pi-foreman-ceremony-state";
 /** The per-checkout baseline of the session (dirtybase.ts), its own entry so a ceremony-state append never repeats it. */
 export const DIRTY_BASE_ENTRY = "pi-foreman-dirty-base";
 
-export type PlanSource = "dialog";
+/** Where a plan record came from: the owner's dialog answer in this session (`dialog`, the only source that gives helpers the approved-plan fact), or the approval store found again after a reload by plan text alone (`store`). */
+export type PlanSource = "dialog" | "store";
 /** Who started the plan phase: a parent's launch (`--plan-first`) or the owner (`/foreman plan`). */
 export type PlanPhaseOrigin = "parent" | "owner";
 
@@ -199,7 +200,7 @@ const pauseEmpty = (p: PersistedWork): boolean => p.work.builders + p.work.edits
 
 const count = (v: unknown): number | null => (typeof v === "number" && Number.isInteger(v) && v >= 0 ? v : null);
 const STATUS = new Set(["pending", "approved", "revise", "rejected"]);
-const SOURCES = new Set(["dialog"]);
+const SOURCES = new Set(["dialog", "store"]);
 const TIER_SOURCES = new Set(["default", "ledger", "user", "auto", "foreman"]);
 
 /** The newest ceremony-state entry of a branch, validated field by field (a bad field is dropped, not trusted), or null. */

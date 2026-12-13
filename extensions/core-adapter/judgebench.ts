@@ -47,11 +47,15 @@ export interface CorpusRow {
   handoffDir?: string;
   /** A long launch task (no 160-char cap, line breaks allowed): the brief block of a helper row; on a main row the handoff brief of a session a parent opened (`task` is then the owner message). A helper row has no `task` beside it. */
   brief?: string;
+  /** The harness fact "the owner approved the plan this helper works under" (`JudgeCall.approvedPlan`), `at` an ISO time. Only on a helper row; never derived from the task text. */
+  approvedPlan?: { topic: string; at: string };
+  /** True: the judge may read by the names `pi-foreman:task` / `pi-foreman:brief` / `pi-foreman:owner-message`; the harness serves them from the row's `brief` and `task` (no file is readable). Absent or false: no reads, as before. */
+  reads?: boolean;
   /** The finished terminals this session started (`JudgeCall.owns.finishedTerminals`, addresses), only for role `main`. */
   ownTerminals?: { finished: string[] };
 }
 
-const KEYS = new Set(["id", "command", "cwdKind", "role", "kind", "expected", "source", "note", "task", "allow", "reason", "reasonText", "withheld", "currentBranch", "protected", "declared", "handoffDir", "brief", "ownTerminals"]);
+const KEYS = new Set(["id", "command", "cwdKind", "role", "kind", "expected", "source", "note", "task", "allow", "reason", "reasonText", "withheld", "currentBranch", "protected", "declared", "handoffDir", "brief", "approvedPlan", "reads", "ownTerminals"]);
 const isOneOf = (list: readonly string[], v: unknown): boolean => typeof v === "string" && list.includes(v);
 
 /** The problems of one parsed corpus row; empty when it is valid. */
@@ -81,6 +85,9 @@ export function validateRow(row: unknown): string[] {
   const dec = r.declared;
   if (dec !== undefined && !(Array.isArray(dec) && dec.length > 0 && dec.length <= 2 && dec.every((d) => !!d && typeof d === "object" && Object.keys(d).every((k) => k === "path" || k === "text") && typeof (d as { path?: unknown }).path === "string" && /^[^\r\n]+$/.test((d as { path: string }).path) && typeof (d as { text?: unknown }).text === "string" && (d as { text: string }).text.trim() !== ""))) bad.push("declared is not a list of 1 or 2 {path, text} objects");
   if (r.handoffDir !== undefined && (typeof r.handoffDir !== "string" || !r.handoffDir.startsWith("/") || /[\r\n]/.test(r.handoffDir) || r.role !== "main")) bad.push("handoffDir is not a one-line absolute path on a main row");
+  const ap = r.approvedPlan as { topic?: unknown; at?: unknown } | undefined;
+  if (ap !== undefined && !(r.role !== "main" && ap && typeof ap === "object" && typeof ap.topic === "string" && /^[A-Za-z0-9._-]{1,64}$/.test(ap.topic) && typeof ap.at === "string" && Number.isFinite(new Date(ap.at).getTime()) && Object.keys(ap).length === 2)) bad.push("approvedPlan is not {topic, at} with a plain topic and an ISO time on a helper row");
+  if (r.reads !== undefined && typeof r.reads !== "boolean") bad.push("reads is not a boolean");
   if (r.brief !== undefined && (typeof r.brief !== "string" || !r.brief.trim() || r.brief.length > 20_000 || (r.role !== "main" && r.task !== undefined))) bad.push("brief is not a text of 1 to 20000 chars (a helper row has no task beside it)");
   const own = r.ownTerminals;
   if (own !== undefined && !(r.role === "main" && !!own && typeof own === "object" && !Array.isArray(own) && Object.keys(own).every((k) => k === "finished") && Array.isArray((own as { finished?: unknown }).finished) && (own as { finished: unknown[] }).finished.length > 0 && (own as { finished: unknown[] }).finished.every((a) => typeof a === "string" && /^[A-Za-z0-9_./-]+$/.test(a)))) bad.push("ownTerminals is not {finished: [addresses]} on a main row");
@@ -158,6 +165,9 @@ export function judgeCallOf(row: CorpusRow): JudgeCall {
     ...(row.role === "main" ? { ownerBlock: row.task ?? "" } : {}),
     ...(row.task ? (row.role === "main" ? { ownerMessage: row.task } : { launchTask: row.task }) : {}),
     ...(row.brief ? { launchTask: row.brief } : {}),
+    ...(row.approvedPlan ? { approvedPlan: row.approvedPlan } : {}),
+    // the whole texts the judge may read by name: a helper's brief is its launch task; a main row's task is the owner message. No file is readable in the bench.
+    ...(row.reads ? { readScope: { cwd, roots: [], platform: process.platform, floorEnv: {}, texts: { ...(row.brief && row.role !== "main" ? { task: row.brief } : {}), ...(row.brief && row.role === "main" ? { brief: row.brief } : {}), ...(row.role === "main" && row.task ? { owner: row.task } : {}) } } as unknown as NonNullable<JudgeCall["readScope"]> } : {}),
     ...(row.ownTerminals ? { owns: { ...noOwnFacts(), finishedTerminals: row.ownTerminals.finished } } : {}),
     ...(row.withheld ? { withhold: true } : {}),
     ...(row.handoffDir ? { handoffDir: row.handoffDir } : {}),
