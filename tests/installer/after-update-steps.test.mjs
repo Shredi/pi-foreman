@@ -169,6 +169,29 @@ test("the actual stable-transition notice is silent on fresh setup, shown when u
   assert.doesNotMatch(repeat.out, /After update/);
 });
 
+test("the shipped notice is neither shown nor recorded on fresh setup dry run", () => {
+  const notice = loadSteps().find((s) => s.id === "release-lines-0-2");
+  const base = temp();
+  const checkout = checkoutWithSteps(base, { "release-lines-0-2.json": notice });
+  const agentDir = path.join(base, "agent");
+  const r = runSetup(checkout, base, agentDir, ["--dry-run"]);
+  assert.equal(r.status, 0, r.out);
+  assert.doesNotMatch(r.out, /After update|release-lines-0-2|releases\/latest/, r.out);
+  assert.equal(fs.existsSync(seenFile(agentDir)), false);
+});
+
+test("the shipped revised notice is suppressed when its original ID was already recorded", () => {
+  const notice = loadSteps().find((s) => s.id === "release-lines-0-2");
+  const base = temp();
+  const checkout = checkoutWithSteps(base, { "release-lines-0-2.json": notice });
+  const agentDir = path.join(base, "agent");
+  writeSeen(agentDir, ["release-lines-0-2"]);
+  const r = runSetup(checkout, base, agentDir);
+  assert.equal(r.status, 0, r.out);
+  assert.doesNotMatch(r.out, /After update|releases\/latest/, r.out);
+  assert.deepEqual(readSeen(agentDir), ["release-lines-0-2"]);
+});
+
 test("setup --dry-run prints the unseen steps and records nothing", () => {
   const base = temp();
   const checkout = checkoutWithSteps(base, FILES);
