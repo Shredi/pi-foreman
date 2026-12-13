@@ -234,9 +234,11 @@ class Preview:
 
     def __init__(self, out):
         self.out, self.held, self.actions, self.uncertain = out, {}, 0, 0
+        self.assumed = False  # the step before was only simulated and may fail in a real run
 
 
 PREVIEW = None
+PREVIEW_GATE = threading.Lock()  # held for the length of one preview
 
 
 def plan(certainty, verb, entry, detail=None):
@@ -418,6 +420,22 @@ def foreign_entry(entry, owner):
 
 
 SKIPPED_NOTE = "(opened by another session; --all includes it)"
+
+
+def still_in_scope(adir, entry, owner, skipped, status=None):
+    """The check before an effect on `entry`, which the registry read earlier gave: it still exists, is not restarted since
+    (`restartedEpoch`), still has `status` (when given), and no other session adopted it meanwhile. A child another session
+    owns now is named in `skipped` and is not touched. True when the effect may run."""
+    for cur in read_registry(adir)["sessions"]:
+        if isinstance(cur, dict) and cur.get("child") == entry.get("child"):
+            if cur.get("restartedEpoch") != entry.get("restartedEpoch") or (status is not None and cur.get("status") != status):
+                return False
+            if foreign_entry(cur, owner):
+                if skipped is not None:
+                    skipped[cur.get("child")] = cur
+                return False
+            return True
+    return False
 
 
 def print_skipped(skipped, out=None):
@@ -681,8 +699,14 @@ class Deadline:
         return min(limit, left)
 
 
-def kill_attach(entry, timeout=HC_TIMEOUT, certainty="would"):
+def kill_attach(entry, timeout=HC_TIMEOUT):
     """Best effort: end the local attach terminal of a remote entry (errors ignored; --rm removes it)."""
+    end_attach(entry, timeout, "would")
+
+
+def end_attach(entry, timeout, certainty):
+    """`kill_attach` for the prune path: in a preview the line says `certainty` (`may` when the step runs only after an earlier
+    one that can fail)."""
     attach = entry.get("attach") if isinstance(entry, dict) else None
     address = attach.get("address") if isinstance(attach, dict) else None
     binary = hc_bin()
@@ -3311,10 +3335,12 @@ def cmd_prune(a):
     global PREVIEW
     if not a.dry_run:
         return prune_pass(a)
+    if not PREVIEW_GATE.acquire(blocking=False):  # the preview state is process-wide: a second one would end the first's
+        raise Refused("another prune --dry-run is running in this process", "preview_running")
     given = os.environ.get("GIT_OPTIONAL_LOCKS")
-    PREVIEW = Preview(sys.stdout)
-    os.environ["GIT_OPTIONAL_LOCKS"] = "0"  # a read-only `git status` must not refresh the index
     try:
+        PREVIEW = Preview(sys.stdout)
+        os.environ["GIT_OPTIONAL_LOCKS"] = "0"  # a read-only `git status` must not refresh the index
         return prune_pass(a)
     finally:
         PREVIEW = None
@@ -3322,6 +3348,7 @@ def cmd_prune(a):
             os.environ.pop("GIT_OPTIONAL_LOCKS", None)
         else:
             os.environ["GIT_OPTIONAL_LOCKS"] = given
+        PREVIEW_GATE.release()
 
 
 def prune_pass(a):
@@ -3350,7 +3377,8 @@ def prune_pass(a):
             for cur in cur_reg["sessions"]:
                 for s in gone:
                     if isinstance(cur, dict) and cur.get("child") == s.get("child") and cur.get("status") == s.get("status") \
-                            and cur.get("hc") == s.get("hc") and cur.get("restartedEpoch") == s.get("restartedEpoch"):
+                            and cur.get("hc") == s.get("hc") and cur.get("restartedEpoch") == s.get("restartedEpoch") \
+                            and cur.get("parent") == s.get("parent"):
                         cur.update(status="closed", note=PRUNE_NOTE, closedBy="prune")
                         marked.append(s)
             write_registry(adir, cur_reg)
@@ -3500,6 +3528,8 @@ def settle_close_attempts(adir, out, explicit=False, owner=None, skipped=None):
     binary, deadline = hc_bin(), Deadline(PASS_TOTAL_LIMIT)
     for s in todo:
         taken.add(s.get("child"))
+        if owner is not None and not still_in_scope(adir, s, owner, skipped):
+            continue
         label, leftover = str(s.get("label")), s.get("status") == "closed"
         address = entry_terminal_address(s)
         if leftover and shares_address(s, everything):
@@ -3529,6 +3559,7 @@ def settle_close_attempts(adir, out, explicit=False, owner=None, skipped=None):
         elif info["state"] == "finished" and leftover and not leftover_proof(s, info["notice"]):
             leave_alone(adir, s, now, out, "its finished terminal does not carry this entry's closed label")
         elif info["state"] != "live":
+            sure = "would" if info["state"] == "gone" or PREVIEW is None else "may"  # a preview assumes the removal worked
             result = "gone" if info["state"] == "gone" else act(
                 lambda address=address: rm_remote_terminal(binary, address, deadline.slice(PASS_READ_TIMEOUT)), "removed", "would", "remove terminal", s, "finished")
             fields = {"reaped": True} if leftover else {"status": "closed", "reaped": True, "note": "pruned: remote terminal finished"}
@@ -3536,9 +3567,9 @@ def settle_close_attempts(adir, out, explicit=False, owner=None, skipped=None):
                 failed.append(label)
                 pause_entry(adir, s, now)
             elif settle_entry(adir, s, **fields):
-                kill_attach(s, deadline.slice(HC_TIMEOUT))
+                end_attach(s, deadline.slice(HC_TIMEOUT), sure)
                 if PREVIEW is not None:
-                    plan("would", "mark reaped" if leftover else "close", s, "remote terminal %s" % info["state"])
+                    plan(sure, "mark reaped" if leftover else "close", s, "remote terminal %s" % info["state"])
                 else:
                     print("reaped %s  %s  %s" % (s.get("label"), s.get("child"), result), file=out)
         else:
@@ -3598,7 +3629,7 @@ def settle_live(adir, s, info, now, hc, leftover, failed, out):
         if last.get("kind") != "closed":
             fields["last"] = {"kind": "closed", "at": stamp.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"}
     if settle_entry(adir, s, **fields):
-        kill_attach(s, deadline.slice(HC_TIMEOUT), "may")
+        end_attach(s, deadline.slice(HC_TIMEOUT), "may")
         if PREVIEW is not None:
             plan("may", "mark reaped" if leftover else "close", s, "program ended" if leftover else "notice read from the terminal")
         else:
@@ -3626,6 +3657,8 @@ def prune_remote_terminals(adir, out=None, owner=None, skipped=None):
         if foreign_entry(s, owner):
             if skipped is not None:
                 skipped[s.get("child")] = s
+            continue
+        if owner is not None and not still_in_scope(adir, s, owner, skipped):
             continue
         result = reap_remote_terminal(s)
         if result in ("removed", "gone"):
@@ -4096,6 +4129,8 @@ def reap_local_terminal(binary, entry, now):
         ended = True
     removed = act(lambda: rm_remote_terminal(binary, address), "removed", "may" if ended else "would", "remove terminal", entry,
                   "then mark reaped")
+    if PREVIEW is not None:
+        PREVIEW.assumed = True
     return ("done" if removed in ("removed", "gone") else "failed"), {}
 
 
@@ -4110,13 +4145,14 @@ def remove_closed_worktree(adir, entry, live):
     file, restartable ones included, uses the folder). None when there is nothing
     to remove or it went, else the reason it stays (a later pass tries again)."""
     cwd = entry.get("cwd")
+    sure = "may" if PREVIEW is not None and PREVIEW.assumed else "would"
     if not isinstance(cwd, str) or not os.path.isdir(cwd):
         if PREVIEW is not None:
-            plan("would", "mark worktree done, folder kept", entry, "the folder does not exist")
+            plan(sure, "mark worktree done, folder kept", entry, "the folder does not exist")
         return None
     if not managed_worktree(cwd, adir):
         if PREVIEW is not None:
-            plan("would", "mark worktree done, folder kept", entry, "not a managed worktree")
+            plan(sure, "mark worktree done, folder kept", entry, "not a managed worktree")
         return None
     for d in live:
         if isinstance(d, dict) and isinstance(d.get("cwd"), str) and isinstance(d.get("pid"), int) and not isinstance(d["pid"], bool) \
@@ -4141,7 +4177,7 @@ def remove_closed_worktree(adir, entry, live):
                                 stderr=subprocess.DEVNULL, timeout=30).stdout.decode("utf-8", "replace").strip()
         if not branch or branch == "HEAD" or safe_ops.is_default_branch(cwd, branch, cfg["baseBranch"]):
             if PREVIEW is not None:
-                plan("would", "mark worktree done, folder kept", entry, "detached HEAD or the default branch")
+                plan(sure, "mark worktree done, folder kept", entry, "detached HEAD or the default branch")
             return None
         handoff = entry.get("handoff") if isinstance(entry.get("handoff"), str) and os.path.isabs(entry["handoff"]) else None
         plain = safe_ops.workflow_archivable(cwd)  # tracked files or another case keep the old rules: no archive, no handoff needed
@@ -4187,6 +4223,10 @@ def reap_local_closed(adir, out=None, owner=None, skipped=None):
             if PREVIEW is not None:
                 held(s, "retry paused")
             continue
+        if not still_in_scope(adir, s, owner, skipped, "closed"):  # the read above may be old: an adopt or restart came meanwhile
+            continue
+        if PREVIEW is not None:
+            PREVIEW.assumed = False
         fields = {}
         if not s.get("reaped"):
             result, extra = reap_local_terminal(binary, s, now)
@@ -4199,6 +4239,8 @@ def reap_local_closed(adir, out=None, owner=None, skipped=None):
                 fields["reapRetryAt"] = now
         if (s.get("reaped") or fields.get("reaped")) and want_worktree:
             live = read_live_files(adir) if live is None else live
+            if not still_in_scope(adir, s, owner, skipped, "closed"):  # the terminal step took time
+                continue
             why = remove_closed_worktree(adir, s, live)
             if why is None:
                 fields["worktreeDone"] = True
@@ -4207,13 +4249,13 @@ def reap_local_closed(adir, out=None, owner=None, skipped=None):
                 fields["reapRetryAt"] = now
                 fields["lastError"] = "worktree kept: %s" % why
                 if PREVIEW is not None:
-                    plan("would", "keep worktree: %s" % why, s, "retried after the reap pause")
+                    plan("may" if PREVIEW.assumed else "would", "keep worktree: %s" % why, s, "retried after the reap pause")
         if fields:
             with registry_lock(adir):  # a restart that reopened the entry meanwhile is not marked from the stale copy
                 reg = read_registry(adir)
                 for cur in reg["sessions"]:
                     if isinstance(cur, dict) and cur.get("child") == s.get("child") and cur.get("status") == "closed" \
-                            and cur.get("restartedEpoch") == s.get("restartedEpoch"):
+                            and cur.get("restartedEpoch") == s.get("restartedEpoch") and cur.get("parent") == s.get("parent"):
                         cur.update(fields)
                 write_registry(adir, reg)
 

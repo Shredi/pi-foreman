@@ -9,8 +9,11 @@ import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -38,6 +41,27 @@ class PreviewBase(RemoteBase):
     def setUp(self):
         super().setUp()
         self.now = time.time()
+        # no host hc or Herdr: HC_BIN is the fake and HERDR_BIN names no file (so `herdr_pane_ids` finds no Herdr), in `run_main`
+        # (through self.env) and in a direct call (through the patched environment)
+        fake_hc = shutil.which("hc", path=str(self.hcbin))
+        isolated = {"HC_BIN": fake_hc, "HERDR_BIN": str(self.tmp / "no-herdr")}
+        self.env.update(isolated)
+        patched = mock.patch.dict(os.environ, isolated)
+        patched.start()
+        self.addCleanup(patched.stop)
+        self.leaks = []
+        real_run = subprocess.run
+
+        def run(argv, *args, **kwargs):
+            exe = Path(str(argv[0] if isinstance(argv, (list, tuple)) else argv))
+            if exe.stem in ("hc", "herdr") and str(exe) != fake_hc:
+                self.leaks.append(list(argv))
+                return subprocess.CompletedProcess(argv, 3, b"", b"not_found")
+            return real_run(argv, *args, **kwargs)
+        interceptor = mock.patch.object(subprocess, "run", run)
+        interceptor.start()
+        self.addCleanup(interceptor.stop)
+        self.addCleanup(lambda: self.assertEqual(self.leaks, [], "a test ran a host hc or herdr"))
 
     def git(self, cwd, *args):
         return subprocess.run(["git", "-C", str(cwd), "-c", "core.autocrlf=false", "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
@@ -105,7 +129,10 @@ class PreviewBase(RemoteBase):
                 p = Path(dirpath) / name
                 st = p.lstat()
                 digest = hashlib.sha256(p.read_bytes()).hexdigest() if p.is_file() and not p.is_symlink() else None
-                rows[str(p.relative_to(root))] = (st.st_size, st.st_mtime_ns, digest)
+                # Exception: git may freshen the mtime of `.git/sharedindex.*` (the split index) without changing a byte, so
+                # those files are compared by size and bytes only; every other path keeps the strict mtime.
+                mtime = None if name.startswith("sharedindex.") else st.st_mtime_ns
+                rows[str(p.relative_to(root))] = (st.st_size, mtime, digest)
         return rows
 
 
@@ -355,7 +382,7 @@ class Remote(PreviewBase):
         self.remote(w, "e", "closing", "finished", closeTriedAt=self.now - 10000)
         self.save(w)
         _, out, _, calls = self.prune(w, "--dry-run")
-        self.assertEqual(self.actions(out), {("would", "remove terminal", child_of("e")), ("would", "close", child_of("e"))})
+        self.assertEqual(self.actions(out), {("would", "remove terminal", child_of("e")), ("may", "close", child_of("e"))})
         self.assertEqual(self.registry(w)[child_of("e")]["status"], "closing")
 
     def test_a_closed_leftover_that_is_gone_is_marked_reaped(self):
@@ -464,7 +491,7 @@ class LocalPass(PreviewBase):
         _, out, _, _ = self.prune(w, "--dry-run")
         for label, why in (("nofolder", "the folder does not exist"), ("unmanaged", "not a managed worktree"),
                            ("detached", "detached HEAD or the default branch")):
-            self.assertIn("would mark worktree done, folder kept %s  %s  (%s)" % (label, child_of(label), why), out)
+            self.assertIn("may mark worktree done, folder kept %s  %s  (%s)" % (label, child_of(label), why), out)
         self.assertIn("would mark reaped noaddress  %s  (no or invalid terminal address: terminal not read)" % child_of("noaddress"), out)
         self.assertIn("would mark reaped othername  %s  (terminal has another name: left alone)" % child_of("othername"), out)
 
@@ -509,6 +536,143 @@ class ReapScope(PreviewBase):
         with mock.patch.dict(os.environ, {"PI_CODING_AGENT_DIR": str(w["adir"]), "FAKE_HC_STATE": str(w["hc"])}):
             fs.reap_local_closed(w["adir"], io.StringIO())
         self.assertTrue(self.registry(w)[child_of("theirs")]["reaped"])
+
+
+class Revision(PreviewBase):
+    """The review round: overlap, setup order, scope under a concurrent parent change, certainty, split index, isolation."""
+
+    def test_second_preview_is_refused_and_the_first_keeps_its_state(self):
+        a, b = self.world("a"), self.world("b")
+        for w in (a, b):
+            self.add(w, "one")
+            self.save(w)
+        started, release, result = threading.Event(), threading.Event(), {}
+
+        def pause(adir):
+            if adir == a["adir"]:
+                started.set()
+                self.assertTrue(release.wait(10))
+            return []
+        before = self.registry(a)
+        with mock.patch.object(fs, "read_live_files", side_effect=pause):
+            worker = threading.Thread(target=lambda: result.update(code=fs.main(["prune", "--dry-run", "--all", "--agent-dir", str(a["adir"])])))
+            worker.start()
+            try:
+                self.assertTrue(started.wait(10))
+                code = fs.main(["prune", "--dry-run", "--all", "--agent-dir", str(b["adir"])])
+                self.assertEqual(code, 1)
+                self.assertIsNotNone(fs.PREVIEW)
+            finally:
+                release.set()
+                worker.join(20)
+        self.assertEqual(result.get("code"), 0)
+        self.assertIsNone(fs.PREVIEW)
+        self.assertEqual(self.registry(a), before)
+        self.assertEqual(self.registry(b), {s["child"]: s for s in b["entries"]})
+
+    def test_a_failing_setup_leaves_no_preview(self):
+        w = self.world()
+        self.add(w, "one")
+        self.save(w)
+        old = os.environ.get("GIT_OPTIONAL_LOCKS")
+        with mock.patch.object(fs, "Preview", side_effect=OSError("setup failed")), self.assertRaisesRegex(OSError, "setup failed"):
+            fs.main(["prune", "--dry-run", "--agent-dir", str(w["adir"])])
+        self.assertIsNone(fs.PREVIEW)
+        self.assertEqual(os.environ.get("GIT_OPTIONAL_LOCKS"), old)
+        with mock.patch.object(fs.os.environ.__class__, "__setitem__", side_effect=OSError("setenv failed")), \
+                self.assertRaisesRegex(OSError, "setenv failed"):
+            fs.main(["prune", "--dry-run", "--agent-dir", str(w["adir"])])
+        self.assertIsNone(fs.PREVIEW)
+        self.assertFalse(fs.PREVIEW_GATE.locked())
+        fs.reap_local_closed(w["adir"], io.StringIO())  # a later real pass still writes
+        self.assertTrue(self.registry(w)[child_of("one")].get("reaped"))
+
+    def test_adopted_while_listing_is_not_pruned(self):
+        w = self.world()
+        self.add(w, "one", "open", terminal={}, parent="old")
+        self.save(w)
+
+        def listing():
+            with fs.registry_lock(w["adir"]):
+                reg = fs.read_registry(w["adir"])
+                reg["sessions"][0]["parent"] = "new"
+                fs.write_registry(w["adir"], reg)
+            return set()
+        before = dict(w["entries"][0], parent="new")
+        with mock.patch.object(fs, "hc_terminal_addresses", side_effect=listing), mock.patch.object(fs, "herdr_pane_ids", return_value=None):
+            code, out, err, _ = self.prune(w, "--parent-id", "old")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.registry(w)[child_of("one")], before)
+        self.assertNotIn("pruned %s" % "one", out)
+
+    def test_adopted_while_an_earlier_child_is_reaped_is_skipped_not_reaped(self):
+        w = self.world()
+        for label in ("first", "second"):
+            self.add(w, label, terminal={}, parent="old", worktreePending=True)
+        self.save(w)
+        real_info = fs.hc_terminal_info
+
+        def get(binary, address, **kwargs):
+            if address == "t1":  # the first child: another session adopts the second meanwhile
+                with fs.registry_lock(w["adir"]):
+                    reg = fs.read_registry(w["adir"])
+                    reg["sessions"][1]["parent"] = "new"
+                    fs.write_registry(w["adir"], reg)
+            return real_info(binary, address, **kwargs)
+        skipped = {}
+        with mock.patch.object(fs, "hc_terminal_info", side_effect=get), mock.patch.object(fs, "remove_closed_worktree", return_value=None) as work, \
+                mock.patch.dict(os.environ, {"PI_CODING_AGENT_DIR": str(w["adir"]), "FAKE_HC_STATE": str(w["hc"])}):
+            fs.reap_local_closed(w["adir"], io.StringIO(), owner="old", skipped=skipped)
+        self.assertEqual([c.args[1]["child"] for c in work.call_args_list], [child_of("first")])
+        self.assertEqual(list(skipped), [child_of("second")])
+        row = self.registry(w)[child_of("second")]
+        self.assertEqual(row["parent"], "new")
+        self.assertFalse(row.get("reaped"))
+
+    def test_certainty_after_a_step_that_can_fail(self):
+        w = self.world()
+        self.add(w, "att", "closing", machine="alpha", hc={"address": "alpha/t5", "space": None}, attach={"address": "t8"}, closeTriedAt=1)
+        w["terminals"]["alpha/t5"] = {"address": "alpha/t5", "state": "finished", "labels": {}}
+        w["terminals"]["t8"] = {"address": "t8", "state": "live", "labels": {}}
+        self.add(w, "wt", terminal={"state": "live"}, reapSeenAt=self.now - 600, worktreePending=True)
+        self.save(w)
+        code, out, err, _ = self.prune(w, "--dry-run")
+        self.assertEqual(code, 0, err)
+        acts = self.actions(out)
+        self.assertIn(("may", "end attach terminal", child_of("att")), acts)
+        self.assertIn(("may", "close", child_of("att")), acts)
+        self.assertIn(("may", "mark worktree done, folder kept", child_of("wt")), acts)
+        self.assertFalse([a for a in acts if a[0] == "would" and a[1] in ("end attach terminal", "close") and a[2] == child_of("att")])
+
+    def test_split_index_is_compared_by_bytes(self):
+        w = self.world()
+        wt = self.worktree(w, "closed")
+        self.git(wt, "update-index", "--split-index")
+        shared = list((w["repo"] / ".git" / "worktrees" / "closed").glob("sharedindex.*"))
+        if not shared:
+            self.skipTest("this git does not write a split index")
+        self.add(w, "closed", reaped=True, cwd=wt, worktreePending=True)
+        self.save(w)
+        before = self.snapshot(w["root"])
+        for f in shared:
+            os.utime(f, (self.now + 5, self.now + 5))  # what git may do on a read
+        code, out, err, _ = self.prune(w, "--dry-run")
+        self.assertEqual(code, 0, err)
+        after = self.snapshot(w["root"])
+        after.pop("hc.log", None)
+        before.pop("hc.log", None)
+        self.assertEqual({n: (before.get(n), after.get(n)) for n in set(before) | set(after) if before.get(n) != after.get(n)}, {})
+
+    def test_no_host_binary_is_run(self):
+        w = self.world()
+        self.add(w, "one", terminal={})
+        self.save(w)
+        with mock.patch.dict(os.environ, {"PI_CODING_AGENT_DIR": str(w["adir"]), "FAKE_HC_STATE": str(w["hc"])}):
+            fs.reap_local_closed(w["adir"], io.StringIO())
+            self.assertIsNone(fs.herdr_bin())
+            subprocess.run(["/host/hc", "ls"])
+        self.assertEqual(self.leaks, [["/host/hc", "ls"]])
+        self.leaks.clear()
 
 
 if __name__ == "__main__":
