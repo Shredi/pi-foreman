@@ -587,6 +587,18 @@
       "enable": ""
     },
     {
+      "id": "session-restart",
+      "area": "sessions",
+      "title": "Restart sessions after an update",
+      "purpose": "`foreman_session_restart` quits running sessions with Ctrl+D and starts them again with the same history in the same folder, on this machine or another one, behind one owner dialog that lists each session and what it loses. Busy sessions, unsent drafts, running tests or owner scripts, open dialogs and shared plans are skipped with the reason. `mode: quit` then `mode: resume` splits the steps (Windows cannot update Pi under running sessions). `dryRun` shows the plan and asks nothing. No new setting; a session opened by another session may restart only the sessions it opened.",
+      "doc": "docs/sessions.md#restart-sessions-after-an-update",
+      "keys": [],
+      "commands": ["foreman session-ops"],
+      "switch": null,
+      "state": "on",
+      "enable": ""
+    },
+    {
       "id": "herdr-core",
       "area": "sessions",
       "title": "herdr-app and herdr-core sessions (experimental)",

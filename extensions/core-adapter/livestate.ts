@@ -95,6 +95,14 @@ export interface LiveFile {
   lastAnswer?: LiveAnswer;
   /** The pi-foreman code this session loaded (package version and checkout commit; null where unknown); `foreman setup` and the update check list a running session whose stamp differs from the installed code. */
   harness?: { version: string | null; commit: string | null };
+  /** The Pi version this session runs (Pi's exported `VERSION`; null where unknown). Written together with `editorEmpty`, `scriptJob` and `shareJoined` (session restart tool): a record with this stamp and a missing boolean is a failed check, not older code. */
+  pi?: { version: string | null };
+  /** The input line holds no text (Ctrl+D would quit Pi instead of deleting a character). Always a boolean beside `pi`; false when it cannot be read. */
+  editorEmpty?: boolean;
+  /** A detached `foreman_script` job runs or its dialog is open (it dies on every session end). Always a boolean beside `pi`. */
+  scriptJob?: boolean;
+  /** This session joined a colleague's shared plan (it ends on every shutdown). Always a boolean beside `pi`. */
+  shareJoined?: boolean;
   /** Written only by the last write of a session that ended on SIGHUP/SIGTERM (`LiveInit.endedBy`): its pane note stays, so a crash restart can read the record. */
   endedBy?: "signal";
   /** env HERDR_PANE_ID, else null. */
@@ -194,6 +202,11 @@ export interface LiveInit {
   pid?: number;
   /** The code stamp written to the file (harnessid.mjs `harnessId`). */
   harness?: { version: string | null; commit: string | null };
+  /** The Pi version stamp; when given, `editorEmpty`, `scriptJob` and `shareJoined` are written with it (a getter that is missing reads false; one that throws reads as busy: editorEmpty false, scriptJob and shareJoined true). */
+  pi?: { version: string | null };
+  editorEmpty?: () => boolean;
+  scriptJob?: () => boolean;
+  shareJoined?: () => boolean;
   /** Read by `stop()` for its last write: "signal" when the session ends on SIGHUP/SIGTERM. */
   endedBy?: () => "signal" | undefined;
   /** A running task that is not running any more (started before this boot, or its pid is gone): left out of the record's `tasks`. */
@@ -202,7 +215,8 @@ export interface LiveInit {
 
 export class LiveState {
   private readonly file: string;
-  private readonly base: Omit<LiveFile, "heartbeatAt" | "lastEventAt" | "state" | "runs" | "waits" | "tasks" | "intercomId" | "tokensIn" | "tokensOut" | "cost" | "blockedSince" | "presence">;
+  private readonly base: Omit<LiveFile, "heartbeatAt" | "lastEventAt" | "state" | "runs" | "waits" | "tasks" | "intercomId" | "tokensIn" | "tokensOut" | "cost" | "blockedSince" | "presence" | "editorEmpty" | "scriptJob" | "shareJoined">;
+  private readonly flagOf: { editorEmpty?: () => boolean; scriptJob?: () => boolean; shareJoined?: () => boolean } | null;
   private readonly idOf: () => string;
   private readonly startedMs = Date.now();
   private readonly cwd: string;
@@ -273,6 +287,7 @@ export class LiveState {
     this.agentDir = init.agentDir;
     this.endedByOf = init.endedBy;
     this.taskEnded = init.taskEnded;
+    this.flagOf = init.pi ? { editorEmpty: init.editorEmpty, scriptJob: init.scriptJob, shareJoined: init.shareJoined } : null;
     this.file = path.join(liveDir(init.agentDir), `${init.sessionId}.json`);
     const handoff = (init.env.PI_FOREMAN_HANDOFF_DIR ?? "").trim() || null;
     // Re-read on each write: pi-intercom publishes PI_INTERCOM_SESSION_ID after session_start.
@@ -288,6 +303,7 @@ export class LiveState {
       mode,
       startedAt: new Date(this.startedMs).toISOString(),
       ...(init.harness ? { harness: { version: init.harness.version, commit: init.harness.commit } } : {}),
+      ...(init.pi ? { pi: { version: init.pi.version } } : {}),
       paneId: (init.env.HERDR_PANE_ID ?? "").trim() || null,
       hcTerminal: (init.env.HERDR_PANE_ID ?? "").trim() ? null : (init.env.HC_TERMINAL_ID ?? "").trim() || null,
     };
@@ -307,6 +323,25 @@ export class LiveState {
       } catch {
         // observers are best effort
       }
+    }
+  }
+
+  /** Unsubscribes the terminal-input listener (index.ts); called by `stop()`. */
+  inputUnsub: (() => void) | null = null;
+  /**
+   * A key was typed (Pi's `onTerminalInput`, which runs before the editor applies the key): the live write follows on the next tick, so it reads the
+   * editor after the key, and then keeps the one-per-second limit. No event time moves and no observer runs.
+   */
+  onInput(): void {
+    setImmediate(() => this.schedule());
+  }
+
+  private flag(name: "editorEmpty" | "scriptJob" | "shareJoined", fallback: boolean): boolean {
+    try {
+      return this.flagOf?.[name]?.() ?? fallback;
+    } catch {
+      // a getter that throws fails closed: the session reads as busy
+      return name === "editorEmpty" ? fallback : true;
     }
   }
 
@@ -541,7 +576,7 @@ export class LiveState {
     const blockedOn: BlockOn | undefined = this.ownerKinds.size > 0 ? "owner" : this.parentKinds.size > 0 ? "parent" : undefined;
     const blockedKind = blockedOn === "owner" ? this.ownerKind : blockedOn === "parent" ? [...this.parentKinds.values()][0] : null;
     const { v, sessionId, ...rest } = this.base; // v and sessionId lead the file, the rest of the base follows the intercom id
-    return { v, sessionId, intercomId: this.idOf(), ...rest, cwd: short(this.base.cwd, 300), heartbeatAt: new Date(now).toISOString(), lastEventAt: new Date(this.lastEventMs).toISOString(), state, runs, waits: this.waitList(), ...(tasks.length ? { tasks } : {}), ...(dots.length ? { dots } : {}), ...(where.repo ? { repo: short(where.repo, 200) } : {}), ...(where.branch ? { branch: short(where.branch, 200) } : {}), tokensIn: Math.round(t?.tokensIn ?? 0), tokensOut: Math.round(t?.tokensOut ?? 0), cost: Math.round((t?.cost ?? 0) * 10000) / 10000, blockedSince: this.blockedSinceMs === null ? null : new Date(this.blockedSinceMs).toISOString(), presence: this.presenceName, ...(blockedOn ? { blockedOn } : {}), ...(blockedKind ? { blockedKind } : {}), ...(this.holdNote && blockedKind === "hold" ? { blockedNote: this.holdNote } : {}), ...(this.ownerSinceMs !== null ? { ownerBlockedSince: new Date(this.ownerSinceMs).toISOString() } : {}), ...(pressure ? { pressure } : {}), ...(away ? { away: true as const } : {}), ...(owner ? { owner } : {}), ...(show ? { show } : {}), ...(this.lastCheckpoint ? { lastCheckpoint: this.lastCheckpoint } : {}), ...(this.lastAnswer ? { lastAnswer: this.lastAnswer } : {}), ...(this.endedBy ? { endedBy: this.endedBy } : {}) };
+    return { v, sessionId, intercomId: this.idOf(), ...rest, cwd: short(this.base.cwd, 300), heartbeatAt: new Date(now).toISOString(), lastEventAt: new Date(this.lastEventMs).toISOString(), state, runs, waits: this.waitList(), ...(tasks.length ? { tasks } : {}), ...(dots.length ? { dots } : {}), ...(where.repo ? { repo: short(where.repo, 200) } : {}), ...(where.branch ? { branch: short(where.branch, 200) } : {}), tokensIn: Math.round(t?.tokensIn ?? 0), tokensOut: Math.round(t?.tokensOut ?? 0), cost: Math.round((t?.cost ?? 0) * 10000) / 10000, blockedSince: this.blockedSinceMs === null ? null : new Date(this.blockedSinceMs).toISOString(), presence: this.presenceName, ...(blockedOn ? { blockedOn } : {}), ...(blockedKind ? { blockedKind } : {}), ...(this.holdNote && blockedKind === "hold" ? { blockedNote: this.holdNote } : {}), ...(this.ownerSinceMs !== null ? { ownerBlockedSince: new Date(this.ownerSinceMs).toISOString() } : {}), ...(pressure ? { pressure } : {}), ...(away ? { away: true as const } : {}), ...(owner ? { owner } : {}), ...(show ? { show } : {}), ...(this.flagOf ? { editorEmpty: this.flag("editorEmpty", false), scriptJob: this.flag("scriptJob", false), shareJoined: this.flag("shareJoined", false) } : {}), ...(this.lastCheckpoint ? { lastCheckpoint: this.lastCheckpoint } : {}), ...(this.lastAnswer ? { lastAnswer: this.lastAnswer } : {}), ...(this.endedBy ? { endedBy: this.endedBy } : {}) };
   }
 
   private schedule(): void {
@@ -579,6 +614,12 @@ export class LiveState {
     if (this.interval) clearInterval(this.interval);
     if (this.timer) clearTimeout(this.timer);
     this.interval = this.timer = null;
+    try {
+      this.inputUnsub?.();
+    } catch {
+      // best effort
+    }
+    this.inputUnsub = null;
     this.lastEventMs = Date.now();
     try {
       this.endedBy = this.endedByOf?.();

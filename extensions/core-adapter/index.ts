@@ -275,6 +275,7 @@ import { worktreeArchivePlan } from "./worktreearchive.ts";
 import { samePath, selfFinish, spawnDetached, verifiedMergeFor, worktreeRoot as containingWorktree } from "./selffinish.ts";
 import type { CloseReport } from "./close.ts";
 import { foremanModelSpec, userCliModelOf, markOwnClosed, openerIntercomId, registerSession, remoteReplier, remoteRunner, registerSessionOpenTool, sessionModelOf } from "./session.ts";
+import { registerSessionRestartTool } from "./sessionops.ts";
 import { closeChildren } from "./closechildren.ts";
 import { releasePane } from "./closepane.ts";
 import { OwnAsk } from "./ownask.ts";
@@ -1460,7 +1461,19 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         }
       }
       prevHeartbeats.set(id, readLiveRecord(agentDir, id)?.heartbeatMs ?? null); // before the start below overwrites the record
-      s.live = LiveState.start({ agentDir, sessionId: id, cwd, mode: ctx.mode, env: process.env, harness: harnessOnce(), endedBy: signalEnded, taskEnded: taskEndedCheck() }, () => s.childRuns.views(), () => usageFooter.totalsOf(id), () => { const w = waits.active(id); const pw = prWatchWait(sessions.get(id)?.prWatches.list() ?? [], sessions.get(id)?.prWatches.unreviewed() ?? [], sessions.get(id)?.prWatches.reviewLive() ?? []); return pw ? [...w, pw] : w; }, () => { const x = sessions.get(id); if (!x) return null; const p = pressureOf(x); return p.level === "ok" ? null : p; });
+      s.live = LiveState.start({ agentDir, sessionId: id, cwd, mode: ctx.mode, env: process.env, harness: harnessOnce(), pi: { version: await (deps.piVersion ?? runningPiVersion)() }, editorEmpty: () => ctx.ui.getEditorText() === "", scriptJob: () => s.scriptRun !== null || s.scriptDialog !== null, shareJoined: () => s.remote?.isJoined === true, endedBy: signalEnded, taskEnded: taskEndedCheck() }, () => s.childRuns.views(), () => usageFooter.totalsOf(id), () => { const w = waits.active(id); const pw = prWatchWait(sessions.get(id)?.prWatches.list() ?? [], sessions.get(id)?.prWatches.unreviewed() ?? [], sessions.get(id)?.prWatches.reviewLive() ?? []); return pw ? [...w, pw] : w; }, () => { const x = sessions.get(id); if (!x) return null; const p = pressureOf(x); return p.level === "ok" ? null : p; });
+      if (s.live && ctx.mode === "tui") {
+        // a key typed after an idle gap: the live file's editorEmpty is rewritten on the next tick (the handler runs before the editor applies the key)
+        const live = s.live;
+        try {
+          live.inputUnsub = ctx.ui.onTerminalInput(() => {
+            live.onInput();
+            return undefined;
+          });
+        } catch {
+          // no terminal input hook: editorEmpty follows the other writes
+        }
+      }
       if (s.live) {
         const live = s.live;
         s.show = Show.start({ agentDir, sessionId: id, cwd, home: os.homedir(), platform, scratchDir: editModeOfSession(s).scratchDir, handoffDir: (process.env.PI_FOREMAN_HANDOFF_DIR ?? "").trim() || null, trace: (r) => s.trace?.emit(r), onChange: () => live.flush() });
@@ -8179,6 +8192,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   });
 
   if (process.env.PI_SUBAGENT_CHILD !== "1") registerSessionOpenTool(pi, { spawner, preflightSpawner: spawner, pkgRoot: PKG_ROOT, session: sessionHost });
+  if (process.env.PI_SUBAGENT_CHILD !== "1") registerSessionRestartTool(pi, { spawner, pkgRoot: PKG_ROOT, session: sessionHost });
 
   // the owner's protected targets: the foreman proposes, the owner confirms, the adapter writes (never for a child)
   if (process.env.PI_SUBAGENT_CHILD !== "1") {
