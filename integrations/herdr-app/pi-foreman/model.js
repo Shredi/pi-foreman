@@ -631,6 +631,17 @@ export function stripStale(rec, now = Date.now()) {
   return `stale ${fmtAge((now - rec.okAt) / 1000)}`;
 }
 
+const LAST_UPDATE_MS = 10000; // the local radar data older than this (about three missed 3 s rounds) shows the time of its last good read (D2: a constant, no setting)
+
+/** "last update HH:MM:SS" (the local time of the last good read) when the local radar record `rec` was read good more than LAST_UPDATE_MS before `now`,
+ *  else "". A failed record, a record without okAt (sample mode) or fresh data has no line. */
+export function lastUpdateText(rec, now = Date.now()) {
+  if (!rec?.ok || !Number.isFinite(rec.okAt) || now - rec.okAt <= LAST_UPDATE_MS) return "";
+  const d = new Date(rec.okAt);
+  const p = (n) => String(n).padStart(2, "0");
+  return `last update ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+
 /** A gap in milliseconds as "<1m", minutes, hours or days. */
 export function fmtSince(ms) {
   const mins = Math.floor(Math.max(0, num(ms)) / 60000);
@@ -871,6 +882,15 @@ export function parseRecords(text) {
       if (typeof r.id === "string" && r.id.startsWith(AGENT_ROOT)) AGENT_SEGMENTS.set(rec, r.id.slice(AGENT_ROOT.length));
       return rec;
     });
+}
+
+/** True when the stdout of `hc get <terminal> --json` is a JSON object or array, i.e. an answer (one with no records too); false for anything
+ *  else: text that is not JSON, `null`, a bare number or string. parseRecords keeps its result for the callers that only read records. */
+export function hcAnswerOk(text) {
+  if (typeof text !== "string") return false;
+  let doc;
+  try { doc = JSON.parse(text); } catch { return false; }
+  return doc !== null && typeof doc === "object";
 }
 
 /** What is shown of parsed records, as a string to compare: the records and the `background-agents/` segment bgText reads from the record id. */

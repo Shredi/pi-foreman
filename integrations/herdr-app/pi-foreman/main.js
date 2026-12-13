@@ -11,8 +11,8 @@ import { h_flex, v_flex, Collapsible, HoverCard } from "gpui-base";
 import { agents, terminals, focused, spaces, panes, run, theme, setAgentOrder, exec, props, window, setShared, readTextFile, writeTextFile, shared, layout, notify, openOverlay, closeOverlay, nextCommand, appHome, home } from "herdr";
 import {
   parseRadarDoc, buildTree, joinAgents, joinChildren, nestedAgents, sessionTree, hcChildItems, bareChildren, displayStatus, urgentStatus, detailLine, statusLine, prDotState, prGateText, splitPrs, prCard, prCardHeight, prCardKey, prTooltip, radarKey, PR_LEGEND, placeCardBox, prTones, enrichPrs, openPrGroups, openPrsAge, shownSet,
-  radarBinary, foremanArgvFor, hasForemanProp, parseRecords, recsKey, parseAttachTarget, remoteClick, attachNests, agentStatus, glyphSpec, isSafeHttpsUrl, openerArgv, openFailure, prUrl, fmtSince, workerStatus, childTerminals,
-  stripRows, stripSummary, stripStale, joinPath, allSessions, findPanelBlock, clashingTabs, agentLabel, remoteNodesOf, endedRemoteNodesOf, remoteTwins, remoteTarget, drawnRemoteTargets, dropDrawnEndedMirrors, spaceGroups, mergeFeeds, blockNeedsYou, needsYouItems, idleHour,
+  radarBinary, foremanArgvFor, hasForemanProp, parseRecords, hcAnswerOk, recsKey, parseAttachTarget, remoteClick, attachNests, agentStatus, glyphSpec, isSafeHttpsUrl, openerArgv, openFailure, prUrl, fmtSince, workerStatus, childTerminals,
+  stripRows, stripSummary, stripStale, lastUpdateText, joinPath, allSessions, findPanelBlock, clashingTabs, agentLabel, remoteNodesOf, endedRemoteNodesOf, remoteTwins, remoteTarget, drawnRemoteTargets, dropDrawnEndedMirrors, spaceGroups, mergeFeeds, blockNeedsYou, needsYouItems, idleHour,
 } from "./model.js";
 import { maskSecret, prsStaleText, PR_STALE_WORDS, isBotPr, mergeWatch, watchEntries, newKeys, nextSeen, updateCleared, prWatchKey, watchMarks, watchBases, sessionsKey } from "./model.js";
 import { SAMPLE, SAMPLE_MANY, sampleSeen } from "./sample.mjs";
@@ -39,6 +39,7 @@ const WATCH_EVERY_MS = 30000; // `foreman watch poll` starts this long after its
 const PRS_WATCHDOG_MS = 20 * 60000; // a prs poll exec that started and is older than this is given up (its key is freed then, the exec is counted as abandoned until it settles)
 const PRESS_MS = 1500; // a clicked element shows its pending state this long (the 1 s timer then redraws it)
 const RENDER_NOTICE_MS = 600000; // the render notice comes at most this often
+const RENDER_RETRY_MS = 10000; // a redraw is asked for at most this often after a render that did not finish
 const SLOW_RENDER_MS = 16; // a render over one 60 Hz frame is traced on the next tick
 const OPEN_PR_FOLD_AT = 15; // with more Open PRs than this, the groups without a failing check or a conflict start folded
 const OPEN_PR_GROUP_LINES = 8; // a group open for a failing check or a conflict draws this many lines, then "+N more"
@@ -137,13 +138,13 @@ const markCounts = (t, list) => ["new", "changed"].map((tag) => [tag, list.filte
 const machineTag = (t, name) => div().flex_none().max_w(90).truncate().text_size(10).text_color(t.dim).child(name);
 const STATE_MARK = { fail: ["✕", "blocked"], warn: ["!", "amber"], run: ["●", "amber"], info: ["○", "dim"] };
 
-// A failed or garbled radar read (the binary busy, a half-written file) keeps the last good data for a few rounds, so costs,
-// waits and PR chips do not vanish from every row at once; after MISS_MAX misses the machine shows as having no radar.
-const MISS_MAX = 5;
-// A remote machine's last good data is never dropped for misses (a slow remote start is no sign of no radar): its nodes carry
-// `remoteStale` (seconds since the last good read, once past 3 minutes) so the rows say `stale <m>m`.
+// A failed or garbled radar read (the binary busy, a half-written file) keeps the last good data for as long as reads fail (D1): costs,
+// waits, PR chips and the strip element stay, the strip hides its values after its own stale rule (STRIP_STALE_MS), and the age line
+// (lastUpdateText) says when the data is old. Only a machine that never read good has no data (`{ok: false}`: no radar).
+// A remote machine's last good data is kept the same way: its nodes carry `remoteStale` (seconds since the last good read, once past
+// 3 minutes) so the rows say `stale <m>m`.
 const keepRadar = (prev, machine = null) => {
-  if (!prev?.ok || (!machine && (prev.misses ?? 0) >= MISS_MAX)) return { ok: false, tried: Date.now() };
+  if (!prev?.ok) return { ok: false, tried: Date.now() };
   const kept = { ...prev, misses: (prev.misses ?? 0) + 1, tried: Date.now() };
   const age = machine && prev.okAt ? Math.floor((Date.now() - prev.okAt) / 1000) : 0;
   if (age >= 180 && Array.isArray(prev.nodes)) {
@@ -467,9 +468,17 @@ export default class ForemanAgents extends View {
   // The Agents view did not finish drawing: a render cut short (`renderOpen` still set at the tick) or a PR part that fell back since
   // the last tick. Read and cleared here, on the tick only, so no host call is made from render. One warning per RENDER_NOTICE_MS at
   // most; the toast names the state, never an error text: the first PR error since the last log line goes to the log instead (`logPrError`).
-  renderNotice() {
+  // With `cx`, a render that did not finish (`renderOpen` or `renderBroke` at the tick) also asks for one redraw (`cx.notify`), at most once
+  // per RENDER_RETRY_MS and independent of the toast; a render that reaches its end clears the wish.
+  renderNotice(cx) {
     this.traceSlowRenders();
     this.logPrError(Date.now());
+    if (this.renderOpen === true || this.renderBroke === true) this.retryDue = true;
+    if (this.retryDue === true && (this.retryAt === undefined || Date.now() - this.retryAt >= RENDER_RETRY_MS)) {
+      this.retryDue = false;
+      this.retryAt = Date.now();
+      guard(() => cx?.notify?.());
+    }
     const broke = this.renderBroke === true || this.prFault === true || this.renderOpen === true;
     this.renderBroke = false;
     this.prFault = false;
@@ -486,7 +495,7 @@ export default class ForemanAgents extends View {
 
   poll(cx) {
     if (this.sample) return;
-    this.renderNotice();
+    this.renderNotice(cx);
     const now = Date.now();
     for (const machine of this.machines()) {
       const key = machine ?? "local";
@@ -975,11 +984,12 @@ export default class ForemanAgents extends View {
           execDone = p.then(() => {}, () => {});
           const r = await Promise.race([p, startedP.then(() => cx.sleep(timeout + 5000)).then(() => ({ code: -1, stdout: "", watchdog: true }))]);
           if (r.watchdog) undo = this.giveUp(bk, token, machine, handle);
-          else if (r.code === 0) { recs = parseRecords(r.stdout); attach = parseAttachTarget(r.stdout); good = true; }
+          else if (r.code === 0 && hcAnswerOk(r.stdout)) { recs = parseRecords(r.stdout); attach = parseAttachTarget(r.stdout); good = true; }
         } catch { /* no hc here: no records */ }
-        // A failed or timed-out read of a remote terminal keeps its last good records, marked stale (`stale: true`).
+        // A failed read (exec error, non-zero exit, watchdog, garbled stdout) keeps the last good records of the terminal, on this computer and
+        // a remote one, marked stale (`stale: true`); a valid answer with no records clears them.
         const prev = this.recs.get(addr);
-        const keep = !good && machine && prev ? { recs: prev.recs, attach: prev.attach, stale: true } : null;
+        const keep = !good && prev ? { recs: prev.recs, attach: prev.attach, stale: true } : null;
         if (undo) execDone.then(undo); else this.free(bk, token);
         if (this.childPi.has(addr) || this.remoteTargets?.has(addr) || guard(() => agents().some((a) => a?.address === addr), false)) {
           const before = this.recs.get(addr);
@@ -1881,12 +1891,16 @@ export default class ForemanAgents extends View {
     // A hot chip this render did not draw is no longer hot: its card is not built any more.
     if (this.hotCard !== null && !this.seenChips.has(this.hotCard)) this.hotCard = null;
     const body = [title];
+    // The age line under the title (D3: the local radar data only). A clock: it reads the record when the tick asks, so a good read clears it.
+    const updated = this.clock("last-update", (n) => lastUpdateText(this.radar.get("local"), n), now);
+    if (updated) body.push(div().id("last-update").flex_none().px(14).pb(4).text_size(10).text_color(t.dim).child(updated));
     if (list.length === 0) body.push(empty);
     const strip = this.prGuard(() => this.statusStrip(t, now), null);
     if (strip) body.push(strip);
     body.push(scroller, footer);
     const view = v_flex().min_h(0).size_full().text_size(13).bg(t.chrome).border_t(1).border_color(t.border).children(body);
     this.renderOpen = false; // the render reached its end
+    this.retryDue = false;
     const took = Date.now() - renderStart;
     if (took > SLOW_RENDER_MS) this.slowRenders = { n: (this.slowRenders?.n ?? 0) + 1, max: Math.max(this.slowRenders?.max ?? 0, took), agents: list.length };
     return view;
