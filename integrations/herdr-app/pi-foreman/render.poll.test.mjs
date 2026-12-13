@@ -62,3 +62,28 @@ test("a radar that never read good stays {ok:false} after a failed read (the hea
   await a.tasks.at(-1)(a.cx);
   assert.equal(m.radar.get("local").ok, false);
 });
+
+const MODES = {
+  "exec error": { exec: () => { throw new Error("x"); }, sleep: () => new Promise(() => {}) },
+  "non-zero exit": { exec: () => ({ code: 2, stdout: "" }), sleep: () => new Promise(() => {}) },
+  "garbled stdout": { exec: () => ({ code: 0, stdout: "{\"v\":1,\"roo" }), sleep: () => new Promise(() => {}) },
+  "watchdog": { exec: () => new Promise(() => {}), sleep: () => Promise.resolve() },
+};
+for (const [name, { exec, sleep }] of Object.entries(MODES)) {
+  test(`radar ${name}: the local record stays ok with its old okAt and strip for 8 misses`, async () => {
+    const m = mod([["local", { ...GOOD, okAt: 123, strip: { x: 1 } }]]);
+    stubs.world.execFn = exec;
+    try {
+      for (let i = 1; i <= 8; i++) {
+        const tasks = [];
+        const cx = { spawn: (f) => tasks.push(f), notify() {}, sleep };
+        m.radar.get("local").tried = 0;
+        m.busy.clear();
+        m.poll(cx);
+        await tasks.at(-1)(cx);
+        const r = m.radar.get("local");
+        assert.deepEqual([r.ok, r.okAt, r.strip], [true, 123, { x: 1 }], `${name} miss ${i}`);
+      }
+    } finally { stubs.world.execFn = undefined; }
+  });
+}
