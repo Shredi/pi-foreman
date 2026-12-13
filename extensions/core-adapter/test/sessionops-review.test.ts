@@ -297,7 +297,7 @@ test("rounds: a mirrored remote round (parent id@machine) gets the printed comma
     const x = await r.call({ sessions: ["alpha@box"], mode });
     assert.deepEqual(r.keys, [], `${mode}: ${x.text}`);
     assert.deepEqual(r.restarts, [], mode);
-    assert.match(x.text, /foreman session restart alpha@box/, mode);
+    if (mode !== "resume") assert.match(x.text, /foreman session restart alpha@box/, mode); // resume has no quit-list entry to print
   }
 });
 
