@@ -4,6 +4,7 @@
 // Seeds are 1..N (default 1-3). The registry (default extensions/core-adapter/test/parity-fuzz-targets.ts) exports TARGETS. A mismatch is shrunk, printed
 // (input, Python answer, TS answer) and ends the run with exit 1. Per target, up to 20 mismatching inputs are shrunk and each distinct
 // shrunk input is printed. With PI_FOREMAN_PARITY_COVER set the Python side runs under the hook's cover mode.
+// Exit codes: 0 every answer agrees; 1 a mismatch; 2 a usage error, no Python 3.13+, or a Python error (the batch did not start, failed to load the module, or timed out twice): its message is printed to stderr.
 import assert from "node:assert/strict";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -78,7 +79,12 @@ if (targets.length > 0) {
     const file = t.py ? pySourceFile(t.name, t.py) : path.resolve(root, t.file);
     const drawn = [];
     for (let seed = 1; seed <= opts.seeds; seed++) for (const input of genInputs(seed, opts.n, { classes: t.classes })) drawn.push({ seed, input });
-    const answers = pyBatch(python, { file, func: t.func, inputs: drawn.map((d) => d.input.text) });
+    let answers;
+    try {
+      answers = pyBatch(python, { file, func: t.func, inputs: drawn.map((d) => d.input.text) });
+    } catch (e) {
+      fail(`target ${t.name}: ${e instanceof Error ? e.message : e}`);
+    }
     checked += drawn.length;
     // every mismatching input (the first MAX_KINDS of them) is shrunk; each distinct shrunk input is one report, so one run shows all kinds, not only the first
     const bad = [];

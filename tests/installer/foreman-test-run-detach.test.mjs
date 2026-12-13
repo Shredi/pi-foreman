@@ -7,6 +7,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { removeTree } from "../../scripts/test_tmp_root.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const SCRIPT = path.join(ROOT, "scripts", "foreman_test_run.mjs");
@@ -19,18 +20,33 @@ function tmp() {
   return d;
 }
 
-/** Stops every run that still has a record in `dir` (by its recorded pid) and removes `dir`. */
+const pidGone = (pid) => {
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (e) {
+    return e?.code !== "EPERM";
+  }
+};
+
+/** Stops every run that still has a record in `dir` (by its recorded pid), waits until the worker is gone (it still writes history, log and done files) and removes `dir`. */
 function cleanup(dir) {
   const runs = path.join(dir, "test-runs");
+  const pids = [];
   try {
     for (const n of fs.readdirSync(runs)) {
       if (!n.endsWith(".json") || n.endsWith(".done.json")) continue;
       try {
-        process.kill(JSON.parse(fs.readFileSync(path.join(runs, n), "utf8")).pid);
+        const pid = JSON.parse(fs.readFileSync(path.join(runs, n), "utf8")).pid;
+        process.kill(pid);
+        pids.push(pid);
       } catch {}
     }
   } catch {}
-  fs.rmSync(dir, { recursive: true, force: true });
+  const sleeper = new Int32Array(new SharedArrayBuffer(4));
+  const end = Date.now() + 10_000;
+  while (pids.some((p) => !pidGone(p)) && Date.now() < end) Atomics.wait(sleeper, 0, 0, 25);
+  removeTree(dir);
 }
 
 function env(dir, extra = {}) {

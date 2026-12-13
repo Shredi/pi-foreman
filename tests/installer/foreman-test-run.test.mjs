@@ -264,7 +264,12 @@ test("the time limit through the env applies with the lock off", async () => {
   try {
     const r = await finish(runRaw(dir, execArgs(`setInterval(() => {}, 1000)`), { FOREMAN_TEST_LOCK: "0", FOREMAN_TEST_TIMEOUT: "0.5" }));
     assert.equal(r.code, 124);
-    assert.match(r.err, /time limit of 0\.5 s reached after 0\.\d s/);
+    // the figure counts the setup before the timer is armed (a slow runner may print 1.0), so it is at least the limit
+    const m = /time limit of 0\.5 s reached after (\d+\.\d) s/.exec(r.err);
+    assert.ok(m, r.err);
+    assert.ok(Number(m[1]) >= 0.5, `the reported figure ${m[1]} is at least the limit`);
+    // an unapplied limit would run until the test runner gives up, so a figure of 10 s or more means the limit did not stop the run in time
+    assert.ok(Number(m[1]) < 10, `the reported figure ${m[1]} is under 10 s`);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

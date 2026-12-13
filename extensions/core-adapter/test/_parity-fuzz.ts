@@ -60,7 +60,7 @@ for line in sys.stdin.read().split("\n"):
 out.flush()
 `;
 
-/** Runs the batch; throws when the process cannot start, times out, fails to load the module or answers fewer lines than inputs. */
+/** Runs the batch (once more after a timeout); throws when the process cannot start, times out, fails to load the module or answers fewer lines than inputs. */
 export function pyBatch(python: PythonInfo, req: BatchRequest): BatchAnswer[] {
   const key = process.env.PI_FOREMAN_PARITY_COVER;
   let tmp: string | undefined;
@@ -75,7 +75,14 @@ export function pyBatch(python: PythonInfo, req: BatchRequest): BatchAnswer[] {
       args = ["-X", "utf8", "-I", "-c", SNIPPET, req.file, req.func];
     }
     const input = req.inputs.map((s) => JSON.stringify(s)).join("\n") + "\n";
-    const r = spawnSync(python.executable, args, { input, encoding: "utf8", timeout: req.timeoutMs ?? 60_000, windowsHide: true, maxBuffer: 256 * 1024 * 1024 });
+    const timeout = req.timeoutMs ?? 60_000;
+    const go = () => spawnSync(python.executable, args, { input, encoding: "utf8", timeout, windowsHide: true, maxBuffer: 256 * 1024 * 1024 });
+    let r = go();
+    // a loaded CI runner can stall one process past the timeout; the inputs are seeded and take seconds, so one retry tells a stall from a hang
+    if ((r.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT") {
+      r = go();
+      if ((r.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT") throw new Error(`python timed out twice (timeout ${timeout} ms each): ${r.error!.message}`);
+    }
     if (r.error) throw new Error(`python did not run: ${r.error.message}`);
     if (r.status !== 0) throw new Error(`python exited ${r.status}: ${r.stderr}`);
     const lines = r.stdout.split("\n").filter((l) => l !== "");

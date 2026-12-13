@@ -29,7 +29,7 @@ export const TARGETS = [
 function run(args: string[], env: Record<string, string | undefined> = {}) {
   const e = { ...process.env, ...env };
   delete e.PI_FOREMAN_PARITY_COVER;
-  return spawnSync(process.execPath, [SCRIPT, ...args], { encoding: "utf8", env: e, timeout: 120_000 });
+  return spawnSync(process.execPath, [SCRIPT, ...args], { encoding: "utf8", env: e, timeout: 300_000 });
 }
 
 test("the shipped registry runs its targets (the ledger and guard functions) and they agree with Python", async (t) => {
