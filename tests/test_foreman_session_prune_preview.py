@@ -690,7 +690,7 @@ class Revision(PreviewBase):
         ]
         for name, fields, terminals, env, expected in cases:
             with self.subTest(name):
-                w = self.world(re.sub(r"\W", "", name)[:20])
+                w = self.world(fields["label"])
                 self.add(w, **fields)
                 w["terminals"].update(terminals)
                 self.save(w)
