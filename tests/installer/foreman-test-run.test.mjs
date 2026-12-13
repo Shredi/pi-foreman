@@ -250,7 +250,9 @@ test("the time limit stops the run and a grandchild that ignores SIGTERM, releas
     const parent = `require("child_process").spawn(process.execPath, ["-e", ${JSON.stringify(grand)}], { stdio: "ignore" }); setInterval(() => {}, 1000)`;
     const r = await finish(runRaw(dir, ["--timeout", "3", ...execArgs(parent)]));
     assert.equal(r.code, 124);
-    assert.match(noStart(r.err), /^foreman_test_run: time limit of 3 s reached after 3\.\d s; stopped the run\n$/);
+    const m3 = /^foreman_test_run: time limit of 3 s reached after (\d+\.\d) s; stopped the run\n$/.exec(noStart(r.err));
+    assert.ok(m3, noStart(r.err));
+    assert.ok(Number(m3[1]) >= 3, `the reported figure ${m3[1]} is at least the limit`);
     assert.ok(!fs.existsSync(lockFile(dir)));
     assert.ok(fs.existsSync(pidFile), "the grandchild started");
     assert.ok(await gone(Number(fs.readFileSync(pidFile, "utf8"))), "the grandchild is gone");
@@ -264,7 +266,10 @@ test("the time limit through the env applies with the lock off", async () => {
   try {
     const r = await finish(runRaw(dir, execArgs(`setInterval(() => {}, 1000)`), { FOREMAN_TEST_LOCK: "0", FOREMAN_TEST_TIMEOUT: "0.5" }));
     assert.equal(r.code, 124);
-    assert.match(r.err, /time limit of 0\.5 s reached after 0\.\d s/);
+    // the figure counts the setup before the timer is armed (a slow runner may print 1.0), so it is at least the limit
+    const m = /time limit of 0\.5 s reached after (\d+\.\d) s/.exec(r.err);
+    assert.ok(m, r.err);
+    assert.ok(Number(m[1]) >= 0.5, `the reported figure ${m[1]} is at least the limit`);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

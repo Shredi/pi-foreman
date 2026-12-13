@@ -78,7 +78,12 @@ if (targets.length > 0) {
     const file = t.py ? pySourceFile(t.name, t.py) : path.resolve(root, t.file);
     const drawn = [];
     for (let seed = 1; seed <= opts.seeds; seed++) for (const input of genInputs(seed, opts.n, { classes: t.classes })) drawn.push({ seed, input });
-    const answers = pyBatch(python, { file, func: t.func, inputs: drawn.map((d) => d.input.text) });
+    let answers;
+    try {
+      answers = pyBatch(python, { file, func: t.func, inputs: drawn.map((d) => d.input.text) });
+    } catch (e) {
+      fail(`target ${t.name}: ${e instanceof Error ? e.message : e}`);
+    }
     checked += drawn.length;
     // every mismatching input (the first MAX_KINDS of them) is shrunk; each distinct shrunk input is one report, so one run shows all kinds, not only the first
     const bad = [];

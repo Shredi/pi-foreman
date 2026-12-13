@@ -24,10 +24,14 @@ CHILD = "fm-demo-abc123"
 SLOW_RUNNER_CAP = 120
 
 
-def drain_until(pi, needle, seconds):
-    """Records until one mentions `needle` (or the time is up); the records seen."""
-    out, deadline = [], time.time() + seconds
-    while time.time() < deadline:
+def drain_until(pi, needle, seconds, seen=()):
+    """Records until one mentions `needle` (or the time is up); the records seen.
+
+    `seen` are the records of a prompt that just returned: the child's reply can land while that prompt's turn still runs, so it
+    is already there and no further record may come. They come first in the result.
+    """
+    out, deadline = list(seen), time.time() + seconds
+    while time.time() < deadline and needle not in json.dumps(out):
         try:
             out += pi.drain(2)
         except EOFError:
@@ -60,9 +64,10 @@ class TestSessionClose(ReplayCase):
         parent.prompt("[[replay:p1]] hi", timeout=90)
 
         # Wrong sender: the parent file names someone else; the child refuses and replies.
-        sent = tool_results(parent.prompt("[[replay:p2]] send", timeout=90))
+        records = parent.prompt("[[replay:p2]] send", timeout=90)
+        sent = tool_results(records)
         self.assertEqual([(n, e) for n, e, _ in sent], [("intercom", False)], sent)
-        seen = drain_until(parent, "close refused", SLOW_RUNNER_CAP)
+        seen = drain_until(parent, "close refused", SLOW_RUNNER_CAP, records)
         self.assertIn("pi-foreman: close refused: the sender is not the parent recorded at spawn", json.dumps(seen))
         child.drain(5)  # the child's wake turn after the refused message
         self.assertIsNone(child.proc.poll())
@@ -70,7 +75,8 @@ class TestSessionClose(ReplayCase):
         # Re-pointed parent file: the same sender is now accepted.
         child.prompt("[[replay:c1]] hello", timeout=90)
         (handoff / "parent").write_text("parent-x\n", "utf-8")
-        sent = tool_results(parent.prompt("[[replay:p3]] send", timeout=90))
+        records = parent.prompt("[[replay:p3]] send", timeout=90)
+        sent = tool_results(records)
         self.assertEqual([(n, e) for n, e, _ in sent], [("intercom", False)], sent)
         try:
             child.drain(30)
@@ -82,7 +88,7 @@ class TestSessionClose(ReplayCase):
         self.assertEqual(child.proc.poll(), 0, "\n".join(child.stderr[-15:]))
         result = (rig.project / ".workflow" / "result-close.md").resolve()
         self.assertIn("replay close", result.read_text(encoding="utf-8"))
-        seen = drain_until(parent, "foreman:closed", SLOW_RUNNER_CAP)
+        seen = drain_until(parent, "foreman:closed", SLOW_RUNNER_CAP, records)
         self.assertIn("foreman:closed %s" % result, json.dumps(seen).replace("\\\\", "\\"))
         safe = "".join(c for c in sid if c.isalnum() or c in "-_")
         trace = rig.traces()["trace-" + safe]

@@ -75,3 +75,18 @@ test("without the key no cover dir is created; with it a cover file names the mo
   const redactLine = src.findIndex((l) => l.startsWith("def redact(")) + 1;
   assert.ok(lines.includes(redactLine + 2), "the loop body of redact ran");
 });
+
+test("pyBatch retries once after a timeout and names the timeout when the retry stalls too", async (t) => {
+  const py = await needPython(t);
+  if (!py) return;
+  const dir = mkTestTmp("pf-bridge-retry-");
+  t.after(() => rmTestTmp(dir));
+  const marker = path.join(dir, "stalled");
+  // the module stalls on its first load only (a marker file), like a runner that hangs one process
+  const once = path.join(dir, "once_mod.py");
+  fs.writeFileSync(once, `import os, time\nm = ${JSON.stringify(marker)}\nif not os.path.exists(m):\n    open(m, 'w').close()\n    time.sleep(60)\ndef echo(s):\n    return s\n`);
+  assert.deepEqual(pyBatch(py, { file: once, func: "echo", inputs: ["a"], timeoutMs: 4000 }), [{ ok: "a" }]);
+  const always = path.join(dir, "always_mod.py");
+  fs.writeFileSync(always, "import time\ntime.sleep(60)\ndef echo(s):\n    return s\n");
+  assert.throws(() => pyBatch(py, { file: always, func: "echo", inputs: ["a"], timeoutMs: 1500 }), /timed out twice \(timeout 1500 ms each\)/);
+});
