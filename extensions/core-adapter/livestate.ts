@@ -202,7 +202,7 @@ export interface LiveInit {
   pid?: number;
   /** The code stamp written to the file (harnessid.mjs `harnessId`). */
   harness?: { version: string | null; commit: string | null };
-  /** The Pi version stamp; when given, `editorEmpty`, `scriptJob` and `shareJoined` are written with it (a getter that is missing or throws reads false). */
+  /** The Pi version stamp; when given, `editorEmpty`, `scriptJob` and `shareJoined` are written with it (a getter that is missing reads false; one that throws reads as busy: editorEmpty false, scriptJob and shareJoined true). */
   pi?: { version: string | null };
   editorEmpty?: () => boolean;
   scriptJob?: () => boolean;
@@ -340,7 +340,8 @@ export class LiveState {
     try {
       return this.flagOf?.[name]?.() ?? fallback;
     } catch {
-      return fallback;
+      // a getter that throws fails closed: the session reads as busy
+      return name === "editorEmpty" ? fallback : true;
     }
   }
 

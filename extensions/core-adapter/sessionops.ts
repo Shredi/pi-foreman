@@ -2,6 +2,7 @@
 // machine or another, behind one owner dialog. Decisions are pure (sessionops-core.ts); the facts are read from disk (sessionops-facts.ts, for another
 // machine through `foreman session-ops state --json`); this file does the I/O: `hc get`, `hc keys`, the dialog, the lock, the quit list, the trace.
 // Only fixed key names and a UUID-validated session id reach `hc keys`; no field text is typed.
+import { randomBytes } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -87,23 +88,33 @@ export function lockHeld(d: OpsDeps): boolean {
   const l = readLock(d.agentDir);
   return !!l && l.pid > 0 && d.pidAlive(l.pid) && d.now() - l.refreshed <= LOCK_STALE_MS;
 }
-function takeLock(d: OpsDeps): boolean {
+export function takeLock(d: OpsDeps): boolean {
   fs.mkdirSync(opsDir(d.agentDir), { recursive: true });
   const doc: LockDoc = { pid: process.pid, started: d.now(), refreshed: d.now() };
-  for (let i = 0; i < 2; i++) {
+  const create = (): boolean => {
     try {
       fs.writeFileSync(lockFile(d.agentDir), JSON.stringify(doc), { flag: "wx", mode: 0o600 });
       return true;
-    } catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== "EEXIST" || lockHeld(d)) return false;
-      try {
-        fs.unlinkSync(lockFile(d.agentDir)); // stale: its pid is gone or it was not refreshed for 10 minutes
-      } catch {
-        return false;
-      }
+    } catch {
+      return false;
     }
+  };
+  if (create()) return true;
+  if (lockHeld(d)) return false;
+  // stale: move it to a name only this caller uses; of two callers only one rename succeeds
+  const mine = `${lockFile(d.agentDir)}.stale-${process.pid}-${randomBytes(4).toString("hex")}`;
+  try {
+    fs.renameSync(lockFile(d.agentDir), mine);
+  } catch {
+    return false;
   }
-  return false;
+  try {
+    fs.unlinkSync(mine);
+  } catch {
+    // gone already
+  }
+  if (!create()) return false;
+  return readLock(d.agentDir)?.pid === process.pid;
 }
 function refreshLock(d: OpsDeps): void {
   const l = readLock(d.agentDir);
@@ -199,6 +210,12 @@ function matches(name: string, sf: SessionFacts, facts: MachineFacts): boolean {
   return facts.registry.some((e) => (e.label === name || e.child === name) && (e.child === l.intercomId || e.liveJsonSessionId === l.sessionId));
 }
 
+/** A remote `hc get` may answer with the full `<machine>/<id>` address: map it back to the bare terminal id the live file holds. */
+function hcBare(c: { machine: string | null; address: string | null }, hc: HcGet | null): HcGet | null {
+  if (!hc || !c.machine || !c.address || hc.address !== c.address) return hc;
+  return { ...hc, address: c.address.slice(c.machine.length + 1) };
+}
+
 async function buildCand(d: OpsDeps, machine: string | null, facts: MachineFacts, sf: SessionFacts, localRows: RegRow[]): Promise<{ cand?: Cand; notOwned?: true }> {
   const l = sf.live;
   const row = rowOf(facts, l);
@@ -210,7 +227,7 @@ async function buildCand(d: OpsDeps, machine: string | null, facts: MachineFacts
   const terminal = typeof l.hcTerminal === "string" ? l.hcTerminal : null;
   if (terminal) address = machine ? remoteAddress(machine, terminal) : terminal;
   let hc = address ? await hcGetOf(d, address) : null;
-  if (hc && machine && hc.address === address) hc = { ...hc, address: terminal ?? undefined };
+  hc = hcBare({ machine, address }, hc);
   let { kind, why } = sessionKind({ live: l, registry: facts.registry, hc, defaultAgentDir: facts.defaultAgentDir });
   if (!machine && l.sessionId === d.selfSessionId) {
     kind = "hand";
@@ -415,7 +432,7 @@ async function quitOne(d: OpsDeps, mode: Mode, c: Cand): Promise<Line> {
   if (!fr.ok) return skip([{ code: "facts", text: fr.why }]);
   const sf = fr.facts.sessions.find((s) => s.live.sessionId === l.sessionId);
   if (!sf) return skip([{ code: "gone", text: "its live file is gone" }]);
-  const hc1 = await hcGetOf(d, c.address);
+  const hc1 = hcBare(c, await hcGetOf(d, c.address));
   const row = rowOf(fr.facts, sf.live);
   const round: RoundFacts | null = row ? { status: row.status, backend: row.backend, restartedEpoch: row.restartedEpoch ?? null, lockFresh: row.files?.lockFresh ?? false, parent: row.parent ?? null, handoffParentFile: row.files?.parentFile ?? false, liveJsonSessionId: row.files?.liveJsonSessionId ?? null, cwd: row.cwd ?? null } : null;
   const chk = checkSession({ live: sf.live, now: fr.facts.now, pidAlive: (p) => fr.facts.alive.includes(p), kind: c.kind, hc: hc1, testRuns: fr.facts.testRuns, shares: fr.facts.shares, round, ...(sf.hasHistory === undefined ? {} : { hasHistory: sf.hasHistory }) });
@@ -423,7 +440,7 @@ async function quitOne(d: OpsDeps, mode: Mode, c: Cand): Promise<Line> {
   const rootPid = hc1!.pid!;
   const entry = makeQuitEntry({ machine: c.machine, terminal: l.hcTerminal as string, sessionId: l.sessionId, label: c.row?.label ?? l.label ?? null, child: c.row?.child ?? l.intercomId ?? null, kind: c.kind, cwd: l.cwd, rootPid, quitAt: d.now() });
   addQuit(d, entry); // before the key: a call that dies between quit and start leaves the entry for a later resume
-  const hc2 = await hcGetOf(d, c.address);
+  const hc2 = hcBare(c, await hcGetOf(d, c.address));
   const last = lastHcCheck(hc2);
   if (last.length > 0) {
     removeQuit(d, entry);
@@ -520,8 +537,17 @@ export async function runSessionRestart(d: OpsDeps, raw: Record<string, unknown>
 
   // resume: the entries of the quit list
   if (p.mode === "resume") {
-    const { entries, missing } = pickEntries(d, p);
-    const miss = missing.map((m) => `${m}: not in the quit list`);
+    const picked = pickEntries(d, p);
+    let entries = picked.entries;
+    const miss = picked.missing.map((m) => `${m}: not in the quit list`);
+    if (d.hasParent && entries.length > 0) {
+      // a session with a parent starts again only the sessions it opened (the rule of restart mode)
+      const local = await d.facts(null, signal);
+      const rows = local.ok ? local.facts.registry : [];
+      const mine = (e: QuitEntry): boolean => !!e.child && rows.some((r) => r.parent === d.selfIntercomId && (e.machine ? r.machine === e.machine : !r.machine) && r.child === e.child);
+      for (const e of entries) if (!mine(e)) miss.push(`${e.label ?? e.sessionId.slice(0, 8)}${machineTag(e.machine)}: skipped: this session did not open it`);
+      entries = entries.filter(mine);
+    }
     if (entries.length === 0) return { text: [...miss, "nothing to start again (the quit list has no matching entry)"].join("\n"), decision: "nothing" };
     if (!hcOk) return { text: [...miss, "hc is not available: nothing was typed; start each session by hand:", ...entries.map((e) => `${e.label ?? e.sessionId}: ${restartLineOf(e)}`)].join("\n"), decision: "nothing" };
     const dialogEntries: DialogEntry[] = entries.map((e) => ({ name: e.label ?? e.sessionId.slice(0, 8), machine: e.machine, cwd: e.cwd, kind: e.kind, losses: [], notes: [] }));

@@ -158,7 +158,7 @@ test("quit outcome round: finished terminal or dead pid is done", () => {
 test("resume keys: line-clear keys first (ctrl+e ctrl+u on POSIX, escape on win32), then the fixed command and the id", () => {
   const k = resumeKeys(SID, "darwin")!;
   assert.deepEqual(k.slice(0, 2), ["ctrl+e", "ctrl+u"]);
-  assert.equal(k.slice(2).join(" "), ["p", "i", "space", "-", "-", ..."session", "space", ...SID, "enter"].join(" "));
+  assert.equal(k.slice(2).join(" "), ["p", "i", "space", "-", "-", ...Array.from("session"), "space", ...Array.from(SID), "enter"].join(" "));
   assert.deepEqual(resumeKeys(SID, "win32")!.slice(0, 1), ["escape"]);
   assert.ok(resumeKeys(SID, "linux")!.every((x) => !x.includes("_") && !x.includes(":")), "no key hc refuses");
   assert.equal(resumeKeys("not-a-uuid", "linux"), null);

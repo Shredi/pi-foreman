@@ -86,8 +86,23 @@ test("stop() runs the input unsubscribe once", () => {
   const l = LiveState.start({ agentDir: d, sessionId: "g", cwd: "/w", mode: "tui", env: {} }, () => []);
   assert.ok(l);
   let n = 0;
-  l.inputUnsub = () => void n++;
+  l.inputUnsub = () => {
+    n++;
+  };
   l.stop();
   l.stop();
   assert.equal(n, 1);
+});
+
+test("a throwing scriptJob or shareJoined getter is written true (fails closed); a throwing editor getter false", () => {
+  const d = trackedTmp("lso-");
+  const boom = (): boolean => {
+    throw new Error("x");
+  };
+  const l = LiveState.start({ agentDir: d, sessionId: "f", cwd: "/w", mode: "rpc", env: {}, pi: { version: "1" }, editorEmpty: boom, scriptJob: boom, shareJoined: boom }, () => []);
+  const a = read(d, "f");
+  assert.equal(a.editorEmpty, false);
+  assert.equal(a.scriptJob, true);
+  assert.equal(a.shareJoined, true);
+  l?.stop();
 });

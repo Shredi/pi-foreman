@@ -273,7 +273,7 @@ export function quitOutcome(i: QuitInput): { outcome: QuitOutcome; hint?: string
 export function resumeKeys(sessionId: string, platform: string): string[] | null {
   if (!UUID_RE.test(sessionId)) return null;
   const clear = platform === "win32" ? LINE_CLEAR_KEYS.win32 : LINE_CLEAR_KEYS.posix;
-  return [...clear, ..."pi", "space", "-", "-", ..."session", "space", ...sessionId, "enter"];
+  return [...clear, ...Array.from("pi"), "space", "-", "-", ...Array.from("session"), "space", ...Array.from(sessionId), "enter"];
 }
 
 export interface StartInput {

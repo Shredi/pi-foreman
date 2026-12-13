@@ -808,7 +808,7 @@ The report has one line per session. Order: shell sessions first, then rounds wh
 
 **Quit now, start later.** `mode: quit` quits the sessions and records them in `<settings folder>/pi-foreman/state/session-ops/quit.json` (kept 7 days); `mode: resume` starts the named or all recorded sessions again (an entry whose session runs already is dropped; a shell entry needs the same terminal root process, else the terminal id was reused and you get the printed command). `restart` mode writes the entry before the key too, so a call that dies between quit and start leaves an entry that a later `resume` picks up.
 
-**Windows.** Pi cannot be updated while sessions run there. Order: (1) quit the other sessions with `mode: quit`; (2) quit the calling session by hand; (3) update (`pi update`, then `foreman setup`); (4) start one session; (5) from it call `mode: resume` for the rest. The Windows shell part is not tested yet: a Windows shell session that does not pass a check gets the printed command.
+**Windows.** Pi cannot be updated while sessions run there. Order: (1) quit the other sessions with `mode: quit`; (2) quit the calling session by hand; (3) update (`pi update`, then `foreman setup`); (4) start one session; (5) from it call `mode: resume` for the rest. The Windows shell part is not tested yet: a Windows shell session that does not pass a check gets the printed command. Verified live only on macOS (local shell and round sessions); Linux and remote machines (`@machine`) are not verified live, only by tests with injected hc and facts.
 
 A test run that a subagent child left behind (tag `launch:<id>`) keeps going: a quit stops only the session's own test runs, and the check skips a session that has such runs queued or running.
 
