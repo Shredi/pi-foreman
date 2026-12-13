@@ -142,7 +142,7 @@ export type Action =
 const OPEN = new Set(["open", "pending", "closing"]);
 
 /** The id part of a terminal address `<machine>/<id>`; as TERMINAL_ID_RE in foreman_session.py (tests/fixtures/remote-address-cases.json runs against both). */
-const TERMINAL_ID_RE = /^[A-Za-z0-9._-]{1,64}$/;
+export const TERMINAL_ID_RE = /^[A-Za-z0-9._-]{1,64}$/;
 
 /** True when a recorded terminal address lies on the entry's own machine and its id has the strict shape. */
 export function usableAddress(machine: unknown, address: unknown): boolean {
