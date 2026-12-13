@@ -290,12 +290,15 @@ test("rounds: a remote round that lost hc after the key is not reported as quit"
   assert.notEqual(x.lines?.[0]?.outcome, "quit", x.text);
 });
 
-test("rounds: a round opened here and mirrored there (parent id@machine) restarts through the parent-side verb", async (t) => {
-  const r = rig(t, [{ ...round, parent: "top@here" }]);
-  remote(r, [{ machine: "box", child: "child-alpha", label: "alpha", parent: "top", parentAddress: "top@here", status: "open", handoffName: "test-round", hc: { address: "box/t1" } }]);
-  const x = await r.call(there);
-  assert.deepEqual(r.restarts, ["alpha@box"], x.text);
-  assert.deepEqual(r.keys, ["box/t1 ctrl+d"], "only the exit key; the restart verb starts the round");
+test("rounds: a mirrored remote round (parent id@machine) gets the printed command and no key in restart, quit and resume modes", async (t) => {
+  for (const mode of ["restart", "quit", "resume"] as const) {
+    const r = rig(t, [{ ...round, parent: "top@here" }]);
+    remote(r, [{ machine: "box", child: "child-alpha", label: "alpha", parent: "top", parentAddress: "top@here", status: "open", handoffName: "test-round", hc: { address: "box/t1" } }]);
+    const x = await r.call({ sessions: ["alpha@box"], mode });
+    assert.deepEqual(r.keys, [], `${mode}: ${x.text}`);
+    assert.deepEqual(r.restarts, [], mode);
+    assert.match(x.text, /foreman session restart alpha@box/, mode);
+  }
 });
 
 test("rounds: a round whose parent is id@machine on its own machine is not restartable there, it gets the printed command", async (t) => {
