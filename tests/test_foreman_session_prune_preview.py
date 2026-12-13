@@ -603,6 +603,7 @@ class Revision(PreviewBase):
         self.assertEqual(code, 0, err)
         self.assertEqual(self.registry(w)[child_of("one")], before)
         self.assertNotIn("pruned %s" % "one", out)
+        self.assertIn("skipped one  %s  %s" % (child_of("one"), SKIP), out)  # not marked, and named
 
     def test_adopted_while_an_earlier_child_is_reaped_is_skipped_not_reaped(self):
         w = self.world()
@@ -708,6 +709,172 @@ class Revision(PreviewBase):
             subprocess.run(["/host/hc", "ls"])
         self.assertEqual(self.leaks, [["/host/hc", "ls"]])
         self.leaks.clear()
+
+
+class SecondRound(PreviewBase):
+    """The revision round: the exit of a preview, a fresh check before each effect, shared terminals, the preview's exclusion."""
+
+    def remote(self, w, label, status, state, address="alpha/t5", notice=None, **over):
+        self.add(w, label, status, machine="alpha", hc={"address": address, "space": None}, **over)
+        w["terminals"][address] = {"address": address, "state": state, "labels": {"fm.notice": notice} if notice else {},
+                                   "foreground": {"name": "bash"}}
+
+    def hc_env(self, w):
+        return mock.patch.dict(os.environ, {"PI_CODING_AGENT_DIR": str(w["adir"]), "FAKE_HC_STATE": str(w["hc"]), "FAKE_HC_LOG": str(w["log"])})
+
+    def adopt_on_get(self, w, address):
+        """Another parent adopts the entries at `address` while `hc get` of that terminal runs (once)."""
+        real, done = fs.hc_terminal_info, []
+
+        def get(binary, addr, *args, **kwargs):
+            if addr == address and not done:
+                done.append(1)
+                with fs.registry_lock(w["adir"]):
+                    reg = fs.read_registry(w["adir"])
+                    for s in reg["sessions"]:
+                        if isinstance(s.get("hc"), dict) and s["hc"].get("address") == address:
+                            s["parent"] = "new"
+                    fs.write_registry(w["adir"], reg)
+            return real(binary, addr, *args, **kwargs)
+        return mock.patch.object(fs, "hc_terminal_info", side_effect=get)
+
+    def effects(self, w):
+        return [c for c in lines_of(w["log"]) if c and c[0] in ("rm", "kill")]
+
+    # part 1 (A3)
+    def test_gate_and_preview_are_released_when_the_environment_cannot_be_restored(self):
+        w = self.world()
+        self.add(w, "one")
+        self.save(w)
+        real = os.environ.__class__.__setitem__
+
+        def setitem(env, key, value):
+            if key == "GIT_OPTIONAL_LOCKS" and value == "keep":
+                raise OSError("restore failed")
+            real(env, key, value)
+        with mock.patch.dict(os.environ, {"GIT_OPTIONAL_LOCKS": "keep"}):
+            with mock.patch.object(os.environ.__class__, "__setitem__", setitem), self.assertRaisesRegex(OSError, "restore failed"):
+                fs.main(["prune", "--dry-run", "--agent-dir", str(w["adir"])])
+        self.assertFalse(fs.PREVIEW_GATE.locked())
+        self.assertIsNone(fs.PREVIEW)
+
+    # part 3 (B1)
+    def test_a_local_entry_adopted_during_the_read_is_neither_killed_nor_removed(self):
+        for name, state, extra in (("live", "live", {"reapSeenAt": time.time() - 600}), ("finished", "finished", {})):
+            with self.subTest(name):
+                w = self.world(name)
+                self.add(w, "one", terminal={"state": state}, parent="old", **extra)
+                self.save(w)
+                skipped = {}
+                with self.hc_env(w), self.adopt_on_get(w, "t1"):
+                    fs.reap_local_closed(w["adir"], io.StringIO(), owner="old", skipped=skipped)
+                self.assertEqual(self.effects(w), [])
+                self.assertEqual(list(skipped), [child_of("one")])
+                self.assertEqual(self.registry(w)[child_of("one")]["parent"], "new")
+                self.assertFalse(self.registry(w)[child_of("one")].get("reaped"))
+
+    def test_a_worktree_of_an_entry_adopted_during_the_checks_is_kept(self):
+        w = self.world()
+        path = self.worktree(w, "one")
+        self.add(w, "one", terminal=None, parent="old", reaped=True, worktreePending=True, cwd=path)
+        self.save(w)
+        skipped, real = {}, safe_ops.check_worktree
+
+        def check(*args, **kwargs):
+            with fs.registry_lock(w["adir"]):
+                reg = fs.read_registry(w["adir"])
+                reg["sessions"][0]["parent"] = "new"
+                fs.write_registry(w["adir"], reg)
+            return real(*args, **kwargs)
+        with self.hc_env(w), mock.patch.object(safe_ops, "check_worktree", side_effect=check), \
+                mock.patch.object(safe_ops, "remove_worktree") as removal, mock.patch.object(safe_ops, "archive_before_remove") as archive:
+            fs.reap_local_closed(w["adir"], io.StringIO(), owner="old", skipped=skipped)
+        removal.assert_not_called()
+        archive.assert_not_called()
+        self.assertTrue(os.path.isdir(path))
+        self.assertEqual(list(skipped), [child_of("one")])
+        self.assertFalse(self.registry(w)[child_of("one")].get("worktreeDone"))
+
+    def test_a_remote_entry_adopted_during_the_read_is_neither_killed_nor_removed(self):
+        cases = {
+            "expired": lambda w: self.remote(w, "one", "closing", "finished", closeTriedAt=time.time() - 10000, parent="old"),
+            "listed": lambda w: self.remote(w, "one", "closing", "finished", parent="old"),
+            "leftover": lambda w: self.remote(w, "one", "closed", "finished", parent="old"),
+            "kill": lambda w: self.remote(w, "one", "closed", "live", notice=CLOSED, closedSeenAt=time.time() - 1000, closedSeenSeq=4,
+                                          noticeSeq=4, parent="old"),
+        }
+        applies = {"expired": ("settle", "prune"), "listed": ("prune",), "leftover": ("settle", "prune"), "kill": ("settle",)}
+        for name, build in cases.items():
+            for call in applies[name]:
+                with self.subTest(name, call=call):
+                    w = self.world("%s%s" % (name, call))
+                    build(w)
+                    self.save(w)
+                    skipped = {}
+                    with self.hc_env(w), self.adopt_on_get(w, "alpha/t5"):
+                        if call == "settle":
+                            fs.settle_close_attempts(w["adir"], io.StringIO(), explicit=name in ("expired", "listed"), owner="old", skipped=skipped)
+                        else:
+                            fs.prune_remote_terminals(w["adir"], io.StringIO(), owner="old", skipped=skipped)
+                    self.assertEqual(self.effects(w), [])
+                    self.assertEqual(list(skipped), [child_of("one")])
+                    self.assertEqual(self.registry(w)[child_of("one")]["parent"], "new")
+                    self.assertFalse(self.registry(w)[child_of("one")].get("reaped"))
+
+    # part 4 (C1)
+    def test_a_shared_terminal_is_named_once_and_the_later_entry_may_close(self):
+        for name, extra in (("expired", {"closeTriedAt": time.time() - 10000}), ("listed", {})):
+            with self.subTest(name):
+                w = self.world(name)
+                self.remote(w, "first", "closing", "finished", **extra)
+                self.remote(w, "second", "closing", "finished", **extra)
+                self.save(w)
+                _, out, _, calls = self.prune(w, "--dry-run")
+                self.assertIn("may close second  %s  (terminal shared with first)" % child_of("second"), out)
+                named = self.actions(out)
+                self.assertEqual({v for c, v, ch in named if ch == child_of("second")}, {"close"})
+                self.assertIn(("would", "remove terminal", child_of("first")), named)
+                self.assertEqual([c for c in calls if c[0] in ("rm", "kill")], [])
+                w2 = self.world(name + "real")
+                self.remote(w2, "first", "closing", "finished", **extra)
+                self.remote(w2, "second", "closing", "finished", **extra)
+                self.save(w2)
+                _, out, _, _ = self.prune(w2)
+                self.assertNotIn("shared", out)
+                self.assertEqual({r["status"] for r in self.registry(w2).values()}, {"closed"})
+
+    # part 5 (C2)
+    def test_a_real_call_while_a_preview_runs_fails_loudly_and_leaves_the_preview_alone(self):
+        w = self.world()
+        self.add(w, "one", terminal={})
+        self.save(w)
+        started, release, result = threading.Event(), threading.Event(), {}
+
+        def pause(adir):
+            started.set()
+            self.assertTrue(release.wait(10))
+            return []
+        before = self.registry(w)
+        with mock.patch.object(fs, "read_live_files", side_effect=pause), self.hc_env(w):
+            worker = threading.Thread(target=lambda: result.update(code=fs.main(["prune", "--dry-run", "--all", "--agent-dir", str(w["adir"])])))
+            worker.start()
+            try:
+                self.assertTrue(started.wait(10))
+                state = (fs.PREVIEW.actions, fs.PREVIEW.uncertain, json.dumps(fs.PREVIEW.held, sort_keys=True))
+                with self.assertRaises(fs.Refused):
+                    fs.reap_local_closed(w["adir"], io.StringIO())
+                with self.assertRaises(fs.Refused):
+                    fs.write_registry(w["adir"], {"version": 1, "sessions": []})
+                with self.assertRaises(fs.Refused), fs.registry_lock(w["adir"]):
+                    pass
+                with self.assertRaises(fs.Refused):
+                    fs.act(lambda: self.fail("a real effect ran"), None, "would", "x", {"label": "l", "child": "c"})
+                self.assertEqual((fs.PREVIEW.actions, fs.PREVIEW.uncertain, json.dumps(fs.PREVIEW.held, sort_keys=True)), state)
+            finally:
+                release.set()
+                worker.join(20)
+        self.assertEqual(result.get("code"), 0)
+        self.assertEqual(self.registry(w), before)
 
 
 if __name__ == "__main__":
