@@ -783,6 +783,37 @@ once, ten seconds after the start, one message holding everything it found: the 
 background tasks that are gone (on a start or resume only, not on /new or /reload). A session idle for more than 14 days is not restarted and its note is swept. `sessions.hc.resume` `off` turns it off.
 On Windows the hook is a block in the PowerShell profiles and in Git Bash; the one of `hc`'s configured shell runs (see [herdr](herdr.md#crash-restart)).
 
+## Restart sessions after an update
+
+After a Pi or pi-foreman update the running sessions keep the old code. `foreman_session_restart` restarts them with one tool call and one dialog: each session quits and comes back with the same history in the same folder. It replaces the hand-written owner script per rollout. The tool uses `hc` (herdr core) for the terminal part; it adds the checks that `hc` cannot make. It is registered in main sessions only and is deferred (load it with `tool_search`). No setting.
+
+Fields: `sessions` (each a registry label, child id, Pi session id or `<label>@<machine>`) or `all: true` (every running session whose code is older than the installed code); `machine` (a `sessions.machines` name; default this machine); `mode` `restart` (default), `quit` or `resume`; `dryRun`.
+
+**What it does, per session.**
+1. Checks: the live file is fresh and the process lives; the session is idle (or only waits for an event: a timer, a message, a pull request, a test or CI run elsewhere); no helper (subagent) runs; no background task; no dialog or question waits for you or for its parent; the input line is empty (Ctrl+D with a draft would delete a character of it); no test run of its own is queued or running; no owner script runs; it has no open share and joined none; `hc get` shows a live terminal that runs Pi and does not read `working` or `blocked`. A round must also be ready for the restart command (open, no restart in the last 60 s, no fresh lock, parent on this machine, handoff folder with `parent` and `live.json`). A failed or missing check skips the session with the reason; no key is pressed.
+2. One dialog lists every session the call acts on (name, machine, folder, kind), what each loses (the waits other than timers and pull-request watches, which survive), a line for sessions on older code that cannot yet report a draft or a script (one character of an unsent draft can be lost; a running owner script would stop), and the skipped sessions with reasons. Nothing happens without your Yes; without an interactive UI the call is refused; a dry run asks nothing and presses nothing.
+3. After Yes the tool takes a lock (one call at a time per settings folder), checks each session again, reads the terminal once more, presses Ctrl+D, and waits up to 15 s for the quit.
+4. A session you started in a terminal with a shell comes back in the same terminal: the tool types `pi --session <id>` into the shell (after clearing the line), when the shell is in front and in the session's folder. A round comes back through the existing restart command (`foreman session restart`), in a new kept terminal under its parent.
+5. Within 30 s a live file with a new process, a fresh heartbeat and the installed code must show; else the line says `started, not verified`.
+
+The report has one line per session. Order: shell sessions first, then rounds whose parent is not in the list or is already back, one at a time. A cancelled call stops before the next session; a session whose exit key was pressed is started again to the end.
+
+**Which sessions get a printed command instead.** Your own session (it cannot restart itself), a session in an Herdr pane, a terminal that `hc` does not run, a custom settings folder, a session id that is not a UUID, Pi as the root program of a terminal without a registry entry, a shell that is not in front or in another folder than the session, and every session when `hc` is not installed. The line is the existing restart line (`foreman session restart <label>`, or `quit it, then in <folder>: pi --session <id>`).
+
+**Flags are not repeated.** The tool types the plain resume command. The options Pi was first started with (for example a switch that turns extensions off) are not repeated; the session comes back with the normal options, and the shell starts the Pi it finds itself. `hc` cannot type an underscore or a colon, so no field text is ever typed: only fixed words and the session id.
+
+**Who may target whom.** A top session may target any session of the same settings folder on this machine or on a configured machine. A session that another session opened may target only the sessions it opened.
+
+**Another machine.** The tool runs `foreman session-ops state --json` there over `hc exec` (read-only: the running sessions with the facts of the checks and the installed versions), then types to `<machine>/<terminal>`. A machine whose pi-foreman has no such command answers `update pi-foreman on <machine>`. A terminal id of the wrong form is skipped.
+
+**Quit now, start later.** `mode: quit` quits the sessions and records them in `<settings folder>/pi-foreman/state/session-ops/quit.json` (kept 7 days); `mode: resume` starts the named or all recorded sessions again (an entry whose session runs already is dropped; a shell entry needs the same terminal root process, else the terminal id was reused and you get the printed command). `restart` mode writes the entry before the key too, so a call that dies between quit and start leaves an entry that a later `resume` picks up.
+
+**Windows.** Pi cannot be updated while sessions run there. Order: (1) quit the other sessions with `mode: quit`; (2) quit the calling session by hand; (3) update (`pi update`, then `foreman setup`); (4) start one session; (5) from it call `mode: resume` for the rest. The Windows shell part is not tested yet: a Windows shell session that does not pass a check gets the printed command.
+
+A test run that a subagent child left behind (tag `launch:<id>`) keeps going: a quit stops only the session's own test runs, and the check skips a session that has such runs queued or running.
+
+Accepted gaps: between the last check and the key a waiting session can start a turn (Ctrl+D then quits Pi in the middle of it); if a session list or session picker is open in the target, Ctrl+D starts its delete question (nothing is deleted; the report says `did not quit` and to press Esc in that terminal); moved key bindings are not read (`did not quit`).
+
 ## pi-intercom
 
 `pi-intercom` is bundled with the package (pinned); `foreman setup` filters it out with `--no-intercom` and otherwise writes

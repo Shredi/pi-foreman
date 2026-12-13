@@ -275,6 +275,7 @@ import { worktreeArchivePlan } from "./worktreearchive.ts";
 import { samePath, selfFinish, spawnDetached, verifiedMergeFor, worktreeRoot as containingWorktree } from "./selffinish.ts";
 import type { CloseReport } from "./close.ts";
 import { foremanModelSpec, userCliModelOf, markOwnClosed, openerIntercomId, registerSession, remoteReplier, remoteRunner, registerSessionOpenTool, sessionModelOf } from "./session.ts";
+import { registerSessionRestartTool } from "./sessionops.ts";
 import { closeChildren } from "./closechildren.ts";
 import { releasePane } from "./closepane.ts";
 import { OwnAsk } from "./ownask.ts";
@@ -8191,6 +8192,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   });
 
   if (process.env.PI_SUBAGENT_CHILD !== "1") registerSessionOpenTool(pi, { spawner, preflightSpawner: spawner, pkgRoot: PKG_ROOT, session: sessionHost });
+  if (process.env.PI_SUBAGENT_CHILD !== "1") registerSessionRestartTool(pi, { spawner, pkgRoot: PKG_ROOT, session: sessionHost });
 
   // the owner's protected targets: the foreman proposes, the owner confirms, the adapter writes (never for a child)
   if (process.env.PI_SUBAGENT_CHILD !== "1") {
