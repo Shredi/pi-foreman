@@ -69,81 +69,59 @@ export interface OpsDeps {
 
 // ---- lock and quit list -----------------------------------------------------------------------------------------------------------------
 //
-// The lock is a directory of numbered generation files. The holder is the highest generation. A taker creates generation N+1 with link() of a
-// fully written temporary file: link() fails when the name exists, so of any number of takers that saw the same top generation exactly one
-// creates N+1, and a reader never sees a half-written file. Nobody removes or renames another caller's file, so a slow taker cannot take a
-// lock that a faster one has just made. A holder ends by marking its own file released (the file stays: numbers are never reused).
+// One lock file, `state/session-ops/lock`, made by an exclusive create (a fully written temporary file linked to the name: link() fails when the
+// name exists, so a reader never sees a half-written file and of two takers that find no lock exactly one creates it). A lock whose process is
+// gone, or that was not refreshed for 10 minutes, is removed and the create is tried once more; when that fails too the call is busy.
+// Accepted limit (owner ruling): an old lock of a crashed call plus two callers that each see it as stale within milliseconds can both take it
+// (each removes the file and creates its own). A restart is asked for by a person, so this is rare; docs/sessions.md and docs/safety.md say so.
 
 const opsDir = (agentDir: string): string => path.join(agentDir, "pi-foreman", "state", "session-ops");
-/** The lock file of the first version: a held one still blocks (an older tool may hold it), a stale one is ignored. */
-const legacyLockFile = (agentDir: string): string => path.join(opsDir(agentDir), "lock");
-const lockDir = (agentDir: string): string => path.join(opsDir(agentDir), "lock.d");
+const lockFile = (agentDir: string): string => path.join(opsDir(agentDir), "lock");
 const quitFile = (agentDir: string): string => path.join(opsDir(agentDir), "quit.json");
-const genName = (n: number): string => String(n).padStart(12, "0");
 
 interface LockDoc {
   pid: number;
-  started: number;
-  refreshed: number;
-  nonce?: string;
-  released?: boolean;
+  startedAt: number;
+  refreshedAt: number;
 }
-const STALE_DOC: LockDoc = { pid: -1, started: 0, refreshed: 0 };
-function parseLock(raw: string): LockDoc {
+function readLock(agentDir: string): LockDoc | null {
+  let raw: string;
   try {
-    const d = JSON.parse(raw) as Partial<LockDoc>;
-    return typeof d.pid === "number" && typeof d.refreshed === "number" ? { pid: d.pid, started: typeof d.started === "number" ? d.started : d.refreshed, refreshed: d.refreshed, ...(typeof d.nonce === "string" ? { nonce: d.nonce } : {}), ...(d.released === true ? { released: true } : {}) } : STALE_DOC;
-  } catch {
-    return STALE_DOC;
-  }
-}
-function readLegacyLock(agentDir: string): LockDoc | null {
-  try {
-    return parseLock(fs.readFileSync(legacyLockFile(agentDir), "utf8"));
+    raw = fs.readFileSync(lockFile(agentDir), "utf8");
   } catch {
     return null;
   }
-}
-/** Generation numbers in the lock folder, highest first. */
-function generations(agentDir: string): number[] {
   try {
-    return fs.readdirSync(lockDir(agentDir)).filter((n) => /^\d{12}$/.test(n)).map(Number).sort((a, b) => b - a);
+    // `refreshed`/`started` are the names the first version wrote
+    const d = JSON.parse(raw) as Record<string, unknown>;
+    const refreshedAt = d.refreshedAt ?? d.refreshed;
+    const startedAt = d.startedAt ?? d.started;
+    if (typeof d.pid === "number" && typeof refreshedAt === "number") return { pid: d.pid, startedAt: typeof startedAt === "number" ? startedAt : refreshedAt, refreshedAt };
   } catch {
-    return [];
+    // unreadable content counts as a stale lock
   }
+  return { pid: -1, startedAt: 0, refreshedAt: 0 };
 }
-function readGen(agentDir: string, n: number): LockDoc | null {
-  try {
-    return parseLock(fs.readFileSync(path.join(lockDir(agentDir), genName(n)), "utf8"));
-  } catch {
-    return null;
-  }
-}
-const docHeld = (d: Pick<OpsDeps, "pidAlive" | "now">, l: LockDoc | null): boolean => !!l && !l.released && l.pid > 0 && d.pidAlive(l.pid) && d.now() - l.refreshed <= LOCK_STALE_MS;
+const docHeld = (d: Pick<OpsDeps, "pidAlive" | "now">, l: LockDoc | null): boolean => !!l && l.pid > 0 && d.pidAlive(l.pid) && d.now() - l.refreshedAt <= LOCK_STALE_MS;
 
-/** The generations of the locks this process holds, by settings folder. */
-const heldLocks = new Map<string, { gen: number; nonce: string }>();
+/** The `startedAt` of the lock this process holds, by settings folder: release removes the file only while it still carries it. */
+const heldLocks = new Map<string, number>();
 
-/** Held: the top generation (or the first version's file) is not released, its pid lives and it was refreshed within 10 minutes. */
+/** Held: a lock file whose process lives and that was refreshed within 10 minutes. */
 export function lockHeld(d: Pick<OpsDeps, "agentDir" | "pidAlive" | "now">): boolean {
-  if (docHeld(d, readLegacyLock(d.agentDir))) return true;
-  const top = generations(d.agentDir)[0];
-  return top !== undefined && docHeld(d, readGen(d.agentDir, top));
+  return docHeld(d, readLock(d.agentDir));
 }
-export function takeLock(d: Pick<OpsDeps, "agentDir" | "pidAlive" | "now">): boolean {
-  fs.mkdirSync(lockDir(d.agentDir), { recursive: true });
-  if (docHeld(d, readLegacyLock(d.agentDir))) return false;
-  const top = generations(d.agentDir)[0];
-  if (top !== undefined && docHeld(d, readGen(d.agentDir, top))) return false;
-  const next = (top ?? 0) + 1;
-  const nonce = randomBytes(8).toString("hex");
-  const doc: LockDoc = { pid: process.pid, started: d.now(), refreshed: d.now(), nonce };
-  const tmp = path.join(lockDir(d.agentDir), `.new-${process.pid}-${nonce}`);
+/** One exclusive create; false when the name exists (or the folder cannot be written). */
+function createLock(d: Pick<OpsDeps, "agentDir" | "now">): boolean {
+  const doc: LockDoc = { pid: process.pid, startedAt: d.now(), refreshedAt: d.now() };
+  const tmp = path.join(opsDir(d.agentDir), `.lock-${process.pid}-${randomBytes(6).toString("hex")}`);
   try {
     fs.writeFileSync(tmp, JSON.stringify(doc), { mode: 0o600 });
-    fs.linkSync(tmp, path.join(lockDir(d.agentDir), genName(next)));
+    fs.linkSync(tmp, lockFile(d.agentDir));
+    heldLocks.set(d.agentDir, doc.startedAt);
+    return true;
   } catch {
-    return false; // another taker made this generation first
+    return false;
   } finally {
     try {
       fs.unlinkSync(tmp);
@@ -151,36 +129,40 @@ export function takeLock(d: Pick<OpsDeps, "agentDir" | "pidAlive" | "now">): boo
       // gone already
     }
   }
-  heldLocks.set(d.agentDir, { gen: next, nonce });
-  for (const old of generations(d.agentDir)) {
-    if (old < next) {
-      try {
-        fs.unlinkSync(path.join(lockDir(d.agentDir), genName(old)));
-      } catch {
-        // gone already
-      }
-    }
-  }
-  return true;
 }
-/** Rewrites this process's own generation file (same nonce) with `change`; nothing when the file is not ours any more. */
-function updateOwnLock(d: Pick<OpsDeps, "agentDir" | "now">, change: (l: LockDoc) => LockDoc): void {
-  const mine = heldLocks.get(d.agentDir);
-  if (!mine) return;
-  const l = readGen(d.agentDir, mine.gen);
-  if (!l || l.nonce !== mine.nonce) return;
+export function takeLock(d: Pick<OpsDeps, "agentDir" | "pidAlive" | "now">): boolean {
+  fs.mkdirSync(opsDir(d.agentDir), { recursive: true });
+  if (createLock(d)) return true;
+  if (docHeld(d, readLock(d.agentDir))) return false;
   try {
-    writeAtomic(path.join(lockDir(d.agentDir), genName(mine.gen)), change(l));
+    fs.unlinkSync(lockFile(d.agentDir)); // dead or stale holder
+  } catch {
+    // gone already
+  }
+  return createLock(d); // a second EEXIST means another taker was faster: busy
+}
+/** Rewrites this process's own lock file with a new refresh time; nothing when the file is not ours any more. */
+function refreshLock(d: OpsDeps): void {
+  const mine = heldLocks.get(d.agentDir);
+  const l = mine === undefined ? null : readLock(d.agentDir);
+  if (!l || l.pid !== process.pid || l.startedAt !== mine) return;
+  try {
+    writeAtomic(lockFile(d.agentDir), { ...l, refreshedAt: d.now() });
   } catch {
     // the lock stays as it was; staleness takes it after 10 minutes
   }
 }
-function refreshLock(d: OpsDeps): void {
-  updateOwnLock(d, (l) => ({ ...l, refreshed: d.now() }));
-}
+/** Removes the lock file only when its content is still this process's own. */
 function dropLock(d: OpsDeps): void {
-  updateOwnLock(d, (l) => ({ ...l, released: true }));
+  const mine = heldLocks.get(d.agentDir);
   heldLocks.delete(d.agentDir);
+  const l = mine === undefined ? null : readLock(d.agentDir);
+  if (!l || l.pid !== process.pid || l.startedAt !== mine) return;
+  try {
+    fs.unlinkSync(lockFile(d.agentDir));
+  } catch {
+    // gone already
+  }
 }
 
 export function readQuitList(d: Pick<OpsDeps, "agentDir" | "now">): QuitEntry[] {
@@ -473,10 +455,18 @@ function pickEntries(d: OpsDeps, p: Params): { entries: QuitEntry[]; missing: st
 }
 
 const entryName = (e: QuitEntry): string => `${e.label ?? e.sessionId.slice(0, 8)}${machineTag(e.machine)}`;
-const entryHand = (e: QuitEntry): string => handCommand({ kind: e.kind === "round" ? "round" : "shell", sessionId: e.sessionId, label: e.label, child: e.child, machine: e.machine, cwd: e.cwd });
+const SETTINGS_UNKNOWN = "(its settings folder is unknown: add the agent-dir option if that machine uses a custom one)";
+/** The line to start a quit session by hand: the settings folder is named like in restart mode; a remote without known facts gets the note. */
+function entryHand(d: OpsDeps, e: QuitEntry, facts: MachineFacts | null = null): string {
+  const dir = e.machine ? facts?.agentDir : d.agentDir;
+  const known = e.machine ? !!facts && (facts.defaultAgentDir || !!facts.agentDir) : true;
+  const flag = dir && !(e.machine && facts?.defaultAgentDir) ? agentDirFlag(dir, e.machine ? "/" : undefined) : "";
+  const line = handCommand({ kind: e.kind === "round" ? "round" : "shell", sessionId: e.sessionId, label: e.label, child: e.child, machine: e.machine, cwd: e.cwd, alreadyQuit: true, ...(flag ? { agentFlag: flag } : {}) });
+  return !known && line.includes(`pi --session ${e.sessionId}`) ? `${line} ${SETTINGS_UNKNOWN}` : line;
+}
 
 /** What a resume does with one quit-list entry, on fresh facts; `prior` (the registry row the dialog showed) turns it into the re-check after the Yes. */
-type RVerdict = { kind: "start"; dec: Extract<StartDecision, { action: "keys" | "restart" }>; address: string; hc: HcGet | null; oldPid: number; platform: string; rowChild: string | null; rowParent: string | null } | { kind: "drop"; reason: Reason } | { kind: "hand"; reason: Reason } | { kind: "skip"; reasons: Reason[] };
+type RVerdict = { kind: "start"; dec: Extract<StartDecision, { action: "keys" | "restart" }>; address: string; hc: HcGet | null; oldPid: number; platform: string; rowChild: string | null; rowParent: string | null; facts: MachineFacts } | { kind: "drop"; reason: Reason } | { kind: "hand"; reason: Reason; facts?: MachineFacts } | { kind: "skip"; reasons: Reason[] };
 
 async function resumeVerdict(d: OpsDeps, e: QuitEntry, localRows: RegRow[], prior: { rowChild: string | null; rowParent: string | null } | null, signal?: AbortSignal): Promise<RVerdict> {
   if (e.machine && !d.machines.includes(e.machine)) return { kind: "skip", reasons: [{ code: "machine", text: `${e.machine} is not in sessions.machines any more` }] };
@@ -493,8 +483,8 @@ async function resumeVerdict(d: OpsDeps, e: QuitEntry, localRows: RegRow[], prio
   if (e.kind === "round" && row?.cwd && !sameDirFor(d, e.machine)(row.cwd, e.cwd)) return { kind: "skip", reasons: [{ code: "round-folder", text: "the folder in the registry differs from the folder in the quit list" }] };
   const dec: ResumeDecision = resumeDecision({ entry: e, live: sf?.live ?? null, now: fr.facts.now, pidAlive: (p) => fr.facts.alive.includes(p), hc, round, sameDir: sameDirFor(d, e.machine), platform: e.machine ? fr.facts.platform : d.platform });
   if (dec.action === "drop") return { kind: "drop", reason: dec.reason };
-  if (dec.action === "hand") return { kind: "hand", reason: dec.reason };
-  return { kind: "start", dec, address, hc, oldPid: sf?.live.pid ?? e.rootPid, platform: e.machine ? fr.facts.platform : d.platform, rowChild: row?.child ?? null, rowParent: row?.parent ?? null };
+  if (dec.action === "hand") return { kind: "hand", reason: dec.reason, facts: fr.facts };
+  return { kind: "start", dec, address, hc, oldPid: sf?.live.pid ?? e.rootPid, platform: e.machine ? fr.facts.platform : d.platform, rowChild: row?.child ?? null, rowParent: row?.parent ?? null, facts: fr.facts };
 }
 
 // ---- execution --------------------------------------------------------------------------------------------------------------------------
@@ -663,7 +653,6 @@ async function quitOne(d: OpsDeps, mode: Mode, c: Cand, signal: AbortSignal | un
 
 async function resumeOne(d: OpsDeps, e: QuitEntry, prior: { rowChild: string | null; rowParent: string | null }, signal: AbortSignal | undefined): Promise<Line> {
   const tag = entryName(e);
-  const hand = entryHand(e);
   const line = (outcome: Outcome, text: string, reason?: string): Line => ({ name: tag, kind: e.kind, outcome, text, ...(reason ? { reason } : {}) });
   let localRows: RegRow[] = [];
   if (d.hasParent) {
@@ -676,9 +665,9 @@ async function resumeOne(d: OpsDeps, e: QuitEntry, prior: { rowChild: string | n
     removeQuit(d, e);
     return line("dropped", "already running; removed from the quit list", v.reason.code);
   }
-  if (v.kind === "hand") return line("quit-hand", `not started (${v.reason.text}); ${hand}`, v.reason.code);
+  if (v.kind === "hand") return line("quit-hand", `not started (${v.reason.text}); ${entryHand(d, e, v.facts)}`, v.reason.code);
   if (signal?.aborted) return line("skipped", "skipped: the call was cancelled before the first key", "cancelled");
-  return start(d, { mode: "resume", name: e.label ?? e.sessionId.slice(0, 8), kind: e.kind, machine: e.machine, address: v.address, entry: e, sessionId: e.sessionId, cwd: e.cwd, oldPid: v.oldPid, hand, decision: v.dec, platform: v.platform, hc: v.hc, signal, honorAbort: true });
+  return start(d, { mode: "resume", name: e.label ?? e.sessionId.slice(0, 8), kind: e.kind, machine: e.machine, address: v.address, entry: e, sessionId: e.sessionId, cwd: e.cwd, oldPid: v.oldPid, hand: entryHand(d, e, v.facts), decision: v.dec, platform: v.platform, hc: v.hc, signal, honorAbort: true });
 }
 
 // ---- the call ---------------------------------------------------------------------------------------------------------------------------
@@ -733,7 +722,7 @@ async function planResume(d: OpsDeps, entries: QuitEntry[], signal?: AbortSignal
     else if (v.kind === "drop") {
       out.drops.push(e);
       out.lines.push(`${tag} (${e.kind}): already running, skipped`);
-    } else if (v.kind === "hand") out.lines.push(`${tag} (${e.kind}): not started (${v.reason.text}); ${entryHand(e)}`);
+    } else if (v.kind === "hand") out.lines.push(`${tag} (${e.kind}): not started (${v.reason.text}); ${entryHand(d, e, v.facts)}`);
     else out.lines.push(`${tag} (${e.kind}): skipped: ${v.reasons.map((r) => r.text).join("; ")}`);
   }
   return out;
@@ -751,7 +740,7 @@ export async function runSessionRestart(d: OpsDeps, raw: Record<string, unknown>
     const picked = pickEntries(d, p);
     const miss = picked.missing.map((m) => `${m}: not in the quit list`);
     if (picked.entries.length === 0) return { text: [...miss, "nothing to start again (the quit list has no matching entry)"].join("\n"), decision: "nothing" };
-    if (!hcOk) return { text: [...miss, "hc is not available: nothing was typed; start each session by hand:", ...picked.entries.map((e) => `${e.label ?? e.sessionId}: ${entryHand(e)}`)].join("\n"), decision: "nothing" };
+    if (!hcOk) return { text: [...miss, "hc is not available: nothing was typed; start each session by hand:", ...picked.entries.map((e) => `${e.label ?? e.sessionId}: ${entryHand(d, e)}`)].join("\n"), decision: "nothing" };
     const rp = await planResume(d, picked.entries, signal);
     const dialogEntries: DialogEntry[] = rp.act.map(({ e }) => ({ name: e.label ?? e.sessionId.slice(0, 8), machine: e.machine, cwd: e.cwd, kind: e.kind, losses: [], notes: [] }));
     const warn = rp.act.some(({ e }) => e.kind === "shell") ? [SHELL_CLEAR_WARNING] : [];

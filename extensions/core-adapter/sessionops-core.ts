@@ -307,6 +307,8 @@ export interface HandInput {
   cwd: string;
   /** ` --agent-dir '<dir>'` for a custom settings folder, else "". */
   agentFlag?: string;
+  /** The session has quit already (a resume line): the line is only the start command. */
+  alreadyQuit?: boolean;
 }
 /**
  * The line the owner can run by hand. No untrusted text becomes a command word: a round names its registry label (or child id) only when it
@@ -322,7 +324,8 @@ export function handCommand(i: HandInput): string {
     return `${prefix}restart it from the session that opened it (its name or machine has no safe form, so no command is printed)`;
   }
   if (!UUID_RE.test(i.sessionId)) return `${prefix}resume it from its own terminal (its session id is not a valid UUID, so no command is printed)`;
-  return `${prefix}quit it (/quit), then in the folder ${JSON.stringify(noControls(i.cwd))}: pi --session ${i.sessionId}${i.agentFlag ?? ""}`;
+  const start = `in the folder ${JSON.stringify(noControls(i.cwd))}: pi --session ${i.sessionId}${i.agentFlag ?? ""}`;
+  return `${prefix}${i.alreadyQuit ? "" : "quit it (/quit), then "}${start}`;
 }
 
 export interface StartInput {

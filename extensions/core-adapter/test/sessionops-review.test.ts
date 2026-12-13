@@ -348,33 +348,6 @@ test("quit list: a session that did not quit is removed from the list", async (t
   assert.equal(x.lines![0]!.outcome, "did-not-quit");
 });
 
-// ---- lock -------------------------------------------------------------------------------------------------------------------------------
-
-test("lock: a second taker that runs completely while the first evaluates the stale lock does not also win", (t) => {
-  const r = rig(t, []);
-  assert.ok(ops.takeLock({ ...r.d, now: () => NOW - 1_000_000 }));
-  let inner = false;
-  // the hook runs while the outer taker looks at the stale lock: the whole second take happens in that window
-  const outer = ops.takeLock({ ...r.d, pidAlive: () => {
-    inner = ops.takeLock(r.d);
-    return true;
-  } });
-  assert.equal(Number(inner) + Number(outer), 1, `inner ${inner}, outer ${outer}`);
-});
-
-test("lock: the taker that made the newer generation keeps it while a slower taker finishes", (t) => {
-  const r = rig(t, []);
-  assert.ok(ops.takeLock({ ...r.d, now: () => NOW - 1_000_000 }));
-  let slow = true;
-  let fast = false;
-  slow = ops.takeLock({ ...r.d, pidAlive: () => {
-    fast = ops.takeLock(r.d);
-    return false;
-  } });
-  assert.equal(Number(fast) + Number(slow), 1, `fast ${fast}, slow ${slow}`);
-  assert.ok(ops.lockHeld(r.d), "the winner's lock is held afterwards");
-});
-
 // ---- round code stamp -------------------------------------------------------------------------------------------------------------------
 
 test("round stamp: a restarted round whose live file still reports the old code is not verified", async (t) => {

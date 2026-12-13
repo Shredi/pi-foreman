@@ -115,26 +115,29 @@ test("complete facts: every field the tool reads must be there", () => {
   assert.equal(completeFacts(null), null);
 });
 
-test("lock: a second taker gets nothing while the first lives; a released or stale generation is taken as the next number, never reused", async () => {
+test("lock: one file; a second taker gets nothing while the first lives; a stale or dead holder is replaced", async () => {
   const fs = await import("node:fs");
   const path = await import("node:path");
   const { mkTestTmp, rmTestTmp } = await import("./_tmpbase.ts");
   const { takeLock, lockHeld } = await import("../sessionops.ts");
   const dir = mkTestTmp("pf-lock-");
+  const file = path.join(dir, "pi-foreman", "state", "session-ops", "lock");
   try {
     let now = 1_000_000;
-    const d = { agentDir: dir, pidAlive: () => true, now: () => now };
+    let alive = true;
+    const d = { agentDir: dir, pidAlive: () => alive, now: () => now };
     assert.equal(takeLock(d), true);
     assert.equal(lockHeld(d), true);
     assert.equal(takeLock(d), false, "held: no second taker");
+    const doc = JSON.parse(fs.readFileSync(file, "utf8"));
+    assert.deepEqual(Object.keys(doc).sort(), ["pid", "refreshedAt", "startedAt"]);
     now += 11 * 60 * 1000; // stale
     assert.equal(lockHeld(d), false);
     assert.equal(takeLock(d), true, "stale takeover");
-    const gens = fs.readdirSync(path.join(dir, "pi-foreman", "state", "session-ops", "lock.d")).filter((n) => /^\d{12}$/.test(n));
-    assert.deepEqual(gens, ["000000000002"], "the newer generation replaces the older; numbers only grow");
-    // a taker that read generation 1 as top and tries to make 2: the name exists, link fails
-    const lockDir = path.join(dir, "pi-foreman", "state", "session-ops", "lock.d");
-    assert.throws(() => fs.linkSync(path.join(lockDir, "000000000002"), path.join(lockDir, "000000000002")));
+    alive = false; // dead holder
+    assert.equal(lockHeld(d), false);
+    assert.equal(takeLock(d), true, "dead holder replaced");
+    assert.equal(fs.readdirSync(path.dirname(file)).join(","), "lock", "no leftover files");
   } finally {
     rmTestTmp(dir);
   }

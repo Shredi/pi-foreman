@@ -208,7 +208,7 @@ test("resume of a reused terminal (another root pid) types nothing and gives the
   r.dialogs.length = 0;
   const before = r.keys.length;
   const res = await r.call({ sessions: ["alpha"], mode: "resume" });
-  assert.match(res.text, /the terminal id was reused by another shell\); quit it/);
+  assert.match(res.text, /the terminal id was reused by another shell\); in the folder/);
   assert.equal(r.keys.length, before);
 });
 
