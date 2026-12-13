@@ -646,13 +646,15 @@ class Revision(PreviewBase):
     def test_split_index_is_compared_by_bytes(self):
         w = self.world()
         wt = self.worktree(w, "closed")
+        self.git(w["repo"], "config", "core.splitIndex", "true")
+        self.git(w["repo"], "update-index", "--split-index")
         self.git(wt, "update-index", "--split-index")
-        shared = list((w["repo"] / ".git" / "worktrees" / "closed").glob("sharedindex.*"))
-        if not shared:
-            self.skipTest("this git does not write a split index")
+        shared = sorted(w["repo"].glob(".git/sharedindex.*"))
+        self.assertTrue(shared, "the split index is not active in the temp repo")
         self.add(w, "closed", reaped=True, cwd=wt, worktreePending=True)
         self.save(w)
         before = self.snapshot(w["root"])
+        contents = {f: f.read_bytes() for f in shared}
         for f in shared:
             os.utime(f, (self.now + 5, self.now + 5))  # what git may do on a read
         code, out, err, _ = self.prune(w, "--dry-run")
@@ -661,6 +663,40 @@ class Revision(PreviewBase):
         after.pop("hc.log", None)
         before.pop("hc.log", None)
         self.assertEqual({n: (before.get(n), after.get(n)) for n in set(before) | set(after) if before.get(n) != after.get(n)}, {})
+        self.assertEqual({f: f.read_bytes() for f in shared}, contents)
+
+    def test_certainty_table_after_a_simulated_step(self):
+        """A line after a simulated fallible step (`hc rm`) is `may`; the step itself and lines with no earlier step are `would`;
+        a failed probe is `unknown`."""
+        remote = dict(machine="alpha", hc={"address": "alpha/t5", "space": None})
+        finished = {"alpha/t5": {"address": "alpha/t5", "state": "finished", "labels": {}}}
+        cases = [
+            ("remote closing, finished: close follows the rm", dict(label="r1", status="closing", **remote), finished, {},
+             {("would", "remove terminal"), ("may", "close")}),
+            ("remote closed leftover, finished: mark follows the rm", dict(label="r2", status="closed", **remote), finished, {},
+             {("would", "remove terminal"), ("may", "mark reaped")}),
+            ("remote closing, terminal gone: no earlier step", dict(label="r3", status="closing", **remote), {}, {},
+             {("would", "close")}),
+            ("remote closed leftover, terminal gone: no earlier step", dict(label="r4", status="closed", **remote), {}, {},
+             {("would", "mark reaped")}),
+            ("remote closing, hc fails: unknown", dict(label="r5", status="closing", **remote), finished, {"FAKE_HC_FAIL": "1"},
+             {("unknown", "remove terminal")}),
+            ("local closed, finished terminal, no folder: worktree note follows the rm",
+             dict(label="l1", status="closed", worktreePending=True, cwd="/nonexistent/x", terminal={}), {}, {},
+             {("would", "remove terminal"), ("may", "mark worktree done, folder kept")}),
+            ("local closed, terminal gone, no folder: no earlier step",
+             dict(label="l2", status="closed", worktreePending=True, cwd="/nonexistent/x", hc={"address": "t9", "space": None}), {}, {},
+             {("would", "mark reaped"), ("would", "mark worktree done, folder kept")}),
+        ]
+        for name, fields, terminals, env, expected in cases:
+            with self.subTest(name):
+                w = self.world(re.sub(r"\W", "", name)[:20])
+                self.add(w, **fields)
+                w["terminals"].update(terminals)
+                self.save(w)
+                code, out, err, _ = self.prune(w, "--dry-run", **env)
+                self.assertEqual(code, 0, err)
+                self.assertEqual({(c, v) for c, v, _ in self.actions(out)}, expected)
 
     def test_no_host_binary_is_run(self):
         w = self.world()

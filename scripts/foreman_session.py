@@ -3667,7 +3667,9 @@ def prune_remote_terminals(adir, out=None, owner=None, skipped=None):
                 fields.update(status="closed", note="pruned: remote terminal finished")
             mark_entry(adir, s, **fields)
             if PREVIEW is not None:
-                plan("would", "close" if s.get("status") == "closing" else "mark reaped", s, "remote terminal %s" % result)
+                # "removed" in a preview is the simulated `hc rm`, which can fail in a real run: the close depends on it
+                plan("may" if result == "removed" else "would", "close" if s.get("status") == "closing" else "mark reaped", s,
+                     "remote terminal %s" % result)
             else:
                 print("reaped %s  %s  %s" % (s.get("label"), s.get("child"), result), file=out)
         elif result == "unknown":
