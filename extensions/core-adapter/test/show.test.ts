@@ -807,7 +807,8 @@ test("foreman_show: result line, trace event, replacement semantics, cap refusal
   assert.match(r1.content[0].text, /^shown: Design \(v1, 0 diagrams\) at .*note\.md\./);
   const r2 = await call({ title: "Design", markdown: "```mermaid\ngraph TD\nA-->B\n```\n" });
   assert.match(r2.content[0].text, /^shown: Design \(v2, 1 diagram\) at /);
-  assert.match(r2.content[0].text, /pi-foreman-plan/); // the layout hint
+  assert.match(r2.content[0].text, /sidebar cannot list it/); // the sidebar hint (no Herdr pane in this test)
+  assert.doesNotMatch(r2.content[0].text, /pi-foreman-plan/);
   assert.equal(rig.events("show_note").length, 2);
   const long = await call({ title: "x".repeat(NOTE_TITLE_MAX + 1), markdown: "a" });
   assert.ok(long.isError);
@@ -818,7 +819,7 @@ test("foreman_show: result line, trace event, replacement semantics, cap refusal
   assert.equal(rig.events("show_note").length, 2);
 });
 
-test("foreman_show: the result says no panel can show the note when no Herdr pane is known", async (t) => {
+test("foreman_show: the result says the sidebar cannot list the note when no Herdr pane is known", async (t) => {
   const saved = [process.env.HERDR_PANE_ID, process.env.HC_TERMINAL_ID];
   t.after(() => {
     for (const [k, v] of [["HERDR_PANE_ID", saved[0]], ["HC_TERMINAL_ID", saved[1]]] as const) if (v === undefined) delete process.env[k];
@@ -828,9 +829,9 @@ test("foreman_show: the result says no panel can show the note when no Herdr pan
   delete process.env.HERDR_PANE_ID;
   delete process.env.HC_TERMINAL_ID;
   const none = await call({ title: "T", markdown: "a" });
-  assert.match(none.content[0].text, /No Herdr pane was detected.*written at .*note\.md.*pi-foreman-plan panel block.*docs\/herdr\.md#notes/);
+  assert.match(none.content[0].text, /No Herdr pane was detected.*written at .*note\.md.*docs\/herdr\.md#notes/);
   process.env.HERDR_PANE_ID = "p1";
   const some = await call({ title: "T", markdown: "a" });
   assert.doesNotMatch(some.content[0].text, /No Herdr pane/);
-  assert.match(some.content[0].text, /if your layout has a pi-foreman-plan block/);
+  assert.match(some.content[0].text, /page button on the session's card/);
 });

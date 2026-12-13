@@ -86,7 +86,7 @@ test("the diff names a differing file and a file the installed copy lacks, per i
 
 test("the source list leaves out test files, .gitignore, the herdr-app check files and a top-level cache", () => {
   const files = sourceFiles(path.join(PKG, "pi-foreman-plan"));
-  assert.ok(files.includes("main.js") && files.includes("model.js") && files.includes("mod.json"));
+  assert.deepEqual(files.sort(), ["README.md", "main.js", "mod.json"], "the stub: no model.js, no icon");
   assert.equal(files.filter((f) => f.endsWith(".test.mjs")).length, 0);
   for (const skipped of [".gitignore", "gpui-kit.d.ts", "jsconfig.json"]) assert.ok(!files.includes(skipped), skipped);
   assert.ok(!files.some((f) => f.startsWith("cache/")));
@@ -131,16 +131,16 @@ test("a refresh copies exactly the differing files, keeps cache/ and installed-o
   installMod(env.home, "pi-foreman-plan");
   const planDir = modDir(env, "pi-foreman-plan");
   fs.appendFileSync(path.join(planDir, "main.js"), "// local edit\n");
-  fs.rmSync(path.join(planDir, "model.js"));
+  fs.rmSync(path.join(planDir, "README.md"));
   fs.mkdirSync(path.join(planDir, "cache"));
   fs.writeFileSync(path.join(planDir, "cache", "a.svg"), "<svg/>");
   fs.writeFileSync(path.join(planDir, "notes.txt"), "mine");
   const old = new Date("2020-01-01T00:00:00Z");
   fs.utimesSync(path.join(planDir, "mod.json"), old, old);
   const changed = refreshMods({ packageRoot: ROOT, appHome: env.home });
-  assert.deepEqual(changed, [{ mod: "pi-foreman-plan", files: ["main.js", "model.js"] }]);
+  assert.deepEqual(changed, [{ mod: "pi-foreman-plan", files: ["README.md", "main.js"] }]);
   assert.equal(fs.readFileSync(path.join(planDir, "main.js"), "utf8"), fs.readFileSync(path.join(PKG, "pi-foreman-plan", "main.js"), "utf8"));
-  assert.equal(fs.readFileSync(path.join(planDir, "model.js"), "utf8"), fs.readFileSync(path.join(PKG, "pi-foreman-plan", "model.js"), "utf8"));
+  assert.equal(fs.readFileSync(path.join(planDir, "README.md"), "utf8"), fs.readFileSync(path.join(PKG, "pi-foreman-plan", "README.md"), "utf8"));
   assert.equal(fs.readFileSync(path.join(planDir, "cache", "a.svg"), "utf8"), "<svg/>");
   assert.equal(fs.readFileSync(path.join(planDir, "notes.txt"), "utf8"), "mine");
   assert.equal(fs.statSync(path.join(planDir, "mod.json")).mtime.getTime(), old.getTime());

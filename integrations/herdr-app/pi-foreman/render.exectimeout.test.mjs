@@ -26,11 +26,11 @@ test("two copies made from one import share no state", async () => {
   reset();
   const a = boot();
   const b = boot();
-  for (const k of ["changed", "feed", "folded", "radar", "busy", "recs", "childPi", "noteSeen", "shows", "prsRan", "failed"]) {
+  for (const k of ["changed", "feed", "folded", "radar", "busy", "recs", "childPi", "pgs", "rootAsked", "prsRan", "failed"]) {
     assert.notEqual(a.m[k], b.m[k], `${k} is per copy`);
   }
-  a.m.noteSeen.set("x", 1); a.m.folded.add("f"); a.m.noTimeout = true; a.m.failed.add("k");
-  assert.equal(b.m.noteSeen.size, 0);
+  a.m.pgs.set("x", 1); a.m.folded.add("f"); a.m.noTimeout = true; a.m.failed.add("k");
+  assert.equal(b.m.pgs.size, 0);
   assert.equal(b.m.folded.size, 0);
   assert.equal(b.m.noTimeout, false);
   assert.equal(b.m.failed.size, 0);

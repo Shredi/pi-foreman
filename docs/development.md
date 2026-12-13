@@ -25,7 +25,7 @@ Running from a checkout instead of the installed package: [install](install.md#d
 ```sh
 python -m unittest discover -s tests -v          # npm test (through the test lock, `--exec` mode)
 node --import ./extensions/core-adapter/test/_hermetic-env.mjs --test "extensions/core-adapter/test/*.test.ts"   # npm run test:node (through scripts/foreman_test_run.mjs; any repo: `foreman test-run -- <cmd>`)
-node --test "integrations/herdr-app/pi-foreman/*.test.mjs" "integrations/herdr-app/pi-foreman-plan/*.test.mjs"   # herdr-app mods (also in npm run test:node)
+node --test "integrations/herdr-app/pi-foreman/*.test.mjs" "integrations/herdr-app/pi-foreman-plan/*.test.mjs"   # herdr-app mods (the plan mod is a stub with one test) (also in npm run test:node)
 node integrations/herdr-app/pi-foreman/bench.openprs.mjs   # Open PRs render cost in the watch window (stubs hook built in): one row per shape with PRs, repos, sessions, HoverCards, full card builds, elements, median ms of 5 renders; `--main <path>` benches another main.js
 node --import ./tests/installer/_hermetic-env.mjs --test "tests/installer/*.test.mjs"   # npm run test:installer
 npm run test:ci                                   # pre-PR: every CI step a local machine can run, in CI's order; replay is the slow step
@@ -61,7 +61,7 @@ The herdr-app mod `pi-foreman` can draw its sidebar from invented data, to look 
 
 To look at the sample view without touching your own app window (herdr-app 0.1.x, macOS):
 
-1. Make an empty directory as a second app home, and keep its path short: the app's socket `herdr-app.sock` lives in it, and a long path fails with "path must be shorter than SUN_LEN", so use a short temp directory. Copy `integrations/herdr-app/pi-foreman` and `integrations/herdr-app/pi-foreman-plan` into its `mods/`, and put a layout file into its `layouts/`: a copy of the layout you use, with `"props": { "sample": true }` on the `pi-foreman` block.
+1. Make an empty directory as a second app home, and keep its path short: the app's socket `herdr-app.sock` lives in it, and a long path fails with "path must be shorter than SUN_LEN", so use a short temp directory. Copy `integrations/herdr-app/pi-foreman` into its `mods/` (the `pi-foreman-plan` mod is only a stub and has nothing to try there), and put a layout file into its `layouts/`: a copy of the layout you use, with `"props": { "sample": true }` on the `pi-foreman` block.
 2. Before you start the second window, put `"frame.welcomed": "finished"` into the app home's `shared.json` (create it as `{"frame.welcomed": "finished"}` when the file does not exist yet): a fresh app home shows the welcome dialog over the sidebar, or you can close that dialog by hand. Start the second window: `HERDR_APP_HOME=<app home> herdr-app`. The app fills in the shipped mods there itself. The window attaches to the same herdr-core, so it shows your spaces; the sample view itself starts nothing.
 3. Switch to the sample layout, check the status, and save a picture:
 
