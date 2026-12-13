@@ -146,6 +146,9 @@ export function olderCode(live: LiveRec, installed: Installed): { older: boolean
 
 // ---- Decision 6: checks -----------------------------------------------------------------------------------------------------------------
 
+/** The registry records a parent on another machine (`<id>@<machine>`): the restart command does not handle that round from here. */
+export const roundParentRemote = (parent: string | null | undefined): boolean => typeof parent === "string" && /^[^@]+@[^@]+$/.test(parent);
+
 /** Round facts missing for a Python restart; empty = restartable. */
 export function roundRestartable(f: RoundFacts | null | undefined, sessionId: string, nowMs: number): Reason[] {
   if (!f) return [reason("round-facts", "the round's registry entry could not be read")];
@@ -154,7 +157,7 @@ export function roundRestartable(f: RoundFacts | null | undefined, sessionId: st
   if (f.backend !== "hc") out.push(reason("round-backend", "the round does not run in an hc terminal"));
   if (num(f.restartedEpoch) && nowMs / 1000 - f.restartedEpoch >= 0 && nowMs / 1000 - f.restartedEpoch < RESTART_GRACE_S) out.push(reason("round-starting", "it was restarted less than 60 s ago"));
   if (f.lockFresh) out.push(reason("round-locked", "another run holds the session lock"));
-  if (!str(f.parent) || /^[^@]+@[^@]+$/.test(f.parent)) out.push(reason("round-parent", "no usable local parent id"));
+  if (!str(f.parent) || roundParentRemote(f.parent)) out.push(reason("round-parent", "no usable local parent id"));
   if (!f.handoffParentFile) out.push(reason("round-handoff", "the handoff folder has no parent file"));
   if (f.liveJsonSessionId !== sessionId) out.push(reason("round-live-json", "the handoff's live.json does not name this session"));
   if (!str(f.cwd)) out.push(reason("round-cwd", "the registry entry has no folder"));
@@ -211,6 +214,7 @@ export function checkSession(i: CheckInput): { ok: boolean; failures: Reason[]; 
   if (i.hasHistory === false) f.push(reason("no-history", "it has no saved history yet (no message sent), so it cannot be resumed"));
   f.push(...hcFailures(i.hc, l));
   if (i.kind === "shell" && i.hc && num(i.hc.pid) && num(i.hc.foreground?.pid) && !(i.hc.pid !== l.pid && i.hc.foreground!.pid === l.pid)) f.push(reason("kind-shell", "the terminal no longer shows Pi in front of a shell"));
+  if (i.kind === "round" && i.hc && num(i.hc.foreground?.pid) && i.hc.foreground!.pid !== l.pid) f.push(reason("kind-round", "Pi is not the program in front in the round's terminal"));
   if (i.kind === "round") f.push(...roundRestartable(i.round, l.sessionId, i.now));
   return { ok: f.length === 0, failures: f, notes };
 }
@@ -236,7 +240,7 @@ export function lastHcCheck(h: HcGet | null): Reason[] {
 
 // ---- Decision 7: quit ------------------------------------------------------------------------------------------------------------------
 
-export type QuitOutcome = "quit" | "terminal-closed" | "shell-not-in-front" | "did-not-quit" | "pending";
+export type QuitOutcome = "quit" | "terminal-closed" | "shell-not-in-front" | "did-not-quit" | "not-verified" | "pending";
 export const ESC_HINT = "press Esc in that terminal";
 
 export interface QuitInput {
@@ -246,25 +250,27 @@ export interface QuitInput {
   piPid: number;
   /** `hc get` after the key; null when hc failed. */
   hc: HcGet | null;
-  piAlive: boolean;
+  /** Pi's process lives: true or false when known, null when it cannot be told (another machine, terminal unreadable). */
+  piAlive: boolean | null;
   /** The last read of the 15 s wait: no outcome is `pending` any more. */
   final: boolean;
 }
-/** Shell: done when `foreground.pid` equals the root pid and Pi is gone. Round: done when the terminal is `finished` or Pi is gone. */
+/**
+ * Shell: done when `foreground.pid` equals the root pid and Pi is gone. Round: done when the terminal is `finished` or Pi is gone.
+ * `piAlive` null (the caller cannot tell: another machine, a terminal that cannot be read) at the end is `not-verified` (Pi may have exited), never `quit` and never `did-not-quit`.
+ */
 export function quitOutcome(i: QuitInput): { outcome: QuitOutcome; hint?: string } {
   const h = i.hc;
   const finished = h?.state === "finished";
+  const end = (outcome: QuitOutcome, hint?: string) => (i.final ? { outcome, ...(hint ? { hint } : {}) } : { outcome: "pending" as const });
   if (i.kind === "round") {
-    if (finished || !i.piAlive) return { outcome: "quit" };
+    if (finished || i.piAlive === false) return { outcome: "quit" };
   } else {
     if (finished) return { outcome: "terminal-closed" };
-    if (!i.piAlive && h && num(h.foreground?.pid)) {
-      if (h.foreground!.pid === i.rootPid) return { outcome: "quit" };
-      if (i.final) return { outcome: "shell-not-in-front" };
-      return { outcome: "pending" };
-    }
+    if (i.piAlive === false && h && num(h.foreground?.pid)) return h.foreground!.pid === i.rootPid ? { outcome: "quit" } : end("shell-not-in-front");
   }
-  return i.final ? { outcome: "did-not-quit", hint: ESC_HINT } : { outcome: "pending" };
+  if (i.piAlive === null) return end("not-verified");
+  return end("did-not-quit", ESC_HINT);
 }
 
 // ---- Decision 8: start again -----------------------------------------------------------------------------------------------------------
@@ -274,6 +280,49 @@ export function resumeKeys(sessionId: string, platform: string): string[] | null
   if (!UUID_RE.test(sessionId)) return null;
   const clear = platform === "win32" ? LINE_CLEAR_KEYS.win32 : LINE_CLEAR_KEYS.posix;
   return [...clear, ...Array.from("pi"), "space", "-", "-", ...Array.from("session"), "space", ...Array.from(sessionId), "enter"];
+}
+
+/** The same keys in the groups the tool types between two reads of the terminal: line clear, the fixed command words, the id, Enter. Null when the id is not a lower-case UUID. */
+export function resumeKeyGroups(sessionId: string, platform: string): string[][] | null {
+  if (!UUID_RE.test(sessionId)) return null;
+  const clear = platform === "win32" ? LINE_CLEAR_KEYS.win32 : LINE_CLEAR_KEYS.posix;
+  return [[...clear], [...Array.from("pi"), "space", "-", "-", ...Array.from("session"), "space"], Array.from(sessionId), ["enter"]];
+}
+
+/** The terminal still shows the shell the quit left in front: same terminal state, root and foreground pid and program as `base`, folder unchanged. */
+export function shellFront(h: HcGet | null, base: { pid: number; foregroundPid: number; app: string | undefined }, cwd: string, sameDir: (a: string, b: string) => boolean): boolean {
+  return !!h && h.state === "live" && h.pid === base.pid && h.foreground?.pid === base.foregroundPid && h.status?.app === base.app && str(h.foreground?.cwd) && sameDir(h.foreground!.cwd!, cwd);
+}
+
+/** A word that may stand in a printed command: a label, child id or machine name (the registry's label form, dots allowed in names). */
+export const SAFE_WORD_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const noControls = (v: string): string => v.replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ");
+
+export interface HandInput {
+  kind: SessionKind;
+  sessionId: string;
+  label?: string | null;
+  child?: string | null;
+  machine?: string | null;
+  cwd: string;
+  /** ` --agent-dir '<dir>'` for a custom settings folder, else "". */
+  agentFlag?: string;
+}
+/**
+ * The line the owner can run by hand. No untrusted text becomes a command word: a round names its registry label (or child id) only when it
+ * has the safe word form; a session names only a session id with the UUID form; the folder is shown quoted as text, not as a command word.
+ * What fails validation gets a sentence with no command.
+ */
+export function handCommand(i: HandInput): string {
+  const machineOk = !i.machine || SAFE_WORD_RE.test(i.machine);
+  const prefix = i.machine ? (machineOk ? `on ${i.machine}: ` : "on its machine: ") : "";
+  if (i.kind === "round") {
+    const word = [i.label, i.child].find((w): w is string => typeof w === "string" && SAFE_WORD_RE.test(w));
+    if (word && machineOk) return `foreman session restart ${word}${i.machine ? `@${i.machine}` : ""}`;
+    return `${prefix}restart it from the session that opened it (its name or machine has no safe form, so no command is printed)`;
+  }
+  if (!UUID_RE.test(i.sessionId)) return `${prefix}resume it from its own terminal (its session id is not a valid UUID, so no command is printed)`;
+  return `${prefix}quit it (/quit), then in the folder ${JSON.stringify(noControls(i.cwd))}: pi --session ${i.sessionId}${i.agentFlag ?? ""}`;
 }
 
 export interface StartInput {

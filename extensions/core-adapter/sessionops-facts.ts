@@ -50,6 +50,8 @@ export interface MachineFacts {
   platform: string;
   /** The agent dir is the default `<home>/.pi/agent`. */
   defaultAgentDir: boolean;
+  /** The settings folder of that machine, only when it is not the default (the printed command names it). */
+  agentDir?: string;
   /** That machine's clock (ms): heartbeat ages are read against it. */
   now: number;
   installed: Installed;
@@ -232,6 +234,7 @@ export function collectFacts(i: FactsInput): MachineFacts {
     v: 1,
     platform: i.platform,
     defaultAgentDir: defaultAgentDir(i.agentDir, home),
+    ...(defaultAgentDir(i.agentDir, home) ? {} : { agentDir: i.agentDir }),
     now: i.now,
     installed: i.installed,
     sessions,

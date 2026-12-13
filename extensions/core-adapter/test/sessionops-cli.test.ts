@@ -78,15 +78,17 @@ test("main: prints the facts as one JSON line; anything but `state --json` is a 
   assert.match(err, new RegExp(USAGE.slice(0, 20)));
 });
 
-test("launchers: bin/foreman runs `session-ops state --json` and rejects other arguments (the .cmd and .ps1 name the same file)", { skip: process.platform === "win32" }, (t) => {
+test("launchers: the platform's launcher runs `session-ops state --json` and rejects other arguments (the .cmd and .ps1 name the same file)", (t) => {
   const w = world(t);
-  const env = { ...process.env, PI_CODING_AGENT_DIR: w.agentDir, HOME: w.root, ...w.env };
-  const ok = spawnSync(path.join(PKG, "bin", "foreman"), ["session-ops", "state", "--json"], { env, encoding: "utf8" });
+  const env = { ...process.env, PI_CODING_AGENT_DIR: w.agentDir, HOME: w.root, USERPROFILE: w.root, ...w.env };
+  // Windows runs bin/foreman.cmd, every other system runs bin/foreman
+  const launch = (args: string[]) => (process.platform === "win32" ? spawnSync("cmd", ["/d", "/c", path.join(PKG, "bin", "foreman.cmd"), ...args], { env, encoding: "utf8" }) : spawnSync(path.join(PKG, "bin", "foreman"), args, { env, encoding: "utf8" }));
+  const ok = launch(["session-ops", "state", "--json"]);
   assert.equal(ok.status, 0, ok.stderr);
   const facts = JSON.parse(ok.stdout.trim().split("\n").pop()!);
   assert.equal(facts.v, 1);
   assert.equal(facts.sessions[0].live.sessionId, SID);
-  const bad = spawnSync(path.join(PKG, "bin", "foreman"), ["session-ops", "nope"], { env, encoding: "utf8" });
+  const bad = launch(["session-ops", "nope"]);
   assert.equal(bad.status, 2);
   assert.match(bad.stderr, /usage: foreman session-ops state --json/);
   for (const f of ["foreman.cmd", "foreman.ps1"]) {
