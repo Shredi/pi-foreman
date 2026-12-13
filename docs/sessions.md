@@ -816,6 +816,8 @@ The report has one line per session. Order: shell sessions first, then rounds wh
 
 **When the quit cannot be verified.** If the terminal cannot be read after the key, the line says `quit not verified` and the quit list keeps the entry (it is removed only after a verified start, or when nothing was quit). A remote machine whose answer has a non-zero exit, is not JSON or lacks fields is reported as `state of <machine> unreadable`. `foremanArgv` of a machine is a list of words, each one a word of the command (spaces inside a word are fine), and machine names may contain dots.
 
+**Rounds on another machine.** A round on a remote machine is restarted only through a row of this machine's registry that mirrors it (`<label>@<machine>`): the remote registry records its parent as `<id>@<machine>`, and the parent-side restart verb handles that. The tool sends the exit key, then calls that verb. Without such a row the round gets the printed command and no key. After a restart the round counts as verified only when its live file reports the installed pi-foreman and Pi version; else the line says started, not verified.
+
 **The lock.** The lock is a folder of numbered files; the highest number is the holder. A taker creates the next number with an atomic link, so of several takers that saw the same holder only one succeeds, and nobody removes another caller's file. The holder refreshes its file while it waits for a quit or a start.
 
 A test run that a subagent child left behind (tag `launch:<id>`) keeps going: a quit stops only the session's own test runs, and the check skips a session that has such runs queued or running.

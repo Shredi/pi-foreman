@@ -74,7 +74,7 @@ test("parent scope: a session with a parent may target only the sessions it open
 test("your own session is never restarted: it gets its command", async (t) => {
   const r = rig(t, [shell], { self: UUID_A });
   const res = await r.call({ all: true }, null);
-  assert.match(res.text, /not touched; quit it \(\/quit\), then in .*pi --session 11111111/);
+  assert.match(res.text, new RegExp(`^alpha: not touched; quit it \\(/quit\\), then in the folder "[^"]+": pi --session ${UUID_A} \\(this is your own session \\(it cannot restart itself\\)\\)$`));
   assert.deepEqual(r.keys, []);
   assert.equal(r.dialogs.length, 0);
 });
@@ -228,17 +228,19 @@ test("hc absent: every session gets its command, no dialog, no key", async (t) =
   const res = await r.call({ all: true }, null);
   assert.equal(r.dialogs.length, 0);
   assert.deepEqual(r.keys, []);
-  assert.match(res.text, /alpha: hc is not available, nothing was typed; quit it/);
+  assert.match(res.text, new RegExp(`alpha: hc is not available, nothing was typed; quit it \\(/quit\\), then in the folder "[^"]+": pi --session ${UUID_A} \\(the terminal cannot be read\\)`));
   assert.match(res.text, /beta: hc is not available, nothing was typed; foreman session restart beta/);
 });
 
 test("a custom settings folder and an unusual session id are printed, never restarted", async (t) => {
   const r = rig(t, [{ ...shell, id: "not-a-uuid-at-all" }]);
   const res = await r.call({ sessions: ["alpha"] }, null);
-  assert.match(res.text, /not touched.*the session id is not a UUID/);
+  assert.match(res.text, /not touched; resume it from its own terminal \(its session id is not a valid UUID, so no command is printed\) \(the session id is not a UUID\)/);
+  assert.doesNotMatch(res.text, /pi --session/);
   const f0 = rig(t, [shell]).facts();
   const r2 = rig(t, [shell], { facts: async () => ({ ok: true, facts: { ...f0, defaultAgentDir: false } }) });
-  assert.match((await r2.call({ sessions: ["alpha"] }, null)).text, /custom settings folder/);
+  const t2 = (await r2.call({ sessions: ["alpha"] }, null)).text;
+  assert.ok(t2.includes(`pi --session ${UUID_A} --agent-dir '${r2.agentDir}' (a custom settings folder)`), t2);
   assert.deepEqual(r2.keys, []);
 });
 

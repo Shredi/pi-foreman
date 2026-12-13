@@ -270,8 +270,9 @@ const machineTag = (m: string | null): string => (m ? `@${m}` : "");
 const rowOf = (facts: MachineFacts, l: SessionFacts["live"]): RegRow | null =>
   facts.registry.find((e) => e.backend === "hc" && !!e.child && (e.child === l.intercomId || e.liveJsonSessionId === l.sessionId) && e.hc?.address === l.hcTerminal) ?? null;
 
-const roundFactsOf = (row: RegRow | null): RoundFacts | null =>
-  row ? { status: row.status, backend: row.backend, restartedEpoch: row.restartedEpoch ?? null, lockFresh: row.files?.lockFresh ?? false, parent: row.parent ?? null, handoffParentFile: row.files?.parentFile ?? false, liveJsonSessionId: row.files?.liveJsonSessionId ?? null, cwd: row.cwd ?? null } : null;
+/** `parent` overrides the registry parent: a round on another machine records its parent as `<id>@<machine>`, the caller-side mirror row holds the local parent id. */
+const roundFactsOf = (row: RegRow | null, parent?: string | null): RoundFacts | null =>
+  row ? { status: row.status, backend: row.backend, restartedEpoch: row.restartedEpoch ?? null, lockFresh: row.files?.lockFresh ?? false, parent: parent ?? row.parent ?? null, handoffParentFile: row.files?.parentFile ?? false, liveJsonSessionId: row.files?.liveJsonSessionId ?? null, cwd: row.cwd ?? null } : null;
 
 function sameDirFor(d: OpsDeps, machine: string | null): (a: string, b: string) => boolean {
   return machine ? (a, b) => a === b : d.sameDirLocal;
@@ -306,7 +307,7 @@ function judge(d: OpsDeps, machine: string | null, f: Fresh, prior: Snap | null)
   const hc = hcBare(machine, address, f.hc);
   const notOwned = d.hasParent && !ownsSession(d, localRows, machine, l.intercomId, row?.child);
   let { kind, why } = sessionKind({ live: l, registry: facts.registry, hc, defaultAgentDir: facts.defaultAgentDir });
-  const round = roundFactsOf(row);
+  let round = roundFactsOf(row);
   let roundTarget: string | undefined;
   if (!machine && l.sessionId === d.selfSessionId) {
     kind = "hand";
@@ -317,7 +318,10 @@ function judge(d: OpsDeps, machine: string | null, f: Fresh, prior: Snap | null)
   } else if (kind === "round") {
     if (machine) {
       const mine = localRows.find((e) => e.machine === machine && !!e.child && (e.child === l.intercomId || e.child === row?.child));
-      if (mine?.label) roundTarget = `${mine.label}@${machine}`;
+      if (mine?.label) {
+        roundTarget = `${mine.label}@${machine}`;
+        round = roundFactsOf(row, mine.parent); // the parent-side restart verb handles a round whose parent is on this side
+      }
     } else roundTarget = row?.child;
     if (roundParentRemote(round?.parent)) {
       kind = "hand";
