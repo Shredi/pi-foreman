@@ -79,6 +79,7 @@ for (const [name, { exec, sleep }] of Object.entries(MODES)) {
         const cx = { spawn: (f) => tasks.push(f), notify() {}, sleep };
         m.radar.get("local").tried = 0;
         m.busy.clear();
+        m.abandoned?.clear?.();
         m.poll(cx);
         await tasks.at(-1)(cx);
         const r = m.radar.get("local");
