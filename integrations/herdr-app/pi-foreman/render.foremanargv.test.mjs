@@ -63,7 +63,7 @@ test("wait rule: a prop entry for the machine does not wait", async () => {
   assert.deepEqual(onAlpha().map((c) => c[0]), ["/p/foreman"]);
 });
 
-test("the kept list survives a dropped local record and is cleared by a good doc without machines", async () => {
+test("the kept list survives failing reads (the local record is kept, no longer dropped) and is cleared by a good doc without machines", async () => {
   reset();
   const m = mod(undefined, [null]);
   const a = recorder();
@@ -78,7 +78,7 @@ test("the kept list survives a dropped local record and is cleared by a good doc
     m.poll(a.cx);
     for (const t of a.tasks.splice(0)) await t(a.cx);
   }
-  assert.equal(m.radar.get("local").ok, false, "the record was dropped");
+  assert.equal(m.radar.get("local").ok, true, "the once-good record is kept");
   assert.deepEqual(m.localMachines, { alpha: { foremanArgv: ARGV } });
   world.execFn = () => ({ code: 0, stdout: radarDoc() });
   m.radar.get("local").tried = 0;
