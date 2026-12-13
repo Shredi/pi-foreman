@@ -31,6 +31,18 @@ test("the shipped step files are valid", () => {
   assert.deepEqual(checkSteps(), []);
 });
 
+test("the stable-transition notice keeps its tracking identity and points users to Latest", () => {
+  const notice = loadSteps().find((s) => s.id === "release-lines-0-2");
+  assert.ok(notice);
+  assert.equal(notice.release, "0.2.0-rc.1");
+  assert.match(notice.text, /releases\/latest/);
+  assert.match(notice.text, /<tag>/);
+  assert.match(notice.text, /add `-l` to both commands/);
+  assert.match(notice.text, /main/);
+  assert.deepEqual(stepsInRange([notice], "0.1.3", "0.2.0-rc.1").map((s) => s.id), ["release-lines-0-2"]);
+  assert.deepEqual(stepsInRange([notice], "0.2.0-rc.1", "0.2.0").map((s) => s.id), []);
+});
+
 test("check refuses an unknown kind, an id that differs from the stem, a duplicate id and a malformed release", () => {
   assert.match(checkSteps(stepsIn({ "a.json": step("a", { kind: "nope" }) })).join("\n"), /unknown kind/);
   assert.match(checkSteps(stepsIn({ "a.json": step("b") })).join("\n"), /differs from the file name/);
@@ -132,6 +144,29 @@ test("setup: only the unseen step is printed and recorded", () => {
   assert.match(r.out, /do two/);
   assert.doesNotMatch(r.out, /do one/);
   assert.deepEqual(readSeen(agentDir), ["one", "two"]);
+});
+
+test("the actual stable-transition notice is silent on fresh setup, shown when unseen, and suppressed after recording", () => {
+  const notice = loadSteps().find((s) => s.id === "release-lines-0-2");
+  const base = temp();
+  const checkout = checkoutWithSteps(base, { "release-lines-0-2.json": notice });
+  const agentDir = path.join(base, "agent");
+  const fresh = runSetup(checkout, base, agentDir);
+  assert.doesNotMatch(fresh.out, /After update/);
+  assert.deepEqual(readSeen(agentDir), ["release-lines-0-2"]);
+
+  const upgradeAgent = path.join(base, "upgrade-agent");
+  fs.mkdirSync(path.join(upgradeAgent, "pi-foreman", "state", "migration"), { recursive: true });
+  assert.match(afterUpdateLines(upgradeAgent).join("\n"), /Latest/);
+  assert.equal(fs.existsSync(seenFile(upgradeAgent)), false, "doctor must not record the notice");
+  const dryRun = runSetup(checkout, base, upgradeAgent, ["--dry-run"]);
+  assert.match(dryRun.out, /Latest/);
+  assert.equal(fs.existsSync(seenFile(upgradeAgent)), false, "setup dry run must not record the notice");
+  const upgrade = runSetup(checkout, base, upgradeAgent);
+  assert.match(upgrade.out, /Latest/);
+  assert.deepEqual(readSeen(upgradeAgent), ["release-lines-0-2"]);
+  const repeat = runSetup(checkout, base, upgradeAgent);
+  assert.doesNotMatch(repeat.out, /After update/);
 });
 
 test("setup --dry-run prints the unseen steps and records nothing", () => {

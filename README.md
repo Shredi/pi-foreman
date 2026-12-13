@@ -61,13 +61,13 @@ Type the first command in a terminal. Then start `pi` and type the others inside
 
 | Command | What it does |
 |---|---|
-| `pi install git:github.com/Shredi/pi-foreman@v0.1.3` | Downloads the stable release v0.1.3 and registers it as a Pi package. `pi update` does not move a pin: move it by hand (see [Updating](docs/install.md#updating-and-removing)). Without `@v0.1.3` you follow `main`, the 0.2.0 pre-release line. |
+| `pi install git:github.com/Shredi/pi-foreman@<tag>` | Downloads the exact release tag and registers it as a Pi package. Choose the published release marked [Latest](https://github.com/Shredi/pi-foreman/releases/latest), not the newest by date; check that tag's Pi requirements before installing. `pi update` keeps a pin unchanged (see [Updating](docs/install.md#updating-and-removing)). |
 | `/foreman setup --profile standard` | Writes the pi-foreman settings into Pi's agent folder, installs three add-on packages and adds a resume block to your shell profile. Add `--dry-run` to see every change first. It writes nothing then. |
 | `/foreman config apply-preset <preset>` | Writes the model map for your subscription. Log in first. The presets are in part 3. |
 | `/foreman setup` | Run setup again. It writes the mapped models and their compaction points into Pi's settings. |
 | `/foreman doctor` | Checks the install. A line that starts with `FAIL` names what to fix. From a terminal: `bin/foreman doctor` in the package folder. |
 
-pi-foreman installs from GitHub only (`pi install git:github.com/Shredi/pi-foreman`); the npm package named `pi-foreman` is not this project.
+pi-foreman installs from GitHub only. The unpinned command `pi install git:github.com/Shredi/pi-foreman` follows `main` and may include unreleased changes; pin a tag or commit to stay on that ref. The npm package named `pi-foreman` is not this project.
 
 Other profiles, flags, add-ons and what setup writes are in [docs/install.md](docs/install.md).
 
