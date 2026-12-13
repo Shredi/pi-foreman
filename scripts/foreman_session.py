@@ -3530,7 +3530,7 @@ def settle_close_attempts(adir, out, explicit=False, owner=None, skipped=None):
             leave_alone(adir, s, now, out, "its finished terminal does not carry this entry's closed label")
         elif info["state"] != "live":
             result = "gone" if info["state"] == "gone" else act(
-                lambda: rm_remote_terminal(binary, address, deadline.slice(PASS_READ_TIMEOUT)), "removed", "would", "remove terminal", s, "finished")
+                lambda address=address: rm_remote_terminal(binary, address, deadline.slice(PASS_READ_TIMEOUT)), "removed", "would", "remove terminal", s, "finished")
             fields = {"reaped": True} if leftover else {"status": "closed", "reaped": True, "note": "pruned: remote terminal finished"}
             if result not in ("removed", "gone"):
                 failed.append(label)
