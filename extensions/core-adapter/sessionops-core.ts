@@ -172,6 +172,8 @@ export interface CheckInput {
   testRuns: TestRunRec[];
   shares: ShareRec[];
   round?: RoundFacts | null;
+  /** The session file exists (false: no turn yet, nothing to resume); absent: unknown, no check. */
+  hasHistory?: boolean;
 }
 
 /** All checks of Decision 6 at once: each failure is its own reason; `notes` are the dialog lines for fields older code cannot report. */
@@ -206,6 +208,7 @@ export function checkSession(i: CheckInput): { ok: boolean; failures: Reason[]; 
   if (l.editorEmpty === false) f.push(reason("draft", "the input line holds an unsent draft"));
   if (l.scriptJob === true) f.push(reason("script-job", "an owner script runs or its dialog is open (a quit stops it)"));
   if (l.shareJoined === true) f.push(reason("share-joined", "it joined a shared plan (a quit ends it)"));
+  if (i.hasHistory === false) f.push(reason("no-history", "it has no saved history yet (no message sent), so it cannot be resumed"));
   f.push(...hcFailures(i.hc, l));
   if (i.kind === "shell" && i.hc && num(i.hc.pid) && num(i.hc.foreground?.pid) && !(i.hc.pid !== l.pid && i.hc.foreground!.pid === l.pid)) f.push(reason("kind-shell", "the terminal no longer shows Pi in front of a shell"));
   if (i.kind === "round") f.push(...roundRestartable(i.round, l.sessionId, i.now));

@@ -190,7 +190,7 @@ test("mode quit records the session; mode resume starts it again and removes the
   assert.deepEqual([entries[0]!.sessionId, entries[0]!.rootPid, entries[0]!.terminal], [UUID_A, 100, "t1"]);
   r.dialogs.length = 0;
   const res = await r.call({ sessions: ["alpha"], mode: "resume" });
-  assert.match(res.text, /alpha \(shell\): restarted/);
+  assert.match(res.text, /alpha \(shell\): resumed/);
   assert.deepEqual(readQuit(r.agentDir), []);
   assert.equal(r.keys.slice(1).map((k) => k.replace("t1 ", "")).join(" "), RESUME_KEYS.join(" "));
   // an entry for a session that runs: dropped
@@ -272,4 +272,45 @@ test("remote: keys go to <machine>/<terminal>; a terminal id of the wrong form i
   const out = await bad2.call({ sessions: ["alpha@box"] }, null);
   assert.match(out.text, /the terminal id has the wrong form/);
   assert.deepEqual(bad2.keys, []);
+});
+
+test("a session with no session file yet is skipped before any key, with the no-history reason", async (t) => {
+  const r = rig(t, [{ ...shell, noHistory: true }]);
+  const res = await r.call({ sessions: ["alpha"] }, null);
+  assert.match(res.text, /alpha: skipped: it has no saved history yet \(no message sent\), so it cannot be resumed/);
+  assert.deepEqual(r.keys, []);
+  assert.equal(r.dialogs.length, 0);
+  assert.deepEqual(readQuit(r.agentDir), []);
+});
+
+test("a session whose session file path is unknown keeps the current behaviour (no history field: restarted)", async (t) => {
+  const r = rig(t, [shell]);
+  const res = await r.call({ sessions: ["alpha"] });
+  assert.match(res.text, /alpha \(shell\): restarted/);
+});
+
+test("a shell start that is not verified tells the owner to look at the terminal (Pi may wait at a question); no extra key is typed", async (t) => {
+  const r = rig(t, [{ ...shell, noRestartLive: true }]);
+  const res = await r.call({ sessions: ["alpha"] });
+  assert.match(res.text, /alpha \(shell\): started, not verified/);
+  assert.match(res.text, /look at that terminal: Pi may wait at a question \(for example the folder trust question\)/);
+  assert.deepEqual(r.keys.map((k) => k.replace("t1 ", "")), ["ctrl+d", ...RESUME_KEYS]);
+});
+
+test("mode resume reports resumed, mode restart reports restarted", async (t) => {
+  const r = rig(t, [shell]);
+  await r.call({ sessions: ["alpha"], mode: "quit" });
+  r.dialogs.length = 0;
+  const res = await r.call({ sessions: ["alpha"], mode: "resume" });
+  assert.match(res.text, /alpha \(shell\): resumed: running on a new process/);
+  assert.doesNotMatch(res.text, /restarted/);
+});
+
+test("a dry run lists per session the waits that would be lost and the older-code warning, as the dialog does", async (t) => {
+  const r = rig(t, [{ ...shell, waits: [{ kind: "file", note: "x.txt" }, { kind: "timer", note: "t" }] }], { confirm: "none" });
+  const res = await r.call({ all: true, dryRun: true }, null);
+  assert.equal(res.decision, "dry-run");
+  assert.match(res.text, /alpha .*would check again[^\n]*\n  loses the wait file: x\.txt/);
+  assert.doesNotMatch(res.text, /timer/);
+  assert.deepEqual(r.keys, []);
 });

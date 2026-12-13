@@ -113,3 +113,19 @@ test("import graph: the session-ops state CLI imports only node:* and pi-foreman
   walk(path.join(HERE, "..", "sessionops-cli.ts"));
   assert.ok(seen.size >= 4);
 });
+
+test("state --json: hasHistory comes from the pane note's session file; no note or another session: the field is absent", (t) => {
+  const w = world(t);
+  const inst = { harness: { version: "1", commit: "c" }, piVersion: "1.0" };
+  const run = () => collectFacts({ agentDir: w.agentDir, env: w.env, now: NOW + 1000, platform: "linux", home: w.root, pidAlive: (p) => p === 4242, installed: inst }).sessions[0]!;
+  assert.equal("hasHistory" in run(), false, "no note: unknown, nothing guessed");
+  const note = path.join(w.agentDir, "pi-foreman", "state", "panes", "t1.json");
+  const file = path.join(w.agentDir, "sessions", "x", `a_${SID}.jsonl`);
+  fs.writeFileSync(note, JSON.stringify({ v: 1, sessionId: SID, sessionFile: file, cwd: w.root, terminal: "t1" }));
+  assert.equal(run().hasHistory, false, "the file does not exist yet");
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, "{}\n");
+  assert.equal(run().hasHistory, true);
+  fs.writeFileSync(note, JSON.stringify({ v: 1, sessionId: "other-session-id", sessionFile: file }));
+  assert.equal("hasHistory" in run(), false, "a note of another session says nothing");
+});

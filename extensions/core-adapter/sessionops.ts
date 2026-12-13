@@ -15,7 +15,7 @@ import type { HcRun } from "./remotewatch.ts";
 import { CHILD_REFUSAL, openerIntercomId, ownerConfirmShaped, remoteRunner, sessionRestart } from "./session.ts";
 import type { SessionDeps, SessionHost } from "./session.ts";
 import type { Spawner } from "./spawn.ts";
-import { QUIT_WAIT_MS, VERIFY_WAIT_MS, checkSession, dialogText, lastHcCheck, lostWaits, makeQuitEntry, olderCode, orderEntries, parseQuitList, pruneQuit, quitOutcome, remoteAddress, remoteTerminalOk, resumeDecision, sessionKind, startAgain, verifyStart } from "./sessionops-core.ts";
+import { QUIT_WAIT_MS, VERIFY_WAIT_MS, checkSession, dialogEntry, dialogText, lastHcCheck, lostWaits, makeQuitEntry, olderCode, orderEntries, parseQuitList, pruneQuit, quitOutcome, remoteAddress, remoteTerminalOk, resumeDecision, sessionKind, startAgain, verifyStart } from "./sessionops-core.ts";
 import type { DialogEntry, HcGet, Installed, QuitEntry, Reason, RoundFacts, SessionKind } from "./sessionops-core.ts";
 import { realDeps } from "./sessionops-cli.ts";
 import type { MachineFacts, RegRow, SessionFacts } from "./sessionops-facts.ts";
@@ -229,7 +229,7 @@ async function buildCand(d: OpsDeps, machine: string | null, facts: MachineFacts
       if (mine?.label) roundTarget = `${mine.label}@${machine}`;
     } else roundTarget = row?.child;
   }
-  const chk = checkSession({ live: l, now: facts.now, pidAlive: (p) => facts.alive.includes(p), kind, hc, testRuns: facts.testRuns, shares: facts.shares, round });
+  const chk = checkSession({ live: l, now: facts.now, pidAlive: (p) => facts.alive.includes(p), kind, hc, testRuns: facts.testRuns, shares: facts.shares, round, ...(sf.hasHistory === undefined ? {} : { hasHistory: sf.hasHistory }) });
   return { cand: { name: nameOf(sf, row), machine, sf, facts, row, kind, handWhy: why, address, hc, round, roundTarget, fail: chk.failures.filter((f) => f.code !== "hand"), notes: chk.notes } };
 }
 
@@ -400,9 +400,9 @@ async function start(d: OpsDeps, a: StartArgs): Promise<Line> {
     if (!r.ok) return line("refused", `quit, but the restart command refused: ${restartText}; ${a.hand}`, "restart-refused");
   }
   const v = await verify(d, a.machine, a.sessionId, a.oldPid, a.kind === "shell");
-  if (!v.ok) return line("started-not-verified", `started, not verified (${v.why})${restartText ? `: ${restartText}` : ""}`, "not-verified");
+  if (!v.ok) return line("started-not-verified", `started, not verified (${v.why})${restartText ? `: ${restartText}` : ""}${a.kind === "shell" ? "; look at that terminal: Pi may wait at a question (for example the folder trust question); the tool never answers it" : ""}`, "not-verified");
   removeQuit(d, a.entry);
-  return line("restarted", `restarted: ${v.why}${restartText ? ` (${restartText})` : ""}`);
+  return line("restarted", `${a.mode === "resume" ? "resumed" : "restarted"}: ${v.why}${restartText ? ` (${restartText})` : ""}`);
 }
 
 async function quitOne(d: OpsDeps, mode: Mode, c: Cand): Promise<Line> {
@@ -418,7 +418,7 @@ async function quitOne(d: OpsDeps, mode: Mode, c: Cand): Promise<Line> {
   const hc1 = await hcGetOf(d, c.address);
   const row = rowOf(fr.facts, sf.live);
   const round: RoundFacts | null = row ? { status: row.status, backend: row.backend, restartedEpoch: row.restartedEpoch ?? null, lockFresh: row.files?.lockFresh ?? false, parent: row.parent ?? null, handoffParentFile: row.files?.parentFile ?? false, liveJsonSessionId: row.files?.liveJsonSessionId ?? null, cwd: row.cwd ?? null } : null;
-  const chk = checkSession({ live: sf.live, now: fr.facts.now, pidAlive: (p) => fr.facts.alive.includes(p), kind: c.kind, hc: hc1, testRuns: fr.facts.testRuns, shares: fr.facts.shares, round });
+  const chk = checkSession({ live: sf.live, now: fr.facts.now, pidAlive: (p) => fr.facts.alive.includes(p), kind: c.kind, hc: hc1, testRuns: fr.facts.testRuns, shares: fr.facts.shares, round, ...(sf.hasHistory === undefined ? {} : { hasHistory: sf.hasHistory }) });
   if (!chk.ok) return skip(chk.failures);
   const rootPid = hc1!.pid!;
   const entry = makeQuitEntry({ machine: c.machine, terminal: l.hcTerminal as string, sessionId: l.sessionId, label: c.row?.label ?? l.label ?? null, child: c.row?.child ?? l.intercomId ?? null, kind: c.kind, cwd: l.cwd, rootPid, quitAt: d.now() });
@@ -550,7 +550,10 @@ export async function runSessionRestart(d: OpsDeps, raw: Record<string, unknown>
   pl.act = ordered;
   const dialogEntries: DialogEntry[] = ordered.map((c) => ({ name: c.name, machine: c.machine, cwd: c.sf.live.cwd, kind: c.kind, losses: lostWaits(c.sf.live.waits), notes: c.notes }));
   if (p.dryRun) {
-    const steps = ordered.map((c) => `${c.name}${machineTag(c.machine)} (${c.kind}) in ${c.sf.live.cwd}: would check again, quit with Ctrl+D${p.mode === "restart" ? c.kind === "round" ? ", then restart it with the restart command" : ", then type the resume command" : ", and record it in the quit list"}${dialogEntries[ordered.indexOf(c)]!.losses.length ? `; loses ${dialogEntries[ordered.indexOf(c)]!.losses.join(", ")}` : ""}`);
+    const steps = ordered.flatMap((c, n) => [
+      `${c.name}${machineTag(c.machine)} (${c.kind}) in ${c.sf.live.cwd}: would check again, quit with Ctrl+D${p.mode === "restart" ? c.kind === "round" ? ", then restart it with the restart command" : ", then type the resume command" : ", and record it in the quit list"}`,
+      ...dialogEntry(dialogEntries[n]!).slice(1),
+    ]);
     return { text: [...steps, ...report([], pl).split("\n").filter((l) => l !== "no sessions matched")].join("\n") || "no sessions matched", decision: "dry-run" };
   }
   if (ordered.length === 0) return { text: report([], pl), decision: "nothing" };

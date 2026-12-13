@@ -35,6 +35,10 @@ export interface Sess {
   waits?: { kind: string; note: string }[];
   cwd?: string;
   hcPid?: number;
+  /** The session file does not exist yet (no turn): the facts say `hasHistory: false`. */
+  noHistory?: boolean;
+  /** The resumed process never shows a live file (Pi waits at a question). */
+  noRestartLive?: boolean;
 }
 
 export function rig(t: { after(fn: () => void): void }, sessions: Sess[], o: { isChild?: boolean; hasParent?: boolean; hcPresent?: boolean; confirm?: "none" | "manual"; self?: string; machines?: string[]; facts?: OpsDeps["facts"]; platform?: string } = {}) {
@@ -62,7 +66,7 @@ export function rig(t: { after(fn: () => void): void }, sessions: Sess[], o: { i
   });
   const facts = (): MachineFacts => ({
     v: 1, platform: o.platform ?? "darwin", defaultAgentDir: true, now: NOW, installed: { harness: NEW, piVersion: "1.0" },
-    sessions: [...st.values()].filter((s) => !s.dead || alive.has(s.pid)).map((s): SessionFacts => ({ live: live(s, s.pid, s.stamp ?? OLD) as never, running: alive.has(s.pid), files: null })),
+    sessions: [...st.values()].filter((s) => (!s.dead || alive.has(s.pid)) && !(s.noRestartLive && s.pid > 1000 && s.stamp === NEW)).map((s): SessionFacts => ({ live: live(s, s.pid, s.stamp ?? OLD) as never, running: alive.has(s.pid), files: null, ...(s.noHistory ? { hasHistory: false } : {}) })),
     registry, testRuns: [], shares: [], alive: [...alive],
   });
   const hcGet = (addr: string): Record<string, unknown> | null => {

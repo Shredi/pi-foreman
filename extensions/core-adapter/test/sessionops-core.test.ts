@@ -264,3 +264,9 @@ test("isRunning: fresh heartbeat and living pid only", () => {
   assert.equal(isRunning(live(), NOW, () => false), false);
   assert.equal(isRunning(null, NOW, alive), false);
 });
+
+test("checkSession: hasHistory false fails with no-history; true or absent does not", () => {
+  assert.ok(codes(input({ hasHistory: false })).includes("no-history"));
+  assert.ok(!codes(input({ hasHistory: true })).includes("no-history"));
+  assert.ok(!codes(input()).includes("no-history"));
+});

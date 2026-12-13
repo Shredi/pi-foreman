@@ -6,7 +6,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { findOpenShare } from "./sharestore.ts";
 import { testStateDir } from "../../scripts/foreman_test_groups.mjs";
-import { liveDir, panesDir, pidAlive as osPidAlive } from "./paneresume-core.ts";
+import { liveDir, panesDir, pidAlive as osPidAlive, readNoteRaw, TERMINAL_RE } from "./paneresume-core.ts";
 import type { LiveRec, Installed, RegEntry, ShareRec, TestRunRec } from "./sessionops-core.ts";
 
 /** Live files older than this are not listed (a resume of a quit session reads the file of a session that ended). */
@@ -39,6 +39,8 @@ export interface SessionFacts {
   /** The heartbeat is fresh, the pid lives and the file is not `done`. */
   running: boolean;
   files: HandoffFiles | null;
+  /** The session file of this session (named by the pane note of its terminal) exists. Absent when the path is unknown: nothing is guessed. */
+  hasHistory?: boolean;
 }
 
 /** Everything the tool decides on, for one machine. */
@@ -184,6 +186,15 @@ export function defaultAgentDir(agentDir: string, home: string): boolean {
   return path.resolve(agentDir) === path.resolve(home, ".pi", "agent");
 }
 
+/** Whether the session file exists, from the pane note of the session's terminal (`panes/<terminal>.json`); null when the note is missing, names another session or has no usable path. */
+export function historyOf(agentDir: string, live: LiveRec): boolean | null {
+  const t = live.hcTerminal;
+  if (!str(t) || !TERMINAL_RE.test(t)) return null;
+  const n = readNoteRaw(agentDir, t) as { sessionId?: unknown; sessionFile?: unknown } | null | undefined;
+  if (!n || typeof n !== "object" || n.sessionId !== live.sessionId || !str(n.sessionFile) || !path.isAbsolute(n.sessionFile)) return null;
+  return fs.existsSync(n.sessionFile);
+}
+
 export function collectFacts(i: FactsInput): MachineFacts {
   const home = i.home ?? os.homedir();
   const alive = i.pidAlive ?? osPidAlive;
@@ -213,7 +224,8 @@ export function collectFacts(i: FactsInput): MachineFacts {
     const beat = typeof live.heartbeatAt === "string" ? Date.parse(live.heartbeatAt) : NaN;
     if (!Number.isFinite(beat) || i.now - beat > LIVE_KEEP_MS) continue;
     const files = typeof live.handoff === "string" && live.handoff ? handoffFiles(i.agentDir, live.handoff, i.now) : null;
-    sessions.push({ live, running: isRunning(live, i.now, aliveOf), files });
+    const hasHistory = historyOf(i.agentDir, live);
+    sessions.push({ live, running: isRunning(live, i.now, aliveOf), files, ...(hasHistory === null ? {} : { hasHistory }) });
   }
   const testRuns = readTestRuns(i.env, home, aliveOf);
   return {
