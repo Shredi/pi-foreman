@@ -1,4 +1,4 @@
-# pi-foreman: `foreman setup|update-check|retro|sync|session|radar|config|bench|findings|close|worktree|machine|dialogs|prs|parity|watch|pages|share|rounds|doctor|reports|pane-resume|features|knowledge|test-run [args]` for PowerShell. reports takes list|show|set|expire|import|migrate (import: a session reports.jsonl; migrate: old backlog import).
+# pi-foreman: `foreman setup|update-check|retro|sync|session|radar|config|bench|findings|close|worktree|machine|dialogs|prs|parity|watch|pages|share|rounds|doctor|reports|pane-resume|session-ops|features|knowledge|test-run [args]` for PowerShell. reports takes list|show|set|expire|import|migrate (import: a session reports.jsonl; migrate: old backlog import).
 $sub = if ($args.Count -gt 0) { [string]$args[0] } else { '' }
 $rest = @(if ($args.Count -gt 1) { $args[1..($args.Count - 1)] })
 if (-not (Get-Command node -CommandType Application -ErrorAction SilentlyContinue)) {
@@ -28,6 +28,12 @@ if ($sub -eq 'pane-resume') {
     & node -e "const [a,b]=process.versions.node.split('.').map(Number);process.exit(a>22||(a===22&&b>=6)?0:1)" 2>$null
     if ($LASTEXITCODE -ne 0) { exit 0 }
     & node --no-warnings --experimental-strip-types (Join-Path $PSScriptRoot '..\extensions\core-adapter\paneresume-cli.ts') @rest
+    exit $LASTEXITCODE
+}
+if ($sub -eq 'session-ops') {
+    & node -e "const [a,b]=process.versions.node.split('.').map(Number);process.exit(a>22||(a===22&&b>=6)?0:1)" 2>$null
+    if ($LASTEXITCODE -ne 0) { [Console]::Error.WriteLine('foreman session-ops needs Node >= 22.6 (--experimental-strip-types)'); exit 1 }
+    & node --no-warnings --experimental-strip-types (Join-Path $PSScriptRoot '..\extensions\core-adapter\sessionops-cli.ts') @rest
     exit $LASTEXITCODE
 }
 if ($sub -eq 'features') {
@@ -108,7 +114,7 @@ switch ($sub) {
     'close' { $name = 'foreman_close.py' }
     'worktree' { $name = 'foreman_worktree.py' }
     'machine' { $name = 'foreman_session.py'; $rest = @('machine') + @($rest) }
-    default { if ("$sub" -eq 'backlog') { [Console]::Error.WriteLine('foreman backlog is retired: use foreman reports (list|show|set|expire|migrate)'); exit 2 }; [Console]::Error.WriteLine('usage: foreman setup|update-check|retro|sync|session|radar|config|bench|findings|close|worktree|machine|dialogs|prs|parity|watch|pages|share|rounds|doctor|reports|pane-resume|features|knowledge|test-run [args]'); exit 2 }
+    default { if ("$sub" -eq 'backlog') { [Console]::Error.WriteLine('foreman backlog is retired: use foreman reports (list|show|set|expire|migrate)'); exit 2 }; [Console]::Error.WriteLine('usage: foreman setup|update-check|retro|sync|session|radar|config|bench|findings|close|worktree|machine|dialogs|prs|parity|watch|pages|share|rounds|doctor|reports|pane-resume|session-ops|features|knowledge|test-run [args]'); exit 2 }
 }
 $script = Join-Path $PSScriptRoot "..\scripts\$name"
 # switch board (extensions/core-adapter/board.ts; temporary, ts move): only a key listed in board-keys.txt (empty now) starts Node; exit 97 (no entry, PI_FOREMAN_LEGACY_PYTHON, or "not ported") continues with the unchanged Python route

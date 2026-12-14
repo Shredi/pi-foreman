@@ -47,12 +47,12 @@
   },
   "type": "module",
   "dependencies": {
-    "@inquirer/prompts": "8.8.1",
+    "@inquirer/prompts": "8.8.2",
     "@juicesharp/rpiv-ask-user-question": "2.16.0",
     "pi-background-tasks": "2.6.10",
     "pi-intercom": "git+https://github.com/Shredi/pi-intercom.git#de08aaab251fa1416ffabdf194ad4ec7cc047676",
     "pi-subagents": "0.90.0",
-    "unbash": "6.0.5"
+    "unbash": "6.0.6"
   },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": "*",
@@ -70,7 +70,7 @@
     "beautiful-mermaid": "1.1.3"
   },
   "overrides": {
-    "cross-spawn": "^7.1.2",
-    "minimatch": "^11.0.10"
+    "cross-spawn": "7.1.2",
+    "minimatch": "11.0.10"
   }
 }

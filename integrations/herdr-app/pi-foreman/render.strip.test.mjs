@@ -62,19 +62,44 @@ test("strip: stale draws the one line, a missing strip draws nothing", () => {
   assert.equal(walk(view(undefined).render({})).some((e) => idOf(e) === "strip"), false);
 });
 
-test("strip: grid columns have fixed widths, names truncate, bars and the sparkline are boxes", () => {
+// The status strip's rows are two stacks of the same rows in the same order. The names (stack strip-names, each name in strip-name-<id>) take the
+// widest name's width, at least 64 px, and each name ends in an ellipsis. The cells (stack strip-cells, row strip-<id>: bar, value, extra) take the rest.
+// Both stacks hold 16 px rows with equal gaps, so a row's name and its cells line up. A row's words are its name, then its value and extra.
+const rowWords = (all, id) => [
+  ...texts(all.find((e) => idOf(e) === `strip-name-${id}`)),
+  ...texts(all.find((e) => idOf(e) === `strip-${id}`)),
+];
+
+test("strip: names and cells are two stacks of the same rows, in order, 16 px high with equal gaps", () => {
   const doc = { ...strip, quotas: [{ key: "q", label: "Week", used: 1.6, pace: 0.5, resetsAt: "2026-11-26T20:00:00Z", tone: "red" }] };
   const root = view(doc).render({});
   const all = walk(root);
   const byId = (id) => all.find((e) => idOf(e) === id);
-  for (const id of ["strip-cpu", "strip-mem", "strip-disk:0", "strip-quota:0"]) {
-    const row = byId(id);
+  const ids = ["cpu", "mem", "disk:0", "quota:0"];
+  const names = byId("strip-names");
+  const cells = byId("strip-cells");
+  assert.ok(names && cells, "both stacks are drawn");
+  assert.equal(names.props.min_w, 64, "the name stack keeps 64 px");
+  assert.equal(names.props.flex_none, undefined, "the name stack takes the widest name's width, it does not fix one");
+  assert.equal(cells.props.min_w, 122, "the cells keep 24 px bar, 32 value, 58 extra and two 4 px gaps");
+  assert.equal(names.props.gap, 3, "the name rows are 3 px apart");
+  assert.equal(cells.props.gap, 3, "the cell rows are 3 px apart, as the names");
+  assert.deepEqual(names.kids.map((row) => idOf(row.kids[0])), ids.map((id) => `strip-name-${id}`), "the names are in row order");
+  assert.deepEqual(cells.kids.map(idOf), ids.map((id) => `strip-${id}`), "the cells are in the same row order");
+  for (const row of [...names.kids, ...cells.kids]) assert.equal(row.props.h, 16, "every row is 16 px high");
+  for (const id of ids) {
+    const name = byId(`strip-name-${id}`);
+    assert.ok(name.props.truncate, `${id}: the name ends in an ellipsis`);
+    assert.ok(name.props.whitespace_nowrap, `${id}: the name does not wrap`);
+    assert.equal(name.props.min_w, 0, `${id}: the name can shrink into the stack`);
+    assert.ok(name.props.flex_1, `${id}: the name fills its row`);
+  }
+  for (const id of ids) {
+    const row = byId(`strip-${id}`);
     assert.equal(row.props.min_w, 0, `${id}: the row can shrink`);
     assert.ok(row.props.overflow_hidden, `${id}: the row clips`);
-    assert.equal(row.kids.length, 4, `${id}: name, bar, value, extra`);
-    const [name, bar, value, extra] = row.kids;
-    assert.equal(name.props.w, 64);
-    assert.ok(name.props.truncate, `${id}: the name truncates`);
+    assert.equal(row.kids.length, 3, `${id}: bar, value, extra`);
+    const [bar, value, extra] = row.kids;
     assert.equal(value.props.w, 32);
     assert.ok(value.props.justify_end, `${id}: the value is right-aligned`);
     assert.equal(extra.props.w, 58);
@@ -82,21 +107,55 @@ test("strip: grid columns have fixed widths, names truncate, bars and the sparkl
     assert.equal(row.props.gap, 4, `${id}: the cells are 4 px apart`);
     assert.ok(bar.props.flex_1 && bar.props.min_w === 24, `${id}: the bar cell takes the rest`);
   }
-  const memTrack = byId("strip-mem").kids[1];
+  const memTrack = byId("strip-mem").kids[0];
   assert.ok(memTrack.props.bg && memTrack.props.h === 6, "the track is a box");
   assert.equal(memTrack.kids[0].props.w, "71%", "the fill is a box of the used share");
-  assert.equal(texts(byId("strip-mem")).join("|"), "Memory|71%|26 / 32 GB");
-  const spark = byId("strip-cpu").kids[1];
+  assert.equal(rowWords(all, "mem").join("|"), "Memory|71%|26 / 32 GB", "the memory row reads name, percent, used and total");
+  const spark = byId("strip-cpu").kids[0];
   assert.deepEqual(spark.kids.map((k) => k.props.h), [1, 11]);
   assert.ok(spark.kids.every((k) => k.props.flex_1 && k.props.min_w === 1 && k.props.w === undefined), "the spark bars stretch across the bar column");
   assert.equal(walk(root).some((e) => texts(e).some((s) => /[█░▁▂▃▄▅▆▇]/.test(s))), false, "no block glyphs");
-  const q = byId("strip-quota:0");
-  const qt = q.kids[1];
+  const qt = byId("strip-quota:0").kids[0];
   assert.equal(qt.kids[0].props.w, "100%", "an overrun fills the track");
   assert.equal(qt.kids[1].props.w, 2, "the pace marker is 2 px wide");
   assert.equal(qt.kids[1].props.left, "50%");
-  assert.match(texts(q).join("|"), /160%/);
-  assert.equal(texts(q).join("|").includes("resets"), false, "the reset column has no label word");
+  assert.match(rowWords(all, "quota:0").join("|"), /160%/);
+  assert.equal(rowWords(all, "quota:0").join("|").includes("resets"), false, "the reset column has no label word");
+});
+
+// The row's width: the strip's 6 px padding each side and the content's 16 px left and 8 px right. A 480 px and a 280 px sidebar leave 444 and 244 px.
+test("strip: the minimum widths fit the 280 px sidebar's row, and the 480 px one leaves the bar its floor", () => {
+  const doc = { ...strip, quotas: [{ key: "q", label: "Week", used: 1.6, pace: 0.5, resetsAt: "2026-11-26T20:00:00Z", tone: "red" }] };
+  const all = walk(view(doc).render({}));
+  const byId = (id) => all.find((e) => idOf(e) === id);
+  const stripEl = byId("strip");
+  const content = byId("strip-grid");
+  const inner = (w) => w - 2 * stripEl.props.px - content.props.pl - content.props.pr;
+  assert.equal(inner(480), 444, "the wide budget");
+  assert.equal(inner(280), 244, "the narrow budget");
+  const minSum = byId("strip-names").props.min_w + content.props.gap + byId("strip-cells").props.min_w;
+  assert.equal(content.props.gap, 4, "one 4 px gap between the stacks");
+  assert.ok(minSum <= inner(280), `the minimums (64 names, one gap, 122 cells) fit 244 px (${minSum})`);
+  assert.equal(byId("strip-cells").props.min_w - 32 - 58 - 2 * 4, 24, "the cells keep the bar's 24 px floor after the value, extra and two gaps");
+});
+
+test("strip: 20 to 24 character labels with wide or narrow glyphs keep their whole text in the name cell; the bar, pace mark and reset stay", () => {
+  const labels = ["Team Alpha weekly (test)", "MMMMMMMMMMMMMMMMMMMMMMMM", "iiiiiiiiiiiiiiiiiiiii", "Opus weekly · 2 of 5"];
+  for (const label of labels) {
+    assert.ok(label.length >= 20 && label.length <= 24, `"${label}" is 20 to 24 characters`);
+    const doc = { ...strip, quotas: [{ key: "q", label, used: 0.4, pace: 0.5, resetsAt: "2026-11-26T20:00:00Z", tone: "green" }] };
+    const all = walk(view(doc).render({}));
+    const name = all.find((e) => idOf(e) === "strip-name-quota:0");
+    assert.equal(texts(name).join(""), label, `${label}: the whole label is in the name cell`);
+    assert.ok(name.props.truncate, `${label}: a longer label would end in an ellipsis`);
+    const [bar, , extra] = all.find((e) => idOf(e) === "strip-quota:0").kids;
+    assert.equal(rowWords(all, "quota:0")[1], "40%", `${label}: the value follows the name`);
+    const marker = bar.kids[1];
+    assert.equal(marker.props.left, "50%", `${label}: the marker stays at the pace fraction`);
+    assert.equal(marker.props.w, 2);
+    assert.ok(extra.props.truncate, `${label}: the reset cell still truncates`);
+    assert.notEqual(texts(extra).join(""), "", `${label}: the reset text is drawn`);
+  }
 });
 
 test("strip: the head is found by field, so a strip of only disks or only quotas still draws its rows under a Status head", () => {

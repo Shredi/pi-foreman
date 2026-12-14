@@ -20,11 +20,12 @@ import { parsePages, pagePath, pageStamp, pageUnseen, chipText, PAGE_FILE, MAX_P
 import { unreadPages, pageInfo, line2Kind, groupOf, seenOfDir, markSeen, pruneSeen, pruneRoots, chooseOwner, placedLocal, raiseCalls, tabIsRemote, windowPages, servedRoot, withRoot, rootKey, dropRawRoots } from "./logic.js";
 import { createOpener, dirFileUrl, rewriteRelative, PLUGIN } from "./opener.js";
 
-const STRIP_NAME_W = 64; // status strip grid columns (px): name, percent, extra text; the bar takes the rest (at least STRIP_BAR_MIN)
-const STRIP_VALUE_W = 32;
+const STRIP_NAME_MIN_W = 64; // the status strip's name stack (px): it takes the widest name's width and shrinks to this; each name ends in an ellipsis
+const STRIP_VALUE_W = 32; // the status strip's value and extra cells (px); the bar takes the rest of the cells (at least STRIP_BAR_MIN)
 const STRIP_EXTRA_W = 58;
-const STRIP_GAP = 4; // the gap between the grid row's cells (px)
+const STRIP_GAP = 4; // the gap between a row's cells, and between the name stack and the cell stack (px)
 const STRIP_BAR_MIN = 24;
+const STRIP_CELLS_MIN_W = STRIP_BAR_MIN + STRIP_VALUE_W + STRIP_EXTRA_W + 2 * STRIP_GAP; // the cell stack's floor (px)
 const LOCAL_MS = 3000;
 const REMOTE_MS = 15000;
 const RETRY_MS = 30000;
@@ -1511,7 +1512,7 @@ export default class ForemanAgents extends View {
   }
 
   // The status strip above the list (local radar's `strip`): one header row (chevron; the load dot, level and reasons, folded the summary) and, unfolded,
-  // one grid row per CPU, memory, disk and usage row in a Collapsible: name, bar (or sparkline), percent, one extra text, in fixed columns so every row lines up.
+  // one grid row per CPU, memory, disk and usage row in a Collapsible: name, bar (or sparkline), percent, one extra text. The names and the cells are two stacks of the same rows, so every row lines up.
   // Tones: a neutral measured value is the PR green, other neutral text is muted, the rest from the PR palette. No strip, no element.
   statusStrip(t, now) {
     const strip = this.radar.get("local")?.ok ? this.radar.get("local").strip : null;
@@ -1534,14 +1535,20 @@ export default class ForemanAgents extends View {
     };
     const spark = (heights, ink) => h_flex().flex_1().min_w(STRIP_BAR_MIN).h(12).gap(1).items_end().children(heights.map((px) => div().flex_1().min_w(1).h(px).bg(ink)));
     const cell = (text, ink) => div().flex_none().whitespace_nowrap().text_color(ink).child(text);
-    const gridRow = (r) => {
+    // The names: a stack whose width is the widest name's (no fixed width), at least STRIP_NAME_MIN_W. Each name fills its 16 px row and ends in an ellipsis.
+    const nameRow = (r) => h_flex().h(16).min_w(0).items_center()
+      .child(div().id(`strip-name-${r.id}`).flex_1().min_w(0).truncate().whitespace_nowrap().child(r.name));
+    // The cells: the bar (or sparkline, or an empty bar cell), the value and the extra text, in a 16 px row with the row's id.
+    const cellRow = (r) => {
       const ink = inkOf(r.value.tone, r.value.measured);
-      return h_flex().id(`strip-${r.id}`).flex_none().min_w(0).overflow_hidden().min_h(16).gap(STRIP_GAP).items_center().text_size(10.5).text_color(t.muted)
-        .child(div().flex_none().w(STRIP_NAME_W).truncate().whitespace_nowrap().child(r.name))
+      return h_flex().id(`strip-${r.id}`).flex_none().min_w(0).overflow_hidden().h(16).gap(STRIP_GAP).items_center().text_size(10.5).text_color(t.muted)
         .child(r.bar ? bar(r.bar, ink) : r.spark ? spark(r.spark, ink) : div().flex_1().min_w(STRIP_BAR_MIN))
         .child(div().flex_none().w(STRIP_VALUE_W).flex().justify_end().whitespace_nowrap().text_color(ink).child(r.value.text))
         .child(div().flex_none().w(STRIP_EXTRA_W).truncate().whitespace_nowrap().child(r.extra));
     };
+    // The two stacks side by side, one STRIP_GAP apart: the names take the widest name and shrink to their floor, the cells take the rest.
+    const names = () => v_flex().id("strip-names").min_w(STRIP_NAME_MIN_W).gap(3).text_size(10.5).text_color(t.muted).children(rows.map(nameRow));
+    const cellStack = () => v_flex().id("strip-cells").flex_1().min_w(STRIP_CELLS_MIN_W).gap(3).children(rows.map(cellRow));
     const summary = () => h_flex().id("strip-line").flex_1().min_w(0).items_center().overflow_hidden().text_size(10.5).text_color(t.muted)
       .children(staleText ? [cell(`● ${staleText}`, t.muted)] : stripSummary(strip).map((g) => cell(g.text, inkOf(g.tone, g.value === true))));
     const label = () => {
@@ -1559,7 +1566,7 @@ export default class ForemanAgents extends View {
       .child(folded ? summary() : label());
     const open = !folded && rows.length > 0;
     return Collapsible.new().id("strip").flex().flex_col().flex_none().px(6).pb(4).open(open).child(head)
-      .when(open, (el) => el.content(v_flex().flex_none().pl(16).pr(8).gap(3).min_w(0).overflow_hidden().children(rows.map(gridRow))));
+      .when(open, (el) => el.content(h_flex().id("strip-grid").flex_none().pl(16).pr(8).gap(STRIP_GAP).min_w(0).overflow_hidden().child(names()).child(cellStack())));
   }
 
   // The plain row of a repository whose row failed to build: its name and how many PRs it has.
