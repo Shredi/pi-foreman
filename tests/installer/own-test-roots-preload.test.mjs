@@ -5,9 +5,8 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { spawnSync } from "node:child_process";
-import { fileURLToPath } from "node:url";
 
-const preload = fileURLToPath(new URL("./_hermetic-env.mjs", import.meta.url));
+const preload = new URL("./_hermetic-env.mjs", import.meta.url).href;
 test("preload leaves an inherited root and its contents alive on exit", () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "preload-inherited-"));
   try {
