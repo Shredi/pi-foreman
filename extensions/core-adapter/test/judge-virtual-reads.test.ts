@@ -50,6 +50,16 @@ test("a virtual name serves the whole text, masked, capped and windowed; absent 
   assert.ok(b.left < MAX_READ_BUDGET, "counts in the budget");
 });
 
+test("virtual windows retain 400 lines and 16384 UTF-16 units", () => {
+  const lines = Array.from({ length: 401 }, (_, i) => `line ${i + 1}`).join("\n");
+  const short = read("pi-foreman:task", withTexts({ task: lines })).block.body;
+  assert.match(short, /^lines 1-400\n/);
+  assert.match(short, /#L401-800\]/);
+  assert.doesNotMatch(short, /\nline 401(?:\n|$)/);
+  const wide = read("pi-foreman:task", withTexts({ task: "z".repeat(20000) })).block.body;
+  assert.match(wide, /\[cut at 16384 characters\]/);
+});
+
 test("a withheld call has no read scope at all; ./pi-foreman:task and pi-foreman:taskx go to the filesystem", () => {
   fs.writeFileSync(path.join(wt, "pi-foreman:taskx"), "file text\n");
   const s = withTexts({ task: "virtual text" });

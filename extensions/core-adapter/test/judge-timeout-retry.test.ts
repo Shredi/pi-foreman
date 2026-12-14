@@ -90,5 +90,5 @@ test("NO_READS is the withheld labels only; a danger-remote call gets a read sco
 test("judge prompt: the local-copy sentence for remote and container calls, and reads allowed but never required", () => {
   for (const reads of [false, true]) assert.match(judgeSystemPrompt(reads), /a read shows the local copy, and the file there can differ unless the command mounts that local path/);
   assert.doesNotMatch(judgeSystemPrompt(true), /Do not ask to read local files/);
-  assert.match(judgeSystemPrompt(true), /Reads are allowed, never required: when the command is clear, decide without them/);
+  assert.match(judgeSystemPrompt(true), /Reads are allowed, never required: decide as soon as the evidence suffices/);
 });
