@@ -13,6 +13,7 @@ import { secretPath } from "./floors.ts";
 import { workspaceTop } from "./gitdrift.ts";
 import type { FloorEnv } from "./floors.ts";
 import { SECRET_NAME_WORDS, redactCommand, redactFileTextLine } from "./trace.ts";
+import { judgeContinuations } from "./judgecontinuations.ts";
 
 /** Entries directly under the Pi agent dir that may be read (everything else there stays closed). */
 export const AGENT_ALLOW: readonly string[] = ["sessions", "agents", "skills", "prompts", "pi-foreman", "pi-subagents", "missions", "AGENTS.md", "foreman.json", "settings.json"];
@@ -108,8 +109,6 @@ export interface ReadBlock {
   /** The path asked, the real path and the outcome. */
   header: string;
   body: string;
-  /** Generated continuation suffix, separate from untrusted file text. */
-  continuation?: string;
 }
 
 /** Test hook: runs between the check's stat and the open of a file or folder. */
@@ -750,6 +749,10 @@ function writtenBlock(content: string, res: Resolution & { real: string }, asked
 export function readPaths(asked: string[], scope: JudgeReadScope, budget: { left: number }): { blocks: ReadBlock[]; records: ReadRecord[] } {
   const blocks: ReadBlock[] = [];
   const records: ReadRecord[] = [];
+  const addBlock = (block: ReadBlock, continuation?: string): void => {
+    if (continuation) judgeContinuations.set(block, continuation);
+    blocks.push(block);
+  };
   const header = (a: string, rec: ReadRecord, res: Resolution, note: string): string => `${redactCommand(escapeControl(a))} -> ${rec.real ? redactCommand(escapeControl(askable(rec.real, scope))) : "-"} (${note}${res.literal ? "; read by its literal name, no line window" : ""})`;
   for (const a of asked) {
     // a virtual name is answered from the harness's own texts, before any filesystem resolution: masked, windowed and capped like a file, and counted in the shared budget
@@ -771,7 +774,7 @@ export function readPaths(asked: string[], scope: JudgeReadScope, budget: { left
         }
       }
       records.push(rec);
-      blocks.push({ header: `${virt.name}${virt.window ? ` (lines ${virt.window.from}-${virt.window.to})` : ""} -> ${virt.field === "owner" ? "the owner's message, as the harness holds it" : "agent text the harness holds (not the owner's words)"} (${rec.outcome === "ok" ? "text" : HEADER_NOTE[rec.outcome]})`, body, ...(continuation ? { continuation } : {}) });
+      addBlock({ header: `${virt.name}${virt.window ? ` (lines ${virt.window.from}-${virt.window.to})` : ""} -> ${virt.field === "owner" ? "the owner's message, as the harness holds it" : "agent text the harness holds (not the owner's words)"} (${rec.outcome === "ok" ? "text" : HEADER_NOTE[rec.outcome]})`, body }, continuation);
       continue;
     }
     let res: Resolution;
@@ -842,12 +845,13 @@ export function readPaths(asked: string[], scope: JudgeReadScope, budget: { left
           rec.sibling = "shown";
           note = `file; ${SIBLING_OLD}`;
           const w = writtenBlock(sib.write, res as Resolution & { real: string }, a, budget);
-          extra = { header: header(a, rec, res, `file; ${SIBLING_TEXT}`), body: w.body, ...(w.continuation ? { continuation: w.continuation } : {}) };
+          extra = { header: header(a, rec, res, `file; ${SIBLING_TEXT}`), body: w.body };
+          if (w.continuation) judgeContinuations.set(extra, w.continuation);
         }
       }
     }
     records.push(rec);
-    blocks.push({ header: header(a, rec, res, note ?? HEADER_NOTE[rec.outcome]), body: fileText ? body : body.split("\n").map((l) => redactCommand(l)).join("\n"), ...(continuation ? { continuation } : {}) });
+    addBlock({ header: header(a, rec, res, note ?? HEADER_NOTE[rec.outcome]), body: fileText ? body : body.split("\n").map((l) => redactCommand(l)).join("\n") }, continuation);
     if (extra) blocks.push(extra);
   }
   return { blocks, records };

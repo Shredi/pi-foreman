@@ -28,6 +28,27 @@ test("complete nonterminal length read retries instead of reading", async (t) =>
   assert.doesNotMatch(requests[1], /BEGIN DATA FILE/);
 });
 
+test("decoded terminal reads stop without retry, even when malformed, ambiguous or cut off", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "judge-terminal-decoded-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const scope = judgeReadScope({ cwd: root, worktree: root, agentDir: path.join(root, "agent"), config: {} })!;
+  const call: JudgeCall = { tool: "bash", payload: "script", reason: "unknown", kind: "owner", role: "foreman", cwd: root, worktree: root, defaultBranch: "main", readScope: scope };
+  const malformed = '{"verdict":"read","paths":[],"extra":1}';
+  for (const [reply, stopReason] of [[malformed, "stop"], [`${malformed}\n${clear}`, "stop"], [`${clear}\n${malformed}\n${clear}`, "stop"], [`${clear}\n${malformed}`, "stop"], [malformed, "length"]]) {
+    let calls = 0;
+    const registry = { find: () => ({ id: "m" }), complete: async () => {
+      calls++;
+      return { content: [{ type: "text", text: calls <= 20 ? read(`missing${calls}`) : reply }], stopReason: calls <= 20 ? "stop" : stopReason };
+    } };
+    const result = await new Classifier().judge(call, { registry: registry as never, config, provider: "fake", timeoutMs: 200 });
+    assert.equal(result.clear, false, reply);
+    assert.equal(!result.clear && result.cause, "model", reply);
+    assert.equal(!result.clear && result.ask, undefined, reply);
+    assert.match(result.reason, /read limit/);
+    assert.equal(calls, 21, reply);
+  }
+});
+
 test("complete terminal length non-read is discarded and retried", async (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "judge-length-final-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));

@@ -69,17 +69,15 @@ test("parse: the read round format with paths; a malformed read reply is invalid
   assert.equal("error" in parseJudgeVerdict('{"verdict":"read","paths":["a"]}', "last"), true, "after the last round");
 });
 
-test("terminal decoded reads are recorded even in ambiguous or malformed replies", () => {
+test("terminal parse errors expose only public error fields", () => {
   const read = '{"verdict":"read","paths":[],"extra":1}';
   const clear = '{"verdict":"clear"}';
-  for (const text of [read, `${read}\n${clear}`, `${clear}\n${read}\n${clear}`, `${clear}\n${read}`]) {
+  for (const text of [read, `${clear}\n${read}\n${clear}`, `${clear}\n${read}`, `${clear}\n${clear}`, '{"verdict":"read"']) {
     const parsed = parseJudgeVerdict(text, "last");
-    assert.ok("error" in parsed && parsed.terminalRead, text);
+    assert.ok("error" in parsed, text);
+    assert.deepEqual(Object.keys(parsed).sort(), ["detail", "error"], text);
   }
-  const ambiguous = parseJudgeVerdict(`${clear}\n${clear}`, "last");
-  assert.ok("error" in ambiguous && !ambiguous.terminalRead);
-  const truncated = parseJudgeVerdict('{"verdict":"read"', "last");
-  assert.ok("error" in truncated && !truncated.terminalRead);
+  assert.deepEqual(parseJudgeVerdict(`${read}\n${clear}`, "last"), { verdict: "clear", reason: "" });
 });
 
 test("the prompts name the new set; the read-round prompt names read too; the old ledger and owner-asked text are gone", () => {

@@ -94,6 +94,7 @@ test("budget cut charges its share separately from displayed text and headers", 
   const scope = judgeReadScope({ cwd: root, worktree: root, agentDir: path.join(root, "agent"), config: {} })!;
   const budget = { left: 1000 };
   const got = readPaths(["large"], scope, budget);
+  assert.deepEqual(Object.keys(got.blocks[0]).sort(), ["body", "header"]);
   const charged = 1000 - budget.left;
   const displayedBody = got.blocks[0].body.length;
   const displayedWithHeader = displayedBody + got.blocks[0].header.length;
@@ -182,6 +183,26 @@ test("text budget depletion switches to final mode before twenty rounds", async 
   assert.equal(!result.clear && result.cause, "model");
   assert.match(result.reason, /text budget/);
   }
+});
+
+test("text budget refusal takes precedence when the twentieth read exhausts both limits", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "judge-both-limits-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  for (let i = 0; i < 8; i++) fs.writeFileSync(path.join(root, `large${i}`), "x".repeat(65536));
+  const scope = judgeReadScope({ cwd: root, worktree: root, agentDir: path.join(root, "agent"), config: {} })!;
+  const call: JudgeCall = { tool: "bash", payload: "script", reason: "danger-inline-code: unknown", kind: "owner", role: "foreman", cwd: root, worktree: root, defaultBranch: "main", readScope: scope };
+  const replies = [...Array.from({ length: 19 }, (_, i) => read(`missing${i}`)), read(...Array.from({ length: 8 }, (_, i) => `large${i}`)), read("private")];
+  const rows: Record<string, unknown>[] = [];
+  let calls = 0;
+  const registry = { find: () => ({ id: "m" }), complete: async () => ({ content: [{ type: "text", text: replies[calls++] }], stopReason: "stop" }) };
+  const result = await new Classifier().judge(call, { registry: registry as never, config, provider: "fake", timeoutMs: 200, log: { file: "", record: (row) => (rows.push(row as never), "id") } });
+  assert.equal(calls, 21);
+  assert.equal(rows.at(-1)?.rounds, 20);
+  assert.equal(rows.at(-1)?.readBytes, 524288);
+  assert.equal(!result.clear && result.cause, "model");
+  assert.equal(!result.clear && result.ask, undefined);
+  assert.match(result.reason, /text budget/);
+  assert.doesNotMatch(result.reason, /read limit|private/);
 });
 
 test("final prompts suppress generated read invitations but preserve identical source data", async (t) => {
