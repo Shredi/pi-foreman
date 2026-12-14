@@ -9,7 +9,7 @@ import { foremanTriage, type TriageFacts } from "../triage.ts";
 import { floorOf, riskSet } from "../tierfloor.ts";
 import { withTier } from "../ledgercall.ts";
 import { world } from "./_r46world.ts";
-import { loopRefused, stopLoop } from "./_loopstop.ts";
+import { FAIL_REPORT, codeReview } from "./_loopstop.ts";
 
 const OK: TriageFacts = { risk: [], reviewFailed: false, checkpoint: "ok" };
 const heavy = () => foremanTriage(initialCeremony("standard"), "heavy", "big", OK) as { state: ReturnType<typeof initialCeremony>; lowered: boolean };
@@ -134,13 +134,13 @@ test("adapter: a builder risk tag raises the tier to its floor and records the k
   assert.deepEqual(ev.map((e) => [e.from, e.to, e.tags]), [["trivial", "heavy", "migration"]]);
 });
 
-test("adapter: review_failed under a [review_loop] stop,", async (t) => {
+test("adapter: a code FAIL still refuses a lowering", async (t) => {
   const w = world(t, { ceremony: { default: "standard" } });
   const a = await w.adapter("startup");
   await call(a, { tier: "standard" });
   await a.writeLedger("# x\n\nTier: standard\n\n- [ ] 1. work\n");
-  await stopLoop(a);
-  assert.ok(loopRefused(await a.launch("builder")), "the stop stands");
+  assert.equal(await codeReview(a, FAIL_REPORT), null);
+  assert.equal(await a.launch("builder"), undefined, "the failure does not refuse revisions");
   const r = await call(a, { tier: "trivial", risk: [] });
   assert.equal(r.isError, true);
   assert.match(r.content[0].text, /\[review_failed\]/);

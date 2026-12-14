@@ -1,5 +1,4 @@
-// Review rounds (H2, plan D3/D4): when a builder launch is a revision of reviewed work. No count stops it; the loop guard
-// (reviewloop.ts) does.
+// Review rounds (H2, plan D3/D4): when a builder launch is a revision of reviewed work. No count caps revisions.
 //
 // What the adapter sees of a finished child: pi-subagents 0.75.0 delivers every detached
 // completion to the foreman as a custom message `subagent-notify` (runs/background/notify.js

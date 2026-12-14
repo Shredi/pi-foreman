@@ -119,7 +119,7 @@ test("D203 end to end: a FAIL in B after a PASS in A: a reviewer launch in A is 
   assert.equal(again.blocked, null, String(again.blocked));
 });
 
-test("D185 end to end: a plan-review run end with no valid verdict counts no round and sets no [review_loop]; the next two equal FAILs are rounds 1 and 2", async (t) => {
+test("D185 end to end: a plan-review run end with no valid verdict counts no round; the next two equal FAILs are rounds 1 and 2", async (t) => {
   const w = rworld(t);
   const a = await w.adapter("startup");
   const events = async (name: string) => (await w.traceEvents()).filter((e) => e.event === name).length;
@@ -138,17 +138,14 @@ test("D185 end to end: a plan-review run end with no valid verdict counts no rou
   assert.equal(await run("garbage, no verdict at all"), null);
   await tick(500);
   assert.equal(await events("plan_review"), 0, "the invalid verdict is dropped");
-  assert.equal(await events("review_loop"), 0);
   assert.equal(await run(FAIL), null);
   await waitFor("plan_review", 1);
   assert.equal(await run("still garbage"), null);
   await tick(500);
   assert.equal(await events("plan_review"), 1, "no second round from the invalid verdict");
-  assert.equal(await events("review_loop"), 0, "one FAIL round: no loop stop");
   assert.equal(await run(FAIL), null);
   await waitFor("plan_review", 2);
-  await waitFor("review_loop", 1);
-  assert.match((await a.reviewLaunch()).blocked ?? "", /\[review_loop\]/, "the second equal FAIL round stops the loop, as if the invalid run had not happened");
+  assert.equal((await a.reviewLaunch()).blocked, null, "a repeated failure does not preclude another review");
 });
 
 test("D189a: an owner edit under .workflow/ after a PASS keeps the standing PASS", async (t) => {

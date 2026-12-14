@@ -3,7 +3,7 @@
 Same config as test_replay_ladder_fail_climb.py. Each case is one fixture:
 - ladder_builder_after_pass: a fresh builder after a reviewer PASS: no `revision` event, no climb.
 - ladder_two_builders_phase: after a FAIL, the second builder in the prompt names another phase (P2). The
-  phase round chains are gone (review-loop), so it is a revision like any further builder after the FAIL:
+  phase round chains are gone, so it is a revision like any further builder after the FAIL:
   traced `unchanged`, `rung_top`, and run on the live strong rung.
 - ladder_builder_keyword: after a FAIL, a builder with an explicit model keyword: `revision` decision
   `keyword`, no climb.

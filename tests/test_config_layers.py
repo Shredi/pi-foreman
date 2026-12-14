@@ -186,7 +186,7 @@ class LayerRulesTest(unittest.TestCase):
         self.assertIn("session ladder.strongOnRevision ignored", "\n".join(res["warnings"]))
 
     def test_removed_review_caps_in_a_layer_load_without_error(self):
-        # reviews run until clean (loop guard): the three old caps have no rule and no default; a layer that still sets them loads
+        # reviews run until clean: the three old caps have no rule and no default; a layer that still sets them loads
         old = {"revisionRounds": {"standard": 3}, "reviewRuns": 9, "planReviewMax": 7}
         res = self.load(l2={"ceremony": old}, proj={"ceremony": old}, session={"ceremony": old})
         self.assertEqual(res["errors"], [])

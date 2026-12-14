@@ -37,7 +37,7 @@ export type TriageRefusal = "risk_required" | "user_tier" | "below_floor" | "rev
 export interface TriageFacts {
   /** The `risk` field of the call: undefined = absent, an empty list = the explicit "none". Already checked against the closed list. */
   risk?: readonly string[];
-  /** A checkout's last review is FAIL, or a `[review_loop]` stop stands. */
+  /** A checkout's last review is FAIL. */
   reviewFailed: boolean;
   /** A reviewer run launched by this session has not ended (its verdict may still be FAIL). Unset = false. */
   reviewRunning?: boolean;
@@ -50,7 +50,7 @@ export interface TriageFacts {
  *   risk_required       a lowering (the tier's source is not the config default) without the `risk` field (an empty list is allowed)
  *   user_tier           the user set the tier with /ceremony: the foreman neither raises above it nor lowers it
  *   below_floor         the target is below the floor of a declared or earlier recorded risk tag (tierfloor.ts)
- *   review_failed       a lowering while the last review failed or a review-loop stop stands
+ *   review_failed       a lowering while the last review failed
  *   review_running      a lowering while a reviewer run of this session is still active (its verdict is not in yet)
  *   checkpoint_pending  a lowering while the owner was asked to approve a plan and has not approved its current version
  * "Lowering" for the last three is a target below the current tier, the first triage from the default included: a lower tier is never a way around a check.
@@ -71,7 +71,7 @@ export function foremanTriage(c: CeremonyState, tier: Tier, reason: string, f: T
     return fail("below_floor", `foreman_triage refused [below_floor]: the risk kind \`${floor.tag}\` keeps the tier at ${floor.tier} or higher, so ${tier} is not possible. Triage at ${floor.tier}, or leave \`${floor.tag}\` out of \`risk\` if the task does not touch it (a kind recorded earlier stays).`);
   }
   if (lower && f.reviewFailed) {
-    return fail("review_failed", `foreman_triage refused [review_failed]: the last review failed or a review-loop stop stands, so the tier stays ${c.tier} (a lower tier is no way around a failed review). Fix the findings and get a PASS, or ask the user.`);
+    return fail("review_failed", `foreman_triage refused [review_failed]: the last review failed, so the tier stays ${c.tier} (a lower tier is no way around a failed review). Fix the findings and get a PASS, or ask the user.`);
   }
   if (lower && f.reviewRunning) {
     return fail("review_running", `foreman_triage refused [review_running]: a reviewer run of this session is still active, so the tier stays ${c.tier} (a lower tier is no way around a review that may still fail). Wait for the reviewer's verdict, then triage again.`);

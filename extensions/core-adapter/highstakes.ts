@@ -65,10 +65,6 @@ export interface HsRun {
   /** The review gate key of the checkout the FAIL set, null when it set every entry, and when it set it (ms): its clear passes that entry. */
   gateKey?: string | null;
   failAt?: number;
-  /** Chase keys of a FAIL (reviewloop.ts chaseKeysOf); absent: none. */
-  chase?: string[];
-  /** Record order in the session, shared with the review records (see ReviewRecord.seq); absent in a run from before it. */
-  seq?: number;
 }
 
 /** The last high-stakes run that ended without a verdict, with what it saw at its launch; cleared by any high-stakes verdict or a head or tree change seen at a resume check. */
@@ -164,7 +160,7 @@ function runsOf(list: unknown, cwdOf: (r: Json) => string | null): HsRun[] {
     if (!isObj(r) || (r.verdict !== "pass" && r.verdict !== "fail") || !(r.head === null || sha(r.head))) continue;
     const cwd = cwdOf(r);
     if (!cwd) continue;
-    runs.push({ verdict: r.verdict, head: r.head as string | null, cwd, revised: r.revised === true, handed: r.handed === true, cleared: r.cleared === true, ...(r.clearedAt === null || sha(r.clearedAt) ? { clearedAt: r.clearedAt as string | null } : {}), ...(r.repoKey === null || (typeof r.repoKey === "string" && r.repoKey) ? { repoKey: r.repoKey as string | null } : {}), ...(r.gateKey === null || typeof r.gateKey === "string" ? { gateKey: r.gateKey as string | null } : {}), ...(typeof r.failAt === "number" ? { failAt: r.failAt } : {}), ...(Array.isArray(r.chase) && r.chase.length > 0 && r.chase.every((x) => typeof x === "string") ? { chase: (r.chase as string[]).slice(0, 100) } : {}), ...(typeof r.seq === "number" && Number.isInteger(r.seq) && r.seq > 0 ? { seq: r.seq } : {}), ...(typeof r.findings === "string" && r.findings ? { findings: r.findings.slice(0, MAX_FINDINGS) } : {}) });
+    runs.push({ verdict: r.verdict, head: r.head as string | null, cwd, revised: r.revised === true, handed: r.handed === true, cleared: r.cleared === true, ...(r.clearedAt === null || sha(r.clearedAt) ? { clearedAt: r.clearedAt as string | null } : {}), ...(r.repoKey === null || (typeof r.repoKey === "string" && r.repoKey) ? { repoKey: r.repoKey as string | null } : {}), ...(r.gateKey === null || typeof r.gateKey === "string" ? { gateKey: r.gateKey as string | null } : {}), ...(typeof r.failAt === "number" ? { failAt: r.failAt } : {}), ...(typeof r.findings === "string" && r.findings ? { findings: r.findings.slice(0, MAX_FINDINGS) } : {}) });
   }
   return capRuns(runs, false);
 }
@@ -217,7 +213,7 @@ export class HighStakes {
   /** callId -> the review gate key of the checkout of an accepted launch (the toplevel, or "" when it did not resolve). */
   private readonly pendingKeys = new Map<string, string>();
   /** runId -> the same key, kept after the run ends so its FAIL finds its gate entry (memory only, at most MAX_RUN_IDS). */
-  private readonly gateKeys = new Map<string, string>();
+  private readonly gateKeys = new Map<string, { key: string; original: string | null }>();
   /** callId -> the incomplete run an accepted launch continues (a resume, or a fresh run that got its report), until its result. */
   private readonly pendingFrom = new Map<string, string>();
   /** callId of a launch that carried findings -> the FAIL runs whose findings it carried, until its result. */
@@ -314,11 +310,16 @@ export class HighStakes {
 
   /** The gate key of a high-stakes run launched in this process; null when unknown (evicted, or the run ended before a reload): then the FAIL is session-wide. */
   gateKeyOf(runId: string): string | null {
-    return this.gateKeys.get(runId) ?? null;
+    return this.gateKeys.get(runId)?.key ?? null;
+  }
+
+  /** Comparison evidence requires the original launch's key, not the key recalculated for a resume. */
+  originalGateKeyOf(runId: string): string | null {
+    return this.gateKeys.get(runId)?.original ?? null;
   }
 
   /** The launch's tool result: a failed launch drops the mark; a run id moves it onto the run and records the id. Returns the checkout, or null. */
-  settle(callId: string, runId: string | null, failed: boolean, start?: (cwd: string) => { head: string | null; tree: string | null }): string | null {
+  settle(callId: string, runId: string | null, failed: boolean, start?: (cwd: string) => { head: string | null; tree: string | null }, resumed = false): string | null {
     const cwd = this.pending.get(callId);
     if (cwd === undefined) return null;
     this.pending.delete(callId);
@@ -328,7 +329,8 @@ export class HighStakes {
     this.pendingFrom.delete(callId);
     if (failed || !runId) return cwd;
     if (key !== undefined) {
-      this.gateKeys.set(runId, key);
+      const original = resumed ? this.originalGateKeyOf(from ?? "") : key;
+      this.gateKeys.set(runId, { key, original });
       for (const k of [...this.gateKeys.keys()].slice(0, Math.max(0, this.gateKeys.size - MAX_RUN_IDS))) this.gateKeys.delete(k);
     }
     this.running.set(runId, cwd);
@@ -381,14 +383,6 @@ export class HighStakes {
       else this.handedRuns.set(id, left);
     }
     return n;
-  }
-
-  /** Sets the record order and the chase keys on the run just recorded in `cwd` (the last run of that checkout). */
-  tagRound(cwd: string, fields: { seq: number; chase?: string[] }): void {
-    const r = lastRun(this.st, cwd);
-    if (!r) return;
-    r.seq = fields.seq;
-    if (fields.chase && fields.chase.length > 0) r.chase = fields.chase.slice(0, 100);
   }
 
   private failIn(cwd: string): HsRun | undefined {

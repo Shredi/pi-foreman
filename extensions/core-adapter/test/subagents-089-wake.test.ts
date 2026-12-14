@@ -7,7 +7,6 @@ import { userPromptOf } from "../review.ts";
 import { DEFAULT_READ_LIMITS } from "../budget.ts";
 import { r11Rig } from "./_r11rig.ts";
 import { world } from "./_r46world.ts";
-import { loopRefused, stopLoop } from "./_loopstop.ts";
 
 type Rig = Awaited<ReturnType<typeof r11Rig>>;
 
@@ -57,20 +56,6 @@ test("0.89 wake: the idle model treats a steering or control wake as a child wak
     await r.noticeTurn(type);
     assert.equal(modelOf(r), after, type);
   }
-});
-
-test("0.89 wake: a subagent-notify custom run lifts no [review_loop] stop", async (t) => {
-  const w = world(t, { ceremony: { default: "standard" } });
-  const a = await w.adapter("startup");
-  await stopLoop(a);
-  assert.ok(loopRefused(await a.launch("builder")), "the stop is set");
-  const msg = custom("subagent-notify", "Background task completed: **builder**");
-  await a.fire("before_agent_start", { messageType: "custom", message: msg, systemPrompt: "", systemPromptOptions: { sections: {} } });
-  await a.fire("message_end", { message: msg });
-  await a.fire("agent_start", {});
-  await a.fire("agent_end", {});
-  assert.ok(loopRefused(await a.launch("builder")), "the wake did not lift the stop");
-  assert.equal((await w.traceEvents()).filter((e) => e.event === "chain_clear" || e.event === "cap_reset").length, 0);
 });
 
 test("0.89 wake: a subagent-notify custom run resets no finish-refusal count", async (t) => {

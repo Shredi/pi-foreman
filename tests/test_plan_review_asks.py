@@ -35,7 +35,7 @@ class ForemanTextTest(unittest.TestCase):
     def test_plan_phase_asks_once_never_both(self):
         out = self.rendered()
         self.assertIn("real decisions only: in a session a parent opened ask the parent with one plain intercom `send` whose first line starts with `Question` (long detail in a file in the handoff dir that the message names), then end your turn: the answer arrives as a message and starts your next turn; no blocking ask, no `foreman_wait`. Only when intercom cannot reach the parent ask by file (`ask.md`). Ask the user with `ask_user_question` instead when the decision is the user's and a human is at the pane; one channel per question.", out)
-        self.assertIn("At a `[review_loop]` stop in such a session, report the open findings to the parent the same way and end your turn; the parent lifts the stop with a brief, a message does not.", out)
+        self.assertIn("For a finding that returns after a revision, use the review comparison rule below.", out)
 
 
 class ReviewerTextTest(unittest.TestCase):

@@ -9,7 +9,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { world, tick } from "./_r46world.ts";
-import type { Block } from "./_r46world.ts";
+import type { Block, WorldOpts } from "./_r46world.ts";
 import { readPlan, sha256 } from "../checkpoint.ts";
 import { posix } from "./_platform.ts";
 import { claimsHintLine } from "../planreview.ts";
@@ -27,7 +27,8 @@ after(async () => {
 });
 let made: ReturnType<typeof build> | undefined;
 async function build() {
-  const w = world({ after: (fn) => void ends.push(fn) });
+  const sent: NonNullable<WorldOpts["sent"]> = [];
+  const w = world({ after: (fn) => void ends.push(fn) }, { sent });
   const scratch = path.dirname(w.planFile);
   fs.rmSync(w.planFile); // the markdown fixture would be a hand-written copy beside the page
   const pagePath = path.join(scratch, "plan-widget.html");
@@ -38,7 +39,7 @@ async function build() {
   };
   setPage(BAD);
   const a = await w.adapter("startup");
-  return { w, a, scratch, pagePath, copy: w.planFile, setPage };
+  return { w, a, scratch, pagePath, copy: w.planFile, setPage, sent };
 }
 const shared = () => (made ??= build());
 
@@ -55,8 +56,8 @@ test("html plan: the form check of a launch runs on the copy; a write of the pag
   assert.equal((await a.call("write", { path: pagePath, content: "x" })).note, `ok\n${claimsHintLine(fs.realpathSync.native(pagePath))}`, "no plan-form advice, the claims hint only");
 });
 
-test("a task naming plan-widget.html and plan-widget.md: one form check; then one facts line, one verdict, no review_loop after a first FAIL", async () => {
-  const { w, a, setPage } = await shared();
+test("a task naming plan-widget.html and plan-widget.md: one form check; then one facts line, one verdict after a first FAIL", async () => {
+  const { w, a, setPage, sent } = await shared();
   setPage(BAD);
   const refused = await a.reviewLaunch(BOTH);
   assert.match(refused.blocked ?? "", /\[plan_form\]/);
@@ -72,8 +73,13 @@ test("a task naming plan-widget.html and plan-widget.md: one form check; then on
   await tick(100);
   const events = await w.traceEvents();
   assert.equal(events.filter((e) => e.event === "plan_review").length, 1);
-  assert.equal(events.filter((e) => e.event === "review_loop").length, 0);
-  assert.equal((await a.reviewLaunch(BOTH)).blocked, null, "the next review is launched, no loop stop");
+  const next = await a.reviewLaunch(BOTH);
+  assert.equal(next.blocked, null);
+  a.endRun(next.id, "1. FAIL: the goals disagree\nOverall verdict: FAIL");
+  const [hint, duplicate] = sent.filter(({ message }) => message.customType === "pi-foreman-review-comparison");
+  assert.ok(hint, "the page and its markdown copy identify one scope");
+  assert.equal(duplicate, undefined);
+  assert.match(hint.message.content, /goal is vague[\s\S]*goals disagree/);
 });
 
 test("html plan: plan_copy_stale refuses a review launch when the copy cannot be written", { skip: !posix || process.getuid?.() === 0 }, async () => {

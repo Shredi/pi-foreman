@@ -160,8 +160,8 @@ export function world(t: { after(fn: () => void | Promise<void>): void }, o: Wor
       ctx,
       checkpoint,
       claimCheck: claimCheckFor,
-      /** How many `review_recorded` trace events exist: each is emitted after the round record and the loop check of its review. */
-      recordedReviews: async (): Promise<number> => (await traceEvents()).filter((e) => e.event === "review_recorded").length,
+      /** How many `review_recorded` trace events exist: each is emitted after the verdict and any comparison are recorded. */
+      recordedReviews: async (run?: string): Promise<number> => (await traceEvents()).filter((e) => e.event === "review_recorded" && (run === undefined || e.runId === run)).length,
       /** How many review records the run ends wrote so far: `review_recorded` (normal review) plus `review_high_stakes` (high-stakes run). */
       recordTraces: async (): Promise<number> => (await traceEvents()).filter((e) => e.event === "review_recorded" || e.event === "review_high_stakes").length,
       tool: (name: string) => tools.get(name),

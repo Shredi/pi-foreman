@@ -4,7 +4,7 @@
 //
 // `legacySpec` turns the old report shape ("Overall verdict: PASS", "1. FAIL src/x.ts:1 broken") into a record call, so a test that passes a verdict word or
 // a report string keeps its call; it is test code only, the harness reads no text. A numbered FAIL line whose item the launch does not accept
-// becomes a located `defect` finding (file `legacy/item-<N>`, line N), so two such reports with the same numbers still give the same loop key.
+// becomes a located `defect` finding (file `legacy/item-<N>`, line N), so two such reports with the same numbers still give the same structured evidence.
 import { BINDING_NS } from "../usage.ts";
 import { reviewResultsOfRunEnd, type ReviewResult } from "../occasion.ts";
 import { itemIdOf, recordOf, writeRecord, type ItemId, type VerdictFinding, type VerdictItem, type VerdictRecord, type VerdictValue } from "../verdict.ts";

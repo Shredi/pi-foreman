@@ -21,7 +21,7 @@ class LocalFooterTest(unittest.TestCase):
                 "starts with\n`Question`",
                 "Then end your\nturn: the answer arrives as a message and starts your next turn.",
                 "Do not use the blocking `ask` action and do not\n`foreman_wait` for the answer.",
-                "is lifted by a brief from the parent,\nnever by a message.",
+                "A brief from the parent resets the read budgets and review comparisons; a message does not.",
                 "Ask by file: use this only when the parent is not a Pi session",
             ):
                 self.assertIn(want, text)
@@ -46,9 +46,8 @@ class RulesAndSettingsTest(unittest.TestCase):
     def test_foreman_rules_name_the_question_contract(self):
         text = (ROOT / "instructions" / "foreman.md").read_text(encoding="utf-8")
         self.assertIn("A child's question reaches you as an intercom message whose first line starts with `Question`", text)
-        self.assertIn("A message lifts no stop: a child's `[review_loop]` stop or spent read budget is lifted by a brief.", text)
+        self.assertIn("A brief resets a child's read budget; a message does not.", text)
         self.assertIn("then end your turn: the answer arrives as a message and starts your next turn; no blocking ask, no `foreman_wait`", text)
-        self.assertIn("the parent lifts the stop with a brief, a message does not", text)
 
     def test_notice_setting_texts_cover_the_unanswered_question(self):
         schema = json.loads((ROOT / "config" / "foreman.schema.json").read_text(encoding="utf-8"))

@@ -7,7 +7,6 @@ import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { r11Rig, reviewAllowOpts, writeAt } from "./_r11rig.ts";
-import { loopRefused, rigStop } from "./_loopstop.ts";
 import { ledgerGate } from "../ledgerlock.ts";
 import { markerPath } from "../marker.ts";
 import { rmTestTmp, mkTestTmp } from "./_tmpbase.ts";
@@ -38,17 +37,16 @@ test("self-ruling: a test_run cp into the child-side handoff dir is refused like
   const recs = a.trace().slice(n0);
   assert.ok(recs.some((x) => x.event === "guard" && x.guard === "self_ruling" && x.toolFamily === "test_run"), JSON.stringify(recs));
 
-  // the snapshot: a brief the run wrote (its line does not show the name) is marked self-written, so it does not lift the loop stop
+  // the snapshot: a brief the run wrote (its line does not show the name) is marked self-written, so it does not reset the read budget
   const b = await r11Rig(t, {}, reviewAllowOpts());
   const bdir = b.handoff("round", "child");
-  await rigStop(b);
-  assert.ok(loopRefused((await b.launch(review(3))).res), "stopped before the file");
   await b.toolDoing("test_run", { command: ["./tools/fixup.sh"] }, () => fs.writeFileSync(path.join(bdir, "brief-x.md"), "go on\n"));
-  assert.ok(loopRefused((await b.launch(review(3))).res), "the file the run changed is self-written: no lift");
+  await b.launch(review(3)); // a tool call checks the brief watermark
   assert.deepEqual(b.events("cap_reset"), []);
   // control: the same file written by nobody the session knows lifts it
   writeAt(path.join(bdir, "brief-2.md"), "go on\n", Date.now() + 5000);
-  assert.equal((await b.launch(review(3))).res, undefined, "a parent-written brief lifts the stop");
+  assert.equal((await b.launch(review(3))).res, undefined, "the launch detects a parent-written brief");
+  assert.deepEqual(b.events("cap_reset").map((r) => r.by), ["brief"]);
 });
 
 /** A rig whose session is bound to a ledger file (the marker names it); the gate of that ledger. */

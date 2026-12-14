@@ -551,10 +551,8 @@ def render_prompt(text, values):
     return "".join(out)
 
 
-# The review-loop rule: the stop's lift list and the refusal text are in the harness's own refusal; the rules text keeps the decision.
-LOOP_RULE = ("- Review and revise until a review passes; no count limits the rounds. The adapter stops you with `[review_loop]` when a review FAIL repeats the findings of the round before, "
-             "or brings no new finding and no change to the work since then, or a code FAIL names the same file and fault class as the FAIL before it in that checkout. Then stop: report the open findings to the user and ask with `ask_user_question` (an answer lifts the stop) or wait for a new prompt. A new user prompt, an answered `ask_user_question`, a parent brief, "
-             "or a `/ceremony` tier change by the user lifts the stop; your own `foreman_triage`, a ledger `Tier:` line or an automatic escalation does not.\n")
+# The adapter supplies the comparison; the foreman, not a launch gate, decides how to proceed.
+COMPARISON_RULE = "- Review and revise until a review passes; no count limits the rounds. The review comparison shows two successive FAILs for the same checkout or plan; it is evidence, not a launch stop. Explain briefly what changed and why your next step follows. Continue for distinct defects, even in the same file or fault class. If the work is cycling, change the approach or probe the whole class before another revision. Ask only for a real decision, using the usual user or parent route.\n"
 
 
 class PackageFilesTest(unittest.TestCase):
@@ -629,15 +627,16 @@ class SlimRolesTest(unittest.TestCase):
         values = {"ledgerhelper": "tool", "reviewperrevision": "on", "trivialpath": "builder", "ladder": "on",
                   "factrulings": "on", "launchbriefs": "on", "reviewmarks": "on", "research": "on", "planreview": "on", "tools.pr": "on"}
         kept = render_prompt(text, values)
-        self.assertIn(LOOP_RULE, kept)
+        self.assertIn(COMPARISON_RULE, kept)
         self.assertNotIn("revisionRounds", kept)
         for word in ("planner", "finalizer", "senior-reviewer"):
             self.assertNotIn(word, kept)
 
-    def test_default_rules_render_has_the_review_loop_refusal_bullet(self):
+    def test_default_rules_render_keeps_comparisons_non_gating(self):
         text = (ROOT / "instructions" / "foreman.md").read_text(encoding="utf-8")
         kept = render_prompt(text, {"ledgerhelper": "tool", "reviewperrevision": "on", "trivialpath": "builder"})
-        self.assertIn("While a `[review_loop]` stop stands, builder and reviewer launches are refused; `occasion: \"second-opinion\"` and a `resume` are not.", kept)
+        self.assertIn("it is evidence, not a launch stop", kept)
+        self.assertIn("Ask only for a real decision", kept)
 
 
 class SessionForemanRoleTest(unittest.TestCase):

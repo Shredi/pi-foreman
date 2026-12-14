@@ -1,4 +1,4 @@
-// Structured verdicts, the surfaces around the record (plan §7): loop keys and the critique counter read the record's findings by kind, the top-level tool floor
+// Structured verdicts, the surfaces around the record (plan §7): the critique counter reads the record's findings by kind, the top-level tool floor
 // never activates review_verdict, the gate lets a reviewer child's review_verdict call quote a floor pattern in a finding, and /foreman doctor reports a
 // settings.json whose reviewer tools lack review_verdict.
 import { test } from "node:test";
@@ -8,7 +8,6 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
-import { findingKey, sigOf } from "../reviewloop.ts";
 import { CritiqueCounter } from "../rounds.ts";
 import { missingFloorTools, TOOL_FLOOR } from "../toolfloor.ts";
 import { gateDecide } from "../gate.ts";
@@ -19,14 +18,6 @@ import coreAdapter from "../index.ts";
 import { probeSpawner } from "./_probe-memo.ts";
 
 const PKG_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
-
-test("loop keys: a defect keys on its normalized text (with or without a file); now and later findings give no key", () => {
-  assert.deepEqual(sigOf([], [{ kind: "defect", text: "x", file: "src/a.ts", line: 12, class: "bug" }]), ["txt:x"]);
-  assert.equal(findingKey({ file: "src/a.ts", line: null, class: "" }), "at:src/a.ts:-:", "an absent class leaves the key ending in ':'");
-  assert.deepEqual(sigOf([], [{ kind: "defect", text: "x", file: "src/a.ts" }]), ["txt:x"]);
-  assert.deepEqual(sigOf([], [{ kind: "now", text: "rename", file: "src/a.ts", line: 3 }, { kind: "later", text: "split", file: "src/b.ts" }, { kind: "defect", text: "no file" }]), ["txt:no file"]);
-  assert.deepEqual(sigOf([{ id: 2, result: "fail" }, { id: 1, result: "pass" }], [{ kind: "later", text: "tidy" }]), ["item:2"]);
-});
 
 test("critique counter: raised counts now and later together, applied only the now findings", () => {
   const c = new CritiqueCounter();

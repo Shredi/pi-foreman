@@ -1,10 +1,10 @@
 // R46 items 2 and 3: plan approval and the plan-review lineages persist in a `pi-foreman-ceremony-state` session entry
 // (keyed on the plan version hash) and survive /reload and resume (no parent file approves: checkpoint-owner-in-child); an Addendum after
-// approval does not void it; the plan-review loop has no count cap (the loop guard stops a repeated FAIL).
+// approval does not void it; plan-review runs have no count cap.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
-import { planChanged, planRequired, sharedWorld, tick, world } from "./_r46world.ts";
+import { planChanged, planRequired, sharedWorld, world } from "./_r46world.ts";
 
 const ADDENDUM = "\n## Addendum 1: a ruling\nGo ahead.\n";
 type PlanEntry = { plan: { status: string; hash: string; source: string } };
@@ -87,21 +87,4 @@ test("no count caps the plan reviews: six [plan-review] runs in a row, across a 
   for (let i = 4; i < 6; i++) assert.equal(await b.review("PASS"), null, `review ${i + 1}`);
   assert.equal((await b.checkpoint()).decision, "approve");
   assert.doesNotMatch(w.notes.join("\n"), /review cap/i);
-});
-
-test("a plan review that fails twice with the same findings on the same plan stops plan reviews with [review_loop]; an owner prompt lifts it", async (t) => {
-  const w = world(t);
-  const a = await w.adapter("startup");
-  const failing = async (): Promise<string | null> => {
-    const r = await a.reviewLaunch();
-    if (r.blocked) return r.blocked;
-    a.endRun(r.id, "1. FAIL: the goal is vague\nOverall verdict: FAIL");
-    await tick(400);
-    return null;
-  };
-  assert.equal(await failing(), null);
-  assert.equal(await failing(), null);
-  assert.match((await failing()) ?? "", /\[review_loop\]/);
-  await a.ownerPrompt();
-  assert.equal(await failing(), null);
 });
