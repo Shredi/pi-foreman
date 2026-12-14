@@ -44,8 +44,8 @@
 // Env: FOREMAN_TEST_LOCK=0 (or a truthy CI) skips the lock; FOREMAN_TEST_CONCURRENCY=N sets --test-concurrency (default
 // half the cores); FOREMAN_TEST_LOCK_MAX_MINUTES (default 30, 60 for a full `npm run test:ci`) is the run cap of the lock holder;
 // FOREMAN_TEST_LOCK_DIR overrides the lock directory (default <agentDir>/pi-foreman/state, else the temp dir).
-// Run temp root: a run sweeps old `pf-*` leftovers (top level of the temp dir and ~/.cache/pi-foreman-tests, own files, older than a day), makes
-// <tmpdir>/pf-run-XXXXXX and points the command's TMPDIR/TMP/TEMP (POSIX; PI_FOREMAN_TEST_TMP and FOREMAN_TEST_TMP_ROOT everywhere) at it. The root is
+// Run temp root: a run makes <tmpdir>/pf-run-XXXXXX and points the command's TMPDIR/TMP/TEMP
+// (POSIX; PI_FOREMAN_TEST_TMP and FOREMAN_TEST_TMP_ROOT everywhere) at it. The root is
 // removed on every exit (also stop, lock give-up and signals); entries a test left in it are named on stderr (a warning, not a failure). A run that finds
 // FOREMAN_TEST_TMP_ROOT set (nested) reuses that root and removes nothing. The lock and the run records never live in the root.
 // History: every wrapped run appends one JSON line {id, mode, kind (exec|node), detached, command, commandHash, cwd, repo, prefix, envKey, treeStart, tree, enqueued, acquired (null
@@ -98,7 +98,7 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { withoutSessionEnv } from "./session_env.mjs";
 import { GIT_BUDGET_MS, GIT_MAX_BUFFER, MAP_FILE, appendLine, changedFromBase, groupOfCommand, pathsRecord, readMapFile, repoKeyPath, selectGroups, testStateDir } from "./foreman_test_groups.mjs";
-import { createRunRoot, leftovers, removeRunRoot, sweepBases, sweepStale, writeOwner } from "./test_tmp_root.mjs";
+import { createRunRoot, leftovers, removeRunRoot } from "./test_tmp_root.mjs";
 
 // Spawn guard (node mode only): the run names a temp dir in FOREMAN_SPAWN_COUNT_DIR; the test preload
 // (extensions/core-adapter/test/_spawn-count.mjs) writes one file of child-process counts per test process, and the CJS preload
@@ -1724,7 +1724,10 @@ function preWriteRecord(argv, env, id, pid, logFile, started) {
   try {
     if (fs.existsSync(path.join(historyDirOf(env), `${id}.done.json`))) return;
     fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(path.join(dir, `${id}.json`), JSON.stringify(record), { flag: "wx" });
+    const recordFile = path.join(dir, `${id}.json`);
+    fs.writeFileSync(recordFile, JSON.stringify(record), { flag: "wx" });
+    // The worker may finish between the first done check and our exclusive write.
+    if (fs.existsSync(path.join(historyDirOf(env), `${id}.done.json`))) fs.rmSync(recordFile, { force: true });
   } catch {}
 }
 
@@ -1962,15 +1965,14 @@ async function main(rawArgv, env = process.env) {
   writeRecord();
   // The run root is made after the lock path above resolved against the real temp dir; only the child's env carries it.
   let runRoot;
+  let rootError;
   if (!env.FOREMAN_TEST_TMP_ROOT) {
     try {
-      sweepStale({ bases: sweepBases() });
       const made = createRunRoot();
       runRoot = made.root;
-      writeOwner(runRoot);
       runEnv = { ...runEnv, ...made.env };
     } catch (e) {
-      process.stderr.write(`foreman_test_run: no run temp root (${e.message})\n`);
+      rootError = e;
     }
   }
   let acquiredAt = lockDisabled(env) ? started : undefined; // epoch ms the lock was taken; with the lock off the enqueue time
@@ -2045,6 +2047,10 @@ async function main(rawArgv, env = process.env) {
       } catch {}
     }
   });
+  if (rootError) {
+    process.stderr.write(`foreman_test_run: no run temp root (${rootError.message})\n`);
+    return 1;
+  }
   const parentPid = process.ppid;
   const orphaned = () => !detachedRun && (process.platform === "win32" ? !pidAlive(parentPid) : process.ppid !== parentPid);
   const orphanLine = `foreman_test_run: run ${id} caller gone (parent pid ${parentPid} ended); stopped the run\n`;
@@ -2148,7 +2154,14 @@ async function main(rawArgv, env = process.env) {
   writeMarker(); // the touch interval keeps running through the run; the exit handler clears it
   record.state = "running";
   writeRecord();
-  const countDir = argv[0] === "--exec" ? undefined : fs.mkdtempSync(path.join(runRoot ?? os.tmpdir(), "pf-spawn-count-"));
+  let countDir;
+  try {
+    countDir = argv[0] === "--exec" ? undefined : fs.mkdtempSync(path.join(runRoot ?? os.tmpdir(), "pf-spawn-count-"));
+  } catch (e) {
+    release();
+    process.stderr.write(`foreman_test_run: no spawn count dir (${e.message})\n`);
+    return 1;
+  }
   const keepKeys = sessionPaths ? SESSION_PATH_KEYS : [];
   let signalExit; // 128+signo of the signal that stopped the run, or ORPHAN_EXIT
   const code = await new Promise((resolve) => {

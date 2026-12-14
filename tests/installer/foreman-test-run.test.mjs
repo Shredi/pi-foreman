@@ -1009,7 +1009,7 @@ test("the lock's started is the moment it was taken, not when the wait began", a
 });
 
 // Run temp root: the command's TMPDIR points into a pf-run-* dir the run removes at its end. These runs use their own temp base and HOME,
-// so neither the sweep nor the root touches the real temp dir.
+// so the root stays inside the fixture.
 function rootEnv(dir, extra = {}) {
   const b = tmp();
   const home = tmp();
@@ -1112,37 +1112,42 @@ test("a run that gives up waiting for the lock (75) leaves no root behind", asyn
   assert.deepEqual(runRoots(bases), []);
 });
 
-test("the start sweep removes old pf- entries in the temp base and leaves fresh and non-pf ones", async () => {
+test("a foreground start leaves foreign entries in the temp and cache bases", async () => {
   const dir = tmp();
   const { e, bases } = rootEnv(dir);
-  const [b] = bases;
   const old = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000);
-  for (const n of ["pf-old-sweep", "keep-old"]) {
-    fs.mkdirSync(path.join(b, n));
-    fs.utimesSync(path.join(b, n), old, old);
+  for (const b of bases) {
+    fs.mkdirSync(b, { recursive: true });
+    for (const n of ["pf-old-sweep", "keep-old"]) {
+      fs.mkdirSync(path.join(b, n));
+      fs.utimesSync(path.join(b, n), old, old);
+    }
+    fs.mkdirSync(path.join(b, "pf-fresh-sweep"));
   }
-  fs.mkdirSync(path.join(b, "pf-fresh-sweep"));
   const r = await spawnExec(e, "");
   assert.equal(r.code, 0);
-  assert.deepEqual(fs.readdirSync(b).sort(), ["keep-old", "pf-fresh-sweep"]);
+  for (const b of bases) assert.deepEqual(fs.readdirSync(b).sort(), ["keep-old", "pf-fresh-sweep", "pf-old-sweep"]);
 });
 
 test("a detached run's command sees TMPDIR inside a pf-run- root, removed by the worker after the run; --wait and --history sweep nothing", { skip: process.platform === "win32" }, async () => {
   const dir = tmp();
   const { e, bases } = rootEnv(dir);
   delete e.CI;
-  const [b] = bases;
   const old = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000);
-  const mkOld = (n) => {
-    fs.mkdirSync(path.join(b, n));
-    fs.utimesSync(path.join(b, n), old, old);
-  };
-  // the control calls leave an old pf- entry alone
-  mkOld("pf-old-control");
+  for (const [i, b] of bases.entries()) {
+    fs.mkdirSync(b, { recursive: true });
+    fs.mkdirSync(path.join(b, "pf-old-control"));
+    fs.writeFileSync(path.join(b, "pf-old-control", "marker"), `foreign-${i}`);
+    fs.utimesSync(path.join(b, "pf-old-control"), old, old);
+  }
+  // the control calls leave old pf- entries alone
   for (const args of [["--wait", "nope", "--max", "1"], ["--history"]]) {
     await finish(spawn(process.execPath, [SCRIPT, ...args], { env: e, stdio: ["ignore", "pipe", "pipe"] }));
   }
-  assert.ok(fs.existsSync(path.join(b, "pf-old-control")));
+  for (const [i, b] of bases.entries()) {
+    assert.ok(fs.existsSync(path.join(b, "pf-old-control")));
+    assert.equal(fs.readFileSync(path.join(b, "pf-old-control", "marker"), "utf8"), `foreign-${i}`);
+  }
   // the launcher returns at once and leaves no root; the worker makes one for the command
   const code = `setTimeout(() => { console.log("SEEN=" + JSON.stringify({ tmp: process.env.TMPDIR, root: process.env.FOREMAN_TEST_TMP_ROOT, exists: require("fs").existsSync(process.env.FOREMAN_TEST_TMP_ROOT) })); }, 1500)`;
   const launch = await spawnExec({ ...e, FOREMAN_TEST_DETACH: "1" }, code);
@@ -1160,8 +1165,11 @@ test("a detached run's command sees TMPDIR inside a pf-run- root, removed by the
   for (let i = 0; i < 100 && fs.existsSync(seen.root); i++) await new Promise((res) => setTimeout(res, 100));
   assert.ok(!fs.existsSync(seen.root));
   assert.deepEqual(runRoots(bases), []);
-  // the worker's start swept the old entry (a run mode), proving the sweep ran in the worker and not in the control calls
-  assert.ok(!fs.existsSync(path.join(b, "pf-old-control")));
+  // The worker leaves foreign entries alone as well.
+  for (const [i, b] of bases.entries()) {
+    assert.ok(fs.existsSync(path.join(b, "pf-old-control")));
+    assert.equal(fs.readFileSync(path.join(b, "pf-old-control", "marker"), "utf8"), `foreign-${i}`);
+  }
 });
 
 // --- signals sent to the wrapper itself ---
@@ -1545,16 +1553,4 @@ test("a run root that cannot be removed is reported: NOT removed and the could-n
     for (const b of bases) if (fs.existsSync(b)) fs.chmodSync(b, 0o755);
   }
   assert.equal(runRoots(bases).length, 1);
-});
-
-test("a run root holds an .owner file that is not a leftover", { skip: process.platform === "win32" }, async () => {
-  const dir = tmp();
-  const { e } = rootEnv(dir);
-  const code = `const o = JSON.parse(require("fs").readFileSync(require("path").join(process.env.FOREMAN_TEST_TMP_ROOT, ".owner"), "utf8")); console.log(JSON.stringify({ pid: o.pid, started: typeof o.started }))`;
-  const r = await spawnExec(e, code);
-  assert.equal(r.code, 0, r.err);
-  const seen = JSON.parse(r.out);
-  assert.ok(Number.isInteger(seen.pid) && seen.pid > 0);
-  assert.equal(seen.started, "number");
-  assert.doesNotMatch(r.err, /temp entries left/);
 });
