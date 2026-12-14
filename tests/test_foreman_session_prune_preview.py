@@ -877,5 +877,58 @@ class SecondRound(PreviewBase):
         self.assertEqual(self.registry(w), before)
 
 
+class SharedTerminalTable(PreviewBase):
+    """C1 (round 3): a later entry that shares a terminal with an earlier one the preview already ends or removes gets one
+    `may close ... (terminal shared with <first>)` line whatever state the terminal reads as."""
+
+    def remote(self, w, label, status, state, address="alpha/t5", notice=None, **over):
+        self.add(w, label, status, machine="alpha", hc={"address": address, "space": None}, **over)
+        w["terminals"][address] = {"address": address, "state": state, "labels": {"fm.notice": notice} if notice else {},
+                                   "foreground": {"name": "bash"}}
+
+    def first(self, w, path, address="alpha/t5"):
+        old = self.now - 10000
+        if path == "end program":  # expired attempt, live terminal with the closed label seen long ago
+            self.remote(w, "first", "closing", "live", address, CLOSED, closeTriedAt=old, closedSeenAt=self.now - 1000, closedSeenSeq=4)
+        elif path == "expired removal":
+            self.remote(w, "first", "closing", "finished", address, CLOSED, closeTriedAt=old)
+        else:  # listed removal: not expired, found by the list loop
+            self.remote(w, "first", "closing", "finished", address, CLOSED)
+
+    def second(self, w, kind, state, address="alpha/t5"):
+        extra = {"closeTriedAt": self.now - 10000} if kind == "live expired" else {}
+        self.remote(w, "second", "closed" if kind == "leftover" else "closing", state, address, CLOSED, noticeSeq=4, **extra)
+
+    def test_a_later_entry_of_a_shared_terminal_may_close_whatever_the_terminal_reads_as(self):
+        # (first path, state its terminal reads as, later entries); an expired later entry runs before a listed first, so it is no case there
+        table = [("end program", "live", ("listed", "live expired", "leftover")),
+                 ("expired removal", "finished", ("listed", "live expired", "leftover")),
+                 ("listed removal", "finished", ("listed", "leftover"))]
+        for path, state, kinds in table:
+            for kind in kinds:
+                with self.subTest(first=path, later=kind):
+                    w = self.world("%s-%s" % (path.replace(" ", ""), kind.replace(" ", "")))
+                    self.first(w, path)
+                    self.second(w, kind, state)
+                    self.save(w)
+                    _, out, err, calls = self.prune(w, "--dry-run")
+                    named = self.actions(out)
+                    mine = [l for l in out.splitlines() if child_of("second") in l]
+                    self.assertEqual(mine, ["may close second  %s  (terminal shared with first)" % child_of("second")], out + err)
+                    self.assertEqual({v for _, v, ch in named if ch == child_of("second")}, {"close"})
+                    self.assertTrue({ch for _, _, ch in named if ch == child_of("first")}, "the first entry names its action")
+                    self.assertEqual([c for c in calls if c[0] in ("rm", "kill")], [])
+
+    def test_two_different_addresses_keep_their_normal_labels(self):
+        w = self.world()
+        self.first(w, "expired removal")
+        self.second(w, "listed", "finished", "alpha/t6")
+        self.save(w)
+        _, out, _, _ = self.prune(w, "--dry-run")
+        self.assertNotIn("shared", out)
+        self.assertEqual({(c, v) for c, v, ch in self.actions(out) if ch == child_of("second")},
+                         {("would", "remove terminal"), ("may", "close")})
+
+
 if __name__ == "__main__":
     unittest.main()

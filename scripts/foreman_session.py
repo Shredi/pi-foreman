@@ -257,15 +257,25 @@ def preview_guard():
         raise Refused("a prune --dry-run is running in this process; this write or effect would land in its preview", "preview_running")
 
 
-def share_check(entry, address):
+def shared_earlier(entry, address):
     """Preview only: None, or the entry whose terminal removal or end the preview named earlier for the same `address`. The
-    later entry gets one `may close` line and nothing more (a real run's first removal may leave nothing for it)."""
+    later entry gets one `may close` line and nothing more (a real run's first removal may leave nothing for it). Asked before
+    a terminal state is read as the real state: the terminal the preview reads may already be gone in the real run."""
     if not previewing():
         return None
-    first = PREVIEW.claimed.setdefault(address, entry)
-    if first.get("child") == entry.get("child"):
+    first = PREVIEW.claimed.get(address)
+    if first is None or first.get("child") == entry.get("child"):
         return None
     plan("may", "close", entry, "terminal shared with %s" % strip_control(first.get("label")))
+    return first
+
+
+def share_check(entry, address):
+    """Preview only: like `shared_earlier`, and when no earlier entry named this `address`, `entry` claims it (its removal or
+    end is about to be named)."""
+    first = shared_earlier(entry, address)
+    if first is None and previewing():
+        PREVIEW.claimed.setdefault(address, entry)
     return first
 
 
@@ -888,6 +898,8 @@ def reap_remote_terminal(entry, polls=0, deadline=None, guard=None):
         state = hc_terminal_state(binary, address, deadline.slice(HC_TIMEOUT) if deadline else HC_TIMEOUT)
         if state == "gone":
             return "gone"
+        if state in ("finished", "live") and shared_earlier(entry, address):
+            return "shared"
         if state == "finished":
             if guard is not None and not guard():
                 return SKIPPED
@@ -3607,6 +3619,8 @@ def settle_close_attempts(adir, out, explicit=False, owner=None, skipped=None):
         def guard(s=s):  # a fresh read after the slow `hc get`: with an owner, another parent's adopt or a restart or a status change stops the entry
             return owner is None or still_in_scope(adir, s, owner, skipped, s.get("status"))
         if not guard():
+            continue
+        if info["state"] in ("finished", "live") and shared_earlier(s, address):
             continue
         if info["state"] == "unknown":
             down.add(s["machine"])
