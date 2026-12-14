@@ -69,6 +69,17 @@ test("parse: the read round format with paths; a malformed read reply is invalid
   assert.equal("error" in parseJudgeVerdict('{"verdict":"read","paths":["a"]}', "last"), true, "after the last round");
 });
 
+test("terminal parse errors expose only public error fields", () => {
+  const read = '{"verdict":"read","paths":[],"extra":1}';
+  const clear = '{"verdict":"clear"}';
+  for (const text of [read, `${clear}\n${read}\n${clear}`, `${clear}\n${read}`, `${clear}\n${clear}`, '{"verdict":"read"']) {
+    const parsed = parseJudgeVerdict(text, "last");
+    assert.ok("error" in parsed, text);
+    assert.deepEqual(Object.keys(parsed).sort(), ["detail", "error"], text);
+  }
+  assert.deepEqual(parseJudgeVerdict(`${read}\n${clear}`, "last"), { verdict: "clear", reason: "" });
+});
+
 test("the prompts name the new set; the read-round prompt names read too; the old ledger and owner-asked text are gone", () => {
   for (const reads of [false, true]) {
     const p = judgeSystemPrompt(reads);

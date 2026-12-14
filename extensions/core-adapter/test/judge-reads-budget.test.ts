@@ -55,6 +55,17 @@ test("eight listings stay within the budget", () => {
   assert.ok(r.blocks.reduce((n, b) => n + b.body.length, 0) <= 64 * 1024);
 });
 
+test("distinct large sources exhaust the 524288-unit budget before a listing", () => {
+  const files = Array.from({ length: 8 }, (_, i) => put(path.join(wt, `large-${i}.txt`), `${"x".repeat(65537)}\n`));
+  const budget = { left: 524288 };
+  const filesRead = readPaths(files, S, budget);
+  assert.deepEqual(filesRead.records.map((r) => r.outcome), Array(8).fill("ok"));
+  assert.equal(budget.left, 0);
+  const listing = readPaths(["big/"], S, budget);
+  assert.equal(listing.records[0].outcome, "budget");
+  assert.equal(listing.blocks[0].body, "not read: read budget used up");
+});
+
 test("a token-looking file name is masked in the listing and in the block header", () => {
   put(path.join(wt, "tok", TOKEN), "hello\n");
   const l = readPaths(["tok/"], S, { left: 10000 });
