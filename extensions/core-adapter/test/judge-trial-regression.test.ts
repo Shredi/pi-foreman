@@ -215,7 +215,7 @@ test("final prompts suppress generated read invitations but preserve identical s
         assert.ok(req.user.includes(answerShape));
         assert.equal(req.user.includes(sentenceShape), !!allow);
       }
-      assert.doesNotMatch(req.system, /\"verdict\":\"read\"|read the whole text|You may read a local file/);
+      assert.doesNotMatch(req.system, /"verdict":"read"|read the whole text|You may read a local file/);
       assert.match(req.system, /contents of files/);
       assert.match(req.system, /evidence remain unseen/);
       assert.doesNotMatch(req.user, /whole text: read/);
@@ -224,7 +224,7 @@ test("final prompts suppress generated read invitations but preserve identical s
       assert.match(req.user, /lines 1-1600\n/);
       assert.match(req.user, /\[more of this file omitted\]/);
       assert.match(req.user, /BEGIN DATA FILE/);
-      assert.doesNotMatch(req.user, /\"verdict\":\"read\"/);
+      assert.doesNotMatch(req.user, /"verdict":"read"/);
     }
   }
 });
