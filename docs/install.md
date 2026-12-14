@@ -8,19 +8,19 @@
 
 Setting up with an agent: give it the prompt in the README ([Let your agent do it](../README.md#let-your-agent-do-it)). The feature list for agents is [features.md](features.md).
 
-Install the prerequisites first, then Pi (the version range is the one setup checks):
+First choose the published release marked [Latest](https://github.com/Shredi/pi-foreman/releases/latest), not the newest by date, and check its Pi requirements. Install the prerequisites, then Pi, replacing `<pi-version>` below with a version supported by that release:
 
 ```sh
 # macOS
 brew install node python@3.13 git
-npm install -g @earendil-works/pi-coding-agent@1.10
+npm install -g @earendil-works/pi-coding-agent@<pi-version>
 ```
 
 ```sh
 # Linux: Debian 13 or Ubuntu 25.04 and later (their python3 is 3.13)
 sudo apt-get update && sudo apt-get install -y curl git python3
 curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash - && sudo apt-get install -y nodejs
-sudo npm install -g @earendil-works/pi-coding-agent@1.10
+sudo npm install -g @earendil-works/pi-coding-agent@<pi-version>
 ```
 
 ```powershell
@@ -33,7 +33,7 @@ winget install Python.Python.3.13
 Open a new terminal, then:
 
 ```powershell
-npm install -g @earendil-works/pi-coding-agent@1.10
+npm install -g @earendil-works/pi-coding-agent@<pi-version>
 ```
 
 On another Linux distribution, install Node 22.19+, Python 3.13+ and git with its package manager, then the Pi line.
@@ -615,8 +615,8 @@ Pi's `bash` tool and the add-on's `bg_run` run commands in Git Bash, so Git for 
 1. **Git for Windows**: `winget install Git.Git` (or the installer from git-scm.com). Keep the default location (`C:\Program Files\Git`); setup also finds `bash.exe` on `PATH`, but never the WSL launcher in `C:\Windows\System32`.
 2. **Node 22.19 or newer**: `winget install OpenJS.NodeJS.LTS`. Check with `node --version`.
 3. **Python 3.13 or newer** with the py launcher: `winget install Python.Python.3.13`. Check with `py -3 --version`.
-4. **Open a new terminal**, so `PATH` has all three, then **Pi**: check the selected release tag's requirements and `packages.lock.json` for its pinned version. For this checkout, install with `npm i -g @earendil-works/pi-coding-agent@1.10.0`. Check with `pi --version`.
-5. **The package**: choose the published release marked [Latest](https://github.com/Shredi/pi-foreman/releases/latest), check that tag's Pi requirements, then run `pi install git:github.com/Shredi/pi-foreman@<tag>`. Without `@<ref>`, the package follows main and may include unreleased changes.
+4. **Open a new terminal**, so `PATH` has all three. Choose the published release marked [Latest](https://github.com/Shredi/pi-foreman/releases/latest), check that tag's Pi requirements and `packages.lock.json`, then install a supported Pi version with `npm i -g @earendil-works/pi-coding-agent@<pi-version>` (replace the placeholder). Check with `pi --version`.
+5. **The package**: run `pi install git:github.com/Shredi/pi-foreman@<tag>` with that exact tag. Without `@<ref>`, the package follows main and may include unreleased changes.
 6. **Setup**: `/foreman setup --dry-run` in Pi, read it, then `/foreman setup` (or `node <agentDir>/git/github.com/Shredi/pi-foreman/setup.mjs` before Pi has loaded the package; `<agentDir>` is `%USERPROFILE%\.pi\agent` unless `PI_CODING_AGENT_DIR` is set).
 
 On Windows setup also finds Git Bash (`%ProgramFiles%\Git\bin\bash.exe`, then `%ProgramFiles(x86)%\Git\bin\bash.exe`, then `bash.exe` on `PATH`) and handles Pi's `shellPath` setting in `<agentDir>\settings.json`:
