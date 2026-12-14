@@ -27,10 +27,10 @@ const one = (asked: string, s: JudgeReadScope = S) => {
 
 test("cut falls on a line boundary: header and next-slice hint use the last line shown whole", () => {
   const line = `${"a".repeat(99)}`;
-  put(path.join(cwd, "long.txt"), `${Array.from({ length: 300 }, () => line).join("\n")}\n`);
+  put(path.join(cwd, "long.txt"), `${Array.from({ length: 800 }, () => line).join("\n")}\n`);
   const { block } = one("long.txt");
   const shownLines = block.body.split("\n").filter((l) => l === line).length;
-  assert.ok(shownLines > 0 && shownLines < 300);
+  assert.ok(shownLines > 0 && shownLines < 800);
   assert.ok(block.body.length <= MAX_FILE_BYTES + 400);
   assert.ok(block.body.startsWith(`lines 1-${shownLines}\n`), block.body.slice(0, 40));
   assert.match(block.body, new RegExp(`ask long\\.txt#L${shownLines + 1}-`));
@@ -46,9 +46,11 @@ test("a first line longer than the cap is shown cut; the hint continues at the n
 });
 
 test("the more-hint names the path as asked (no basename), without its window", () => {
-  put(path.join(cwd, "sub", "long.sh"), `${Array.from({ length: 500 }, (_, i) => `echo ${i}`).join("\n")}\n`);
+  put(path.join(cwd, "sub", "long.sh"), `${Array.from({ length: 1601 }, (_, i) => `echo ${i}`).join("\n")}\n`);
   const hint = /ask (\S+)#L(\d+)-/.exec(one("sub/long.sh").block.body);
   assert.equal(hint?.[1], "sub/long.sh");
+  assert.match(one("sub/long.sh").block.body, /^lines 1-1600\n/);
+  assert.match(one("sub/long.sh").block.body, /#L1601-3200\]/);
   assert.ok(fs.existsSync(path.resolve(cwd, hint![1])));
   const w = /ask (\S+)#L401-/.exec(one("sub/long.sh#L1-400").block.body);
   assert.equal(w?.[1], "sub/long.sh");
@@ -118,13 +120,13 @@ test("a masked blob line does not hide later lines: every line is shown or named
   else assert.ok(block.body.includes("rm -rf ~/Documents"));
 });
 
-test("a 400-line file with an early blob and long lines: header and hint name only lines really shown", () => {
+test("a 1000-line file with an early blob and long lines: header and hint name only lines really shown", () => {
   const blob = "ghp_" + Array.from({ length: 25000 }, (_, i) => "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789"[(i * 7 + (i >> 3)) % 36]).join("");
   const line = "c".repeat(99);
-  put(path.join(cwd, "many.txt"), `${[blob, ...Array.from({ length: 399 }, () => line)].join("\n")}\n`);
+  put(path.join(cwd, "many.txt"), `${[blob, ...Array.from({ length: 999 }, () => line)].join("\n")}\n`);
   const { block } = one("many.txt");
   const shown = block.body.split("\n").filter((l) => l === line).length;
-  assert.ok(shown > 0 && shown < 399);
+  assert.ok(shown > 0 && shown < 999);
   assert.ok(block.body.startsWith(`lines 1-${shown + 1}\n`), block.body.slice(0, 40));
   assert.match(block.body, new RegExp(`ask many\\.txt#L${shown + 2}-`));
   assert.match(block.body, /\[cut at /);
@@ -205,14 +207,14 @@ test("a ~/ path is the home folder: the hint for a long agent-dir .jsonl and a l
   const next = one(`~/.pi/agent/sessions/s.jsonl#L${hint![2]}-${hint![3]}`);
   assert.equal(next.rec.outcome, "ok");
   assert.match(next.block.body, new RegExp(`^lines ${hint![2]}-`));
-  put(path.join(wt, "big.txt"), `${Array.from({ length: 900 }, (_, i) => `line ${i}`).join("\n")}\n`);
+  put(path.join(wt, "big.txt"), `${Array.from({ length: 1700 }, (_, i) => `line ${i}`).join("\n")}\n`);
   const p1 = one("~/proj/big.txt");
   assert.equal(p1.rec.outcome, "ok");
   const h2 = /ask (\S+)#L(\d+)-(\d+)\]/.exec(p1.block.body);
   assert.ok(h2, p1.block.body);
   const p2 = one(`~/proj/big.txt#L${h2![2]}-${h2![3]}`);
   assert.equal(p2.rec.outcome, "ok");
-  assert.match(p2.block.body, /^lines 401-/);
+  assert.match(p2.block.body, /^lines 1601-/);
 });
 
 test("~ expansion widens nothing: auth.json stays withheld, a file in the home folder is read (flipped), ~user and $VAR are not expanded", () => {
