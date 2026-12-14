@@ -26,9 +26,9 @@ test("a brief still resets the budget after a plan ruling; the child's own write
   assert.equal(blocked?.block, true);
   assert.match(blocked?.reason ?? "", /cannot write its own parent's ruling/);
   writeAt(path.join(dir, "ruling-plan.md"), "APPROVED\n", Date.now());
-  await a.launch(review);
+  await a.launch({ ...review });
   assert.deepEqual(a.events("cap_reset"), []);
   writeAt(path.join(dir, "brief-2.md"), "go on\n", Date.now() + 1);
-  assert.equal((await a.launch(review)).res, undefined, "the launch detects the brief");
+  assert.equal((await a.launch({ ...review })).res, undefined, "the launch detects the brief");
   assert.deepEqual(a.events("cap_reset").map((r) => [r.by, r.count]), [["brief", 1]]);
 });

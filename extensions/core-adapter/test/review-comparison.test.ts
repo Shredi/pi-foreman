@@ -4,7 +4,9 @@ import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { world, tick, type WorldOpts } from "./_r46world.ts";
-import type { RecSpec } from "./_verdict-rig.ts";
+import { bindingOf, type RecSpec } from "./_verdict-rig.ts";
+import { latestCeremonyState } from "../planstate.ts";
+import { MAX_REVIEWS } from "../reviews.ts";
 
 const fail = (text: string, line = 1): RecSpec => ({ verdict: "fail", findings: [{ kind: "defect", file: "a.ts", class: "race", text, line }] });
 const result = (runId: string, cwd?: string) => ({ runId, status: "completed", success: true, results: [{ agent: "reviewer", status: "completed", success: true, cwd, output: "not the structured evidence" }] });
@@ -32,9 +34,14 @@ async function record(a: Adapter, spec: RecSpec, cwd: string, actual = cwd) {
   const run = `run-${r.id}`;
   const before = await a.recordedReviews(run);
   a.endEvent(result(run, actual));
+  await waitFor(async () => await a.recordedReviews(run) > before, "review recording timed out");
+  return run;
+}
+
+async function waitFor(done: () => boolean | Promise<boolean>, message: string) {
   const deadline = Date.now() + 10_000;
-  while (await a.recordedReviews(run) <= before) {
-    assert.ok(Date.now() < deadline, "review recording timed out");
+  while (!await done()) {
+    assert.ok(Date.now() < deadline, message);
     await tick(25);
   }
 }
@@ -94,6 +101,100 @@ test("verified checkouts don't mix, PASS breaks a pair, and an ambiguous complet
   assert.equal(hints().length, 2, "the recording fallback is not comparison evidence");
 });
 
+test("panel shadow FAILs cannot seed or replace the counting comparison sample", async (t) => {
+  const { w, hints, sent } = setup(t, { config: { ladder: { reviewPanel: { gates: ["pre-pr"], shadows: ["fake/shadow"] } } } });
+  const a = await w.adapter();
+  const shadowFail = async (text: string) => {
+    const r = await a.reviewLaunch("[panel-shadow:fake/shadow] [pre-pr]", { cwd: w.project });
+    assert.equal(r.blocked, null);
+    assert.ok(a.record(r.id, fail(text)));
+    const runId = `run-${r.id}`;
+    a.endEvent(result(runId, w.project));
+    await waitFor(async () => (await w.traceEvents()).some((e) => e.event === "review_done" && e.runId === runId && e.kind === "shadow" && e.decision === "fail"), "shadow verdict not consumed");
+  };
+  const panelCount = () => sent.filter(({ message }) => message.customType === "pi-foreman-panel").length;
+  await record(a, { verdict: "pass" }, w.project);
+  await waitFor(() => panelCount() >= 1, "first panel did not open");
+  await shadowFail("shadow without a sample");
+  await record(a, fail("first counting failure"), w.project);
+  assert.equal(hints().length, 0, "the first shadow did not seed a comparison");
+  await waitFor(() => panelCount() >= 2, "second panel did not open");
+  await shadowFail("shadow between counting failures");
+  assert.equal(hints().length, 0, "a shadow never publishes a comparison");
+  await record(a, fail("second counting failure"), w.project);
+  assert.equal(hints().length, 1);
+  assert.match(hints()[0].message.content, /first counting failure[\s\S]*second counting failure/);
+  assert.doesNotMatch(hints()[0].message.content, /shadow/);
+});
+
+test("rejected verdicts cannot seed a comparison and break a pending pair", async (t) => {
+  const { w, hints, sent } = setup(t);
+  const a = await w.adapter();
+  const rejected = async (n: number) => {
+    const r = await a.reviewLaunch("[pre-pr] rejected record", { cwd: w.project });
+    assert.equal(r.blocked, null);
+    const b = bindingOf(a.inputOf(r.id));
+    assert.ok(b?.verdictDir);
+    assert.ok(a.record(r.id, fail("invalid evidence")));
+    const file = path.join(b.verdictDir, "verdict.json");
+    const verdict = JSON.parse(fs.readFileSync(file, "utf8"));
+    fs.writeFileSync(file, JSON.stringify({ ...verdict, launchId: "unexpected-launch-id" }));
+    a.endEvent(result(`run-${r.id}`, w.project));
+    await waitFor(() => sent.filter(({ message }) => message.customType === "pi-foreman-review-record-rejected").length === n, "expected a rejected record");
+  };
+  await rejected(1);
+  await record(a, fail("valid before the gap"), w.project);
+  assert.equal(hints().length, 0, "the rejected record did not seed a comparison");
+  await rejected(2);
+  assert.equal(hints().length, 0, "the rejected record did not publish a comparison");
+  await record(a, fail("first after the gap"), w.project);
+  assert.equal(hints().length, 0, "the rejected record broke the pending pair");
+  await record(a, fail("second after the gap"), w.project);
+  assert.equal(hints().length, 1);
+  assert.match(hints()[0].message.content, /first after the gap[\s\S]*second after the gap/);
+});
+
+test("an intervening PASS still breaks its pair after eviction from persistent reviews", async (t) => {
+  const { w, git, hints } = setup(t);
+  const sibling = git(path.join(path.dirname(w.project), "filler"));
+  const a = await w.adapter();
+  await record(a, fail("earlier FAIL"), w.project);
+  const pass = await record(a, { verdict: "pass" }, w.project);
+  const saved = () => latestCeremonyState(w.entries)?.reviews ?? [];
+  assert.ok(saved().some((r) => r.run === pass && r.verdict === "pass"), "the PASS was persisted");
+  for (let i = 0; i < MAX_REVIEWS; i++) await record(a, { verdict: "pass" }, sibling);
+  assert.equal(saved().length, MAX_REVIEWS);
+  assert.ok(saved().every((r) => r.cwd === sibling), "unrelated PASSes evicted the intervening PASS without filling the FAIL-sample map");
+  await record(a, fail("fresh FAIL after eviction"), w.project);
+  assert.equal(hints().length, 0, "eviction did not resurrect the earlier FAIL");
+  await record(a, fail("paired FAIL after eviction"), w.project);
+  assert.equal(hints().length, 1);
+  assert.match(hints()[0].message.content, /fresh FAIL after eviction[\s\S]*paired FAIL after eviction/);
+});
+
+test("ordinary resume without original checkout evidence records a verdict but omits the comparison", async (t) => {
+  const { w, hints } = setup(t);
+  const a = await w.adapter();
+  const outside = path.join(path.dirname(w.project), "outside-git");
+  fs.mkdirSync(outside);
+  const original = await a.reviewLaunch("review without a git checkout", { cwd: outside });
+  assert.equal(original.blocked, null);
+  a.endEvent(result(`run-${original.id}`, outside));
+  await record(a, fail("verified seed"), w.project);
+  const resumed = await a.reviewLaunch("continue review", { action: "resume", id: `run-${original.id}`, cwd: w.project });
+  assert.equal(resumed.blocked, null);
+  assert.ok(a.record(original.id, fail("resumed without original root")));
+  const run = `run-${resumed.id}`;
+  a.endEvent(result(run, w.project));
+  await waitFor(async () => await a.recordedReviews(run) === 1, "resumed verdict was not recorded");
+  assert.equal(hints().length, 0, "the result cwd does not substitute for original launch evidence");
+  await record(a, fail("fresh after uncertain resume"), w.project);
+  assert.equal(hints().length, 0, "the uncertain resume did not seed a comparison");
+  await record(a, fail("paired after uncertain resume"), w.project);
+  assert.equal(hints().length, 1);
+  assert.match(hints()[0].message.content, /fresh after uncertain resume[\s\S]*paired after uncertain resume/);
+});
+
 test("owner input or tier change resets the comparison, but dialog results alone do not", async (t) => {
   const { w, hints } = setup(t);
   const a = await w.adapter();
@@ -106,6 +207,7 @@ test("owner input or tier change resets the comparison, but dialog results alone
   assert.equal(hints().length, 1);
   await record(a, fail("paired after input"), w.project);
   assert.equal(hints().length, 2);
+  await a.writeLedger("# Review comparison\n\n- [ ] 1. Review the change\n");
   await a.command("ceremony", "heavy");
   await record(a, fail("after user tier change"), w.project);
   assert.equal(hints().length, 2);
