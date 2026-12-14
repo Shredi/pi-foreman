@@ -16,8 +16,10 @@ import { SECRET_NAME_WORDS, redactCommand, redactFileTextLine } from "./trace.ts
 
 /** Entries directly under the Pi agent dir that may be read (everything else there stays closed). */
 export const AGENT_ALLOW: readonly string[] = ["sessions", "agents", "skills", "prompts", "pi-foreman", "pi-subagents", "missions", "AGENTS.md", "foreman.json", "settings.json"];
-export const MAX_FILE_BYTES = 16 * 1024;
-export const MAX_FILE_LINES = 400;
+export const MAX_FILE_BYTES = 64 * 1024;
+export const MAX_FILE_LINES = 1600;
+const LEGACY_FILE_BYTES = 16 * 1024;
+const LEGACY_FILE_LINES = 400;
 export const MAX_JSONL_LINES = 40;
 export const MAX_JSONL_LINE_CHARS = 1000;
 /** The line scan reads at most this much of a file. */
@@ -25,10 +27,10 @@ export const MAX_SCAN_BYTES = 1024 * 1024;
 export const MAX_LISTING = 200;
 const MAX_LISTING_SCAN = 2000;
 /** File block text over all rounds of one verdict. */
-export const MAX_READ_BUDGET = 64 * 1024;
+export const MAX_READ_BUDGET = 512 * 1024;
 export const MAX_PATHS_PER_ROUND = 8;
 export const MAX_PATH_CHARS = 500;
-export const MAX_READ_ROUNDS = 2;
+export const MAX_READ_ROUNDS = 20;
 const LOG_PATH_CHARS = 200;
 
 export interface ReadRoot {
@@ -106,6 +108,8 @@ export interface ReadBlock {
   /** The path asked, the real path and the outcome. */
   header: string;
   body: string;
+  /** Generated continuation suffix, separate from untrusted file text. */
+  continuation?: string;
 }
 
 /** Test hook: runs between the check's stat and the open of a file or folder. */
@@ -558,24 +562,26 @@ function maskPem(text: string, R: string): string {
 }
 
 /** The text of a file (or of a write call) as the judge sees it: binary check, then `shapeText`. `data` is at most `MAX_SCAN_BYTES`; `partial`: the file is longer. */
-function textBlock(data: Buffer, partial: boolean, res: { real: string; window?: { from: number; to: number }; literal?: boolean }, asked: string, budget: { left: number }): { outcome: ReadOutcome; body: string } {
+function textBlock(data: Buffer, partial: boolean, res: { real: string; window?: { from: number; to: number }; literal?: boolean }, asked: string, budget: { left: number }, legacy = false): { outcome: ReadOutcome; body: string; continuation?: string } {
   if (data.subarray(0, 8192).includes(0)) return { outcome: "binary", body: "binary file, not shown" };
-  return shapeText(data.toString("utf8"), { window: res.window, jsonl: /\.jsonl$/i.test(res.real), partial, base: (res.literal ? asked : WINDOW.exec(asked)?.[1] ?? asked).replace(/[\\/]+$/, "") }, budget);
+  return shapeText(data.toString("utf8"), { window: res.window, jsonl: /\.jsonl$/i.test(res.real), partial, base: (res.literal ? asked : WINDOW.exec(asked)?.[1] ?? asked).replace(/[\\/]+$/, ""), legacy }, budget);
 }
 
 /**
  * The block of one text as the judge gets it (a file's bytes, or a virtual name's text): masked as a whole first, then the line window, the line cap, the character cap and the
  * shared budget. `base` is the name the "more of this file" hint asks again; `partial` is true for a file the scan stopped inside.
  */
-function shapeText(raw: string, o: { window?: { from: number; to: number }; jsonl: boolean; partial: boolean; base: string }, budget: { left: number }): { outcome: ReadOutcome; body: string } {
+function shapeText(raw: string, o: { window?: { from: number; to: number }; jsonl: boolean; partial: boolean; base: string; legacy?: boolean }, budget: { left: number }): { outcome: ReadOutcome; body: string; continuation?: string } {
   const jsonl = o.jsonl;
+  const lineCap = o.legacy || jsonl ? LEGACY_FILE_LINES : MAX_FILE_LINES;
+  const textCap = o.legacy || jsonl ? LEGACY_FILE_BYTES : MAX_FILE_BYTES;
   const partial = o.partial;
   const text = maskKeys(raw);
   const lines = text.split("\n");
   if (text.endsWith("\n")) lines.pop();
   const from = o.window?.from ?? 1;
-  const wanted = o.window ? Math.max(1, o.window.to - from + 1) : MAX_FILE_LINES;
-  const count = Math.min(MAX_FILE_LINES, wanted, jsonl ? MAX_JSONL_LINES : MAX_FILE_LINES);
+  const wanted = o.window ? Math.max(1, o.window.to - from + 1) : lineCap;
+  const count = Math.min(lineCap, wanted, jsonl ? MAX_JSONL_LINES : lineCap);
   if (from > lines.length) return { outcome: "ok", body: `(no lines from ${from}: the file has ${lines.length} lines${partial ? " in its first 1 MiB" : ""})` };
   // The text is masked as a whole before any window or cut, so a cut never leaves half a secret; the last line of a file the scan stopped inside carries `[cut]`.
   const scanCut = partial && !text.endsWith("\n");
@@ -589,7 +595,7 @@ function shapeText(raw: string, o: { window?: { from: number; to: number }; json
   let body = slice.join("\n");
   const more = from - 1 + slice.length < lines.length || partial;
   if (budget.left <= 0) return { outcome: "budget", body: "not read: read budget used up" };
-  const cap = Math.min(MAX_FILE_BYTES, budget.left);
+  const cap = Math.min(textCap, budget.left);
   // The cut falls on a line boundary; `last` is the last line shown whole. When not even the first line fits, that line is shown cut and the hint
   // continues at the next line (the rest of the long line is not offered again).
   // The walk stops at the first line that does not fit.
@@ -610,11 +616,11 @@ function shapeText(raw: string, o: { window?: { from: number; to: number }; json
   const last = from + Math.max(k, 1) - 1;
   const note = cut ? `\n[cut at ${cap} characters]` : "";
   const base = o.base;
-  const next = more || cut ? `\n[more of this file: ask ${base}#L${last + 1}-${last + MAX_FILE_LINES}]` : "";
-  return { outcome: "ok", body: `lines ${from}-${last}\n${body}${note}${next}` };
+  const next = more || cut ? `\n[more of this file: ask ${base}#L${last + 1}-${last + lineCap}]` : "";
+  return { outcome: "ok", body: `lines ${from}-${last}\n${body}${note}${next}`, ...(next ? { continuation: next } : {}) };
 }
 
-function readFileBlock(res: Resolution & { real: string; st: fs.BigIntStats }, asked: string, scope: JudgeReadScope, budget: { left: number }): { outcome: ReadOutcome; body: string } {
+function readFileBlock(res: Resolution & { real: string; st: fs.BigIntStats }, asked: string, scope: JudgeReadScope, budget: { left: number }): { outcome: ReadOutcome; body: string; continuation?: string } {
   const win32 = scope.platform === "win32";
   const flags = fs.constants.O_RDONLY | (win32 ? 0 : (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0));
   readHooks.afterStat?.(res.real);
@@ -681,10 +687,11 @@ function listFolder(res: Resolution & { real: string }, scope: JudgeReadScope, b
   const listed = shown.slice(0, MAX_LISTING);
   const hidden = names.length - listed.length;
   let body = `${listed.map((l) => redactCommand(l)).join("\n")}${listed.length ? "\n" : ""}(${listed.length} entries shown${hidden > 0 ? `, ${hidden} not shown` : ""})`;
-  if (body.length > budget.left) {
+  const limit = Math.min(65536, budget.left);
+  if (body.length > limit) {
     const mark = "\n[cut]";
-    if (budget.left <= mark.length) return { outcome: "budget", body: "not read: read budget used up" };
-    body = body.slice(0, budget.left - mark.length) + mark;
+    if (limit <= mark.length) return { outcome: "budget", body: "not read: read budget used up" };
+    body = body.slice(0, limit - mark.length) + mark;
   }
   budget.left -= body.length;
   return { outcome: "dir", body };
@@ -734,9 +741,9 @@ function siblingsOf(real: string, scope: JudgeReadScope): { write?: string; name
 }
 
 /** The write text as a block body, shaped like a disk file (masked, windowed, capped, on the shared budget). */
-function writtenBlock(content: string, res: Resolution & { real: string }, asked: string, budget: { left: number }): { outcome: ReadOutcome; body: string } {
+function writtenBlock(content: string, res: Resolution & { real: string }, asked: string, budget: { left: number }): { outcome: ReadOutcome; body: string; continuation?: string } {
   const buf = Buffer.from(content, "utf8");
-  return textBlock(buf.subarray(0, MAX_SCAN_BYTES), buf.length > MAX_SCAN_BYTES, res, asked, budget);
+  return textBlock(buf.subarray(0, MAX_SCAN_BYTES), buf.length > MAX_SCAN_BYTES, res, asked, budget, true);
 }
 
 /** Reads the asked paths of one round (at most `MAX_PATHS_PER_ROUND` are expected; the parser checks). `budget.left` is shared over the rounds of a verdict. */
@@ -751,18 +758,20 @@ export function readPaths(asked: string[], scope: JudgeReadScope, budget: { left
       const text = scope.texts?.[virt.field];
       const rec: ReadRecord = { asked: a, outcome: text && text.trim() ? "ok" : "not-found" };
       let body = "(not found)";
+      let continuation: string | undefined;
       if (rec.outcome === "ok") {
         if (budget.left <= 0) {
           rec.outcome = "budget";
           body = "not read: read budget used up";
         } else {
-          const r = shapeText(text as string, { window: virt.window, jsonl: false, partial: false, base: virt.name }, budget);
+          const r = shapeText(text as string, { window: virt.window, jsonl: false, partial: false, base: virt.name, legacy: true }, budget);
           rec.outcome = r.outcome;
           body = r.body;
+          continuation = r.continuation;
         }
       }
       records.push(rec);
-      blocks.push({ header: `${virt.name}${virt.window ? ` (lines ${virt.window.from}-${virt.window.to})` : ""} -> ${virt.field === "owner" ? "the owner's message, as the harness holds it" : "agent text the harness holds (not the owner's words)"} (${rec.outcome === "ok" ? "text" : HEADER_NOTE[rec.outcome]})`, body });
+      blocks.push({ header: `${virt.name}${virt.window ? ` (lines ${virt.window.from}-${virt.window.to})` : ""} -> ${virt.field === "owner" ? "the owner's message, as the harness holds it" : "agent text the harness holds (not the owner's words)"} (${rec.outcome === "ok" ? "text" : HEADER_NOTE[rec.outcome]})`, body, ...(continuation ? { continuation } : {}) });
       continue;
     }
     let res: Resolution;
@@ -773,6 +782,7 @@ export function readPaths(asked: string[], scope: JudgeReadScope, budget: { left
     }
     const rec: ReadRecord = { asked: a, outcome: res.outcome };
     let body = "";
+    let continuation: string | undefined;
     let fileText = false; // file text is masked by `maskKeys` already
     // a write or edit call of the same message that names this very file (only where the file is readable at all: a closed place stays closed)
     const sib = (res.outcome === "ok" || res.outcome === "not-found") && res.real ? siblingsOf(res.real, scope) : { named: false };
@@ -790,6 +800,7 @@ export function readPaths(asked: string[], scope: JudgeReadScope, budget: { left
         rec.outcome = r.outcome;
         rec.sibling = "shown";
         body = r.body;
+        continuation = r.continuation;
         fileText = true;
         note = `file; ${SIBLING_NEW}`;
       }
@@ -825,17 +836,18 @@ export function readPaths(asked: string[], scope: JudgeReadScope, budget: { left
         const r = readFileBlock(res as Resolution & { real: string; st: fs.BigIntStats }, a, scope, budget);
         rec.outcome = r.outcome;
         body = r.body;
+        continuation = r.continuation;
         fileText = true;
         if (sib.write !== undefined) {
           rec.sibling = "shown";
           note = `file; ${SIBLING_OLD}`;
           const w = writtenBlock(sib.write, res as Resolution & { real: string }, a, budget);
-          extra = { header: header(a, rec, res, `file; ${SIBLING_TEXT}`), body: w.body };
+          extra = { header: header(a, rec, res, `file; ${SIBLING_TEXT}`), body: w.body, ...(w.continuation ? { continuation: w.continuation } : {}) };
         }
       }
     }
     records.push(rec);
-    blocks.push({ header: header(a, rec, res, note ?? HEADER_NOTE[rec.outcome]), body: fileText ? body : body.split("\n").map((l) => redactCommand(l)).join("\n") });
+    blocks.push({ header: header(a, rec, res, note ?? HEADER_NOTE[rec.outcome]), body: fileText ? body : body.split("\n").map((l) => redactCommand(l)).join("\n"), ...(continuation ? { continuation } : {}) });
     if (extra) blocks.push(extra);
   }
   return { blocks, records };

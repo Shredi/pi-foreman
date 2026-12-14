@@ -63,7 +63,7 @@ test("read then clear: round 2 is one fresh user message with the request and th
   assert.ok(b.text.startsWith(a.text), "the follow-up holds the original request");
   const n = nonceOf(a.text);
   assert.ok(b.text.includes(`BEGIN DATA FILE ${n}`) && b.text.includes(`END DATA FILE ${n}`) && b.text.includes("echo hello"));
-  assert.match(b.text, /Decide now, or ask once more/);
+  assert.match(b.text, /Decide now, or request specific missing dependencies with a read verdict/);
   assert.equal(b.count, 1);
   for (const call of reg.calls) assert.ok(!call.keys.includes("tools"), "no model tools");
   assert.equal(a.system, judgeSystemPrompt(true));
@@ -118,14 +118,13 @@ test("the parser: more than 8 paths, a non-string path, an extra field, a long p
   assert.ok("error" in last && /after its last round/.test(last.detail));
 });
 
-test("a read in the third round is invalid_verdict", async () => {
+test("an exact repeated read stops before rereading", async () => {
   put("a.txt", "a\n");
-  const { c, reg } = rig([R("a.txt"), R("a.txt"), R("a.txt")]);
+  const { c, reg } = rig([R("a.txt"), R("a.txt"), V("clear")]);
   const r = await new Classifier().judge(CALL, c);
-  assert.equal(!r.clear && r.cause, "invalid_verdict");
-  assert.match(r.reason, /after its last round/);
-  assert.equal(reg.calls.length, 4);
-  assert.match(reg.calls[2].text, /no more reads/);
+  assert.equal(!r.clear && r.cause, "model");
+  assert.match(r.reason, /repeated request/);
+  assert.equal(reg.calls.length, 2);
 });
 
 test("an unreadable verdict in round 2 repeats round 2's request once; a timeout in round 2 is a timeout", async () => {
