@@ -106,8 +106,8 @@ export async function r11Rig(t: { after(fn: () => void | Promise<void>): void },
     ui: { notify: () => undefined, confirm: async () => false, select: async () => "approve", setStatus: () => undefined, setWidget: () => undefined },
     ...opts.ctx,
   };
-  await handlers.get("session_start")!({ reason: "startup" }, ctx);
   shutdown = async () => handlers.get("session_shutdown")?.({}, ctx);
+  await handlers.get("session_start")!({ reason: "startup" }, ctx);
   const trace = (): Record<string, unknown>[] => {
     const dir = path.join(agentDir, "pi-foreman", "state");
     const f = fs.readdirSync(dir).find((n) => n.startsWith("trace-") && n.endsWith(".jsonl"));

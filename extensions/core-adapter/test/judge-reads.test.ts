@@ -151,10 +151,10 @@ test("race: a file swapped for another inode, and a folder swapped for a symlink
   }
 });
 
-test("reading: 16 KiB cap with a marker, a line window, a window past the scan limit, binary files", () => {
+test("reading: 64 Ki UTF-16 cap with a marker, a line window, a window past the scan limit, binary files", () => {
   const big = put(path.join(wt, "big.txt"), Array.from({ length: 5000 }, (_, i) => `row ${i} ${"lorem ipsum dolor ".repeat(6)}`).join("\n"));
   const r = one(big);
-  assert.ok(r.block.body.length < 16 * 1024 + 300, String(r.block.body.length));
+  assert.ok(r.block.body.length > 16 * 1024 && r.block.body.length < 64 * 1024 + 300, String(r.block.body.length));
   assert.ok(r.block.body.includes("[cut") && r.block.body.includes("#L"));
   const win = one(`${big}#L500-503`).block.body;
   assert.ok(win.includes("row 499 ") && win.includes("row 502 ") && !win.includes("row 498 ") && !win.includes("row 503 "), win);
@@ -166,6 +166,14 @@ test("reading: 16 KiB cap with a marker, a line window, a window past the scan l
   assert.match(b.block.body, /binary file, not shown/);
 });
 
+test("reading: ordinary text cap counts UTF-16 code units", () => {
+  const p = put(path.join(wt, "unicode.txt"), "😀".repeat(33000));
+  const budget = { left: MAX_READ_BUDGET };
+  const body = one(p, S, budget).block.body;
+  assert.match(body, /\[cut at 65536 characters\]/);
+  assert.equal(MAX_READ_BUDGET - budget.left, 65536);
+});
+
 test("reading: a .jsonl file shows 40 lines of at most 1000 characters", () => {
   const f = put(path.join(agent, "sessions", "t", "a.jsonl"), Array.from({ length: 100 }, (_, i) => `line ${i}`).join("\n"));
   const body = one(f).block.body;
@@ -173,14 +181,19 @@ test("reading: a .jsonl file shows 40 lines of at most 1000 characters", () => {
   const g = put(path.join(agent, "sessions", "t", "b.jsonl"), `${"a".repeat(3000)}\n`);
   const text = one(g).block.body;
   assert.ok(text.includes("[cut]") && !text.includes("a".repeat(1001)));
+  const h = put(path.join(agent, "sessions", "t", "c.jsonl"), Array(40).fill("a".repeat(1000)).join("\n"));
+  assert.match(one(h).block.body, /\[cut at 16384 characters\]/);
 });
 
-test("reading: the 64 KiB budget turns a later path into a budget block; secrets are masked", () => {
-  const files = [1, 2, 3, 4, 5].map((n) => put(path.join(wt, `bud${n}.txt`), Array.from({ length: 3000 }, (_, i) => `n${n} row ${i} ${"lorem ipsum dolor ".repeat(6)}`).join("\n")));
+test("reading: eight full windows spend the 512 Ki UTF-16 budget; secrets are masked", () => {
+  const files = Array.from({ length: 9 }, (_, n) => put(path.join(wt, `bud${n}.txt`), `${"x".repeat(65537)}\n`));
   const budget = { left: MAX_READ_BUDGET };
-  const r = readPaths(files, S, budget);
-  assert.deepEqual(r.records.map((x) => x.outcome), ["ok", "ok", "ok", "ok", "budget"]);
-  assert.match(r.blocks[4].body, /read budget used up/);
+  const r = readPaths(files.slice(0, 8), S, budget);
+  assert.deepEqual(r.records.map((x) => x.outcome), Array(8).fill("ok"));
+  assert.equal(budget.left, 0);
+  const next = readPaths([files[8]], S, budget);
+  assert.equal(next.records[0].outcome, "budget");
+  assert.equal(next.blocks[0].body, "not read: read budget used up");
   const sec = put(path.join(wt, "sec.sh"), "export API_TOKEN=abc123verysecretvalue\necho ghp_abcdefghijklmnop1234\n");
   const body = one(sec).block.body;
   assert.ok(!body.includes("abc123verysecretvalue") && !body.includes("ghp_abcdefghijklmnop1234"), body);

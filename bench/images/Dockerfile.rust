@@ -2,7 +2,7 @@
 #   src.tar.gz         the repository snapshot (workspace manifests, Cargo.lock, the crate)
 #   known-limits.md    rig facts (required by COPY; may be empty) for `/retro --known-limits` (see docs/bench.md)
 # docker build --build-arg PREBUILD_PKG=<crate> <context>
-FROM rust:1-slim-bookworm
+FROM rust:1-slim-bookworm@sha256:e7e97f5b70b6b2ddad4aa07a235d2cf56863618ea254483aebf9e93fbac6f3bc
 ARG PREBUILD_PKG
 
 # bash is required by Harbor's docker environment; git so the agent can diff
