@@ -1,0 +1,33 @@
+{
+  "revision": "bd19d7d79713c6114ca94ea9be3a60b2a49adb3f",
+  "scope": "Direct helper probe only; not runner integration evidence.",
+  "source": "scripts/test_tmp_root.mjs",
+  "source_git_blob": "aa7902ca4bb5d941b8068c12792796a5c7ac5940",
+  "results": [
+    {
+      "os": "linux",
+      "node": "v26.15.0",
+      "checks": {
+        "custom-temp-selection": "pass",
+        "literal-tmp-cache-selection": "pass",
+        "temp-own-cleanup-and-foreign-marker": "pass",
+        "cache-own-cleanup-and-foreign-marker": "pass",
+        "selected-base-own-root-exit-cleanup": "pass",
+        "inherited-root-preserved": "pass"
+      },
+      "exit_status": 0
+    },
+    {
+      "os": "win32",
+      "node": "v25.8.1",
+      "checks": {
+        "windows-cache-selection": "pass",
+        "temp-own-cleanup-and-foreign-marker": "pass",
+        "cache-own-cleanup-and-foreign-marker": "pass",
+        "selected-base-own-root-exit-cleanup": "pass",
+        "inherited-root-preserved": "pass"
+      },
+      "exit_status": 0
+    }
+  ]
+}
