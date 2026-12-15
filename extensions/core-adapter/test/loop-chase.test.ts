@@ -31,13 +31,15 @@ test("an after-reload high-stakes resume may have a gate key but not original ch
   const saved = hsStateOfEntry({ fired: null, runIds: [{ id: "old", cwd: "/checkout" }], runs: [], bases: {} });
   assert.ok(saved);
   hs.load(saved);
-  hs.beginKeyed("call", "/checkout", "/checkout", "old", true);
+  hs.beginKeyed("call", "/checkout", "/checkout", "old");
+  hs.markResumed("call");
   hs.settle("call", "new", false);
   assert.equal(hs.gateKeyOf("new"), "/checkout");
   assert.equal(hs.originalGateKeyOf("new"), null);
   hs.beginKeyed("fresh", "/checkout", "/checkout");
   hs.settle("fresh", "same-id", false);
-  hs.beginKeyed("resume", "/checkout", "/recomputed", "same-id", true);
+  hs.beginKeyed("resume", "/checkout", "/recomputed", "same-id");
+  hs.markResumed("resume");
   hs.settle("resume", "same-id", false);
   assert.equal(hs.gateKeyOf("same-id"), "/recomputed");
   assert.equal(hs.originalGateKeyOf("same-id"), "/checkout");

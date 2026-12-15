@@ -6299,7 +6299,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       }
       if (event.toolName === "subagent" && !s.isChild && hsLaunch) {
         // the launch passed every check: it counts as running; the foreman's own request is a reason too (foreman)
-        s.hs.beginKeyed(event.toolCallId, hsLaunch.root, hsLaunch.gateKey, hsLaunch.from, actionOf(input) === "resume");
+        s.hs.beginKeyed(event.toolCallId, hsLaunch.root, hsLaunch.gateKey, hsLaunch.from);
+        if (actionOf(input) === "resume") s.hs.markResumed(event.toolCallId);
         hsFire(s, ["foreman"]);
         persistCeremonyState(s);
       }

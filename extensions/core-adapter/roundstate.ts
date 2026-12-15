@@ -6,7 +6,7 @@
 // its ceremony-state entry only, never the approval store (index.ts), and no parent file (`ruling.md`, `ruling-plan.md`) approves a plan. Any other
 // field (`approved: true`) is ignored. A different handoff dir or plan hash discards the whole file (re-ceremony). A file of an older version (`chains`, review
 // counters) restores its main chain's state and drops the counters. The caps-reset
-// watermark (`capsResetAt`, ms epoch of the last parent brief that lifted the loop stop and the budgets) is kept, so a reload does not apply it twice.
+// watermark (`capsResetAt`, ms epoch of the last parent brief that reset the review comparison and lifted the budgets) is kept, so a reload does not apply it twice.
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { Verdict } from "./rounds.ts";

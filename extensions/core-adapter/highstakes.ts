@@ -288,11 +288,15 @@ export class HighStakes {
   }
 
   /** As `begin`, with the review gate key of the launch's checkout (reviewgates.ts: the toplevel, "" when it did not resolve) and the incomplete run the launch continues (`from`). */
-  beginKeyed(callId: string, cwd: string, gateKey: string, from?: string, resumed = false): void {
+  beginKeyed(callId: string, cwd: string, gateKey: string, from?: string): void {
     this.begin(callId, cwd);
     this.pendingKeys.set(callId, gateKey);
     if (from) this.pendingFrom.set(callId, from);
-    if (from && resumed) this.pendingResumed.add(callId);
+  }
+
+  /** Marks a keyed launch as a resume of its `from` run (call after `beginKeyed`). */
+  markResumed(callId: string): void {
+    if (this.pendingFrom.has(callId)) this.pendingResumed.add(callId);
   }
 
   /** The run that ended without a verdict and may still be resumed, if any. */

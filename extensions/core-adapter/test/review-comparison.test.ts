@@ -230,6 +230,7 @@ test("a parent brief breaks comparisons on detection, not on file arrival", asyn
   }
   assert.equal(hints().length, 1);
   await a.call("grep", { pattern: "new", path: "." });
+  assert.deepEqual((await w.traceEvents()).filter((r) => r.event === "cap_reset").map((r) => [r.by, r.count]), [["brief", 1]]);
   await record(a, fail("after detection"), w.project);
   assert.equal(hints().length, 1);
   await record(a, fail("paired after detection"), w.project);

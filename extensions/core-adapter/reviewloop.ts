@@ -2,6 +2,17 @@
 import type { ReviewResult } from "./occasion.ts";
 import { reviewComparisonEvidence } from "./ledgerblock.ts";
 
+export type ReviewKind = "plan" | "code";
+export type LoopRule = "repeat" | "stalled" | "chase";
+
+/** The retired loop guard's stop. Kept as the input type of `buildCeremonyState`, which accepts and ignores it; never persisted. */
+export interface LoopStop {
+  rule: LoopRule;
+  kind: ReviewKind;
+  sig: string[];
+  plan?: string;
+}
+
 export type ReviewSamples = Map<string, { run: string; evidence: string }>;
 
 /** Retain only the latest usable FAIL for each scope, at most 32 across plans and code. */

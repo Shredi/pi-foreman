@@ -60,7 +60,8 @@ for (const c of cases) {
     const state = lastRun();
     assert.equal(held(), true);
     assert.equal(state?.verdict, "fail", `the FAIL is recorded before the ${c.kind} launch returns (blocked: ${String(res?.block)})`);
-    if (c.revises && !res?.block) {
+    if (c.revises) {
+      assert.notEqual(res?.block, true, "the valid builder launch is admitted");
       await a.fire("tool_result", { toolName: "subagent", toolCallId: id, input, details: { runId: `run-${id}` }, content: [{ type: "text", text: "started" }], isError: false });
       await persisted(w, (s) => s?.runs?.at(-1)?.revised === true);
       assert.equal(lastRun()?.revised, true);
