@@ -13,6 +13,13 @@
 //   - reviewgates.ts:18 stands (last PASS, not revised): index.ts:7486 / :7641 touch-ups, index.ts:7869 / :7887 / :7889 / :7942 the finish gate (agent_before_settle), reviewgates.ts:51 goneDropped, :65 settledDropped, :79 :80 coveredDropped, :144 openPathList.
 //   - index.ts:8324 foreman_triage: reviewFailed = combined gate last FAIL or failed === true (lowering the tier is refused).
 //   - index.ts:8789 ledger note: headlessPass after an attested mark.
+//   - index.ts:5715-5716 dupReview (the repeat-review refusal): `await s.reviewSync` first, then standsFor / vAccepts; index.ts:5723 passMarks (markKeyOf :1740); index.ts:6844 passSnaps (commentOnlyNow); index.ts:7917 finish coverers (passMarks head).
+//   - addon.ts:218 reviewStateOf, highstakes.ts:634 launchRefusal (index.ts hsLaunchGuard :1856 awaits reviewSync before it reads the gate), containrefs.ts:24 (stands per checkout).
+// The writers of PASS evidence (derived by grep over index.ts for appendReview, s.reviewGates / gatesVerdict / gatesClearFail, passMarks, passSnaps, s.reviewSync =):
+//   - chain links that carry the sync-failure generation (s.syncGen, in memory) and skip their PASS write when it moved: index.ts:4246-4260 run-end PASS record; index.ts:6737-6745 passMarks / passSnaps; index.ts:6750-6760 touch-up (revised:false);
+//     index.ts:2090-2091 hsRunEnd high-stakes PASS record; index.ts:4452-4456 plan PASS record; index.ts:2148-2157 coverNow alias PASS (via coverHead :2176, restoreGate :2207); index.ts:1818-1830 gatesClearFail runs inside the run-end link (hsNormalPass).
+//   - the generation moves in reviewSyncFailed (index.ts:1990, also clears passMarks / passSnaps) and in lateReviewFail's withdrawal link (index.ts:2027-2028, clears them too). FAIL writes (invalidatePasses :1963, gatesVerdict fail) are never skipped.
+//   - synchronous at a run end (no link, no race): index.ts:4209 gatesVerdict of the run's verdicts; index.ts:2206 restoreGate's restored gate. Ledger item marks (markByReview :6838) are no gate evidence.
 // Rows: the PASS shapes; columns: the readers a user can drive (PR gate / pr_create {cwd}, mark V, finish settle, foreman_triage lowering); triggers: late FAIL after a reload, review sync error.
 import "./_hermetic-env.mjs";
 import { test } from "node:test";
@@ -109,6 +116,12 @@ async function assertWithdrawn(a: Rig, c: Ctx, label: string): Promise<void> {
   if (c.sib) assert.equal(await prCreateCwd(a, c.sib), "pr_refused", `${label}: pr_create {cwd: sibling}`);
   assert.match(await markV(a), /refused/, `${label}: mark V`);
   assert.match(await lower(a), /refused|review_failed/i, `${label}: foreman_triage lowering`);
+  await dupColumn(a, c, label);
+}
+
+async function dupColumn(a: Rig, c: Ctx, label: string): Promise<void> {
+  const r = await launch(a, "reviewer", "review item 1", { cwd: c.proj });
+  assert.equal(r.blocked, null, `${label}: dupReview does not refuse a recovery reviewer: ${r.blocked}`);
 }
 
 const ROWS: RowName[] = ["headed", "headless cwd+tree", "headless no cwd", "sibling same head as FAIL", "sibling other head", "two checkouts passed"];
@@ -141,6 +154,56 @@ for (const row of ROWS) {
     await assertWithdrawn(c.a, c, row);
   });
 }
+
+for (const row of ROWS) {
+  test(`withdraw table: ${row} x review sync error, dupReview first (no explorer drains the chain)`, async (t) => {
+    const c = await arrange(t, row);
+    const r3 = await launch(c.a, "reviewer", "[pre-pr] review again", { cwd: c.proj });
+    const g = gitThrowsOnce(t);
+    c.a.endRunAs(r3.id, "reviewer", "Overall verdict: PASS", c.proj);
+    g.arm();
+    await dupColumn(c.a, c, row); // the first reader after the failing end: it waits for the chain and reads the withdrawal
+    assert.ok(g.threw(), "the sync link threw");
+  });
+}
+
+test("withdraw table: an already materialized same_tree alias x late FAIL after reload and x review sync error", async (t) => {
+  for (const trigger of ["late FAIL", "sync error"] as const) {
+    const { w, a } = await setup(t, { noOwner: true, cfg: { tools: { pr: true } }, world: { realSnapshot: true } });
+    const proj = fs.realpathSync.native(w.project);
+    fs.writeFileSync(path.join(proj, "a.ts"), "export const x = 1;\n");
+    git(proj, "add", "a.ts");
+    git(proj, "commit", "-q", "-m", "code");
+    const r1 = await launch(a, "reviewer", "[pre-pr] review code", { cwd: proj });
+    await endRecord(a, r1, "reviewer", { verdict: "pass" } as never, proj);
+    await new Promise((x) => setTimeout(x, 200));
+    fs.mkdirSync(path.join(proj, ".workflow"), { recursive: true });
+    fs.writeFileSync(path.join(proj, ".workflow", "n1.txt"), "1\n");
+    git(proj, "add", "-f", ".workflow/n1.txt");
+    git(proj, "commit", "-q", "-m", "wf 1");
+    assert.equal(await pr(a), "", "the same_tree alias is materialized on the new commit");
+    const r2 = await launch(a, "reviewer", "[pre-pr] review again", { cwd: proj });
+    let b = a;
+    if (trigger === "late FAIL") {
+      await a.down("reload");
+      b = await w.adapter("reload");
+      assert.ok(a.record(r2.id, FAIL as never));
+      b.endEvent({ runId: `run-${r2.id}`, agent: "reviewer", status: "completed", success: true, results: [{ agent: "reviewer", status: "completed", success: true, cwd: proj, output: "report" }] });
+      await new Promise((x) => setTimeout(x, 300));
+    } else {
+      const g = gitThrowsOnce(t);
+      a.endRunAs(r2.id, "reviewer", "Overall verdict: PASS", proj);
+      g.arm();
+      await dupColumn(a, { w, a, proj, sib: null }, trigger);
+      assert.ok(g.threw());
+    }
+    assert.notEqual(await pr(b), "", `${trigger}: the materialized alias is refused`);
+    fs.writeFileSync(path.join(proj, ".workflow", "n2.txt"), "2\n");
+    git(proj, "add", "-f", ".workflow/n2.txt");
+    git(proj, "commit", "-q", "-m", "wf 2");
+    assert.notEqual(await pr(b), "", `${trigger}: a later same-tree commit mints no new alias`);
+  }
+});
 
 test("withdraw table: a new reviewer PASS after the sync error allows lowering and mark V again", async (t) => {
   const c = await arrange(t, "headed");

@@ -571,6 +571,11 @@ interface Session {
   hsOwn: string | null;
   /** Pending HEAD reads of `reviews`; the PR gate waits for it. */
   reviewSync: Promise<void>;
+  /**
+   * Foreman only, memory only: counts the failed review-sync links and late-FAIL withdrawals. A chain link that writes PASS evidence captures it when it is queued
+   * (a run-end link: when its run ended) and skips the write when it moved, so a PASS of a run that ended before a failure never lands after the withdrawal.
+   */
+  syncGen: number;
   /** The PASS marks of the ledgers, in order; reviewSync waits for each (a slow ledger write does not wait for a snapshot's git). */
   markSync: Promise<void>;
   /** Foreman only: review runs whose record items were marked (reviewmarks.ts), so each run marks once. */
@@ -1351,6 +1356,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       set reviewSync(next: Promise<void>) {
         reviewSyncHead = next.catch((err) => reviewSyncFailed(s, err)); // a failed link never poisons the later ones
       },
+      syncGen: 0,
       markSync: Promise.resolve(),
       reviewMarked: new Set(),
       reviewRecords: new Map(),
@@ -1975,12 +1981,20 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     if (wasHeadless) add({ head: null });
   }
 
+  /** A PASS write of a link was skipped: the sync failed after its run ended. Traced; the withdrawal stands. */
+  function skippedPass(s: Session, runId?: string): void {
+    s.trace?.emit({ event: "review_pass_skipped", ...(runId ? { runId } : {}), reason: "sync_failed_since" });
+  }
+
   /** A link of the review sync chain threw: traced, and the gates fail closed (every PASS is withdrawn, the review reads as no verdict) until a reviewer passes again; the chain goes on. */
   function reviewSyncFailed(s: Session, err: unknown): void {
+    s.syncGen++;
     try {
       s.trace?.emit({ event: "review_sync_error", error: (err instanceof Error ? err.message : String(err)).slice(0, 120) });
       if (s.isChild) return;
       invalidatePasses(s, "reviewer", undefined);
+      s.passMarks = {};
+      s.passSnaps = {};
       s.reviewGates = gatesVerdict(s.reviewGates, null, [null], Date.now());
       // a verdict that could not be recorded leaves no PASS run to mark V against, and reads as an unresolved failed review until a new reviewer PASS (onReviewVerdicts clears it)
       s.reviewGates = Object.fromEntries(Object.entries(s.reviewGates).map(([k, g]) => [k, { ...(({ passRun: _p, ...rest }) => rest)(g), failed: true }]));
@@ -2011,7 +2025,10 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     s.reviewGates = gatesVerdict(s.reviewGates, null, ["fail"], Date.now(), runId);
     raiseOnReviewFail(s);
     s.reviewSync = s.reviewSync.then(() => {
+      s.syncGen++; // a PASS queued before this withdrawal never lands after it
       invalidatePasses(s, r.role, runId);
+      s.passMarks = {};
+      s.passSnaps = {};
       s.trace?.emit({ event: "review_recorded", role: r.role, runId, verdict: "fail", head: null, via: "after_reload" });
       persistCeremonyState(s);
     });
@@ -2069,7 +2086,9 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       s.reviewGates = gatesMarkStood(s.reviewGates, gatesVerdict(s.reviewGates, key ? [key] : null, ["fail"], failAt, runId));
       raiseOnReviewFail(s);
     }
+    const gen = s.syncGen;
     s.reviewSync = s.reviewSync.then(async () => {
+      if (verdict === "pass" && s.syncGen !== gen) return skippedPass(s, runId); // the run ended before a sync failure: its PASS lands after no withdrawal
       const dir = r.cwd ?? root;
       const h = await reviewedHeadVia(start, trees, dir, await headOf(dir));
       const n = verdict === "fail" ? s.hs.recordFail(root, h.head, r.text, { repoKey: await repoKeyOf(root), gateKey: key || null, failAt }) : s.hs.record(root, verdict, h.head, r.text);
@@ -2126,13 +2145,14 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   }
 
   /** D117: alias records for `head` (reviewcover.ts), appended and persisted; `cwd` only orders the search. Runs inside the review sync (restoreGate) or through {@link coverHead}. */
-  async function coverNow(s: Session, head: string, cwd?: string): Promise<void> {
+  async function coverNow(s: Session, head: string, cwd?: string, gen = s.syncGen): Promise<void> {
     if (s.isChild || !/^[0-9a-f]{40,64}$/.test(head) || s.reviews.length === 0) return;
     const first = cwd ? await rootOf(cwd) : null;
     const hs = s.hs.state();
     const { open, after } = aliasFloor(hs.runs);
     if (open) return; // a high-stakes FAIL of any checkout still stands: its content may be what a commit holds, and no tree of it is known
     const made = await coverAliases(s.reviews, head, { first, blocked: () => false, after, treeOf: commitTreeOf }); // a PASS older than a high-stakes FAIL never covers content that FAIL refused
+    if (s.syncGen !== gen) return; // queued before a sync failure: its alias PASS is not minted after the withdrawal
     for (const { rec, from } of made) {
       appendReview(s.reviews, rec);
       if (from && s.sentBackHeads.includes(from)) s.sentBackHeads = [...new Set([...s.sentBackHeads, head])]; // a same-tree commit does not escape a send-back
@@ -2155,7 +2175,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   /** {@link coverNow} in order with the run-end records of the review sync; never throws. */
   async function coverHead(s: Session, head: string, cwd?: string): Promise<void> {
     if (s.isChild) return;
-    s.reviewSync = s.reviewSync.then(() => coverNow(s, head, cwd)).catch(() => undefined);
+    const gen = s.syncGen;
+    s.reviewSync = s.reviewSync.then(() => coverNow(s, head, cwd, gen)).catch(() => undefined);
     await s.reviewSync;
   }
 
@@ -2183,9 +2204,10 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     s.steps = { builder: Math.max(s.steps.builder, 1), reviewer: Math.max(s.steps.reviewer, 1) };
     const key = last.cwd ?? SESSION_WIDE;
     s.reviewGates = { [key]: { last: "pass", revised: false } };
+    const gen = s.syncGen;
     if (last.head) s.reviewSync = s.reviewSync.then(async () => {
       const cur = await headOf(last.cwd ?? s.cwd);
-      if (cur && cur !== last.head) await coverNow(s, cur, last.cwd).catch(() => undefined); // a commit of exactly the reviewed content keeps the PASS
+      if (cur && cur !== last.head) await coverNow(s, cur, last.cwd, gen).catch(() => undefined); // a commit of exactly the reviewed content keeps the PASS
       if (cur !== last.head && !gateReviews(s).some((r) => r.via === "same_tree" && r.head === cur) && s.reviewGates[key]?.last === "pass") s.reviewGates = gatesRevise(s.reviewGates, key === SESSION_WIDE ? null : key);
     });
   }
@@ -4209,6 +4231,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           s.launchTreesWf.delete(runId);
           const startAt = s.launchAt.get(runId);
           s.launchAt.delete(runId);
+          const gen = s.syncGen; // taken at the run end, before the links this end queues
           const hsRoot = s.hs.ownerOf(runId);
           const resumedCheckout = resumeCheckouts.get(runId);
           resumeCheckouts.delete(runId);
@@ -4221,6 +4244,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
             const factsRoot = memoryRoot(s, runId, r.cwd);
             s.mem.setFailOpen(factsRoot, r.verdict === "fail");
             s.reviewSync = s.reviewSync.then(async () => {
+              if (r.verdict === "pass" && s.syncGen !== gen) return skippedPass(s, runId); // the run ended before a sync failure: no PASS lands after the withdrawal
               const cwd = r.cwd ?? resumedCheckout ?? s.cwd;
               const h = await reviewedHeadVia(start, startTrees, cwd, await headOf(cwd));
               const prev = s.reviews.findLast((x) => x.kind === "code" && !x.via); // an alias (coverHead) is no review round
@@ -4424,7 +4448,9 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         reviewed.add(rp.plan.path);
         if (hash === rp.plan.hash) current.add(rp.plan.path);
         const state = hash;
+        const gen = s.syncGen;
         s.reviewSync = s.reviewSync.then(async () => {
+          if (r.verdict === "pass" && s.syncGen !== gen) return skippedPass(s, runId);
           const prev = s.reviews.findLast((x) => x.kind === "plan");
           const rec: ReviewRecord = { role: r.role, verdict: r.verdict, head: null, kind: "plan", state, sig: r.verdict === "fail" ? sigOf(r.items, r.findings) : [] };
           appendReview(s.reviews, rec);
@@ -5686,6 +5712,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         let dupRoots: (string | null)[] = [];
         if (dupOn && actionOf(input) === "resume") dupRoots = (s.reviewRoots.get(resumeTarget(input) ?? "") ?? [null]).slice();
         else if (dupOn && actionOf(input) === null) dupRoots = await Promise.all(reviewDirs(ctx, input).map((d) => rootOf(d)));
+        if (dupOn) await s.reviewSync; // a PASS or its withdrawal still being recorded lands before standsFor / vAccepts / passMarks read it
         const dup = dupOn && !gotFindings ? dupReview(standsFor(s.reviewGates, dupRoots) && vAccepts(liveGates(s)) ? { last: "pass", revised: false } : initialReviewGate(), launchRoles(s, input), input, occasions) : null;
         if (dup) {
           const agent = [...new Set(launchRoles(s, input).filter((r) => REVIEW_ROLES.includes(r)))].join(",");
@@ -6701,6 +6728,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       }
       const at = Date.now();
       const ledger = ledgerSignal(s);
+      const gen = s.syncGen;
       for (const k of passedKeys) {
         const cwd = k === SESSION_WIDE ? (results.find((r) => r.counts)?.cwd ?? s.cwd) : k;
         if (k !== SESSION_WIDE) s.builderRunsByRoot[k] ??= 0;
@@ -6708,7 +6736,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         const snapNow = Promise.all([worktreeTree(cwd), headOf(cwd)]); // taken at the run end, in step with the ledger marks queued above, not after them
         s.reviewSync = s.reviewSync.then(async () => {
           const [tree, head] = await snapNow;
-          if (s.reviewGates[k]?.last !== "pass") return;
+          if (s.syncGen !== gen || s.reviewGates[k]?.last !== "pass") return; // a sync failure since the run ended withdrew this PASS
           if (tree) s.passSnaps[k] = { cwd, tree };
           else delete s.passSnaps[k];
           s.passMarks[k] = { cwd, at, head, tree, ledger, builderRuns };
@@ -6718,7 +6746,9 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     }
     const touchUp = s.touchUps.get(runId);
     s.touchUps.delete(runId);
+    const touchGen = s.syncGen;
     if (touchUp !== undefined) s.reviewSync = s.reviewSync.then(async () => {
+      if (s.syncGen !== touchGen) return;
       const g = s.reviewGates[touchUp];
       // another builder still running in this checkout (unknown checkouts count) may have written code: its own end decides
       const others = [...s.runningBuilders].filter(([, r]) => r === null || r.includes(touchUp));
@@ -6727,7 +6757,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         if (g?.last === "pass" && g.revised && next) s.touchUps.set(next[0], touchUp); // the last of them to end decides
         return;
       }
-      if (g?.last === "pass" && g.revised && (await commentOnlyNow(s, touchUp))) {
+      if (g?.last === "pass" && g.revised && (await commentOnlyNow(s, touchUp)) && s.syncGen === touchGen) {
         s.reviewGates = { ...s.reviewGates, [touchUp]: { ...g, revised: false } };
         persistCeremonyState(s);
       }
