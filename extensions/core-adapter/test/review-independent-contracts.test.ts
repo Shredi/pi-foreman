@@ -23,6 +23,7 @@ const prePr = async (a: Adapter, cwd: string, text: string): Promise<void> => {
     assert.ok(Date.now() < end, "the review round was not recorded within 10 s");
     await tick(25);
   }
+  await tick(150); // the comparison runs on its own chain after the record
 };
 const custom = (customType: string, content = "update") => ({ role: "custom", customType, content, details: {} });
 

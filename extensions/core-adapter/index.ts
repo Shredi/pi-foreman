@@ -569,6 +569,8 @@ interface Session {
   hsOwn: string | null;
   /** Pending HEAD reads of `reviews`; the PR gate waits for it. */
   reviewSync: Promise<void>;
+  /** Review comparisons (reviewloop.ts) run here, never on reviewSync: a slow lookup cannot delay a verdict's record, a head read or a gate. Every step has its own catch. */
+  comparisonSync: Promise<void>;
   /** The PASS marks of the ledgers, in order; reviewSync waits for each (a slow ledger write does not wait for a snapshot's git). */
   markSync: Promise<void>;
   /** Foreman only: review runs whose record items were marked (reviewmarks.ts), so each run marks once. */
@@ -1343,6 +1345,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       hsSkipped: new Set(),
       hsOwn: null,
       reviewSync: Promise.resolve(),
+      comparisonSync: Promise.resolve(),
       markSync: Promise.resolve(),
       reviewMarked: new Set(),
       reviewRecords: new Map(),
@@ -1949,6 +1952,28 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     }
   }
 
+  /** Comparison work on its own chain, after the earlier comparison steps; a failure ends only that step. */
+  function compareNow(s: Session, work: () => unknown): void {
+    s.comparisonSync = s.comparisonSync.then(work).then(() => undefined, () => undefined);
+  }
+
+  /**
+   * A place on the comparison chain taken at the run end, in the order of run ends. The returned function gives the
+   * work once the verdict's record is saved (null: nothing to compare); the first call counts. The chain waits for it, the record never does.
+   */
+  function comparisonSlot(s: Session): (work: (() => unknown) | null) => void {
+    let fill: (work: (() => unknown) | null) => void = () => undefined;
+    const filled = new Promise<(() => unknown) | null>((resolve) => { fill = resolve; });
+    compareNow(s, async () => { await (await filled)?.(); });
+    return fill;
+  }
+
+  /** The record's promise, passed through; the slot is released (nothing to compare) when the record ended without filling it. */
+  function closeSlot(record: Promise<void>, slot: ((work: null) => void) | null): Promise<void> {
+    if (slot) void record.then(() => slot(null), () => slot(null));
+    return record;
+  }
+
   /** A review run that did not complete gives no record, for the notice path too: null is cached and the route (persisted, so a reload knows) says `failed`. */
   function failedReviewRun(s: Session, runId: string): void {
     capSet(s.reviewRecords, runId, null);
@@ -1995,7 +2020,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     const verdict = r?.verdict;
     if (!r || !verdict) {
       if (r?.incomplete) s.trace?.emit({ event: "high_stakes", kind: "incomplete" });
-      s.reviewSync = s.reviewSync.then(() => recordComparison(s, "code", samples, runId, null));
+      compareNow(s, () => recordComparison(s, "code", samples, runId, null));
       keepIncomplete();
       return;
     }
@@ -2007,13 +2032,14 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       s.reviewGates = gatesMarkStood(s.reviewGates, gatesVerdict(s.reviewGates, key ? [key] : null, ["fail"], failAt, runId));
       raiseOnReviewFail(s);
     }
-    s.reviewSync = s.reviewSync.then(async () => {
+    const slot = comparisonSlot(s); // the comparison's place in the order of run ends; the record never waits for it
+    s.reviewSync = closeSlot(s.reviewSync.then(async () => {
       const dir = r.cwd ?? root;
       const h = await reviewedHeadVia(start, trees, dir, await headOf(dir));
       const repoKey = verdict === "fail" ? await repoKeyOf(root) : null;
       const n = verdict === "fail" ? s.hs.recordFail(root, h.head, r.text, { repoKey, gateKey: key || null, failAt }) : s.hs.record(root, verdict, h.head, r.text);
       if (n === 0) {
-        recordComparison(s, "code", samples, runId, null, candidate);
+        slot(() => recordComparison(s, "code", samples, runId, null, candidate));
         return;
       }
       if (verdict === "fail") {
@@ -2021,10 +2047,10 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         if (live.length !== s.reviews.length) s.reviews.splice(0, s.reviews.length, ...live); // stale aliases do not persist
       }
       if (verdict === "fail") s.mem.setFindings(root, null); // D128: the last FAIL is now a high-stakes one; its findings block is the one a re-review gets
-      persistCeremonyState(s); // the record is saved before the comparison's Git lookup: a slow lookup never delays or loses it
-      recordComparison(s, "code", samples, runId, await codeComparisonScope(candidate, original), candidate);
       s.trace?.emit({ event: "review_high_stakes", verdict, head: h.head, count: n });
-    });
+      persistCeremonyState(s);
+      slot(async () => recordComparison(s, "code", samples, runId, await codeComparisonScope(candidate, original), candidate)); // after the record is saved, on the comparison chain
+    }), slot);
   }
 
   /** The finish gate's high-stakes entries and hint (the pass only once every ledger item but V is marked). */
@@ -3120,19 +3146,11 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   pi.on("session_shutdown", async (event, ctx) => {
     const s = sessionFor(ctx);
     if (!s) return;
-    s.comparison = { code: new Map(), plan: new Map() }; // invalidate pending verdict callbacks before shutdown awaits
-    // a review result still being recorded lands (and is persisted) before the next session reads the state; a hung or failed record cannot hold a reload for long or skip the cleanup below
-    if (!s.isChild) {
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      try {
-        await Promise.race([settledReviewSync(s).catch(() => undefined), new Promise<void>((resolve) => { timer = setTimeout(resolve, 10_000); })]);
-      } finally {
-        clearTimeout(timer);
-      }
-    }
-    void s.stripSampler?.stop(); // before any await: another session takes the measuring lease on its next tick
-    s.stripSampler = null;
+    // first, before any await: no comparison is published from here on, and the callbacks pending on the comparison chain find their samples replaced
     closingSessions.add(s.id); // a dialog cut off from here on stays in its open-dialog file: the restart asks again
+    s.comparison = { code: new Map(), plan: new Map() };
+    void s.stripSampler?.stop(); // before any await
+    s.stripSampler = null;
     const viaClose = close.shutdownByClose(s.id); // the close flow's own mark (set just before its ctx.shutdown()); an active flow alone is no close: a reload or signal during it keeps the file
     const realClose = viaClose || (event?.reason === "quit" && signalEnded() === undefined); // D307: a deliberate close (the close flow, an owner /quit) drops the open-dialog file; reload, resume, new, fork, a signal (SIGTERM, SIGHUP: Pi also sends quit) and a crash keep it
     await s.remote?.shutdown(); // a joined share is told, best effort; the loop stops
@@ -4094,7 +4112,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           // A run surviving reload supplies no new comparison evidence; its missing record breaks the affected chain.
           const route = s.ledgerByRun.get(runId)?.review;
           if (s.hs.ownerOf(runId) !== null || (route && !route.shadow && countsForItems(route.occasion))) {
-            s.reviewSync = s.reviewSync.then(() => recordComparison(s, "code", samples.code, runId, null));
+            compareNow(s, () => recordComparison(s, "code", samples.code, runId, null));
           }
           if (route && !route.shadow && route.occasion === "plan-review") recordComparison(s, "plan", samples.plan, runId, null);
         }
@@ -4113,7 +4131,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           const unknownReview = !reviewLaunch && !route && hsOwner === null && (s.launchedRoles.get(runId) ?? []).some((r) => REVIEW_ROLES.includes(r));
           compareCode = hsOwner === null && occasions.some(countsForItems);
           if (!s.isChild && unknownReview) {
-            s.reviewSync = s.reviewSync.then(() => recordComparison(s, "code", samples.code, runId, null));
+            compareNow(s, () => recordComparison(s, "code", samples.code, runId, null));
             recordComparison(s, "plan", samples.plan, runId, null);
           }
           reviewResults = s.isChild ? [] : reviewResultsOfRun(s, runId, data);
@@ -4185,20 +4203,21 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           resumeCheckouts.delete(runId);
           if (hsRoot !== null) {
             if (hsModel(s)) hsRunEnd(s, runId, hsRoot, data, reviewResults, samples.code, start, startTrees, startTreesWf);
-            else s.reviewSync = s.reviewSync.then(() => recordComparison(s, "code", samples.code, runId, null));
+            else compareNow(s, () => recordComparison(s, "code", samples.code, runId, null));
           }
           const counting = reviewResults.filter((x) => x.counts && x.verdict !== null);
           const candidate = compareCode && counting.length === 1 && reviewResults.length === 1 && !s.rejectedRecords.has(runId) ? counting[0] : undefined;
           const roots = s.reviewRoots.get(runId);
           const original = roots?.length === 1 ? roots[0] : null;
-          if (compareCode && !candidate) s.reviewSync = s.reviewSync.then(() => recordComparison(s, "code", samples.code, runId, null));
+          if (compareCode && !candidate) compareNow(s, () => recordComparison(s, "code", samples.code, runId, null));
           let nth = 0;
           for (const r of reviewsWithOutput(data, counting)) {
             const full = counting[nth]?.role === r.role ? counting[nth] : undefined;
             nth++;
             const factsRoot = memoryRoot(s, runId, r.cwd);
             s.mem.setFailOpen(factsRoot, r.verdict === "fail");
-            s.reviewSync = s.reviewSync.then(async () => {
+            const slot = candidate ? comparisonSlot(s) : null; // the comparison's place in the order of run ends; the record never waits for it
+            s.reviewSync = closeSlot(s.reviewSync.then(async () => {
               const cwd = r.cwd ?? resumedCheckout ?? s.cwd;
               const h = await reviewedHeadVia(start, startTrees, cwd, await headOf(cwd));
               const top = await rootOf(cwd);
@@ -4210,7 +4229,6 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
               const released = launched && top && r.verdict === "pass" && full?.occasion === "pre-pr" ? rehashAttach(launched, top) : null;
               const rec: ReviewRecord = { role: r.role, verdict: r.verdict, head: h.head, kind: "code", ...(top ? { cwd: top } : {}), ...(h.why ? { why: h.why } : {}), ...(full && (full.occasion === "pre-pr" || full.occasion === "item") ? { occasion: full.occasion } : {}), ...(tree ? { tree } : {}), ...(startAt !== undefined ? { at: startAt } : {}), run: runId, ...(full?.suites.length ? { suites: full.suites } : {}), ...(released?.kept.length ? { attach: released.kept } : {}), ...(prRiskTags?.length ? { risk: [...prRiskTags] } : {}) };
               appendReview(s.reviews, rec);
-              persistCeremonyState(s); // the record is saved before the comparison's Git lookup: a slow lookup never delays or loses it
               if (rec.verdict === "fail") s.mem.setFailHead(factsRoot, rec.head ?? null); // the head the next re-review there starts from
               if (rec.verdict === "pass" && (rec.occasion === "pre-pr" || rec.occasion === "item")) await hsNormalPass(s, rec.cwd ?? cwd, runId, rec.head).catch(() => undefined); // clears a high-stakes FAIL when this run got its findings
               if (rec.verdict === "pass") void s.prWatches.bodyOpened(); // the reviews line of a PR this session opened follows a new PASS (prbody.ts)
@@ -4219,10 +4237,10 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
               s.live?.flush(); // the pill's review facts
               // pi-subagents wrote the run's output file before this run-end event; the last line names the head the verdict covers
               if (r.outputPath) appendHeadLine(r.outputPath, h, [suitesLine(rec.suites, rec.verdict === "pass" && rec.occasion === "pre-pr"), ...(launched ? [released ? `attach: released ${released.kept.map((a) => a.path).join(", ") || "none"}${released.dropped.length ? `; not released (changed, missing or no longer inside the checkout since the launch): ${released.dropped.join(", ")}` : ""}` : "attach: none released (the verdict is not a [pre-pr] PASS)"] : [])].filter((x): x is string => !!x).join("\n") || null);
-              if (candidate) recordComparison(s, "code", samples.code, runId, await codeComparisonScope(candidate, original), candidate);
               s.trace?.emit({ event: "review_recorded", role: r.role, runId, verdict: r.verdict, head: h.head, why: h.why, ...(h.via ? { via: h.via } : {}) });
               persistCeremonyState(s);
-            });
+              slot?.(async () => recordComparison(s, "code", samples.code, runId, await codeComparisonScope(candidate, original), candidate)); // after the record is saved, on the comparison chain
+            }), slot);
           }
         }
         if (!s.isChild && typeof runId === "string") readonlyRunEnd(s, runId, data);
