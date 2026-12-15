@@ -20,6 +20,13 @@
 //     index.ts:2090-2091 hsRunEnd high-stakes PASS record; index.ts:4452-4456 plan PASS record; index.ts:2148-2157 coverNow alias PASS (via coverHead :2176, restoreGate :2207); index.ts:1818-1830 gatesClearFail runs inside the run-end link (hsNormalPass).
 //   - the generation moves in reviewSyncFailed (index.ts:1990, also clears passMarks / passSnaps) and in lateReviewFail's withdrawal link (index.ts:2027-2028, clears them too). FAIL writes (invalidatePasses :1963, gatesVerdict fail) are never skipped.
 //   - synchronous at a run end (no link, no race): index.ts:4209 gatesVerdict of the run's verdicts; index.ts:2206 restoreGate's restored gate. Ledger item marks (markByReview :6838) are no gate evidence.
+// More readers of PASS evidence (verified by grep, line numbers as of this commit):
+//   - prattach.ts:183 attachRefusal (called at gitpack.ts:501 pr_attach and :535 pr_create): the newest code record of the head in that checkout must be a [pre-pr] PASS holding the files; a withdrawal FAIL record is newer and refuses.
+//   - index.ts:8067 closeCeremonyNote: openSteps over combined(liveGates(s)) (the gates, no record): a failed gate (reviewSyncFailed's `failed: true`, a FAIL entry) keeps the review step open in the note.
+//   - planstate.ts:144-163 prePassHeads / sentBackMark / sentBackRestore: heads whose newest code record is a [pre-pr] PASS go to the sent-back heads (a withdrawal record is newest, so a withdrawn head is not sent back as a PASS).
+//   - index.ts:6876 planOnlyPass: V from plan PASSes only (s.planReviews, no code record, no gate); NOT withdrawn by a code-review sync failure or late code FAIL: the documented out-of-scope race (followup-sync-races.md, readers.test.ts:15).
+//   - restore writes (a PASS comes back from the persisted entry, nothing is withdrawn there): index.ts:2194-2204 restoreGate (reviewGates, passMarks, passSnaps from the entry; an entry without gate: the gate of the newest code record, :2213), index.ts:2554 s.reviews from the entry (the `withdrawn` marker survives: reviews.ts reviewsOfEntry, planstate.ts:182).
+//   - the withdrawal records carry `withdrawn: true` (index.ts invalidatePasses): gates read them as FAIL, the loop stop (index.ts prev at the run-end link, chaseCheck) skips them.
 // Rows: the PASS shapes; columns: the readers a user can drive (PR gate / pr_create {cwd}, mark V, finish settle, foreman_triage lowering); triggers: late FAIL after a reload, review sync error.
 import "./_hermetic-env.mjs";
 import { test } from "node:test";

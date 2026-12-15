@@ -1962,7 +1962,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
    */
   function invalidatePasses(s: Session, role: string, run: string | undefined): void {
     const live = gateReviews(s);
-    const mark = { role, verdict: "fail" as const, kind: "code" as const, ...(run ? { run } : {}) };
+    const mark = { role, verdict: "fail" as const, kind: "code" as const, withdrawn: true as const, ...(run ? { run } : {}) }; // `withdrawn`: no review round (the loop stop and the chase rule skip it)
     const added: ReviewRecord[] = [];
     const add = (rec: Partial<ReviewRecord>): void => {
       const r = { ...mark, head: null, ...rec } as ReviewRecord;
@@ -2019,19 +2019,23 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       if (!hsModel(s)) return;
       const stored = s.hs.launchStartOf(runId);
       // the stored tree is the work-tree snapshot (the treesWf kind), not the commit tree reviewedHeadVia compares
-      hsRunEnd(s, runId, hsRoot, data, new Map([[hsRoot, stored?.head ?? null]]), undefined, new Map([[hsRoot, stored?.tree ?? null]]));
+      // no high-stakes slot left (the cap holds for launches): the FAIL records nothing there but still withdraws every PASS
+      hsRunEnd(s, runId, hsRoot, data, new Map([[hsRoot, stored?.head ?? null]]), undefined, new Map([[hsRoot, stored?.tree ?? null]]), () => withdrawLate(s, r.role, runId));
       return;
     }
     s.reviewGates = gatesVerdict(s.reviewGates, null, ["fail"], Date.now(), runId);
     raiseOnReviewFail(s);
-    s.reviewSync = s.reviewSync.then(() => {
-      s.syncGen++; // a PASS queued before this withdrawal never lands after it
-      invalidatePasses(s, r.role, runId);
-      s.passMarks = {};
-      s.passSnaps = {};
-      s.trace?.emit({ event: "review_recorded", role: r.role, runId, verdict: "fail", head: null, via: "after_reload" });
-      persistCeremonyState(s);
-    });
+    s.reviewSync = s.reviewSync.then(() => withdrawLate(s, r.role, runId));
+  }
+
+  /** The withdrawal of a late FAIL (a chain link): every standing PASS goes, and no PASS queued before it lands after it. */
+  function withdrawLate(s: Session, role: string, runId: string): void {
+    s.syncGen++;
+    invalidatePasses(s, role, runId);
+    s.passMarks = {};
+    s.passSnaps = {};
+    s.trace?.emit({ event: "review_recorded", role, runId, verdict: "fail", head: null, via: "after_reload" });
+    persistCeremonyState(s);
   }
 
   /** A review run that did not complete gives no record, for the notice path too: null is cached and the route (persisted, so a reload knows) says `failed`. */
@@ -2066,7 +2070,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   }
 
   /** A high-stakes run ended with a verdict (not `FAIL INCOMPLETE`, which records nothing): it is recorded for its checkout (a FAIL also sets the review gate). No item mark, no normal review record. */
-  function hsRunEnd(s: Session, runId: string, root: string, data: unknown, start: Parameters<typeof reviewedHeadVia>[0], trees: Parameters<typeof reviewedHeadVia>[1], treesWf?: Parameters<typeof reviewedHeadVia>[1]): void {
+  function hsRunEnd(s: Session, runId: string, root: string, data: unknown, start: Parameters<typeof reviewedHeadVia>[0], trees: Parameters<typeof reviewedHeadVia>[1], treesWf?: Parameters<typeof reviewedHeadVia>[1], unrecordedFail?: () => void): void {
     const r = reviewResultsOfRun(s, runId, data).find((x) => x.verdict !== null || x.incomplete);
     // a run without a verdict (the reviewer recorded `incomplete`, it was cut off, or it left no record) records no run and changes no gate; it is kept to be resumed or handed on (D144)
     const keepIncomplete = (): void => keepHsIncomplete(s, runId, root, data, startValueOf(start, root), startValueOf(treesWf, root));
@@ -2092,7 +2096,10 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       const dir = r.cwd ?? root;
       const h = await reviewedHeadVia(start, trees, dir, await headOf(dir));
       const n = verdict === "fail" ? s.hs.recordFail(root, h.head, r.text, { repoKey: await repoKeyOf(root), gateKey: key || null, failAt }) : s.hs.record(root, verdict, h.head, r.text);
-      if (n === 0) return;
+      if (n === 0) {
+        if (verdict === "fail") unrecordedFail?.();
+        return;
+      }
       const chase = verdict === "fail" ? chaseKeysOf(r.findings, root) : [];
       s.hs.tagRound(root, { seq: nextRoundSeq(s), ...(chase.length > 0 ? { chase } : {}) });
       chaseCheck(s, runId, s.hs.state().runs.findLast((x) => x.cwd === root));
@@ -4247,7 +4254,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
               if (r.verdict === "pass" && s.syncGen !== gen) return skippedPass(s, runId); // the run ended before a sync failure: no PASS lands after the withdrawal
               const cwd = r.cwd ?? resumedCheckout ?? s.cwd;
               const h = await reviewedHeadVia(start, startTrees, cwd, await headOf(cwd));
-              const prev = s.reviews.findLast((x) => x.kind === "code" && !x.via); // an alias (coverHead) is no review round
+              const prev = s.reviews.findLast((x) => x.kind === "code" && !x.via && !x.withdrawn); // an alias (coverHead) and a withdrawal record are no review rounds
               const top = await rootOf(cwd);
               const endTree = await worktreeTree(cwd, true);
               const tree = reviewedTree(startTreesWf, cwd, endTree);
@@ -4367,7 +4374,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   /** Loop guard, chase rule (reviewloop.ts chaseOf): `cur`, a code record or high-stakes run just recorded, against the round before it in the same checkout over all code records and high-stakes runs; a trip sets the stop. */
   function chaseCheck(s: Session, runId: string, cur: ChaseEntry | undefined, plan: string | null = s.plan?.path ?? null): void {
     if (!cur) return;
-    const rounds: ChaseEntry[] = [...s.reviews.filter((x) => x.kind === "code" && !x.via), ...s.hs.state().runs];
+    const rounds: ChaseEntry[] = [...s.reviews.filter((x) => x.kind === "code" && !x.via && !x.withdrawn), ...s.hs.state().runs];
     const shared = chaseOf(rounds, cur);
     if (!shared) return;
     s.loopStop = { rule: "chase", kind: "code", sig: shared, ...(plan ? { plan } : {}) };
@@ -6734,6 +6741,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         if (k !== SESSION_WIDE) s.builderRunsByRoot[k] ??= 0;
         const builderRuns = builderRunsOf(s, k);
         const snapNow = Promise.all([worktreeTree(cwd), headOf(cwd)]); // taken at the run end, in step with the ledger marks queued above, not after them
+        snapNow.catch(() => undefined); // handled here; the chain link awaits it again and a rejection there goes through reviewSyncFailed
         s.reviewSync = s.reviewSync.then(async () => {
           const [tree, head] = await snapNow;
           if (s.syncGen !== gen || s.reviewGates[k]?.last !== "pass") return; // a sync failure since the run ended withdrew this PASS

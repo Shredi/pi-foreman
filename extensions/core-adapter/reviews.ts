@@ -40,6 +40,8 @@ export interface ReviewRecord {
   occasion?: "item" | "pre-pr";
   /** The reviewed content: tree id of the work tree without `.workflow/` when it was the same at launch and at the verdict (a tree that changed while the reviewer ran is never recorded). A commit with exactly this tree gets an alias record (`via`); absent in a record from before it. */
   tree?: string;
+  /** A withdrawal record (index.ts invalidatePasses): a synthetic FAIL that takes a standing PASS away. It gates like a FAIL but is no review round (the loop stop and the chase rule skip it). */
+  withdrawn?: true;
   /** `same_tree`: an alias of a PASS for a later commit whose tree equals the reviewed `tree` (index.ts coverHead); it is no review round. */
   via?: "same_tree";
   /** When the record was appended (ms); absent in a record from before it. The same-tree alias reads it against the high-stakes FAILs of the session. */
@@ -354,6 +356,7 @@ export function reviewsOfEntry(v: unknown): ReviewRecord[] {
       ...(r.occasion === "item" || r.occasion === "pre-pr" ? { occasion: r.occasion } : {}),
       ...(typeof r.tree === "string" && /^[0-9a-f]{40,64}$/.test(r.tree) ? { tree: r.tree } : {}),
       ...(r.via === "same_tree" ? { via: "same_tree" as const } : {}),
+      ...(r.withdrawn === true ? { withdrawn: true as const } : {}),
       ...(typeof r.at === "number" && Number.isFinite(r.at) ? { at: r.at } : {}),
       ...(typeof r.run === "string" && r.run && r.run.length <= 200 ? { run: r.run } : {}),
       ...(suites && suites.length > 0 ? { suites } : {}),
