@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { HighStakes, hsStateOfEntry } from "../highstakes.ts";
-import { commitIn, endRecord, launch, setup, worktree } from "./_hsrig.ts";
+import { commitIn, endRecord, launch, setup, tick, worktree } from "./_hsrig.ts";
 import type { WorldOpts } from "./_r46world.ts";
 
 const fail = (text: string) => ({ verdict: "fail" as const, findings: [{ kind: "defect" as const, file: "a.ts", class: "race", text }] });
@@ -43,4 +43,19 @@ test("an after-reload high-stakes resume may have a gate key but not original ch
   hs.settle("resume", "same-id", false);
   assert.equal(hs.gateKeyOf("same-id"), "/recomputed");
   assert.equal(hs.originalGateKeyOf("same-id"), "/checkout");
+});
+
+test("plan reviews persist as several kind plan records and the plan lineage counts every round that ran", async (t) => {
+  const { w, a } = await setup(t);
+  let ran = 0;
+  for (const n of [1, 2, 3]) {
+    const r = await a.reviewLaunch(`[plan-review] review .workflow/scratch/plan-widget.md round ${n}`);
+    assert.equal(r.blocked, null, "a plan review is never refused for earlier failures");
+    ran++;
+    a.endRunRecord(r.id, { verdict: "fail", findings: [{ kind: "defect" as const, file: "plan.md", class: "other", text: `finding ${n}` }] });
+    await tick(100);
+  }
+  const data = w.ceremonyEntries().at(-1)?.data as { reviews?: { kind?: string }[]; lineages?: { reviews?: number }[] } | undefined;
+  assert.ok((data?.reviews?.filter((x) => x.kind === "plan").length ?? 0) >= 2, "plan records of kind plan were recorded");
+  assert.equal(data?.lineages?.[0]?.reviews, ran, "the plan lineage counts every round that ran");
 });
