@@ -76,10 +76,12 @@ Failure paths:
 | Timeout, turn cap, crash, stop | No verdict; a record is ignored. |
 | A reviewer started before the update, or whose settings were not regenerated | The tool refuses (no record folder), or its adapter records `incomplete` with the reason `review_verdict is not in this reviewer's tool list; run /foreman setup`. Run `/foreman setup` after the update; `/foreman doctor` flags the drift. |
 | A group launch (`tasks`, `chain`) naming a review role | Refused (`review_single_launch`): pi-subagents forwards a launch binding only for a single launch. Launch each reviewer as its own call. |
-| Reload while a reviewer runs | Gates see no verdict (as before); the completion notice marks the record's items and opens the round from the persisted route, and marks nothing for an occasion that does not count (`[plan-review]`, `[second-opinion]`, a panel shadow). |
+| Reload while a reviewer runs | Gates see no verdict (as before); a completed FAIL of a counting review or a high-stakes run withdraws the earlier PASS (traced `review_recorded` with `via: "after_reload"`, a late PASS records nothing); the completion notice marks the record's items and opens the round from the persisted route, and marks nothing for an occasion that does not count (`[plan-review]`, `[second-opinion]`, a panel shadow). |
 | `[plan-review]`, `[second-opinion]`, `[high-stakes]`, panel shadow | The record is read; it marks nothing, V included. |
 
 **What the channel does not stop.** The tool stops misreads and accidents, not a foreman that cheats on purpose. A foreman can start a pi process by hand with a forged reviewer binding that names a real record folder (the review bench starts reviewers this way); it writes the reviewer's task and can resume a failed reviewer and press it toward a pass. The gates hold against misreads, accidents and casual shortcuts; the owner's look at the PR remains the last check.
+
+A completed FAIL of a counting review that ends after a reload is recorded by the new session: every PASS on record is withdrawn, and the trace event `review_recorded` carries `via: "after_reload"` (a high-stakes run is recorded at the head and tree of its launch and traces `review_high_stakes`). A step of recording a review result that throws is traced as `review_sync_error` (the error text cut to 200 characters) and fails closed: every PASS on record is withdrawn, the gates read no verdict until a reviewer passes again, and later launches and PR tool calls run as before. A failed ledger mark after a PASS is traced the same way with `source: "mark"`; it withdraws no PASS, the unmarked items stay open and later marks work.
 
 ## Verdict file
 
@@ -356,7 +358,7 @@ foreman to add one line per pass to the PR body, `High-stakes review: <verdict> 
   gate asks for the pass only once every ledger item except V is marked, and the rules text says to launch it when the
   change is complete.
 - A run lost in a reload is not counted as run and can be launched again; a run that ends after a reload is recognised by its
-  persisted run id and marks no item.
+  persisted run id and marks no item. A completed FAIL of such a run is recorded at the head and tree of its launch.
 - The findings count as handed over once the adapter accepted the launch; a launch that fails afterwards does not get them
   again.
 - `[second-opinion]` never satisfies the requirement; `[plan-review]` never triggers it.

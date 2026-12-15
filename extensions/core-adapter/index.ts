@@ -1153,6 +1153,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       reply: (to, text, opts) => outboxSend(pi.events, to, text, "close", undefined, opts),
       trace: (r) => s.trace?.emit(r),
     });
+    let reviewSyncHead: Promise<void> = Promise.resolve();
     const s: Session = {
       id,
       cwd,
@@ -1344,7 +1345,12 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       ledgerStamps: new Map(),
       hsSkipped: new Set(),
       hsOwn: null,
-      reviewSync: Promise.resolve(),
+      get reviewSync(): Promise<void> {
+        return reviewSyncHead;
+      },
+      set reviewSync(next: Promise<void>) {
+        reviewSyncHead = next.catch((err) => reviewSyncFailed(s, err)); // a failed link never poisons the later ones
+      },
       markSync: Promise.resolve(),
       reviewMarked: new Set(),
       reviewRecords: new Map(),
@@ -1943,6 +1949,59 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     return open;
   }
 
+  /** A FAIL record for every head whose latest verdict is a PASS: a negative review stays negative (no PR on an older PASS). */
+  function invalidatePasses(s: Session, role: string, run: string | undefined): void {
+    const live = gateReviews(s);
+    const mark = { role, verdict: "fail" as const, kind: "code" as const, ...(run ? { run } : {}) };
+    for (const head of passHeads(live)) {
+      const cwd = live.findLast((r) => r.head === head && r.kind !== "plan")?.cwd;
+      appendReview(s.reviews, { ...mark, head, ...(cwd ? { cwd } : {}) });
+    }
+    if (headlessPass(live) !== null) appendReview(s.reviews, { ...mark, head: null });
+  }
+
+  /** A link of the review sync chain threw: traced, and the gates fail closed (every PASS is withdrawn, the review reads as no verdict) until a reviewer passes again; the chain goes on. */
+  function reviewSyncFailed(s: Session, err: unknown): void {
+    try {
+      s.trace?.emit({ event: "review_sync_error", error: (err instanceof Error ? err.message : String(err)).slice(0, 200) });
+      if (s.isChild) return;
+      invalidatePasses(s, "reviewer", undefined);
+      s.reviewGates = gatesVerdict(s.reviewGates, null, [null], Date.now());
+      // a verdict that could not be recorded leaves no PASS run to mark V against (last and failed stay)
+      s.reviewGates = Object.fromEntries(Object.entries(s.reviewGates).map(([k, g]) => [k, ((({ passRun: _p, ...rest }) => rest)(g))]));
+      persistCeremonyState(s);
+    } catch {
+      // the error is already traced; the chain must stay usable
+    }
+  }
+
+  /**
+   * A review run launched before a reload ends with a valid FAIL record. Its launch state (head, roles) is gone, so it records no round, but the FAIL
+   * withdraws the earlier PASS: a high-stakes run is recorded at the head and tree of its launch, any other one fails every PASS on record. A late PASS records nothing.
+   */
+  function lateReviewFail(s: Session, runId: string, data: unknown): void {
+    if (runEndOf(data)?.status !== "completed") return;
+    const hsRoot = s.hs.ownerOf(runId);
+    const route = s.ledgerByRun.get(runId)?.review;
+    if (hsRoot === null && (!route || route.shadow || !countsForItems(route.occasion))) return;
+    const r = reviewResultsOfRun(s, runId, data).find((x) => x.verdict === "fail" && x.primary);
+    if (!r) return;
+    if (hsRoot !== null) {
+      if (!hsModel(s)) return;
+      const stored = s.hs.launchStartOf(runId);
+      // the stored tree is the work-tree snapshot (the treesWf kind), not the commit tree reviewedHeadVia compares
+      hsRunEnd(s, runId, hsRoot, data, new Map([[hsRoot, stored?.head ?? null]]), undefined, new Map([[hsRoot, stored?.tree ?? null]]));
+      return;
+    }
+    s.reviewGates = gatesVerdict(s.reviewGates, null, ["fail"], Date.now(), runId);
+    raiseOnReviewFail(s);
+    s.reviewSync = s.reviewSync.then(() => {
+      invalidatePasses(s, r.role, runId);
+      s.trace?.emit({ event: "review_recorded", role: r.role, runId, verdict: "fail", head: null, via: "after_reload" });
+      persistCeremonyState(s);
+    });
+  }
+
   /** A review run that did not complete gives no record, for the notice path too: null is cached and the route (persisted, so a reload knows) says `failed`. */
   function failedReviewRun(s: Session, runId: string): void {
     capSet(s.reviewRecords, runId, null);
@@ -1956,7 +2015,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   /** The review results of a run end, the verdict from the run's record; a run of a high-stakes launch (its id is kept in the state) reads as `high-stakes` and counts nowhere, with or without bookkeeping. */
   function reviewResultsOfRun(s: Session, runId: string, data: unknown): ReturnType<typeof reviewResultsOfRunEnd> {
     const hs = s.hs.ownerOf(runId) !== null;
-    const record = (s.launchedRoles.get(runId) ?? []).some((r) => REVIEW_ROLES.includes(r)) ? verdictRecordOf(s, runId) : null;
+    const record = (s.launchedRoles.get(runId) ?? []).some((r) => REVIEW_ROLES.includes(r)) || s.ledgerByRun.get(runId)?.review || hs ? verdictRecordOf(s, runId) : null;
     return reviewResultsOfRunEnd(data, s.reviewRuns.byRun.get(runId), record).map((r) => (hs ? { ...r, occasion: "high-stakes" as const, counts: false } : r));
   }
 
@@ -4052,13 +4111,15 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           const status = runEndOf(data)?.status;
           if (status !== undefined && status !== "completed") failedReviewRun(s, runId);
         }
-        // a high-stakes run launched before a reload (no launched roles) that ends not completed: kept incomplete with the head and tree stored at its launch, so it can be resumed (a verdict after a reload is not recorded)
+        // a high-stakes run launched before a reload (no launched roles) that ends not completed: kept incomplete with the head and tree stored at its launch, so it can be resumed (a late FAIL is recorded below, a late PASS is not)
         if (typeof runId === "string" && !s.isChild && !s.launchedRoles.has(runId) && hsModel(s)) {
           const hsRoot = s.hs.ownerOf(runId);
           const stored = hsRoot !== null ? s.hs.launchStartOf(runId) : null;
           const status = runEndOf(data)?.status;
           if (hsRoot !== null && stored && status !== undefined && status !== "completed") keepHsIncomplete(s, runId, hsRoot, data, stored.head, stored.tree);
         }
+        // a review run launched before a reload that ends with a FAIL: withdraws the earlier PASS (a PASS cannot be tied to a head and records nothing)
+        if (typeof runId === "string" && !s.isChild && !s.launchedRoles.has(runId)) lateReviewFail(s, runId, data);
         if (typeof runId === "string" && s.launchedRoles.has(runId)) {
           const ended = runEndOf(data);
           s.ladder.onRunEnd(ended, s.isChild ? null : partCheckOf(s, runId));
@@ -6724,7 +6785,10 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           return nr.ok;
         });
         if (r) s.trace?.emit({ event: "ledger_mark_by_review", items: r.items.join(","), skipped: r.skipped.join(","), noted: r.noted.join(",") });
-      }))).then(() => undefined);
+      }))).then(() => undefined, (err) => {
+        // a failed mark withdraws no PASS (the review is recorded; the unmarked items stay open for the finish gate) and the chain stays usable
+        try { s.trace?.emit({ event: "review_sync_error", source: "mark", error: (err instanceof Error ? err.message : String(err)).slice(0, 120) }); } catch { /* traced best effort */ }
+      });
       const marked = s.markSync;
       s.reviewSync = s.reviewSync.then(() => marked);
     }
@@ -8242,7 +8306,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           s.trace?.emit({ event: "triage", tier, decision: "refused", reason: code });
           return refuse(text);
         };
-        const r = foremanTriage(s.ceremony, tier, typeof params.reason === "string" ? params.reason.slice(0, 200) : "", { risk, reviewFailed: combined(liveGates(s)).last === "fail" || s.loopStop !== null, reviewRunning: s.childRuns.anyActive(REVIEW_ROLES), checkpoint: checkpointOpen(s, ctx) });
+        const r = foremanTriage(s.ceremony, tier, typeof params.reason === "string" ? params.reason.slice(0, 200) : "", { risk, reviewFailed: ((g) => g.last === "fail" || g.failed === true)(combined(liveGates(s))) || s.loopStop !== null, reviewRunning: s.childRuns.anyActive(REVIEW_ROLES), checkpoint: checkpointOpen(s, ctx) });
         if ("error" in r) return refused(r.code, r.error);
         const from = s.ceremony.tier;
         if (r.lowered) {
@@ -8580,6 +8644,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         s.trace?.emit({ event: "ledger_call", kind, allowed: r.ok });
         return r.ok ? { content: [{ type: "text" as const, text: r.text }], details: { decision: "done" } } : refuse(r.text);
       }
+      if (kind === "mark") await s.reviewSync; // a review result still being recorded lands before the gate is read (a failed sync link withdraws the PASS)
       const plan = planLedgerCall(params, { gate: combined(liveGates(s)), planPass: params.action === "mark" && planOnlyPass(s, ctx) });
       if ("error" in plan) {
         s.trace?.emit({ event: "ledger_call", kind, allowed: false, items: Array.isArray(params.items) ? params.items.map(String).join(",").slice(0, 60) : undefined });
