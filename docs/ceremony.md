@@ -1,7 +1,7 @@
 # Triage, delegation and finish gates
 
 > Covers the tiers, the trivial builder path, bounded mode, finish gates, plan and checkpoint, waiting, read budgets, working ahead, the ledger tool and the key table.
-> Read it when the foreman refuses a step, or when you tune how much process a task gets.
+> Read it when the foreman refuses a step (the list of every refusal is in [gates](gates.md)), or when you tune how much process a task gets.
 > The foreman records a tier first and may raise or lower it as it learns more. The harness does not count files or lines to force a higher one.
 
 ## Triage and delegation
