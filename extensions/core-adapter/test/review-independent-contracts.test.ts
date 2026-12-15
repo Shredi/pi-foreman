@@ -7,7 +7,7 @@ import * as path from "node:path";
 import { askAnsweredSome } from "../askhooks.ts";
 import { findingKey } from "../reviewloop.ts";
 import { execFileSync } from "node:child_process";
-import { tick, world, type WorldOpts } from "./_r46world.ts";
+import { tick, untilComparisonIdle, world, type WorldOpts } from "./_r46world.ts";
 import { FAIL_REPORT, codeReview, type Adapter } from "./_loopstop.ts";
 
 const standard = { ceremony: { default: "standard" } };
@@ -17,13 +17,14 @@ const prePr = async (a: Adapter, cwd: string, text: string): Promise<void> => {
   assert.equal(r.blocked, null);
   const before = await a.recordedReviews();
   assert.ok(a.record(r.id, { verdict: "fail", findings: [{ kind: "defect", file: "a.ts", class: "race", text, line: 1 }] }));
-  a.endEvent({ runId: `run-${r.id}`, status: "completed", success: true, results: [{ agent: "reviewer", status: "completed", success: true, cwd, output: "x" }] });
-  const end = Date.now() + 10_000;
-  while ((await a.recordedReviews()) <= before) {
-    assert.ok(Date.now() < end, "the review round was not recorded within 10 s");
-    await tick(25);
-  }
-  await tick(150); // the comparison runs on its own chain after the record
+  await untilComparisonIdle(a, async () => { // the comparison runs on its own chain after the record
+    a.endEvent({ runId: `run-${r.id}`, status: "completed", success: true, results: [{ agent: "reviewer", status: "completed", success: true, cwd, output: "x" }] });
+    const end = Date.now() + 10_000;
+    while ((await a.recordedReviews()) <= before) {
+      assert.ok(Date.now() < end, "the review round was not recorded within 10 s");
+      await tick(25);
+    }
+  });
 };
 const custom = (customType: string, content = "update") => ({ role: "custom", customType, content, details: {} });
 

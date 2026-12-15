@@ -25,6 +25,16 @@ export const PLAN = "# Widget\n\n## For the owner\n\nGoal: ship the widget.\n\n#
 const SESSION = JSON.parse(fs.readFileSync(new URL("./session-env.json", import.meta.url), "utf8")) as { keys: string[] };
 export const KEYS = [...SESSION.keys, "PI_FOREMAN_PYTHON"];
 export const tick = (ms = 25) => new Promise((r) => setTimeout(r, ms));
+/** Run `act`, then wait until the comparison chain went empty after it (trace `review_comparison_idle`): no fixed sleep. Fails after 10 s. */
+export async function untilComparisonIdle(a: { comparisonIdles: () => Promise<number> }, act: () => unknown): Promise<void> {
+  const before = await a.comparisonIdles();
+  await act();
+  const end = Date.now() + 10_000;
+  while ((await a.comparisonIdles()) <= before) {
+    if (Date.now() > end) throw new Error("the comparison chain did not go idle within 10 s");
+    await tick(10);
+  }
+}
 let n = 0;
 
 export interface WorldOpts {
@@ -160,6 +170,8 @@ export function world(t: { after(fn: () => void | Promise<void>): void }, o: Wor
       ctx,
       checkpoint,
       claimCheck: claimCheckFor,
+      /** Times the comparison chain went empty (trace `review_comparison_idle`): every comparison queued so far has published or ended. */
+      comparisonIdles: async (): Promise<number> => (await traceEvents()).filter((e) => e.event === "review_comparison_idle").length,
       /** How many `review_recorded` trace events exist: each is emitted after the verdict and any comparison are recorded. */
       recordedReviews: async (run?: string): Promise<number> => (await traceEvents()).filter((e) => e.event === "review_recorded" && (run === undefined || e.runId === run)).length,
       /** How many review records the run ends wrote so far: `review_recorded` (normal review) plus `review_high_stakes` (high-stakes run). */

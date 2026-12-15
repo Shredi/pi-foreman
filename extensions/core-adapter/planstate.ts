@@ -20,7 +20,6 @@ import { hsEmpty, hsStateOfEntry, type HsState } from "./highstakes.ts";
 import { INVALID_REASONS } from "./verdict.ts";
 import { reviewsOfEntry } from "./reviews.ts";
 import type { ReviewRecord } from "./reviews.ts";
-import type { LoopStop } from "./reviewloop.ts";
 import type { PassMark, ReviewGate, StepCounts } from "./bound.ts";
 import { combined, type ReviewGates } from "./reviewgates.ts";
 import { factsOfEntry, type CheckoutFacts } from "./reviewmemory.ts";
@@ -118,6 +117,8 @@ export interface CeremonyStateEntry {
   sentBack?: boolean;
   /** The heads a send-back covered and no later `[pre-pr]` PASS on that head has cleared (sentBackMark); absent: none (an entry with the flag and no set is converted, sentBackRestore). */
   sentBackHeads?: string[];
+  /** When an owner reset (prompt, answered ask, /ceremony, parent brief) last lifted the failed-review hold on lowering the tier (ms); absent: never. Code reviews recorded before it no longer hold. */
+  failLiftAt?: number;
   /** The highest handled `rework-<k>` number (its own watermark); absent: none handled. */
   reworkSeen?: number;
   /** The session-wide high-stakes state (highstakes.ts); absent in an older entry (loads as empty); an array of per-checkout records is migrated on load. */
@@ -165,7 +166,7 @@ export function emptyCeremonyState(): CeremonyStateEntry {
   return { v: 1, plan: null, lineages: [], userTier: null, tier: null, tierSource: null, planPhase: false, reviews: [] };
 }
 
-export function buildCeremonyState(o: { plan: PlanRecord | null; lineages: PersistedLineage[]; userTier?: Tier; tier?: Tier; tierSource?: TierSource; risks?: readonly string[]; planPhase: boolean; planPhaseOrigin?: PlanPhaseOrigin; reviews?: readonly ReviewRecord[]; loopStop?: LoopStop | null; gate?: PersistedGate; sentBack?: boolean; sentBackHeads?: readonly string[]; reworkSeen?: number; highStakes?: HsState; pause?: PersistedWork; hold?: { note: string; since: string } | null; hsReminded?: readonly string[] | null; ledgerRev?: number; lastFailFindings?: string | null; reviewMemory?: Record<string, CheckoutFacts>; baseline?: string | null }): CeremonyStateEntry {
+export function buildCeremonyState(o: { plan: PlanRecord | null; lineages: PersistedLineage[]; userTier?: Tier; tier?: Tier; tierSource?: TierSource; risks?: readonly string[]; planPhase: boolean; planPhaseOrigin?: PlanPhaseOrigin; reviews?: readonly ReviewRecord[]; failLiftAt?: number; gate?: PersistedGate; sentBack?: boolean; sentBackHeads?: readonly string[]; reworkSeen?: number; highStakes?: HsState; pause?: PersistedWork; hold?: { note: string; since: string } | null; hsReminded?: readonly string[] | null; ledgerRev?: number; lastFailFindings?: string | null; reviewMemory?: Record<string, CheckoutFacts>; baseline?: string | null }): CeremonyStateEntry {
   const p = o.plan;
   return {
     v: 1,
@@ -178,6 +179,7 @@ export function buildCeremonyState(o: { plan: PlanRecord | null; lineages: Persi
     planPhase: o.planPhase,
     ...(o.planPhase && o.planPhaseOrigin === "parent" ? { planPhaseOrigin: "parent" as const } : {}),
     reviews: (o.reviews ?? []).map((r) => ({ role: r.role, verdict: r.verdict, head: r.head, ...(r.cwd ? { cwd: r.cwd } : {}), ...(r.why ? { why: r.why } : {}), ...(r.kind ? { kind: r.kind } : {}), ...(r.occasion ? { occasion: r.occasion } : {}), ...(r.tree ? { tree: r.tree } : {}), ...(r.via ? { via: r.via } : {}), ...(r.at !== undefined ? { at: r.at } : {}), ...(r.run ? { run: r.run } : {}), ...(r.suites ? { suites: r.suites } : {}), ...(r.attach ? { attach: r.attach } : {}) })),
+    ...(o.failLiftAt ? { failLiftAt: o.failLiftAt } : {}),
     ...(o.gate ? { gate: o.gate } : {}),
     ...(o.sentBack ? { sentBack: true } : {}),
     ...(o.sentBackHeads && (o.sentBackHeads.length > 0 || o.sentBack) ? { sentBackHeads: [...o.sentBackHeads] } : {}),
@@ -246,6 +248,7 @@ export function latestCeremonyState(entries: unknown[]): CeremonyStateEntry | nu
       const r = (d.hsReminded as unknown[]).filter((x): x is string => typeof x === "string" && x !== "");
       if (r.length > 0) out.hsReminded = r;
     }
+    if (typeof d.failLiftAt === "number" && Number.isFinite(d.failLiftAt) && d.failLiftAt > 0) out.failLiftAt = d.failLiftAt;
     if (typeof d.baseline === "string" && d.baseline !== "") out.baseline = d.baseline;
     const h = d.hold as Record<string, unknown> | null | undefined;
     if (h && typeof h === "object" && typeof h.note === "string" && h.note && typeof h.since === "string") out.hold = { note: h.note.slice(0, 200), since: h.since.slice(0, 40) };

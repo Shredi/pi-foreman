@@ -180,7 +180,7 @@ import { TEST_MISS_DESCRIPTION, TEST_MISS_PARAMS, TEST_MISS_TOOL, recordCause, r
 import { REPORT_DESCRIPTION, REPORT_PARAMS, REPORT_TOOL, REPORTS_DESCRIPTION, REPORTS_PARAMS, REPORTS_TOOL, emitPendingLessons, retroCounters, runReport, runReports, type ReportSession } from "./reportstool.ts";
 import { recordReport, reportContext, storeFor } from "./reports.ts";
 import type { AskAnswerEntry } from "./askhooks.ts";
-import { ASK_USER_TOOL, askAnswered, askAnswerEntries } from "./askhooks.ts";
+import { ASK_USER_TOOL, askAnswered, askAnsweredSome, askAnswerEntries } from "./askhooks.ts";
 import { agentDirFlag, harnessId } from "./harnessid.mjs";
 import { OpenDialogs, OPEN_DIALOG_MESSAGE_TYPE, dialogOf, reAskText, readOpenDialogs, removeOpenDialogs } from "./opendialog.ts";
 
@@ -505,6 +505,8 @@ interface Session {
   reviewerFails: ReviewerFails;
   /** Latest usable failed comparison sample per scope; never saved or restored. */
   comparison: { code: ReviewSamples; plan: ReviewSamples };
+  /** When an owner reset last lifted the failed-review hold on a tier lowering (ms; 0 = never); persisted in the ceremony-state entry. */
+  failLiftAt: number;
   /** Plan phase (persisted in the ceremony-state entry): .workflow-only writes, explorers without a ledger, no builder. Entered by PI_FOREMAN_PLAN_PHASE=1 or /foreman plan; left by a checkpoint approval, /foreman plan off, or below heavy in a phase a parent's launch started by the session's plan-review PASS. */
   planPhase: boolean;
   /** The steward watch (steward.ts): `steward.active` is the one fact that lets a launch use `model: "top"`. Session state, never read from text. */
@@ -1303,6 +1305,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       attention: new AttentionNotices(),
       reviewerFails: new ReviewerFails(),
       comparison: { code: new Map(), plan: new Map() },
+      failLiftAt: 0,
       planPhase: !isChild && process.env.PI_FOREMAN_PLAN_PHASE === "1",
       steward: new StewardWatch({
         cwd: () => s.cwd,
@@ -1575,6 +1578,29 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   }
 
   /** Every tier change goes through here so the trace sees it. Only a change by the user (/ceremony) resets the round state and review comparisons. */
+  /**
+   * The failed-review hold on lowering the tier, read from the review records (not the gate, which a fork does not restore and a later incomplete review overwrites):
+   * a checkout whose latest code review record is a FAIL, or a high-stakes FAIL no PASS cleared, recorded after the last owner reset (`failLiftAt`). A PASS in a known checkout also clears the session-wide key.
+   */
+  function failedHeld(s: Session): boolean {
+    const latest = new Map<string, Verdict>();
+    for (const r of s.reviews) {
+      if (r.kind === "plan" || r.via || (r.at ?? 0) <= s.failLiftAt) continue;
+      const key = r.cwd ?? SESSION_WIDE;
+      latest.set(key, r.verdict);
+      if (r.verdict === "pass" && key !== SESSION_WIDE) latest.delete(SESSION_WIDE);
+    }
+    if ([...latest.values()].includes("fail")) return true;
+    return s.hs.state().runs.some((x) => x.verdict === "fail" && !x.cleared && (x.failAt ?? 0) > s.failLiftAt);
+  }
+
+  /** An owner reset (prompt, answered ask, /ceremony, parent brief): the failed reviews recorded so far no longer hold a tier lowering. */
+  function liftFailedHold(s: Session): void {
+    if (!failedHeld(s)) return;
+    s.failLiftAt = Date.now();
+    persistCeremonyState(s);
+  }
+
   function setCeremony(s: Session, next: CeremonyState): void {
     const before = s.ceremony.tier;
     // The reason of the change: the reason an escalation or override appended, else the source (a triage without one).
@@ -1586,6 +1612,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       if (next.source === "user") {
         s.round = initialRounds();
         s.comparison = { code: new Map(), plan: new Map() };
+        s.failLiftAt = Date.now();
       }
       persistRounds(s);
     }
@@ -1632,6 +1659,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       planPhase: s.planPhase,
       planPhaseOrigin: s.planPhaseOrigin,
       reviews: s.reviews,
+      failLiftAt: s.failLiftAt,
       gate: persistedGate({ ...s.steps }, s.reviewGates, s.passMarks, s.runningBuilders),
       sentBack: s.sentBack,
       sentBackHeads: s.sentBackHeads,
@@ -1954,7 +1982,10 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
 
   /** Comparison work on its own chain, after the earlier comparison steps; a failure ends only that step. */
   function compareNow(s: Session, work: () => unknown): void {
-    s.comparisonSync = s.comparisonSync.then(work).then(() => undefined, () => undefined);
+    const next: Promise<void> = s.comparisonSync.then(work).then(() => undefined, () => undefined).then(() => {
+      if (s.comparisonSync === next) s.trace?.emit({ event: "review_comparison_idle" }); // the chain is empty: whatever it published is out
+    });
+    s.comparisonSync = next;
   }
 
   /**
@@ -2495,6 +2526,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     }
     if (s.reviews.length === 0) s.reviews.push(...e.reviews); // the PR gate's verdicts and heads (reviews.ts)
     if (e.highStakes && s.hs.isEmpty()) s.hs.load(e.highStakes); // nothing counts as running after a reload
+    s.failLiftAt = e.failLiftAt ?? 0;
     if (reason !== "fork") restoreGate(s, e);
     if (reason !== "fork") s.hsReminded = e.hsReminded ?? null;
     s.baseline = e.baseline ?? null; // a fork keeps its parent's fingerprint too: the parent's unreviewed work is still in the checkout
@@ -5735,6 +5767,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
             budgetNotes = [bd.text];
             pendingWarn = { event: "budget_warn", cost: Math.round(cost.total * 10000) / 10000, limit: budgetCap(get(s.config.config, "ceremony.budgetUsd")) };
           }
+          await settledReviewSync(s); // a record landing while the checkouts above were resolved (a high-stakes FAIL) reaches this launch's findings
           await resolveCheckouts();
           for (const [e, occ] of occasions) if (occ === "item" && typeof e.agent === "string" && REVIEW_ROLES.includes(e.agent) && typeof e.task === "string") {
             const failItems = s.mem.failItems(checkoutOfEntry(e)); // this checkout's failed items only
@@ -6586,6 +6619,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     if (s && !s.isChild && isOwnerPrompt(event.source, event.text)) {
       s.round = initialRounds();
       s.comparison = { code: new Map(), plan: new Map() };
+      liftFailedHold(s);
       s.mem.clearOpen();
       s.trace?.emit({ event: "chain_clear", kind: event.source });
     }
@@ -7035,6 +7069,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     }
     if (hits.length === 0) return;
     s.comparison = { code: new Map(), plan: new Map() };
+    liftFailedHold(s);
     s.budget.resetAll();
     s.capsResetAt = Math.ceil(at);
     persistRounds(s);
@@ -7296,6 +7331,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         } catch { /* best effort: the rest of this handler still runs */ }
       }
     }
+    // an answered ask_user_question (at least one answer) is the owner's reply: it lifts the failed-review hold on lowering, like a new owner prompt
+    if (s && !s.isChild && event.toolName === ASK_USER_TOOL && askAnsweredSome((event.result as { details?: unknown } | undefined)?.details, event.isError)) liftFailedHold(s);
     if (s && !s.isChild && event.toolName === ASK_USER_TOOL) {
       const lines = askAnswerEntries((event.result as { details?: unknown } | undefined)?.details, event.isError);
       if (lines.length) gateOwnerAnswers.set(s.id, [lines, ...(gateOwnerAnswers.get(s.id) ?? [])].slice(0, MAX_ANSWERS));
@@ -8293,7 +8330,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           s.trace?.emit({ event: "triage", tier, decision: "refused", reason: code });
           return refuse(text);
         };
-        const r = foremanTriage(s.ceremony, tier, typeof params.reason === "string" ? params.reason.slice(0, 200) : "", { risk, reviewFailed: combined(liveGates(s)).last === "fail", reviewRunning: s.childRuns.anyActive(REVIEW_ROLES), checkpoint: checkpointOpen(s, ctx) });
+        const r = foremanTriage(s.ceremony, tier, typeof params.reason === "string" ? params.reason.slice(0, 200) : "", { risk, reviewFailed: combined(liveGates(s)).last === "fail" || failedHeld(s), reviewRunning: s.childRuns.anyActive(REVIEW_ROLES), checkpoint: checkpointOpen(s, ctx) });
         if ("error" in r) return refused(r.code, r.error);
         const from = s.ceremony.tier;
         if (r.lowered) {

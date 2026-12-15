@@ -134,13 +134,15 @@ test("adapter: a builder risk tag raises the tier to its floor and records the k
   assert.deepEqual(ev.map((e) => [e.from, e.to, e.tags]), [["trivial", "heavy", "migration"]]);
 });
 
-test("adapter: a code FAIL still refuses a lowering", async (t) => {
+test("adapter: review_failed after FAIL, builder, identical FAIL", async (t) => {
   const w = world(t, { ceremony: { default: "standard" } });
   const a = await w.adapter("startup");
   await call(a, { tier: "standard" });
   await a.writeLedger("# x\n\nTier: standard\n\n- [ ] 1. work\n");
-  assert.equal(await codeReview(a, FAIL_REPORT), null);
+  assert.equal(await codeReview(a, FAIL_REPORT, 1), null);
   assert.equal(await a.launch("builder"), undefined, "the failure does not refuse revisions");
+  assert.equal(await codeReview(a, FAIL_REPORT, 2), null);
+  assert.equal(await a.launch("builder"), undefined, "a repeated failure refuses no revision either");
   const r = await call(a, { tier: "trivial", risk: [] });
   assert.equal(r.isError, true);
   assert.match(r.content[0].text, /\[review_failed\]/);

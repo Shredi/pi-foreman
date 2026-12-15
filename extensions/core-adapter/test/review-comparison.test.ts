@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { world, tick, type WorldOpts } from "./_r46world.ts";
+import { world, tick, untilComparisonIdle, type WorldOpts } from "./_r46world.ts";
 import { bindingOf, type RecSpec } from "./_verdict-rig.ts";
 import { latestCeremonyState } from "../planstate.ts";
 import { MAX_REVIEWS } from "../reviews.ts";
@@ -33,9 +33,10 @@ async function record(a: Adapter, spec: RecSpec, cwd: string, actual = cwd) {
   assert.ok(a.record(r.id, spec));
   const run = `run-${r.id}`;
   const before = await a.recordedReviews(run);
-  a.endEvent(result(run, actual));
-  await waitFor(async () => await a.recordedReviews(run) > before, "review recording timed out");
-  await tick(150); // the comparison runs on its own chain after the record
+  await untilComparisonIdle(a, async () => { // the comparison runs on its own chain after the record
+    a.endEvent(result(run, actual));
+    await waitFor(async () => await a.recordedReviews(run) > before, "review recording timed out");
+  });
   return run;
 }
 
@@ -186,9 +187,10 @@ test("ordinary resume without original checkout evidence records a verdict but o
   assert.equal(resumed.blocked, null);
   assert.ok(a.record(original.id, fail("resumed without original root")));
   const run = `run-${resumed.id}`;
-  a.endEvent(result(run, w.project));
-  await waitFor(async () => await a.recordedReviews(run) === 1, "resumed verdict was not recorded");
-  await tick(150);
+  await untilComparisonIdle(a, async () => {
+    a.endEvent(result(run, w.project));
+    await waitFor(async () => await a.recordedReviews(run) === 1, "resumed verdict was not recorded");
+  });
   assert.equal(hints().length, 0, "the result cwd does not substitute for original launch evidence");
   await record(a, fail("fresh after uncertain resume"), w.project);
   assert.equal(hints().length, 0, "the uncertain resume did not seed a comparison");
@@ -224,13 +226,14 @@ test("a parent brief breaks comparisons on detection, not on file arrival", asyn
   assert.ok(a.record(pending.id, fail("before detection")));
   await tick(25);
   fs.writeFileSync(path.join(w.handoff, "brief-1.md"), "New work.\n");
-  a.endEvent(result(`run-${pending.id}`, w.project));
-  const deadline = Date.now() + 10_000;
-  while (await a.recordedReviews() < 2) {
-    assert.ok(Date.now() < deadline);
-    await tick(25);
-  }
-  await tick(150);
+  await untilComparisonIdle(a, async () => {
+    a.endEvent(result(`run-${pending.id}`, w.project));
+    const deadline = Date.now() + 10_000;
+    while (await a.recordedReviews() < 2) {
+      assert.ok(Date.now() < deadline);
+      await tick(25);
+    }
+  });
   assert.equal(hints().length, 1);
   await a.call("grep", { pattern: "new", path: "." });
   assert.deepEqual((await w.traceEvents()).filter((r) => r.event === "cap_reset").map((r) => [r.by, r.count]), [["brief", 1]]);
