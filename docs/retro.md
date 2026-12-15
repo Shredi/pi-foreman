@@ -205,8 +205,7 @@ role, runId, count, lines}`: `count` is the number of findings of kind `now` and
 (see [review](review.md#critique)), `lines` the added plus removed lines of the diff the review was launched on
 (working tree and untracked files against the builder's base; absent for a review with no diff, 0 for an empty diff). "Applied" is the
 signal the harness can see, not proof of a change: the first builder launch after that review and before the next
-counted review traces `critique {kind: applied, role: builder, count}` with the review's `now` count, because the
-foreman sends those findings back to the builder in that revision. A new counted review replaces `now` lines no builder
+counted review traces `critique {kind: applied, role: builder, count}` with the review's `now` count: the `now` lines pending when that builder launch started, a hint at follow-up work, not proof of a handoff or an implementation. A new counted review replaces `now` lines no builder
 launch took. `later` lines are never applied here; the foreman records them in result.md.
 
 ## Child traces
