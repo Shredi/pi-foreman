@@ -36,7 +36,7 @@ async function record(a: Adapter, spec: RecSpec, cwd: string, actual = cwd) {
   await untilComparisonIdle(a, async () => { // the comparison runs on its own chain after the record
     a.endEvent(result(run, actual));
     await waitFor(async () => await a.recordedReviews(run) > before, "review recording timed out");
-  });
+  }, run);
   return run;
 }
 
@@ -190,7 +190,7 @@ test("ordinary resume without original checkout evidence records a verdict but o
   await untilComparisonIdle(a, async () => {
     a.endEvent(result(run, w.project));
     await waitFor(async () => await a.recordedReviews(run) === 1, "resumed verdict was not recorded");
-  });
+  }, run);
   assert.equal(hints().length, 0, "the result cwd does not substitute for original launch evidence");
   await record(a, fail("fresh after uncertain resume"), w.project);
   assert.equal(hints().length, 0, "the uncertain resume did not seed a comparison");
@@ -233,7 +233,7 @@ test("a parent brief breaks comparisons on detection, not on file arrival", asyn
       assert.ok(Date.now() < deadline);
       await tick(25);
     }
-  });
+  }, `run-${pending.id}`);
   assert.equal(hints().length, 1);
   await a.call("grep", { pattern: "new", path: "." });
   assert.deepEqual((await w.traceEvents()).filter((r) => r.event === "cap_reset").map((r) => [r.by, r.count]), [["brief", 1]]);

@@ -158,7 +158,9 @@ export const build = async (a: Rig, extra: Record<string, unknown> = {}, cwd?: s
   const b = await launch(a, "builder", "build the widget", { ...c, ...extra });
   assert.equal(b.blocked, null, String(b.blocked));
   await end(a, b, "builder", "done", cwd);
-  await end(a, await launch(a, "reviewer", "[pre-pr] review the branch", c), "reviewer", "Overall verdict: PASS", cwd);
+  const r = await launch(a, "reviewer", "[pre-pr] review the branch", c);
+  await end(a, r, "reviewer", "Overall verdict: PASS", cwd);
+  return `run-${r.id}`; // the run id of the closing review
 };
 export const hsRun = async (a: Rig, verdict: "PASS" | "FAIL", cwd?: string) => {
   const s = await launch(a, "reviewer", "[high-stakes] review the whole change", cwd ? { cwd } : {});

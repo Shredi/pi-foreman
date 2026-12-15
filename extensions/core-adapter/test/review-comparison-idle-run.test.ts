@@ -12,7 +12,7 @@ const fail = (text: string) => ({ verdict: "fail" as const, findings: [{ kind: "
 test("the idle wait for the second FAIL's run is not satisfied by the first run's idle event", async (t) => {
   const sent: NonNullable<WorldOpts["sent"]> = [];
   const { w, a } = await setup(t, { world: { sent } });
-  await untilComparisonIdle(a, () => build(a, {}, w.project));
+  await untilComparisonIdle(a, () => {}, await build(a, {}, w.project)); // the idle list is cumulative: the seed's run went idle or will
   const hs = await launch(a, "reviewer", "[high-stakes] review the branch", { cwd: w.project });
   assert.equal(hs.blocked, null);
   const orig = cp.execFile;

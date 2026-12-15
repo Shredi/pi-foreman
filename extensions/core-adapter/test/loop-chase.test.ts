@@ -18,11 +18,11 @@ test("high-stakes comparison uses structured evidence in the next ordinary revie
   const pass = await launch(a, "reviewer", "[pre-pr] review the branch", { cwd });
   await endRecord(a, pass, "reviewer", { verdict: "pass" }, cwd);
   const hs = await launch(a, "reviewer", "[high-stakes] review the branch", { cwd });
-  await untilComparisonIdle(a, () => endRecord(a, hs, "reviewer", fail("structured high-stakes finding"), cwd));
+  await untilComparisonIdle(a, () => endRecord(a, hs, "reviewer", fail("structured high-stakes finding"), cwd), `run-${hs.id}`);
   const hints = () => sent.filter(({ message }) => message.customType === "pi-foreman-review-comparison");
   assert.equal(hints().length, 0, "preceding PASS broke the pair");
   const normal = await launch(a, "reviewer", "[pre-pr] review the revision", { cwd });
-  await untilComparisonIdle(a, () => endRecord(a, normal, "reviewer", fail("distinct normal finding"), cwd));
+  await untilComparisonIdle(a, () => endRecord(a, normal, "reviewer", fail("distinct normal finding"), cwd), `run-${normal.id}`);
   assert.equal(hints().length, 1);
   assert.match(hints()[0].message.content, /Prior FAIL[\s\S]*structured high-stakes finding[\s\S]*Current FAIL[\s\S]*distinct normal finding/);
 });

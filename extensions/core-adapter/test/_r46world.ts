@@ -27,13 +27,12 @@ export const KEYS = [...SESSION.keys, "PI_FOREMAN_PYTHON"];
 export const tick = (ms = 25) => new Promise((r) => setTimeout(r, ms));
 /**
  * Run `act`, then wait until the comparison chain went empty after it (trace `review_comparison_idle`): no fixed sleep. Fails after 10 s.
- * With `run` (the run id of the verdict `act` ends), only an idle event that names that run counts: an idle event of an earlier run's comparison, emitted before the run's end, is not it.
+ * `run` (the run id of the verdict `act` ends) is required: only an idle event that names that run counts, so an idle event of an earlier run's comparison, emitted before the run's end, is not it.
  */
-export async function untilComparisonIdle(a: { comparisonIdles: () => Promise<number>; comparisonIdleRuns: () => Promise<string[]> }, act: () => unknown, run?: string): Promise<void> {
-  const before = await a.comparisonIdles();
+export async function untilComparisonIdle(a: { comparisonIdleRuns: () => Promise<string[]> }, act: () => unknown, run: string): Promise<void> {
   await act();
   const end = Date.now() + 10_000;
-  while (run === undefined ? (await a.comparisonIdles()) <= before : !(await a.comparisonIdleRuns()).includes(run)) {
+  while (!(await a.comparisonIdleRuns()).includes(run)) {
     if (Date.now() > end) throw new Error("the comparison chain did not go idle within 10 s");
     await tick(10);
   }
