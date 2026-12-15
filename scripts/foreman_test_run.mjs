@@ -1761,13 +1761,6 @@ function detachRun(argv, env, started, generic = false) {
     const childEnv = { ...env, FOREMAN_TEST_RUN_ID: id, FOREMAN_TEST_DETACHED: "1", FOREMAN_TEST_LOG_FILE: logFile, FOREMAN_TEST_IDENTITY: JSON.stringify(identity), FOREMAN_TEST_IGNORED: JSON.stringify(ignored) };
     if (generic) childEnv.FOREMAN_TEST_GENERIC = "1";
     delete childEnv.FOREMAN_TEST_DETACH;
-    // An outer run's temp root dies with the outer run: the independent worker makes and removes a root of its own, below the base the outer root was made in.
-    if (childEnv.FOREMAN_TEST_TMP_ROOT) {
-      const base = path.dirname(path.resolve(childEnv.FOREMAN_TEST_TMP_ROOT));
-      delete childEnv.FOREMAN_TEST_TMP_ROOT;
-      delete childEnv.PI_FOREMAN_TEST_TMP;
-      if (process.platform !== "win32") Object.assign(childEnv, { TMPDIR: base, TMP: base, TEMP: base });
-    }
     const child = spawn(process.execPath, [fileURLToPath(import.meta.url), ...argv], { detached: true, stdio: ["ignore", fd, fd], windowsHide: true, env: childEnv, cwd: process.cwd() });
     child.unref();
     fs.closeSync(fd);
