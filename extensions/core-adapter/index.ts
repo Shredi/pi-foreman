@@ -1949,21 +1949,37 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     return open;
   }
 
-  /** A FAIL record for every head whose latest verdict is a PASS: a negative review stays negative (no PR on an older PASS). */
+  /**
+   * Withdraws every standing PASS so no same-tree alias can come back (reviewcover.ts coverAliases looks at the newest non-alias record of each checkout): a FAIL for every head whose
+   * latest verdict is a PASS, one per checkout that passed on it; a headless FAIL for every checkout whose newest code record is a PASS and got none yet; one without a checkout for a headless PASS.
+   */
   function invalidatePasses(s: Session, role: string, run: string | undefined): void {
     const live = gateReviews(s);
     const mark = { role, verdict: "fail" as const, kind: "code" as const, ...(run ? { run } : {}) };
+    const done = new Set<string>();
+    let cwdLess = false;
     for (const head of passHeads(live)) {
-      const cwd = live.findLast((r) => r.head === head && r.kind !== "plan")?.cwd;
-      appendReview(s.reviews, { ...mark, head, ...(cwd ? { cwd } : {}) });
+      const cwds = [...new Set(live.filter((r) => r.head === head && r.kind !== "plan" && r.verdict === "pass" && r.cwd).map((r) => r.cwd as string))];
+      if (cwds.length === 0) cwds.push("");
+      for (const cwd of cwds) {
+        appendReview(s.reviews, { ...mark, head, ...(cwd ? { cwd } : {}) });
+        if (cwd) done.add(cwd);
+        else cwdLess = true;
+      }
     }
-    if (headlessPass(live) !== null) appendReview(s.reviews, { ...mark, head: null });
+    const cwdsAll = [...new Set(live.filter((r) => r.cwd && r.kind !== "plan").map((r) => r.cwd as string))];
+    for (const cwd of cwdsAll) {
+      if (done.has(cwd)) continue;
+      const newest = live.findLast((r) => r.cwd === cwd && !r.via && r.kind !== "plan");
+      if (newest?.verdict === "pass") appendReview(s.reviews, { ...mark, head: null, cwd });
+    }
+    if (headlessPass(live) !== null && !cwdLess) appendReview(s.reviews, { ...mark, head: null });
   }
 
   /** A link of the review sync chain threw: traced, and the gates fail closed (every PASS is withdrawn, the review reads as no verdict) until a reviewer passes again; the chain goes on. */
   function reviewSyncFailed(s: Session, err: unknown): void {
     try {
-      s.trace?.emit({ event: "review_sync_error", error: (err instanceof Error ? err.message : String(err)).slice(0, 200) });
+      s.trace?.emit({ event: "review_sync_error", error: (err instanceof Error ? err.message : String(err)).slice(0, 120) });
       if (s.isChild) return;
       invalidatePasses(s, "reviewer", undefined);
       s.reviewGates = gatesVerdict(s.reviewGates, null, [null], Date.now());

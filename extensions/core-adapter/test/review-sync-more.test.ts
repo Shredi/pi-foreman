@@ -4,7 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import cp from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
-import { setup, launch, pr, end, endRecord, traces } from "./_hsrig.ts";
+import { setup, launch, pr, end, endRecord, traces, settle, build } from "./_hsrig.ts";
 import { openSteps, requiredSteps } from "../bound.ts";
 import { combined } from "../reviewgates.ts";
 import { patientSpawner } from "./_light-spawner.ts";
@@ -88,4 +88,17 @@ test("one throwing ledger mark link leaves later marks working and a later PASS 
   assert.equal(await pr(a), "");
   assert.equal((await traces(w, "review_sync_error")).length, 1, "no further error");
   assert.ok((await traces(w, "ledger_mark_by_review")).length >= 1, "a later mark works");
+});
+
+test("the settle (finish) gate counts the reviewer step open after a PASS whose sync link failed", async (t) => {
+  const { w, a } = await setup(t);
+  await build(a, {}, w.project);
+  const l = await launch(a, "reviewer", "[pre-pr] review whole change", { cwd: w.project });
+  assert.equal(l.blocked, null);
+  const g = gitThrowsOnce(t);
+  a.endRunAs(l.id, "reviewer", "Overall verdict: PASS", w.project);
+  g.arm();
+  const text = await settle(a);
+  assert.ok(g.threw());
+  assert.match(text, /requires reviewer/);
 });
