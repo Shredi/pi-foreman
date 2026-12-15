@@ -35,7 +35,7 @@ Go node by node: for each live session in the radar tree, is there one row in th
 ## Reproduce in a fresh pane
 
 1. Open a fresh Pi pane in Herdr (or drive a herdr-app terminal remotely) and create the situation: for a remote child, `foreman session open --machine <name>`.
-2. The installed mod is a copy: after a mod change run `foreman setup --mods`, then `herdr-app check`, before judging the shot.
+2. The installed mod is a copy: after a mod change run `foreman setup --mods`, then `herdr-app check <dir>`, before judging the shot.
 3. Capture, crop and compare again as above.
 
 ## Drive the window yourself
@@ -43,7 +43,7 @@ Go node by node: for each live session in the radar tree, is there one row in th
 Check a mod change in the real window without asking the owner to click. `scripts/herdr_live.mjs` (below) wraps the steps in one call each.
 
 1. **Sources of truth.** `herdr-app --skill` (how to drive the window), `herdr-app commands` (every command and its arguments), and, read only, `~/.config/herdr-app/AGENTS.md` and `herdr.d.ts` (the app rewrites them; do not copy them into the repo).
-2. **Install.** The installed mod is a copy: do step 2 of "Reproduce in a fresh pane" (`foreman setup --mods`, then `herdr-app check <installed mod dir>`), then `status`, then a shot. `check` runs the mod's `init()`, so it is not a read.
+2. **Install.** The installed mod is a copy: do step 2 of "Reproduce in a fresh pane" (`foreman setup --mods`, then `herdr-app check <installed mod dir>`), then `status`, then a shot. `check <dir>` runs the mod's `init()` and writes `gpui-kit.d.ts` (and `jsconfig.json` when missing) into the mod folder, so it is not a read.
 3. **Inspect.**
    - `herdr-app ls`: spaces, tabs, terminals, pane ids. `herdr-app status`: `space`, `tab`, `focused_pane`, `overlays`, `errors`. A broken mod save keeps the old version running and shows its error here, with render-failure details; a still-working screen proves nothing, so read `errors` after every save.
    - Reading `status` raw in your own context is fine. Page ids it prints (`/` plus 26 characters of `a-z2-7`) are secret links: mask them before any text leaves the session (PR text, report, result, intercom, shot). `node scripts/herdr_live.mjs status [--errors]` prints it masked.
@@ -56,5 +56,5 @@ Check a mod change in the real window without asking the owner to click. `script
 6. **Shot, crop, click.**
    - `node scripts/herdr_live.mjs shot <name> [--crop x,y,w,h | --sidebar [--sidebar-px N]] [--width N]` (`--sidebar` crops 480 points times the frame scale, read from the window list, 2 without it; `--sidebar-px` overrides) writes `.workflow/shots/<name>.png` and prints the path. With a crop or width the full frame is `<name>-full.png`.
    - `click <x> <y> --from <name> [--shot <after>]` (macOS only) clicks at a pixel of the shot `<name>.png`, which must be a full frame (`--from <name>-full` after a crop). It brings Herdr to the front, takes a fresh `<name>-pre.png`, refuses when the window size changed or another window covers the point, and posts the click with CoreGraphics. A redraw at the same size (new rows) can still move a button: look at the fresh shot when unsure. The first click needs Accessibility for the app that runs your terminal (System Settings, Privacy and Security, Accessibility); without it the helper says so and clicks nothing.
-7. **Permissions.** The read-only forms (`herdr-app ls`, `status`, `commands`, `--help`, `--version`, `--skill`) skip the judge. `herdr-app do`, `shot`, `check` and the helper go to the judge and need an allow sentence on the machine. When it sends them to the owner again and again, load the shipped skill `adding-allow-sentences` (find it with `tool_search`).
+7. **Permissions.** The read-only forms (`herdr-app ls`, `status`, `commands`, `--help`, `--version`, `--skill`, `check --help`, `check --version`) skip the judge. `herdr-app do`, `shot`, `feedback`, `check <dir|main.js>` (it writes into the mod folder, see step 2) and the helper go to the judge and need an allow sentence on the machine. When it sends them to the owner again and again, add an allow sentence for the check ([Your allow sentences](../../docs/permissions.md#your-allow-sentences)) or load the shipped skill `adding-allow-sentences` (find it with `tool_search`).
 8. **Undo.** Before you change anything run `node scripts/herdr_live.mjs snap`; at the end close what you opened and run `restore` (space, tab and pane the owner had). Shots stay under `.workflow/shots/`; crop before you read, and check a cropped shot for a secret link before it goes anywhere.
