@@ -109,7 +109,7 @@ A `reviewer` gives simplification advice (agents/reviewer.md) as findings of kin
 They list overengineering, niche checks beyond the item's scope, one-caller abstractions, flags or
 options nothing sets and tests of mocks. The foreman sends the `now` findings back to the builder in the same revision and
 records the `later` findings in result.md. Advice never turns a PASS into a FAIL on its own: the tool refuses a `fail` with
-only `now` or `later` findings, and they enter no loop key and no findings-store entry.
+only `now` or `later` findings, and they enter no review comparison excerpt (see [ceremony](ceremony.md#review-comparisons)) and no counted finding in the findings store.
 There is no extra review pass and no other reviewer model for it. Each counted review traces how many critique lines
 it raised and how many `now` lines a builder revision took, with the diff size: see
 [retro](retro.md#critique-counter).

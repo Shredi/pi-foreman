@@ -44,7 +44,6 @@ export interface ReviewRecord {
 }
 
 export const MAX_REVIEWS = 50;
-/** Finding keys kept per record. */
 const HEAD_TIMEOUT_MS = 2000;
 
 /**

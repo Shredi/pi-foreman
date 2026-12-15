@@ -65,9 +65,12 @@ class TestReviewComparison(ReplayCase):
                 git(rig.project, "commit", "-q", "--allow-empty", "-m", "comparison seed")
                 git(rig.project, "checkout", "-q", "-b", "comparison")
                 log = rig.root / "requests.jsonl"
+                turns = rig.root / "turns.jsonl"
                 release = rig.root / "release-recording"
                 pi = rig.start(extra_args=("-e", str(LAG)), env={
-                    "FOREMAN_FAKE_REQUESTS": str(log), "FOREMAN_REPLAY_COMPARISON_RELEASE": str(release),
+                    "FOREMAN_FAKE_REQUESTS": str(log),
+                    "FOREMAN_REPLAY_COMPARISON_RELEASE": str(release),
+                    "FOREMAN_REPLAY_TURN_LOG": str(turns),
                 })
                 sid = pi.session_id()
                 pi.prompt("[[replay:cmp-prepare]] prepare review", timeout=60)
@@ -89,17 +92,19 @@ class TestReviewComparison(ReplayCase):
                 finally:
                     release.write_text("1", "utf-8")
                 wait_until(lambda: len(events(rig, sid, "review_recorded")) == 2, timeout=60)
-                settled = pi.drain(2)
-                self.assertFalse(any((row.get("message") or {}).get("customType") == "pi-foreman-review-comparison"
-                                     for row in settled if row.get("type") == "agent_start"), "the hint is not a turn trigger")
-                before = requests(log)
-                # No autonomous request should carry the hint after the existing verdict/tool turns settled.
                 pi.drain(1)
-                self.assertEqual(len(requests(log)), len(before))
                 pi.prompt("[[replay:cmp-reliable]] next reliable request", timeout=60)
                 captured = requests(log)
-                reliable = next((req for req in captured[index + 1:] if contains(req, "next reliable request")), None)
-                self.assertIsNotNone(reliable)
+                # Count requests from right after `earlier` (captured before `release` was written) through `cmp-reliable`:
+                # if sendMessage used triggerTurn:true, either steer (if still streaming) or _startRun (if idle) emits an
+                # extra request here before `cmp-reliable`.
+                after_verdict = captured[index + 1:]
+                self.assertEqual(len(after_verdict), 1, f"expected only cmp-reliable after recording, got {len(after_verdict)} requests")
+                [reliable] = after_verdict
+                self.assertTrue(contains(reliable, "next reliable request"), reliable)
+                turn_starts = requests(turns)
+                self.assertTrue(any(t.get("messageType") == "user" for t in turn_starts), turn_starts)
+                self.assertFalse(any(t.get("customType") == "pi-foreman-review-comparison" for t in turn_starts), turn_starts)
                 hint = [m for m in reliable if contains([m], COMPARISON)]
                 self.assertEqual(len(hint), 1)
                 self.assertTrue(contains(hint, FIRST) and contains(hint, SECOND), hint)

@@ -1,13 +1,22 @@
 // Replay-only: hold the callback for Git's result identity at the second review's run end.
 // This gives the driver an explicit recording barrier without a production delay knob or any shared temp files.
 import cp from "node:child_process";
-import { existsSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 export default function reviewComparisonLag(pi: ExtensionAPI): void {
   const marker = process.env.FOREMAN_REPLAY_COMPARISON_RELEASE;
   if (!marker || process.env.PI_SUBAGENT_CHILD === "1") return;
+  const turnLog = process.env.FOREMAN_REPLAY_TURN_LOG;
+  if (turnLog) {
+    pi.on("before_agent_start", (event) => {
+      appendFileSync(turnLog, `${JSON.stringify({
+        messageType: event.messageType,
+        customType: event.messageType === "custom" ? event.message.customType : null,
+      })}\n`);
+    });
+  }
   const execFile = cp.execFile;
   let armed = false;
   for (const channel of ["subagent:async-complete", "subagent:foreground-complete"]) {
