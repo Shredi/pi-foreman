@@ -23,8 +23,9 @@ export function realTmpBase() {
 
 /** Creates `<base>/pf-run-XXXXXX`; returns { root, env } where env is the variables to merge into a child's env. */
 export function createRunRoot(base = realTmpBase()) {
-  fs.mkdirSync(base, { recursive: true });
-  const root = fs.mkdtempSync(path.join(base, RUN_PREFIX));
+  fs.mkdirSync(path.resolve(base), { recursive: true });
+  // absolute at creation: a relative TMPDIR must not follow a later chdir (the cleanup removes this path only)
+  const root = fs.mkdtempSync(path.join(path.resolve(base), RUN_PREFIX));
   const env = { FOREMAN_TEST_TMP_ROOT: root, PI_FOREMAN_TEST_TMP: root };
   // On win32 the test helpers treat the system temp dir as special, so only the helper variables are set there.
   if (process.platform !== "win32") Object.assign(env, { TMPDIR: root, TMP: root, TEMP: root });
