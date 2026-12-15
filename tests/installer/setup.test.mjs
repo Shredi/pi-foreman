@@ -224,7 +224,7 @@ test("without a pi-foreman package entry setup prints the install line and fails
   const r = run(env, []);
   assert.notEqual(r.code, 0);
   assert.match(r.out, /Run \(unpinned, follows main; append @<tag> to pin\):/);
-  assert.match(r.out, /^pi install git:github\.com\/Shredi\/pi-foreman\r?$/m);
+  assert.match(r.out, /^pi install git:github\.com\/Shredi\/pi-foreman$/m);
   assert.deepEqual(snapshot(env.base), before);
 
   const project = fresh();

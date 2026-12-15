@@ -542,13 +542,12 @@ Pi's install does and leaves it unchanged.
 
 ### Updating Pi
 
-The pinned Pi version lives in `packages.lock.json` (currently 1.10.0, range 1.10.x); `setup.mjs` refuses a Pi older than the
-range or of a different major version; a newer minor of the same major (1.11, 1.12) only prints a warning, since
+The Pi version a pi-foreman release needs lives in that release's `packages.lock.json`: read it in the release you installed (the tag you chose or pinned; it can differ from main). Install that Pi version, replacing `<pi-version>` below. `setup.mjs` refuses a Pi older than the lock file's range or of a different major version; a newer minor of the same major only prints a warning, since
 a Pi change can break a feature at runtime. The messages name the `pi` that setup found; with several Pis
 installed, check `which -a pi` (Windows: `where pi`). After a pin change, update the global Pi and re-run setup:
 
 ```sh
-npm i -g @earendil-works/pi-coding-agent@1.10.0
+npm i -g @earendil-works/pi-coding-agent@<pi-version>
 /foreman setup --dry-run   # inside Pi
 /foreman setup             # inside Pi
 ```
