@@ -214,13 +214,14 @@ test("a remote page opens a slot copy read over the machine; a page over 1 MiB i
 });
 
 test("the list window props carry the tab and owner of each page's session; the window never calls focused()", async () => {
+  const SAME_AT = new Date(Date.now() - 4 * 60000).toISOString(); // one timestamp for both pages: order must not depend on the clock tick
   reset();
   world.focus = { terminal: "tX", tab: "tab9" };
   world.spaces = [{ id: 1, machine: null, tabs: [{ id: "tab1" }] }];
   world.panes = [{ pane: "p1", terminal: "t1", tab: "tab1" }];
   world.agents = [{ address: "t1", pane: "p1", space: 1, space_name: "s", tab: "tab1", status: "idle", program: { name: "pi" } }];
   const m = mod(radar({ dir: "/s/fm", plan: 1 }));
-  world.files.set("/s/fm/pages/pages.json", index({ file: "plan.html" }, { file: "note-1.html" }));
+  world.files.set("/s/fm/pages/pages.json", index({ file: "plan.html", at: SAME_AT }, { file: "note-1.html", at: SAME_AT }));
   m.pollShows(cxOf(), Date.now());
   await tick();
   world.overlays = [];

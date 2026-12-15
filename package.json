@@ -1,6 +1,6 @@
 {
   "name": "pi-foreman",
-  "version": "0.2.0-rc.2",
+  "version": "0.2.0-rc.3",
   "description": "Orchestration harness for the pi coding agent: foreman session, five subagent roles, ledger, guards.",
   "private": true,
   "license": "MIT",
