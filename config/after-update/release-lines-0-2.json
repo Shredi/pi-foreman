@@ -1,6 +1,6 @@
 {
   "id": "release-lines-0-2",
   "kind": "manual",
-  "text": "pi-foreman: main is now the 0.2.0 pre-release line (rc). The stable line is 0.1.x, released as tags (now v0.1.3). To stay stable: `pi remove git:github.com/Shredi/pi-foreman`, then `pi install git:github.com/Shredi/pi-foreman@v0.1.3`, then `/foreman setup`. To follow the pre-releases, do nothing.",
+  "text": "pi-foreman: an install without a ref follows main, which may include unreleased changes; a pinned tag or commit stays pinned when updated. For a stable release, choose the release marked Latest at https://github.com/Shredi/pi-foreman/releases/latest (prereleases and drafts are excluded); do not choose by publication date. Check that release's Pi requirements before installing or switching. To pin that exact release, remove the source shown by `pi list`, install `git:github.com/Shredi/pi-foreman@<tag>` (add `-l` to both commands for a project install), then run `/foreman setup` (`/foreman setup --project` for a project install). To follow development on main, use the unpinned source and update normally.",
   "release": "0.2.0-rc.1"
 }

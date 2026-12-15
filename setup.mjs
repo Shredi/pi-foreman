@@ -45,7 +45,7 @@ const USAGE = [
   "Usage: node setup.mjs [--dry-run] [--project] [--overlay npm:<pkg>@<ver>] [--no-intercom] [--develop] [--remove] [--agent-dir <dir>]",
   "                       [--profile <name>] [--enable <id>[,<id>]] [--disable <id>[,<id>]] [--addon <id>] [--github-hosts <host>[,<host>]] [--pick]",
   "                       [--intercom-hc [--machine-name <name>] [--remote-argv-word <word>]... [--peer <name>]] [--preview [screen]] [--mods [--dry-run]]",
-  `  Install pi-foreman first: ${FOREMAN_INSTALL}  (this script is also reachable as \`foreman setup\`).`,
+  `  Install pi-foreman first: ${FOREMAN_INSTALL}  (unpinned follows main; append @<tag> to pin; use -l for project scope and run setup with --project).`,
   "  --no-intercom  filter pi-intercom out of the pi-foreman package entry and do not write its config",
   "                 (adds the filter only; delete the \"!node_modules/pi-intercom/**\" lines from settings.json to undo)",
   "  --develop      run from a checkout: write <checkout>/.pi/settings.json so the checkout replaces the installed",
@@ -1524,7 +1524,7 @@ async function main(argv) {
   // ------------------------------------------------------------ install
   async function install() {
     if (!(Array.isArray(settings.packages) ? settings.packages : []).some((e) => isForemanEntry(e, baseDir)) && !opts.develop) {
-      throw new Fatal(`pi-foreman is not installed as a Pi package. Run:\n${FOREMAN_INSTALL}${opts.project ? " -l" : ""}`);
+      throw new Fatal(`pi-foreman is not installed as a Pi package. Run (unpinned, follows main; append @<tag> to pin):\n${FOREMAN_INSTALL}${opts.project ? " -l" : ""}`);
     }
     const py = resolvePython(agentDir);
     say(`  python ${py.version.join(".")} via ${py.source}: ${py.executable}`);

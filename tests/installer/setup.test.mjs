@@ -223,8 +223,24 @@ test("without a pi-foreman package entry setup prints the install line and fails
   const before = snapshot(env.base);
   const r = run(env, []);
   assert.notEqual(r.code, 0);
+  assert.match(r.out, /Run \(unpinned, follows main; append @<tag> to pin\):/);
   assert.match(r.out, /^pi install git:github\.com\/Shredi\/pi-foreman$/m);
   assert.deepEqual(snapshot(env.base), before);
+
+  const project = fresh();
+  seed(project, { packages: ["npm:some-provider@1.2.3"] });
+  fs.mkdirSync(path.join(project.cwd, ".pi"));
+  fs.writeFileSync(path.join(project.cwd, ".pi", "settings.json"), JSON.stringify({ packages: ["npm:some-provider@1.2.3"] }));
+  const projectRun = run(project, ["--project"]);
+  assert.notEqual(projectRun.code, 0);
+  assert.match(projectRun.out, /^pi install git:github\.com\/Shredi\/pi-foreman -l\r?$/m);
+});
+
+test("setup help distinguishes the unpinned main install from an exact ref and documents project scope", () => {
+  const env = fresh();
+  const r = run(env, ["--help"]);
+  assert.match(r.out, /Install pi-foreman first: pi install git:github\.com\/Shredi\/pi-foreman/);
+  assert.match(r.out, /unpinned follows main; append @<tag> to pin; use -l for project scope/);
 });
 
 test("pi-foreman package entries are recognised in git, https and npm forms", () => {
