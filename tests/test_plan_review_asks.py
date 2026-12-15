@@ -25,7 +25,7 @@ class ForemanTextTest(unittest.TestCase):
         out = self.rendered()
         self.assertIn("After a FAIL (`plan_revision_required`) revise the plan and have it reviewed again, as often as needed and without asking, while the findings are defects or gaps.", out)
         self.assertIn("marked it `DECISION:`", out)
-        self.assertIn("Go to the checkpoint with a FAIL only for such findings.", out)
+        self.assertIn("Go to the checkpoint with a FAIL only for findings that need a decision; return every other finding to the plan and revise.", out)
         self.assertNotIn("revise the plan once", out)
 
     def test_fifth_failed_review_is_reported_in_one_line(self):

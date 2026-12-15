@@ -24,3 +24,6 @@ export function compareReview(samples: ReviewSamples, other: ReviewSamples, run:
   }
   return prior && prior.run !== run ? { prior, evidence } : null;
 }
+
+/** The located finding's key: the `finding_id` triple of scripts/foreman_findings.py (file, line // 5, class); the note is not part of it. A line gives `-`, an absent class `""`. */
+export const findingKey = (f: { file: string; line: number | null; class: string }): string => `at:${f.file}:${f.line === null ? "-" : Math.floor(f.line / 5)}:${f.class}`;

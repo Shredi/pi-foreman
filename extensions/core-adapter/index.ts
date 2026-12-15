@@ -5606,7 +5606,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         const dupOn = !s.isChild && !ownOccasion && shadow.kind !== "launch" && get(s.config.config, "ceremony.reviewPerRevision") !== false;
         // an uncleared high-stakes FAIL whose findings this launch gets is a change in itself: no "nothing changed" refusal (a resume gets no findings)
         // the FAIL's record lands in reviewSync (hsRunEnd): a slow host (Windows git) must not read the state before it
-        if (dupOn && actionOf(input) === null && hsModel(s) !== null) await s.reviewSync;
+        // (independent of dupOn: a [pre-pr] or other own-occasion reviewer launch gets the same findings)
+        if (!s.isChild && actionOf(input) === null && hsModel(s) !== null && launchRoles(s, input).some((r) => REVIEW_ROLES.includes(r))) await s.reviewSync;
         let gotFindings = false;
         if (actionOf(input) === null && hsModel(s) !== null && s.hs.openFails().length > 0) {
           for (const d of reviewDirs(ctx, input)) {
@@ -6205,7 +6206,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         if (actionOf(input) === null && launchFlags.parts && launchEntries(input).length === 1) for (const e of agentEntries) if (e.agent === "builder" && typeof e.task === "string") e.task = partsTaskLine(launchFlags.parts) + e.task;
         // R26 item 3: a reviewer launched after an open FAIL of its own checkout names the head that FAIL reviewed (its record's head lands in reviewSync); a FAIL of another checkout never counts
         await resolveCheckouts();
-        if (agentEntries.some((e) => s.mem.failOpen(checkoutOfEntry(e)))) await s.reviewSync;
+        if (!s.isChild && agentEntries.some((e) => REVIEW_ROLES.includes(e.agent as string))) await s.reviewSync; // a review round still being recorded lands before this reviewer launch reads the state
+        else if (agentEntries.some((e) => s.mem.failOpen(checkoutOfEntry(e)))) await s.reviewSync;
         const reReviews = new Map<Record<string, unknown>, { sha: string | null; findings?: string }>();
         for (const e of agentEntries) {
           const root = checkoutOfEntry(e);

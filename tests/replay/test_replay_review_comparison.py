@@ -3,12 +3,11 @@ from __future__ import annotations
 
 import json
 import sys
-import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from driver import wait_until
-from test_replay import REASON, ReplayCase
+from test_replay import ReplayCase
 from test_replay_ceremony_gate import events
 from test_replay_diff_facts import git
 
@@ -56,7 +55,6 @@ def contains(req, word):
     return any(word in json.dumps(message.get("content", ""), ensure_ascii=False) for message in req)
 
 
-@unittest.skipIf(REASON is not None, "replay prerequisites missing: %s" % REASON)
 class TestReviewComparison(ReplayCase):
     def test_direct_and_detached_verdict_requests_with_delayed_ordinary_recording(self):
         for mode in ("block", "detach"):

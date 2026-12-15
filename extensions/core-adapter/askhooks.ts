@@ -10,6 +10,13 @@ export function askAnswered(details: unknown, isError: boolean): boolean {
   return d.cancelled === false && (d.error === undefined || d.error === null);
 }
 
+/** Whether a result is an owner answer with at least one answered question (an empty `answers` is not). */
+export function askAnsweredSome(details: unknown, isError: boolean): boolean {
+  if (!askAnswered(details, isError)) return false;
+  const answers = ((details ?? {}) as { answers?: unknown }).answers;
+  return Array.isArray(answers) && answers.length > 0;
+}
+
 /** One answered question with its parts kept apart: the agent wrote `question`; `answer` (chosen labels, typed answer) and `note` are the owner's. */
 export type AskAnswerEntry = { question: string; answer: string; note?: string; picked?: string[] };
 
