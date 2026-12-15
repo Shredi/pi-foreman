@@ -71,6 +71,7 @@ const TARGET_FORMS = [
   "herdr-app check --help integrations/herdr-app/pi-foreman",
   "herdr-app check --version integrations/herdr-app/pi-foreman",
   "herdr-app check",
+  "herdr-app check x",
 ];
 
 test("herdr-app check with a target, flags or no argument is not fast-allowed and goes to the judge", () => {
