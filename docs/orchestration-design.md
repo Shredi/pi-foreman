@@ -2,7 +2,7 @@
 
 > Digest, in our own words, of Anthropic's article on folding subagents into a single agent loop.
 > Read it before you design roles, delegation or fan-out in the harness.
-> It rules nothing for pi-foreman; the last section lists the open questions the article raises.
+> The digest above stays advisory and rules nothing for pi-foreman; the section "Gate principle" is pi-foreman's own rule. The last section lists the open questions the article raises.
 
 Source: https://claude.com/de/resources/articles/building-agents-when-to-fold-subagents-into-your-main-agent-loop
 Checked: 2026-11-01
@@ -75,6 +75,32 @@ Guidance from Anthropic's agents PDF, digested with the rest of the agent-design
 
 - A multi-agent system uses roughly 10 to 15 times the tokens of a single agent, so count the cost at expected volume before adding agents.
 - Before adding agents, try specialist skills on one agent; they may reach the accuracy needed at far lower cost and complexity.
+
+## Gate principle
+
+pi-foreman's own rule for every check that refuses a call, a launch, a finish or a turn end. The inventory of gates is [`gates.md`](gates.md).
+
+A gate that refuses runs every time, whatever the model judged, so it is kept for what must hold without exception. A gate is *protective* and stays hard when it guards one of:
+
+1. **An owner decision**: something the owner approves or set: plan approval at heavy, the permission, owner-script and session-open dialogs, a `/ceremony` tier, configured policy (budget, edit mode, rank policy, model allowlist, host pressure, one reviewer per revision), and numeric limits the owner configured or the foreman set for a child at launch (read allowance, active-time limit).
+2. **The independent review**: its verdict counts and cannot be dodged. Where the configured checks ask for it, a PASS before a PR and before a complete finish (the finish after two refusals of the same state ends as "ceremony incomplete", `reviewGate: verdict` counts any verdict, `reviewBeforePr: false` turns the foreman's PR check off), a FAIL stays a FAIL until a later PASS, no self-exemption (no lowering the tier after a FAIL, while a review runs or while a review loop stands; no `mark V` without a PASS; no unreviewed attachment on a PR).
+3. **Safety and permissions**: the dangerous list, protected targets, a child's tool and MCP scope, the integrity of what the permission gate checked, guard integrity, the session's own parent and close rules, git config drift.
+
+A call that cannot run as given (a malformed launch field, a record folder that cannot be made, a missing file it needs) is not a gate: it is refused with the fix, like a type error, and this principle does not apply to it. A well-formed call refused to protect one of the three kinds (for example a narrower `diffBase` on a `[pre-pr]` review, or an animated image the reviewer cannot inspect) is a gate of that kind, not an input error.
+
+Every other check is *steering*: it exists because a model might circle, waste or act in a poor order. Steering is a **hint**: a line in a message for that one prompt (a tool result or a hidden message), never a refusal and never system text (prompt-cache rule, [`cache.md`](cache.md#stable-prefix)). The foreman decides. A hint that matters to the owner is also shown in the pane. Two named exceptions exist: the open-ledger hold and the high-stakes reminder hold may each hold the end of a turn once (one extra turn, `continue: true`) and must then let it end; neither holds twice for the same state. A new end-of-turn hold needs its own owner decision.
+
+### Loosening a gate
+
+A round that adds, loosens or removes a gate:
+
+- (a) names the gate's kind from `gates.md`;
+- (b) lists every other reader of the state the gate computes (a protective reader keeps its input);
+- (c) keeps the computation and changes only the admission, unless the plan argues otherwise;
+- (d) names, before any code, the tests of the protective properties that must not change, including reload, resume, fork and child-session paths, and every existing test that asserts the old refusal;
+- (e) lists each loosening as an owner decision with a recommendation.
+
+"No worse than main" applies to protective properties; a steering gate loosened as the approved plan says is not a regression.
 
 ## Questions for pi-foreman
 

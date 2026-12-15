@@ -1,7 +1,7 @@
 # Safety and permissions
 
 > Covers the shell-write guard, what the gate floors cover for git and forge commands, the PR gate, the tool gate with its floors and judge, child environment stripping, bridge isolation, the known `/sync` limit and what an install runs on your machine (including the page server).
-> Read it when a command is refused or asked about, or before you loosen a rule.
+> Read it when a command is refused or asked about, or before you loosen a rule (every refusal of the adapter, with its kind, is listed in [gates](gates.md)).
 > A project file can only tighten these rules; the scanners work on command strings and are not a sandbox.
 
 ## Shell-write guard
