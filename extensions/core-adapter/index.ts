@@ -150,7 +150,7 @@ import { evaluateRun, planModeOn, spawnPermissionMode, translateStop, translateT
 import { reviewFactsFor } from "./prbody.ts";
 import { attachRefsOf, attachTaskBlock, checkAttach, parseAttachPaths, rehashAttach } from "./prattach.ts";
 import type { AttachFile, AttachRef } from "./prattach.ts";
-import { appendHeadLine, suitesLine, appendReview, capSet, startValueOf, checksLine, headlessPass, headOf, headsAt, isPrToolName, launchCwds, passHeads, prGateRefusal, reviewedHeadVia, reviewedTree, toplevelOf, treesAt, reviewsWithOutput, commitOf, prBranchRefs } from "./reviews.ts";
+import { appendHeadLine, suitesLine, appendReview, capSet, startValueOf, checksLine, headlessPass, headOf, headsAt, isPrToolName, launchCwds, passCheckouts, passHeads, prGateRefusal, reviewedHeadVia, reviewedTree, toplevelOf, treesAt, reviewsWithOutput, commitOf, prBranchRefs } from "./reviews.ts";
 import type { HighStakesGate, ReviewRecord } from "./reviews.ts";
 import { AttentionNotices, dedupeToolCallNotices, dropEndedRunNotices, dropSuppressedNotices, hideStaleNotice, isRepeatOpenNotice, noticeEvent, staleNoticeRunIds, stableNoticeFilter, trimNoticeMessage } from "./notices.ts";
 import { clearOpenCommand, DEFAULT_LONG_COMMANDS, isLongCommand, readOpenCommand, writeOpenCommand } from "./opencommand.ts";
@@ -1950,30 +1950,29 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   }
 
   /**
-   * Withdraws every standing PASS so no same-tree alias can come back (reviewcover.ts coverAliases looks at the newest non-alias record of each checkout): a FAIL for every head whose
-   * latest verdict is a PASS, one per checkout that passed on it; a headless FAIL for every checkout whose newest code record is a PASS and got none yet; one without a checkout for a headless PASS.
+   * Withdraws every standing PASS form the readers accept (the list heads review-withdraw-table.test.ts), at once: a FAIL {head, cwd} for every (checkout, head) pair whose latest verdict is a PASS (a sibling on the same head included: passHeads
+   * alone misses a PASS another checkout's FAIL on that head hides), a head-only FAIL for a head still passing after that, a headless FAIL with its checkout for every checkout whose newest code record (aliases left out, reviewcover.ts) is a PASS,
+   * and a headless FAIL without a checkout while the newest code record is a headless PASS.
    */
   function invalidatePasses(s: Session, role: string, run: string | undefined): void {
     const live = gateReviews(s);
     const mark = { role, verdict: "fail" as const, kind: "code" as const, ...(run ? { run } : {}) };
-    const done = new Set<string>();
-    let cwdLess = false;
-    for (const head of passHeads(live)) {
-      const cwds = [...new Set(live.filter((r) => r.head === head && r.kind !== "plan" && r.verdict === "pass" && r.cwd).map((r) => r.cwd as string))];
-      if (cwds.length === 0) cwds.push("");
-      for (const cwd of cwds) {
-        appendReview(s.reviews, { ...mark, head, ...(cwd ? { cwd } : {}) });
-        if (cwd) done.add(cwd);
-        else cwdLess = true;
-      }
-    }
-    const cwdsAll = [...new Set(live.filter((r) => r.cwd && r.kind !== "plan").map((r) => r.cwd as string))];
+    const added: ReviewRecord[] = [];
+    const add = (rec: Partial<ReviewRecord>): void => {
+      const r = { ...mark, head: null, ...rec } as ReviewRecord;
+      added.push(r);
+      appendReview(s.reviews, r);
+    };
+    const wasHeadless = headlessPass(live) !== null;
+    for (const { cwd, head } of passCheckouts(live)) add({ head, cwd });
+    const after = (): ReviewRecord[] => [...live, ...added];
+    for (const head of passHeads(after())) add({ head });
+    const cwdsAll = [...new Set(after().filter((r) => r.cwd && r.kind !== "plan").map((r) => r.cwd as string))];
     for (const cwd of cwdsAll) {
-      if (done.has(cwd)) continue;
-      const newest = live.findLast((r) => r.cwd === cwd && !r.via && r.kind !== "plan");
-      if (newest?.verdict === "pass") appendReview(s.reviews, { ...mark, head: null, cwd });
+      const newest = after().findLast((r) => r.cwd === cwd && !r.via && r.kind !== "plan");
+      if (newest?.verdict === "pass") add({ head: null, cwd });
     }
-    if (headlessPass(live) !== null && !cwdLess) appendReview(s.reviews, { ...mark, head: null });
+    if (wasHeadless) add({ head: null });
   }
 
   /** A link of the review sync chain threw: traced, and the gates fail closed (every PASS is withdrawn, the review reads as no verdict) until a reviewer passes again; the chain goes on. */
@@ -1983,8 +1982,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       if (s.isChild) return;
       invalidatePasses(s, "reviewer", undefined);
       s.reviewGates = gatesVerdict(s.reviewGates, null, [null], Date.now());
-      // a verdict that could not be recorded leaves no PASS run to mark V against (last and failed stay)
-      s.reviewGates = Object.fromEntries(Object.entries(s.reviewGates).map(([k, g]) => [k, ((({ passRun: _p, ...rest }) => rest)(g))]));
+      // a verdict that could not be recorded leaves no PASS run to mark V against, and reads as an unresolved failed review until a new reviewer PASS (onReviewVerdicts clears it)
+      s.reviewGates = Object.fromEntries(Object.entries(s.reviewGates).map(([k, g]) => [k, { ...(({ passRun: _p, ...rest }) => rest)(g), failed: true }]));
       persistCeremonyState(s);
     } catch {
       // the error is already traced; the chain must stay usable
