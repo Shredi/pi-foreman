@@ -1151,6 +1151,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       reply: (to, text, opts) => outboxSend(pi.events, to, text, "close", undefined, opts),
       trace: (r) => s.trace?.emit(r),
     });
+    let reviewSyncHead: Promise<void> = Promise.resolve();
     const s: Session = {
       id,
       cwd,
@@ -1342,7 +1343,12 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       ledgerStamps: new Map(),
       hsSkipped: new Set(),
       hsOwn: null,
-      reviewSync: Promise.resolve(),
+      get reviewSync(): Promise<void> {
+        return reviewSyncHead;
+      },
+      set reviewSync(next: Promise<void>) {
+        reviewSyncHead = next.catch((err) => reviewSyncFailed(s, err)); // a failed link never poisons the later ones
+      },
       markSync: Promise.resolve(),
       reviewMarked: new Set(),
       reviewRecords: new Map(),
@@ -1940,6 +1946,65 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     return open;
   }
 
+  /** The review sync chain until it is quiet: a record appended while this waits is awaited too. A failed link was already handled (reviewSyncFailed). */
+  async function settledReviewSync(s: Session): Promise<void> {
+    for (;;) {
+      const head = s.reviewSync;
+      await head;
+      if (s.reviewSync === head) return;
+    }
+  }
+
+  /** A FAIL record for every head whose latest verdict is a PASS: a negative review stays negative (no PR on an older PASS). */
+  function invalidatePasses(s: Session, role: string, run: string | undefined): void {
+    const live = gateReviews(s);
+    const mark = { role, verdict: "fail" as const, kind: "code" as const, ...(run ? { run } : {}) };
+    for (const head of passHeads(live)) {
+      const cwd = live.findLast((r) => r.head === head && r.kind !== "plan")?.cwd;
+      appendReview(s.reviews, { ...mark, head, ...(cwd ? { cwd } : {}) });
+    }
+    if (headlessPass(live) !== null) appendReview(s.reviews, { ...mark, head: null });
+  }
+
+  /** A link of the review sync chain threw: traced, and the gates fail closed (every PASS is withdrawn, the review reads as no verdict) until a reviewer passes again; the chain goes on. */
+  function reviewSyncFailed(s: Session, err: unknown): void {
+    try {
+      s.trace?.emit({ event: "review_sync_error", error: (err instanceof Error ? err.message : String(err)).slice(0, 200) });
+      if (s.isChild) return;
+      invalidatePasses(s, "reviewer", undefined);
+      s.reviewGates = gatesVerdict(s.reviewGates, null, [null], Date.now());
+      persistCeremonyState(s);
+    } catch {
+      // the error is already traced; the chain must stay usable
+    }
+  }
+
+  /**
+   * A review run launched before a reload ends with a valid FAIL record. Its launch state (head, roles) is gone, so it records no round, but the FAIL
+   * withdraws the earlier PASS: a high-stakes run is recorded at the head and tree of its launch, any other one fails every PASS on record.
+   */
+  function lateReviewFail(s: Session, runId: string, data: unknown): void {
+    if (runEndOf(data)?.status !== "completed") return;
+    const hsRoot = s.hs.ownerOf(runId);
+    const route = s.ledgerByRun.get(runId)?.review;
+    if (hsRoot === null && (!route || route.shadow || !countsForItems(route.occasion))) return;
+    const r = reviewResultsOfRun(s, runId, data).find((x) => x.verdict === "fail" && x.primary);
+    if (!r) return;
+    if (hsRoot !== null) {
+      if (!hsModel(s)) return;
+      const stored = s.hs.launchStartOf(runId);
+      hsRunEnd(s, runId, hsRoot, data, [r], new Map(), new Map([[hsRoot, stored?.head ?? null]]), new Map([[hsRoot, stored?.tree ?? null]]));
+      return;
+    }
+    s.reviewGates = gatesVerdict(s.reviewGates, null, ["fail"], Date.now(), runId);
+    raiseOnReviewFail(s);
+    s.reviewSync = s.reviewSync.then(() => {
+      invalidatePasses(s, r.role, runId);
+      s.trace?.emit({ event: "review_recorded", role: r.role, runId, verdict: "fail", head: null, via: "after_reload" });
+      persistCeremonyState(s);
+    });
+  }
+
   /** A review run that did not complete gives no record, for the notice path too: null is cached and the route (persisted, so a reload knows) says `failed`. */
   function failedReviewRun(s: Session, runId: string): void {
     capSet(s.reviewRecords, runId, null);
@@ -1953,7 +2018,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   /** The review results of a run end, the verdict from the run's record; a run of a high-stakes launch (its id is kept in the state) reads as `high-stakes` and counts nowhere, with or without bookkeeping. */
   function reviewResultsOfRun(s: Session, runId: string, data: unknown): ReturnType<typeof reviewResultsOfRunEnd> {
     const hs = s.hs.ownerOf(runId) !== null;
-    const record = (s.launchedRoles.get(runId) ?? []).some((r) => REVIEW_ROLES.includes(r)) ? verdictRecordOf(s, runId) : null;
+    const record = (s.launchedRoles.get(runId) ?? []).some((r) => REVIEW_ROLES.includes(r)) || s.ledgerByRun.get(runId)?.review || hs ? verdictRecordOf(s, runId) : null;
     const launch = s.reviewRuns.byRun.get(runId);
     const route = launch ? undefined : s.ledgerByRun.get(runId)?.review;
     return reviewResultsOfRunEnd(data, launch, record).map((r) => {
@@ -2109,6 +2174,11 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       return;
     }
     const last = e.reviews.findLast((r) => r.kind !== "plan");
+    if (last?.verdict === "fail") {
+      // an entry from before the gate: the newest code FAIL stays a failed review (a lowering or a PR stays refused until a PASS)
+      s.reviewGates = { [last.cwd ?? SESSION_WIDE]: { last: "fail", revised: false, failed: true, ...(last.at !== undefined ? { failAt: last.at } : {}) } };
+      return;
+    }
     if (!last || last.verdict !== "pass") return;
     s.steps = { builder: Math.max(s.steps.builder, 1), reviewer: Math.max(s.steps.reviewer, 1) };
     const key = last.cwd ?? SESSION_WIDE;
@@ -3106,6 +3176,12 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     const s = sessionFor(ctx);
     if (!s) return;
     s.comparison = { code: new Map(), plan: new Map() }; // invalidate pending verdict callbacks before shutdown awaits
+    // a review result still being recorded lands (and is persisted) before the next session reads the state; a hung record cannot hold a reload for long
+    if (!s.isChild) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([settledReviewSync(s), new Promise<void>((resolve) => { timer = setTimeout(resolve, 10_000); })]);
+      clearTimeout(timer);
+    }
     void s.stripSampler?.stop(); // before any await: another session takes the measuring lease on its next tick
     s.stripSampler = null;
     closingSessions.add(s.id); // a dialog cut off from here on stays in its open-dialog file: the restart asks again
@@ -4073,6 +4149,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
             s.reviewSync = s.reviewSync.then(() => recordComparison(s, "code", samples.code, runId, null));
           }
           if (route && !route.shadow && route.occasion === "plan-review") recordComparison(s, "plan", samples.plan, runId, null);
+          lateReviewFail(s, runId, data);
         }
         if (typeof runId === "string" && s.launchedRoles.has(runId)) {
           const ended = runEndOf(data);
@@ -5074,7 +5151,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     const stopped = ms?.isChild ? repeatStopped.get(ms.id) : undefined;
     if (stopped) return { block: true, reason: stopped };
     // The one launch barrier: a run end still being recorded (a review record, a high-stakes FAIL, a PASS mark, a comparison) lands before any launch (builder, reviewer of every occasion, explorer, resume, tasks, chain, workflow) reads the state or counts as a revision.
-    if (event.toolName === "subagent" && ms && !ms.isChild && !isManagementCall(event.input as Record<string, unknown>)) await ms.reviewSync;
+    if (event.toolName === "subagent" && ms && !ms.isChild && !isManagementCall(event.input as Record<string, unknown>)) await settledReviewSync(ms);
     // Add-on before-launch hooks (addon.ts): first, so a refusal leaves no manifest, batch, ladder, usage, pending-launch or builder-count record. A hook that fails blocks.
     if (event.toolName === "subagent" && launchHooks.size > 0) {
       try {
@@ -8248,7 +8325,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           s.trace?.emit({ event: "triage", tier, decision: "refused", reason: code });
           return refuse(text);
         };
-        const r = foremanTriage(s.ceremony, tier, typeof params.reason === "string" ? params.reason.slice(0, 200) : "", { risk, reviewFailed: combined(liveGates(s)).last === "fail", reviewRunning: s.childRuns.anyActive(REVIEW_ROLES), checkpoint: checkpointOpen(s, ctx) });
+        const r = foremanTriage(s.ceremony, tier, typeof params.reason === "string" ? params.reason.slice(0, 200) : "", { risk, reviewFailed: ((g) => g.last === "fail" || g.failed === true)(combined(liveGates(s))), reviewRunning: s.childRuns.anyActive(REVIEW_ROLES), checkpoint: checkpointOpen(s, ctx) });
         if ("error" in r) return refused(r.code, r.error);
         const from = s.ceremony.tier;
         if (r.lowered) {
