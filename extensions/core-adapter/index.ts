@@ -5073,6 +5073,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     const res = await (async () => {
     const stopped = ms?.isChild ? repeatStopped.get(ms.id) : undefined;
     if (stopped) return { block: true, reason: stopped };
+    // The one launch barrier: a run end still being recorded (a review record, a high-stakes FAIL, a PASS mark, a comparison) lands before any launch (builder, reviewer of every occasion, explorer, resume, tasks, chain, workflow) reads the state or counts as a revision.
+    if (event.toolName === "subagent" && ms && !ms.isChild && !isManagementCall(event.input as Record<string, unknown>)) await ms.reviewSync;
     // Add-on before-launch hooks (addon.ts): first, so a refusal leaves no manifest, batch, ladder, usage, pending-launch or builder-count record. A hook that fails blocks.
     if (event.toolName === "subagent" && launchHooks.size > 0) {
       try {
@@ -5605,9 +5607,6 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         const ownOccasion = hsLaunch !== null || [...occasions.values()].some(ownOcc) || ownOcc(resumedOcc);
         const dupOn = !s.isChild && !ownOccasion && shadow.kind !== "launch" && get(s.config.config, "ceremony.reviewPerRevision") !== false;
         // an uncleared high-stakes FAIL whose findings this launch gets is a change in itself: no "nothing changed" refusal (a resume gets no findings)
-        // the FAIL's record lands in reviewSync (hsRunEnd): a slow host (Windows git) must not read the state before it
-        // (independent of dupOn: a [pre-pr] or other own-occasion reviewer launch gets the same findings)
-        if (!s.isChild && actionOf(input) === null && hsModel(s) !== null && launchRoles(s, input).some((r) => REVIEW_ROLES.includes(r))) await s.reviewSync;
         let gotFindings = false;
         if (actionOf(input) === null && hsModel(s) !== null && s.hs.openFails().length > 0) {
           for (const d of reviewDirs(ctx, input)) {
@@ -6206,8 +6205,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         if (actionOf(input) === null && launchFlags.parts && launchEntries(input).length === 1) for (const e of agentEntries) if (e.agent === "builder" && typeof e.task === "string") e.task = partsTaskLine(launchFlags.parts) + e.task;
         // R26 item 3: a reviewer launched after an open FAIL of its own checkout names the head that FAIL reviewed (its record's head lands in reviewSync); a FAIL of another checkout never counts
         await resolveCheckouts();
-        if (!s.isChild && agentEntries.some((e) => REVIEW_ROLES.includes(e.agent as string))) await s.reviewSync; // a review round still being recorded lands before this reviewer launch reads the state
-        else if (agentEntries.some((e) => s.mem.failOpen(checkoutOfEntry(e)))) await s.reviewSync;
+        if (agentEntries.some((e) => s.mem.failOpen(checkoutOfEntry(e)))) await s.reviewSync;
         const reReviews = new Map<Record<string, unknown>, { sha: string | null; findings?: string }>();
         for (const e of agentEntries) {
           const root = checkoutOfEntry(e);
@@ -6301,7 +6299,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       }
       if (event.toolName === "subagent" && !s.isChild && hsLaunch) {
         // the launch passed every check: it counts as running; the foreman's own request is a reason too (foreman)
-        s.hs.beginKeyed(event.toolCallId, hsLaunch.root, hsLaunch.gateKey, hsLaunch.from);
+        s.hs.beginKeyed(event.toolCallId, hsLaunch.root, hsLaunch.gateKey, hsLaunch.from, actionOf(input) === "resume");
         hsFire(s, ["foreman"]);
         persistCeremonyState(s);
       }
@@ -7481,7 +7479,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         s.ladder.onLaunched(event.toolCallId, runId);
         // a `[high-stakes]` launch: the run id is kept in the state (persisted); a failed launch drops the running mark
         if (!s.isChild) s.hs.settleHanded(event.toolCallId, runId, event.isError);
-        if (!s.isChild && s.hs.settle(event.toolCallId, runId, event.isError, (cwd) => ({ head: startValueOf(heads, cwd), tree: startValueOf(treesWf, cwd) }), actionOf(event.input as Record<string, unknown>) === "resume") !== null && runId) persistCeremonyState(s);
+        if (!s.isChild && s.hs.settle(event.toolCallId, runId, event.isError, (cwd) => ({ head: startValueOf(heads, cwd), tree: startValueOf(treesWf, cwd) })) !== null && runId) persistCeremonyState(s);
         if (runId && !s.isChild) {
           const rowRoles = s.launchedRoles.get(runId) ?? [];
           if (actionOf(event.input as Record<string, unknown>) === "resume") s.childRuns.onResumed(event.toolCallId, runId, resumeTarget(event.input as Record<string, unknown>), rowRoles);

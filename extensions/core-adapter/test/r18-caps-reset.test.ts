@@ -59,7 +59,7 @@ test("parent_brief_file_resets_read_budget", async (t) => {
   await readsReminded(a);
   writeAt(path.join(dir, "brief-2.md"), "go on\n", Date.now());
   await readsFresh(a);
-  assert.equal(a.events("cap_reset").length, 1);
+  assert.deepEqual(a.events("cap_reset").map((r) => [r.by, r.count]), [["brief", 1]]);
 });
 
 test("files that do not reset the read budget", async (t) => {

@@ -216,6 +216,8 @@ export class HighStakes {
   private readonly gateKeys = new Map<string, { key: string; original: string | null }>();
   /** callId -> the incomplete run an accepted launch continues (a resume, or a fresh run that got its report), until its result. */
   private readonly pendingFrom = new Map<string, string>();
+  /** callId of a launch that resumes its `from` run (not a fresh run that continues it): its comparison evidence keeps the original launch's key. */
+  private readonly pendingResumed = new Set<string>();
   /** callId of a launch that carried findings -> the FAIL runs whose findings it carried, until its result. */
   private readonly handedCalls = new Map<string, HsRun[]>();
   /** runId of a normal run that got findings -> the FAIL runs whose findings it got (memory only; a new FAIL of a checkout drops its replaced FAIL's entries; at most MAX_RUN_IDS runs). */
@@ -227,6 +229,7 @@ export class HighStakes {
     this.running.clear();
     this.pendingKeys.clear();
     this.pendingFrom.clear();
+    this.pendingResumed.clear();
     this.gateKeys.clear();
     this.handedCalls.clear();
     this.handedRuns.clear();
@@ -285,10 +288,11 @@ export class HighStakes {
   }
 
   /** As `begin`, with the review gate key of the launch's checkout (reviewgates.ts: the toplevel, "" when it did not resolve) and the incomplete run the launch continues (`from`). */
-  beginKeyed(callId: string, cwd: string, gateKey: string, from?: string): void {
+  beginKeyed(callId: string, cwd: string, gateKey: string, from?: string, resumed = false): void {
     this.begin(callId, cwd);
     this.pendingKeys.set(callId, gateKey);
     if (from) this.pendingFrom.set(callId, from);
+    if (from && resumed) this.pendingResumed.add(callId);
   }
 
   /** The run that ended without a verdict and may still be resumed, if any. */
@@ -319,7 +323,7 @@ export class HighStakes {
   }
 
   /** The launch's tool result: a failed launch drops the mark; a run id moves it onto the run and records the id. Returns the checkout, or null. */
-  settle(callId: string, runId: string | null, failed: boolean, start?: (cwd: string) => { head: string | null; tree: string | null }, resumed = false): string | null {
+  settle(callId: string, runId: string | null, failed: boolean, start?: (cwd: string) => { head: string | null; tree: string | null }): string | null {
     const cwd = this.pending.get(callId);
     if (cwd === undefined) return null;
     this.pending.delete(callId);
@@ -327,6 +331,7 @@ export class HighStakes {
     this.pendingKeys.delete(callId);
     const from = this.pendingFrom.get(callId);
     this.pendingFrom.delete(callId);
+    const resumed = this.pendingResumed.delete(callId);
     if (failed || !runId) return cwd;
     if (key !== undefined) {
       const original = resumed ? this.originalGateKeyOf(from ?? "") : key;

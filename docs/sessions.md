@@ -144,8 +144,8 @@ Plain pi-intercom text, one line each:
 - Parent to child brief: `Brief from <opener id>: read <absolute path> and act on it`, the path being `<handoff dir>/brief-<n>.md`.
   `n` starts at 1 per handoff dir and takes the lowest free number (a gap is filled); an existing `brief-<n>.md` is never
   overwritten, and a name that appears during the write is refused. A text brief is written to the same kind of file and stays
-  on disk. A parent-written `brief-<n>.md` lifts the child's loop stop and resets its read budget (see [ceremony](ceremony.md)).
-- Child to parent, a question: a plain `send` whose first line starts with `Question`, for example `Question from <label>: …` (long detail goes into a file in the handoff dir that the message names). The parent answers with a plain `send`; a message lifts no stop, a brief does. A `Plan from` line is not a question. See [a question to the parent](#a-question-to-the-parent).
+  on disk. A parent-written `brief-<n>.md` resets the child's review comparisons and its read budget (see [ceremony](ceremony.md#review-comparisons)).
+- Child to parent, a question: a plain `send` whose first line starts with `Question`, for example `Question from <label>: …` (long detail goes into a file in the handoff dir that the message names). The parent answers with a plain `send`; a message resets neither the comparisons nor the read budget, a brief does. A `Plan from` line is not a question. See [a question to the parent](#a-question-to-the-parent).
 
 ### A child after a merge
 

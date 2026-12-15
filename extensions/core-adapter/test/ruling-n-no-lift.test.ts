@@ -42,6 +42,6 @@ test("a ruling-<n>.md does not reset the read budget; a brief does", async (t) =
   writeAt(path.join(dir, "brief-1.md"), "go on\n", Date.now());
   await a.turnStart();
   for (let i = 0; i < WARN - 1; i++) await grep(a, `briefed${i}`);
-  assert.equal(a.events("cap_reset").length, 1);
+  assert.deepEqual(a.events("cap_reset").map((r) => [r.by, r.count]), [["brief", 1]]);
   assert.equal(reminds(a), before, "the count restarted after the brief");
 });
