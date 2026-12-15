@@ -24,7 +24,7 @@ test("AGENTS.md widens the rule to text one model writes for another (structured
 test("builder and reviewer prompts carry the widened rule (structured verdicts, D5)", () => {
   assert.ok(read("agents/builder.md").includes("text one model writes for another (a report, a message, a plan): code reads no meaning from it, so give the model a tool or a launch field with fields"));
   const reviewer = read("agents/reviewer.md");
-  assert.ok(reviewer.includes("findings of kind `now` or `later` stay advisory"));
+  assert.ok(reviewer.includes("findings of kind `now` or `later` are advice"));
   assert.ok(reviewer.includes("which are findings of kind `later`"));
 });
 

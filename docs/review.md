@@ -103,15 +103,14 @@ With `ceremony.reviewPerRevision` (default on) a reviewer launch after a PASS is
 
 A `reviewer` gives simplification advice (agents/reviewer.md) as findings of kind `now` and `later` in its `review_verdict` call:
 
-- `now`: a simplification one builder commit makes.
+- `now`: a simplification one builder commit makes (small enough for now).
 - `later`: a point to simplify or harden later, including guard or parser bypass ideas.
 
 They list overengineering, niche checks beyond the item's scope, one-caller abstractions, flags or
-options nothing sets and tests of mocks. The foreman sends the `now` findings back to the builder in the same revision and
-records the `later` findings in result.md. Advice never turns a PASS into a FAIL on its own: the tool refuses a `fail` with
-only `now` or `later` findings, and they enter no loop key and no findings-store entry.
+options nothing sets and tests of mocks. Both kinds are advice, never a work order: the foreman records `now` and `later` findings and acts on them only through an own, authorised task. Advice never turns a PASS into a FAIL on its own: the tool refuses a `fail` with
+only `now` or `later` findings, and they enter no loop key and are recorded in the findings store only as `advice` rows (never counted as findings; see [Findings store](#findings-store)).
 There is no extra review pass and no other reviewer model for it. Each counted review traces how many critique lines
-it raised and how many `now` lines a builder revision took, with the diff size: see
+it raised and how many `now` lines were pending when the next builder launch started (whether or not they were handed over: a hint at follow-up work, not proof of handoff or implementation), with the diff size: see
 [retro](retro.md#critique-counter).
 
 ## Different-model rule

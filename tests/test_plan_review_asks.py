@@ -51,7 +51,7 @@ class ReviewerTextTest(unittest.TestCase):
 class ReviewerIncompleteRuleTest(unittest.TestCase):
     def test_reviewer_names_the_incomplete_verdict(self):
         text = (ROOT / "agents" / "reviewer.md").read_text(encoding="utf-8")
-        self.assertIn("`incomplete` (the checks could not run; give a `reason`)", text)
+        self.assertIn("`incomplete` (the checks could not run, or the change looks clean but a mandatory piece of evidence is missing; give a `reason` that names the smallest missing evidence and who must supply it, and give the affected item `open`", text)
         self.assertIn("A fail needs a failed item or a `defect`", text)
         self.assertLessEqual(len(text.splitlines()), 30)
 
