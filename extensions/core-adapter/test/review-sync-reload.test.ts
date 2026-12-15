@@ -29,7 +29,7 @@ for (const kind of ["high-stakes", "pre-pr"]) {
       syncBuiltinESMExports();
     });
     a.endRunAs(hs.id, "reviewer", "1. FAIL a\nOverall verdict: FAIL", w.project);
-    await tick(10);
+    for (let i = 0; i < 100 && !held; i++) await tick(10); // the lookup runs after the record is kept
     assert.ok(held);
     await a.down("reload");
     const b = await w.adapter("reload");

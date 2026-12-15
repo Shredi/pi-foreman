@@ -1949,17 +1949,6 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     }
   }
 
-  /** A FAIL record for every head whose latest verdict is a PASS: a negative review stays negative (no PR on an older PASS). */
-  function invalidatePasses(s: Session, role: string, run: string | undefined): void {
-    const live = gateReviews(s);
-    const mark = { role, verdict: "fail" as const, kind: "code" as const, ...(run ? { run } : {}) };
-    for (const head of passHeads(live)) {
-      const cwd = live.findLast((r) => r.head === head && r.kind !== "plan")?.cwd;
-      appendReview(s.reviews, { ...mark, head, ...(cwd ? { cwd } : {}) });
-    }
-    if (headlessPass(live) !== null) appendReview(s.reviews, { ...mark, head: null });
-  }
-
   /** A review run that did not complete gives no record, for the notice path too: null is cached and the route (persisted, so a reload knows) says `failed`. */
   function failedReviewRun(s: Session, runId: string): void {
     capSet(s.reviewRecords, runId, null);
@@ -2020,20 +2009,21 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     }
     s.reviewSync = s.reviewSync.then(async () => {
       const dir = r.cwd ?? root;
-      const scopeWork = codeComparisonScope(candidate, original);
       const h = await reviewedHeadVia(start, trees, dir, await headOf(dir));
       const repoKey = verdict === "fail" ? await repoKeyOf(root) : null;
-      const scope = await scopeWork;
       const n = verdict === "fail" ? s.hs.recordFail(root, h.head, r.text, { repoKey, gateKey: key || null, failAt }) : s.hs.record(root, verdict, h.head, r.text);
-      recordComparison(s, "code", samples, runId, n === 0 ? null : scope, candidate);
-      if (n === 0) return;
+      if (n === 0) {
+        recordComparison(s, "code", samples, runId, null, candidate);
+        return;
+      }
       if (verdict === "fail") {
         const live = liveRecords(s.reviews, s.hs.state().runs);
         if (live.length !== s.reviews.length) s.reviews.splice(0, s.reviews.length, ...live); // stale aliases do not persist
       }
       if (verdict === "fail") s.mem.setFindings(root, null); // D128: the last FAIL is now a high-stakes one; its findings block is the one a re-review gets
+      persistCeremonyState(s); // the record is saved before the comparison's Git lookup: a slow lookup never delays or loses it
+      recordComparison(s, "code", samples, runId, await codeComparisonScope(candidate, original), candidate);
       s.trace?.emit({ event: "review_high_stakes", verdict, head: h.head, count: n });
-      persistCeremonyState(s);
     });
   }
 
@@ -3131,17 +3121,13 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     const s = sessionFor(ctx);
     if (!s) return;
     s.comparison = { code: new Map(), plan: new Map() }; // invalidate pending verdict callbacks before shutdown awaits
-    // a review result still being recorded lands (and is persisted) before the next session reads the state; a hung record cannot hold a reload for long
+    // a review result still being recorded lands (and is persisted) before the next session reads the state; a hung or failed record cannot hold a reload for long or skip the cleanup below
     if (!s.isChild) {
       let timer: ReturnType<typeof setTimeout> | undefined;
-      const settled = await Promise.race([settledReviewSync(s).then(() => true), new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(false), 10_000); })]);
-      clearTimeout(timer);
-      if (!settled) {
-        // the recording did not finish: fail closed, the pending reviewer run has no verdict yet, so no earlier PASS opens a PR after the reload
-        s.trace?.emit({ event: "review_sync_timeout" });
-        invalidatePasses(s, "reviewer", undefined);
-        s.reviewGates = gatesVerdict(s.reviewGates, null, [null], Date.now());
-        persistCeremonyState(s);
+      try {
+        await Promise.race([settledReviewSync(s).catch(() => undefined), new Promise<void>((resolve) => { timer = setTimeout(resolve, 10_000); })]);
+      } finally {
+        clearTimeout(timer);
       }
     }
     void s.stripSampler?.stop(); // before any await: another session takes the measuring lease on its next tick
@@ -4214,7 +4200,6 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
             s.mem.setFailOpen(factsRoot, r.verdict === "fail");
             s.reviewSync = s.reviewSync.then(async () => {
               const cwd = r.cwd ?? resumedCheckout ?? s.cwd;
-              const scopeWork = candidate ? codeComparisonScope(candidate, original) : null;
               const h = await reviewedHeadVia(start, startTrees, cwd, await headOf(cwd));
               const top = await rootOf(cwd);
               const endTree = await worktreeTree(cwd, true);
@@ -4223,10 +4208,9 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
               const launched = s.ledgerByRun.get(runId)?.review?.attach;
               const prRiskTags = full?.occasion === "pre-pr" ? s.riskByRun.get(runId) ?? s.ledgerByRun.get(runId)?.review?.risk : undefined;
               const released = launched && top && r.verdict === "pass" && full?.occasion === "pre-pr" ? rehashAttach(launched, top) : null;
-              const scope = scopeWork ? await scopeWork : null;
               const rec: ReviewRecord = { role: r.role, verdict: r.verdict, head: h.head, kind: "code", ...(top ? { cwd: top } : {}), ...(h.why ? { why: h.why } : {}), ...(full && (full.occasion === "pre-pr" || full.occasion === "item") ? { occasion: full.occasion } : {}), ...(tree ? { tree } : {}), ...(startAt !== undefined ? { at: startAt } : {}), run: runId, ...(full?.suites.length ? { suites: full.suites } : {}), ...(released?.kept.length ? { attach: released.kept } : {}), ...(prRiskTags?.length ? { risk: [...prRiskTags] } : {}) };
               appendReview(s.reviews, rec);
-              if (candidate) recordComparison(s, "code", samples.code, runId, scope, candidate);
+              persistCeremonyState(s); // the record is saved before the comparison's Git lookup: a slow lookup never delays or loses it
               if (rec.verdict === "fail") s.mem.setFailHead(factsRoot, rec.head ?? null); // the head the next re-review there starts from
               if (rec.verdict === "pass" && (rec.occasion === "pre-pr" || rec.occasion === "item")) await hsNormalPass(s, rec.cwd ?? cwd, runId, rec.head).catch(() => undefined); // clears a high-stakes FAIL when this run got its findings
               if (rec.verdict === "pass") void s.prWatches.bodyOpened(); // the reviews line of a PR this session opened follows a new PASS (prbody.ts)
@@ -4235,6 +4219,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
               s.live?.flush(); // the pill's review facts
               // pi-subagents wrote the run's output file before this run-end event; the last line names the head the verdict covers
               if (r.outputPath) appendHeadLine(r.outputPath, h, [suitesLine(rec.suites, rec.verdict === "pass" && rec.occasion === "pre-pr"), ...(launched ? [released ? `attach: released ${released.kept.map((a) => a.path).join(", ") || "none"}${released.dropped.length ? `; not released (changed, missing or no longer inside the checkout since the launch): ${released.dropped.join(", ")}` : ""}` : "attach: none released (the verdict is not a [pre-pr] PASS)"] : [])].filter((x): x is string => !!x).join("\n") || null);
+              if (candidate) recordComparison(s, "code", samples.code, runId, await codeComparisonScope(candidate, original), candidate);
               s.trace?.emit({ event: "review_recorded", role: r.role, runId, verdict: r.verdict, head: h.head, why: h.why, ...(h.via ? { via: h.via } : {}) });
               persistCeremonyState(s);
             });
@@ -5134,6 +5119,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         return { block: true, reason: `pi-foreman: launch refused [addon_error]: the before-launch check of the add-ons failed (${(err as Error)?.message ?? String(err)}); the launch is not started.` };
       }
     }
+    // the hooks above were asynchronous: a run end recorded meanwhile lands before the launch is admitted
+    if (event.toolName === "subagent" && ms && !ms.isChild && !isManagementCall(event.input as Record<string, unknown>)) await settledReviewSync(ms);
     if (ms) manifest.onToolCall(event.toolCallId, event.toolName, event.input as Record<string, unknown>, manifestCtx(ms, ctx.cwd));
     if (event.toolName === "subagent") sessionFor(ctx)?.launchBatch.onToolCall(event.toolCallId);
     if (gv.toolName === "bash" || gv.toolName === "powershell") {
@@ -5644,6 +5631,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         const resumedOcc = !s.isChild && actionOf(input) === "resume" ? s.ledgerByRun.get(resumeTarget(input) ?? "")?.review?.occasion : undefined;
         const ownOccasion = hsLaunch !== null || [...occasions.values()].some(ownOcc) || ownOcc(resumedOcc);
         const dupOn = !s.isChild && !ownOccasion && shadow.kind !== "launch" && get(s.config.config, "ceremony.reviewPerRevision") !== false;
+        // a record landing during the before-launch hooks or the checkout reads above is awaited again: the FAIL reaches this launch (admission and findings read the state after it)
+        if (!s.isChild) await settledReviewSync(s);
         // an uncleared high-stakes FAIL whose findings this launch gets is a change in itself: no "nothing changed" refusal (a resume gets no findings)
         let gotFindings = false;
         if (actionOf(input) === null && hsModel(s) !== null && s.hs.openFails().length > 0) {
