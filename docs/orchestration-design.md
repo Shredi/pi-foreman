@@ -2,7 +2,7 @@
 
 > Digest, in our own words, of Anthropic's article on folding subagents into a single agent loop.
 > Read it before you design roles, delegation or fan-out in the harness.
-> The digest above stays advisory and rules nothing for pi-foreman; the section "Gate principle" is pi-foreman's own rule. The last section lists the open questions the article raises.
+> The digest stays advisory and rules nothing for pi-foreman; the section "Gate principle" is pi-foreman's own rule. The last section lists the open questions the article raises.
 
 Source: https://claude.com/de/resources/articles/building-agents-when-to-fold-subagents-into-your-main-agent-loop
 Checked: 2026-11-01
