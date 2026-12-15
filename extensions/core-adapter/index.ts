@@ -214,7 +214,8 @@ import { IDLE_ENTRY, IdleModel, ownerAnswered } from "./idlemodel.ts";
 import { coldAt as coldAtTouch } from "./warmcompact.ts";
 import { KeepaliveLog, type KeepaliveResult } from "./keepalive.ts";
 import { applyLedgerItems, criticOf, earlierFindingsBlock, failFindingsText, reReviewLine } from "./ledgerblock.ts";
-import { compareReview, type ReviewSamples } from "./reviewloop.ts";
+import { chaseKeysOf, chaseOf, compareReview, loopVerdictOf, sigOf, type ReviewSamples } from "./reviewloop.ts";
+import type { ChaseEntry, LoopStop, ReviewKind } from "./reviewloop.ts";
 import { taskLedger } from "./ledgerpath.ts";
 import { rewriteLocked, sameStamp, stampOf, type FileStamp } from "./ledgerfile.ts";
 import { citedItems, hintFailTrace, ledgerHint, writeHint as writeHintNow, type HintWriteOpts, type HintLog } from "./hints.ts";
@@ -505,8 +506,8 @@ interface Session {
   reviewerFails: ReviewerFails;
   /** Latest usable failed comparison sample per scope; never saved or restored. */
   comparison: { code: ReviewSamples; plan: ReviewSamples };
-  /** When an owner reset last lifted the failed-review hold on a tier lowering (ms; 0 = never); persisted in the ceremony-state entry. */
-  failLiftAt: number;
+  /** Foreman only: the loop guard's stop (reviewloop.ts): it refuses foreman_triage lowering the tier, never a launch; persisted in the ceremony-state entry (planstate.ts). */
+  loopStop: LoopStop | null;
   /** Plan phase (persisted in the ceremony-state entry): .workflow-only writes, explorers without a ledger, no builder. Entered by PI_FOREMAN_PLAN_PHASE=1 or /foreman plan; left by a checkpoint approval, /foreman plan off, or below heavy in a phase a parent's launch started by the session's plan-review PASS. */
   planPhase: boolean;
   /** The steward watch (steward.ts): `steward.active` is the one fact that lets a launch use `model: "top"`. Session state, never read from text. */
@@ -573,6 +574,8 @@ interface Session {
   reviewSync: Promise<void>;
   /** Review comparisons (reviewloop.ts) run here, never on reviewSync: a slow lookup cannot delay a verdict's record, a head read or a gate. Every step has its own catch. */
   comparisonSync: Promise<void>;
+  /** Runs whose comparison step ended since the chain was last idle (memory only; the next idle trace event names them). */
+  comparisonDone: string[];
   /** The PASS marks of the ledgers, in order; reviewSync waits for each (a slow ledger write does not wait for a snapshot's git). */
   markSync: Promise<void>;
   /** Foreman only: review runs whose record items were marked (reviewmarks.ts), so each run marks once. */
@@ -1305,7 +1308,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       attention: new AttentionNotices(),
       reviewerFails: new ReviewerFails(),
       comparison: { code: new Map(), plan: new Map() },
-      failLiftAt: 0,
+      loopStop: null,
       planPhase: !isChild && process.env.PI_FOREMAN_PLAN_PHASE === "1",
       steward: new StewardWatch({
         cwd: () => s.cwd,
@@ -1349,6 +1352,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       hsOwn: null,
       reviewSync: Promise.resolve(),
       comparisonSync: Promise.resolve(),
+      comparisonDone: [],
       markSync: Promise.resolve(),
       reviewMarked: new Set(),
       reviewRecords: new Map(),
@@ -1577,30 +1581,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     });
   }
 
-  /** Every tier change goes through here so the trace sees it. Only a change by the user (/ceremony) resets the round state and review comparisons. */
-  /**
-   * The failed-review hold on lowering the tier, read from the review records (not the gate, which a fork does not restore and a later incomplete review overwrites):
-   * a checkout whose latest code review record is a FAIL, or a high-stakes FAIL no PASS cleared, recorded after the last owner reset (`failLiftAt`). A PASS in a known checkout also clears the session-wide key.
-   */
-  function failedHeld(s: Session): boolean {
-    const latest = new Map<string, Verdict>();
-    for (const r of s.reviews) {
-      if (r.kind === "plan" || r.via || (r.at ?? 0) <= s.failLiftAt) continue;
-      const key = r.cwd ?? SESSION_WIDE;
-      latest.set(key, r.verdict);
-      if (r.verdict === "pass" && key !== SESSION_WIDE) latest.delete(SESSION_WIDE);
-    }
-    if ([...latest.values()].includes("fail")) return true;
-    return s.hs.state().runs.some((x) => x.verdict === "fail" && !x.cleared && (x.failAt ?? 0) > s.failLiftAt);
-  }
-
-  /** An owner reset (prompt, answered ask, /ceremony, parent brief): the failed reviews recorded so far no longer hold a tier lowering. */
-  function liftFailedHold(s: Session): void {
-    if (!failedHeld(s)) return;
-    s.failLiftAt = Date.now();
-    persistCeremonyState(s);
-  }
-
+  /** Every tier change goes through here so the trace sees it. Only a change by the user (/ceremony) resets the round state, review comparisons and the loop stop. */
   function setCeremony(s: Session, next: CeremonyState): void {
     const before = s.ceremony.tier;
     // The reason of the change: the reason an escalation or override appended, else the source (a triage without one).
@@ -1612,7 +1593,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       if (next.source === "user") {
         s.round = initialRounds();
         s.comparison = { code: new Map(), plan: new Map() };
-        s.failLiftAt = Date.now();
+        s.loopStop = null;
       }
       persistRounds(s);
     }
@@ -1659,7 +1640,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       planPhase: s.planPhase,
       planPhaseOrigin: s.planPhaseOrigin,
       reviews: s.reviews,
-      failLiftAt: s.failLiftAt,
+      loopStop: s.loopStop,
       gate: persistedGate({ ...s.steps }, s.reviewGates, s.passMarks, s.runningBuilders),
       sentBack: s.sentBack,
       sentBackHeads: s.sentBackHeads,
@@ -1981,9 +1962,10 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   }
 
   /** Comparison work on its own chain, after the earlier comparison steps; a failure ends only that step. */
-  function compareNow(s: Session, work: () => unknown): void {
+  function compareNow(s: Session, run: string, work: () => unknown): void {
     const next: Promise<void> = s.comparisonSync.then(work).then(() => undefined, () => undefined).then(() => {
-      if (s.comparisonSync === next) s.trace?.emit({ event: "review_comparison_idle" }); // the chain is empty: whatever it published is out
+      s.comparisonDone.push(run);
+      if (s.comparisonSync === next) s.trace?.emit({ event: "review_comparison_idle", names: s.comparisonDone.splice(0).slice(-12).join(",") }); // the chain is empty: whatever it published is out; `names`: the last runs whose step ended since the previous idle (the trace keeps primitive fields only)
     });
     s.comparisonSync = next;
   }
@@ -1992,10 +1974,10 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
    * A place on the comparison chain taken at the run end, in the order of run ends. The returned function gives the
    * work once the verdict's record is saved (null: nothing to compare); the first call counts. The chain waits for it, the record never does.
    */
-  function comparisonSlot(s: Session): (work: (() => unknown) | null) => void {
+  function comparisonSlot(s: Session, run: string): (work: (() => unknown) | null) => void {
     let fill: (work: (() => unknown) | null) => void = () => undefined;
     const filled = new Promise<(() => unknown) | null>((resolve) => { fill = resolve; });
-    compareNow(s, async () => { await (await filled)?.(); });
+    compareNow(s, run, async () => { await (await filled)?.(); });
     return fill;
   }
 
@@ -2051,7 +2033,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     const verdict = r?.verdict;
     if (!r || !verdict) {
       if (r?.incomplete) s.trace?.emit({ event: "high_stakes", kind: "incomplete" });
-      compareNow(s, () => recordComparison(s, "code", samples, runId, null));
+      compareNow(s, runId, () => recordComparison(s, "code", samples, runId, null));
       keepIncomplete();
       return;
     }
@@ -2063,7 +2045,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       s.reviewGates = gatesMarkStood(s.reviewGates, gatesVerdict(s.reviewGates, key ? [key] : null, ["fail"], failAt, runId));
       raiseOnReviewFail(s);
     }
-    const slot = comparisonSlot(s); // the comparison's place in the order of run ends; the record never waits for it
+    const slot = comparisonSlot(s, runId); // the comparison's place in the order of run ends; the record never waits for it
     s.reviewSync = closeSlot(s.reviewSync.then(async () => {
       const dir = r.cwd ?? root;
       const h = await reviewedHeadVia(start, trees, dir, await headOf(dir));
@@ -2073,6 +2055,9 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         slot(() => recordComparison(s, "code", samples, runId, null, candidate));
         return;
       }
+      const chase = verdict === "fail" ? chaseKeysOf(r.findings, root) : [];
+      s.hs.tagRound(root, { seq: nextRoundSeq(s), ...(chase.length > 0 ? { chase } : {}) });
+      chaseCheck(s, runId, s.hs.state().runs.findLast((x) => x.cwd === root));
       if (verdict === "fail") {
         const live = liveRecords(s.reviews, s.hs.state().runs);
         if (live.length !== s.reviews.length) s.reviews.splice(0, s.reviews.length, ...live); // stale aliases do not persist
@@ -2176,11 +2161,6 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       return;
     }
     const last = e.reviews.findLast((r) => r.kind !== "plan");
-    if (last?.verdict === "fail") {
-      // an entry from before the gate: the newest code FAIL stays a failed review (a lowering or a PR stays refused until a PASS)
-      s.reviewGates = { [last.cwd ?? SESSION_WIDE]: { last: "fail", revised: false, failed: true, ...(last.at !== undefined ? { failAt: last.at } : {}) } };
-      return;
-    }
     if (!last || last.verdict !== "pass") return;
     s.steps = { builder: Math.max(s.steps.builder, 1), reviewer: Math.max(s.steps.reviewer, 1) };
     const key = last.cwd ?? SESSION_WIDE;
@@ -2526,7 +2506,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     }
     if (s.reviews.length === 0) s.reviews.push(...e.reviews); // the PR gate's verdicts and heads (reviews.ts)
     if (e.highStakes && s.hs.isEmpty()) s.hs.load(e.highStakes); // nothing counts as running after a reload
-    s.failLiftAt = e.failLiftAt ?? 0;
+    s.loopStop = e.loopStop ?? null;
     if (reason !== "fork") restoreGate(s, e);
     if (reason !== "fork") s.hsReminded = e.hsReminded ?? null;
     s.baseline = e.baseline ?? null; // a fork keeps its parent's fingerprint too: the parent's unreviewed work is still in the checkout
@@ -4144,7 +4124,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           // A run surviving reload supplies no new comparison evidence; its missing record breaks the affected chain.
           const route = s.ledgerByRun.get(runId)?.review;
           if (s.hs.ownerOf(runId) !== null || (route && !route.shadow && countsForItems(route.occasion))) {
-            compareNow(s, () => recordComparison(s, "code", samples.code, runId, null));
+            compareNow(s, runId, () => recordComparison(s, "code", samples.code, runId, null));
           }
           if (route && !route.shadow && route.occasion === "plan-review") recordComparison(s, "plan", samples.plan, runId, null);
         }
@@ -4163,7 +4143,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           const unknownReview = !reviewLaunch && !route && hsOwner === null && (s.launchedRoles.get(runId) ?? []).some((r) => REVIEW_ROLES.includes(r));
           compareCode = hsOwner === null && occasions.some(countsForItems);
           if (!s.isChild && unknownReview) {
-            compareNow(s, () => recordComparison(s, "code", samples.code, runId, null));
+            compareNow(s, runId, () => recordComparison(s, "code", samples.code, runId, null));
             recordComparison(s, "plan", samples.plan, runId, null);
           }
           reviewResults = s.isChild ? [] : reviewResultsOfRun(s, runId, data);
@@ -4235,23 +4215,24 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           resumeCheckouts.delete(runId);
           if (hsRoot !== null) {
             if (hsModel(s)) hsRunEnd(s, runId, hsRoot, data, reviewResults, samples.code, start, startTrees, startTreesWf);
-            else compareNow(s, () => recordComparison(s, "code", samples.code, runId, null));
+            else compareNow(s, runId, () => recordComparison(s, "code", samples.code, runId, null));
           }
           const counting = reviewResults.filter((x) => x.counts && x.verdict !== null);
           const candidate = compareCode && counting.length === 1 && reviewResults.length === 1 && !s.rejectedRecords.has(runId) ? counting[0] : undefined;
           const roots = s.reviewRoots.get(runId);
           const original = roots?.length === 1 ? roots[0] : null;
-          if (compareCode && !candidate) compareNow(s, () => recordComparison(s, "code", samples.code, runId, null));
+          if (compareCode && !candidate) compareNow(s, runId, () => recordComparison(s, "code", samples.code, runId, null));
           let nth = 0;
           for (const r of reviewsWithOutput(data, counting)) {
             const full = counting[nth]?.role === r.role ? counting[nth] : undefined;
-            nth++;
+            const first = nth++ === 0;
             const factsRoot = memoryRoot(s, runId, r.cwd);
             s.mem.setFailOpen(factsRoot, r.verdict === "fail");
-            const slot = candidate ? comparisonSlot(s) : null; // the comparison's place in the order of run ends; the record never waits for it
+            const slot = candidate ? comparisonSlot(s, runId) : null; // the comparison's place in the order of run ends; the record never waits for it
             s.reviewSync = closeSlot(s.reviewSync.then(async () => {
               const cwd = r.cwd ?? resumedCheckout ?? s.cwd;
               const h = await reviewedHeadVia(start, startTrees, cwd, await headOf(cwd));
+              const prev = s.reviews.findLast((x) => x.kind === "code" && !x.via); // an alias (coverHead) is no review round
               const top = await rootOf(cwd);
               const endTree = await worktreeTree(cwd, true);
               const tree = reviewedTree(startTreesWf, cwd, endTree);
@@ -4259,7 +4240,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
               const launched = s.ledgerByRun.get(runId)?.review?.attach;
               const prRiskTags = full?.occasion === "pre-pr" ? s.riskByRun.get(runId) ?? s.ledgerByRun.get(runId)?.review?.risk : undefined;
               const released = launched && top && r.verdict === "pass" && full?.occasion === "pre-pr" ? rehashAttach(launched, top) : null;
-              const rec: ReviewRecord = { role: r.role, verdict: r.verdict, head: h.head, kind: "code", ...(top ? { cwd: top } : {}), ...(h.why ? { why: h.why } : {}), ...(full && (full.occasion === "pre-pr" || full.occasion === "item") ? { occasion: full.occasion } : {}), ...(tree ? { tree } : {}), ...(startAt !== undefined ? { at: startAt } : {}), run: runId, ...(full?.suites.length ? { suites: full.suites } : {}), ...(released?.kept.length ? { attach: released.kept } : {}), ...(prRiskTags?.length ? { risk: [...prRiskTags] } : {}) };
+              const chase = r.verdict === "fail" && top && full ? chaseKeysOf(full.findings, top) : [];
+              const rec: ReviewRecord = { role: r.role, verdict: r.verdict, head: h.head, ...(top ? { cwd: top } : {}), ...(chase.length > 0 ? { chase } : {}), seq: nextRoundSeq(s), ...(h.why ? { why: h.why } : {}), ...(full && (full.occasion === "pre-pr" || full.occasion === "item") ? { occasion: full.occasion } : {}), ...(await loopFieldsOf(s, runId, full, "code", Promise.resolve(endTree))), ...(tree ? { tree } : {}), ...(startAt !== undefined ? { at: startAt } : {}), run: runId, ...(full?.suites.length ? { suites: full.suites } : {}), ...(released?.kept.length ? { attach: released.kept } : {}), ...(prRiskTags?.length ? { risk: [...prRiskTags] } : {}) };
               appendReview(s.reviews, rec);
               if (rec.verdict === "fail") s.mem.setFailHead(factsRoot, rec.head ?? null); // the head the next re-review there starts from
               if (rec.verdict === "pass" && (rec.occasion === "pre-pr" || rec.occasion === "item")) await hsNormalPass(s, rec.cwd ?? cwd, runId, rec.head).catch(() => undefined); // clears a high-stakes FAIL when this run got its findings
@@ -4267,6 +4249,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
               if (rec.verdict === "pass" && rec.occasion === "pre-pr") s.sentBack = false; // only a [pre-pr] PASS ends a send-back
               s.sentBackHeads = sentBackUnmark(s.sentBackHeads, rec);
               s.live?.flush(); // the pill's review facts
+              if (first) loopCheck(s, runId, prev, rec);
               // pi-subagents wrote the run's output file before this run-end event; the last line names the head the verdict covers
               if (r.outputPath) appendHeadLine(r.outputPath, h, [suitesLine(rec.suites, rec.verdict === "pass" && rec.occasion === "pre-pr"), ...(launched ? [released ? `attach: released ${released.kept.map((a) => a.path).join(", ") || "none"}${released.dropped.length ? `; not released (changed, missing or no longer inside the checkout since the launch): ${released.dropped.join(", ")}` : ""}` : "attach: none released (the verdict is not a [pre-pr] PASS)"] : [])].filter((x): x is string => !!x).join("\n") || null);
               s.trace?.emit({ event: "review_recorded", role: r.role, runId, verdict: r.verdict, head: h.head, why: h.why, ...(h.via ? { via: h.via } : {}) });
@@ -4332,6 +4315,40 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     void entry.text.then((text) => {
       if (text && !entry.claimed) pi.sendMessage({ customType: "pi-foreman-panel", content: text, display: true }, { triggerTurn: true });
     });
+  }
+
+  /** Loop guard (reviewloop.ts): the kind, state and finding set of a counting review round, for its ReviewRecord. */
+  async function loopFieldsOf(s: Session, runId: string, r: ReviewResult | undefined, kind: ReviewKind, state: Promise<string | null>): Promise<Pick<ReviewRecord, "kind" | "state" | "sig" | "work">> {
+    return { kind, state: (await state) ?? "", sig: r?.verdict === "fail" ? sigOf(r.items, r.findings) : [], work: s.work.builders + s.work.edits };
+  }
+
+  /** Loop guard: the round just recorded (last of its kind in `s.reviews`) against `prev`, the last round of that kind before the run; a trip sets the stop. One round per run. */
+  function loopCheck(s: Session, runId: string, prev: ReviewRecord | undefined, cur: ReviewRecord, plan: string | null = s.plan?.path ?? null): void {
+    if (!cur.kind) return;
+    const rule = loopVerdictOf(cur.kind, prev ? { verdict: prev.verdict, state: prev.state ?? "", sig: prev.sig ?? [], ...(prev.work !== undefined ? { work: prev.work } : {}) } : null, { verdict: cur.verdict, state: cur.state ?? "", sig: cur.sig ?? [], ...(cur.work !== undefined ? { work: cur.work } : {}) });
+    if (!rule) {
+      if (cur.kind === "code") chaseCheck(s, runId, cur);
+      return;
+    }
+    s.loopStop = { rule, kind: cur.kind, sig: cur.sig ?? [], ...(plan ? { plan } : {}) };
+    s.trace?.emit({ event: "review_loop", rule, kind: cur.kind, runId });
+    persistCeremonyState(s);
+  }
+
+  /** The record order number of the next code review record or high-stakes run: 1 + the highest of both in the session. */
+  function nextRoundSeq(s: Session): number {
+    return 1 + Math.max(0, ...s.reviews.map((x) => x.seq ?? 0), ...s.hs.state().runs.map((x) => x.seq ?? 0));
+  }
+
+  /** Loop guard, chase rule (reviewloop.ts chaseOf): `cur`, a code record or high-stakes run just recorded, against the round before it in the same checkout over all code records and high-stakes runs; a trip sets the stop. */
+  function chaseCheck(s: Session, runId: string, cur: ChaseEntry | undefined, plan: string | null = s.plan?.path ?? null): void {
+    if (!cur) return;
+    const rounds: ChaseEntry[] = [...s.reviews.filter((x) => x.kind === "code" && !x.via), ...s.hs.state().runs];
+    const shared = chaseOf(rounds, cur);
+    if (!shared) return;
+    s.loopStop = { rule: "chase", kind: "code", sig: shared, ...(plan ? { plan } : {}) };
+    s.trace?.emit({ event: "review_loop", rule: "chase", kind: "code", runId });
+    persistCeremonyState(s);
   }
 
   /** Update in verdict record order. The captured map becomes stale at an owner reset, shutdown or session replacement. */
@@ -4434,8 +4451,12 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         reviewed.add(plan.path);
         if (hash === plan.hash) current.add(plan.path);
         if (snap && single === original && plan.path === single) scope = single;
-        s.reviewSync = s.reviewSync.then(() => {
-          appendReview(s.reviews, { role: r.role, verdict: r.verdict, head: null, kind: "plan" });
+        const state = hash;
+        s.reviewSync = s.reviewSync.then(async () => {
+          const prev = s.reviews.findLast((x) => x.kind === "plan");
+          const rec: ReviewRecord = { role: r.role, verdict: r.verdict, head: null, kind: "plan", state, sig: r.verdict === "fail" ? sigOf(r.items, r.findings) : [] };
+          appendReview(s.reviews, rec);
+          loopCheck(s, runId, prev, rec, plan.path);
           persistCeremonyState(s);
         });
         const rounds = s.planReviews.lineage(plan.path)?.rounds ?? 1;
@@ -6615,11 +6636,11 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     // Legacy Pi < 1.2.0: the wake line; the message is the newest intercom entry of the branch.
     const wake = s && !s.isChild ? intercomInbound({ hook: "input", source: event.source, text: event.text, branch: ctx.sessionManager.getBranch?.() ?? [] }) : null;
     if (s && wake) s.turn.intercomFrom = intercomSender(wake.details);
-    // D3: the owner is back in the loop: the round state and review comparisons start again.
+    // D3: the owner is back in the loop: the round state, review comparisons and the loop stop start again.
     if (s && !s.isChild && isOwnerPrompt(event.source, event.text)) {
       s.round = initialRounds();
       s.comparison = { code: new Map(), plan: new Map() };
-      liftFailedHold(s);
+      s.loopStop = null;
       s.mem.clearOpen();
       s.trace?.emit({ event: "chain_clear", kind: event.source });
     }
@@ -7044,7 +7065,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   const MUTATING_TOOLS = new Set(["write", "edit", "bash", "powershell"]);
 
   /**
-   * A parent-written `brief-<x>.md` in this session's handoff dir resets review comparisons and the read
+   * A parent-written `brief-<x>.md` in this session's handoff dir resets review comparisons, lifts the loop stop and resets the read
    * budget (rounds.ts rulingReset, strict: regular file, ctime and mtime newer than the watermark, not self-written; no text parser).
    * Skipped while another write/edit/shell call is in flight. Runs at the top of tool_call, before the budget and cap checks.
    */
@@ -7069,7 +7090,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     }
     if (hits.length === 0) return;
     s.comparison = { code: new Map(), plan: new Map() };
-    liftFailedHold(s);
+    s.loopStop = null;
     s.budget.resetAll();
     s.capsResetAt = Math.ceil(at);
     persistRounds(s);
@@ -7331,11 +7352,15 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         } catch { /* best effort: the rest of this handler still runs */ }
       }
     }
-    // an answered ask_user_question (at least one answer) is the owner's reply: it lifts the failed-review hold on lowering, like a new owner prompt
-    if (s && !s.isChild && event.toolName === ASK_USER_TOOL && askAnsweredSome((event.result as { details?: unknown } | undefined)?.details, event.isError)) liftFailedHold(s);
     if (s && !s.isChild && event.toolName === ASK_USER_TOOL) {
       const lines = askAnswerEntries((event.result as { details?: unknown } | undefined)?.details, event.isError);
       if (lines.length) gateOwnerAnswers.set(s.id, [lines, ...(gateOwnerAnswers.get(s.id) ?? [])].slice(0, MAX_ANSWERS));
+    }
+    // an answered ask_user_question (at least one answer) is the owner's reply to a [review_loop] stop: it lifts it, like a new owner prompt
+    if (s && !s.isChild && s.loopStop && event.toolName === ASK_USER_TOOL && askAnsweredSome((event.result as { details?: unknown } | undefined)?.details, event.isError)) {
+      s.loopStop = null;
+      persistRounds(s);
+      s.trace?.emit({ event: "cap_reset", by: "ask", count: 1 });
     }
     if (s && !s.isChild && !event.isError && ownerAnswered(event.toolName, (event.result as { details?: unknown } | undefined)?.details, event.isError)) {
       idleBind = { s, ctx };
@@ -8325,12 +8350,12 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         const rawRisk = filler(params.risk) ? undefined : fromJsonText(params.risk, "array");
         if (rawRisk !== undefined && (!Array.isArray(rawRisk) || !rawRisk.every(isRisk))) return refuse(`${TRIAGE_TOOL}: risk is a list of risk kinds from ${RISKS.join(", ")} ([] says none).`);
         const risk = rawRisk === undefined ? undefined : riskSet(rawRisk as string[]);
-        await s.reviewSync; // read the review gate after pending records land
+        await s.reviewSync; // a review round still being recorded lands (and may set the stop) before the refusal reads it
         const refused = (code: string, text: string) => {
           s.trace?.emit({ event: "triage", tier, decision: "refused", reason: code });
           return refuse(text);
         };
-        const r = foremanTriage(s.ceremony, tier, typeof params.reason === "string" ? params.reason.slice(0, 200) : "", { risk, reviewFailed: combined(liveGates(s)).last === "fail" || failedHeld(s), reviewRunning: s.childRuns.anyActive(REVIEW_ROLES), checkpoint: checkpointOpen(s, ctx) });
+        const r = foremanTriage(s.ceremony, tier, typeof params.reason === "string" ? params.reason.slice(0, 200) : "", { risk, reviewFailed: combined(liveGates(s)).last === "fail" || s.loopStop !== null, reviewRunning: s.childRuns.anyActive(REVIEW_ROLES), checkpoint: checkpointOpen(s, ctx) });
         if ("error" in r) return refused(r.code, r.error);
         const from = s.ceremony.tier;
         if (r.lowered) {

@@ -25,6 +25,6 @@ test("a delayed scope lookup delays only the comparison hint, which is delivered
   };
   syncBuiltinESMExports();
   t.after(() => { (cp as { execFile: unknown }).execFile = orig; syncBuiltinESMExports(); });
-  await untilComparisonIdle(a, () => endRecord(a, normal, "reviewer", fail("ordinary failure"), w.project));
+  await untilComparisonIdle(a, () => endRecord(a, normal, "reviewer", fail("ordinary failure"), w.project), `run-${normal.id}`);
   assert.equal(sent.filter((x) => x.message.customType === "pi-foreman-review-comparison").length, 1);
 });

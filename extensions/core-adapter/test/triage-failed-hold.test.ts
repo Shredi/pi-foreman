@@ -1,4 +1,4 @@
-// A tier lowering stays refused while the latest code review of the scope FAILed (read from the review records), after reload, in a fork and
+// After two identical code FAILs the loop stop (reviewloop.ts) keeps a tier lowering refused, after a reload, in a fork and
 // when an earlier review ended without a verdict; an owner reset lifts it. Ported from the paired probes against main (triage-fork-I1, triage-fork-id-I1).
 import { test } from "node:test";
 import assert from "node:assert/strict";

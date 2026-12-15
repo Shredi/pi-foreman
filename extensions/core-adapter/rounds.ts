@@ -1,4 +1,4 @@
-// Review rounds (H2, plan D3/D4): when a builder launch is a revision of reviewed work. No count caps revisions.
+// Review rounds (H2, plan D3/D4): when a builder launch is a revision of reviewed work. No count caps revisions; the loop guard (reviewloop.ts) only refuses tier lowering.
 //
 // What the adapter sees of a finished child: pi-subagents 0.75.0 delivers every detached
 // completion to the foreman as a custom message `subagent-notify` (runs/background/notify.js
@@ -14,7 +14,7 @@
 // builder run counts like a builder launch (index.ts). The state resets on a user prompt and on a
 // tier change by the user (`/ceremony`), not on a raise by the foreman, a ledger or a signal.
 //
-// `rulingReset` with the `strict` options resets the review comparison and lifts the read budget for a parent
+// `rulingReset` with the `strict` options resets the review comparison, lifts the loop stop and the read budget for a parent
 // `brief-<x>.md` (ruling.ts isCapsResetName, index.ts capsReset).
 
 import * as fs from "node:fs";
@@ -113,7 +113,7 @@ export class CritiqueCounter {
 }
 
 /**
- * True when a prompt is the owner's (the round state and the review comparison start again): interactive and rpc always; an extension prompt unless it
+ * True when a prompt is the owner's (the round state, the loop stop and the review comparison start again): interactive and rpc always; an extension prompt unless it
  * is a harness text (the foreman's own `pi-foreman ...` steer and retro prompts, the subagent wake, the legacy intercom
  * wake line of Pi < 1.2.0, a pi-subagents `Background task ...` notice). Pi 1.2+ starts an inbound intercom run without
  * an `input` event, so it never reaches this check.

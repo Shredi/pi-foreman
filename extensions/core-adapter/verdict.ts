@@ -484,7 +484,7 @@ export const PRE_PR_SUITES_LINE = `[pi-foreman pre-pr suites] Run every test sui
 /** The numbers of the items a record marks `fail` (V is not a numbered item), in order, without repeats, as strings (the ledger's item numbers). */
 export const failedItemIds = (items: readonly VerdictItem[]): string[] => [...new Set(items.filter((i) => i.result === "fail" && typeof i.id === "number").map((i) => String(i.id)))];
 
-/** The `defect` findings of a record: the blocking ones, the only kind that enters a review comparison's findings or the findings store. */
+/** The `defect` findings of a record: the blocking ones, the only kind that enters a loop key, a review comparison's findings or the findings store. */
 export const defectsOf = (findings: readonly VerdictFinding[]): VerdictFinding[] => findings.filter((f) => f.kind === "defect");
 
 /** The `now` and `later` findings of a record: advice, stored as `advice` rows beside the findings (never counted as findings, never blocking). */

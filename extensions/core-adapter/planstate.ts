@@ -20,6 +20,7 @@ import { hsEmpty, hsStateOfEntry, type HsState } from "./highstakes.ts";
 import { INVALID_REASONS } from "./verdict.ts";
 import { reviewsOfEntry } from "./reviews.ts";
 import type { ReviewRecord } from "./reviews.ts";
+import type { LoopStop } from "./reviewloop.ts";
 import type { PassMark, ReviewGate, StepCounts } from "./bound.ts";
 import { combined, type ReviewGates } from "./reviewgates.ts";
 import { factsOfEntry, type CheckoutFacts } from "./reviewmemory.ts";
@@ -111,14 +112,14 @@ export interface CeremonyStateEntry {
   planPhaseOrigin?: "parent";
   /** Reviewer verdicts with the head they covered (reviews.ts), so the PR gate survives compaction, /reload and resume. */
   reviews: ReviewRecord[];
+  /** The loop guard's stop (reviewloop.ts), absent when none is set. */
+  loopStop?: LoopStop;
   /** Absent in an entry from before the gate progress was recorded (index.ts rebuilds it from the PASS reviews). */
   gate?: PersistedGate;
   /** A parent sent the work back (a `rework-<k>` marker, index.ts reworkScan) and no `[pre-pr]` PASS followed; absent: false. */
   sentBack?: boolean;
   /** The heads a send-back covered and no later `[pre-pr]` PASS on that head has cleared (sentBackMark); absent: none (an entry with the flag and no set is converted, sentBackRestore). */
   sentBackHeads?: string[];
-  /** When an owner reset (prompt, answered ask, /ceremony, parent brief) last lifted the failed-review hold on lowering the tier (ms); absent: never. Code reviews recorded before it no longer hold. */
-  failLiftAt?: number;
   /** The highest handled `rework-<k>` number (its own watermark); absent: none handled. */
   reworkSeen?: number;
   /** The session-wide high-stakes state (highstakes.ts); absent in an older entry (loads as empty); an array of per-checkout records is migrated on load. */
@@ -166,7 +167,7 @@ export function emptyCeremonyState(): CeremonyStateEntry {
   return { v: 1, plan: null, lineages: [], userTier: null, tier: null, tierSource: null, planPhase: false, reviews: [] };
 }
 
-export function buildCeremonyState(o: { plan: PlanRecord | null; lineages: PersistedLineage[]; userTier?: Tier; tier?: Tier; tierSource?: TierSource; risks?: readonly string[]; planPhase: boolean; planPhaseOrigin?: PlanPhaseOrigin; reviews?: readonly ReviewRecord[]; failLiftAt?: number; gate?: PersistedGate; sentBack?: boolean; sentBackHeads?: readonly string[]; reworkSeen?: number; highStakes?: HsState; pause?: PersistedWork; hold?: { note: string; since: string } | null; hsReminded?: readonly string[] | null; ledgerRev?: number; lastFailFindings?: string | null; reviewMemory?: Record<string, CheckoutFacts>; baseline?: string | null }): CeremonyStateEntry {
+export function buildCeremonyState(o: { plan: PlanRecord | null; lineages: PersistedLineage[]; userTier?: Tier; tier?: Tier; tierSource?: TierSource; risks?: readonly string[]; planPhase: boolean; planPhaseOrigin?: PlanPhaseOrigin; reviews?: readonly ReviewRecord[]; loopStop?: LoopStop | null; gate?: PersistedGate; sentBack?: boolean; sentBackHeads?: readonly string[]; reworkSeen?: number; highStakes?: HsState; pause?: PersistedWork; hold?: { note: string; since: string } | null; hsReminded?: readonly string[] | null; ledgerRev?: number; lastFailFindings?: string | null; reviewMemory?: Record<string, CheckoutFacts>; baseline?: string | null }): CeremonyStateEntry {
   const p = o.plan;
   return {
     v: 1,
@@ -178,8 +179,8 @@ export function buildCeremonyState(o: { plan: PlanRecord | null; lineages: Persi
     ...(o.risks && o.risks.length > 0 ? { risks: riskSet(o.risks) } : {}),
     planPhase: o.planPhase,
     ...(o.planPhase && o.planPhaseOrigin === "parent" ? { planPhaseOrigin: "parent" as const } : {}),
-    reviews: (o.reviews ?? []).map((r) => ({ role: r.role, verdict: r.verdict, head: r.head, ...(r.cwd ? { cwd: r.cwd } : {}), ...(r.why ? { why: r.why } : {}), ...(r.kind ? { kind: r.kind } : {}), ...(r.occasion ? { occasion: r.occasion } : {}), ...(r.tree ? { tree: r.tree } : {}), ...(r.via ? { via: r.via } : {}), ...(r.at !== undefined ? { at: r.at } : {}), ...(r.run ? { run: r.run } : {}), ...(r.suites ? { suites: r.suites } : {}), ...(r.attach ? { attach: r.attach } : {}) })),
-    ...(o.failLiftAt ? { failLiftAt: o.failLiftAt } : {}),
+    reviews: (o.reviews ?? []).map((r) => ({ role: r.role, verdict: r.verdict, head: r.head, ...(r.cwd ? { cwd: r.cwd } : {}), ...(r.why ? { why: r.why } : {}), ...(r.kind ? { kind: r.kind } : {}), ...(r.state !== undefined ? { state: r.state } : {}), ...(r.sig ? { sig: r.sig } : {}), ...(r.work !== undefined ? { work: r.work } : {}), ...(r.chase ? { chase: r.chase } : {}), ...(r.seq !== undefined ? { seq: r.seq } : {}), ...(r.occasion ? { occasion: r.occasion } : {}), ...(r.tree ? { tree: r.tree } : {}), ...(r.via ? { via: r.via } : {}), ...(r.at !== undefined ? { at: r.at } : {}), ...(r.run ? { run: r.run } : {}), ...(r.suites ? { suites: r.suites } : {}), ...(r.attach ? { attach: r.attach } : {}) })),
+    ...(o.loopStop ? { loopStop: o.loopStop } : {}),
     ...(o.gate ? { gate: o.gate } : {}),
     ...(o.sentBack ? { sentBack: true } : {}),
     ...(o.sentBackHeads && (o.sentBackHeads.length > 0 || o.sentBack) ? { sentBackHeads: [...o.sentBackHeads] } : {}),
@@ -234,6 +235,8 @@ export function latestCeremonyState(entries: unknown[]): CeremonyStateEntry | nu
     out.planPhase = d.planPhase === true;
     if (out.planPhase && d.planPhaseOrigin === "parent") out.planPhaseOrigin = "parent";
     out.reviews = reviewsOfEntry(d.reviews);
+    const ls = d.loopStop as Record<string, unknown> | null | undefined;
+    if (ls && typeof ls === "object" && (ls.rule === "repeat" || ls.rule === "stalled" || ls.rule === "chase") && (ls.kind === "plan" || ls.kind === "code") && Array.isArray(ls.sig) && ls.sig.every((x) => typeof x === "string")) out.loopStop = { rule: ls.rule, kind: ls.kind, sig: ls.sig as string[], ...(typeof ls.plan === "string" && ls.plan ? { plan: ls.plan } : {}) };
     const g = gateOfEntry(d.gate);
     if (g) out.gate = g;
     if (d.sentBack === true) out.sentBack = true;
@@ -248,7 +251,6 @@ export function latestCeremonyState(entries: unknown[]): CeremonyStateEntry | nu
       const r = (d.hsReminded as unknown[]).filter((x): x is string => typeof x === "string" && x !== "");
       if (r.length > 0) out.hsReminded = r;
     }
-    if (typeof d.failLiftAt === "number" && Number.isFinite(d.failLiftAt) && d.failLiftAt > 0) out.failLiftAt = d.failLiftAt;
     if (typeof d.baseline === "string" && d.baseline !== "") out.baseline = d.baseline;
     const h = d.hold as Record<string, unknown> | null | undefined;
     if (h && typeof h === "object" && typeof h.note === "string" && h.note && typeof h.since === "string") out.hold = { note: h.note.slice(0, 200), since: h.since.slice(0, 40) };

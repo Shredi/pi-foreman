@@ -144,8 +144,8 @@ Plain pi-intercom text, one line each:
 - Parent to child brief: `Brief from <opener id>: read <absolute path> and act on it`, the path being `<handoff dir>/brief-<n>.md`.
   `n` starts at 1 per handoff dir and takes the lowest free number (a gap is filled); an existing `brief-<n>.md` is never
   overwritten, and a name that appears during the write is refused. A text brief is written to the same kind of file and stays
-  on disk. A parent-written `brief-<n>.md` resets the child's review comparisons and its read budget (see [ceremony](ceremony.md#review-comparisons)).
-- Child to parent, a question: a plain `send` whose first line starts with `Question`, for example `Question from <label>: …` (long detail goes into a file in the handoff dir that the message names). The parent answers with a plain `send`; a message resets neither the comparisons nor the read budget, a brief does. A `Plan from` line is not a question. See [a question to the parent](#a-question-to-the-parent).
+  on disk. A parent-written `brief-<n>.md` resets the child's review comparisons, lifts its loop stop (which only refuses tier lowering) and resets its read budget (see [ceremony](ceremony.md#review-comparisons)).
+- Child to parent, a question: a plain `send` whose first line starts with `Question`, for example `Question from <label>: …` (long detail goes into a file in the handoff dir that the message names). The parent answers with a plain `send`; a message resets neither the comparisons, the loop stop nor the read budget, a brief does. A `Plan from` line is not a question. See [a question to the parent](#a-question-to-the-parent).
 
 ### A child after a merge
 
@@ -173,7 +173,7 @@ message names, and then ends its turn. It does not use the blocking intercom `as
 a blocking ask fails after ten minutes, and a parent inside a long tool call may read it only after that. The parent's answer
 is a plain `send` and starts the child's next turn; a decision of the owner's goes to the owner first, then to the child.
 The parent's rule is to answer in the turn it reads the question, or to tell the child when. A message answers a question
-but does not reset the child's read budget or review comparison. A qualifying brief does, when detected at a tool call (see [ceremony](ceremony.md#review-comparisons)).
+but does not reset the child's read budget, review comparison or loop stop. A qualifying brief does, when detected at a tool call (see [ceremony](ceremony.md#review-comparisons)).
 Nothing marks the child as blocked and nothing is shown for it; a question to the owner is a dialog and shows as before.
 
 A parent that does not answer is reminded once (see [a child that waits on the owner](#a-child-that-waits-on-the-owner)).

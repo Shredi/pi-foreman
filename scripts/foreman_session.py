@@ -440,6 +440,7 @@ def footer(label, plan_first):
         "`Question`, then the question; long detail goes into a file in the handoff dir that the message names. Then end your",
         "turn: the answer arrives as a message and starts your next turn. Do not use the blocking `ask` action and do not",
         "`foreman_wait` for the answer. A brief from the parent resets the read budgets and review comparisons; a message does not.",
+        "A brief also lifts the loop stop, which only refuses a tier lowering.",
         "Ask by file: use this only when the parent is not a Pi session or intercom to the parent says `Session not found`.",
         "On `Session not found`, do not retry intercom: no retry reaches a parent that never registers with the broker.",
         "A question that a human at your pane can answer goes to the user as a dialog instead. Otherwise:",
