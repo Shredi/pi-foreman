@@ -43,7 +43,7 @@ This checkout needs Node 22.19+, Pi 1.10 or a newer 1.x on `PATH` (a newer minor
 ```sh
 pi install git:github.com/Shredi/pi-foreman@<tag>    # exact tag of GitHub's published Latest release; check its Pi requirements
 pi install git:github.com/Shredi/pi-foreman            # unpinned: follows main; may include unreleased changes
-pi install -l git:github.com/Shredi/pi-foreman         # project scope (.pi/settings.json); append @<tag> to pin
+pi install -l git:github.com/Shredi/pi-foreman         # project scope (.pi/settings.json); append @<tag> to pin; then /foreman setup --project
 ```
 
 To install a stable release, use the exact tag of the published release marked [Latest](https://github.com/Shredi/pi-foreman/releases/latest); GitHub's Latest label excludes prereleases and drafts, and publication date alone does not determine the stable release. Check that release's Pi requirements before installing or switching: requirements can differ from main. Do not copy a fixed example tag from old instructions. A pinned tag, candidate tag or commit stays pinned when updated; `pi update` does not move it. Without `@<ref>`, the package follows `main` and may include unreleased changes. See [Updating and removing](#updating-and-removing).
@@ -523,7 +523,7 @@ pi install git:github.com/Shredi/pi-foreman@<tag>      # exact Latest release ta
 /foreman setup                                         # inside Pi
 ```
 
-For project scope, add `-l` to both `pi remove` and `pi install`. To follow development instead, install without `@<ref>`; this follows main and may include unreleased changes.
+For project scope, add `-l` to both `pi remove` and `pi install`, and run `/foreman setup --project`. To follow development instead, install without `@<ref>`; this follows main and may include unreleased changes.
 
 Steps an update asks of you are listed as "After update": `foreman setup` prints the steps this install has not seen (grouped by setup, config, restart, reload, manual; new settings with their defaults) and remembers them in `<agentDir>/pi-foreman/state/after-update.json`; `foreman doctor` prints the same steps without recording them. A fresh install records the current steps and prints nothing. Users who pin tags read the steps of a version range with `node scripts/foreman_release_steps.mjs list <from>..<to>` (from exclusive, to inclusive).
 
@@ -534,8 +534,7 @@ verdict and the reason "run /foreman setup" (`/foreman doctor` flags the drift).
 
 Pi runs `git clean -fdx` in the clone on update, so never edit files under `<agentDir>/git/...`; edit a checkout
 (see [Developing](#developing)). To remove: `/foreman setup --remove` drops the managed
-`settings.json` keys and the permission config it wrote, then `pi remove git:github.com/Shredi/pi-foreman` (add `-l`
-for project scope; use the same source string, `@<ref>` included, that `pi list` shows) removes the package.
+`settings.json` keys and the permission config it wrote, then `pi remove git:github.com/Shredi/pi-foreman` (for project scope run `/foreman setup --remove --project` first and add `-l`; use the same source string, `@<ref>` included, that `pi list` shows) removes the package.
 `foreman.json`, `pi-foreman/managed.json`, the `.bak-<ts>` backups, the intercom config and any overlay stay; `intercom/relay.mjs` and `intercom/relay-argv.json` (written by `--intercom-hc`) are deleted. The
 repository's `.npmrc` sets `legacy-peer-deps`, so a checkout's `npm install` resolves `package-lock.json` the same way
 Pi's install does and leaves it unchanged.

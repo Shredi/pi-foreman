@@ -45,7 +45,7 @@ const USAGE = [
   "Usage: node setup.mjs [--dry-run] [--project] [--overlay npm:<pkg>@<ver>] [--no-intercom] [--develop] [--remove] [--agent-dir <dir>]",
   "                       [--profile <name>] [--enable <id>[,<id>]] [--disable <id>[,<id>]] [--addon <id>] [--github-hosts <host>[,<host>]] [--pick]",
   "                       [--intercom-hc [--machine-name <name>] [--remote-argv-word <word>]... [--peer <name>]] [--preview [screen]] [--mods [--dry-run]]",
-  `  Install pi-foreman first: ${FOREMAN_INSTALL}  (unpinned follows main; append @<tag> to pin; use -l for project scope).`,
+  `  Install pi-foreman first: ${FOREMAN_INSTALL}  (unpinned follows main; append @<tag> to pin; use -l for project scope and run setup with --project).`,
   "  --no-intercom  filter pi-intercom out of the pi-foreman package entry and do not write its config",
   "                 (adds the filter only; delete the \"!node_modules/pi-intercom/**\" lines from settings.json to undo)",
   "  --develop      run from a checkout: write <checkout>/.pi/settings.json so the checkout replaces the installed",
