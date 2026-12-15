@@ -1,16 +1,10 @@
-// Per-run temp root for test runs: every temp dir of a run lands in one `pf-run-*` dir that the run removes at its end,
-// and a start sweep removes old `pf-*` leftovers of crashed runs. Node only, no deps; the preloads and the runner share it.
+// Per-run temp root for test runs: every temp dir of a run lands in one `pf-run-*` dir that the run removes at its end.
+// Node only, no deps; the preloads and the runner share it.
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 
 export const RUN_PREFIX = "pf-run-";
-const DAY_MS = 24 * 60 * 60 * 1000;
-const SWEEP_CAP = 2000;
-const SWEEP_BUDGET_MS = 5000;
-/** Persistent cache of scripts/foreman_review_bench.py; never swept. */
-const KEEP = new Set(["pf-rb-work"]);
-
 /** The cache base `mkTestTmp` (extensions/core-adapter/test/_tmpbase.ts) falls back to. */
 export function cacheBase() {
   return path.join(os.homedir(), ".cache", "pi-foreman-tests");
@@ -29,44 +23,19 @@ export function realTmpBase() {
 
 /** Creates `<base>/pf-run-XXXXXX`; returns { root, env } where env is the variables to merge into a child's env. */
 export function createRunRoot(base = realTmpBase()) {
-  fs.mkdirSync(base, { recursive: true });
-  const root = fs.mkdtempSync(path.join(base, RUN_PREFIX));
+  fs.mkdirSync(path.resolve(base), { recursive: true });
+  // absolute at creation: a relative TMPDIR must not follow a later chdir (the cleanup removes this path only)
+  const root = fs.mkdtempSync(path.join(path.resolve(base), RUN_PREFIX));
   const env = { FOREMAN_TEST_TMP_ROOT: root, PI_FOREMAN_TEST_TMP: root };
   // On win32 the test helpers treat the system temp dir as special, so only the helper variables are set there.
   if (process.platform !== "win32") Object.assign(env, { TMPDIR: root, TMP: root, TEMP: root });
   return { root, env };
 }
 
-const OWNER_FILE = ".owner";
-
-/** Writes `<root>/.owner` {pid, started} so a later sweep can tell a dead run's root from a live one. Never throws. */
-export function writeOwner(root, pid = process.pid) {
-  try {
-    fs.writeFileSync(path.join(root, OWNER_FILE), JSON.stringify({ pid, started: Date.now() }));
-  } catch {}
-}
-
-/** Whether the owner of a run root is gone: the owner file names a pid that does not exist (ESRCH; EPERM counts as alive). No owner file or a bad one: false. */
-function ownerDead(root) {
-  let pid;
-  try {
-    pid = JSON.parse(fs.readFileSync(path.join(root, OWNER_FILE), "utf8")).pid;
-  } catch {
-    return false;
-  }
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return false;
-  } catch (e) {
-    return e?.code === "ESRCH";
-  }
-}
-
 /** Caches that Node and tools create on purpose in TMPDIR; not a test leak. */
 const TOOL_CACHES = new Set(["node-compile-cache", "jiti"]);
 /** tsx keeps `tsx-<uid>`. */
-const isToolCache = (n) => n === OWNER_FILE || TOOL_CACHES.has(n) || /^tsx-\d+$/.test(n);
+const isToolCache = (n) => TOOL_CACHES.has(n) || /^tsx-\d+$/.test(n);
 
 /** Top-level entry names of a run root (for the end warning), tool caches left out; [] when it is gone. */
 export function leftovers(root) {
@@ -130,8 +99,7 @@ export function removeRunRoot(root) {
 
 /**
  * Sets up a run root for this process unless FOREMAN_TEST_TMP_ROOT is already set (then returns undefined and removes nothing).
- * Sets the env on `env` (process.env by default) and registers removal on exit. For the preloads and direct runs; never sweeps
- * (a preload runs once per test file process on Node 26, the sweep belongs to the runner only).
+ * Sets the env on `env` (process.env by default) and registers removal on exit. For the preloads and direct runs.
  */
 export function ownRunRoot({ env = process.env } = {}) {
   if (env.FOREMAN_TEST_TMP_ROOT) return undefined;
@@ -139,41 +107,4 @@ export function ownRunRoot({ env = process.env } = {}) {
   Object.assign(env, add);
   process.on("exit", () => removeRunRoot(root));
   return root;
-}
-
-/** The bases a start sweep covers. */
-export function sweepBases() {
-  return [...new Set([os.tmpdir(), cacheBase()])];
-}
-
-/**
- * Removes old `pf-*` entries at the top level of each base: lstat (symlinks are removed as links, never followed), mtime older
- * than maxAgeMs, owned by the current user where getuid exists. Stops after `cap` removals or the time budget; errors per entry are ignored.
- */
-export function sweepStale({ bases = sweepBases(), now = Date.now(), maxAgeMs = DAY_MS, cap = SWEEP_CAP, budgetMs = SWEEP_BUDGET_MS } = {}) {
-  const uid = typeof process.getuid === "function" ? process.getuid() : undefined;
-  const t0 = Date.now();
-  const result = { removed: 0, scanned: 0 };
-  for (const base of bases) {
-    let names;
-    try {
-      names = fs.readdirSync(base);
-    } catch {
-      continue;
-    }
-    for (const name of names) {
-      if (result.removed >= cap || Date.now() - t0 > budgetMs) return result;
-      if (!name.startsWith("pf-") || KEEP.has(name)) continue;
-      result.scanned++;
-      const p = path.join(base, name);
-      try {
-        const st = fs.lstatSync(p);
-        if (uid !== undefined && st.uid !== uid) continue;
-        const own = process.env.FOREMAN_TEST_TMP_ROOT && path.resolve(process.env.FOREMAN_TEST_TMP_ROOT) === path.resolve(p);
-        if (now - st.mtimeMs <= maxAgeMs && (own || !name.startsWith(RUN_PREFIX) || !st.isDirectory() || !ownerDead(p))) continue;
-        if (removeTree(p, { maxRetries: process.platform === "win32" ? 20 : 0 }).removed) result.removed++;
-      } catch {}
-    }
-  }
-  return result;
 }
