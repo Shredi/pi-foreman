@@ -34,7 +34,7 @@ function assertScrubbed(seen) {
 }
 
 test("the list covers the plan flag, the tool packs, the subagent runtime and the scratch variables", () => {
-  for (const k of ["PI_FOREMAN_PLAN_PHASE", "PI_FOREMAN_TOOL_PACKS", "PI_FOREMAN_RESUMED", "FOREMAN_SCRATCH", "FOREMAN_OUT", "FOREMAN_CHECKOUT"]) {
+  for (const k of ["PI_FOREMAN_PLAN_PHASE", "PI_FOREMAN_TOOL_PACKS", "PI_FOREMAN_RESUMED", "FOREMAN_SCRATCH", "FOREMAN_OUT"]) {
     assert.ok(shared.keys.includes(k), k);
   }
   assert.ok(shared.prefixes.includes("PI_SUBAGENTS_"));

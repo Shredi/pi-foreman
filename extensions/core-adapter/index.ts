@@ -19,7 +19,7 @@ import { addonHeadLines, addonTailLines, bridgeLines, childExtensionFileLines, c
 import { childHandoffDirs, isSelfHost, openedHandoffDirs, literalOwnedDirs, npmRootOnce, ownedRoots, ownHandoffDirs, underOwned } from "./owned.ts";
 import { recheckExempt } from "./recheckexempt.ts";
 import type { OwnedRoots } from "./owned.ts";
-import { launchNeedsNestedRefusal, sessionRootInputs, sessionScratchRoot, treeCeilingOf, treeRootOf } from "./worktreeroot.ts";
+import { launchAsksIsolationWorktree, sessionRootInputs, sessionScratchRoot, treeCeilingOf, treeRootOf } from "./worktreeroot.ts";
 import { baseFloorEnv, unreadableWriteText, denialFragment, denialSentence, gateEvaluate, gitFacts, reviewGitFacts } from "./gate.ts";
 import { protectedBranchHit, protectedSet } from "./floors.ts";
 import type { FloorEnv } from "./floors.ts";
@@ -163,7 +163,7 @@ import type { TraceWriter } from "./trace.ts";
 import { loadPrices } from "./cost.ts";
 import { budgetCap, budgetCheck, prependReReview, prependReReviewScoped, wholeChangeSentence } from "./costguard.ts";
 import { costReport } from "./costreport.ts";
-import { appendUsage, aggregate, isCostLine, bindLaunch, stripBinding, causeOfCustom, WAKE_MESSAGE_TYPE, causeOfInput, formatSummary, keepSection, alignSections, PARENT_SESSION_ENV, readBinding, takeBinding, checkoutEnv, CALL_LIMIT_ENV, pricedLine, readUsage, recordUsageLaunch, singleLaunchRole, usageFile, usageLine } from "./usage.ts";
+import { appendUsage, aggregate, isCostLine, bindLaunch, stripBinding, causeOfCustom, WAKE_MESSAGE_TYPE, causeOfInput, formatSummary, keepSection, alignSections, PARENT_SESSION_ENV, readBinding, takeBinding, CALL_LIMIT_ENV, pricedLine, readUsage, recordUsageLaunch, singleLaunchRole, usageFile, usageLine } from "./usage.ts";
 import type { LadderLimits, LaunchBinding, LaunchKind, LineContext, TurnCause } from "./usage.ts";
 import { workspaceOf } from "./python.ts";
 import { defuseLinkedNodeModules, linkNotice, nodeModulesIsLink } from "./linkguard.ts";
@@ -1080,8 +1080,6 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     : undefined;
   /** A child's write roots of this kind: its scratch dir first, then its kept output dir (`$FOREMAN_OUT`). */
   const childScratchDirs = launchBinding?.scratch ? [launchBinding.scratch, ...(launchBinding.out ? [launchBinding.out] : [])] : [];
-  // a worktree child gets the foreman's checkout in its env
-  if (process.env.PI_SUBAGENT_CHILD === "1") Object.assign(process.env, checkoutEnv(launchBinding));
   // r68: the child's MCP scope. The binding is captured here; the allowed set is computed from it in session_start (never from env later).
   const mcpChild = process.env.PI_SUBAGENT_CHILD === "1" ? new McpChild(pi, { binding: launchBinding ? { role: launchBinding.role, ...(launchBinding.mcp ? { mcp: launchBinding.mcp } : {}) } : null, hiddenSkills: () => skillState.hidden.length, ...deps.mcpChild }) : null;
 
@@ -4535,7 +4533,6 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       openedHandoffs: openedHandoffDirs(handoffsRoot(s), intercomIdOf(process.env, s.agentDir, s.id)),
       child: s.isChild,
       ...(s.isChild && launchBinding?.role === "builder" ? { builder: true } : {}),
-      ...(s.isChild && process.env.FOREMAN_CHECKOUT ? { checkout: process.env.FOREMAN_CHECKOUT } : {}),
       agentDir: s.agentDir,
       home: os.homedir(),
       ...(process.env.XDG_CONFIG_HOME ? { configHome: process.env.XDG_CONFIG_HOME } : {}),
@@ -5327,6 +5324,11 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         return c;
       };
       if (event.toolName === "subagent") {
+        // D13: first in the launch path, on the raw arguments, before any folder or binding write or narrowing: a forbidden entry refuses the whole launch
+        if (isLaunchArgs(input) && launchAsksIsolationWorktree(input)) {
+          s.trace?.emit({ event: "launch_refused", reason: "isolation_worktree" });
+          return { block: true, reason: "pi-foreman: isolation worktrees are not used: create a foreman worktree (foreman_worktree_add) and launch with cwd set to it." };
+        }
         const folder = await sessionFolderFor(s, ctx, input);
         if ("refuse" in folder) return { block: true, reason: folder.refuse };
         folderNote = folder.line;
@@ -5549,10 +5551,6 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           }
         } else if (override.text !== undefined && !s.isChild) {
           s.trace?.emit({ event: "pressure_override", decision: "not_needed", reason: isLaunchArgs(input) ? "explorer" : "action" });
-        }
-        // D6: pi-subagents' isolation worktree is a plain `git worktree add` of the innermost repo; inside a nested submodule checkout it would not carry the tree
-        if (!s.isChild && isLaunchArgs(input) && launchNeedsNestedRefusal(rawLaunch, ctx.cwd)) {
-          return { block: true, reason: "pi-foreman: worktree: true is refused inside a nested submodule checkout (the isolation worktree would hold only that submodule); launch without worktree: true — the round's own tree is the workspace." };
         }
         // Review occasions (occasion.ts launchOccasion): the launch field or the head marker of each reviewer task, before any rewrite or facts block.
         if (!s.isChild && actionOf(input) === null) {
@@ -7271,7 +7269,6 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         s.trace?.emit({ event: "work_record_dir_failed" });
       }
     }
-    if (input.worktree === true) b.worktree = true; // ceremony-fixes-2: the child's cwd is an isolation worktree
     // the plan the owner approved in this session's own dialog (by the user, source dialog, file unchanged since): its path and version go to the helper, which re-checks them at each judge call
     const approved = s.plan;
     if (approved && approved.status === "approved" && approved.by === "user" && approved.source === "dialog" && currentPlanHash(approved, planOpts(s, ctx)) === approved.hash) b.plan = { path: approved.path, hash: approved.hash };

@@ -23,15 +23,12 @@ type Answer = "clear" | "refuse" | "unsure" | "timeout" | "invalid" | "no-model"
 const CLASS_OWNER = JSON.stringify({ verdict: "owner", class: "data-loss", reason: "deletes what git cannot restore" });
 
 async function setup(t: Parameters<typeof r11Rig>[0], kind: Kind) {
-  const saved = { b: process.env[BINDINGS_ENV], c: process.env.FOREMAN_CHECKOUT };
+  const saved = { b: process.env[BINDINGS_ENV] };
   t.after(() => {
     if (saved.b === undefined) delete process.env[BINDINGS_ENV];
     else process.env[BINDINGS_ENV] = saved.b;
-    if (saved.c === undefined) delete process.env.FOREMAN_CHECKOUT;
-    else process.env.FOREMAN_CHECKOUT = saved.c;
   });
   if (kind === "child") process.env[BINDINGS_ENV] = JSON.stringify({ [BINDING_NS]: { foremanSession: "parent-session", role: "builder", launchId: "l1", kind: "first", workspace: "", perms: { mode: "auto", childDeny: true } } });
-  delete process.env.FOREMAN_CHECKOUT;
   const state = { answer: "clear" as Answer, judged: 0, selected: 0 };
   const modelRegistry = {
     find: () => (state.answer === "no-model" ? undefined : { id: "m" }),

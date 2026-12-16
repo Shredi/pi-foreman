@@ -4,7 +4,7 @@
 // a call nothing names is left to index.ts, which sends it to the judge under `gate.unclassified: judge` (the default) and runs it under `allow`. Shell, path and payload tools all pass through here. A handler failure denies (fail-safe).
 import { execFileSync } from "node:child_process";
 import * as os from "node:os";
-import { JUDGE_FIRST, OWN_TOOLS, braceWriteTargets, createsPullRequest, dangerMatch, mergesPullRequest, effectCtxOf, folderOwnsUnclassified, gitOutputWords, gitPlainSegment, gitWriteForm, outsideTarget, unknownCwdTarget, segmentDefault, shellWriteTargets, toolDefault, unresolvedShellWriteWords, writesIntoCheckout, writesOutside } from "./defaults.ts";
+import { JUDGE_FIRST, OWN_TOOLS, braceWriteTargets, createsPullRequest, dangerMatch, mergesPullRequest, effectCtxOf, folderOwnsUnclassified, gitOutputWords, gitPlainSegment, gitWriteForm, outsideTarget, unknownCwdTarget, segmentDefault, shellWriteTargets, toolDefault, unresolvedShellWriteWords } from "./defaults.ts";
 import { FIND_BAD, segmentAlias } from "./effects.ts";
 import { psSkipOnlyOk, readGlobSegment } from "./fastallow.ts";
 import { psWords } from "./pswords.ts";
@@ -236,7 +236,6 @@ function childDenied(tool: string, input: unknown, segments: ShellSegment[] | un
   if (tool === "pr_create" || tool === "pr_attach" || (segments && createsPullRequest(segments))) return deny("child-pr-create", "Children never open a pull or merge request; the foreman does.");
   if (segments && mergesPullRequest(segments)) return deny("child-pr-merge", "Children never merge a pull or merge request; the foreman or the user does.");
   const call = segments ? { tool, input, segments, ...(cmd !== null ? { text: cmd } : {}) } : { tool, input };
-  if (writesOutside(call, env) && writesIntoCheckout(call, env)) return deny("child-write-foreman-checkout", `Children never write the foreman's checkout or its .workflow/ (the foreman's files change through the foreman); write inside your own worktree${boundDirs(env.roots).scratch ? " and your scratch dir ($FOREMAN_SCRATCH)" : ""}.`);
   const outside = outsideTarget(call, env);
   // a git write whose `-C` target cannot be read, in a read-only role: the repository it may change is the round worktree, so its own refusal names it (not an outside target)
   const roGit = outside !== null && env.roots.roundReadOnly && readonlyWrite(tool, input, segments, cmd, env)?.gitAny === true;
@@ -447,14 +446,12 @@ function payloadFloors(tool: string, inp: Record<string, unknown>, env: FloorEnv
 /**
  * A child's own scratch dir in both spellings (the launch binding's and its deepest-existing-ancestor realpath), resolved once when the roots are read:
  * a symlinked temp dir (macOS `/var` -> `/private/var`) makes a literal `cd /private/var/...` write-in. The literal spelling stays first (`$FOREMAN_SCRATCH`).
- * The fence compares the target's real spelling inside the same root (`rootHolds`), so a link out of the dir is still outside. The foreman's checkout
- * (`roots.checkout`, A9) is resolved the same way.
+ * The fence compares the target's real spelling inside the same root (`rootHolds`), so a link out of the dir is still outside.
  */
 function withRealScratch(roots: GateRoots | undefined): GateRoots | undefined {
   if (!roots?.child) return roots;
   const scratch = [...new Set(roots.scratch.flatMap((d) => [d, realDeep(d) ?? d]))];
-  const checkout = roots.checkout ? (realDeep(roots.checkout) ?? roots.checkout) : undefined;
-  return scratch.length === roots.scratch.length && checkout === roots.checkout ? roots : { ...roots, scratch, ...(checkout ? { checkout } : {}) };
+  return scratch.length === roots.scratch.length ? roots : { ...roots, scratch };
 }
 
 /** What a gate evaluation found: the synchronous result, the dangerous-class entry when nothing decided, and the parse. */

@@ -13,21 +13,17 @@ const ALLOW = JSON.stringify({ verdict: "clear", reason: "stub" });
 const ROLES = ["explorer", "builder", "reviewer"];
 const GUARD = /git[ -]?guard/i;
 
-/** A rig for the main session or a child (binding + FOREMAN_CHECKOUT), the classifier stub counting its calls, the owner dialogs counted. */
+/** A rig for the main session or a child (binding), the classifier stub counting its calls, the owner dialogs counted. */
 async function rig(t: T, kind: "main" | "child", extra: { config?: Record<string, unknown> } = {}) {
-  const saved = { b: process.env[BINDINGS_ENV], c: process.env.FOREMAN_CHECKOUT };
+  const saved = { b: process.env[BINDINGS_ENV] };
   t.after(() => {
     if (saved.b === undefined) delete process.env[BINDINGS_ENV];
     else process.env[BINDINGS_ENV] = saved.b;
-    if (saved.c === undefined) delete process.env.FOREMAN_CHECKOUT;
-    else process.env.FOREMAN_CHECKOUT = saved.c;
   });
   if (kind === "child") {
     process.env[BINDINGS_ENV] = JSON.stringify({ [BINDING_NS]: { foremanSession: "parent-session", role: "builder", launchId: "l1", kind: "first", workspace: "", perms: { mode: "auto", childDeny: true } } });
-    delete process.env.FOREMAN_CHECKOUT;
   } else {
     delete process.env[BINDINGS_ENV];
-    delete process.env.FOREMAN_CHECKOUT;
   }
   let classifier = 0; // C: the judge stub; unreadable and false-alarm lines are no judge-first kind, so it is never asked
   let dialogs = 0;
@@ -37,8 +33,7 @@ async function rig(t: T, kind: "main" | "child", extra: { config?: Record<string
   const c = await r11Rig(t, {}, { ctx: { modelRegistry, ui }, config, child: kind === "child" });
   /** The foreman's checkout as the launch binding names it (read at each call): a sibling dir of the rig's project. */
   const checkout = path.join(c.project, "..", "main");
-  const setCheckout = (): string => (process.env.FOREMAN_CHECKOUT = checkout);
-  return { c, checkout, setCheckout, classifier: () => classifier, dialogs: () => dialogs };
+  return { c, checkout, classifier: () => classifier, dialogs: () => dialogs };
 }
 
 for (const kind of ["main", "child"] as const) {
@@ -79,24 +74,21 @@ const heredoc = (target: string) => `cat > ${target.replaceAll("\\", "/")} <<'EO
 
 test("child heredoc drop, both ways: a heredoc write inside the child's own worktree runs with no dialog and no block", { skip: posixOnly }, async (t: T) => {
   const r = await rig(t, "child");
-  r.setCheckout();
   const res = await r.c.call("bash", { command: heredoc(path.join(r.c.project, "heredoc.txt")) });
   assert.ok(!res?.block, JSON.stringify(res));
   assert.equal(r.dialogs(), 0);
 });
 
-test("child heredoc drop, both ways: the same write into the main checkout is floored child-write-foreman-checkout", { skip: posixOnly }, async (t: T) => {
+test("child heredoc drop, both ways: the same write into the main checkout is floored child-write-outside", { skip: posixOnly }, async (t: T) => {
   const r = await rig(t, "child");
-  r.setCheckout();
   const res = await r.c.call("bash", { command: heredoc(path.join(r.checkout, "heredoc.txt")) });
   assert.ok(res?.block, JSON.stringify(res));
-  assert.match(String(res.reason), /child-write-foreman-checkout/);
+  assert.match(String(res.reason), /child-write-outside/);
   assert.equal(r.dialogs(), 0);
 });
 
 test("child heredoc drop, both ways: the same write to a path outside every checkout is floored child-write-outside", { skip: posixOnly }, async (t: T) => {
   const r = await rig(t, "child");
-  r.setCheckout();
   const res = await r.c.call("bash", { command: heredoc(path.join(r.c.project, "..", "elsewhere", "heredoc.txt")) });
   assert.ok(res?.block, JSON.stringify(res));
   assert.match(String(res.reason), /child-write-outside/);

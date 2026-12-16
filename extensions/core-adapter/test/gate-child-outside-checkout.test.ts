@@ -1,4 +1,4 @@
-// A9: a child's shell write into the foreman's checkout (roots.checkout, FOREMAN_CHECKOUT) is the parsed child deny `child-write-foreman-checkout`;
+// A9, after the removal of the foreman-checkout label (test-wait D13): a child's shell write into the foreman's checkout is the general outside-write deny `child-write-outside`;
 // `git -C <checkout> <write verb>` and `git clone` into it too; the parent's .workflow/ is not exempt. Reads are never fenced, the child's own
 // scratch and worktree are plain write-ins. Shapes redacted from the #69 review findings.
 import { test, after } from "node:test";
@@ -17,22 +17,22 @@ const scr = path.join(base, "tmp", "pi-foreman-scratch", "mine");
 for (const d of [path.join(checkout, ".workflow"), path.join(checkout, "nested-wt"), wt, scr]) fs.mkdirSync(d, { recursive: true });
 after(() => fs.rmSync(base, { recursive: true, force: true }));
 
-const roots = (worktree: string, co: string | undefined): GateRoots => ({ worktree, scratch: [scr], tmp: [], scratchBase: path.join(base, "tmp", "pi-foreman-scratch"), owned: [], install: [], roundFlow: [path.join(checkout, ".workflow")], handoffs: [], child: true, role: "builder", tmpAccess: false, ...(co ? { checkout: co } : {}) });
-const rule = (command: string, o: { worktree?: string; co?: string | null } = {}): string | undefined => {
+const roots = (worktree: string): GateRoots => ({ worktree, scratch: [scr], tmp: [], scratchBase: path.join(base, "tmp", "pi-foreman-scratch"), owned: [], install: [], roundFlow: [path.join(checkout, ".workflow")], handoffs: [], child: true, role: "builder", tmpAccess: false });
+const rule = (command: string, o: { worktree?: string } = {}): string | undefined => {
   const worktree = o.worktree ?? wt;
-  const r = gateEvaluate("bash", { command }, worktree, { env: (cwd) => baseFloorEnv(cwd, { child: true }), roots: () => roots(worktree, o.co === null ? undefined : (o.co ?? checkout)) }).result as { block?: boolean; rule?: string } | undefined;
+  const r = gateEvaluate("bash", { command }, worktree, { env: (cwd) => baseFloorEnv(cwd, { child: true }), roots: () => roots(worktree) }).result as { block?: boolean; rule?: string } | undefined;
   return r?.block ? r.rule : undefined;
 };
-const FENCE = "child-write-foreman-checkout";
+const FENCE = "child-write-outside";
 
-test("a child redirect into the parent checkout and into its .workflow is the checkout fence", { skip: posixOnly }, () => {
+test("a child redirect into the parent checkout and into its .workflow is the outside-write deny", { skip: posixOnly }, () => {
   assert.equal(rule(`echo x > ${checkout}/notes.md`), FENCE);
   assert.equal(rule(`echo x > ${checkout}/.workflow/plan.md`), FENCE);
   assert.equal(rule(`cat ${wt}/a >> ${checkout}/.workflow/result.md`), FENCE);
   assert.equal(rule(`cp ${wt}/a ${checkout}/.workflow/scratch/a`), FENCE);
 });
 
-test("git -C <checkout> write verbs, git clone into it and git run from it are the checkout fence", { skip: posixOnly }, () => {
+test("git -C <checkout> write verbs, git clone into it and git run from it are the outside-write deny", { skip: posixOnly }, () => {
   for (const l of [`git -C ${checkout} commit -m x`, `git -C ${checkout} add .`, `git -C ../checkout stash`, `git clone https://example.org/r.git ${checkout}/sub`, `cd ${checkout} && git add .`, `git --git-dir=${checkout}/.git --work-tree=${checkout} add .`]) assert.equal(rule(l), FENCE, l);
 });
 
@@ -55,9 +55,4 @@ test("the checkout given through a symlink is the same checkout", { skip: posixO
   const link = path.join(base, "lnk");
   fs.symlinkSync(checkout, link);
   assert.equal(rule(`echo x > ${link}/a.txt`), FENCE);
-  assert.equal(rule(`echo x > ${checkout}/a.txt`, { co: link }), FENCE);
-});
-
-test("without the launch binding (tasks / chain) there is no checkout fence: the write is still outside", { skip: posixOnly }, () => {
-  assert.equal(rule(`echo x > ${checkout}/notes.md`, { co: null }), "child-write-outside");
 });

@@ -123,14 +123,12 @@ const E2E_CHILD = ["git switch -C main", "git update-ref -d refs/heads/main", "g
 for (const kind of ["main", "child"] as const) {
   for (const verdict of ["clear", "unsure"] as const) {
     test(`end to end: ${kind}, judge says ${verdict}: the class is judged and ${verdict === "clear" ? "runs as judge:danger-git" : "is not run"}`, async (t: T) => {
-      const saved = { b: process.env[BINDINGS_ENV], c: process.env.FOREMAN_CHECKOUT };
+      const saved = { b: process.env[BINDINGS_ENV] };
       t.after(() => {
         if (saved.b === undefined) delete process.env[BINDINGS_ENV]; else process.env[BINDINGS_ENV] = saved.b;
-        if (saved.c === undefined) delete process.env.FOREMAN_CHECKOUT; else process.env.FOREMAN_CHECKOUT = saved.c;
       });
       if (kind === "child") process.env[BINDINGS_ENV] = JSON.stringify({ [BINDING_NS]: { foremanSession: "parent-session", role: "builder", launchId: "l1", kind: "first", workspace: "" } });
       else delete process.env[BINDINGS_ENV];
-      delete process.env.FOREMAN_CHECKOUT;
       let judged = 0;
       const modelRegistry = { find: () => ({ id: "m" }), getProviderAuthStatus: () => ({ configured: false }), complete: async () => { judged++; return { content: [{ type: "text", text: verdictText(verdict) }], stopReason: "stop", usage: { input: 1, output: 1 } }; } };
       const ui = { notify: () => undefined, confirm: async () => false, select: async () => "approve", setStatus: () => undefined, setWidget: () => undefined };
@@ -142,7 +140,6 @@ for (const kind of ["main", "child"] as const) {
       g("add", "f.txt");
       g("commit", "-q", "-m", "init");
       g("branch", "main");
-      if (kind === "child") process.env.FOREMAN_CHECKOUT = path.join(c.project, "..", "main");
       const run = async (command: string): Promise<{ judged: boolean; blocked: boolean; rule?: string }> => {
         const j0 = judged;
         const n0 = c.trace().length;

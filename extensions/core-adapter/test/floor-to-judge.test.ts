@@ -64,14 +64,12 @@ const verdictText = (verdict: string, cls?: string): string => JSON.stringify({ 
 for (const kind of ["main", "child"] as const) {
   for (const mode of ["owner", "unsure", "clear", "no-model", "error", "timeout"] as const) {
     test(`end to end: ${kind}, judge ${mode}`, { skip: posixOnly }, async (t: T) => {
-      const saved = { b: process.env[BINDINGS_ENV], c: process.env.FOREMAN_CHECKOUT };
+      const saved = { b: process.env[BINDINGS_ENV] };
       t.after(() => {
         if (saved.b === undefined) delete process.env[BINDINGS_ENV]; else process.env[BINDINGS_ENV] = saved.b;
-        if (saved.c === undefined) delete process.env.FOREMAN_CHECKOUT; else process.env.FOREMAN_CHECKOUT = saved.c;
       });
       if (kind === "child") process.env[BINDINGS_ENV] = JSON.stringify({ [BINDING_NS]: { foremanSession: "parent-session", role: "builder", launchId: "l1", kind: "first", workspace: "" } });
       else delete process.env[BINDINGS_ENV];
-      delete process.env.FOREMAN_CHECKOUT;
       let cls = "outbound";
       const seen: string[] = [];
       const modelRegistry = {
@@ -335,14 +333,12 @@ test("T15 wrapped wipefs reaches the judge on every path (main, child)", { skip:
 for (const kind of ["main", "child", "headless"] as const) {
   for (const mode of ["owner", "no-model"] as const) {
     test(`T15 end to end wrapped wipefs: ${kind}, judge ${mode}`, { skip: posixOnly }, async (t: T) => {
-      const saved = { b: process.env[BINDINGS_ENV], c: process.env.FOREMAN_CHECKOUT };
+      const saved = { b: process.env[BINDINGS_ENV] };
       t.after(() => {
         if (saved.b === undefined) delete process.env[BINDINGS_ENV]; else process.env[BINDINGS_ENV] = saved.b;
-        if (saved.c === undefined) delete process.env.FOREMAN_CHECKOUT; else process.env.FOREMAN_CHECKOUT = saved.c;
       });
       if (kind === "child") process.env[BINDINGS_ENV] = JSON.stringify({ [BINDING_NS]: { foremanSession: "parent-session", role: "builder", launchId: "l1", kind: "first", workspace: "" } });
       else delete process.env[BINDINGS_ENV];
-      delete process.env.FOREMAN_CHECKOUT;
       const modelRegistry = {
         find: () => (mode === "no-model" ? undefined : { id: "m" }),
         getProviderAuthStatus: () => ({ configured: false }),

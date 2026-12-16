@@ -49,8 +49,6 @@ export interface GateRoots {
   roundReadOnly?: boolean;
   /** `gate.readTools`: extension tools judged like read/grep on their path field. */
   readTools?: ReadToolMap;
-  /** A child only: the foreman's checkout (launch binding, FOREMAN_CHECKOUT) in its real spelling; a shell write into it is `child-write-foreman-checkout`. Absent for `tasks`/`chain` launches. */
-  checkout?: string;
   role: string;
   /** `gate.tmpAccess` (default true): writes (and for the owner reads) under the OS temp dirs. */
   tmpAccess: boolean;

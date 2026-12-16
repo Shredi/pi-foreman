@@ -8,7 +8,7 @@ import * as path from "node:path";
 import { toplevelOf } from "../reviews.ts";
 import { runSessionCommand } from "../session.ts";
 import type { SessionDeps } from "../session.ts";
-import { launchNeedsNestedRefusal, resolveWorktreeRoot, sessionRootInputs, treeCeilingOf, worktreeRootDoctor } from "../worktreeroot.ts";
+import { launchAsksIsolationWorktree, resolveWorktreeRoot, sessionRootInputs, treeCeilingOf, worktreeRootDoctor } from "../worktreeroot.ts";
 import { buildSubmoduleRig, gitIn } from "./_submodules.ts";
 import { mkTestTmp, rmTestTmp } from "./_tmpbase.ts";
 
@@ -111,21 +111,14 @@ test("doctor: the case probe leaves the main checkout alone", { skip }, () => {
   assert.deepEqual(fs.readdirSync(repo).sort(), before);
 });
 
-test("launch refusal: worktree:true, the isolation alias and a launch cwd inside a nested checkout all count", { skip }, () => {
-  const rig = buildSubmoduleRig(real(mkTestTmp("pf-wtroot-r2l-")));
-  try {
-    const outside = path.join(tmp, "work");
-    assert.equal(launchNeedsNestedRefusal({ agent: "x", worktree: true }, rig.linkedSub), true);
-    assert.equal(launchNeedsNestedRefusal({ agent: "x", isolation: "worktree" }, rig.linkedSub), true);
-    assert.equal(launchNeedsNestedRefusal({ tasks: [{ agent: "x", worktree: true }] }, rig.linkedSub), true);
-    assert.equal(launchNeedsNestedRefusal({ agent: "x", worktree: true, cwd: rig.linkedSub }, outside), true);
-    assert.equal(launchNeedsNestedRefusal({ agent: "x", isolation: "worktree", cwd: path.relative(outside, rig.plainSub) }, outside), true);
-    assert.equal(launchNeedsNestedRefusal({ agent: "x", cwd: rig.linkedSub }, outside), false, "no isolation asked");
-    assert.equal(launchNeedsNestedRefusal({ agent: "x", worktree: true }, rig.superproject), false);
-    assert.equal(launchNeedsNestedRefusal({ agent: "x", worktree: true, cwd: repo }, outside), false);
-  } finally {
-    rmTestTmp(path.dirname(rig.superproject));
-  }
+test("launch refusal: worktree:true and the isolation alias count anywhere in the arguments, in any checkout", () => {
+  assert.equal(launchAsksIsolationWorktree({ agent: "x", worktree: true }), true);
+  assert.equal(launchAsksIsolationWorktree({ agent: "x", isolation: "worktree" }), true);
+  assert.equal(launchAsksIsolationWorktree({ tasks: [{ agent: "x" }, { agent: "y", worktree: true }] }), true);
+  assert.equal(launchAsksIsolationWorktree({ chain: [{ agent: "x", isolation: "worktree" }] }), true);
+  assert.equal(launchAsksIsolationWorktree({ workflow: { steps: [{ agent: "x", worktree: true }] } }), true);
+  assert.equal(launchAsksIsolationWorktree({ agent: "x", cwd: "/w/repo" }), false, "no isolation asked");
+  assert.equal(launchAsksIsolationWorktree({ agent: "x", worktree: false, isolation: "none" }), false);
 });
 
 test("tasks launch: the ceiling comes from the round's manifest, no binding", { skip }, () => {

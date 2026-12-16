@@ -17,12 +17,12 @@ const scr = path.join(base, "tmp", "pi-foreman-scratch", "mine");
 for (const d of [checkout, other, wt, scr]) fs.mkdirSync(d, { recursive: true });
 after(() => fs.rmSync(base, { recursive: true, force: true }));
 
-const roots = (): GateRoots => ({ worktree: wt, scratch: [scr], tmp: [], scratchBase: path.join(base, "tmp", "pi-foreman-scratch"), owned: [], install: [], roundFlow: [path.join(checkout, ".workflow")], handoffs: [], child: true, role: "builder", tmpAccess: false, checkout });
+const roots = (): GateRoots => ({ worktree: wt, scratch: [scr], tmp: [], scratchBase: path.join(base, "tmp", "pi-foreman-scratch"), owned: [], install: [], roundFlow: [path.join(checkout, ".workflow")], handoffs: [], child: true, role: "builder", tmpAccess: false });
 const rule = (command: string): string | undefined => {
   const r = gateEvaluate("bash", { command }, wt, { env: (cwd) => baseFloorEnv(cwd, { child: true }), roots }).result as { block?: boolean; rule?: string } | undefined;
   return r?.block ? r.rule : undefined;
 };
-const FENCES = ["child-write-outside", "child-write-foreman-checkout"];
+const FENCES = ["child-write-outside"];
 
 const READS = [
   "worktree list", "worktree list --porcelain", "worktree list -v", "worktree list --verbose -z", "worktree list --expire=1.day",

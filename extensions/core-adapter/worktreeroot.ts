@@ -416,21 +416,16 @@ export function inNestedCheckout(cwd: string): boolean {
   }
 }
 
-/** Whether a launch asks for an isolation worktree (`worktree: true` or the `isolation: "worktree"` alias) anywhere in its arguments and runs in a nested checkout: the session's cwd or any `cwd` the launch itself names. */
-export function launchNeedsNestedRefusal(launch: unknown, cwd: string): boolean {
-  const cwds = [cwd];
-  let isolated = false;
-  const walk = (v: unknown, depth: number): void => {
-    if (depth > 8 || !v || typeof v !== "object") return;
+/** Whether a launch asks for a pi-subagents isolation worktree (`worktree: true` or the `isolation: "worktree"` alias) anywhere in its arguments (single, `tasks`, `chain`, an outer `workflow` call). */
+export function launchAsksIsolationWorktree(launch: unknown): boolean {
+  const walk = (v: unknown, depth: number): boolean => {
+    if (depth > 8 || !v || typeof v !== "object") return false;
     for (const [k, x] of Object.entries(v as Record<string, unknown>)) {
-      if (k === "worktree" && x === true) isolated = true;
-      else if (k === "isolation" && x === "worktree") isolated = true;
-      else if (k === "cwd" && typeof x === "string" && x) cwds.push(path.resolve(cwd, x));
-      else walk(x, depth + 1);
+      if ((k === "worktree" && x === true) || (k === "isolation" && x === "worktree") || walk(x, depth + 1)) return true;
     }
+    return false;
   };
-  walk(launch, 0);
-  return isolated && cwds.some((c) => inNestedCheckout(c));
+  return walk(launch, 0);
 }
 
 export interface SessionRootInputs {

@@ -18,9 +18,7 @@ A close cancels the session's own pending `foreman_wait`s (trace `waits_cancelle
 
 - Worktrees: the convention is `../<repo>.worktrees/<branch>` (config `close.worktreeDir`), for example
   `../myrepo.worktrees/feature-x`. Agent worktrees under `<repo>/.claude/worktrees` also count as convention.
-  So does pi-subagents' default root for managed worktrees (`worktree: true` launches),
-  `../worktrees/<repo>/pi-worktree-<runId>-<n>`; the launch-wait result prints the exact path
-  (`worktree: <path> (branch <b>)`). Any other linked worktree is `off-convention:` in a sweep.
+  Any other linked worktree is `off-convention:` in a sweep.
 - The worktree root is `close.worktreeDir` ([below](#the-worktree-root)); the default and every example here use `../<repo>.worktrees`.
 - To have a builder work in a worktree under `close.worktreeDir`, create the worktree first with `foreman_worktree_add` (below), then launch the builder with `cwd` set to it: a child's write area is its launch cwd's worktree, so its `npm ci` writes `node_modules` there ([sessions](sessions.md#parallel-rounds)).
 - **`foreman_worktree_add {name, base?}`** (deferred, foreman only, no dialog) creates one linked worktree for a parallel builder with the code behind
@@ -41,8 +39,6 @@ A close cancels the session's own pending `foreman_wait`s (trace `waits_cancelle
 - Scratch: `<state>/scratch/<session>/` (an implicit private entry, no recording needed) and topic dirs
   `.workflow/scratch/<topic>/`. Files directly in `.workflow/scratch/` are never recorded and never removed.
 - Handoff dirs of `/foreman session open` are durable.
-
-A child's managed worktree (a `worktree: true` launch) is pi-subagents' to remove: at run end it captures a patch of the changes under `<run result dir>/worktree-diffs/step-N` (the "Result path" of the launch result is that dir) and then removes the worktree. A builder that hit its turn cap or its time limit therefore leaves its uncommitted work recoverable from that patch, not in the removed tree. `agents/builder.md` says the builder never commits unless its brief says so, so a brief that wants commits must say so.
 
 ## Manifest
 
