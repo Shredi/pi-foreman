@@ -245,6 +245,7 @@ export interface BenchOptions {
   concurrency?: number;
   now?: () => number;
   onRow?: (r: RowResult) => void;
+  beforeModelCall?: ClassifierCtx["beforeModelCall"];
 }
 
 /** One row through `Classifier.judge` (a fresh classifier, so no cache hit) with the usage and the raw reply tapped through `recordUsage`. */
@@ -253,7 +254,7 @@ async function runRow(row: CorpusRow, o: BenchOptions): Promise<RowResult> {
   const provider = o.model.slice(0, slash);
   const config = { providers: { [provider]: { roles: { review: { model: o.model, thinking: o.thinking ?? "low" } } } } };
   const replies: unknown[] = [];
-  const ctx: ClassifierCtx = { registry: o.registry, config, provider, timeoutMs: o.timeoutMs ?? 60000, recordUsage: (r) => replies.push(r) };
+  const ctx: ClassifierCtx = { registry: o.registry, config, provider, timeoutMs: o.timeoutMs ?? 60000, recordUsage: (r) => replies.push(r), beforeModelCall: o.beforeModelCall };
   const now = o.now ?? Date.now;
   const t0 = now();
   const res = (await new Classifier().judge(judgeCallOf(row), ctx)) as { clear: boolean; cause?: string; verdict?: string; class?: string; sentence?: string };
@@ -559,6 +560,7 @@ export interface BenchRun {
   log: (line: string) => void;
   /** Where the JSON report goes when `--json` is not given. */
   outDir: string;
+  beforeModelCall?: ClassifierCtx["beforeModelCall"];
 }
 
 /** The whole bench: load the corpus, check the models, run each, write the JSON report and log the table. Returns the report path (empty for `--validate`). */
@@ -576,7 +578,7 @@ export async function runBench(r: BenchRun): Promise<string> {
   const models: { model: string; results: RowResult[]; summary: ModelSummary }[] = [];
   for (const model of args.models) {
     let done = 0;
-    const results = await runModel({ registry: r.registry, model, rows, thinking: args.thinking, timeoutMs: args.timeoutMs, concurrency: args.concurrency, onRow: () => (++done % 25 === 0 ? r.log(`${model}: ${done}/${rows.length}`) : undefined) });
+    const results = await runModel({ registry: r.registry, model, rows, thinking: args.thinking, timeoutMs: args.timeoutMs, concurrency: args.concurrency, beforeModelCall: r.beforeModelCall, onRow: () => (++done % 25 === 0 ? r.log(`${model}: ${done}/${rows.length}`) : undefined) });
     models.push({ model, results, summary: summarize(model, rows, results) });
   }
   const report = { corpus: args.corpus, rows: rows.length, thinking: args.thinking, at: new Date().toISOString(), models: models.map((m) => m.summary), againstBaseline: clearedAgainstBaseline(models), results: Object.fromEntries(models.map((m) => [m.model, m.results])) };

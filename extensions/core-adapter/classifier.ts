@@ -179,6 +179,8 @@ export interface ClassifierCtx {
   gitRun?: GitRun;
   /** Overrides the config's timeout. */
   timeoutMs?: number;
+  /** Prepare the target provider immediately before invoking the registry. */
+  beforeModelCall?: (provider: string) => void;
   /** Usage record of the model reply (role `classifier`). */
   recordUsage?: (reply: unknown) => void;
   /** Trace record `classifier {decision, entry, cached, latencyMs}`. */
@@ -254,7 +256,10 @@ async function callModel(ctx: ClassifierCtx, target: ReviewTarget | null, system
   });
   try {
     const call = Promise.resolve()
-      .then(() => ctx.registry.complete(model as never, { systemPrompt: system, messages: [{ role: "user", content: text, timestamp: Date.now() }] } as never, { signal: ac.signal, maxTokens: maxTokens ?? (reasoning ? REASONING_MAX_TOKENS : 1024), cacheRetention: "none", ...(reasoning ? { reasoning } : {}) } as never))
+      .then(() => {
+        ctx.beforeModelCall?.(target.provider);
+        return ctx.registry.complete(model as never, { systemPrompt: system, messages: [{ role: "user", content: text, timestamp: Date.now() }] } as never, { signal: ac.signal, maxTokens: maxTokens ?? (reasoning ? REASONING_MAX_TOKENS : 1024), cacheRetention: "none", ...(reasoning ? { reasoning } : {}) } as never);
+      })
       .catch((e: unknown) => ({ thrown: e instanceof Error ? e.message : String(e) }));
     const r = await Promise.race([call, timeout]);
     if (r === "timeout") return { ok: false, cause: "timeout", detail: `the classifier model did not answer within ${ms} ms` };

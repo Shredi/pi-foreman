@@ -707,7 +707,7 @@
     "bridge": {
       "type": "object",
       "additionalProperties": false,
-      "properties": { "isolateClaudeConfig": { "type": ["boolean", "string"], "enum": [true, false, "auto"], "description": "Point CLAUDE_CONFIG_DIR at an empty pi-foreman folder so the claude bridge ignores the host's Claude Code settings, hooks, plugins and CLAUDE.md. auto = on when the active provider is claude-bridge. A project cannot set it." },
+      "properties": { "isolateClaudeConfig": { "type": ["boolean", "string"], "enum": [true, false, "auto"], "description": "Point CLAUDE_CONFIG_DIR at an empty pi-foreman folder so the claude bridge ignores the host's Claude Code settings, hooks, plugins and CLAUDE.md. auto = on when claude-bridge is the session provider, in the model registry, or in the user or trusted project Pi package list; once on, it stays on under auto until Pi restarts. A project cannot set it." },
         "promptCacheTtl": {
           "type": "object",
           "additionalProperties": false,
