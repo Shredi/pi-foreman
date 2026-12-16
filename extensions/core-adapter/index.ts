@@ -91,6 +91,7 @@ import { BRIDGE_PROVIDER, BridgeIsolation, bridgeAuthNotice, providersLine, isol
 import { activeLimitLaunchNotice, activeLimitOf, applyActiveLimit, applyLaunchModels, applyLaunchTimeouts, childCallLimitSeconds, roleModelsOf, roleTimeoutMs, rowModelOf, splitLevel, STRENGTHS } from "./launchmodel.ts";
 import { hubWorkflowDriftLines } from "./hubdrift.ts";
 import { userPromptOf } from "./review.ts";
+import { judgeOutageDir, judgeOutageKey, judgeOutageMarker, judgeOutageText, outageCategory, scanJudgeOutages, writeJudgeOutage, type JudgeOutage } from "./judgeoutage.ts";
 import { git, resolveDiffBase, ReviewFacts, setFactMergeBase } from "./diffscan.ts";
 import { applyFactCriticalRungs, applyResearchFloor, entryTraces, floorMarker, markedEntries, researchTraces } from "./research.ts";
 import { descendsFrom, routeFail, type HsRun, dueReasons, dueReminder, required as hsRequiredOf, findingsBlock, finishNeeds, highStakesConfig, HighStakes, HS_RISKS, launchRefusal, hsResumeRefusal, incompleteBlock, outputPathOf, mergeBaseOf, reviewBaseOf, repoKeyOf, holdFacts, prRefusal, readyOverride, stakesTrace, taskLine, unrevisedRefusal } from "./highstakes.ts";
@@ -404,6 +405,7 @@ interface Session {
   /** Orientation packet, built on the first foreman prompt ("" = none). */
   orientation?: string;
   notified: Set<string>;
+  outageScan?: ReturnType<typeof setInterval>;
   trace: TraceWriter | null;
   /** Runs this session launched (resume provenance, actions.ts). */
   runs: RunRegistry;
@@ -1091,6 +1093,23 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     ctx.ui.notify(msg, level);
   };
 
+  function outageNotice(s: Session, ctx: ExtensionContext, rec: JudgeOutage, helper?: { role: string; launchId: string }): void {
+    if (!ctx.hasUI) return;
+    const key = judgeOutageKey(rec);
+    const dir = judgeOutageDir(s.agentDir, s.id);
+    const marker = judgeOutageMarker(dir, key);
+    if (s.notified.has(key) || fs.existsSync(marker)) return;
+    ctx.ui.notify(judgeOutageText({ ...rec, ...(helper ? { helper } : {}) }), "warning");
+    s.notified.add(key);
+    try {
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(marker, "");
+    } catch { /* an unwritable marker does not stop the session */ }
+  }
+  // Pi rebuilds the adapter on reload, but a helper sends a given model outage only once per process.
+  const outageSlot = Symbol.for("pi-foreman.helperOutages");
+  const processState = globalThis as unknown as Record<symbol, Set<string> | undefined>;
+
   const prevHeartbeats = new Map<string, number | null>();
 
   async function startSession(ctx: ExtensionContext): Promise<Session> {
@@ -1416,6 +1435,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       overrideDeclined: false,
       overridden: new Map(),
     };
+    clearInterval(sessions.get(id)?.outageScan);
     sessions.set(id, s);
     s.share = new ShareSession({
       io: deps.shareIo ?? realShareIo(PKG_ROOT, agentDir),
@@ -2819,6 +2839,18 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       return;
     }
     closingSessions.delete(s.id);
+    if (!s.isChild && ctx.hasUI) {
+      const dir = judgeOutageDir(s.agentDir, s.id);
+      s.outageScan = setInterval(() => {
+        for (const { file, rec } of scanJudgeOutages(dir)) {
+          try {
+            outageNotice(s, ctx, rec, rec);
+            fs.rmSync(file, { force: true });
+          } catch { /* leave the record for a later tick */ }
+        }
+      }, 5000);
+      s.outageScan.unref();
+    }
     if (!s.isChild) await hsOwnRoot(s); // the own checkout's key, so no review fact is filed under a raw cwd
     if (!s.isChild) {
       try {
@@ -3102,6 +3134,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   pi.on("session_shutdown", async (event, ctx) => {
     const s = sessionFor(ctx);
     if (!s) return;
+    clearInterval(s.outageScan);
     void s.stripSampler?.stop(); // first, before any await: another session takes the measuring lease on its next tick
     s.stripSampler = null;
     closingSessions.add(s.id); // a dialog cut off from here on stays in its open-dialog file: the restart asks again
@@ -3115,6 +3148,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     ownAsks.get(s.id)?.releaseAll();
     ownAsks.delete(s.id);
     if (realClose) {
+      try { fs.rmSync(judgeOutageDir(s.agentDir, s.id), { recursive: true, force: true }); } catch { /* best effort */ }
       removeOpenDialogs(s.agentDir, s.id);
       openDialogSets.delete(s.id);
     }
@@ -4680,6 +4714,20 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         const shellWrite = await shellWriteBlock(ctx, gview.toolName === "powershell" ? "powershell" : "bash", gview.input as Record<string, unknown>);
         if (shellWrite) return shellWrite;
       }
+      const onProviderError = ({ provider, modelId, message }: { provider: string; modelId: string; message: string }): void => {
+        if (ctx.signal?.aborted) return; // the protected check does not pass its signal to the classifier
+        const rec = { provider, modelId, category: outageCategory(message) };
+        if (gs.isChild && launchBinding) {
+          const { foremanSession, role, launchId } = launchBinding;
+          const key = JSON.stringify([launchId, judgeOutageKey(rec)]);
+          const helperOutages = (processState[outageSlot] ??= new Set());
+          if (!helperOutages.has(key)) {
+            helperOutages.add(key);
+            writeJudgeOutage(judgeOutageDir(gs.agentDir, foremanSession), { ...rec, role, launchId, at: Date.now() });
+          }
+        }
+        outageNotice(gs, ctx, rec);
+      };
       // the judge step of a judge-first danger: also the second look after a protected-target check allowed the call (both get file reads)
       // the write and edit calls beside this one in its assistant message (Pi preflights all calls of a message before any runs): the judge may read what a sibling write is about to create
       const withSiblings = (scope: JudgeReadScope | undefined): JudgeReadScope | undefined => {
@@ -4716,6 +4764,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
             recordUsage: (m: unknown) => appendUsage(gs.usage.file, usageLine({ ...gs.usage.line, role: CLASSIFIER_ROLE, launchId: null, kind: "foreman" }, m as never)),
             trace: (t: { decision: string; entry: string; cached: boolean; latencyMs: number }) => gs.trace?.emit({ event: "review", kind: "gate", ...t }),
             notify: (text: string) => notifyOnce(gs, ctx, "no-classifier-model", text),
+            onProviderError,
             onRetry: (reason: string) => gs.trace?.emit({ event: "judge_retry", reason }),
             ...(ctx.signal ? { signal: ctx.signal } : {}),
           },
@@ -4758,6 +4807,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
               registry: ctx.modelRegistry as never, config: gs.config.config as never, provider: ctx.model?.provider, log: rt.log,
               recordUsage: (u) => appendUsage(gs.usage.file, usageLine({ ...gs.usage.line, role: CLASSIFIER_ROLE, launchId: null, kind: "foreman" }, u as never)),
               notify: (text) => notifyOnce(gs, ctx, "no-classifier-model", text),
+              onProviderError,
               onRetry: (reason) => gs.trace?.emit({ event: "judge_retry", reason }),
               match: m, task: task.slice(0, 800), denyEntries: resolved.prose.deny.map((e) => ({ id: e.id, text: e.text })), checkMode, version: resolved.version, away,
             },
