@@ -8242,7 +8242,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           s.trace?.emit({ event: "triage", tier, decision: "refused", reason: code });
           return refuse(text);
         };
-        const r = foremanTriage(s.ceremony, tier, typeof params.reason === "string" ? params.reason.slice(0, 200) : "", { risk, reviewFailed: combined(liveGates(s)).last === "fail" || s.loopStop !== null, reviewRunning: s.childRuns.anyActive(REVIEW_ROLES), checkpoint: checkpointOpen(s, ctx) });
+        const r = foremanTriage(s.ceremony, tier, typeof params.reason === "string" ? params.reason.slice(0, 200) : "", { risk, reviewFailed: ((g) => g.last === "fail" || g.failed === true)(combined(liveGates(s))) || s.loopStop !== null, reviewRunning: s.childRuns.anyActive(REVIEW_ROLES), checkpoint: checkpointOpen(s, ctx) });
         if ("error" in r) return refused(r.code, r.error);
         const from = s.ceremony.tier;
         if (r.lowered) {
