@@ -24,6 +24,8 @@ A report is for a fault of the harness, a rule, a prompt, a permission, routing 
 
 Every text passes the secret masking of the trace and is cut to file names where it names a path (`/home/x/y/app.ts` becomes `app.ts`) before it is stored. The key of a report is the first 12 hex of sha1 of the kind and the stored subject, trimmed and lowercased, taken after the masking: the same fault reported twice has the same key, and the same file under two paths has the same key.
 
+Before saving a private note or memory, the foreman sorts it: a harness fault or its workaround also gets `foreman_report` (the note may stay until the fix), knowledge any installation needs goes into the repository through a round, and only facts about this user or site stay private.
+
 ### The report store
 
 `.workflow/reports/reports.jsonl` in the main checkout of the repository: a linked worktree writes into its main checkout, so a worktree that is removed at close does not take its reports with it; outside git, in a submodule and in a bare layout the store lives in the workspace root. The first write creates `.workflow/reports/.gitignore` with `*`, so the store is never committed, also in a repository that does not ignore `.workflow/`. The rows are append-only (`report`, `group`, `state`); the entries, counts and states are a fold over them, and a row of an unknown type is skipped. Every writer holds `reports.jsonl.lock` (waits up to 5 seconds, breaks a lock older than 60 seconds).
