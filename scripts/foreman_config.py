@@ -1077,11 +1077,19 @@ def sanitize_key(key):
     return "/".join(segs)
 
 
+_CASE_INSENSITIVE = sys.platform in ("win32", "darwin")  # private copy of safe_ops.CASE_INSENSITIVE (tests/test_hub_edges.py)
+
+
+def _norm(p):
+    """Private copy of safe_ops.norm: comparable form of an absolute path."""
+    p = os.path.normcase(os.path.abspath(p))
+    return p.lower() if _CASE_INSENSITIVE else p
+
+
 def derive_key(workspace_root):
-    import safe_ops
     real = os.path.realpath(os.path.abspath(str(workspace_root)))
     base = os.path.basename(real.rstrip("/\\")) or "root"
-    return sanitize_key("%s-%s" % (base, hashlib.sha1(safe_ops.norm(real).encode("utf-8")).hexdigest()[:8]))
+    return sanitize_key("%s-%s" % (base, hashlib.sha1(_norm(real).encode("utf-8")).hexdigest()[:8]))
 
 
 def workspace_key(workspace_root, cfg=None, key=None):

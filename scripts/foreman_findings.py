@@ -457,12 +457,61 @@ def cmd_export(args):
     harvest = {"source": "harvest", "confirmed": False, "findingId": args.id, "model": f.get("model"),
                "session": f.get("session"), "exportedTs": _now_iso()}
     _write_lf(Path(task) / "harvest.json", json.dumps(harvest, indent=2) + "\n")
-    import foreman_review_bench as rb
-    errs = rb.validate_task(task)
+    errs = validate_task(task)
     for e in errs:
         print("foreman_findings: exported task invalid: %s" % e, file=sys.stderr)
     print(task)
     return 1 if errs else 0
+
+
+# ------------------------------------------------------------------ task dirs
+
+def validate_task(path):
+    """Problems with one task dir ([] = valid)."""
+    p = Path(path)
+    errs = []
+    if not (p / "base").is_dir() and not (p / "base.tar.gz").is_file():
+        errs.append("no base/ or base.tar.gz")
+    for name in ("diff.patch", "prompt.md", "ground_truth.json"):
+        if not (p / name).is_file():
+            errs.append("no %s" % name)
+    if (p / "diff.patch").is_file() and not (p / "diff.patch").read_text("utf-8", "replace").strip():
+        errs.append("diff.patch is empty")
+    if (p / "ground_truth.json").is_file():
+        try:
+            gt = json.loads((p / "ground_truth.json").read_text("utf-8"))
+        except ValueError as e:
+            return errs + ["ground_truth.json: %s" % e]
+        errs += truth_errors(gt)
+    return errs
+
+
+def truth_errors(gt):
+    if not isinstance(gt, dict) or not isinstance(gt.get("clean"), bool) or not isinstance(gt.get("defects"), list):
+        return ["ground_truth.json: needs {\"clean\": bool, \"defects\": [...]}"]
+    errs = []
+    if gt["clean"] and gt["defects"]:
+        errs.append("ground_truth.json: a clean task has no defects")
+    if not gt["clean"] and not gt["defects"]:
+        errs.append("ground_truth.json: a task that is not clean needs at least one defect")
+    ids = set()
+    for i, d in enumerate(gt["defects"]):
+        where = "ground_truth.json defect %d" % (i + 1)
+        if not isinstance(d, dict):
+            errs.append(where + ": not an object")
+            continue
+        for k in ("id", "file", "class", "description"):
+            if not isinstance(d.get(k), str) or not d[k]:
+                errs.append("%s: %s missing" % (where, k))
+        if d.get("class") and d["class"] not in CLASSES:
+            errs.append("%s: class %r not one of %s" % (where, d["class"], ", ".join(CLASSES)))
+        ln = d.get("lines")
+        if not (isinstance(ln, list) and len(ln) == 2 and all(isinstance(x, int) and x > 0 for x in ln) and ln[0] <= ln[1]):
+            errs.append(where + ": lines must be [first, last], 1-based")
+        if d.get("id") in ids:
+            errs.append("%s: duplicate id %s" % (where, d["id"]))
+        ids.add(d.get("id"))
+    return errs
 
 
 # ------------------------------------------------------------------ outcomes
