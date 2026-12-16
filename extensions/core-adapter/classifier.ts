@@ -185,6 +185,8 @@ export interface ClassifierCtx {
   trace?: (rec: { decision: string; entry: string; cached: boolean; latencyMs: number; reasoning?: string; reads?: number; rounds?: number; why?: string }) => void;
   /** Called when a timed-out model call is asked once more (trace `judge_retry`, reason `timeout`). */
   onRetry?: (reason: "timeout" | "invalid_verdict") => void;
+  /** Best-effort UI outage hook. The raw message is only for picking a fixed notice category. */
+  onProviderError?: (e: { provider: string; modelId: string; message: string }) => void;
   /** The turn's abort signal: no further read round starts once it is aborted. */
   signal?: AbortSignal;
   log?: GateLog;
@@ -243,6 +245,14 @@ async function callModel(ctx: ClassifierCtx, target: ReviewTarget | null, system
   if (!target) return { ok: false, cause: "no_model", detail: noModelDetail(ctx.provider) };
   const model = ctx.registry.find(target.provider, target.modelId);
   if (!model) return { ok: false, cause: "no_model", detail: `classifier model ${target.provider}/${target.modelId} not found` };
+  const providerError = (message: string): void => {
+    if (ctx.signal?.aborted) return;
+    try {
+      ctx.onProviderError?.({ provider: target.provider, modelId: target.modelId, message });
+    } catch {
+      // A notice must not change the model call's outcome.
+    }
+  };
   const ac = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const ms = ctx.timeoutMs ?? target.timeoutMs;
@@ -258,14 +268,23 @@ async function callModel(ctx: ClassifierCtx, target: ReviewTarget | null, system
       .catch((e: unknown) => ({ thrown: e instanceof Error ? e.message : String(e) }));
     const r = await Promise.race([call, timeout]);
     if (r === "timeout") return { ok: false, cause: "timeout", detail: `the classifier model did not answer within ${ms} ms` };
-    if (!r) return { ok: false, cause: "provider_error", detail: "no reply" };
+    if (!r) {
+      providerError("");
+      return { ok: false, cause: "provider_error", detail: "no reply" };
+    }
     try {
       ctx.recordUsage?.("thrown" in r ? r : withEstimatedUsage(r, text, system));
     } catch {
       // usage logging is best effort
     }
-    if ("thrown" in r) return { ok: false, cause: "provider_error", detail: errorKind(r.thrown, text) };
-    if (r.stopReason === "error" || r.stopReason === "aborted") return { ok: false, cause: "provider_error", detail: errorKind(r.errorMessage ?? r.stopReason, text) };
+    if ("thrown" in r) {
+      providerError(r.thrown);
+      return { ok: false, cause: "provider_error", detail: errorKind(r.thrown, text) };
+    }
+    if (r.stopReason === "error" || r.stopReason === "aborted") {
+      if (r.stopReason === "error") providerError(r.errorMessage ?? "");
+      return { ok: false, cause: "provider_error", detail: errorKind(r.errorMessage ?? r.stopReason, text) };
+    }
     const c = r.content;
     const out = Array.isArray(c) ? c.map((p) => (p && typeof p === "object" && (p as { type?: string }).type === "text" ? strOf((p as { text?: unknown }).text) : "")).join("") : "";
     return { ok: true, text: out, ...(typeof r.stopReason === "string" ? { stopReason: r.stopReason } : {}) };

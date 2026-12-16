@@ -67,7 +67,7 @@ test("protected check: invalid JSON, then a valid answer on the retry: the gate 
   assert.deepEqual(retries, ["invalid_verdict"]);
 });
 
-test("judge: a timeout, then an invalid verdict: refused after two calls, cause invalid_verdict, reason says the retry was used", async () => {
+test("judge: a timeout, then an invalid verdict: asks the owner after two calls, cause invalid_verdict, reason says the retry was used", async () => {
   const retries: string[] = [];
   const a = jctx(["hang", "not json", CLEAR], retries);
   const r = await new Classifier().judge(CALL, a.c);
@@ -96,7 +96,7 @@ test("protected check: an invalid verdict, then a timeout: refused after two cal
   assert.deepEqual([r.accepted, r.cause, a.reg.calls.length], ["refuse", "timeout", 2]);
 });
 
-test("judge: an invalid verdict in round 1 (retried, then read), an invalid verdict in round 2: refused, no third retry", async () => {
+test("judge: an invalid verdict in round 1 (retried, then read), an invalid verdict in round 2: asks the owner, no third retry", async () => {
   const retries: string[] = [];
   const a = jctx(["not json", READ, "still not json", CLEAR], retries);
   const r = await new Classifier().judge(CALL, a.c);
