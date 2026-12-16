@@ -6192,6 +6192,19 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         if (actionOf(input) === null && launchEntries(input).length === 1) for (const e of agentEntries) if (REVIEW_ROLES.includes(e.agent as string) && typeof e.task === "string") e.task = `${e.task.replace(/\s+$/, "")}\n\n${occasions.get(e) === "pre-pr" ? `${PRE_PR_SUITES_LINE}\n\n` : ""}${launchItemsLine(allowedItems(verdictItems.get(e), hsLaunch !== null))}\n`;
         // a builder launch with `parts` tells the builder so (the role file asks for the part report only on this line)
         if (actionOf(input) === null && launchFlags.parts && launchEntries(input).length === 1) for (const e of agentEntries) if (e.agent === "builder" && typeof e.task === "string") e.task = partsTaskLine(launchFlags.parts) + e.task;
+        if (!s.isChild && actionOf(input) === "resume") {
+          const target = resumeTarget(input);
+          const launch = target ? launchOfRun(s, target) : undefined;
+          const count = (launch ? s.launches.get(launch)?.parts : undefined) ?? (target ? s.ledgerByRun.get(target)?.parts?.count : undefined);
+          if (count) {
+            // pi-subagents accepts message only at the top level and otherwise uses task.
+            const opts = input.options && typeof input.options === "object" && !Array.isArray(input.options) ? (input.options as Record<string, unknown>) : null;
+            const nestedMessage = typeof opts?.message === "string" ? opts.message : undefined;
+            if (opts && nestedMessage !== undefined) delete opts.message;
+            const message = (typeof input.message === "string" ? input.message : nestedMessage) ?? (typeof input.task === "string" ? input.task : "");
+            input.message = partsTaskLine(count) + message;
+          }
+        }
         // R26 item 3: a reviewer launched after an open FAIL of its own checkout names the head that FAIL reviewed (its record's head lands in reviewSync); a FAIL of another checkout never counts
         await resolveCheckouts();
         if (agentEntries.some((e) => s.mem.failOpen(checkoutOfEntry(e)))) await s.reviewSync;

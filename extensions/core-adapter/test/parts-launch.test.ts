@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { test } from "node:test";
+import { flattenSubagentToolOptions } from "../../../node_modules/pi-subagents/src/extension/subagent-options.js";
 import { LadderState, onBottomRung } from "../ladder.ts";
 import { writeWork } from "../worktool.ts";
 import { tick, world } from "./_r46world.ts";
@@ -172,7 +173,40 @@ test("a resumed run is checked again: the earlier report is consumed, so a resum
 test("a builder launch with parts carries the [pi-foreman parts] task line with the count; without parts there is none", async (t) => {
   const withParts = await start(t, 4);
   const task = String((withParts.a.inputOf(withParts.r.id) as { task?: unknown }).task);
-  assert.match(task, /(^|\n)\[pi-foreman parts\] this brief has 4 numbered parts: report each with work_report before you finish/);
+  assert.match(task, /(^|\n)\[pi-foreman parts\] this brief has 4 numbered parts: call the work_report tool \(it is in your tool list\) with every part number before you finish; never write the part report as text or a fenced JSON block, which does not count\n\n/);
   const without = await start(t, null);
   assert.doesNotMatch(String((without.a.inputOf(without.r.id) as { task?: unknown }).task), /\[pi-foreman parts\]/);
+});
+
+test("a resume of a parts launch carries the [pi-foreman parts] line in the delivered message; a resume without parts does not", async (t) => {
+  const w = world(t, { ceremony: { default: "standard" } });
+  const a = await w.adapter("startup");
+  const r = await a.agentLaunch("builder", "build: part 1, part 2, part 3", { parts: 3 });
+  await a.endEvent(endEvent(`run-${r.id}`));
+  await tick();
+
+  const launchTask = String(a.inputOf(r.id)?.task);
+  const line = launchTask.slice(0, launchTask.indexOf("\n\n") + 2);
+  assert.match(line, /^\[pi-foreman parts\] this brief has 3 numbered parts: call the work_report tool [^\n]+\n\n$/);
+  for (const [extra, expected] of [
+    [{ message: "go on" }, "go on"],
+    [{ options: { message: "check part 2" } }, "check part 2"],
+    [{ message: "use this", options: { message: "not this", index: 0 } }, "use this"],
+    [{ task: "use the task fallback" }, "use the task fallback"],
+    [{}, ""],
+  ] as const) {
+    const res = await a.agentLaunch("builder", "", { action: "resume", id: `run-${r.id}`, ...extra });
+    assert.equal(res.blocked, null, String(res.blocked));
+    const params = flattenSubagentToolOptions(a.inputOf(res.id)!);
+    assert.equal(params.message, line + expected);
+    if ("options" in extra && "index" in extra.options) assert.equal(params.index, 0);
+  }
+
+  // resume of a launch without parts carries no [pi-foreman parts] line
+  const plain = await a.agentLaunch("builder", "build plain widget");
+  await a.endEvent(endEvent(`run-${plain.id}`));
+  await tick();
+  const resPlain = await a.agentLaunch("builder", "ignored", { action: "resume", id: `run-${plain.id}`, message: "keep going" });
+  assert.equal(resPlain.blocked, null, String(resPlain.blocked));
+  assert.equal((a.inputOf(resPlain.id) as { message?: unknown }).message, "keep going");
 });
