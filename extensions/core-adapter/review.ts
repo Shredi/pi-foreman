@@ -7,6 +7,7 @@ import { isSubagentWakeText } from "./idlecustom.ts";
 import { strOf } from "./strof.ts";
 
 export const DEFAULT_REVIEW_TIMEOUT_MS = 60_000;
+export const PROVIDER_AUTH_ERROR = /not logged in|unauthori[sz]ed|\b40[13]\b|api key|credential|authenticat|not configured/i;
 
 /**
  * Why a classifier call failed, short enough for the log and the trace: `auth`, `aborted`, or
@@ -17,7 +18,7 @@ export const DEFAULT_REVIEW_TIMEOUT_MS = 60_000;
 export function errorKind(message: unknown, value = ""): string {
   let m = strOf(message).replace(/\s+/g, " ").trim();
   for (const v of [value, value.trim(), value.replace(/\s+/g, " ").trim()]) if (v.length >= 4) m = m.split(v).join("<value>");
-  if (/not logged in|unauthori[sz]ed|\b40[13]\b|api key|credential|authenticat|not configured/i.test(m)) return "auth";
+  if (PROVIDER_AUTH_ERROR.test(m)) return "auth";
   if (/^abort/i.test(m)) return "aborted";
   return `provider_error:${m.slice(0, 60) || "unknown"}`;
 }
