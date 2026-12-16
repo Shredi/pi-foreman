@@ -10,7 +10,7 @@ import { ledgerCliTargets, toolFailed } from "../ledger-bind.ts";
 import { createFileRoot } from "../paritykit.ts";
 import { classify, parsePressureArgs, readState } from "../foreman-pressure.ts";
 import { ArgExit } from "../ledgerargs.ts";
-import { updateCheckOp, vkey } from "../foreman-update-check.ts";
+import { parseUpdateArgs, vkey } from "../foreman-update-check.ts";
 import { runSpawnGuard } from "../ledger-guard-spawn.ts";
 import { runStopGuard } from "../ledger-guard-stop.ts";
 import { fenceMask, isLiveLedgerName, itemLengths, openItemFindAll, outsideFences } from "../ledgerrules.ts";
@@ -194,13 +194,18 @@ function updateVkey(s: string): { key: string[] } | { type: string; message: str
   }
 }
 
-function updateArgparse(s: string): { op: string; exit: number; stdout: string; stderr: string } {
-  const argv = [s.split("\x1f"), [`--lo=${s}`, "--js"], [`--json=${s}`], ["--lock", s]][pHash(s) & 3]!;
-  let exit = 0;
-  let stdout = "";
-  let stderr = "";
-  const op = updateCheckOp(argv, (e) => { exit = e.code; stdout = e.stdout; stderr = e.stderr; });
-  return { op, exit, stdout, stderr };
+function updateArgparse(s: string): unknown {
+  const h = pHash(s);
+  const lock = `${s}/a\udcffb.json`;
+  const argv = h % 8 === 7 ? ["--lock", lock, "--json"]
+    : [s.split("\x1f"), [`--lo=${s}`, "--js"], [`--json=${s}`], ["--lock", s]][h & 3]!;
+  try {
+    const ns = parseUpdateArgs(argv);
+    return { op: ns.get("json") ? "json" : "text", lock: ns.get("lock"), exit: 0, stdout: "", stderr: "" };
+  } catch (e) {
+    if (!(e instanceof ArgExit)) throw e;
+    return { op: "text", lock: null, exit: e.code, stdout: e.stdout, stderr: e.stderr };
+  }
 }
 
 const UPDATE_CHECK_PY = String.raw`import argparse
@@ -222,21 +227,22 @@ def argparse_text(s):
     h = 0
     for c in s:
         h = (h * 31 + ord(c)) & 0xFFFFFFFF
-    args = [s.split('\x1f'), ['--lo=' + s, '--js'], ['--json=' + s], ['--lock', s]][h & 3]
+    args = ['--lock', s + '/a\udcffb.json', '--json'] if h % 8 == 7 else [s.split('\x1f'), ['--lo=' + s, '--js'], ['--json=' + s], ['--lock', s]][h & 3]
     parse = argparse.ArgumentParser.parse_args
     class Parsed(Exception):
         pass
     def parsed(self, argv):
-        raise Parsed(parse(self, argv).json)
-    op, rc = 'text', 0
+        raise Parsed(parse(self, argv))
+    op, lock, rc = 'text', None, 0
     with patch.object(argparse.ArgumentParser, 'parse_args', parsed), patch.object(sys, 'argv', ['foreman_update_check.py']), patch.dict('os.environ', {'COLUMNS': '80'}), contextlib.redirect_stderr(io.StringIO()) as err, contextlib.redirect_stdout(io.StringIO()) as out:
         try:
             update.main(args)
         except Parsed as exc:
-            op = 'json' if exc.args[0] else 'text'
+            op = 'json' if exc.args[0].json else 'text'
+            lock = exc.args[0].lock
         except SystemExit as exc:
             rc = exc.code
-        return {'op': op, 'exit': rc, 'stdout': out.getvalue(), 'stderr': err.getvalue()}
+        return {'op': op, 'lock': lock, 'exit': rc, 'stdout': out.getvalue(), 'stderr': err.getvalue()}
 `;
 
 const PRESSURE = "scripts/foreman_pressure.py";
@@ -266,7 +272,9 @@ function pressureRead(s: string): string {
 }
 
 function pressureArgv(s: string): string[] {
-  switch (pHash(s) & 3) {
+  const h = pHash(s);
+  if (h % 8 === 7) return ["sample", `--state=${s}/state\udcff`, `--fixture=${s}/fixture\udc80`, `--workspace=${s}/work\udc81`, "--limits={}"];
+  switch (h & 3) {
     case 0: return s.split("\x1f");
     case 1: return ["read", "--state=x", `--sample-seconds=${s}`];
     case 2: return ["sample", `--sta=${s}`, "--lim={}"];
@@ -331,8 +339,10 @@ def read_state_text(s):
             return 'exc:OverflowError:' + str(e)
 
 def argparse_text(s):
-    args = [s.split('\x1f'), ['read', '--state=x', '--sample-seconds=' + s],
-            ['sample', '--sta=' + s, '--lim={}'], ['read', '--' + s, 'x']][hash_text(s) & 3]
+    h = hash_text(s)
+    args = (['sample', '--state=' + s + '/state\udcff', '--fixture=' + s + '/fixture\udc80', '--workspace=' + s + '/work\udc81', '--limits={}'] if h % 8 == 7 else
+            [s.split('\x1f'), ['read', '--state=x', '--sample-seconds=' + s],
+             ['sample', '--sta=' + s, '--lim={}'], ['read', '--' + s, 'x']][h & 3])
     parse = argparse.ArgumentParser.parse_args
     class Parsed(Exception):
         pass

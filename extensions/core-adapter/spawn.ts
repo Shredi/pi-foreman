@@ -26,6 +26,7 @@ export type Spawner = (command: string, args: string[], options: SpawnOptions) =
 
 const MAX_OUTPUT = 1024 * 1024;
 const ABORT_KILL_GRACE_MS = 2000;
+const TIMEOUT_PIPE_DRAIN_MS = 100;
 
 export const defaultSpawner: Spawner = (command, args, options) =>
   new Promise((resolve) => {
@@ -38,14 +39,16 @@ export const defaultSpawner: Spawner = (command, args, options) =>
       settled = true;
       clearTimeout(timer);
       clearTimeout(killTimer);
+      clearTimeout(pipeTimer);
       options.signal?.removeEventListener("abort", onAbort);
       resolve(result);
     };
     let killTimer: ReturnType<typeof setTimeout> | undefined;
+    let pipeTimer: ReturnType<typeof setTimeout> | undefined;
     let aborted = false;
     const abortError = (): Error => new Error("aborted");
     const onAbort = (): void => {
-      if (aborted || settled) return;
+      if (aborted || settled || timedOut) return;
       aborted = true;
       clearTimeout(timer);
       try {
@@ -80,14 +83,25 @@ export const defaultSpawner: Spawner = (command, args, options) =>
       resolve({ code: null, stdout: "", stderr: "", error: error as Error, timedOut: false });
       return;
     }
+    const drainTimedOutPipes = (): void => {
+      if (process.platform === "win32" || !timedOut || pipeTimer !== undefined) return;
+      // A descendant can inherit the pipes. Once the direct child has exited, allow buffered output to drain,
+      // then close our ends if EOF has not arrived (as Python does on POSIX).
+      pipeTimer = setTimeout(() => {
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+        child.stdin?.destroy();
+      }, TIMEOUT_PIPE_DRAIN_MS);
+    };
     const timer = setTimeout(() => {
       timedOut = true;
+      if (child.exitCode !== null || child.signalCode !== null) drainTimedOutPipes();
       try {
-        child.kill();
+        if (process.platform === "win32") child.kill();
+        else child.kill("SIGKILL");
       } catch {
-        // already gone
+        // The child may already have exited; close still accounts for its pipes.
       }
-      finish({ code: null, stdout, stderr, timedOut: true });
     }, options.timeoutMs);
     child.stdout?.setEncoding("utf8");
     child.stderr?.setEncoding("utf8");
@@ -97,8 +111,11 @@ export const defaultSpawner: Spawner = (command, args, options) =>
     child.stderr?.on("data", (chunk: string) => {
       if (stderr.length < MAX_OUTPUT) stderr += chunk;
     });
-    child.on("error", (error) => finish({ code: null, stdout, stderr, error, timedOut }));
-    child.on("close", (code, signal) => finish({ code, stdout, stderr, timedOut, ...(signal ? { signal } : {}), ...(aborted ? { error: abortError() } : {}) }));
+    child.on("exit", drainTimedOutPipes);
+    child.on("error", (error) => {
+      if (!timedOut) finish({ code: null, stdout, stderr, error, timedOut });
+    });
+    child.on("close", (code, signal) => finish({ code: timedOut ? null : code, stdout, stderr, timedOut, ...(signal ? { signal } : {}), ...(aborted ? { error: abortError() } : {}) }));
     options.signal?.addEventListener("abort", onAbort, { once: true });
     child.stdin?.on("error", () => {
       // EPIPE when the child exits before reading stdin; the exit code tells the story.

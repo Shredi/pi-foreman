@@ -1,8 +1,8 @@
 // Temporary TS twin of scripts/foreman_update_check.py (step 12).
 import * as os from "node:os";
 import * as path from "node:path";
-import { pyAbspath, pyPathFor, pyPurePath } from "./pypath.ts";
-import { envGet, isPyException, isSandboxRefusal, pyTextLines } from "./hookio.ts";
+import { pyAbspath, pyJoin, pyPathFor, pyPurePath } from "./pypath.ts";
+import { envGet, isPyException, isSandboxRefusal, pyStderrLines, pyTextLines } from "./hookio.ts";
 import { ArgExit, Parser, terminalColumns } from "./ledgerargs.ts";
 import type { PortIo, PortOutput } from "./paritykit.ts";
 import { dict, isDict, pyJsonDumps, pyJsonParse, pyJsonReadFile, pyStr, pyTruthy, ValueError, type PyDict, type PyValue } from "./pyjson.ts";
@@ -208,7 +208,7 @@ export function pidAlive(pid: number, platform: NodeJS.Platform = process.platfo
 
 export function agentDirFlag(agentDir: string, home = os.homedir(), cwd = process.cwd()): string {
   const platform = process.platform;
-  const defaultDir = pyPathFor(platform).join(home, ".pi", "agent");
+  const defaultDir = pyJoin(platform, home, ".pi", "agent");
   if (!agentDir || pyAbspath(platform, cwd, agentDir) === pyAbspath(platform, cwd, defaultDir)) return "";
   return ` --agent-dir '${agentDir.replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/'/g, "'\\''")}'`;
 }
@@ -350,18 +350,17 @@ export function render(rows: PyDict[]): string {
   return [...lines, FOOTER].join("\n");
 }
 
-function parser(pkgRoot = ROOT, columns = 80): Parser {
+export function parseUpdateArgs(argv: string[], pkgRoot = ROOT, columns = 80): ReturnType<Parser["parseArgs"]> {
   const p = new Parser("foreman_update_check.py", DESCRIPTION, columns);
   p.addOption(["--lock"], { kind: "store", dest: "lock", nargs: null, default: pyPurePath(process.platform, pkgRoot, "packages.lock.json") });
   p.addOption(["--json"], { kind: "storeTrue", dest: "json", nargs: 0, default: false });
-  return p;
+  return p.parseArgs(argv);
 }
 
-export function updateCheckOp(argv: string[], onExit?: (exit: ArgExit) => void): "text" | "json" {
-  try { return parser().parseArgs(argv).get("json") ? "json" : "text"; }
+export function updateCheckOp(argv: string[]): "text" | "json" {
+  try { return parseUpdateArgs(argv).get("json") ? "json" : "text"; }
   catch (e) {
     if (!(e instanceof ArgExit)) throw e;
-    onExit?.(e);
     return "text";
   }
 }
@@ -369,7 +368,7 @@ export function updateCheckOp(argv: string[], onExit?: (exit: ArgExit) => void):
 async function run(argv: string[], io: PortIo): Promise<PortOutput> {
   const platform = process.platform;
   const pkgRoot = io.packageRoot ?? ROOT;
-  const ns = parser(pkgRoot, terminalColumns(io.env)).parseArgs(argv);
+  const ns = parseUpdateArgs(argv, pkgRoot, terminalColumns(io.env));
   const filename = ns.get("lock") as string;
   let lock: PyValue;
   try {
@@ -409,5 +408,5 @@ export async function main(argv: string[], io: PortIo): Promise<PortOutput> {
     else if (e instanceof PyUncaught) result = { exit: 1, stdout: "", stderr: `${e.type}: ${e.message}\n` };
     else throw e;
   }
-  return { exit: result.exit, stdout: pyTextLines(result.stdout, process.platform), stderr: pyTextLines(result.stderr, process.platform) };
+  return { exit: result.exit, stdout: pyTextLines(result.stdout, process.platform), stderr: pyStderrLines(result.stderr, process.platform) };
 }

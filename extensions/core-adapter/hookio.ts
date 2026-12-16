@@ -1,15 +1,22 @@
 // What the two hook ports of the ts move (ledger-guard-write.ts, ledger-bind.ts: steps 05) share: which thrown errors stand for a Python exception (the scripts catch
 // every Exception and fail open; any other JS error is a bug of the port and is rethrown), the file calls that answer like Python outside the sandbox, the memoized temp
 // dir, and the stdout line ending. Temporary migration code (removed with the Python scripts).
+import { constants } from "node:os";
+import { getSystemErrorMessage } from "node:util";
 import type { FileRoot } from "./paritykit.ts";
 import { gettempdir } from "./ledgerrules.ts";
 import { probeDir } from "./ledgercore.ts";
-import { PyOSError, PyUncaught, PyUnicodeDecodeError } from "./pytext.ts";
+import { PyOSError, pyOSError, pyRepr, PyUncaught, PyUnicodeDecodeError } from "./pytext.ts";
 import { ShlexValueError } from "./pyshlex.ts";
 
 /** Python text-stream newline translation, applied once to the complete output stream. */
 export function pyTextLines(text: string, platform: string): string {
   return platform === "win32" ? text.replace(/\n/g, "\r\n") : text;
+}
+
+/** Python's stderr uses backslashreplace even when stdout uses surrogateescape. */
+export function pyStderrLines(text: string, platform: string): string {
+  return pyTextLines(text.replace(/[\ud800-\udfff]/gu, (ch) => `\\u${ch.charCodeAt(0).toString(16)}`), platform);
 }
 
 /** Windows environment names are case-insensitive even when copied into a plain object. */
@@ -23,6 +30,18 @@ export function envGet(env: Record<string, string>, name: string, platform: stri
 /** The text of the sandbox's refusal (paritykit's `createFileRoot`): a path outside the root, or one that leads out through a symlink. */
 const SANDBOX_PREFIX = "file access outside the sandbox: ";
 export const isSandboxRefusal = (e: unknown): boolean => e instanceof Error && e.message.startsWith(SANDBOX_PREFIX);
+
+/** Format the common Python filesystem errors, and retain native errno and names for other libuv errors. */
+export function pyFsError(e: unknown, names: string[], platform: string): unknown {
+  if (e instanceof PyOSError || isSandboxRefusal(e)) return e;
+  const formatted = pyOSError(e, names, platform);
+  if (formatted !== e) return formatted;
+  const { code, errno } = (e ?? {}) as NodeJS.ErrnoException;
+  const number = code && (constants.errno as Record<string, number>)[code];
+  if (!number || typeof errno !== "number" || errno >= 0) return e;
+  const text = code === "EILSEQ" && platform === "linux" ? "Invalid or incomplete multibyte or wide character" : getSystemErrorMessage(errno);
+  return new PyOSError(`[Errno ${number}] ${text[0]?.toUpperCase()}${text.slice(1)}${names.length ? `: ${names.map(pyRepr).join(" -> ")}` : ""}`);
+}
 
 /**
  * True for a thrown error that stands for a Python `Exception`: a failed system call (errno code), a NUL in a path (Node's ERR_INVALID_ARG_VALUE, Python's ValueError),

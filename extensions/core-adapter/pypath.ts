@@ -6,8 +6,8 @@ export interface PyPath {
   basename(p: string): string;
   dirname(p: string): string;
   isabs(p: string): boolean;
-  /** `os.path.join(a, *more)`, without collapsing dot components. */
-  join(a: string, ...more: string[]): string;
+  /** `os.path.join(a, b)`. */
+  join(a: string, b: string): string;
   normcase(p: string): string;
   /** `os.path.expanduser(p)` over `env`. A `~user` form, and `~` without HOME on POSIX, need the user database (`pwd`), which `io` has not: the path stays as written. */
   expanduser(p: string, env: Record<string, string | undefined>): string;
@@ -21,7 +21,7 @@ const posix: PyPath = {
     return head;
   },
   isabs: (p) => p.startsWith("/"),
-  join: (a, ...more) => more.reduce((a, b) => b.startsWith("/") ? b : !a || a.endsWith("/") ? a + b : `${a}/${b}`, a),
+  join: (a, b) => (b.startsWith("/") ? b : !a || a.endsWith("/") ? a + b : `${a}/${b}`),
   normcase: (p) => p,
   expanduser(p, env) {
     if (!p.startsWith("~")) return p;
@@ -125,7 +125,7 @@ const nt: PyPath = {
     const s = p.slice(0, 3).replace(/\//g, "\\");
     return s.startsWith(":\\", 1) || s.startsWith("\\\\");
   },
-  join: ntJoin,
+  join: (a, b) => ntJoin(a, b),
   normcase: (p) => (process.platform === "win32" ? winLowercase(p.replace(/\//g, "\\")) : p.replace(/\//g, "\\").toLowerCase()),
   expanduser(p, env) {
     if (!p.startsWith("~")) return p;
@@ -159,9 +159,14 @@ const nt: PyPath = {
 /** The `os.path` of a platform (`process.platform` value): ntpath for "win32", else posixpath. */
 export const pyPathFor = (platform: string): PyPath => (platform === "win32" ? nt : posix);
 
+/** `os.path.join(a, *more)`, without collapsing dot components. */
+export function pyJoin(platform: string, a: string, ...more: string[]): string {
+  return platform === "win32" ? ntJoin(a, ...more) : more.reduce((base, part) => posix.join(base, part), a);
+}
+
 /** `str(PurePath(a, *more))`: remove empty and dot segments, never `..`. */
 export function pyPurePath(platform: string, a: string, ...more: string[]): string {
-  const raw = pyPathFor(platform).join(a, ...more);
+  const raw = pyJoin(platform, a, ...more);
   if (platform !== "win32") {
     const root = raw.startsWith("//") && !raw.startsWith("///") ? "//" : raw.startsWith("/") ? "/" : "";
     return root + raw.split("/").filter((part) => part && part !== ".").join("/") || ".";

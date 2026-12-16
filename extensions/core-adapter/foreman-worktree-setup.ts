@@ -1,7 +1,7 @@
 // The pi-subagents post-create hook (scripts/foreman_worktree_setup.py), before launcher cutover.
 import { constants } from "node:os";
 import { chmod, isDir, lexists, mode, symlink } from "./fsroot-compat.ts";
-import { envGet, isSandboxRefusal, pyTextLines } from "./hookio.ts";
+import { envGet, isSandboxRefusal, pyFsError, pyStderrLines, pyTextLines } from "./hookio.ts";
 import type { PortIo, PortOutput } from "./paritykit.ts";
 import { isDict, pyJsonParse, pyTruthy, type PyDict } from "./pyjson.ts";
 import { pyAbspath, pyPathFor } from "./pypath.ts";
@@ -68,7 +68,7 @@ type Copy = { fs: PortIo["fs"]; platform: NodeJS.Platform; links: QueuedLink[]; 
 function collectCopyError(copy: Copy, e: unknown, from: string, to: string): void {
   if (isSandboxRefusal(e)) throw e;
   const file = (e as NodeJS.ErrnoException | undefined)?.path;
-  const why = e instanceof PyOSError ? e : pyOSError(e, [typeof file === "string" ? file : from], copy.platform);
+  const why = pyFsError(e, [typeof file === "string" ? file : from], copy.platform);
   if (!(why instanceof PyOSError)) throw e;
   copy.errors.push([from, to, why.message]);
 }
@@ -81,10 +81,16 @@ function copyTree(src: string, dst: string, copy: Copy, visited: ReadonlySet<str
   } catch (e) {
     // copytree scans before mkdir. A failed scan at the top is a direct OSError; a parent collects it for a child.
     if (isSandboxRefusal(e)) throw e;
-    throw pyOSError(e, [src], platform);
+    throw pyFsError(e, [src], platform);
   }
   const srcMode = mode(fs, src);
-  fs.mkdir(dst, { recursive: false });
+  try {
+    fs.mkdir(dst, { recursive: false });
+  } catch (e) {
+    if (isSandboxRefusal(e)) throw e;
+    if ((e as NodeJS.ErrnoException | undefined)?.code === "EEXIST") throw fileExists(dst, platform);
+    throw pyFsError(e, [dst], platform);
+  }
   onCreate?.();
   if (srcMode !== null) dirModes.push([dst, srcMode]);
   for (const name of names) {
@@ -107,11 +113,15 @@ function copyTree(src: string, dst: string, copy: Copy, visited: ReadonlySet<str
 export async function materialise(worktree: string, repoRoot: string | null, io: PortIo, platform = process.platform): Promise<string> {
   const fs = io.fs;
   const nm = pyPath.join(worktree, "node_modules");
+  const removeLink = (): void => {
+    try { fs.remove(nm); }
+    catch (e) { throw pyFsError(e, [nm], platform); }
+  };
   if (!isLink(nm, io)) return `node_modules is not a link in ${worktree}: nothing to do`;
   if (!LOCKFILES.some((f) => fs.isFile(pyPath.join(worktree, f)))) return `no lockfile in ${worktree}: node_modules link kept`;
   let target: string | null = null;
   try {
-    target = fs.realpath(nm);
+    target = fs.realpath(nm, { rawLinkTargets: true });
   } catch (e) {
     const code = (e as NodeJS.ErrnoException | undefined)?.code;
     if (isSandboxRefusal(e) || (code !== "ENOENT" && code !== "ENOTDIR" && code !== "ELOOP")) throw e;
@@ -123,7 +133,13 @@ export async function materialise(worktree: string, repoRoot: string | null, io:
     if (isLink(tmp, io)) throw fileExists(tmp, platform);
     if (lexists(fs, tmp)) {
       if (!isDir(fs, tmp)) throw fileExists(tmp, platform);
-      fs.remove(tmp, { recursive: true });
+      try {
+        fs.remove(tmp, { recursive: true });
+      } catch (e) {
+        // shutil.rmtree(ignore_errors=True) lets copytree attempt its own mkdir. Never ignore containment refusals.
+        const code = (e as NodeJS.ErrnoException | undefined)?.code;
+        if (isSandboxRefusal(e) || !code || !Object.hasOwn(constants.errno, code)) throw e;
+      }
     }
     let created = false;
     try {
@@ -137,7 +153,7 @@ export async function materialise(worktree: string, repoRoot: string | null, io:
         } catch (e) {
           const code = (e as NodeJS.ErrnoException | undefined)?.code;
           if (isSandboxRefusal(e) || (code !== "EPERM" && code !== "EACCES") || !isDir(fs, from)) throw e;
-          const source = fs.realpath(from);
+          const source = fs.realpath(from, { rawLinkTargets: true });
           if (visited.has(source)) throw e;
           // Track only this branch: different links may legitimately point to the same directory.
           try {
@@ -156,14 +172,17 @@ export async function materialise(worktree: string, repoRoot: string | null, io:
       } catch (cleanup) {
         if (isSandboxRefusal(cleanup)) throw cleanup;
       }
-      if (!created && !isSandboxRefusal(e) && (e as NodeJS.ErrnoException | undefined)?.code === "EEXIST") throw fileExists(tmp, platform);
       throw e;
     }
-    fs.remove(nm);
-    fs.rename(tmp, nm);
+    removeLink();
+    try {
+      fs.rename(tmp, nm);
+    } catch (e) {
+      throw pyFsError(e, [tmp, nm], platform);
+    }
     return `node_modules copied from ${target} into ${worktree}`;
   }
-  fs.remove(nm);
+  removeLink();
   const npm = whichNpm(io, platform);
   if (!npm) return `node_modules link removed in ${worktree} but the target has none and npm is missing`;
   // Unlike POSIX, CreateProcess locates the executable before switching the child's cwd.
@@ -201,7 +220,10 @@ export async function main(argv: string[], io: PortIo, { platform = process.plat
     line = await materialise(pyAbspath(process.platform, io.cwd, raw), typeof repoRoot === "string" ? repoRoot : null, io, platform);
   } catch (e) {
     if (isSandboxRefusal(e)) throw e;
-    line = `failed: ${e instanceof Error ? e.message : String(e)}`;
+    const { path, dest } = (e ?? {}) as NodeJS.ErrnoException & { dest?: string };
+    const names = [path, dest].filter((p): p is string => typeof p === "string");
+    const formatted = pyFsError(e, names, platform);
+    line = `failed: ${formatted instanceof Error ? formatted.message : String(formatted)}`;
   }
-  return { exit: 0, stdout: pyTextLines("{}\n", platform), stderr: pyTextLines(`foreman-worktree-setup: ${line}\n`, platform) };
+  return { exit: 0, stdout: pyTextLines("{}\n", platform), stderr: pyStderrLines(`foreman-worktree-setup: ${line}\n`, platform) };
 }

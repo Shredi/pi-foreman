@@ -178,6 +178,51 @@ test("live POSIX copytree permission errors flatten in scandir order; root scand
   }
 });
 
+test("live POSIX copytree preserves raw bytes in nested dangling link targets", { skip: win }, async (t) => {
+  const link = "pkg/nested/raw-dangling";
+  const target = Buffer.from([0x61, 0xff, 0x62]);
+  await verify(t, {
+    setup(roots) {
+      trees(roots);
+      fs.symlinkSync(target, path.join(roots.repoTop, "node_modules", link));
+    },
+    python: pythonWrapper("", `assert os.readlink(b'node_modules/${link}') == bytes.fromhex('61ff62')`),
+    async main(argv, io) {
+      const out = await main(argv, io);
+      assert.deepEqual(fs.readlinkSync(path.join(io.cwd, "node_modules", link), { encoding: "buffer" }), target);
+      return out;
+    },
+  }, /copied from/);
+});
+
+test("live POSIX staging and unlink failures match Python diagnostics", { skip: win || process.getuid?.() === 0 }, async (t) => {
+  for (const kind of ["mkdir", "unlink", "stale"] as const) await t.test(kind, (t) => {
+    const stage = "node_modules.foreman-tmp";
+    const restrict = kind === "stale" ? stage : ".";
+    return verify(t, {
+      volatile: [],
+      setup(roots) {
+        if (kind === "unlink") broken(roots);
+        else trees(roots);
+        if (kind === "stale") {
+          fs.mkdirSync(path.join(roots.cwd, stage));
+          fs.writeFileSync(path.join(roots.cwd, stage, "retained"), "not removable");
+        }
+      },
+      python: pythonWrapper(`os.chmod(${JSON.stringify(restrict)}, 0o500)`, `os.chmod(${JSON.stringify(restrict)}, 0o700)\nassert os.path.islink('node_modules')`),
+      async main(argv, io) {
+        io.fs.chmod?.(restrict, 0o500);
+        try { return await main(argv, io); }
+        finally {
+          io.fs.chmod?.(restrict, 0o700);
+          assert.notEqual(io.fs.readlink?.("node_modules"), null);
+        }
+      },
+    }, kind === "stale" ? /\[Errno 17\] File exists: '.*\/node_modules\.foreman-tmp'/
+      : kind === "mkdir" ? /\[Errno 13\] Permission denied: '.*\/node_modules\.foreman-tmp'/ : /\[Errno 13\] Permission denied: '.*\/node_modules'/);
+  });
+});
+
 test("live POSIX copytree modes and nested dangling/relative symlinks", { skip: win }, async (t) => {
   const nested = path.join("pkg", "nested");
   const file = path.join(nested, "index.js");

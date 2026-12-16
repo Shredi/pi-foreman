@@ -59,9 +59,10 @@ export interface FileRoot {
   move(from: string, to: string): void;
   /**
    * `os.path.realpath(p)`, non-strict: every symlink on the way is followed (a dangling one too), the part that does not exist is kept as written. Throws outside the
-   * root like `resolve`, and when the answer lies outside it (a symlink pointing out). Read-only.
+   * root like `resolve`, and when the answer lies outside it (a symlink pointing out). Read-only. Callers that can use surrogateescaped POSIX
+   * link targets can opt in; existing config and hook callers retain the strict realpath refusal for such targets.
    */
-  realpath(p: string): string;
+  realpath(p: string, opts?: { rawLinkTargets?: boolean }): string;
   /**
    * `os.path.isfile(p)`: true only for an existing regular file after following symlinks; false for a directory, a missing path and any I/O error. A path outside the
    * root throws (a sandbox refusal is no I/O error, same as `exists`). Read-only.
@@ -186,13 +187,14 @@ function inside(root: string, p: string): boolean {
 
 type CheckPrefix = (prefix: string, mustBeInside: boolean) => void;
 
-function readCheckedLink(p: string): string {
+function readCheckedLink(p: string, rawLinkTargets = false): string {
   let raw: Buffer;
   try {
     raw = fs.readlinkSync(fsArg(p), { encoding: "buffer" });
   } catch {
     throw new Error(`file access outside the sandbox: link cannot be read: ${p}`);
   }
+  if (rawLinkTargets) return fsdecode(raw);
   try {
     return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(raw);
   } catch {
@@ -239,7 +241,7 @@ const errnoCode = (e: unknown): boolean => {
  * Walk an absolute POSIX path as written (`..` after a symlink goes up from its target), checking each component. Missing components are kept, like Python's
  * non-strict realpath. A link we cannot read is refused rather than trusting its unresolved spelling.
  */
-function posixRealpath(filename: string, check: CheckPrefix, entry: boolean): string {
+function posixRealpath(filename: string, check: CheckPrefix, entry: boolean, rawLinkTargets: boolean): string {
   const rest: (string | null)[] = filename.split("/").reverse();
   let partCount = rest.length;
   let p = "/";
@@ -274,7 +276,7 @@ function posixRealpath(filename: string, check: CheckPrefix, entry: boolean): st
       p = seen.get(newpath) ?? newpath; // a link that is still being resolved is a loop: kept as it is
       continue;
     }
-    const target = readCheckedLink(newpath);
+    const target = readCheckedLink(newpath, rawLinkTargets);
     if (target.startsWith("/")) p = "/";
     seen.set(newpath, null);
     rest.push(newpath, null);
@@ -291,7 +293,7 @@ export function createFileRoot(root: string, opts: { cwd?: string; onEffect?: (e
   const base = fs.realpathSync.native(root);
   const cwd = opts.cwd ?? base;
   const win = process.platform === "win32";
-  const checked = (p: string, write: boolean, entry = false): { raw: string; real: string } => {
+  const checked = (p: string, write: boolean, entry = false, rawLinkTargets = true): { raw: string; real: string } => {
     refuseLoneSurrogate(p);
     const abs = path.resolve(cwd, p);
     const check = (prefix: string, mustBeInside: boolean): void => {
@@ -311,7 +313,7 @@ export function createFileRoot(root: string, opts: { cwd?: string; onEffect?: (e
       prefix = path.join(prefix, part);
       check(prefix, part === "..");
     }
-    if (!win) return { raw: p === "" ? p : absolute, real: posixRealpath(absolute, check, entry) };
+    if (!win) return { raw: p === "" ? p : absolute, real: posixRealpath(absolute, check, entry, rawLinkTargets) };
     // Win32 folds dot components before following reparse points. Keep the trailing separator for native I/O.
     const real = winRealpath(abs, check, write, entry && !/[\\/]$/.test(p));
     const raw = /[\\/]$/.test(p) && !abs.endsWith(path.sep) ? abs + path.sep : abs;
@@ -327,8 +329,8 @@ export function createFileRoot(root: string, opts: { cwd?: string; onEffect?: (e
       checked(p, true);
       return normalized(p);
     },
-    realpath(p) {
-      const { raw, real } = checked(p, false);
+    realpath(p, opts) {
+      const { raw, real } = checked(p, false, false, opts?.rawLinkTargets ?? false);
       if (!win && raw.includes("\0")) fs.lstatSync(fsArg(raw)); // Python realpath raises on NUL, unlike a missing path.
       return real;
     },
@@ -390,7 +392,7 @@ export function createFileRoot(root: string, opts: { cwd?: string; onEffect?: (e
     readlink(p) {
       const abs = resolveEntry(p);
       try {
-        return fs.readlinkSync(fsArg(abs));
+        return win ? fs.readlinkSync(abs) : fsdecode(fs.readlinkSync(fsArg(abs), { encoding: "buffer" }));
       } catch {
         return null;
       }

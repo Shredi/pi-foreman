@@ -1,12 +1,12 @@
 // TypeScript twin of scripts/foreman_pressure.py. Files and subprocesses go through PortIo.
 import { randomBytes } from "node:crypto";
 import * as os from "node:os";
-import { isPyException, isSandboxRefusal, pyTextLines } from "./hookio.ts";
+import { isPyException, isSandboxRefusal, pyFsError, pyStderrLines, pyTextLines } from "./hookio.ts";
 import { ArgExit, Parser, pyIntArg, terminalColumns } from "./ledgerargs.ts";
 import type { PortIo, PortOutput } from "./paritykit.ts";
 import { dict, pyEq, pyJsonDumps, pyJsonParse, pyJsonReadFile, pyTruthy, ValueError, type PyDict, type PyValue } from "./pyjson.ts";
 import { pyAbspath, pyPathFor } from "./pypath.ts";
-import { PyOSError, PyUncaught, PyUnicodeDecodeError, pyIntParse, pyOSError, pyRepr } from "./pytext.ts";
+import { PyOSError, PyUncaught, PyUnicodeDecodeError, pyIntParse, pyRepr } from "./pytext.ts";
 
 interface Probes {
   platform?: string;
@@ -207,9 +207,9 @@ function openError(e: unknown, p: string, platform: string): unknown {
     const code = (e as NodeJS.ErrnoException | undefined)?.code;
     if (code === "ENOENT" || code === "ENOTDIR") return new PyOSError(`[Errno 2] No such file or directory: ${pyRepr(p)}`);
     if (code === "EISDIR" || code === "EACCES" || code === "EPERM" || code === "EBUSY") return new PyOSError(`[Errno 13] Permission denied: ${pyRepr(p)}`);
-    return pyOSError(e, [p], "linux");
+    return pyFsError(e, [p], "linux");
   }
-  return pyOSError(e, [p], platform);
+  return pyFsError(e, [p], platform);
 }
 
 export function writeState(p: string, rec: PyDict, io: PortIo, platform: string = process.platform): void {
@@ -230,7 +230,7 @@ export function writeState(p: string, rec: PyDict, io: PortIo, platform: string 
       try { io.fs.remove(tmp); } catch (cleanup) { if (isSandboxRefusal(cleanup) && !isSandboxRefusal(e)) throw cleanup; }
     }
     if (isSandboxRefusal(e)) throw e;
-    throw phase === "write" ? openError(e, tmp, platform) : pyOSError(e, phase === "mkdir" ? [dir] : [tmp, p], platform);
+    throw phase === "write" ? openError(e, tmp, platform) : pyFsError(e, phase === "mkdir" ? [dir] : [tmp, p], platform);
   }
 }
 
@@ -328,7 +328,7 @@ export async function main(argv: string[], io: PortIo, probes?: Probes): Promise
   } catch (e) {
     if (isSandboxRefusal(e)) throw e;
     const filename = (e as NodeJS.ErrnoException | undefined)?.path;
-    const err = pyOSError(e, typeof filename === "string" ? [filename] : [], platform);
+    const err = pyFsError(e, typeof filename === "string" ? [filename] : [], platform);
     if (err instanceof ArgExit) result = { exit: err.code, stdout: err.stdout, stderr: err.stderr };
     else if (err instanceof PyUncaught || err instanceof PyOSError) {
       const type = err instanceof PyUncaught ? err.type : OS_CLASS[err.message.split("]", 1)[0] + "]"] ?? "OSError";
@@ -336,5 +336,5 @@ export async function main(argv: string[], io: PortIo, probes?: Probes): Promise
     }
     else throw e;
   }
-  return { exit: result.exit, stdout: pyTextLines(result.stdout, platform), stderr: pyTextLines(result.stderr, platform) };
+  return { exit: result.exit, stdout: pyTextLines(result.stdout, platform), stderr: pyStderrLines(result.stderr, platform) };
 }

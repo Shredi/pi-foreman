@@ -164,6 +164,29 @@ test("direct offline refused proxy exits zero and names URLError", async (t) => 
   for (const r of results) assert.equal(JSON.parse(r.ts.stdout).packages[0].error, "registry unreachable (URLError)");
 });
 
+test("direct text mode reports a running older session on both flag sets", async (t) => {
+  const py = await needPython(t);
+  if (!py) return;
+  const results = await runLive(py, {
+    python: { script }, main, flagSets, packageRoot: ".", argv: ["--lock", "lock.json"],
+    env: { PATH: "" },
+    files: { "lock.json": '{"pi":{"name":"pi-claude-bridge","version":"github:example/fixture"}}' },
+    setup({ agentDir }) {
+      const live = path.join(agentDir, "pi-foreman", "state", "live");
+      fs.mkdirSync(live, { recursive: true });
+      fs.writeFileSync(path.join(live, "old.json"), JSON.stringify({
+        heartbeatAt: "2099-01-01T00:00:00Z", sessionId: "old", label: "old-worker",
+        parentIntercom: "fm-parent", pid: process.pid,
+      }));
+    },
+    spawn: async () => ({ code: 128, stdout: "", stderr: "", timedOut: false }),
+  });
+  assertParity(results, 0);
+  for (const result of results) assert.ok(result.ts.stdout.endsWith(
+    `1 running session still runs older pi-foreman code (an update does not reach a running session); restart it:${eol}  old-worker: foreman session restart old-worker${eol}`,
+  ));
+});
+
 test("direct live scan skips invalid JSON, missing heartbeat and invalid ISO timestamp", async (t) => {
   const py = await needPython(t);
   if (!py) return;
