@@ -26,7 +26,7 @@ const STALE_LIVE_MS = 3 * HEARTBEAT_MS;
 /** A remote child counts only while the watcher made contact (a poll or a stream line) within three slow polls. */
 const STALE_CONTACT_MS = 3 * SLOW_POLL_MS;
 /** The only kind words a notice prints; anything else a live file holds prints as `dialog`. */
-const KIND_WORDS = new Set(["approval", "question", "checkpoint", "script", "confirm", "dialog", "hold"]);
+const KIND_WORDS = new Set(["approval", "question", "checkpoint", "triage", "script", "confirm", "dialog", "hold"]);
 const OPEN = new Set(["open", "pending", "closing"]);
 /** A closed entry with `resultPending` (a self-finish is still running) keeps its wait unresolved for at most this long, so a crashed close cannot hang a wait. */
 export const PENDING_RESULT_MS = 10 * 60_000;

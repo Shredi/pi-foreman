@@ -253,6 +253,7 @@ let herdrEvents: EventBus | undefined;
 /** The classes the dialog and hold sites declare (herdr.ts BlockClass): who the source waits on and its fixed kind word. */
 const BLOCK_APPROVAL: BlockClass = { on: "owner", kind: "approval" };
 const BLOCK_CHECKPOINT: BlockClass = { on: "owner", kind: "checkpoint" };
+const BLOCK_TRIAGE: BlockClass = { on: "owner", kind: "triage" };
 const BLOCK_SCRIPT: BlockClass = { on: "owner", kind: "script" };
 const BLOCK_CONFIRM: BlockClass = { on: "owner", kind: "confirm" };
 const BLOCK_PARENT: BlockClass = { on: "parent", kind: "parent-ask" };
@@ -281,8 +282,8 @@ import { releasePane } from "./closepane.ts";
 import { OwnAsk } from "./ownask.ts";
 import { SteerReader } from "./steer.ts";
 import { HOLD_DESCRIPTION, HOLD_NEEDS_NOTE_TEXT, HOLD_NONE_TEXT, HOLD_NOTE_MAX, HOLD_OFF_TEXT, HOLD_SET_TEXT, HOLD_TOOL, holdPrWatchWarning } from "./hold.ts";
-import { floorOf, isRisk, RISKS, riskSet } from "./tierfloor.ts";
-import { foremanTriage, GATED_TOOLS, isTriaged, OUTWARD_TOOLS, triageAdvice, triageGateBlock, TRIAGE_RULES, TRIAGE_TOOL, trivialPathAdvice } from "./triage.ts";
+import { FLOORS, floorOf, isRisk, RISKS, riskSet } from "./tierfloor.ts";
+import { foremanTriage, GATED_TOOLS, isTriaged, OUTWARD_TOOLS, SCOPED_LOWERING_RULE, SCOPE_MAX, triageAdvice, triageGateBlock, triageRefusals, TRIAGE_RULES, TRIAGE_TOOL, triageScope, trivialPathAdvice, type TriageFacts, type TriageRefusal } from "./triage.ts";
 import { allowedShellDirs, editModeAdvice, editModeBlock, editModeOf, projectChange, scratchDirOf } from "./editmode.ts";
 import type { EditMode } from "./editmode.ts";
 import { familyWarnings, modelGaps, splitSpec } from "./modelcheck.ts";
@@ -6777,11 +6778,11 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
    * from the approval store), else the last record a reload kept (`s.lowerGuard`). No record, or an approved current version: `ok`; pending, revise or rejected: `pending`;
    * approved, but the plan changed or its file is gone: `changed`.
    */
-  function checkpointOpen(s: Session, ctx: ExtensionContext): "ok" | "pending" | "changed" {
-    const rec = s.plan ?? s.lowerGuard;
-    if (!rec) return "ok";
-    if (rec.status !== "approved") return "pending";
-    return currentPlanHash(rec, planOpts(s, ctx)) === rec.hash ? "ok" : "changed";
+  function checkpointOpen(s: Session, ctx: ExtensionContext, scoped: boolean) {
+    const record = s.plan ?? s.lowerGuard;
+    const hash = record && (scoped || record.status === "approved") ? currentPlanHash(record, planOpts(s, ctx)) : null;
+    const status: TriageFacts["checkpoint"] = !record ? "ok" : record.status !== "approved" ? "pending" : hash === record.hash ? "ok" : "changed";
+    return { status, record, hash };
   }
 
   /** A lowering below heavy lifts the plan phase a parent's launch started when a plan's latest review is a PASS on its current version (the check `recordPlanReviews` runs at a plan-review run end); otherwise the next PASS ends it. */
@@ -6792,10 +6793,13 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       const r = readPlan(l.path, planOpts(s, ctx));
       return "plan" in r && r.plan.hash === l.latest.hash;
     });
-    if (!passed) return;
+    if (passed) endLoweredPlanPhase(s, "lowered");
+  }
+
+  function endLoweredPlanPhase(s: Session, cause: "lowered" | "owner_lowered"): void {
     s.planPhase = false;
     delete process.env.PI_FOREMAN_PLAN_PHASE; // child shells must not see the ended phase
-    s.trace?.emit({ event: "plan_phase", decision: "off", cause: "lowered" });
+    s.trace?.emit({ event: "plan_phase", decision: "off", cause });
     persistRounds(s);
   }
 
@@ -8226,9 +8230,25 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         const description = sizingOn ? subagentDescription(loadout.declared, true) : mcpOn ? mcpDescription(loadout.declared) : null;
         return description ? { descriptions: { subagent: description } } : undefined;
       },
-      description: "Record the ceremony tier of the current task (trivial, standard or heavy) with a one-line reason, before acting. Required before you change workspace files yourself: only a trivial tier allows that; at standard or heavy a builder makes the changes. You judge the tier and may raise or lower it as you learn. Trivial only if easy to oversee and undo, with small consequences if wrong. Weigh reach, sensitivity, how binding the result is, and effects on function and control mechanisms in context. File type and size alone decide nothing. `risk` lists the risk kinds of the task (guard, permission, security, parser, concurrency, design, format, migration, delete); lowering a recorded tier needs it ([] says none). guard, permission, security, parser and concurrency keep the tier at standard or higher, format, migration and delete at heavy; a kind once recorded keeps its floor. A lowering is refused after a failed review, while a reviewer run is still active, while the user has not approved the current plan, and below what /ceremony set.",
-      parameters: { type: "object", properties: { tier: { type: "string", enum: ["trivial", "standard", "heavy"] }, reason: { type: "string", minLength: 1, description: "Why this tier, in one line." }, risk: { type: "array", items: { type: "string", enum: [...RISKS] }, description: "The risk kinds of the task, a subset of the list; [] says none. Required to lower the tier." } }, required: ["tier", "reason"], additionalProperties: false } as never,
-      async execute(_id: string, params: Record<string, unknown>, _signal: AbortSignal | undefined, _onUpdate: unknown, ctx: ExtensionContext) {
+      description: "Record the ceremony tier of the current task (trivial, standard or heavy) with a one-line reason, before acting. Required before you change workspace files yourself: only a trivial tier allows that; at standard or heavy a builder makes the changes. You judge the tier and may raise or lower it as you learn. Trivial only if easy to oversee and undo, with small consequences if wrong. Weigh reach, sensitivity, how binding the result is, and effects on function and control mechanisms in context. File type and size alone decide nothing. `risk` lists the risk kinds of the task (guard, permission, security, parser, concurrency, design, format, migration, delete); lowering a recorded tier needs it ([] says none). guard, permission, security, parser and concurrency keep the tier at standard or higher, format, migration and delete at heavy; a kind once recorded keeps its floor. A lowering is refused after a failed review, while a reviewer run is still active, while the user has not approved the current plan, and below what /ceremony set. " + SCOPED_LOWERING_RULE,
+      parameters: {
+        type: "object",
+        properties: {
+          tier: { type: "string", enum: ["trivial", "standard", "heavy"] },
+          reason: { type: "string", minLength: 1, description: "Why this tier, in one line." },
+          risk: { type: "array", items: { type: "string", enum: [...RISKS] }, description: "The risk kinds of the task, a subset of the list; [] says none. Required to lower a recorded tier. If a dropped risk returns, record it again." },
+          scope: {
+            type: "object", additionalProperties: false, required: ["what", "why"],
+            properties: {
+              what: { type: "string", minLength: 1, maxLength: SCOPE_MAX, description: "What part of the task dropped." },
+              why: { type: "string", minLength: 1, maxLength: SCOPE_MAX, description: "Why the lower tier is enough for the remaining work." },
+              risks: { type: "array", items: { type: "string", enum: [...RISKS] }, description: "Recorded kinds to remove if the owner releases the lowering. Do not list a kind also in risk." },
+            },
+          },
+        },
+        required: ["tier", "reason"], additionalProperties: false,
+      } as never,
+      async execute(_id: string, params: Record<string, unknown>, signal: AbortSignal | undefined, _onUpdate: unknown, ctx: ExtensionContext) {
         const s = await ensureSession(ctx);
         const refuse = (text: string) => ({ content: [{ type: "text" as const, text }], details: { decision: "refused" }, isError: true });
         if (s.isChild) return refuse(`${TRIAGE_TOOL} is for the foreman only.`);
@@ -8237,15 +8257,87 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         const rawRisk = filler(params.risk) ? undefined : fromJsonText(params.risk, "array");
         if (rawRisk !== undefined && (!Array.isArray(rawRisk) || !rawRisk.every(isRisk))) return refuse(`${TRIAGE_TOOL}: risk is a list of risk kinds from ${RISKS.join(", ")} ([] says none).`);
         const risk = rawRisk === undefined ? undefined : riskSet(rawRisk as string[]);
+        const scope = params.scope === undefined ? undefined : triageScope(fromJsonText(params.scope, "object"), risk);
+        if (scope === null) return refuse(`${TRIAGE_TOOL} [bad_args]: scope needs what and why (1–${SCOPE_MAX} characters after cleaning), and can list only risk kinds not also in risk.`);
         await s.reviewSync; // a review round still being recorded lands (and may set the stop) before the refusal reads it
         const refused = (code: string, text: string) => {
           s.trace?.emit({ event: "triage", tier, decision: "refused", reason: code });
           return refuse(text);
         };
-        const r = foremanTriage(s.ceremony, tier, typeof params.reason === "string" ? params.reason.slice(0, 200) : "", { risk, reviewFailed: ((g) => g.last === "fail" || g.failed === true)(combined(liveGates(s))) || s.loopStop !== null, reviewRunning: s.childRuns.anyActive(REVIEW_ROLES), checkpoint: checkpointOpen(s, ctx) });
+        const snapshot = () => {
+          const c = s.ceremony;
+          const gates = liveGates(s);
+          const failed = Object.entries(gates).filter(([, g]) => g.last === "fail" || g.failed === true).map(([k]) => k);
+          const running = s.childRuns.activeIds(REVIEW_ROLES);
+          const loop = s.loopStop;
+          const plan = checkpointOpen(s, ctx, scope !== undefined && TIERS.indexOf(tier) < TIERS.indexOf(c.tier));
+          const facts: TriageFacts = { risk, reviewFailed: failed.length > 0 || loop !== null, reviewRunning: running.length > 0, checkpoint: plan.status };
+          const blocks = triageRefusals(c, tier, facts);
+          const stamp = scope && JSON.stringify([c.tier, c.source, c.userTier, c.risks, gates, running, loop, plan.hash, blocks.map(({ code }) => code)]);
+          return { c, failed, running, loop, plan, facts, blocks, stamp, reviewSync: s.reviewSync };
+        };
+        const before = snapshot();
+        const from = before.c.tier;
+        const risksBefore = before.c.risks;
+        const reason = typeof params.reason === "string" ? params.reason.slice(0, 200) : "";
+        const block = before.blocks[0];
+        let released: TriageRefusal[] = [];
+        let droppedRisks: readonly string[] = [];
+        let r = foremanTriage(before.c, tier, reason, before.facts);
+        if (block) {
+          if (!scope || TIERS.indexOf(tier) >= TIERS.indexOf(from) || block.code === "risk_required" || block.code === "user_tier") return refused(block.code, block.error);
+          const kept = risksBefore.filter((kind) => !scope.risks.some((r) => r === kind));
+          const afterRelease = foremanTriage({ ...before.c, risks: kept }, tier, reason, { risk, reviewFailed: false, checkpoint: "ok" });
+          // The dialog can release a floor only by removing the kind that set it. Kept and newly declared kinds still bind.
+          if ("error" in afterRelease) return refused(afterRelease.code, afterRelease.error);
+          droppedRisks = risksBefore.filter((kind) => !kept.includes(kind));
+          const noUI = !ctx.hasUI || (ctx.mode !== "tui" && ctx.mode !== "rpc");
+          const callSignal = signal ?? ctx.signal;
+          const shutdown = shutdownSignal(s);
+          const dialogSignal = callSignal ? AbortSignal.any([callSignal, shutdown]) : shutdown;
+          const stopped = () => dialogSignal.aborted || closingSessions.has(s.id) || sessions.get(s.id) !== s;
+          let answer: string | undefined;
+          if (!noUI && !stopped()) {
+            const facts: NonNullable<DialogSpec["facts"]> = [["Tier", `${from} to ${tier}`], ["What drops", scope.what], ["Why lower", scope.why]];
+            const labels: Partial<Record<TriageRefusal, string>> = {
+              below_floor: riskSet(risksBefore, risk ?? []).flatMap((kind) => {
+                const floor = FLOORS[kind];
+                return floor && TIERS.indexOf(floor) > TIERS.indexOf(tier) ? [`${kind} (${floor})`] : [];
+              }).join(", "),
+              review_failed: [...before.failed.map((k) => k === SESSION_WIDE ? "session-wide FAIL" : `FAIL in ${k}`), ...(before.loop ? ["review-loop stop stands"] : [])].join("; "),
+              review_running: before.running.join(", "),
+              checkpoint_pending: before.plan.record ? `${path.basename(before.plan.record.path)} (${before.plan.status === "changed" ? "approved, then changed or missing" : before.plan.record.status})` : undefined,
+            };
+            for (const { code } of before.blocks) facts.push([code, cleanDialogText(labels[code] ?? "")]);
+            facts.push(["Removes", droppedRisks.join(", ") || "none"]);
+            if (tier === "trivial" && (before.facts.reviewFailed || before.facts.reviewRunning)) {
+              const configured = requiredSteps(get(s.config.config, "ceremony.required"), "trivial").includes("reviewer");
+              facts.push(["Review at trivial", `Trivial removes an open V item and drops the finish review by default.${configured ? " The configured reviewer step stays, but the open V item still drops." : ""}`]);
+            }
+            const summary = "A failure alone is no reason to lower.";
+            const detail = [...facts.map(([label, value]) => `${label}: ${value}`), summary];
+            const spec: DialogSpec = { ask: "Lower the tier?", summary, facts, detail, answers: "keep: no change   lower: release these blocks" };
+            try {
+              ctx.ui.notify(detail.join("\n"), "info");
+              answer = await withBlockedOn(herdrEvents, BLOCK_TRIAGE, spec.ask, () => shapedSelect(ctx.ui, ctx.mode, spec, ["keep", "lower"], { signal: dialogSignal }), { tool: TRIAGE_TOOL }, stopped);
+            } catch {
+              answer = undefined;
+            }
+          }
+          const owner = noUI ? "no_ui" : answer === "lower" && !stopped() ? "lower" : "keep";
+          s.trace?.emit({ event: "triage_owner", decision: owner });
+          if (owner !== "lower") return refused(block.code, `${block.error} The owner kept the tier.`);
+          await s.reviewSync;
+          if (stopped()) return refused(block.code, `${block.error} The owner kept the tier.`);
+          const now = snapshot();
+          if (before.reviewSync !== now.reviewSync || before.plan.record !== now.plan.record || before.stamp !== now.stamp) {
+            return refused("triage_changed", `pi-foreman: ${TRIAGE_TOOL} refused [triage_changed]: the facts changed while the owner was deciding; call again.`);
+          }
+          released = now.blocks.map(({ code }) => code);
+          r = foremanTriage({ ...now.c, risks: kept }, tier, reason, { risk, reviewFailed: false, checkpoint: "ok" });
+        }
         if ("error" in r) return refused(r.code, r.error);
-        const from = s.ceremony.tier;
-        if (r.lowered) {
+        if (r.lowered || released.length > 0) {
           // the ledger's Tier: line is rewritten (or inserted) at once and under the lock, so a refresh from the ledger cannot raise the tier back; a trivial ledger has no open V item
           const file = boundLedger(s.markerDir, s.id);
           if (file) {
@@ -8257,9 +8349,15 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           }
         }
         setCeremony(s, r.state);
-        if (r.lowered) {
-          s.trace?.emit({ event: "triage", tier, decision: "lowered", from, to: tier, risks: r.state.risks.join(",") });
-          endParentPhaseOnLowering(s, ctx);
+        if (r.lowered || released.length > 0) {
+          const risksAfter = r.state.risks.join(",");
+          s.trace?.emit({ event: "triage", tier, decision: r.lowered ? "lowered" : "recorded", from, to: tier, risks: risksAfter, risksBefore: risksBefore.join(","), risksAfter,
+            ...(scope && released.length > 0 ? { droppedRisks: droppedRisks.join(","), released: released.join(","), scope: `${scope.what}; ${scope.why}` } : {}),
+          });
+          if (released.includes("checkpoint_pending")) {
+            if (s.handoffWaits.size === 0) s.waitingForParent = false;
+            if (s.planPhase && s.planPhaseOrigin === "parent") endLoweredPlanPhase(s, "owner_lowered");
+          } else if (r.lowered) endParentPhaseOnLowering(s, ctx);
         } else s.trace?.emit({ event: "triage", tier, decision: "recorded" });
         const note = r.lowered ? `Lowered from ${from} to ${tier}. ` : "";
         const em = editModeOfSession(s);
