@@ -1,6 +1,7 @@
 // Temporary TS twin of scripts/foreman_update_check.py (step 12).
 import * as os from "node:os";
 import * as path from "node:path";
+import { pyAbspath, pyPathFor, pyPurePath } from "./pypath.ts";
 import { envGet, isPyException, isSandboxRefusal, pyTextLines } from "./hookio.ts";
 import { ArgExit, Parser, terminalColumns } from "./ledgerargs.ts";
 import type { PortIo, PortOutput } from "./paritykit.ts";
@@ -177,7 +178,7 @@ export async function harnessId(pkgRoot: string, io: PortIo): Promise<HarnessId>
   let version = null;
   let commit = null;
   try {
-    const pkg = pyJsonReadFile(io.fs.readFile(path.join(pkgRoot, "package.json")));
+    const pkg = pyJsonReadFile(io.fs.readFile(pyPurePath(process.platform, pkgRoot, "package.json")));
     const v = isDict(pkg) ? pkg.get("version") : null;
     if (typeof v === "string" && v) version = v;
   } catch (e) {
@@ -206,15 +207,15 @@ export function pidAlive(pid: number, platform: NodeJS.Platform = process.platfo
 }
 
 export function agentDirFlag(agentDir: string, home = os.homedir(), cwd = process.cwd()): string {
-  if (!agentDir || path.resolve(cwd, agentDir) === path.resolve(cwd, home, ".pi", "agent")) return "";
+  const platform = process.platform;
+  const defaultDir = pyPathFor(platform).join(home, ".pi", "agent");
+  if (!agentDir || pyAbspath(platform, cwd, agentDir) === pyAbspath(platform, cwd, defaultDir)) return "";
   return ` --agent-dir '${agentDir.replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/'/g, "'\\''")}'`;
 }
 
 function homeOf(io: PortIo, platform: NodeJS.Platform): string {
-  if (platform !== "win32") return io.env.HOME ?? os.homedir();
-  const homePath = envGet(io.env, "HOMEPATH", platform);
-  return envGet(io.env, "USERPROFILE", platform) ?? (homePath !== undefined
-    ? (envGet(io.env, "HOMEDRIVE", platform) ?? "") + homePath : os.homedir());
+  const home = pyPathFor(platform).expanduser("~", io.env);
+  return home === "~" ? os.homedir() : home;
 }
 
 // datetime.fromisoformat accepts calendar and ISO week dates, basic forms, and any single separator before the time.
@@ -282,7 +283,7 @@ export function olderSessions(agentDir: string, current: HarnessId, io: PortIo, 
   now?: number; alive?: (pid: number) => boolean; me?: number; platform?: NodeJS.Platform;
 } = {}): PyDict[] {
   const { now = io.now(), me = process.pid, platform = process.platform, alive = (pid) => pidAlive(pid, platform) } = opts;
-  const live = path.join(agentDir, "pi-foreman", "state", "live");
+  const live = pyPurePath(process.platform, agentDir, "pi-foreman", "state", "live");
   const out: PyDict[] = [];
   let names: string[];
   try { names = io.fs.readdir(live).filter((n) => n.endsWith(".json")).sort(codePointOrder); }
@@ -292,7 +293,7 @@ export function olderSessions(agentDir: string, current: HarnessId, io: PortIo, 
   }
   for (const name of names) {
     let rec: PyValue;
-    try { rec = pyJsonReadFile(io.fs.readFile(path.join(live, name))); }
+    try { rec = pyJsonReadFile(io.fs.readFile(pyPurePath(process.platform, live, name))); }
     catch (e) {
       if (isSandboxRefusal(e) || !isReadError(e)) throw e;
       continue;
@@ -312,7 +313,7 @@ export function olderSessions(agentDir: string, current: HarnessId, io: PortIo, 
     const label = typeof l === "string" ? l : null;
     const cwd = typeof c === "string" ? c : "";
     const restart = label && typeof rec.get("parentIntercom") === "string" ? `foreman session restart ${label}`
-      : `quit it (/quit), then in ${cwd}: pi --session ${sessionId}${agentDirFlag(agentDir, homeOf(io, platform), io.cwd)}`;
+      : `quit it (/quit), then in ${cwd}: pi --session ${sessionId}${agentDirFlag(agentDir, homeOf(io, process.platform), io.cwd)}`;
     out.push(dict([["sessionId", sessionId], ["label", label], ["cwd", cwd], ["pid", rawPid], ["restart", restart]]));
   }
   return out;
@@ -351,7 +352,7 @@ export function render(rows: PyDict[]): string {
 
 function parser(pkgRoot = ROOT, columns = 80): Parser {
   const p = new Parser("foreman_update_check.py", DESCRIPTION, columns);
-  p.addOption(["--lock"], { kind: "store", dest: "lock", nargs: null, default: path.join(pkgRoot, "packages.lock.json") });
+  p.addOption(["--lock"], { kind: "store", dest: "lock", nargs: null, default: pyPurePath(process.platform, pkgRoot, "packages.lock.json") });
   p.addOption(["--json"], { kind: "storeTrue", dest: "json", nargs: 0, default: false });
   return p;
 }
@@ -373,12 +374,13 @@ async function run(argv: string[], io: PortIo): Promise<PortOutput> {
   let lock: PyValue;
   try {
     if (filename.includes("\0")) throw new ValueError("embedded null byte");
-    lock = pyJsonReadFile(io.fs.readFile(filename || "."));
+    lock = pyJsonReadFile(io.fs.readFile(pyPurePath(platform, filename)));
     if (!isDict(lock)) throw new ValueError("not an object");
   } catch (e) {
     if (isSandboxRefusal(e)) throw e;
     // Path.read_text uses Python's built-in open(), whose Windows errors also use POSIX errno strings.
-    const err = pyOSError(e, [], "linux");
+    const code = (e as NodeJS.ErrnoException | undefined)?.code;
+    const err = platform === "win32" && code === "EISDIR" ? new PyOSError("[Errno 13] Permission denied") : pyOSError(e, [], "linux");
     if (!(err instanceof PyOSError) && !isValueError(err)) throw err;
     const message = (err as Error).message.replace(/^\[Errno \d+\] /, "");
     return { exit: 2, stdout: "", stderr: `cannot read ${filename}: ${message}\n` };
@@ -391,7 +393,7 @@ async function run(argv: string[], io: PortIo): Promise<PortOutput> {
   }));
   const rows: PyDict[] = [];
   for (const entry of [...pinned, ...UNPINNED.filter((e) => !names.has(e.get("name")!))]) rows.push(await check(entry, (name) => fetchRegistry(name, io)));
-  const agentDir = envGet(io.env, "PI_CODING_AGENT_DIR", platform) || path.join(homeOf(io, platform), ".pi", "agent");
+  const agentDir = envGet(io.env, "PI_CODING_AGENT_DIR", platform) || pyPurePath(platform, homeOf(io, platform), ".pi", "agent");
   const older = olderSessions(agentDir, await harnessId(pkgRoot, io), io, { me: -1 });
   const text = ns.get("json") ? pyJsonDumps(dict([["packages", rows], ["note", FOOTER], ["olderSessions", older]]), { indent: 2 })
     : [render(rows), ...olderLines(older)].join("\n");

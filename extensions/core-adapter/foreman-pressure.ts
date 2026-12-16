@@ -1,11 +1,11 @@
 // TypeScript twin of scripts/foreman_pressure.py. Files and subprocesses go through PortIo.
 import { randomBytes } from "node:crypto";
 import * as os from "node:os";
-import * as path from "node:path";
 import { isPyException, isSandboxRefusal, pyTextLines } from "./hookio.ts";
 import { ArgExit, Parser, pyIntArg, terminalColumns } from "./ledgerargs.ts";
 import type { PortIo, PortOutput } from "./paritykit.ts";
 import { dict, pyEq, pyJsonDumps, pyJsonParse, pyJsonReadFile, pyTruthy, ValueError, type PyDict, type PyValue } from "./pyjson.ts";
+import { pyAbspath, pyPathFor } from "./pypath.ts";
 import { PyOSError, PyUncaught, PyUnicodeDecodeError, pyIntParse, pyOSError, pyRepr } from "./pytext.ts";
 
 interface Probes {
@@ -48,7 +48,7 @@ export function memLinux(io: PortIo): bigint | null {
 }
 
 export async function memMacos(io: PortIo): Promise<bigint> {
-  const r = await io.spawn("vm_stat", [], { timeoutMs: 5000, signal: io.signal });
+  const r = await io.spawn("vm_stat", [], { cwd: io.cwd, env: io.env, timeoutMs: 5000, signal: io.signal });
   if (r.error) throw r.error;
   if (r.timedOut) throw new PyUncaught("TimeoutExpired", "vm_stat");
   const page = BigInt(/page size of (\d+) bytes/.exec(r.stdout)?.[1] ?? "4096");
@@ -214,10 +214,9 @@ function openError(e: unknown, p: string, platform: string): unknown {
 
 export function writeState(p: string, rec: PyDict, io: PortIo, platform: string = process.platform): void {
   // Match abspath's lexical parent; resolve the write through io rather than the process cwd.
-  const dir = path.dirname(path.resolve(io.cwd, p));
-  const trailing = platform === "win32" ? /[\\/]$/.test(p) : p.endsWith("/");
-  const basename = trailing ? "" : (platform === "win32" ? path.win32 : path.posix).basename(p);
-  const tmp = path.join(dir, `${basename}.${randomBytes(4).toString("hex")}.tmp`);
+  const pp = pyPathFor(platform);
+  const dir = pp.dirname(pyAbspath(platform, io.cwd, p));
+  const tmp = pp.join(dir, `${pp.basename(p)}.${randomBytes(4).toString("hex")}.tmp`);
   let phase: "mkdir" | "write" | "rename" = "mkdir";
   try {
     io.fs.mkdir(dir);

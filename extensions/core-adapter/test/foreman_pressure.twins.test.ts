@@ -226,6 +226,15 @@ test("CLI holds on consecutive samples but does not hold a stale record", async 
   }
 });
 
+test("vm_stat searches the supplied PATH from the caller cwd", async (t) => {
+  const io = ioFor(t);
+  io.env = { PATH: "./tools" };
+  const spawn = t.mock.fn<typeof io.spawn>(async () => ({ code: 0, stdout: "Pages free: 256.\n", stderr: "", timedOut: false }));
+  io.spawn = spawn;
+  assert.equal(await memMacos(io), 1n);
+  assert.deepEqual(spawn.mock.calls[0]?.arguments, ["vm_stat", [], { cwd: io.cwd, env: io.env, timeoutMs: 5000, signal: io.signal }]);
+});
+
 test("abort during pending vm_stat does not write state after probe settles", async (t) => {
   const io = ioFor(t);
   const controller = new AbortController();
@@ -237,7 +246,7 @@ test("abort during pending vm_stat does not write state after probe settles", as
   io.spawn = (cmd, argv, options) => {
     assert.equal(cmd, "vm_stat");
     assert.deepEqual(argv, []);
-    assert.deepEqual(options, { timeoutMs: 5000, signal: io.signal });
+    assert.deepEqual(options, { cwd: io.cwd, env: io.env, timeoutMs: 5000, signal: io.signal });
     markStarted();
     return child;
   };

@@ -115,7 +115,7 @@ test("unreadable package entries collect Python copytree tuples and keep the ori
 test("Windows default and explicit PATHEXT retain their own extension casing", (t) => {
   const { cwd, io } = fixture(t);
   io.fs.isExecutable = (candidate) => path.basename(candidate).toLowerCase() === "npm.exe";
-  io.env = { PATH: cwd };
+  io.env = { PATH: cwd, NoDefaultCurrentDirectoryInExePath: "1" };
   assert.equal(whichNpm(io, "win32"), path.join(cwd, "npm.EXE"));
   io.env.PATHEXT = ".exe";
   assert.equal(whichNpm(io, "win32"), path.join(cwd, "npm.exe"));
@@ -329,6 +329,75 @@ test("EPERM on a self-referential directory link fails and cleans up staging", a
   assert.equal(attempts, 2);
   assert.ok(fs.lstatSync(nm).isSymbolicLink());
   assert.throws(() => fs.lstatSync(tmp), { code: "ENOENT" });
+});
+
+test("worktree resolves dot components but repoRoot preserves its supplied spelling", async (t) => {
+  for (const [i, repoRoot] of ["repo/", "repo/.", "./repo", "missing/../repo", ""].entries()) {
+    const { cwd, nm, target, io } = fixture(t);
+    fs.rmSync(target, { recursive: true });
+    const src = path.join(cwd, "repo", "node_modules");
+    fs.mkdirSync(src, { recursive: true });
+    fs.writeFileSync(path.join(src, "sentinel"), "contents");
+    io.stdin = JSON.stringify({ repoRoot });
+    const copy = i < 3 || (win && i === 3);
+    const out = await main([], io);
+    // os.path.join preserves the separator already at the end of repoRoot.
+    const printed = `${repoRoot}${repoRoot.endsWith("/") ? "" : path.sep}node_modules`;
+    assert.ok(out.stderr.includes(copy ? `copied from ${printed} into ${cwd}` : "npm is missing"), out.stderr);
+    assert.equal(fs.existsSync(path.join(nm, "sentinel")), copy);
+  }
+  const { root, cwd, io } = fixture(t, "");
+  io.cwd = root;
+  io.fs = createFileRoot(root, { cwd: root });
+  for (const raw of ["wt/", "wt/.", "./wt", "missing/../wt", ""]) {
+    const out = await main([raw], io);
+    assert.ok(out.stderr.includes(raw ? `no lockfile in ${cwd}:` : `is not a link in ${root}:`), out.stderr);
+  }
+});
+
+test("which checks raw PATH entries and retains Python suffix spelling", (t) => {
+  const { io } = fixture(t);
+  const sep = path.sep;
+  const rows = [
+    ["tools", `tools${sep}npm`], [".", `.${sep}npm`], ["./tools", `./tools${sep}npm`],
+    ["missing/../tools", `missing/../tools${sep}npm`], [":tools", "npm"],
+    ["", null], [undefined, "npm"],
+  ] as const;
+  for (const [search, expected] of rows) {
+    const seen: string[] = [];
+    io.fs.isExecutable = (p) => { seen.push(p); return search !== undefined; };
+    io.env = search === undefined ? {} : { PATH: search };
+    const result = whichNpm(io, "linux");
+    if (search === undefined) {
+      assert.equal(result, null);
+      assert.deepEqual(seen, [`/bin${sep}npm`, `/usr/bin${sep}npm`]);
+    } else assert.equal(result, expected);
+  }
+  for (const search of ["tools", ".", "./space dir"]) {
+    const calls: string[] = [];
+    io.env = { Path: search, Pathext: ".EXE;.bat.;.CmD", NoDefaultCurrentDirectoryInExePath: "1" };
+    io.fs.isExecutable = (p) => { calls.push(p); return p.endsWith(".bat"); };
+    assert.equal(whichNpm(io, "win32"), `${search}${sep}npm.bat`);
+    assert.deepEqual(calls, [`${search}${sep}npm.EXE`, `${search}${sep}npm.bat`]);
+  }
+});
+
+test("which preserves relative spelling and POSIX spawn uses the worktree cwd", { skip: win }, async (t) => {
+  const { root, cwd, target, io } = fixture(t);
+  fs.rmSync(target, { recursive: true });
+  const tools = path.join(root, "my 'tools");
+  fs.mkdirSync(tools);
+  fs.writeFileSync(path.join(tools, "npm"), "", { mode: 0o755 });
+  io.cwd = root;
+  io.fs = createFileRoot(root, { cwd: root });
+  io.env = { PATH: "./my 'tools" };
+  const name = "./my 'tools/npm";
+  const spawn = t.mock.fn<typeof io.spawn>(async () => ({ code: null, timedOut: true, stdout: "", stderr: "" }));
+  io.spawn = spawn;
+  assert.equal(whichNpm(io), name);
+  const out = await main(["missing/../wt/.", "ignored"], io);
+  assert.deepEqual(spawn.mock.calls[0]?.arguments, [name, ["ci"], { cwd, env: io.env, timeoutMs: 540_000 }]);
+  assert.equal(out.stderr, `foreman-worktree-setup: failed: Command '["${name}", 'ci']' timed out after 540 seconds\n`);
 });
 
 test("non-string worktreePath produces the exact POSIX and Windows type diagnostics", async (t) => {

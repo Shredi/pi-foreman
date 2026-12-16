@@ -72,7 +72,8 @@ test("pipe stdin chooses worktreePath on POSIX and is ignored on Windows", (t) =
 const alternate = '{"worktreePath":"alternate"}';
 function regularInput(stdin: string): Partial<LiveCase> {
   return {
-    setup: trees, stdin,
+    setup: trees, stdin: "",
+    main: (argv, io) => main(argv, { ...io, stdin }),
     files: { "stdin.json": stdin },
     python: pythonWrapper("with open('stdin.json', 'rb') as f:\n    os.dup2(f.fileno(), sys.stdin.fileno())"),
   };
@@ -264,6 +265,74 @@ test("Windows mixed-case Path finds spaced npm.cmd and runs ci in the worktree",
     },
     env: { Path: "my tools", Pathext: ".EXE;.CMD", ComSpec: process.env.ComSpec ?? "cmd.exe" }, spawn: defaultSpawner,
   }, /npm ci .* exited 23/, undefined, assertInvocation);
+});
+
+test("worktree abspath and repoRoot join keep their distinct Python semantics", async (t) => {
+  const shapes = (p: string) => [`${p}/`, `${p}/.`, `./${p}`, `missing/../${p}`, ""];
+  for (const raw of shapes("alternate")) for (const from of ["argv", "stdin"]) {
+    await t.test(`${from}: ${JSON.stringify(raw)}`, (t) => verify(t, {
+      ...regularInput(JSON.stringify(from === "stdin" ? { worktreePath: raw } : {})),
+      argv: from === "argv" ? [raw] : [],
+    }, /copied from/, raw ? "alternate" : "cwd"));
+  }
+  for (const [i, repoRoot] of shapes("fallback").entries()) {
+    const copies = i < 3 || (i === 3 && win);
+    await t.test(`repoRoot: ${JSON.stringify(repoRoot)}`, (t) => verify(t, {
+      ...regularInput(JSON.stringify({ repoRoot })),
+      setup(roots) {
+        broken(roots);
+        const dir = path.join(roots.cwd, "fallback", "node_modules", "pkg", "nested");
+        fs.mkdirSync(dir, { recursive: true });
+        fs.writeFileSync(path.join(dir, "index.js"), content);
+      },
+    }, copies ? /copied from/ : /npm is missing/, copies ? "cwd" : undefined));
+  }
+});
+
+test("POSIX which selects in caller cwd but exec resolves relative commands in worktree", { skip: win }, async (t) => {
+  exemptFixtureNpm(t);
+  for (const [search, child, mode, body, expected] of [
+    ["tools", null, 0, "", /failed: \[Errno 2\] No such file or directory: 'tools\/npm'/],
+    ["tools", "tools", 0o755, "#!/bin/sh\nexit 29\n", /exited 29/],
+    [".", ".", 0o755, "#!/bin/sh\nexit 29\n", /exited 29/],
+    ["./tools", "tools", 0o755, "#!/bin/sh\nexit 29\n", /exited 29/],
+    ["missing/../tools", null, 0, "", /npm is missing/],
+    [":tools", ".", 0o755, "#!/bin/sh\nexit 29\n", /exited 29/],
+    ["tools/", "tools", 0o644, "#!/bin/sh\nexit 29\n", /failed: \[Errno 13\] Permission denied: 'tools\/npm'/],
+    ["tools/.", "tools", 0o755, "#!/nonexistent/interp\n", /failed: \[Errno 2\] No such file or directory: 'tools\/\.\/npm'/],
+    ...(process.platform === "darwin" ? [["tools", "tools", 0o755, "exit 29\n", /failed: \[Errno 8\] Exec format error: 'tools\/npm'/] as const] : []),
+    ["", null, 0, "", /npm is missing/],
+  ] as const) {
+    await t.test(`${JSON.stringify(search)}: ${expected.source}`, (t) => verify(t, {
+      argv: ["work"], env: { PATH: search }, spawn: defaultSpawner,
+      setup(roots) {
+        const cwd = path.join(roots.cwd, "work");
+        fs.mkdirSync(cwd);
+        broken({ ...roots, cwd });
+        fs.mkdirSync(path.join(roots.cwd, "tools"));
+        for (const dir of [roots.cwd, path.join(roots.cwd, "tools")]) fs.writeFileSync(path.join(dir, "npm"), "#!/bin/sh\nexit 23\n", { mode: 0o755 });
+        if (child !== null) {
+          const dir = path.join(cwd, child);
+          fs.mkdirSync(dir, { recursive: true });
+          fs.writeFileSync(path.join(dir, "npm"), body, { mode });
+        }
+      },
+    }, expected));
+  }
+});
+
+test("timeout diagnostics use the Python command repr and hook timeout", { skip: win }, async (t) => {
+  const tools = "space and 'quote";
+  await verify(t, {
+    env: { PATH: tools },
+    setup(roots) {
+      broken(roots);
+      fs.mkdirSync(path.join(roots.cwd, tools));
+      fs.writeFileSync(path.join(roots.cwd, tools, "npm"), "", { mode: 0o755 });
+    },
+    python: pythonWrapper("import subprocess\ndef expire(cmd, **opts):\n    raise subprocess.TimeoutExpired(cmd, opts['timeout'])\nsubprocess.run = expire"),
+    spawn: async () => ({ code: null, timedOut: true, stdout: "", stderr: "" }),
+  }, /Command '\["space and 'quote\/npm", 'ci'\]' timed out after 540 seconds/);
 });
 
 function exemptFixtureNpm(t: TestContext) {

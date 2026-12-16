@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
+import * as fs from "node:fs";
 import { request } from "node:http";
 import * as path from "node:path";
 import { test } from "node:test";
@@ -161,6 +162,75 @@ test("direct offline refused proxy exits zero and names URLError", async (t) => 
   });
   assertParity(results, 0);
   for (const r of results) assert.equal(JSON.parse(r.ts.stdout).packages[0].error, "registry unreachable (URLError)");
+});
+
+test("direct live scan skips invalid JSON, missing heartbeat and invalid ISO timestamp", async (t) => {
+  const py = await needPython(t);
+  if (!py) return;
+  const results = await runLive(py, {
+    python: { script }, main, flagSets, packageRoot: ".", argv: ["--lock", "lock.json", "--json"],
+    files: { "lock.json": '{"pi":{"name":"pi-claude-bridge","version":"github:example/fixture"}}' },
+    setup({ agentDir }) {
+      const live = path.join(agentDir, "pi-foreman", "state", "live");
+      fs.mkdirSync(live, { recursive: true });
+      for (const [name, content] of [["broken", "{broken"], ["missing", "{}"], ["invalid", '{"heartbeatAt":"not a date"}']]) {
+        fs.writeFileSync(path.join(live, `${name}.json`), content!);
+      }
+    },
+    spawn: async () => ({ code: 128, stdout: "", stderr: "", timedOut: false }),
+  });
+  assertParity(results, 0);
+  for (const r of results) assert.deepEqual(JSON.parse(r.ts.stdout).olderSessions, []);
+});
+
+test("Path spelling for lock, agent directory, and HOME; malformed live stamps are ignored", async (t) => {
+  const py = await needPython(t);
+  if (!py) return;
+  const shapes = (p: string) => [`${p}/`, `${p}/.`, `./${p}`, `missing/../${p}`, ""];
+  const win = process.platform === "win32";
+  for (const input of ["lock", "agent", "home"]) {
+    for (const [i, raw] of shapes(input === "lock" ? "lock.json" : input).entries()) {
+      await t.test(`${input}=${JSON.stringify(raw)}`, async () => {
+        const live = (input === "home" ? "home/.pi/agent" : "agent") + "/pi-foreman/state/live/";
+        const stamp = { heartbeatAt: "2099-01-01T00:00:00Z", sessionId: "valid", label: "keep", parentIntercom: "fm-parent", pid: true };
+        const env: Record<string, string> = input === "agent" ? { PI_CODING_AGENT_DIR: raw } : {};
+        if (input === "home") env[win ? "USERPROFILE" : "HOME"] = raw;
+        // Observe root HOME='' without touching the actual /.pi/agent on the test host.
+        const redirectRoot = input === "home" && raw === "" && !win;
+        const python = { code: `
+import os, sys
+sys.path.insert(0, ${JSON.stringify(path.dirname(script))})
+import foreman_update_check as uc
+from pathlib import Path
+${input !== "agent" ? "os.environ.pop('PI_CODING_AGENT_DIR', None)" : ""}
+os.environ.update(${JSON.stringify(env)})
+uc.ROOT = Path.cwd()
+older = uc.older_sessions
+uc.older_sessions = lambda directory, current: [] if ${redirectRoot ? "True" : "False"} and directory == '/.pi/agent' else older(directory, current, alive=lambda pid: True)
+sys.exit(uc.main())
+` };
+        const probe = t.mock.method(process, "kill", (pid: number) => pid === 1);
+        try {
+          const results = await runLive(py, {
+            python, flagSets, packageRoot: ".", argv: ["--lock", input === "lock" ? raw : "lock.json", "--json"],
+            files: { "lock.json": '{"pi":{"name":"pi-claude-bridge","version":"github:example/fixture"}}', "package.json": '{"version":"2.0.0"}', [live + "a.json"]: "{broken", [live + "b.json"]: JSON.stringify({ ...stamp, heartbeatAt: undefined }), [live + "c.json"]: JSON.stringify({ ...stamp, heartbeatAt: "invalid" }), [live + "d.json"]: JSON.stringify(stamp) },
+            spawn: async () => ({ code: 128, stdout: "", stderr: "", timedOut: false }),
+            main: (argv, io) => {
+              const merged = { ...io.env, ...env };
+              if (input !== "agent") delete merged.PI_CODING_AGENT_DIR;
+              if (redirectRoot) io.fs.readdir = (p) => { assert.equal(p, "/.pi/agent/pi-foreman/state/live"); return []; };
+              return main(argv, { ...io, env: merged });
+            },
+          });
+          assertParity(results, input === "lock" && (i === 4 || i === 3 && !win) ? 2 : 0);
+          if (input !== "lock") for (const r of results) {
+            const found = i < 3 || (i === 3 && win);
+            assert.equal(JSON.parse(r.ts.stdout).olderSessions.length, found ? 1 : 0);
+          }
+        } finally { probe.mock.restore(); }
+      });
+    }
+  }
 });
 
 test("update-check fuzz targets match Python tuple/ValueError and argparse results", async (t) => {

@@ -34,6 +34,45 @@ function fixture(t: TestContext) {
   return { dir, io, agent, stamp };
 }
 
+test("lock uses Path syntax but keeps the raw spelling in its diagnostic", async (t) => {
+  const { io } = fixture(t);
+  io.fetch = async () => new Response('{"dist-tags":{"latest":"1.0.0"}}');
+  for (const raw of ["packages.lock.json/", "packages.lock.json/.", "./packages.lock.json"]) {
+    assert.equal((await main(["--lock", raw], io)).exit, 0, raw);
+  }
+  if (process.platform !== "win32") {
+    const raw = "missing/../packages.lock.json";
+    assert.equal((await main(["--lock", raw], io)).stderr, `cannot read ${raw}: No such file or directory${eol}`);
+  }
+  assert.equal((await main(["--lock", ""], io)).exit, 2);
+});
+
+test("agent and home fallback keep missing parent components in live paths", async (t) => {
+  const { io, stamp } = fixture(t);
+  stamp("old", { sessionId: "old", pid: 1, label: "old", parentIntercom: "fm-parent" });
+  io.fetch = async () => new Response('{"dist-tags":{"latest":"1.0.0"}}');
+  const probe = t.mock.method(process, "kill", () => true);
+  const win = process.platform === "win32";
+  try {
+    for (const [i, raw] of ["agent/", "agent/.", "./agent", "missing/../agent", ""].entries()) {
+      io.env.PI_CODING_AGENT_DIR = raw;
+      const output = await main(["--json"], io);
+      assert.equal(JSON.parse(output.stdout).olderSessions.length, i < 3 || (win && i === 3) ? 1 : 0, raw);
+    }
+    delete io.env.PI_CODING_AGENT_DIR;
+    const live = ["home", ".pi", "agent", "pi-foreman", "state", "live"].join(path.sep);
+    io.fs.mkdir(live);
+    io.fs.writeFile(path.join(live, "old.json"), JSON.stringify({ sessionId: "old", pid: 1, heartbeatAt: new Date(now).toISOString() }));
+    const original = io.fs.readdir.bind(io.fs);
+    for (const [i, raw] of ["home/", "home/.", "./home", "missing/../home", ""].entries()) {
+      io.env[win ? "USERPROFILE" : "HOME"] = raw;
+      io.fs.readdir = i === 4 ? (p) => { assert.equal(p, `${win ? "" : "/"}${[".pi", "agent", "pi-foreman", "state", "live"].join(path.sep)}`); return []; } : original;
+      const output = await main(["--json"], io);
+      assert.equal(JSON.parse(output.stdout).olderSessions.length, i < 3 || (win && i === 3) ? 1 : 0, raw);
+    }
+  } finally { probe.mock.restore(); }
+});
+
 test("newer versions, prerelease skip, dates and notes", async () => {
   const row = await check(model(pkg), () => model(doc));
   assert.deepEqual(row.get("newer"), [model({ version: "0.76.0", published: "2026-10-04" }), model({ version: "0.77.0", published: "2026-10-06" })]);
