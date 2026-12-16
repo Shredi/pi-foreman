@@ -1,6 +1,7 @@
 // Replay kit for the TypeScript move (net 2, production since step N4): the `io` contract every port takes, the record format, a sandbox
 // builder, a replay spawner, the comparison of the net-2 table, the outcomes, the translator of the recorder's files (`fromHookRecord`)
 // and the temp-name map. The shadow worker uses it, so it imports nothing from test/; test/_parity.ts re-exports it and adds the live runner.
+import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -43,12 +44,16 @@ export interface FileRoot {
    * every member. Optional; fsroot-compat.ts builds `realpath` on it.
    */
   readlink?(p: string): string | null;
+  symlink?(target: string, dest: string): void;
+  isJunction?(p: string): boolean;
+  statfs?(p: string): { bavail: number; bsize: number } | null;
+  isExecutable?(p: string): boolean;
   /** The names in a directory, in the order the OS gives them (sort them yourself for `sorted(Path.iterdir())`; `isDir` tells directories from files). */
   readdir(p: string): string[];
-  writeFile(p: string, data: string | Uint8Array): void;
+  writeFile(p: string, data: string | Uint8Array, opts?: { mode?: number }): void;
   remove(p: string, opts?: { recursive?: boolean }): void;
   rename(from: string, to: string): void;
-  mkdir(p: string): void;
+  mkdir(p: string, opts?: { recursive?: boolean }): void;
   rmdir(p: string): void;
   /** Copies a file (effects `copyfile`, then `write` of the copy, like the recorder sees `shutil.copyfile`). */
   copyFile(from: string, to: string): void;
@@ -83,6 +88,7 @@ export interface PortIo {
   cwd: string;
   /** Node's built-in fetch behind the seam (Ruling 3). */
   fetch: typeof fetch;
+  signal?: AbortSignal;
   /**
    * The package root (the directory with `config/`, `scripts/`, ...) as `fs` can read it, for a port that reads the package's own files. Optional: when
    * unset the port uses the real package root, which is right where `fs` is rooted at the file-system root (the live runner, `boardIo`). The shadow and
@@ -326,6 +332,12 @@ export function createFileRoot(root: string, opts: { cwd?: string; onEffect?: (e
     if (!inside(base, abs) || !inside(base, realpathOfExisting(abs, write))) throw new Error(`file access outside the sandbox: ${p}`);
     return abs;
   };
+  const resolveEntry = (p: string, write = false): string => {
+    refuseLoneSurrogate(p);
+    const abs = path.resolve(cwd, p);
+    if (!inside(base, abs) || !inside(base, realpathOfExisting(path.dirname(abs), write))) throw new Error(`file access outside the sandbox: ${p}`);
+    return abs;
+  };
   const note = (e: Effect): void => opts.onEffect?.(e);
   const win = process.platform === "win32";
   return {
@@ -381,20 +393,72 @@ export function createFileRoot(root: string, opts: { cwd?: string; onEffect?: (e
       }
     },
     readlink(p) {
-      refuseLoneSurrogate(p);
-      const abs = path.resolve(cwd, p);
-      const parent = path.dirname(abs);
-      if (!inside(base, abs) || !inside(base, realpathOfExisting(parent, false))) throw new Error(`file access outside the sandbox: ${p}`);
+      const abs = resolveEntry(p);
       try {
         return fs.readlinkSync(fsArg(abs));
       } catch {
         return null;
       }
     },
+    symlink(target, dest) {
+      refuseLoneSurrogate(target);
+      const abs = resolveEntry(dest, true);
+      if (win) {
+        const parent = realpathOfExisting(path.dirname(abs), true);
+        const targetAbs = resolve(path.resolve(parent, target), false);
+        let type: "file" | "dir" = "file";
+        try {
+          if (fs.statSync(targetAbs).isDirectory()) type = "dir";
+        } catch (e) {
+          if (!errnoCode(e)) throw e;
+        }
+        fs.symlinkSync(target, abs, type);
+      } else {
+        fs.symlinkSync(fsArg(target), fsArg(abs));
+      }
+      // The Python recorder has no symlink effect in its comparison vocabulary.
+    },
+    isJunction(p) {
+      const abs = resolveEntry(p);
+      if (!win) return false;
+      const dir = path.dirname(abs);
+      if (dir === abs) return false;
+      try {
+        if (!fs.lstatSync(fsArg(abs)).isSymbolicLink()) return false;
+      } catch {
+        return false;
+      }
+      // Node exposes both Windows reparse tags as symlinks. Enumerate the parent so dangling junctions still have a LinkType.
+      const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
+        "Get-ChildItem -LiteralPath $env:PF_JDIR -Force | Where-Object { $_.Name -eq $env:PF_JNAME } | Select-Object -First 1 -ExpandProperty LinkType",
+      ], { shell: false, windowsHide: true, encoding: "utf8", env: { ...process.env, PF_JDIR: dir, PF_JNAME: path.basename(abs) } });
+      return result.stdout?.trim() === "Junction";
+    },
+    statfs(p) {
+      const abs = resolve(p, false);
+      try {
+        const st = fs.statfsSync(fsArg(abs));
+        return { bavail: st.bavail, bsize: st.bsize };
+      } catch (e) {
+        if (!errnoCode(e)) throw e;
+        return null;
+      }
+    },
+    isExecutable(p) {
+      const abs = fsArg(resolve(p, false));
+      try {
+        if (!fs.statSync(abs).isFile()) return false;
+        if (!win) fs.accessSync(abs, fs.constants.X_OK);
+        return true;
+      } catch (e) {
+        if (!errnoCode(e)) throw e;
+        return false;
+      }
+    },
     readdir: (p) => (win ? fs.readdirSync(resolve(p, false)) : fs.readdirSync(fsArg(resolve(p, false)), { encoding: "buffer" }).map(fsdecode)),
-    writeFile(p, data) {
+    writeFile(p, data, opts) {
       const abs = resolve(p);
-      fs.writeFileSync(fsArg(abs), data);
+      fs.writeFileSync(fsArg(abs), data, opts?.mode === undefined ? undefined : { mode: opts.mode });
       note({ op: "write", path: abs, blob: typeof data === "string" ? data : { b64: Buffer.from(data).toString("base64") } });
     },
     remove(p, o) {
@@ -409,9 +473,10 @@ export function createFileRoot(root: string, opts: { cwd?: string; onEffect?: (e
       fs.renameSync(fsArg(a), fsArg(b));
       note({ op: "rename", from: a, to: b });
     },
-    mkdir(p) {
-      const abs = resolve(p);
-      fs.mkdirSync(fsArg(abs), { recursive: true });
+    mkdir(p, opts) {
+      const recursive = opts?.recursive ?? true;
+      const abs = recursive ? resolve(p) : resolveEntry(p, true);
+      fs.mkdirSync(fsArg(abs), { recursive });
       note({ op: "mkdir", path: abs });
     },
     rmdir(p) {

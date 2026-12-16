@@ -7,6 +7,19 @@ import { probeDir } from "./ledgercore.ts";
 import { PyOSError, PyUncaught, PyUnicodeDecodeError } from "./pytext.ts";
 import { ShlexValueError } from "./pyshlex.ts";
 
+/** Python text-stream newline translation, applied once to the complete output stream. */
+export function pyTextLines(text: string, platform: string): string {
+  return platform === "win32" ? text.replace(/\n/g, "\r\n") : text;
+}
+
+/** Windows environment names are case-insensitive even when copied into a plain object. */
+export function envGet(env: Record<string, string>, name: string, platform: string): string | undefined {
+  if (Object.hasOwn(env, name)) return env[name];
+  if (platform !== "win32") return undefined;
+  const folded = name.toUpperCase();
+  return Object.entries(env).find(([key]) => key.toUpperCase() === folded)?.[1];
+}
+
 /** The text of the sandbox's refusal (paritykit's `createFileRoot`): a path outside the root, or one that leads out through a symlink. */
 const SANDBOX_PREFIX = "file access outside the sandbox: ";
 export const isSandboxRefusal = (e: unknown): boolean => e instanceof Error && e.message.startsWith(SANDBOX_PREFIX);

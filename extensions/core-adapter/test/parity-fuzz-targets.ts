@@ -8,10 +8,12 @@ import * as path from "node:path";
 import { splitEol } from "../ledgercore.ts";
 import { ledgerCliTargets, toolFailed } from "../ledger-bind.ts";
 import { createFileRoot } from "../paritykit.ts";
+import { classify, pressureCommand, readState } from "../foreman-pressure.ts";
+import { updateCheckOp, vkey } from "../foreman-update-check.ts";
 import { runSpawnGuard } from "../ledger-guard-spawn.ts";
 import { runStopGuard } from "../ledger-guard-stop.ts";
 import { fenceMask, isLiveLedgerName, itemLengths, openItemFindAll, outsideFences } from "../ledgerrules.ts";
-import { JSONDecodeError, pyJsonDumps, pyJsonParse, pyValueRepr } from "../pyjson.ts";
+import { dict, JSONDecodeError, pyJsonDumps, pyJsonParse, pyValueRepr, type PyDict, type PyValue } from "../pyjson.ts";
 import { PyUncaught, pyLen, pySplitlines } from "../pytext.ts";
 import { ntpath, norm, posixpath, type PyPath } from "../pynorm.ts";
 import { pyShlexSplit } from "../pyshlex.ts";
@@ -181,6 +183,154 @@ function layerMergeText(s: string): string {
   });
 }
 
+const UPDATE_CHECK = "scripts/foreman_update_check.py";
+
+function updateVkey(s: string): { key: string[] } | { type: string; message: string } {
+  try { return { key: vkey(s).map(String) }; }
+  catch (e) {
+    if (!(e instanceof PyUncaught)) throw e;
+    return { type: e.type, message: e.message };
+  }
+}
+
+function updateArgparse(s: string): { op: string; exit: number; stdout: string; stderr: string } {
+  const argv = [s.split("\x1f"), [`--lo=${s}`, "--js"], [`--json=${s}`], ["--lock", s]][pHash(s) & 3]!;
+  let exit = 0;
+  let stdout = "";
+  let stderr = "";
+  const op = updateCheckOp(argv, (e) => { exit = e.code; stdout = e.stdout; stderr = e.stderr; });
+  return { op, exit, stdout, stderr };
+}
+
+const UPDATE_CHECK_PY = String.raw`import argparse
+import contextlib
+import io
+import sys
+from unittest.mock import patch
+
+sys.path.insert(0, ${JSON.stringify(path.join(REPO, "scripts"))})
+import foreman_update_check as update
+
+def vkey_text(s):
+    try:
+        return {'key': [str(n) for n in update.vkey(s)]}
+    except ValueError as exc:
+        return {'type': type(exc).__name__, 'message': str(exc)}
+
+def argparse_text(s):
+    h = 0
+    for c in s:
+        h = (h * 31 + ord(c)) & 0xFFFFFFFF
+    args = [s.split('\x1f'), ['--lo=' + s, '--js'], ['--json=' + s], ['--lock', s]][h & 3]
+    parse = argparse.ArgumentParser.parse_args
+    class Parsed(Exception):
+        pass
+    def parsed(self, argv):
+        raise Parsed(parse(self, argv).json)
+    op, rc = 'text', 0
+    with patch.object(argparse.ArgumentParser, 'parse_args', parsed), patch.object(sys, 'argv', ['foreman_update_check.py']), patch.dict('os.environ', {'COLUMNS': '80'}), contextlib.redirect_stderr(io.StringIO()) as err, contextlib.redirect_stdout(io.StringIO()) as out:
+        try:
+            update.main(args)
+        except Parsed as exc:
+            op = 'json' if exc.args[0] else 'text'
+        except SystemExit as exc:
+            rc = exc.code
+        return {'op': op, 'exit': rc, 'stdout': out.getvalue(), 'stderr': err.getvalue()}
+`;
+
+const PRESSURE = "scripts/foreman_pressure.py";
+const P_NOW = new Date("2026-01-01T12:00:00Z");
+const P_VALUES = '{"loadPerCore":[null,1.5,1.6,2.24,2.25,2.99,3,true],"load1PerCore":[null,0.5,1.5,2.0,2.25,2.99,3.0,5.0],"freeMemMB":[null,511,512,767,768,1024,false,9007199254740993],"freeDiskGB":[null,2.49,2.5,3.74,3.75,4.0,5.0,true]}';
+const P_LIMITS = '{"maxLoadPerCore":1.5,"minFreeMemMB":1024,"minFreeDiskGB":5}';
+const P_AGES = ["2026-01-01T11:58:29Z", "2026-01-01T11:58:30Z", "2026-1-1T11:58:31Z", "2026-02-31T12:00:00Z"];
+const P_SECS = [30n, 0n, -1n, -28799999971200n, -28799999971201n, 28799999999999n, 28800000000000n, 10n ** 30n];
+const pHash = (s: string) => Array.from(s).reduce((h, c) => (h * 31 + c.codePointAt(0)!) >>> 0, 0);
+const pTokens = ["load", "mem", "disk"];
+
+function pressureClassify(s: string): string {
+  const h = pHash(s);
+  const values = pyJsonParse(P_VALUES) as Map<string, PyValue[]>;
+  const host = dict([...values].map(([key, choices], i) => [key, choices[(h >>> (i * 3)) & 7]!]));
+  host.set("note", s);
+  const prev = dict([["level", h & 4096 ? "critical" : "high"], ["severe", pTokens.filter((_, i) => h & (8192 << i))]]);
+  // Output is JSON text on both sides, preserving exact ints and their difference from floats.
+  return pyJsonDumps(classify(host, pyJsonParse(P_LIMITS) as PyDict, P_NOW, prev));
+}
+
+function pressureRead(s: string): string {
+  const h = pHash(s);
+  const text = h & 1 ? s : pyJsonDumps(dict([["at", P_AGES[(h >>> 1) & 3]!], ["level", "critical"], ["host", s], ["counter", 9007199254740993n]]));
+  const io = { now: () => +P_NOW, fs: { readFile: () => Buffer.from(text, "utf8") } };
+  return asText(() => pyJsonDumps(readState("state", P_SECS[(h >>> 3) & 7]!, io)));
+}
+
+function pressureArgv(s: string): string[] {
+  switch (pHash(s) & 3) {
+    case 0: return s.split("\x1f");
+    case 1: return ["read", "--state=x", `--sample-seconds=${s}`];
+    case 2: return ["sample", `--sta=${s}`, "--lim={}"];
+    default: return ["read", `--${s}`, "x"];
+  }
+}
+
+const PRESSURE_PY = String.raw`import argparse
+import contextlib
+import io
+import json
+import sys
+from datetime import datetime
+from unittest.mock import patch
+
+sys.path.insert(0, ${JSON.stringify(path.join(REPO, "scripts"))})
+import foreman_pressure as pressure
+
+NOW = datetime.fromisoformat('2026-01-01T12:00:00+00:00')
+
+def hash_text(s):
+    h = 0
+    for c in s:
+        h = (h * 31 + ord(c)) & 0xFFFFFFFF
+    return h
+
+def classify_text(s):
+    h = hash_text(s)
+    values = json.loads(${JSON.stringify(P_VALUES)})
+    host = {key: choices[(h >> (i * 3)) & 7] for i, (key, choices) in enumerate(values.items())}
+    host['note'] = s
+    limits = json.loads(${JSON.stringify(P_LIMITS)})
+    prev = {'level': 'critical' if h & 4096 else 'high',
+            'severe': [token for i, token in enumerate(${JSON.stringify(pTokens)}) if h & (8192 << i)]}
+    return json.dumps(pressure.classify(host, limits, NOW, prev))
+
+def read_state_text(s):
+    h = hash_text(s)
+    ages = ${JSON.stringify(P_AGES)}
+    intervals = [${P_SECS.join(", ")}]
+    text = (s.encode('utf-16-le', 'surrogatepass').decode('utf-16-le', 'replace') if h & 1 else
+            json.dumps({'at': ages[(h >> 1) & 3], 'level': 'critical', 'host': s, 'counter': 9007199254740993}))
+    with patch('builtins.open', return_value=io.StringIO(text, newline=None)):
+        try:
+            return json.dumps(pressure.read_state('state', intervals[(h >> 3) & 7], NOW))
+        except OverflowError as e:
+            return 'exc:OverflowError:' + str(e)
+
+def argparse_text(s):
+    args = [s.split('\x1f'), ['read', '--state=x', '--sample-seconds=' + s],
+            ['sample', '--sta=' + s, '--lim={}'], ['read', '--' + s, 'x']][hash_text(s) & 3]
+    parse = argparse.ArgumentParser.parse_args
+    class Parsed(Exception):
+        pass
+    def parsed(self, argv):
+        raise Parsed(parse(self, argv).cmd)
+    with patch.object(argparse.ArgumentParser, 'parse_args', parsed), contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+        try:
+            pressure.main(args)
+        except Parsed as e:
+            return e.args[0]
+        except SystemExit:
+            return 'other'
+`;
+
 export const TARGETS: FuzzTarget[] = [
   { name: "ledger_guard_stop._outside_fences", file: "core/scripts/ledger_guard_stop.py", func: "_outside_fences", ts: outsideFences },
   { name: "ledger_guard_write._is_live_ledger_name", file: "core/scripts/ledger_guard_write.py", func: "_is_live_ledger_name", ts: isLiveLedgerName },
@@ -209,4 +359,9 @@ export const TARGETS: FuzzTarget[] = [
   { name: "derive_key", file: "scripts/foreman_config.py", func: "derive_key_text", py: CONFIG_PY, ts: (s) => asText(() => `ok:${deriveKey(realCtx(), s)}`), classes: PATH_CLASSES, touchesPaths: true },
   { name: "validate_schema", file: "scripts/foreman_config.py", func: "validate_schema_text", py: CONFIG_PY, ts: validateSchemaText, classes: SCHEMA_CLASSES },
   { name: "layer_merge", file: "scripts/foreman_config.py", func: "layer_merge_text", py: CONFIG_PY, ts: layerMergeText, classes: SCHEMA_CLASSES },
+  { name: "foreman_pressure_classify", file: PRESSURE, func: "classify_text", py: PRESSURE_PY, ts: pressureClassify },
+  { name: "foreman_pressure_read_state", file: PRESSURE, func: "read_state_text", py: PRESSURE_PY, ts: pressureRead },
+  { name: "foreman_pressure_argparse", file: PRESSURE, func: "argparse_text", py: PRESSURE_PY, ts: (s) => pressureCommand(pressureArgv(s)) },
+  { name: "foreman_update_check_vkey", file: UPDATE_CHECK, func: "vkey_text", py: UPDATE_CHECK_PY, ts: updateVkey },
+  { name: "foreman_update_check_argparse", file: UPDATE_CHECK, func: "argparse_text", py: UPDATE_CHECK_PY, ts: updateArgparse },
 ];

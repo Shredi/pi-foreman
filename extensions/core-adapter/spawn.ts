@@ -6,12 +6,15 @@ export interface SpawnOptions {
   env?: Record<string, string>;
   cwd?: string;
   timeoutMs: number;
+  /** The caller already quoted the Windows command line (cmd.exe /s /c). */
+  windowsVerbatimArguments?: boolean;
   /** Aborting kills the child (SIGTERM, SIGKILL after 2 s) and resolves once it has closed. */
   signal?: AbortSignal;
 }
 
 export interface SpawnResult {
   code: number | null;
+  signal?: NodeJS.Signals | null;
   stdout: string;
   stderr: string;
   /** Set when the process could not be started (ENOENT, EACCES, bad cwd). */
@@ -70,6 +73,7 @@ export const defaultSpawner: Spawner = (command, args, options) =>
         env: options.env,
         shell: false,
         windowsHide: true,
+        windowsVerbatimArguments: options.windowsVerbatimArguments,
         stdio: ["pipe", "pipe", "pipe"],
       });
     } catch (error) {
@@ -94,7 +98,7 @@ export const defaultSpawner: Spawner = (command, args, options) =>
       if (stderr.length < MAX_OUTPUT) stderr += chunk;
     });
     child.on("error", (error) => finish({ code: null, stdout, stderr, error, timedOut }));
-    child.on("close", (code) => finish({ code, stdout, stderr, timedOut, ...(aborted ? { error: abortError() } : {}) }));
+    child.on("close", (code, signal) => finish({ code, stdout, stderr, timedOut, ...(signal ? { signal } : {}), ...(aborted ? { error: abortError() } : {}) }));
     options.signal?.addEventListener("abort", onAbort, { once: true });
     child.stdin?.on("error", () => {
       // EPIPE when the child exits before reading stdin; the exit code tells the story.

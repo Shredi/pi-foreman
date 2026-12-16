@@ -506,3 +506,93 @@ describe("FileRoot: a dangling link is followed like the OS does (real directory
       assert.deepEqual(inputs.map((x) => mk().realpath(x)), JSON.parse(r.stdout));
     }));
 });
+
+describe("step 12 FileRoot members", () => {
+  test("symlink saves relative target text from the destination directory without replacing an entry", (t) =>
+    withFx((f) => {
+      if (!links(f, t)) return;
+      f.fx.symlink!("../f.txt", "d/new-link");
+      assert.equal(path.normalize(f.fx.readlink!("d/new-link")!), path.normalize("../f.txt"));
+      assert.equal(f.fx.readFile("d/new-link").toString(), "x");
+      assert.throws(() => f.fx.symlink!("../f.txt", "d/new-link"), { code: "EEXIST" });
+      f.fx.symlink!("d", "new-dir-link");
+      assert.equal(f.fx.isDir!("new-dir-link"), true);
+    }));
+
+  test("isJunction returns false for regular entries and does not follow a final link", () =>
+    withFx((f) => {
+      for (const p of ["f.txt", "d", "missing"]) assert.equal(f.fx.isJunction!(p), false, p);
+      if (f.symlinks) {
+        for (const p of ["ldir", "lfile", "out", "dangling"]) assert.equal(f.fx.isJunction!(p), false, p);
+      }
+    }));
+
+  test("Windows junctions are visible as links without following their target", { skip: POSIX }, () =>
+    withFx((f) => {
+      fs.symlinkSync(f.outside, path.join(f.root, "junction"), "junction");
+      assert.notEqual(f.fx.readlink!("junction"), null);
+      assert.equal(f.fx.isJunction!("junction"), true);
+      assert.throws(() => f.fx.isJunction!("junction/o.txt"), /outside the sandbox/);
+      fs.symlinkSync(path.join(f.outside, "missing"), path.join(f.root, "jonction-café"), "junction");
+      assert.equal(f.fx.isJunction!("jonction-café"), true);
+    }));
+
+  test("statfs returns block statistics and null for a missing path", () =>
+    withFx((f) => {
+      const st = f.fx.statfs!(".");
+      assert.ok(st && Number.isInteger(st.bavail) && st.bavail >= 0);
+      assert.equal(st.bsize, Number(fs.statfsSync(f.root).bsize));
+      assert.equal(f.fx.statfs!("missing"), null);
+    }));
+
+  test("isExecutable requires a regular file and POSIX execute permission", () =>
+    withFx((f) => {
+      const p = path.join(f.root, "f.txt");
+      fs.chmodSync(p, 0o644);
+      assert.equal(f.fx.isExecutable!("f.txt"), !POSIX);
+      fs.chmodSync(p, 0o755);
+      assert.equal(f.fx.isExecutable!("f.txt"), true);
+      assert.equal(f.fx.isExecutable!("d"), false);
+      assert.equal(f.fx.isExecutable!("missing"), false);
+      if (f.symlinks) assert.equal(f.fx.isExecutable!("lfile"), true);
+    }));
+
+  const checks: [string, (fx: FileRoot, p: string) => unknown][] = [
+    ["symlink destination", (fx, p) => fx.symlink!("f.txt", p)],
+    ["isJunction", (fx, p) => fx.isJunction!(p)],
+    ["statfs", (fx, p) => fx.statfs!(p)],
+    ["isExecutable", (fx, p) => fx.isExecutable!(p)],
+  ];
+  for (const [name, call] of checks) {
+    test(`${name} refuses lexical and symlink-parent escapes and lone surrogates`, (t) =>
+      withFx((f) => {
+        assert.throws(() => call(f.fx, "../outside/created"), /outside the sandbox/);
+        assert.throws(() => call(f.fx, "bad\ud800"), LoneSurrogatePathError);
+        if (!links(f, t)) return;
+        assert.throws(() => call(f.fx, "out/created"), /outside the sandbox/);
+        assert.equal(fs.existsSync(path.join(f.outside, "created")), false);
+      }));
+  }
+  test("following probes refuse escaping final symlinks, and symlink refuses lone surrogates in the target", (t) =>
+    withFx((f) => {
+      assert.throws(() => f.fx.symlink!("bad\ud800", "new-link"), LoneSurrogatePathError);
+      if (!links(f, t)) return;
+      assert.throws(() => f.fx.statfs!("outfile"), /outside the sandbox/);
+      assert.throws(() => f.fx.isExecutable!("outdangling"), /outside the sandbox/);
+    }));
+});
+
+test("exclusive mkdir refuses existing entries, including a link pointing outside", (t) =>
+  withFx((f) => {
+    f.fx.mkdir("exclusive", { recursive: false });
+    for (const p of ["exclusive", "d", "f.txt"]) assert.throws(() => f.fx.mkdir(p, { recursive: false }), { code: "EEXIST" });
+    if (!links(f, t)) return;
+    for (const p of ["ldir", "dangling", "out"]) assert.throws(() => f.fx.mkdir(p, { recursive: false }), { code: "EEXIST" });
+    assert.throws(() => f.fx.mkdir("out/new", { recursive: false }), /outside the sandbox/);
+  }));
+
+test("writeFile can create a private POSIX file", { skip: !POSIX }, () =>
+  withFx((f) => {
+    f.fx.writeFile("private", "secret", { mode: 0o600 });
+    assert.equal(fs.statSync(path.join(f.root, "private")).mode & 0o777, 0o600);
+  }));
