@@ -277,7 +277,8 @@ function pressureArgv(s: string): string[] {
 function pressureArgparse(s: string): unknown {
   try {
     const ns = parsePressureArgs(pressureArgv(s), 80);
-    return { ok: true, cmd: ns.get("cmd"), state: ns.get("state"), sample_seconds: String(ns.get("sample_seconds")), limits: ns.get("limits") ?? null };
+    return { ok: true, cmd: ns.get("cmd"), state: ns.get("state"), sample_seconds: String(ns.get("sample_seconds")), limits: ns.get("limits") ?? null,
+      workspace: ns.get("workspace") ?? null, fixture: ns.get("fixture") ?? null };
   } catch (e) {
     if (!(e instanceof ArgExit)) throw e;
     // Older 3.13 patches do not quote choices or suggest a close match. Compare everything outside that version-specific phrase verbatim.
@@ -342,7 +343,8 @@ def argparse_text(s):
             pressure.main(args)
         except Parsed as e:
             ns = e.args[0]
-            return {'ok': True, 'cmd': ns.cmd, 'state': ns.state, 'sample_seconds': str(ns.sample_seconds), 'limits': getattr(ns, 'limits', None)}
+            return {'ok': True, 'cmd': ns.cmd, 'state': ns.state, 'sample_seconds': str(ns.sample_seconds), 'limits': getattr(ns, 'limits', None),
+                    'workspace': getattr(ns, 'workspace', None), 'fixture': getattr(ns, 'fixture', None)}
         except SystemExit as e:
             def invalid_choice(match):
                 line = re.sub(r''', maybe you meant (?:'[^\n']*'|"[^\n"]*")\?''', '', match[0])

@@ -118,6 +118,30 @@ test("sample reports a write phase path or a two-path rename diagnosis, without 
   assert.equal(io.fs.readFile("ordinary").toString(), "original");
 });
 
+test("POSIX sample and read preserve required components in the state and fixture paths", { skip: process.platform === "win32" }, async (t) => {
+  const io = ioFor(t);
+  const original = '{"level":"critical","at":"2099-01-01T00:00:00Z"}';
+  io.fs.writeFile("ordinary", original);
+  io.fs.writeFile("host", "{}");
+  for (const [prefix, suffix, type, message] of [["", "/", "NotADirectoryError", "[Errno 20] Not a directory"],
+    ["", "/.", "NotADirectoryError", "[Errno 20] Not a directory"], ["missing/../", "", "FileNotFoundError", "[Errno 2] No such file or directory"]]) {
+    const dest = `${prefix}ordinary${suffix}`;
+    const fixture = `${prefix}host${suffix}`;
+    const write = await main(["sample", "--state", dest, "--fixture", "host", "--limits", "{}"], io);
+    assert.equal(write.exit, 1, dest);
+    assert.ok(write.stderr.startsWith(`${type}: ${message}: `), write.stderr);
+    assert.ok(write.stderr.endsWith(`.tmp' -> '${dest}'\n`), write.stderr);
+    const stored = await main(["read", "--state", dest], io);
+    assert.equal(stored.exit, 0, dest);
+    assert.equal(JSON.parse(stored.stdout).level, "ok");
+    assert.deepEqual(JSON.parse(stored.stdout).reasons, ["missing"]);
+    assert.deepEqual(await main(["sample", "--state", "new", "--fixture", fixture, "--limits", "{}"], io),
+      { exit: 2, stdout: "", stderr: `foreman_pressure: ${message}: '${fixture}'\n` });
+    assert.equal(io.fs.readFile("ordinary").toString(), original);
+    assert.deepEqual(io.fs.readdir(".").sort(), ["host", "ordinary"]);
+  }
+});
+
 test("Windows fixture open uses CRT permission and missing-path errno", async (t) => {
   const io = ioFor(t);
   for (const [code, expected] of [["EISDIR", "[Errno 13] Permission denied"], ["ENOTDIR", "[Errno 2] No such file or directory"]]) {

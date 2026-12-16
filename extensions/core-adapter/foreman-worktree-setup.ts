@@ -5,7 +5,7 @@ import { chmod, isDir, lexists, mode, symlink } from "./fsroot-compat.ts";
 import { envGet, isSandboxRefusal, pyTextLines } from "./hookio.ts";
 import type { PortIo, PortOutput } from "./paritykit.ts";
 import { isDict, pyJsonParse, pyTruthy, type PyDict } from "./pyjson.ts";
-import { pyOSError } from "./pytext.ts";
+import { PyOSError, pyOSError, pyRepr } from "./pytext.ts";
 
 export const LOCKFILES = ["package-lock.json", "npm-shrinkwrap.json"] as const;
 export const NPM_TIMEOUT = 540;
@@ -54,22 +54,44 @@ function copyMode(fs: PortIo["fs"], dst: string, bits: number): void {
 }
 
 type QueuedLink = [target: string, from: string, dest: string, visited: ReadonlySet<string>];
+type CopyError = [src: string, dst: string, why: string];
+type Copy = { fs: PortIo["fs"]; platform: NodeJS.Platform; links: QueuedLink[]; dirModes: [string, number][]; errors: CopyError[] };
 
-function copyTree(src: string, dst: string, io: PortIo, links: QueuedLink[], dirModes: [string, number][], visited: ReadonlySet<string>, onCreate?: () => void): void {
-  const fs = io.fs;
+function collectCopyError(copy: Copy, e: unknown, from: string, to: string): void {
+  if (isSandboxRefusal(e)) throw e;
+  const file = (e as NodeJS.ErrnoException | undefined)?.path;
+  const why = e instanceof PyOSError ? e : pyOSError(e, [typeof file === "string" ? file : from], copy.platform);
+  if (!(why instanceof PyOSError)) throw e;
+  copy.errors.push([from, to, why.message]);
+}
+
+function copyTree(src: string, dst: string, copy: Copy, visited: ReadonlySet<string>, onCreate?: () => void): void {
+  const { fs, platform, links, dirModes } = copy;
+  let names: string[];
+  try {
+    names = fs.readdir(src);
+  } catch (e) {
+    // copytree scans before mkdir. A failed scan at the top is a direct OSError; a parent collects it for a child.
+    if (isSandboxRefusal(e)) throw e;
+    throw pyOSError(e, [src], platform);
+  }
   const srcMode = mode(fs, src);
   fs.mkdir(dst, { recursive: false });
   onCreate?.();
   if (srcMode !== null) dirModes.push([dst, srcMode]);
-  for (const name of fs.readdir(src)) {
+  for (const name of names) {
     const from = path.join(src, name), to = path.join(dst, name);
-    const link = fs.readlink?.(from);
-    if (link != null) links.push([link, from, to, visited]);
-    else if (isDir(fs, from)) copyTree(from, to, io, links, dirModes, visited);
-    else {
-      const bits = mode(fs, from);
-      fs.copyFile(from, to);
-      if (bits !== null) copyMode(fs, to, bits);
+    try {
+      const link = fs.readlink?.(from);
+      if (link != null) links.push([link, from, to, visited]);
+      else if (isDir(fs, from)) copyTree(from, to, copy, visited);
+      else {
+        const bits = mode(fs, from);
+        fs.copyFile(from, to);
+        if (bits !== null) copyMode(fs, to, bits);
+      }
+    } catch (e) {
+      collectCopyError(copy, e, from, to);
     }
   }
 }
@@ -97,12 +119,11 @@ export async function materialise(worktree: string, repoRoot: string | null, io:
     }
     let created = false;
     try {
-      const links: QueuedLink[] = [];
-      const dirModes: [string, number][] = [];
-      copyTree(target, tmp, io, links, dirModes, new Set(), () => { created = true; });
+      const copy: Copy = { fs, platform, links: [], dirModes: [], errors: [] };
+      copyTree(target, tmp, copy, new Set(), () => { created = true; });
       // Windows parity exception: node:fs cannot tell a junction from a directory symlink. Python copies nested junctions;
       // this port recreates them as symlinks when allowed, and copies directory targets when the OS denies link creation.
-      for (const [link, from, dest, visited] of links) {
+      for (const [link, from, dest, visited] of copy.links) {
         try {
           symlink(fs, link, dest);
         } catch (e) {
@@ -111,11 +132,16 @@ export async function materialise(worktree: string, repoRoot: string | null, io:
           const source = fs.realpath(from);
           if (visited.has(source)) throw e;
           // Track only this branch: different links may legitimately point to the same directory.
-          copyTree(source, dest, io, links, dirModes, new Set([...visited, source]));
+          try {
+            copyTree(source, dest, copy, new Set([...visited, source]));
+          } catch (error) {
+            collectCopyError(copy, error, from, dest);
+          }
         }
       }
+      if (copy.errors.length) throw new Error(`[${copy.errors.map((row) => `(${row.map(pyRepr).join(", ")})`).join(", ")}]`);
       // Fallbacks can append children to an earlier directory. Set modes child-first, after all copies and links are done.
-      for (const [dir, bits] of dirModes.reverse()) copyMode(fs, dir, bits);
+      for (const [dir, bits] of copy.dirModes.reverse()) copyMode(fs, dir, bits);
     } catch (e) {
       try {
         if (created && !isLink(tmp, io) && isDir(fs, tmp)) fs.remove(tmp, { recursive: true });

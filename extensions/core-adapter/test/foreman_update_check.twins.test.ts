@@ -232,6 +232,34 @@ test("registry header timeouts differ from refused connections", async (t) => {
   assert.equal(await errorFor(), "registry unreachable (URLError)");
 });
 
+test("real registry body failures distinguish TCP reset, early EOF and timeout after headers", async (t) => {
+  const { io } = fixture(t);
+  for (const [type, finish] of [["ConnectionResetError", (s: Socket) => s.resetAndDestroy()],
+    ["IncompleteRead", (s: Socket) => s.end()], ["TimeoutError", () => {}]] as const) await t.test(type, async (t) => {
+    let connection: Socket | undefined;
+    const server = createServer((socket) => {
+      connection = socket;
+      socket.on("error", () => {});
+      socket.once("data", () => socket.write("HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{"));
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    t.after(async () => { connection?.destroy(); server.close(); await once(server, "close"); });
+    const address = server.address();
+    assert.ok(address && typeof address !== "string");
+    const controller = new AbortController();
+    t.mock.method(AbortSignal, "timeout", () => controller.signal);
+    io.fetch = async (_url, init) => {
+      const response = await fetch(`http://127.0.0.1:${address.port}/`, init);
+      assert.ok(connection);
+      if (type === "TimeoutError") setImmediate(() => controller.abort(new DOMException("timed out", "TimeoutError")));
+      else finish(connection);
+      return response;
+    };
+    assert.equal((await check(model(pkg), (name) => fetchRegistry(name, io))).get("error"), `registry unreachable (${type})`);
+  });
+});
+
 test("real local registry responses distinguish urllib transport, HTTP and decode failures", async (t) => {
   const { io } = fixture(t);
   const reply = (socket: Socket, status: number, body: Buffer | string, length = body.length) => {

@@ -603,6 +603,61 @@ test("mode and chmod refuse direct and symlink sandbox escapes", (t) =>
     assert.equal(fs.statSync(outside).mode, mode);
   }));
 
+test("POSIX I/O preserves trailing and canceled components without touching the normalized entry", { skip: !POSIX }, () =>
+  withFx(({ fx, effects }) => {
+    for (const [p, code] of [["f.txt/", "ENOTDIR"], ["f.txt/.", "ENOTDIR"], ["missing/../f.txt", "ENOENT"]]) {
+      assert.equal(fx.exists(p!), false, p);
+      assert.equal(fx.isFile(p!), false, p);
+      assert.equal(fx.isDir!(p!), false, p);
+      assert.equal(fx.mtime(p!), null, p);
+      for (const op of [() => fx.readFile(p!), () => fx.writeFile(p!, "new"), () => fx.remove(p!),
+        () => fx.remove(p!, { recursive: true }), () => fx.rename("d/in.txt", p!), () => fx.copyFile("d/in.txt", p!)]) {
+        assert.throws(op, { code }, p);
+      }
+    }
+    assert.throws(() => fx.rename("d/in.txt", "d/.."), { code: /^(EINVAL|ENOTEMPTY|EISDIR|EBUSY)$/ });
+    assert.equal(fx.readFile("f.txt").toString(), "x");
+    assert.equal(fx.readFile("d/in.txt").toString(), "y");
+    assert.deepEqual(effects, []);
+  }));
+
+test("POSIX mkdir and rename source keep required path components", { skip: !POSIX }, () =>
+  withFx(({ fx, effects }) => {
+    for (const p of ["f.txt/", "f.txt/."]) {
+      assert.throws(() => fx.mkdir(p), { code: "ENOTDIR" }, p);
+      assert.throws(() => fx.rename(p, "renamed"), { code: "ENOTDIR" }, p);
+    }
+    assert.throws(() => fx.rename("missing/../f.txt", "renamed"), { code: "ENOENT" });
+    assert.throws(() => fx.mkdir("missing/../f.txt"), { code: "EEXIST" });
+    assert.equal(fx.isDir!("missing"), true, "makedirs creates the required prefix before failing");
+    assert.equal(fx.readFile("f.txt").toString(), "x");
+    assert.equal(fx.exists("renamed"), false);
+    assert.deepEqual(effects, []);
+  }));
+
+test("returning to the root after a lexical or symlink escape still refuses the path", (t) =>
+  withFx(({ fx, outside, symlinks, root }) => {
+    const paths = ["../outside/../root/f.txt", `${root}/../root/f.txt`];
+    if (symlinks) {
+      fs.symlinkSync(root, path.join(outside, "return"), "dir");
+      fs.symlinkSync(path.join(outside, "return"), path.join(root, "roundtrip"), "dir");
+      paths.push("out/../root/f.txt", "out/return/f.txt", "roundtrip/f.txt");
+    } else t.diagnostic("no symlink right");
+    for (const p of paths) {
+      assert.throws(() => fx.resolve(p), /outside the sandbox/);
+      assert.throws(() => fx.readFile(p), /outside the sandbox/);
+      assert.throws(() => fx.rename("d/in.txt", p), /outside the sandbox/);
+    }
+  }));
+
+test("POSIX follows an in-root symlink before '..' and keeps effect paths normalized", { skip: !POSIX }, (t) =>
+  withFx((f) => {
+    if (!links(f, t)) return;
+    assert.equal(f.fx.readFile("lsub/../in.txt").toString(), "y");
+    f.fx.writeFile("d/sub/.././new.txt", "new");
+    assert.deepEqual(f.effects, [{ op: "write", path: path.join(f.root, "d", "new.txt"), blob: "new" }]);
+  }));
+
 test("writeFile can create a private POSIX file", { skip: !POSIX }, () =>
   withFx((f) => {
     f.fx.writeFile("private", "secret", { mode: 0o600 });

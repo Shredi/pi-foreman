@@ -60,6 +60,23 @@ class RegistryHttpError extends Error {
   }
 }
 
+function transportError(e: unknown, signal: AbortSignal, body = false): PyUncaught {
+  if (isSandboxRefusal(e)) throw e;
+  if (signal.aborted || (e instanceof Error && (e.name === "TimeoutError" || e.name === "AbortError"))) {
+    return new PyUncaught("TimeoutError", "timed out");
+  }
+  const cause = (e instanceof Error ? e.cause : undefined) as NodeJS.ErrnoException | undefined;
+  // Fetch wraps the status-line failure. Node 26 can omit Node 22's parser code; both expose an assertion for status codes below 100.
+  const badStatus = cause?.code === "HPE_INVALID_CONSTANT" || cause?.code === "HPE_INVALID_STATUS"
+    || (cause?.name === "HTTPParserError" && /\((?:Expected HTTP\/|Expected space after version|Invalid status code)/.test(cause.message))
+    || (cause?.code === "ERR_ASSERTION" && cause.message.trimEnd().endsWith("\n  assert(statusCode >= 100)"));
+  let type = body ? "IncompleteRead" : "URLError";
+  if (cause?.code === "ECONNRESET" && cause.syscall === "read") type = "ConnectionResetError";
+  else if (!body && cause?.code === "UND_ERR_SOCKET" && cause.message === "other side closed") type = "RemoteDisconnected";
+  else if (!body && badStatus) type = "BadStatusLine";
+  return new PyUncaught(type, e instanceof Error ? e.message : String(e));
+}
+
 export async function fetchRegistry(name: string, io: PortIo): Promise<PyValue> {
   if (typeof name !== "string") throw new PyUncaught("TypeError", "quote_from_bytes() expected bytes");
   const url = REGISTRY + encodePkg(name);
@@ -68,20 +85,7 @@ export async function fetchRegistry(name: string, io: PortIo): Promise<PyValue> 
   try {
     response = await io.fetch(url, { headers: { Accept: "application/json" }, signal });
   } catch (e) {
-    if (isSandboxRefusal(e)) throw e;
-    if (signal.aborted || (e instanceof Error && (e.name === "TimeoutError" || e.name === "AbortError"))) {
-      throw new PyUncaught("TimeoutError", "timed out");
-    }
-    const cause = (e instanceof Error ? e.cause : undefined) as NodeJS.ErrnoException | undefined;
-    // Fetch wraps the status-line failure. Node 26 can omit Node 22's parser code; both expose an assertion for status codes below 100.
-    const badStatus = cause?.code === "HPE_INVALID_CONSTANT" || cause?.code === "HPE_INVALID_STATUS"
-      || (cause?.name === "HTTPParserError" && /\((?:Expected HTTP\/|Expected space after version|Invalid status code)/.test(cause.message))
-      || (cause?.code === "ERR_ASSERTION" && cause.message.trimEnd().endsWith("\n  assert(statusCode >= 100)"));
-    let type = "URLError";
-    if (cause?.code === "UND_ERR_SOCKET" && cause.message === "other side closed") type = "RemoteDisconnected";
-    else if (cause?.code === "ECONNRESET" && cause.syscall === "read") type = "ConnectionResetError";
-    else if (badStatus) type = "BadStatusLine";
-    throw new PyUncaught(type, e instanceof Error ? e.message : String(e));
+    throw transportError(e, signal);
   }
   if (!response.ok) {
     if (response.body) await response.body.cancel();
@@ -91,8 +95,7 @@ export async function fetchRegistry(name: string, io: PortIo): Promise<PyValue> 
   try {
     bytes = await response.arrayBuffer();
   } catch (e) {
-    if (isSandboxRefusal(e)) throw e;
-    throw new PyUncaught(signal.aborted ? "TimeoutError" : "IncompleteRead", e instanceof Error ? e.message : String(e));
+    throw transportError(e, signal, true);
   }
   return pyJsonParse(decodeUtf8Strict(new Uint8Array(bytes)));
 }

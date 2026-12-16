@@ -83,6 +83,44 @@ test("failed copy keeps the link and leaves no partial staging directory", async
   assert.deepEqual(fs.readdirSync(cwd).sort(), ["node_modules", "package-lock.json"]);
 });
 
+test("unreadable package entries collect Python copytree tuples and keep the original link", { skip: win || process.getuid?.() === 0 }, async (t) => {
+  const { target, nm, tmp, io } = fixture(t);
+  const pkg = path.join(target, "pkg");
+  const bad = path.join(pkg, `a'"\\.js`);
+  const sub = path.join(pkg, "nested");
+  fs.writeFileSync(bad, "");
+  fs.mkdirSync(sub);
+  fs.chmodSync(bad, 0);
+  fs.chmodSync(sub, 0);
+  const quote = (p: string) => `'${p.replaceAll("\\", "\\\\").replaceAll("'", "\\'")}'`;
+  try {
+    const out = await main([], io);
+    const tuples = fs.readdirSync(pkg).filter((name) => name !== "index.js").map((name) => {
+      const src = path.join(pkg, name), dst = path.join(tmp, "pkg", name);
+      const why = `[Errno 13] Permission denied: ${quote(src)}`;
+      return `(${quote(src)}, ${quote(dst)}, ${name === "nested" ? JSON.stringify(why) : quote(why)})`;
+    });
+    // The live Python comparison pins scandir order; assert both exact tuples here.
+    assert.match(out.stderr, /^foreman-worktree-setup: failed: \[/);
+    for (const tuple of tuples) assert.ok(out.stderr.includes(tuple), out.stderr);
+    assert.equal(out.exit, 0);
+    assert.equal(fs.readlinkSync(nm), target);
+    assert.equal(fs.existsSync(tmp), false);
+  } finally {
+    fs.chmodSync(bad, 0o600);
+    fs.chmodSync(sub, 0o700);
+  }
+});
+
+test("Windows default and explicit PATHEXT retain their own extension casing", (t) => {
+  const { cwd, io } = fixture(t);
+  io.fs.isExecutable = (candidate) => path.basename(candidate).toLowerCase() === "npm.exe";
+  io.env = { PATH: cwd };
+  assert.equal(whichNpm(io, "win32"), path.join(cwd, "npm.EXE"));
+  io.env.PATHEXT = ".exe";
+  assert.equal(whichNpm(io, "win32"), path.join(cwd, "npm.exe"));
+});
+
 test("shrinkwrap counts, no lockfile keeps the link, missing worktree exits zero", async (t) => {
   assert.deepEqual(LOCKFILES, ["package-lock.json", "npm-shrinkwrap.json"]);
   const { root, nm, cwd, io } = fixture(t, "");
@@ -214,7 +252,7 @@ test("npm timeout, spawn errors, exit code, signal, and unavailable status", asy
   for (const [result, expected] of cases) {
     const { cwd, target, io } = fixture(t);
     fs.rmSync(target, { recursive: true });
-    const npm = path.join(cwd, win ? "npm.exe" : "npm");
+    const npm = path.join(cwd, win ? "npm.EXE" : "npm");
     fs.writeFileSync(npm, "", { mode: 0o755 });
     io.env = { PATH: cwd };
     const spawn = t.mock.fn<typeof io.spawn>(async () => ({ code: null, timedOut: false, stdout: "", stderr: "", ...result }));

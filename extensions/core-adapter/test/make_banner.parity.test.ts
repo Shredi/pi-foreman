@@ -67,6 +67,22 @@ test("sandbox copy --check fresh, stale, CRLF and missing match Python on both f
   }
 });
 
+test("--out operands are ignored by both the banner generator and checker", async (t) => {
+  const py = await needPython(t);
+  if (!py) return;
+  for (const raw of ["ordinary/.", "ordinary/", "missing/../ordinary"]) {
+    for (const prefix of [[], ["--check"]]) {
+      const results = await runLive(py, {
+        python: { script: "scripts/make_banner.py" }, main, flagSets, packageRoot: ".",
+        argv: [...prefix, "--out", raw],
+        files: { "scripts/make_banner.py": makeBannerSrc, ordinary: "keep", ...(prefix.length ? { "banner.svg": buildSvg() } : {}) },
+      });
+      assertParity(results, 0);
+      for (const r of results) assert.equal(r.ts.writes.size, prefix.length ? 0 : 1);
+    }
+  }
+});
+
 test("non-ASCII sandbox directory generate and --check match Python on both flag sets", async (t) => {
   const py = await needPython(t);
   if (!py) return;

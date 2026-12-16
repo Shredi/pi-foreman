@@ -90,13 +90,17 @@ test("all three pressure fuzz targets agree with their Python bridges and are JS
 
 test("pressure argparse fuzz adapter retains parse values and exit diagnostics", async (t) => {
   const target = TARGETS.find(({ name }) => name === "foreman_pressure_argparse")!;
-  const inputs = ["sample\x1f--state=a\x1f--limits={}", "9007199254740992", "help", "é", ""];
+  const base = "sample\x1f--state=a\x1f--limits={}";
+  const inputs = [base, "9007199254740992", `${base}\x1f--workspace=a\x1f--fixture=ad`, `${base}\x1f--workspace=b\x1f--fixture=bf`, "help", "é", ""];
   const expected = inputs.map((input) => target.ts(input));
-  assert.deepEqual(expected.slice(0, 2), [
-    { ok: true, cmd: "sample", state: "a", sample_seconds: "30", limits: "{}" },
-    { ok: true, cmd: "read", state: "x", sample_seconds: "9007199254740992", limits: null },
+  const sample = { ok: true, cmd: "sample", state: "a", sample_seconds: "30", limits: "{}" };
+  assert.deepEqual(expected.slice(0, 4), [
+    { ...sample, workspace: ".", fixture: null },
+    { ok: true, cmd: "read", state: "x", sample_seconds: "9007199254740992", limits: null, workspace: null, fixture: null },
+    { ...sample, workspace: "a", fixture: "ad" },
+    { ...sample, workspace: "b", fixture: "bf" },
   ]);
-  assert.match(JSON.stringify(expected.slice(2)), /usage: foreman_pressure/);
+  assert.match(JSON.stringify(expected.slice(4)), /usage: foreman_pressure/);
   const py = await needPython(t);
   if (!py) return;
   const file = pySourceFile(target.name, target.py!);
@@ -148,10 +152,26 @@ test("sample leaves state mode 0600 in Python and TS", { skip: process.platform 
   }
 });
 
+test("live POSIX reads and fixtures match Python for paths that do not name regular files as written", { skip: process.platform === "win32" }, async (t) => {
+  const py = await needPython(t);
+  if (!py) return;
+  for (const raw of ["host/", "host/.", "missing/../host", "dir/.."]) {
+    for (const argv of [["read", "--state", raw], ["sample", "--state", "new", "--fixture", raw, "--limits", "{}"]]) {
+      const reading = argv[0] === "read";
+      for (const r of await runLive(py, { python, main, flagSets, argv, clock: now, volatile: at, files: { host: future }, setup: ({ cwd }) => fs.mkdirSync(path.join(cwd, "dir")) })) {
+        assert.equal(r.comparison.equal, true, `${argv.join(" ")}: ${JSON.stringify(r.comparison.diffs)}`);
+        assert.equal(r.ts.exit, reading ? 0 : 2);
+        if (reading) assert.deepEqual(JSON.parse(r.ts.stdout).reasons, ["missing"]);
+        assert.equal(r.ts.writes.size, 0);
+      }
+    }
+  }
+});
+
 test("live POSIX writeState destination class matches Python, including contents and mode", { skip: process.platform === "win32" }, async (t) => {
   const py = await needPython(t);
   if (!py) return;
-  for (const dest of ["ordinary/", "state-dir", "state-dir/", "missing/", "host/pressure.json", "readonly/pressure.json", "link-to-file", "pressure.json"]) {
+  for (const dest of ["ordinary/", "ordinary/.", "missing/../ordinary", "state-dir/..", "state-dir", "state-dir/", "missing/", "host/pressure.json", "readonly/pressure.json", "link-to-file", "pressure.json"]) {
     await t.test(dest, { skip: dest.startsWith("readonly/") && process.getuid?.() === 0 }, async () => {
       const ok = dest === "link-to-file" || dest === "pressure.json";
       const results = await runLive(py, {
@@ -167,7 +187,8 @@ test("live POSIX writeState destination class matches Python, including contents
           return out;
         },
         flagSets, clock: now,
-        volatile: [...at, { name: "tmp-suffix", pattern: /[a-z0-9_]{8}(?=\.tmp')/, reason: "random tempfile suffix; retain basename and paths" }],
+        volatile: [...at, { name: "tmp-suffix", pattern: /[a-z0-9_]{8}(?=\.tmp')/, reason: "random tempfile suffix; retain basename and paths" },
+          ...(dest === "state-dir/.." ? [{ name: "tmp-dir", pattern: /(?<=Invalid argument: ')[^'\n]+(?=\/\.\.\.)/, reason: "the recorder cannot substitute cwd before a basename starting with '..'" }] : [])],
         argv: ["sample", "--state", dest, "--fixture", "host", "--limits", "{}"],
         files: { host: "{}", ordinary: "original", "pressure.json": "old" },
         setup({ cwd }) {

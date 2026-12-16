@@ -145,6 +145,38 @@ test("copies nested file and preserves relative symlink", async (t) => {
   }, /copied from/, "cwd");
 });
 
+test("live POSIX copytree permission errors flatten in scandir order; root scandir errors stay direct", { skip: win || process.getuid?.() === 0 }, async (t) => {
+  const quoted = `a'"\\.js`;
+  for (const [label, unreadable] of [["one", [quoted]], ["many", ["z.js", quoted, "nested/index.js", "denied"]], ["root", [".."]]] as const) {
+    await t.test(label, (t) => verify(t, {
+      volatile: [],
+      setup(roots) {
+        trees(roots);
+        const pkg = path.join(roots.repoTop, "node_modules", "pkg");
+        fs.writeFileSync(path.join(pkg, "z.js"), "z");
+        fs.writeFileSync(path.join(pkg, quoted), "quoted");
+        fs.mkdirSync(path.join(pkg, "denied"));
+      },
+      python: pythonWrapper(`pkg = os.path.join(os.path.realpath('node_modules'), 'pkg')\nfiles = [os.path.normpath(os.path.join(pkg, p)) for p in ${JSON.stringify(unreadable)}]\nfor p in files:\n    os.chmod(p, 0)`,
+        `for p in files:\n    os.chmod(p, 0o700)\nassert os.path.islink('node_modules') and not os.path.lexists('node_modules.foreman-tmp')`),
+      async main(argv, io) {
+        const pkg = path.join(io.fs.realpath("node_modules"), "pkg");
+        for (const p of unreadable) fs.chmodSync(path.join(pkg, p), 0);
+        try {
+          return await main(argv, io);
+        } finally {
+          for (const p of unreadable) fs.chmodSync(path.join(pkg, p), 0o700);
+          assert.notEqual(io.fs.readlink?.("node_modules"), null);
+          assert.equal(io.fs.exists("node_modules.foreman-tmp"), false);
+        }
+      },
+    }, label === "root" ? /failed: \[Errno 13\] Permission denied:/ : /failed: \[\(.*Permission denied:/, undefined, (side) => {
+      assert.equal(side.writes.size, 0);
+      assert.deepEqual(side.ops, []);
+    }));
+  }
+});
+
 test("live POSIX copytree modes and nested dangling/relative symlinks", { skip: win }, async (t) => {
   const nested = path.join("pkg", "nested");
   const file = path.join(nested, "index.js");

@@ -184,83 +184,50 @@ function inside(root: string, p: string): boolean {
   return rel === "" || (rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
 }
 
-class LinkLoop extends Error {}
+type CheckPrefix = (prefix: string, mustBeInside: boolean) => void;
 
-/**
- * The real path of the absolute `p` for the sandbox check: the longest existing prefix resolved by the OS, the rest appended. A symlink that cannot be resolved
- * (dangling: its target does not exist) is followed by hand like the OS does, since a write through it creates the target: the target is walked component by
- * component from the link's REAL directory, each component that is a link is followed, and a `..` goes up from the real path so far (never folded lexically).
- * An unreadable link throws the sandbox error (fail closed). On POSIX more than 40 hops (a loop) leaves `p` as it is: the OS fails every call through a loop with ELOOP (nothing is created), and the Python oracle keeps a loop as it is.
- * On Windows a relative link target is resolved as TEXT (joined to the link's real directory, `..` folded lexically) and the result is walked again, each link in it a new hop;
- * more than 40 hops (a loop: the OS fails it with ERROR_CANT_RESOLVE_FILENAME) leave `p` as it is for a read, as on POSIX and in the Python oracle, and throw the sandbox error for a write (fail closed).
- */
-function realpathOfExisting(p: string, write = false, hops = { n: 0 }): string {
+function readCheckedLink(p: string): string {
+  let raw: Buffer;
   try {
-    return walkRealpath(p, hops);
-  } catch (e) {
-    if (e instanceof LinkLoop) {
-      if (process.platform === "win32" && write) throw new Error(`file access outside the sandbox: too many links: ${p}`);
-      return p;
-    }
-    throw e;
+    raw = fs.readlinkSync(fsArg(p), { encoding: "buffer" });
+  } catch {
+    throw new Error(`file access outside the sandbox: link cannot be read: ${p}`);
+  }
+  try {
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(raw);
+  } catch {
+    throw new Error(`file access outside the sandbox: link target is not valid UTF-8: ${p}`);
   }
 }
 
-function walkRealpath(p: string, hops: { n: number }): string {
-  let cur = p;
-  const tail: string[] = [];
-  for (;;) {
-    try {
-      return path.join(nativeRealpath(cur), ...tail.reverse());
-    } catch {
-      let link: string | undefined;
-      let isLink = false;
-      let raw: Buffer;
-      try {
-        isLink = fs.lstatSync(fsArg(cur)).isSymbolicLink();
-      } catch {
-        // not there (or not readable): go up
+/** Win32 folds dot components before following reparse points, including in relative link targets. */
+function winRealpath(p: string, check: CheckPrefix, write: boolean, entry = false, hops = { n: 0 }): string {
+  const volume = path.parse(p).root;
+  const parts = p.slice(volume.length).split(path.sep).filter(Boolean);
+  let at = volume;
+  for (const [i, part] of parts.entries()) {
+    const next = path.join(at, part);
+    check(next, false);
+    if (entry && i === parts.length - 1) return next;
+    let st: fs.Stats | undefined;
+    try { st = fs.lstatSync(next); } catch { /* Missing or unreadable: keep its spelling. */ }
+    if (st?.isSymbolicLink()) {
+      if (++hops.n > 40) {
+        if (write) throw new Error(`file access outside the sandbox: too many links: ${p}`);
+        return p;
       }
-      if (isLink) {
-        try {
-          raw = fs.readlinkSync(fsArg(cur), { encoding: "buffer" });
-        } catch {
-          throw new Error(`file access outside the sandbox: link cannot be read: ${cur}`);
-        }
-        // A target with a raw non-UTF-8 byte cannot be held as a string without turning it into U+FFFD (another name): refused like a path outside the sandbox.
-        try {
-          link = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(raw);
-        } catch {
-          throw new Error(`file access outside the sandbox: link target is not valid UTF-8: ${cur}`);
-        }
+      at = winRealpath(path.resolve(at, readCheckedLink(next)), check, write, false, hops);
+    } else {
+      at = next;
+      if (st) {
+        // Restore disk casing and expand short names, without following an unchecked link.
+        try { at = fs.realpathSync.native(next); } catch { /* Keep the original spelling. */ }
+        check(at, false);
       }
-      if (link !== undefined) {
-        if (++hops.n > 40) throw new LinkLoop();
-        if (process.platform === "win32") {
-          // Windows joins a relative target to the link's directory and folds `..` as text before it follows the result.
-          return path.join(walkRealpath(path.win32.resolve(walkRealpath(path.dirname(cur), hops), link), hops), ...tail.reverse());
-        }
-        const root = path.isAbsolute(link) ? path.parse(link).root : "";
-        let acc = root || walkRealpath(path.dirname(cur), hops);
-        // POSIX from here (Windows returned above): a backslash is part of a name
-        for (const comp of link.slice(root.length).split("/")) {
-          if (comp === "" || comp === ".") continue;
-          acc = comp === ".." ? path.dirname(acc) : walkRealpath(path.join(acc, comp), hops);
-        }
-        return path.join(acc, ...tail.reverse());
-      }
-      const parent = path.dirname(cur);
-      if (parent === cur) return p;
-      tail.push(path.basename(cur));
-      cur = parent;
     }
   }
-}
-
-/** `fs.realpathSync.native` without the UTF-8 round trip: the answer keeps a raw byte as its surrogate escape. */
-function nativeRealpath(p: string): string {
-  if (process.platform === "win32") return fs.realpathSync.native(p);
-  return fsdecode(fs.realpathSync.native(fsArg(p), { encoding: "buffer" }));
+  check(at, true);
+  return at;
 }
 
 const errnoCode = (e: unknown): boolean => {
@@ -269,17 +236,18 @@ const errnoCode = (e: unknown): boolean => {
 };
 
 /**
- * CPython's `posixpath.realpath(filename)` (non-strict): `filename` is taken as written (a `..` after a symlink goes up from the link's target), a relative one starts at
- * `cwd`. An OSError of lstat or readlink keeps the part as it is; any other error (a NUL in the name: ValueError in Python) is thrown.
+ * Walk an absolute POSIX path as written (`..` after a symlink goes up from its target), checking each component. Missing components are kept, like Python's
+ * non-strict realpath. A link we cannot read is refused rather than trusting its unresolved spelling.
  */
-function posixRealpath(filename: string, cwd: string): string {
+function posixRealpath(filename: string, check: CheckPrefix, entry: boolean): string {
   const rest: (string | null)[] = filename.split("/").reverse();
   let partCount = rest.length;
-  let p = filename.startsWith("/") ? "/" : cwd;
+  let p = "/";
   const seen = new Map<string, string | null>();
   while (partCount) {
     const name = rest.pop();
     if (name === null) {
+      check(p, true); // Even a link to an ancestor must not leave the sandbox and re-enter through its suffix.
       seen.set(rest.pop() as string, p);
       continue;
     }
@@ -287,33 +255,26 @@ function posixRealpath(filename: string, cwd: string): string {
     if (!name || name === ".") continue;
     if (name === "..") {
       p = p.slice(0, p.lastIndexOf("/")) || "/";
+      check(p, true);
       continue;
     }
     const newpath = p === "/" ? `/${name}` : `${p}/${name}`;
-    let target: string;
-    let raw: Buffer;
+    check(newpath, false);
+    let isLink = false;
     try {
-      if (!fs.lstatSync(fsArg(newpath)).isSymbolicLink()) {
-        p = newpath;
-        continue;
-      }
-      if (seen.has(newpath)) {
-        const cached = seen.get(newpath);
-        p = cached ?? newpath; // a link that is still being resolved is a loop: kept as it is
-        continue;
-      }
-      raw = fs.readlinkSync(fsArg(newpath), { encoding: "buffer" });
+      isLink = !newpath.includes("\0") && !(entry && partCount === 0) && fs.lstatSync(fsArg(newpath)).isSymbolicLink();
     } catch (e) {
       if (!errnoCode(e)) throw e;
+    }
+    if (!isLink) {
       p = newpath;
       continue;
     }
-    // A link target with a raw non-UTF-8 byte cannot be held as a string without turning it into U+FFFD (another name): refused like a path outside the sandbox.
-    try {
-      target = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(raw);
-    } catch {
-      throw new Error(`file access outside the sandbox: link target is not valid UTF-8: ${newpath}`);
+    if (seen.has(newpath)) {
+      p = seen.get(newpath) ?? newpath; // a link that is still being resolved is a loop: kept as it is
+      continue;
     }
+    const target = readCheckedLink(newpath);
     if (target.startsWith("/")) p = "/";
     seen.set(newpath, null);
     rest.push(newpath, null);
@@ -321,6 +282,7 @@ function posixRealpath(filename: string, cwd: string): string {
     rest.push(...parts);
     partCount += parts.length;
   }
+  check(p, true);
   return p;
 }
 
@@ -328,27 +290,46 @@ function posixRealpath(filename: string, cwd: string): string {
 export function createFileRoot(root: string, opts: { cwd?: string; onEffect?: (e: Effect) => void } = {}): FileRoot {
   const base = fs.realpathSync.native(root);
   const cwd = opts.cwd ?? base;
-  const resolve = (p: string, write = true): string => {
-    refuseLoneSurrogate(p);
-    const abs = path.resolve(cwd, p);
-    if (!inside(base, abs) || !inside(base, realpathOfExisting(abs, write))) throw new Error(`file access outside the sandbox: ${p}`);
-    return abs;
-  };
-  const resolveEntry = (p: string, write = false): string => {
-    refuseLoneSurrogate(p);
-    const abs = path.resolve(cwd, p);
-    if (!inside(base, abs) || !inside(base, realpathOfExisting(path.dirname(abs), write))) throw new Error(`file access outside the sandbox: ${p}`);
-    return abs;
-  };
-  const note = (e: Effect): void => opts.onEffect?.(e);
   const win = process.platform === "win32";
+  const checked = (p: string, write: boolean, entry = false): { raw: string; real: string } => {
+    refuseLoneSurrogate(p);
+    const abs = path.resolve(cwd, p);
+    const check = (prefix: string, mustBeInside: boolean): void => {
+      if (!inside(base, prefix) && (mustBeInside || !inside(prefix, base))) throw new Error(`file access outside the sandbox: ${p}`);
+    };
+    check(abs, true);
+    const drive = win ? path.parse(p).root : "";
+    const absolute = win
+      ? `${path.resolve(cwd, drive)}${path.sep}${p.slice(drive.length)}`
+      : path.isAbsolute(p) ? p : `${cwd}/${p}`;
+    const volume = path.parse(absolute).root;
+    const parts = absolute.slice(volume.length).split(win ? /[\\/]/ : "/");
+    let prefix = volume;
+    for (const part of parts) {
+      if (!part || part === ".") continue;
+      if (win && part === "..") winRealpath(prefix, check, write);
+      prefix = path.join(prefix, part);
+      check(prefix, part === "..");
+    }
+    if (!win) return { raw: p === "" ? p : absolute, real: posixRealpath(absolute, check, entry) };
+    // Win32 folds dot components before following reparse points. Keep the trailing separator for native I/O.
+    const real = winRealpath(abs, check, write, entry && !/[\\/]$/.test(p));
+    const raw = /[\\/]$/.test(p) && !abs.endsWith(path.sep) ? abs + path.sep : abs;
+    return { raw, real };
+  };
+  const resolve = (p: string, write = true): string => checked(p, write).raw;
+  const resolveEntry = (p: string, write = false): string => checked(p, write, true).raw;
+  const note = (e: Effect): void => opts.onEffect?.(e);
+  const normalized = (p: string): string => path.resolve(cwd, p);
   return {
     root: base,
-    resolve,
+    resolve(p) {
+      checked(p, true);
+      return normalized(p);
+    },
     realpath(p) {
-      const abs = resolve(p, false); // refuses a path that is outside, or leads out through an existing symlink
-      const real = win ? realpathOfExisting(abs, false) : posixRealpath(p, posixRealpath(cwd, "/"));
-      if (!inside(base, real)) throw new Error(`file access outside the sandbox: ${p}`);
+      const { raw, real } = checked(p, false);
+      if (!win && raw.includes("\0")) fs.lstatSync(fsArg(raw)); // Python realpath raises on NUL, unlike a missing path.
       return real;
     },
     isFile(p) {
@@ -418,7 +399,7 @@ export function createFileRoot(root: string, opts: { cwd?: string; onEffect?: (e
       refuseLoneSurrogate(target);
       const abs = resolveEntry(dest, true);
       if (win) {
-        const parent = realpathOfExisting(path.dirname(abs), true);
+        const parent = checked(path.dirname(abs), true).real;
         const targetAbs = resolve(path.resolve(parent, target), false);
         let type: "file" | "dir" = "file";
         try {
@@ -453,49 +434,58 @@ export function createFileRoot(root: string, opts: { cwd?: string; onEffect?: (e
         return false;
       }
     },
-    readdir: (p) => (win ? fs.readdirSync(resolve(p, false)) : fs.readdirSync(fsArg(resolve(p, false)), { encoding: "buffer" }).map(fsdecode)),
+    readdir(p) {
+      // libuv's scandir sorts names; opendir/readdir retains the OS order, like Python's os.scandir.
+      // Node accepts the buffer encoding here too, though OpenDirOptions omits it.
+      const dir = fs.opendirSync(fsArg(resolve(p, false)), { encoding: (win ? "utf8" : "buffer") as BufferEncoding });
+      try {
+        const names: string[] = [];
+        for (let e = dir.readSync(); e; e = dir.readSync()) names.push(Buffer.isBuffer(e.name) ? fsdecode(e.name) : e.name);
+        return names;
+      } finally {
+        dir.closeSync();
+      }
+    },
     writeFile(p, data, opts) {
       const abs = resolve(p);
       fs.writeFileSync(fsArg(abs), data, opts?.mode === undefined ? undefined : { mode: opts.mode });
-      note({ op: "write", path: abs, blob: typeof data === "string" ? data : { b64: Buffer.from(data).toString("base64") } });
+      note({ op: "write", path: normalized(p), blob: typeof data === "string" ? data : { b64: Buffer.from(data).toString("base64") } });
     },
     remove(p, o) {
       const abs = resolve(p);
       const dir = fs.lstatSync(fsArg(abs)).isDirectory();
       fs.rmSync(fsArg(abs), { recursive: o?.recursive ?? false });
-      note({ op: o?.recursive && dir ? "rmtree" : "remove", path: abs });
+      note({ op: o?.recursive && dir ? "rmtree" : "remove", path: normalized(p) });
     },
     rename(from, to) {
       const a = resolve(from);
       const b = resolve(to);
-      // A trailing separator requires a directory; path.resolve removes it. Pass it to the OS only after checking containment.
-      const trailing = win ? /[\\/]$/.test(to) : to.endsWith("/");
-      fs.renameSync(fsArg(a), fsArg(trailing && !b.endsWith(path.sep) ? b + path.sep : b));
-      note({ op: "rename", from: a, to: b });
+      fs.renameSync(fsArg(a), fsArg(b));
+      note({ op: "rename", from: normalized(from), to: normalized(to) });
     },
     mkdir(p, opts) {
       const recursive = opts?.recursive ?? true;
       const abs = recursive ? resolve(p) : resolveEntry(p, true);
       fs.mkdirSync(fsArg(abs), { recursive });
-      note({ op: "mkdir", path: abs });
+      note({ op: "mkdir", path: normalized(p) });
     },
     rmdir(p) {
       const abs = resolve(p);
       fs.rmdirSync(fsArg(abs));
-      note({ op: "rmdir", path: abs });
+      note({ op: "rmdir", path: normalized(p) });
     },
     copyFile(from, to) {
       const a = resolve(from);
       const b = resolve(to);
       fs.copyFileSync(fsArg(a), fsArg(b));
-      note({ op: "copyfile", from: a, to: b });
-      note({ op: "write", path: b, blob: blobOfBytes(fs.readFileSync(fsArg(b))) });
+      note({ op: "copyfile", from: normalized(from), to: normalized(to) });
+      note({ op: "write", path: normalized(to), blob: blobOfBytes(fs.readFileSync(fsArg(b))) });
     },
     move(from, to) {
       const a = resolve(from);
       const b = resolve(to);
       fs.renameSync(fsArg(a), fsArg(b));
-      note({ op: "move", from: a, to: b });
+      note({ op: "move", from: normalized(from), to: normalized(to) });
     },
   };
 }
