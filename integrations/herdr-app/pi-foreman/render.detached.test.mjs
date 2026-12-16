@@ -274,6 +274,67 @@ with patch.object(f, 'hc_terminal_addresses', return_value={'t5', 't7'}), patch.
   });
 }
 
+for (const [source, title] of [
+  ["live", "blocked child with its own live file beats an older registry record"],
+  ["restart", "recently restarted registry child beats a later-opened record"],
+]) {
+  test(`reused hcTerminal: ${title} and its row peeks the terminal`, () => {
+    const doc = execFileSync("python", ["-B", "-c", `
+import datetime
+import sys
+from unittest.mock import patch
+
+sys.path.insert(0, 'scripts')
+import foreman_radar as f
+
+now = 1800000000
+parent = 'fm-parent-222222'
+
+def stamp(age):
+    return datetime.datetime.fromtimestamp(now - age).isoformat()
+
+def entry(label, age):
+    return dict(label=label, child=f'fm-{label}-111111', handoff=f'/m/{label}', cwd='.', backend='hc',
+                opened=stamp(age), status='open', hc=dict(address='t5', parent='t4'), parent=parent)
+
+live = [dict(label='restarted', sessionId='abc', intercomId=parent, hcTerminal='t7', state='idle',
+             heartbeatAt=stamp(5), startedAt=stamp(20), lastEventAt=stamp(5), pid=345)]
+handoffs = {}
+if sys.argv[1] == 'live':
+    old, new = entry('old', 85), entry('new', 40)
+    live.append(dict(label='new', sessionId='current', intercomId=new['child'], hcTerminal='t5', state='blocked',
+                     heartbeatAt=stamp(5), startedAt=stamp(40), lastEventAt=stamp(5), pid=123))
+    registry = [old, new]
+else:
+    new, old = entry('new', 1600), entry('old', 900)
+    new['restartedEpoch'] = now - 200
+    handoffs['new'] = dict(child=new['child'], parent=parent, has=['brief.md'], piSessionId='sess-aaaa1111')
+    registry = [new, old]
+
+with patch.object(f, 'hc_terminal_addresses', return_value={'t5', 't7'}), patch.object(f, 'process_alive', side_effect=lambda p: p in (123, 345)):
+    registry = f.mark_gone(registry, live, now)
+    roots = f.build(dict(live=live, registry=registry, handoffs=handoffs, usage={}, trace={}), now)
+    roots = [n for n in roots if f.finish(n, now, 24)]
+    print(f.json_line(roots, now, 'unicode', f.load_symbols()))
+`, source], { cwd: new URL("../../../", import.meta.url), encoding: "utf8" });
+    const { root } = render({
+      agents: [{ address: "t7", pane: "p1", space: 1, tab_name: "restarted", status: "idle", program: { name: "pi" } }],
+      terminals: [
+        { address: "t7", state: "live", foreground: { pid: 345 } },
+        { address: "t5", state: "live", parent: "t4", name: "fm-new-111111", status: "blocked", foreground: { pid: 123 } },
+      ],
+      roots: buildTree(parseRadarDoc(doc).nodes),
+    });
+    assert.equal(count(root, "new"), 1);
+    const names = byId(root, "name:hc:t5");
+    assert.equal(names.length, 1);
+    assert.ok(texts(names[0]).includes("new"), "t5 must belong to the new child");
+    assert.equal(typeof names[0].props.on_click, "function");
+    names[0].props.on_click({}, { spawn: (fn) => fn() });
+    assert.deepEqual(stubs.world.runCalls, [["terminal.peek", { terminal: "t5" }]]);
+  });
+}
+
 test("reused hcTerminal: waiting orphan sharing address with a retained closed entry renders in Detached with click target", () => {
   const { root } = render({
     agents: [],

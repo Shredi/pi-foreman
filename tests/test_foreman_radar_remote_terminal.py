@@ -127,6 +127,39 @@ class LocalTerminal(Base):
         self.assertEqual(nodes["fm-live-1"]["hcTerminal"], "t9")
         self.assertIsNone(nodes["fm-live-2"]["hcTerminal"])
 
+    def test_only_live_file_node_owns_reused_address(self):
+        live_dir = self.base / "state" / "live"
+        live_dir.mkdir()
+        for sid, age in [("a-current", 5), ("z-old-live-file", 700)]:
+            (live_dir / (sid + ".json")).write_text(json.dumps({
+                "sessionId": sid, "intercomId": sid, "state": "blocked", "hcTerminal": "t5",
+                "heartbeatAt": stamp(age), "lastEventAt": stamp(age), "startedAt": stamp(age + 30),
+            }), "utf-8")
+        self.registry([
+            {"child": "old-open", "handoff": "/m/open", "opened": stamp(85), "status": "open", "hc": {"address": "t5"}},
+            {"child": "pending", "handoff": "/m/pending", "opened": stamp(15), "status": "pending", "hc": {"address": "t5"}},
+            {"child": "remote", "handoff": "/m/remote", "opened": stamp(10), "status": "open", "machine": "alpha", "hc": {"address": "t5"}},
+        ])
+        self.assertEqual({key: node["hcTerminal"] for key, node in self.nodes().items()}, {
+            "a-current": "t5", "z-old-live-file": None, "old-open": None, "pending": None, "remote": "t5",
+        })
+
+    def test_registry_address_owner_uses_latest_open_or_restart_epoch(self):
+        for restart_age, other_age, other_status, reverse in [
+            (200, 900, "open", False),  # restart beats a later open
+            (1800, 1700, "open", False),  # a newer open beats its own older restart
+            (200, 200, "open", True),  # later in registry wins a tie across sources
+            (200, 900, "pending", False),  # pending can claim but cannot duplicate the address
+        ]:
+            with self.subTest(restart_age=restart_age, other_age=other_age, other_status=other_status, reverse=reverse):
+                entries = [
+                    {"child": "restarted", "handoff": "/m/restarted", "opened": stamp(1600), "restartedEpoch": NOW - restart_age,
+                     "status": "open", "hc": {"address": "t5"}},
+                    {"child": "other", "handoff": "/m/other", "opened": stamp(other_age), "status": other_status, "hc": {"address": "t5"}},
+                ]
+                self.registry(entries[::-1] if reverse else entries)
+                self.assertEqual([key for key, node in self.nodes().items() if node["hcTerminal"] == "t5"], ["restarted"])
+
 
 class HandoffOnly(Base):
     def test_stale_handoff_only_child_is_closed(self):
