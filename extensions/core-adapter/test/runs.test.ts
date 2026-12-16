@@ -46,6 +46,18 @@ test("state: working -> done; a run never reads an ask state from permission eve
   assert.equal(c.info("nope"), null);
 });
 
+test("anyActive matches roles of launched runs until they end", () => {
+  const c = new ChildRuns();
+  c.onLaunchCall("call1", { launchId: null, role: "reviewer", rung: null });
+  assert.equal(c.anyActive(["reviewer"]), false);
+  c.onLaunched("call1", "run1", []);
+  assert.equal(c.anyActive(["builder", "reviewer"]), true);
+  assert.equal(c.anyActive(["builder"]), false);
+  assert.equal(c.anyActive([]), false);
+  c.onRunEnd("run1");
+  assert.equal(c.anyActive(["reviewer"]), false);
+});
+
 test("a foreground run that ends before its launch result is done at once", () => {
   const c = new ChildRuns();
   c.onRunEnd("run9", 5);

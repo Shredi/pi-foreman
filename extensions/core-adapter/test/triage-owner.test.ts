@@ -129,6 +129,10 @@ test("E.2: multiple blocks release together without clearing review state or sto
   assert.deepEqual(entry(w).gate, before.gate);
   assert.deepEqual(entry(w).plan, before.plan);
   assert.ok((await w.traceEvents()).some((e) => e.released === "below_floor,review_failed,review_running,checkpoint_pending"));
+  const notesBefore = w.notes.length;
+  select(a, async () => "keep");
+  await call(a, "trivial", { scope });
+  assert.ok(w.notes.slice(notesBefore).some((text) => text.includes(`review_running: run-${ongoing.id}`)), "the same reviewer still blocks another lowering");
   await a.endRunRecord(ongoing.id, { verdict: "incomplete", reason: "Stopped without a verdict" });
   const builder = await a.agentLaunch("builder", "Make the remaining change");
   assert.equal(builder.blocked, null);
@@ -309,22 +313,17 @@ test("E.7: release without a checkpoint still requires a PASS to end a parent ph
 test("E.8: owner lower is not applied if the ledger write fails", async (t) => {
   const { w, a } = await risky(t);
   await a.writeLedger(ledgerAt("heavy"));
-  const dir = path.dirname(ledger(w));
+  const file = ledger(w);
+  const saved = `${file}.saved`;
   select(a, async () => {
-    fs.chmodSync(dir, 0o555);
-    fs.chmodSync(ledger(w), 0o444);
+    fs.renameSync(file, saved);
+    fs.mkdirSync(file);
     return "lower";
   });
-  if (process.getuid?.() === 0) return t.skip("root can write a read-only folder");
-  try {
-    assert.match((await call(a, "standard", { scope: { ...scope, risks: ["migration"] } })).content[0].text, /\[ledger_write_failed\]/);
-  } finally {
-    fs.chmodSync(dir, 0o755);
-    fs.chmodSync(ledger(w), 0o644);
-  }
+  assert.match((await call(a, "standard", { scope: { ...scope, risks: ["migration"] } })).content[0].text, /\[ledger_write_failed\]/);
   assert.equal(entry(w).tier, "heavy");
   assert.deepEqual(entry(w).risks, ["migration"]);
-  assert.equal(fs.readFileSync(ledger(w), "utf8"), ledgerAt("heavy"));
+  assert.equal(fs.readFileSync(saved, "utf8"), ledgerAt("heavy"));
 });
 
 for (const restore of ["reload", "resume", "fork"]) {
@@ -343,24 +342,29 @@ for (const restore of ["reload", "resume", "fork"]) {
   });
 }
 
-test("E.4e: after release a resume or a launch without sizing does not re-add the dropped kind", async (t) => {
-  const { w, a } = await risky(t, ["migration", "guard"], { config: { ladder: { sizing: { enabled: false } } }, ceremony: { planReview: false } });
-  await a.writeLedger(ledgerAt("heavy"));
-  w.state.answer = "approve";
-  assert.equal((await a.checkpoint()).decision, "approve");
-  const first = await a.agentLaunch("builder", "Make a change", { risk: ["migration"] });
-  assert.equal(first.blocked, null);
-  a.endRunAs(first.id, "builder", "Completed");
-  w.state.answer = "lower";
-  assert.equal((await call(a, "standard", { scope: { ...scope, risks: ["migration"] } })).details.decision, "lowered");
-  const resumed = await a.agentLaunch("builder", "Continue", { action: "resume", id: `run-${first.id}`, message: "Continue", risk: ["migration"] });
-  assert.equal(resumed.blocked, null);
-  a.endRunAs(resumed.id, "builder", "Completed");
-  const fresh = await a.agentLaunch("builder", "Make a change", { risk: ["migration"] });
-  assert.equal(fresh.blocked, null);
-  assert.equal(entry(w).tier, "standard");
-  assert.deepEqual(entry(w).risks, ["guard"]);
-});
+for (const enabled of [false, true]) {
+  test(`E.4e: after release only a fresh launch with sizing enabled re-adds the dropped kind (sizing=${enabled})`, async (t) => {
+    const { w, a } = await risky(t, ["migration", "guard"], { config: { ladder: { sizing: { enabled } } }, ceremony: { planReview: false } });
+    const sizedRisk = { size: { files: ["item.ts"] }, risk: ["migration"] };
+    await a.writeLedger(ledgerAt("heavy"));
+    w.state.answer = "approve";
+    assert.equal((await a.checkpoint()).decision, "approve");
+    const first = await a.agentLaunch("builder", "Make a change", sizedRisk);
+    assert.equal(first.blocked, null);
+    await a.endRunAs(first.id, "builder", "Completed");
+    w.state.answer = "lower";
+    assert.equal((await call(a, "standard", { scope: { ...scope, risks: ["migration"] } })).details.decision, "lowered");
+    const resumed = await a.agentLaunch("builder", "Continue", { action: "resume", id: `run-${first.id}`, message: "Continue", ...sizedRisk });
+    assert.equal(resumed.blocked, null);
+    assert.equal(entry(w).tier, "standard");
+    assert.deepEqual(entry(w).risks, ["guard"]);
+    await a.endRunAs(resumed.id, "builder", "Completed");
+    const fresh = await a.agentLaunch("builder", "Make a change", sizedRisk);
+    assert.equal(fresh.blocked, null);
+    assert.equal(entry(w).tier, enabled ? "heavy" : "standard");
+    assert.deepEqual(entry(w).risks, enabled ? ["guard", "migration"] : ["guard"]);
+  });
+}
 
 test("E.11: scoped trace masks quoted paths, caps scope at 320 and leaves unscoped releases absent", async (t) => {
   const { w, a } = await risky(t);

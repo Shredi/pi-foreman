@@ -176,6 +176,11 @@ export class ChildRuns {
     return { ms: r.endedAt !== null ? r.endedAt - r.startedAt : null, cost: u?.cost ?? 0 };
   }
 
+  /** Whether a run with one of `roles` was launched and has not ended. */
+  anyActive(roles: readonly string[]): boolean {
+    return [...this.rows.values()].some((r) => r.endedAt === null && r.roles.some((x) => roles.includes(x)));
+  }
+
   /** IDs of runs with one of `roles` that were launched and have not ended. */
   activeIds(roles: readonly string[]): string[] {
     return [...this.rows.values()].filter((r) => r.endedAt === null && r.roles.some((x) => roles.includes(x))).map((r) => r.runId);
