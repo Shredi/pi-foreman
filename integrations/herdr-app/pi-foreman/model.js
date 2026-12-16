@@ -534,7 +534,10 @@ export function joinAgents(agents, tree, machine = null, taken = new Set()) {
   const prefix = machine ? `${machine}/` : "";
   const byTerminal = new Map();
   for (const n of allSessions(tree)) {
-    if (n.hcTerminal && n.state !== "done" && !n.machine && !byTerminal.has(n.hcTerminal)) byTerminal.set(n.hcTerminal, n);
+    if (!n.hcTerminal || n.state === "done" || n.machine) continue;
+    const prev = byTerminal.get(n.hcTerminal);
+    const live = !isEnded(n) && n.state !== "lost" && n.state !== "stale";
+    if (!prev || (isEnded(prev) && !isEnded(n)) || (live && (prev.state === "lost" || prev.state === "stale"))) byTerminal.set(n.hcTerminal, n);
   }
   for (const a of agents) {
     const addr = str(a?.address);
@@ -1608,7 +1611,7 @@ export function adoptOrphans(all, tree, listed = []) {
     if (n.machine || !n.hcTerminal || n.state === "done" || n.state === "closed" || n.state === "finished") continue;
     const prev = nodeByAddr.get(n.hcTerminal);
     const live = n.state !== "lost" && n.state !== "stale";
-    if (!prev || (live && (prev.state === "lost" || prev.state === "stale"))) nodeByAddr.set(n.hcTerminal, n);
+    if (!prev || (isEnded(prev) && !isEnded(n)) || (live && (prev.state === "lost" || prev.state === "stale"))) nodeByAddr.set(n.hcTerminal, n);
   }
 
   const adopted = new Map();

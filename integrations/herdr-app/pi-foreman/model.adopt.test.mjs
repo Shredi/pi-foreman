@@ -214,3 +214,19 @@ test("chain of orphans: child of an orphan adopts orphan parent regardless of te
   assert.equal(b.parent, "t-a");
   assert.equal(b.orphan, undefined);
 });
+
+test("reused hcTerminal: adoptOrphans prefers a non-ended node over an ended lost node", () => {
+  const raw = [
+    { address: "t-parent", state: "live" },
+    { address: "t5", state: "live", parent: "t-old" },
+  ];
+  const tree = [
+    treeOf(sess("ended", "old-lost", { hcTerminal: "t5", state: "lost" })),
+    treeOf(sess("p", "parent", { hcTerminal: "t-parent" }, [
+      sess("open-kid", "new-lost", { hcTerminal: "t5", state: "lost", regOpen: true, parent: "p" }),
+    ])),
+  ];
+  const out = adoptOrphans(raw, tree, ["t-parent"]);
+  assert.equal(out.find((t) => t.address === "t5").parent, "t-parent");
+  assert.equal(out.find((t) => t.address === "t5").orphan, undefined);
+});

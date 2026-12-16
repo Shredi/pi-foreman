@@ -225,3 +225,22 @@ test("terminals without a radar node (shell and pi mirror) with gone parent do n
   assert.ok(!ts.includes("zsh"));
   assert.ok(ts.includes("No agent status yet."));
 });
+
+test("reused hcTerminal: waiting orphan sharing address with a retained closed entry renders in Detached with click target", () => {
+  const { root } = render({
+    agents: [],
+    terminals: [{ address: "t5", state: "live", parent: "t4", name: "fm-new-111111", status: "blocked", foreground: { pid: 123 } }],
+    roots: [
+      treeOf(sess("fm-old-111111", "old", { hcTerminal: "t5", state: "closed", parent: "fm-missing-222222" })),
+      treeOf(sess("fm-new-111111", "new", { hcTerminal: "t5", state: "lost", regOpen: true, parent: "fm-missing-222222" })),
+    ],
+  });
+  const ts = texts(root);
+  assert.ok(ts.includes("Detached"));
+  assert.equal(count(root, "new"), 1);
+  assert.equal(byId(root, "row:hc:t5").length, 1);
+  const [name] = byId(root, "name:hc:t5");
+  assert.ok(name);
+  name.props.on_click({}, { spawn: (fn) => fn() });
+  assert.deepEqual(stubs.world.runCalls, [["terminal.peek", { terminal: "t5" }]]);
+});

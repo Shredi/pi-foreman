@@ -1021,8 +1021,8 @@ def build(data, now):
             last = e.get("last")
             n["last"] = parse_ts(last.get("at")) if isinstance(last, dict) else None
             addr = (e.get("hc") or {}).get("address") if isinstance(e.get("hc"), dict) else None
-            n["hcTerminal"] = addr if isinstance(addr, str) and addr else None
             if isinstance(e.get("machine"), str) and e["machine"]:
+                n["hcTerminal"] = addr if isinstance(addr, str) and addr else None
                 n["machine"] = e["machine"]
                 n["name"] += "@" + e["machine"]
                 # the local `hc attach` terminal the registry stored for this remote session (the sidebar merges it into the card)
@@ -1042,6 +1042,8 @@ def build(data, now):
                 n["glyph"], n["state"] = reg_glyph(e.get("status"), opened, now, bool(ho and "result.md" in ho["has"]))
                 if e.get("status") == "open" and not e.get("gone"):
                     n["regOpen"] = True
+                if e.get("status") in ("open", "pending") and not e.get("gone"):
+                    n["hcTerminal"] = addr if isinstance(addr, str) and addr else None
             if e.get("gone"):  # process and terminal gone: over, not live and not idle
                 n["glyph"], n["state"] = "idle", "closed"
             n["last"] = n["last"] or opened

@@ -70,6 +70,22 @@ class LocalTerminal(Base):
                         "hc": {"address": "t5"}}])
         self.assertEqual(self.nodes()["c1"]["hcTerminal"], "t5")
 
+    def test_pending_local_entry_gets_its_hc_address(self):
+        self.registry([{"label": "demo", "child": "c1", "handoff": "/m/x", "opened": stamp(30), "parent": "", "status": "pending",
+                        "hc": {"address": "t5"}}])
+        self.assertEqual(self.nodes()["c1"]["hcTerminal"], "t5")
+
+    def test_closed_gone_failed_local_entries_have_none(self):
+        self.registry([
+            {"label": "closed", "child": "c1", "handoff": "/m/x1", "opened": stamp(900), "parent": "", "status": "closed", "hc": {"address": "t5"}},
+            {"label": "gone", "child": "c2", "handoff": "/m/x2", "opened": stamp(900), "parent": "", "status": "open", "gone": True, "hc": {"address": "t5"}},
+            {"label": "failed", "child": "c3", "handoff": "/m/x3", "opened": stamp(900), "parent": "", "status": "failed", "hc": {"address": "t5"}},
+        ])
+        nodes = self.nodes()
+        self.assertIsNone(nodes["c1"]["hcTerminal"])
+        self.assertIsNone(nodes["c2"]["hcTerminal"])
+        self.assertIsNone(nodes["c3"]["hcTerminal"])
+
     def test_local_entry_without_hc_has_none(self):
         self.registry([
             {"label": "no-hc", "child": "c1", "handoff": "/m/x1", "opened": stamp(600), "parent": "", "status": "open"},

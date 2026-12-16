@@ -171,3 +171,24 @@ for (const tabbed of [false, true]) {
     assert.equal(byId(root, "agent:t-kid").length, 0, "not duplicated as a top-level block");
   });
 }
+
+test("reused hcTerminal after parent restart: waiting child sharing address with closed sibling renders with click target", () => {
+  const { root } = render({
+    agents: [{ address: "t7", pane: "p1", space: 1, space_name: "work", status: "idle", tab_name: "restarted", program: { name: "pi" } }],
+    terminals: [
+      { address: "t7", state: "live", foreground: { pid: 345 } },
+      { address: "t5", state: "live", parent: "t4", name: "fm-new-111111", status: "blocked", foreground: { pid: 123 } },
+    ],
+    roots: [treeOf(sess("fm-parent-222222", "restarted", { pid: 345, hcTerminal: "t7" }, [
+      sess("fm-old-111111", "old", { hcTerminal: "t5", state: "closed", parent: "fm-parent-222222" }),
+      sess("fm-new-111111", "new", { hcTerminal: "t5", state: "lost", regOpen: true, parent: "fm-parent-222222" }),
+    ]))],
+  });
+  assert.equal(count(root, "new"), 1);
+  assert.equal(count(root, "old"), 0);
+  assert.equal(byId(root, "row:hc:t5").length, 1);
+  const [name] = byId(root, "name:hc:t5");
+  assert.ok(name, "clickable terminal row exists");
+  name.props.on_click({}, { spawn: (fn) => fn() });
+  assert.deepEqual(stubs.world.runCalls, [["terminal.peek", { terminal: "t5" }]]);
+});
