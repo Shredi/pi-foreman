@@ -4,7 +4,9 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { test } from "node:test";
+import { normalizePublicSubagentExecution } from "../../../node_modules/pi-subagents/src/extension/public-execution.js";
 import { flattenSubagentToolOptions } from "../../../node_modules/pi-subagents/src/extension/subagent-options.js";
+import { createSubagentExecutor } from "../../../node_modules/pi-subagents/src/runs/foreground/subagent-executor.js";
 import { LadderState, onBottomRung } from "../ladder.ts";
 import { writeWork } from "../worktool.ts";
 import { tick, world } from "./_r46world.ts";
@@ -173,7 +175,7 @@ test("a resumed run is checked again: the earlier report is consumed, so a resum
 test("a builder launch with parts carries the [pi-foreman parts] task line with the count; without parts there is none", async (t) => {
   const withParts = await start(t, 4);
   const task = String((withParts.a.inputOf(withParts.r.id) as { task?: unknown }).task);
-  assert.match(task, /(^|\n)\[pi-foreman parts\] this brief has 4 numbered parts: call the work_report tool \(it is in your tool list\) with every part number before you finish; never write the part report as text or a fenced JSON block, which does not count\n\n/);
+  assert.match(task, /(^|\n)\[pi-foreman parts\] this brief has 4 numbered parts: call the work_report tool with every part number before you finish; never write the part report as text or a fenced JSON block, which does not count\n\n/);
   const without = await start(t, null);
   assert.doesNotMatch(String((without.a.inputOf(without.r.id) as { task?: unknown }).task), /\[pi-foreman parts\]/);
 });
@@ -188,18 +190,14 @@ test("a resume of a parts launch carries the [pi-foreman parts] line in the deli
   const launchTask = String(a.inputOf(r.id)?.task);
   const line = launchTask.slice(0, launchTask.indexOf("\n\n") + 2);
   assert.match(line, /^\[pi-foreman parts\] this brief has 3 numbered parts: call the work_report tool [^\n]+\n\n$/);
-  for (const [extra, expected] of [
-    [{ message: "go on" }, "go on"],
-    [{ options: { message: "check part 2" } }, "check part 2"],
-    [{ message: "use this", options: { message: "not this", index: 0 } }, "use this"],
-    [{ task: "use the task fallback" }, "use the task fallback"],
-    [{}, ""],
+  for (const [extra, field, expected] of [
+    [{ message: "go on" }, "message", "go on"],
+    [{ task: "use the task fallback" }, "task", "use the task fallback"],
   ] as const) {
     const res = await a.agentLaunch("builder", "", { action: "resume", id: `run-${r.id}`, ...extra });
     assert.equal(res.blocked, null, String(res.blocked));
     const params = flattenSubagentToolOptions(a.inputOf(res.id)!);
-    assert.equal(params.message, line + expected);
-    if ("options" in extra && "index" in extra.options) assert.equal(params.index, 0);
+    assert.equal(params[field], line + expected);
   }
 
   // resume of a launch without parts carries no [pi-foreman parts] line
@@ -209,4 +207,55 @@ test("a resume of a parts launch carries the [pi-foreman parts] line in the deli
   const resPlain = await a.agentLaunch("builder", "ignored", { action: "resume", id: `run-${plain.id}`, message: "keep going" });
   assert.equal(resPlain.blocked, null, String(resPlain.blocked));
   assert.equal((a.inputOf(resPlain.id) as { message?: unknown }).message, "keep going");
+});
+
+test("a parts resume leaves misplaced options.message for pi-subagents to reject", async (t) => {
+  const { a, r } = await start(t);
+  await a.endEvent(endEvent(`run-${r.id}`));
+  await tick();
+  for (const guidance of [{}, { message: "use this instead" }]) {
+    const raw = { action: "resume", id: `run-${r.id}`, ...guidance, options: { message: "check part 2", index: 0 } };
+    const input = structuredClone(raw);
+    assert.throws(() => flattenSubagentToolOptions(raw), /'message' is a top-level field, not an option/);
+    assert.equal(await a.checkCall("subagent", input), undefined);
+    assert.deepEqual(input.options, raw.options);
+    assert.throws(() => flattenSubagentToolOptions(input), /'message' is a top-level field, not an option/);
+  }
+});
+
+test("a parts resume treats unset message placeholders as absent and prefixes the task fallback", async (t) => {
+  const { a, r } = await start(t);
+  await a.endEvent(endEvent(`run-${r.id}`));
+  await tick();
+  const line = String(a.inputOf(r.id)?.task).split("\n\n")[0] + "\n\n";
+  for (const [message, task] of [["null", "check part 2"], [null, " \tcheck part 2 \n"]] as const) {
+    const input = { action: "resume", id: `run-${r.id}`, message, task };
+    const before = normalizePublicSubagentExecution(flattenSubagentToolOptions(input));
+    assert.equal(await a.checkCall("subagent", input), undefined);
+    assert.equal(input.message, message);
+    const params = flattenSubagentToolOptions(input);
+    assert.equal((params.message ?? params.task ?? "").trim(), line + "check part 2");
+    // The pinned public tool refuses task on management calls, even though the executor accepts it as fallback.
+    assert.equal(before.ok, false);
+    assert.deepEqual(normalizePublicSubagentExecution(params), before);
+  }
+});
+
+test("a parts resume with missing or blank guidance still requires message", async (t) => {
+  const { a, r } = await start(t);
+  await a.endEvent(endEvent(`run-${r.id}`));
+  await tick();
+  // The executor rejects empty guidance before it needs a real run or a child runner.
+  const executor = createSubagentExecutor({ config: {}, state: {} } as unknown as Parameters<typeof createSubagentExecutor>[0]);
+  const ctx = a.ctx as unknown as Parameters<typeof executor.executePublic>[4];
+  for (const guidance of [{}, { message: " \t" }, { message: "null", task: "null" }]) {
+    const raw = { action: "resume", id: `run-${r.id}`, ...guidance };
+    const input = structuredClone(raw);
+    assert.equal(await a.checkCall("subagent", input), undefined);
+    assert.equal(input.message, raw.message);
+    assert.equal(input.task, raw.task);
+    const result = await executor.executePublic("resume", flattenSubagentToolOptions(input), new AbortController().signal, undefined, ctx);
+    assert.equal(result.isError, true);
+    assert.deepEqual(result.content, [{ type: "text", text: "action='resume' requires message." }]);
+  }
 });

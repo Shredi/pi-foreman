@@ -6197,12 +6197,10 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           const launch = target ? launchOfRun(s, target) : undefined;
           const count = (launch ? s.launches.get(launch)?.parts : undefined) ?? (target ? s.ledgerByRun.get(target)?.parts?.count : undefined);
           if (count) {
-            // pi-subagents accepts message only at the top level and otherwise uses task.
-            const opts = input.options && typeof input.options === "object" && !Array.isArray(input.options) ? (input.options as Record<string, unknown>) : null;
-            const nestedMessage = typeof opts?.message === "string" ? opts.message : undefined;
-            if (opts && nestedMessage !== undefined) delete opts.message;
-            const message = (typeof input.message === "string" ? input.message : nestedMessage) ?? (typeof input.task === "string" ? input.task : "");
-            input.message = partsTaskLine(count) + message;
+            // pi-subagents drops exact "null" placeholders, then trims message ?? task.
+            const field = (input.message ?? "null") === "null" ? "task" : "message";
+            const followUp = input[field];
+            if (typeof followUp === "string" && followUp !== "null" && followUp.trim()) input[field] = partsTaskLine(count) + followUp.trim();
           }
         }
         // R26 item 3: a reviewer launched after an open FAIL of its own checkout names the head that FAIL reviewed (its record's head lands in reviewSync); a FAIL of another checkout never counts

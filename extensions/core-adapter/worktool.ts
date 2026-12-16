@@ -172,4 +172,4 @@ export function checkParts(dir: string, launchId: string, count: number, runId: 
 export const partsLine = (open: string): string => (open === NO_TOOL_LINE ? open : `parts not done: ${open}`);
 
 /** The task line of a builder launch with `parts`: it tells the builder the launch asked for a part report. */
-export const partsTaskLine = (count: number): string => `[pi-foreman parts] this brief has ${count} numbered parts: call the ${WORK_TOOL} tool (it is in your tool list) with every part number before you finish; never write the part report as text or a fenced JSON block, which does not count\n\n`;
+export const partsTaskLine = (count: number): string => `[pi-foreman parts] this brief has ${count} numbered parts: call the ${WORK_TOOL} tool with every part number before you finish; never write the part report as text or a fenced JSON block, which does not count\n\n`;
