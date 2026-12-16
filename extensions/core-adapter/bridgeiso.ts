@@ -332,9 +332,10 @@ function packageSpec(e: unknown): string {
  * both (resource-loader.js:403) and are not seen here.
  */
 export function bridgeLoadOrder(projectPackages: unknown, userPackages: unknown, pkgRoot: string, projectBase = ".", userBase = "."): "no-bridge" | "foreman-first" | "bridge-first" | "unknown" {
+  const isGit = (s: string): boolean => /^(?:git:|(?:https?|ssh):\/\/|git@)/i.test(s);
   // Pi stores a local package path relative to the settings file's folder.
   const local = (s: string, base: string): string => {
-    if (!s || /^(npm|git|https?|ssh):/.test(s) || s.startsWith("git@")) return s;
+    if (!s || s.startsWith("npm:") || isGit(s)) return s;
     const abs = path.resolve(base, s);
     try {
       return fs.realpathSync(abs);
@@ -343,8 +344,8 @@ export function bridgeLoadOrder(projectPackages: unknown, userPackages: unknown,
     }
   };
   const list = [
-    ...(Array.isArray(projectPackages) ? projectPackages : []).map((e) => local(packageSpec(e), projectBase)),
-    ...(Array.isArray(userPackages) ? userPackages : []).map((e) => local(packageSpec(e), userBase)),
+    ...(Array.isArray(projectPackages) ? projectPackages : []).map((e) => local(packageSpec(e).trim(), projectBase)),
+    ...(Array.isArray(userPackages) ? userPackages : []).map((e) => local(packageSpec(e).trim(), userBase)),
   ];
   // The root is resolved the same way as the entries (a drive is added on Windows), and paths
   // compare case-insensitively where the file system does.
@@ -354,7 +355,16 @@ export function bridgeLoadOrder(projectPackages: unknown, userPackages: unknown,
     return fold ? n.toLowerCase() : n;
   };
   const roots = new Set([norm(pkgRoot), norm(local(pkgRoot, "."))]);
-  const bridge = list.findIndex((s) => /(^|[/:@])pi-claude-bridge(@|$|\/)/.test(s));
+  const bridge = list.findIndex((s) => {
+    if (s.startsWith("npm:")) return /^(?:@[^/@]+\/)?pi-claude-bridge(?:@.+)?$/.test(s.slice(4).trim());
+    if (isGit(s)) {
+      // Strip the transport/authority before the ref: a URL's userinfo or a Git ref can contain '@'.
+      const repo = s.replace(/^git:(?!\/\/)\s*/, "").replace(/^(?:(?:https?|ssh|git):\/\/[^/]+\/|git@[^:]+:)/i, "");
+      const repoPath = repo.split(/[@#?]/, 1)[0].replace(/\/+$/, "").replace(/\.git$/, "");
+      return /(?:^|\/)pi-claude-bridge$/.test(repoPath);
+    }
+    return /(^|[/:@])pi-claude-bridge(@|$|\/)/.test(s.replace(/\\/g, "/"));
+  });
   if (bridge < 0) return "no-bridge";
   const foreman = list.findIndex((s) => roots.has(norm(s)) || /^npm:pi-foreman(@|$)/.test(s));
   if (foreman < 0) return "unknown";

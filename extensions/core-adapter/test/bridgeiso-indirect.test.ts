@@ -198,6 +198,22 @@ for (const [layer, trusted, isolated] of [["user", false, true], ["project", fal
   });
 }
 
+test("T6g: the bridge's Git URL isolates complete in a later extension's session_start", async () => {
+  const root = trackedTmp("pf-bridge-start-git-");
+  const agentDir = path.join(root, "agent");
+  const project = path.join(root, "project");
+  fs.mkdirSync(project);
+  fs.mkdirSync(agentDir);
+  fs.writeFileSync(path.join(agentDir, "foreman.json"), JSON.stringify({ radar: { openPrs: { enabled: false } }, presence: { enabled: false } }));
+  fs.writeFileSync(path.join(agentDir, "settings.json"), JSON.stringify({ packages: ["https://github.com/elidickinson/pi-claude-bridge.git"] }));
+  process.env.CLAUDE_CONFIG_DIR = path.join(root, "host-claude-config");
+  const reg = fakeRegistry();
+  const laterStart = async () => { reg.setPresent(true); await reg.registry.complete(); };
+  await manualSession({ agentDir, project, registry: reg.registry, laterStart }, () => {
+    assert.deepEqual(reg.calls, [isolationDir(agentDir)]);
+  });
+});
+
 const latched = /OK   bridge isolation on \(turned on earlier in this Pi process; stays on until Pi restarts\)/;
 test("T7: auto latches after removal; false on a fresh extension restores the host even for the judge", async (t) => {
   const host = path.join(os.tmpdir(), "host-claude-config");

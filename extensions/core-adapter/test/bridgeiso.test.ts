@@ -60,6 +60,25 @@ test("T2: registry detection tolerates a throwing or missing getAll", () => {
   assert.equal(bridge.bridgeInstalled({}), false);
 });
 
+for (const [label, entry, configured] of [
+  ["npm tag", "npm:pi-claude-bridge@latest", true],
+  ["npm whitespace and version", "npm: pi-claude-bridge@0.13.3 ", true],
+  ["HTTPS repository", "https://github.com/elidickinson/pi-claude-bridge.git", true],
+  ["git prefix and trailing slash", " git: https://github.com/elidickinson/pi-claude-bridge.git/ ", true],
+  ["git shorthand and version in an object entry", { source: "git:github.com/elidickinson/pi-claude-bridge.git@v0.13.3" }, true],
+  ["git SCP shorthand and branch ref", "git:git@github.com:elidickinson/pi-claude-bridge.git@release/0.13", true],
+  ["SSH URL with userinfo", "ssh://git@github.com/elidickinson/pi-claude-bridge.git", true],
+  ["HTTPS repository with a hash ref", "https://github.com/elidickinson/pi-claude-bridge.git#v0.13.3", true],
+  ["bridge name in the repo owner", "https://github.com/pi-claude-bridge/other.git", false],
+  ["bridge name in the repo ref", "git:github.com/example/other.git@pi-claude-bridge", false],
+] as const) {
+  test(`bridgeConfigured matches package identity: ${label}`, () => {
+    const agentDir = tmp();
+    fs.writeFileSync(path.join(agentDir, "settings.json"), JSON.stringify({ packages: [entry] }));
+    assert.equal(bridge.bridgeConfigured(agentDir, agentDir, process.cwd(), false), configured);
+  });
+}
+
 // The process slot outlives an adapter instance; keep the fixtures separate from one another.
 const savedKey = Symbol.for("pi-foreman.bridgeIso.saved");
 const slots = globalThis as Record<symbol, unknown>;
