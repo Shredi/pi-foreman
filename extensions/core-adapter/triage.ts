@@ -17,7 +17,7 @@ import * as path from "node:path";
 import type { CeremonyState, Tier } from "./ceremony.ts";
 import { resolveToolPath } from "./payload.ts";
 import { floorOf, isRisk, riskSet } from "./tierfloor.ts";
-import { cleanDialogText } from "./ownerdialog.ts";
+import { cleanDialogText } from "./dialogtext.ts";
 import { workspaceOf } from "./python.ts";
 
 export const TRIAGE_TOOL = "foreman_triage";
