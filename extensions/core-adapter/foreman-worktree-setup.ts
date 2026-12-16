@@ -1,7 +1,7 @@
 // The pi-subagents post-create hook (scripts/foreman_worktree_setup.py), before launcher cutover.
 import { constants } from "node:os";
 import * as path from "node:path";
-import { chmod, isDir, isJunction, lexists, mode, symlink } from "./fsroot-compat.ts";
+import { chmod, isDir, lexists, mode, symlink } from "./fsroot-compat.ts";
 import { envGet, isSandboxRefusal, pyTextLines } from "./hookio.ts";
 import type { PortIo, PortOutput } from "./paritykit.ts";
 import { isDict, pyJsonParse, pyTruthy, type PyDict } from "./pyjson.ts";
@@ -11,7 +11,7 @@ export const LOCKFILES = ["package-lock.json", "npm-shrinkwrap.json"] as const;
 export const NPM_TIMEOUT = 540;
 
 export function isLink(p: string, io: PortIo): boolean {
-  return io.fs.readlink?.(p) != null || (io.fs.isJunction?.(p) ?? false);
+  return io.fs.readlink?.(p) != null;
 }
 
 export function readInput(io: PortIo): PyDict {
@@ -53,29 +53,25 @@ function copyMode(fs: PortIo["fs"], dst: string, bits: number): void {
   }
 }
 
-function copyTree(src: string, dst: string, io: PortIo, links: [string, string][], dirModes: [string, number][], onCreate?: () => void): void {
+type QueuedLink = [target: string, from: string, dest: string, visited: ReadonlySet<string>];
+
+function copyTree(src: string, dst: string, io: PortIo, links: QueuedLink[], dirModes: [string, number][], visited: ReadonlySet<string>, onCreate?: () => void): void {
   const fs = io.fs;
   const srcMode = mode(fs, src);
   fs.mkdir(dst, { recursive: false });
   onCreate?.();
+  if (srcMode !== null) dirModes.push([dst, srcMode]);
   for (const name of fs.readdir(src)) {
     const from = path.join(src, name), to = path.join(dst, name);
     const link = fs.readlink?.(from);
-    if (link != null && !isJunction(fs, from)) {
-      links.push([link, to]);
-    } else if (link != null || isDir(fs, from)) copyTree(from, to, io, links, dirModes);
+    if (link != null) links.push([link, from, to, visited]);
+    else if (isDir(fs, from)) copyTree(from, to, io, links, dirModes, visited);
     else {
       const bits = mode(fs, from);
       fs.copyFile(from, to);
       if (bits !== null) copyMode(fs, to, bits);
     }
   }
-  if (srcMode !== null) dirModes.push([dst, srcMode]);
-}
-
-function unlinkNodeModules(nm: string, io: PortIo): void {
-  if (io.fs.isJunction?.(nm)) io.fs.rmdir(nm);
-  else io.fs.remove(nm);
 }
 
 export async function materialise(worktree: string, repoRoot: string | null, io: PortIo, platform = process.platform): Promise<string> {
@@ -101,12 +97,25 @@ export async function materialise(worktree: string, repoRoot: string | null, io:
     }
     let created = false;
     try {
-      const links: [string, string][] = [];
+      const links: QueuedLink[] = [];
       const dirModes: [string, number][] = [];
-      copyTree(target, tmp, io, links, dirModes, () => { created = true; });
-      // Make real directories before linking to them (Windows needs the target kind), and finish all children before making directories read-only.
-      for (const [link, dest] of links) symlink(fs, link, dest);
-      for (const [dir, bits] of dirModes) copyMode(fs, dir, bits);
+      copyTree(target, tmp, io, links, dirModes, new Set(), () => { created = true; });
+      // Windows parity exception: node:fs cannot tell a junction from a directory symlink. Python copies nested junctions;
+      // this port recreates them as symlinks when allowed, and copies directory targets when the OS denies link creation.
+      for (const [link, from, dest, visited] of links) {
+        try {
+          symlink(fs, link, dest);
+        } catch (e) {
+          const code = (e as NodeJS.ErrnoException | undefined)?.code;
+          if (isSandboxRefusal(e) || (code !== "EPERM" && code !== "EACCES") || !isDir(fs, from)) throw e;
+          const source = fs.realpath(from);
+          if (visited.has(source)) throw e;
+          // Track only this branch: different links may legitimately point to the same directory.
+          copyTree(source, dest, io, links, dirModes, new Set([...visited, source]));
+        }
+      }
+      // Fallbacks can append children to an earlier directory. Set modes child-first, after all copies and links are done.
+      for (const [dir, bits] of dirModes.reverse()) copyMode(fs, dir, bits);
     } catch (e) {
       try {
         if (created && !isLink(tmp, io) && isDir(fs, tmp)) fs.remove(tmp, { recursive: true });
@@ -116,11 +125,11 @@ export async function materialise(worktree: string, repoRoot: string | null, io:
       if (!created && !isSandboxRefusal(e) && (e as NodeJS.ErrnoException | undefined)?.code === "EEXIST") throw fileExists(tmp, platform);
       throw e;
     }
-    unlinkNodeModules(nm, io);
+    fs.remove(nm);
     fs.rename(tmp, nm);
     return `node_modules copied from ${target} into ${worktree}`;
   }
-  unlinkNodeModules(nm, io);
+  fs.remove(nm);
   const npm = whichNpm(io, platform);
   if (!npm) return `node_modules link removed in ${worktree} but the target has none and npm is missing`;
   const batch = platform === "win32" && /\.(cmd|bat)$/i.test(npm);

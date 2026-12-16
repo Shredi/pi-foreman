@@ -106,22 +106,18 @@ test("missing target and npm exit zero and remove the broken link", async (t) =>
 });
 
 for (const kind of ["symlink", "junction", "file"] as const) {
-  test(`staging ${kind} gives EEXIST without removing or following it`, { skip: win && kind === "symlink" }, async (t) => {
+  test(`staging ${kind} gives EEXIST without removing or following it`, { skip: kind === (win ? "symlink" : "junction") }, async (t) => {
     const { cwd, nm, tmp, io } = fixture(t);
     const untouched = fs.realpathSync.native(mkTestTmp("pf-worktree-outside-"));
     t.after(() => rmTestTmp(untouched));
     fs.writeFileSync(path.join(untouched, "sentinel"), "keep");
     if (kind === "file") fs.writeFileSync(tmp, "keep me");
-    else if (kind === "junction" && !win) {
-      fs.mkdirSync(tmp);
-      io.fs.isJunction = (p) => p === tmp;
-    } else fs.symlinkSync(untouched, tmp, kind === "junction" ? "junction" : "dir");
+    else fs.symlinkSync(untouched, tmp, kind === "junction" ? "junction" : "dir");
     await assert.rejects(materialise(cwd, null, io), { code: "EEXIST" });
     assert.match((await main([], io)).stderr, /failed:/);
     assert.ok(fs.lstatSync(nm).isSymbolicLink());
     const staging = fs.lstatSync(tmp);
     if (kind === "file") assert.equal(fs.readFileSync(tmp, "utf8"), "keep me");
-    else if (kind === "junction" && !win) assert.ok(staging.isDirectory());
     else assert.ok(staging.isSymbolicLink());
     assert.deepEqual(fs.readdirSync(untouched), ["sentinel"]);
     assert.equal(fs.readFileSync(path.join(untouched, "sentinel"), "utf8"), "keep");
@@ -140,15 +136,13 @@ test("stale real staging directory is replaced, and lockfile directories do not 
   assert.throws(() => fs.lstatSync(tmp), { code: "ENOENT" });
 });
 
-test("reported junction uses rmdir; an ENOENT realpath falls back to repoRoot", async (t) => {
+test("node_modules link uses remove; an ENOENT realpath falls back to repoRoot", async (t) => {
   const { root, nm, target, io } = fixture(t);
   io.fs.realpath = () => { throw Object.assign(new Error("broken link"), { code: "ENOENT" }); };
-  io.fs.isJunction = (p) => p === nm;
-  const rmdir = t.mock.fn((p: string) => fs.unlinkSync(p));
-  io.fs.rmdir = rmdir;
+  const remove = t.mock.method(io.fs, "remove");
   io.stdin = JSON.stringify({ repoRoot: path.join(root, "main") });
   assert.match((await main([], io)).stderr, /copied from/);
-  assert.deepEqual(rmdir.mock.calls[0]?.arguments, [nm]);
+  assert.deepEqual(remove.mock.calls.map((call) => call.arguments), [[nm]]);
   assert.equal(fs.readFileSync(path.join(nm, "pkg", "index.js"), "utf8"), fs.readFileSync(path.join(target, "pkg", "index.js"), "utf8"));
 });
 
@@ -251,17 +245,52 @@ test("staging link interleaved immediately before mkdir is left untouched", asyn
   assert.match(out.stderr, /failed:/);
 });
 
-test("nested junction becomes an independent real directory copy", async (t) => {
-  const { target, nm, io } = fixture(t);
-  const junction = path.join(target, "junction");
+for (const code of ["EPERM", "EACCES"]) {
+  test(`${code} copying directory links falls back to independent copies and drains nested links`, async (t) => {
+    const { root, target, nm, io } = fixture(t);
+    const pkg = path.join(target, "pkg");
+    const leaf = path.join(root, "leaf");
+    fs.mkdirSync(leaf);
+    fs.writeFileSync(path.join(leaf, "nested.js"), "nested\n");
+    const kind = win ? "junction" : "dir";
+    for (const alias of ["alias", "other"]) fs.symlinkSync(pkg, path.join(target, alias), kind);
+    fs.symlinkSync(leaf, path.join(pkg, "nested"), kind);
+    if (!win) {
+      fs.chmodSync(path.join(leaf, "nested.js"), 0o600);
+      fs.chmodSync(pkg, 0o500);
+    }
+    io.fs.symlink = () => { throw Object.assign(new Error("symlink denied"), { code }); };
+    assert.match((await main([], io)).stderr, /copied from/);
+    for (const alias of ["alias", "other"]) {
+      const copy = path.join(nm, alias);
+      const nested = path.join(copy, "nested", "nested.js");
+      assert.ok(fs.lstatSync(copy).isDirectory());
+      assert.ok(fs.lstatSync(path.dirname(nested)).isDirectory());
+      assert.equal(fs.readFileSync(nested, "utf8"), "nested\n");
+      if (!win) {
+        assert.equal(fs.statSync(copy).mode & 0o7777, 0o500);
+        assert.equal(fs.statSync(nested).mode & 0o7777, 0o600);
+      }
+      fs.writeFileSync(nested, "changed");
+      assert.equal(fs.readFileSync(path.join(leaf, "nested.js"), "utf8"), "nested\n");
+    }
+  });
+}
+
+test("EPERM on a self-referential directory link fails and cleans up staging", async (t) => {
+  const { cwd, target, nm, tmp, io } = fixture(t);
   const pkg = path.join(target, "pkg");
-  fs.symlinkSync(pkg, junction, win ? "junction" : "dir");
-  if (!win) io.fs.isJunction = (p) => p === junction;
-  assert.match((await main([], io)).stderr, /copied from/);
-  const copy = path.join(nm, "junction");
-  assert.ok(fs.lstatSync(copy).isDirectory());
-  fs.writeFileSync(path.join(copy, "index.js"), "changed");
-  assert.equal(fs.readFileSync(path.join(pkg, "index.js"), "utf8"), "x\n");
+  fs.symlinkSync(pkg, path.join(pkg, "self"), win ? "junction" : "dir");
+  const denied = Object.assign(new Error("symlink denied"), { code: "EPERM" });
+  let attempts = 0;
+  io.fs.symlink = () => {
+    assert.ok(++attempts <= 2, "fallback retried the same directory cycle");
+    throw denied;
+  };
+  await assert.rejects(materialise(cwd, null, io), (e) => e === denied);
+  assert.equal(attempts, 2);
+  assert.ok(fs.lstatSync(nm).isSymbolicLink());
+  assert.throws(() => fs.lstatSync(tmp), { code: "ENOENT" });
 });
 
 test("non-string worktreePath produces the exact POSIX and Windows type diagnostics", async (t) => {

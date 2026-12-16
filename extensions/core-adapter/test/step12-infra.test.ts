@@ -129,25 +129,31 @@ test("compat helpers delegate, and missing members validate paths before falling
   const root = createFileRoot(dir);
   const delegated = {
     ...root,
-    isJunction: (p: string) => p === "j",
+    mode: (p: string) => p === "." ? 0o700 : null,
+    chmod: t.mock.fn(),
     statfs: (p: string) => p === "." ? { bavail: 20, bsize: 4 } : null,
     isExecutable: (p: string) => p === "tool",
     symlink: t.mock.fn(),
   };
-  assert.equal(compat.isJunction(delegated, "j"), true);
+  assert.equal(compat.mode(delegated, "."), 0o700);
+  compat.chmod(delegated, ".", 0o755);
+  assert.deepEqual(delegated.chmod.mock.calls[0]?.arguments, [".", 0o755]);
   assert.deepEqual(compat.statfs(delegated, "."), { bavail: 20, bsize: 4 });
   assert.equal(compat.isExecutable(delegated, "tool"), true);
   compat.symlink(delegated, "target", "link");
   assert.deepEqual(delegated.symlink.mock.calls[0]?.arguments, ["target", "link"]);
-  delete root.isJunction;
+  delete root.mode;
+  delete root.chmod;
   delete root.statfs;
   delete root.isExecutable;
   delete root.symlink;
-  assert.equal(compat.isJunction(root, "."), false);
+  assert.equal(compat.mode(root, "."), null);
+  assert.doesNotThrow(() => compat.chmod(root, ".", 0o755));
   assert.equal(compat.statfs(root, "."), null);
   assert.equal(compat.isExecutable(root, "tool"), false);
   assert.throws(() => compat.symlink(root, "target", "link"), /cannot copy symlinks/);
-  for (const fn of [compat.isJunction, compat.statfs, compat.isExecutable, (fs: compat.CompatRoot, p: string) => compat.symlink(fs, "target", p)]) {
+  for (const fn of [compat.mode, (fs: compat.CompatRoot, p: string) => compat.chmod(fs, p, 0o755), compat.statfs, compat.isExecutable,
+    (fs: compat.CompatRoot, p: string) => compat.symlink(fs, "target", p)]) {
     assert.throws(() => fn(root, "../escape"), /outside the sandbox/);
   }
 });

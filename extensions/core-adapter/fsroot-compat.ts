@@ -48,12 +48,6 @@ export function lexists(fs: CompatRoot, p: string): boolean {
   return fs.exists(p);
 }
 
-export function isJunction(fs: CompatRoot, p: string): boolean {
-  if (fs.isJunction) return fs.isJunction(p);
-  fs.resolve(p);
-  return false;
-}
-
 export function statfs(fs: CompatRoot, p: string): { bavail: number; bsize: number } | null {
   if (fs.statfs) return fs.statfs(p);
   fs.resolve(p);

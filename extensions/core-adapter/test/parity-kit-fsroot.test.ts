@@ -519,22 +519,13 @@ describe("step 12 FileRoot members", () => {
       assert.equal(f.fx.isDir!("new-dir-link"), true);
     }));
 
-  test("isJunction returns false for regular entries and does not follow a final link", () =>
-    withFx((f) => {
-      for (const p of ["f.txt", "d", "missing"]) assert.equal(f.fx.isJunction!(p), false, p);
-      if (f.symlinks) {
-        for (const p of ["ldir", "lfile", "out", "dangling"]) assert.equal(f.fx.isJunction!(p), false, p);
-      }
-    }));
-
   test("Windows junctions are visible as links without following their target", { skip: POSIX }, () =>
     withFx((f) => {
       fs.symlinkSync(f.outside, path.join(f.root, "junction"), "junction");
       assert.notEqual(f.fx.readlink!("junction"), null);
-      assert.equal(f.fx.isJunction!("junction"), true);
-      assert.throws(() => f.fx.isJunction!("junction/o.txt"), /outside the sandbox/);
+      assert.throws(() => f.fx.readlink!("junction/o.txt"), /outside the sandbox/);
       fs.symlinkSync(path.join(f.outside, "missing"), path.join(f.root, "jonction-café"), "junction");
-      assert.equal(f.fx.isJunction!("jonction-café"), true);
+      assert.notEqual(f.fx.readlink!("jonction-café"), null);
     }));
 
   test("statfs returns block statistics and null for a missing path", () =>
@@ -559,7 +550,6 @@ describe("step 12 FileRoot members", () => {
 
   const checks: [string, (fx: FileRoot, p: string) => unknown][] = [
     ["symlink destination", (fx, p) => fx.symlink!("f.txt", p)],
-    ["isJunction", (fx, p) => fx.isJunction!(p)],
     ["statfs", (fx, p) => fx.statfs!(p)],
     ["isExecutable", (fx, p) => fx.isExecutable!(p)],
   ];

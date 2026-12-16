@@ -1,7 +1,6 @@
 // Replay kit for the TypeScript move (net 2, production since step N4): the `io` contract every port takes, the record format, a sandbox
 // builder, a replay spawner, the comparison of the net-2 table, the outcomes, the translator of the recorder's files (`fromHookRecord`)
 // and the temp-name map. The shadow worker uses it, so it imports nothing from test/; test/_parity.ts re-exports it and adds the live runner.
-import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -45,7 +44,6 @@ export interface FileRoot {
    */
   readlink?(p: string): string | null;
   symlink?(target: string, dest: string): void;
-  isJunction?(p: string): boolean;
   statfs?(p: string): { bavail: number; bsize: number } | null;
   isExecutable?(p: string): boolean;
   /** The names in a directory, in the order the OS gives them (sort them yourself for `sorted(Path.iterdir())`; `isDir` tells directories from files). */
@@ -433,22 +431,6 @@ export function createFileRoot(root: string, opts: { cwd?: string; onEffect?: (e
         fs.symlinkSync(fsArg(target), fsArg(abs));
       }
       // The Python recorder has no symlink effect in its comparison vocabulary.
-    },
-    isJunction(p) {
-      const abs = resolveEntry(p);
-      if (!win) return false;
-      const dir = path.dirname(abs);
-      if (dir === abs) return false;
-      try {
-        if (!fs.lstatSync(fsArg(abs)).isSymbolicLink()) return false;
-      } catch {
-        return false;
-      }
-      // Node exposes both Windows reparse tags as symlinks. Enumerate the parent so dangling junctions still have a LinkType.
-      const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
-        "Get-ChildItem -LiteralPath $env:PF_JDIR -Force | Where-Object { $_.Name -eq $env:PF_JNAME } | Select-Object -First 1 -ExpandProperty LinkType",
-      ], { shell: false, windowsHide: true, encoding: "utf8", env: { ...process.env, PF_JDIR: dir, PF_JNAME: path.basename(abs) } });
-      return result.stdout?.trim() === "Junction";
     },
     statfs(p) {
       const abs = resolve(p, false);
