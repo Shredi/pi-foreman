@@ -1,11 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { register } from "node:module";
 
 register("./stubs-hooks.mjs", import.meta.url);
 const stubs = await import("./stubs.mjs");
 const { default: Mod } = await import("./main.js");
-const { attachName } = await import("./model.js");
+const { attachName, buildTree, parseRadarDoc } = await import("./model.js");
 const { sess, treeOf } = await import("./fixtures.mjs");
 
 const walk = (el, out = []) => {
@@ -225,6 +226,53 @@ test("terminals without a radar node (shell and pi mirror) with gone parent do n
   assert.ok(!ts.includes("zsh"));
   assert.ok(ts.includes("No agent status yet."));
 });
+
+// Use radar's serialized order and terminal addresses, not hand-built sidebar nodes.
+for (const restarted of [false, true]) {
+  const location = restarted ? "after parent restart" : "in Detached";
+  test(`reused hcTerminal with two open records: newer child is clickable ${location}`, () => {
+    const doc = execFileSync("python", ["-B", "-c", `
+import datetime
+import sys
+from unittest.mock import patch
+
+sys.path.insert(0, 'scripts')
+import foreman_radar as f
+
+now = 1800000000
+def stamp(age):
+    return datetime.datetime.fromtimestamp(now - age).isoformat()
+
+def entry(label, age):
+    return dict(label=label, child=f'fm-{label}-111111', handoff=f'/m/{label}', cwd='.', backend='hc',
+                opened=stamp(age), status='open', hc=dict(address='t5', parent='t4'), parent='fm-parent-222222')
+
+live = []
+if sys.argv[1] == 'restarted':
+    live.append(dict(label='restarted', sessionId='abc', intercomId='fm-parent-222222', hcTerminal='t7',
+                     state='idle', heartbeatAt=stamp(5), startedAt=stamp(20), lastEventAt=stamp(5), pid=345))
+with patch.object(f, 'hc_terminal_addresses', return_value={'t5', 't7'}), patch.object(f, 'process_alive', return_value=False):
+    registry = f.mark_gone([entry('old', 900), entry('new', 200)], live, now)
+    roots = f.build(dict(live=live, registry=registry, handoffs={}, usage={}, trace={}), now)
+    roots = [n for n in roots if f.finish(n, now, 24)]
+    roots.sort(key=lambda n: (f.rank(n), n['started']))
+    print(f.json_line(roots, now, 'unicode', f.load_symbols()))
+`, restarted ? "restarted" : "detached"], { cwd: new URL("../../../", import.meta.url), encoding: "utf8" });
+    const child = { address: "t5", state: "live", parent: "t4", name: "fm-new-111111", status: "blocked", foreground: { pid: 123 } };
+    const { root } = render({
+      agents: restarted ? [{ address: "t7", pane: "p1", space: 1, tab_name: "restarted", status: "idle", program: { name: "pi" } }] : [],
+      terminals: restarted ? [{ address: "t7", state: "live", foreground: { pid: 345 } }, child] : [child],
+      roots: buildTree(parseRadarDoc(doc).nodes),
+    });
+    assert.equal(texts(root).includes("Detached"), !restarted);
+    assert.equal(count(root, "new"), 1);
+    const names = byId(root, "name:hc:t5");
+    assert.equal(names.length, 1);
+    assert.ok(texts(names[0]).includes("new"), "the terminal row belongs to the newer session");
+    names[0].props.on_click({}, { spawn: (fn) => fn() });
+    assert.deepEqual(stubs.world.runCalls, [["terminal.peek", { terminal: "t5" }]]);
+  });
+}
 
 test("reused hcTerminal: waiting orphan sharing address with a retained closed entry renders in Detached with click target", () => {
   const { root } = render({

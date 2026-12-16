@@ -997,6 +997,7 @@ def build(data, now):
         if leaf(d.get("handoff")):
             by_handoff[leaf(d.get("handoff"))] = n
     merged = set()
+    local_open_terminals = {}
     for e in data["registry"]:
         key = e.get("child") if isinstance(e.get("child"), str) and e.get("child") else None
         if not key:
@@ -1042,8 +1043,16 @@ def build(data, now):
                 n["glyph"], n["state"] = reg_glyph(e.get("status"), opened, now, bool(ho and "result.md" in ho["has"]))
                 if e.get("status") == "open" and not e.get("gone"):
                     n["regOpen"] = True
-                if e.get("status") in ("open", "pending") and not e.get("gone"):
-                    n["hcTerminal"] = addr if isinstance(addr, str) and addr else None
+                if isinstance(addr, str) and addr and not e.get("gone"):
+                    if e.get("status") == "pending":
+                        n["hcTerminal"] = addr
+                    elif n.get("regOpen"):
+                        # hc can reuse an address before a child writes its first heartbeat.
+                        # Keep the newest open registry claim; on a tie, the later entry wins.
+                        at = opened if opened is not None else float("-inf")
+                        previous = local_open_terminals.get(addr)
+                        if previous is None or at >= previous[0]:
+                            local_open_terminals[addr] = (at, n)
             if e.get("gone"):  # process and terminal gone: over, not live and not idle
                 n["glyph"], n["state"] = "idle", "closed"
             n["last"] = n["last"] or opened
@@ -1063,6 +1072,8 @@ def build(data, now):
             n["started"] = opened
         if ho and not n["parent"] and ho["parent"]:
             n["parent"] = ho["parent"]
+    for addr, (_, node) in local_open_terminals.items():
+        node["hcTerminal"] = addr
     reg_keys = set(nodes) | merged
     for dn, ho in handoff_by_leaf.items():
         key = ho["child"]

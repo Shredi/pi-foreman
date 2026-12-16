@@ -70,6 +70,18 @@ class LocalTerminal(Base):
                         "hc": {"address": "t5"}}])
         self.assertEqual(self.nodes()["c1"]["hcTerminal"], "t5")
 
+    def test_only_latest_open_registry_entry_gets_reused_local_address(self):
+        for first_age, second_age, winner in [(900, 200, "c2"), (200, 900, "c1"), (200, 200, "c2")]:
+            with self.subTest(first_age=first_age, second_age=second_age):
+                self.registry([
+                    {"label": child, "child": child, "handoff": "/m/" + child, "opened": stamp(age),
+                     "parent": "", "status": "open", "hc": {"address": "t5"}}
+                    for child, age in [("c1", first_age), ("c2", second_age)]
+                ])
+                nodes = self.nodes()
+                self.assertEqual({key: node["hcTerminal"] for key, node in nodes.items()},
+                                 {"c1": "t5" if winner == "c1" else None, "c2": "t5" if winner == "c2" else None})
+
     def test_pending_local_entry_gets_its_hc_address(self):
         self.registry([{"label": "demo", "child": "c1", "handoff": "/m/x", "opened": stamp(30), "parent": "", "status": "pending",
                         "hc": {"address": "t5"}}])
