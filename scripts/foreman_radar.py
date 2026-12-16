@@ -1020,11 +1020,11 @@ def build(data, now):
             n = new_node("session", key, e.get("label") if isinstance(e.get("label"), str) and e.get("label") else key)
             last = e.get("last")
             n["last"] = parse_ts(last.get("at")) if isinstance(last, dict) else None
+            addr = (e.get("hc") or {}).get("address") if isinstance(e.get("hc"), dict) else None
+            n["hcTerminal"] = addr if isinstance(addr, str) and addr else None
             if isinstance(e.get("machine"), str) and e["machine"]:
                 n["machine"] = e["machine"]
                 n["name"] += "@" + e["machine"]
-                addr = (e.get("hc") or {}).get("address") if isinstance(e.get("hc"), dict) else None
-                n["hcTerminal"] = addr if isinstance(addr, str) and addr else None
                 # the local `hc attach` terminal the registry stored for this remote session (the sidebar merges it into the card)
                 att = e.get("attach")
                 local = att.get("address") if isinstance(att, dict) else None

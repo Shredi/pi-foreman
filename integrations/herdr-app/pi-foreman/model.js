@@ -1570,8 +1570,127 @@ export function remoteTwins(list, remoteNodes) {
   return new Set(listOf(list).map((a) => a?.address).filter((x) => typeof x === "string" && targets.has(x)));
 }
 
-/** Addresses of the listed agents that are hc children (by `parent`, through any chain of terminals) of another listed agent:
- *  those are drawn once, nested under that parent by `hcChildItems`, not as top-level rows. */
+/** Sentinel `parent` value placed by `adoptOrphans` on a live local terminal whose parent is gone and that has no reachable
+ *  local radar ancestor. Never a real terminal address. */
+export const ORPHANS = "<orphans>";
+
+/** Copy of terminal records `all`, repairing `parent` for live local sessions whose parent terminal is gone.
+ *  - Present = live terminal address in `all` or listed agent address in `listed`.
+ *  - Reachable = a present address that is listed, or whose (adopted) parent chain reaches a listed agent or `ORPHANS`.
+ *  - A live local terminal (no `/`) with a non-empty `parent` string not in `present` and a local radar node (`hcTerminal`
+ *    match, not `done`/`closed`/`finished`; `lost`/`stale` match for placement) adopts the `hcTerminal` of its nearest local
+ *    radar ancestor that is present and reachable; if none, a non-listed terminal gets `parent: ORPHANS, orphan: true`, while a
+ *    listed agent stays unchanged. Terminals without a local node, parentless, present-parent, non-live or remote stay unchanged. */
+export function adoptOrphans(all, tree, listed = []) {
+  if (!Array.isArray(all)) return [];
+  const listedSet = new Set();
+  if (Array.isArray(listed) || listed instanceof Set) {
+    for (const a of listed) {
+      const addr = typeof a === "string" ? a : str(a?.address);
+      if (addr) listedSet.add(addr);
+    }
+  }
+  const present = new Set(listedSet);
+  const liveByAddr = new Map();
+  for (const k of all) {
+    if (!isObj(k) || k.state !== "live" || typeof k.address !== "string" || !k.address) continue;
+    present.add(k.address);
+    if (!k.address.includes("/") && !liveByAddr.has(k.address)) liveByAddr.set(k.address, k);
+  }
+  const allNodes = allSessions(tree);
+  const parentNode = new Map();
+  const byKey = new Map();
+  for (const n of allNodes) {
+    if (n.key && !byKey.has(n.key)) byKey.set(n.key, n);
+    for (const c of listOf(n.sessions)) if (isObj(c) && !parentNode.has(c)) parentNode.set(c, n);
+  }
+  for (const n of allNodes) {
+    if (!parentNode.has(n) && typeof n.parent === "string" && n.parent && byKey.has(n.parent)) {
+      const p = byKey.get(n.parent);
+      if (p !== n) parentNode.set(n, p);
+    }
+  }
+  const nodeByAddr = new Map();
+  for (const n of allNodes) {
+    if (n.machine || !n.hcTerminal || n.state === "done" || n.state === "closed" || n.state === "finished") continue;
+    const prev = nodeByAddr.get(n.hcTerminal);
+    const live = n.state !== "lost" && n.state !== "stale";
+    if (!prev || (live && (prev.state === "lost" || prev.state === "stale"))) nodeByAddr.set(n.hcTerminal, n);
+  }
+
+  const adopted = new Map();
+  const resolving = new Set();
+  const effectiveParent = (addr) => {
+    if (adopted.has(addr)) return adopted.get(addr).parent;
+    const k = liveByAddr.get(addr);
+    return k && typeof k.parent === "string" && k.parent ? k.parent : null;
+  };
+  const isReachable = (addr) => {
+    let cur = addr;
+    const seen = new Set();
+    for (let d = 0; d <= MAX_DEPTH; d++) {
+      if (!cur || seen.has(cur)) return false;
+      if (cur === ORPHANS || listedSet.has(cur)) return true;
+      seen.add(cur);
+      if (!present.has(cur)) return false;
+      if (liveByAddr.has(cur) && !adopted.has(cur)) resolveAddr(cur);
+      cur = effectiveParent(cur);
+    }
+    return false;
+  };
+  const resolveAddr = (addr) => {
+    if (adopted.has(addr) || resolving.has(addr)) return;
+    const k = liveByAddr.get(addr);
+    if (!k || typeof k.parent !== "string" || !k.parent || k.parent === ORPHANS || present.has(k.parent)) return;
+    const node = nodeByAddr.get(addr);
+    if (!node) return;
+    resolving.add(addr);
+    try {
+      let newParent = null;
+      const seenAnc = new Set([node]);
+      for (let anc = parentNode.get(node), d = 0; anc && d < MAX_DEPTH && !seenAnc.has(anc); anc = parentNode.get(anc), d++) {
+        seenAnc.add(anc);
+        if (anc.machine || typeof anc.hcTerminal !== "string" || !anc.hcTerminal || anc.hcTerminal === addr) continue;
+        if (!present.has(anc.hcTerminal) || resolving.has(anc.hcTerminal)) continue;
+        if (isReachable(anc.hcTerminal)) { newParent = anc.hcTerminal; break; }
+      }
+      if (newParent) adopted.set(addr, { parent: newParent, orphan: false });
+      else if (!listedSet.has(addr)) adopted.set(addr, { parent: ORPHANS, orphan: true });
+    } finally {
+      resolving.delete(addr);
+    }
+  };
+  for (const addr of liveByAddr.keys()) resolveAddr(addr);
+
+  return all.map((k) => {
+    if (!isObj(k)) return k;
+    if (k.state === "live" && typeof k.address === "string" && adopted.has(k.address)) {
+      const { parent, orphan } = adopted.get(k.address);
+      return orphan ? { ...k, parent, orphan: true } : { ...k, parent };
+    }
+    return { ...k };
+  });
+}
+
+/** Number of live (non-dimmed) sessions in a tree item: the root item itself plus every non-dim `type: "session"` descendant
+ *  recursively, counted before any filter so ended remote mirrors and hidden `done` children are not counted. */
+export function itemSessionCount(item) {
+  if (!isObj(item) || item.type !== "session") return 0;
+  const countKids = (list, d) => {
+    if (d > MAX_DEPTH) return 0;
+    let n = 0;
+    for (const c of listOf(list)) {
+      if (!isObj(c) || c.type !== "session") continue;
+      if (!c.dim) n += 1;
+      n += countKids(c.children, d + 1);
+    }
+    return n;
+  };
+  return 1 + countKids(item.children, 0);
+}
+
+/** Addresses of the listed agents that are hc children (by `parent`, through any chain of terminals) of another listed agent
+ *  or of `ORPHANS`: those are drawn once, nested under that parent by `hcChildItems`, not as top-level rows. */
 export function nestedAgents(list, all) {
   const out = new Set();
   if (!Array.isArray(list) || !Array.isArray(all)) return out;
@@ -1580,7 +1699,7 @@ export function nestedAgents(list, all) {
   for (const addr of listed) {
     const seen = new Set([addr]);
     for (let p = parentOf.get(addr); p !== undefined && !seen.has(p) && seen.size <= MAX_DEPTH + 1; p = parentOf.get(p)) {
-      if (listed.has(p)) { out.add(addr); break; }
+      if (listed.has(p) || p === ORPHANS) { out.add(addr); break; }
       seen.add(p);
     }
   }

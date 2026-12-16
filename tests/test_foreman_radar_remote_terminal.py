@@ -64,6 +64,42 @@ class RemoteTerminal(Base):
         self.assertIsNone(self.nodes()["c1"]["hcTerminal"])
 
 
+class LocalTerminal(Base):
+    def test_local_entry_gets_its_hc_address(self):
+        self.registry([{"label": "demo", "child": "c1", "handoff": "/m/x", "opened": stamp(600), "parent": "", "status": "open",
+                        "hc": {"address": "t5"}}])
+        self.assertEqual(self.nodes()["c1"]["hcTerminal"], "t5")
+
+    def test_local_entry_without_hc_has_none(self):
+        self.registry([
+            {"label": "no-hc", "child": "c1", "handoff": "/m/x1", "opened": stamp(600), "parent": "", "status": "open"},
+            {"label": "bad-hc", "child": "c2", "handoff": "/m/x2", "opened": stamp(600), "parent": "", "status": "open", "hc": {"address": ""}},
+        ])
+        nodes = self.nodes()
+        self.assertIsNone(nodes["c1"]["hcTerminal"])
+        self.assertIsNone(nodes["c2"]["hcTerminal"])
+
+    def test_live_file_hc_terminal_wins_over_registry(self):
+        ho = self.handoff("fm-live-1", 60)
+        live_dir = self.base / "state" / "live"
+        live_dir.mkdir(parents=True, exist_ok=True)
+        (live_dir / "s1.json").write_text(json.dumps({
+            "sessionId": "s1", "intercomId": "fm-live-1", "label": "demo", "handoff": str(ho),
+            "hcTerminal": "t9", "heartbeatAt": stamp(10), "lastEventAt": stamp(10), "startedAt": stamp(60),
+        }), "utf-8")
+        (live_dir / "s2.json").write_text(json.dumps({
+            "sessionId": "s2", "intercomId": "fm-live-2", "label": "demo2", "handoff": "/m/other",
+            "heartbeatAt": stamp(10), "lastEventAt": stamp(10), "startedAt": stamp(60),
+        }), "utf-8")
+        self.registry([
+            {"label": "demo", "child": "c1", "handoff": str(ho), "opened": stamp(60), "parent": "", "status": "open", "hc": {"address": "t5"}},
+            {"label": "demo2", "child": "fm-live-2", "handoff": "/m/other", "opened": stamp(60), "parent": "", "status": "open", "hc": {"address": "t6"}},
+        ])
+        nodes = self.nodes()
+        self.assertEqual(nodes["fm-live-1"]["hcTerminal"], "t9")
+        self.assertIsNone(nodes["fm-live-2"]["hcTerminal"])
+
+
 class HandoffOnly(Base):
     def test_stale_handoff_only_child_is_closed(self):
         self.handoff("fm-old-1", 9 * 3600)

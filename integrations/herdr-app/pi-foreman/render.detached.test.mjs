@@ -1,0 +1,227 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { register } from "node:module";
+
+register("./stubs-hooks.mjs", import.meta.url);
+const stubs = await import("./stubs.mjs");
+const { default: Mod } = await import("./main.js");
+const { attachName } = await import("./model.js");
+const { sess, treeOf } = await import("./fixtures.mjs");
+
+const walk = (el, out = []) => {
+  if (!el || typeof el !== "object") return out;
+  out.push(el);
+  el.kids?.forEach((k) => walk(k, out));
+  if (el.contentEl) walk(el.contentEl, out);
+  return out;
+};
+const byId = (root, prefix) => walk(root).filter((e) => String(e.props.id ?? "").startsWith(prefix));
+const texts = (el) => walk(el).flatMap((e) => (e.kids ?? []).filter((k) => typeof k === "string"));
+const count = (root, text) => texts(root).filter((x) => x === text).length;
+const footer = (root) => texts(root).find((s) => / agents · /.test(s));
+
+function render({ agents = [], terminals = [], roots = [], needsMe = false, idleHour = false } = {}) {
+  stubs.world.agents = agents;
+  stubs.world.terminals = terminals;
+  stubs.world.spaces = [{ id: 1, machine: null }];
+  stubs.world.execCalls = [];
+  stubs.world.runCalls = [];
+  stubs.world.props = {};
+  const mod = Object.create(Mod.prototype);
+  mod.init({}, { timer: { every() {} }, spawn() {}, notify() {} });
+  mod.needsMe = needsMe;
+  mod.idleHour = idleHour;
+  mod.radar = new Map([["local", { ok: true, tree: roots, openPrs: [], tried: Date.now() }]]);
+  return { mod, root: mod.render({}) };
+}
+
+test("Detached group appears after space groups and click peeks the orphan terminal", () => {
+  const { root } = render({
+    agents: [{ address: "t1", pane: "p1", space: 1, space_name: "main", status: "idle", program: { name: "pi" } }],
+    terminals: [
+      { address: "t1", state: "live", foreground: { pid: 10 } },
+      { address: "t-orp", state: "live", parent: "t-gone", name: "fm-orp-1" },
+    ],
+    roots: [
+      treeOf(sess("p1", "top-one", { pid: 10, hcTerminal: "t1" })),
+      treeOf(sess("orp", "lost-round", { hcTerminal: "t-orp", state: "idle", sym: "idle" })),
+    ],
+  });
+  const ts = texts(root);
+  assert.ok(ts.includes("Detached"));
+  assert.ok(ts.indexOf("main") < ts.indexOf("Detached"));
+  assert.equal(count(root, "lost-round"), 1);
+  const [name] = byId(root, "name:hc:t-orp");
+  name.props.on_click({}, { spawn: (fn) => fn() });
+  assert.deepEqual(stubs.world.runCalls, [["terminal.peek", { terminal: "t-orp" }]]);
+});
+
+test("Detached group works with no listed agent and suppresses empty text", () => {
+  const { root } = render({
+    agents: [],
+    terminals: [{ address: "t-orp", state: "live", parent: "t-gone" }],
+    roots: [treeOf(sess("orp", "solo-orphan", { hcTerminal: "t-orp", state: "idle", sym: "idle" }))],
+  });
+  const ts = texts(root);
+  assert.ok(ts.includes("Detached"));
+  assert.ok(ts.includes("solo-orphan"));
+  assert.ok(!ts.includes("No agent status yet."));
+  assert.equal(footer(root), "1 agents · 0 need you");
+});
+
+test("Detached root session counts (R8/R9): live child -> 2 sessions, alone -> no badge, ended remote -> 1, done local -> no badge", () => {
+  // 1. Live child -> "2 sessions"
+  const withLive = render({
+    terminals: [
+      { address: "t-orp", state: "live", parent: "t-gone" },
+      { address: "t-kid", state: "live", parent: "t-orp" },
+    ],
+    roots: [treeOf(sess("orp", "orp-parent", { hcTerminal: "t-orp" }, [
+      sess("kid", "orp-kid", { hcTerminal: "t-kid", parent: "orp" }),
+    ]))],
+  }).root;
+  assert.equal(count(withLive, "2 sessions"), 1);
+
+  // 2. Alone -> no badge
+  const alone = render({
+    terminals: [{ address: "t-orp", state: "live", parent: "t-gone" }],
+    roots: [treeOf(sess("orp", "orp-alone", { hcTerminal: "t-orp" }))],
+  }).root;
+  assert.equal(texts(alone).filter((s) => / sessions$/.test(s)).length, 0);
+
+  // 3. Ended remote child with live mirror -> drawn once, counts 1 (no badge)
+  const KA = "fm-alpha-a1b2c3";
+  const endedRemote = render({
+    terminals: [
+      { address: "t-orp", state: "live", parent: "t-gone" },
+      { address: "t-mir", state: "live", parent: "t-orp", name: attachName("box1", KA), agent: "pi", status: "done", argv: ["/x/hc", "attach", "box1/t9"] },
+    ],
+    roots: [treeOf(sess("orp", "orp-rem", { hcTerminal: "t-orp" }, [
+      sess(KA, "alpha@box1", { machine: "box1", hcTerminal: "box1/t9", state: "closed", parent: "orp" }),
+    ]))],
+  }).root;
+  assert.equal(count(endedRemote, "alpha@box1"), 1);
+  assert.equal(texts(endedRemote).filter((s) => / sessions$/.test(s)).length, 0);
+
+  // 4. Recently quit (done) local child -> hidden by sessionTree, counts 1 (no badge)
+  const doneLocal = render({
+    terminals: [{ address: "t-orp", state: "live", parent: "t-gone" }],
+    roots: [treeOf(sess("orp", "orp-done", { hcTerminal: "t-orp" }, [
+      sess("done-kid", "quit-kid", { state: "done", parent: "orp" }),
+    ]))],
+  }).root;
+  assert.equal(count(doneLocal, "quit-kid"), 0);
+  assert.equal(texts(doneLocal).filter((s) => / sessions$/.test(s)).length, 0);
+});
+
+test("listed descendant of an orphan is drawn once inside Detached, not as a top-level block", () => {
+  const { root } = render({
+    agents: [{ address: "t-tab", pane: "p2", space: 1, space_name: "main", status: "working", tab_name: "tab-kid", program: { name: "pi" } }],
+    terminals: [
+      { address: "t-orp", state: "live", parent: "t-gone" },
+      { address: "t-tab", state: "live", parent: "t-gone", foreground: { pid: 20 } },
+    ],
+    roots: [treeOf(sess("orp", "orp-root", { hcTerminal: "t-orp" }, [
+      sess("tab", "tab-kid-node", { pid: 20, hcTerminal: "t-tab", parent: "orp" }),
+    ]))],
+  });
+  assert.equal(byId(root, "agent:t-tab").length, 0);
+  assert.equal(count(root, "tab-kid-node"), 1);
+  assert.equal(count(root, "2 sessions"), 1);
+});
+
+test("Needs-me filter: busy listed agent + blocked orphan shows orphan, no Nothing needs you, counts both", () => {
+  const { root } = render({
+    agents: [{ address: "t1", pane: "p1", space: 1, space_name: "main", status: "working", program: { name: "pi" } }],
+    terminals: [
+      { address: "t1", state: "live", foreground: { pid: 10 } },
+      { address: "t-orp", state: "live", parent: "t-gone" },
+    ],
+    roots: [
+      treeOf(sess("p1", "busy-tab", { pid: 10, hcTerminal: "t1", state: "working", sym: "working" })),
+      treeOf(sess("orp", "blocked-orp", { hcTerminal: "t-orp", state: "ask", sym: "needs-you", asks: [{ q: "ok?" }] })),
+    ],
+    needsMe: true,
+  });
+  const ts = texts(root);
+  assert.ok(!ts.includes("busy-tab"));
+  assert.ok(ts.includes("Detached"));
+  assert.ok(ts.includes("blocked-orp"));
+  assert.ok(!ts.some((s) => s.startsWith("Nothing needs you")));
+  assert.equal(footer(root), "2 agents · 1 need you · 1 busy hidden");
+});
+
+test("Needs-me filter: busy listed agent + busy orphan shows Nothing needs you with combined hidden count", () => {
+  const { root } = render({
+    agents: [{ address: "t1", pane: "p1", space: 1, space_name: "main", status: "working", program: { name: "pi" } }],
+    terminals: [
+      { address: "t1", state: "live", foreground: { pid: 10 } },
+      { address: "t-orp", state: "live", parent: "t-gone" },
+    ],
+    roots: [
+      treeOf(sess("p1", "busy-tab", { pid: 10, hcTerminal: "t1", state: "working", sym: "working" })),
+      treeOf(sess("orp", "busy-orp", { hcTerminal: "t-orp", state: "working", sym: "working" })),
+    ],
+    needsMe: true,
+  });
+  const ts = texts(root);
+  assert.ok(!ts.includes("Detached"));
+  assert.ok(ts.includes("Nothing needs you · 2 busy hidden"));
+  assert.equal(footer(root), "2 agents · 0 need you · 2 busy hidden");
+});
+
+test("Needs-me filter on a Detached parent with a blocked child and a busy sibling shows only the blocked path", () => {
+  const { root } = render({
+    terminals: [
+      { address: "t-orp", state: "live", parent: "t-gone" },
+      { address: "t-busy", state: "live", parent: "t-orp" },
+      { address: "t-ask", state: "live", parent: "t-orp" },
+    ],
+    roots: [treeOf(sess("orp", "orp-parent", { hcTerminal: "t-orp", state: "working", sym: "working" }, [
+      sess("busy", "busy-sib", { hcTerminal: "t-busy", state: "working", sym: "working", parent: "orp" }),
+      sess("ask", "blocked-kid", { hcTerminal: "t-ask", state: "ask", sym: "needs-you", asks: [{ q: "ok?" }], parent: "orp" }),
+    ]))],
+    needsMe: true,
+  });
+  const ts = texts(root);
+  assert.ok(ts.includes("orp-parent"));
+  assert.ok(ts.includes("blocked-kid"));
+  assert.ok(!ts.includes("busy-sib"));
+  assert.equal(count(root, "3 sessions"), 1, "pre-filter session count stays");
+});
+
+test("Idle 1h+ filter counts and filters Detached items like top-level rows", () => {
+  const { root } = render({
+    agents: [{ address: "t1", pane: "p1", space: 1, space_name: "main", status: "working", program: { name: "pi" } }],
+    terminals: [
+      { address: "t1", state: "live", foreground: { pid: 10 } },
+      { address: "t-orp-idle", state: "live", parent: "t-gone" },
+      { address: "t-orp-fresh", state: "live", parent: "t-gone" },
+    ],
+    roots: [
+      treeOf(sess("p1", "busy-tab", { pid: 10, hcTerminal: "t1", state: "working", sym: "working" })),
+      treeOf(sess("o1", "stale-orp", { hcTerminal: "t-orp-idle", state: "idle", sym: "idle", idle_s: 4000 })),
+      treeOf(sess("o2", "fresh-orp", { hcTerminal: "t-orp-fresh", state: "idle", sym: "idle", idle_s: 120 })),
+    ],
+    idleHour: true,
+  });
+  const ts = texts(root);
+  assert.ok(ts.includes("Detached"));
+  assert.ok(ts.includes("stale-orp"));
+  assert.ok(!ts.includes("fresh-orp"));
+  assert.equal(footer(root), "3 agents · 1 idle 1h+ · 2 hidden");
+});
+
+test("terminals without a radar node (shell and pi mirror) with gone parent do not appear in Detached", () => {
+  const { root } = render({
+    terminals: [
+      { address: "t-shell", state: "live", parent: "t-gone", name: "zsh" },
+      { address: "t-mirror", state: "live", parent: "t-gone", agent: "pi", name: "fm-box1-x-1234" },
+    ],
+    roots: [],
+  });
+  const ts = texts(root);
+  assert.ok(!ts.includes("Detached"));
+  assert.ok(!ts.includes("zsh"));
+  assert.ok(ts.includes("No agent status yet."));
+});

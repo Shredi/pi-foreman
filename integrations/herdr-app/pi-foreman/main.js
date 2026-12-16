@@ -11,6 +11,7 @@ import { h_flex, v_flex, Collapsible, HoverCard } from "gpui-base";
 import { agents, terminals, focused, spaces, panes, run, theme, setAgentOrder, exec, props, window, setShared, readTextFile, writeTextFile, shared, layout, notify, openOverlay, closeOverlay, nextCommand, appHome, home } from "herdr";
 import {
   parseRadarDoc, buildTree, joinAgents, joinChildren, nestedAgents, sessionTree, hcChildItems, bareChildren, displayStatus, urgentStatus, detailLine, statusLine, prDotState, prGateText, splitPrs, prCard, prCardHeight, prCardKey, prTooltip, radarKey, PR_LEGEND, placeCardBox, prTones, enrichPrs, openPrGroups, openPrsAge, shownSet,
+  ORPHANS, adoptOrphans, itemSessionCount,
   radarBinary, foremanArgvFor, hasForemanProp, parseRecords, hcAnswerOk, recsKey, parseAttachTarget, remoteClick, attachNests, agentStatus, glyphSpec, isSafeHttpsUrl, openerArgv, openFailure, prUrl, fmtSince, workerStatus, childTerminals,
   stripRows, stripSummary, stripStale, lastUpdateText, joinPath, allSessions, findPanelBlock, clashingTabs, agentLabel, remoteNodesOf, endedRemoteNodesOf, remoteTwins, remoteTarget, drawnRemoteTargets, dropDrawnEndedMirrors, spaceGroups, mergeFeeds, blockNeedsYou, needsYouItems, idleHour,
 } from "./model.js";
@@ -1736,7 +1737,9 @@ export default class ForemanAgents extends View {
     this.feed = this.prGuard(() => mergeFeeds(perMachine), perMachine.flat());
     const list = guard(() => (this.sample ? SAMPLE.agents : agents()).filter((a) => typeof a?.address === "string"), []);
     const listedStatus = new Map(list.map((a) => [a.address, a.status]));
-    const all = guard(() => (this.sample ? SAMPLE.terminals : terminals()).filter((x) => x && typeof x === "object"), []);
+    const localTree = this.radar.get("local")?.ok ? this.radar.get("local").tree : [];
+    const rawAll = guard(() => (this.sample ? SAMPLE.terminals : terminals()).filter((x) => x && typeof x === "object"), []);
+    const all = guard(() => adoptOrphans(rawAll, localTree, list.map((a) => a.address)), rawAll);
     this.terms = all;
     const shown = guard(() => focused()?.agent, null);
     this.shown = shown;
@@ -1768,8 +1771,8 @@ export default class ForemanAgents extends View {
       for (const [addr, n] of joinAgents(withPid, rec.tree, key === "local" ? null : key)) joined.set(addr, n);
     }
     // Pane-less child terminals (`hc run` sessions) join radar nodes the same way; such a node is drawn under its child line only.
-    // Only the child terminals that get drawn (those under a listed agent) can join.
-    const drawn = new Map(list.map((a) => [a.address, childTerminals(all, a.address)]));
+    // Only the child terminals that get drawn (those under a listed agent or ORPHANS) can join.
+    const drawn = new Map([...list.map((a) => [a.address, childTerminals(all, a.address)]), [ORPHANS, childTerminals(all, ORPHANS)]]);
     const kids = [...new Map([...drawn.values()].flat().map((r) => [r.term.address, r.term])).values()]
       .filter((x) => typeof x.address === "string" && !listedStatus.has(x.address));
     const childJoined = new Map();
@@ -1780,7 +1783,6 @@ export default class ForemanAgents extends View {
     const skip = new Set([...joined.values(), ...childJoined.values()]);
     // A remote session the local registry draws as a row: its hc records come from the remote terminal, polled while the row is drawn
     // (whatever local mirror terminals exist), and that terminal and its local mirror are no rows of their own.
-    const localTree = this.radar.get("local")?.ok ? this.radar.get("local").tree : [];
     const remoteNodes = guard(() => remoteNodesOf(localTree), []);
     this.remoteTargets = new Set(remoteNodes.map((x) => x.target));
     // The ended ones: their live mirror is a dimmed row (hcChildItems); they are not polled.
@@ -1832,20 +1834,20 @@ export default class ForemanAgents extends View {
     };
     const recsOf = (a) => this.recs.get(a.address)?.recs ?? [];
     const statusOf = (a) => guard(() => agentStatus(a.status, joined.get(a.address) ?? null, recsOf(a)), a.status);
+    const resolve = (term) => {
+      const tabbed = listedBy.get(term.address);
+      if (tabbed) {
+        return { node: joined.get(tabbed.address) ?? null, recs: recsOf(tabbed), own: tabbed.status, status: statusOf(tabbed), pane: tabbed.pane, label: stripPi(agentLabel(tabbed, this.clashes)) };
+      }
+      const node = childJoined.get(term.address) ?? null;
+      const recs = this.recs.get(term.address)?.recs ?? [];
+      const own = workerStatus(term.status, listedStatus.get(term.address));
+      return { node, recs, own, attach: this.recs.get(term.address)?.attach ?? "", status: guard(() => agentStatus(own, node, recs), own) };
+    };
     const drawnItems = [];
     const trees = new Map(); // agent address -> {root, items} of its tree, for the Needs-me filter
     const withRows = (a) => {
       const f = joined.get(a.address);
-      const resolve = (term) => {
-        const tabbed = listedBy.get(term.address);
-        if (tabbed) {
-          return { node: joined.get(tabbed.address) ?? null, recs: recsOf(tabbed), own: tabbed.status, status: statusOf(tabbed), pane: tabbed.pane, label: stripPi(agentLabel(tabbed, this.clashes)) };
-        }
-        const node = childJoined.get(term.address) ?? null;
-        const recs = this.recs.get(term.address)?.recs ?? [];
-        const own = workerStatus(term.status, listedStatus.get(term.address));
-        return { node, recs, own, attach: this.recs.get(term.address)?.attach ?? "", status: guard(() => agentStatus(own, node, recs), own) };
-      };
       const live = guard(() => hcChildItems(all, a.address, resolve, { skip, skipKeys, drawnTargets, remoteNodes, endedNodes, recsOf: recsOfNode, remoteOf }), []);
       const { root, items } = guard(() => dropDrawnEndedMirrors(this.agentItems(f ?? null, listedStatus.get(a.address) ?? null, recsOf(a), skip, live, skipKeys, recsOfNode, remoteOf)), { root: null, items: [] });
       drawnItems.push(...(root ? [root] : []), ...items);
@@ -1853,10 +1855,14 @@ export default class ForemanAgents extends View {
       const block = this.agentBlock(t, a, now, statusOf(a), items, root, this.needsMe === true ? needsYouItems(items) : items);
       return f ? [block, div().h(4).flex_none()] : [block];
     };
+    const rawDetached = guard(() => hcChildItems(all, ORPHANS, resolve, { skip, skipKeys, drawnTargets, remoteNodes, endedNodes, recsOf: recsOfNode, remoteOf }), []);
+    const detached = guard(() => dropDrawnEndedMirrors({ root: null, items: rawDetached }).items, [])
+      .map((it) => ({ ...it, top: true, sessions: itemSessionCount(it) }));
     // A remote terminal that a drawn registry node follows is no row of its own: that node's row shows it. The rows of
     // everything else are drawn first, so what registry rows are drawn is known; a twin none of them carries keeps its row.
     const candidates = list.filter((x) => !nested.has(x.address));
     const blocks = new Map(candidates.filter((a) => !twins.has(a.address)).map((a) => [a.address, withRows(a)]));
+    drawnItems.push(...detached);
     const drawnRemote = drawnRemoteTargets(drawnItems);
     const kept = candidates.filter((a) => !(twins.has(a.address) && drawnRemote.has(a.address)));
     for (const a of kept) if (!blocks.has(a.address)) blocks.set(a.address, withRows(a));
@@ -1866,17 +1872,26 @@ export default class ForemanAgents extends View {
     const on = this.needsMe === true;
     const treeOf = (a) => { const tr = trees.get(a.address); return tr?.root ? tr.root.children : tr?.items; };
     const needMe = new Set(kept.filter((a) => blockNeedsYou(statusOf(a), treeOf(a))).map((a) => a.address));
+    const needMeDetached = detached.filter((it) => blockNeedsYou(it.status, it.children));
     // The Idle 1h+ filter (on): a block shows when idleHour says so (model.js); its children are drawn whole, as all of them are idle.
     const idleOn = !on && this.idleHour === true;
     const idleSet = new Set(idleOn ? kept.filter((a) => guard(() => idleHour(statusOf(a), joined.get(a.address) ?? null, treeOf(a)), false)).map((a) => a.address) : []);
-    const hiddenCount = on ? kept.length - needMe.size : idleOn ? kept.length - idleSet.size : 0;
+    const idleDetached = idleOn ? detached.filter((it) => guard(() => idleHour(it.status, it.node, it.children), false)) : [];
+    const shownDetached = idleOn ? idleDetached : on ? needMeDetached : detached;
+    const hiddenCount = on ? (kept.length - needMe.size) + (detached.length - needMeDetached.length)
+      : idleOn ? (kept.length - idleSet.size) + (detached.length - idleDetached.length) : 0;
     const showBlock = (a) => idleOn ? idleSet.has(a.address) : !on || needMe.has(a.address);
     // A space header is drawn only for a group with a shown member.
     const groups = spaceGroups(kept).map((g) => ({ ...g, members: g.members.filter(showBlock) })).filter((g) => g.members.length > 0);
     const rows = groups.flatMap((g, i) => [...header(g, i > 0), ...g.members.flatMap((a) => blocks.get(a.address))]);
-    if (idleOn && idleSet.size === 0 && hiddenCount > 0) rows.push(div().px(14).h(22).flex_none().text_size(12).text_color(t.dim).child(`Nothing idle 1h+ · ${hiddenCount} hidden`));
-    if (on && needMe.size === 0 && hiddenCount > 0) rows.push(div().px(14).h(22).flex_none().text_size(12).text_color(t.dim).child(`Nothing needs you · ${hiddenCount} busy hidden`));
-    const needs = list.filter((a) => statusOf(a) === "blocked").length;
+    if (shownDetached.length > 0) {
+      rows.push(sectionHead(t, "detached", "Detached", { rule: groups.length > 0 }));
+      for (const it of shownDetached) rows.push(this.node(t, on ? { ...it, children: needsYouItems(it.children) } : it, 0));
+    }
+    if (idleOn && idleSet.size === 0 && idleDetached.length === 0 && hiddenCount > 0) rows.push(div().px(14).h(22).flex_none().text_size(12).text_color(t.dim).child(`Nothing idle 1h+ · ${hiddenCount} hidden`));
+    if (on && needMe.size === 0 && needMeDetached.length === 0 && hiddenCount > 0) rows.push(div().px(14).h(22).flex_none().text_size(12).text_color(t.dim).child(`Nothing needs you · ${hiddenCount} busy hidden`));
+    const totalAgents = list.length + detached.length;
+    const needs = list.filter((a) => statusOf(a) === "blocked").length + detached.filter((it) => it.status === "blocked").length;
     const idleChip = this.pill(t, "idle-hour", idleOn).px(8).on_click((_e, cx) => this.setIdleHour(!idleOn, cx)).child(idleOn ? "● Idle 1h+" : "○ Idle 1h+");
 
     const filterChip = this.pill(t, "needs-me", on).px(8).on_click((_e, cx) => this.setNeedsMe(!on, cx)).child(on ? "● Needs me" : "○ Needs me");
@@ -1893,7 +1908,7 @@ export default class ForemanAgents extends View {
       .overflow_y_scrollbar().mode("always").children(rows);
     const hiddenNote = hiddenCount > 0 ? ` · ${hiddenCount} busy hidden` : "";
     const footer = h_flex().flex_none().items_center().h(26).px(14).text_size(10.5).text_color(t.dim)
-      .child(idleOn ? `${list.length} agents · ${idleSet.size} idle 1h+${hiddenCount > 0 ? ` · ${hiddenCount} hidden` : ""}` : `${list.length} agents · ${needs} need you${hiddenNote}`);
+      .child(idleOn ? `${totalAgents} agents · ${idleSet.size + idleDetached.length} idle 1h+${hiddenCount > 0 ? ` · ${hiddenCount} hidden` : ""}` : `${totalAgents} agents · ${needs} need you${hiddenNote}`);
 
     // A hot chip this render did not draw is no longer hot: its card is not built any more.
     if (this.hotCard !== null && !this.seenChips.has(this.hotCard)) this.hotCard = null;
@@ -1901,7 +1916,7 @@ export default class ForemanAgents extends View {
     // The age line under the title (D3: the local radar data only). A clock: it reads the record when the tick asks, so a good read clears it.
     const updated = this.clock("last-update", (n) => lastUpdateText(this.radar.get("local"), n), now);
     if (updated) body.push(div().id("last-update").flex_none().px(14).pb(4).text_size(10).text_color(t.dim).child(updated));
-    if (list.length === 0) body.push(empty);
+    if (totalAgents === 0) body.push(empty);
     const strip = this.prGuard(() => this.statusStrip(t, now), null);
     if (strip) body.push(strip);
     body.push(scroller, footer);
