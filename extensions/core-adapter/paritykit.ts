@@ -76,6 +76,10 @@ export interface FileRoot {
    * noted: `Effect` is the vocabulary of file content and structure, the recorder (scripts/parity_hook.py) has no utime op, and the comparison ignores times.
    */
   utime(p: string): void;
+  /** Permission and special mode bits, or null if stat fails. Follows links within the root. */
+  mode?(p: string): number | null;
+  /** Like utime, this sandbox-checked metadata change records no effect. */
+  chmod?(p: string, mode: number): void;
 }
 
 /** What every port takes: no spawn, file access, clock, stdin, environment or network outside it. */
@@ -373,6 +377,18 @@ export function createFileRoot(root: string, opts: { cwd?: string; onEffect?: (e
       const t = Date.now() / 1000;
       fs.utimesSync(fsArg(resolve(p)), t, t);
     },
+    mode(p) {
+      const abs = resolve(p, false);
+      try {
+        return fs.statSync(fsArg(abs)).mode & 0o7777;
+      } catch (e) {
+        if (!errnoCode(e)) throw e;
+        return null;
+      }
+    },
+    chmod(p, mode) {
+      fs.chmodSync(fsArg(resolve(p, true)), mode);
+    },
     readFile: (p) => fs.readFileSync(fsArg(resolve(p, false))),
     exists: (p) => fs.existsSync(fsArg(resolve(p, false))),
     isDir(p) {
@@ -470,7 +486,9 @@ export function createFileRoot(root: string, opts: { cwd?: string; onEffect?: (e
     rename(from, to) {
       const a = resolve(from);
       const b = resolve(to);
-      fs.renameSync(fsArg(a), fsArg(b));
+      // A trailing separator requires a directory; path.resolve removes it. Pass it to the OS only after checking containment.
+      const trailing = win ? /[\\/]$/.test(to) : to.endsWith("/");
+      fs.renameSync(fsArg(a), fsArg(trailing && !b.endsWith(path.sep) ? b + path.sep : b));
       note({ op: "rename", from: a, to: b });
     },
     mkdir(p, opts) {

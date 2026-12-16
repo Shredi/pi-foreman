@@ -88,6 +88,21 @@ test("all three pressure fuzz targets agree with their Python bridges and are JS
   }
 });
 
+test("pressure argparse fuzz adapter retains parse values and exit diagnostics", async (t) => {
+  const target = TARGETS.find(({ name }) => name === "foreman_pressure_argparse")!;
+  const inputs = ["sample\x1f--state=a\x1f--limits={}", "9007199254740992", "help", "é", ""];
+  const expected = inputs.map((input) => target.ts(input));
+  assert.deepEqual(expected.slice(0, 2), [
+    { ok: true, cmd: "sample", state: "a", sample_seconds: "30", limits: "{}" },
+    { ok: true, cmd: "read", state: "x", sample_seconds: "9007199254740992", limits: null },
+  ]);
+  assert.match(JSON.stringify(expected.slice(2)), /usage: foreman_pressure/);
+  const py = await needPython(t);
+  if (!py) return;
+  const file = pySourceFile(target.name, target.py!);
+  assert.deepEqual(pyBatch(py, { file, func: target.func, inputs }), expected.map((ok) => ({ ok })));
+});
+
 test("live-host sample has the same schema and value types on each entry flag set", async (t) => {
   const py = await needPython(t);
   if (!py) return;
@@ -130,6 +145,42 @@ test("sample leaves state mode 0600 in Python and TS", { skip: process.platform 
     assert.equal(r.comparison.equal, true, JSON.stringify(r.comparison.diffs));
     assert.equal(r.python.exit, 0);
     assert.equal(r.ts.exit, 0);
+  }
+});
+
+test("live POSIX writeState destination class matches Python, including contents and mode", { skip: process.platform === "win32" }, async (t) => {
+  const py = await needPython(t);
+  if (!py) return;
+  for (const dest of ["ordinary/", "state-dir", "state-dir/", "missing/", "host/pressure.json", "readonly/pressure.json", "link-to-file", "pressure.json"]) {
+    await t.test(dest, { skip: dest.startsWith("readonly/") && process.getuid?.() === 0 }, async () => {
+      const ok = dest === "link-to-file" || dest === "pressure.json";
+      const results = await runLive(py, {
+        python: { code: `import os, runpy, sys\nsys.argv[0] = ${JSON.stringify(python.script)}\nresult = runpy.run_path(sys.argv[0])['main']()\nassert os.stat(sys.argv[3]).st_mode & 0o777 == 0o600\nassert not os.path.islink(sys.argv[3])\nsys.exit(result)` },
+        async main(argv, io) {
+          const out = await main(argv, io);
+          assert.equal(io.fs.readFile("ordinary").toString(), "original");
+          assert.equal(io.fs.readdir(".").some((p) => p.endsWith(".tmp")), false);
+          if (ok) {
+            assert.equal(fs.lstatSync(io.fs.resolve(dest)).mode & 0o777, 0o600);
+            assert.equal(io.fs.readlink!(dest), null);
+          }
+          return out;
+        },
+        flagSets, clock: now,
+        volatile: [...at, { name: "tmp-suffix", pattern: /[a-z0-9_]{8}(?=\.tmp')/, reason: "random tempfile suffix; retain basename and paths" }],
+        argv: ["sample", "--state", dest, "--fixture", "host", "--limits", "{}"],
+        files: { host: "{}", ordinary: "original", "pressure.json": "old" },
+        setup({ cwd }) {
+          fs.mkdirSync(path.join(cwd, "state-dir"));
+          fs.mkdirSync(path.join(cwd, "readonly"), { mode: 0o500 });
+          fs.symlinkSync("ordinary", path.join(cwd, "link-to-file"));
+        },
+      });
+      for (const r of results) {
+        assert.equal(r.comparison.equal, true, JSON.stringify(r.comparison.diffs));
+        assert.equal(r.ts.exit, ok ? 0 : 1);
+      }
+    });
   }
 });
 

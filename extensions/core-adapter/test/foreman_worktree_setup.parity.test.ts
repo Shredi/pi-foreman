@@ -145,6 +145,41 @@ test("copies nested file and preserves relative symlink", async (t) => {
   }, /copied from/, "cwd");
 });
 
+test("live POSIX copytree modes and nested dangling/relative symlinks", { skip: win }, async (t) => {
+  const nested = path.join("pkg", "nested");
+  const file = path.join(nested, "index.js");
+  const executable = path.join(nested, "exec");
+  const modes = [["", 0o700], [nested, 0o500], [file, 0o600], [executable, 0o755]] as const;
+  const previous = process.umask(0o022);
+  try {
+    await verify(t, {
+      python: pythonWrapper("os.umask(0o022)", [
+        "from pathlib import Path", "p = Path('node_modules')",
+        ...modes.map(([file, mode]) => `assert (p / ${JSON.stringify(file)}).stat().st_mode & 0o7777 == ${mode}`),
+        `assert os.readlink(p / ${JSON.stringify(path.join(nested, "relative"))}) == 'index.js'`,
+        `assert os.readlink(p / ${JSON.stringify(path.join(nested, "dangling"))}) == 'missing'`,
+      ].join("\n")),
+      setup(roots) {
+        trees(roots);
+        const src = path.join(roots.repoTop, "node_modules");
+        fs.writeFileSync(path.join(src, executable), "run\n", { mode: 0o755 });
+        fs.symlinkSync("index.js", path.join(src, nested, "relative"));
+        fs.symlinkSync("missing", path.join(src, nested, "dangling"));
+        for (const [file, mode] of [...modes].reverse()) fs.chmodSync(path.join(src, file), mode);
+      },
+      async main(argv, io) {
+        const out = await main(argv, io);
+        for (const [file, mode] of modes) assert.equal(fs.statSync(io.fs.resolve(path.join("node_modules", file))).mode & 0o7777, mode, file);
+        assert.equal(io.fs.readlink!(path.join("node_modules", nested, "relative")), "index.js");
+        assert.equal(io.fs.readlink!(path.join("node_modules", nested, "dangling")), "missing");
+        return out;
+      },
+    }, /copied from/);
+  } finally {
+    process.umask(previous);
+  }
+});
+
 test("real copy in a non-ASCII worktree", (t) => verify(t, { setup: trees, argv: ["café"] }, /copied from .* into .*café/, "café"));
 test("broken link falls back to repoRoot/node_modules", (t) => verify(t, {
   ...regularInput('{"repoRoot":"../repo"}'),

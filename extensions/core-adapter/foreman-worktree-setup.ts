@@ -1,7 +1,7 @@
 // The pi-subagents post-create hook (scripts/foreman_worktree_setup.py), before launcher cutover.
 import { constants } from "node:os";
 import * as path from "node:path";
-import { isDir, isJunction, lexists, symlink } from "./fsroot-compat.ts";
+import { chmod, isDir, isJunction, lexists, mode, symlink } from "./fsroot-compat.ts";
 import { envGet, isSandboxRefusal, pyTextLines } from "./hookio.ts";
 import type { PortIo, PortOutput } from "./paritykit.ts";
 import { isDict, pyJsonParse, pyTruthy, type PyDict } from "./pyjson.ts";
@@ -44,8 +44,18 @@ function fileExists(p: string, platform: NodeJS.Platform): Error {
   return Object.assign(pyOSError(error, [p], platform) as Error, { code: error.code });
 }
 
-function copyTree(src: string, dst: string, io: PortIo, links: [string, string][], onCreate?: () => void): void {
+function copyMode(fs: PortIo["fs"], dst: string, bits: number): void {
+  try {
+    chmod(fs, dst, bits);
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException | undefined)?.code;
+    if (isSandboxRefusal(e) || (code !== "EPERM" && code !== "EACCES")) throw e;
+  }
+}
+
+function copyTree(src: string, dst: string, io: PortIo, links: [string, string][], dirModes: [string, number][], onCreate?: () => void): void {
   const fs = io.fs;
+  const srcMode = mode(fs, src);
   fs.mkdir(dst, { recursive: false });
   onCreate?.();
   for (const name of fs.readdir(src)) {
@@ -53,9 +63,14 @@ function copyTree(src: string, dst: string, io: PortIo, links: [string, string][
     const link = fs.readlink?.(from);
     if (link != null && !isJunction(fs, from)) {
       links.push([link, to]);
-    } else if (link != null || isDir(fs, from)) copyTree(from, to, io, links);
-    else fs.copyFile(from, to);
+    } else if (link != null || isDir(fs, from)) copyTree(from, to, io, links, dirModes);
+    else {
+      const bits = mode(fs, from);
+      fs.copyFile(from, to);
+      if (bits !== null) copyMode(fs, to, bits);
+    }
   }
+  if (srcMode !== null) dirModes.push([dst, srcMode]);
 }
 
 function unlinkNodeModules(nm: string, io: PortIo): void {
@@ -87,15 +102,18 @@ export async function materialise(worktree: string, repoRoot: string | null, io:
     let created = false;
     try {
       const links: [string, string][] = [];
-      copyTree(target, tmp, io, links, () => { created = true; });
-      // Make real directories before linking to them: Windows needs the target kind.
+      const dirModes: [string, number][] = [];
+      copyTree(target, tmp, io, links, dirModes, () => { created = true; });
+      // Make real directories before linking to them (Windows needs the target kind), and finish all children before making directories read-only.
       for (const [link, dest] of links) symlink(fs, link, dest);
+      for (const [dir, bits] of dirModes) copyMode(fs, dir, bits);
     } catch (e) {
       try {
         if (created && !isLink(tmp, io) && isDir(fs, tmp)) fs.remove(tmp, { recursive: true });
       } catch (cleanup) {
         if (isSandboxRefusal(cleanup)) throw cleanup;
       }
+      if (!created && !isSandboxRefusal(e) && (e as NodeJS.ErrnoException | undefined)?.code === "EEXIST") throw fileExists(tmp, platform);
       throw e;
     }
     unlinkNodeModules(nm, io);

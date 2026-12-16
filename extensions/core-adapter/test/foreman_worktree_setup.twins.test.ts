@@ -40,6 +40,41 @@ test("symlink with lockfile becomes an independent real copy, preserving nested 
   assert.equal(fs.readFileSync(original, "utf8"), "x\n");
 });
 
+test("copytree preserves private and read-only directory modes, file modes and dangling links", { skip: win }, async (t) => {
+  const { target, nm, io } = fixture(t);
+  fs.chmodSync(target, 0o700);
+  const dir = path.join(target, "pkg");
+  fs.chmodSync(path.join(dir, "index.js"), 0o600);
+  fs.writeFileSync(path.join(dir, "exec"), "run\n", { mode: 0o755 });
+  fs.symlinkSync("index.js", path.join(dir, "relative"));
+  fs.symlinkSync("missing", path.join(dir, "dangling"));
+  fs.chmodSync(dir, 0o500);
+  const mask = process.umask(0o022);
+  try {
+    assert.match((await main([], io)).stderr, /copied from/);
+    for (const [file, mode] of [["", 0o700], ["pkg", 0o500], ["pkg/index.js", 0o600], ["pkg/exec", 0o755]] as const) {
+      assert.equal(fs.statSync(path.join(nm, file)).mode & 0o7777, mode, file);
+    }
+    assert.equal(fs.readFileSync(path.join(nm, "pkg/index.js"), "utf8"), "x\n");
+    assert.equal(fs.readlinkSync(path.join(nm, "pkg/relative")), "index.js");
+    assert.equal(fs.readlinkSync(path.join(nm, "pkg/dangling")), "missing");
+  } finally {
+    process.umask(mask);
+  }
+});
+
+test("interleaved staging link gets a Python FileExistsError diagnostic", { skip: win }, async (t) => {
+  const { nm, target, tmp, io } = fixture(t);
+  const mkdir = io.fs.mkdir.bind(io.fs);
+  io.fs.mkdir = (p, opts) => {
+    if (p === tmp) fs.symlinkSync(target, tmp);
+    mkdir(p, opts);
+  };
+  assert.equal((await main([], io)).stderr, `foreman-worktree-setup: failed: [Errno 17] File exists: '${tmp}'\n`);
+  assert.ok(fs.lstatSync(nm).isSymbolicLink());
+  assert.equal(fs.readlinkSync(tmp), target);
+});
+
 test("failed copy keeps the link and leaves no partial staging directory", async (t) => {
   const { cwd, nm, io } = fixture(t);
   io.fs.copyFile = () => { throw new Error("disk full"); };

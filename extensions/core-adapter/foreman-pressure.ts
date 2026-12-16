@@ -6,7 +6,7 @@ import { isPyException, isSandboxRefusal, pyTextLines } from "./hookio.ts";
 import { ArgExit, Parser, pyIntArg, terminalColumns } from "./ledgerargs.ts";
 import type { PortIo, PortOutput } from "./paritykit.ts";
 import { dict, pyEq, pyJsonDumps, pyJsonParse, pyJsonReadFile, pyTruthy, ValueError, type PyDict, type PyValue } from "./pyjson.ts";
-import { PyOSError, PyUncaught, PyUnicodeDecodeError, pyIntParse, pyOSError } from "./pytext.ts";
+import { PyOSError, PyUncaught, PyUnicodeDecodeError, pyIntParse, pyOSError, pyRepr } from "./pytext.ts";
 
 interface Probes {
   platform?: string;
@@ -194,17 +194,44 @@ export function classify(host: PyValue, limits: PyDict, now = new Date(), prev?:
   return dict([["level", severe.length ? "critical" : reasons.length ? "high" : "ok"], ["reasons", reasons], ["severe", severe], ["at", iso(now)], ["host", host]]);
 }
 
-export function writeState(p: string, rec: PyDict, io: PortIo): void {
+const OS_CLASS: Record<string, string> = {
+  "[Errno 17]": "FileExistsError", "[WinError 183]": "FileExistsError",
+  "[Errno 2]": "FileNotFoundError", "[WinError 2]": "FileNotFoundError", "[WinError 3]": "FileNotFoundError",
+  "[Errno 21]": "IsADirectoryError",
+  "[Errno 20]": "NotADirectoryError", "[WinError 267]": "NotADirectoryError",
+  "[Errno 1]": "PermissionError", "[Errno 13]": "PermissionError", "[WinError 5]": "PermissionError", "[WinError 32]": "PermissionError",
+};
+
+function openError(e: unknown, p: string, platform: string): unknown {
+  if (platform === "win32") {
+    const code = (e as NodeJS.ErrnoException | undefined)?.code;
+    if (code === "ENOENT" || code === "ENOTDIR") return new PyOSError(`[Errno 2] No such file or directory: ${pyRepr(p)}`);
+    if (code === "EISDIR" || code === "EACCES" || code === "EPERM" || code === "EBUSY") return new PyOSError(`[Errno 13] Permission denied: ${pyRepr(p)}`);
+    return pyOSError(e, [p], "linux");
+  }
+  return pyOSError(e, [p], platform);
+}
+
+export function writeState(p: string, rec: PyDict, io: PortIo, platform: string = process.platform): void {
   // Match abspath's lexical parent; resolve the write through io rather than the process cwd.
   const dir = path.dirname(path.resolve(io.cwd, p));
-  io.fs.mkdir(dir);
-  const tmp = path.join(dir, `${path.basename(p)}.${randomBytes(4).toString("hex")}.tmp`);
+  const trailing = platform === "win32" ? /[\\/]$/.test(p) : p.endsWith("/");
+  const basename = trailing ? "" : (platform === "win32" ? path.win32 : path.posix).basename(p);
+  const tmp = path.join(dir, `${basename}.${randomBytes(4).toString("hex")}.tmp`);
+  let phase: "mkdir" | "write" | "rename" = "mkdir";
   try {
+    io.fs.mkdir(dir);
+    phase = "write";
     io.fs.writeFile(tmp, pyJsonDumps(rec), { mode: 0o600 });
+    phase = "rename";
+    io.fs.resolve(p);
     io.fs.rename(tmp, p);
   } catch (e) {
-    try { io.fs.remove(tmp); } catch (cleanup) { if (isSandboxRefusal(cleanup)) throw cleanup; }
-    throw e;
+    if (phase !== "mkdir") {
+      try { io.fs.remove(tmp); } catch (cleanup) { if (isSandboxRefusal(cleanup) && !isSandboxRefusal(e)) throw cleanup; }
+    }
+    if (isSandboxRefusal(e)) throw e;
+    throw phase === "write" ? openError(e, tmp, platform) : pyOSError(e, phase === "mkdir" ? [dir] : [tmp, p], platform);
   }
 }
 
@@ -248,9 +275,13 @@ function parser(columns = 80): Parser {
   return p;
 }
 
+export function parsePressureArgs(argv: string[], columns = 80): ReturnType<Parser["parseArgs"]> {
+  return parser(columns).parseArgs(argv);
+}
+
 export function pressureCommand(argv: string[]): "sample" | "read" | "other" {
   try {
-    const cmd = parser().parseArgs(argv).get("cmd");
+    const cmd = parsePressureArgs(argv).get("cmd");
     return cmd === "sample" || cmd === "read" ? cmd : "other";
   } catch (e) {
     if (e instanceof ArgExit) return "other";
@@ -259,7 +290,8 @@ export function pressureCommand(argv: string[]): "sample" | "read" | "other" {
 }
 
 async function run(argv: string[], io: PortIo, probes?: Probes): Promise<PortOutput> {
-  const ns = parser(terminalColumns(io.env)).parseArgs(argv);
+  const platform = probes?.platform ?? process.platform;
+  const ns = parsePressureArgs(argv, terminalColumns(io.env));
   const state = ns.get("state") as string;
   const seconds = ns.get("sample_seconds") as bigint;
   let rec: PyDict;
@@ -275,14 +307,14 @@ async function run(argv: string[], io: PortIo, probes?: Probes): Promise<PortOut
     } catch (e) {
       if (isSandboxRefusal(e)) throw e;
       // Built-in open() uses errno (including on Windows), not WinError.
-      const err = fixture ? pyOSError(e, [fixture], "linux") : e;
+      const err = fixture ? openError(e, fixture, platform) : e;
       if (!(err instanceof ValueError || err instanceof PyUnicodeDecodeError || err instanceof PyOSError)) throw err;
       return { exit: 2, stdout: "", stderr: `foreman_pressure: ${err.message}\n` };
     }
     if (io.signal?.aborted) return { exit: 0, stdout: "", stderr: "" };
     const now = new Date(io.now());
     rec = classify(host, limits, now, readState(state, seconds, io, now));
-    writeState(state, rec, io);
+    writeState(state, rec, io, platform);
   } else {
     rec = readState(state, seconds, io);
   }
@@ -299,7 +331,10 @@ export async function main(argv: string[], io: PortIo, probes?: Probes): Promise
     const filename = (e as NodeJS.ErrnoException | undefined)?.path;
     const err = pyOSError(e, typeof filename === "string" ? [filename] : [], platform);
     if (err instanceof ArgExit) result = { exit: err.code, stdout: err.stdout, stderr: err.stderr };
-    else if (err instanceof PyUncaught || err instanceof PyOSError) result = { exit: 1, stdout: "", stderr: `${err.type}: ${err.message}\n` };
+    else if (err instanceof PyUncaught || err instanceof PyOSError) {
+      const type = err instanceof PyUncaught ? err.type : OS_CLASS[err.message.split("]", 1)[0] + "]"] ?? "OSError";
+      result = { exit: 1, stdout: "", stderr: `${type}: ${err.message}\n` };
+    }
     else throw e;
   }
   return { exit: result.exit, stdout: pyTextLines(result.stdout, platform), stderr: pyTextLines(result.stderr, platform) };

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import * as fs from "node:fs";
+import { createServer, type Socket } from "node:net";
 import * as path from "node:path";
 import { test, type TestContext } from "node:test";
 import { agentDirFlag, check, entries, fetchRegistry, FOOTER, harnessId, isStable, main, olderLines, olderSessions, pidAlive, REGISTRY, render, TIMEOUT, vkey } from "../foreman-update-check.ts";
@@ -229,4 +230,54 @@ test("registry header timeouts differ from refused connections", async (t) => {
     throw new TypeError("fetch failed", { cause: Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" }) });
   };
   assert.equal(await errorFor(), "registry unreachable (URLError)");
+});
+
+test("real local registry responses distinguish urllib transport, HTTP and decode failures", async (t) => {
+  const { io } = fixture(t);
+  const reply = (socket: Socket, status: number, body: Buffer | string, length = body.length) => {
+    socket.end(Buffer.concat([Buffer.from(`HTTP/1.1 ${status} Result\r\nConnection: close\r\nContent-Length: ${length}\r\n\r\n`), Buffer.from(body)]));
+  };
+  const cases: [string, ((socket: Socket) => void) | null, string][] = [
+    ["refused", null, "registry unreachable (URLError)"],
+    ["end before headers", (s) => { s.end(); }, "registry unreachable (RemoteDisconnected)"],
+    ["TCP reset", (s) => { s.resetAndDestroy(); }, "registry unreachable (ConnectionResetError)"],
+    ["stalled headers", () => {}, "registry unreachable (TimeoutError)"],
+    ["bad status line", (s) => { s.end("NOT_HTTP\r\n\r\n"); }, "registry unreachable (BadStatusLine)"],
+    ["non-numeric status", (s) => { s.end("HTTP/1.1 xyz Bad\r\n\r\n"); }, "registry unreachable (BadStatusLine)"],
+    ["out-of-range status", (s) => { s.end("HTTP/1.1 099 Bad\r\n\r\n"); }, "registry unreachable (BadStatusLine)"],
+    ["missing status", (s) => { s.end("HTTP/1.1\r\n\r\n"); }, "registry unreachable (BadStatusLine)"],
+    ["short body", (s) => reply(s, 200, "abcde", 100), "registry unreachable (IncompleteRead)"],
+    ["bad UTF-8", (s) => reply(s, 200, Buffer.from([255])), "registry unreachable (UnicodeDecodeError)"],
+    ["bad JSON", (s) => reply(s, 200, "{"), "registry unreachable (JSONDecodeError)"],
+    ["404", (s) => reply(s, 404, ""), "HTTP 404"],
+    ["500", (s) => reply(s, 500, ""), "HTTP 500"],
+    ["missing tags", (s) => reply(s, 200, "{}"), "no latest version in the registry answer"],
+    ["missing latest", (s) => reply(s, 200, '{"dist-tags":{}}'), "no latest version in the registry answer"],
+  ];
+  for (const [label, serve, error] of cases) await t.test(label, async (t) => {
+    const sockets = new Set<Socket>();
+    const server = createServer((socket) => {
+      sockets.add(socket);
+      socket.on("close", () => sockets.delete(socket));
+      socket.on("error", () => {});
+      socket.once("data", () => serve?.(socket));
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const address = server.address();
+    assert.ok(address && typeof address !== "string");
+    const close = async () => {
+      for (const socket of sockets) socket.destroy();
+      server.close();
+      await once(server, "close");
+    };
+    if (serve) t.after(close);
+    else await close();
+    if (label === "stalled headers") {
+      const timeout = AbortSignal.timeout.bind(AbortSignal);
+      t.mock.method(AbortSignal, "timeout", () => timeout(100));
+    }
+    io.fetch = (_url, init) => fetch(`http://127.0.0.1:${address.port}/`, init);
+    assert.equal((await check(model(pkg), (name) => fetchRegistry(name, io))).get("error"), error);
+  });
 });

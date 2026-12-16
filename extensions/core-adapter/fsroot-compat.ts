@@ -60,6 +60,17 @@ export function statfs(fs: CompatRoot, p: string): { bavail: number; bsize: numb
   return null;
 }
 
+export function mode(fs: CompatRoot, p: string): number | null {
+  if (fs.mode) return fs.mode(p);
+  fs.resolve(p);
+  return null;
+}
+
+export function chmod(fs: CompatRoot, p: string, bits: number): void {
+  if (fs.chmod) fs.chmod(p, bits);
+  else fs.resolve(p);
+}
+
 export function isExecutable(fs: CompatRoot, p: string): boolean {
   if (fs.isExecutable) return fs.isExecutable(p);
   fs.resolve(p);

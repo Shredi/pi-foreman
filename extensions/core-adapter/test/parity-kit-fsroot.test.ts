@@ -591,6 +591,28 @@ test("exclusive mkdir refuses existing entries, including a link pointing outsid
     assert.throws(() => f.fx.mkdir("out/new", { recursive: false }), /outside the sandbox/);
   }));
 
+test("mode and chmod follow sandboxed paths, return only mode bits and record no effects", () =>
+  withFx((f) => {
+    assert.equal(f.fx.mode!("absent"), null);
+    assert.equal(f.fx.mode!("f.txt/child"), null);
+    assert.throws(() => f.fx.chmod!("absent", 0o600), { code: "ENOENT" });
+    const mode = POSIX ? 0o4700 : 0o666;
+    f.fx.chmod!("f.txt", mode);
+    assert.equal(f.fx.mode!("f.txt"), mode);
+    assert.deepEqual(f.effects, []);
+  }));
+
+test("mode and chmod refuse direct and symlink sandbox escapes", (t) =>
+  withFx((f) => {
+    const outside = path.join(f.outside, "o.txt");
+    const mode = fs.statSync(outside).mode;
+    for (const p of [outside, ...(links(f, t) ? ["outfile", "out/o.txt", "outdangling"] : [])]) {
+      assert.throws(() => f.fx.mode!(p), /outside the sandbox/);
+      assert.throws(() => f.fx.chmod!(p, 0o700), /outside the sandbox/);
+    }
+    assert.equal(fs.statSync(outside).mode, mode);
+  }));
+
 test("writeFile can create a private POSIX file", { skip: !POSIX }, () =>
   withFx((f) => {
     f.fx.writeFile("private", "secret", { mode: 0o600 });

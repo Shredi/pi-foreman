@@ -360,13 +360,7 @@ export function decodeUtf8Strict(buf: Uint8Array): string {
 }
 
 /** An OSError as Python prints it: `[Errno N] strerror: 'name'` (`'a' -> 'b'` for two names, no name for a failed write); Windows spells `[WinError N] text`. */
-export class PyOSError extends Error {
-  readonly type: string;
-  constructor(message: string, type = "OSError") {
-    super(message);
-    this.type = type;
-  }
-}
+export class PyOSError extends Error {}
 
 const POSIX_TEXT: Record<string, string> = {
   EPERM: "Operation not permitted",
@@ -394,26 +388,11 @@ const WIN_TEXT: Record<string, [number, string]> = {
   ENOTDIR: [267, "The directory name is invalid"],
 };
 
-const OS_ERROR_TYPE: Record<string, string> = {
-  EEXIST: "FileExistsError",
-  ENOENT: "FileNotFoundError",
-  EISDIR: "IsADirectoryError",
-  ENOTDIR: "NotADirectoryError",
-  EACCES: "PermissionError",
-  EPERM: "PermissionError",
-};
-
-/** The OSError Python would raise for a Node file-system error on `names` (the paths as the program passed them); other errors pass through unchanged.
- * On Windows, Python's built-in open uses the CRT errno rather than a WinError.
- */
-export function pyOSError(e: unknown, names: string[], platform: string = process.platform, open = false): unknown {
-  let code = (e as NodeJS.ErrnoException | undefined)?.code;
+/** The OSError Python would raise for a Node file-system error on `names` (the paths as the program passed them); other errors pass through unchanged. */
+export function pyOSError(e: unknown, names: string[], platform: string = process.platform): unknown {
+  const code = (e as NodeJS.ErrnoException | undefined)?.code;
   if (typeof code !== "string") return e;
-  if (platform === "win32" && open) {
-    if (code === "EISDIR" || code === "EBUSY" || code === "EPERM") code = "EACCES";
-    else if (code === "ENOTDIR") code = "ENOENT";
-  }
-  const win = platform === "win32" && !open ? WIN_TEXT[code] : undefined;
+  const win = platform === "win32" ? WIN_TEXT[code] : undefined;
   const posix = POSIX_TEXT[code];
   const errno = (os.constants.errno as Record<string, number>)[code];
   let label: string;
@@ -425,6 +404,5 @@ export function pyOSError(e: unknown, names: string[], platform: string = proces
     label = `[Errno ${errno}]`;
     text = posix;
   } else return e;
-  return new PyOSError(names.length === 0 ? `${label} ${text}` : `${label} ${text}: ${names.map(pyRepr).join(" -> ")}`,
-    OS_ERROR_TYPE[code] ?? (win?.[0] === 32 ? "PermissionError" : "OSError"));
+  return new PyOSError(names.length === 0 ? `${label} ${text}` : `${label} ${text}: ${names.map(pyRepr).join(" -> ")}`);
 }

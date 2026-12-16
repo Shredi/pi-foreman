@@ -77,6 +77,56 @@ test("state atomic replace and cleanup on rename failure", (t) => {
   assert.deepEqual(io.fs.readdir("a/b"), []);
 });
 
+test("sample reports a write phase path or a two-path rename diagnosis, without replacing slash targets", { skip: process.platform === "win32" }, async (t) => {
+  const io = ioFor(t);
+  io.fs.writeFile("host", "{}");
+  io.fs.writeFile("ordinary", "original");
+  io.fs.mkdir("state-dir");
+  const run = (p: string) => main(["sample", "--fixture", "host", "--limits", "{}", "--state", p], io);
+  const expected = [["ordinary/", "NotADirectoryError"], ["state-dir", "IsADirectoryError"],
+    ["state-dir/", process.platform === "darwin" ? "IsADirectoryError" : "NotADirectoryError"],
+    ["missing/", process.platform === "darwin" ? "FileNotFoundError" : "NotADirectoryError"]] as const;
+  for (const [p, type] of expected) await t.test(p, async () => {
+    const out = await run(p);
+    assert.equal(out.exit, 1);
+    assert.equal(out.stdout, "");
+    assert.ok(out.stderr.startsWith(`${type}: [Errno `), out.stderr);
+    assert.ok(out.stderr.endsWith(`.tmp' -> '${p}'\n`), out.stderr);
+    if (p.endsWith("/")) assert.match(out.stderr, /\/\.[a-z0-9_]{8}\.tmp'/);
+    assert.deepEqual(io.fs.readdir(".").sort(), ["host", "ordinary", "state-dir"]);
+    assert.equal(io.fs.readFile("ordinary").toString(), "original");
+  });
+  const parentError = await run("host/pressure.json");
+  assert.equal(parentError.exit, 1);
+  assert.match(parentError.stderr, /^FileExistsError: \[Errno 17\] File exists: '.*\/host'\n$/);
+  const writeFile = io.fs.writeFile.bind(io.fs);
+  io.fs.mkdir("readonly");
+  io.fs.writeFile = () => { throw Object.assign(new Error(), { code: "EACCES" }); };
+  const writeError = await run("readonly/pressure.json");
+  assert.equal(writeError.exit, 1);
+  assert.match(writeError.stderr, /^PermissionError: \[Errno 13\] Permission denied: '.*\/readonly\/pressure\.json\.[a-z0-9_]{8}\.tmp'\n$/);
+  io.fs.writeFile = writeFile;
+  io.fs.symlink!("ordinary", "link-to-file");
+  for (const p of ["link-to-file", "pressure.json"]) {
+    if (p === "pressure.json") io.fs.writeFile(p, "old", { mode: 0o644 });
+    const out = await run(p);
+    assert.equal(out.exit, 0, out.stderr);
+    assert.equal(fs.lstatSync(io.fs.resolve(p)).mode & 0o777, 0o600);
+    assert.equal(io.fs.readlink!(p), null);
+    assert.equal(io.fs.readFile(p).toString(), out.stdout.trimEnd());
+  }
+  assert.equal(io.fs.readFile("ordinary").toString(), "original");
+});
+
+test("Windows fixture open uses CRT permission and missing-path errno", async (t) => {
+  const io = ioFor(t);
+  for (const [code, expected] of [["EISDIR", "[Errno 13] Permission denied"], ["ENOTDIR", "[Errno 2] No such file or directory"]]) {
+    io.fs.readFile = () => { throw Object.assign(new Error(), { code }); };
+    const out = await main(["sample", "--state", state, "--limits", "{}", "--fixture", "fixture"], io, { platform: "win32" });
+    assert.deepEqual(out, { exit: 2, stdout: "", stderr: `foreman_pressure: ${expected}: 'fixture'\r\n` });
+  }
+});
+
 test("fresh at cutoff, stale preserves types/timestamp, missing or garbage degrades", (t) => {
   const io = ioFor(t);
   const rec = classify(host(0.5, 800n), limits, now).set("extra", [9007199254740993n, 1.0, true]);

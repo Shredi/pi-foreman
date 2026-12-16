@@ -2,7 +2,7 @@
 import * as path from "node:path";
 import { isSandboxRefusal, pyTextLines } from "./hookio.ts";
 import type { PortIo, PortOutput } from "./paritykit.ts";
-import { PyOSError, pyOSError } from "./pytext.ts";
+import { PyOSError, pyOSError, pyRepr } from "./pytext.ts";
 
 const ROOT = path.resolve(import.meta.dirname, "../..");
 
@@ -58,6 +58,14 @@ export function buildSvg(): string {
   return `${o.join("\n")}\n`;
 }
 
+const OS_CLASS: Record<string, string> = {
+  "[Errno 17]": "FileExistsError",
+  "[Errno 2]": "FileNotFoundError",
+  "[Errno 21]": "IsADirectoryError",
+  "[Errno 20]": "NotADirectoryError",
+  "[Errno 1]": "PermissionError", "[Errno 13]": "PermissionError",
+};
+
 export async function main(argv: string[], io: PortIo): Promise<PortOutput> {
   const platform = process.platform;
   let out = path.join(io.packageRoot ?? ROOT, "banner.svg");
@@ -74,8 +82,15 @@ export async function main(argv: string[], io: PortIo): Promise<PortOutput> {
     return { exit: 0, stdout: pyTextLines(`wrote ${out}\n`, platform), stderr: "" };
   } catch (e) {
     if (isSandboxRefusal(e)) throw e;
-    const err = pyOSError(e, [out], platform, true);
+    const code = (e as NodeJS.ErrnoException | undefined)?.code;
+    // Path.read_bytes/write_text use open(), which reports CRT errno on Windows too.
+    const err = platform === "win32" && (code === "ENOENT" || code === "ENOTDIR")
+      ? new PyOSError(`[Errno 2] No such file or directory: ${pyRepr(out)}`)
+      : platform === "win32" && (code === "EISDIR" || code === "EACCES" || code === "EPERM" || code === "EBUSY")
+      ? new PyOSError(`[Errno 13] Permission denied: ${pyRepr(out)}`)
+      : pyOSError(e, [out], platform === "win32" ? "linux" : platform);
     if (!(err instanceof PyOSError)) throw e;
-    return { exit: 1, stdout: "", stderr: pyTextLines(`${err.type}: ${err.message}\n`, platform) };
+    const type = OS_CLASS[err.message.split("]", 1)[0] + "]"] ?? "OSError";
+    return { exit: 1, stdout: "", stderr: pyTextLines(`${type}: ${err.message}\n`, platform) };
   }
 }

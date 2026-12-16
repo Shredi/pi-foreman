@@ -8,7 +8,8 @@ import * as path from "node:path";
 import { splitEol } from "../ledgercore.ts";
 import { ledgerCliTargets, toolFailed } from "../ledger-bind.ts";
 import { createFileRoot } from "../paritykit.ts";
-import { classify, pressureCommand, readState } from "../foreman-pressure.ts";
+import { classify, parsePressureArgs, readState } from "../foreman-pressure.ts";
+import { ArgExit } from "../ledgerargs.ts";
 import { updateCheckOp, vkey } from "../foreman-update-check.ts";
 import { runSpawnGuard } from "../ledger-guard-spawn.ts";
 import { runStopGuard } from "../ledger-guard-stop.ts";
@@ -273,10 +274,24 @@ function pressureArgv(s: string): string[] {
   }
 }
 
+function pressureArgparse(s: string): unknown {
+  try {
+    const ns = parsePressureArgs(pressureArgv(s), 80);
+    return { ok: true, cmd: ns.get("cmd"), state: ns.get("state"), sample_seconds: String(ns.get("sample_seconds")), limits: ns.get("limits") ?? null };
+  } catch (e) {
+    if (!(e instanceof ArgExit)) throw e;
+    // Older 3.13 patches do not quote choices or suggest a close match. Compare everything outside that version-specific phrase verbatim.
+    const stderr = e.stderr.replace(/^foreman_pressure: error: argument cmd: invalid choice: .*$/gm,
+      (line) => line.replace(/, maybe you meant (?:'[^\n']*'|"[^\n"]*")\?/, "").replace(/\(choose from .*\)/, "(choose)"));
+    return { ok: false, exit: e.code, stdout: e.stdout, stderr };
+  }
+}
+
 const PRESSURE_PY = String.raw`import argparse
 import contextlib
 import io
 import json
+import re
 import sys
 from datetime import datetime
 from unittest.mock import patch
@@ -321,14 +336,19 @@ def argparse_text(s):
     class Parsed(Exception):
         pass
     def parsed(self, argv):
-        raise Parsed(parse(self, argv).cmd)
-    with patch.object(argparse.ArgumentParser, 'parse_args', parsed), contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+        raise Parsed(parse(self, argv))
+    with patch.object(argparse.ArgumentParser, 'parse_args', parsed), patch.dict('os.environ', {'COLUMNS': '80'}), contextlib.redirect_stderr(io.StringIO()) as err, contextlib.redirect_stdout(io.StringIO()) as out:
         try:
             pressure.main(args)
         except Parsed as e:
-            return e.args[0]
-        except SystemExit:
-            return 'other'
+            ns = e.args[0]
+            return {'ok': True, 'cmd': ns.cmd, 'state': ns.state, 'sample_seconds': str(ns.sample_seconds), 'limits': getattr(ns, 'limits', None)}
+        except SystemExit as e:
+            def invalid_choice(match):
+                line = re.sub(r''', maybe you meant (?:'[^\n']*'|"[^\n"]*")\?''', '', match[0])
+                return re.sub(r'\(choose from .*\)', '(choose)', line)
+            stderr = re.sub(r'^foreman_pressure: error: argument cmd: invalid choice: .*$', invalid_choice, err.getvalue(), flags=re.M)
+            return {'ok': False, 'exit': e.code, 'stdout': out.getvalue(), 'stderr': stderr}
 `;
 
 export const TARGETS: FuzzTarget[] = [
@@ -361,7 +381,7 @@ export const TARGETS: FuzzTarget[] = [
   { name: "layer_merge", file: "scripts/foreman_config.py", func: "layer_merge_text", py: CONFIG_PY, ts: layerMergeText, classes: SCHEMA_CLASSES },
   { name: "foreman_pressure_classify", file: PRESSURE, func: "classify_text", py: PRESSURE_PY, ts: pressureClassify },
   { name: "foreman_pressure_read_state", file: PRESSURE, func: "read_state_text", py: PRESSURE_PY, ts: pressureRead },
-  { name: "foreman_pressure_argparse", file: PRESSURE, func: "argparse_text", py: PRESSURE_PY, ts: (s) => pressureCommand(pressureArgv(s)) },
+  { name: "foreman_pressure_argparse", file: PRESSURE, func: "argparse_text", py: PRESSURE_PY, ts: pressureArgparse },
   { name: "foreman_update_check_vkey", file: UPDATE_CHECK, func: "vkey_text", py: UPDATE_CHECK_PY, ts: updateVkey },
   { name: "foreman_update_check_argparse", file: UPDATE_CHECK, func: "argparse_text", py: UPDATE_CHECK_PY, ts: updateArgparse },
 ];
