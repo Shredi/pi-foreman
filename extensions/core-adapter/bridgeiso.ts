@@ -376,7 +376,8 @@ export const LOAD_ORDER_NOTICE = "pi-foreman: pi-claude-bridge loads before pi-f
 function configuredLoadOrder(cwd: string, agentDir: string, pkgRoot: string, trusted: boolean): ReturnType<typeof bridgeLoadOrder> {
   const packages = (base: string): unknown => {
     try {
-      return (JSON.parse(fs.readFileSync(path.join(base, "settings.json"), "utf8")) as { packages?: unknown } | null)?.packages;
+      const content = fs.readFileSync(path.join(base, "settings.json"), "utf8");
+      return (JSON.parse(content.startsWith("\uFEFF") ? content.slice(1) : content) as { packages?: unknown } | null)?.packages;
     } catch {
       return undefined;
     }

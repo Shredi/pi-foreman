@@ -79,6 +79,17 @@ for (const [label, entry, configured] of [
   });
 }
 
+for (const layer of ["user", "trusted project"] as const) {
+  test(`bridgeConfigured recognizes BOM-prefixed ${layer} settings`, () => {
+    const project = tmp();
+    const agentDir = tmp();
+    const settingsDir = layer === "user" ? agentDir : path.join(project, ".pi");
+    fs.mkdirSync(settingsDir, { recursive: true });
+    fs.writeFileSync(path.join(settingsDir, "settings.json"), `\uFEFF${JSON.stringify({ packages: ["npm:pi-claude-bridge"] })}`);
+    assert.equal(bridge.bridgeConfigured(project, agentDir, process.cwd(), layer === "trusted project"), true);
+  });
+}
+
 // The process slot outlives an adapter instance; keep the fixtures separate from one another.
 const savedKey = Symbol.for("pi-foreman.bridgeIso.saved");
 const slots = globalThis as Record<symbol, unknown>;
