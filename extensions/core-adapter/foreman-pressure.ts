@@ -1,9 +1,9 @@
 // TypeScript twin of scripts/foreman_pressure.py. Files and subprocesses go through PortIo.
 import { randomBytes } from "node:crypto";
 import * as os from "node:os";
-import { isPyException, isSandboxRefusal, pyFsError, pyStderrLines, pyTextLines } from "./hookio.ts";
+import { envGet, isPyException, isSandboxRefusal, pyFsError, pyOutput } from "./hookio.ts";
 import { ArgExit, Parser, pyIntArg, terminalColumns } from "./ledgerargs.ts";
-import type { PortIo, PortOutput } from "./paritykit.ts";
+import { LoneSurrogatePathError, type PortIo, type PortOutput } from "./paritykit.ts";
 import { dict, pyEq, pyJsonDumps, pyJsonParse, pyJsonReadFile, pyTruthy, ValueError, type PyDict, type PyValue } from "./pyjson.ts";
 import { pyAbspath, pyPathFor } from "./pypath.ts";
 import { PyOSError, PyUncaught, PyUnicodeDecodeError, pyIntParse, pyRepr } from "./pytext.ts";
@@ -241,7 +241,7 @@ export function readState(p: string, sampleSeconds: bigint | number, io: { fs: P
     rec = pyJsonReadFile(io.fs.readFile(p));
   } catch (e) {
     if (isSandboxRefusal(e)) throw e;
-    if (e instanceof ValueError || isPyException(e)) return missing();
+    if (e instanceof ValueError || e instanceof LoneSurrogatePathError || isPyException(e)) return missing();
     throw e;
   }
   if (!(rec instanceof Map)) return missing();
@@ -290,7 +290,7 @@ export function pressureCommand(argv: string[]): "sample" | "read" | "other" {
 
 async function run(argv: string[], io: PortIo, probes?: Probes): Promise<PortOutput> {
   const platform = probes?.platform ?? process.platform;
-  const ns = parsePressureArgs(argv, terminalColumns(io.env));
+  const ns = parsePressureArgs(argv, terminalColumns({ COLUMNS: envGet(io.env, "COLUMNS", platform) }));
   const state = ns.get("state") as string;
   const seconds = ns.get("sample_seconds") as bigint;
   let rec: PyDict;
@@ -307,7 +307,7 @@ async function run(argv: string[], io: PortIo, probes?: Probes): Promise<PortOut
       if (isSandboxRefusal(e)) throw e;
       // Built-in open() uses errno (including on Windows), not WinError.
       const err = fixture ? openError(e, fixture, platform) : e;
-      if (!(err instanceof ValueError || err instanceof PyUnicodeDecodeError || err instanceof PyOSError)) throw err;
+      if (!(err instanceof ValueError || err instanceof PyUnicodeDecodeError || err instanceof PyOSError || (err instanceof PyUncaught && err.type === "UnicodeEncodeError"))) throw err;
       return { exit: 2, stdout: "", stderr: `foreman_pressure: ${err.message}\n` };
     }
     if (io.signal?.aborted) return { exit: 0, stdout: "", stderr: "" };
@@ -336,5 +336,5 @@ export async function main(argv: string[], io: PortIo, probes?: Probes): Promise
     }
     else throw e;
   }
-  return { exit: result.exit, stdout: pyTextLines(result.stdout, platform), stderr: pyStderrLines(result.stderr, platform) };
+  return pyOutput(result, platform);
 }

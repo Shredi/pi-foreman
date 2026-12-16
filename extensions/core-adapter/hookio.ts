@@ -3,7 +3,7 @@
 // dir, and the stdout line ending. Temporary migration code (removed with the Python scripts).
 import { constants } from "node:os";
 import { getSystemErrorMessage } from "node:util";
-import type { FileRoot } from "./paritykit.ts";
+import { LoneSurrogatePathError, type FileRoot, type PortOutput } from "./paritykit.ts";
 import { gettempdir } from "./ledgerrules.ts";
 import { probeDir } from "./ledgercore.ts";
 import { PyOSError, pyOSError, pyRepr, PyUncaught, PyUnicodeDecodeError } from "./pytext.ts";
@@ -17,6 +17,40 @@ export function pyTextLines(text: string, platform: string): string {
 /** Python's stderr uses backslashreplace even when stdout uses surrogateescape. */
 export function pyStderrLines(text: string, platform: string): string {
   return pyTextLines(text.replace(/[\ud800-\udfff]/gu, (ch) => `\\u${ch.charCodeAt(0).toString(16)}`), platform);
+}
+
+function utf8Error(text: string, surrogateescape = false): PyUncaught | undefined {
+  if (!/[\ud800-\udfff]/u.test(text)) return undefined;
+  const chars = Array.from(text);
+  const lone = (ch: string): boolean => /^[\ud800-\udfff]$/u.test(ch);
+  const start = chars.findIndex((ch) => lone(ch) && !(surrogateescape && /^[\udc80-\udcff]$/.test(ch)));
+  if (start === -1) return undefined;
+  let end = start;
+  while (end + 1 < chars.length && lone(chars[end + 1]!)) end++;
+  const where = end === start ? `character '\\u${chars[start]!.charCodeAt(0).toString(16)}' in position ${start}` : `characters in position ${start}-${end}`;
+  return new PyUncaught("UnicodeEncodeError", `'utf-8' codec can't encode ${where}: surrogates not allowed`);
+}
+
+/** Encode stdout per print call. A failed print leaves anything already written to the stream intact. */
+export function pyOutput(result: PortOutput, platform: string, laterWrites: readonly string[] = []): PortOutput {
+  let stdout = "";
+  const stderr = pyStderrLines(result.stderr, platform);
+  for (const write of [result.stdout, ...laterWrites]) {
+    const text = pyTextLines(write, platform);
+    const err = utf8Error(text);
+    if (err) return { exit: 1, stdout, stderr: stderr + pyStderrLines(`${err.type}: ${err.message}\n`, platform) };
+    stdout += text;
+  }
+  return { exit: result.exit, stdout, stderr };
+}
+
+/** Python path predicates treat an unencodable name as absent, but containment refusals still propagate. */
+export function pyPathPredicate<T>(probe: () => T, missing: T): T {
+  try { return probe(); }
+  catch (e) {
+    if (e instanceof LoneSurrogatePathError) return missing;
+    throw e;
+  }
 }
 
 /** Windows environment names are case-insensitive even when copied into a plain object. */
@@ -34,6 +68,7 @@ export const isSandboxRefusal = (e: unknown): boolean => e instanceof Error && e
 /** Format the common Python filesystem errors, and retain native errno and names for other libuv errors. */
 export function pyFsError(e: unknown, names: string[], platform: string): unknown {
   if (e instanceof PyOSError || isSandboxRefusal(e)) return e;
+  if (e instanceof LoneSurrogatePathError && platform !== "win32") return utf8Error(e.path, true) ?? e;
   const formatted = pyOSError(e, names, platform);
   if (formatted !== e) return formatted;
   const { code, errno } = (e ?? {}) as NodeJS.ErrnoException;

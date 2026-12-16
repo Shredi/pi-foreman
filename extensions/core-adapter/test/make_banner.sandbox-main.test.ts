@@ -14,7 +14,7 @@ test("make_banner registration, ops, files and empty parity metadata", async () 
   const entry = PORTS.make_banner!;
   assert.equal(await entry.load(), main);
   assert.deepEqual(entry.ops, ["generate", "check"]);
-  assert.deepEqual(entry.files, ["extensions/core-adapter/make-banner.ts", "extensions/core-adapter/hookio.ts"]);
+  assert.deepEqual(entry.files, ["extensions/core-adapter/make-banner.ts", "extensions/core-adapter/paritykit.ts", "extensions/core-adapter/hookio.ts"]);
   const rec = emptyRecord();
   for (const [argv, op] of [[[], "generate"], [["--check"], "check"], [["--other"], "generate"]] as const) {
     rec.argv = [...argv];

@@ -66,6 +66,7 @@ export const PORTS: Record<string, PortEntry> = {
     load: async () => (await import("./foreman-pressure.ts")).main,
     files: [
       "extensions/core-adapter/foreman-pressure.ts",
+      "extensions/core-adapter/paritykit.ts",
       "extensions/core-adapter/ledgerargs.ts",
       "extensions/core-adapter/pyjson.ts",
       "extensions/core-adapter/pytext.ts",
@@ -79,6 +80,7 @@ export const PORTS: Record<string, PortEntry> = {
     load: async () => (await import("./foreman-update-check.ts")).main,
     files: [
       "extensions/core-adapter/foreman-update-check.ts",
+      "extensions/core-adapter/paritykit.ts",
       "extensions/core-adapter/ledgerargs.ts",
       "extensions/core-adapter/pyjson.ts",
       "extensions/core-adapter/pytext.ts",
@@ -93,6 +95,7 @@ export const PORTS: Record<string, PortEntry> = {
     load: async () => (await import("./foreman-worktree-setup.ts")).main,
     files: [
       "extensions/core-adapter/foreman-worktree-setup.ts",
+      "extensions/core-adapter/paritykit.ts",
       "extensions/core-adapter/pyjson.ts",
       "extensions/core-adapter/hookio.ts",
       "extensions/core-adapter/fsroot-compat.ts",
@@ -107,6 +110,7 @@ export const PORTS: Record<string, PortEntry> = {
     load: async () => (await import("./make-banner.ts")).main,
     files: [
       "extensions/core-adapter/make-banner.ts",
+      "extensions/core-adapter/paritykit.ts",
       "extensions/core-adapter/hookio.ts",
     ],
     ops: ["generate", "check"],

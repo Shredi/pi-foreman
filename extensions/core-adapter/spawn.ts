@@ -8,6 +8,8 @@ export interface SpawnOptions {
   timeoutMs: number;
   /** The caller already quoted the Windows command line (cmd.exe /s /c). */
   windowsVerbatimArguments?: boolean;
+  /** Redirect stdout and stderr to the null device; inherit stdin unless input is provided. */
+  discardOutput?: boolean;
   /** Aborting kills the child (SIGTERM, SIGKILL after 2 s) and resolves once it has closed. */
   signal?: AbortSignal;
 }
@@ -77,7 +79,7 @@ export const defaultSpawner: Spawner = (command, args, options) =>
         shell: false,
         windowsHide: true,
         windowsVerbatimArguments: options.windowsVerbatimArguments,
-        stdio: ["pipe", "pipe", "pipe"],
+        stdio: options.discardOutput ? [options.input === undefined ? "inherit" : "pipe", "ignore", "ignore"] : ["pipe", "pipe", "pipe"],
       });
     } catch (error) {
       resolve({ code: null, stdout: "", stderr: "", error: error as Error, timedOut: false });

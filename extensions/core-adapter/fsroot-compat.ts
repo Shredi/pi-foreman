@@ -80,6 +80,10 @@ export function symlink(fs: CompatRoot, target: string, p: string): void {
 /** True for a Windows-shaped file root (a drive letter or a leading backslash): the walk then uses `\`, drive roots and case-insensitive spelling. */
 const isWinRoot = (root: string): boolean => /^[A-Za-z]:|^\\/.test(root);
 
+export function realpathRaw(fs: CompatRoot, p: string): string {
+  return fs.realpathRaw ? fs.realpathRaw(p) : realpath(fs, p);
+}
+
 export function realpath(fs: CompatRoot, p: string): string {
   if (fs.realpath) return fs.realpath(p);
   fs.resolve(p); // a path outside the root throws here, as every member does

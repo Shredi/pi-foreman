@@ -113,9 +113,9 @@ test("POSIX link targets round-trip surrogateescaped bytes without weakening con
   io.fs.symlink!("a\udcffb", "copy");
   assert.deepEqual(fs.readlinkSync(path.join(dir, "copy"), { encoding: "buffer" }), raw);
   assert.throws(() => io.fs.realpath("copy"), /link target is not valid UTF-8/);
-  assert.equal(io.fs.realpath("copy", { rawLinkTargets: true }), path.join(dir, "a\udcffb"));
+  assert.equal(io.fs.realpathRaw!("copy"), path.join(dir, "a\udcffb"));
   io.fs.symlink!("../a\udcffb", "escaping");
-  assert.throws(() => io.fs.realpath("escaping", { rawLinkTargets: true }), /outside the sandbox/);
+  assert.throws(() => io.fs.realpathRaw!("escaping"), /outside the sandbox/);
   assert.throws(() => io.fs.symlink!("a\udcffb", "../escaping"), /outside the sandbox/);
 });
 

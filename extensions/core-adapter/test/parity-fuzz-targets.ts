@@ -18,6 +18,7 @@ import { dict, JSONDecodeError, pyJsonDumps, pyJsonParse, pyValueRepr, type PyDi
 import { PyUncaught, pyLen, pySplitlines } from "../pytext.ts";
 import { ntpath, norm, posixpath, type PyPath } from "../pynorm.ts";
 import { pyShlexSplit } from "../pyshlex.ts";
+import { pyOutput } from "../hookio.ts";
 
 const BRIDGE = "tests/test_ts_fuzz_bridge_guards.py";
 
@@ -196,12 +197,13 @@ function updateVkey(s: string): { key: string[] } | { type: string; message: str
 
 function updateArgparse(s: string): unknown {
   const h = pHash(s);
-  const lock = `${s}/a\udcffb.json`;
+  const lock = `${s}/a\ud800b\udcff.json`;
   const argv = h % 8 === 7 ? ["--lock", lock, "--json"]
     : [s.split("\x1f"), [`--lo=${s}`, "--js"], [`--json=${s}`], ["--lock", s]][h & 3]!;
   try {
     const ns = parseUpdateArgs(argv);
-    return { op: ns.get("json") ? "json" : "text", lock: ns.get("lock"), exit: 0, stdout: "", stderr: "" };
+    const printed = h % 8 === 7 ? pyOutput({ exit: 0, stdout: lock, stderr: lock }, "linux") : undefined;
+    return { op: ns.get("json") ? "json" : "text", lock: ns.get("lock"), exit: 0, stdout: "", stderr: "", ...(printed && { printed }) };
   } catch (e) {
     if (!(e instanceof ArgExit)) throw e;
     return { op: "text", lock: null, exit: e.code, stdout: e.stdout, stderr: e.stderr };
@@ -227,7 +229,7 @@ def argparse_text(s):
     h = 0
     for c in s:
         h = (h * 31 + ord(c)) & 0xFFFFFFFF
-    args = ['--lock', s + '/a\udcffb.json', '--json'] if h % 8 == 7 else [s.split('\x1f'), ['--lo=' + s, '--js'], ['--json=' + s], ['--lock', s]][h & 3]
+    args = ['--lock', s + '/a\ud800b\udcff.json', '--json'] if h % 8 == 7 else [s.split('\x1f'), ['--lo=' + s, '--js'], ['--json=' + s], ['--lock', s]][h & 3]
     parse = argparse.ArgumentParser.parse_args
     class Parsed(Exception):
         pass
@@ -242,7 +244,14 @@ def argparse_text(s):
             lock = exc.args[0].lock
         except SystemExit as exc:
             rc = exc.code
-        return {'op': op, 'lock': lock, 'exit': rc, 'stdout': out.getvalue(), 'stderr': err.getvalue()}
+        result = {'op': op, 'lock': lock, 'exit': rc, 'stdout': out.getvalue(), 'stderr': err.getvalue()}
+        if h % 8 == 7 and rc == 0:
+            stderr = lock.encode('utf-8', 'backslashreplace').decode('utf-8')
+            try:
+                lock.encode('utf-8')
+            except UnicodeEncodeError as exc:
+                result['printed'] = {'exit': 1, 'stdout': '', 'stderr': stderr + 'UnicodeEncodeError: ' + str(exc) + '\n'}
+        return result
 `;
 
 const PRESSURE = "scripts/foreman_pressure.py";
@@ -259,6 +268,7 @@ function pressureClassify(s: string): string {
   const values = pyJsonParse(P_VALUES) as Map<string, PyValue[]>;
   const host = dict([...values].map(([key, choices], i) => [key, choices[(h >>> (i * 3)) & 7]!]));
   host.set("note", s);
+  host.set("escaped", "a\ud800b\udcff");
   const prev = dict([["level", h & 4096 ? "critical" : "high"], ["severe", pTokens.filter((_, i) => h & (8192 << i))]]);
   // Output is JSON text on both sides, preserving exact ints and their difference from floats.
   return pyJsonDumps(classify(host, pyJsonParse(P_LIMITS) as PyDict, P_NOW, prev));
@@ -266,14 +276,14 @@ function pressureClassify(s: string): string {
 
 function pressureRead(s: string): string {
   const h = pHash(s);
-  const text = h & 1 ? s : pyJsonDumps(dict([["at", P_AGES[(h >>> 1) & 3]!], ["level", "critical"], ["host", s], ["counter", 9007199254740993n]]));
+  const text = h & 1 ? s : pyJsonDumps(dict([["at", P_AGES[(h >>> 1) & 3]!], ["level", "critical"], ["host", s], ["escaped", "a\ud800b\udcff"], ["counter", 9007199254740993n]]));
   const io = { now: () => +P_NOW, fs: { readFile: () => Buffer.from(text, "utf8") } };
   return asText(() => pyJsonDumps(readState("state", P_SECS[(h >>> 3) & 7]!, io)));
 }
 
 function pressureArgv(s: string): string[] {
   const h = pHash(s);
-  if (h % 8 === 7) return ["sample", `--state=${s}/state\udcff`, `--fixture=${s}/fixture\udc80`, `--workspace=${s}/work\udc81`, "--limits={}"];
+  if (h % 8 === 7) return ["sample", `--state=${s}/state\udcff`, `--fixture=${s}/fixture\ud800\ud800`, `--workspace=${s}/work\udc81`, "--limits={}"];
   switch (h & 3) {
     case 0: return s.split("\x1f");
     case 1: return ["read", "--state=x", `--sample-seconds=${s}`];
@@ -321,6 +331,7 @@ def classify_text(s):
     values = json.loads(${JSON.stringify(P_VALUES)})
     host = {key: choices[(h >> (i * 3)) & 7] for i, (key, choices) in enumerate(values.items())}
     host['note'] = s
+    host['escaped'] = 'a\ud800b\udcff'
     limits = json.loads(${JSON.stringify(P_LIMITS)})
     prev = {'level': 'critical' if h & 4096 else 'high',
             'severe': [token for i, token in enumerate(${JSON.stringify(pTokens)}) if h & (8192 << i)]}
@@ -331,7 +342,7 @@ def read_state_text(s):
     ages = ${JSON.stringify(P_AGES)}
     intervals = [${P_SECS.join(", ")}]
     text = (s.encode('utf-16-le', 'surrogatepass').decode('utf-16-le', 'replace') if h & 1 else
-            json.dumps({'at': ages[(h >> 1) & 3], 'level': 'critical', 'host': s, 'counter': 9007199254740993}))
+            json.dumps({'at': ages[(h >> 1) & 3], 'level': 'critical', 'host': s, 'escaped': 'a\ud800b\udcff', 'counter': 9007199254740993}))
     with patch('builtins.open', return_value=io.StringIO(text, newline=None)):
         try:
             return json.dumps(pressure.read_state('state', intervals[(h >> 3) & 7], NOW))
@@ -340,7 +351,7 @@ def read_state_text(s):
 
 def argparse_text(s):
     h = hash_text(s)
-    args = (['sample', '--state=' + s + '/state\udcff', '--fixture=' + s + '/fixture\udc80', '--workspace=' + s + '/work\udc81', '--limits={}'] if h % 8 == 7 else
+    args = (['sample', '--state=' + s + '/state\udcff', '--fixture=' + s + '/fixture\ud800\ud800', '--workspace=' + s + '/work\udc81', '--limits={}'] if h % 8 == 7 else
             [s.split('\x1f'), ['read', '--state=x', '--sample-seconds=' + s],
              ['sample', '--sta=' + s, '--lim={}'], ['read', '--' + s, 'x']][h & 3])
     parse = argparse.ArgumentParser.parse_args

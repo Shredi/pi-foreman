@@ -59,10 +59,11 @@ export interface FileRoot {
   move(from: string, to: string): void;
   /**
    * `os.path.realpath(p)`, non-strict: every symlink on the way is followed (a dangling one too), the part that does not exist is kept as written. Throws outside the
-   * root like `resolve`, and when the answer lies outside it (a symlink pointing out). Read-only. Callers that can use surrogateescaped POSIX
-   * link targets can opt in; existing config and hook callers retain the strict realpath refusal for such targets.
+   * root like `resolve`, and when the answer lies outside it (a symlink pointing out). Read-only.
    */
-  realpath(p: string, opts?: { rawLinkTargets?: boolean }): string;
+  realpath(p: string): string;
+  /** Like realpath, allowing surrogateescaped POSIX link targets. */
+  realpathRaw?(p: string): string;
   /**
    * `os.path.isfile(p)`: true only for an existing regular file after following symlinks; false for a directory, a missing path and any I/O error. A path outside the
    * root throws (a sandbox refusal is no I/O error, same as `exists`). Read-only.
@@ -75,6 +76,8 @@ export interface FileRoot {
    * noted: `Effect` is the vocabulary of file content and structure, the recorder (scripts/parity_hook.py) has no utime op, and the comparison ignores times.
    */
   utime(p: string): void;
+  /** Copies access and modification times. With copyFile, snapshots the times before copying the file through the normal effect-recording operation. */
+  copyTimes?(from: string, to: string, opts?: { followSymlinks?: boolean; copyFile?: never } | { followSymlinks?: true; copyFile: true }): void;
   /** Permission and special mode bits, or null if stat fails. Follows links within the root. */
   mode?(p: string): number | null;
   /** Like utime, this sandbox-checked metadata change records no effect. */
@@ -111,16 +114,18 @@ export interface PortOutput {
 export type PortMain = (argv: string[], io: PortIo) => Promise<PortOutput>;
 
 /**
- * Thrown by every FileRoot method for a path with a lone surrogate Node cannot be given: Node would turn it into U+FFFD and reach an entry really named so, another file.
+ * A path with a lone surrogate Node cannot be given: Node would turn it into U+FFFD and reach an entry really named so, another file.
  * On POSIX that is U+D800..U+DC7F ("unencodable": Python's `os.fsencode` raises UnicodeEncodeError); U+DC80..U+DCFF (`surrogateescape`, a raw byte 0x80..0xFF, what
  * `os.fsdecode` gives for a name that is not UTF-8) is encoded to its byte and handed to Node as a Buffer. On Windows every lone surrogate is refused (kind "rawbyte" for
  * U+DC80..U+DCFF). Not a sandbox refusal (`isSandboxRefusal` is false): the hooks decide per kind, anything else is a bug.
  */
 export class LoneSurrogatePathError extends Error {
   readonly kind: "unencodable" | "rawbyte";
+  readonly path: string;
   constructor(p: string, cp: number) {
     super(`file access refused: lone surrogate U+${cp.toString(16).toUpperCase()} in the path ${JSON.stringify(p)}`);
     this.name = "LoneSurrogatePathError";
+    this.path = p;
     this.kind = cp >= 0xdc80 && cp <= 0xdcff ? "rawbyte" : "unencodable";
   }
 }
@@ -294,10 +299,14 @@ export function createFileRoot(root: string, opts: { cwd?: string; onEffect?: (e
   const cwd = opts.cwd ?? base;
   const win = process.platform === "win32";
   const checked = (p: string, write: boolean, entry = false, rawLinkTargets = true): { raw: string; real: string } => {
-    refuseLoneSurrogate(p);
     const abs = path.resolve(cwd, p);
     const check = (prefix: string, mustBeInside: boolean): void => {
       if (!inside(base, prefix) && (mustBeInside || !inside(prefix, base))) throw new Error(`file access outside the sandbox: ${p}`);
+    };
+    const checkAccess: CheckPrefix = (prefix, mustBeInside) => {
+      check(prefix, mustBeInside);
+      try { refuseLoneSurrogate(prefix); }
+      catch (e) { refuseLoneSurrogate(p); throw e; }
     };
     check(abs, true);
     const drive = win ? path.parse(p).root : "";
@@ -309,13 +318,14 @@ export function createFileRoot(root: string, opts: { cwd?: string; onEffect?: (e
     let prefix = volume;
     for (const part of parts) {
       if (!part || part === ".") continue;
-      if (win && part === "..") winRealpath(prefix, check, write);
+      if (win && part === "..") winRealpath(prefix, checkAccess, write);
       prefix = path.join(prefix, part);
       check(prefix, part === "..");
     }
-    if (!win) return { raw: p === "" ? p : absolute, real: posixRealpath(absolute, check, entry, rawLinkTargets) };
+    if (!win) return { raw: p === "" ? p : absolute, real: posixRealpath(absolute, checkAccess, entry, rawLinkTargets) };
     // Win32 folds dot components before following reparse points. Keep the trailing separator for native I/O.
-    const real = winRealpath(abs, check, write, entry && !/[\\/]$/.test(p));
+    const real = winRealpath(abs, checkAccess, write, entry && !/[\\/]$/.test(p));
+    refuseLoneSurrogate(p);
     const raw = /[\\/]$/.test(p) && !abs.endsWith(path.sep) ? abs + path.sep : abs;
     return { raw, real };
   };
@@ -323,17 +333,19 @@ export function createFileRoot(root: string, opts: { cwd?: string; onEffect?: (e
   const resolveEntry = (p: string, write = false): string => checked(p, write, true).raw;
   const note = (e: Effect): void => opts.onEffect?.(e);
   const normalized = (p: string): string => path.resolve(cwd, p);
+  const realpath = (p: string, rawLinkTargets: boolean): string => {
+    const { raw, real } = checked(p, false, false, rawLinkTargets);
+    if (!win && raw.includes("\0")) fs.lstatSync(fsArg(raw)); // Python realpath raises on NUL, unlike a missing path.
+    return real;
+  };
   return {
     root: base,
     resolve(p) {
       checked(p, true);
       return normalized(p);
     },
-    realpath(p, opts) {
-      const { raw, real } = checked(p, false, false, opts?.rawLinkTargets ?? false);
-      if (!win && raw.includes("\0")) fs.lstatSync(fsArg(raw)); // Python realpath raises on NUL, unlike a missing path.
-      return real;
-    },
+    realpath: (p) => realpath(p, false),
+    realpathRaw: (p) => realpath(p, true),
     isFile(p) {
       const abs = resolve(p, false);
       try {
@@ -357,6 +369,19 @@ export function createFileRoot(root: string, opts: { cwd?: string; onEffect?: (e
     utime(p) {
       const t = Date.now() / 1000;
       fs.utimesSync(fsArg(resolve(p)), t, t);
+    },
+    copyTimes(from, to, { followSymlinks = true, copyFile = false } = {}) {
+      const a = fsArg(followSymlinks ? resolve(from, false) : resolveEntry(from));
+      const st = (followSymlinks ? fs.statSync : fs.lstatSync)(a, { bigint: true });
+      if (copyFile) this.copyFile(from, to);
+      const b = fsArg(followSymlinks ? resolve(to) : resolveEntry(to, true));
+      const seconds = (ns: bigint): number => Number(ns / 1_000_000_000n) + Number(ns % 1_000_000_000n) / 1e9;
+      try {
+        (followSymlinks ? fs.utimesSync : fs.lutimesSync)(b, seconds(st.atimeNs), seconds(st.mtimeNs));
+      } catch (e) {
+        const code = (e as NodeJS.ErrnoException).code;
+        if (followSymlinks || (code !== "ENOTSUP" && code !== "EPERM" && code !== "ENOSYS")) throw e;
+      }
     },
     mode(p) {
       const abs = resolve(p, false);

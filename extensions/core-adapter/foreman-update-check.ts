@@ -2,9 +2,9 @@
 import * as os from "node:os";
 import * as path from "node:path";
 import { pyAbspath, pyJoin, pyPathFor, pyPurePath } from "./pypath.ts";
-import { envGet, isPyException, isSandboxRefusal, pyStderrLines, pyTextLines } from "./hookio.ts";
+import { envGet, isPyException, isSandboxRefusal, pyFsError, pyOutput } from "./hookio.ts";
 import { ArgExit, Parser, terminalColumns } from "./ledgerargs.ts";
-import type { PortIo, PortOutput } from "./paritykit.ts";
+import { LoneSurrogatePathError, type PortIo, type PortOutput } from "./paritykit.ts";
 import { dict, isDict, pyJsonDumps, pyJsonParse, pyJsonReadFile, pyStr, pyTruthy, ValueError, type PyDict, type PyValue } from "./pyjson.ts";
 import { DECIMAL_DIGIT_CLASS, decodeUtf8Strict, pyIntOfDigits, pyIntParse, PyOSError, pyOSError, pyRepr, pyStrip, PyUncaught, PyUnicodeDecodeError } from "./pytext.ts";
 
@@ -171,8 +171,9 @@ export function entries(lock: PyDict): PyDict[] {
 
 interface HarnessId { version: string | null; commit: string | null }
 
-const isValueError = (e: unknown): boolean => e instanceof ValueError || e instanceof PyUnicodeDecodeError || (e instanceof PyUncaught && e.type === "ValueError");
-const isReadError = (e: unknown): boolean => isValueError(e) || (!(e instanceof PyUncaught) && isPyException(e));
+const isValueError = (e: unknown): boolean => e instanceof ValueError || e instanceof PyUnicodeDecodeError
+  || (e instanceof PyUncaught && (e.type === "ValueError" || e.type === "UnicodeEncodeError"));
+const isReadError = (e: unknown): boolean => isValueError(e) || e instanceof LoneSurrogatePathError || (!(e instanceof PyUncaught) && isPyException(e));
 
 export async function harnessId(pkgRoot: string, io: PortIo): Promise<HarnessId> {
   let version = null;
@@ -288,7 +289,8 @@ export function olderSessions(agentDir: string, current: HarnessId, io: PortIo, 
   let names: string[];
   try { names = io.fs.readdir(live).filter((n) => n.endsWith(".json")).sort(codePointOrder); }
   catch (e) {
-    if (isSandboxRefusal(e) || !isPyException(e)) throw e;
+    const err = pyFsError(e, [live], platform);
+    if (isSandboxRefusal(err) || err instanceof PyUncaught || (!(err instanceof LoneSurrogatePathError) && !isPyException(err))) throw err;
     return out;
   }
   for (const name of names) {
@@ -368,7 +370,7 @@ export function updateCheckOp(argv: string[]): "text" | "json" {
 async function run(argv: string[], io: PortIo): Promise<PortOutput> {
   const platform = process.platform;
   const pkgRoot = io.packageRoot ?? ROOT;
-  const ns = parseUpdateArgs(argv, pkgRoot, terminalColumns(io.env));
+  const ns = parseUpdateArgs(argv, pkgRoot, terminalColumns({ COLUMNS: envGet(io.env, "COLUMNS", platform) }));
   const filename = ns.get("lock") as string;
   let lock: PyValue;
   try {
@@ -379,10 +381,10 @@ async function run(argv: string[], io: PortIo): Promise<PortOutput> {
     if (isSandboxRefusal(e)) throw e;
     // Path.read_text uses Python's built-in open(), whose Windows errors also use POSIX errno strings.
     const code = (e as NodeJS.ErrnoException | undefined)?.code;
-    const err = platform === "win32" && code === "EISDIR" ? new PyOSError("[Errno 13] Permission denied") : pyOSError(e, [], "linux");
+    const err = platform === "win32" ? (code === "EISDIR" ? new PyOSError("[Errno 13] Permission denied") : pyOSError(e, [], "linux")) : pyFsError(e, [], platform);
     if (!(err instanceof PyOSError) && !isValueError(err)) throw err;
     const message = (err as Error).message.replace(/^\[Errno \d+\] /, "");
-    return { exit: 2, stdout: "", stderr: `cannot read ${filename}: ${message}\n` };
+    return pyOutput({ exit: 2, stdout: "", stderr: `cannot read ${filename}: ${message}\n` }, platform);
   }
   const pinned = entries(lock);
   const names = new Set<PyValue>(pinned.map((e) => {
@@ -394,19 +396,19 @@ async function run(argv: string[], io: PortIo): Promise<PortOutput> {
   for (const entry of [...pinned, ...UNPINNED.filter((e) => !names.has(e.get("name")!))]) rows.push(await check(entry, (name) => fetchRegistry(name, io)));
   const agentDir = envGet(io.env, "PI_CODING_AGENT_DIR", platform) || pyPurePath(platform, homeOf(io, platform), ".pi", "agent");
   const older = olderSessions(agentDir, await harnessId(pkgRoot, io), io, { me: -1 });
-  const text = ns.get("json") ? pyJsonDumps(dict([["packages", rows], ["note", FOOTER], ["olderSessions", older]]), { indent: 2 })
-    : [render(rows), ...olderLines(older)].join("\n");
-  return { exit: 0, stdout: `${text}\n`, stderr: "" };
+  if (ns.get("json")) {
+    const text = pyJsonDumps(dict([["packages", rows], ["note", FOOTER], ["olderSessions", older]]), { indent: 2 });
+    return pyOutput({ exit: 0, stdout: `${text}\n`, stderr: "" }, platform);
+  }
+  return pyOutput({ exit: 0, stdout: `${render(rows)}\n`, stderr: "" }, platform, olderLines(older).map((line) => `${line}\n`));
 }
 
 export async function main(argv: string[], io: PortIo): Promise<PortOutput> {
-  let result: PortOutput;
-  try { result = await run(argv, io); }
+  try { return await run(argv, io); }
   catch (e) {
-    if (isSandboxRefusal(e)) throw e;
-    if (e instanceof ArgExit) result = { exit: e.code, stdout: e.stdout, stderr: e.stderr };
-    else if (e instanceof PyUncaught) result = { exit: 1, stdout: "", stderr: `${e.type}: ${e.message}\n` };
-    else throw e;
+    const platform = process.platform;
+    if (e instanceof ArgExit) return pyOutput({ exit: e.code, stdout: e.stdout, stderr: e.stderr }, platform);
+    if (e instanceof PyUncaught) return pyOutput({ exit: 1, stdout: "", stderr: `${e.type}: ${e.message}\n` }, platform);
+    throw e;
   }
-  return { exit: result.exit, stdout: pyTextLines(result.stdout, process.platform), stderr: pyStderrLines(result.stderr, process.platform) };
 }

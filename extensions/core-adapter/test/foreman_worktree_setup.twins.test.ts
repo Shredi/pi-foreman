@@ -231,7 +231,7 @@ test("Windows mixed-case Path and PATHEXT select spaced npm.cmd, invoke ComSpec 
     const out = await main([], io, { platform: "win32" });
     assert.equal(out.stdout, "{}\r\n");
     if (directory === "my tools") {
-      assert.deepEqual(spawn.mock.calls[0]?.arguments, ["custom-cmd.exe", ["/d", "/s", "/c", `""${npm}" ci"`], { cwd, env: io.env, timeoutMs: 540_000, windowsVerbatimArguments: true }]);
+      assert.deepEqual(spawn.mock.calls[0]?.arguments, ["custom-cmd.exe", ["/d", "/s", "/c", `""${npm}" ci"`], { cwd, env: io.env, timeoutMs: 540_000, discardOutput: true, windowsVerbatimArguments: true }]);
       assert.ok(out.stderr.endsWith(`exited 23\r\n`));
     } else {
       assert.equal(spawn.mock.callCount(), 0);
@@ -258,7 +258,7 @@ test("npm timeout, spawn errors, exit code, signal, and unavailable status", asy
     const spawn = t.mock.fn<typeof io.spawn>(async () => ({ code: null, timedOut: false, stdout: "", stderr: "", ...result }));
     io.spawn = spawn;
     const out = await main([], io);
-    assert.deepEqual(spawn.mock.calls[0]?.arguments, [npm, ["ci"], { cwd, env: io.env, timeoutMs: 540_000 }]);
+    assert.deepEqual(spawn.mock.calls[0]?.arguments, [npm, ["ci"], { cwd, env: io.env, timeoutMs: 540_000, discardOutput: true }]);
     assert.equal(out.exit, 0);
     assert.match(out.stderr, expected);
   }
@@ -396,7 +396,7 @@ test("which preserves relative spelling and POSIX spawn uses the worktree cwd", 
   io.spawn = spawn;
   assert.equal(whichNpm(io), name);
   const out = await main(["missing/../wt/.", "ignored"], io);
-  assert.deepEqual(spawn.mock.calls[0]?.arguments, [name, ["ci"], { cwd, env: io.env, timeoutMs: 540_000 }]);
+  assert.deepEqual(spawn.mock.calls[0]?.arguments, [name, ["ci"], { cwd, env: io.env, timeoutMs: 540_000, discardOutput: true }]);
   assert.equal(out.stderr, `foreman-worktree-setup: failed: Command '["${name}", 'ci']' timed out after 540 seconds\n`);
 });
 

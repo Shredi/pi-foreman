@@ -1,8 +1,8 @@
 // Temporary TS twin of scripts/make_banner.py (step 12).
 import * as path from "node:path";
-import { isSandboxRefusal, pyTextLines } from "./hookio.ts";
+import { isSandboxRefusal, pyFsError, pyOutput, pyPathPredicate } from "./hookio.ts";
 import type { PortIo, PortOutput } from "./paritykit.ts";
-import { PyOSError, pyOSError, pyRepr } from "./pytext.ts";
+import { PyOSError, pyRepr, PyUncaught } from "./pytext.ts";
 
 const ROOT = path.resolve(import.meta.dirname, "../..");
 
@@ -71,15 +71,16 @@ export async function main(argv: string[], io: PortIo): Promise<PortOutput> {
   let out = path.join(io.packageRoot ?? ROOT, "banner.svg");
   const svg = Buffer.from(buildSvg(), "utf8");
   try {
-    out = io.fs.resolve(out);
     if (argv.includes("--check")) {
-      if (io.fs.exists(out) && io.fs.readFile(out).equals(svg)) {
-        return { exit: 0, stdout: "", stderr: "" };
+      if (pyPathPredicate(() => io.fs.exists(out), false)) {
+        out = io.fs.resolve(out);
+        if (io.fs.readFile(out).equals(svg)) return { exit: 0, stdout: "", stderr: "" };
       }
-      return { exit: 1, stdout: "", stderr: pyTextLines("banner.svg is stale; run: python scripts/make_banner.py\n", platform) };
+      return pyOutput({ exit: 1, stdout: "", stderr: "banner.svg is stale; run: python scripts/make_banner.py\n" }, platform);
     }
+    out = io.fs.resolve(out);
     io.fs.writeFile(out, svg);
-    return { exit: 0, stdout: pyTextLines(`wrote ${out}\n`, platform), stderr: "" };
+    return pyOutput({ exit: 0, stdout: `wrote ${out}\n`, stderr: "" }, platform);
   } catch (e) {
     if (isSandboxRefusal(e)) throw e;
     const code = (e as NodeJS.ErrnoException | undefined)?.code;
@@ -88,9 +89,9 @@ export async function main(argv: string[], io: PortIo): Promise<PortOutput> {
       ? new PyOSError(`[Errno 2] No such file or directory: ${pyRepr(out)}`)
       : platform === "win32" && (code === "EISDIR" || code === "EACCES" || code === "EPERM" || code === "EBUSY")
       ? new PyOSError(`[Errno 13] Permission denied: ${pyRepr(out)}`)
-      : pyOSError(e, [out], platform === "win32" ? "linux" : platform);
-    if (!(err instanceof PyOSError)) throw e;
-    const type = OS_CLASS[err.message.split("]", 1)[0] + "]"] ?? "OSError";
-    return { exit: 1, stdout: "", stderr: pyTextLines(`${type}: ${err.message}\n`, platform) };
+      : pyFsError(e, [out], platform === "win32" ? "linux" : platform);
+    if (!(err instanceof PyOSError || err instanceof PyUncaught)) throw e;
+    const type = err instanceof PyUncaught ? err.type : OS_CLASS[err.message.split("]", 1)[0] + "]"] ?? "OSError";
+    return pyOutput({ exit: 1, stdout: "", stderr: `${type}: ${err.message}\n` }, platform);
   }
 }
