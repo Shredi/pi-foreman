@@ -53,6 +53,34 @@ test("restart case: child with gone parent renders once under new parent termina
   assert.deepEqual(stubs.world.runCalls, [["terminal.peek", { terminal: "t-kid" }]]);
 });
 
+test("restart from a grandchild keeps all three sessions visible once and Needs me finds the blocked tab", () => {
+  const scenario = {
+    agents: [
+      { address: "t-b", pane: "p2", space: 1, space_name: "work", tab_name: "waiting", status: "blocked", program: { name: "pi" } },
+      { address: "t-c", pane: "p3", space: 1, space_name: "work", tab_name: "caller", status: "working", program: { name: "pi" } },
+    ],
+    terminals: [
+      { address: "t-a", state: "live", parent: "t-c", agent: "pi" },
+      { address: "t-b", state: "live", parent: "t-old", status: "blocked", agent: "pi" },
+      { address: "t-c", state: "live", parent: "t-b", agent: "pi" },
+    ],
+    roots: [treeOf(sess("a", "resumed", { hcTerminal: "t-a", state: "working", sym: "working" }, [
+      sess("b", "waiting", { hcTerminal: "t-b", state: "blocked", sym: "needs-you" }, [
+        sess("c", "caller", { hcTerminal: "t-c", state: "working", sym: "working" }),
+      ]),
+    ]))],
+  };
+  const { root } = render(scenario);
+  assert.equal(byId(root, "agent:t-b").length, 1);
+  for (const name of ["waiting", "caller", "resumed"]) assert.equal(count(root, name), 1, name);
+  assert.equal(byId(root, "row:hc:t-a").length, 1);
+  const { root: filtered } = render({ ...scenario, needsMe: true });
+  assert.equal(byId(filtered, "agent:t-b").length, 1);
+  assert.equal(count(filtered, "waiting"), 1);
+  assert.equal(count(filtered, "caller"), 0);
+  assert.equal(count(filtered, "resumed"), 0);
+});
+
 test("three sessions A restarted, B adopted, C below B (before live file, long label) render three rows", () => {
   const longLabel = "very-long-session-label-over-22-chars";
   const { root } = render({

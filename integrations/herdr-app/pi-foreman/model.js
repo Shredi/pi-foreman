@@ -1579,8 +1579,9 @@ export const ORPHANS = "<orphans>";
  *  - Reachable = a present address that is listed, or whose (adopted) parent chain reaches a listed agent or `ORPHANS`.
  *  - A live local terminal (no `/`) with a non-empty `parent` string not in `present` and a local radar node (`hcTerminal`
  *    match, not `done`/`closed`/`finished`; `lost`/`stale` match for placement) adopts the `hcTerminal` of its nearest local
- *    radar ancestor that is present and reachable; if none, a non-listed terminal gets `parent: ORPHANS, orphan: true`, while a
- *    listed agent stays unchanged. Terminals without a local node, parentless, present-parent, non-live or remote stay unchanged. */
+ *    radar ancestor that is present and reachable without forming a parent cycle; if none, a non-listed terminal gets
+ *    `parent: ORPHANS, orphan: true`, while a listed agent stays unchanged. Terminals without a local node, parentless,
+ *    present-parent, non-live or remote stay unchanged. */
 export function adoptOrphans(all, tree, listed = []) {
   if (!Array.isArray(all)) return [];
   const listedSet = new Set();
@@ -1599,16 +1600,8 @@ export function adoptOrphans(all, tree, listed = []) {
   }
   const allNodes = allSessions(tree);
   const parentNode = new Map();
-  const byKey = new Map();
   for (const n of allNodes) {
-    if (n.key && !byKey.has(n.key)) byKey.set(n.key, n);
     for (const c of listOf(n.sessions)) if (isObj(c) && !parentNode.has(c)) parentNode.set(c, n);
-  }
-  for (const n of allNodes) {
-    if (!parentNode.has(n) && typeof n.parent === "string" && n.parent && byKey.has(n.parent)) {
-      const p = byKey.get(n.parent);
-      if (p !== n) parentNode.set(n, p);
-    }
   }
   const nodeByAddr = new Map();
   for (const n of allNodes) {
@@ -1624,6 +1617,15 @@ export function adoptOrphans(all, tree, listed = []) {
     if (adopted.has(addr)) return adopted.get(addr).parent;
     const k = liveByAddr.get(addr);
     return k && typeof k.parent === "string" && k.parent ? k.parent : null;
+  };
+  const wouldCycle = (addr, parent) => {
+    // Reachability stops at tabs, but a listed tab can itself have a terminal parent.
+    const seen = new Set();
+    for (let cur = parent; cur && !seen.has(cur); cur = effectiveParent(cur)) {
+      if (cur === addr) return true;
+      seen.add(cur);
+    }
+    return false;
   };
   const isReachable = (addr) => {
     let cur = addr;
@@ -1652,7 +1654,7 @@ export function adoptOrphans(all, tree, listed = []) {
         seenAnc.add(anc);
         if (anc.machine || typeof anc.hcTerminal !== "string" || !anc.hcTerminal || anc.hcTerminal === addr) continue;
         if (!present.has(anc.hcTerminal) || resolving.has(anc.hcTerminal)) continue;
-        if (isReachable(anc.hcTerminal)) { newParent = anc.hcTerminal; break; }
+        if (isReachable(anc.hcTerminal) && !wouldCycle(addr, anc.hcTerminal)) { newParent = anc.hcTerminal; break; }
       }
       if (newParent) adopted.set(addr, { parent: newParent, orphan: false });
       else if (!listedSet.has(addr)) adopted.set(addr, { parent: ORPHANS, orphan: true });

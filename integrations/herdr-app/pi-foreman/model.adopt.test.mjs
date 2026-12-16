@@ -24,6 +24,50 @@ test("restart case: reparents a live child to its radar parent's present termina
   assert.equal(out.find((t) => t.address === "t-kid").orphan, undefined);
 });
 
+test("restart from a grandchild: rejects a cycle even through listed tabs and tries the next radar ancestor", () => {
+  const raw = [
+    { address: "t-a", state: "live", parent: "t-c" },
+    { address: "t-b", state: "live", parent: "t-old" },
+    { address: "t-c", state: "live", parent: "t-b" },
+  ];
+  const round = sess("a", "resumed", { hcTerminal: "t-a" }, [
+    sess("b", "waiting", { hcTerminal: "t-b" }, [sess("c", "caller", { hcTerminal: "t-c" })]),
+  ]);
+  assert.deepEqual(adoptOrphans(raw, [treeOf(round)], ["t-b", "t-c"]), raw);
+  const ancestor = { address: "t-top", state: "live" };
+  const tree = [treeOf(sess("top", "top", { hcTerminal: ancestor.address }, [round]))];
+  const out = adoptOrphans([...raw, ancestor], tree, ["t-b", "t-c", ancestor.address]);
+  assert.deepEqual(out, [raw[0], { ...raw[1], parent: ancestor.address }, raw[2], ancestor]);
+});
+
+test("cycle check follows parent links adopted earlier in the same pass", () => {
+  const raw = [
+    { address: "t-a", state: "live", parent: "t-c" },
+    { address: "t-x", state: "live", parent: "t-old" },
+    { address: "t-b", state: "live", parent: "t-old" },
+    { address: "t-c", state: "live", parent: "t-b" },
+  ];
+  const tree = [treeOf(sess("a", "resumed", { hcTerminal: "t-a" }, [
+    sess("x", "intermediate", { hcTerminal: "t-x" }, [
+      sess("b", "waiting", { hcTerminal: "t-b" }, [sess("c", "caller", { hcTerminal: "t-c" })]),
+    ]),
+  ]))];
+  const out = adoptOrphans(raw, tree, ["t-c"]);
+  assert.deepEqual(out, [raw[0], { ...raw[1], parent: "t-a" }, { ...raw[2], parent: ORPHANS, orphan: true }, raw[3]]);
+});
+
+test("adoption does not restore a radar parent-key edge rejected by buildTree", () => {
+  const raw = [
+    { address: "t-a", state: "live", parent: "t-old" },
+    { address: "t-b", state: "live" },
+  ];
+  const root = treeOf(sess("a", "a", { hcTerminal: "t-a", parent: "b" }, [
+    sess("b", "b", { hcTerminal: "t-b" }),
+  ]));
+  assert.equal(root.key, "a", "buildTree leaves a at the root rather than cycling back through b");
+  assert.deepEqual(adoptOrphans(raw, [root], ["t-a", "t-b"]), raw);
+});
+
 test("chain case: when radar parent has no present terminal, walks up to grandparent", () => {
   const raw = [
     { address: "t-top", state: "live" },
