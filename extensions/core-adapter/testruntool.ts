@@ -258,7 +258,7 @@ function stopRun(exec: TestRunExec, id: string): Promise<void> {
 }
 
 /** Runs one wrapper call; an abort stops the run it names (`stopId`, else the id it printed when `stopOnAbort`), then ends the wrapper; the call returns once the stop process has ended (10 s at most), so a caller that removes the run's folders afterwards does not race it. */
-async function runWrapper(exec: TestRunExec, args: string[], stopOnAbort: boolean, stopId?: string, untilMs?: number): Promise<{ exit: number; output: string; id?: string; seen?: { id: string; reused: boolean }; timedOut?: true }> {
+async function runWrapper(exec: TestRunExec, args: string[], stopOnAbort: boolean, stopId?: string, untilMs?: number): Promise<{ exit: number; output: string; id?: string; seen?: { id: string; reused: boolean }; timedOut?: true; stopNote?: string }> {
   const w = startWrapper(exec, args);
   let stopped: Promise<void> | undefined;
   const onAbort = (): void => {
@@ -275,9 +275,13 @@ async function runWrapper(exec: TestRunExec, args: string[], stopOnAbort: boolea
     // `untilMs` (the call's deadline): the call goes on without the wrapper; it is not stopped (only an abort stops what the call started)
     const late = untilMs === undefined ? undefined : new Promise<"late">((resolve) => void (timer = setTimeout(() => resolve("late"), Math.max(0, untilMs - Date.now()))));
     const r = await (late ? Promise.race([w.done, late]) : w.done);
-    await stopped;
     const id = w.id();
     const seen = w.seen();
+    // the call's deadline also bounds the wait for the stop helper: past it the call returns and the stop goes on in the background
+    if (stopped && late) {
+      const s = await Promise.race([stopped.then(() => "stopped" as const), late]);
+      if (s === "late") return { exit: r === "late" ? 3 : r.exit, output: r === "late" ? "" : r.output, ...(id ? { id } : {}), ...(seen ? { seen } : {}), stopNote: `test_run: the stop of run ${stopId ?? id} is not finished at the end of this call and goes on in the background; check it with action list` };
+    } else await stopped;
     if (r === "late") return { exit: 3, output: "", ...(id ? { id } : {}), ...(seen ? { seen } : {}), timedOut: true };
     return { ...r, ...(id ? { id } : {}), ...(seen ? { seen } : {}) };
   } finally {
@@ -293,14 +297,23 @@ function withNotes(text: string, notes: string[]): string {
   return [first, ...notes, ...rest].join("\n");
 }
 
+/** The answer of a `run` whose setup did not end by the call's deadline: the id when known (the run may still be going), else the way to find it. Nothing is stopped. */
+function unfinishedRun(id: string | undefined): string {
+  return id
+    ? [`exit 3`, `foreman_test_run: run ${id} has no answer in the time of this call`, "not finished; call test_run with action wait and this id again"].join("\n")
+    : `exit 3\ntest_run: setup did not finish in ${CHILD_WAIT_S} s; the run may still start: list with action list`;
+}
+
 /** A child's wait on run `id` (`--wait <id> --max <s>`; an abort stops the run only when `stopOnAbort`, i.e. the same `run` call started it, not when it joined a run queued earlier): done gives the log path and the last lines of that log; anything else gives the id, the state line, the log path when known and the call-again line. */
-async function childWait(id: string, maxS: number, exec: TestRunExec, notes: string[], stopOnAbort: boolean, logHint?: string): Promise<TestRunResult> {
+async function childWait(id: string, maxS: number, exec: TestRunExec, notes0: string[], stopOnAbort: boolean, logHint?: string): Promise<TestRunResult> {
+  let notes = notes0;
   // a child's call ends at its deadline and never later: a wrapper that is slower than the time left does not hold the call (the run keeps its place; the caller asks again);
   // with less than a second left the wrapper is not asked at all
   if (exec.child && exec.deadlineAt !== undefined && exec.deadlineAt - Date.now() < 1000) {
     return { text: [`exit 3`, ...notes, `foreman_test_run: run ${id} has no answer in the time of this call`, ...(logHint ? [`foreman_test_run: log ${logHint}`] : []), "not finished; call test_run with action wait and this id again"].join("\n"), exit: 3, id };
   }
   const r = await runWrapper(exec, ["--wait", id, "--max", String(maxS)], stopOnAbort, id, exec.child ? exec.deadlineAt : undefined);
+  if (r.stopNote) notes = [...notes, r.stopNote];
   const state = [...r.output.matchAll(STATE_LINE)].pop()?.[1] ?? (r.timedOut ? "has no answer in the time of this call" : "");
   const log = LOG_LINE.exec(r.output)?.[1]?.trim() ?? logHint;
   if (state.startsWith("done,")) {
@@ -336,14 +349,18 @@ export async function execTestRun(call: TestRunCall, exec: TestRunExec): Promise
     const { timeout: _t, ...rest } = call;
     const started = await runWrapper(exec, wrapperArgs({ ...rest, detach: true }), true, undefined, exec.deadlineAt);
     const id = started.seen?.id ?? started.id;
+    if (started.stopNote) notes.push(started.stopNote);
     // the setup did not end by the deadline: the run is not stopped (it may still start); without an id the call says how to find it
-    if (started.timedOut && !id) return { text: withNotes(`exit 3\ntest_run: setup did not finish in ${CHILD_WAIT_S} s; the run may still start: list with action list`, notes), exit: 3 };
+    if (started.timedOut && !id) return { text: withNotes(unfinishedRun(undefined), notes), exit: 3 };
     // a reuse is a finished pass: returned at once with its `reused run` line; no id line at all is a wrapper error, returned as it is
     if (!id || (started.seen?.reused && !started.timedOut) || exec.signal?.aborted) return { text: withNotes(shapeOutput(started.exit, started.output), notes), exit: started.exit, ...(id ? { id } : {}) };
     return childWait(id, leftS(exec), exec, notes, !started.seen, /; log (.+?); collect with/.exec(started.output)?.[1]);
   }
   const r = await runWrapper(exec, wrapperArgs(call), call.action === "run", undefined, exec.child ? exec.deadlineAt : undefined);
   const id = r.id ?? (call.action === "wait" || call.action === "stop" ? call.id : undefined);
+  const note = r.stopNote ? [r.stopNote] : [];
+  // a detached run (or any run) whose setup did not end by the deadline may have started: not "nothing was changed"
+  if (r.timedOut && call.action === "run") return { text: withNotes(unfinishedRun(r.seen?.id ?? r.id), note), exit: 3, ...((r.seen?.id ?? r.id) ? { id: (r.seen?.id ?? r.id) as string } : {}) };
   if (r.timedOut) return { text: `exit 3\ntest_run: no answer in the time of this call (${call.action}); nothing was changed by waiting; ask again`, exit: 3, ...(id ? { id } : {}) };
-  return { text: shapeOutput(r.exit, r.output), exit: r.exit, ...(id ? { id } : {}) };
+  return { text: withNotes(shapeOutput(r.exit, r.output), note), exit: r.exit, ...(id ? { id } : {}) };
 }

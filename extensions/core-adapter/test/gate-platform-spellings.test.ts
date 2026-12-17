@@ -70,7 +70,8 @@ test("outside-write floor on linux: a write outside the worktree is outside in a
   for (const l of ["ls /w/Checkout", "git -C /w/Checkout status"]) assert.equal(outsideWrite(l, nix, "linux"), false, l);
 });
 
-test("outside-write floor, the spellings of the removed checkout fence kept: own worktree is no outside write, a sibling directory and an upper-case Linux spelling are", () => {
+// a posix-parser case over real directories: a Windows host's temp path (drive letter, backslashes) is no posix path, so the win32 case below covers that host
+test("outside-write floor, the spellings of the removed checkout fence kept: own worktree is no outside write, a sibling directory and an upper-case Linux spelling are", { skip: process.platform === "win32" }, () => {
   // real directories, because a missing worktree counts by its deepest existing ancestor
   const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "gps-")));
   try {
@@ -78,9 +79,9 @@ test("outside-write floor, the spellings of the removed checkout fence kept: own
     fs.mkdirSync(wt);
     fs.mkdirSync(path.join(base, "Checkout2"));
     const real: GateRoots = { ...nix, worktree: wt, scratch: [path.join(base, "scratch")], scratchBase: path.join(base, "scratch"), realpath: (q: string) => { try { return fs.realpathSync(q); } catch { return null; } } };
-    assert.equal(outsideWrite(`echo x > ${wt}/a.md`, real, "linux"), false, "own worktree");
-    assert.equal(outsideWrite(`echo x > ${base}/Checkout2/a.md`, real, "linux"), true, "sibling directory");
-    assert.equal(outsideWrite(`echo x > ${base}/WT/a.md`, real, "linux"), true, "upper-case spelling of the worktree on linux is another directory");
+    assert.equal(outsideWrite(`echo x > '${wt}/a.md'`, real, "linux"), false, "own worktree");
+    assert.equal(outsideWrite(`echo x > '${base}/Checkout2/a.md'`, real, "linux"), true, "sibling directory");
+    assert.equal(outsideWrite(`echo x > '${base}/WT/a.md'`, real, "linux"), true, "upper-case spelling of the worktree on linux is another directory");
   } finally {
     fs.rmSync(base, { recursive: true, force: true });
   }

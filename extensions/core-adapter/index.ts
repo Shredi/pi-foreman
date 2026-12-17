@@ -247,7 +247,7 @@ import { hiddenFactsLine } from "./htmlmd.ts";
 import type { PlanRecord } from "./checkpoint.ts";
 import type { EventBus } from "./herdr.ts";
 import { addBuilderRisk, BeforeLaunchHooks, builderRiskFile, createAddonApi, HEAD_CHANGED_EVENT, installAddon, launchView, prRiskOf, reviewStateOf } from "./addon.ts";
-import { claimCore, emitReady, installInert, markCoreStarted, packageModulesMissing, setupInvocation } from "./registry.ts";
+import { claimCore, emitReady, installInert, markCoreStarted, packageModulesMissing, setupInvocation, worktreeDefaultOn } from "./registry.ts";
 
 /** pi.events of the loaded extension, for the Herdr blocked signal (set in the factory). */
 let herdrEvents: EventBus | undefined;
@@ -5350,7 +5350,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       };
       if (event.toolName === "subagent") {
         // D13: first in the launch path, on the raw arguments, before any folder or binding write or narrowing: a forbidden entry refuses the whole launch
-        if (isLaunchArgs(input) && launchNeedsNestedRefusal(input)) {
+        // the effective launch: a launch that leaves `worktree` and `isolation` unset gets pi-subagents' configured default after this gate
+        if (isLaunchArgs(input) && (launchNeedsNestedRefusal(input) || (input.worktree === undefined && input.isolation === undefined && worktreeDefaultOn(s.agentDir)))) {
           s.trace?.emit({ event: "launch_refused", reason: "isolation_worktree" });
           return { block: true, reason: "pi-foreman: isolation worktrees are not used: create a foreman worktree (foreman_worktree_add) and launch with cwd set to it." };
         }

@@ -73,3 +73,33 @@ test("D13: a launch with worktree: false or cwd set to a foreman worktree is not
   const { res } = await r.launch({ agent: "explorer", task: "go", worktree: false, cwd: r.project });
   assert.ok(!res?.block || !String(res.reason).includes(TEXT), String(res?.reason));
 });
+
+// The effective launch: pi-subagents applies `worktree: true` from its config after the gate to every launch whose own `worktree` is unset.
+const setDefault = (agentDir: string, worktree: unknown): void => {
+  const file = path.join(agentDir, "extensions", "subagent", "config.json");
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify({ worktree }));
+};
+
+test("D13 (b): with worktree: true as pi-subagents' configured default a launch without worktree fields is refused; explicit false is not", async (t) => {
+  for (const child of [false, true]) {
+    const r = await rig(t, child);
+    setDefault(r.agentDir, true);
+    const { res } = await r.launch({ agent: "builder", task: "go" });
+    assert.equal(res?.block, true, `child=${child}`);
+    assert.ok(String(res?.reason).includes(TEXT), String(res?.reason));
+    const grouped = await r.launch({ tasks: [{ agent: "builder", task: "a" }] });
+    assert.equal(grouped.res?.block, true, "grouped");
+    const off = await r.launch({ agent: "explorer", task: "go", worktree: false, cwd: r.project });
+    assert.ok(!off.res?.block || !String(off.res.reason).includes(TEXT), "explicit false stays allowed");
+  }
+});
+
+test("D13 (b): a default of false, an absent config or an invalid one refuses nothing", async (t) => {
+  const r = await rig(t);
+  for (const v of [false, "yes", undefined]) {
+    setDefault(r.agentDir, v);
+    const { res } = await r.launch({ agent: "builder", task: "go" });
+    assert.ok(!res?.block || !String(res.reason).includes(TEXT), String(v));
+  }
+});

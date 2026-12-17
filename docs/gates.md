@@ -112,7 +112,6 @@ Rows still of basis `A` (57; the check ran out of turns before it reached them, 
 | `gate-child-protect` | `gate.ts`, `childDenied`; `gate.ts` | `block: true` (`child-protect`) when a child calls `foreman_protect` | safety and permissions | `index.ts` | R |
 | `gate-child-pr-create` | `gate.ts`, `childDenied`; `gate.ts` | `block: true` (`child-pr-create`) when a child calls `pr_create`/`pr_attach` or runs PR-create CLI | safety and permissions | `index.ts` | R |
 | `gate-child-pr-merge` | `gate.ts`, `childDenied`; `gate.ts` | `block: true` (`child-pr-merge`) when a child runs PR-merge CLI | safety and permissions | `index.ts` | R |
-| `gate-child-write-foreman-checkout` | `gate.ts`, `childDenied`; `gate.ts` | `block: true` (`child-write-foreman-checkout`) when a child writes into the parent foreman's checkout | safety and permissions | `index.ts` | R |
 | `gate-child-write-outside` | `gate.ts`, `childDenied`; `gate.ts` | `block: true` (`child-write-outside`) when a child writes outside its worktree/scratch/handoff roots | safety and permissions | `index.ts` | R |
 | `gate-child-readonly-write` | `gate.ts`, `childDenied`; `gate.ts` | `block: true` (`child-readonly-write`) when a read-only round child (`roundReadOnly`) writes into the round worktree | safety and permissions | `index.ts` | R |
 | `gate-child-reviewer-write` | `gate.ts`, `childDenied`; `gate.ts` | `block: true` (`child-reviewer-write`) when a reviewer file-tool writes outside scratch/output/handoff | safety and permissions | `index.ts` | R |
