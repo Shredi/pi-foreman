@@ -5,12 +5,10 @@ import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { execFileSync } from "node:child_process";
 import { baseFloorEnv, gateEvaluate } from "../gate.ts";
 import { shellWriteTargets } from "../defaults.ts";
 import { parseShell } from "../shellast.ts";
 import type { GateRoots } from "../pathrules.ts";
-import { isolationDir } from "../roundsurface.ts";
 import { mkTestTmp } from "./_tmpbase.ts";
 import { r11Rig, RIG_PERMISSIONS } from "./_r11rig.ts";
 import { BINDINGS_ENV, BINDING_NS } from "../usage.ts";
@@ -165,30 +163,6 @@ test("the flag: no round registered, an unreadable manifest, or a reviewer outsi
   assert.ok(!/child-readonly-write/.test(String((await writeRow(rv.c))?.reason)));
   const other = await rig(t, "reviewer", "auto", (c) => roundOf(path.join(c.project, "..", "elsewhere")));
   assert.ok(!/child-readonly-write/.test(String((await writeRow(other.c))?.reason)));
-});
-
-test("the flag: a child in its own isolation worktree has none, a write into the round worktree stays child-write-outside", async (t: T) => {
-  let round = "";
-  let iso = "";
-  const r = await rig(
-    t,
-    "reviewer",
-    "auto",
-    (c) => {
-      round = path.join(c.project, "..", "round");
-      iso = path.join(isolationDir(round), "round");
-      for (const d of [round, iso]) {
-        fs.mkdirSync(d, { recursive: true });
-        execFileSync("git", ["init", "-q", d]);
-      }
-      return roundOf(round);
-    },
-    () => iso,
-  );
-  const own = await r.c.call("write", { path: path.join(iso, "a.txt"), content: "x" });
-  assert.ok(!/child-readonly-write/.test(String(own?.reason)), "its own isolation worktree");
-  const out = await r.c.call("write", { path: path.join(round, "a.txt"), content: "x" });
-  assert.match(String(out?.reason), /child-write-outside/);
 });
 
 // list-mode `git branch` forms are reads: the fence does not count the catch-all, so a read-only role gets the verdict it gets without the flag

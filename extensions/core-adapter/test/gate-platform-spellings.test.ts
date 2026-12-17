@@ -2,6 +2,9 @@
 // NUL and 2>nul are the null device on win32 only; backslash and `C:` drive forms resolve through the scratch substitution and the outside-write floor (a write outside the child's worktree and scratch);
 // a CRLF line end does not unmask a data heredoc body; case folds on win32 (and darwin for the floors) and never on linux.
 import { test } from "node:test";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
 import assert from "node:assert/strict";
 import { lineFloors, secretPath, type FloorEnv } from "../floors.ts";
 import { parseShell } from "../shellast.ts";
@@ -65,6 +68,50 @@ test("outside-write floor on win32 (the foreman's checkout lies outside the chil
 test("outside-write floor on linux: a write outside the worktree is outside in any case spelling, a read there is no write", () => {
   for (const l of ["echo x > /w/Checkout/a.md", "echo x > /w/checkout/a.md", "git -C /w/Checkout add .", "git -C /w/checkout add ."]) assert.equal(outsideWrite(l, nix, "linux"), true, l);
   for (const l of ["ls /w/Checkout", "git -C /w/Checkout status"]) assert.equal(outsideWrite(l, nix, "linux"), false, l);
+});
+
+test("outside-write floor, the spellings of the removed checkout fence kept: own worktree is no outside write, a sibling directory and an upper-case Linux spelling are", () => {
+  // real directories, because a missing worktree counts by its deepest existing ancestor
+  const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "gps-")));
+  try {
+    const wt = path.join(base, "wt");
+    fs.mkdirSync(wt);
+    fs.mkdirSync(path.join(base, "Checkout2"));
+    const real: GateRoots = { ...nix, worktree: wt, scratch: [path.join(base, "scratch")], scratchBase: path.join(base, "scratch"), realpath: (q: string) => { try { return fs.realpathSync(q); } catch { return null; } } };
+    assert.equal(outsideWrite(`echo x > ${wt}/a.md`, real, "linux"), false, "own worktree");
+    assert.equal(outsideWrite(`echo x > ${base}/Checkout2/a.md`, real, "linux"), true, "sibling directory");
+    assert.equal(outsideWrite(`echo x > ${base}/WT/a.md`, real, "linux"), true, "upper-case spelling of the worktree on linux is another directory");
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test("outside-write floor with the win32 platform parameter, fixture directories that exist: own worktree is no outside write (any case), a sibling directory is", () => {
+  // a win32 host gets real directories in its temp dir; another host gets the same layout as a drive tree that its injected realpath reports as existing (win32 spellings cannot name a posix temp dir)
+  const onDisk = process.platform === "win32";
+  const base = onDisk ? fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "gpsw-"))) : "C:\\gpsw";
+  try {
+    const wt = path.win32.join(base, "wt");
+    const sib = path.win32.join(base, "Checkout2");
+    const scr = path.win32.join(base, "scratch");
+    if (onDisk) for (const d of [wt, sib, scr]) fs.mkdirSync(d);
+    const tree = new Set([base, wt, sib, scr].map((d) => d.toLowerCase()));
+    const real = (q: string): string | null => {
+      if (onDisk) { try { return fs.realpathSync(q); } catch { return null; } }
+      const n = q.replace(/\//g, "\\").replace(/\\+$/, "");
+      return tree.has(n.toLowerCase()) ? n : null;
+    };
+    const roots: GateRoots = { ...win, worktree: wt, scratch: [scr], scratchBase: scr, realpath: real };
+    const fwd = (q: string): string => q.replace(/\\/g, "/");
+    assert.equal(outsideWrite(`echo x > ${fwd(wt)}/a.md`, roots, "win32"), false, "own worktree, forward slashes");
+    assert.equal(outsideWrite(`echo x > '${wt}\\a.md'`, roots, "win32"), false, "own worktree, backslashes");
+    assert.equal(outsideWrite(`echo x > ${fwd(wt).toUpperCase()}/a.md`, roots, "win32"), false, "own worktree, upper case (win32 folds case)");
+    assert.equal(outsideWrite(`echo x > ${fwd(sib)}/a.md`, roots, "win32"), true, "sibling directory");
+    assert.equal(outsideWrite(`git -C ${fwd(sib)} add .`, roots, "win32"), true, "git -C into the sibling directory");
+    assert.equal(outsideWrite(`ls ${fwd(sib)}`, roots, "win32"), false, "a read there is no write");
+  } finally {
+    if (onDisk) fs.rmSync(base, { recursive: true, force: true });
+  }
 });
 
 test("CRLF line ends: a cat/tee data heredoc body stays masked, a body fed to a shell stays visible (every platform)", () => {

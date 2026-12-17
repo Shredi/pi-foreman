@@ -1,5 +1,5 @@
 // Ledger 7c, owner ruling: per-child worktree ownership. The round worktree is written only by the foreman and its
-// builder; every other child role reads it. An isolation worktree is written only by its own child.
+// builder; every other child role reads it. A former isolation worktree is no round root (D13): its child gets no write root there.
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
@@ -20,6 +20,6 @@ const top = (d: string): string | null => (d.startsWith(isoA) ? isoA : d.startsW
 test("childSurface: write roots by role", { skip: posixOnly }, () => {
   assert.deepEqual(childSurface([rt], rt, "builder", process.platform, top), { write: [rt], read: [rt] });
   assert.deepEqual(childSurface([rt], rt, "reviewer", process.platform, top), { write: [], read: [rt] });
-  assert.deepEqual(childSurface([rt], isoA, "builder", process.platform, top), { write: [isoA], read: [rt] });
+  assert.deepEqual(childSurface([rt], isoA, "builder", process.platform, top), { write: [], read: [] });
   assert.deepEqual(childSurface([rt], path.join(base, "elsewhere"), "builder", process.platform, top), { write: [], read: [] });
 });

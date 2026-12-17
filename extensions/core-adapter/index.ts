@@ -19,7 +19,7 @@ import { addonHeadLines, addonTailLines, bridgeLines, childExtensionFileLines, c
 import { childHandoffDirs, isSelfHost, openedHandoffDirs, literalOwnedDirs, npmRootOnce, ownedRoots, ownHandoffDirs, underOwned } from "./owned.ts";
 import { recheckExempt } from "./recheckexempt.ts";
 import type { OwnedRoots } from "./owned.ts";
-import { launchAsksIsolationWorktree, sessionRootInputs, sessionScratchRoot, treeCeilingOf, treeRootOf } from "./worktreeroot.ts";
+import { launchNeedsNestedRefusal, sessionRootInputs, sessionScratchRoot, treeCeilingOf, treeRootOf } from "./worktreeroot.ts";
 import { baseFloorEnv, unreadableWriteText, denialFragment, denialSentence, gateEvaluate, gitFacts, reviewGitFacts } from "./gate.ts";
 import { protectedBranchHit, protectedSet } from "./floors.ts";
 import type { FloorEnv } from "./floors.ts";
@@ -5325,7 +5325,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       };
       if (event.toolName === "subagent") {
         // D13: first in the launch path, on the raw arguments, before any folder or binding write or narrowing: a forbidden entry refuses the whole launch
-        if (isLaunchArgs(input) && launchAsksIsolationWorktree(input)) {
+        if (isLaunchArgs(input) && launchNeedsNestedRefusal(input)) {
           s.trace?.emit({ event: "launch_refused", reason: "isolation_worktree" });
           return { block: true, reason: "pi-foreman: isolation worktrees are not used: create a foreman worktree (foreman_worktree_add) and launch with cwd set to it." };
         }

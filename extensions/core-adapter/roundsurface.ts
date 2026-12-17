@@ -1,9 +1,8 @@
 // Round surfaces (ledger items 7c, 7e; docs/permissions.md, "Round surfaces"): what the foreman session owns for
 // the length of a round, one shared set for the foreman and every child of the session:
 //   - its own handoff dirs (owned.ts ownHandoffDirs),
-//   - the round worktrees recorded in the session manifest (the foreman's `git worktree add`, manifest.ts), and for a
-//     child inside an isolation worktree pi-subagents makes for a round (`<repo>.worktrees/worktrees/<round>/pi-worktree-*`)
-//     that isolation worktree itself, never the dir as a whole (roundRoots),
+//   - the round worktrees recorded in the session manifest (the foreman's `git worktree add`, manifest.ts); every
+//     isolation-worktree launch is refused at the gate, so a child's cwd is a round worktree or a checkout nested in one (roundRoots),
 //   - the ledger file bound to the session (a read root only).
 // Nothing else is inherited session-wide.
 import * as fs from "node:fs";
@@ -38,16 +37,9 @@ export function roundWorktrees(stateDir: string, sessionId: string, platform: st
   return roundWorktreeEntries(stateDir, sessionId, platform).map((e) => e.path);
 }
 
-/** The dir pi-subagents puts the isolation worktrees of round worktree `round` in: `<repo>.worktrees/worktrees/<round name>`. */
-export function isolationDir(round: string, platform: string = process.platform): string {
-  const x = px(platform);
-  return x.join(x.dirname(round), "worktrees", x.basename(round));
-}
-
 /**
  * The round roots of a child whose cwd is `cwd` (ledger 7c, security fix): the round worktree the cwd lies in, or, for a
- * child in an isolation worktree under a round's isolation dir, that isolation worktree itself (its git top level).
- * Never the isolation dir as a whole, so the sibling `pi-worktree-*` of another child stays denied. `top` resolves the git
+ * git checkout below a round worktree that is no nested checkout of it, that checkout itself (its git top level). `top` resolves the git
  * top level (injectable).
  */
 export function roundRoots(worktrees: string[], cwd: string, platform: string = process.platform, top: (dir: string) => string | null = workspaceTop): string[] {
@@ -57,30 +49,24 @@ export function roundRoots(worktrees: string[], cwd: string, platform: string = 
     return rel !== "" && rel !== ".." && !rel.startsWith(".." + x.sep) && !x.isAbsolute(rel);
   };
   const within = (dir: string): boolean => x.resolve(dir) === x.resolve(cwd) || below(dir, cwd);
-  // ownership is the INNERMOST git worktree of the cwd, never a prefix match on the round worktree: an isolation worktree nested below a round
-  // worktree (or in its isolation dir) is its own root, the round worktree is not
-  const inner = worktrees.some((w) => within(w) || within(isolationDir(w, platform))) ? top(cwd) : null;
+  // ownership is the INNERMOST git worktree of the cwd, never a prefix match on the round worktree: a separate checkout nested below a round
+  // worktree is its own root, the round worktree is not
+  const inner = worktrees.some((w) => within(w)) ? top(cwd) : null;
   if (inner && !worktrees.some((w) => x.resolve(w) === x.resolve(inner))) {
-    // a nested submodule checkout of a round worktree is part of that round's tree (worktreeroot.ts nestedCheckout); bounded by the round, never the isolation branch
+    // a nested submodule checkout of a round worktree is part of that round's tree (worktreeroot.ts nestedCheckout); bounded by the round
     const tree = worktrees.find((w) => below(w, inner) && nestedCheckout(w, inner));
     if (tree) return [x.resolve(tree)];
-    if (worktrees.some((w) => below(w, inner) || below(isolationDir(w, platform), inner))) return [x.resolve(inner)];
+    if (worktrees.some((w) => below(w, inner))) return [x.resolve(inner)];
   }
   const round = worktrees.find((w) => within(w));
   if (round) return [x.resolve(round)];
-  for (const w of worktrees) {
-    const iso = isolationDir(w, platform);
-    if (!within(iso)) continue;
-    const own = top(cwd);
-    return own && below(iso, own) ? [x.resolve(own)] : [];
-  }
   return [];
 }
 
 /**
- * The roots a child of `role` gets on the round surfaces (owner ruling, ledger 7c): `write` are its write roots (its own
- * isolation worktree, and the round worktree only for a `builder` child whose cwd lies in it); `read` are the round
- * worktrees it may read but not write (every other role in the round worktree, and any child in an isolation worktree of that round).
+ * The roots a child of `role` gets on the round surfaces (owner ruling, ledger 7c): `write` are its write roots (the round
+ * worktree only for a `builder` child whose cwd lies in it); `read` are the round worktrees it may read but not write
+ * (every other role in the round worktree).
  */
 export function childSurface(worktrees: string[], cwd: string, role: string | undefined, platform: string = process.platform, top: (dir: string) => string | null = workspaceTop): { write: string[]; read: string[] } {
   const x = px(platform);
@@ -90,7 +76,7 @@ export function childSurface(worktrees: string[], cwd: string, role: string | un
   };
   const roots = roundRoots(worktrees, cwd, platform, top);
   const rounds = worktrees.map((w) => x.resolve(w));
-  const read = rounds.filter((w) => within(w) || within(isolationDir(w, platform)));
+  const read = rounds.filter((w) => within(w));
   return { write: role === "builder" ? roots : roots.filter((r) => !rounds.includes(r)), read };
 }
 
@@ -244,22 +230,22 @@ export function asyncResultReads(files: Iterable<string>, platform: string = pro
 
 /**
  * Every root the foreman session owns for reads and writes, listed in the permission reviewer's prompt (review.ts): its live child scratch dirs, the
- * round worktrees and their isolation dirs, its handoff dirs, the global npm root, `state/scratch/<session>` and the async run dirs of its own child runs.
+ * round worktrees, its handoff dirs, the global npm root, `state/scratch/<session>` and the async run dirs of its own child runs.
  */
 export function sessionOwnedRoots(i: { scratch: string[]; rounds: string[]; handoffs: string[]; npmRoot?: string | null; stateScratch?: string | null; asyncRuns?: Iterable<string> }, platform: string = process.platform): string[] {
   const x = px(platform);
-  const all = [...i.scratch, ...i.rounds, ...i.rounds.map((r) => isolationDir(r, platform)), ...i.handoffs, ...(i.npmRoot ? [i.npmRoot] : []), ...(i.stateScratch ? [i.stateScratch] : []), ...(i.asyncRuns ?? [])];
+  const all = [...i.scratch, ...i.rounds, ...i.handoffs, ...(i.npmRoot ? [i.npmRoot] : []), ...(i.stateScratch ? [i.stateScratch] : []), ...(i.asyncRuns ?? [])];
   return [...new Set(all.filter((p) => x.isAbsolute(p)).map((p) => x.resolve(p)))];
 }
 
 /**
  * The owned roots split by what a child may do there (the permission reviewer's prompt and owned-roots allow): `write` are read-write (child scratch dirs,
- * round and isolation worktrees, handoff dirs, `state/scratch/<session>`), `read` are read only (the global npm root, the async run dirs of the session's own child runs).
+ * round worktrees, handoff dirs, `state/scratch/<session>`), `read` are read only (the global npm root, the async run dirs of the session's own child runs).
  */
 export function sessionOwnedSplit(i: { scratch: string[]; rounds: string[]; handoffs: string[]; npmRoot?: string | null; stateScratch?: string | null; asyncRuns?: Iterable<string>; hubFlow?: string[] }, platform: string = process.platform): { write: string[]; read: string[] } {
   const x = px(platform);
   const norm = (all: string[]): string[] => [...new Set(all.filter((p) => x.isAbsolute(p)).map((p) => x.resolve(p)))];
-  const write = norm([...i.scratch, ...i.rounds, ...i.rounds.map((r) => isolationDir(r, platform)), ...i.handoffs, ...(i.stateScratch ? [i.stateScratch] : [])]);
+  const write = norm([...i.scratch, ...i.rounds, ...i.handoffs, ...(i.stateScratch ? [i.stateScratch] : [])]);
   return { write, read: norm([...(i.npmRoot ? [i.npmRoot] : []), ...(i.asyncRuns ?? []), ...(i.hubFlow ?? [])]).filter((p) => !write.includes(p)) };
 }
 

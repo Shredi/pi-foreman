@@ -416,8 +416,8 @@ export function inNestedCheckout(cwd: string): boolean {
   }
 }
 
-/** Whether a launch asks for a pi-subagents isolation worktree (`worktree: true` or the `isolation: "worktree"` alias) anywhere in its arguments (single, `tasks`, `chain`, an outer `workflow` call). */
-export function launchAsksIsolationWorktree(launch: unknown): boolean {
+/** Whether a launch asks for an isolation worktree (`worktree: true` or the `isolation: "worktree"` alias) anywhere in its arguments (single, `tasks`, `chain`, an outer `workflow` call). Since D13 it holds in every checkout; `_cwd` (the old nested-checkout test) is kept only so the exported signature stays. */
+export function launchNeedsNestedRefusal(launch: unknown, _cwd?: string): boolean {
   const walk = (v: unknown, depth: number): boolean => {
     if (depth > 8 || !v || typeof v !== "object") return false;
     for (const [k, x] of Object.entries(v as Record<string, unknown>)) {
