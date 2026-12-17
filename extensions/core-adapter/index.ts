@@ -1542,7 +1542,6 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     } catch (err) {
       ctx.ui.notify(`pi-foreman: could not write the session marker in ${markerDir} (${(err as Error).message}); the ledger gates treat this session as unbound.`, "warning");
     }
-    refreshLedgerTier(s);
     patchShellEnv({ env: process.env, binDir: BIN_DIR, python: pyPath(s), markerDir, platform, config: s.config.config });
     if (s.isChild) patchChildGitEnv(process.env);
     if (!s.isChild) patchForemanGitEnv(process.env);
@@ -2527,7 +2526,6 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     }
     s.trace?.emit({ event: "ceremony_state_restored", approval: approved ? "restored" : "none", lineages: e.lineages.length, ...(e.userTier ? { userTier: e.userTier } : {}) });
     s.ceremonyEntry = JSON.stringify(e);
-    if (e.userTier) refreshLedgerTier(s); // records what the ledger says; it cannot raise the tier
     persistCeremonyState(s);
   }
 
@@ -2625,12 +2623,27 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     return isLiveLedgerName(path.basename(real)) && [file, real].some((p) => path.basename(path.dirname(p)).toLowerCase() === ".workflow");
   }
 
-  function refreshLedgerTier(s: Session): void {
+  async function refreshLedgerTier(s: Session, ctx: ExtensionContext, legacyFallback = false): Promise<void> {
+    await s.reviewSync;
     const ledger = boundLedger(s.markerDir, s.id);
     if (!ledger) return;
     try {
-      const { tier, reason } = ledgerTier(fs.readFileSync(ledger, "utf8"));
-      setCeremony(s, escalate(s.ceremony, tier, "ledger", reason));
+      const next = ledgerTier(fs.readFileSync(ledger, "utf8"), legacyFallback);
+      if (!next) return;
+      const c = s.ceremony;
+      if (c.source === "default" && TIERS.indexOf(next.tier) < TIERS.indexOf(c.tier)) {
+        const { facts } = loweringInputs(s, ctx, false);
+        const block = triageRefusals(c, next.tier, facts).find(({ code }) => code === "review_failed" || code === "review_running" || code === "checkpoint_pending");
+        if (block) {
+          const key = `ledger-tier-lowering:${block.code}`;
+          if (!s.notified.has(key)) {
+            s.notified.add(key);
+            pi.sendMessage({ customType: "pi-foreman-ledger-tier", content: `pi-foreman: [${block.code}] The ledger does not lower the tier; it stays ${c.tier}. If part of the task dropped, call foreman_triage with \`scope\` to ask the owner.`, display: true }, { triggerTurn: false });
+          }
+          return;
+        }
+      }
+      setCeremony(s, escalate(c, next.tier, "ledger", next.reason));
     } catch {
       // unreadable ledger: keep the tier
     }
@@ -2897,6 +2910,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     if (!s.isChild && (event.reason === "startup" || event.reason === "new") && (!latestCeremonyState((ctx.sessionManager.getBranch?.() ?? []) as unknown[]))) s.baseline = await checkoutBaseline(ctx.cwd, editModeOfSession(s).scratchDir, platform); // a brand-new session only; a reload or resume keeps the stored one, a fork its parent's (without one: none)
     await startDirtyBase(s, ctx, event.reason);
     restoreCeremonyState(s, ctx, event.reason);
+    // Restored review and checkpoint facts must hold before interpreting a previously bound ledger.
+    if (s.ceremony.source === "default" || s.ceremony.userTier) await refreshLedgerTier(s, ctx, true);
     restoreSessionFolder(s, ctx, event.reason);
     restoreLedgerRoutes(s, ctx);
     if (!s.isChild) {
@@ -5231,6 +5246,34 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         if (triage) return triage;
       }
     }
+    if (event.toolName === "foreman_copy" || event.toolName === "foreman_move") {
+      const input = event.input as Record<string, unknown>;
+      if (typeof input.src === "string" && typeof input.dst === "string") {
+        const s = await ensureSession(ctx);
+        const absolute = (p: string) => path.isAbsolute(p) ? p : `${ctx.cwd}${path.sep}${p}`;
+        const dst = absolute(input.dst);
+        if (ownWorkPath(s, dst) && ledgerBindTarget(dst)) {
+          try {
+            // Read only a regular source within the roots the checked operation can use.
+            const src = absolute(input.src);
+            const extra = event.toolName !== "foreman_copy" ? [] : s.isChild ? await safeOpChildSources() : safeOpHandoffSources(s);
+            if (fs.lstatSync(src).isFile()) {
+              const real = fs.realpathSync.native(src);
+              const permitted = [workspaceOf(ctx.cwd).root, ...extra].some((root) => {
+                const base = nativeResolver(root);
+                if (!base) return false;
+                const relative = path.relative(base, real);
+                const parts = relative.split(path.sep);
+                return relative !== "" && parts[0] !== ".." && !path.isAbsolute(relative) && !parts.some((part) => part.toLowerCase() === ".git");
+              });
+              if (permitted && !parseTierHeader(fs.readFileSync(real, "utf8"))) return { block: true, reason: LEDGER_TIER_REQUIRED };
+            }
+          } catch {
+            // Unreadable sources and other invalid transfers are left to the checked operation.
+          }
+        }
+      }
+    }
     // the gate's view of the call (a test_run run call is the bash call it stands for)
     if (gv.toolName === "bash" || gv.toolName === "powershell" || gv.toolName === ADDON_BG_TOOL) {
       // the add-on's bg_run is checked as a bash call: the same script, the same verdicts.
@@ -5994,8 +6037,9 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         if (t.openFailure) notifyOnce(s, ctx, `open:${guard}`, t.openFailure);
         if (outcome.kind === "decision" && outcome.d.decision === "ask") s.trace?.emit({ event: "ask", guard, toolFamily: mapping.coreName, decision: askOutcome(s.isChild, t.result?.reason) });
         if (t.result) return t.result;
-        if (target && typeof input.content === "string" && ownWorkPath(s, target) && ledgerBindTarget(target) && !parseTierHeader(input.content)) {
-          return { block: true, reason: LEDGER_TIER_REQUIRED };
+        if (guard === "ledger_guard_write" && typeof input.path === "string" && typeof input.content === "string") {
+          const file = toolPath(input.path, ctx.cwd, os.homedir(), platform);
+          if (file && ownWorkPath(s, file) && ledgerBindTarget(file) && !parseTierHeader(input.content)) return { block: true, reason: LEDGER_TIER_REQUIRED };
         }
         if (guard === "ledger_guard_spawn" && agents.length > 0) {
           setCeremony(s, afterSpawn(s.ceremony));
@@ -6845,6 +6889,16 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     return { status, record, hash };
   }
 
+  function loweringInputs(s: Session, ctx: ExtensionContext, scoped: boolean) {
+    const gates = liveGates(s);
+    const failed = Object.entries(gates).filter(([, g]) => g.last === "fail" || g.failed === true).map(([k]) => k);
+    const running = s.childRuns.activeIds(REVIEW_ROLES);
+    const loop = s.loopStop;
+    const plan = checkpointOpen(s, ctx, scoped);
+    const facts: TriageFacts = { reviewFailed: failed.length > 0 || loop !== null, reviewRunning: running.length > 0, checkpoint: plan.status };
+    return { gates, failed, running, loop, plan, facts };
+  }
+
   /** A lowering below heavy lifts the plan phase a parent's launch started when a plan's latest review is a PASS on its current version (the check `recordPlanReviews` runs at a plan-review run end); otherwise the next PASS ends it. */
   function endParentPhaseOnLowering(s: Session, ctx: ExtensionContext): void {
     if (!parentPhaseByReview(s) || !isTriaged(s.ceremony)) return;
@@ -7674,9 +7728,9 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     try {
       const s = await ensureSession(ctx);
       const input = event.input as Record<string, unknown>;
-      const file = resolveToolPath(changed, ctx.cwd, os.homedir());
+      const file = mapping.post.includes("ledger_bind") && typeof changed === "string" ? toolPath(changed, ctx.cwd, os.homedir(), platform) : resolveToolPath(changed, ctx.cwd, os.homedir());
       // Item 4: a path outside the session's workspace (a child's handoff dir, another checkout) binds no ledger and changes no tier.
-      const outside = !!file && !ownWorkPath(s, file);
+      const outside = !!file && (!ownWorkPath(s, file) || !ownWorkPath(s, longForm(platform, file, nativeResolver)));
       for (const guard of mapping.post) {
         if (guard === "ledger_bind" && outside) {
           s.trace?.emit({ event: "guard", guard, toolFamily: event.toolName, decision: "skip", reason: "outside_workspace" });
@@ -7693,12 +7747,14 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
             return { content: [...(withNote()?.content ?? event.content), { type: "text" as const, text: `Ledger left unbound. ${LEDGER_TIER_REQUIRED}` }] };
           }
         }
-        const outcome = await run(s, ctx, guard, postToolPayload(event.toolName, input, payloadCtx(s, ctx), event.isError), mapping.coreName);
+        const payload = postToolPayload(event.toolName, input, payloadCtx(s, ctx), event.isError);
+        if (guard === "ledger_bind") payload.tool_input = { file_path: file ?? "" };
+        const outcome = await run(s, ctx, guard, payload, mapping.coreName);
         if (outcome.kind === "failure") notifyOnce(s, ctx, `open:${guard}`, outcome.message);
       }
       // R27 item 5: a ledger written is the round boundary; the next builder launch records a new diff base (diffscan.ts ReviewFacts).
       if (file && !outside && !s.isChild && event.toolName === "write" && isLedgerTarget(file)) reviewFacts.reset();
-      refreshLedgerTier(s);
+      await refreshLedgerTier(s, ctx);
     } catch {
       // side effects only
     }
@@ -8053,29 +8109,32 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
 
   // ------------------------------------------------------------------- tools
 
+  function safeOpHandoffSources(s: Session): string[] {
+    if (s.isChild) return [];
+    const own = process.env.PI_FOREMAN_HANDOFF_DIR?.trim();
+    // D321: plus the kept output of this session's own children (child-out/<session>), never another session's
+    const keptOwn = keptSessionDir(s.agentDir, s.id);
+    return [...ownHandoffDirs(handoffsRoot(s), intercomIdOf(process.env, s.agentDir, s.id)), ...(own && path.isAbsolute(own) ? [own] : []), ...(keptOwn ? [keptOwn] : [])];
+  }
+
+  // The orientation read-only roots (orient.ts): the Pi install root and bundled package roots, as real paths.
+  async function safeOpChildSources(): Promise<string[]> {
+    const roots = [await installRootOfPi(), ...BUNDLED_PACKAGE_ROOTS.map((r) => path.join(PKG_ROOT, r))];
+    return [...roots.flatMap((r) => {
+      const real = r ? nativeResolver(r) : null;
+      return real ? [real] : [];
+    }), ...childCopySources(launchBinding?.scratch, launchBinding?.out)]; // D281: its own scratch dir and the kept output of its parent session
+  }
+
   registerSafeOps(pi, {
     isChild: process.env.PI_SUBAGENT_CHILD === "1",
     session: async (ctx) => {
       const s = await ensureSession(ctx);
-      const own = process.env.PI_FOREMAN_HANDOFF_DIR?.trim();
-      // D321: plus the kept output of this session's own children (child-out/<session>), never another session's
-      const keptOwn = s.isChild ? null : keptSessionDir(s.agentDir, s.id);
-      const handoffDirs = s.isChild ? [] : [...ownHandoffDirs(handoffsRoot(s), intercomIdOf(process.env, s.agentDir, s.id)), ...(own && path.isAbsolute(own) ? [own] : []), ...(keptOwn ? [keptOwn] : [])];
-      return { python: pyPath(s), isChild: s.isChild, opsConfig: get(s.config.config, "safety.ops"), handoffDirs, packOn: s.gitPack, trace: (r) => s.trace?.emit(r) };
+      return { python: pyPath(s), isChild: s.isChild, opsConfig: get(s.config.config, "safety.ops"), handoffDirs: safeOpHandoffSources(s), packOn: s.gitPack, trace: (r) => s.trace?.emit(r) };
     },
     script: path.join(PKG_ROOT, "scripts", "safe_ops.py"),
     childDstRoots: () => childScratchDirs,
-    // the orientation read-only roots (orient.ts): the Pi install root and the bundled package roots, as real paths; a missing one is dropped
-    childSrcRoots: async () => {
-      const roots = [await installRootOfPi(), ...BUNDLED_PACKAGE_ROOTS.map((r) => path.join(PKG_ROOT, r))];
-      return [...roots.flatMap((r) => {
-        try {
-          return r ? [fs.realpathSync(r)] : [];
-        } catch {
-          return [];
-        }
-      }), ...childCopySources(launchBinding?.scratch, launchBinding?.out)]; // D281: its own scratch dir and the kept output of its parent session
-    },
+    childSrcRoots: safeOpChildSources,
     preflight: async (ctx, op, callId, params) => {
       const s = await ensureSession(ctx);
       const pre = await safeOpDriftPreflight(s.gitDrift, s.isChild, ctx.cwd, os.homedir(), op, driftAsk(ctx, s.trace), (r) => s.trace?.emit(r), callId);
@@ -8332,12 +8391,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         };
         const snapshot = () => {
           const c = s.ceremony;
-          const gates = liveGates(s);
-          const failed = Object.entries(gates).filter(([, g]) => g.last === "fail" || g.failed === true).map(([k]) => k);
-          const running = s.childRuns.activeIds(REVIEW_ROLES);
-          const loop = s.loopStop;
-          const plan = checkpointOpen(s, ctx, scope !== undefined && TIERS.indexOf(tier) < TIERS.indexOf(c.tier));
-          const facts: TriageFacts = { risk, reviewFailed: failed.length > 0 || loop !== null, reviewRunning: running.length > 0, checkpoint: plan.status };
+          const { gates, failed, running, loop, plan, facts: lowering } = loweringInputs(s, ctx, scope !== undefined && TIERS.indexOf(tier) < TIERS.indexOf(c.tier));
+          const facts = { ...lowering, risk };
           const blocks = triageRefusals(c, tier, facts);
           const stamp = scope && JSON.stringify([c.tier, c.source, c.userTier, c.risks, gates, running, loop, plan.hash, blocks.map(({ code }) => code)]);
           return { c, failed, running, loop, plan, facts, blocks, stamp, reviewSync: s.reviewSync };
@@ -8890,40 +8945,31 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     const file = path.join(s.cwd, ".workflow", `LEDGER-${plan.topic}.md`);
     if (!ownWorkPath(s, file)) return { ok: false, text: `${LEDGER_TOOL}: ${file} is outside this session's workspace.` };
     let created = false;
-    if (fs.existsSync(file)) {
-      if (plan.texts.length > 0) return { ok: false, text: `ledger_exists: ${file} exists; init with texts creates a new file only. Call init without texts to bind it, or add items with action add.` };
-      const live = boundLedger(s.markerDir, s.id);
-      const real = (p: string): string => {
-        try {
-          return fs.realpathSync.native(p);
-        } catch {
-          return path.resolve(p);
-        }
-      };
-      if (live && real(live) !== real(file)) return { ok: false, text: `ledger_bound_elsewhere: this session is bound to ${live}; ${file} is left unbound.` };
-      if (!live) {
-        try {
-          if (!fs.statSync(file).isFile()) return { ok: false, text: `${LEDGER_TOOL}: ${file} is not a regular file.` };
-          if (!parseTierHeader(fs.readFileSync(file, "utf8"))) return { ok: false, text: LEDGER_TIER_REQUIRED };
-        } catch (err) {
-          return { ok: false, text: `${LEDGER_TOOL}: ${(err as Error).message}` };
-        }
-      }
-    } else {
-      try {
+    try {
+      const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+      if (stat) {
+        if (!stat.isFile()) return { ok: false, text: `${LEDGER_TOOL}: ${file} must be a regular file, not a symlink.` };
+        const real = fs.realpathSync.native(file);
+        const workflow = path.join(fs.realpathSync.native(s.cwd), ".workflow");
+        if (path.relative(workflow, path.dirname(real)) !== "") return { ok: false, text: `${LEDGER_TOOL}: ${file} resolves outside this session's .workflow directory.` };
+        if (plan.texts.length > 0) return { ok: false, text: `ledger_exists: ${file} exists; init with texts creates a new file only. Call init without texts to bind it, or add items with action add.` };
+        const live = boundLedger(s.markerDir, s.id);
+        if (live && !isBoundLedgerPath(real, live)) return { ok: false, text: `ledger_bound_elsewhere: this session is bound to ${live}; ${file} is left unbound.` };
+        if (!live && !parseTierHeader(fs.readFileSync(real, "utf8"))) return { ok: false, text: LEDGER_TIER_REQUIRED };
+      } else {
         fs.mkdirSync(path.dirname(file), { recursive: true });
         fs.writeFileSync(file, ledgerInitContent(plan.topic, s.ceremony.tier, plan.texts), { encoding: "utf8", flag: "wx" });
         created = true;
-      } catch (err) {
-        if ((err as NodeJS.ErrnoException).code === "EEXIST") return { ok: false, text: `ledger_exists: ${file} exists; call init again without texts to bind it.` };
-        return { ok: false, text: `${LEDGER_TOOL}: ${(err as Error).message}` };
       }
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "EEXIST") return { ok: false, text: `ledger_exists: ${file} exists; call init again without texts to bind it.` };
+      return { ok: false, text: `${LEDGER_TOOL}: ${(err as Error).message}` };
     }
     // The write post path: ledger_bind, a new diff base for a ledger written, the tier from the header.
     const outcome = await run(s, ctx, "ledger_bind", postToolPayload("write", { path: file, file_path: file }, payloadCtx(s, ctx), false), mapTool("write").coreName);
     if (outcome.kind === "failure") return { ok: false, text: `${LEDGER_TOOL}: the ledger ${created ? "was created but " : ""}could not be bound: ${outcome.message}` };
     if (created) reviewFacts.reset();
-    refreshLedgerTier(s);
+    await refreshLedgerTier(s, ctx);
     const bound = boundLedger(s.markerDir, s.id);
     // A new ledger is a subject change like a direct write of it (#264: ledger changes reopen review); binding an existing file changes nothing.
     if (created && bound) bumpLedgerRev(s);
