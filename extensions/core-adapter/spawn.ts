@@ -116,9 +116,9 @@ export const defaultSpawner: Spawner = (command, args, options) =>
       return;
     }
     const drainTimedOutPipes = (): void => {
-      if (process.platform === "win32" || !timedOut || pipeTimer !== undefined) return;
-      // A descendant can inherit the pipes. Once the direct child has exited, allow buffered output to drain,
-      // then close our ends if EOF has not arrived (as Python does on POSIX).
+      if (!timedOut || pipeTimer !== undefined) return;
+      // On all platforms, a descendant can inherit the pipes. Once the direct child has exited,
+      // allow buffered output to drain briefly, then close our ends if EOF has not arrived.
       pipeTimer = setTimeout(() => {
         child.stdout?.destroy();
         child.stderr?.destroy();
