@@ -6325,6 +6325,17 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         if (actionOf(input) === null && launchEntries(input).length === 1) for (const e of agentEntries) if (REVIEW_ROLES.includes(e.agent as string) && typeof e.task === "string") e.task = `${e.task.replace(/\s+$/, "")}\n\n${occasions.get(e) === "pre-pr" ? `${PRE_PR_SUITES_LINE}\n\n` : ""}${launchItemsLine(allowedItems(verdictItems.get(e), hsLaunch !== null))}\n`;
         // a builder launch with `parts` tells the builder so (the role file asks for the part report only on this line)
         if (actionOf(input) === null && launchFlags.parts && launchEntries(input).length === 1) for (const e of agentEntries) if (e.agent === "builder" && typeof e.task === "string") e.task = partsTaskLine(launchFlags.parts) + e.task;
+        if (!s.isChild && actionOf(input) === "resume") {
+          const target = resumeTarget(input);
+          const launch = target ? launchOfRun(s, target) : undefined;
+          const count = (launch ? s.launches.get(launch)?.parts : undefined) ?? (target ? s.ledgerByRun.get(target)?.parts?.count : undefined);
+          if (count) {
+            // pi-subagents drops exact "null" placeholders, then trims message ?? task.
+            const field = (input.message ?? "null") === "null" ? "task" : "message";
+            const followUp = input[field];
+            if (typeof followUp === "string" && followUp !== "null" && followUp.trim()) input[field] = partsTaskLine(count) + followUp.trim();
+          }
+        }
         // R26 item 3: a reviewer launched after an open FAIL of its own checkout names the head that FAIL reviewed (its record's head lands in reviewSync); a FAIL of another checkout never counts
         await resolveCheckouts();
         if (agentEntries.some((e) => s.mem.failOpen(checkoutOfEntry(e)))) await s.reviewSync;
