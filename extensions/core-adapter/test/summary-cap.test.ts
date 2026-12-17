@@ -1,5 +1,5 @@
 // Send-side cap of compaction summaries (D2 of context-slim): strips file lists, splits sections including the
-// split-turn tail, caps keep-end and keep-start sections, handles oversized blocks/lines/tables/fences, enforces the
+// split-turn tail, caps keep-end and keep-start sections at whole-unit boundaries, enforces the
 // 36,000 total cap in priority order, and stays idempotent. Synthetic text only.
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -124,6 +124,18 @@ test("capSentSummary: split-turn tail keeps all three Pi sections of 1800 and cu
   assertIdempotent(out5, "five tail sections");
 });
 
+test("capSentSummary: split-turn framing survives an oversized indented tail unit", () => {
+  const blocked = `### Blocked\n- ${"b".repeat(1986)}`;
+  assert.equal(blocked.length, 2000);
+  const framing = "---\n\n**Turn Context (split turn):**";
+  const request = "## Original Request\n- continue";
+  const out = capSentSummary(`${blocked}\n${framing}\n  ${"x".repeat(2000)}\n${request}`);
+  const marker = HIDE_FURTHER.exec(out)?.[0];
+  assert.ok(marker);
+  assert.equal(out, `${blocked}\n${framing}\n${marker}\n${request}`);
+  assertIdempotent(out, "oversized tail lead after a full Blocked section");
+});
+
 test("capSentSummary: every tail section fits when the rendered total is 5976", () => {
   const tail = [
     "---\n\n**Turn Context (split turn):**\n",
@@ -162,57 +174,67 @@ test("capSentSummary: unheaded lead text, unknown headings, and repeated heading
   assertIdempotent(outRep, "repeated heading");
 });
 
-test("capSentSummary: oversized single block and single line cut cleanly within cap", () => {
-  const multiLineBlock = `## Goal\n${Array.from({ length: 120 }, (_, i) => `  line-${String(i).padStart(3, "0")} ${"w".repeat(45)}`).join("\n")}`;
-  const outBlock = capSentSummary(multiLineBlock);
-  assert.ok(outBlock.length <= 3000, `oversized block ${outBlock.length}`);
-  assert.ok(outBlock.includes("line-000"));
-  assert.ok(!outBlock.includes("line-119"));
-  assert.match(outBlock, HIDE_FURTHER);
-  // cut happens on a line boundary (no truncated `line-NNN` prefix)
-  const lines = outBlock.split("\n");
-  assert.ok(lines.slice(1, -1).every((l) => /^  line-\d{3} w{45}$/.test(l)));
-  assertIdempotent(outBlock, "oversized block");
-
-  const singleLine = `## Goal\n- ${"z".repeat(6000)}`;
-  const outLine = capSentSummary(singleLine);
-  assert.ok(outLine.length <= 3000, `oversized line ${outLine.length}`);
-  assert.match(outLine, HIDE_FURTHER);
-  assertIdempotent(outLine, "oversized single line");
-});
-
-test("capSentSummary: a blank line does not displace an oversized bullet", () => {
-  const out = capSentSummary(`## Goal\n\n- ${"x".repeat(4000)}`);
-  assert.equal(out.length, 3000);
-  assert.match(out, /^## Goal\n\n- x+\n- \(pi-foreman\) 1 further entries/);
-  assertIdempotent(out, "oversized bullet after blank line");
-});
-
-test("capSentSummary: a character cut never splits an emoji", () => {
-  for (const prefix of ["", "- "]) {
-    const out = capSentSummary(`## Goal\n${prefix}${"😀".repeat(2000)}`);
-    assert.ok(out.length >= 2999 && out.length <= 3000);
-    assert.doesNotMatch(out, /[\uD800-\uDFFF]/u, "cut must not leave a lone surrogate");
-    assertIdempotent(out, "emoji at cut");
+test("capSentSummary: oversized units become one marker, never a partial line or continuation", () => {
+  for (const unit of [
+    `  ${"indented lead ".repeat(300)}`,
+    `\n- ${"😀".repeat(2000)}`,
+    `- bullet\n\tcontinued\n\n  ${"x".repeat(4000)}`,
+  ]) {
+    for (const [heading, marker] of [["## Goal", HIDE_OLD], ["### Blocked", HIDE_FURTHER]] as const) {
+      const out = capSentSummary(`${heading}\n${unit}`);
+      assert.match(out, marker);
+      assert.equal(out.split("\n").length, 2);
+      assertIdempotent(out, "oversized unit");
+    }
   }
-  const heading = capSentSummary(`## x${"😀".repeat(2000)}\n- item`);
-  assert.doesNotMatch(heading, /[\uD800-\uDFFF]/u, "heading cut must not leave a lone surrogate");
-  assert.ok(heading.length >= 1499 && heading.length <= 1500);
-  assertIdempotent(heading, "emoji at heading cut");
 });
 
-test("capSentSummary: cut inside an open code fence closes the fence before the marker and stays idempotent", () => {
-  const fencedBacktick = `## Goal\n\`\`\`ts\n${Array.from({ length: 120 }, (_, i) => `const x${i} = "${"a".repeat(40)}";`).join("\n")}\n\`\`\``;
-  const outBt = capSentSummary(fencedBacktick);
-  assert.ok(outBt.length <= 3000, `fenced backtick ${outBt.length}`);
-  assert.match(outBt, /\n```\n- \(pi-foreman\) \d+ further entries hidden here/);
-  assertIdempotent(outBt, "open backtick fence");
+test("capSentSummary: an oversized heading is replaced without losing its section boundary", () => {
+  const protectedSection = `### Blocked\n- ${"b".repeat(1986)}`;
+  assert.equal(protectedSection.length, 2000);
+  for (const level of ["##", "###"]) {
+    for (const size of [1499, 4000]) {
+      const heading = `${level} ${"😀".repeat(2000)}`.slice(0, size - (size - level.length - 1) % 2);
+      assert.equal(capSentSummary(heading), size === 1499 ? heading : capSentSummary(`${heading}\n- item`));
+      const out = capSentSummary(`${protectedSection}\n${heading}\n- item`);
+      const marker = HIDE_FURTHER.exec(out)?.[0];
+      assert.ok(marker);
+      assert.equal(out, `${protectedSection}\n${level} (pi-foreman) oversized heading hidden\n${marker}`);
+      assert.doesNotMatch(out, /[\uD800-\uDFFF]/u);
+      assertIdempotent(out, "oversized heading");
+    }
+  }
+});
 
-  const fencedTilde = `### Blocked\n~~~~bash\n${Array.from({ length: 90 }, (_, i) => `echo row_${i}_${"b".repeat(40)}`).join("\n")}\n~~~~`;
-  const outTilde = capSentSummary(fencedTilde);
-  assert.ok(outTilde.length <= 2000, `fenced tilde ${outTilde.length}`);
-  assert.match(outTilde, /\n~~~~\n- \(pi-foreman\) \d+ further entries hidden here/);
-  assertIdempotent(outTilde, "open tilde fence");
+test("capSentSummary: an oversized closed or unclosed column-0 fence becomes one marker", () => {
+  for (const close of ["\n```", ""]) {
+    const out = capSentSummary(`### Blocked\n\`\`\`ts\nconst a = 1;\n${"x".repeat(2100)}${close}`);
+    assert.match(out, HIDE_FURTHER);
+    assert.equal(out.split("\n").length, 2);
+    assertIdempotent(out, "oversized fence");
+  }
+  const input = "## Goal\n- goal\n~~~~js\n## still inside the unclosed fence";
+  assert.equal(capSentSummary(input), input);
+});
+
+test("capSentSummary: the CRLF fence repro emits LF and keeps Next Steps outside the fence", () => {
+  const lines = ["### Blocked", "```ts", "const a = 1;", `const b = "${"x".repeat(2200)}";`, "```", "## Next Steps", "- continue"];
+  const out = capSentSummary(lines.join("\r\n"));
+  assert.equal(out, capSentSummary(lines.join("\n")));
+  assert.match(out, HIDE_FURTHER);
+  assert.equal(out, `### Blocked\n${HIDE_FURTHER.exec(out)?.[0]}\n## Next Steps\n- continue`);
+  assertIdempotent(out, "CRLF fence");
+  assert.equal(capSentSummary("## Goal\r\n- fits\r\n"), "## Goal\n- fits\n");
+});
+
+test("capSentSummary: the two-space-indented table repro drops the entire bullet", () => {
+  const bullet = [`- See results: ${"q".repeat(1800)}`, "", "  | H |", `  | ${"-".repeat(80)} |`, `  | ${"A".repeat(2200)} |`];
+  for (const nl of ["\n", "\r\n"]) {
+    const out = capSentSummary(["### Blocked", ...bullet].join(nl));
+    assert.match(out, HIDE_FURTHER);
+    assert.equal(out, `### Blocked\n${HIDE_FURTHER.exec(out)?.[0]}`);
+    assertIdempotent(out, "oversized bullet with indented table");
+  }
 });
 
 test("capSentSummary: tables stay whole when fitting and become one marker when oversized", () => {
@@ -271,8 +293,8 @@ test("capSentSummary: tables after an indented lead note stay whole or become on
   const fitting = capSentSummary(`${prefix}${table}\n  ${"x".repeat(2200)}`);
   const fittingMarker = HIDE_FURTHER.exec(fitting)?.[0];
   assert.ok(fittingMarker);
-  assert.equal(fitting, `${prefix}${table}\n${fittingMarker}`);
-  assertIdempotent(fitting, "fitting table after note");
+  assert.equal(fitting, `${prefix}${fittingMarker}`, "the indented continuation makes the entire table unit oversized");
+  assertIdempotent(fitting, "oversized table continuation after note");
 });
 
 test("capSentSummary: total cap 36,000 follows priority order and preserves protected sections", () => {
@@ -393,7 +415,8 @@ test("capSentSummary: split-turn markers inside code fences are not section boun
   assert.equal(capSentSummary(input), input);
   const long = input.replace("## Original Request", `## Original Request\n${"x".repeat(4000)}`);
   const out = capSentSummary(long);
-  assert.match(out, /## Original Request\n```\n- \(pi-foreman\)/);
+  assert.match(out, HIDE_OLD);
+  assert.doesNotMatch(out, /## Original Request|```/);
   assert.match(out, /## Next Steps\n- act$/);
   assertIdempotent(out, "fenced split-turn separator");
 });

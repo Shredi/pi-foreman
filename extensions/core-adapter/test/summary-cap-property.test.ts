@@ -12,6 +12,64 @@ const HEADINGS = [
 const TAIL_HEADINGS = ["## Original Request", "## Progress So Far", "## Context Needed to Continue"];
 const TAIL_LABEL = "**Turn Context (split turn):**";
 const TAIL_START = `---\n\n${TAIL_LABEL}`;
+const MARKER = /^- \(pi-foreman\) \d+ (?:older|further) entries hidden here to keep the context small; the session file holds the full summary\.$/;
+
+// Reference partition of the generated text. Match output sections in order (headings can repeat),
+// and match exact units within each section, including blanks and continuations.
+function sectionsOf(text: string): { heading: string; units: string[] }[] {
+  const sections = [{ heading: "", units: [] as string[] }];
+  const lines = text.split("\n");
+  let fence = "";
+  let table = false;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const { units } = sections[sections.length - 1];
+    if (fence) {
+      units[units.length - 1] += `\n${line}`;
+      if (line.trimEnd().startsWith(fence) && line.trimEnd().split("").every((c) => c === fence[0])) fence = "";
+      continue;
+    }
+    if (MARKER.test(line)) continue;
+    if (line === "---" && lines[i + 2] === TAIL_LABEL) {
+      sections.push({ heading: TAIL_START, units: [] });
+      i += 2;
+      table = false;
+    } else if (/^#{2,3} /.test(line)) {
+      sections.push({ heading: line, units: [] });
+    } else if (units.length && (table && line.startsWith("|") || !/^\S/.test(line))) {
+      units[units.length - 1] += `\n${line}`;
+    } else {
+      units.push(line);
+      fence = line.match(/^(`{3,}|~{3,})/)?.[0] ?? "";
+    }
+    table = line.startsWith("|");
+  }
+  for (const { units } of sections) {
+    if (units.length > 1 && !units[0].trim()) units.splice(0, 2, `${units[0]}\n${units[1]}`);
+  }
+  return sections;
+}
+
+function assertWholeUnits(input: string, out: string, label: string): void {
+  const source = sectionsOf(input);
+  let from = 0;
+  for (const { heading, units } of sectionsOf(out)) {
+    const match = source.findIndex((section, i) => {
+      if (i < from) return false;
+      if (heading !== section.heading) {
+        const level = section.heading.split(" ")[0];
+        const marker = `- (pi-foreman) ${Math.max(1, section.units.length)} further entries hidden here to keep the context small; the session file holds the full summary.`;
+        if (heading !== `${level} (pi-foreman) oversized heading hidden` || units.length ||
+          section.heading.length + 1 + marker.length <= 1500) return false;
+      }
+      let j = 0;
+      for (const unit of section.units) if (unit === units[j]) j++;
+      return j === units.length;
+    });
+    assert.ok(match >= 0, `${label}: partial unit or heading in ${heading.slice(0, 60)} (from section ${from})`);
+    from = match + 1;
+  }
+}
 
 test("capSentSummary: seeded summaries obey the cap, structural, and protected-section invariants", () => {
   let state = SEED;
@@ -25,23 +83,32 @@ test("capSentSummary: seeded summaries obey the cap, structural, and protected-s
     const tables = new Map<string, string[]>();
     const scale = pick(100) < 30 ? 1 + pick(50) : 1 + pick(3800);
     const payload = (max: number): string => "🙂x".repeat(pick(Math.max(1, Math.floor(max / 3))));
+    const bullets = (max: number): string => Array.from({ length: 10 + pick(20) }, (_, i) =>
+      `- list item ${i} ${payload(Math.min(max, 180))}`).join("\n");
     const blocks = (max: number): string => {
-      switch (pick(7)) {
+      switch (pick(10)) {
         case 0: return `- ${payload(max)}\n\n  continuation 🙂`;
         case 1: return `\n  ${payload(max)}\n\n    indented note`;
-        case 2: {
+        case 2:
+        case 7:
+        case 8: {
           const id = tables.size;
-          const header = `| H${id} ${payload(max)} | value |`;
-          const rows = [header, "| :--- | ---: |", ...Array.from({ length: pick(8) }, (_, i) =>
-            `| ${i} | ${payload(Math.floor(max / 3))} |`)];
+          const kind = pick(3);
+          const indent = kind === 1 ? "  " : "";
+          const header = `${indent}| H${id} ${payload(max)} | value |`;
+          const rows = [header, `${indent}| :--- | ---: |`, ...Array.from({ length: pick(8) }, (_, i) =>
+            `${indent}| ${i} | ${payload(Math.floor(max / 3))} |`)];
           tables.set(header, rows);
-          const before = ["", "  note\n\n", "- bullet before the table\n"][pick(3)];
-          return `${before}${rows.join("\n")}\n\n  after the table`;
+          const before = kind === 1 ? "- bullet with table\n\n" : ["", "  note\n\n", "- bullet before the table\n"][pick(3)];
+          const table = `${before}${rows.join("\n")}\n\n  after the table`;
+          return kind === 2 ? `${bullets(max)}\n${table}\n${bullets(max)}` : table;
         }
         case 3:
-        case 4: {
+        case 4:
+        case 9: {
           const fence = (pick(2) ? "`" : "~").repeat(3 + pick(3));
-          return [fence + "md", "### Heading inside code", TAIL_START, "| not a table |", payload(max), fence].join("\n");
+          const lines = [fence + "md", "### Heading inside code", TAIL_START, "| not a table |", payload(max), fence];
+          return pick(2) ? [bullets(max), ...lines, bullets(max)].join("\n") : lines.join("\n");
         }
         case 5: return payload(max);
         default: return `\n\t\n- 🙂 ${payload(max)}`;
@@ -57,15 +124,28 @@ test("capSentSummary: seeded summaries obey the cap, structural, and protected-s
       const section = `${heading}\n${body(width)}${pick(3) ? "" : "\n"}`;
       main.push(section);
       if (PROTECTED.has(heading) && !protectedInputs.has(heading)) protectedInputs.set(heading, section);
+      if (pick(30) === 0) {
+        const level = PROTECTED.has(heading) ? heading.split(" ")[0] : "##";
+        main.push(`${level} ${"🙂".repeat(pick(2) ? 746 : 1000)}\n- oversized heading body`);
+      }
     }
-    const tail = pick(3) ? "" : [TAIL_START + "\n", ...TAIL_HEADINGS.map((h) => `${h}\n${body(scale)}`),
+    let tail = pick(3) ? "" : [TAIL_START + (pick(4) ? "\n" : `\n  ${"🙂".repeat(800 + pick(500))}`),
+      ...TAIL_HEADINGS.map((h) => `${h}\n${body(scale)}`),
       ...Array.from({ length: pick(4) }, (_, i) => `### Tail extra ${i}\n${body(scale)}`)].join("\n");
-    const input = [...main, ...(tail ? [tail] : [])].join("\n");
+    if (pick(4) === 0) {
+      const unclosed = [tail ? "### Tail unclosed" : "## Goal", "- before fence", "~~~txt", "## Not a heading", payload(scale)].join("\n");
+      if (tail) tail += `\n${unclosed}`;
+      else main.push(unclosed);
+    }
+    const normalized = [...main, ...(tail ? [tail] : [])].join("\n");
+    const input = pick(2) ? normalized.replaceAll("\n", "\r\n") : normalized;
     const label = `seed=0x${SEED.toString(16)}, case=${trial}, input size=${input.length}`;
     const out = capSentSummary(input);
     assert.ok(out.length <= 36_000, `${label}: output size=${out.length}`);
     assert.ok(capSentSummary(out) === out, `${label}: not idempotent`);
     assert.ok(!/[\uD800-\uDFFF]/u.test(out), `${label}: lone surrogate`);
+    assert.ok(!out.includes("\r"), `${label}: CRLF not normalized`);
+    assertWholeUnits(normalized, out, label);
 
     const lines = out.split("\n");
     const firstProtected = new Map<string, number>();
@@ -78,7 +158,7 @@ test("capSentSummary: seeded summaries obey the cap, structural, and protected-s
         if (marker && marker[1].startsWith(fence) && marker[2].trim() === "") fence = "";
       } else if (marker) {
         fence = marker[1];
-      } else if (line.startsWith("|")) {
+      } else if (line.trimStart().startsWith("|")) {
         const table = tables.get(line);
         assert.ok(table && table.every((row, j) => lines[i + j] === row), `${label}: partial table`);
         i += table.length - 1;
@@ -88,7 +168,8 @@ test("capSentSummary: seeded summaries obey the cap, structural, and protected-s
         firstProtected.set(line, i);
       }
     }
-    assert.equal(fence, "", `${label}: unclosed fence`);
+    // A surviving unclosed fence must be the same complete unit through EOF (checked above).
+    assert.ok(!fence || normalized.includes("\n~~~txt\n"), `${label}: unexpected unclosed fence`);
     for (const [heading, section] of protectedInputs) {
       const expected = capSentSummary(section);
       const start = firstProtected.get(heading);
