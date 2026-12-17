@@ -81,24 +81,61 @@ function transportError(e: unknown, signal: AbortSignal, body = false): PyUncaug
 export async function fetchRegistry(name: string, io: PortIo): Promise<PyValue> {
   if (typeof name !== "string") throw new PyUncaught("TypeError", "quote_from_bytes() expected bytes");
   const url = REGISTRY + encodePkg(name);
-  const signal = AbortSignal.timeout(TIMEOUT * 1000);
-  let response: Response;
+  const controller = new AbortController();
+  const { signal } = controller;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const reset = () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => controller.abort(new DOMException("The operation was aborted due to timeout", "TimeoutError")), TIMEOUT * 1000);
+  };
+  let text: string;
   try {
-    response = await io.fetch(url, { headers: { Accept: "application/json" }, signal });
-  } catch (e) {
-    throw transportError(e, signal);
+    let response: Response;
+    try {
+      reset();
+      response = await io.fetch(url, { headers: { Accept: "application/json" }, signal });
+      signal.throwIfAborted();
+      reset();
+    } catch (e) {
+      throw transportError(e, signal);
+    }
+    if (!response.ok) {
+      if (response.body) await response.body.cancel();
+      throw new RegistryHttpError(response.status);
+    }
+    if (!response.body) {
+      try {
+        text = await response.text();
+        signal.throwIfAborted();
+      } catch (e) {
+        throw transportError(e, signal, true);
+      }
+    } else {
+      const chunks: Uint8Array[] = [];
+      const reader = response.body.getReader();
+      const cancel = () => { void reader.cancel(signal.reason).catch(() => {}); };
+      signal.addEventListener("abort", cancel, { once: true });
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          signal.throwIfAborted();
+          if (done) break;
+          chunks.push(value);
+          reset();
+        }
+      } catch (e) {
+        if (!signal.aborted) cancel();
+        throw transportError(e, signal, true);
+      } finally {
+        signal.removeEventListener("abort", cancel);
+        reader.releaseLock();
+      }
+      text = decodeUtf8Strict(Buffer.concat(chunks));
+    }
+  } finally {
+    clearTimeout(timer);
   }
-  if (!response.ok) {
-    if (response.body) await response.body.cancel();
-    throw new RegistryHttpError(response.status);
-  }
-  let bytes: ArrayBuffer;
-  try {
-    bytes = await response.arrayBuffer();
-  } catch (e) {
-    throw transportError(e, signal, true);
-  }
-  return pyJsonParse(decodeUtf8Strict(new Uint8Array(bytes)));
+  return pyJsonParse(text);
 }
 
 function pyType(v: PyValue): string {

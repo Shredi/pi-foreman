@@ -5,7 +5,6 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
-import { PyOSError, pyRepr } from "./pytext.ts";
 import type { SpawnOptions, SpawnResult, Spawner } from "./spawn.ts";
 
 // ---------------------------------------------------------------------------------------------------------------------------------
@@ -126,11 +125,9 @@ export type PortMain = (argv: string[], io: PortIo) => Promise<PortOutput>;
  */
 export class LoneSurrogatePathError extends Error {
   readonly kind: "unencodable" | "rawbyte";
-  readonly path: string;
   constructor(p: string, cp: number) {
     super(`file access refused: lone surrogate U+${cp.toString(16).toUpperCase()} in the path ${JSON.stringify(p)}`);
     this.name = "LoneSurrogatePathError";
-    this.path = p;
     this.kind = cp >= 0xdc80 && cp <= 0xdcff ? "rawbyte" : "unencodable";
   }
 }
@@ -522,13 +519,13 @@ export function createFileRoot(root: string, opts: { cwd?: string; onEffect?: (e
         }
       });
       for (const [i, [, name]] of inputs.entries()) {
-        if (stats[i]?.isFIFO()) throw new PyOSError(`\`${name}\` is a named pipe`);
+        if (stats[i]?.isFIFO()) throw Object.assign(new Error(`\`${name}\` is a named pipe`), { code: "ESPECIALFILE", path: name });
       }
       for (const [i, [, name]] of inputs.entries()) {
         if (!stats[i]?.isSocket()) continue;
         // Python opens the socket as a file; libuv on macOS reports its open errno as unknown.
-        if (process.platform === "darwin") throw new PyOSError(`[Errno ${os.constants.errno.EOPNOTSUPP}] Operation not supported on socket: ${pyRepr(name)}`);
-        if (process.platform === "linux") throw new PyOSError(`[Errno ${os.constants.errno.ENXIO}] No such device or address: ${pyRepr(name)}`);
+        const code = process.platform === "darwin" ? "EOPNOTSUPP" : process.platform === "linux" ? "ENXIO" : undefined;
+        if (code) throw Object.assign(new Error(code), { code, errno: -os.constants.errno[code], syscall: "copyfile", path: name });
       }
       fs.copyFileSync(a, b);
       note({ op: "copyfile", from: normalized(from), to: normalized(to) });

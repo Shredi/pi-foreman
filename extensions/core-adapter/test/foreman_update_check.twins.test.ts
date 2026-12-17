@@ -256,20 +256,85 @@ test("registry header timeouts differ from refused connections", async (t) => {
     io.fetch = async () => { throw new DOMException("timed out", name); };
     assert.equal(await errorFor(), "registry unreachable (TimeoutError)");
   }
-  const controller = new AbortController();
-  t.mock.method(AbortSignal, "timeout", () => controller.signal);
-  io.fetch = async (_url, init) => {
-    assert.equal(init?.signal, controller.signal);
-    controller.abort();
-    throw new TypeError("fetch failed");
-  };
-  assert.equal(await errorFor(), "registry unreachable (TimeoutError)");
-  t.mock.restoreAll();
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  io.fetch = async (_url, init) => new Promise((_resolve, reject) => {
+    assert.ok(init?.signal);
+    init.signal.addEventListener("abort", () => reject(new TypeError("fetch failed")), { once: true });
+  });
+  const timedOut = errorFor();
+  t.mock.timers.tick(TIMEOUT * 1000);
+  assert.equal(await timedOut, "registry unreachable (TimeoutError)");
+  t.mock.timers.reset();
   io.fetch = async () => {
     throw new TypeError("fetch failed", { cause: Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" }) });
   };
   assert.equal(await errorFor(), "registry unreachable (URLError)");
 });
+
+for (const scenario of ["progressing body", "stalled body", "stalled headers"] as const) {
+  test(`registry inactivity timeout: ${scenario}`, async (t) => {
+    const { io } = fixture(t);
+    io.fs.writeFile("packages.lock.json", JSON.stringify({ packages: [{ name: "pi-claude-bridge", version: "1.0.0" }] }));
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    // Route the old total-deadline implementation through the same virtual clock.
+    t.mock.method(AbortSignal, "timeout", (ms: number) => {
+      const controller = new AbortController();
+      setTimeout(() => controller.abort(new DOMException("timed out", "TimeoutError")), ms);
+      return controller.signal;
+    });
+    const bytes = Buffer.from(JSON.stringify({ "dist-tags": { latest: "1.0.1" }, padding: " ".repeat(24) }));
+    let body: ReadableStreamDefaultController<Uint8Array> | undefined;
+    let cancelled = false;
+    let signal: AbortSignal | undefined;
+    io.fetch = async (_url, init) => {
+      signal = init?.signal ?? undefined;
+      assert.ok(signal);
+      if (scenario === "stalled headers") {
+        const abort = signal;
+        return new Promise((_resolve, reject) => abort.addEventListener("abort", () => {
+          const reason: unknown = abort.reason;
+          reject(reason instanceof Error ? reason : new Error("aborted"));
+        }, { once: true }));
+      }
+      return new Response(new ReadableStream<Uint8Array>({
+        start(controller) { body = controller; },
+        cancel() { cancelled = true; },
+      }));
+    };
+    const done = main(["--json"], io);
+    const advance = async (ms: number) => {
+      t.mock.timers.tick(ms);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    };
+    await advance(0);
+    if (scenario === "progressing body") {
+      for (let at = 0; at < bytes.length; at += 2) {
+        await advance(500);
+        assert.equal(signal?.aborted, false, "body progress should refresh the deadline");
+        body!.enqueue(bytes.subarray(at, at + 2));
+      }
+      body!.close();
+    } else {
+      const deadline = TIMEOUT * 1000;
+      if (scenario === "stalled body") {
+        await advance(500);
+        body!.enqueue(bytes.subarray(0, 2));
+        await advance(0);
+      }
+      await advance(deadline - 1);
+      assert.equal(signal?.aborted, false);
+      await advance(2);
+      assert.equal(signal?.reason?.name, "TimeoutError");
+    }
+    const result = await done;
+    assert.equal(result.exit, 0);
+    assert.equal(cancelled, scenario === "stalled body");
+    const [{ latest, error }] = JSON.parse(result.stdout).packages;
+    assert.deepEqual({ latest, error }, scenario === "progressing body"
+      ? { latest: "1.0.1", error: null }
+      : { latest: null, error: "registry unreachable (TimeoutError)" });
+  });
+}
 
 test("real registry body failures distinguish TCP reset, early EOF and timeout after headers", async (t) => {
   const { io } = fixture(t);
@@ -287,9 +352,8 @@ test("real registry body failures distinguish TCP reset, early EOF and timeout a
     const address = server.address();
     assert.ok(address && typeof address !== "string");
     const controller = new AbortController();
-    t.mock.method(AbortSignal, "timeout", () => controller.signal);
     io.fetch = async (_url, init) => {
-      const response = await fetch(`http://127.0.0.1:${address.port}/`, init);
+      const response = await fetch(`http://127.0.0.1:${address.port}/`, { ...init, signal: controller.signal });
       assert.ok(connection);
       if (type === "TimeoutError") setImmediate(() => controller.abort(new DOMException("timed out", "TimeoutError")));
       else finish(connection);
@@ -340,11 +404,8 @@ test("real local registry responses distinguish urllib transport, HTTP and decod
     };
     if (serve) t.after(close);
     else await close();
-    if (label === "stalled headers") {
-      const timeout = AbortSignal.timeout.bind(AbortSignal);
-      t.mock.method(AbortSignal, "timeout", () => timeout(100));
-    }
-    io.fetch = (_url, init) => fetch(`http://127.0.0.1:${address.port}/`, init);
+    io.fetch = (_url, init) => fetch(`http://127.0.0.1:${address.port}/`, label === "stalled headers"
+      ? { ...init, signal: AbortSignal.timeout(100) } : init);
     assert.equal((await check(model(pkg), (name) => fetchRegistry(name, io))).get("error"), error);
   });
 });

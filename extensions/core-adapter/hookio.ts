@@ -84,13 +84,19 @@ export const isSandboxRefusal = (e: unknown): boolean => e instanceof Error && e
 /** Format the common Python filesystem errors, and retain native errno and names for other libuv errors. */
 export function pyFsError(e: unknown, names: string[], platform: string): unknown {
   if (e instanceof PyOSError || isSandboxRefusal(e)) return e;
-  if (e instanceof LoneSurrogatePathError && platform !== "win32") return utf8Error(e.path, true) ?? e;
+  if (e instanceof LoneSurrogatePathError && platform !== "win32") {
+    // The error ends with the original path as a JSON string, including escaped surrogates.
+    const path = /^file access refused: lone surrogate U\+[\dA-F]+ in the path (.*)$/s.exec(e.message)?.[1];
+    if (path !== undefined) return utf8Error(JSON.parse(path) as string, true) ?? e;
+  }
+  const { code, errno, syscall } = (e ?? {}) as NodeJS.ErrnoException;
+  if (code === "ESPECIALFILE" && e instanceof Error) return new PyOSError(e.message);
   const formatted = pyOSError(e, names, platform);
   if (formatted !== e) return formatted;
-  const { code, errno } = (e ?? {}) as NodeJS.ErrnoException;
   const number = code && (constants.errno as Record<string, number>)[code];
   if (!number || typeof errno !== "number" || errno >= 0) return e;
-  const text = code === "EILSEQ" && platform === "linux" ? "Invalid or incomplete multibyte or wide character" : getSystemErrorMessage(errno);
+  const text = code === "EOPNOTSUPP" && platform === "darwin" && syscall === "copyfile" ? "Operation not supported on socket"
+    : code === "EILSEQ" && platform === "linux" ? "Invalid or incomplete multibyte or wide character" : getSystemErrorMessage(errno);
   return new PyOSError(`[Errno ${number}] ${text[0]?.toUpperCase()}${text.slice(1)}${names.length ? `: ${names.map(pyRepr).join(" -> ")}` : ""}`);
 }
 

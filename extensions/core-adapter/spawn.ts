@@ -1,8 +1,6 @@
 // Process spawning with a hard timeout. No shell, hidden window on Windows.
-import { isUtf8 } from "node:buffer";
 import { spawn } from "node:child_process";
 import type { Readable } from "node:stream";
-import { StringDecoder } from "node:string_decoder";
 
 export interface SpawnOptions {
   input?: string;
@@ -36,20 +34,29 @@ const MAX_OUTPUT = 1024 * 1024;
 const ABORT_KILL_GRACE_MS = 2000;
 const TIMEOUT_PIPE_DRAIN_MS = 100;
 
-/** Retain the same chunks as setEncoding("utf8"): the cap counts UTF-16 units before each append. */
+function isUtf8(bytes: Buffer): boolean {
+  try {
+    new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** As with setEncoding("utf8"), the cap counts UTF-16 units before each append. */
 function capture(stream: Readable | null): () => Buffer {
-  const decoder = new StringDecoder("utf8");
+  const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
   const chunks: Buffer[] = [];
   let length = 0;
   stream?.on("data", (chunk: Buffer | Uint8Array | string) => {
     if (length >= MAX_OUTPUT) return;
     const buf = typeof chunk === "string" ? Buffer.from(chunk, "utf8") : Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-    length += decoder.write(buf).length;
+    length += decoder.decode(buf, { stream: true }).length;
     chunks.push(buf);
   });
   return () => {
     const bytes = Buffer.concat(chunks);
-    if ((length >= MAX_OUTPUT || !stream?.readableEnded) && decoder.end()) {
+    if ((length >= MAX_OUTPUT || !stream?.readableEnded) && decoder.decode()) {
       // An unfinished UTF-8 suffix had not been delivered by setEncoding. Don't report a
       // synthetic decoding error for a split character beyond the capture boundary.
       let i = bytes.length - 1;

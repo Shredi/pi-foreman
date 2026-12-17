@@ -114,6 +114,7 @@ export const PORTS: Record<string, PortEntry> = {
       "extensions/core-adapter/make-banner.ts",
       "extensions/core-adapter/paritykit.ts",
       "extensions/core-adapter/hookio.ts",
+      "extensions/core-adapter/pytext.ts",
     ],
     ops: ["generate", "check"],
     opOf: (record) => (record.argv.includes("--check") ? "check" : "generate"),
