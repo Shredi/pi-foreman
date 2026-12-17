@@ -188,6 +188,16 @@ Pi hands the previous summary to its summarizer, which writes the next one on to
 - **Trace.** Each cleanup traces `compaction_input {reason, before, after, removed, foldedDone, foldedDecisions, foldedConstraints, keepFileLists}` (characters, file-list blocks removed, blocks folded per section) and `overBudget: true` when the result is still above 40,000.
 - **Dependency on Pi.** The cleanup edits `preparation.previousSummary` in place; it works only while Pi summarizes the same preparation object it handed to the hook (true for Pi 1.8.0, 1.9.0 and 1.10.0). `compaction-input-pi.test.ts` runs a real Pi session and fails if a later Pi changes this. The fold follows the headings of Pi's summarization prompt; if Pi changes them the fold stops quietly (the file-list cleanup keeps working).
 
+## Summary cap on send
+
+Every request caps the `summary` field of each `compactionSummary` message on the way out (`capSentSummary` in `summaryshrink.ts`). The compaction entry stored in the session file stays full; the next compaction reads it through the previous-summary cleanup above. This applies to every session (including children) and every provider, with no config key.
+
+The cap removes `<read-files>` and `<modified-files>` lists. Time-ordered sections keep their newest blocks; sections such as `### In Progress` keep their first blocks. The split-turn tail keeps its first blocks within 1,800 characters per section and 6,000 overall. At 36,000 characters total, the cap cuts `### Done` first and protects `### In Progress`, `## Next Steps`, `### Blocked`, and the split-turn tail after their section caps. A marker points to the full stored summary.
+
+The cap normalizes CRLF to LF and cuts only whole units, including fenced code even if the opening or closing fence is indented up to three spaces. An unclosed fence consumes the rest of the summary and its unit is omitted with a marker.
+
+The transform runs in `context_with_system` rather than `context`: returning a changed list from `context` makes Pi fold the system messages into one leading message, breaking the cached prefix on providers with mid-conversation system messages. If the checker rejects a cap, the request and its warm capture keep the original message. With tracing enabled, `summary_cap_fallback {reason}` is emitted once per request with the first failed check: `size_limit`, `protected_headings` (including Pi's three standard split-turn headings), `fences_balanced`, or `table_delimiter`. The event contains no summary text.
+
 ## Stable prefix
 
 The per-request hooks only append: a message already sent to the model stays byte-identical in every later request until a compaction, because a rewrite of an earlier message breaks the provider's cached prefix from that point on. The `context` notice filters (`ceremony.dedupeNotify`: duplicate tool-open notices, notices of ended runs, hidden long-command notices, delivered completion notices) decide once, the first time a notice reaches the model, and keep that verdict; a run that ends or a notice that is suppressed later affects only notices not yet sent. A compaction clears the verdicts, so the filters apply afresh to the rewritten context.
