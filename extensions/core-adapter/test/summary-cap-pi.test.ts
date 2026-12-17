@@ -93,6 +93,8 @@ interface RigOpts {
   root?: string;
   responses: string[];
   extraExtension?: (pi: ExtensionAPI) => void;
+  adapter?: (pi: ExtensionAPI) => void;
+  trace?: boolean;
   afterAdapter?: (pi: ExtensionAPI) => void;
   noticeWrap?: boolean;
 }
@@ -119,10 +121,14 @@ async function openRig(t: { after(fn: () => unknown): void }, opts: RigOpts) {
     });
   }
 
-  if (opts.dedupeNotify !== undefined) {
+  const traceDir = path.join(root, "trace");
+  if (opts.dedupeNotify !== undefined || opts.trace) {
     fs.writeFileSync(path.join(agentDir, "foreman.json"), JSON.stringify({
-      ceremony: { dedupeNotify: opts.dedupeNotify },
-      tools: { deferred: [DEFERRED_TOOL] },
+      ...(opts.dedupeNotify === undefined ? {} : {
+        ceremony: { dedupeNotify: opts.dedupeNotify },
+        tools: { deferred: [DEFERRED_TOOL] },
+      }),
+      ...(opts.trace ? { trace: { enabled: true, dir: traceDir } } : {}),
     }));
   }
 
@@ -178,7 +184,7 @@ async function openRig(t: { after(fn: () => unknown): void }, opts: RigOpts) {
   });
 
   const settingsManager = SettingsManager.inMemory({ compaction: { enabled: true, reserveTokens: 1000, keepRecentTokens: 1 } } as never);
-  const extensionFactories = [opts.extraExtension, coreAdapter, opts.afterAdapter].filter((factory) => factory !== undefined);
+  const extensionFactories = [opts.extraExtension, opts.adapter ?? coreAdapter, opts.afterAdapter].filter((factory) => factory !== undefined);
   if (opts.noticeWrap) extensionFactories.push((pi) => {
     // Reproduce pi-subagents' downstream hook, without starting its session/process machinery.
     pi.on("context_with_system", (event) => ({ messages: subagentNoticeWrap(event.messages) as typeof event.messages }));
@@ -224,7 +230,7 @@ async function openRig(t: { after(fn: () => unknown): void }, opts: RigOpts) {
   };
   await session.bindExtensions?.({});
 
-  return { root, cwd, fakeHome, agentDir, session, sessionManager, requests, captures, disposeSession, setResponses };
+  return { root, cwd, fakeHome, agentDir, session, sessionManager, requests, captures, disposeSession, setResponses, traceDir };
 }
 
 test("(a, c, e): request holds capped summary while stored compaction entry stays full; two requests in one epoch send identical bytes; second compaction capped too", async (t) => {
@@ -428,6 +434,54 @@ test("(f): child session caps recorded request and warm capture equals it", asyn
   assert.equal(sum.text, capSentSummary(stored.summary));
   assert.equal(JSON.stringify(convertToLlm(cap as never)), JSON.stringify(req.messages));
 });
+
+const source = [
+  "### In Progress", "- work", "### Blocked", "- waiting", "## Next Steps", "- continue",
+  "---", "", "**Turn Context (split turn):**", "", "## Original Request", "- do work",
+  "## Progress So Far", "- started", "## Context Needed to Continue", "- context",
+].join("\r\n");
+const normalized = source.replaceAll("\r\n", "\n");
+for (const [reason, broken] of Object.entries({
+  protected_headings: normalized.replace("## Next Steps\n- continue", "  ```\n## Next Steps\n- continue\n  ```"),
+  fences_balanced: `${normalized}\n  ~~~md\ncode`,
+  table_delimiter: `${normalized}\n- results\n  | Name | Value |\n  | A | B |`,
+  size_limit: `${normalized}\n${"x".repeat(36_000)}`,
+  // Use the real cap as well: the expected heading is still in the head but lost from the split-turn tail.
+  // Extra sections fill the tail budget before the late standard section can fit.
+  misplaced_tail_heading: null,
+})) {
+  test(`fallback sends the original summary and writes one trace event: ${reason}`, async (t) => {
+    const tailHeading = "## Context Needed to Continue";
+    const original = broken === null
+      ? `${tailHeading}\n- head copy\n${source.replace(tailHeading, `${Array.from({ length: 5 }, (_, i) => `### Extra ${i}\n${"x".repeat(1700)}`).join("\n")}\n${tailHeading}`)}`
+      : source;
+    // Inject only the cap result; Pi runs the real hook, converter, trace writer and request path.
+    const deps = { capSentSummary: () => broken ?? "" };
+    const rig = await openRig(t, {
+      child: true,
+      trace: true,
+      responses: ["r1", "r2", original, "r3"],
+      ...(broken === null ? {} : { adapter: (pi: ExtensionAPI) => coreAdapter(pi, deps) }),
+    });
+    await rig.session.prompt("p1");
+    await rig.session.prompt("p2");
+    await rig.session.compact();
+    const stored = rig.sessionManager.getBranch().filter((e) => e.type === "compaction").pop() as unknown as { summary: string };
+    assert.ok(stored.summary.startsWith(original));
+    const before = rig.requests.length;
+    const beforeCapture = rig.captures.length;
+    await rig.session.prompt("p3");
+    const sent = findSummaryMsg(rig.requests[before].messages).text;
+    assert.ok(sent === stored.summary, "request must send the uncapped summary byte-for-byte");
+    const replay = convertToLlm(rig.captures[beforeCapture] as never);
+    assert.ok(findSummaryMsg(replay).text === sent, "warm capture must use the same uncapped summary");
+    const traces = fs.readdirSync(rig.traceDir).flatMap((file) =>
+      fs.readFileSync(path.join(rig.traceDir, file), "utf8").trimEnd().split("\n")
+        .map((line) => JSON.parse(line) as { event: string; reason?: string }));
+    assert.deepEqual(traces.filter((r) => r.event === "summary_cap_fallback").map((r) => r.reason),
+      [broken === null ? "protected_headings" : reason]);
+  });
+}
 
 test("(g): ceremony.dedupeNotify on and off (user config under fake home) both cap request and warm capture equals request", async (t) => {
   for (const dedupeNotify of [true, false]) {

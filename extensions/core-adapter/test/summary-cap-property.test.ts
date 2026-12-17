@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { capSentSummary } from "../summaryshrink.ts";
+import { capSentSummary, checkCappedSummary } from "../summaryshrink.ts";
 
 const SEED = 0xc0ffee;
 const CASES = 2_500;
@@ -26,7 +26,8 @@ function sectionsOf(text: string): { heading: string; units: string[] }[] {
     const { units } = sections[sections.length - 1];
     if (fence) {
       units[units.length - 1] += `\n${line}`;
-      if (line.trimEnd().startsWith(fence) && line.trimEnd().split("").every((c) => c === fence[0])) fence = "";
+      const close = line.match(/^ {0,3}(`+|~+) *$/)?.[1];
+      if (close?.startsWith(fence)) fence = "";
       continue;
     }
     if (MARKER.test(line)) continue;
@@ -40,8 +41,8 @@ function sectionsOf(text: string): { heading: string; units: string[] }[] {
       units[units.length - 1] += `\n${line}`;
     } else {
       units.push(line);
-      fence = line.match(/^(`{3,}|~{3,})/)?.[0] ?? "";
     }
+    fence = line.match(/^ {0,3}(`{3,}|~{3,})/)?.[1] ?? "";
     table = line.startsWith("|");
   }
   for (const { units } of sections) {
@@ -107,7 +108,9 @@ test("capSentSummary: seeded summaries obey the cap, structural, and protected-s
         case 4:
         case 9: {
           const fence = (pick(2) ? "`" : "~").repeat(3 + pick(3));
-          const lines = [fence + "md", "### Heading inside code", TAIL_START, "| not a table |", payload(max), fence];
+          const indent = pick(4);
+          const lines = [" ".repeat(indent) + fence + "md", "### Heading inside code", TAIL_START,
+            "| not a table |", payload(max), " ".repeat(pick(4)) + fence + fence[0].repeat(pick(3))];
           return pick(2) ? [bullets(max), ...lines, bullets(max)].join("\n") : lines.join("\n");
         }
         case 5: return payload(max);
@@ -132,8 +135,11 @@ test("capSentSummary: seeded summaries obey the cap, structural, and protected-s
     let tail = pick(3) ? "" : [TAIL_START + (pick(4) ? "\n" : `\n  ${"🙂".repeat(800 + pick(500))}`),
       ...TAIL_HEADINGS.map((h) => `${h}\n${body(scale)}`),
       ...Array.from({ length: pick(4) }, (_, i) => `### Tail extra ${i}\n${body(scale)}`)].join("\n");
+    let unclosedProtected: string | undefined;
     if (pick(4) === 0) {
-      const unclosed = [tail ? "### Tail unclosed" : "## Goal", "- before fence", "~~~txt", "## Not a heading", payload(scale)].join("\n");
+      unclosedProtected = tail ? undefined : [...PROTECTED].find((h) => !protectedInputs.has(h));
+      const unclosed = [unclosedProtected ?? (tail ? "### Tail unclosed" : "## Goal"), "- before fence", "",
+        " ".repeat(pick(4)) + "~~~txt", "## Not a heading", payload(scale)].join("\n");
       if (tail) tail += `\n${unclosed}`;
       else main.push(unclosed);
     }
@@ -142,6 +148,7 @@ test("capSentSummary: seeded summaries obey the cap, structural, and protected-s
     const label = `seed=0x${SEED.toString(16)}, case=${trial}, input size=${input.length}`;
     const out = capSentSummary(input);
     assert.ok(out.length <= 36_000, `${label}: output size=${out.length}`);
+    assert.equal(checkCappedSummary(input, out), null, `${label}: checker would fall back`);
     assert.ok(capSentSummary(out) === out, `${label}: not idempotent`);
     assert.ok(!/[\uD800-\uDFFF]/u.test(out), `${label}: lone surrogate`);
     assert.ok(!out.includes("\r"), `${label}: CRLF not normalized`);
@@ -155,7 +162,7 @@ test("capSentSummary: seeded summaries obey the cap, structural, and protected-s
       const line = lines[i];
       const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
       if (fence) {
-        if (marker && marker[1].startsWith(fence) && marker[2].trim() === "") fence = "";
+        if (marker && marker[1].startsWith(fence) && /^ *$/.test(marker[2])) fence = "";
       } else if (marker) {
         fence = marker[1];
       } else if (line.trimStart().startsWith("|")) {
@@ -168,8 +175,7 @@ test("capSentSummary: seeded summaries obey the cap, structural, and protected-s
         firstProtected.set(line, i);
       }
     }
-    // A surviving unclosed fence must be the same complete unit through EOF (checked above).
-    assert.ok(!fence || normalized.includes("\n~~~txt\n"), `${label}: unexpected unclosed fence`);
+    assert.ok(!fence, `${label}: unclosed fence survived`);
     for (const [heading, section] of protectedInputs) {
       const expected = capSentSummary(section);
       const start = firstProtected.get(heading);
@@ -177,6 +183,15 @@ test("capSentSummary: seeded summaries obey the cap, structural, and protected-s
       // Checking the exact section-capped prefix also detects shortening that a marker could mask.
       assert.ok(lines.slice(start, start + expected.split("\n").length).join("\n") === expected,
         `${label}: shortened ${heading}`);
+    }
+    if (unclosedProtected) {
+      const start = firstProtected.get(unclosedProtected);
+      assert.ok(start !== undefined, `${label}: missing ${unclosedProtected}`);
+      const section = sectionsOf(normalized).find((s) => s.heading === unclosedProtected)!;
+      const prefix = [unclosedProtected, ...section.units.slice(0, -1)].join("\n");
+      assert.equal(lines.slice(start, start + prefix.split("\n").length).join("\n"), prefix,
+        `${label}: content before the unclosed unit was cut`);
+      assert.match(lines[start + prefix.split("\n").length], MARKER, `${label}: missing unclosed-unit marker`);
     }
     assert.ok((tailAt < 0 ? "" : lines.slice(tailAt).join("\n")) === capSentSummary(tail), `${label}: changed tail`);
   }

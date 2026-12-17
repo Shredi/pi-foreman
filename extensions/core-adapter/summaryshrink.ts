@@ -51,6 +51,9 @@ const SENT_KEEP_START_CAPS: Readonly<Record<string, number>> = {
   "## Progress": 1_500,
 };
 const SENT_PROTECTED = new Set(["### In Progress", "## Next Steps", "### Blocked"]);
+const SENT_TAIL_PROTECTED = new Set(["## Original Request", "## Progress So Far", "## Context Needed to Continue"]);
+const TABLE_ROW_RE = /^[ \t]*\|/;
+const TABLE_DELIMITER_RE = /^[ \t]*\|(?:[ \t]*:?-+:?[ \t]*\|)*[ \t]*:?-+:?[ \t]*\|?[ \t]*$/;
 
 function stripFileLists(text: string): { text: string; removed: number } {
   let out = text;
@@ -279,8 +282,8 @@ type SentFence = { ch: string; len: number };
 function nextSentFence(line: string, fence: SentFence | null): SentFence | null {
   const m = FENCE_RE.exec(line);
   if (!m) return fence;
-  if (!fence) return line === line.trimStart() ? { ch: m[1][0], len: m[1].length } : null;
-  return m[1][0] === fence.ch && m[1].length >= fence.len && m[2].trim() === "" ? null : fence;
+  if (!fence) return m[1][0] === "`" && m[2].includes("`") ? null : { ch: m[1][0], len: m[1].length };
+  return m[1][0] === fence.ch && m[1].length >= fence.len && /^ *$/.test(m[2]) ? null : fence;
 }
 
 function findSentTail(text: string): number {
@@ -294,9 +297,46 @@ function findSentTail(text: string): number {
   return -1;
 }
 
+/** Return the first failed send invariant, or null when the capped summary is safe to send. */
+export function checkCappedSummary(input: string, output: string): "size_limit" | "protected_headings" | "fences_balanced" | "table_delimiter" | null {
+  if (output.length > SENT_TOTAL_CAP) return "size_limit";
+  const required = sentProtectedHeadings(input.replaceAll("\r\n", "\n"));
+  const present = sentProtectedHeadings(output);
+  if ([...required].some((heading) => !present.has(heading))) return "protected_headings";
+
+  const lines = output.split("\n");
+  let fence: SentFence | null = null;
+  let inTable = false;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const next = nextSentFence(line, fence);
+    const row = !fence && !next && TABLE_ROW_RE.test(line);
+    if (row && !inTable && (lines[i + 1] === undefined || !TABLE_DELIMITER_RE.test(lines[i + 1]))) return "table_delimiter";
+    inTable = row;
+    fence = next;
+  }
+  return fence ? "fences_balanced" : null;
+}
+
+function sentProtectedHeadings(text: string): Set<string> {
+  const tailAt = findSentTail(text);
+  const headings = new Set<string>();
+  for (const { heading } of splitSections(tailAt < 0 ? text : text.slice(0, tailAt))) {
+    const key = heading?.trimEnd();
+    if (key && SENT_PROTECTED.has(key)) headings.add(key);
+  }
+  if (tailAt >= 0) {
+    for (const { heading } of splitSections(text.slice(tailAt))) {
+      const key = heading?.trimEnd();
+      if (key && SENT_TAIL_PROTECTED.has(key)) headings.add(key);
+    }
+  }
+  return headings;
+}
+
 function shrinkSentSection(sec: SentSection, room: number): string[] {
   const head = sec.heading === null ? [] : [sec.heading];
-  const { blocks, merged, mergedStart } = parseHideBlocks(sec.lines.slice(head.length), sec.mode);
+  const { blocks, merged, mergedStart } = parseHideBlocks(cutSentUnits(sec.lines.slice(head.length)).blocks, sec.mode);
   const hidden = merged + mergedStart + blocks.length;
   const markerOnly = [...head, hideLine(sec.mode, Math.max(1, hidden))];
   if (markerOnly.join("\n").length >= room || hidden <= 1) return markerOnly;
@@ -329,7 +369,7 @@ function hideLine(mode: HideMode, n: number): string {
 }
 
 /** Leading blank lines join the first unit; leading indented content can be its own unit. */
-function cutSentUnits(body: string[]): string[][] {
+function cutSentUnits(body: string[]): { blocks: string[][]; unclosed: boolean } {
   const units: string[][] = [];
   let fence: SentFence | null = null;
   let previousTableRow = false;
@@ -342,11 +382,11 @@ function cutSentUnits(body: string[]): string[][] {
     previousTableRow = tableRow;
     if (line.trim() !== "") hasContent = true;
   }
-  return units;
+  return { blocks: units, unclosed: fence !== null };
 }
 
-function parseHideBlocks(body: string[], mode: HideMode): { blocks: string[][]; merged: number; mergedStart: number } {
-  let blocks = cutSentUnits(body);
+function parseHideBlocks(units: string[][], mode: HideMode): { blocks: string[][]; merged: number; mergedStart: number } {
+  let blocks = units;
   let merged = 0;
   let mergedStart = 0;
   if (mode === "keep-end" && blocks.length > 0) {
@@ -370,10 +410,13 @@ function parseHideBlocks(body: string[], mode: HideMode): { blocks: string[][]; 
 }
 
 function capSectionLines(heading: string | null, body: string[], cap: number, mode: HideMode): string[] {
-  const origLines = heading === null ? body : [heading, ...body];
-  if (origLines.join("\n").length <= cap) return origLines;
+  const head = heading === null ? [] : [heading];
+  const units = cutSentUnits(body);
+  if (units.unclosed) units.blocks[units.blocks.length - 1] = [hideLine("keep-start", 1)];
+  const lines = [...head, ...(units.unclosed ? units.blocks.flat() : body)];
+  if (lines.join("\n").length <= cap) return lines;
 
-  const { blocks, merged, mergedStart } = parseHideBlocks(body, mode);
+  const { blocks, merged, mergedStart } = parseHideBlocks(units.blocks, mode);
   const hidden = merged + mergedStart + blocks.length;
   const marker = hideLine(mode, Math.max(1, hidden));
   if (heading !== null && heading.length + 1 + marker.length > cap) {
@@ -382,7 +425,6 @@ function capSectionLines(heading: string | null, body: string[], cap: number, mo
     return [`${level} (pi-foreman) oversized heading hidden`, marker];
   }
 
-  const head = heading === null ? [] : [heading];
   const keepEnd = mode === "keep-end";
   let len = heading === null ? 0 : heading.length + 1;
   let kept = 0;
@@ -421,13 +463,10 @@ function capTail(tailText: string, seen: Set<string>): string {
   const framingLines = TAIL_START_RE.exec(tailText)![0].split("\n").length;
   const framing = sections[0].body.slice(0, framingLines).join("\n");
   const leadBody = sections[0].body.slice(framingLines);
-  let lead = [framing, ...leadBody].join("\n");
-  if (lead.length > SENT_DEFAULT_CAP) {
-    const frame = framing.length + 1 + hideLine("keep-start", leadBody.length).length <= SENT_DEFAULT_CAP
-      ? framing
-      : "---\n\n**Turn Context (split turn):**";
-    lead = [frame, ...capSectionLines(null, leadBody, SENT_DEFAULT_CAP - frame.length - 1, "keep-start")].join("\n");
-  }
+  const capLead = (frame: string): string =>
+    [frame, ...capSectionLines(null, leadBody, SENT_DEFAULT_CAP - frame.length - 1, "keep-start")].join("\n");
+  let lead = capLead(framing);
+  if (lead.length > SENT_DEFAULT_CAP) lead = capLead("---\n\n**Turn Context (split turn):**");
   const parts = [lead];
   for (let i = 1; i < sections.length; i++) {
     const sec = sections[i];

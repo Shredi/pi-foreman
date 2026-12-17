@@ -214,7 +214,23 @@ test("capSentSummary: an oversized closed or unclosed column-0 fence becomes one
     assertIdempotent(out, "oversized fence");
   }
   const input = "## Goal\n- goal\n~~~~js\n## still inside the unclosed fence";
-  assert.equal(capSentSummary(input), input);
+  const out = capSentSummary(input);
+  assert.match(out, HIDE_FURTHER);
+  assert.equal(out, `## Goal\n- goal\n${HIDE_FURTHER.exec(out)?.[0]}`);
+  assertIdempotent(out, "small unclosed fence");
+});
+
+test("capSentSummary: indented fences with column-0 code stay whole and only valid closers end them", () => {
+  for (const close of ["````", "  ````", "   `````   "]) {
+    const out = capSentSummary([
+      "### Blocked", "", "  ````ts", "const a = 1;", "   ```", "~~~", "```` extra", "````\t",
+      "## Next Steps", "x".repeat(2200), close, "", "## Next Steps", "- continue",
+    ].join("\n"));
+    const marker = HIDE_FURTHER.exec(out)?.[0];
+    assert.ok(marker);
+    assert.equal(out, `### Blocked\n${marker}\n## Next Steps\n- continue`);
+    assertIdempotent(out, close);
+  }
 });
 
 test("capSentSummary: the CRLF fence repro emits LF and keeps Next Steps outside the fence", () => {
