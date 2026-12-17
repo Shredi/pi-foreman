@@ -29,7 +29,7 @@ function rig(t: { after: (f: () => void) => void }, plan: Plan) {
     'const plan = JSON.parse(fs.readFileSync(dir + "/plan.json", "utf8"));',
     'const p = plan[argv.includes("--wait") ? "wait" : argv.includes("--stop") ? "stop" : "run"] ?? { out: "" };',
     'process.stdout.write(p.out);',
-    'if (p.hang) setTimeout(() => {}, 60000); else process.exit(p.exit ?? 0);',
+    'if (p.hang) hang(); else process.exit(p.exit ?? 0);',
   ].join("\n"));
   fs.writeFileSync(path.join(dir, "plan.json"), JSON.stringify(plan));
   const exec = (extra: Partial<TestRunExec> = {}): TestRunExec => ({ script, cwd: dir, env: { ...process.env, FAKE_DIR: dir }, child: true, ...extra });

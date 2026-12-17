@@ -14,7 +14,7 @@ const call = (input: unknown): TestRunCall => {
   return p.ok ? p.call : (undefined as never);
 };
 
-/** A fake wrapper: a plain run prints `startOut` and hangs; `--stop` takes `stopMs`; `--wait` hangs. Its processes end by themselves after 20 s. */
+/** A fake wrapper: a plain run prints `startOut` and hangs; `--stop` takes `stopMs`; `--wait` hangs. Its processes exit when teardown signals them. */
 function rig(t: { after: (f: () => void) => void }, startOut: string, stopMs = 0) {
   const dir = mkTestTmp("test-run-deadline-stop");
   const script = path.join(dir, "fake.mjs");
@@ -23,7 +23,7 @@ function rig(t: { after: (f: () => void) => void }, startOut: string, stopMs = 0
     'const argv = process.argv.slice(3);',
     'fs.appendFileSync(process.env.FAKE_DIR + "/calls.jsonl", JSON.stringify(argv) + "\\n");',
     `if (argv.includes("--stop")) setTimeout(() => process.exit(0), ${stopMs});`,
-    'else { if (!argv.includes("--wait")) process.stdout.write(process.env.FAKE_START ?? ""); setTimeout(() => {}, 20000); }',
+    'else { if (!argv.includes("--wait")) process.stdout.write(process.env.FAKE_START ?? ""); hang(); }',
   ].join("\n"));
   t.after(() => endFakeAndRemove(dir));
   const exec = (extra: object) => ({ script, cwd: dir, env: { ...process.env, FAKE_DIR: dir, FAKE_START: startOut }, child: true, ...extra });

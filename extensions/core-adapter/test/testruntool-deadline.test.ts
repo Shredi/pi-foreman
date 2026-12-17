@@ -17,7 +17,7 @@ const call = (input: unknown): TestRunCall => {
 
 type Plan = Partial<Record<"run" | "wait" | "stop", { out: string; exit?: number; hang?: boolean }>>;
 
-/** A fake wrapper (as in testruntool-child.test.ts) that records each argv and its pid; a hanging fake ends by itself after 20 s and is killed at the test's end. */
+/** A fake wrapper (as in testruntool-child.test.ts) that records each argv; a hanging fake exits when teardown signals it (or after 60 s). */
 function rig(t: { after: (f: () => void) => void }, plan: Plan) {
   const dir = mkTestTmp("test-run-deadline");
   const script = path.join(dir, "fake.mjs");
@@ -29,7 +29,7 @@ function rig(t: { after: (f: () => void) => void }, plan: Plan) {
     'const plan = JSON.parse(fs.readFileSync(dir + "/plan.json", "utf8"));',
     'const p = plan[argv.includes("--wait") ? "wait" : argv.includes("--stop") ? "stop" : "run"] ?? { out: "" };',
     'process.stdout.write(p.out);',
-    'if (p.hang) setTimeout(() => {}, 20000); else process.exit(p.exit ?? 0);',
+    'if (p.hang) hang(); else process.exit(p.exit ?? 0);',
   ].join("\n"));
   fs.writeFileSync(path.join(dir, "plan.json"), JSON.stringify(plan));
   t.after(() => endFakeAndRemove(dir));
