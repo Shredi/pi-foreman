@@ -4,7 +4,8 @@
 (* order-dependent: the judge (clear, refuse, owner, unsure, a word it     *)
 (* must not use, timeout, read rounds), the rules file (remember), the     *)
 (* ask to the parent (present, away, restarted, closed), the owner's       *)
-(* answer, the 15-minute ask deadline, a run that ends while its ask is    *)
+(* answer, the ask deadline (15 minutes; a child test_run call's own 150 s *)
+(* call deadline, the same branch), a run that ends while its ask is      *)
 (* open, the parked answer of such an ask, and the protected-target route  *)
 (* check. A model of the rules, not of the code: it can drift (see         *)
 (* SKILL.md, "After an intended change").                                  *)
@@ -24,7 +25,7 @@ CONSTANTS
   MaxTry,                  \* attempts of call 1 (the other call gets one)
   MaxRounds,               \* judge read rounds before a refusal
   MaxAsks,                 \* asks (ask.md numbers) in a run of the model
-  Limit                    \* clock ticks to the ask deadline (DEFAULT_ASK_TIMEOUT_MS)
+  Limit                    \* clock ticks to the ask deadline (DEFAULT_ASK_TIMEOUT_MS, or the call deadline of a child test_run call)
 
 Calls == {1, 2}            \* a call is its input hash: call 2 is the one on a protected target
 Prot == {2}

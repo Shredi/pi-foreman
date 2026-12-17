@@ -1,5 +1,5 @@
-// The test_run tool in a child session (testruntool.ts, ledger r1-small-fixes item 3): a `run` starts detached and waits at most 200 s in the same call,
-// a not-done result keeps the id, a done result returns the log path and the last 200 lines of the log, `wait` is capped at 200, an abort stops the run the call started.
+// The test_run tool in a child session (testruntool.ts, ledger r1-small-fixes item 3): a `run` starts detached and waits at most 150 s in the same call,
+// a not-done result keeps the id, a done result returns the log path and the last 200 lines of the log, `wait` is capped at 150, an abort stops the run the call started.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
@@ -39,12 +39,12 @@ function rig(t: { after: (f: () => void) => void }, plan: Plan) {
 const START = (id: string, log: string): string => `foreman_test_run: run ${id} detached; log ${log}; collect with: foreman test-run --wait ${id}\n`;
 const lines = (n: number): string => Array.from({ length: n }, (_, i) => `line ${i + 1}`).join("\n") + "\n";
 
-test("a child run starts detached and waits 200 s in the same call; a not-done result carries the id, the state, the log path and the call-again line", async (t) => {
+test("a child run starts detached and waits 150 s in the same call; a not-done result carries the id, the state, the log path and the call-again line", async (t) => {
   const r = rig(t, {});
   const log = path.join(r.dir, "x.log");
   fs.writeFileSync(path.join(r.dir, "plan.json"), JSON.stringify({ run: { out: START("run-1", log) }, wait: { out: "foreman_test_run: run run-1 queued, position 1 of 2\n", exit: 3 } }));
   const res = await execTestRun(call({ command: ["npm", "test"], lane: "targeted" }), r.exec());
-  assert.deepEqual(r.calls(), [["--detach", "--targeted", "--session-paths", "--", "npm", "test"], ["--wait", "run-1", "--max", "200"]]);
+  assert.deepEqual(r.calls(), [["--detach", "--targeted", "--session-paths", "--", "npm", "test"], ["--wait", "run-1", "--max", "150"]]);
   assert.equal(res.exit, 3);
   assert.equal(res.id, "run-1");
   const l = res.text.split("\n");
@@ -66,7 +66,7 @@ test("a child run with detach true returns at once with the start output and sta
 test("the dedupe line gives the id that is waited on", async (t) => {
   const r = rig(t, { run: { out: "foreman_test_run: same command already queued as run q-7; collect it with --wait q-7\n" }, wait: { out: "foreman_test_run: run q-7 running for 1 min\n", exit: 3 } });
   const res = await execTestRun(call({ command: ["npm", "test"] }), r.exec());
-  assert.deepEqual(r.calls()[1], ["--wait", "q-7", "--max", "200"]);
+  assert.deepEqual(r.calls()[1], ["--wait", "q-7", "--max", "150"]);
   assert.equal(res.id, "q-7");
   assert.match(res.text, /not finished; call test_run with action wait and this id again/);
 });
@@ -111,11 +111,11 @@ test("a done result whose log cannot be read returns the wait output with a note
   assert.match(res.text, /run run-5 done, exit 1/);
 });
 
-test("wait max 540 in a child is lowered to 200 and the result says so; a main session keeps 540", async (t) => {
+test("wait max 540 in a child is lowered to 150 and the result says so; a main session keeps 540", async (t) => {
   const r = rig(t, { wait: { out: "foreman_test_run: run w-1 running for 2 min\n", exit: 3 } });
   const res = await execTestRun(call({ action: "wait", id: "w-1", max: 540 }), r.exec());
-  assert.deepEqual(r.calls()[0], ["--wait", "w-1", "--max", "200"]);
-  assert.match(res.text, /max lowered from 540 to 200/);
+  assert.deepEqual(r.calls()[0], ["--wait", "w-1", "--max", "150"]);
+  assert.match(res.text, /max lowered from 540 to 150/);
   const m = await execTestRun(call({ action: "wait", id: "w-1", max: 540 }), r.exec({ child: false }));
   assert.deepEqual(r.calls()[1], ["--wait", "w-1", "--max", "540"]);
   assert.doesNotMatch(m.text, /lowered/);
@@ -147,7 +147,7 @@ test("an abort during the wait of a run that joined an already queued run sends 
   const p = execTestRun(call({ command: ["npm", "test"] }), r.exec({ signal: ac.signal }));
   const end = Date.now() + 8000;
   while (r.calls().length < 2 && Date.now() < end) await new Promise((x) => setTimeout(x, 20));
-  assert.deepEqual(r.calls()[1], ["--wait", "run-9", "--max", "200"]);
+  assert.deepEqual(r.calls()[1], ["--wait", "run-9", "--max", "150"]);
   ac.abort();
   await p;
   await new Promise((x) => setTimeout(x, 500));
