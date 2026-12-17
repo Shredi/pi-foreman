@@ -223,22 +223,25 @@ export function capSentSummary(text: string): string {
   const rendered = renderAll();
   if (rendered.length <= SENT_TOTAL_CAP) return rendered;
 
-  const isBucket = (s: SentSection, bucket: number): boolean => {
-    if (!s.isRepeated && s.key !== null && SENT_PROTECTED.has(s.key)) return false;
-    switch (bucket) {
-      case 0: return !s.isRepeated && s.key === "### Done";
-      case 1: return s.isRepeated;
-      case 2: return !s.isRepeated && s.key === "## Key Decisions";
-      case 3: return !s.isRepeated && s.key === "## Constraints & Preferences";
-      case 4: return !s.isRepeated && s.key !== null && s.key !== "## Progress" && s.key !== "## Critical Context" && s.key !== "## Goal";
-      case 5: return s.key === null || (!s.isRepeated && s.key === "## Progress");
-      case 6: return !s.isRepeated && s.key === "## Critical Context";
-      case 7: return !s.isRepeated && s.key === "## Goal";
-      default: return false;
+  const buckets = Array.from({ length: 8 }, (): SentSection[] => []);
+  for (const sec of mainSections) {
+    if (sec.isRepeated) {
+      buckets[1].push(sec);
+      continue;
     }
-  };
-
-  const byPriority = Array.from({ length: 8 }, (_, bucket) => mainSections.filter((sec) => isBucket(sec, bucket))).flat();
+    if (sec.key !== null && SENT_PROTECTED.has(sec.key)) continue;
+    switch (sec.key) {
+      case "### Done": buckets[0].push(sec); break;
+      case "## Key Decisions": buckets[2].push(sec); break;
+      case "## Constraints & Preferences": buckets[3].push(sec); break;
+      case null:
+      case "## Progress": buckets[5].push(sec); break;
+      case "## Critical Context": buckets[6].push(sec); break;
+      case "## Goal": buckets[7].push(sec); break;
+      default: buckets[4].push(sec);
+    }
+  }
+  const byPriority = buckets.flat();
   let excess = rendered.length - SENT_TOTAL_CAP;
   for (const sec of byPriority) {
     const curLen = sec.lines.join("\n").length;
@@ -352,19 +355,25 @@ function parseHideBlocks(body: string[], mode: HideMode): { blocks: string[][]; 
 function parseTableBlock(block: string[]): { leadBlanks: string[]; rows: string[] } | null {
   let start = 0;
   while (start < block.length && block[start].trim() === "") start++;
-  let end = block.length;
-  while (end > start && block[end - 1].trim() === "") end--;
+  let end = start;
+  while (end < block.length && block[end].startsWith("|")) end++;
   const rows = block.slice(start, end);
   if (rows.length < 2) return null;
-  if (!rows.every((l) => l.startsWith("|"))) return null;
   if (!/^\|[\s:|-]+$/.test(rows[1]) || !rows[1].includes("-")) return null;
   return { leadBlanks: block.slice(0, start), rows };
+}
+
+function sliceAtCodePoint(text: string, end: number): string {
+  const before = text.charCodeAt(end - 1);
+  const after = text.charCodeAt(end);
+  if (before >= 0xd800 && before <= 0xdbff && after >= 0xdc00 && after <= 0xdfff) end--;
+  return text.slice(0, end);
 }
 
 function cutSingleBlock(prefixLines: string[], block: string[], cap: number, bottomCount: number): string[] {
   const bottomMarker = hideLine("keep-start", bottomCount);
   const table = parseTableBlock(block);
-  if (table) {
+  if (table && [...prefixLines, ...table.leadBlanks, ...table.rows, bottomMarker].join("\n").length > cap) {
     const withBlanks = [...prefixLines, ...table.leadBlanks, table.rows[0], table.rows[1], bottomMarker].join("\n").length <= cap;
     const blanks = withBlanks ? table.leadBlanks : [];
     if ([...prefixLines, ...blanks, table.rows[0], table.rows[1], bottomMarker].join("\n").length > cap) {
@@ -393,16 +402,22 @@ function cutSingleBlock(prefixLines: string[], block: string[], cap: number, bot
       break;
     }
   }
-  if (lastFit >= 0) {
+  const firstContent = block.findIndex((line) => line.trim() !== "");
+  if (lastFit >= 0 && lastFit >= firstContent) {
     return [...prefixLines, ...block.slice(0, lastFit + 1), ...(closingAtFit ? [closingAtFit] : []), bottomMarker];
   }
-  const first = block[0] ?? "";
-  const m0 = FENCE_RE.exec(first);
-  const fence0 = m0 ? m0[1][0].repeat(m0[1].length) : null;
-  const overhead = [...prefixLines, "", ...(fence0 ? [fence0] : []), bottomMarker].join("\n").length;
-  const avail = cap - overhead;
+  if (firstContent < 0) return [...prefixLines, bottomMarker];
+  const first = block[firstContent];
+  const leadBlanks = block.slice(0, firstContent);
+  const opener = FENCE_RE.exec(first);
+  const closing = opener ? [opener[1][0].repeat(opener[1].length)] : [];
+  const avail = cap - [...prefixLines, "", ...closing, bottomMarker].join("\n").length;
   if (avail <= 0) return [...prefixLines, bottomMarker];
-  return [...prefixLines, first.slice(0, avail), ...(fence0 ? [fence0] : []), bottomMarker];
+  const blankSize = leadBlanks.reduce((len, line) => len + line.length + 1, 0);
+  const withBlanks = avail > blankSize ? sliceAtCodePoint(first, avail - blankSize) : "";
+  const cut = withBlanks || sliceAtCodePoint(first, avail);
+  if (cut === "") return [...prefixLines, bottomMarker];
+  return [...prefixLines, ...(withBlanks ? leadBlanks : []), cut, ...(FENCE_RE.test(cut) ? closing : []), bottomMarker];
 }
 
 function capSectionLines(heading: string | null, body: string[], cap: number, mode: HideMode): string[] {
@@ -412,7 +427,7 @@ function capSectionLines(heading: string | null, body: string[], cap: number, mo
   const { blocks, merged, mergedStart } = parseHideBlocks(body, mode);
   const allHidden = hideLine(mode, Math.max(1, merged + mergedStart + blocks.length));
   if (heading !== null && heading.length + 1 + allHidden.length > cap) {
-    return [heading.slice(0, cap - 1 - allHidden.length), allHidden];
+    return [sliceAtCodePoint(heading, cap - 1 - allHidden.length), allHidden];
   }
   if (blocks.length === 0) {
     const marker = hideLine(mode, Math.max(1, merged || mergedStart));
@@ -501,28 +516,22 @@ function capTail(tailText: string, seen: Set<string>): string {
   }
 
   const lead = capSectionLines(null, sections[0]?.body ?? [], SENT_DEFAULT_CAP, "keep-start");
-  const cappedSections: string[][] = [];
+  const parts: string[] = [lead.join("\n")];
   for (let i = 1; i < sections.length; i++) {
     const sec = sections[i];
     const key = sec.heading!.trimEnd();
     const cap = seen.has(key) ? SENT_DEFAULT_CAP : SENT_TAIL_SECTION_CAP;
     seen.add(key);
-    cappedSections.push(capSectionLines(sec.heading, sec.body, cap, "keep-start"));
+    parts.push(capSectionLines(sec.heading, sec.body, cap, "keep-start").join("\n"));
   }
 
-  const parts: string[] = [lead.join("\n")];
-  let len = parts[0].length;
-  let kept = 0;
-  for (let i = 0; i < cappedSections.length; i++) {
-    const secText = cappedSections[i].join("\n");
-    const remainingAfter = cappedSections.length - 1 - i + trailingMarkerCount;
-    const markerReserve = remainingAfter > 0 ? 1 + hideLine("keep-start", remainingAfter).length : 0;
-    if (len + 1 + secText.length + markerReserve > SENT_TAIL_CAP) break;
-    parts.push(secText);
-    len += 1 + secText.length;
-    kept++;
+  let len = parts.join("\n").length;
+  let droppedWhole = trailingMarkerCount;
+  let marker = droppedWhole > 0 ? hideLine("keep-start", droppedWhole) : "";
+  while (len + (marker ? marker.length + 1 : 0) > SENT_TAIL_CAP) {
+    len -= parts.pop()!.length + 1;
+    marker = hideLine("keep-start", ++droppedWhole);
   }
-  const droppedWhole = cappedSections.length - kept + trailingMarkerCount;
-  if (droppedWhole > 0) parts.push(hideLine("keep-start", droppedWhole));
+  if (marker) parts.push(marker);
   return parts.join("\n");
 }

@@ -63,8 +63,8 @@ test("capSentSummary: Fix 2 fold lines are not merged with hidden-here markers",
   assert.ok(out.length <= 3000);
   const m = HIDE_OLD.exec(out);
   assert.ok(m);
-  // fix2 counted as 1 block, not merged (+9): count is number of dropped blocks (< 80), not >= 89
-  assert.ok(Number(m[1]) < 85, `expected unmerged count < 85, got ${m[1]}`);
+  // The cap retains 30 checklist items and hides 50 items plus the one Fix 2 line.
+  assert.equal(Number(m[1]), 51);
   assertIdempotent(out, "fix2 unmerged");
 });
 
@@ -124,6 +124,17 @@ test("capSentSummary: split-turn tail keeps all three Pi sections of 1800 and cu
   assertIdempotent(out5, "five tail sections");
 });
 
+test("capSentSummary: every tail section fits when the rendered total is 5976", () => {
+  const tail = [
+    "---\n\n**Turn Context (split turn):**\n",
+    ...["Original Request", "Progress So Far", "Context Needed to Continue", "Notes", "End"].map(
+      (heading, i) => `## ${heading}\n`.padEnd([1800, 1800, 1800, 500, 35][i], "x"),
+    ),
+  ].join("\n");
+  assert.equal(tail.length, 5976);
+  assert.equal(capSentSummary(tail), tail);
+});
+
 test("capSentSummary: unheaded lead text, unknown headings, and repeated headings get 1500", () => {
   const lead = Array.from({ length: 40 }, (_, i) => `lead line ${i} ${"l".repeat(60)}`).join("\n");
   const outLead = capSentSummary(`${lead}\n\n## Goal\nshort`);
@@ -170,6 +181,26 @@ test("capSentSummary: oversized single block and single line cut cleanly within 
   assertIdempotent(outLine, "oversized single line");
 });
 
+test("capSentSummary: a blank line does not displace an oversized bullet", () => {
+  const out = capSentSummary(`## Goal\n\n- ${"x".repeat(4000)}`);
+  assert.equal(out.length, 3000);
+  assert.match(out, /^## Goal\n\n- x+\n- \(pi-foreman\) 1 further entries/);
+  assertIdempotent(out, "oversized bullet after blank line");
+});
+
+test("capSentSummary: a character cut never splits an emoji", () => {
+  for (const prefix of ["", "- "]) {
+    const out = capSentSummary(`## Goal\n${prefix}${"😀".repeat(2000)}`);
+    assert.ok(out.length >= 2999 && out.length <= 3000);
+    assert.doesNotMatch(out, /[\uD800-\uDFFF]/u, "cut must not leave a lone surrogate");
+    assertIdempotent(out, "emoji at cut");
+  }
+  const heading = capSentSummary(`## x${"😀".repeat(2000)}\n- item`);
+  assert.doesNotMatch(heading, /[\uD800-\uDFFF]/u, "heading cut must not leave a lone surrogate");
+  assert.ok(heading.length >= 1499 && heading.length <= 1500);
+  assertIdempotent(heading, "emoji at heading cut");
+});
+
 test("capSentSummary: cut inside an open code fence closes the fence before the marker and stays idempotent", () => {
   const fencedBacktick = `## Goal\n\`\`\`ts\n${Array.from({ length: 120 }, (_, i) => `const x${i} = "${"a".repeat(40)}";`).join("\n")}\n\`\`\``;
   const outBt = capSentSummary(fencedBacktick);
@@ -212,6 +243,22 @@ test("capSentSummary: tables stay whole when fitting, cut between body rows when
   assert.ok(!outHuge.includes("| h"));
   assert.match(outHuge, HIDE_FURTHER);
   assertIdempotent(outHuge, "unfitting table header");
+});
+
+test("capSentSummary: an indented note does not break table detection", () => {
+  const heading = "### Blocked";
+  const note = "\n\n  note";
+  const outHuge = capSentSummary(`${heading}\n| ${"h".repeat(2200)} |\n| --- |\n| a |${note}`);
+  assert.equal(outHuge.split("\n").length, 2);
+  assert.match(outHuge, HIDE_FURTHER);
+  assertIdempotent(outHuge, "unfitting table with note");
+
+  const table = "| h |\n| --- |\n| a |";
+  const outRows = capSentSummary(`${heading}\n${table}\n| ${"b".repeat(2200)} |${note}`);
+  const marker = HIDE_FURTHER.exec(outRows)?.[0];
+  assert.ok(marker);
+  assert.equal(outRows, `${heading}\n${table}\n${marker}`);
+  assertIdempotent(outRows, "whole rows with note");
 });
 
 test("capSentSummary: total cap 36,000 follows priority order and preserves protected sections", () => {
@@ -272,31 +319,48 @@ test("capSentSummary: total cap 36,000 follows priority order and preserves prot
   assert.equal(section(outSmall, "## Key Decisions"), capSentSummary(decisions), "Key Decisions untouched when Done suffices");
   assert.equal(section(outSmall, "## Goal"), capSentSummary(goal), "Goal untouched");
   assertIdempotent(outSmall, "small over total cap");
+});
 
-  // Full priority order: repeated shrinks before Key Decisions; Key Decisions before Constraints; Constraints before other;
-  // other before Progress; Progress before Critical Context; Critical Context before Goal.
-  const withoutGoalShrink = [
-    goal,
-    `## Constraints & Preferences\n${mk("rule", 60)}`,
-    `## Progress\n${mk("prog", 22, 60)}`,
-    done,
-    wip,
-    blocked,
-    decisions,
-    decisionsRep,
-    other,
-    next,
-    `## Critical Context\n${mk("crit", 85)}`,
-    tail,
-  ].join("\n\n");
-  const outMid = capSentSummary(withoutGoalShrink);
-  assert.ok(outMid.length <= 36_000);
-  // 18k protected + 3k Goal + 6k Crit + 1.5k Progress + 1.5k other + 4k Constraints + 4k Dec = 38k -> Done + repeated shrink, Key Decisions shrinks slightly or untouched, Crit/Goal untouched!
-  assert.ok(section(outMid, "### Done").length < capSentSummary(done).length);
-  assert.ok(section(outMid, "## Key Decisions", 1).length < capSentSummary(decisionsRep).length);
-  assert.equal(section(outMid, "## Critical Context"), capSentSummary(crit));
-  assert.equal(section(outMid, "## Goal"), capSentSummary(goal));
-  assertIdempotent(outMid, "mid priority");
+test("capSentSummary: each increment in budget pressure shrinks only the next priority", () => {
+  // One block per section, so shrinking replaces exactly that block with a marker.
+  const priority: [heading: string, direction: "older" | "further"][] = [
+    ["### Done", "older"],
+    ["## Key Decisions", "older"], // repeated occurrence, below the first one
+    ["## Key Decisions", "older"],
+    ["## Constraints & Preferences", "older"],
+    ["## Extra Notes", "further"],
+    ["", "further"], // lead shares the Progress bucket and comes first in document order
+    ["## Progress", "further"],
+    ["## Critical Context", "older"],
+    ["## Goal", "older"],
+  ];
+  const order = [5, 8, 7, 6, 4, 3, 2, 1, 0];
+  const makeSections = (shrinkThrough: number) => {
+    const slots = priority.map(([heading, direction], i) => [
+      ...(heading ? [heading] : []),
+      i <= shrinkThrough
+        ? `- (pi-foreman) 1 ${direction} entries hidden here to keep the context small; the session file holds the full summary.`
+        : `- entry ${i} ${"x".repeat(400)}`,
+    ].join("\n"));
+    return order.map((i) => slots[i]).join("\n");
+  };
+  const full = makeSections(-1);
+  for (let step = 0; step < priority.length; step++) {
+    // Add non-shrinkable headings until the preceding step's result is one character over budget.
+    const pad = 36_001 - makeSections(step - 1).length;
+    const filler = Array.from({ length: Math.floor(pad / 80) }, (_, i) => `\n## Filler ${i}`.padEnd(80, "x")).join("");
+    const suffix = filler + "x".repeat(pad % 80);
+    const out = capSentSummary(full + suffix);
+    assert.equal(out, makeSections(step) + suffix, `priority step ${step}: ${priority[step][0] || "lead"}`);
+    assertIdempotent(out, `priority step ${step}`);
+  }
+});
+
+test("capSentSummary: dropping whole sections counts each priority section only once", () => {
+  const headings = ["### Done", "## Key Decisions", "## Constraints & Preferences", ...Array.from({ length: 400 }, (_, i) => `## Note ${i}`)];
+  const out = capSentSummary(headings.map((heading) => `${heading}\n- ${"x".repeat(150)}`).join("\n"));
+  assert.ok(out.length <= 36_000, `total ${out.length} > 36,000`);
+  assertIdempotent(out, "whole sections");
 });
 
 test("capSentSummary: split-turn markers inside code fences are not section boundaries", () => {
