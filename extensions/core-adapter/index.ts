@@ -8984,8 +8984,11 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   async function initLedger(s: Session, ctx: ExtensionContext, params: Record<string, unknown>): Promise<{ ok: boolean; text: string }> {
     const plan = planLedgerInit(params);
     if ("error" in plan) return { ok: false, text: plan.error };
-    const file = path.join(s.cwd, ".workflow", `LEDGER-${plan.topic}.md`);
+    const dir = path.join(s.cwd, ".workflow");
+    const file = path.join(dir, `LEDGER-${plan.topic}.md`);
     if (!ownWorkPath(s, file)) return { ok: false, text: `${LEDGER_TOOL}: ${file} is outside this session's workspace.` };
+    const outsideWorkflow = (realParent: string) => path.relative(path.join(fs.realpathSync.native(s.cwd), ".workflow"), realParent) !== "";
+    const workflowRefusal = { ok: false, text: `${LEDGER_TOOL}: ${file} resolves outside this session's .workflow directory.` };
     let created = false;
     let binding: LedgerBinding | undefined;
     try {
@@ -8993,8 +8996,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       if (stat) {
         if (!stat.isFile()) return { ok: false, text: `${LEDGER_TOOL}: ${file} must be a regular file, not a symlink.` };
         const real = fs.realpathSync.native(file);
-        const workflow = path.join(fs.realpathSync.native(s.cwd), ".workflow");
-        if (path.relative(workflow, path.dirname(real)) !== "") return { ok: false, text: `${LEDGER_TOOL}: ${file} resolves outside this session's .workflow directory.` };
+        if (outsideWorkflow(path.dirname(real))) return workflowRefusal;
         if (plan.texts.length > 0) return { ok: false, text: `ledger_exists: ${file} exists; init with texts creates a new file only. Call init without texts to bind it, or add items with action add.` };
         const live = boundLedger(s.markerDir, s.id);
         if (live && !isBoundLedgerPath(real, live)) return { ok: false, text: `ledger_bound_elsewhere: this session is bound to ${live}; ${file} is left unbound.` };
@@ -9004,9 +9006,10 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           binding = { file, tier };
         }
       } else {
+        if (fs.lstatSync(dir, { throwIfNoEntry: false }) && outsideWorkflow(fs.realpathSync.native(dir))) return workflowRefusal;
         const tier = s.ceremony.tier;
         if (!boundLedger(s.markerDir, s.id)) binding = { file, tier };
-        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.mkdirSync(dir, { recursive: true });
         fs.writeFileSync(file, ledgerInitContent(plan.topic, tier, plan.texts), { encoding: "utf8", flag: "wx" });
         created = true;
       }

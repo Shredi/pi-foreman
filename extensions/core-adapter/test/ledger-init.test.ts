@@ -67,6 +67,37 @@ test("D80: init creates .workflow when it is missing", { skip }, async (t) => {
   assert.equal(r.bound(), r.real(r.file("fresh")));
 });
 
+for (const location of ["inside", "outside"] as const) {
+  test(`init refuses new and existing ledgers when .workflow points ${location} the workspace`, async (t) => {
+    const r = await makeRig(t, false);
+    const dir = path.join(r.a.project, ".workflow");
+    const target = path.join(location === "inside" ? r.a.project : path.dirname(r.a.project), "redirected");
+    fs.renameSync(dir, target);
+    try {
+      fs.symlinkSync(target, dir, "dir");
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code !== "EPERM" && code !== "EACCES") throw err;
+      t.skip(`cannot create symlink: ${code}`);
+      return;
+    }
+
+    const file = path.join(target, "LEDGER-work.md");
+    const fresh = await r.init({ topic: "work", texts: ["Complete the work"] });
+    assert.deepEqual({ isError: fresh.isError, created: fs.existsSync(file), bound: r.bound() },
+      { isError: true, created: false, bound: null }, fresh.text);
+    assert.match(fresh.text, /resolves outside this session's \.workflow directory/);
+
+    const body = "# Work\nTier: standard\n\n- [ ] 1. Complete the work\n";
+    fs.writeFileSync(file, body);
+    const existing = await r.init({ topic: "work" });
+    assert.equal(existing.isError, true, existing.text);
+    assert.match(existing.text, /resolves outside this session's \.workflow directory/);
+    assert.equal(fs.readFileSync(file, "utf8"), body);
+    assert.equal(r.bound(), null);
+  });
+}
+
 test("D80: init of an existing unbound file binds it unchanged, without texts", { skip }, async (t) => {
   const r = await rig(t);
   const file = r.file("old");
