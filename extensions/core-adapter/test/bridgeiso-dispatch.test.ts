@@ -5,6 +5,7 @@ import * as path from "node:path";
 import { ModelRegistry, ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { createFauxCore, fauxAssistantMessage, fauxText } from "@earendil-works/pi-ai/providers/faux";
 import { BridgeIsolation, isolationDir } from "../bridgeiso.ts";
+import { liveReplayApi } from "../warmwire.ts";
 import { r11Rig } from "./_r11rig.ts";
 
 const slotKeys = [Symbol.for("pi-foreman.bridgeIso.saved"), Symbol.for("pi-foreman.bridgeIso.prepWarning")];
@@ -60,6 +61,13 @@ async function warmRig(t: TestContext) {
   };
   return { ...r, host, seen, notes, registerBridge, dir: isolationDir(r.agentDir), doctorWarm: () => commands.get("foreman")!.handler("doctor warm", r.ctx) };
 }
+
+test("liveReplayApi accepts callers without a dispatch hook", async () => {
+  const pi = { getThinkingLevel: () => "off" as const, getSettings: () => { throw new Error("not used by replay"); } };
+  const api = await liveReplayApi({ pi, hidden: () => ["hidden_tool"] }, {} as never);
+  assert.equal(api.thinkingLevel(), "off");
+  assert.deepEqual(api.hidden?.(), ["hidden_tool"]);
+});
 
 test("I1: both doctor warm requests isolate a virtual model routed to a late bridge", async (t) => {
   const r = await warmRig(t);
@@ -123,12 +131,8 @@ test("I2: a directory link cannot expose the host folder to the judge and doctor
   const mode = fs.statSync(host).mode;
   process.env.CLAUDE_CONFIG_DIR = host;
   const dir = isolationDir(r.agentDir);
-  try { fs.symlinkSync(host, dir, process.platform === "win32" ? "junction" : "dir"); }
-  catch (err) {
-    if (!["EACCES", "EPERM", "ENOTSUP", "ENOSYS"].includes((err as NodeJS.ErrnoException).code ?? "")) throw err;
-    t.skip(`directory link creation was refused: ${String(err)}`);
-    return;
-  }
+  if (process.platform === "win32") fs.symlinkSync(host, dir, "junction");
+  else fs.symlinkSync(host, dir);
   present = true;
   await r.fire("resources_discover", { reason: "startup" });
   await r.call("bash", { command: "somecmd --flag" });

@@ -209,9 +209,11 @@ It stays on under `"auto"` until Pi restarts. This keeps host Claude Code settin
 out of bridge turns and covers indirect bridge calls, including permission and protected-target judges in sessions
 on other providers. A project file cannot set `bridge.isolateClaudeConfig`.
 
-Two limits the owner accepted: the shell tools also inherit the separate folder, so `claude` run from them uses
-that login even on other providers. An extension listed before pi-foreman that calls the bridge during its own
-`session_start` still sees the host setting.
+The shell tools also inherit the separate folder, so `claude` run from them uses that login even on other
+providers. An extension listed before pi-foreman that calls the bridge during its own `session_start` still
+sees the host setting. If the bridge registers while Pi resolves a virtual model route, at most the request
+already in flight can use the host Claude folder because Pi has no provider-registration hook; the next
+request is isolated.
 
 Login steps are in [install](install.md). See the [design rationale](../design/architecture.md#bridge-isolation).
 

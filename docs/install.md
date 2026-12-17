@@ -636,7 +636,9 @@ plugins and `CLAUDE.md` out of bridge calls, including judges in sessions on oth
 setting is `bridge.isolateClaudeConfig` (`"auto"`, `true`, or `false`); a project file cannot set it.
 The shell tools also inherit this folder, so `claude` run from them uses the separate login even on
 other providers. An extension listed before pi-foreman that calls the bridge in its own
-`session_start` still sees the host setting.
+`session_start` still sees the host setting. If the bridge registers while Pi resolves a virtual model
+route, at most the request already in flight can use the host Claude folder because Pi has no
+provider-registration hook; the next request is isolated.
 
 The folder starts without a login, and the
 installer does not log in; setup prints the log-in hint (worded "if you are not logged in yet") only when it finds no login: a credentials file in that folder, a macOS keychain entry, or `CLAUDE_CODE_OAUTH_TOKEN` in setup's own environment. A token you exported only in another shell is invisible to setup, so the hint can appear although you are logged in; ignore it then. Do one of these once:
