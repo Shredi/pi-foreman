@@ -78,6 +78,31 @@ test("/ceremony shows the recorded heavy tier after an ignored header and on res
   assert.match(w.notes.at(-1) ?? "", /Current ceremony tier: heavy \(from the ledger header\)/);
 });
 
+for (const tier of ["standard", "trivial"]) {
+  test(`/ceremony ${tier} reports the ignored header accurately before and after resume`, async (t) => {
+    const w = world(t, { ceremony: { default: "heavy", planReview: false } });
+    const a = await w.adapter("startup");
+    w.state.answer = undefined;
+    assert.equal((await a.checkpoint()).decision, "pending");
+    const file = path.join(w.project, ".workflow", "LEDGER-x.md");
+    const content = "# Ledger\nTier: standard\n\n- [ ] 1. Complete the work\n- [ ] V. Verify\n";
+    assert.equal((await a.checkCall("write", { path: file, content }))?.block, undefined);
+    await a.writeLedger(content);
+    const state = w.ceremonyEntries().at(-1)?.data as CeremonyStateEntry;
+    assert.equal(state.tier, "heavy");
+    assert.equal(state.tierSource, "ledger");
+
+    await a.command("ceremony", tier);
+    const immediate = w.notes.at(-1);
+    assert.match(fs.readFileSync(file, "utf8"), /^Tier: standard$/m);
+    await a.down();
+    const resumed = await w.adapter("resume");
+    await resumed.command("ceremony", "");
+    const expected = `Current ceremony tier: ${tier} (set by the user${tier === "standard" ? "" : " (ledger says standard)"}).`;
+    assert.deepEqual([immediate, w.notes.at(-1)], [expected, expected]);
+  });
+}
+
 test("the architecture limits the missing-header standard fallback to legacy bindings", () => {
   const architecture = fs.readFileSync(new URL("../../../design/architecture.md", import.meta.url), "utf8");
   const ledger = architecture.split("\n").find((line) => line.startsWith("The foreman creates the ledger")) ?? "";

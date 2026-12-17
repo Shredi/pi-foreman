@@ -29,7 +29,7 @@ export interface CeremonyState {
   trivialBuilder?: boolean;
   /** The tier the user set with `/ceremony`: sticky; the ledger header and foreman_triage never raise the tier above it, automatic escalations still do, except the finish diff check (trivial.ts), which is skipped while it holds. Only the next `/ceremony` replaces it. */
   userTier?: Tier;
-  /** The tier the latest ledger header named while `userTier` held the tier down (shown by tierLine). */
+  /** The ledger header's tier, kept separately from the effective tier for the user status line. */
   ledgerSaid?: Tier;
 }
 
@@ -54,7 +54,8 @@ export function escalate(s: CeremonyState, tier: Tier, source: "ledger" | "auto"
 
 /** `/ceremony <tier>`: the user may move the tier either way. */
 export function userOverride(s: CeremonyState, tier: Tier): CeremonyState {
-  return { ...s, tier, source: "user", reasons: [...s.reasons, `user set ${tier}`], triaged: true, userTier: tier, ...(s.source === "ledger" && s.tier !== tier ? { ledgerSaid: s.tier } : {}) };
+  const ledgerSaid = s.source === "ledger" ? (s.ledgerSaid ?? s.tier) : s.userTier ? s.ledgerSaid : undefined;
+  return { ...s, tier, source: "user", reasons: [...s.reasons, `user set ${tier}`], triaged: true, userTier: tier, ledgerSaid };
 }
 
 /** `Tier: <tier>` in the ledger header (first 40 lines; markdown emphasis allowed). */
