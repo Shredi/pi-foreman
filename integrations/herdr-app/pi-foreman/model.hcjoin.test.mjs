@@ -71,3 +71,20 @@ test("a resumed pane-less child whose terminal says done shows the run state of 
   assert.equal(rows.length, 1);
   assert.equal(rows[0].status, "agents");
 });
+
+test("reused hcTerminal: joinAgents and joinChildren prefer a non-ended node over an ended one without weakening pid checks", () => {
+  const closed = { key: "old", kind: "session", state: "closed", hcTerminal: "t5", pid: 400, machine: "", sessions: [] };
+  const waiting = { key: "new", kind: "session", state: "lost", regOpen: true, hcTerminal: "t5", pid: null, machine: "", sessions: [] };
+  const term = { address: "t5", state: "live", foreground: { pid: 400 } };
+  assert.equal(joinAgents([term], [closed, waiting]).get("t5"), waiting);
+  assert.equal(joinChildren([term], [closed, waiting]).get("t5"), waiting);
+
+  const endedLost = { key: "old-lost", kind: "session", state: "lost", regOpen: false, hcTerminal: "t5", pid: 400, machine: "", sessions: [] };
+  assert.equal(joinAgents([term], [endedLost, waiting]).get("t5"), waiting);
+  assert.equal(joinChildren([term], [endedLost, waiting]).get("t5"), waiting);
+
+  // Stale non-ended node with a mismatched pid must still be rejected by pid check (never falls back to ended closed node).
+  const staleMismatch = { key: "stale-new", kind: "session", state: "stale", regOpen: true, hcTerminal: "t5", pid: 999, machine: "", sessions: [] };
+  assert.equal(joinAgents([term], [closed, staleMismatch]).size, 0);
+  assert.equal(joinChildren([term], [closed, staleMismatch]).size, 0);
+});
