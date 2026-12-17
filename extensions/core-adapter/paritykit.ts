@@ -514,7 +514,13 @@ export function createFileRoot(root: string, opts: { cwd?: string; onEffect?: (e
       const b = fsArg(resolve(to));
       // shutil.copyfile checks both entries before opening either: opening a FIFO could block.
       const inputs = [[a, from], [b, to]] as const;
-      const stats = inputs.map(([p]) => fs.statSync(p, { throwIfNoEntry: false }));
+      const stats = inputs.map(([p]) => {
+        try {
+          return fs.statSync(p, { throwIfNoEntry: false });
+        } catch {
+          return undefined;
+        }
+      });
       for (const [i, [, name]] of inputs.entries()) {
         if (stats[i]?.isFIFO()) throw new PyOSError(`\`${name}\` is a named pipe`);
       }

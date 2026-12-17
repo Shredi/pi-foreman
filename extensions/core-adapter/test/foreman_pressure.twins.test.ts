@@ -189,10 +189,14 @@ test("sample probe shape, failures, Windows, vm_stat and meminfo parsing", async
 
 test("sample five-minute load gate observes bursts and sustained load", async (t) => {
   const io = ioFor(t);
+  io.fs.statfs = () => ({ bavail: 100, bsize: 1024 ** 3 });
+  io.fs.readFile = () => Buffer.from("MemAvailable: 8192000 kB\n");
   for (const [loadavg, level] of [[[12, 2, 1], "ok"], [[8, 8, 8], "high"]] as const) {
     const got = await sample(".", io, { platform: "linux", loadavg: () => [...loadavg], cpus: () => [0, 0, 0, 0] });
     assert.equal(got.get("loadPerCore"), loadavg[1] / 4);
     assert.equal(got.get("load1PerCore"), loadavg[0] / 4);
+    assert.equal(got.get("freeMemMB"), 8000n);
+    assert.equal(got.get("freeDiskGB"), 100);
     assert.equal(classify(got, limits, now).get("level"), level);
   }
 });

@@ -41,10 +41,11 @@ function capture(stream: Readable | null): () => Buffer {
   const decoder = new StringDecoder("utf8");
   const chunks: Buffer[] = [];
   let length = 0;
-  stream?.on("data", (chunk: Buffer) => {
+  stream?.on("data", (chunk: Buffer | Uint8Array | string) => {
     if (length >= MAX_OUTPUT) return;
-    length += decoder.write(chunk).length;
-    chunks.push(chunk);
+    const buf = typeof chunk === "string" ? Buffer.from(chunk, "utf8") : Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    length += decoder.write(buf).length;
+    chunks.push(buf);
   });
   return () => {
     const bytes = Buffer.concat(chunks);

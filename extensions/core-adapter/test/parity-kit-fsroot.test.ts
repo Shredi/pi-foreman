@@ -63,6 +63,13 @@ const links = (f: Fx, t: TestContext): boolean => {
   return f.symlinks;
 };
 
+test("FileRoot.copyFile reports a missing source before a destination stat error", { skip: !POSIX }, () =>
+  withFx(({ fx, effects, root }) => {
+    fs.symlinkSync("loop", path.join(root, "loop"));
+    assert.throws(() => fx.copyFile("absent", "loop"), { code: "ENOENT" });
+    assert.deepEqual(effects, []);
+  }));
+
 describe("FileRoot.realpath", () => {
   test("an existing file and directory: the canonical absolute path", () =>
     withFx((f) => {
