@@ -1,5 +1,5 @@
 // pi-foreman core adapter: wires the Python core into Pi (design §§5-7, 9).
-import { shrinkPreviousSummary } from "./summaryshrink.ts";
+import { capSentSummary, shrinkPreviousSummary } from "./summaryshrink.ts";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -3618,19 +3618,34 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       return undefined;
     }
   };
+  const capCompactionSummaries = <M>(messages: readonly M[]): M[] | null => {
+    let changed = false;
+    const out = messages.map((m) => {
+      const rec = m as { role?: unknown; summary?: unknown } | null;
+      if (!rec || typeof rec !== "object" || rec.role !== "compactionSummary" || typeof rec.summary !== "string") return m;
+      const capped = capSentSummary(rec.summary);
+      if (capped === rec.summary) return m;
+      changed = true;
+      return { ...m, summary: capped };
+    });
+    return changed ? out : null;
+  };
   pi.on("context_with_system", async (event, ctx) => {
     const s = sessionFor(ctx);
-    if (s?.isChild) s.selfWarm.capture(forcedProjection(event.messages, livePrompt(ctx))); // a child replays its request unchanged (a forced prompt projected as Pi does after this hook)
-    if (!s || s.isChild) return undefined;
-    let messages = keepSection(event.messages, "pi-foreman", s.foremanSection);
+    const capped = capCompactionSummaries(event.messages);
+    const base = capped ?? event.messages;
+    if (s?.isChild) s.selfWarm.capture(forcedProjection(base, livePrompt(ctx))); // replay the capped request, projecting a forced prompt as Pi does
+    if (!s || s.isChild) return capped ? { messages: capped } : undefined;
+    let messages: typeof event.messages | null = capped;
+    messages = keepSection(base, "pi-foreman", s.foremanSection) ?? messages;
     // after a compaction the stored head lacks the stable hint sections too: put them back the same way
-    for (const [name, text] of [[DEFERRED_SECTION, deferred.hint], [MODEL_ONLY_SECTION, modelOnly.hint], [SKILLS_SECTION, skillState.hint]]) if (text) messages = keepSection(messages ?? event.messages, name, text) ?? messages;
+    for (const [name, text] of [[DEFERRED_SECTION, deferred.hint], [MODEL_ONLY_SECTION, modelOnly.hint], [SKILLS_SECTION, skillState.hint]]) if (text) messages = keepSection(messages ?? base, name, text) ?? messages;
     // a section that first appears mid-session sits in another place of Pi's replay than in the fresh build: align the order
     // providers with mid-conversation system messages render the head and each later patch apart: folding patches into the head would break their prompt cache
     const midConvo = (ctx.model as { compat?: { supportsMidConvoSystemMessages?: boolean } } | undefined)?.compat?.supportsMidConvoSystemMessages === true;
     const live = livePrompt(ctx); // no prompt api: undefined, the order stays
-    if (!midConvo && typeof live === "string") messages = alignSections(messages ?? event.messages, live) ?? messages;
-    s.selfWarm.capture(forcedProjection(subagentNoticeWrap(messages ?? event.messages), live)); // pi-subagents wraps its notices after this hook, Pi projects a forced prompt after it; the warm replays what the request carries
+    if (!midConvo && typeof live === "string") messages = alignSections(messages ?? base, live) ?? messages;
+    s.selfWarm.capture(forcedProjection(subagentNoticeWrap(messages ?? base), live)); // pi-subagents wraps its notices after this hook, Pi projects a forced prompt after it; the warm replays what the request carries
     return messages ? { messages } : undefined;
   });
   // Review S12: each run (a wake or child-notice run too) gets its own single stop-gate continue.
