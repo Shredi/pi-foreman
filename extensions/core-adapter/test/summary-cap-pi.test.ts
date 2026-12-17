@@ -441,20 +441,20 @@ const source = [
   "## Progress So Far", "- started", "## Context Needed to Continue", "- context",
 ].join("\r\n");
 const normalized = source.replaceAll("\r\n", "\n");
-for (const [reason, broken] of Object.entries({
-  protected_headings: normalized.replace("## Next Steps\n- continue", "  ```\n## Next Steps\n- continue\n  ```"),
-  fences_balanced: `${normalized}\n  ~~~md\ncode`,
-  table_delimiter: `${normalized}\n- results\n  | Name | Value |\n  | A | B |`,
-  size_limit: `${normalized}\n${"x".repeat(36_000)}`,
-  // Use the real cap as well: the expected heading is still in the head but lost from the split-turn tail.
-  // Extra sections fill the tail budget before the late standard section can fit.
-  misplaced_tail_heading: null,
-})) {
-  test(`fallback sends the original summary and writes one trace event: ${reason}`, async (t) => {
-    const tailHeading = "## Context Needed to Continue";
-    const original = broken === null
-      ? `${tailHeading}\n- head copy\n${source.replace(tailHeading, `${Array.from({ length: 5 }, (_, i) => `### Extra ${i}\n${"x".repeat(1700)}`).join("\n")}\n${tailHeading}`)}`
-      : source;
+const tailHeading = "## Context Needed to Continue";
+const crowdedTail = source.replace(tailHeading, `${Array.from({ length: 5 }, (_, i) => `### Extra ${i}\n${"x".repeat(1700)}`).join("\n")}\n${tailHeading}`);
+// The unclosed fence in the list item ends with its container, before the dedented heading.
+// The cap's line scanner doesn't track that container, so it swallows Next Steps in an oversized unit.
+const fenceInList = `## Goal\n- item\n  ~~~\n  ${"x".repeat(3100)}\n## Next Steps\n- continue\n~~~`;
+for (const [name, reason, original, broken] of [
+  ["protected_headings", "protected_headings", source, normalized.replace("## Next Steps\n- continue", "  ```\n## Next Steps\n- continue\n  ```")],
+  ["fences_balanced", "fences_balanced", `${source}\r\n## Notes`, `${normalized}\n## Notes\n  ~~~md\ncode`],
+  ["table_delimiter", "table_delimiter", `${source}\r\n## Notes`, `${normalized}\n## Notes\n- results\n  | Name | Value |\n  | A | B |`],
+  ["size_limit", "size_limit", source, `${normalized}\n${"x".repeat(36_000)}`],
+  ["lost tail heading", "protected_headings", crowdedTail, null],
+  ["fence matcher fooled by a list container", "protected_headings", fenceInList, null],
+] as const) {
+  test(`fallback sends the original summary and writes one trace event: ${name}`, async (t) => {
     // Inject only the cap result; Pi runs the real hook, converter, trace writer and request path.
     const deps = { capSentSummary: () => broken ?? "" };
     const rig = await openRig(t, {
@@ -479,7 +479,7 @@ for (const [reason, broken] of Object.entries({
       fs.readFileSync(path.join(rig.traceDir, file), "utf8").trimEnd().split("\n")
         .map((line) => JSON.parse(line) as { event: string; reason?: string }));
     assert.deepEqual(traces.filter((r) => r.event === "summary_cap_fallback").map((r) => r.reason),
-      [broken === null ? "protected_headings" : reason]);
+      [reason]);
   });
 }
 

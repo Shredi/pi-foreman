@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { capSentSummary, checkCappedSummary } from "../summaryshrink.ts";
+import { r11Rig } from "./_r11rig.ts";
 
 const SEED = 0xc0ffee;
 const CASES = 2_500;
@@ -26,7 +27,7 @@ function sectionsOf(text: string): { heading: string; units: string[] }[] {
     const { units } = sections[sections.length - 1];
     if (fence) {
       units[units.length - 1] += `\n${line}`;
-      const close = line.match(/^ {0,3}(`+|~+) *$/)?.[1];
+      const close = line.match(/^ {0,3}(`+|~+)[ \t]*$/)?.[1];
       if (close?.startsWith(fence)) fence = "";
       continue;
     }
@@ -72,7 +73,8 @@ function assertWholeUnits(input: string, out: string, label: string): void {
   }
 }
 
-test("capSentSummary: seeded summaries obey the cap, structural, and protected-section invariants", () => {
+test("capSentSummary: seeded summaries obey the cap, structural, and protected-section invariants", async (t) => {
+  const rig = await r11Rig(t, {}, { child: true });
   let state = SEED;
   const pick = (n: number): number => {
     state ^= state << 13;
@@ -80,12 +82,16 @@ test("capSentSummary: seeded summaries obey the cap, structural, and protected-s
     state ^= state << 5;
     return (state >>> 0) % n;
   };
+  const stats = { realistic: { cases: 0, fallbacks: 0 }, fenceHeavy: { cases: 0, fallbacks: 0 } };
   for (let trial = 0; trial < CASES; trial++) {
+    const realistic = trial % 4 === 0;
+    let fenceHeavy = false;
     const tables = new Map<string, string[]>();
     const scale = pick(100) < 30 ? 1 + pick(50) : 1 + pick(3800);
     const payload = (max: number): string => "🙂x".repeat(pick(Math.max(1, Math.floor(max / 3))));
     const bullets = (max: number): string => Array.from({ length: 10 + pick(20) }, (_, i) =>
       `- list item ${i} ${payload(Math.min(max, 180))}`).join("\n");
+    const fenceWhitespace = ["", " ", "\t", " \t "];
     const blocks = (max: number): string => {
       switch (pick(10)) {
         case 0: return `- ${payload(max)}\n\n  continuation 🙂`;
@@ -109,22 +115,28 @@ test("capSentSummary: seeded summaries obey the cap, structural, and protected-s
         case 9: {
           const fence = (pick(2) ? "`" : "~").repeat(3 + pick(3));
           const indent = pick(4);
-          const lines = [" ".repeat(indent) + fence + "md", "### Heading inside code", TAIL_START,
-            "| not a table |", payload(max), " ".repeat(pick(4)) + fence + fence[0].repeat(pick(3))];
+          fenceHeavy ||= !realistic;
+          const lines = [" ".repeat(indent) + fence + "md" + fenceWhitespace[pick(4)],
+            ...(realistic ? ["// column-0 code"] : ["### Heading inside code", TAIL_START]),
+            "| not a table |", payload(max), " ".repeat(pick(4)) + fence + fence[0].repeat(pick(3)) + fenceWhitespace[pick(4)]];
           return pick(2) ? [bullets(max), ...lines, bullets(max)].join("\n") : lines.join("\n");
         }
         case 5: return payload(max);
         default: return `\n\t\n- 🙂 ${payload(max)}`;
       }
     };
-    const body = (max: number): string => Array.from({ length: 1 + pick(4) }, () => blocks(max)).join("\n");
+    const body = (max: number, protectedSection = false): string => {
+      const generated = Array.from({ length: 1 + pick(4) }, () => blocks(max)).join("\n");
+      // In the realistic subset a protected section starts with prose, not a fenced unit.
+      return realistic && protectedSection ? `- first item\n- second item\n${generated}` : generated;
+    };
     const main: string[] = pick(3) ? [] : [body(scale)];
     const protectedInputs = new Map<string, string>();
     const count = pick(20) ? pick(24) : 100 + pick(350);
     const width = count > 100 ? Math.min(scale, 150) : scale;
     for (let i = 0; i < count; i++) {
       const heading = pick(5) ? HEADINGS[pick(HEADINGS.length)] : `## Note ${i}${pick(10) ? "" : payload(width)}`;
-      const section = `${heading}\n${body(width)}${pick(3) ? "" : "\n"}`;
+      const section = `${heading}\n${body(width, PROTECTED.has(heading))}${pick(3) ? "" : "\n"}`;
       main.push(section);
       if (PROTECTED.has(heading) && !protectedInputs.has(heading)) protectedInputs.set(heading, section);
       if (pick(30) === 0) {
@@ -133,10 +145,11 @@ test("capSentSummary: seeded summaries obey the cap, structural, and protected-s
       }
     }
     let tail = pick(3) ? "" : [TAIL_START + (pick(4) ? "\n" : `\n  ${"🙂".repeat(800 + pick(500))}`),
-      ...TAIL_HEADINGS.map((h) => `${h}\n${body(scale)}`),
+      ...TAIL_HEADINGS.map((h) => `${h}\n${body(scale, true)}`),
       ...Array.from({ length: pick(4) }, (_, i) => `### Tail extra ${i}\n${body(scale)}`)].join("\n");
     let unclosedProtected: string | undefined;
-    if (pick(4) === 0) {
+    if (pick(4) === 0 && !realistic) {
+      fenceHeavy = true;
       unclosedProtected = tail ? undefined : [...PROTECTED].find((h) => !protectedInputs.has(h));
       const unclosed = [unclosedProtected ?? (tail ? "### Tail unclosed" : "## Goal"), "- before fence", "",
         " ".repeat(pick(4)) + "~~~txt", "## Not a heading", payload(scale)].join("\n");
@@ -148,7 +161,16 @@ test("capSentSummary: seeded summaries obey the cap, structural, and protected-s
     const label = `seed=0x${SEED.toString(16)}, case=${trial}, input size=${input.length}`;
     const out = capSentSummary(input);
     assert.ok(out.length <= 36_000, `${label}: output size=${out.length}`);
-    assert.equal(checkCappedSummary(input, out), null, `${label}: checker would fall back`);
+    const subset = stats[fenceHeavy ? "fenceHeavy" : "realistic"];
+    subset.cases++;
+    const failed = checkCappedSummary(input, out);
+    if (failed) {
+      subset.fallbacks++;
+      assert.ok(fenceHeavy && failed === "protected_headings", `${label}: unexpected checker fallback: ${failed}`);
+      const messages = [{ role: "compactionSummary", summary: input, tokensBefore: 0, timestamp: 0 }];
+      const result = await rig.fire("context_with_system", { messages }) as { messages?: typeof messages } | undefined;
+      assert.equal((result?.messages ?? messages)[0].summary, input, `${label}: hook did not fall back to the original`);
+    }
     assert.ok(capSentSummary(out) === out, `${label}: not idempotent`);
     assert.ok(!/[\uD800-\uDFFF]/u.test(out), `${label}: lone surrogate`);
     assert.ok(!out.includes("\r"), `${label}: CRLF not normalized`);
@@ -162,7 +184,7 @@ test("capSentSummary: seeded summaries obey the cap, structural, and protected-s
       const line = lines[i];
       const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
       if (fence) {
-        if (marker && marker[1].startsWith(fence) && /^ *$/.test(marker[2])) fence = "";
+        if (marker && marker[1].startsWith(fence) && /^[ \t]*$/.test(marker[2])) fence = "";
       } else if (marker) {
         fence = marker[1];
       } else if (line.trimStart().startsWith("|")) {
@@ -195,4 +217,5 @@ test("capSentSummary: seeded summaries obey the cap, structural, and protected-s
     }
     assert.ok((tailAt < 0 ? "" : lines.slice(tailAt).join("\n")) === capSentSummary(tail), `${label}: changed tail`);
   }
+  t.diagnostic(`checker fallbacks: ${stats.realistic.fallbacks}/${stats.realistic.cases} realistic, ${stats.fenceHeavy.fallbacks}/${stats.fenceHeavy.cases} fence-heavy`);
 });

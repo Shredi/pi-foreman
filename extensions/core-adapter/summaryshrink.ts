@@ -280,10 +280,11 @@ interface SentSection {
 type SentFence = { ch: string; len: number };
 
 function nextSentFence(line: string, fence: SentFence | null): SentFence | null {
-  const m = FENCE_RE.exec(line);
+  // Unicode separators are ordinary characters in an LF-delimited CommonMark line.
+  const m = /^ {0,3}(`{3,}|~{3,})(.*)$/s.exec(line);
   if (!m) return fence;
   if (!fence) return m[1][0] === "`" && m[2].includes("`") ? null : { ch: m[1][0], len: m[1].length };
-  return m[1][0] === fence.ch && m[1].length >= fence.len && /^ *$/.test(m[2]) ? null : fence;
+  return m[1][0] === fence.ch && m[1].length >= fence.len && /^[ \t]*$/.test(m[2]) ? null : fence;
 }
 
 function findSentTail(text: string): number {
@@ -300,9 +301,13 @@ function findSentTail(text: string): number {
 /** Return the first failed send invariant, or null when the capped summary is safe to send. */
 export function checkCappedSummary(input: string, output: string): "size_limit" | "protected_headings" | "fences_balanced" | "table_delimiter" | null {
   if (output.length > SENT_TOTAL_CAP) return "size_limit";
-  const required = sentProtectedHeadings(input.replaceAll("\r\n", "\n"));
-  const present = sentProtectedHeadings(output);
-  if ([...required].some((heading) => !present.has(heading))) return "protected_headings";
+  const { text: stripped } = stripFileLists(input.replaceAll("\r\n", "\n"));
+  const required = plainProtectedBodies(stripped);
+  const present = plainProtectedBodies(output);
+  for (const [heading, before] of required) {
+    const after = present.get(heading);
+    if (!after || !keepsProtectedBody(heading, before, after)) return "protected_headings";
+  }
 
   const lines = output.split("\n");
   let fence: SentFence | null = null;
@@ -318,20 +323,59 @@ export function checkCappedSummary(input: string, output: string): "size_limit" 
   return fence ? "fences_balanced" : null;
 }
 
-function sentProtectedHeadings(text: string): Set<string> {
-  const tailAt = findSentTail(text);
-  const headings = new Set<string>();
-  for (const { heading } of splitSections(tailAt < 0 ? text : text.slice(0, tailAt))) {
-    const key = heading?.trimEnd();
-    if (key && SENT_PROTECTED.has(key)) headings.add(key);
-  }
-  if (tailAt >= 0) {
-    for (const { heading } of splitSections(text.slice(tailAt))) {
-      const key = heading?.trimEnd();
-      if (key && SENT_TAIL_PROTECTED.has(key)) headings.add(key);
+// Use a plain-line view independent of the fence scanner so a misread cannot hide a lost heading.
+function plainProtectedBodies(text: string): Map<string, string[]> {
+  const bodies = new Map<string, string[]>();
+  let body: string[] | undefined;
+  let inTail = false;
+  let offset = 0;
+  for (const line of text.split("\n")) {
+    if (line.startsWith("---") && TAIL_START_RE.test(text.slice(offset))) {
+      body = undefined;
+      inTail = true;
+    }
+    offset += line.length + 1;
+    if (/^#{2,3} /.test(line)) {
+      const key = line.trimEnd();
+      body = undefined;
+      if ((SENT_PROTECTED.has(key) || SENT_TAIL_PROTECTED.has(key)) && !bodies.has(line)) {
+        body = [];
+        bodies.set(line, body);
+      }
+    } else {
+      body?.push(line);
     }
   }
-  return headings;
+  // Cutting whole tail sections can append a second marker after a section's own cut marker.
+  if (inTail && body && HIDE_START_RE.test(body.at(-1) ?? "") && HIDE_START_RE.test(body.at(-2) ?? "")) body.pop();
+  return bodies;
+}
+
+function keepsProtectedBody(heading: string, before: string[], after: string[]): boolean {
+  if (before.length === after.length && before.every((line, i) => line === after[i])) return true;
+  const marker = HIDE_START_RE.exec(after.at(-1) ?? "");
+  if (!marker) return false;
+  let kept = 0;
+  for (const line of before) {
+    if (kept + 1 < after.length && line === after[kept]) kept++;
+  }
+  if (kept + 1 !== after.length) return false;
+  if (after.slice(0, -1).some((line) => line.trim() !== "")) return true;
+
+  const cap = SENT_KEEP_START_CAPS[heading.trimEnd()] ?? SENT_TAIL_SECTION_CAP;
+  // A kept first unit must fit alongside the heading and the required cut marker.
+  let size = heading.length + 1 + hideLine("keep-start", Math.max(1, Number(marker[1]) - 1)).length;
+  let seen = false;
+  let table = false;
+  for (const line of before) {
+    const row = line.startsWith("|");
+    if (seen && /^\S/.test(line) && !(row && table)) break;
+    size += line.length + 1;
+    if (size > cap) return true;
+    seen ||= line.trim() !== "";
+    table = row;
+  }
+  return false;
 }
 
 function shrinkSentSection(sec: SentSection, room: number): string[] {

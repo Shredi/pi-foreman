@@ -3,7 +3,7 @@
 // 36,000 total cap in priority order, and stays idempotent. Synthetic text only.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { capSentSummary } from "../summaryshrink.ts";
+import { capSentSummary, checkCappedSummary } from "../summaryshrink.ts";
 
 const LISTS = "<read-files>\na.ts\nb.ts\n</read-files>\n\n<modified-files>\nc.ts\n</modified-files>";
 const HIDE_OLD = /^- \(pi-foreman\) (\d+) older entries hidden here to keep the context small; the session file holds the full summary\.$/m;
@@ -221,9 +221,9 @@ test("capSentSummary: an oversized closed or unclosed column-0 fence becomes one
 });
 
 test("capSentSummary: indented fences with column-0 code stay whole and only valid closers end them", () => {
-  for (const close of ["````", "  ````", "   `````   "]) {
+  for (const close of ["````", "  ````", "   `````   ", "   ````` \t "]) {
     const out = capSentSummary([
-      "### Blocked", "", "  ````ts", "const a = 1;", "   ```", "~~~", "```` extra", "````\t",
+      "### Blocked", "", "  ````ts", "const a = 1;", "   ```", "~~~", "```` extra", "   \t````", "    ````",
       "## Next Steps", "x".repeat(2200), close, "", "## Next Steps", "- continue",
     ].join("\n"));
     const marker = HIDE_FURTHER.exec(out)?.[0];
@@ -231,6 +231,40 @@ test("capSentSummary: indented fences with column-0 code stay whole and only val
     assert.equal(out, `### Blocked\n${marker}\n## Next Steps\n- continue`);
     assertIdempotent(out, close);
   }
+});
+
+test("capSentSummary: CommonMark fence indentation and info strings", () => {
+  const heading = "## Next Steps\n- continue";
+  for (const notOpen of ["\t```ts", "  \t```ts", "    ~~~ts", "```a`b"]) {
+    const input = `### Blocked\n${notOpen}\n${heading}`;
+    assert.equal(capSentSummary(input), input);
+  }
+  for (const opener of ["~~~a`b", "```a\u2028b"]) {
+    const input = `### Blocked\n${opener}\t \n${"x".repeat(2200)}\n${opener.slice(0, 3)}\t\n${heading}`;
+    const out = capSentSummary(input);
+    const marker = HIDE_FURTHER.exec(out)?.[0];
+    assert.ok(marker);
+    assert.equal(out, `### Blocked\n${marker}\n${heading}`);
+  }
+});
+
+test("checkCappedSummary: a protected body must be unchanged or kept in order with a cap marker", () => {
+  const heading = "## Next Steps";
+  const input = `${heading}\n- first\n- second\n- third`;
+  const marker = "- (pi-foreman) 1 further entries hidden here to keep the context small; the session file holds the full summary.";
+  assert.equal(checkCappedSummary(input, `${heading}\n- first`), "protected_headings");
+  assert.equal(checkCappedSummary(input, `${heading}\n- second\n- first\n${marker}`), "protected_headings");
+  assert.equal(checkCappedSummary(input, `${heading}\n${marker}`), "protected_headings");
+  assert.equal(checkCappedSummary(input, `${heading}\n- first\n- third\n${marker}`), null);
+  assert.equal(checkCappedSummary(input, input), null);
+  for (const body of [`- ${"x".repeat(3_100)}`, `- ${"x".repeat(2_984)}\n- later`]) {
+    const oversized = `${heading}\n${body}`;
+    const capped = capSentSummary(oversized);
+    assert.equal(capped, `${heading}\n${marker.replace(" 1 ", body.includes("\n") ? " 2 " : " 1 ")}`);
+    assert.equal(checkCappedSummary(oversized, capped), null);
+  }
+  assert.equal(checkCappedSummary(`${input}\n${heading}\n- repeated`, input), null);
+  assert.equal(checkCappedSummary(`${input}\n\n${LISTS}`, input), null);
 });
 
 test("capSentSummary: the CRLF fence repro emits LF and keeps Next Steps outside the fence", () => {
