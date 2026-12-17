@@ -4,6 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { endFakeAndRemove, FAKE_HEAD } from "./_fakewrapper.ts";
 import { mkTestTmp } from "./_tmpbase.ts";
 import { execTestRun, parseTestRun, type TestRunCall, type TestRunExec } from "../testruntool.ts";
 
@@ -18,10 +19,10 @@ type Plan = Partial<Record<"run" | "wait" | "stop", { out: string; exit?: number
 /** A fake wrapper: it records each argv in calls.jsonl and answers by the plan (run = no --wait/--stop). */
 function rig(t: { after: (f: () => void) => void }, plan: Plan) {
   const dir = mkTestTmp("test-run-child");
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 }));
+  t.after(() => endFakeAndRemove(dir));
   const script = path.join(dir, "fake.mjs");
   fs.writeFileSync(script, [
-    'import fs from "node:fs";',
+    ...FAKE_HEAD,
     'const dir = process.env.FAKE_DIR;',
     'const argv = process.argv.slice(3);',
     'fs.appendFileSync(dir + "/calls.jsonl", JSON.stringify(argv) + "\\n");',

@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { mkTestTmp } from "./_tmpbase.ts";
+import { endFakeAndRemove, FAKE_HEAD } from "./_fakewrapper.ts";
 import { execTestRun, parseTestRun, type TestRunCall } from "../testruntool.ts";
 
 const call = (input: unknown): TestRunCall => {
@@ -18,13 +19,13 @@ function rig(t: { after: (f: () => void) => void }, startOut: string, stopMs = 0
   const dir = mkTestTmp("test-run-deadline-stop");
   const script = path.join(dir, "fake.mjs");
   fs.writeFileSync(script, [
-    'import fs from "node:fs";',
+    ...FAKE_HEAD,
     'const argv = process.argv.slice(3);',
     'fs.appendFileSync(process.env.FAKE_DIR + "/calls.jsonl", JSON.stringify(argv) + "\\n");',
     `if (argv.includes("--stop")) setTimeout(() => process.exit(0), ${stopMs});`,
     'else { if (!argv.includes("--wait")) process.stdout.write(process.env.FAKE_START ?? ""); setTimeout(() => {}, 20000); }',
   ].join("\n"));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 }));
+  t.after(() => endFakeAndRemove(dir));
   const exec = (extra: object) => ({ script, cwd: dir, env: { ...process.env, FAKE_DIR: dir, FAKE_START: startOut }, child: true, ...extra });
   const calls = (): string[][] => (fs.existsSync(path.join(dir, "calls.jsonl")) ? fs.readFileSync(path.join(dir, "calls.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []);
   return { exec, calls };

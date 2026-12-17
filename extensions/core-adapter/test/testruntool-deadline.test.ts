@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { mkTestTmp } from "./_tmpbase.ts";
+import { endFakeAndRemove, FAKE_HEAD } from "./_fakewrapper.ts";
 import { CHILD_WAIT_S, execTestRun, parseTestRun, type TestRunCall, type TestRunExec } from "../testruntool.ts";
 
 const call = (input: unknown): TestRunCall => {
@@ -21,25 +22,17 @@ function rig(t: { after: (f: () => void) => void }, plan: Plan) {
   const dir = mkTestTmp("test-run-deadline");
   const script = path.join(dir, "fake.mjs");
   fs.writeFileSync(script, [
-    'import fs from "node:fs";',
+    ...FAKE_HEAD,
     'const dir = process.env.FAKE_DIR;',
     'const argv = process.argv.slice(3);',
     'fs.appendFileSync(dir + "/calls.jsonl", JSON.stringify(argv) + "\\n");',
-    'fs.appendFileSync(dir + "/pids", process.pid + "\\n");',
     'const plan = JSON.parse(fs.readFileSync(dir + "/plan.json", "utf8"));',
     'const p = plan[argv.includes("--wait") ? "wait" : argv.includes("--stop") ? "stop" : "run"] ?? { out: "" };',
     'process.stdout.write(p.out);',
     'if (p.hang) setTimeout(() => {}, 20000); else process.exit(p.exit ?? 0);',
   ].join("\n"));
   fs.writeFileSync(path.join(dir, "plan.json"), JSON.stringify(plan));
-  t.after(() => {
-    for (const l of fs.existsSync(path.join(dir, "pids")) ? fs.readFileSync(path.join(dir, "pids"), "utf8").split("\n").filter(Boolean) : []) {
-      try {
-        process.kill(Number(l), "SIGKILL");
-      } catch { /* already gone */ }
-    }
-    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
-  });
+  t.after(() => endFakeAndRemove(dir));
   const exec = (extra: Partial<TestRunExec> = {}): TestRunExec => ({ script, cwd: dir, env: { ...process.env, FAKE_DIR: dir }, child: true, ...extra });
   const calls = (): string[][] => (fs.existsSync(path.join(dir, "calls.jsonl")) ? fs.readFileSync(path.join(dir, "calls.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []);
   return { dir, exec, calls };
