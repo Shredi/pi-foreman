@@ -70,7 +70,7 @@ test("a PASS whose commit moved: review_recorded names head null and why; V clos
   const g = repo(w.project);
   g.commit("chore: a");
   const a = await w.adapter("startup");
-  await a.writeLedger("# Ledger\n- [ ] 1. item\n- [ ] V. Verified by a reviewer\n");
+  await a.writeLedger("# Ledger\nTier: standard\n- [ ] 1. item\n- [ ] V. Verified by a reviewer\n");
   const r = await a.reviewLaunch("[pre-pr] review the branch");
   assert.ok(!r.blocked, r.blocked ?? undefined);
   g.commit("chore: during");

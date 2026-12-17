@@ -67,7 +67,7 @@ const shared = sharedWorld({ ...standard, spawner: lightSpawner({ memoConfig: tr
 
 // the record call of a FAIL on item `n` with a finding that names no file (a text report no longer carries the item: the record does)
 // the items a record may fail are the launch's items, so the ledger holds them open
-const LEDGER = "# Loop\n\n- [ ] 1. one\n- [ ] 2. two\n- [ ] 3. three\n- [ ] 4. four\n- [ ] V. verify\n";
+const LEDGER = "# Loop\nTier: standard\n\n- [ ] 1. one\n- [ ] 2. two\n- [ ] 3. three\n- [ ] 4. four\n- [ ] V. verify\n";
 const reportItem = (n: number, note: string): RecSpec => ({ verdict: "fail", items: [{ id: n, result: "fail" }], findings: [{ kind: "defect", text: note }] });
 const loopStops = async (w: ReturnType<typeof world>): Promise<number> => (await w.traceEvents()).filter((r) => r.event === "review_loop").length;
 let edits = 0;

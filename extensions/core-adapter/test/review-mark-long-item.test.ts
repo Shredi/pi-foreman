@@ -22,7 +22,7 @@ test("a reviewer PASS closes a 990-character item: the mark goes through without
   });
   const ledger = path.join(a.project, ".workflow", "LEDGER-long.md");
   const item = "L".repeat(990 - "- [ ] 1. ".length);
-  await a.toolDoing("write", { path: ledger }, () => fs.writeFileSync(ledger, `# Long\n\n- [ ] 1. ${item}\n- [ ] V. verify\n`));
+  await a.toolDoing("write", { path: ledger }, () => fs.writeFileSync(ledger, `# Long\nTier: standard\n\n- [ ] 1. ${item}\n- [ ] V. verify\n`));
   const input: Record<string, unknown> = { agent: "reviewer", task: "review item 1" };
   const l = await a.launch(input);
   assert.equal(l.res, undefined, l.res?.reason);

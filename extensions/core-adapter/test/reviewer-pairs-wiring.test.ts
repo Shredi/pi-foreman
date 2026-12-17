@@ -93,7 +93,7 @@ test("a pair that replaces a review_fail_repeat climb drops its rung_up trace; w
     const r = await rig(t, pair ? { "pa/big": "pb/mid" } : { "pb/small": "pb/mid" }, { provider: "pa", id: "big" });
     // the bound ledger gives the launches their items; the record fails item 1 each time, at other places so the loop stop does not fire first
     const ledger = path.join(r.project, ".workflow", "LEDGER-x.md");
-    await r.toolDoing("write", { path: ledger }, () => fs.writeFileSync(ledger, "# X\n\n- [ ] 1. item\n- [ ] V. verify\n"));
+    await r.toolDoing("write", { path: ledger }, () => fs.writeFileSync(ledger, "# X\nTier: standard\n\n- [ ] 1. item\n- [ ] V. verify\n"));
     for (const [id, file] of [["run-1", "a.ts"], ["run-2", "b.ts"]]) {
       const rev = { agent: "reviewer", task: "review the diff" };
       const l = await r.launch(rev);

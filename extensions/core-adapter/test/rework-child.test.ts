@@ -57,7 +57,7 @@ test("markers are their own sequence: a second send-back (a ruling after a highe
 test("an item review PASS does not clear it, a [pre-pr] PASS does; a handled marker on disk does not set it again; a reload keeps both", async (t) => {
   const w = world(t, { handoff: true });
   const a = await w.adapter("startup");
-  await a.writeLedger("# Ledger\n- [ ] 1. item\n- [ ] V. Verified by a reviewer\n");
+  await a.writeLedger("# Ledger\nTier: standard\n- [ ] 1. item\n- [ ] V. Verified by a reviewer\n");
   writeRework(w.handoff);
   await read(a);
   assert.equal(state(w).sentBack, true);
@@ -99,7 +99,7 @@ test("an item review PASS does not clear it, a [pre-pr] PASS does; a handled mar
 test("the send-back counts as a revision of a reviewed session", async (t) => {
   const w = world(t, { handoff: true });
   const a = await w.adapter("startup");
-  await a.writeLedger("# Ledger\n- [ ] 1. item\n- [ ] V. Verified by a reviewer\n");
+  await a.writeLedger("# Ledger\nTier: standard\n- [ ] 1. item\n- [ ] V. Verified by a reviewer\n");
   const r = await a.reviewLaunch("review items 1 of the diff");
   assert.ok(!r.blocked, r.blocked ?? "");
   a.endRun(r.id, "Overall verdict: PASS");

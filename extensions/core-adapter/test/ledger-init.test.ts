@@ -54,7 +54,7 @@ test("D80: init without write in the tools creates, binds, and a builder launch 
   assert.match(res.text, /first thing/);
   assert.equal(r.bound(), r.real(file));
   const body = fs.readFileSync(file, "utf8");
-  assert.match(body, /^# LEDGER d80\n\n- \[ \] 1\. first thing\n- \[ \] 2\. second thing\n- \[ \] V\. fresh-eyes verification passed\n$/);
+  assert.match(body, /^# LEDGER d80\nTier: standard\n\n- \[ \] 1\. first thing\n- \[ \] 2\. second thing\n- \[ \] V\. fresh-eyes verification passed\n$/);
   const after = await r.a.launch({ agent: "builder", task });
   assert.equal(after.res, undefined, String(after.res?.reason));
 });
@@ -70,12 +70,13 @@ test("D80: init creates .workflow when it is missing", { skip }, async (t) => {
 test("D80: init of an existing unbound file binds it unchanged, without texts", { skip }, async (t) => {
   const r = await rig(t);
   const file = r.file("old");
-  fs.writeFileSync(file, "# old\n\n- [ ] 1. keep me\n- [ ] V. fresh-eyes verification passed\n");
+  const body = "# old\nTier: standard\n\n- [ ] 1. keep me\n- [ ] V. fresh-eyes verification passed\n";
+  fs.writeFileSync(file, body);
   const res = await r.init({ topic: "old" });
   assert.equal(res.isError, false, res.text);
   assert.match(res.text, /bound .*LEDGER-old\.md/);
   assert.equal(r.bound(), r.real(file));
-  assert.equal(fs.readFileSync(file, "utf8"), "# old\n\n- [ ] 1. keep me\n- [ ] V. fresh-eyes verification passed\n");
+  assert.equal(fs.readFileSync(file, "utf8"), body);
   const again = await r.init({ topic: "old" });
   assert.equal(again.isError, false, "the same path binds again");
 });

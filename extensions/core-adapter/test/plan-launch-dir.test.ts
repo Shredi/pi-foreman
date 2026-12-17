@@ -24,7 +24,7 @@ function worktree(w: ReturnType<typeof world>): string {
 }
 async function ready(w: ReturnType<typeof world>, a: A): Promise<void> {
   fs.appendFileSync(w.planFile, "\n## Decisions and assumptions\nNone.\n\n## Open questions\nNone.\n");
-  await a.writeLedger("# Ledger: x\n\n- [ ] 1. item\n");
+  await a.writeLedger("# Ledger: x\nTier: standard\n\n- [ ] 1. item\n");
 }
 
 test("a launch folder without the plan is accepted when the session folder holds it; the facts name the found real path; the PASS lands on the same plan", async (t) => {

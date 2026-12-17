@@ -15,7 +15,7 @@ import { r11Rig, reviewAllowOpts } from "./_r11rig.ts";
 const py = await resolvePython({ envPath: process.env.PI_FOREMAN_PYTHON, platform: process.platform, spawner: defaultSpawner });
 const skip = !py.ok ? "no Python >= 3.13" : false;
 
-const items = (name: string): string => `# ${name.toUpperCase()}\n\n${Array.from({ length: 12 }, (_, i) => `- [ ] ${i + 1}. ${name} item ${i + 1}`).join("\n")}\n- [ ] V. verify\n`;
+const items = (name: string): string => `# ${name.toUpperCase()}\nTier: standard\n\n${Array.from({ length: 12 }, (_, i) => `- [ ] ${i + 1}. ${name} item ${i + 1}`).join("\n")}\n- [ ] V. verify\n`;
 
 /** The rig with ledger A (named by path only) and ledger B (bound: written through the foreman's write tool last). `entries` is the fake session file of the route entries, read back through getBranch, so `restart()` is a reload. */
 async function ledgerWorld(t: Parameters<typeof r11Rig>[0]) {

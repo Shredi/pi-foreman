@@ -144,7 +144,7 @@
       "name": "write",
       "arguments": {
        "path": ".workflow/LEDGER-total.md",
-       "content": "# Requirements Ledger: total\n\n- [ ] 1. total() in compute.py sums the squares\n"
+       "content": "# Requirements Ledger: total\nTier: standard\n\n- [ ] 1. total() in compute.py sums the squares\n"
       }
      }
     ]

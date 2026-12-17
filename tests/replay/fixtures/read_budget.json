@@ -375,7 +375,7 @@
       "name": "write",
       "arguments": {
        "path": ".workflow/LEDGER-rb.md",
-       "content": "# Requirements Ledger: rb\n\n- [x] 1. synthetic item\n"
+       "content": "# Requirements Ledger: rb\nTier: standard\n\n- [x] 1. synthetic item\n"
       }
      }
     ]
@@ -506,7 +506,7 @@
       "name": "write",
       "arguments": {
        "path": ".workflow/LEDGER-rb.md",
-       "content": "# Requirements Ledger: rb\n\n- [x] 1. synthetic item\n"
+       "content": "# Requirements Ledger: rb\nTier: standard\n\n- [x] 1. synthetic item\n"
       }
      }
     ]

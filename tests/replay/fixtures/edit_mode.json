@@ -17,7 +17,7 @@
   "chain": [
    {"tools": [{"name": "foreman_triage", "arguments": {"tier": "trivial", "reason": "one word"}}]},
    {"tools": [{"name": "edit", "arguments": {"path": "src/a.txt", "edits": [{"oldText": "alpha", "newText": "beta"}]}}]},
-   {"tools": [{"name": "write", "arguments": {"path": ".workflow/LEDGER-em.md", "content": "# Requirements Ledger: em\n\n- [x] 1. synthetic item\n"}}]},
+   {"tools": [{"name": "write", "arguments": {"path": ".workflow/LEDGER-em.md", "content": "# Requirements Ledger: em\nTier: standard\n\n- [x] 1. synthetic item\n"}}]},
    {"text": "Done."},
    {"tools": [{"name": "subagent", "arguments": {"agent": "builder", "task": "[[replay:b-built]] build item 1"}}]},
    {"text": "Builder launched."}

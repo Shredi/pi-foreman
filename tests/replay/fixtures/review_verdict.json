@@ -2,7 +2,7 @@
  "foreman": {
   "q1": [
    {"tools": [{"name": "foreman_triage", "arguments": {"tier": "standard", "reason": "a feature"}}]},
-   {"tools": [{"name": "write", "arguments": {"path": ".workflow/LEDGER-qa.md", "content": "# Requirements Ledger: qa\n\n- [ ] 1. synthetic item\n"}}]},
+   {"tools": [{"name": "write", "arguments": {"path": ".workflow/LEDGER-qa.md", "content": "# Requirements Ledger: qa\nTier: standard\n\n- [ ] 1. synthetic item\n"}}]},
    {"tools": [{"name": "subagent", "arguments": {"agent": "builder", "task": "[[replay:b-q2]] build item 1"}}]},
    {"text": "Builder launched."}
   ],
@@ -12,7 +12,7 @@
 
   "i1": [
    {"tools": [{"name": "foreman_triage", "arguments": {"tier": "standard", "reason": "a feature"}}]},
-   {"tools": [{"name": "write", "arguments": {"path": ".workflow/LEDGER-qi.md", "content": "# Requirements Ledger: qi\n\n- [ ] 1. one\n- [ ] 2. two\n- [ ] 3. three\n- [ ] 4. four\n- [ ] 5. five\n- [ ] 6. six\n- [ ] V. fresh-eyes verification passed\n"}}]},
+   {"tools": [{"name": "write", "arguments": {"path": ".workflow/LEDGER-qi.md", "content": "# Requirements Ledger: qi\nTier: standard\n\n- [ ] 1. one\n- [ ] 2. two\n- [ ] 3. three\n- [ ] 4. four\n- [ ] 5. five\n- [ ] 6. six\n- [ ] V. fresh-eyes verification passed\n"}}]},
    {"tools": [{"name": "subagent", "arguments": {"agent": "builder", "task": "[[replay:b-i2]] build items 1 to 6"}}]},
    {"text": "Builder launched."}
   ],

@@ -61,7 +61,7 @@ class TestLongWait(ReplayCase):
 
     def test_wake_turn_keeps_the_section_and_gets_its_own_stop_hold(self):
         """Review S3 (pi-foreman section on every model call of a wake run) and S12 (stop gate)."""
-        ledger = "# Requirements Ledger: replay\n\n- [ ] 1. first synthetic item\n"
+        ledger = "# Requirements Ledger: replay\nTier: standard\n\n- [ ] 1. first synthetic item\n"
         script = {"foreman": {
             "s1": [{"tools": [{"name": "write", "arguments": {"path": ".workflow/LEDGER-replay.md", "content": ledger}}]},
                    {"tools": [{"name": "foreman_wait", "arguments": {"action": "start", "kind": "timer", "seconds": 1, "note": "[[replay:s2]] t"}}]},

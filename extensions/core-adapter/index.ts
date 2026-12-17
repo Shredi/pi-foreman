@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { SteerWatch, foldSteer, pickupRuling, takeLateSteer } from "./steerwatch.ts";
 import type { ExtensionAPI, ExtensionContext, ToolCallEvent } from "@earendil-works/pi-coding-agent";
 import { REWRITTEN_TOOLS, changedField, changedText, gateSnapshotOf, lockInput, noteGateSnapshot, snapshotInput, unsafeField, unsafeText } from "./inputlock.ts";
-import { afterSpawn, beforeSpawn, changedFileOf, escalate, gateThreshold, initialCeremony, isTier, ledgerTier, onStrongLaunch, promptSignals, tierLine, TIERS, userOverride } from "./ceremony.ts";
+import { afterSpawn, beforeSpawn, changedFileOf, escalate, gateThreshold, initialCeremony, isTier, ledgerTier, onStrongLaunch, parseTierHeader, promptSignals, tierLine, TIERS, userOverride } from "./ceremony.ts";
 import { isSettled, defaultRefOf, coveredByHead } from "./settled.ts";
 import { checkTrivial, checkoutBaseline, cleanTreeStatus, effectiveRequired, escalationNote, skipper, trivialBuilderPath } from "./trivial.ts";
 import { baselineAt, dirtyPaths, memoCheckout, nearestDirectory, resolveCheckout, takeBaseline, unchangedSince, type CheckoutMemo, type DirtyBase, type DirtyEntry } from "./dirtybase.ts";
@@ -45,7 +45,7 @@ import type { OwnerAnswer, OwnerDeps } from "./gatedialog.ts";
 import { parseShell } from "./shellast.ts";
 import { CHILD_ASK_TIMEOUT_TEXT, CHILD_GONE_TEXT, childAskOffText, NO_PANE_TEXT } from "./presencewait.ts";
 import { HANDOFF_CHILD_NAMES, PATH_TOOL_NAMES, readRootsOfGate, tmpRoots } from "./pathrules.ts";
-import { toolPath } from "./pathnorm.ts";
+import { longForm, nativeResolver, toolPath } from "./pathnorm.ts";
 import type { GateRoots } from "./pathrules.ts";
 import type { Registration } from "./childext.ts";
 import { forceDetached } from "./detach.ts";
@@ -107,7 +107,7 @@ import { panelChecksLine } from "./panelchecks.ts";
 import type { PanelChecksCache } from "./panelchecks.ts";
 import { GitDriftWatch, mainNeedsGitGuard, patchForemanGitEnv, safeOpDriftPreflight } from "./gitdrift.ts";
 import { ClaudeConfigWatch } from "./claudedrift.ts";
-import { boundLedger, ensureSessionMarker, isLedgerTarget, markerPath } from "./marker.ts";
+import { boundLedger, ensureSessionMarker, isLedgerTarget, isLiveLedgerName, markerPath } from "./marker.ts";
 import { filler, fromJsonText } from "./jsontext.ts";
 import { CLAIM_CHECK_ENTRY, CLAIM_CHECK_NO_PLAN_TEXT, CLAIM_CHECK_MODEL_TEXT, CLAIM_CHECK_ROLE_TEXT, CLAIM_CHECK_SINGLE_TEXT, ClaimChecks, claimCheckCompleted, claimCheckInstructions, claimCheckRequiredText, latestClaimChecks, takeClaimCheck } from "./claimcheck.ts";
 import { checkParts, checkWorkCall, MAX_PARTS, NO_TOOL_FILE, partsLine, partsTaskLine, PART_STATUSES, writeNoToolMarker, writePartsFile, writeWork, WORK_TOOL } from "./worktool.ts";
@@ -186,6 +186,7 @@ import { agentDirFlag, harnessId } from "./harnessid.mjs";
 import { OpenDialogs, OPEN_DIALOG_MESSAGE_TYPE, dialogOf, reAskText, readOpenDialogs, removeOpenDialogs } from "./opendialog.ts";
 
 const DIALOGS_TOOL = "foreman_dialogs";
+const LEDGER_TIER_REQUIRED = "pi-foreman: [ledger_tier_required] Add `Tier: <tier>` under the title (trivial, standard, or heavy).";
 import { ChildRuns, UsageTail, rungOf } from "./runs.ts";
 import { childBashTimeout, type ChildBashTimeout } from "./bashtimeout.ts";
 import { reviewFactsForHead } from "./prready.ts";
@@ -2616,6 +2617,12 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     const failed = startErrors.get(ctx.sessionManager.getSessionId());
     if (failed !== undefined) throw new Error(failed);
     return startSession(ctx);
+  }
+
+  /** The live-name and raw-or-real parent checks used by ledger_bind, also for paths not yet created by write. */
+  function ledgerBindTarget(file: string): boolean {
+    const real = longForm(process.platform, file, nativeResolver);
+    return isLiveLedgerName(path.basename(real)) && [file, real].some((p) => path.basename(path.dirname(p)).toLowerCase() === ".workflow");
   }
 
   function refreshLedgerTier(s: Session): void {
@@ -5987,6 +5994,9 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         if (t.openFailure) notifyOnce(s, ctx, `open:${guard}`, t.openFailure);
         if (outcome.kind === "decision" && outcome.d.decision === "ask") s.trace?.emit({ event: "ask", guard, toolFamily: mapping.coreName, decision: askOutcome(s.isChild, t.result?.reason) });
         if (t.result) return t.result;
+        if (target && typeof input.content === "string" && ownWorkPath(s, target) && ledgerBindTarget(target) && !parseTierHeader(input.content)) {
+          return { block: true, reason: LEDGER_TIER_REQUIRED };
+        }
         if (guard === "ledger_guard_spawn" && agents.length > 0) {
           setCeremony(s, afterSpawn(s.ceremony));
           const modelOf = roleModelsOf(input);
@@ -7677,6 +7687,12 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           s.trace?.emit({ event: "guard", guard, toolFamily: event.toolName, decision: "skip", reason: "live_binding" });
           continue;
         }
+        if (guard === "ledger_bind" && file && ledgerBindTarget(file) && fs.statSync(file, { throwIfNoEntry: false })?.isFile()) {
+          const bound = boundLedger(s.markerDir, s.id);
+          if ((!bound || !isBoundLedgerPath(file, bound)) && !parseTierHeader(fs.readFileSync(file, "utf8"))) {
+            return { content: [...(withNote()?.content ?? event.content), { type: "text" as const, text: `Ledger left unbound. ${LEDGER_TIER_REQUIRED}` }] };
+          }
+        }
         const outcome = await run(s, ctx, guard, postToolPayload(event.toolName, input, payloadCtx(s, ctx), event.isError), mapping.coreName);
         if (outcome.kind === "failure") notifyOnce(s, ctx, `open:${guard}`, outcome.message);
       }
@@ -8885,11 +8901,18 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         }
       };
       if (live && real(live) !== real(file)) return { ok: false, text: `ledger_bound_elsewhere: this session is bound to ${live}; ${file} is left unbound.` };
+      if (!live) {
+        try {
+          if (!fs.statSync(file).isFile()) return { ok: false, text: `${LEDGER_TOOL}: ${file} is not a regular file.` };
+          if (!parseTierHeader(fs.readFileSync(file, "utf8"))) return { ok: false, text: LEDGER_TIER_REQUIRED };
+        } catch (err) {
+          return { ok: false, text: `${LEDGER_TOOL}: ${(err as Error).message}` };
+        }
+      }
     } else {
       try {
         fs.mkdirSync(path.dirname(file), { recursive: true });
-        const t = s.ceremony;
-        fs.writeFileSync(file, ledgerInitContent(plan.topic, t.triaged || t.source !== "default" ? t.tier : null, plan.texts), { encoding: "utf8", flag: "wx" });
+        fs.writeFileSync(file, ledgerInitContent(plan.topic, s.ceremony.tier, plan.texts), { encoding: "utf8", flag: "wx" });
         created = true;
       } catch (err) {
         if ((err as NodeJS.ErrnoException).code === "EEXIST") return { ok: false, text: `ledger_exists: ${file} exists; call init again without texts to bind it.` };

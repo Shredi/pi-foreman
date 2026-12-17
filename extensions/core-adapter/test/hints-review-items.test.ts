@@ -11,7 +11,7 @@ import { r11Rig, reviewAllowOpts } from "./_r11rig.ts";
 const py = await resolvePython({ envPath: process.env.PI_FOREMAN_PYTHON, platform: process.platform, spawner: defaultSpawner });
 const skip = !py.ok ? "no Python >= 3.13" : false;
 
-const ledger = `# B\n\n${Array.from({ length: 4 }, (_, i) => `- [ ] ${i + 1}. beta item ${i + 1}`).join("\n")}\n- [ ] V. verify\n`;
+const ledger = `# B\nTier: standard\n\n${Array.from({ length: 4 }, (_, i) => `- [ ] ${i + 1}. beta item ${i + 1}`).join("\n")}\n- [ ] V. verify\n`;
 
 test("the hint of a review launch with items [1, \"V\"] lands on items 1 and V only", { skip }, async (t) => {
   const a = await r11Rig(t, { default: "standard" }, reviewAllowOpts());

@@ -18,7 +18,7 @@
       "name": "write",
       "arguments": {
        "path": ".workflow/LEDGER-la.md",
-       "content": "# Requirements Ledger: la\n\n- [ ] 1. a\n- [ ] 2. b\n- [ ] 3. c\n- [ ] 4. d\n"
+       "content": "# Requirements Ledger: la\nTier: standard\n\n- [ ] 1. a\n- [ ] 2. b\n- [ ] 3. c\n- [ ] 4. d\n"
       }
      }
     ]
@@ -145,7 +145,7 @@
       "name": "write",
       "arguments": {
        "path": ".workflow/LEDGER-lb.md",
-       "content": "# Requirements Ledger: lb\n\n- [ ] 1. a\n- [ ] 2. b\n- [ ] 3. c\n- [ ] 4. d\n"
+       "content": "# Requirements Ledger: lb\nTier: standard\n\n- [ ] 1. a\n- [ ] 2. b\n- [ ] 3. c\n- [ ] 4. d\n"
       }
      }
     ]
@@ -240,7 +240,7 @@
       "name": "write",
       "arguments": {
        "path": ".workflow/LEDGER-lc.md",
-       "content": "# Requirements Ledger: lc\n\n- [x] 1. a\n- [ ] V. fresh-eyes verification passed\n"
+       "content": "# Requirements Ledger: lc\nTier: standard\n\n- [x] 1. a\n- [ ] V. fresh-eyes verification passed\n"
       }
      }
     ]
@@ -318,7 +318,7 @@
       "name": "write",
       "arguments": {
        "path": ".workflow/LEDGER-ld.md",
-       "content": "# Requirements Ledger: ld\n\n- [x] 1. a\n- [ ] V. fresh-eyes verification passed\n"
+       "content": "# Requirements Ledger: ld\nTier: standard\n\n- [x] 1. a\n- [ ] V. fresh-eyes verification passed\n"
       }
      }
     ]
@@ -418,7 +418,7 @@
       "name": "write",
       "arguments": {
        "path": ".workflow/LEDGER-lf.md",
-       "content": "# Requirements Ledger: lf\n\n- [ ] 1. a\n- [ ] 2. b\n- [ ] 3. c\n- [ ] 4. d\n"
+       "content": "# Requirements Ledger: lf\nTier: standard\n\n- [ ] 1. a\n- [ ] 2. b\n- [ ] 3. c\n- [ ] 4. d\n"
       }
      }
     ]
@@ -513,7 +513,7 @@
       "name": "write",
       "arguments": {
        "path": ".workflow/LEDGER-lg.md",
-       "content": "# Requirements Ledger: lg\n\n- [ ] 1. a\n- [ ] V. fresh-eyes verification passed\n"
+       "content": "# Requirements Ledger: lg\nTier: standard\n\n- [ ] 1. a\n- [ ] V. fresh-eyes verification passed\n"
       }
      }
     ]
@@ -570,7 +570,7 @@
       "name": "write",
       "arguments": {
        "path": ".workflow/LEDGER-lh.md",
-       "content": "# Requirements Ledger: lh\n\n- [ ] 1. a\n- [ ] 2. b\n"
+       "content": "# Requirements Ledger: lh\nTier: standard\n\n- [ ] 1. a\n- [ ] 2. b\n"
       }
      }
     ]
@@ -606,7 +606,7 @@
       "name": "write",
       "arguments": {
        "path": ".workflow/LEDGER-li.md",
-       "content": "# Requirements Ledger: li\n\n- [ ] 1. a\n- [ ] V. fresh-eyes verification passed\n"
+       "content": "# Requirements Ledger: li\nTier: standard\n\n- [ ] 1. a\n- [ ] V. fresh-eyes verification passed\n"
       }
      }
     ]

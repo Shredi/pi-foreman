@@ -2,7 +2,7 @@
  "foreman": {
   "n1": [
    {"tools": [{"name": "foreman_triage", "arguments": {"tier": "standard", "reason": "a feature"}}]},
-   {"tools": [{"name": "write", "arguments": {"path": ".workflow/LEDGER-ns.md", "content": "# Requirements Ledger: ns\n\n- [x] 1. synthetic item\n"}}]},
+   {"tools": [{"name": "write", "arguments": {"path": ".workflow/LEDGER-ns.md", "content": "# Requirements Ledger: ns\nTier: standard\n\n- [x] 1. synthetic item\n"}}]},
    {"tools": [{"name": "subagent", "arguments": {"agent": "builder", "task": "[[replay:b-n2]] build item 1"}}]},
    {"text": "Builder launched."}
   ],

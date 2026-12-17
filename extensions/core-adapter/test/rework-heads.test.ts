@@ -212,7 +212,7 @@ test("world: an item PASS or a FAIL on the head does not take it out of the set"
   const { w, heads: [h1] } = fresh(t);
   seed(w, [rec({ head: h1 })]);
   const a = await w.adapter("startup");
-  await a.writeLedger("# Ledger\n- [ ] 1. item\n- [ ] V. Verified by a reviewer\n");
+  await a.writeLedger("# Ledger\nTier: standard\n- [ ] 1. item\n- [ ] V. Verified by a reviewer\n");
   writeRework(w.handoff);
   await read(a);
   await review(a, "PASS", "review items 1 of the diff");

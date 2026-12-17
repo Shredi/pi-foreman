@@ -132,7 +132,19 @@ class TestLedgerFlow(ReplayCase):
 
 
 class TestWriteGate(ReplayCase):
-    """A session may not `write` over a ledger another session owns."""
+    def test_new_ledger_without_tier_is_not_written(self):
+        ledger = ".workflow/LEDGER-new.md"
+        script = {"foreman": {"no_tier": [
+            {"tools": [{"name": "write", "arguments": {"path": ledger, "content": "# Ledger\n\n- [ ] 1. Complete the work\n"}}]},
+            {"text": "Done."},
+        ]}}
+        rig = self.rig("no-tier", script)
+        pi = rig.start()
+        [(name, err, text)] = tool_results(pi.prompt("[[replay:no_tier]] start", timeout=60))
+        self.assertEqual((name, err), ("write", True))
+        self.assertIn("ledger_tier_required", text)
+        self.assertIn("Tier: <tier>", text)
+        self.assertFalse((rig.project / ledger).exists())
 
     def test_write_over_foreign_ledger_blocked(self):
         rig = self.rig("write", load_fixture("write_gate"))

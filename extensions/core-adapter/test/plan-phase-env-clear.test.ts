@@ -43,7 +43,7 @@ test("a plan-review PASS below heavy removes the flag from the env", async (t) =
   process.env[FLAG] = "1";
   const a: A = await w.adapter("startup");
   fs.appendFileSync(w.planFile, "\n## Decisions and assumptions\nNone.\n\n## Open questions\nNone.\n");
-  await a.writeLedger("# Ledger: x\n\n- [ ] 1. item\n");
+  await a.writeLedger("# Ledger: x\nTier: standard\n\n- [ ] 1. item\n");
   await a.tool("foreman_triage")!.execute("tr", { tier: "standard", reason: "test" }, undefined, undefined, a.ctx);
   assert.equal(process.env[FLAG], "1");
   assert.equal(await a.review("PASS"), null);

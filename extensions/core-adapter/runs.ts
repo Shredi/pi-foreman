@@ -131,7 +131,7 @@ export class ChildRuns {
     this.pending.delete(callId);
     const list = p?.role ? [p.role] : [...roles];
     this.rows.set(runId, { runId, launchId: p?.launchId ?? null, roles: list, rung: p?.rung ?? null, model: p?.model ?? null, startedAt: now, endedAt: this.takeEnded(runId) });
-    if (this.rows.size > 64) this.rows.delete(this.rows.keys().next().value as string);
+    this.trimEndedRows();
   }
 
   /**
@@ -159,12 +159,24 @@ export class ChildRuns {
 
   onRunEnd(runId: string, now = Date.now()): void {
     const r = this.rows.get(runId);
-    if (r) r.endedAt = now;
-    else {
+    if (r) {
+      r.endedAt = now;
+      this.trimEndedRows();
+    } else {
       // A foreground run ends before its tool_result names it.
       this.ended.set(runId, now);
       if (this.ended.size > 64) this.ended.delete(this.ended.keys().next().value as string);
     }
+  }
+
+  /** Bound the history without forgetting a live run. */
+  private trimEndedRows(): void {
+    if (this.rows.size <= 64) return;
+    let oldest: Row | undefined;
+    for (const r of this.rows.values()) {
+      if (r.endedAt !== null && (oldest?.endedAt == null || r.endedAt < oldest.endedAt)) oldest = r;
+    }
+    if (oldest) this.rows.delete(oldest.runId);
   }
 
   /** Duration (once ended) and priced cost of one run, by run id; null for an unknown run. */
