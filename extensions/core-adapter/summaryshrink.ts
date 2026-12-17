@@ -352,15 +352,12 @@ function parseHideBlocks(body: string[], mode: HideMode): { blocks: string[][]; 
   return { blocks, merged, mergedStart };
 }
 
-function parseTableBlock(block: string[]): { leadBlanks: string[]; rows: string[] } | null {
-  let start = 0;
-  while (start < block.length && block[start].trim() === "") start++;
-  let end = start;
+function sentTableEnd(block: string[], start: number): number {
+  const delimiter = block[start + 1];
+  if (!block[start].startsWith("|") || !delimiter || !/^\|[\s:|-]+$/.test(delimiter) || !delimiter.includes("-")) return start;
+  let end = start + 2;
   while (end < block.length && block[end].startsWith("|")) end++;
-  const rows = block.slice(start, end);
-  if (rows.length < 2) return null;
-  if (!/^\|[\s:|-]+$/.test(rows[1]) || !rows[1].includes("-")) return null;
-  return { leadBlanks: block.slice(0, start), rows };
+  return end - 1;
 }
 
 function sliceAtCodePoint(text: string, end: number): string {
@@ -372,41 +369,25 @@ function sliceAtCodePoint(text: string, end: number): string {
 
 function cutSingleBlock(prefixLines: string[], block: string[], cap: number, bottomCount: number): string[] {
   const bottomMarker = hideLine("keep-start", bottomCount);
-  const table = parseTableBlock(block);
-  if (table && [...prefixLines, ...table.leadBlanks, ...table.rows, bottomMarker].join("\n").length > cap) {
-    const withBlanks = [...prefixLines, ...table.leadBlanks, table.rows[0], table.rows[1], bottomMarker].join("\n").length <= cap;
-    const blanks = withBlanks ? table.leadBlanks : [];
-    if ([...prefixLines, ...blanks, table.rows[0], table.rows[1], bottomMarker].join("\n").length > cap) {
-      return [...prefixLines, bottomMarker];
-    }
-    let keepRows = 2;
-    while (keepRows < table.rows.length) {
-      const nextLen = [...prefixLines, ...blanks, ...table.rows.slice(0, keepRows + 1), bottomMarker].join("\n").length;
-      if (nextLen > cap) break;
-      keepRows++;
-    }
-    return [...prefixLines, ...blanks, ...table.rows.slice(0, keepRows), bottomMarker];
-  }
-
   let fence: SentFence | null = null;
   let lastFit = -1;
-  let closingAtFit: string | null = null;
-  for (let i = 0; i < block.length; i++) {
+  let closingAtFit: SentFence | null = null;
+  let len = [...prefixLines, bottomMarker].join("\n").length;
+  for (let i = 0; i < block.length;) {
+    // Outside code fences, test the entire table at its header, not one row at a time.
+    const end = fence ? i : sentTableEnd(block, i);
     fence = nextSentFence(block[i], fence);
-    const closing = fence ? fence.ch.repeat(fence.len) : null;
-    const len = [...prefixLines, ...block.slice(0, i + 1), ...(closing ? [closing] : []), bottomMarker].join("\n").length;
-    if (len <= cap) {
-      lastFit = i;
-      closingAtFit = closing;
-    } else {
-      break;
-    }
+    for (; i <= end; i++) len += block[i].length + 1;
+    if (len + (fence ? fence.len + 1 : 0) > cap) break;
+    lastFit = end;
+    closingAtFit = fence;
   }
   const firstContent = block.findIndex((line) => line.trim() !== "");
-  if (lastFit >= 0 && lastFit >= firstContent) {
-    return [...prefixLines, ...block.slice(0, lastFit + 1), ...(closingAtFit ? [closingAtFit] : []), bottomMarker];
+  if (firstContent >= 0 && lastFit >= firstContent) {
+    const closing = closingAtFit ? [closingAtFit.ch.repeat(closingAtFit.len)] : [];
+    return [...prefixLines, ...block.slice(0, lastFit + 1), ...closing, bottomMarker];
   }
-  if (firstContent < 0) return [...prefixLines, bottomMarker];
+  if (firstContent < 0 || sentTableEnd(block, firstContent) > firstContent) return [...prefixLines, bottomMarker];
   const first = block[firstContent];
   const leadBlanks = block.slice(0, firstContent);
   const opener = FENCE_RE.exec(first);

@@ -215,7 +215,7 @@ test("capSentSummary: cut inside an open code fence closes the fence before the 
   assertIdempotent(outTilde, "open tilde fence");
 });
 
-test("capSentSummary: tables stay whole when fitting, cut between body rows when oversized, or become marker if header fails", () => {
+test("capSentSummary: tables stay whole when fitting and become one marker when oversized", () => {
   const smallTable = "| col1 | col2 |\n| --- | --- |\n| r1 | v1 |\n| r2 | v2 |";
   const oldEntries = Array.from({ length: 100 }, (_, i) => `- done ${i} ${"x".repeat(70)}`).join("\n");
   const keepTable = `### Done\n${oldEntries}\n\n${smallTable}`;
@@ -228,13 +228,9 @@ test("capSentSummary: tables stay whole when fitting, cut between body rows when
   const bigTable = `### Blocked\n\n| key | val |\n| --- | --- |\n${bigTableRows}\n`;
   const outBig = capSentSummary(bigTable);
   assert.ok(outBig.length <= 2000, `oversized table ${outBig.length}`);
-  assert.ok(outBig.includes("| key | val |\n| --- | --- |"));
-  assert.ok(outBig.includes("| r000 |"));
-  assert.ok(!outBig.includes("| r099 |"));
+  assert.doesNotMatch(outBig, /^\|/m);
+  assert.equal(outBig.split("\n").length, 2);
   assert.match(outBig, HIDE_FURTHER);
-  for (const l of outBig.split("\n").filter((x) => x.startsWith("|"))) {
-    assert.ok(l.endsWith("|"), `row not cut mid-row: ${l}`);
-  }
   assertIdempotent(outBig, "oversized table");
 
   const hugeHeaderTable = `### Blocked\n| ${"h".repeat(2100)} | b |\n| --- | - |\n| 1 | 2 |`;
@@ -257,8 +253,26 @@ test("capSentSummary: an indented note does not break table detection", () => {
   const outRows = capSentSummary(`${heading}\n${table}\n| ${"b".repeat(2200)} |${note}`);
   const marker = HIDE_FURTHER.exec(outRows)?.[0];
   assert.ok(marker);
-  assert.equal(outRows, `${heading}\n${table}\n${marker}`);
-  assertIdempotent(outRows, "whole rows with note");
+  assert.equal(outRows, `${heading}\n${marker}`);
+  assertIdempotent(outRows, "oversized table with trailing note");
+});
+
+test("capSentSummary: tables after an indented lead note stay whole or become one marker", () => {
+  const prefix = "### Blocked\n  note\n\n";
+  const header = `| ${"h".repeat(1850)} |`;
+  const delimiter = `| ${"-".repeat(40)} |`;
+  const out = capSentSummary(`${prefix}${header}\n${delimiter}\n| ${"b".repeat(200)} |`);
+  const marker = HIDE_FURTHER.exec(out)?.[0];
+  assert.ok(marker);
+  assert.equal(out, `${prefix}${marker}`, "no header or delimiter from the oversized table");
+  assertIdempotent(out, "oversized table after note");
+
+  const table = "| h |\n| --- |\n| a |";
+  const fitting = capSentSummary(`${prefix}${table}\n  ${"x".repeat(2200)}`);
+  const fittingMarker = HIDE_FURTHER.exec(fitting)?.[0];
+  assert.ok(fittingMarker);
+  assert.equal(fitting, `${prefix}${table}\n${fittingMarker}`);
+  assertIdempotent(fitting, "fitting table after note");
 });
 
 test("capSentSummary: total cap 36,000 follows priority order and preserves protected sections", () => {
@@ -319,6 +333,17 @@ test("capSentSummary: total cap 36,000 follows priority order and preserves prot
   assert.equal(section(outSmall, "## Key Decisions"), capSentSummary(decisions), "Key Decisions untouched when Done suffices");
   assert.equal(section(outSmall, "## Goal"), capSentSummary(goal), "Goal untouched");
   assertIdempotent(outSmall, "small over total cap");
+
+  // Under more pressure, exhaust Done's savings before touching repeated Key Decisions.
+  const withoutGoalShrink = [goal, constraints, progress, done, wip, blocked, decisions, decisionsRep, other, next, crit, tail].join("\n\n");
+  const outMid = capSentSummary(withoutGoalShrink);
+  assert.ok(outMid.length <= 36_000);
+  assert.ok(section(outMid, "### Done").length < capSentSummary(done).length);
+  const cappedRepeat = section(capSentSummary(`${decisions}\n${decisionsRep}`), "## Key Decisions", 1);
+  assert.ok(section(outMid, "## Key Decisions", 1).length < cappedRepeat.length);
+  assert.equal(section(outMid, "## Critical Context"), capSentSummary(crit));
+  assert.equal(section(outMid, "## Goal"), capSentSummary(goal));
+  assertIdempotent(outMid, "mid priority");
 });
 
 test("capSentSummary: each increment in budget pressure shrinks only the next priority", () => {
