@@ -3846,15 +3846,9 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
 
   /** Item 4: a path the session's own work may change, inside its workspace root and outside the owned roots (handoff dirs, agent state). */
   const ownWorkPath = (s: Session, file: string): boolean => {
-    const realOf = (p: string): string => {
-      try {
-        return path.join(fs.realpathSync(path.dirname(p)), path.basename(p));
-      } catch {
-        return p;
-      }
-    };
+    const realOf = (p: string): string => longForm(platform, p, nativeResolver);
     const ws = workspaceOf(s.cwd).root;
-    const targets = [file, realOf(file)];
+    const targets = [file, path.join(realOf(path.dirname(file)), path.basename(file))];
     if (![ws, realOf(ws)].some((r) => targets.some((t) => underOwned(r, t, platform)))) return false;
     return ![...s.owned.readWrite, ...s.owned.readOnly].some((o) => [o, realOf(o)].some((r) => targets.some((t) => underOwned(r, t, platform))));
   };

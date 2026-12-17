@@ -20,6 +20,28 @@ const post = (a: Adapter, toolName: string, input: Record<string, unknown>) =>
   a.fire("tool_result", { toolName, toolCallId: "op", input, details: {}, content: [{ type: "text", text: "ok" }], isError: false }) as Promise<{ content: { text: string }[] } | undefined>;
 const bound = (w: World, a: Adapter) => boundLedger(path.resolve(w.project, "..", "agent", "pi-foreman", "state"), a.ctx.sessionManager.getSessionId());
 
+test("a ledger write binds when native realpath expands the workspace spelling", async (t) => {
+  const w = world(t, { ceremony: { planReview: false } });
+  const a = await w.adapter("startup");
+  const file = fileOf(w);
+  const content = header("standard").replaceAll("\n", "\r\n");
+  const expanded = path.join(path.dirname(w.project), "expanded-project-name");
+  const native = fs.realpathSync.native;
+  const spelling = t.mock.method(fs.realpathSync, "native", (p: Parameters<typeof native>[0], opts?: Parameters<typeof native>[1]) => {
+    if (p === w.project || (typeof p === "string" && p.startsWith(w.project + path.sep))) return expanded + p.slice(w.project.length);
+    return native(p, opts);
+  });
+  try {
+    assert.equal((await a.checkCall("write", { path: file, content }))?.block, undefined);
+    fs.writeFileSync(file, content);
+    await post(a, "write", { path: file, content });
+  } finally {
+    spelling.mock.restore();
+  }
+  assert.equal(bound(w, a), native(file));
+  assert.equal(tierOf(w).tier, "standard");
+});
+
 for (const kind of ["symlink", "dangling symlink", "directory", "redirected workflow"] as const) {
   test(`init rejects ${kind} before reading ledger bytes`, async (t) => {
     const w = world(t);

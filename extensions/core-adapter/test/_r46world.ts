@@ -51,7 +51,7 @@ export interface WorldOpts {
 
 export function world(t: { after(fn: () => void | Promise<void>): void }, o: WorldOpts = {}) {
   const saved = Object.fromEntries(KEYS.map((k) => [k, process.env[k]]));
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pf-r46-")));
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "pf-r46-")));
   const shutdowns: (() => Promise<unknown>)[] = [];
   t.after(async () => {
     for (const s of shutdowns) {
