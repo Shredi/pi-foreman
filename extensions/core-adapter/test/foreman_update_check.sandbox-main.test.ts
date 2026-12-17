@@ -14,7 +14,7 @@ const module = "foreman_update_check";
 test("update-check registration uses argparse and declares unrecorded .pi inputs", async () => {
   const entry = PORTS[module]!;
   assert.equal(await entry.load(), main);
-  assert.deepEqual(entry.files, ["foreman-update-check.ts", "paritykit.ts", "ledgerargs.ts", "pyjson.ts", "pytext.ts", "hookio.ts", "pypath.ts"].map((name) => `extensions/core-adapter/${name}`));
+  assert.deepEqual(entry.files, ["foreman-update-check.ts", "paritykit.ts", "spawn.ts", "ledgerargs.ts", "pyjson.ts", "pytext.ts", "hookio.ts", "pypath.ts"].map((name) => `extensions/core-adapter/${name}`));
   assert.deepEqual(entry.ops, ["text", "json"]);
   assert.equal(entry.unrecorded, true);
   const rec = emptyRecord();

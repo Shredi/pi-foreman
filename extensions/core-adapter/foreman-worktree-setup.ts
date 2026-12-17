@@ -70,6 +70,7 @@ function collectCopyError(copy: Copy, e: unknown, from: string, to: string): voi
   const file = (e as NodeJS.ErrnoException | undefined)?.path;
   const why = pyFsError(e, [typeof file === "string" ? file : from], copy.platform);
   if (!(why instanceof PyOSError)) throw e;
+  // shutil.Error holds str(error), including a SpecialFileError's backtick-quoted name.
   copy.errors.push([from, to, why.message]);
 }
 

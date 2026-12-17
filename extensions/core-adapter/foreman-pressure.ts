@@ -1,7 +1,7 @@
 // TypeScript twin of scripts/foreman_pressure.py. Files and subprocesses go through PortIo.
 import { randomBytes } from "node:crypto";
 import * as os from "node:os";
-import { envGet, isPyException, isSandboxRefusal, pyFsError, pyOutput } from "./hookio.ts";
+import { envGet, isPyException, isSandboxRefusal, pyChildText, pyFsError, pyOutput } from "./hookio.ts";
 import { ArgExit, Parser, pyIntArg, terminalColumns } from "./ledgerargs.ts";
 import { LoneSurrogatePathError, type PortIo, type PortOutput } from "./paritykit.ts";
 import { dict, pyEq, pyJsonDumps, pyJsonParse, pyJsonReadFile, pyTruthy, ValueError, type PyDict, type PyValue } from "./pyjson.ts";
@@ -51,10 +51,12 @@ export async function memMacos(io: PortIo): Promise<bigint> {
   const r = await io.spawn("vm_stat", [], { cwd: io.cwd, env: io.env, timeoutMs: 5000, signal: io.signal });
   if (r.error) throw r.error;
   if (r.timedOut) throw new PyUncaught("TimeoutExpired", "vm_stat");
-  const page = BigInt(/page size of (\d+) bytes/.exec(r.stdout)?.[1] ?? "4096");
+  // Python captures only stdout; invalid bytes in the discarded stderr are immaterial.
+  const stdout = pyChildText(r.rawStdout ?? r.stdout);
+  const page = BigInt(/page size of (\d+) bytes/.exec(stdout)?.[1] ?? "4096");
   let pages = 0n;
   for (const key of ["Pages free", "Pages inactive", "Pages speculative"]) {
-    pages += BigInt(new RegExp(`^${key}:\\s+(\\d+)`, "m").exec(r.stdout)?.[1] ?? "0");
+    pages += BigInt(new RegExp(`^${key}:\\s+(\\d+)`, "m").exec(stdout)?.[1] ?? "0");
   }
   return pages * page / BigInt(MIB);
 }

@@ -5,6 +5,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
+import { PyOSError, pyRepr } from "./pytext.ts";
 import type { SpawnOptions, SpawnResult, Spawner } from "./spawn.ts";
 
 // ---------------------------------------------------------------------------------------------------------------------------------
@@ -368,18 +369,21 @@ export function createFileRoot(root: string, opts: { cwd?: string; onEffect?: (e
         if (code === "ENOENT" || code === "ENOTDIR") return null;
         throw e;
       }
-      return Number(st.mtimeNs / 1_000_000_000n) + Number(st.mtimeNs % 1_000_000_000n) * 1e-9;
+      // Python uses the OS timespec (floor seconds, nonnegative nanoseconds).
+      const ns = (st.mtimeNs % 1_000_000_000n + 1_000_000_000n) % 1_000_000_000n;
+      return Number((st.mtimeNs - ns) / 1_000_000_000n) + Number(ns) * 1e-9;
     },
     utime(p) {
-      const t = Date.now() / 1000;
+      const t = String(Date.now() / 1000);
       fs.utimesSync(fsArg(resolve(p)), t, t);
     },
     copyTimes(from, to, { followSymlinks = true, copyFile = false } = {}) {
       const a = fsArg(followSymlinks ? resolve(from, false) : resolveEntry(from));
       const st = (followSymlinks ? fs.statSync : fs.lstatSync)(a, { bigint: true });
-      if (copyFile) this.copyFile(from, to);
+      if (copyFile) this.copyFile(from, to); // also checks for special files before opening either path
       const b = fsArg(followSymlinks ? resolve(to) : resolveEntry(to, true));
-      const seconds = (ns: bigint): number => Number(ns / 1_000_000_000n) + Number(ns % 1_000_000_000n) / 1e9;
+      // Node treats a negative number as "now" but accepts negative numeric strings.
+      const seconds = (ns: bigint): string => String(Number(ns / 1_000_000_000n) + Number(ns % 1_000_000_000n) / 1e9);
       try {
         (followSymlinks ? fs.utimesSync : fs.lutimesSync)(b, seconds(st.atimeNs), seconds(st.mtimeNs));
       } catch (e) {
@@ -506,11 +510,23 @@ export function createFileRoot(root: string, opts: { cwd?: string; onEffect?: (e
       note({ op: "rmdir", path: normalized(p) });
     },
     copyFile(from, to) {
-      const a = resolve(from);
-      const b = resolve(to);
-      fs.copyFileSync(fsArg(a), fsArg(b));
+      const a = fsArg(resolve(from));
+      const b = fsArg(resolve(to));
+      // shutil.copyfile checks both entries before opening either: opening a FIFO could block.
+      const inputs = [[a, from], [b, to]] as const;
+      const stats = inputs.map(([p]) => fs.statSync(p, { throwIfNoEntry: false }));
+      for (const [i, [, name]] of inputs.entries()) {
+        if (stats[i]?.isFIFO()) throw new PyOSError(`\`${name}\` is a named pipe`);
+      }
+      for (const [i, [, name]] of inputs.entries()) {
+        if (!stats[i]?.isSocket()) continue;
+        // Python opens the socket as a file; libuv on macOS reports its open errno as unknown.
+        if (process.platform === "darwin") throw new PyOSError(`[Errno ${os.constants.errno.EOPNOTSUPP}] Operation not supported on socket: ${pyRepr(name)}`);
+        if (process.platform === "linux") throw new PyOSError(`[Errno ${os.constants.errno.ENXIO}] No such device or address: ${pyRepr(name)}`);
+      }
+      fs.copyFileSync(a, b);
       note({ op: "copyfile", from: normalized(from), to: normalized(to) });
-      note({ op: "write", path: normalized(to), blob: blobOfBytes(fs.readFileSync(fsArg(b))) });
+      note({ op: "write", path: normalized(to), blob: blobOfBytes(fs.readFileSync(b)) });
     },
     move(from, to) {
       const a = resolve(from);
@@ -1195,18 +1211,24 @@ export function replaySpawner(children: readonly RecordedChild[], o: ReplayOptio
       ? recTemp.names.flatMap((n, i) => (liveTemp.names[i] ? [{ form: trimSep(n), repl: liveTemp.names[i]! }] : []))
       : [];
     const mapTemp = (t: string): string => (toLive.length === 0 ? t : replaceRoots(t, toLive, TEMP_END));
-    const answer = (b: Blob): string => (o.mapOut && rawOfBlob(b) === undefined ? o.mapOut(mapTemp(blobText(b))) : blobText(b));
-    if (rec.error === "TimeoutExpired") return { code: null, stdout: rec.output === "none" ? "" : answer(rec.stdout), stderr: rec.output === "none" ? "" : answer(rec.stderr), timedOut: true };
     if (rec.error === "FileNotFoundError" || rec.error === "PermissionError") {
       const e = Object.assign(new Error(`${rec.error}: ${command}`), { code: rec.error === "FileNotFoundError" ? "ENOENT" : "EACCES" });
       return { code: null, stdout: "", stderr: "", error: e, timedOut: false };
     }
-    if (rec.error && rec.error !== "CalledProcessError") return stop(k);
+    const timedOut = rec.error === "TimeoutExpired";
+    if (rec.error && rec.error !== "CalledProcessError" && !timedOut) return stop(k);
+    if (rec.output === "none") return { code: timedOut ? null : rec.exit, stdout: "", stderr: "", timedOut };
+    const rawStdout = rawOfBlob(rec.stdout), rawStderr = rawOfBlob(rec.stderr);
+    const answer = (b: Blob, raw: Buffer | undefined): string => {
+      const text = blobText(b);
+      return o.mapOut && !raw ? o.mapOut(mapTemp(text)) : text;
+    };
     return {
-      code: rec.exit,
-      stdout: rec.output === "none" ? "" : answer(rec.stdout),
-      stderr: rec.output === "none" ? "" : answer(rec.stderr),
-      timedOut: false,
+      code: timedOut ? null : rec.exit,
+      stdout: answer(rec.stdout, rawStdout),
+      stderr: answer(rec.stderr, rawStderr),
+      ...(rawStdout ? { rawStdout } : {}), ...(rawStderr ? { rawStderr } : {}),
+      timedOut,
     };
   };
   return {
@@ -1486,7 +1508,8 @@ export function pythonStdoutSurrogateEscape(flags: readonly string[], env: Recor
   const locale = env.LC_ALL || env.LC_CTYPE || env.LANG || "C";
   if (["C", "POSIX", "C.UTF-8", "C.utf8", "UTF-8"].includes(locale)) return true;
   // A conventional language locale is strict when installed, regardless of its codeset.
-  // Node does not expose libc's installed locales. A malformed name falls back to C.
+  // Step 12 locale exception (brief-9.md): under -E -s Node cannot query libc's installed locales or use their legacy encodings.
+  // A conventional but uninstalled name stays strict here; only a malformed name falls back to C.
   return !/^[a-z]{2,3}(?:_[A-Z]{2})?(?:\.[\w-]+)?(?:@[\w-]+)?$/.test(locale);
 }
 

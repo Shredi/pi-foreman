@@ -2,7 +2,7 @@
 import * as os from "node:os";
 import * as path from "node:path";
 import { pyAbspath, pyJoin, pyPathFor, pyPurePath } from "./pypath.ts";
-import { envGet, isPyException, isSandboxRefusal, pyFsError, pyOutput } from "./hookio.ts";
+import { envGet, isPyException, isSandboxRefusal, pyChildText, pyFsError, pyOutput } from "./hookio.ts";
 import { ArgExit, Parser, terminalColumns } from "./ledgerargs.ts";
 import { LoneSurrogatePathError, type PortIo, type PortOutput } from "./paritykit.ts";
 import { dict, isDict, pyJsonDumps, pyJsonParse, pyJsonReadFile, pyStr, pyTruthy, ValueError, type PyDict, type PyValue } from "./pyjson.ts";
@@ -187,10 +187,17 @@ export async function harnessId(pkgRoot: string, io: PortIo): Promise<HarnessId>
   }
   try {
     const r = await io.spawn("git", ["-C", pkgRoot, "rev-parse", "HEAD"], { cwd: io.cwd, env: io.env, timeoutMs: 3000 });
-    const c = !r.error && !r.timedOut && r.code === 0 ? pyStrip(r.stdout) : "";
-    if (/^[0-9a-f]{7,64}$/.test(c)) commit = c;
+    if (!r.error && !r.timedOut) {
+      // communicate() decodes stdout first, then stderr, even on a nonzero exit.
+      const c = pyStrip(pyChildText(r.rawStdout ?? r.stdout));
+      pyChildText(r.rawStderr ?? r.stderr);
+      if (r.code === 0 && /^[0-9a-f]{7,64}$/.test(c)) commit = c;
+    }
   } catch (e) {
-    if (isSandboxRefusal(e) || !isPyException(e)) throw e;
+    const code = (e as NodeJS.ErrnoException | undefined)?.code;
+    const osError = e instanceof PyOSError || (code !== undefined && Object.hasOwn(os.constants.errno, code));
+    const subprocessError = e instanceof PyUncaught && ["SubprocessError", "CalledProcessError", "TimeoutExpired"].includes(e.type);
+    if (!osError && !subprocessError) throw e;
   }
   return { version, commit };
 }
@@ -408,7 +415,10 @@ export async function main(argv: string[], io: PortIo): Promise<PortOutput> {
   catch (e) {
     const platform = process.platform;
     if (e instanceof ArgExit) return pyOutput({ exit: e.code, stdout: e.stdout, stderr: e.stderr }, platform, [], Boolean(io.stdoutSurrogateEscape));
-    if (e instanceof PyUncaught) return pyOutput({ exit: 1, stdout: "", stderr: `${e.type}: ${e.message}\n` }, platform, [], Boolean(io.stdoutSurrogateEscape));
+    if (e instanceof PyUncaught || e instanceof PyUnicodeDecodeError) {
+      const type = e instanceof PyUncaught ? e.type : "UnicodeDecodeError";
+      return pyOutput({ exit: 1, stdout: "", stderr: `${type}: ${e.message}\n` }, platform, [], Boolean(io.stdoutSurrogateEscape));
+    }
     throw e;
   }
 }

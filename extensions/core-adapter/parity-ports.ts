@@ -67,6 +67,7 @@ export const PORTS: Record<string, PortEntry> = {
     files: [
       "extensions/core-adapter/foreman-pressure.ts",
       "extensions/core-adapter/paritykit.ts",
+      "extensions/core-adapter/spawn.ts",
       "extensions/core-adapter/ledgerargs.ts",
       "extensions/core-adapter/pyjson.ts",
       "extensions/core-adapter/pytext.ts",
@@ -81,6 +82,7 @@ export const PORTS: Record<string, PortEntry> = {
     files: [
       "extensions/core-adapter/foreman-update-check.ts",
       "extensions/core-adapter/paritykit.ts",
+      "extensions/core-adapter/spawn.ts",
       "extensions/core-adapter/ledgerargs.ts",
       "extensions/core-adapter/pyjson.ts",
       "extensions/core-adapter/pytext.ts",

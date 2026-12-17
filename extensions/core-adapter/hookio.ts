@@ -6,7 +6,7 @@ import { getSystemErrorMessage } from "node:util";
 import { encodeSurrogateEscapes, isUtf8, LoneSurrogatePathError, type FileRoot, type PortOutput } from "./paritykit.ts";
 import { gettempdir } from "./ledgerrules.ts";
 import { probeDir } from "./ledgercore.ts";
-import { PyOSError, pyOSError, pyRepr, PyUncaught, PyUnicodeDecodeError } from "./pytext.ts";
+import { decodeUtf8Strict, PyOSError, pyOSError, pyRepr, PyUncaught, PyUnicodeDecodeError } from "./pytext.ts";
 import { ShlexValueError } from "./pyshlex.ts";
 
 /** Python text-stream newline translation, applied once to the complete output stream. */
@@ -30,6 +30,11 @@ function utf8Error(text: string, surrogateescape = false): PyUncaught | undefine
   while (end + 1 < chars.length && lone(chars[end + 1]!)) end++;
   const where = end === start ? `character '\\u${chars[start]!.charCodeAt(0).toString(16)}' in position ${start}` : `characters in position ${start}-${end}`;
   return new PyUncaught("UnicodeEncodeError", `'utf-8' codec can't encode ${where}: surrogates not allowed`);
+}
+
+/** subprocess text mode: strict decoding before universal newlines. Step 12 uses UTF-8 even in legacy libc locales. */
+export function pyChildText(output: Buffer | string): string {
+  return (typeof output === "string" ? output : decodeUtf8Strict(output)).replace(/\r\n?/g, "\n");
 }
 
 /** Encode stdout per print call. A failed print leaves anything already written to the stream intact. */

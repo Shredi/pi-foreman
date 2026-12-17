@@ -1,5 +1,8 @@
 // Process spawning with a hard timeout. No shell, hidden window on Windows.
+import { isUtf8 } from "node:buffer";
 import { spawn } from "node:child_process";
+import type { Readable } from "node:stream";
+import { StringDecoder } from "node:string_decoder";
 
 export interface SpawnOptions {
   input?: string;
@@ -19,6 +22,9 @@ export interface SpawnResult {
   signal?: NodeJS.Signals | null;
   stdout: string;
   stderr: string;
+  /** Original captured bytes, present only for a stream that is not valid UTF-8. */
+  rawStdout?: Buffer;
+  rawStderr?: Buffer;
   /** Set when the process could not be started (ENOENT, EACCES, bad cwd). */
   error?: Error;
   timedOut: boolean;
@@ -30,20 +36,43 @@ const MAX_OUTPUT = 1024 * 1024;
 const ABORT_KILL_GRACE_MS = 2000;
 const TIMEOUT_PIPE_DRAIN_MS = 100;
 
+/** Retain the same chunks as setEncoding("utf8"): the cap counts UTF-16 units before each append. */
+function capture(stream: Readable | null): () => Buffer {
+  const decoder = new StringDecoder("utf8");
+  const chunks: Buffer[] = [];
+  let length = 0;
+  stream?.on("data", (chunk: Buffer) => {
+    if (length >= MAX_OUTPUT) return;
+    length += decoder.write(chunk).length;
+    chunks.push(chunk);
+  });
+  return () => {
+    const bytes = Buffer.concat(chunks);
+    if ((length >= MAX_OUTPUT || !stream?.readableEnded) && decoder.end()) {
+      // An unfinished UTF-8 suffix had not been delivered by setEncoding. Don't report a
+      // synthetic decoding error for a split character beyond the capture boundary.
+      let i = bytes.length - 1;
+      while (i > 0 && (bytes[i]! & 0xc0) === 0x80) i--;
+      return bytes.subarray(0, i);
+    }
+    return bytes;
+  };
+}
+
 export const defaultSpawner: Spawner = (command, args, options) =>
   new Promise((resolve) => {
-    let stdout = "";
-    let stderr = "";
     let timedOut = false;
     let settled = false;
-    const finish = (result: SpawnResult): void => {
+    const finish = (result: Omit<SpawnResult, "stdout" | "stderr">): void => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       clearTimeout(killTimer);
       clearTimeout(pipeTimer);
       options.signal?.removeEventListener("abort", onAbort);
-      resolve(result);
+      const stdout = capturedStdout(), stderr = capturedStderr();
+      resolve({ ...result, stdout: stdout.toString("utf8"), stderr: stderr.toString("utf8"),
+        ...(isUtf8(stdout) ? {} : { rawStdout: stdout }), ...(isUtf8(stderr) ? {} : { rawStderr: stderr }) });
     };
     let killTimer: ReturnType<typeof setTimeout> | undefined;
     let pipeTimer: ReturnType<typeof setTimeout> | undefined;
@@ -64,7 +93,7 @@ export const defaultSpawner: Spawner = (command, args, options) =>
         } catch {
           // already gone
         }
-        finish({ code: null, stdout, stderr, error: abortError(), timedOut });
+        finish({ code: null, error: abortError(), timedOut });
       }, ABORT_KILL_GRACE_MS);
     };
     if (options.signal?.aborted) {
@@ -105,19 +134,13 @@ export const defaultSpawner: Spawner = (command, args, options) =>
         // The child may already have exited; close still accounts for its pipes.
       }
     }, options.timeoutMs);
-    child.stdout?.setEncoding("utf8");
-    child.stderr?.setEncoding("utf8");
-    child.stdout?.on("data", (chunk: string) => {
-      if (stdout.length < MAX_OUTPUT) stdout += chunk;
-    });
-    child.stderr?.on("data", (chunk: string) => {
-      if (stderr.length < MAX_OUTPUT) stderr += chunk;
-    });
+    const capturedStdout = capture(child.stdout);
+    const capturedStderr = capture(child.stderr);
     child.on("exit", drainTimedOutPipes);
     child.on("error", (error) => {
-      if (!timedOut) finish({ code: null, stdout, stderr, error, timedOut });
+      if (!timedOut) finish({ code: null, error, timedOut });
     });
-    child.on("close", (code, signal) => finish({ code: timedOut ? null : code, stdout, stderr, timedOut, ...(signal ? { signal } : {}), ...(aborted ? { error: abortError() } : {}) }));
+    child.on("close", (code, signal) => finish({ code: timedOut ? null : code, timedOut, ...(signal ? { signal } : {}), ...(aborted ? { error: abortError() } : {}) }));
     options.signal?.addEventListener("abort", onAbort, { once: true });
     child.stdin?.on("error", () => {
       // EPIPE when the child exits before reading stdin; the exit code tells the story.
