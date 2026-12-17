@@ -18,6 +18,8 @@ export interface WarmWireOpts {
   isChild: boolean;
   /** Derived claude-bridge TTL in seconds (bridgettl.ts); absent or null = none. */
   bridgeTtl?(): number | null;
+  /** Preflight at registry dispatch, also for the doctor probe. May refuse the request. */
+  beforeModelCall?(ctx: ExtensionContext, provider: string, api: string): void;
   /** The latest event context of the foreman session. */
   ctx(): ExtensionContext | null;
   /** The merged config object. */
@@ -54,7 +56,7 @@ export function childrenOff(config: unknown, provider: string): boolean {
 }
 
 /** The Pi side of the replay for a context: Pi's converter, the thinking level, the session id, the retention and the registry's `streamSimple`. Shared by the idle warm and `/foreman doctor warm`. */
-export async function liveReplayApi(o: Pick<WarmWireOpts, "pi" | "hidden">, ctx: ExtensionContext): Promise<ReplayApi> {
+export async function liveReplayApi(o: Pick<WarmWireOpts, "pi" | "hidden" | "beforeModelCall">, ctx: ExtensionContext): Promise<ReplayApi> {
   const { convertToLlm } = await import("@earendil-works/pi-coding-agent");
   return {
     convertToLlm: (m) => convertToLlm(m as never) as unknown[],
@@ -62,7 +64,11 @@ export async function liveReplayApi(o: Pick<WarmWireOpts, "pi" | "hidden">, ctx:
     thinkingLevel: () => o.pi.getThinkingLevel(),
     sessionId: () => ctx.sessionManager.getSessionId(),
     cacheRetention: () => (process.env.PI_CACHE_RETENTION === "long" ? "long" : "short"),
-    streamSimple: (model, context, options) => (ctx.modelRegistry as never as { streamSimple(m: unknown, c: unknown, op: unknown): { result(): Promise<unknown> } }).streamSimple(model, context, options),
+    streamSimple: (model, context, options) => {
+      const request = model as NonNullable<ExtensionContext["model"]>;
+      o.beforeModelCall?.(ctx, request.provider, request.api);
+      return (ctx.modelRegistry as never as { streamSimple(m: unknown, c: unknown, op: unknown): { result(): Promise<unknown> } }).streamSimple(model, context, options);
+    },
   };
 }
 

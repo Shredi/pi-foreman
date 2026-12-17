@@ -566,7 +566,7 @@
       "id": "bridge-isolation",
       "area": "safety",
       "title": "Claude bridge isolation",
-      "purpose": "With the Claude bridge, points `CLAUDE_CONFIG_DIR` at an empty folder so the host's Claude Code settings, hooks and plugins do not load into bridge turns. `bridge.promptCacheTtl` sets Claude Code's prompt-cache TTL for bridge turns: 1h for the foreman, 5m for subagents.",
+      "purpose": "When the Claude bridge is installed, points `CLAUDE_CONFIG_DIR` at a separate folder so bridge calls (including judges on other providers) do not load the host's Claude Code settings, hooks or plugins. `bridge.promptCacheTtl` sets Claude Code's prompt-cache TTL for bridge turns: 1h for the foreman, 5m for subagents.",
       "doc": "docs/safety.md#bridge-isolation",
       "keys": ["bridge.isolateClaudeConfig", "bridge.promptCacheTtl"],
       "commands": ["/foreman trust", "/foreman trust bridge"],

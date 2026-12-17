@@ -24,7 +24,7 @@ type Call = { model: { provider: string; id: string }; context: { messages: Msg[
 type Request = Call & { headers: Json };
 
 /** Events whose handlers the script drives: the whole discovered list of each runs in the session. */
-const DRIVEN = new Set(["input", "before_agent_start", "context", "context_with_system", "before_provider_request", "before_provider_headers", "message_end", "tool_call", "tool_result", "session_before_compact", "turn_end", "agent_before_settle", "cache_warming_decision"]);
+const DRIVEN = new Set(["resources_discover", "input", "before_agent_start", "context", "context_with_system", "before_provider_request", "before_provider_headers", "message_end", "tool_call", "tool_result", "session_before_compact", "turn_end", "agent_before_settle", "cache_warming_decision"]);
 /** Request-changing events the script does not drive, each with the reason it cannot change the cached prefix. */
 const NOT_DRIVEN: Record<string, string> = {
   session_before_tree: "branch navigation only supplies a summary for the abandoned branch; the script has no tree navigation",
@@ -315,6 +315,11 @@ test("the idle warm equals the last real request after every stage of a scripted
   const toolNames = (q: ReturnType<typeof view>) => q.tools.map((x) => x.name);
 
   // ---- the script ----------------------------------------------------------------------------------------------------------
+  // Pi discovers additional resources after session_start (already fired by r11Rig).
+  await each("resources_discover", { cwd: r.ctx.cwd, reason: "startup" }, (res) => {
+    const resources = res as { skillPaths?: string[]; promptPaths?: string[]; themePaths?: string[] };
+    assert.deepEqual([...(resources.skillPaths ?? []), ...(resources.promptPaths ?? []), ...(resources.themePaths ?? [])], [], "a resources_discover handler adds paths; model them in the script");
+  });
   // 1. the first prompt: sections head, deferred hint, hidden tools
   await prompt("build the feature");
   await real();

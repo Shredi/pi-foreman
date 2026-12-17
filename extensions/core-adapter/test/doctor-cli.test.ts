@@ -57,6 +57,25 @@ test("a clean run exits 0, prints the heading, OK lines and the needs-a-running-
   }
 });
 
+test("standalone doctor uses BOM user settings and declared project packages when trust is unknown", async () => {
+  const h = rig();
+  try {
+    await h.writeSyncedSettings();
+    const user = path.join(h.agentDir, "settings.json");
+    const settings = JSON.parse(fs.readFileSync(user, "utf8")) as Record<string, unknown>;
+    fs.writeFileSync(user, "\uFEFF" + JSON.stringify({ ...settings, packages: ["npm:pi-foreman"] }));
+    const project = path.join(h.cwd, ".pi");
+    fs.mkdirSync(project);
+    fs.writeFileSync(path.join(project, "settings.json"), "\uFEFF" + JSON.stringify({ packages: ["npm:pi-claude-bridge", { source: "npm:pi-foreman", extensions: ["!node_modules/pi-intercom/**"] }] }));
+    const r = await h.run();
+    assert.match(r.out, /^OK   generated subagents block in settings\.json is in sync/m);
+    assert.match(r.out, /^FAIL pi-claude-bridge loads before pi-foreman/m);
+    assert.match(r.out, /^INFO pi-intercom bundled but disabled by a package filter/m);
+  } finally {
+    h.done();
+  }
+});
+
 test("a settings.json whose subagents block is out of sync is a FAIL line and exit 1", async () => {
   const h = rig();
   try {

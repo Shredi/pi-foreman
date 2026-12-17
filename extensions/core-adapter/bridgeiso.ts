@@ -3,6 +3,7 @@
 // spawns its SDK child with `{...process.env}` at query time, so setting it here is enough.
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { fileURLToPath } from "node:url";
 import { isolationDir, keychainService, loginSigns, macKeychainProbe } from "./bridgelogin.mjs";
 
 export { isolationDir, keychainService, macKeychainProbe };
@@ -41,32 +42,90 @@ export function isolationOn(setting: unknown, provider: string | undefined): boo
   return provider === BRIDGE_PROVIDER;
 }
 
-export class BridgeIsolation {
-  private saved: { value: string | undefined } | null = null;
+export function bridgeInstalled(registry: Parameters<typeof providersLine>[0]): boolean {
+  try {
+    return registry.getAll?.()?.some((m) => m.provider === BRIDGE_PROVIDER) ?? false;
+  } catch {
+    return false;
+  }
+}
 
+export function bridgeSource(registry: Parameters<typeof bridgeInstalled>[0], configured: boolean): "registry" | "packages" | null {
+  return bridgeInstalled(registry) ? "registry" : configured ? "packages" : null;
+}
+
+export function isolationWanted(setting: unknown, provider: string | undefined, bridgePresent: boolean): boolean {
+  return isolationOn(setting, provider) || (setting !== false && bridgePresent);
+}
+
+export function isolationReason(setting: unknown, provider: string | undefined, source: ReturnType<typeof bridgeSource>, latched: boolean): string {
+  if (setting === false) return "";
+  if (setting === true) return "set to true";
+  if (provider === BRIDGE_PROVIDER) return "session model is on claude-bridge";
+  if (source === "registry") return "claude-bridge is installed; judge and other in-process calls may use it";
+  if (source === "packages") return "claude-bridge is in the Pi package list";
+  return latched ? "turned on earlier in this Pi process; stays on until Pi restarts" : "";
+}
+
+export type BridgeFs = Pick<typeof fs, "mkdirSync" | "chmodSync" | "lstatSync" | "statSync" | "readdirSync" | "accessSync">;
+
+export const isolationLinkFix = (dir: string): string => `remove the link at ${dir} (it points elsewhere), then restart Pi`;
+
+export class IsolationLinkError extends Error {
+  constructor(dir: string) {
+    super(isolationLinkFix(dir));
+  }
+}
+
+// Even an external caller that bypasses our dispatch checks must not inherit the linked folder.
+// A child of this source file cannot be created or opened as a directory; no fallback login is used.
+const refusedDir = path.join(fileURLToPath(import.meta.url), "claude-config");
+const savedKey = Symbol.for("pi-foreman.bridgeIso.saved");
+const processSlots = globalThis as typeof globalThis & { [savedKey]?: { value: string | undefined; dir: string; prepared?: true } };
+
+export class BridgeIsolation {
   /** Sets or restores CLAUDE_CONFIG_DIR. Returns the folder when isolation is active. */
   apply(env: Env, agentDir: string, setting: unknown, provider: string | undefined): string | null {
-    if (isolationOn(setting, provider)) {
-      const dir = isolationDir(agentDir);
-      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-      try {
-        fs.chmodSync(dir, 0o700);
-      } catch {
-        // not supported on this platform
-      }
-      if (!this.saved) this.saved = { value: env.CLAUDE_CONFIG_DIR };
-      env.CLAUDE_CONFIG_DIR = dir;
-      return dir;
+    return this.set(env, agentDir, isolationOn(setting, provider));
+  }
+
+  set(env: Env, agentDir: string, on: boolean, fsx: BridgeFs = fs): string | null {
+    if (!on) {
+      this.restore(env);
+      return null;
     }
-    this.restore(env);
-    return null;
+    const dir = isolationDir(agentDir);
+    const saved = processSlots[savedKey];
+    const host = saved ? saved.value : env.CLAUDE_CONFIG_DIR;
+    let entry: fs.Stats | undefined;
+    try {
+      entry = fsx.lstatSync(dir, { throwIfNoEntry: false });
+      if (entry?.isSymbolicLink()) throw new IsolationLinkError(dir);
+    } catch (err) {
+      processSlots[savedKey] = { value: host, dir };
+      env.CLAUDE_CONFIG_DIR = refusedDir;
+      throw err;
+    }
+    if (entry?.isDirectory() && saved?.prepared && saved.dir === dir && env.CLAUDE_CONFIG_DIR === dir) return dir;
+    processSlots[savedKey] = { value: host, dir };
+    // Even when preparation fails, the bridge must not receive the host folder.
+    env.CLAUDE_CONFIG_DIR = dir;
+    fsx.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    try {
+      fsx.chmodSync(dir, 0o700);
+    } catch {
+      // not supported on this platform
+    }
+    processSlots[savedKey].prepared = true;
+    return dir;
   }
 
   restore(env: Env): void {
-    if (!this.saved) return;
-    if (this.saved.value === undefined) delete env.CLAUDE_CONFIG_DIR;
-    else env.CLAUDE_CONFIG_DIR = this.saved.value;
-    this.saved = null;
+    const saved = processSlots[savedKey];
+    if (!saved) return;
+    if (saved.value === undefined) delete env.CLAUDE_CONFIG_DIR;
+    else env.CLAUDE_CONFIG_DIR = saved.value;
+    delete processSlots[savedKey];
   }
 }
 
@@ -295,9 +354,10 @@ function packageSpec(e: unknown): string {
  * both (resource-loader.js:403) and are not seen here.
  */
 export function bridgeLoadOrder(projectPackages: unknown, userPackages: unknown, pkgRoot: string, projectBase = ".", userBase = "."): "no-bridge" | "foreman-first" | "bridge-first" | "unknown" {
+  const isGit = (s: string): boolean => /^(?:git:|(?:https?|ssh):\/\/|git@)/i.test(s);
   // Pi stores a local package path relative to the settings file's folder.
   const local = (s: string, base: string): string => {
-    if (!s || /^(npm|git|https?|ssh):/.test(s) || s.startsWith("git@")) return s;
+    if (!s || s.startsWith("npm:") || isGit(s)) return s;
     const abs = path.resolve(base, s);
     try {
       return fs.realpathSync(abs);
@@ -306,8 +366,8 @@ export function bridgeLoadOrder(projectPackages: unknown, userPackages: unknown,
     }
   };
   const list = [
-    ...(Array.isArray(projectPackages) ? projectPackages : []).map((e) => local(packageSpec(e), projectBase)),
-    ...(Array.isArray(userPackages) ? userPackages : []).map((e) => local(packageSpec(e), userBase)),
+    ...(Array.isArray(projectPackages) ? projectPackages : []).map((e) => local(packageSpec(e).trim(), projectBase)),
+    ...(Array.isArray(userPackages) ? userPackages : []).map((e) => local(packageSpec(e).trim(), userBase)),
   ];
   // The root is resolved the same way as the entries (a drive is added on Windows), and paths
   // compare case-insensitively where the file system does.
@@ -317,7 +377,16 @@ export function bridgeLoadOrder(projectPackages: unknown, userPackages: unknown,
     return fold ? n.toLowerCase() : n;
   };
   const roots = new Set([norm(pkgRoot), norm(local(pkgRoot, "."))]);
-  const bridge = list.findIndex((s) => /(^|[/:@])pi-claude-bridge(@|$|\/)/.test(s));
+  const bridge = list.findIndex((s) => {
+    if (s.startsWith("npm:")) return /^(?:@[^/@]+\/)?pi-claude-bridge(?:@.+)?$/.test(s.slice(4).trim());
+    if (isGit(s)) {
+      // Strip the transport/authority before the ref: a URL's userinfo or a Git ref can contain '@'.
+      const repo = s.replace(/^git:(?!\/\/)\s*/, "").replace(/^(?:(?:https?|ssh|git):\/\/[^/]+\/|git@[^:]+:)/i, "");
+      const repoPath = repo.split(/[@#?]/, 1)[0].replace(/\/+$/, "").replace(/\.git$/, "");
+      return /(?:^|\/)pi-claude-bridge$/.test(repoPath);
+    }
+    return /(^|[/:@])pi-claude-bridge(@|$|\/)/.test(s.replace(/\\/g, "/"));
+  });
   if (bridge < 0) return "no-bridge";
   const foreman = list.findIndex((s) => roots.has(norm(s)) || /^npm:pi-foreman(@|$)/.test(s));
   if (foreman < 0) return "unknown";
@@ -326,16 +395,31 @@ export function bridgeLoadOrder(projectPackages: unknown, userPackages: unknown,
 
 export const LOAD_ORDER_NOTICE = "pi-foreman: pi-claude-bridge loads before pi-foreman, so the bridge's compaction and branch summaries run before pi-foreman's config-drift check. Fix: re-run the installer (node setup.mjs), which moves pi-foreman first.";
 
-/** Session-start warning when pi-claude-bridge loads first (reads the project and user settings.json). */
-export function loadOrderNotice(cwd: string, agentDir: string, pkgRoot: string): string | null {
-  const packages = (file: string): unknown => {
-    try {
-      return (JSON.parse(fs.readFileSync(file, "utf8")) as { packages?: unknown } | null)?.packages;
-    } catch {
-      return undefined;
-    }
-  };
+/** Read a Pi settings file, stripping one leading BOM as Pi's SettingsManager does. */
+export function readPiSettings(file: string): Record<string, unknown> | null {
+  try {
+    const content = fs.readFileSync(file, "utf8");
+    return JSON.parse(content.startsWith("\uFEFF") ? content.slice(1) : content) as Record<string, unknown> | null;
+  } catch {
+    return null;
+  }
+}
+
+export function readSettingsPackages(base: string): unknown {
+  return readPiSettings(path.join(base, "settings.json"))?.packages;
+}
+
+function configuredLoadOrder(cwd: string, agentDir: string, pkgRoot: string, trusted: boolean): ReturnType<typeof bridgeLoadOrder> {
   const projectBase = path.join(cwd, ".pi");
-  const order = bridgeLoadOrder(packages(path.join(projectBase, "settings.json")), packages(path.join(agentDir, "settings.json")), pkgRoot, projectBase, agentDir);
-  return order === "bridge-first" ? LOAD_ORDER_NOTICE : null;
+  const projectPackages = trusted ? readSettingsPackages(projectBase) : undefined;
+  return bridgeLoadOrder(projectPackages, readSettingsPackages(agentDir), pkgRoot, projectBase, agentDir);
+}
+
+export function bridgeConfigured(cwd: string, agentDir: string, pkgRoot: string, trusted: boolean): boolean {
+  return configuredLoadOrder(cwd, agentDir, pkgRoot, trusted) !== "no-bridge";
+}
+
+/** Session-start warning when pi-claude-bridge loads first. Omitted trust checks declared project order as before. */
+export function loadOrderNotice(cwd: string, agentDir: string, pkgRoot: string, trusted = true): string | null {
+  return configuredLoadOrder(cwd, agentDir, pkgRoot, trusted) === "bridge-first" ? LOAD_ORDER_NOTICE : null;
 }

@@ -87,7 +87,7 @@ import type { GitRunner, StartEntry } from "./readonlystate.ts";
 import { RUN_END_EVENTS, SUPERVISOR_TOOL, SupervisorWindow, roleToolsFrom } from "./supervisor.ts";
 import { branchMergedFact, branchMove, chainHint, runShellWriteGuard, shellWriteGuardPayload, shellWriteVerdict } from "./shellwriteguard.ts";
 import { childRoleIds, roleLaunchBlock, roleModelBlock } from "./roles.ts";
-import { BRIDGE_PROVIDER, BridgeIsolation, bridgeAuthNotice, providersLine, isolationDir, isolationDoctor, isolationOn, loadOrderNotice, PROJECT_BRIDGE_FIX, PROJECT_CLAUDE_FIX, projectBridgeConfigRisks, projectClaudeRisks } from "./bridgeiso.ts";
+import { BRIDGE_PROVIDER, BridgeIsolation, IsolationLinkError, bridgeAuthNotice, bridgeConfigured, bridgeInstalled, bridgeSource, providersLine, isolationDir, isolationDoctor, isolationLinkFix, isolationReason, isolationWanted, loadOrderNotice, PROJECT_BRIDGE_FIX, PROJECT_CLAUDE_FIX, projectBridgeConfigRisks, projectClaudeRisks, type BridgeFs } from "./bridgeiso.ts";
 import { activeLimitLaunchNotice, activeLimitOf, applyActiveLimit, applyLaunchModels, applyLaunchTimeouts, childCallLimitSeconds, roleModelsOf, roleTimeoutMs, rowModelOf, splitLevel, STRENGTHS } from "./launchmodel.ts";
 import { hubWorkflowDriftLines } from "./hubdrift.ts";
 import { userPromptOf } from "./review.ts";
@@ -701,6 +701,8 @@ async function pagesConfigOf(s: Session) {
 
 export interface AdapterDeps {
   spawner?: Spawner;
+  /** Tests: filesystem operations for bridge isolation setup and the doctor's directory checks. */
+  bridgeFs?: BridgeFs;
   /** Tests: the share server effects (server record, health, control, spawn, certificate, clock); default: the real ones. */
   shareIo?: ShareIo;
   /** Tests: replaces the 5 s timer of the share poll; the callback is run by the test. */
@@ -898,6 +900,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   let instructionsCache: string | null | undefined;
   let reviewerInstructionsCache: string | null | undefined;
   const bridgeIso = new BridgeIsolation();
+  const bridgeFs = deps.bridgeFs ?? fs;
   const bridgeTtl = new BridgeCacheTtl();
   let ttlSetting: BridgeTtlSetting = bridgeTtlSetting(undefined);
   /** Derived claude-bridge TTL of this process kind (bridgettl.ts); set at session start, null = no derived value. */
@@ -1066,6 +1069,56 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     s?.questionCalls.forEach((id) => releaseQuestion(id));
   });
   let isoSetting: unknown = "auto";
+  let bridgeInPackages = false;
+  const bridgePrepWarning = Symbol.for("pi-foreman.bridgeIso.prepWarning");
+  const processSlots = globalThis as typeof globalThis & { [bridgePrepWarning]?: true };
+
+  function setBridgeIso(ctx: ExtensionContext, on: boolean): Error | null {
+    const agentDir = sessionFor(ctx)?.agentDir ?? piAgentDir(process.env, os.homedir());
+    try {
+      bridgeIso.set(process.env, agentDir, on, bridgeFs);
+      return null;
+    } catch (err) {
+      const dir = isolationDir(agentDir);
+      let fix: string;
+      if (err instanceof IsolationLinkError) fix = err.message;
+      else {
+        let isFile = false;
+        try {
+          isFile = !bridgeFs.statSync(dir).isDirectory();
+        } catch {
+          // Cannot inspect the folder; report the original preparation error.
+        }
+        fix = isFile
+          ? `rename or move the file at ${dir} aside, then restart Pi`
+          : `${err instanceof Error ? err.message : String(err)}; check that ${path.dirname(dir)} exists and is writable by you, then restart Pi`;
+      }
+      const error = new Error(`could not prepare the bridge config folder — fix: ${fix}`);
+      if (!processSlots[bridgePrepWarning]) {
+        processSlots[bridgePrepWarning] = true;
+        ctx.ui.notify(`pi-foreman: ${error.message}`, "warning");
+      }
+      return error;
+    }
+  }
+
+  function ensureBridgeIso(ctx: ExtensionContext, provider: string | undefined): void {
+    if (isoSetting === false) setBridgeIso(ctx, false);
+    else if (isoSetting === true || isolationWanted(isoSetting, provider, bridgeSource(ctx.modelRegistry, bridgeInPackages) !== null)) setBridgeIso(ctx, true);
+  }
+
+  function bridgeCallError(ctx: ExtensionContext, provider: string | undefined, api?: string): Error | null {
+    if (isoSetting === false) return null;
+    // Pi resolves virtual stream/summary models to a physical provider after the adapter's hook.
+    if (provider === BRIDGE_PROVIDER || (api === "pi-virtual" && bridgeInstalled(ctx.modelRegistry))) return setBridgeIso(ctx, true);
+    return null;
+  }
+
+  function beforeBridgeModelCall(ctx: ExtensionContext, provider: string, api?: string): void {
+    const error = bridgeCallError(ctx, provider, api);
+    if (error) throw error;
+  }
+
   // A child's launch binding is in the env while its extensions load (usage.ts); read it now. A child removes it from its env
   // after the read, so a pi it starts has no role; the foreman's env stays as it is.
   const launchBinding = process.env.PI_SUBAGENT_CHILD === "1" ? takeBinding(process.env) : readBinding(process.env);
@@ -1162,7 +1215,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       return ownedRoots({ agentDir, workspaceRoot: workspaceOf(cwd).root, tmpRoot, ...(scratchWtNow ? { scratchBase: scratchWtNow.base } : {}), npmRoot, worktreeRoot: rootInputs.worktreeRoot, worktreeGlobs: globs });
     };
     const owned = computeOwned(null, false);
-    const warm = createWarm({ pi, pkgRoot: PKG_ROOT, isChild, bridgeTtl: () => bridgeTtlS, ctx: () => s.idleCtx, config: () => s.config.config, usage: () => s.usage, trace: (r) => s.trace?.emit(r), signals: () => warmSignals(s), queued: () => warmQueued(s), compact: () => idleCompact(s), contextTokens: () => s.idleCtx?.getContextUsage()?.tokens ?? null, contextWindow: () => s.idleCtx?.getContextUsage()?.contextWindow ?? null, driftPending: () => warmDriftPending(s), hidden: () => deferred.hidden, setGlyph: (on) => { if (s.isChild) return; if (s.idleCtx) idleBind = { s, ctx: s.idleCtx }; idleModel.setWarming(on); } });
+    const warm = createWarm({ pi, pkgRoot: PKG_ROOT, isChild, beforeModelCall: beforeBridgeModelCall, bridgeTtl: () => bridgeTtlS, ctx: () => s.idleCtx, config: () => s.config.config, usage: () => s.usage, trace: (r) => s.trace?.emit(r), signals: () => warmSignals(s), queued: () => warmQueued(s), compact: () => idleCompact(s), contextTokens: () => s.idleCtx?.getContextUsage()?.tokens ?? null, contextWindow: () => s.idleCtx?.getContextUsage()?.contextWindow ?? null, driftPending: () => warmDriftPending(s), hidden: () => deferred.hidden, setGlyph: (on) => { if (s.isChild) return; if (s.idleCtx) idleBind = { s, ctx: s.idleCtx }; idleModel.setWarming(on); } });
     // A child foreman session (handoff dir set) says once per merged PR that it stays open (close.ts mergeNotifier); a merge never starts a close.
     const mergeNotice = mergeNotifier({
       handoff: process.env[HANDOFF_DIR_ENV],
@@ -1517,11 +1570,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     ttlSetting = bridgeTtlSetting(get(config.config, "bridge.promptCacheTtl"));
     bridgeTtlS = derivedBridgeTtlS(ttlSetting, isChild, process.env);
     bridgeTtl.apply(process.env, ttlSetting, provider, isChild);
-    try {
-      bridgeIso.apply(process.env, agentDir, isoSetting, provider);
-    } catch (err) {
-      ctx.ui.notify(`pi-foreman: could not prepare the bridge config folder (${(err as Error).message}).`, "warning");
-    }
+    bridgeInPackages = bridgeConfigured(cwd, agentDir, PKG_ROOT, trusted);
+    ensureBridgeIso(ctx, provider);
     const claudeRisks = provider === BRIDGE_PROVIDER ? projectClaudeRisks(cwd) : [];
     if (claudeRisks.length) ctx.ui.notify(`pi-foreman: project Claude Code config runs in claude-bridge turns: ${claudeRisks.join(", ")}. Fix: ${PROJECT_CLAUDE_FIX}`, "error");
     const bridgeCfgRisks = bridgeTrusted(agentDir, cwd) ? [] : projectBridgeConfigRisks(cwd); // silent while the owner's trust record matches the file (bridgetrust.ts)
@@ -2928,7 +2978,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     }
     if (!s.isChild && (event.reason === "startup" || event.reason === "new" || (event.reason === "resume" && restored.status === "restored"))) await applyForemanModel(s, ctx, restored.status === "restored" ? restored.entry.model : undefined);
     await registerChildExtensions(s, ctx);
-    const orderNotice = s.isChild ? null : loadOrderNotice(s.cwd, s.agentDir, PKG_ROOT);
+    const orderNotice = s.isChild ? null : loadOrderNotice(s.cwd, s.agentDir, PKG_ROOT, safeTrusted(ctx));
     if (orderNotice) notifyOnce(s, ctx, "load-order", orderNotice, "warning");
     const provider = ctx.model?.provider;
     if (!s.isChild && provider && get(s.config.config, `providers.${provider}`)) {
@@ -3198,6 +3248,11 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     sessions.delete(s.id);
   });
 
+  // All session_start handlers have run; another extension may have registered the bridge there.
+  pi.on("resources_discover", (_event, ctx) => {
+    ensureBridgeIso(ctx, ctx.model?.provider);
+  });
+
   // Claude usage windows for the status strip: headers in, one small file out; no message, no prompt text (strip.ts).
   const claudeUsage = new ClaudeUsageHook();
   pi.on("after_provider_response", (event, ctx) => {
@@ -3208,7 +3263,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   let bridgeAuthShown = false;
   pi.on("after_provider_response", (event, ctx) => {
     if (bridgeAuthShown) return;
-    const text = bridgeAuthNotice(ctx.model?.provider, event.status, isolationOn(isoSetting, ctx.model?.provider) ? isolationDir(sessionFor(ctx)?.agentDir ?? piAgentDir(process.env, os.homedir())) : null);
+    const dir = isolationDir(sessionFor(ctx)?.agentDir ?? piAgentDir(process.env, os.homedir()));
+    const text = bridgeAuthNotice(ctx.model?.provider, event.status, process.env.CLAUDE_CONFIG_DIR === dir ? dir : null);
     if (!text) return;
     bridgeAuthShown = true;
     ctx.ui.notify(text, "error");
@@ -3219,11 +3275,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     const warmed = sessionFor(ctx);
     if (warmed) warmed.selfWarm.onModelChange(); // a model change drops the provider cache and starts a new warm budget
     bridgeTtl.apply(process.env, ttlSetting, event.model?.provider, process.env.PI_SUBAGENT_CHILD === "1");
-    try {
-      bridgeIso.apply(process.env, sessionFor(ctx)?.agentDir ?? piAgentDir(process.env, os.homedir()), isoSetting, event.model?.provider);
-    } catch {
-      // doctor reports the folder
-    }
+    ensureBridgeIso(ctx, event.model?.provider);
     const risks = event.model?.provider === BRIDGE_PROVIDER ? projectClaudeRisks(ctx.cwd) : [];
     if (risks.length) ctx.ui.notify(`pi-foreman: project Claude Code config runs in claude-bridge turns: ${risks.join(", ")}. Fix: ${PROJECT_CLAUDE_FIX}`, "error");
     if (ps) await reviewPairNotice(ps, ctx, event.model);
@@ -3277,7 +3329,9 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   }
   pi.on("session_before_compact", async (event, ctx) => {
     sessionFor(ctx)?.selfWarm.onCompactStart(); // no warm goes out while a compaction runs
-    const r = await bridgeSummaryGate(ctx, "claude-bridge compaction summary");
+    const r = bridgeCallError(ctx, ctx.model?.provider, ctx.model?.api)
+      ? { cancel: true as const }
+      : await bridgeSummaryGate(ctx, "claude-bridge compaction summary");
     const s = sessionFor(ctx);
     if (r) s?.selfWarm.onCompactFailed(); // cancelled by the gate: the cache is as warm as before
     if (!r && s && !s.isChild) s.retro.prepare(boundLedger(s.markerDir, s.id));
@@ -3342,7 +3396,10 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       notifyOnce(s, ctx, "retro-file", `pi-foreman: could not write the compaction retro: ${(err as Error).message}`);
     }
   }
-  pi.on("session_before_tree", async (_event, ctx) => bridgeSummaryGate(ctx, "claude-bridge branch summary"));
+  pi.on("session_before_tree", async (event, ctx) => {
+    if (event.preparation?.userWantsSummary && event.preparation.entriesToSummarize.length && bridgeCallError(ctx, ctx.model?.provider, ctx.model?.api)) return { cancel: true };
+    return bridgeSummaryGate(ctx, "claude-bridge branch summary");
+  });
 
   // Pi's own cache warmer is never used: pi-foreman sends every idle warm itself (selfwarm.ts), so Pi is always told `stop`.
   // It answers first and reads nothing: a throwing hook would make Pi fall back to its own decision.
@@ -3384,6 +3441,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   const rolePromptAppends = new Map<string, string>();
   pi.on("before_agent_start", async (event, ctx) => {
     const s = await ensureSession(ctx);
+    ensureBridgeIso(ctx, ctx.model?.provider);
     s.stopContinued = false;
     const restored = restoreToolFloor(s, ctx);
     if (restored.length && deferred.patterns.length && deferred.hidden.length) {
@@ -3619,6 +3677,10 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     }
   };
   pi.on("context_with_system", async (event, ctx) => {
+    if (bridgeCallError(ctx, ctx.model?.provider, ctx.model?.api)) {
+      ctx.abort();
+      return undefined;
+    }
     const s = sessionFor(ctx);
     if (s?.isChild) s.selfWarm.capture(forcedProjection(event.messages, livePrompt(ctx))); // a child replays its request unchanged (a forced prompt projected as Pi does after this hook)
     if (!s || s.isChild) return undefined;
@@ -4761,6 +4823,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           { tool: gview.toolName, payload, reason: cause, ...(dangers ? { labels: dangers } : {}), kind, role, cwd: ctx.cwd, worktree: workspaceOf(ctx.cwd).root, ...(roots?.roundReadOnly ? { roundReadOnly: true } : {}), defaultBranch: facts.defaultBranch, currentBranch: facts.branch, protectedBranches: [...protectedSet(floorEnvOf(gs, ctx.cwd, sessionDirOf(ctx)))], ...(ownerMessage ? { ownerMessage } : {}), ...(helper ? {} : { ownerBlock: ownerMessage ?? "" }), ...(ownerAnswers.length ? { ownerAnswers } : {}), ...(withhold || helper ? {} : (() => { const handoffDir = ownChildHandoff(gs); return handoffDir ? { handoffDir } : {}; })()), ...(gs.isChild && roots ? { childDirs: { ...(roots.out ? { out: roots.out } : {}), ...(roots.scratch[0] ? { scratch: roots.scratch[0] } : {}) } } : {}), ...(launchTask !== undefined ? { launchTask } : {}), ...(ledger && !withhold ? { ledger } : {}), ...(withhold ? { withhold } : {}), ...(readScope ? { readScope: Object.keys(full).length ? { ...readScope, texts: full } : readScope } : {}), ...(Object.keys(fullLengths).length ? { fullLengths } : {}), ...(approvedPlan ? { approvedPlan } : {}), ...(declared.length ? { declared } : {}), ...(hasOwnFacts(owns) ? { owns } : {}), ...(withhold || helper ? {} : { harnessCli: harnessCliFact() }), ...(resolved.allow.length ? { allow: resolved.allow.map((a) => ({ id: a.id, text: a.text, hash: a.hash })) } : {}) },
           {
             registry: ctx.modelRegistry as never, config: gs.config.config as never, provider: ctx.model?.provider, log: rt.log,
+            beforeModelCall: (provider) => beforeBridgeModelCall(ctx, provider),
             recordUsage: (m: unknown) => appendUsage(gs.usage.file, usageLine({ ...gs.usage.line, role: CLASSIFIER_ROLE, launchId: null, kind: "foreman" }, m as never)),
             trace: (t: { decision: string; entry: string; cached: boolean; latencyMs: number }) => gs.trace?.emit({ event: "review", kind: "gate", ...t }),
             notify: (text: string) => notifyOnce(gs, ctx, "no-classifier-model", text),
@@ -4805,6 +4868,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
             { tool: gview.toolName, payload, kind, role, cwd: ctx.cwd, worktree: workspaceOf(ctx.cwd).root, branch: facts.branch, remotes: facts.remotes, ...(ownerMessage ? { ownerMessage } : {}), ...(launchTask !== undefined ? { launchTask } : {}), ...((m.remoteClasses.length > 0 || m.kinds.includes("host")) && checkMode !== "model" ? { withholdLaunch: true } : {}) },
             {
               registry: ctx.modelRegistry as never, config: gs.config.config as never, provider: ctx.model?.provider, log: rt.log,
+              beforeModelCall: (provider) => beforeBridgeModelCall(ctx, provider),
               recordUsage: (u) => appendUsage(gs.usage.file, usageLine({ ...gs.usage.line, role: CLASSIFIER_ROLE, launchId: null, kind: "foreman" }, u as never)),
               notify: (text) => notifyOnce(gs, ctx, "no-classifier-model", text),
               onProviderError,
@@ -9460,7 +9524,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       const out = (l: string): void => void process.stdout.write(`${l}\n`);
       try {
         const parsed = jb.parseBenchArgs(args.trim().split(/\s+/).filter(Boolean), path.join(PKG_ROOT, "bench", "judge-corpus", "corpus.jsonl"));
-        await jb.runBench({ args: parsed, registry: ctx.modelRegistry as never, agentDir: piAgentDir(process.env, os.homedir()), log: out, outDir: process.env.FOREMAN_OUT || os.tmpdir() });
+        await jb.runBench({ args: parsed, registry: ctx.modelRegistry as never, agentDir: piAgentDir(process.env, os.homedir()), log: out, outDir: process.env.FOREMAN_OUT || os.tmpdir(), beforeModelCall: (provider) => beforeBridgeModelCall(ctx, provider) });
       } catch (e) {
         const msg = `judge_bench: ${e instanceof Error ? e.message : String(e)}`;
         process.exitCode = 1;
@@ -9680,7 +9744,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           hasUI: ctx.hasUI,
           confirm: blockedConfirmOn(herdrEvents, BLOCK_CONFIRM, (title, msg) => ctx.ui.confirm(title, msg)),
           rates: (promptTokens) => (m ? warmRates({ table: loadPrices(PKG_ROOT), registry: lookupRate(ctx.modelRegistry as never, m.provider, m.id), model: m.id, promptTokens, ttlSeconds: resolveWarmPolicy(s.config.config, m.provider, m.id, bridgeTtlS).ttlSeconds }) : null),
-          api: () => liveReplayApi({ pi, hidden: () => deferred.hidden }, ctx),
+          api: () => liveReplayApi({ pi, hidden: () => deferred.hidden, beforeModelCall: beforeBridgeModelCall }, ctx),
           trace: (rec) => s.trace?.emit(rec),
         });
         ctx.ui.notify(r.text, r.level === "info" ? "info" : r.level === "warning" ? "warning" : "error");
@@ -9704,7 +9768,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
 
     out.push(...configLines(s.config));
 
-    const sub = await subagentsLines({ python: pyPath(s), pkgRoot: PKG_ROOT, agentDir: s.agentDir, cwd: s.cwd, trusted: safeTrusted(ctx), spawner });
+    const trusted = safeTrusted(ctx);
+    const sub = await subagentsLines({ python: pyPath(s), pkgRoot: PKG_ROOT, agentDir: s.agentDir, cwd: s.cwd, trusted, spawner });
     const settings = sub.settings;
     out.push(...sub.lines);
     out.push(...compactionLines(s.agentDir, { cwd: s.cwd, window: (p, id) => ctx.modelRegistry?.find?.(p, id)?.contextWindow, model: ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined }));
@@ -9743,14 +9808,51 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       if (missing.length === 0) ok(`every model mapped for ${p} is in the model registry`);
     }
 
-    if (isolationOn(isoSetting, ctx.model?.provider)) out.push(...isolationDoctor({ dir: isolationDir(s.agentDir), env: process.env, platform }));
+    const source = bridgeSource(ctx.modelRegistry, bridgeInPackages);
+    const latched = Symbol.for("pi-foreman.bridgeIso.saved") in globalThis;
+    if (isolationWanted(isoSetting, ctx.model?.provider, source !== null || latched)) {
+      const reason = isolationReason(isoSetting, ctx.model?.provider, source, latched);
+      const dir = isolationDir(s.agentDir);
+      const parent = path.dirname(dir);
+      const actual = process.env.CLAUDE_CONFIG_DIR;
+      let isDirectory = false;
+      try {
+        if (bridgeFs.lstatSync(dir, { throwIfNoEntry: false })?.isSymbolicLink()) {
+          fail(`bridge isolation folder ${dir} is a symbolic link`, isolationLinkFix(dir));
+        } else if (actual !== dir) {
+          fail(`bridge isolation wanted (${reason}) but CLAUDE_CONFIG_DIR is ${actual ?? "unset"}`, "restart Pi; if CLAUDE_CONFIG_DIR is set in the shell or service that starts Pi, unset it there");
+        } else {
+          isDirectory = bridgeFs.statSync(dir).isDirectory();
+          if (!isDirectory) fail(`bridge isolation folder ${dir} is not a directory`, "rename or move that file aside, then restart Pi");
+        }
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException).code ?? "unknown error";
+        if (code === "ENOENT") fail(`bridge isolation folder ${dir} does not exist`, `check that ${parent} exists and is writable by you, then restart Pi`);
+        else fail(`bridge isolation folder ${dir} cannot be checked (${code})`, `give your user access to ${parent}, then restart Pi`);
+      }
+      let accessible = false;
+      if (isDirectory) {
+        try {
+          bridgeFs.readdirSync(dir);
+          bridgeFs.accessSync(dir, fs.constants.R_OK | fs.constants.W_OK | fs.constants.X_OK);
+          accessible = true;
+        } catch (err) {
+          const code = (err as NodeJS.ErrnoException).code ?? "unknown error";
+          fail(`bridge isolation folder ${dir} is not readable and writable by you (${code})`, `give your user read, write and search rights on ${dir}, then restart Pi`);
+        }
+      }
+      if (accessible) {
+        ok(`bridge isolation on (${reason})`);
+        out.push(...isolationDoctor({ dir, env: process.env, platform }));
+      }
+    }
     if (ctx.model?.provider === BRIDGE_PROVIDER) out.push(...bridgeTtlDoctorLines(s.config.config, ttlSetting, process.env));
     if (ctx.model?.provider === BRIDGE_PROVIDER) {
       const risks = projectClaudeRisks(s.cwd);
       if (risks.length) fail(`project Claude Code config runs in claude-bridge turns: ${risks.join(", ")}`, PROJECT_CLAUDE_FIX);
       else ok("no project Claude Code hooks, command helpers or .mcp.json");
     }
-    out.push(...bridgeLines({ agentDir: s.agentDir, cwd: s.cwd, pkgRoot: PKG_ROOT, settings, env: process.env }));
+    out.push(...bridgeLines({ agentDir: s.agentDir, cwd: s.cwd, pkgRoot: PKG_ROOT, settings, env: process.env, trusted }));
     out.push(...(await intercomHcDoctor(s.agentDir, process.env, spawner)));
     const ct = classifierTarget(s.config.config, ctx.model?.provider, ctx.modelRegistry as never);
     if (!ct) out.push(`WARN ${noClassifierModelText(ctx.model?.provider)}`);

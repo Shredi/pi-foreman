@@ -12,7 +12,7 @@ import { missingBundled, noticeChannelsDoctor, packageModulesMissing, worktreeDo
 import { worktreeRootDoctor } from "./worktreeroot.ts";
 import { listedWindowFromFiles, piModelDataDir } from "./pi-model-data.mjs";
 import { PRESSURE_FIXTURE_ENV, limitsOf, pressureDoctorLine, pressurePath, readPressure, sampleSecondsOf } from "./pressure.ts";
-import { bridgeLoadOrder, PROJECT_BRIDGE_FIX, projectBridgeConfigRisks, userBridgeConfigRisks } from "./bridgeiso.ts";
+import { bridgeLoadOrder, PROJECT_BRIDGE_FIX, projectBridgeConfigRisks, readPiSettings, readSettingsPackages, userBridgeConfigRisks } from "./bridgeiso.ts";
 import { bridgeTrusted } from "./bridgetrust.ts";
 import { intercomDoctor } from "./intercomguard.ts";
 import { gateLogFile } from "./gatelog.ts";
@@ -67,12 +67,7 @@ export function configLines(c: MergedConfig): string[] {
 /** The generated subagents block against settings.json; `settings` is the parsed file (null when unreadable), which later checks reuse. */
 export async function subagentsLines(i: { python: string | null; pkgRoot: string; agentDir: string; cwd: string; trusted: boolean; spawner: Spawner }): Promise<{ lines: string[]; settings: Record<string, unknown> | null }> {
   const generated = await generateSubagents({ python: i.python, pkgRoot: i.pkgRoot, agentDir: i.agentDir, projectDir: i.cwd, trusted: i.trusted, spawner: i.spawner });
-  let settings: Record<string, unknown> | null = null;
-  try {
-    settings = JSON.parse(fs.readFileSync(path.join(i.agentDir, "settings.json"), "utf8"));
-  } catch {
-    settings = null;
-  }
+  const settings = readPiSettings(path.join(i.agentDir, "settings.json"));
   if (!generated) return { lines: [failLine("could not generate the subagents block", "fix Python/config first.")], settings };
   const have = (settings?.subagents ?? {}) as Record<string, unknown>;
   const keys = ["agentOverridesByProvider", "agentOverrides", "forceTopLevelAsync"];
@@ -94,12 +89,7 @@ function reserveWindowLines(agentDir: string, session: CompactionSession): strin
   const dataDir = piModelDataDir().dir;
   const files = [path.join(agentDir, "settings.json"), ...(session.cwd ? [path.join(session.cwd, ".pi", "settings.json")] : [])];
   for (const file of files) {
-    let compaction: { reserveTokens?: unknown; modelOverrides?: Record<string, { reserveTokens?: unknown }> } | undefined;
-    try {
-      compaction = JSON.parse(fs.readFileSync(file, "utf8"))?.compaction;
-    } catch {
-      continue;
-    }
+    const compaction = readPiSettings(file)?.compaction as { reserveTokens?: unknown; modelOverrides?: Record<string, { reserveTokens?: unknown }> } | undefined;
     if (!compaction || typeof compaction !== "object") continue;
     const reserves = new Map<string, number>();
     if (typeof compaction.reserveTokens === "number" && session.model) reserves.set(session.model, compaction.reserveTokens);
@@ -126,12 +116,7 @@ export function compactionLines(agentDir: string, session: CompactionSession = {
     for (const [file, entry] of Object.entries(managed.entries ?? {})) {
       const derived = entry?.compactionDerived;
       if (!derived || !Object.keys(derived).length) continue;
-      let fileSettings: Record<string, unknown> | null = null;
-      try {
-        fileSettings = JSON.parse(fs.readFileSync(file, "utf8"));
-      } catch {
-        fileSettings = null;
-      }
+      const fileSettings = readPiSettings(file);
       const overrides = ((fileSettings?.compaction as { modelOverrides?: Record<string, { reserveTokens?: number }> } | undefined)?.modelOverrides) ?? {};
       const drifted = Object.keys(derived).filter((k) => overrides[k]?.reserveTokens !== derived[k]);
       if (drifted.length) out.push(failLine(`compaction override in ${file} differs from what setup wrote: ${drifted.join(", ")}`, "run /foreman setup; it keeps a value you set yourself and records it as yours."));
@@ -186,7 +171,7 @@ export async function pressureLines(i: { agentDir: string; cwd: string; config: 
 }
 
 /** The claude-bridge config checks (project, user, load order in settings.json) and the intercom guard. */
-export function bridgeLines(i: { agentDir: string; cwd: string; pkgRoot: string; settings: Record<string, unknown> | null; env: NodeJS.ProcessEnv }): string[] {
+export function bridgeLines(i: { agentDir: string; cwd: string; pkgRoot: string; settings: Record<string, unknown> | null; env: NodeJS.ProcessEnv; trusted?: boolean }): string[] {
   const out: string[] = [];
   const bridgeTrust = bridgeTrusted(i.agentDir, i.cwd);
   const bridgeCfg = bridgeTrust ? [] : projectBridgeConfigRisks(i.cwd);
@@ -198,17 +183,13 @@ export function bridgeLines(i: { agentDir: string; cwd: string; pkgRoot: string;
   if (userBridge.fail.length) out.push(failLine(`user claude-bridge config ${userBridgeFile}: ${userBridge.fail.join(", ")}`, "remove them unless you meant them: AskClaude runs Claude Code with the project's settings and bypassPermissions, and strictMcpConfig false loads project MCP servers in every bridge turn."));
   if (userBridge.warn.length) out.push(`WARN user claude-bridge config ${userBridgeFile} sets ${userBridge.warn.join(", ")}: claude-bridge starts that program for every turn and summary. Fine if you set it on purpose; pi-foreman asks before bridge use when this file changes.`);
   if (!userBridge.fail.length && !userBridge.warn.length) out.push(okLine("no executable path, AskClaude or strictMcpConfig false in the user claude-bridge config"));
-  let projectSettings: Record<string, unknown> | null = null;
-  try {
-    projectSettings = JSON.parse(fs.readFileSync(path.join(i.cwd, ".pi", "settings.json"), "utf8"));
-  } catch {
-    projectSettings = null;
-  }
-  const order = bridgeLoadOrder(projectSettings?.packages, i.settings?.packages, i.pkgRoot, path.join(i.cwd, ".pi"), i.agentDir);
+  const projectBase = path.join(i.cwd, ".pi");
+  const projectPackages = i.trusted === false ? undefined : readSettingsPackages(projectBase);
+  const order = bridgeLoadOrder(projectPackages, i.settings?.packages, i.pkgRoot, projectBase, i.agentDir);
   if (order === "bridge-first") out.push(failLine("pi-claude-bridge loads before pi-foreman, so its compaction and branch-summary takeover runs before pi-foreman's config-drift check", "list pi-foreman before pi-claude-bridge in settings.json packages."));
   else if (order === "foreman-first") out.push(okLine("pi-foreman loads before pi-claude-bridge (the drift check precedes the bridge's summaries)"));
   else if (order === "unknown") out.push("INFO load order of pi-foreman and pi-claude-bridge not found in settings.json packages");
-  out.push(...intercomDoctor(i.agentDir, [i.settings?.packages, projectSettings?.packages], i.env, i.pkgRoot));
+  out.push(...intercomDoctor(i.agentDir, [i.settings?.packages, projectPackages], i.env, i.pkgRoot));
   return out;
 }
 
