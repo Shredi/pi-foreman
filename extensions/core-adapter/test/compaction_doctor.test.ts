@@ -5,7 +5,8 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { rmTestTmp, waitQuiet } from "./_tmpbase.ts";
+import { rmTestTmp, trackedTmp, waitQuiet } from "./_tmpbase.ts";
+import { compactionLines } from "../doctorlines.ts";
 import coreAdapter from "../index.ts";
 import { probeSpawner } from "./_probe-memo.ts";
 
@@ -87,6 +88,33 @@ test("doctor: compaction drift is checked in the global and the project settings
   assert.ok(drifted.includes(`compaction override in ${projectFile} differs from what setup wrote: p/m`), drifted);
   assert.ok(drifted.includes(`written by setup in ${globalFile} are in sync`), "the global file is still fine");
 });
+
+for (const layer of ["user", "project"]) {
+  function bomSettings(reserveTokens: number) {
+    const root = trackedTmp("pf-cdoc-bom-");
+    const agentDir = path.join(root, "agent");
+    const cwd = path.join(root, "project");
+    const projectBase = path.join(cwd, ".pi");
+    fs.mkdirSync(path.join(agentDir, "pi-foreman"), { recursive: true });
+    fs.mkdirSync(projectBase, { recursive: true });
+    const file = path.join(layer === "user" ? agentDir : projectBase, "settings.json");
+    fs.writeFileSync(file, "\uFEFF" + JSON.stringify({ compaction: { modelOverrides: { "p/m": { reserveTokens } } } }));
+    return { agentDir, cwd, file };
+  }
+
+  test(`doctor: managed compaction drift reads BOM ${layer} settings`, () => {
+    const { agentDir, cwd, file } = bomSettings(1000);
+    fs.writeFileSync(path.join(agentDir, "pi-foreman", "managed.json"), JSON.stringify({ entries: { [file]: { compactionDerived: { "p/m": 1000 } } } }));
+    const out = compactionLines(agentDir, { cwd }).join("\n");
+    assert.match(out, /^OK   compaction overrides written by setup/m, out);
+  });
+
+  test(`doctor: compaction reserve checks read BOM ${layer} settings`, () => {
+    const { agentDir, cwd, file } = bomSettings(800000);
+    const out = compactionLines(agentDir, { cwd, window: () => 200000 }).join("\n");
+    assert.ok(out.includes(`FAIL compaction reserve 800000 for p/m (in ${file}) is at or above the window 200000 Pi lists for it`), out);
+  });
+}
 
 test("doctor: prints a line when Pi model data cannot be found, none when it can", async (t) => {
   const missing = await harness(t, "missing").doctor();

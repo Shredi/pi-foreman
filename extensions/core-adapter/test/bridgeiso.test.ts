@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { BridgeIsolation, isolationDir, isolationDoctor, isolationOn, keychainService, projectClaudeRisks } from "../bridgeiso.ts";
+import * as bridge from "../bridgeiso.ts";
 import { trackedTmp } from "./_tmpbase.ts";
 
 const mk = trackedTmp;
@@ -41,6 +42,91 @@ test("env is set to an empty 0700 folder and restored on a provider switch or wh
   iso2.apply(unset, agent, "auto", "claude-bridge");
   iso2.apply(unset, agent, "auto", "other");
   assert.equal("CLAUDE_CONFIG_DIR" in unset, false);
+});
+
+test("T1: isolation follows bridge presence in auto; booleans win", () => {
+  assert.equal(bridge.isolationWanted("auto", "openai", true), true);
+  assert.equal(bridge.isolationWanted("auto", "openai", false), false);
+  assert.equal(bridge.isolationWanted("auto", "claude-bridge", false), true);
+  assert.equal(bridge.isolationWanted(false, "claude-bridge", true), false);
+  assert.equal(bridge.isolationWanted(true, "openai", false), true);
+});
+
+test("T2: registry detection tolerates a throwing or missing getAll", () => {
+  const getAll = () => [{ provider: "openai" }, { provider: "claude-bridge" }];
+  assert.equal(bridge.bridgeInstalled({ getAll }), true);
+  assert.equal(bridge.bridgeInstalled({ getAll: () => [{ provider: "openai" }] }), false);
+  assert.equal(bridge.bridgeInstalled({ getAll: () => { throw new Error("unavailable"); } }), false);
+  assert.equal(bridge.bridgeInstalled({}), false);
+});
+
+for (const [label, entry, configured] of [
+  ["npm tag", "npm:pi-claude-bridge@latest", true],
+  ["npm whitespace and version", "npm: pi-claude-bridge@0.13.3 ", true],
+  ["HTTPS repository", "https://github.com/elidickinson/pi-claude-bridge.git", true],
+  ["git prefix and trailing slash", " git: https://github.com/elidickinson/pi-claude-bridge.git/ ", true],
+  ["git shorthand and version in an object entry", { source: "git:github.com/elidickinson/pi-claude-bridge.git@v0.13.3" }, true],
+  ["git SCP shorthand and branch ref", "git:git@github.com:elidickinson/pi-claude-bridge.git@release/0.13", true],
+  ["SSH URL with userinfo", "ssh://git@github.com/elidickinson/pi-claude-bridge.git", true],
+  ["HTTPS repository with a hash ref", "https://github.com/elidickinson/pi-claude-bridge.git#v0.13.3", true],
+  ["bridge name in the repo owner", "https://github.com/pi-claude-bridge/other.git", false],
+  ["bridge name in the repo ref", "git:github.com/example/other.git@pi-claude-bridge", false],
+] as const) {
+  test(`bridgeConfigured matches package identity: ${label}`, () => {
+    const agentDir = tmp();
+    fs.writeFileSync(path.join(agentDir, "settings.json"), JSON.stringify({ packages: [entry] }));
+    assert.equal(bridge.bridgeConfigured(agentDir, agentDir, process.cwd(), false), configured);
+  });
+}
+
+for (const layer of ["user", "trusted project"] as const) {
+  test(`bridgeConfigured recognizes BOM-prefixed ${layer} settings`, () => {
+    const project = tmp();
+    const agentDir = tmp();
+    const settingsDir = layer === "user" ? agentDir : path.join(project, ".pi");
+    fs.mkdirSync(settingsDir, { recursive: true });
+    fs.writeFileSync(path.join(settingsDir, "settings.json"), `\uFEFF${JSON.stringify({ packages: ["npm:pi-claude-bridge"] })}`);
+    assert.equal(bridge.bridgeConfigured(project, agentDir, process.cwd(), layer === "trusted project"), true);
+  });
+}
+
+// The process slot outlives an adapter instance; keep the fixtures separate from one another.
+const savedKey = Symbol.for("pi-foreman.bridgeIso.saved");
+const slots = globalThis as Record<symbol, unknown>;
+
+function cleanIsolation(t: { after(fn: () => void): void }): void {
+  const saved = Object.getOwnPropertyDescriptor(slots, savedKey);
+  const host = process.env.CLAUDE_CONFIG_DIR;
+  delete slots[savedKey];
+  t.after(() => {
+    if (saved) Object.defineProperty(slots, savedKey, saved);
+    else delete slots[savedKey];
+    if (host === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+    else process.env.CLAUDE_CONFIG_DIR = host;
+  });
+}
+
+test("T3: folder creation throws after pointing away from the host folder", (t) => {
+  cleanIsolation(t);
+  const agentDir = tmp();
+  const dir = isolationDir(agentDir);
+  fs.mkdirSync(path.dirname(dir), { recursive: true });
+  fs.writeFileSync(dir, "not a directory");
+  const env = { CLAUDE_CONFIG_DIR: "/host" };
+  assert.throws(() => new BridgeIsolation().set(env, agentDir, true), (err: NodeJS.ErrnoException) => err.code === "EEXIST" || err.code === "ENOTDIR");
+  assert.equal(env.CLAUDE_CONFIG_DIR, dir);
+});
+
+test("T4: a fresh instance restores both a set and an unset host value", (t) => {
+  cleanIsolation(t);
+  const agentDir = tmp();
+  for (const host of ["/host", undefined]) {
+    const env = host === undefined ? {} : { CLAUDE_CONFIG_DIR: host };
+    assert.equal(new BridgeIsolation().set(env, agentDir, true), isolationDir(agentDir));
+    assert.equal(new BridgeIsolation().set(env, agentDir, false), null);
+    assert.equal(env.CLAUDE_CONFIG_DIR, host);
+    assert.equal("CLAUDE_CONFIG_DIR" in env, host !== undefined);
+  }
 });
 
 test("doctor fails on host config entries and reports login presence without values", () => {
