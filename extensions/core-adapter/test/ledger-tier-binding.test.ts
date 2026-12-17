@@ -117,7 +117,7 @@ for (const block of ["checkpoint_pending", "review_running", "review_failed"] as
     await post(a, "write", input);
     assert.equal(bound(w, a), input.path);
     assert.equal(tierOf(w).tier, "heavy");
-    assert.equal(tierOf(w).tierSource, "default");
+    assert.equal(tierOf(w).tierSource, "ledger");
     await post(a, "edit", { path: input.path }); // refresh again without repeating the note
     const notes = sent.filter(({ message }) => message.customType === "pi-foreman-ledger-tier");
     assert.equal(notes.length, 1);

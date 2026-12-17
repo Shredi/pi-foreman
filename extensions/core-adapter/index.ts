@@ -2669,7 +2669,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       // unreadable ledger: keep the tier
     } finally {
       // A valid header is a triage even when it cannot change the tier.
-      if (header && !isTriaged(s.ceremony)) setCeremony(s, { ...s.ceremony, triaged: true });
+      if (header && !isTriaged(s.ceremony)) setCeremony(s, { ...s.ceremony, source: "ledger", triaged: true });
       else if (first) persistCeremonyState(s);
     }
   }
