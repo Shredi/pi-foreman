@@ -161,6 +161,62 @@ class LocalTerminal(Base):
                 self.assertEqual([key for key, node in self.nodes().items() if node["hcTerminal"] == "t5"], ["restarted"])
 
 
+class ReusedLocalTerminal(unittest.TestCase):
+    def live(self, state="idle", age=5, **fields):
+        return dict(sessionId="s1", intercomId="old", hcTerminal="t5", state=state, heartbeatAt=stamp(age), **fields)
+
+    def entry(self, child, age, status="open", **fields):
+        return dict(child=child, opened=stamp(age), status=status, hc={"address": "t5"}, **fields)
+
+    def addresses(self, live, registry, alive=()):
+        with mock.patch.object(fr, "process_alive", side_effect=lambda pid: pid in alive):
+            roots = fr.build(dict(live=live, registry=registry, handoffs={}, usage={}, trace={}), NOW)
+        return {node["key"]: node["hcTerminal"] for node in roots}
+
+    def test_retained_ended_live_file_only_keeps_unclaimed_address(self):
+        for state in ("done", "closed", "failed", "gone"):
+            with self.subTest(state=state):
+                live = [self.live(state)]
+                self.assertEqual(self.addresses(live, []), {"old": "t5"})
+                self.assertEqual(self.addresses(live, [self.entry("new", 200)]), {"old": None, "new": "t5"})
+
+    def test_ended_registry_record_disqualifies_its_live_file(self):
+        for status, fields in [("done", {}), ("closed", {}), ("failed", {}), ("gone", {}), ("open", {"gone": True})]:
+            with self.subTest(status=status, fields=fields):
+                live = [self.live(handoff="/m/old", pid=123)]
+                registry = [self.entry("registry-alias", 100, status, handoff="/m/old", **fields), self.entry("new", 200)]
+                self.assertEqual(self.addresses(live, registry, alive=(123,)), {"old": None, "new": "t5"})
+
+    def test_dead_process_loses_even_if_its_heartbeat_is_newest(self):
+        for age in (5, 80):
+            with self.subTest(age=age):
+                live = [self.live(age=age, pid=123)]
+                self.assertEqual(self.addresses(live, [self.entry("new", 40)]), {"old": None, "new": "t5"})
+                self.assertEqual(self.addresses(live, []), {"old": "t5"})
+
+    def test_newest_sign_of_life_wins_with_live_file_as_tiebreaker(self):
+        for heartbeat, opened, restart, winner in [
+            (80, 900, 600, "new"),  # a live process with an older heartbeat does not win
+            (700, 900, None, "new"),  # long-open registry child beats an older lost record
+            (80, 40, 600, "old"),  # live-file node also gets the registry opened time
+            (80, 900, 40, "old"),  # and the restart time, including through a handoff alias
+            (80, 900, 60, "old"),  # at equal times, the live file beats the later registry entry
+            (40, 900, 600, "old"),  # heartbeat can still be newest
+        ]:
+            with self.subTest(heartbeat=heartbeat, opened=opened, restart=restart):
+                live = [self.live(age=heartbeat, handoff="/m/old", pid=123)]
+                registry = [self.entry("registry-alias", opened, handoff="/m/old", restartedEpoch=None if restart is None else NOW - restart),
+                            self.entry("new", 200 if heartbeat == 700 else 60)]
+                self.assertEqual(self.addresses(live, registry, alive=(123,)), {
+                    "old": "t5" if winner == "old" else None, "new": "t5" if winner == "new" else None,
+                })
+
+    def test_equal_heartbeat_live_files_use_later_registry_order(self):
+        live = [self.live(), dict(self.live(), sessionId="s2", intercomId="new")]
+        registry = [self.entry("new", 40), self.entry("old", 40)]
+        self.assertEqual(self.addresses(live, registry), {"old": "t5", "new": None})
+
+
 class HandoffOnly(Base):
     def test_stale_handoff_only_child_is_closed(self):
         self.handoff("fm-old-1", 9 * 3600)

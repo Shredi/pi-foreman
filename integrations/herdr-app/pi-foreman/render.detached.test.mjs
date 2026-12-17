@@ -353,3 +353,60 @@ test("reused hcTerminal: waiting orphan sharing address with a retained closed e
   name.props.on_click({}, { spawn: (fn) => fn() });
   assert.deepEqual(stubs.world.runCalls, [["terminal.peek", { terminal: "t5" }]]);
 });
+
+for (const scenario of ["done", "closed", "dead-process", "older-lost"]) {
+  for (const restarted of [false, true]) {
+    test(`retained ${scenario} presence: waiting child peeks its terminal ${restarted ? "after parent restart" : "in Detached"}`, () => {
+      const output = execFileSync("python", ["-B", "-c", `
+import datetime
+import json
+import sys
+from unittest.mock import patch
+
+sys.path.insert(0, 'scripts')
+import foreman_radar as f
+import foreman_session as s
+
+now = 1800000000
+scenario, mode = sys.argv[1:]
+parent = 'fm-parent-222222'
+
+def stamp(age):
+    return datetime.datetime.fromtimestamp(now - age).isoformat()
+
+def entry(label, age, status='open', owner=parent):
+    return dict(label=label, child=f'fm-{s.slug_of(label)}-111111', handoff=f'/m/{label}', cwd='.', backend='hc',
+                opened=stamp(age), status=status, hc=dict(address='t5', parent='t4'), parent=owner)
+
+old = entry('old', 900, 'closed' if scenario in ('done', 'closed') else 'open', 'fm-other-333333')
+label = 'child-with-a-long-label' if scenario == 'older-lost' else 'new'
+new = entry(label, 40 if scenario == 'dead-process' else 200)
+beat = stamp(80 if scenario == 'dead-process' else 700)
+live = [dict(label='old', sessionId='prev', intercomId=old['child'], hcTerminal='t5',
+             state='done' if scenario == 'done' else 'idle', heartbeatAt=beat, startedAt=stamp(900),
+             lastEventAt=beat, pid=None if scenario == 'older-lost' else 88888)]
+if mode == 'restarted':
+    live.append(dict(label='restarted', sessionId='abc', intercomId=parent, hcTerminal='t7', state='idle',
+                     heartbeatAt=stamp(5), startedAt=stamp(20), lastEventAt=stamp(5), pid=345))
+with patch.object(f, 'hc_terminal_addresses', return_value={'t5', 't7'}), patch.object(f, 'process_alive', side_effect=lambda p: p in (123, 345)):
+    registry = f.mark_gone([old, new], live, now)
+    roots = f.build(dict(live=live, registry=registry, handoffs={}, usage={}, trace={}), now)
+    roots = [n for n in roots if f.finish(n, now, 24, f.DONE_TTL_MINUTES)]
+    print(json.dumps(dict(doc=f.json_line(roots, now, 'unicode', f.load_symbols()), label=label, terminal=s.hc_name(new['child']))))
+`, scenario, restarted ? "restarted" : "detached"], { cwd: new URL("../../../", import.meta.url), encoding: "utf8" });
+      const { doc, label, terminal } = JSON.parse(output);
+      const child = { address: "t5", state: "live", parent: "t4", name: terminal, status: "blocked", foreground: { pid: 123 } };
+      const { root } = render({
+        agents: restarted ? [{ address: "t7", pane: "p1", space: 1, tab_name: "restarted", status: "idle", program: { name: "pi" } }] : [],
+        terminals: restarted ? [{ address: "t7", state: "live", foreground: { pid: 345 } }, child] : [child],
+        roots: buildTree(parseRadarDoc(doc).nodes),
+      });
+      assert.equal(texts(root).includes("Detached"), !restarted);
+      assert.equal(count(root, label), 1);
+      const [name] = byId(root, "name:hc:t5");
+      assert.ok(name && texts(name).includes(label), "the reused terminal row belongs to the waiting child");
+      name.props.on_click({}, { spawn: (fn) => fn() });
+      assert.deepEqual(stubs.world.runCalls, [["terminal.peek", { terminal: "t5" }]]);
+    });
+  }
+}

@@ -866,7 +866,9 @@ def mark_restartable(e, n):
 def build(data, now):
     """Join live files, registry entries and handoff dirs into session nodes; return the list of roots."""
     nodes, by_sid, by_handoff = {}, {}, {}
-    local_claims = {}
+    live_claims, registry_claims = {}, {}
+    ended_states = ("done", "closed", "failed", "gone")
+    never = float("-inf")
     handoff_by_leaf = data["handoffs"]
     for d in data["live"]:
         sid = d["sessionId"]
@@ -901,7 +903,7 @@ def build(data, now):
             n["parent"] = ho["parent"]
         hb = parse_ts(d.get("heartbeatAt"))
         if n["hcTerminal"]:
-            local_claims[key] = (1, hb if hb is not None else float("-inf"))
+            live_claims[key] = (hb if hb is not None else never, d.get("state") in ended_states)
         since_hb = max(0.0, now - hb) if hb is not None else 0.0
         for w in d.get("waits") or []:
             if isinstance(w, dict):  # ageSeconds is as of the heartbeat
@@ -1000,15 +1002,21 @@ def build(data, now):
         if leaf(d.get("handoff")):
             by_handoff[leaf(d.get("handoff"))] = n
     merged = set()
-    for e in data["registry"]:
+    for order, e in enumerate(data["registry"]):
         key = e.get("child") if isinstance(e.get("child"), str) and e.get("child") else None
         if not key:
             continue
         n = nodes.get(key)
         opened = parse_ts(e.get("opened"))
-        if n is None and leaf(e.get("handoff")) in by_handoff:
+        live = by_handoff.get(leaf(e.get("handoff"))) if n is None else None
+        if not e.get("machine"):
+            claim_key = live["key"] if live is not None else key
+            earlier, _, ended = registry_claims.get(claim_key, (never, -1, False))
+            restarted = number_of(e.get("restartedEpoch"))
+            newest = max(earlier, opened if opened is not None else never, restarted if restarted is not None else never)
+            registry_claims[claim_key] = (newest, order, ended or bool(e.get("gone")) or e.get("status") in ended_states)
+        if live is not None:
             # the child's live file carries its own published id, not the registry child id: same session, one node
-            live = by_handoff[leaf(e.get("handoff"))]
             if not live["parent"] and isinstance(e.get("parent"), str) and e["parent"]:
                 live["parent"] = e["parent"]
             if e.get("gone") or closes_dead(e, live):
@@ -1047,8 +1055,6 @@ def build(data, now):
                     n["regOpen"] = True
                 if isinstance(addr, str) and addr and not e.get("gone") and e.get("status") in ("open", "pending"):
                     n["hcTerminal"] = addr
-                    times = (opened, number_of(e.get("restartedEpoch")))
-                    local_claims[key] = (0, max((t for t in times if t is not None), default=float("-inf")))
             if e.get("gone"):  # process and terminal gone: over, not live and not idle
                 n["glyph"], n["state"] = "idle", "closed"
             n["last"] = n["last"] or opened
@@ -1093,21 +1099,23 @@ def build(data, now):
         n["sid"] = ho.get("piSessionId") or None
         nodes[key] = n
 
-    # hc reuses addresses. Live-file claims outrank registry claims; within each source the newest wins,
-    # with later entries winning equal timestamps. Keep the other session nodes without an address.
+    # hc reuses addresses. Only eligible local sessions compete, ordered by their newest sign of life.
+    local = [n for n in nodes.values() if n["hcTerminal"] and not n.get("machine")]
     owners = {}
-    for key, priority in local_claims.items():
-        n = nodes[key]
-        addr = n["hcTerminal"]
-        if not addr:
+    for n in local:
+        key, addr, pid = n["key"], n["hcTerminal"], n["pid"]
+        heartbeat, live_ended = live_claims.get(key, (never, False))
+        registry_time, order, registry_ended = registry_claims.get(key, (never, -1, False))
+        if live_ended or registry_ended or (pid is not None and pid > 0 and not process_alive(pid)):
             continue
+        priority = (max(heartbeat, registry_time), key in live_claims, order)
         previous = owners.get(addr)
-        if previous is not None:
-            if priority < previous[0]:
-                n["hcTerminal"] = None
-                continue
-            previous[1]["hcTerminal"] = None
-        owners[addr] = (priority, n)
+        if previous is None or priority >= previous[0]:
+            owners[addr] = (priority, n)
+    for n in local:
+        owner = owners.get(n["hcTerminal"])
+        if owner is not None and owner[1] is not n:
+            n["hcTerminal"] = None  # ended sessions may keep an address only if no eligible node owns it
 
     def parent_of(n):
         """The node a recorded parent id names: a session key (intercom id), else a live session's Pi session id (a
