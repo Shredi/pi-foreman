@@ -148,7 +148,7 @@ for (const [label, hook, event] of [
 }
 
 type Handler = (event: unknown, ctx: unknown) => unknown;
-async function manualSession(opts: { agentDir: string; project: string; trusted?: boolean; child?: boolean; reload?: boolean; registry: ReturnType<typeof fakeRegistry>["registry"]; laterStart?: Handler }, check: (doctor: () => Promise<string>) => void | Promise<void>) {
+async function manualSession(opts: { agentDir: string; project: string; trusted?: boolean; child?: boolean; reload?: boolean; registry: ReturnType<typeof fakeRegistry>["registry"]; laterStart?: Handler }, check: (doctor: () => Promise<string>, startupNotes: readonly string[]) => void | Promise<void>) {
   const { agentDir, project } = opts;
   const keys = ["PI_CODING_AGENT_DIR", "PI_SUBAGENT_CHILD"];
   const saved = keys.map((k) => process.env[k]);
@@ -173,7 +173,7 @@ async function manualSession(opts: { agentDir: string; project: string; trusted?
     coreAdapter(pi as never, { spawner: probeSpawner() });
     if (opts.laterStart) pi.on("session_start", opts.laterStart);
     for (const h of handlers.get("session_start")!) await h({ reason: opts.reload ? "reload" : "startup" }, ctx);
-    await check(async () => { await commands.get("foreman")!.handler("doctor", ctx); return notes.at(-1)!; });
+    await check(async () => { await commands.get("foreman")!.handler("doctor", ctx); return notes.at(-1)!; }, notes.slice());
   } finally {
     for (const h of handlers.get("session_shutdown") ?? []) await h({}, ctx);
     await waitQuiet(path.join(agentDir, "pi-foreman", "state"));
@@ -229,6 +229,32 @@ test("T6g: BOM-prefixed settings isolate complete in a later extension's session
     assert.deepEqual(reg.calls, [isolationDir(agentDir)]);
   });
 });
+
+for (const [label, trusted, bom, check] of [
+  ["untrusted startup suppresses the warning", false, "", "startup"],
+  ["untrusted slash doctor suppresses the FAIL", false, "", "doctor"],
+  ["trusted startup still warns", true, "", "startup"],
+  ["trusted slash doctor still reports FAIL", true, "", "doctor"],
+  ["trusted slash doctor reads BOM-prefixed settings", true, "\uFEFF", "doctor"],
+] as const) {
+  test(`project bridge Git package load order: ${label}`, async () => {
+    const root = trackedTmp("pf-bridge-load-order-");
+    const agentDir = path.join(root, "agent");
+    const project = path.join(root, "project");
+    const projectPi = path.join(project, ".pi");
+    fs.mkdirSync(projectPi, { recursive: true });
+    fs.mkdirSync(agentDir);
+    fs.writeFileSync(path.join(agentDir, "foreman.json"), JSON.stringify({ radar: { openPrs: { enabled: false } }, presence: { enabled: false } }));
+    fs.writeFileSync(path.join(agentDir, "settings.json"), JSON.stringify({ packages: ["npm:pi-foreman"] }));
+    fs.writeFileSync(path.join(projectPi, "settings.json"), `${bom}${JSON.stringify({ packages: ["https://github.com/elidickinson/pi-claude-bridge.git"] })}`);
+    await manualSession({ agentDir, project, trusted, registry: fakeRegistry().registry }, async (doctor, startupNotes) => {
+      const output = check === "startup" ? startupNotes.join("\n") : await doctor();
+      const loadOrder = check === "startup" ? /^pi-foreman: pi-claude-bridge loads before pi-foreman/m : /^FAIL pi-claude-bridge loads before pi-foreman/m;
+      if (trusted) assert.match(output, loadOrder);
+      else assert.doesNotMatch(output, loadOrder);
+    });
+  });
+}
 
 const latched = /OK   bridge isolation on \(turned on earlier in this Pi process; stays on until Pi restarts\)/;
 test("T7: auto latches after removal; false on a fresh extension restores the host even for the judge", async (t) => {

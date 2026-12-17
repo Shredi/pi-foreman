@@ -2930,7 +2930,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     }
     if (!s.isChild && (event.reason === "startup" || event.reason === "new" || (event.reason === "resume" && restored.status === "restored"))) await applyForemanModel(s, ctx, restored.status === "restored" ? restored.entry.model : undefined);
     await registerChildExtensions(s, ctx);
-    const orderNotice = s.isChild ? null : loadOrderNotice(s.cwd, s.agentDir, PKG_ROOT);
+    const orderNotice = s.isChild ? null : loadOrderNotice(s.cwd, s.agentDir, PKG_ROOT, safeTrusted(ctx));
     if (orderNotice) notifyOnce(s, ctx, "load-order", orderNotice, "warning");
     const provider = ctx.model?.provider;
     if (!s.isChild && provider && get(s.config.config, `providers.${provider}`)) {
@@ -9682,7 +9682,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
 
     out.push(...configLines(s.config));
 
-    const sub = await subagentsLines({ python: pyPath(s), pkgRoot: PKG_ROOT, agentDir: s.agentDir, cwd: s.cwd, trusted: safeTrusted(ctx), spawner });
+    const trusted = safeTrusted(ctx);
+    const sub = await subagentsLines({ python: pyPath(s), pkgRoot: PKG_ROOT, agentDir: s.agentDir, cwd: s.cwd, trusted, spawner });
     const settings = sub.settings;
     out.push(...sub.lines);
     out.push(...compactionLines(s.agentDir, { cwd: s.cwd, window: (p, id) => ctx.modelRegistry?.find?.(p, id)?.contextWindow, model: ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined }));
@@ -9763,7 +9764,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       if (risks.length) fail(`project Claude Code config runs in claude-bridge turns: ${risks.join(", ")}`, PROJECT_CLAUDE_FIX);
       else ok("no project Claude Code hooks, command helpers or .mcp.json");
     }
-    out.push(...bridgeLines({ agentDir: s.agentDir, cwd: s.cwd, pkgRoot: PKG_ROOT, settings, env: process.env }));
+    out.push(...bridgeLines({ agentDir: s.agentDir, cwd: s.cwd, pkgRoot: PKG_ROOT, settings, env: process.env, trusted }));
     out.push(...(await intercomHcDoctor(s.agentDir, process.env, spawner)));
     const ct = classifierTarget(s.config.config, ctx.model?.provider, ctx.modelRegistry as never);
     if (!ct) out.push(`WARN ${noClassifierModelText(ctx.model?.provider)}`);

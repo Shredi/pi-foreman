@@ -373,24 +373,25 @@ export function bridgeLoadOrder(projectPackages: unknown, userPackages: unknown,
 
 export const LOAD_ORDER_NOTICE = "pi-foreman: pi-claude-bridge loads before pi-foreman, so the bridge's compaction and branch summaries run before pi-foreman's config-drift check. Fix: re-run the installer (node setup.mjs), which moves pi-foreman first.";
 
+export function readSettingsPackages(base: string): unknown {
+  try {
+    const content = fs.readFileSync(path.join(base, "settings.json"), "utf8");
+    return (JSON.parse(content.startsWith("\uFEFF") ? content.slice(1) : content) as { packages?: unknown } | null)?.packages;
+  } catch {
+    return undefined;
+  }
+}
+
 function configuredLoadOrder(cwd: string, agentDir: string, pkgRoot: string, trusted: boolean): ReturnType<typeof bridgeLoadOrder> {
-  const packages = (base: string): unknown => {
-    try {
-      const content = fs.readFileSync(path.join(base, "settings.json"), "utf8");
-      return (JSON.parse(content.startsWith("\uFEFF") ? content.slice(1) : content) as { packages?: unknown } | null)?.packages;
-    } catch {
-      return undefined;
-    }
-  };
   const projectBase = path.join(cwd, ".pi");
-  return bridgeLoadOrder(trusted ? packages(projectBase) : [], packages(agentDir), pkgRoot, projectBase, agentDir);
+  return bridgeLoadOrder(trusted ? readSettingsPackages(projectBase) : [], readSettingsPackages(agentDir), pkgRoot, projectBase, agentDir);
 }
 
 export function bridgeConfigured(cwd: string, agentDir: string, pkgRoot: string, trusted: boolean): boolean {
   return configuredLoadOrder(cwd, agentDir, pkgRoot, trusted) !== "no-bridge";
 }
 
-/** Session-start warning when pi-claude-bridge loads first (reads the project and user settings.json). */
-export function loadOrderNotice(cwd: string, agentDir: string, pkgRoot: string): string | null {
-  return configuredLoadOrder(cwd, agentDir, pkgRoot, true) === "bridge-first" ? LOAD_ORDER_NOTICE : null;
+/** Session-start warning when pi-claude-bridge loads first (reads user and trusted project settings.json). */
+export function loadOrderNotice(cwd: string, agentDir: string, pkgRoot: string, trusted: boolean): string | null {
+  return configuredLoadOrder(cwd, agentDir, pkgRoot, trusted) === "bridge-first" ? LOAD_ORDER_NOTICE : null;
 }
