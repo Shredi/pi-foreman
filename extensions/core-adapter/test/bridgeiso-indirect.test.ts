@@ -9,7 +9,8 @@ import { probeSpawner } from "./_probe-memo.ts";
 import { trackedTmp, waitQuiet } from "./_tmpbase.ts";
 import coreAdapter from "../index.ts";
 import { Classifier } from "../classifier.ts";
-import { isolationDir } from "../bridgeiso.ts";
+import { LOAD_ORDER_NOTICE, bridgeConfigured, isolationDir, loadOrderNotice, readSettingsPackages } from "../bridgeiso.ts";
+import { bridgeLines } from "../doctorlines.ts";
 
 const slotKeys = [Symbol.for("pi-foreman.bridgeIso.saved"), Symbol.for("pi-foreman.bridgeIso.prepWarning")];
 const slots = globalThis as Record<symbol, unknown>;
@@ -180,6 +181,60 @@ async function manualSession(opts: { agentDir: string; project: string; trusted?
     keys.forEach((k, i) => { if (saved[i] === undefined) delete process.env[k]; else process.env[k] = saved[i]; });
   }
 }
+
+function doctorPackageFixture(projectPackages: unknown[]) {
+  const root = trackedTmp("pf-doctor-packages-");
+  const agentDir = path.join(root, "agent");
+  const project = path.join(root, "project");
+  const projectBase = path.join(project, ".pi");
+  fs.mkdirSync(projectBase, { recursive: true });
+  fs.mkdirSync(agentDir);
+  fs.writeFileSync(path.join(agentDir, "foreman.json"), JSON.stringify({ radar: { openPrs: { enabled: false } }, presence: { enabled: false } }));
+  fs.writeFileSync(path.join(agentDir, "settings.json"), '\uFEFF{"packages":["npm:pi-foreman"]}');
+  fs.writeFileSync(path.join(projectBase, "settings.json"), "\uFEFF" + JSON.stringify({ packages: projectPackages }));
+  return { agentDir, project, projectBase };
+}
+
+const bridgeFirst = /^FAIL pi-claude-bridge loads before pi-foreman/m;
+const intercomFiltered = /^INFO pi-intercom bundled but disabled by a package filter/m;
+const intercomFilter = { source: "npm:pi-foreman", extensions: ["!node_modules/pi-intercom/**"], skills: ["!node_modules/pi-intercom/**"] };
+
+for (const trusted of [true, false]) {
+  test(`BOM package order agrees between startup and /foreman doctor (trusted=${trusted})`, async () => {
+    const packages = ["npm:pi-claude-bridge"];
+    const fixture = doctorPackageFixture(packages);
+    assert.deepEqual(readSettingsPackages(fixture.projectBase), packages);
+    assert.deepEqual(readSettingsPackages(fixture.agentDir), ["npm:pi-foreman"]);
+    assert.equal(bridgeConfigured(fixture.project, fixture.agentDir, process.cwd(), trusted), trusted);
+    await manualSession({ ...fixture, trusted, registry: fakeRegistry().registry }, async (doctor, startup) => {
+      assert.equal(startup.includes(LOAD_ORDER_NOTICE), trusted);
+      assert.equal(bridgeFirst.test(await doctor()), trusted);
+    });
+  });
+
+  test(`/foreman doctor applies a BOM project's intercom package filter only when trusted (trusted=${trusted})`, async () => {
+    const fixture = doctorPackageFixture([intercomFilter]);
+    // Keep the user list plain to isolate the project trust regression.
+    fs.writeFileSync(path.join(fixture.agentDir, "settings.json"), '{"packages":["npm:pi-foreman"]}');
+    await manualSession({ ...fixture, trusted, registry: fakeRegistry().registry }, async (doctor) => {
+      const output = await doctor();
+      if (trusted) assert.match(output, intercomFiltered);
+      else assert.doesNotMatch(output, intercomFiltered);
+    });
+  });
+}
+
+test("loadOrderNotice permits the original three-argument call and checks declared project order", () => {
+  const { project, agentDir } = doctorPackageFixture(["npm:pi-claude-bridge"]);
+  assert.equal(loadOrderNotice(project, agentDir, process.cwd()), LOAD_ORDER_NOTICE);
+});
+
+test("bridgeLines permits calls without trust and checks declared project order and intercom filters", () => {
+  const { project, agentDir } = doctorPackageFixture(["npm:pi-claude-bridge", intercomFilter]);
+  const output = bridgeLines({ cwd: project, agentDir, pkgRoot: process.cwd(), settings: { packages: ["npm:pi-foreman"] }, env: {} }).join("\n");
+  assert.match(output, bridgeFirst);
+  assert.match(output, intercomFiltered);
+});
 
 for (const [layer, trusted, isolated] of [["user", false, true], ["project", false, false], ["project", true, true]] as const) {
   test(`T6g: ${layer} packages, trusted=${trusted}, before a later startup handler calls the bridge`, async () => {

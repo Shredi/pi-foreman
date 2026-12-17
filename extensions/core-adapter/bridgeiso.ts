@@ -373,25 +373,31 @@ export function bridgeLoadOrder(projectPackages: unknown, userPackages: unknown,
 
 export const LOAD_ORDER_NOTICE = "pi-foreman: pi-claude-bridge loads before pi-foreman, so the bridge's compaction and branch summaries run before pi-foreman's config-drift check. Fix: re-run the installer (node setup.mjs), which moves pi-foreman first.";
 
-export function readSettingsPackages(base: string): unknown {
+/** Read a Pi settings file, stripping one leading BOM as Pi's SettingsManager does. */
+export function readPiSettings(file: string): Record<string, unknown> | null {
   try {
-    const content = fs.readFileSync(path.join(base, "settings.json"), "utf8");
-    return (JSON.parse(content.startsWith("\uFEFF") ? content.slice(1) : content) as { packages?: unknown } | null)?.packages;
+    const content = fs.readFileSync(file, "utf8");
+    return JSON.parse(content.startsWith("\uFEFF") ? content.slice(1) : content) as Record<string, unknown> | null;
   } catch {
-    return undefined;
+    return null;
   }
+}
+
+export function readSettingsPackages(base: string): unknown {
+  return readPiSettings(path.join(base, "settings.json"))?.packages;
 }
 
 function configuredLoadOrder(cwd: string, agentDir: string, pkgRoot: string, trusted: boolean): ReturnType<typeof bridgeLoadOrder> {
   const projectBase = path.join(cwd, ".pi");
-  return bridgeLoadOrder(trusted ? readSettingsPackages(projectBase) : [], readSettingsPackages(agentDir), pkgRoot, projectBase, agentDir);
+  const projectPackages = trusted ? readSettingsPackages(projectBase) : undefined;
+  return bridgeLoadOrder(projectPackages, readSettingsPackages(agentDir), pkgRoot, projectBase, agentDir);
 }
 
 export function bridgeConfigured(cwd: string, agentDir: string, pkgRoot: string, trusted: boolean): boolean {
   return configuredLoadOrder(cwd, agentDir, pkgRoot, trusted) !== "no-bridge";
 }
 
-/** Session-start warning when pi-claude-bridge loads first (reads user and trusted project settings.json). */
-export function loadOrderNotice(cwd: string, agentDir: string, pkgRoot: string, trusted: boolean): string | null {
+/** Session-start warning when pi-claude-bridge loads first. Omitted trust checks declared project order as before. */
+export function loadOrderNotice(cwd: string, agentDir: string, pkgRoot: string, trusted = true): string | null {
   return configuredLoadOrder(cwd, agentDir, pkgRoot, trusted) === "bridge-first" ? LOAD_ORDER_NOTICE : null;
 }
