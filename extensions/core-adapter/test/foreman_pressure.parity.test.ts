@@ -188,7 +188,7 @@ test("live POSIX writeState destination class matches Python, including contents
         },
         flagSets, clock: now,
         volatile: [...at, { name: "tmp-suffix", pattern: /[a-z0-9_]{8}(?=\.tmp')/, reason: "random tempfile suffix; retain basename and paths" },
-          ...(dest === "state-dir/.." ? [{ name: "tmp-dir", pattern: /(?<=Invalid argument: ')[^'\n]+(?=\/\.\.\.)/, reason: "the recorder cannot substitute cwd before a basename starting with '..'" }] : [])],
+          ...(dest === "state-dir/.." ? [{ name: "tmp-dir", pattern: /(?<=(?:Invalid argument|Device or resource busy): ')[^'\n]+(?=\/\.\.\.)/, reason: "the recorder cannot substitute cwd before a basename starting with '..'" }] : [])],
         argv: ["sample", "--state", dest, "--fixture", "host", "--limits", "{}"],
         files: { host: "{}", ordinary: "original", "pressure.json": "old" },
         setup({ cwd }) {

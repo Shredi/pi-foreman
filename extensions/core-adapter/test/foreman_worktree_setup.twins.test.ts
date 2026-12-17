@@ -406,5 +406,5 @@ test("non-string worktreePath produces the exact POSIX and Windows type diagnost
   assert.equal((await main([], io, { platform: "linux" })).stderr,
     "foreman-worktree-setup: failed: expected str, bytes or os.PathLike object, not bool\n");
   assert.equal((await main([], io, { platform: "win32" })).stderr,
-    "foreman-worktree-setup: failed: _getfullpathname: path should be string, bytes or os.PathLike, not bool\r\n");
+    "foreman-worktree-setup: failed: _path_normpath: path should be string, bytes or os.PathLike, not bool\r\n");
 });

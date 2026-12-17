@@ -209,8 +209,10 @@ function readCheckedLink(p: string, rawLinkTargets = false): string {
   }
 }
 
+class WinLinkLoop extends Error {}
+
 /** Win32 folds dot components before following reparse points, including in relative link targets. */
-function winRealpath(p: string, check: CheckPrefix, write: boolean, entry = false, hops = { n: 0 }): string {
+function walkWinRealpath(p: string, check: CheckPrefix, entry: boolean, hops: { n: number }): string {
   const volume = path.parse(p).root;
   const parts = p.slice(volume.length).split(path.sep).filter(Boolean);
   let at = volume;
@@ -221,11 +223,9 @@ function winRealpath(p: string, check: CheckPrefix, write: boolean, entry = fals
     let st: fs.Stats | undefined;
     try { st = fs.lstatSync(next); } catch { /* Missing or unreadable: keep its spelling. */ }
     if (st?.isSymbolicLink()) {
-      if (++hops.n > 40) {
-        if (write) throw new Error(`file access outside the sandbox: too many links: ${p}`);
-        return p;
-      }
-      at = winRealpath(path.resolve(at, readCheckedLink(next)), check, write, false, hops);
+      // Windows allows up to 63 reparse points, not the POSIX 40-hop budget.
+      if (++hops.n > 63) throw new WinLinkLoop();
+      at = walkWinRealpath(path.resolve(at, readCheckedLink(next)), check, false, hops);
     } else {
       at = next;
       if (st) {
@@ -237,6 +237,17 @@ function winRealpath(p: string, check: CheckPrefix, write: boolean, entry = fals
   }
   check(at, true);
   return at;
+}
+
+function winRealpath(p: string, check: CheckPrefix, write: boolean, entry = false): string {
+  try {
+    return walkWinRealpath(p, check, entry, { n: 0 });
+  } catch (e) {
+    if (!(e instanceof WinLinkLoop)) throw e;
+    if (write) throw new Error(`file access outside the sandbox: too many links: ${p}`);
+    check(p, true);
+    return p;
+  }
 }
 
 const errnoCode = (e: unknown): boolean => {
@@ -320,7 +331,8 @@ export function createFileRoot(root: string, opts: { cwd?: string; onEffect?: (e
     let prefix = volume;
     for (const part of parts) {
       if (!part || part === ".") continue;
-      if (win && part === "..") winRealpath(prefix, checkAccess, write);
+      // Still check escapes in canceled components, but Windows never traverses a loop canceled by '..'.
+      if (win && part === "..") winRealpath(prefix, checkAccess, false);
       prefix = path.join(prefix, part);
       check(prefix, part === "..");
     }

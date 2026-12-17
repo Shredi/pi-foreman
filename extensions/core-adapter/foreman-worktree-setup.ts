@@ -225,7 +225,7 @@ export async function main(argv: string[], io: PortIo, { platform = process.plat
     if (typeof raw !== "string") {
       const kind = { boolean: "bool", number: "float", bigint: "int", object: Array.isArray(raw) ? "list" : "dict" };
       const type = kind[typeof raw as keyof typeof kind];
-      throw new TypeError(platform === "win32" ? `_getfullpathname: path should be string, bytes or os.PathLike, not ${type}`
+      throw new TypeError(platform === "win32" ? `_path_normpath: path should be string, bytes or os.PathLike, not ${type}`
         : `expected str, bytes or os.PathLike object, not ${type}`);
     }
     const repoRoot = info.get("repoRoot");

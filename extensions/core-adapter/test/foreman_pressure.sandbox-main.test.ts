@@ -44,3 +44,14 @@ test("state, fixture and workspace escape refuse; proc meminfo alone degrades", 
   assert.equal(JSON.parse(out.stdout).host.freeMemMB, null);
   assert.equal(fs.readFileSync(path.join(root, "new", "state.json"), "utf8"), out.stdout.trimEnd());
 });
+
+test("pressure state uses host paths even when simulating the other platform", async (t) => {
+  const root = fs.realpathSync.native(mkTestTmp("pf-pressure-root-"));
+  t.after(() => rmTestTmp(root));
+  const io = guardedIo(root);
+  io.fs.writeFile("host.json", "{}");
+  const platform = process.platform === "win32" ? "linux" : "win32";
+  const out = await main(["sample", "--state", "new/state.json", "--limits", "{}", "--fixture", "host.json"], io, { platform });
+  assert.equal(out.exit, 0, out.stderr);
+  assert.equal(fs.readFileSync(path.join(root, "new", "state.json"), "utf8"), out.stdout.trimEnd());
+});

@@ -108,6 +108,33 @@ describe("FileRoot.realpath", () => {
       assert.equal(f.fx.realpath("d/sub/up/in.txt"), path.join(f.root, "d", "in.txt"));
     }));
 
+  test("win32 resolves a chain of 45 in-root links and still checks its target", { skip: POSIX }, (t) =>
+    withFx((f) => {
+      if (!links(f, t)) return;
+      for (let i = 44; i >= 0; i--) fs.symlinkSync(i === 44 ? "f.txt" : `chain${i + 1}`, path.join(f.root, `chain${i}`));
+      assert.equal(f.fx.realpath("chain0"), path.join(f.root, "f.txt"));
+      assert.equal(f.fx.readFile("chain0").toString(), "x");
+      f.fx.writeFile("chain0", "updated");
+      assert.equal(f.fx.readFile("f.txt").toString(), "updated");
+
+      fs.unlinkSync(path.join(f.root, "chain44"));
+      fs.symlinkSync(path.join(f.outside, "o.txt"), path.join(f.root, "chain44"));
+      assert.throws(() => f.fx.realpath("chain0"), /outside the sandbox/);
+      assert.throws(() => f.fx.writeFile("chain0", "denied"), /outside the sandbox/);
+      assert.equal(fs.readFileSync(path.join(f.outside, "o.txt"), "utf8"), "z");
+    }));
+
+  test("win32 folds a canceled loop before a subsequent link but refuses writes through an actual loop", { skip: POSIX }, (t) =>
+    withFx((f) => {
+      if (!links(f, t)) return;
+      fs.symlinkSync("loop1", path.join(f.root, "loop-entry"));
+      assert.equal(f.fx.realpath("loop-entry/child"), path.join(f.root, "loop-entry", "child"));
+      assert.equal(f.fx.realpath("loop1/../lsub"), path.join(f.root, "d", "sub"));
+      assert.equal(f.fx.resolve("loop1/../lsub"), path.join(f.root, "lsub"));
+      assert.throws(() => f.fx.writeFile("loop1/child", "denied"), /outside the sandbox/);
+      assert.deepEqual(f.effects, []);
+    }));
+
   test("a relative path starts at the cwd of the root", () =>
     withFx((f) => {
       const sub = createFileRoot(f.root, { cwd: path.join(f.root, "d") });
@@ -617,8 +644,10 @@ test("POSIX I/O preserves trailing and canceled components without touching the 
       assert.equal(fx.isFile(p!), false, p);
       assert.equal(fx.isDir!(p!), false, p);
       assert.equal(fx.mtime(p!), null, p);
-      for (const op of [() => fx.readFile(p!), () => fx.writeFile(p!, "new"), () => fx.remove(p!),
-        () => fx.remove(p!, { recursive: true }), () => fx.rename("d/in.txt", p!), () => fx.copyFile("d/in.txt", p!)]) {
+      const writeCode = p === "f.txt/" && process.platform === "linux" ? "EISDIR" : code;
+      assert.throws(() => fx.writeFile(p!, "new"), { code: writeCode }, p);
+      assert.throws(() => fx.copyFile("d/in.txt", p!), { code: writeCode }, p);
+      for (const op of [() => fx.readFile(p!), () => fx.remove(p!), () => fx.remove(p!, { recursive: true }), () => fx.rename("d/in.txt", p!)]) {
         assert.throws(op, { code }, p);
       }
     }

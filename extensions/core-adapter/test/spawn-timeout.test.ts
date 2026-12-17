@@ -8,8 +8,10 @@ import { mkTestTmp, rmTestTmp } from "./_tmpbase.ts";
 
 const nativePlatform = process.platform;
 const descendantScript = `
-process.stdout.write('descendant stdout');
-process.stderr.write('descendant stderr');
+const fs = require('node:fs');
+fs.writeSync(1, 'descendant stdout');
+fs.writeSync(2, 'descendant stderr');
+fs.writeFileSync('descendant.ready', '');
 setTimeout(() => {}, 12_000);`;
 
 for (const platform of nativePlatform === "win32" ? [nativePlatform] : [nativePlatform, "win32"]) {
@@ -29,12 +31,14 @@ for (const platform of nativePlatform === "win32" ? [nativePlatform] : [nativePl
         }
       });
       const script = `
+const fs = require('node:fs');
 const child = require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(descendantScript)}], {
-  stdio: ['ignore', 1, 2], windowsHide: true,
+  // On Windows a non-detached descendant dies with the direct child's libuv job object.
+  detached: true, stdio: ['ignore', 1, 2], windowsHide: true,
 });
-require('node:fs').writeFileSync('descendant.pid', String(child.pid));
+fs.writeFileSync('descendant.pid', String(child.pid));
 child.unref();
-${exitsEarly ? "" : "setTimeout(() => {}, 12_000);"}`;
+${exitsEarly ? "const ready = setInterval(() => { if (fs.existsSync('descendant.ready')) clearInterval(ready); }, 10);" : "setTimeout(() => {}, 12_000);"}`;
       const deadline = new AbortController();
       const descriptor = Object.getOwnPropertyDescriptor(process, "platform")!;
       const spawning = defaultSpawner(process.execPath, ["-e", script], { cwd, timeoutMs: 2000 });

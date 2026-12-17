@@ -210,12 +210,26 @@ function updateArgparse(s: string): unknown {
   }
 }
 
+// CPython 3.14/3.15 changed the negative-number matcher to a prefix match, so e.g. '-0}\\x85' counts as a value.
+// This port targets 3.13: keep all fuzz inputs and pin only that matcher in the newer Python oracle.
+const ARGPARSE_313 = String.raw`
+original_optional = argparse.ArgumentParser._parse_optional
+negative_number_313 = re.compile(r'^-\d+$|^-\d*\.\d+$')
+
+def optional_313(self, arg):
+    if self._negative_number_matcher.pattern != r'-\.?\d':
+        return original_optional(self, arg)
+    with patch.object(self, '_negative_number_matcher', negative_number_313):
+        return original_optional(self, arg)
+`;
+
 const UPDATE_CHECK_PY = String.raw`import argparse
 import contextlib
 import io
+import re
 import sys
 from unittest.mock import patch
-
+${ARGPARSE_313}
 sys.path.insert(0, ${JSON.stringify(path.join(REPO, "scripts"))})
 import foreman_update_check as update
 
@@ -236,7 +250,7 @@ def argparse_text(s):
     def parsed(self, argv):
         raise Parsed(parse(self, argv))
     op, lock, rc = 'text', None, 0
-    with patch.object(argparse.ArgumentParser, 'parse_args', parsed), patch.object(sys, 'argv', ['foreman_update_check.py']), patch.dict('os.environ', {'COLUMNS': '80'}), contextlib.redirect_stderr(io.StringIO()) as err, contextlib.redirect_stdout(io.StringIO()) as out:
+    with patch.object(argparse.ArgumentParser, '_parse_optional', optional_313), patch.object(argparse.ArgumentParser, 'parse_args', parsed), patch.object(sys, 'argv', ['foreman_update_check.py']), patch.dict('os.environ', {'COLUMNS': '80'}), contextlib.redirect_stderr(io.StringIO()) as err, contextlib.redirect_stdout(io.StringIO()) as out:
         try:
             update.main(args)
         except Parsed as exc:
@@ -314,7 +328,7 @@ import re
 import sys
 from datetime import datetime
 from unittest.mock import patch
-
+${ARGPARSE_313}
 sys.path.insert(0, ${JSON.stringify(path.join(REPO, "scripts"))})
 import foreman_pressure as pressure
 
@@ -359,7 +373,7 @@ def argparse_text(s):
         pass
     def parsed(self, argv):
         raise Parsed(parse(self, argv))
-    with patch.object(argparse.ArgumentParser, 'parse_args', parsed), patch.dict('os.environ', {'COLUMNS': '80'}), contextlib.redirect_stderr(io.StringIO()) as err, contextlib.redirect_stdout(io.StringIO()) as out:
+    with patch.object(argparse.ArgumentParser, '_parse_optional', optional_313), patch.object(argparse.ArgumentParser, 'parse_args', parsed), patch.dict('os.environ', {'COLUMNS': '80'}), contextlib.redirect_stderr(io.StringIO()) as err, contextlib.redirect_stdout(io.StringIO()) as out:
         try:
             pressure.main(args)
         except Parsed as e:

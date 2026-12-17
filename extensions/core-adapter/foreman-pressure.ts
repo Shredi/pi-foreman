@@ -215,9 +215,9 @@ function openError(e: unknown, p: string, platform: string): unknown {
 }
 
 export function writeState(p: string, rec: PyDict, io: PortIo, platform: string = process.platform): void {
-  // Match abspath's lexical parent; resolve the write through io rather than the process cwd.
-  const pp = pyPathFor(platform);
-  const dir = pp.dirname(pyAbspath(platform, io.cwd, p));
+  // FileRoot uses host paths even when probes simulate another platform.
+  const pp = pyPathFor(process.platform);
+  const dir = pp.dirname(pyAbspath(process.platform, io.cwd, p));
   const tmp = pp.join(dir, `${pp.basename(p)}.${randomBytes(4).toString("hex")}.tmp`);
   let phase: "mkdir" | "write" | "rename" = "mkdir";
   try {

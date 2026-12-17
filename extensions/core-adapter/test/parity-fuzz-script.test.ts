@@ -5,6 +5,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { test } from "node:test";
 import { needPython } from "./_parity.ts";
+import { pyBatch } from "./_parity-fuzz.ts";
 import { mkTestTmp, rmTestTmp } from "./_tmpbase.ts";
 import { TARGETS } from "./parity-fuzz-targets.ts";
 
@@ -46,6 +47,19 @@ test("the shipped registry runs its targets (the ledger and guard functions) and
   const r = run(["--seeds", "5"]);
   assert.equal(r.status, 0, `${r.stdout}\n${r.stderr}`);
   assert.equal(r.stdout.trim(), `checked ${TARGETS.length * 500} inputs over 5 seeds for ${TARGETS.length} targets`);
+});
+
+test("argparse fuzz oracles retain 3.13 classification for malformed negative numbers", async (t) => {
+  const py = await needPython(t);
+  if (!py) return;
+  const dir = mkTestTmp("pf-fuzzscript-");
+  t.after(() => rmTestTmp(dir));
+  for (const [name, input] of [["foreman_update_check_argparse", "-0}\u0085"], ["foreman_pressure_argparse", "-0//server/share&"]] as const) {
+    const target = TARGETS.find((entry) => entry.name === name)!;
+    const file = path.join(dir, `${name}.py`);
+    fs.writeFileSync(file, target.py!);
+    assert.deepEqual(pyBatch(py, { file, func: target.func, inputs: [input] }), [{ ok: target.ts(input) }], name);
+  }
 });
 
 test("default seeds are 1-3, --seeds N and --n change the count", async (t) => {
