@@ -3,6 +3,7 @@
 // spawns its SDK child with `{...process.env}` at query time, so setting it here is enough.
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { fileURLToPath } from "node:url";
 import { isolationDir, keychainService, loginSigns, macKeychainProbe } from "./bridgelogin.mjs";
 
 export { isolationDir, keychainService, macKeychainProbe };
@@ -66,10 +67,21 @@ export function isolationReason(setting: unknown, provider: string | undefined, 
   return latched ? "turned on earlier in this Pi process; stays on until Pi restarts" : "";
 }
 
-export type BridgeFs = Pick<typeof fs, "mkdirSync" | "chmodSync" | "statSync" | "readdirSync" | "accessSync">;
+export type BridgeFs = Pick<typeof fs, "mkdirSync" | "chmodSync" | "lstatSync" | "statSync" | "readdirSync" | "accessSync">;
 
+export const isolationLinkFix = (dir: string): string => `remove the link at ${dir} (it points elsewhere), then restart Pi`;
+
+export class IsolationLinkError extends Error {
+  constructor(dir: string) {
+    super(isolationLinkFix(dir));
+  }
+}
+
+// Even an external caller that bypasses our dispatch checks must not inherit the linked folder.
+// A child of this source file cannot be created or opened as a directory; no fallback login is used.
+const refusedDir = path.join(fileURLToPath(import.meta.url), "claude-config");
 const savedKey = Symbol.for("pi-foreman.bridgeIso.saved");
-const processSlots = globalThis as typeof globalThis & { [savedKey]?: { value: string | undefined; dir: string } };
+const processSlots = globalThis as typeof globalThis & { [savedKey]?: { value: string | undefined; dir: string; prepared?: true } };
 
 export class BridgeIsolation {
   /** Sets or restores CLAUDE_CONFIG_DIR. Returns the folder when isolation is active. */
@@ -84,8 +96,17 @@ export class BridgeIsolation {
     }
     const dir = isolationDir(agentDir);
     const saved = processSlots[savedKey];
-    if (saved?.dir === dir && env.CLAUDE_CONFIG_DIR === dir) return dir;
     const host = saved ? saved.value : env.CLAUDE_CONFIG_DIR;
+    let entry: fs.Stats | undefined;
+    try {
+      entry = fsx.lstatSync(dir, { throwIfNoEntry: false });
+      if (entry?.isSymbolicLink()) throw new IsolationLinkError(dir);
+    } catch (err) {
+      processSlots[savedKey] = { value: host, dir };
+      env.CLAUDE_CONFIG_DIR = refusedDir;
+      throw err;
+    }
+    if (entry?.isDirectory() && saved?.prepared && saved.dir === dir && env.CLAUDE_CONFIG_DIR === dir) return dir;
     processSlots[savedKey] = { value: host, dir };
     // Even when preparation fails, the bridge must not receive the host folder.
     env.CLAUDE_CONFIG_DIR = dir;
@@ -95,6 +116,7 @@ export class BridgeIsolation {
     } catch {
       // not supported on this platform
     }
+    processSlots[savedKey].prepared = true;
     return dir;
   }
 

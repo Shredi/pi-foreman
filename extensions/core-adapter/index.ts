@@ -87,7 +87,7 @@ import type { GitRunner, StartEntry } from "./readonlystate.ts";
 import { RUN_END_EVENTS, SUPERVISOR_TOOL, SupervisorWindow, roleToolsFrom } from "./supervisor.ts";
 import { branchMergedFact, branchMove, chainHint, runShellWriteGuard, shellWriteGuardPayload, shellWriteVerdict } from "./shellwriteguard.ts";
 import { childRoleIds, roleLaunchBlock, roleModelBlock } from "./roles.ts";
-import { BRIDGE_PROVIDER, BridgeIsolation, bridgeAuthNotice, bridgeConfigured, bridgeSource, providersLine, isolationDir, isolationDoctor, isolationReason, isolationWanted, loadOrderNotice, PROJECT_BRIDGE_FIX, PROJECT_CLAUDE_FIX, projectBridgeConfigRisks, projectClaudeRisks, type BridgeFs } from "./bridgeiso.ts";
+import { BRIDGE_PROVIDER, BridgeIsolation, IsolationLinkError, bridgeAuthNotice, bridgeConfigured, bridgeInstalled, bridgeSource, providersLine, isolationDir, isolationDoctor, isolationLinkFix, isolationReason, isolationWanted, loadOrderNotice, PROJECT_BRIDGE_FIX, PROJECT_CLAUDE_FIX, projectBridgeConfigRisks, projectClaudeRisks, type BridgeFs } from "./bridgeiso.ts";
 import { activeLimitLaunchNotice, activeLimitOf, applyActiveLimit, applyLaunchModels, applyLaunchTimeouts, childCallLimitSeconds, roleModelsOf, roleTimeoutMs, rowModelOf, splitLevel, STRENGTHS } from "./launchmodel.ts";
 import { hubWorkflowDriftLines } from "./hubdrift.ts";
 import { userPromptOf } from "./review.ts";
@@ -1071,24 +1071,32 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   const bridgePrepWarning = Symbol.for("pi-foreman.bridgeIso.prepWarning");
   const processSlots = globalThis as typeof globalThis & { [bridgePrepWarning]?: true };
 
-  function setBridgeIso(ctx: ExtensionContext, on: boolean): void {
+  function setBridgeIso(ctx: ExtensionContext, on: boolean): Error | null {
     const agentDir = sessionFor(ctx)?.agentDir ?? piAgentDir(process.env, os.homedir());
     try {
       bridgeIso.set(process.env, agentDir, on, bridgeFs);
+      return null;
     } catch (err) {
-      if (processSlots[bridgePrepWarning]) return;
-      processSlots[bridgePrepWarning] = true;
       const dir = isolationDir(agentDir);
-      let isFile = false;
-      try {
-        isFile = !bridgeFs.statSync(dir).isDirectory();
-      } catch {
-        // Cannot inspect the folder; report the original preparation error.
+      let fix: string;
+      if (err instanceof IsolationLinkError) fix = err.message;
+      else {
+        let isFile = false;
+        try {
+          isFile = !bridgeFs.statSync(dir).isDirectory();
+        } catch {
+          // Cannot inspect the folder; report the original preparation error.
+        }
+        fix = isFile
+          ? `rename or move the file at ${dir} aside, then restart Pi`
+          : `${err instanceof Error ? err.message : String(err)}; check that ${path.dirname(dir)} exists and is writable by you, then restart Pi`;
       }
-      const fix = isFile
-        ? `rename or move the file at ${dir} aside, then restart Pi`
-        : `${err instanceof Error ? err.message : String(err)}; check that ${path.dirname(dir)} exists and is writable by you, then restart Pi`;
-      ctx.ui.notify(`pi-foreman: could not prepare the bridge config folder — fix: ${fix}`, "warning");
+      const error = new Error(`could not prepare the bridge config folder — fix: ${fix}`);
+      if (!processSlots[bridgePrepWarning]) {
+        processSlots[bridgePrepWarning] = true;
+        ctx.ui.notify(`pi-foreman: ${error.message}`, "warning");
+      }
+      return error;
     }
   }
 
@@ -1097,8 +1105,16 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     else if (isoSetting === true || isolationWanted(isoSetting, provider, bridgeSource(ctx.modelRegistry, bridgeInPackages) !== null)) setBridgeIso(ctx, true);
   }
 
-  function beforeJudgeModelCall(ctx: ExtensionContext, provider: string): void {
-    if (isoSetting !== false && provider === BRIDGE_PROVIDER) setBridgeIso(ctx, true);
+  function bridgeCallError(ctx: ExtensionContext, provider: string | undefined, api?: string): Error | null {
+    if (isoSetting === false) return null;
+    // Pi resolves virtual stream/summary models to a physical provider after the adapter's hook.
+    if (provider === BRIDGE_PROVIDER || (api === "pi-virtual" && bridgeInstalled(ctx.modelRegistry))) return setBridgeIso(ctx, true);
+    return null;
+  }
+
+  function beforeBridgeModelCall(ctx: ExtensionContext, provider: string, api?: string): void {
+    const error = bridgeCallError(ctx, provider, api);
+    if (error) throw error;
   }
 
   // A child's launch binding is in the env while its extensions load (usage.ts); read it now. A child removes it from its env
@@ -1180,7 +1196,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       return ownedRoots({ agentDir, workspaceRoot: workspaceOf(cwd).root, tmpRoot, ...(scratchWtNow ? { scratchBase: scratchWtNow.base } : {}), npmRoot, worktreeRoot: rootInputs.worktreeRoot, worktreeGlobs: globs });
     };
     const owned = computeOwned(null, false);
-    const warm = createWarm({ pi, pkgRoot: PKG_ROOT, isChild, bridgeTtl: () => bridgeTtlS, ctx: () => s.idleCtx, config: () => s.config.config, usage: () => s.usage, trace: (r) => s.trace?.emit(r), signals: () => warmSignals(s), queued: () => warmQueued(s), compact: () => idleCompact(s), contextTokens: () => s.idleCtx?.getContextUsage()?.tokens ?? null, contextWindow: () => s.idleCtx?.getContextUsage()?.contextWindow ?? null, driftPending: () => warmDriftPending(s), hidden: () => deferred.hidden, setGlyph: (on) => { if (s.isChild) return; if (s.idleCtx) idleBind = { s, ctx: s.idleCtx }; idleModel.setWarming(on); } });
+    const warm = createWarm({ pi, pkgRoot: PKG_ROOT, isChild, beforeModelCall: beforeBridgeModelCall, bridgeTtl: () => bridgeTtlS, ctx: () => s.idleCtx, config: () => s.config.config, usage: () => s.usage, trace: (r) => s.trace?.emit(r), signals: () => warmSignals(s), queued: () => warmQueued(s), compact: () => idleCompact(s), contextTokens: () => s.idleCtx?.getContextUsage()?.tokens ?? null, contextWindow: () => s.idleCtx?.getContextUsage()?.contextWindow ?? null, driftPending: () => warmDriftPending(s), hidden: () => deferred.hidden, setGlyph: (on) => { if (s.isChild) return; if (s.idleCtx) idleBind = { s, ctx: s.idleCtx }; idleModel.setWarming(on); } });
     // A child foreman session (handoff dir set) says once per merged PR that it stays open (close.ts mergeNotifier); a merge never starts a close.
     const mergeNotice = mergeNotifier({
       handoff: process.env[HANDOFF_DIR_ENV],
@@ -3279,7 +3295,9 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   }
   pi.on("session_before_compact", async (event, ctx) => {
     sessionFor(ctx)?.selfWarm.onCompactStart(); // no warm goes out while a compaction runs
-    const r = await bridgeSummaryGate(ctx, "claude-bridge compaction summary");
+    const r = bridgeCallError(ctx, ctx.model?.provider, ctx.model?.api)
+      ? { cancel: true as const }
+      : await bridgeSummaryGate(ctx, "claude-bridge compaction summary");
     const s = sessionFor(ctx);
     if (r) s?.selfWarm.onCompactFailed(); // cancelled by the gate: the cache is as warm as before
     if (!r && s && !s.isChild) s.retro.prepare(boundLedger(s.markerDir, s.id));
@@ -3344,7 +3362,10 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       notifyOnce(s, ctx, "retro-file", `pi-foreman: could not write the compaction retro: ${(err as Error).message}`);
     }
   }
-  pi.on("session_before_tree", async (_event, ctx) => bridgeSummaryGate(ctx, "claude-bridge branch summary"));
+  pi.on("session_before_tree", async (event, ctx) => {
+    if (event.preparation?.userWantsSummary && event.preparation.entriesToSummarize.length && bridgeCallError(ctx, ctx.model?.provider, ctx.model?.api)) return { cancel: true };
+    return bridgeSummaryGate(ctx, "claude-bridge branch summary");
+  });
 
   // Pi's own cache warmer is never used: pi-foreman sends every idle warm itself (selfwarm.ts), so Pi is always told `stop`.
   // It answers first and reads nothing: a throwing hook would make Pi fall back to its own decision.
@@ -3622,6 +3643,10 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     }
   };
   pi.on("context_with_system", async (event, ctx) => {
+    if (bridgeCallError(ctx, ctx.model?.provider, ctx.model?.api)) {
+      ctx.abort();
+      return undefined;
+    }
     const s = sessionFor(ctx);
     if (s?.isChild) s.selfWarm.capture(forcedProjection(event.messages, livePrompt(ctx))); // a child replays its request unchanged (a forced prompt projected as Pi does after this hook)
     if (!s || s.isChild) return undefined;
@@ -4750,7 +4775,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           { tool: gview.toolName, payload, reason: cause, ...(dangers ? { labels: dangers } : {}), kind, role, cwd: ctx.cwd, worktree: workspaceOf(ctx.cwd).root, ...(roots?.roundReadOnly ? { roundReadOnly: true } : {}), defaultBranch: facts.defaultBranch, currentBranch: facts.branch, protectedBranches: [...protectedSet(floorEnvOf(gs, ctx.cwd, sessionDirOf(ctx)))], ...(ownerMessage ? { ownerMessage } : {}), ...(helper ? {} : { ownerBlock: ownerMessage ?? "" }), ...(ownerAnswers.length ? { ownerAnswers } : {}), ...(withhold || helper ? {} : (() => { const handoffDir = ownChildHandoff(gs); return handoffDir ? { handoffDir } : {}; })()), ...(gs.isChild && roots ? { childDirs: { ...(roots.out ? { out: roots.out } : {}), ...(roots.scratch[0] ? { scratch: roots.scratch[0] } : {}) } } : {}), ...(launchTask !== undefined ? { launchTask } : {}), ...(ledger && !withhold ? { ledger } : {}), ...(withhold ? { withhold } : {}), ...(readScope ? { readScope: Object.keys(full).length ? { ...readScope, texts: full } : readScope } : {}), ...(Object.keys(fullLengths).length ? { fullLengths } : {}), ...(approvedPlan ? { approvedPlan } : {}), ...(declared.length ? { declared } : {}), ...(hasOwnFacts(owns) ? { owns } : {}), ...(withhold || helper ? {} : { harnessCli: harnessCliFact() }), ...(resolved.allow.length ? { allow: resolved.allow.map((a) => ({ id: a.id, text: a.text, hash: a.hash })) } : {}) },
           {
             registry: ctx.modelRegistry as never, config: gs.config.config as never, provider: ctx.model?.provider, log: rt.log,
-            beforeModelCall: (provider) => beforeJudgeModelCall(ctx, provider),
+            beforeModelCall: (provider) => beforeBridgeModelCall(ctx, provider),
             recordUsage: (m: unknown) => appendUsage(gs.usage.file, usageLine({ ...gs.usage.line, role: CLASSIFIER_ROLE, launchId: null, kind: "foreman" }, m as never)),
             trace: (t: { decision: string; entry: string; cached: boolean; latencyMs: number }) => gs.trace?.emit({ event: "review", kind: "gate", ...t }),
             notify: (text: string) => notifyOnce(gs, ctx, "no-classifier-model", text),
@@ -4794,7 +4819,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
             { tool: gview.toolName, payload, kind, role, cwd: ctx.cwd, worktree: workspaceOf(ctx.cwd).root, branch: facts.branch, remotes: facts.remotes, ...(ownerMessage ? { ownerMessage } : {}), ...(launchTask !== undefined ? { launchTask } : {}), ...((m.remoteClasses.length > 0 || m.kinds.includes("host")) && checkMode !== "model" ? { withholdLaunch: true } : {}) },
             {
               registry: ctx.modelRegistry as never, config: gs.config.config as never, provider: ctx.model?.provider, log: rt.log,
-              beforeModelCall: (provider) => beforeJudgeModelCall(ctx, provider),
+              beforeModelCall: (provider) => beforeBridgeModelCall(ctx, provider),
               recordUsage: (u) => appendUsage(gs.usage.file, usageLine({ ...gs.usage.line, role: CLASSIFIER_ROLE, launchId: null, kind: "foreman" }, u as never)),
               notify: (text) => notifyOnce(gs, ctx, "no-classifier-model", text),
               onRetry: (reason) => gs.trace?.emit({ event: "judge_retry", reason }),
@@ -9438,7 +9463,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       const out = (l: string): void => void process.stdout.write(`${l}\n`);
       try {
         const parsed = jb.parseBenchArgs(args.trim().split(/\s+/).filter(Boolean), path.join(PKG_ROOT, "bench", "judge-corpus", "corpus.jsonl"));
-        await jb.runBench({ args: parsed, registry: ctx.modelRegistry as never, agentDir: piAgentDir(process.env, os.homedir()), log: out, outDir: process.env.FOREMAN_OUT || os.tmpdir(), beforeModelCall: (provider) => beforeJudgeModelCall(ctx, provider) });
+        await jb.runBench({ args: parsed, registry: ctx.modelRegistry as never, agentDir: piAgentDir(process.env, os.homedir()), log: out, outDir: process.env.FOREMAN_OUT || os.tmpdir(), beforeModelCall: (provider) => beforeBridgeModelCall(ctx, provider) });
       } catch (e) {
         const msg = `judge_bench: ${e instanceof Error ? e.message : String(e)}`;
         process.exitCode = 1;
@@ -9658,7 +9683,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           hasUI: ctx.hasUI,
           confirm: blockedConfirmOn(herdrEvents, BLOCK_CONFIRM, (title, msg) => ctx.ui.confirm(title, msg)),
           rates: (promptTokens) => (m ? warmRates({ table: loadPrices(PKG_ROOT), registry: lookupRate(ctx.modelRegistry as never, m.provider, m.id), model: m.id, promptTokens, ttlSeconds: resolveWarmPolicy(s.config.config, m.provider, m.id, bridgeTtlS).ttlSeconds }) : null),
-          api: () => liveReplayApi({ pi, hidden: () => deferred.hidden }, ctx),
+          api: () => liveReplayApi({ pi, hidden: () => deferred.hidden, beforeModelCall: beforeBridgeModelCall }, ctx),
           trace: (rec) => s.trace?.emit(rec),
         });
         ctx.ui.notify(r.text, r.level === "info" ? "info" : r.level === "warning" ? "warning" : "error");
@@ -9729,33 +9754,35 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       const dir = isolationDir(s.agentDir);
       const parent = path.dirname(dir);
       const actual = process.env.CLAUDE_CONFIG_DIR;
-      if (actual !== dir) {
-        fail(`bridge isolation wanted (${reason}) but CLAUDE_CONFIG_DIR is ${actual ?? "unset"}`, "restart Pi; if CLAUDE_CONFIG_DIR is set in the shell or service that starts Pi, unset it there");
-      } else {
-        let isDirectory = false;
-        try {
+      let isDirectory = false;
+      try {
+        if (bridgeFs.lstatSync(dir, { throwIfNoEntry: false })?.isSymbolicLink()) {
+          fail(`bridge isolation folder ${dir} is a symbolic link`, isolationLinkFix(dir));
+        } else if (actual !== dir) {
+          fail(`bridge isolation wanted (${reason}) but CLAUDE_CONFIG_DIR is ${actual ?? "unset"}`, "restart Pi; if CLAUDE_CONFIG_DIR is set in the shell or service that starts Pi, unset it there");
+        } else {
           isDirectory = bridgeFs.statSync(dir).isDirectory();
           if (!isDirectory) fail(`bridge isolation folder ${dir} is not a directory`, "rename or move that file aside, then restart Pi");
+        }
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException).code ?? "unknown error";
+        if (code === "ENOENT") fail(`bridge isolation folder ${dir} does not exist`, `check that ${parent} exists and is writable by you, then restart Pi`);
+        else fail(`bridge isolation folder ${dir} cannot be checked (${code})`, `give your user access to ${parent}, then restart Pi`);
+      }
+      let accessible = false;
+      if (isDirectory) {
+        try {
+          bridgeFs.readdirSync(dir);
+          bridgeFs.accessSync(dir, fs.constants.R_OK | fs.constants.W_OK | fs.constants.X_OK);
+          accessible = true;
         } catch (err) {
           const code = (err as NodeJS.ErrnoException).code ?? "unknown error";
-          if (code === "ENOENT") fail(`bridge isolation folder ${dir} does not exist`, `check that ${parent} exists and is writable by you, then restart Pi`);
-          else fail(`bridge isolation folder ${dir} cannot be checked (${code})`, `give your user access to ${parent}, then restart Pi`);
+          fail(`bridge isolation folder ${dir} is not readable and writable by you (${code})`, `give your user read, write and search rights on ${dir}, then restart Pi`);
         }
-        let accessible = false;
-        if (isDirectory) {
-          try {
-            bridgeFs.readdirSync(dir);
-            bridgeFs.accessSync(dir, fs.constants.R_OK | fs.constants.W_OK | fs.constants.X_OK);
-            accessible = true;
-          } catch (err) {
-            const code = (err as NodeJS.ErrnoException).code ?? "unknown error";
-            fail(`bridge isolation folder ${dir} is not readable and writable by you (${code})`, `give your user read, write and search rights on ${dir}, then restart Pi`);
-          }
-        }
-        if (accessible) {
-          ok(`bridge isolation on (${reason})`);
-          out.push(...isolationDoctor({ dir, env: process.env, platform }));
-        }
+      }
+      if (accessible) {
+        ok(`bridge isolation on (${reason})`);
+        out.push(...isolationDoctor({ dir, env: process.env, platform }));
       }
     }
     if (ctx.model?.provider === BRIDGE_PROVIDER) out.push(...bridgeTtlDoctorLines(s.config.config, ttlSetting, process.env));
