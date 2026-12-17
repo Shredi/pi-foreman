@@ -3,7 +3,7 @@
 // dir, and the stdout line ending. Temporary migration code (removed with the Python scripts).
 import { constants } from "node:os";
 import { getSystemErrorMessage } from "node:util";
-import { LoneSurrogatePathError, type FileRoot, type PortOutput } from "./paritykit.ts";
+import { encodeSurrogateEscapes, isUtf8, LoneSurrogatePathError, type FileRoot, type PortOutput } from "./paritykit.ts";
 import { gettempdir } from "./ledgerrules.ts";
 import { probeDir } from "./ledgercore.ts";
 import { PyOSError, pyOSError, pyRepr, PyUncaught, PyUnicodeDecodeError } from "./pytext.ts";
@@ -26,22 +26,33 @@ function utf8Error(text: string, surrogateescape = false): PyUncaught | undefine
   const start = chars.findIndex((ch) => lone(ch) && !(surrogateescape && /^[\udc80-\udcff]$/.test(ch)));
   if (start === -1) return undefined;
   let end = start;
+  // CPython consumes escapable bytes at the start of a run; after the first bad surrogate it reports the whole remaining run.
   while (end + 1 < chars.length && lone(chars[end + 1]!)) end++;
   const where = end === start ? `character '\\u${chars[start]!.charCodeAt(0).toString(16)}' in position ${start}` : `characters in position ${start}-${end}`;
   return new PyUncaught("UnicodeEncodeError", `'utf-8' codec can't encode ${where}: surrogates not allowed`);
 }
 
 /** Encode stdout per print call. A failed print leaves anything already written to the stream intact. */
-export function pyOutput(result: PortOutput, platform: string, laterWrites: readonly string[] = []): PortOutput {
+export function pyOutput(result: PortOutput, platform: string, laterWrites: readonly string[] = [], surrogateescape = false): PortOutput {
   let stdout = "";
-  const stderr = pyStderrLines(result.stderr, platform);
+  const chunks: Buffer[] = [];
+  let { exit } = result;
+  let stderr = pyStderrLines(result.stderr, platform);
   for (const write of [result.stdout, ...laterWrites]) {
     const text = pyTextLines(write, platform);
-    const err = utf8Error(text);
-    if (err) return { exit: 1, stdout, stderr: stderr + pyStderrLines(`${err.type}: ${err.message}\n`, platform) };
-    stdout += text;
+    const err = utf8Error(text, surrogateescape);
+    if (err) {
+      exit = 1;
+      stderr += pyStderrLines(`${err.type}: ${err.message}\n`, platform);
+      break;
+    }
+    if (surrogateescape) chunks.push(encodeSurrogateEscapes(text));
+    else stdout += text;
   }
-  return { exit: result.exit, stdout, stderr };
+  if (!surrogateescape) return { exit, stdout, stderr };
+  const bytes = Buffer.concat(chunks);
+  return isUtf8(bytes) ? { exit, stdout: bytes.toString("utf8"), stderr }
+    : { exit, stdout: bytes.toString("latin1"), stderr, rawStdout: bytes };
 }
 
 /** Python path predicates treat an unencodable name as absent, but containment refusals still propagate. */

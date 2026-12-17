@@ -336,5 +336,5 @@ export async function main(argv: string[], io: PortIo, probes?: Probes): Promise
     }
     else throw e;
   }
-  return pyOutput(result, platform);
+  return pyOutput(result, platform, [], Boolean(io.stdoutSurrogateEscape));
 }

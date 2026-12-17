@@ -76,11 +76,11 @@ export async function main(argv: string[], io: PortIo): Promise<PortOutput> {
         out = io.fs.resolve(out);
         if (io.fs.readFile(out).equals(svg)) return { exit: 0, stdout: "", stderr: "" };
       }
-      return pyOutput({ exit: 1, stdout: "", stderr: "banner.svg is stale; run: python scripts/make_banner.py\n" }, platform);
+      return pyOutput({ exit: 1, stdout: "", stderr: "banner.svg is stale; run: python scripts/make_banner.py\n" }, platform, [], Boolean(io.stdoutSurrogateEscape));
     }
     out = io.fs.resolve(out);
     io.fs.writeFile(out, svg);
-    return pyOutput({ exit: 0, stdout: `wrote ${out}\n`, stderr: "" }, platform);
+    return pyOutput({ exit: 0, stdout: `wrote ${out}\n`, stderr: "" }, platform, [], Boolean(io.stdoutSurrogateEscape));
   } catch (e) {
     if (isSandboxRefusal(e)) throw e;
     const code = (e as NodeJS.ErrnoException | undefined)?.code;
@@ -92,6 +92,6 @@ export async function main(argv: string[], io: PortIo): Promise<PortOutput> {
       : pyFsError(e, [out], platform === "win32" ? "linux" : platform);
     if (!(err instanceof PyOSError || err instanceof PyUncaught)) throw e;
     const type = err instanceof PyUncaught ? err.type : OS_CLASS[err.message.split("]", 1)[0] + "]"] ?? "OSError";
-    return pyOutput({ exit: 1, stdout: "", stderr: `${type}: ${err.message}\n` }, platform);
+    return pyOutput({ exit: 1, stdout: "", stderr: `${type}: ${err.message}\n` }, platform, [], Boolean(io.stdoutSurrogateEscape));
   }
 }

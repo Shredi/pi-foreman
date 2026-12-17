@@ -16,6 +16,7 @@ import {
   homeEnv,
   isUtf8,
   Normaliser,
+  pythonStdoutSurrogateEscape,
   rawFields,
   runPortOnRecord as kitRunPortOnRecord,
   sandboxEnv,
@@ -154,7 +155,7 @@ function observedOfSnapshots(out: PortOutput, before: Map<string, Buffer>, after
     if (!was || !was.equals(b)) writes.set(p, b);
   }
   const ops: Observed["ops"] = [...before.keys()].filter((p) => !after.has(p)).sort().map((p) => ({ op: "remove", path: p }));
-  return { exit: out.exit, stdout: out.stdout, stderr: out.stderr, ...rawFields(raw?.stdout, raw?.stderr), writes, ops, children: [] };
+  return { exit: out.exit, stdout: out.stdout, stderr: out.stderr, ...rawFields(raw?.stdout ?? out.rawStdout, raw?.stderr), writes, ops, children: [] };
 }
 
 export interface LiveCase {
@@ -257,6 +258,7 @@ export async function runLive(python: PythonInfo, c: LiveCase): Promise<LiveResu
         env: tsEnv,
         cwd: ts.cwd,
         fetch: c.fetch ?? throwingFetch,
+        stdoutSurrogateEscape: pythonStdoutSurrogateEscape(flags, tsEnv),
         ...(c.packageRoot !== undefined ? { packageRoot: c.packageRoot } : {}),
       };
       let out: PortOutput;

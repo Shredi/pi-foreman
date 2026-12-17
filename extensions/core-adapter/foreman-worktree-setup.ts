@@ -236,5 +236,5 @@ export async function main(argv: string[], io: PortIo, { platform = process.plat
     const formatted = pyFsError(e, names, platform);
     line = `failed: ${formatted instanceof Error ? formatted.message : String(formatted)}`;
   }
-  return pyOutput({ exit: 0, stdout: "{}\n", stderr: `foreman-worktree-setup: ${line}\n` }, platform);
+  return pyOutput({ exit: 0, stdout: "{}\n", stderr: `foreman-worktree-setup: ${line}\n` }, platform, [], Boolean(io.stdoutSurrogateEscape));
 }

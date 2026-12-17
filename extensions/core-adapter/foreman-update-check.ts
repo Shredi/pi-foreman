@@ -384,7 +384,7 @@ async function run(argv: string[], io: PortIo): Promise<PortOutput> {
     const err = platform === "win32" ? (code === "EISDIR" ? new PyOSError("[Errno 13] Permission denied") : pyOSError(e, [], "linux")) : pyFsError(e, [], platform);
     if (!(err instanceof PyOSError) && !isValueError(err)) throw err;
     const message = (err as Error).message.replace(/^\[Errno \d+\] /, "");
-    return pyOutput({ exit: 2, stdout: "", stderr: `cannot read ${filename}: ${message}\n` }, platform);
+    return pyOutput({ exit: 2, stdout: "", stderr: `cannot read ${filename}: ${message}\n` }, platform, [], Boolean(io.stdoutSurrogateEscape));
   }
   const pinned = entries(lock);
   const names = new Set<PyValue>(pinned.map((e) => {
@@ -398,17 +398,17 @@ async function run(argv: string[], io: PortIo): Promise<PortOutput> {
   const older = olderSessions(agentDir, await harnessId(pkgRoot, io), io, { me: -1 });
   if (ns.get("json")) {
     const text = pyJsonDumps(dict([["packages", rows], ["note", FOOTER], ["olderSessions", older]]), { indent: 2 });
-    return pyOutput({ exit: 0, stdout: `${text}\n`, stderr: "" }, platform);
+    return pyOutput({ exit: 0, stdout: `${text}\n`, stderr: "" }, platform, [], Boolean(io.stdoutSurrogateEscape));
   }
-  return pyOutput({ exit: 0, stdout: `${render(rows)}\n`, stderr: "" }, platform, olderLines(older).map((line) => `${line}\n`));
+  return pyOutput({ exit: 0, stdout: `${render(rows)}\n`, stderr: "" }, platform, olderLines(older).map((line) => `${line}\n`), Boolean(io.stdoutSurrogateEscape));
 }
 
 export async function main(argv: string[], io: PortIo): Promise<PortOutput> {
   try { return await run(argv, io); }
   catch (e) {
     const platform = process.platform;
-    if (e instanceof ArgExit) return pyOutput({ exit: e.code, stdout: e.stdout, stderr: e.stderr }, platform);
-    if (e instanceof PyUncaught) return pyOutput({ exit: 1, stdout: "", stderr: `${e.type}: ${e.message}\n` }, platform);
+    if (e instanceof ArgExit) return pyOutput({ exit: e.code, stdout: e.stdout, stderr: e.stderr }, platform, [], Boolean(io.stdoutSurrogateEscape));
+    if (e instanceof PyUncaught) return pyOutput({ exit: 1, stdout: "", stderr: `${e.type}: ${e.message}\n` }, platform, [], Boolean(io.stdoutSurrogateEscape));
     throw e;
   }
 }

@@ -95,6 +95,8 @@ export interface PortIo {
   /** Node's built-in fetch behind the seam (Ruling 3). */
   fetch: typeof fetch;
   signal?: AbortSignal;
+  /** Use Python's stdout surrogateescape error handler rather than strict UTF-8. */
+  stdoutSurrogateEscape?: boolean;
   /**
    * The package root (the directory with `config/`, `scripts/`, ...) as `fs` can read it, for a port that reads the package's own files. Optional: when
    * unset the port uses the real package root, which is right where `fs` is rooted at the file-system root (the live runner, `boardIo`). The shadow and
@@ -108,6 +110,8 @@ export interface PortOutput {
   exit: number;
   stdout: string;
   stderr: string;
+  /** The exact stdout bytes when they are not valid UTF-8. */
+  rawStdout?: Buffer;
 }
 
 /** The shape a port module exports as `main`. */
@@ -140,8 +144,8 @@ export function refuseLoneSurrogate(p: string, platform: string = process.platfo
   }
 }
 
-/** `os.fsencode` on POSIX: UTF-8, and each lone U+DC80..U+DCFF its raw byte. The path must have passed `refuseLoneSurrogate` (no other lone surrogate). */
-function fsencode(s: string): Buffer {
+/** Python UTF-8 with surrogateescape: each lone U+DC80..U+DCFF is its raw byte. The caller must reject other lone surrogates first. */
+export function encodeSurrogateEscapes(s: string): Buffer {
   const parts: Buffer[] = [];
   let from = 0;
   let i = 0;
@@ -182,7 +186,7 @@ function fsdecode(b: Buffer): string {
 
 /** What Node gets for a checked path: the string, or on POSIX a Buffer when it carries surrogate escapes (so no raw byte becomes U+FFFD). */
 function fsArg(p: string): string | Buffer {
-  return process.platform !== "win32" && /[\ud800-\udfff]/.test(p) ? fsencode(p) : p;
+  return process.platform !== "win32" && /[\ud800-\udfff]/.test(p) ? encodeSurrogateEscapes(p) : p;
 }
 
 function inside(root: string, p: string): boolean {
@@ -1468,6 +1472,24 @@ export interface RunOptions {
   run?: (main: PortMain, argv: string[], io: PortIo) => Promise<PortOutput>;
 }
 
+/** CPython 3.13's default stdout error handler for adapter and CLI launches (no PYTHONIOENCODING override). */
+export function pythonStdoutSurrogateEscape(flags: readonly string[], env: Record<string, string | undefined>, platform: string = process.platform): boolean {
+  // config_get_stdio_errors: Windows uses surrogateescape even when UTF-8 Mode is off.
+  if (platform === "win32") return true;
+  for (let i = 0; i < flags.length; i++) {
+    const flag = flags[i]!;
+    if (!flag.startsWith("-X")) continue;
+    const option = flag === "-X" ? flags[++i] : flag.slice(2);
+    if (option === "utf8" || option === "utf8=1") return true;
+    if (option === "utf8=0") break;
+  }
+  const locale = env.LC_ALL || env.LC_CTYPE || env.LANG || "C";
+  if (["C", "POSIX", "C.UTF-8", "C.utf8", "UTF-8"].includes(locale)) return true;
+  // A conventional language locale is strict when installed, regardless of its codeset.
+  // Node does not expose libc's installed locales. A malformed name falls back to C.
+  return !/^[a-z]{2,3}(?:_[A-Z]{2})?(?:\.[\w-]+)?(?:@[\w-]+)?$/.test(locale);
+}
+
 /** The package root of this checkout (paritykit.ts is in `extensions/core-adapter/`): the path a recording's reads of the package files carry. */
 const KIT_PACKAGE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 
@@ -1498,6 +1520,7 @@ export async function runPortOnRecord(main: PortMain, record: ParityRecord, o: R
     env,
     cwd,
     fetch: throwingFetch,
+    stdoutSurrogateEscape: pythonStdoutSurrogateEscape(record.flags, record.env, record.os),
     packageRoot: sandbox.mapPath(KIT_PACKAGE_ROOT),
   };
   let out: PortOutput;
@@ -1513,7 +1536,7 @@ export async function runPortOnRecord(main: PortMain, record: ParityRecord, o: R
 
 function observedOfEffects(out: PortOutput, effects: Effect[], children: ChildCall[]): Observed {
   const { writes, ops, unknown } = finalState(effects);
-  return { exit: out.exit, stdout: out.stdout, stderr: out.stderr, writes, ...(unknown.size > 0 ? { unknownWrites: unknown } : {}), ops, effects, children };
+  return { exit: out.exit, stdout: out.stdout, stderr: out.stderr, ...rawFields(out.rawStdout, undefined), writes, ...(unknown.size > 0 ? { unknownWrites: unknown } : {}), ops, effects, children };
 }
 
 
