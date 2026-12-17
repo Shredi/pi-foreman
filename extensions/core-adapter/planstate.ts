@@ -136,6 +136,8 @@ export interface CeremonyStateEntry {
   reviewMemory?: Record<string, CheckoutFacts>;
   /** The count of subject changes to the bound ledger (index.ts ledgerRev, bound.ts PassMark.ledger); absent: 0. */
   ledgerRev?: number;
+  /** The first-binding tier decision was used, even if the ledger is now gone. */
+  ledgerTierSeen?: true;
   /** The checkout fingerprint taken at session start (trivial.ts checkoutBaseline) for the no-change rule; absent: none. */
   baseline?: string;
 }
@@ -259,6 +261,7 @@ export function latestCeremonyState(entries: unknown[]): CeremonyStateEntry | nu
     if (typeof d.lastFailFindings === "string" && d.lastFailFindings !== "") out.lastFailFindings = d.lastFailFindings;
     const mem = factsOfEntry(d.reviewMemory);
     if (mem) out.reviewMemory = mem;
+    if (d.ledgerTierSeen === true) out.ledgerTierSeen = true;
     return out;
   }
   return null;

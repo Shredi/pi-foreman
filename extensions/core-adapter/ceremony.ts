@@ -64,12 +64,13 @@ export function parseTierHeader(text: string): Tier | null {
   return m ? (m[1].toLowerCase() as Tier) : null;
 }
 
-/** A header sets the tier; only a restored legacy binding can use the standard fallback. */
-export function ledgerTier(text: string): { tier: Tier; reason: string };
-export function ledgerTier(text: string, legacyFallback: boolean): { tier: Tier; reason: string } | null;
-export function ledgerTier(text: string, legacyFallback = true): { tier: Tier; reason: string } | null {
+/**
+ * Tier a bound ledger stands for: its `Tier:` header, or `standard` when it has none (decision
+ * C12, the stricter option: a ledger means the task was not trivial). No ledger stays untriaged.
+ */
+export function ledgerTier(text: string): { tier: Tier; reason: string } {
   const tier = parseTierHeader(text);
-  return tier ? { tier, reason: `ledger header Tier: ${tier}` } : legacyFallback ? { tier: "standard", reason: "bound ledger without a Tier: line" } : null;
+  return tier ? { tier, reason: `ledger header Tier: ${tier}` } : { tier: "standard", reason: "bound ledger without a Tier: line" };
 }
 
 /** Before a subagent launch reaches the gate. */

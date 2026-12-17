@@ -11,7 +11,7 @@ import { afterSpawn, beforeSpawn, changedFileOf, escalate, gateThreshold, initia
 import { isSettled, defaultRefOf, coveredByHead } from "./settled.ts";
 import { checkTrivial, checkoutBaseline, cleanTreeStatus, effectiveRequired, escalationNote, skipper, trivialBuilderPath } from "./trivial.ts";
 import { baselineAt, dirtyPaths, memoCheckout, nearestDirectory, resolveCheckout, takeBaseline, unchangedSince, type CheckoutMemo, type DirtyBase, type DirtyEntry } from "./dirtybase.ts";
-import type { CeremonyState } from "./ceremony.ts";
+import type { CeremonyState, Tier } from "./ceremony.ts";
 import { get, loadMergedConfig, pythonPathHint, readProjectDeferred } from "./config.ts";
 import type { Json, MergedConfig } from "./config.ts";
 import { loadRegister, registrationPathLabel, requiredChildExtensions } from "./childext.ts";
@@ -375,6 +375,8 @@ interface LedgerRoute {
   parts?: { launch: string; count: number };
 }
 
+type LedgerBinding = { file: string; tier: Tier };
+
 interface Session {
   id: string;
   cwd: string;
@@ -567,6 +569,8 @@ interface Session {
   unresolvedDirs: Set<string>;
   /** Subject changes to the bound ledger (added or rewritten items, a write or edit of the file); the ledger part of the repeat-review signal (persisted). */
   ledgerRev: number;
+  /** A ledger has bound at least once, even if its header did not change the tier. */
+  ledgerTierSeen: boolean;
   /** The stamp of each ledger file as this session last read it in full or wrote it itself (memory only): a host `write` over the bound ledger is refused when the file's stamp differs (D181). */
   ledgerStamps: Map<string, FileStamp>;
   /** Reason sets the finish let go with the review still due (memory; one owner notice each). */
@@ -1362,6 +1366,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       checkoutMemo: new Map(),
       unresolvedDirs: new Set(),
       ledgerRev: 0,
+      ledgerTierSeen: false,
       ledgerStamps: new Map(),
       hsSkipped: new Set(),
       hsOwn: null,
@@ -1666,6 +1671,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       reviewMemory: s.mem.snapshot(),
       ledgerRev: s.ledgerRev,
     });
+    if (s.ledgerTierSeen) data.ledgerTierSeen = true;
     const json = JSON.stringify(data);
     if (json === s.ceremonyEntry) return;
     s.ceremonyEntry = json;
@@ -2455,10 +2461,9 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   }
 
   /** session_start: what the latest ceremony-state entry of the branch brings back; an approval never on a fork. */
-  function restoreCeremonyState(s: Session, ctx: ExtensionContext, reason: string): void {
+  function restoreCeremonyState(s: Session, ctx: ExtensionContext, reason: string, e: CeremonyStateEntry | null): void {
     if (s.isChild) return;
     s.claimChecks.restore(latestClaimChecks((ctx.sessionManager.getBranch?.() ?? []) as unknown[])); // completed claim checks (claimcheck.ts); a check in flight is not restored
-    const e = latestCeremonyState((ctx.sessionManager.getBranch?.() ?? []) as unknown[]);
     s.ceremonyRestored = true;
     if (!e) return persistCeremonyState(s); // a plan phase entered through the env is recorded at once
     for (const l of e.lineages) s.planReviews.restore(l.path, { hash: l.hash, verdict: l.verdict, model: l.model, findings: Promise.resolve([]), ...(l.findings ? { earlier: l.findings } : {}) }, l.rounds, l.reviews);
@@ -2507,10 +2512,11 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     s.ceremony = { ...s.ceremony, risks: [...(e.risks ?? [])] }; // the floors of the declared risk kinds hold after a reload
     // the last checkpoint record of any status: a pending, revise or rejected record (or an approved one whose plan changed) still blocks a lowering after the reload (foreman_triage)
     if (e.plan) s.lowerGuard = { topic: e.plan.topic, path: e.plan.path, hash: e.plan.hash, status: e.plan.status, approvedAt: e.plan.at, by: e.plan.by, source: e.plan.source, note: "restored after reload" };
-    if (e.tier && e.tierSource && e.tierSource !== "default") {
+    s.ledgerTierSeen = reason !== "fork" && e.ledgerTierSeen === true;
+    if (e.tier && e.tierSource) {
       // a reload never lowers the tier: the persisted effective tier (auto escalations included) or the user's, whichever is higher, unless the last change was /ceremony
       const tier = e.tierSource === "user" || !e.userTier || TIERS.indexOf(e.tier) >= TIERS.indexOf(e.userTier) ? e.tier : e.userTier;
-      s.ceremony = { ...s.ceremony, tier, source: e.tierSource, triaged: true, ...(e.userTier ? { userTier: e.userTier } : {}) };
+      s.ceremony = { ...s.ceremony, tier, source: e.tierSource, triaged: e.tierSource !== "default", ...(e.userTier ? { userTier: e.userTier } : {}) };
     } else if (e.userTier) {
       s.ceremony = { ...s.ceremony, tier: e.userTier, source: "user", triaged: true, userTier: e.userTier };
     }
@@ -2623,29 +2629,42 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     return isLiveLedgerName(path.basename(real)) && [file, real].some((p) => path.basename(path.dirname(p)).toLowerCase() === ".workflow");
   }
 
-  async function refreshLedgerTier(s: Session, ctx: ExtensionContext, legacyFallback = false): Promise<void> {
-    await s.reviewSync;
+  async function refreshLedgerTier(s: Session, ctx: ExtensionContext, binding?: LedgerBinding, legacyFallback = false): Promise<void> {
+    if (s.isChild) return;
     const ledger = boundLedger(s.markerDir, s.id);
     if (!ledger) return;
+    const first = !s.ledgerTierSeen;
+    s.ledgerTierSeen = true;
     try {
-      const next = ledgerTier(fs.readFileSync(ledger, "utf8"), legacyFallback);
-      if (!next) return;
+      await s.reviewSync;
+      if (!isBoundLedgerPath(boundLedger(s.markerDir, s.id), ledger)) return;
+      const text = fs.readFileSync(ledger, "utf8");
+      const header = parseTierHeader(text);
       const c = s.ceremony;
-      if (c.source === "default" && TIERS.indexOf(next.tier) < TIERS.indexOf(c.tier)) {
-        const { facts } = loweringInputs(s, ctx, false);
-        const block = triageRefusals(c, next.tier, facts).find(({ code }) => code === "review_failed" || code === "review_running" || code === "checkpoint_pending");
-        if (block) {
-          const key = `ledger-tier-lowering:${block.code}`;
-          if (!s.notified.has(key)) {
-            s.notified.add(key);
-            pi.sendMessage({ customType: "pi-foreman-ledger-tier", content: `pi-foreman: [${block.code}] The ledger does not lower the tier; it stays ${c.tier}. If part of the task dropped, call foreman_triage with \`scope\` to ask the owner.`, display: true }, { triggerTurn: false });
-          }
-          return;
+      if (!header && !(legacyFallback && c.source === "default")) return;
+      const next = ledgerTier(text);
+      if (c.userTier) {
+        setCeremony(s, escalate(c, next.tier, "ledger", next.reason));
+        return;
+      }
+      // A save between validation and binding may raise the tier, but cannot supply a new lowering decision.
+      const firstHeader = first && binding && isBoundLedgerPath(binding.file, ledger) && header === binding.tier;
+      if (TIERS.indexOf(next.tier) <= TIERS.indexOf(c.tier) && !(firstHeader && c.source === "default")) return;
+      const { facts } = loweringInputs(s, ctx, false);
+      const block = triageRefusals(c, next.tier, facts)[0];
+      if (block) {
+        const key = `ledger-tier-lowering:${block.code}`;
+        if (!s.notified.has(key)) {
+          s.notified.add(key);
+          pi.sendMessage({ customType: "pi-foreman-ledger-tier", content: `pi-foreman: [${block.code}] The ledger cannot set the tier to ${next.tier}; it stays ${c.tier}. If part of the task dropped, call foreman_triage with \`scope\` to ask the owner.`, display: true }, { triggerTurn: false });
         }
+        return;
       }
       setCeremony(s, escalate(c, next.tier, "ledger", next.reason));
     } catch {
       // unreadable ledger: keep the tier
+    } finally {
+      if (first) persistCeremonyState(s);
     }
   }
 
@@ -2907,11 +2926,12 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     if (hidesDeclaredTools(s.isChild) && get(s.config.config, "retro.report") === false && pi.getActiveTools().includes(REPORT_TOOL)) pi.setActiveTools(pi.getActiveTools().filter((n) => n !== REPORT_TOOL)); // retro.report: false = the tool is not offered (a child keeps a declared tool; execute refuses there)
     restoreToolFloor(s, ctx); // before the hidden set, so a floor tool that is also deferred is active when it is built
     initDeferred(s, ctx);
-    if (!s.isChild && (event.reason === "startup" || event.reason === "new") && (!latestCeremonyState((ctx.sessionManager.getBranch?.() ?? []) as unknown[]))) s.baseline = await checkoutBaseline(ctx.cwd, editModeOfSession(s).scratchDir, platform); // a brand-new session only; a reload or resume keeps the stored one, a fork its parent's (without one: none)
+    const savedCeremony = latestCeremonyState((ctx.sessionManager.getBranch?.() ?? []) as unknown[]);
+    if (!s.isChild && (event.reason === "startup" || event.reason === "new") && !savedCeremony) s.baseline = await checkoutBaseline(ctx.cwd, editModeOfSession(s).scratchDir, platform); // a brand-new session only; a reload or resume keeps the stored one, a fork its parent's (without one: none)
     await startDirtyBase(s, ctx, event.reason);
-    restoreCeremonyState(s, ctx, event.reason);
-    // Restored review and checkpoint facts must hold before interpreting a previously bound ledger.
-    if (s.ceremony.source === "default" || s.ceremony.userTier) await refreshLedgerTier(s, ctx, true);
+    restoreCeremonyState(s, ctx, event.reason, savedCeremony);
+    // A binding found at startup has already spent its lowering decision.
+    await refreshLedgerTier(s, ctx, undefined, !savedCeremony);
     restoreSessionFolder(s, ctx, event.reason);
     restoreLedgerRoutes(s, ctx);
     if (!s.isChild) {
@@ -5190,7 +5210,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       const rs = sessionFor(ctx);
       const inp = (event.input ?? {}) as Record<string, unknown>;
       if (rs && !rs.isChild && typeof inp.path === "string" && inp.offset === undefined && inp.limit === undefined) {
-        const file = resolveToolPath(inp.path, ctx.cwd, os.homedir());
+        const file = toolPath(inp.path, ctx.cwd, os.homedir(), platform);
         const bound = boundLedger(rs.markerDir, rs.id);
         const st = file && (isLedgerTarget(file) || isBoundLedgerPath(file, bound ?? "")) ? stampOf(file) : null;
         if (st) readStamps.set(event.toolCallId, st);
@@ -5201,7 +5221,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       const ws = sessionFor(ctx);
       const given = (event.input as Record<string, unknown> | undefined)?.path;
       const bound = ws && !ws.isChild ? boundLedger(ws.markerDir, ws.id) : null;
-      const target = bound && typeof given === "string" ? resolveToolPath(given, ctx.cwd, os.homedir()) : null;
+      const target = bound && typeof given === "string" ? toolPath(given, ctx.cwd, os.homedir(), platform) : null;
       if (ws && bound && isBoundLedgerPath(target, bound)) {
         const now = stampOf(bound);
         if (now !== null) {
@@ -7402,7 +7422,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       readStamps.delete(event.toolCallId);
       const given = (event.input as Record<string, unknown>).path;
       if (!event.isError && typeof given === "string") {
-        const file = resolveToolPath(given, ctx.cwd, os.homedir());
+        const file = toolPath(given, ctx.cwd, os.homedir(), platform);
         const bound = boundLedger(owner.markerDir, owner.id);
         if (file && (event.toolName === "write" || event.toolName === "edit") && (isLedgerTarget(file) || isBoundLedgerPath(file, bound ?? ""))) {
           const st = stampOf(file);
@@ -7731,6 +7751,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       const file = mapping.post.includes("ledger_bind") && typeof changed === "string" ? toolPath(changed, ctx.cwd, os.homedir(), platform) : resolveToolPath(changed, ctx.cwd, os.homedir());
       // Item 4: a path outside the session's workspace (a child's handoff dir, another checkout) binds no ledger and changes no tier.
       const outside = !!file && (!ownWorkPath(s, file) || !ownWorkPath(s, longForm(platform, file, nativeResolver)));
+      let binding: LedgerBinding | undefined;
       for (const guard of mapping.post) {
         if (guard === "ledger_bind" && outside) {
           s.trace?.emit({ event: "guard", guard, toolFamily: event.toolName, decision: "skip", reason: "outside_workspace" });
@@ -7743,8 +7764,10 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         }
         if (guard === "ledger_bind" && file && ledgerBindTarget(file) && fs.statSync(file, { throwIfNoEntry: false })?.isFile()) {
           const bound = boundLedger(s.markerDir, s.id);
-          if ((!bound || !isBoundLedgerPath(file, bound)) && !parseTierHeader(fs.readFileSync(file, "utf8"))) {
-            return { content: [...(withNote()?.content ?? event.content), { type: "text" as const, text: `Ledger left unbound. ${LEDGER_TIER_REQUIRED}` }] };
+          if (!bound || !isBoundLedgerPath(file, bound)) {
+            const tier = parseTierHeader(fs.readFileSync(file, "utf8"));
+            if (!tier) return { content: [...(withNote()?.content ?? event.content), { type: "text" as const, text: `Ledger left unbound. ${LEDGER_TIER_REQUIRED}` }] };
+            if (!bound) binding = { file, tier };
           }
         }
         const payload = postToolPayload(event.toolName, input, payloadCtx(s, ctx), event.isError);
@@ -7754,7 +7777,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       }
       // R27 item 5: a ledger written is the round boundary; the next builder launch records a new diff base (diffscan.ts ReviewFacts).
       if (file && !outside && !s.isChild && event.toolName === "write" && isLedgerTarget(file)) reviewFacts.reset();
-      await refreshLedgerTier(s, ctx);
+      await refreshLedgerTier(s, ctx, binding);
     } catch {
       // side effects only
     }
@@ -8945,6 +8968,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     const file = path.join(s.cwd, ".workflow", `LEDGER-${plan.topic}.md`);
     if (!ownWorkPath(s, file)) return { ok: false, text: `${LEDGER_TOOL}: ${file} is outside this session's workspace.` };
     let created = false;
+    let binding: LedgerBinding | undefined;
     try {
       const stat = fs.lstatSync(file, { throwIfNoEntry: false });
       if (stat) {
@@ -8955,10 +8979,16 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         if (plan.texts.length > 0) return { ok: false, text: `ledger_exists: ${file} exists; init with texts creates a new file only. Call init without texts to bind it, or add items with action add.` };
         const live = boundLedger(s.markerDir, s.id);
         if (live && !isBoundLedgerPath(real, live)) return { ok: false, text: `ledger_bound_elsewhere: this session is bound to ${live}; ${file} is left unbound.` };
-        if (!live && !parseTierHeader(fs.readFileSync(real, "utf8"))) return { ok: false, text: LEDGER_TIER_REQUIRED };
+        if (!live) {
+          const tier = parseTierHeader(fs.readFileSync(real, "utf8"));
+          if (!tier) return { ok: false, text: LEDGER_TIER_REQUIRED };
+          binding = { file, tier };
+        }
       } else {
+        const tier = s.ceremony.tier;
+        if (!boundLedger(s.markerDir, s.id)) binding = { file, tier };
         fs.mkdirSync(path.dirname(file), { recursive: true });
-        fs.writeFileSync(file, ledgerInitContent(plan.topic, s.ceremony.tier, plan.texts), { encoding: "utf8", flag: "wx" });
+        fs.writeFileSync(file, ledgerInitContent(plan.topic, tier, plan.texts), { encoding: "utf8", flag: "wx" });
         created = true;
       }
     } catch (err) {
@@ -8969,7 +8999,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     const outcome = await run(s, ctx, "ledger_bind", postToolPayload("write", { path: file, file_path: file }, payloadCtx(s, ctx), false), mapTool("write").coreName);
     if (outcome.kind === "failure") return { ok: false, text: `${LEDGER_TOOL}: the ledger ${created ? "was created but " : ""}could not be bound: ${outcome.message}` };
     if (created) reviewFacts.reset();
-    await refreshLedgerTier(s, ctx);
+    await refreshLedgerTier(s, ctx, binding);
     const bound = boundLedger(s.markerDir, s.id);
     // A new ledger is a subject change like a direct write of it (#264: ledger changes reopen review); binding an existing file changes nothing.
     if (created && bound) bumpLedgerRev(s);

@@ -53,18 +53,20 @@ test("a harness note after the read: the write is refused, the note stays; after
 
 test("a partial read leaves the stamp as it is", async (t) => {
   const { a, file } = await rig(t);
+  const write = { path: file, content: "# Ledger\nTier: standard\n" };
   await call(a, "read", { path: file });
+  assert.equal(await call(a, "write", write), undefined, "the same content passes with a fresh stamp");
   fs.appendFileSync(file, "- [ ] 2. outside\n");
   await call(a, "read", { path: file, limit: 2 });
-  assert.equal((await call(a, "write", { path: file, content: "x\n" }))?.block, true);
+  assert.match((await call(a, "write", write))?.reason ?? "", /changed on disk/);
   await call(a, "read", { path: file }, { details: { truncation: { truncated: true } } });
-  assert.equal((await call(a, "write", { path: file, content: "x\n" }))?.block, true);
+  assert.match((await call(a, "write", write))?.reason ?? "", /changed on disk/);
 });
 
 test("no read since the restart: the write is refused", async (t) => {
   const { file, w } = await rig(t);
   const b = await w.adapter("resume");
-  assert.equal((await call(b, "write", { path: file, content: "x\n" }))?.block, true);
+  assert.match((await call(b, "write", { path: file, content: "# Ledger\nTier: standard\n" }))?.reason ?? "", /has not read it yet/);
 });
 
 test("the session's own write keeps its stamp; a new ledger write passes; an edit after an outside change passes", async (t) => {

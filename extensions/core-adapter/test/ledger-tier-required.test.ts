@@ -45,22 +45,25 @@ test("init refuses to bind an existing ledger without a tier", async (t) => {
   assert.equal(boundLedger(stateDir, a.ctx.sessionManager.getSessionId()), null);
 });
 
-test("an already bound legacy ledger keeps the standard fallback after reload", async (t) => {
-  const w = world(t, { ceremony: { default: "heavy" } });
+test("the standard fallback raises a legacy binding with no persisted ceremony entry", async (t) => {
+  const w = world(t, { ceremony: { default: "trivial" } });
   const a = await w.adapter("startup");
   const file = path.join(w.project, ".workflow", "LEDGER-legacy.md");
-  fs.writeFileSync(file, HEADERLESS);
+  const legacy = `${HEADERLESS}- [ ] V. fresh-eyes verification passed\n`;
+  fs.writeFileSync(file, legacy);
   const stateDir = path.resolve(w.project, "..", "agent", "pi-foreman", "state");
   const sid = a.ctx.sessionManager.getSessionId();
   const marker = markerPath(stateDir, sid);
   const saved = JSON.parse(fs.readFileSync(marker, "utf8")) as Record<string, unknown>;
   fs.writeFileSync(marker, JSON.stringify({ ...saved, ledger: file }));
+  await a.down("reload");
+  for (const entry of w.ceremonyEntries()) w.entries.splice(w.entries.indexOf(entry), 1);
   await w.adapter("reload");
   const state = w.ceremonyEntries().at(-1)?.data as { tier: string; tierSource: string };
   assert.equal(state.tier, "standard");
   assert.equal(state.tierSource, "ledger");
   assert.equal(boundLedger(stateDir, sid), file);
-  assert.equal(fs.readFileSync(file, "utf8"), HEADERLESS);
+  assert.equal(fs.readFileSync(file, "utf8"), legacy);
 });
 
 test("init writes the current heavy tier and preserves a pending checkpoint after owner keep", async (t) => {
