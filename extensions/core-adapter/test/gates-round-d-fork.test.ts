@@ -77,3 +77,24 @@ test("13: a resume of a session with no stored ceremony entry takes no fingerpri
   const r = await w.adapter("resume");
   assert.match(await settle(r), /requires builder, reviewer/);
 });
+
+test("an equal ledger header records a tier decision on resume and a later lower header cannot undo it", async (t) => {
+  const { a, w } = await setup(t, { tier: "standard", noOwner: true });
+  dirtyFile(w.project);
+  await a.writeLedger("# Ledger: x\nTier: standard\n\n- [x] 1. item\n- [x] V. fresh-eyes verification passed\n");
+  assert.match(await settle(a), /requires builder, reviewer/);
+  await a.down();
+  w.entries.splice(0, w.entries.length); // the bound ledger predates ceremony-state entries
+
+  const r = await w.adapter("resume");
+  assert.match(await settle(r), /requires builder, reviewer/);
+  const decision = w.ceremonyEntries().at(-1)?.data as { tier: string; tierSource: string };
+  assert.equal(decision.tier, "standard");
+  assert.equal(decision.tierSource, "ledger");
+  await r.down();
+
+  const file = path.join(w.project, ".workflow", "LEDGER-x.md");
+  fs.writeFileSync(file, fs.readFileSync(file, "utf8").replace("Tier: standard", "Tier: trivial"));
+  const again = await w.adapter("resume");
+  assert.match(await settle(again), /requires builder, reviewer/);
+});

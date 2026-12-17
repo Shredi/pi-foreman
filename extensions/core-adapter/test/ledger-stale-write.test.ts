@@ -58,15 +58,21 @@ test("a partial read leaves the stamp as it is", async (t) => {
   assert.equal(await call(a, "write", write), undefined, "the same content passes with a fresh stamp");
   fs.appendFileSync(file, "- [ ] 2. outside\n");
   await call(a, "read", { path: file, limit: 2 });
-  assert.match((await call(a, "write", write))?.reason ?? "", /changed on disk/);
+  const partial = await call(a, "write", write);
+  assert.equal(partial?.block, true);
+  assert.match(partial?.reason ?? "", /changed on disk/);
   await call(a, "read", { path: file }, { details: { truncation: { truncated: true } } });
-  assert.match((await call(a, "write", write))?.reason ?? "", /changed on disk/);
+  const truncated = await call(a, "write", write);
+  assert.equal(truncated?.block, true);
+  assert.match(truncated?.reason ?? "", /changed on disk/);
 });
 
 test("no read since the restart: the write is refused", async (t) => {
   const { file, w } = await rig(t);
   const b = await w.adapter("resume");
-  assert.match((await call(b, "write", { path: file, content: "# Ledger\nTier: standard\n" }))?.reason ?? "", /has not read it yet/);
+  const res = await call(b, "write", { path: file, content: "# Ledger\nTier: standard\n" });
+  assert.equal(res?.block, true);
+  assert.match(res?.reason ?? "", /has not read it yet/);
 });
 
 test("the session's own write keeps its stamp; a new ledger write passes; an edit after an outside change passes", async (t) => {

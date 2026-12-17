@@ -21,20 +21,27 @@ const post = (a: Adapter, toolName: string, input: Record<string, unknown>) =>
 const bound = (w: World, a: Adapter) => boundLedger(path.resolve(w.project, "..", "agent", "pi-foreman", "state"), a.ctx.sessionManager.getSessionId());
 
 for (const kind of ["symlink", "dangling symlink", "directory", "redirected workflow"] as const) {
-  test(`init rejects ${kind} before reading ledger bytes`, { skip: kind.includes("symlink") || kind === "redirected workflow" ? process.platform === "win32" : false }, async (t) => {
+  test(`init rejects ${kind} before reading ledger bytes`, async (t) => {
     const w = world(t);
     const a = await w.adapter("startup");
     const file = fileOf(w);
     const other = path.resolve(w.project, "..", "other.txt");
     if (kind === "directory") fs.mkdirSync(file);
-    else if (kind === "redirected workflow") {
-      const dir = path.join(w.project, "redirected");
-      fs.renameSync(path.dirname(file), dir);
-      fs.symlinkSync(dir, path.dirname(file), "dir");
-      fs.writeFileSync(file, header("standard"));
-    } else {
-      if (kind === "symlink") fs.writeFileSync(other, header("standard"));
-      fs.symlinkSync(other, file);
+    else {
+      const redirected = kind === "redirected workflow";
+      const target = redirected ? path.join(w.project, "redirected") : other;
+      const link = redirected ? path.dirname(file) : file;
+      if (redirected) fs.renameSync(link, target);
+      if (kind === "symlink") fs.writeFileSync(target, header("standard"));
+      try {
+        fs.symlinkSync(target, link, redirected ? "dir" : "file");
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException).code;
+        if (code !== "EPERM" && code !== "EACCES") throw err;
+        t.skip(`cannot create symlink: ${code}`);
+        return;
+      }
+      if (redirected) fs.writeFileSync(file, header("standard"));
     }
     const original = fs.readFileSync;
     const reads: unknown[] = [];

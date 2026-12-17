@@ -2649,7 +2649,9 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       }
       // A save between validation and binding may raise the tier, but cannot supply a new lowering decision.
       const firstHeader = first && binding && isBoundLedgerPath(binding.file, ledger) && header === binding.tier;
-      if (TIERS.indexOf(next.tier) <= TIERS.indexOf(c.tier) && !(firstHeader && c.source === "default")) return;
+      // An equal explicit header can record the tier decision without lowering it, including on resume.
+      const sameTierDecision = header === c.tier && !isTriaged(c);
+      if (!sameTierDecision && TIERS.indexOf(next.tier) <= TIERS.indexOf(c.tier) && !(firstHeader && c.source === "default")) return;
       const { facts } = loweringInputs(s, ctx, false);
       const block = triageRefusals(c, next.tier, facts)[0];
       if (block) {

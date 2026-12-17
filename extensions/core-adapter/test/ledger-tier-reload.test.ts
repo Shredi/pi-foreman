@@ -99,7 +99,7 @@ test("a ledger header cannot undercut a recorded risk floor when the owner kept 
 });
 
 for (const method of ["write", "URL", "symlink", "edit", "copy", "move", "init", "shell"]) {
-  test(`a pending checkpoint survives a lower header via ${method}`, { skip: method === "symlink" && process.platform === "win32" }, async (t) => {
+  test(`a pending checkpoint survives a lower header via ${method}`, async (t) => {
     const w = world(t, { ceremony: { planReview: false } });
     const a = await w.adapter("startup");
     const file = fileOf(w);
@@ -127,7 +127,16 @@ for (const method of ["write", "URL", "symlink", "edit", "copy", "move", "init",
       assert.equal(bound(w, a), null);
     } else {
       const alias = path.join(path.dirname(file), "draft.md");
-      if (method === "symlink") fs.symlinkSync(file, alias);
+      if (method === "symlink") {
+        try {
+          fs.symlinkSync(file, alias, "file");
+        } catch (err) {
+          const code = (err as NodeJS.ErrnoException).code;
+          if (code !== "EPERM" && code !== "EACCES") throw err;
+          t.skip(`cannot create symlink: ${code}`);
+          return;
+        }
+      }
       if (method === "edit") fs.writeFileSync(file, header("heavy"));
       const tool = method === "edit" ? "edit" : "write";
       const input = method === "edit"
