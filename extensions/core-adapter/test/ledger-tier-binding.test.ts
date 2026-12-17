@@ -157,9 +157,16 @@ test("write hint follows Pi file URLs in bounded mode; dangling link and shell a
   for (const raw of [pathToFileURL(file).href + "#section", "@.workflow/LEDGER-new.md", ".workflow/scratch/../LeDgEr_2.MD", ".workflow/ledger.any.md"]) {
     assert.match((await a.checkCall("write", { path: raw, content: body }))?.reason ?? "", /ledger_tier_required/);
   }
-  if (process.platform !== "win32") {
+  await t.test("dangling-link write", async (t) => {
     const alias = path.join(path.dirname(file), "draft.md");
-    fs.symlinkSync(file, alias);
+    try {
+      fs.symlinkSync(file, alias, "file");
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code !== "EPERM" && code !== "EACCES") throw err;
+      t.skip(`cannot create symlink: ${code}`);
+      return;
+    }
     const input = { path: alias, content: body };
     assert.equal((await a.checkCall("write", input))?.block, undefined);
     const controller = new AbortController();
@@ -167,7 +174,7 @@ test("write hint follows Pi file URLs in bounded mode; dangling link and shell a
     assert.equal(fs.readFileSync(file, "utf8"), body);
     assert.match((await post(a, "write", input))?.content.at(-1)?.text ?? "", /ledger_tier_required/);
     assert.equal(bound(w, a), null);
-  }
+  });
   for (const command of ["printf draft > .workflow/LEDGER-plain.md", 'pwd && printf draft > ".workflow/LEDGER-quoted.md"']) {
     assert.doesNotMatch((await a.checkCall("bash", { command }))?.reason ?? "", /ledger_tier_required/);
   }

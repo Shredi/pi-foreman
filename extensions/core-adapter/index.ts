@@ -1672,6 +1672,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       ledgerRev: s.ledgerRev,
     });
     if (s.ledgerTierSeen) data.ledgerTierSeen = true;
+    if (s.ceremony.source === "default" && s.ceremony.triaged) data.triaged = true;
     const json = JSON.stringify(data);
     if (json === s.ceremonyEntry) return;
     s.ceremonyEntry = json;
@@ -2516,7 +2517,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     if (e.tier && e.tierSource) {
       // a reload never lowers the tier: the persisted effective tier (auto escalations included) or the user's, whichever is higher, unless the last change was /ceremony
       const tier = e.tierSource === "user" || !e.userTier || TIERS.indexOf(e.tier) >= TIERS.indexOf(e.userTier) ? e.tier : e.userTier;
-      s.ceremony = { ...s.ceremony, tier, source: e.tierSource, triaged: e.tierSource !== "default", ...(e.userTier ? { userTier: e.userTier } : {}) };
+      s.ceremony = { ...s.ceremony, tier, source: e.tierSource, triaged: e.tierSource !== "default" || e.triaged === true, ...(e.userTier ? { userTier: e.userTier } : {}) };
     } else if (e.userTier) {
       s.ceremony = { ...s.ceremony, tier: e.userTier, source: "user", triaged: true, userTier: e.userTier };
     }
@@ -2635,11 +2636,12 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     if (!ledger) return;
     const first = !s.ledgerTierSeen;
     s.ledgerTierSeen = true;
+    let header: Tier | null = null;
     try {
       await s.reviewSync;
       if (!isBoundLedgerPath(boundLedger(s.markerDir, s.id), ledger)) return;
       const text = fs.readFileSync(ledger, "utf8");
-      const header = parseTierHeader(text);
+      header = parseTierHeader(text);
       const c = s.ceremony;
       if (!header && !(legacyFallback && c.source === "default")) return;
       const next = ledgerTier(text);
@@ -2666,7 +2668,9 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     } catch {
       // unreadable ledger: keep the tier
     } finally {
-      if (first) persistCeremonyState(s);
+      // A valid header is a triage even when it cannot change the tier.
+      if (header && !isTriaged(s.ceremony)) setCeremony(s, { ...s.ceremony, triaged: true });
+      else if (first) persistCeremonyState(s);
     }
   }
 
