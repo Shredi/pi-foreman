@@ -171,7 +171,7 @@ A child foreman session (`PI_FOREMAN_HANDOFF_DIR` set) never closes itself, and 
 - **`.workflow/` archive.** In the self-finish close (`foreman close selfclean`) the copy runs before the checks; in the remove tool it runs after every other check (see above). The target worktree's `.workflow/` is snapshotted into
   `<handoff dir>/workflow/`; a session cwd that is another worktree gets `<handoff dir>/workflow-cwd/` by the same rule.
   The snapshot keeps only what the session itself produced. The age rule (only files written since the pi process started;
-  the session's bound ledger is always kept) applies to the `.workflow/` of the repository's main worktree, the folder shared
+  the session's bound ledger and its `.done.md` and `.log` siblings are always kept) applies to the `.workflow/` of the repository's main worktree, the folder shared
   by all rounds, whether it is reached as the target or as the session cwd (decided from `git worktree list`, by real path).
   A linked worktree's own `.workflow/` belongs to its round: all its regular files are kept whatever their age (a file the
   opener wrote before the session started does not block the cleanup). In both, never the top-level folders `closed/` and `archive/` (matched in any case; so a snapshot never contains a

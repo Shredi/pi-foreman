@@ -273,12 +273,16 @@ export function ledgerWithout(ledger: string, ids: ReadonlySet<string>): string 
   return out.join("\n");
 }
 
-/** The item lines of a structured id list (every listed item that exists), else every open item; at most `LEDGER_LINES_MAX` lines, `more` counts the rest. */
+/** The item lines of a structured id list (every listed item that exists), else both open and closed items (open prioritized first when > `LEDGER_LINES_MAX`); at most `LEDGER_LINES_MAX` lines, `more` counts the rest. */
 export function ledgerLinesOf(ledger: string | null, ids: readonly (number | string)[]): { lines: string[]; more: number } {
   if (!ledger) return { lines: [], more: 0 };
   const items = ledgerItemRows(ledger);
   const want = new Set(ids.map((i) => String(i).toUpperCase()));
-  const pick = want.size ? items.filter((i) => want.has(i.id)) : items.filter((i) => i.open);
+  const pick = want.size
+    ? items.filter((i) => want.has(i.id))
+    : items.length <= LEDGER_LINES_MAX
+      ? items
+      : [...items.filter((i) => i.open), ...items.filter((i) => !i.open)];
   return { lines: pick.slice(0, LEDGER_LINES_MAX).map((i) => i.line), more: Math.max(0, pick.length - LEDGER_LINES_MAX) };
 }
 

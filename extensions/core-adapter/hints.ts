@@ -4,11 +4,13 @@
 // add and note keep counting items as before. Pure text logic here; index.ts reads and writes the
 // file and keeps the session's recent hints for the compaction digest (retrodigest.ts).
 import * as fs from "node:fs";
-import { LedgerLockedError, rewriteLocked } from "./ledgerfile.ts";
+import { logPathOf } from "./ledgerrules.ts";
 
 export const HINT_MAX = 3;
 /** Maximum characters of `> YYYY-MM-DD <text>` (the indent is not counted). */
 export const HINT_LEN = 120;
+/** Maximum characters of one `.log` line (`YYYY-MM-DD [ids] <text>`). */
+export const LOG_LINE_LEN = 260;
 
 const ITEM_LINE = /^(\s*)[-*] \[.\]\s+(?:deferred:.*? — )?(\d+|V)\.(?:\s|$)/;
 const HINT_LINE = /^\s*> \d{4}-\d{2}-\d{2} /;
@@ -17,6 +19,15 @@ const HINT_LINE = /^\s*> \d{4}-\d{2}-\d{2} /;
 export function hintText(date: string, text: string): string {
   const one = `> ${date} ${text.replace(/[\r\n\t]+/g, " ").replace(/\s{2,}/g, " ").trim()}`;
   return one.length > HINT_LEN ? `${one.slice(0, HINT_LEN - 1)}…` : one;
+}
+
+const cleanLogText = (text: string): string => text.replace(/[\r\n\t\p{Cc}]+/gu, " ").replace(/\s{2,}/g, " ").trim();
+
+/** Format one `.log` line (`YYYY-MM-DD [id1,id2] <text>`), clipped to `LOG_LINE_LEN` characters. */
+export function formatLogLine(date: string, ids: readonly string[], text: string): string {
+  const clean = cleanLogText(text);
+  const line = `${date} [${(ids.length ? ids : ["-"]).join(",")}] ${clean}`;
+  return line.length > LOG_LINE_LEN ? `${line.slice(0, LOG_LINE_LEN - 1)}…` : line;
 }
 
 /** Item ids present in the ledger (fenced blocks skipped), in file order. */
@@ -134,9 +145,11 @@ export interface HintFailure {
 export interface HintWriteOpts {
   /** Date of the hint line (default: now). */
   now?: Date;
-  /** The rename (default fs.renameSync); injected by tests. */
+  /** The rename (default fs.renameSync); kept for caller compatibility. */
   rename?: (from: string, to: string) => void;
-  /** Called once when the hint could not be written; the ledger is left as it was. */
+  /** The append (default fs.appendFileSync); injected by tests. */
+  append?: (file: string, data: string) => void;
+  /** Called once when the hint could not be written. */
   onFail?: (f: HintFailure) => void;
 }
 
@@ -163,29 +176,56 @@ export function renameRetry(from: string, to: string, rename: (a: string, b: str
 }
 
 /**
- * Write a hint under the cited items of the ledger file (V when none is cited or found). Best
- * effort: an unreadable or vanished ledger is skipped. Returns the item ids that got the hint. A
- * write that fails after the retries is reported through `opts.onFail`, never swallowed.
+ * fs.appendFileSync with a bounded, synchronous retry on the sharing errors (EPERM, EACCES, EBUSY). Any
+ * other error, or the last retryable one, is returned with the attempts made.
+ */
+export function appendRetry(file: string, data: string, append: (file: string, data: string) => void = (f, d) => fs.appendFileSync(f, d, "utf8")): { attempts: number; error?: NodeJS.ErrnoException } {
+  for (let attempts = 1; ; attempts++) {
+    try {
+      append(file, data);
+      return { attempts };
+    } catch (err) {
+      const e = err as NodeJS.ErrnoException;
+      if (!RETRY_CODES.has(e.code ?? "") || attempts > BACKOFF_MS.length) return { attempts, error: e };
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, BACKOFF_MS[attempts - 1]);
+    }
+  }
+}
+
+/**
+ * Append a log entry to the sibling `.log` file of `ledgerPath` (`targets` defaults to `["V"]` when `cited` is empty).
+ * Best effort: a missing or non-regular `ledgerPath` is skipped. Returns the target item ids written.
+ * A symlink/non-file `.log` or a failed append after retries is reported through `opts.onFail`, never swallowed.
  */
 export function writeHint(ledgerPath: string | null, cited: readonly string[], text: string, log?: HintLog, opts: HintWriteOpts = {}): string[] {
   if (!ledgerPath) return [];
-  const hint = hintText((opts.now ?? new Date()).toISOString().slice(0, 10), text);
+  let ledgerOk = false;
   try {
-    // Read, change and replace inside the ledger's cross-process lock (ledgerfile.ts); a vanished or unreadable ledger is skipped.
-    const added = rewriteLocked(
-      ledgerPath,
-      (file) => {
-        const r = addHints(file, hintTargets(cited, file), hint);
-        return { next: r.added.length ? r.file : null, value: r.added };
-      },
-      opts.rename,
-    );
-    for (const id of added) log?.push(id, hint);
-    return added;
-  } catch (err) {
-    // A lock timeout or a failed write is reported; anything else (no ledger, unreadable) is skipped.
-    const e = err as NodeJS.ErrnoException & { attempts?: number; phase?: string };
-    if (err instanceof LedgerLockedError || e.phase === "write") opts.onFail?.({ code: e.code ?? "UNKNOWN", attempts: e.attempts ?? 0 });
+    ledgerOk = fs.statSync(ledgerPath, { throwIfNoEntry: false })?.isFile() ?? false;
+  } catch {
+    ledgerOk = false;
+  }
+  if (!ledgerOk) return [];
+  const targets: string[] = [];
+  for (const c of cited) {
+    const id = c.trim().toUpperCase();
+    if (id && !targets.includes(id)) targets.push(id);
+  }
+  if (targets.length === 0) targets.push("V");
+  const logFile = logPathOf(ledgerPath);
+  const st = fs.lstatSync(logFile, { throwIfNoEntry: false });
+  if (st && !st.isFile()) {
+    opts.onFail?.({ code: st.isSymbolicLink() ? "ELOOP" : "EISDIR", attempts: 0 });
     return [];
   }
+  const date = (opts.now ?? new Date()).toISOString().slice(0, 10);
+  const line = formatLogLine(date, targets, text);
+  const r = appendRetry(logFile, `${line}\n`, opts.append);
+  if (r.error) {
+    opts.onFail?.({ code: r.error.code ?? "UNKNOWN", attempts: r.attempts });
+    return [];
+  }
+  const logEntry = `${date} ${cleanLogText(text)}`;
+  for (const id of targets) log?.push(id, logEntry);
+  return targets;
 }

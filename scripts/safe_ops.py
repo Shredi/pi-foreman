@@ -967,7 +967,7 @@ def archive_workflow(ws, dest, since=None, ledger=None, budget=None):
 
     Regular files only: no link is followed or copied, top-level `closed/` and `archive/` (any case) and `dest` itself are skipped; unreadable entries and devices are counted in `leftOut`; sockets and FIFOs hold no data and only count in `special`.
     The result also has `copied`: {workspace-relative path (`.workflow/<rel>`): the archive copy's path} of the files copied.
-    With `since` (epoch seconds) older files are skipped, except `ledger` (the bound ledger); callers pass it only for the
+    With `since` (epoch seconds) older files are skipped, except `ledger` (the bound ledger) and its `.done.md`/`.log` siblings; callers pass it only for the
     main worktree's `.workflow/` (shared by all rounds), a linked worktree's belongs to its round. `budget` is a one-item list
     with the bytes still allowed (shared across the snapshots of one close; default SNAPSHOT_CAP); a file that would cross
     it is skipped, smaller later ones still go in. `leftOut` lists what was skipped and why.
@@ -983,16 +983,20 @@ def archive_workflow(ws, dest, since=None, ledger=None, budget=None):
         return res
     left = {"skip": [], "links": 0, "other": 0, "special": 0}
     files = _snapshot_files(src, norm(os.path.realpath(dest)), left)
-    keep = None
-    if ledger and not is_link(ledger) and is_inside(os.path.realpath(src), os.path.realpath(ledger)):
-        keep = os.path.relpath(os.path.realpath(ledger), os.path.realpath(src)).replace(os.sep, "/")
-    files.sort(key=lambda f: (f[0] != keep, f[0]))
+    keep = set()
+    if ledger:
+        src_real = os.path.realpath(src)
+        base = ledger[:-3] if ledger.lower().endswith(".md") else ledger
+        for cand in (ledger, base + ".done.md", base + ".log"):
+            if not is_link(cand) and os.path.isfile(cand) and is_inside(src_real, os.path.realpath(cand)):
+                keep.add(os.path.relpath(os.path.realpath(cand), src_real).replace(os.sep, "/"))
+    files.sort(key=lambda f: (f[0] not in keep, f[0]))
     old, over = 0, []
     dest_links = 0
     for rel, size, mtime in files:
         if _link_in_dest(dest, rel):
             dest_links += 1  # a link already in the destination is never followed
-        elif since is not None and rel != keep and mtime < since:
+        elif since is not None and rel not in keep and mtime < since:
             old += 1
         elif size > budget[0]:
             over.append(rel)

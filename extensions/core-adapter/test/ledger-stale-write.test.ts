@@ -7,6 +7,9 @@ import * as path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { writeHint } from "../hints.ts";
+import { ledgerGate } from "../ledgerlock.ts";
+import { readLedgerPair } from "../ledgerpath.ts";
+import { logPathOf } from "../ledgerrules.ts";
 import { boundLedger } from "../marker.ts";
 import { setup } from "./_hsrig.ts";
 import type { Rig } from "./_hsrig.ts";
@@ -40,14 +43,11 @@ test("an outside edit after the read: the write from the old copy is refused and
   assert.match(fs.readFileSync(file, "utf8"), /2\. outside/);
 });
 
-test("a harness note after the read: the write is refused, the note stays; after a fresh read the write passes", async (t) => {
+test("a harness note after the read lands in .log and leaves the stamp valid so a subsequent write passes", async (t) => {
   const { a, file } = await rig(t);
   await call(a, "read", { path: file });
   assert.deepEqual(writeHint(file, ["1"], "ledger mark"), ["1"]);
-  const res = await call(a, "write", { path: file, content: "# old copy\nTier: standard\n" });
-  assert.equal(res?.block, true);
-  assert.match(fs.readFileSync(file, "utf8"), /ledger mark/);
-  await call(a, "read", { path: file });
+  assert.match(fs.readFileSync(logPathOf(file), "utf8"), /ledger mark/);
   assert.equal(await call(a, "write", { path: file, content: "# fresh\nTier: standard\n- [x] 1. item\n" }), undefined);
 });
 
@@ -96,8 +96,35 @@ test("ledger.py in a second process and the upsert together lose nothing", async
   const tool = a.tool("foreman_ledger")!;
   for (let i = 0; i < 25; i++) await tool.execute(`u${i}`, { action: "upsert", item: "1", text: `item up${i}` }, undefined, undefined, a.ctx);
   assert.equal(await adds, 0);
-  const text = fs.readFileSync(file, "utf8");
-  for (let i = 0; i < 25; i++) assert.match(text, new RegExp(` py${i}\\n`));
-  assert.match(text, /item up24/);
+  const pair = readLedgerPair(file);
+  for (let i = 0; i < 25; i++) assert.match(pair.live ?? "", new RegExp(` py${i}\\n`));
+  assert.match(pair.combined ?? "", /item up24/);
   assert.equal(fs.existsSync(`${file}.lock`), false);
+});
+
+test("write-bind injects Done/Log header and refreshes stamp; racing external edit before ensureLedgerRefs keeps stale refusal", async (t) => {
+  const { a, w } = await rig(t);
+  const fresh = path.join(fs.realpathSync.native(w.project), ".workflow", "LEDGER-refs.md");
+  const body = "# Ledger: refs\nTier: standard\n\n- [ ] 1. first\n";
+  const id1 = `sw${++n}`;
+  assert.equal(await a.fire("tool_call", { toolName: "write", toolCallId: id1, input: { path: fresh, content: body } }), undefined);
+  fs.writeFileSync(fresh, body);
+  await a.fire("tool_result", { toolName: "write", toolCallId: id1, input: { path: fresh, content: body }, details: {}, content: [{ type: "text", text: "ok" }], isError: false });
+  assert.match(fs.readFileSync(fresh, "utf8"), /Done: LEDGER-refs\.done\.md \| Log: LEDGER-refs\.log/);
+  assert.equal(await call(a, "write", { path: fresh, content: `${body}- [ ] 2. second\n` }), undefined, "stamp refreshed after header injection");
+
+  const raced = path.join(fs.realpathSync.native(w.project), ".workflow", "LEDGER-raced.md");
+  const id2 = `sw${++n}`;
+  assert.equal(await a.fire("tool_call", { toolName: "write", toolCallId: id2, input: { path: raced, content: body } }), undefined);
+  fs.writeFileSync(raced, body);
+  const gate = ledgerGate(raced);
+  gate.hold("race-test");
+  const pending = a.fire("tool_result", { toolName: "write", toolCallId: id2, input: { path: raced, content: body }, details: {}, content: [{ type: "text", text: "ok" }], isError: false });
+  await new Promise((r) => setTimeout(r, 20));
+  fs.appendFileSync(raced, "- [ ] 2. external racer\n");
+  gate.release("race-test");
+  await pending;
+  const blocked = await call(a, "write", { path: raced, content: "# overwrite\nTier: standard\n" });
+  assert.equal(blocked?.block, true);
+  assert.match(blocked?.reason ?? "", /changed on disk/);
 });

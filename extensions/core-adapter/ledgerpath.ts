@@ -3,6 +3,7 @@
 // path (or a path that cannot be used) leaves the session-bound ledger in charge.
 import fs from "node:fs";
 import path from "node:path";
+import { donePathOf } from "./ledgerrules.ts";
 import { isLedgerTarget, isLiveLedgerName } from "./marker.ts";
 
 export interface TaskLedger {
@@ -80,4 +81,47 @@ export function taskLedger(task: string, cwd: string, bound: string | null, chec
   if (boundReal !== null && samePath(r, boundReal)) return { path: bound, named: true };
   if (dirs.some((d) => samePath(d, path.dirname(r)))) return { path: r, named: true };
   return fallback("it is not in the .workflow directory of this checkout or of the bound ledger");
+}
+
+/** Combine live ledger text and optional `.done.md` text, closing any unclosed ``` fence first. */
+export function combineLedgerText(live: string, done: string | null): string {
+  if (!done) return live;
+  let fences = 0;
+  for (const line of live.split(/\r?\n/)) {
+    if (line.trimStart().startsWith("```")) fences++;
+  }
+  const body = fences % 2 === 1 ? `${live}\n\`\`\`` : live;
+  return `${body}\n\n${done}`;
+}
+
+/** Read a live ledger and its regular non-symlink `.done.md` sibling (if present). */
+export function readLedgerPair(ledgerPath: string | null): {
+  live: string | null;
+  done: string | null;
+  combined: string | null;
+  path: string | null;
+  donePath: string | null;
+} {
+  if (!ledgerPath) return { live: null, done: null, combined: null, path: null, donePath: null };
+  let live: string;
+  try {
+    live = fs.readFileSync(ledgerPath, "utf8");
+  } catch {
+    return { live: null, done: null, combined: null, path: null, donePath: null };
+  }
+  const dp = donePathOf(ledgerPath);
+  let done: string | null = null;
+  try {
+    const st = fs.lstatSync(dp, { throwIfNoEntry: false });
+    if (st?.isFile()) done = fs.readFileSync(dp, "utf8");
+  } catch {
+    done = null;
+  }
+  return {
+    live,
+    done,
+    combined: combineLedgerText(live, done),
+    path: ledgerPath,
+    donePath: done !== null ? dp : null,
+  };
 }

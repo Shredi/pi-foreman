@@ -5,6 +5,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { test } from "node:test";
+import { donePathOf } from "../ledgerrules.ts";
 import { resolvePython } from "../python.ts";
 import { defaultSpawner } from "../spawn.ts";
 import { taskLedger } from "../ledgerpath.ts";
@@ -18,7 +19,10 @@ const BOUND = "# Ledger: bound\nTier: standard\n\n- [ ] 1. bound item\n- [ ] V. 
 const OTHER = "# Ledger: other\nTier: standard\n\n- [ ] 1. other item\n- [ ] V. fresh-eyes verification passed\n";
 const PASS1 = "Overall verdict: PASS\n1. PASS covered\n";
 const read = (f: string): string => fs.readFileSync(f, "utf8");
-const done = (f: string): boolean => /- \[x\] 1\. /.test(read(f));
+const done = (f: string): boolean => {
+  const d = donePathOf(f);
+  return fs.existsSync(d) && /- \[x\] 1\. /.test(read(d));
+};
 const until = async (ok: () => boolean, what: () => string): Promise<void> => {
   const stop = Date.now() + 10_000;
   while (!ok()) {
@@ -77,7 +81,9 @@ test("a review in checkout 1 marks checkout 1's ledger only; the route entry nam
   assert.ok(routes(w).some((x) => x.run === `run-${r.id}` && x.paths[0] !== null && fs.realpathSync(x.paths[0]) === fs.realpathSync(own)), "the route entry names the checkout ledger");
   await end(a, r, "reviewer", PASS1, wt);
   await until(() => done(own), () => `${read(own)}\n---\n${read(bound)}`);
+  assert.doesNotMatch(read(own), /1\. other item/, "closed item moved out of live ledger");
   assert.equal(done(bound), false, "the session-bound ledger is not marked");
+  assert.match(read(bound), /- \[ \] 1\. bound item/, "bound item stays open in live ledger");
 });
 
 test("a task naming a ledger wins over the checkout's; without a ledger in the checkout the bound one is used", { skip }, async (t) => {

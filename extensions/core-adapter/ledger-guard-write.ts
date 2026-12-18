@@ -4,11 +4,11 @@
 // The rules (item-line regex, limit, fence mask, live name, marker path) are ledgerrules.ts's, not copies. The port touches the outside only through `io`.
 // Temporary migration code (removed with the Python script).
 import type { FileRoot, PortIo, PortMain, PortOutput } from "./paritykit.ts";
-import { ITEM_LINE_MAX, ITEM_LINE_RE, isLiveLedgerName, itemLengths, itemLineRefusal, sessionMarkerPath } from "./ledgerrules.ts";
+import { donePathOf, ITEM_LINE_MAX, ITEM_LINE_RE, isLiveLedgerName, itemLengths, itemLineRefusal, sessionMarkerPath } from "./ledgerrules.ts";
 import { catching, fileProbe, gatePath, isFileOf, MarkerOutsideRoot, memoTempdir, printed, realpathOf } from "./hookio.ts";
 import { isDict, isJsonFailure, pyDumps, pyJsonModelLimit, pyStr, pyTruthy, type PyDict, type PyVal } from "./pyjson.ts";
 import { pyPathFor, type PyPath } from "./pypath.ts";
-import { decodeUtf8Strict, pyCRecursionLimit, pyLen, pyLstrip, pySplitlines, pyStrip } from "./pytext.ts";
+import { decodeUtf8Strict, pyCRecursionLimit, pyIntOfDigits, pyLen, pyLstrip, pySplitlines, pyStrInt, pyStrip } from "./pytext.ts";
 
 export interface GuardCtx {
   fs: FileRoot;
@@ -154,6 +154,49 @@ function guard(data: PyDict, ctx: GuardCtx, platform: string, px: PyPath, opts: 
     }
     const hit = overLimit(old, content);
     if (hit) return itemLimitDeny(ctx, platform, px, sessionId, real, hit);
+
+    const donePath = donePathOf(real);
+    const linkTarget = ctx.fs.readlink ? catching(() => ctx.fs.readlink!(donePath), null) : null;
+    if (linkTarget === null && isFileOf(ctx.fs, donePath, platform)) {
+      const doneText = catching<string | null>(() => ctx.fs.readFile(donePath).toString("utf8").replace(/\r\n?/g, "\n"), null);
+      if (doneText !== null) {
+        const doneIds = itemIds(doneText);
+        const writtenIds = itemIds(content);
+        const overlap = [...doneIds].filter((id) => writtenIds.has(id));
+        if (overlap.length > 0) {
+          const colliding = overlap.sort((a, b) => {
+            if (a === b) return 0;
+            if (a === "V") return 1;
+            if (b === "V") return -1;
+            const diff = BigInt(a) - BigInt(b);
+            return diff < 0n ? -1 : diff > 0n ? 1 : 0;
+          });
+          let maxNum = 0n;
+          for (const id of doneIds) {
+            if (id !== "V") {
+              const n = BigInt(id);
+              if (n > maxNum) maxNum = n;
+            }
+          }
+          for (const id of writtenIds) {
+            if (id !== "V") {
+              const n = BigInt(id);
+              if (n > maxNum) maxNum = n;
+            }
+          }
+          const nextId = pyStrInt(maxNum + 1n);
+          const doneBasename = px.basename(donePath);
+          metric(ctx, platform, "write_deny_closed_id", sessionId, [["path", px.basename(real)], ["ids", colliding]]);
+          return printed(
+            verdict(
+              `Ledger write denied: item id(s) ${colliding.join(", ")} already exist in ${doneBasename} (next free id: ${nextId}). ` +
+                `Keep closed items in ${doneBasename} and use ${nextId} or higher for new items.`,
+            ),
+            platform,
+          );
+        }
+      }
+    }
   }
 
   if (!exists) return ""; // brand-new file: this IS how a ledger gets created
@@ -181,6 +224,20 @@ function guard(data: PyDict, ctx: GuardCtx, platform: string, px: PyPath, opts: 
 
   metric(ctx, platform, "write_deny", sessionId, [["path", px.basename(real)], ["bound", bound ? px.basename(bound) : null]]);
   return printed(verdict(`LEDGER GUARD: ${real}${DENY_EXISTING}`), platform);
+}
+
+function itemIds(text: string): Set<string> {
+  const ids = new Set<string>();
+  let fenced = false;
+  for (const line of pySplitlines(text)) {
+    if (pyLstrip(line).startsWith("```")) {
+      fenced = !fenced;
+      continue;
+    }
+    const raw = fenced ? undefined : ITEM_LINE_RE.exec(line)?.groups?.id;
+    if (raw !== undefined) ids.add(raw.toUpperCase() === "V" ? "V" : pyStrInt(pyIntOfDigits(raw)));
+  }
+  return ids;
 }
 
 function itemLimitDeny(ctx: GuardCtx, platform: string, px: PyPath, sessionId: PyVal | undefined, file: string, hit: [string, number]): string {

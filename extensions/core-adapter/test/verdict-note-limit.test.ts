@@ -31,11 +31,13 @@ async function call(t: Parameters<typeof r11Rig>[0], note: string): Promise<{ te
   return { text: res.content.map((c) => c.text).join("\n"), isError: res.isError };
 }
 
-test("D224: a note past the item-line limit is refused with the file hint", async (t) => {
+test("D224: a 150-char open-item note on a 900-char item is accepted while >200 is still refused", async (t) => {
   const r = await call(t, "n".repeat(150));
-  assert.equal(r.isError, true);
-  assert.match(r.text, /the note of item 1/);
-  assert.match(r.text, /keep evidence in a file and link it/);
+  assert.notEqual(r.isError, true, r.text);
+  assert.match(r.text, /recorded: pass/);
+  const over = await call(t, "n".repeat(201));
+  assert.equal(over.isError, true);
+  assert.match(over.text, /200/);
 });
 
 test("D224: a short note passes", async (t) => {

@@ -8,6 +8,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { donePathOf, logPathOf } from "../ledgerrules.ts";
 import { resolvePython } from "../python.ts";
 import { defaultSpawner } from "../spawn.ts";
 import { r11Rig, reviewAllowOpts } from "./_r11rig.ts";
@@ -35,15 +36,15 @@ async function ledgerWorld(t: Parameters<typeof r11Rig>[0]) {
 }
 
 const settle = (ms = 1000): Promise<void> => new Promise((r) => setTimeout(r, ms));
-const read = (f: string): string => fs.readFileSync(f, "utf8");
-const done = (text: string, n: number): boolean => new RegExp(`- \\[x\\] ${n}\\. `).test(text);
+const read = (f: string): string => (fs.existsSync(f) ? fs.readFileSync(f, "utf8") : "");
+const done = (file: string, n: number): boolean => new RegExp(`- \\[x\\] ${n}\\. `).test(read(donePathOf(file)));
 const passOf = (n: number): string => `Overall verdict: PASS\n${n}. PASS covered\n`;
 const noticeOf = (runId: string, n: number): string => `Background task completed: **reviewer**\n\n${passOf(n)}\nRetention-managed async directory: /tmp/x/${runId}\n`;
 const taskOf = (e: Record<string, unknown>): string => String(e.task);
 
 const hintsIn = async (file: string, needle: string): Promise<boolean> => {
   for (let i = 0; i < 40; i++) {
-    if (fs.readFileSync(file, "utf8").includes(needle)) return true;
+    if (fs.existsSync(file) && fs.readFileSync(file, "utf8").includes(needle)) return true;
     await new Promise((r) => setTimeout(r, 25));
   }
   return false;
@@ -105,28 +106,42 @@ test("a launch task names its ledger by path", { skip }, async (t) => {
     assert.doesNotMatch(taskOf(next), /beta item/);
   });
 
+  await t.test("a rung-up relaunch finds cited closed items in .done.md", async () => {
+    const fc = path.join(a.project, ".workflow", "LEDGER-c.md");
+    fs.writeFileSync(fc, "# C\nTier: standard\nDone: LEDGER-c.done.md | Log: LEDGER-c.log\n\n- [ ] 2. open c\n- [ ] V. verify\n");
+    fs.writeFileSync(donePathOf(fc), "- [x] 1. closed gamma in done\n");
+    const first = { agent: "builder", task: `build item 1 of ${fc}` };
+    await launched(first, "run-c1");
+    a.end({ runId: "run-c1", agent: "builder", status: "completed", success: true, summary: "RUNG_UP: context\nDone: x" });
+    const next = { agent: "builder", task: `go on with item 1 of ${fc}`, model: "strong", reason: "context ran out" };
+    const n = await a.launch(next);
+    assert.equal(n.res, undefined, n.res?.reason);
+    assert.match(taskOf(next), /closed gamma in done/);
+  });
+
   await t.test("hints cite only the items of the entries that named each ledger", async () => {
+    const logA = logPathOf(fa);
+    const logB = logPathOf(fb);
     await launched({ tasks: [{ agent: "builder", task: `build item 8 of ${fa}` }, { agent: "builder", task: `build item 9 of ${fb}` }] }, "run-h1");
-    await until(() => read(fa).includes("run-h1") && read(fb).includes("run-h1"), () => `${read(fa)}\n---\n${read(fb)}`);
-    const A = read(fa).split("\n");
-    const B = read(fb).split("\n");
-    const under = (lines: string[], n: number): boolean => {
-      const at = lines.findIndex((x) => x.includes(`${n}. `) && x.includes("item"));
-      return at >= 0 && (lines[at + 1] ?? "").includes("run-h1");
-    };
-    assert.ok(under(A, 8) && !under(A, 9), A.join("\n"));
-    assert.ok(under(B, 9) && !under(B, 8), B.join("\n"));
-    assert.equal(A.filter((x) => x.includes("run-h1")).length, 1);
-    assert.equal(B.filter((x) => x.includes("run-h1")).length, 1);
+    await until(() => read(logA).includes("run-h1") && read(logB).includes("run-h1"), () => `${read(logA)}\n---\n${read(logB)}`);
+    assert.match(read(logA), /\[8\] builder\+builder launched \(run run-h1/, read(logA));
+    assert.doesNotMatch(read(logA), /\[[^\]]*\b9\b[^\]]*\] builder\+builder launched \(run run-h1/, read(logA));
+    assert.match(read(logB), /\[9\] builder\+builder launched \(run run-h1/, read(logB));
+    assert.doesNotMatch(read(logB), /\[[^\]]*\b8\b[^\]]*\] builder\+builder launched \(run run-h1/, read(logB));
+    assert.doesNotMatch(read(fa), /run-h1/);
+    assert.doesNotMatch(read(fb), /run-h1/);
   });
 
   await t.test("a launch hint and a FAIL verdict hint with A named land in A, not in B", async () => {
+    const logA = logPathOf(fa);
+    const logB = logPathOf(fb);
     await launched({ agent: "reviewer", task: `review item 1 of ${fa}` }, "run-r1");
-    assert.ok(await hintsIn(fa, "reviewer launched (run run-r1"), read(fa));
+    assert.ok(await hintsIn(logA, "reviewer launched (run run-r1"), read(logA));
     a.end({ runId: "run-r1", agent: "reviewer", status: "completed", success: true, output: "Overall verdict: FAIL\n1. broken\n" });
-    assert.ok(await hintsIn(fa, "review FAIL (run run-r1"), read(fa));
+    assert.ok(await hintsIn(logA, "review FAIL (run run-r1"), read(logA));
     await settle(150);
     assert.doesNotMatch(read(fb), /run run-r1/);
+    assert.doesNotMatch(read(logB), /run run-r1/);
   });
 
   await t.test("a resumed reviewer run keeps the route of the run it resumes (its PASS comes with the notices below)", async () => {
@@ -156,11 +171,9 @@ test("a launch task names its ledger by path", { skip }, async (t) => {
     assert.deepEqual(unnamed?.data.paths, [null], "a launch that named none appended an entry without a path");
 
     for (const [runId, , n] of singles) a.end({ runId, agent: "reviewer", status: "completed", success: true, results: [pass(n)] });
-    await until(() => [1, 3, 6].every((n) => done(read(fa), n)) && [2, 5, 7].every((n) => done(read(fb), n)), () => `${read(fa)}\n---\n${read(fb)}`);
-    const A = read(fa);
-    const B = read(fb);
-    assert.ok([1, 3, 6].every((n) => done(A, n)) && [2, 4, 5, 7].every((n) => !done(A, n)), A);
-    assert.ok([2, 5, 7].every((n) => done(B, n)) && [1, 3, 4, 6].every((n) => !done(B, n)), B);
+    await until(() => [1, 3, 6].every((n) => done(fa, n)) && [2, 5, 7].every((n) => done(fb, n)), () => `${read(donePathOf(fa))}\n---\n${read(donePathOf(fb))}`);
+    assert.ok([1, 3, 6].every((n) => done(fa, n)) && [2, 4, 5, 7].every((n) => !done(fa, n)), read(donePathOf(fa)));
+    assert.ok([2, 5, 7].every((n) => done(fb, n)) && [1, 3, 4, 6].every((n) => !done(fb, n)), read(donePathOf(fb)));
 
     const again = await a.launch({ agent: "reviewer", task: `review item 12 of ${fa}` });
     assert.equal(again.res?.block, true);
@@ -171,20 +184,21 @@ test("a launch task names its ledger by path", { skip }, async (t) => {
     // the resumed child keeps the first launch's record folder: its call writes there
     assert.ok(a.record("run-rs1", { verdict: "pass", items: [{ id: 10, result: "pass" }] }));
     a.end({ runId: "run-rs2", agent: "reviewer", status: "completed", success: true, results: [pass(10)] });
-    await until(() => done(read(fa), 10), () => read(fa));
-    assert.ok(done(read(fa), 10) && !done(read(fb), 10), "a resumed run's PASS marks the ledger the resumed run named: " + read(fa));
-    assert.ok(await hintsIn(fa, "run-rs2"), "its hints land in A");
+    await until(() => done(fa, 10), () => read(donePathOf(fa)));
+    assert.ok(done(fa, 10) && !done(fb, 10), "a resumed run's PASS marks the ledger the resumed run named: " + read(donePathOf(fa)));
+    assert.ok(await hintsIn(logPathOf(fa), "run-rs2"), "its hints land in A");
     assert.doesNotMatch(read(fb), /run-rs2/);
+    assert.doesNotMatch(read(logPathOf(fb)), /run-rs2/);
     // the reviewers' calls: the records wait in the launch folders until a notice (or a run end) reads them
     for (const [runId, n] of [["run-n2", 8], ["run-l1", 9], ["run-u1", 11]] as const) assert.ok(a.record(runId, { verdict: "pass", items: [{ id: n, result: "pass" }] }));
     await a.notice(noticeOf("run-n2", 8));
-    await until(() => done(read(fa), 8), () => read(fa));
-    assert.ok(done(read(fa), 8) && !done(read(fb), 8), "a named run's notice marks A");
+    await until(() => done(fa, 8), () => read(donePathOf(fa)));
+    assert.ok(done(fa, 8) && !done(fb, 8), "a named run's notice marks A");
     await a.restart(); // a reload: the routes come back from the entries, the unnamed run has none
     await a.notice(noticeOf("run-l1", 9));
     await a.notice(noticeOf("run-u1", 11));
-    await until(() => done(read(fa), 9) && done(read(fb), 11), () => `${read(fa)}\n---\n${read(fb)}`);
-    assert.ok(done(read(fa), 9) && !done(read(fb), 9), "after a reload a run that named A still marks A: " + read(fa));
-    assert.ok(done(read(fb), 11) && !done(read(fa), 11), "after a reload an unnamed run marks the bound ledger");
+    await until(() => done(fa, 9) && done(fb, 11), () => `${read(donePathOf(fa))}\n---\n${read(donePathOf(fb))}`);
+    assert.ok(done(fa, 9) && !done(fb, 9), "after a reload a run that named A still marks A: " + read(donePathOf(fa)));
+    assert.ok(done(fb, 11) && !done(fa, 11), "after a reload an unnamed run marks the bound ledger");
   });
 });

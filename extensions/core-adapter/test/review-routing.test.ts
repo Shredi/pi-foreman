@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { test } from "node:test";
+import { donePathOf } from "../ledgerrules.ts";
 import { CEREMONY_ENTRY } from "../planstate.ts";
 import { type Rig, commitIn, endRecord, git, launch, setup, tick, worktree } from "./_hsrig.ts";
 import { readItemsSidecar } from "../verdict.ts";
@@ -157,8 +158,13 @@ test("T4: item reviews in A judge 1-3 and leave 4-7 open, B judges 4-7: a [pre-p
   const pre = await started(a, A, "[pre-pr] review the branch");
   assert.deepEqual(idsOf(pre.input.task), ["1", "2", "3"]);
   assert.deepEqual(bindingOf(pre.input)?.items, [1, 2, 3]);
-  const ledger = fs.readFileSync(path.join(w.project, ".workflow", "LEDGER-x.md"), "utf8");
-  for (const n of [4, 5, 6, 7]) assert.match(ledger, new RegExp(`- \\[[ x]\\] ${n}\\. `));
+  const ledgerPath = path.join(w.project, ".workflow", "LEDGER-x.md");
+  const ledger = fs.readFileSync(ledgerPath, "utf8");
+  const doneText = fs.readFileSync(donePathOf(ledgerPath), "utf8");
+  for (const n of [4, 5, 6, 7]) {
+    assert.match(doneText, new RegExp(`- \\[x\\] ${n}\\. `));
+    assert.doesNotMatch(ledger, new RegExp(`- \\[[ x]\\] ${n}\\. `));
+  }
   // B's [pre-pr] takes its own
   const preB = await started(a, B, "[pre-pr] review the branch");
   assert.deepEqual(idsOf(preB.input.task), ["4", "5", "6", "7"]);

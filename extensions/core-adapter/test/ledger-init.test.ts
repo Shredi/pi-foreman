@@ -51,10 +51,11 @@ test("D80: init without write in the tools creates, binds, and a builder launch 
   assert.equal(res.isError, false, res.text);
   const file = r.file("d80");
   assert.match(res.text, /created .*LEDGER-d80\.md/);
-  assert.match(res.text, /first thing/);
+  assert.match(res.text, /counts: 3 open, 0 closed/);
+  assert.doesNotMatch(res.text, /first thing/);
   assert.equal(r.bound(), r.real(file));
   const body = fs.readFileSync(file, "utf8");
-  assert.match(body, /^# LEDGER d80\nTier: standard\n\n- \[ \] 1\. first thing\n- \[ \] 2\. second thing\n- \[ \] V\. fresh-eyes verification passed\n$/);
+  assert.match(body, /^# LEDGER d80\nTier: standard\nDone: LEDGER-d80\.done\.md \| Log: LEDGER-d80\.log\n\n- \[ \] 1\. first thing\n- \[ \] 2\. second thing\n- \[ \] V\. fresh-eyes verification passed\n$/);
   const after = await r.a.launch({ agent: "builder", task });
   assert.equal(after.res, undefined, String(after.res?.reason));
 });
@@ -106,6 +107,7 @@ test("D80: init of an existing unbound file binds it unchanged, without texts", 
   const res = await r.init({ topic: "old" });
   assert.equal(res.isError, false, res.text);
   assert.match(res.text, /bound .*LEDGER-old\.md/);
+  assert.match(res.text, /counts: 2 open, 0 closed/);
   assert.equal(r.bound(), r.real(file));
   assert.equal(fs.readFileSync(file, "utf8"), body);
   const again = await r.init({ topic: "old" });
@@ -167,4 +169,15 @@ test("D80: init is no shell ledger action and no tool-less shape change: LEDGER_
   assert.equal(isLedgerOnlyCommand("ledger status"), true);
   assert.deepEqual(planLedgerInit({ topic: "a.b-c_1", texts: [" x "] }), { topic: "a.b-c_1", texts: ["x"] });
   assert.ok("error" in planLedgerInit({ topic: "a-archive" }));
+});
+
+test("orphan .done.md refuses init with ledger_done_exists", { skip }, async (t) => {
+  const r = await rig(t);
+  const dp = path.join(r.a.project, ".workflow", "LEDGER-orphan.done.md");
+  fs.writeFileSync(dp, "- [x] 1. old closed\n");
+  const res = await r.init({ topic: "orphan", texts: ["new item"] });
+  assert.equal(res.isError, true);
+  assert.match(res.text, /ledger_done_exists/);
+  assert.equal(fs.existsSync(r.file("orphan")), false);
+  assert.equal(r.bound(), null);
 });

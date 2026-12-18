@@ -10,7 +10,9 @@
 // single-quoted, fully double-quoted (no $ ` \ inside) or unquoted.
 
 import { GATE_DENY_PREFIXES } from "./gatedialog.ts";
+import { fenceMask, insertLedgerRefsLines } from "./ledgerrules.ts";
 import { isLiveLedgerName } from "./marker.ts";
+import { pySplitlines } from "./pytext.ts";
 import { vOpen } from "./reviewgates.ts";
 
 export const LEDGER_TOOL = "foreman_ledger";
@@ -298,7 +300,7 @@ export function planLedgerCall(params: Record<string, unknown>, opts: { child?: 
 /** `init` params: a topic whose `LEDGER-<topic>.md` is a live ledger name, and up to 32 one-line texts. */
 export function planLedgerInit(params: Record<string, unknown>): { topic: string; texts: string[] } | { error: string } {
   const topic = params.topic;
-  if (typeof topic !== "string" || !LEDGER_TOPIC_RE.test(topic) || !isLiveLedgerName(`LEDGER-${topic}.md`)) return { error: `${LEDGER_TOOL}: init needs a topic of letters, digits, . _ - (at most 64, starting with a letter or digit, not ending in -archive or _archive).` };
+  if (typeof topic !== "string" || !LEDGER_TOPIC_RE.test(topic) || !isLiveLedgerName(`LEDGER-${topic}.md`)) return { error: `${LEDGER_TOOL}: init needs a topic of letters, digits, . _ - (at most 64, starting with a letter or digit, not ending in -archive, _archive or .done).` };
   const raw = params.texts === undefined ? [] : params.texts;
   if (!Array.isArray(raw) || raw.length > LEDGER_INIT_MAX_TEXTS) return { error: `${LEDGER_TOOL}: texts is a list of at most ${LEDGER_INIT_MAX_TEXTS} one-line strings.` };
   const texts: string[] = [];
@@ -315,9 +317,51 @@ export function planLedgerInit(params: Record<string, unknown>): { topic: string
 
 export const V_ITEM_LINE = "- [ ] V. fresh-eyes verification passed";
 
-/** A new ledger file: header, the recorded tier, one open item per text, then item V (not at the trivial tier: a read-only trivial session needs no final verification, D164). */
+/** Insert `Done: ... | Log: ...` once under Tier: (else # Title, else start), preserving line endings; null if already present. */
+export function withLedgerRefs(file: string, ledgerPath: string): string | null {
+  const eol = /\r\n/.test(file) ? "\r\n" : "\n";
+  const lines = file.split(/(?<=\n)/);
+  if (!insertLedgerRefsLines(lines, ledgerPath, eol)) return null;
+  return lines.join("");
+}
+
+const COUNT_ITEM_LINE = /^\s*[-*] \[(.)\]\s+(?:deferred:.*? — )?(\d+|V)\.(?:\s|$)/;
+const normCountId = (raw: string): string => (raw.toUpperCase() === "V" ? "V" : raw.replace(/^0+(?=\d)/, ""));
+
+/** Open items in `liveText` and closed items across `liveText` + `doneText` (independent fence masks, deduplicated by normalized ID across live+done). */
+export function ledgerCounts(liveText: string, doneText: string | null): { open: number; closed: number; line: string } {
+  let open = 0;
+  let closed = 0;
+  const doneClosedIds = new Set<string>();
+  if (doneText) {
+    const doneLines = pySplitlines(doneText);
+    const doneMask = fenceMask(doneLines);
+    for (let i = 0; i < doneLines.length; i++) {
+      if (!doneMask[i]) continue;
+      const m = COUNT_ITEM_LINE.exec(doneLines[i]);
+      if (!m) continue;
+      if (m[1] === "x" || m[1] === "X" || m[1] === "~") {
+        closed++;
+        doneClosedIds.add(normCountId(m[2]));
+      }
+    }
+  }
+  const liveLines = pySplitlines(liveText);
+  const liveMask = fenceMask(liveLines);
+  for (let i = 0; i < liveLines.length; i++) {
+    if (!liveMask[i]) continue;
+    const m = COUNT_ITEM_LINE.exec(liveLines[i]);
+    if (!m) continue;
+    if (m[1] === " ") open++;
+    else if ((m[1] === "x" || m[1] === "X" || m[1] === "~") && !doneClosedIds.has(normCountId(m[2]))) closed++;
+  }
+  return { open, closed, line: `counts: ${open} open, ${closed} closed` };
+}
+
+/** A new ledger file: header, the recorded tier, Done/Log ref line, one open item per text, then item V (not at the trivial tier: a read-only trivial session needs no final verification, D164). */
 export function ledgerInitContent(topic: string, tier: string | null, texts: string[]): string {
-  return [`# LEDGER ${topic}`, ...(tier ? [`Tier: ${tier}`] : []), "", ...texts.map((t, i) => `- [ ] ${i + 1}. ${t}`), ...(tier === "trivial" ? [] : [V_ITEM_LINE]), ""].join("\n");
+  const base = [`# LEDGER ${topic}`, ...(tier ? [`Tier: ${tier}`] : []), "", ...texts.map((t, i) => `- [ ] ${i + 1}. ${t}`), ...(tier === "trivial" ? [] : [V_ITEM_LINE]), ""].join("\n");
+  return withLedgerRefs(base, `LEDGER-${topic}.md`) ?? base;
 }
 
 // ------------------------------------------------------------------ upsert (line rewrite)

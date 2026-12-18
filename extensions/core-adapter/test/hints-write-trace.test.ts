@@ -1,4 +1,4 @@
-// A ledger hint the rename keeps refusing reaches the trace as a `hint_write_failed` record with its `code` and `attempts`.
+// A ledger hint append that keeps failing reaches the trace as a `hint_write_failed` record with its `code` and `attempts`, leaving live .md untouched.
 // The options come from hintFailTrace, the factory the adapter's hintOpts (index.ts) uses, and emit through the session trace
 // writer, which sanitises every record (trace.ts), so this also covers the field allowance for `code` and `attempts`.
 import { test } from "node:test";
@@ -18,10 +18,10 @@ test("hint write give-up: the trace gets a hint_write_failed record with code an
     fs.writeFileSync(ledger, LEDGER, "utf8");
     const trace = openTrace({ enabled: true, dir, stateDir: dir, sessionId: "t1" });
     assert.ok(trace);
-    const rename = (): void => {
+    const append = (): void => {
       throw Object.assign(new Error("EBUSY: refused"), { code: "EBUSY" });
     };
-    assert.deepEqual(writeHint(ledger, ["1"], "ledger mark", undefined, { ...hintFailTrace((rec) => trace.emit(rec)), rename }), []);
+    assert.deepEqual(writeHint(ledger, ["1"], "ledger mark", undefined, { ...hintFailTrace((rec) => trace.emit(rec)), append }), []);
     const recs = fs.readFileSync(trace.file, "utf8").trim().split("\n").map((l) => JSON.parse(l));
     assert.equal(recs.length, 1);
     assert.equal(recs[0].event, "hint_write_failed");

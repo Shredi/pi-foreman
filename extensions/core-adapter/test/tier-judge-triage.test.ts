@@ -151,7 +151,7 @@ test("adapter: ledger_write_failed leaves the tier, the ledger and the risks unc
   const w = world(t, { ceremony: { default: "standard" } });
   const a = await w.adapter("startup");
   await call(a, { tier: "heavy" });
-  const body = "# x\n\nTier: heavy\n\n- [ ] 1. work\n";
+  const body = "# x\n\nTier: heavy\nDone: LEDGER-x.done.md | Log: LEDGER-x.log\n\n- [ ] 1. work\n";
   await a.writeLedger(body);
   const dir = path.join(w.project, ".workflow");
   const ledger = path.join(dir, "LEDGER-x.md");

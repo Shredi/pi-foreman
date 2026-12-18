@@ -4,6 +4,8 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { test } from "node:test";
 import { LEDGER_BATCH_MAX, planLedgerCall } from "../ledgercall.ts";
+import { logPathOf, donePathOf } from "../ledgerrules.ts";
+import { readLedgerPair } from "../ledgerpath.ts";
 import { setup } from "./_hsrig.ts";
 import type { Rig } from "./_hsrig.ts";
 
@@ -61,9 +63,10 @@ test("wiring: two upserts change both texts and keep both states; one unknown it
   const { a, w } = await setup(t);
   await a.writeLedger(LEDGER);
   const file = path.join(w.project, ".workflow", "LEDGER-x.md");
+  const before = fs.readFileSync(file, "utf8");
   const none = await call(a, { action: "upsert", entries: [{ item: 1, text: "uno" }, { item: 9, text: "nine" }] });
   assert.equal(none.isError, true);
-  assert.equal(fs.readFileSync(file, "utf8"), LEDGER, "nothing was written");
+  assert.equal(fs.readFileSync(file, "utf8"), before, "nothing was written");
   const r = await call(a, { action: "upsert", entries: [{ item: 1, text: "uno" }, { item: 2, text: "dos" }] });
   assert.equal(r.isError, false, r.text);
   assert.match(r.text, /upserted 1[\s\S]*upserted 2/);
@@ -72,19 +75,106 @@ test("wiring: two upserts change both texts and keep both states; one unknown it
   assert.match(now, /- \[ \] 2\. dos\n/);
 });
 
-test("wiring: three texts in one add call each get their own ledger add hint; a single add gets one too", async (t) => {
+test("wiring: three texts in one add call each get their own ledger add hint in .log; a single add gets one too", async (t) => {
   const { a, w } = await setup(t);
   await a.writeLedger(LEDGER);
   const file = path.join(w.project, ".workflow", "LEDGER-x.md");
+  const log = logPathOf(file);
   const r = await call(a, { action: "add", texts: ["four", "five", "six"] });
   assert.equal(r.isError, false, r.text);
-  const three = fs.readFileSync(file, "utf8");
-  for (const n of ["4. four", "5. five", "6. six"]) {
-    const word = n.slice(3);
-    assert.match(three, new RegExp(`\\] ${n}\\n\\s+> \\d{4}-\\d{2}-\\d{2} ledger add: ${word}\\n`), n);
+  const logText = fs.readFileSync(log, "utf8");
+  for (const n of ["4", "5", "6"]) {
+    const word = n === "4" ? "four" : n === "5" ? "five" : "six";
+    assert.match(logText, new RegExp(`\\[${n}\\] ledger add: ${word}`), n);
   }
-  assert.equal(three.match(/ledger add: /g)?.length, 3, "one hint per new item, none bare");
+  assert.equal(logText.match(/ledger add: /g)?.length, 3, "one hint per new item, none bare");
+  assert.doesNotMatch(fs.readFileSync(file, "utf8"), /ledger add:/, "live ledger stays free of hints");
   const one = await call(a, { action: "add", text: "seven" });
   assert.equal(one.isError, false, one.text);
-  assert.match(fs.readFileSync(file, "utf8"), /\] 7\. seven\n\s+> \d{4}-\d{2}-\d{2} ledger add: seven\n/);
+  assert.match(fs.readFileSync(log, "utf8"), /\[7\] ledger add: seven/);
+});
+
+test("slim receipts: add/upsert/note/mark/defer return counts and only status lists open items", async (t) => {
+  const { a } = await setup(t);
+  await a.writeLedger(LEDGER);
+  const added = await call(a, { action: "add", text: "four" });
+  assert.equal(added.isError, false, added.text);
+  assert.match(added.text, /counts: 4 open, 1 closed/);
+  assert.doesNotMatch(added.text, /- \[ \] 2\. two/, "add receipt does not dump status");
+
+  const up = await call(a, { action: "upsert", item: 2, text: "two updated" });
+  assert.equal(up.isError, false, up.text);
+  assert.match(up.text, /counts: 4 open, 1 closed/);
+  assert.doesNotMatch(up.text, /- \[ \] 3\. three/);
+
+  const noted = await call(a, { action: "note", item: 2, text: "note text" });
+  assert.equal(noted.isError, false, noted.text);
+  assert.match(noted.text, /counts: 4 open, 1 closed/);
+  assert.doesNotMatch(noted.text, /- \[ \] 3\. three/);
+
+  const marked = await call(a, { action: "mark", items: [2] });
+  assert.equal(marked.isError, false, marked.text);
+  assert.match(marked.text, /counts: 3 open, 2 closed/);
+  assert.doesNotMatch(marked.text, /- \[ \] 3\. three/);
+
+  const deferred = await call(a, { action: "defer", item: 3, text: "later" });
+  assert.equal(deferred.isError, false, deferred.text);
+  assert.match(deferred.text, /counts: 2 open, 3 closed/);
+  assert.doesNotMatch(deferred.text, /- \[ \] 4\. four/);
+
+  const st = await call(a, { action: "status" });
+  assert.equal(st.isError, false, st.text);
+  assert.match(st.text, /4\. four/);
+});
+
+test("dual-file upsert: updates closed item in .done.md, dedupes upsert({text}) against .done.md, refuses symlink .done.md, refuses ambiguous", async (t) => {
+  const { a, w } = await setup(t);
+  const file = path.join(w.project, ".workflow", "LEDGER-x.md");
+  const doneFile = donePathOf(file);
+  await a.writeLedger("# Ledger: x\nTier: standard\n\n- [ ] 2. open item\n- [ ] V. fresh-eyes verification passed\n");
+  fs.writeFileSync(doneFile, "- [x] 1. closed item\n");
+
+  const upClosed = await call(a, { action: "upsert", item: 1, text: "closed updated" });
+  assert.equal(upClosed.isError, false, upClosed.text);
+  assert.match(upClosed.text, /upserted 1/);
+  assert.match(upClosed.text, /counts: 2 open, 1 closed/);
+  assert.match(fs.readFileSync(doneFile, "utf8"), /- \[x\] 1\. closed updated/);
+  assert.doesNotMatch(fs.readFileSync(file, "utf8"), /1\. closed updated/);
+
+  const dup = await call(a, { action: "upsert", text: "closed updated" });
+  assert.equal(dup.isError, false, dup.text);
+  assert.match(dup.text, /item 1 already has this text \(no-op\)/);
+  assert.equal(readLedgerPair(file).live?.includes("closed updated"), false);
+
+  const batch = await call(a, { action: "upsert", entries: [{ item: 1, text: "closed batch" }, { item: 2, text: "open batch" }] });
+  assert.equal(batch.isError, false, batch.text);
+  assert.match(fs.readFileSync(doneFile, "utf8"), /- \[x\] 1\. closed batch/);
+  assert.match(fs.readFileSync(file, "utf8"), /- \[ \] 2\. open batch/);
+
+  fs.appendFileSync(doneFile, "- [x] 2. dup in done\n");
+  const ambig = await call(a, { action: "upsert", item: 2, text: "nope" });
+  assert.equal(ambig.isError, true);
+  assert.match(ambig.text, /ambiguous/);
+
+  fs.rmSync(doneFile);
+  const target = path.join(w.project, ".workflow", "other.md");
+  fs.writeFileSync(target, "- [x] 1. sym\n");
+  try {
+    fs.symlinkSync(target, doneFile);
+    const sym = await call(a, { action: "upsert", item: 1, text: "fail" });
+    assert.equal(sym.isError, true);
+    assert.match(sym.text, /done file is not a regular file/);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "EPERM" && (err as NodeJS.ErrnoException).code !== "EACCES") throw err;
+  }
+});
+
+test("ensureVItem skips adding V. to live when V. already exists in .done.md", async (t) => {
+  const { a, w } = await setup(t, { tier: "trivial", noOwner: true });
+  const file = path.join(w.project, ".workflow", "LEDGER-x.md");
+  await a.writeLedger("# Ledger: x\nTier: trivial\n\n- [ ] 1. work\n");
+  fs.writeFileSync(donePathOf(file), "- [x] V. fresh-eyes verification passed\n");
+  await a.command("ceremony", "standard");
+  await new Promise((r) => setTimeout(r, 150));
+  assert.doesNotMatch(fs.readFileSync(file, "utf8"), /V\. fresh-eyes/, "V. not duplicated into live");
 });

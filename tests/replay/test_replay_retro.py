@@ -60,15 +60,27 @@ class TestRetro(ReplayCase):
         self.assertIn("- fake: missing an allow rule\n- fake: enhance the brief", text)
 
         # The adapter writes the retro file and the V hint one after the other in the compaction callback, so the file being
-        # complete does not mean the hint is in the ledger yet. Wait on the hint itself; `read` returns "" while Windows
-        # holds the ledger (the hint's rename), and the poll then tries again.
+        # complete does not mean the hint is in the log yet. Wait on the hint itself in .log; `read` returns "" while Windows
+        # holds the file, and the poll then tries again.
         ledger = rig.project / ".workflow" / "LEDGER-rt.md"
-        led = wait_until(lambda: (lambda t: t if "retro written" in t else "")(read(ledger)), describe=lambda t: t)
-        self.assertIn("retro written", led)
+        done = rig.project / ".workflow" / "LEDGER-rt.done.md"
+        log = rig.project / ".workflow" / "LEDGER-rt.log"
+        log_text = wait_until(lambda: (lambda t: t if "retro written" in t else "")(read(log)), describe=lambda t: t)
+        self.assertIn("retro written", log_text)
         self.assertEqual([r for recs in rig.traces().values() for r in recs if r.get("event") == "hint_write_failed"], [])
-        self.assertRegex(led, r"- \[x\] 1\. a" + HINT + r"ledger mark\n")
-        self.assertRegex(led, r"- \[ \] 2\. b" + HINT + r"reviewer launched \(run \S+\)" + HINT + r"review PASS \(run \S+\)\n")
-        self.assertRegex(led, r"- \[ \] V\. fresh-eyes verification passed" + HINT + r"retro written\n")
+        led = read(ledger)
+        done_text = read(done)
+        self.assertNotIn("- [x]", led)
+        self.assertNotIn("1. a", led)
+        self.assertNotIn("  > ", led)
+        self.assertIn("- [ ] 2. b\n", led)
+        self.assertIn("- [ ] V. fresh-eyes verification passed\n", led)
+        self.assertIn("- [x] 1. a\n", done_text)
+        LOG_DATE = r"\d{4}-\d{2}-\d{2} "
+        self.assertRegex(log_text, LOG_DATE + r"\[1\] ledger mark\n")
+        self.assertRegex(log_text, LOG_DATE + r"\[2\] reviewer launched \(run \S+\)\n")
+        self.assertRegex(log_text, LOG_DATE + r"\[2\] review PASS \(run \S+\)\n")
+        self.assertRegex(log_text, LOG_DATE + r"\[V\] retro written\n")
 
         before = len(read(reqs).splitlines())
         pi.prompt("[[replay:rt3]] next", timeout=60)

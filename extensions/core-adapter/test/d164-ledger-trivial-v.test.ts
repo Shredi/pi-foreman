@@ -9,9 +9,11 @@ import type { Rig } from "./_hsrig.ts";
 import { boundLedger } from "../marker.ts";
 import * as path from "node:path";
 
-test("ledgerInitContent: trivial adds no V, standard, heavy and an unrecorded tier do", () => {
+test("ledgerInitContent: trivial adds no V, standard, heavy and an unrecorded tier do, and header refs are included", () => {
   assert.doesNotMatch(ledgerInitContent("t", "trivial", ["a"]), /V\./);
   assert.deepEqual(openLedgerItems(ledgerInitContent("t", "trivial", ["a"])), { nums: [1], v: false });
+  assert.match(ledgerInitContent("t", "trivial", ["a"]), /^# LEDGER t\nTier: trivial\nDone: LEDGER-t\.done\.md \| Log: LEDGER-t\.log\n/);
+  assert.match(ledgerInitContent("t", null, ["a"]), /^# LEDGER t\nDone: LEDGER-t\.done\.md \| Log: LEDGER-t\.log\n/);
   for (const tier of ["standard", "heavy", null]) assert.match(ledgerInitContent("t", tier, ["a"]), /- \[ \] V\. fresh-eyes verification passed\n$/);
 });
 

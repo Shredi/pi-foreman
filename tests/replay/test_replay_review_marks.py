@@ -32,15 +32,24 @@ class TestReviewMarks(ReplayCase):
 
     def test_pass_marks_the_pass_items_only(self):
         rig, sid, ledger = self.run_flow("p")
-        self.assertIn("- [x] 1. first — verified by reviewer PASS", ledger)
-        self.assertIn("- [x] 2. second — verified by reviewer PASS", ledger)
+        self.assertNotIn("- [x]", ledger)
+        self.assertNotIn("1. first", ledger)
+        self.assertNotIn("2. second", ledger)
         self.assertIn("- [ ] 3. third", ledger)
         self.assertIn("- [ ] V. fresh-eyes verification passed", ledger)
+        done = (rig.project / ".workflow" / "LEDGER-mp.done.md").read_text("utf-8")
+        self.assertIn("- [x] 1. first\n", done)
+        self.assertIn("- [x] 2. second\n", done)
+        log = (rig.project / ".workflow" / "LEDGER-mp.log").read_text("utf-8")
+        self.assertRegex(log, r"\[1\] verified by reviewer PASS \(run \S+\)")
+        self.assertRegex(log, r"\[2\] verified by reviewer PASS \(run \S+\)")
+        self.assertIn("[3] reviewer: a.txt:3 not covered", log)
         self.assertEqual([(r["items"], r.get("skipped")) for r in events(rig, sid, "ledger_mark_by_review")], [("1,2", "")])
 
     def test_fail_marks_nothing(self):
         rig, sid, ledger = self.run_flow("f")
         self.assertNotIn("- [x]", ledger)
+        self.assertFalse((rig.project / ".workflow" / "LEDGER-mf.done.md").exists())
         self.assertEqual(events(rig, sid, "ledger_mark_by_review"), [])
 
 

@@ -51,12 +51,49 @@ export function outsideFences(text: string): string {
   return lines.filter((_, i) => mask[i]).join("\n");
 }
 
-/** `ledger_guard_write._is_live_ledger_name`: `LEDGER*.md`, case-insensitive, "ledger" a whole segment, not retired via `-archive.md` / `_archive.md`. */
+/** `ledger_guard_write._is_live_ledger_name`: `LEDGER*.md`, case-insensitive, "ledger" a whole segment, not retired via `-archive.md` / `_archive.md` / `.done.md`. */
 export function isLiveLedgerName(name: string): boolean {
   const low = name.toLowerCase();
   if (!(low.startsWith("ledger") && low.endsWith(".md"))) return false;
   if (![".", "-", "_"].includes(low.slice(6, 7))) return false;
-  if (low.endsWith("-archive.md") || low.endsWith("_archive.md")) return false;
+  if (low.endsWith("-archive.md") || low.endsWith("_archive.md") || low.endsWith(".done.md")) return false;
+  return true;
+}
+
+/** Sibling `.done.md` path for a ledger path. */
+export function donePathOf(ledgerPath: string): string {
+  return ledgerPath.toLowerCase().endsWith(".md") ? `${ledgerPath.slice(0, -3)}.done.md` : `${ledgerPath}.done.md`;
+}
+
+/** Sibling `.log` path for a ledger path. */
+export function logPathOf(ledgerPath: string): string {
+  return ledgerPath.toLowerCase().endsWith(".md") ? `${ledgerPath.slice(0, -3)}.log` : `${ledgerPath}.log`;
+}
+
+export const REF_HEADER_RE = /^\s*(?:Done|Log)\s*:/;
+const TIER_HEADER_RE = /^\s*Tier\s*:/i;
+const TITLE_HEADER_RE = /^#\s+/;
+
+/** Insert `Done: ... | Log: ...` once under Tier:, else # Title, else index 0. */
+export function insertLedgerRefsLines(
+  lines: string[],
+  ledgerPath: string,
+  eol: string,
+  basenameFn: (p: string) => string = (p) => path.basename(p),
+): boolean {
+  const head = lines.slice(0, 40);
+  if (head.some((line) => REF_HEADER_RE.test(line))) return false;
+  const refLine = `Done: ${basenameFn(donePathOf(ledgerPath))} | Log: ${basenameFn(logPathOf(ledgerPath))}${eol}`;
+  let idx = head.findIndex((line) => TIER_HEADER_RE.test(line));
+  if (idx !== -1) idx += 1;
+  else {
+    idx = head.findIndex((line) => TITLE_HEADER_RE.test(line));
+    idx = idx !== -1 ? idx + 1 : 0;
+  }
+  if (idx > 0 && idx === lines.length && eol && !lines[idx - 1]!.endsWith("\n") && !lines[idx - 1]!.endsWith("\r")) {
+    lines[idx - 1] += eol;
+  }
+  lines.splice(idx, 0, refLine);
   return true;
 }
 

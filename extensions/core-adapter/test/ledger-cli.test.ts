@@ -203,6 +203,18 @@ describe("parity data files of the ledger module (parity/ledger/)", () => {
       f.done();
     }
   });
+
+  test("mark sweeps to .done.md via FileRoot only (no node:fs)", async () => {
+    const f = fixture();
+    try {
+      const r = await main(["-f", f.file, "mark", "1", "done"], guardedIo(f.base));
+      assert.equal(r.exit, 0, r.stderr);
+      assert.equal(f.read(), "Done: LEDGER-x.done.md | Log: LEDGER-x.log\n- [ ] V. verify\n");
+      assert.equal(fs.readFileSync(path.join(f.dir, "LEDGER-x.done.md"), "utf8"), "- [x] 1. short — done\n");
+    } finally {
+      f.done();
+    }
+  });
 });
 
 describe("Python semantics reached by the port, not covered by a live case", () => {

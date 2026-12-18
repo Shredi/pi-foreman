@@ -1,7 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { addHints, citedItems, hintTargets, hintText, HINT_LEN, ledgerHint } from "../hints.ts";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { addHints, citedItems, formatLogLine, hintTargets, hintText, HINT_LEN, ledgerHint, LOG_LINE_LEN, writeHint, HintLog } from "../hints.ts";
+import { RetroState } from "../retro.ts";
 import { buildDigest, countersLine, extractRetro, lastAssistantText, retroEntry, knownLimitsArg, modelRetroPrompt, MODEL_RETRO_PROMPT, KNOWN_LIMITS_MAX_CHARS, DIGEST_MAX_LINES } from "../retrodigest.ts";
+import { mkTestTmp, rmTestTmp } from "./_tmpbase.ts";
 
 const LEDGER = "# L\n\n- [ ] 1. a\n- [x] 2. b\n```\n- [ ] 1. fenced\n```\n- [ ] V. verify\n";
 
@@ -61,4 +65,75 @@ test("known limits: the flag is parsed and the block is capped; empty adds nothi
   const p = modelRetroPrompt("x".repeat(KNOWN_LIMITS_MAX_CHARS + 50));
   assert.match(p, /rig facts, not harness gaps; do not list them under Missing:/);
   assert.equal(p.split("x").length - 1, KNOWN_LIMITS_MAX_CHARS);
+});
+
+test("log-file hints: LOG_LINE_LEN=260, formatLogLine preserves 200-char reviewer notes, writeHint appends .log and skips live .md", () => {
+  assert.equal(LOG_LINE_LEN, 260);
+  const note200 = `reviewer: ${"a".repeat(190)}`;
+  assert.equal(note200.length, 200);
+  const full = formatLogLine("2026-12-18", ["1"], `  ${note200}\n\t\x07  `);
+  assert.equal(full, `2026-12-18 [1] ${note200}`);
+  assert.ok(full.length < LOG_LINE_LEN);
+  assert.equal(formatLogLine("2026-12-18", [], "hi"), "2026-12-18 [-] hi");
+  const clipped = formatLogLine("2026-12-18", ["1"], "z".repeat(300));
+  assert.equal(clipped.length, LOG_LINE_LEN);
+  assert.ok(clipped.endsWith("…"));
+
+  const dir = mkTestTmp("hints-log-");
+  try {
+    const ledger = path.join(dir, "LEDGER-demo.md");
+    const logFile = path.join(dir, "LEDGER-demo.log");
+    fs.writeFileSync(ledger, LEDGER, "utf8");
+    const hlog = new HintLog();
+    const res = writeHint(ledger, ["1", "1", "v"], "reviewer: PASS", hlog, { now: new Date("2026-12-18T10:00:00Z") });
+    assert.deepEqual(res, ["1", "V"]);
+    assert.equal(fs.readFileSync(ledger, "utf8"), LEDGER);
+    assert.equal(fs.readFileSync(logFile, "utf8"), "2026-12-18 [1,V] reviewer: PASS\n");
+    assert.deepEqual(hlog.last(2), ["1: 2026-12-18 reviewer: PASS", "V: 2026-12-18 reviewer: PASS"]);
+    assert.deepEqual(writeHint(path.join(dir, "LEDGER-missing.md"), ["1"], "x"), []);
+    assert.deepEqual(writeHint(null, ["1"], "x"), []);
+  } finally {
+    rmTestTmp(dir);
+  }
+});
+
+test("log-file hints: symlink or directory .log is refused via onFail", () => {
+  const dir = mkTestTmp("hints-symlink-");
+  try {
+    const ledger = path.join(dir, "LEDGER-sym.md");
+    const logFile = path.join(dir, "LEDGER-sym.log");
+    fs.writeFileSync(ledger, LEDGER, "utf8");
+    fs.mkdirSync(logFile);
+    const fails: unknown[] = [];
+    assert.deepEqual(writeHint(ledger, [], "msg", undefined, { onFail: (f) => fails.push(f) }), []);
+    assert.deepEqual(fails, [{ code: "EISDIR", attempts: 0 }]);
+
+    fs.rmSync(logFile, { recursive: true });
+    const target = path.join(dir, "outside.txt");
+    fs.writeFileSync(target, "keep", "utf8");
+    fs.symlinkSync(target, logFile);
+    const symFails: unknown[] = [];
+    assert.deepEqual(writeHint(ledger, ["1"], "msg", undefined, { onFail: (f) => symFails.push(f) }), []);
+    assert.deepEqual(symFails, [{ code: "ELOOP", attempts: 0 }]);
+    assert.equal(fs.readFileSync(target, "utf8"), "keep");
+  } finally {
+    rmTestTmp(dir);
+  }
+});
+
+test("RetroState.prepare reads .done.md via readLedgerPair even when live has an unclosed fence", () => {
+  const dir = mkTestTmp("retro-done-");
+  try {
+    const ledger = path.join(dir, "LEDGER-x.md");
+    const done = path.join(dir, "LEDGER-x.done.md");
+    fs.writeFileSync(ledger, "# L\n\n- [ ] 1. open\n```\nunclosed fence\n", "utf8");
+    fs.writeFileSync(done, "- [x] 2. finished\n- [x] V. verified\n", "utf8");
+    const retro = new RetroState();
+    retro.prepare(ledger);
+    retro.commit();
+    assert.match(retro.digest, /Open items: 1/);
+    assert.match(retro.digest, /Closed since the last compaction: 2, V/);
+  } finally {
+    rmTestTmp(dir);
+  }
 });

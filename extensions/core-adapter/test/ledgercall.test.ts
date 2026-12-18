@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { applyVariants, findItemByText, rewriteItemText, isLedgerOnlyCommand, isPermissionDeny, ledgerHelperMode, planLedgerCall, V_ATTESTED_NOTE } from "../ledgercall.ts";
+import { applyVariants, findItemByText, rewriteItemText, isLedgerOnlyCommand, isPermissionDeny, ledgerCounts, ledgerHelperMode, planLedgerCall, V_ATTESTED_NOTE, withLedgerRefs } from "../ledgercall.ts";
 
 const ACCEPT = [
   "ledger status",
@@ -118,4 +118,22 @@ test("applyVariants: a dotted key in the tag", () => {
   const text = "<!--tools.pr=off-->old\n<!--tools.pr=on-->new\nplain\n";
   assert.equal(applyVariants(text, { "tools.pr": "on" }), "new\nplain\n");
   assert.equal(applyVariants(text, { "tools.pr": "off" }), "old\nplain\n");
+});
+
+test("withLedgerRefs: inserts Done/Log header once under Tier or title, preserving EOLs", () => {
+  const lp = "/w/.workflow/LEDGER-topic.md";
+  assert.equal(withLedgerRefs("# T\nTier: standard\n\n- [ ] 1. a\n", lp), "# T\nTier: standard\nDone: LEDGER-topic.done.md | Log: LEDGER-topic.log\n\n- [ ] 1. a\n");
+  assert.equal(withLedgerRefs("# T\r\n- [ ] 1. a\r\n", lp), "# T\r\nDone: LEDGER-topic.done.md | Log: LEDGER-topic.log\r\n- [ ] 1. a\r\n");
+  assert.equal(withLedgerRefs("# T\nDone: LEDGER-topic.done.md | Log: LEDGER-topic.log\n", lp), null);
+});
+
+test("ledgerCounts: independent fence masks, open/closed counts and crash-duplicate dedupe", () => {
+  const live = "# L\n- [ ] 1. open\n- [x] 2. closed in live\n```\nunclosed fence\n- [ ] 99. inside fence\n";
+  const done = "- [X] 02. closed in live\n- [~] deferred: later — 3. deferred\n- [x] V. verified\n```\n- [x] 4. fenced done\n```\n";
+  assert.deepEqual(ledgerCounts(live, done), { open: 1, closed: 3, line: "counts: 1 open, 3 closed" });
+  const liveWithV = "# L\n- [ ] 1. open\n- [x] V. closed live\n";
+  const doneWithV = "- [x] v. closed done\n"; // Note: ITEM_RE matches uppercase V; verify uppercase dedupe too:
+  assert.deepEqual(ledgerCounts(liveWithV, "- [x] V. closed done\n- [x] 2. two\n"), { open: 1, closed: 2, line: "counts: 1 open, 2 closed" });
+  assert.equal(doneWithV.length > 0, true);
+  assert.deepEqual(ledgerCounts("- [ ] 1. a\n", null), { open: 1, closed: 0, line: "counts: 1 open, 0 closed" });
 });

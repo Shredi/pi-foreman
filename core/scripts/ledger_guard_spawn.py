@@ -275,7 +275,7 @@ def active_ledger_in(dirpath):
         # Retired only when "archive" is the trailing segment, the form
         # this hook's own message asks for. A live ledger ABOUT archives
         # (LEDGER-archive-migration.md) must still count.
-        if low.endswith("-archive.md") or low.endswith("_archive.md"):
+        if low.endswith("-archive.md") or low.endswith("_archive.md") or low.endswith(".done.md"):
             continue
         path = os.path.join(workflow, name)
         try:
@@ -372,7 +372,7 @@ def _bound_ledger(session_id):
     live = (
         name.startswith("ledger") and name.endswith(".md")
         and name[6:7] in (".", "-", "_")
-        and not (name.endswith("-archive.md") or name.endswith("_archive.md"))
+        and not (name.endswith("-archive.md") or name.endswith("_archive.md") or name.endswith(".done.md"))
     )
     if live and os.path.isfile(ledger):
         return ledger

@@ -38,6 +38,14 @@ class TestLedgerHelper(ReplayCase):
     def ledger(self, rig, topic):
         return (rig.project / ".workflow" / ("LEDGER-%s.md" % topic)).read_text("utf-8")
 
+    def done(self, rig, topic):
+        p = rig.project / ".workflow" / ("LEDGER-%s.done.md" % topic)
+        return p.read_text("utf-8") if p.exists() else ""
+
+    def log(self, rig, topic):
+        p = rig.project / ".workflow" / ("LEDGER-%s.log" % topic)
+        return p.read_text("utf-8") if p.exists() else ""
+
     def test_four_tool_marks_after_pass_do_not_count(self):
         rig, sid, recs = self.run_flow("a")
         res = [(n, e) for n, e, _ in tool_results(recs) if n in ("foreman_ledger", "read")]
@@ -57,7 +65,9 @@ class TestLedgerHelper(ReplayCase):
         rig, sid, recs = self.run_flow("c")
         res = tool_results(recs, "foreman_ledger")
         self.assertEqual([e for _, e, _ in res], [False], res)
-        self.assertIn("- [x] V. fresh-eyes verification passed — closed by the foreman after a reviewer PASS", self.ledger(rig, "lc"))
+        self.assertIn("- [x] V. fresh-eyes verification passed — closed by the foreman after a reviewer PASS", self.done(rig, "lc"))
+        self.assertNotIn("- [ ] V.", self.ledger(rig, "lc"))
+        self.assertNotIn("- [x]", self.ledger(rig, "lc"))
         calls = events(rig, sid, "ledger_call")
         self.assertEqual([(r["kind"], r["items"], r.get("attested")) for r in calls], [("mark", "V", True)])
         trace = [r for r in rig.traces()["trace-" + "".join(c for c in sid if c.isalnum() or c in "-_")]]
@@ -79,7 +89,8 @@ class TestLedgerHelper(ReplayCase):
         rig, sid, recs = self.run_flow("f", config=cfg)
         res = [(n, e) for n, e, _ in tool_results(recs) if n in ("foreman_ledger", "bash")]
         self.assertEqual(res, [("foreman_ledger", True), ("bash", False), ("bash", False)], tool_results(recs))
-        self.assertIn("- [x] 2. b", self.ledger(rig, "lf"))  # the second ledger bash ran: no recheck budget refuses it
+        self.assertIn("- [x] 2. b", self.done(rig, "lf"))  # the second ledger bash ran: no recheck budget refuses it
+        self.assertNotIn("- [ ] 2. b", self.ledger(rig, "lf"))
 
     def test_permission_denied_ledger_bash_traced_not_allowed(self):
         # PR C: a ledger line runs (the other tests here), so the denial comes from the judge: both lines end in `git branch -D old-topic`
@@ -97,7 +108,10 @@ class TestLedgerHelper(ReplayCase):
         rig, sid, recs = self.run_flow("g")
         text = self.ledger(rig, "lg")
         self.assertIn("- [ ] 1. a", text, "a reviewer child may not mark other items")
-        self.assertIn("- [x] V. fresh-eyes verification passed — verified by reviewer PASS\n", text)
+        self.assertNotIn("- [ ] V.", text)
+        self.assertNotIn("- [x]", text)
+        self.assertIn("- [x] V. fresh-eyes verification passed\n", self.done(rig, "lg"))
+        self.assertRegex(self.log(rig, "lg"), r"\[V\] verified by reviewer PASS \(run \S+\)")
         self.assertEqual(events(rig, sid, "ledger_call"), [], "child calls are not foreman ledger calls")
 
     def test_upsert_appends_rewrites_keeps_state_and_is_idempotent(self):
@@ -108,12 +122,28 @@ class TestLedgerHelper(ReplayCase):
         pi.close()
         self.assertEqual([e for _, e, _ in res], [False, False, False, False, False, True], res)
         self.assertIn("added 2: - [ ] 2. b", res[0][2])
-        self.assertIn("- [ ] 2. b2", res[1][2])
+        self.assertIn("counts: 3 open, 0 closed", res[0][2])
+        self.assertIn("upserted 2", res[1][2])
+        self.assertIn("counts: 3 open, 0 closed", res[1][2])
+        self.assertIn("marked 2: - [x] 2. b2", res[2][2])
+        self.assertIn("counts: 2 open, 1 closed", res[2][2])
+        self.assertIn("upserted 2", res[3][2])
+        self.assertIn("counts: 2 open, 1 closed", res[3][2])
         self.assertIn("(no-op)", res[4][2])
         self.assertIn("item 9 not found", res[5][2])
         text = self.ledger(rig, "li")
-        self.assertRegex(text, r"- \[x\] 2\. b3\n(?:  > \d{4}-\d{2}-\d{2} ledger [^\n]*\n){1,3}- \[ \] V\.")  # D8 hints sit under the item
+        self.assertIn("- [ ] 1. a", text)
+        self.assertIn("- [ ] V.", text)
+        self.assertNotIn("- [x]", text)
         self.assertNotIn("b2", text)
+        self.assertNotIn("b3", text)
+        self.assertNotIn("  > ", text)
+        done_text = self.done(rig, "li")
+        self.assertIn("- [x] 2. b3", done_text)
+        self.assertNotIn("b2", done_text)
+        log_text = self.log(rig, "li")
+        self.assertIn("[2] ledger mark", log_text)
+        self.assertIn("[2] ledger upsert: b3", log_text)
         self.assertEqual([(r["kind"], r["allowed"], r.get("items")) for r in events(rig, sid, "ledger_call")][:3], [("upsert", True, "2"), ("upsert", True, "2"), ("mark", True, "2")])
 
 

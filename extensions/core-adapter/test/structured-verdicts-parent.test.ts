@@ -5,6 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { donePathOf } from "../ledgerrules.ts";
 import { resolvePython } from "../python.ts";
 import { defaultSpawner } from "../spawn.ts";
 import { r11Rig, reviewAllowOpts } from "./_r11rig.ts";
@@ -16,7 +17,10 @@ const skip = !py.ok ? "no Python >= 3.13" : false;
 type T = Parameters<typeof r11Rig>[0];
 const ledgerText = `# SV\nTier: standard\n\n${Array.from({ length: 4 }, (_, i) => `- [ ] ${i + 1}. item ${i + 1}`).join("\n")}\n- [ ] V. verify\n`;
 const settle = (ms = 800): Promise<void> => new Promise((r) => setTimeout(r, ms));
-const done = (text: string, n: number | string): boolean => new RegExp(`- \\[x\\] ${n}\\. `).test(text);
+const done = (file: string, n: number | string): boolean => {
+  const dp = donePathOf(file);
+  return (fs.existsSync(dp) && new RegExp(`- \\[x\\] ${n}\\. `).test(fs.readFileSync(dp, "utf8"))) || new RegExp(`- \\[x\\] ${n}\\. `).test(fs.readFileSync(file, "utf8"));
+};
 
 /** A rig with the ledger bound (written through the foreman's write tool) and a way to launch a reviewer and end it. */
 async function world(t: T) {
@@ -58,7 +62,7 @@ test("a PASS record marks its items once; the record is read once and the notice
   assert.ok(w.a.record(r.runId, { verdict: "pass", items: [{ id: 1, result: "pass" }, { id: 2, result: "open", note: "not run" }] }));
   w.end(r.runId);
   await settle();
-  assert.ok(done(w.text(), 1) && !done(w.text(), 2), w.text());
+  assert.ok(done(w.ledger, 1) && !done(w.ledger, 2), w.text());
   assert.equal(fs.existsSync(path.join(r.dir, "verdict.json")), false, "the run end consumed the live file");
   assert.ok(fs.readdirSync(r.dir).some((f) => f === `verdict.${r.runId}.json`), fs.readdirSync(r.dir).join(","));
   // a later file in the folder is never read for this run: the cache answers
@@ -84,7 +88,7 @@ test("an invalid record (wrong launch id, an item the launch does not hold, not 
   const invalid = Object.fromEntries(w.a.events("review_record_invalid").map((e) => [String(e.runId), String(e.reason)]));
   assert.deepEqual(invalid, { [wrong.runId]: "launch_mismatch", [unknown.runId]: "schema", [bad.runId]: "not_json" });
   assert.deepEqual(w.a.events("review_done").map((e) => e.decision), ["no-verdict", "no-verdict", "no-verdict"]);
-  assert.ok(![1, 2, 3].some((n) => done(w.text(), n)), w.text());
+  assert.ok(![1, 2, 3].some((n) => done(w.ledger, n)), w.text());
 });
 
 test("a run that did not complete ignores its record; a run with no record is a no-verdict", { skip }, async (t) => {
@@ -96,7 +100,7 @@ test("a run that did not complete ignores its record; a run with no record is a 
   w.end(none.runId);
   await settle();
   assert.equal(w.a.events("review_record_ignored").filter((e) => e.runId === cut.runId).length, 1);
-  assert.ok(!done(w.text(), 1), "no mark from a run that did not complete");
+  assert.ok(!done(w.ledger, 1), "no mark from a run that did not complete");
   assert.deepEqual(w.a.events("review_done").map((e) => e.decision), ["no-verdict", "no-verdict"]);
 });
 
@@ -110,12 +114,12 @@ test("V is marked only when the launch named it; a record naming V for a launch 
   w.end(plain.runId);
   await settle();
   assert.deepEqual(w.a.events("review_record_invalid").map((e) => e.reason), ["schema"]);
-  assert.ok(!done(w.text(), "V"), w.text());
+  assert.ok(!done(w.ledger, "V"), w.text());
   const named = await w.review({ items: ["V"] }, "review the change");
   assert.ok(w.a.record(named.runId, { verdict: "pass", items: [{ id: "V", result: "pass" }] }));
   w.end(named.runId);
   await settle();
-  assert.ok(done(w.text(), "V"), w.text());
+  assert.ok(done(w.ledger, "V"), w.text());
 });
 
 test("a FAIL records the failed ids and the next item review defaults to them (re-review line); a PASS clears them", { skip }, async (t) => {
@@ -132,7 +136,7 @@ test("a FAIL records the failed ids and the next item review defaults to them (r
   assert.ok(w.a.record(again.runId, { verdict: "pass", items: [{ id: 2, result: "pass" }] }));
   w.end(again.runId);
   await settle();
-  assert.ok(done(w.text(), 2), w.text());
+  assert.ok(done(w.ledger, 2), w.text());
   const third = await w.review({}, "[pre-pr] review the change");
   // review-routing D3: a [pre-pr] without items takes the ids judged in its checkout (2 and 3 here), not every open item
   assert.deepEqual(bindingOf(third.input)?.items, [2, 3], "after a pass: the items this checkout's reviews judged");
@@ -146,7 +150,7 @@ test("an incomplete record counts as incomplete and marks nothing", { skip }, as
   w.end(r.runId);
   await settle();
   assert.deepEqual(w.a.events("review_done").map((e) => e.decision), ["incomplete"]);
-  assert.ok(!done(w.text(), 1));
+  assert.ok(!done(w.ledger, 1));
 });
 
 test("a resume keeps the first launch's record folder, made again if missing, and a consumed record stays consumed", { skip }, async (t) => {
@@ -163,5 +167,5 @@ test("a resume keeps the first launch's record folder, made again if missing, an
   assert.ok(w.a.record(r.runId, { verdict: "pass", items: [{ id: 1, result: "pass" }] }));
   w.end("sv-resumed");
   await settle();
-  assert.ok(done(w.text(), 1), w.text());
+  assert.ok(done(w.ledger, 1), w.text());
 });

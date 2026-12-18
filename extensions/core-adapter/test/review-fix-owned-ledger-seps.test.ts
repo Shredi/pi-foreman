@@ -33,4 +33,8 @@ test("planLedgerInit: every line separator in a text is refused, a plain space i
     assert.ok("error" in planLedgerInit({ topic: "t", texts: [bad] }), `U+${cp.toString(16)}`);
   }
   assert.deepEqual(planLedgerInit({ topic: "t", texts: ["a b"] }), { topic: "t", texts: ["a b"] });
+  for (const badTopic of ["t.done", "t.DONE"]) {
+    const r = planLedgerInit({ topic: badTopic });
+    assert.ok("error" in r && /not ending in -archive, _archive or \.done/.test(r.error), badTopic);
+  }
 });

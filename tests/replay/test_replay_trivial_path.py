@@ -40,7 +40,11 @@ class TestTrivialPath(ReplayCase):
         _, done = pi.wait_child_notify(timeout=180)
         pi.close()
         self.assertIn("return a + b", (rig.project / "calc.py").read_text("utf-8"))
-        self.assertIn("- [x] 1.", (rig.project / ".workflow" / "LEDGER-calc.md").read_text("utf-8"))
+        ledger = (rig.project / ".workflow" / "LEDGER-calc.md").read_text("utf-8")
+        done_ledger = (rig.project / ".workflow" / "LEDGER-calc.done.md").read_text("utf-8")
+        self.assertNotIn("- [ ] 1.", ledger)
+        self.assertNotIn("- [x]", ledger)
+        self.assertIn("- [x] 1.", done_ledger)
         self.assertEqual(gate_messages(recs + done), [])
         for name in ("triage_escalated", "finish_refused", "ceremony_incomplete"):
             self.assertEqual(events(rig, sid, name), [], name)

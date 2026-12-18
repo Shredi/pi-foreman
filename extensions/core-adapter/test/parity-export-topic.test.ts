@@ -35,6 +35,21 @@ for (const top of ["/Users/alicia/git/hushproj", "/Users/alicia/git/hushproj.wor
   });
 }
 
+test("branch topic in LEDGER-<topic>.done.md and LEDGER-<topic>.log paths is masked", () => {
+  const top = "/Users/alicia/git/hushproj";
+  const r = rec(top);
+  r.argv = [`${top}/.workflow/LEDGER-acme-merger.done.md`, `${top}/.workflow/LEDGER-acme-merger.log`];
+  r.reads = [
+    { path: `${top}/.workflow/LEDGER-acme-merger.done.md`, blob: "- [x] 1. done\n" },
+    { path: `${top}/.workflow/LEDGER-acme-merger.log`, blob: "2026-12-18 [1] ok\n" },
+  ];
+  child(r, ["git", "rev-parse", "--abbrev-ref", "HEAD"], "round/acme-merger\n");
+  const text = exported(r);
+  assert.ok(!text.includes("acme-merger"), text);
+  assert.match(text, /LEDGER-branch-[0-9a-f]+\.done\.md/);
+  assert.match(text, /LEDGER-branch-[0-9a-f]+\.log/);
+});
+
 test("the topic gets the same pseudonym in every spelling; each segment beyond the generic list is private", () => {
   const r = rec("/Users/alicia/git/hushproj");
   r.argv = ["LEDGER-zebra.md", "plan-zebra.md", "zebra"];
