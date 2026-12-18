@@ -19,10 +19,20 @@ export interface Action {
   metavar?: string;
   required: boolean;
   default: unknown;
+  type?: { name: string; parse(raw: string): unknown };
   /** The parsers action: name -> parser, and the help rows of the names. */
   parsers?: Map<string, Parser>;
   choiceHelp?: { name: string; help: string }[];
 }
+
+export const pyIntArg: { name: "int"; parse(raw: string): bigint } = {
+  name: "int",
+  parse(raw) {
+    const value = pyIntParse(raw);
+    if (value === null) throw new Error(`invalid int value: ${pyRepr(raw)}`);
+    return value;
+  },
+};
 
 export type Namespace = Map<string, unknown>;
 
@@ -73,10 +83,10 @@ export class Parser {
     if (addHelp) this.addOption(["-h", "--help"], { kind: "help", dest: SUPPRESS, nargs: 0, default: SUPPRESS, help: "show this help message and exit" });
   }
 
-  addOption(optionStrings: string[], o: { kind: Action["kind"]; dest: string; nargs: Action["nargs"]; default: unknown; help?: string; metavar?: string; required?: boolean }): Action {
+  addOption(optionStrings: string[], o: { kind: Action["kind"]; dest: string; nargs: Action["nargs"]; default: unknown; help?: string; metavar?: string; required?: boolean; type?: Action["type"] }): Action {
     const a: Action = {
       optionStrings, dest: o.dest, nargs: o.nargs, kind: o.kind, required: o.required ?? false, default: o.default,
-      ...(o.help ? { help: o.help } : {}), ...(o.metavar ? { metavar: o.metavar } : {}),
+      ...(o.help ? { help: o.help } : {}), ...(o.metavar ? { metavar: o.metavar } : {}), ...(o.type ? { type: o.type } : {}),
     };
     this.actions.push(a);
     for (const s of optionStrings) this.optionMap.set(s, a);
@@ -236,7 +246,15 @@ export class Parser {
 
   private getValues(a: Action, strings: string[]): unknown {
     if (strings.length === 0 && a.nargs === "?") return a.optionStrings.length > 0 ? undefined : a.default;
-    if (strings.length === 1 && (a.nargs === null || a.nargs === "?")) return strings[0];
+    if (strings.length === 1 && (a.nargs === null || a.nargs === "?")) {
+      const raw = strings[0]!;
+      if (!a.type) return raw;
+      try {
+        return a.type.parse(raw);
+      } catch {
+        throw new ArgumentError(a, `invalid ${a.type.name} value: ${pyRepr(raw)}`);
+      }
+    }
     if (a.nargs === "A...") {
       const name = strings[0]!;
       if (!a.parsers!.has(name)) {

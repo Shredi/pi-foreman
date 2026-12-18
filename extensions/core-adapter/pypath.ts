@@ -1,6 +1,6 @@
-// The pure parts of Python's `os.path` (posixpath, and ntpath as of CPython 3.13) the hook ports of the ts move (steps 05 and 06) use: basename, dirname, isabs, join of
-// two parts, normcase, expanduser (over a given environment). Node's `path` differs in the edge cases (a trailing slash, a drive, `~`). Both flavours are plain
-// text functions, so a test can compare ntpath on any host. The file-system parts (realpath, isfile) are `io.fs`'s. Temporary migration code.
+// The pure parts of CPython 3.13 os.path and pathlib used by the hook ports.
+// Both flavours are plain text functions. The filesystem parts (realpath, isfile) are io.fs's.
+import * as path from "node:path";
 
 export interface PyPath {
   basename(p: string): string;
@@ -64,24 +64,18 @@ function ntSplit(p: string): [string, string] {
   return [d + r + rstripSeps(rest.slice(0, i)), rest.slice(i)];
 }
 
-const ntJoin = (path: string, p: string): string => {
+const ntJoin = (path: string, ...parts: string[]): string => {
   let [rd, rr, rp] = ntSplitroot(path);
-  const [pd, pr, pp] = ntSplitroot(p);
-  let relative = true;
-  if (pr) {
-    if (pd || !rd) rd = pd;
-    rr = pr;
-    rp = pp;
-    relative = false;
-  } else if (pd && pd !== rd) {
-    if (pd.toLowerCase() !== rd.toLowerCase()) {
-      rd = pd;
+  // Retain the split drive/root until the end: reparsing a partially joined UNC can change its drive.
+  for (const p of parts) {
+    const [pd, pr, pp] = ntSplitroot(p);
+    if (pr || (pd && pd.toLowerCase() !== rd.toLowerCase())) {
+      if (pd || !rd) rd = pd;
       rr = pr;
       rp = pp;
-      relative = false;
-    } else rd = pd;
-  }
-  if (relative) {
+      continue;
+    }
+    if (pd) rd = pd;
     if (rp && !isNtSep(rp[rp.length - 1])) rp += "\\";
     rp += pp;
   }
@@ -131,7 +125,7 @@ const nt: PyPath = {
     const s = p.slice(0, 3).replace(/\//g, "\\");
     return s.startsWith(":\\", 1) || s.startsWith("\\\\");
   },
-  join: ntJoin,
+  join: (a, b) => ntJoin(a, b),
   normcase: (p) => (process.platform === "win32" ? winLowercase(p.replace(/\//g, "\\")) : p.replace(/\//g, "\\").toLowerCase()),
   expanduser(p, env) {
     if (!p.startsWith("~")) return p;
@@ -164,3 +158,35 @@ const nt: PyPath = {
 
 /** The `os.path` of a platform (`process.platform` value): ntpath for "win32", else posixpath. */
 export const pyPathFor = (platform: string): PyPath => (platform === "win32" ? nt : posix);
+
+/** `os.path.join(a, *more)`, without collapsing dot components. */
+export function pyJoin(platform: string, a: string, ...more: string[]): string {
+  return platform === "win32" ? ntJoin(a, ...more) : more.reduce((base, part) => posix.join(base, part), a);
+}
+
+/** `str(PurePath(a, *more))`: remove empty and dot segments, never `..`. */
+export function pyPurePath(platform: string, a: string, ...more: string[]): string {
+  const raw = pyJoin(platform, a, ...more);
+  if (platform !== "win32") {
+    const root = raw.startsWith("//") && !raw.startsWith("///") ? "//" : raw.startsWith("/") ? "/" : "";
+    return root + raw.split("/").filter((part) => part && part !== ".").join("/") || ".";
+  }
+  const [drive, root, tail] = ntSplitroot(raw.replaceAll("/", "\\"));
+  const parts = tail.split("\\").filter((part) => part && part !== ".");
+  if (drive || root) {
+    // pathlib treats a complete UNC share or extended UNC share as a root, even without the final separator.
+    const d = drive.split("\\");
+    const unc = !root && drive.startsWith("\\") && !drive.endsWith("\\") && ((d.length === 4 && !"?.".includes(d[2]!)) || d.length === 6);
+    return drive + (unc ? "\\" : root) + parts.join("\\");
+  }
+  if (parts.length && ntSplitroot(parts[0]!)[0]) parts.unshift(".");
+  return parts.join("\\") || ".";
+}
+
+/** `os.path.abspath(p)` with an explicit caller cwd. Unlike PurePath, this folds `..`. */
+export function pyAbspath(platform: string, cwd: string, p: string): string {
+  if (platform === "win32") return path.win32.resolve(cwd, p);
+  const raw = posix.join(cwd, p);
+  const absolute = path.posix.resolve(raw);
+  return raw.startsWith("//") && !raw.startsWith("///") ? "/" + absolute : absolute;
+}

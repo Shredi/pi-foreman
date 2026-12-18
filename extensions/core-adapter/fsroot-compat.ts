@@ -48,8 +48,41 @@ export function lexists(fs: CompatRoot, p: string): boolean {
   return fs.exists(p);
 }
 
+export function statfs(fs: CompatRoot, p: string): { bavail: number; bsize: number } | null {
+  if (fs.statfs) return fs.statfs(p);
+  fs.resolve(p);
+  return null;
+}
+
+export function mode(fs: CompatRoot, p: string): number | null {
+  if (fs.mode) return fs.mode(p);
+  fs.resolve(p);
+  return null;
+}
+
+export function chmod(fs: CompatRoot, p: string, bits: number): void {
+  if (fs.chmod) fs.chmod(p, bits);
+  else fs.resolve(p);
+}
+
+export function isExecutable(fs: CompatRoot, p: string): boolean {
+  if (fs.isExecutable) return fs.isExecutable(p);
+  fs.resolve(p);
+  return false;
+}
+
+export function symlink(fs: CompatRoot, target: string, p: string): void {
+  if (fs.symlink) return fs.symlink(target, p);
+  fs.resolve(p);
+  throw new Error("file root cannot copy symlinks");
+}
+
 /** True for a Windows-shaped file root (a drive letter or a leading backslash): the walk then uses `\`, drive roots and case-insensitive spelling. */
 const isWinRoot = (root: string): boolean => /^[A-Za-z]:|^\\/.test(root);
+
+export function realpathRaw(fs: CompatRoot, p: string): string {
+  return fs.realpathRaw ? fs.realpathRaw(p) : realpath(fs, p);
+}
 
 export function realpath(fs: CompatRoot, p: string): string {
   if (fs.realpath) return fs.realpath(p);

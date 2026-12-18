@@ -1,15 +1,104 @@
 // What the two hook ports of the ts move (ledger-guard-write.ts, ledger-bind.ts: steps 05) share: which thrown errors stand for a Python exception (the scripts catch
 // every Exception and fail open; any other JS error is a bug of the port and is rethrown), the file calls that answer like Python outside the sandbox, the memoized temp
 // dir, and the stdout line ending. Temporary migration code (removed with the Python scripts).
-import type { FileRoot } from "./paritykit.ts";
+import { constants } from "node:os";
+import { getSystemErrorMessage } from "node:util";
+import { encodeSurrogateEscapes, isUtf8, LoneSurrogatePathError, type FileRoot, type PortOutput } from "./paritykit.ts";
 import { gettempdir } from "./ledgerrules.ts";
 import { probeDir } from "./ledgercore.ts";
-import { PyOSError, PyUncaught, PyUnicodeDecodeError } from "./pytext.ts";
+import { decodeUtf8Strict, PyOSError, pyOSError, pyRepr, PyUncaught, PyUnicodeDecodeError } from "./pytext.ts";
 import { ShlexValueError } from "./pyshlex.ts";
+
+/** Python text-stream newline translation, applied once to the complete output stream. */
+export function pyTextLines(text: string, platform: string): string {
+  return platform === "win32" ? text.replace(/\n/g, "\r\n") : text;
+}
+
+/** Python's stderr uses backslashreplace even when stdout uses surrogateescape. */
+export function pyStderrLines(text: string, platform: string): string {
+  return pyTextLines(text.replace(/[\ud800-\udfff]/gu, (ch) => `\\u${ch.charCodeAt(0).toString(16)}`), platform);
+}
+
+function utf8Error(text: string, surrogateescape = false): PyUncaught | undefined {
+  if (!/[\ud800-\udfff]/u.test(text)) return undefined;
+  const chars = Array.from(text);
+  const lone = (ch: string): boolean => /^[\ud800-\udfff]$/u.test(ch);
+  const start = chars.findIndex((ch) => lone(ch) && !(surrogateescape && /^[\udc80-\udcff]$/.test(ch)));
+  if (start === -1) return undefined;
+  let end = start;
+  // CPython consumes escapable bytes at the start of a run; after the first bad surrogate it reports the whole remaining run.
+  while (end + 1 < chars.length && lone(chars[end + 1]!)) end++;
+  const where = end === start ? `character '\\u${chars[start]!.charCodeAt(0).toString(16)}' in position ${start}` : `characters in position ${start}-${end}`;
+  return new PyUncaught("UnicodeEncodeError", `'utf-8' codec can't encode ${where}: surrogates not allowed`);
+}
+
+/** subprocess text mode: strict decoding before universal newlines. Step 12 uses UTF-8 even in legacy libc locales. */
+export function pyChildText(output: Buffer | string): string {
+  return (typeof output === "string" ? output : decodeUtf8Strict(output)).replace(/\r\n?/g, "\n");
+}
+
+/** Encode stdout per print call. A failed print leaves anything already written to the stream intact. */
+export function pyOutput(result: PortOutput, platform: string, laterWrites: readonly string[] = [], surrogateescape = false): PortOutput {
+  let stdout = "";
+  const chunks: Buffer[] = [];
+  let { exit } = result;
+  let stderr = pyStderrLines(result.stderr, platform);
+  for (const write of [result.stdout, ...laterWrites]) {
+    const text = pyTextLines(write, platform);
+    const err = utf8Error(text, surrogateescape);
+    if (err) {
+      exit = 1;
+      stderr += pyStderrLines(`${err.type}: ${err.message}\n`, platform);
+      break;
+    }
+    if (surrogateescape) chunks.push(encodeSurrogateEscapes(text));
+    else stdout += text;
+  }
+  if (!surrogateescape) return { exit, stdout, stderr };
+  const bytes = Buffer.concat(chunks);
+  return isUtf8(bytes) ? { exit, stdout: bytes.toString("utf8"), stderr }
+    : { exit, stdout: bytes.toString("latin1"), stderr, rawStdout: bytes };
+}
+
+/** Python path predicates treat an unencodable name as absent, but containment refusals still propagate. */
+export function pyPathPredicate<T>(probe: () => T, missing: T): T {
+  try { return probe(); }
+  catch (e) {
+    if (e instanceof LoneSurrogatePathError) return missing;
+    throw e;
+  }
+}
+
+/** Windows environment names are case-insensitive even when copied into a plain object. */
+export function envGet(env: Record<string, string>, name: string, platform: string): string | undefined {
+  if (Object.hasOwn(env, name)) return env[name];
+  if (platform !== "win32") return undefined;
+  const folded = name.toUpperCase();
+  return Object.entries(env).find(([key]) => key.toUpperCase() === folded)?.[1];
+}
 
 /** The text of the sandbox's refusal (paritykit's `createFileRoot`): a path outside the root, or one that leads out through a symlink. */
 const SANDBOX_PREFIX = "file access outside the sandbox: ";
 export const isSandboxRefusal = (e: unknown): boolean => e instanceof Error && e.message.startsWith(SANDBOX_PREFIX);
+
+/** Format the common Python filesystem errors, and retain native errno and names for other libuv errors. */
+export function pyFsError(e: unknown, names: string[], platform: string): unknown {
+  if (e instanceof PyOSError || isSandboxRefusal(e)) return e;
+  if (e instanceof LoneSurrogatePathError && platform !== "win32") {
+    // The error ends with the original path as a JSON string, including escaped surrogates.
+    const path = /^file access refused: lone surrogate U\+[\dA-F]+ in the path (.*)$/s.exec(e.message)?.[1];
+    if (path !== undefined) return utf8Error(JSON.parse(path) as string, true) ?? e;
+  }
+  const { code, errno, syscall } = (e ?? {}) as NodeJS.ErrnoException;
+  if (code === "ESPECIALFILE" && e instanceof Error) return new PyOSError(e.message);
+  const formatted = pyOSError(e, names, platform);
+  if (formatted !== e) return formatted;
+  const number = code && (constants.errno as Record<string, number>)[code];
+  if (!number || typeof errno !== "number" || errno >= 0) return e;
+  const text = code === "EOPNOTSUPP" && platform === "darwin" && syscall === "copyfile" ? "Operation not supported on socket"
+    : code === "EILSEQ" && platform === "linux" ? "Invalid or incomplete multibyte or wide character" : getSystemErrorMessage(errno);
+  return new PyOSError(`[Errno ${number}] ${text[0]?.toUpperCase()}${text.slice(1)}${names.length ? `: ${names.map(pyRepr).join(" -> ")}` : ""}`);
+}
 
 /**
  * True for a thrown error that stands for a Python `Exception`: a failed system call (errno code), a NUL in a path (Node's ERR_INVALID_ARG_VALUE, Python's ValueError),

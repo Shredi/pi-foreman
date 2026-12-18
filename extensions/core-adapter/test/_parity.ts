@@ -16,6 +16,7 @@ import {
   homeEnv,
   isUtf8,
   Normaliser,
+  pythonStdoutSurrogateEscape,
   rawFields,
   runPortOnRecord as kitRunPortOnRecord,
   sandboxEnv,
@@ -154,7 +155,7 @@ function observedOfSnapshots(out: PortOutput, before: Map<string, Buffer>, after
     if (!was || !was.equals(b)) writes.set(p, b);
   }
   const ops: Observed["ops"] = [...before.keys()].filter((p) => !after.has(p)).sort().map((p) => ({ op: "remove", path: p }));
-  return { exit: out.exit, stdout: out.stdout, stderr: out.stderr, ...rawFields(raw?.stdout, raw?.stderr), writes, ops, children: [] };
+  return { exit: out.exit, stdout: out.stdout, stderr: out.stderr, ...rawFields(raw?.stdout ?? out.rawStdout, raw?.stderr), writes, ops, children: [] };
 }
 
 export interface LiveCase {
@@ -177,6 +178,10 @@ export interface LiveCase {
   clock?: number;
   /** Per-run timeout of the Python side; default 60 s. */
   timeoutMs?: number;
+  fetch?: typeof fetch;
+  spawn?: PortIo["spawn"];
+  /** Absolute path inside the TS sandbox or relative to its cwd. */
+  packageRoot?: string;
 }
 
 export interface LiveResult {
@@ -221,7 +226,7 @@ function liveSandbox(files: Record<string, string>, setup?: (roots: RecordRoots)
 
 /**
  * Runs the Python script and the TypeScript `main` on the same argv, stdin, env allowlist and file tree, once per flag set, and compares
- * (files written, removes, exit, stdout, stderr). Each side has its own copy of the tree. A child call of the port fails: the live runner is hermetic.
+ * (files written, removes, exit, stdout, stderr). Each side has its own copy of the tree. The port's spawn and fetch fail unless the case overrides them.
  */
 export async function runLive(python: PythonInfo, c: LiveCase): Promise<LiveResult[]> {
   const results: LiveResult[] = [];
@@ -246,13 +251,15 @@ export async function runLive(python: PythonInfo, c: LiveCase): Promise<LiveResu
       );
       const tsBefore = snapshot(ts.dir);
       const io: PortIo = {
-        spawn: throwingSpawner,
+        spawn: c.spawn ?? throwingSpawner,
         fs: createFileRoot(ts.dir, { cwd: ts.cwd }),
         now: () => c.clock ?? Date.now(),
         stdin,
         env: tsEnv,
         cwd: ts.cwd,
-        fetch: throwingFetch,
+        fetch: c.fetch ?? throwingFetch,
+        stdoutSurrogateEscape: pythonStdoutSurrogateEscape(flags, tsEnv),
+        ...(c.packageRoot !== undefined ? { packageRoot: c.packageRoot } : {}),
       };
       let out: PortOutput;
       try {

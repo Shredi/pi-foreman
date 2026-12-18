@@ -1,19 +1,28 @@
 // Process spawning with a hard timeout. No shell, hidden window on Windows.
 import { spawn } from "node:child_process";
+import type { Readable } from "node:stream";
 
 export interface SpawnOptions {
   input?: string;
   env?: Record<string, string>;
   cwd?: string;
   timeoutMs: number;
+  /** The caller already quoted the Windows command line (cmd.exe /s /c). */
+  windowsVerbatimArguments?: boolean;
+  /** Redirect stdout and stderr to the null device; inherit stdin unless input is provided. */
+  discardOutput?: boolean;
   /** Aborting kills the child (SIGTERM, SIGKILL after 2 s) and resolves once it has closed. */
   signal?: AbortSignal;
 }
 
 export interface SpawnResult {
   code: number | null;
+  signal?: NodeJS.Signals | null;
   stdout: string;
   stderr: string;
+  /** Original captured bytes, present only for a stream that is not valid UTF-8. */
+  rawStdout?: Buffer;
+  rawStderr?: Buffer;
   /** Set when the process could not be started (ENOENT, EACCES, bad cwd). */
   error?: Error;
   timedOut: boolean;
@@ -23,26 +32,62 @@ export type Spawner = (command: string, args: string[], options: SpawnOptions) =
 
 const MAX_OUTPUT = 1024 * 1024;
 const ABORT_KILL_GRACE_MS = 2000;
+const TIMEOUT_PIPE_DRAIN_MS = 100;
+
+function isUtf8(bytes: Buffer): boolean {
+  try {
+    new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** As with setEncoding("utf8"), the cap counts UTF-16 units before each append. */
+function capture(stream: Readable | null): () => Buffer {
+  const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
+  const chunks: Buffer[] = [];
+  let length = 0;
+  stream?.on("data", (chunk: Buffer | Uint8Array | string) => {
+    if (length >= MAX_OUTPUT) return;
+    const buf = typeof chunk === "string" ? Buffer.from(chunk, "utf8") : Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    length += decoder.decode(buf, { stream: true }).length;
+    chunks.push(buf);
+  });
+  return () => {
+    const bytes = Buffer.concat(chunks);
+    if ((length >= MAX_OUTPUT || !stream?.readableEnded) && decoder.decode()) {
+      // An unfinished UTF-8 suffix had not been delivered by setEncoding. Don't report a
+      // synthetic decoding error for a split character beyond the capture boundary.
+      let i = bytes.length - 1;
+      while (i > 0 && (bytes[i]! & 0xc0) === 0x80) i--;
+      return bytes.subarray(0, i);
+    }
+    return bytes;
+  };
+}
 
 export const defaultSpawner: Spawner = (command, args, options) =>
   new Promise((resolve) => {
-    let stdout = "";
-    let stderr = "";
     let timedOut = false;
     let settled = false;
-    const finish = (result: SpawnResult): void => {
+    const finish = (result: Omit<SpawnResult, "stdout" | "stderr">): void => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       clearTimeout(killTimer);
+      clearTimeout(pipeTimer);
       options.signal?.removeEventListener("abort", onAbort);
-      resolve(result);
+      const stdout = capturedStdout(), stderr = capturedStderr();
+      resolve({ ...result, stdout: stdout.toString("utf8"), stderr: stderr.toString("utf8"),
+        ...(isUtf8(stdout) ? {} : { rawStdout: stdout }), ...(isUtf8(stderr) ? {} : { rawStderr: stderr }) });
     };
     let killTimer: ReturnType<typeof setTimeout> | undefined;
+    let pipeTimer: ReturnType<typeof setTimeout> | undefined;
     let aborted = false;
     const abortError = (): Error => new Error("aborted");
     const onAbort = (): void => {
-      if (aborted || settled) return;
+      if (aborted || settled || timedOut) return;
       aborted = true;
       clearTimeout(timer);
       try {
@@ -56,7 +101,7 @@ export const defaultSpawner: Spawner = (command, args, options) =>
         } catch {
           // already gone
         }
-        finish({ code: null, stdout, stderr, error: abortError(), timedOut });
+        finish({ code: null, error: abortError(), timedOut });
       }, ABORT_KILL_GRACE_MS);
     };
     if (options.signal?.aborted) {
@@ -70,31 +115,40 @@ export const defaultSpawner: Spawner = (command, args, options) =>
         env: options.env,
         shell: false,
         windowsHide: true,
-        stdio: ["pipe", "pipe", "pipe"],
+        windowsVerbatimArguments: options.windowsVerbatimArguments,
+        stdio: options.discardOutput ? [options.input === undefined ? "inherit" : "pipe", "ignore", "ignore"] : ["pipe", "pipe", "pipe"],
       });
     } catch (error) {
       resolve({ code: null, stdout: "", stderr: "", error: error as Error, timedOut: false });
       return;
     }
+    const drainTimedOutPipes = (): void => {
+      if (!timedOut || pipeTimer !== undefined) return;
+      // On all platforms, a descendant can inherit the pipes. Once the direct child has exited,
+      // allow buffered output to drain briefly, then close our ends if EOF has not arrived.
+      pipeTimer = setTimeout(() => {
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+        child.stdin?.destroy();
+      }, TIMEOUT_PIPE_DRAIN_MS);
+    };
     const timer = setTimeout(() => {
       timedOut = true;
+      if (child.exitCode !== null || child.signalCode !== null) drainTimedOutPipes();
       try {
-        child.kill();
+        if (process.platform === "win32") child.kill();
+        else child.kill("SIGKILL");
       } catch {
-        // already gone
+        // The child may already have exited; close still accounts for its pipes.
       }
-      finish({ code: null, stdout, stderr, timedOut: true });
     }, options.timeoutMs);
-    child.stdout?.setEncoding("utf8");
-    child.stderr?.setEncoding("utf8");
-    child.stdout?.on("data", (chunk: string) => {
-      if (stdout.length < MAX_OUTPUT) stdout += chunk;
+    const capturedStdout = capture(child.stdout);
+    const capturedStderr = capture(child.stderr);
+    child.on("exit", drainTimedOutPipes);
+    child.on("error", (error) => {
+      if (!timedOut) finish({ code: null, error, timedOut });
     });
-    child.stderr?.on("data", (chunk: string) => {
-      if (stderr.length < MAX_OUTPUT) stderr += chunk;
-    });
-    child.on("error", (error) => finish({ code: null, stdout, stderr, error, timedOut }));
-    child.on("close", (code) => finish({ code, stdout, stderr, timedOut, ...(aborted ? { error: abortError() } : {}) }));
+    child.on("close", (code, signal) => finish({ code: timedOut ? null : code, timedOut, ...(signal ? { signal } : {}), ...(aborted ? { error: abortError() } : {}) }));
     options.signal?.addEventListener("abort", onAbort, { once: true });
     child.stdin?.on("error", () => {
       // EPIPE when the child exits before reading stdin; the exit code tells the story.

@@ -1,0 +1,62 @@
+import assert from "node:assert/strict";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { test } from "node:test";
+import { main } from "../foreman-worktree-setup.ts";
+import { isSandboxRefusal } from "../hookio.ts";
+import { moduleData, opOfRecord, PORTS } from "../parity-ports.ts";
+import { emptyRecord, guardedIo } from "../paritykit.ts";
+import { checkPortFile } from "./_parity.ts";
+import { mkTestTmp, rmTestTmp } from "./_tmpbase.ts";
+
+const win = process.platform === "win32";
+
+test("io-only worktree setup is registered with setup op and empty parity masks/roots", async () => {
+  assert.deepEqual(checkPortFile(path.resolve(import.meta.dirname, "../foreman-worktree-setup.ts")), []);
+  const entry = PORTS.foreman_worktree_setup!;
+  assert.equal(await entry.load(), main);
+  assert.deepEqual(entry.ops, ["setup"]);
+  assert.deepEqual(entry.files, ["foreman-worktree-setup.ts", "paritykit.ts", "pyjson.ts", "hookio.ts", "fsroot-compat.ts", "spawn.ts", "pypath.ts", "pytext.ts"].map((p) => `extensions/core-adapter/${p}`));
+  assert.equal(opOfRecord("foreman_worktree_setup", emptyRecord()), "setup");
+  const { volatile, roots } = moduleData("foreman_worktree_setup");
+  assert.deepEqual([volatile, roots], [[], []]);
+});
+
+test("worktree, repoRoot, PATH and symlink escapes reject before child or outside file access", async (t) => {
+  const dir = fs.realpathSync.native(mkTestTmp("pf-worktree-guard-"));
+  t.after(() => rmTestTmp(dir));
+  const root = path.join(dir, "inside");
+  const outside = path.join(dir, "outside");
+  fs.mkdirSync(root);
+  fs.mkdirSync(path.join(outside, "node_modules"), { recursive: true });
+  const sentinel = path.join(outside, "node_modules", "sentinel");
+  fs.writeFileSync(sentinel, "outside remains untouched");
+  fs.writeFileSync(path.join(outside, "package-lock.json"), "{}");
+  const spawn = t.mock.fn(async () => { throw new Error("must not spawn"); });
+  const io = guardedIo(root, { spawn });
+  const nm = path.join(root, "node_modules");
+  const link = (target: string, dest = nm) => fs.symlinkSync(target, dest, win ? "junction" : "dir");
+  const missing = path.join(root, "missing");
+  await assert.rejects(main([outside], io), isSandboxRefusal);
+  io.fs.writeFile("package-lock.json", "{}");
+  link(path.join(outside, "node_modules"));
+  await assert.rejects(main([], io), isSandboxRefusal);
+  assert.ok(fs.lstatSync(nm).isSymbolicLink());
+  fs.unlinkSync(nm);
+  link(missing);
+  io.stdin = JSON.stringify({ repoRoot: outside });
+  await assert.rejects(main([], io), isSandboxRefusal);
+  assert.ok(fs.lstatSync(nm).isSymbolicLink());
+  io.stdin = "";
+  const pathLink = path.join(root, "tools");
+  link(outside, pathLink);
+  io.env = { PATH: pathLink };
+  await assert.rejects(main([], io), isSandboxRefusal);
+  link(missing);
+  io.env = { PATH: outside };
+  await assert.rejects(main([], io), isSandboxRefusal);
+  assert.equal(spawn.mock.callCount(), 0);
+  assert.deepEqual(fs.readdirSync(outside).sort(), ["node_modules", "package-lock.json"]);
+  assert.deepEqual(fs.readdirSync(path.dirname(sentinel)), ["sentinel"]);
+  assert.equal(fs.readFileSync(sentinel, "utf8"), "outside remains untouched");
+});
