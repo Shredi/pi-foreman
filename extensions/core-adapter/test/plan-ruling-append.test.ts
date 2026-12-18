@@ -38,7 +38,7 @@ for (const end of ["\n\n\n", "   \n", ""]) {
     const a = await w.adapter("startup");
     fs.appendFileSync(w.planFile, "\n## Decisions and assumptions\nNone.\n\n## Open questions\nNone.");
     fs.appendFileSync(w.planFile, end);
-    await a.writeLedger("# Ledger: x\n\n- [ ] 1. item\n");
+    await a.writeLedger("# Ledger: x\nTier: standard\n\n- [ ] 1. item\n");
     await triage(a, "standard");
     const run = await a.reviewLaunch();
     assert.equal(run.blocked, null, String(run.blocked));
@@ -56,7 +56,7 @@ test("plan phase: a body edit plus a ruling keeps the phase with cause changed_s
   process.env.PI_FOREMAN_PLAN_PHASE = "1";
   const a = await w.adapter("startup");
   fs.appendFileSync(w.planFile, "\n## Decisions and assumptions\nNone.\n\n## Open questions\nNone.\n");
-  await a.writeLedger("# Ledger: x\n\n- [ ] 1. item\n");
+  await a.writeLedger("# Ledger: x\nTier: standard\n\n- [ ] 1. item\n");
   await triage(a, "standard");
   const run = await a.reviewLaunch();
   assert.equal(run.blocked, null, String(run.blocked));

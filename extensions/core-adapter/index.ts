@@ -7,11 +7,11 @@ import { fileURLToPath } from "node:url";
 import { SteerWatch, foldSteer, pickupRuling, takeLateSteer } from "./steerwatch.ts";
 import type { ExtensionAPI, ExtensionContext, ToolCallEvent } from "@earendil-works/pi-coding-agent";
 import { REWRITTEN_TOOLS, changedField, changedText, gateSnapshotOf, lockInput, noteGateSnapshot, snapshotInput, unsafeField, unsafeText } from "./inputlock.ts";
-import { afterSpawn, beforeSpawn, changedFileOf, escalate, gateThreshold, initialCeremony, isTier, ledgerTier, onStrongLaunch, promptSignals, tierLine, TIERS, userOverride } from "./ceremony.ts";
+import { afterSpawn, beforeSpawn, changedFileOf, escalate, gateThreshold, initialCeremony, isTier, ledgerTier, onStrongLaunch, parseTierHeader, promptSignals, tierLine, TIERS, userOverride } from "./ceremony.ts";
 import { isSettled, defaultRefOf, coveredByHead } from "./settled.ts";
 import { checkTrivial, checkoutBaseline, cleanTreeStatus, effectiveRequired, escalationNote, skipper, trivialBuilderPath } from "./trivial.ts";
 import { baselineAt, dirtyPaths, memoCheckout, nearestDirectory, resolveCheckout, takeBaseline, unchangedSince, type CheckoutMemo, type DirtyBase, type DirtyEntry } from "./dirtybase.ts";
-import type { CeremonyState } from "./ceremony.ts";
+import type { CeremonyState, Tier } from "./ceremony.ts";
 import { get, loadMergedConfig, pythonPathHint, readProjectDeferred } from "./config.ts";
 import type { Json, MergedConfig } from "./config.ts";
 import { loadRegister, registrationPathLabel, requiredChildExtensions } from "./childext.ts";
@@ -45,7 +45,7 @@ import type { OwnerAnswer, OwnerDeps } from "./gatedialog.ts";
 import { parseShell } from "./shellast.ts";
 import { CHILD_ASK_TIMEOUT_TEXT, CHILD_CALL_ASK_TIMEOUT_TEXT, CHILD_GONE_TEXT, childAskOffText, NO_PANE_TEXT } from "./presencewait.ts";
 import { HANDOFF_CHILD_NAMES, PATH_TOOL_NAMES, readRootsOfGate, tmpRoots } from "./pathrules.ts";
-import { toolPath } from "./pathnorm.ts";
+import { longForm, nativeResolver, toolPath } from "./pathnorm.ts";
 import type { GateRoots } from "./pathrules.ts";
 import type { Registration } from "./childext.ts";
 import { forceDetached } from "./detach.ts";
@@ -107,7 +107,7 @@ import { panelChecksLine } from "./panelchecks.ts";
 import type { PanelChecksCache } from "./panelchecks.ts";
 import { GitDriftWatch, mainNeedsGitGuard, patchForemanGitEnv, safeOpDriftPreflight } from "./gitdrift.ts";
 import { ClaudeConfigWatch } from "./claudedrift.ts";
-import { boundLedger, ensureSessionMarker, isLedgerTarget, markerPath } from "./marker.ts";
+import { boundLedger, ensureSessionMarker, isLedgerTarget, isLiveLedgerName, markerPath } from "./marker.ts";
 import { filler, fromJsonText } from "./jsontext.ts";
 import { CLAIM_CHECK_ENTRY, CLAIM_CHECK_NO_PLAN_TEXT, CLAIM_CHECK_MODEL_TEXT, CLAIM_CHECK_ROLE_TEXT, CLAIM_CHECK_SINGLE_TEXT, ClaimChecks, claimCheckCompleted, claimCheckInstructions, claimCheckRequiredText, latestClaimChecks, takeClaimCheck } from "./claimcheck.ts";
 import { checkParts, checkWorkCall, MAX_PARTS, NO_TOOL_FILE, partsLine, partsTaskLine, PART_STATUSES, writeNoToolMarker, writePartsFile, writeWork, WORK_TOOL } from "./worktool.ts";
@@ -186,6 +186,7 @@ import { agentDirFlag, harnessId } from "./harnessid.mjs";
 import { OpenDialogs, OPEN_DIALOG_MESSAGE_TYPE, dialogOf, reAskText, readOpenDialogs, removeOpenDialogs } from "./opendialog.ts";
 
 const DIALOGS_TOOL = "foreman_dialogs";
+const LEDGER_TIER_REQUIRED = "pi-foreman: [ledger_tier_required] Add `Tier: <tier>` under the title (trivial, standard, or heavy).";
 import { ChildRuns, UsageTail, rungOf } from "./runs.ts";
 import { childBashTimeout, type ChildBashTimeout } from "./bashtimeout.ts";
 import { reviewFactsForHead } from "./prready.ts";
@@ -254,6 +255,7 @@ let herdrEvents: EventBus | undefined;
 /** The classes the dialog and hold sites declare (herdr.ts BlockClass): who the source waits on and its fixed kind word. */
 const BLOCK_APPROVAL: BlockClass = { on: "owner", kind: "approval" };
 const BLOCK_CHECKPOINT: BlockClass = { on: "owner", kind: "checkpoint" };
+const BLOCK_TRIAGE: BlockClass = { on: "owner", kind: "triage" };
 const BLOCK_SCRIPT: BlockClass = { on: "owner", kind: "script" };
 const BLOCK_CONFIRM: BlockClass = { on: "owner", kind: "confirm" };
 const BLOCK_PARENT: BlockClass = { on: "parent", kind: "parent-ask" };
@@ -282,8 +284,8 @@ import { releasePane } from "./closepane.ts";
 import { OwnAsk } from "./ownask.ts";
 import { SteerReader } from "./steer.ts";
 import { HOLD_DESCRIPTION, HOLD_NEEDS_NOTE_TEXT, HOLD_NONE_TEXT, HOLD_NOTE_MAX, HOLD_OFF_TEXT, HOLD_SET_TEXT, HOLD_TOOL, holdPrWatchWarning } from "./hold.ts";
-import { floorOf, isRisk, RISKS, riskSet } from "./tierfloor.ts";
-import { foremanTriage, GATED_TOOLS, isTriaged, OUTWARD_TOOLS, triageAdvice, triageGateBlock, TRIAGE_RULES, TRIAGE_TOOL, trivialPathAdvice } from "./triage.ts";
+import { FLOORS, floorOf, isRisk, RISKS, riskSet } from "./tierfloor.ts";
+import { foremanTriage, GATED_TOOLS, isTriaged, OUTWARD_TOOLS, SCOPED_LOWERING_RULE, SCOPE_MAX, triageAdvice, triageGateBlock, triageRefusals, TRIAGE_RULES, TRIAGE_TOOL, triageScope, trivialPathAdvice, type TriageFacts, type TriageRefusal } from "./triage.ts";
 import { allowedShellDirs, editModeAdvice, editModeBlock, editModeOf, projectChange, scratchDirOf } from "./editmode.ts";
 import type { EditMode } from "./editmode.ts";
 import { familyWarnings, modelGaps, splitSpec } from "./modelcheck.ts";
@@ -372,6 +374,8 @@ interface LedgerRoute {
   /** A builder launch with `parts` (worktool.ts): the launch (its record folder is derived) and the part count the run end is checked against; survives a reload. */
   parts?: { launch: string; count: number };
 }
+
+type LedgerBinding = { file: string; tier: Tier };
 
 interface Session {
   id: string;
@@ -565,6 +569,8 @@ interface Session {
   unresolvedDirs: Set<string>;
   /** Subject changes to the bound ledger (added or rewritten items, a write or edit of the file); the ledger part of the repeat-review signal (persisted). */
   ledgerRev: number;
+  /** A ledger has bound at least once, even if its header did not change the tier. */
+  ledgerTierSeen: boolean;
   /** The stamp of each ledger file as this session last read it in full or wrote it itself (memory only): a host `write` over the bound ledger is refused when the file's stamp differs (D181). */
   ledgerStamps: Map<string, FileStamp>;
   /** Reason sets the finish let go with the review still due (memory; one owner notice each). */
@@ -1413,6 +1419,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       checkoutMemo: new Map(),
       unresolvedDirs: new Set(),
       ledgerRev: 0,
+      ledgerTierSeen: false,
       ledgerStamps: new Map(),
       hsSkipped: new Set(),
       hsOwn: null,
@@ -1590,7 +1597,6 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     } catch (err) {
       ctx.ui.notify(`pi-foreman: could not write the session marker in ${markerDir} (${(err as Error).message}); the ledger gates treat this session as unbound.`, "warning");
     }
-    refreshLedgerTier(s);
     patchShellEnv({ env: process.env, binDir: BIN_DIR, python: pyPath(s), markerDir, platform, config: s.config.config });
     if (s.isChild) patchChildGitEnv(process.env);
     if (!s.isChild) patchForemanGitEnv(process.env);
@@ -1715,6 +1721,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       reviewMemory: s.mem.snapshot(),
       ledgerRev: s.ledgerRev,
     });
+    if (s.ledgerTierSeen) data.ledgerTierSeen = true;
+    if (s.ceremony.source === "default" && s.ceremony.triaged) data.triaged = true;
     const json = JSON.stringify(data);
     if (json === s.ceremonyEntry) return;
     s.ceremonyEntry = json;
@@ -2504,10 +2512,9 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   }
 
   /** session_start: what the latest ceremony-state entry of the branch brings back; an approval never on a fork. */
-  function restoreCeremonyState(s: Session, ctx: ExtensionContext, reason: string): void {
+  function restoreCeremonyState(s: Session, ctx: ExtensionContext, reason: string, e: CeremonyStateEntry | null): void {
     if (s.isChild) return;
     s.claimChecks.restore(latestClaimChecks((ctx.sessionManager.getBranch?.() ?? []) as unknown[])); // completed claim checks (claimcheck.ts); a check in flight is not restored
-    const e = latestCeremonyState((ctx.sessionManager.getBranch?.() ?? []) as unknown[]);
     s.ceremonyRestored = true;
     if (!e) return persistCeremonyState(s); // a plan phase entered through the env is recorded at once
     for (const l of e.lineages) s.planReviews.restore(l.path, { hash: l.hash, verdict: l.verdict, model: l.model, findings: Promise.resolve([]), ...(l.findings ? { earlier: l.findings } : {}) }, l.rounds, l.reviews);
@@ -2556,10 +2563,11 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     s.ceremony = { ...s.ceremony, risks: [...(e.risks ?? [])] }; // the floors of the declared risk kinds hold after a reload
     // the last checkpoint record of any status: a pending, revise or rejected record (or an approved one whose plan changed) still blocks a lowering after the reload (foreman_triage)
     if (e.plan) s.lowerGuard = { topic: e.plan.topic, path: e.plan.path, hash: e.plan.hash, status: e.plan.status, approvedAt: e.plan.at, by: e.plan.by, source: e.plan.source, note: "restored after reload" };
-    if (e.tier && e.tierSource && e.tierSource !== "default") {
+    s.ledgerTierSeen = reason !== "fork" && e.ledgerTierSeen === true;
+    if (e.tier && e.tierSource) {
       // a reload never lowers the tier: the persisted effective tier (auto escalations included) or the user's, whichever is higher, unless the last change was /ceremony
       const tier = e.tierSource === "user" || !e.userTier || TIERS.indexOf(e.tier) >= TIERS.indexOf(e.userTier) ? e.tier : e.userTier;
-      s.ceremony = { ...s.ceremony, tier, source: e.tierSource, triaged: true, ...(e.userTier ? { userTier: e.userTier } : {}) };
+      s.ceremony = { ...s.ceremony, tier, source: e.tierSource, triaged: e.tierSource !== "default" || e.triaged === true, ...(e.userTier ? { userTier: e.userTier } : {}) };
     } else if (e.userTier) {
       s.ceremony = { ...s.ceremony, tier: e.userTier, source: "user", triaged: true, userTier: e.userTier };
     }
@@ -2575,7 +2583,6 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     }
     s.trace?.emit({ event: "ceremony_state_restored", approval: approved ? "restored" : "none", lineages: e.lineages.length, ...(e.userTier ? { userTier: e.userTier } : {}) });
     s.ceremonyEntry = JSON.stringify(e);
-    if (e.userTier) refreshLedgerTier(s); // records what the ledger says; it cannot raise the tier
     persistCeremonyState(s);
   }
 
@@ -2667,14 +2674,55 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     return startSession(ctx);
   }
 
-  function refreshLedgerTier(s: Session): void {
+  /** The live-name and raw-or-real parent checks used by ledger_bind, also for paths not yet created by write. */
+  function ledgerBindTarget(file: string): boolean {
+    const real = longForm(process.platform, file, nativeResolver);
+    return isLiveLedgerName(path.basename(real)) && [file, real].some((p) => path.basename(path.dirname(p)).toLowerCase() === ".workflow");
+  }
+
+  async function refreshLedgerTier(s: Session, ctx: ExtensionContext, binding?: LedgerBinding, legacyFallback = false): Promise<void> {
+    if (s.isChild) return;
     const ledger = boundLedger(s.markerDir, s.id);
     if (!ledger) return;
+    const first = !s.ledgerTierSeen;
+    s.ledgerTierSeen = true;
+    let header: Tier | null = null;
     try {
-      const { tier, reason } = ledgerTier(fs.readFileSync(ledger, "utf8"));
-      setCeremony(s, escalate(s.ceremony, tier, "ledger", reason));
+      await s.reviewSync;
+      if (!isBoundLedgerPath(boundLedger(s.markerDir, s.id), ledger)) return;
+      const text = fs.readFileSync(ledger, "utf8");
+      header = parseTierHeader(text);
+      const c = s.ceremony;
+      if (!header && !(legacyFallback && c.source === "default")) return;
+      const next = ledgerTier(text);
+      if (c.userTier) {
+        setCeremony(s, escalate(c, next.tier, "ledger", next.reason));
+        return;
+      }
+      // A save between validation and binding may raise the tier, but cannot supply a new lowering decision.
+      const firstHeader = first && binding && isBoundLedgerPath(binding.file, ledger) && header === binding.tier;
+      // An equal explicit header can record the tier decision without lowering it, including on resume.
+      const sameTierDecision = header === c.tier && !isTriaged(c);
+      if (!sameTierDecision && TIERS.indexOf(next.tier) <= TIERS.indexOf(c.tier) && !(firstHeader && c.source === "default")) return;
+      const { facts } = loweringInputs(s, ctx, false);
+      const block = triageRefusals(c, next.tier, facts)[0];
+      if (block) {
+        const key = `ledger-tier-lowering:${block.code}`;
+        if (!s.notified.has(key)) {
+          s.notified.add(key);
+          pi.sendMessage({ customType: "pi-foreman-ledger-tier", content: `pi-foreman: [${block.code}] The ledger cannot set the tier to ${next.tier}; it stays ${c.tier}. If part of the task dropped, call foreman_triage with \`scope\` to ask the owner.`, display: true }, { triggerTurn: false });
+        }
+        return;
+      }
+      setCeremony(s, escalate(c, next.tier, "ledger", next.reason));
     } catch {
       // unreadable ledger: keep the tier
+    } finally {
+      // A valid header is a triage even when it cannot change the tier.
+      const c = s.ceremony;
+      if (header && !isTriaged(c)) setCeremony(s, { ...c, source: "ledger", triaged: true, ledgerSaid: header });
+      else if (header && c.source === "ledger" && c.ledgerSaid !== header) setCeremony(s, { ...c, ledgerSaid: header });
+      else if (first) persistCeremonyState(s);
     }
   }
 
@@ -2936,9 +2984,12 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     if (hidesDeclaredTools(s.isChild) && get(s.config.config, "retro.report") === false && pi.getActiveTools().includes(REPORT_TOOL)) pi.setActiveTools(pi.getActiveTools().filter((n) => n !== REPORT_TOOL)); // retro.report: false = the tool is not offered (a child keeps a declared tool; execute refuses there)
     restoreToolFloor(s, ctx); // before the hidden set, so a floor tool that is also deferred is active when it is built
     initDeferred(s, ctx);
-    if (!s.isChild && (event.reason === "startup" || event.reason === "new") && (!latestCeremonyState((ctx.sessionManager.getBranch?.() ?? []) as unknown[]))) s.baseline = await checkoutBaseline(ctx.cwd, editModeOfSession(s).scratchDir, platform); // a brand-new session only; a reload or resume keeps the stored one, a fork its parent's (without one: none)
+    const savedCeremony = latestCeremonyState((ctx.sessionManager.getBranch?.() ?? []) as unknown[]);
+    if (!s.isChild && (event.reason === "startup" || event.reason === "new") && !savedCeremony) s.baseline = await checkoutBaseline(ctx.cwd, editModeOfSession(s).scratchDir, platform); // a brand-new session only; a reload or resume keeps the stored one, a fork its parent's (without one: none)
     await startDirtyBase(s, ctx, event.reason);
-    restoreCeremonyState(s, ctx, event.reason);
+    restoreCeremonyState(s, ctx, event.reason, savedCeremony);
+    // A binding found at startup has already spent its lowering decision.
+    await refreshLedgerTier(s, ctx, undefined, !savedCeremony);
     restoreSessionFolder(s, ctx, event.reason);
     restoreLedgerRoutes(s, ctx);
     if (!s.isChild) {
@@ -3879,15 +3930,9 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
 
   /** Item 4: a path the session's own work may change, inside its workspace root and outside the owned roots (handoff dirs, agent state). */
   const ownWorkPath = (s: Session, file: string): boolean => {
-    const realOf = (p: string): string => {
-      try {
-        return path.join(fs.realpathSync(path.dirname(p)), path.basename(p));
-      } catch {
-        return p;
-      }
-    };
+    const realOf = (p: string): string => longForm(platform, p, nativeResolver);
     const ws = workspaceOf(s.cwd).root;
-    const targets = [file, realOf(file)];
+    const targets = [file, path.join(realOf(path.dirname(file)), path.basename(file))];
     if (![ws, realOf(ws)].some((r) => targets.some((t) => underOwned(r, t, platform)))) return false;
     return ![...s.owned.readWrite, ...s.owned.readOnly].some((o) => [o, realOf(o)].some((r) => targets.some((t) => underOwned(r, t, platform))));
   };
@@ -5277,7 +5322,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       const rs = sessionFor(ctx);
       const inp = (event.input ?? {}) as Record<string, unknown>;
       if (rs && !rs.isChild && typeof inp.path === "string" && inp.offset === undefined && inp.limit === undefined) {
-        const file = resolveToolPath(inp.path, ctx.cwd, os.homedir());
+        const file = toolPath(inp.path, ctx.cwd, os.homedir(), platform);
         const bound = boundLedger(rs.markerDir, rs.id);
         const st = file && (isLedgerTarget(file) || isBoundLedgerPath(file, bound ?? "")) ? stampOf(file) : null;
         if (st) readStamps.set(event.toolCallId, st);
@@ -5288,7 +5333,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       const ws = sessionFor(ctx);
       const given = (event.input as Record<string, unknown> | undefined)?.path;
       const bound = ws && !ws.isChild ? boundLedger(ws.markerDir, ws.id) : null;
-      const target = bound && typeof given === "string" ? resolveToolPath(given, ctx.cwd, os.homedir()) : null;
+      const target = bound && typeof given === "string" ? toolPath(given, ctx.cwd, os.homedir(), platform) : null;
       if (ws && bound && isBoundLedgerPath(target, bound)) {
         const now = stampOf(bound);
         if (now !== null) {
@@ -5331,6 +5376,34 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       if (edit === null) {
         const triage = await triageBlock(ctx, event.toolName, event.input as Record<string, unknown>);
         if (triage) return triage;
+      }
+    }
+    if (event.toolName === "foreman_copy" || event.toolName === "foreman_move") {
+      const input = event.input as Record<string, unknown>;
+      if (typeof input.src === "string" && typeof input.dst === "string") {
+        const s = await ensureSession(ctx);
+        const absolute = (p: string) => path.isAbsolute(p) ? p : `${ctx.cwd}${path.sep}${p}`;
+        const dst = absolute(input.dst);
+        if (ownWorkPath(s, dst) && ledgerBindTarget(dst)) {
+          try {
+            // Read only a regular source within the roots the checked operation can use.
+            const src = absolute(input.src);
+            const extra = event.toolName !== "foreman_copy" ? [] : s.isChild ? await safeOpChildSources() : safeOpHandoffSources(s);
+            if (fs.lstatSync(src).isFile()) {
+              const real = fs.realpathSync.native(src);
+              const permitted = [workspaceOf(ctx.cwd).root, ...extra].some((root) => {
+                const base = nativeResolver(root);
+                if (!base) return false;
+                const relative = path.relative(base, real);
+                const parts = relative.split(path.sep);
+                return relative !== "" && parts[0] !== ".." && !path.isAbsolute(relative) && !parts.some((part) => part.toLowerCase() === ".git");
+              });
+              if (permitted && !parseTierHeader(fs.readFileSync(real, "utf8"))) return { block: true, reason: LEDGER_TIER_REQUIRED };
+            }
+          } catch {
+            // Unreadable sources and other invalid transfers are left to the checked operation.
+          }
+        }
       }
     }
     // the gate's view of the call (a test_run run call is the bash call it stands for)
@@ -6098,6 +6171,10 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         if (t.openFailure) notifyOnce(s, ctx, `open:${guard}`, t.openFailure);
         if (outcome.kind === "decision" && outcome.d.decision === "ask") s.trace?.emit({ event: "ask", guard, toolFamily: mapping.coreName, decision: askOutcome(s.isChild, t.result?.reason) });
         if (t.result) return t.result;
+        if (guard === "ledger_guard_write" && typeof input.path === "string" && typeof input.content === "string") {
+          const file = toolPath(input.path, ctx.cwd, os.homedir(), platform);
+          if (file && ownWorkPath(s, file) && ledgerBindTarget(file) && !parseTierHeader(input.content)) return { block: true, reason: LEDGER_TIER_REQUIRED };
+        }
         if (guard === "ledger_guard_spawn" && agents.length > 0) {
           setCeremony(s, afterSpawn(s.ceremony));
           const modelOf = roleModelsOf(input);
@@ -6950,11 +7027,21 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
    * from the approval store), else the last record a reload kept (`s.lowerGuard`). No record, or an approved current version: `ok`; pending, revise or rejected: `pending`;
    * approved, but the plan changed or its file is gone: `changed`.
    */
-  function checkpointOpen(s: Session, ctx: ExtensionContext): "ok" | "pending" | "changed" {
-    const rec = s.plan ?? s.lowerGuard;
-    if (!rec) return "ok";
-    if (rec.status !== "approved") return "pending";
-    return currentPlanHash(rec, planOpts(s, ctx)) === rec.hash ? "ok" : "changed";
+  function checkpointOpen(s: Session, ctx: ExtensionContext, scoped: boolean) {
+    const record = s.plan ?? s.lowerGuard;
+    const hash = record && (scoped || record.status === "approved") ? currentPlanHash(record, planOpts(s, ctx)) : null;
+    const status: TriageFacts["checkpoint"] = !record ? "ok" : record.status !== "approved" ? "pending" : hash === record.hash ? "ok" : "changed";
+    return { status, record, hash };
+  }
+
+  function loweringInputs(s: Session, ctx: ExtensionContext, scoped: boolean) {
+    const gates = liveGates(s);
+    const failed = Object.entries(gates).filter(([, g]) => g.last === "fail" || g.failed === true).map(([k]) => k);
+    const running = s.childRuns.activeIds(REVIEW_ROLES);
+    const loop = s.loopStop;
+    const plan = checkpointOpen(s, ctx, scoped);
+    const facts: TriageFacts = { reviewFailed: failed.length > 0 || loop !== null, reviewRunning: running.length > 0, checkpoint: plan.status };
+    return { gates, failed, running, loop, plan, facts };
   }
 
   /** A lowering below heavy lifts the plan phase a parent's launch started when a plan's latest review is a PASS on its current version (the check `recordPlanReviews` runs at a plan-review run end); otherwise the next PASS ends it. */
@@ -6965,10 +7052,13 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       const r = readPlan(l.path, planOpts(s, ctx));
       return "plan" in r && r.plan.hash === l.latest.hash;
     });
-    if (!passed) return;
+    if (passed) endLoweredPlanPhase(s, "lowered");
+  }
+
+  function endLoweredPlanPhase(s: Session, cause: "lowered" | "owner_lowered"): void {
     s.planPhase = false;
     delete process.env.PI_FOREMAN_PLAN_PHASE; // child shells must not see the ended phase
-    s.trace?.emit({ event: "plan_phase", decision: "off", cause: "lowered" });
+    s.trace?.emit({ event: "plan_phase", decision: "off", cause });
     persistRounds(s);
   }
 
@@ -7456,7 +7546,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       readStamps.delete(event.toolCallId);
       const given = (event.input as Record<string, unknown>).path;
       if (!event.isError && typeof given === "string") {
-        const file = resolveToolPath(given, ctx.cwd, os.homedir());
+        const file = toolPath(given, ctx.cwd, os.homedir(), platform);
         const bound = boundLedger(owner.markerDir, owner.id);
         if (file && (event.toolName === "write" || event.toolName === "edit") && (isLedgerTarget(file) || isBoundLedgerPath(file, bound ?? ""))) {
           const st = stampOf(file);
@@ -7782,9 +7872,10 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     try {
       const s = await ensureSession(ctx);
       const input = event.input as Record<string, unknown>;
-      const file = resolveToolPath(changed, ctx.cwd, os.homedir());
+      const file = mapping.post.includes("ledger_bind") && typeof changed === "string" ? toolPath(changed, ctx.cwd, os.homedir(), platform) : resolveToolPath(changed, ctx.cwd, os.homedir());
       // Item 4: a path outside the session's workspace (a child's handoff dir, another checkout) binds no ledger and changes no tier.
-      const outside = !!file && !ownWorkPath(s, file);
+      const outside = !!file && (!ownWorkPath(s, file) || !ownWorkPath(s, longForm(platform, file, nativeResolver)));
+      let binding: LedgerBinding | undefined;
       for (const guard of mapping.post) {
         if (guard === "ledger_bind" && outside) {
           s.trace?.emit({ event: "guard", guard, toolFamily: event.toolName, decision: "skip", reason: "outside_workspace" });
@@ -7795,12 +7886,22 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           s.trace?.emit({ event: "guard", guard, toolFamily: event.toolName, decision: "skip", reason: "live_binding" });
           continue;
         }
-        const outcome = await run(s, ctx, guard, postToolPayload(event.toolName, input, payloadCtx(s, ctx), event.isError), mapping.coreName);
+        if (guard === "ledger_bind" && file && ledgerBindTarget(file) && fs.statSync(file, { throwIfNoEntry: false })?.isFile()) {
+          const bound = boundLedger(s.markerDir, s.id);
+          if (!bound || !isBoundLedgerPath(file, bound)) {
+            const tier = parseTierHeader(fs.readFileSync(file, "utf8"));
+            if (!tier) return { content: [...(withNote()?.content ?? event.content), { type: "text" as const, text: `Ledger left unbound. ${LEDGER_TIER_REQUIRED}` }] };
+            if (!bound) binding = { file, tier };
+          }
+        }
+        const payload = postToolPayload(event.toolName, input, payloadCtx(s, ctx), event.isError);
+        if (guard === "ledger_bind") payload.tool_input = { file_path: file ?? "" };
+        const outcome = await run(s, ctx, guard, payload, mapping.coreName);
         if (outcome.kind === "failure") notifyOnce(s, ctx, `open:${guard}`, outcome.message);
       }
       // R27 item 5: a ledger written is the round boundary; the next builder launch records a new diff base (diffscan.ts ReviewFacts).
       if (file && !outside && !s.isChild && event.toolName === "write" && isLedgerTarget(file)) reviewFacts.reset();
-      refreshLedgerTier(s);
+      await refreshLedgerTier(s, ctx, binding);
     } catch {
       // side effects only
     }
@@ -8155,29 +8256,32 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
 
   // ------------------------------------------------------------------- tools
 
+  function safeOpHandoffSources(s: Session): string[] {
+    if (s.isChild) return [];
+    const own = process.env.PI_FOREMAN_HANDOFF_DIR?.trim();
+    // D321: plus the kept output of this session's own children (child-out/<session>), never another session's
+    const keptOwn = keptSessionDir(s.agentDir, s.id);
+    return [...ownHandoffDirs(handoffsRoot(s), intercomIdOf(process.env, s.agentDir, s.id)), ...(own && path.isAbsolute(own) ? [own] : []), ...(keptOwn ? [keptOwn] : [])];
+  }
+
+  // The orientation read-only roots (orient.ts): the Pi install root and bundled package roots, as real paths.
+  async function safeOpChildSources(): Promise<string[]> {
+    const roots = [await installRootOfPi(), ...BUNDLED_PACKAGE_ROOTS.map((r) => path.join(PKG_ROOT, r))];
+    return [...roots.flatMap((r) => {
+      const real = r ? nativeResolver(r) : null;
+      return real ? [real] : [];
+    }), ...childCopySources(launchBinding?.scratch, launchBinding?.out)]; // D281: its own scratch dir and the kept output of its parent session
+  }
+
   registerSafeOps(pi, {
     isChild: process.env.PI_SUBAGENT_CHILD === "1",
     session: async (ctx) => {
       const s = await ensureSession(ctx);
-      const own = process.env.PI_FOREMAN_HANDOFF_DIR?.trim();
-      // D321: plus the kept output of this session's own children (child-out/<session>), never another session's
-      const keptOwn = s.isChild ? null : keptSessionDir(s.agentDir, s.id);
-      const handoffDirs = s.isChild ? [] : [...ownHandoffDirs(handoffsRoot(s), intercomIdOf(process.env, s.agentDir, s.id)), ...(own && path.isAbsolute(own) ? [own] : []), ...(keptOwn ? [keptOwn] : [])];
-      return { python: pyPath(s), isChild: s.isChild, opsConfig: get(s.config.config, "safety.ops"), handoffDirs, packOn: s.gitPack, trace: (r) => s.trace?.emit(r) };
+      return { python: pyPath(s), isChild: s.isChild, opsConfig: get(s.config.config, "safety.ops"), handoffDirs: safeOpHandoffSources(s), packOn: s.gitPack, trace: (r) => s.trace?.emit(r) };
     },
     script: path.join(PKG_ROOT, "scripts", "safe_ops.py"),
     childDstRoots: () => childScratchDirs,
-    // the orientation read-only roots (orient.ts): the Pi install root and the bundled package roots, as real paths; a missing one is dropped
-    childSrcRoots: async () => {
-      const roots = [await installRootOfPi(), ...BUNDLED_PACKAGE_ROOTS.map((r) => path.join(PKG_ROOT, r))];
-      return [...roots.flatMap((r) => {
-        try {
-          return r ? [fs.realpathSync(r)] : [];
-        } catch {
-          return [];
-        }
-      }), ...childCopySources(launchBinding?.scratch, launchBinding?.out)]; // D281: its own scratch dir and the kept output of its parent session
-    },
+    childSrcRoots: safeOpChildSources,
     preflight: async (ctx, op, callId, params) => {
       const s = await ensureSession(ctx);
       const pre = await safeOpDriftPreflight(s.gitDrift, s.isChild, ctx.cwd, os.homedir(), op, driftAsk(ctx, s.trace), (r) => s.trace?.emit(r), callId);
@@ -8398,9 +8502,25 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         const description = sizingOn ? subagentDescription(loadout.declared, true) : mcpOn ? mcpDescription(loadout.declared) : null;
         return description ? { descriptions: { subagent: description } } : undefined;
       },
-      description: "Record the ceremony tier of the current task (trivial, standard or heavy) with a one-line reason, before acting. Required before you change workspace files yourself: only a trivial tier allows that; at standard or heavy a builder makes the changes. You judge how hard the task is and may call it again at any time (after the explorer report, after your plan) to raise or lower the tier. `risk` lists the risk kinds of the task (guard, permission, security, parser, concurrency, design, format, migration, delete); lowering a recorded tier needs it ([] says none). guard, permission, security, parser and concurrency keep the tier at standard or higher, format, migration and delete at heavy; a kind once recorded keeps its floor. A lowering is refused after a failed review, while a reviewer run is still active, while the user has not approved the current plan, and below what /ceremony set.",
-      parameters: { type: "object", properties: { tier: { type: "string", enum: ["trivial", "standard", "heavy"] }, reason: { type: "string", minLength: 1, description: "Why this tier, in one line." }, risk: { type: "array", items: { type: "string", enum: [...RISKS] }, description: "The risk kinds of the task, a subset of the list; [] says none. Required to lower the tier." } }, required: ["tier", "reason"], additionalProperties: false } as never,
-      async execute(_id: string, params: Record<string, unknown>, _signal: AbortSignal | undefined, _onUpdate: unknown, ctx: ExtensionContext) {
+      description: "Record the ceremony tier of the current task (trivial, standard or heavy) with a one-line reason, before acting. Required before you change workspace files yourself: only a trivial tier allows that; at standard or heavy a builder makes the changes. You judge the tier and may raise or lower it as you learn. Trivial only if easy to oversee and undo, with small consequences if wrong. Weigh reach, sensitivity, how binding the result is, and effects on function and control mechanisms in context. File type and size alone decide nothing. `risk` lists the risk kinds of the task (guard, permission, security, parser, concurrency, design, format, migration, delete); lowering a recorded tier needs it ([] says none). guard, permission, security, parser and concurrency keep the tier at standard or higher, format, migration and delete at heavy; a kind once recorded keeps its floor. A lowering is refused after a failed review, while a reviewer run is still active, while the user has not approved the current plan, and below what /ceremony set. " + SCOPED_LOWERING_RULE,
+      parameters: {
+        type: "object",
+        properties: {
+          tier: { type: "string", enum: ["trivial", "standard", "heavy"] },
+          reason: { type: "string", minLength: 1, description: "Why this tier, in one line." },
+          risk: { type: "array", items: { type: "string", enum: [...RISKS] }, description: "The risk kinds of the task, a subset of the list; [] says none. Required to lower a recorded tier. If a dropped risk returns, record it again." },
+          scope: {
+            type: "object", additionalProperties: false, required: ["what", "why"],
+            properties: {
+              what: { type: "string", minLength: 1, maxLength: SCOPE_MAX, description: "What part of the task dropped." },
+              why: { type: "string", minLength: 1, maxLength: SCOPE_MAX, description: "Why the lower tier is enough for the remaining work." },
+              risks: { type: "array", items: { type: "string", enum: [...RISKS] }, description: "Recorded kinds to remove if the owner releases the lowering. Do not list a kind also in risk." },
+            },
+          },
+        },
+        required: ["tier", "reason"], additionalProperties: false,
+      } as never,
+      async execute(_id: string, params: Record<string, unknown>, signal: AbortSignal | undefined, _onUpdate: unknown, ctx: ExtensionContext) {
         const s = await ensureSession(ctx);
         const refuse = (text: string) => ({ content: [{ type: "text" as const, text }], details: { decision: "refused" }, isError: true });
         if (s.isChild) return refuse(`${TRIAGE_TOOL} is for the foreman only.`);
@@ -8409,15 +8529,83 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         const rawRisk = filler(params.risk) ? undefined : fromJsonText(params.risk, "array");
         if (rawRisk !== undefined && (!Array.isArray(rawRisk) || !rawRisk.every(isRisk))) return refuse(`${TRIAGE_TOOL}: risk is a list of risk kinds from ${RISKS.join(", ")} ([] says none).`);
         const risk = rawRisk === undefined ? undefined : riskSet(rawRisk as string[]);
+        const scope = params.scope === undefined ? undefined : triageScope(fromJsonText(params.scope, "object"), risk);
+        if (scope === null) return refuse(`${TRIAGE_TOOL} [bad_args]: scope needs what and why (1–${SCOPE_MAX} characters after cleaning), and can list only risk kinds not also in risk.`);
         await s.reviewSync; // a review round still being recorded lands (and may set the stop) before the refusal reads it
         const refused = (code: string, text: string) => {
           s.trace?.emit({ event: "triage", tier, decision: "refused", reason: code });
           return refuse(text);
         };
-        const r = foremanTriage(s.ceremony, tier, typeof params.reason === "string" ? params.reason.slice(0, 200) : "", { risk, reviewFailed: ((g) => g.last === "fail" || g.failed === true)(combined(liveGates(s))) || s.loopStop !== null, reviewRunning: s.childRuns.anyActive(REVIEW_ROLES), checkpoint: checkpointOpen(s, ctx) });
+        const snapshot = () => {
+          const c = s.ceremony;
+          const { gates, failed, running, loop, plan, facts: lowering } = loweringInputs(s, ctx, scope !== undefined && TIERS.indexOf(tier) < TIERS.indexOf(c.tier));
+          const facts = { ...lowering, risk };
+          const blocks = triageRefusals(c, tier, facts);
+          const stamp = scope && JSON.stringify([c.tier, c.source, c.userTier, c.risks, gates, running, loop, plan.hash, blocks.map(({ code }) => code)]);
+          return { c, failed, running, loop, plan, facts, blocks, stamp, reviewSync: s.reviewSync };
+        };
+        const before = snapshot();
+        const from = before.c.tier;
+        const risksBefore = before.c.risks;
+        const reason = typeof params.reason === "string" ? params.reason.slice(0, 200) : "";
+        const block = before.blocks[0];
+        let released: TriageRefusal[] = [];
+        let droppedRisks: readonly string[] = [];
+        let r = foremanTriage(before.c, tier, reason, before.facts);
+        if (block) {
+          if (!scope || TIERS.indexOf(tier) >= TIERS.indexOf(from) || block.code === "risk_required" || block.code === "user_tier") return refused(block.code, block.error);
+          const kept = risksBefore.filter((kind) => !scope.risks.some((r) => r === kind));
+          const afterRelease = foremanTriage({ ...before.c, risks: kept }, tier, reason, { risk, reviewFailed: false, checkpoint: "ok" });
+          // The dialog can release a floor only by removing the kind that set it. Kept and newly declared kinds still bind.
+          if ("error" in afterRelease) return refused(afterRelease.code, afterRelease.error);
+          droppedRisks = risksBefore.filter((kind) => !kept.includes(kind));
+          const noUI = !ctx.hasUI || (ctx.mode !== "tui" && ctx.mode !== "rpc");
+          const callSignal = signal ?? ctx.signal;
+          const shutdown = shutdownSignal(s);
+          const dialogSignal = callSignal ? AbortSignal.any([callSignal, shutdown]) : shutdown;
+          const stopped = () => dialogSignal.aborted || closingSessions.has(s.id) || sessions.get(s.id) !== s;
+          let answer: string | undefined;
+          if (!noUI && !stopped()) {
+            const facts: NonNullable<DialogSpec["facts"]> = [["Tier", `${from} to ${tier}`], ["What drops", scope.what], ["Why lower", scope.why]];
+            const labels: Partial<Record<TriageRefusal, string>> = {
+              below_floor: riskSet(risksBefore, risk ?? []).flatMap((kind) => {
+                const floor = FLOORS[kind];
+                return floor && TIERS.indexOf(floor) > TIERS.indexOf(tier) ? [`${kind} (${floor})`] : [];
+              }).join(", "),
+              review_failed: [...before.failed.map((k) => k === SESSION_WIDE ? "session-wide FAIL" : `FAIL in ${k}`), ...(before.loop ? ["review-loop stop stands"] : [])].join("; "),
+              review_running: before.running.join(", "),
+              checkpoint_pending: before.plan.record ? `${path.basename(before.plan.record.path)} (${before.plan.status === "changed" ? "approved, then changed or missing" : before.plan.record.status})` : undefined,
+            };
+            for (const { code } of before.blocks) facts.push([code, cleanDialogText(labels[code] ?? "")]);
+            facts.push(["Removes", droppedRisks.join(", ") || "none"]);
+            if (tier === "trivial" && (before.facts.reviewFailed || before.facts.reviewRunning)) {
+              const configured = requiredSteps(get(s.config.config, "ceremony.required"), "trivial").includes("reviewer");
+              facts.push(["Review at trivial", `Trivial removes an open V item and drops the finish review by default.${configured ? " The configured reviewer step stays, but the open V item still drops." : ""}`]);
+            }
+            const summary = "A failure alone is no reason to lower.";
+            const detail = [...facts.map(([label, value]) => `${label}: ${value}`), summary];
+            const spec: DialogSpec = { ask: "Lower the tier?", summary, facts, detail, answers: "keep: no change   lower: release these blocks" };
+            try {
+              ctx.ui.notify(detail.join("\n"), "info");
+              answer = await withBlockedOn(herdrEvents, BLOCK_TRIAGE, spec.ask, () => shapedSelect(ctx.ui, ctx.mode, spec, ["keep", "lower"], { signal: dialogSignal }), { tool: TRIAGE_TOOL }, stopped);
+            } catch {
+              answer = undefined;
+            }
+          }
+          const owner = noUI ? "no_ui" : answer === "lower" && !stopped() ? "lower" : "keep";
+          s.trace?.emit({ event: "triage_owner", decision: owner });
+          if (owner !== "lower") return refused(block.code, `${block.error} The owner kept the tier.`);
+          await s.reviewSync;
+          if (stopped()) return refused(block.code, `${block.error} The owner kept the tier.`);
+          const now = snapshot();
+          if (before.reviewSync !== now.reviewSync || before.plan.record !== now.plan.record || before.stamp !== now.stamp) {
+            return refused("triage_changed", `pi-foreman: ${TRIAGE_TOOL} refused [triage_changed]: the facts changed while the owner was deciding; call again.`);
+          }
+          released = now.blocks.map(({ code }) => code);
+          r = foremanTriage({ ...now.c, risks: kept }, tier, reason, { risk, reviewFailed: false, checkpoint: "ok" });
+        }
         if ("error" in r) return refused(r.code, r.error);
-        const from = s.ceremony.tier;
-        if (r.lowered) {
+        if (r.lowered || released.length > 0) {
           // the ledger's Tier: line is rewritten (or inserted) at once and under the lock, so a refresh from the ledger cannot raise the tier back; a trivial ledger has no open V item
           const file = boundLedger(s.markerDir, s.id);
           if (file) {
@@ -8429,9 +8617,15 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           }
         }
         setCeremony(s, r.state);
-        if (r.lowered) {
-          s.trace?.emit({ event: "triage", tier, decision: "lowered", from, to: tier, risks: r.state.risks.join(",") });
-          endParentPhaseOnLowering(s, ctx);
+        if (r.lowered || released.length > 0) {
+          const risksAfter = r.state.risks.join(",");
+          s.trace?.emit({ event: "triage", tier, decision: r.lowered ? "lowered" : "recorded", from, to: tier, risks: risksAfter, risksBefore: risksBefore.join(","), risksAfter,
+            ...(scope && released.length > 0 ? { droppedRisks: droppedRisks.join(","), released: released.join(","), scope: `${scope.what}; ${scope.why}` } : {}),
+          });
+          if (released.includes("checkpoint_pending")) {
+            if (s.handoffWaits.size === 0) s.waitingForParent = false;
+            if (s.planPhase && s.planPhaseOrigin === "parent") endLoweredPlanPhase(s, "owner_lowered");
+          } else if (r.lowered) endParentPhaseOnLowering(s, ctx);
         } else s.trace?.emit({ event: "triage", tier, decision: "recorded" });
         const note = r.lowered ? `Lowered from ${from} to ${tier}. ` : "";
         const em = editModeOfSession(s);
@@ -8897,36 +9091,44 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   async function initLedger(s: Session, ctx: ExtensionContext, params: Record<string, unknown>): Promise<{ ok: boolean; text: string }> {
     const plan = planLedgerInit(params);
     if ("error" in plan) return { ok: false, text: plan.error };
-    const file = path.join(s.cwd, ".workflow", `LEDGER-${plan.topic}.md`);
+    const dir = path.join(s.cwd, ".workflow");
+    const file = path.join(dir, `LEDGER-${plan.topic}.md`);
     if (!ownWorkPath(s, file)) return { ok: false, text: `${LEDGER_TOOL}: ${file} is outside this session's workspace.` };
+    const outsideWorkflow = (realParent: string) => path.relative(path.join(fs.realpathSync.native(s.cwd), ".workflow"), realParent) !== "";
+    const workflowRefusal = { ok: false, text: `${LEDGER_TOOL}: ${file} resolves outside this session's .workflow directory.` };
     let created = false;
-    if (fs.existsSync(file)) {
-      if (plan.texts.length > 0) return { ok: false, text: `ledger_exists: ${file} exists; init with texts creates a new file only. Call init without texts to bind it, or add items with action add.` };
-      const live = boundLedger(s.markerDir, s.id);
-      const real = (p: string): string => {
-        try {
-          return fs.realpathSync.native(p);
-        } catch {
-          return path.resolve(p);
+    let binding: LedgerBinding | undefined;
+    try {
+      const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+      if (stat) {
+        if (!stat.isFile()) return { ok: false, text: `${LEDGER_TOOL}: ${file} must be a regular file, not a symlink.` };
+        const real = fs.realpathSync.native(file);
+        if (outsideWorkflow(path.dirname(real))) return workflowRefusal;
+        if (plan.texts.length > 0) return { ok: false, text: `ledger_exists: ${file} exists; init with texts creates a new file only. Call init without texts to bind it, or add items with action add.` };
+        const live = boundLedger(s.markerDir, s.id);
+        if (live && !isBoundLedgerPath(real, live)) return { ok: false, text: `ledger_bound_elsewhere: this session is bound to ${live}; ${file} is left unbound.` };
+        if (!live) {
+          const tier = parseTierHeader(fs.readFileSync(real, "utf8"));
+          if (!tier) return { ok: false, text: LEDGER_TIER_REQUIRED };
+          binding = { file, tier };
         }
-      };
-      if (live && real(live) !== real(file)) return { ok: false, text: `ledger_bound_elsewhere: this session is bound to ${live}; ${file} is left unbound.` };
-    } else {
-      try {
-        fs.mkdirSync(path.dirname(file), { recursive: true });
-        const t = s.ceremony;
-        fs.writeFileSync(file, ledgerInitContent(plan.topic, t.triaged || t.source !== "default" ? t.tier : null, plan.texts), { encoding: "utf8", flag: "wx" });
+      } else {
+        if (fs.lstatSync(dir, { throwIfNoEntry: false }) && outsideWorkflow(fs.realpathSync.native(dir))) return workflowRefusal;
+        const tier = s.ceremony.tier;
+        if (!boundLedger(s.markerDir, s.id)) binding = { file, tier };
+        fs.mkdirSync(dir, { recursive: true });
+        fs.writeFileSync(file, ledgerInitContent(plan.topic, tier, plan.texts), { encoding: "utf8", flag: "wx" });
         created = true;
-      } catch (err) {
-        if ((err as NodeJS.ErrnoException).code === "EEXIST") return { ok: false, text: `ledger_exists: ${file} exists; call init again without texts to bind it.` };
-        return { ok: false, text: `${LEDGER_TOOL}: ${(err as Error).message}` };
       }
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "EEXIST") return { ok: false, text: `ledger_exists: ${file} exists; call init again without texts to bind it.` };
+      return { ok: false, text: `${LEDGER_TOOL}: ${(err as Error).message}` };
     }
     // The write post path: ledger_bind, a new diff base for a ledger written, the tier from the header.
     const outcome = await run(s, ctx, "ledger_bind", postToolPayload("write", { path: file, file_path: file }, payloadCtx(s, ctx), false), mapTool("write").coreName);
     if (outcome.kind === "failure") return { ok: false, text: `${LEDGER_TOOL}: the ledger ${created ? "was created but " : ""}could not be bound: ${outcome.message}` };
     if (created) reviewFacts.reset();
-    refreshLedgerTier(s);
+    await refreshLedgerTier(s, ctx, binding);
     const bound = boundLedger(s.markerDir, s.id);
     // A new ledger is a subject change like a direct write of it (#264: ledger changes reopen review); binding an existing file changes nothing.
     if (created && bound) bumpLedgerRev(s);

@@ -15,7 +15,7 @@ const py = await resolvePython({ envPath: process.env.PI_FOREMAN_PYTHON, platfor
 const skip = !py.ok ? "no Python >= 3.13" : false;
 
 type T = Parameters<typeof r11Rig>[0];
-const ledgerText = `# SV\n\n- [ ] 1. item 1\n- [ ] 2. item 2\n- [ ] V. verify\n`;
+const ledgerText = `# SV\nTier: standard\n\n- [ ] 1. item 1\n- [ ] 2. item 2\n- [ ] V. verify\n`;
 const settle = (ms = 800): Promise<void> => new Promise((r) => setTimeout(r, ms));
 const done = (text: string, n: number | string): boolean => new RegExp(`- \\[x\\] ${n}\\. `).test(text);
 const dirLine = (runId: string): string => `Retention-managed async directory: /tmp/x/${runId}`;

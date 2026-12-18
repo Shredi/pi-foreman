@@ -23,7 +23,7 @@
   ],
   "full": [
    {"tools": [{"name": "foreman_triage", "arguments": {"tier": "standard", "reason": "a feature"}}]},
-   {"tools": [{"name": "write", "arguments": {"path": ".workflow/LEDGER-cg.md", "content": "# Requirements Ledger: cg\n\n- [x] 1. synthetic item\n"}}]},
+   {"tools": [{"name": "write", "arguments": {"path": ".workflow/LEDGER-cg.md", "content": "# Requirements Ledger: cg\nTier: standard\n\n- [x] 1. synthetic item\n"}}]},
    {"tools": [{"name": "subagent", "arguments": {"agent": "builder", "task": "[[replay:b-built]] build item 1"}}]},
    {"text": "Builder launched."}
   ],
@@ -31,7 +31,7 @@
   "after": [{"text": "Built and reviewed; done."}],
   "failed": [
    {"tools": [{"name": "foreman_triage", "arguments": {"tier": "standard", "reason": "a feature"}}]},
-   {"tools": [{"name": "write", "arguments": {"path": ".workflow/LEDGER-cf.md", "content": "# Requirements Ledger: cf\n\n- [x] 1. synthetic item\n"}}]},
+   {"tools": [{"name": "write", "arguments": {"path": ".workflow/LEDGER-cf.md", "content": "# Requirements Ledger: cf\nTier: standard\n\n- [x] 1. synthetic item\n"}}]},
    {"tools": [{"name": "subagent", "arguments": {"agent": "builder", "task": "[[replay:quiet]] build item 1"}}]},
    {"text": "Builder launched."},
    {"text": "The builder failed; done."}

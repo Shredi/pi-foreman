@@ -2,7 +2,7 @@
  "foreman": {
   "c1": [
    {"tools": [{"name": "foreman_triage", "arguments": {"tier": "standard", "reason": "a feature"}}]},
-   {"tools": [{"name": "write", "arguments": {"path": ".workflow/LEDGER-tc.md", "content": "# Requirements Ledger: tc\n\n- [x] 1. synthetic item\n"}}]},
+   {"tools": [{"name": "write", "arguments": {"path": ".workflow/LEDGER-tc.md", "content": "# Requirements Ledger: tc\nTier: standard\n\n- [x] 1. synthetic item\n"}}]},
    {"tools": [{"name": "subagent", "arguments": {"agent": "builder", "task": "[[replay:b-c2]] build item 1"}}]},
    {"text": "Builder launched."}
   ],
@@ -12,7 +12,7 @@
 
   "d1": [
    {"tools": [{"name": "foreman_triage", "arguments": {"tier": "standard", "reason": "a feature"}}]},
-   {"tools": [{"name": "write", "arguments": {"path": ".workflow/LEDGER-td.md", "content": "# Requirements Ledger: td\n\n- [x] 1. synthetic item\n"}}]},
+   {"tools": [{"name": "write", "arguments": {"path": ".workflow/LEDGER-td.md", "content": "# Requirements Ledger: td\nTier: standard\n\n- [x] 1. synthetic item\n"}}]},
    {"tools": [{"name": "subagent", "arguments": {"agent": "builder", "task": "[[replay:b-d2]] build item 1"}}]},
    {"text": "Builder launched."}
   ],

@@ -54,7 +54,7 @@ test("D80: init without write in the tools creates, binds, and a builder launch 
   assert.match(res.text, /first thing/);
   assert.equal(r.bound(), r.real(file));
   const body = fs.readFileSync(file, "utf8");
-  assert.match(body, /^# LEDGER d80\n\n- \[ \] 1\. first thing\n- \[ \] 2\. second thing\n- \[ \] V\. fresh-eyes verification passed\n$/);
+  assert.match(body, /^# LEDGER d80\nTier: standard\n\n- \[ \] 1\. first thing\n- \[ \] 2\. second thing\n- \[ \] V\. fresh-eyes verification passed\n$/);
   const after = await r.a.launch({ agent: "builder", task });
   assert.equal(after.res, undefined, String(after.res?.reason));
 });
@@ -67,15 +67,47 @@ test("D80: init creates .workflow when it is missing", { skip }, async (t) => {
   assert.equal(r.bound(), r.real(r.file("fresh")));
 });
 
+for (const location of ["inside", "outside"] as const) {
+  test(`init refuses new and existing ledgers when .workflow points ${location} the workspace`, async (t) => {
+    const r = await makeRig(t, false);
+    const dir = path.join(r.a.project, ".workflow");
+    const target = path.join(location === "inside" ? r.a.project : path.dirname(r.a.project), "redirected");
+    fs.renameSync(dir, target);
+    try {
+      fs.symlinkSync(target, dir, "dir");
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code !== "EPERM" && code !== "EACCES") throw err;
+      t.skip(`cannot create symlink: ${code}`);
+      return;
+    }
+
+    const file = path.join(target, "LEDGER-work.md");
+    const fresh = await r.init({ topic: "work", texts: ["Complete the work"] });
+    assert.deepEqual({ isError: fresh.isError, created: fs.existsSync(file), bound: r.bound() },
+      { isError: true, created: false, bound: null }, fresh.text);
+    assert.match(fresh.text, /resolves outside this session's \.workflow directory/);
+
+    const body = "# Work\nTier: standard\n\n- [ ] 1. Complete the work\n";
+    fs.writeFileSync(file, body);
+    const existing = await r.init({ topic: "work" });
+    assert.equal(existing.isError, true, existing.text);
+    assert.match(existing.text, /resolves outside this session's \.workflow directory/);
+    assert.equal(fs.readFileSync(file, "utf8"), body);
+    assert.equal(r.bound(), null);
+  });
+}
+
 test("D80: init of an existing unbound file binds it unchanged, without texts", { skip }, async (t) => {
   const r = await rig(t);
   const file = r.file("old");
-  fs.writeFileSync(file, "# old\n\n- [ ] 1. keep me\n- [ ] V. fresh-eyes verification passed\n");
+  const body = "# old\nTier: standard\n\n- [ ] 1. keep me\n- [ ] V. fresh-eyes verification passed\n";
+  fs.writeFileSync(file, body);
   const res = await r.init({ topic: "old" });
   assert.equal(res.isError, false, res.text);
   assert.match(res.text, /bound .*LEDGER-old\.md/);
   assert.equal(r.bound(), r.real(file));
-  assert.equal(fs.readFileSync(file, "utf8"), "# old\n\n- [ ] 1. keep me\n- [ ] V. fresh-eyes verification passed\n");
+  assert.equal(fs.readFileSync(file, "utf8"), body);
   const again = await r.init({ topic: "old" });
   assert.equal(again.isError, false, "the same path binds again");
 });

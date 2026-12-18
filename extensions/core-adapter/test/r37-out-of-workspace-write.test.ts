@@ -27,7 +27,7 @@ test("r37: ruling files and a ledger in a child's handoff dir change neither tie
 
   // the parent's own ledger is the binding
   const own = path.join(a.project, ".workflow", "LEDGER-own.md");
-  await write(a, own, "# own\n");
+  await write(a, own, "# own\nTier: standard\n");
   const real = fs.realpathSync.native(own);
   assert.equal(bound(a), real);
   const tiers = a.events("tier").length;

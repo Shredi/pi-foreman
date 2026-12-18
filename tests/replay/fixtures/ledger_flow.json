@@ -5,7 +5,7 @@
    {"text": "The spawn gate wants a ledger first."}
   ],
   "a2": [
-   {"tools": [{"name": "write", "arguments": {"path": ".workflow/LEDGER-replay.md", "content": "# Requirements Ledger: replay\n\n- [ ] 1. first synthetic item\n- [ ] 2. second synthetic item\n"}}]},
+   {"tools": [{"name": "write", "arguments": {"path": ".workflow/LEDGER-replay.md", "content": "# Requirements Ledger: replay\nTier: standard\n\n- [ ] 1. first synthetic item\n- [ ] 2. second synthetic item\n"}}]},
    {"tools": [{"name": "bash", "arguments": {"command": "ledger status"}}]},
    {"tools": [{"name": "subagent", "arguments": {"agent": "explorer", "task": "[[replay:child]] {{PAD}}"}}]},
    {"text": "Launched the explorer."},

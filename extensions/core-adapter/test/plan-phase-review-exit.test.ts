@@ -19,7 +19,7 @@ const entry = (w: ReturnType<typeof world>) => w.ceremonyEntries().at(-1)!.data 
 /** The plan-first form (its two headings) and a ledger of this session, so the [plan-review] launch is not refused for either. */
 async function ready(w: ReturnType<typeof world>, a: A, ledger = true): Promise<void> {
   if (!fs.readFileSync(w.planFile, "utf8").includes("## Open questions")) fs.appendFileSync(w.planFile, "\n## Decisions and assumptions\nNone.\n\n## Open questions\nNone.\n");
-  if (ledger) await a.writeLedger("# Ledger: x\n\n- [ ] 1. item\n"); // a ledger records its tier (source ledger)
+  if (ledger) await a.writeLedger("# Ledger: x\nTier: standard\n\n- [ ] 1. item\n"); // a ledger records its tier (source ledger)
 }
 
 test("standard child opened plan-first: refused before a PASS, not by a PASS on an edited plan; a PASS on the current version ends the phase, persisted across a reload", async (t) => {

@@ -18,7 +18,7 @@
       "name": "write",
       "arguments": {
        "path": ".workflow/LEDGER-dd.md",
-       "content": "# Requirements Ledger: dd\n\n- [x] 1. synthetic item\n"
+       "content": "# Requirements Ledger: dd\nTier: standard\n\n- [x] 1. synthetic item\n"
       }
      }
     ]
@@ -88,7 +88,7 @@
       "name": "write",
       "arguments": {
        "path": ".workflow/LEDGER-ds.md",
-       "content": "# Requirements Ledger: ds\n\n- [x] 1. synthetic item\n"
+       "content": "# Requirements Ledger: ds\nTier: standard\n\n- [x] 1. synthetic item\n"
       }
      }
     ]
@@ -163,7 +163,7 @@
       "name": "write",
       "arguments": {
        "path": ".workflow/LEDGER-dr.md",
-       "content": "# Requirements Ledger: dr\n\n- [x] 1. synthetic item\n"
+       "content": "# Requirements Ledger: dr\nTier: standard\n\n- [x] 1. synthetic item\n"
       }
      }
     ]
@@ -254,7 +254,7 @@
       "name": "write",
       "arguments": {
        "path": ".workflow/LEDGER-dx.md",
-       "content": "# Requirements Ledger: dx\n\n- [x] 1. synthetic item\n"
+       "content": "# Requirements Ledger: dx\nTier: standard\n\n- [x] 1. synthetic item\n"
       }
      }
     ]
@@ -334,7 +334,7 @@
       "name": "write",
       "arguments": {
        "path": ".workflow/LEDGER-dc.md",
-       "content": "# Requirements Ledger: dc\n\n- [x] 1. synthetic item\n"
+       "content": "# Requirements Ledger: dc\nTier: standard\n\n- [x] 1. synthetic item\n"
       }
      }
     ]

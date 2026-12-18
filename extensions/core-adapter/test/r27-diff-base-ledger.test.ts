@@ -27,7 +27,7 @@ async function reviewerTask(t: Parameters<typeof r11Rig>[0], ledgerWrite: boolea
   const second = git(a.project, "rev-parse", "HEAD");
   if (ledgerWrite) {
     const ledger = path.join(a.project, ".workflow", "LEDGER-r27.md");
-    fs.writeFileSync(ledger, "# Round 27\n");
+    fs.writeFileSync(ledger, "# Round 27\nTier: standard\n");
     await a.wrote(ledger);
   }
   // an uncommitted change on top: the diff against the recorded base shows it

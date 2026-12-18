@@ -34,7 +34,7 @@ test("an outside edit after the read: the write from the old copy is refused and
   const { a, file } = await rig(t);
   await call(a, "read", { path: file });
   fs.appendFileSync(file, "- [ ] 2. outside\n");
-  const res = await call(a, "write", { path: file, content: "# old copy\n" });
+  const res = await call(a, "write", { path: file, content: "# old copy\nTier: standard\n" });
   assert.equal(res?.block, true);
   assert.match(res?.reason ?? "", /changed on disk since this session last read or wrote it/);
   assert.match(fs.readFileSync(file, "utf8"), /2\. outside/);
@@ -44,27 +44,35 @@ test("a harness note after the read: the write is refused, the note stays; after
   const { a, file } = await rig(t);
   await call(a, "read", { path: file });
   assert.deepEqual(writeHint(file, ["1"], "ledger mark"), ["1"]);
-  const res = await call(a, "write", { path: file, content: "# old copy\n" });
+  const res = await call(a, "write", { path: file, content: "# old copy\nTier: standard\n" });
   assert.equal(res?.block, true);
   assert.match(fs.readFileSync(file, "utf8"), /ledger mark/);
   await call(a, "read", { path: file });
-  assert.equal(await call(a, "write", { path: file, content: "# fresh\n- [x] 1. item\n" }), undefined);
+  assert.equal(await call(a, "write", { path: file, content: "# fresh\nTier: standard\n- [x] 1. item\n" }), undefined);
 });
 
 test("a partial read leaves the stamp as it is", async (t) => {
   const { a, file } = await rig(t);
+  const write = { path: file, content: "# Ledger\nTier: standard\n" };
   await call(a, "read", { path: file });
+  assert.equal(await call(a, "write", write), undefined, "the same content passes with a fresh stamp");
   fs.appendFileSync(file, "- [ ] 2. outside\n");
   await call(a, "read", { path: file, limit: 2 });
-  assert.equal((await call(a, "write", { path: file, content: "x\n" }))?.block, true);
+  const partial = await call(a, "write", write);
+  assert.equal(partial?.block, true);
+  assert.match(partial?.reason ?? "", /changed on disk/);
   await call(a, "read", { path: file }, { details: { truncation: { truncated: true } } });
-  assert.equal((await call(a, "write", { path: file, content: "x\n" }))?.block, true);
+  const truncated = await call(a, "write", write);
+  assert.equal(truncated?.block, true);
+  assert.match(truncated?.reason ?? "", /changed on disk/);
 });
 
 test("no read since the restart: the write is refused", async (t) => {
   const { file, w } = await rig(t);
   const b = await w.adapter("resume");
-  assert.equal((await call(b, "write", { path: file, content: "x\n" }))?.block, true);
+  const res = await call(b, "write", { path: file, content: "# Ledger\nTier: standard\n" });
+  assert.equal(res?.block, true);
+  assert.match(res?.reason ?? "", /has not read it yet/);
 });
 
 test("the session's own write keeps its stamp; a new ledger write passes; an edit after an outside change passes", async (t) => {
@@ -74,7 +82,7 @@ test("the session's own write keeps its stamp; a new ledger write passes; an edi
   fs.appendFileSync(file, "- [ ] 2. outside\n");
   assert.equal(await call(a, "edit", { path: file, edits: [{ oldText: "item two", newText: "item 2" }] }), undefined);
   const fresh = path.join(w.project, ".workflow", "LEDGER-new.md");
-  assert.equal(await call(a, "write", { path: fresh, content: "# Ledger: new\n" }), undefined);
+  assert.equal(await call(a, "write", { path: fresh, content: "# Ledger: new\nTier: standard\n" }), undefined);
 });
 
 test("ledger.py in a second process and the upsert together lose nothing", async (t) => {

@@ -15,7 +15,7 @@ async function fixture(t: Parameters<typeof world>[0]) {
   const w = world(t, { sent, ceremony: { default: "standard" } });
   const a = await w.adapter("startup");
   fs.appendFileSync(w.planFile, "\n## Decisions and assumptions\nNone.\n\n## Open questions\nNone.\n");
-  await a.writeLedger("# Ledger: x\n\n- [ ] 1. item\n");
+  await a.writeLedger("# Ledger: x\nTier: standard\n\n- [ ] 1. item\n");
   return { w, a, sent };
 }
 

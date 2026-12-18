@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { build, commitIn, prNote, REMINDER, setup, settle, stakes, traces } from "./_hsrig.ts";
 
 const FINISH = /a \[high-stakes\] review is due/;
-const finishLedger = () => "# Ledger: x\n\n- [x] 1. item\n- [x] V. fresh-eyes verification passed\n";
+const finishLedger = () => "# Ledger: x\nTier: standard\n\n- [x] 1. item\n- [x] V. fresh-eyes verification passed\n";
 
 // One session walks the owner's tiers in turn: each step is judged on the gates after it.
 test("the owner's /ceremony standard after heavy fired drops the reason at both gates and foreman_triage standard keeps them open; after /ceremony heavy foreman_triage standard is refused and the gate shuts; after /ceremony trivial an automatic raise to standard keeps them open", async (t) => {

@@ -16,7 +16,8 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import type { CeremonyState, Tier } from "./ceremony.ts";
 import { resolveToolPath } from "./payload.ts";
-import { floorOf, riskSet } from "./tierfloor.ts";
+import { floorOf, isRisk, riskSet } from "./tierfloor.ts";
+import { cleanDialogText } from "./dialogtext.ts";
 import { workspaceOf } from "./python.ts";
 
 export const TRIAGE_TOOL = "foreman_triage";
@@ -45,8 +46,22 @@ export interface TriageFacts {
   checkpoint: "ok" | "pending" | "changed";
 }
 
+export const SCOPE_MAX = 300;
+
+/** A supplied scope is either valid and cleaned, or rejected before any decision. */
+export function triageScope(raw: unknown, risk: readonly string[] | undefined) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw) || Object.keys(raw).some((k) => k !== "what" && k !== "why" && k !== "risks")) return null;
+  const { what, why, risks } = raw as Record<string, unknown>;
+  if (typeof what !== "string" || typeof why !== "string") return null;
+  const cleanWhat = cleanDialogText(what);
+  const cleanWhy = cleanDialogText(why);
+  if (!cleanWhat || !cleanWhy || Array.from(cleanWhat).length > SCOPE_MAX || Array.from(cleanWhy).length > SCOPE_MAX) return null;
+  if (risks !== undefined && (!Array.isArray(risks) || !risks.every((r) => isRisk(r) && !risk?.includes(r)))) return null;
+  return { what: cleanWhat, why: cleanWhy, risks: riskSet((risks ?? []) as string[]) };
+}
+
 /**
- * `foreman_triage`: record a tier, up or down. Refusals in this order; a refused call changes nothing:
+ * `foreman_triage` refusals in this order; a refused call changes nothing:
  *   risk_required       a lowering (the tier's source is not the config default) without the `risk` field (an empty list is allowed)
  *   user_tier           the user set the tier with /ceremony: the foreman neither raises above it nor lowers it
  *   below_floor         the target is below the floor of a declared or earlier recorded risk tag (tierfloor.ts)
@@ -55,37 +70,47 @@ export interface TriageFacts {
  *   checkpoint_pending  a lowering while the owner was asked to approve a plan and has not approved its current version
  * "Lowering" for the last three is a target below the current tier, the first triage from the default included: a lower tier is never a way around a check.
  */
-export function foremanTriage(c: CeremonyState, tier: Tier, reason: string, f: TriageFacts = { reviewFailed: false, checkpoint: "ok" }): { state: CeremonyState; lowered: boolean } | { error: string; code: TriageRefusal } {
+export function triageRefusals(c: CeremonyState, tier: Tier, f: TriageFacts): { error: string; code: TriageRefusal }[] {
   const lower = RANK[tier] < RANK[c.tier];
-  const lowering = c.source !== "default" && lower;
   const fail = (code: TriageRefusal, error: string) => ({ error: `pi-foreman: ${error}`, code });
-  if (lowering && f.risk === undefined) {
-    return fail("risk_required", `foreman_triage refused [risk_required]: the tier is ${c.tier}; lowering it to ${tier} needs the \`risk\` field, the risk kinds of this task (guard, permission, security, parser, concurrency, design, format, migration, delete; an empty list [] says none). Call it again with \`risk\`.`);
+  if (c.source !== "default" && lower && f.risk === undefined) {
+    return [fail("risk_required", `foreman_triage refused [risk_required]: the tier is ${c.tier}; lowering it to ${tier} needs the \`risk\` field, the risk kinds of this task (guard, permission, security, parser, concurrency, design, format, migration, delete; an empty list [] says none). Call it again with \`risk\`.`)];
   }
   if (c.userTier && (RANK[tier] > Math.max(RANK[c.userTier], RANK[c.tier]) || lower)) {
-    return fail("user_tier", `foreman_triage refused [user_tier]: the user set the tier to ${c.userTier} with /ceremony; foreman_triage neither raises it above that nor lowers it. Go on at ${c.tier}, or ask the user, who can set the tier with /ceremony.`);
+    return [fail("user_tier", `foreman_triage refused [user_tier]: the user set the tier to ${c.userTier} with /ceremony; foreman_triage neither raises it above that nor lowers it. Go on at ${c.tier}, or ask the user, who can set the tier with /ceremony.`)];
   }
-  const risks = riskSet(c.risks, f.risk ?? []);
-  const floor = floorOf(risks);
+  const refusals: ReturnType<typeof triageRefusals> = [];
+  const hint = " If part of the task dropped, call again with `scope` and the owner decides.";
+  const floor = floorOf(riskSet(c.risks, f.risk ?? []));
   if (floor && RANK[tier] < RANK[floor.tier]) {
-    return fail("below_floor", `foreman_triage refused [below_floor]: the risk kind \`${floor.tag}\` keeps the tier at ${floor.tier} or higher, so ${tier} is not possible. Triage at ${floor.tier}, or leave \`${floor.tag}\` out of \`risk\` if the task does not touch it (a kind recorded earlier stays).`);
+    refusals.push(fail("below_floor", `foreman_triage refused [below_floor]: the risk kind \`${floor.tag}\` keeps the tier at ${floor.tier} or higher, so ${tier} is not possible. Triage at ${floor.tier}, or leave \`${floor.tag}\` out of \`risk\` if the task does not touch it (a kind recorded earlier stays).${hint}`));
   }
   if (lower && f.reviewFailed) {
-    return fail("review_failed", `foreman_triage refused [review_failed]: the last review failed or a review-loop stop stands, so the tier stays ${c.tier} (a lower tier is no way around a failed review). Fix the findings and get a PASS, or ask the user.`);
+    refusals.push(fail("review_failed", `foreman_triage refused [review_failed]: the last review failed or a review-loop stop stands, so the tier stays ${c.tier} (a lower tier is no way around a failed review). Fix the findings and get a PASS, or ask the user.${hint}`));
   }
   if (lower && f.reviewRunning) {
-    return fail("review_running", `foreman_triage refused [review_running]: a reviewer run of this session is still active, so the tier stays ${c.tier} (a lower tier is no way around a review that may still fail). Wait for the reviewer's verdict, then triage again.`);
+    refusals.push(fail("review_running", `foreman_triage refused [review_running]: a reviewer run of this session is still active, so the tier stays ${c.tier} (a lower tier is no way around a review that may still fail). Wait for the reviewer's verdict, then triage again.${hint}`));
   }
   if (lower && f.checkpoint !== "ok") {
-    return fail("checkpoint_pending", f.checkpoint === "pending"
+    refusals.push(fail("checkpoint_pending", (f.checkpoint === "pending"
       ? `foreman_triage refused [checkpoint_pending]: the owner was asked to approve the plan and has not approved it, so the tier stays ${c.tier}. Wait for the answer (call foreman_checkpoint again if it is pending), then triage again.`
-      : `foreman_triage refused [checkpoint_pending]: the plan changed after the owner approved it (or its file is gone), so the tier stays ${c.tier}. Run foreman_checkpoint on the current plan, then triage again.`);
+      : `foreman_triage refused [checkpoint_pending]: the plan changed after the owner approved it (or its file is gone), so the tier stays ${c.tier}. Run foreman_checkpoint on the current plan, then triage again.`) + hint));
   }
-  return { state: { ...c, tier, source: "foreman", reasons: [...c.reasons, `foreman triage ${tier}: ${reason}`], risks, triaged: true }, lowered: lowering };
+  return refusals;
 }
 
+/** Record a tier, up or down, only if none of its checks refuse. */
+export function foremanTriage(c: CeremonyState, tier: Tier, reason: string, f: TriageFacts = { reviewFailed: false, checkpoint: "ok" }): { state: CeremonyState; lowered: boolean } | { error: string; code: TriageRefusal } {
+  const refusal = triageRefusals(c, tier, f)[0];
+  if (refusal) return refusal;
+  const risks = riskSet(c.risks, f.risk ?? []);
+  return { state: { ...c, tier, source: "foreman", reasons: [...c.reasons, `foreman triage ${tier}: ${reason}`], risks, triaged: true }, lowered: c.source !== "default" && RANK[tier] < RANK[c.tier] };
+}
+
+export const SCOPED_LOWERING_RULE = "If part of the task dropped and a block refuses lowering, call again with `scope` (what drops and why the new tier is enough): the owner decides in a dialog, a failure alone is no reason, and a tier set by the user still holds.";
+
 /** Tier rules appended to every `foreman_triage` answer (instructions/foreman.md Triage states the same). */
-export const TRIAGE_RULES = "Tier rules: you judge how hard the task is and may change the tier at any time (after the explorer, after your plan): a rename across many files can be trivial, a version or hash bump is trivial when CI is green on the commit it bumps (judge that from the CI result you see); security hardening inside one component is standard, not heavy; at standard you may skip the explorer when your builder brief lists the files and symbols itself. Lowering needs `risk` (the risk kinds, [] for none); guard, permission, security, parser and concurrency keep at least standard, format, migration and delete keep heavy.";
+export const TRIAGE_RULES = "Tier rules: you judge the tier and may change it as you learn. Trivial only if easy to oversee and undo, with small consequences if wrong. Weigh reach, sensitivity, how binding the result is, and effects on function and control mechanisms in context. File type and size alone decide nothing. For bumps: a version or hash bump is trivial when CI is green on the commit it bumps and it meets the trivial condition; otherwise standard at least. In general, security hardening inside one component is standard, not heavy; at standard you may skip the explorer when your builder brief lists the files and symbols itself. Lowering needs `risk` (the risk kinds, [] for none); guard, permission, security, parser and concurrency keep at least standard, format, migration and delete keep heavy. " + SCOPED_LOWERING_RULE;
 
 /** What the foreman may do next at this tier (the tool's answer). */
 export function triageAdvice(tier: Tier): string {

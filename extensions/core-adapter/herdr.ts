@@ -22,7 +22,7 @@ const LABEL_MAX = 80;
 /** Who a blocked source waits on: the owner (a dialog, an owner question) or the parent session (ask-by-file, a gate ask waiting on its ruling). */
 export type BlockOn = "owner" | "parent";
 /** The fixed words a source names its kind with (no dialog text ever); `parent-ask` is the only `parent` kind; `hold` is the owner wait of `foreman_hold`. */
-export type BlockKind = "approval" | "question" | "checkpoint" | "script" | "confirm" | "dialog" | "parent-ask" | "hold";
+export type BlockKind = "approval" | "question" | "checkpoint" | "triage" | "script" | "confirm" | "dialog" | "parent-ask" | "hold";
 export interface BlockClass {
   on: BlockOn;
   kind: BlockKind;

@@ -2,7 +2,7 @@
  "foreman": {
   "p1": [
    {"tools": [{"name": "foreman_triage", "arguments": {"tier": "standard", "reason": "a feature"}}]},
-   {"tools": [{"name": "write", "arguments": {"path": ".workflow/LEDGER-mp.md", "content": "# Requirements Ledger: mp\n\n- [ ] 1. first\n- [ ] 2. second\n- [ ] 3. third\n- [ ] V. fresh-eyes verification passed\n"}}]},
+   {"tools": [{"name": "write", "arguments": {"path": ".workflow/LEDGER-mp.md", "content": "# Requirements Ledger: mp\nTier: standard\n\n- [ ] 1. first\n- [ ] 2. second\n- [ ] 3. third\n- [ ] V. fresh-eyes verification passed\n"}}]},
    {"tools": [{"name": "subagent", "arguments": {"agent": "builder", "task": "[[replay:b-p2]] build items 1, 2 and 3"}}]},
    {"text": "Builder launched."}
   ],
@@ -11,7 +11,7 @@
 
   "f1": [
    {"tools": [{"name": "foreman_triage", "arguments": {"tier": "standard", "reason": "a feature"}}]},
-   {"tools": [{"name": "write", "arguments": {"path": ".workflow/LEDGER-mf.md", "content": "# Requirements Ledger: mf\n\n- [ ] 1. first\n- [ ] 2. second\n- [ ] V. fresh-eyes verification passed\n"}}]},
+   {"tools": [{"name": "write", "arguments": {"path": ".workflow/LEDGER-mf.md", "content": "# Requirements Ledger: mf\nTier: standard\n\n- [ ] 1. first\n- [ ] 2. second\n- [ ] V. fresh-eyes verification passed\n"}}]},
    {"tools": [{"name": "subagent", "arguments": {"agent": "builder", "task": "[[replay:b-f2]] build items 1 and 2"}}]},
    {"text": "Builder launched."}
   ],

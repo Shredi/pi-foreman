@@ -14,7 +14,7 @@ const triage = (a: A, tier: string) => a.tool("foreman_triage")!.execute("tr", {
 
 async function ready(w: ReturnType<typeof world>, a: A): Promise<void> {
   fs.appendFileSync(w.planFile, "\n## Decisions and assumptions\nNone.\n\n## Open questions\nNone.\n");
-  await a.writeLedger("# Ledger: x\n\n- [ ] 1. item\n");
+  await a.writeLedger("# Ledger: x\nTier: standard\n\n- [ ] 1. item\n");
 }
 
 test("a plan-first start writes planPhase true; the plan-review PASS below heavy rewrites it false", async (t) => {

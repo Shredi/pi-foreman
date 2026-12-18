@@ -2,7 +2,7 @@
  "foreman": {
   "a1": [
    {"tools": [{"name": "foreman_triage", "arguments": {"tier": "standard", "reason": "a feature"}}]},
-   {"tools": [{"name": "write", "arguments": {"path": ".workflow/LEDGER-ga.md", "content": "# Requirements Ledger: ga\n\n- [x] 1. synthetic item\n"}}]},
+   {"tools": [{"name": "write", "arguments": {"path": ".workflow/LEDGER-ga.md", "content": "# Requirements Ledger: ga\nTier: standard\n\n- [x] 1. synthetic item\n"}}]},
    {"tools": [{"name": "subagent", "arguments": {"agent": "builder", "task": "[[replay:b-a2]] build item 1"}}]},
    {"text": "Builder launched."}
   ],
@@ -16,7 +16,7 @@
 
   "f1": [
    {"tools": [{"name": "foreman_triage", "arguments": {"tier": "standard", "reason": "a feature"}}]},
-   {"tools": [{"name": "write", "arguments": {"path": ".workflow/LEDGER-gf.md", "content": "# Requirements Ledger: gf\n\n- [x] 1. synthetic item\n"}}]},
+   {"tools": [{"name": "write", "arguments": {"path": ".workflow/LEDGER-gf.md", "content": "# Requirements Ledger: gf\nTier: standard\n\n- [x] 1. synthetic item\n"}}]},
    {"tools": [{"name": "subagent", "arguments": {"agent": "builder", "task": "[[replay:b-f2]] build item 1"}}]},
    {"text": "Builder launched."}
   ],
@@ -31,7 +31,7 @@
 
   "p1": [
    {"tools": [{"name": "foreman_triage", "arguments": {"tier": "standard", "reason": "a feature"}}]},
-   {"tools": [{"name": "write", "arguments": {"path": ".workflow/LEDGER-gp.md", "content": "# Requirements Ledger: gp\n\n- [x] 1. synthetic item\n"}}]},
+   {"tools": [{"name": "write", "arguments": {"path": ".workflow/LEDGER-gp.md", "content": "# Requirements Ledger: gp\nTier: standard\n\n- [x] 1. synthetic item\n"}}]},
    {"tools": [{"name": "subagent", "arguments": {"agent": "builder", "task": "[[replay:b-p2]] build item 1"}}]},
    {"text": "Builder launched."}
   ],

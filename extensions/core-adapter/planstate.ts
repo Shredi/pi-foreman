@@ -104,6 +104,8 @@ export interface CeremonyStateEntry {
   /** The effective tier and the source of its last change (null in an entry from before they were recorded). */
   tier: Tier | null;
   tierSource: TierSource | null;
+  /** A bound ledger confirmed the default tier without changing its source. */
+  triaged?: true;
   /** The risk tags the foreman declared or a builder launch named (tierfloor.ts): their tier floors hold after a reload; absent: none. */
   risks?: string[];
   /** The plan phase is on (index.ts): .workflow-only writes, no builder launch. */
@@ -136,6 +138,8 @@ export interface CeremonyStateEntry {
   reviewMemory?: Record<string, CheckoutFacts>;
   /** The count of subject changes to the bound ledger (index.ts ledgerRev, bound.ts PassMark.ledger); absent: 0. */
   ledgerRev?: number;
+  /** The first-binding tier decision was used, even if the ledger is now gone. */
+  ledgerTierSeen?: true;
   /** The checkout fingerprint taken at session start (trivial.ts checkoutBaseline) for the no-change rule; absent: none. */
   baseline?: string;
 }
@@ -228,6 +232,7 @@ export function latestCeremonyState(entries: unknown[]): CeremonyStateEntry | nu
     out.userTier = isTier(d.userTier) ? d.userTier : null;
     out.tier = isTier(d.tier) ? d.tier : null;
     out.tierSource = typeof d.tierSource === "string" && TIER_SOURCES.has(d.tierSource) ? (d.tierSource as TierSource) : null;
+    if (d.triaged === true) out.triaged = true;
     if (Array.isArray(d.risks)) {
       const r = riskSet((d.risks as unknown[]).filter(isRisk));
       if (r.length > 0) out.risks = r;
@@ -259,6 +264,7 @@ export function latestCeremonyState(entries: unknown[]): CeremonyStateEntry | nu
     if (typeof d.lastFailFindings === "string" && d.lastFailFindings !== "") out.lastFailFindings = d.lastFailFindings;
     const mem = factsOfEntry(d.reviewMemory);
     if (mem) out.reviewMemory = mem;
+    if (d.ledgerTierSeen === true) out.ledgerTierSeen = true;
     return out;
   }
   return null;
