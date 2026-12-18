@@ -20,7 +20,7 @@ The fields are data, nothing parses the text:
 | `effect` | `blocked`, `slowed`, `wrong-result`, `note` |
 | `suggest` | optional fix, up to 200 |
 
-A report is for a fault of the harness, a rule, a prompt, a permission, routing or a skill that blocked or slowed the work or gave a wrong result. A finding about the task's own code goes into the result of the run, not here. The answer is one line: `recorded <id>`, `seen <id>` (this session reported the same kind and subject before) or `limit reached` (5 reports per child run, 20 per main session; nothing is written then). A store that cannot be written answers one line and the run goes on.
+A report is for a fault of the harness, a rule, a prompt, a permission, routing or a skill that blocked or slowed the work or gave a wrong result. A finding about the task's own code goes into the result of the run, not here. The answer is one line: `recorded <id>` or `seen <id>` (this session reported the same kind and subject before). A store that cannot be written answers one line and the run goes on.
 
 Every text passes the secret masking of the trace and is cut to file names where it names a path (`/home/x/y/app.ts` becomes `app.ts`) before it is stored. The key of a report is the first 12 hex of sha1 of the kind and the stored subject, trimmed and lowercased, taken after the masking: the same fault reported twice has the same key, and the same file under two paths has the same key.
 

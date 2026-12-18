@@ -103,17 +103,14 @@ test("a row carries every field of the plan, and a child's report counts as its 
   assert.equal(foldRows(rows)[0].count, 1);
 });
 
-test("limits: 5 reports per child run, 20 per main session; the run limit does not touch another run", (t) => {
+test("no count limit: a child run's 6th report and a main session's 21st are recorded", (t) => {
   const dir = tmp(t);
-  const run = (n: number, runId: string) => recordReport(writer(dir, { role: "builder", runId, session: "f1", limits: true }), input({ subject: `s${n}` }));
-  for (let i = 0; i < 5; i++) assert.equal(run(i, "r1").status, "recorded");
-  assert.equal(run(5, "r1").status, "limit");
-  assert.equal(run(5, "r2").status, "recorded");
-  const main = (n: number) => recordReport(writer(dir, { limits: true, session: "f1" }), input({ subject: `m${n}` }));
-  for (let i = 0; i < 20; i++) assert.equal(main(i).status, "recorded", String(i));
-  assert.equal(main(20).status, "limit");
-  assert.equal(readRows(storeFor(dir).file).length, 5 + 1 + 20, "a refused report writes nothing");
-  // the owner's flagged ask is no model report: it is not counted
+  const run = (n: number, runId: string) => recordReport(writer(dir, { role: "builder", runId, session: "f1" }), input({ subject: `s${n}` }));
+  for (let i = 0; i < 6; i++) assert.equal(run(i, "r1").status, "recorded", String(i));
+  const main = (n: number) => recordReport(writer(dir, { session: "f1" }), input({ subject: `m${n}` }));
+  for (let i = 0; i < 21; i++) assert.equal(main(i).status, "recorded", String(i));
+  assert.equal(readRows(storeFor(dir).file).length, 6 + 21);
+  // the owner's flagged ask is a report too
   assert.equal(recordReport(writer(dir, { source: "owner", session: "f1" }), input({ subject: "family" })).status, "recorded");
 });
 

@@ -6,7 +6,7 @@ import { appendHandoff } from "./reportsimport.ts";
 export const REPORT_TOOL = "foreman_report";
 export const REPORTS_TOOL = "foreman_reports";
 
-export const REPORT_DESCRIPTION = "Report a fault at the moment it happens: a fault of the harness, a rule, a prompt, a permission, routing or a skill that blocked or slowed your work or gave a wrong result. Not for findings about the task's own code. One call per fault; it costs no model call. kind: harness-bug, permission, rule, prompt, agent, routing or skill. subject: the tool, command, rule or file the fault is about (up to 40 characters; the same kind and subject count as one fault). what: what happened (up to 300). effect: blocked, slowed, wrong-result or note. suggest: optional fix (up to 200). Secrets are masked and paths cut to file names. The answer is one line: recorded <id>, seen <id> (this session reported it before) or limit reached. Then carry on with the task.";
+export const REPORT_DESCRIPTION = "Report a fault at the moment it happens: a fault of the harness, a rule, a prompt, a permission, routing or a skill that blocked or slowed your work or gave a wrong result. Not for findings about the task's own code. One call per fault; it costs no model call. kind: harness-bug, permission, rule, prompt, agent, routing or skill. subject: the tool, command, rule or file the fault is about (up to 40 characters; the same kind and subject count as one fault). what: what happened (up to 300). effect: blocked, slowed, wrong-result or note. suggest: optional fix (up to 200). Secrets are masked and paths cut to file names. The answer is one line: recorded <id>, seen <id> (this session reported it before). Then carry on with the task.";
 
 export const REPORT_PARAMS = {
   type: "object",
@@ -79,9 +79,8 @@ export async function runReport(s: ReportSession, params: Record<string, unknown
   if (!s.enabled) return done(`${REPORT_TOOL} is off (retro.report); carry on with the task.`, "off", true);
   try {
     const ctx = await reportContext(s.cwd, s.workspaceOverride);
-    const r = recordReport({ cwd: s.cwd, role: s.role, session: s.foremanSession, runId: s.isChild ? s.launchId ?? s.id : null, source: "agent", limits: true, ...(s.expireDays !== undefined ? { expireDays: s.expireDays } : {}), ...ctx }, params as never);
+    const r = recordReport({ cwd: s.cwd, role: s.role, session: s.foremanSession, runId: s.isChild ? s.launchId ?? s.id : null, source: "agent", ...(s.expireDays !== undefined ? { expireDays: s.expireDays } : {}), ...ctx }, params as never);
     if (r.status === "invalid") return done(`${REPORT_TOOL}: ${r.error}`, "invalid", true);
-    if (r.status === "limit") return done("limit reached", "limit");
     let handoff: "failed" | undefined;
     if (r.status === "recorded" && r.row && s.handoffDir) {
       try {

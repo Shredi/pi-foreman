@@ -19,8 +19,6 @@ export type State = (typeof STATES)[number];
 export const CAPS = { subject: 40, what: 300, suggest: 200, label: 60, reason: 200, lesson: 300 } as const;
 /** The event a lesson leaves on `pi.events` (docs/overlays.md): the extension point for a memory add-on; nothing in this repository reads it. */
 export const LESSON_EVENT = "foreman:lesson";
-export const LIMIT_PER_RUN = 5;
-export const LIMIT_PER_SESSION = 20;
 export const DEFAULT_EXPIRE_DAYS = 14;
 export const ARCHIVE_DAYS = 90;
 export const SHOW_CUT = 160;
@@ -247,8 +245,6 @@ export interface Writer {
   repo: string | null;
   workspace: string | null;
   branch: string | null;
-  /** Apply the limits (5 per child run, 20 per main session); the tool sets it. */
-  limits?: boolean;
   expireDays?: number;
   now?: number;
 }
@@ -261,7 +257,7 @@ export interface ReportInput {
   suggest?: unknown;
 }
 
-export type RecordResult = { status: "recorded" | "seen"; id: string; key: string; kind: string; subject: string; effect: string; /** The stored row of a `recorded` result (the handoff copy appends it). */ row?: Json } | { status: "limit" } | { status: "invalid"; error: string };
+export type RecordResult = { status: "recorded" | "seen"; id: string; key: string; kind: string; subject: string; effect: string; /** The stored row of a `recorded` result (the handoff copy appends it). */ row?: Json } | { status: "invalid"; error: string };
 
 const oneOf = <T extends string>(list: readonly T[], v: unknown): v is T => typeof v === "string" && (list as readonly string[]).includes(v);
 
@@ -285,10 +281,6 @@ export function recordReport(w: Writer, input: ReportInput, store: Store = store
     const rows = readRows(store.file);
     const dup = rows.find((r) => isReport(r) && r.key === key && r.session === w.session);
     if (dup) return { status: "seen", id: dup.id as string, key, kind, subject, effect };
-    if (w.limits) {
-      const mine = rows.filter((r) => isReport(r) && r.source === "agent" && r.session === w.session && (w.runId ? r.runId === w.runId : !r.runId)).length;
-      if (mine >= (w.runId ? LIMIT_PER_RUN : LIMIT_PER_SESSION)) return { status: "limit" };
-    }
     const id = crypto.randomBytes(5).toString("hex");
     const row = { row: "report", id, key, kind, subject, what, effect, suggest, repo: w.repo, workspace: w.workspace, branch: w.branch, role: w.role, session: w.session, runId: w.runId, version: harnessVersion(), ts: new Date(now).toISOString(), source: w.source };
     fs.appendFileSync(store.file, `${JSON.stringify(row)}\n`);
