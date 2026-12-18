@@ -1,5 +1,5 @@
 // The report tools through the real adapter (reportstool.ts, index.ts): `foreman_report` for every role, `foreman_reports` for the foreman session only,
-// `retro.report: false`, the limits, the session of a child's report, and `/foreman flag-ask`. The rig lives in a temp dir; its store is the temp project's.
+// `retro.report: false`, the session of a child's report, and `/foreman flag-ask`. The rig lives in a temp dir; its store is the temp project's.
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -107,31 +107,31 @@ test("a secret and a path in the call are masked and cut before they are stored;
   assert.equal(a.rows().length, 1);
 });
 
-test("the main session may report 20 times, the 21st answers limit reached and writes nothing", async (t) => {
+test("the main session has no count limit: the 21st is recorded", async (t) => {
   const a = await rig(t);
   for (let i = 0; i < 20; i++) assert.match((await a.call("foreman_report", { ...REPORT, subject: `s${i}` })).text, /^recorded/);
-  assert.equal((await a.call("foreman_report", { ...REPORT, subject: "s20" })).text, "limit reached");
-  assert.equal(a.rows().length, 20);
-  // a reload counts from the store, not from memory
+  assert.match((await a.call("foreman_report", { ...REPORT, subject: "s20" })).text, /^recorded/);
+  assert.equal(a.rows().length, 21);
+  // a reload reads the store
   const b = await rig(t);
   assert.match((await b.call("foreman_report", REPORT)).text, /^recorded/);
 });
 
 for (const role of ["explorer", "builder", "reviewer"]) {
-  test(`a ${role} child reports into its foreman's session, 5 per run, and cannot call foreman_reports`, async (t) => {
+  test(`a ${role} child reports into its foreman's session, and cannot call foreman_reports`, async (t) => {
     const c = await rig(t, { role, launchId: "run-1" });
     assert.ok(c.tools.has("foreman_report"), "the child loads the tool");
     for (let i = 0; i < 5; i++) assert.match((await c.call("foreman_report", { ...REPORT, subject: `c${i}` })).text, /^recorded/);
-    assert.equal((await c.call("foreman_report", { ...REPORT, subject: "c5" })).text, "limit reached");
+    assert.match((await c.call("foreman_report", { ...REPORT, subject: "c5" })).text, /^recorded/);
     const rows = c.rows();
-    assert.equal(rows.length, 5);
+    assert.equal(rows.length, 6);
     assert.ok(rows.every((r) => r.session === "parent-session" && r.runId === "run-1" && r.role === role), JSON.stringify(rows[0]));
     for (const params of [{ action: "list" }, { action: "set", key: "abcd", state: "dropped" }, { action: "group", keys: ["a", "b"] }]) {
       const res = await c.call("foreman_reports", params);
       assert.equal(res.isError, true);
       assert.match(res.text, /foreman session only/);
     }
-    assert.equal(c.rows().length, 5, "a refused call changes nothing");
+    assert.equal(c.rows().length, 6, "a refused call changes nothing");
   });
 }
 

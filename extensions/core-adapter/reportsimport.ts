@@ -10,7 +10,7 @@ import { redactCommand } from "./trace.ts";
 
 /** The file a parent-opened session keeps in its handoff dir. */
 export const HANDOFF_REPORTS = "reports.jsonl";
-/** An import file above this size is ignored: 20 rows per session and 5 per run stay far below it. */
+/** An import file above this size is ignored: at about 1 KB per row it holds some 500 reports. */
 export const IMPORT_MAX_BYTES = 512 * 1024;
 /** A line above this length is skipped as invalid (the largest row is about 1 KB). */
 export const IMPORT_MAX_LINE = 4096;
