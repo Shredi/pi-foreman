@@ -5465,6 +5465,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       /** Set for a builder launch that is a revision (counted or same-prompt repeat); traced after the ladder chose the rung. */
       let revisionTrace: { reason: string; keyword: boolean; noStrong: boolean } | null = null;
       let climbs: Climb[] = [];
+      let explicitOverrides = new Set<Json>();
       let rawLaunch: Record<string, unknown> = {};
       let ladderRoles: Record<string, Json> | undefined;
       let reviewerClimbs: ReviewerClimb[] = [];
@@ -5992,6 +5993,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
             return { block: true, reason: lp.block };
           }
           climbs = lp.climbs;
+          explicitOverrides = lp.explicitOverrides ?? new Set();
+          if (kind === "strong-relaunch" && explicitOverrides.size > 0 && climbs.every((c) => c.skipped)) kind = "revision";
           ladderRoles = resolution.roles;
           // ladder.reviewerClimb (reviewerclimb.ts): the reviewer's diff is taken here, before its model is picked; the facts reuse it.
           await s.reviewRuns.sync; // earlier run ends' findings are recorded (and traced) first
@@ -6005,7 +6008,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         const namedModels = new Map<Json, string>(launchEntries(input).filter((e) => !unmodelled.has(e)).map((e) => [e, String(e.model ?? input.model).trim()]));
         const explicitHonoured = new Set<string>();
         const explicitReviewers = new Set<string>(); // base ids the launch call set explicitly and explicitModelAllowed honoured (a pair never replaces them)
-        const launched = applyLaunchModels(input, resolution.roles, get(s.config.config, "maxThinking"), { tier: s.ceremony.tier, provider: resolution.provider, preferStrong, capped: new Set(climbs.filter((c) => c.skipped).map((c) => c.entry)), childMaxThinking: get(s.config.config, "childMaxThinking"), top: topLaunch.length > 0 ? topRoleEntry(s.config.config, resolution.roles) : null, explicit: (role, m) => { const ok = explicitModelAllowed(s.config.config, foremanAt0, m, role); if (ok && role === "reviewer") explicitReviewers.add(m); if (ok) explicitHonoured.add(splitLevel(m).base); return ok; } });
+        const launched = applyLaunchModels(input, resolution.roles, get(s.config.config, "maxThinking"), { tier: s.ceremony.tier, provider: resolution.provider, preferStrong, capped: new Set([...climbs.filter((c) => c.skipped).map((c) => c.entry), ...explicitOverrides]), childMaxThinking: get(s.config.config, "childMaxThinking"), top: topLaunch.length > 0 ? topRoleEntry(s.config.config, resolution.roles) : null, explicit: (role, m) => { const ok = explicitModelAllowed(s.config.config, foremanAt0, m, role); if (ok && role === "reviewer") explicitReviewers.add(m); if (ok) explicitHonoured.add(splitLevel(m).base); return ok; } });
         if (explicitHonoured.size > 0) capSet(explicitModelCalls, event.toolCallId, explicitHonoured);
         // A capped climb (RANK_CAPPED_REASON: skipped, or only carrying the pending handoff) names the model the launch runs on: the entry as applyLaunchModels wrote it (an explicit model the policy rejects was replaced by the mapped rung). A real rung_up or an above-strong climb that carries a handoff keeps its own from/to.
         const topLines: string[] = [];

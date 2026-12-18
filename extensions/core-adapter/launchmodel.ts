@@ -67,7 +67,7 @@ export interface LaunchOptions {
    * passed through instead of being replaced by the role map (the rank policy decides, ranks.ts explicitModelAllowed).
    */
   explicit?: (role: string, model: string) => boolean;
-  /** Entries whose automatic climb the rank policy capped (ladder.ts Climb.skipped): they never get the strong rung, so they keep the rung and level they would have without a climb. */
+  /** Entries whose automatic climb the rank policy capped (ladder.ts Climb.skipped) or whose explicit revision model was honoured with a reason (ladder.ts explicitOverrides): they never get the strong rung, so they keep the rung and level they would have without a climb. */
   capped?: ReadonlySet<object>;
   /** The role-map entry (`{model, thinking}`) with the highest rank tier, for the keyword `top`; null or unset: `top` resolves like `strong`. */
   top?: Json | null;
