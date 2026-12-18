@@ -53,7 +53,7 @@ test("the line names the verdict items at the head of the ledger block; a plain 
   const r = await a.reviewLaunch("review the diff");
   assert.equal(r.blocked, null, String(r.blocked));
   assert.match(r.task, /^\[pi-foreman ledger items\] Items for the verdict of this review/);
-  assert.match(r.task, /Scope context \(no verdict on these[^\n]*\n# Ledger: x\nTier: standard\n\n- \[ \] V\. fresh-eyes/);
+  assert.match(r.task, /Scope context \(no verdict on these[^\n]*\n# Ledger: x\nTier: standard\nDone: LEDGER-x\.done\.md \| Log: LEDGER-x\.log\n\n- \[ \] V\. fresh-eyes/);
   assert.deepEqual(idsOf(r.task), [1, 2]);
 });
 

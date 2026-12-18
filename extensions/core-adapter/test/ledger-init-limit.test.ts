@@ -13,3 +13,9 @@ test("D224: init accepts texts within the limit", () => {
   const r = planLedgerInit({ topic: "t1", texts: ["short", "y".repeat(900)] });
   assert.ok(!("error" in r));
 });
+
+test("planLedgerInit refuses .done topic with updated error wording", () => {
+  const r = planLedgerInit({ topic: "t1.done" });
+  assert.ok("error" in r);
+  assert.match(r.error, /not ending in -archive, _archive or \.done/);
+});

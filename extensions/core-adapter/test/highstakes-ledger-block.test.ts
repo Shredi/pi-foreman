@@ -25,8 +25,20 @@ async function hsTask(t: Parameters<typeof setup>[0], body: string): Promise<str
   return String(r.input.task);
 }
 
-test("a high-stakes launch without items lists every open item", async (t) => {
-  assert.deepEqual(itemLines(await hsTask(t, [item(1, false), item(2), item(3)].join("\n"))), [item(2), item(3)]);
+test("a high-stakes launch without items lists both open and closed items", async (t) => {
+  assert.deepEqual(itemLines(await hsTask(t, [item(1, false), item(2), item(3)].join("\n"))), [item(1, false), item(2), item(3)]);
+});
+
+test("a high-stakes launch with 14 mixed open and closed items prioritizes open items and counts +2", async (t) => {
+  const mixed = [
+    ...Array.from({ length: 10 }, (_, i) => item(i + 1, false)),
+    ...Array.from({ length: 4 }, (_, i) => item(i + 11, true)),
+  ].join("\n");
+  const task = await hsTask(t, mixed);
+  const lines = itemLines(task);
+  assert.equal(lines.length, 12);
+  assert.deepEqual(lines.slice(0, 4), [item(11, true), item(12, true), item(13, true), item(14, true)]);
+  assert.match(task, /\(\+2 more items on the ledger, not shown\)\n\[end of ledger items\]/);
 });
 
 test("a high-stakes launch with 14 open items gets 12 lines and the +2 line", async (t) => {

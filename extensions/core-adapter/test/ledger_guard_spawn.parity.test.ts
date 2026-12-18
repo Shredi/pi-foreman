@@ -69,6 +69,8 @@ const CASES: GuardCase[] = [
   c("fenced-only open item counts as closed", agent(big(1501)), { files: { [LEDGER]: FENCED }, ago: { [LEDGER]: 0 } }),
   c("non-ledger name ignored", agent(big(1501)), { files: { ".workflow/NOTES.md": OPEN } }),
   c("archive name ignored", agent(big(1501)), { files: { ".workflow/LEDGER-x-archive.md": OPEN } }),
+  c("done.md name ignored", agent(big(1501)), { files: { ".workflow/LEDGER-x.done.md": OPEN } }),
+  c("marker binds a done.md name: drops binding", agent(big(1501)), { files: { ".workflow/LEDGER-x.done.md": OPEN, [MARKER("s1")]: '{"ledger": ".workflow/LEDGER-x.done.md"}' } }),
   c("empty ledger file", agent(big(1501)), { files: { [LEDGER]: "" } }),
   c("two ledgers, newest wins", agent(big(1501)), { files: { ".workflow/LEDGER-a.md": CLOSED, ".workflow/LEDGER-b.md": OPEN }, ago: { ".workflow/LEDGER-a.md": 100, ".workflow/LEDGER-b.md": 10 } }),
   c("payload cwd names a subdir", agent(big(1501), { cwd: "sub" }), { files: { [LEDGER]: OPEN, "sub/f": "" } }),

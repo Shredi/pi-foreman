@@ -4,6 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { logPathOf } from "../ledgerrules.ts";
 import { resolvePython } from "../python.ts";
 import { defaultSpawner } from "../spawn.ts";
 import { r11Rig, reviewAllowOpts } from "./_r11rig.ts";
@@ -21,13 +22,11 @@ test("the hint of a review launch with items [1, \"V\"] lands on items 1 and V o
   const l = await a.launch(input);
   assert.equal(l.res, undefined, l.res?.reason);
   await a.started(l.id, input, "run-gi1");
+  const logFile = logPathOf(fb);
   const end = Date.now() + 10_000;
-  while (!fs.readFileSync(fb, "utf8").includes("run-gi1") && Date.now() < end) await new Promise((r) => setTimeout(r, 25));
-  const lines = fs.readFileSync(fb, "utf8").split("\n");
-  const under = (id: string): boolean => {
-    const at = lines.findIndex((x) => x.includes(`${id}. `));
-    return at >= 0 && (lines[at + 1] ?? "").includes("run-gi1");
-  };
-  assert.ok(under("1") && under("V"), lines.join("\n"));
-  assert.ok(!under("2") && !under("3"), lines.join("\n"));
+  while ((!fs.existsSync(logFile) || !fs.readFileSync(logFile, "utf8").includes("run-gi1")) && Date.now() < end) await new Promise((r) => setTimeout(r, 25));
+  const logText = fs.existsSync(logFile) ? fs.readFileSync(logFile, "utf8") : "";
+  assert.match(logText, /\[1,V\] reviewer launched \(run run-gi1/, logText);
+  assert.doesNotMatch(logText, /\[[^\]]*\b(?:2|3)\b[^\]]*\] reviewer launched \(run run-gi1/, logText);
+  assert.doesNotMatch(fs.readFileSync(fb, "utf8"), /run-gi1/, "live ledger stays free of hints");
 });

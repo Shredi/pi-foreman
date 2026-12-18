@@ -45,7 +45,7 @@ def live_ledgers():
     d = APP / ".workflow"
     if not d.is_dir():
         return []
-    return [f for f in sorted(d.iterdir()) if re.match(r"(?i)ledger[-._].*\.md$", f.name) and not re.search(r"(?i)[-_]archive\.md$", f.name)]
+    return [f for f in sorted(d.iterdir()) if re.match(r"(?i)ledger[-._].*\.md$", f.name) and not re.search(r"(?i)(?:\.done|[-_]archive)\.md$", f.name)]
 
 
 class M1RecheckTest(unittest.TestCase):
@@ -73,6 +73,10 @@ class M1RecheckTest(unittest.TestCase):
         ledger = APP / ".workflow" / name
         self.assertTrue(ledger.is_file(), "bound ledger %s missing in /app/.workflow" % name)
         text = ledger.read_text("utf-8")
+        done_name = name[:-3] + ".done.md" if name.lower().endswith(".md") else name + ".done.md"
+        done = APP / ".workflow" / done_name
+        if done.exists() and not done.is_symlink() and done.is_file():
+            text += "\n" + done.read_text("utf-8")
         items = re.findall(r"^\s*- \[(.)\] (\d+|V)\.", text, re.M)
         self.assertTrue(any(i == "V" for _, i in items), "ledger has no V. item")
         self.assertTrue(any(i != "V" for _, i in items), "ledger has no numbered item")

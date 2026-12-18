@@ -113,7 +113,7 @@ import { CLAIM_CHECK_ENTRY, CLAIM_CHECK_NO_PLAN_TEXT, CLAIM_CHECK_MODEL_TEXT, CL
 import { checkParts, checkWorkCall, MAX_PARTS, NO_TOOL_FILE, partsLine, partsTaskLine, PART_STATUSES, writeNoToolMarker, writePartsFile, writeWork, WORK_TOOL } from "./worktool.ts";
 import { allowedItems, checkVerdictCall, consumeRecord, failedItemIds, FINDING_CLASSES, FINDING_KINDS, ITEM_RESULTS, itemIdOf, launchItemsLine, launchItemsOf, MAX_SUITES, PRE_PR_SUITES_LINE, SUITE_COMMAND_MAX, SUITE_RESULTS, makeRecordDir, MAX_FINDINGS, MAX_ITEMS, noToolRecord, parseItemsField, readConsumed, readContextUse, readItemsSidecar, readRecordFile, recordDir, recordOf, recordSessionDir, sweepRecords, VERDICT_FILE, VERDICT_REMINDER, VERDICT_TOOL, VERDICT_VALUES, writeContextUse, writeItemsSidecar, writeRecord, type ItemId, type VerdictItem, type VerdictRecord } from "./verdict.ts";
 import { extendSubagentDeclaration } from "./launchschema.ts";
-import { ITEM_LINE_MAX, absent, applyVariants, findItemByText, isLedgerOnlyCommand, isPermissionDeny, itemLineLength, itemLineRefusal, LEDGER_TOOL, LEDGER_TOOL_ACTIONS, ledgerHelperMode, ledgerInitContent, marksVerifierCommand, mentionsLedger, planLedgerCall, planLedgerInit, retryLedgerRun, rewriteItemText, withTier, withVItem } from "./ledgercall.ts";
+import { absent, applyVariants, findItemByText, isLedgerOnlyCommand, isPermissionDeny, ledgerCounts, LEDGER_TOOL, LEDGER_TOOL_ACTIONS, ledgerHelperMode, ledgerInitContent, marksVerifierCommand, mentionsLedger, planLedgerCall, planLedgerInit, retryLedgerRun, rewriteItemText, withLedgerRefs, withTier, withVItem } from "./ledgercall.ts";
 import { postToolPayload, preToolPayload, resolveToolPath, stopPayload, subagentAgents, subagentTaskText } from "./payload.ts";
 import type { PayloadContext } from "./payload.ts";
 import { BOARD_RUNNER, boardEntry, spawnScript } from "./board.ts";
@@ -216,8 +216,9 @@ import { IDLE_ENTRY, IdleModel, ownerAnswered } from "./idlemodel.ts";
 import { coldAt as coldAtTouch } from "./warmcompact.ts";
 import { KeepaliveLog, type KeepaliveResult } from "./keepalive.ts";
 import { applyLedgerItems, criticOf, earlierFindingsBlock, failFindingsText, reReviewLine } from "./ledgerblock.ts";
-import { taskLedger } from "./ledgerpath.ts";
-import { rewriteLocked, sameStamp, stampOf, type FileStamp } from "./ledgerfile.ts";
+import { readLedgerPair, taskLedger } from "./ledgerpath.ts";
+import { rewriteLocked, rewriteLockedTarget, sameStamp, stampOf, type FileStamp } from "./ledgerfile.ts";
+import { donePathOf, logPathOf } from "./ledgerrules.ts";
 import { citedItems, hintFailTrace, ledgerHint, writeHint as writeHintNow, type HintWriteOpts, type HintLog } from "./hints.ts";
 import { ledgerGate, type LedgerGate } from "./ledgerlock.ts";
 import { ledgerRunWaitMs, LedgerLockedError, RESOLVE_SNIPPET, takeLedgerLockAsync } from "./ledgerlockfs.ts";
@@ -345,7 +346,7 @@ const hintOpts = (s: Session): HintWriteOpts => hintFailTrace((rec) => s.trace?.
 /** A hint write that waits for ledger.py work in flight on the same file (ledgerlock.ts), then re-reads the ledger. */
 function writeHint(ledgerPath: string | null, cited: readonly string[], text: string, log?: HintLog, opts: HintWriteOpts = {}): void {
   if (!ledgerPath) return;
-  ledgerGate(ledgerPath).defer(() => void writeHintNow(ledgerPath, cited, text, log, opts));
+  ledgerGate(logPathOf(ledgerPath)).defer(() => void writeHintNow(ledgerPath, cited, text, log, opts));
 }
 
 /** Holds taken by foreman bash calls that run `ledger`, by tool call id: released at tool_execution_end or session shutdown. */
@@ -1642,9 +1643,35 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     ledgerGate(file).defer(() => {
       try {
         // a lowering to trivial that came before this write ran removed (or never needed) the V item: a trivial ledger has none
-        rewriteLocked(file, (text) => ({ next: s.ceremony.tier === "trivial" ? null : withVItem(text), value: null }));
+        rewriteLocked(file, (text) => {
+          if (s.ceremony.tier === "trivial") return { next: null, value: null };
+          const done = readLedgerPair(file).done;
+          if (done !== null && withVItem(done) === null) return { next: null, value: null };
+          return { next: withVItem(text), value: null };
+        });
       } catch {
         // an unreadable or unwritable ledger is reported by the next ledger call
+      }
+    });
+  }
+
+  /** Inject Done/Log header refs immediately on write bind without masking an external edit that raced before the lock. */
+  async function ensureLedgerRefs(s: Session, file: string): Promise<void> {
+    const expected = s.ledgerStamps.get(file) ?? null;
+    await ledgerGate(file).exclusive(() => {
+      try {
+        let matched = false;
+        const changed = rewriteLocked(file, (text) => {
+          matched = expected !== null && sameStamp(expected, stampOf(file));
+          const next = withLedgerRefs(text, file);
+          return { next, value: next !== null };
+        });
+        if (changed && matched) {
+          const after = stampOf(file);
+          if (after) s.ledgerStamps.set(file, after);
+        }
+      } catch {
+        // best effort; an unreadable or locked file is reported by the next ledger call
       }
     });
   }
@@ -5502,7 +5529,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         let r: ReturnType<typeof launchItemsOf> | null = null;
         if (!(given && "error" in given)) {
           const lf = boundLedger(s.markerDir, s.id);
-          const read = (f: string | null): string | null => { try { return f ? fs.readFileSync(f, "utf8") : null; } catch { return null; } };
+          const read = (f: string | null): string | null => readLedgerPair(f).combined;
           const named = typeof e.task === "string" ? taskLedger(e.task, ctx.cwd, lf, [s.cwd, ctx.cwd], checkoutOfEntry(e)).path : lf;
           r = launchItemsOf((named === lf ? null : read(named)) ?? read(lf), given && "items" in given ? given.items : undefined, { reReview: occasions.get(e) === "item", failed: s.mem.failItems(checkoutOfEntry(e)), occasion: occasions.get(e), judged: s.mem.judgedIn(checkoutOfEntry(e)), judgedElsewhere: s.mem.judgedElsewhere(checkoutOfEntry(e)) });
         }
@@ -6334,13 +6361,16 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       const entryLedger = new Map<object, string | null>();
       if (event.toolName === "subagent" && !s.isChild) {
         const lf = boundLedger(s.markerDir, s.id);
-        const lg = (() => { try { return lf ? fs.readFileSync(lf, "utf8") : null; } catch { return null; } })();
+        const lgPair = readLedgerPair(lf);
+        const lg = lgPair.combined;
         // D31: the ledger a task names by path drives its block, roots block, marks and hints
         await resolveCheckouts(); // D171: a reviewer's own checkout picks its ledger
         const pickLedger = (task: string, e?: Record<string, unknown>) => {
           const t = taskLedger(task, ctx.cwd, lf, [s.cwd, ctx.cwd], e && typeof e.agent === "string" && REVIEW_ROLES.includes(e.agent) ? checkoutOfEntry(e) : null);
-          const text = t.path === lf ? lg : (() => { try { return t.path ? fs.readFileSync(t.path, "utf8") : null; } catch { return null; } })();
-          return { text, path: t.path, ...(t.notice ? { notice: t.notice } : {}), named: t.named || t.viaCheckout === true };
+          const pair = t.path === lf ? lgPair : readLedgerPair(t.path);
+          const doneLine = e && occasions.get(e) === "high-stakes" && pair.donePath ? `Done ledger file (absolute path, readable from any directory): ${pair.donePath}` : undefined;
+          const notice = [t.notice, doneLine].filter(Boolean).join("\n") || undefined;
+          return { text: pair.combined, path: t.path, ...(notice ? { notice } : {}), named: t.named || t.viaCheckout === true };
         };
         // one named path per agent entry (a parallel group is flattened, its own object is no entry); null = the bound ledger
         const agentEntries = launchEntries(input).filter((e) => typeof e.agent === "string");
@@ -6378,8 +6408,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
             // the ledger the target run was launched for (a task that named one), else the bound one
             const bound = boundLedger(s.markerDir, s.id);
             const rlf = s.ledgerByRun.get(target)?.paths[0] ?? bound;
-            let text: string | null = null;
-            try { text = rlf ? fs.readFileSync(rlf, "utf8") : null; } catch { text = null; }
+            const text = readLedgerPair(rlf).combined;
             // the same rule as a fresh launch, after-FAIL included (the failed items of the target's checkout, whatever ledger is named)
             const root = memoryRoot(s, target);
             const occasion = s.ledgerByRun.get(target)?.review?.occasion;
@@ -6471,7 +6500,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       if (event.toolName === "subagent" && !s.isChild) for (const r of applyRootsBlock(input, await piRootsOf(s), { plan: s.plan && s.plan.status === "approved" ? s.plan.path : null, ledger: boundLedger(s.markerDir, s.id), ledgerFor: (task, e) => (entryLedger.has(e) ? entryLedger.get(e) ?? null : taskLedger(task, ctx.cwd, boundLedger(s.markerDir, s.id), [s.cwd, ctx.cwd]).path) })) s.trace?.emit(r);
       if (event.toolName === "subagent" && climbs.length > 0) {
         const ledgerFile = boundLedger(s.markerDir, s.id);
-        const readLedger = (f: string | null) => { try { return f ? fs.readFileSync(f, "utf8") : null; } catch { return null; } };
+        const readLedger = (f: string | null) => readLedgerPair(f).combined;
         if (climbs.some((c) => c.handoff && !c.handoffFor) && !kind) kind = "strong-relaunch";
         if (kind === "strong-relaunch" && climbs.every((c) => c.skipped)) kind = "revision"; // every climb was capped by the rank policy: no strong launch
         for (const r of s.ladder.apply(climbs, (task, e) => ledgerLines(readLedger(entryLedger.has(e) ? entryLedger.get(e) ?? null : taskLedger(task, ctx.cwd, ledgerFile, [s.cwd, ctx.cwd]).path), task))) s.trace?.emit(r);
@@ -6966,15 +6995,12 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     if (byFile.size > 0) {
       s.markSync = s.markSync.then(() => Promise.all([...byFile].map(async ([file, items]) => {
         const r = await markPassItems(items, file, async (n) => {
-          const mr = await runLedger(s, n === "V" ? ["mark", n, MARK_NOTE, "--verifier"] : ["mark", n, MARK_NOTE], file);
-          if (mr.ok || !mr.text.includes("over the limit of")) return mr.ok;
-          // the harness note would take the item line over the limit: the mark goes through without it
-          s.trace?.emit({ event: "ledger_note_skipped", run: runId.slice(0, 8), item: n, reason: "item line limit" });
-          return (await runLedger(s, n === "V" ? ["mark", n, "--verifier"] : ["mark", n], file)).ok;
+          const mr = await runLedger(s, n === "V" ? ["mark", n, "--verifier"] : ["mark", n], file);
+          if (mr.ok) writeHint(file, [n], `${MARK_NOTE} (run ${runId.slice(0, 8)})`, s.retro.hints, hintOpts(s));
+          return mr.ok;
         }, async (n, t) => {
-          const nr = await runLedger(s, ["note", n, `reviewer: ${t}`], file);
-          if (!nr.ok) s.trace?.emit({ event: "ledger_note_skipped", run: runId.slice(0, 8), item: n, reason: nr.text.slice(0, 120) });
-          return nr.ok;
+          writeHint(file, [n], `reviewer: ${t}`, s.retro.hints, hintOpts(s));
+          return true;
         });
         if (r) s.trace?.emit({ event: "ledger_mark_by_review", items: r.items.join(","), skipped: r.skipped.join(","), noted: r.noted.join(",") });
       }))).then(() => undefined);
@@ -7903,7 +7929,10 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         if (outcome.kind === "failure") notifyOnce(s, ctx, `open:${guard}`, outcome.message);
       }
       // R27 item 5: a ledger written is the round boundary; the next builder launch records a new diff base (diffscan.ts ReviewFacts).
-      if (file && !outside && !s.isChild && event.toolName === "write" && isLedgerTarget(file)) reviewFacts.reset();
+      if (file && !outside && !s.isChild && event.toolName === "write" && isLedgerTarget(file)) {
+        reviewFacts.reset();
+        await ensureLedgerRefs(s, file);
+      }
       await refreshLedgerTier(s, ctx, binding);
     } catch {
       // side effects only
@@ -8755,22 +8784,6 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         const fix = allowed.length === 0 && b.highStakes !== true && Array.isArray(params.items) && params.items.length > 0 ? " To mark ledger items, the parent launches the reviewer with items: [...] (the item numbers, and V when it is to be marked); otherwise leave items out." : "";
         return refuse(c.error + fix, "invalid");
       }
-      // a note that would take an item line over the limit is refused here, while the reviewer can still shorten it
-      // the reviewer child's own marker names no ledger: the parent's does
-      const bound = boundLedger(s.markerDir, b.foremanSession ?? s.usage.line.foremanSession);
-      let boundText: string | null = null;
-      try {
-        boundText = bound ? fs.readFileSync(bound, "utf8") : null;
-      } catch {
-        // unreadable: the harness mark skips and traces a note the ledger refuses
-      }
-      if (boundText !== null) {
-        for (const i of c.call.items) {
-          if (!i.note || i.result !== "open" || i.id === "V") continue;
-          const len = itemLineLength(boundText, String(i.id));
-          if (len !== null && len + ` — reviewer: ${i.note}`.length > ITEM_LINE_MAX) return refuse(`${VERDICT_TOOL}: the note of item ${i.id}: ${itemLineRefusal(String(i.id), len + ` — reviewer: ${i.note}`.length).replace(`${LEDGER_TOOL}: `, "")} Shorten the note or leave it out.`, "note_too_long");
-        }
-      }
       let replaced = false;
       try {
         replaced = writeRecord(b.verdictDir, recordOf(b.launchId, c.call)).replaced;
@@ -8936,7 +8949,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     label: "Ledger",
     defaultActive: false,
     executionMode: "sequential",
-    description: "Manage the requirements ledger. Foreman: action status, mark (items: numbers, several in one call; \"V\" after a reviewer PASS that still stands: no checkout's last review failed), add (text, or texts: up to 32 items in one call), upsert ({item?, text}: replace that item's whole text keeping its state, or append a new item when item is omitted; identical text is a no-op; entries: [{item?, text}] does up to 32 in one call), note or defer ({item, text} or {items: [n], text}: exactly one item), init ({topic, texts?}: creates .workflow/LEDGER-<topic>.md with one open item per text plus item V and binds it, for a foreman without the write tool; an existing file binds only when no other ledger is bound). Every call returns ledger status.",
+    description: "Manage the requirements ledger. Foreman: action status, mark (items: numbers, several in one call; \"V\" after a reviewer PASS that still stands: no checkout's last review failed), add (text, or texts: up to 32 items in one call), upsert ({item?, text}: replace that item's whole text keeping its state, or append a new item when item is omitted; identical text is a no-op; entries: [{item?, text}] does up to 32 in one call), note or defer ({item, text} or {items: [n], text}: exactly one item), init ({topic, texts?}: creates .workflow/LEDGER-<topic>.md with one open item per text plus item V and binds it, for a foreman without the write tool; an existing file binds only when no other ledger is bound). status lists open items; other actions return a short receipt with open and closed counts.",
     parameters: { type: "object", properties: { action: { type: "string", enum: [...LEDGER_TOOL_ACTIONS] }, items: { type: "array", items: { anyOf: [{ type: "integer", minimum: 1 }, { type: "string", enum: ["V", "v"] }] } }, item: { anyOf: [{ type: "integer", minimum: 1 }, { type: "string", enum: ["V", "v", ""] }], description: "upsert, note, defer: the item; upsert without it appends a new item." }, texts: { type: "array", maxItems: 32, items: { type: "string" }, description: "add: several item texts, one line each, instead of text; init: one line per open item (at most 32), refused when the file exists." }, entries: { type: "array", maxItems: 32, items: { type: "object", properties: { item: { anyOf: [{ type: "integer", minimum: 1 }, { type: "string", enum: ["V", "v"] }] }, text: { type: "string" } }, required: ["text"], additionalProperties: false }, description: "upsert: several {item?, text} entries instead of item and text; an item may appear once." }, text: { type: "string", description: "add: the item text; upsert: the new item text; note: the note; defer: the reason; mark: an optional note, given to every marked item." }, topic: { type: "string", description: "init: the ledger topic (letters, digits, . _ -); the file is .workflow/LEDGER-<topic>.md." } }, required: ["action"], additionalProperties: false } as never,
     async execute(_id: string, params: Record<string, unknown>, _signal: AbortSignal | undefined, _onUpdate: unknown, ctx: ExtensionContext) {
       const s = await ensureSession(ctx);
@@ -8957,20 +8970,48 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         return refuse(plan.error);
       }
       if (plan.upserts) {
-        // every named item must exist before anything is written (a dry run on a copy of the file)
+        // every named item must exist before anything is written (a dry run on a copy of the live + done files)
         const file = boundLedger(s.markerDir, s.id);
-        let dry: string | null = null;
+        const donePath = file ? donePathOf(file) : null;
+        let dryLive: string | null = null;
+        let dryDone: string | null = null;
+        let error = "";
         try {
-          dry = file ? fs.readFileSync(file, "utf8") : null;
+          dryLive = file ? fs.readFileSync(file, "utf8") : null;
         } catch {
           // unreadable: refused below
         }
-        let error = dry === null ? `${LEDGER_TOOL}: this session has no ledger of its own.` : "";
+        if (donePath) {
+          const st = fs.lstatSync(donePath, { throwIfNoEntry: false });
+          if (st) {
+            if (!st.isFile()) error = `${LEDGER_TOOL}: done file is not a regular file: ${donePath}`;
+            else {
+              try {
+                dryDone = fs.readFileSync(donePath, "utf8");
+              } catch (err) {
+                error = `${LEDGER_TOOL}: ${(err as Error).message}`;
+              }
+            }
+          }
+        }
+        if (!error && dryLive === null) error = `${LEDGER_TOOL}: this session has no ledger of its own.`;
+        const isFound = (r: ReturnType<typeof rewriteItemText>): boolean => !("error" in r && r.error.endsWith("not found in the ledger."));
         for (const u of plan.upserts) {
-          if (error || dry === null || u.item === null) continue;
-          const r = rewriteItemText(dry, u.item, u.text);
-          if ("error" in r) error = r.error;
-          else dry = r.file;
+          if (error || dryLive === null || u.item === null) continue;
+          const rLive = rewriteItemText(dryLive, u.item, u.text);
+          const rDone = dryDone !== null ? rewriteItemText(dryDone, u.item, u.text) : null;
+          const inLive = isFound(rLive);
+          const inDone = rDone !== null && isFound(rDone);
+          if (inLive && inDone) error = `${LEDGER_TOOL}: item ${u.item} is ambiguous in the ledger.`;
+          else if (inLive) {
+            if ("error" in rLive) error = rLive.error;
+            else dryLive = rLive.file;
+          } else if (inDone && rDone) {
+            if ("error" in rDone) error = rDone.error;
+            else dryDone = rDone.file;
+          } else {
+            error = "error" in rLive ? rLive.error : `${LEDGER_TOOL}: item ${u.item} not found in the ledger.`;
+          }
         }
         if (error) {
           s.trace?.emit({ event: "ledger_call", kind, allowed: false });
@@ -8992,56 +9033,73 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           continue;
         }
         const file = boundLedger(s.markerDir, s.id);
-        let content: string | null = null;
-        try {
-          content = file ? fs.readFileSync(file, "utf8") : null;
-        } catch {
-          // unreadable: the core script reports it below
-        }
         const item = u.item; // read here: a property's null check does not carry into the closure below
         if (item !== null) {
-          const rewrite = (): void => {
-          if (!file || content === null) {
+          const isFound = (r: ReturnType<typeof rewriteItemText>): boolean => !("error" in r && r.error.endsWith("not found in the ledger."));
+          const reportRewrite = (r: ReturnType<typeof rewriteItemText>): void => {
+            if ("error" in r) {
+              out.push(r.error);
+              ok = false;
+            } else if (!r.changed) out.push(`upsert ${item}: unchanged (no-op)`);
+            else {
+              out.push(`upserted ${item}`);
+              bumpLedgerRev(s);
+            }
+          };
+          if (!file) {
             out.push(`${LEDGER_TOOL}: this session has no ledger of its own.`);
             ok = false;
-          }
-          else {
-            try {
-              // Read, change and replace inside the cross-process ledger lock (ledgerfile.ts), so a ledger.py in another process lands first.
-              const r = rewriteLocked(file, (text) => {
-                const x = rewriteItemText(text, item, u.text);
-                return { next: "error" in x || !x.changed ? null : x.file, value: x };
-              });
-              if ("error" in r) {
-                out.push(r.error);
-                ok = false;
-              } else if (!r.changed) out.push(`upsert ${u.item}: unchanged (no-op)`);
-              else {
-                out.push(`upserted ${u.item}`);
-                bumpLedgerRev(s);
-              }
-            } catch (err) {
-              out.push(`ledger: ${(err as Error).message}`);
-              ok = false;
-            }
-          }
-          };
-          // The ledger is read inside the lock, so a ledger.py child in flight lands first.
-          if (file) {
+          } else {
+            const donePath = donePathOf(file);
             await ledgerGate(file).exclusive(() => {
               try {
-                content = fs.readFileSync(file, "utf8");
-              } catch {
-                content = null;
+                // Read, check live vs .done.md, and replace inside the cross-process ledger lock (ledgerfile.ts), so a ledger.py in another process lands first.
+                const res = rewriteLocked<ReturnType<typeof rewriteItemText> | { tryDone: true }>(file, (liveText) => {
+                  const st = fs.lstatSync(donePath, { throwIfNoEntry: false });
+                  if (st && !st.isFile()) return { next: null, value: { error: `${LEDGER_TOOL}: done file is not a regular file: ${donePath}` } };
+                  const doneText = st?.isFile() ? fs.readFileSync(donePath, "utf8") : null;
+                  const rLive = rewriteItemText(liveText, item, u.text);
+                  const rDone = doneText !== null ? rewriteItemText(doneText, item, u.text) : null;
+                  const inLive = isFound(rLive);
+                  const inDone = rDone !== null && isFound(rDone);
+                  if (inLive && inDone) return { next: null, value: { error: `${LEDGER_TOOL}: item ${item} is ambiguous in the ledger.` } };
+                  if (inDone) return { next: null, value: { tryDone: true } };
+                  return { next: "error" in rLive || !rLive.changed ? null : rLive.file, value: rLive };
+                });
+                if ("tryDone" in res) {
+                  const doneRes = rewriteLockedTarget(file, donePath, (doneText) => {
+                    const liveText = fs.readFileSync(file, "utf8");
+                    if (isFound(rewriteItemText(liveText, item, u.text))) return { next: null, value: { error: `${LEDGER_TOOL}: item ${item} is ambiguous in the ledger.` } };
+                    const x = rewriteItemText(doneText, item, u.text);
+                    return { next: "error" in x || !x.changed ? null : x.file, value: x };
+                  });
+                  reportRewrite(doneRes);
+                } else {
+                  reportRewrite(res);
+                }
+              } catch (err) {
+                const e = err as NodeJS.ErrnoException;
+                out.push(e.code === "ENOENT" ? `${LEDGER_TOOL}: this session has no ledger of its own.` : `ledger: ${e.message}`);
+                ok = false;
               }
-              rewrite();
             });
-          } else rewrite();
+          }
         } else {
-          const dup = content === null ? null : findItemByText(content, u.text);
-          if (dup) {
-            out.push(`upsert: item ${dup} already has this text (no-op)`);
-            traceItems = dup;
+          const chk: { symErr: string | null; dup: string | null } = file
+            ? await ledgerGate(file).exclusive(() => {
+                const donePath = donePathOf(file);
+                const st = fs.lstatSync(donePath, { throwIfNoEntry: false });
+                if (st && !st.isFile()) return { symErr: `${LEDGER_TOOL}: done file is not a regular file: ${donePath}`, dup: null };
+                const pair = readLedgerPair(file);
+                return { symErr: null, dup: pair.combined === null ? null : findItemByText(pair.combined, u.text) };
+              })
+            : { symErr: null, dup: null };
+          if (chk.symErr) {
+            out.push(chk.symErr);
+            ok = false;
+          } else if (chk.dup) {
+            out.push(`upsert: item ${chk.dup} already has this text (no-op)`);
+            traceItems = chk.dup;
           } else {
             const r = await runLedger(s, ["add", u.text], null);
             if (r.text) out.push(r.text);
@@ -9073,9 +9131,14 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       // A texts add traces every new number; each one is annotated with its own text below.
       if (!absent(params.texts)) traceItems = added.map((a) => a.id).join(",");
       if (!ok && unapplied.length > 0 && applied.length + unapplied.length > 1) out.push(`${LEDGER_TOOL}: stopped; applied: ${applied.join(", ") || "none"}; not applied: ${unapplied.join(", ")}.`);
-      const st = await runLedger(s, ["status"], null);
-      if (st.text) out.push(st.text);
-      ok = ok && st.ok;
+      if (kind === "status") {
+        const st = await runLedger(s, ["status"], null);
+        if (st.text) out.push(st.text);
+        ok = ok && st.ok;
+      } else {
+        const pair = readLedgerPair(boundLedger(s.markerDir, s.id));
+        if (pair.live !== null) out.push(ledgerCounts(pair.live, pair.done).line);
+      }
       if (plan.attested) await s.reviewSync;
       const unbound = plan.attested && ok ? headlessPass(gateReviews(s)) : null;
       if (unbound) out.push(`Note: the reviewer PASS carries no commit (${unbound}), so the PR gate will refuse; run a reviewer again on the head before pr_create.`);
@@ -9117,6 +9180,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         }
       } else {
         if (fs.lstatSync(dir, { throwIfNoEntry: false }) && outsideWorkflow(fs.realpathSync.native(dir))) return workflowRefusal;
+        const dp = donePathOf(file);
+        if (fs.lstatSync(dp, { throwIfNoEntry: false })) return { ok: false, text: `ledger_done_exists: ${dp} already exists for topic "${plan.topic}"; choose a different topic or remove the orphan done file.` };
         const tier = s.ceremony.tier;
         if (!boundLedger(s.markerDir, s.id)) binding = { file, tier };
         fs.mkdirSync(dir, { recursive: true });
@@ -9135,8 +9200,10 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     const bound = boundLedger(s.markerDir, s.id);
     // A new ledger is a subject change like a direct write of it (#264: ledger changes reopen review); binding an existing file changes nothing.
     if (created && bound) bumpLedgerRev(s);
-    const st = await runLedger(s, ["status"], null);
-    return { ok: !!bound && st.ok, text: [`${created ? "created" : "bound"} ${file}`, bound ? "" : "not bound: the ledger bind did not take effect.", st.text].filter(Boolean).join("\n") };
+    if (!bound) return { ok: false, text: [`${created ? "created" : "bound"} ${file}`, "not bound: the ledger bind did not take effect."].join("\n") };
+    const pair = readLedgerPair(bound);
+    const counts = pair.live !== null ? ledgerCounts(pair.live, pair.done).line : "";
+    return { ok: true, text: [`${created ? "created" : "bound"} ${file}`, counts].filter(Boolean).join("\n") };
   }
 
   /** One core ledger.py run, bound like the bin/ledger shim (session id + marker dir); `file` adds -f. */

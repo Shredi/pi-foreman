@@ -84,6 +84,7 @@ const CASES: Case[] = [
   { name: "file is a directory", stdin: payload({}), files: { [`${LED}/x`]: "1", ...M0 } },
   { name: "not a ledger name", stdin: payload({ tool_input: { file_path: ".workflow/notes.md" } }), files: { ".workflow/notes.md": BASE, ...M0 } },
   { name: "archive name", stdin: payload({ tool_input: { file_path: ".workflow/LEDGER-a-archive.md" } }), files: { ".workflow/LEDGER-a-archive.md": BASE, ...M0 } },
+  { name: "done.md name", stdin: payload({ tool_input: { file_path: ".workflow/LEDGER-a.done.md" } }), files: { ".workflow/LEDGER-a.done.md": BASE, ...M0 } },
   { name: "ledger.md bare", stdin: payload({ tool_input: { file_path: ".workflow/LEDGER.md" } }), files: { ".workflow/LEDGER.md": BASE, ...M0 } },
   { name: "ledger lower case name", stdin: payload({ tool_input: { file_path: ".workflow/ledger_x.md" } }), files: { ".workflow/ledger_x.md": BASE, ...M0 } },
   { name: "ledger name not a segment", stdin: payload({ tool_input: { file_path: ".workflow/LEDGERx.md" } }), files: { ".workflow/LEDGERx.md": BASE, ...M0 } },

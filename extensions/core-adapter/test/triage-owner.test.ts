@@ -18,7 +18,7 @@ const select = (a: Adapter, fn: (text: string, choices: string[], opts?: { signa
   (a.ctx.ui as unknown as { select: typeof fn }).select = fn;
 };
 const ledger = (w: World) => path.join(w.project, ".workflow", "LEDGER-x.md");
-const ledgerAt = (tier: string) => `# Work\n\nTier: ${tier}\n\n- [ ] 1. Work\n- [ ] V. Verify\n`;
+const ledgerAt = (tier: string) => `# Work\n\nTier: ${tier}\nDone: LEDGER-x.done.md | Log: LEDGER-x.log\n\n- [ ] 1. Work\n- [ ] V. Verify\n`;
 async function risky(t: Parameters<typeof world>[0], risks = ["migration"], options: Parameters<typeof world>[1] = {}) {
   const w = world(t, options);
   const a = await w.adapter("startup");

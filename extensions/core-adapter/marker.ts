@@ -58,12 +58,12 @@ export function boundLedger(dir: string, sessionId: string): string | null {
   return null;
 }
 
-/** The core's live-ledger name filter: `ledger[-._]*.md`, not `*-archive.md`/`*_archive.md`. */
+/** The core's live-ledger name filter: `ledger[-._]*.md`, not `*-archive.md`/`*_archive.md`/`*.done.md`. */
 export function isLiveLedgerName(name: string): boolean {
   const low = name.toLowerCase();
   if (!(low.startsWith("ledger") && low.endsWith(".md"))) return false;
   if (![".", "-", "_"].includes(low.slice(6, 7))) return false;
-  return !(low.endsWith("-archive.md") || low.endsWith("_archive.md"));
+  return !(low.endsWith("-archive.md") || low.endsWith("_archive.md") || low.endsWith(".done.md"));
 }
 
 /** True when an absolute path names a live ledger directly inside a `.workflow` directory. */

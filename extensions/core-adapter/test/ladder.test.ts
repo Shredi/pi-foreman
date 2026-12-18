@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { ChildLadder, childMaxTurns, climbCause, hasStrongRung, LadderState, ledgerLines, onBottomRung, revisionClimb, strongAbove, strongOnRevision } from "../ladder.ts";
+import { ChildLadder, childMaxTurns, climbCause, hasStrongRung, LadderState, ledgerLines, ledgerLinesOf, onBottomRung, revisionClimb, strongAbove, strongOnRevision } from "../ladder.ts";
 import { applyLaunchModels } from "../launchmodel.ts";
 
 const ROLES = {
@@ -155,4 +155,19 @@ test("ledgerLines: named items, else the open ones; bounded handoff summary", ()
   const input: Record<string, unknown> = { agent: "builder", task: "t", model: "strong" };
   l.apply(l.plan(input, ROLES).climbs, () => []);
   assert.ok((input.task as string).length < 8500 && (input.task as string).includes("cut at 8000 characters"));
+});
+
+test("ledgerLinesOf: empty ids returns open + closed in file order when <= 12, and prioritizes open before closed when > 12", () => {
+  const few = "- [x] 1. done\n- [ ] 2. open\n- [x] V. verified\n";
+  assert.deepEqual(ledgerLinesOf(few, []), { lines: ["- [x] 1. done", "- [ ] 2. open", "- [x] V. verified"], more: 0 });
+  assert.deepEqual(ledgerLinesOf(few, [1, "v"]), { lines: ["- [x] 1. done", "- [x] V. verified"], more: 0 });
+  const many = [
+    ...Array.from({ length: 10 }, (_, i) => `- [x] ${i + 1}. d${i + 1}`),
+    ...Array.from({ length: 5 }, (_, i) => `- [ ] ${i + 11}. o${i + 11}`),
+  ].join("\n");
+  const r = ledgerLinesOf(many, []);
+  assert.equal(r.more, 3);
+  assert.equal(r.lines.length, 12);
+  assert.deepEqual(r.lines.slice(0, 5), ["- [ ] 11. o11", "- [ ] 12. o12", "- [ ] 13. o13", "- [ ] 14. o14", "- [ ] 15. o15"]);
+  assert.deepEqual(r.lines.slice(5), Array.from({ length: 7 }, (_, i) => `- [x] ${i + 1}. d${i + 1}`));
 });

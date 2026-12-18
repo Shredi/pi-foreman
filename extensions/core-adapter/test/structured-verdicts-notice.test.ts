@@ -5,6 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { donePathOf } from "../ledgerrules.ts";
 import { resolvePython } from "../python.ts";
 import { defaultSpawner } from "../spawn.ts";
 import { r11Rig, reviewAllowOpts } from "./_r11rig.ts";
@@ -17,7 +18,12 @@ const skip = !py.ok ? "no Python >= 3.13" : false;
 type T = Parameters<typeof r11Rig>[0];
 const ledgerText = `# SV\nTier: standard\n\n- [ ] 1. item 1\n- [ ] 2. item 2\n- [ ] V. verify\n`;
 const settle = (ms = 800): Promise<void> => new Promise((r) => setTimeout(r, ms));
-const done = (text: string, n: number | string): boolean => new RegExp(`- \\[x\\] ${n}\\. `).test(text);
+const done = (file: string, n: number | string): boolean => {
+  const dp = donePathOf(file);
+  const doneHit = fs.existsSync(dp) && new RegExp(`- \\[x\\] ${n}\\. `).test(fs.readFileSync(dp, "utf8"));
+  const liveHit = fs.existsSync(file) && new RegExp(`- \\[x\\] ${n}\\. `).test(fs.readFileSync(file, "utf8"));
+  return doneHit || liveHit;
+};
 const dirLine = (runId: string): string => `Retention-managed async directory: /tmp/x/${runId}`;
 const grouped = (...ids: [string, string][]): string => `Background tasks completed (${ids.length}): ${ids.map(([, role]) => `**${role}**`).join(", ")}\n\nreports\n\n${ids.map(([id]) => dirLine(id)).join("\n")}\n`;
 
@@ -43,6 +49,7 @@ async function world(t: T) {
   };
   return {
     a,
+    ledger,
     text: () => fs.readFileSync(ledger, "utf8"),
     review: (extra: Record<string, unknown> = {}, task = "review item 1") => start("reviewer", extra, task),
     builder: (task = "build it") => start("builder", {}, task),
@@ -60,7 +67,7 @@ test("a timed-out reviewer with a pass record: the grouped notice marks nothing 
   assert.equal(w.a.events("review_record_ignored").length, 1);
   await w.a.notice(grouped([cut.runId, "reviewer"], [other.runId, "reviewer"]));
   await settle(300);
-  assert.ok(!done(w.text(), 1) && !done(w.text(), "V"), w.text());
+  assert.ok(!done(w.ledger, 1) && !done(w.ledger, "V"), w.text());
   assert.equal(w.a.events("ledger_mark_by_review").length, 0);
 });
 
@@ -120,11 +127,12 @@ test("after a reload the notice of a failed run marks nothing (the route says fa
   const fire = (runId: string) => b.fire("message_end", { message: { role: "custom", customType: "subagent-notify", content: noticeOf(runId) } });
   await fire(`run-${bad.id}`);
   await tick(400);
-  const ledger = (): string => fs.readFileSync(path.join(w.project, ".workflow", "LEDGER-x.md"), "utf8");
-  assert.ok(!/- \[x\] 1\. /.test(ledger()), ledger());
+  const ledgerPath = path.join(w.project, ".workflow", "LEDGER-x.md");
+  const ledger = (): string => fs.readFileSync(ledgerPath, "utf8");
+  assert.ok(!done(ledgerPath, 1), ledger());
   await fire(`run-${good.id}`);
   await tick(400);
-  assert.ok(/- \[x\] 2\. /.test(ledger()), ledger());
+  assert.ok(done(ledgerPath, 2), ledger());
 });
 
 test("a review run that ends failed after a reload is flagged from the restored route: its notice marks nothing, a run completed after the reload still marks", async (t) => {
@@ -144,11 +152,12 @@ test("a review run that ends failed after a reload is flagged from the restored 
   const routes = w.entries.filter((e) => e.customType === "pi-foreman-ledger-route").map((e) => e.data as { run: string; review?: { failed?: boolean } });
   assert.ok(routes.some((r) => r.run === `run-${bad.id}` && r.review?.failed === true), "the failed route is persisted after the reload");
   const fire = (runId: string) => b.fire("message_end", { message: { role: "custom", customType: "subagent-notify", content: noticeOf(runId) } });
-  const ledger = (): string => fs.readFileSync(path.join(w.project, ".workflow", "LEDGER-x.md"), "utf8");
+  const ledgerPath = path.join(w.project, ".workflow", "LEDGER-x.md");
+  const ledger = (): string => fs.readFileSync(ledgerPath, "utf8");
   await fire(`run-${bad.id}`);
   await tick(400);
-  assert.ok(!/- \[x\] 1\. /.test(ledger()) && !/- \[x\] V\. /.test(ledger()), ledger());
+  assert.ok(!done(ledgerPath, 1) && !done(ledgerPath, "V"), ledger());
   await fire(`run-${good.id}`);
   await tick(400);
-  assert.ok(/- \[x\] 2\. /.test(ledger()), ledger());
+  assert.ok(done(ledgerPath, 2), ledger());
 });

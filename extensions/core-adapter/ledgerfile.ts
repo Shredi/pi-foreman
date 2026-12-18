@@ -35,32 +35,26 @@ export function sameStamp(a: FileStamp | null, b: FileStamp | null): boolean {
   return a !== null && b !== null && a.mtimeMs === b.mtimeMs && a.size === b.size && a.fileId !== null && a.fileId === b.fileId;
 }
 
-/**
- * Read the file, let `step` compute the next text (null: no write), and replace the file atomically, all inside the
- * lock. When the file's stamp changed between the read and the replace (a writer outside the lock), the read and the
- * step run once more; a second change throws. Returns the step's value. Throws LedgerLockedError, a read error or the
- * rename error.
- */
-export function rewriteLocked<T>(file: string, step: (text: string) => { next: string | null; value: T }, rename?: (a: string, b: string) => void): T {
-  const release = takeLedgerLock(file);
+export function rewriteLockedTarget<T>(lockFile: string, targetFile: string, step: (text: string) => { next: string | null; value: T }, rename?: (a: string, b: string) => void): T {
+  const release = takeLedgerLock(lockFile);
   try {
     for (let attempt = 1; ; attempt++) {
-      const before = stampOf(file);
-      const out = step(fs.readFileSync(file, "utf8"));
+      const before = stampOf(targetFile);
+      const out = step(fs.readFileSync(targetFile, "utf8"));
       if (out.next === null) return out.value;
-      if (!sameStamp(before, stampOf(file))) {
+      if (!sameStamp(before, stampOf(targetFile))) {
         if (attempt === 1) continue;
-        throw Object.assign(new Error(`ledger: ${file} changed while it was being written; try again`), { phase: "write" });
+        throw Object.assign(new Error(`ledger: ${targetFile} changed while it was being written; try again`), { phase: "write" });
       }
-      const tmp = path.join(path.dirname(file), `.ledger-${process.pid}-${Date.now()}.tmp`);
+      const tmp = path.join(path.dirname(targetFile), `.ledger-${process.pid}-${Date.now()}.tmp`);
       try {
         fs.writeFileSync(tmp, out.next, "utf8");
         try {
-          fs.chmodSync(tmp, fs.statSync(file).mode & 0o7777);
+          fs.chmodSync(tmp, fs.statSync(targetFile).mode & 0o7777);
         } catch {
           // keep the default mode
         }
-        const rr = renameRetry(tmp, file, rename);
+        const rr = renameRetry(tmp, targetFile, rename);
         if (rr.error) throw Object.assign(rr.error, { attempts: rr.attempts });
       } catch (err) {
         fs.rmSync(tmp, { force: true });
@@ -71,4 +65,14 @@ export function rewriteLocked<T>(file: string, step: (text: string) => { next: s
   } finally {
     release();
   }
+}
+
+/**
+ * Read the file, let `step` compute the next text (null: no write), and replace the file atomically, all inside the
+ * lock. When the file's stamp changed between the read and the replace (a writer outside the lock), the read and the
+ * step run once more; a second change throws. Returns the step's value. Throws LedgerLockedError, a read error or the
+ * rename error.
+ */
+export function rewriteLocked<T>(file: string, step: (text: string) => { next: string | null; value: T }, rename?: (a: string, b: string) => void): T {
+  return rewriteLockedTarget(file, file, step, rename);
 }

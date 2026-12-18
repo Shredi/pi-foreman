@@ -6,16 +6,20 @@ import * as path from "node:path";
 import { describe, test } from "node:test";
 import { ITEM_RE, randomName } from "../ledgercore.ts";
 import {
+  donePathOf,
   fenceMask,
   gettempdir,
+  insertLedgerRefsLines,
   isLiveLedgerName,
   ITEM_LINE_MAX,
   ITEM_LINE_RE,
   itemLineRefusal,
+  logPathOf,
   OPEN_ITEM_RE,
   openItemFindAll,
   openItemMatch,
   outsideFences,
+  REF_HEADER_RE,
   sessionMarkerPath,
   tempdirCandidates,
 } from "../ledgerrules.ts";
@@ -67,9 +71,39 @@ describe("fenceMask and outsideFences", () => {
 });
 
 describe("isLiveLedgerName", () => {
-  test("LEDGER*.md with ledger a whole segment, case-insensitive, not archived", () => {
-    for (const n of ["LEDGER.md", "LEDGER-x.md", "ledger_x.md", "Ledger.topic.MD", "LEDGER-a-b.md"]) assert.equal(isLiveLedgerName(n), true, n);
-    for (const n of ["LEDGERX.md", "LEDGER.txt", "notes.md", "LEDGER-x-archive.md", "ledger_old_archive.md", "xLEDGER.md", "LEDGER", "ledge.md", ""]) assert.equal(isLiveLedgerName(n), false, n);
+  test("LEDGER*.md with ledger a whole segment, case-insensitive, not archived or done", () => {
+    for (const n of ["LEDGER.md", "LEDGER-x.md", "ledger_x.md", "Ledger.topic.MD", "LEDGER-a-b.md", "LEDGER-done-work.md"]) assert.equal(isLiveLedgerName(n), true, n);
+    for (const n of ["LEDGERX.md", "LEDGER.txt", "notes.md", "LEDGER-x-archive.md", "ledger_old_archive.md", "LEDGER-x.done.md", "ledger_x.DONE.md", "LEDGER.done.md", "xLEDGER.md", "LEDGER", "ledge.md", ""]) assert.equal(isLiveLedgerName(n), false, n);
+  });
+});
+
+describe("donePathOf, logPathOf, REF_HEADER_RE and insertLedgerRefsLines", () => {
+  test("sibling path helpers replace trailing .md case-insensitively or append suffix", () => {
+    assert.equal(donePathOf(".workflow/LEDGER-a.md"), ".workflow/LEDGER-a.done.md");
+    assert.equal(donePathOf(".workflow/LEDGER-a.MD"), ".workflow/LEDGER-a.done.md");
+    assert.equal(donePathOf(".workflow/LEDGER-a"), ".workflow/LEDGER-a.done.md");
+    assert.equal(logPathOf(".workflow/LEDGER-a.md"), ".workflow/LEDGER-a.log");
+    assert.equal(logPathOf(".workflow/LEDGER-a.MD"), ".workflow/LEDGER-a.log");
+    assert.equal(logPathOf(".workflow/LEDGER-a"), ".workflow/LEDGER-a.log");
+  });
+
+  test("insertLedgerRefsLines places link under Tier:, else under # Title, else index 0, once", () => {
+    const underTier = ["# LEDGER a\n", "tier: standard\n", "\n", "- [ ] 1. x\n"];
+    assert.equal(insertLedgerRefsLines(underTier, ".workflow/LEDGER-a.md", "\n"), true);
+    assert.deepEqual(underTier, ["# LEDGER a\n", "tier: standard\n", "Done: LEDGER-a.done.md | Log: LEDGER-a.log\n", "\n", "- [ ] 1. x\n"]);
+    assert.equal(insertLedgerRefsLines(underTier, ".workflow/LEDGER-a.md", "\n"), false);
+
+    const underTitle = ["# LEDGER a\r\n", "\r\n", "- [ ] 1. x\r\n"];
+    assert.equal(insertLedgerRefsLines(underTitle, ".workflow/LEDGER-a.md", "\r\n"), true);
+    assert.deepEqual(underTitle, ["# LEDGER a\r\n", "Done: LEDGER-a.done.md | Log: LEDGER-a.log\r\n", "\r\n", "- [ ] 1. x\r\n"]);
+
+    const atTop = ["- [ ] 1. x\n"];
+    assert.equal(insertLedgerRefsLines(atTop, "C:\\repo\\.workflow\\LEDGER-a.md", "\n", (p) => path.win32.basename(p)), true);
+    assert.deepEqual(atTop, ["Done: LEDGER-a.done.md | Log: LEDGER-a.log\n", "- [ ] 1. x\n"]);
+
+    const hasLog = ["# LEDGER a\n", "  Log: LEDGER-a.log\n", "- [ ] 1. x\n"];
+    assert.equal(REF_HEADER_RE.test(hasLog[1]!), true);
+    assert.equal(insertLedgerRefsLines(hasLog, ".workflow/LEDGER-a.md", "\n"), false);
   });
 });
 
@@ -127,8 +161,12 @@ describe("agreement with the Python functions", () => {
     "import sys, json",
     "sys.path.insert(0, sys.argv[1])",
     "from ledger_guard_stop import OPEN_ITEM_RE, _fence_mask, _outside_fences",
-    "from ledger_guard_write import _is_live_ledger_name, session_marker_path, item_line_refusal, _ITEM_LINE_RE",
+    "from ledger_guard_write import _is_live_ledger_name, session_marker_path, item_line_refusal, _ITEM_LINE_RE, done_path_of, log_path_of, insert_ledger_refs",
     "v = json.load(sys.stdin)",
+    "def run_refs(lines, lp, eol):",
+    "  ls = list(lines)",
+    "  ok = insert_ledger_refs(ls, lp, eol)",
+    "  return {'ok': ok, 'lines': ls}",
     "out = {",
     "  'open': [bool(OPEN_ITEM_RE.match(s)) for s in v['open']],",
     "  'all': [OPEN_ITEM_RE.findall(s) for s in v['text']],",
@@ -138,20 +176,30 @@ describe("agreement with the Python functions", () => {
     "  'marker': [session_marker_path(s) for s in v['ids']],",
     "  'refusal': item_line_refusal('3', 1234),",
     "  'item': [(lambda m: m.group('id') if m else None)(_ITEM_LINE_RE.match(s)) for s in v['open']],",
+    "  'done_paths': [done_path_of(p) for p in v['paths']],",
+    "  'log_paths': [log_path_of(p) for p in v['paths']],",
+    "  'refs': [run_refs(r['lines'], r['lp'], r['eol']) for r in v['refs']],",
     "}",
     "sys.stdout.buffer.write(json.dumps(out).encode())",
   ].join("\n");
   const open = ["- [ ] a", "* [ ] 1.", "\u001f- [ ] a", "\u0085- [ ] a", "\ufeff- [ ] a", "- [ ] a\u2028b", "- [ ] a\rb", "- [ ]x", "- [x] 1.", "\u3000* [ ]", "- [ ] 1.\n", "- [ ] 1.\nx", "x\n- [ ] 1.", "- [ ] ٣. a", ""];
   const text = ["a\r\n```\nb\n```\nc\f- [ ] d\n", "- [ ] a\n* [ ] b\r\n- [x] c\n", "```\n- [ ] 1.\n```\n- [ ] 2.\n", "x\u2028- [ ] y\u0085- [ ] z", "```", ""];
   const lines = [["a", "```", "b", "```", "c"], ["\u3000```js", "x", "```", "y"], ["```", "x"], ["\u001f```", "a"], [""]];
-  const names = ["LEDGER.md", "ledger-x.md", "LEDGER_x_archive.md", "LEDGER-ARCHIVE.MD", "LEDGERX.md", "Ledger.topic.md", "ledger.md.bak", "İledger.md"];
+  const names = ["LEDGER.md", "ledger-x.md", "LEDGER_x_archive.md", "LEDGER-ARCHIVE.MD", "LEDGER-x.done.md", "ledger_x.DONE.md", "LEDGER.done.md", "LEDGERX.md", "Ledger.topic.md", "ledger.md.bak", "İledger.md"];
   const ids = ["abc", "a/b-c_d!", "größe٣²", "", "😀x"];
+  const paths = [".workflow/LEDGER-a.md", ".workflow/LEDGER-a.MD", ".workflow/LEDGER-a", "LEDGER.md"];
+  const refs = [
+    { lines: ["# T\n", "Tier: standard\n", "- [ ] 1. a\n"], lp: ".workflow/LEDGER-a.md", eol: "\n" },
+    { lines: ["# T\n", "- [ ] 1. a\n"], lp: ".workflow/LEDGER-a.md", eol: "\n" },
+    { lines: ["- [ ] 1. a\n"], lp: ".workflow/LEDGER-a.md", eol: "\n" },
+    { lines: ["# T\n", "Done: x\n"], lp: ".workflow/LEDGER-a.md", eol: "\n" },
+  ];
 
   test("OPEN_ITEM_RE, findall, fence mask, outside_fences, live names, marker names, refusal text, guard item regex", async (t) => {
     const py = await needPython(t);
     if (!py) return;
     const tmp = fs.realpathSync.native(mkTestTmp("ledger-rules-"));
-    const r = spawnSync(py.executable, ["-I", "-c", SNIPPET, SCRIPTS], { input: JSON.stringify({ open, text, lines, names, ids }), env: { TMPDIR: tmp }, encoding: "utf8" });
+    const r = spawnSync(py.executable, ["-I", "-c", SNIPPET, SCRIPTS], { input: JSON.stringify({ open, text, lines, names, ids, paths, refs }), env: { TMPDIR: tmp }, encoding: "utf8" });
     rmTestTmp(tmp);
     assert.equal(r.status, 0, r.stderr);
     const want = JSON.parse(r.stdout) as Record<string, unknown>;
@@ -163,6 +211,16 @@ describe("agreement with the Python functions", () => {
     assert.deepEqual(ids.map((i) => sessionMarkerPath(i, () => tmp)), want.marker);
     assert.equal(itemLineRefusal("3", 1234), want.refusal);
     assert.deepEqual(open.map((s) => ITEM_LINE_RE.exec(s)?.groups?.id ?? null), want.item);
+    assert.deepEqual(paths.map(donePathOf), want.done_paths);
+    assert.deepEqual(paths.map(logPathOf), want.log_paths);
+    assert.deepEqual(
+      refs.map((x) => {
+        const ls = [...x.lines];
+        const ok = insertLedgerRefsLines(ls, x.lp, x.eol);
+        return { ok, lines: ls };
+      }),
+      want.refs,
+    );
   });
 });
 

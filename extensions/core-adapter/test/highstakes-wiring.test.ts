@@ -5,6 +5,8 @@ import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { test } from "node:test";
+import { readLedgerPair } from "../ledgerpath.ts";
+import { donePathOf } from "../ledgerrules.ts";
 import { endWith } from "./_hsrig.ts";
 import { tick, world } from "./_r46world.ts";
 
@@ -298,13 +300,25 @@ test("item 7: a high-stakes run whose completion notice arrives after a reload i
   assert.ok(a.record(other.id, { verdict: "pass", items: [{ id: 3, result: "pass" }] }));
   const b = await w.adapter("reload");
   const notice = (id: string) => `Background task completed: **reviewer**\n\nRetention-managed async directory: /x/async/${id}\n`;
-  const ledger = () => fs.readFileSync(path.join(w.project, ".workflow", "LEDGER-x.md"), "utf8");
+  const ledger = () => readLedgerPair(path.join(w.project, ".workflow", "LEDGER-x.md")).combined ?? "";
   await b.fire("message_end", { message: { role: "custom", customType: "subagent-notify", content: notice(`run-${run.id}`) } });
   await b.fire("message_end", { message: { role: "custom", customType: "subagent-notify", content: notice(`run-${other.id}`) } });
   // the control's mark is awaited; the high-stakes notice is refused before any mark is queued, so it can only have been queued ahead of the control
   await until(() => /- \[x\] 3\. third/.test(ledger()));
   assert.match(ledger(), /- \[ \] 2\. second/, "the high-stakes run marked nothing");
   assert.match(ledger(), /- \[x\] 3\. third/, "control: a notice of another run marks");
+});
+
+test("high-stakes launch includes Done ledger file notice when .done.md exists", async (t) => {
+  const { w, a } = await setup(t);
+  await built(w, a);
+  const lf = path.join(w.project, ".workflow", "LEDGER-x.md");
+  await a.writeLedger("# Ledger: x\nTier: standard\n\n- [ ] 2. open item\n- [ ] V. fresh-eyes verification passed\n");
+  fs.writeFileSync(donePathOf(lf), "- [x] 1. closed item\n");
+  const hs = await launch(a, "reviewer", "[high-stakes] review");
+  assert.equal(hs.blocked, null, String(hs.blocked));
+  const input = a.inputOf(hs.id) as { task: string };
+  assert.match(input.task, new RegExp(`Done ledger file \\(absolute path, readable from any directory\\): .*LEDGER-x\\.done\\.md`));
 });
 
 test("item 7: an old state entry without the list loads", async (t) => {

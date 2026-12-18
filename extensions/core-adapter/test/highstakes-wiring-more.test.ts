@@ -94,7 +94,7 @@ test("item 2: the facts block of a [high-stakes] launch is collected against the
   assert.match(task, /## Facts to rule on/);
   assert.match(task, /test file modified: src\/a\/test\/t\.test\.ts/, "a committed change of the branch is in the facts");
   assert.ok(task.includes(`against ${seed.slice(0, 12)}`), "the facts name the merge-base, not HEAD");
-  assert.match(task, /\[pi-foreman ledger\]/);
+  assert.match(task, /\[pi-foreman ledger items\]/);
   assert.match(task, /marks no items/);
   assert.equal(String(s.input.model).split(":")[0], MODEL, "the [pre-pr] model override does not apply");
   await end(a, s, "reviewer", "Overall verdict: PASS");

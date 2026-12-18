@@ -5,8 +5,8 @@
 import { randomInt } from "node:crypto";
 import * as path from "node:path";
 import type { FileRoot } from "./paritykit.ts";
-import { fenceMask, gettempdir, isLiveLedgerName, ITEM_LINE_MAX, itemLineRefusal, openItemMatch, sessionMarkerPath } from "./ledgerrules.ts";
-import { decodeUtf8Strict, PY_SPACE_CLASS, pyCRecursionLimit, pyIntOfDigits, pyJsonLoads, pyLen, pyOSError, PyUncaught, pySplitlines, pyStrInt, pyStrip } from "./pytext.ts";
+import { donePathOf, fenceMask, gettempdir, insertLedgerRefsLines, isLiveLedgerName, ITEM_LINE_MAX, itemLineRefusal, openItemMatch, sessionMarkerPath } from "./ledgerrules.ts";
+import { decodeUtf8Strict, PY_SPACE_CLASS, pyCRecursionLimit, pyIntOfDigits, pyJsonLoads, pyLen, pyLstrip, pyOSError, PyUncaught, pySplitlines, pyStrInt, pyStrip } from "./pytext.ts";
 
 const S = `[${PY_SPACE_CLASS}]`;
 const END = "(?=\\n?$)";
@@ -15,6 +15,8 @@ const END = "(?=\\n?$)";
 export const ITEM_RE = new RegExp(`^(?<pre>${S}*[-*] )\\[(?<box>[^\\n])\\](?<sp>${S}+)(?:deferred:[^\\n]*? — )?(?<id>\\p{Nd}+|V)\\.(?:${S}|${END})`, "u");
 /** Python `ID_RE`: the prefix up to the id, and the rest of the line. */
 export const ID_RE = new RegExp(`^(?<pre>${S}*[-*] \\[[^\\n]\\]${S}+)(?<rest>(?<id>\\p{Nd}+|V)\\.[^\\n]*)${END}`, "u");
+const HINT_RE = new RegExp(`^${S}+>`, "u");
+const CLOSED_BOXES = new Set(["x", "X", "~"]);
 
 export class LedgerError extends Error {}
 
@@ -157,6 +159,10 @@ export function renameWithRetry(rename: () => void, o: LedgerOpts = {}): void {
  * write (mode 0444, not root) the write into the copy fails and the temp file is written plainly, with the default mode instead of the original's.
  */
 function writeTempLike(fs: FileRoot, orig: string, tmp: string, data: string): void {
+  if (!isFile(fs, orig)) {
+    fs.writeFile(tmp, data);
+    return;
+  }
   try {
     fs.copyFile(orig, tmp);
     fs.writeFile(tmp, data);
@@ -170,13 +176,35 @@ function writeTempLike(fs: FileRoot, orig: string, tmp: string, data: string): v
   }
 }
 
+function itemRest(line: string): string | null {
+  const body = splitEol(line)[0];
+  const m = ITEM_RE.exec(body);
+  if (!m) return null;
+  const rawId = m.groups!.id!;
+  const normId = rawId.toUpperCase() === "V" ? "V" : pyStrInt(pyIntOfDigits(rawId));
+  return `${normId}.${pyStrip(body.slice(m[0].length))}`;
+}
+
+function restMatches(doneRest: string, liveRest: string): boolean {
+  return doneRest === liveRest || doneRest.startsWith(`${liveRest} — `) || liveRest.startsWith(`${doneRest} — `);
+}
+
+export type LedgerHit = { kind: "live" | "done"; i: number };
+
 export class Ledger {
   readonly text: string;
-  readonly lines: string[];
-  readonly mask: boolean[];
+  lines: string[];
+  mask: boolean[];
   readonly eol: string;
 
   readonly path: string;
+  readonly donePath: string;
+  doneLines: string[];
+  doneMask: boolean[];
+  readonly doneEol: string;
+  readonly doneExists: boolean;
+  liveDirty = false;
+  doneDirty = false;
   private readonly ctx: LedgerCtx;
   private readonly opts: LedgerOpts;
 
@@ -195,39 +223,160 @@ export class Ledger {
     this.lines = pySplitlines(this.text, true);
     this.mask = fenceMask(this.lines);
     this.eol = this.text.includes("\r\n") ? "\r\n" : "\n";
+    this.donePath = donePathOf(this.path);
+    const fs = ctx.fs;
+    const linkTarget = fs.readlink?.(this.donePath) ?? null;
+    if (linkTarget !== null) throw new LedgerError(`done file is not a regular file: ${this.donePath}`);
+    const exists = fs.lexists ? fs.lexists(this.donePath) : fs.exists(this.donePath);
+    if (exists) {
+      if (!fs.isFile(this.donePath)) throw new LedgerError(`done file is not a regular file: ${this.donePath}`);
+      let doneBuf: Buffer;
+      try {
+        doneBuf = fs.readFile(this.donePath);
+      } catch (e) {
+        throw pyOSError(e, [this.donePath]);
+      }
+      const doneText = decodeUtf8Strict(doneBuf);
+      this.doneLines = pySplitlines(doneText, true);
+      this.doneMask = fenceMask(this.doneLines);
+      this.doneEol = doneText.includes("\r\n") ? "\r\n" : this.eol;
+      this.doneExists = true;
+    } else {
+      this.doneLines = [];
+      this.doneMask = [];
+      this.doneEol = this.eol;
+      this.doneExists = false;
+    }
   }
 
-  /** (index, match) for every item line outside fences. */
-  items(): { i: number; m: RegExpExecArray }[] {
+  private itemsIn(lines: string[], mask: boolean[]): { i: number; m: RegExpExecArray }[] {
     const out: { i: number; m: RegExpExecArray }[] = [];
-    this.lines.forEach((line, i) => {
-      if (!this.mask[i]) return;
+    lines.forEach((line, i) => {
+      if (!mask[i]) return;
       const m = ITEM_RE.exec(splitEol(line)[0]);
       if (m) out.push({ i, m });
     });
     return out;
   }
 
-  find(ident0: string): [number, string] {
+  /** (index, match) for every item line outside fences in live. */
+  items(): { i: number; m: RegExpExecArray }[] {
+    return this.itemsIn(this.lines, this.mask);
+  }
+
+  /** (index, match) for every item line outside fences in .done.md. */
+  doneItems(): { i: number; m: RegExpExecArray }[] {
+    return this.itemsIn(this.doneLines, this.doneMask);
+  }
+
+  blockEnd(lines: string[], mask: boolean[], i: number): number {
+    let j = i + 1;
+    while (j < lines.length && mask[j]) {
+      const line = lines[j]!;
+      const body = splitEol(line)[0];
+      if (HINT_RE.test(body) && !ITEM_RE.test(body) && !pyLstrip(line).startsWith("```")) {
+        j += 1;
+      } else {
+        break;
+      }
+    }
+    return j;
+  }
+
+  find(ident0: string, preferLive = false): [LedgerHit, string] {
     const ident = ident0.toLowerCase() === "v" ? ident0.toUpperCase() : pyIntOfDigits(ident0).toString();
-    const hits = this.items().filter(({ m }) => m.groups!.id === ident).map(({ i }) => i);
-    if (hits.length === 0) throw new LedgerError(`item ${ident} not found in ${this.path}`);
-    if (hits.length > 1) throw new LedgerError(`item ${ident} is ambiguous in ${this.path} (lines ${hits.map((i) => i + 1).join(", ")})`);
-    return [hits[0]!, ident];
+    const liveHits = this.items().filter(({ m }) => m.groups!.id === ident).map(({ i }) => i);
+    const doneHits = this.doneItems().filter(({ m }) => m.groups!.id === ident).map(({ i }) => i);
+    if (liveHits.length > 1) throw new LedgerError(`item ${ident} is ambiguous in ${this.path} (lines ${liveHits.map((i) => i + 1).join(", ")})`);
+    if (liveHits.length === 0 && doneHits.length === 0) throw new LedgerError(`item ${ident} not found in ${this.path}`);
+    if (liveHits.length === 0) {
+      if (doneHits.length > 1) throw new LedgerError(`item ${ident} is ambiguous in ${this.donePath} (lines ${doneHits.map((i) => i + 1).join(", ")})`);
+      return [{ kind: "done", i: doneHits[0]! }, ident];
+    }
+    if (doneHits.length === 0) return [{ kind: "live", i: liveHits[0]! }, ident];
+    if (preferLive) return [{ kind: "live", i: liveHits[0]! }, ident];
+    const li = liveHits[0]!;
+    if (this.isOpen(li, "live")) return [{ kind: "live", i: li }, ident];
+    if (doneHits.length === 1) {
+      const di = doneHits[0]!;
+      if (restMatches(itemRest(this.doneLines[di]!)!, itemRest(this.lines[li]!)!)) {
+        return [{ kind: "live", i: li }, ident];
+      }
+    }
+    if (doneHits.length > 1) throw new LedgerError(`item ${ident} is ambiguous in ${this.donePath} (lines ${doneHits.map((i) => i + 1).join(", ")})`);
+    throw new LedgerError(`item ${ident} is ambiguous (in ${this.path} line ${li + 1} and ${this.donePath} line ${doneHits[0]! + 1})`);
   }
 
-  isOpen(i: number): boolean {
-    return openItemMatch(splitEol(this.lines[i]!)[0]);
+  isOpen(i: number, kind: "live" | "done" = "live"): boolean {
+    const lines = kind === "live" ? this.lines : this.doneLines;
+    return openItemMatch(splitEol(lines[i]!)[0]);
   }
 
-  setLine(i: number, body: string): void {
-    this.lines[i] = body + splitEol(this.lines[i]!)[1];
+  setLine(i: number, body: string, kind: "live" | "done" = "live"): void {
+    const lines = kind === "live" ? this.lines : this.doneLines;
+    lines[i] = body + splitEol(lines[i]!)[1];
   }
 
-  /** Atomic save: temp file next to the ledger, then rename over it; the temp file goes away on any failure. */
-  save(): void {
+  sweepClosed(): boolean {
+    this.mask = fenceMask(this.lines);
+    const extracted: { normId: string; itemLine: string; blockLines: string[] }[] = [];
+    const kept: string[] = [];
+    let i = 0;
+    const n = this.lines.length;
+    while (i < n) {
+      const line = this.lines[i]!;
+      if (this.mask[i]) {
+        const m = ITEM_RE.exec(splitEol(line)[0]);
+        if (m && CLOSED_BOXES.has(m.groups!.box!)) {
+          const end = this.blockEnd(this.lines, this.mask, i);
+          const rawId = m.groups!.id!;
+          const normId = rawId.toUpperCase() === "V" ? "V" : pyStrInt(pyIntOfDigits(rawId));
+          extracted.push({ normId, itemLine: line, blockLines: this.lines.slice(i, end) });
+          i = end;
+          continue;
+        }
+      }
+      kept.push(line);
+      i += 1;
+    }
+    if (extracted.length === 0) return false;
+    this.lines = kept;
+    for (const { normId, itemLine, blockLines } of extracted) {
+      const normBlock = blockLines.map((l) => splitEol(l)[0] + this.doneEol);
+      const ir = itemRest(itemLine)!;
+      let replaced = false;
+      for (const { i: di, m: dm } of this.doneItems()) {
+        const dRaw = dm.groups!.id!;
+        const dNorm = dRaw.toUpperCase() === "V" ? "V" : pyStrInt(pyIntOfDigits(dRaw));
+        if (dNorm === normId && restMatches(itemRest(this.doneLines[di]!)!, ir)) {
+          const dj = this.blockEnd(this.doneLines, this.doneMask, di);
+          this.doneLines.splice(di, dj - di, ...normBlock);
+          this.doneMask = fenceMask(this.doneLines);
+          replaced = true;
+          break;
+        }
+      }
+      if (!replaced) {
+        if (this.doneLines.length > 0) {
+          const last = this.doneLines[this.doneLines.length - 1]!;
+          if (!last.endsWith("\n") && !last.endsWith("\r")) this.doneLines[this.doneLines.length - 1] = last + this.doneEol;
+        }
+        this.doneLines.push(...normBlock);
+        this.doneMask = fenceMask(this.doneLines);
+      }
+    }
+    const baseFn = (p: string): string => ((this.opts.platform ?? process.platform) === "win32" ? path.win32.basename(p) : path.basename(p));
+    insertLedgerRefsLines(this.lines, this.path, this.eol, baseFn);
+    this.mask = fenceMask(this.lines);
+    this.doneMask = fenceMask(this.doneLines);
+    this.liveDirty = true;
+    this.doneDirty = true;
+    return true;
+  }
+
+  private saveFile(filePath: string, lines: string[]): void {
     const fs = this.ctx.fs;
-    const dir = path.dirname(abspath(this.ctx.cwd, this.path));
+    const dir = path.dirname(abspath(this.ctx.cwd, filePath));
     let tmp = path.join(dir, `.ledger-${randomName()}.tmp`);
     for (let n = 0; n < 100; n++) {
       let taken = false;
@@ -242,7 +391,7 @@ export class Ledger {
     const st: { phase: "create" | "write" | "rename" } = { phase: "create" };
     try {
       try {
-        writeTempLike(fs, this.path, tmp, this.lines.join(""));
+        writeTempLike(fs, filePath, tmp, lines.join(""));
       } catch (e) {
         // the temp file exists: the failure came from the write (ENOSPC, EIO), which Python's OSError prints without a file name; else mkstemp's, naming the temp file
         let created = false;
@@ -255,7 +404,7 @@ export class Ledger {
         throw e;
       }
       st.phase = "rename";
-      renameWithRetry(() => fs.rename(tmp, this.path), this.opts);
+      renameWithRetry(() => fs.rename(tmp, filePath), this.opts);
     } catch (e) {
       // Python unlinks after a failed write or rename, never after a failed mkstemp (nothing was created)
       if (st.phase !== "create") {
@@ -265,7 +414,19 @@ export class Ledger {
           // already gone
         }
       }
-      throw pyOSError(e, st.phase === "rename" ? [tmp, this.path] : st.phase === "write" ? [] : [tmp]);
+      throw pyOSError(e, st.phase === "rename" ? [tmp, filePath] : st.phase === "write" ? [] : [tmp]);
+    }
+  }
+
+  /** Atomic save: .done.md first, then live .md; temp file next to each ledger, then rename over it. */
+  save(): void {
+    if (this.doneDirty) {
+      this.saveFile(this.donePath, this.doneLines);
+      this.doneDirty = false;
+    }
+    if (this.liveDirty) {
+      this.saveFile(this.path, this.lines);
+      this.liveDirty = false;
     }
   }
 }
@@ -276,9 +437,10 @@ export function checkLen(body: string, ident: string | bigint): void {
   if (n > ITEM_LINE_MAX) throw new LedgerError(itemLineRefusal(ident, n));
 }
 
-function requireOpen(led: Ledger, i: number, ident: string, verb: string): void {
-  if (!led.isOpen(i)) {
-    const box = ITEM_RE.exec(splitEol(led.lines[i]!)[0])!.groups!.box!;
+function requireOpen(led: Ledger, loc: LedgerHit, ident: string, verb: string): void {
+  if (loc.kind !== "live" || !led.isOpen(loc.i, "live")) {
+    const lines = loc.kind === "live" ? led.lines : led.doneLines;
+    const box = ITEM_RE.exec(splitEol(lines[loc.i]!)[0])!.groups!.box!;
     const state = box === "x" || box === "X" ? "already done" : box === "~" ? "deferred" : `[${box}]`;
     throw new LedgerError(`item ${ident} is not open (${state}); cannot ${verb} it`);
   }
@@ -301,35 +463,40 @@ export function cmdStatus(led: Ledger, print: (s: string) => void): null {
 }
 
 export function cmdMark(led: Ledger, a: Args): string {
-  const [i, ident] = led.find(a.n!);
+  const [loc, ident] = led.find(a.n!, true);
   if (ident === "V" && !a.verifier) throw new LedgerError("V. is closed only by the fresh verifier — it runs `ledger mark V --verifier`");
-  requireOpen(led, i, ident, "mark");
-  let body = splitEol(led.lines[i]!)[0].replace("[ ]", "[x]");
+  requireOpen(led, loc, ident, "mark");
+  let body = splitEol(led.lines[loc.i]!)[0].replace("[ ]", "[x]");
   if (a.note) {
     body += ` — ${a.note}`;
     checkLen(body, ident);
   }
-  led.setLine(i, body);
+  led.setLine(loc.i, body, "live");
+  led.liveDirty = true;
+  led.sweepClosed();
   return `marked ${ident}: ${pyStrip(body)}`;
 }
 
 export function cmdDefer(led: Ledger, a: Args): string {
-  const [i, ident] = led.find(a.n!);
-  requireOpen(led, i, ident, "defer");
-  const m = ID_RE.exec(splitEol(led.lines[i]!)[0]);
+  const [loc, ident] = led.find(a.n!, true);
+  requireOpen(led, loc, ident, "defer");
+  const m = ID_RE.exec(splitEol(led.lines[loc.i]!)[0]);
   // An open line like `- [ ] deferred: x — 3. t` matches ITEM_RE but not ID_RE: Python's `m.group` on None ends in an uncaught AttributeError (exit 1).
   if (!m) throw new PyUncaught("AttributeError", "'NoneType' object has no attribute 'group'");
   const pre = m.groups!.pre!.replace("[ ]", "[~]");
   const body = `${pre}deferred: ${a.reason} — ${m.groups!.rest}`;
   checkLen(body, ident);
-  led.setLine(i, body);
+  led.setLine(loc.i, body, "live");
+  led.liveDirty = true;
+  led.sweepClosed();
   return `deferred ${ident}: ${pyStrip(body)}`;
 }
 
 export function cmdAdd(led: Ledger, a: Args): string {
   const items = led.items();
+  const doneItems = led.doneItems();
   let max = 0n;
-  for (const { m } of items) {
+  for (const { m } of [...items, ...doneItems]) {
     if (m.groups!.id === "V") continue;
     const v = pyIntOfDigits(m.groups!.id!);
     if (v > max) max = v;
@@ -343,7 +510,7 @@ export function cmdAdd(led: Ledger, a: Args): string {
     indent = v.m.groups!.pre!.slice(0, -2);
   } else if (items.length > 0) {
     const last = items[items.length - 1]!;
-    at = last.i + 1;
+    at = led.blockEnd(led.lines, led.mask, last.i);
     indent = last.m.groups!.pre!.slice(0, -2);
   } else {
     at = led.lines.length;
@@ -361,13 +528,22 @@ export function cmdAdd(led: Ledger, a: Args): string {
   } else {
     led.lines.splice(at, 0, line + led.eol);
   }
+  led.liveDirty = true;
+  led.sweepClosed();
   return `added ${newN}: ${pyStrip(line)}`;
 }
 
 export function cmdNote(led: Ledger, a: Args): string {
-  const [i, ident] = led.find(a.n!);
-  const body = `${splitEol(led.lines[i]!)[0]} — ${a.text}`;
+  const [loc, ident] = led.find(a.n!, false);
+  const lines = loc.kind === "live" ? led.lines : led.doneLines;
+  const body = `${splitEol(lines[loc.i]!)[0]} — ${a.text}`;
   checkLen(body, ident);
-  led.setLine(i, body);
+  led.setLine(loc.i, body, loc.kind);
+  if (loc.kind === "live") {
+    led.liveDirty = true;
+    led.sweepClosed();
+  } else {
+    led.doneDirty = true;
+  }
   return `noted ${ident}: ${pyStrip(body)}`;
 }

@@ -69,7 +69,7 @@
      {
       "name": "bash",
       "arguments": {
-       "command": "until grep -q '\\[x\\] V\\.' .workflow/LEDGER-subtract.md; do sleep 1; done; ledger mark 1 && ledger mark 2 && ledger mark 3 && ledger status"
+       "command": "until grep -q '\\[x\\] V\\.' .workflow/LEDGER-subtract.done.md .workflow/LEDGER-subtract.md 2>/dev/null; do sleep 1; done; ledger mark 1 && ledger mark 2 && ledger mark 3 && ledger status"
       }
      }
     ]

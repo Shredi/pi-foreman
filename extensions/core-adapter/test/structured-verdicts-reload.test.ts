@@ -6,6 +6,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { donePathOf } from "../ledgerrules.ts";
 import { runEndOf } from "../launchwait.ts";
 import { tick, world, type WorldOpts } from "./_r46world.ts";
 import { bindingOf } from "./_verdict-rig.ts";
@@ -14,8 +15,13 @@ type W = ReturnType<typeof world>;
 type Rig = Awaited<ReturnType<W["adapter"]>>;
 
 const LEDGER = "# Ledger: x\nTier: standard\n\n- [ ] 1. first\n- [ ] 2. second\n- [ ] 3. third\n- [ ] V. verify\n";
-const ledgerOf = (w: W): string => fs.readFileSync(path.join(w.project, ".workflow", "LEDGER-x.md"), "utf8");
-const marked = (w: W, n: number | string): boolean => new RegExp(`- \\[x\\] ${n}\\. `).test(ledgerOf(w));
+const ledgerFile = (w: W): string => path.join(w.project, ".workflow", "LEDGER-x.md");
+const ledgerOf = (w: W): string => fs.readFileSync(ledgerFile(w), "utf8");
+const doneOf = (w: W): string => {
+  const dp = donePathOf(ledgerFile(w));
+  return fs.existsSync(dp) ? fs.readFileSync(dp, "utf8") : "";
+};
+const marked = (w: W, n: number | string): boolean => new RegExp(`- \\[x\\] ${n}\\. `).test(doneOf(w));
 async function until(pred: () => boolean, ms = 8000): Promise<void> {
   const end = Date.now() + ms;
   while (!pred() && Date.now() < end) await tick(50);

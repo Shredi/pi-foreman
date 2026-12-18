@@ -8,10 +8,11 @@ import { spawnSync } from "node:child_process";
 import { describe, test } from "node:test";
 import { mulberry32 } from "./_prng.ts";
 import { main, overLimit } from "../ledger-guard-write.ts";
+import { createFileRoot, type RecordRoots } from "../paritykit.ts";
+import { mkTestTmp, rmTestTmp } from "./_tmpbase.ts";
+
 import { needPython, runLive, type VolatileField } from "./_parity.ts";
 import { ITEM_LINE_MAX } from "../ledgerrules.ts";
-import type { RecordRoots } from "../paritykit.ts";
-
 const SCRIPT = path.resolve(import.meta.dirname, "..", "..", "..", "core", "scripts", "ledger_guard_write.py");
 const FLAGS = [["-X", "utf8", "-E", "-s"], ["-I"]];
 const VOLATILE: VolatileField[] = JSON.parse(fs.readFileSync(path.resolve(import.meta.dirname, "..", "parity", "ledger_guard_write", "parity-volatile.json"), "utf8")).map(
@@ -64,6 +65,13 @@ const CASES: Case[] = [
   { name: "ledger name not a segment", stdin: write(".workflow/LEDGERx.md", BASE), files: { ".workflow/LEDGERx.md": BASE, ...marker("x") } },
   { name: "archive name dash", stdin: write(".workflow/LEDGER-a-archive.md", BASE), files: { ".workflow/LEDGER-a-archive.md": BASE, ...marker("x") } },
   { name: "archive name underscore", stdin: write(".workflow/LEDGER_a_archive.md", BASE), files: { ".workflow/LEDGER_a_archive.md": BASE, ...marker("x") } },
+  { name: "done.md name excluded", stdin: write(".workflow/LEDGER-a.done.md", LONG), files: { ".workflow/LEDGER-a.done.md": BASE, ...marker("x") } },
+  { name: "done.md closed-id collision on new ledger", stdin: write(LED, "- [ ] 01. dup\n- [ ] 3. new\n- [ ] V. v\n"), files: { ".workflow/LEDGER-a.done.md": "- [x] 1. old\n- [x] 2. two\n- [x] V. done\n" } },
+  { name: "done.md closed-id collision on bound ledger", stdin: write(LED, "- [ ] 2. dup\n- [ ] 4. ok\n"), files: { [LED]: BASE, ...marker(LED), ".workflow/LEDGER-a.done.md": "- [x] 2. old\n" } },
+  { name: "done.md closed-id non-colliding passes", stdin: write(LED, "- [ ] 3. new\n- [ ] V. verify\n"), files: { ".workflow/LEDGER-a.done.md": "- [x] 1. old\n- [~] deferred: why — 2. two\n" } },
+  { name: "done.md fenced ids ignored on both sides", stdin: write(LED, "```\n- [ ] 1. fenced\n```\n- [ ] 2. ok\n"), files: { ".workflow/LEDGER-a.done.md": "- [x] 1. old\n```\n- [x] 2. fenced\n```\n" } },
+  { name: "done.md symlink ignored", stdin: write(LED, "- [ ] 1. ok\n"), files: { ".workflow/real.done.md": "- [x] 1. old\n" }, setup: link("real.done.md", ".workflow/LEDGER-a.done.md", "file") },
+  { name: "done.md outside symlink ignored", stdin: write(LED, "- [ ] 1. ok\n"), setup: link("/nonexistent/outside.done.md", ".workflow/LEDGER-a.done.md", "file") },
   { name: "dotted topic", stdin: write(".workflow/LEDGER-a.b.md", LONG), files: { ".workflow/LEDGER-a.b.md": BASE } },
   { name: "new file ok", stdin: write(LED, BASE) },
   { name: "new file over limit", stdin: write(LED, `- [ ] 1. ${LONG}\n`) },
@@ -166,6 +174,34 @@ describe("ledger-guard-write.ts units", () => {
   test("overLimit: only the first offending line", () => {
     assert.deepEqual(overLimit("", `- [ ] 1. ${LONG}\n- [ ] 2. ${LONG}\n`), ["1", 9 + LONG.length]);
     assert.equal(overLimit(`- [ ] 1. ${LONG}\n`, `- [ ] 1. ${LONG}\n`), null);
+  });
+
+  test("done.md excluded and closed-id collision denied with next free id", async (t) => {
+    const root = fs.realpathSync.native(mkTestTmp("lgw-done-"));
+    t.after(() => rmTestTmp(root));
+    const cwd = path.join(root, "repo");
+    const tmp = path.join(root, "tmp");
+    fs.mkdirSync(path.join(cwd, ".workflow"), { recursive: true });
+    fs.mkdirSync(tmp, { recursive: true });
+    fs.writeFileSync(path.join(cwd, ".workflow", "LEDGER-a.done.md"), "- [x] 1. one\n- [x] 2. two\n- [x] V. done\n");
+    fs.writeFileSync(path.join(tmp, `fable-orch-model-${SID}.json`), JSON.stringify({ started: 1, ledger: "other.md" }));
+    const io = (stdin: string) => ({
+      fs: createFileRoot(root, { cwd }),
+      env: { TMPDIR: tmp, FABLE_ORCH_METRICS: "0" },
+      cwd,
+      stdin,
+      now: () => 1_700_000_000_000,
+      fetch,
+      spawn: () => { throw new Error("unexpected spawn"); },
+    });
+
+    const allowDone = await main([], io(write(".workflow/LEDGER-a.done.md", BASE)));
+    assert.equal(allowDone.stdout, "");
+
+    const denyCollide = await main([], io(write(LED, "- [ ] 01. dup\n- [ ] 3. three\n- [ ] V. v\n")));
+    const parsed = JSON.parse(denyCollide.stdout) as { hookSpecificOutput: { permissionDecision: string; permissionDecisionReason: string } };
+    assert.equal(parsed.hookSpecificOutput.permissionDecision, "deny");
+    assert.match(parsed.hookSpecificOutput.permissionDecisionReason, /item id\(s\) 1, V already exist in LEDGER-a\.done\.md \(next free id: 4\)/);
   });
 });
 

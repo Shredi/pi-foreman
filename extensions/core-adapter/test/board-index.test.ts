@@ -13,7 +13,11 @@ test("runLedger: a `ledger` entry answers the status run; the init still binds t
   const seen: string[][] = [];
   t.after(injectBoard({ ledger: async () => async (argv) => (seen.push(argv), { exit: 0, stdout: `BOARD-LEDGER ${argv.join(" ")}`, stderr: "" }) }));
   const r = await tools.get("foreman_ledger")!.execute("id", { action: "init", topic: "board", texts: ["one"] }, undefined, undefined, a.ctx);
-  const text = r.content.map((c) => c.text).join("\n");
+  const initText = r.content.map((c) => c.text).join("\n");
+  assert.match(initText, /created .*LEDGER-board\.md/);
+  assert.match(initText, /counts: 2 open, 0 closed/);
+  const s = await tools.get("foreman_ledger")!.execute("id2", { action: "status" }, undefined, undefined, a.ctx);
+  const text = s.content.map((c) => c.text).join("\n");
   assert.ok(seen.some((argv) => argv[0] === "status"), text);
   assert.match(text, /BOARD-LEDGER status/);
 });

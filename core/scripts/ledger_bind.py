@@ -145,13 +145,13 @@ def _tool_failed(response):
 def _is_live_ledger_name(name):
     """Same live-name filter as active_ledger_in() in both guards:
     `LEDGER*.md`, case-insensitive, "ledger" a whole segment, and not
-    retired via a trailing -archive.md/_archive.md."""
+    retired via a trailing -archive.md/_archive.md/.done.md."""
     low = name.lower()
     if not (low.startswith("ledger") and low.endswith(".md")):
         return False
     if low[6:7] not in (".", "-", "_"):
         return False
-    if low.endswith("-archive.md") or low.endswith("_archive.md"):
+    if low.endswith("-archive.md") or low.endswith("_archive.md") or low.endswith(".done.md"):
         return False
     return True
 

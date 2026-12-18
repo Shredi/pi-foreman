@@ -55,6 +55,7 @@ Configuration:
 import json
 import os
 import re
+import stat
 import sys
 import tempfile
 import time
@@ -121,15 +122,76 @@ def session_marker_path(session_id):
 def _is_live_ledger_name(name):
     """Same live-name filter as active_ledger_in()/ledger_bind.py:
     `LEDGER*.md`, case-insensitive, "ledger" a whole segment, and not
-    retired via a trailing -archive.md/_archive.md."""
+    retired via a trailing -archive.md/_archive.md/.done.md."""
     low = name.lower()
     if not (low.startswith("ledger") and low.endswith(".md")):
         return False
     if low[6:7] not in (".", "-", "_"):
         return False
-    if low.endswith("-archive.md") or low.endswith("_archive.md"):
+    if low.endswith("-archive.md") or low.endswith("_archive.md") or low.endswith(".done.md"):
         return False
     return True
+
+
+def done_path_of(path):
+    """Sibling `.done.md` path for a ledger path."""
+    if path.lower().endswith(".md"):
+        return path[:-3] + ".done.md"
+    return path + ".done.md"
+
+
+def log_path_of(path):
+    """Sibling `.log` path for a ledger path."""
+    if path.lower().endswith(".md"):
+        return path[:-3] + ".log"
+    return path + ".log"
+
+
+REF_HEADER_RE = re.compile(r"^\s*(?:Done|Log)\s*:")
+_TIER_HEADER_RE = re.compile(r"^\s*Tier\s*:", re.IGNORECASE)
+_TITLE_HEADER_RE = re.compile(r"^#\s+")
+
+
+def insert_ledger_refs(lines, ledger_path, eol):
+    """Insert `Done: ... | Log: ...` once under Tier:, else # Title, else index 0."""
+    head = lines[:40]
+    if any(REF_HEADER_RE.match(line) for line in head):
+        return False
+    ref_line = (
+        f"Done: {os.path.basename(done_path_of(ledger_path))} "
+        f"| Log: {os.path.basename(log_path_of(ledger_path))}{eol}"
+    )
+    idx = None
+    for i, line in enumerate(head):
+        if _TIER_HEADER_RE.match(line):
+            idx = i + 1
+            break
+    if idx is None:
+        for i, line in enumerate(head):
+            if _TITLE_HEADER_RE.match(line):
+                idx = i + 1
+                break
+    if idx is None:
+        idx = 0
+    if idx > 0 and idx == len(lines) and eol and not lines[idx - 1].endswith(("\n", "\r")):
+        lines[idx - 1] += eol
+    lines.insert(idx, ref_line)
+    return True
+
+
+def _item_ids(text):
+    """Set of normalized item IDs outside ``` fences (`V` or canonical int strings)."""
+    ids = set()
+    fenced = False
+    for line in text.splitlines():
+        if line.lstrip().startswith("```"):
+            fenced = not fenced
+            continue
+        m = None if fenced else _ITEM_LINE_RE.match(line)
+        if m:
+            raw = m.group("id")
+            ids.add("V" if raw.upper() == "V" else str(int(raw)))
+    return ids
 
 
 def _metric(event, session_id=None, **extra):
@@ -242,6 +304,46 @@ def _guard(data):
                 }
             }))
             return
+
+        done_path = done_path_of(real)
+        try:
+            st = os.lstat(done_path)
+        except OSError:
+            st = None
+        if st is not None and stat.S_ISREG(st.st_mode):
+            done_text = None
+            try:
+                with open(done_path, encoding="utf-8", errors="replace") as f:
+                    done_text = f.read()
+            except OSError:
+                done_text = None
+            if done_text is not None:
+                done_ids = _item_ids(done_text)
+                written_ids = _item_ids(content)
+                overlap = done_ids & written_ids
+                if overlap:
+                    colliding = sorted(
+                        overlap,
+                        key=lambda x: (1, 0) if x == "V" else (0, int(x)),
+                    )
+                    nums = [int(x) for x in (done_ids | written_ids) if x != "V"]
+                    next_id = max(nums, default=0) + 1
+                    done_basename = os.path.basename(done_path)
+                    _metric("write_deny_closed_id", data.get("session_id"),
+                            path=os.path.basename(real), ids=colliding)
+                    print(json.dumps({
+                        "hookSpecificOutput": {
+                            "hookEventName": "PreToolUse",
+                            "permissionDecision": "deny",
+                            "permissionDecisionReason": (
+                                f"Ledger write denied: item id(s) {', '.join(colliding)} "
+                                f"already exist in {done_basename} (next free id: {next_id}). "
+                                f"Keep closed items in {done_basename} and use {next_id} or "
+                                "higher for new items."
+                            ),
+                        }
+                    }))
+                    return
 
     if not exists:
         return  # brand-new file: this IS how a ledger gets created

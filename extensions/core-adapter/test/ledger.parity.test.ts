@@ -1149,3 +1149,275 @@ describe("known parity exception: argparse invalid-choice quoting", () => {
     words.forEach((w, i) => assert.equal(closestMatch(w, choices), out[i], JSON.stringify(w)));
   });
 });
+
+describe("ledger-slim Phase 1B: .done.md split, lazy sweep, cross-file lookup, and safety", () => {
+  const writeOf = (obs: { writes: Map<string, Buffer> }, name: string): string | undefined => {
+    for (const [k, v] of obs.writes) if (path.basename(k) === name) return v.toString("utf8");
+    return undefined;
+  };
+  const RUN = async (
+    t: Parameters<typeof needPython>[0],
+    argv: string[],
+    files: Record<string, string>,
+  ) => {
+    const py = await needPython(t);
+    if (!py) return null;
+    const results = await runLive(py, { python: { script: SCRIPT }, main, argv, files, flagSets: [MAIN_FLAGS[0]!] });
+    for (const r of results) assert.equal(r.comparison.equal, true, `${argv.join(" ")}: ${JSON.stringify(r.comparison.diffs)}`);
+    return results[0]!;
+  };
+
+  test("mark moves item to .done.md (no # Done header) and inserts static Done|Log header under Tier:", async (t) => {
+    const ledger = "# Ledger: demo\nTier: standard\n\n- [ ] 1. first\n- [ ] 2. second\n- [ ] V. verify\n";
+    const r = await RUN(t, [...f, "mark", "1", "ok"], L(ledger));
+    if (!r) return;
+    assert.equal(r.ts.exit, 0);
+    assert.equal(
+      writeOf(r.ts, "LEDGER-x.md"),
+      "# Ledger: demo\nTier: standard\nDone: LEDGER-x.done.md | Log: LEDGER-x.log\n\n- [ ] 2. second\n- [ ] V. verify\n",
+    );
+    assert.equal(writeOf(r.ts, "LEDGER-x.done.md"), "- [x] 1. first — ok\n");
+  });
+
+  test("defer moves item to .done.md and inserts static Done|Log header under # Title", async (t) => {
+    const ledger = "# Ledger: demo\n\n- [ ] 1. first\n- [ ] V. verify\n";
+    const r = await RUN(t, [...f, "defer", "1", "later"], L(ledger));
+    if (!r) return;
+    assert.equal(r.ts.exit, 0);
+    assert.equal(
+      writeOf(r.ts, "LEDGER-x.md"),
+      "# Ledger: demo\nDone: LEDGER-x.done.md | Log: LEDGER-x.log\n\n- [ ] V. verify\n",
+    );
+    assert.equal(writeOf(r.ts, "LEDGER-x.done.md"), "- [~] deferred: later — 1. first\n");
+  });
+
+  test("trailing > hint lines move with closed item; blank-separated or fenced > lines stay", async (t) => {
+    const ledger = [
+      "# Ledger: demo",
+      "- [ ] 1. first",
+      "  > hint a",
+      "\t> hint b",
+      "",
+      "  > orphan quote",
+      "- [x] 2. done",
+      "  > keep with 2",
+      "```",
+      "  > fenced quote",
+      "```",
+      "- [ ] V. verify",
+      "",
+    ].join("\n");
+    const r = await RUN(t, [...f, "mark", "1"], L(ledger));
+    if (!r) return;
+    assert.equal(r.ts.exit, 0);
+    assert.equal(
+      writeOf(r.ts, "LEDGER-x.md"),
+      [
+        "# Ledger: demo",
+        "Done: LEDGER-x.done.md | Log: LEDGER-x.log",
+        "",
+        "  > orphan quote",
+        "```",
+        "  > fenced quote",
+        "```",
+        "- [ ] V. verify",
+        "",
+      ].join("\n"),
+    );
+    assert.equal(
+      writeOf(r.ts, "LEDGER-x.done.md"),
+      "- [x] 1. first\n  > hint a\n\t> hint b\n- [x] 2. done\n  > keep with 2\n",
+    );
+  });
+
+  test("lazy sweep on add/note sweeps [x]/[X]/[~] and leaves [?] in place; header ref inserted once at index 0", async (t) => {
+    const ledger = "- [X] 1. upper\n- [~] deferred: r — 2. def\n- [?] 3. unknown\n- [ ] 4. open\n";
+    const r = await RUN(t, [...f, "add", "new item"], L(ledger));
+    if (!r) return;
+    assert.equal(r.ts.exit, 0);
+    assert.equal(
+      writeOf(r.ts, "LEDGER-x.md"),
+      "Done: LEDGER-x.done.md | Log: LEDGER-x.log\n- [?] 3. unknown\n- [ ] 4. open\n- [ ] 5. new item\n",
+    );
+    assert.equal(
+      writeOf(r.ts, "LEDGER-x.done.md"),
+      "- [X] 1. upper\n- [~] deferred: r — 2. def\n",
+    );
+  });
+
+  test("status is read-only and never creates .done.md", async (t) => {
+    const r = await RUN(t, [...f, "status"], L(BASIC));
+    if (!r) return;
+    assert.equal(r.ts.exit, 0);
+    assert.equal(writeOf(r.ts, "LEDGER-x.done.md"), undefined);
+    assert.equal(writeOf(r.ts, "LEDGER-x.md"), undefined);
+  });
+
+  test("add and note on open-only ledger create no .done.md", async (t) => {
+    const r1 = await RUN(t, [...f, "add", "second"], L(SHORT_LEDGER));
+    if (!r1) return;
+    assert.equal(writeOf(r1.ts, "LEDGER-x.done.md"), undefined);
+    const r2 = await RUN(t, [...f, "note", "1", "n"], L(SHORT_LEDGER));
+    if (!r2) return;
+    assert.equal(writeOf(r2.ts, "LEDGER-x.done.md"), undefined);
+  });
+
+  test("add numbers max+1 across both live and .done.md even when live has 0 items", async (t) => {
+    const files = {
+      "LEDGER-x.md": "# Ledger\nDone: LEDGER-x.done.md | Log: LEDGER-x.log\n",
+      "LEDGER-x.done.md": "- [x] 1. one\n- [~] deferred: r — 4. four\n- [x] V. verify\n",
+    };
+    const r = await RUN(t, [...f, "add", "five"], files);
+    if (!r) return;
+    assert.equal(r.ts.exit, 0);
+    assert.equal(
+      writeOf(r.ts, "LEDGER-x.md"),
+      "# Ledger\nDone: LEDGER-x.done.md | Log: LEDGER-x.log\n- [ ] 5. five\n",
+    );
+  });
+
+  test("note on item in .done.md updates .done.md and leaves live .md untouched (content and mtime)", async (t) => {
+    const py = await needPython(t);
+    if (!py) return;
+    const files = {
+      "LEDGER-x.md": "# Ledger\nDone: LEDGER-x.done.md | Log: LEDGER-x.log\n- [ ] 2. open\n- [x] 3. un-swept\n",
+      "LEDGER-x.done.md": "- [x] 1. first\n",
+    };
+    const r = await RUN(t, [...f, "note", "1", "post note"], files);
+    if (!r) return;
+    assert.equal(r.ts.exit, 0);
+    assert.equal(writeOf(r.ts, "LEDGER-x.md"), undefined);
+    assert.equal(writeOf(r.ts, "LEDGER-x.done.md"), "- [x] 1. first — post note\n");
+
+    // Also verify live mtime is literally unchanged in both Python and TS
+    const d = fs.realpathSync.native(mkTestTmp("ledger-mtime-"));
+    try {
+      const livePath = path.join(d, "LEDGER-x.md");
+      const donePath = path.join(d, "LEDGER-x.done.md");
+      fs.writeFileSync(livePath, files["LEDGER-x.md"]);
+      fs.writeFileSync(donePath, files["LEDGER-x.done.md"]);
+      const oldTime = new Date(1_700_000_000_000);
+      fs.utimesSync(livePath, oldTime, oldTime);
+      const beforeMtime = fs.statSync(livePath).mtimeMs;
+      const out = runLedger(["-f", "LEDGER-x.md", "note", "1", "post note"], { fs: createFileRoot(d, { cwd: d }), env: {}, cwd: d });
+      assert.equal(out.exit, 0, out.stderr);
+      assert.equal(fs.statSync(livePath).mtimeMs, beforeMtime);
+      const pyRes = spawnSync(py.executable, ["-X", "utf8", "-E", "-s", SCRIPT, "-f", "LEDGER-x.md", "note", "1", "another"], { cwd: d, encoding: "utf8" });
+      assert.equal(pyRes.status, 0, pyRes.stderr);
+      assert.equal(fs.statSync(livePath).mtimeMs, beforeMtime);
+    } finally {
+      rmTestTmp(d);
+    }
+  });
+
+  test("mark and defer on already-closed items in .done.md refuse with exact message", async (t) => {
+    const files = {
+      "LEDGER-x.md": "# Ledger\nDone: LEDGER-x.done.md | Log: LEDGER-x.log\n- [ ] V. verify\n",
+      "LEDGER-x.done.md": "- [x] 1. done\n- [~] deferred: r — 2. def\n- [x] V. v\n",
+    };
+    const r1 = await RUN(t, [...f, "mark", "1"], files);
+    if (!r1) return;
+    assert.equal(r1.ts.exit, 1);
+    assert.equal(nl(r1.ts.stderr), "ledger: item 1 is not open (already done); cannot mark it\n");
+
+    const r2 = await RUN(t, [...f, "defer", "2", "why"], files);
+    if (!r2) return;
+    assert.equal(r2.ts.exit, 1);
+    assert.equal(nl(r2.ts.stderr), "ledger: item 2 is not open (deferred); cannot defer it\n");
+  });
+
+  test("idempotent rerun / interrupted save: matching closed item in live and .done.md deduplicates", async (t) => {
+    const files = {
+      "LEDGER-x.md": "- [x] 1. first — extra\n  > new hint\n- [ ] 2. second\n",
+      "LEDGER-x.done.md": "- [x] 1. first\n  > old hint\n",
+    };
+    const r = await RUN(t, [...f, "note", "1", "more"], files);
+    if (!r) return;
+    assert.equal(r.ts.exit, 0);
+    assert.equal(
+      writeOf(r.ts, "LEDGER-x.md"),
+      "Done: LEDGER-x.done.md | Log: LEDGER-x.log\n- [ ] 2. second\n",
+    );
+    assert.equal(
+      writeOf(r.ts, "LEDGER-x.done.md"),
+      "- [x] 1. first — extra — more\n  > new hint\n",
+    );
+  });
+
+  test("colliding ID with different text: mark/defer close live (prefer_live), note prefers open live, ambiguous if both closed", async (t) => {
+    const filesOpen = {
+      "LEDGER-x.md": "- [ ] 1. brand new task\n- [ ] V. verify\n",
+      "LEDGER-x.done.md": "- [x] 1. older task\n",
+    };
+    const rNote = await RUN(t, [...f, "note", "1", "wip"], filesOpen);
+    if (!rNote) return;
+    assert.equal(rNote.ts.exit, 0);
+    assert.equal(writeOf(rNote.ts, "LEDGER-x.md"), "- [ ] 1. brand new task — wip\n- [ ] V. verify\n");
+
+    const rMark = await RUN(t, [...f, "mark", "1"], filesOpen);
+    if (!rMark) return;
+    assert.equal(rMark.ts.exit, 0);
+    assert.equal(writeOf(rMark.ts, "LEDGER-x.done.md"), "- [x] 1. older task\n- [x] 1. brand new task\n");
+
+    const filesBothClosed = {
+      "LEDGER-x.md": "- [x] 1. brand new task\n",
+      "LEDGER-x.done.md": "- [x] 1. older task\n",
+    };
+    const rAmb = await RUN(t, [...f, "note", "1", "n"], filesBothClosed);
+    if (!rAmb) return;
+    assert.equal(rAmb.ts.exit, 1);
+    assert.match(nl(rAmb.ts.stderr), /^ledger: item 1 is ambiguous/);
+  });
+
+  test("duplicate within .done.md alone refuses as ambiguous", async (t) => {
+    const files = {
+      "LEDGER-x.md": "- [ ] 2. open\n",
+      "LEDGER-x.done.md": "- [x] 1. a\n- [x] 1. b\n",
+    };
+    const r = await RUN(t, [...f, "note", "1", "x"], files);
+    if (!r) return;
+    assert.equal(r.ts.exit, 1);
+    assert.equal(nl(r.ts.stderr), "ledger: item 1 is ambiguous in LEDGER-x.done.md (lines 1, 2)\n");
+  });
+
+  test("symlink or directory .done.md is refused", { skip: WIN }, async (t) => {
+    const rLink = await sideBySide(t, {
+      setup: (d) => {
+        fs.writeFileSync(path.join(d, "LEDGER-x.md"), SHORT_LEDGER);
+        fs.writeFileSync(path.join(d, "other.md"), "- [x] 2. x\n");
+        fs.symlinkSync("other.md", path.join(d, "LEDGER-x.done.md"));
+      },
+      argv: () => ["-f", "LEDGER-x.md", "status"],
+    });
+    if (!rLink) return;
+    assert.equal(rLink.py.exit, 1);
+    assert.match(rLink.py.stderr, /^ledger: done file is not a regular file: LEDGER-x\.done\.md\n$/);
+    assert.deepEqual(rLink.ts, rLink.py);
+
+    const rDir = await sideBySide(t, {
+      setup: (d) => {
+        fs.writeFileSync(path.join(d, "LEDGER-x.md"), SHORT_LEDGER);
+        fs.mkdirSync(path.join(d, "LEDGER-x.done.md"));
+      },
+      argv: () => ["-f", "LEDGER-x.md", "status"],
+    });
+    if (!rDir) return;
+    assert.equal(rDir.py.exit, 1);
+    assert.deepEqual(rDir.ts, rDir.py);
+  });
+
+  test("CRLF preserved in live and .done.md, and appending when .done.md lacks final EOL", async (t) => {
+    const r1 = await RUN(t, [...f, "mark", "1"], L("# L\r\n\r\n- [ ] 1. a\r\n- [ ] V. v\r\n"));
+    if (!r1) return;
+    assert.equal(writeOf(r1.ts, "LEDGER-x.md"), "# L\r\nDone: LEDGER-x.done.md | Log: LEDGER-x.log\r\n\r\n- [ ] V. v\r\n");
+    assert.equal(writeOf(r1.ts, "LEDGER-x.done.md"), "- [x] 1. a\r\n");
+
+    const r2 = await RUN(t, [...f, "mark", "2"], {
+      "LEDGER-x.md": "- [ ] 2. b\r\n",
+      "LEDGER-x.done.md": "- [x] 1. a\r\n- [x] 0. zero",
+    });
+    if (!r2) return;
+    assert.equal(writeOf(r2.ts, "LEDGER-x.done.md"), "- [x] 1. a\r\n- [x] 0. zero\r\n- [x] 2. b\r\n");
+  });
+});
+

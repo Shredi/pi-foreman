@@ -7,7 +7,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { Classifier, NO_READS, ProtectedCache, WITHHELD, WITHHELD_TEXT, judgeRequestText, judgeSystemPrompt, protectedRequestText, protectedSystemPrompt } from "../classifier.ts";
 import type { ClassifierCtx, JudgeCall, ProtectedCall, ProtectedCheckCtx } from "../classifier.ts";
-import { LAUNCH_TASK_ENTRY, cutHead, cutTo, cutTask, ledgerTaskText, readBrief, readBriefFull, restoreLaunchTask, stripBriefFooter } from "../judgecontext.ts";
+import { LAUNCH_TASK_ENTRY, cutHead, cutTo, cutTask, ledgerJudgeText, ledgerTaskText, readBrief, readBriefFull, restoreLaunchTask, stripBriefFooter } from "../judgecontext.ts";
 import type { ProtectedMatch } from "../protected.ts";
 
 type Reply = string | Error | ((text: string) => string);
@@ -350,6 +350,11 @@ test("restoreLaunchTask takes the entry of this session id and skips a copied on
 test("ledgerTaskText: the title and the open items, empty without a ledger", () => {
   assert.equal(ledgerTaskText(null), "");
   assert.equal(ledgerTaskText("# judge-context\nTier: standard\n\n- [ ] 1. open item\n- [x] 2. done item\n"), "judge-context\n- [ ] 1. open item");
+});
+
+test("ledgerJudgeText: ignores Done/Log header line and keeps title, open items and foreman notes", () => {
+  const ledger = "# judge-context\nTier: standard\nDone: LEDGER-t.done.md | Log: LEDGER-t.log\n\n- [ ] 1. open item\n  > foreman note\n- [x] 2. done item\n  > done note\n";
+  assert.equal(ledgerJudgeText(ledger), "judge-context\n- [ ] 1. open item\n> foreman note");
 });
 
 test("readBrief keeps the opening's last 400 characters (the go at its end) next to its first 1000; readBriefFull returns every brief whole", () => {

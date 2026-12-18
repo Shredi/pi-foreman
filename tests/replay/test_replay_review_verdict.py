@@ -37,7 +37,10 @@ class TestReviewVerdict(ReplayCase):
         launches = [(r["role"], r.get("occasion")) for r in events(rig, sid, "role_launch") if r["role"] == "reviewer"]
         self.assertEqual(launches, [("reviewer", "item"), ("reviewer", "high-stakes")], launches)
         ledger = (rig.project / ".workflow" / "LEDGER-qa.md").read_text("utf-8")
-        self.assertIn("- [x] 1. synthetic item", ledger)
+        done = (rig.project / ".workflow" / "LEDGER-qa.done.md").read_text("utf-8")
+        self.assertNotIn("- [x]", ledger)
+        self.assertNotIn("1. synthetic item", ledger)
+        self.assertIn("- [x] 1. synthetic item", done)
         launched = tool_results(recs + hs, "subagent")
         self.assertEqual([e for _, e, _ in launched], [False, False, False], launched)
         self.assertIn("occasion: high-stakes", launched[-1][2])
@@ -51,8 +54,11 @@ class TestReviewVerdict(ReplayCase):
         pi.wait_child_notify(timeout=180)
         pi.close()
         ledger = (rig.project / ".workflow" / "LEDGER-qi.md").read_text("utf-8")
+        done = (rig.project / ".workflow" / "LEDGER-qi.done.md").read_text("utf-8")
+        self.assertNotIn("- [x]", ledger)
         for n in (1, 4, 6):
-            self.assertRegex(ledger, r"- \[x\] %d\. " % n)
+            self.assertNotRegex(ledger, r"- \[ \] %d\. " % n)
+            self.assertRegex(done, r"- \[x\] %d\. " % n)
         for n in (2, 3, 5):
             self.assertRegex(ledger, r"- \[ \] %d\. " % n)
         self.assertIn("- [ ] V.", ledger)

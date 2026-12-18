@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { boundLedger, ensureSessionMarker, isLedgerTarget, markerPath } from "../marker.ts";
+import { boundLedger, ensureSessionMarker, isLedgerTarget, isLiveLedgerName, markerPath } from "../marker.ts";
 import { registerViaGlobalRegistry } from "../childext.ts";
 import { trackedTmp } from "./_tmpbase.ts";
 
@@ -25,6 +25,9 @@ test("session marker: core file name, started kept on re-run, binding read back"
   assert.equal(boundLedger(dir, "01ab-cd_ef!"), ledger);
   assert.equal(isLedgerTarget(ledger), true);
   assert.equal(isLedgerTarget(path.join(dir, ".workflow", "LEDGER-t-archive.md")), false);
+  assert.equal(isLedgerTarget(path.join(dir, ".workflow", "LEDGER-t.done.md")), false);
+  assert.equal(isLiveLedgerName("LEDGER-t.done.md"), false);
+  assert.equal(isLiveLedgerName("ledger_t.DONE.md"), false);
   assert.equal(isLedgerTarget(path.join(dir, "LEDGER-t.md")), false);
 });
 

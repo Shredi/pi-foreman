@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { LedgerGate } from "../ledgerlock.ts";
 import { writeHint } from "../hints.ts";
+import { logPathOf } from "../ledgerrules.ts";
 
 const made: string[] = [];
 after(() => { for (const d of made) fs.rmSync(d, { recursive: true, force: true }); });
@@ -23,43 +24,50 @@ function childMark(f: string, n: number): { finish: () => void } {
   return { finish: () => fs.writeFileSync(f, before.replace(new RegExp(`\\[ \\] ${n}\\.`), `[x] ${n}.`)) };
 }
 
-test("a hint requested while a ledger bash holds the gate is applied after it; mark and hint both survive", () => {
+test("a hint requested while a ledger bash holds the gate is applied after it; mark lands in .md and hint lands in .log", () => {
   const f = ledger();
+  const logFile = logPathOf(f);
   const g = new LedgerGate();
   g.hold("call-1");
   const child = childMark(f, 2);
   g.defer(() => void writeHint(f, ["2"], "review PASS"));
-  assert.ok(!fs.readFileSync(f, "utf8").includes("review PASS"), "deferred, not written yet");
+  assert.equal(fs.existsSync(logFile), false, "deferred, not written yet");
   child.finish();
   g.release("call-1");
   const out = fs.readFileSync(f, "utf8");
   assert.match(out, /\[x\] 2\./);
-  assert.match(out, /review PASS/);
+  assert.doesNotMatch(out, /review PASS/);
+  assert.match(fs.readFileSync(logFile, "utf8"), /\[2\] review PASS/);
 });
 
-test("without the gate the same interleaving loses the mark (the bug)", () => {
+test("without the gate a concurrent hint writes .log immediately while child mark updates .md", () => {
   const f = ledger();
+  const logFile = logPathOf(f);
   const child = childMark(f, 2);
   writeHint(f, ["2"], "review PASS");
   child.finish();
-  assert.ok(!fs.readFileSync(f, "utf8").includes("review PASS"));
+  assert.match(fs.readFileSync(f, "utf8"), /\[x\] 2\./);
+  assert.match(fs.readFileSync(logFile, "utf8"), /\[2\] review PASS/);
 });
 
-test("no ledger call in flight: a hint is written immediately", () => {
+test("no ledger call in flight: a hint is written immediately to .log", () => {
   const f = ledger();
+  const logFile = logPathOf(f);
   const g = new LedgerGate();
   g.defer(() => void writeHint(f, ["1"], "launched"));
-  assert.match(fs.readFileSync(f, "utf8"), /launched/);
+  assert.doesNotMatch(fs.readFileSync(f, "utf8"), /launched/);
+  assert.match(fs.readFileSync(logFile, "utf8"), /\[1\] launched/);
 });
 
-test("release on timeout frees the lock and applies the deferred hint", async () => {
+test("release on timeout frees the lock and applies the deferred hint to .log", async () => {
   const f = ledger();
+  const logFile = logPathOf(f);
   const g = new LedgerGate(20);
   g.hold("lost");
   g.defer(() => void writeHint(f, ["1"], "late hint"));
-  assert.ok(!fs.readFileSync(f, "utf8").includes("late hint"));
+  assert.equal(fs.existsSync(logFile), false);
   await new Promise((r) => setTimeout(r, 80));
-  assert.match(fs.readFileSync(f, "utf8"), /late hint/);
+  assert.match(fs.readFileSync(logFile, "utf8"), /\[1\] late hint/);
 });
 
 test("an exclusive queued before the hold runs first; the hold, taken after the handler's last await, then blocks later exclusives (no deadlock via reviewSync)", async () => {
@@ -77,8 +85,9 @@ test("an exclusive queued before the hold runs first; the hold, taken after the 
   assert.deepEqual(order, ["review", "later"]);
 });
 
-test("exclusive waits for a hold, then runs; a deferred hint lands after the exclusive run", async () => {
+test("exclusive waits for a hold, then runs; a deferred hint lands in .log after the exclusive run", async () => {
   const f = ledger();
+  const logFile = logPathOf(f);
   const g = new LedgerGate();
   g.hold("c");
   const order: string[] = [];
@@ -96,7 +105,7 @@ test("exclusive waits for a hold, then runs; a deferred hint lands after the exc
   const out = fs.readFileSync(f, "utf8");
   assert.deepEqual(order, ["run"]);
   assert.match(out, /\[x\] 1\./);
-  assert.match(out, /hint during run/);
+  assert.match(fs.readFileSync(logFile, "utf8"), /\[1\] hint during run/);
 });
 
 test("exclusive releases when fn throws; no deadlock afterwards", async () => {

@@ -5,6 +5,7 @@ import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { test } from "node:test";
+import { logPathOf } from "../ledgerrules.ts";
 import { endWith, type Ended } from "./_hsrig.ts";
 import { patientSpawner } from "./_light-spawner.ts";
 import { world } from "./_r46world.ts";
@@ -84,11 +85,13 @@ test("item 6: a climb relaunch of the normal reviewer keeps the ledger lines of 
   assert.match(rest, /\[pi-foreman rung-up handoff\]/, "the handoff follows the block");
   assert.match(rest, /- \[x\] 1\. first thing/, "the ledger line of the cited item is kept");
   assert.doesNotMatch(rest, /- \[x\] 3\. third thing/, "the findings' item 3 pulled no ledger line");
-  const ledger = fs.readFileSync(path.join(w.project, ".workflow", "LEDGER-x.md"), "utf8");
+  const ledgerPath = path.join(w.project, ".workflow", "LEDGER-x.md");
+  const ledger = fs.readFileSync(ledgerPath, "utf8");
+  const logText = fs.readFileSync(logPathOf(ledgerPath), "utf8");
   const note = `reviewer launched (run ${`run-${s.id}`.slice(0, 8)})`;
-  const section = (id: string) => ledger.slice(ledger.indexOf(`- [x] ${id}.`)).split(/\n- \[/)[0];
-  assert.ok(section("1").includes(note), "the note names the cited item");
-  assert.ok(!section("3").includes(note), "the findings' item 3 got no note");
+  assert.doesNotMatch(ledger, /reviewer launched/, "hints go to .log, not live .md");
+  assert.ok(logText.includes(`[1] ${note}`), "the log note names the cited item");
+  assert.ok(!logText.includes(`[3] ${note}`) && !logText.includes(`,3] ${note}`), "the findings' item 3 got no note");
 });
 
 test("item 2: a [high-stakes] launch is never refused as a repeat: right after a normal PASS with nothing changed an item review is, the pass is not", async (t) => {

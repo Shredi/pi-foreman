@@ -116,6 +116,40 @@ class RecordInput(unittest.TestCase):
             self.assertEqual(ff.main(["extract", "--files-from", str(self.files)]), 2)
 
 
+class LedgerItemsHelpers(unittest.TestCase):
+    def test_ledger_items_ignores_done_when_picking_newest_and_reads_done_sibling(self):
+        import os
+        with tempfile.TemporaryDirectory() as tmp:
+            wf = Path(tmp) / ".workflow"
+            wf.mkdir()
+            live = wf / "LEDGER-alpha.md"
+            done = wf / "LEDGER-alpha.done.md"
+            other_done = wf / "LEDGER-older.done.md"
+            live.write_text("# Ledger: alpha\n\n- [ ] 2. open item\n", "utf-8")
+            done.write_text("- [x] 1. closed item\n- [~] deferred: later — 3. deferred item\n", "utf-8")
+            other_done.write_text("- [x] 1. wrong older done\n- [x] 2. wrong open\n", "utf-8")
+            os.utime(live, (1000, 1000))
+            os.utime(done, (2000, 2000))
+            os.utime(other_done, (3000, 3000))
+            self.assertEqual(ff.ledger_items(tmp, [1, 2, 3]), [
+                "1. closed item",
+                "2. open item",
+                "3. deferred item",
+            ])
+
+    def test_ledger_items_skips_symlink_done_sibling(self):
+        import os
+        with tempfile.TemporaryDirectory() as tmp:
+            wf = Path(tmp) / ".workflow"
+            wf.mkdir()
+            live = wf / "LEDGER-alpha.md"
+            live.write_text("# Ledger: alpha\n\n- [ ] 2. open item\n", "utf-8")
+            outside = Path(tmp) / "outside.md"
+            outside.write_text("- [x] 1. secret\n", "utf-8")
+            os.symlink(str(outside), str(wf / "LEDGER-alpha.done.md"))
+            self.assertEqual(ff.ledger_items(tmp, [1, 2]), ["2. open item"])
+
+
 class Rescoring(unittest.TestCase):
     def test_score_from_the_record_of_each_fixture_cell(self):
         cells = json.loads((ROOT / "tests" / "fixtures" / "review_bench_cells.json").read_text("utf-8"))

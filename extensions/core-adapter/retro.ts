@@ -4,6 +4,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { HintLog } from "./hints.ts";
+import { readLedgerPair } from "./ledgerpath.ts";
 import { buildDigest, countersLine, retroEntry } from "./retrodigest.ts";
 
 /** Effective retro: an explicit `retro.enabled` boolean wins, else on in the interactive modes (tui, rpc). */
@@ -48,12 +49,7 @@ export class RetroState {
 
   /** session_before_compact: build the digest; it takes effect only when the compaction succeeds. */
   prepare(ledgerPath: string | null): void {
-    let ledger: string | null = null;
-    try {
-      ledger = ledgerPath ? fs.readFileSync(ledgerPath, "utf8") : null;
-    } catch {
-      // unreadable: the digest says open items 0 and names the path
-    }
+    const ledger = readLedgerPair(ledgerPath).combined;
     this.pending = buildDigest({ ledgerPath, ledger, closedBefore: this.closedBefore, hints: this.hints.last(8) });
   }
 

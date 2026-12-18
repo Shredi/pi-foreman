@@ -376,15 +376,31 @@ def default_branch_ref(repo):
 
 
 def ledger_items(top, nums):
-    """Text of ledger items `nums` from the newest `.workflow/LEDGER*.md` under `top`, or None."""
+    """Text of ledger items `nums` from the newest live `.workflow/LEDGER*.md` (and sibling `.done.md`) under `top`, or None."""
+    import stat
     try:
-        cands = sorted(Path(top, ".workflow").glob("LEDGER*.md"), key=lambda p: p.stat().st_mtime, reverse=True)
-        text = cands[0].read_text("utf-8", "replace") if cands else ""
+        cands = [
+            p for p in Path(top, ".workflow").glob("LEDGER*.md")
+            if not p.name.lower().endswith((".done.md", "-archive.md", "_archive.md"))
+        ]
+        cands.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+        if not cands:
+            return None
+        live = cands[0]
+        text = live.read_text("utf-8", "replace")
+        s = str(live)
+        done = Path(s[:-3] + ".done.md" if s.lower().endswith(".md") else s + ".done.md")
+        try:
+            st = done.lstat()
+        except OSError:
+            st = None
+        if st is not None and stat.S_ISREG(st.st_mode):
+            text += "\n" + done.read_text("utf-8", "replace")
     except OSError:
         return None
     out = []
     for n in nums:
-        m = re.search(r"^[ \t]*(?:[-*][ \t]+)?(?:\[.\][ \t]*)?%d[.)][ \t]+(.+)$" % n, text, re.M)
+        m = re.search(r"^[ \t]*(?:[-*][ \t]+)?(?:\[.\][ \t]*)?(?:deferred:.*? — )?%d[.)][ \t]+(.+)$" % n, text, re.M)
         if m:
             out.append("%d. %s" % (n, m.group(1).strip()))
     return out or None

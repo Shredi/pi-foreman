@@ -159,4 +159,56 @@ describe("Ledger.save through a failing rename", () => {
     assert.equal(o.st.renames, 1);
     assert.deepEqual(o.left, ["LEDGER-x.md"]);
   });
+
+  test("win32: mark saves .done.md first then live .md; EPERM retries on .done.md rename", () => {
+    const dir = fs.realpathSync.native(mkTestTmp("ledger-rename-done-"));
+    try {
+      fs.writeFileSync(path.join(dir, "LEDGER-x.md"), LEDGER);
+      const real = createFileRoot(dir, { cwd: dir });
+      const renamedTargets: string[] = [];
+      let doneAttempts = 0;
+      const sleeps: number[] = [];
+      const root: FileRoot = {
+        ...real,
+        rename(a, b) {
+          renamedTargets.push(path.basename(b));
+          if (path.basename(b) === "LEDGER-x.done.md" && doneAttempts++ < 2) {
+            throw errCode("EPERM");
+          }
+          real.rename(a, b);
+        },
+      };
+      const r = runLedger(
+        ["-f", "LEDGER-x.md", "mark", "1"],
+        { fs: root, env: {}, cwd: dir },
+        { platform: "win32", sleep: (ms) => void sleeps.push(ms) },
+      );
+      assert.equal(r.exit, 0, r.stderr);
+      assert.deepEqual(renamedTargets, ["LEDGER-x.done.md", "LEDGER-x.done.md", "LEDGER-x.done.md", "LEDGER-x.md"]);
+      assert.deepEqual(sleeps, [10, 20]);
+    } finally {
+      rmTestTmp(dir);
+    }
+  });
+
+  test("save order: if live .md rename fails, .done.md was already saved first", () => {
+    const dir = fs.realpathSync.native(mkTestTmp("ledger-save-order-"));
+    try {
+      fs.writeFileSync(path.join(dir, "LEDGER-x.md"), LEDGER);
+      const real = createFileRoot(dir, { cwd: dir });
+      const root: FileRoot = {
+        ...real,
+        rename(a, b) {
+          if (path.basename(b) === "LEDGER-x.md") throw errCode("EIO");
+          real.rename(a, b);
+        },
+      };
+      const r = runLedger(["-f", "LEDGER-x.md", "mark", "1"], { fs: root, env: {}, cwd: dir }, { platform: "linux" });
+      assert.equal(r.exit, 1);
+      assert.equal(fs.existsSync(path.join(dir, "LEDGER-x.done.md")), true);
+      assert.equal(fs.readFileSync(path.join(dir, "LEDGER-x.md"), "utf8"), LEDGER);
+    } finally {
+      rmTestTmp(dir);
+    }
+  });
 });

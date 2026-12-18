@@ -2,6 +2,9 @@
 // else the whole ledger, follow as scope context with no verdict on them.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { donePathOf } from "../ledgerrules.ts";
 import { world } from "./_r46world.ts";
 import { reviewLedgerBlock } from "../ledgerblock.ts";
 
@@ -39,4 +42,28 @@ test("D352: high-stakes fallback (no verdict list) is unchanged: whole ledger, n
   const b = reviewLedgerBlock(LEDGER, "", null);
   assert.match(b, /^\[pi-foreman ledger\] The ledger of this round/);
   assert.doesNotMatch(b, /Items for the verdict/);
+});
+
+test("dual-file: [pre-pr] launch and resume validate closed items in .done.md; normal review Scope context includes .done.md", async (t) => {
+  const w = world(t);
+  const a = await w.adapter("startup");
+  const ledgerFile = path.join(w.project, ".workflow", "LEDGER-x.md");
+  await a.writeLedger("# Ledger: x\nTier: standard\n\n- [ ] 2. open item\n- [ ] V. verify\n");
+  fs.writeFileSync(donePathOf(ledgerFile), "- [x] 1. closed item in done\n");
+
+  // Normal review Scope context includes closed items from .done.md
+  const normal = await a.reviewLaunch("review the diff");
+  assert.equal(normal.blocked, null, String(normal.blocked));
+  assert.match(normal.task, /Scope context[\s\S]*1\. closed item in done/);
+
+  // [pre-pr] launch naming closed item 1 from .done.md passes validation
+  const prePr = await a.reviewLaunch("[pre-pr] review item 1 and 2", { items: [1, 2] });
+  assert.equal(prePr.blocked, null, String(prePr.blocked));
+  assert.deepEqual(lineIds(prePr.task), ["1", "2"]);
+  assert.match(prePr.task, /1\. closed item in done/);
+
+  // [pre-pr] resume naming closed item 1 from .done.md passes validation
+  a.endRun(prePr.id, "Overall verdict: FAIL\n1. FAIL: needs check");
+  const res = (await a.fire("tool_call", { toolName: "subagent", toolCallId: "res1", input: { action: "resume", id: `run-${prePr.id}`, items: [1], message: "recheck item 1" } })) as { block?: boolean; reason?: string } | undefined;
+  assert.equal(res, undefined, String(res?.reason));
 });

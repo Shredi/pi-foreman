@@ -241,5 +241,39 @@ class ArchiveLinkTest(ArchiveBase):
         self.assertEqual(res["workflowArchive"], {"dir": str(dest), "files": 1})
 
 
+class ArchiveSinceSiblingsTest(ArchiveBase):
+    def test_since_preserves_done_and_log_siblings_and_skips_links(self):
+        put(self.wt, ".workflow/LEDGER-topic.md", "# Ledger: topic\n")
+        put(self.wt, ".workflow/LEDGER-topic.done.md", "- [x] 1. done\n")
+        put(self.wt, ".workflow/LEDGER-topic.log", "2026-01-01 hint\n")
+        put(self.wt, ".workflow/old-other.md", "old\n")
+        ledger = self.wt / ".workflow" / "LEDGER-topic.md"
+        done = self.wt / ".workflow" / "LEDGER-topic.done.md"
+        log = self.wt / ".workflow" / "LEDGER-topic.log"
+        old = self.wt / ".workflow" / "old-other.md"
+        for p in (ledger, done, log, old):
+            os.utime(p, (1000, 1000))
+        res = safe_ops.archive_workflow(str(self.wt), str(self.dest), since=2000, ledger=str(ledger))
+        self.assertEqual(sorted(res["copied"].keys()), [
+            ".workflow/LEDGER-topic.done.md",
+            ".workflow/LEDGER-topic.log",
+            ".workflow/LEDGER-topic.md",
+        ])
+        self.assertIn("1 files older than the session", res["leftOut"])
+
+    def test_since_skips_symlink_done_and_log_siblings(self):
+        put(self.wt, ".workflow/LEDGER-topic.md", "# Ledger: topic\n")
+        outside = self.tmp / "outside.txt"
+        outside.write_text("secret\n", "utf-8")
+        os.symlink(str(outside), str(self.wt / ".workflow" / "LEDGER-topic.done.md"))
+        os.symlink(str(outside), str(self.wt / ".workflow" / "LEDGER-topic.log"))
+        ledger = self.wt / ".workflow" / "LEDGER-topic.md"
+        os.utime(ledger, (1000, 1000))
+        res = safe_ops.archive_workflow(str(self.wt), str(self.dest), since=2000, ledger=str(ledger))
+        self.assertEqual(list(res["copied"].keys()), [".workflow/LEDGER-topic.md"])
+        self.assertFalse((self.dest / "LEDGER-topic.done.md").exists())
+        self.assertFalse((self.dest / "LEDGER-topic.log").exists())
+
+
 if __name__ == "__main__":
     unittest.main()
