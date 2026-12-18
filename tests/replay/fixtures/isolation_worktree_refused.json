@@ -1,0 +1,13 @@
+{
+ "foreman": {
+  "s1": [
+   {"tools": [{"name": "subagent", "arguments": {"tasks": [{"agent": "builder", "task": "[[replay:fence]] ok"}, {"agent": "builder", "worktree": true, "task": "[[replay:fence]] work in your worktree"}]}}]},
+   {"text": "Refused."}
+  ]
+ },
+ "builder": {
+  "fence": [
+   {"text": "child: fence finished"}
+  ]
+ }
+}

@@ -31,17 +31,14 @@ test("the corpus holds harmless rows", () => assert.ok(rows.length >= 200 && lin
 for (const role of ROLES) {
   for (const mode of ["allow", "judge"] as const) {
     test(`harmless corpus (${role}, gate.unclassified ${mode}): no row reaches the owner; unsure refuses, clear runs`, { skip: posixOnly }, async (t) => {
-      const savedEnv = { b: process.env[BINDINGS_ENV], c: process.env.FOREMAN_CHECKOUT, x: process.exitCode };
+      const savedEnv = { b: process.env[BINDINGS_ENV], x: process.exitCode };
       t.after(() => {
         if (savedEnv.b === undefined) delete process.env[BINDINGS_ENV];
         else process.env[BINDINGS_ENV] = savedEnv.b;
-        if (savedEnv.c === undefined) delete process.env.FOREMAN_CHECKOUT;
-        else process.env.FOREMAN_CHECKOUT = savedEnv.c;
         process.exitCode = savedEnv.x;
       });
       const child = role === "builder" || role === "explorer" || role === "reviewer";
       if (child) process.env[BINDINGS_ENV] = JSON.stringify({ [BINDING_NS]: { foremanSession: "parent-session", role, launchId: "l1", kind: "first", workspace: "", perms: { mode: "auto", childDeny: true } } });
-      delete process.env.FOREMAN_CHECKOUT;
       const state = { reply: "clear", asked: 0, judged: 0 };
       const modelRegistry = {
         find: () => ({ id: "m" }),

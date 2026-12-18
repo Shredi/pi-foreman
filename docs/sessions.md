@@ -389,13 +389,8 @@ is that submodule.
   PASS records are keyed by the checkout's own top level, not the lifted root.
 - Cleanup never deletes nested checkouts pi-foreman did not create ([close](close.md#the-worktree-root)).
 
-**Isolation worktrees (`worktree: true`).** pi-subagents' leaves are not placed by `close.worktreeDir`; no base dir is set
-(setting `PI_SUBAGENTS_WORKTREE_DIR` would force the native provider and fail under worktrunk). For a round at
-`<root>/<label>` the leaves land in `<root>/worktrees/<label>/…`, under the root, which is why the label `worktrees` is
-reserved. A session in the main checkout gets its leaves beside the main checkout, not under the root; under worktrunk they
-land where worktrunk puts them. A leaf of a superproject round has uninitialised submodule directories, not the nested
-worktrees, so nested-submodule work runs without `worktree: true`; a `worktree: true` launch whose cwd is a nested checkout is
-refused. `/foreman doctor` prints the root's lines: the effective root (spelled and real) and whether it is default or
+**Isolation worktrees are refused.** A launch with `worktree: true` or `isolation: "worktree"` is refused at the launch gate ([safety](safety.md#worktree-children)); a builder for parallel work works in a worktree the foreman made with `foreman_worktree_add`, launched with that `cwd`. The label `worktrees` stays reserved.
+`/foreman doctor` prints the root's lines: the effective root (spelled and real) and whether it is default or
 configured, whether it exists and is writable, refusals and collisions as `FAIL`, a `WARN` for no symlink support or a
 different case sensitivity than the main checkout, and an `INFO` for a different device.
 

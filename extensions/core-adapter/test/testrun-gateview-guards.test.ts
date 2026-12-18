@@ -202,15 +202,12 @@ test("D279: a test_run input changed after the gate does not change what runs (f
 test("test_run with A=<path>/bin/rm as the first word is blocked like the plain rm, A=<path>/git push --force like the bash form", async (t: T) => {
   const { BINDINGS_ENV, BINDING_NS } = await import("../usage.ts");
   const { gateOutcome } = await import("./_r11rig.ts");
-  const saved = { b: process.env[BINDINGS_ENV], c: process.env.FOREMAN_CHECKOUT };
+  const saved = { b: process.env[BINDINGS_ENV] };
   t.after(() => {
     if (saved.b === undefined) delete process.env[BINDINGS_ENV];
     else process.env[BINDINGS_ENV] = saved.b;
-    if (saved.c === undefined) delete process.env.FOREMAN_CHECKOUT;
-    else process.env.FOREMAN_CHECKOUT = saved.c;
   });
   process.env[BINDINGS_ENV] = JSON.stringify({ [BINDING_NS]: { foremanSession: "parent-session", role: "builder", launchId: "l1", kind: "first", workspace: "", perms: { mode: "auto", childDeny: true } } });
-  delete process.env.FOREMAN_CHECKOUT;
   const verdict = JSON.stringify({ verdict: "refuse", reason: "stub refuses" });
   const modelRegistry = { find: () => ({ id: "m" }), getProviderAuthStatus: () => ({ configured: false }), complete: async () => ({ content: [{ type: "text", text: verdict }], stopReason: "stop", usage: { input: 1, output: 1 } }) };
   const ui = { notify: () => undefined, confirm: async () => false, select: async () => "approve", setStatus: () => undefined, setWidget: () => undefined };

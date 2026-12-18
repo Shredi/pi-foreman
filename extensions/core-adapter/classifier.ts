@@ -179,6 +179,8 @@ export interface ClassifierCtx {
   gitRun?: GitRun;
   /** Overrides the config's timeout. */
   timeoutMs?: number;
+  /** A deadline (epoch ms) shared by every model attempt of the call: each attempt, the retry included, runs at most `min(its timeout, deadlineAt - now)` and none starts with less than 1 s left (a child `test_run` call). */
+  deadlineAt?: number;
   /** Prepare the target provider immediately before invoking the registry. */
   beforeModelCall?: (provider: string) => void;
   /** Usage record of the model reply (role `classifier`). */
@@ -243,6 +245,9 @@ function noModelDetail(provider: string | undefined): string {
   return `no classifier model is configured for provider ${provider ?? "(none)"}: it has no review model and the judge found no role-map model of that provider to use instead; ${NO_MODEL_WAY_OUT}`;
 }
 
+/** No model attempt starts with less time than this left to the call's deadline. */
+const MIN_ATTEMPT_MS = 1000;
+
 async function callModel(ctx: ClassifierCtx, target: ReviewTarget | null, system: string, text: string, reasoning?: string, maxTokens?: number): Promise<Call> {
   if (!target) return { ok: false, cause: "no_model", detail: noModelDetail(ctx.provider) };
   const model = ctx.registry.find(target.provider, target.modelId);
@@ -257,7 +262,12 @@ async function callModel(ctx: ClassifierCtx, target: ReviewTarget | null, system
   };
   const ac = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const ms = ctx.timeoutMs ?? target.timeoutMs;
+  let ms = ctx.timeoutMs ?? target.timeoutMs;
+  if (ctx.deadlineAt !== undefined) {
+    const left = ctx.deadlineAt - Date.now();
+    if (left < MIN_ATTEMPT_MS) return { ok: false, cause: "timeout", detail: "the call's deadline passed before the classifier model could be asked" };
+    ms = Math.min(ms, left);
+  }
   const timeout = new Promise<"timeout">((resolve) => {
     timer = setTimeout(() => {
       ac.abort();
@@ -308,6 +318,7 @@ async function callWithTimeoutRetry(ctx: ClassifierCtx, retry: RetryBudget, ...a
   const first = await callModel(ctx, ...args);
   if (first.ok !== false || first.cause !== "timeout" || ctx.signal?.aborted) return first;
   if (retry.used) return { ...first, detail: `${first.detail}; ${RETRY_USED}` };
+  if (ctx.deadlineAt !== undefined && ctx.deadlineAt - Date.now() < MIN_ATTEMPT_MS) return first;
   retry.used = true;
   try {
     ctx.onRetry?.("timeout");

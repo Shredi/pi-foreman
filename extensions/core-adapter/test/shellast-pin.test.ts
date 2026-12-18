@@ -176,7 +176,6 @@ const rootsFor = (cwd: string, f: FixtureInfo): GateRoots => ({
   child: true,
   role: "builder",
   tmpAccess: false,
-  ...(f.checkout ? { checkout: f.checkout } : {}),
 });
 
 /** The gate's decision for one row: floors, then for a child the self-modification and child-deny rules; a main session has no roots (floors only). */

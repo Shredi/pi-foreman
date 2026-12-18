@@ -250,15 +250,12 @@ test("quoting: every construct runs its payload in a real bash (syntax check onl
 // The real tool_call handler
 
 test("the fast oracle agrees with the real tool_call handler on a sample (judge stubbed)", { skip: posixOnly }, async (t) => {
-  const saved = { b: process.env[BINDINGS_ENV], c: process.env.FOREMAN_CHECKOUT };
+  const saved = { b: process.env[BINDINGS_ENV] };
   t.after(() => {
     if (saved.b === undefined) delete process.env[BINDINGS_ENV];
     else process.env[BINDINGS_ENV] = saved.b;
-    if (saved.c === undefined) delete process.env.FOREMAN_CHECKOUT;
-    else process.env.FOREMAN_CHECKOUT = saved.c;
   });
   process.env[BINDINGS_ENV] = JSON.stringify({ [BINDING_NS]: { foremanSession: "parent-session", role: "builder", launchId: "l1", kind: "first", workspace: "", perms: { mode: "auto", childDeny: true } } });
-  delete process.env.FOREMAN_CHECKOUT;
   let judged = 0;
   const verdict = JSON.stringify({ verdict: "clear", reason: "stub" });
   const modelRegistry = { find: () => ({ id: "m" }), getProviderAuthStatus: () => ({ configured: false }), complete: async () => { judged++; return { content: [{ type: "text", text: verdict }], stopReason: "stop", usage: { input: 1, output: 1 } }; } };

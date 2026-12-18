@@ -36,7 +36,7 @@ test("D219: the role files name `foreman test-run`, not the script path", () => 
     assert.match(text, /`foreman test-run /);
     assert.doesNotMatch(text, /foreman_test_run\.mjs/);
   }
-  assert.match(read("agents/reviewer.md"), /foreman test-run --wait <id> --max 200/);
+  assert.match(read("agents/reviewer.md"), /foreman test-run --wait <id> --max 150/);
   assert.match(read("agents/builder.md"), /foreman test-run --targeted <node args and files>/);
 });
 

@@ -109,8 +109,8 @@ test("T1: a builder's plain restore of named files in its linked worktree is a b
     const p = cwd === orWt ? "src/" : "";
     for (const l of [`git restore ${p}a.ts`, `git restore -- ${p}a.ts`, `git restore --worktree ${p}a.ts`, `git restore -W ${p}a.ts ${p}b.ts`, `git checkout -- ${p}a.ts`, `git restore ${p}gone.ts`]) assert.equal(orRun(l, { cwd }), "allow:default-git-own-restore", `${cwd}: ${l}`);
   }
-  // the round session's worktree (orRoots.checkout equal to the worktree) and no checkout at all
-  for (const r of [{ checkout: orWt }, { checkout: undefined }]) assert.equal(orRun("git restore src/a.ts", { r }), "allow:default-git-own-restore", JSON.stringify(r));
+  // no further roots set: the same allow
+  assert.equal(orRun("git restore src/a.ts", { r: {} }), "allow:default-git-own-restore");
 });
 
 test("T2: every other form keeps the judge, also under gate.unclassified allow", () => {

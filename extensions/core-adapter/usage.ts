@@ -23,8 +23,6 @@ import type { PriceTable, Rate } from "./cost.ts";
 
 export const BINDING_NS = "pi-foreman/1";
 export const BINDINGS_ENV = "PI_SUBAGENT_EXTENSION_BINDINGS";
-/** Env of a worktree child: the foreman's checkout (the launch binding's workspace). */
-export const CHECKOUT_ENV = "FOREMAN_CHECKOUT";
 /** Env a builder or reviewer child exports: the seconds one tool call may take (the test wrapper returns before it ends). */
 export const CALL_LIMIT_ENV = "FOREMAN_CALL_LIMIT_SECONDS";
 export const PARENT_SESSION_ENV = "PI_SUBAGENT_PARENT_SESSION";
@@ -61,8 +59,6 @@ export interface LaunchBinding {
   reads?: number;
   /** R46: launch `install: true`; the child's `npm ci`/`npm install` in its owned dirs runs unasked. */
   install?: true;
-  /** ceremony-fixes-2: a single launch with `worktree: true` (tasks/chain launches carry no binding yet); the child exports FOREMAN_CHECKOUT=<workspace>. */
-  worktree?: true;
   /** A `[high-stakes]` review launch (highstakes.ts): its child marks no ledger item, item V included (the ledger tool refuses the mark). */
   highStakes?: true;
   /** Builder and reviewer: seconds a child tool call may take (launchmodel.ts childCallLimitSeconds); the child exports it as FOREMAN_CALL_LIMIT_SECONDS. */
@@ -251,11 +247,6 @@ export function bindLaunch(input: Json, b: LaunchBinding): void {
   input.extensionBindings = { ...prev, [BINDING_NS]: { ...b } };
 }
 
-/** Env a child exports: the foreman's checkout for a worktree binding, nothing otherwise. */
-export function checkoutEnv(b: LaunchBinding | null): Record<string, string> {
-  return b?.worktree && b.workspace ? { [CHECKOUT_ENV]: b.workspace } : {};
-}
-
 const itemId = (v: unknown): number | "V" | null => (typeof v === "number" && Number.isInteger(v) && v > 0 ? v : v === "V" ? "V" : null);
 
 const BINDING_CACHE = Symbol.for("pi-foreman.launch-binding");
@@ -301,7 +292,7 @@ export function readBinding(env: Env): LaunchBinding | null {
     const planRef = isObj(b.plan) && typeof b.plan.path === "string" && path.isAbsolute(b.plan.path) && typeof b.plan.hash === "string" && /^[0-9a-f]{64}$/.test(b.plan.hash) ? { plan: { path: b.plan.path, hash: b.plan.hash } } : {};
     const items = Array.isArray(b.items) ? b.items.map(itemId).filter((x): x is number | "V" => x !== null) : null;
     const mcp = b.mcp === undefined ? {} : { mcp: Array.isArray(b.mcp) && b.mcp.every((x) => typeof x === "string") ? (b.mcp as string[]) : [] }; // malformed fails closed
-    return { foremanSession, workspace: str(b.workspace) ?? "", role, launchId, kind, model: str(b.model), ...limit, ...(scratch && path.isAbsolute(scratch) ? { scratch } : {}), ...(scratch && out && path.isAbsolute(scratch) && path.isAbsolute(out) ? { out } : {}), ...(askDir && path.isAbsolute(askDir) ? { askDir } : {}), ...(noAsk ? { noAsk } : {}), ...(verdictDir && path.isAbsolute(verdictDir) ? { verdictDir } : {}), ...(items ? { items } : {}), ...(workDir && path.isAbsolute(workDir) ? { workDir } : {}), ...(pos(b.parts) && (b.parts as number) <= 20 ? { parts: b.parts as number } : {}), ...(handoffDir && (path.isAbsolute(handoffDir) || path.win32.isAbsolute(handoffDir)) ? { handoffDir } : {}), ...(b.retro === true ? { retro: true } : {}), ...mcp, ...(pos(b.reads) ? { reads: b.reads as number } : {}), ...(b.install === true ? { install: true as const } : {}), ...(b.worktree === true ? { worktree: true as const } : {}), ...(b.highStakes === true ? { highStakes: true as const } : {}), ...(pos(b.callLimitSeconds) ? { callLimitSeconds: b.callLimitSeconds as number } : {}), ...(pos(b.activeLimitSeconds) ? { activeLimitSeconds: b.activeLimitSeconds as number } : {}), ...planRef };
+    return { foremanSession, workspace: str(b.workspace) ?? "", role, launchId, kind, model: str(b.model), ...limit, ...(scratch && path.isAbsolute(scratch) ? { scratch } : {}), ...(scratch && out && path.isAbsolute(scratch) && path.isAbsolute(out) ? { out } : {}), ...(askDir && path.isAbsolute(askDir) ? { askDir } : {}), ...(noAsk ? { noAsk } : {}), ...(verdictDir && path.isAbsolute(verdictDir) ? { verdictDir } : {}), ...(items ? { items } : {}), ...(workDir && path.isAbsolute(workDir) ? { workDir } : {}), ...(pos(b.parts) && (b.parts as number) <= 20 ? { parts: b.parts as number } : {}), ...(handoffDir && (path.isAbsolute(handoffDir) || path.win32.isAbsolute(handoffDir)) ? { handoffDir } : {}), ...(b.retro === true ? { retro: true } : {}), ...mcp, ...(pos(b.reads) ? { reads: b.reads as number } : {}), ...(b.install === true ? { install: true as const } : {}), ...(b.highStakes === true ? { highStakes: true as const } : {}), ...(pos(b.callLimitSeconds) ? { callLimitSeconds: b.callLimitSeconds as number } : {}), ...(pos(b.activeLimitSeconds) ? { activeLimitSeconds: b.activeLimitSeconds as number } : {}), ...planRef };
   } catch {
     return null;
   }

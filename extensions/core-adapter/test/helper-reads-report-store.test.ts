@@ -37,7 +37,7 @@ test("test 5: bash cat of the report folder stays an allow", { skip: posixOnly }
 
 test("test 5: a write into the report folder stays refused for the child", { skip: posixOnly }, () => {
   assert.equal(ruleOf(g("write", { path: path.join(store, "reports.jsonl"), content: "x" })), "block:child-write-outside");
-  assert.equal(ruleOf(g("bash", { command: `echo x > ${path.join(store, "reports.jsonl")}` }, { checkout: main })), "block:child-write-foreman-checkout");
+  assert.equal(ruleOf(g("bash", { command: `echo x > ${path.join(store, "reports.jsonl")}` })), "block:child-write-outside");
 });
 
 test("test 5: the main session gets no report-store class", { skip: posixOnly }, () => {

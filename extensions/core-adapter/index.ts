@@ -43,7 +43,7 @@ import { askOwner, DEFAULT_ASK_TIMEOUT_MS, STOP_TEXT } from "./gatedialog.ts";
 import { childNpmNote } from "./childnpm.ts";
 import type { OwnerAnswer, OwnerDeps } from "./gatedialog.ts";
 import { parseShell } from "./shellast.ts";
-import { CHILD_ASK_TIMEOUT_TEXT, CHILD_GONE_TEXT, childAskOffText, NO_PANE_TEXT } from "./presencewait.ts";
+import { CHILD_ASK_TIMEOUT_TEXT, CHILD_CALL_ASK_TIMEOUT_TEXT, CHILD_GONE_TEXT, childAskOffText, NO_PANE_TEXT } from "./presencewait.ts";
 import { HANDOFF_CHILD_NAMES, PATH_TOOL_NAMES, readRootsOfGate, tmpRoots } from "./pathrules.ts";
 import { toolPath } from "./pathnorm.ts";
 import type { GateRoots } from "./pathrules.ts";
@@ -163,7 +163,7 @@ import type { TraceWriter } from "./trace.ts";
 import { loadPrices } from "./cost.ts";
 import { budgetCap, budgetCheck, prependReReview, prependReReviewScoped, wholeChangeSentence } from "./costguard.ts";
 import { costReport } from "./costreport.ts";
-import { appendUsage, aggregate, isCostLine, bindLaunch, stripBinding, causeOfCustom, WAKE_MESSAGE_TYPE, causeOfInput, formatSummary, keepSection, alignSections, PARENT_SESSION_ENV, readBinding, takeBinding, checkoutEnv, CALL_LIMIT_ENV, pricedLine, readUsage, recordUsageLaunch, singleLaunchRole, usageFile, usageLine } from "./usage.ts";
+import { appendUsage, aggregate, isCostLine, bindLaunch, stripBinding, causeOfCustom, WAKE_MESSAGE_TYPE, causeOfInput, formatSummary, keepSection, alignSections, PARENT_SESSION_ENV, readBinding, takeBinding, CALL_LIMIT_ENV, pricedLine, readUsage, recordUsageLaunch, singleLaunchRole, usageFile, usageLine } from "./usage.ts";
 import type { LadderLimits, LaunchBinding, LaunchKind, LineContext, TurnCause } from "./usage.ts";
 import { workspaceOf } from "./python.ts";
 import { defuseLinkedNodeModules, linkNotice, nodeModulesIsLink } from "./linkguard.ts";
@@ -176,7 +176,7 @@ import { AskFlag } from "./askflag.ts";
 import { START_NOTE_ENTRY, START_NOTE_TYPE, startNoteRecorded, startNoteText } from "./startnote.ts";
 import { importEvent, importText } from "./reportsimport.ts";
 import { RunStartTimes, SINCE_FALLBACK_MS, defaultStopper, setOwnerEnv, type StopResult, type TestRunStopper } from "./testrunowner.ts";
-import { TEST_RUN_CONTROL_RULE, TEST_RUN_DESCRIPTION, TEST_RUN_PARAMS, TEST_RUN_TOOL, baseBranchExec, execTestRun, gateView, isTestRunControl, parseTestRun, wrapperScript } from "./testruntool.ts";
+import { TEST_RUN_CONTROL_RULE, TEST_RUN_DESCRIPTION, TEST_RUN_PARAMS, TEST_RUN_TOOL, baseBranchExec, callDeadlines, execTestRun, gateView, isTestRunControl, parseTestRun, wrapperScript } from "./testruntool.ts";
 import { TEST_MISS_DESCRIPTION, TEST_MISS_PARAMS, TEST_MISS_TOOL, recordCause, recordMisses } from "./testmiss.ts";
 import { REPORT_DESCRIPTION, REPORT_PARAMS, REPORT_TOOL, REPORTS_DESCRIPTION, REPORTS_PARAMS, REPORTS_TOOL, emitPendingLessons, retroCounters, runReport, runReports, type ReportSession } from "./reportstool.ts";
 import { recordReport, reportContext, storeFor } from "./reports.ts";
@@ -247,7 +247,7 @@ import { hiddenFactsLine } from "./htmlmd.ts";
 import type { PlanRecord } from "./checkpoint.ts";
 import type { EventBus } from "./herdr.ts";
 import { addBuilderRisk, BeforeLaunchHooks, builderRiskFile, createAddonApi, HEAD_CHANGED_EVENT, installAddon, launchView, prRiskOf, reviewStateOf } from "./addon.ts";
-import { claimCore, emitReady, installInert, markCoreStarted, packageModulesMissing, setupInvocation } from "./registry.ts";
+import { claimCore, emitReady, installInert, markCoreStarted, packageModulesMissing, setupInvocation, worktreeDefaultOn } from "./registry.ts";
 
 /** pi.events of the loaded extension, for the Herdr blocked signal (set in the factory). */
 let herdrEvents: EventBus | undefined;
@@ -1135,8 +1135,6 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     : undefined;
   /** A child's write roots of this kind: its scratch dir first, then its kept output dir (`$FOREMAN_OUT`). */
   const childScratchDirs = launchBinding?.scratch ? [launchBinding.scratch, ...(launchBinding.out ? [launchBinding.out] : [])] : [];
-  // a worktree child gets the foreman's checkout in its env
-  if (process.env.PI_SUBAGENT_CHILD === "1") Object.assign(process.env, checkoutEnv(launchBinding));
   // r68: the child's MCP scope. The binding is captured here; the allowed set is computed from it in session_start (never from env later).
   const mcpChild = process.env.PI_SUBAGENT_CHILD === "1" ? new McpChild(pi, { binding: launchBinding ? { role: launchBinding.role, ...(launchBinding.mcp ? { mcp: launchBinding.mcp } : {}) } : null, hiddenSkills: () => skillState.hidden.length, ...deps.mcpChild }) : null;
 
@@ -4621,7 +4619,6 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       openedHandoffs: openedHandoffDirs(handoffsRoot(s), intercomIdOf(process.env, s.agentDir, s.id)),
       child: s.isChild,
       ...(s.isChild && launchBinding?.role === "builder" ? { builder: true } : {}),
-      ...(s.isChild && process.env.FOREMAN_CHECKOUT ? { checkout: process.env.FOREMAN_CHECKOUT } : {}),
       agentDir: s.agentDir,
       home: os.homedir(),
       ...(process.env.XDG_CONFIG_HOME ? { configHome: process.env.XDG_CONFIG_HOME } : {}),
@@ -4675,14 +4672,23 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   // (ask-kind hits and selfmod go to the owner dialog), deny rules, ask rules, allow rules and built-in allows, dangerous class, then the
   // permissions mode (auto: classifier, then the dialog; ask: dialog; allow: run; deny: refuse). A session with no pane denies at once.
   // A handler failure blocks. The handlers below still run for what the gate lets through.
+  // the deadlines of the child `test_run` calls in flight, by tool call id: started here, before the gate (testruntool.ts `callDeadlines`); `deadlineAt` bounds `execute`, `checksAt` every check before it
+  const testRunDeadlines = new Map<string, { deadlineAt: number; checksAt: number }>();
   pi.on("tool_call", async (event, ctx) => {
     // D279: the input as it is when the gate starts (no await before this line); compared at the end, then locked (inputlock.ts)
     const snap = snapshotInput(event.toolName, event.input);
     noteGateSnapshot(snap);
+    if (event.toolName === TEST_RUN_TOOL && sessionFor(ctx)?.isChild) {
+      for (const [k, d] of testRunDeadlines) if (d.deadlineAt < Date.now() - 3_600_000) testRunDeadlines.delete(k); // a call another handler blocked never reaches `execute`
+      testRunDeadlines.set(event.toolCallId, callDeadlines(Date.now()));
+    }
     const unsafe = unsafeField(event.input);
     if (unsafe !== null) return { block: true as const, reason: unsafeText(unsafe) };
     const decided = await gateDecision(event, ctx);
-    if (decided) return decided;
+    if (decided) {
+      testRunDeadlines.delete(event.toolCallId);
+      return decided;
+    }
     const changed = changedField(snap);
     if (changed !== null) return { block: true as const, reason: changedText(changed) };
     if (!REWRITTEN_TOOLS.has(event.toolName)) {
@@ -4696,6 +4702,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     // a `test_run` run call is judged as the bash call it stands for (testruntool.ts); every other call as itself
     const gview = gateView(event.toolName, event.input);
     const via = gview.toolName !== event.toolName ? { via: gview.toolName } : {};
+    // a child `test_run` call: every check below ends by this time (Part 4.2)
+    const checksAt = testRunDeadlines.get(event.toolCallId)?.checksAt;
     const stoppedMsg = gs?.isChild ? repeatStopped.get(gs.id) : undefined;
     if (stoppedMsg) return { block: true as const, reason: stoppedMsg };
     const overLimit = gs?.isChild ? activeLimit?.((r) => gs?.trace?.emit(r)) : undefined;
@@ -4787,7 +4795,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     if (!r && isTestRunControl(event.toolName, event.input)) return allowed(TEST_RUN_CONTROL_RULE, "default", TEST_RUN_CONTROL_RULE);
     try {
       if (gateStopped.has(gs.id)) return denied("user-stop", "dialog", STOP_TEXT);
-      const base = { kind, role, tool: gview.toolName, input: gview.input, payload, segments: out.segments, roots, allowed, denied };
+      const base = { kind, role, tool: gview.toolName, input: gview.input, payload, segments: out.segments, roots, allowed, denied, ...(checksAt !== undefined ? { deadlineAt: checksAt } : {}) };
       // a line nothing else names (`gate.unclassified: judge`) must not reach the judge, or the shell-write refusal, ahead of a later guard's own refusal: the payload check and the self-ruling guard are deterministic
       if (out.danger?.name === "danger-unclassified") {
         const bad = isShellTool(gview.toolName) ? guardPayloadBlock(gview.toolName, gview.input) : undefined;
@@ -4854,6 +4862,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
             onProviderError,
             onRetry: (reason: string) => gs.trace?.emit({ event: "judge_retry", reason }),
             ...(ctx.signal ? { signal: ctx.signal } : {}),
+            ...(checksAt !== undefined ? { deadlineAt: checksAt } : {}),
           },
         );
         if (judged.clear) return allowed(danger.name, judged.cached ? "cache" : "classifier", `judge:${danger.name}${judged.sentence ? `:sentence:${judged.sentence}` : ""}`);
@@ -4897,7 +4906,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
               notify: (text) => notifyOnce(gs, ctx, "no-classifier-model", text),
               onProviderError,
               onRetry: (reason) => gs.trace?.emit({ event: "judge_retry", reason }),
-              match: m, task: task.slice(0, 800), denyEntries: resolved.prose.deny.map((e) => ({ id: e.id, text: e.text })), checkMode, version: resolved.version, away,
+              match: m, task: task.slice(0, 800), denyEntries: resolved.prose.deny.map((e) => ({ id: e.id, text: e.text })), checkMode, version: resolved.version, away, ...(checksAt !== undefined ? { deadlineAt: checksAt } : {}),
             },
           );
           gs.trace?.emit({
@@ -4968,6 +4977,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     payload: string;
     /** The owner dialog's cause line: `danger-<name>: <reason>`, `<floor rule>: <reason>`, `self-modification <rule>: <reason>`, a protected-target line. */
     cause: string;
+    /** A child `test_run` call's check deadline (epoch ms): the child's wait for the parent (the chain and the ask) ends with it. */
+    deadlineAt?: number;
     classifierReason?: string;
     /** The `danger-*` name, when the dialog opened for a judge-first call. */
     dangerName?: string;
@@ -5039,13 +5050,24 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       const turn = childAskChain; // one ask.md at a time: parallel tool calls of the child queue here
       let free: () => void = () => {};
       childAskChain = new Promise<void>((r) => (free = r));
-      await turn;
+      if (a.deadlineAt === undefined) await turn;
+      else {
+        // a call with a deadline waits for its turn no longer than that; the chain stays held until the earlier ask has ended
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const early = await Promise.race([turn.then(() => false), new Promise<boolean>((r) => void (timer = setTimeout(() => r(true), Math.max(0, a.deadlineAt! - Date.now()))))]);
+        if (timer) clearTimeout(timer);
+        if (early) {
+          void turn.then(() => free());
+          return done("parent-timeout", false, CHILD_CALL_ASK_TIMEOUT_TEXT);
+        }
+      }
       try {
         // the child never creates the ask dir: a missing one means the starting session ended or no longer watches this helper
         if (!fs.existsSync(askDir)) return done("parent-gone", false, CHILD_GONE_TEXT);
         const askCause = a.dangerName ?? (cause === "no rule matches" || cause.startsWith("rule ") ? cause : cause.startsWith("self-modification") ? "selfmod" : cause);
         // owner decision (e): a child's ask ends after DEFAULT_ASK_TIMEOUT_MS on both sides (the deadline is in ask.md, the parent aborts its dialog at it)
-        const deadline = Date.now() + DEFAULT_ASK_TIMEOUT_MS;
+        // a child `test_run` call's ask ends with the call (its deadline is in ask.md, so the parent's dialog closes with no ruling then)
+        const deadline = a.deadlineAt ?? Date.now() + DEFAULT_ASK_TIMEOUT_MS;
         let n: number;
         try {
           n = writeChildAsk(askDir, { tool, payload, cwd: ctx.cwd, session: gs.id, cause: askCause, reason: a.classifierReason ?? cause, role, run: launchBinding?.launchId, deadline, inputHash: inputHash(input) });
@@ -5059,7 +5081,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         if (w.answer === "allow") return done("parent-allow", true);
         if (w.answer === "gone") return done("parent-gone", false, CHILD_GONE_TEXT);
         // a timeout is nobody's refusal of this call: no repeat-stop count, and the text says what happened
-        if (w.answer === "timeout") return done("parent-timeout", false, CHILD_ASK_TIMEOUT_TEXT);
+        if (w.answer === "timeout") return done("parent-timeout", false, a.deadlineAt !== undefined ? CHILD_CALL_ASK_TIMEOUT_TEXT : CHILD_ASK_TIMEOUT_TEXT);
         if (w.answer === "aborted") return done("parent-aborted", false, "pi-foreman: the call was aborted while it waited for the parent's ruling; the question stays open in ask.md.");
         const parentDeny = (text: string): { block: true; reason: string } | undefined => (w.answer === "deny" ? denyCounted("parent-deny", text, "parent-deny") : done("parent-deny", false, text));
         return parentDeny(w.answer === "deny" ? `pi-foreman: denied by the parent${w.reason ? `: ${w.reason}` : "."} Report this line to the foreman and continue with what you can. The ask was ${cause}${tool === "bash" ? (n2 => (n2 ? ` ${n2}` : ""))(childNpmNote(strOf((input as Record<string, unknown> | undefined)?.command), launchBinding?.install === true)) : ""}` : `pi-foreman: denied: the parent's ruling-${n}.md starts with "${(w.first ?? "").slice(0, 40)}", not ALLOW or DENY.`);
@@ -5415,6 +5437,12 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         return c;
       };
       if (event.toolName === "subagent") {
+        // D13: first in the launch path, on the raw arguments, before any folder or binding write or narrowing: a forbidden entry refuses the whole launch
+        // the effective launch: a launch that leaves `worktree` and `isolation` unset gets pi-subagents' configured default after this gate
+        if (isLaunchArgs(input) && (launchNeedsNestedRefusal(input) || (input.worktree === undefined && input.isolation === undefined && worktreeDefaultOn(s.agentDir)))) {
+          s.trace?.emit({ event: "launch_refused", reason: "isolation_worktree" });
+          return { block: true, reason: "pi-foreman: isolation worktrees are not used: create a foreman worktree (foreman_worktree_add) and launch with cwd set to it." };
+        }
         const folder = await sessionFolderFor(s, ctx, input);
         if ("refuse" in folder) return { block: true, reason: folder.refuse };
         folderNote = folder.line;
@@ -5637,10 +5665,6 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           }
         } else if (override.text !== undefined && !s.isChild) {
           s.trace?.emit({ event: "pressure_override", decision: "not_needed", reason: isLaunchArgs(input) ? "explorer" : "action" });
-        }
-        // D6: pi-subagents' isolation worktree is a plain `git worktree add` of the innermost repo; inside a nested submodule checkout it would not carry the tree
-        if (!s.isChild && isLaunchArgs(input) && launchNeedsNestedRefusal(rawLaunch, ctx.cwd)) {
-          return { block: true, reason: "pi-foreman: worktree: true is refused inside a nested submodule checkout (the isolation worktree would hold only that submodule); launch without worktree: true — the round's own tree is the workspace." };
         }
         // Review occasions (occasion.ts launchOccasion): the launch field or the head marker of each reviewer task, before any rewrite or facts block.
         if (!s.isChild && actionOf(input) === null) {
@@ -7359,7 +7383,6 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         s.trace?.emit({ event: "work_record_dir_failed" });
       }
     }
-    if (input.worktree === true) b.worktree = true; // ceremony-fixes-2: the child's cwd is an isolation worktree
     // the plan the owner approved in this session's own dialog (by the user, source dialog, file unchanged since): its path and version go to the helper, which re-checks them at each judge call
     const approved = s.plan;
     if (approved && approved.status === "approved" && approved.by === "user" && approved.source === "dialog" && currentPlanHash(approved, planOpts(s, ctx)) === approved.hash) b.plan = { path: approved.path, hash: approved.hash };
@@ -8667,13 +8690,15 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     label: "Test run",
     description: TEST_RUN_DESCRIPTION,
     parameters: TEST_RUN_PARAMS as never,
-    async execute(_id: string, params: Record<string, unknown>, signal: AbortSignal | undefined, _onUpdate: unknown, ctx: ExtensionContext) {
+    async execute(id: string, params: Record<string, unknown>, signal: AbortSignal | undefined, _onUpdate: unknown, ctx: ExtensionContext) {
+      const deadlineAt = testRunDeadlines.get(id)?.deadlineAt;
+      testRunDeadlines.delete(id);
       const p = parseTestRun(params);
       if (!p.ok) return { content: [{ type: "text" as const, text: p.error }], details: { exit: 2 }, isError: true };
       const s = await ensureSession(ctx);
       // the base branch (safety.ops.baseBranch) reaches the wrapper's changed-path record as an internal handoff, never as a setting of its own; the wrapper removes it from the started command's env
       const base = get(s.config.config, "safety.ops.baseBranch");
-      const r = await execTestRun(p.call, { script: wrapperScript(PKG_ROOT), cwd: ctx.cwd, ...baseBranchExec(base), ...(signal ? { signal } : {}), ...(s.isChild ? { child: true } : {}) });
+      const r = await execTestRun(p.call, { script: wrapperScript(PKG_ROOT), cwd: ctx.cwd, ...baseBranchExec(base), ...(signal ? { signal } : {}), ...(s.isChild ? { child: true } : {}), ...(deadlineAt !== undefined ? { deadlineAt } : {}) });
       return { content: [{ type: "text" as const, text: r.text }], details: { exit: r.exit, ...(r.id ? { id: r.id } : {}) } };
     },
   } as never);

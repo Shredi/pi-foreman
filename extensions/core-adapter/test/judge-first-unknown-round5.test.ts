@@ -57,15 +57,12 @@ for (const role of ["builder", "reviewer"] as const) {
     }
   });
   test(`${role}: the same lines reach the judge or are refused through the real handler`, { skip: posixOnly }, async (t: T) => {
-    const saved = { b: process.env[BINDINGS_ENV], c: process.env.FOREMAN_CHECKOUT };
+    const saved = { b: process.env[BINDINGS_ENV] };
     t.after(() => {
       if (saved.b === undefined) delete process.env[BINDINGS_ENV];
       else process.env[BINDINGS_ENV] = saved.b;
-      if (saved.c === undefined) delete process.env.FOREMAN_CHECKOUT;
-      else process.env.FOREMAN_CHECKOUT = saved.c;
     });
     process.env[BINDINGS_ENV] = JSON.stringify({ [BINDING_NS]: { foremanSession: "parent-session", role, launchId: "l1", kind: "first", workspace: "", perms: { mode: "auto", childDeny: true } } });
-    delete process.env.FOREMAN_CHECKOUT;
     let classifier = 0;
     const verdict = JSON.stringify({ verdict: "clear", reason: "stub" });
     const modelRegistry = { find: () => ({ id: "m" }), getProviderAuthStatus: () => ({ configured: false }), complete: async () => { classifier++; return { content: [{ type: "text", text: verdict }], stopReason: "stop", usage: { input: 1, output: 1 } }; } };

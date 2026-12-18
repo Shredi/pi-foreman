@@ -296,6 +296,15 @@ export function worktreeHookConfigured(agentDir: string): { file: string; config
   }
 }
 
+/** Is `worktree: true` the configured default of pi-subagents (`<agentDir>/extensions/subagent/config.json`, the file its executor reads)? The executor applies it to every launch whose own `worktree` is unset. */
+export function worktreeDefaultOn(agentDir: string): boolean {
+  try {
+    return (JSON.parse(fs.readFileSync(path.join(agentDir, "extensions", "subagent", "config.json"), "utf8")) as { worktree?: unknown }).worktree === true;
+  } catch {
+    return false;
+  }
+}
+
 /** Doctor lines for the worktree node_modules problem (symlinked node_modules: a builder's `npm ci` rewrites the main checkout). */
 export function worktreeDoctor(agentDir: string, cwd: string, platform: string, pkgRoot?: string): string[] {
   const out: string[] = [];

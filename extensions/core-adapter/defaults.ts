@@ -13,7 +13,7 @@ import { BRACE_LIMIT, lineFloors, ownStdinText, braceVariants, gitGlobalWidth, g
 import type { FloorEnv } from "./floors.ts";
 import { protectedMatch } from "./protectedmatch.ts";
 import { pathSelfmod } from "./selfmod.ts";
-import { childHandoffWrite, folderProtected, inOneAutoFolder, opsOf, PATH_TOOL_NAMES, pathDecide, realDefault, readRootsOfGate, realSpelling, resolveWord, rootHolds, stateReadExcepts, under, workFolderOf } from "./pathrules.ts";
+import { childHandoffWrite, folderProtected, inOneAutoFolder, opsOf, PATH_TOOL_NAMES, pathDecide, realDefault, readRootsOfGate, resolveWord, rootHolds, stateReadExcepts, under, workFolderOf } from "./pathrules.ts";
 import type { GateRoots } from "./pathrules.ts";
 import { nullDevice } from "./pathnorm.ts";
 import { carryFacts, type ShellSegment } from "./shellast.ts";
@@ -1356,29 +1356,6 @@ function teeOutsideTarget(c: DangerCall, env: DangerEnv): string | null {
 }
 
 /**
- * A9, children only: a shell write of the call lands inside the foreman's checkout (`roots.checkout`, the launch binding's FOREMAN_CHECKOUT, in its real
- * spelling): a redirect, a write-class operand, a git write subcommand run in, `-C`, `--git-dir`, `--work-tree` or cloned into it. The child's own worktree and
- * scratch (a worktree nested in the checkout) are no write into it; the parent's `.workflow/` is not exempt. Names the deny `child-write-foreman-checkout`.
- */
-export function writesIntoCheckout(c: DangerCall, env: DangerEnv): boolean {
-  const co = env.roots.checkout;
-  if (!co || !env.roots.child) return false;
-  const real = env.roots.realpath ?? realDefault;
-  for (const s of live(c)) {
-    const cwd = s.cwd ?? env.cwd;
-    const words = writeTargets(s);
-    for (const r of toChain(s)?.redirects ?? []) if (r.op !== "<" && r.op !== "dup") words.push(r.target);
-    for (const w of words) {
-      const link = linkOperand(s, w);
-      if (SINK.has(w) || nullDevice(env.platform, w) || writable(w, s.cwd, env, false, link)) continue;
-      const abs = resolveWord(env.platform, cwd, w);
-      if (abs && (under(env.platform, co, abs) || under(env.platform, co, realSpelling(env.platform, abs, real, link)))) return true;
-    }
-  }
-  return false;
-}
-
-/**
  * The judge-first list: calls the judge reads before they run (a clear runs, anything else asks the owner, or a child's parent). A call this list and the
  * floors do not name runs. Floors add their own judge-first hits (`kind: "judge"`: git config and remotes, terminal injection, whole-disk scans, a push on a line
  * the parser could not read, the delete-outside and PowerShell units); the protected targets (protected.ts) go to their own check.
@@ -1406,8 +1383,7 @@ const codeInCommand = (s: ShellSegment): boolean => {
 };
 
 /**
- * The words behind a program no table models (`ShellSegment.behind`: `caffeinate rm -rf x`) read as a command of their own: any floor hit, any judge-first entry, and for a child a write outside or into the
- * checkout, makes the segment judge-first (never a refusal: the program may only be passing its words on).
+ * The words behind a program no table models (`ShellSegment.behind`: `caffeinate rm -rf x`) read as a command of their own: any floor hit, any judge-first entry, and for a child a write outside, makes the segment judge-first (never a refusal: the program may only be passing its words on).
  */
 const behindHit = (s: ShellSegment, c: DangerCall, outer: DangerEnv): boolean =>
   (s.behind ?? []).some((b) => {
@@ -1415,7 +1391,7 @@ const behindHit = (s: ShellSegment, c: DangerCall, outer: DangerEnv): boolean =>
     const call: DangerCall = { tool: c.tool, input: c.input, segments: b.segments, text: b.text };
     if (lineFloors(b.text, b.segments, e.floor ?? { cwd: e.cwd, platform: e.platform, writeRoots: [e.cwd] }) !== null) return true;
     if (b.segments.some((n) => behindHit(n, c, e))) return true;
-    return JUDGE_FIRST.some((r) => r.test(call, e)) || (!!e.roots.child && (outsideTarget(call, e) !== null || writesIntoCheckout(call, e)));
+    return JUDGE_FIRST.some((r) => r.test(call, e)) || (!!e.roots.child && outsideTarget(call, e) !== null);
   });
 
 const PKG_GLOBAL = new Set(["npm", "pnpm", "yarn", "bun"]);

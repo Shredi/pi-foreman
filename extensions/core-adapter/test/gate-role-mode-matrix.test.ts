@@ -166,15 +166,12 @@ test("explorer and reviewer are the same read-only child at the gate layer; head
 const HARMLESS_LINES = ["echo hi", "ls", "git status", "cat package.json | sort | uniq -c"];
 
 async function handlerRig(t: Parameters<typeof r11Rig>[0], who: "headless" | (typeof CHILD_ROLES)[number], mode: Mode) {
-  const saved = { b: process.env[BINDINGS_ENV], c: process.env.FOREMAN_CHECKOUT };
+  const saved = { b: process.env[BINDINGS_ENV] };
   t.after(() => {
     if (saved.b === undefined) delete process.env[BINDINGS_ENV];
     else process.env[BINDINGS_ENV] = saved.b;
-    if (saved.c === undefined) delete process.env.FOREMAN_CHECKOUT;
-    else process.env.FOREMAN_CHECKOUT = saved.c;
   });
   if (who !== "headless") process.env[BINDINGS_ENV] = JSON.stringify({ [BINDING_NS]: { foremanSession: "parent-session", role: who, launchId: "l1", kind: "first", workspace: "", perms: { mode: "auto", childDeny: true } } });
-  delete process.env.FOREMAN_CHECKOUT;
   const state = { judged: 0, selected: 0 };
   const modelRegistry = {
     find: () => ({ id: "m" }),

@@ -13,10 +13,14 @@ export const TEST_RUN_TAIL_LINES = 200;
 export const WAIT_DEFAULT_S = 240;
 /** The wrapper's own cap of one `--wait` call. */
 export const WAIT_CAP_S = 540;
-/** A child session's one call waits at most this long (a longer call risks the 240 s notice and the per-tool limit); the run keeps its place and the caller asks again. */
-export const CHILD_WAIT_S = 200;
+/** A child session's one call waits at most this long (a longer call risks the 180 s tool limit of bridged providers); the run keeps its place and the caller asks again. */
+export const CHILD_WAIT_S = 150;
+/** The checks before `execute` (judge, protected check, child ask) of a child call share the call's deadline minus this, so the call still answers in time. */
+export const CHILD_CHECK_MARGIN_MS = 10_000;
+/** The deadline of a child `test_run` call that starts at `startMs` (the tool_call hook), and the deadline its checks share. */
+export const callDeadlines = (startMs: number): { deadlineAt: number; checksAt: number } => ({ deadlineAt: startMs + CHILD_WAIT_S * 1000, checksAt: startMs + CHILD_WAIT_S * 1000 - CHILD_CHECK_MARGIN_MS });
 
-export const TEST_RUN_DESCRIPTION = "Runs tests or another long command through the machine-wide test queue (the same script as `foreman test-run`, in your working folder). action run (default): give `command` (the argv as a list of words, no shell) or `tests` (node test files or globs, with optional `nodeArgs` such as [\"--import\", \"./x.mjs\"] before them; this is a targeted node run, or a light one with `lane: \"light\"`); `lane` exclusive (default for command), targeted or light (short checks); a `command` without `lane` waits for the exclusive lock behind full suites, so give short checks (lint, typecheck, a few files) `lane: \"light\"`; `detach` true starts it in the background and returns the run id; `timeout` seconds for a foreground run (main session only). In a child session a `run` without `detach` starts the run in the background and waits for it at most 200 seconds in the same call: a result that says `not finished` carries the run id; call `action: wait` with that id again, as often as needed (the run keeps its place in the queue). action wait: `id` (and `max` seconds, default 240, at most 540; in a child session at most 200) collects a run; read the state line (done, queued, running, starting, unsettled: ask again with exit 3). action stop: `id`. action list: the holders and queued runs. action history: `days` (default 7). The tool text starts with `exit <n>` and holds the last 200 lines of output; the full log path is in it. In a child session a finished run returns the log path and the last 200 lines of its log. `$FOREMAN_OUT` and `$FOREMAN_SCRATCH` are set inside a `command` run in the targeted or light lane; a `tests` run or a full suite does not get them, so pass literal paths there. Keep a reusable probe under `$FOREMAN_OUT`. The queue wait and the run time of a child's test run do not count against its work-time limit; a hard limit on the total run time (work limit plus the cap) still counts both.";
+export const TEST_RUN_DESCRIPTION = "Runs tests or another long command through the machine-wide test queue (the same script as `foreman test-run`, in your working folder). action run (default): give `command` (the argv as a list of words, no shell) or `tests` (node test files or globs, with optional `nodeArgs` such as [\"--import\", \"./x.mjs\"] before them; this is a targeted node run, or a light one with `lane: \"light\"`); `lane` exclusive (default for command), targeted or light (short checks); a `command` without `lane` waits for the exclusive lock behind full suites, so give short checks (lint, typecheck, a few files) `lane: \"light\"`; `detach` true starts it in the background and returns the run id; `timeout` seconds for a foreground run (main session only). In a child session a `run` without `detach` starts the run in the background and waits for it at most 150 seconds in the same call: a result that says `not finished` carries the run id; call `action: wait` with that id again, as often as needed (the run keeps its place in the queue). action wait: `id` (and `max` seconds, default 240, at most 540; in a child session at most 150) collects a run; read the state line (done, queued, running, starting, unsettled: ask again with exit 3). action stop: `id`. action list: the holders and queued runs. action history: `days` (default 7). The tool text starts with `exit <n>` and holds the last 200 lines of output; the full log path is in it. In a child session a finished run returns the log path and the last 200 lines of its log. `$FOREMAN_OUT` and `$FOREMAN_SCRATCH` are set inside a `command` run in the targeted or light lane; a `tests` run or a full suite does not get them, so pass literal paths there. Keep a reusable probe under `$FOREMAN_OUT`. The queue wait and the run time of a child's test run do not count against its work-time limit; a hard limit on the total run time (work limit plus the cap) still counts both.";
 
 export const TEST_RUN_PARAMS = {
   type: "object",
@@ -27,9 +31,9 @@ export const TEST_RUN_PARAMS = {
     nodeArgs: { type: "array", items: { type: "string" }, description: "run with `tests`: node options placed before the files, for example [\"--import\", \"./setup.mjs\"]." },
     lane: { type: "string", enum: ["exclusive", "targeted", "light"], description: "run with `command`: exclusive (default: waits behind full suites), targeted (shared slot) or light (short checks such as lint, typecheck or a few files, 10 minute cap). `tests` runs targeted, or light for a failing-first run of a few test files (not exclusive)." },
     detach: { type: "boolean", description: "run: start in the background and return the run id." },
-    timeout: { type: "number", description: "run, foreground only (main session; ignored in a child session, which waits at most 200 s per call): seconds for the lock wait plus the run." },
+    timeout: { type: "number", description: "run, foreground only (main session; ignored in a child session, which waits at most 150 s per call): seconds for the lock wait plus the run." },
     id: { type: "string", description: "wait, stop: the run id." },
-    max: { type: "number", description: "wait: seconds to wait, default 240, at most 540; a child session waits at most 200." },
+    max: { type: "number", description: "wait: seconds to wait, default 240, at most 540; a child session waits at most 150." },
     days: { type: "number", description: "history: how many days, default 7." },
   },
   additionalProperties: false,
@@ -163,6 +167,8 @@ export interface TestRunExec {
   signal?: AbortSignal;
   /** A child session (`s.isChild`): a `run` starts detached and waits at most CHILD_WAIT_S in the same call; the main session runs and waits as before. */
   child?: boolean;
+  /** A child call's deadline (epoch ms; `callDeadlines`): the call waits at most until then. Reaching it stops no run. Absent: CHILD_WAIT_S from the start of the wait. */
+  deadlineAt?: number;
 }
 
 export interface TestRunResult {
@@ -252,7 +258,7 @@ function stopRun(exec: TestRunExec, id: string): Promise<void> {
 }
 
 /** Runs one wrapper call; an abort stops the run it names (`stopId`, else the id it printed when `stopOnAbort`), then ends the wrapper; the call returns once the stop process has ended (10 s at most), so a caller that removes the run's folders afterwards does not race it. */
-async function runWrapper(exec: TestRunExec, args: string[], stopOnAbort: boolean, stopId?: string): Promise<{ exit: number; output: string; id?: string; seen?: { id: string; reused: boolean } }> {
+async function runWrapper(exec: TestRunExec, args: string[], stopOnAbort: boolean, stopId?: string, untilMs?: number): Promise<{ exit: number; output: string; id?: string; seen?: { id: string; reused: boolean }; timedOut?: true; stopNote?: string }> {
   const w = startWrapper(exec, args);
   let stopped: Promise<void> | undefined;
   const onAbort = (): void => {
@@ -264,13 +270,22 @@ async function runWrapper(exec: TestRunExec, args: string[], stopOnAbort: boolea
     if (exec.signal.aborted) onAbort();
     else exec.signal.addEventListener("abort", onAbort, { once: true });
   }
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    const r = await w.done;
-    await stopped;
+    // `untilMs` (the call's deadline): the call goes on without the wrapper; it is not stopped (only an abort stops what the call started)
+    const late = untilMs === undefined ? undefined : new Promise<"late">((resolve) => void (timer = setTimeout(() => resolve("late"), Math.max(0, untilMs - Date.now()))));
+    const r = await (late ? Promise.race([w.done, late]) : w.done);
     const id = w.id();
     const seen = w.seen();
+    // the call's deadline also bounds the wait for the stop helper: past it the call returns and the stop goes on in the background
+    if (stopped && late) {
+      const s = await Promise.race([stopped.then(() => "stopped" as const), late]);
+      if (s === "late") return { exit: r === "late" ? 3 : r.exit, output: r === "late" ? "" : r.output, ...(id ? { id } : {}), ...(seen ? { seen } : {}), stopNote: `test_run: the stop of run ${stopId ?? id} is not finished at the end of this call and goes on in the background; check it with action list` };
+    } else await stopped;
+    if (r === "late") return { exit: 3, output: "", ...(id ? { id } : {}), ...(seen ? { seen } : {}), timedOut: true };
     return { ...r, ...(id ? { id } : {}), ...(seen ? { seen } : {}) };
   } finally {
+    if (timer) clearTimeout(timer);
     exec.signal?.removeEventListener("abort", onAbort);
   }
 }
@@ -282,10 +297,24 @@ function withNotes(text: string, notes: string[]): string {
   return [first, ...notes, ...rest].join("\n");
 }
 
+/** The answer of a `run` whose setup did not end by the call's deadline: the id when known (the run may still be going), else the way to find it. Nothing is stopped. */
+function unfinishedRun(id: string | undefined): string {
+  return id
+    ? [`exit 3`, `foreman_test_run: run ${id} has no answer in the time of this call`, "not finished; call test_run with action wait and this id again"].join("\n")
+    : `exit 3\ntest_run: setup did not finish in ${CHILD_WAIT_S} s; the run may still start: list with action list`;
+}
+
 /** A child's wait on run `id` (`--wait <id> --max <s>`; an abort stops the run only when `stopOnAbort`, i.e. the same `run` call started it, not when it joined a run queued earlier): done gives the log path and the last lines of that log; anything else gives the id, the state line, the log path when known and the call-again line. */
-async function childWait(id: string, maxS: number, exec: TestRunExec, notes: string[], stopOnAbort: boolean, logHint?: string): Promise<TestRunResult> {
-  const r = await runWrapper(exec, ["--wait", id, "--max", String(maxS)], stopOnAbort, id);
-  const state = [...r.output.matchAll(STATE_LINE)].pop()?.[1] ?? "";
+async function childWait(id: string, maxS: number, exec: TestRunExec, notes0: string[], stopOnAbort: boolean, logHint?: string): Promise<TestRunResult> {
+  let notes = notes0;
+  // a child's call ends at its deadline and never later: a wrapper that is slower than the time left does not hold the call (the run keeps its place; the caller asks again);
+  // with less than a second left the wrapper is not asked at all
+  if (exec.child && exec.deadlineAt !== undefined && exec.deadlineAt - Date.now() < 1000) {
+    return { text: [`exit 3`, ...notes, `foreman_test_run: run ${id} has no answer in the time of this call`, ...(logHint ? [`foreman_test_run: log ${logHint}`] : []), "not finished; call test_run with action wait and this id again"].join("\n"), exit: 3, id };
+  }
+  const r = await runWrapper(exec, ["--wait", id, "--max", String(maxS)], stopOnAbort, id, exec.child ? exec.deadlineAt : undefined);
+  if (r.stopNote) notes = [...notes, r.stopNote];
+  const state = [...r.output.matchAll(STATE_LINE)].pop()?.[1] ?? (r.timedOut ? "has no answer in the time of this call" : "");
   const log = LOG_LINE.exec(r.output)?.[1]?.trim() ?? logHint;
   if (state.startsWith("done,")) {
     const tail = log ? tailOfFile(log) : undefined;
@@ -302,24 +331,36 @@ async function childWait(id: string, maxS: number, exec: TestRunExec, notes: str
   return { text: withNotes(shapeOutput(r.exit, r.output), notes), exit: r.exit, id };
 }
 
+/** Seconds a child call may still wait: the time left to its deadline (at least 1), at most CHILD_WAIT_S; CHILD_WAIT_S without a deadline. */
+function leftS(exec: TestRunExec): number {
+  return exec.deadlineAt === undefined ? CHILD_WAIT_S : Math.min(CHILD_WAIT_S, Math.max(1, Math.ceil((exec.deadlineAt - Date.now()) / 1000)));
+}
+
 /** Runs one valid call: spawns the wrapper in `exec.cwd` and returns `exit <n>` plus the last lines of its output. An abort stops the run with the wrapper's own `--stop <id>` first, then ends the wrapper.
  * In a child session (`exec.child`) a `run` without `detach` starts detached and waits CHILD_WAIT_S at most; a `wait` is capped at CHILD_WAIT_S. */
 export async function execTestRun(call: TestRunCall, exec: TestRunExec): Promise<TestRunResult> {
   if (exec.child && call.action === "wait") {
     const asked = call.max ?? CHILD_WAIT_S;
     const notes = asked > CHILD_WAIT_S ? [`test_run: max lowered from ${asked} to ${CHILD_WAIT_S} seconds (a child session waits at most ${CHILD_WAIT_S} s per call)`] : [];
-    return childWait(call.id as string, Math.min(asked, CHILD_WAIT_S), exec, notes, false);
+    return childWait(call.id as string, Math.min(asked, CHILD_WAIT_S, leftS(exec)), exec, notes, false);
   }
   if (exec.child && call.action === "run" && !call.detach) {
-    const notes = call.timeout !== undefined ? ["test_run: timeout ignored (a child session starts the run in the background and waits at most 200 s per call)"] : [];
+    const notes = call.timeout !== undefined ? [`test_run: timeout ignored (a child session starts the run in the background and waits at most ${CHILD_WAIT_S} s per call)`] : [];
     const { timeout: _t, ...rest } = call;
-    const started = await runWrapper(exec, wrapperArgs({ ...rest, detach: true }), true);
+    const started = await runWrapper(exec, wrapperArgs({ ...rest, detach: true }), true, undefined, exec.deadlineAt);
     const id = started.seen?.id ?? started.id;
+    if (started.stopNote) notes.push(started.stopNote);
+    // the setup did not end by the deadline: the run is not stopped (it may still start); without an id the call says how to find it
+    if (started.timedOut && !id) return { text: withNotes(unfinishedRun(undefined), notes), exit: 3 };
     // a reuse is a finished pass: returned at once with its `reused run` line; no id line at all is a wrapper error, returned as it is
-    if (!id || started.seen?.reused || exec.signal?.aborted) return { text: withNotes(shapeOutput(started.exit, started.output), notes), exit: started.exit, ...(id ? { id } : {}) };
-    return childWait(id, CHILD_WAIT_S, exec, notes, !started.seen, /; log (.+?); collect with/.exec(started.output)?.[1]);
+    if (!id || (started.seen?.reused && !started.timedOut) || exec.signal?.aborted) return { text: withNotes(shapeOutput(started.exit, started.output), notes), exit: started.exit, ...(id ? { id } : {}) };
+    return childWait(id, leftS(exec), exec, notes, !started.seen, /; log (.+?); collect with/.exec(started.output)?.[1]);
   }
-  const r = await runWrapper(exec, wrapperArgs(call), call.action === "run");
+  const r = await runWrapper(exec, wrapperArgs(call), call.action === "run", undefined, exec.child ? exec.deadlineAt : undefined);
   const id = r.id ?? (call.action === "wait" || call.action === "stop" ? call.id : undefined);
-  return { text: shapeOutput(r.exit, r.output), exit: r.exit, ...(id ? { id } : {}) };
+  const note = r.stopNote ? [r.stopNote] : [];
+  // a detached run (or any run) whose setup did not end by the deadline may have started: not "nothing was changed"
+  if (r.timedOut && call.action === "run") return { text: withNotes(unfinishedRun(r.seen?.id ?? r.id), note), exit: 3, ...((r.seen?.id ?? r.id) ? { id: (r.seen?.id ?? r.id) as string } : {}) };
+  if (r.timedOut) return { text: `exit 3\ntest_run: no answer in the time of this call (${call.action}); nothing was changed by waiting; ask again`, exit: 3, ...(id ? { id } : {}) };
+  return { text: withNotes(shapeOutput(r.exit, r.output), note), exit: r.exit, ...(id ? { id } : {}) };
 }

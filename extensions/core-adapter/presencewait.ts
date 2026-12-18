@@ -2,6 +2,8 @@
 // timeout while the owner is there; a watchdog re-probes every minute and aborts the dialog when the owner turns away. `unknown` counts as present.
 // `presence.enabled: false` makes `away()` false and the watchdog is not started.
 
+import { CHILD_WAIT_S } from "./testruntool.ts";
+
 /** The slice of presence.ts `Presence` the wait uses. */
 export interface PresenceLike {
   refresh(): Promise<void>;
@@ -34,6 +36,8 @@ export const NO_PANE_TEXT = "pi-foreman: denied: nobody is at this session (no p
 export const CHILD_GONE_TEXT = "pi-foreman: denied: the session that started this helper has ended or no longer watches it, so nobody can answer. Do not retry; report this line and continue with what you can.";
 /** The deny text for a child whose ask got no answer in `DEFAULT_ASK_TIMEOUT_MS` (gatedialog.ts): the question is closed on both sides. */
 export const CHILD_ASK_TIMEOUT_TEXT = "pi-foreman: denied: no answer in 15 minutes; the question is closed. Rewrite the call so it needs no answer, or report this line to the foreman and continue with what you can.";
+/** The deny text of a child `test_run` call whose question got no answer by the call's deadline (testruntool.ts `CHILD_WAIT_S`): nothing started, the question is withdrawn. */
+export const CHILD_CALL_ASK_TIMEOUT_TEXT = `pi-foreman: denied: permission question not answered within ${CHILD_WAIT_S} s; nothing started; ask again with a new call.`;
 /** The deny text for a child whose ask cannot go to the parent because child asks are off (`gate.childAsk` is `deny`), not because nobody is at the pane. */
 export const childAskOffText = (cause: string): string => `pi-foreman: denied: this call needs the user's answer and child asks are off (gate.childAsk is "deny"). Report this line to the foreman, who can run it or ask the user. The call was: ${cause}.`;
 

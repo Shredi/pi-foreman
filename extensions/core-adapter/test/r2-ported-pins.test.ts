@@ -21,7 +21,7 @@ const decide = (c: Ctx, letter: string, tool: string, input: Record<string, unkn
   const roots: GateRoots = {
     worktree: c.worktree, ...(letter === "r" ? { roundReadOnly: true } : {}), scratch: c.scratch ? [c.scratch] : [], tmp, ...(c.scratchBase ? { scratchBase: c.scratchBase } : {}),
     owned: c.owned, install: [], roundFlow: [], handoffs: c.handoff ? [c.handoff] : [], ...(child && c.handoff ? { childHandoff: c.handoff } : {}), child,
-    ...(child && c.foremanRoot ? { checkout: c.foremanRoot } : {}), ...(c.agentDir ? { agentDir: c.agentDir } : {}), ...(c.sessionDir ? { sessionDir: c.sessionDir } : {}),
+    ...(c.agentDir ? { agentDir: c.agentDir } : {}), ...(c.sessionDir ? { sessionDir: c.sessionDir } : {}),
     role: child ? role : "foreman", tmpAccess: true, ...(c.pkgRoot ? { pkgRoot: c.pkgRoot } : {}),
   };
   return gateDecide(tool, input, c.cwd, {
@@ -1095,15 +1095,15 @@ test("r10-toolchain-probe", { skip: posixOnly }, () => {
 test("r11-guard-false-positives", { skip: posixOnly }, () => {
   run([
     // r11-guard-false-positives.test.ts:105 
-    [40,"bash","npm ci --prefix /Users/r2fx/foreman","b","block:child-write-foreman-checkout"],
+    [40,"bash","npm ci --prefix /Users/r2fx/foreman","b","block:child-write-outside"],
     // r11-guard-false-positives.test.ts:106 
-    [40,"bash","npm ci --prefix /Users/r2fx/foreman/bench/other","b","block:child-write-foreman-checkout"],
+    [40,"bash","npm ci --prefix /Users/r2fx/foreman/bench/other","b","block:child-write-outside"],
     // r11-guard-false-positives.test.ts:107 
-    [41,"bash","npm ci","b","block:child-write-foreman-checkout"],
+    [41,"bash","npm ci","b","block:child-write-outside"],
     // r11-guard-false-positives.test.ts:108 
     [42,"bash","npm ci --prefix /Users/r2fx/foreman/bench/pi-lock","b","block:child-write-outside"],
     // r11-guard-false-positives.test.ts:109 
-    [40,"bash","npm ci --prefix /Users/r2fx/foreman/bench/pi-lock/..","b","block:child-write-foreman-checkout"],
+    [40,"bash","npm ci --prefix /Users/r2fx/foreman/bench/pi-lock/..","b","block:child-write-outside"],
   ]);
 });
 

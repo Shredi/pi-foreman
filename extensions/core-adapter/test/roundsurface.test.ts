@@ -7,7 +7,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { rmTestTmp, waitQuiet } from "./_tmpbase.ts";
 import { applyLedgerItems, reviewLedgerBlock } from "../ledgerblock.ts";
-import { isolationDir, roundRoots, roundWorktreeAdd, roundWorktrees } from "../roundsurface.ts";
+import { roundRoots, roundWorktreeAdd, roundWorktrees } from "../roundsurface.ts";
 import { posix, posixOnly } from "./_platform.ts";
 
 const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "pf-round-")));
@@ -38,7 +38,6 @@ test("roundWorktrees: only the session's own unremoved worktree entries of the m
   assert.deepEqual(roundWorktrees(state, "S2"), []);
   assert.deepEqual(roundWorktrees(state, "../S1"), []);
   if (posix) assert.deepEqual(roundRoots(["/repo.worktrees/round"], "/repo.worktrees/round/src"), ["/repo.worktrees/round"]);
-  if (posix) assert.equal(isolationDir("/repo.worktrees/round"), "/repo.worktrees/worktrees/round");
 });
 
 test("roundWorktreeAdd: the foreman's add of <repo>.worktrees/<round>, nothing else", { skip: posixOnly }, () => {
@@ -60,18 +59,11 @@ test("roundWorktreeAdd: the foreman's add of <repo>.worktrees/<round>, nothing e
   ]) assert.equal(add(no), null, no);
 });
 
-test("roundRoots: the round worktree a child sits in, or its own isolation worktree, is its root", { skip: posixOnly }, () => {
+test("roundRoots: the round worktree a child sits in is its root; a former isolation dir and an outside dir give none", { skip: posixOnly }, () => {
   const top = (d: string): string | null => (d.startsWith(iso) ? iso : null);
   assert.deepEqual(roundRoots([rt], rt, process.platform, top), [rt]);
-  assert.deepEqual(roundRoots([rt], iso, process.platform, top), [iso]);
-});
-
-test("7c security: roundRoots of a child's own isolation worktree; the isolation dir and an outside dir give none", { skip: posixOnly }, () => {
-  const top = (d: string): string | null => (d.startsWith(iso) ? iso : null);
-  const isoDir = path.dirname(iso);
-  assert.deepEqual(roundRoots([rt], iso, process.platform, top), [iso]);
-  assert.deepEqual(roundRoots([rt], isoDir, process.platform, top), []);
-  assert.deepEqual(roundRoots([rt], rt, process.platform, top), [rt]);
+  assert.deepEqual(roundRoots([rt], iso, process.platform, top), []);
+  assert.deepEqual(roundRoots([rt], path.dirname(iso), process.platform, top), []);
   assert.deepEqual(roundRoots([rt], path.join(base, "elsewhere"), process.platform, top), []);
 });
 

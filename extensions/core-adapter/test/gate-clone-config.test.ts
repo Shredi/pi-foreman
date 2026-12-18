@@ -60,14 +60,12 @@ const ROLES = ["explorer", "builder", "reviewer"];
 for (const kind of ["main", "child"] as const) {
   for (const verdict of ["owner", "unsure", "clear"] as const) {
     test(`clone config end to end: ${kind}, judge says ${verdict}: ${verdict === "owner" ? "a floored key asks (no owner answer or parent: refused)" : verdict === "unsure" ? "a floored key is refused, nobody is asked" : "a floored key runs"}, a harmless clone never reaches the judge`, async (t: T) => {
-      const saved = { b: process.env[BINDINGS_ENV], c: process.env.FOREMAN_CHECKOUT };
+      const saved = { b: process.env[BINDINGS_ENV] };
       t.after(() => {
         if (saved.b === undefined) delete process.env[BINDINGS_ENV]; else process.env[BINDINGS_ENV] = saved.b;
-        if (saved.c === undefined) delete process.env.FOREMAN_CHECKOUT; else process.env.FOREMAN_CHECKOUT = saved.c;
       });
       if (kind === "child") process.env[BINDINGS_ENV] = JSON.stringify({ [BINDING_NS]: { foremanSession: "parent-session", role: "builder", launchId: "l1", kind: "first", workspace: "" } });
       else delete process.env[BINDINGS_ENV];
-      delete process.env.FOREMAN_CHECKOUT;
       const modelRegistry = { find: () => ({ id: "m" }), getProviderAuthStatus: () => ({ configured: false }), complete: async () => ({ content: [{ type: "text", text: verdictText(verdict) }], stopReason: "stop", usage: { input: 1, output: 1 } }) };
       const ui = { notify: () => undefined, confirm: async () => false, select: async () => "approve", setStatus: () => undefined, setWidget: () => undefined };
       const config = { presence: { enabled: false }, gate: { unclassified: "allow" }, providers: { fake: { review: { model: "m" }, roles: Object.fromEntries(ROLES.map((r) => [r, { model: `fake/${r}` }])) } } };
@@ -77,7 +75,6 @@ for (const kind of ["main", "child"] as const) {
       fs.writeFileSync(path.join(c.project, "f.txt"), "x");
       g("add", "f.txt");
       g("commit", "-q", "-m", "init");
-      if (kind === "child") process.env.FOREMAN_CHECKOUT = path.join(c.project, "..", "main");
       const rule = async (command: string): Promise<{ blocked: boolean; rule?: string }> => {
         const n0 = c.trace().length;
         const res = (await c.call("bash", { command })) as { block?: boolean } | undefined;
