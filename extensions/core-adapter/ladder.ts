@@ -32,7 +32,8 @@
 //       (reason revision). The finish gate refuses once more, uncounted, while that climb is open.
 //       With providers.<p>.ranks the review_fail target is max(current, strong) by rank (current = the
 //       explicit launch model, else the live rung): a model above the strong rung stays (rung_top,
-//       reason `already above strong rung`), an explicit model below it rises to the strong rung.
+//       reason `already above strong rung`), an explicit model below it rises to the strong rung unless
+//       it is allowed and carries a `reason` (in which case it is honoured without climbing).
 //
 // An automatic climb the rank policy refuses (strongAllowed false) is skipped, not refused: review_fail/revision (above) and the
 // climbs the harness picks by itself, a sizing rule (opts.sizing) and the heavy-tier default. The entry keeps the model it would
@@ -442,8 +443,9 @@ export class LadderState {
    * Check the `strong` launches of a `subagent` call (before the models are written): a refusal,
    * or the climbs to apply once every other check passed. Reasons are read and removed here.
    */
-  plan(input: Json, roles: Record<string, Json>, opts: LadderOptions = {}): { block?: string; climbs: Climb[] } {
+  plan(input: Json, roles: Record<string, Json>, opts: LadderOptions = {}): { block?: string; climbs: Climb[]; explicitOverrides?: Set<Json> } {
     const climbs: Climb[] = [];
+    const explicitOverrides = new Set<Json>();
     const topReason = input.reason;
     delete input.reason;
     const entries: { e: Json; passed: unknown; reason: unknown }[] = [];
@@ -516,7 +518,14 @@ export class LadderState {
           continue;
         }
         // review_fail: the target is max(current, strong) by provider rank; current = the explicit launch model, else the live rung.
+        // An allowed explicit builder model with a `reason` (or the builder's own bottom model with no ranks) is honoured without climbing.
         const explicitModel = keyword.includes("/") ? keyword : null;
+        const hasReason = typeof reason === "string" && reason.trim() !== "";
+        const explicitAccepted =
+          explicitModel !== null &&
+          (opts.explicitAllowed
+            ? opts.explicitAllowed(explicitModel) || (explicitModel === bottom && (!opts.ranks || opts.ranks.size === 0))
+            : true);
         if (role === "builder" && opts.preferStrong && opts.revisionReason === "review_fail" && (keyword === "" || explicitModel)) {
           const current = explicitModel ?? from;
           const above = current === to ? false : ranksAbove(opts.ranks, current, to);
@@ -525,11 +534,19 @@ export class LadderState {
             climbs.push({ entry: e, role, from: current, to: current, reason: ABOVE_STRONG_REASON, top: true });
             continue;
           }
+          if (explicitModel && current !== to && hasReason && explicitAccepted) {
+            explicitOverrides.add(e);
+            continue;
+          }
           if (explicitModel && above === false) {
             if (current !== to) e.model = "strong"; // below the strong rung: rises to it
             climbs.push({ entry: e, role, from: current, to, reason: "review_fail", top: current === to || undefined });
             continue;
           }
+        }
+        if (role === "builder" && opts.preferStrong && opts.revisionReason !== "review_fail" && explicitModel && explicitModel !== to && hasReason && explicitAccepted && ranksAbove(opts.ranks, explicitModel, to) !== true) {
+          explicitOverrides.add(e);
+          continue;
         }
         if (keyword === "" && role === "builder" && opts.preferStrong) climbs.push({ entry: e, role, from, to, reason: opts.revisionReason ?? "revision", top });
         continue;
@@ -544,7 +561,7 @@ export class LadderState {
       if (c) Object.assign(c, { handoff: h, handoffFor: strong });
       else climbs.push({ entry: e, role, from: model, to: model, reason: RANK_CAPPED_REASON, top: true, handoff: h, handoffFor: strong });
     }
-    return { climbs };
+    return { climbs, ...(explicitOverrides.size > 0 ? { explicitOverrides } : {}) };
   }
 
   /** Apply the climbs: prepend handoffs to the task, consume them; the rung_up trace records. */

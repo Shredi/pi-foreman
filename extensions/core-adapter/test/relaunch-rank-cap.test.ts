@@ -130,13 +130,28 @@ test("FAIL revision, bare launch, map A + at-or-below: climbs to the foreman's o
   assert.doesNotMatch(texts(await a.started(id, rev, "run-b2")), /was skipped/);
 });
 
-test("FAIL revision, explicit lower model, map A + at-or-below: still rises to the strong rung", async (t) => {
+test("FAIL revision, explicit lower model, map A + at-or-below: honoured with reason, rises without reason", async (t) => {
   const a = await rig(t, "A", "at-or-below");
   await built(a);
   const rev = builder({ task: "fix it", model: "fake/lower", reason: "a one-line fix" });
-  assert.equal((await a.launch(rev)).res, undefined);
-  assert.equal(rev.model, "fake/foreman");
+  const { id, res } = await a.launch(rev);
+  assert.equal(res, undefined, res?.reason);
+  assert.equal(rev.model, "fake/lower");
+  assert.deepEqual(a.events("rung_up"), []);
   assert.deepEqual(a.events("rung_top"), []);
+  assert.deepEqual(
+    a.events("revision").map((e) => ({ decision: e.decision, reason: e.reason })),
+    [
+      { decision: "revision", reason: undefined },
+      { decision: "unchanged", reason: "review_fail" },
+    ],
+  );
+  assert.doesNotMatch(texts(await a.started(id, rev, "run-b2")), /strong rung/);
+
+  const bare = builder({ task: "fix it again", model: "fake/lower" });
+  assert.equal((await a.launch(bare)).res, undefined);
+  assert.equal(bare.model, "fake/foreman");
+  assert.deepEqual(a.events("rung_up").map((r) => [r.from, r.to, r.reason]), [["fake/lower", "fake/foreman", "review_fail"]]);
 });
 
 // D28: the climb refusal counts as one of the state's two refusals; an interactive input resets nothing
@@ -277,15 +292,25 @@ test("plan: strongAllowed false caps a bare launch; true or absent keeps the cli
   assert.equal(l.apply(l.plan({ agent: "builder", task: "t" }, ROLES, OPTS).climbs, () => [])[0].event, "rung_up");
 });
 
-test("plan: an explicit lower model is capped too when the strong rung is forbidden, and rises when it is allowed", () => {
-  for (const [allowed, event] of [[false, "rung_top"], [true, "rung_up"]] as const) {
+test("plan: an explicit lower model with reason is capped when the strong rung is forbidden, honoured when allowed, and rises without reason", () => {
+  for (const [allowed, event, model, hasOverride] of [
+    [false, "rung_top", "fake/lower", false],
+    [true, undefined, "fake/lower", true],
+  ] as const) {
     const l = new LadderState();
     const e: Record<string, unknown> = { agent: "builder", task: "t", model: "fake/lower", reason: "small" };
     const p = l.plan(e, ROLES, { ...OPTS, strongAllowed: () => allowed });
     assert.equal(p.block, undefined);
-    assert.equal(l.apply(p.climbs, () => [])[0].event, event);
-    assert.equal(e.model, allowed ? "strong" : "fake/lower");
+    assert.equal(l.apply(p.climbs, () => [])[0]?.event, event);
+    assert.equal(e.model, model);
+    assert.equal(p.explicitOverrides?.has(e) ?? false, hasOverride);
   }
+  const l = new LadderState();
+  const noReason: Record<string, unknown> = { agent: "builder", task: "t", model: "fake/lower" };
+  const p = l.plan(noReason, ROLES, { ...OPTS, strongAllowed: () => true });
+  assert.equal(p.block, undefined);
+  assert.equal(l.apply(p.climbs, () => [])[0]?.event, "rung_up");
+  assert.equal(noReason.model, "strong");
 });
 
 test("plan: the strong keyword and strong_no_reason ignore strongAllowed", () => {
@@ -544,15 +569,15 @@ const FAIL_VALUES: [string, string | null][] = [ // value -> the model it runs o
   [OPUS, null], [` ${OPUS}:high `, null], ["strong", null], ["strong:high", null],
 ];
 
-function failLaunch(foreman: string, value: string, config: Record<string, any> = PRESET("claude-bridge")): { model: string; capped: boolean; refused: boolean; trace: unknown } {
+function failLaunch(foreman: string, value: string, config: Record<string, any> = PRESET("claude-bridge"), reason: string | null = "retry"): { model: string; capped: boolean; refused: boolean; trace: unknown } {
   const roles = config.providers["claude-bridge"].roles;
   const l = new LadderState();
-  const input: Record<string, unknown> = builder({ task: "fix it", model: value, reason: "retry" });
+  const input: Record<string, unknown> = builder({ task: "fix it", model: value, ...(reason === null ? {} : { reason }) });
   const allowed = (_e: unknown, m: string): boolean => rankRefusalFor(config, foreman, m, ["builder"]) === null;
   const p = l.plan(input, roles, { preferStrong: true, revisionReason: "review_fail", ranks: ranksOf(config), strongAllowed: allowed, explicitAllowed: (m) => explicitModelAllowed(config, foreman, m, "builder") });
   assert.equal(p.block, undefined);
   const capped = p.climbs.some((c) => c.skipped);
-  applyLaunchModels(input, roles, undefined, { preferStrong: true, provider: "claude-bridge", capped: new Set(p.climbs.filter((c) => c.skipped).map((c) => c.entry)), explicit: (role, m) => explicitModelAllowed(config, foreman, m, role) });
+  applyLaunchModels(input, roles, undefined, { preferStrong: true, provider: "claude-bridge", capped: new Set([...p.climbs.filter((c) => c.skipped).map((c) => c.entry), ...(p.explicitOverrides ?? [])]), explicit: (role, m) => explicitModelAllowed(config, foreman, m, role) });
   const model = String(input.model).split(":")[0];
   return { model, capped, refused: rankRefusalFor(config, foreman, model, ["builder"]) !== null, trace: l.apply(p.climbs, () => [])[0] };
 }
@@ -571,11 +596,16 @@ for (const [value, expected] of FAIL_VALUES) {
   });
 }
 
-test("plan + applyLaunchModels, strong rung allowed (Fable foreman), after a FAIL: no value is capped, none is refused", () => {
+test("plan + applyLaunchModels, strong rung allowed (Fable foreman), after a FAIL: explicit allowed + reason stays on its model; others climb to Opus", () => {
+  const honoured = new Set([SONNET, "claude-bridge/claude-opus-4-1"]);
   for (const [value] of FAIL_VALUES) {
     const r = failLaunch(FABLE, value);
     assert.equal(r.capped, false, value);
     assert.equal(r.refused, false, value);
-    assert.equal(r.model, OPUS, value); // as on main: the strong rung
+    assert.equal(r.model, honoured.has(value) ? value : OPUS, value);
   }
+  const noReason = failLaunch(FABLE, SONNET, PRESET("claude-bridge"), null);
+  assert.equal(noReason.capped, false);
+  assert.equal(noReason.refused, false);
+  assert.equal(noReason.model, OPUS);
 });
