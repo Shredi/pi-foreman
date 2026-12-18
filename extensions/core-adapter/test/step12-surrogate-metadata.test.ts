@@ -78,9 +78,16 @@ test("npm ci exits 29 without waiting for its descendant's inherited output", { 
   fs.symlinkSync("absent", path.join(dir, "node_modules"));
   fs.writeFileSync(path.join(dir, "npm"), "#!/bin/sh\n(/bin/sleep 2) &\necho discarded\necho discarded >&2\nexit 29\n", { mode: 0o755 });
   const output = await worktree([], { ...io, env: { PATH: dir }, spawn: async (cmd, argv, opts) => {
-    const result = await defaultSpawner(cmd, argv, { ...opts, timeoutMs: 1000 });
-    assert.deepEqual(result, { code: 29, stdout: "", stderr: "", timedOut: false });
-    return result;
+    const previous = process.env.FOREMAN_SPAWN_GUARD_EXEMPT;
+    process.env.FOREMAN_SPAWN_GUARD_EXEMPT = "1";
+    try {
+      const result = await defaultSpawner(cmd, argv, { ...opts, timeoutMs: 1000 });
+      assert.deepEqual(result, { code: 29, stdout: "", stderr: "", timedOut: false });
+      return result;
+    } finally {
+      if (previous === undefined) delete process.env.FOREMAN_SPAWN_GUARD_EXEMPT;
+      else process.env.FOREMAN_SPAWN_GUARD_EXEMPT = previous;
+    }
   } });
   assert.match(output.stderr, /exited 29/);
 });
