@@ -106,7 +106,7 @@ test("copytree preserves stale installer marker and file, read-only directory an
       assert.equal(copy.mode, original.mode, rel);
       assert.equal(copy.mtimeNs, original.mtimeNs, rel);
       const drift = copy.atimeNs - (rel === ".package-lock.json" ? 987654321125000000n : original.atimeNs);
-      assert.ok(drift > -1000n && drift < 1000n, `${rel} atime drift ${drift} ns`);
+      assert.ok(drift > -2000n && drift < 2000n, `${rel} atime drift ${drift} ns`);
     }
   } finally {
     for (const abs of [src, dst]) if (fs.existsSync(path.join(abs, "nested"))) fs.chmodSync(path.join(abs, "nested"), 0o755);

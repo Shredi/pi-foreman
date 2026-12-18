@@ -108,8 +108,31 @@ test("worktree copy retains pre-epoch lock freshness and file, directory and sym
     const [a, m] = timestamps(path.join(dest, name), link);
     const [srcA, srcM] = timestamps(path.join(src, name), link);
     assert.equal(m, srcM);
-    // Scans can replace the source atime with a nanosecond value too precise for Node's setter.
-    assert.ok(a - srcA < 1000n && srcA - a < 1000n);
+    // Scans can replace the source atime with a nanosecond value: float64 conversion (~119 ns at 2026 epoch)
+    // plus Node 22 microsecond truncation can shift it by up to ~1120 ns.
+    const drift = a - srcA;
+    assert.ok(drift > -2000n && drift < 2000n, `${name}: copied atime ${a}, source atime ${srcA}, drift ${drift} ns`);
+  }
+});
+
+test("copyTimes keeps drift within 2 us across float64 round-down microsecond boundaries on current epochs", { skip: win }, (t) => {
+  const cwd = fs.realpathSync.native(mkTestTmp("pf-copy-boundary-"));
+  t.after(() => rmTestTmp(cwd));
+  const io = guardedIo(cwd);
+  const src = path.join(cwd, "src"), dst = path.join(cwd, "dst");
+  fs.writeFileSync(src, "");
+  fs.writeFileSync(dst, "");
+  // At ~1.79e9 s, float64 rounds half of microsecond boundaries slightly down (~46..119 ns);
+  // Node 22's uv_fs_utime truncates float64 toward zero to microseconds, dropping 1000 ns on those boundaries.
+  for (const ts of ["1797552735.306392", "1797552735.306393", "1797552500.000001", "1797552500.000002", "1797552500.000006", "1797552500.000007"]) {
+    fs.utimesSync(src, ts, ts);
+    const [srcA, srcM] = timestamps(src, false);
+    io.fs.copyTimes!("src", "dst");
+    const [a, m] = timestamps(dst, false);
+    const aDrift = a - srcA;
+    const mDrift = m - srcM;
+    assert.ok(aDrift > -2000n && aDrift < 2000n, `${ts}: atime ${a}, srcA ${srcA}, drift ${aDrift} ns`);
+    assert.ok(mDrift > -2000n && mDrift < 2000n, `${ts}: mtime ${m}, srcM ${srcM}, drift ${mDrift} ns`);
   }
 });
 

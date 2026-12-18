@@ -37,8 +37,8 @@ function fixture(): Fx {
     fs.symlinkSync("f.txt", path.join(root, "lfile"));
     fs.symlinkSync("d/sub", path.join(root, "lsub"), "dir");
     fs.symlinkSync("missing.txt", path.join(root, "dangling"));
-    fs.symlinkSync("loop2", path.join(root, "loop1"));
-    fs.symlinkSync("loop1", path.join(root, "loop2"));
+    fs.symlinkSync("loop2", path.join(root, "loop1"), "dir");
+    fs.symlinkSync("loop1", path.join(root, "loop2"), "dir");
     fs.symlinkSync(outside, path.join(root, "out"), "dir");
     fs.symlinkSync(path.join(outside, "o.txt"), path.join(root, "outfile"));
     fs.symlinkSync(path.join(outside, "gone.txt"), path.join(root, "outdangling"));
@@ -111,14 +111,14 @@ describe("FileRoot.realpath", () => {
   test("win32 resolves a chain of 45 in-root links and still checks its target", { skip: POSIX }, (t) =>
     withFx((f) => {
       if (!links(f, t)) return;
-      for (let i = 44; i >= 0; i--) fs.symlinkSync(i === 44 ? "f.txt" : `chain${i + 1}`, path.join(f.root, `chain${i}`));
+      for (let i = 44; i >= 0; i--) fs.symlinkSync(i === 44 ? "f.txt" : `chain${i + 1}`, path.join(f.root, `chain${i}`), "file");
       assert.equal(f.fx.realpath("chain0"), path.join(f.root, "f.txt"));
       assert.equal(f.fx.readFile("chain0").toString(), "x");
       f.fx.writeFile("chain0", "updated");
       assert.equal(f.fx.readFile("f.txt").toString(), "updated");
 
       fs.unlinkSync(path.join(f.root, "chain44"));
-      fs.symlinkSync(path.join(f.outside, "o.txt"), path.join(f.root, "chain44"));
+      fs.symlinkSync(path.join(f.outside, "o.txt"), path.join(f.root, "chain44"), "file");
       assert.throws(() => f.fx.realpath("chain0"), /outside the sandbox/);
       assert.throws(() => f.fx.writeFile("chain0", "denied"), /outside the sandbox/);
       assert.equal(fs.readFileSync(path.join(f.outside, "o.txt"), "utf8"), "z");
@@ -127,7 +127,7 @@ describe("FileRoot.realpath", () => {
   test("win32 folds a canceled loop before a subsequent link but refuses writes through an actual loop", { skip: POSIX }, (t) =>
     withFx((f) => {
       if (!links(f, t)) return;
-      fs.symlinkSync("loop1", path.join(f.root, "loop-entry"));
+      fs.symlinkSync("loop1", path.join(f.root, "loop-entry"), "dir");
       assert.equal(f.fx.realpath("loop-entry/child"), path.join(f.root, "loop-entry", "child"));
       assert.equal(f.fx.realpath("loop1/../lsub"), path.join(f.root, "d", "sub"));
       assert.equal(f.fx.resolve("loop1/../lsub"), path.join(f.root, "lsub"));
@@ -480,8 +480,8 @@ describe("FileRoot: a dangling link is followed like the OS does (real directory
 
   test("a loop: reads give Python's answer (realpath leaves it, isFile and exists false), writes fail", (t) =>
     world(t, ({ root, mk }) => {
-      fs.symlinkSync("l2", path.join(root, "l1"));
-      fs.symlinkSync("l1", path.join(root, "l2"));
+      fs.symlinkSync("l2", path.join(root, "l1"), "file");
+      fs.symlinkSync("l1", path.join(root, "l2"), "file");
       const fx = mk();
       assert.equal(fx.isFile("l1"), false);
       assert.equal(fx.exists("l1"), false);
@@ -491,8 +491,8 @@ describe("FileRoot: a dangling link is followed like the OS does (real directory
 
   test("a loop creates nothing: the call fails", (t) =>
     world(t, ({ top, root, mk }) => {
-      fs.symlinkSync("l2", path.join(root, "l1"));
-      fs.symlinkSync("l1", path.join(root, "l2"));
+      fs.symlinkSync("l2", path.join(root, "l1"), "file");
+      fs.symlinkSync("l1", path.join(root, "l2"), "file");
       assert.throws(() => mk().writeFile("l1", "x"));
       fs.symlinkSync("loop/../../z.txt", path.join(root, "loop"));
       assert.throws(() => mk().writeFile("loop", "x"));

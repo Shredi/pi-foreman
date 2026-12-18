@@ -391,8 +391,13 @@ export function createFileRoot(root: string, opts: { cwd?: string; onEffect?: (e
       const st = (followSymlinks ? fs.statSync : fs.lstatSync)(a, { bigint: true });
       if (copyFile) this.copyFile(from, to); // also checks for special files before opening either path
       const b = fsArg(followSymlinks ? resolve(to) : resolveEntry(to, true));
-      // Node treats a negative number as "now" but accepts negative numeric strings.
-      const seconds = (ns: bigint): string => String(Number(ns / 1_000_000_000n) + Number(ns % 1_000_000_000n) / 1e9);
+      // Node treats a negative number as "now" but accepts negative numeric strings. Format exact decimal seconds from ns to avoid JS double rounding.
+      const seconds = (ns: bigint): string => {
+        const neg = ns < 0n ? "-" : "";
+        const abs = ns < 0n ? -ns : ns;
+        const frac = abs % 1_000_000_000n;
+        return frac === 0n ? `${neg}${abs / 1_000_000_000n}` : `${neg}${abs / 1_000_000_000n}.${String(frac).padStart(9, "0")}`;
+      };
       try {
         (followSymlinks ? fs.utimesSync : fs.lutimesSync)(b, seconds(st.atimeNs), seconds(st.mtimeNs));
       } catch (e) {
