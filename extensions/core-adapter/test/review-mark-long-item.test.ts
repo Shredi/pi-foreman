@@ -3,6 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { ledgerGate } from "../ledgerlock.ts";
 import { donePathOf, logPathOf } from "../ledgerrules.ts";
 import { resolvePython } from "../python.ts";
 import { defaultSpawner } from "../spawn.ts";
@@ -33,7 +34,9 @@ test("a reviewer PASS closes a 990-character item: the mark goes through without
   const doneFile = donePathOf(ledger);
   const logFile = logPathOf(ledger);
   const deadline = Date.now() + 15000;
-  while (Date.now() < deadline && (!fs.existsSync(doneFile) || !/- \[x\] 1\./.test(fs.readFileSync(doneFile, "utf8")))) await settle(100);
+  while (Date.now() < deadline && a.events("ledger_mark_by_review").length === 0) await settle(100);
+  await ledgerGate(logFile).exclusive(() => undefined);
+  assert.equal(a.events("ledger_mark_by_review").length, 1, "review mark finished before reading ledger files");
   const liveText = fs.readFileSync(ledger, "utf8");
   const doneText = fs.existsSync(doneFile) ? fs.readFileSync(doneFile, "utf8") : "";
   const logText = fs.existsSync(logFile) ? fs.readFileSync(logFile, "utf8") : "";

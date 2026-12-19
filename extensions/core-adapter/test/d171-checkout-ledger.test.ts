@@ -23,9 +23,9 @@ const done = (f: string): boolean => {
   const d = donePathOf(f);
   return fs.existsSync(d) && /- \[x\] 1\. /.test(read(d));
 };
-const until = async (ok: () => boolean, what: () => string): Promise<void> => {
+const until = async (ok: () => boolean | Promise<boolean>, what: () => string): Promise<void> => {
   const stop = Date.now() + 10_000;
-  while (!ok()) {
+  while (!(await ok())) {
     assert.ok(Date.now() < stop, `timed out: ${what()}`);
     await tick(50);
   }
@@ -80,7 +80,8 @@ test("a review in checkout 1 marks checkout 1's ledger only; the route entry nam
   assert.doesNotMatch(String(r.input.task), /bound item/);
   assert.ok(routes(w).some((x) => x.run === `run-${r.id}` && x.paths[0] !== null && fs.realpathSync(x.paths[0]) === fs.realpathSync(own)), "the route entry names the checkout ledger");
   await end(a, r, "reviewer", PASS1, wt);
-  await until(() => done(own), () => `${read(own)}\n---\n${read(bound)}`);
+  await until(async () => (await w.traceEvents()).some((e) => e.event === "ledger_mark_by_review"), () => `${read(own)}\n---\n${read(bound)}`);
+  assert.equal(done(own), true, "closed item written to .done.md");
   assert.doesNotMatch(read(own), /1\. other item/, "closed item moved out of live ledger");
   assert.equal(done(bound), false, "the session-bound ledger is not marked");
   assert.match(read(bound), /- \[ \] 1\. bound item/, "bound item stays open in live ledger");

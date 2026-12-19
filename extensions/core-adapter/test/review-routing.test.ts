@@ -154,7 +154,9 @@ test("T4: item reviews in A judge 1-3 and leave 4-7 open, B judges 4-7: a [pre-p
   const { a, w, A, B } = await two(t);
   await review(a, A, passSpec(1, 2, 3));
   await review(a, B, passSpec(4, 5, 6, 7));
-  await tick(300);
+  const stop = Date.now() + 15_000;
+  while ((await w.traceEvents()).filter((e) => e.event === "ledger_mark_by_review").length < 2 && Date.now() < stop) await tick(50);
+  assert.equal((await w.traceEvents()).filter((e) => e.event === "ledger_mark_by_review").length, 2, "both review marks finished");
   const pre = await started(a, A, "[pre-pr] review the branch");
   assert.deepEqual(idsOf(pre.input.task), ["1", "2", "3"]);
   assert.deepEqual(bindingOf(pre.input)?.items, [1, 2, 3]);
