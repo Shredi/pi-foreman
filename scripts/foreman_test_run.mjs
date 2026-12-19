@@ -101,7 +101,7 @@ import { withoutSessionEnv } from "./session_env.mjs";
 import { GIT_BUDGET_MS, GIT_MAX_BUFFER, MAP_FILE, appendLine, changedFromBase, groupOfCommand, pathsRecord, readMapFile, repoKeyPath, selectGroups, testStateDir } from "./foreman_test_groups.mjs";
 import { createRunRoot, leftovers, removeRunRoot } from "./test_tmp_root.mjs";
 
-// Spawn guard (node mode only): the run names a temp dir in FOREMAN_SPAWN_COUNT_DIR; the test preload
+// Spawn guard (node mode, and `--node-test` exec runs in the targeted and light lanes): the run names a temp dir in FOREMAN_SPAWN_COUNT_DIR; the test preload
 // (extensions/core-adapter/test/_spawn-count.mjs) writes one file of child-process counts per test process, and the CJS preload
 // _proc-watch.cjs (put in the run's NODE_OPTIONS) writes a title record for a node process that changed its process title and
 // stops a process whose wrapper died. A run that passed but started any npm, or had a titled node process, fails; there is no
