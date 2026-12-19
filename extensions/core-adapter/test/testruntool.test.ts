@@ -48,13 +48,14 @@ test("field validation: a wrong action, both command and tests, a max over 540, 
   assert.equal(call({ command: ["npm", "test"] }).action, "run");
 });
 
-test("--session-paths only for a command in the targeted or light lane", () => {
+test("--session-paths only in the targeted or light lane (a tests run is targeted at least)", () => {
   const args = (input: unknown) => wrapperArgs(call(input));
   assert.ok(args({ command: ["x"], lane: "targeted" }).includes("--session-paths"));
   assert.ok(args({ command: ["x"], lane: "light" }).includes("--session-paths"));
   assert.ok(!args({ command: ["x"] }).includes("--session-paths"));
   assert.ok(!args({ command: ["x"], lane: "exclusive" }).includes("--session-paths"));
-  assert.ok(!args({ tests: ["a.test.ts"] }).includes("--session-paths"));
+  assert.ok(args({ tests: ["a.test.ts"] }).includes("--session-paths"));
+  assert.ok(args({ tests: ["a.test.ts"], lane: "light" }).includes("--session-paths"));
 });
 
 test("the wrapper gets the right words per action", () => {
@@ -64,7 +65,7 @@ test("the wrapper gets the right words per action", () => {
   assert.deepEqual(args({ command: ["npm", "test"], timeout: 90 }), ["--timeout", "90", "--", "npm", "test"]);
   assert.deepEqual(args({ command: ["x"], lane: "targeted" }), ["--targeted", "--session-paths", "--", "x"]);
   assert.deepEqual(args({ command: ["x"], lane: "light", detach: true }), ["--detach", "--light", "--session-paths", "--", "x"]);
-  assert.deepEqual(args({ tests: ["a.test.ts", "b/*.test.ts"], nodeArgs: ["--import", "./h.mjs"] }), ["--targeted", "--", "node", "--import", "./h.mjs", "--test", "a.test.ts", "b/*.test.ts"]);
+  assert.deepEqual(args({ tests: ["a.test.ts", "b/*.test.ts"], nodeArgs: ["--import", "./h.mjs"] }), ["--targeted", "--session-paths", "--node-test", "--", "node", "--import", "./h.mjs", "--test", "a.test.ts", "b/*.test.ts"]);
   assert.deepEqual(args({ action: "wait", id: "r1", max: 300 }), ["--wait", "r1", "--max", "300"]);
   assert.deepEqual(args({ action: "wait", id: "r1" }), ["--wait", "r1"]);
   assert.deepEqual(args({ action: "stop", id: "r1" }), ["--stop", "r1"]);
@@ -190,9 +191,10 @@ test("the argv after the wrapper's -- is exactly the gate view's argv; nothing f
     const dash = w.indexOf("--");
     assert.ok(dash >= 0, JSON.stringify(c));
     const lead = w.slice(0, dash);
-    assert.ok(lead.every((x) => ["--targeted", "--light", "--session-paths"].includes(x)), `only lane flags before the --: ${JSON.stringify(w)}`);
-    assert.equal(lead.length, c.tests ? 1 : c.lane ? 2 : 0, JSON.stringify(w));
-    assert.equal(lead.includes("--session-paths"), !c.tests && !!c.lane, JSON.stringify(w));
+    assert.ok(lead.every((x) => ["--targeted", "--light", "--session-paths", "--node-test"].includes(x)), `only wrapper flags before the --: ${JSON.stringify(w)}`);
+    assert.equal(lead.length, c.tests ? 3 : c.lane ? 2 : 0, JSON.stringify(w));
+    assert.equal(lead.includes("--session-paths"), !!c.tests || !!c.lane, JSON.stringify(w));
+    assert.equal(lead.includes("--node-test"), !!c.tests, JSON.stringify(w));
     const after = w.slice(dash + 1);
     assert.deepEqual(after, innerArgv(c));
     const [seg, ...more] = parseShell(gateCommand(c), { cwd: "/w", platform: "linux" });
@@ -200,7 +202,7 @@ test("the argv after the wrapper's -- is exactly the gate view's argv; nothing f
     assert.deepEqual([seg.program, ...seg.argv], after);
     assert.equal(gateCommand(c), after.map((x, i) => quoteWord(x, i === 0)).join(" "));
   }
-  assert.deepEqual(wrapperArgs(call({ tests: ["a.test.js"], nodeArgs: ["--exec", "rm", "-rf", "/x"], detach: true })), ["--detach", "--targeted", "--", "node", "--exec", "rm", "-rf", "/x", "--test", "a.test.js"]);
+  assert.deepEqual(wrapperArgs(call({ tests: ["a.test.js"], nodeArgs: ["--exec", "rm", "-rf", "/x"], detach: true })), ["--detach", "--targeted", "--session-paths", "--node-test", "--", "node", "--exec", "rm", "-rf", "/x", "--test", "a.test.js"]);
 });
 
 test("the bypass input is judged like the plain bash line, not silently allowed", { skip: posixOnly }, async (t) => {

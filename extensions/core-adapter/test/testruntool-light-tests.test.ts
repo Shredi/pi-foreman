@@ -9,14 +9,14 @@ const call = (input: unknown): TestRunCall => {
   return p.ok ? p.call : (undefined as never);
 };
 
-test("tests with lane light validates and maps to --light, never --session-paths", () => {
-  assert.deepEqual(wrapperArgs(call({ tests: ["a.test.ts"], lane: "light" })), ["--light", "--", "node", "--test", "a.test.ts"]);
-  assert.deepEqual(wrapperArgs(call({ tests: ["a.test.ts"], nodeArgs: ["--import", "./h.mjs"], lane: "light", detach: true })), ["--detach", "--light", "--", "node", "--import", "./h.mjs", "--test", "a.test.ts"]);
+test("tests with lane light validates and maps to --light --session-paths --node-test", () => {
+  assert.deepEqual(wrapperArgs(call({ tests: ["a.test.ts"], lane: "light" })), ["--light", "--session-paths", "--node-test", "--", "node", "--test", "a.test.ts"]);
+  assert.deepEqual(wrapperArgs(call({ tests: ["a.test.ts"], nodeArgs: ["--import", "./h.mjs"], lane: "light", detach: true })), ["--detach", "--light", "--session-paths", "--node-test", "--", "node", "--import", "./h.mjs", "--test", "a.test.ts"]);
 });
 
 test("tests keep the targeted lane by default and with lane targeted; exclusive is still refused", () => {
-  assert.deepEqual(wrapperArgs(call({ tests: ["a.test.ts"] })), ["--targeted", "--", "node", "--test", "a.test.ts"]);
-  assert.deepEqual(wrapperArgs(call({ tests: ["a.test.ts"], lane: "targeted" })), ["--targeted", "--", "node", "--test", "a.test.ts"]);
+  assert.deepEqual(wrapperArgs(call({ tests: ["a.test.ts"] })), ["--targeted", "--session-paths", "--node-test", "--", "node", "--test", "a.test.ts"]);
+  assert.deepEqual(wrapperArgs(call({ tests: ["a.test.ts"], lane: "targeted" })), ["--targeted", "--session-paths", "--node-test", "--", "node", "--test", "a.test.ts"]);
   const p = parseTestRun({ tests: ["a.test.ts"], lane: "exclusive" });
   assert.equal(p.ok, false);
   assert.match(p.ok ? "" : p.error, /field lane/);

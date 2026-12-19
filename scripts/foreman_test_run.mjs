@@ -2,10 +2,11 @@
 // Usage: node scripts/foreman_test_run.mjs [--timeout <s>] <node args and globs...>      -> node <leading options> --test --test-concurrency=N <globs>
 //        node scripts/foreman_test_run.mjs [--timeout <s>] --targeted <node args and globs/files...>  -> the same behind a shared slot
 //        node scripts/foreman_test_run.mjs [--timeout <s>] --exec -- <command> [args...]  -> the command, lock only (no concurrency flag)
+//        node scripts/foreman_test_run.mjs --generic [--detach] --targeted|--light [--session-paths] --node-test -- <command> [args...]  -> the command as a node test run: the spawn guard applies (the test_run `tests` form); the flag is the wrapper's own, a word after -- is a command word
 //        node scripts/foreman_test_run.mjs [--timeout <s>] --light --exec -- <command> [args...]  -> the command in the light lane (own small slot pool, 10 min cap)
 //        FOREMAN_TEST_DETACH=1 <any form above> (or a leading --detach)  -> background run, returns the run id; node scripts/foreman_test_run.mjs --wait <id> [--max <s>] collects it
 //        node scripts/foreman_test_run.mjs --history [--days N]  -> wait and run figures of the last N days
-// Generic mode (`foreman test-run [--detach] [--targeted|--light [--session-paths]] [--timeout <s>] -- <cmd...>`, or `--targeted <node args and files...>` for the node-mode shared-slot run, `foreman test-run --wait <id>`, `--stop <id>`; the bin dispatcher
+// Generic mode (`foreman test-run [--detach] [--targeted|--light [--session-paths] [--node-test]] [--timeout <s>] -- <cmd...>`, or `--targeted <node args and files...>` for the node-mode shared-slot run, `foreman test-run --wait <id>`, `--stop <id>`; the bin dispatcher
 // passes a leading `--generic`): the command runs as `--exec` (`--targeted` = shared slot) in the caller's directory, usable in any repository. One log per run,
 // output tee'd to it: $FOREMAN_OUT/test-runs/<id>.log when set (a child session can read it), else <tmpdir>/pi-foreman-test-runs/<id>.log; the path is printed in
 // foreground and detached mode. The command's env carries FOREMAN_TEST_OUTER_RUN=<run id> while the run holds the lock: an inner runner that sees the marker of
@@ -836,7 +837,7 @@ const logFileOf = (env, id) => {
 const SESSION_PATH_KEYS = ["FOREMAN_OUT", "FOREMAN_SCRATCH"];
 const CONTROL_FLAGS = new Set(["--wait", "--stop", "--stop-cwd", "--stop-owner", "--list", "--history"]);
 
-/** The internal argv for the arguments after `--generic`: `[--detach] [--timeout <s>] [--targeted|--light] [--session-paths] -- <cmd...>` becomes `[--detach] [--timeout <s>] [--targeted|--light] --exec -- <cmd...>` (`--light` needs a command and excludes `--targeted`); `--targeted <node args and files...>` (no `--`) stays the node-mode targeted run; control flags pass through; undefined on a usage error. `--session-paths` is not part of the result: it sets `out.sessionPaths` (the run keeps FOREMAN_OUT and FOREMAN_SCRATCH in the command env; the main function checks the lane). */
+/** The internal argv for the arguments after `--generic`: `[--detach] [--timeout <s>] [--targeted|--light] [--session-paths] [--node-test] -- <cmd...>` becomes `[--detach] [--timeout <s>] [--targeted|--light] --exec -- <cmd...>` (`--light` needs a command and excludes `--targeted`); `--targeted <node args and files...>` (no `--`) stays the node-mode targeted run; control flags pass through; undefined on a usage error. `--session-paths` is not part of the result: it sets `out.sessionPaths` (the run keeps FOREMAN_OUT and FOREMAN_SCRATCH in the command env; the main function checks the lane). `--node-test` (only with `--targeted` or `--light` and a command after `--`) sets `out.nodeTest`: the command is a node test run and gets the spawn guard; it is not part of the result either. */
 export function genericArgs(a, out = {}) {
   if (CONTROL_FLAGS.has(a[0])) return a;
   let detach = false;
@@ -849,10 +850,13 @@ export function genericArgs(a, out = {}) {
     else if (a[i] === "--targeted") targeted = true;
     else if (a[i] === "--light") light = true;
     else if (a[i] === "--session-paths") out.sessionPaths = true;
+    else if (a[i] === "--node-test") out.nodeTest = true;
     else if (a[i] === "--timeout" && i + 1 < a.length) timeout = a[++i];
     else break;
   }
   const rest = a.slice(i + 1);
+  // `--node-test` marks the command as a node test run (spawn guard on): valid only in the targeted or light lane with a command after `--`
+  if (out.nodeTest && !((targeted || light) && a[i] === "--" && rest.length)) return undefined;
   const lead = [...(detach ? ["--detach"] : []), ...(timeout !== undefined ? ["--timeout", timeout] : []), ...(targeted ? ["--targeted"] : []), ...(light ? ["--light"] : [])];
   if (light && (targeted || a[i] !== "--")) return undefined;
   if (a[i] === "--") return rest.length ? [...lead, "--exec", "--", ...rest] : undefined;
@@ -1500,7 +1504,9 @@ async function waitRun(argv, env) {
         state =
           rec.state === "waiting"
             ? `queued${queueText(env, rec)}`
-            : `running for ${minutes(Date.now() - Date.parse(rec.started))} min`;
+            : Number.isFinite(Date.parse(rec.acquired))
+              ? `running for ${minutes(Date.now() - Date.parse(rec.acquired))} min (queued ${minutes(Date.parse(rec.acquired) - Date.parse(rec.started))} min)`
+              : `running for ${minutes(Date.now() - Date.parse(rec.started))} min`;
       } else died = !fs.existsSync(doneFile);
     } else if (!fs.existsSync(doneFile)) {
       let logAge;
@@ -1675,9 +1681,9 @@ function reuseCheck(argv, env, identity, co) {
   return { src: findReusable(historyDirOf(env), want, { hours: reuseHours(env) }), want, kind, command: trunc(kind === "exec" ? [cmd, ...args].join(" ") : ["node", ...args].join(" ")) };
 }
 
-/** The queue key of a run: the same command in the same directory, lane, output folder and toolchain settings (sha256 of [real-path cwd, mode, commandHash, FOREMAN_OUT, toolchainEnv(env)]); a changed NODE_OPTIONS or the like is another run, so a dedupe or an adopted ticket never starts the command under other settings. */
+/** The queue key of a run: the same command in the same directory, lane, output folder and toolchain settings (sha256 of [real-path cwd, mode, commandHash, FOREMAN_OUT, toolchainEnv(env), the node-test flag]); a guarded run (`--node-test`) and an unguarded run of the same argv have different keys; a changed NODE_OPTIONS or the like is another run, so a dedupe or an adopted ticket never starts the command under other settings. */
 function queueKeyOf(mode, commandHash, env) {
-  return createHash("sha256").update(JSON.stringify([fs.realpathSync(process.cwd()), mode, commandHash, env.FOREMAN_OUT ?? "", toolchainEnv(env)])).digest("hex");
+  return createHash("sha256").update(JSON.stringify([fs.realpathSync(process.cwd()), mode, commandHash, env.FOREMAN_OUT ?? "", toolchainEnv(env), env.FOREMAN_TEST_NODE_TEST === "1"])).digest("hex");
 }
 
 /** The queue key of the run `argv` (leading `--timeout <s>` allowed) would start; undefined when argv names no command. */
@@ -1800,7 +1806,7 @@ function runInner(argv, env) {
   }
   process.stderr.write(`foreman_test_run: inside run ${env.FOREMAN_TEST_OUTER_RUN}, which holds the lock; running without the lock\n`);
   return new Promise((resolve) => {
-    const child = spawn(cmd, args, { stdio: "inherit", env: withoutSessionEnv(env, keep), shell: false, windowsHide: true });
+    const child = spawn(cmd, args, { stdio: "inherit", env: withoutSessionEnv(Object.fromEntries(Object.entries(env).filter(([k]) => k !== "FOREMAN_TEST_NODE_TEST")), keep), shell: false, windowsHide: true });
     child.on("error", (e) => {
       process.stderr.write(`foreman_test_run: ${e.message}\n`);
       resolve(127);
@@ -1818,9 +1824,11 @@ async function main(rawArgv, env = process.env) {
     const flags = {};
     const g = genericArgs(argv.slice(1), flags);
     env = flags.sessionPaths ? { ...env, FOREMAN_TEST_SESSION_PATHS: "1" } : "FOREMAN_TEST_SESSION_PATHS" in env ? Object.fromEntries(Object.entries(env).filter(([k]) => k !== "FOREMAN_TEST_SESSION_PATHS")) : env;
+    // the node-test flag is the wrapper's own: set by the flag only, never by the caller's env; the detached worker inherits it
+    env = flags.nodeTest ? { ...env, FOREMAN_TEST_NODE_TEST: "1" } : "FOREMAN_TEST_NODE_TEST" in env ? Object.fromEntries(Object.entries(env).filter(([k]) => k !== "FOREMAN_TEST_NODE_TEST")) : env;
     if (!g) {
       if (argv.includes("--light")) process.stderr.write("foreman_test_run: --light needs a command after --, and not with --targeted\n");
-      process.stderr.write("usage: foreman test-run [--detach] [--targeted|--light [--session-paths]] [--timeout <s>] -- <cmd> [args...] | --wait <id> [--max <s>] | --stop <id>\n");
+      process.stderr.write("usage: foreman test-run [--detach] [--targeted|--light [--session-paths] [--node-test]] [--timeout <s>] -- <cmd> [args...] | --wait <id> [--max <s>] | --stop <id>\n");
       return 2;
     }
     argv = g;
@@ -1860,6 +1868,8 @@ async function main(rawArgv, env = process.env) {
   const light = argv[0] === "--light";
   if (targeted || light) argv = argv.slice(1);
   const sessionPaths = env.FOREMAN_TEST_SESSION_PATHS === "1" && (targeted || light);
+  // a node test run given as an exec command (the `tests` form): the spawn guard applies like in node mode, in the shared lanes only
+  const nodeTestGuard = env.FOREMAN_TEST_NODE_TEST === "1" && (targeted || light);
   if (env.FOREMAN_TEST_SESSION_PATHS === "1" && !sessionPaths) process.stderr.write("foreman_test_run: --session-paths counts only with --targeted or --light; ignored in the exclusive lane\n");
   if ((targeted || light) && argv[0] === "--timeout") {
     process.stderr.write(`foreman_test_run: --timeout goes before ${light ? "--light" : "--targeted"}\n`);
@@ -1923,7 +1933,7 @@ async function main(rawArgv, env = process.env) {
   const id = detachedRun && RUN_ID.test(env.FOREMAN_TEST_RUN_ID ?? "") ? env.FOREMAN_TEST_RUN_ID : `${started.toString(36)}-${process.pid}`;
   // the started command must not see this run's detach settings (a nested wrapper run gets its own id)
   let runEnv = { ...env };
-  for (const k of ["FOREMAN_TEST_RUN_ID", "FOREMAN_TEST_DETACHED", "FOREMAN_TEST_DETACH", "FOREMAN_TEST_GENERIC", "FOREMAN_TEST_OUTER_RUN", "FOREMAN_TEST_LOG_FILE", "FOREMAN_TEST_IDENTITY", "FOREMAN_TEST_IGNORED", "FOREMAN_TEST_OWNER", "FOREMAN_TEST_SESSION_PATHS", "FOREMAN_TEST_BASE_BRANCH"]) delete runEnv[k];
+  for (const k of ["FOREMAN_TEST_RUN_ID", "FOREMAN_TEST_DETACHED", "FOREMAN_TEST_DETACH", "FOREMAN_TEST_GENERIC", "FOREMAN_TEST_OUTER_RUN", "FOREMAN_TEST_LOG_FILE", "FOREMAN_TEST_IDENTITY", "FOREMAN_TEST_IGNORED", "FOREMAN_TEST_OWNER", "FOREMAN_TEST_SESSION_PATHS", "FOREMAN_TEST_NODE_TEST", "FOREMAN_TEST_BASE_BRANCH"]) delete runEnv[k];
   if (generic) runEnv.FOREMAN_TEST_OUTER_RUN = id;
   const runsDir = runsDirOf(env);
   const historyDir = historyDirOf(env);
@@ -2153,10 +2163,11 @@ async function main(rawArgv, env = process.env) {
   acquiredAt ??= Date.now() - skewMs;
   writeMarker(); // the touch interval keeps running through the run; the exit handler clears it
   record.state = "running";
+  record.acquired = new Date(acquiredAt).toISOString();
   writeRecord();
   let countDir;
   try {
-    countDir = argv[0] === "--exec" ? undefined : fs.mkdtempSync(path.join(runRoot ?? os.tmpdir(), "pf-spawn-count-"));
+    countDir = argv[0] === "--exec" && !nodeTestGuard ? undefined : fs.mkdtempSync(path.join(runRoot ?? os.tmpdir(), "pf-spawn-count-"));
   } catch (e) {
     release();
     process.stderr.write(`foreman_test_run: no spawn count dir (${e.message})\n`);
