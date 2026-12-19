@@ -70,7 +70,10 @@ test("usualRunMs ignores runs older than 7 days and caches per history dir for a
 
 test("slot wait lines and usualOfDir carry the usual time; without usualOf they carry the age only", () => {
   const dir = tmp();
-  hist(dir, [run("npm test", 10), run("npm test", 10), run("npm test", 10)]);
+  // usualOfDir reads the history against the real clock, so these entries end 3 hours before the real now (the fixed NOW would fall out of the 7-day window).
+  const real = Date.now() - 3 * 3600_000;
+  const recent = () => run("npm test", 10, { enqueued: new Date(real).toISOString(), acquired: new Date(real).toISOString(), ended: new Date(real + 10 * MIN).toISOString() });
+  hist(dir, [recent(), recent(), recent()]);
   const h = [{ ...holder(30), started: Date.now() - 30 * MIN }];
   const withUsual = slotWaitLine(h, 2, "queue position 1 of 1", usualOfDir(dir));
   assert.match(withUsual, /^waiting for a targeted test slot \(1 of 2 busy\), queue position 1 of 1; held by: run h1 .*\(running 30 min, usual 10 min, over its usual time\): npm test$/);
