@@ -67,7 +67,7 @@ for (const lane of lanes) for (const detach of [false, true]) {
   test(`${how} --node-test: a test file that changes the process title fails the guard; without the flag it passes`, () => {
     const dir = tmp();
     // A unique title per run (built from numbers only, no path): on Windows process.title is the console title, shared by the processes of one console, so a title an earlier foreground run left behind would equal this run's start title and hide the change.
-    const f = testFile(dir, "t.test.mjs", `test("x", () => { process.title = ${JSON.stringify(`changed-${process.pid}-${++titleCounter}`)}; });`);
+    const f = testFile(dir, "t.test.mjs", `test("x", () => { process.title = "changed-" + ${Number(process.pid)} + "-" + ${Number(++titleCounter)}; });`);
     const guarded = run([...lead, "--node-test"], [process.execPath, "--test", f], { cwd: dir });
     assert.notEqual(guarded.status, 0, guarded.out);
     assert.match(guarded.out, /titled node process in/);
