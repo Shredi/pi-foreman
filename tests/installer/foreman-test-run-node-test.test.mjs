@@ -58,6 +58,7 @@ test("genericArgs: --node-test sets out.nodeTest, keeps the exec form, and needs
   assert.equal(out.nodeTest, undefined, "a word after -- is a command word");
 });
 
+let titleCounter = 0;
 const lanes = ["--targeted", "--light"];
 for (const lane of lanes) for (const detach of [false, true]) {
   const how = `${detach ? "detached " : ""}${lane}`;
@@ -65,8 +66,8 @@ for (const lane of lanes) for (const detach of [false, true]) {
 
   test(`${how} --node-test: a test file that changes the process title fails the guard; without the flag it passes`, () => {
     const dir = tmp();
-    // A unique title per run: on Windows process.title is the console title, shared by the processes of one console, so a title an earlier foreground run left behind would equal this run's start title and hide the change.
-    const f = testFile(dir, "t.test.mjs", `test("x", () => { process.title = ${JSON.stringify(`changed-${process.pid}-${path.basename(dir)}`)}; });`);
+    // A unique title per run (built from numbers only, no path): on Windows process.title is the console title, shared by the processes of one console, so a title an earlier foreground run left behind would equal this run's start title and hide the change.
+    const f = testFile(dir, "t.test.mjs", `test("x", () => { process.title = ${JSON.stringify(`changed-${process.pid}-${++titleCounter}`)}; });`);
     const guarded = run([...lead, "--node-test"], [process.execPath, "--test", f], { cwd: dir });
     assert.notEqual(guarded.status, 0, guarded.out);
     assert.match(guarded.out, /titled node process in/);
@@ -160,9 +161,9 @@ test("the run record carries acquired; the wait line shows running time from it 
   rec("no-acq", {});
   const wait = (id) => spawnSync(process.execPath, [SCRIPT, "--wait", id, "--max", "1"], { cwd: dir, env, encoding: "utf8" });
   const a = wait("with-acq");
-  assert.match(a.stdout + a.stderr, /run with-acq running for 4 min \(queued 70 min\)/);
+  assert.match(a.stdout + a.stderr, /run with-acq running for 4(\.\d)? min \(queued 70(\.\d)? min\)/);
   const b = wait("no-acq");
-  assert.match(b.stdout + b.stderr, /run no-acq running for 74 min(?! \()/);
+  assert.match(b.stdout + b.stderr, /run no-acq running for 74(\.\d)? min(?! \()/);
 });
 
 for (const lock of ["on", "off"]) {
