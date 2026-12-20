@@ -35,8 +35,12 @@ refuses, it prints the manual message and exits 1; it never falls back to Herdr.
 
 `prune [--dry-run]` marks `closed` (note `pruned: process and terminal gone`) each local `open`/`closing` entry whose
 process is gone (no live file with a running pid or fresh heartbeat) AND whose hc terminal / Herdr pane is provably not
-listed; an unreadable listing, a remote entry or an entry without a terminal record is never touched. `--dry-run`
-writes nothing. Inside a session (id from --parent-id, PI_INTERCOM_SESSION_ID or PI_INTERCOM_STABLE_ID) only entries that session opened are touched; others are named as skipped, `--all` includes them. One line per entry, then the count. The entry gets `closedBy: "prune"` (a crashed child may be restarted).
+listed; an unreadable listing, a remote entry or an entry without a terminal record prevents this stale close. `--dry-run`
+previews that close and the remote and local cleanup (terminal and shell actions, grace waits, archives, worktree removals
+and keeps) without making changes. Indented `then` steps depend on earlier steps. Inside a session (id from --parent-id,
+PI_INTERCOM_SESSION_ID or PI_INTERCOM_STABLE_ID) stale closes and remote cleanup cover only entries that session opened;
+others are named as skipped, `--all` includes them. Stale closes get one line per entry and the count, and set
+`closedBy: "prune"` (a crashed child may be restarted).
 
 `reap` is the closed-child part of `list` and `prune` on its own: for each `closed` local entry it ends and removes the kept hc
 terminal (only one that still has the child's name; a live one is killed after a minute), then, unless `prune` closed the
@@ -631,12 +635,16 @@ class Deadline:
         return min(limit, left)
 
 
-def kill_attach(entry, timeout=HC_TIMEOUT):
-    """Best effort: end the local attach terminal of a remote entry (errors ignored; --rm removes it)."""
+def attach_address(entry):
     attach = entry.get("attach") if isinstance(entry, dict) else None
     address = attach.get("address") if isinstance(attach, dict) else None
-    binary = hc_bin()
-    if not binary or not isinstance(address, str) or not VALUE_RE.match(address):
+    return address if isinstance(address, str) and VALUE_RE.match(address) else None
+
+
+def kill_attach(entry, timeout=HC_TIMEOUT):
+    """Best effort: end the local attach terminal of a remote entry (errors ignored; --rm removes it)."""
+    address, binary = attach_address(entry), hc_bin()
+    if not binary or address is None:
         return
     try:
         subprocess.run([binary, "kill", address], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -1058,7 +1066,7 @@ def managed_worktree(cwd, adir):
     try:
         import foreman_config
         import foreman_worktree
-        r = subprocess.run(["git", "-C", str(cwd), "rev-parse", "--show-toplevel", "--git-dir", "--git-common-dir"],
+        r = subprocess.run(["git", "--no-optional-locks", "-C", str(cwd), "rev-parse", "--show-toplevel", "--git-dir", "--git-common-dir"],
                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=30)
         top, gdir, common = r.stdout.decode("utf-8", "replace").splitlines()[:3]
         if r.returncode != 0 or os.path.realpath(top) != os.path.realpath(str(cwd)):
@@ -3250,12 +3258,36 @@ def herdr_pane_ids():
         return None
 
 
-def cmd_prune(a):
-    """`prune [--dry-run] [--all]`: mark `closed` the open/closing entries whose process and terminal are provably gone. Inside
-    a session (its id known) only the entries that session opened, unless `--all`."""
-    adir = agent_dir(a.agent_dir)
-    owner = None if getattr(a, "all", False) else own_session_id(getattr(a, "parent_id", None))
-    skipped = {}
+class ReapAction:
+    """A per-entry cleanup step, optionally gated on another step's success."""
+
+    def __init__(self, verb, reason, act=None, after=None):
+        self.verb, self.reason, self.act, self.after = verb, reason, act, after
+
+    def depth(self):
+        return 0 if self.after is None else 1 + self.after.depth()
+
+
+def run_reap_actions(actions, entry, out=None):
+    """With `out`, show the plan only; otherwise run it and return the steps that failed or were skipped."""
+    blocked = {}
+    for step in actions:
+        if out is not None:
+            depth = step.depth()
+            prefix = "  " * depth + "then " if depth else "would "
+            verb = step.verb + (" " + strip_control(step.reason) if step.verb == "keep:" else "")
+            why = "  (%s)" % strip_control(step.reason) if step.reason and step.verb != "keep:" else ""
+            print("%s%s  %s  %s%s" % (prefix, verb, strip_control(entry.get("label")), strip_control(entry.get("child")), why), file=out)
+        elif step.after in blocked:
+            blocked[step] = blocked[step.after]
+        elif step.act is not None:
+            result = step.act()
+            if result is False or isinstance(result, str):  # a failed act may supply its error
+                blocked[step] = result
+    return blocked
+
+
+def decide_prune_entries(adir, owner, skipped):
     reg = read_registry(adir)
     live = read_live_files(adir)
     now = time.time()
@@ -3269,27 +3301,38 @@ def cmd_prune(a):
                 skipped[s.get("child")] = s
             else:
                 gone.append(s)
+    return gone
+
+
+def mark_pruned(adir, gone):
+    if not gone:
+        return []
     marked = []
-    if gone and not a.dry_run:
-        # the probes above were slow: re-read under the lock and mark only an entry still as it was probed (a restart that
-        # reopened it meanwhile changed its address or `restartedEpoch`)
-        with registry_lock(adir):
-            cur_reg = read_registry(adir)
-            for cur in cur_reg["sessions"]:
-                for s in gone:
-                    if isinstance(cur, dict) and cur.get("child") == s.get("child") and cur.get("status") == s.get("status") \
-                            and cur.get("hc") == s.get("hc") and cur.get("restartedEpoch") == s.get("restartedEpoch"):
-                        cur.update(status="closed", note=PRUNE_NOTE, closedBy="prune")
-                        marked.append(s)
-            write_registry(adir, cur_reg)
-    else:
-        marked = gone
+    # The probes were slow: a restart that reopened an entry meanwhile changed its address or `restartedEpoch`.
+    with registry_lock(adir):
+        reg = read_registry(adir)
+        for cur in reg["sessions"]:
+            for s in gone:
+                if isinstance(cur, dict) and cur.get("child") == s.get("child") and cur.get("status") == s.get("status") \
+                        and cur.get("hc") == s.get("hc") and cur.get("restartedEpoch") == s.get("restartedEpoch"):
+                    cur.update(status="closed", note=PRUNE_NOTE, closedBy="prune")
+                    marked.append(s)
+        write_registry(adir, reg)
+    return marked
+
+
+def cmd_prune(a):
+    """Close provably gone entries and reap leftovers, or preview the same decisions."""
+    adir = agent_dir(a.agent_dir)
+    owner = None if getattr(a, "all", False) else own_session_id(getattr(a, "parent_id", None))
+    skipped = {}
+    gone = decide_prune_entries(adir, owner, skipped)
+    marked = gone if a.dry_run else mark_pruned(adir, gone)
     for s in marked:
         print("%s%s  %s  %s" % ("would prune " if a.dry_run else "pruned ", s.get("label"), s.get("child"), s.get("status")))
     print("%d %s" % (len(marked), "would be pruned" if a.dry_run else "pruned"))
-    if not a.dry_run:
-        prune_remote_terminals(adir, owner=owner, skipped=skipped)
-        reap_local_closed(adir)
+    prune_remote_terminals(adir, owner=owner, skipped=skipped, dry_run=a.dry_run)
+    reap_local_closed(adir, preview_closed=gone if a.dry_run else None)
     print_skipped(skipped)
     return 0
 
@@ -3357,18 +3400,30 @@ def settle_entry(adir, entry, **fields):
     return False
 
 
-def end_shell(binary, entry, deadline):
-    """End the program (a shell or any other) in the foreground of the remote terminal of a machine entry and remove the
-    terminal: True when it is removed or gone (False without a usable address on the entry's machine)."""
-    address = entry_terminal_address(entry)
-    if address is None:
-        return False
+def kill_kept_terminal(binary, address, timeout):
     try:
         subprocess.run([binary, "kill", address], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                       stdin=subprocess.DEVNULL, timeout=deadline.slice(PASS_READ_TIMEOUT))
+                       stdin=subprocess.DEVNULL, timeout=timeout)
     except (OSError, subprocess.TimeoutExpired):
         return False
-    return reap_remote_terminal(entry, polls=2, deadline=deadline) in ("removed", "gone")
+    return True  # as before, the subsequent removal tells whether the terminal actually finished
+
+
+def decide_end_shell(binary, entry, deadline):
+    """A proved-closed remote terminal: end its foreground program, then remove it when finished."""
+    address = entry_terminal_address(entry)
+    if address is None:
+        return []
+    end = ReapAction("end shell", "%s has the closed label and its grace elapsed" % address,
+                     lambda: kill_kept_terminal(binary, address, deadline.slice(PASS_READ_TIMEOUT)))
+    return [end, ReapAction("remove terminal", address,
+                            lambda: reap_remote_terminal(entry, polls=2, deadline=deadline) in ("removed", "gone"), after=end)]
+
+
+def end_shell(binary, entry, deadline):
+    """End a proved-closed remote terminal's program and remove it; False if not removed or gone."""
+    actions = decide_end_shell(binary, entry, deadline)
+    return bool(actions) and not run_reap_actions(actions, entry)
 
 
 def pause_entry(adir, entry, now):
@@ -3389,7 +3444,7 @@ def shares_address(entry, sessions):
                for o in sessions)
 
 
-def settle_close_attempts(adir, out, explicit=False, owner=None, skipped=None):
+def settle_close_attempts(adir, out, explicit=False, owner=None, skipped=None, preview_removed=None):
     """The pass: every machine entry in `closing`, `open` or `pending` whose close attempt has expired, and (not for an
     `explicit` run, `prune`, which has its own loop for them) every `closed` entry whose terminal is not yet `reaped` or left
     alone, gets one read of its recorded remote terminal, within one total limit. Finished or gone: an expired attempt is
@@ -3419,6 +3474,7 @@ def settle_close_attempts(adir, out, explicit=False, owner=None, skipped=None):
     if not todo:
         return taken, failed
     binary, deadline = hc_bin(), Deadline(PASS_TOTAL_LIMIT)
+    preview = out if preview_removed is not None else None
     for s in todo:
         taken.add(s.get("child"))
         label, leftover = str(s.get("label")), s.get("status") == "closed"
@@ -3430,79 +3486,116 @@ def settle_close_attempts(adir, out, explicit=False, owner=None, skipped=None):
             continue
         if s["machine"] in down:
             failed.append(label)
-            pause_entry(adir, s, now)
+            run_reap_actions([ReapAction("keep:", "remote machine unreadable; retry later", lambda s=s: pause_entry(adir, s, now))], s, preview)
             continue
         if deadline.left() < 1 or not binary or address is None:
             failed.append(label)
+            run_reap_actions([ReapAction("keep:", "no usable remote terminal, hc or time left for its read")], s, preview)
             continue
-        info = hc_terminal_info(binary, address, deadline.slice(PASS_READ_TIMEOUT))
+        info = probe_remote_reap(binary, address, deadline.slice(PASS_READ_TIMEOUT), preview_removed)
         if info["state"] == "unknown":
             down.add(s["machine"])
             failed.append(label)
+            run_reap_actions([ReapAction("keep:", "remote terminal unreadable; retry later", lambda s=s: pause_entry(adir, s, now))], s, preview)
+            continue
+        actions, terminal_steps = decide_close_attempt(adir, s, info, now, binary, address, deadline, out)
+        if run_reap_actions(actions, s, preview).keys() & set(terminal_steps):
+            failed.append(label)
             pause_entry(adir, s, now)
-        elif info["state"] == "finished" and leftover and not leftover_proof(s, info["notice"]):
-            leave_alone(adir, s, now, out, "its finished terminal does not carry this entry's closed label")
-        elif info["state"] != "live":
-            result = "gone" if info["state"] == "gone" else rm_remote_terminal(binary, address, deadline.slice(PASS_READ_TIMEOUT))
-            fields = {"reaped": True} if leftover else {"status": "closed", "reaped": True, "note": "pruned: remote terminal finished"}
-            if result not in ("removed", "gone"):
-                failed.append(label)
-                pause_entry(adir, s, now)
-            elif settle_entry(adir, s, **fields):
-                kill_attach(s, deadline.slice(HC_TIMEOUT))
-                print("reaped %s  %s  %s" % (s.get("label"), s.get("child"), result), file=out)
-        else:
-            settle_live(adir, s, info, now, (binary, address, deadline), leftover, failed, out)
+        if preview_removed is not None and terminal_steps:
+            preview_removed.add(address)
     return taken, failed
 
 
-def settle_live(adir, s, info, now, hc, leftover, failed, out):
-    """The pass for an entry whose terminal is live (see `settle_close_attempts`). `hc` is (binary, address, deadline)."""
-    binary, address, deadline = hc
-    label = str(s.get("label"))
-    seq = notice_seq(info["notice"]) if notice_kind(info["notice"]) == "closed" else None
-    if seq is None:  # alive and no (usable) closed label: nothing on the other machine is touched
-        if leftover:
-            leave_alone(adir, s, now, out, "its terminal is live without a closed label")
-            return
-        fields = {"closeTriedAt": None, "closedSeenAt": None, "closedSeenSeq": None}
-        status = s.get("status")
-        if status == "closing":
-            fields.update(status="open", lastError=EXPIRED_NOTE, closeExpiredAt=now)
-        elif status == "open":
-            fields.update(closeExpiredAt=now)
+def probe_remote_reap(binary, address, timeout, preview_removed):
+    if preview_removed is not None and address in preview_removed:
+        return {"state": "gone", "notice": None}
+    if binary and address is not None:
+        return hc_terminal_info(binary, address, timeout)
+    return {"state": "unknown", "notice": None}
+
+
+def decide_close_attempt(adir, s, info, now, binary, address, deadline, out):
+    """Decide the expiry/list cleanup. Failure of an hc step (not a superseded registry write) pauses the next list pass."""
+    leftover = s.get("status") == "closed"
+    state, notice = info["state"], info["notice"]
+    actions, terminal_steps = [], []
+    if leftover and not leftover_proof(s, notice) and state != "gone":
+        if state == "finished":
+            why = "its finished terminal does not carry this entry's closed label"
+        elif notice_kind(notice) != "closed" or notice_seq(notice) is None:
+            why = "its terminal is live without a closed label"
+        else:
+            why = "its terminal's closed label has another number than this entry's"
+        return [ReapAction("keep:", why, lambda: leave_alone(adir, s, now, out, why))], []
+
+    fields = {"reaped": True}
+    if state == "live":
+        seq = notice_seq(notice) if notice_kind(notice) == "closed" else None
+        if seq is None:  # alive with no usable closed label: leave the terminal alone and clear the expired attempt
+            return [decide_expiration(adir, s, now, out)], []
+        seen = usable_sighting(s, now, seq)
+        if seen is None:
+            actions.append(ReapAction("record closed sighting", address, lambda: settle_entry(adir, s, closedSeenAt=now, closedSeenSeq=seq)))
+        if not shell_may_end(s, now, seq):  # use the pre-write sighting; a new one does not authorize a kill
+            actions.append(ReapAction("wait: grace", "the child on %s may still be shutting down" % address))
+            return actions, []
+        # If hc shows the detached cleanup as the foreground program and it outlasts the wait, the worktree and branch
+        # stay behind for `foreman worktree sweep`.
+        terminal_steps = decide_end_shell(binary, s, deadline)
+        result = "ended"
+        if not leftover:
+            stamp = datetime.datetime.fromtimestamp(seen if seen is not None else now, datetime.timezone.utc)
+            last = s.get("last") if isinstance(s.get("last"), dict) else {}
+            fields.update(status="closed", noticeSeq=max(whole_number(s.get("noticeSeq")) or 0, seq),
+                          note="closed: notice read from the terminal (a result the watcher never fetched stays on the other machine)")
+            if last.get("kind") != "closed":
+                fields["last"] = {"kind": "closed", "at": stamp.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"}
+    else:
+        result = "gone"
+        if state == "finished":
+            def remove():
+                nonlocal result
+                result = rm_remote_terminal(binary, address, deadline.slice(PASS_READ_TIMEOUT))
+                return result in ("removed", "gone")
+            terminal_steps = [ReapAction("remove terminal", "%s finished" % address, remove)]
+        if not leftover:
+            fields.update(status="closed", note="pruned: remote terminal finished")
+
+    def settle():
+        if not settle_entry(adir, s, **fields):
+            return False
+        if state == "live" and not leftover:
+            print("closed %s  %s  notice read from the terminal" % (s.get("label"), s.get("child")), file=out)
+        else:
+            print("reaped %s  %s  %s" % (s.get("label"), s.get("child"), result), file=out)
+        return True
+
+    reason = "closed label and grace elapsed" if state == "live" else "remote terminal %s" % state
+    finish = ReapAction("mark terminal reaped" if leftover else "close", reason, settle,
+                        after=terminal_steps[-1] if terminal_steps else None)
+    actions += terminal_steps + [finish]
+    attach = attach_address(s)
+    if attach is not None:
+        actions.append(ReapAction("kill attach terminal", attach, lambda: kill_attach(s, deadline.slice(HC_TIMEOUT)), after=finish))
+    return actions, terminal_steps
+
+
+def decide_expiration(adir, s, now, out):
+    status = s.get("status")
+    fields = {"closeTriedAt": None, "closedSeenAt": None, "closedSeenSeq": None}
+    if status == "closing":
+        fields.update(status="open", lastError=EXPIRED_NOTE, closeExpiredAt=now)
+    elif status == "open":
+        fields.update(closeExpiredAt=now)
+
+    def expire():
         if settle_entry(adir, s, **fields) and status in ("closing", "open"):
             print("pi-foreman session: close for %s@%s expired without an answer; it is %s%s"
                   % (s.get("label"), s.get("machine"), "open again" if status == "closing" else "still open",
                      FORCE_HINT % s.get("label")), file=out)
-        return
-    if leftover and not leftover_proof(s, info["notice"]):
-        leave_alone(adir, s, now, out, "its terminal's closed label has another number than this entry's")
-        return
-    seen = usable_sighting(s, now, seq)
-    ready = shell_may_end(s, now, seq)  # asked with the values read before the write below
-    if seen is None:  # the child may still be shutting down: a sighting younger than the wait ends nothing
-        settle_entry(adir, s, closedSeenAt=now, closedSeenSeq=seq)
-    if not ready:
-        return
-    # The label and the wait passed: the foreground program is ended whatever it is. Residual risk: where a terminal tool reports
-    # the child's detached cleanup as the foreground program and that cleanup takes longer than the wait, a worktree and a
-    # branch stay behind, and `foreman worktree sweep` removes them.
-    if not end_shell(binary, s, deadline):
-        failed.append(label)
-        pause_entry(adir, s, now)
-        return
-    fields = {"reaped": True}
-    if not leftover:
-        stamp = datetime.datetime.fromtimestamp(seen if seen is not None else now, datetime.timezone.utc)
-        last = s.get("last") if isinstance(s.get("last"), dict) else {}
-        fields.update(status="closed", noticeSeq=max(whole_number(s.get("noticeSeq")) or 0, seq),
-                      note="closed: notice read from the terminal (a result the watcher never fetched stays on the other machine)")
-        if last.get("kind") != "closed":
-            fields["last"] = {"kind": "closed", "at": stamp.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"}
-    if settle_entry(adir, s, **fields):
-        kill_attach(s, deadline.slice(HC_TIMEOUT))
-        print(("reaped %s  %s  ended" if leftover else "closed %s  %s  notice read from the terminal") % (s.get("label"), s.get("child")), file=out)
+
+    return ReapAction("reopen" if status == "closing" else "clear expired close attempt", "its remote terminal is still live", expire)
 
 
 def warn_unremoved(failed):
@@ -3511,13 +3604,44 @@ def warn_unremoved(failed):
                          "prune or close-remote --force retries\n" % ", ".join(failed))
 
 
-def prune_remote_terminals(adir, out=None, owner=None, skipped=None):
-    """Machine entries in `closing`, or `closed` with a terminal not yet reaped: remove the finished remote terminal
-    (`not_found` counts) and mark a `closing` entry `closed`. A terminal that still runs is left alone. The pass for
-    expired close attempts runs first; the entries it took are not read again. With an `owner`, entries another session
-    opened are left alone and noted in `skipped`."""
+def decide_remote_leftover(adir, s, out, preview_removed):
+    """Explicit prune of a machine entry not taken by the expiry pass; leave live terminals alone."""
+    binary, address = hc_bin(), entry_terminal_address(s)
+    state = probe_remote_reap(binary, address, HC_TIMEOUT, preview_removed)["state"]
+    if state == "live":
+        return [ReapAction("keep:", "remote terminal %s is still live" % address)], False
+    if state == "unknown":
+        return [ReapAction("keep:", "remote terminal could not be read")], True
+    actions, result = [], "gone"
+    if state == "finished":
+        def remove():
+            nonlocal result
+            result = rm_remote_terminal(binary, address)
+            return result in ("removed", "gone")
+        actions.append(ReapAction("remove terminal", "%s finished" % address, remove))
+        if preview_removed is not None:
+            preview_removed.add(address)
+    closing = s.get("status") == "closing"
+
+    def finish():
+        fields = {"reaped": True}
+        if closing:
+            fields.update(status="closed", note="pruned: remote terminal finished")
+        mark_entry(adir, s, **fields)
+        print("reaped %s  %s  %s" % (s.get("label"), s.get("child"), result), file=out)
+
+    actions.append(ReapAction("close" if closing else "mark terminal reaped", "remote terminal %s" % state, finish,
+                              after=actions[-1] if actions else None))
+    return actions, False
+
+
+def prune_remote_terminals(adir, out=None, owner=None, skipped=None, dry_run=False):
+    """Settle expired attempts first, then handle the remaining `closing` or unreaped `closed` machine entries."""
     out = out or sys.stdout
-    taken, failed = settle_close_attempts(adir, out, explicit=True, owner=owner, skipped=skipped)  # closed leftovers stay with the loop below: no pause, no `leftAloneAt`
+    # The expiry and leftover passes can see different entries with the same address. In preview, treat an earlier
+    # planned removal as successful when deciding the next entry, just as when projecting stale closes.
+    preview_removed = set() if dry_run else None
+    taken, failed = settle_close_attempts(adir, out, explicit=True, owner=owner, skipped=skipped, preview_removed=preview_removed)
     for s in read_registry(adir)["sessions"]:
         if not isinstance(s, dict) or not s.get("machine") or s.get("reaped") or s.get("child") in taken:
             continue
@@ -3527,16 +3651,12 @@ def prune_remote_terminals(adir, out=None, owner=None, skipped=None):
             if skipped is not None:
                 skipped[s.get("child")] = s
             continue
-        result = reap_remote_terminal(s)
-        if result in ("removed", "gone"):
-            fields = {"reaped": True}
-            if s.get("status") == "closing":
-                fields.update(status="closed", note="pruned: remote terminal finished")
-            mark_entry(adir, s, **fields)
-            print("reaped %s  %s  %s" % (s.get("label"), s.get("child"), result), file=out)
-        elif result == "unknown":
+        actions, unreadable = decide_remote_leftover(adir, s, out, preview_removed)
+        blocked = run_reap_actions(actions, s, out if dry_run else None)
+        if unreadable or blocked:
             failed.append(str(s.get("label")))
-    warn_unremoved(failed)
+    if not dry_run:
+        warn_unremoved(failed)
 
 
 def cmd_list(a):
@@ -3944,34 +4064,39 @@ LOCAL_REAP_GRACE = 60  # seconds a closed child's terminal may stay live (a shel
 REAP_RETRY_PAUSE = 5 * 60  # seconds a pass leaves a closed entry alone after a failed terminal read, removal or kill (`reapRetryAt`)
 
 
-def reap_local_terminal(binary, entry, now):
-    """One step for the kept terminal of a closed local child: "done" (removed, gone, or not this child's: left alone),
-    "wait" (still live, inside the grace period) or "failed" (hc could not read, kill or remove it). Only a terminal that
-    still carries the child's name (`hc_name`) is killed or removed; a live one is killed only after LOCAL_REAP_GRACE
-    seconds since it was first seen live."""
+def decide_local_terminal(binary, entry, now):
+    """Probe ownership and grace anew; a wait ends this pass, with no contingent kill scheduled."""
     hc_at = entry.get("hc") if isinstance(entry.get("hc"), dict) else None
     address = hc_at.get("address") if hc_at else None
     if not binary or not isinstance(address, str) or not VALUE_RE.match(address):
-        return "done", {}
+        return [ReapAction("mark terminal reaped", "no usable local terminal record or hc")], "done", {}
     info = hc_terminal_info(binary, address, with_name=True)
     if info["state"] == "gone":
-        return "done", {}
+        return [ReapAction("mark terminal reaped", "%s is gone" % address)], "done", {}
     if info["state"] == "unknown":
-        return "failed", {}
+        return [ReapAction("keep:", "local terminal %s could not be read; retry later" % address)], "failed", {}
     if info.get("name") != hc_name(entry["child"]):
-        return "done", {"note": "kept terminal %s has another name: left alone" % address}
+        note = "kept terminal %s has another name: left alone" % address
+        keep = ReapAction("keep:", note)
+        return [keep, ReapAction("mark terminal reaped", "no terminal of this child to remove", after=keep)], "done", {"note": note}
+    actions, after = [], None
     if info["state"] == "live":
         seen = number_of(entry.get("reapSeenAt"))
-        if seen is None:
-            return "wait", {"reapSeenAt": now}
-        if now - seen < LOCAL_REAP_GRACE:
-            return "wait", {}
-        try:
-            subprocess.run([binary, "kill", address], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                           stdin=subprocess.DEVNULL, timeout=HC_TIMEOUT)
-        except (OSError, subprocess.TimeoutExpired):
-            return "failed", {}
-    return ("done" if rm_remote_terminal(binary, address) in ("removed", "gone") else "failed"), {}
+        if seen is None or now - seen < LOCAL_REAP_GRACE:
+            why = "%s still live; %s" % (address, "record the first sighting" if seen is None else "check ownership again on a later pass")
+            return [ReapAction("wait: grace", why)], "wait", {"reapSeenAt": now} if seen is None else {}
+        after = ReapAction("kill after grace", address, lambda: kill_kept_terminal(binary, address, HC_TIMEOUT))
+        actions.append(after)
+    remove = ReapAction("remove terminal", address, lambda: rm_remote_terminal(binary, address) in ("removed", "gone"), after=after)
+    return actions + [remove, ReapAction("mark terminal reaped", "terminal cleanup finished", after=remove)], "done", {}
+
+
+def reap_local_terminal(binary, entry, now):
+    """Run the planned terminal steps and return the registry outcome (done, wait or failed)."""
+    actions, result, fields = decide_local_terminal(binary, entry, now)
+    if run_reap_actions(actions, entry):
+        return "failed", {}
+    return result, fields
 
 
 def inside_path(root, path):
@@ -3979,65 +4104,94 @@ def inside_path(root, path):
     return path == root or path.startswith(root + os.sep)
 
 
-def remove_closed_worktree(adir, entry, live):
-    """After the kept terminal is gone: remove the child's linked worktree (under the managed root) and its local branch the
-    safe way (`safe_ops`: never --force; clean apart from a `.workflow/` copied to the entry's handoff dir first; branch merged; no other registry entry or live
-    file, restartable ones included, uses the folder). None when there is nothing
-    to remove or it went, else the reason it stays (a later pass tries again)."""
+def decide_closed_worktree(adir, entry, live, sessions, after=None):
+    """Plan the worktree cleanup after the terminal phase. A keep can be permanent (no retry) or a failed check."""
+    def keep(why, retry=True):
+        return [ReapAction("keep:", why, after=after)], why if retry else None
+
     cwd = entry.get("cwd")
     if not isinstance(cwd, str) or not os.path.isdir(cwd):
-        return None
+        return [], None
     if not managed_worktree(cwd, adir):
-        return None
+        return keep("folder is not a linked worktree in the managed root", retry=False)
     for d in live:
         if isinstance(d, dict) and isinstance(d.get("cwd"), str) and isinstance(d.get("pid"), int) and not isinstance(d["pid"], bool) \
                 and inside_path(cwd, d["cwd"]) and process_alive(d["pid"]):
-            return "a running session uses the folder"
+            return keep("a running session uses the folder")
+    for o in sessions:  # includes entries this prune closes; a restartable child still holds its folder
+        if isinstance(o, dict) and o.get("child") != entry.get("child") and not o.get("machine") and pruned_closed(o) \
+                and isinstance(o.get("cwd"), str) and inside_path(cwd, o["cwd"]):
+            return keep("a restartable session uses the folder (%s)" % (o.get("child") or o.get("label")))
     try:
         import foreman_close
         user = foreman_close.in_use_by(str(Path(adir) / "pi-foreman" / "state"), (handoff_session_id(entry["handoff"]) if isinstance(entry.get("handoff"), str) else None) or "", cwd)
     except Exception as e:  # noqa: BLE001 - an unreadable check keeps the worktree
-        return strip_control(e)[:120]
+        return keep(strip_control(e)[:120])
     if user:
-        return "another session uses the folder (%s)" % user
-    for o in read_registry(adir)["sessions"]:  # a child that may be restarted (`prune` closed it) still holds its folder
-        if isinstance(o, dict) and o.get("child") != entry.get("child") and not o.get("machine") and pruned_closed(o) \
-                and isinstance(o.get("cwd"), str) and inside_path(cwd, o["cwd"]):
-            return "a restartable session uses the folder (%s)" % (o.get("child") or o.get("label"))
+        return keep("another session uses the folder (%s)" % user)
     try:
         import foreman_config
         import safe_ops
         cfg = safe_ops.ops_config(foreman_config.load_config(agent_dir=str(adir))["config"])
-        branch = subprocess.run(["git", "-C", cwd, "rev-parse", "--abbrev-ref", "HEAD"], stdout=subprocess.PIPE,
-                                stderr=subprocess.DEVNULL, timeout=30).stdout.decode("utf-8", "replace").strip()
+        branch = safe_ops.git_read(["rev-parse", "--abbrev-ref", "HEAD"], cwd)[1].strip()
         if not branch or branch == "HEAD" or safe_ops.is_default_branch(cwd, branch, cfg["baseBranch"]):
-            return None
+            return keep("worktree has no removable branch or is on the default branch", retry=False)
         handoff = entry.get("handoff") if isinstance(entry.get("handoff"), str) and os.path.isabs(entry["handoff"]) else None
         plain = safe_ops.workflow_archivable(cwd)  # tracked files or another case keep the old rules: no archive, no handoff needed
         if not handoff and plain:
-            return "no handoff dir for the .workflow/ archive"
-        chk = safe_ops.check_worktree(cwd, cwd, cfg, top_level=(".workflow",) if handoff and plain else (), archive_workflow=True)
-        if handoff and plain:  # only a complete copy in the fixed `<handoff>/workflow` lets the folder go (a retry overwrites the same files)
+            return keep("no handoff dir for the .workflow/ archive")
+        chk = safe_ops.check_worktree(cwd, cwd, cfg, top_level=(".workflow",) if plain else (), archive_workflow=True)
+    except Exception as e:  # noqa: BLE001 - a refusal or git failure leaves the worktree; the next pass retries
+        return keep(strip_control(getattr(e, "name", None) or e)[:120])
+
+    actions = []
+    untracked = list(chk["untracked"])
+    if plain:
+        dest = os.path.join(os.path.realpath(handoff), "workflow")
+
+        def archive():
             try:
-                safe_ops.archive_before_remove(chk, os.path.join(os.path.realpath(handoff), "workflow"))
+                safe_ops.archive_before_remove(chk, dest)
             except safe_ops.Precondition as e:
                 return strip_control(e.detail or e.name)[:200]
-        safe_ops.remove_worktree(chk)
-    except Exception as e:  # noqa: BLE001 - a refusal or git failure leaves the worktree; the next pass retries
+
+        after = ReapAction("archive", ".workflow/ to %s" % dest, archive, after=after)
+        actions.append(after)
+        if ".workflow/" not in untracked:
+            untracked.append(".workflow/")  # an ignored archive source also goes on successful copy
+    details = "%s; disposable paths: %s; trust release; branch delete: %s" % (
+        chk["target"], ", ".join(untracked) or "none", chk["branch"] or "none")
+    actions.append(ReapAction("remove worktree", details, lambda: safe_ops.remove_worktree(chk), after=after))
+    return actions, None
+
+
+def remove_closed_worktree(adir, entry, live):
+    """Remove a closed entry's worktree, or return the reason it stays for a later retry."""
+    try:
+        actions, why = decide_closed_worktree(adir, entry, live, read_registry(adir)["sessions"])
+        if why is not None:
+            return why
+        return next(iter(run_reap_actions(actions, entry).values()), None)
+    except Exception as e:  # noqa: BLE001 - a failed action leaves the worktree; the next pass retries
         return strip_control(getattr(e, "name", None) or e)[:120]
-    return None
 
 
-def reap_local_closed(adir, out=None):
-    """The list/prune pass for `closed` local entries: end and remove the child's kept terminal (never by closing a tab or
-    pane; see reap_local_terminal), then, for an entry a close flow closed (not one `prune` closed: that child may be
-    restarted), remove its worktree and branch, only when the close flow marked the entry `worktreePending` (an older closed
-    entry keeps its worktree). Marks `reaped` and `worktreeDone`; a failure is retried after REAP_RETRY_PAUSE."""
+def reap_local_closed(adir, out=None, preview_closed=None):
+    """Reap kept terminals of closed local entries, then clean up worktrees marked by a close flow, not by prune.
+
+    For a preview, project the stale closes from this pass into the read-only registry view. Only a terminal phase that
+    could finish this pass permits worktree steps; a grace wait or failed probe never does.
+    """
     out = out or sys.stdout
+    dry_run = preview_closed is not None
     binary = hc_bin()
     now = time.time()
     live = None
-    for s in read_registry(adir)["sessions"]:
+    sessions = read_registry(adir)["sessions"]
+    if dry_run:
+        sessions = [dict(s, status="closed", closedBy="prune", note=PRUNE_NOTE) if s in preview_closed else s for s in sessions]
+    planned_removals = set()
+    for s in sessions:
         if not isinstance(s, dict) or s.get("machine") or s.get("status") != "closed" or not isinstance(s.get("child"), str):
             continue
         want_worktree = bool(s.get("worktreePending")) and not s.get("worktreeDone") and not pruned_closed(s)
@@ -4045,18 +4199,34 @@ def reap_local_closed(adir, out=None):
             continue
         retry = number_of(s.get("reapRetryAt"))
         if retry is not None and now - retry < REAP_RETRY_PAUSE:
+            if dry_run:
+                run_reap_actions([ReapAction("keep:", "cleanup is paused after a failed attempt")], s, out)
             continue
-        fields = {}
+        fields, after = {}, None
         if not s.get("reaped"):
-            result, extra = reap_local_terminal(binary, s, now)
+            if dry_run:
+                actions, result, extra = decide_local_terminal(binary, s, now)
+                after = actions[-1]
+                run_reap_actions(actions, s, out)
+            else:
+                result, extra = reap_local_terminal(binary, s, now)
             fields.update(extra)
             if result == "done":
                 fields["reaped"] = True
-                print("reaped %s  %s" % (s.get("label"), s.get("child")), file=out)
+                if not dry_run:
+                    print("reaped %s  %s" % (s.get("label"), s.get("child")), file=out)
             elif result == "failed":
                 fields["reapRetryAt"] = now
         if (s.get("reaped") or fields.get("reaped")) and want_worktree:
             live = read_live_files(adir) if live is None else live
+            if dry_run:
+                cwd = os.path.realpath(s["cwd"]) if isinstance(s.get("cwd"), str) else None
+                if cwd not in planned_removals:
+                    actions, _ = decide_closed_worktree(adir, s, live, sessions, after=after)
+                    run_reap_actions(actions, s, out)
+                    if actions and actions[-1].verb == "remove worktree":
+                        planned_removals.add(cwd)
+                continue
             why = remove_closed_worktree(adir, s, live)
             if why is None:
                 fields["worktreeDone"] = True
@@ -4064,7 +4234,10 @@ def reap_local_closed(adir, out=None):
             else:
                 fields["reapRetryAt"] = now
                 fields["lastError"] = "worktree kept: %s" % why
-        if fields:
+        elif dry_run and not want_worktree and isinstance(s.get("cwd"), str) and os.path.isdir(s["cwd"]):
+            why = "a session closed by prune can restart in its worktree" if pruned_closed(s) else "worktree not marked for removal"
+            run_reap_actions([ReapAction("keep:", why)], s, out)
+        if fields and not dry_run:
             with registry_lock(adir):  # a restart that reopened the entry meanwhile is not marked from the stale copy
                 reg = read_registry(adir)
                 for cur in reg["sessions"]:
@@ -4361,7 +4534,13 @@ def main(argv=None):
         if a.cmd == "list":
             return cmd_list(a)
         if a.cmd == "prune":
-            return cmd_prune(a)
+            # The preview lazily imports the worktree checks. Don't populate their caches on a cold run.
+            previous = sys.dont_write_bytecode
+            sys.dont_write_bytecode = previous or a.dry_run
+            try:
+                return cmd_prune(a)
+            finally:
+                sys.dont_write_bytecode = previous
         if a.cmd == "brief":
             return cmd_brief(a)
         if a.cmd == "adopt":
