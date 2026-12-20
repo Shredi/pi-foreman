@@ -64,6 +64,7 @@ export function stripLeadingBlocks(text: string): string {
 }
 
 const REVIEW_AGENTS = new Set(["reviewer"]);
+const REVIEW_FACT_SCOPE = "A fact is in scope when a ledger item asks for it. A changed signature or removed or loosened test may instead have a reason in the task or the commit message; check that reason.";
 
 /**
  * The block of a review task. With `allowed` (the ids `review_verdict` takes for the launch, the list the verdict items line names; an empty list when the
@@ -81,7 +82,7 @@ export function reviewLedgerBlock(ledger: string | null, task: string, ledgerPat
       return where.length && at >= 0 ? `${cited.slice(0, at)}\n${where[0]}\n${cited.slice(at + 1)}` : cited;
     }
     if (!ledger || !ledger.trim()) return "";
-    return ["[pi-foreman ledger] The ledger of this round; a fact is in scope only when an item asks for it.", ...where, ledger.trim(), "[end of ledger]", ""].join("\n");
+    return [`[pi-foreman ledger] The ledger of this round. ${REVIEW_FACT_SCOPE}`, ...where, ledger.trim(), "[end of ledger]", ""].join("\n");
   }
   if (!ledger || !ledger.trim()) return "";
   const lines = allowed.length > 0 ? ledgerBlocksOf(ledger, allowed) : [];
@@ -90,7 +91,7 @@ export function reviewLedgerBlock(ledger: string | null, task: string, ledgerPat
   const context = CITES.test(task) ? ledgerLines(ledger, task).filter((l) => !verdictIds.has(ledgerLineId(l) ?? "")) : ledgerWithout(ledger.trim(), verdictIds).trim().split("\n");
   const ctxLines = context.filter((l) => l.trim() !== "");
   if (lines.length === 0 && ctxLines.length === 0) return "";
-  const ctxHead = "Scope context (no verdict on these; a fact is in scope only when an item asks for it):";
+  const ctxHead = `Scope context (no verdict on these). ${REVIEW_FACT_SCOPE}`;
   return [
     `${LEDGER_ITEMS_OPEN_PREFIX} ${head}`,
     ...where,

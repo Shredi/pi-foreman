@@ -44,8 +44,10 @@ class ReviewerTextTest(unittest.TestCase):
         text = (ROOT / "instructions" / "reviewer.md").read_text(encoding="utf-8")
         self.assertIn(DECISION, text)
         self.assertIn("every other finding is a defect the foreman fixes", text)
-        self.assertNotIn("DECISION:", (ROOT / "agents" / "reviewer.md").read_text(encoding="utf-8"))
-        self.assertLessEqual(len((ROOT / "agents" / "reviewer.md").read_text(encoding="utf-8").splitlines()), 30)
+        role = (ROOT / "agents" / "reviewer.md").read_text(encoding="utf-8")
+        self.assertNotIn(DECISION, role)
+        self.assertIn("or start with `DECISION:`", role)
+        self.assertLessEqual(len(role.splitlines()), 30)
 
 
 class ReviewerIncompleteRuleTest(unittest.TestCase):
