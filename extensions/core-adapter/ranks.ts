@@ -17,7 +17,7 @@
 // `ladder.equalOnStrongRisk` (default false; index.ts rank loop): under "below" a builder whose risk tag sent it to its strong rung may
 // run on the foreman's own model when that is exactly the strong model; `rankTie` says whether a refusal is such a tie of two ranked models.
 import { get, type Json } from "./config.ts";
-import { splitLevel } from "./launchmodel.ts";
+import { clampLevel, splitLevel } from "./launchmodel.ts";
 import { reviewerModels } from "./reviewerpick.ts";
 
 export const CHILD_POLICIES = ["below", "at-or-below", "any"] as const;
@@ -87,7 +87,10 @@ export function topRoleEntry(config: Json | undefined, roles: Record<string, Jso
   let best: { entry: Json; tier: number } | null = null;
   for (const [role, r] of Object.entries(roles)) {
     if (!isObj(r)) continue;
-    const entries = role === "reviewer" ? reviewerModels(r.model).map((model) => ({ model, thinking: splitLevel(model).level ?? r.thinking })) : [r, r.strong];
+    const entries = role === "reviewer" ? reviewerModels(r.model).map((model) => {
+      const { level } = splitLevel(model);
+      return { model, thinking: level ? clampLevel(level, get(config, "maxThinking")) : r.thinking };
+    }) : [r, r.strong];
     for (const entry of entries) {
       if (!isObj(entry) || typeof entry.model !== "string" || entry.model === "") continue;
       const tier = tierOf(ranks, entry.model);

@@ -148,7 +148,7 @@ async function remoteCounterparts(cwd: string, branch: string): Promise<string[]
 export function toplevelOf(cwd: string): Promise<string | null> {
   return new Promise((resolve) => {
     execFile("git", ["rev-parse", "--show-toplevel"], { cwd, timeout: HEAD_TIMEOUT_MS, windowsHide: true }, (err, stdout) => {
-      const top = err ? "" : String(stdout).trim();
+      const top = err ? "" : String(stdout).replace(process.platform === "win32" ? /\r?\n$/ : /\n$/, "");
       if (!top) return resolve(null);
       try {
         resolve(fs.realpathSync.native(top));

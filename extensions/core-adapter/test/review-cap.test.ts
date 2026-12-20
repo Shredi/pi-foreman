@@ -101,6 +101,21 @@ test("cap: checkout counts apart, PASS resets, second opinion does not count, tw
   assert.equal((await status(a)).match(/lifted, answer open/g)?.length, 2);
 });
 
+test("cap: Git checkout roots that differ by a trailing space count separately", { skip: process.platform === "win32" }, async (t) => {
+  const { w, a, root } = await setup(t);
+  const spaced = path.join(root, "project ");
+  git(w.project, "worktree", "add", "-q", "-b", "spaced", spaced);
+  const nested = path.join(spaced, "src");
+  fs.mkdirSync(nested);
+  await review(a, w.project, fail("first in project"));
+  await review(a, nested, fail("first in spaced"));
+  assert.equal(await builder(a, w.project), "");
+  assert.equal(await builder(a, spaced), "");
+  await review(a, spaced, fail("second in spaced"));
+  assert.match(await builder(a, nested), /\[review_loop\]/);
+  assert.equal(await builder(a, w.project), "");
+});
+
 test("cap: running FAIL replaces entries and reload saves the replacement for a parent brief", async (t) => {
   const { w, a } = await setup(t, { world: { handoff: true, parent: true } });
   const running = await launch(a, "reviewer", "[pre-pr] review the branch", { cwd: w.project });

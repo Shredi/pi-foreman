@@ -1,7 +1,7 @@
 {
   "version": 1,
   "childMaxThinking": "high",
-  "ladder": { "childPolicy": "below", "rolePolicy": { "builder": "below" }, "strongAbove": 100000, "childMaxTurns": 60, "equalOnStrongRisk": true },
+  "ladder": { "childPolicy": "below", "rolePolicy": { "reviewer": "at-or-below", "builder": "below" }, "strongAbove": 100000, "childMaxTurns": 60, "equalOnStrongRisk": true },
   "providers": {
     "claude-bridge": {
       "modelDataFrom": "anthropic",

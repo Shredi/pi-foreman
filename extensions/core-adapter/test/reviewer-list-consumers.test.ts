@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { launchModel } from "../launchmodel.ts";
 import { mappedModels } from "../modelcheck.ts";
 import { topRoleEntry } from "../ranks.ts";
 import { autoReviewTarget } from "../review.ts";
@@ -16,6 +17,13 @@ test("top checks every reviewer entry and ignores unranked entries", () => {
   assert.deepEqual(topRoleEntry(by(0, 1), roles), { model: "p/builder" });
   assert.equal(topRoleEntry(config([{ match: "builder", tier: 0 }]), roles)?.model, "p/builder");
   assert.equal(topRoleEntry({}, roles), null);
+});
+
+test("steward top explorer caps the chosen reviewer entry's suffix at maxThinking", () => {
+  const config = { maxThinking: "low", providers: { p: { ranks: [{ match: "reviewer", tier: 0 }] } } };
+  const mapped = { ...roles, explorer: { model: "p/explorer" } };
+  const top = topRoleEntry(config, mapped);
+  assert.equal(launchModel("explorer", mapped, "top", config.maxThinking, { top, childMaxThinking: "high" })?.model, "p/reviewer:low");
 });
 
 test("doctor model inventory and the permission judge both see later list entries", () => {

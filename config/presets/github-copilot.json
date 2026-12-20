@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "ladder": { "childPolicy": "below" },
+  "ladder": { "childPolicy": "below", "rolePolicy": { "reviewer": "at-or-below" } },
   "compaction": { "maxTokens": 200000 },
   "providers": {
     "github-copilot": {
