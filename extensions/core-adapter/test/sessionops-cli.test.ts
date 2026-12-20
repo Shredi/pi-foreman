@@ -14,7 +14,7 @@ const PKG = path.resolve(HERE, "..", "..", "..");
 const SID = "11111111-2222-3333-4444-555555555555";
 const NOW = Date.parse("2026-12-13T12:00:00Z");
 
-function world(t: { after(fn: () => void): void }) {
+function world(t: { after(fn: () => void): void }, now = NOW) {
   const root = fs.realpathSync(mkTestTmp("pf-sops-cli-"));
   t.after(() => rmTestTmp(root));
   const agentDir = path.join(root, ".pi", "agent");
@@ -27,8 +27,8 @@ function world(t: { after(fn: () => void): void }) {
   const panes = path.join(agentDir, "pi-foreman", "state", "panes");
   fs.mkdirSync(panes, { recursive: true });
   fs.writeFileSync(path.join(panes, `${SID}.lock`), "x");
-  fs.utimesSync(path.join(panes, `${SID}.lock`), new Date(NOW), new Date(NOW));
-  fs.writeFileSync(path.join(live, `${SID}.json`), JSON.stringify({ v: 1, sessionId: SID, pid: 4242, cwd: root, heartbeatAt: new Date(NOW).toISOString(), state: "idle", presence: "idle", hcTerminal: "t1", intercomId: "child-x", handoff, label: "x", pi: { version: "1.0" }, editorEmpty: true, scriptJob: false, shareJoined: false, secret: "not-a-field", waits: [{ kind: "file", note: "n", extra: 1 }], runs: [], tasks: [] }));
+  fs.utimesSync(path.join(panes, `${SID}.lock`), new Date(now), new Date(now));
+  fs.writeFileSync(path.join(live, `${SID}.json`), JSON.stringify({ v: 1, sessionId: SID, pid: 4242, cwd: root, heartbeatAt: new Date(now).toISOString(), state: "idle", presence: "idle", hcTerminal: "t1", intercomId: "child-x", handoff, label: "x", pi: { version: "1.0" }, editorEmpty: true, scriptJob: false, shareJoined: false, secret: "not-a-field", waits: [{ kind: "file", note: "n", extra: 1 }], runs: [], tasks: [] }));
   fs.writeFileSync(path.join(agentDir, "pi-foreman", "state", "sessions.json"), JSON.stringify({ version: 1, sessions: [{ label: "x", child: "child-x", parent: "top", backend: "hc", hc: { address: "t1" }, status: "open", handoff, cwd: root, restartedEpoch: 1 }] }));
   const env = { FOREMAN_TEST_LOCK_DIR: path.join(root, "locks") };
   fs.mkdirSync(path.join(root, "locks", "test-runs"), { recursive: true });
@@ -79,7 +79,7 @@ test("main: prints the facts as one JSON line; anything but `state --json` is a 
 });
 
 test("launchers: the platform's launcher runs `session-ops state --json` and rejects other arguments (the .cmd and .ps1 name the same file)", (t) => {
-  const w = world(t);
+  const w = world(t, Date.now());
   const env = { ...process.env, PI_CODING_AGENT_DIR: w.agentDir, HOME: w.root, USERPROFILE: w.root, ...w.env };
   // Windows runs bin/foreman.cmd, every other system runs bin/foreman
   const launch = (args: string[]) => (process.platform === "win32" ? spawnSync("cmd", ["/d", "/c", path.join(PKG, "bin", "foreman.cmd"), ...args], { env, encoding: "utf8" }) : spawnSync(path.join(PKG, "bin", "foreman"), args, { env, encoding: "utf8" }));
