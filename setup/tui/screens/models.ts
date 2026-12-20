@@ -26,8 +26,7 @@ export const createModels: ScreenFactory = (fixture, ctx): Component => {
       const pad = " ".repeat(2 + LABEL_WIDTH);
       const head = bold(pad + grid.providers.map((p) => fit(p, cw)).join("  "));
       const rule = dim(pad + grid.providers.map(() => "─".repeat(cw)).join("  "));
-      const reviewer = `Effective reviewer: ${grid.effectiveReviewer.map((e) => `${e.rung} -> ${e.model}`).join(", ")}`;
-      const tail = [reviewer, ...grid.warnings.map((w) => yellow(`! ${w}`))];
+      const tail = [...grid.warnings.map((w) => yellow(`! ${w}`))];
       const room = Math.max(1, ctx.rows() - 2 - tail.length - 2); // head and rule, blank, footer
       const top = Math.min(Math.max(0, row - room + 1), Math.max(0, grid.rows.length - room));
       const body = grid.rows.slice(top, top + room).map((r, i) => {

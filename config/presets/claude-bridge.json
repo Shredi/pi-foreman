@@ -1,8 +1,7 @@
 {
   "version": 1,
   "childMaxThinking": "high",
-  "ceremony": { "highStakes": { "model": "claude-bridge/claude-fable-5-2:high" } },
-  "ladder": { "childPolicy": "below", "rolePolicy": { "reviewer": "at-or-below", "builder": "below" }, "strongAbove": 100000, "childMaxTurns": 60, "equalOnStrongRisk": true, "reviewerClimb": { "enabled": true, "securityRung": "claude-bridge/claude-opus-5-5:high" } },
+  "ladder": { "childPolicy": "below", "rolePolicy": { "builder": "below" }, "strongAbove": 100000, "childMaxTurns": 60, "equalOnStrongRisk": true },
   "providers": {
     "claude-bridge": {
       "modelDataFrom": "anthropic",
@@ -19,7 +18,7 @@
         "session-foreman": { "model": "claude-bridge/claude-opus-5-5", "thinking": "high" },
         "explorer": { "model": "claude-bridge/claude-sonnet-5-5", "thinking": "medium", "strong": { "model": "claude-bridge/claude-opus-5-5", "thinking": "medium" } },
         "builder": { "model": "claude-bridge/claude-sonnet-5-5", "thinking": "medium", "strong": { "model": "claude-bridge/claude-opus-5-5", "thinking": "medium" } },
-        "reviewer": { "model": "claude-bridge/claude-sonnet-5-5", "thinking": "medium", "strong": { "model": "claude-bridge/claude-opus-5-5", "thinking": "medium" } }
+        "reviewer": { "model": ["claude-bridge/claude-sonnet-5-5", "claude-bridge/claude-opus-5-5"], "thinking": "medium" }
       },
       "review": { "model": "claude-bridge/claude-sonnet-5-5" }
     }

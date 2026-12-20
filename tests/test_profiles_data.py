@@ -15,7 +15,7 @@ import foreman_config as fc  # noqa: E402
 import foreman_docs as fd  # noqa: E402
 
 AREAS = {"install", "models", "review", "ceremony", "safety", "tools", "sessions", "ui", "retro", "ops"}
-TOGGLEABLE = {"codemode", "reviewer-climb", "plan-review", "orientation", "git-tools", "pr-ops", "review-required",
+TOGGLEABLE = {"codemode", "plan-review", "orientation", "git-tools", "pr-ops", "review-required",
               "workflow-scripts", "remote-intercom", "idle-cache", "idle-downshift", "herdr",
               "footer-ui", "retro", "reports", "steward", "trace"}
 RELAXATIONS = {"workflow-scripts", "remote-intercom", "git-tools"}

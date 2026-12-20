@@ -884,15 +884,15 @@ const listCalls = (env) => calls(env).filter((a) => a[0] === "--list-models");
 const linesFor = (out, key) => out.split("\n").filter((l) => l.includes(`${key}:`) && /compaction/.test(l));
 const CAP150 = { compaction: { maxTokens: 150000 } };
 
-test("compaction: a role map on a bridge provider (model, strong, idle, review, security rung) gets keys from the live window and the base tiers", () => {
+test("compaction: a role map on a bridge provider (model, strong, idle, permission judge, reviewer list) gets keys from the live window and the base tiers", () => {
   const env = fresh();
   seed(env);
   writeCfg(env, {
     ...CAP150,
-    ladder: { reviewerClimb: { enabled: true, securityRung: "claude-bridge/claude-sonnet-4-9:high" } },
     providers: {
       "claude-bridge": {
         roles: {
+          reviewer: { model: ["claude-bridge/claude-sonnet-4-9:high", "claude-bridge/claude-opus-5-5"] },
           builder: { model: "claude-bridge/claude-sonnet-5-5:medium", strong: { model: "claude-bridge/claude-opus-5-5" } },
           foreman: { model: "claude-bridge/claude-opus-5-5", idle: { model: "claude-bridge/claude-haiku-5-5" } },
         },
@@ -1055,7 +1055,7 @@ test("compaction: --dry-run prints exactly one line per key for every branch and
       tp: {
         roles: {
           builder: { model: "tp/a", strong: { model: "tp/gone" } },
-          reviewer: { model: "tp/rm", strong: { model: "tp/bm" } },
+          reviewer: { model: ["tp/rm", "tp/bm"] },
           explorer: { model: "tp/kept" },
         },
       },
@@ -1071,7 +1071,7 @@ test("compaction: --dry-run prints exactly one line per key for every branch and
       tp: {
         roles: {
           builder: { model: "tp/a", strong: { model: "tp/new" } },
-          reviewer: { model: "tp/bm", strong: { model: "tp/kept" } },
+          reviewer: { model: ["tp/bm", "tp/kept"] },
           explorer: { model: "tp/small", strong: { model: "tp/missing" } },
         },
       },
@@ -1524,7 +1524,6 @@ test("--profile full warns about the safety relaxations; --profile standard afte
   assert.equal(cfg.tools.git, false);
   assert.equal(cfg.safety.subagents.allowWorkflow, false);
   assert.equal(cfg.intercom.allowRemote, false);
-  assert.equal(cfg.ladder.reviewerClimb.enabled, false);
 });
 
 test("a non-interactive run prints the no-profile hint and never prompts, even with PI_FOREMAN_PICKER=off", () => {

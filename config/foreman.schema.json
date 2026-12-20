@@ -61,6 +61,26 @@
           "roles": {
             "type": "object",
             "description": "Role to model map for this provider.",
+            "properties": {
+              "reviewer": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "model": { "type": ["string", "array"], "minItems": 1, "items": { "type": "string", "minLength": 1 }, "description": "One model or an ordered list of models (<provider>/<model>[:<level>]); the first different from both the foreman and the checkout's last completed builder wins, else the first entry. The project layer cannot set this model or its fallback." },
+                  "thinking": { "type": "string", "enum": ["off", "minimal", "low", "medium", "high", "xhigh", "max"], "description": "Thinking level, capped by maxThinking." },
+                  "codemode": { "type": "boolean", "description": "Per role and provider override of roles.reviewer.codemode." },
+                  "idle": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["model"],
+                    "properties": {
+                      "model": { "type": "string" },
+                      "thinking": { "type": "string", "enum": ["off", "minimal", "low", "medium", "high", "xhigh", "max"] }
+                    }
+                  }
+                }
+              }
+            },
             "additionalProperties": {
               "type": "object",
               "additionalProperties": false,
@@ -222,21 +242,12 @@
         "rolePolicy": { "type": "object", "additionalProperties": { "type": "string", "enum": ["below", "at-or-below", "any"] }, "description": "Per-role override of childPolicy, e.g. {\"reviewer\": \"at-or-below\", \"builder\": \"below\"}. Unset role = childPolicy. User or overlay config only." },
         "childPolicy": { "type": "string", "enum": ["below", "at-or-below", "any"], "description": "Which child models a foreman may launch by providers.<p>.ranks: below = strictly lower tier than the foreman's model (default), at-or-below = the same tier too, any = no check. Inert while no provider has ranks." },
         "equalOnStrongRisk": { "type": "boolean", "description": "true: a builder launch whose risk tag (ladder.sizing.strongRisks) sends it to the strong rung may run on the foreman's own model when that model is exactly the builder's strong model, although the child policy below would refuse the tie (default: false; docs/roles.md). Every other launch keeps the policy. A project or session can only set false." },
-        "reviewerClimb": {
-          "type": "object",
-          "additionalProperties": false,
-          "description": "The reviewer's own climb (docs/ladder.md; L1: enabled false). User or overlay config only.",
-          "properties": {
-            "enabled": { "type": "boolean", "description": "true: the second FAIL of the same ledger item across reviewer runs sends the next reviewer launch to roles.reviewer.strong (rung_up reason review_fail_repeat), and a security-shaped diff sends it to securityRung (reason security)." },
-            "securityRung": { "type": "string", "minLength": 1, "description": "Model of a reviewer launch on a security-shaped diff, <provider>/<model>[:<level>]. Unset: the mapped model in the next rank above the reviewer's strong rung (providers.<p>.ranks), else no extra climb. Not subject to ladder.childPolicy." }
-          }
-        },
         "research": {
           "type": "object",
           "additionalProperties": false,
           "description": "Research launches (docs/ladder.md; L1: factCriticalRung null). User or overlay config only.",
           "properties": {
-            "factCriticalRung": { "type": ["string", "null"], "minLength": 1, "description": "Model of an explorer launch tagged [fact-critical], <provider>/<model>[:<level>]. Unset: the security rung (ladder.reviewerClimb.securityRung, else the default security rung), else the role's strong rung. Not subject to ladder.childPolicy." }
+            "factCriticalRung": { "type": ["string", "null"], "minLength": 1, "description": "Model of an explorer launch tagged [fact-critical], <provider>/<model>[:<level>]. Unset: the role's strong rung. Not subject to ladder.childPolicy." }
           }
         },
         "reviewPanel": {
@@ -307,15 +318,13 @@
         "ledgerHelper": { "type": "string", "enum": ["tool", "bash", "off"], "description": "How the foreman manages its ledger. tool = the foreman_ledger tool (batched marks, status lists open items; other actions return a short receipt with open and closed counts; closes V once a reviewer PASS stands (no PASS yet, or a checkout whose last review failed, keeps it open), with --verifier); bash = the shell command ledger, ledger defer is allowlisted; off = as before (every ledger shell call counts). A project or session can only move toward off (off < bash < tool). Reviewer children never get foreman_ledger: in every mode they close V through review_verdict." },
         "reviewPerRevision": { "type": "boolean", "description": "true = a reviewer launch is refused while the last review of its checkout passed and nothing was revised there since, unless the task carries [second-opinion]; false = no refusal (as before). A project or session can only set true." },
         "budgetUsd": { "type": ["number", "null"], "minimum": 0.01, "description": "Cap in USD on the summed cost estimate of the session (the foreman plus all its runs, list prices): a launch over it is refused [budget_exceeded], a warning comes at 80 %. null = no cap. A project or session can only lower it." },
-        "reviewModel": { "type": ["string", "object", "null"], "additionalProperties": { "type": "string" }, "description": "Reviewer model of the different-model rule. A string, <provider>/<model>[:<level>], is the fallback used when a reviewer launch resolves to the foreman's own model and neither roles.reviewer nor its strong rung differs. A map {\"<foreman provider>/<model>\": \"<reviewer provider>/<model>[:<level>]\"} pairs the foreman's live model with a reviewer model: the pair replaces the reviewer's model, except an explicit launch model, a security rung, or a reviewByOccasion model that differs from the foreman's live model. Entries that are not strings, or keys without a slash, are dropped with a warning. null = none. User or overlay config only." },
-        "reviewByOccasion": { "type": "object", "additionalProperties": false, "description": "Per-occasion reviewer overrides (docs/review.md): thinking level and/or model of a reviewer launch for that occasion, applied after the role map and before the different-model rule. User or overlay config only.", "properties": {
-          "item": { "type": "object", "additionalProperties": false, "properties": { "thinking": { "type": "string", "enum": ["low", "medium", "high"] }, "model": { "type": "string", "minLength": 1 } } },
-          "plan-review": { "type": "object", "additionalProperties": false, "properties": { "thinking": { "type": "string", "enum": ["low", "medium", "high"] }, "model": { "type": "string", "minLength": 1 } } },
-          "pre-pr": { "type": "object", "additionalProperties": false, "properties": { "thinking": { "type": "string", "enum": ["low", "medium", "high"] }, "model": { "type": "string", "minLength": 1 } } },
-          "second-opinion": { "type": "object", "additionalProperties": false, "properties": { "thinking": { "type": "string", "enum": ["low", "medium", "high"] }, "model": { "type": "string", "minLength": 1 } } }
+        "reviewByOccasion": { "type": "object", "additionalProperties": false, "description": "Thinking level of the picked reviewer model by occasion (docs/review.md). User or overlay config only.", "properties": {
+          "item": { "type": "object", "additionalProperties": false, "properties": { "thinking": { "type": "string", "enum": ["low", "medium", "high"] } } },
+          "plan-review": { "type": "object", "additionalProperties": false, "properties": { "thinking": { "type": "string", "enum": ["low", "medium", "high"] } } },
+          "pre-pr": { "type": "object", "additionalProperties": false, "properties": { "thinking": { "type": "string", "enum": ["low", "medium", "high"] } } },
+          "second-opinion": { "type": "object", "additionalProperties": false, "properties": { "thinking": { "type": "string", "enum": ["low", "medium", "high"] } } }
         } },
-        "highStakes": { "type": "object", "additionalProperties": false, "description": "The high-stakes review (docs/review.md#high-stakes): one extra reviewer pass with [high-stakes] on the whole change, after the normal review passed, only for a risky change (a builder launch with risk tag security, permission, guard, concurrency or design; a heavy task that built something; the foreman's own request), one per session, and only with model set. The pass runs on the model as set (no pair, no different-model move, no rank-policy refusal, no climb). User or overlay config only.", "properties": {
-          "model": { "type": ["string", "null"], "description": "<provider>/<model>[:<level>] of the [high-stakes] review, used exactly as set (no pair, no different-model move, no rank refusal, no climb); null = no high-stakes review (nothing is required). It replaces the model of no other review." },
+        "highStakes": { "type": "object", "additionalProperties": false, "description": "Retired high-stakes settings; the extra review uses the same reviewer list as other reviews.", "properties": {
           "modules": { "description": "Retired: accepted and ignored (the review no longer depends on the size of the change)." },
           "lines": { "description": "Retired: accepted and ignored (the review no longer depends on the size of the change)." },
           "paths": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "Retired: accepted and ignored (the sensitive-path rule no longer selects a model)." }

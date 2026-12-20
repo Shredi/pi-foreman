@@ -45,18 +45,17 @@ State is the fresh-install state with the package defaults: `on`, `off` (a switc
 | [profiles](#profiles) | install |  | on | `foreman setup` applies a named profile (`orchestration`, `standard` or `full`) and per-feature toggles to the user `foreman.json` and records the choice; `foreman features` lists the state of every toggleable feature and the profile's deviations. | on by default | [install](install.md#profiles-features-and-add-ons) |
 | [doctor-providers](#doctor-providers) | install |  | on | `/foreman doctor` prints `providers: <list>`, the providers the model registry holds in this session; a missing `claude-bridge` there means the bridge is not loaded or has not registered yet (see the opened-session note). | on by default | [sessions](sessions.md#providers-in-opened-sessions) |
 | [model-map](#model-map) | models |  | opt-in | Maps each role to a model and thinking level per provider; until a model is mapped, children run on Pi's default model and an interactive session shows one notice. | `{"providers": {"<provider>": {"roles": {"foreman": {"model": "<provider>/<big-model>"}, "builder": {"model": "<provider>/<mid-model>"}}}}}` | [install](install.md#what-setup-writes) |
-| [presets](#presets) | models |  | opt-in | Opt-in model maps under `config/presets/` (role models, ranks, strong rungs, reviewer climb) merged into your `foreman.json` on request, never by default. The `inexpensive` preset names roles by rank tier and resolves them from your `providers.<x>.ranks` at apply time (docs/presets.md). | `/foreman config apply-preset claude-bridge --dry-run` | [presets](presets.md) |
+| [presets](#presets) | models |  | opt-in | Opt-in model maps under `config/presets/` (role models, ranks, builder and explorer strong rungs, reviewer lists) merged into your `foreman.json` on request, never by default. The `inexpensive` preset names roles by rank tier and resolves them from your `providers.<x>.ranks` at apply time (docs/presets.md). | `/foreman config apply-preset claude-bridge --dry-run` | [presets](presets.md) |
 | [roles](#roles) | models |  | on | Per-role prompt file, appended prompt text, tool allowlist, launch mode and run-time default of the neutral roles; a launch timeoutMs wins, capped by ceremony.launchTimeoutCapMinutes. roles.<x>.mcp is the ceiling of MCP servers a child may load on demand through tool_search (a child gets only the servers or tools its launch mcp field names; without that field it gets no MCP). mcp.directProviders lists the providers that fix a turn's tool list (default claude-bridge): a child on one gets its allowed deferred MCP tools declared before the first prompt, none when they are more than mcp.directMaxTools (default 40). | on by default | [roles](roles.md#further-role-and-provider-keys) |
 | [display-names](#display-names) | ui |  | on | Shows roles under a display-name preset (`classic` personal names, `plain` ids) or your own map; no code compares a display name. | on by default | [roles](roles.md#roles) |
 | [codemode](#codemode) | tools | toggle | on | Gives a role the `codemode` tool, whose script calls each pass the guards and permissions on their own (on by default for every role: foreman, opened sessions, explorer, builder and reviewer). | on by default | [ceremony](ceremony.md#triage-and-delegation) |
 | [ladder](#ladder) | models |  | opt-in | A child climbs to its role's strong model through the foreman after a context, turns, stuck or review-FAIL handoff; with no strong rung mapped nothing climbs. | `{"providers": {"<provider>": {"roles": {"builder": {"strong": {"model": "<provider>/<stronger-model>"}}}}}}` | [ladder](ladder.md#rungs-and-the-live-rung) |
 | [idle-downshift](#idle-downshift) | models | toggle | opt-in | A notice turn (child, wake, intercom, other) that starts on a cold cache runs on the foreman's idle rung; the owner's next input restores the base model. The rung may name a model of another provider, whose own `providers.<q>.cache` entry then supplies TTL and warms. With no idle rung mapped nothing changes. | `{"providers": {"<provider>": {"roles": {"foreman": {"idle": {"model": "<provider>/<cheaper-model>"}}}}}}` | [ladder](ladder.md) |
-| [rank-policy](#rank-policy) | models |  | opt-in | Ranks models into tiers so children may only launch below (or at) the foreman's tier; with no ranks anywhere the policy does nothing. | `{"providers": {"<provider>": {"ranks": [{"match": "*big*", "tier": 0}, {"match": "*mid*", "tier": 1}]}}, "ladder": {"childPolicy": "below"}}` | [roles](roles.md#role-ladder-rank-policy-and-presets) |
-| [reviewer-climb](#reviewer-climb) | review | toggle | off | Sends the next reviewer launch to its strong rung after a second FAIL of one ledger item, and to a security rung on a security-shaped diff. | `{"ladder": {"reviewerClimb": {"enabled": true, "securityRung": "<provider>/<model>"}}}` | [ladder](ladder.md#reviewer-climb) |
+| [rank-policy](#rank-policy) | models |  | opt-in | Ranks models into tiers so checked children may only launch below (or at) the foreman's tier. The primary reviewer list is exempt. With no ranks anywhere the policy does nothing. | `{"providers": {"<provider>": {"ranks": [{"match": "*big*", "tier": 0}, {"match": "*mid*", "tier": 1}]}}, "ladder": {"childPolicy": "below"}}` | [roles](roles.md#role-ladder-rank-policy-and-presets) |
 | [review-panel](#review-panel) | review |  | opt-in | Adds shadow reviewer models beside the primary on the named occasions; their findings are reported but never block, mark items or satisfy the PR gate. | `{"ladder": {"reviewPanel": {"shadows": ["<other-provider>/<other-model>"], "gates": ["pre-pr"]}}}` | [review](review.md#review-panel) |
-| [different-model-rule](#different-model-rule) | review |  | on | Moves a reviewer launch off the foreman's live model to the next differing rung, else to `ceremony.reviewModel`, which may also be a map pairing each foreman model with a reviewer model. | on by default | [review](review.md#different-model-rule) |
-| [review-overrides](#review-overrides) | review |  | opt-in | Sets the thinking level and/or model of a reviewer launch per occasion (`item`, `plan-review`, `pre-pr`, `second-opinion`). | `{"ceremony": {"reviewByOccasion": {"pre-pr": {"thinking": "high"}}}}` | [review](review.md#per-occasion-overrides) |
-| [review-high-stakes](#review-high-stakes) | review |  | opt-in | One extra `[high-stakes]` review on `ceremony.highStakes.model` after the normal review passed, only for a risky change: a builder launch with risk tag `security`, `permission`, `guard`, `concurrency` or `design`, a heavy task that built something, or the foreman's own request. One per session; any pass opens its PRs. A due review only reminds (PR tool answers, normal reviewer receipts, one finish hold); a FAIL blocks until a normal reviewer that got the findings passes, and gets one second and last pass. Other reviews are unchanged. Traces `review_stakes` and `review_high_stakes`. | `{"ceremony": {"highStakes": {"model": "provider-b/top"}}}` | [review](review.md#high-stakes) |
+| [different-model-rule](#different-model-rule) | review |  | on | Picks the first reviewer list entry different from the live foreman and the checkout's last completed builder, or the first entry if none differs. The model and its provider fallback come from owner config, including session overrides, never from project config. | on by default | [review](review.md#different-model-rule) |
+| [review-overrides](#review-overrides) | review |  | opt-in | Sets the thinking level of the picked reviewer model per occasion (`item`, `plan-review`, `pre-pr`, `second-opinion`). | `{"ceremony": {"reviewByOccasion": {"pre-pr": {"thinking": "high"}}}}` | [review](review.md#per-occasion-overrides) |
+| [review-high-stakes](#review-high-stakes) | review |  | on | An extra review after the normal PASS for a heavy task that built something, a risky builder launch, or the foreman's own request. It uses the same reviewer list. A due review only reminds; a FAIL blocks until a fresh normal reviewer clears it. At most two verdicts per checkout. | on by default | [review](review.md#high-stakes) |
 | [checkpoint-verdict](#checkpoint-verdict) | ceremony |  | on | The plan checkpoint is the owner's dialog in the session's own pane, also in a session opened by a parent; no file from a parent (`ruling.md`, `ruling-plan.md`) approves a plan, and `ceremony.checkpoint: parent` is refused. A plan phase that a parent's launch started (`--plan-first`) ends below tier heavy with the session's own plan-review PASS on the current plan version. Plan state, the user tier and the plan phase with its origin survive `/reload` and resume. | on by default | [ceremony](ceremony.md) |
 | [plan-review](#plan-review) | review | toggle | off | Refuses the owner checkpoint until a `[plan-review]` reviewer verdict exists for the current plan version (the body above any ruling, decision-log or addendum appendix, so an appended ruling needs no new review); on for heavy by default, opt-in for trivial and standard. Every plan review above the trivial tier also waits for a claim check (an explorer launched with occasion: "claim-check" that completed on the current plan version), whatever `ceremony.planReview` says. | `{"ceremony": {"planReview": {"standard": true}}}` | [review](review.md#plan-review) |
 | [findings](#findings) | review |  | on | Records every reviewer run's located findings locally, keyed by workspace, repository and branch, with `foreman findings` to list, dismiss or export them, `foreman rounds` to count the review rounds of a change and `foreman retro models` to compare reviewer models. | on by default | [review](review.md#findings-store) |
@@ -130,7 +129,7 @@ State is the fresh-install state with the package defaults: `on`, `off` (a switc
 |---|---|---|---|
 | `orchestration` | The ceremony, ladder and review machinery without the extra UI, PR tools, herdr integration, idle cache keepalive, idle downshift, retro and trace. | shipped states | `pr-ops`, `herdr`, `footer-ui`, `idle-cache`, `idle-downshift`, `retro`, `trace` |
 | `standard` | Every toggleable feature in its shipped state; the package defaults. | shipped states | none |
-| `full` | Every toggleable feature on, safety relaxations included (git tools, workflow scripts, remote intercom). | `codemode`, `reviewer-climb`, `plan-review`, `orientation`, `git-tools`, `pr-ops`, `review-required`, `workflow-scripts`, `remote-intercom`, `idle-cache`, `idle-downshift`, `herdr`, `footer-ui`, `retro`, `reports`, `steward`, `trace` | none |
+| `full` | Every toggleable feature on, safety relaxations included (git tools, workflow scripts, remote intercom). | `codemode`, `plan-review`, `orientation`, `git-tools`, `pr-ops`, `review-required`, `workflow-scripts`, `remote-intercom`, `idle-cache`, `idle-downshift`, `herdr`, `footer-ui`, `retro`, `reports`, `steward`, `trace` | none |
 
 Toggleable features (`on` and `off` write these leaves into the user config; `*` = every provider present):
 
@@ -138,7 +137,6 @@ Toggleable features (`on` and `off` write these leaves into the user config; `*`
 |---|---|---|---|---|---|
 | [codemode](#codemode) | tools | `roles.foreman.codemode` = `true`, `roles.session-foreman.codemode` = `true` | `roles.foreman.codemode` = `false`, `roles.session-foreman.codemode` = `false` | on | no |
 | [idle-downshift](#idle-downshift) | models | `ladder.idleDownshift.enabled` = `true` | `ladder.idleDownshift.enabled` = `false` | on | no |
-| [reviewer-climb](#reviewer-climb) | review | `ladder.reviewerClimb.enabled` = `true` | `ladder.reviewerClimb.enabled` = `false` | off | no |
 | [plan-review](#plan-review) | review | `ceremony.planReview.standard` = `true` | `ceremony.planReview.standard` = `false` | off | no |
 | [orientation](#orientation) | ceremony | `ceremony.orientation.enabled` = `true` | `ceremony.orientation.enabled` = `false` | on | no |
 | [git-tools](#git-tools) | tools | `tools.git` = `true` | `tools.git` = `false` | off | yes |
@@ -187,6 +185,7 @@ Switch: `providers` is non-empty.
 | Key | Default | Layer |
 |---|---|---|
 | `providers.<x>.costTier` | unset | any layer |
+| `providers.<x>.roles.reviewer.thinking` | unset | any layer |
 | `providers.<x>.roles.<x>.model` | unset | any layer |
 | `providers.<x>.roles.<x>.thinking` | unset | any layer |
 | `providers.<x>.fallback.provider` | unset | any layer |
@@ -197,7 +196,7 @@ Switch: `providers` is non-empty.
 
 ### presets
 
-**Model presets.** Opt-in model maps under `config/presets/` (role models, ranks, strong rungs, reviewer climb) merged into your `foreman.json` on request, never by default. The `inexpensive` preset names roles by rank tier and resolves them from your `providers.<x>.ranks` at apply time (docs/presets.md).
+**Model presets.** Opt-in model maps under `config/presets/` (role models, ranks, builder and explorer strong rungs, reviewer lists) merged into your `foreman.json` on request, never by default. The `inexpensive` preset names roles by rank tier and resolves them from your `providers.<x>.ranks` at apply time (docs/presets.md).
 
 | Key | Default | Layer |
 |---|---|---|
@@ -240,6 +239,7 @@ Switch: `roles.foreman.codemode` is true.
 | Key | Default | Layer |
 |---|---|---|
 | `roles.<x>.codemode` | `foreman`: `true`, `session-foreman`: `true`, `explorer`: `true`, `builder`: `true`, `reviewer`: `true` | tighten-only (only false is accepted) |
+| `providers.<x>.roles.reviewer.codemode` | unset | tighten-only (only false is accepted) |
 | `providers.<x>.roles.<x>.codemode` | unset | tighten-only (only false is accepted) |
 
 ### ladder
@@ -282,7 +282,7 @@ Switch: `providers.*.roles.foreman.idle` is set.
 
 ### rank-policy
 
-**Rank policy for child models.** Ranks models into tiers so children may only launch below (or at) the foreman's tier; with no ranks anywhere the policy does nothing.
+**Rank policy for child models.** Ranks models into tiers so checked children may only launch below (or at) the foreman's tier. The primary reviewer list is exempt. With no ranks anywhere the policy does nothing.
 
 Switch: `providers.*.ranks` is non-empty.
 
@@ -292,17 +292,6 @@ Switch: `providers.*.ranks` is non-empty.
 | `ladder.rolePolicy` | unset | not in project/session (the ladder and the child rank policy come from the user or overlay config) |
 | `ladder.childPolicy` | unset | not in project/session (the ladder and the child rank policy come from the user or overlay config) |
 | `ladder.equalOnStrongRisk` | unset | tighten-only (only false is accepted) |
-
-### reviewer-climb
-
-**Reviewer climb.** Sends the next reviewer launch to its strong rung after a second FAIL of one ledger item, and to a security rung on a security-shaped diff.
-
-Switch: `ladder.reviewerClimb.enabled` is true.
-
-| Key | Default | Layer |
-|---|---|---|
-| `ladder.reviewerClimb.enabled` | `false` | not in project/session (the ladder and the child rank policy come from the user or overlay config) |
-| `ladder.reviewerClimb.securityRung` | unset | not in project/session (the ladder and the child rank policy come from the user or overlay config) |
 
 ### review-panel
 
@@ -319,41 +308,34 @@ Switch: `ladder.reviewPanel.shadows` is non-empty.
 
 ### different-model-rule
 
-**Different-model rule for reviews.** Moves a reviewer launch off the foreman's live model to the next differing rung, else to `ceremony.reviewModel`, which may also be a map pairing each foreman model with a reviewer model.
+**Different-model rule for reviews.** Picks the first reviewer list entry different from the live foreman and the checkout's last completed builder, or the first entry if none differs. The model and its provider fallback come from owner config, including session overrides, never from project config.
 
 | Key | Default | Layer |
 |---|---|---|
-| `ceremony.reviewModel` | `null` | not in project/session (the fallback reviewer model and the reviewer pair map come from the user or overlay config) |
+| `providers.<x>.roles.reviewer.model` | unset | not in project (owner config, including session) |
 
 ### review-overrides
 
-**Per-occasion review overrides.** Sets the thinking level and/or model of a reviewer launch per occasion (`item`, `plan-review`, `pre-pr`, `second-opinion`).
+**Per-occasion review overrides.** Sets the thinking level of the picked reviewer model per occasion (`item`, `plan-review`, `pre-pr`, `second-opinion`).
 
 Switch: `ceremony.reviewByOccasion` is non-empty.
 
 | Key | Default | Layer |
 |---|---|---|
-| `ceremony.reviewByOccasion.item.thinking` | unset | not in project/session (the per-occasion reviewer overrides come from the user or overlay config) |
-| `ceremony.reviewByOccasion.item.model` | unset | not in project/session (the per-occasion reviewer overrides come from the user or overlay config) |
-| `ceremony.reviewByOccasion.plan-review.thinking` | unset | not in project/session (the per-occasion reviewer overrides come from the user or overlay config) |
-| `ceremony.reviewByOccasion.plan-review.model` | unset | not in project/session (the per-occasion reviewer overrides come from the user or overlay config) |
-| `ceremony.reviewByOccasion.pre-pr.thinking` | unset | not in project/session (the per-occasion reviewer overrides come from the user or overlay config) |
-| `ceremony.reviewByOccasion.pre-pr.model` | unset | not in project/session (the per-occasion reviewer overrides come from the user or overlay config) |
-| `ceremony.reviewByOccasion.second-opinion.thinking` | unset | not in project/session (the per-occasion reviewer overrides come from the user or overlay config) |
-| `ceremony.reviewByOccasion.second-opinion.model` | unset | not in project/session (the per-occasion reviewer overrides come from the user or overlay config) |
+| `ceremony.reviewByOccasion.item.thinking` | unset | not in project/session (the per-occasion reviewer thinking comes from the user or overlay config) |
+| `ceremony.reviewByOccasion.plan-review.thinking` | unset | not in project/session (the per-occasion reviewer thinking comes from the user or overlay config) |
+| `ceremony.reviewByOccasion.pre-pr.thinking` | unset | not in project/session (the per-occasion reviewer thinking comes from the user or overlay config) |
+| `ceremony.reviewByOccasion.second-opinion.thinking` | unset | not in project/session (the per-occasion reviewer thinking comes from the user or overlay config) |
 
 ### review-high-stakes
 
-**High-stakes review.** One extra `[high-stakes]` review on `ceremony.highStakes.model` after the normal review passed, only for a risky change: a builder launch with risk tag `security`, `permission`, `guard`, `concurrency` or `design`, a heavy task that built something, or the foreman's own request. One per session; any pass opens its PRs. A due review only reminds (PR tool answers, normal reviewer receipts, one finish hold); a FAIL blocks until a normal reviewer that got the findings passes, and gets one second and last pass. Other reviews are unchanged. Traces `review_stakes` and `review_high_stakes`.
-
-Switch: `ceremony.highStakes.model` is non-empty.
+**High-stakes review.** An extra review after the normal PASS for a heavy task that built something, a risky builder launch, or the foreman's own request. It uses the same reviewer list. A due review only reminds; a FAIL blocks until a fresh normal reviewer clears it. At most two verdicts per checkout.
 
 | Key | Default | Layer |
 |---|---|---|
-| `ceremony.highStakes.model` | `null` | not in project/session (the high-stakes review model (lines, modules and paths are retired) comes from the user or overlay config) |
-| `ceremony.highStakes.modules` | unset | not in project/session (the high-stakes review model (lines, modules and paths are retired) comes from the user or overlay config) |
-| `ceremony.highStakes.lines` | unset | not in project/session (the high-stakes review model (lines, modules and paths are retired) comes from the user or overlay config) |
-| `ceremony.highStakes.paths` | unset | not in project/session (the high-stakes review model (lines, modules and paths are retired) comes from the user or overlay config) |
+| `ceremony.highStakes.modules` | unset | not in project/session (retired high-stakes bounds come from the user or overlay config) |
+| `ceremony.highStakes.lines` | unset | not in project/session (retired high-stakes bounds come from the user or overlay config) |
+| `ceremony.highStakes.paths` | unset | not in project/session (retired high-stakes bounds come from the user or overlay config) |
 
 ### checkpoint-verdict
 
@@ -1003,6 +985,8 @@ Switch: `providers.*.cache.keepalive.enabled` is true.
 
 | Key | Default | Layer |
 |---|---|---|
+| `providers.<x>.roles.reviewer.idle.model` | unset | not in project/session (the idle model is picked in the user or overlay config) |
+| `providers.<x>.roles.reviewer.idle.thinking` | unset | not in project/session (the idle model is picked in the user or overlay config) |
 | `providers.<x>.roles.<x>.idle.model` | unset | not in project/session (the idle model is picked in the user or overlay config) |
 | `providers.<x>.roles.<x>.idle.thinking` | unset | not in project/session (the idle model is picked in the user or overlay config) |
 | `providers.<x>.cache.ttlSeconds` | unset | not in project/session (the cache policy comes from the user or overlay config) |
@@ -1141,9 +1125,8 @@ Keys the project and session layers may not set (`IGNORED_KEYS`; `*` = any entry
 | `sessions.blockedNoticeSeconds` | when a parent is told its child waits on the owner or for its answer comes from the user or overlay config |
 | `sessions.worktree` | the branch prefix of a session's own worktree comes from the user or overlay config |
 | `ceremony.checkpoint` | the checkpoint mode (human only; parent is refused) comes from the user or overlay config |
-| `ceremony.reviewModel` | the fallback reviewer model and the reviewer pair map come from the user or overlay config |
-| `ceremony.reviewByOccasion` | the per-occasion reviewer overrides come from the user or overlay config |
-| `ceremony.highStakes` | the high-stakes review model (lines, modules and paths are retired) comes from the user or overlay config |
+| `ceremony.highStakes` | retired high-stakes bounds come from the user or overlay config |
+| `ceremony.reviewByOccasion` | the per-occasion reviewer thinking comes from the user or overlay config |
 | `resources.sampleSeconds` | the sampling interval comes from the user or overlay config |
 | `ladder.strongAbove` | the ladder and the child rank policy come from the user or overlay config |
 | `ladder.childMaxTurns` | the ladder and the child rank policy come from the user or overlay config |
@@ -1151,7 +1134,6 @@ Keys the project and session layers may not set (`IGNORED_KEYS`; `*` = any entry
 | `ladder.rolePolicy` | the ladder and the child rank policy come from the user or overlay config |
 | `ladder.maxTurns` | the ladder and the child rank policy come from the user or overlay config |
 | `ladder.contextCap` | the ladder and the child rank policy come from the user or overlay config |
-| `ladder.reviewerClimb` | the ladder and the child rank policy come from the user or overlay config |
 | `ladder.research` | the fact-critical research rung comes from the user or overlay config |
 | `ladder.reviewPanel` | the review panel's models come from the user or overlay config |
 | `ladder.sizing` | the launch sizing rules come from the user or overlay config |

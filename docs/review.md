@@ -1,18 +1,8 @@
 # Review: occasions, model rule, panel and findings
 
-> Covers the review occasions (four config-facing ones and the `[high-stakes]` pass), the different-model rule, plan review, per-occasion overrides
+> Covers the review occasions (four config-facing ones and the `[high-stakes]` pass), the different-model rule, plan review, per-occasion thinking
 > (`ceremony.reviewByOccasion`), the shadow-model panel, the findings store with `foreman findings` and
 > `foreman retro models`. Read it when you tune reviewer cost against catch rate (base triggers: [ladder](ladder.md)).
-
-## Reviewer escalation
-
-A `reviewer` launch the foreman passed no model for runs on `roles.reviewer`. `ladder.reviewerClimb` (user or overlay
-config only; `enabled` defaults to `false`, both `claude-bridge` presets turn it on) adds two triggers: the second FAIL
-of one ledger item sends the next launch to `roles.reviewer.strong` (`rung_up` reason `review_fail_repeat`), and a
-security-shaped diff sends it to `ladder.reviewerClimb.securityRung` (reason `security`; see [ladder](ladder.md)).
-There is no climb on a finding: see [Why one reviewer](#why-one-reviewer).
-
-The gate's classifier is a separate path: one cheap model call (the judge) answers clear or unsure for a judge-first tool call, in any session kind; see [permissions](permissions.md#the-judge).
 
 ## Review occasions
 
@@ -32,7 +22,7 @@ The optional reviewer launch field `diffBase` names the commit the review diff i
 "Counts" means the verdict marks items, satisfies the review gate and PR gate, feeds the repeated-FAIL rule. A plan review, a second opinion and every panel shadow are recorded as findings only and never block.
 The PR gate checks the head only when the PR is created. After that the session's [PR watch](tools.md#watch) reports drift: when the PR head moves to a commit with no counting PASS (`head <sha> not reviewed (last PASS on <sha>)`, once per head), the tracker row shows `unreviewed head` and `pr_status` carries a `review` line; a PASS on the new head clears all three and the watch sends one `head <sha7> reviewed now` message.
 **The launch field.** `occasion` (`pre-pr`, `high-stakes`, `plan-review` or `second-opinion`) is a key of a single reviewer launch (a reviewer in a `tasks`, `chain` or `parallel` group is refused, `review_single_launch`); a non-reviewer entry of a group may carry it (no effect). Like `size` and `risk` it may arrive as JSON text, and a copy placed in `options` or `args` is moved to the entry. It never reaches pi-subagents. On a `tasks` or `chain` call itself, or with another value, the launch is refused (`[review_occasion_unknown]`); on a builder or other non-reviewer entry a valid value has no effect (an unknown value is refused on any entry), and a tag in a builder's task is no review kind. When only the field names the kind, the harness puts `[<kind>] ` in front of the reviewer's task, so the reviewer and later steps see it.
-The sources of a reviewer entry are the field, `reason: "second-opinion"` and the head run of its task: the leading `[tag]` or `[[tag]]` tokens (other tokens such as `[panel-shadow:<model>]`, `[[replay:<id>]]` or `[re-review items]` are skipped). All present sources must name one kind; otherwise the launch is refused (`[review_occasion_ambiguous]`, traced, also with the high-stakes feature off): keep one. With the sources agreeing, the head run settles by this order: `[second-opinion]` wins over `[plan-review]`, which wins over `[high-stakes]`, which wins over `[pre-pr]`; a head run that names both `[pre-pr]` and `[high-stakes]` (and neither `[second-opinion]` nor `[plan-review]`) is ambiguous whatever the field says. `high-stakes` is not a config-facing occasion: it is no `ceremony.reviewByOccasion` key and no `ladder.reviewPanel.gates` entry, so no panel shadow attaches to it. A reviewer launch with no source is a normal `item` review, unless its text names a kind tag later on: that is refused (`[review_occasion_late]`) with the fix `set occasion: "<kind>" on the launch (or put [<kind>] first in the task)`. With a source present, tags later in the text are mentions.
+The sources of a reviewer entry are the field, `reason: "second-opinion"` and the head run of its task: the leading `[tag]` or `[[tag]]` tokens (other tokens such as `[panel-shadow:<model>]`, `[[replay:<id>]]` or `[re-review items]` are skipped). All present sources must name one kind; otherwise the launch is refused (`[review_occasion_ambiguous]`, traced): keep one. With the sources agreeing, the head run settles by this order: `[second-opinion]` wins over `[plan-review]`, which wins over `[high-stakes]`, which wins over `[pre-pr]`; a head run that names both `[pre-pr]` and `[high-stakes]` (and neither `[second-opinion]` nor `[plan-review]`) is ambiguous whatever the field says. `high-stakes` is not a config-facing occasion: it is no `ceremony.reviewByOccasion` key and no `ladder.reviewPanel.gates` entry, so no panel shadow attaches to it. A reviewer launch with no source is a normal `item` review, unless its text names a kind tag later on: that is refused (`[review_occasion_late]`) with the fix `set occasion: "<kind>" on the launch (or put [<kind>] first in the task)`. With a source present, tags later in the text are mentions.
 A tag counts only as a standalone token: preceded by the start of the text, whitespace or an opening bracket, and outside backtick spans, fenced blocks and `[pi-foreman ...]` harness lines. A mention in backticks is not an occasion. The `role_launch` trace of a reviewer carries `occasion`, and the launch result adds `occasion: second-opinion (advisory: marks no items, does not open the review gate)` (or the plan-review/pre-pr equivalent) when the occasion is not `item`, so a misclassified review is visible before it runs. While a high-stakes review is due (a trigger fired and none has run), the `pre-pr` line adds `; a [high-stakes] review is due (<reasons>); launch it if the change warrants it`, and an `item` review gets that reminder as a line of its own (a reminder only, nothing is refused): a fired trigger does not change the class of a `[pre-pr]` launch, whose PASS counts as pre-pr.
 
 The reviewer diff-scan base is set at the first builder launch and resets on an owner prompt and when the session writes a new `.workflow/LEDGER-*.md` (the round boundary), so the next builder launch records the round's base. At each normal review the base is checked against the merge-base of HEAD with the PR base branch (`safety.ops.baseBranch`, else the remote's default branch): when the recorded base is not an ancestor of HEAD (the branch was squash-merged and a new one cut from main in the same directory) or is a strict ancestor of the merge-base (main was merged in), the merge-base is the base; otherwise, or when no base branch resolves, the recorded base stays.
@@ -123,64 +113,11 @@ it raised and how many `now` lines were pending when the next builder launch sta
 
 ## Different-model rule
 
-A review by the model that built the work is weak evidence. On every `reviewer` launch, when the resolved model is the
-foreman's own (model ids, the thinking level ignored; the same model id under another provider counts as the same model), the harness moves it to the next rung that differs, else
-to `ceremony.reviewModel` (default `null`, user or overlay config only). Trace `review_model {role, from, to, reason:
-same_as_foreman}` (+ `policy_override` when the rank policy would refuse the pick). With no differing rung and no
-`reviewModel` the launch proceeds unchanged and the trace says `reason: no_alternative`. The rule applies whether or
-not the repeat-fail climb is enabled. The automatic rule compares ids without the provider name (`provA/model-x` and
-`provB/model-x` are one model), for the entry, for the rung or `reviewModel` it may move to and for the occasion
-exception below. A configured pair is used as set, also a pair onto the foreman's own model or onto the same id under
-another provider, without a warning. `ceremony.highStakes.model` plays no part in this rule: it belongs to the
-`[high-stakes]` review only (see [High stakes](#high-stakes)).
+Set `providers.<p>.roles.reviewer.model` to one model or a non-empty ordered list in owner config. The adapter picks the first entry whose model ID differs from both the live foreman and the last builder that completed in the launch checkout in this session. Provider and thinking suffix do not count toward identity. Without a recorded builder only the foreman is excluded. If all entries match, the first runs and the launch receipt says so. The last completed builder model survives owner prompts and reloads; a fork copies it. Failed or stopped builds do not replace it.
 
-The rule judges the foreman's **live** model (the model running the turn, which is the idle rung's model while the
-foreman is downshifted, see [ladder](ladder.md#idle-rung-foreman-downshift)), not the base model the rank checks keep.
+Every fresh primary review uses that rule, including plan, pre-PR, second opinion and high stakes. The pick replaces any explicit launch model with a note, except `top`, which is refused. The reviewer list wins over child rank policy. Panel shadows keep their own models and rank checks. Resume keeps the original model and requires its ID to be in the current list; an unknown or removed model needs a fresh review. A project can set neither the reviewer model nor the fallback used to find it.
 
-Roles (`roles.reviewer`, `.strong`), explicit launch models and the security rung keep the rank check and this rule.
-A model written by `ceremony.reviewByOccasion` is used as set: see below. The `[high-stakes]` review is used as set too.
-
-**Missing pair.** When no `ceremony.reviewModel` pair covers the live foreman model and the reviewer would be swapped
-(`same_as_foreman`) or stay on the foreman's model (`no_alternative`, which includes an unmapped reviewer that inherits
-it), the harness warns once per model (at session start and on a model change, a UI notice, never system-prompt text)
-and `/foreman doctor` prints a `WARN` line naming the model and the key `ceremony.reviewModel["<provider>/<model>"]`.
-The warning is advice only and never blocks a launch.
-
-### Reviewer pairs
-
-`ceremony.reviewModel` may also be a map from a foreman model to a reviewer model, `"<provider>/<model>":
-"<provider>/<model>[:<level>]"`. The harness looks the live foreman model up in the map first (the level of the
-foreman model is ignored); a hit replaces the reviewer's model with the pair (`review_model {from, to, reason:
-paired}`), whether or not the role map's model would have differed. A foreman model without a pair takes the rule above
-against the live model. A pair always replaces the entry's model together with its level, even when the entry already has the pair's model.
-
-A pair overrides the role-mapped model and a repeat-fail climb (the climb's `rung_up` trace is then not written, so the
-trace never names a rung the launch does not use). It never overrides three pins, traced `review_model {reason:
-"paired_skipped", pin}`:
-
-- `explicit`: a model the launch call set and the child rank policy allowed (`explicitModelAllowed`);
-- `security_rung`: the model of a security climb (`ladder.reviewerClimb`);
-- `occasion`: a model set by `ceremony.reviewByOccasion`.
-
-The `[high-stakes]` entry has a pin of its own, `high_stakes`, and takes no part in the pair or the rule at all.
-
-An occasion model with the same id as the live foreman's base (provider and level ignored) is the exception: that foreman's pair replaces it (`reason:
-paired`), else today's rule moves it to the next differing rung of `roles.reviewer` / `.strong`, else to the string
-`reviewModel`, else `no_alternative`. An occasion model with a differing id stays (`paired_skipped`, pin `occasion`).
-An occasion's thinking override still replaces the level of a pair, and applies to the model moved to. Invalid map entries (a value that is not a
-string, a key without a `/`) are dropped with a config warning; `foreman doctor` checks the pair values against the model
-registry. Two neutral examples:
-
-```json
-{ "ceremony": { "reviewModel": { "provider-a/big": "provider-b/mid:high", "provider-b/mid": "provider-a/big" } } }
-```
-
-A two-provider pair (each foreman is reviewed by the other provider's model) and, as a separate map, a same-provider
-pair between two tiers:
-
-```json
-{ "ceremony": { "reviewModel": { "provider-a/big": "provider-a/mid", "provider-a/mid": "provider-a/big" } } }
-```
+Trace: `reviewer_pick {model, skipped, reason}`. The static generated subagent settings use the first entry; the adapter picks at launch.
 
 ## Plan review
 
@@ -214,46 +151,13 @@ A finding line starting `SECURITY:` (the agent file tells the reviewer to prefix
 
 ## Per-occasion overrides
 
-`ceremony.reviewByOccasion` sets the thinking level and/or model of a `reviewer` launch per occasion. User or overlay
-config only (a project layer's value is dropped with a warning). Default `{}`: no override.
-
-| Key | Values | Meaning |
-|---|---|---|
-| `ceremony.reviewByOccasion.<occasion>.thinking` | `low`, `medium`, `high` | Thinking level of the launch. |
-| `ceremony.reviewByOccasion.<occasion>.model` | `<provider>/<model>[:<level>]` | Model of the launch. |
-
-`<occasion>` is `item`, `plan-review`, `pre-pr` or `second-opinion`, so the keys are
-`ceremony.reviewByOccasion.item.thinking`, `ceremony.reviewByOccasion.item.model`,
-`ceremony.reviewByOccasion.plan-review.thinking`, `ceremony.reviewByOccasion.plan-review.model`,
-`ceremony.reviewByOccasion.pre-pr.thinking`, `ceremony.reviewByOccasion.pre-pr.model`,
-`ceremony.reviewByOccasion.second-opinion.thinking` and `ceremony.reviewByOccasion.second-opinion.model`; any other key is an unknown-key warning. The
-override applies after the role map and before the different-model rule, so an overridden model takes part in that
-rule. The thinking level is clamped by `maxThinking` and `childMaxThinking`. A model chosen by the repeat-fail or
-security climb wins over an occasion model; the thinking override still applies. An occasion model is
-used as set, like a pair: the rank policy does not refuse it, and when it would have refused it the trace carries
-`policy_override: true`. The skip is per launch entry; another entry of the same launch that carries the same model
-through the role map is still checked. Trace `review_occasion {occasion, thinking, model_overridden}`.
+Owner config can set `low`, `medium` or `high` in `ceremony.reviewByOccasion.item.thinking`, `ceremony.reviewByOccasion.plan-review.thinking`, `ceremony.reviewByOccasion.pre-pr.thinking` or `ceremony.reviewByOccasion.second-opinion.thinking`. It changes only thinking on the picked model, capped by `maxThinking` and `childMaxThinking`. Without an occasion override or a suffix on the picked model, the mapped level is `providers.<p>.roles.reviewer.thinking`. Trace: `review_occasion {occasion, thinking}`.
 
 ### High stakes
 
-The high-stakes review is one extra reviewer pass on a risky change. It never replaces the model of a normal review:
-item, `[pre-pr]`, `[plan-review]` and `[second-opinion]` reviews take the pair, the different-model rule and
-`ceremony.reviewByOccasion` as if `ceremony.highStakes` did not exist. With no `ceremony.highStakes.model` nothing runs:
-no state, no trace, no requirement.
+The high-stakes review is an extra pass on a risky change, available on every installation with a reviewer model. It uses the same [reviewer selection](#different-model-rule) as normal reviews. A recorded FAIL still holds PR and finish gates even without a resolvable reviewer. The retired `ceremony.highStakes.lines`, `ceremony.highStakes.modules` and `ceremony.highStakes.paths` settings are ignored; `/foreman doctor` reports the retired size bounds when present.
 
-| Key | Values | Meaning |
-|---|---|---|
-| `ceremony.highStakes.model` | `<provider>/<model>[:<level>]`, default `null` | Model of the `[high-stakes]` review; `null` = no high-stakes review. |
-| `ceremony.highStakes.modules`, `ceremony.highStakes.lines` | any | Retired: accepted and ignored. The size of the change no longer matters; doctor says so when either is set. |
-| `ceremony.highStakes.paths` | glob list | Retired: accepted and ignored. The sensitive-path rule no longer selects a model. |
-
-User or overlay config only.
-
-**The pass.** The foreman launches one `reviewer` alone with `occasion: "high-stakes"` (or `[high-stakes]` first in its task; see [occasions](#review-occasions)).
-The launch runs on `ceremony.highStakes.model` exactly as set: no pair, no different-model move, no rank refusal (trace
-`policy_override` when the policy would have refused), no climb, and no exception when the id equals the foreman's or the
-normal reviewer's. An explicit `model` in the call is replaced (trace `model_override`), and the launch answer says so: `pi-foreman: high-stakes review runs on <used>, not the requested <requested>.` (no line when the launch named no model); thinking is capped by `maxThinking`
-and `childMaxThinking`. A `[research]` or `[fact-critical]` marker does not change its model. The adapter prepends the
+**The pass.** Launch one reviewer with `occasion: "high-stakes"` or `[high-stakes]` first in its task. The adapter prepends the
 ledger items like a `[pre-pr]` review and adds the line `occasion: high-stakes (the whole change against <base>: ...)`.
 The reviewer applies the shipped `finding-logic-bugs` skill to the changed checkers, guards, parsers and state machines (an informal correctness proof: invariants, discharge, a failing probe per gap), and its failing probes go to the findings as `defect`s with their path and input. The reviewer reviews the whole change, not the last revision, and the diff-scan facts are collected against the same
 base. It marks no ledger item, never closes V (the ledger tool refuses the mark for its child), is never refused as a
@@ -275,8 +179,7 @@ any of these happened:
 
 The reasons are sticky for the session and one set of reasons serves the whole session, wherever the work lands: a builder
 worktree that passed and was then merged into the main checkout asks for no second review, with a remote or without, and
-a later tagged builder after the pass asks for nothing. Only the owner lowers the requirement, by unsetting the model,
-which ends every high-stakes check at once (stored state is kept and not read). A large change alone never fires.
+a later tagged builder after the pass asks for nothing. A large change alone never fires.
 
 What the reasons make due is counted per checkout (the git top-level of the launch's directory; a directory outside git keys to the session's own checkout, so it gets no budget of its own): the two passes, the `high_stakes_early` hold, the uncleared FAIL and its findings, and the finish reminder. A session that ships several pull requests, each from its own worktree, therefore gets up to two high-stakes passes per worktree; a pass or a FAIL in one worktree neither uses up, holds nor clears another's. The same-tree alias of a PASS (the `Head:` paragraph above) still reads the whole session: any uncleared high-stakes FAIL in any checkout blocks it.
 
@@ -292,7 +195,6 @@ base. The base triggers nothing.
 
 | Reason | When |
 |---|---|
-| `high_stakes_unset` | No model is set. |
 | `high_stakes_single` | The launch is inside a `tasks` or `chain` launch. |
 | `high_stakes_resume` | The call resumes a run. A run that ended without a verdict or with `incomplete` resumes only while it is the incomplete high-stakes run, nothing is running, the head and work tree of its checkout are as at its launch (`high_stakes_resume`), and its context has room (`high_stakes_resume_context`: above the final-compaction share it is refused and a fresh run gets its report as a handoff). Any other run is launched fresh. |
 | `high_stakes_done` | The passes of this checkout are used up (its last pass was a PASS, or two ran there) or one is still running there (kept in memory only: after a reload nothing counts as running). The count is per checkout: a pass in another worktree does not use it up. |
@@ -313,7 +215,7 @@ done there during the high-stakes run or afterwards keeps it open until a review
 - The findings go to a fresh normal review (item or `[pre-pr]`) of the checkout they were raised on; else of a checkout whose head builds on the FAIL's head; else, once the FAIL's checkout is gone, of any checkout. A review in an unrelated sibling checkout gets none, and a FAIL with no recorded head never reaches a sibling by descent. The clearing rule is unchanged: a normal PASS of a run that got them clears the FAIL in the FAIL's checkout, or where the PASS head builds on the FAIL's head; a gone checkout is a route for the findings, never a reason to clear.
 - A fresh normal reviewer launch (item or `[pre-pr]`) is never refused for a missing revision: while the FAIL is uncleared,
   every one of them in a checkout the findings route to (see the bullet above) gets the findings prepended, fenced and marked as data from an earlier review, with
-  review tags defused; one in an unrelated sibling checkout gets none. While `highStakes.model` is set the findings count as a change, so it is not refused as a repeat of a standing PASS (with no model set, today's repeat refusal stays). `[second-opinion]` and `[plan-review]`
+  review tags defused; one in an unrelated sibling checkout gets none. The findings count as a change, so it is not refused as a repeat of a standing PASS. `[second-opinion]` and `[plan-review]`
   launches stay allowed. Any reviewer `resume` in the FAIL's checkout is refused (`high_stakes_unrevised`) until the FAIL is
   cleared, since a resume gets no findings block.
 - A `[pre-pr]` launch after a FAIL is accepted like any normal reviewer: its PASS counts as a normal PASS, opens the PR gate on its head and can clear the FAIL.
@@ -418,7 +320,7 @@ and traces nothing). The adapter hands it the run's verdict record as JSON on st
 
 The adapter writes a `pr` row when a PR watch is armed (`pr_create`, and `pr_watch` for a PR it did not open), once per PR number and repository, to the session's findings file under the same `<file>.lock` the Python writer takes (the two exclude each other; a writer waits 5 s and breaks a lock older than 60 s). Its `branch` is the `head` argument of `pr_create` (the part after the colon for the fork form `owner:branch`; default the checkout's branch), the checkout's branch for a `pr_watch` without a number, and `null` for a `pr_watch` with a number (a watch does not know that PR's branch when it is armed; such a row joins no change). The write is best effort and happens after the watch is armed: a lock timeout or write error never releases the watch and never fails the tool (trace `pr_watch` with outcome `pr_row_failed`).
 
-`source` is `live` for the primary, `panel` for a shadow, `bench` for bench runs. `rung` is `1` when the reviewer was raised to the strong rung by the repeat-fail rule or the security rung, else `0`.
+`source` is `live` for the primary, `panel` for a shadow, `bench` for bench runs. The historical `rung` field remains readable; a reviewer list pick is not a climb.
 A finding `id` is 12 hex characters of
 a SHA-1 over file, `line // 5` and class, so a re-report of the same spot by the same model is one finding. The
 `finding` trace event carries `findingId, model, gate, class, file` (basename only), `line, primary`.
@@ -491,39 +393,13 @@ measured offline and not kept; the numbers are in [bench](bench.md#review-bench)
 
 ## Example overlay
 
-A second vendor's model as a silent shadow before a PR, a fallback for when the foreman runs on the cheap model, and a
-higher thinking level for the pre-PR review:
+An ordered reviewer list and higher thinking for pre-PR reviews:
 
 ```json
 {
-  "ladder": {
-    "reviewerClimb": { "enabled": true },
-    "reviewPanel": {
-      "shadows": ["<other-provider>/<other-model>"],
-      "gates": ["pre-pr"],
-      "visible": true,
-      "waitSeconds": 600
-    }
-  },
-  "ceremony": {
-    "reviewModel": "<provider>/<strong-model>",
-    "reviewByOccasion": { "pre-pr": { "thinking": "high" } }
-  }
-}
-```
-
-An occasion can name a model too: `"reviewByOccasion": {"plan-review": {"model": "<model-id>"}}`.
-
-A neutral overlay with an everyday pair to a mid model and the top model for plan-review and second-opinion:
-
-```json
-{
-  "ceremony": {
-    "reviewModel": { "provider-a/big": "provider-a/mid" },
-    "reviewByOccasion": {
-      "plan-review": { "model": "provider-a/top" },
-      "second-opinion": { "model": "provider-a/top" }
-    }
-  }
+  "providers": { "provider-a": { "roles": { "reviewer": {
+    "model": ["provider-a/mid", "provider-b/top"]
+  } } } },
+  "ceremony": { "reviewByOccasion": { "pre-pr": { "thinking": "high" } } }
 }
 ```

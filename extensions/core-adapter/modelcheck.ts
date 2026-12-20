@@ -50,11 +50,9 @@ export interface Mapped {
   mapProvider: string;
   provider: string;
   id: string;
-  /** Config path shown in a gap line instead of the role entry (a ceremony.reviewModel pair value). */
-  label?: string;
 }
 
-/** Every model the map names for `provider`: its own role entries and its fallback provider's, and the ceremony.reviewModel pair values. */
+/** Every model the map names for `provider`: its own role entries and its fallback provider's. */
 export function mappedModels(config: Json, provider: string): Mapped[] {
   const providers = isObj(config.providers) ? config.providers : {};
   const own = isObj(providers[provider]) ? (providers[provider] as Json) : {};
@@ -64,14 +62,11 @@ export function mappedModels(config: Json, provider: string): Mapped[] {
     const roles = isObj(providers[p]) && isObj((providers[p] as Json).roles) ? ((providers[p] as Json).roles as Json) : {};
     for (const [role, e] of Object.entries(roles)) {
       if (!isObj(e)) continue;
-      if (typeof e.model === "string" && e.model) out.push({ role, strength: "default", mapProvider: p, ...splitSpec(e.model, p) });
+      const models = role === "reviewer" && Array.isArray(e.model) ? e.model : [e.model];
+      for (const model of models) if (typeof model === "string" && model.trim()) out.push({ role, strength: "default", mapProvider: p, ...splitSpec(model.trim(), p) });
       if (isObj(e.strong) && typeof e.strong.model === "string" && e.strong.model) out.push({ role, strength: "strong", mapProvider: p, ...splitSpec(e.strong.model, p) });
       if (role === "foreman" && isObj(e.idle) && typeof e.idle.model === "string" && e.idle.model) out.push({ role, strength: "idle", mapProvider: p, ...splitSpec(e.idle.model, p) });
     }
-  }
-  const pairs = isObj(config.ceremony) && isObj(config.ceremony.reviewModel) ? config.ceremony.reviewModel : {};
-  for (const [key, v] of Object.entries(pairs)) {
-    if (typeof v === "string" && v.trim()) out.push({ role: "reviewer", strength: "default", mapProvider: provider, ...splitSpec(v, provider), label: `ceremony.reviewModel[${key}]` });
   }
   return out;
 }
@@ -89,7 +84,7 @@ export function modelGaps(config: Json, provider: string, registry: RegistryLike
     } catch {
       found = false;
     }
-    if (!found) gaps.push(`model ${key} (${m.label ?? `providers.${m.mapProvider}.roles.${m.role}${m.strength === "default" ? "" : `.${m.strength}`}`}) is not in the model registry`);
+    if (!found) gaps.push(`model ${key} (providers.${m.mapProvider}.roles.${m.role}${m.strength === "default" ? "" : `.${m.strength}`}) is not in the model registry`);
     seen.add(m.provider);
   }
   for (const p of seen) {

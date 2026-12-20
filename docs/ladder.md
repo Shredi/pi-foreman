@@ -1,7 +1,7 @@
 # Ladder rungs and climbs
 
 > Covers the two-rung role ladder at run time: the live rung, context and failure climbs, `rung_top`, the
-> reviewer's own climb (`ladder.reviewerClimb`, `securityRung`) and the trace records. The role map, rank policy
+> reviewer list and the trace records. The role map, rank policy
 > and presets are in [roles](roles.md); the review occasions, per-occasion overrides and panel in [review](review.md).
 
 ## Rungs and the live rung
@@ -106,36 +106,9 @@ A builder launched alone may carry `parts: <integer 1 to 20>`: how many numbered
 - The builder role names the failing-first test of each part in that part's note (`agents/builder.md`), so the reviewer can find the test that proves the condition.
 - Known gap: after a reload a stuck run is shown but does not climb (the ladder's run list is in memory, the same for every stuck cause).
 
-## Reviewer climb
+## Reviewer models
 
-`ladder.reviewerClimb` gives the reviewer its own climb. It is off in the generic defaults; both `claude-bridge`
-presets turn it on. It applies only to `reviewer` launches the foreman passed no model for, and only user or overlay config can set it.
-
-| Key | Default | Meaning |
-|---|---|---|
-| `ladder.reviewerClimb.enabled` | `false` | Turn the two triggers below on. |
-| `ladder.reviewerClimb.securityRung` | unset | Model of a reviewer launch on a security-shaped diff, `<provider>/<model>[:<level>]`. |
-| `ladder.reviewPanel.shadows`, `ladder.reviewPanel.gates`, `ladder.reviewPanel.visible`, `ladder.reviewPanel.waitSeconds` | `[]`, `[pre-pr]`, `true`, `600` | Shadow reviewer models the foreman launches after the primary ends, on the named occasions (`item`, `plan-review`, `pre-pr`, `second-opinion`); their findings never block. Empty `shadows` = off. `waitSeconds` is the wait before the block composes without late shadows. User or overlay config only; see [review](review.md#review-panel). |
-
-- **Repeated FAIL.** The harness reads the items each reviewer run's `review_verdict` record marks `fail`. When the same ledger item fails in a second reviewer run,
-  the next reviewer launch goes one rung up, to `roles.reviewer.strong`: `rung_up {role: "reviewer", from, to,
-  reason: "review_fail_repeat", item}`. Without a strong reviewer rung nothing happens.
-- **Security-shaped diff.** Before the reviewer's model is picked, the harness takes the work diff the reviewer will
-  review (the same diff the facts block uses; it is taken once per launch). It is security-shaped when a changed path
-  has a part like `auth`, `crypto`, `security`, `secret`, `exec`, `shell`, `net`, `listen` or `socket`, or an added
-  line has a call shape like `exec(`, `spawn(`, `child_process`, `subprocess.`, `os.system(`, `Command::new(`,
-  `net.Listen(`, `ListenAndServe(`, `.listen(`, `bind(`, `os.Remove(`/`RemoveAll(`, `unlink(`, `fs.rm`,
-  `remove_file(`, `rmtree(` or a crypto, hash or cipher import. The reviewer then launches on `securityRung`:
-  `rung_up {role: "reviewer", from, to, reason: "security", hits}` (`hits` lists pattern labels such as
-  `path:auth,spawn(`, never a path or a line). The scan is line-based, a floor and not a proof.
-
-Without `securityRung` the harness takes the mapped strong rung (of any role) or literal ranks entry in the next rank
-above the reviewer's strong rung, by `providers.<p>.ranks`. A role's plain model is never a candidate, since a
-project layer may set it; strong rungs and ranks come from the user or overlay config only. With no ranks or no such model there is no extra climb and the
-trace records `security_rung_unset {role: "reviewer", reason: "security", hits}`; the repeated-FAIL climb still
-applies. The security rung is explicit config: it is written after the rank check, so `ladder.childPolicy` does not
-refuse it. Its thinking level is capped by `maxThinking` and `childMaxThinking`.
-When the rung goes beyond what `ladder.childPolicy` would allow, its `rung_up` (or `rung_top`) record carries `policy_override: true`.
+Reviewers use the owner’s [ordered model list](review.md#different-model-rule), not a strong rung.
 
 ## Idle rung (foreman downshift)
 
@@ -154,8 +127,7 @@ overlay config only (a project or session value is ignored) and unset by default
   keeps that small ([cache](cache.md)).
 - **User `/model`.** A model the owner picks while downshifted becomes the base; the downshift stays enabled for later idles.
 - **Gates use the base model, the review rule the live one.** The review rule judges the live model; the other gates
-  judge the base model. The reviewer different-model rule (`review_model`, including `ceremony.reviewModel` pairs,
-  [review](review.md#reviewer-pairs)) compares against the model running the turn, so a downshifted foreman is
+  judge the base model. The [reviewer list pick](review.md#different-model-rule) compares against the model running the turn, so a downshifted foreman is
   reviewed against the idle rung. The rank checks of child launches and the shadow checks compare against the base
   model, never against the idle rung. The child role map stays keyed by
   the base model's provider (children and the finalizer keep the base provider's roles), and `foreman doctor` judges the base model's
@@ -189,9 +161,9 @@ A launch entry (single, `tasks`, `chain` or `parallel`) whose task text carries 
 | Marker | Rung |
 |---|---|
 | `[research]` | At least the role's strong rung: an entry on a weaker model (by `providers.<p>.ranks`, or any model without ranks) is moved to it, one already as strong or stronger stays. Written before the rank check, so `ladder.childPolicy` still applies. With no strong rung mapped the model stays. |
-| `[fact-critical]` | Implies `[research]` and wins over it. The rung is the first of `ladder.research.factCriticalRung` (default unset; user or overlay config only), the security rung (`ladder.reviewerClimb.securityRung`, else the default security rung), the role's strong rung. Written after the rank check like the security rung, with its thinking level capped by `maxThinking` and `childMaxThinking`. |
+| `[fact-critical]` | Implies `[research]` and wins over it. The rung is the first of `ladder.research.factCriticalRung` (default unset; user or overlay config only), the role's strong rung. Written after the rank check, with its thinking level capped by `maxThinking` and `childMaxThinking`. |
 
-Use `[research]` on an explorer launch that reads the web or PDFs; add `[fact-critical]` only when a wrong fact is costly. Code search needs no tag. In the claude-bridge presets this moves the explorer from its bottom to its strong model, and a fact-critical one to the security rung.
+Use `[research]` on an explorer launch that reads the web or PDFs; add `[fact-critical]` only when a wrong fact is costly. Code search needs no tag. In the claude-bridge presets this moves the explorer from its bottom to its strong model. Neither marker changes the reviewer pick.
 
 ## Launch sizing
 
@@ -246,7 +218,7 @@ A child's records carry `role` and `runId` (the launch id) in its own `trace-<la
 
 | Event | Fields | When |
 |---|---|---|
-| `rung_up` | `role, from, to, reason` (+ `item` or `hits`, and `policy_override` for the reviewer) | A launch climbs from its live rung. |
+| `rung_up` | `role, from, to, reason` | A launch climbs from its live rung. |
 | `rung_up` reason `sizing` | `role, from, to, reason` | A builder launch climbed because its `size`/`risk` asked for a higher rung (see Launch sizing). |
 | `launch_sizing` | `role, rule, rung, base` (+ `files, lines, declaredLines, modules, declaredModules, outside, risk, note`) | Once per builder entry that carried `size` or `risk` or none (`undeclared`), and for another role that carried them (`not_builder`). `rung` is the final rung (`default`, `strong`, `top`), `base` the rung before sizing; `note` holds `capped`, `override`, `explicit`. A climb skipped by the rank policy adds `rated` (the rung sizing asked for) and the note `rank_capped`; `rung` is then the rung launched. |
 | `rank_equal_model` | `role, model, foreman, policy, risk` | `ladder.equalOnStrongRisk` let a risk-tagged builder run on the foreman's own model; `risk` lists the tags. |
@@ -256,11 +228,10 @@ A child's records carry `role` and `runId` (the launch id) in its own `trace-<la
 | `readonly_state_diff` | foreman: `runId, role, outcome, reason, cause, roots, count, lines, items` | Run end of a reviewer or explorer launch: the checkout's state compared with its state at launch. `outcome` is `changed`, `unchanged`, `settings_changed` (files not compared), or `not_compared` (`reason` names why, `cause` the underlying cause when known: `deadline`, `not a git tree`, `git failed, exit N`/`timeout`, `aborted`, `settings file unreadable`). `items` holds the change lines (names only). A difference is also one notice; nothing is blocked. |
 | `REPEAT_STOP_REASONS` (`launchwait.ts`, a constant, not a trace event) | — | The deny reasons a repeat may stop a child on (`child_repeat_refusal`): split or concatenated guarded literals, `HOME`/`FOREMAN_SCRATCH`/`$S` rebinding, a self-ruling write, and protected-config or credential path reads and writes. A repeated `cd` outside the workspace, worktree paths, npm/install asks, temp-dir writes, and read-budget or review-cap refusals never stop a run. |
 | `foreman_model` | `from, to, reason, cause` or `outcome` | The foreman model changed: `reason` `idle_cold` (downshift, with the turn `cause`), `owner` (restore on owner input), `answer` (restore after an owner answer), `session_start` (restore of an open downshift); `outcome: "unavailable"` when the idle rung cannot be used. |
-| `review_model` | `role, from, to, reason` | The different-model rule moved a reviewer off the foreman's model (`same_as_foreman`) or found no alternative (`no_alternative`). |
-| `review_occasion` | `occasion, thinking, model_overridden` | A reviewer launch for that occasion (`item`, `plan-review`, `pre-pr`, `second-opinion`); `ceremony.reviewByOccasion` applied (see [review](review.md#per-occasion-overrides)). |
+| `reviewer_pick` | `role, model, skipped, reason` | The ordered reviewer list selected a different model, or used its first entry when all matched. |
+| `review_occasion` | `occasion, thinking` | A reviewer launch for that occasion (`item`, `plan-review`, `pre-pr`, `second-opinion`); `ceremony.reviewByOccasion` applied (see [review](review.md#per-occasion-overrides)). |
 | `panel`, `finding` | see [review](review.md) | Shadow launch; a located finding. |
 | `research_rung` | `role, marker, model` (+ `kind`: `single` or `entry`) | Once per marked launch entry, with the model it launches on. `foreman retro` counts explorer launches by model from the usage lines (single launches) and these events (`kind: entry`; tasks and chain children log role `child` in usage). |
 | `launch_entry` | `role, kind, model` | Once per agent entry of a tasks or chain launch that carries no research marker (`kind: entry`; `model` is the entry's base model or null). `foreman retro` counts the `explorer` ones into the explorer line; marked entries emit only `research_rung`, so nothing is counted twice. |
-| `security_rung_unset` | `role, reason, hits` | A security-shaped diff found no security rung. |
 | `rung_up_steer` | `role, count, baseline, rung, reason` | A child was steered to hand off (context or turns). |
 | `finish_refused` | `climb_available` | A refusal while the builder's failure climb is open; it counts toward the state's two refusals. |

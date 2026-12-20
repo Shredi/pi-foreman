@@ -50,7 +50,6 @@ export interface ModelRow {
 export interface ModelGrid {
   providers: string[];
   rows: ModelRow[];
-  effectiveReviewer: { rung: "main" | "idle"; model: string }[];
   warnings: string[];
 }
 

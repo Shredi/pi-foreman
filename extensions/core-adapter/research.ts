@@ -1,15 +1,12 @@
 // Research launches (docs/ladder.md): a launch entry tagged in its task text routes to a stronger rung.
 //   [research]       web or PDF research: the entry runs at least on its role's strong rung.
 //   [fact-critical]  a wrong fact is costly: implies [research]; the rung is ladder.research.factCriticalRung,
-//                    else the security rung (ladder.reviewerClimb.securityRung, else the default one), else
-//                    the role's strong rung.
-// The floor is written before the rank check (rank policy still applies); the fact-critical rung is
-// explicit config, written after it, like the security rung. Both are no-ops for a role without a strong rung.
+//                    else the role's strong rung. The reviewer keeps its pick.
+// The floor is written before the rank check (rank policy still applies); the configured fact-critical rung is written after it.
 import { get, type Json } from "./config.ts";
 import { launchEntries } from "./ladder.ts";
-import { launchModel, splitLevel } from "./launchmodel.ts";
+import { cappedRung, launchModel, splitLevel } from "./launchmodel.ts";
 import { ranksOf, tierOf } from "./ranks.ts";
-import { cappedRung, defaultSecurityRung, reviewerClimbConfig } from "./reviewerclimb.ts";
 
 export type ResearchMarker = "research" | "fact-critical";
 
@@ -31,12 +28,12 @@ export interface MarkedEntry {
   composite: boolean;
 }
 
-/** The launch entries (single, tasks, chain, parallel) that name an agent and carry a marker; `skip` entries (the `[high-stakes]` entry keeps its configured model) never do. */
+/** The launch entries (single, tasks, chain, parallel) that name an agent and carry a marker; the reviewer and `skip` entries keep their models. */
 export function markedEntries(input: Json, skip?: ReadonlySet<Json>): MarkedEntry[] {
   const out: MarkedEntry[] = [];
   const composite = Array.isArray(input.tasks) || Array.isArray(input.chain);
   for (const e of launchEntries(input)) {
-    if (typeof e.agent !== "string" || e.agent === "" || skip?.has(e)) continue;
+    if (typeof e.agent !== "string" || e.agent === "" || e.agent === "reviewer" || skip?.has(e)) continue;
     const marker = researchMarkerOf(e.task);
     if (marker) out.push({ entry: e, role: e.agent, marker, composite });
   }
@@ -68,12 +65,10 @@ export function floorMarker(raised: readonly MarkedEntry[], model: string): Rese
   return raised.find((m) => m.entry.model === model)?.marker ?? null;
 }
 
-/** The rung of a `[fact-critical]` entry of `role`: factCriticalRung, else the security rung, else the role's strong rung; null when none. */
+/** The rung of a `[fact-critical]` entry of `role`: factCriticalRung, else the role's strong rung; null when none. */
 export function factCriticalRung(config: Json | undefined, roles: Record<string, Json>, role: string): string | null {
   const own = get(config, "ladder.research.factCriticalRung");
   if (typeof own === "string" && own.trim()) return own.trim();
-  const sec = reviewerClimbConfig(config).securityRung ?? defaultSecurityRung(config, roles);
-  if (sec) return sec;
   const r = roles[role];
   return isObj(r) && isObj(r.strong) && typeof r.strong.model === "string" && r.strong.model ? (launchModel(role, roles, "strong", undefined)?.model ?? null) : null;
 }

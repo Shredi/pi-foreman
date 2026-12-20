@@ -1914,15 +1914,15 @@ async function main(argv) {
           declared.set(`${p}/${id}`, m);
           covered.add(`${p}/${id}`);
         }
-        for (const role of Object.values(isObj(block.roles) ? block.roles : {})) {
+        for (const [name, role] of Object.entries(isObj(block.roles) ? block.roles : {})) {
           if (!isObj(role)) continue;
-          for (const ref of [role.model, role.strong?.model, role.idle?.model]) addRef(ref);
+          const models = name === "reviewer" && Array.isArray(role.model) ? role.model : [role.model];
+          for (const ref of [...models, role.strong?.model, role.idle?.model]) addRef(ref);
         }
         addRef(block.review?.model, p);
         const ranks = Array.isArray(block.ranks) ? block.ranks.filter((r) => isObj(r) && typeof r.match === "string") : [];
         if (ranks.length) rankProviders.push([p, ranks]);
       }
-      addRef(cfg.ladder?.reviewerClimb?.securityRung);
       // Pi's default model, each field resolved like Pi's merged settings (the target file, then the global one)
       const settingField = (k) => [settings[k], globalSettings[k]].find((v) => typeof v === "string" && v);
       if (settingField("defaultProvider") && settingField("defaultModel")) covered.add(`${settingField("defaultProvider")}/${settingField("defaultModel")}`);

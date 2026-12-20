@@ -8,7 +8,7 @@ import { writeContextUse } from "../verdict.ts";
 import type { RecSpec } from "./_verdict-rig.ts";
 import { bindingOf } from "./_verdict-rig.ts";
 import { subagentActionCheck } from "../actions.ts";
-import { MODEL, build, commitIn, git, hsRun, launch, persisted, pr, setup, tick, traces, worktree, type Rig, type World } from "./_hsrig.ts";
+import { build, commitIn, git, hsRun, launch, persisted, pr, setup, tick, traces, worktree, type Rig, type World } from "./_hsrig.ts";
 
 const sized = (risk: string[]) => ({ size: { files: ["src/a/x.ts"] }, risk });
 const INCOMPLETE: RecSpec = { verdict: "incomplete", reason: "checks left: 3, 4" };
@@ -185,26 +185,18 @@ test("after a reload the resumed run's verdict is recorded: one high-stakes run,
   assert.match(await pr(b), /\[pr_refused:high_stakes_failed\]/, "the FAIL set the gate");
 });
 
-test("the incomplete record carries the model the run ran on, and a resume after a reload is held to the high-stakes model by it", async (t) => {
+test("an incomplete high-stakes run keeps its model and requires membership in the current reviewer list", async (t) => {
   const { w, a } = await standing(t);
   await incompleteRun(a, w);
-  await persisted(w, (hs) => hs?.incomplete?.model === MODEL);
+  await persisted(w, (hs) => hs?.incomplete?.model === "fake/reviewer");
   const call = { action: "resume", id: "run-x" };
-  const ctx = { allowWorkflow: false, runs: new Map(), allowed: [] as string[], resolution: {} as never, maxThinking: undefined };
-  const check = (ranOn: string | null) => subagentActionCheck(call, { ...ctx, hs: { run: () => true, model: MODEL, ranOn: () => ranOn } });
-  assert.deepEqual(check(MODEL), {});
-  assert.deepEqual(check(null), {});
-  assert.match(check("fake/other").block ?? "", /ran on fake\/other, the high-stakes model now is fake\/hs/);
-});
-
-test("a high-stakes model naming an astra model with no suffix, :off or :high is compared by its base id on resume", () => {
-  const ASTRA = "openai-codex/gpt-6.3-astra";
-  const call = { action: "resume", id: "run-x" };
-  const ctx = { allowWorkflow: false, runs: new Map(), allowed: [] as string[], resolution: {} as never, maxThinking: undefined };
-  for (const hsModel of [ASTRA, `${ASTRA}:off`, `${ASTRA}:high`]) {
-    const check = (ranOn: string | null) => subagentActionCheck(call, { ...ctx, hs: { run: () => true, model: hsModel, ranOn: () => ranOn } });
-    assert.deepEqual(check(ASTRA), {}, hsModel);
-    assert.deepEqual(check(null), {}, hsModel);
-    assert.match(check("fake/other").block ?? "", /ran on fake\/other, the high-stakes model now is openai-codex\/gpt-6\.3-astra\b/, hsModel);
-  }
+  const check = (ranOn: string | null, model: string[]) => subagentActionCheck(call, {
+    allowWorkflow: false, runs: new Map(), allowed: ["reviewer"], maxThinking: undefined,
+    resolution: { source: "cli", provider: "fake", roles: { reviewer: { model } } },
+    hs: { run: () => true, ranOn: () => ranOn },
+  });
+  assert.deepEqual(check("fake/reviewer", ["fake/other", "alternate/reviewer:high"]), {});
+  assert.match(check(null, ["fake/reviewer"]).block ?? "", /not known/);
+  assert.match(check("fake/reviewer", ["fake/other"]).block ?? "", /not in the current reviewer list/);
+  assert.match(check("fake/reviewer", []).block ?? "", /fresh reviewer/);
 });

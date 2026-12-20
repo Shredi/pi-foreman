@@ -83,8 +83,8 @@ const buildAndPass = async (a: Rig, extra: Record<string, unknown> = {}) => {
   await end(a, await launch(a, "reviewer", "[pre-pr] review the branch"), "reviewer", "Overall verdict: PASS");
 };
 
-test("item 2: the facts block of a [high-stakes] launch is collected against the whole-change base, the ledger block is present; another occasion's model does not apply; its PASS leaves no FAIL entry", async (t) => {
-  const { w, a, seed } = await setup(t, { reviewByOccasion: { "pre-pr": { model: "fake/foreman" } } }, undefined, { "src/a/test/t.test.ts": "a\n" });
+test("item 2: the facts block of a [high-stakes] launch is collected against the whole-change base, the ledger block is present; another occasion's thinking does not apply; its PASS leaves no FAIL entry", async (t) => {
+  const { w, a, seed } = await setup(t, { reviewByOccasion: { "pre-pr": { thinking: "high" } } }, undefined, { "src/a/test/t.test.ts": "a\n" });
   work(w, "src/a/big.ts", lines(100));
   work(w, "src/a/test/t.test.ts", "b\n");
   await buildAndPass(a);
@@ -96,7 +96,7 @@ test("item 2: the facts block of a [high-stakes] launch is collected against the
   assert.ok(task.includes(`against ${seed.slice(0, 12)}`), "the facts name the merge-base, not HEAD");
   assert.match(task, /\[pi-foreman ledger items\]/);
   assert.match(task, /marks no items/);
-  assert.equal(String(s.input.model).split(":")[0], MODEL, "the [pre-pr] model override does not apply");
+  assert.equal(s.input.model, "fake/reviewer", "the [pre-pr] thinking override does not apply");
   await end(a, s, "reviewer", "Overall verdict: PASS");
   assert.equal(await settle(a), "");
   assert.equal(await pr(a), "");

@@ -37,6 +37,12 @@ export function clampLevel(level: Thinking, ceiling: unknown): Thinking {
   return THINKING.indexOf(level) <= THINKING.indexOf(ceiling) ? level : ceiling;
 }
 
+/** Cap a model reference's explicit level at both ceilings. */
+export function cappedRung(rung: string, maxThinking: unknown, childMaxThinking: unknown): string {
+  const { base, level } = splitLevel(rung);
+  return level ? `${base}:${clampLevel(clampLevel(level, maxThinking), childMaxThinking)}` : base;
+}
+
 export interface ModelOverride {
   role: string;
   /** The mapped model that replaced the foreman's (base id, no level). */

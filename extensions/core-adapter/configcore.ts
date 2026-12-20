@@ -5,7 +5,7 @@
 //
 // Exports (step 10 imports them): sanitizeKey, deriveKey, workspaceKey, validateSchema, semanticIssues, deepMerge, projectApply (the layer-merge entry),
 // restrictLayer, dropLoosening, dropInvalidSafety, workspaceRoot, scratchDirParts, scratchDirEscape, fixMalformedCeremony, warnRemovedCompaction,
-// fixBridgeTtl, dropInvalidReviewPairs, withReviewTools, withWorkTools, withGitPack, withPrPack, roleAllowlist, withToolSearch, capThinking; the constants
+// fixBridgeTtl, dropRemovedReviewerKeys, withReviewTools, withWorkTools, withGitPack, withPrPack, roleAllowlist, withToolSearch, capThinking; the constants
 // CHILD_ROLES, SESSION_FOREMAN, CHILD_DENIED_TOOLS, THINKING, TIGHTEN, PASS_THROUGH, LOOSEN_ONLY, IGNORED_KEYS, LAYER_TIGHTEN, LAYER_MINIMUM, LAYER_CAP,
 // LAYER_FLOOR, FOREMAN_EDITS, TIERS, REQUIRED_STEPS, GATE_LAYER_KEYS, ROLE_RULES, REVIEW_TOOL, WORK_TOOL, GIT_PACK_TOOLS, PR_READ_TOOLS, PR_ROLE_TOOLS,
 // BRIDGE_TTL_VALUES, BRIDGE_TTL_DEFAULTS, PR_HOST_KEYS, PR_PLACEHOLDERS; types ConfigCtx, Issue; class ConfigError.
@@ -17,7 +17,7 @@ import { ValueError, pyEq, pyFormatG, pyIn, pyStr, pyTruthy, pyValueRepr } from 
 import { pyShlexSplit } from "./pyshlex.ts";
 import { norm as pyNorm, ntpath, pyPathFor } from "./pynorm.ts";
 import {
-  clone, cmpCodePoints, get, isDict, isInt, isList, isNum, items, lexistsStrictP, ntUnplaced, orDict, orGet, pathlibFor, pyJoin, realpathP, realpathStrictP, typeName,
+  clone, cmpCodePoints, get, isDict, isInt, isList, isNum, items, lexistsStrictP, mapGet, ntUnplaced, orDict, orGet, pathlibFor, pyJoin, realpathP, realpathStrictP, typeName,
   type D, type V,
 } from "./configvalue.ts";
 
@@ -106,9 +106,8 @@ export const IGNORED_KEYS: Row[] = [
   r("sessions.blockedNoticeSeconds", "when a parent is told its child waits on the owner or for its answer comes from the user or overlay config"),
   r("sessions.worktree", "the branch prefix of a session's own worktree comes from the user or overlay config"),
   r("ceremony.checkpoint", "the checkpoint mode (human only; parent is refused) comes from the user or overlay config"),
-  r("ceremony.reviewModel", "the fallback reviewer model and the reviewer pair map come from the user or overlay config"),
-  r("ceremony.reviewByOccasion", "the per-occasion reviewer overrides come from the user or overlay config"),
-  r("ceremony.highStakes", "the high-stakes review model (lines, modules and paths are retired) comes from the user or overlay config"),
+  r("ceremony.highStakes", "retired high-stakes bounds come from the user or overlay config"),
+  r("ceremony.reviewByOccasion", "the per-occasion reviewer thinking comes from the user or overlay config"),
   r("resources.sampleSeconds", "the sampling interval comes from the user or overlay config"),
   r("ladder.strongAbove", "the ladder and the child rank policy come from the user or overlay config"),
   r("ladder.childMaxTurns", "the ladder and the child rank policy come from the user or overlay config"),
@@ -116,7 +115,6 @@ export const IGNORED_KEYS: Row[] = [
   r("ladder.rolePolicy", "the ladder and the child rank policy come from the user or overlay config"),
   r("ladder.maxTurns", "the ladder and the child rank policy come from the user or overlay config"),
   r("ladder.contextCap", "the ladder and the child rank policy come from the user or overlay config"),
-  r("ladder.reviewerClimb", "the ladder and the child rank policy come from the user or overlay config"),
   r("ladder.research", "the fact-critical research rung comes from the user or overlay config"),
   r("ladder.reviewPanel", "the review panel's models come from the user or overlay config"),
   r("ladder.sizing", "the launch sizing rules come from the user or overlay config"),
@@ -256,16 +254,21 @@ export function fixBridgeTtl(name: string, data: V, warnings: string[]): void {
   }
 }
 
-export function dropInvalidReviewPairs(name: string, data: V, warnings: string[]): void {
-  const ceremony = isDict(data) ? (data.get("ceremony") ?? null) : null;
-  const pairs = isDict(ceremony) ? (ceremony.get("reviewModel") ?? null) : null;
-  if (!isDict(pairs)) return;
-  for (const key of [...pairs.keys()]) {
-    const val = pairs.get(key)!;
-    if (!key.includes("/") || typeof val !== "string" || pyStrip(val) === "") {
-      pairs.delete(key);
-      warnings.push(`${name} ceremony.reviewModel[${key}] ignored: expected "<provider>/<model>": "<provider>/<model>[:<level>]"`);
-    }
+export function dropRemovedReviewerKeys(name: string, data: D, warnings: string[]): void {
+  const remove = (node: V, key: string, path: string): void => {
+    if (isDict(node) && node.delete(key)) warnings.push(`${name} ${path} removed`);
+  };
+  const ladder = get(data, "ladder");
+  remove(mapGet(ladder, "reviewerClimb"), "securityRung", "ladder.reviewerClimb.securityRung");
+  remove(ladder, "reviewerClimb", "ladder.reviewerClimb");
+  const ceremony = get(data, "ceremony");
+  remove(ceremony, "reviewModel", "ceremony.reviewModel");
+  remove(mapGet(ceremony, "highStakes"), "model", "ceremony.highStakes.model");
+  const occasions = mapGet(ceremony, "reviewByOccasion");
+  if (isDict(occasions)) for (const [k, v] of occasions) remove(v, "model", `ceremony.reviewByOccasion.${k}.model`);
+  const providers = get(data, "providers");
+  if (isDict(providers)) for (const [p, entry] of providers) {
+    remove(mapGet(mapGet(entry, "roles"), "reviewer"), "strong", `providers.${p}.roles.reviewer.strong`);
   }
 }
 
@@ -506,6 +509,7 @@ export function restrictLayer(ctx: ConfigCtx, base: D, proj: D, who: string, war
     }
   }
   for (const [keys, why] of IGNORED_KEYS) dropPattern(proj, keys, [], who, why, warnings);
+  if (who === "project") dropPattern(proj, ["providers", "*", "roles", "reviewer", "model"], [], who, "the reviewer model comes from the owner config", warnings);
   for (const [keys, rule] of LAYER_TIGHTEN) {
     const k = keys.find((x) => own(LAYER_MINIMUM, x));
     tightenPattern(proj, base, keys, rule, [], who, warnings, k === undefined ? 0 : LAYER_MINIMUM[k]!);
@@ -767,6 +771,14 @@ const pyListOf = (v: V): V[] => {
 
 export function semanticIssues(cfg: D): Issue[] {
   const issues: Issue[] = [];
+  const providers = get(cfg, "providers");
+  if (isDict(providers)) for (const [p, entry] of providers) {
+    const model = mapGet(mapGet(mapGet(entry, "roles"), "reviewer"), "model");
+    const key = `providers.${p}.roles.reviewer.model`;
+    if (isList(model) && (model.length === 0 || model.some((x) => typeof x === "string" && pyStrip(x) === ""))) {
+      issues.push(["error", key, `${key}: expected a non-empty list of non-empty model strings`]);
+    }
+  }
   const dn = get(cfg, "displayNames");
   const presets = get(cfg, "displayPresets");
   if (typeof dn === "string" && isDict(presets) && !presets.has(dn)) issues.push(["error", "displayNames", `displayNames: unknown preset ${dn}`]);

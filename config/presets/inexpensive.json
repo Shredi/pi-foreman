@@ -1,7 +1,7 @@
 {
   "version": 1,
   "childMaxThinking": "medium",
-  "ladder": { "childPolicy": "below", "rolePolicy": { "reviewer": "at-or-below", "builder": "below" } },
+  "ladder": { "childPolicy": "below", "rolePolicy": { "builder": "below" } },
   "ceremony": { "planReview": { "heavy": true } },
   "retro": { "enabled": false },
   "compaction": { "maxTokens": 100000 },

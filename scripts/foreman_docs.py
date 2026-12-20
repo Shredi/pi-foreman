@@ -237,6 +237,8 @@ def layer_rule(leaf):
             if _keys_match(keys, rest):
                 return "tighten-only (%s)" % _rule_text(rule, keys)
         return "not in project/session (no tighten rule for this safety key)"
+    if _keys_match(fc.PROJECT_REVIEWER_MODEL, leaf):
+        return "not in project (owner config, including session)"
     for keys, why in fc.IGNORED_KEYS:
         if _keys_match(keys, leaf):
             return "not in project/session (%s)" % why

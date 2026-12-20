@@ -380,17 +380,16 @@ Map each provider you use to models in `foreman.json`:
         "foreman": { "model": "my-provider/big-model", "thinking": "high" },
         "explorer": { "model": "my-provider/small-model" },
         "builder": { "model": "my-provider/mid-model", "thinking": "medium" },
-        "reviewer": { "model": "my-provider/mid-model" }
+        "reviewer": { "model": ["my-provider/mid-model", "my-provider/other-model"] }
       }
     }
-  },
-  "ceremony": { "reviewModel": "my-provider/other-model" }
+  }
 }
 ```
 
 Save it as `foreman.json` in Pi's agent folder (`~/.pi/agent`, `%USERPROFILE%\.pi\agent` on Windows, or the folder in `PI_CODING_AGENT_DIR`), with your own provider and model ids instead of the placeholders. For a built-in provider, log in first: type `/login` in Pi to connect a subscription or API key.
 
-A role is a job with its own model: the foreman is the session you talk to, the explorer reads and searches, the builder makes one scoped change, the reviewer checks it. Give the foreman your strongest model and the helpers cheaper ones. When you start a session, the foreman switches to its mapped model (and `thinking` level, if you set one), unless you started Pi with `--model` or picked a model yourself. A reviewer never reviews on the foreman's own model: when the mapped reviewer would be the same model, `ceremony.reviewModel` names the model that reviews instead. Check the file with:
+A role is a job with its own model: the foreman is the session you talk to, the explorer reads and searches, the builder makes one scoped change, the reviewer checks it. Give the foreman your strongest model and the helpers cheaper ones. When you start a session, the foreman switches to its mapped model (and `thinking` level, if you set one), unless you started Pi with `--model` or picked a model yourself. Set the reviewer model to an ordered list to avoid the live foreman and last completed builder where possible. Check the file with:
 
 ```
 /foreman config validate
@@ -441,7 +440,7 @@ and `foreman doctor` exits 1. Rerun `/foreman setup` to derive a reserve below t
 
 Models covered:
 
-- the role map, every rung (`model`, `strong.model`, `idle.model`), `providers.<p>.review.model` and `ladder.reviewerClimb.securityRung` (thinking suffixes dropped);
+- the role map, every rung (`model`, `strong.model`, `idle.model`), `providers.<p>.review.model` and every reviewer list entry (thinking suffixes dropped);
 - Pi's default model, `defaultProvider` + `defaultModel` joined as `<provider>/<model>` (with `--project` the project value wins per field);
 - models of your providers that match a `providers.<p>.ranks` glob: in Pi's registry, or in Pi's live model list for a provider without a registry file;
 - models an overlay declares under `providers.<p>.models` ([overlays](overlays.md#models-pi-does-not-list)).
@@ -666,7 +665,7 @@ CLAUDE_CONFIG_DIR=<agent dir>/pi-foreman/claude-config claude auth login
 - `/foreman doctor` checks Python, that the generated block is in sync, required child extensions and auth per
   provider, and reports permission-config drift and the bridge folder state. Its last lines include
   `INFO dormant: <ids>`, the features whose switch is off in the merged config (see [features](features.md)).
-- `/foreman doctor` checks that every role's normal model (explorer, builder, reviewer) passes the rank policy under the foreman model (the base model, not an idle rung): `OK every role's normal model is launchable under the foreman model (rank policy)`, else `FAIL <role>'s normal model <m> is not launchable under the foreman model <f> (rank policy <policy>) — fix: run the foreman on a model ranked <above|at or above> it, or map the role to a lower-ranked model` ("at or above" for a role under `at-or-below`) (`FAIL … cannot be rank-checked: <model> is in no providers.<p>.ranks list — fix: add a ranks entry for it` when a model is unranked). The `claude-bridge` presets need an Opus or stronger foreman ([presets](presets.md)). No line for a child session, a missing model, no ranks or policy `any`.
+- `/foreman doctor` checks that the builder and explorer models pass the rank policy under the foreman model (the base model, not an idle rung): `OK builder and explorer models are launchable under the foreman model (rank policy)`, else `FAIL <role>'s normal model <m> is not launchable under the foreman model <f> (rank policy <policy>) — fix: run the foreman on a model ranked <above|at or above> it, or map the role to a lower-ranked model` ("at or above" for a role under `at-or-below`) (`FAIL … cannot be rank-checked: <model> is in no providers.<p>.ranks list — fix: add a ranks entry for it` when a model is unranked). The `claude-bridge` presets need an Opus or stronger foreman ([presets](presets.md)). No line for a child session, a missing model, no ranks or policy `any`.
 - With the PR tools on, `/foreman doctor` reports the PR tracker: `OK PR tracker: last poll <n>s ago`, or `WARN no PR tracker running: … — fix: run herdr-app, or foreman prs poll on a timer`, `INFO PR tracking is off (radar.openPrs.enabled or tools.prHost)`, or `WARN PR tracker not checked: <error>`. PR tracking needs the herdr-app or `foreman prs poll` on a timer; the app belongs to the pi-foreman setup, and without it not the whole feature set works.
 - `/foreman doctor` reports the page server ([pages](pages.md)): `OK   page server: running on <bind>:<port>`, `WARN page server: baseUrl set but the server listens on port <n>, not <configured>; links fall back to files — fix: free port <configured> or change pages.server.port`, `WARN page server: bind <addr> is not loopback and baseUrl is empty; links fall back to files`, `INFO page server is off (pages.server.enabled)` or `INFO page server not running (starts on first link)`. No line for a child session; no line names a secret.
 - `/foreman doctor` warns `WARN herdr-app mod <mod> differs from the package: <files> — fix: foreman setup --mods` when an installed herdr-app mod under the app home (`HERDR_APP_HOME`, default `~/.config/herdr-app`) differs from the package; it says nothing when the mod is not installed or the app home does not exist (see [herdr](herdr.md#herdr-app-and-herdr-core)).

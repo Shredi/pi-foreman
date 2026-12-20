@@ -406,20 +406,20 @@ class LayerRulesTest(unittest.TestCase):
         self.assertIn("project ceremony.reviewPerRevision ignored: it would loosen", "\n".join(res["warnings"]))
 
     def test_review_climb_keys_user_only_and_plan_review_true_only(self):
-        proj = {"ladder": {"reviewPanel": {"shadows": ["p/x"]}}, "ceremony": {"reviewModel": "p/x", "reviewByOccasion": {"item": {"thinking": "high"}}, "planReview": {"heavy": False, "standard": True}},
+        proj = {"ladder": {"reviewPanel": {"shadows": ["p/x"]}}, "ceremony": {"reviewByOccasion": {"item": {"thinking": "high"}}, "planReview": {"heavy": False, "standard": True}},
                 }
         res = self.load(proj=proj, session={})
         cfg, warnings = res["config"], "\n".join(res["warnings"])
-        self.assertEqual((cfg["ladder"]["reviewPanel"]["shadows"], cfg["ceremony"]["reviewModel"]), ([], None))
+        self.assertEqual(cfg["ladder"]["reviewPanel"]["shadows"], [])
         self.assertEqual(cfg["ceremony"]["reviewByOccasion"], {})
         self.assertEqual(cfg["ceremony"]["planReview"], {"trivial": False, "standard": True, "heavy": True})
-        for key in ("ladder.reviewPanel", "ceremony.reviewModel", "ceremony.reviewByOccasion", "ceremony.planReview.heavy"):
+        for key in ("ladder.reviewPanel", "ceremony.reviewByOccasion", "ceremony.planReview.heavy"):
             self.assertIn("project %s ignored" % key, warnings)
-        res = self.load(l2={"ceremony": {"reviewModel": "p/x", "planReview": {"heavy": False}}}, proj={}, session={})
-        self.assertEqual((res["config"]["ceremony"]["reviewModel"], res["config"]["ceremony"]["planReview"]["heavy"]), ("p/x", False))
+        res = self.load(l2={"ceremony": {"planReview": {"heavy": False}}}, proj={}, session={})
+        self.assertEqual(res["config"]["ceremony"]["planReview"]["heavy"], False)
 
     def test_high_stakes_user_only(self):
-        hs = {"model": "p/x", "modules": 9, "lines": 50}
+        hs = {"modules": 9, "lines": 50}
         res = self.load(proj={"ceremony": {"highStakes": hs}}, session={})
         merged = res["config"]["ceremony"].get("highStakes")
         self.assertTrue(merged is None or (merged.get("model") is None and merged.get("modules") != hs["modules"]), merged)
@@ -427,24 +427,6 @@ class LayerRulesTest(unittest.TestCase):
         res = self.load(l2={"ceremony": {"highStakes": hs}}, proj={}, session={})
         self.assertEqual(res["config"]["ceremony"]["highStakes"], hs)
         self.assertEqual([w for w in res["warnings"] if "highStakes ignored" in w], [])
-
-    def test_review_model_pair_map_user_only_and_invalid_entries_dropped(self):
-        res = self.load(proj={"ceremony": {"reviewModel": {"a/x": "b/y"}}}, session={})
-        self.assertIsNone(res["config"]["ceremony"]["reviewModel"])
-        self.assertIn("project ceremony.reviewModel ignored", "\n".join(res["warnings"]))
-        pairs = {"a/x": "b/y:high", "a/z": 3, "noslash": "b/y", "a/w": "  "}
-        res = self.load(l2={"ceremony": {"reviewModel": pairs}}, proj={}, session={})
-        self.assertEqual(res["config"]["ceremony"]["reviewModel"], {"a/x": "b/y:high"})
-        warnings = "\n".join(res["warnings"])
-        for key in ("a/z", "noslash", "a/w"):
-            self.assertIn("ceremony.reviewModel[%s] ignored" % key, warnings)
-        self.assertEqual([w for w in res["warnings"] if "a/x" in w], [])
-
-    def test_project_review_model_pair_map_warns_once(self):
-        res = self.load(proj={"ceremony": {"reviewModel": {"a/x": "b/y", "noslash": 3}}}, session={})
-        self.assertEqual([w for w in res["warnings"] if "reviewModel" in w],
-                         [w for w in res["warnings"] if "project ceremony.reviewModel ignored" in w])
-        self.assertEqual(len([w for w in res["warnings"] if "reviewModel" in w]), 1)
 
     def test_fact_critical_rung_user_only(self):
         res = self.load(proj={"ladder": {"research": {"factCriticalRung": "p/x"}}}, session={})

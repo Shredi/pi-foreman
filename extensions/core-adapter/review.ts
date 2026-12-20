@@ -60,7 +60,7 @@ export function autoReviewTarget(config: Json | undefined, provider: string | un
   for (const r of Object.values(roles as Record<string, unknown>)) {
     if (!r || typeof r !== "object") continue;
     const e = r as { model?: unknown; strong?: { model?: unknown } };
-    for (const m of [e.model, e.strong?.model]) if (typeof m === "string" && m.trim()) ids.add(m.trim().replace(/:(off|minimal|low|medium|high|xhigh|max)$/, ""));
+    for (const m of [...(Array.isArray(e.model) ? e.model : [e.model]), e.strong?.model]) if (typeof m === "string" && m.trim()) ids.add(m.trim().replace(/:(off|minimal|low|medium|high|xhigh|max)$/, ""));
   }
   let best: { provider: string; modelId: string; cost: number } | null = null;
   for (const id of ids) {

@@ -390,11 +390,9 @@ export async function diffWithFacts(cwd: string, base: string | null, drop?: (fi
   return { diff, facts: scanInner(diff, byTest, { keep: (f, lang, key) => existed.get(f)?.has(`${lang}:${key}`) ?? false }), base: ref };
 }
 
-// ------------------------------------------------------------------ security scan (ladder.reviewerClimb)
-
 const MAX_UNTRACKED_BYTES = 256 * 1024;
 
-/** Untracked, non-ignored new files as a synthetic diff (whole content as added lines) for the security scan. Skips files over 256 KB and binary files. */
+/** Untracked, non-ignored new files as a synthetic diff (whole content as added lines) for the review diff. Skips files over 256 KB and binary files. */
 export async function untrackedDiff(cwd: string): Promise<string> {
   const list = await git(cwd, ["ls-files", "--others", "--exclude-standard", "-z"]);
   if (!list) return "";
@@ -413,49 +411,6 @@ export async function untrackedDiff(cwd: string): Promise<string> {
     }
   }
   return out;
-}
-
-// Path words (a path segment or a `-`/`_`/`.` separated part of one) that make a change security-shaped.
-const SECURITY_PATH = /^(?:o?auth\w*|crypto\w*|crypt|cipher\w*|security|secur\w*|secrets?|exec\w*|shell\w*|net|network\w*|listen\w*|sockets?|sandbox\w*|permissions?)$/i;
-// Call shapes on added lines: [label, pattern]. A floor, line-based like the facts scan.
-const SECURITY_CALLS: [string, RegExp][] = [
-  ["exec(", /(?<![.\w])exec(?:Sync|File(?:Sync)?|vp?e?|lp?e?)?\s*\(|\bos\.exec\w*\s*\(|\bexec\.Command\w*\s*\(/],
-  ["spawn(", /\bspawn(?:Sync)?\s*\(/],
-  ["child_process", /\bchild_process\b/],
-  ["subprocess.", /\bsubprocess\./],
-  ["os.system(", /\bos\.system\s*\(/],
-  ["Command::new(", /\bCommand::new\s*\(/],
-  ["net.Listen(", /\bnet\.Listen\w*\s*\(/],
-  ["ListenAndServe(", /\bListenAndServe\w*\s*\(/],
-  [".listen(", /\.listen\s*\(/],
-  ["bind(", /(?<![.\w])bind\s*\(|\.bind\s*\(\s*[("'[]/],
-  ["os.Remove(", /\bos\.Remove(?:All)?\s*\(/],
-  ["unlink(", /\bunlink(?:Sync)?\s*\(/],
-  ["fs.rm", /\bfs(?:\.promises)?\.(?:rm|rmdir)(?:Sync)?\s*\(/],
-  ["remove_file(", /\bremove_(?:file|dir_all)\s*\(/],
-  ["rmtree(", /\brmtree\s*\(/],
-  ["crypto import", /^\s*(?:import\b|from\s+\S+\s+import\b|use\s|(?:const|let|var)\s.*\brequire\s*\(|"crypto\/|\w+\s+"crypto\/).*?\b(?:crypto\w*|hashlib|hmac|cipher\w*|bcrypt|openssl|nacl|ring)\b/i],
-];
-
-/**
- * Why a work diff is security-shaped (ladder.reviewerClimb): labels like `path:auth` for a changed
- * path part and the call labels above for added lines, in order, without repeats; [] when none.
- * Labels only, never a path or a line (they go to the trace).
- */
-export function securityScan(diff: string | null): string[] {
-  const hits = new Set<string>();
-  if (!diff) return [];
-  for (const line of diff.split(/\r?\n/)) {
-    const head = /^diff --git a\/(.*) b\/(.*)$/.exec(line);
-    if (head) {
-      for (const f of new Set([head[1], head[2]])) for (const part of f.split(/[\\/._-]+/)) if (SECURITY_PATH.test(part)) hits.add(`path:${part.toLowerCase()}`);
-      continue;
-    }
-    if (!line.startsWith("+") || line.startsWith("+++")) continue;
-    const text = line.slice(1);
-    for (const [label, re] of SECURITY_CALLS) if (re.test(text)) hits.add(label);
-  }
-  return [...hits];
 }
 
 type Json = Record<string, unknown>;
@@ -543,7 +498,7 @@ export class ReviewFacts {
     }
   }
 
-  /** The work diff of one reviewer step, taken once per launch: augment reuses it (ladder.reviewerClimb security scan). */
+  /** The work diff of one reviewer step, taken once per launch: subsequent review facts reuse it. */
   diffOf(step: Json, input: Json, cwd: string): Promise<{ diff: string | null; facts: DiffFact[]; base: string; untracked: string }> {
     let p = this.early.get(step);
     if (!p) {
