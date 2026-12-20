@@ -948,7 +948,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   const climbNotes = new Map<string, Map<string, string>>();
   /** Per launch call, the occasions its review children were recorded with (taken before any rewrite); read and deleted at the tool result for the occasion lines. */
   const launchOccasions = new Map<string, Occasion[]>();
-  /** The ledger items a launch cited, taken before the high-stakes findings block went into its task (for the ledger notes at the tool result). */
+  /** The ledger items a launch cited, taken before review findings went into its task (for the ledger notes at the tool result). */
   const hsCited = new Map<string, string[]>();
   /** Tool call ids of `subagent` launches that carried size/risk outside the top level (sizing.ts liftSizing); read at their tool_result. */
   const misplacedSizing = new Set<string>();
@@ -6479,6 +6479,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         await resolveCheckouts();
         if (agentEntries.some((e) => s.mem.failOpen(checkoutOfEntry(e)))) await s.reviewSync;
         const reReviews = new Map<Record<string, unknown>, { sha: string | null; findings?: string }>();
+        const prePrFindings = new Map<Record<string, unknown>, string>();
         for (const e of agentEntries) {
           const root = checkoutOfEntry(e);
           const occasion = occasions.get(e);
@@ -6486,9 +6487,11 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
             const cwd = hsDirOf(ctx, input, e);
             const lifted = s.cap.capLast[await rootOf(cwd) ?? cwd];
             if (lifted) {
-              const findings = s.mem.findings(root) ?? capEarlierFindings(lifted);
+              const findings = capEarlierFindings(lifted);
+              // Without structured item citations, the launch hint reads the original task, not the findings.
+              if (!hsCited.has(event.toolCallId)) capSet(hsCited, event.toolCallId, citedItems(callerTask));
               if (occasion === "item") reReviews.set(e, { sha: lifted.head, findings });
-              else if (typeof e.task === "string") e.task = earlierFindingsBlock(findings) + e.task;
+              else prePrFindings.set(e, findings);
               continue;
             }
           }
@@ -6497,6 +6500,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           reReviews.set(e, { sha: s.mem.failHead(root), ...(findings ? { findings } : {}) });
         }
         for (const r of applyLedgerItems(input, lg, new Set(climbs.filter((c) => c.handoff).map((c) => c.entry)), lf, criticOf(get(s.config.config, "review.critic")), (e) => reReviews.get(e) ?? null, pickLedger, occasions, (e) => allowedItems(verdictItems.get(e), hsLaunch !== null), (e) => givenItems.get(e) ?? [])) s.trace?.emit(r);
+        // Pre-PR findings are a checklist, not a delta instruction or a source for ledger selection and scope.
+        for (const [e, findings] of prePrFindings) if (typeof e.task === "string") e.task = earlierFindingsBlock(findings) + e.task;
         // The re-review line tells a reviewer to check the revision diff; numbered items of its `items` beyond the failed set get one sentence: check them against the whole change.
         for (const [e, ids] of givenItems) {
           const re = reReviews.get(e);
