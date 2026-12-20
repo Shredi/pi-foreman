@@ -110,7 +110,7 @@ test("bodyFile: exactly 65536 UTF-8 bytes are accepted", async () => {
   assert.equal(x.calls[0]?.args.body, body);
 });
 
-for (const [name, pattern] of [
+for (const { name, pattern, forceEperm } of ([
   ["outside scratch", /inside.*scratch/],
   ["symlink to outside scratch", /inside.*scratch/],
   ["symlink to a protected file in scratch", /secret-path/],
@@ -123,8 +123,8 @@ for (const [name, pattern] of [
   ["both arguments", /exactly one.*body.*bodyFile/],
   ["neither argument", /exactly one.*body.*bodyFile/],
   ["disabled scratch", /scratch.*disabled/],
-] as const) {
-  test(`bodyFile: refuses ${name} without a host call`, async (t) => {
+] as const).flatMap(([name, pattern]) => (name.includes("symlink") ? [false, true] : [false]).map((forceEperm) => ({ name, pattern, forceEperm })))) {
+  test(`bodyFile: refuses ${name} without a host call${forceEperm ? " (forced symlink EPERM)" : ""}`, async (t) => {
     const scratch = fs.mkdtempSync(path.join(repo, "drafts-"));
     const outside = path.join(repo, "outside.md");
     const protectedFile = path.join(scratch, ".env");
@@ -134,15 +134,30 @@ for (const [name, pattern] of [
     if (name === "oversized") fs.writeFileSync(draft, "é".repeat(BODY_MAX_BYTES / 2) + "x");
     else if (name === "invalid UTF-8") fs.writeFileSync(draft, Buffer.from([0xc3, 0x28]));
     else if (name !== "missing file" && !name.startsWith("symlink to ")) fs.writeFileSync(draft, "fixture");
+    const link = name === "protected symlink name with a safe target" ? [protectedFile, draft] as const
+      : name === "symlink to outside scratch" ? [draft, outside] as const
+      : name === "symlink to a protected file in scratch" ? [draft, protectedFile] as const : null;
+    let simulated = false;
+    const symlink = forceEperm ? t.mock.method(fs, "symlinkSync", () => {
+      throw Object.assign(new Error("injected symlink EPERM"), { code: "EPERM" });
+    }) : undefined;
     try {
-      if (name === "protected symlink name with a safe target") fs.symlinkSync(draft, protectedFile, "file");
-      else if (name === "symlink to outside scratch") fs.symlinkSync(outside, draft, "file");
-      else if (name === "symlink to a protected file in scratch") fs.symlinkSync(protectedFile, draft, "file");
+      if (link) fs.symlinkSync(link[1], link[0], "file");
     } catch (e) {
-      if (process.platform !== "win32" || (e as NodeJS.ErrnoException).code !== "EPERM") throw e;
-      t.skip("cannot create a symlink on Windows (EPERM)");
-      return;
+      if ((e as NodeJS.ErrnoException).code !== "EPERM") throw e;
+      simulated = true;
+    } finally {
+      symlink?.mock.restore();
     }
+    if (forceEperm) {
+      assert.equal(symlink?.mock.callCount(), 1);
+      assert.ok(simulated);
+    }
+    const native = fs.realpathSync.native;
+    const resolved = simulated && link ? native(link[1]) : undefined;
+    // Only simulate resolving the link: the tool still checks the real fixture target itself.
+    const resolveLink = resolved && link ? t.mock.method(fs.realpathSync, "native", (p: fs.PathLike, ...args: unknown[]) =>
+      p === link[0] ? resolved : Reflect.apply(native, fs.realpathSync, [p, ...args])) : undefined;
     // On Windows a fixture path can use a short temp-directory name while the tool opens its native realpath.
     const realPathOrGiven = (p: string) => {
       try { return fs.realpathSync.native(p); } catch { return p; }
@@ -176,6 +191,7 @@ for (const [name, pattern] of [
     } finally {
       readSpy.mock.restore();
       openSpy.mock.restore();
+      resolveLink?.mock.restore();
       syncBuiltinESMExports();
     }
   });

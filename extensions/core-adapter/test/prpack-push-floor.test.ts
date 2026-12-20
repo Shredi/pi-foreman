@@ -3,6 +3,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
+import fsMod from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import * as path from "node:path";
 import { r11Rig } from "./_r11rig.ts";
 import { defaultSpawner } from "../spawn.ts";
@@ -90,22 +92,64 @@ test("pr_create bodyFile: a scratch root that becomes a symlink is disabled", as
   const r = await prRig(t, "feat/x");
   const scratch = path.join(r.project, ".workflow", "scratch");
   const target = fs.mkdtempSync(path.join(r.project, "drafts-"));
+  const draft = path.join(scratch, "pr.md");
   fs.writeFileSync(path.join(target, "pr.md"), "not scratch");
-  try {
-    fs.symlinkSync(target, scratch, "dir");
-  } catch (e) {
-    if (process.platform !== "win32" || (e as NodeJS.ErrnoException).code !== "EPERM") throw e;
+  for (const forceEperm of [true, false]) await t.test(forceEperm ? "forced symlink and junction EPERM" : "real link when supported", async (t) => {
+    let simulated = false;
+    const symlink = forceEperm ? t.mock.method(fsMod, "symlinkSync", (..._args: Parameters<typeof fs.symlinkSync>) => {
+      throw Object.assign(new Error("injected symlink EPERM"), { code: "EPERM" });
+    }) : undefined;
     try {
-      fs.symlinkSync(target, scratch, "junction");
-    } catch (junctionError) {
-      if ((junctionError as NodeJS.ErrnoException).code !== "EPERM") throw junctionError;
-      t.skip("cannot create a symlink or junction on Windows (EPERM)");
-      return;
+      fsMod.symlinkSync(target, scratch, "dir");
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "EPERM") throw e;
+      try {
+        fsMod.symlinkSync(target, scratch, "junction");
+      } catch (junctionError) {
+        if ((junctionError as NodeJS.ErrnoException).code !== "EPERM") throw junctionError;
+        simulated = true;
+      }
+    } finally {
+      symlink?.mock.restore();
     }
-  }
-  const refused = await r.create({ bodyFile: path.join(scratch, "pr.md") });
-  assert.deepEqual(r.hostCalls, []);
-  assert.match(refused.content[0].text, /scratch.*disabled/);
+    if (forceEperm) {
+      assert.deepEqual(symlink?.mock.calls.map((call) => call.arguments[2]), ["dir", "junction"]);
+      assert.ok(simulated);
+    }
+    const native = fsMod.realpathSync.native;
+    const realTarget = native(target);
+    const canonicalScratch = path.join(native(r.project), ".workflow", "scratch");
+    const canonicalDraft = path.join(canonicalScratch, "pr.md");
+    const resolvedDraft = path.join(realTarget, "pr.md");
+    if (simulated) t.mock.method(fsMod.realpathSync, "native", (p: fs.PathLike, ...args: unknown[]) => {
+      if (p === scratch || p === canonicalScratch) return realTarget;
+      if (p === draft || p === canonicalDraft) return resolvedDraft;
+      return Reflect.apply(native, fsMod.realpathSync, [p, ...args]);
+    });
+    const inputs = new Set([draft, canonicalDraft, resolvedDraft, path.join(target, "pr.md")]);
+    const reads = new Set<string>();
+    const open = fsMod.openSync;
+    const readFile = fsMod.readFileSync;
+    const noteRead = (p: unknown) => { if (typeof p === "string" && inputs.has(p)) reads.add(p); };
+    t.mock.method(fsMod, "openSync", (...args: Parameters<typeof open>) => {
+      noteRead(args[0]);
+      return open(...args);
+    });
+    t.mock.method(fsMod, "readFileSync", (...args: Parameters<typeof readFile>) => {
+      noteRead(args[0]);
+      return readFile(...args);
+    });
+    syncBuiltinESMExports();
+    try {
+      const refused = await r.create({ bodyFile: draft });
+      assert.deepEqual(r.hostCalls, []);
+      assert.deepEqual([...reads], [], "no body content read");
+      assert.match(refused.content[0].text, /scratch.*disabled/);
+    } finally {
+      t.mock.restoreAll();
+      syncBuiltinESMExports();
+    }
+  });
 });
 
 test("pr_create bodyFile refuses when the session has no scratch (readonly)", async (t: T) => {

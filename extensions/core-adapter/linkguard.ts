@@ -49,8 +49,9 @@ const linkDir = (target: string, at: string): void => fs.symlinkSync(target, at,
 const isDir = (p: string): boolean => {
   try {
     return fs.statSync(p).isDirectory();
-  } catch {
-    return false;
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw e;
   }
 };
 
@@ -60,11 +61,16 @@ function mirror(from: string, to: string): void {
   for (const name of fs.readdirSync(from)) {
     const src = path.join(from, name);
     if (name === ".package-lock.json") {
-      const st = fs.statSync(src);
-      if (st.isFile()) {
-        const dst = path.join(to, name);
-        fs.copyFileSync(src, dst);
-        fs.utimesSync(dst, st.atimeMs / 1000, st.mtimeMs / 1000); // keep an old install stale for setup's npmCiReason
+      try {
+        const st = fs.statSync(src);
+        if (st.isFile()) {
+          const dst = path.join(to, name);
+          fs.copyFileSync(src, dst);
+          fs.utimesSync(dst, st.atimeMs / 1000, st.mtimeMs / 1000); // keep an old install stale for setup's npmCiReason
+        }
+      } catch (e) {
+        // npm may remove the optional record after we list the source directory.
+        if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
       }
       continue;
     }
@@ -93,7 +99,7 @@ function mirrorBin(from: string, to: string): void {
  * finished first); `{ error }` when the replacement failed (the own temp dir is removed). Never throws, never deletes through a link.
  *
  * Order, safe with two processes on one checkout: build `node_modules.foreman-<pid>-<rand>`, look at the link again, unlink it (never recursive), rename the temp
- * dir to `node_modules`. ENOENT on the unlink, or EEXIST/ENOTEMPTY on the rename, means the other process was first.
+ * dir to `node_modules`. An error only counts as a concurrent replacement if `node_modules` is now a real directory.
  */
 export function defuseLinkedNodeModules(dir: string, held: readonly string[]): Defused | null {
   const nm = path.join(dir, "node_modules");
@@ -113,22 +119,29 @@ export function defuseLinkedNodeModules(dir: string, held: readonly string[]): D
   try {
     mirror(target, tmp);
     if (isDir(path.join(target, ".bin"))) mirrorBin(path.join(target, ".bin"), path.join(tmp, ".bin"));
-    if (!fs.lstatSync(nm).isSymbolicLink()) throw Object.assign(new Error("not a link"), { code: "EEXIST" });
+    if (!fs.lstatSync(nm).isSymbolicLink()) throw new Error("not a link");
     const value = fs.readlinkSync(nm);
     fs.unlinkSync(nm);
     saved = value;
     fs.renameSync(tmp, nm);
     return { replaced: nm, target };
   } catch (e) {
-    const code = (e as NodeJS.ErrnoException).code;
-    if (saved !== null && code !== "ENOENT" && code !== "EEXIST" && code !== "ENOTEMPTY") {
-      // the link is gone and the mirror was not moved in: put the link back; if that fails keep the mirror, it is the only node_modules there is
+    try {
+      if (fs.lstatSync(nm).isDirectory()) {
+        removeOwn(tmp);
+        return null;
+      }
+    } catch {
+      // Missing or unreadable is not proof of replacement.
+    }
+    if (saved !== null) {
+      // We unlinked the old link and did not move in the mirror. Try to put the link back.
       try {
         linkDir(saved, nm);
       } catch (e2) {
         return {
           error: `${nm}: ${(e as Error).message}; restoring the link failed: ${(e2 as Error).message}`,
-          notice: `pi-foreman: could not replace the linked node_modules in ${dir} and could not restore the link; the per-package links are kept in ${tmp}; move that folder to ${nm}; do not run npm ci or npm install there`,
+          notice: `pi-foreman: could not replace the linked node_modules in ${dir} and could not restore the link; if ${tmp} still exists and ${nm} is absent, move the mirror there; do not run npm ci or npm install in this checkout`,
         };
       }
       removeOwn(tmp);
@@ -138,7 +151,6 @@ export function defuseLinkedNodeModules(dir: string, held: readonly string[]): D
       };
     }
     removeOwn(tmp);
-    if (code === "ENOENT" || code === "EEXIST" || code === "ENOTEMPTY") return null;
     return { error: `${nm}: ${(e as Error).message}` };
   }
 }
