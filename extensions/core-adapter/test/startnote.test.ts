@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { r11Rig } from "./_r11rig.ts";
-import { DATA_LINE, recordReport, storeFor } from "../reports.ts";
+import { DATA_LINE, foldRows, groupKeys, readRows, recordReport, setState, storeFor } from "../reports.ts";
 import { START_NOTE_ENTRY, START_NOTE_TYPE } from "../startnote.ts";
 
 type Msg = { customType: string; content: string; display?: boolean };
@@ -63,6 +63,22 @@ test("start note: texts are cut to 160 characters, at most 5 entry lines, the re
   assert.match(lines.at(-1)!, /^2 more\. /);
   for (const l of lines.slice(1, 6)) assert.ok(!l.includes("w".repeat(161)), "what is cut");
   assert.ok(lines.slice(1, 6).every((l) => l.includes(`"${"w".repeat(159)}`) || /w{100}/.test(l)));
+});
+
+test("start note: a reopened group names its member keys and reason in the message", async (t) => {
+  const r = await r11Rig(t, {});
+  const store = storeFor(r.project);
+  seed(r, "alpha", 2);
+  seed(r, "beta", 2);
+  const keys = foldRows(readRows(store.file)).map((e) => e.key);
+  assert.equal(groupKeys(store, keys, "merged report", "test").ok, true);
+  assert.equal(setState(store, keys[0], { state: "done", pr: 12 }, "test").ok, true);
+  recordReport({ cwd: r.project, role: "foreman", session: "regression", runId: null, source: "agent", repo: null, workspace: null, branch: null }, { kind: "rule", subject: "beta", what: "it happened again", effect: "blocked" }, store);
+  const [note] = notes(await messages(r));
+  const lines = note.content.split("\n");
+  assert.equal(lines.length, 3);
+  assert.ok(lines[1].includes(`members ${keys.join(", ")}`), lines[1]);
+  assert.match(lines[1], /reason "reopened after done \(PR #12\)"/);
 });
 
 test("start note: the triage hint of the other handler is still delivered in the same turn", async (t) => {

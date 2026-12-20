@@ -10,6 +10,7 @@ import { defuseLinkedNodeModules, nodeModulesIsLink } from "../linkguard.ts";
 import { packageModulesMissing, RUNNER_PRELOAD, worktreesLinkedInto } from "../registry.ts";
 import { installLines } from "../doctorlines.ts";
 import { posixOnly } from "./_platform.ts";
+import { npmCiReason } from "../../../setup.mjs";
 
 const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pf-linkguard-")));
 after(() => fs.rmSync(base, { recursive: true, force: true }));
@@ -34,7 +35,10 @@ function fakeRoot(): { root: string; nm: string } {
   fs.mkdirSync(path.join(nm, ".bin"));
   if (process.platform !== "win32") fs.symlinkSync("../alpha/bin/a.js", path.join(nm, ".bin", "a"));
   else fs.writeFileSync(path.join(nm, ".bin", "a.cmd"), "@echo off\n");
-  fs.writeFileSync(path.join(nm, ".package-lock.json"), '{"keep":true}\n');
+  const record = path.join(nm, ".package-lock.json");
+  fs.writeFileSync(record, '{"keep":true}\n');
+  const old = Math.floor(Date.now() / 1000) - 86_400;
+  fs.utimesSync(record, old, old);
   fs.mkdirSync(path.join(nm, ".cache"));
   return { root, nm };
 }
@@ -43,6 +47,7 @@ const dirLink = (target: string, at: string): void => fs.symlinkSync(target, at,
 test("a node_modules link into a held root becomes a real dir of per-package links", () => {
   const { root, nm } = fakeRoot();
   const wt = mk(`wt${++n}`);
+  fs.writeFileSync(path.join(wt, "package-lock.json"), "{}");
   dirLink(nm, path.join(wt, "node_modules"));
   assert.ok(nodeModulesIsLink(wt));
   const r = defuseLinkedNodeModules(wt, [root]);
@@ -57,10 +62,25 @@ test("a node_modules link into a held root becomes a real dir of per-package lin
   assert.equal(fs.lstatSync(path.join(out, "@sc", "beta")).isSymbolicLink(), true);
   assert.ok(fs.existsSync(path.join(out, "pi-subagents", "runner-peer-preload.mjs")));
   assert.equal(fs.lstatSync(path.join(out, ".bin")).isSymbolicLink(), false, ".bin is a real dir");
-  assert.equal(fs.existsSync(path.join(out, ".package-lock.json")), false, "the hidden lockfile is never linked or copied");
+  const record = path.join(out, ".package-lock.json");
+  assert.equal(npmCiReason(wt), "stale", "the mirror must not make an old install look fresh or missing");
+  const stat = fs.lstatSync(record);
+  assert.ok(stat.isFile(), "the install record is a real file, not a link");
+  assert.equal(stat.mtimeMs, fs.statSync(path.join(nm, ".package-lock.json")).mtimeMs);
+  assert.equal(fs.readFileSync(record, "utf8"), '{"keep":true}\n');
   assert.equal(fs.existsSync(path.join(out, ".cache")), false);
   assert.deepEqual(fs.readdirSync(wt).filter((x) => x.startsWith("node_modules.foreman-")), []);
   assert.equal(fs.readFileSync(path.join(nm, ".package-lock.json"), "utf8"), '{"keep":true}\n');
+});
+
+test("mirroring an install without a record leaves the record missing", () => {
+  const { root, nm } = fakeRoot();
+  fs.unlinkSync(path.join(nm, ".package-lock.json"));
+  const wt = mk(`wt${++n}`);
+  dirLink(nm, path.join(wt, "node_modules"));
+  const r = defuseLinkedNodeModules(wt, [root]);
+  assert.ok(r && "replaced" in r, JSON.stringify(r));
+  assert.equal(fs.existsSync(path.join(wt, "node_modules", ".package-lock.json")), false);
 });
 
 test("a real node_modules, a link elsewhere and a held root's own checkout are left alone", () => {

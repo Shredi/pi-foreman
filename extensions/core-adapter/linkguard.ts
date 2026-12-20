@@ -54,12 +54,21 @@ const isDir = (p: string): boolean => {
   }
 };
 
-/** One real dir at `to` holding one link per package directory of `from` (an `@scope` dir becomes a real dir of links). */
+/** One real dir at `to` holding the npm install record and links to the package directories in `from` (an `@scope` dir becomes a real dir of links). */
 function mirror(from: string, to: string): void {
   fs.mkdirSync(to);
   for (const name of fs.readdirSync(from)) {
-    if (name.startsWith(".")) continue; // `.package-lock.json`, `.cache` and the like are never linked or copied; `.bin` is handled by the caller
     const src = path.join(from, name);
+    if (name === ".package-lock.json") {
+      const st = fs.statSync(src);
+      if (st.isFile()) {
+        const dst = path.join(to, name);
+        fs.copyFileSync(src, dst);
+        fs.utimesSync(dst, st.atimeMs / 1000, st.mtimeMs / 1000); // keep an old install stale for setup's npmCiReason
+      }
+      continue;
+    }
+    if (name.startsWith(".")) continue; // other dotfiles stay out; `.bin` is handled by the caller
     if (!isDir(src)) continue;
     if (name.startsWith("@")) {
       fs.mkdirSync(path.join(to, name));
