@@ -117,7 +117,6 @@ import sys
 import tempfile
 import threading
 import time
-from contextlib import nullcontext
 from pathlib import Path
 
 LABEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,39}\Z")
@@ -4135,7 +4134,7 @@ def inside_path(root, path):
     return path == root or path.startswith(root + os.sep)
 
 
-def decide_closed_worktree(adir, entry, live, sessions, after=None, *, preview=False):
+def decide_closed_worktree(adir, entry, live, sessions, after=None):
     """Plan the worktree cleanup after the terminal phase. A keep can be permanent (no retry) or a failed check."""
     def keep(why, retry=True):
         return [ReapAction("keep:", why, after=after)], why if retry else None
@@ -4164,15 +4163,14 @@ def decide_closed_worktree(adir, entry, live, sessions, after=None, *, preview=F
         import foreman_config
         import safe_ops
         cfg = safe_ops.ops_config(foreman_config.load_config(agent_dir=str(adir))["config"])
-        with safe_ops.preview_git_probes() if preview else nullcontext():
-            branch = safe_ops.git(["rev-parse", "--abbrev-ref", "HEAD"], cwd)[1].strip()
-            if not branch or branch == "HEAD" or safe_ops.is_default_branch(cwd, branch, cfg["baseBranch"]):
-                return keep("worktree has no removable branch or is on the default branch", retry=False)
-            handoff = entry.get("handoff") if isinstance(entry.get("handoff"), str) and os.path.isabs(entry["handoff"]) else None
-            plain = safe_ops.workflow_archivable(cwd)  # tracked files or another case keep the old rules: no archive, no handoff needed
-            if not handoff and plain:
-                return keep("no handoff dir for the .workflow/ archive")
-            chk = safe_ops.check_worktree(cwd, cwd, cfg, top_level=(".workflow",) if plain else (), archive_workflow=True)
+        branch = safe_ops.git(["rev-parse", "--abbrev-ref", "HEAD"], cwd)[1].strip()
+        if not branch or branch == "HEAD" or safe_ops.is_default_branch(cwd, branch, cfg["baseBranch"]):
+            return keep("worktree has no removable branch or is on the default branch", retry=False)
+        handoff = entry.get("handoff") if isinstance(entry.get("handoff"), str) and os.path.isabs(entry["handoff"]) else None
+        plain = safe_ops.workflow_archivable(cwd)  # tracked files or another case keep the old rules: no archive, no handoff needed
+        if not handoff and plain:
+            return keep("no handoff dir for the .workflow/ archive")
+        chk = safe_ops.check_worktree(cwd, cwd, cfg, top_level=(".workflow",) if plain else (), archive_workflow=True)
     except Exception as e:  # noqa: BLE001 - a refusal or git failure leaves the worktree; the next pass retries
         return keep(strip_control(getattr(e, "name", None) or e)[:120])
 
@@ -4255,7 +4253,7 @@ def _reap_local_closed(adir, out=None, preview_closed=None):
             if dry_run:
                 cwd = os.path.realpath(s["cwd"]) if isinstance(s.get("cwd"), str) else None
                 if cwd not in planned_removals:
-                    actions, _ = decide_closed_worktree(adir, s, live, sessions, after=after, preview=True)
+                    actions, _ = decide_closed_worktree(adir, s, live, sessions, after=after)
                     run_reap_actions(actions, s, out)
                     if actions and actions[-1].verb == "remove worktree":
                         planned_removals.add(cwd)
@@ -4567,11 +4565,15 @@ def main(argv=None):
         if a.cmd == "list":
             return cmd_list(a)
         if a.cmd == "prune":
-            # The preview lazily imports the worktree checks. Don't populate their caches on a cold run.
-            previous = sys.dont_write_bytecode
-            sys.dont_write_bytecode = previous or a.dry_run
-            try:
+            if not a.dry_run:
                 return cmd_prune(a)
+            # Keep even lazy imports and worktree root probes from writing during preview.
+            previous = sys.dont_write_bytecode
+            sys.dont_write_bytecode = True
+            try:
+                import safe_ops
+                with safe_ops.preview_git_probes():
+                    return cmd_prune(a)
             finally:
                 sys.dont_write_bytecode = previous
         if a.cmd == "brief":

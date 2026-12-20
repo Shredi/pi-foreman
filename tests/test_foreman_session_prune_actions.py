@@ -252,6 +252,26 @@ class PruneActions(unittest.TestCase):
         self.assertEqual(self.calls, [("rm", "t9-child"), ("archive", str(handoff / "workflow")), ("worktree", str(wt))])
         self.assertTrue(self.stored()["worktreeDone"])
 
+    def assert_preview_does_not_make_temp_files(self, wt, handoff, config):
+        (self.adir / "foreman.json").write_text(json.dumps(config), "utf-8")
+        self.seed(entry("child", "closed", cwd=str(wt), handoff=str(handoff), worktreePending=True, reaped=True))
+        tmp = self.root / "probe-tmp"
+        tmp.mkdir()
+        with mock.patch.object(tempfile, "tempdir", str(tmp)), mock.patch.object(safe_ops, "_EMPTY_HOOKS", []):
+            self.assertIn("would archive", self.preview())
+        self.assertEqual(list(tmp.iterdir()), [])
+
+    def test_default_worktree_root_preview_writes_no_temp_files(self):
+        wt, handoff = self.worktree()
+        default = self.root / "repo.worktrees" / wt.name
+        default.parent.mkdir()
+        self.git(self.root / "repo", "worktree", "move", str(wt), str(default))
+        self.assert_preview_does_not_make_temp_files(default, handoff, {})
+
+    def test_relative_worktree_root_preview_writes_no_temp_files(self):
+        wt, handoff = self.worktree()
+        self.assert_preview_does_not_make_temp_files(wt, handoff, {"close": {"worktreeDir": "../wts/<repo>"}})
+
     def test_cold_cli_writes_no_foreman_bytecode(self):
         wt, handoff = self.worktree()
         self.seed(entry("child", "closed", cwd=str(wt), handoff=str(handoff), worktreePending=True, reaped=True))

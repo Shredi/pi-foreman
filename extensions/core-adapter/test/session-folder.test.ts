@@ -402,6 +402,30 @@ test("refresh: a clean folder fast-forwards to the fetched default branch, then 
   assert.equal(await h.refresh(), undefined);
 });
 
+for (const options of ["--squash", "--quit"]) {
+  test(`refresh: branch mergeOptions=${options} cannot override the fast-forward`, async (t) => {
+    const h = refreshRig(t);
+    git(h.main, "config", `branch.${h.folder.branch}.mergeOptions`, options);
+    const tip = h.advance();
+    const note = await h.refresh();
+    assert.equal(git(h.folder.path, "diff", "--cached", "--name-only"), "", "no staged leftovers");
+    assert.equal(h.head(), tip);
+    assert.match(note ?? "", /brought up to .* \(1 commits\)/);
+  });
+}
+
+test("refresh: a successful git merge that leaves HEAD unchanged is reported as not updated", async (t) => {
+  const h = refreshRig(t);
+  h.advance();
+  const real = childProcess.execFile;
+  patchExecFile(t, (file, args, opts, cb) => file === "git" && args.includes("merge")
+    ? real(file, ["rev-parse", "HEAD"], opts, cb) : real(file, args, opts, cb));
+  const note = await h.refresh();
+  assert.equal(h.head(), h.old);
+  assert.match(note ?? "", /1 commits behind .*; not updated: .*HEAD.*target/);
+  assert.doesNotMatch(note ?? "", /brought up/);
+});
+
 test("refresh: HEAD is pinned to the primary commit, with or without origin on a non-default branch", async (t) => {
   for (const remote of [false, true]) {
     const h = refreshRig(t, remote);

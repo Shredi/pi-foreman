@@ -217,8 +217,13 @@ export async function refreshSessionFolder({ main, folder, childState }: { main:
     const recheck = await folderMismatch(main, folder);
     if (recheck) return warn(notRecorded(recheck));
     if (await dirty()) return warn(changes);
-    const merge = await git(dir, ["merge", "--ff-only", "--no-overwrite-ignore", sha]);
-    return merge.code === 0 ? note(`brought up to ${label} (${behind} commits)`) : warn(merge.err || `git merge exited ${merge.code}`);
+    // Branch merge options can select a different operation entirely (e.g. --squash or --quit).
+    const merge = await git(dir, ["-c", `branch.${folder.branch}.mergeOptions=`, "merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", sha]);
+    if (merge.code !== 0) return warn(merge.err || `git merge exited ${merge.code}`);
+    const head = await git(dir, ["--no-optional-locks", "rev-parse", "--verify", "HEAD"]);
+    if (head.code !== 0) return warn(`could not verify HEAD after git merge: ${head.err || `git rev-parse exited ${head.code}`}`);
+    if (head.out !== sha) return warn(`git merge left HEAD at ${head.out}, not the target ${sha}`);
+    return note(`brought up to ${label} (${behind} commits)`);
   } catch (e) {
     const counts = [behind === undefined ? null : `${behind} commits behind`, own === undefined ? null : `${own} own commits`].filter(Boolean).join(", ");
     return note(`not checked against the base: ${(e as Error).message}${counts ? ` (${counts})` : ""}`);
