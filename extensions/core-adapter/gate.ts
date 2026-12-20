@@ -418,6 +418,10 @@ function payloadFloors(tool: string, inp: Record<string, unknown>, env: FloorEnv
       const h = typeof v === "string" && v ? secretPath(v, env) : null;
       if (h) return h;
     }
+    if (tool === "pr_create" && typeof inp.bodyFile === "string" && inp.bodyFile) {
+      const h = secretPath(inp.bodyFile, env);
+      if (h) return h;
+    }
     // the upload paths of pr_create / pr_attach are structured fields: only their free text (title, body, caption) is exempt
     if (tool === "pr_create" || tool === "pr_attach") {
       for (const e of Array.isArray(inp.attach) ? inp.attach : []) {

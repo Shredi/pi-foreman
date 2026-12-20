@@ -2,7 +2,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import * as fs from "node:fs";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import { validateToolArguments } from "@earendil-works/pi-ai/utils/validation";
 import * as os from "node:os";
 import * as path from "node:path";
 import { registerPrPack } from "../gitpack.ts";
@@ -11,8 +13,10 @@ import { PrWatches } from "../prwatch.ts";
 import { BODY_MAX_BYTES, REVIEWS_CLOSE, REVIEWS_OPEN, bodyWithReviews, mergeReviewsBlock, reviewFactsFor, reviewsBlock, reviewsLine } from "../prbody.ts";
 import type { ReviewRecord } from "../reviews.ts";
 import type { Spawner } from "../spawn.ts";
+import { baseFloorEnv } from "../gate.ts";
+import { posixOnly } from "./_platform.ts";
 
-type Tool = { name: string; execute: (...a: unknown[]) => Promise<{ content: { text: string }[] }> };
+type Tool = { name: string; execute: (...a: unknown[]) => Promise<{ content: { text: string }[]; isError?: boolean }> };
 const URL = "https://ghe.example.com/acme/app/pull/12";
 const out = (o: Record<string, unknown>) => ({ code: 0, stdout: JSON.stringify(o) + "\n", stderr: "", timedOut: false });
 const repo = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pf-prbody-")));
@@ -23,11 +27,13 @@ test.after(() => fs.rmSync(repo, { recursive: true, force: true }));
 
 const prePass = (extra: Partial<ReviewRecord> = {}): ReviewRecord => ({ role: "reviewer", verdict: "pass", head: HEAD, kind: "code", occasion: "pre-pr", run: "run-9", suites: [{ command: "npm test", result: "pass" }], ...extra });
 
-function setup(records: ReviewRecord[]) {
+function setup(records: ReviewRecord[], scratchDir?: string) {
   const tools = new Map<string, Tool>();
   const bodies: unknown[] = [];
+  const calls: { op: string; args: Record<string, unknown> }[] = [];
   const spawner: Spawner = async (_c, _a, opt) => {
     const req = JSON.parse(opt.input ?? "{}") as { op: string; args: Record<string, unknown> };
+    calls.push(req);
     bodies.push(req.args.body);
     return out({ ok: true, action: "pr_create", number: 12, url: URL, head: "feat", base: "main" });
   };
@@ -36,10 +42,16 @@ function setup(records: ReviewRecord[]) {
     python: "/py", isChild: false, packOn: true, config: { prHost: "auto" }, gateOn: false, reviewed: async () => [], records: async () => records, watches, trace: () => {},
     tracker: { hostAllowed: async () => true, repoFor: async () => ({ host: "ghe.example.com", repo: "acme/app" }) },
     track: async () => "added", githubHosts: () => ({ hosts: ["ghe.example.com"] }),
+    bodyFileContext: () => scratchDir ? { scratchDir, env: baseFloorEnv(repo) } : null,
   };
   registerPrPack({ registerTool: (t: unknown) => void tools.set((t as Tool).name, t as Tool) } as never, { isChild: false, session: async () => session, script: "/s.py", spawner, env: () => ({}), pushRefusal: async () => null });
-  const create = (body: string) => tools.get("pr_create")!.execute("id", { title: "T", body }, undefined, undefined, { cwd: repo });
-  return { create, bodies, watches };
+  const call = (params: Record<string, unknown>) => {
+    const tool = tools.get("pr_create")!;
+    const input = validateToolArguments(tool as never, { type: "toolCall", id: "id", name: tool.name, arguments: { title: "T", ...params } });
+    return tool.execute("id", input, undefined, undefined, { cwd: repo });
+  };
+  const create = (body: string) => call({ body });
+  return { create, call, calls, bodies, watches };
 }
 
 test("a PASS on the head: the body gets the block appended, the lines before it untouched, and the watch is seeded", async () => {
@@ -77,6 +89,85 @@ test("a body that would pass the cap with the block is sent unchanged and the re
   assert.equal(x.bodies[0], big);
   assert.match(r.content[0].text, /not written: the body with it would be over 65536 bytes/);
 });
+
+test("bodyFile: reads UTF-8 before merging Reviews and sends only the body to the host", async () => {
+  const scratch = fs.mkdtempSync(path.join(repo, "drafts-"));
+  const file = path.join(scratch, "pr.md");
+  const body = "## Summary\n\nGrüße";
+  fs.writeFileSync(file, body);
+  const x = setup([prePass()], scratch);
+  await x.call({ bodyFile: path.relative(repo, file) });
+  assert.equal(x.calls[0]?.args.body, `${body}\n\n## Reviews\n\n${reviewsBlock(reviewFactsFor([prePass()], HEAD)!)}\n`);
+  assert.equal(Object.hasOwn(x.calls[0].args, "bodyFile"), false);
+});
+
+test("bodyFile: exactly 65536 UTF-8 bytes are accepted", async () => {
+  const scratch = fs.mkdtempSync(path.join(repo, "drafts-"));
+  const file = path.join(scratch, "pr.md");
+  const body = "é".repeat(BODY_MAX_BYTES / 2);
+  fs.writeFileSync(file, body);
+  const x = setup([], scratch);
+  await x.call({ bodyFile: file });
+  assert.equal(x.calls[0]?.args.body, body);
+});
+
+for (const [name, pattern, skip] of [
+  ["outside scratch", /inside.*scratch/, false],
+  ["symlink to outside scratch", /inside.*scratch/, posixOnly],
+  ["symlink to a protected file in scratch", /secret-path/, posixOnly],
+  ["protected name in scratch", /secret-path/, false],
+  ["protected symlink name with a safe target", /secret-path/, posixOnly],
+  ["directory", /regular file/, false],
+  ["oversized", /65536 bytes/, false],
+  ["invalid UTF-8", /valid UTF-8/, false],
+  ["missing file", /bodyFile.*(?:read|exist)/, false],
+  ["both arguments", /exactly one.*body.*bodyFile/, false],
+  ["neither argument", /exactly one.*body.*bodyFile/, false],
+  ["disabled scratch", /scratch.*disabled/, false],
+] as const) {
+  test(`bodyFile: refuses ${name} without a host call`, { skip }, async (t) => {
+    const scratch = fs.mkdtempSync(path.join(repo, "drafts-"));
+    const outside = path.join(repo, "outside.md");
+    const protectedFile = path.join(scratch, ".env");
+    const draft = path.join(scratch, "pr.md");
+    const paths = [outside, protectedFile, draft, scratch];
+    fs.writeFileSync(outside, "fixture");
+    if (name === "protected symlink name with a safe target") fs.symlinkSync(draft, protectedFile);
+    else fs.writeFileSync(protectedFile, "fixture");
+    if (name === "symlink to outside scratch") fs.symlinkSync(outside, draft);
+    else if (name === "symlink to a protected file in scratch") fs.symlinkSync(protectedFile, draft);
+    else if (name === "oversized") fs.writeFileSync(draft, "é".repeat(BODY_MAX_BYTES / 2) + "x");
+    else if (name === "invalid UTF-8") fs.writeFileSync(draft, Buffer.from([0xc3, 0x28]));
+    else if (name !== "missing file") fs.writeFileSync(draft, "fixture");
+    const open = fs.openSync;
+    const readFile = fs.readFileSync;
+    const reads = new Set<string>();
+    const noteRead = (p: unknown) => { if (paths.includes(String(p))) reads.add(String(p)); };
+    const openSpy = t.mock.method(fs, "openSync", (...args: Parameters<typeof open>) => {
+      noteRead(args[0]);
+      return open(...args);
+    });
+    const readSpy = t.mock.method(fs, "readFileSync", (...args: Parameters<typeof readFile>) => {
+      noteRead(args[0]);
+      return readFile(...args);
+    });
+    syncBuiltinESMExports();
+    try {
+      const x = setup([], name === "disabled scratch" ? undefined : scratch);
+      const bodyFile = name === "outside scratch" ? outside : name.startsWith("protected") ? protectedFile : name === "directory" ? scratch : draft;
+      const params = name === "neither argument" ? {} : { bodyFile, ...(name === "both arguments" ? { body: "inline" } : {}) };
+      const result = await x.call(params);
+      assert.deepEqual(x.calls, [], "no host call");
+      assert.deepEqual([...reads], name === "invalid UTF-8" ? [draft] : []);
+      assert.equal(result.isError, true);
+      assert.match(result.content[0].text, pattern);
+    } finally {
+      readSpy.mock.restore();
+      openSpy.mock.restore();
+      syncBuiltinESMExports();
+    }
+  });
+}
 
 test("the unit pieces: line forms, merge and cap", () => {
   assert.equal(reviewsLine({ head: HEAD, occasion: "pre-pr", run: "r" }), `Pre-pr review: PASS on ${HEAD.slice(0, 7)} (run r; suites: none named)`);

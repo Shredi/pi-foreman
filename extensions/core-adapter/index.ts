@@ -287,7 +287,7 @@ import { SteerReader } from "./steer.ts";
 import { HOLD_DESCRIPTION, HOLD_NEEDS_NOTE_TEXT, HOLD_NONE_TEXT, HOLD_NOTE_MAX, HOLD_OFF_TEXT, HOLD_SET_TEXT, HOLD_TOOL, holdPrWatchWarning } from "./hold.ts";
 import { FLOORS, floorOf, isRisk, RISKS, riskSet } from "./tierfloor.ts";
 import { foremanTriage, GATED_TOOLS, isTriaged, OUTWARD_TOOLS, SCOPED_LOWERING_RULE, SCOPE_MAX, triageAdvice, triageGateBlock, triageRefusals, TRIAGE_RULES, TRIAGE_TOOL, triageScope, trivialPathAdvice, type TriageFacts, type TriageRefusal } from "./triage.ts";
-import { allowedShellDirs, editModeAdvice, editModeBlock, editModeOf, projectChange, scratchDirOf } from "./editmode.ts";
+import { allowedShellDirs, editModeAdvice, editModeBlock, editModeOf, projectChange, scratchDirOf, scratchRoot as editScratchRoot } from "./editmode.ts";
 import type { EditMode } from "./editmode.ts";
 import { familyWarnings, modelGaps, splitSpec } from "./modelcheck.ts";
 import { ChildLadder, childMaxTurns, climbHint, contextCap, topClimbHint, hasStrongRung, LadderState, ledgerLines, onBottomRung, RANK_CAPPED_REASON, revisionClimb, strongAbove, strongOnRevision, type Climb } from "./ladder.ts";
@@ -8360,6 +8360,13 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       isChild: s.isChild,
       packOn: s.prPack,
       config: prOpsConfig(s),
+      bodyFileContext: () => {
+        const { mode, scratchDir } = editModeOfSession(s);
+        if (mode === "readonly") return null;
+        const workspace = nativeResolver(workspaceOf(s.cwd).root);
+        const scratch = workspace && editScratchRoot(workspace, scratchDir, platform);
+        return scratch ? { scratchDir: scratch, env: floorEnvOf(s, ctx.cwd, sessionDirOf(ctx)) } : null;
+      },
       gateOn: get(s.config.config, "ceremony.reviewBeforePr") !== false,
       cover: (cwd, head) => coverHead(s, head, cwd),
       reviewed: async () => {

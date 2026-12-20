@@ -206,7 +206,7 @@ export function foldRows(rows: readonly Json[]): Entry[] {
       if (typeof r.count === "number" && Number.isInteger(r.count) && r.count >= 1) e.counted += r.count; // a migrated row stands for `count` sessions
       else if (session) e.sessions.add(session);
       if (e.state === "expired") Object.assign(e, { state: "open", stateTs: null, label: null, pr: null, reason: null });
-      else if (e.state === "done") Object.assign(e, { state: "open", stateTs: null, label: null, pr: null, reason: `reopened after done${e.pr ? ` (PR #${e.pr})` : ""}` }); // the done row stays in the file; show prints this reason
+      else if (e.state === "done") Object.assign(e, { state: "open", stateTs: null, label: null, pr: null, reason: `reopened after done${e.pr ? ` (PR #${e.pr})` : ""}` }); // the done row stays in the file; list and show print this reason
     } else if (r.row === "state") {
       const e = entries.get(canon(str(r.key) ?? ""));
       const state = r.state as State;
@@ -461,8 +461,8 @@ export function quoted(text: string, cut = SHOW_CUT): string {
 
 /** One line of a listing. */
 export function entryLine(e: Entry, cut = SHOW_CUT): string {
-  const extra = [e.state === "planned" && e.label ? `round ${quoted(e.label, 60)}` : "", e.state === "done" && e.pr ? `PR #${e.pr}` : "", e.state === "dropped" && e.reason ? `reason ${quoted(e.reason, 60)}` : ""].filter(Boolean).join(" ");
-  return `- ${e.key} [${e.state}] x${e.count} ${e.kind}/${e.effect} subject ${quoted(e.subject, cut)} what ${quoted(e.what, cut)}${e.suggest ? ` suggest ${quoted(e.suggest, cut)}` : ""}${e.name ? ` group ${quoted(e.name, cut)}` : ""}${extra ? ` ${extra}` : ""}`;
+  const extra = [e.state === "planned" && e.label ? `round ${quoted(e.label, cut)}` : "", e.state === "done" && e.pr ? `PR #${e.pr}` : "", (e.state === "dropped" || e.state === "open") && e.reason ? `reason ${quoted(e.reason, cut)}` : ""].filter(Boolean).join(" ");
+  return `- ${e.key} [${e.state}] x${e.count} ${e.kind}/${e.effect} subject ${quoted(e.subject, cut)} what ${quoted(e.what, cut)}${e.suggest ? ` suggest ${quoted(e.suggest, cut)}` : ""}${e.name ? ` group ${quoted(e.name, cut)}` : ""}${e.keys.length > 1 ? ` members ${e.keys.join(", ")}` : ""}${extra ? ` ${extra}` : ""}`;
 }
 
 /** The listing: the fixed data line, then one line per entry (or `no entries`). */
