@@ -26,16 +26,10 @@ export interface ReviewRecord {
   why?: NoHeadWhy;
   /** Loop guard (reviewloop.ts): `code` (a counting item or pre-pr review) or `plan` (a plan review, never a PR-gate verdict). Absent in a record from before the guard. */
   kind?: ReviewKind;
-  /** What the round reviewed (tree hash of the checkout, or the plan version hash); "" = unknown. */
+  /** The reviewed plan version hash. */
   state?: string;
   /** The finding set of the round's report (reviewloop.ts sigOf). */
   sig?: string[];
-  /** Foreman work (builder launches and run ends plus project edits, `s.work`) when the round was recorded; the loop guard reads growth between two code rounds as progress (reviewloop.ts). Absent in a record from before it. */
-  work?: number;
-  /** Chase keys (`fc:<file>:<class>`, reviewloop.ts chaseKeysOf) of a code FAIL; absent: none. */
-  chase?: string[];
-  /** Record order in the session, shared with the high-stakes runs (1 + the highest of both when appended); absent in a record from before it. */
-  seq?: number;
   /** The review's occasion when the verdict was recorded (`pre-pr` or `item`); absent in a record from before it: such a record is not a `[pre-pr]` PASS (prready.ts). */
   occasion?: "item" | "pre-pr";
   /** The reviewed content: tree id of the work tree without `.workflow/` when it was the same at launch and at the verdict (a tree that changed while the reviewer ran is never recorded). A commit with exactly this tree gets an alias record (`via`); absent in a record from before it. */
@@ -348,9 +342,6 @@ export function reviewsOfEntry(v: unknown): ReviewRecord[] {
       ...(r.kind === "plan" || r.kind === "code" ? { kind: r.kind } : {}),
       ...(typeof r.state === "string" ? { state: r.state } : {}),
       ...(sig ? { sig } : {}),
-      ...(typeof r.work === "number" && Number.isInteger(r.work) && r.work >= 0 ? { work: r.work } : {}),
-      ...(Array.isArray(r.chase) && r.chase.every((x) => typeof x === "string") && r.chase.length > 0 ? { chase: (r.chase as string[]).slice(0, MAX_SIG) } : {}),
-      ...(typeof r.seq === "number" && Number.isInteger(r.seq) && r.seq > 0 ? { seq: r.seq } : {}),
       ...(r.occasion === "item" || r.occasion === "pre-pr" ? { occasion: r.occasion } : {}),
       ...(typeof r.tree === "string" && /^[0-9a-f]{40,64}$/.test(r.tree) ? { tree: r.tree } : {}),
       ...(r.via === "same_tree" ? { via: "same_tree" as const } : {}),

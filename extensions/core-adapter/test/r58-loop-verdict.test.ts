@@ -8,7 +8,7 @@ import type { VerdictFinding } from "../verdict.ts";
 const fail = (state: string, ...sig: string[]): LoopRound => ({ verdict: "fail", state, sig });
 const pass = (state: string): LoopRound => ({ verdict: "pass", state, sig: [] });
 
-test("loopVerdict table", () => {
+test("loopVerdict table for plan repeat and stalled", () => {
   const rows: [string, LoopRound | null, LoopRound, ReturnType<typeof loopVerdict>][] = [
     ["first round never trips", null, fail("s1", "item:1"), null],
     ["same sig, new diff = repeat", fail("s1", "item:1"), fail("s2", "item:1"), "repeat"],

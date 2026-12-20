@@ -262,9 +262,7 @@ const BLOCK_CONFIRM: BlockClass = { on: "owner", kind: "confirm" };
 const BLOCK_PARENT: BlockClass = { on: "parent", kind: "parent-ask" };
 import { completedAgents, CritiqueCounter, initialRounds, isOwnerPrompt, NOTIFY_TYPE, onReviewDone, REVIEW_ROLES, rulingReset, walkLaunch, type Verdict } from "./rounds.ts";
 import type { LaunchRounds, RoundState } from "./rounds.ts";
-import { chaseKeysOf, chaseOf, loopRefusal, loopRefusalParented, loopVerdictOf, sigOf, stopApplies } from "./reviewloop.ts";
-import type { ChaseEntry } from "./reviewloop.ts";
-import type { LoopStop, ReviewKind } from "./reviewloop.ts";
+import { capEarlierFindings, capOfEntry, capVerdict, liftCap, loopRefusal, loopRefusalParented, loopVerdictOf, openReviewAnswers, sigOf, stopApplies, type CapRecord, type CapState, type LoopStop } from "./reviewloop.ts";
 import { getShellConfig as piGetShellConfig } from "@earendil-works/pi-coding-agent";
 import { applyBgAddonDefaults, bgBashNotice, resolveBgShell } from "./bgshell.ts";
 import { shellPathSetting } from "./bg.ts";
@@ -515,6 +513,7 @@ interface Session {
   builderModels: Map<string, string>;
   /** Foreman only: the loop guard's stop (reviewloop.ts): builder and reviewer launches are refused while set; persisted in the ceremony-state entry (planstate.ts). */
   loopStop: LoopStop | null;
+  cap: CapState;
   /** Plan phase (persisted in the ceremony-state entry): .workflow-only writes, explorers without a ledger, no builder. Entered by PI_FOREMAN_PLAN_PHASE=1 or /foreman plan; left by a checkpoint approval, /foreman plan off, or below heavy in a phase a parent's launch started by the session's plan-review PASS. */
   planPhase: boolean;
   /** The steward watch (steward.ts): `steward.active` is the one fact that lets a launch use `model: "top"`. Session state, never read from text. */
@@ -1381,6 +1380,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       attention: new AttentionNotices(),
       builderModels: new Map(),
       loopStop: null,
+      cap: capOfEntry({}),
       planPhase: !isChild && process.env.PI_FOREMAN_PLAN_PHASE === "1",
       steward: new StewardWatch({
         cwd: () => s.cwd,
@@ -1686,7 +1686,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       if (!s.isChild) s.trace?.emit({ event: "tier", tier: next.tier, reason }); // D7: a tier event is the foreman's triage
       if (next.source === "user") {
         s.round = initialRounds();
-        s.loopStop = null;
+        liftReviewStops(s);
       }
       persistRounds(s);
     }
@@ -1734,6 +1734,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       planPhaseOrigin: s.planPhaseOrigin,
       reviews: s.reviews,
       loopStop: s.loopStop,
+      cap: s.cap,
       builderModels: Object.fromEntries(s.builderModels),
       gate: persistedGate({ ...s.steps }, s.reviewGates, s.passMarks, s.runningBuilders),
       sentBack: s.sentBack,
@@ -2108,9 +2109,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       const h = await reviewedHeadVia(start, trees, dir, await headOf(dir));
       const n = verdict === "fail" ? s.hs.recordFail(root, h.head, r.text, { repoKey: await repoKeyOf(root), gateKey: key || null, failAt }) : s.hs.record(root, verdict, h.head, r.text);
       if (n === 0) return;
-      const chase = verdict === "fail" ? chaseKeysOf(r.findings, root) : [];
-      s.hs.tagRound(root, { seq: nextRoundSeq(s), ...(chase.length > 0 ? { chase } : {}) });
-      chaseCheck(s, runId, s.hs.state().runs.findLast((x) => x.cwd === root));
+      recordCodeCap(s, await rootOf(dir) ?? dir, runId, h.head, verdict, r);
       if (verdict === "fail") {
         const live = liveRecords(s.reviews, s.hs.state().runs);
         if (live.length !== s.reviews.length) s.reviews.splice(0, s.reviews.length, ...live); // stale aliases do not persist
@@ -2384,7 +2383,13 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       return { line: "pi-foreman: no session folder was made: a builder already worked in this session's own checkout, so launches stay there." };
     }
     if (!s.sessionFolder && !bare.some((e) => e.agent === "builder")) return { line: "", ...(primary ? { primary } : {}) };
-    if (!s.sessionFolder && !(await primaryCheckout(s.cwd))) return { line: "" };
+    if (!s.sessionFolder) {
+      if (!(await primaryCheckout(s.cwd))) return { line: "" };
+      // Before a session folder exists, a bare builder belongs to the session checkout. Do not create a folder to route around its stop.
+      await s.reviewSync;
+      const stopped = await checkoutCapRefusal(s, input, hsDirOf(ctx, input, bare[0]));
+      if (stopped) return { refuse: stopped };
+    }
     const r = await ensureSessionFolder({ cwd: s.cwd, sessionId: s.id, sessionName: pi.getSessionName?.(), worktreeDir: get(s.config.config, "close.worktreeDir"), branchPrefix: get(s.config.config, "sessions.worktree.branchPrefix"), recorded: s.sessionFolder });
     if ("reason" in r) {
       s.trace?.emit({ event: "launch_refused", reason: "session_folder", tier: s.ceremony.tier, ...launchDeny(input) });
@@ -2560,6 +2565,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     if (s.reviews.length === 0) s.reviews.push(...e.reviews); // the PR gate's verdicts and heads (reviews.ts)
     if (e.highStakes && s.hs.isEmpty()) s.hs.load(e.highStakes); // nothing counts as running after a reload
     s.loopStop = e.loopStop ?? null;
+    s.cap = capOfEntry({ ...e });
     s.builderModels = new Map(Object.entries(e.builderModels ?? {}));
     if (reason !== "fork") restoreGate(s, e);
     if (reason !== "fork") s.hsReminded = e.hsReminded ?? null;
@@ -4322,13 +4328,12 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           let nth = 0;
           for (const r of reviewsWithOutput(data, counting)) {
             const full = counting[nth]?.role === r.role ? counting[nth] : undefined;
-            const first = nth++ === 0;
+            nth++;
             const factsRoot = memoryRoot(s, runId, r.cwd);
             s.mem.setFailOpen(factsRoot, r.verdict === "fail");
             s.reviewSync = s.reviewSync.then(async () => {
               const cwd = r.cwd ?? resumedCheckout ?? s.cwd;
               const h = await reviewedHeadVia(start, startTrees, cwd, await headOf(cwd));
-              const prev = s.reviews.findLast((x) => x.kind === "code" && !x.via); // an alias (coverHead) is no review round
               const top = await rootOf(cwd);
               const endTree = await worktreeTree(cwd, true);
               const tree = reviewedTree(startTreesWf, cwd, endTree);
@@ -4336,8 +4341,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
               const launched = s.ledgerByRun.get(runId)?.review?.attach;
               const prRiskTags = full?.occasion === "pre-pr" ? s.riskByRun.get(runId) ?? s.ledgerByRun.get(runId)?.review?.risk : undefined;
               const released = launched && top && r.verdict === "pass" && full?.occasion === "pre-pr" ? rehashAttach(launched, top) : null;
-              const chase = r.verdict === "fail" && top && full ? chaseKeysOf(full.findings, top) : [];
-              const rec: ReviewRecord = { role: r.role, verdict: r.verdict, head: h.head, ...(top ? { cwd: top } : {}), ...(chase.length > 0 ? { chase } : {}), seq: nextRoundSeq(s), ...(h.why ? { why: h.why } : {}), ...(full && (full.occasion === "pre-pr" || full.occasion === "item") ? { occasion: full.occasion } : {}), ...(await loopFieldsOf(s, runId, full, "code", Promise.resolve(endTree))), ...(tree ? { tree } : {}), ...(startAt !== undefined ? { at: startAt } : {}), run: runId, ...(full?.suites.length ? { suites: full.suites } : {}), ...(released?.kept.length ? { attach: released.kept } : {}), ...(prRiskTags?.length ? { risk: [...prRiskTags] } : {}) };
+              const rec: ReviewRecord = { role: r.role, verdict: r.verdict, head: h.head, ...(top ? { cwd: top } : {}), kind: "code", ...(h.why ? { why: h.why } : {}), ...(full && (full.occasion === "pre-pr" || full.occasion === "item") ? { occasion: full.occasion } : {}), ...(tree ? { tree } : {}), ...(startAt !== undefined ? { at: startAt } : {}), run: runId, ...(full?.suites.length ? { suites: full.suites } : {}), ...(released?.kept.length ? { attach: released.kept } : {}), ...(prRiskTags?.length ? { risk: [...prRiskTags] } : {}) };
               appendReview(s.reviews, rec);
               if (rec.verdict === "fail") s.mem.setFailHead(factsRoot, rec.head ?? null); // the head the next re-review there starts from
               if (rec.verdict === "pass" && (rec.occasion === "pre-pr" || rec.occasion === "item")) await hsNormalPass(s, rec.cwd ?? cwd, runId, rec.head).catch(() => undefined); // clears a high-stakes FAIL when this run got its findings
@@ -4345,7 +4349,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
               if (rec.verdict === "pass" && rec.occasion === "pre-pr") s.sentBack = false; // only a [pre-pr] PASS ends a send-back
               s.sentBackHeads = sentBackUnmark(s.sentBackHeads, rec);
               s.live?.flush(); // the pill's review facts
-              if (first) loopCheck(s, runId, prev, rec);
+              if (full) recordCodeCap(s, top ?? cwd, runId, h.head, r.verdict, full);
               // pi-subagents wrote the run's output file before this run-end event; the last line names the head the verdict covers
               if (r.outputPath) appendHeadLine(r.outputPath, h, [suitesLine(rec.suites, rec.verdict === "pass" && rec.occasion === "pre-pr"), ...(launched ? [released ? `attach: released ${released.kept.map((a) => a.path).join(", ") || "none"}${released.dropped.length ? `; not released (changed, missing or no longer inside the checkout since the launch): ${released.dropped.join(", ")}` : ""}` : "attach: none released (the verdict is not a [pre-pr] PASS)"] : [])].filter((x): x is string => !!x).join("\n") || null);
               s.trace?.emit({ event: "review_recorded", role: r.role, runId, verdict: r.verdict, head: h.head, why: h.why, ...(h.via ? { via: h.via } : {}) });
@@ -4422,38 +4426,41 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     return s.plan?.path ?? null;
   }
 
-  /** Loop guard (reviewloop.ts): the kind, state and finding set of a counting review round, for its ReviewRecord. */
-  async function loopFieldsOf(s: Session, runId: string, r: ReviewResult | undefined, kind: ReviewKind, state: Promise<string | null>): Promise<Pick<ReviewRecord, "kind" | "state" | "sig" | "work">> {
-    return { kind, state: (await state) ?? "", sig: r?.verdict === "fail" ? sigOf(r.items, r.findings) : [], work: s.work.builders + s.work.edits };
-  }
-
-  /** Loop guard: the round just recorded (last of its kind in `s.reviews`) against `prev`, the last round of that kind before the run; a trip sets the stop. One round per run. */
-  function loopCheck(s: Session, runId: string, prev: ReviewRecord | undefined, cur: ReviewRecord, plan: string | null = s.plan?.path ?? null): void {
-    if (!cur.kind) return;
-    const rule = loopVerdictOf(cur.kind, prev ? { verdict: prev.verdict, state: prev.state ?? "", sig: prev.sig ?? [], ...(prev.work !== undefined ? { work: prev.work } : {}) } : null, { verdict: cur.verdict, state: cur.state ?? "", sig: cur.sig ?? [], ...(cur.work !== undefined ? { work: cur.work } : {}) });
-    if (!rule) {
-      if (cur.kind === "code") chaseCheck(s, runId, cur);
-      return;
-    }
-    s.loopStop = { rule, kind: cur.kind, sig: cur.sig ?? [], ...(plan ? { plan } : {}) };
-    s.trace?.emit({ event: "review_loop", rule, kind: cur.kind, runId });
+  /** The plan-review stop is independent of any code cap stops. */
+  function loopCheck(s: Session, runId: string, prev: ReviewRecord | undefined, cur: ReviewRecord, plan: string): void {
+    const rule = loopVerdictOf("plan", prev ? { verdict: prev.verdict, state: prev.state ?? "", sig: prev.sig ?? [] } : null, { verdict: cur.verdict, state: cur.state ?? "", sig: cur.sig ?? [] });
+    if (!rule) return;
+    s.loopStop = { rule, kind: "plan", sig: cur.sig ?? [], plan };
+    s.trace?.emit({ event: "review_loop", rule, kind: "plan", runId });
     persistCeremonyState(s);
   }
 
-  /** The record order number of the next code review record or high-stakes run: 1 + the highest of both in the session. */
-  function nextRoundSeq(s: Session): number {
-    return 1 + Math.max(0, ...s.reviews.map((x) => x.seq ?? 0), ...s.hs.state().runs.map((x) => x.seq ?? 0));
+  function reviewStopText(s: Session, stop: LoopStop | CapRecord): string {
+    const off = ledgerHelperMode(get(s.config.config, "ceremony.ledgerHelper")) === "off";
+    return process.env.PI_FOREMAN_HANDOFF_DIR?.trim() && process.env.PI_FOREMAN_PARENT_INTERCOM?.trim()
+      ? loopRefusalParented(stop, process.env[REMOTE_PARENT_ENV] === "1", off)
+      : loopRefusal(stop, off);
   }
 
-  /** Loop guard, chase rule (reviewloop.ts chaseOf): `cur`, a code record or high-stakes run just recorded, against the round before it in the same checkout over all code records and high-stakes runs; a trip sets the stop. */
-  function chaseCheck(s: Session, runId: string, cur: ChaseEntry | undefined, plan: string | null = s.plan?.path ?? null): void {
-    if (!cur) return;
-    const rounds: ChaseEntry[] = [...s.reviews.filter((x) => x.kind === "code" && !x.via), ...s.hs.state().runs];
-    const shared = chaseOf(rounds, cur);
-    if (!shared) return;
-    s.loopStop = { rule: "chase", kind: "code", sig: shared, ...(plan ? { plan } : {}) };
-    s.trace?.emit({ event: "review_loop", rule: "chase", kind: "code", runId });
-    persistCeremonyState(s);
+  async function checkoutCapRefusal(s: Session, input: Record<string, unknown>, cwd: string): Promise<string | undefined> {
+    if (!Object.keys(s.cap.capStop).length) return;
+    const stop = s.cap.capStop[await rootOf(cwd) ?? cwd];
+    if (!stop) return;
+    s.trace?.emit({ event: "launch_refused", reason: "review_loop", tier: s.ceremony.tier, rule: "cap", kind: "code", ...launchDeny(input) });
+    return reviewStopText(s, stop);
+  }
+
+  function recordCodeCap(s: Session, checkout: string, runId: string, head: string | null, verdict: "pass" | "fail", r: ReviewResult): void {
+    const wasStopped = !!s.cap.capStop[checkout];
+    const stop = capVerdict(s.cap, checkout, runId, head, verdict, r.findings, r.items);
+    if (!stop) return;
+    if (!wasStopped) s.trace?.emit({ event: "review_loop", rule: "cap", kind: "code", runId });
+    pi.sendMessage({ customType: "pi-foreman-review-loop", content: reviewStopText(s, stop).replace("launch refused", "review stopped"), display: true }, { triggerTurn: false });
+  }
+
+  function liftReviewStops(s: Session): void {
+    s.loopStop = null;
+    liftCap(s.cap);
   }
 
   /** A panel shadow launch (panel.ts): it never counts for steps, rounds or review_done. */
@@ -5843,6 +5850,14 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           return { block: true, reason: shadow.message };
         }
         if (shadow.kind === "launch") input.task = shadow.task;
+        if (!s.isChild && actionOf(input) === null && shadow.kind !== "launch") {
+          await s.reviewSync;
+          if (Object.keys(s.cap.capStop).length) for (const e of launchEntries(input)) {
+            if (e.agent !== "builder" && !(typeof e.agent === "string" && REVIEW_ROLES.includes(e.agent) && occasions.get(e) !== "second-opinion")) continue;
+            const reason = await checkoutCapRefusal(s, input, hsDirOf(ctx, input, e));
+            if (reason) return { block: true, reason };
+          }
+        }
         const reviewerNotes: string[] = [];
         if (reviewer && picked && shadow.kind !== "launch") {
           const asked = reviewer.model ?? input.model;
@@ -5953,7 +5968,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           await s.reviewSync; // a review round still being recorded lands (and may set the stop) before the gate reads it
           if (s.loopStop && stopApplies(s.loopStop, launchPlanKey(s, ctx, input, occasions)) && (subagentAgents(input).includes("builder") || [...occasions].some(([e, o]) => typeof e.agent === "string" && REVIEW_ROLES.includes(e.agent) && o !== "second-opinion"))) {
             s.trace?.emit({ event: "launch_refused", reason: "review_loop", tier: s.ceremony.tier, rule: s.loopStop.rule, kind: s.loopStop.kind, ...launchDeny(input) });
-            return { block: true, reason: (process.env.PI_FOREMAN_HANDOFF_DIR?.trim() && process.env.PI_FOREMAN_PARENT_INTERCOM?.trim() ? (st: LoopStop) => loopRefusalParented(st, process.env[REMOTE_PARENT_ENV] === "1") : loopRefusal)(s.loopStop) };
+            return { block: true, reason: reviewStopText(s, s.loopStop) };
           }
           await resolveCheckouts();
           for (const [e, occ] of occasions) if (occ === "item" && typeof e.agent === "string" && REVIEW_ROLES.includes(e.agent) && typeof e.task === "string") {
@@ -6451,6 +6466,17 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         const reReviews = new Map<Record<string, unknown>, { sha: string | null; findings?: string }>();
         for (const e of agentEntries) {
           const root = checkoutOfEntry(e);
+          const occasion = occasions.get(e);
+          if (shadow.kind !== "launch" && (occasion === "item" || occasion === "pre-pr") && Object.keys(s.cap.capLast).length) {
+            const cwd = hsDirOf(ctx, input, e);
+            const lifted = s.cap.capLast[await rootOf(cwd) ?? cwd];
+            if (lifted) {
+              const findings = s.mem.findings(root) ?? capEarlierFindings(lifted);
+              if (occasion === "item") reReviews.set(e, { sha: lifted.head, findings });
+              else if (typeof e.task === "string") e.task = earlierFindingsBlock(findings) + e.task;
+              continue;
+            }
+          }
           if (!s.mem.failOpen(root)) continue;
           const findings = s.mem.findings(root);
           reReviews.set(e, { sha: s.mem.failHead(root), ...(findings ? { findings } : {}) });
@@ -6784,11 +6810,13 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     // Legacy Pi < 1.2.0: the wake line; the message is the newest intercom entry of the branch.
     const wake = s && !s.isChild ? intercomInbound({ hook: "input", source: event.source, text: event.text, branch: ctx.sessionManager.getBranch?.() ?? [] }) : null;
     if (s && wake) s.turn.intercomFrom = intercomSender(wake.details);
-    // D3: the owner is back in the loop: the round state and the loop stop start again.
+    // The owner is back in the loop. Persist a lift so reloads cannot restore the cleared stops.
     if (s && !s.isChild && isOwnerPrompt(event.source, event.text)) {
+      await s.reviewSync;
       s.round = initialRounds();
-      s.loopStop = null;
+      liftReviewStops(s);
       s.mem.clearOpen();
+      persistCeremonyState(s);
       s.trace?.emit({ event: "chain_clear", kind: event.source });
     }
     // The refusal count belongs to the unchanged state, not to the prompt (D28); the prompt only opens a new pause window (D27).
@@ -7044,7 +7072,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     const gates = liveGates(s);
     const failed = Object.entries(gates).filter(([, g]) => g.last === "fail" || g.failed === true).map(([k]) => k);
     const running = s.childRuns.activeIds(REVIEW_ROLES);
-    const loop = s.loopStop;
+    const loop = s.loopStop || Object.keys(s.cap.capStop).length ? { plan: s.loopStop, cap: s.cap.capStop } : null;
     const plan = checkpointOpen(s, ctx, scoped);
     const facts: TriageFacts = { reviewFailed: failed.length > 0 || loop !== null, reviewRunning: running.length > 0, checkpoint: plan.status };
     return { gates, failed, running, loop, plan, facts };
@@ -7246,7 +7274,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       at = Math.max(at, r.at);
     }
     if (hits.length === 0) return;
-    s.loopStop = null;
+    liftReviewStops(s);
     s.budget.resetAll();
     s.capsResetAt = Math.ceil(at);
     persistRounds(s);
@@ -7512,8 +7540,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       if (lines.length) gateOwnerAnswers.set(s.id, [lines, ...(gateOwnerAnswers.get(s.id) ?? [])].slice(0, MAX_ANSWERS));
     }
     // an answered ask_user_question (at least one answer) is the owner's reply to a [review_loop] stop: it lifts it, like a new owner prompt
-    if (s && !s.isChild && s.loopStop && event.toolName === ASK_USER_TOOL && askAnsweredSome((event.result as { details?: unknown } | undefined)?.details, event.isError)) {
-      s.loopStop = null;
+    if (s && !s.isChild && event.toolName === ASK_USER_TOOL && (s.loopStop || Object.keys(s.cap.capStop).length) && askAnsweredSome((event.result as { details?: unknown } | undefined)?.details, event.isError)) {
+      liftReviewStops(s);
       persistRounds(s);
       s.trace?.emit({ event: "cap_reset", by: "ask", count: 1 });
     }
@@ -8928,7 +8956,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     label: "Ledger",
     defaultActive: false,
     executionMode: "sequential",
-    description: "Manage the requirements ledger. Foreman: action status, mark (items: numbers, several in one call; \"V\" after a reviewer PASS that still stands: no checkout's last review failed), add (text, or texts: up to 32 items in one call), upsert ({item?, text}: replace that item's whole text keeping its state, or append a new item when item is omitted; identical text is a no-op; entries: [{item?, text}] does up to 32 in one call), note or defer ({item, text} or {items: [n], text}: exactly one item), init ({topic, texts?}: creates .workflow/LEDGER-<topic>.md with one open item per text plus item V and binds it, for a foreman without the write tool; an existing file binds only when no other ledger is bound). status lists open items; other actions return a short receipt with open and closed counts.",
+    description: "Manage the requirements ledger. Foreman: action status, mark (items: numbers, several in one call; \"V\" after a reviewer PASS that still stands: no checkout's last review failed), add (text, or texts: up to 32 items in one call), upsert ({item?, text}: replace that item's whole text keeping its state, or append a new item when item is omitted; identical text is a no-op; entries: [{item?, text}] does up to 32 in one call), note or defer ({item, text} or {items: [n], text}: exactly one item), init ({topic, texts?}: creates .workflow/LEDGER-<topic>.md with one open item per text plus item V and binds it, for a foreman without the write tool; an existing file binds only when no other ledger is bound). status lists open items and open review answers; other actions return a short receipt with open and closed counts.",
     parameters: { type: "object", properties: { action: { type: "string", enum: [...LEDGER_TOOL_ACTIONS] }, items: { type: "array", items: { anyOf: [{ type: "integer", minimum: 1 }, { type: "string", enum: ["V", "v"] }] } }, item: { anyOf: [{ type: "integer", minimum: 1 }, { type: "string", enum: ["V", "v", ""] }], description: "upsert, note, defer: the item; upsert without it appends a new item." }, texts: { type: "array", maxItems: 32, items: { type: "string" }, description: "add: several item texts, one line each, instead of text; init: one line per open item (at most 32), refused when the file exists." }, entries: { type: "array", maxItems: 32, items: { type: "object", properties: { item: { anyOf: [{ type: "integer", minimum: 1 }, { type: "string", enum: ["V", "v"] }] }, text: { type: "string" } }, required: ["text"], additionalProperties: false }, description: "upsert: several {item?, text} entries instead of item and text; an item may appear once." }, text: { type: "string", description: "add: the item text; upsert: the new item text; note: the note; defer: the reason; mark: an optional note, given to every marked item." }, topic: { type: "string", description: "init: the ledger topic (letters, digits, . _ -); the file is .workflow/LEDGER-<topic>.md." } }, required: ["action"], additionalProperties: false } as never,
     async execute(_id: string, params: Record<string, unknown>, _signal: AbortSignal | undefined, _onUpdate: unknown, ctx: ExtensionContext) {
       const s = await ensureSession(ctx);
@@ -9113,6 +9141,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       if (kind === "status") {
         const st = await runLedger(s, ["status"], null);
         if (st.text) out.push(st.text);
+        await s.reviewSync;
+        out.push(openReviewAnswers(s.cap));
         ok = ok && st.ok;
       } else {
         const pair = readLedgerPair(boundLedger(s.markerDir, s.id));

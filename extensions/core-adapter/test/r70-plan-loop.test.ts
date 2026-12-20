@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import { PlanReviews, planReviewRefusalText, type PlanVerdict } from "../planreview.ts";
 import { launchRefusalText, planVersionHash } from "../checkpoint.ts";
-import { loopRefusal, loopRefusalParented, loopVerdict, loopVerdictOf, sigOf, type LoopRound, type LoopStop } from "../reviewloop.ts";
+import { loopRefusal, loopRefusalParented, loopVerdictOf, sigOf, type LoopRound, type LoopStop } from "../reviewloop.ts";
 import { tick, world } from "./_r46world.ts";
 import type { RecSpec } from "./_verdict-rig.ts";
 
@@ -23,7 +23,7 @@ test("loopVerdictOf: plan rounds", () => {
   assert.equal(loopVerdictOf("plan", { verdict: "pass", state: "a", sig: [] }, fail("b", ["item:1"])), null, "a PASS before");
 });
 
-test("loopVerdictOf: code rounds are loopVerdict unchanged", () => {
+test("loopVerdictOf: code rounds do not use plan comparison", () => {
   const rows: [LoopRound | null, LoopRound][] = [
     [fail("a", ["item:1"]), fail("b", ["item:1"])],
     [fail("a", ["item:1"]), fail("a", ["item:1"])],
@@ -33,8 +33,7 @@ test("loopVerdictOf: code rounds are loopVerdict unchanged", () => {
     [null, fail("a", ["item:1"])],
     [{ verdict: "pass", state: "a", sig: [] }, fail("a", ["item:1"])],
   ];
-  for (const [p, c] of rows) assert.equal(loopVerdictOf("code", p, c), loopVerdict(p, c));
-  assert.equal(loopVerdictOf("code", fail("a", ["item:1"]), fail("b", ["item:1"])), "repeat");
+  for (const [p, c] of rows) assert.equal(loopVerdictOf("code", p, c), null);
 });
 
 const STOP: LoopStop = { rule: "repeat", kind: "plan", sig: ["item:1"] };
@@ -45,14 +44,14 @@ test("the loop-stop text: byte-identical without a parent; the parented text nam
     "pi-foreman: launch refused [review_loop]: the last two plan review rounds failed with the same findings (item:1). Stop and report the open findings, then ask the user with ask_user_question (an answer lifts this stop) or wait for a new prompt. A parent brief, or a /ceremony tier change, also lifts this; a review with occasion second-opinion is still allowed.",
   );
   assert.equal(
-    loopRefusal({ rule: "stalled", kind: "code", sig: ["item:2", "item:4"] }),
-    "pi-foreman: launch refused [review_loop]: the last code review failed again with no new finding and no change to the work since the round before (item:2, item:4). Stop and report the open findings, then ask the user with ask_user_question (an answer lifts this stop) or wait for a new prompt. A parent brief, or a /ceremony tier change, also lifts this; a review with occasion second-opinion is still allowed.",
+    loopRefusal({ rule: "stalled", kind: "plan", sig: ["item:2", "item:4"] }),
+    "pi-foreman: launch refused [review_loop]: the last plan review failed again with no new finding and no change to the plan since the round before (item:2, item:4). Stop and report the open findings, then ask the user with ask_user_question (an answer lifts this stop) or wait for a new prompt. A parent brief, or a /ceremony tier change, also lifts this; a review with occasion second-opinion is still allowed.",
   );
   const p = loopRefusalParented(STOP);
   assert.match(p, /^pi-foreman: launch refused \[review_loop\]: the last two plan review rounds failed with the same findings \(item:1\)\. /);
   assert.match(p, /report the open findings to the parent in an intercom message whose first line starts with Question, and end your turn: the parent lifts this stop with a brief; a message does not, and neither does a ruling-<n>\.md/);
   assert.match(p, /ask_user_question only when a finding needs the user's decision/);
-  assert.match(loopRefusalParented({ rule: "stalled", kind: "code", sig: ["item:2"] }), /no change to the work since the round before \(item:2\)/);
+  assert.match(loopRefusalParented({ rule: "stalled", kind: "plan", sig: ["item:2"] }), /no change to the plan since the round before \(item:2\)/);
 });
 
 test("a failed item whose note starts with DECISION: stays a failed item in the signature", () => {
