@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
+import cp from "node:child_process";
 import * as fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import * as path from "node:path";
 import { test } from "node:test";
+import { setImmediate } from "node:timers/promises";
+import { latestCeremonyState } from "../planstate.ts";
 import { endRecord, git, launch, setup, worktree, type Rig } from "./_hsrig.ts";
 import type { RecSpec } from "./_verdict-rig.ts";
 
@@ -79,6 +83,45 @@ test("cap: distinct FAILs stop, latest paste mapping survives reload, fork and t
   assert.ok(!(await status(c)).includes(run), "the old paste is stale after another primary verdict");
 });
 
+test("cap: reload drains a second FAIL still waiting for Git", { timeout: 30000 }, async (t) => {
+  const { w, a } = await setup(t);
+  await review(a, w.project, fail("first defect"));
+  const second = await launch(a, "reviewer", "[pre-pr] review the branch", { cwd: w.project });
+  assert.equal(second.blocked, null);
+  let atGit = () => {};
+  let releaseGit = () => {};
+  const entered = new Promise<void>((resolve) => { atGit = resolve; });
+  const release = new Promise<void>((resolve) => { releaseGit = resolve; });
+  const execFile = cp.execFile as (...args: unknown[]) => ReturnType<typeof cp.execFile>;
+  const mock = t.mock.method(cp, "execFile", (file: string, ...args: unknown[]) => {
+    const [argv, , callback] = args;
+    if (file === "git" && Array.isArray(argv) && argv.join(" ") === "rev-parse --show-toplevel --git-path index" && typeof callback === "function") {
+      // Hold the verdict's worktree snapshot after Git has answered, until shutdown has started.
+      args[2] = (...result: unknown[]) => {
+        atGit();
+        void release.then(() => callback(...result));
+      };
+    }
+    return execFile(file, ...args);
+  });
+  syncBuiltinESMExports();
+  try {
+    a.endRunRecord(second.id, fail("second defect"));
+    await entered;
+    const shutdown = a.down("reload").then(() => latestCeremonyState(w.ceremonyEntries()));
+    await setImmediate();
+    releaseGit();
+    const saved = await shutdown;
+    assert.equal(saved?.capStop?.[w.project]?.run, `run-${second.id}`, "shutdown must not finish before the cap is persisted");
+    const b = await w.adapter("reload");
+    assert.match(await builder(b, w.project), /\[review_loop\][\s\S]*second defect/);
+  } finally {
+    releaseGit();
+    mock.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
+
 test("cap: checkout counts apart, PASS resets, second opinion does not count, two stops lift together", async (t) => {
   const { w, a } = await setup(t);
   const other = worktree(w, "other", true);
@@ -101,20 +144,26 @@ test("cap: checkout counts apart, PASS resets, second opinion does not count, tw
   assert.equal((await status(a)).match(/lifted, answer open/g)?.length, 2);
 });
 
-test("cap: Git checkout roots that differ by a trailing space count separately", { skip: process.platform === "win32" }, async (t) => {
-  const { w, a, root } = await setup(t);
-  const spaced = path.join(root, "project ");
-  git(w.project, "worktree", "add", "-q", "-b", "spaced", spaced);
-  const nested = path.join(spaced, "src");
-  fs.mkdirSync(nested);
-  await review(a, w.project, fail("first in project"));
-  await review(a, nested, fail("first in spaced"));
-  assert.equal(await builder(a, w.project), "");
-  assert.equal(await builder(a, spaced), "");
-  await review(a, spaced, fail("second in spaced"));
-  assert.match(await builder(a, nested), /\[review_loop\]/);
-  assert.equal(await builder(a, w.project), "");
-});
+// Win32 strips an ordinary trailing space but preserves a non-breaking space, which String.trim() also removes.
+const trailingSpaces = [["\u00a0", "non-breaking space"]];
+if (process.platform !== "win32") trailingSpaces.push([" ", "space"]);
+for (const [suffix, description] of trailingSpaces) {
+  test(`cap: Git checkout roots that differ by a trailing ${description} count separately`, async (t) => {
+    const { w, a, root } = await setup(t);
+    const spaced = path.join(root, `project${suffix}`);
+    // Change the checkout path without putting whitespace in Git's internal worktree directory name.
+    git(w.project, "worktree", "move", worktree(w, "spaced"), spaced);
+    const nested = path.join(spaced, "src");
+    fs.mkdirSync(nested);
+    await review(a, w.project, fail("first in project"));
+    await review(a, nested, fail("first in spaced"));
+    assert.equal(await builder(a, w.project), "");
+    assert.equal(await builder(a, spaced), "");
+    await review(a, spaced, fail("second in spaced"));
+    assert.match(await builder(a, nested), /\[review_loop\]/);
+    assert.equal(await builder(a, w.project), "");
+  });
+}
 
 test("cap: running FAIL replaces entries and reload saves the replacement for a parent brief", async (t) => {
   const { w, a } = await setup(t, { world: { handoff: true, parent: true } });

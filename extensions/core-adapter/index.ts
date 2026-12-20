@@ -3280,6 +3280,12 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       openDialogSets.delete(s.id);
     }
     for (const [id, h] of [...ledgerHolds]) if (h.sid === s.id) releaseLedgerHold(id);
+    // Persist completed verdicts before teardown: the next session restores the checkout caps from these entries.
+    for (;;) {
+      const pending = s.reviewSync;
+      await pending.catch(() => undefined);
+      if (pending === s.reviewSync) break; // another run end may have queued work while we waited
+    }
     gateRuntimes.delete(s.id);
     gateOwnerMessages.delete(s.id);
     gateOwnerAnswers.delete(s.id);
