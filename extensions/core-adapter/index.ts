@@ -1,6 +1,7 @@
 // pi-foreman core adapter: wires the Python core into Pi (design §§5-7, 9).
 import { capSentSummary, checkCappedSummary, shrinkPreviousSummary } from "./summaryshrink.ts";
 import * as fs from "node:fs";
+import { randomUUID } from "node:crypto";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -19,7 +20,7 @@ import { addonHeadLines, addonTailLines, bridgeLines, childExtensionFileLines, c
 import { childHandoffDirs, isSelfHost, openedHandoffDirs, literalOwnedDirs, npmRootOnce, ownedRoots, ownHandoffDirs, underOwned } from "./owned.ts";
 import { recheckExempt } from "./recheckexempt.ts";
 import type { OwnedRoots } from "./owned.ts";
-import { launchNeedsNestedRefusal, sessionRootInputs, sessionScratchRoot, treeCeilingOf, treeRootOf } from "./worktreeroot.ts";
+import { launchNeedsNestedRefusal, mainCheckoutOf, sessionRootInputs, sessionScratchRoot, treeCeilingOf, treeRootOf } from "./worktreeroot.ts";
 import { baseFloorEnv, unreadableWriteText, denialFragment, denialSentence, gateEvaluate, gitFacts, reviewGitFacts } from "./gate.ts";
 import { protectedBranchHit, protectedSet } from "./floors.ts";
 import type { FloorEnv } from "./floors.ts";
@@ -304,7 +305,7 @@ import { buildCeremonyState, buildDirtyBase, CEREMONY_ENTRY, DIRTY_BASE_ENTRY, r
 import { PLAN_SAME_BATCH_LINE, PlanReviews, claimsHintLine, planDiffLines, planFactsBlock, earlierLinesOf, planPathsOf, planReviewLostNotice, planReviewOn, planReviewRounds, planReviewRefusalText, planReviewResults, planReviewSection } from "./planreview.ts";
 import { restoreRoundState, ROUND_STATE_FILE, roundStateDir, writeRoundState } from "./roundstate.ts";
 import { launchEntries } from "./ladder.ts";
-import { ensureSessionFolder, folderLine, primaryCheckout, type SessionFolder } from "./sessionfolder.ts";
+import { ensureSessionFolder, folderLine, primaryCheckout, refreshSessionFolder, type FolderChildState, type SessionFolder } from "./sessionfolder.ts";
 import { climbNotesOf, rungNote } from "./launchreceipt.ts";
 import { liftSizing, mcpDescription, misplacedHint, subagentDescription, planSizing, prependProbe, rungOfModel, sizingConfig, sizingTrace, takeLaunchFlags, takeSizing, topModel as sizingTopModel, type EntryPlan, type RungContext } from "./sizing.ts";
 import { ManifestRecorder, manifestOwner, recordEntries } from "./manifest.ts";
@@ -526,6 +527,8 @@ interface Session {
   ceremonyRestored: boolean;
   /** Foreman only: the session folder made at the first builder launch from a primary checkout (D118), else null. */
   sessionFolder: SessionFolder | null;
+  /** All-branch entry count at session_start: calls before this boundary may outlive this adapter's run sets. */
+  folderStartEntries: number | null;
   /** Foreman only: a builder already ran in the session's own (primary) checkout, so no session folder is made later (persisted with the folder entry). */
   primaryWork: boolean;
   /** Foreman only: the launch line named why no session folder is made. */
@@ -892,7 +895,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     return {
       policy,
       now: Date.now(),
-      lastTouch: s.selfWarm.lastCacheTouch(),
+      lastTouch: snap.touch,
+      prefixTouch: snap.prefixTouch,
       stretchStartAt: snap.stretchStartAt,
       nextWarmAt: snap.state === "watching" && snap.budget ? snap.nextWarmAt : null,
       spanEndAt: snap.spanEndAt,
@@ -1402,6 +1406,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       ceremonyEntry: JSON.stringify(emptyCeremonyState()),
       ceremonyRestored: false,
       sessionFolder: null,
+      folderStartEntries: null,
       primaryWork: false,
       primaryNoted: false,
       mem: new ReviewMemory(),
@@ -2336,6 +2341,45 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     }
   }
 
+  /** A positive answer is evidence of activity. Zero, timeouts and older packages are not evidence of an empty fleet. */
+  function folderFleetActive(): Promise<boolean> {
+    return new Promise((resolve) => {
+      let off: (() => void) | undefined;
+      const finish = (active: boolean) => {
+        clearTimeout(timer);
+        off?.();
+        resolve(active);
+      };
+      const timer = setTimeout(() => finish(false), 100);
+      try {
+        const requestId = randomUUID();
+        off = pi.events.on(`subagents:rpc:v1:reply:${requestId}`, (raw) => {
+          const reply = raw as { success?: unknown; data?: { fleet?: { totalActive?: unknown } } } | null;
+          const n = reply?.data?.fleet?.totalActive;
+          finish(reply?.success === true && typeof n === "number" && n > 0);
+        });
+        pi.events.emit("subagents:rpc:v1:request", { version: 1, method: "status", requestId });
+      } catch {
+        finish(false);
+      }
+    });
+  }
+
+  async function folderChildState(s: Session, ctx: ExtensionContext): Promise<FolderChildState> {
+    if (s.activeRuns.size || s.pendingLaunches.size) return "active";
+    if (await folderFleetActive() || s.activeRuns.size || s.pendingLaunches.size) return "active";
+    const entries = ctx.sessionManager.getEntries?.();
+    const before = s.folderStartEntries;
+    if (!entries || before === null) return "unknown";
+    for (const [i, entry] of entries.entries()) {
+      if (entry.type !== "message" || entry.message.role !== "assistant") continue;
+      for (const c of entry.message.content) {
+        if (c.type === "toolCall" && c.name === "subagent" && (i < before || actionOf(c.arguments) === "steer")) return "unknown";
+      }
+    }
+    return "none";
+  }
+
   /**
    * D118: the folder a launch entry without `cwd` runs in. A foreman session at standard or heavy tier in a primary checkout makes its own linked worktree at
    * the first builder launch and every later entry without `cwd` gets it; an explicit `cwd` (also `workdir`, `worktree`) is left alone. Returns the launch line,
@@ -2397,6 +2441,11 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       const o = manifestOwner({ id: s.id, isChild: false }, process.env);
       await recordEntries([{ kind: "worktree", path: r.folder.path, branch: r.folder.branch }], { ...o, stateDir: manifestCtx(s, ctx.cwd).stateDir }, (args) => runScript(s, "foreman_close.py", args, 15_000), (k, why) => s.trace?.emit({ event: "manifest_record_failed", kind: k.kind, error: why }));
       s.trace?.emit({ event: "session_folder", path: r.folder.path, branch: r.folder.branch, base: r.base });
+    } else {
+      const main = mainCheckoutOf(s.cwd);
+      r.staleNote = main
+        ? await refreshSessionFolder({ main, folder: r.folder, childState: () => folderChildState(s, ctx) })
+        : "not checked against the base: the primary checkout could not be found";
     }
     for (const e of bare) e.cwd = r.folder.path;
     return { line: folderLine(r), ...(primary ? { primary } : {}) };
@@ -2952,11 +3001,13 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   pi.on("session_start", async (event, ctx) => {
     markCoreStarted(core.claim); // from here on no other copy may take the claim over (registry.ts)
     toolUsage = new ToolUsageTracker();
+    const folderStartEntries = ctx.sessionManager.getEntries?.().length ?? null;
     // First: startSession, intercom and the sidebar read the identity env, and pi-intercom (loaded after this extension) reads PI_INTERCOM_STABLE_ID.
     const restored = restoreIdentity({ env: process.env, reason: event.reason, piSessionId: ctx.sessionManager.getSessionId?.() ?? "", branch: (ctx.sessionManager.getBranch?.() ?? []) as unknown[], currentName: pi.getSessionName?.(), setSessionName: (name) => pi.setSessionName?.(name) });
     let s: Session;
     try {
       s = await startSession(ctx);
+      s.folderStartEntries = folderStartEntries;
       startErrors.delete(s.id);
     } catch (e) {
       const text = startFailText(e);

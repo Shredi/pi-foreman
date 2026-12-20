@@ -1,12 +1,16 @@
 // D118: a foreman session started by hand in a primary checkout gets its own linked worktree at its first builder launch (sessionfolder.ts).
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import childProcess, { execFileSync } from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import { roundWorktrees } from "../roundsurface.ts";
-import { folderSlug, primaryCheckout } from "../sessionfolder.ts";
+import * as sessionFolder from "../sessionfolder.ts";
+import { folderSlug, primaryCheckout, FETCH_TIMEOUT_MS } from "../sessionfolder.ts";
 import { tick, world } from "./_r46world.ts";
+import { mkTestTmp, rmTestTmp } from "./_tmpbase.ts";
+import { r11Rig, reviewAllowOpts } from "./_r11rig.ts";
 
 type Rig = Awaited<ReturnType<ReturnType<typeof world>["adapter"]>>;
 
@@ -352,3 +356,306 @@ test("D118: a failed fetch with no origin/<default> ref refuses with git's fetch
   assert.match(r.blocked ?? "", /`close\.worktreeDir`/);
   assert.equal(worktrees(w.project).length, 1, "no worktree");
 });
+
+// A real linked worktree left at the old tip; only the remotes and child state are varied.
+const idle = async () => "none" as const;
+function refreshRig(t: TestContext, remote = false) {
+  const root = mkTestTmp("pf-folder-refresh-");
+  t.after(() => rmTestTmp(root));
+  const main = path.join(root, "primary");
+  fs.mkdirSync(main);
+  git(main, "init", "-q", "-b", "main");
+  fs.writeFileSync(path.join(main, ".gitignore"), "/build\n/ignored.txt\n");
+  fs.writeFileSync(path.join(main, "seed.txt"), "seed\n");
+  git(main, "add", "-A");
+  git(main, "commit", "-qm", "seed");
+  const old = git(main, "rev-parse", "HEAD");
+  const folder = { path: path.join(root, "session"), branch: "round/recorded" };
+  git(main, "worktree", "add", "-qb", folder.branch, folder.path);
+  if (remote) {
+    const bare = path.join(root, "origin.git");
+    git(root, "init", "-q", "--bare", "-b", "main", bare);
+    git(main, "remote", "add", "origin", bare);
+    git(main, "push", "-q", "origin", "main");
+    git(main, "remote", "set-head", "origin", "main");
+  }
+  const advance = (name = "incoming.txt", force = false) => {
+    fs.mkdirSync(path.dirname(path.join(main, name)), { recursive: true });
+    fs.writeFileSync(path.join(main, name), "incoming\n");
+    git(main, "add", ...(force ? ["-f"] : []), "--", name);
+    git(main, "commit", "-qm", "incoming");
+    if (remote) git(main, "push", "-q", "origin", "main");
+    return git(main, "rev-parse", "HEAD");
+  };
+  const head = () => git(folder.path, "rev-parse", "HEAD");
+  const refresh = (childState: () => Promise<"none" | "active" | "unknown"> = idle) => sessionFolder.refreshSessionFolder({ main, folder, childState });
+  return { root, main, folder, old, advance, head, refresh };
+}
+
+test("refresh: a clean folder fast-forwards to the fetched default branch, then gives no note when current", async (t) => {
+  const h = refreshRig(t, true);
+  const tip = h.advance();
+  git(h.main, "update-ref", "refs/remotes/origin/main", h.old);
+  git(h.main, "branch", "--no-track", "origin/main", h.old); // a local branch must not shadow the tracking ref
+  assert.match(await h.refresh() ?? "", /brought up to origin\/main \(1 commits\)/);
+  assert.equal(h.head(), tip);
+  assert.equal(await h.refresh(), undefined);
+});
+
+test("refresh: HEAD is pinned to the primary commit, with or without origin on a non-default branch", async (t) => {
+  for (const remote of [false, true]) {
+    const h = refreshRig(t, remote);
+    if (remote) git(h.main, "switch", "-qc", "topic");
+    if (remote) git(h.main, "remote", "set-url", "origin", path.join(h.root, "gone.git"));
+    fs.writeFileSync(path.join(h.main, "primary.txt"), "from primary\n");
+    git(h.main, "add", "primary.txt");
+    git(h.main, "commit", "-qm", "primary work");
+    const tip = git(h.main, "rev-parse", "HEAD");
+    const short = git(h.main, "rev-parse", "--short", "HEAD");
+    assert.equal(await h.refresh(), `brought up to the primary checkout's ${remote ? "topic" : "main"} at ${short} (1 commits)`);
+    assert.equal(h.head(), tip);
+  }
+});
+
+for (const kind of ["tracked changes", "untracked despite status.showUntrackedFiles=no", "own commits", "early collision", "ignored parent collision", "active child", "unknown child", "newly active child", "branch switch", "newly dirty", "merge failure"] as const) {
+  test(`refresh: ${kind} leaves the folder behind`, async (t) => {
+    const h = refreshRig(t);
+    const at = (name: string) => path.join(h.folder.path, name);
+    let want: RegExp;
+    if (kind === "early collision") h.advance("ignored.txt", true);
+    else if (kind === "ignored parent collision") h.advance("build/readme", true);
+    else h.advance();
+    let checks = 0;
+    switch (kind) {
+      case "tracked changes": fs.writeFileSync(at("seed.txt"), "edit\n"); want = /uncommitted or untracked changes/; break;
+      case "untracked despite status.showUntrackedFiles=no":
+        git(h.main, "config", "status.showUntrackedFiles", "no");
+        fs.writeFileSync(at("new.txt"), "untracked\n"); want = /uncommitted or untracked changes/; break;
+      case "own commits":
+        fs.writeFileSync(at("own.txt"), "own\n");
+        git(h.folder.path, "add", "own.txt");
+        git(h.folder.path, "commit", "-qm", "own"); want = /1 own commits/; break;
+      case "early collision": fs.writeFileSync(at("ignored.txt"), "keep me\n"); want = /it would overwrite untracked file ignored\.txt/; break;
+      case "ignored parent collision": fs.writeFileSync(at("build"), "keep me\n"); want = /would be overwritten by merge/; break;
+      case "active child": case "newly active child": want = /a child run is active/; break;
+      case "unknown child": want = /child state unknown/; break;
+      case "branch switch": want = /the folder is not the recorded session folder .*branch/; break;
+      case "newly dirty": want = /uncommitted or untracked changes/; break;
+      case "merge failure":
+        fs.writeFileSync(path.resolve(h.folder.path, git(h.folder.path, "rev-parse", "--git-path", "index.lock")), "held\n");
+        want = /index\.lock/; break;
+    }
+    const before = h.head();
+    const note = await h.refresh(async () => {
+      checks++;
+      if (kind === "active child" || (kind === "newly active child" && checks === 2)) return "active";
+      if (kind === "unknown child") return "unknown";
+      if (checks === 1 && kind === "branch switch") git(h.folder.path, "switch", "-qc", "other");
+      if (checks === 1 && kind === "newly dirty") fs.writeFileSync(at("new.txt"), "keep me\n");
+      return "none";
+    });
+    assert.match(note ?? "", /session folder is 1 commits behind .*; not updated:/);
+    assert.match(note ?? "", want);
+    assert.equal(h.head(), before);
+    if (kind === "early collision" || kind === "ignored parent collision") {
+      assert.equal(fs.readFileSync(at(kind === "early collision" ? "ignored.txt" : "build"), "utf8"), "keep me\n");
+      assert.equal(checks, kind === "early collision" ? 0 : 2);
+    }
+  });
+}
+
+for (const failure of ["unreachable", "timeout"] as const) {
+  for (const cached of ["behind", "current"] as const) {
+    test(`refresh: ${failure} origin, cached comparison ${cached}`, async (t) => {
+      const h = refreshRig(t, true);
+      const tip = h.advance();
+      if (cached === "current") git(h.folder.path, "merge", "-q", "--ff-only", tip);
+      if (failure === "unreachable") git(h.main, "remote", "set-url", "origin", path.join(h.root, "gone.git"));
+      if (failure === "timeout") {
+        const real = childProcess.execFile;
+        let fetches = 0;
+        patchExecFile(t, (file, args, opts, cb) => {
+          if (file !== "git" || !args.includes("fetch")) return real(file, args, opts, cb);
+          fetches++;
+          assert.equal(opts.timeout, FETCH_TIMEOUT_MS);
+          return real(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { ...opts, timeout: 40 }, cb);
+        });
+        t.after(() => assert.equal(fetches, 1));
+      }
+      const note = await h.refresh();
+      assert.match(note ?? "", /fetch failed; compared with the last fetched origin\/main/);
+      if (cached === "behind") assert.match(note ?? "", /brought up to origin\/main \(1 commits\)/);
+      else assert.doesNotMatch(note ?? "", /brought up|not updated/);
+      assert.equal(h.head(), tip);
+    });
+  }
+}
+
+function patchExecFile(t: TestContext, run: (file: string, args: string[], opts: childProcess.ExecFileOptionsWithStringEncoding, cb: (error: childProcess.ExecFileException | null, stdout: string, stderr: string) => void) => childProcess.ChildProcess) {
+  const patch = t.mock.method(childProcess, "execFile", run);
+  syncBuiltinESMExports();
+  t.after(() => { patch.mock.restore(); syncBuiltinESMExports(); });
+}
+
+test("refresh: a missing base ref reports the failed comparison and does not update", async (t) => {
+  const h = refreshRig(t, true);
+  h.advance();
+  git(h.main, "remote", "set-url", "origin", path.join(h.root, "gone.git"));
+  git(h.main, "update-ref", "-d", "refs/remotes/origin/main");
+  assert.match(await h.refresh() ?? "", /not checked against the base:.*fetch origin failed.*origin\/main does not exist locally/s);
+  assert.equal(h.head(), h.old);
+});
+
+test("refresh: a status failure reports both counts already read", async (t) => {
+  const h = refreshRig(t);
+  h.advance();
+  fs.writeFileSync(path.resolve(h.folder.path, git(h.folder.path, "rev-parse", "--git-path", "index")), "broken index contents\n");
+  const note = await h.refresh();
+  assert.match(note ?? "", /not checked against the base:.*index/s);
+  assert.match(note ?? "", /1 commits behind.*0 own commits/s);
+  assert.equal(h.head(), h.old);
+});
+
+test("refresh: a failing own-commit count names the error and keeps the behind count only", async (t) => {
+  const h = refreshRig(t);
+  h.advance();
+  const real = childProcess.execFile;
+  patchExecFile(t, (file, args, opts, cb) => file === "git" && args.includes("rev-list") && args.some((a) => a.endsWith("..HEAD"))
+    ? real(file, ["rev-list", "--count", "no-such-object..HEAD"], opts, cb) : real(file, args, opts, cb));
+  const note = await h.refresh();
+  assert.match(note ?? "", /not checked against the base:.*no-such-object/s);
+  assert.match(note ?? "", /1 commits behind/);
+  assert.doesNotMatch(note ?? "", /own commits/);
+  assert.equal(h.head(), h.old);
+});
+
+test("refresh: a worktree on the wrong branch is not the recorded session folder", async (t) => {
+  const h = refreshRig(t);
+  h.advance();
+  git(h.folder.path, "switch", "-qc", "other");
+  assert.match(await h.refresh() ?? "", /not updated: the folder is not the recorded session folder \(.*branch/);
+  assert.equal(h.head(), h.old);
+});
+
+test("refresh: replacing a moved worktree with a clone on the recorded branch does not update it", async (t) => {
+  const h = refreshRig(t);
+  h.advance();
+  git(h.main, "worktree", "move", h.folder.path, path.join(h.root, "old-session"));
+  git(h.root, "clone", "-qb", h.folder.branch, h.main, h.folder.path);
+  assert.match(await h.refresh() ?? "", /not updated: the folder is not the recorded session folder \(.*\.git/);
+  assert.equal(h.head(), h.old);
+});
+
+test("refresh: a .git file that points to a different top-level path does not update", async (t) => {
+  const h = refreshRig(t);
+  h.advance();
+  git(h.main, "config", "extensions.worktreeConfig", "true");
+  git(h.folder.path, "config", "--worktree", "core.worktree", h.main);
+  assert.match(await h.refresh() ?? "", /not updated: the folder is not the recorded session folder \(top-level path differs\)/);
+  assert.equal(h.head(), h.old);
+});
+
+test("refresh: a copied .git file does not register the folder path", async (t) => {
+  const h = refreshRig(t);
+  h.advance();
+  const moved = path.join(h.root, "old-session");
+  git(h.main, "worktree", "move", h.folder.path, moved);
+  fs.mkdirSync(h.folder.path);
+  fs.copyFileSync(path.join(moved, ".git"), path.join(h.folder.path, ".git"));
+  assert.match(await h.refresh() ?? "", /not updated: the folder is not the recorded session folder \(path and branch are not registered together\)/);
+  assert.equal(h.head(), h.old);
+});
+
+test("refresh: another repository's linked worktree on the same path and branch does not update", async (t) => {
+  const h = refreshRig(t);
+  h.advance();
+  git(h.main, "worktree", "move", h.folder.path, path.join(h.root, "old-session"));
+  const clone = path.join(h.root, "clone");
+  git(h.root, "clone", "-q", h.main, clone);
+  git(clone, "worktree", "add", "-q", "-b", h.folder.branch, h.folder.path, h.old);
+  assert.match(await h.refresh() ?? "", /not updated: the folder is not the recorded session folder \(.*common/);
+  assert.equal(h.head(), h.old);
+});
+
+test("refresh adapter: failed fetch with no cached ref is a launch note, not a refusal", async (t) => {
+  const { w, a, root } = await setup(t, { origin: "ahead" });
+  const created = await builder(a);
+  assert.equal(created.blocked, null);
+  fs.renameSync(path.join(root, "origin.git"), path.join(root, "offline.git"));
+  git(w.project, "update-ref", "-d", "refs/remotes/origin/main");
+  const reused = await builder(a);
+  assert.equal(reused.blocked, null);
+  assert.equal(reused.input.cwd, created.input.cwd);
+  assert.match(reused.note, /not checked against the base:.*fetch origin failed.*origin\/main does not exist locally/s);
+});
+
+const subagentEntry = (args: Record<string, unknown>) => ({ type: "message", message: { role: "assistant", content: [{ type: "toolCall", name: "subagent", arguments: args }] } });
+
+for (const [name, reason, earlier, offBranch, rpc, local, want] of [
+  ["fresh idle", "startup", null, false, 0, null, "none"],
+  ["reload with earlier launch and RPC zero", "reload", { agent: "builder" }, false, 0, null, "unknown"],
+  ["startup reopening a prior launch", "startup", { agent: "builder" }, false, 0, null, "unknown"],
+  ["earlier launch on another branch", "reload", { agent: "builder" }, true, 0, null, "unknown"],
+  ["reload without earlier call", "reload", null, false, 0, null, "none"],
+  ["earlier management call", "reload", { action: "get" }, false, 0, null, "unknown"],
+  ["RPC active", "startup", null, false, 1, null, "active"],
+  ["RPC timeout with no other evidence", "startup", null, false, "timeout", null, "none"],
+  ["RPC unavailable with earlier call", "startup", { action: "get" }, false, "unavailable", null, "unknown"],
+  ["tracked active run", "startup", null, false, 0, "active", "active"],
+  ["pending launch", "startup", null, false, 0, "pending", "active"],
+  ["steer this process with RPC zero", "startup", null, false, 0, "steer", "unknown"],
+  ["steer this process with RPC absent", "startup", null, false, "timeout", "steer", "unknown"],
+] as const) {
+  test(`refresh adapter: ${name}`, async (t) => {
+    const h = refreshRig(t);
+    const record = { type: "custom", customType: "pi-foreman-session-folder", data: { v: 1, ...h.folder } };
+    const prior = earlier ? [subagentEntry(earlier)] : [];
+    const entries = [record, ...(reason === "startup" ? prior : [])];
+    const subs = new Map<string, (d: unknown) => void>();
+    let statusReads = 0;
+    const allow = reviewAllowOpts();
+    const r = await r11Rig(t, { default: "standard" }, {
+      config: allow.config,
+      ctx: { ...allow.ctx, cwd: h.main, sessionManager: { getSessionId: () => path.basename(h.root), getSessionFile: () => undefined, getEntries: () => entries, getBranch: () => offBranch ? [record] : entries } },
+      piExtra: {
+        events: {
+          on: (n: string, f: (d: unknown) => void) => { subs.set(n, f); return () => subs.delete(n); },
+          emit: (n: string, data: { requestId: string; method: string }) => {
+            if (n !== "subagents:rpc:v1:request" || data.method !== "status") return;
+            statusReads++;
+            if (rpc === "timeout") return;
+            subs.get(`subagents:rpc:v1:reply:${data.requestId}`)?.({ version: 1, requestId: data.requestId, success: rpc !== "unavailable", data: { fleet: { totalActive: rpc } } });
+          },
+        },
+      },
+    });
+    if (reason === "reload") {
+      entries.push(...prior);
+      await r.fire("session_shutdown", { reason });
+      await r.fire("session_start", { reason });
+    }
+    if (local === "steer") entries.push(subagentEntry({ action: "steer" }));
+    if (local === "active" || local === "pending") {
+      const input = { agent: "builder", task: "working without a folder refresh", cwd: h.folder.path };
+      const first = await r.launch(input);
+      assert.equal(first.res?.block, undefined, first.res?.reason);
+      if (local === "active") await r.started(first.id, input, "existing-run");
+    }
+    const tip = h.advance();
+    const input: Record<string, unknown> = { agent: "builder", task: "check refreshed folder" };
+    const next = await r.launch(input);
+    assert.equal(next.res?.block, undefined, next.res?.reason);
+    assert.equal(input.cwd, h.folder.path);
+    const result = await r.started(next.id, input, "next-run") as { content?: { text?: string }[] } | undefined;
+    const note = result?.content?.map((c) => c.text).join("\n") ?? "";
+    if (want === "none") {
+      assert.match(note, /brought up to the primary checkout/);
+      assert.equal(h.head(), tip);
+    } else {
+      assert.match(note, /session folder is 1 commits behind/);
+      assert.match(note, want === "active" ? /a child run is active/ : /child state unknown/);
+      assert.equal(h.head(), h.old);
+    }
+    if (local !== "active" && local !== "pending") assert.ok(statusReads > 0);
+  });
+}

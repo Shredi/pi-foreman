@@ -6,6 +6,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { r11Rig } from "./_r11rig.ts";
 import { defaultSpawner } from "../spawn.ts";
+import type { UsageFooter } from "../footer.ts";
 
 const A = { provider: "pa", id: "big" };
 const ROLES = (p: string) => Object.fromEntries(["explorer", "planner", "builder", "reviewer", "senior-reviewer", "finalizer"].map((r) => [r, { model: `${p}/${r}-m` }]));
@@ -23,15 +24,19 @@ const config = {
 
 type Tool = { name: string; execute: (id: string, params: Record<string, unknown>, s: undefined, u: undefined, ctx: unknown) => Promise<{ content?: { text?: string }[] }> };
 
+type MountArgs = Parameters<UsageFooter["mount"]>;
+type FooterFactory = (tui: MountArgs[2], theme: MountArgs[3], data: MountArgs[4]) => ReturnType<UsageFooter["mount"]>;
+
 async function rig(t: Parameters<typeof r11Rig>[0], over: { config?: Record<string, unknown>; cfgIdle?: boolean } = {}) {
   const tools = new Map<string, Tool>();
   const commands = new Map<string, { handler: (a: string, c: unknown) => Promise<void> }>();
   const notes: string[] = [];
   const spawned: string[][] = [];
+  let footer: FooterFactory | undefined;
   const reg = { find: (p: string, id: string) => ({ provider: p, id }), getProviderAuthStatus: () => ({ configured: true }) };
   const r = await r11Rig(t, {}, {
     config: over.config ?? config,
-    ctx: { model: { ...A }, modelRegistry: reg, ui: { notify: (m: string) => void notes.push(m), confirm: async () => false, select: async () => "approve", setStatus: () => undefined, setWidget: () => undefined } },
+    ctx: { model: { ...A }, modelRegistry: reg, ui: { notify: (m: string) => void notes.push(m), confirm: async () => false, select: async () => "approve", setStatus: () => undefined, setWidget: () => undefined, setFooter: (fn: FooterFactory) => { footer = fn; } } },
     piExtra: {
       registerTool: (tool: Tool) => void tools.set(tool.name, tool),
       registerCommand: (n: string, c: { handler: (a: string, c: unknown) => Promise<void> }) => void commands.set(n, c),
@@ -42,7 +47,7 @@ async function rig(t: Parameters<typeof r11Rig>[0], over: { config?: Record<stri
       spawner: (cmd: string, args: string[], o: never) => (args.some((a) => a.endsWith("foreman_session.py")) ? (spawned.push(args), Promise.resolve({ code: 0, stdout: "handoff: x", stderr: "", timedOut: false })) : defaultSpawner(cmd, args, o)),
     },
   });
-  return { ...r, tools, commands, notes, spawned };
+  return { ...r, tools, commands, notes, spawned, footer };
 }
 
 /** A notice turn on a cold cache: pa/big -> pb/small. */
@@ -50,6 +55,29 @@ async function downshift(r: Awaited<ReturnType<typeof rig>>): Promise<void> {
   await r.noticeTurn();
   assert.deepEqual((r.ctx.model as { provider: string; id: string }).provider + "/" + (r.ctx.model as { id: string }).id, "pb/small");
 }
+
+test("cache after compaction: the real footer counts down while notice routing still sees a cold cache", async (t) => {
+  const r = await rig(t);
+  assert.ok(r.footer);
+  const footer = r.footer({ requestRender: () => undefined }, { fg: (_c, text) => text }, { getGitBranch: () => null, getExtensionStatuses: () => new Map() });
+  t.after(() => footer.dispose());
+  const answer = () => r.fire("message_end", { message: { role: "assistant", provider: "pa", model: "big", content: [{ type: "text", text: "ok" }], stopReason: "stop", usage: { input: 5, output: 1, cacheRead: 100_000, cacheWrite: 0 } } });
+  await answer();
+  await r.noticeTurn();
+  assert.deepEqual(r.ctx.model, A, "the real notice route stays on the base while warm");
+  await r.compact();
+  const after = footer.render(200)[0];
+  await downshift(r);
+  assert.match(after, /04:4[0-5]/);
+  assert.doesNotMatch(after, /♨|│/);
+
+  r.setModel(A);
+  await answer();
+  await r.compact();
+  r.setModel({ provider: "pb", id: "picked" });
+  await r.fire("model_select", { source: "set", model: { provider: "pb", id: "picked" }, previousModel: A });
+  assert.match(footer.render(200)[0], /❄ cold/);
+});
 
 test("downshifted: a builder launch keeps the base provider's role map; a manual /model re-keys it", async (t) => {
   const r = await rig(t);

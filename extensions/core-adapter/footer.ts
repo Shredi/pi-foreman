@@ -113,6 +113,8 @@ export interface CacheSource {
   policy: CachePolicy | null;
   now: number;
   lastTouch: number | null;
+  /** After compaction, the last touch of the system and tools prefix, for this display only. */
+  prefixTouch?: number | null;
   /** Self-warm projection (selfwarm.ts snapshot): stretch start, next warm and end of the TTL of the last allowed warm (ms), warms left and the budget tier that holds. */
   stretchStartAt: number | null;
   nextWarmAt: number | null;
@@ -156,12 +158,18 @@ export function cacheViewOf(src: CacheSource | null): CacheBarView | null {
   const busy = src.running && !src.waiting;
   const warming = allowed && !busy;
   const tick = warmDelayMs(p.ttlSeconds);
-  const nextAt = warming ? src.nextWarmAt : null;
-  const bar = cacheBar({ now: src.now, lastTouch: src.lastTouch, ttlSeconds: p.ttlSeconds, stretchStartAt: src.stretchStartAt, spanEndAt: src.spanEndAt, warmsLeft: src.warmsLeft, tier: src.tier, nextWarmAt: nextAt });
+  const prefixTouch = src.lastTouch === null ? src.prefixTouch ?? null : null;
+  const nextAt = warming && prefixTouch === null ? src.nextWarmAt : null;
+  const bar = cacheBar({ now: src.now, lastTouch: src.lastTouch ?? prefixTouch, ttlSeconds: p.ttlSeconds, stretchStartAt: src.stretchStartAt, spanEndAt: src.spanEndAt, warmsLeft: src.warmsLeft, tier: src.tier, nextWarmAt: nextAt });
   const set = symbolSet(src.symbols);
   const glyphs = { keepalive: set.keepalive, cold: set.cold, downshift: set.downshift, mark: markGlyph(src.symbols), cut: cutGlyph(src.symbols), ...tierGlyphs(src.symbols) };
   const step = !src.downshifted ? src.idleRung : null;
   const now = src.now;
+  // The prefix still counts down, but no warm can use it alone. Leave any miss/error in the diagnostic state.
+  if (prefixTouch !== null) {
+    const left = bar.leftMs ?? 0;
+    return { share: bar.lifeShare, colorShare: bar.lifeShare, left: formatLeft(left), cold: left <= 0, marks: [], warms: { count: 0, tier: null }, step, glyphs };
+  }
   // a running turn with a fresh stretch's warms: the bar is full, the span starts now and runs to cold one lifetime later plus those warms
   if (busy && allowed && tick !== null && src.lastTouch !== null && (src.warmsFresh ?? 0) > 0) {
     const n = src.warmsFresh ?? 0;

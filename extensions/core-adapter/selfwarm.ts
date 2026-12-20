@@ -143,6 +143,8 @@ export const tierShare = (p: CachePolicy | null, tier: Tier): number => (p?.budg
 export interface WarmSnapshot {
   state: St;
   touch: number | null;
+  /** Display only: the system and tools prefix can still be cached after compaction. */
+  prefixTouch: number | null;
   /** The real request that opened the stretch (ms); null = none. */
   stretchStartAt: number | null;
   nextWarmAt: number | null;
@@ -170,6 +172,7 @@ export class SelfWarm {
   private warmsSent = 0;
   private st: St = "off";
   private touch: number | null = null;
+  private prefixTouch: number | null = null;
   private stretchStart: number | null = null;
   private local = freshSession();
   private captured: unknown[] | null = null;
@@ -285,6 +288,7 @@ export class SelfWarm {
     return {
       state: this.st,
       touch: this.touch,
+      prefixTouch: this.prefixTouch,
       stretchStartAt: this.stretchStart,
       nextWarmAt: watching ? this.dueAt() : null,
       budget,
@@ -333,6 +337,7 @@ export class SelfWarm {
       this.pending = null;
     }
     this.touch = d.now();
+    this.prefixTouch = null;
     this.stretchStart = this.touch;
     this.budget.reset(promptTokens);
     this.warmsSent = 0;
@@ -395,11 +400,12 @@ export class SelfWarm {
     this.end("model_change");
   }
 
-  /** Compaction or a model change: the provider cache is gone and the budget starts over. */
+  /** Compaction or a model change: discard the replayable cache and reset the budget. */
   invalidate(): void {
     this.abort();
     this.clearTimer();
     this.touch = null;
+    this.prefixTouch = null;
     this.stretchStart = null;
     this.captured = null;
     this.budget.reset(0);
@@ -423,7 +429,9 @@ export class SelfWarm {
   }
 
   onCompact(): void {
+    const prefixTouch = this.touch ?? this.prefixTouch;
     this.invalidate();
+    this.prefixTouch = prefixTouch;
     this.end("compact");
   }
 

@@ -13,6 +13,8 @@ import { deprecatedKeepaliveLines } from "../doctorcache.ts";
 import { resolveWarmPolicy, type CachePolicy } from "../cachepolicy.ts";
 import { r11Rig } from "./_r11rig.ts";
 import type { UsageLine } from "../usage.ts";
+import { cacheViewOf } from "../footer.ts";
+import { renderFooter } from "../footerview.ts";
 
 const MIN = 60_000;
 const RATES = { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 10 };
@@ -37,6 +39,7 @@ interface Opts {
   point?: number | null;
   rates?: () => typeof RATES | null;
   hold?: Promise<void>;
+  replay?: () => WarmReply;
 }
 
 function make(o: Opts = {}) {
@@ -85,7 +88,7 @@ function make(o: Opts = {}) {
     replayable: () => true,
     replay: async () => {
       f.replays += 1;
-      return HIT;
+      return o.replay ? o.replay() : HIT;
     },
     record: () => ({ cost: { total: 0.05 } }) as UsageLine,
   });
@@ -203,14 +206,68 @@ test("a compaction ends the stretch and invalidates the cache; the next request 
   h.open();
   await h.advance(60 * MIN);
   assert.equal(h.f.compacts, 1);
+  const oldTouch = h.sw.lastCacheTouch();
+  assert.notEqual(oldTouch, null);
   h.sw.onCompact();
   assert.equal(h.sw.lastCacheTouch(), null);
+  assert.equal(h.sw.snapshot().prefixTouch, oldTouch);
   assert.equal(h.sw.state(), "ended");
+  const replays = h.f.replays;
+  await h.advance(60 * MIN);
+  assert.equal(h.f.replays, replays);
+  assert.equal(h.f.compacts, 1);
   h.gate.reset("s");
   h.open();
   assert.equal(h.sw.state(), "watching");
+  assert.equal(h.sw.lastCacheTouch(), h.clock.t);
+  assert.equal(h.sw.snapshot().prefixTouch, null);
   await h.advance(60 * MIN);
   assert.equal(h.f.compacts, 2);
+});
+
+for (const endedBy of [null, "miss", "error"] as const) {
+  test(endedBy ? `footer: compaction hides a replay ${endedBy}, but not its diagnostics` : "footer: compaction keeps the countdown of a warm prefix without the warm sign", async () => {
+    const h = make({ replay: () => {
+      if (endedBy === "error") throw new Error("replay failed");
+      return endedBy === "miss" ? { ...HIT, usage: { ...HIT.usage, cacheRead: 0, cacheWrite: 100_000 } } : HIT;
+    } });
+    const line = () => {
+      const snap = h.sw.snapshot();
+      const cache = cacheViewOf({
+        policy: policy(300), now: h.clock.t, lastTouch: snap.touch, prefixTouch: snap.prefixTouch, stretchStartAt: snap.stretchStartAt,
+        spanEndAt: snap.spanEndAt, warmsLeft: snap.warmsLeft, nextWarmAt: snap.nextWarmAt, warmsFresh: snap.warmsFresh,
+        endedBy: snap.endedBy, tier: snap.tier?.tier ?? null, running: false, downshifted: false, idleRung: null, enabled: true, symbols: "unicode",
+      })!;
+      return renderFooter({ model: "m", thinking: null, branch: null, contextPercent: 10, contextWindow: 1_000_000, cacheHit: null, usage: null, statuses: [], cache }, 200, { fg: (_c, text) => text })[0];
+    };
+    h.open();
+    await h.advance(270_000);
+    assert.equal(h.f.replays, 1);
+    assert.match(line(), endedBy === "miss" ? /♨ miss$/ : endedBy === "error" ? /♨ err$/ : /♨ [½¼]$/);
+    h.sw.onCompact();
+    assert.match(line(), endedBy === "error" ? /00:15$/ : /04:45$/);
+    assert.doesNotMatch(line(), /♨|│|miss|err/);
+    assert.equal(h.sw.snapshot().endedBy, endedBy);
+    assert.equal(h.sw.missed(), endedBy === "miss");
+    if (endedBy === "error") assert.ok(h.ev("keepalive").some((r) => r.reason === "error" && r.message === "replay failed"));
+    await h.advance(300_000);
+    assert.match(line(), /❄ cold$/);
+  });
+}
+
+test("a model change clears the real and display touches", () => {
+  const h = make();
+  h.open();
+  h.sw.onCompact();
+  assert.equal(h.sw.snapshot().prefixTouch, h.clock.t);
+  h.sw.onModelChange();
+  assert.equal(h.sw.snapshot().prefixTouch, null);
+  assert.equal(h.sw.lastCacheTouch(), null);
+  h.open();
+  assert.equal(h.sw.lastCacheTouch(), h.clock.t);
+  h.sw.onModelChange();
+  assert.equal(h.sw.snapshot().prefixTouch, null);
+  assert.equal(h.sw.lastCacheTouch(), null);
 });
 
 test("activity during the settle probe: no compaction", async () => {
