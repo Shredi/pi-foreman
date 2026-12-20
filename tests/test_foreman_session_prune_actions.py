@@ -1,0 +1,262 @@
+"""Exercise the prune command against a fake hc and a real linked Git worktree."""
+import io
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from unittest import mock
+
+TESTS = Path(__file__).resolve().parent
+sys.path.insert(0, str(TESTS))
+from test_foreman_session_prune import NOW, entry, fs  # noqa: E402
+import safe_ops  # noqa: E402
+
+
+class PruneActions(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.adir = self.root / "agent"
+        self.addresses = {}
+        self.calls = []
+        self.fail_kill = False
+        self.fail_archive = False
+        run = subprocess.run
+        archive = safe_ops.archive_before_remove
+
+        def fake_hc(cmd, **kw):
+            if cmd[0] != "fake-hc":
+                return run(cmd, **kw)
+            verb, address = cmd[1:3]
+            if verb == "get":
+                if address not in self.addresses:
+                    return subprocess.CompletedProcess(cmd, 3, b"", b"not_found")
+                return subprocess.CompletedProcess(cmd, 0, json.dumps(self.addresses[address]).encode(), b"")
+            self.calls.append((verb, address))
+            if verb == "kill":
+                if self.fail_kill:
+                    raise subprocess.TimeoutExpired(cmd, kw["timeout"])
+                self.addresses[address]["state"] = "finished"
+            elif verb == "rm":
+                del self.addresses[address]
+            else:
+                self.fail("unexpected hc verb: " + verb)
+            return subprocess.CompletedProcess(cmd, 0, b"", b"")
+
+        def fake_archive(chk, dest):
+            self.calls.append(("archive", dest))
+            if self.fail_archive:
+                raise safe_ops.Precondition("worktree_dirty", "test archive failed")
+            return archive(chk, dest)
+
+        for obj, name, args in (
+            (fs, "hc_bin", {"return_value": "fake-hc"}),
+            (fs, "hc_terminal_addresses", {"side_effect": lambda: set(self.addresses)}),
+            (fs, "herdr_pane_ids", {"return_value": None}),
+            (fs.time, "time", {"return_value": NOW}),
+            (subprocess, "run", {"side_effect": fake_hc}),
+            (safe_ops, "archive_before_remove", {"side_effect": fake_archive}),
+            (safe_ops, "remove_worktree", {"side_effect": lambda chk: self.calls.append(("worktree", chk["target"]))}),
+        ):
+            patch = mock.patch.object(obj, name, **args)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def seed(self, row, state=None, **terminal):
+        fs.write_registry(self.adir, {"sessions": [row]})
+        if state:
+            self.addresses[row["hc"]["address"]] = dict(terminal, state=state)
+
+    def stored(self):
+        return fs.read_registry(self.adir)["sessions"][0]
+
+    def prune(self, *args):
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            self.assertEqual(fs.main(["prune", "--all", "--agent-dir", str(self.adir), *args]), 0, err.getvalue())
+        return out.getvalue()
+
+    def preview(self):
+        before = fs.registry_path(self.adir).read_bytes()
+        text = self.prune("--dry-run")
+        self.assertEqual(fs.registry_path(self.adir).read_bytes(), before)
+        self.assertEqual(self.calls, [])
+        return text
+
+    def remote(self, *, status="closing", **fields):
+        return entry("child", status, machine="alpha", hc={"address": "alpha/t9"}, **fields)
+
+    def test_local_finished_removal(self):
+        self.seed(entry("child", "closed"), "finished", name=fs.hc_name("child"))
+        self.assertIn("would remove terminal", self.preview())
+        self.prune()
+        self.assertEqual(self.calls, [("rm", "t9-child")])
+        self.assertTrue(self.stored()["reaped"])
+
+    def test_remote_finished_removal_and_close(self):
+        self.seed(self.remote(), "finished")
+        text = self.preview()
+        self.assertIn("would remove terminal", text)
+        self.assertIn("\n  then close", text)
+        self.prune()
+        self.assertEqual(self.calls, [("rm", "alpha/t9")])
+        self.assertEqual(self.stored()["status"], "closed")
+
+    def test_later_entry_sees_terminal_removed_by_earlier_expired_attempt(self):
+        first = self.remote(closeTriedAt=1)
+        second = dict(self.remote(), child="other", label="other")
+        self.seed(first, "finished")
+        fs.write_registry(self.adir, {"sessions": [first, second]})
+        self.assertEqual(self.preview().count("remove terminal"), 1)
+        self.prune()
+        self.assertEqual(self.calls, [("rm", "alpha/t9")])
+        self.assertEqual([s["status"] for s in fs.read_registry(self.adir)["sessions"]], ["closed", "closed"])
+
+    def test_expired_remote_close_reopens_without_killing(self):
+        self.seed(self.remote(closeTriedAt=1), "live")
+        self.assertIn("would reopen", self.preview())
+        self.prune()
+        self.assertEqual(self.calls, [])
+        self.assertEqual(self.stored()["status"], "open")
+        self.assertIsNone(self.stored()["closeTriedAt"])
+
+    def test_grace_ends_pass_then_a_fresh_pass_can_kill(self):
+        wt, handoff = self.worktree()
+        self.seed(entry("child", "closed", cwd=str(wt), handoff=str(handoff), worktreePending=True),
+                  "live", name=fs.hc_name("child"))
+        text = self.preview()
+        self.assertIn("would wait: grace", text)
+        self.assertNotIn("kill after grace", text)
+        self.assertNotIn("remove worktree", text)
+        self.prune()
+        self.assertEqual(self.calls, [])
+        self.assertEqual(self.stored()["reapSeenAt"], NOW)
+        with mock.patch.object(fs.time, "time", return_value=NOW + fs.LOCAL_REAP_GRACE):
+            text = self.preview()
+            self.assertIn("would kill after grace", text)
+            self.assertIn("\n  then remove terminal", text)
+            self.assertIn("then remove worktree", text)
+            self.prune()
+        self.assertEqual(self.calls, [("kill", "t9-child"), ("rm", "t9-child"),
+                                      ("archive", str(handoff / "workflow")), ("worktree", str(wt))])
+
+    def test_terminal_ownership_mismatch_keeps_terminal_even_after_grace(self):
+        self.seed(entry("child", "closed", reapSeenAt=1), "live", name="other")
+        text = self.preview()
+        self.assertIn("would keep:", text)
+        self.assertIn("another name", text)
+        self.assertNotIn("kill after grace", text)
+        self.prune()
+        self.assertEqual(self.calls, [])
+        self.assertTrue(self.stored()["reaped"])
+        self.assertIn("another name", self.stored()["note"])
+
+    def ready_shell(self):
+        self.seed(self.remote(closeTriedAt=1, closedSeenAt=NOW - fs.WATCHER_REAP_WAIT - 5, closedSeenSeq=4,
+                              attach={"address": "t3"}), "live", labels={"fm.notice": "4:closed:-:0"})
+        self.addresses["t3"] = {"state": "live"}
+
+    def test_remote_shell_removal_and_attach_dependencies(self):
+        self.ready_shell()
+        text = self.preview()
+        self.assertIn("would end shell", text)
+        self.assertIn("\n  then remove terminal", text)
+        self.assertRegex(text, r"\n +then kill attach terminal")
+        self.prune()
+        self.assertEqual(self.calls, [("kill", "alpha/t9"), ("rm", "alpha/t9"), ("kill", "t3")])
+        self.assertEqual(self.stored()["status"], "closed")
+
+    def test_failed_shell_end_skips_attach_kill(self):
+        self.ready_shell()
+        self.assertIn("then kill attach terminal", self.preview())
+        self.fail_kill = True
+        self.prune()
+        self.assertEqual(self.calls, [("kill", "alpha/t9")])
+        self.assertEqual(self.stored()["status"], "closing")
+        self.assertEqual(self.stored()["passRetryAt"], NOW)
+
+    def git(self, cwd, *args):
+        return subprocess.check_output(["git", "-C", str(cwd), *args], text=True).strip()
+
+    def worktree(self):
+        repo = self.root / "repo"
+        repo.mkdir()
+        self.git(repo, "init", "-q", "-b", "main")
+        (repo / "tracked").write_text("hello\n", encoding="utf-8")
+        self.git(repo, "add", "tracked")
+        self.git(repo, "-c", "user.name=test", "-c", "user.email=test@example.invalid", "commit", "-qm", "init")
+        wt = self.root / "wts" / "repo" / "child"
+        self.git(repo, "worktree", "add", "-q", "-b", "child", str(wt))
+        self.adir.mkdir(exist_ok=True)
+        (self.adir / "foreman.json").write_text(json.dumps({"close": {"worktreeDir": str(self.root / "wts" / "<repo>")}}), "utf-8")
+        (wt / ".workflow").mkdir()
+        (wt / ".workflow" / "notes.md").write_text("notes\n", encoding="utf-8")
+        handoff = self.root / "handoff"
+        handoff.mkdir()
+        return wt, handoff
+
+    def test_archive_preview_keeps_tree_registry_and_touched_index_byte_equal(self):
+        wt, handoff = self.worktree()
+        self.seed(entry("child", "closed", cwd=str(wt), handoff=str(handoff), worktreePending=True),
+                  "finished", name=fs.hc_name("child"))
+        index = wt / self.git(wt, "rev-parse", "--git-path", "index")
+        os.utime(wt / "tracked", (NOW, NOW))  # content is clean, but plain `git status` would refresh the index
+        index_before = index.read_bytes()
+        def tree():
+            return {p.relative_to(self.root): p.read_bytes() if p.is_file() else None for p in self.root.rglob("*")}
+
+        tree_before = tree()
+        with mock.patch.object(safe_ops, "_empty_hooks_dir", wraps=safe_ops._empty_hooks_dir) as hooks_dir:
+            text = self.preview()
+        hooks_dir.assert_not_called()
+        self.assertEqual(index.read_bytes(), index_before)
+        self.assertEqual(tree(), tree_before)
+        self.assertIn("then archive", text)
+        self.assertIn("then remove worktree", text)
+        for label in ("disposable paths", "trust release", "branch delete"):
+            self.assertIn(label, text)
+        self.prune()
+        self.assertEqual(self.calls, [("rm", "t9-child"), ("archive", str(handoff / "workflow")), ("worktree", str(wt))])
+        self.assertTrue(self.stored()["worktreeDone"])
+
+    def test_cold_cli_writes_no_foreman_bytecode(self):
+        wt, handoff = self.worktree()
+        self.seed(entry("child", "closed", cwd=str(wt), handoff=str(handoff), worktreePending=True, reaped=True))
+        script = Path(fs.__file__).resolve()
+        cache = self.root / "pycache"
+        env = dict(os.environ, PYTHONPYCACHEPREFIX=str(cache), HC_BIN=str(self.root / "no-hc"))
+        env.pop("PYTHONDONTWRITEBYTECODE", None)
+        result = subprocess.run([sys.executable, str(script), "prune", "--dry-run", "--all", "--agent-dir", str(self.adir)],
+                                env=env, capture_output=True, text=True, check=True)
+        self.assertIn("would archive", result.stdout)
+        self.assertEqual(list(cache.rglob("foreman_config.*.pyc")), [])
+
+    def test_failed_archive_keeps_worktree(self):
+        wt, handoff = self.worktree()
+        self.seed(entry("child", "closed", cwd=str(wt), handoff=str(handoff), worktreePending=True, reaped=True))
+        text = self.preview()
+        self.assertIn("would archive", text)
+        self.assertIn("\n  then remove worktree", text)
+        self.fail_archive = True
+        self.prune()
+        self.assertEqual(self.calls, [("archive", str(handoff / "workflow"))])
+        self.assertTrue(wt.exists())
+        self.assertIn("test archive failed", self.stored()["lastError"])
+
+    def test_a_session_closed_by_this_prune_keeps_its_worktree(self):
+        wt, handoff = self.worktree()
+        self.seed(entry("child", cwd=str(wt), handoff=str(handoff), worktreePending=True))
+        text = self.preview()
+        self.assertIn("would prune child", text)
+        self.assertIn("would keep:", text)
+        self.assertIn("restart", text)
+        self.assertNotIn("remove worktree", text)
+        self.prune()
+        self.assertEqual(self.calls, [])
+        self.assertTrue(wt.exists())
+        self.assertEqual(self.stored()["closedBy"], "prune")
