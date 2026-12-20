@@ -11,10 +11,10 @@ const diff = (file: string, removed: string[], added: string[], extra = ""): str
   `diff --git a/${file} b/${file}\n${extra}--- a/${file}\n+++ b/${file}\n@@ -1,${removed.length} +1,${added.length} @@\n${removed.map((l) => `-${l}`).join("\n")}\n${added.map((l) => `+${l}`).join("\n")}\n`;
 const texts = (d: string, ref?: (n: string) => string | null): string[] => scanDiff(d, ref ? (n) => ref(n) : undefined).map((f) => f.text);
 
-test("facts block: the ledger-scope rule, no owner text", () => {
-  const b = factsBlock([{ text: "signature changed (exported): hub.go: Send" }] as never, "0123456789abcdef");
-  assert.match(b, /prepended ledger block or the task text asks for it: quote the ledger item that asks for the change, else FAIL/);
-  assert.match(b, /never overrides a fact or a hard rule/);
+test("facts block: checked reasons, not a ruling or owner text", () => {
+  const b = factsBlock([{ kind: "signature", text: "signature changed (exported): hub.go: Send" }], "0123456789abcdef");
+  assert.match(b, /cite and check the reason in the task, a ledger item, or the commit message/);
+  assert.match(b, /a ruling alone is not evidence/);
   assert.doesNotMatch(b, /Owner task text/);
 });
 
@@ -54,10 +54,10 @@ test("python: module-level def without underscore only", () => {
 test("test files: modified, deleted, removed assertion (with its replacement), added skip markers", () => {
   const mod = diff("hub_test.go", ["\trequire.Equal(t, 200, received)"], ["\trequire.Greater(t, received, 0)"]);
   const t = texts(mod);
-  assert.ok(t.includes("test file modified: hub_test.go"));
-  assert.ok(t.some((x) => /assertion removed or changed in hub_test\.go: - require\.Equal\(t, 200, received\) replaced by \+ require\.Greater/.test(x)));
+  assert.ok(t.includes("test file modified: hub_test.go (check for lost coverage)"));
+  assert.ok(t.some((x) => /assertion removed or changed in hub_test\.go: - require\.Equal\(t, 200, received\) replaced by \+ require\.Greater.*check equivalent coverage or removed behaviour/.test(x)));
   const del = "diff --git a/tests/test_a.py b/tests/test_a.py\ndeleted file mode 100644\n--- a/tests/test_a.py\n+++ /dev/null\n@@ -1,1 +0,0 @@\n-assert x == 1\n";
-  assert.ok(texts(del).includes("test file deleted: tests/test_a.py"));
+  assert.ok(texts(del).includes("test file deleted: tests/test_a.py (counts as removed tests)"));
   const skips = ["\tt.Skip(\"flaky\")", "#[ignore]", "it.skip('x', () => {})", "@pytest.mark.skip(reason='x')", "@unittest.skip('x')"];
   const s = texts(diff("x_test.go", [], skips)).filter((x) => x.startsWith("skip marker added"));
   assert.equal(s.length, 5);

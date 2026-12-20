@@ -121,8 +121,8 @@ function scanInner(diff: string, referencedByTest: (name: string, lang: Lang, fi
   const touched = new Set<string>();
   const flushFile = (): void => {
     if (file && isTestPath(file) && !isNew) {
-      if (isDeleted) facts.push({ kind: "test-deleted", text: `test file deleted: ${oldFile || file}` });
-      else if (touched.has(file)) facts.push({ kind: "test-modified", text: `test file modified: ${file}${oldFile && oldFile !== file ? ` (renamed from ${oldFile})` : ""}` });
+      if (isDeleted) facts.push({ kind: "test-deleted", text: `test file deleted: ${oldFile || file} (counts as removed tests)` });
+      else if (touched.has(file)) facts.push({ kind: "test-modified", text: `test file modified: ${file}${oldFile && oldFile !== file ? ` (renamed from ${oldFile})` : ""} (check for lost coverage)` });
       else if (oldFile && oldFile !== file) facts.push({ kind: "test-modified", text: `test file renamed: ${oldFile} -> ${file}` });
     }
   };
@@ -186,7 +186,7 @@ function scanInner(diff: string, referencedByTest: (name: string, lang: Lang, fi
       const now = h.added.filter((l) => ASSERT.test(l));
       const shown = gone.slice(0, 3).map((l) => `- ${clip(l, 80)}`).join(" | ");
       const repl = now.length > 0 ? ` replaced by ${now.slice(0, 3).map((l) => `+ ${clip(l, 80)}`).join(" | ")}` : " (no assertion added back in that hunk)";
-      facts.push({ kind: "assertion", text: `assertion removed or changed in ${h.file}: ${shown}${repl}` });
+      facts.push({ kind: "assertion", text: `assertion removed or changed in ${h.file}: ${shown}${repl}; check equivalent coverage or removed behaviour` });
     }
     for (const l of h.added) if (SKIP.test(l)) facts.push({ kind: "skip", text: `skip marker added in ${h.file}: ${clip(l, 100)}` });
   }
@@ -201,7 +201,7 @@ export function factsBlock(facts: readonly DiffFact[], base = "HEAD", allFile: s
   const lines = [
     "",
     "## Facts to rule on",
-    `A line-based scan of the builder's diff against ${base.slice(0, 12)} found the points below (not exhaustive). Each one is a FAIL unless the prepended ledger block or the task text asks for it: quote the ledger item that asks for the change, else FAIL. A foreman statement in the task (a ruling, plan, decision, "in scope", justification) never overrides a fact or a hard rule. Rule on every one in your report, and grep the callers of every changed signature.`,
+    `A line-based scan of the builder's diff against ${base.slice(0, 12)} found the points below (not exhaustive). Apply the hard rules: for a signature change or removed or loosened test, cite and check the reason in the task, a ledger item, or the commit message; a ruling alone is not evidence.`,
     ...shown.map((f, i) => `${i + 1}. ${f.text}`),
   ];
   if (uniq.length > shown.length) lines.push(`(+${uniq.length - shown.length} more not shown${allFile ? `; all ${uniq.length} in ${allFile}` : ""})`);

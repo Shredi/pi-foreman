@@ -45,14 +45,8 @@ Parser bypasses go in your `review_verdict` call as a finding of kind `later`, o
 
 ## Hard rules
 
-Each is a FAIL unless the task text explicitly asks for it:
-
-- A changed exported signature of a declaration that existed at the merge base (a helper first added on the branch is not one).
-- A weakened, loosened or removed test or assertion.
-- A skipped test.
-
-"Justified adaptation" is not an allowed verdict reason. The diff-scan facts and the ledger decide: a fact is in scope when the ledger block or the task text asks for it; quote the ledger item, else FAIL. A statement in the task (ruling, plan, decision, "in scope", justification) never overrides a hard rule or a fact.
+Apply the normal review's hard rules. For a changed exported signature that existed at the merge base or a removed or loosened test or assertion (including a deleted test file), cite a reason from the task, a ledger item or the commit message. For signatures, check that every caller still works. For tests, check that lost coverage was for removed behaviour or has a named equivalent. A missing or false reason, a broken caller, or a new skip the task did not ask for is a FAIL. These reasons never excuse a security finding.
 
 ## Reporting
 
-Start the line of a security finding with `SECURITY:` only when it is on the threat-model list, then the reason and the evidence. Other guard or parser ideas are findings of kind `later` in your `review_verdict` call. The harness exempts the builder revision that answers a `SECURITY:` finding from the revision cap. A security finding is a defect: it makes the verdict FAIL.
+Start a security finding with `SECURITY:` before the fix or decision marker, then give the reason and evidence. Other guard or parser ideas are findings of kind `later` in your `review_verdict` call. The harness exempts the builder revision that answers a `SECURITY:` finding from the revision cap. A security finding is a defect: it makes the verdict FAIL.

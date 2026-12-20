@@ -47,9 +47,10 @@ class TestDiffFacts(ReplayCase):
         text = facts[0]
         self.assertIn("not exported, but referenced by test file hub_test.go", text)
         self.assertIn("broadcast", text)
-        self.assertIn("test file modified: hub_test.go", text)
+        self.assertIn("test file modified: hub_test.go (check for lost coverage)", text)
         self.assertIn("assertion removed or changed in hub_test.go", text)
         self.assertIn("require.Greater", text)
+        self.assertIn("check equivalent coverage or removed behaviour", text)
         self.assertEqual([(r["role"], r["after"]) for r in events(rig, sid, "rereview")], [("reviewer", "fail")])
         self.assertEqual([r["count"] for r in events(rig, sid, "review_facts")], [3, 3])
 
