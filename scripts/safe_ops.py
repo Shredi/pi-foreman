@@ -774,7 +774,8 @@ def workflow_has_git(root):
 def check_worktree(cwd, raw, cfg, verified_merged=False, top_level=(), archive_workflow=False, copied=None, contain_refs=()):
     """Every worktree_remove precondition for `raw` (relative to `cwd`); raises Precondition.
 
-    `cfg` is an ops_config() result. Returns {target, main_dir, branch, head} for remove_worktree.
+    `cfg` is an ops_config() result. Returns target, main_dir, branch, head and the disposable path plan for
+    remove_worktree: `untracked` paths are deleted first, and `with_git` paths go with the worktree.
     `verified_merged`: the caller verified (host PR MERGED, head ref and tip equal) that HEAD is merged, so
     `not_merged` does not apply (a squash merge leaves the tip outside the base); every other check stays.
     `contain_refs`: remote-tracking refs the adapter names (upstreams of reviewed session checkouts, branches the session pushed); HEAD
@@ -850,16 +851,20 @@ def check_worktree(cwd, raw, cfg, verified_merged=False, top_level=(), archive_w
     code, out, _ = git(["status", "--porcelain", "-z", "--ignored=traditional", "--untracked-files=normal"], target)
     if code != 0:
         raise Precondition("worktree_dirty", "git status --ignored failed")
-    bad = []
+    bad, with_git = [], []
     for rec in out.split("\0"):
         if rec.startswith("!! "):
             if disposable_link(target, rec[3:], cfg["worktreeDisposable"]):
                 untracked.append(rec[3:])  # unlinked (never followed) before `git worktree remove`
                 continue
             bad += offending_ignored(target, rec[3:], cfg["worktreeDisposable"], top_level, copied)
+            with_git.append(rec[3:])
     if bad:
         files = [clean_path(p) for p in bad[:IGNORED_FILES_KEPT]]
         raise Precondition("ignored_files", "ignored file outside safety.ops.worktreeDisposable: %s" % files[0], files, len(bad))
+    if archive_workflow and ".workflow" in top_level and os.path.isdir(os.path.join(target, ".workflow")):
+        if ".workflow/" not in untracked and ".workflow/" not in with_git:
+            with_git.append(".workflow/")  # an empty archive source has no Git status record
 
     code, head, _ = git(["rev-parse", "--verify", "HEAD"], target)
     if code != 0:
@@ -898,7 +903,7 @@ def check_worktree(cwd, raw, cfg, verified_merged=False, top_level=(), archive_w
             if (branch and names and names.group(1) == branch) or (parents and parents[0] == head):
                 raise Precondition("stash_references_branch", "a stash entry references this worktree's branch")
     return {"target": target, "main_dir": main_dir, "branch": branch, "head": head, "untracked": untracked,
-            "workflowExempt": ".workflow" in top_level}  # the check let an untracked `.workflow/` pass for the archive
+            "disposable": {"untracked": untracked, "with_git": with_git}, "workflowExempt": ".workflow" in top_level}
 
 
 SNAPSHOT_CAP = 16 * 1024 * 1024  # bytes of one close, over every snapshot of it (notes are kilobytes; this keeps a handoff dir cheap)
@@ -1074,7 +1079,8 @@ def remove_worktree(chk, force_branch=False, verified_sha=None):
     squash merge) uses `branch -D` for exactly that branch, or with `verified_sha` `update-ref -d` against that sha
     (atomic: a branch whose tip moved is kept)."""
     target, main_dir, branch = chk["target"], chk["main_dir"], chk["branch"]
-    delete_untracked(target, chk.get("untracked", []))
+    delete_untracked(target, chk.get("disposable", chk).get("untracked", []))
+    # Git still removes the `with_git` paths; pre-deleting them would change the existing removal checks.
     git(["worktree", "remove", target], main_dir, check=True)  # never --force
     try:
         import foreman_trust
@@ -1130,6 +1136,9 @@ def archive_before_remove(chk, dest):
         pass
     if ".workflow/" not in chk["untracked"]:
         chk["untracked"].append(".workflow/")  # an ignored folder: still deleted before `git worktree remove`
+        with_git = chk["disposable"]["with_git"]
+        if ".workflow/" in with_git:
+            with_git.remove(".workflow/")
     return {"dir": dest, "files": res["files"]}
 
 

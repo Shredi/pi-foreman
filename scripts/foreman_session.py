@@ -4175,7 +4175,6 @@ def decide_closed_worktree(adir, entry, live, sessions, after=None):
         return keep(strip_control(getattr(e, "name", None) or e)[:120])
 
     actions = []
-    untracked = list(chk["untracked"])
     if plain:
         dest = os.path.join(os.path.realpath(handoff), "workflow")
 
@@ -4187,10 +4186,9 @@ def decide_closed_worktree(adir, entry, live, sessions, after=None):
 
         after = ReapAction("archive", ".workflow/ to %s" % dest, archive, after=after)
         actions.append(after)
-        if ".workflow/" not in untracked:
-            untracked.append(".workflow/")  # an ignored archive source also goes on successful copy
+    disposable = chk["disposable"]
     details = "%s; disposable paths: %s; trust release; branch delete: %s" % (
-        chk["target"], ", ".join(untracked) or "none", chk["branch"] or "none")
+        chk["target"], ", ".join(disposable["untracked"] + disposable["with_git"]) or "none", chk["branch"] or "none")
     actions.append(ReapAction("remove worktree", details, lambda: safe_ops.remove_worktree(chk), after=after))
     return actions, None
 

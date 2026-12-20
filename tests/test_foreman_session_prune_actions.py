@@ -29,6 +29,7 @@ class PruneActions(unittest.TestCase):
         self.fail_archive = False
         run = subprocess.run
         archive = safe_ops.archive_before_remove
+        self.real_remove_worktree = safe_ops.remove_worktree
 
         def fake_hc(cmd, **kw):
             if cmd[0] != "fake-hc":
@@ -251,6 +252,48 @@ class PruneActions(unittest.TestCase):
         self.prune()
         self.assertEqual(self.calls, [("rm", "t9-child"), ("archive", str(handoff / "workflow")), ("worktree", str(wt))])
         self.assertTrue(self.stored()["worktreeDone"])
+
+    def test_preview_disposables_match_paths_deleted_by_real_prune(self):
+        wt, handoff = self.worktree()
+        repo = self.root / "repo"
+        self.git(repo, "config", "core.excludesFile", os.devnull)
+        (repo / ".git" / "info" / "exclude").write_text(".workflow/\nbuild/\ncache/\ngpui-kit.d.ts\n", "utf-8")
+        for name in ("build/result.txt", "cache/dist/output.txt", "gpui-kit.d.ts", ".coverage.untracked"):
+            path = wt / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("disposable\n", "utf-8")
+        status = self.git(wt, "status", "--porcelain", "--ignored").splitlines()
+        self.assertIn("!! build/", status)
+        self.assertIn("?? .coverage.untracked", status)
+        self.seed(entry("child", "closed", cwd=str(wt), handoff=str(handoff), worktreePending=True, reaped=True))
+
+        before = {p.name + ("/" if p.is_dir() else ""): p for p in wt.iterdir() if p.name not in {".git", "tracked"}}
+        preview = self.preview()
+        paths = preview.split("disposable paths: ", 1)[1].split("; trust release", 1)[0].split(", ")
+        with self.subTest("the preview lists ignored and untracked disposables"):
+            self.assertCountEqual(paths, [".workflow/", "build/", "cache/", "gpui-kit.d.ts", ".coverage.untracked"])
+        with mock.patch("foreman_trust.release"), mock.patch.object(safe_ops, "remove_worktree", self.real_remove_worktree):
+            self.prune()
+        self.assertTrue(self.stored()["worktreeDone"])
+        self.assertFalse(wt.exists())
+        self.assertTrue((handoff / "workflow" / "notes.md").is_file())
+        with self.subTest("the preview matches what the real run deleted"):
+            self.assertCountEqual(paths, [path for path, original in before.items() if not original.exists()])
+
+    def test_non_disposable_ignored_file_still_keeps_the_worktree(self):
+        wt, handoff = self.worktree()
+        (self.root / "repo" / ".git" / "info" / "exclude").write_text("keep.env\n", "utf-8")
+        keep = wt / "keep.env"
+        keep.write_text("keep\n", "utf-8")
+        self.seed(entry("child", "closed", cwd=str(wt), handoff=str(handoff), worktreePending=True, reaped=True))
+
+        preview = self.preview()
+        self.assertIn("would keep: ignored_files", preview)
+        self.assertNotIn("remove worktree", preview)
+        self.prune()
+        self.assertEqual(self.stored()["lastError"], "worktree kept: ignored_files")
+        self.assertEqual(self.calls, [])
+        self.assertEqual(keep.read_text("utf-8"), "keep\n")
 
     def assert_preview_does_not_make_temp_files(self, wt, handoff, config):
         (self.adir / "foreman.json").write_text(json.dumps(config), "utf-8")
