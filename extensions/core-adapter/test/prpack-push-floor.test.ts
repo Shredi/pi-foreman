@@ -95,8 +95,13 @@ test("pr_create bodyFile: a scratch root that becomes a symlink is disabled", as
     fs.symlinkSync(target, scratch, "dir");
   } catch (e) {
     if (process.platform !== "win32" || (e as NodeJS.ErrnoException).code !== "EPERM") throw e;
-    t.skip("cannot create a symlink on Windows (EPERM)");
-    return;
+    try {
+      fs.symlinkSync(target, scratch, "junction");
+    } catch (junctionError) {
+      if ((junctionError as NodeJS.ErrnoException).code !== "EPERM") throw junctionError;
+      t.skip("cannot create a symlink or junction on Windows (EPERM)");
+      return;
+    }
   }
   const refused = await r.create({ bodyFile: path.join(scratch, "pr.md") });
   assert.deepEqual(r.hostCalls, []);

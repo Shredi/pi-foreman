@@ -213,7 +213,9 @@ class PruneActions(unittest.TestCase):
         repo = self.root / "repo"
         repo.mkdir()
         self.git(repo, "init", "-q", "-b", "main")
-        (repo / "tracked").write_text("hello\n", encoding="utf-8")
+        # The checkout and safe_ops (which ignores system Git config) must agree on line endings.
+        self.git(repo, "config", "core.autocrlf", "false")
+        (repo / "tracked").write_bytes(b"hello\n")
         self.git(repo, "add", "tracked")
         self.git(repo, "-c", "user.name=test", "-c", "user.email=test@example.invalid", "commit", "-qm", "init")
         wt = self.root / "wts" / "repo" / "child"

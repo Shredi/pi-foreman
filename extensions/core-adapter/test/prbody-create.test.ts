@@ -129,7 +129,6 @@ for (const [name, pattern] of [
     const outside = path.join(repo, "outside.md");
     const protectedFile = path.join(scratch, ".env");
     const draft = path.join(scratch, "pr.md");
-    const paths = [outside, protectedFile, draft, scratch];
     fs.writeFileSync(outside, "fixture");
     if (name !== "protected symlink name with a safe target") fs.writeFileSync(protectedFile, "fixture");
     if (name === "oversized") fs.writeFileSync(draft, "é".repeat(BODY_MAX_BYTES / 2) + "x");
@@ -144,10 +143,18 @@ for (const [name, pattern] of [
       t.skip("cannot create a symlink on Windows (EPERM)");
       return;
     }
+    // On Windows a fixture path can use a short temp-directory name while the tool opens its native realpath.
+    const realPathOrGiven = (p: string) => {
+      try { return fs.realpathSync.native(p); } catch { return p; }
+    };
+    const paths = new Set([outside, protectedFile, draft, scratch].map(realPathOrGiven));
     const open = fs.openSync;
     const readFile = fs.readFileSync;
     const reads = new Set<string>();
-    const noteRead = (p: unknown) => { if (paths.includes(String(p))) reads.add(String(p)); };
+    const noteRead = (p: unknown) => {
+      const real = realPathOrGiven(String(p));
+      if (paths.has(real)) reads.add(real);
+    };
     const openSpy = t.mock.method(fs, "openSync", (...args: Parameters<typeof open>) => {
       noteRead(args[0]);
       return open(...args);
@@ -163,7 +170,7 @@ for (const [name, pattern] of [
       const params = name === "neither argument" ? {} : { bodyFile, ...(name === "both arguments" ? { body: "inline" } : {}) };
       const result = await x.call(params);
       assert.deepEqual(x.calls, [], "no host call");
-      assert.deepEqual([...reads], name === "invalid UTF-8" ? [draft] : []);
+      assert.deepEqual([...reads], name === "invalid UTF-8" ? [realPathOrGiven(draft)] : []);
       assert.equal(result.isError, true);
       assert.match(result.content[0].text, pattern);
     } finally {
