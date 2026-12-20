@@ -59,7 +59,7 @@ test("cap: distinct FAILs stop, latest paste mapping survives reload, fork and t
   // The harness reads no choices: even a stale/partial paste lifts the stop.
   await b.fire("input", { source: "interactive", text: `review older ${seed.slice(0, 8)}\nF1: accept` });
   assert.equal(await builder(b, w.project), "");
-  await b.fire("input", { source: "interactive", text: `review ${run} ${seed.slice(0, 8)}\nF1: fix` });
+  await b.fire("input", { source: "interactive", text: `review ${run} ${seed.slice(0, 8)}\nF1: fix\nI1: accept` });
   const open = await status(b);
   assert.match(open, /lifted, answer open/);
   assert.ok(open.includes(`review ${run} ${seed.slice(0, 8)}`) && !open.includes("review older"));
@@ -69,10 +69,10 @@ test("cap: distinct FAILs stop, latest paste mapping survives reload, fork and t
   const item = await launch(c, "reviewer", "review the revision", { cwd: w.project });
   assert.equal(item.blocked, null);
   assert.match(String(item.input.task), /\[pi-foreman re-review\]/);
-  assert.match(String(item.input.task), /\[pi-foreman earlier findings\]/);
+  assert.match(String(item.input.task), /\[pi-foreman earlier findings\][\s\S]*src\/x\.ts:7: F1: accept/);
   const prepr = await launch(c, "reviewer", "[pre-pr] review the whole branch", { cwd: w.project });
   assert.equal(prepr.blocked, null);
-  assert.match(String(prepr.input.task), /\[pi-foreman earlier findings\]/);
+  assert.match(String(prepr.input.task), /\[pi-foreman earlier findings\][\s\S]*src\/x\.ts:7: F1: accept/);
   assert.doesNotMatch(String(prepr.input.task), /\[pi-foreman re-review\]/);
   await endRecord(c, item, "reviewer", fail("next FAIL"), w.project);
   assert.match(await builder(c, w.project), /\[review_loop\]/);
@@ -217,4 +217,30 @@ test("cap: a panel shadow cannot clear a FAIL, and the persisted chat form bound
   await a.down();
   const b = await w.adapter("reload");
   assert.equal((await status(b)).split("open review answers")[1], text.split("open review answers")[1]);
+});
+
+test("cap: an existing session folder is the bare launch checkout; item-only choices clear on a later PASS", async (t) => {
+  const { w, a } = await setup(t);
+  const firstBuilder = await launch(a, "builder", "build", { size: { files: ["src/x.ts"] } });
+  assert.equal(firstBuilder.blocked, null);
+  const folder = firstBuilder.input.cwd;
+  assert.ok(typeof folder === "string" && folder !== w.project);
+  a.endRunAs(firstBuilder.id, "builder", "done", folder);
+  await review(a, w.project, fail("first in primary"));
+  await review(a, w.project, fail("second in primary"));
+  assert.equal(await a.launch("builder"), undefined, "the already assigned folder is not the stopped primary checkout");
+  await review(a, folder, fail("first in folder"));
+  const run = await review(a, folder, { verdict: "fail", items: [{ id: "V", result: "fail" }] });
+  const text = (await a.launch("builder"))?.reason ?? "";
+  assert.match(text, /\[review_loop\][\s\S]*IV item[\s\S]*no note[\s\S]*IV: <choice>/);
+  assert.doesNotMatch(text, /\bF1\b/);
+  assert.match((await launch(a, "reviewer", "review the checkout")).blocked ?? "", /\[review_loop\]/);
+  await a.ownerPrompt();
+  assert.match(await status(a), new RegExp(`review ${run} `));
+  await review(a, folder, pass);
+  await a.down();
+  const b = await w.adapter("reload");
+  const map = await status(b);
+  assert.doesNotMatch(map, new RegExp(`review ${run} `));
+  assert.match(map, /second in primary/);
 });
