@@ -15,6 +15,8 @@ const HINT = /a \[plan-review\] launch is refused until an explorer with occasio
 async function rig(t: Parameters<typeof world>[0], ceremony: Record<string, unknown> = ON) {
   const w = world(t, { ceremony });
   const a = await w.adapter("startup");
+  const ledger = await a.tool("foreman_ledger")!.execute("init", { action: "init", topic: "widget" }, undefined, undefined, a.ctx) as { details: { decision: string } };
+  assert.equal(ledger.details.decision, "done");
   const write = async (text: string): Promise<string> => {
     fs.writeFileSync(w.planFile, text);
     return (await a.call("write", { path: w.planFile, content: text })).note;

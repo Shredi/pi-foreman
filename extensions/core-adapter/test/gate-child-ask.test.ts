@@ -23,10 +23,13 @@ const writeRoundAsk = (dir: string, a: { cause: string; entry: string; reason: s
 const CMD = { command: "git branch -D old-branch" };
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 async function until<X>(f: () => X | undefined | false, ms = 4000): Promise<X> {
-  for (let i = 0; i < ms / 10; i++) {
+  const end = performance.now() + ms;
+  for (;;) {
     const v = f();
     if (v) return v;
-    await sleep(10);
+    const left = end - performance.now();
+    if (left <= 0) break;
+    await sleep(Math.min(10, left));
   }
   throw new Error("timed out");
 }
@@ -43,7 +46,7 @@ const bound = (input: Record<string, unknown>) => (input.extensionBindings as Re
 const ASK_FIELDS = { tool: "bash", payload: "pip install requests", cwd: "/w", session: "child-s", role: "builder", run: "L9" };
 
 /** A parent session (owner pane; round with `handoff`): select answers come from `answers`, or from `pending` when `hold`. */
-async function parentRig(t: T, o: { gate?: Record<string, unknown>; headless?: boolean; answers?: (string | undefined)[]; typed?: string; hold?: boolean; handoff?: boolean } = {}) {
+async function parentRig(t: T, o: { gate?: Record<string, unknown>; headless?: boolean; answers?: (string | undefined)[]; typed?: string; hold?: boolean; handoff?: boolean; now?: () => number } = {}) {
   const titles: string[] = [];
   const answers = [...(o.answers ?? [])];
   const pending: ((v: string) => void)[] = [];
@@ -58,7 +61,7 @@ async function parentRig(t: T, o: { gate?: Record<string, unknown>; headless?: b
     setStatus: () => undefined,
     setWidget: () => undefined,
   };
-  const r = await r11Rig(t, {}, { ctx: { ui, modelRegistry: registry(V("allow", "read-only-inspection")), ...(o.headless ? { hasUI: false, mode: "print" } : {}) }, config: config(o.gate) });
+  const r = await r11Rig(t, {}, { ctx: { ui, modelRegistry: registry(V("allow", "read-only-inspection")), ...(o.headless ? { hasUI: false, mode: "print" } : {}) }, config: config(o.gate), deps: { childAskNow: o.now } });
   let handoff: string | undefined;
   if (o.handoff) {
     handoff = path.join(r.agentDir, "round-handoff");
@@ -140,13 +143,15 @@ test("owner parent: deny with reason writes DENY and the reason; a dismissed dia
 });
 
 test("two children's asks queue: one dialog at a time", async (t) => {
+  const poll = t.mock.method(ChildAskWatch.prototype, "poll");
   const r = await parentRig(t, { hold: true });
   const a = await r.launch();
   const b = await r.launch();
   writeRoundAsk(a.askDir!, { cause: "ask", entry: "e", reason: "r" }, { ...ASK_FIELDS, run: "A" });
   writeRoundAsk(b.askDir!, { cause: "ask", entry: "e", reason: "r" }, { ...ASK_FIELDS, run: "B" });
   await until(() => r.pending.length === 1);
-  await sleep(1200); // two more polls: the second ask stays queued
+  const polls = poll.mock.callCount();
+  await until(() => poll.mock.callCount() >= polls + 2);
   assert.equal(r.titles.length, 1);
   r.pending[0]("allow once");
   await until(() => r.pending.length === 2);
@@ -157,15 +162,16 @@ test("two children's asks queue: one dialog at a time", async (t) => {
 });
 
 test("an ask past its deadline is dropped; an answer after the deadline is logged late and never written", async (t) => {
-  const r = await parentRig(t, { hold: true });
+  let now = 100_000;
+  const r = await parentRig(t, { hold: true, now: () => now });
   const { askDir } = await r.launch();
-  writeRoundAsk(askDir!, { cause: "ask", entry: "e", reason: "r" }, { ...ASK_FIELDS, deadline: Date.now() - 1000 });
-  await sleep(1200);
+  writeRoundAsk(askDir!, { cause: "ask", entry: "e", reason: "r" }, { ...ASK_FIELDS, deadline: now - 1 });
+  await until(() => logOf(r.agentDir).some((x) => x.layer === "child-ask" && /expired/.test(String(x.reason))));
   assert.equal(r.titles.length, 0, "expired: no dialog");
-  assert.ok(logOf(r.agentDir).some((x) => x.layer === "child-ask" && /expired/.test(String(x.reason))));
-  writeRoundAsk(askDir!, { cause: "ask", entry: "e", reason: "r" }, { ...ASK_FIELDS, deadline: Date.now() + 700 });
+  const deadline = now + 60_000;
+  writeRoundAsk(askDir!, { cause: "ask", entry: "e", reason: "r" }, { ...ASK_FIELDS, deadline });
   await until(() => r.pending.length === 1);
-  await sleep(900);
+  now = deadline + 1;
   r.pending[0]("allow once");
   await until(() => logOf(r.agentDir).some((x) => x.layer === "child-ask" && /late/.test(String(x.reason))));
   assert.equal(fs.existsSync(path.join(askDir!, "ruling-2.md")), false);

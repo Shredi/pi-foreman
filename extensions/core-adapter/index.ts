@@ -717,6 +717,8 @@ export interface AdapterDeps {
   platform?: string;
   /** Tests: the clock the pressure file's staleness is judged by. */
   pressureNow?: () => number;
+  /** Tests: the clock the parent's child-ask watch judges deadlines by (default: Date.now). */
+  childAskNow?: () => number;
   /** Tests: replaces the call of scripts/foreman_pressure.py (a fixture sampler); the args are its argv. */
   pressureRun?: (args: string[], signal?: AbortSignal) => Promise<{ ok: boolean; text: string }>;
   /** Tests: the running Pi version the doctor compares the add-on's peer range against (default: Pi's VERSION export). */
@@ -4017,7 +4019,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   const childAskWatches = new Map<string, ChildAskWatch>();
   const childAskWatchFor = (s: Session, ctx: ExtensionContext): ChildAskWatch => {
     let w = childAskWatches.get(s.id);
-    if (!w) childAskWatches.set(s.id, (w = new ChildAskWatch((a, signal) => answerChildAsk(s, ctx, a, signal), (e) => reportChildAsk(s, e, ctx))));
+    if (!w) childAskWatches.set(s.id, (w = new ChildAskWatch((a, signal) => answerChildAsk(s, ctx, a, signal), (e) => reportChildAsk(s, e, ctx), undefined, deps.childAskNow)));
     return w;
   };
   // D3: answers of asks whose run ended while the child waited, and the run -> launch map of resumes (childaskpark.ts); memory only, per session
@@ -7418,17 +7420,19 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     }
   }
 
-  /** The resumed reviewer's items go into its record folder, where the child's `review_verdict` reads them on every call (the child's binding is fixed at its start). Best effort: without the file the child keeps its first items. */
-  function resumeItemsSidecar(s: Session, input: Record<string, unknown>, items: ItemId[]): void {
+  /** Store the resumed reviewer's items, best effort; confirm them with the same reader `review_verdict` uses. */
+  function resumeItemsSidecar(s: Session, input: Record<string, unknown>, items: ItemId[]): boolean {
     const target = resumeTarget(input);
     const launch = target ? launchOfRun(s, target) : undefined;
-    if (!launch) return;
+    if (!launch) return false;
     try {
       const dir = recordDir(s.agentDir, s.id, launch);
       makeRecordDir(dir);
       writeItemsSidecar(dir, items);
+      const stored = readItemsSidecar(dir);
+      return stored !== null && stored.length === items.length && stored.every((id, i) => id === items[i]);
     } catch {
-      // the child keeps its first items
+      return false;
     }
   }
 
@@ -7444,7 +7448,20 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     if (actionOf(input) === "resume" && !s.isChild) {
       resumeVerdictDir(s, input);
       resumeScratchDir(s, input);
-      if (flags?.resumeItems) resumeItemsSidecar(s, input, flags.resumeItems);
+      let line = "";
+      let note = "";
+      if (flags?.highStakes) {
+        line = note = "This resumed review takes no items.";
+      } else if (flags?.resumeItems) {
+        if (resumeItemsSidecar(s, input, flags.resumeItems)) {
+          line = `Your items for this resumed review: ${flags.resumeItems.join(", ") || "none"}.`;
+          note = `${line} Use \`items\` on a resume to include other open items.`;
+        } else {
+          note = `The resumed review's scope could not be stored. The reviewer falls back to an earlier stored list or its first-launch binding. Use \`items\` on a new resume to name a list within the limit of ${MAX_ITEMS} items.`;
+        }
+      }
+      if (line && typeof input.message === "string" && input.message !== "null" && input.message.trim()) input.message = `${input.message.trimEnd()}\n\n${line}`;
+      if (note) s.launchNotices.set(toolCallId, [...(s.launchNotices.get(toolCallId) ?? []), note]);
     }
     const role = singleLaunchRole(input);
     if (!role) return null;
@@ -7620,20 +7637,26 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         // a write in the tool batch of a still-open [plan-review] launch (also one nested in a codemode call): the reviewer reads these bytes
         owner.planReviews.refreshLaunch(written.plan.path, written.plan.hash, written.plan.markdown, owner.launchBatch.generation);
         owner.claimChecks.refreshLaunch(written.plan.path, written.plan.hash, owner.launchBatch.generation); // the claim-check explorer of this batch reads these bytes
-        const issues = planFormIssues(written.plan.markdown, { requiredHeadings: PLAN_REQUIRED_HEADINGS });
-        if (issues.length > 0) planFormNote = `pi-foreman: the plan form is wrong (${issues.join("; ")}). Fix it now; a [plan-review] launch is refused until it is fixed. The first ## section must be a non-empty ## Summary (## For the owner is still accepted), followed by a ## Where this belongs section.`;
-        if (written.plan.kind === "html" && typeof wrotePath === "string" && wrotePath.endsWith(".md")) planFormNote = `pi-foreman: plan-${written.plan.topic}.md is generated from plan-${written.plan.topic}.html; edit the page, not the copy. The copy was written again from the page.${planFormNote ? `\n${planFormNote}` : ""}`;
-        // jargon in the Summary is advice on its own line, never a form fault and never a refusal
-        const jargon = ownerSectionIssues(written.plan.markdown).find((i) => i.startsWith("jargon: "));
-        if (jargon) planFormNote += `${planFormNote ? "\n" : ""}pi-foreman: advice: the Summary section reads like jargon (${jargon.slice("jargon: ".length)}); the user reads it cold, write it in plain words. This never blocks a review.`;
-        // a Summary that misses a part of its form is advice on its own line too, never a refusal
-        const hints = ownerFormHints(written.plan.markdown);
-        if (hints.length) planFormNote += `${planFormNote ? "\n" : ""}pi-foreman: advice: the Summary section misses parts of its form (${hints.join("; ")}): a **Goal:** paragraph, numbered steps, boxes at the end. This never blocks a review.`;
-        // before the first [plan-review] of a lineage: advice to have an inexpensive explorer check the code claims (once per plan path, tool result only)
-        if (issues.length === 0 && owner.ceremony.tier !== "trivial" && !owner.planReviews.lineage(written.plan.path) && !owner.claimsHinted.has(written.plan.path)) {
-          owner.claimsHinted.add(written.plan.path);
-          planFormNote += `${planFormNote ? "\n" : ""}${claimsHintLine(written.plan.path)}`;
+        const bound = boundLedger(owner.markerDir, owner.id);
+        const ledgerTopic = bound ? /^LEDGER[-._](.+)\.md$/i.exec(path.basename(bound))?.[1] : undefined;
+        const checkpointPath = owner.plan?.path;
+        const abs = resolveToolPath(wrotePath, ctx.cwd, os.homedir());
+        if (written.plan.topic === ledgerTopic || (abs && checkpointPath && samePath(abs, checkpointPath))) {
+          const issues = planFormIssues(written.plan.markdown, { requiredHeadings: PLAN_REQUIRED_HEADINGS });
+          if (issues.length > 0) planFormNote = `pi-foreman: the plan form is wrong (${issues.join("; ")}). Fix it now; a [plan-review] launch is refused until it is fixed. The first ## section must be a non-empty ## Summary (## For the owner is still accepted), followed by a ## Where this belongs section.`;
+          // jargon in the Summary is advice on its own line, never a form fault and never a refusal
+          const jargon = ownerSectionIssues(written.plan.markdown).find((i) => i.startsWith("jargon: "));
+          if (jargon) planFormNote += `${planFormNote ? "\n" : ""}pi-foreman: advice: the Summary section reads like jargon (${jargon.slice("jargon: ".length)}); the user reads it cold, write it in plain words. This never blocks a review.`;
+          // a Summary that misses a part of its form is advice on its own line too, never a refusal
+          const hints = ownerFormHints(written.plan.markdown);
+          if (hints.length) planFormNote += `${planFormNote ? "\n" : ""}pi-foreman: advice: the Summary section misses parts of its form (${hints.join("; ")}): a **Goal:** paragraph, numbered steps, boxes at the end. This never blocks a review.`;
+          // before the first [plan-review] of a lineage: advice to have an inexpensive explorer check the code claims (once per plan path, tool result only)
+          if (issues.length === 0 && owner.ceremony.tier !== "trivial" && !owner.planReviews.lineage(written.plan.path) && !owner.claimsHinted.has(written.plan.path)) {
+            owner.claimsHinted.add(written.plan.path);
+            planFormNote += `${planFormNote ? "\n" : ""}${claimsHintLine(written.plan.path)}`;
+          }
         }
+        if (written.plan.kind === "html" && typeof wrotePath === "string" && wrotePath.endsWith(".md")) planFormNote = `pi-foreman: plan-${written.plan.topic}.md is generated from plan-${written.plan.topic}.html; edit the page, not the copy. The copy was written again from the page.${planFormNote ? `\n${planFormNote}` : ""}`;
       }
     } else if (owner && wroteFile) {
       // `rulings-<topic>.md` is the rulings sidecar of an HTML plan: the copy is derived again, with or without a plan page open
