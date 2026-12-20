@@ -49,9 +49,8 @@ const linkDir = (target: string, at: string): void => fs.symlinkSync(target, at,
 const isDir = (p: string): boolean => {
   try {
     return fs.statSync(p).isDirectory();
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === "ENOENT") return false;
-    throw e;
+  } catch {
+    return false;
   }
 };
 
@@ -61,16 +60,20 @@ function mirror(from: string, to: string): void {
   for (const name of fs.readdirSync(from)) {
     const src = path.join(from, name);
     if (name === ".package-lock.json") {
+      const dst = path.join(to, name);
       try {
         const st = fs.statSync(src);
         if (st.isFile()) {
-          const dst = path.join(to, name);
           fs.copyFileSync(src, dst);
           fs.utimesSync(dst, st.atimeMs / 1000, st.mtimeMs / 1000); // keep an old install stale for setup's npmCiReason
         }
-      } catch (e) {
-        // npm may remove the optional record after we list the source directory.
-        if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+      } catch {
+        // The record is optional. Don't publish a partial copy or one with a fresh timestamp.
+        try {
+          fs.unlinkSync(dst);
+        } catch {
+          // Best effort: the copy may never have been created.
+        }
       }
       continue;
     }
