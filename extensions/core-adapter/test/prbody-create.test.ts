@@ -14,7 +14,6 @@ import { BODY_MAX_BYTES, REVIEWS_CLOSE, REVIEWS_OPEN, bodyWithReviews, mergeRevi
 import type { ReviewRecord } from "../reviews.ts";
 import type { Spawner } from "../spawn.ts";
 import { baseFloorEnv } from "../gate.ts";
-import { posixOnly } from "./_platform.ts";
 
 type Tool = { name: string; execute: (...a: unknown[]) => Promise<{ content: { text: string }[]; isError?: boolean }> };
 const URL = "https://ghe.example.com/acme/app/pull/12";
@@ -111,34 +110,40 @@ test("bodyFile: exactly 65536 UTF-8 bytes are accepted", async () => {
   assert.equal(x.calls[0]?.args.body, body);
 });
 
-for (const [name, pattern, skip] of [
-  ["outside scratch", /inside.*scratch/, false],
-  ["symlink to outside scratch", /inside.*scratch/, posixOnly],
-  ["symlink to a protected file in scratch", /secret-path/, posixOnly],
-  ["protected name in scratch", /secret-path/, false],
-  ["protected symlink name with a safe target", /secret-path/, posixOnly],
-  ["directory", /regular file/, false],
-  ["oversized", /65536 bytes/, false],
-  ["invalid UTF-8", /valid UTF-8/, false],
-  ["missing file", /bodyFile.*(?:read|exist)/, false],
-  ["both arguments", /exactly one.*body.*bodyFile/, false],
-  ["neither argument", /exactly one.*body.*bodyFile/, false],
-  ["disabled scratch", /scratch.*disabled/, false],
+for (const [name, pattern] of [
+  ["outside scratch", /inside.*scratch/],
+  ["symlink to outside scratch", /inside.*scratch/],
+  ["symlink to a protected file in scratch", /secret-path/],
+  ["protected name in scratch", /secret-path/],
+  ["protected symlink name with a safe target", /secret-path/],
+  ["directory", /regular file/],
+  ["oversized", /65536 bytes/],
+  ["invalid UTF-8", /valid UTF-8/],
+  ["missing file", /bodyFile.*(?:read|exist)/],
+  ["both arguments", /exactly one.*body.*bodyFile/],
+  ["neither argument", /exactly one.*body.*bodyFile/],
+  ["disabled scratch", /scratch.*disabled/],
 ] as const) {
-  test(`bodyFile: refuses ${name} without a host call`, { skip }, async (t) => {
+  test(`bodyFile: refuses ${name} without a host call`, async (t) => {
     const scratch = fs.mkdtempSync(path.join(repo, "drafts-"));
     const outside = path.join(repo, "outside.md");
     const protectedFile = path.join(scratch, ".env");
     const draft = path.join(scratch, "pr.md");
     const paths = [outside, protectedFile, draft, scratch];
     fs.writeFileSync(outside, "fixture");
-    if (name === "protected symlink name with a safe target") fs.symlinkSync(draft, protectedFile);
-    else fs.writeFileSync(protectedFile, "fixture");
-    if (name === "symlink to outside scratch") fs.symlinkSync(outside, draft);
-    else if (name === "symlink to a protected file in scratch") fs.symlinkSync(protectedFile, draft);
-    else if (name === "oversized") fs.writeFileSync(draft, "é".repeat(BODY_MAX_BYTES / 2) + "x");
+    if (name !== "protected symlink name with a safe target") fs.writeFileSync(protectedFile, "fixture");
+    if (name === "oversized") fs.writeFileSync(draft, "é".repeat(BODY_MAX_BYTES / 2) + "x");
     else if (name === "invalid UTF-8") fs.writeFileSync(draft, Buffer.from([0xc3, 0x28]));
-    else if (name !== "missing file") fs.writeFileSync(draft, "fixture");
+    else if (name !== "missing file" && !name.startsWith("symlink to ")) fs.writeFileSync(draft, "fixture");
+    try {
+      if (name === "protected symlink name with a safe target") fs.symlinkSync(draft, protectedFile, "file");
+      else if (name === "symlink to outside scratch") fs.symlinkSync(outside, draft, "file");
+      else if (name === "symlink to a protected file in scratch") fs.symlinkSync(protectedFile, draft, "file");
+    } catch (e) {
+      if (process.platform !== "win32" || (e as NodeJS.ErrnoException).code !== "EPERM") throw e;
+      t.skip("cannot create a symlink on Windows (EPERM)");
+      return;
+    }
     const open = fs.openSync;
     const readFile = fs.readFileSync;
     const reads = new Set<string>();

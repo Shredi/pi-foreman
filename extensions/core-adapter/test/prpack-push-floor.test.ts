@@ -4,7 +4,6 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { posixOnly } from "./_platform.ts";
 import { r11Rig } from "./_r11rig.ts";
 import { defaultSpawner } from "../spawn.ts";
 import type { Spawner } from "../spawn.ts";
@@ -87,12 +86,18 @@ test("pr_create bodyFile with cwd uses the session's scratch, never the other ch
   assert.equal(req.args.body, "session draft");
 });
 
-test("pr_create bodyFile: a scratch root that becomes a symlink is disabled", { skip: posixOnly }, async (t) => {
+test("pr_create bodyFile: a scratch root that becomes a symlink is disabled", async (t) => {
   const r = await prRig(t, "feat/x");
   const scratch = path.join(r.project, ".workflow", "scratch");
   const target = fs.mkdtempSync(path.join(r.project, "drafts-"));
   fs.writeFileSync(path.join(target, "pr.md"), "not scratch");
-  fs.symlinkSync(target, scratch, "dir");
+  try {
+    fs.symlinkSync(target, scratch, "dir");
+  } catch (e) {
+    if (process.platform !== "win32" || (e as NodeJS.ErrnoException).code !== "EPERM") throw e;
+    t.skip("cannot create a symlink on Windows (EPERM)");
+    return;
+  }
   const refused = await r.create({ bodyFile: path.join(scratch, "pr.md") });
   assert.deepEqual(r.hostCalls, []);
   assert.match(refused.content[0].text, /scratch.*disabled/);

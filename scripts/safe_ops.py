@@ -50,6 +50,8 @@ import stat
 import subprocess
 import sys
 import tempfile
+from contextlib import contextmanager
+from contextvars import ContextVar
 
 DEFAULT_COPY_MAX_BYTES = 100 * 1024 * 1024
 DEFAULT_DISPOSABLE = ["node_modules/", "target/", "dist/", "build/", "__pycache__/", ".venv/", ".pi/tasks/", ".pi-tmp/", ".DS_Store", "Thumbs.db", "gpui-kit.d.ts", ".pytest_cache/", ".mypy_cache/", ".ruff_cache/", ".tox/", ".nox/", ".coverage", ".coverage.*", "htmlcov/", "*.egg-info/", "*.tsbuildinfo", ".eslintcache", ".nyc_output/", ".next/", ".nuxt/", ".svelte-kit/", ".turbo/", ".parcel-cache/", ".parity-cover/"]
@@ -110,7 +112,7 @@ def _empty_hooks_dir():
     return _EMPTY_HOOKS[0]
 
 
-def git_hardening(hooks_path=None):
+def git_hardening():
     """`-c` options for every git call (security review cycle 2, T1).
 
     A child can plant config or hooks in the shared repo; these git calls run with the
@@ -120,19 +122,36 @@ def git_hardening(hooks_path=None):
     none, but `git branch -d` updates a ref and so runs a reference-transaction hook. With
     GIT_CONFIG_NOSYSTEM=1 (env) the system config is not read either.
     """
-    return ["-c", "core.fsmonitor=false", "-c", "protocol.ext.allow=never",
-            "-c", "core.hooksPath=" + (hooks_path if hooks_path is not None else _empty_hooks_dir())]
+    return _git_hardening(_empty_hooks_dir())
+
+
+def _git_hardening(hooks_path):
+    return ["-c", "core.fsmonitor=false", "-c", "protocol.ext.allow=never", "-c", "core.hooksPath=" + hooks_path]
+
+
+_PREVIEW_GIT_PROBES = ContextVar("preview_git_probes", default=False)
+
+
+@contextmanager
+def preview_git_probes():
+    """Use only for preview decisions: neither refresh the index nor create a hooks directory."""
+    token = _PREVIEW_GIT_PROBES.set(True)
+    try:
+        yield
+    finally:
+        _PREVIEW_GIT_PROBES.reset(token)
 
 
 def git(args, cwd, check=False):
-    return _git(args, cwd, check)
-
-
-def _git(args, cwd, check=False, hooks_path=None):
     exe = shutil.which("git")
     if not exe:
         raise Precondition("git_missing", "git is not on PATH")
-    r = subprocess.run([exe] + git_hardening(hooks_path) + list(args), cwd=cwd, env=_git_env(), stdin=subprocess.DEVNULL,
+    if _PREVIEW_GIT_PROBES.get():
+        hardening = _git_hardening(os.devnull)
+        args = ["--no-pager", "--no-optional-locks", *args]
+    else:
+        hardening = git_hardening()
+    r = subprocess.run([exe] + hardening + list(args), cwd=cwd, env=_git_env(), stdin=subprocess.DEVNULL,
                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=GIT_TIMEOUT)
     out = r.stdout.decode("utf-8", "surrogateescape")
     if check and r.returncode != 0:
@@ -180,7 +199,7 @@ def has_git_component(p):
 def workspace_root(cwd):
     if not cwd or not os.path.isdir(cwd):
         raise Precondition("bad_request", "cwd is not a directory")
-    code, out, _ = git_read(["rev-parse", "--show-toplevel"], cwd)
+    code, out, _ = git(["rev-parse", "--show-toplevel"], cwd)
     if code != 0 or not out.strip():
         raise Precondition("not_a_git_repo", "cwd is not inside a git work tree")
     return os.path.realpath(out.strip())
@@ -432,7 +451,7 @@ def op_copy(req):
 # ---------------------------------------------------------- worktree remove
 
 def worktrees(cwd):
-    code, out, err = git_read(["worktree", "list", "--porcelain", "-z"], cwd)
+    code, out, err = git(["worktree", "list", "--porcelain", "-z"], cwd)
     if code != 0:
         raise Precondition("not_a_git_repo", "git worktree list failed: %s" % err.strip())
     items, cur = [], {}
@@ -693,15 +712,15 @@ def offending_ignored(root, rec, patterns, top_level, copied=None):
 
 def resolve_base(cwd, configured):
     if configured:
-        code, out, _ = git_read(["rev-parse", "--verify", "--quiet", configured + "^{commit}"], cwd)
+        code, out, _ = git(["rev-parse", "--verify", "--quiet", configured + "^{commit}"], cwd)
         if code == 0:
             return configured, out.strip()
         raise Precondition("base_branch_unknown", "safety.ops.baseBranch %r does not resolve" % configured)
-    code, out, _ = git_read(["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"], cwd)
+    code, out, _ = git(["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"], cwd)
     cands = [out.strip()] if code == 0 and out.strip() else []
     cands += ["refs/heads/main", "refs/heads/master"]
     for ref in cands:
-        code, sha, _ = git_read(["rev-parse", "--verify", "--quiet", ref + "^{commit}"], cwd)
+        code, sha, _ = git(["rev-parse", "--verify", "--quiet", ref + "^{commit}"], cwd)
         if code == 0:
             return ref, sha.strip()
     raise Precondition("base_branch_unknown", "no origin HEAD, main or master; set safety.ops.baseBranch")
@@ -783,8 +802,8 @@ def check_worktree(cwd, raw, cfg, verified_merged=False, top_level=(), archive_w
     if os.path.isdir(target):
         # another clone of the same project (both have the same origin url): its linked worktree is listed from its own repository (D165)
         try:
-            theirs = git_read(["config", "--get", "remote.origin.url"], target)[1].strip()
-            ours = git_read(["config", "--get", "remote.origin.url"], cwd)[1].strip()
+            theirs = git(["config", "--get", "remote.origin.url"], target)[1].strip()
+            ours = git(["config", "--get", "remote.origin.url"], cwd)[1].strip()
             if theirs and theirs == ours:
                 items = worktrees(target)
         except (Precondition, OSError, subprocess.SubprocessError):
@@ -808,7 +827,7 @@ def check_worktree(cwd, raw, cfg, verified_merged=False, top_level=(), archive_w
     if cw:  # a submodule: `worktree list` item 0 is its module git dir; the checkout is core.worktree
         main_dir = os.path.realpath(os.path.join(dirs[2], cw))
 
-    code, out, _ = git_read(["status", "--porcelain", "-z", "--untracked-files=normal"], target)
+    code, out, _ = git(["status", "--porcelain", "-z", "--untracked-files=normal"], target)
     if code != 0:
         raise Precondition("worktree_dirty", "git status failed")
     untracked = []  # untracked paths under worktreeDisposable: deleted by remove_worktree right before `git worktree remove`
@@ -828,7 +847,7 @@ def check_worktree(cwd, raw, cfg, verified_merged=False, top_level=(), archive_w
         if rel.endswith("/") and os.path.lexists(os.path.join(target, *rel.split("/"), ".git")):
             raise Precondition("worktree_dirty", "an untracked folder holds a nested repository: %s" % clean_path(rel))
         untracked.append(rel)
-    code, out, _ = git_read(["status", "--porcelain", "-z", "--ignored=traditional", "--untracked-files=normal"], target)
+    code, out, _ = git(["status", "--porcelain", "-z", "--ignored=traditional", "--untracked-files=normal"], target)
     if code != 0:
         raise Precondition("worktree_dirty", "git status --ignored failed")
     bad = []
@@ -842,7 +861,7 @@ def check_worktree(cwd, raw, cfg, verified_merged=False, top_level=(), archive_w
         files = [clean_path(p) for p in bad[:IGNORED_FILES_KEPT]]
         raise Precondition("ignored_files", "ignored file outside safety.ops.worktreeDisposable: %s" % files[0], files, len(bad))
 
-    code, head, _ = git_read(["rev-parse", "--verify", "HEAD"], target)
+    code, head, _ = git(["rev-parse", "--verify", "HEAD"], target)
     if code != 0:
         raise Precondition("not_merged", "the worktree has no HEAD commit")
     head = head.strip()
@@ -850,25 +869,25 @@ def check_worktree(cwd, raw, cfg, verified_merged=False, top_level=(), archive_w
     branch = branch_ref[len("refs/heads/"):] if branch_ref and branch_ref.startswith("refs/heads/") else None
 
     base_ref, _ = resolve_base(main_dir, cfg["baseBranch"])
-    merged = git_read(["merge-base", "--is-ancestor", head, base_ref], main_dir)[0] == 0
+    merged = git(["merge-base", "--is-ancestor", head, base_ref], main_dir)[0] == 0
     if not merged and branch:
-        code, up, _ = git_read(["rev-parse", "--verify", "--quiet", "--symbolic-full-name", branch + "@{upstream}"], main_dir)
+        code, up, _ = git(["rev-parse", "--verify", "--quiet", "--symbolic-full-name", branch + "@{upstream}"], main_dir)
         if code == 0 and up.strip():
-            merged = git_read(["merge-base", "--is-ancestor", head, up.strip()], main_dir)[0] == 0
+            merged = git(["merge-base", "--is-ancestor", head, up.strip()], main_dir)[0] == 0
     for ref in contain_refs if branch else ():  # a detached worktree keeps the old rule: a stale tracking ref must not be its only holder
         if merged:
             break
         if not isinstance(ref, str) or not ref.startswith("refs/remotes/"):
             continue
-        if git_read(["show-ref", "--verify", "--quiet", ref], main_dir)[0] != 0:  # an exact ref name only, never `@{n}`, `^`, `~`
+        if git(["show-ref", "--verify", "--quiet", ref], main_dir)[0] != 0:  # an exact ref name only, never `@{n}`, `^`, `~`
             continue
-        if git_read(["rev-parse", "--verify", "--quiet", ref + "^{commit}"], main_dir)[0] != 0:
+        if git(["rev-parse", "--verify", "--quiet", ref + "^{commit}"], main_dir)[0] != 0:
             continue
-        merged = git_read(["merge-base", "--is-ancestor", head, ref], main_dir)[0] == 0
+        merged = git(["merge-base", "--is-ancestor", head, ref], main_dir)[0] == 0
     if not merged and not verified_merged:
         raise Precondition("not_merged", "HEAD is neither merged into %s nor contained in its pushed upstream" % base_ref)
 
-    code, out, _ = git_read(["stash", "list", "-z", "--format=%H %P%x09%gs"], main_dir)
+    code, out, _ = git(["stash", "list", "-z", "--format=%H %P%x09%gs"], main_dir)
     if code == 0:
         for rec in out.split("\0"):
             if not rec.strip():
@@ -940,7 +959,7 @@ def _link_in_dest(dest, rel):
 
 def workflow_tracked(target):
     """True when the git index of the worktree `target` has files under `.workflow/`."""
-    code, out, _ = git_read(["ls-files", "-z"], target)  # no pathspec magic (hardening is literal): compare the top-level names
+    code, out, _ = git(["ls-files", "-z"], target)  # no pathspec magic (hardening is literal): compare the top-level names
     if code != 0:
         return False
     fold = (lambda t: t.lower()) if CASE_INSENSITIVE else (lambda t: t)  # a case variant is the same folder on such a disk
@@ -1167,8 +1186,7 @@ BRANCH_RE = re.compile(r"^(?!-)[A-Za-z0-9._/-]+$")
 
 
 def git_read(args, root):
-    # No index refresh or scratch hooks directory for a read-only probe.
-    return _git(["--no-pager", "--no-optional-locks"] + list(args), root, hooks_path=os.devnull)
+    return git(["--no-pager", "--no-optional-locks"] + list(args), root)
 
 
 def _bad(detail):

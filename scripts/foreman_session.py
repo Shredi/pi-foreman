@@ -117,6 +117,7 @@ import sys
 import tempfile
 import threading
 import time
+from contextlib import nullcontext
 from pathlib import Path
 
 LABEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,39}\Z")
@@ -3331,8 +3332,12 @@ def cmd_prune(a):
     for s in marked:
         print("%s%s  %s  %s" % ("would prune " if a.dry_run else "pruned ", s.get("label"), s.get("child"), s.get("status")))
     print("%d %s" % (len(marked), "would be pruned" if a.dry_run else "pruned"))
-    prune_remote_terminals(adir, owner=owner, skipped=skipped, dry_run=a.dry_run)
-    reap_local_closed(adir, preview_closed=gone if a.dry_run else None)
+    if a.dry_run:
+        _prune_remote_terminals(adir, owner=owner, skipped=skipped, dry_run=True)
+        _reap_local_closed(adir, preview_closed=gone)
+    else:
+        prune_remote_terminals(adir, owner=owner, skipped=skipped)
+        reap_local_closed(adir)
     print_skipped(skipped)
     return 0
 
@@ -3444,7 +3449,11 @@ def shares_address(entry, sessions):
                for o in sessions)
 
 
-def settle_close_attempts(adir, out, explicit=False, owner=None, skipped=None, preview_removed=None):
+def settle_close_attempts(adir, out, explicit=False, owner=None, skipped=None):
+    return _settle_close_attempts(adir, out, explicit, owner, skipped)
+
+
+def _settle_close_attempts(adir, out, explicit=False, owner=None, skipped=None, preview_removed=None):
     """The pass: every machine entry in `closing`, `open` or `pending` whose close attempt has expired, and (not for an
     `explicit` run, `prune`, which has its own loop for them) every `closed` entry whose terminal is not yet `reaped` or left
     alone, gets one read of its recorded remote terminal, within one total limit. Finished or gone: an expired attempt is
@@ -3498,13 +3507,28 @@ def settle_close_attempts(adir, out, explicit=False, owner=None, skipped=None, p
             failed.append(label)
             run_reap_actions([ReapAction("keep:", "remote terminal unreadable; retry later", lambda s=s: pause_entry(adir, s, now))], s, preview)
             continue
-        actions, terminal_steps = decide_close_attempt(adir, s, info, now, binary, address, deadline, out)
-        if run_reap_actions(actions, s, preview).keys() & set(terminal_steps):
-            failed.append(label)
-            pause_entry(adir, s, now)
-        if preview_removed is not None and terminal_steps:
-            preview_removed.add(address)
+        hc = binary, address, deadline
+        if preview_removed is None and info["state"] == "live":
+            settle_live(adir, s, info, now, hc, leftover, failed, out)
+        else:
+            _settle_close_attempt(adir, s, info, now, hc, leftover, failed, out, preview_removed)
     return taken, failed
+
+
+def settle_live(adir, s, info, now, hc, leftover, failed, out):
+    """Settle a live terminal from the expiry pass; `hc` is (binary, address, deadline)."""
+    _settle_close_attempt(adir, s, {"state": "live", "notice": info["notice"]}, now, hc, leftover, failed, out)
+
+
+def _settle_close_attempt(adir, s, info, now, hc, leftover, failed, out, preview_removed=None):
+    actions, terminal_steps = decide_close_attempt(adir, s, info, now, hc, leftover, out)
+    if preview_removed is not None:
+        run_reap_actions(actions, s, out)
+        if terminal_steps:
+            preview_removed.add(hc[1])
+    elif run_reap_actions(actions, s).keys() & set(terminal_steps):
+        failed.append(str(s.get("label")))
+        pause_entry(adir, s, now)
 
 
 def probe_remote_reap(binary, address, timeout, preview_removed):
@@ -3515,9 +3539,9 @@ def probe_remote_reap(binary, address, timeout, preview_removed):
     return {"state": "unknown", "notice": None}
 
 
-def decide_close_attempt(adir, s, info, now, binary, address, deadline, out):
+def decide_close_attempt(adir, s, info, now, hc, leftover, out):
     """Decide the expiry/list cleanup. Failure of an hc step (not a superseded registry write) pauses the next list pass."""
-    leftover = s.get("status") == "closed"
+    binary, address, deadline = hc
     state, notice = info["state"], info["notice"]
     actions, terminal_steps = [], []
     if leftover and not leftover_proof(s, notice) and state != "gone":
@@ -3635,13 +3659,20 @@ def decide_remote_leftover(adir, s, out, preview_removed):
     return actions, False
 
 
-def prune_remote_terminals(adir, out=None, owner=None, skipped=None, dry_run=False):
+def prune_remote_terminals(adir, out=None, owner=None, skipped=None):
     """Settle expired attempts first, then handle the remaining `closing` or unreaped `closed` machine entries."""
+    _prune_remote_terminals(adir, out, owner, skipped)
+
+
+def _prune_remote_terminals(adir, out=None, owner=None, skipped=None, dry_run=False):
     out = out or sys.stdout
     # The expiry and leftover passes can see different entries with the same address. In preview, treat an earlier
     # planned removal as successful when deciding the next entry, just as when projecting stale closes.
     preview_removed = set() if dry_run else None
-    taken, failed = settle_close_attempts(adir, out, explicit=True, owner=owner, skipped=skipped, preview_removed=preview_removed)
+    if dry_run:
+        taken, failed = _settle_close_attempts(adir, out, explicit=True, owner=owner, skipped=skipped, preview_removed=preview_removed)
+    else:
+        taken, failed = settle_close_attempts(adir, out, explicit=True, owner=owner, skipped=skipped)
     for s in read_registry(adir)["sessions"]:
         if not isinstance(s, dict) or not s.get("machine") or s.get("reaped") or s.get("child") in taken:
             continue
@@ -4104,7 +4135,7 @@ def inside_path(root, path):
     return path == root or path.startswith(root + os.sep)
 
 
-def decide_closed_worktree(adir, entry, live, sessions, after=None):
+def decide_closed_worktree(adir, entry, live, sessions, after=None, *, preview=False):
     """Plan the worktree cleanup after the terminal phase. A keep can be permanent (no retry) or a failed check."""
     def keep(why, retry=True):
         return [ReapAction("keep:", why, after=after)], why if retry else None
@@ -4133,14 +4164,15 @@ def decide_closed_worktree(adir, entry, live, sessions, after=None):
         import foreman_config
         import safe_ops
         cfg = safe_ops.ops_config(foreman_config.load_config(agent_dir=str(adir))["config"])
-        branch = safe_ops.git_read(["rev-parse", "--abbrev-ref", "HEAD"], cwd)[1].strip()
-        if not branch or branch == "HEAD" or safe_ops.is_default_branch(cwd, branch, cfg["baseBranch"]):
-            return keep("worktree has no removable branch or is on the default branch", retry=False)
-        handoff = entry.get("handoff") if isinstance(entry.get("handoff"), str) and os.path.isabs(entry["handoff"]) else None
-        plain = safe_ops.workflow_archivable(cwd)  # tracked files or another case keep the old rules: no archive, no handoff needed
-        if not handoff and plain:
-            return keep("no handoff dir for the .workflow/ archive")
-        chk = safe_ops.check_worktree(cwd, cwd, cfg, top_level=(".workflow",) if plain else (), archive_workflow=True)
+        with safe_ops.preview_git_probes() if preview else nullcontext():
+            branch = safe_ops.git(["rev-parse", "--abbrev-ref", "HEAD"], cwd)[1].strip()
+            if not branch or branch == "HEAD" or safe_ops.is_default_branch(cwd, branch, cfg["baseBranch"]):
+                return keep("worktree has no removable branch or is on the default branch", retry=False)
+            handoff = entry.get("handoff") if isinstance(entry.get("handoff"), str) and os.path.isabs(entry["handoff"]) else None
+            plain = safe_ops.workflow_archivable(cwd)  # tracked files or another case keep the old rules: no archive, no handoff needed
+            if not handoff and plain:
+                return keep("no handoff dir for the .workflow/ archive")
+            chk = safe_ops.check_worktree(cwd, cwd, cfg, top_level=(".workflow",) if plain else (), archive_workflow=True)
     except Exception as e:  # noqa: BLE001 - a refusal or git failure leaves the worktree; the next pass retries
         return keep(strip_control(getattr(e, "name", None) or e)[:120])
 
@@ -4176,12 +4208,13 @@ def remove_closed_worktree(adir, entry, live):
         return strip_control(getattr(e, "name", None) or e)[:120]
 
 
-def reap_local_closed(adir, out=None, preview_closed=None):
-    """Reap kept terminals of closed local entries, then clean up worktrees marked by a close flow, not by prune.
+def reap_local_closed(adir, out=None):
+    """Reap kept terminals of closed local entries, then clean up worktrees marked by a close flow, not by prune."""
+    _reap_local_closed(adir, out)
 
-    For a preview, project the stale closes from this pass into the read-only registry view. Only a terminal phase that
-    could finish this pass permits worktree steps; a grace wait or failed probe never does.
-    """
+
+def _reap_local_closed(adir, out=None, preview_closed=None):
+    """In preview, project stale closes and plan worktree steps only if the terminal phase could finish this pass."""
     out = out or sys.stdout
     dry_run = preview_closed is not None
     binary = hc_bin()
@@ -4222,7 +4255,7 @@ def reap_local_closed(adir, out=None, preview_closed=None):
             if dry_run:
                 cwd = os.path.realpath(s["cwd"]) if isinstance(s.get("cwd"), str) else None
                 if cwd not in planned_removals:
-                    actions, _ = decide_closed_worktree(adir, s, live, sessions, after=after)
+                    actions, _ = decide_closed_worktree(adir, s, live, sessions, after=after, preview=True)
                     run_reap_actions(actions, s, out)
                     if actions and actions[-1].verb == "remove worktree":
                         planned_removals.add(cwd)

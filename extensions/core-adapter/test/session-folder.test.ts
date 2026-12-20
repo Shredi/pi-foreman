@@ -464,6 +464,21 @@ for (const kind of ["tracked changes", "untracked despite status.showUntrackedFi
   });
 }
 
+test("refresh: a branch switch during the final child-state check leaves both branches unmoved", async (t) => {
+  const h = refreshRig(t);
+  h.advance();
+  let checks = 0;
+  const note = await h.refresh(async () => {
+    if (++checks === 2) git(h.folder.path, "switch", "-qc", "other");
+    return "none";
+  });
+  assert.equal(checks, 2);
+  assert.equal(git(h.folder.path, "branch", "--show-current"), "other");
+  assert.equal(h.head(), h.old);
+  assert.equal(git(h.main, "rev-parse", h.folder.branch), h.old);
+  assert.match(note ?? "", /1 commits behind .*; not updated: .*current branch is other, expected round\/recorded/);
+});
+
 for (const failure of ["unreachable", "timeout"] as const) {
   for (const cached of ["behind", "current"] as const) {
     test(`refresh: ${failure} origin, cached comparison ${cached}`, async (t) => {

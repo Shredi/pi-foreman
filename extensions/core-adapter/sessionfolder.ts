@@ -211,11 +211,12 @@ export async function refreshSessionFolder({ main, folder, childState }: { main:
     const whyChild = (state: FolderChildState) => state === "none" ? null : state === "active" ? "a child run is active" : "child state unknown";
     const why = whyChild(await childState());
     if (why) return warn(why);
+    const still = whyChild(await childState());
+    if (still) return warn(still);
+    // The child-state RPC may wait while the worktree changes. Recheck after it returns.
     const recheck = await folderMismatch(main, folder);
     if (recheck) return warn(notRecorded(recheck));
     if (await dirty()) return warn(changes);
-    const still = whyChild(await childState());
-    if (still) return warn(still);
     const merge = await git(dir, ["merge", "--ff-only", "--no-overwrite-ignore", sha]);
     return merge.code === 0 ? note(`brought up to ${label} (${behind} commits)`) : warn(merge.err || `git merge exited ${merge.code}`);
   } catch (e) {

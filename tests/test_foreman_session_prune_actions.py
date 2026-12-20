@@ -1,4 +1,5 @@
 """Exercise the prune command against a fake hc and a real linked Git worktree."""
+import inspect
 import io
 import json
 import os
@@ -160,6 +161,31 @@ class PruneActions(unittest.TestCase):
         self.seed(self.remote(closeTriedAt=1, closedSeenAt=NOW - fs.WATCHER_REAP_WAIT - 5, closedSeenSeq=4,
                               attach={"address": "t3"}), "live", labels={"fm.notice": "4:closed:-:0"})
         self.addresses["t3"] = {"state": "live"}
+
+    def test_prune_helpers_keep_their_callable_signatures(self):
+        signatures = {
+            "settle_close_attempts": "(adir, out, explicit=False, owner=None, skipped=None)",
+            "prune_remote_terminals": "(adir, out=None, owner=None, skipped=None)",
+            "reap_local_closed": "(adir, out=None)",
+            "settle_live": "(adir, s, info, now, hc, leftover, failed, out)",
+        }
+        for name, signature in signatures.items():
+            with self.subTest(helper=name):
+                self.assertEqual(str(inspect.signature(getattr(fs, name))), signature)
+
+    def test_settle_live_runs_the_cleanup_and_reports_shell_failure(self):
+        self.ready_shell()
+        row = self.stored()
+        addr = row["hc"]["address"]
+        binary = fs.hc_bin()
+        info = fs.hc_terminal_info(binary, addr)
+        failed, out = [], io.StringIO()
+        self.fail_kill = True
+        fs.settle_live(self.adir, row, info, NOW, (binary, addr, fs.Deadline(30)), False, failed, out)
+        self.assertEqual(failed, [row["label"]])
+        self.assertEqual(self.calls, [("kill", addr)])
+        self.assertEqual(self.stored()["status"], "closing")
+        self.assertEqual(self.stored()["passRetryAt"], NOW)
 
     def test_remote_shell_removal_and_attach_dependencies(self):
         self.ready_shell()
