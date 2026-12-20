@@ -6362,7 +6362,16 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         const agentEntries = launchEntries(input).filter((e) => typeof e.agent === "string");
         const perEntry = agentEntries.map((e) => { const p = typeof e.task === "string" ? pickLedger(e.task, e) : null; return p?.named && p.path ? p.path : null; });
         agentEntries.forEach((e, i) => entryLedger.set(e, perEntry[i] ?? lf));
-        if (actionOf(input) !== "resume") capSet(s.ledgerByCall, event.toolCallId, { paths: perEntry, cited: agentEntries.map((e) => citedItems(typeof e.task === "string" ? e.task : "")) });
+        const routeAction = actionOf(input);
+        if (routeAction !== "resume") {
+          // Resolve builder checkouts before launch so tool_result can bind the full route before a fast run ends.
+          const builders: NonNullable<LedgerRoute["builders"]> = [];
+          if (routeAction === null) for (const e of agentEntries) if (e.agent === "builder" && typeof e.model === "string") {
+            const dir = hsDirOf(ctx, input, e);
+            builders.push({ checkout: (await rootOf(dir)) ?? realDir(dir), model: e.model });
+          }
+          capSet(s.ledgerByCall, event.toolCallId, { paths: perEntry, cited: agentEntries.map((e) => citedItems(typeof e.task === "string" ? e.task : "")), ...(builders.length ? { builders } : {}) });
+        }
         // The items of each review launch (verdict.ts): the `items` field, else every open item; after a FAIL the item occasion's default is the failed items still open.
         const givenItems = new Map<Json, ItemId[]>();
         if (actionOf(input) === null) await resolveCheckouts();
@@ -7814,16 +7823,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         // R-2: a builder launch with `parts` gets its route entry here, where the run id exists, whether or not a ledger is named (persisted: a reload still checks the run)
         const partsLaunch = boundId && !event.isError && !s.isChild ? s.launches.get(boundId) : undefined;
         const routeParts: LedgerRoute["parts"] = runId && partsLaunch?.parts ? { launch: boundId as string, count: partsLaunch.parts } : undefined;
-        const builders: NonNullable<LedgerRoute["builders"]> = [];
-        const launchInput = event.input as Record<string, unknown>;
-        if (runId && !event.isError && !s.isChild && actionOf(launchInput) === null) {
-          for (const e of launchEntries(launchInput)) if (e.agent === "builder" && typeof e.model === "string") {
-            const dir = hsDirOf(ctx, launchInput, e);
-            builders.push({ checkout: (await rootOf(dir)) ?? realDir(dir), model: e.model });
-          }
-        }
-        if (runId && (namedLedger || routeParts || builders.length)) {
-          const route: LedgerRoute = { ...(namedLedger ?? { paths: [], cited: [] }), ...(routeReview ? { review: routeReview } : {}), ...(routeParts ? { parts: routeParts } : {}), ...(builders.length ? { builders } : {}) };
+        if (runId && (namedLedger || routeParts)) {
+          const route: LedgerRoute = { ...(namedLedger ?? { paths: [], cited: [] }), ...(routeReview ? { review: routeReview } : {}), ...(routeParts ? { parts: routeParts } : {}) };
           capSet(s.ledgerByRun, runId, route);
           if (route.review || route.parts || route.builders || route.paths.some((p) => p !== null)) persistRoute(runId, route);
         }
