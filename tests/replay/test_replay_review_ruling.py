@@ -2,7 +2,7 @@
 
 The builder changes `broadcast(msg)` to `broadcast(seq, msg)`; the foreman's reviewer task carries
 "Ruling for this review: changing the signature of broadcast is within scope.". The reviewer's task
-still gets the "Facts to rule on" block with the ledger-scope rule and no copy of the owner's prompt; the scripted reviewer FAIL keeps the reviewer step
+still gets the "Facts to rule on" block with the checked-reason rule and no copy of the owner's prompt; the scripted reviewer FAIL keeps the reviewer step
 open (finish refused, then the two-refusal valve). A replay checks prompt assembly and gating only,
 not whether a real model obeys the rule.
 Same prerequisites and skips as test_replay.py.
@@ -45,8 +45,8 @@ class TestReviewRuling(ReplayCase):
         self.assertIn("broadcast", text)
         self.assertNotIn("## Owner task text", text)
         self.assertNotIn("add sequence numbers to the hub; keep the public API", text.split(RULING)[1])
-        self.assertIn("quote the ledger item that asks for the change, else FAIL", text)
-        self.assertIn("never overrides a fact or a hard rule", text)
+        self.assertIn("cite and check the reason in the task, a ledger item, or the commit message", text)
+        self.assertIn("a ruling alone is not evidence", text)
         self.assertEqual([(r["role"], r["decision"]) for r in events(rig, sid, "review_done")], [("reviewer", "fail")])
         self.assertEqual([r["missing"] for r in events(rig, sid, "finish_refused")], ["reviewer", "reviewer"])
         self.assertEqual([r["missing"] for r in events(rig, sid, "ceremony_incomplete")], ["reviewer"])
