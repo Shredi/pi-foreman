@@ -256,7 +256,9 @@ class PruneActions(unittest.TestCase):
     def test_preview_disposables_match_paths_deleted_by_real_prune(self):
         wt, handoff = self.worktree()
         repo = self.root / "repo"
-        self.git(repo, "config", "core.excludesFile", os.devnull)
+        empty_excludes = self.root / "empty-excludes"
+        empty_excludes.touch()
+        self.git(repo, "config", "core.excludesFile", str(empty_excludes))
         (repo / ".git" / "info" / "exclude").write_text(".workflow/\nbuild/\ncache/\ngpui-kit.d.ts\n", "utf-8")
         for name in ("build/result.txt", "cache/dist/output.txt", "gpui-kit.d.ts", ".coverage.untracked"):
             path = wt / name
