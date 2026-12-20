@@ -4,6 +4,7 @@ import { launchModel } from "../launchmodel.ts";
 import { mappedModels } from "../modelcheck.ts";
 import { topRoleEntry } from "../ranks.ts";
 import { autoReviewTarget } from "../review.ts";
+import { occasionThinking } from "../reviewerpick.ts";
 
 const roles = {
   builder: { model: "p/builder" },
@@ -24,6 +25,14 @@ test("steward top explorer caps the chosen reviewer entry's suffix at maxThinkin
   const mapped = { ...roles, explorer: { model: "p/explorer" } };
   const top = topRoleEntry(config, mapped);
   assert.equal(launchModel("explorer", mapped, "top", config.maxThinking, { top, childMaxThinking: "high" })?.model, "p/reviewer:low");
+});
+
+test("occasion thinking ignores invalid overrides and does not apply to a different or absent occasion", () => {
+  const config = { ceremony: { reviewByOccasion: { plan: { thinking: "high" }, item: { thinking: "max" }, "pre-pr": "high" } } };
+  assert.equal(occasionThinking(config, "item", "max", "max"), null);
+  assert.equal(occasionThinking(config, "pre-pr", "high", "high"), null);
+  assert.equal(occasionThinking(config, "plan-review", "high", "high"), null);
+  assert.equal(occasionThinking(config, undefined, "high", "high"), null);
 });
 
 test("doctor model inventory and the permission judge both see later list entries", () => {

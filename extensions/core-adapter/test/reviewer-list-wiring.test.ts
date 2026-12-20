@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { test } from "node:test";
-import { commitIn, end, launch, persisted, pr, settle, setup, worktree } from "./_hsrig.ts";
+import { PrWatches } from "../prwatch.ts";
+import { build, commitIn, end, git, launch, persisted, pr, settle, setup, traces, worktree } from "./_hsrig.ts";
 import { tick } from "./_r46world.ts";
 
 const cfg = (model: string | string[]) => ({ providers: { fake: { review: { model: "fake/review" }, ranks: [{ match: "foreman", tier: 0 }, { match: "*", tier: 2 }], roles: { foreman: { model: "fake/foreman" }, builder: { model: "fake/builder" }, explorer: { model: "fake/explorer", strong: { model: "fake/explorer-strong" } }, reviewer: { model } } } } });
@@ -82,6 +83,54 @@ test("the pick trace keeps bare and nested ids readable after scrubbing; explore
   assert.equal(base(explorer.input), "fake/explorer-strong");
 });
 
+for (const [ceiling, limits] of [
+  ["maxThinking", { maxThinking: "medium", childMaxThinking: "high" }],
+  ["childMaxThinking", { maxThinking: "high", childMaxThinking: "medium" }],
+] as const) {
+  test(`pre-PR thinking obeys ${ceiling} and only the overridden occasion is traced`, async (t) => {
+    const { w, a } = await setup(t, {
+      cfg: { ...cfg("fake/reviewer:low"), ...limits },
+      ceremony: { highStakes: {}, reviewByOccasion: { "pre-pr": { thinking: "high" } } },
+    });
+    const item = await launch(a, "reviewer", "review the item");
+    assert.equal(item.blocked, null);
+    assert.equal(item.input.model, "fake/reviewer:low");
+    const pre = await launch(a, "reviewer", "[pre-pr] review the branch");
+    assert.equal(pre.blocked, null);
+    assert.equal(pre.input.model, "fake/reviewer:medium");
+    assert.deepEqual((await traces(w, "review_occasion")).map(({ role, occasion, thinking }) => ({ role, occasion, thinking })), [
+      { role: "reviewer", occasion: "pre-pr", thinking: "medium" },
+    ]);
+  });
+}
+
+test("ordered reviewer selection matches all four owner examples", async (t) => {
+  const { w, a } = await setup(t, { cfg: cfg(["fake/astra", "fake/opus", "fake/neon"]) });
+  const builder = await launch(a, "builder", "build", { cwd: w.project });
+  assert.equal(builder.blocked, null);
+  assert.equal(base(builder.input), "fake/builder");
+  await end(a, builder, "builder", "done", w.project);
+  for (const [foreman, expected] of [["opus", "astra"], ["fable", "astra"], ["astra", "opus"], ["neon", "astra"]]) {
+    a.ctx.model.id = foreman;
+    const review = await launch(a, "reviewer", "check the change", { cwd: w.project });
+    assert.equal(review.blocked, null, foreman);
+    assert.equal(base(review.input), `fake/${expected}`, foreman);
+  }
+});
+
+test("when the foreman and builder exclude every entry, use the first and show the fallback note", async (t) => {
+  const { w, a } = await setup(t, { cfg: cfg(["fake/builder", "fake/foreman"]) });
+  const builder = await launch(a, "builder", "build", { cwd: w.project });
+  assert.equal(builder.blocked, null);
+  await end(a, builder, "builder", "done", w.project);
+  const input: Record<string, unknown> = { agent: "reviewer", task: "check the change", cwd: w.project };
+  const result = await a.call("subagent", input);
+  assert.equal(result.block, undefined);
+  assert.equal(base(input), "fake/builder");
+  assert.match(result.note, /no reviewer list entry differs from the foreman and last completed builder; using the first entry fake\/builder\./);
+  assert.equal((await traces(w, "reviewer_pick")).at(-1)?.reason, "first_entry");
+});
+
 test("normal resume retains the original list model and refuses it after removal", async (t) => {
   const owner = cfg(["fake/foreman", "fake/reviewer"]);
   const providers = { ...owner.providers, alternate: cfg(["fake/foreman"]).providers.fake };
@@ -135,4 +184,24 @@ test("a launched high-stakes FAIL still gates when no reviewer model resolves", 
   assert.match((await launch(a, "reviewer", "[pre-pr] review")).blocked ?? "", /has no model/);
   assert.match(await pr(a), /pr_refused:high_stakes_failed/);
   assert.match(await settle(a), /high-stakes findings/);
+});
+
+test("the live PR readiness callback still holds a reviewed head after a high-stakes FAIL without a reviewer model", async (t) => {
+  // Capture the real adapter's watch, without replacing the readiness callback or any watch behavior.
+  const watch = t.mock.method(PrWatches.prototype, "restore");
+  const { w, a } = await setup(t, { cfg: cfg("fake/reviewer"), ceremony: { highStakes: {} } });
+  const [restored] = watch.mock.calls;
+  const watches = restored?.this;
+  assert.ok(watches instanceof PrWatches);
+  commitIn(w.project, "work.txt");
+  await build(a, {}, w.project);
+  const head = git(w.project, "rev-parse", "HEAD");
+  watches.start({ host: "github.com", repo: "acme/app", n: 7 }, { state: "open", mergeable: "mergeable", head, base: "main", updatedAt: "t0", runs: [] }, null, true);
+  assert.equal(watches.reviewLive()[0]?.state, "ok", "ordinary PASS covers the watched head");
+  const hs = await launch(a, "reviewer", "[high-stakes] review", { cwd: w.project });
+  assert.equal(hs.blocked, null);
+  a.ctx.model.provider = "unmapped-provider";
+  await end(a, hs, "reviewer", "Overall verdict: FAIL\n1. FAIL item 1 is wrong", w.project);
+  assert.match((await launch(a, "reviewer", "[pre-pr] review")).blocked ?? "", /has no model/);
+  assert.equal(watches.reviewLive()[0]?.state, "wip", "the recorded FAIL holds readiness even with no reviewer model");
 });
