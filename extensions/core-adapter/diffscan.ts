@@ -201,7 +201,7 @@ export function factsBlock(facts: readonly DiffFact[], base = "HEAD", allFile: s
   const lines = [
     "",
     "## Facts to rule on",
-    `A line-based scan of the builder's diff against ${base.slice(0, 12)} found the points below (not exhaustive). Apply the hard rules: for a signature change or removed or loosened test, cite and check the reason in the task, a ledger item, or the commit message; a ruling alone is not evidence.`,
+    `A line-based scan of the builder's diff against ${base.slice(0, 12)} found the points below (not exhaustive). Rule on every one in your report and grep the callers of every changed signature. Apply the hard rules: for a signature change or removed or loosened test, cite and check the reason in the task, a ledger item, or the commit message; a ruling alone is not evidence.`,
     ...shown.map((f, i) => `${i + 1}. ${f.text}`),
   ];
   if (uniq.length > shown.length) lines.push(`(+${uniq.length - shown.length} more not shown${allFile ? `; all ${uniq.length} in ${allFile}` : ""})`);

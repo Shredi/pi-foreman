@@ -6496,7 +6496,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         // Read repository review guidance only from the upstream merge base, never from the change under review.
         for (const [e, occasion] of occasions) {
           if (occasion === "plan-review" || !REVIEW_ROLES.includes(e.agent as string) || typeof e.task !== "string") continue;
-          const top = (await git(hsDirOf(ctx, input, e), ["rev-parse", "--show-toplevel"]))?.trim();
+          const top = (await git(hsDirOf(ctx, input, e), ["rev-parse", "--show-toplevel"]))?.replace(process.platform === "win32" ? /\r?\n$/ : /\n$/, "");
           if (!top) continue;
           const sha = (await git(top, ["merge-base", "HEAD", "refs/remotes/origin/HEAD"]))?.trim();
           if (!sha) continue;

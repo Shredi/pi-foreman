@@ -98,3 +98,29 @@ test("review file: sibling checkout uses its own merge base, not the session's",
   assert.equal(r.blocked, null, String(r.blocked));
   check(r.task, base);
 });
+
+// Win32 normalizes trailing spaces in ordinary directory names.
+const trailingSpace = { skip: process.platform === "win32" ? "Win32 does not preserve a trailing space in this checkout path" : false };
+
+test("review file: checkout path ending in a space", trailingSpace, async (t) => {
+  const { a, w, root } = await setup(t, { before(dir) { reviewFile(dir); originHead(dir, "HEAD"); } });
+  const cwd = path.join(root, "checkout ");
+  git(w.project, "worktree", "add", "-q", "-b", "with-space", cwd);
+  const r = await a.reviewLaunch("review the change", { cwd });
+  assert.equal(r.blocked, null, String(r.blocked));
+  check(r.task, git(cwd, "merge-base", "HEAD", "origin/HEAD"));
+});
+
+test("review file: checkout with a trailing space does not use its unspaced sibling's merge base", trailingSpace, async (t) => {
+  const { a, w, root } = await setup(t, { before(dir) { reviewFile(dir); } });
+  const cwd = path.join(root, "checkout ");
+  git(w.project, "worktree", "add", "-q", "-b", "with-space", cwd);
+  commitIn(w.project, "REVIEW.md", "# Later upstream rules\n");
+  originHead(w.project, "HEAD");
+  const unspaced = worktree(w, "checkout");
+  const base = git(cwd, "merge-base", "HEAD", "origin/HEAD");
+  assert.notEqual(base, git(unspaced, "merge-base", "HEAD", "origin/HEAD"));
+  const r = await a.reviewLaunch("review the change", { cwd });
+  assert.equal(r.blocked, null, String(r.blocked));
+  check(r.task, base);
+});
