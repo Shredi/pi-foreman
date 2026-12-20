@@ -8,12 +8,12 @@
   explorer strong       claude-sonnet-5-5                     gpt-5
   builder default       claude-sonnet-5-5 (medium)            gpt-5 (medium)
   builder strong        claude-opus-5-5 (medium)              gpt-5 (high)
-  reviewer default      claude-sonnet-5-5 (high)              gpt-5 (high)
-  reviewer strong       claude-opus-5-5 (high)                gpt-5 (high)
+  reviewer              claude-sonnet-5-5 (high)              gpt-5 (high)
 
-Effective reviewer: main -> openai/gpt-5, idle -> anthropic/claude-sonnet-5-5
-! openai: reviewer on the idle rung uses the same model family as the foreman
 p load preset, Enter edit cell, d show foreman.json diff
+
+
+
 
 
 

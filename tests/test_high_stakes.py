@@ -82,21 +82,19 @@ class ConfigKeys(unittest.TestCase):
     def test_schema_keys(self):
         props = SCHEMA["properties"]["ceremony"]["properties"]["highStakes"]
         self.assertIs(props["additionalProperties"], False)
-        self.assertEqual(set(props["properties"]), {"model", "modules", "lines", "paths"})
+        self.assertEqual(set(props["properties"]), {"modules", "lines", "paths"})
         for key in ("modules", "lines", "paths"):
             self.assertIn("Retired", props["properties"][key]["description"])
         for key in ("modules", "lines"):
             self.assertEqual(set(props["properties"][key]), {"description"})
-        self.assertEqual(props["properties"]["model"]["type"], ["string", "null"])
 
-    def test_defaults(self):
-        self.assertEqual(DEFAULTS["ceremony"]["highStakes"], {"model": None})
+    def test_no_separate_high_stakes_defaults(self):
+        self.assertNotIn("highStakes", DEFAULTS["ceremony"])
 
     def test_keys_load_and_paths_is_accepted_and_ignored(self):
-        res = self.load({"model": "p/x", "modules": 0, "lines": 10, "paths": ["src/**"]})
+        res = self.load({"modules": 0, "lines": 10, "paths": ["src/**"]})
         self.assertEqual(res["errors"], [])
         self.assertEqual([w for w in res["warnings"] if "highStakes" in w], [])
-        self.assertEqual(res["config"]["ceremony"]["highStakes"]["model"], "p/x")
 
     def test_the_retired_size_keys_load_with_any_value(self):
         for retired in ({"lines": 2000}, {"modules": -1}, {"lines": "many"}, {"modules": 1.5, "lines": -1}):
@@ -104,13 +102,17 @@ class ConfigKeys(unittest.TestCase):
             self.assertEqual(res["errors"], [], retired)
             self.assertEqual([w for w in res["warnings"] if "highStakes" in w], [], retired)
 
-    def test_bad_values_are_errors(self):
-        for bad in ({"model": 5}, {"bogus": 1}):
-            res = self.load(copy.deepcopy(bad))
-            self.assertTrue(res["errors"] or any("bogus" in w for w in res["warnings"]), bad)
+    def test_the_removed_model_warns_even_when_its_value_was_invalid(self):
+        for value in ("p/x", 5):
+            with self.subTest(value=value):
+                res = self.load({"model": value})
+                self.assertEqual(res["errors"], [])
+                self.assertEqual(sum("ceremony.highStakes.model" in w for w in res["warnings"]), 1)
+                self.assertNotIn("model", res["config"]["ceremony"].get("highStakes", {}))
 
-    def test_the_retired_stake_keys_are_gone_from_the_defaults(self):
-        self.assertNotIn("paths", DEFAULTS["ceremony"]["highStakes"])
+    def test_unknown_high_stakes_key_is_reported(self):
+        res = self.load({"bogus": 1})
+        self.assertTrue(res["errors"] or any("bogus" in w for w in res["warnings"]))
 
 
 if __name__ == "__main__":
