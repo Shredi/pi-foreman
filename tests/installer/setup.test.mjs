@@ -910,6 +910,25 @@ test("compaction: a role map on a bridge provider (model, strong, idle, permissi
   assert.doesNotMatch(r.out, /no price tiers known/);
 });
 
+const reviewerEntryForms = JSON.parse(fs.readFileSync(path.join(ROOT, "tests", "fixtures", "reviewer-entry-forms.json"), "utf8"));
+for (const { name, ref, base } of reviewerEntryForms) {
+  for (const [shape, model] of [["scalar", ref], ["one", [ref]], ["two", ["p/control", ref]]]) {
+    test(`compaction: reviewer entry ${name}/${shape}`, () => {
+      const env = fresh();
+      seed(env);
+      writeCfg(env, { providers: { p: { roles: { reviewer: { model } } } } });
+      const models = { "chat:id": { contextWindow: 400000 } };
+      const r = run(env, [], dataDir(env, {
+        p: { api: { ...models, "chat:control": { contextWindow: 500000 } } }, q: { api: models },
+      }));
+      assert.equal(r.code, 0, r.out);
+      const o = overrides(readSettings(env));
+      assert.equal(o[base]?.reserveTokens, 200000, r.out);
+      assert.deepEqual(Object.keys(o).sort(), (shape === "two" ? ["p/control", base] : [base]).sort());
+    });
+  }
+}
+
 test("compaction: a borrowed window is the live one, not the base's; a Haiku-shaped bridge model at 200K gets reserve 120000", () => {
   const env = fresh();
   seed(env);

@@ -24,6 +24,35 @@ class ReviewerConfigTest(unittest.TestCase):
                 self.assertEqual(fc.resolve_role(cfg, "reviewer", "p")["model"], model)
                 self.assertEqual(fc.generate_subagents(cfg)["subagents"]["agentOverridesByProvider"]["p"]["reviewer"]["model"], "p/a")
 
+    def test_entry_forms_agree_in_resolution_settings_and_preset(self):
+        forms = fc.read_json(fc.ROOT / "tests/fixtures/reviewer-entry-forms.json")
+        preset = fc.read_json(fc.PRESETS_DIR / "inexpensive.json")
+        for form in forms:
+            ref, base = form["ref"], form["base"]
+            rung = f"{base}:{form['level']}" if "level" in form else base
+            for model, expected in ((ref, rung), ([ref], [rung]), (["p/control", ref], ["p/control", rung])):
+                self.l2(roles("reviewer", model))
+                result = self.load()
+                self.assertEqual(result["errors"], [])
+                cfg = result["config"]
+                with self.subTest(model=model, reader="resolve role and all"):
+                    self.assertEqual(fc.resolve_role(cfg, "reviewer", "p")["model"], expected)
+                    self.assertEqual(fc.resolve_all(cfg, "p")["reviewer"]["model"], expected)
+                    self.assertEqual(cfg["providers"]["p"]["roles"]["reviewer"]["model"], model)
+                with self.subTest(model=model, reader="static default"):
+                    override = fc.generate_subagents(cfg)["subagents"]["agentOverridesByProvider"]["p"]["reviewer"]
+                    self.assertEqual(override["model"], expected[0] if isinstance(expected, list) else expected)
+                with self.subTest(model=model, reader="inexpensive preset"):
+                    cfg["providers"]["p"]["ranks"] = [{"match": "main", "tier": 0}, {"match": "fast", "tier": 1}, {"match": "id*", "tier": 2}]
+                    rendered, _ = fc.expand_rank_tiers(preset, cfg, "p/main")
+                    self.assertEqual(rendered["providers"]["p"]["review"]["model"], base)
+
+    def test_generated_reviewer_default_uses_the_fallback_map_provider(self):
+        self.l2({"providers": {"p": {"fallback": {"provider": "q"}}, "q": {"roles": {"reviewer": {"model": ["id:high"]}}}}})
+        cfg = self.load()["config"]
+        override = fc.generate_subagents(cfg)["subagents"]["agentOverridesByProvider"]["p"]["reviewer"]
+        self.assertEqual(override["model"], "q/id:high")
+
     def test_invalid_models_in_both_owner_layers(self):
         import json
 
@@ -42,9 +71,9 @@ class ReviewerConfigTest(unittest.TestCase):
         self.assertEqual(fc.resolve_role(result["config"], "reviewer", "p")["model"], ["q/a", "q/b"])
         self.assertEqual(fc.resolve_role(result["config"], "builder", "p")["model"], "r/b")
 
-    def test_wildcard_rank_preset_candidates_include_every_reviewer_id(self):
+    def test_wildcard_rank_preset_candidates_include_every_reviewer_reference(self):
         entry = {"roles": {"reviewer": {"model": ["p/a", "alternate/vendor/b:high"]}}}
-        self.assertEqual(fc._candidate_models(entry), ["a", "vendor/b"])
+        self.assertEqual(fc._candidate_models(entry, "p"), ["p/a", "alternate/vendor/b"])
 
     def test_removed_settings_warn_once_by_key(self):
         self.l2({"providers": {"p": {"roles": {"reviewer": {"strong": {"model": "p/a"}}}}}, "ladder": {"reviewerClimb": {"securityRung": "p/a"}}, "ceremony": {"reviewModel": "p/a", "highStakes": {"model": "p/a"}, "reviewByOccasion": {"item": {"model": "p/a", "thinking": "high"}}}})

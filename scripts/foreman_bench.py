@@ -60,6 +60,8 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+from foreman_config import model_ref
+
 REPO = Path(__file__).resolve().parent.parent
 AGENT_CLASSES = {"foreman": "bench.harbor_agent:ForemanPi", "plain": "bench.harbor_agent:PlainPi"}
 USAGE_LIMIT_EXC = "ApiUsageLimitError"
@@ -184,18 +186,19 @@ def row_providers(row):
     roles' models incl. strong.model, review_model) plus the main model; defaults as bench/harbor_agent.py sets them."""
     provider = row.get("provider", "foreman-fake")
     models = [row.get("model") or "%s/foreman" % provider, row.get("review_model")]
+    providers = {provider}
     for name, role in (row.get("roles") or {}).items():
         if isinstance(role, dict):
             model = role.get("model")
             if name == "reviewer":
                 refs = model if isinstance(model, list) else [model]
-                models.extend(ref.strip() for ref in refs if isinstance(ref, str))
+                providers.update(model_ref(ref, provider)[0] for ref in refs if isinstance(ref, str) and ref.strip())
             else:
                 models.append(model)
             strong = role.get("strong")
             if isinstance(strong, dict):
                 models.append(strong.get("model"))
-    return sorted({provider} | set(providers_of(models)))
+    return sorted(providers | set(providers_of(models)))
 
 
 def uses_bridge(row):

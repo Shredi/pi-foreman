@@ -14,6 +14,7 @@ import {
 import {
   clone, cmpCodePoints, get, isDict, isValueError, isDirStrictP, isFileStrictP, mapGet, orDict, pathlibFor, pyList, typeName, uncaughtOS, type D, type V,
 } from "./configvalue.ts";
+import { modelRef } from "./model-ref.mjs";
 
 
 const sandbox = (e: unknown): boolean => e instanceof Error && e.message.startsWith("file access outside the sandbox: ");
@@ -295,13 +296,20 @@ export function resolveRole(cfg: V, role: string, provider: string): D {
   const fb = get(orDict(get(orDict(get(modelProviders, provider)), "fallback")), "provider");
   let model = get(entryOf(modelProviders, provider), "model");
   let source = entryOf(providers, provider);
+  let mapProvider = provider;
   if (!Array.isArray(model) && !pyTruthy(model)) {
     model = pyTruthy(fb) ? get(entryOf(modelProviders, fb), "model") : null;
     if (!Array.isArray(model) && !pyTruthy(model)) throw new ConfigError(`role ${role} has no model for provider ${provider} and no fallback`);
     source = entryOf(providers, fb);
+    if (typeof fb === "string") mapProvider = fb;
   }
-  if (Array.isArray(model) && (role !== "reviewer" || model.length === 0 || !model.every((x) => typeof x === "string" && x.trim() !== ""))) {
-    throw new ConfigError(`providers.${provider}.roles.${role}.model is invalid`);
+  if (Array.isArray(model)) {
+    if (role !== "reviewer" || model.length === 0 || !model.every((x): x is string => typeof x === "string" && x.trim() !== "")) {
+      throw new ConfigError(`providers.${provider}.roles.${role}.model is invalid`);
+    }
+    model = model.map((ref) => modelRef(ref, mapProvider).rung);
+  } else if (role === "reviewer" && typeof model === "string" && model.trim()) {
+    model = modelRef(model, mapProvider).rung;
   }
   const thinking = role === "reviewer" ? mapGet(source, "thinking") : get(source, "thinking");
   const codemode = effectiveCodemode(cfg, provider, role);

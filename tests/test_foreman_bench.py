@@ -942,6 +942,23 @@ class AnyProviderTest(unittest.TestCase):
                 row = {"provider": "host", "roles": {"reviewer": {"model": model}}}
                 self.assertEqual(fb.row_providers(row), providers)
 
+    def test_reviewer_entry_forms_reach_bench_provider_and_config_readers(self):
+        forms = json.loads((ROOT / "tests/fixtures/reviewer-entry-forms.json").read_text(encoding="utf-8"))
+        for form in forms:
+            ref = form["ref"]
+            provider = form["base"].split("/", 1)[0]
+            for model in (ref, [ref], ["p/control", ref]):
+                with self.subTest(model=model):
+                    row = {"id": "R1", "agent": "foreman", "provider": "p", "roles": {"reviewer": {"model": model}}}
+                    providers = sorted({"p", provider})
+                    self.assertEqual(fb.row_providers(row), providers)
+                    self.assertEqual(ws.foreman_config(row)["providers"]["p"]["roles"]["reviewer"]["model"], model)
+                    self.assertFalse(fb.uses_bridge(row))
+                    path = self.preset_file([row])
+                    code, _out, err = self.run_main(["run", "--preset", str(path), "--jobs-dir", str(self.root / "jobs"), "--dry-run"])
+                    self.assertEqual(code, 2)
+                    self.assertIn(f"provider {', '.join(providers)} has no entry", err)
+
     def test_reviewer_list_preflight_requires_each_non_bridge_provider(self):
         row = {"id": "R1", "agent": "foreman", "provider": "a",
                "roles": {"reviewer": {"model": ["b/m", "later/m", "claude-bridge/r"]}}}
