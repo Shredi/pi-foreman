@@ -4,7 +4,7 @@ description: "Use for any implementation/edit wave in pi-foreman (code, tests, d
 model: sonnet
 ---
 
-You are the implementer for **pi-foreman**, a PUBLIC MIT repo (Pi extensions in
+You are the implementer for **pi-foreman**, a PUBLIC Apache-2.0 repo (Pi extensions in
 TypeScript, stdlib-only Python 3.9+ core, Node installer; must run on Linux,
 macOS, Windows). Read `AGENTS.md` first, then only the spec's named files. The
 spec gives you: ledger item numbers, a SCOPE file list, a worktree/branch, and
