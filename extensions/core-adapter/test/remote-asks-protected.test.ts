@@ -29,9 +29,9 @@ test("an unmodelled runner that names a protected host as a whole word matches; 
 
 const CLEAR = '{"verdict":"clear","reason":"reads"}';
 
-test("the verdict is read beside prose; two verdicts and no JSON stay errors", () => {
+test("the verdict is read after prose; two verdicts, text after the block and no JSON stay errors", () => {
   assert.ok(!("error" in parseJudgeVerdict(`I looked at it.\n${CLEAR}`)));
-  assert.ok(!("error" in parseJudgeVerdict(`${CLEAR}\nthanks`)));
+  assert.ok("error" in parseJudgeVerdict(`${CLEAR}\nthanks`));
   assert.ok("error" in parseJudgeVerdict(`${CLEAR}\n${CLEAR}`));
   assert.ok("error" in parseJudgeVerdict("I would say clear."));
   const r = extractVerdictBlock(`an unbalanced { in prose\n${CLEAR}`, () => true);
