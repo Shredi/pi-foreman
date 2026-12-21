@@ -30,7 +30,8 @@ beforeEach(() => {
 afterEach(() => rmTestTmp(tmp));
 
 const userFile = (): string => path.join(agent, "pi-foreman", "permissions.json");
-const readAllow = (f = userFile()): string[] => JSON.parse(fs.readFileSync(f, "utf8")).classifier.allow;
+const readPermissions = (f = userFile()) => JSON.parse(fs.readFileSync(f, "utf8"));
+const readAllow = (f = userFile()): string[] => readPermissions(f).classifier.allow;
 
 /** A filled copy of the template (the way the agent fills it), run as the harness runs it: from a temp file, one optional argument. */
 function run(sentences: string[], arg?: string, opts: { target?: string; kind?: "allow" | "deny"; env?: Record<string, string> } = {}) {
@@ -62,31 +63,75 @@ test("dry run prints what it would add and changes nothing", { skip }, () => {
   assert.equal(fs.existsSync(path.join(agent)), false);
 });
 
-test("a real run creates the user file when missing and writes an absent marker; undo removes the file again", { skip }, () => {
-  const r = run(["Alpha is fine.", "Beta is fine."]);
+test("a real run creates the user file when missing; undo removes the file and its record", { skip }, () => {
+  const sentences = ["Alpha is fine.", "Beta is fine."];
+  const r = run(sentences);
   assert.equal(r.code, 0, r.err);
-  assert.deepEqual(readAllow(), ["Alpha is fine.", "Beta is fine."]);
-  assert.ok(fs.existsSync(userFile() + ".before-allow-sentences.absent"));
-  const u = run(["Alpha is fine."], "undo");
+  assert.deepEqual(readAllow(), sentences);
+  assert.equal(fs.readdirSync(path.dirname(userFile())).length, 2);
+  const u = run(sentences, "undo");
   assert.equal(u.code, 0, u.err);
-  assert.equal(fs.existsSync(userFile()), false);
-  assert.equal(fs.existsSync(userFile() + ".before-allow-sentences.absent"), false);
+  assert.deepEqual(fs.readdirSync(path.dirname(userFile())), []);
 });
 
-test("a real run keeps the other keys, appends, backs the old file up and undo restores it", { skip }, () => {
+test("a real run keeps the other keys and appends; undo removes its addition", { skip }, () => {
   fs.mkdirSync(path.dirname(userFile()), { recursive: true });
-  const before = JSON.stringify({ protected: [{ host: "x.example" }], classifier: { allow: ["Old one."], deny: ["No."] } }, null, 2) + "\n";
-  fs.writeFileSync(userFile(), before);
+  const before = { protected: [{ host: "x.example" }], classifier: { allow: ["Old one."], deny: ["No."] } };
+  fs.writeFileSync(userFile(), JSON.stringify(before, null, 2) + "\n");
   const r = run(["New one."]);
   assert.equal(r.code, 0, r.err);
-  const doc = JSON.parse(fs.readFileSync(userFile(), "utf8"));
-  assert.deepEqual(doc.classifier.allow, ["Old one.", "New one."]);
-  assert.deepEqual(doc.classifier.deny, ["No."]);
-  assert.deepEqual(doc.protected, [{ host: "x.example" }]);
-  assert.equal(fs.readFileSync(userFile() + ".before-allow-sentences", "utf8"), before);
-  assert.equal(run(["x"], "undo").code, 0);
-  assert.equal(fs.readFileSync(userFile(), "utf8"), before);
-  assert.equal(fs.existsSync(userFile() + ".before-allow-sentences"), false);
+  assert.deepEqual(readPermissions(), { ...before, classifier: { ...before.classifier, allow: ["Old one.", "New one."] } });
+  assert.equal(fs.readdirSync(path.dirname(userFile())).length, 2);
+  assert.equal(run(["New one."], "undo").code, 0);
+  assert.deepEqual(readPermissions(), before);
+  assert.deepEqual(fs.readdirSync(path.dirname(userFile())), ["permissions.json"]);
+});
+
+test("interleaved allow and deny: undo allow first, keeping the later deny", { skip }, () => {
+  const sentence = ["Alpha is fine."];
+  const deny = { kind: "deny" } as const;
+  assert.equal(run(sentence).code, 0);
+  assert.equal(run(sentence, undefined, deny).code, 0);
+  assert.equal(run(sentence, "undo").code, 0);
+  assert.deepEqual(readPermissions().classifier, { allow: [], deny: sentence });
+  assert.equal(run(sentence, "undo", deny).code, 0);
+  assert.deepEqual(readPermissions().classifier, { allow: [], deny: [] });
+});
+
+test("interleaved allow and deny: undo deny first, then undo allow and remove its created file", { skip }, () => {
+  const allow = ["Alpha is fine."];
+  const deny = { kind: "deny" } as const;
+  assert.equal(run(allow).code, 0);
+  assert.equal(run(["No beta."], undefined, deny).code, 0);
+  assert.equal(run(["No beta."], "undo", deny).code, 0);
+  assert.deepEqual(readPermissions().classifier.deny ?? [], []);
+  assert.deepEqual(readAllow(), allow);
+  assert.equal(run(allow, "undo").code, 0);
+  assert.equal(fs.existsSync(userFile()), false);
+});
+
+test("interleaved same-kind runs undo only the sentences each added", { skip }, () => {
+  const a = ["Shared.", "Alpha."];
+  const b = ["Shared.", "Beta."];
+  assert.equal(run(a).code, 0);
+  assert.equal(run(b).code, 0);
+  assert.deepEqual(readAllow(), ["Shared.", "Alpha.", "Beta."]);
+  assert.equal(run(a, "undo").code, 0);
+  assert.deepEqual(readAllow(), ["Beta."]);
+  assert.equal(run(b, "undo").code, 0);
+  assert.deepEqual(readAllow(), []);
+});
+
+test("undo keeps a pre-existing requested sentence and later edits when an addition is already gone", { skip }, () => {
+  fs.mkdirSync(path.dirname(userFile()), { recursive: true });
+  fs.writeFileSync(userFile(), JSON.stringify({ classifier: { allow: ["Keep me."] } }));
+  const sentences = ["Keep me.", "Already removed.", "Remove me too."];
+  assert.equal(run(sentences).code, 0);
+  assert.deepEqual(readAllow(), sentences);
+  const edited = { classifier: { allow: ["Keep me.", "Remove me too.", "Later."], deny: ["No beta."] }, protected: [{ host: "x.example" }] };
+  fs.writeFileSync(userFile(), JSON.stringify(edited));
+  assert.equal(run(sentences, "undo").code, 0);
+  assert.deepEqual(readPermissions(), { ...edited, classifier: { ...edited.classifier, allow: ["Keep me.", "Later."] } });
 });
 
 test("deny dry run is read-only, append keeps allow and existing deny, undo removes only the addition", { skip }, () => {
@@ -104,7 +149,7 @@ test("deny dry run is read-only, append keeps allow and existing deny, undo remo
   assert.equal(added.code, 0, added.err);
   assert.deepEqual(JSON.parse(fs.readFileSync(userFile(), "utf8")).classifier, { allow: ["Keep allow."], deny: ["Keep deny.", "New deny."] });
   assert.equal(run(["New deny."], "undo", opts).code, 0);
-  assert.equal(fs.readFileSync(userFile(), "utf8"), before);
+  assert.deepEqual(readPermissions(), JSON.parse(before));
 });
 
 test("deny accepts 300 characters and refuses 301 without writing", { skip }, () => {
@@ -126,8 +171,12 @@ test("a sentence already in the file is skipped and nothing is written", { skip 
   assert.match(r.out, /already there, skipped: Alpha is fine\./);
   assert.match(r.out, /nothing to add/);
   assert.equal(fs.readFileSync(userFile(), "utf8"), first);
-  // the second run left the first run's record alone: undo still removes the file the first run created
-  assert.equal(run(["x"], "undo").code, 0);
+  const u = run(["Alpha is fine.", "Alpha is fine."], "undo");
+  assert.equal(u.code, 0, u.err);
+  assert.match(u.out, /no record/);
+  assert.equal(fs.readFileSync(userFile(), "utf8"), first);
+  // The second run left the first run's record alone.
+  assert.equal(run(["Alpha is fine."], "undo").code, 0);
   assert.equal(fs.existsSync(userFile()), false);
 });
 
@@ -153,7 +202,7 @@ test("a refused run after a good one leaves the file and the record as they were
   const first = fs.readFileSync(userFile(), "utf8");
   assert.equal(run(["Beta\u200bis fine."]).code, 1);
   assert.equal(fs.readFileSync(userFile(), "utf8"), first);
-  assert.equal(run(["x"], "undo").code, 0);
+  assert.equal(run(["Alpha is fine."], "undo").code, 0);
   assert.equal(fs.existsSync(userFile()), false);
 });
 
@@ -171,11 +220,14 @@ test("undo with no record changes nothing and exits 0", { skip }, () => {
 });
 
 test("undo removes its record, so a second undo does nothing", { skip }, () => {
-  assert.equal(run(["Alpha is fine."]).code, 0);
-  assert.equal(run(["x"], "undo").code, 0);
+  const sentences = ["Alpha is fine."];
+  assert.equal(run(sentences).code, 0);
+  assert.equal(run(sentences, "undo").code, 0);
   fs.mkdirSync(path.dirname(userFile()), { recursive: true });
   fs.writeFileSync(userFile(), '{"classifier":{"allow":["Later."]}}\n');
-  assert.equal(run(["x"], "undo").code, 0);
+  const u = run(sentences, "undo");
+  assert.equal(u.code, 0, u.err);
+  assert.match(u.out, /no record/);
   assert.deepEqual(readAllow(), ["Later."]);
 });
 

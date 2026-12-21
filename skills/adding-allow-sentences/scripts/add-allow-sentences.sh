@@ -40,42 +40,37 @@ node_program() {
   cat <<'EOF_NODE'
 const fs = require("fs");
 const path = require("path");
+const { createHash } = require("node:crypto");
 const file = process.env.FILE;
 const kind = process.env.KIND;
-const backup = file + ".before-allow-sentences";
-const absent = backup + ".absent";
 const say = (s) => console.log(s);
 const die = (s) => { console.error(s); process.exit(1); };
-const rm = (p) => { try { fs.unlinkSync(p); } catch (e) { if (e.code !== "ENOENT") throw e; } };
+const writeDoc = (doc) => fs.writeFileSync(file, JSON.stringify(doc, null, 2) + "\n");
 
 if (kind !== "allow" && kind !== "deny") die("KIND must be allow or deny");
 
-if (process.env.MODE === "undo") {
-  if (fs.existsSync(backup)) {
-    fs.copyFileSync(backup, file);
-    rm(backup);
-    say("undo: restored " + file + " from its backup");
-  } else if (fs.existsSync(absent)) {
-    rm(file);
-    rm(absent);
-    say("undo: removed " + file + " (it did not exist before)");
-  } else {
-    say("undo: no record of a run; " + file + " left as it is");
-  }
+const undo = process.env.MODE === "undo";
+const input = fs.readFileSync(0);
+// Key on the supplied sentence block, before trimming or skipping duplicates.
+const record = file + ".undo-" + kind + "-sentences-" + createHash("sha256").update(input).digest("hex") + ".json";
+if (undo && !fs.existsSync(record)) {
+  say("undo: no record for this change; " + file + " left as it is");
   process.exit(0);
 }
 
-// Both lists in the loader (permconfig.ts) cap trimmed sentences at 300 characters. Apply the allow list's character rules to the template too.
-const HIDDEN = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u180e\p{Cf}]/u;
 const wanted = [];
-for (const raw of fs.readFileSync(0, "utf8").split("\n")) {
-  const s = raw.trim();
-  if (s === "") continue;
-  if (HIDDEN.test(raw.replace(/\r$/, ""))) die("refused: a sentence holds a control, invisible or direction-changing character: " + JSON.stringify(s.slice(0, 60)));
-  if (s.length > 300) die("refused: a sentence has " + s.length + " characters (the limit is 300): " + JSON.stringify(s.slice(0, 60)));
-  if (!wanted.includes(s)) wanted.push(s);
+if (!undo) {
+  // Both lists in the loader (permconfig.ts) cap trimmed sentences at 300 characters. Apply the allow list's character rules too.
+  const HIDDEN = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u180e\p{Cf}]/u;
+  for (const raw of input.toString("utf8").split("\n")) {
+    const s = raw.trim();
+    if (s === "") continue;
+    if (HIDDEN.test(raw.replace(/\r$/, ""))) die("refused: a sentence holds a control, invisible or direction-changing character: " + JSON.stringify(s.slice(0, 60)));
+    if (s.length > 300) die("refused: a sentence has " + s.length + " characters (the limit is 300): " + JSON.stringify(s.slice(0, 60)));
+    if (!wanted.includes(s)) wanted.push(s);
+  }
+  if (wanted.length === 0) die("refused: no sentence given");
 }
-if (wanted.length === 0) die("refused: no sentence given");
 
 let doc = {};
 const existed = fs.existsSync(file);
@@ -83,12 +78,28 @@ if (existed) {
   try { doc = JSON.parse(fs.readFileSync(file, "utf8")); } catch { die("refused: " + file + " is not valid JSON; fix it by hand first"); }
   if (doc === null || typeof doc !== "object" || Array.isArray(doc)) die("refused: " + file + " is not a JSON object");
 }
-if (doc.classifier === undefined) doc.classifier = {};
-if (doc.classifier === null || typeof doc.classifier !== "object" || Array.isArray(doc.classifier)) die("refused: classifier in " + file + " is not an object");
-if (doc.classifier[kind] === undefined) doc.classifier[kind] = [];
-if (!Array.isArray(doc.classifier[kind])) die("refused: classifier." + kind + " in " + file + " is not a list");
+const classifier = doc.classifier;
+if (classifier !== undefined && (classifier === null || typeof classifier !== "object" || Array.isArray(classifier))) die("refused: classifier in " + file + " is not an object");
+const { [kind]: list = [] } = classifier ?? {};
+if (!Array.isArray(list)) die("refused: classifier." + kind + " in " + file + " is not a list");
 
-const fresh = wanted.filter((s) => !doc.classifier[kind].includes(s));
+if (undo) {
+  const { added, created } = JSON.parse(fs.readFileSync(record, "utf8"));
+  const kept = list.filter((s) => !added.includes(s));
+  const removed = list.length - kept.length;
+  if (removed > 0) {
+    classifier[kind] = kept;
+    const onlyEmptyLists = Object.keys(doc).length === 1 && Object.entries(classifier).every(([key, value]) =>
+      (key === "allow" || key === "deny") && Array.isArray(value) && value.length === 0);
+    if (created && onlyEmptyLists) fs.unlinkSync(file);
+    else writeDoc(doc);
+  }
+  fs.unlinkSync(record);
+  say("undo: removed " + removed + " sentence(s) from classifier." + kind + " in " + file);
+  process.exit(0);
+}
+
+const fresh = wanted.filter((s) => !list.includes(s));
 for (const s of wanted) if (!fresh.includes(s)) say("already there, skipped: " + s);
 if (fresh.length === 0) { say("nothing to add"); process.exit(0); }
 
@@ -97,14 +108,11 @@ say((existed ? "file: " : "file (does not exist yet, would be created): ") + fil
 for (const s of fresh) say(verb + ": " + s);
 if (process.env.DRY === "1") process.exit(0);
 
-// Undo record: drop an old one, then keep the file as it is (a copy) or the fact that it did not exist (a marker).
-rm(backup);
-rm(absent);
 fs.mkdirSync(path.dirname(file), { recursive: true });
-if (existed) fs.copyFileSync(file, backup);
-else fs.writeFileSync(absent, "");
-doc.classifier[kind].push(...fresh);
-fs.writeFileSync(file, JSON.stringify(doc, null, 2) + "\n");
+fs.writeFileSync(record, JSON.stringify({ added: fresh, created: !existed }), { mode: 0o600 });
+doc.classifier ??= {};
+doc.classifier[kind] = [...list, ...fresh];
+writeDoc(doc);
 say("added " + fresh.length + " sentence(s); check them with /foreman perms list");
 EOF_NODE
 }
