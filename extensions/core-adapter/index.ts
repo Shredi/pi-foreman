@@ -132,7 +132,7 @@ import type { ShareIo } from "./sharesession.ts";
 import { retriesOnTimeout, runGuard } from "./runguard.ts";
 import { PR_FOLLOW, applyGitPack, applyPrPack, gitPackOn, prHostLabel, prPackOn, isOwnTool, registerGitPack, registerPrFollow, registerPrPack } from "./gitpack.ts";
 import type { PrPackSession } from "./gitpack.ts";
-import { pageServerDoctorLine } from "./pageserver.ts";
+import { isRemoteSession, pageServerDoctorLine } from "./pageserver.ts";
 import { addTracked, readStoreEntry, trackedHostOf } from "./prstore.ts";
 import type { PrOp } from "./gitpack.ts";
 import { PRWATCH_ENTRY, PrWatches, latestWatches, settleMsOf, watchIntervalMs } from "./prwatch.ts";
@@ -198,6 +198,7 @@ import { readLiveRecord, readResumeSetting } from "./paneresume-core.ts";
 import { OWNER_TEXT_POINTS, ownerFactsLines, ownerFormHints, ownerSectionIssues, ownerSummary, PLAN_REQUIRED_HEADINGS, planFormIssues, prefixQuestions, projectNameOf, questionHint, questionPrefix } from "./ownertext.ts";
 import { isPlanNotice, NOTE_MAX_BYTES, NOTE_TITLE_MAX, planPageLineOf, planPageLineServed, planPageOutcome, Show, SHOW_TOOL, showOffReason } from "./show.ts";
 import { pageLinks } from "./pagelinks.ts";
+import { renderReviewPage, REVIEW_PAGE_TITLE } from "./reviewpage.ts";
 import { cleanDialogText, shapedConfirm, shapedSelect } from "./ownerdialog.ts";
 import type { DialogSpec } from "./ownerdialog.ts";
 import { OpenPrsRefresher, ReloadingConfig, realGh } from "./openprs.ts";
@@ -298,7 +299,7 @@ import { countsForItems, launchOccasion, occasionLinesOf, occasionOf, reviewLaun
 import { panelConfig, PendingPanels, primaryPanel, shadowInstruction, shadowLaunch, type ShadowDecision } from "./panel.ts";
 import { closeLines } from "./reviewrounds.ts";
 import { currentBranch, repoOf, workspaceKeyOf } from "./workspacekey.ts";
-import { appendPrRow, diffLinesOf, filesOfDiff, findingsOfResult, onReviewRunEnd, planReviewFiles, RECORD_TIMEOUT_MS, type RunEndFindings } from "./findings.ts";
+import { appendPrRow, diffLinesOf, filesOfDiff, findingId, findingsOfResult, onReviewRunEnd, planReviewFiles, RECORD_TIMEOUT_MS, storedFindingIds, type RunEndFindings } from "./findings.ts";
 import { buildCeremonyState, buildDirtyBase, CEREMONY_ENTRY, DIRTY_BASE_ENTRY, restoreDirtyBase, emptyCeremonyState, latestCeremonyState, persistedGate, RUNNING_BUILDERS_CAP, type PersistedWork, type PlanPhaseOrigin, type WorkCount, restorableApproval, sentBackMark, sentBackRestore, sentBackUnmark, type CeremonyStateEntry } from "./planstate.ts";
 import { PLAN_SAME_BATCH_LINE, PlanReviews, claimsHintLine, planDiffLines, planFactsBlock, earlierLinesOf, planPathsOf, planReviewLostNotice, planReviewOn, planReviewRounds, planReviewRefusalText, planReviewResults, planReviewSection } from "./planreview.ts";
 import { restoreRoundState, ROUND_STATE_FILE, roundStateDir, writeRoundState } from "./roundstate.ts";
@@ -689,6 +690,7 @@ interface Session {
   paneResume: PaneResume | null;
   /** Plan publication for the side panel (show.ts); null without a presence file or with the scratch dir disabled. */
   show: Show | null;
+  pageUi: Pick<ExtensionContext, "hasUI" | "ui">;
   /** Foreman only: the owner's plan share (sharesession.ts); its state lives in memory, never in a session entry. */
   share: ShareSession | null;
   /** This session as a colleague's agent in somebody else's shared plan (shareremote.ts). */
@@ -707,6 +709,19 @@ interface Session {
 async function pagesConfigOf(s: Session) {
   await s.pageCfg.refresh();
   return s.pageCfg.current().config;
+}
+
+/** A served URL belongs only in the owner's UI. The caller learns only whether it was sent. */
+async function notifyNotePage(s: Session, ctx: Session["pageUi"], page: string, label: string): Promise<boolean> {
+  if (!ctx.hasUI) return false;
+  try {
+    const url = await pageLinks.url(page, "dir", await pagesConfigOf(s));
+    if (!url) return false;
+    ctx.ui.notify(`${label}: ${url}`, "info");
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export interface AdapterDeps {
@@ -1492,6 +1507,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       live: null,
       paneResume: null,
       show: null,
+      pageUi: ctx,
       share: null,
       remote: null,
       openPrs: null,
@@ -2116,7 +2132,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       const h = await reviewedHeadVia(start, trees, dir, await headOf(dir));
       const n = verdict === "fail" ? s.hs.recordFail(root, h.head, r.text, { repoKey: await repoKeyOf(root), gateKey: key || null, failAt }) : s.hs.record(root, verdict, h.head, r.text);
       if (n === 0) return;
-      recordCodeCap(s, await rootOf(dir) ?? dir, runId, h.head, verdict, r);
+      await recordCodeCap(s, await rootOf(dir) ?? dir, runId, h.head, verdict, r, outputPathOf(data));
       if (verdict === "fail") {
         const live = liveRecords(s.reviews, s.hs.state().runs);
         if (live.length !== s.reviews.length) s.reviews.splice(0, s.reviews.length, ...live); // stale aliases do not persist
@@ -4408,7 +4424,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
               if (rec.verdict === "pass" && rec.occasion === "pre-pr") s.sentBack = false; // only a [pre-pr] PASS ends a send-back
               s.sentBackHeads = sentBackUnmark(s.sentBackHeads, rec);
               s.live?.flush(); // the pill's review facts
-              if (full) recordCodeCap(s, top ?? cwd, runId, h.head, r.verdict, full);
+              if (full) await recordCodeCap(s, top ?? cwd, runId, h.head, r.verdict, full, r.outputPath ?? outputPathOf(data));
               // pi-subagents wrote the run's output file before this run-end event; the last line names the head the verdict covers
               if (r.outputPath) appendHeadLine(r.outputPath, h, [suitesLine(rec.suites, rec.verdict === "pass" && rec.occasion === "pre-pr"), ...(launched ? [released ? `attach: released ${released.kept.map((a) => a.path).join(", ") || "none"}${released.dropped.length ? `; not released (changed, missing or no longer inside the checkout since the launch): ${released.dropped.join(", ")}` : ""}` : "attach: none released (the verdict is not a [pre-pr] PASS)"] : [])].filter((x): x is string => !!x).join("\n") || null);
               s.trace?.emit({ event: "review_recorded", role: r.role, runId, verdict: r.verdict, head: h.head, why: h.why, ...(h.via ? { via: h.via } : {}) });
@@ -4495,6 +4511,11 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   }
 
   function reviewStopText(s: Session, stop: LoopStop | CapRecord): string {
+    // Notes age out of the show directory. Keep the chat form even if the page is no longer there.
+    if ("entries" in stop && stop.page && !fs.existsSync(stop.page.path)) {
+      const { page: _gone, ...rest } = stop;
+      stop = rest;
+    }
     const off = ledgerHelperMode(get(s.config.config, "ceremony.ledgerHelper")) === "off";
     return process.env.PI_FOREMAN_HANDOFF_DIR?.trim() && process.env.PI_FOREMAN_PARENT_INTERCOM?.trim()
       ? loopRefusalParented(stop, process.env[REMOTE_PARENT_ENV] === "1", off)
@@ -4509,11 +4530,29 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     return reviewStopText(s, stop);
   }
 
-  function recordCodeCap(s: Session, checkout: string, runId: string, head: string | null, verdict: "pass" | "fail", r: ReviewResult): void {
+  async function recordCodeCap(s: Session, checkout: string, runId: string, head: string | null, verdict: "pass" | "fail", r: ReviewResult, report: string | null): Promise<void> {
     const wasStopped = !!s.cap.capStop[checkout];
     const stop = capVerdict(s.cap, checkout, runId, head, verdict, r.findings, r.items);
     if (!stop) return;
     if (!wasStopped) s.trace?.emit({ event: "review_loop", rule: "cap", kind: "code", runId });
+    if (stop.entries.some((e) => e.kind === "defect" && e.file)) {
+      await s.reviewRuns.findings.get(runId);
+      const ids = storedFindingIds(s.agentDir, s.usage.line.foremanSession, runId, r.occasion);
+      for (const [i, entry] of stop.entries.entries()) {
+        if (entry.kind !== "defect" || !entry.file) continue;
+        const rel = path.isAbsolute(entry.file) ? path.relative(r.cwd ?? s.cwd, entry.file) : entry.file;
+        const id = findingId(rel.replaceAll("\\", "/").replace(/^(?:\.\/)+/, ""), entry.line ?? null, r.findings[i]?.class ?? "");
+        if (ids.has(id)) entry.findingId = id;
+      }
+    }
+    if (s.show && stop.entries.length) {
+      try {
+        const { page } = await s.show.note(REVIEW_PAGE_TITLE, "", renderReviewPage(checkout, stop, report));
+        if (page) stop.page = { path: page, notified: !isRemoteSession(process.env) && await notifyNotePage(s, s.pageUi, page, "Review page") };
+      } catch {
+        // A page is optional. Its write cannot suppress the chat form or the cap stop.
+      }
+    }
     pi.sendMessage({ customType: "pi-foreman-review-loop", content: reviewStopText(s, stop).replace("launch refused", "review stopped"), display: true }, { triggerTurn: false });
   }
 
@@ -8818,15 +8857,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
             ? " It is listed as a page button on the session's card in the Herdr sidebar (see docs/herdr.md#notes)."
             : ` No Herdr pane was detected, so the sidebar cannot list it: the note is written at ${r.path} (see docs/herdr.md#notes).`;
           const page = r.page ? ` It writes a page the user opens in the browser: ${r.page}.` : " Its page could not be written.";
-          // the served URL goes to the owner's screen only, never into the tool result (the model sees no secret link)
-          if (r.page && ctx.hasUI) {
-            try {
-              const url = await pageLinks.url(r.page, "dir", await pagesConfigOf(s));
-              if (url) ctx.ui.notify(`Note page: ${url}`, "info");
-            } catch {
-              // no served link: the file path stays
-            }
-          }
+          if (r.page) await notifyNotePage(s, ctx, r.page, "Note page");
           return { content: [{ type: "text" as const, text: `shown: ${title} (v${r.v}, ${r.diagrams} diagram${r.diagrams === 1 ? "" : "s"}) at ${r.path}.${page}${hint}` }], details: { decision: "shown", v: r.v, diagrams: r.diagrams } };
         } catch {
           return refuse(`${SHOW_TOOL}: the note could not be written.`);
