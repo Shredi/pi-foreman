@@ -8,7 +8,7 @@ import type { Json, MergedConfig } from "./config.ts";
 import { NO_PYTHON_FIX } from "./python.ts";
 import type { PythonResolution } from "./python.ts";
 import type { Spawner } from "./spawn.ts";
-import { missingBundled, noticeChannelsDoctor, packageModulesMissing, worktreeDoctor, worktreesLinkedInto } from "./registry.ts";
+import { missingBundled, noticeChannelsDoctor, packageModulesMissing, readVersion, worktreeDoctor, worktreesLinkedInto } from "./registry.ts";
 import { worktreeRootDoctor } from "./worktreeroot.ts";
 import { listedWindowFromFiles, piModelDataDir } from "./pi-model-data.mjs";
 import { PRESSURE_FIXTURE_ENV, limitsOf, pressureDoctorLine, pressurePath, readPressure, sampleSecondsOf } from "./pressure.ts";
@@ -16,8 +16,8 @@ import { bridgeLoadOrder, PROJECT_BRIDGE_FIX, projectBridgeConfigRisks, readPiSe
 import { bridgeTrusted } from "./bridgetrust.ts";
 import { intercomDoctor } from "./intercomguard.ts";
 import { gateLogFile } from "./gatelog.ts";
-import { ALLOW_WARN_ENTRIES } from "./permconfig.ts";
-import type { PermStore } from "./permconfig.ts";
+import { ALLOW_WARN_ENTRIES, realGit } from "./permconfig.ts";
+import type { GitRun, PermStore } from "./permconfig.ts";
 import { hubWorkflowDriftLines } from "./hubdrift.ts";
 import { gateMigrationLines } from "./gatemigrate.ts";
 import { afterUpdateLines } from "../../scripts/foreman_release_steps.mjs";
@@ -30,6 +30,15 @@ import { openPrsConfig } from "./openprs.ts";
 import { addonPeerRangeLine, addonPresent, bgFeaturesDoctor, optionalAddonsDoctor } from "./bg.ts";
 import { profileDoctorLines } from "./profiledoctor.ts";
 import type { ChildExtension } from "./childext.ts";
+
+/** Package version, with the short commit for a checkout (a directory or linked-worktree `.git` file). */
+export function doctorVersionLine(pkgRoot: string, git: GitRun = realGit): string {
+  const version = `version ${readVersion(pkgRoot)}`;
+  if (!fs.existsSync(path.join(pkgRoot, ".git"))) return version;
+  const r = git(["rev-parse", "--short", "HEAD"], pkgRoot);
+  const sha = r.stdout.trim();
+  return r.status === 0 && sha ? `${version} (git ${sha})` : version;
+}
 
 export const okLine = (m: string): string => `OK   ${m}`;
 export const failLine = (m: string, fix: string): string => `FAIL ${m} — fix: ${fix}`;

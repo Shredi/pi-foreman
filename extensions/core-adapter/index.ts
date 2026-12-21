@@ -16,7 +16,7 @@ import type { CeremonyState, Tier } from "./ceremony.ts";
 import { get, loadMergedConfig, pythonPathHint, readProjectDeferred } from "./config.ts";
 import type { Json, MergedConfig } from "./config.ts";
 import { loadRegister, registrationPathLabel, requiredChildExtensions } from "./childext.ts";
-import { addonHeadLines, addonTailLines, bridgeLines, childExtensionFileLines, compactionLines, configLines, installLines, permissionLines, pressureLines, prFeedOnConfig, profileLines, subagentsLines, trackerLine, unusedKeyLines } from "./doctorlines.ts";
+import { addonHeadLines, addonTailLines, bridgeLines, childExtensionFileLines, compactionLines, configLines, doctorVersionLine, installLines, permissionLines, pressureLines, prFeedOnConfig, profileLines, subagentsLines, trackerLine, unusedKeyLines } from "./doctorlines.ts";
 import { childHandoffDirs, isSelfHost, openedHandoffDirs, literalOwnedDirs, npmRootOnce, ownedRoots, ownHandoffDirs, underOwned } from "./owned.ts";
 import { recheckExempt } from "./recheckexempt.ts";
 import type { OwnedRoots } from "./owned.ts";
@@ -3017,6 +3017,9 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       return;
     }
     closingSessions.delete(s.id);
+    const { store } = gateRuntimeOf(s);
+    store.resolve();
+    for (const n of store.drainNotices()) notifyOnce(s, ctx, n, n);
     if (!s.isChild && ctx.hasUI) {
       const dir = judgeOutageDir(s.agentDir, s.id);
       s.outageScan = setInterval(() => {
@@ -9046,7 +9049,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     defaultActive: false,
     executionMode: "sequential",
     description: "Manage the requirements ledger. Foreman: action status, mark (items: numbers, several in one call; \"V\" after a reviewer PASS that still stands: no checkout's last review failed), add (text, or texts: up to 32 items in one call), upsert ({item?, text}: replace that item's whole text keeping its state, or append a new item when item is omitted; identical text is a no-op; entries: [{item?, text}] does up to 32 in one call), note or defer ({item, text} or {items: [n], text}: exactly one item), init ({topic, texts?}: creates .workflow/LEDGER-<topic>.md with one open item per text plus item V and binds it, for a foreman without the write tool; an existing file binds only when no other ledger is bound). status lists open items and open review answers; other actions return a short receipt with open and closed counts.",
-    parameters: { type: "object", properties: { action: { type: "string", enum: [...LEDGER_TOOL_ACTIONS] }, items: { type: "array", items: { anyOf: [{ type: "integer", minimum: 1 }, { type: "string", enum: ["V", "v"] }] } }, item: { anyOf: [{ type: "integer", minimum: 1 }, { type: "string", enum: ["V", "v", ""] }], description: "upsert, note, defer: the item; upsert without it appends a new item." }, texts: { type: "array", maxItems: 32, items: { type: "string" }, description: "add: several item texts, one line each, instead of text; init: one line per open item (at most 32), refused when the file exists." }, entries: { type: "array", maxItems: 32, items: { type: "object", properties: { item: { anyOf: [{ type: "integer", minimum: 1 }, { type: "string", enum: ["V", "v"] }] }, text: { type: "string" } }, required: ["text"], additionalProperties: false }, description: "upsert: several {item?, text} entries instead of item and text; an item may appear once." }, text: { type: "string", description: "add: the item text; upsert: the new item text; note: the note; defer: the reason; mark: an optional note, given to every marked item." }, topic: { type: "string", description: "init: the ledger topic (letters, digits, . _ -); the file is .workflow/LEDGER-<topic>.md." } }, required: ["action"], additionalProperties: false } as never,
+    parameters: { type: "object", properties: { action: { type: "string", enum: [...LEDGER_TOOL_ACTIONS] }, items: { type: "array", items: { anyOf: [{ type: "integer", minimum: 1 }, { type: "string", enum: ["V", "v"] }] } }, item: { anyOf: [{ type: "integer", minimum: 1 }, { type: "string", enum: ["V", "v"] }, { type: "string", maxLength: 0 }], description: "upsert, note, defer: the item; upsert without it appends a new item." }, texts: { type: "array", maxItems: 32, items: { type: "string" }, description: "add: several item texts, one line each, instead of text; init: one line per open item (at most 32), refused when the file exists." }, entries: { type: "array", maxItems: 32, items: { type: "object", properties: { item: { anyOf: [{ type: "integer", minimum: 1 }, { type: "string", enum: ["V", "v"] }] }, text: { type: "string" } }, required: ["text"], additionalProperties: false }, description: "upsert: several {item?, text} entries instead of item and text; an item may appear once." }, text: { type: "string", description: "add: the item text; upsert: the new item text; note: the note; defer: the reason; mark: an optional note, given to every marked item." }, topic: { type: "string", description: "init: the ledger topic (letters, digits, . _ -); the file is .workflow/LEDGER-<topic>.md." } }, required: ["action"], additionalProperties: false } as never,
     async execute(_id: string, params: Record<string, unknown>, _signal: AbortSignal | undefined, _onUpdate: unknown, ctx: ExtensionContext) {
       const s = await ensureSession(ctx);
       const mode = ledgerHelperMode(get(s.config.config, "ceremony.ledgerHelper"));
@@ -10177,7 +10180,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   });
 
   async function doctor(s: Session, ctx: ExtensionContext): Promise<string[]> {
-    const out: string[] = [];
+    const out = [doctorVersionLine(PKG_ROOT)];
     const ok = (m: string): void => void out.push(`OK   ${m}`);
     const fail = (m: string, fix: string): void => void out.push(`FAIL ${m} — fix: ${fix}`);
 

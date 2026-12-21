@@ -35,6 +35,13 @@ test("read-only git -C <outside> verbs are no write outside nor into the checkou
   }
 });
 
+test("git -C <outside> combined branch list flags name no write; mutating flags name one", { skip: posixOnly }, () => {
+  for (const d of [other, checkout]) {
+    for (const flag of ["-av", "-rvv"]) assert.equal(rule(`git -C ${d} branch ${flag}`), undefined, flag);
+    for (const flag of ["-avD", "-dv", "-Mr"]) assert.equal(rule(`git -C ${d} branch ${flag} x`), "child-write-outside", flag);
+  }
+});
+
 test("git -C <outside> stash show|list --output=<file> is still a write outside", { skip: posixOnly }, () => {
   for (const v of ["stash show", "stash list"]) {
     for (const o of [`--output=${other}/x`, `--output ${other}/x`]) {

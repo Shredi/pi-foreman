@@ -188,4 +188,11 @@ for (const role of ["reviewer", "explorer"]) {
     }
     for (const l of BRANCH_WRITES) assert.ok(refused(bash(l, role)), `${l} -> ${JSON.stringify(bash(l, role))}`);
   });
+
+  test(`${role}: combined branch list flags are not writes, with and without git -C`, () => {
+    for (const prefix of ["git", "git -C sub"]) {
+      for (const flag of ["-av", "-rvv"]) assert.ok(!bash(`${prefix} branch ${flag}`, role)?.block, `${prefix} branch ${flag}`);
+      for (const flag of ["-avD", "-dv", "-Mr"]) assert.ok(refused(bash(`${prefix} branch ${flag} x`, role)), `${prefix} branch ${flag}`);
+    }
+  });
 }

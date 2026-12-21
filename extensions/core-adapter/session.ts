@@ -40,7 +40,7 @@ import { applyRemoteNotice, parseRemoteNotice, remoteOrigin } from "./remotesess
 import { cleanLabel, withBlockedOn } from "./herdr.ts";
 import { planWait } from "./roundstate.ts";
 import { pageLinks } from "./pagelinks.ts";
-import { cleanDialogText, ownerDialog, shapedConfirm } from "./ownerdialog.ts";
+import { cleanDialogText } from "./dialogtext.ts";
 import type { DialogSpec } from "./ownerdialog.ts";
 import type { EventBus } from "./herdr.ts";
 import { SESSION_FOREMAN } from "./roles.ts";
@@ -565,6 +565,7 @@ export function ownerConfirmShaped(ctx: ExtensionContext, events: EventBus | und
   if (!ctx.hasUI || (ctx.mode !== "tui" && ctx.mode !== "rpc")) return undefined;
   return async (spec, signal) => {
     try {
+      const { shapedConfirm } = await import("./ownerdialog.ts");
       return (await withBlockedOn(events, { on: "owner", kind: "confirm" }, cleanDialogText(spec.ask), () => shapedConfirm(ctx.ui, ctx.mode, spec, signal ? { signal } : {}))) === true;
     } catch {
       return false;
@@ -755,8 +756,9 @@ export async function sessionOpen(d: SessionDeps, c: Extract<SessionCommand, { s
   const page = real ? await pageBrief(d, real) : null;
   if (typeof page === "string") return { text: page, ok: false };
   const spec = await openSpec(d, c, model, cwdArg, page);
-  const ask = (signal?: AbortSignal): Promise<boolean> => {
+  const ask = async (signal?: AbortSignal): Promise<boolean> => {
     if (d.confirmShaped) return d.confirmShaped(spec, signal);
+    const { ownerDialog } = await import("./ownerdialog.ts");
     const { ask: title, body } = ownerDialog(spec, null);
     return signal ? d.confirm!(title, body, signal) : d.confirm!(title, body);
   };

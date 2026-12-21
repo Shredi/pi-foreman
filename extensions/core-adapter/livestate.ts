@@ -221,7 +221,6 @@ export class LiveState {
   private readonly startedMs = Date.now();
   private readonly cwd: string;
   private readonly sessionId: string;
-  private readonly agentDir: string;
   private readonly endedByOf: (() => "signal" | undefined) | undefined;
   private readonly taskEnded: ((task: AddonTask) => boolean) | undefined;
   private endedBy: "signal" | undefined;
@@ -284,7 +283,6 @@ export class LiveState {
     this.waits = waits;
     this.cwd = init.cwd;
     this.sessionId = init.sessionId;
-    this.agentDir = init.agentDir;
     this.endedByOf = init.endedBy;
     this.taskEnded = init.taskEnded;
     this.flagOf = init.pi ? { editorEmpty: init.editorEmpty, scriptJob: init.scriptJob, shareJoined: init.shareJoined } : null;

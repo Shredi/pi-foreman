@@ -45,7 +45,7 @@ export interface PermBody {
   /** Protected targets (user file and trusted project file only; dropped everywhere else). */
   protected?: ProtectedRaw[];
   additionalDirectories: string[];
-  classifier: { deny: string[]; allow: { text: string; index: number }[] };
+  classifier: { deny: { text: string; index: number }[]; allow: { text: string; index: number }[] };
   /** `floors.noteTools`: tool names whose prose fields skip the raw-text floors (user file only; dropped everywhere else). */
   noteTools?: string[];
   /** The removed keys this file still sets (`mode`, `profiles`, `allow`, `ask`, `deny`, `classifier.allow`). */
@@ -249,9 +249,13 @@ function parseBody(o: Json, where: string, notices: string[], dropped?: string[]
         });
       }
     }
-    const d = strList(o.classifier.deny, `${where}classifier.deny`, notices);
-    if (d === null) return `${where}classifier.deny must be a list of strings`;
-    body.classifier.deny = d;
+    if (o.classifier.deny !== undefined) {
+      if (!Array.isArray(o.classifier.deny)) return `${where}classifier.deny must be a list of strings`;
+      o.classifier.deny.forEach((x, i) => {
+        if (typeof x === "string" && x.trim() !== "") body.classifier.deny.push({ text: x.trim(), index: i + 1 });
+        else notices.push(`${where}classifier.deny[${i}] is not a non-empty string; skipped`);
+      });
+    }
   }
   return body;
 }
@@ -434,7 +438,7 @@ export class PermStore {
     const sig = [user.sig, project.sig, tracked.sig, distrust ?? "trusted"].join("|");
     if (this.cached && this.cached.sig === sig) return this.cached.resolved;
 
-    const parts: { src: string; body: PermBody }[] = [];
+    const parts: { src: FileKind; body: PermBody }[] = [];
     const userOk = user.parsed?.ok === true ? user.parsed : null;
     const userBody = userOk ? userOk.body : null;
     if (userBody) parts.push({ src: "user", body: userBody });
@@ -459,9 +463,9 @@ export class PermStore {
     for (const p of parts) {
       for (const e of p.body.protected ?? []) prot.push({ ...e, id: `P${prot.length + 1}`, source: p.src });
       for (const k of p.body.ignored) ignored.push(`${p.src} ${k}`);
-      for (const text of p.body.classifier.deny) {
+      for (const { text, index } of p.body.classifier.deny) {
         if (text.length > PROSE_MAX) {
-          this.note(`${p.src} classifier.deny entry '${clip(text)}' is longer than ${PROSE_MAX} characters; skipped`);
+          this.note(`${this.filePath(p.src)}: classifier.deny entry ${index} '${clip(text)}' is longer than ${PROSE_MAX} characters; skipped`);
           continue;
         }
         prose.deny.push({ id: `D${prose.deny.length + 1}`, text, source: p.src });
@@ -470,7 +474,7 @@ export class PermStore {
         const why = HIDDEN_CHARS.test(a.text) ? "it holds a control, line-break, invisible or direction-changing character" : a.text.trim().length > PROSE_MAX ? `it is longer than ${PROSE_MAX} characters` : "";
         if (why) {
           allowNotes.push(`${p.src} classifier.allow entry ${a.index} skipped: ${why}`);
-          this.note(`${p.src} classifier.allow entry ${a.index} is skipped: ${why}`);
+          this.note(`${this.filePath(p.src)}: classifier.allow entry ${a.index} is skipped: ${why}`);
           continue;
         }
         const text = a.text.trim();

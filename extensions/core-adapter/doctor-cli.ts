@@ -7,13 +7,13 @@ import { fileURLToPath } from "node:url";
 import { isMainModule } from "./mainmodule.ts";
 import { get, loadMergedConfig, pythonPathHint } from "./config.ts";
 import { requiredChildExtensions } from "./childext.ts";
-import { addonHeadLines, addonTailLines, bridgeLines, childExtensionFileLines, compactionLines, configLines, installLines, permissionLines, pressureLines, profileLines, subagentsLines, trackerLine, unusedKeyLines } from "./doctorlines.ts";
+import { addonHeadLines, addonTailLines, bridgeLines, childExtensionFileLines, compactionLines, configLines, doctorVersionLine, installLines, permissionLines, pressureLines, profileLines, subagentsLines, trackerLine, unusedKeyLines } from "./doctorlines.ts";
 import { homeFor, piAgentDir } from "./env.ts";
 import { intercomHcDoctor } from "./intercomhc.ts";
 import { dormantDoctorLine } from "./features.ts";
 import { npmRootOnce } from "./owned.ts";
 import { pageServerDoctorLine } from "./pageserver.ts";
-import { PermStore } from "./permconfig.ts";
+import { PermStore, realGit, type GitRun } from "./permconfig.ts";
 import { spawnScript } from "./board.ts";
 import { resolvePython } from "./python.ts";
 import type { PythonResolution } from "./python.ts";
@@ -39,6 +39,8 @@ export interface DoctorDeps {
   resolve(configPath: string | null): Promise<PythonResolution>;
   /** The global npm root (a protected root of the worktree-root check); null when unknown. */
   npmRoot(): Promise<string | null>;
+  /** The git read for the package checkout's version line. */
+  git: GitRun;
   now: () => number;
   /** The pressure sampler call; unset runs foreman_pressure.py with the resolved Python. */
   pressureRun?: (args: string[]) => Promise<unknown>;
@@ -58,13 +60,14 @@ export function realDeps(env: NodeJS.ProcessEnv = process.env): DoctorDeps {
     spawner,
     resolve: (configPath) => resolvePython({ configPath, envPath: env.PI_FOREMAN_PYTHON, platform: process.platform, spawner, cwd }),
     npmRoot: () => npmRootOnce({ spawn: spawner, env, platform: process.platform, execPath: process.execPath }),
+    git: realGit,
     now: Date.now,
   };
 }
 
 /** The doctor lines (without the heading) for `d`, in the order of `/foreman doctor`. */
 export async function doctorLines(d: DoctorDeps): Promise<string[]> {
-  const out: string[] = [];
+  const out = [doctorVersionLine(d.pkgRoot, d.git)];
   const hint = pythonPathHint(d.pkgRoot, d.agentDir);
   let python = await d.resolve(hint);
   const pyOf = (): string | null => (python.ok ? python.info.executable : null);

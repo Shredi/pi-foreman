@@ -1,6 +1,6 @@
 #!/bin/sh
 # foreman-undo: supported
-# Adds allow sentences to a permission file (classifier.allow). Template: copy it, fill the two settings below, propose the copy with foreman_script.
+# Adds allow or deny sentences to a permission file. Template: copy it, fill the settings below, propose the copy with foreman_script.
 # The harness runs these bytes from a temp file with no extra arguments: `--dry-run` (dry run), nothing (real run) or `undo`.
 # Run it only after the owner approved it. Needs Node (Pi always has it). Exit 0: done, nothing to do, or undo with no record. Exit 1: a refusal, no file touched.
 
@@ -8,6 +8,8 @@
 # Where to add: user = <agent dir>/pi-foreman/permissions.json (agent dir = $PI_CODING_AGENT_DIR, else ~/.pi/agent);
 # or the absolute path of a trusted project file, <main checkout>/.workflow/permissions.json.
 TARGET=user
+# Which list to add to: allow (classifier.allow) or deny (classifier.deny).
+KIND=allow
 
 # The sentences, one per line, at most 300 characters each. Quote them exactly in the foreman_script description.
 sentences() {
@@ -39,11 +41,14 @@ node_program() {
 const fs = require("fs");
 const path = require("path");
 const file = process.env.FILE;
+const kind = process.env.KIND;
 const backup = file + ".before-allow-sentences";
 const absent = backup + ".absent";
 const say = (s) => console.log(s);
 const die = (s) => { console.error(s); process.exit(1); };
 const rm = (p) => { try { fs.unlinkSync(p); } catch (e) { if (e.code !== "ENOENT") throw e; } };
+
+if (kind !== "allow" && kind !== "deny") die("KIND must be allow or deny");
 
 if (process.env.MODE === "undo") {
   if (fs.existsSync(backup)) {
@@ -60,7 +65,7 @@ if (process.env.MODE === "undo") {
   process.exit(0);
 }
 
-// The loader's own rule (permconfig.ts): at most 300 characters after trim, no control, line-break, invisible or direction-changing character.
+// Both lists in the loader (permconfig.ts) cap trimmed sentences at 300 characters. Apply the allow list's character rules to the template too.
 const HIDDEN = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u180e\p{Cf}]/u;
 const wanted = [];
 for (const raw of fs.readFileSync(0, "utf8").split("\n")) {
@@ -80,15 +85,15 @@ if (existed) {
 }
 if (doc.classifier === undefined) doc.classifier = {};
 if (doc.classifier === null || typeof doc.classifier !== "object" || Array.isArray(doc.classifier)) die("refused: classifier in " + file + " is not an object");
-if (doc.classifier.allow === undefined) doc.classifier.allow = [];
-if (!Array.isArray(doc.classifier.allow)) die("refused: classifier.allow in " + file + " is not a list");
+if (doc.classifier[kind] === undefined) doc.classifier[kind] = [];
+if (!Array.isArray(doc.classifier[kind])) die("refused: classifier." + kind + " in " + file + " is not a list");
 
-const fresh = wanted.filter((s) => !doc.classifier.allow.includes(s));
+const fresh = wanted.filter((s) => !doc.classifier[kind].includes(s));
 for (const s of wanted) if (!fresh.includes(s)) say("already there, skipped: " + s);
 if (fresh.length === 0) { say("nothing to add"); process.exit(0); }
 
 const verb = process.env.DRY === "1" ? "would add" : "adding";
-say((existed ? "file: " : "file (does not exist yet, would be created): ") + file);
+say((existed ? "file: " : "file (does not exist yet, would be created): ") + file + " (classifier." + kind + ")");
 for (const s of fresh) say(verb + ": " + s);
 if (process.env.DRY === "1") process.exit(0);
 
@@ -98,10 +103,10 @@ rm(absent);
 fs.mkdirSync(path.dirname(file), { recursive: true });
 if (existed) fs.copyFileSync(file, backup);
 else fs.writeFileSync(absent, "");
-doc.classifier.allow.push(...fresh);
+doc.classifier[kind].push(...fresh);
 fs.writeFileSync(file, JSON.stringify(doc, null, 2) + "\n");
 say("added " + fresh.length + " sentence(s); check them with /foreman perms list");
 EOF_NODE
 }
 
-sentences | FILE="$FILE" MODE="$MODE" DRY="$DRY" node -e "$(node_program)"
+sentences | FILE="$FILE" KIND="$KIND" MODE="$MODE" DRY="$DRY" node -e "$(node_program)"

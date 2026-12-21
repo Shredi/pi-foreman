@@ -27,8 +27,8 @@ const userFile = (): string => path.join(agent, "pi-foreman", "permissions.json"
 const readAllow = (f = userFile()): string[] => JSON.parse(fs.readFileSync(f, "utf8")).classifier.allow;
 
 /** A filled copy of the template (the way the agent fills it), run as the harness runs it: from a temp file, one optional argument. */
-function run(sentences: string[], arg?: string, opts: { target?: string; env?: Record<string, string> } = {}) {
-  const text = fs.readFileSync(TEMPLATE, "utf8").replace(PLACEHOLDER, sentences.join("\n")).replace("TARGET=user", `TARGET=${opts.target ?? "user"}`);
+function run(sentences: string[], arg?: string, opts: { target?: string; kind?: "allow" | "deny"; env?: Record<string, string> } = {}) {
+  const text = fs.readFileSync(TEMPLATE, "utf8").replace(PLACEHOLDER, sentences.join("\n")).replace("TARGET=user", `TARGET=${opts.target ?? "user"}`).replace("KIND=allow", `KIND=${opts.kind ?? "allow"}`);
   const copy = path.join(tmp, "copy.sh");
   fs.writeFileSync(copy, text);
   const env = { PATH: process.env.PATH ?? "", HOME: path.join(tmp, "home"), PI_CODING_AGENT_DIR: agent, ...opts.env };
@@ -77,6 +77,35 @@ test("a real run keeps the other keys, appends, backs the old file up and undo r
   assert.equal(run(["x"], "undo").code, 0);
   assert.equal(fs.readFileSync(userFile(), "utf8"), before);
   assert.equal(fs.existsSync(userFile() + ".before-allow-sentences"), false);
+});
+
+test("deny dry run is read-only, append keeps allow and existing deny, undo removes only the addition", { skip }, () => {
+  fs.mkdirSync(path.dirname(userFile()), { recursive: true });
+  const before = '{"classifier":{"allow":["Keep allow."],"deny":["Keep deny."]}}\n';
+  fs.writeFileSync(userFile(), before);
+  const opts = { kind: "deny" } as const;
+  const dry = run(["New deny."], "--dry-run", opts);
+  assert.equal(dry.code, 0, dry.err);
+  assert.match(dry.out, /\(classifier\.deny\)/);
+  assert.match(dry.out, /would add: New deny\./);
+  assert.equal(fs.readFileSync(userFile(), "utf8"), before);
+  assert.deepEqual(fs.readdirSync(path.dirname(userFile())), ["permissions.json"]);
+  const added = run(["New deny."], undefined, opts);
+  assert.equal(added.code, 0, added.err);
+  assert.deepEqual(JSON.parse(fs.readFileSync(userFile(), "utf8")).classifier, { allow: ["Keep allow."], deny: ["Keep deny.", "New deny."] });
+  assert.equal(run(["New deny."], "undo", opts).code, 0);
+  assert.equal(fs.readFileSync(userFile(), "utf8"), before);
+});
+
+test("deny accepts 300 characters and refuses 301 without writing", { skip }, () => {
+  const opts = { kind: "deny" } as const;
+  const refused = run(["A".repeat(301)], undefined, opts);
+  assert.equal(refused.code, 1);
+  assert.match(refused.err, /301 characters/);
+  assert.equal(fs.existsSync(agent), false);
+  const exact = "B".repeat(300);
+  assert.equal(run([exact], undefined, opts).code, 0);
+  assert.deepEqual(JSON.parse(fs.readFileSync(userFile(), "utf8")).classifier, { deny: [exact] });
 });
 
 test("a sentence already in the file is skipped and nothing is written", { skip }, () => {

@@ -296,3 +296,8 @@ test("14: the claim-check text keeps its three sentences and adds the three list
   assert.match(text, /\(c\) Platform premises:[^]*Windows, macOS, Linux, paths, shells, file locks, processes or file-system behaviour[^]*quote it/);
   assert.match(text, /one search per changed name, no test runs/);
 });
+
+test("the claim check inspects the session checkout, not other checkouts or the installed package", () => {
+  assert.match(claimCheckInstructions(".workflow/scratch/plan-widget.md"),
+    /Check the claims in this session's checkout \(the current working directory\), not in other checkouts or the installed package\./);
+});
