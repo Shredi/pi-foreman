@@ -19,6 +19,8 @@ test("high-stakes FAIL then normal FAIL: the next re-review gets both blocks", a
   await hsRun(a, "FAIL");
   await normalFail(a);
   await settle(a);
+  assert.match((await launch(a, "reviewer", "review items 1")).blocked ?? "", /\[review_loop\]/);
+  await a.ownerPrompt();
   const next = await launch(a, "reviewer", "review items 1");
   assert.equal(next.blocked, null, String(next.blocked));
   const task = String(next.input.task);
@@ -35,6 +37,8 @@ test("normal FAIL then high-stakes FAIL: the next re-review gets only the high-s
   await normalFail(a);
   await end(a, hs, "reviewer", "1. FAIL src/x.ts:1 broken\nOverall verdict: FAIL");
   await settle(a);
+  assert.match((await launch(a, "reviewer", "review items 1")).blocked ?? "", /\[review_loop\]/);
+  await a.ownerPrompt();
   const next = await launch(a, "reviewer", "review items 1");
   assert.equal(next.blocked, null, String(next.blocked));
   const task = String(next.input.task);

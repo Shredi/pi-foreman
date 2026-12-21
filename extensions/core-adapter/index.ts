@@ -95,7 +95,7 @@ import { userPromptOf } from "./review.ts";
 import { judgeOutageDir, judgeOutageKey, judgeOutageMarker, judgeOutageText, outageCategory, scanJudgeOutages, writeJudgeOutage, type JudgeOutage } from "./judgeoutage.ts";
 import { git, resolveDiffBase, ReviewFacts, setFactMergeBase } from "./diffscan.ts";
 import { applyFactCriticalRungs, applyResearchFloor, entryTraces, floorMarker, markedEntries, researchTraces } from "./research.ts";
-import { descendsFrom, routeFail, type HsRun, dueReasons, dueReminder, required as hsRequiredOf, findingsBlock, finishNeeds, HighStakes, HS_RISKS, launchRefusal, hsResumeRefusal, incompleteBlock, outputPathOf, mergeBaseOf, reviewBaseOf, repoKeyOf, holdFacts, prRefusal, readyOverride, stakesTrace, taskLine, unrevisedRefusal } from "./highstakes.ts";
+import { descendsFrom, routeFail, type HsRun, dueReasons, dueReminder, required as hsRequiredOf, findingsBlock, finishNeeds, HighStakes, HS_RISKS, launchRefusal, resumeRefusal, hsResumeRefusal, incompleteBlock, outputPathOf, mergeBaseOf, reviewBaseOf, repoKeyOf, holdFacts, prRefusal, readyOverride, stakesTrace, taskLine, unrevisedRefusal } from "./highstakes.ts";
 import { occasionThinking, pickReviewer, reviewerModels } from "./reviewerpick.ts";
 import type { RoleResolution } from "./roles.ts";
 import { recordNodePath } from "./nodepath.ts";
@@ -379,7 +379,7 @@ type ReviewStart = {
 interface LedgerRoute {
   paths: (string | null)[];
   cited: string[][];
-  review?: { launch: string; items: ItemId[]; occasion: Occasion; shadow: boolean; failed?: boolean; attach?: AttachRef[]; risk?: string[]; start?: ReviewStart; ended?: boolean; panel?: boolean };
+  review?: { launch: string; items: ItemId[]; occasion: Occasion; shadow: boolean; failed?: boolean; attach?: AttachRef[]; risk?: string[]; start?: ReviewStart; ended?: boolean; panel?: boolean; model?: string; handed?: string[] };
   /** A builder launch with `parts` (worktool.ts): the launch (its record folder is derived) and the part count the run end is checked against; survives a reload. */
   parts?: { launch: string; count: number };
   builders?: { checkout: string; model: string }[];
@@ -1991,11 +1991,12 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         const top = await rootOf(here!.cwd);
         return { root: here!.cwd, gateKey: top ?? SESSION_WIDE, base: null, from: target };
       }
-      if (launchRoles(s, input).some((r) => REVIEW_ROLES.includes(r))) {
+      if (target && launchRoles(s, input).some((r) => REVIEW_ROLES.includes(r))) {
         await s.reviewSync; // a FAIL still being recorded lands before it is read
-        for (const d of launchCwds(input, ctx.cwd)) {
-          const root = await rootOf(d);
-          const r = root ? unrevisedRefusal(s.hs.state(), { resume: true, builder: false, cwd: root }) : null;
+        const start = s.ledgerByRun.get(target)?.review?.start;
+        const roots = start?.roots ?? s.reviewRoots.get(target) ?? [await keyOfDir(s, start?.cwd ?? ctx.cwd)];
+        for (const root of roots) {
+          const r = unrevisedRefusal(s.hs.state(), { resume: true, builder: false, cwd: root });
           if (r) return refused(r);
         }
       }
@@ -2129,7 +2130,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     s.reviewSync = s.reviewSync.then(async () => {
       const dir = r.cwd ?? root;
       const h = await reviewedHeadVia(start, trees, dir, await headOf(dir));
-      const n = verdict === "fail" ? s.hs.recordFail(root, h.head, r.text, { repoKey: await repoKeyOf(root), gateKey: key || null, failAt }) : s.hs.record(root, verdict, h.head, r.text);
+      const n = verdict === "fail" ? s.hs.recordFail(root, h.head, r.text, { repoKey: await repoKeyOf(root), gateKey: key || null, failAt, runId }) : s.hs.record(root, verdict, h.head, r.text);
       if (n === 0) return;
       recordCodeCap(s, await rootOf(dir) ?? dir, runId, h.head, verdict, r);
       if (verdict === "fail") {
@@ -2324,7 +2325,9 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     const attach = attachRefsOf(r.attach);
     const risk = Array.isArray(r.risk) && r.risk.length > 0 && r.risk.every((t) => typeof t === "string") ? (r.risk as string[]) : undefined;
     const start = reviewStartOf(r.start);
-    return { launch: r.launch, items: items as ItemId[], occasion: r.occasion as Occasion, shadow: r.shadow === true, ...(r.failed === true ? { failed: true } : {}), ...(attach ? { attach } : {}), ...(risk ? { risk } : {}), ...(start ? { start } : {}), ...(r.ended === true ? { ended: true } : {}), ...(r.panel === true ? { panel: true } : {}) };
+    const model = typeof r.model === "string" && r.model ? r.model : undefined;
+    const handed = Array.isArray(r.handed) ? r.handed.filter((x): x is string => typeof x === "string" && x !== "") : [];
+    return { launch: r.launch, items: items as ItemId[], occasion: r.occasion as Occasion, shadow: r.shadow === true, ...(r.failed === true ? { failed: true } : {}), ...(attach ? { attach } : {}), ...(risk ? { risk } : {}), ...(start ? { start } : {}), ...(r.ended === true ? { ended: true } : {}), ...(r.panel === true ? { panel: true } : {}), ...(model ? { model } : {}), ...(handed.length ? { handed } : {}) };
   }
 
   /** The `parts` part of a route entry read back from a session file; undefined when it is not well formed. */
@@ -2344,7 +2347,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   }
 
   /** session_start: the run -> ledger routes of the branch's launches; a run with no record uses the bound ledger. */
-  function restoreLedgerRoutes(s: Session, ctx: ExtensionContext): void {
+  function restoreLedgerRoutes(s: Session, ctx: ExtensionContext, reason: string): void {
     if (s.isChild) return;
     for (const raw of (ctx.sessionManager.getBranch?.() ?? []) as unknown[]) {
       const e = raw as { type?: unknown; customType?: unknown; data?: { v?: unknown; run?: unknown; paths?: unknown; cited?: unknown; review?: unknown; parts?: unknown; builders?: unknown } } | null;
@@ -2356,6 +2359,14 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       const parsed = reviewRouteOf(review);
       if (parsed?.start) capSet(s.reviewRoots, run, parsed.start.roots);
       capSet(s.ledgerByRun, run, { paths: paths as (string | null)[], cited: cited as string[][], ...(parsed ? { review: parsed } : {}), ...(partsRouteOf(parts) ? { parts: partsRouteOf(parts) } : {}), ...(builderEntries.length ? { builders: builderEntries } : {}) });
+    }
+    if (reason !== "fork") for (const [run, { review }] of s.ledgerByRun) {
+      if (!review || review.shadow) continue;
+      if (review.model && countsForItems(review.occasion)) capSet(s.runs, run, { role: "reviewer", model: review.model });
+      if (!review.ended && !review.failed) {
+        if (reason === "reload" && review.occasion === "high-stakes") s.hs.restoreRunning(run);
+        if (review.handed) s.hs.restoreHanded(run, review.handed);
+      }
     }
   }
 
@@ -3098,7 +3109,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     // A binding found at startup has already spent its lowering decision.
     await refreshLedgerTier(s, ctx, undefined, !savedCeremony);
     restoreSessionFolder(s, ctx, event.reason);
-    restoreLedgerRoutes(s, ctx);
+    restoreLedgerRoutes(s, ctx, event.reason);
     if (!s.isChild) {
       try {
         sweepRecords(s.agentDir, Date.now(), s.id);
@@ -3360,12 +3371,6 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       openDialogSets.delete(s.id);
     }
     for (const [id, h] of [...ledgerHolds]) if (h.sid === s.id) releaseLedgerHold(id);
-    // Persist completed verdicts before teardown: the next session restores the checkout caps from these entries.
-    for (;;) {
-      const pending = s.reviewSync;
-      await pending.catch(() => undefined);
-      if (pending === s.reviewSync) break; // another run end may have queued work while we waited
-    }
     gateRuntimes.delete(s.id);
     gateOwnerMessages.delete(s.id);
     gateOwnerAnswers.delete(s.id);
@@ -3392,13 +3397,6 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     }
     sweepScratch(s);
     closeChildAsks(s, event?.reason === "reload");
-    if (!s.isChild && event?.reason !== "reload") {
-      try {
-        fs.rmSync(recordSessionDir(s.agentDir, s.id), { recursive: true, force: true }); // verdict records; a reload keeps them for the runs still going
-      } catch {
-        // the next start's sweep takes it; a failed removal never stops the shutdown
-      }
-    }
     await s.show?.idle();
     s.paneResume?.stop(event?.reason); // before live.stop(): the signal flag it reads is also what stop() writes as endedBy
     s.paneResume = null;
@@ -3408,6 +3406,19 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     usageFooter.drop(s.id);
     compactionGate.reset(s.id);
     pythonCache.drop(s.id);
+    // Drain last: a run can finish during teardown. Do not yield again before removing the session from the run-end listener.
+    for (;;) {
+      const pending = s.reviewSync;
+      await pending.catch(() => undefined);
+      if (pending === s.reviewSync) break;
+    }
+    if (!s.isChild && event?.reason !== "reload") {
+      try {
+        fs.rmSync(recordSessionDir(s.agentDir, s.id), { recursive: true, force: true }); // a reload keeps records of runs still going
+      } catch {
+        // the next start's sweep takes it; a failed removal never stops the shutdown
+      }
+    }
     sessions.delete(s.id);
   });
 
@@ -4289,7 +4300,6 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         endActive(s.activeRuns, data);
         const runId = data && typeof data === "object" ? (data as { runId?: unknown }).runId : undefined;
         if (typeof runId === "string") s.attention.onRunEnd(runId);
-        if (typeof runId === "string") s.hs.ended(runId); // a run that ended, with or without a verdict, no longer counts as running
         if (typeof runId === "string") {
           const ended = s.scratch.onRunEnd(runId);
           finishScratch(s, ended);
@@ -4339,7 +4349,10 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           const hsRoot = s.hs.ownerOf(runId);
           const stored = hsRoot !== null ? s.hs.launchStartOf(runId) : null;
           const status = runEndOf(data)?.status;
-          if (hsRoot !== null && stored && status !== undefined && status !== "completed") keepHsIncomplete(s, runId, hsRoot, data, stored.head, stored.tree);
+          if (hsRoot !== null) {
+            if (stored && status !== undefined && status !== "completed") keepHsIncomplete(s, runId, hsRoot, data, stored.head, stored.tree);
+            s.hs.ended(runId);
+          }
         }
         if (handleEnd) {
           const ended = runEndOf(data);
@@ -4421,7 +4434,11 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           s.launchAt.delete(runId);
           const resumedCheckout = resumeCheckouts.get(runId);
           resumeCheckouts.delete(runId);
-          if (hsRoot !== null && !review?.shadow) hsRunEnd(s, runId, hsRoot, data, start, startTrees, startTreesWf);
+          if (hsRoot !== null) {
+            if (!review?.shadow) hsRunEnd(s, runId, hsRoot, data, start, startTrees, startTreesWf);
+            // Do not open the slot between the run-end event and the queued verdict write.
+            s.reviewSync = s.reviewSync.then(() => s.hs.ended(runId));
+          }
           const counting = reviewResultsOfRun(s, runId, data).filter((x) => x.counts && x.verdict !== null);
           let nth = 0;
           for (const r of reviewsWithOutput(data, counting)) {
@@ -6591,11 +6608,13 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
             const cwd = hsDirOf(ctx, input, e);
             const lifted = s.cap.capLast[await rootOf(cwd) ?? cwd];
             if (lifted) {
-              const findings = capEarlierFindings(lifted);
+              // If the lifted record is the open high-stakes FAIL, its findings are handed on by the high-stakes route below.
+              const fail = s.hs.openFailOf(root);
+              const findings = fail?.runId === lifted.run && s.hs.findingsFor(fail) ? undefined : capEarlierFindings(lifted);
               // Without structured item citations, the launch hint reads the original task, not the findings.
               if (!hsCited.has(event.toolCallId)) capSet(hsCited, event.toolCallId, citedItems(callerTask));
-              if (occasion === "item") reReviews.set(e, { sha: lifted.head, findings });
-              else prePrFindings.set(e, findings);
+              if (occasion === "item") reReviews.set(e, { sha: lifted.head, ...(findings ? { findings } : {}) });
+              else if (findings) prePrFindings.set(e, findings);
               continue;
             }
           }
@@ -6696,7 +6715,15 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         }
       }
       if (event.toolName === "subagent" && !s.isChild && hsLaunch) {
-        // the launch passed every check: it counts as running; the foreman's own request is a reason too (foreman)
+        // Other calls may pass the early check while this one awaits its launch facts. Check and reserve the slot together.
+        const running = s.hs.isRunning(hsLaunch.root);
+        const refusal = actionOf(input) === "resume"
+          ? (running || s.hs.incomplete()?.runId !== hsLaunch.from ? resumeRefusal("the high-stakes run is already running or no longer incomplete") : null)
+          : launchRefusal({ single: true, resume: false, state: s.hs.state(), running, gate: gateOf(s.reviewGates, hsLaunch.gateKey || null), root: hsLaunch.root });
+        if (refusal) {
+          s.trace?.emit({ event: "review_high_stakes_refused", reason: refusal.reason });
+          return { block: true, reason: refusal.text };
+        }
         s.hs.beginKeyed(event.toolCallId, hsLaunch.root, hsLaunch.gateKey, hsLaunch.from);
         hsFire(s, ["foreman"]);
         persistCeremonyState(s);
@@ -7959,7 +7986,9 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         const prRisk = s.riskByCall.get(event.toolCallId);
         s.riskByCall.delete(event.toolCallId);
         if (prRisk && runId && !event.isError) capSet(s.riskByRun, runId, prRisk);
-        const routeReview: LedgerRoute["review"] = rlEntry && boundId && !event.isError ? { launch: boundId, items: s.launches.get(boundId)?.items ?? [], occasion: rlEntry.occasion, shadow: rlEntry.shadow !== null, ...(attached?.length ? { attach: attached.map((f) => ({ path: f.path, sha256: f.sha256 })) } : {}), ...(prRisk?.length ? { risk: prRisk } : {}), ...(reviewStart ? { start: reviewStart } : {}), ...(rl?.panel ? { panel: true } : {}) } : undefined;
+        const reviewModel = runId ? s.runs.get(runId)?.model : null;
+        const handed = runId ? s.hs.handedFailsOf(runId).flatMap((f) => f.runId ? [f.runId] : []) : [];
+        const routeReview: LedgerRoute["review"] = rlEntry && boundId && !event.isError ? { launch: boundId, items: s.launches.get(boundId)?.items ?? [], occasion: rlEntry.occasion, shadow: rlEntry.shadow !== null, ...(attached?.length ? { attach: attached.map((f) => ({ path: f.path, sha256: f.sha256 })) } : {}), ...(prRisk?.length ? { risk: prRisk } : {}), ...(reviewStart ? { start: reviewStart } : {}), ...(rl?.panel ? { panel: true } : {}), ...(reviewModel ? { model: reviewModel } : {}), ...(handed.length ? { handed } : {}) } : undefined;
         // R-2: a builder launch with `parts` gets its route entry here, where the run id exists, whether or not a ledger is named (persisted: a reload still checks the run)
         const partsLaunch = boundId && !event.isError && !s.isChild ? s.launches.get(boundId) : undefined;
         const routeParts: LedgerRoute["parts"] = runId && partsLaunch?.parts ? { launch: boundId as string, count: partsLaunch.parts } : undefined;

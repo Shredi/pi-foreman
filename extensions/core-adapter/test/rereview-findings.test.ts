@@ -46,8 +46,10 @@ test("a PASS clears the findings; the next FAIL replaces them", async (t) => {
   const l = await a.launch(second);
   await a.started(l.id, second, "run-r2");
   a.end({ runId: "run-r2", agent: "reviewer", status: "completed", success: true, output: "Overall verdict: FAIL\n1. FAIL src/b.ts:2 second problem\n" });
+  assert.match((await a.launch({ agent: "reviewer", task: "review items 1" })).res?.reason ?? "", /\[review_loop\]/);
+  await a.ownerPrompt();
   const third = { agent: "reviewer", task: "review items 1" };
-  await a.launch(third);
+  assert.equal((await a.launch(third)).res, undefined);
   assert.match(third.task, /second problem/);
   assert.doesNotMatch(third.task, /first problem/);
 });
