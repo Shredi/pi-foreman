@@ -158,7 +158,7 @@ test("verdict delivered late in shutdown is saved before reload", async (t) => {
     delivered = true;
     assert.ok(a.record(last.id, fail("late defect")));
     complete(a, last.id);
-    return this.stop();
+    this.stop();
   });
   await a.down("reload");
   assert.ok(delivered);
