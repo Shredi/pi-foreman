@@ -67,7 +67,7 @@ export interface MissJob {
   /** The watch's checkout (`""`: none). */
   cwd: string;
   snap: WatchSnapshot;
-  /** The fresh failed runs of this poll (cancelled ones included). */
+  /** The fresh failed runs of this poll: runs cancelled after start are included; never-started runs are left out. */
   runs: Run[];
 }
 export interface MissOptions {
