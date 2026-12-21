@@ -10,7 +10,7 @@ test("review page prompt: fresh mapping, stop precedence and per-entry actions",
   const line = text.split("\n").find((l) => l.includes("foreman_ledger status") && l.includes("paste")) ?? "";
   assert.match(line, /run and head.*stopped or lifted.*foreman_ledger status/);
   assert.match(line, /stale, ask again and apply nothing/);
-  assert.match(line, /Any valid `stop`.*report.*end.*Otherwise.*none.*missing.*unknown.*ask again/);
+  assert.match(line, /Match entry labels\. Any matching `stop`.*report.*end.*Otherwise.*none.*missing.*unknown.*ask again/);
   assert.match(line, /fix: repair brief.*wrong: counter-evidence/);
   assert.match(line, /accept: append id, full text and owner's note to `\.workflow\/scratch\/accepted-<run>\.md`.*next review.*check it/);
   assert.match(line, /one ledger note.*120 chars.*`I<id>`.*first launch item.*V.*no room/);
