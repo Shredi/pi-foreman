@@ -27,6 +27,7 @@ Served links appear in UI lines only, never in a tool result, a project file or 
 
 - the checkpoint notify line and the dialog link ("The page is served by this machine's page server.");
 - one notify line after `foreman_show` (`Note page: <url>`); the tool result text stays as it was;
+- one notify line for the latest FAIL at a [review cap](review.md#re-review-after-a-fail) (`Review page: <url>`); the refusal says only that the owner got the page and includes the chat form;
 - the brief link of the `foreman session open` dialog;
 - the herdr-app sidebar: a page button of a local session runs `foreman pages url <page file>` and opens the URL it prints (in the browser pane when the herdr-web-browser plugin is found); a Cmd/Ctrl-click on such a link in a terminal does the same through the mod's link handler.
 
@@ -82,6 +83,8 @@ A session on a remote machine (`PI_FOREMAN_REMOTE_PARENT=1` or `SSH_CONNECTION` 
 ## Fallback
 
 When the server is off (`enabled: false`), cannot start, the config call fails, the port is taken while `baseUrl` is set, or the session is remote without a `baseUrl`, links stay exactly what they were: a `file://` link in the dialogs and the notify line ("a path on this session's machine"), the slot copy in the sidebar mod (pi-foreman, `cache/pages`). A failed start is remembered for 60 seconds, so a link never waits twice in a minute.
+
+For review pages, the refusal gives the file path and chat form when serving fails, or when the session is remote or headless. If no page was written, only the chat form is shown. The review report file is outside the served folder: the page shows its path as text to copy, never as a link.
 
 ## Commands
 
