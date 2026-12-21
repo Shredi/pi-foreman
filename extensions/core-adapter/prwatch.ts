@@ -1749,12 +1749,12 @@ export class PrWatches {
     this.arm(w);
   }
 
-  /** The miss rows of the runs this poll found failed for the first time (`state.failedIds` minus the reported ones); never throws, never stops the watch. */
+  /** The miss rows of newly failed runs that were not cancelled before start; never throws, never stops the watch. */
   private async missStep(w: Watch, snap: WatchSnapshot, from: WatchState, state: WatchState): Promise<MissLine[]> {
     if (!this.deps.testMiss) return [];
     try {
       const fresh = new Set(state.failedIds.filter((i) => !from.failedIds.includes(i)));
-      const runs = snap.runs.filter((r) => r.bucket === "failed" && fresh.has(rid(r)));
+      const runs = snap.runs.filter((r) => r.bucket === "failed" && r.cancelled !== "before start" && fresh.has(rid(r)));
       if (runs.length === 0) return [];
       return await this.deps.testMiss({ key: w.key, cwd: w.cwd || this.deps.cwd?.() || "", snap, runs });
     } catch {

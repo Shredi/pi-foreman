@@ -31,9 +31,9 @@ function env(dir, extra = {}) {
   return { ...e, ...extra };
 }
 
-/** Runs the wrapper in --exec mode around a node one-liner. */
+/** Runs a node one-liner through the wrapper in the fixture, outside the real checkout. */
 function run(dir, code, extra = {}) {
-  return spawn(process.execPath, [SCRIPT, "--exec", "--", process.execPath, "-e", code], { env: env(dir, extra), stdio: ["ignore", "pipe", "pipe"] });
+  return runRaw(dir, execArgs(code), extra);
 }
 
 function finish(child) {
@@ -56,7 +56,7 @@ test("the lock is taken during the run, released after it, and the exit code pro
     const info = JSON.parse(r.out);
     assert.equal(typeof info.pid, "number");
     assert.ok(!Number.isNaN(Date.parse(info.started)));
-    assert.equal(info.cwd, process.cwd());
+    assert.equal(info.cwd, dir);
     assert.ok(!fs.existsSync(lockFile(dir)));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -132,7 +132,7 @@ for (const [name, extra] of [["FOREMAN_TEST_LOCK=0", { FOREMAN_TEST_LOCK: "0" }]
       // A live foreign holder would block a locking run; the switch ignores it and leaves it alone.
       const held = JSON.stringify({ pid: process.pid, started: new Date().toISOString(), cwd: "/x" });
       fs.writeFileSync(lockFile(dir), held);
-      const child = spawn(process.execPath, [SCRIPT, "--exec", "--", process.execPath, "-e", "process.exit(4)"], { env: { ...env(dir), ...extra }, stdio: "ignore" });
+      const child = spawn(process.execPath, [SCRIPT, "--exec", "--", process.execPath, "-e", "process.exit(4)"], { cwd: dir, env: { ...env(dir), ...extra }, stdio: "ignore" });
       const code = await new Promise((r) => child.on("close", r));
       assert.equal(code, 4);
       assert.equal(fs.readFileSync(lockFile(dir), "utf8"), held);
@@ -146,7 +146,7 @@ test("test mode runs node --test with a concurrency cap on a fixture file", () =
   const dir = tmp();
   try {
     fs.writeFileSync(path.join(dir, "a.test.mjs"), `import { test } from "node:test"; test("x", () => {});\n`);
-    const r = spawnSync(process.execPath, [SCRIPT, path.join(dir, "*.test.mjs")], { env: env(dir, { FOREMAN_TEST_CONCURRENCY: "1" }), encoding: "utf8" });
+    const r = spawnSync(process.execPath, [SCRIPT, path.join(dir, "*.test.mjs")], { cwd: dir, env: env(dir, { FOREMAN_TEST_CONCURRENCY: "1" }), encoding: "utf8" });
     assert.equal(r.status, 0, r.stdout + r.stderr);
     assert.match(r.stdout, /pass 1/);
     assert.ok(!fs.existsSync(lockFile(dir)));
@@ -172,7 +172,7 @@ test("invoked through a symlinked directory the wrapper still runs the child and
       if (e.code === "EPERM" || e.code === "EACCES") return t.skip("symlinks not permitted");
       throw e;
     }
-    const r = spawnSync(process.execPath, [path.join(link, "foreman_test_run.mjs"), "--exec", "--", process.execPath, "-e", "console.log('child ran'); process.exit(5)"], { env: env(dir), encoding: "utf8" });
+    const r = spawnSync(process.execPath, [path.join(link, "foreman_test_run.mjs"), "--exec", "--", process.execPath, "-e", "console.log('child ran'); process.exit(5)"], { cwd: dir, env: env(dir), encoding: "utf8" });
     assert.equal(r.status, 5, r.stdout + r.stderr);
     assert.match(r.stdout, /child ran/);
   } finally {
@@ -223,7 +223,7 @@ test("nodeTestArgs keeps leading options before --test", () => {
 
 /** Runs the wrapper with raw arguments (wrapper options first). */
 function runRaw(dir, args, extra = {}) {
-  return spawn(process.execPath, [SCRIPT, ...args], { env: env(dir, extra), stdio: ["ignore", "pipe", "pipe"] });
+  return spawn(process.execPath, [SCRIPT, ...args], { cwd: dir, env: env(dir, extra), stdio: ["ignore", "pipe", "pipe"] });
 }
 
 const execArgs = (code) => ["--exec", "--", process.execPath, "-e", code];
@@ -946,7 +946,7 @@ test("a live lock without an id is not taken over for its file age (no heartbeat
     fs.utimesSync(lockFile(dir), past, past);
     await assert.rejects(acquireLock(lockFile(dir), { pollMs: 10, stderr: quiet, maxWaitMs: 300 }), (e) => e instanceof LockWaitTimeout);
     assert.equal(JSON.parse(fs.readFileSync(lockFile(dir), "utf8")).cwd, "/old", "the old-format lock is still there");
-    const h = await finish(spawn(process.execPath, [SCRIPT, "--exec", "--", process.execPath, "-e", ""], { env: env(dir, { FOREMAN_TEST_LOCK_WAIT_MINUTES: "0.005" }), stdio: ["ignore", "pipe", "pipe"] }));
+    const h = await finish(run(dir, "", { FOREMAN_TEST_LOCK_WAIT_MINUTES: "0.005" }));
     assert.equal(h.code, 75);
     idless(new Date(Date.now() - 31 * 60_000).toISOString());
     const release = await acquireLock(lockFile(dir), { pollMs: 10, stderr: quiet, maxWaitMs: 1000 });
@@ -1019,13 +1019,13 @@ function rootEnv(dir, extra = {}) {
   return { e, bases: [b, path.join(home, ".cache", "pi-foreman-tests")] };
 }
 const runRoots = (bases) => bases.flatMap((b) => (fs.existsSync(b) ? fs.readdirSync(b).filter((n) => n.startsWith("pf-run-")).map((n) => path.join(b, n)) : []));
-const spawnExec = (e, code, extraArgs = []) => finish(spawn(process.execPath, [SCRIPT, ...extraArgs, "--exec", "--", process.execPath, "-e", code], { env: e, stdio: ["ignore", "pipe", "pipe"] }));
+const spawnExec = (dir, e, code, extraArgs = []) => finish(spawn(process.execPath, [SCRIPT, ...extraArgs, ...execArgs(code)], { cwd: dir, env: e, stdio: ["ignore", "pipe", "pipe"] }));
 const SHOW_ROOT = `console.log(JSON.stringify({ tmp: process.env.TMPDIR, root: process.env.FOREMAN_TEST_TMP_ROOT, exists: require("fs").existsSync(process.env.FOREMAN_TEST_TMP_ROOT), os: require("os").tmpdir() }))`;
 
 test("a run's command sees TMPDIR inside a pf-run- root, which is gone after the run", { skip: process.platform === "win32" }, async () => {
   const dir = tmp();
   const { e, bases } = rootEnv(dir);
-  const r = await spawnExec(e, SHOW_ROOT);
+  const r = await spawnExec(dir, e, SHOW_ROOT);
   assert.equal(r.code, 0);
   const seen = JSON.parse(r.out);
   assert.equal(seen.tmp, seen.root);
@@ -1043,7 +1043,7 @@ test("node mode puts the spawn-count dir inside the run root", { skip: process.p
   const { e, bases } = rootEnv(dir);
   const file = path.join(dir, "t.test.mjs");
   fs.writeFileSync(file, `import { test } from "node:test"; test("x", () => { console.log("SC=" + process.env.FOREMAN_SPAWN_COUNT_DIR); });`);
-  const r = await finish(spawn(process.execPath, [SCRIPT, file], { env: e, stdio: ["ignore", "pipe", "pipe"] }));
+  const r = await finish(spawn(process.execPath, [SCRIPT, file], { cwd: dir, env: e, stdio: ["ignore", "pipe", "pipe"] }));
   assert.equal(r.code, 0, r.err);
   const sc = /SC=(\S+)/.exec(r.out)?.[1];
   assert.ok(sc && path.basename(path.dirname(sc)).startsWith("pf-run-") && bases.includes(path.dirname(path.dirname(sc))), sc);
@@ -1054,7 +1054,7 @@ test("entries a test left in the run root are named on stderr (a warning, exit c
   const dir = tmp();
   const { e, bases } = rootEnv(dir);
   const mk = (n) => `require("fs").mkdirSync(require("path").join(process.env.FOREMAN_TEST_TMP_ROOT, ${JSON.stringify(n)}))`;
-  const r = await spawnExec(e, `${mk("pf-leak-a")}; ${mk("pf-leak-b")}; process.exit(0)`);
+  const r = await spawnExec(dir, e, `${mk("pf-leak-a")}; ${mk("pf-leak-b")}; process.exit(0)`);
   assert.equal(r.code, 0);
   assert.match(r.err, /test-run: 2 temp entries left by this run: pf-leak-a, pf-leak-b; removed\n/);
   assert.deepEqual(runRoots(bases), []);
@@ -1064,7 +1064,7 @@ test("the end warning names at most five leftovers", async () => {
   const dir = tmp();
   const { e } = rootEnv(dir);
   const code = `for (let i = 0; i < 7; i++) require("fs").mkdirSync(require("path").join(process.env.FOREMAN_TEST_TMP_ROOT, "pf-l" + i))`;
-  const r = await spawnExec(e, code);
+  const r = await spawnExec(dir, e, code);
   assert.match(r.err, /test-run: 7 temp entries left by this run: pf-l0, pf-l1, pf-l2, pf-l3, pf-l4; removed\n/);
 });
 
@@ -1074,7 +1074,7 @@ test("a nested run reuses the outer root and does not remove it", { skip: proces
   const inner = `const r = require("child_process").spawnSync(process.execPath, [${JSON.stringify(SCRIPT)}, "--exec", "--", process.execPath, "-e", ${JSON.stringify(SHOW_ROOT)}], { encoding: "utf8" });
     const inn = JSON.parse(r.stdout);
     console.log(JSON.stringify({ outer: process.env.FOREMAN_TEST_TMP_ROOT, inner: inn.root, stillThere: require("fs").existsSync(process.env.FOREMAN_TEST_TMP_ROOT), err: r.stderr }))`;
-  const r = await spawnExec(e, inner);
+  const r = await spawnExec(dir, e, inner);
   assert.equal(r.code, 0, r.err);
   const seen = JSON.parse(r.out);
   assert.equal(seen.inner, seen.outer);
@@ -1106,7 +1106,7 @@ test("a run that gives up waiting for the lock (75) leaves no root behind", asyn
   const dir = tmp();
   const { e, bases } = rootEnv(dir, { FOREMAN_TEST_LOCK_WAIT_MINUTES: "0.02" });
   liveLock(dir, "/held/here");
-  const r = await spawnExec(e, touchMarker(dir));
+  const r = await spawnExec(dir, e, touchMarker(dir));
   assert.equal(r.code, 75);
   assert.ok(!fs.existsSync(marker(dir)));
   assert.deepEqual(runRoots(bases), []);
@@ -1124,7 +1124,7 @@ test("a foreground start leaves foreign entries in the temp and cache bases", as
     }
     fs.mkdirSync(path.join(b, "pf-fresh-sweep"));
   }
-  const r = await spawnExec(e, "");
+  const r = await spawnExec(dir, e, "");
   assert.equal(r.code, 0);
   for (const b of bases) assert.deepEqual(fs.readdirSync(b).sort(), ["keep-old", "pf-fresh-sweep", "pf-old-sweep"]);
 });
@@ -1142,7 +1142,7 @@ test("a detached run's command sees TMPDIR inside a pf-run- root, removed by the
   }
   // the control calls leave old pf- entries alone
   for (const args of [["--wait", "nope", "--max", "1"], ["--history"]]) {
-    await finish(spawn(process.execPath, [SCRIPT, ...args], { env: e, stdio: ["ignore", "pipe", "pipe"] }));
+    await finish(spawn(process.execPath, [SCRIPT, ...args], { cwd: dir, env: e, stdio: ["ignore", "pipe", "pipe"] }));
   }
   for (const [i, b] of bases.entries()) {
     assert.ok(fs.existsSync(path.join(b, "pf-old-control")));
@@ -1150,11 +1150,11 @@ test("a detached run's command sees TMPDIR inside a pf-run- root, removed by the
   }
   // the launcher returns at once and leaves no root; the worker makes one for the command
   const code = `setTimeout(() => { console.log("SEEN=" + JSON.stringify({ tmp: process.env.TMPDIR, root: process.env.FOREMAN_TEST_TMP_ROOT, exists: require("fs").existsSync(process.env.FOREMAN_TEST_TMP_ROOT) })); }, 1500)`;
-  const launch = await spawnExec({ ...e, FOREMAN_TEST_DETACH: "1" }, code);
+  const launch = await spawnExec(dir, { ...e, FOREMAN_TEST_DETACH: "1" }, code);
   assert.equal(launch.code, 0, launch.err);
   assert.deepEqual(runRoots(bases), []);
   const id = /run ([a-z0-9-]+) detached/.exec(launch.out)[1];
-  const w = await finish(spawn(process.execPath, [SCRIPT, "--wait", id, "--max", "30"], { env: e, stdio: ["ignore", "pipe", "pipe"] }));
+  const w = await finish(spawn(process.execPath, [SCRIPT, "--wait", id, "--max", "30"], { cwd: dir, env: e, stdio: ["ignore", "pipe", "pipe"] }));
   assert.equal(w.code, 0, w.out + w.err);
   const seen = JSON.parse(/SEEN=(.*)/.exec(w.out)[1]);
   assert.equal(seen.tmp, seen.root);
@@ -1390,10 +1390,10 @@ test("a queued wrapper whose caller is gone with closed pipes leaves the queue a
 test("a detached run is orphaned by design and still completes after its caller exited", POSIX_ONLY, async () => {
   const dir = tmp();
   const e = env(dir);
-  const launched = await spawnExec({ ...e, FOREMAN_TEST_DETACH: "1" }, `setTimeout(() => { require("fs").writeFileSync(${JSON.stringify(marker(dir))}, "x"); }, 1500)`);
+  const launched = await spawnExec(dir, { ...e, FOREMAN_TEST_DETACH: "1", MARKER_PATH: marker(dir) }, `setTimeout(() => { require("fs").writeFileSync(process.env.MARKER_PATH, "x"); }, 1500)`);
   assert.equal(launched.code, 0, launched.err);
   const id = /run ([a-z0-9-]+) detached/.exec(launched.out)[1];
-  const w = await finish(spawn(process.execPath, [SCRIPT, "--wait", id, "--max", "30"], { env: e, stdio: ["ignore", "pipe", "pipe"] }));
+  const w = await finish(spawn(process.execPath, [SCRIPT, "--wait", id, "--max", "30"], { cwd: dir, env: e, stdio: ["ignore", "pipe", "pipe"] }));
   assert.equal(w.code, 0, w.out + w.err);
   assert.ok(fs.existsSync(marker(dir)), "the command ran to the end");
 });
@@ -1532,7 +1532,7 @@ test("--stop-owner with no matching run prints empty lists and exits 0; a missin
     assert.deepEqual(s.json, { stopped: [], still: [], before: [] });
     const bad = await controlRun(dir, dir, ["--stop-owner"]);
     assert.equal(bad.code, 2);
-    const viaGeneric = await finish(spawn(process.execPath, [SCRIPT, "--generic", "--stop-owner", "launch:none", "--json"], { env: env(dir), stdio: ["ignore", "pipe", "pipe"] }));
+    const viaGeneric = await finish(spawn(process.execPath, [SCRIPT, "--generic", "--stop-owner", "launch:none", "--json"], { cwd: dir, env: env(dir), stdio: ["ignore", "pipe", "pipe"] }));
     assert.equal(viaGeneric.code, 0, viaGeneric.err);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -1545,7 +1545,7 @@ test("a run root that cannot be removed is reported: NOT removed and the could-n
   // the command makes the folder that holds the run root read-only, so the root's removal fails (EACCES); the test restores it
   const code = `const p = require("path"), fs = require("fs"); const root = process.env.FOREMAN_TEST_TMP_ROOT; fs.mkdirSync(p.join(root, "pf-leak-x")); fs.chmodSync(p.dirname(root), 0o555)`;
   try {
-    const r = await spawnExec(e, code);
+    const r = await spawnExec(dir, e, code);
     assert.equal(r.code, 0, r.err);
     assert.match(r.err, /test-run: 1 temp entries left by this run: pf-leak-x; NOT removed\n/);
     assert.match(r.err, /test-run: could not remove \S*pf-run-\S+: EACCES\n/);

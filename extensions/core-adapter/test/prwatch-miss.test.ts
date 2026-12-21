@@ -84,6 +84,26 @@ test("only the runs that are new: a failed run reported before gets no second ro
   assert.equal(conclusionOf(run("3", "e2e", "failed", { cancelled: "yes" })), "cancelled");
 });
 
+test("a check cancelled before start is named without asking for a miss row", async () => {
+  const x = harness({ miss: async () => [line("build")] });
+  x.set(snap([run("2", "build", "failed", { cancelled: "before start" })]));
+  await x.tick();
+  assert.deepEqual(x.jobs, []);
+  assert.match(x.last(), /- cancelled before start build /);
+  assert.doesNotMatch(x.last(), /miss record/);
+});
+
+test("a mixed failure records only the checks that started", async () => {
+  const x = harness();
+  x.set(snap([
+    run("2", "build", "failed", { cancelled: "before start" }),
+    run("3", "e2e", "failed", { cancelled: "yes" }),
+    run("4", "lint", "failed"),
+  ]));
+  await x.tick();
+  assert.deepEqual(x.jobs.map((j) => j.runs.map((r) => r.id)), [["3", "4"]]);
+});
+
 test("a miss line names no map, every group, no paths and the groups", () => {
   const d = (m: MissLine) => prMessage(7, { events: ["x"], head: A, base: "main", mergeable: "mergeable", counts: null, failed: [], missing: [], newComments: [], moreComments: 0, misses: [m] }).content;
   assert.match(d(line("a", { wouldSelect: null })), /would select nothing \(no map\); set the cause/);

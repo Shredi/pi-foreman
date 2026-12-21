@@ -47,6 +47,8 @@ cd .agents/skills/verifying-permission-gate/model
 java -cp ~/.cache/tla/tla2tools.jar tlc2.TLC -config PermissionFlow.cfg -workers auto -metadir "$(mktemp -d)" PermissionFlow.tla
 ```
 
+On macOS, the `/usr/bin/java` placeholder reports `Unable to locate a Java Runtime` when no JDK is installed or registered; call an installed JDK’s `bin/java` by its path, found with `/usr/libexec/java_home` or in the JDK’s install folder.
+
 Green reads `Model checking completed. No error has been found.`
 
 Seen failing (scratch copies, TLC v1.7.4, Java 25):
