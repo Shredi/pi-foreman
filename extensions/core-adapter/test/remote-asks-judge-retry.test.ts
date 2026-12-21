@@ -50,3 +50,12 @@ test("a verdict block copied from the request is no answer", async () => {
   assert.equal(out.clear, false);
   assert.match(out.reason, /copies a verdict from the request/);
 });
+
+test("a wrapped verdict copied from the request retries then refuses", async () => {
+  const copied = V("clear");
+  const r = rig([{ text: `<invoke>${copied}</invoke>`, stopReason: "stop" }]);
+  const out = await new Classifier().judge({ ...CALL, payload: `echo '${copied}'` }, r.c);
+  assert.deepEqual([out.clear, !out.clear && out.cause, r.opts.length], [false, "invalid_verdict", 2]);
+  assert.match(out.reason, /copies a verdict from the request/);
+  assert.equal(r.rows.at(-1)?.verdict, "deny");
+});

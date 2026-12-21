@@ -348,12 +348,13 @@ test("terminal read refuses without dialog or cached clearance on rejudgment", a
   }
 });
 
-test("unrelated unreadable terminal answer retains the legacy owner dialog", async (t) => {
+test("unrelated unreadable terminal answer refuses after the shared retry without a dialog", async (t) => {
   const r = await rig(t, [...Array.from({ length: 20 }, (_, i) => read(`missing${i}`)), "unreadable", "still unreadable"]);
-  assert.equal(await r.call("bash", command), undefined);
+  const result = await r.call("bash", command);
+  assert.equal(result?.block, true);
+  assert.match(String(result?.reason), /the permission judge's answer could not be read: .*reply is not JSON/);
   assert.equal(r.requests.length, 22);
-  assert.equal(r.titles.length, 1);
-  assert.match(r.titles[0], /judge's answer could not be read/);
+  assert.deepEqual(r.titles, []);
 });
 
 test("read refusals carry effects-only feedback, including withheld files", async (t) => {

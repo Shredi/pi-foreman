@@ -71,7 +71,7 @@ test("deny: a cited deny entry denies; an unknown entry or none fails closed to 
 });
 
 test("fail closed: a model error, a timeout, junk and no model all refuse", async () => {
-  for (const reply of [new Error("boom"), "hang" as const, "not json", "{\"verdict\":\"allow\"}", `${V({})} trailing`]) {
+  for (const reply of [new Error("boom"), "hang" as const, "not json", "{\"verdict\":\"allow\"}", `${V({})} trailing {`]) {
     const r = await checkProtected(CALL, ctx([reply]).c);
     assert.equal(r.accepted, "refuse", String(reply));
   }

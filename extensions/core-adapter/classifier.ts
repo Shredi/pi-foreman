@@ -104,11 +104,11 @@ export type EscalateCause = "model" | "invalid_verdict" | "wrong_entry" | "timeo
 
 /**
  * The judge's answer: a clear (the call runs); `cause` `owner` with its `class` (the owner or the parent is asked); any other cause is a refusal with
- * its reason (`model` for a `refuse` or `unsure` answer; nobody is asked). The one exception is `invalid_verdict` with `ask: true`: the judge's answer was unreadable twice, so the owner (or the parent) is asked as for an `owner` answer, with no class. A clear may carry `sentence`, the id of the owner's allow sentence the judge cited (logged; on a call with a never-cover label a clear that carries a `sentence` key, known or not, is voided: see `SENTENCE_NEVER_COVER`).
+ * its reason (`model` for a `refuse` or `unsure` answer, `invalid_verdict` for an unreadable answer after the retry; nobody is asked). A clear may carry `sentence`, the id of the owner's allow sentence the judge cited (logged; on a call with a never-cover label a clear that carries a `sentence` key, known or not, is voided: see `SENTENCE_NEVER_COVER`).
  */
 export type JudgeResult =
   | { clear: true; reason: string; cached: boolean; latencyMs: number; sentence?: string }
-  | { clear: false; cause: EscalateCause | "owner"; class?: JudgeClass; reason: string; latencyMs: number; ask?: true };
+  | { clear: false; cause: EscalateCause | "owner"; class?: JudgeClass; reason: string; latencyMs: number };
 
 /** The call as the judge sees it. */
 export interface JudgeCall {
@@ -661,10 +661,12 @@ const asObject = (text: string): Record<string, unknown> | null => {
   }
 };
 
+const wrappedVerdictPrefix = /^(?:\s|<[A-Za-z][\w:.-]*(?:\s[^<>{}]*)?>)*(?:```\w*(?:\s|<[A-Za-z][\w:.-]*(?:\s[^<>{}]*)?>)*)?$/;
+const wrappedVerdictSuffix = /^(?:\s|<\/[A-Za-z][\w:.-]*>)*(?:```(?:\s|<\/[A-Za-z][\w:.-]*>)*)?$/;
+
 /**
- * The verdict object of a model reply. The reply is the JSON object itself (after `stripFence`), or prose that ends with it: then the block is the JSON object that closes the reply (found from the
- * end, so an unbalanced `{` in the prose hides nothing), and it is the only object of the reply for which `isVerdict` holds. Text after the block, a second valid verdict anywhere before it and a
- * reply with no JSON object at its end are errors. The caller checks the shape of `obj` itself and that `block` is not a text of the request.
+ * The verdict object of a model reply. After `stripFence`, a reply ending in the verdict may have prose and non-verdict objects before it, but no partial JSON object or second verdict.
+ * The wrapped path allows only tags, a code fence and whitespace outside the one object; every brace must belong to it. The caller checks the shape of `obj` and that `block` was not copied from the request.
  */
 export function extractVerdictBlock(text: string, isVerdict: (o: Record<string, unknown>) => boolean): { obj: unknown; block: string } | { error: string } {
   return extractVerdictCandidates(text, isVerdict);
@@ -678,10 +680,21 @@ function extractVerdictCandidates(text: string, isVerdict: (o: Record<string, un
     if (obj && typeof obj === "object" && !Array.isArray(obj)) observe?.(obj as Record<string, unknown>);
     return { obj, block: t };
   } catch {
-    // prose around the object: look at its end
+    // look for an object inside the reply
   }
   const body = t.replace(/\s*```\s*$/, "");
-  if (!body.endsWith("}")) return { error: "reply is not JSON" };
+  if (!body.endsWith("}")) {
+    const first = body.indexOf("{");
+    const end = body.lastIndexOf("}");
+    if (first < 0 || end < first) return { error: "reply is not JSON" };
+    // Check the original wrappers so the legacy fence trim cannot hide a second fence.
+    if (!wrappedVerdictPrefix.test(text.slice(0, text.indexOf("{"))) || !wrappedVerdictSuffix.test(text.slice(text.lastIndexOf("}") + 1))) return { error: "reply is not JSON" };
+    const block = body.slice(first, end + 1);
+    const obj = asObject(block);
+    if (!obj) return { error: "reply is not JSON" };
+    observe?.(obj);
+    return { obj, block };
+  }
   let start = -1;
   let obj: Record<string, unknown> | null = null;
   for (let i = body.lastIndexOf("{"); i >= 0; i = i === 0 ? -1 : body.lastIndexOf("{", i - 1)) {
@@ -695,9 +708,16 @@ function extractVerdictCandidates(text: string, isVerdict: (o: Record<string, un
   observe?.(obj);
   const prefix = body.slice(0, start);
   let ambiguous = false;
+  let partial = false;
+  let closedThrough = -1;
   for (let i = prefix.indexOf("{"); i >= 0; i = prefix.indexOf("{", i + 1)) {
     const end = closingBrace(prefix, i);
-    if (end < 0) continue;
+    if (end < 0) {
+      // A brace within a balanced object can be part of a string, not an opening.
+      if (i > closedThrough && /^\s*"/.test(prefix.slice(i + 1))) partial = true;
+      continue;
+    }
+    if (i > closedThrough) closedThrough = end;
     const other = asObject(prefix.slice(i, end + 1));
     if (other) {
       observe?.(other);
@@ -707,6 +727,7 @@ function extractVerdictCandidates(text: string, isVerdict: (o: Record<string, un
       }
     }
   }
+  if (partial) return { error: "reply holds a partial object" };
   if (ambiguous) return { error: "reply holds more than one verdict" };
   return { obj, block: body.slice(start) };
 }
@@ -827,15 +848,15 @@ export class Classifier {
         ctx.trace?.({ decision: r.clear ? "allow" : "escalate", entry: "judge", cached, latencyMs: r.latencyMs, reasoning: level, ...(rounds > 0 ? { reads: records.length, rounds } : {}), ...(voidWhy ? { why: `sentence_void:${voidWhy}` } : ignoredWhy ? { why: `sentence_ignored:${ignoredWhy}` } : {}) });
         const paths = scope && records.length ? readLogPaths(records, scope) : [];
         const cited = r.clear && r.sentence ? call.allow?.find((a) => a.id === r.sentence) : undefined;
-        ctx.log?.record({ tool: call.tool, layer: cached ? "cache" : "classifier", verdict: r.clear ? "allow" : r.cause === "owner" || r.ask ? "ask" : "deny", rule: "cause" in r ? `judge:${r.cause}${r.class ? `:${r.class}` : ""}` : "judge", reason: r.reason, input: call.payload, role: call.role, kind: call.kind, latencyMs: r.latencyMs, cached, reasoning: level, ...(cited ? { sentence: `${cited.id}#${cited.hash}` } : {}), promptChars, timeoutMs: ctx.timeoutMs ?? target?.timeoutMs ?? reviewTimeoutMs(ctx.config), ...(model ? { model } : {}), ...(raw ? { raw } : {}), ...(stop ? { stopReason: stop } : {}), ...(paths.length ? { reads: paths, readBytes: MAX_READ_BUDGET - budget.left, rounds } : {}) });
+        ctx.log?.record({ tool: call.tool, layer: cached ? "cache" : "classifier", verdict: r.clear ? "allow" : r.cause === "owner" ? "ask" : "deny", rule: "cause" in r ? `judge:${r.cause}${r.class ? `:${r.class}` : ""}` : "judge", reason: r.reason, input: call.payload, role: call.role, kind: call.kind, latencyMs: r.latencyMs, cached, reasoning: level, ...(cited ? { sentence: `${cited.id}#${cited.hash}` } : {}), promptChars, timeoutMs: ctx.timeoutMs ?? target?.timeoutMs ?? reviewTimeoutMs(ctx.config), ...(model ? { model } : {}), ...(raw ? { raw } : {}), ...(stop ? { stopReason: stop } : {}), ...(paths.length ? { reads: paths, readBytes: MAX_READ_BUDGET - budget.left, rounds } : {}) });
       } catch {
         // trace and log are best effort
       }
       return r;
     };
     const refuse = (cause: EscalateCause, reason: string, raw?: string, stop?: string): JudgeResult => done({ clear: false, cause, reason, latencyMs: now() - t0 }, false, raw, stop);
-    // an answer that stayed unreadable after the one retry goes to the owner (or the parent) like an owner answer, with the cause kept and no class
-    const unreadable = (reason: string, raw?: string, stop?: string): JudgeResult => done({ clear: false, cause: "invalid_verdict", ask: true, reason, latencyMs: now() - t0 }, false, raw, stop);
+    // An answer still unreadable after the shared retry refuses with its parse reason; nobody is asked.
+    const unreadable = (reason: string, raw?: string, stop?: string): JudgeResult => refuse("invalid_verdict", reason, raw, stop);
     const voided = (sentence: string): JudgeResult | undefined => {
       const never = neverCoverLabel(call);
       if (!never) return undefined;
