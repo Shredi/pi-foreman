@@ -6,7 +6,7 @@
 
 ## Review occasions
 
-One mechanism serves every review: the same launch path, climb rung, model rule, extractor and records. The occasion
+One mechanism serves every review: the same launch path, model rule, extractor and records. The occasion
 is taken from the launch field `occasion` of the reviewer entry; a marker at the head of the task text works as a backup (see below).
 
 The optional reviewer launch field `diffBase` names the commit the review diff is taken against (a sha, branch or tag), for a change that sits on top of earlier commits. It must be an ancestor of HEAD in the launch's checkout; otherwise the launch is refused (`diff_base_invalid`) with the reason. A `[high-stakes]` or `[pre-pr]` review covers the whole change from the merge-base, so `diffBase` there is refused (`diff_base_whole_change`). Without it the base is the recorded builder base or the merge-base.
@@ -75,7 +75,7 @@ Failure paths:
 | Timeout, turn cap, crash, stop | No verdict; a record is ignored. |
 | A reviewer started before the update, or whose settings were not regenerated | The tool refuses (no record folder), or its adapter records `incomplete` with the reason `review_verdict is not in this reviewer's tool list; run /foreman setup`. Run `/foreman setup` after the update; `/foreman doctor` flags the drift. |
 | A group launch (`tasks`, `chain`) naming a review role | Refused (`review_single_launch`): pi-subagents forwards a launch binding only for a single launch. Launch each reviewer as its own call. |
-| Reload while a reviewer runs | An item, pre-PR or high-stakes verdict is recorded once at run end using its retained checkout and launch facts. The completion notice can mark eligible items, but does not count the verdict again. A restored PASS still needs the original launch snapshots to attest HEAD. |
+| Reload while a reviewer runs | Review launch facts are not restored. A verdict delivered after the reload does not count toward the checkout's code-review cap, for normal and high-stakes reviews alike. The completion notice can still mark eligible items from the persisted ledger route. The PR gate does not use the cap and still requires a PASS covering the head when enabled. |
 | `[plan-review]`, `[second-opinion]`, `[high-stakes]`, panel shadow | The record is read; it marks nothing, V included. |
 
 **What the channel does not stop.** The tool stops misreads and accidents, not a foreman that cheats on purpose. A foreman can start a pi process by hand with a forged reviewer binding that names a real record folder (the review bench starts reviewers this way); it writes the reviewer's task and can resume a failed reviewer and press it toward a pass. The gates hold against misreads, accidents and casual shortcuts; the owner's look at the PR remains the last check.
@@ -167,7 +167,7 @@ The high-stakes review is an extra pass on a risky change, available on every in
 ledger items like a `[pre-pr]` review and adds the line `occasion: high-stakes (the whole change against <base>: ...)`.
 The reviewer applies the shipped `finding-logic-bugs` skill to the changed checkers, guards, parsers and state machines (an informal correctness proof: invariants, discharge, a failing probe per gap), and its failing probes go to the findings as `defect`s with their path and input. The reviewer reviews the whole change, not the last revision, and the diff-scan facts are collected against the same
 base. It marks no ledger item, never closes V (the ledger tool refuses the mark for its child), is never refused as a
-repeat and writes no normal review record. Its verdict counts toward the checkout cap once at its own run end. Its own FAIL record holds PR readiness, PR creation and finish until a normal PASS that received its findings clears it; the PR rule for the failed head still applies.
+repeat and writes no normal review record. Its verdict counts toward the checkout cap at its own run end, unless it arrives after a parent reload. A recorded high-stakes FAIL holds PR readiness, PR creation and finish until a normal PASS that received its findings clears it; the PR rule for the failed head still applies.
 Its findings go to the findings store with `--gate high-stakes`.
 
 **When it is asked.** The change is risky, whatever its size; nothing is measured. The review is due for the session when
@@ -203,7 +203,7 @@ base. The base triggers nothing.
 |---|---|
 | `high_stakes_single` | The launch is inside a `tasks` or `chain` launch. |
 | `high_stakes_resume` | The call resumes a run. A run that ended without a verdict or with `incomplete` resumes only while it is the incomplete high-stakes run, nothing is running, the head and work tree of its checkout are as at its launch (`high_stakes_resume`), and its context has room (`high_stakes_resume_context`: above the final-compaction share it is refused and a fresh run gets its report as a handoff). Any other run is launched fresh. |
-| `high_stakes_done` | The passes of this checkout are used up (its last pass was a PASS, or two ran there), or one is still running there. Reload keeps an accepted run's slot reserved until its run end. A pass in another worktree does not use it up. |
+| `high_stakes_done` | The passes of this checkout are used up (its last pass was a PASS, or two ran there), or one is still running there. Running status is kept in memory only. A pass in another worktree does not use it up. |
 | `high_stakes_early` | No normal PASS stands (none yet, or work was revised after it), or the last high-stakes pass of this checkout (the launch's directory; another checkout's FAIL never holds it) is a FAIL that no fresh normal PASS in the same directory that got its findings has cleared (a non-git directory included). A high-stakes launch may name items the normal PASS already closed, or none. |
 | `high_stakes_unrevised` | A reviewer `resume` while a high-stakes FAIL of its checkout is uncleared (a resume gets no findings). A fresh normal reviewer is never refused for it. |
 
@@ -270,7 +270,7 @@ foreman to add one line per pass to the PR body, `High-stakes review: <verdict> 
 - A pass that ran is the one pass. Work built after it reaches the pull request with the normal review only; the finish
   gate asks for the pass only once every ledger item except V is marked, and the rules text says to launch it when the
   change is complete.
-- A run that ends after a reload is recognised by its persisted run id and marks no item. A run that ends without a verdict releases its reservation without using a slot. A normal review that received a high-stakes FAIL before reload can still clear that FAIL when it passes.
+- A verdict delivered after a parent reload is not counted as a high-stakes pass or toward the checkout cap; a fresh review can be launched.
 - The findings count as handed over once the adapter accepted the launch; a launch that fails afterwards does not get them
   again.
 - `[second-opinion]` never satisfies the requirement; `[plan-review]` never triggers it.
