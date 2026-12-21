@@ -121,7 +121,7 @@ test("cache key: a clear under task A is not reused under task B, and is under A
   assert.equal(r.reg.calls.length, 3);
 });
 
-test("retry: invalid then valid clears with two calls; invalid twice asks with two calls; a timeout is retried once, then refused; a provider error is one call", async () => {
+test("retry: invalid then valid clears with two calls; invalid twice refuses with two calls; a timeout is retried once, then refused; a provider error is one call", async () => {
   const a = ctx(["not json", V("clear")]);
   assert.equal((await new Classifier().judge(CALL, a.c)).clear, true);
   assert.equal(a.reg.calls.length, 2);

@@ -142,12 +142,11 @@ test("a payload tool with no review model and no UI denies within 1 s", async (t
   assert.ok(Date.now() - t0 < 1000);
 });
 
-// An unusable judge reply is no clear; it goes to the owner as a question, so a session nobody sits at refuses with the no-pane text naming the unreadable answer.
-test("an invalid judge reply in a headless session is refused with the no-pane text naming the unreadable answer", async (t) => {
+test("an invalid judge reply in a headless session refuses with the parse reason, not a dialog", async (t) => {
   const reg = fakeRegistry(["not json"]);
   const r = await r11Rig(t, {}, { ctx: { hasUI: false, mode: "print", modelRegistry: reg.registry }, config });
   const res = await r.call("bash", { command: "git branch -D old-branch" });
   assert.ok(res && res.block);
-  assert.match(res.reason ?? "", /^pi-foreman: denied: nobody is at this session \(no pane\)/);
-  assert.match(res.reason ?? "", /the judge's answer could not be read \(twice\)/);
+  assert.match(res.reason ?? "", /^pi-foreman: refused: the permission judge's answer could not be read: .*reply is not JSON/);
+  assert.deepEqual(r.events("dialog"), []);
 });

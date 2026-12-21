@@ -146,7 +146,7 @@ for (const mode of ["auto", "allow"]) {
       // `ssh host true` is judge-first since the PR C security round (danger-remote), no run
       if (line === "ssh host true") {
         assert.match(lastPrompts.join("\n"), /danger-remote/, `the judge is asked under danger-remote: ${line}`);
-        assert.match(builder, /pi-foreman: denied: nobody is at this session[\s\S]*could not be read/, `the stub verdict is no valid answer and nobody can be asked, so it is denied: ${line}`);
+        assert.match(builder, /pi-foreman: refused: the permission judge's answer could not be read:/, `the invalid stub verdict refuses without an ask: ${line}`);
       } else if (mode === "allow") assert.equal(builder, "run", `a builder runs it in mode allow: ${line}`);
     }
   });

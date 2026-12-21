@@ -43,7 +43,7 @@ test("decoded terminal reads stop without retry, even when malformed, ambiguous 
     const result = await new Classifier().judge(call, { registry: registry as never, config, provider: "fake", timeoutMs: 200 });
     assert.equal(result.clear, false, reply);
     assert.equal(!result.clear && result.cause, "model", reply);
-    assert.equal(!result.clear && result.ask, undefined, reply);
+    assert.ok(!("ask" in result), reply);
     assert.match(result.reason, /read limit/);
     assert.equal(calls, 21, reply);
   }

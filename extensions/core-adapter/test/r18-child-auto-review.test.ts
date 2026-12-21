@@ -149,10 +149,10 @@ test("r18 child: an unsure judge is a refusal with the judge's reason, nobody is
   assert.equal(c.sent.length, 1);
 });
 
-test("r18 child: the old verdict shape (defer, riskLevel) is an invalid verdict: a child with no pane is denied", async (t) => {
+test("r18 child: the old verdict shape (defer, riskLevel) refuses with the judge's reason", async (t) => {
   const c = await childRig(t, '{"verdict":"defer"}');
   const r = await c.bash(PROBE);
   assert.equal(r?.block, true);
-  assert.match(r?.reason ?? "", /^pi-foreman: denied: nobody is at this session \(no pane\)[\s\S]*could not be read/);
+  assert.match(r?.reason ?? "", /^pi-foreman: refused: the permission judge's answer could not be read:/);
   assert.equal(c.sent.length, 2); // item 5: an invalid verdict is asked for once more
 });

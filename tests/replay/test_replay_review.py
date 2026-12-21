@@ -3,8 +3,8 @@
 Run:  python -m unittest discover -s tests/replay -v
 The judge model is a fake model on the fake provider (`review-<kind>`, see fake_provider.ts) that answers every request with
 a fixed verdict. The command `git branch -D old-topic || true` is judge-first (`danger-git`); a routine command never reaches the judge.
-Expected (docs/permissions.md "Who decides", plan D1): clear -> no prompt and the call runs; unsure, a provider error, a timeout -> a refusal with the
-reason and no prompt; an owner verdict with a class, or a reply that stays unreadable after the retry -> the owner dialog (the call runs once the owner allows it).
+Expected (docs/permissions.md "Who decides"): clear runs without a prompt; unsure, provider error, timeout and a reply still unreadable after the retry
+refuse with the reason and no prompt; an owner verdict with a class opens the owner dialog (the call runs once the owner allows it).
 """
 from __future__ import annotations
 
@@ -94,9 +94,8 @@ class TestModelReview(ReplayCase):
     def test_provider_error_is_a_refusal(self):
         self.assert_refused("error", "provider_error")
 
-    def test_invalid_verdict_asks_the_owner(self):
-        # a verdict outside the closed set is unusable (asked for once more, then the owner is asked, as for an owner answer)
-        self.assert_prompted("invalid", "invalid_verdict")
+    def test_invalid_verdict_refuses_without_a_dialog(self):
+        self.assert_refused("invalid", "invalid_verdict")
 
     def test_timeout_is_a_refusal(self):
         self.assert_refused("hang", "timeout", timeout_ms=1500)
@@ -109,12 +108,12 @@ class TestModelReview(ReplayCase):
         # another command: an identical cleared call would be answered from the judge's cache without a model call
         dialog, bash = self.ask(pi, "r2")
         pi.close()
-        # provider B sets no review model: its auto-picked role-map model answers with the scripted text, which is not a verdict, so the
-        # judge is no clear and the owner is asked (judge-asks item 1); the switch is shown by the changed outcome
-        self.assertTrue(dialog)
-        self.assertEqual([e for e, _ in bash], [False])
+        # Provider B's auto-picked role-map model answers with scripted text rather than a verdict.
+        self.assertFalse(dialog)
+        self.assertEqual([e for e, _ in bash], [True])
+        self.assertIn("the permission judge's answer could not be read", bash[0][1])
         self.assertEqual(self.outcomes(rig), ["allow", "escalate"])
-        self.assertEqual(self.causes(rig), [("allow", "judge"), ("ask", "judge:invalid_verdict")])
+        self.assertEqual(self.causes(rig), [("allow", "judge"), ("deny", "judge:invalid_verdict")])
 
 
 if __name__ == "__main__":

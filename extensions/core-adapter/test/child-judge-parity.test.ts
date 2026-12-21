@@ -75,6 +75,7 @@ interface Opts {
   hasUI?: boolean;
   child?: boolean;
   reply?: string;
+  signal?: AbortSignal;
 }
 async function rig(t: T, o: Opts = {}) {
   const calls: string[] = [];
@@ -105,7 +106,7 @@ async function rig(t: T, o: Opts = {}) {
   const roles = ["explorer", "builder", "reviewer"];
   const config = { providers: { fake: { review: { model: "m" }, roles: Object.fromEntries(roles.map((r) => [r, { model: `fake/${r}` }])) } }, presence: { enabled: false }, gate: { ...(judge === "timeout" ? { reviewTimeoutMs: 60 } : {}), ...o.gate } };
   const perms = o.perms ? { [RIG_PERMISSIONS]: o.perms } : {};
-  const r = await r11Rig(t, {}, { ctx: { modelRegistry: registry, ...(o.hasUI !== undefined ? { hasUI: o.hasUI } : {}), ...perms }, config, child: isChild });
+  const r = await r11Rig(t, {}, { ctx: { modelRegistry: registry, ...(o.hasUI !== undefined ? { hasUI: o.hasUI } : {}), signal: o.signal, ...perms }, config, child: isChild });
   const log = (): Record<string, unknown>[] => {
     const f = gateLogFile(r.agentDir);
     return fs.existsSync(f) ? fs.readFileSync(f, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l) as Record<string, unknown>) : [];
@@ -154,7 +155,7 @@ test("an unsure judge refuses a child's write whose only labels are write-outsid
   }
 });
 
-test("a judge timeout, a provider error and no model refuse the same way, with no ask.md (an unreadable verdict asks: see below)", async (t) => {
+test("a judge timeout, a provider error and no model refuse the same way, with no ask.md", async (t) => {
   const line = "echo x > $F";
   assert.deepEqual(labelsOf(line), [WO, UWT].sort());
   for (const judge of ["timeout", "error", "nomodel"] as const) {
@@ -314,20 +315,24 @@ test("protected: only a read verdict is cached; a child's repeated read allow is
 });
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------
-// An answer that stays unreadable after the one retry asks the parent like an owner answer (judge-asks item 1)
+// An answer that stays unreadable after the one retry refuses without asking the parent.
 
-test("an unreadable judge verdict twice writes ask.md for a child with a route; the parent's DENY refuses with the parent's text", async (t) => {
-  const r = await rig(t, { judge: "invalid" });
-  const p = r.call("bash", { command: "echo x > $F" });
-  const ask = await until(() => (r.asked() ? fs.readFileSync(path.join(r.askDir as string, "ask.md"), "utf8") : false));
-  assert.match(ask, /the judge's answer could not be read \(twice\)/);
-  assert.equal(r.calls.length, 2, "one retry");
-  fs.writeFileSync(path.join(r.askDir as string, "ruling-1.md"), "DENY\nnot this one\n");
-  const res = await p;
-  assert.equal(res?.block, true);
-  assert.match(String(res?.reason), /denied by the parent/);
-  const row = r.log().find((x) => x.layer === "classifier");
-  assert.deepEqual([row?.verdict, row?.rule], ["ask", "judge:invalid_verdict"]);
+test("an unreadable judge verdict refuses a routed child without ask.md or a repeat stop", async (t) => {
+  const savedExit = process.exitCode;
+  t.after(() => void (process.exitCode = savedExit));
+  // Abort rather than wait for the real parent deadline if this regresses to an ask.
+  const r = await rig(t, { judge: "invalid", signal: AbortSignal.timeout(2000) });
+  for (let i = 0; i < 3; i++) {
+    const res = await r.call("bash", { command: "echo x > $F" });
+    assert.equal(r.asked(), false, "no ask.md");
+    assert.equal(res?.block, true);
+    assert.match(String(res?.reason), /the judge verdict was invalid .*reply is not JSON/);
+    assert.doesNotMatch(String(res?.reason), /same refusal twice/);
+  }
+  assert.equal(r.calls.length, 6, "one retry on each call");
+  assert.deepEqual(r.events("dialog"), []);
+  const rows = r.log().filter((x) => x.layer === "classifier");
+  assert.deepEqual(rows.map((x) => [x.verdict, x.rule]), Array.from({ length: 3 }, () => ["deny", "judge:invalid_verdict"]));
 });
 
 test("an unreadable judge verdict twice with no route to the parent refuses, names the unreadable answer, and the same call twice does not stop the run", async (t) => {
@@ -335,7 +340,7 @@ test("an unreadable judge verdict twice with no route to the parent refuses, nam
   for (let i = 0; i < 3; i++) {
     const res = await r.call("bash", { command: "echo x > $F" });
     assert.equal(res?.block, true);
-    assert.match(String(res?.reason), /the judge's answer could not be read \(twice\)/);
+    assert.match(String(res?.reason), /the judge verdict was invalid .*reply is not JSON/);
     assert.doesNotMatch(String(res?.reason), /same refusal twice/);
   }
 });

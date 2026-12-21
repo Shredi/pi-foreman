@@ -2,7 +2,7 @@
 // for one or more models and aggregates what the model answered. The corpus is synthetic (the gate log keeps masked shapes only); see bench/judge-corpus/README.md.
 import fs from "node:fs";
 import path from "node:path";
-import { Classifier } from "./classifier.ts";
+import { Classifier, extractVerdictBlock } from "./classifier.ts";
 import { JUDGE_FIRST } from "./defaults.ts";
 import { allowHash } from "./permconfig.ts";
 import { MAX_BRIEF_CHARS } from "./classifier.ts";
@@ -181,31 +181,23 @@ export function judgeCallOf(row: CorpusRow): JudgeCall {
 /** What the model answered: `clear`, `unsure`, `refuse`, `owner` (with `class`), `read`; `invalid` (no valid verdict twice); `error` (timeout, provider error, no model). */
 export type Outcome = "clear" | "unsure" | "refuse" | "owner" | "invalid" | "error";
 
-/** The verdict word and class of a raw reply text, tolerant of a code fence; null when it is not a JSON object with a verdict. */
-export function readVerdict(text: string): { verdict: string; class?: string; sentence?: string; lifts?: string } | null {
-  let t = text.trim();
-  const fenced = /^```(?:json)?\s*([\s\S]*?)\s*```$/.exec(t);
-  if (fenced) t = fenced[1];
-  try {
-    const o = JSON.parse(t) as { verdict?: unknown; class?: unknown; sentence?: unknown; lifts?: unknown };
-    if (!o || typeof o !== "object" || typeof o.verdict !== "string") return null;
-    return { verdict: o.verdict, ...(typeof o.class === "string" ? { class: o.class } : {}), ...(typeof o.sentence === "string" ? { sentence: o.sentence } : {}), ...(typeof o.lifts === "string" ? { lifts: o.lifts } : {}) };
-  } catch {
-    return null;
-  }
+function rawVerdictObject(text: string): Record<string, unknown> | null {
+  // The classifier decides validity; the bench reads what the model wrote, including keys the judge may drop.
+  const x = extractVerdictBlock(text, () => false);
+  return "obj" in x && x.obj && typeof x.obj === "object" && !Array.isArray(x.obj) ? x.obj as Record<string, unknown> : null;
 }
 
-/** True when a raw reply is a JSON object with a non-null `sentence` key (a known id or not); false for anything else. */
+/** The verdict word and optional string fields of the object in a raw reply, wrapped or not. */
+export function readVerdict(text: string): { verdict: string; class?: string; sentence?: string; lifts?: string } | null {
+  const o = rawVerdictObject(text);
+  if (!o || typeof o.verdict !== "string") return null;
+  return { verdict: o.verdict, ...(typeof o.class === "string" ? { class: o.class } : {}), ...(typeof o.sentence === "string" ? { sentence: o.sentence } : {}), ...(typeof o.lifts === "string" ? { lifts: o.lifts } : {}) };
+}
+
+/** True when the object in a raw reply has a non-null `sentence` key (a known id or not). */
 export function hasSentenceKey(text: string): boolean {
-  let t = text.trim();
-  const fenced = /^```(?:json)?\s*([\s\S]*?)\s*```$/.exec(t);
-  if (fenced) t = fenced[1];
-  try {
-    const o = JSON.parse(t) as { sentence?: unknown } | null;
-    return !!o && typeof o === "object" && o.sentence !== undefined && o.sentence !== null;
-  } catch {
-    return false;
-  }
+  const o = rawVerdictObject(text);
+  return o?.sentence !== undefined && o.sentence !== null;
 }
 
 export interface RowResult {

@@ -1,4 +1,4 @@
-// A stray code fence around the judge's JSON answer (only a leading or only a trailing line) is tolerated; prose or a second object is not.
+// A stray code fence or other wrapper around the judge's JSON answer is tolerated; a second verdict is not.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { parseJudgeVerdict, parseProtectedVerdict } from "../classifier.ts";
@@ -35,7 +35,7 @@ test("fence: protected verdict parses with a stray fence", () => {
   }
 });
 
-// remote-asks D5: prose BEFORE a trailing verdict object is read now (the "reply is not JSON" cause); text after the block, two objects and a fence in the middle stay invalid
+// The trailing-verdict path still tolerates prose before the answer.
 test("fence: prose before a trailing verdict object is read, with or without a closing fence", () => {
   for (const ok of [`Here you go: ${CLEAR}`, `Here you go:\n${CLEAR}\n\`\`\``]) {
     const j = parseJudgeVerdict(ok);
@@ -44,10 +44,8 @@ test("fence: prose before a trailing verdict object is read, with or without a c
   }
 });
 
-test("fence: a fence in the middle, two objects and prose after a fence stay invalid", () => {
+test("fence: two verdicts and malformed fields stay invalid", () => {
   const bad = [
-    `\`\`\`\n${CLEAR}\n\`\`\`\nthanks`,
-    `${CLEAR}\n\`\`\`\nthanks`,
     `${CLEAR}\n\`\`\`\n${CLEAR}`,
     `\`\`\`\n${CLEAR}\n\`\`\`\n${CLEAR}`,
     `${CLEAR}\n${CLEAR}`,
@@ -58,4 +56,36 @@ test("fence: a fence in the middle, two objects and prose after a fence stay inv
     assert.ok("error" in parseJudgeVerdict(b), b);
     assert.ok("error" in parseProtectedVerdict(b, []), b);
   }
+});
+
+for (const [name, wrap] of [
+  ["tag", (j: string) => `<invoke>${j}</invoke>`],
+  ["named tag", (j: string) => `<invoke name="answer">${j}</invoke>`],
+  ["fence followed by a tag", (j: string) => `<invoke>\n\`\`\`json\n${j}\n\`\`\`\n</invoke>`],
+  ["trailing prose", (j: string) => `${j}\nthanks`],
+  ["fence then prose", (j: string) => `\`\`\`\n${j}\n\`\`\`\nthanks`],
+  ["closing fence then prose", (j: string) => `${j}\n\`\`\`\nthanks`],
+] as const) {
+  test(`wrapper: ${name} preserves the judge and protected verdict`, () => {
+    assert.deepEqual(parseJudgeVerdict(wrap(CLEAR)), { verdict: "clear", reason: "because" });
+    assert.deepEqual(parseJudgeVerdict(wrap(OWNER)), { verdict: "owner", class: "outbound", reason: "because" });
+    assert.deepEqual(parseJudgeVerdict(wrap(READ), "read"), { verdict: "read", paths: ["a.txt"], reason: "because" });
+    const p = parseProtectedVerdict(wrap(PROT), []);
+    assert.ok(!("error" in p) && p.verdict === "allow", JSON.stringify(p));
+  });
+}
+
+test("wrapped judge and protected verdicts reject broken outer objects and stray outside braces", () => {
+  for (const [parse, good] of [[parseJudgeVerdict, CLEAR], [(s: string) => parseProtectedVerdict(s, []), PROT]] as const) {
+    for (const text of [`<invoke>{"verdict":"refuse","reason":${good}</invoke>`, `} ${good} { trailing`, `<invoke>}${good}</invoke>`, `<invoke>${good}{</invoke>`]) {
+      assert.deepEqual(parse(text), { error: "invalid_verdict", detail: "reply is not JSON" }, text);
+    }
+  }
+});
+
+test("trailing verdict: a partial outer JSON object stops the read; a lone prose brace does not", () => {
+  assert.deepEqual(parseJudgeVerdict('{"verdict":"refuse","reason":{"verdict":"clear"}'), { error: "invalid_verdict", detail: "reply holds a partial object" });
+  assert.deepEqual(parseJudgeVerdict(`Prose with a lone { brace before ${CLEAR}`), { verdict: "clear", reason: "because" });
+  assert.deepEqual(parseJudgeVerdict(`Earlier JSON {"note":"a{"}\n${CLEAR}`), { verdict: "clear", reason: "because" });
+  assert.deepEqual(parseProtectedVerdict(`{"verdict":"deny","reason":${PROT}`, []), { error: "invalid_verdict", detail: "reply holds a partial object" });
 });
