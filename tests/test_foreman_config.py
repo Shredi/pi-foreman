@@ -552,7 +552,7 @@ def render_prompt(text, values):
 
 
 # Stop rules and paste validation are instructions, not a harness parser.
-LOOP_RULE = "`[review_loop]` stops a checkout after two primary code FAILs in a row"
+LOOP_RULE = "`[review_loop]`: two consecutive primary code FAILs stop a checkout; repeat or stall stops a plan."
 
 
 class PackageFilesTest(unittest.TestCase):
@@ -635,15 +635,19 @@ class SlimRolesTest(unittest.TestCase):
     def test_default_rules_render_has_the_review_loop_refusal_bullet(self):
         text = (ROOT / "instructions" / "foreman.md").read_text(encoding="utf-8")
         kept = render_prompt(text, {"ledgerhelper": "tool", "reviewperrevision": "on", "trivialpath": "builder"})
-        self.assertIn('A stop refuses builders and reviewers; second opinions and resume stay allowed.', kept)
-        self.assertIn('match its run, head and entry labels against `foreman_ledger status`', kept)
-        self.assertIn('Ask again about stale or missing choices', kept)
+        self.assertIn('Builders and reviewers are refused. Report and ask the owner or parent. '
+                      'Second opinions and resume stay allowed.', kept)
+        self.assertIn('For a paste, match run and head (stopped or lifted checkout) in `foreman_ledger status`; '
+                      'if stale, ask again and apply nothing. Match entry labels. '
+                      'Any matching `stop`: report all choices and end the round. '
+                      'Otherwise: `none`, missing or unknown: ask again;', kept)
 
     def test_off_mode_rules_apply_no_earlier_seen_review_mapping(self):
         text = (ROOT / "instructions" / "foreman.md").read_text(encoding="utf-8")
         kept = render_prompt(text, {"ledgerhelper": "off"})
-        self.assertIn('apply nothing from a pasted choice mapping, even one you saw earlier', kept)
-        self.assertIn('say each answer in words or switch to `tool`', kept)
+        self.assertIn('With no fresh review mapping, apply nothing from a pasted choice mapping, '
+                      'even one you saw earlier. Name each entry and ask the owner to answer in words '
+                      'or switch to `tool`.', kept)
 
 
 class SessionForemanRoleTest(unittest.TestCase):
