@@ -10,6 +10,7 @@ import { defuseLinkedNodeModules, nodeModulesIsLink } from "../linkguard.ts";
 import { packageModulesMissing, RUNNER_PRELOAD, worktreesLinkedInto } from "../registry.ts";
 import { installLines } from "../doctorlines.ts";
 import { posixOnly } from "./_platform.ts";
+import { npmCiReason } from "../../../setup.mjs";
 
 const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pf-linkguard-")));
 after(() => fs.rmSync(base, { recursive: true, force: true }));
@@ -34,7 +35,10 @@ function fakeRoot(): { root: string; nm: string } {
   fs.mkdirSync(path.join(nm, ".bin"));
   if (process.platform !== "win32") fs.symlinkSync("../alpha/bin/a.js", path.join(nm, ".bin", "a"));
   else fs.writeFileSync(path.join(nm, ".bin", "a.cmd"), "@echo off\n");
-  fs.writeFileSync(path.join(nm, ".package-lock.json"), '{"keep":true}\n');
+  const record = path.join(nm, ".package-lock.json");
+  fs.writeFileSync(record, '{"keep":true}\n');
+  const old = Math.floor(Date.now() / 1000) - 86_400;
+  fs.utimesSync(record, old, old);
   fs.mkdirSync(path.join(nm, ".cache"));
   return { root, nm };
 }
@@ -43,6 +47,7 @@ const dirLink = (target: string, at: string): void => fs.symlinkSync(target, at,
 test("a node_modules link into a held root becomes a real dir of per-package links", () => {
   const { root, nm } = fakeRoot();
   const wt = mk(`wt${++n}`);
+  fs.writeFileSync(path.join(wt, "package-lock.json"), "{}");
   dirLink(nm, path.join(wt, "node_modules"));
   assert.ok(nodeModulesIsLink(wt));
   const r = defuseLinkedNodeModules(wt, [root]);
@@ -57,10 +62,196 @@ test("a node_modules link into a held root becomes a real dir of per-package lin
   assert.equal(fs.lstatSync(path.join(out, "@sc", "beta")).isSymbolicLink(), true);
   assert.ok(fs.existsSync(path.join(out, "pi-subagents", "runner-peer-preload.mjs")));
   assert.equal(fs.lstatSync(path.join(out, ".bin")).isSymbolicLink(), false, ".bin is a real dir");
-  assert.equal(fs.existsSync(path.join(out, ".package-lock.json")), false, "the hidden lockfile is never linked or copied");
+  const record = path.join(out, ".package-lock.json");
+  assert.equal(npmCiReason(wt), "stale", "the mirror must not make an old install look fresh or missing");
+  const stat = fs.lstatSync(record);
+  assert.ok(stat.isFile(), "the install record is a real file, not a link");
+  assert.equal(stat.mtimeMs, fs.statSync(path.join(nm, ".package-lock.json")).mtimeMs);
+  assert.equal(fs.readFileSync(record, "utf8"), '{"keep":true}\n');
   assert.equal(fs.existsSync(path.join(out, ".cache")), false);
   assert.deepEqual(fs.readdirSync(wt).filter((x) => x.startsWith("node_modules.foreman-")), []);
   assert.equal(fs.readFileSync(path.join(nm, ".package-lock.json"), "utf8"), '{"keep":true}\n');
+});
+
+test("mirroring an install without a record leaves the record missing", () => {
+  const { root, nm } = fakeRoot();
+  fs.unlinkSync(path.join(nm, ".package-lock.json"));
+  const wt = mk(`wt${++n}`);
+  dirLink(nm, path.join(wt, "node_modules"));
+  const r = defuseLinkedNodeModules(wt, [root]);
+  assert.ok(r && "replaced" in r, JSON.stringify(r));
+  assert.equal(fs.existsSync(path.join(wt, "node_modules", ".package-lock.json")), false);
+});
+
+for (const stage of ["listing", "copying", "timestamping"] as const) {
+  test(`a record that disappears during ${stage} is skipped without leaving node_modules linked`, (t) => {
+    const { root, nm } = fakeRoot();
+    const wt = mk(`wt${++n}`);
+    const out = path.join(wt, "node_modules");
+    dirLink(nm, out);
+    const src = path.join(fs.realpathSync.native(nm), ".package-lock.json");
+    const method = ({ listing: "readdirSync", copying: "copyFileSync", timestamping: "utimesSync" } as const)[stage];
+    const original = fsMod[method];
+    let removed = false;
+    t.mock.method(fsMod, method, (...args: unknown[]) => {
+      const p = String(args[0]);
+      if (stage === "listing" && p === path.dirname(src) && !removed) {
+        const entries: unknown = Reflect.apply(original, fsMod, args);
+        fs.unlinkSync(src);
+        removed = true;
+        return entries;
+      }
+      if ((stage === "copying" && p === src) || (stage === "timestamping" && path.basename(p) === path.basename(src))) {
+        fs.unlinkSync(p);
+        removed = true;
+      }
+      return Reflect.apply(original, fsMod, args);
+    });
+    syncBuiltinESMExports();
+    try {
+      const r = defuseLinkedNodeModules(wt, [root]);
+      assert.ok(removed, `record removed during ${stage}`);
+      assert.ok(r && "replaced" in r, JSON.stringify(r));
+      assert.ok(fs.lstatSync(out).isDirectory(), "node_modules is a real directory");
+      assert.ok(fs.existsSync(path.join(out, "alpha", "package.json")));
+      assert.equal(fs.existsSync(path.join(out, ".package-lock.json")), false);
+    } finally {
+      t.mock.restoreAll();
+      syncBuiltinESMExports();
+    }
+  });
+}
+
+test("an unreadable install record is skipped and the other packages are linked", (t) => {
+  const { root, nm } = fakeRoot();
+  const wt = mk(`wt${++n}`);
+  const out = path.join(wt, "node_modules");
+  const src = path.join(fs.realpathSync.native(nm), ".package-lock.json");
+  dirLink(nm, out);
+  const win = process.platform === "win32";
+  if (!win) fs.chmodSync(src, 0);
+  try {
+    // Windows (and privileged POSIX users) can still read a mode-000 file.
+    let needsStub = win;
+    if (!win) {
+      try {
+        fs.accessSync(src, fs.constants.R_OK);
+        needsStub = true;
+      } catch (e) {
+        assert.equal((e as NodeJS.ErrnoException).code, "EACCES");
+      }
+    }
+    if (needsStub) {
+      const copy = fsMod.copyFileSync;
+      t.mock.method(fsMod, "copyFileSync", (from: fs.PathLike, to: fs.PathLike, mode?: number) => {
+        if (from === src) throw Object.assign(new Error("unreadable install record"), { code: "EACCES" });
+        copy(from, to, mode);
+      });
+      syncBuiltinESMExports();
+    }
+    const r = defuseLinkedNodeModules(wt, [root]);
+    assert.ok(r && "replaced" in r, JSON.stringify(r));
+    assert.ok(fs.lstatSync(out).isDirectory(), "node_modules is a real directory");
+    assert.equal(fs.existsSync(path.join(out, ".package-lock.json")), false);
+    for (const pkg of ["alpha", "@sc/beta", "pi-subagents"]) assert.ok(fs.lstatSync(path.join(out, pkg)).isSymbolicLink(), pkg);
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+    if (!win) fs.chmodSync(src, 0o600);
+  }
+});
+
+for (const [label, method, relative, code, skipEntry] of [
+  ["temp mkdir", "mkdirSync", "", "EEXIST"],
+  ["source listing", "readdirSync", ".", "ENOENT"],
+  ["record stat", "statSync", ".package-lock.json", "EACCES", true],
+  ["record timestamp", "utimesSync", ".package-lock.json", "EPERM", true],
+  ["package stat", "statSync", "alpha", "EACCES", true],
+  ["package symlink loop", "statSync", "alpha", "ELOOP", true],
+  ["package link", "symlinkSync", "alpha", "ENOENT"],
+  ["scope stat", "statSync", "@sc", "EACCES", true],
+  ["scope mkdir", "mkdirSync", "@sc", "ENOENT"],
+  ["scope listing", "readdirSync", "@sc", "ENOENT"],
+  ["scoped package stat", "statSync", "@sc/beta", "EACCES", true],
+  ["scoped package link", "symlinkSync", "@sc/beta", "ENOENT"],
+  [".bin stat", "statSync", ".bin", "EACCES", true],
+  [".bin mkdir", "mkdirSync", ".bin", "ENOENT"],
+  [".bin listing", "readdirSync", ".bin", "ENOENT"],
+  [".bin entry", process.platform === "win32" ? "copyFileSync" : "symlinkSync", process.platform === "win32" ? ".bin/a.cmd" : ".bin/a", "ENOENT"],
+  ["checkout recheck", "lstatSync", "", "ENOENT"],
+  ["readlink", "readlinkSync", "", "ENOENT"],
+  ["unlink", "unlinkSync", "", "ENOENT"],
+  ["final rename with a missing path", "renameSync", "", "ENOENT"],
+  ["final rename with a competing link", "renameSync", "", "EEXIST"],
+] as const) {
+  test(`a failed ${label} ${skipEntry ? "skips that entry and replaces the link" : "reports an error instead of silently leaving a link"}`, (t) => {
+    const { root, nm } = fakeRoot();
+    const wt = mk(`wt${++n}`);
+    const out = path.join(wt, "node_modules");
+    const tempPrefix = path.join(wt, "node_modules.foreman-");
+    const src = path.join(fs.realpathSync.native(nm), relative);
+    dirLink(nm, out);
+    const original = fsMod[method];
+    let fault = false;
+    let checkoutStats = 0;
+    t.mock.method(fsMod, method, (...args: unknown[]) => {
+      const p = String(args[0]);
+      const matches = method === "mkdirSync" ? p.startsWith(tempPrefix) && (relative ? path.basename(p) === relative : path.dirname(p) === wt)
+        : method === "utimesSync" ? p.startsWith(tempPrefix) && path.basename(p) === relative
+        : method === "lstatSync" ? p === out && ++checkoutStats === 2
+        : method === "readlinkSync" || method === "unlinkSync" ? p === out
+        : method === "renameSync" ? String(args[1]) === out
+        : p === src;
+      if (matches && !fault) {
+        fault = true;
+        if (label === "final rename with a competing link") dirLink(nm, out);
+        throw Object.assign(new Error(`injected ${label} failure`), { code });
+      }
+      return Reflect.apply(original, fsMod, args);
+    });
+    syncBuiltinESMExports();
+    try {
+      const r = defuseLinkedNodeModules(wt, [root]);
+      assert.ok(fault, `${label} was reached`);
+      if (skipEntry) {
+        assert.ok(r && "replaced" in r, JSON.stringify(r));
+        assert.ok(fs.lstatSync(out).isDirectory(), "node_modules is a real directory");
+        assert.equal(fs.existsSync(path.join(out, relative)), false, `${relative} was skipped`);
+        for (const pkg of ["alpha", "@sc/beta", "pi-subagents"]) {
+          if (pkg !== relative && !(relative === "@sc" && pkg === "@sc/beta")) assert.ok(fs.lstatSync(path.join(out, pkg)).isSymbolicLink(), pkg);
+        }
+        return;
+      }
+      assert.ok(r && "error" in r, JSON.stringify(r));
+      assert.match(r.error, /injected .* failure/);
+      assert.ok(nodeModulesIsLink(wt), "the original or competing link remains, with an error");
+      if (method === "renameSync") assert.match(r.notice ?? "", /do not run npm ci or npm install/);
+      if (label === "final rename with a competing link") assert.ok(r.notice?.includes(`${out} is absent`), r.notice);
+    } finally {
+      t.mock.restoreAll();
+      syncBuiltinESMExports();
+    }
+  });
+}
+
+test("a real directory installed by another process during the final rename counts as a replacement", (t) => {
+  const { root, nm } = fakeRoot();
+  const wt = mk(`wt${++n}`);
+  const out = path.join(wt, "node_modules");
+  dirLink(nm, out);
+  t.mock.method(fsMod, "renameSync", () => {
+    fs.mkdirSync(out);
+    throw Object.assign(new Error("injected competing replacement"), { code: "EEXIST" });
+  });
+  syncBuiltinESMExports();
+  try {
+    assert.equal(defuseLinkedNodeModules(wt, [root]), null);
+    assert.ok(fs.lstatSync(out).isDirectory());
+    assert.deepEqual(fs.readdirSync(wt), ["node_modules"]);
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  }
 });
 
 test("a real node_modules, a link elsewhere and a held root's own checkout are left alone", () => {

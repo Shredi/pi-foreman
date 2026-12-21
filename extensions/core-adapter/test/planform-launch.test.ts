@@ -115,6 +115,8 @@ test("the two headings are not checked, in a plan-first session opened by a pare
 test("the write result of a plan carries the form faults; a clean plan adds nothing", async (t) => {
   const w = world(t);
   const a = await w.adapter("startup");
+  const ledger = await a.tool("foreman_ledger")!.execute("init", { action: "init", topic: "widget" }, undefined, undefined, a.ctx) as { details: { decision: string } };
+  assert.equal(ledger.details.decision, "done");
   fs.writeFileSync(w.planFile, `# W\n\n${REST}`);
   const bad = await a.call("write", { path: w.planFile, content: "x" });
   assert.match(bad.note, /missing/);

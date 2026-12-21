@@ -16,7 +16,9 @@ import { FULL_TEXT } from "./prstore.ts";
 import type { AddOutcome } from "./prstore.ts";
 import { isTrackedKey, parsePrUrl, remoteReposOf, validHost, validNumber, validRepo } from "./prhost.ts";
 import type { GithubHosts, PrKey } from "./prhost.ts";
-import { bodyWithReviews, markOf, reviewFactsFor } from "./prbody.ts";
+import { BODY_MAX_BYTES, bodyWithReviews, markOf, reviewFactsFor } from "./prbody.ts";
+import { secretPath, type FloorEnv } from "./floors.ts";
+import { sameFileId } from "./fileid.ts";
 import { commitOf, headOf, prGateRefusal, toplevelOf } from "./reviews.ts";
 import { ATTACH_MAX, CAPTION_MAX, attachArg, attachRefusal, checkAttach, githubUploadHost, parseAttachEntries, rehashAttach } from "./prattach.ts";
 import type { AttachFile } from "./prattach.ts";
@@ -189,11 +191,11 @@ export const PR_TOOLS: { name: string; op: PrOp | "pr_watch" | "pr_unwatch"; lab
     name: "pr_create",
     op: "pr_create",
     label: "Create PR",
-    description: "Open a pull request for a branch that is already pushed (never pushes). Needs a reviewer PASS on the head. Arms a watch of the new PR in this session (see pr_watch). The PR opens as a draft and the watch takes it out of draft once a `[pre-pr]` reviewer PASS stands on its head (even while CI runs); holdDraft keeps it a draft for good (CI and comments are still reported). Body order: a plain `## Summary` for the user (with one small mermaid diagram when the change has a flow), then `## Changelog`, then the dense part. `attach` puts still images (png, jpg, jpeg, webp) from the checkout into the PR (gh uploads them; gh 2.99.0+ on github.com or GitHub Enterprise Cloud; else the PR opens without them and the answer says so): the files must have passed a `[pre-pr]` reviewer launched with the same `attach` list and be unchanged since. Answer: number, url, head, base.",
+    description: "Open a pull request for a branch that is already pushed (never pushes). Needs a reviewer PASS on the head. Arms a watch of the new PR in this session (see pr_watch). The PR opens as a draft and the watch takes it out of draft once a `[pre-pr]` reviewer PASS stands on its head (even while CI runs); holdDraft keeps it a draft for good (CI and comments are still reported). Give exactly one of `body` (inline) and `bodyFile` (a UTF-8 file in this session's scratch directory, up to 64 KiB). Body order: a plain `## Summary` for the user (with one small mermaid diagram when the change has a flow), then `## Changelog`, then the dense part. `attach` puts still images (png, jpg, jpeg, webp) from the checkout into the PR (gh uploads them; gh 2.99.0+ on github.com or GitHub Enterprise Cloud; else the PR opens without them and the answer says so): the files must have passed a `[pre-pr]` reviewer launched with the same `attach` list and be unchanged since. Answer: number, url, head, base.",
     parameters: {
       type: "object",
-      properties: { title: str(256, "Title, one line."), body: { type: "string", maxLength: 65536, description: "Description (markdown): `## Summary` first, then `## Changelog`, then the rest. Name each attached image as a markdown image reference `![<alt>](<checkout-relative path>)` (for example `![result](.workflow/screenshots/result.png)`), usually in `## Verification`: gh rewrites it to the uploaded image; an image the body does not name gh appends." }, attach: ATTACH_SCHEMA, base: str(200, "Base branch (default: the configured or remote default)."), head: str(200, "Head branch (default: the current branch)."), draft: { type: "boolean", description: "Open as draft." }, holdDraft: { type: "boolean", description: "Open as a draft and keep it one: the watch reports CI and comments but never changes the draft state and sets no ready label; take it out of draft by hand. Ignores tools.prDraft." }, cwd: str(1000, "Checkout to open the pull request from (default: the session's). Head, base and remote are resolved there. Another checkout than the session's needs a reviewer PASS recorded for it at its current HEAD (run the reviewer with that cwd).") },
-      required: ["title", "body"],
+      properties: { title: str(256, "Title, one line."), body: { type: "string", maxLength: 65536, description: "Description (markdown): `## Summary` first, then `## Changelog`, then the rest. Name each attached image as a markdown image reference `![<alt>](<checkout-relative path>)` (for example `![result](.workflow/screenshots/result.png)`), usually in `## Verification`: gh rewrites it to the uploaded image; an image the body does not name gh appends." }, bodyFile: { type: "string", minLength: 1, description: "Instead of body: UTF-8 file (up to 64 KiB) in this session's scratch directory. Absolute or relative to the session cwd, even when cwd names another checkout." }, attach: ATTACH_SCHEMA, base: str(200, "Base branch (default: the configured or remote default)."), head: str(200, "Head branch (default: the current branch)."), draft: { type: "boolean", description: "Open as draft." }, holdDraft: { type: "boolean", description: "Open as a draft and keep it one: the watch reports CI and comments but never changes the draft state and sets no ready label; take it out of draft by hand. Ignores tools.prDraft." }, cwd: str(1000, "Checkout to open the pull request from (default: the session's). Head, base and remote are resolved there. Another checkout than the session's needs a reviewer PASS recorded for it at its current HEAD (run the reviewer with that cwd).") },
+      required: ["title"],
       additionalProperties: false,
     },
     foremanOnly: true,
@@ -292,6 +294,8 @@ export interface PrPackSession {
   packOn: boolean;
   /** `{...safety.ops, prHost}` */
   config: unknown;
+  /** The session's own configured scratch dir and its secret-path floor context. Null or absent: no bodyFile. */
+  bodyFileContext?(): { scratchDir: string; env: FloorEnv } | null;
   /** ceremony.reviewBeforePr is not false. */
   gateOn: boolean;
   /** Awaits the review sync, then the heads with a reviewer PASS. */
@@ -365,6 +369,52 @@ export function isOwnTool(all: { name: string; sourceInfo?: { path?: string; bas
   return cands.some((c) => c !== null && own.has(norm(c)));
 }
 
+function readPrBodyFile(raw: string, scratchDir: string, env: FloorEnv): { body: string } | { error: string } {
+  const absolute = path.isAbsolute(raw) ? raw : `${env.cwd}${path.sep}${raw}`;
+  const secret = "bodyFile refused by the secret-path floor";
+  const tooLarge = `bodyFile must be at most ${BODY_MAX_BYTES} bytes`;
+  let bytes: Buffer;
+  try {
+    if (secretPath(raw, env) || secretPath(absolute, env)) return { error: secret };
+    const root = fs.realpathSync.native(scratchDir);
+    if (!fs.statSync(root).isDirectory()) return { error: "the session's scratch directory is disabled" };
+    const real = fs.realpathSync.native(absolute);
+    if (secretPath(real, env)) return { error: secret };
+    const rel = path.relative(root, real);
+    if (path.isAbsolute(rel) || rel.split(path.sep)[0] === "..") return { error: "bodyFile must resolve inside this session's scratch directory" };
+    const first = fs.lstatSync(real, { bigint: true });
+    if (!first.isFile()) return { error: "bodyFile must be a regular file" };
+    if (first.size > BigInt(BODY_MAX_BYTES)) return { error: tooLarge };
+
+    const flags = fs.constants.O_RDONLY | (process.platform === "win32" ? 0 : (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0));
+    const fd = fs.openSync(real, flags);
+    try {
+      const st = fs.fstatSync(fd, { bigint: true });
+      if (!st.isFile() || !sameFileId(first, st) || fs.realpathSync.native(real) !== real) return { error: "bodyFile changed before it could be read" };
+      if (st.size > BigInt(BODY_MAX_BYTES)) return { error: tooLarge };
+      // A file that grows after the stat cannot cause an unbounded read or send an oversized body.
+      bytes = Buffer.alloc(BODY_MAX_BYTES + 1);
+      let used = 0;
+      while (used < bytes.length) {
+        const n = fs.readSync(fd, bytes, used, bytes.length - used, used);
+        if (n === 0) break;
+        used += n;
+      }
+      if (used > BODY_MAX_BYTES) return { error: tooLarge };
+      bytes = bytes.subarray(0, used);
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return { error: "bodyFile or the session's scratch directory does not exist or cannot be read" };
+  }
+  try {
+    return { body: new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes) };
+  } catch {
+    return { error: "bodyFile must be valid UTF-8" };
+  }
+}
+
 export function registerPrPack(pi: Pick<ExtensionAPI, "registerTool">, deps: PrPackDeps): string[] {
   const names: string[] = [];
   for (const t of PR_TOOLS) {
@@ -396,7 +446,20 @@ export function registerPrPack(pi: Pick<ExtensionAPI, "registerTool">, deps: PrP
           const { cwd: _cwd, ...rest } = params;
           params = rest;
         }
-        // attach (pr_create, pr_attach): the entries and the files, checked against the PR's checkout before anything else runs (prattach.ts)
+        if (t.op === "pr_create") {
+          const { bodyFile, ...rest } = params;
+          const refuseBody = (reason: string) => failure(`pr_create: ${reason}; nothing was done.`, { decision: "bad_request" });
+          if ((params.body === undefined) === (bodyFile === undefined)) return refuseBody("give exactly one of body and bodyFile");
+          if (bodyFile !== undefined) {
+            if (typeof bodyFile !== "string" || !bodyFile) return refuseBody("bodyFile must be a file path");
+            const scope = s.bodyFileContext?.();
+            if (!scope) return refuseBody("bodyFile cannot be used when the session's scratch directory is disabled");
+            const result = readPrBodyFile(bodyFile, scope.scratchDir, scope.env);
+            if ("error" in result) return refuseBody(result.error);
+            params = { ...rest, body: result.body };
+          }
+        }
+        // attach (pr_create, pr_attach): the entries and the files, checked against the PR's checkout before the PR checks run (prattach.ts)
         let attachFiles: AttachFile[] = [];
         let attachTop = "";
         const attachNotAsked = t.op === "pr_create" && (params.attach === undefined || (Array.isArray(params.attach) && params.attach.length === 0));
