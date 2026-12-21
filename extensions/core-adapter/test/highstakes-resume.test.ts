@@ -46,7 +46,7 @@ test("an incomplete high-stakes run resumes while nothing changed; its verdict i
   const first = await incompleteRun(a, w);
   assert.equal((await traces(w, "high_stakes")).filter((e) => e.kind === "incomplete").length, 1);
   const r = await resume(a, first);
-  assert.equal(r.blocked, null, String(r.blocked)); // the model is the high-stakes one, not the reviewer role map's
+  assert.equal(r.blocked, null, String(r.blocked)); // the run's model is still on the reviewer list
   assert.deepEqual((await traces(w, "review_high_stakes_refused")).map((e) => e.reason), []);
   await endResumed(a, first, r, PASS);
   const stop = Date.now() + 10_000;
@@ -78,6 +78,23 @@ test("the incomplete run survives a reload and still resumes", async (t) => {
   await tick(50);
   const r = await resume(b, first);
   assert.equal(r.blocked, null, String(r.blocked));
+});
+
+test("a high-stakes resume after reload says it takes no items in the message and receipt", async (t) => {
+  const { w, a } = await standing(t);
+  const first = await incompleteRun(a, w);
+  const dir = bindingOf(first.input)!.verdictDir!;
+  await a.down();
+  const b = await w.adapter("reload");
+  const id = "resume-no-items";
+  const input = { action: "resume", id: `run-${first.id}`, message: "Continue." };
+  await b.fire("message_end", { message: { role: "assistant", content: [{ type: "toolCall", id, name: "subagent", arguments: input }] } });
+  assert.equal(await b.fire("tool_call", { toolName: "subagent", toolCallId: id, input }), undefined);
+  const result = await b.fire("tool_result", { toolName: "subagent", toolCallId: id, input, details: { runId: `run-${id}` }, content: [{ type: "text", text: "started" }], isError: false }) as { content?: { text: string }[] } | undefined;
+  const line = "This resumed review takes no items.";
+  assert.equal(input.message, `Continue.\n\n${line}`);
+  assert.ok(result?.content?.some((c) => c.text === line));
+  assert.equal(fs.existsSync(`${dir}/items.json`), false);
 });
 
 test("a run incomplete in a checkout that is not the session's resumes there: its verdict keeps that checkout's head", async (t) => {

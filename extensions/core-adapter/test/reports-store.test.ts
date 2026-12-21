@@ -342,6 +342,7 @@ test("a report of a done entry reopens it with the earlier done kept in the reas
   const entries = foldRows(readRows(store.file));
   const ea = entries.find((e) => e.key === a.key)!;
   assert.deepEqual([ea.state, ea.pr, ea.reason], ["open", null, "reopened after done (PR #12)"]);
+  assert.match(renderList([ea]), /reason "reopened after done \(PR #12\)"/);
   assert.equal(entries.find((e) => e.key === b.key)!.state, "dropped");
   assert.ok(readRows(store.file).some((r) => r.row === "state" && r.key === a.key && r.state === "done"), "the done row stays");
 });

@@ -38,6 +38,8 @@ async function build() {
   };
   setPage(BAD);
   const a = await w.adapter("startup");
+  const ledger = await a.tool("foreman_ledger")!.execute("init", { action: "init", topic: "widget" }, undefined, undefined, a.ctx) as { details: { decision: string } };
+  assert.equal(ledger.details.decision, "done");
   return { w, a, scratch, pagePath, copy: w.planFile, setPage };
 }
 const shared = () => (made ??= build());

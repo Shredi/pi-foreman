@@ -1,6 +1,7 @@
 // pi-foreman core adapter: wires the Python core into Pi (design §§5-7, 9).
 import { capSentSummary, checkCappedSummary, shrinkPreviousSummary } from "./summaryshrink.ts";
 import * as fs from "node:fs";
+import { randomUUID } from "node:crypto";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -19,7 +20,7 @@ import { addonHeadLines, addonTailLines, bridgeLines, childExtensionFileLines, c
 import { childHandoffDirs, isSelfHost, openedHandoffDirs, literalOwnedDirs, npmRootOnce, ownedRoots, ownHandoffDirs, underOwned } from "./owned.ts";
 import { recheckExempt } from "./recheckexempt.ts";
 import type { OwnedRoots } from "./owned.ts";
-import { launchNeedsNestedRefusal, sessionRootInputs, sessionScratchRoot, treeCeilingOf, treeRootOf } from "./worktreeroot.ts";
+import { launchNeedsNestedRefusal, mainCheckoutOf, sessionRootInputs, sessionScratchRoot, treeCeilingOf, treeRootOf } from "./worktreeroot.ts";
 import { baseFloorEnv, unreadableWriteText, denialFragment, denialSentence, gateEvaluate, gitFacts, reviewGitFacts } from "./gate.ts";
 import { protectedBranchHit, protectedSet } from "./floors.ts";
 import type { FloorEnv } from "./floors.ts";
@@ -285,7 +286,7 @@ import { SteerReader } from "./steer.ts";
 import { HOLD_DESCRIPTION, HOLD_NEEDS_NOTE_TEXT, HOLD_NONE_TEXT, HOLD_NOTE_MAX, HOLD_OFF_TEXT, HOLD_SET_TEXT, HOLD_TOOL, holdPrWatchWarning } from "./hold.ts";
 import { FLOORS, floorOf, isRisk, RISKS, riskSet } from "./tierfloor.ts";
 import { foremanTriage, GATED_TOOLS, isTriaged, OUTWARD_TOOLS, SCOPED_LOWERING_RULE, SCOPE_MAX, triageAdvice, triageGateBlock, triageRefusals, TRIAGE_RULES, TRIAGE_TOOL, triageScope, trivialPathAdvice, type TriageFacts, type TriageRefusal } from "./triage.ts";
-import { allowedShellDirs, editModeAdvice, editModeBlock, editModeOf, projectChange, scratchDirOf } from "./editmode.ts";
+import { allowedShellDirs, editModeAdvice, editModeBlock, editModeOf, projectChange, scratchDirOf, scratchRoot as editScratchRoot } from "./editmode.ts";
 import type { EditMode } from "./editmode.ts";
 import { familyWarnings, modelGaps, splitSpec } from "./modelcheck.ts";
 import { ChildLadder, childMaxTurns, climbHint, contextCap, topClimbHint, hasStrongRung, LadderState, ledgerLines, onBottomRung, RANK_CAPPED_REASON, revisionClimb, strongAbove, strongOnRevision, type Climb } from "./ladder.ts";
@@ -302,7 +303,7 @@ import { buildCeremonyState, buildDirtyBase, CEREMONY_ENTRY, DIRTY_BASE_ENTRY, r
 import { PLAN_SAME_BATCH_LINE, PlanReviews, claimsHintLine, planDiffLines, planFactsBlock, earlierLinesOf, planPathsOf, planReviewLostNotice, planReviewOn, planReviewRounds, planReviewRefusalText, planReviewResults, planReviewSection } from "./planreview.ts";
 import { restoreRoundState, ROUND_STATE_FILE, roundStateDir, writeRoundState } from "./roundstate.ts";
 import { launchEntries } from "./ladder.ts";
-import { ensureSessionFolder, folderLine, primaryCheckout, type SessionFolder } from "./sessionfolder.ts";
+import { ensureSessionFolder, folderLine, primaryCheckout, refreshSessionFolder, type FolderChildState, type SessionFolder } from "./sessionfolder.ts";
 import { climbNotesOf, rungNote } from "./launchreceipt.ts";
 import { liftSizing, mcpDescription, misplacedHint, subagentDescription, planSizing, prependProbe, rungOfModel, sizingConfig, sizingTrace, takeLaunchFlags, takeSizing, topModel as sizingTopModel, type EntryPlan, type RungContext } from "./sizing.ts";
 import { ManifestRecorder, manifestOwner, recordEntries } from "./manifest.ts";
@@ -526,6 +527,8 @@ interface Session {
   ceremonyRestored: boolean;
   /** Foreman only: the session folder made at the first builder launch from a primary checkout (D118), else null. */
   sessionFolder: SessionFolder | null;
+  /** All-branch entry count at session_start: calls before this boundary may outlive this adapter's run sets. */
+  folderStartEntries: number | null;
   /** Foreman only: a builder already ran in the session's own (primary) checkout, so no session folder is made later (persisted with the folder entry). */
   primaryWork: boolean;
   /** Foreman only: the launch line named why no session folder is made. */
@@ -717,6 +720,8 @@ export interface AdapterDeps {
   platform?: string;
   /** Tests: the clock the pressure file's staleness is judged by. */
   pressureNow?: () => number;
+  /** Tests: the clock the parent's child-ask watch judges deadlines by (default: Date.now). */
+  childAskNow?: () => number;
   /** Tests: replaces the call of scripts/foreman_pressure.py (a fixture sampler); the args are its argv. */
   pressureRun?: (args: string[], signal?: AbortSignal) => Promise<{ ok: boolean; text: string }>;
   /** Tests: the running Pi version the doctor compares the add-on's peer range against (default: Pi's VERSION export). */
@@ -890,7 +895,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     return {
       policy,
       now: Date.now(),
-      lastTouch: s.selfWarm.lastCacheTouch(),
+      lastTouch: snap.touch,
+      prefixTouch: snap.prefixTouch,
       stretchStartAt: snap.stretchStartAt,
       nextWarmAt: snap.state === "watching" && snap.budget ? snap.nextWarmAt : null,
       spanEndAt: snap.spanEndAt,
@@ -1399,6 +1405,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       ceremonyEntry: JSON.stringify(emptyCeremonyState()),
       ceremonyRestored: false,
       sessionFolder: null,
+      folderStartEntries: null,
       primaryWork: false,
       primaryNoted: false,
       mem: new ReviewMemory(),
@@ -2338,6 +2345,45 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     }
   }
 
+  /** A positive answer is evidence of activity. Zero, timeouts and older packages are not evidence of an empty fleet. */
+  function folderFleetActive(): Promise<boolean> {
+    return new Promise((resolve) => {
+      let off: (() => void) | undefined;
+      const finish = (active: boolean) => {
+        clearTimeout(timer);
+        off?.();
+        resolve(active);
+      };
+      const timer = setTimeout(() => finish(false), 100);
+      try {
+        const requestId = randomUUID();
+        off = pi.events.on(`subagents:rpc:v1:reply:${requestId}`, (raw) => {
+          const reply = raw as { success?: unknown; data?: { fleet?: { totalActive?: unknown } } } | null;
+          const n = reply?.data?.fleet?.totalActive;
+          finish(reply?.success === true && typeof n === "number" && n > 0);
+        });
+        pi.events.emit("subagents:rpc:v1:request", { version: 1, method: "status", requestId });
+      } catch {
+        finish(false);
+      }
+    });
+  }
+
+  async function folderChildState(s: Session, ctx: ExtensionContext): Promise<FolderChildState> {
+    if (s.activeRuns.size || s.pendingLaunches.size) return "active";
+    if (await folderFleetActive() || s.activeRuns.size || s.pendingLaunches.size) return "active";
+    const entries = ctx.sessionManager.getEntries?.();
+    const before = s.folderStartEntries;
+    if (!entries || before === null) return "unknown";
+    for (const [i, entry] of entries.entries()) {
+      if (entry.type !== "message" || entry.message.role !== "assistant") continue;
+      for (const c of entry.message.content) {
+        if (c.type === "toolCall" && c.name === "subagent" && (i < before || actionOf(c.arguments) === "steer")) return "unknown";
+      }
+    }
+    return "none";
+  }
+
   /**
    * D118: the folder a launch entry without `cwd` runs in. A foreman session at standard or heavy tier in a primary checkout makes its own linked worktree at
    * the first builder launch and every later entry without `cwd` gets it; an explicit `cwd` (also `workdir`, `worktree`) is left alone. Returns the launch line,
@@ -2405,6 +2451,11 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       const o = manifestOwner({ id: s.id, isChild: false }, process.env);
       await recordEntries([{ kind: "worktree", path: r.folder.path, branch: r.folder.branch }], { ...o, stateDir: manifestCtx(s, ctx.cwd).stateDir }, (args) => runScript(s, "foreman_close.py", args, 15_000), (k, why) => s.trace?.emit({ event: "manifest_record_failed", kind: k.kind, error: why }));
       s.trace?.emit({ event: "session_folder", path: r.folder.path, branch: r.folder.branch, base: r.base });
+    } else {
+      const main = mainCheckoutOf(s.cwd);
+      r.staleNote = main
+        ? await refreshSessionFolder({ main, folder: r.folder, childState: () => folderChildState(s, ctx) })
+        : "not checked against the base: the primary checkout could not be found";
     }
     for (const e of bare) e.cwd = r.folder.path;
     return { line: folderLine(r), ...(primary ? { primary } : {}) };
@@ -2950,11 +3001,13 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   pi.on("session_start", async (event, ctx) => {
     markCoreStarted(core.claim); // from here on no other copy may take the claim over (registry.ts)
     toolUsage = new ToolUsageTracker();
+    const folderStartEntries = ctx.sessionManager.getEntries?.().length ?? null;
     // First: startSession, intercom and the sidebar read the identity env, and pi-intercom (loaded after this extension) reads PI_INTERCOM_STABLE_ID.
     const restored = restoreIdentity({ env: process.env, reason: event.reason, piSessionId: ctx.sessionManager.getSessionId?.() ?? "", branch: (ctx.sessionManager.getBranch?.() ?? []) as unknown[], currentName: pi.getSessionName?.(), setSessionName: (name) => pi.setSessionName?.(name) });
     let s: Session;
     try {
       s = await startSession(ctx);
+      s.folderStartEntries = folderStartEntries;
       startErrors.delete(s.id);
     } catch (e) {
       const text = startFailText(e);
@@ -4021,7 +4074,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   const childAskWatches = new Map<string, ChildAskWatch>();
   const childAskWatchFor = (s: Session, ctx: ExtensionContext): ChildAskWatch => {
     let w = childAskWatches.get(s.id);
-    if (!w) childAskWatches.set(s.id, (w = new ChildAskWatch((a, signal) => answerChildAsk(s, ctx, a, signal), (e) => reportChildAsk(s, e, ctx))));
+    if (!w) childAskWatches.set(s.id, (w = new ChildAskWatch((a, signal) => answerChildAsk(s, ctx, a, signal), (e) => reportChildAsk(s, e, ctx), undefined, deps.childAskNow)));
     return w;
   };
   // D3: answers of asks whose run ended while the child waited, and the run -> launch map of resumes (childaskpark.ts); memory only, per session
@@ -7443,17 +7496,19 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     }
   }
 
-  /** The resumed reviewer's items go into its record folder, where the child's `review_verdict` reads them on every call (the child's binding is fixed at its start). Best effort: without the file the child keeps its first items. */
-  function resumeItemsSidecar(s: Session, input: Record<string, unknown>, items: ItemId[]): void {
+  /** Store the resumed reviewer's items, best effort; confirm them with the same reader `review_verdict` uses. */
+  function resumeItemsSidecar(s: Session, input: Record<string, unknown>, items: ItemId[]): boolean {
     const target = resumeTarget(input);
     const launch = target ? launchOfRun(s, target) : undefined;
-    if (!launch) return;
+    if (!launch) return false;
     try {
       const dir = recordDir(s.agentDir, s.id, launch);
       makeRecordDir(dir);
       writeItemsSidecar(dir, items);
+      const stored = readItemsSidecar(dir);
+      return stored !== null && stored.length === items.length && stored.every((id, i) => id === items[i]);
     } catch {
-      // the child keeps its first items
+      return false;
     }
   }
 
@@ -7469,7 +7524,20 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     if (actionOf(input) === "resume" && !s.isChild) {
       resumeVerdictDir(s, input);
       resumeScratchDir(s, input);
-      if (flags?.resumeItems) resumeItemsSidecar(s, input, flags.resumeItems);
+      let line = "";
+      let note = "";
+      if (flags?.highStakes) {
+        line = note = "This resumed review takes no items.";
+      } else if (flags?.resumeItems) {
+        if (resumeItemsSidecar(s, input, flags.resumeItems)) {
+          line = `Your items for this resumed review: ${flags.resumeItems.join(", ") || "none"}.`;
+          note = `${line} Use \`items\` on a resume to include other open items.`;
+        } else {
+          note = `The resumed review's scope could not be stored. The reviewer falls back to an earlier stored list or its first-launch binding. Use \`items\` on a new resume to name a list within the limit of ${MAX_ITEMS} items.`;
+        }
+      }
+      if (line && typeof input.message === "string" && input.message !== "null" && input.message.trim()) input.message = `${input.message.trimEnd()}\n\n${line}`;
+      if (note) s.launchNotices.set(toolCallId, [...(s.launchNotices.get(toolCallId) ?? []), note]);
     }
     const role = singleLaunchRole(input);
     if (!role) return null;
@@ -7645,20 +7713,26 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         // a write in the tool batch of a still-open [plan-review] launch (also one nested in a codemode call): the reviewer reads these bytes
         owner.planReviews.refreshLaunch(written.plan.path, written.plan.hash, written.plan.markdown, owner.launchBatch.generation);
         owner.claimChecks.refreshLaunch(written.plan.path, written.plan.hash, owner.launchBatch.generation); // the claim-check explorer of this batch reads these bytes
-        const issues = planFormIssues(written.plan.markdown, { requiredHeadings: PLAN_REQUIRED_HEADINGS });
-        if (issues.length > 0) planFormNote = `pi-foreman: the plan form is wrong (${issues.join("; ")}). Fix it now; a [plan-review] launch is refused until it is fixed. The first ## section must be a non-empty ## Summary (## For the owner is still accepted), followed by a ## Where this belongs section.`;
-        if (written.plan.kind === "html" && typeof wrotePath === "string" && wrotePath.endsWith(".md")) planFormNote = `pi-foreman: plan-${written.plan.topic}.md is generated from plan-${written.plan.topic}.html; edit the page, not the copy. The copy was written again from the page.${planFormNote ? `\n${planFormNote}` : ""}`;
-        // jargon in the Summary is advice on its own line, never a form fault and never a refusal
-        const jargon = ownerSectionIssues(written.plan.markdown).find((i) => i.startsWith("jargon: "));
-        if (jargon) planFormNote += `${planFormNote ? "\n" : ""}pi-foreman: advice: the Summary section reads like jargon (${jargon.slice("jargon: ".length)}); the user reads it cold, write it in plain words. This never blocks a review.`;
-        // a Summary that misses a part of its form is advice on its own line too, never a refusal
-        const hints = ownerFormHints(written.plan.markdown);
-        if (hints.length) planFormNote += `${planFormNote ? "\n" : ""}pi-foreman: advice: the Summary section misses parts of its form (${hints.join("; ")}): a **Goal:** paragraph, numbered steps, boxes at the end. This never blocks a review.`;
-        // before the first [plan-review] of a lineage: advice to have an inexpensive explorer check the code claims (once per plan path, tool result only)
-        if (issues.length === 0 && owner.ceremony.tier !== "trivial" && !owner.planReviews.lineage(written.plan.path) && !owner.claimsHinted.has(written.plan.path)) {
-          owner.claimsHinted.add(written.plan.path);
-          planFormNote += `${planFormNote ? "\n" : ""}${claimsHintLine(written.plan.path)}`;
+        const bound = boundLedger(owner.markerDir, owner.id);
+        const ledgerTopic = bound ? /^LEDGER[-._](.+)\.md$/i.exec(path.basename(bound))?.[1] : undefined;
+        const checkpointPath = owner.plan?.path;
+        const abs = resolveToolPath(wrotePath, ctx.cwd, os.homedir());
+        if (written.plan.topic === ledgerTopic || (abs && checkpointPath && samePath(abs, checkpointPath))) {
+          const issues = planFormIssues(written.plan.markdown, { requiredHeadings: PLAN_REQUIRED_HEADINGS });
+          if (issues.length > 0) planFormNote = `pi-foreman: the plan form is wrong (${issues.join("; ")}). Fix it now; a [plan-review] launch is refused until it is fixed. The first ## section must be a non-empty ## Summary (## For the owner is still accepted), followed by a ## Where this belongs section.`;
+          // jargon in the Summary is advice on its own line, never a form fault and never a refusal
+          const jargon = ownerSectionIssues(written.plan.markdown).find((i) => i.startsWith("jargon: "));
+          if (jargon) planFormNote += `${planFormNote ? "\n" : ""}pi-foreman: advice: the Summary section reads like jargon (${jargon.slice("jargon: ".length)}); the user reads it cold, write it in plain words. This never blocks a review.`;
+          // a Summary that misses a part of its form is advice on its own line too, never a refusal
+          const hints = ownerFormHints(written.plan.markdown);
+          if (hints.length) planFormNote += `${planFormNote ? "\n" : ""}pi-foreman: advice: the Summary section misses parts of its form (${hints.join("; ")}): a **Goal:** paragraph, numbered steps, boxes at the end. This never blocks a review.`;
+          // before the first [plan-review] of a lineage: advice to have an inexpensive explorer check the code claims (once per plan path, tool result only)
+          if (issues.length === 0 && owner.ceremony.tier !== "trivial" && !owner.planReviews.lineage(written.plan.path) && !owner.claimsHinted.has(written.plan.path)) {
+            owner.claimsHinted.add(written.plan.path);
+            planFormNote += `${planFormNote ? "\n" : ""}${claimsHintLine(written.plan.path)}`;
+          }
         }
+        if (written.plan.kind === "html" && typeof wrotePath === "string" && wrotePath.endsWith(".md")) planFormNote = `pi-foreman: plan-${written.plan.topic}.md is generated from plan-${written.plan.topic}.html; edit the page, not the copy. The copy was written again from the page.${planFormNote ? `\n${planFormNote}` : ""}`;
       }
     } else if (owner && wroteFile) {
       // `rulings-<topic>.md` is the rulings sidecar of an HTML plan: the copy is derived again, with or without a plan page open
@@ -8379,6 +8453,13 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       isChild: s.isChild,
       packOn: s.prPack,
       config: prOpsConfig(s),
+      bodyFileContext: () => {
+        const { mode, scratchDir } = editModeOfSession(s);
+        if (mode === "readonly") return null;
+        const workspace = nativeResolver(workspaceOf(s.cwd).root);
+        const scratch = workspace && editScratchRoot(workspace, scratchDir, platform);
+        return scratch ? { scratchDir: scratch, env: floorEnvOf(s, ctx.cwd, sessionDirOf(ctx)) } : null;
+      },
       gateOn: get(s.config.config, "ceremony.reviewBeforePr") !== false,
       cover: (cwd, head) => coverHead(s, head, cwd),
       reviewed: async () => {

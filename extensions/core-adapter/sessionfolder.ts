@@ -36,7 +36,8 @@ function git(cwd: string, args: string[], timeout: number = GIT_TIMEOUT_MS): Pro
     try {
       execFile("git", args, { cwd, encoding: "utf8", timeout, windowsHide: true, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } }, (err, stdout, stderr) => {
         const code = err ? (typeof (err as { code?: unknown }).code === "number" ? ((err as { code: number }).code) : 1) : 0;
-        resolve({ code, out: String(stdout ?? "").trim(), err: String(stderr ?? "").trim() || (err ? err.message : "") });
+        const out = String(stdout ?? "");
+        resolve({ code, out: args.includes("-z") ? out : out.trim(), err: String(stderr ?? "").trim() || (err ? err.message : "") });
       });
     } catch {
       resolve({ code: 1, out: "", err: "" });
@@ -140,6 +141,92 @@ export async function ensureSessionFolder(i: { cwd: string; sessionId: string; s
     return { ok: true, folder: picked, base: base.base, created: true, dirty, ahead, ...(base.staleNote ? { staleNote: base.staleNote } : {}) };
   } catch (err) {
     return refuse(`the session folder cannot be made: ${(err as Error).message}.`);
+  }
+}
+
+async function probe(cwd: string, ...args: string[]): Promise<string> {
+  const r = await git(cwd, ["--no-optional-locks", ...args]);
+  if (r.code !== 0) throw new Error(r.err || `git ${args[0]} exited ${r.code}`);
+  return r.out;
+}
+
+/** The recorded folder must still be the same registered linked worktree, not just a checkout of the same branch name. */
+async function folderMismatch(main: string, folder: SessionFolder): Promise<string | undefined> {
+  const dir = folder.path;
+  if (!fs.lstatSync(path.join(dir, ".git"), { throwIfNoEntry: false })?.isFile()) return ".git is not a linked worktree file";
+  const real = fs.realpathSync.native;
+  const recorded = real(dir);
+  if (real(await probe(dir, "rev-parse", "--show-toplevel")) !== recorded) return "top-level path differs";
+  const common = async (cwd: string) => real(path.resolve(cwd, await probe(cwd, "rev-parse", "--git-common-dir")));
+  if (await common(dir) !== await common(main)) return "git common directories differ";
+  const branch = await probe(dir, "rev-parse", "--symbolic-full-name", "HEAD");
+  if (branch !== `refs/heads/${folder.branch}`) return `current branch is ${branch.replace(/^refs\/heads\//, "")}, expected ${folder.branch}`;
+  const list = await probe(main, "-c", "core.quotePath=false", "worktree", "list", "--porcelain");
+  const registered = list.split(/\r?\n\r?\n/).some((entry) => {
+    const [top, ...fields] = entry.split(/\r?\n/);
+    if (!top.startsWith("worktree ") || !fields.includes(`branch refs/heads/${folder.branch}`)) return false;
+    try { return real(top.slice("worktree ".length)) === recorded; } catch { return false; }
+  });
+  if (!registered) return "path and branch are not registered together";
+}
+
+export type FolderChildState = "none" | "active" | "unknown";
+
+/** Best-effort refresh of a reused folder; failures are launch notes, not launch refusals. */
+export async function refreshSessionFolder({ main, folder, childState }: { main: string; folder: SessionFolder; childState: () => Promise<FolderChildState> }): Promise<string | undefined> {
+  const notes: string[] = [];
+  const note = (text?: string) => [...notes, ...(text ? [text] : [])].join("; ") || undefined;
+  const notRecorded = (why: string) => `the folder is not the recorded session folder (${why})`;
+  let behind: number | undefined;
+  let own: number | undefined;
+  const dir = folder.path;
+  try {
+    const mismatch = await folderMismatch(main, folder);
+    if (mismatch) return note(`not updated: ${notRecorded(mismatch)}`);
+    const base = await baseOf(main);
+    if ("error" in base) return note(`not checked against the base: ${base.error}`);
+    if (base.staleNote) notes.push(`fetch failed; compared with the last fetched ${base.base}`);
+    const sha = await probe(main, "rev-parse", "--verify", base.base === "HEAD" ? "HEAD" : `refs/remotes/${base.base}^{commit}`);
+    const label = base.base === "HEAD"
+      ? `the primary checkout's ${await probe(main, "rev-parse", "--abbrev-ref", "HEAD")} at ${await probe(main, "rev-parse", "--short", sha)}`
+      : base.base;
+    behind = Number(await probe(dir, "rev-list", "--count", `HEAD..${sha}`));
+    own = Number(await probe(dir, "rev-list", "--count", `${sha}..HEAD`));
+    const dirty = async () => (await probe(dir, "status", "--porcelain", "--untracked-files=normal")) !== "";
+    const changed = await dirty();
+    if (behind === 0) return note();
+    const warn = (why: string) => note(`the session folder is ${behind} commits behind ${label}; not updated: ${why}`);
+    const changes = "uncommitted or untracked changes";
+    if (changed || own > 0) return warn([...(changed ? [changes] : []), ...(own > 0 ? [`${own} own commits`] : [])].join(", "));
+    // Only added paths can be untracked in a clean checkout. -z preserves literal names; a blocking ignored parent is left to merge's own check.
+    const incoming = await probe(dir, "diff", "--no-ext-diff", "--name-only", "--diff-filter=A", "--no-renames", "-z", "HEAD", sha, "--");
+    for (const p of incoming.split("\0").filter(Boolean)) {
+      try {
+        const st = fs.lstatSync(path.join(dir, p), { throwIfNoEntry: false });
+        if (st && !st.isDirectory()) return warn(`it would overwrite untracked file ${p}`);
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code !== "ENOTDIR") throw e;
+      }
+    }
+    const whyChild = (state: FolderChildState) => state === "none" ? null : state === "active" ? "a child run is active" : "child state unknown";
+    const why = whyChild(await childState());
+    if (why) return warn(why);
+    const still = whyChild(await childState());
+    if (still) return warn(still);
+    // The child-state RPC may wait while the worktree changes. Recheck after it returns.
+    const recheck = await folderMismatch(main, folder);
+    if (recheck) return warn(notRecorded(recheck));
+    if (await dirty()) return warn(changes);
+    // Branch merge options can select a different operation entirely (e.g. --squash or --quit).
+    const merge = await git(dir, ["-c", `branch.${folder.branch}.mergeOptions=`, "merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", sha]);
+    if (merge.code !== 0) return warn(merge.err || `git merge exited ${merge.code}`);
+    const head = await git(dir, ["--no-optional-locks", "rev-parse", "--verify", "HEAD"]);
+    if (head.code !== 0) return warn(`could not verify HEAD after git merge: ${head.err || `git rev-parse exited ${head.code}`}`);
+    if (head.out !== sha) return warn(`git merge left HEAD at ${head.out}, not the target ${sha}`);
+    return note(`brought up to ${label} (${behind} commits)`);
+  } catch (e) {
+    const counts = [behind === undefined ? null : `${behind} commits behind`, own === undefined ? null : `${own} own commits`].filter(Boolean).join(", ");
+    return note(`not checked against the base: ${(e as Error).message}${counts ? ` (${counts})` : ""}`);
   }
 }
 

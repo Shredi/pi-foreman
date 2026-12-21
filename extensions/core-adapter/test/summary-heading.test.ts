@@ -51,9 +51,16 @@ test("the facts line says Summary section in each variant", () => {
   }
 });
 
-test("the refusal and the write note name the heading", async (t) => {
+async function boundPlan(t: Parameters<typeof world>[0]) {
   const w = world(t);
   const a = await w.adapter("startup");
+  const ledger = await a.tool("foreman_ledger")!.execute("init", { action: "init", topic: "widget" }, undefined, undefined, a.ctx) as { details: { decision: string } };
+  assert.equal(ledger.details.decision, "done");
+  return { w, a };
+}
+
+test("the refusal and the write note name the heading", async (t) => {
+  const { w, a } = await boundPlan(t);
   fs.writeFileSync(w.planFile, `# W\n\n${REST}`);
   assert.match((await a.call("write", { path: w.planFile, content: "x" })).note, /must be a non-empty ## Summary \(## For the owner is still accepted\)/);
   const r = await a.reviewLaunch();
@@ -64,8 +71,7 @@ test("the refusal and the write note name the heading", async (t) => {
 const ADVICE = /\npi-foreman: advice: the Summary section reads like jargon \(`src\/a\.ts`[^)]*\); the user reads it cold, write it in plain words\. This never blocks a review\.$/;
 
 test("jargon in the Summary gets an advice line and never blocks a review", async (t) => {
-  const w = world(t);
-  const a = await w.adapter("startup");
+  const { w, a } = await boundPlan(t);
   fs.writeFileSync(w.planFile, "# W\n\n## Summary\n\nWe change `src/a.ts`.\n\n" + REST);
   const r = await a.call("write", { path: w.planFile, content: "x" });
   assert.match(r.note, /^ok\npi-foreman: advice: the Summary section reads like jargon/);
@@ -74,8 +80,7 @@ test("jargon in the Summary gets an advice line and never blocks a review", asyn
 });
 
 test("a form fault and jargon give both lines, form first; a clean plan gets neither", async (t) => {
-  const w = world(t);
-  const a = await w.adapter("startup");
+  const { w, a } = await boundPlan(t);
   fs.writeFileSync(w.planFile, "# W\n\n## Goal\nx\n\n## Summary\n**Goal:** We change `src/a.ts`.\n\n1. Ship it.\n\n## Where this belongs\nThe harness.\n");
   const r = await a.call("write", { path: w.planFile, content: "x" });
   assert.match(r.note, /^ok\npi-foreman: the plan form is wrong \(not the first ## section\)/);
@@ -248,8 +253,7 @@ test("alert markers: a box inside a plain quote loses its marker as on the page"
 });
 
 test("the write result names the form hints of a Summary and gives none for a complete one", async (t) => {
-  const w = world(t);
-  const a = await w.adapter("startup");
+  const { w, a } = await boundPlan(t);
   fs.writeFileSync(w.planFile, "# W\n\n## Summary\n\nWe ship the widget.\n\n" + REST);
   const r = await a.call("write", { path: w.planFile, content: "x" });
   assert.match(r.note, /pi-foreman: advice: the Summary section misses parts of its form \(.*\): a \*\*Goal:\*\* paragraph, numbered steps, boxes at the end\. This never blocks a review\./);

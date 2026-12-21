@@ -176,6 +176,60 @@ test("foreman_reports: list opens with the data line; group and set change the e
   }
 });
 
+test("foreman_reports list: member lookup resolves to one group and key overrides state", async (t) => {
+  const a = await rig(t);
+  for (const subject of ["alpha", "beta", "unrelated"]) await a.call("foreman_report", { ...REPORT, subject });
+  const [first, member] = foldRows(a.rows()).map((e) => e.key);
+  await a.call("foreman_reports", { action: "group", keys: [first, member], name: "both" });
+  await a.call("foreman_reports", { action: "set", key: first, state: "done", pr: 7 });
+  for (const key of [first, member, member.slice(0, 4)]) {
+    const result = await a.call("foreman_reports", { action: "list", key, state: "open" });
+    assert.equal(result.isError, false);
+    const [header, entry, note, ...rest] = result.text.split("\n");
+    assert.equal(header, DATA_LINE);
+    assert.ok(entry.startsWith(`- ${first} [done]`), entry);
+    assert.ok(entry.includes(`members ${first}, ${member}`), entry);
+    assert.match(note, /state filter ignored/);
+    assert.deepEqual(rest, []);
+  }
+});
+
+test("foreman_reports list: display caps are 160, but key lists stored text, label and reason uncut", async (t) => {
+  const a = await rig(t);
+  const store = storeFor(a.project);
+  fs.mkdirSync(store.dir, { recursive: true });
+  const what = "w".repeat(180), label = "l".repeat(180), reason = "r".repeat(180);
+  fs.writeFileSync(store.file, [
+    { row: "report", key: "abcd00112233", id: "1", kind: "rule", subject: "alpha", what },
+    { row: "report", key: "abcd44556677", id: "2", kind: "rule", subject: "beta", what },
+    { row: "state", key: "abcd00112233", state: "planned", label },
+    { row: "state", key: "abcd44556677", state: "dropped", reason },
+  ].map((row) => JSON.stringify(row)).join("\n") + "\n");
+  const listed = await a.call("foreman_reports", { action: "list", state: "all" });
+  for (const [field, text] of [["what", what], ["round", label], ["reason", reason]]) {
+    assert.ok(listed.text.includes(`${field} "${text.slice(0, 159)}…"`), listed.text);
+    assert.ok(!listed.text.includes(text));
+  }
+  for (const [key, state, meta] of [["abcd0", "planned", `round "${label}"`], ["abcd4", "dropped", `reason "${reason}"`]]) {
+    const one = await a.call("foreman_reports", { action: "list", key });
+    assert.equal(one.isError, false);
+    assert.equal(one.text.split("\n").length, 2);
+    assert.ok(one.text.includes(`[${state}]`) && one.text.includes(`what "${what}"`) && one.text.endsWith(meta), one.text);
+  }
+});
+
+test("foreman_reports list: unknown, ambiguous and shorter-than-four prefixes are errors", async (t) => {
+  const a = await rig(t);
+  const store = storeFor(a.project);
+  fs.mkdirSync(store.dir, { recursive: true });
+  fs.writeFileSync(store.file, ["abcd00112233", "abcd44556677"].map((key) => JSON.stringify({ row: "report", key, id: key, kind: "rule", subject: key, what: "fixture" })).join("\n") + "\n");
+  for (const key of ["ffff", "abcd", "abc"]) {
+    const result = await a.call("foreman_reports", { action: "list", key });
+    assert.equal(result.isError, true);
+    assert.match(result.text, /key.*unique prefix/);
+  }
+});
+
 test("foreman_reports set on a group member is refused and names the group; the group key works", async (t) => {
   const a = await rig(t);
   await a.call("foreman_report", { ...REPORT, subject: "alpha" });
