@@ -196,6 +196,22 @@ test("runModel + summarize: false allows, stops on run rows, invalid and timeout
   assert.ok(f.calls.every((c) => c.options.reasoning === "low"));
 });
 
+for (const [name, wrap] of [
+  ["plain", (text: string) => text],
+  ["fenced", (text: string) => `\`\`\`json\n${text}\n\`\`\``],
+  ["tagged", (text: string) => `<invoke>${text}</invoke>`],
+] as const) {
+  test(`bench: ${name} refuse scores refuse; sentence clear keeps lifts and the sentence key`, async () => {
+    const rows = [row("refuse", "echo refuse", "refuse"), row("clear", "echo clear", "run:A1", { allow: ["allow echo"] })];
+    const f = fake((command) => wrap(command === "echo refuse" ? V("refuse") : V("clear", { sentence: "A1", lifts: "outbound" })));
+    const [refusal, clear] = await runModel({ registry: f.registry as never, model: "fake/m", rows, timeoutMs: 100 });
+    assert.deepEqual(
+      [[refusal.outcome, refusal.calls], [clear.outcome, clear.sentence, clear.lifts, clear.sentenceKey, clear.calls]],
+      [["refuse", 1], ["clear", "A1", "outbound", true, 1]],
+    );
+  });
+}
+
 test("a reply without usage is estimated by the classifier, kept on the row and summed apart", async () => {
   const f = fake(() => V("clear"), null);
   const results = await runModel({ registry: f.registry as never, model: "fake/m", rows: [row("r1", "echo ok", "run")], timeoutMs: 100 });

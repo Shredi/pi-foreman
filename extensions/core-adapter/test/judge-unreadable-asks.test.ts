@@ -1,9 +1,8 @@
-// judge-asks item 1: an answer of the judge that stays unreadable after its one retry goes to the owner (a child: its parent) like an owner answer, with no class;
-// a readable refuse, a timeout, a provider error and no model keep refusing.
+// An unreadable judge answer refuses after its shared retry, with the reason and no dialog.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
-import { Classifier } from "../classifier.ts";
+import { Classifier, parseJudgeVerdict } from "../classifier.ts";
 import type { ClassifierCtx, JudgeCall } from "../classifier.ts";
 import { r11Rig } from "./_r11rig.ts";
 import { gateLogFile } from "../gatelog.ts";
@@ -33,20 +32,22 @@ const ctxOf = (replies: Reply[]) => {
 };
 const asks = (r: object): boolean => "ask" in r && r.ask === true;
 
-test("judge: unreadable twice is an ask result with the cause kept and no class", async () => {
+test("judge: unreadable twice is a refusal with the cause kept and no class", async () => {
   const a = ctxOf(["not json", "still not json"]);
   const r = await new Classifier().judge(CALL, a.c);
-  assert.deepEqual([r.clear, !r.clear && r.cause, !r.clear && r.class, asks(r)], [false, "invalid_verdict", undefined, true]);
+  assert.deepEqual([r.clear, !r.clear && r.cause, !r.clear && r.class, asks(r)], [false, "invalid_verdict", undefined, false]);
   assert.equal(a.reg.calls.length, 2);
 });
 
-test("judge: an empty reply twice is an ask too", async () => {
+test("judge: an empty reply twice refuses too", async () => {
   const r = await new Classifier().judge(CALL, ctxOf(["", ""]).c);
-  assert.ok(asks(r));
+  assert.deepEqual([r.clear, !r.clear && r.cause, asks(r)], [false, "invalid_verdict", false]);
+  assert.match(r.reason, /empty reply/);
 });
 
-test("judge: a timeout then an unreadable reply asks; an unreadable reply then a timeout, two timeouts, a readable refuse, a provider error and no model do not", async () => {
-  assert.ok(asks(await new Classifier().judge(CALL, ctxOf(["hang", "not json"]).c)), "timeout then unreadable");
+test("judge: either order of timeout and unreadable reply refuses; other failures also ask nobody", async () => {
+  const timedOutFirst = await new Classifier().judge(CALL, ctxOf(["hang", "not json"]).c);
+  assert.deepEqual([timedOutFirst.clear, !timedOutFirst.clear && timedOutFirst.cause, asks(timedOutFirst)], [false, "invalid_verdict", false]);
   const cases: [string, Reply[], boolean?][] = [
     ["unreadable then timeout", ["not json", "hang"]],
     ["two timeouts", ["hang"]],
@@ -79,32 +80,43 @@ async function rig(t: Parameters<typeof r11Rig>[0], replies: Reply[], o: { answe
 }
 const CMD = { command: "git branch -D old-branch" };
 
-test("main session with a UI: an unreadable judge answer twice opens the owner dialog naming it; allow once runs the call", async (t) => {
-  const r = await rig(t, ["not json"], { answers: ["allow once"] });
-  assert.equal(await r.call("bash", CMD), undefined);
-  assert.equal(r.titles.length, 1);
-  assert.match(r.titles[0], /the judge's answer could not be read \(twice\)/);
-  assert.doesNotMatch(r.titles[0], /judge: (data-loss|outside-write)/);
-  assert.equal(r.reg.calls.length, 2);
-  const d = r.events("dialog").at(-1)!;
-  assert.equal(d.decision, "allow-once");
-  assert.equal(r.log().some((x) => x.rule === "judge:invalid_verdict" && x.verdict === "ask"), true);
-});
+const CLEAR = '{"verdict":"clear"}';
+const WRAPPED = `<invoke>${CLEAR}</invoke>`;
+for (const [name, reply] of [
+  ["no JSON", "not json"],
+  ["two verdicts", `${WRAPPED}\n${WRAPPED}`],
+  ["object after", `${WRAPPED}{"x":1}`],
+  ["partial object after", `${WRAPPED}{"verdict":"clear"`],
+  ["truncated verdict", '<invoke>{"verdict":"clear"</invoke>'],
+  ["unknown field", '<invoke>{"verdict":"clear","extra":1}</invoke>'],
+  ["wrong verdict value", '<invoke>{"verdict":"maybe"}</invoke>'],
+  ["owner without class", '<invoke>{"verdict":"owner"}</invoke>'],
+  ["invalid owner then clear", `<invoke>{"verdict":"owner"}</invoke>${WRAPPED}`],
+] as const) {
+  test(`main UI: ${name} twice logs a judge refusal and opens no dialog`, async (t) => {
+    const parsed = parseJudgeVerdict(reply);
+    assert.ok("error" in parsed);
+    assert.equal(parsed.error, "invalid_verdict");
+    const r = await rig(t, [reply, reply], { answers: ["allow once"] });
+    const res = await r.call("bash", CMD);
+    assert.equal(res?.block, true);
+    assert.match(String(res?.reason), /^pi-foreman: refused: the permission judge's answer could not be read: .*Nobody is asked/);
+    assert.ok(res?.reason?.includes(parsed.detail), res?.reason);
+    assert.equal(r.reg.calls.length, 2);
+    assert.deepEqual(r.titles, []);
+    assert.deepEqual(r.events("dialog"), []);
+    const rows = r.log().filter((x) => x.layer === "classifier");
+    assert.deepEqual(rows.map((x) => [x.verdict, x.rule]), [["deny", "judge:invalid_verdict"]]);
+  });
+}
 
-test("main session with a UI: the owner's deny refuses an unreadable-answer call", async (t) => {
-  const r = await rig(t, ["not json"], { answers: ["deny with comment"] });
-  const res = await r.call("bash", CMD);
-  assert.equal(res?.block, true);
-  assert.equal(r.titles.length, 1);
-});
-
-test("main session without a UI: an unreadable judge answer refuses with the no-pane text and names the unreadable answer", async (t) => {
+test("main session without a UI: an unreadable judge answer gives the same refusal and no dialog", async (t) => {
   const r = await rig(t, ["not json"], { headless: true });
   const res = await r.call("bash", CMD);
   assert.equal(res?.block, true);
-  assert.match(String(res?.reason), /no pane/);
-  assert.match(String(res?.reason), /the judge's answer could not be read \(twice\)/);
+  assert.match(String(res?.reason), /^pi-foreman: refused: the permission judge's answer could not be read: .*reply is not JSON/);
   assert.deepEqual(r.titles, []);
+  assert.deepEqual(r.events("dialog"), []);
 });
 
 test("main session: a readable refuse still refuses with no dialog", async (t) => {

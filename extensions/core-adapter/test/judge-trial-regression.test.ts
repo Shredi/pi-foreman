@@ -110,14 +110,14 @@ test("decoded malformed or ambiguous terminal reads refuse without retry or owne
   const scope = judgeReadScope({ cwd: root, worktree: root, agentDir: path.join(root, "agent"), config: {} })!;
   const call: JudgeCall = { tool: "bash", payload: "script", reason: "danger-inline-code: unknown", kind: "owner", role: "foreman", cwd: root, worktree: root, defaultBranch: "main", readScope: scope };
   const malformed = JSON.stringify({ verdict: "read", paths: [], extra: "private-value" });
-  for (const last of [malformed, read("f0"), `${clear}\n${malformed}\n${clear}`, `${malformed}\n${clear}`, `${clear}\n${malformed}`]) {
+  for (const last of [malformed, read("f0"), `<invoke>${read("f0")}</invoke>`, `${clear}\n${malformed}\n${clear}`, `${malformed}\n${clear}`, `${clear}\n${malformed}`]) {
     const replies = [...Array.from({ length: 20 }, (_, i) => read(`f${i}`)), last, clear];
     let calls = 0;
     const registry = { find: () => ({ id: "m" }), complete: async () => ({ content: [{ type: "text", text: replies[calls++] }], stopReason: "stop", usage: { input: 1, output: 1 } }) };
     const result = await new Classifier().judge(call, { registry: registry as never, config, provider: "fake", timeoutMs: 200 });
     assert.equal(calls, 21);
     assert.equal(!result.clear && result.cause, "model");
-    assert.equal(!result.clear && result.ask, undefined);
+    assert.ok(!("ask" in result));
     assert.match(result.reason, /read limit/i);
     assert.doesNotMatch(result.reason, /private-value/);
   }
@@ -146,7 +146,7 @@ test("final length and retry reads stop; unrelated unreadable answers retain the
     if (expected === "clear") assert.equal(result.clear, true);
     else {
       assert.equal(!result.clear && result.cause, expected);
-      assert.equal(!result.clear && result.ask, expected === "invalid_verdict" ? true : undefined);
+      assert.ok(!("ask" in result));
     }
   }
 });
@@ -200,7 +200,7 @@ test("text budget refusal takes precedence when the twentieth read exhausts both
   assert.equal(rows.at(-1)?.rounds, 20);
   assert.equal(rows.at(-1)?.readBytes, 524288);
   assert.equal(!result.clear && result.cause, "model");
-  assert.equal(!result.clear && result.ask, undefined);
+  assert.ok(!("ask" in result));
   assert.match(result.reason, /text budget/);
   assert.doesNotMatch(result.reason, /read limit|private/);
 });
@@ -282,7 +282,8 @@ test("spent early retry and copied final non-read preserve unreadable routing", 
     const result = await new Classifier().judge(call, { registry: registry as never, config, provider: "fake", timeoutMs: 200 });
     assert.equal(calls, 22);
     assert.equal(!result.clear && result.cause, "invalid_verdict");
-    assert.equal(!result.clear && result.ask, true);
+    assert.ok(!("ask" in result));
+    assert.match(result.reason, /one retry of this call was already used/);
   }
 });
 

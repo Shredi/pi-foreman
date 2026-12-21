@@ -95,8 +95,7 @@ for (const kind of ["main", "child", "headless"] as const) {
         if (state.judged > j0 || answer === "no-model") assert.match(String(res.reason), REFUSED, what);
       }
     }
-    // an answer unreadable twice goes to the owner like a normal ask (main with UI: a dialog; child and headless: the existing no-pane refusal naming
-    // the unreadable answer); the call never runs without a yes
+    // An answer unreadable twice refuses in all three session kinds, including where nobody has a pane.
     state.answer = "invalid";
     for (const line of lines.judge) {
       const d0 = dialogs();
@@ -105,14 +104,13 @@ for (const kind of ["main", "child", "headless"] as const) {
       const res = await rig.call("bash", { command: line });
       const what = `invalid (${kind}): ${line.replaceAll("\n", "\\n")}\n${JSON.stringify(res)}`;
       assert.ok(res?.block, what);
+      assert.equal(dialogs(), d0, `a dialog opened on an unreadable answer: ${what}`);
+      assert.equal(state.selected, s0, `the owner was asked: ${what}`);
       if (state.judged > j0) {
-        assert.equal(dialogs(), d0 + 1, `no dialog on an unreadable answer: ${what}`);
-        if (kind === "main") assert.equal(state.selected, s0 + 1, `the owner was not asked: ${what}`);
-        else {
-          assert.equal(state.selected, s0, `a pane-less session opened a select: ${what}`);
-          assert.match(String(res.reason), /nobody is at this session[\s\S]*could not be read/, what);
-        }
-      } else assert.equal(dialogs(), d0, what);
+        assert.equal(state.judged - j0, 2, `one retry: ${what}`);
+        assert.match(String(res.reason), REFUSED, what);
+        assert.match(String(res.reason), /the judge verdict was invalid .*reply is not JSON/, what);
+      }
     }
     // a clear runs what reached the judge
     state.answer = "clear";
