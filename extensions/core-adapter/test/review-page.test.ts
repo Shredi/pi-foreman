@@ -75,6 +75,10 @@ for (const [name, spec, labels] of [
     }
     const text = await refuse(a, w.project);
     assert.ok(text.includes(page) && text.includes(data.header), text);
+    if (located?.findingId) {
+      assert.ok(text.includes(`F1 defect (finding ${located.findingId})`));
+      assert.ok(JSON.stringify(await status(a)).includes(`F1 defect (finding ${located.findingId})`));
+    }
     assert.deepEqual([...text.matchAll(/^([FI]\w+): <choice>$/gm)].map((m) => m[1]), labels);
     await a.down("reload");
     const b = await w.adapter("reload");

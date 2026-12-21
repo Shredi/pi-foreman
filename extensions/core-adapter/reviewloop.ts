@@ -140,7 +140,7 @@ const escapeEnd = (text: string): string => text.replaceAll(END, "\\[end of revi
 const entryText = (e: CapEntry): string => escapeEnd(`${e.file ? `${e.file}${e.line ? `:${e.line}` : ""}: ` : ""}${e.text}`);
 const moreLine = (r: CapRecord): string[] => r.more ? [`+${r.more} more, see the report`] : [];
 export const reviewAnswerHeader = (r: CapRecord): string => `review ${r.run} ${r.head?.slice(0, 8) ?? "-"}`;
-const entriesOf = (r: CapRecord): string => [...r.entries.flatMap((e) => [`${e.label} ${e.kind}`, START, entryText(e), END]), ...moreLine(r)].join("\n");
+const entriesOf = (r: CapRecord): string => [...r.entries.flatMap((e) => [`${e.label} ${e.kind}${e.findingId ? ` (finding ${e.findingId})` : ""}`, START, entryText(e), END]), ...moreLine(r)].join("\n");
 
 /** The lifted FAIL's numbered findings for the reviewer's separately fenced data block. */
 export function capEarlierFindings(r: CapRecord): string {

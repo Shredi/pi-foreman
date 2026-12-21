@@ -4535,18 +4535,18 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     const stop = capVerdict(s.cap, checkout, runId, head, verdict, r.findings, r.items);
     if (!stop) return;
     if (!wasStopped) s.trace?.emit({ event: "review_loop", rule: "cap", kind: "code", runId });
+    if (stop.entries.some((e) => e.kind === "defect" && e.file)) {
+      await s.reviewRuns.findings.get(runId);
+      const ids = storedFindingIds(s.agentDir, s.usage.line.foremanSession, runId, r.occasion);
+      for (const [i, entry] of stop.entries.entries()) {
+        if (entry.kind !== "defect" || !entry.file) continue;
+        const rel = path.isAbsolute(entry.file) ? path.relative(r.cwd ?? s.cwd, entry.file) : entry.file;
+        const id = findingId(rel.replaceAll("\\", "/").replace(/^(?:\.\/)+/, ""), entry.line ?? null, r.findings[i]?.class ?? "");
+        if (ids.has(id)) entry.findingId = id;
+      }
+    }
     if (s.show && stop.entries.length) {
       try {
-        if (stop.entries.some((e) => e.kind === "defect" && e.file)) {
-          await s.reviewRuns.findings.get(runId);
-          const ids = storedFindingIds(s.agentDir, s.usage.line.foremanSession, runId, r.occasion);
-          for (const [i, entry] of stop.entries.entries()) {
-            if (entry.kind !== "defect" || !entry.file) continue;
-            const rel = path.isAbsolute(entry.file) ? path.relative(r.cwd ?? s.cwd, entry.file) : entry.file;
-            const id = findingId(rel.replaceAll("\\", "/").replace(/^(?:\.\/)+/, ""), entry.line ?? null, r.findings[i]?.class ?? "");
-            if (ids.has(id)) entry.findingId = id;
-          }
-        }
         const { page } = await s.show.note(REVIEW_PAGE_TITLE, "", renderReviewPage(checkout, stop, report));
         if (page) stop.page = { path: page, notified: !isRemoteSession(process.env) && await notifyNotePage(s, s.pageUi, page, "Review page") };
       } catch {
