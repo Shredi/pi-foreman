@@ -47,8 +47,6 @@ export interface HsRun {
   /** The head of the PASS that cleared this FAIL: a PR from the FAIL's own head opens only when it equals that head. */
   clearedAt?: string | null;
   findings?: string;
-  /** Run id used to identify exactly which FAIL a normal reviewer received across reloads. */
-  runId?: string;
   /** The git common dir of the checkout the run reviewed (null: unresolved); an old run has none, `repoKeyOf(cwd)` reads then. */
   repoKey?: string | null;
   /** The review gate key of the checkout the FAIL set, null when it set every entry, and when it set it (ms): its clear passes that entry. */
@@ -79,7 +77,6 @@ export interface HsRunId {
   id: string;
   cwd: string;
   from?: string;
-  gateKey?: string;
   head?: string | null;
   tree?: string | null;
   model?: string | null;
@@ -135,7 +132,7 @@ const strs = (x: unknown): string[] => (Array.isArray(x) ? x.filter((r): r is st
 
 function runIdsOf(list: unknown): HsRunId[] {
   if (!Array.isArray(list)) return [];
-  return list.filter((r): r is Json => isObj(r) && typeof r.id === "string" && r.id !== "" && typeof r.cwd === "string" && r.cwd !== "").map((r) => ({ id: r.id as string, cwd: r.cwd as string, ...(typeof r.from === "string" && r.from ? { from: r.from } : {}), ...(typeof r.gateKey === "string" ? { gateKey: r.gateKey } : {}), ...("head" in r && (r.head === null || typeof r.head === "string") ? { head: r.head as string | null } : {}), ...("tree" in r && (r.tree === null || typeof r.tree === "string") ? { tree: r.tree as string | null } : {}), ...(typeof r.model === "string" && r.model ? { model: r.model } : {}) }));
+  return list.filter((r): r is Json => isObj(r) && typeof r.id === "string" && r.id !== "" && typeof r.cwd === "string" && r.cwd !== "").map((r) => ({ id: r.id as string, cwd: r.cwd as string, ...(typeof r.from === "string" && r.from ? { from: r.from } : {}), ...("head" in r && (r.head === null || typeof r.head === "string") ? { head: r.head as string | null } : {}), ...("tree" in r && (r.tree === null || typeof r.tree === "string") ? { tree: r.tree as string | null } : {}), ...(typeof r.model === "string" && r.model ? { model: r.model } : {}) }));
 }
 
 const incompleteOf = (v: unknown): HsIncomplete | undefined => {
@@ -151,7 +148,7 @@ function runsOf(list: unknown, cwdOf: (r: Json) => string | null): HsRun[] {
     if (!isObj(r) || (r.verdict !== "pass" && r.verdict !== "fail") || !(r.head === null || sha(r.head))) continue;
     const cwd = cwdOf(r);
     if (!cwd) continue;
-    runs.push({ verdict: r.verdict, head: r.head as string | null, cwd, revised: r.revised === true, handed: r.handed === true, cleared: r.cleared === true, ...(r.clearedAt === null || sha(r.clearedAt) ? { clearedAt: r.clearedAt as string | null } : {}), ...(r.repoKey === null || (typeof r.repoKey === "string" && r.repoKey) ? { repoKey: r.repoKey as string | null } : {}), ...(r.gateKey === null || typeof r.gateKey === "string" ? { gateKey: r.gateKey as string | null } : {}), ...(typeof r.failAt === "number" ? { failAt: r.failAt } : {}), ...(typeof r.runId === "string" && r.runId ? { runId: r.runId } : {}), ...(typeof r.findings === "string" && r.findings ? { findings: r.findings.slice(0, MAX_FINDINGS) } : {}) });
+    runs.push({ verdict: r.verdict, head: r.head as string | null, cwd, revised: r.revised === true, handed: r.handed === true, cleared: r.cleared === true, ...(r.clearedAt === null || sha(r.clearedAt) ? { clearedAt: r.clearedAt as string | null } : {}), ...(r.repoKey === null || (typeof r.repoKey === "string" && r.repoKey) ? { repoKey: r.repoKey as string | null } : {}), ...(r.gateKey === null || typeof r.gateKey === "string" ? { gateKey: r.gateKey as string | null } : {}), ...(typeof r.failAt === "number" ? { failAt: r.failAt } : {}), ...(typeof r.findings === "string" && r.findings ? { findings: r.findings.slice(0, MAX_FINDINGS) } : {}) });
   }
   return capRuns(runs, false);
 }
@@ -203,6 +200,8 @@ export class HighStakes {
   private readonly running = new Map<string, string>();
   /** callId -> the review gate key of the checkout of an accepted launch (the toplevel, or "" when it did not resolve). */
   private readonly pendingKeys = new Map<string, string>();
+  /** runId -> the same key, kept after the run ends so its FAIL finds its gate entry (memory only, at most MAX_RUN_IDS). */
+  private readonly gateKeys = new Map<string, string>();
   /** callId -> the incomplete run an accepted launch continues (a resume, or a fresh run that got its report), until its result. */
   private readonly pendingFrom = new Map<string, string>();
   /** callId of a launch that carried findings -> the FAIL runs whose findings it carried, until its result. */
@@ -216,6 +215,7 @@ export class HighStakes {
     this.running.clear();
     this.pendingKeys.clear();
     this.pendingFrom.clear();
+    this.gateKeys.clear();
     this.handedCalls.clear();
     this.handedRuns.clear();
     this.st = hsStateOfEntry(JSON.parse(JSON.stringify(state))) ?? emptyState();
@@ -296,9 +296,9 @@ export class HighStakes {
     return true;
   }
 
-  /** The review gate key captured at launch; null when unknown (the FAIL is then session-wide). */
+  /** The gate key of a high-stakes run launched in this process; null when unknown (evicted, or the run ended before a reload): then the FAIL is session-wide. */
   gateKeyOf(runId: string): string | null {
-    return this.st.runIds.find((r) => r.id === runId)?.gateKey ?? null;
+    return this.gateKeys.get(runId) ?? null;
   }
 
   /** The launch's tool result: a failed launch drops the mark; a run id moves it onto the run and records the id. Returns the checkout, or null. */
@@ -311,18 +311,16 @@ export class HighStakes {
     const from = this.pendingFrom.get(callId);
     this.pendingFrom.delete(callId);
     if (failed || !runId) return cwd;
+    if (key !== undefined) {
+      this.gateKeys.set(runId, key);
+      for (const k of [...this.gateKeys.keys()].slice(0, Math.max(0, this.gateKeys.size - MAX_RUN_IDS))) this.gateKeys.delete(k);
+    }
     this.running.set(runId, cwd);
-    if (!this.st.runIds.some((r) => r.id === runId)) this.st.runIds = [...this.st.runIds, { id: runId, cwd, ...(from ? { from } : {}), ...(key !== undefined ? { gateKey: key } : {}), ...(start ? start(cwd) : {}) }].slice(-MAX_RUN_IDS);
+    if (!this.st.runIds.some((r) => r.id === runId)) this.st.runIds = [...this.st.runIds, { id: runId, cwd, ...(from ? { from } : {}), ...(start ? start(cwd) : {}) }].slice(-MAX_RUN_IDS);
     return cwd;
   }
 
-  /** The parent reloaded with an accepted run whose review route has no terminal receipt. */
-  restoreRunning(runId: string): void {
-    const cwd = this.ownerOf(runId);
-    if (cwd !== null) this.running.set(runId, cwd);
-  }
-
-  /** A high-stakes launch is accepted or running (in checkout `root`, else anywhere). */
+  /** A high-stakes launch is accepted or running in this process (in checkout `root`, else anywhere). */
   isRunning(root?: string): boolean {
     if (root === undefined) return this.pending.size > 0 || this.running.size > 0;
     return [...this.pending.values(), ...this.running.values()].includes(root);
@@ -355,7 +353,7 @@ export class HighStakes {
   }
 
   /** A FAIL of a high-stakes run in `cwd` like `record`, with the clear keys: the repository, the review gate entry it set (null: every entry) and when (ms). */
-  recordFail(cwd: string, head: string | null, findings: string, at: { repoKey: string | null; gateKey: string | null; failAt: number; runId?: string }): number {
+  recordFail(cwd: string, head: string | null, findings: string, at: { repoKey: string | null; gateKey: string | null; failAt: number }): number {
     const n = this.record(cwd, "fail", head, findings);
     if (n === 0) return 0;
     Object.assign(this.st.runs.at(-1)!, at);
@@ -443,12 +441,6 @@ export class HighStakes {
     this.handedRuns.delete(runId);
     this.handedRuns.set(runId, live);
     for (const k of [...this.handedRuns.keys()].slice(0, Math.max(0, this.handedRuns.size - MAX_RUN_IDS))) this.handedRuns.delete(k);
-  }
-
-  /** Restore only the still-open FAILs whose findings this run actually received. */
-  restoreHanded(runId: string, ids: readonly string[]): void {
-    const fails = this.openFails().filter((f) => f.runId !== undefined && ids.includes(f.runId));
-    if (fails.length > 0) this.handedRuns.set(runId, fails);
   }
 
   /** The FAIL runs whose findings run `runId` got. */
