@@ -1984,8 +1984,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       }
       if (launchRoles(s, input).some((r) => REVIEW_ROLES.includes(r))) {
         await s.reviewSync; // a FAIL still being recorded lands before it is read
-        for (const d of launchCwds(input, ctx.cwd)) {
-          const root = await rootOf(d);
+        const roots = (target ? s.reviewRoots.get(target) : null) ?? await Promise.all(launchCwds(input, ctx.cwd).map(rootOf));
+        for (const root of roots) {
           const r = root ? unrevisedRefusal(s.hs.state(), { resume: true, builder: false, cwd: root }) : null;
           if (r) return refused(r);
         }
