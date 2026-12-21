@@ -77,6 +77,7 @@ export interface HsRunId {
   id: string;
   cwd: string;
   from?: string;
+  gateKey?: string;
   head?: string | null;
   tree?: string | null;
   model?: string | null;
@@ -132,7 +133,7 @@ const strs = (x: unknown): string[] => (Array.isArray(x) ? x.filter((r): r is st
 
 function runIdsOf(list: unknown): HsRunId[] {
   if (!Array.isArray(list)) return [];
-  return list.filter((r): r is Json => isObj(r) && typeof r.id === "string" && r.id !== "" && typeof r.cwd === "string" && r.cwd !== "").map((r) => ({ id: r.id as string, cwd: r.cwd as string, ...(typeof r.from === "string" && r.from ? { from: r.from } : {}), ...("head" in r && (r.head === null || typeof r.head === "string") ? { head: r.head as string | null } : {}), ...("tree" in r && (r.tree === null || typeof r.tree === "string") ? { tree: r.tree as string | null } : {}), ...(typeof r.model === "string" && r.model ? { model: r.model } : {}) }));
+  return list.filter((r): r is Json => isObj(r) && typeof r.id === "string" && r.id !== "" && typeof r.cwd === "string" && r.cwd !== "").map((r) => ({ id: r.id as string, cwd: r.cwd as string, ...(typeof r.from === "string" && r.from ? { from: r.from } : {}), ...(typeof r.gateKey === "string" ? { gateKey: r.gateKey } : {}), ...("head" in r && (r.head === null || typeof r.head === "string") ? { head: r.head as string | null } : {}), ...("tree" in r && (r.tree === null || typeof r.tree === "string") ? { tree: r.tree as string | null } : {}), ...(typeof r.model === "string" && r.model ? { model: r.model } : {}) }));
 }
 
 const incompleteOf = (v: unknown): HsIncomplete | undefined => {
@@ -200,8 +201,6 @@ export class HighStakes {
   private readonly running = new Map<string, string>();
   /** callId -> the review gate key of the checkout of an accepted launch (the toplevel, or "" when it did not resolve). */
   private readonly pendingKeys = new Map<string, string>();
-  /** runId -> the same key, kept after the run ends so its FAIL finds its gate entry (memory only, at most MAX_RUN_IDS). */
-  private readonly gateKeys = new Map<string, string>();
   /** callId -> the incomplete run an accepted launch continues (a resume, or a fresh run that got its report), until its result. */
   private readonly pendingFrom = new Map<string, string>();
   /** callId of a launch that carried findings -> the FAIL runs whose findings it carried, until its result. */
@@ -215,7 +214,6 @@ export class HighStakes {
     this.running.clear();
     this.pendingKeys.clear();
     this.pendingFrom.clear();
-    this.gateKeys.clear();
     this.handedCalls.clear();
     this.handedRuns.clear();
     this.st = hsStateOfEntry(JSON.parse(JSON.stringify(state))) ?? emptyState();
@@ -296,9 +294,9 @@ export class HighStakes {
     return true;
   }
 
-  /** The gate key of a high-stakes run launched in this process; null when unknown (evicted, or the run ended before a reload): then the FAIL is session-wide. */
+  /** The review gate key captured at launch; null when unknown (the FAIL is then session-wide). */
   gateKeyOf(runId: string): string | null {
-    return this.gateKeys.get(runId) ?? null;
+    return this.st.runIds.find((r) => r.id === runId)?.gateKey ?? null;
   }
 
   /** The launch's tool result: a failed launch drops the mark; a run id moves it onto the run and records the id. Returns the checkout, or null. */
@@ -311,12 +309,8 @@ export class HighStakes {
     const from = this.pendingFrom.get(callId);
     this.pendingFrom.delete(callId);
     if (failed || !runId) return cwd;
-    if (key !== undefined) {
-      this.gateKeys.set(runId, key);
-      for (const k of [...this.gateKeys.keys()].slice(0, Math.max(0, this.gateKeys.size - MAX_RUN_IDS))) this.gateKeys.delete(k);
-    }
     this.running.set(runId, cwd);
-    if (!this.st.runIds.some((r) => r.id === runId)) this.st.runIds = [...this.st.runIds, { id: runId, cwd, ...(from ? { from } : {}), ...(start ? start(cwd) : {}) }].slice(-MAX_RUN_IDS);
+    if (!this.st.runIds.some((r) => r.id === runId)) this.st.runIds = [...this.st.runIds, { id: runId, cwd, ...(from ? { from } : {}), ...(key !== undefined ? { gateKey: key } : {}), ...(start ? start(cwd) : {}) }].slice(-MAX_RUN_IDS);
     return cwd;
   }
 
