@@ -7,6 +7,7 @@ import type { RecSpec } from "./_verdict-rig.ts";
 import { pageLinks } from "../pagelinks.ts";
 import { pageUrlFor } from "../pageserver.ts";
 import { findingsDirOf } from "../findings.ts";
+import { scriptBody } from "./_review-page-html.ts";
 
 const finding = { kind: "defect", file: "src/x.ts", line: 7, class: "other", text: "fix: clear — broken" } as const;
 const fail = { verdict: "fail", findings: [finding] } satisfies RecSpec;
@@ -30,7 +31,7 @@ const status = (a: Rig) => a.tool("foreman_ledger")!.execute("id", { action: "st
 const pages = (project: string, session: string) => path.join(project, ".workflow", "scratch", "show", session, "pages");
 const htmlNotes = (dir: string) => fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => /^note-\d+\.html$/.test(f)) : [];
 const dataOf = (html: string): { checkout: string; header: string; report: string | null; entries: { label: string; kind: string; findingId?: string; file?: string; line?: number; text: string }[] } => {
-  const raw = /<script type="application\/json" id="review-data">([^]*?)<\/script>/.exec(html)?.[1];
+  const raw = scriptBody(html, '<script type="application/json" id="review-data">');
   assert.ok(raw, "a review page holds a JSON data block");
   return JSON.parse(raw);
 };

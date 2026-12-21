@@ -3,6 +3,7 @@ import { test } from "node:test";
 import vm from "node:vm";
 import { renderReviewPage } from "../reviewpage.ts";
 import type { CapRecord } from "../reviewloop.ts";
+import { scriptBody } from "./_review-page-html.ts";
 
 // Exercise the script that is shipped in the note, with a small DOM double and no network.
 class Node {
@@ -42,9 +43,9 @@ const stop: CapRecord = {
 
 function fixture(clipboard?: { writeText(text: string): Promise<void> }) {
   const html = renderReviewPage(breakout, stop, report);
-  const raw = /<script type="application\/json" id="review-data">([^]*?)<\/script>/.exec(html)?.[1];
+  const raw = scriptBody(html, '<script type="application/json" id="review-data">');
   assert.ok(raw);
-  const script = /<script>([^]*?)<\/script>/.exec(html)?.[1];
+  const script = scriptBody(html, "<script>");
   assert.ok(script);
   const map = new Map<string, Node>();
   const node = (id: string) => {
