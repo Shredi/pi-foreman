@@ -1390,7 +1390,7 @@ test("a queued wrapper whose caller is gone with closed pipes leaves the queue a
 test("a detached run is orphaned by design and still completes after its caller exited", POSIX_ONLY, async () => {
   const dir = tmp();
   const e = env(dir);
-  const launched = await spawnExec(dir, { ...e, FOREMAN_TEST_DETACH: "1" }, `setTimeout(() => { require("fs").writeFileSync(${JSON.stringify(marker(dir))}, "x"); }, 1500)`);
+  const launched = await spawnExec(dir, { ...e, FOREMAN_TEST_DETACH: "1", MARKER_PATH: marker(dir) }, `setTimeout(() => { require("fs").writeFileSync(process.env.MARKER_PATH, "x"); }, 1500)`);
   assert.equal(launched.code, 0, launched.err);
   const id = /run ([a-z0-9-]+) detached/.exec(launched.out)[1];
   const w = await finish(spawn(process.execPath, [SCRIPT, "--wait", id, "--max", "30"], { cwd: dir, env: e, stdio: ["ignore", "pipe", "pipe"] }));
