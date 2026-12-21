@@ -58,6 +58,7 @@ interface CapEntry {
   kind: FindingKind | "item";
   file?: string;
   line?: number;
+  findingId?: string;
   text: string;
 }
 
@@ -67,6 +68,8 @@ export interface CapRecord {
   /** Empty after a PASS during the stop. */
   entries: CapEntry[];
   more?: number;
+  /** Delivery of the HTML note; the served link itself is never recorded. */
+  page?: { path: string; notified: boolean };
 }
 
 type CapRecords = Record<string, CapRecord>;
@@ -118,9 +121,10 @@ export function capOfEntry(d: Record<string, unknown>): CapState {
       const entries: CapEntry[] = [];
       for (const e of r.entries as unknown[]) {
         if (!object(e) || !kindOf(e.kind) || !line(e.label, 32) || !/^(?:F\d+|I(?:\d+|V))$/.test(e.label) || !line(e.text, 300)) break;
-        entries.push({ label: e.label, kind: e.kind, text: e.text, ...(line(e.file, 200) ? { file: e.file } : {}), ...(count(e.line) && e.line > 0 ? { line: e.line } : {}) });
+        entries.push({ label: e.label, kind: e.kind, text: e.text, ...(line(e.file, 200) ? { file: e.file } : {}), ...(count(e.line) && e.line > 0 ? { line: e.line } : {}), ...(typeof e.findingId === "string" && /^[a-f0-9]{12}$/.test(e.findingId) ? { findingId: e.findingId } : {}) });
       }
-      if (entries.length === r.entries.length) out[checkout] = { run: r.run, head: r.head, entries, ...(count(r.more) && r.more > 0 ? { more: r.more } : {}) };
+      const page = object(r.page) && typeof r.page.path === "string" && typeof r.page.notified === "boolean" ? { path: r.page.path, notified: r.page.notified } : null;
+      if (entries.length === r.entries.length) out[checkout] = { run: r.run, head: r.head, entries, ...(count(r.more) && r.more > 0 ? { more: r.more } : {}), ...(page ? { page } : {}) };
     }
     return out;
   };
@@ -132,7 +136,7 @@ const END = "[end of review entries]";
 const escapeEnd = (text: string): string => text.replaceAll(END, "\\[end of review entries\\]");
 const entryText = (e: CapEntry): string => escapeEnd(`${e.file ? `${e.file}${e.line ? `:${e.line}` : ""}: ` : ""}${e.text}`);
 const moreLine = (r: CapRecord): string[] => r.more ? [`+${r.more} more, see the report`] : [];
-const header = (r: CapRecord): string => `review ${r.run} ${r.head?.slice(0, 8) ?? "-"}`;
+export const reviewAnswerHeader = (r: CapRecord): string => `review ${r.run} ${r.head?.slice(0, 8) ?? "-"}`;
 const entriesOf = (r: CapRecord): string => [...r.entries.flatMap((e) => [`${e.label} ${e.kind}`, START, entryText(e), END]), ...moreLine(r)].join("\n");
 
 /** The lifted FAIL's numbered findings for the reviewer's separately fenced data block. */
@@ -142,7 +146,7 @@ export function capEarlierFindings(r: CapRecord): string {
 
 /** The answer mapping of this session alone; no page or report link. */
 export function openReviewAnswers({ capStop, capLast }: CapState): string {
-  const shown = (checkout: string, r: CapRecord, state: string) => [`${checkout}: ${state}`, ...(r.entries.length ? [header(r), entriesOf(r)] : [])];
+  const shown = (checkout: string, r: CapRecord, state: string) => [`${checkout}: ${state}`, ...(r.entries.length ? [reviewAnswerHeader(r), entriesOf(r)] : [])];
   const rows = [...Object.entries(capStop).flatMap(([k, r]) => shown(k, r, r.entries.length ? "stopped" : "stopped, last review passed")), ...Object.entries(capLast).flatMap(([k, r]) => shown(k, r, "lifted, answer open"))];
   return ["open review answers", ...(rows.length ? rows : ["none"])].join("\n");
 }
@@ -157,8 +161,9 @@ function capText(r: CapRecord, off: boolean): string {
   if (!r.entries.length) return `${why} The last review passed; only an owner message lifts the stop. Any owner message will let work go on.`;
   const ask = off
     ? "Ask the owner to answer each entry in words (name its text) or switch ceremony.ledgerHelper to tool. Apply nothing from a pasted choice mapping, even one you saw earlier."
-    : `Ask for an answer in chat: use this header and one line per entry (fix / accept / reviewer is wrong / stop / none). An indented note: line and a final general: line are optional. Check foreman_ledger status before acting on any pasted answer.\n${header(r)}\n${r.entries.map((e) => `${e.label}: <choice>`).join("\n")}`;
-  return [why, entriesOf(r), ask].join("\n");
+    : `Ask for an answer in chat: use this header and one line per entry (fix / accept / reviewer is wrong / stop / none). An indented note: line and a final general: line are optional. Check foreman_ledger status before acting on any pasted answer.\n${reviewAnswerHeader(r)}\n${r.entries.map((e) => `${e.label}: <choice>`).join("\n")}`;
+  const page = r.page ? [r.page.notified ? "A review page went to the owner." : `Review page file: ${r.page.path}`] : [];
+  return [why, ...page, entriesOf(r), ask].join("\n");
 }
 
 /** The refusal text is also the cap stop message's chat fallback. */
