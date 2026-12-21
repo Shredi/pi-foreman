@@ -69,28 +69,30 @@ test("reviewState gives a copy of the stored review record with head, checkout a
   git(rig.project, "add", "-A");
   git(rig.project, "commit", "-q", "-m", "seed");
   const head = git(rig.project, "rev-parse", "HEAD");
-  const top = fs.realpathSync.native(rig.project);
   assert.equal(await api().reviewState({ sessionId: rig.sessionId, cwd: rig.project }), null, "no review yet");
   await rig.launch({ agent: "builder", task: "go", risk: ["guard"] });
-  const input = { agent: "reviewer", task: "[pre-pr] check it", risk: ["parser"] };
+  const input: { agent: string; task: string; risk: string[]; cwd?: string } = { agent: "reviewer", task: "[pre-pr] check it", risk: ["parser"] };
   const l = await rig.launch(input);
   assert.equal(l.res?.block, undefined, String(l.res?.reason));
+  assert.ok(input.cwd, "the reviewer was assigned the builder's worktree");
+  const cwd = fs.realpathSync.native(input.cwd);
+  assert.notEqual(cwd, fs.realpathSync.native(rig.project));
   await rig.started(l.id, input, "run-rv1");
   assert.ok(rig.record("run-rv1", { verdict: "pass" }));
-  rig.end({ runId: "run-rv1", agent: "reviewer", status: "completed", success: true, results: [{ agent: "reviewer", success: true, output: "Overall verdict: PASS" }] });
+  rig.end({ runId: "run-rv1", agent: "reviewer", status: "completed", success: true, results: [{ agent: "reviewer", success: true, cwd, output: "Overall verdict: PASS" }] });
   let state = null as Awaited<ReturnType<AddonApi["reviewState"]>>;
   for (let i = 0; i < 100 && !state; i++) {
-    state = await api().reviewState({ sessionId: rig.sessionId, cwd: rig.project });
+    state = await api().reviewState({ sessionId: rig.sessionId, cwd });
     if (!state) await new Promise((r) => setTimeout(r, 50));
   }
   assert.ok(state, "the stored review record is read back");
   assert.equal(state.verdict, "pass");
   assert.equal(state.head, head);
-  assert.equal(state.checkout, top);
+  assert.equal(state.checkout, cwd);
   assert.deepEqual(state.risk, ["guard", "parser"]);
   state.risk.push("security");
   state.verdict = "fail";
-  const again = await api().reviewState({ sessionId: rig.sessionId, cwd: rig.project });
+  const again = await api().reviewState({ sessionId: rig.sessionId, cwd });
   assert.equal(again?.verdict, "pass");
   assert.deepEqual(again?.risk, ["guard", "parser"]);
 });

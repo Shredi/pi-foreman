@@ -21,9 +21,10 @@ import { loadSteps, readSeen, stepLines, unseenSteps, writeSeen } from "./script
 import { harnessId, olderSessions, olderSessionsLines } from "./extensions/core-adapter/harnessid.mjs";
 
 // The script needs `config/` and `extensions/core-adapter/profiles.mjs`, `bridgelogin.mjs` and `harnessid.mjs` beside it (imported statically above); `@inquirer/prompts` is loaded only when the picker opens.
-// The shared point rule and model data are loaded softly: without them the install still runs, minus the compaction step.
+// The compaction helpers are loaded softly: without them the install still runs, minus the compaction step.
 const pointModule = await import("./extensions/core-adapter/compaction-point.mjs").catch(() => null);
 const dataModule = await import("./extensions/core-adapter/pi-model-data.mjs").catch(() => null);
+const modelRefModule = await import("./extensions/core-adapter/model-ref.mjs").catch(() => null);
 const PI_DEFAULT_RESERVE = pointModule?.PI_DEFAULT_RESERVE ?? 16384;
 const PI_DEFAULT_KEEP_RECENT = pointModule?.PI_DEFAULT_KEEP_RECENT ?? 20000;
 
@@ -636,11 +637,6 @@ function readModelListing(pi, { agentDir, cwd }) {
   return { rows };
 }
 
-const THINKING_LEVELS = new Set(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
-const stripLevel = (ref) => {
-  const i = ref.lastIndexOf(":");
-  return i > 0 && THINKING_LEVELS.has(ref.slice(i + 1)) ? ref.slice(0, i) : ref;
-};
 function globMatches(glob, text) {
   const body = glob.replace(/[.+^$(){}|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".");
   return new RegExp(`^${body}$`).test(text);
@@ -1817,11 +1813,12 @@ async function main(argv) {
       const out = { changed: false, recordChanged: false, record: {}, lines: [], apply: () => {} };
       const derived0 = isObj(record?.compactionDerived) ? record.compactionDerived : {};
       out.record = { ...derived0 };
-      if (!pointModule || !dataModule) {
-        out.lines.push("  warning: compaction: extensions/core-adapter/compaction-point.mjs or pi-model-data.mjs could not be loaded; compaction overrides skipped");
+      if (!pointModule || !dataModule || !modelRefModule) {
+        out.lines.push("  warning: compaction: extensions/core-adapter/compaction-point.mjs, pi-model-data.mjs or model-ref.mjs could not be loaded; compaction overrides skipped");
         return out;
       }
       const { compactionPoint } = pointModule;
+      const { modelRef } = modelRefModule;
       const cfg = runConfigCli(py, ["validate", "--json", "--agent-dir", agentDir, "--project-dir", projectDir, ...(opts.project ? ["--trusted-project"] : [])], projectDir).data?.config;
       if (!isObj(cfg)) {
         out.lines.push("  warning: compaction: config unreadable, overrides left as they are");
@@ -1902,11 +1899,10 @@ async function main(argv) {
       const covered = new Set();
       const declared = new Map();
       const rankProviders = [];
-      const addRef = (ref, bareOf) => {
-        if (typeof ref !== "string" || !ref) return;
-        const r = stripLevel(ref);
-        if (r.indexOf("/") > 0) covered.add(r);
-        else if (bareOf) covered.add(`${bareOf}/${r}`);
+      const addRef = (ref, bareOf = "") => {
+        if (typeof ref !== "string" || !ref.trim()) return;
+        const { base, provider } = modelRef(ref, bareOf);
+        if (provider) covered.add(base);
       };
       for (const [p, block] of Object.entries(providers)) {
         if (!isObj(block)) continue;
@@ -1917,7 +1913,9 @@ async function main(argv) {
         for (const [name, role] of Object.entries(isObj(block.roles) ? block.roles : {})) {
           if (!isObj(role)) continue;
           const models = name === "reviewer" && Array.isArray(role.model) ? role.model : [role.model];
-          for (const ref of [...models, role.strong?.model, role.idle?.model]) addRef(ref);
+          for (const ref of models) addRef(ref, name === "reviewer" ? p : undefined);
+          addRef(role.strong?.model);
+          addRef(role.idle?.model);
         }
         addRef(block.review?.model, p);
         const ranks = Array.isArray(block.ranks) ? block.ranks.filter((r) => isObj(r) && typeof r.match === "string") : [];

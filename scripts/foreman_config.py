@@ -189,6 +189,17 @@ SESSION_FOREMAN = "session-foreman"
 CHILD_DENIED_TOOLS = ("intercom", "pr_create", "pr_attach", "pr_watch", "pr_unwatch", "pr_follow", "foreman_reports")
 THINKING = ["off", "minimal", "low", "medium", "high", "xhigh", "max"]
 
+
+def model_ref(ref, map_provider):
+    """Trim, split known thinking, and resolve a bare ID on the map provider (model-ref.mjs)."""
+    ref = ref.strip()
+    base, colon, suffix = ref.rpartition(":")
+    if not colon or suffix not in THINKING:
+        base, suffix = ref, None
+    provider, slash, model_id = base.partition("/")
+    return (provider, model_id, suffix) if slash and provider else (map_provider, base, suffix)
+
+
 # project-layer tightening of safety.* (see module docstring)
 TIGHTEN = {
     ("review", "required"): "true_only",
@@ -1494,13 +1505,25 @@ def resolve_role(cfg, role, provider):
     fb = ((model_providers.get(provider) or {}).get("fallback") or {}).get("provider")
     model = entry_of(model_providers, provider).get("model")
     source = entry_of(providers, provider)
+    map_provider = provider
     if not isinstance(model, list) and not model:
         model = entry_of(model_providers, fb).get("model") if fb else None
         if not isinstance(model, list) and not model:
             raise ConfigError("role %s has no model for provider %s and no fallback" % (role, provider))
         source = entry_of(providers, fb)
-    if isinstance(model, list) and (role != "reviewer" or not model or not all(isinstance(m, str) and m.strip() for m in model)):
-        raise ConfigError(f"providers.{provider}.roles.{role}.model is invalid")
+        map_provider = fb
+
+    def reviewer_rung(ref):
+        p, model_id, suffix = model_ref(ref, map_provider)
+        base = f"{p}/{model_id}"
+        return f"{base}:{suffix}" if suffix else base
+
+    if isinstance(model, list):
+        if role != "reviewer" or not model or not all(isinstance(m, str) and m.strip() for m in model):
+            raise ConfigError(f"providers.{provider}.roles.{role}.model is invalid")
+        model = [reviewer_rung(ref) for ref in model]
+    elif role == "reviewer" and isinstance(model, str) and model.strip():
+        model = reviewer_rung(model)
     thinking = source.get("thinking")
     codemode = effective_codemode(cfg, provider, role)
     tools = list((cfg.get("roles") or {}).get(role, {}).get("tools", []))
@@ -1667,29 +1690,31 @@ def rank_tier_of(ranks, model_id):
     return None
 
 
-def _candidate_models(entry):
-    """Bare model ids known for one provider: literal ranks matches, then role, strong and review models."""
+def _candidate_models(entry, provider):
+    """Rank preset candidates as qualified refs; reviewer entries retain their named provider."""
     out = []
+
+    def add_local(ref):
+        if isinstance(ref, str) and ref:
+            out.append(f"{provider}/{ref.split('/', 1)[-1]}")
+
     for r in entry.get("ranks") or []:
         if isinstance(r, dict) and isinstance(r.get("match"), str) and not re.search(r"[*?]", r["match"]):
-            out.append(r["match"])
-    refs = []
+            out.append(f"{provider}/{r['match']}")
     for name, role in (entry.get("roles") or {}).items():
         if isinstance(role, dict):
             model = role.get("model")
             if name == "reviewer":
                 for ref in model if isinstance(model, list) else [model]:
-                    if isinstance(ref, str):
-                        base, _, level = ref.rpartition(":")
-                        refs.append(base if level in THINKING else ref)
+                    if isinstance(ref, str) and ref.strip():
+                        p, model_id, _ = model_ref(ref, provider)
+                        out.append(f"{p}/{model_id}")
             else:
-                refs.append(model)
-            refs.append((role.get("strong") or {}).get("model") if isinstance(role.get("strong"), dict) else None)
-            refs.append((role.get("idle") or {}).get("model") if isinstance(role.get("idle"), dict) else None)
-    refs.append((entry.get("review") or {}).get("model"))
-    for ref in refs:
-        if isinstance(ref, str) and ref:
-            out.append(ref.split("/", 1)[1] if "/" in ref else ref)
+                add_local(model)
+            for rung in ("strong", "idle"):
+                if isinstance(role.get(rung), dict):
+                    add_local(role[rung].get("model"))
+    add_local((entry.get("review") or {}).get("model"))
     return list(dict.fromkeys(out))
 
 
@@ -1720,7 +1745,7 @@ def resolve_rank_tiers(template, existing, foreman_model=None):
     tiers = sorted({r["tier"] for r in ranks if isinstance(r, dict) and isinstance(r.get("tier"), int)})
     if not tiers:
         raise PresetError("providers.%s.ranks has no valid {match, tier} row" % provider)
-    cands = _candidate_models(entry)
+    cands = _candidate_models(entry, provider)
     base = 1
     if foreman_model:
         ftier = rank_tier_of(ranks, foreman_model.split("/", 1)[1])
@@ -1730,9 +1755,9 @@ def resolve_rank_tiers(template, existing, foreman_model=None):
 
     def model_at(ordinal):
         idx = min(ordinal, len(tiers) - 1)
-        for c in cands:
-            if rank_tier_of(ranks, c) == tiers[idx]:
-                return provider + "/" + c, idx
+        for ref in cands:
+            if rank_tier_of(ranks, ref.split("/", 1)[1]) == tiers[idx]:
+                return ref, idx
         raise PresetError("no model id known for tier %d of providers.%s.ranks; add a literal ranks match "
                           "(no wildcard) for that tier" % (tiers[idx], provider))
 

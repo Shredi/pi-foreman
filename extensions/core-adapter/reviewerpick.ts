@@ -1,5 +1,6 @@
 import { get, type Json } from "./config.ts";
-import { clampLevel, splitLevel, type Thinking } from "./launchmodel.ts";
+import { clampLevel, type Thinking } from "./launchmodel.ts";
+import { modelRef } from "./model-ref.mjs";
 import type { Occasion } from "./occasion.ts";
 
 /** A scalar reviewer map is a one-entry list. A malformed list does not resolve. */
@@ -10,8 +11,7 @@ export function reviewerModels(value: unknown): string[] {
 
 /** Compare by model id, dropping the provider and a known thinking suffix. */
 export function modelIdOf(model: string): string {
-  const { base } = splitLevel(model.trim());
-  return base.slice(base.indexOf("/") + 1);
+  return modelRef(model, "").id;
 }
 
 export function pickReviewer(list: readonly string[], foremanModel: string | null, builderModel: string | null): { model: string; skipped: string[]; reason: "different" | "first_entry" } | null {

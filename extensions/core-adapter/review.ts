@@ -4,6 +4,7 @@
 import type { Json } from "./config.ts";
 import { get } from "./config.ts";
 import { isSubagentWakeText } from "./idlecustom.ts";
+import { modelRef } from "./model-ref.mjs";
 import { strOf } from "./strof.ts";
 
 export const DEFAULT_REVIEW_TIMEOUT_MS = 60_000;
@@ -56,17 +57,17 @@ export function autoReviewTarget(config: Json | undefined, provider: string | un
   if (!provider || !registry) return null;
   const roles = get(config, `providers.${provider}.roles`);
   if (!roles || typeof roles !== "object") return null;
-  const ids = new Set<string>();
+  const ids = new Map<string, { provider: string; id: string }>();
   for (const r of Object.values(roles as Record<string, unknown>)) {
     if (!r || typeof r !== "object") continue;
     const e = r as { model?: unknown; strong?: { model?: unknown } };
-    for (const m of [...(Array.isArray(e.model) ? e.model : [e.model]), e.strong?.model]) if (typeof m === "string" && m.trim()) ids.add(m.trim().replace(/:(off|minimal|low|medium|high|xhigh|max)$/, ""));
+    for (const m of [...(Array.isArray(e.model) ? e.model : [e.model]), e.strong?.model]) if (typeof m === "string" && m.trim()) {
+      const spec = modelRef(m, provider);
+      ids.set(spec.base, spec);
+    }
   }
   let best: { provider: string; modelId: string; cost: number } | null = null;
-  for (const id of ids) {
-    const slash = id.indexOf("/");
-    const p = slash > 0 ? id.slice(0, slash) : provider;
-    const modelId = slash > 0 ? id.slice(slash + 1) : id;
+  for (const { provider: p, id: modelId } of ids.values()) {
     let model: unknown;
     try {
       model = registry.find(p, modelId);

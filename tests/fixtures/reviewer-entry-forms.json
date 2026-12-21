@@ -1,0 +1,8 @@
+[
+  { "name": "qualified", "ref": "p/id", "base": "p/id" },
+  { "name": "qualified-thinking", "ref": "p/id:high", "base": "p/id", "level": "high" },
+  { "name": "bare", "ref": "id", "base": "p/id" },
+  { "name": "bare-thinking", "ref": "id:high", "base": "p/id", "level": "high" },
+  { "name": "padded-thinking", "ref": " p/id:high ", "base": "p/id", "level": "high" },
+  { "name": "cross-provider", "ref": "q/id", "base": "q/id" }
+]
