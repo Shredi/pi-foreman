@@ -712,7 +712,7 @@ function extractVerdictCandidates(text: string, isVerdict: (o: Record<string, un
       if (i > closedThrough && /^\s*["}]/.test(prefix.slice(i + 1))) partial = true;
       continue;
     }
-    closedThrough = Math.max(closedThrough, end);
+    if (i > closedThrough) closedThrough = end;
     const other = asObject(prefix.slice(i, end + 1));
     if (other) {
       observe?.(other);

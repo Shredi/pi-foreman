@@ -87,5 +87,6 @@ test("trailing verdict: a partial outer JSON object stops the read; a lone prose
   assert.deepEqual(parseJudgeVerdict('{"verdict":"refuse","reason":{"verdict":"clear"}'), { error: "invalid_verdict", detail: "reply holds a partial object" });
   assert.deepEqual(parseJudgeVerdict(`Prose with a lone { brace before ${CLEAR}`), { verdict: "clear", reason: "because" });
   assert.deepEqual(parseJudgeVerdict(`Earlier JSON {"note":"a{"}\n${CLEAR}`), { verdict: "clear", reason: "because" });
+  assert.deepEqual(parseJudgeVerdict(`{"note":"a{"}\n{"verdict":"refuse","reason":"}","detail":${CLEAR}`), { error: "invalid_verdict", detail: "reply holds a partial object" });
   assert.deepEqual(parseProtectedVerdict(`{"verdict":"deny","reason":${PROT}`, []), { error: "invalid_verdict", detail: "reply holds a partial object" });
 });
