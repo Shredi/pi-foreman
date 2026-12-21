@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
+import { findPython } from "./_parity.ts";
 
 const root = path.resolve(import.meta.dirname, "../../..");
 const adapter = "extensions/core-adapter";
@@ -27,11 +28,11 @@ test("standalone CLI entries load with Pi packages unresolvable", async (t) => {
   const env: NodeJS.ProcessEnv = { ...process.env, HOME: dir, USERPROFILE: dir, PI_CODING_AGENT_DIR: agentDir };
   const opts = { cwd: dir, encoding: "utf8" as const, timeout: 15_000, env };
   const run = (args: string[]) => spawnSync(process.execPath, ["--experimental-strip-types", "--import", pathToFileURL(hook).href, ...args], opts);
-  // Every adapter CLI, plus the guarded Node entries in bin/foreman and bin/ledger.
+  // Every adapter CLI, plus the guarded Node entries behind the shims.
   // ledger-run can silently ignore failure to load its lock module; import both of its dynamic dependencies too.
   const imports = [
     ...readdirSync(path.join(root, adapter)).filter((name) => name.endsWith("-cli.ts") && name !== "dialogs-cli.ts").map((name) => `${adapter}/${name}`),
-    "setup.mjs", "scripts/foreman_test_run.mjs", "scripts/foreman_knowledge.mjs", "bin/ledger-run.mjs",
+    "setup.mjs", "scripts/foreman_test_run.mjs", "scripts/foreman_knowledge.mjs",
     `${adapter}/ledgerlockfs.ts`, `${adapter}/board.ts`,
   ];
   for (const entry of imports) {
@@ -41,10 +42,10 @@ test("standalone CLI entries load with Pi packages unresolvable", async (t) => {
       assert.equal(r.status, 0, r.stderr);
     });
   }
-  await t.test("bin/ledger", { skip: process.platform === "win32" ? "POSIX shim" : false }, () => {
-    const shimEnv = { ...env, PATH: `${path.dirname(process.execPath)}${path.delimiter}${env.PATH ?? ""}`,
-      NODE_OPTIONS: `${env.NODE_OPTIONS ?? ""} --import=${pathToFileURL(hook).href}`.trim() };
-    const r = spawnSync("/bin/sh", [path.join(root, "bin/ledger"), "--help"], { ...opts, env: shimEnv });
+  await t.test("bin/ledger-run.mjs --help", async () => {
+    const python = await findPython();
+    assert.ok(python, "ledger needs Python 3.13+");
+    const r = run(["--no-warnings", path.join(root, "bin/ledger-run.mjs"), path.join(root, "core/scripts/ledger.py"), python.executable, "--", "--help"]);
     assert.ifError(r.error);
     assert.equal(r.status, 0, r.stderr);
     assert.match(r.stdout, /usage: ledger/i);

@@ -7,12 +7,18 @@ import * as path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { mkTestTmp, rmTestTmp } from "./_tmpbase.ts";
+import { bashPath } from "./_bashpath.ts";
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const TEMPLATE = path.join(REPO, "skills", "adding-allow-sentences", "scripts", "add-allow-sentences.sh");
 const PLACEHOLDER = "Replace this line with the first sentence.";
-const SH = process.platform === "win32" || spawnSync("/bin/sh", ["-c", "exit 0"]).status !== 0 ? false : "/bin/sh";
-const skip = SH === false ? "no POSIX sh" : false;
+const win = process.platform === "win32";
+// Windows CI may have only Git's cmd directory on PATH, not the directory with sh and cat.
+const gitBins = win ? [process.env.ProgramFiles, process.env["ProgramFiles(x86)"]]
+  .flatMap((dir) => dir ? [path.join(dir, "Git", "usr", "bin")] : []) : [];
+const candidates = win ? ["sh.exe", ...gitBins.map((dir) => path.join(dir, "sh.exe"))] : ["/bin/sh", "sh"];
+const SH = candidates.find((candidate) => spawnSync(candidate, ["-c", "exit 0"]).status === 0);
+const skip = SH ? false : "no POSIX sh";
 
 let tmp = "";
 let agent = "";
@@ -28,11 +34,15 @@ const readAllow = (f = userFile()): string[] => JSON.parse(fs.readFileSync(f, "u
 
 /** A filled copy of the template (the way the agent fills it), run as the harness runs it: from a temp file, one optional argument. */
 function run(sentences: string[], arg?: string, opts: { target?: string; kind?: "allow" | "deny"; env?: Record<string, string> } = {}) {
-  const text = fs.readFileSync(TEMPLATE, "utf8").replace(PLACEHOLDER, sentences.join("\n")).replace("TARGET=user", `TARGET=${opts.target ?? "user"}`).replace("KIND=allow", `KIND=${opts.kind ?? "allow"}`);
+  assert.ok(SH);
+  // TARGET takes an absolute shell path. Git sh converts /c/... back to a native path when passing FILE to Node.
+  const target = bashPath(opts.target ?? "user").replace(/^([a-z]):\//i, "/$1/").replaceAll("'", "'\\''");
+  const text = fs.readFileSync(TEMPLATE, "utf8").replace(PLACEHOLDER, sentences.join("\n")).replace("TARGET=user", () => `TARGET='${target}'`).replace("KIND=allow", `KIND=${opts.kind ?? "allow"}`);
   const copy = path.join(tmp, "copy.sh");
   fs.writeFileSync(copy, text);
-  const env = { PATH: process.env.PATH ?? "", HOME: path.join(tmp, "home"), PI_CODING_AGENT_DIR: agent, ...opts.env };
-  const r = spawnSync(SH as string, arg === undefined ? [copy] : [copy, arg], { env, encoding: "utf8" });
+  const env = { PATH: [path.dirname(process.execPath), ...gitBins, process.env.PATH ?? ""].join(path.delimiter), HOME: bashPath(path.join(tmp, "home")), PI_CODING_AGENT_DIR: bashPath(agent), ...opts.env };
+  const args = [bashPath(copy), ...(arg === undefined ? [] : [arg])];
+  const r = spawnSync(SH, args, { env, encoding: "utf8" });
   return { code: r.status, out: r.stdout, err: r.stderr };
 }
 
