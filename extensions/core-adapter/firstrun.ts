@@ -1,5 +1,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { reviewerModels } from "./reviewerpick.ts";
 
 type Json = Record<string, unknown>;
 
@@ -12,7 +13,10 @@ export function hasModelConfig(config: unknown): boolean {
   for (const p of Object.values(providers)) {
     if (!isObj(p)) continue;
     if (isObj(p.review) && typeof p.review.model === "string" && p.review.model) return true;
-    if (isObj(p.roles)) for (const r of Object.values(p.roles)) if (isObj(r) && typeof r.model === "string" && r.model) return true;
+    if (isObj(p.roles)) for (const [role, r] of Object.entries(p.roles)) {
+      if (!isObj(r)) continue;
+      if (role === "reviewer" ? reviewerModels(r.model).length > 0 : typeof r.model === "string" && r.model) return true;
+    }
   }
   return false;
 }

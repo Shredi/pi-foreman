@@ -7,6 +7,7 @@
 // D2: the reviewer should not share the
 // builder's model family (default or strong) when the provider offers a model of another family.
 import { splitLevel } from "./launchmodel.ts";
+import { reviewerModels } from "./reviewerpick.ts";
 
 type Json = Record<string, unknown>;
 const isObj = (v: unknown): v is Json => !!v && typeof v === "object" && !Array.isArray(v);
@@ -100,7 +101,7 @@ export function modelGaps(config: Json, provider: string, registry: RegistryLike
 }
 
 /**
- * Reviewer vs the builder (default and strong), from the roles resolved for
+ * Reviewer candidates vs the builder (default and strong), from the roles resolved for
  * `provider`: a warning when they share a family and the registry lists an available model of
  * another family for that provider.
  */
@@ -119,14 +120,12 @@ export function familyWarnings(roles: Record<string, Json>, provider: string, re
     available = [];
   }
   const out: string[] = [];
-  for (const role of ["reviewer"]) {
-    const m = modelOf(role);
-    if (!m) continue;
+  for (const m of reviewerModels(roles.reviewer?.model)) {
     const fam = modelFamily(m);
     if (!builder.includes(fam)) continue;
     const other = available.find((a) => !builder.includes(modelFamily(a.id)));
     if (!other) continue;
-    out.push(`pi-foreman: the ${role} (${m}) and the builder share the model family ${fam} on ${provider}, so the review tends to share the builder's blind spots. ${provider} also offers ${modelFamily(other.id)} (for example ${provider}/${other.id}): consider mapping providers.${provider}.roles.${role}.model to it.`);
+    out.push(`pi-foreman: the reviewer (${m}) and the builder share the model family ${fam} on ${provider}, so the review tends to share the builder's blind spots. ${provider} also offers ${modelFamily(other.id)} (for example ${provider}/${other.id}): consider mapping providers.${provider}.roles.reviewer.model to it.`);
   }
   return out;
 }

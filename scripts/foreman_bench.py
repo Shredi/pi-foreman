@@ -184,9 +184,17 @@ def row_providers(row):
     roles' models incl. strong.model, review_model) plus the main model; defaults as bench/harbor_agent.py sets them."""
     provider = row.get("provider", "foreman-fake")
     models = [row.get("model") or "%s/foreman" % provider, row.get("review_model")]
-    for role in (row.get("roles") or {}).values():
+    for name, role in (row.get("roles") or {}).items():
         if isinstance(role, dict):
-            models += [role.get("model"), (role.get("strong") or {}).get("model") if isinstance(role.get("strong"), dict) else None]
+            model = role.get("model")
+            if name == "reviewer":
+                refs = model if isinstance(model, list) else [model]
+                models.extend(ref.strip() for ref in refs if isinstance(ref, str))
+            else:
+                models.append(model)
+            strong = role.get("strong")
+            if isinstance(strong, dict):
+                models.append(strong.get("model"))
     return sorted({provider} | set(providers_of(models)))
 
 

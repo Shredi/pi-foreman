@@ -934,6 +934,29 @@ class AnyProviderTest(unittest.TestCase):
         self.assertTrue(fb.uses_bridge(dict(row, review_model="claude-bridge/x")))
         self.assertFalse(fb.uses_bridge(row))
 
+    def test_row_providers_include_every_reviewer_entry(self):
+        for model, providers in (("third/r", ["host", "third"]),
+                                 (["third/r", "claude-bridge/r"], ["claude-bridge", "host", "third"]),
+                                 (["bare", " claude-bridge/r "], ["claude-bridge", "host"])):
+            with self.subTest(model=model):
+                row = {"provider": "host", "roles": {"reviewer": {"model": model}}}
+                self.assertEqual(fb.row_providers(row), providers)
+
+    def test_reviewer_list_preflight_requires_each_non_bridge_provider(self):
+        row = {"id": "R1", "agent": "foreman", "provider": "a",
+               "roles": {"reviewer": {"model": ["b/m", "later/m", "claude-bridge/r"]}}}
+        path = self.preset_file([row])
+        args = ["run", "--preset", str(path), "--jobs-dir", str(self.root / "jobs"), "--dry-run"]
+        code, out, err = self.run_main(args)
+        self.assertEqual(code, 2)
+        self.assertIn("bench: provider later has no entry in %s" % self.auth, err)
+        self.assertNotIn("bench: [", out)
+
+        self.auth.write_text(json.dumps({**AUTH_ENTRIES, "later": {"type": "api_key", "key": "fixture"}}), "utf-8")
+        code, out, err = self.run_main(args)
+        self.assertEqual(code, 0, err)
+        self.assertIn("bench: [1/1]", out)
+
     def test_dry_run_with_a_missing_entry_stops_before_any_cell(self):
         path = self.preset_file([{"id": "U1", "agent": "plain", "provider": "nope", "model": "nope/m"}])
         for extra in ([], ["--setup-only"]):
@@ -1006,6 +1029,17 @@ class AnyProviderTest(unittest.TestCase):
             self.assertEqual([u[1] for u in sent], ["bridge-token-xyz"])
             self.assertIn(" --secret-file " + ha.R_SECRET, bridge.cmds[-1])
             self.assertNotIn("bridge-token-xyz", bridge.cmds[-1])
+
+    def test_harbor_uses_bridge_and_auth_from_later_reviewer_entries(self):
+        row = {"id": "R1", "agent": "foreman", "provider": "a",
+               "roles": {"reviewer": {"model": ["a/m", "b/m", "claude-bridge/r"]}}}
+        agent = self.agent(row)
+        self.assertTrue(fb.uses_bridge(row))
+        self.assertTrue(ha.bridge_row(row))
+        self.assertIn(ha.BRIDGE, agent.npm_packages())
+        self.run_agent(agent)
+        sent = [json.loads(u[1]) for u in agent.uploads if u[0] == ha.R_AUTH]
+        self.assertEqual(sent, [{p: AUTH_ENTRIES[p] for p in ("a", "b")}])
 
     def test_run_without_a_real_provider_passes_no_auth_file(self):
         agent = self.agent({"id": "F1", "provider": "foreman-fake", "model": "foreman-fake/foreman", "agent": "plain"}, fake=True)

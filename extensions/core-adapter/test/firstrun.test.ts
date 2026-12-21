@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { firstRunNotice, providerGapNotice } from "../firstrun.ts";
+import { launch, setup } from "./_hsrig.ts";
 
 const presets = ["google", "openai"];
 const base = { mode: "tui", isChild: false, config: { providers: {} } as unknown, presets };
@@ -18,6 +19,16 @@ test("a role model or a review model counts as configured", () => {
   assert.equal(firstRunNotice({ ...base, config: { providers: { p: { review: { model: "p/m" } } } } }), null);
   assert.ok(firstRunNotice({ ...base, config: { providers: { p: { costTier: 1, roles: { builder: { thinking: "low" } } } } } }));
 });
+
+for (const model of ["fake/reviewer", ["fake/reviewer"], ["fake/reviewer", "fake/other"]]) {
+  test(`TUI startup with a reviewer-only map (${JSON.stringify(model)}) does not warn about missing models`, async (t) => {
+    const { w, a } = await setup(t, { cfg: { providers: { fake: { roles: { reviewer: { model } } } } } });
+    const review = await launch(a, "reviewer", "check work", { cwd: w.project });
+    assert.equal(review.blocked, null);
+    assert.equal(review.input.model, "fake/reviewer");
+    assert.deepEqual(w.notes.filter((line) => line.includes("no role models are configured")), []);
+  });
+}
 
 test("quiet, non-tui modes and child sessions stay silent", () => {
   assert.equal(firstRunNotice({ ...base, config: { quiet: true } }), null);
