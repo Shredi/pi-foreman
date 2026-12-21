@@ -40,7 +40,7 @@ dd { margin: 0 0 .4rem; }
 <dt>Checkout</dt><dd class="literal" id="checkout"></dd>
 <dt>Run id</dt><dd class="literal" id="run"></dd>
 <dt>Head</dt><dd class="literal" id="head"></dd>
-<dt>Verdicts</dt><dd>Previous verdict: FAIL · Latest verdict: FAIL</dd>
+<dt>Verdicts</dt><dd>Previous verdict: ${stop.previous === "pass" ? "PASS" : "FAIL"} · Latest verdict: FAIL</dd>
 <dt>Report file</dt><dd class="literal" id="report"></dd>
 </dl>
 <div id="entries"></div>

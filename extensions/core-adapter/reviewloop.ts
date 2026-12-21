@@ -68,6 +68,8 @@ export interface CapRecord {
   /** Empty after a PASS during the stop. */
   entries: CapEntry[];
   more?: number;
+  /** The primary verdict before this one; older stopped FAILs followed a FAIL. */
+  previous?: Verdict;
   /** Delivery of the HTML note; the served link itself is never recorded. */
   page?: { path: string; notified: boolean };
 }
@@ -85,7 +87,8 @@ const CAP = 2;
 
 /** Record one primary code verdict. Returns the new/updated stop, not the lifted reference. */
 export function capVerdict(state: CapState, checkout: string, run: string, head: string | null, verdict: Verdict, findings: readonly VerdictFinding[], items: readonly VerdictItem[]): CapRecord | undefined {
-  const n = verdict === "pass" ? 0 : (state.capCount[checkout] ?? 0) + 1;
+  const priorFails = state.capCount[checkout] ?? 0;
+  const n = verdict === "pass" ? 0 : priorFails + 1;
   state.capCount[checkout] = n;
   delete state.capLast[checkout];
   if (n < CAP && !state.capStop[checkout]) return undefined;
@@ -94,7 +97,7 @@ export function capVerdict(state: CapState, checkout: string, run: string, head:
     ...items.filter((i) => i.result === "fail").map(({ id, note }) => ({ label: `I${id}`, kind: "item" as const, text: note ?? "no note" })),
   ];
   const more = entries.length - MAX_ENTRIES;
-  return state.capStop[checkout] = { run, head, entries: entries.slice(0, MAX_ENTRIES), ...(more > 0 ? { more } : {}) };
+  return state.capStop[checkout] = { run, head, entries: entries.slice(0, MAX_ENTRIES), previous: priorFails > 0 ? "fail" : "pass", ...(more > 0 ? { more } : {}) };
 }
 
 /** A lift retains FAIL mappings, not PASSes; at most one FAIL carries into the next round. */
@@ -124,7 +127,7 @@ export function capOfEntry(d: Record<string, unknown>): CapState {
         entries.push({ label: e.label, kind: e.kind, text: e.text, ...(line(e.file, 200) ? { file: e.file } : {}), ...(count(e.line) && e.line > 0 ? { line: e.line } : {}), ...(typeof e.findingId === "string" && /^[a-f0-9]{12}$/.test(e.findingId) ? { findingId: e.findingId } : {}) });
       }
       const page = object(r.page) && typeof r.page.path === "string" && typeof r.page.notified === "boolean" ? { path: r.page.path, notified: r.page.notified } : null;
-      if (entries.length === r.entries.length) out[checkout] = { run: r.run, head: r.head, entries, ...(count(r.more) && r.more > 0 ? { more: r.more } : {}), ...(page ? { page } : {}) };
+      if (entries.length === r.entries.length) out[checkout] = { run: r.run, head: r.head, entries, ...(r.previous === "pass" || r.previous === "fail" ? { previous: r.previous } : {}), ...(count(r.more) && r.more > 0 ? { more: r.more } : {}), ...(page ? { page } : {}) };
     }
     return out;
   };
