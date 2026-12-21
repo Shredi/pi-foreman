@@ -115,7 +115,7 @@ test("both rendered ledger block forms allow a checked, commit-only hard-rule re
   }
 });
 
-test("repository REVIEW.md names each of the six local patterns once", () => {
+test("repository REVIEW.md names each of the seven local patterns once", () => {
   const body = read("REVIEW.md");
-  once(body, [/\*\*Gate without an audit\*\*/, /\*\*New config key\*\*/, /\*\*Private data\*\*/, /\*\*Changed sent message\*\*/, /\*\*Windows assumption\*\*/, /\*\*Command-text parsing in guards\*\*/]);
+  once(body, [/\*\*Gate without an audit\*\*/, /\*\*New config key\*\*/, /\*\*Private data\*\*/, /\*\*Changed sent message\*\*/, /\*\*Windows assumption\*\*/, /\*\*Command-text parsing in guards\*\*/, /\*\*Interrupted steering state\*\*/]);
 });
