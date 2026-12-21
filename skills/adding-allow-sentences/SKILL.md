@@ -21,11 +21,10 @@ The facts live in [docs/permissions.md, "Your allow sentences"](../../docs/permi
 
 1. **Draft.** One kind of task, named targets, at most 300 characters, one line. Good: `Running herdr-app do and node scripts/herdr_live.mjs against the local Herdr window is fine when the task is a sidebar check.` Bad: `Anything with the app is fine.` A vague sentence covers too much and the owner will not approve it.
 2. **Pick the file.** The user file `<agentDir>/pi-foreman/permissions.json` (`TARGET=user`, the default; the agent dir is `PI_CODING_AGENT_DIR` or `~/.pi/agent`) for a machine-wide sentence. A trusted project file `<main checkout>/.workflow/permissions.json` (an absolute path in `TARGET`) for one repository. Never the tracked `.pi/permissions.json`: sentences there are not read.
-3. **Copy the template** `scripts/add-allow-sentences.sh` of this skill into your scratch dir. In the copy replace the placeholder line in the `sentences` block with your sentences (one per line) and set `TARGET` when it is not the user file. Leave the rest. The harness runs the approved bytes from a temp file with `--dry-run`, with no argument, or with `undo`, and nothing else; the copy has to stand alone.
-4. **Propose** with `foreman_script`: `action: "propose"` and the copy's path. The owner's dialog shows only the description (at most 600 characters), the risk and the undo (at most 300 each), the path, the line count and a hash, never the script. So the description quotes the exact sentences and the target file, for example `Adds 2 allow sentences to the user permissions.json: "..." and "...".` Keep each sentence short enough for that. Risk: `The judge may then run these calls without asking you.` Undo: `Run undo to remove only the sentences this run added.`
+3. **Copy the template** `scripts/add-allow-sentences.sh` of this skill into your scratch dir. In the copy replace the placeholder line in the `sentences` block with your sentences (one per line) and set `TARGET` when it is not the user file. Leave the rest. The harness runs the approved bytes from a temp file with `--dry-run` or with no argument; the copy has to stand alone.
+4. **Propose** with `foreman_script`: `action: "propose"` and the copy's path. The owner's dialog shows only the description (at most 600 characters), the risk and the undo (at most 300 each), the path, the line count and a hash, never the script. So the description quotes the exact sentences and the target file, for example `Adds 2 allow sentences to the user permissions.json: "..." and "...".` Keep each sentence short enough for that. Risk: `The judge may then run these calls without asking you.` Undo field: `To take a sentence back, propose a removal.`
 5. **Read the dry run.** On approval the harness runs the dry run and wakes you with its output. It lists the permission key, what would be added or skipped as a duplicate, and whether the file would be created. Compare it with the description; when it differs, stop and propose again with a corrected description.
 6. **Run** (`foreman_script` `action: "run"`), then check the sentences with `/foreman perms list` (user sentences are numbered `A1`.. first, then project). Retry the call that was blocked and say whether it ran.
-7. **Undo** with `action: "undo"` within 60 minutes when the owner asks. To preserve later edits, undo removes only sentences this run added to its list and that are still present. It can remove a file this run created if only empty permission sentence lists remain. If it finds no record for the change, it reports that and leaves the file alone.
 
 ## Deny sentences
 
@@ -33,7 +32,7 @@ For an owner-requested deny sentence, use the same steps with `KIND=deny` and sa
 
 ## What the template checks
 
-It refuses a sentence over 300 characters or with a control, invisible or direction-changing character, skips duplicates, keeps the file's other keys, and refuses a file that is not a JSON object. It keeps an undo record beside the file for the change, not a backup of the whole file. A refused run changes nothing.
+It refuses a sentence over 300 characters or with a control, invisible or direction-changing character, skips duplicates, keeps the file's other keys, and refuses a file that is not a JSON object. If another run holds the lock for more than a few seconds, the script refuses and names the lock path. A refused run leaves the permission file unchanged.
 
 ## Later
 
