@@ -58,14 +58,14 @@ test("no ranks", async (t) => {
     assert.match(res?.reason ?? "", /\[model_not_allowed\] lower: model id needs the provider\/ prefix/);
   });
 
-  await t.test("a reviewer's explicit model is replaced as today and the result carries a model switched line", async () => {
+  await t.test("a reviewer's explicit model is replaced and the result names the reviewer list pick", async () => {
     const input = { agent: "reviewer", task: "review item 1", model: "fake/other" };
     const { id, res } = await a.launch(input);
     assert.equal(res, undefined, res?.reason);
     assert.equal(input.model, "fake/reviewer");
     const text = texts(await a.started(id, input, "run-r1"));
-    assert.match(text, /^model switched: fake\/other -> fake\/reviewer \(no rank rules configured/m);
-    assert.doesNotMatch(text.split("\n").filter((l) => l.startsWith("model switched")).join("\n"), /^pi-foreman: launched/);
+    assert.match(text, /^pi-foreman: reviewer model fake\/other was replaced by the reviewer list pick fake\/reviewer\.$/m);
+    assert.doesNotMatch(text, /^model switched:/m);
   });
 });
 

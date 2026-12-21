@@ -15,26 +15,26 @@
 
 import { isActionCall } from "./actions.ts";
 import { childBashTimeout } from "./bashtimeout.ts";
+import { splitLevel, THINKING } from "./model-ref.mjs";
+
+export { splitLevel, THINKING };
+export type Thinking = (typeof THINKING)[number];
 
 type Json = Record<string, unknown>;
 
-export const THINKING = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
-export type Thinking = (typeof THINKING)[number];
-
 const isObj = (v: unknown): v is Json => !!v && typeof v === "object" && !Array.isArray(v);
 const isLevel = (v: unknown): v is Thinking => typeof v === "string" && (THINKING as readonly string[]).includes(v);
-
-/** Split a known `:<level>` suffix off a model string: {base, level}. */
-export function splitLevel(model: string): { base: string; level: Thinking | null } {
-  const i = model.lastIndexOf(":");
-  if (i >= 0 && isLevel(model.slice(i + 1))) return { base: model.slice(0, i), level: model.slice(i + 1) as Thinking };
-  return { base: model, level: null };
-}
 
 /** `level` capped at `ceiling` (foreman_config cap_thinking); unknown ceilings do not cap. */
 export function clampLevel(level: Thinking, ceiling: unknown): Thinking {
   if (!isLevel(ceiling)) return level;
   return THINKING.indexOf(level) <= THINKING.indexOf(ceiling) ? level : ceiling;
+}
+
+/** Cap a model reference's explicit level at both ceilings. */
+export function cappedRung(rung: string, maxThinking: unknown, childMaxThinking: unknown): string {
+  const { base, level } = splitLevel(rung);
+  return level ? `${base}:${clampLevel(clampLevel(level, maxThinking), childMaxThinking)}` : base;
 }
 
 export interface ModelOverride {

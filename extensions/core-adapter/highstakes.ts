@@ -1,7 +1,7 @@
-// The high-stakes review (docs/review.md "High stakes"): one extra reviewer pass after the normal review passed, only for a risky change,
-// only with `ceremony.highStakes.model` set. The pure parts live here; index.ts wires them.
+// The high-stakes review (docs/review.md "High stakes"): an extra reviewer pass after the normal review passed, only for a risky change.
+// The pure parts live here; index.ts wires them.
 //
-//   occasion   `[high-stakes]` (occasion.ts, not config-facing): the launch runs on the configured model as set, reviews the whole change
+//   occasion   `[high-stakes]` (occasion.ts): the launch uses the usual reviewer pick, reviews the whole change
 //              against the merge-base of the checkout (else the first HEAD the session saw in the repository), marks no ledger item and writes no normal review record.
 //   trigger    a builder launch with a risk tag of HS_RISKS, a heavy task that built something, or the foreman's own `[high-stakes]` launch. Sticky, no size is measured.
 //   state      one per session: the fired reasons, the run ids, up to two runs per checkout (verdict, head, checkout, revised, handed, cleared, findings; sixteen in all) and the first HEAD per repository.
@@ -10,10 +10,9 @@
 //   incomplete a run that ended without a verdict is kept (`HsIncomplete`): it may be resumed while the head and tree of its checkout are unchanged and its context is not nearly full
 //              (`resumeRefusal`); else a fresh run gets its report as a handoff (`incompleteBlock`). Both count as one review: only verdicts count (`runs`).
 //
-// Nothing here runs without a model (the callers read `highStakesConfig` first).
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { get, type Json } from "./config.ts";
+import type { Json } from "./config.ts";
 import { git as gitIn } from "./diffscan.ts";
 import { mergeBaseAt } from "../../scripts/foreman_test_groups.mjs";
 import { overFinalGate, type ContextUsageLike } from "./compaction.ts";
@@ -25,18 +24,6 @@ const isObj = (v: unknown): v is Json => !!v && typeof v === "object" && !Array.
 export const HS_TAG = "[high-stakes]";
 /** The risk tags of a builder launch that make the review due (a subset of sizing.ts RISKS; `parser` is out). */
 export const HS_RISKS: readonly string[] = ["security", "permission", "guard", "concurrency", "design"];
-
-export interface HighStakesConfig {
-  /** The model of the extra pass; null = the feature is off. */
-  model: string | null;
-}
-
-/** ceremony.highStakes of the merged config. `paths`, `lines` and `modules` (retired) are not read. */
-export function highStakesConfig(config: Json | undefined): HighStakesConfig {
-  const box = get(config, "ceremony.highStakes");
-  const b = isObj(box) ? box : {};
-  return { model: typeof b.model === "string" && b.model.trim() ? b.model.trim() : null };
-}
 
 // ------------------------------------------------------------------ state
 
@@ -65,10 +52,6 @@ export interface HsRun {
   /** The review gate key of the checkout the FAIL set, null when it set every entry, and when it set it (ms): its clear passes that entry. */
   gateKey?: string | null;
   failAt?: number;
-  /** Chase keys of a FAIL (reviewloop.ts chaseKeysOf); absent: none. */
-  chase?: string[];
-  /** Record order in the session, shared with the review records (see ReviewRecord.seq); absent in a run from before it. */
-  seq?: number;
 }
 
 /** The last high-stakes run that ended without a verdict, with what it saw at its launch; cleared by any high-stakes verdict or a head or tree change seen at a resume check. */
@@ -81,7 +64,7 @@ export interface HsIncomplete {
   tree: string | null;
   /** The run's output file, when its run end named one. */
   reportPath: string | null;
-  /** The model the run ran on (base id), null when unknown; a resume after a reload is held to the high-stakes model by it. */
+  /** The model the run ran on (base id), null when unknown; used to check the current reviewer list after reload. */
   model?: string | null;
   /** The launch id the run's record folder belongs to (a resume keeps it); a reload finds the verdict record of a resumed run through it. */
   launch?: string;
@@ -96,6 +79,7 @@ export interface HsRunId {
   from?: string;
   head?: string | null;
   tree?: string | null;
+  model?: string | null;
 }
 
 export interface HsState {
@@ -148,7 +132,7 @@ const strs = (x: unknown): string[] => (Array.isArray(x) ? x.filter((r): r is st
 
 function runIdsOf(list: unknown): HsRunId[] {
   if (!Array.isArray(list)) return [];
-  return list.filter((r): r is Json => isObj(r) && typeof r.id === "string" && r.id !== "" && typeof r.cwd === "string" && r.cwd !== "").map((r) => ({ id: r.id as string, cwd: r.cwd as string, ...(typeof r.from === "string" && r.from ? { from: r.from } : {}), ...("head" in r && (r.head === null || typeof r.head === "string") ? { head: r.head as string | null } : {}), ...("tree" in r && (r.tree === null || typeof r.tree === "string") ? { tree: r.tree as string | null } : {}) }));
+  return list.filter((r): r is Json => isObj(r) && typeof r.id === "string" && r.id !== "" && typeof r.cwd === "string" && r.cwd !== "").map((r) => ({ id: r.id as string, cwd: r.cwd as string, ...(typeof r.from === "string" && r.from ? { from: r.from } : {}), ...("head" in r && (r.head === null || typeof r.head === "string") ? { head: r.head as string | null } : {}), ...("tree" in r && (r.tree === null || typeof r.tree === "string") ? { tree: r.tree as string | null } : {}), ...(typeof r.model === "string" && r.model ? { model: r.model } : {}) }));
 }
 
 const incompleteOf = (v: unknown): HsIncomplete | undefined => {
@@ -164,7 +148,7 @@ function runsOf(list: unknown, cwdOf: (r: Json) => string | null): HsRun[] {
     if (!isObj(r) || (r.verdict !== "pass" && r.verdict !== "fail") || !(r.head === null || sha(r.head))) continue;
     const cwd = cwdOf(r);
     if (!cwd) continue;
-    runs.push({ verdict: r.verdict, head: r.head as string | null, cwd, revised: r.revised === true, handed: r.handed === true, cleared: r.cleared === true, ...(r.clearedAt === null || sha(r.clearedAt) ? { clearedAt: r.clearedAt as string | null } : {}), ...(r.repoKey === null || (typeof r.repoKey === "string" && r.repoKey) ? { repoKey: r.repoKey as string | null } : {}), ...(r.gateKey === null || typeof r.gateKey === "string" ? { gateKey: r.gateKey as string | null } : {}), ...(typeof r.failAt === "number" ? { failAt: r.failAt } : {}), ...(Array.isArray(r.chase) && r.chase.length > 0 && r.chase.every((x) => typeof x === "string") ? { chase: (r.chase as string[]).slice(0, 100) } : {}), ...(typeof r.seq === "number" && Number.isInteger(r.seq) && r.seq > 0 ? { seq: r.seq } : {}), ...(typeof r.findings === "string" && r.findings ? { findings: r.findings.slice(0, MAX_FINDINGS) } : {}) });
+    runs.push({ verdict: r.verdict, head: r.head as string | null, cwd, revised: r.revised === true, handed: r.handed === true, cleared: r.cleared === true, ...(r.clearedAt === null || sha(r.clearedAt) ? { clearedAt: r.clearedAt as string | null } : {}), ...(r.repoKey === null || (typeof r.repoKey === "string" && r.repoKey) ? { repoKey: r.repoKey as string | null } : {}), ...(r.gateKey === null || typeof r.gateKey === "string" ? { gateKey: r.gateKey as string | null } : {}), ...(typeof r.failAt === "number" ? { failAt: r.failAt } : {}), ...(typeof r.findings === "string" && r.findings ? { findings: r.findings.slice(0, MAX_FINDINGS) } : {}) });
   }
   return capRuns(runs, false);
 }
@@ -318,7 +302,7 @@ export class HighStakes {
   }
 
   /** The launch's tool result: a failed launch drops the mark; a run id moves it onto the run and records the id. Returns the checkout, or null. */
-  settle(callId: string, runId: string | null, failed: boolean, start?: (cwd: string) => { head: string | null; tree: string | null }): string | null {
+  settle(callId: string, runId: string | null, failed: boolean, start?: (cwd: string) => Pick<HsRunId, "head" | "tree" | "model">): string | null {
     const cwd = this.pending.get(callId);
     if (cwd === undefined) return null;
     this.pending.delete(callId);
@@ -348,9 +332,9 @@ export class HighStakes {
   }
 
   /** The head and tree stored with a run id at its launch; null when none were stored. */
-  launchStartOf(runId: string): { head: string | null; tree: string | null } | null {
+  launchStartOf(runId: string): { head: string | null; tree: string | null; model: string | null } | null {
     const r = this.st.runIds.find((x) => x.id === runId);
-    return r && "head" in r && "tree" in r ? { head: r.head ?? null, tree: r.tree ?? null } : null;
+    return r && "head" in r && "tree" in r ? { head: r.head ?? null, tree: r.tree ?? null, model: r.model ?? null } : null;
   }
 
   /** The run ended (with or without a verdict): it no longer counts as running. */
@@ -381,14 +365,6 @@ export class HighStakes {
       else this.handedRuns.set(id, left);
     }
     return n;
-  }
-
-  /** Sets the record order and the chase keys on the run just recorded in `cwd` (the last run of that checkout). */
-  tagRound(cwd: string, fields: { seq: number; chase?: string[] }): void {
-    const r = lastRun(this.st, cwd);
-    if (!r) return;
-    r.seq = fields.seq;
-    if (fields.chase && fields.chase.length > 0) r.chase = fields.chase.slice(0, 100);
   }
 
   private failIn(cwd: string): HsRun | undefined {
@@ -565,10 +541,9 @@ export function taskLine(base: string | null): string {
 }
 
 /** The launch refusals, traced as `review_high_stakes_refused {reason}`. */
-export type HsLaunchReason = "high_stakes_unset" | "high_stakes_single" | "high_stakes_resume" | "high_stakes_resume_context" | "high_stakes_done" | "high_stakes_early" | "high_stakes_unrevised";
+export type HsLaunchReason = "high_stakes_single" | "high_stakes_resume" | "high_stakes_resume_context" | "high_stakes_done" | "high_stakes_early" | "high_stakes_unrevised";
 
 export interface HsLaunchInput {
-  model: string | null;
   /** The launch is a single-child launch (not tasks or chain). */
   single: boolean;
   /** The launch resumes a run. */
@@ -630,10 +605,9 @@ export function incompleteBlock(i: HsIncomplete): string {
   return `A high-stakes review of this change (run ${i.runId}) ended without a verdict${i.reportPath ? `; its report is at ${i.reportPath}` : ""}. Read it first, take over what it found, finish the review and give your own verdict.\n\n`;
 }
 
-/** A `[high-stakes]` launch: the first refusal in the order unset, single, resume, done, early; null when it may go ahead. */
+/** A `[high-stakes]` launch: the first refusal in the order single, resume, done, early; null when it may go ahead. */
 export function launchRefusal(i: HsLaunchInput): { reason: HsLaunchReason; text: string } | null {
   const refuse = (reason: HsLaunchReason, why: string): { reason: HsLaunchReason; text: string } => ({ reason, text: `pi-foreman: launch refused [${reason}]: ${why}` });
-  if (!i.model) return refuse("high_stakes_unset", "no high-stakes model is set (ceremony.highStakes.model); the user sets it, launch the normal reviewer instead.");
   if (!i.single) return refuse("high_stakes_single", `a high-stakes review is launched alone: one reviewer, no tasks or chain.`);
   if (i.resume) return resumeRefusal();
   if (i.running || used(i.state, i.root)) return refuse("high_stakes_done", "the high-stakes passes of this checkout are used up (one ran and passed, two ran, or one is still running).");

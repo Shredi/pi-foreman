@@ -39,7 +39,7 @@ test("--dry-run --profile orchestration diffs only the toggle leaves and the pro
     fs.mkdirSync(agentDir);
     fs.mkdirSync(cwd);
     fs.writeFileSync(path.join(agentDir, "settings.json"), `${JSON.stringify({ packages: ["git:github.com/Shredi/pi-foreman"] })}\n`);
-    fs.writeFileSync(path.join(agentDir, "foreman.json"), `${JSON.stringify({ version: 1, providers: {}, ladder: { reviewerClimb: { enabled: true } } }, null, 2)}\n`);
+    fs.writeFileSync(path.join(agentDir, "foreman.json"), `${JSON.stringify({ version: 1, providers: {}, ladder: { strongOnRevision: false } }, null, 2)}\n`);
     const r = spawnSync(process.execPath, [SETUP, "--dry-run", "--profile", "orchestration", "--agent-dir", agentDir], {
       cwd,
       encoding: "utf8",

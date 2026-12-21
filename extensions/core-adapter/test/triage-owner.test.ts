@@ -13,7 +13,7 @@ import { applyVariants } from "../ledgercall.ts";
 const scope = { what: "Drop a planned change", why: "The remaining change has narrower reach" };
 const call = async (a: Adapter, tier: string, extra: Record<string, unknown> = {}, signal?: AbortSignal) =>
   (await a.tool("foreman_triage")!.execute("tr", { tier, risk: [], reason: "Reassess the work", ...extra }, signal, undefined, a.ctx)) as { content: { text: string }[]; details: { decision: string }; isError?: boolean };
-const entry = (w: World) => w.ceremonyEntries().at(-1)?.data as { risks?: string[]; tier: string; planPhase: boolean; plan?: unknown; loopStop?: unknown; gate?: unknown };
+const entry = (w: World) => w.ceremonyEntries().at(-1)?.data as { risks?: string[]; tier: string; planPhase: boolean; plan?: unknown; capStop?: unknown; gate?: unknown };
 const select = (a: Adapter, fn: (text: string, choices: string[], opts?: { signal: AbortSignal }) => Promise<string | undefined>) => {
   (a.ctx.ui as unknown as { select: typeof fn }).select = fn;
 };
@@ -150,11 +150,11 @@ test("E.2: release does not clear a review-loop stop", async (t) => {
   await call(a, "standard");
   await a.writeLedger(ledgerAt("standard"));
   await stopLoop(a);
-  const stop = entry(w).loopStop;
+  const stop = entry(w).capStop;
   assert.ok(stop);
   w.state.answer = "lower";
   assert.equal((await call(a, "trivial", { scope })).details.decision, "lowered");
-  assert.deepEqual(entry(w).loopStop, stop);
+  assert.deepEqual(entry(w).capStop, stop);
 });
 
 for (const block of ["review_failed", "review_running"]) for (const reviewer of [false, true]) {

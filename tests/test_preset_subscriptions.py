@@ -1,5 +1,4 @@
-"""Subscription presets (github-copilot, openai-codex) and the shipped openai preset: the Sol rule, the Copilot reviewer
-pairs, the high-stakes models, the 200k compaction point, and that each preset applies with --dry-run and for real."""
+"""Subscription presets (github-copilot, openai-codex) and the shipped openai preset: the Sol rule, the Copilot reviewer list, the 200k compaction point, and that each preset applies with --dry-run and for real."""
 import contextlib
 import io
 import json
@@ -32,7 +31,8 @@ def role_models(prov):
     for role, spec in prov.get("roles", {}).items():
         if "model" not in spec:
             continue
-        yield role, spec["model"], spec.get("thinking")
+        for model in spec["model"] if isinstance(spec["model"], list) else [spec["model"]]:
+            yield role, model, spec.get("thinking")
         if "strong" in spec:
             yield role + ".strong", spec["strong"]["model"], spec["strong"].get("thinking")
 
@@ -57,7 +57,7 @@ class SubscriptionPresetsTest(unittest.TestCase):
         prov = preset("openai")["providers"]["openai"]
         self.assertEqual(prov["roles"]["explorer"]["strong"]["model"], "openai/gpt-6.1-terra")
         self.assertEqual(prov["roles"]["builder"]["strong"]["model"], "openai/gpt-6.1-terra")
-        self.assertEqual(prov["roles"]["reviewer"]["strong"]["model"], "openai/gpt-6.1-sol")
+        self.assertEqual(prov["roles"]["reviewer"]["model"], ["openai/gpt-6-luna", "openai/gpt-6.1-sol"])
         tiers = {m["match"]: m["tier"] for m in prov["ranks"]}
         self.assertEqual(tiers, {"gpt-*-astra*": 0, "gpt-*-sol*": 2, "gpt-*-terra*": 3, "gpt-*-luna*": 4})
 
@@ -67,7 +67,6 @@ class SubscriptionPresetsTest(unittest.TestCase):
         self.assertEqual(prov["roles"]["explorer"]["model"], "openai-codex/gpt-6-luna")
         self.assertEqual(prov["roles"]["builder"]["strong"]["model"], "openai-codex/gpt-6.1-terra")
         self.assertEqual(prov["roles"]["reviewer"]["model"], "openai-codex/gpt-6.1-sol")
-        self.assertEqual(preset("openai-codex")["ceremony"]["highStakes"]["model"], "openai-codex/gpt-6.2-astra:high")
 
     def test_copilot_map(self):
         data = preset("github-copilot")
@@ -77,23 +76,10 @@ class SubscriptionPresetsTest(unittest.TestCase):
         self.assertEqual(prov["roles"]["explorer"]["thinking"], "low")
         self.assertEqual(prov["roles"]["explorer"]["strong"]["thinking"], "low")
         self.assertEqual(prov["roles"]["builder"]["strong"]["model"], "github-copilot/gpt-6.1-terra")
-        self.assertEqual(prov["roles"]["reviewer"]["model"], "github-copilot/gpt-6.1-sol")
+        self.assertEqual(prov["roles"]["reviewer"]["model"], ["github-copilot/gpt-6.1-sol", "github-copilot/claude-opus-5.5"])
         self.assertEqual(data["compaction"], {"maxTokens": 200000})
         self.assertNotIn("cache", prov)
         self.assertNotIn("childMaxThinking", data)
-
-    def test_copilot_reviewer_pairs_and_high_stakes(self):
-        ceremony = preset("github-copilot")["ceremony"]
-        pairs = ceremony["reviewModel"]
-        self.assertEqual(pairs["github-copilot/claude-opus-5.5"], "github-copilot/gpt-6.1-sol:high")
-        self.assertEqual(pairs["github-copilot/claude-sonnet-5.5"], "github-copilot/claude-opus-5.5:high")
-        for key, value in pairs.items():
-            self.assertNotEqual(key, value.split(":")[0])
-        self.assertEqual(ceremony["highStakes"]["model"], "github-copilot/claude-fable-5.2:high")
-
-    def test_claude_bridge_high_stakes(self):
-        for name in ("claude-bridge", "claude-bridge-sonnet-reviewer"):
-            self.assertEqual(preset(name)["ceremony"]["highStakes"]["model"], "claude-bridge/claude-fable-5-2:high", name)
 
     def test_dry_run_writes_nothing(self):
         for name in PRESETS:
@@ -110,8 +96,6 @@ class SubscriptionPresetsTest(unittest.TestCase):
             roles = cfg["providers"]["github-copilot"]["roles"]
             self.assertEqual(roles["foreman"]["model"], "github-copilot/claude-sonnet-5.5")
             self.assertEqual(roles["session-foreman"]["model"], "github-copilot/claude-opus-5.5")
-            self.assertEqual(cfg["ceremony"]["reviewModel"], preset("github-copilot")["ceremony"]["reviewModel"])
-            self.assertEqual(cfg["ceremony"]["highStakes"], preset("github-copilot")["ceremony"]["highStakes"])
 
     def test_real_apply_loads_cleanly(self):
         for name in PRESETS:

@@ -28,8 +28,8 @@ const PR_TOOL = "create_pull_request";
 const TAGGED = { size: { files: ["src/a/big.ts"] }, risk: ["design"] };
 
 /** A standard-tier world over a real git repo (main, then work on a feature branch); a risk tag, tier heavy or the foreman fires the review, never the size. */
-async function setup(t: Parameters<typeof world>[0], hs: Record<string, unknown> | null = { model: MODEL }, extra: Record<string, unknown> = {}) {
-  const w = world(t, { ceremony: { default: "standard", ...(hs ? { highStakes: hs } : {}), ...extra } });
+async function setup(t: Parameters<typeof world>[0], model = MODEL, extra: Record<string, unknown> = {}) {
+  const w = world(t, { ceremony: { default: "standard", ...extra } });
   fs.rmSync(path.join(w.project, ".git"), { recursive: true });
   git(w.project, "init", "-q", "-b", "main");
   fs.writeFileSync(path.join(w.project, ".gitignore"), ".workflow/\n");
@@ -37,6 +37,7 @@ async function setup(t: Parameters<typeof world>[0], hs: Record<string, unknown>
   git(w.project, "commit", "-q", "-m", "seed");
   const cfgFile = path.join(w.project, "..", "agent", "foreman.json");
   const cfg = JSON.parse(fs.readFileSync(cfgFile, "utf8")) as Record<string, unknown>;
+  (cfg.providers as { fake: { roles: { reviewer: { model: string } } } }).fake.roles.reviewer.model = model;
   cfg.safety = { ops: { baseBranch: "main" } };
   cfg.presence = { enabled: false }; // an owner dialog must not depend on the host's idle state
   fs.writeFileSync(cfgFile, JSON.stringify(cfg));
@@ -103,12 +104,7 @@ const built = async (w: World, a: Rig) => {
 
 // ---------------------------------------------------------------- items 1, 2, 5: launch
 
-test("item 2/5: the launch refusals: no model, not single, resume of a run, early, done", async (t) => {
-  const off = await setup(t, null);
-  work(off.w);
-  const unset = await launch(off.a, "reviewer", "[high-stakes] review");
-  assert.match(unset.blocked ?? "", /\[high_stakes_unset\]/);
-  assert.deepEqual((await traces(off.w, "review_high_stakes_refused")).map((e) => e.reason), ["high_stakes_unset"]);
+test("item 2/5: the launch refusals: not single, resume of a run, early, done", async (t) => {
 
   const f = await setup(t);
   work(f.w);
@@ -129,7 +125,7 @@ test("item 2/5: the launch refusals: no model, not single, resume of a run, earl
 });
 
 test("item 5: the resume of a high-stakes run is refused (the model equals the role map's, so only the high-stakes check can refuse it)", async (t) => {
-  const { w, a } = await setup(t, { model: "fake/reviewer" });
+  const { w, a } = await setup(t, "fake/reviewer");
   await built(w, a);
   const first = await launch(a, "reviewer", "[high-stakes] review");
   assert.equal(first.blocked, null, String(first.blocked));
@@ -143,7 +139,7 @@ test("item 5: the resume of a high-stakes run is refused (the model equals the r
 
 test("item 2: the model as set, also when equal to the foreman's id; an explicit model: is replaced; no item marks, not a panel gate", async (t) => {
   for (const model of [MODEL, "fake/foreman"]) {
-    const { w, a } = await setup(t, { model });
+    const { w, a } = await setup(t, model);
     await built(w, a);
     const s = await launch(a, "reviewer", "[high-stakes] review", { model: "fake/other" });
     assert.equal(s.blocked, null, String(s.blocked));
@@ -169,14 +165,14 @@ test("item 2: no security or repeat-fail climb for the high-stakes entry, resear
   assert.deepEqual((await traces(w, "rung_up")).filter((e) => String(e.role) === "reviewer"), []);
 });
 
-test("item 1: highStakes.model replaces the model of no other reviewer launch (item, [pre-pr], [plan-review], [second-opinion])", async (t) => {
+test("item 1: all ordinary review occasions use the mapped reviewer model (item, [pre-pr], [plan-review], [second-opinion])", async (t) => {
   const { w, a } = await setup(t);
   work(w);
   await builder(a);
   for (const task of ["review items 1", "[pre-pr] review the branch", "[plan-review] review x", "[second-opinion] advice"]) {
     const s = await launch(a, "reviewer", task);
     assert.equal(s.blocked, null, `${task}: ${s.blocked}`);
-    assert.equal(String(s.input.model).split(":")[0], "fake/reviewer", task);
+    assert.equal(String(s.input.model).split(":")[0], MODEL, task);
     await end(a, s, "reviewer", task.startsWith("[pre-pr]") ? "Overall verdict: PASS" : "Overall verdict: FAIL");
   }
   assert.deepEqual(await traces(w, "review_stakes_model"), []);
@@ -208,16 +204,11 @@ test("item 4/8: a risky change: the PR gate refuses until the pass ran; the trig
 });
 
 // the parser tag alone and an untagged large change (900 lines, 6 modules) ask nothing, with sizing on and off: asserted in highstakes-wiring-risk-gaps.test.ts
-test("item 4: with reviewBeforePr false there is no PR check; with no model nothing is required", async (t) => {
-  const off = await setup(t, { model: MODEL }, { reviewBeforePr: false });
+test("item 4: with reviewBeforePr false there is no PR check", async (t) => {
+  const off = await setup(t, MODEL, { reviewBeforePr: false });
   await built(off.w, off.a);
   assert.doesNotMatch(await pr(off.a), /high_stakes/);
 
-  const none = await setup(t, null);
-  await built(none.w, none.a);
-  assert.equal(await pr(none.a), "");
-  assert.deepEqual(await traces(none.w, "review_stakes"), []);
-  assert.doesNotMatch(await settle(none.a), /high-stakes/);
 });
 
 // ---------------------------------------------------------------- item 6: FAIL, second pass
@@ -332,22 +323,4 @@ test("item 7: an old state entry without the list loads", async (t) => {
   delete e.highStakes;
   const b = await w.adapter("reload");
   assert.doesNotMatch(await pr(b), /high_stakes/, "nothing is measured again: a state without the entry asks for nothing");
-});
-
-test("item 4/6: every check is silent once the model is unset after a FAIL", async (t) => {
-  const { w, a } = await setup(t);
-  await built(w, a);
-  await hsPass(a, "FAIL", "1. FAIL a");
-  await a.down();
-  const cfgFile = path.join(w.project, "..", "agent", "foreman.json");
-  const cfg = JSON.parse(fs.readFileSync(cfgFile, "utf8")) as { ceremony: Record<string, unknown> };
-  cfg.ceremony.highStakes = { model: null };
-  fs.writeFileSync(cfgFile, JSON.stringify(cfg));
-  const b = await w.adapter("reload");
-  assert.doesNotMatch(await pr(b), /high_stakes/);
-  assert.doesNotMatch(await settle(b), /high-stakes/);
-  const n = await launch(b, "reviewer", "[pre-pr] review the branch");
-  assert.doesNotMatch(n.blocked ?? "", /high_stakes/);
-  const r = await launch(b, "reviewer", "[high-stakes] x");
-  assert.match(r.blocked ?? "", /\[high_stakes_unset\]/, "the traced refusal is the one voice");
 });

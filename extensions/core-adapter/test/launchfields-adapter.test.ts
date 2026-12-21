@@ -231,12 +231,14 @@ test("re-review with items: a FAIL without failed items keeps the earlier set; a
   // a FAIL that names no failed item keeps {3}
   const second = await w.review({ items: [3] }, "second review");
   await w.finish(second.runId, "fail", [], true);
+  await w.r.ownerPrompt("go on after the second FAIL");
   const keep = await w.review({ items: [3, 4] });
   assert.match(keep.task, /\[re-review items: 3\]\n/);
   assert.match(keep.task, /\nItem 4: review them/);
   // FAIL on 4: the set is {4}; 3 is now outside
   const third = await w.review({ items: [3, 4] }, "third review");
   await w.finish(third.runId, "fail", [4]);
+  await w.r.ownerPrompt("go on after the next FAIL");
   const next = await w.review({ items: [3, 4] });
   assert.match(next.task, /\[re-review items: 4\]\n/);
   assert.match(next.task, /\nItem 3: review them/);
@@ -254,6 +256,9 @@ test("re-review with items: a defects-only FAIL after a PASS lists every numbere
   assert.ok(a.task.startsWith(LINE), a.task);
   assert.doesNotMatch(a.task, /\[re-review items:/, "the failed set is empty: no scoped line");
   assert.match(a.task, /\nItems 1, 2: review them against the whole change/);
+  // Close the first review sequence before checking the ordinary owner prompt (not a cap lift).
+  assert.equal(a.refused, "");
+  await w.finish(a.runId, "pass");
   // a FAIL that names items, then an owner prompt: the failed set stays but the re-review line is gone, so no sentence
   await w.build();
   const named = await w.review({}, "third review");

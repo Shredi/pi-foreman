@@ -7,13 +7,12 @@ import * as path from "node:path";
 import { get, type Json } from "./config.ts";
 import { filler, fromJsonText } from "./jsontext.ts";
 import { locateRepo } from "./gitdrift.ts";
-import { splitLevel } from "./launchmodel.ts";
+import { cappedRung, splitLevel } from "./launchmodel.ts";
 import { hasStrongRung, ranksAbove, launchEntries } from "./ladder.ts";
 import { isLaunchOccasion, LAUNCH_OCCASIONS, type LaunchOccasion } from "./occasion.ts";
 import { workspaceOf } from "./python.ts";
 import { partCountOf } from "./worktool.ts";
-import { nextRankAboveStrong, cappedRung } from "./reviewerclimb.ts";
-import type { Rank } from "./ranks.ts";
+import { nextRankAboveStrong, type Rank } from "./ranks.ts";
 import { RISKS, type Risk } from "./tierfloor.ts";
 
 export { RISKS, type Risk };

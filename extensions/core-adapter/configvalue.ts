@@ -49,6 +49,9 @@ export function get(x: V | undefined, key: V, dflt: V = null): V {
   return v === undefined ? dflt : v;
 }
 
+/** Read an optional member in a shape that has not been validated yet. */
+export const mapGet = (x: V, key: string): V => (isDict(x) ? x.get(key) ?? null : null);
+
 /** `(x or {}).get(key, default)`. */
 export const orGet = (x: V | undefined, key: V, dflt: V = null): V => get(orDict(x), key, dflt);
 

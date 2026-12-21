@@ -6,7 +6,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { test } from "node:test";
 import {
-  dueReasons, dueReminder, emptyState, findingsBlock, finishNeeds, HighStakes, highStakesConfig, hsEmpty, hsStateOfEntry, HS_RISKS, launchRefusal, mergeBaseOf, prRefusal, readyOverride,
+  dueReasons, dueReminder, emptyState, findingsBlock, finishNeeds, HighStakes, hsEmpty, hsStateOfEntry, HS_RISKS, launchRefusal, mergeBaseOf, prRefusal, readyOverride,
   reasonsText, repoKeyOf, required, reviewBaseOf, stakesTrace, taskLine, uncleared, unrevisedRefusal, used, FAIL_ENTRY, type HsLaunchInput, type HsRun, type HsState,
 } from "../highstakes.ts";
 import { rmTestTmp } from "./_tmpbase.ts";
@@ -19,13 +19,6 @@ const st = (over: Partial<HsState> = {}): HsState => ({ ...emptyState(), fired: 
 const DUE = ["security"];
 
 // ---------------------------------------------------------------- config and reasons
-
-test("highStakesConfig: only the model; off with no model; retired keys are not read", () => {
-  assert.deepEqual(highStakesConfig(undefined), { model: null });
-  assert.deepEqual(highStakesConfig({ ceremony: { highStakes: { model: " p/m:high ", modules: 0, lines: 10, paths: ["src/**"] } } }), { model: "p/m:high" });
-  assert.equal(highStakesConfig({ ceremony: { highStakes: { model: null } } }).model, null);
-  assert.equal(highStakesConfig({ ceremony: { highStakes: { model: "  " } } }).model, null);
-});
 
 test("HS_RISKS: the five tags, not parser", () => {
   assert.deepEqual([...HS_RISKS].sort(), ["concurrency", "design", "guard", "permission", "security"]);
@@ -285,11 +278,10 @@ test("an old array entry without a PASS: the checkout with the most runs, first 
 
 // ---------------------------------------------------------------- launch refusals
 
-const input = (over: Partial<HsLaunchInput> = {}): HsLaunchInput => ({ model: "p/m", single: true, resume: false, state: st(), running: false, gate: { last: "pass", revised: false }, ...over });
+const input = (over: Partial<HsLaunchInput> = {}): HsLaunchInput => ({ single: true, resume: false, state: st(), running: false, gate: { last: "pass", revised: false }, ...over });
 
-test("launchRefusal: unset, single, resume, done, early; ok with a standing PASS; the order is unset, single, resume, done, early", () => {
+test("launchRefusal: single, resume, done, early; ok with a standing PASS; the order is single, resume, done, early", () => {
   assert.equal(launchRefusal(input())?.reason, undefined);
-  assert.equal(launchRefusal(input({ model: null, single: false, resume: true }))?.reason, "high_stakes_unset");
   assert.equal(launchRefusal(input({ single: false, resume: true }))?.reason, "high_stakes_single");
   assert.equal(launchRefusal(input({ resume: true, running: true }))?.reason, "high_stakes_resume");
   assert.equal(launchRefusal(input({ running: true, gate: { last: "none", revised: false } }))?.reason, "high_stakes_done");
@@ -415,14 +407,12 @@ test("taskLine names the base and that nothing is marked; stakesTrace carries on
   assert.deepEqual(stakesTrace(["design", "heavy"]), { event: "review_stakes", level: "high", reasons: "design,heavy" });
 });
 
-test("the occasion is not config-facing; the old stake symbols are gone from the reviewer climb and the ladder", async () => {
+test("the occasion is not config-facing; the old stake symbols are gone from the ladder", async () => {
   const occ = await import("../occasion.ts");
   assert.equal(occ.occasionOf("[high-stakes] x"), "high-stakes");
   assert.equal(occ.occasionOf("[high-stakes] [pre-pr] x"), "high-stakes");
   assert.equal(occ.occasionOf("[second-opinion] [high-stakes] x"), "second-opinion");
   assert.equal(occ.OCCASIONS.includes("high-stakes" as never), false);
-  const climb = (await import("../reviewerclimb.ts")) as Record<string, unknown>;
-  for (const gone of ["stakeOf", "STAKE_TAGS", "highStakesConfig", "diffPaths", "pathGlob"]) assert.equal(gone in climb, false, gone);
   const lad = await import("../ladder.ts");
   assert.equal("stakeTags" in new lad.LadderState(), false);
 });

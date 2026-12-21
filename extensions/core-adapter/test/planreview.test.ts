@@ -7,7 +7,6 @@ import { ReviewFacts } from "../diffscan.ts";
 import { reviewResultsOfRunEnd } from "../occasion.ts";
 import { planVersionHash } from "../checkpoint.ts";
 import { PlanReviews, planFactsBlock, planPathsOf, planReviewOn, planReviewRefusalText, planReviewResults, planReviewSection, type PlanVerdict } from "../planreview.ts";
-import { applyReviewModelRule } from "../reviewerclimb.ts";
 import { sanitizeTrace } from "../trace.ts";
 import { recordFrom } from "./_verdict-rig.ts";
 
@@ -75,14 +74,6 @@ test("plan review: run-end results and the plan_review trace", () => {
   assert.deepEqual(planReviewResults(reviewResultsOfRunEnd({ runId: "r1", agent: "reviewer", status: "completed", success: true, output: "report" }, launch, null)), [], "no record, no plan verdict");
   assert.deepEqual(sanitizeTrace({ event: "plan_review", model: "p/m-sonnet", decision: "fail" }), { event: "plan_review", model: "p/m-sonnet", decision: "fail" });
   assert.deepEqual(planPathsOf(["plan-x.md", ".workflow/scratch/plan-y.md", "LEDGER-a.md"], ".workflow/scratch"), [path.join(".workflow/scratch", "plan-x.md"), ".workflow/scratch/plan-y.md"]);
-});
-
-test("plan review: the reviewer launch moves off the foreman's model (different-model rule)", () => {
-  const roles = { foreman: { model: "p/m-opus" }, reviewer: { model: "p/m-opus", strong: { model: "p/m-sonnet" } } };
-  const entry: Record<string, unknown> = { agent: "reviewer", task: "[plan-review] review .workflow/scratch/plan-x.md against the ledger", model: "p/m-opus:high" };
-  const t = applyReviewModelRule(entry, roles, { config: {}, foreman: "p/m-opus", maxThinking: "medium", childMaxThinking: undefined });
-  assert.deepEqual(t.map((r) => [r.from, r.to, r.reason]), [["p/m-opus", "p/m-sonnet", "same_as_foreman"]]);
-  assert.notEqual(String(entry.model).split(":")[0], "p/m-opus");
 });
 
 test("plan review: the facts block carries the plan path and the open ledger items, no diff", async () => {

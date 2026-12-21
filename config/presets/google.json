@@ -12,7 +12,7 @@
         "session-foreman": { "model": "google/gemini-3.1-pro-preview", "thinking": "high" },
         "explorer": { "model": "google/gemini-3.8-flash", "thinking": "medium", "strong": { "model": "google/gemini-3.1-pro-preview", "thinking": "medium" } },
         "builder": { "model": "google/gemini-3.8-flash", "thinking": "medium", "strong": { "model": "google/gemini-3.1-pro-preview", "thinking": "medium" } },
-        "reviewer": { "model": "google/gemini-3.8-flash", "thinking": "medium", "strong": { "model": "google/gemini-3.1-pro-preview", "thinking": "medium" } }
+        "reviewer": { "model": ["google/gemini-3.8-flash", "google/gemini-3.1-pro-preview"], "thinking": "medium" }
       }
     }
   }

@@ -100,9 +100,7 @@ Keys outside safety that the project and session layers cannot loosen either
     ceremony.ledgerHelper            tighten only, off < bash < tool (may only move toward off)
     ceremony.reviewPerRevision       only true is accepted (false lifts the one-review-per-revision refusal)
     ceremony.checkpoint              ignored (the checkpoint mode, human only; parent is refused: L1/L3/L2 only)
-    ceremony.reviewModel             ignored (the fallback reviewer model or the pair map: L1/L3/L2 only)
-    ceremony.reviewByOccasion        ignored (per-occasion reviewer thinking/model: L1/L3/L2 only)
-    ceremony.highStakes              ignored (the high-stakes review model; lines, modules and paths are retired: L1/L3/L2 only)
+    ceremony.reviewByOccasion        ignored (per-occasion reviewer thinking: L1/L3/L2 only)
     ceremony.planReview.<tier>       only true is accepted (false skips the plan review)
     ceremony.planReviewRounds        free per layer (no tighten rule)
     ceremony.budgetUsd               lower only, minimum 0.01 (a higher cap, or none, lets a session spend more); unset = no cap
@@ -142,8 +140,9 @@ Keys outside safety that the project and session layers cannot loosen either
                                      .git at or above the project dir, symlinks resolved),
                                      never inside a .git or .pi directory
 
-providers.*.roles.*.model and providers.*.fallback stay settable from the project (a
-project picks its models). roles.*.promptAppend stays settable: repository text reaches
+A project can pick models and provider fallbacks for roles other than the reviewer.
+The reviewer model and fallback come from owner layers, including the session.
+roles.*.promptAppend stays settable: repository text reaches
 the model anyway and is untrusted input either way. Every other key in the project file
 is plain last-wins.
 Documented limit: maxThinking is plain last-wins, so a project can raise the thinking
@@ -189,6 +188,17 @@ SESSION_FOREMAN = "session-foreman"
 # contact_supervisor, never through pi-intercom (the adapter also refuses the tool in children).
 CHILD_DENIED_TOOLS = ("intercom", "pr_create", "pr_attach", "pr_watch", "pr_unwatch", "pr_follow", "foreman_reports")
 THINKING = ["off", "minimal", "low", "medium", "high", "xhigh", "max"]
+
+
+def model_ref(ref, map_provider):
+    """Trim, split known thinking, and resolve a bare ID on the map provider (model-ref.mjs)."""
+    ref = ref.strip()
+    base, colon, suffix = ref.rpartition(":")
+    if not colon or suffix not in THINKING:
+        base, suffix = ref, None
+    provider, slash, model_id = base.partition("/")
+    return (provider, model_id, suffix) if slash and provider else (map_provider, base, suffix)
+
 
 # project-layer tightening of safety.* (see module docstring)
 TIGHTEN = {
@@ -260,9 +270,8 @@ IGNORED_KEYS = [
     (("sessions", "blockedNoticeSeconds"), "when a parent is told its child waits on the owner or for its answer comes from the user or overlay config"),
     (("sessions", "worktree"), "the branch prefix of a session's own worktree comes from the user or overlay config"),
     (("ceremony", "checkpoint"), "the checkpoint mode (human only; parent is refused) comes from the user or overlay config"),
-    (("ceremony", "reviewModel"), "the fallback reviewer model and the reviewer pair map come from the user or overlay config"),
-    (("ceremony", "reviewByOccasion"), "the per-occasion reviewer overrides come from the user or overlay config"),
-    (("ceremony", "highStakes"), "the high-stakes review model (lines, modules and paths are retired) comes from the user or overlay config"),
+    (("ceremony", "highStakes"), "retired high-stakes bounds come from the user or overlay config"),
+    (("ceremony", "reviewByOccasion"), "the per-occasion reviewer thinking comes from the user or overlay config"),
     (("resources", "sampleSeconds"), "the sampling interval comes from the user or overlay config"),
     (("ladder", "strongAbove"), "the ladder and the child rank policy come from the user or overlay config"),
     (("ladder", "childMaxTurns"), "the ladder and the child rank policy come from the user or overlay config"),
@@ -270,7 +279,6 @@ IGNORED_KEYS = [
     (("ladder", "rolePolicy"), "the ladder and the child rank policy come from the user or overlay config"),
     (("ladder", "maxTurns"), "the ladder and the child rank policy come from the user or overlay config"),
     (("ladder", "contextCap"), "the ladder and the child rank policy come from the user or overlay config"),
-    (("ladder", "reviewerClimb"), "the ladder and the child rank policy come from the user or overlay config"),
     (("ladder", "research"), "the fact-critical research rung comes from the user or overlay config"),
     (("ladder", "reviewPanel"), "the review panel's models come from the user or overlay config"),
     (("ladder", "sizing"), "the launch sizing rules come from the user or overlay config"),
@@ -425,17 +433,30 @@ def fix_bridge_ttl(name, data, warnings):
                             % (name, kind, BRIDGE_TTL_DEFAULTS[kind]))
 
 
-def drop_invalid_review_pairs(name, data, warnings):
-    """Drop the entries of a ceremony.reviewModel pair map that are not `<provider>/<model>` -> a non-empty string, with a warning."""
-    ceremony = data.get("ceremony") if isinstance(data, dict) else None
-    pairs = ceremony.get("reviewModel") if isinstance(ceremony, dict) else None
-    if not isinstance(pairs, dict):
-        return
-    for key in list(pairs):
-        val = pairs[key]
-        if "/" not in key or not isinstance(val, str) or not val.strip():
-            del pairs[key]
-            warnings.append("%s ceremony.reviewModel[%s] ignored: expected \"<provider>/<model>\": \"<provider>/<model>[:<level>]\"" % (name, key))
+def _map_get(node, key):
+    return node.get(key) if isinstance(node, dict) else None
+
+
+def drop_removed_reviewer_keys(name, data, warnings):
+    def remove(node, key, path):
+        if isinstance(node, dict) and key in node:
+            del node[key]
+            warnings.append(f"{name} {path} removed")
+
+    ladder = data.get("ladder")
+    remove(_map_get(ladder, "reviewerClimb"), "securityRung", "ladder.reviewerClimb.securityRung")
+    remove(ladder, "reviewerClimb", "ladder.reviewerClimb")
+    ceremony = data.get("ceremony")
+    remove(ceremony, "reviewModel", "ceremony.reviewModel")
+    remove(_map_get(ceremony, "highStakes"), "model", "ceremony.highStakes.model")
+    occasions = _map_get(ceremony, "reviewByOccasion")
+    if isinstance(occasions, dict):
+        for occasion, value in occasions.items():
+            remove(value, "model", f"ceremony.reviewByOccasion.{occasion}.model")
+    providers = data.get("providers")
+    if isinstance(providers, dict):
+        for provider, entry in providers.items():
+            remove(_map_get(_map_get(entry, "roles"), "reviewer"), "strong", f"providers.{provider}.roles.reviewer.strong")
 
 
 def _truthy_env(value):
@@ -673,6 +694,9 @@ def _restrict_ceremony(base, proj, who, warnings):
             warnings.append("%s ceremony.scratchDir ignored: %s" % (who, why))
 
 
+PROJECT_REVIEWER_MODEL = ("providers", "*", "roles", "reviewer", "model")
+
+
 def restrict_layer(base, proj, who, warnings, project_dir):
     """Drop or narrow, in place, the non-safety keys the project or session layer may not loosen."""
     _restrict_ceremony(base, proj, who, warnings)
@@ -688,6 +712,8 @@ def restrict_layer(base, proj, who, warnings, project_dir):
                                 % (who, name, who, ", gate.".join(GATE_LAYER_KEYS)))
     for keys, why in IGNORED_KEYS:
         _drop_pattern(proj, keys, (), who, why, warnings)
+    if who == "project":
+        _drop_pattern(proj, PROJECT_REVIEWER_MODEL, (), who, "the reviewer model comes from the owner config", warnings)
     for keys, rule in LAYER_TIGHTEN:
         minimum = next((LAYER_MINIMUM[k] for k in keys if k in LAYER_MINIMUM), 0)
         _tighten_pattern(proj, base, keys, rule, (), who, warnings, minimum)
@@ -847,8 +873,15 @@ def validate_schema(value, schema, path, issues):
 
 
 def semantic_issues(cfg):
-    """Checks the subset schema cannot express."""
+    """Checks the subset schema validator does not cover."""
     issues = []
+    providers = cfg.get("providers")
+    if isinstance(providers, dict):
+        for provider, entry in providers.items():
+            model = _map_get(_map_get(_map_get(entry, "roles"), "reviewer"), "model")
+            key = f"providers.{provider}.roles.reviewer.model"
+            if isinstance(model, list) and (not model or any(isinstance(m, str) and not m.strip() for m in model)):
+                issues.append(("error", key, f"{key}: expected a non-empty list of non-empty model strings"))
     dn = cfg.get("displayNames")
     presets = cfg.get("displayPresets")
     if isinstance(dn, str) and isinstance(presets, dict) and dn not in presets:
@@ -1197,6 +1230,14 @@ def role_file_prompt(path):
     return text.strip()
 
 
+class _MergedConfig(dict):
+    """Reviewer model and fallback provenance, kept out of the config keys and JSON."""
+
+    def __init__(self, cfg, reviewer_providers):
+        super().__init__(cfg)
+        self.reviewer_providers = reviewer_providers
+
+
 def load_config(agent_dir=None, project_dir=None, trusted_project=False,
                 session_json=None, l3_paths=(), user_file=None):
     """Return the merged-result dict: config, warnings, errors, safetyFallback, layers."""
@@ -1220,8 +1261,7 @@ def load_config(agent_dir=None, project_dir=None, trusted_project=False,
             return None
         warn_removed_compaction(name, data, warnings)
         fix_bridge_ttl(name, data, warnings)
-        if name != "project":  # the project layer's whole key is dropped by IGNORED_KEYS: one warning
-            drop_invalid_review_pairs(name, data, warnings)
+        drop_removed_reviewer_keys(name, data, warnings)
         drop_invalid_safety(name, data, schema, warnings)
         fix_malformed_ceremony(name, data, l1, errors)
         return data
@@ -1241,6 +1281,7 @@ def load_config(agent_dir=None, project_dir=None, trusted_project=False,
             cfg = deep_merge(cfg, data)
             layers.append("L2")
     base_permissions = copy.deepcopy((cfg.get("safety") or {}).get("permissions"))
+    owner_providers = cfg.get("providers", {})
     if trusted_project:
         pf = Path(project_dir or os.getcwd()) / ".pi" / "foreman.json"
         if pf.is_file():
@@ -1254,6 +1295,7 @@ def load_config(agent_dir=None, project_dir=None, trusted_project=False,
             if not isinstance(data, dict):
                 raise ValueError("not an object")
             warn_removed_compaction("session", data, warnings)
+            drop_removed_reviewer_keys("session", data, warnings)
             comp = data.get("compaction")
             if isinstance(comp, dict) and "maxTokens" in comp:
                 del comp["maxTokens"]
@@ -1263,6 +1305,8 @@ def load_config(agent_dir=None, project_dir=None, trusted_project=False,
             fix_malformed_ceremony("session", data, l1, errors)
             drop_loosening(data, "session", warnings)
             cfg = project_apply(cfg, data, warnings, "session", project_dir or os.getcwd())
+            if "providers" in data:
+                owner_providers = deep_merge(owner_providers, data["providers"])
             layers.append("session")
         except ValueError as exc:
             errors.append("session config invalid: %s" % exc)
@@ -1295,7 +1339,7 @@ def load_config(agent_dir=None, project_dir=None, trusted_project=False,
         warnings.append("safety config invalid: reverted to L1 safety values")
     # basePermissions: safety.permissions after L1 -> L3 -> L2, before the project and session
     # layers. The adapter overlay enforces what those two added on top of it.
-    return {"config": cfg, "warnings": warnings, "errors": errors,
+    return {"config": _MergedConfig(cfg, owner_providers), "warnings": warnings, "errors": errors,
             "safetyFallback": fallback, "layers": layers, "basePermissions": base_permissions}
 
 
@@ -1453,16 +1497,34 @@ def resolve_role(cfg, role, provider):
     fallback's too; absent when that provider maps none.
     """
     providers = cfg.get("providers") or {}
-    entry = (providers.get(provider) or {}).get("roles", {}).get(role) or {}
-    fb = ((providers.get(provider) or {}).get("fallback") or {}).get("provider")
-    fentry = ((providers.get(fb) or {}).get("roles", {}).get(role) if fb else None) or {}
-    model, thinking = entry.get("model"), entry.get("thinking")
-    source = entry
-    if not model:
-        if not fb or not fentry.get("model"):
+    model_providers = (getattr(cfg, "reviewer_providers", providers) or {}) if role == "reviewer" else providers
+
+    def entry_of(mapping, p):
+        return (mapping.get(p) or {}).get("roles", {}).get(role) or {}
+
+    fb = ((model_providers.get(provider) or {}).get("fallback") or {}).get("provider")
+    model = entry_of(model_providers, provider).get("model")
+    source = entry_of(providers, provider)
+    map_provider = provider
+    if not isinstance(model, list) and not model:
+        model = entry_of(model_providers, fb).get("model") if fb else None
+        if not isinstance(model, list) and not model:
             raise ConfigError("role %s has no model for provider %s and no fallback" % (role, provider))
-        model, thinking = fentry["model"], fentry.get("thinking")
-        source = fentry
+        source = entry_of(providers, fb)
+        map_provider = fb
+
+    def reviewer_rung(ref):
+        p, model_id, suffix = model_ref(ref, map_provider)
+        base = f"{p}/{model_id}"
+        return f"{base}:{suffix}" if suffix else base
+
+    if isinstance(model, list):
+        if role != "reviewer" or not model or not all(isinstance(m, str) and m.strip() for m in model):
+            raise ConfigError(f"providers.{provider}.roles.{role}.model is invalid")
+        model = [reviewer_rung(ref) for ref in model]
+    elif role == "reviewer" and isinstance(model, str) and model.strip():
+        model = reviewer_rung(model)
+    thinking = source.get("thinking")
     codemode = effective_codemode(cfg, provider, role)
     tools = list((cfg.get("roles") or {}).get(role, {}).get("tools", []))
     if role != "foreman":
@@ -1471,7 +1533,7 @@ def resolve_role(cfg, role, provider):
         tools.append("codemode")
     out = {"model": model, "thinking": cap_thinking(thinking, cfg.get("maxThinking")),
            "codemode": codemode, "tools": tools}
-    for rung in ("strong", "idle"):
+    for rung in (("idle",) if role == "reviewer" else ("strong", "idle")):
         ref = source.get(rung)
         if isinstance(ref, dict) and isinstance(ref.get("model"), str) and ref["model"]:
             out[rung] = {"model": ref["model"], "thinking": cap_thinking(ref.get("thinking"), cfg.get("maxThinking"))}
@@ -1539,7 +1601,8 @@ def generate_subagents(cfg, agent_dir=None, project_dir=None):
             except ConfigError as exc:
                 errors.append(str(exc))
                 continue
-            e = {"model": r["model"]}
+            model = r["model"]
+            e = {"model": model[0] if isinstance(model, list) else model}
             if r["thinking"]:
                 e["thinking"] = r["thinking"]
             if r["codemode"] != bool(cfg["roles"].get(role, {}).get("codemode")):
@@ -1627,22 +1690,31 @@ def rank_tier_of(ranks, model_id):
     return None
 
 
-def _candidate_models(entry):
-    """Bare model ids known for one provider: literal ranks matches, then role, strong and review models."""
+def _candidate_models(entry, provider):
+    """Rank preset candidates as qualified refs; reviewer entries retain their named provider."""
     out = []
+
+    def add_local(ref):
+        if isinstance(ref, str) and ref:
+            out.append(f"{provider}/{ref.split('/', 1)[-1]}")
+
     for r in entry.get("ranks") or []:
         if isinstance(r, dict) and isinstance(r.get("match"), str) and not re.search(r"[*?]", r["match"]):
-            out.append(r["match"])
-    refs = []
-    for role in (entry.get("roles") or {}).values():
+            out.append(f"{provider}/{r['match']}")
+    for name, role in (entry.get("roles") or {}).items():
         if isinstance(role, dict):
-            refs.append(role.get("model"))
-            refs.append((role.get("strong") or {}).get("model") if isinstance(role.get("strong"), dict) else None)
-            refs.append((role.get("idle") or {}).get("model") if isinstance(role.get("idle"), dict) else None)
-    refs.append((entry.get("review") or {}).get("model"))
-    for ref in refs:
-        if isinstance(ref, str) and ref:
-            out.append(ref.split("/", 1)[1] if "/" in ref else ref)
+            model = role.get("model")
+            if name == "reviewer":
+                for ref in model if isinstance(model, list) else [model]:
+                    if isinstance(ref, str) and ref.strip():
+                        p, model_id, _ = model_ref(ref, provider)
+                        out.append(f"{p}/{model_id}")
+            else:
+                add_local(model)
+            for rung in ("strong", "idle"):
+                if isinstance(role.get(rung), dict):
+                    add_local(role[rung].get("model"))
+    add_local((entry.get("review") or {}).get("model"))
     return list(dict.fromkeys(out))
 
 
@@ -1673,7 +1745,7 @@ def resolve_rank_tiers(template, existing, foreman_model=None):
     tiers = sorted({r["tier"] for r in ranks if isinstance(r, dict) and isinstance(r.get("tier"), int)})
     if not tiers:
         raise PresetError("providers.%s.ranks has no valid {match, tier} row" % provider)
-    cands = _candidate_models(entry)
+    cands = _candidate_models(entry, provider)
     base = 1
     if foreman_model:
         ftier = rank_tier_of(ranks, foreman_model.split("/", 1)[1])
@@ -1683,9 +1755,9 @@ def resolve_rank_tiers(template, existing, foreman_model=None):
 
     def model_at(ordinal):
         idx = min(ordinal, len(tiers) - 1)
-        for c in cands:
-            if rank_tier_of(ranks, c) == tiers[idx]:
-                return provider + "/" + c, idx
+        for ref in cands:
+            if rank_tier_of(ranks, ref.split("/", 1)[1]) == tiers[idx]:
+                return ref, idx
         raise PresetError("no model id known for tier %d of providers.%s.ranks; add a literal ranks match "
                           "(no wildcard) for that tier" % (tiers[idx], provider))
 

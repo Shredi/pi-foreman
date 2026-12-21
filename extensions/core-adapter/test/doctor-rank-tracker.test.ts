@@ -18,7 +18,7 @@ const FIX = "run the foreman on a model ranked above it, or map the role to a lo
 const findings = (config: Record<string, any>, foreman: string | null, provider = "claude-bridge") => rankDoctorFindings(config, foreman, config.providers[provider].roles);
 
 for (const preset of PRESETS) {
-  test(`${preset}: Opus foreman no finding; Sonnet explorer and builder, the reviewer passes; Haiku three findings, the reviewer with 'at or above'`, () => {
+  test(`${preset}: Opus foreman no finding; Sonnet explorer and builder, the reviewer passes; Haiku two findings, reviewer picks are exempt`, () => {
     const config = PRESET(preset);
     assert.deepEqual(findings(config, FOREMEN.opus), []);
     assert.deepEqual(findings(config, FOREMEN.sonnet), [
@@ -26,10 +26,9 @@ for (const preset of PRESETS) {
       { message: `builder's normal model ${SONNET} is not launchable under the foreman model ${FOREMEN.sonnet} (rank policy below)`, fix: FIX },
     ]);
     const lines = findings(config, FOREMEN.haiku);
-    assert.equal(lines.length, 3);
+    assert.equal(lines.length, 2);
     assert.ok(lines[0].message.startsWith("explorer's") && lines[0].fix.includes("ranked above it"));
     assert.ok(lines[1].message.startsWith("builder's") && lines[1].fix.includes("ranked above it"));
-    assert.ok(lines[2].message.startsWith("reviewer's") && lines[2].message.endsWith("(rank policy at-or-below)") && lines[2].fix.startsWith("run the foreman on a model ranked at or above it"));
   });
 }
 
@@ -58,7 +57,7 @@ test("a role's normal model in no ranks list: the ranks-entry finding for that r
 
 test("the foreman's model in no ranks list: the ranks-entry finding naming the foreman model", () => {
   const config = fakeCfg({}, [{ match: "explorer", tier: 3 }, { match: "builder", tier: 3 }, { match: "reviewer", tier: 3 }]);
-  assert.deepEqual(findings(config, "fake/foreman", "fake"), ["explorer", "builder", "reviewer"].map((r) => ({ message: `${r}'s normal model fake/${r} cannot be rank-checked: fake/foreman is in no providers.<p>.ranks list`, fix: UNRANKED })));
+  assert.deepEqual(findings(config, "fake/foreman", "fake"), ["explorer", "builder"].map((r) => ({ message: `${r}'s normal model fake/${r} cannot be rank-checked: fake/foreman is in no providers.<p>.ranks list`, fix: UNRANKED })));
 });
 
 // the tracker line
@@ -123,7 +122,7 @@ async function doctor(t: Parameters<typeof r11Rig>[0], o: Opts) {
   };
   return { run, noticeTurn: r.noticeTurn, ctx: r.ctx };
 }
-const rankLines = (lines: string[]): string[] => lines.filter((l) => /normal model/.test(l));
+const rankLines = (lines: string[]): string[] => lines.filter((l) => /normal model|builder and explorer models/.test(l));
 const trackerLines = (lines: string[]): string[] => lines.filter((l) => /PR tracker|PR tracking/.test(l));
 const PR = { tools: { pr: true, prGithubHosts: ["github.com"] }, radar: { openPrs: { enabled: true } } };
 const failing = (extra: Record<string, unknown>): Record<string, unknown> => {
@@ -163,6 +162,6 @@ test("no model and PR tools off: no rank line and no tracker line", async (t) =>
 test("doctor output: a foreman ranked above every role gets the OK line and no rank FAIL", async (t) => {
   const d = await doctor(t, { config: PRESET("claude-bridge"), model: { provider: "claude-bridge", id: "claude-opus-5-5" } });
   const lines = await d.run();
-  assert.deepEqual(rankLines(lines), ["OK   every role's normal model is launchable under the foreman model (rank policy)"]);
+  assert.deepEqual(rankLines(lines), ["OK   builder and explorer models are launchable under the foreman model (rank policy)"]);
   assert.ok(!lines.some((l) => l.startsWith("FAIL") && /rank policy/.test(l)));
 });

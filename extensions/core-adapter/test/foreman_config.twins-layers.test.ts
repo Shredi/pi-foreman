@@ -368,19 +368,19 @@ describe("test_config_layers.LayerRulesTest", () => {
   });
   test("test_review_climb_keys_user_only_and_plan_review_true_only", () => {
     const { load } = lr();
-    const proj = { ladder: { reviewPanel: { shadows: ["p/x"] } }, ceremony: { reviewModel: "p/x", reviewByOccasion: { item: { thinking: "high" } }, planReview: { heavy: false, standard: true } } };
+    const proj = { ladder: { reviewPanel: { shadows: ["p/x"] } }, ceremony: { reviewByOccasion: { item: { thinking: "high" } }, planReview: { heavy: false, standard: true } } };
     const { res, cfg } = load({ proj, session: {} });
     const warnings = joined(res.warnings);
-    assert.deepEqual([cfg.ladder.reviewPanel.shadows, cfg.ceremony.reviewModel], [[], null]);
+    assert.deepEqual(cfg.ladder.reviewPanel.shadows, []);
     assert.deepEqual(cfg.ceremony.reviewByOccasion, {});
     assert.deepEqual(cfg.ceremony.planReview, { trivial: false, standard: true, heavy: true });
-    for (const key of ["ladder.reviewPanel", "ceremony.reviewModel", "ceremony.reviewByOccasion", "ceremony.planReview.heavy"]) assert.ok(warnings.includes(`project ${key} ignored`), key);
-    const r2 = load({ l2: { ceremony: { reviewModel: "p/x", planReview: { heavy: false } } }, proj: {}, session: {} });
-    assert.deepEqual([r2.cfg.ceremony.reviewModel, r2.cfg.ceremony.planReview.heavy], ["p/x", false]);
+    for (const key of ["ladder.reviewPanel", "ceremony.reviewByOccasion", "ceremony.planReview.heavy"]) assert.ok(warnings.includes(`project ${key} ignored`), key);
+    const r2 = load({ l2: { ceremony: { planReview: { heavy: false } } }, proj: {}, session: {} });
+    assert.deepEqual(r2.cfg.ceremony.planReview.heavy, false);
   });
   test("test_high_stakes_user_only", () => {
     const { load } = lr();
-    const hs = { model: "p/x", modules: 9, lines: 50 };
+    const hs = { modules: 9, lines: 50 };
     let { res, cfg } = load({ proj: { ceremony: { highStakes: hs } }, session: {} });
     const merged = cfg.ceremony.highStakes;
     assert.ok(merged === undefined || merged === null || ((merged.model ?? null) === null && merged.modules !== hs.modules), JSON.stringify(merged));
@@ -388,22 +388,6 @@ describe("test_config_layers.LayerRulesTest", () => {
     ({ res, cfg } = load({ l2: { ceremony: { highStakes: hs } }, proj: {}, session: {} }));
     assert.deepEqual(cfg.ceremony.highStakes, hs);
     assert.deepEqual(res.warnings.filter((w) => w.includes("highStakes ignored")), []);
-  });
-  test("test_review_model_pair_map_user_only_and_invalid_entries_dropped", () => {
-    const { load } = lr();
-    let { res, cfg } = load({ proj: { ceremony: { reviewModel: { "a/x": "b/y" } } }, session: {} });
-    assert.equal(cfg.ceremony.reviewModel, null);
-    assert.ok(joined(res.warnings).includes("project ceremony.reviewModel ignored"));
-    const pairs = { "a/x": "b/y:high", "a/z": 3, noslash: "b/y", "a/w": "  " };
-    ({ res, cfg } = load({ l2: { ceremony: { reviewModel: pairs } }, proj: {}, session: {} }));
-    assert.deepEqual(cfg.ceremony.reviewModel, { "a/x": "b/y:high" });
-    for (const key of ["a/z", "noslash", "a/w"]) assert.ok(joined(res.warnings).includes(`ceremony.reviewModel[${key}] ignored`), key);
-    assert.deepEqual(res.warnings.filter((w) => w.includes("a/x")), []);
-  });
-  test("test_project_review_model_pair_map_warns_once", () => {
-    const { res } = lr().load({ proj: { ceremony: { reviewModel: { "a/x": "b/y", noslash: 3 } } }, session: {} });
-    assert.deepEqual(res.warnings.filter((w) => w.includes("reviewModel")), res.warnings.filter((w) => w.includes("project ceremony.reviewModel ignored")));
-    assert.equal(res.warnings.filter((w) => w.includes("reviewModel")).length, 1);
   });
   test("test_fact_critical_rung_user_only", () => {
     const { load } = lr();

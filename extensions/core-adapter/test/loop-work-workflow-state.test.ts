@@ -40,9 +40,10 @@ test(".workflow not ignored: a builder run that only appends to the ledger betwe
   assert.ok(!fs.existsSync(path.join(w.project, ".gitignore")), ".workflow is not ignored");
   const a = await w.adapter("startup");
   assert.equal(await codeReview(a, reportItem(2, "x"), 1), null);
-  assert.equal(await a.launch("builder"), undefined);
+  assert.equal((await a.agentLaunch("builder", "builder the widget", { cwd: w.project })).blocked, null);
   fs.appendFileSync(ledger, "- launch note\n");
   assert.equal(await codeReview(a, reportItem(2, "x"), 2), null);
   assert.equal((await w.traceEvents()).filter((r) => r.event === "review_loop").length, 1);
-  assert.ok(loopRefused(await a.launch("builder")));
+  const result = await a.agentLaunch("builder", "builder the widget", { cwd: w.project });
+  assert.ok(loopRefused(result.blocked ?? ""), result.blocked ?? "launch allowed");
 });

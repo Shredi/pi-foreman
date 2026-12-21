@@ -35,7 +35,6 @@ test("planChanges: input untouched, shipped state needs no write, profile key se
   assert.equal(r.config.tools, undefined); // enable beats the profile's off, and on is the shipped state: nothing to write
   assert.equal(r.config.roles.foreman.codemode, false);
   assert.equal(r.config.herdr.blockedShim, false);
-  assert.equal(r.config.ladder.reviewerClimb, undefined);
   const std = planChanges({ version: 1 }, { profile: "standard" });
   assert.deepEqual(std.changes, []);
   assert.deepEqual(std.config, { version: 1, profile: "standard" });

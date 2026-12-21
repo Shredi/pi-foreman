@@ -17,7 +17,8 @@
 // `ladder.equalOnStrongRisk` (default false; index.ts rank loop): under "below" a builder whose risk tag sent it to its strong rung may
 // run on the foreman's own model when that is exactly the strong model; `rankTie` says whether a refusal is such a tie of two ranked models.
 import { get, type Json } from "./config.ts";
-import { splitLevel } from "./launchmodel.ts";
+import { clampLevel, splitLevel } from "./launchmodel.ts";
+import { reviewerModels } from "./reviewerpick.ts";
 
 export const CHILD_POLICIES = ["below", "at-or-below", "any"] as const;
 export type ChildPolicy = (typeof CHILD_POLICIES)[number];
@@ -84,15 +85,42 @@ export function topRoleEntry(config: Json | undefined, roles: Record<string, Jso
   const ranks = ranksOf(config);
   if (ranks.size === 0) return null;
   let best: { entry: Json; tier: number } | null = null;
-  for (const r of Object.values(roles)) {
+  for (const [role, r] of Object.entries(roles)) {
     if (!isObj(r)) continue;
-    for (const entry of [r, r.strong]) {
+    const entries = role === "reviewer" ? reviewerModels(r.model).map((model) => {
+      const { level } = splitLevel(model);
+      return { model, thinking: level ? clampLevel(level, get(config, "maxThinking")) : r.thinking };
+    }) : [r, r.strong];
+    for (const entry of entries) {
       if (!isObj(entry) || typeof entry.model !== "string" || entry.model === "") continue;
       const tier = tierOf(ranks, entry.model);
       if (tier !== null && (best === null || tier < best.tier)) best = { entry, tier };
     }
   }
   return best ? { model: best.entry.model, ...(best.entry.thinking !== undefined ? { thinking: best.entry.thinking } : {}) } : null;
+}
+
+/** The next rank above a role's strong rung (or its default), among mapped strong rungs and literal rank entries. */
+export function nextRankAboveStrong(config: Json | undefined, roles: Record<string, Json>, role: string): string | null {
+  const ranks = ranksOf(config);
+  const r = roles[role];
+  if (ranks.size === 0 || !isObj(r) || typeof r.model !== "string") return null;
+  const own = isObj(r.strong) && typeof r.strong.model === "string" && r.strong.model ? r.strong.model : r.model;
+  const tier = tierOf(ranks, own);
+  if (tier === null) return null;
+  const candidates: string[] = [];
+  // Project config can set the mapped default, but not strong rungs or ranks.
+  for (const v of Object.values(roles)) if (isObj(v) && isObj(v.strong) && typeof v.strong.model === "string" && v.strong.model) {
+    const { model, thinking } = v.strong;
+    candidates.push(typeof thinking === "string" && !splitLevel(model).level ? `${model}:${thinking}` : model);
+  }
+  for (const [p, list] of ranks) for (const e of list) if (!/[*?]/.test(e.match)) candidates.push(e.match.includes("/") ? e.match : `${p}/${e.match}`);
+  let best: { model: string; tier: number } | null = null;
+  for (const model of candidates) {
+    const t = tierOf(ranks, model);
+    if (t !== null && t < tier && (!best || t > best.tier)) best = { model, tier: t };
+  }
+  return best?.model ?? null;
 }
 
 export interface RankRefusal {
@@ -169,7 +197,7 @@ export function rankDoctorFindings(config: Json | undefined, foremanModel: strin
   const out: { message: string; fix: string }[] = [];
   const ranks = ranksOf(config);
   if (ranks.size === 0 || !foremanModel) return out;
-  for (const role of ["explorer", "builder", "reviewer"]) {
+  for (const role of ["explorer", "builder"]) {
     const normal = get(roleMap, `${role}.model`);
     if (typeof normal !== "string" || normal === "" || rolePolicy(config, role) === "any") continue;
     const no = rankRefusal(config, foremanModel, normal, role);

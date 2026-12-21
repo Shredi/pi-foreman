@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { collectFacts, diffWithFacts, factsBlock, isTestPath, scanDiff, securityScan, untrackedDiff } from "../diffscan.ts";
+import { collectFacts, diffWithFacts, factsBlock, isTestPath, scanDiff, untrackedDiff } from "../diffscan.ts";
 import { rmTestTmp } from "./_tmpbase.ts";
 
 const diff = (file: string, removed: string[], added: string[], extra = ""): string =>
@@ -102,16 +102,7 @@ test("git side: the Go caller is the test file in the package that calls the sym
   }
 });
 
-test("securityScan: path words and call shapes on added lines, labels only", () => {
-  const calls = ["execFileSync('ls')", "spawn(cmd, args)", "require('child_process')", "subprocess.run(x)", "os.system(c)", 'Command::new("sh")', 'net.Listen("tcp", a)', "http.ListenAndServe(a, h)", "server.listen(80)", "s.bind((host, port))", "os.RemoveAll(d)", "unlinkSync(p)", "fs.rmSync(p)", "std::fs::remove_file(p)", "shutil.rmtree(d)", "import hashlib", '\t"crypto/sha256"'];
-  assert.deepEqual(securityScan(diff("src/view.ts", [], calls)), ["exec(", "spawn(", "child_process", "subprocess.", "os.system(", "Command::new(", "net.Listen(", "ListenAndServe(", ".listen(", "bind(", "os.Remove(", "unlink(", "fs.rm", "remove_file(", "rmtree(", "crypto import"]);
-  assert.deepEqual(securityScan(diff("internal/auth/token.go", [], ["x := 1"]) + diff("pkg/net/conn.go", [], ["y := 2"])), ["path:auth", "path:net"]);
-  // removed lines, prose and look-alikes do not count; no diff, no hits
-  assert.deepEqual(securityScan(diff("src/view.ts", ["spawn(cmd)"], ["const re = /x/; re.exec(s); f.bind(this); network_view(); // executes later"])), []);
-  assert.deepEqual(securityScan(null), []);
-});
-
-test("untrackedDiff: untracked new files become added lines for the security scan; ignored and binary files do not", async () => {
+test("untrackedDiff: untracked new files become added lines for reviewer facts; ignored and binary files do not", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "untracked-"));
   try {
     const g = (...a: string[]) => execFileSync("git", a, { cwd: dir, stdio: "ignore" });
@@ -122,7 +113,10 @@ test("untrackedDiff: untracked new files become added lines for the security sca
     fs.writeFileSync(path.join(dir, "blob.bin"), Buffer.from([0, 1, 2]));
     fs.writeFileSync(path.join(dir, ".gitignore"), "ignored.ts\n");
     fs.writeFileSync(path.join(dir, "ignored.ts"), "spawn(x);\n");
-    assert.deepEqual(securityScan(await untrackedDiff(dir)), ["path:auth", "exec("]);
+    const diff = await untrackedDiff(dir);
+    assert.match(diff, /diff --git a\/auth\/token.ts/);
+    assert.match(diff, /^\+exec\(cmd\);$/m);
+    assert.doesNotMatch(diff, /^diff --git a\/(?:blob\.bin|ignored\.ts) /m);
   } finally {
     rmTestTmp(dir);
   }

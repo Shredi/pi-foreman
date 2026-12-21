@@ -24,7 +24,6 @@
       "summary": "Every toggleable feature on, safety relaxations included (git tools, workflow scripts, remote intercom).",
       "features": {
         "codemode": true,
-        "reviewer-climb": true,
         "plan-review": true,
         "orientation": true,
         "git-tools": true,

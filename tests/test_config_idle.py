@@ -41,7 +41,7 @@ class ResolveIdleTest(unittest.TestCase):
 
     def test_candidate_models_include_idle(self):
         entry = cfg({"model": P + "/small"})["providers"][P]
-        self.assertIn("small", fc._candidate_models(entry))
+        self.assertIn(P + "/small", fc._candidate_models(entry, P))
 
 
 class LayerRuleTest(unittest.TestCase):

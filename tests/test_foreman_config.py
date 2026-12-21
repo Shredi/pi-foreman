@@ -95,12 +95,12 @@ class ConfigTest(unittest.TestCase):
         p1 = dict(PROV["p1"], strongAbove=6000, childMaxTurns=5, ranks=[{"match": "m-*", "tier": 2}])
         self.l2({"ladder": {"childPolicy": "at-or-below", "strongAbove": 5000, "childMaxTurns": 9},
                  "roles": {"builder": {"strongAbove": 7000, "childMaxTurns": 4}}, "providers": {"p1": p1}})
-        self.proj({"ladder": {"childPolicy": "any", "reviewerClimb": {"enabled": True}}, "providers": {"p1": {"ranks": [], "strongAbove": 1}},
+        self.proj({"ladder": {"childPolicy": "any"}, "providers": {"p1": {"ranks": [], "strongAbove": 1}},
                    "roles": {"builder": {"childMaxTurns": 999}}})
         res = self.load(trusted_project=True)
         self.assertEqual(res["errors"], [])
         cfg = res["config"]
-        self.assertEqual(cfg["ladder"], {"childPolicy": "at-or-below", "strongAbove": 5000, "childMaxTurns": 9, "maxTurns": {"builder": 100}, "contextCap": {"builder": 250000}, "strongOnRevision": True, "sizing": {"enabled": True, "strongRisks": ["guard", "permission", "parser", "concurrency", "security"], "topRisks": ["design"], "topRung": None}, "reviewerClimb": {"enabled": False}, "idleDownshift": {"enabled": True, "causes": ["child", "wake", "intercom", "other"]}, "research": {"factCriticalRung": None}, "reviewPanel": {"shadows": [], "gates": ["pre-pr"], "visible": True, "waitSeconds": 600}})
+        self.assertEqual(cfg["ladder"], {"childPolicy": "at-or-below", "strongAbove": 5000, "childMaxTurns": 9, "maxTurns": {"builder": 100}, "contextCap": {"builder": 250000}, "strongOnRevision": True, "sizing": {"enabled": True, "strongRisks": ["guard", "permission", "parser", "concurrency", "security"], "topRisks": ["design"], "topRung": None}, "idleDownshift": {"enabled": True, "causes": ["child", "wake", "intercom", "other"]}, "research": {"factCriticalRung": None}, "reviewPanel": {"shadows": [], "gates": ["pre-pr"], "visible": True, "waitSeconds": 600}})
         self.assertEqual((cfg["providers"]["p1"]["ranks"], cfg["providers"]["p1"]["strongAbove"]), (p1["ranks"], 6000))
         self.assertEqual(cfg["roles"]["builder"]["childMaxTurns"], 4)
         self.assertIn("project ladder.childPolicy ignored", "\n".join(res["warnings"]))
@@ -112,7 +112,7 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(self.load(trusted_project=True)["config"]["childMaxThinking"], "low")
         self.l2({})
         self.assertNotIn("childMaxThinking", self.load()["config"])
-        self.assertEqual(self.load()["config"]["ladder"], {"strongAbove": 100000, "childMaxTurns": 60, "maxTurns": {"builder": 100}, "contextCap": {"builder": 250000}, "strongOnRevision": True, "sizing": {"enabled": True, "strongRisks": ["guard", "permission", "parser", "concurrency", "security"], "topRisks": ["design"], "topRung": None}, "reviewerClimb": {"enabled": False}, "idleDownshift": {"enabled": True, "causes": ["child", "wake", "intercom", "other"]}, "research": {"factCriticalRung": None}, "reviewPanel": {"shadows": [], "gates": ["pre-pr"], "visible": True, "waitSeconds": 600}})
+        self.assertEqual(self.load()["config"]["ladder"], {"strongAbove": 100000, "childMaxTurns": 60, "maxTurns": {"builder": 100}, "contextCap": {"builder": 250000}, "strongOnRevision": True, "sizing": {"enabled": True, "strongRisks": ["guard", "permission", "parser", "concurrency", "security"], "topRisks": ["design"], "topRung": None}, "idleDownshift": {"enabled": True, "causes": ["child", "wake", "intercom", "other"]}, "research": {"factCriticalRung": None}, "reviewPanel": {"shadows": [], "gates": ["pre-pr"], "visible": True, "waitSeconds": 600}})
         self.l2({"ladder": {"childPolicy": "sometimes"}})
         self.assertTrue(self.load()["errors"])
         presets = sorted((ROOT / "config" / "presets").glob("*.json"))
@@ -551,10 +551,8 @@ def render_prompt(text, values):
     return "".join(out)
 
 
-# The review-loop rule: the stop's lift list and the refusal text are in the harness's own refusal; the rules text keeps the decision.
-LOOP_RULE = ("- Review and revise until a review passes; no count limits the rounds. The adapter stops you with `[review_loop]` when a review FAIL repeats the findings of the round before, "
-             "or brings no new finding and no change to the work since then, or a code FAIL names the same file and fault class as the FAIL before it in that checkout. Then stop: report the open findings to the user and ask with `ask_user_question` (an answer lifts the stop) or wait for a new prompt. A new user prompt, an answered `ask_user_question`, a parent brief, "
-             "or a `/ceremony` tier change by the user lifts the stop; your own `foreman_triage`, a ledger `Tier:` line or an automatic escalation does not.\n")
+# Stop rules and paste validation are instructions, not a harness parser.
+LOOP_RULE = "`[review_loop]` stops a checkout after two primary code FAILs in a row"
 
 
 class PackageFilesTest(unittest.TestCase):
@@ -637,7 +635,15 @@ class SlimRolesTest(unittest.TestCase):
     def test_default_rules_render_has_the_review_loop_refusal_bullet(self):
         text = (ROOT / "instructions" / "foreman.md").read_text(encoding="utf-8")
         kept = render_prompt(text, {"ledgerhelper": "tool", "reviewperrevision": "on", "trivialpath": "builder"})
-        self.assertIn("While a `[review_loop]` stop stands, builder and reviewer launches are refused; `occasion: \"second-opinion\"` and a `resume` are not.", kept)
+        self.assertIn('A stop refuses builders and reviewers; second opinions and resume stay allowed.', kept)
+        self.assertIn('match its run, head and entry labels against `foreman_ledger status`', kept)
+        self.assertIn('Ask again about stale or missing choices', kept)
+
+    def test_off_mode_rules_apply_no_earlier_seen_review_mapping(self):
+        text = (ROOT / "instructions" / "foreman.md").read_text(encoding="utf-8")
+        kept = render_prompt(text, {"ledgerhelper": "off"})
+        self.assertIn('apply nothing from a pasted choice mapping, even one you saw earlier', kept)
+        self.assertIn('say each answer in words or switch to `tool`', kept)
 
 
 class SessionForemanRoleTest(unittest.TestCase):

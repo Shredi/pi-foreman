@@ -1,8 +1,5 @@
-"""Replay: reviewer repeat-fail climb, review panel and plan review on the fake provider.
+"""Replay: review panel and plan review on the fake provider.
 
-Repeat-fail: `ladder.reviewerClimb` enabled with reviewer.strong = senior-reviewer; the reviewer FAILs
-item 1 twice, first at `calc.py:2` and then at `calc.py:7` (another finding, with another fault class, so the loop guard reads it neither as a repeat nor as a chase), so the third reviewer launch goes to the strong rung
-(`rung_up` review_fail_repeat), whose PASS ends the round.
 Panel: `ladder.reviewPanel` with a senior-reviewer shadow on `pre-pr`. The primary reviewer runs alone; its run end
 lists the shadow launch, the foreman issues `[panel-shadow:<strong>] [pre-pr]` (`panel {decision: launched}`), the
 shadow child runs on the strong model and its FAIL finding is recorded as `primary: false`. Only the primary PASS
@@ -30,7 +27,7 @@ from test_replay_pr_gate import fake_gh
 CHEAP, STRONG = PROVIDER_A + "/reviewer", PROVIDER_A + "/senior-reviewer"
 FOREMAN = PROVIDER_A + "/foreman"
 CALC = "def add(a, b):\n    return a + b\n"
-REVIEW_EVENTS = ("role_launch", "rung_up", "finding", "panel", "plan_review", "review_model", "checkpoint")
+REVIEW_EVENTS = ("role_launch", "finding", "panel", "plan_review", "checkpoint")
 
 
 def review_shape(rig, sid):
@@ -47,25 +44,7 @@ def changed_calc(rig):
 
 
 @unittest.skipIf(REASON is not None, "replay prerequisites missing: %s" % REASON)
-class TestReviewClimb(ReplayCase):
-    def test_repeat_fail_climb(self):
-        cfg = {"ladder": {"reviewerClimb": {"enabled": True}},
-               "providers": {PROVIDER_A: {"roles": {"reviewer": {"strong": {"model": STRONG}}}}}}
-        rig = self.rig("rc-repeat", load_fixture("review_climb"), config=cfg)
-        changed_calc(rig)
-        pi = rig.start()
-        sid = pi.session_id()
-        pi.prompt("[[replay:c1]] fix add", timeout=60)
-        for _ in range(3):
-            pi.wait_child_notify(timeout=180)
-        pi.close()
-        self.assertEqual([(f["file"], f["line"], f["model"], f["gate"]) for f in events(rig, sid, "finding")],
-                         [("calc.py", 2, CHEAP, "item"), ("calc.py", 7, CHEAP, "item")])
-        ups = [{k: v for k, v in r.items() if k != "ts"} for r in events(rig, sid, "rung_up")]
-        self.assertEqual(ups, [{"event": "rung_up", "role": "reviewer", "from": CHEAP, "to": STRONG, "reason": "review_fail_repeat", "item": "1"}])
-        self.assertIsNotNone(trace_of(rig.traces(), "child", STRONG), "the third review ran on the strong rung")
-        self.golden("review_climb_repeat_fail", {"foreman": review_shape(rig, sid)})
-
+class TestReviewerList(ReplayCase):
     def test_panel_shadow_launch_never_blocks(self):
         cfg = {"ladder": {"reviewPanel": {"shadows": [STRONG], "gates": ["pre-pr"]}}}
         rig = self.rig("rc-panel", load_fixture("review_climb"), config=cfg)
@@ -108,7 +87,9 @@ class TestReviewClimb(ReplayCase):
         self.golden("review_panel", {"foreman": review_shape(rig, sid)})
 
     def test_plan_review_before_checkpoint(self):
-        rig = self.rig("rc-plan", load_fixture("review_climb"), config={"ceremony": {"planReview": {"heavy": True}}})
+        cfg = {"ceremony": {"planReview": {"heavy": True}},
+               "providers": {PROVIDER_A: {"roles": {"reviewer": {"model": [FOREMAN, CHEAP]}}}}}
+        rig = self.rig("rc-plan", load_fixture("review_climb"), config=cfg)
         pi = rig.start()
         sid = pi.session_id()
         res = tool_results(pi.prompt("[[replay:q1]] build it", timeout=60))
@@ -124,7 +105,7 @@ class TestReviewClimb(ReplayCase):
         [pr] = events(rig, sid, "plan_review")
         self.assertEqual((pr["model"], pr["decision"]), (CHEAP, "pass"))
         self.assertNotEqual(pr["model"], FOREMAN, "the plan reviewer runs on a model other than the foreman's")
-        self.assertEqual(events(rig, sid, "review_model"), [], "models differ, so the rule did not move the reviewer")
+        self.assertEqual([r["model"] for r in events(rig, sid, "reviewer_pick")], [CHEAP])
         self.golden("plan_review", {"foreman": review_shape(rig, sid)})
 
 

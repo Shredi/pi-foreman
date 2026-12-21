@@ -8,8 +8,7 @@
 // `waitSeconds`, the attributed block is sent once (hidden shadow section with visible:false).
 import { get, type Json } from "./config.ts";
 import { launchEntries } from "./ladder.ts";
-import { splitLevel } from "./launchmodel.ts";
-import { cappedRung } from "./reviewerclimb.ts";
+import { cappedRung, splitLevel } from "./launchmodel.ts";
 import { OCCASIONS, occasionOf, type Occasion, type ReviewLaunch } from "./occasion.ts";
 import { strRaw } from "./strof.ts";
 

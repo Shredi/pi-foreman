@@ -64,11 +64,10 @@ const builder = async (a: Rig) => {
   await end(a, b, "builder", "done");
 };
 
-test("item 6: a climb relaunch of the normal reviewer keeps the ledger lines of the items the task cites (not those the findings cite); the ledger notes name only the cited items", async (t) => {
-  const { w, a } = await setup(t, { strong: true });
+test("item 6: a fresh normal reviewer keeps the ledger lines of the items the task cites (not those the findings cite); the ledger notes name only the cited items", async (t) => {
+  const { w, a } = await setup(t);
   work(w, "src/a/big.ts", 100);
   await builder(a);
-  await end(a, await launch(a, "reviewer", "[pre-pr] review the branch"), "reviewer", "half done", "RUNG_UP: context\nDone: half");
   await end(a, await launch(a, "reviewer", "[pre-pr] review the branch"), "reviewer", "Overall verdict: PASS");
   const hs = await launch(a, "reviewer", "[high-stakes] review the whole change");
   assert.equal(hs.blocked, null, String(hs.blocked));
@@ -78,11 +77,10 @@ test("item 6: a climb relaunch of the normal reviewer keeps the ledger lines of 
   const s = await launch(a, "reviewer", "[pre-pr] review item 1 of the branch", { model: "strong" });
   assert.equal(s.blocked, null, String(s.blocked));
   const task = String(s.input.task);
-  assert.equal(String(s.input.model).split(":")[0], "fake/reviewer-strong");
+  assert.equal(String(s.input.model).split(":")[0], "fake/reviewer");
   const block = task.slice(0, task.indexOf("[end of high-stakes findings]"));
   const rest = task.slice(task.indexOf("[end of high-stakes findings]"));
   assert.match(block, /1\. FAIL item 3 is wrong/, "the findings are handed");
-  assert.match(rest, /\[pi-foreman rung-up handoff\]/, "the handoff follows the block");
   assert.match(rest, /- \[x\] 1\. first thing/, "the ledger line of the cited item is kept");
   assert.doesNotMatch(rest, /- \[x\] 3\. third thing/, "the findings' item 3 pulled no ledger line");
   const ledgerPath = path.join(w.project, ".workflow", "LEDGER-x.md");

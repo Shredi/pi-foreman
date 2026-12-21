@@ -67,10 +67,10 @@ describe("test_foreman_config.ConfigTest", () => {
   });
   test("test_ladder_keys_user_only_and_presets_valid", () => {
     const f = fx();
-    const ladderDefault = { strongAbove: 100000, childMaxTurns: 60, maxTurns: { builder: 100 }, contextCap: { builder: 250000 }, strongOnRevision: true, sizing: { enabled: true, strongRisks: ["guard", "permission", "parser", "concurrency", "security"], topRisks: ["design"], topRung: null }, reviewerClimb: { enabled: false }, idleDownshift: { enabled: true, causes: ["child", "wake", "intercom", "other"] }, research: { factCriticalRung: null }, reviewPanel: { shadows: [], gates: ["pre-pr"], visible: true, waitSeconds: 600 } };
+    const ladderDefault = { strongAbove: 100000, childMaxTurns: 60, maxTurns: { builder: 100 }, contextCap: { builder: 250000 }, strongOnRevision: true, sizing: { enabled: true, strongRisks: ["guard", "permission", "parser", "concurrency", "security"], topRisks: ["design"], topRung: null }, idleDownshift: { enabled: true, causes: ["child", "wake", "intercom", "other"] }, research: { factCriticalRung: null }, reviewPanel: { shadows: [], gates: ["pre-pr"], visible: true, waitSeconds: 600 } };
     const p1 = { ...PROV.p1, strongAbove: 6000, childMaxTurns: 5, ranks: [{ match: "m-*", tier: 2 }] };
     f.l2({ ladder: { childPolicy: "at-or-below", strongAbove: 5000, childMaxTurns: 9 }, roles: { builder: { strongAbove: 7000, childMaxTurns: 4 } }, providers: { p1 } });
-    f.proj({ ladder: { childPolicy: "any", reviewerClimb: { enabled: true } }, providers: { p1: { ranks: [], strongAbove: 1 } }, roles: { builder: { childMaxTurns: 999 } } });
+    f.proj({ ladder: { childPolicy: "any" }, providers: { p1: { ranks: [], strongAbove: 1 } }, roles: { builder: { childMaxTurns: 999 } } });
     let res = f.load({ trustedProject: true });
     assert.deepEqual(res.errors, []);
     let cfg = P(res.config);

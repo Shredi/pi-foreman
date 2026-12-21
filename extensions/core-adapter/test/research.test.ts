@@ -42,12 +42,10 @@ test("[research] on a model already as strong or stronger changes nothing", () =
   assert.equal(input.model, "p/m-opus");
 });
 
-test("[fact-critical] chain: factCriticalRung, then the security rung, then the strong rung", () => {
-  const own = { ...RANKS, ladder: { research: { factCriticalRung: "p/m-opus:max" }, reviewerClimb: { securityRung: "p/m-sonnet" } } };
+test("[fact-critical] chain: factCriticalRung, then the strong rung", () => {
+  const own = { ...RANKS, ladder: { research: { factCriticalRung: "p/m-opus:max" } } };
   assert.equal(factCriticalRung(own, ROLES, "explorer"), "p/m-opus:max");
-  assert.equal(factCriticalRung({ ladder: { reviewerClimb: { securityRung: "p/m-sec" } } }, ROLES, "explorer"), "p/m-sec");
-  const dflt = factCriticalRung(RANKS, ROLES, "explorer"); // default security rung: next rank above the reviewer's strong rung
-  assert.equal(dflt, "p/m-opus:high");
+  assert.equal(factCriticalRung(RANKS, ROLES, "explorer"), "p/m-sonnet:medium");
   assert.equal(factCriticalRung({}, ROLES, "explorer"), "p/m-sonnet:medium");
 });
 

@@ -101,8 +101,13 @@ export function world(t: { after(fn: () => void | Promise<void>): void }, o: Wor
     while (Date.now() <= Math.ceil(newest)) await tick(1);
   }
 
-  async function adapter(reason = "reload") {
+  async function adapter(reason = "reload", { independent = false, roleChild = false } = {}) {
     await clockPastWorld();
+    const branch = independent ? [] as Entry[] : entries;
+    const sid = independent ? `r46-${++n}` : sessionId;
+    const file = independent ? path.join(path.dirname(sessionFile), `2026_${sid}.jsonl`) : sessionFile;
+    const childFlag = process.env.PI_SUBAGENT_CHILD;
+    if (roleChild) process.env.PI_SUBAGENT_CHILD = "1";
     const handlers = new Map<string, Handler>();
     const tools = new Map<string, { execute: Fn }>();
     const commands = new Map<string, { handler: (args: string, ctx: unknown) => Promise<void> }>();
@@ -123,7 +128,7 @@ export function world(t: { after(fn: () => void | Promise<void>): void }, o: Wor
       },
       registerCommand: (name: string, def: { handler: (args: string, ctx: unknown) => Promise<void> }) => void commands.set(name, def),
       registerTool: (d: { name: string; execute: Fn }) => void tools.set(d.name, d),
-      appendEntry: (customType: string, data: unknown) => void entries.push({ type: "custom", customType, data: JSON.parse(JSON.stringify(data)) }),
+      appendEntry: (customType: string, data: unknown) => void branch.push({ type: "custom", customType, data: JSON.parse(JSON.stringify(data)) }),
       getActiveTools: () => [] as string[],
       getAllTools: () => [{ name: "bash" }, { name: "subagent" }],
       setActiveTools: () => undefined,
@@ -133,7 +138,7 @@ export function world(t: { after(fn: () => void | Promise<void>): void }, o: Wor
     };
     coreAdapter(pi as never, { env: {}, pressureNow: () => Date.now(), pressureRun: async () => ({ ok: true, text: "" }), spawner: o.spawner ?? probeSpawner(), ...(o.realSnapshot ? {} : { worktreeSnapshot: async () => null }), ...(o.testRunStopper ? { testRunStopper: o.testRunStopper } : {}) });
     const ctx = {
-      sessionManager: { getSessionId: () => sessionId, getSessionFile: () => sessionFile, getEntries: () => entries, getBranch: () => entries },
+      sessionManager: { getSessionId: () => sid, getSessionFile: () => file, getEntries: () => branch, getBranch: () => branch },
       cwd: o.subdir ? path.join(project, o.subdir) : project,
       model: { provider: "fake", id: "foreman" },
       mode: "tui",
@@ -144,7 +149,12 @@ export function world(t: { after(fn: () => void | Promise<void>): void }, o: Wor
       modelRegistry: { find: (_p: string, id: string) => (id === "review" ? { id } : undefined), getProviderAuthStatus: () => ({ configured: false }), complete: async () => ({ content: [{ type: "text", text: '{"verdict":"allow","entry":"read-only-inspection","reason":"stub"}' }], stopReason: "stop" }) },
       ui: { notify: (m: string) => void notes.push(m), confirm: async () => false, select: async () => state.answer, input: async () => undefined, setStatus: () => undefined, setWidget: () => undefined },
     };
-    await handlers.get("session_start")!({ reason }, ctx);
+    try {
+      await handlers.get("session_start")!({ reason }, ctx);
+    } finally {
+      if (roleChild && childFlag === undefined) delete process.env.PI_SUBAGENT_CHILD;
+      else if (roleChild) process.env.PI_SUBAGENT_CHILD = childFlag;
+    }
     const down = async (reason?: string) => handlers.get("session_shutdown")?.(reason ? { reason } : {}, ctx);
     shutdowns.push(down);
     let calls = 0;

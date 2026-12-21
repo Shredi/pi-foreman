@@ -60,7 +60,7 @@ test("state per checkout: two runs each, a FAIL of one checkout is not the last 
   assert.equal(used(hs.state(), "/w/a"), false);
   assert.equal(used(hs.state(), "/w/b"), true);
   const gate = { last: "pass" as const, revised: false };
-  const refusal = (root?: string) => launchRefusal({ model: "m", single: true, resume: false, state: hs.state(), running: false, gate, ...(root ? { root } : {}) });
+  const refusal = (root?: string) => launchRefusal({ single: true, resume: false, state: hs.state(), running: false, gate, ...(root ? { root } : {}) });
   assert.match(refusal("/w/a")?.text ?? "", /\[high_stakes_early\]/);
   assert.match(refusal("/w/b")?.text ?? "", /\[high_stakes_done\].*of this checkout/);
   assert.equal(refusal("/w/c"), null, "a checkout with no run is free");

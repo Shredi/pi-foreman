@@ -1,5 +1,4 @@
-// Loop guard through the adapter (reviewloop.ts, index.ts): FAIL, builder, FAIL with the same findings stops the loop with [review_loop];
-// [second-opinion] stays allowed; an owner prompt or a parent brief lifts it; no count refuses anything.
+// The code cap through the adapter: two FAILs stop; second opinions stay allowed; an owner prompt or a parent brief lifts it.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
@@ -7,7 +6,7 @@ import * as path from "node:path";
 import { tick, world } from "./_r46world.ts";
 import { FAIL_REPORT, codeReview, loopRefused, stopLoop } from "./_loopstop.ts";
 
-const standard = { ceremony: { default: "standard" } };
+const standard = { ceremony: { default: "standard", reviewPerRevision: false } };
 
 test("the second FAIL with the same findings stops builder and reviewer launches, not [second-opinion]", async (t) => {
   const w = world(t, standard);
@@ -47,14 +46,15 @@ test("a parent brief lifts the stop", async (t) => {
   assert.equal(await a.launch("builder"), undefined);
 });
 
-test("a FAIL with different findings, and a PASS between, do not stop the loop", async (t) => {
+test("a PASS between two FAILs prevents a stop",  async (t) => {
   const w = world(t, standard);
   const a = await w.adapter("startup");
   assert.equal(await codeReview(a, FAIL_REPORT, 1), null);
   assert.equal(await a.launch("builder"), undefined);
-  assert.equal(await codeReview(a, "2. FAIL: another\nOverall verdict: FAIL", 2), null);
+  assert.equal(await codeReview(a, "Overall verdict: PASS", 2), null);
   assert.equal(await a.launch("builder"), undefined);
-  assert.equal(await codeReview(a, "Overall verdict: PASS", 3), null);
+  assert.equal(await codeReview(a, "2. FAIL: another\nOverall verdict: FAIL", 3), null);
+  assert.equal(await a.launch("builder"), undefined);
   assert.equal((await w.traceEvents()).filter((r) => r.event === "review_loop").length, 0);
 });
 
@@ -81,11 +81,12 @@ test("a builder launched right after the stopping run-end, before the round is r
   assert.ok(loopRefused(await a.launch("builder")), "immediate launch");
 });
 
-test("no count refuses: more than 3 reviews and more than 2 revision rounds in one prompt run through", async (t) => {
+test("no total count refuses: three FAIL-PASS pairs run through",  async (t) => {
   const w = world(t, standard);
   const a = await w.adapter("startup");
   for (let i = 1; i <= 6; i++) {
-    assert.equal(await codeReview(a, `${i}. FAIL: finding ${i}\nOverall verdict: FAIL`, i), null, `review ${i}`);
+    const report = i % 2 ? `${i}. FAIL: finding ${i}\nOverall verdict: FAIL` : "Overall verdict: PASS";
+    assert.equal(await codeReview(a, report, i), null, `review ${i}`);
     assert.equal(await a.launch("builder"), undefined, `builder ${i}`);
   }
   const trace = await w.traceEvents();

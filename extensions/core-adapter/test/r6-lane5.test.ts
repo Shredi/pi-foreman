@@ -38,11 +38,14 @@ test("5b: strongOnRevision climbs a builder revision after a FAIL; without it no
   assert.equal(revisionClimb(on, "p", false), null);
 });
 
-test("5c: the claude-bridge presets put Sonnet on the bottom rung of explorer, builder and reviewer", () => {
-  for (const f of ["config/presets/claude-bridge.json", "config/presets/claude-bridge-sonnet-reviewer.json"]) {
-    const roles = readJson(f).providers["claude-bridge"].roles;
-    for (const r of ["explorer", "builder", "reviewer"]) assert.equal(roles[r].model, "claude-bridge/claude-sonnet-5-5", `${f} ${r}`);
-    assert.equal(roles.builder.strong.model, "claude-bridge/claude-opus-5-5");
+test("5c: the claude-bridge presets use Sonnet for explorer and builder and prefer Sonnet for reviewer", () => {
+  const sonnet = "claude-bridge/claude-sonnet-5-5";
+  const opus = "claude-bridge/claude-opus-5-5";
+  for (const [file, reviewer] of [["claude-bridge", [sonnet, opus]], ["claude-bridge-sonnet-reviewer", sonnet]] as const) {
+    const roles = readJson(`config/presets/${file}.json`).providers["claude-bridge"].roles;
+    for (const r of ["explorer", "builder"]) assert.equal(roles[r].model, sonnet, `${file} ${r}`);
+    assert.deepEqual(roles.reviewer.model, reviewer, `${file} reviewer`);
+    assert.equal(roles.builder.strong.model, opus);
   }
 });
 

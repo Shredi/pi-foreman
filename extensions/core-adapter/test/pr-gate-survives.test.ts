@@ -36,12 +36,12 @@ const pr = (a: Rig) => a.checkCall("create_pull_request", {});
 const refused = (b: { block?: boolean; reason?: string } | undefined, reason: string): boolean => b?.block === true && (b.reason ?? "").includes(`[pr_refused:${reason}]`);
 
 for (const how of ["compaction", "reload"] as const) {
-  test(`FAIL, FAIL, ${how}, PASS on H: pr_create on H is allowed; a later commit is stale_review`, async (t) => {
+  test(`FAIL, FAIL, ${how}, owner lift, PASS on H: pr_create on H is allowed; a later commit is stale_review`, async (t) => {
     const w = world(t);
     const g = repo(w.project);
     const h = g.commit("chore: a");
     let a = await w.adapter("startup");
-    // two different findings: the same one twice would stop the loop (D133)
+    // Two distinct findings still stop the checkout at the two-FAIL cap.
     assert.equal(await review(a, "FAIL", undefined, "src/a.ts:1 first problem"), null);
     assert.equal(await review(a, "FAIL", undefined, "src/b.ts:2 second problem"), null);
     if (how === "compaction") await a.fire("session_compact", { reason: "manual", compactionEntry: { summary: "s" } });
@@ -49,6 +49,8 @@ for (const how of ["compaction", "reload"] as const) {
       await a.down();
       a = await w.adapter("reload");
     }
+    assert.match(await review(a, "PASS") ?? "", /\[review_loop\]/, "the cap survives until the owner lifts it");
+    await a.ownerPrompt();
     assert.equal(await review(a, "PASS"), null);
     assert.equal(await pr(a), undefined, "PASS on H opens the gate for H");
     if (how === "reload") {

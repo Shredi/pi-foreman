@@ -8,6 +8,7 @@
 // `safety.subagents.allowWorkflow` is true; `append-step` (removed upstream) and every unknown
 // action are blocked. pi-subagents trims the action before dispatch; so does `actionOf`.
 import { launchModel, splitLevel } from "./launchmodel.ts";
+import { modelIdOf, reviewerModels } from "./reviewerpick.ts";
 import type { RoleResolution } from "./roles.ts";
 import { launchSteps } from "./rounds.ts";
 import { strRaw } from "./strof.ts";
@@ -204,8 +205,8 @@ export interface ActionContext {
   allowed: readonly string[];
   resolution: RoleResolution;
   maxThinking: unknown;
-  /** The high-stakes state (D144): whether a run id is a high-stakes run, and the model configured for it now (null: none). A high-stakes run is held to that model, not the role map's. */
-  hs?: { run: (id: string) => boolean; model: string | null; ranOn?: (id: string) => string | null };
+  /** High-stakes run ids and their persisted incomplete model (the registry is empty after reload). */
+  hs?: { run: (id: string) => boolean; ranOn?: (id: string) => string | null };
   /** Whether an explicit launch model is still allowed for the role now (ranks.ts explicitModelAllowed); without it a run with an explicit model is refused. */
   explicitAllowed?: (role: string, model: string) => boolean;
 }
@@ -282,15 +283,17 @@ function resumeCheck(input: Json, c: ActionContext): ActionDecision {
   if (input.dir !== undefined) return fresh(known?.role, "resume by async directory is not checked");
   if (Array.isArray(input.chain) || Array.isArray(input.tasks)) return fresh(known?.role, "resume with an attached chain is not checked");
   if (!target) return fresh(undefined, "no single run id (id/runId missing or different)");
-  if (c.hs?.run(target)) {
-    // a high-stakes run is held to the model configured for it now, not the role map's; after a reload the run registry is empty and the high-stakes state vouches for the run
-    if (!c.hs.model) return fresh(known?.role ?? "reviewer", "no high-stakes model is set (ceremony.highStakes.model)");
-    const configured = splitLevel(c.hs.model).base;
-    const ranOn = known?.model ?? c.hs.ranOn?.(target) ?? null; // after a reload the persisted incomplete record names it
-    return ranOn && ranOn !== configured ? fresh(known?.role ?? "reviewer", `run '${target}' ran on ${ranOn}, the high-stakes model now is ${configured}`) : {};
+  const highStakes = c.hs?.run(target) === true;
+  const role = highStakes ? "reviewer" : known?.role;
+  if (!role) return fresh(undefined, `run '${target}' was not launched by this session`);
+  if (!c.allowed.includes(role)) return fresh(undefined, `role '${role}' of run '${target}' is no longer an allowed role`);
+  if (role === "reviewer") {
+    const ranOn = known?.model ?? (highStakes ? c.hs?.ranOn?.(target) : null);
+    if (!ranOn) return fresh(role, `the model of run '${target}' is not known`);
+    const models = c.resolution.source === "cli" && c.resolution.provider ? reviewerModels(c.resolution.roles.reviewer?.model) : [];
+    return models.some((m) => modelIdOf(m) === modelIdOf(ranOn)) ? {} : fresh(role, `run '${target}' ran on ${ranOn}, which is not in the current reviewer list`);
   }
-  if (!known) return fresh(undefined, `run '${target}' was not launched by this session`);
-  if (!c.allowed.includes(known.role)) return fresh(undefined, `role '${known.role}' of run '${target}' is no longer an allowed role`);
+  if (!known) return fresh(role, `run '${target}' was not launched by this session`);
   if (known.model === null) return fresh(known.role, `the model of run '${target}' is not known`);
   if (c.resolution.source !== "cli" || !c.resolution.provider) return fresh(known.role, "the role map is not resolved for an active provider");
   const now = launchModel(known.role, c.resolution.roles, undefined, c.maxThinking);

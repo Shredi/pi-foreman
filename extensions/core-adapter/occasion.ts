@@ -104,7 +104,7 @@ const OCCASION_LINES: Partial<Record<Occasion, string>> = {
   "second-opinion": "occasion: second-opinion (advisory: marks no items, does not open the review gate)",
   "plan-review": "occasion: plan-review (plan only: marks no items)",
   "pre-pr": "occasion: pre-pr (counts for items and the PR gate)",
-  "high-stakes": "occasion: high-stakes (the whole change on the high-stakes model: marks no items, opens no gate)",
+  "high-stakes": "occasion: high-stakes (the whole change: marks no items, opens no gate)",
 };
 
 /** The launch-result line of each non-item occasion the review children of the launch were recorded with (taken at the launch, not from the rewritten task). */

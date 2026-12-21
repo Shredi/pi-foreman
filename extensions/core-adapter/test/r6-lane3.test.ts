@@ -154,6 +154,11 @@ test("3e: a re-review after FAIL gets [re-review items: N, M] from the failed it
   assert.equal(prependReReview("t", []), "t");
 });
 
+test("failedItemIds keeps numbered FAILs once in order, ignoring V and pass/open items", () => {
+  const items = [{ id: 2, result: "fail" }, { id: 1, result: "fail" }, { id: 5, result: "pass" }, { id: 6, result: "open" }, { id: "V", result: "fail" }, { id: 2, result: "fail" }] as const;
+  assert.deepEqual(failedItemIds(items), ["2", "1"]);
+});
+
 test("3h: the trace keeps reason, role and a command up to 200 chars", () => {
   const long = "x".repeat(300);
   assert.equal("command" in sanitizeTrace({ event: "recheck_budget", action: "warn", command: "x" }), false, "only a deny keeps its command");

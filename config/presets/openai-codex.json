@@ -1,9 +1,6 @@
 {
   "version": 1,
   "ladder": { "childPolicy": "below" },
-  "ceremony": {
-    "highStakes": { "model": "openai-codex/gpt-6.2-astra:high" }
-  },
   "providers": {
     "openai-codex": {
       "ranks": [

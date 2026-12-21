@@ -7,13 +7,14 @@ import { PyOSError, PyUncaught, pyCRecursionLimit, pyOSError, pyRepr } from "./p
 import { ValueError, pyJsonParse, pyJsonReadFile, pyStr, pyTruthy, pyValueRepr, pyIn } from "./pyjson.ts";
 import { pyPathFor } from "./pynorm.ts";
 import {
-  ConfigError, SESSION_FOREMAN, CHILD_ROLES, capThinking, deepMerge, dropInvalidReviewPairs, dropInvalidSafety, dropLoosening,
+  ConfigError, SESSION_FOREMAN, CHILD_ROLES, capThinking, deepMerge, dropRemovedReviewerKeys, dropInvalidSafety, dropLoosening,
   fixBridgeTtl, fixMalformedCeremony, projectApply, roleAllowlist, scratchDirEscape, semanticIssues, validateSchema, warnRemovedCompaction,
   withGitPack, withPrPack, withReviewTools, withToolSearch, withWorkTools, type ConfigCtx, type Issue,
 } from "./configcore.ts";
 import {
-  clone, cmpCodePoints, get, isDict, isValueError, isDirStrictP, isFileStrictP, orDict, pathlibFor, pyList, typeName, uncaughtOS, type D, type V,
+  clone, cmpCodePoints, get, isDict, isValueError, isDirStrictP, isFileStrictP, mapGet, orDict, pathlibFor, pyList, typeName, uncaughtOS, type D, type V,
 } from "./configvalue.ts";
+import { modelRef } from "./model-ref.mjs";
 
 
 const sandbox = (e: unknown): boolean => e instanceof Error && e.message.startsWith("file access outside the sandbox: ");
@@ -147,6 +148,9 @@ export interface LoadOptions {
   userFile: string | null;
 }
 
+// Reviewer model and fallback provenance is internal to the loader; do not expose another config key.
+const reviewerProviders = new WeakMap<D, V>();
+
 /** `load_config`: the merged-result dict. */
 export function loadConfig(ctx: ConfigCtx, o: LoadOptions): ConfigResult {
   const warnings: string[] = [];
@@ -184,7 +188,7 @@ export function loadConfig(ctx: ConfigCtx, o: LoadOptions): ConfigResult {
     }
     warnRemovedCompaction(name, data, warnings);
     fixBridgeTtl(name, data, warnings);
-    if (name !== "project") dropInvalidReviewPairs(name, data, warnings);
+    dropRemovedReviewerKeys(name, data, warnings);
     dropInvalidSafety(name, data, schema, warnings);
     fixMalformedCeremony(ctx, name, data, l1, errors);
     return data;
@@ -209,6 +213,7 @@ export function loadConfig(ctx: ConfigCtx, o: LoadOptions): ConfigResult {
     }
   }
   let basePermissions = clone(get(orDict(get(cfg, "safety")), "permissions"));
+  let ownerProviders = get(cfg, "providers");
   if (o.trustedProject) {
     const pf = P(projectDir, ".pi", "foreman.json");
     if (layerProbe(ctx, isFileStrictP, pf, "project config")) {
@@ -224,6 +229,7 @@ export function loadConfig(ctx: ConfigCtx, o: LoadOptions): ConfigResult {
       const data = pyJsonParse(o.sessionJson, pyCRecursionLimit(ctx.platform, process.arch));
       if (!isDict(data)) throw new ValueError("not an object");
       warnRemovedCompaction("session", data, warnings);
+      dropRemovedReviewerKeys("session", data, warnings);
       const comp = data.get("compaction") ?? null;
       if (isDict(comp) && comp.has("maxTokens")) {
         comp.delete("maxTokens");
@@ -234,6 +240,7 @@ export function loadConfig(ctx: ConfigCtx, o: LoadOptions): ConfigResult {
       fixMalformedCeremony(ctx, "session", data, l1, errors);
       dropLoosening(data, "session", warnings);
       cfg = projectApply(ctx, cfg, data, warnings, "session", projectDir);
+      if (data.has("providers")) ownerProviders = deepMerge(ownerProviders, get(data, "providers"));
       layers.push("session");
     } catch (e) {
       if (!isValueError(e)) throw e;
@@ -267,6 +274,7 @@ export function loadConfig(ctx: ConfigCtx, o: LoadOptions): ConfigResult {
     basePermissions = clone(get(l1.get("safety")!, "permissions"));
     warnings.push("safety config invalid: reverted to L1 safety values");
   }
+  reviewerProviders.set(cfg, ownerProviders);
   return { config: cfg, warnings, errors, safetyFallback: fallback, layers, basePermissions };
 }
 
@@ -283,18 +291,27 @@ export function effectiveCodemode(cfg: V, provider: V, role: V): boolean {
 /** `resolve_role(cfg, role, provider)`: {model, thinking, codemode, tools[, strong][, idle]}; ConfigError if unresolvable. */
 export function resolveRole(cfg: V, role: string, provider: string): D {
   const providers = orDict(get(cfg, "providers"));
-  const entry = orDict(get(get(orDict(get(providers, provider)), "roles", new Map()), role));
-  const fb = get(orDict(get(orDict(get(providers, provider)), "fallback")), "provider");
-  const fentry = orDict(pyTruthy(fb) ? get(get(orDict(get(providers, fb)), "roles", new Map()), role) : null);
-  let model = get(entry, "model");
-  let thinking = get(entry, "thinking");
-  let source: V = entry;
-  if (!pyTruthy(model)) {
-    if (!pyTruthy(fb) || !pyTruthy(get(fentry, "model"))) throw new ConfigError(`role ${role} has no model for provider ${provider} and no fallback`);
-    model = get(fentry, "model");
-    thinking = get(fentry, "thinking");
-    source = fentry;
+  const modelProviders = role === "reviewer" && isDict(cfg) ? orDict(reviewerProviders.get(cfg) ?? providers) : providers;
+  const entryOf = (map: V, p: V): V => orDict(get(get(orDict(get(map, p)), "roles", new Map()), role));
+  const fb = get(orDict(get(orDict(get(modelProviders, provider)), "fallback")), "provider");
+  let model = get(entryOf(modelProviders, provider), "model");
+  let source = entryOf(providers, provider);
+  let mapProvider = provider;
+  if (!Array.isArray(model) && !pyTruthy(model)) {
+    model = pyTruthy(fb) ? get(entryOf(modelProviders, fb), "model") : null;
+    if (!Array.isArray(model) && !pyTruthy(model)) throw new ConfigError(`role ${role} has no model for provider ${provider} and no fallback`);
+    source = entryOf(providers, fb);
+    if (typeof fb === "string") mapProvider = fb;
   }
+  if (Array.isArray(model)) {
+    if (role !== "reviewer" || model.length === 0 || !model.every((x): x is string => typeof x === "string" && x.trim() !== "")) {
+      throw new ConfigError(`providers.${provider}.roles.${role}.model is invalid`);
+    }
+    model = model.map((ref) => modelRef(ref, mapProvider).rung);
+  } else if (role === "reviewer" && typeof model === "string" && model.trim()) {
+    model = modelRef(model, mapProvider).rung;
+  }
+  const thinking = role === "reviewer" ? mapGet(source, "thinking") : get(source, "thinking");
   const codemode = effectiveCodemode(cfg, provider, role);
   let tools: V[] = pyList(get(get(orDict(get(cfg, "roles")), role, new Map()), "tools", []));
   if (role !== "foreman") {
@@ -307,7 +324,7 @@ export function resolveRole(cfg: V, role: string, provider: string): D {
     ["codemode", codemode],
     ["tools", tools],
   ]);
-  for (const rung of ["strong", "idle"]) {
+  for (const rung of role === "reviewer" ? ["idle"] : ["strong", "idle"]) {
     const ref = get(source, rung);
     if (isDict(ref) && typeof ref.get("model") === "string" && ref.get("model") !== "") {
       out.set(rung, new Map<string, V>([["model", ref.get("model")!], ["thinking", capThinking(get(ref, "thinking"), get(cfg, "maxThinking"))]]));

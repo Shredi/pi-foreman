@@ -11,7 +11,7 @@ process.env.PI_OFFLINE = "1";
 
 type Rig = Awaited<ReturnType<ReturnType<typeof world>["adapter"]>>;
 
-const MODEL = "fake/hs";
+const MODEL = "fake/reviewer";
 const git = (cwd: string, ...a: string[]) => execFileSync("git", ["-C", cwd, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", ...a], { encoding: "utf8" }).trim();
 const LEDGER = "# Ledger: x\nTier: standard\n\n- [x] 1. item\n- [x] V. fresh-eyes verification passed\n";
 
@@ -23,7 +23,7 @@ const commit = (project: string) => {
 };
 
 async function setup(t: Parameters<typeof world>[0]) {
-  const w = world(t, { ceremony: { default: "standard", highStakes: { model: MODEL } } });
+  const w = world(t, { ceremony: { default: "standard" } });
   fs.rmSync(path.join(w.project, ".git"), { recursive: true });
   git(w.project, "init", "-q", "-b", "main");
   fs.writeFileSync(path.join(w.project, ".gitignore"), ".workflow/\n");
@@ -63,7 +63,7 @@ test("a [pre-pr] launch with a fired high-stakes trigger names pre-pr and that a
   const line = r.texts.find((x) => x.startsWith("occasion: pre-pr"));
   assert.ok(line, JSON.stringify(r.texts));
   assert.ok(line.includes(NECESSARY), line);
-  assert.notEqual(String(r.input.model).split(":")[0], MODEL, "the high-stakes model does not apply to a [pre-pr] review");
+  assert.equal(String(r.input.model).split(":")[0], MODEL, "the reviewer list pick also applies to a [pre-pr] review");
 });
 
 test("an item review launch while a high-stakes review is due carries the reminder as its own line; without a due review it carries none; a second-opinion review carries none", async (t) => {
@@ -84,13 +84,13 @@ test("a [pre-pr] launch without a fired trigger keeps the plain pre-pr line", as
   assert.ok(!r.texts.some((x) => x.includes(NECESSARY)), JSON.stringify(r.texts));
 });
 
-test("a [high-stakes] launch gets its occasion line and the high-stakes model", async (t) => {
+test("a [high-stakes] launch gets its occasion line and the reviewer list pick", async (t) => {
   const a = await setup(t);
   const b = await launch(a, { agent: "builder", task: "build the widget", size: { files: ["src/a/big.ts"] }, risk: ["design"] });
   await endWith(a, b, "builder", "done", () => a.endRunAs(b.id, "builder", "done"));
   const p = await launch(a, { agent: "reviewer", task: "[pre-pr] review the branch" });
   await endWith(a, p, "reviewer", "Overall verdict: PASS", () => a.endRunAs(p.id, "reviewer", "Overall verdict: PASS"));
   const r = await launch(a, { agent: "reviewer", task: "[high-stakes] review the whole change" });
-  assert.ok(r.texts.includes("occasion: high-stakes (the whole change on the high-stakes model: marks no items, opens no gate)"), JSON.stringify(r.texts));
+  assert.ok(r.texts.includes("occasion: high-stakes (the whole change: marks no items, opens no gate)"), JSON.stringify(r.texts));
   assert.equal(String(r.input.model).split(":")[0], MODEL);
 });

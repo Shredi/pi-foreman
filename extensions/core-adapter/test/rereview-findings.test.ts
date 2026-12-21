@@ -14,11 +14,11 @@ async function failed(t: Parameters<typeof r11Rig>[0], output: string) {
   const a = await r11Rig(t);
   git(a.project, "init", "-q");
   git(a.project, "commit", "-q", "--allow-empty", "-m", "base");
-  const builder = { agent: "builder", task: "build it" };
+  const builder = { agent: "builder", task: "build it", cwd: a.project };
   const b = await a.launch(builder);
   await a.started(b.id, builder, "run-b");
   a.end({ runId: "run-b", agent: "builder", status: "completed", success: true, summary: "built" });
-  const r = { agent: "reviewer", task: "review items 1" };
+  const r = { agent: "reviewer", task: "review items 1", cwd: a.project };
   const first = await a.launch(r);
   await a.started(first.id, r, "run-r1");
   a.end({ runId: "run-r1", agent: "reviewer", status: "completed", success: true, output });
@@ -40,14 +40,16 @@ test("a re-review task carries the last FAIL's findings after the re-review line
   }
 });
 
-test("a PASS clears the findings; the next FAIL replaces them", async (t) => {
+test("the second FAIL replaces the earlier findings after the cap is lifted", async (t) => {
   const a = await failed(t, "Overall verdict: FAIL\n1. FAIL src/a.ts:1 first problem\n");
-  const second = { agent: "reviewer", task: "review items 1" };
+  const second = { agent: "reviewer", task: "review items 1", cwd: a.project };
   const l = await a.launch(second);
   await a.started(l.id, second, "run-r2");
   a.end({ runId: "run-r2", agent: "reviewer", status: "completed", success: true, output: "Overall verdict: FAIL\n1. FAIL src/b.ts:2 second problem\n" });
-  const third = { agent: "reviewer", task: "review items 1" };
-  await a.launch(third);
+  assert.match((await a.launch({ agent: "reviewer", task: "review items 1", cwd: a.project })).res?.reason ?? "", /\[review_loop\]/);
+  await a.ownerPrompt();
+  const third = { agent: "reviewer", task: "review items 1", cwd: a.project };
+  assert.equal((await a.launch(third)).res, undefined);
   assert.match(third.task, /second problem/);
   assert.doesNotMatch(third.task, /first problem/);
 });
