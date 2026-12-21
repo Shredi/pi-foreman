@@ -661,9 +661,12 @@ const asObject = (text: string): Record<string, unknown> | null => {
   }
 };
 
+const wrappedVerdictPrefix = /^(?:\s|<[A-Za-z][\w:.-]*(?:\s[^<>{}]*)?>)*(?:```\w*(?:\s|<[A-Za-z][\w:.-]*(?:\s[^<>{}]*)?>)*)?$/;
+const wrappedVerdictSuffix = /^(?:\s|<\/[A-Za-z][\w:.-]*>)*(?:```(?:\s|<\/[A-Za-z][\w:.-]*>)*)?$/;
+
 /**
  * The verdict object of a model reply. After `stripFence`, a reply ending in the verdict may have prose and non-verdict objects before it, but no partial JSON object or second verdict.
- * If text follows the verdict, every brace of the reply must belong to its one object. The caller checks the shape of `obj` and that `block` was not copied from the request.
+ * The wrapped path allows only tags, a code fence and whitespace outside the one object; every brace must belong to it. The caller checks the shape of `obj` and that `block` was not copied from the request.
  */
 export function extractVerdictBlock(text: string, isVerdict: (o: Record<string, unknown>) => boolean): { obj: unknown; block: string } | { error: string } {
   return extractVerdictCandidates(text, isVerdict);
@@ -683,7 +686,9 @@ function extractVerdictCandidates(text: string, isVerdict: (o: Record<string, un
   if (!body.endsWith("}")) {
     const first = body.indexOf("{");
     const end = body.lastIndexOf("}");
-    if (first < 0 || end < first || body.slice(0, first).includes("}") || body.slice(end + 1).includes("{")) return { error: "reply is not JSON" };
+    if (first < 0 || end < first) return { error: "reply is not JSON" };
+    // Check the original wrappers so the legacy fence trim cannot hide a second fence.
+    if (!wrappedVerdictPrefix.test(text.slice(0, text.indexOf("{"))) || !wrappedVerdictSuffix.test(text.slice(text.lastIndexOf("}") + 1))) return { error: "reply is not JSON" };
     const block = body.slice(first, end + 1);
     const obj = asObject(block);
     if (!obj) return { error: "reply is not JSON" };
@@ -709,7 +714,7 @@ function extractVerdictCandidates(text: string, isVerdict: (o: Record<string, un
     const end = closingBrace(prefix, i);
     if (end < 0) {
       // A brace within a balanced object can be part of a string, not an opening.
-      if (i > closedThrough && /^\s*["}]/.test(prefix.slice(i + 1))) partial = true;
+      if (i > closedThrough && /^\s*"/.test(prefix.slice(i + 1))) partial = true;
       continue;
     }
     if (i > closedThrough) closedThrough = end;
