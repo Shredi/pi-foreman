@@ -53,17 +53,6 @@ test("adding-allow-sentences names its directory, is searchable, stays within 20
   assert.ok(text.includes("docs/permissions.md"));
 });
 
-test("deny wording is discoverable and limits deny sentences to the protected-target check", () => {
-  const file = path.join(DIR, "SKILL.md");
-  const text = fs.readFileSync(file, "utf8");
-  assert.ok(String(parseFrontmatter(text).description).includes("'add a deny sentence'"));
-  for (const eol of ["\n", "\r\n"]) {
-    assert.match(text.replace(/\r?\n/g, eol), /## Deny sentences\r?\n[^]*`KIND=deny`/);
-  }
-  assert.match(text, /read only by the protected-target check/);
-  assert.match(text, /not a standing approval or an instruction to the judge/);
-});
-
 test("docs/roles.md names the skill and docs/permissions.md points to it", () => {
   assert.ok(fs.readFileSync(path.join(REPO, "docs", "roles.md"), "utf8").includes("skills/adding-allow-sentences"));
   assert.ok(fs.readFileSync(path.join(REPO, "docs", "permissions.md"), "utf8").includes("skills/adding-allow-sentences"));

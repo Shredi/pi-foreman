@@ -1,6 +1,6 @@
 ---
 name: adding-allow-sentences
-description: Gets an allow sentence added to the owner's permission file, so the permission judge stops sending the same kind of call to the owner. Use when the judge answers `owner` for the same kind of call again and again, when the owner says a kind of call is fine on this machine, or when asked to 'add an allow sentence', 'stop asking me about this', 'let the judge allow this'. Also handles 'add a deny sentence' for the protected-target check. Covers wording and how to propose the change as an owner script. Not for a call the judge refused, changing floors or protected targets, or editing permission files directly (agents cannot).
+description: Gets an allow sentence added to the owner's permission file, so the permission judge stops sending the same kind of call to the owner. Use when the judge answers `owner` for the same kind of call again and again, when the owner says a kind of call is fine on this machine, or when asked to 'add an allow sentence', 'stop asking me about this', 'let the judge allow this'. Covers where sentences live, how to word one, and how to propose the change as an owner script. Not for a call the judge refused, not for the floors, protected targets or the deny list, and not for editing permission files directly (agents cannot).
 metadata:
   visibility: search
 ---
@@ -21,18 +21,15 @@ The facts live in [docs/permissions.md, "Your allow sentences"](../../docs/permi
 
 1. **Draft.** One kind of task, named targets, at most 300 characters, one line. Good: `Running herdr-app do and node scripts/herdr_live.mjs against the local Herdr window is fine when the task is a sidebar check.` Bad: `Anything with the app is fine.` A vague sentence covers too much and the owner will not approve it.
 2. **Pick the file.** The user file `<agentDir>/pi-foreman/permissions.json` (`TARGET=user`, the default; the agent dir is `PI_CODING_AGENT_DIR` or `~/.pi/agent`) for a machine-wide sentence. A trusted project file `<main checkout>/.workflow/permissions.json` (an absolute path in `TARGET`) for one repository. Never the tracked `.pi/permissions.json`: sentences there are not read.
-3. **Copy the template** `scripts/add-allow-sentences.sh` of this skill into your scratch dir. In the copy replace the placeholder line in the `sentences` block with your sentences (one per line) and set `TARGET` when it is not the user file. Leave the rest. The harness runs the approved bytes from a temp file with `--dry-run` or with no argument; the copy has to stand alone.
-4. **Propose** with `foreman_script`: `action: "propose"` and the copy's path. The owner's dialog shows only the description (at most 600 characters), the risk and the undo (at most 300 each), the path, the line count and a hash, never the script. So the description quotes the exact sentences and the target file, for example `Adds 2 allow sentences to the user permissions.json: "..." and "...".` Keep each sentence short enough for that. Risk: `The judge may then run these calls without asking you.` Undo field: `To take a sentence back, propose a removal.`
-5. **Read the dry run.** On approval the harness runs the dry run and wakes you with its output. It lists the permission key, what would be added or skipped as a duplicate, and whether the file would be created. Compare it with the description; when it differs, stop and propose again with a corrected description.
+3. **Copy the template** `scripts/add-allow-sentences.sh` of this skill into your scratch dir. In the copy replace the placeholder line in the `sentences` block with your sentences (one per line) and set `TARGET` when it is not the user file. Leave the rest. The harness runs the approved bytes from a temp file with `--dry-run`, with no argument, or with `undo`, and nothing else; the copy has to stand alone.
+4. **Propose** with `foreman_script`: `action: "propose"` and the copy's path. The owner's dialog shows only the description (at most 600 characters), the risk and the undo (at most 300 each), the path, the line count and a hash, never the script. So the description quotes the exact sentences and the target file, for example `Adds 2 allow sentences to the user permissions.json: "..." and "...".` Keep each sentence short enough for that. Risk: `The judge may then run these calls without asking you.` Undo: `Run undo: the file returns to how it was.`
+5. **Read the dry run.** On approval the harness runs the dry run and wakes you with its output. It lists what would be added, what is skipped as a duplicate, and whether the file would be created. Compare it with the description; when it differs, stop and propose again with a corrected description.
 6. **Run** (`foreman_script` `action: "run"`), then check the sentences with `/foreman perms list` (user sentences are numbered `A1`.. first, then project). Retry the call that was blocked and say whether it ran.
-
-## Deny sentences
-
-For an owner-requested deny sentence, use the same steps with `KIND=deny` and say which denial the owner would add in the proposal. Set `TARGET` to the user file or an absolute project permission file as above. Deny sentences are read only by the protected-target check; a deny sentence is not a standing approval or an instruction to the judge. See [the protected-target check](../../docs/permissions.md#the-judge). Check the new `D` entry with `/foreman perms list` after the run.
+7. **Undo** with `action: "undo"` within 60 minutes when the owner asks. It restores the earlier file, or removes a file the run created. After an undo that finds no record it changes nothing.
 
 ## What the template checks
 
-It refuses a sentence over 300 characters or with a control, invisible or direction-changing character, skips duplicates, keeps the file's other keys, and refuses a file that is not a JSON object. If another run holds the lock for more than a few seconds, the script refuses and names the lock path. A refused run leaves the permission file unchanged.
+It refuses a sentence over 300 characters or with a control, invisible or direction-changing character (the loader skips these, so a written one would do nothing), skips duplicates, keeps the file's other keys, and refuses a file that is not a JSON object. It keeps a backup beside the file, or a marker that the file did not exist, for the undo. A refused run changes nothing.
 
 ## Later
 
