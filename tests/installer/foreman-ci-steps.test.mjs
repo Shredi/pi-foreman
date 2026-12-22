@@ -410,3 +410,110 @@ test("CI in a delayed child takes a new lock after its real outer holder exits",
   assert.notEqual(ids[0], inherited);
   assert.ok(out.includes(`marker=${ids[0]} detach=undefined`), out);
 });
+
+test("CI keeps the foreman's GIT_CONFIG_* hardening, so a planted core.fsmonitor never runs (review 2f8dbb06)", (t) => {
+  const f = fixture(t);
+  fs.writeFileSync(path.join(f.cwd, "tests", "installer", "stub.test.mjs"), `
+import assert from "node:assert/strict";
+import { test } from "node:test";
+test("the step keeps the hardening", () => {
+  assert.equal(process.env.GIT_CONFIG_COUNT, "2");
+  assert.equal(process.env.GIT_CONFIG_KEY_0, "core.fsmonitor");
+  assert.equal(process.env.GIT_CONFIG_VALUE_0, "false");
+});
+`);
+  initCheckout(f.cwd, f.env);
+  const marker = path.join(f.cwd, "fsmonitor-ran");
+  const hook = path.join(f.cwd, "planted-fsmonitor.cjs");
+  fs.writeFileSync(hook, `require("node:fs").writeFileSync(${JSON.stringify(marker)}, "ran");\n`);
+  const slash = (p) => p.replace(/\\/g, "/");
+  const planted = spawnSync("git", ["config", "core.fsmonitor", `"${slash(process.execPath)}" "${slash(hook)}"`], { cwd: f.cwd, env: ci.withoutCheckoutGitEnv(f.env), encoding: "utf8" });
+  assert.equal(planted.status, 0, planted.stderr);
+  // The hardening patchForemanGitEnv (extensions/core-adapter/gitdrift.ts) puts into a session's env.
+  const hardening = { GIT_CONFIG_COUNT: "2", GIT_CONFIG_KEY_0: "core.fsmonitor", GIT_CONFIG_VALUE_0: "false", GIT_CONFIG_KEY_1: "protocol.ext.allow", GIT_CONFIG_VALUE_1: "never" };
+  const control = spawnSync("git", ["status"], { cwd: f.cwd, env: { ...ci.withoutCheckoutGitEnv(f.env), ...hardening }, encoding: "utf8" });
+  assert.equal(control.status, 0, control.stderr);
+  assert.equal(fs.existsSync(marker), false, "control: git status ran the planted fsmonitor despite the hardening");
+  const { status, out } = runFixture(f, hardening);
+  assert.equal(status, 0, out);
+  assert.match(out, /^PASS installer: 1 passed, 0 failed/m);
+  assert.equal(queueIds(out).length, 1, out);
+  assert.equal(fs.existsSync(marker), false, "CI dropped the GIT_CONFIG_* hardening and ran the planted fsmonitor");
+});
+
+// Process-group signals and `ps` are POSIX: on Windows a signal to a child terminates it outright, so these tests do not run there.
+const posixOnly = process.platform === "win32" && "POSIX process groups and signal handlers";
+
+/** A lane test that writes its pid (and its parent's parent, the inner foreman_ci.mjs), ignores SIGINT and SIGTERM, and runs on for `ms`. */
+function slowTeardownFixture(t, ms) {
+  const f = fixture(t);
+  fs.writeFileSync(path.join(f.cwd, "tests", "installer", "stub.test.mjs"), `
+import { spawnSync } from "node:child_process";
+import * as fs from "node:fs";
+import { test } from "node:test";
+test("slow teardown lane", async () => {
+  const ci = spawnSync("ps", ["-o", "ppid=", "-p", String(process.ppid)], { encoding: "utf8" }).stdout.trim();
+  fs.writeFileSync("lane.tmp", JSON.stringify({ lane: process.pid, ci: Number(ci) }));
+  fs.renameSync("lane.tmp", "lane.json");
+  process.on("SIGINT", () => {});
+  process.on("SIGTERM", () => {});
+  await new Promise((r) => setTimeout(r, ${ms}));
+});
+`);
+  return f;
+}
+
+async function startSlowCi(t, f) {
+  const proc = childProcess.spawn(process.execPath, ciArgs, { cwd: f.cwd, env: f.env, detached: true, stdio: "ignore" });
+  const lockFile = path.join(f.env.FOREMAN_TEST_LOCK_DIR, "test-lock");
+  const laneFile = path.join(f.cwd, "lane.json");
+  let pids;
+  t.after(() => {
+    for (const pid of [-proc.pid, pids?.lane]) {
+      try {
+        if (pid) process.kill(pid, "SIGKILL");
+      } catch {}
+    }
+  });
+  for (let i = 0; i < 400 && !(fs.existsSync(lockFile) && fs.existsSync(laneFile)); i++) await sleep(25);
+  assert.ok(fs.existsSync(lockFile), "test-lock was never taken");
+  assert.ok(fs.existsSync(laneFile), "the lane test never started");
+  pids = JSON.parse(fs.readFileSync(laneFile, "utf8"));
+  return { proc, lockFile, pids };
+}
+
+const alive = (pid) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return e.code === "EPERM";
+  }
+};
+
+/** Polls until the lock is gone; whether the lane process was still alive at that moment. */
+async function laneAliveAtRelease(lockFile, lane, maxMs) {
+  for (const end = Date.now() + maxMs; Date.now() < end; await sleep(20)) {
+    const laneAlive = alive(lane);
+    if (!fs.existsSync(lockFile)) return laneAlive;
+  }
+  assert.fail("the lock was not released in time");
+}
+
+test("Ctrl-C to the CI process group keeps the lock until the lane child has exited", { skip: posixOnly }, async (t) => {
+  const f = slowTeardownFixture(t, 10_000);
+  const { proc, lockFile, pids } = await startSlowCi(t, f);
+  assert.ok(alive(pids.lane));
+  process.kill(-proc.pid, "SIGINT");
+  assert.equal(await laneAliveAtRelease(lockFile, pids.lane, 12_000), false, `lock released while lane ${pids.lane} still ran`);
+});
+
+test("SIGTERM to the inner foreman_ci.mjs stops its lanes and keeps the lock until they exit", { skip: posixOnly }, async (t) => {
+  const f = slowTeardownFixture(t, 1500);
+  const { proc, lockFile, pids } = await startSlowCi(t, f);
+  const exited = new Promise((resolve) => proc.on("exit", (code) => resolve(code)));
+  assert.ok(alive(pids.ci) && pids.ci !== proc.pid, `inner foreman_ci pid ${pids.ci}`);
+  process.kill(pids.ci, "SIGTERM");
+  assert.equal(await laneAliveAtRelease(lockFile, pids.lane, 8000), false, `lock released while lane ${pids.lane} still ran`);
+  assert.notEqual(await exited, 0);
+});

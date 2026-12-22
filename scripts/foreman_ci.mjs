@@ -9,16 +9,17 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { pickTrialResult } from "./foreman_ci_bench.mjs";
 import { testStateDir } from "./foreman_test_groups.mjs";
-import { lockDisabled, outerHolds } from "./foreman_test_run.mjs";
+import { killTree, lockDisabled, outerHolds } from "./foreman_test_run.mjs";
 
 const script = fileURLToPath(import.meta.url);
 const root = path.resolve(path.dirname(script), "..");
 const py = process.platform === "win32" ? "python" : "python3";
 const npm = process.platform === "win32" ? "npm.cmd" : "npm";
 
-// Repository-local overrides from `git rev-parse --local-env-vars`, plus checkout discovery overrides.
+// Repository-local overrides from `git rev-parse --local-env-vars`, plus checkout discovery overrides. Config from the environment
+// (GIT_CONFIG_PARAMETERS, GIT_CONFIG_COUNT/KEY_n/VALUE_n) stays: it carries the foreman's hardening such as core.fsmonitor=false.
 const checkoutGitEnv = new Set([
-  "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT",
+  "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CONFIG",
   "GIT_OBJECT_DIRECTORY", "GIT_DIR", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE", "GIT_GRAFT_FILE",
   "GIT_INDEX_FILE", "GIT_NO_REPLACE_OBJECTS", "GIT_REPLACE_REF_BASE", "GIT_PREFIX", "GIT_SHALLOW_FILE",
   "GIT_COMMON_DIR", "GIT_CEILING_DIRECTORIES", "GIT_DISCOVERY_ACROSS_FILESYSTEM",
@@ -28,29 +29,91 @@ const checkoutGitEnv = new Set([
 export function withoutCheckoutGitEnv(env) {
   return Object.fromEntries(Object.entries(env).filter(([key]) => {
     const name = process.platform === "win32" ? key.toUpperCase() : key;
-    return !checkoutGitEnv.has(name) && !/^GIT_CONFIG_(KEY|VALUE)_\d+$/.test(name);
+    return !checkoutGitEnv.has(name);
   }));
 }
 
-/** A foreground step in the repo root, with stdout and stderr captured. */
+const win = process.platform === "win32";
+/** The running step children; a signal to this process reaches them before it exits. */
+const active = new Set();
+/** The first SIGINT, SIGTERM or SIGHUP: after it no step and no child starts. */
+let stopSignal;
+
+/** POSIX: the signal goes to the child's process group, its whole step. Windows: taskkill /T /F of the child's tree. */
+function stopChild(child, sig) {
+  if (child.pid === undefined) return;
+  if (win) void killTree(child.pid);
+  else {
+    try {
+      process.kill(-child.pid, sig);
+    } catch {}
+  }
+}
+
+/** Resolves once no process of the process group `pgid` is left (POSIX). */
+async function groupGone(pgid) {
+  for (;;) {
+    try {
+      process.kill(-pgid, 0);
+    } catch (e) {
+      if (e.code === "ESRCH") return;
+    }
+    await new Promise((r) => setTimeout(r, 50));
+  }
+}
+
+/** A foreground step in the repo root, with stdout and stderr captured. On POSIX the step runs in its own process group. */
 export function launch(cmd, args, extraEnv = {}) {
   const { FOREMAN_TEST_DETACH: _detach, ...env } = withoutCheckoutGitEnv({ ...process.env, ...extraEnv });
   return new Promise((resolve) => {
+    if (stopSignal) {
+      resolve({ ok: false, status: null, out: `not started: test:ci got ${stopSignal}\n` });
+      return;
+    }
     let child;
     try {
-      child = spawn(cmd, args, { cwd: root, env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true, shell: process.platform === "win32" && cmd.endsWith(".cmd") });
+      child = spawn(cmd, args, { cwd: root, env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true, detached: !win, shell: win && cmd.endsWith(".cmd") });
     } catch (error) {
       resolve({ ok: false, status: null, error, out: `${error.message}\n` });
       return;
     }
+    active.add(child);
     const stdout = [];
     const stderr = [];
     child.stdout?.setEncoding("utf8").on("data", (d) => stdout.push(d));
     child.stderr?.setEncoding("utf8").on("data", (d) => stderr.push(d));
     let error;
     child.on("error", (e) => { error = e; });
-    child.on("close", (status) => resolve({ ok: status === 0 && !error, status, error, out: stdout.join("") + stderr.join("") + (error ? `${error.message}\n` : "") }));
+    child.on("close", async (status) => {
+      // Stopped by a signal: wait for the rest of the step's process group too (a runner may exit before its own children).
+      if (stopSignal && !win && child.pid !== undefined) await groupGone(child.pid);
+      active.delete(child);
+      resolve({ ok: status === 0 && !error, status, error, out: stdout.join("") + stderr.join("") + (error ? `${error.message}\n` : "") });
+    });
   });
+}
+
+// Below the 5 s after which foreman_test_run.mjs kills this process: by then every step group, orphans included, must be gone.
+const STOP_GRACE_MS = 3000;
+
+/**
+ * Until the returned function is called, SIGINT, SIGTERM and SIGHUP stop new steps and reach the running children; the steps still
+ * running STOP_GRACE_MS after the first signal get SIGKILL.
+ */
+function stopOnSignals() {
+  const handlers = ["SIGINT", "SIGTERM", "SIGHUP"].map((sig) => [sig, () => {
+    if (!stopSignal) {
+      stopSignal = sig;
+      setTimeout(() => {
+        for (const child of active) stopChild(child, "SIGKILL");
+      }, STOP_GRACE_MS).unref();
+    }
+    for (const child of active) stopChild(child, sig);
+  }]);
+  for (const [sig, h] of handlers) process.on(sig, h);
+  return () => {
+    for (const [sig, h] of handlers) process.off(sig, h);
+  };
 }
 
 const tail = (out) => out.trimEnd().split("\n").slice(-60).join("\n");
@@ -138,6 +201,7 @@ export async function runSteps(only, steps = STEPS) {
   const byName = new Map(steps.map((s) => [s.name, s.run]));
   await Promise.all((only === null ? LANES : [[only]]).map(async (lane) => {
     for (const name of lane) {
+      if (stopSignal) break;
       const stepStarted = performance.now();
       let r;
       try {
@@ -186,7 +250,15 @@ async function main(args) {
     if (r.error) console.error(r.error.message);
     return r.status ?? 1;
   }
-  return runSteps(only);
+  const off = stopOnSignals();
+  try {
+    const code = await runSteps(only);
+    if (!stopSignal) return code;
+    console.log(`test:ci stopped by ${stopSignal}`);
+    return 128 + (os.constants.signals[stopSignal] ?? 0);
+  } finally {
+    off();
+  }
 }
 
 if (process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(script)) process.exitCode = await main(process.argv.slice(2));

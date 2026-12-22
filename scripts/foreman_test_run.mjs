@@ -867,13 +867,10 @@ export function genericArgs(a, out = {}) {
   return targeted && i < a.length ? [...lead, ...a.slice(i)] : undefined;
 }
 
-/** Whether a live run with id `outer` holds the lock or a slot (targeted or light). */
+/** Whether a live run with id `outer` holds the lock or a slot (targeted or light): not when acquireLock would take the file over as stale. */
 export function outerHolds(outer, env) {
   if (!RUN_ID.test(outer ?? "")) return false;
-  return [lockPath(env), ...slotPaths(env), ...lightSlotPaths(env)].some((f) => {
-    const h = readLock(f);
-    return h?.id === outer && pidAlive(h.pid);
-  });
+  return [lockPath(env), ...slotPaths(env), ...lightSlotPaths(env)].some((f) => readLock(f)?.id === outer && !staleReason(f, HEARTBEAT_STALE_MS, Infinity));
 }
 const trunc = (t, n = 120) => (t.length > n ? `${t.slice(0, n - 1)}…` : t);
 const commandHashOf = (cmd, args) => createHash("sha256").update(JSON.stringify([cmd, ...args])).digest("hex");
