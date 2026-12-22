@@ -4,6 +4,7 @@ import { createHash, randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { StringDecoder } from "node:string_decoder";
+import { setImmediate } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { GIT_MAX_BUFFER, repoKeyPath, splitZ, testStateDir } from "./foreman_test_groups.mjs";
 
@@ -29,7 +30,7 @@ function nodeSuite(top) {
   return { args, tests };
 }
 
-async function runSuite(top, args, coverage) {
+async function runSuite(top, args, coverage, interruption) {
   const env = { ...process.env, NODE_V8_COVERAGE: coverage, FOREMAN_TEST_REUSE: "0" };
   delete env.FOREMAN_TEST_DETACH;
   // The recorder waits here; the suite wrapper handles signals and terminates its test processes.
@@ -52,23 +53,18 @@ async function runSuite(top, args, coverage) {
     });
     stream.on("end", () => check(tail + decoder.end()));
   }
-  let interrupted;
-  const forward = (sig) => {
-    interrupted = sig;
-    child.kill(sig);
-  };
-  const signals = ["SIGINT", "SIGTERM", "SIGHUP"];
-  for (const signal of signals) process.on(signal, forward);
+  const forward = () => child.kill(interruption.reason);
+  interruption.addEventListener("abort", forward);
   try {
     const [code, signal] = await new Promise((resolve, reject) => {
       child.once("error", reject);
       child.once("close", (code, signal) => resolve([code, signal]));
     });
-    if (interrupted || signal) throw new Error(`test:node interrupted by ${interrupted ?? signal}`);
+    if (signal) throw new Error(`test:node interrupted by ${signal}`);
     if (code !== 0) throw new Error(`test:node exited ${code}`);
     if (writeError) throw new Error("test:node reported a coverage write error");
   } finally {
-    for (const signal of signals) process.off(signal, forward);
+    interruption.removeEventListener("abort", forward);
   }
 }
 
@@ -210,13 +206,23 @@ async function record(top, destination, coverage) {
   const commit = head();
   const { args, tests } = nodeSuite(top);
   fs.mkdirSync(path.dirname(destination), { recursive: true });
-  // The queue key includes NODE_V8_COVERAGE. Keep the path stable across a parked run and its retry.
-  const owner = claimCoverage(coverage);
+  const interruption = new AbortController();
+  const forward = (sig) => interruption.abort(sig);
+  const signals = ["SIGINT", "SIGTERM", "SIGHUP"];
+  for (const signal of signals) process.on(signal, forward);
+  const checkInterrupted = () => {
+    if (interruption.signal.aborted) throw new Error(`record interrupted by ${interruption.signal.reason}`);
+  };
+  let owner;
   try {
+    // The queue key includes NODE_V8_COVERAGE. Keep the path stable across a parked run and its retry.
+    owner = claimCoverage(coverage);
     for (const entry of fs.readdirSync(coverage)) {
       if (entry !== owner) fs.rmSync(path.join(coverage, entry), { recursive: true, force: true });
     }
-    await runSuite(top, args, coverage);
+    checkInterrupted();
+    await runSuite(top, args, coverage, interruption.signal);
+    checkInterrupted();
     if (head() !== commit || dirty()) throw new Error("HEAD or the tree changed during recording");
     const files = buildMap(top, coverage, tests);
     const map = { commit, recorded: new Date().toISOString(), tests, files };
@@ -224,15 +230,23 @@ async function record(top, destination, coverage) {
     if (head() !== commit || dirty()) throw new Error("HEAD or the tree changed during recording");
     const staged = `${destination}.${randomUUID()}.tmp`;
     try {
-      fs.writeFileSync(staged, data);
+      await fs.promises.writeFile(staged, data);
+      // Let signals queued during synchronous map building or staging run before publishing.
+      await setImmediate();
+      checkInterrupted();
       fs.renameSync(staged, destination);
     } finally {
       fs.rmSync(staged, { force: true });
     }
-    console.log(`recorded ${tests.length} test files at ${commit}: ${destination}`);
   } finally {
-    fs.rmSync(coverage, { recursive: true, force: true });
+    try {
+      if (owner) await fs.promises.rm(coverage, { recursive: true, force: true });
+      checkInterrupted();
+    } finally {
+      for (const signal of signals) process.off(signal, forward);
+    }
   }
+  console.log(`recorded ${tests.length} test files at ${commit}: ${destination}`);
 }
 
 function changes(top, commit) {

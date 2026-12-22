@@ -8,7 +8,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const script = fileURLToPath(new URL("../../scripts/foreman_test_map.mjs", import.meta.url));
 const dir = "extensions/core-adapter/test";
@@ -368,6 +368,36 @@ test(process.platform === "win32"
     assert.match(r.stderr(), /interrupted by SIGHUP/);
   }
   f.record();
+});
+
+test("SIGTERM during map build removes coverage without publishing a map", (t) => {
+  const f = fixture(t);
+  const coverage = coveragePath(f);
+  const preload = path.join(f.root, "interrupt-build.mjs");
+  fs.writeFileSync(preload, `import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import path from "node:path";
+const coverage = ${JSON.stringify(coverage)};
+const read = fs.readFileSync;
+let sent = false;
+fs.readFileSync = (file, ...args) => {
+  if (!sent && typeof file === "string" && path.dirname(file) === coverage && file.endsWith(".json")) {
+    sent = true;
+    console.error("interrupting map build");
+    // Windows kill() is forceful and cannot exercise JS cleanup. Deliver the event directly there.
+    if (process.platform === "win32") process.emit("SIGTERM", "SIGTERM");
+    else process.kill(process.pid, "SIGTERM");
+  }
+  return read(file, ...args);
+};
+syncBuiltinESMExports();
+`);
+  const r = f.cli("record", { env: { ...f.env, NODE_OPTIONS: `--import ${JSON.stringify(pathToFileURL(preload).href)}` } });
+  assert.match(r.stderr, /interrupting map build/);
+  assert.equal(fs.existsSync(coverage), false);
+  assert.deepEqual(fs.readdirSync(path.dirname(f.map)), []);
+  assert.equal(r.status, 1, r.stderr);
+  assert.match(r.stderr, /interrupted by SIGTERM/);
 });
 
 test("closed stdout still cleans up coverage; the next record works", { timeout: 10_000 }, async (t) => {
