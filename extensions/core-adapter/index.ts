@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { SteerWatch, foldSteer, pickupRuling, takeLateSteer } from "./steerwatch.ts";
 import type { ExtensionAPI, ExtensionContext, ToolCallEvent } from "@earendil-works/pi-coding-agent";
 import { REWRITTEN_TOOLS, changedField, changedText, gateSnapshotOf, lockInput, noteGateSnapshot, snapshotInput, unsafeField, unsafeText } from "./inputlock.ts";
-import { afterSpawn, beforeSpawn, changedFileOf, escalate, gateThreshold, initialCeremony, isTier, ledgerTier, onStrongLaunch, parseTierHeader, promptSignals, tierLine, TIERS, userOverride } from "./ceremony.ts";
+import { afterSpawn, beforeSpawn, escalate, gateThreshold, initialCeremony, isTier, ledgerTier, onStrongLaunch, parseTierHeader, promptSignals, tierLine, TIERS, userOverride } from "./ceremony.ts";
 import { isSettled, defaultRefOf, coveredByHead } from "./settled.ts";
 import { checkTrivial, checkoutBaseline, cleanTreeStatus, effectiveRequired, escalationNote, skipper, trivialBuilderPath } from "./trivial.ts";
 import { baselineAt, dirtyPaths, memoCheckout, nearestDirectory, resolveCheckout, takeBaseline, unchangedSince, type CheckoutMemo, type DirtyBase, type DirtyEntry } from "./dirtybase.ts";
@@ -46,7 +46,8 @@ import type { OwnerAnswer, OwnerDeps } from "./gatedialog.ts";
 import { parseShell } from "./shellast.ts";
 import { CHILD_ASK_TIMEOUT_TEXT, CHILD_CALL_ASK_TIMEOUT_TEXT, CHILD_GONE_TEXT, childAskOffText, NO_PANE_TEXT } from "./presencewait.ts";
 import { HANDOFF_CHILD_NAMES, PATH_TOOL_NAMES, readRootsOfGate, tmpRoots } from "./pathrules.ts";
-import { longForm, nativeResolver, toolPath, toolPathCandidates } from "./pathnorm.ts";
+import { longForm, nativeResolver } from "./pathnorm.ts";
+import { FileToolTargets, type FileCall, type FileSpellings } from "./filetoolpath.ts";
 import type { GateRoots } from "./pathrules.ts";
 import type { Registration } from "./childext.ts";
 import { forceDetached } from "./detach.ts";
@@ -286,7 +287,7 @@ import { OwnAsk } from "./ownask.ts";
 import { SteerReader } from "./steer.ts";
 import { HOLD_DESCRIPTION, HOLD_NEEDS_NOTE_TEXT, HOLD_NONE_TEXT, HOLD_NOTE_MAX, HOLD_OFF_TEXT, HOLD_SET_TEXT, HOLD_TOOL, holdPrWatchWarning } from "./hold.ts";
 import { FLOORS, floorOf, isRisk, RISKS, riskSet } from "./tierfloor.ts";
-import { foremanTriage, GATED_TOOLS, isTriaged, OUTWARD_TOOLS, realDeep, SCOPED_LOWERING_RULE, SCOPE_MAX, triageAdvice, triageGateBlock, triageRefusals, TRIAGE_RULES, TRIAGE_TOOL, triageScope, trivialPathAdvice, type TriageFacts, type TriageRefusal } from "./triage.ts";
+import { foremanTriage, GATED_TOOLS, isTriaged, OUTWARD_TOOLS, SCOPED_LOWERING_RULE, SCOPE_MAX, triageAdvice, triageGateBlock, triageRefusals, TRIAGE_RULES, TRIAGE_TOOL, triageScope, trivialPathAdvice, type TriageFacts, type TriageRefusal } from "./triage.ts";
 import { allowedShellDirs, editModeAdvice, editModeBlock, editModeOf, projectChangeOf, scratchDirOf, scratchRoot as editScratchRoot } from "./editmode.ts";
 import type { EditMode } from "./editmode.ts";
 import { familyWarnings, modelGaps, splitSpec } from "./modelcheck.ts";
@@ -957,9 +958,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     return { foreman, runs, total: foreman + runs };
   }
   const compactionGate = new CompactionGate();
-  type FileEntry = { real: string; identity: string | null; referent?: string | null };
-  type FileCall = { tool: string; file: string; entries: Map<string, FileEntry>; readStamp: FileStamp | null };
-  const fileCalls = new Map<string, FileCall>();
+  const fileCalls = new FileToolTargets();
+  const fileReadStamps = new Map<string, FileStamp>();
   /** R39: per launch call, the roles that stayed on the bottom rung although a strong climb was asked or wanted, with the reason the receipt shows. */
   const bottomNotes = new Map<string, Map<string, string>>();
   /** Per launch call: the base ids of explicit `model:` values the rank policy honoured (read before applyLaunchModels rewrites them); recordLaunch keeps the flag on the run. */
@@ -2563,16 +2563,13 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   }
 
   /** The nearest existing directory of each path the foreman's own write, edit, move or copy changes. */
-  function writeDirs(toolName: string, input: Record<string, unknown>, cwd: string): string[] {
-    const raw = toolName === "foreman_move" ? [input.src, input.dst] : toolName === "foreman_copy" ? [input.dst] : [input.path];
-    const out: string[] = [];
-    for (const r of raw) {
-      const abs = resolveToolPath(r, cwd, os.homedir());
-      if (!abs) continue;
-      const d = nearestDirectory(abs);
-      if (!out.includes(d)) out.push(d);
-    }
-    return out;
+  function writeDirs(toolName: string, call: FileCall | undefined, input: unknown, cwd: string): string[] {
+    const { src, dst } = (input ?? {}) as Record<string, unknown>;
+    const transfers = toolName === "foreman_move" ? [src, dst] : toolName === "foreman_copy" ? [dst] : [];
+    const target = call?.target;
+    const paths = transfers.length ? transfers.map((raw) => resolveToolPath(raw, cwd, os.homedir()))
+      : target ? [target.entries.get(target.file)?.real] : call?.spellings?.candidates ?? [];
+    return [...new Set(paths.flatMap((p) => p ? [nearestDirectory(p)] : []))];
   }
 
   /** session_start: the baseline map of the branch (a new session takes the first one for its cwd), then the scope file. */
@@ -3566,6 +3563,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     s?.questionCalls.clear();
     s?.runningCalls.clear();
     fileCalls.clear();
+    fileReadStamps.clear();
   });
   pi.on("turn_end", async (event, ctx) => {
     const s = sessionFor(ctx);
@@ -4039,86 +4037,17 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     return ![...s.owned.readWrite, ...s.owned.readOnly].some((o) => [o, realOf(o)].some((r) => targets.some((t) => underOwned(r, t, platform))));
   };
 
-  /** A known absence is different from a failed lookup. Keep identity, not mtime: edit/write change the bytes in place. */
-  function fileEntry(file: string, transfer: boolean): FileEntry | null {
-    const id = (st: fs.BigIntStats) => `${st.dev}:${st.ino}:${st.birthtimeNs}`;
-    try {
-      const st = fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
-      const identity = st ? id(st) : null;
-      // A checked move renames the entry, not a symlink's referent.
-      if (transfer) return { real: path.join(fs.realpathSync.native(path.dirname(file)), path.basename(file)), identity };
-      if (!st) return { real: realDeep(file), identity };
-      if (!st.isSymbolicLink()) return { real: fs.realpathSync.native(file), identity };
-      const target = fs.statSync(file, { bigint: true, throwIfNoEntry: false });
-      // Write can create the single missing referent of an existing symlink.
-      const link = path.resolve(fs.realpathSync.native(path.dirname(file)), fs.readlinkSync(file));
-      return { real: target ? fs.realpathSync.native(file) : realDeep(link), identity, referent: target ? id(target) : null };
-    } catch {
-      return null;
-    }
-  }
-
-  function rememberFileCall(tool: string, id: string, input: Record<string, unknown>, cwd: string, owner: Session | undefined): void {
-    const transfer = tool === "foreman_copy" || tool === "foreman_move";
-    const raw = tool === "read" ? input.path : changedFileOf(tool, input);
-    if (typeof raw !== "string") return;
-    // Checked transfers use literal paths; Pi write has one spelling; Pi read/edit probe in fallback order.
-    const transferPath = (p: string) => path.isAbsolute(p) ? p : `${cwd}${path.sep}${p}`;
-    const literal = transfer ? transferPath(raw) : tool === "write" ? toolPath(raw, cwd, os.homedir(), platform) : null;
-    const paths = literal ? [literal] : tool === "read" || tool === "edit" ? toolPathCandidates(raw, cwd, os.homedir(), platform) : null;
-    if (!paths?.length) return;
-    if (tool === "foreman_move") {
-      if (typeof input.src !== "string") return;
-      paths.push(transferPath(input.src));
-    }
-    const entries = new Map<string, FileEntry>();
-    for (const p of paths) {
-      const entry = fileEntry(p, transfer);
-      if (!entry) return;
-      entries.set(p, entry);
-    }
-    const existing = [...entries].filter(([, entry]) => entry.identity !== null);
-    let file = paths[0];
-    if (tool === "read" || tool === "edit") {
-      // A file system can resolve multiple spellings to the same entry (e.g. decomposed Unicode on macOS).
-      if (existing.length === 0 || existing.some(([, entry]) => entry.real !== existing[0][1].real || entry.identity !== existing[0][1].identity || entry.referent !== existing[0][1].referent)) return;
-      file = existing[0][0];
-    }
-    const readStamp = tool === "read" && owner && !owner.isChild && input.offset === undefined && input.limit === undefined
-      && (isLedgerTarget(file) || isBoundLedgerPath(file, boundLedger(owner.markerDir, owner.id) ?? "")) ? stampOf(file) : null;
-    fileCalls.set(id, { tool, file, entries, readStamp });
-  }
-
-  /** Validate only the recorded paths; never pick a new target at tool_result. */
-  function stableFileCall(call: FileCall | undefined, tool: string): call is FileCall {
-    if (!call || call.tool !== tool) return false;
-    const transfer = tool === "foreman_copy" || tool === "foreman_move";
-    for (const [file, before] of call.entries) {
-      const after = fileEntry(file, transfer);
-      if (!after || after.real !== before.real) return false;
-      if (file === call.file && before.identity === null && (tool === "write" || transfer)) {
-        if (after.identity === null || (!transfer && after.referent !== undefined)) return false;
-      } else if (tool === "foreman_move" && file !== call.file) {
-        if (before.identity === null || after.identity !== null) return false;
-      } else if (after.identity !== before.identity) return false;
-      if (tool === "write" && before.referent === null) {
-        if (!after.referent) return false;
-      } else if (after.referent !== before.referent) return false;
-    }
-    return true;
-  }
-
   /** Read budget (budget.ts): foreman only; undefined = let the call go on. */
-  function readBudgetCheck(s: Session | undefined, ctx: ExtensionContext, toolName: string, callId: string, input: unknown) {
+  function readBudgetCheck(s: Session | undefined, ctx: ExtensionContext, toolName: string, callId: string, input: unknown, call: FileCall | undefined) {
     if (!s || s.isChild || !isReadCall(toolName, input)) return undefined;
     const inp = input && typeof input === "object" ? (input as Record<string, unknown>) : {};
-    const file = toolName === "read" ? resolveToolPath(inp.path, ctx.cwd, os.homedir()) : null;
+    const file = call?.target?.file ?? call?.spellings?.candidates[0] ?? null;
     // ceremony.ledgerHelper tool/bash: a pure-ledger shell command is not a re-check (ledgercall.ts).
     const ledgerOnly = toolName === "bash" && ledgerHelperMode(get(s.config.config, "ceremony.ledgerHelper")) !== "off" && isLedgerOnlyCommand(inp.command);
     // harness-friction: a handoff poll (ruling.md, owned dirs) or a git worktree add|list|prune is no read (recheckexempt.ts).
     // R12 item 8: reads of the session's own bg_run outputs (`.pi/tasks/<session id>-*`) are exempt too, another session's are not.
-    const handoff = recheckExempt(toolName, input, { cwd: ctx.cwd, home: os.homedir(), platform, owned: s.owned, ownTasks: ownTaskReadable([ctx.cwd, workspaceOf(ctx.cwd).root, s.usage.line.workspace], s.usage.line.foremanSession, platform) });
-    const exempt = ledgerOnly || handoff || s.supervisor.open.size > 0 || (file !== null && inRecorded(s.childFiles, normFile(file)));
+    const handoff = recheckExempt(toolName, call ? { ...inp, path: file } : input, { cwd: ctx.cwd, home: os.homedir(), platform, owned: s.owned, ownTasks: ownTaskReadable([ctx.cwd, workspaceOf(ctx.cwd).root, s.usage.line.workspace], s.usage.line.foremanSession, platform) });
+    const exempt = ledgerOnly || handoff || s.supervisor.open.size > 0 || (toolName === "read" && file !== null && inRecorded(s.childFiles, normFile(file)));
     // MCP and subagent get|guide calls are counted under the name `read`, after the exemptions above.
     const d = s.budget.check(READ_CLASS.has(toolName) ? toolName : "read", callId, readLimits(get(s.config.config, "ceremony.foremanReads")), exempt, coordinationCall(toolName, input));
     if (d.kind === "remind") {
@@ -4677,7 +4606,12 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     const stem = `plan-${topic}.`;
     return s.launchBatch.toolCalls.some((c) => {
       const args = c.arguments && typeof c.arguments === "object" ? (c.arguments as Record<string, unknown>) : {};
-      if (c.name === "write" || c.name === "edit") return typeof args.path === "string" && path.basename(args.path).startsWith(stem) && isPlanPath(args.path, planOpts(s, ctx));
+      if (c.name === "write" || c.name === "edit") {
+        const opts = planOpts(s, ctx);
+        const other = fileCalls.sibling(c.id, c.name, args, opts);
+        const paths = other?.target ? [other.target.file] : other?.spellings?.candidates ?? [];
+        return paths.some((file) => path.basename(file).startsWith(stem) && isPlanPath(file, opts));
+      }
       return (c.name === "bash" || c.name === "codemode") && JSON.stringify(args).includes(stem);
     });
   }
@@ -4926,13 +4860,14 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     const decided = await gateDecision(event, ctx);
     if (decided) {
       testRunDeadlines.delete(event.toolCallId);
+      fileCalls.discard(event.toolCallId);
       return decided;
     }
     const changed = changedField(snap);
-    if (changed !== null) return { block: true as const, reason: changedText(changed) };
-    if (!REWRITTEN_TOOLS.has(event.toolName)) {
-      const unlocked = lockInput(event.toolName, event.input, snap);
-      if (unlocked !== null) return { block: true as const, reason: changedText(unlocked) };
+    const unlocked = changed ?? (REWRITTEN_TOOLS.has(event.toolName) ? null : lockInput(event.toolName, event.input, snap));
+    if (unlocked !== null) {
+      fileCalls.discard(event.toolCallId);
+      return { block: true as const, reason: changedText(unlocked) };
     }
     return undefined;
   });
@@ -5039,7 +4974,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       if (out.danger?.name === "danger-unclassified") {
         const bad = isShellTool(gview.toolName) ? guardPayloadBlock(gview.toolName, gview.input) : undefined;
         if (bad) return { block: true as const, reason: bad };
-        const rb = selfRulingBlock(event.toolName, gview, ctx);
+        const call = fileCalls.prepare(event.toolCallId, event.toolName, event.input, { cwd: ctx.cwd, home: os.homedir(), platform });
+        const rb = selfRulingBlock(event.toolName, gview, ctx, call?.spellings);
         if (rb) return rb;
       }
       // the foreman's shell-write refusal is deterministic: it comes before any dialog or classifier, so an owner is never asked about a write that is refused anyway
@@ -5064,7 +5000,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       // the judge step of a judge-first danger: also the second look after a protected-target check allowed the call (both get file reads)
       // the write and edit calls beside this one in its assistant message (Pi preflights all calls of a message before any runs): the judge may read what a sibling write is about to create
       const withSiblings = (scope: JudgeReadScope | undefined): JudgeReadScope | undefined => {
-        const siblings = scope ? siblingFacts((ctx.sessionManager.getBranch?.() ?? []) as unknown[], event.toolCallId, ctx.cwd, os.homedir(), platform) : undefined;
+        const siblings = scope ? siblingFacts((ctx.sessionManager.getBranch?.() ?? []) as unknown[], event.toolCallId, ctx.cwd, os.homedir(), platform, fileCalls) : undefined;
         return scope && siblings ? { ...scope, siblings } : scope;
       };
       const judgeDanger = async (danger: { name: string; reason: string }, dangers: string[] | undefined) => {
@@ -5195,21 +5131,16 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   };
 
   /** The self-ruling guard: a session never writes its own parent's ruling file (ruling.ts). Deterministic, so it also runs ahead of the judge for a line nothing else names (the gate handler). */
-  function selfRulingBlock(toolName: string, gv: { toolName: string; input: unknown }, ctx: ExtensionContext): { block: true; reason: string } | undefined {
+  function selfRulingBlock(toolName: string, gv: { toolName: string; input: unknown }, ctx: ExtensionContext, spellings: FileSpellings | null | undefined): { block: true; reason: string } | undefined {
     const rs = sessionFor(ctx);
     if (!rs) return undefined;
     const rin = gv.input as Record<string, unknown>;
     const dirs = childDirsOf(rs);
     const refusal = (input: Record<string, unknown>): string | undefined => selfRulingRefusal(gv.toolName, input, ctx.cwd, dirs, platform);
     // Only edit can fall back to another spelling; none of those spellings can name this session's ruling.
-    let why: string | undefined;
-    if (gv.toolName === "edit" && typeof rin?.path === "string") {
-      const candidates = toolPathCandidates(rin.path, ctx.cwd, os.homedir(), platform);
-      why = candidates ? candidates.map((path) => refusal({ ...rin, path })).find(Boolean) : refusal(rin);
-    } else {
-      const literal = gv.toolName === "write" && typeof rin?.path === "string" ? toolPath(rin.path, ctx.cwd, os.homedir(), platform) : null;
-      why = refusal(literal === null ? rin : { ...rin, path: literal });
-    }
+    const why = (gv.toolName === "edit" || gv.toolName === "write") && spellings
+      ? spellings.candidates.map((path) => refusal({ ...rin, path })).find(Boolean)
+      : refusal(rin);
     if (!why) return undefined;
     rs.trace?.emit({ event: "guard", guard: "self_ruling", toolFamily: toolName, decision: "blocked", ...denyFields(`self_ruling: ${why}`, toolName, gv.input, rs.isChild ? rs.usage.line.role : "foreman", [PKG_ROOT, ctx.cwd]) });
     return repeatedDeny(rs, ctx, why) ?? { block: true, reason: `pi-foreman: ${why}.` };
@@ -5429,8 +5360,12 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   pi.on("tool_call", async (event, ctx) => {
     // D279: a handler between the gate and this one may have changed a tool this handler rewrites afterwards (the others are locked at the gate's end)
     const movedSince = changedField(gateSnapshotOf(event.input));
-    if (movedSince !== null) return { block: true as const, reason: changedText(movedSince) };
+    if (movedSince !== null) {
+      fileCalls.discard(event.toolCallId);
+      return { block: true as const, reason: changedText(movedSince) };
+    }
     const ms = sessionFor(ctx);
+    const fileCall = fileCalls.begin(event.toolCallId, event.toolName, event.input, { cwd: ctx.cwd, home: os.homedir(), platform });
     // the gate's view of the call (a test_run run call is the bash call it stands for): the guards below key on it, the role deny and trace family on the real tool
     const gv = gateView(event.toolName, event.input);
     const linkedBefore = await guardNodeModulesLink(ms, ctx.cwd);
@@ -5459,7 +5394,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         ms.trace?.emit({ event: "question_check", jargon: hint ? 1 : 0 });
       }
     }
-    if (ms && !ms.isChild && ms.dirtyBase !== null && GATED_TOOLS.has(event.toolName)) await noteCheckouts(ms, writeDirs(event.toolName, (event.input ?? {}) as Record<string, unknown>, ctx.cwd)); // the first own change of a checkout: its baseline is taken before the call runs
+    if (ms && !ms.isChild && ms.dirtyBase !== null && GATED_TOOLS.has(event.toolName)) await noteCheckouts(ms, writeDirs(event.toolName, fileCall, event.input, ctx.cwd)); // the first own change of a checkout: its baseline is taken before the call runs
     let bashTimeout = null as ChildBashTimeout | null;
     let wantHold = null as { gate: LedgerGate; key: string; sid: string } | null;
     const res = await (async () => {
@@ -5513,15 +5448,14 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     }
     // A session never writes a ruling file in a handoff dir where it is the child (ruling.ts): a literal path is refused here.
     {
-      const rb = selfRulingBlock(event.toolName, gv, ctx);
+      const rb = selfRulingBlock(event.toolName, gv, ctx, fileCall?.spellings);
       if (rb) return rb;
     }
     // D181: a host `write` over the bound ledger replaces the whole file from the model's copy; it is refused when the file is not as this session last read or wrote it.
     if (event.toolName === "write") {
       const ws = sessionFor(ctx);
-      const given = (event.input as Record<string, unknown> | undefined)?.path;
       const bound = ws && !ws.isChild ? boundLedger(ws.markerDir, ws.id) : null;
-      const target = bound && typeof given === "string" ? toolPath(given, ctx.cwd, os.homedir(), platform) : null;
+      const target = fileCall?.spellings?.candidates[0] ?? null;
       if (ws && bound && isBoundLedgerPath(target, bound)) {
         const now = stampOf(bound);
         if (now !== null) {
@@ -5543,7 +5477,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     }
     const sup = supervisorBlock(sessionFor(ctx), event.toolName, event.input);
     if (sup) return sup;
-    const rb = readBudgetCheck(sessionFor(ctx), ctx, event.toolName, event.toolCallId, event.input);
+    const rb = readBudgetCheck(sessionFor(ctx), ctx, event.toolName, event.toolCallId, event.input, fileCall);
     if (rb) return rb;
     const crb = childReadCheck(sessionFor(ctx), event.toolName, event.toolCallId, event.input);
     if (crb) return crb;
@@ -5559,10 +5493,10 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     }
     if (GATED_TOOLS.has(event.toolName)) {
       // Edit mode first, independent of requireTriage; readonly/scratchpad decide alone, bounded falls through.
-      const edit = await editModeGate(ctx, event.toolName, event.input as Record<string, unknown>);
+      const edit = await editModeGate(ctx, event.toolName, event.input as Record<string, unknown>, fileCall?.spellings);
       if (edit) return edit;
       if (edit === null) {
-        const triage = await triageBlock(ctx, event.toolName, event.input as Record<string, unknown>);
+        const triage = await triageBlock(ctx, event.toolName, event.input as Record<string, unknown>, fileCall?.spellings);
         if (triage) return triage;
       }
     }
@@ -6333,13 +6267,15 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           }
           setCeremony(s, beforeSpawn(s.ceremony, agents, trivialBuilderPath(get(s.config.config, "ceremony.required"))));
         }
-        const payload = preToolPayload(gv.toolName, input, pc);
+        const ledgerWrite = guard === "ledger_guard_write";
+        const target = ledgerWrite ? fileCall?.spellings?.candidates[0] ?? "" : "";
+        const payload = preToolPayload(gv.toolName, ledgerWrite ? { content: input.content } : input, pc);
+        if (ledgerWrite) (payload.tool_input as Record<string, unknown>).file_path = target;
         if (guard === "ledger_guard_spawn") {
           (payload.tool_input as Record<string, unknown>).prompt = callerTask;
           payload.permission_mode = spawnPermissionMode(planModeOn(ctx.sessionManager.getBranch?.() ?? []), agents);
         }
         const outcome = await run(s, ctx, guard, payload, mapping.coreName);
-        const target = guard === "ledger_guard_write" ? strOf((payload.tool_input as Record<string, unknown>).file_path) : "";
         const t = await translateToolCall({
           guard,
           outcome,
@@ -6773,6 +6709,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     }
     })();
     // a blocked call gets no tool_result, so it is not in flight
+    if (res) fileCalls.discard(event.toolCallId);
     if (res && ms) {
       ms.mutating.delete(event.toolCallId);
       ms.commandCalls.delete(event.toolCallId);
@@ -6800,9 +6737,17 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     // D279: the call runs from here (this is the handler's only exit, after the last input write, bindLaunch's included): what runs is what was checked
     if (!res) {
       const unlocked = lockInput(event.toolName, event.input);
-      if (unlocked !== null) return { block: true as const, reason: changedText(unlocked) };
-      if (GATED_TOOLS.has(event.toolName) || (event.toolName === "read" && ms && !ms.isChild)) {
-        rememberFileCall(event.toolName, event.toolCallId, event.input as Record<string, unknown>, ctx.cwd, ms);
+      if (unlocked !== null) {
+        fileCalls.discard(event.toolCallId);
+        return { block: true as const, reason: changedText(unlocked) };
+      }
+      if (event.toolName === "read" && ms && !ms.isChild && fileCall?.target) {
+        const { file } = fileCall.target;
+        const { offset, limit } = event.input as Record<string, unknown>;
+        if (offset === undefined && limit === undefined && (isLedgerTarget(file) || isBoundLedgerPath(file, boundLedger(ms.markerDir, ms.id) ?? ""))) {
+          const stamp = stampOf(file);
+          if (stamp) fileReadStamps.set(event.toolCallId, stamp);
+        }
       }
     }
     return res;
@@ -7322,12 +7267,12 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
    * ceremony.foremanEdits: a block, undefined (allowed; the triage gate and the bound do not apply),
    * or null (bounded mode or a child: the triage gate decides as before).
    */
-  async function editModeGate(ctx: ExtensionContext, toolName: string, input: Record<string, unknown>): Promise<{ block: true; reason: string } | undefined | null> {
+  async function editModeGate(ctx: ExtensionContext, toolName: string, input: Record<string, unknown>, spellings: FileSpellings | null | undefined): Promise<{ block: true; reason: string } | undefined | null> {
     try {
       const s = await ensureSession(ctx);
       if (s.isChild) return null; // children: the triage gate as before
       const { mode, scratchDir } = editModeOfSession(s);
-      const reason = editModeBlock(toolName, input, mode, scratchDir, { cwd: ctx.cwd, home: os.homedir(), platform });
+      const reason = editModeBlock(toolName, input, mode, scratchDir, { cwd: ctx.cwd, home: os.homedir(), platform, spellings });
       if (reason === null) return null;
       if (reason === "") return undefined;
       return { block: true, reason: reason + onEditRefused(s, mode, toolName) };
@@ -7349,11 +7294,11 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   }
 
   /** D10: the foreman's own file changes inside the workspace need a trivial triage. */
-  async function triageBlock(ctx: ExtensionContext, toolName: string, input: Record<string, unknown>): Promise<{ block: true; reason: string } | undefined> {
+  async function triageBlock(ctx: ExtensionContext, toolName: string, input: Record<string, unknown>, spellings?: FileSpellings | null): Promise<{ block: true; reason: string } | undefined> {
     try {
       const s = await ensureSession(ctx);
       if (s.isChild || get(s.config.config, "ceremony.requireTriage") === false) return undefined;
-      const reason = triageGateBlock(toolName, input, s.ceremony, { cwd: ctx.cwd, home: os.homedir(), platform });
+      const reason = triageGateBlock(toolName, input, s.ceremony, { cwd: ctx.cwd, home: os.homedir(), platform, spellings });
       if (!reason) return undefined;
       s.trace?.emit({ event: "triage_gate", toolFamily: toolName, tier: s.ceremony.tier, decision: "blocked" });
       return { block: true, reason };
@@ -7754,15 +7699,15 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   pi.on("tool_result", async (event, ctx) => {
     sessionFor(ctx)?.gitDrift.after(ctx.cwd, os.homedir(), event.toolCallId);
     const owner = sessionFor(ctx);
-    const fileCall = fileCalls.get(event.toolCallId);
-    fileCalls.delete(event.toolCallId);
-    const target = !event.isError && stableFileCall(fileCall, event.toolName) ? fileCall : null;
+    const target = fileCalls.finish(event.toolCallId, event.toolName, event.isError);
+    const readStamp = fileReadStamps.get(event.toolCallId);
+    fileReadStamps.delete(event.toolCallId);
     const writtenFile = target && (event.toolName === "write" || event.toolName === "edit") ? target.file : null;
     // D181: use the stamp from before a full read, or from the result of our own write; harness writes never update it.
-    if (owner && !owner.isChild && target && (writtenFile || (target.readStamp && (event.details as { truncation?: unknown } | undefined)?.truncation === undefined))) {
+    if (owner && !owner.isChild && target && (writtenFile || (readStamp && (event.details as { truncation?: unknown } | undefined)?.truncation === undefined))) {
       const bound = boundLedger(owner.markerDir, owner.id);
       if (isLedgerTarget(target.file) || isBoundLedgerPath(target.file, bound ?? "")) {
-        const stamp = writtenFile ? stampOf(writtenFile) : target.readStamp;
+        const stamp = writtenFile ? stampOf(writtenFile) : readStamp;
         if (stamp) owner.ledgerStamps.set(target.file, stamp);
       }
     }

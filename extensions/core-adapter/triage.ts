@@ -12,14 +12,17 @@
 //
 // LIMIT (documented, design/architecture.md): shell writes are not gated here but by
 // scripts/shell_write_guard.py (string scan, blind spots listed there); the OS boundary covers the rest.
-import * as fs from "node:fs";
 import * as path from "node:path";
 import type { CeremonyState, Tier } from "./ceremony.ts";
 import { resolveToolPath } from "./payload.ts";
-import { toolPath, toolPathCandidates } from "./pathnorm.ts";
+import { fileSpellings, type FilePathContext, type FileSpellings } from "./filetoolpath.ts";
+import { realDeep } from "./pathnorm.ts";
 import { floorOf, isRisk, riskSet } from "./tierfloor.ts";
 import { cleanDialogText } from "./dialogtext.ts";
 import { workspaceOf } from "./python.ts";
+
+export { realDeep, stripVerbatim } from "./pathnorm.ts";
+export type ChangedPathContext = FilePathContext & { spellings?: FileSpellings | null };
 
 export const TRIAGE_TOOL = "foreman_triage";
 export const GATED_TOOLS = new Set(["write", "edit", "foreman_move", "foreman_copy"]);
@@ -125,38 +128,6 @@ export function trivialPathAdvice(bounded: boolean): string {
   return `Write the ledger with the line \`Tier: trivial\` (no V item), then ${bounded ? "make the change yourself, or " : ""}launch one builder on its default model; no explorer or reviewer. At finish the harness checks the diff for a schema, migration or wire-format file; if one is there the tier becomes standard and a reviewer must pass. The review before a pull request still applies.`;
 }
 
-/** `\\?\C:\x` ->`C:\x` (Win32 verbatim prefix); `\\?\UNC\...` is left as is. */
-export function stripVerbatim(p: string): string {
-  return /^\\\\\?\\(?!UNC\\)/i.test(p) ? p.slice(4) : p;
-}
-
-/** The OS's own resolution (expands Windows 8.3 short names), else the JS one. */
-function realpath(p: string): string {
-  try {
-    return stripVerbatim(fs.realpathSync.native(p));
-  } catch {
-    return stripVerbatim(fs.realpathSync(p));
-  }
-}
-
-/** Symlinks and short names resolved; a missing tail is kept below its nearest existing ancestor. */
-export function realDeep(abs: string): string {
-  const tail: string[] = [];
-  let cur = stripVerbatim(abs);
-  for (let n = 0; n < 128; n++) {
-    try {
-      const real = realpath(cur);
-      return tail.length ? path.join(real, ...tail.reverse()) : real;
-    } catch {
-      const parent = path.dirname(cur);
-      if (parent === cur) return abs;
-      tail.push(path.basename(cur));
-      cur = parent;
-    }
-  }
-  return abs;
-}
-
 export function under(root: string, p: string, platform: string): boolean {
   const fold = platform === "win32" || platform === "darwin" ? (s: string) => s.toLowerCase() : (s: string) => s;
   const rel = path.relative(fold(root), fold(p));
@@ -165,16 +136,14 @@ export function under(root: string, p: string, platform: string): boolean {
 }
 
 /** The paths a gated tool could change, without picking an existing edit target. */
-export function resolvedChangedPaths(toolName: string, input: Record<string, unknown>, cwd: string, home: string, platform: string): { raw: string; abs: string }[] {
+export function resolvedChangedPaths(toolName: string, input: Record<string, unknown>, opts: ChangedPathContext): { raw: string; abs: string }[] {
   const extra = toolName === "foreman_move" ? [input.src, input.dst] : toolName === "foreman_copy" ? [input.dst] : [input.file_path, input.filePath];
   const paths = extra.flatMap((raw) => {
-    const abs = resolveToolPath(raw, cwd, home);
+    const abs = resolveToolPath(raw, opts.cwd, opts.home);
     return typeof raw === "string" && abs ? [{ raw, abs }] : [];
   });
-  const raw = input.path;
-  if (typeof raw !== "string") return paths;
-  const candidates = toolName === "edit" ? toolPathCandidates(raw, cwd, home, platform) : toolName === "write" ? [toolPath(raw, cwd, home, platform)] : [];
-  return [...(candidates ?? []).flatMap((abs) => abs ? [{ raw, abs }] : []), ...paths];
+  const names = toolName === "edit" || toolName === "write" ? (opts.spellings === undefined ? fileSpellings(toolName, input, opts) : opts.spellings) : null;
+  return names ? [...names.candidates.map((abs) => ({ raw: names.raw, abs })), ...paths] : paths;
 }
 
 /**
@@ -200,8 +169,8 @@ export function workspaceTarget(toolName: string, input: Record<string, unknown>
 }
 
 /** Every changed path inside the workspace and outside the writable `.workflow/` folders: as given and resolved. */
-export function workspaceTargets(toolName: string, input: Record<string, unknown>, cwd: string, home: string, platform: string): { raw: string; abs: string }[] {
-  return workspaceTargetsOf(resolvedChangedPaths(toolName, input, cwd, home, platform), cwd, platform);
+export function workspaceTargets(toolName: string, input: Record<string, unknown>, cwd: string, home: string, platform: string, spellings?: FileSpellings | null): { raw: string; abs: string }[] {
+  return workspaceTargetsOf(resolvedChangedPaths(toolName, input, { cwd, home, platform, spellings }), cwd, platform);
 }
 
 /** Filter targets already resolved by the caller, without interpreting their names as tool inputs. */
@@ -220,12 +189,12 @@ export function workspaceTargetsOf<T extends { abs: string; real?: string }>(tar
 }
 
 /** Block reason for a foreman file-tool call, or undefined. */
-export function triageGateBlock(toolName: string, input: Record<string, unknown>, c: CeremonyState, opts: { cwd: string; home: string; platform: string }): string | undefined {
+export function triageGateBlock(toolName: string, input: Record<string, unknown>, c: CeremonyState, opts: ChangedPathContext): string | undefined {
   if (OUTWARD_TOOLS.has(toolName)) return isTriaged(c) ? undefined : `pi-foreman: ${toolName} refused: no tier recorded yet. Call ${TRIAGE_TOOL}({tier, reason}) first.`;
   if (!GATED_TOOLS.has(toolName)) return undefined;
   const triaged = isTriaged(c);
   if (triaged && c.tier === "trivial") return undefined;
-  const target = workspaceTarget(toolName, input, opts.cwd, opts.home, opts.platform);
+  const target = workspaceTargets(toolName, input, opts.cwd, opts.home, opts.platform, opts.spellings)[0]?.raw ?? null;
   if (target === null) return undefined;
   if (!triaged) {
     return `pi-foreman: ${toolName} on '${target}' refused: no tier recorded yet (current: ${c.tier}, ${c.source === "auto" ? "escalated by a signal" : "config default"}). Call ${TRIAGE_TOOL}({tier, reason}) first. For trivial you may then make the change yourself; for standard or heavy write the ledger and launch a builder. Writes under .workflow/ stay open.`;

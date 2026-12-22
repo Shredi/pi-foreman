@@ -9,7 +9,7 @@
 // the same dirs (allowedShellDirs).
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { GATED_TOOLS, realDeep, resolvedChangedPaths, under, workspaceTargets, workspaceTargetsOf } from "./triage.ts";
+import { GATED_TOOLS, realDeep, resolvedChangedPaths, under, workspaceTargetsOf, type ChangedPathContext } from "./triage.ts";
 import { workspaceOf } from "./python.ts";
 
 export type EditMode = "readonly" | "scratchpad" | "bounded";
@@ -59,7 +59,7 @@ export function scratchRoot(realRoot: string, scratchDir: string, platform: stri
  * which also feeds the trivial tally) that is not under a real `.workflow/` (the checkout root's, or one on the way from the cwd up to it: `workflowDirs`) nor the real scratch dir.
  */
 export function projectChange(toolName: string, input: Record<string, unknown>, scratchDir: string, opts: { cwd: string; home: string; platform: string }): boolean {
-  return GATED_TOOLS.has(toolName) && projectChangeOf(resolvedChangedPaths(toolName, input, opts.cwd, opts.home, opts.platform), scratchDir, opts);
+  return GATED_TOOLS.has(toolName) && projectChangeOf(resolvedChangedPaths(toolName, input, opts), scratchDir, opts);
 }
 
 /** Classify the actual changed targets, not the possible spellings considered by the pre-call guard. */
@@ -73,9 +73,9 @@ export function projectChangeOf(targets: readonly { abs: string; real?: string }
 }
 
 /** Changed paths of a gated tool that exist as a file with more than one hard link (a write would land in the other names too). */
-function hardLinked(toolName: string, input: Record<string, unknown>, cwd: string, home: string, platform: string): string[] {
+function hardLinked(targets: readonly { raw: string; abs: string }[]): string[] {
   const out: string[] = [];
-  for (const { raw, abs } of resolvedChangedPaths(toolName, input, cwd, home, platform)) {
+  for (const { raw, abs } of targets) {
     try {
       const st = fs.statSync(abs);
       if (st.isFile() && st.nlink > 1) out.push(raw);
@@ -104,17 +104,18 @@ export function editModeAdvice(mode: EditMode, scratchDir: string): string {
  * Block reason for a foreman file-tool call under the edit mode, "" when the call may go on,
  * or null in bounded mode (the triage gate and the trivial bound decide).
  */
-export function editModeBlock(toolName: string, input: Record<string, unknown>, mode: EditMode, scratchDir: string, opts: { cwd: string; home: string; platform: string }): string | null {
+export function editModeBlock(toolName: string, input: Record<string, unknown>, mode: EditMode, scratchDir: string, opts: ChangedPathContext): string | null {
   if (mode === "bounded") return null;
   if (!GATED_TOOLS.has(toolName)) return "";
-  const linked = hardLinked(toolName, input, opts.cwd, opts.home, opts.platform);
+  const targets = resolvedChangedPaths(toolName, input, opts);
+  const linked = hardLinked(targets);
   if (linked.length) return `pi-foreman: ${toolName} on '${linked[0]}' refused: hard-linked file: delegate to a builder.`;
   const realRoot = realDeep(path.resolve(workspaceOf(opts.cwd).root));
   const problem = mode === "scratchpad" ? scratchProblem(realRoot, scratchDir, opts.platform) : "";
   const scratch = mode === "scratchpad" && !problem ? path.join(realRoot, ...(scratchParts(scratchDir) as string[])) : null;
-  // workspaceTargets already drops paths below a real `.workflow/` and outside the workspace
-  // (a symlinked `.workflow` never contains a real target, so it is disabled there)
-  const refused = workspaceTargets(toolName, input, opts.cwd, opts.home, opts.platform).filter((t) => {
+  // Drop paths below a real `.workflow/` and outside the workspace
+  // (a symlinked `.workflow` never contains a real target, so it is disabled there).
+  const refused = workspaceTargetsOf(targets, opts.cwd, opts.platform).filter((t) => {
     if (!scratch) return true;
     const real = realDeep(t.abs);
     return !(under(scratch, real, opts.platform) && real !== scratch);

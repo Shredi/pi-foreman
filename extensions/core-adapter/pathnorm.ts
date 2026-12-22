@@ -225,6 +225,35 @@ export function toolPathCandidates(raw: string, cwd: string, home: string, platf
   }
 }
 
+/** `\\?\C:\x` -> `C:\x` (Win32 verbatim prefix); `\\?\UNC\...` is left as is. */
+export function stripVerbatim(p: string): string {
+  return /^\\\\\?\\(?!UNC\\)/i.test(p) ? p.slice(4) : p;
+}
+
+/** Symlinks and short names resolved; a missing tail is kept below its nearest existing ancestor. */
+export function realDeep(abs: string): string {
+  const tail: string[] = [];
+  let cur = stripVerbatim(abs);
+  for (let n = 0; n < 128; n++) {
+    try {
+      let real: string;
+      try {
+        real = fs.realpathSync.native(cur);
+      } catch {
+        real = fs.realpathSync(cur);
+      }
+      real = stripVerbatim(real);
+      return tail.length ? path.join(real, ...tail.reverse()) : real;
+    } catch {
+      const parent = path.dirname(cur);
+      if (parent === cur) return abs;
+      tail.push(path.basename(cur));
+      cur = parent;
+    }
+  }
+  return abs;
+}
+
 /** `p` is `root` or below it, both normalised with `normPath`. */
 export function sameOrUnder(platform: string, root: string, p: string, base: string, real: Resolver = nativeResolver): boolean {
   const r = normPath(platform, root, base, real);

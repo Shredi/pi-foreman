@@ -166,6 +166,14 @@ export function world(t: { after(fn: () => void | Promise<void>): void }, o: Wor
     let checks = 0;
     /** The claim check a plan review needs (claimcheck.ts) on every plan `task` names, ended completed; the block reason when the harness refuses it (a task that names no readable plan). */
     const claimCheckFor = (task: string, extra: Record<string, unknown> = {}): Promise<string | undefined> => runClaimCheck(handlers, channels, ctx, `cc${++checks}`, task, extra);
+    /** A simulated file-tool execution between Pi's matching call and result hooks. */
+    const fileCall = async (toolName: string, input: Record<string, unknown>, effect?: () => void) => {
+      const call = { toolName, toolCallId: `f${++calls}`, input };
+      const blocked = await handlers.get("tool_call")!(call, ctx) as Block;
+      assert.equal(blocked?.block, undefined, blocked?.reason);
+      effect?.();
+      return handlers.get("tool_result")!({ ...call, details: {}, content: [{ type: "text", text: "ok" }], isError: false }, ctx);
+    };
     return {
       down,
       ctx,
@@ -214,14 +222,7 @@ export function world(t: { after(fn: () => void | Promise<void>): void }, o: Wor
         const r = (await handlers.get("tool_result")!({ toolName, toolCallId: id, input, details: {}, content: [{ type: "text", text: "ok" }], isError: false }, ctx)) as { content?: { text: string }[] } | undefined;
         return { block: undefined, note: (r?.content ?? []).map((c) => c.text).join("\n") };
       },
-      /** A simulated file-tool execution between Pi's matching call and result hooks. */
-      async fileCall(toolName: string, input: Record<string, unknown>, effect?: () => void) {
-        const call = { toolName, toolCallId: `f${++calls}`, input };
-        const blocked = await handlers.get("tool_call")!(call, ctx) as Block;
-        assert.equal(blocked?.block, undefined, blocked?.reason);
-        effect?.();
-        return handlers.get("tool_result")!({ ...call, details: {}, content: [{ type: "text", text: "ok" }], isError: false }, ctx);
-      },
+      fileCall,
       /** Fires a Pi event (e.g. `session_compact`) at the adapter's handler. */
       fire: (name: string, event: unknown) => handlers.get(name)?.(event, ctx),
       /** The run-end event of a launch started by `reviewLaunch` (its callId), as the harness delivers it. A report that names a verdict (`Overall verdict: PASS`, `1. FAIL ...`) leaves its record first (`legacySpec`); one that names none leaves none. */
@@ -259,11 +260,9 @@ export function world(t: { after(fn: () => void | Promise<void>): void }, o: Wor
       /** A foreman write of the ledger (tool_call, file, tool_result) so the tier header is read. */
       async writeLedger(text: string): Promise<void> {
         const file = path.join(project, ".workflow", "LEDGER-x.md");
-        const id = `w${++calls}`;
-        const input = { path: file, content: text };
-        await handlers.get("tool_call")!({ toolName: "write", toolCallId: id, input }, ctx);
-        fs.writeFileSync(file, text);
-        await handlers.get("tool_result")!({ toolName: "write", toolCallId: id, input, details: {}, content: [{ type: "text", text: "ok" }], isError: false }, ctx);
+        // Triage or a harness note may have rewritten the ledger since the last model write.
+        if (fs.existsSync(file)) await fileCall("read", { path: file }, () => { fs.readFileSync(file, "utf8"); });
+        await fileCall("write", { path: file, content: text }, () => { fs.writeFileSync(file, text); });
       },
       checkCall: async (toolName: string, input: Record<string, unknown>): Promise<Block> => (await handlers.get("tool_call")!({ toolName, toolCallId: `t${++calls}`, input }, ctx)) as Block,
     };
