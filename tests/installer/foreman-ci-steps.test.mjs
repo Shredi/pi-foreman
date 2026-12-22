@@ -7,6 +7,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
+import { setTimeout as sleep } from "node:timers/promises";
 import * as ci from "../../scripts/foreman_ci.mjs";
 
 const { STEPS } = ci;
@@ -105,7 +106,7 @@ test("a launch error fails its step and prints the spawn error", async (t) => {
 });
 
 // Run the actual CLI and wrapper from a tiny checkout so --only installer has just one test.
-function runFixture(t, extra) {
+function fixture(t) {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "pf-ci-steps-"));
   t.after(() => fs.rmSync(cwd, { force: true, recursive: true }));
   for (const f of ["scripts/foreman_ci.mjs", "scripts/foreman_ci_bench.mjs", "scripts/foreman_test_run.mjs", "scripts/foreman_test_groups.mjs", "scripts/session_env.mjs", "scripts/test_tmp_root.mjs", "extensions/core-adapter/test/session-env.json"]) {
@@ -118,28 +119,98 @@ function runFixture(t, extra) {
   fs.writeFileSync(path.join(installer, "stub.test.mjs"), 'import { test } from "node:test";\ntest("delayed failure", async () => { await new Promise(r => setTimeout(r, 50)); console.log("marker=" + process.env.FOREMAN_TEST_OUTER_RUN + " detach=" + process.env.FOREMAN_TEST_DETACH); throw Error("intentional failure"); });\n');
   const env = { ...process.env, FOREMAN_TEST_LOCK_DIR: path.join(cwd, "locks"), FOREMAN_OUT: cwd, FOREMAN_TEST_REUSE: "0" };
   for (const k of ["CI", "NODE_TEST_CONTEXT", "FOREMAN_TEST_LOCK", "FOREMAN_TEST_OUTER_RUN", "FOREMAN_TEST_DETACH", "FOREMAN_TEST_TMP_ROOT"]) delete env[k];
-  return spawnSync(process.execPath, ["scripts/foreman_ci.mjs", "--only", "installer"], { cwd, env: { ...env, ...extra }, encoding: "utf8", timeout: 30_000 });
+  return { cwd, env };
+}
+
+const ciArgs = ["scripts/foreman_ci.mjs", "--only", "installer"];
+const wrap = (...args) => ["scripts/foreman_test_run.mjs", "--generic", "--", process.execPath, ...args];
+const queueIds = (out) => [...out.matchAll(/foreman_test_run: run (\S+) \(pid/g)].map((m) => m[1]);
+
+function runFixture({ cwd, env }, extra, args = ciArgs) {
+  const r = spawnSync(process.execPath, args, { cwd, env: { ...env, ...extra }, encoding: "utf8", timeout: 30_000 });
+  assert.ifError(r.error);
+  return { status: r.status, out: r.stdout + r.stderr };
 }
 
 test("the queue owner re-runs once in the foreground even with DETACH=1, and returns the failing step's exit", (t) => {
-  const r = runFixture(t, { FOREMAN_TEST_DETACH: "1" });
-  const out = r.stdout + r.stderr;
-  assert.equal(r.status, 1, out);
-  const ids = [...out.matchAll(/foreman_test_run: run (\S+) \(pid/g)].map((m) => m[1]);
+  const { status, out } = runFixture(fixture(t), { FOREMAN_TEST_DETACH: "1" });
+  assert.equal(status, 1, out);
+  const ids = queueIds(out);
   assert.equal(ids.length, 1, out);
   assert.ok(out.includes(`marker=${ids[0]} detach=undefined`), out);
   assert.match(out, /test:ci failed: 1 step\(s\)/);
   assert.doesNotMatch(out, /detached; log/);
 });
 
-for (const [label, env, marker] of [["outer marker", { FOREMAN_TEST_OUTER_RUN: "already-running" }, "already-running"], ["lock off", { FOREMAN_TEST_LOCK: "0" }, "undefined"], ["CI", { CI: "true" }, "undefined"]]) {
+for (const [label, env] of [["lock off", { FOREMAN_TEST_LOCK: "0" }], ["CI", { CI: "true" }]]) {
   test(`${label} runs the only step directly without re-running`, (t) => {
-    const r = runFixture(t, env);
-    const out = r.stdout + r.stderr;
-    assert.equal(r.status, 1, out);
+    const { status, out } = runFixture(fixture(t), env);
+    assert.equal(status, 1, out);
     assert.doesNotMatch(out, /foreman_test_run: run /);
-    assert.ok(out.includes(`marker=${marker} detach=undefined`), out);
+    assert.ok(out.includes("marker=undefined detach=undefined"), out);
     assert.match(out, /^FAIL installer:/m);
     assert.deepEqual(out.match(/^(?:FAIL|PASS|SKIP) \w+/gm), ["FAIL installer"]);
   });
 }
+
+test("CI uses a live generic holder without re-running", (t) => {
+  const { status, out } = runFixture(fixture(t), {}, wrap(...ciArgs));
+  assert.equal(status, 1, out);
+  const ids = queueIds(out);
+  assert.equal(ids.length, 1, out);
+  assert.ok(out.includes(`marker=${ids[0]} detach=undefined`), out);
+  assert.doesNotMatch(out, /which holds the lock; running without the lock/);
+});
+
+for (const dead of [false, true]) {
+  test(`CI re-runs once with an expired marker (${dead ? "dead holder" : "missing lock"})`, (t) => {
+    const f = fixture(t);
+    const id = "expired-holder";
+    if (dead) {
+      const exited = spawnSync(process.execPath, ["-e", ""], { env: f.env });
+      assert.ifError(exited.error);
+      assert.equal(exited.status, 0);
+      fs.mkdirSync(f.env.FOREMAN_TEST_LOCK_DIR);
+      fs.writeFileSync(path.join(f.env.FOREMAN_TEST_LOCK_DIR, "test-lock"), JSON.stringify({ id, pid: exited.pid, started: new Date().toISOString() }));
+    }
+    const { status, out } = runFixture(f, { FOREMAN_TEST_OUTER_RUN: id });
+    assert.equal(status, 1, out);
+    const ids = queueIds(out);
+    assert.equal(ids.length, 1, out);
+    assert.notEqual(ids[0], id);
+    assert.ok(out.includes(`marker=${ids[0]} detach=undefined`), out);
+  });
+}
+
+test("CI in a delayed child takes a new lock after its real outer holder exits", async (t) => {
+  const f = fixture(t);
+  const lock = path.join(f.env.FOREMAN_TEST_LOCK_DIR, "test-lock");
+  const result = path.join(f.cwd, "result.json");
+  fs.writeFileSync(path.join(f.cwd, "late.mjs"), `
+    import { spawn, spawnSync } from "node:child_process";
+    import * as fs from "node:fs";
+    import { setTimeout as sleep } from "node:timers/promises";
+    if (process.argv[2] === "start") {
+      const child = spawn(process.execPath, ["late.mjs"], { stdio: "ignore", windowsHide: true });
+      child.unref();
+    } else {
+      for (let i = 0; i < 200 && fs.existsSync(${JSON.stringify(lock)}); i++) await sleep(25);
+      if (fs.existsSync(${JSON.stringify(lock)})) throw new Error("outer lock was not released");
+      const r = spawnSync(process.execPath, ${JSON.stringify(ciArgs)}, { encoding: "utf8", timeout: 10_000 });
+      fs.writeFileSync("result.tmp", JSON.stringify({ status: r.status, out: r.stdout + r.stderr, inherited: process.env.FOREMAN_TEST_OUTER_RUN }));
+      fs.renameSync("result.tmp", "result.json");
+    }
+  `);
+  const outer = runFixture(f, {}, wrap("late.mjs", "start"));
+  assert.equal(outer.status, 0, outer.out);
+  const outerIds = queueIds(outer.out);
+  assert.equal(outerIds.length, 1, outer.out);
+  for (let i = 0; i < 600 && !fs.existsSync(result); i++) await sleep(25);
+  const { status, out, inherited } = JSON.parse(fs.readFileSync(result, "utf8"));
+  assert.equal(inherited, outerIds[0], out);
+  assert.equal(status, 1, out);
+  const ids = queueIds(out);
+  assert.equal(ids.length, 1, out);
+  assert.notEqual(ids[0], inherited);
+  assert.ok(out.includes(`marker=${ids[0]} detach=undefined`), out);
+});

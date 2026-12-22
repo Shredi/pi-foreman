@@ -868,7 +868,7 @@ export function genericArgs(a, out = {}) {
 }
 
 /** Whether a live run with id `outer` holds the lock or a slot (targeted or light). */
-function outerHolds(outer, env) {
+export function outerHolds(outer, env) {
   if (!RUN_ID.test(outer ?? "")) return false;
   return [lockPath(env), ...slotPaths(env), ...lightSlotPaths(env)].some((f) => {
     const h = readLock(f);

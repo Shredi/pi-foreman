@@ -8,7 +8,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { pickTrialResult } from "./foreman_ci_bench.mjs";
-import { lockDisabled } from "./foreman_test_run.mjs";
+import { lockDisabled, outerHolds } from "./foreman_test_run.mjs";
 
 const script = fileURLToPath(import.meta.url);
 const root = path.resolve(path.dirname(script), "..");
@@ -147,7 +147,7 @@ async function main(args) {
     console.error(`unknown step ${only}; one of ${STEPS.map((st) => st.name).join(", ")}`);
     return 2;
   }
-  if (!process.env.FOREMAN_TEST_OUTER_RUN && !lockDisabled()) {
+  if (!lockDisabled() && !outerHolds(process.env.FOREMAN_TEST_OUTER_RUN, process.env)) {
     const { FOREMAN_TEST_DETACH: _detach, ...env } = process.env;
     const r = spawnSync(process.execPath, [path.join(root, "scripts", "foreman_test_run.mjs"), "--generic", "--", process.execPath, script, ...args], { env, stdio: "inherit", windowsHide: true });
     if (r.error) console.error(r.error.message);
