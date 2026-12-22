@@ -141,6 +141,8 @@ test("T2d: an item review in A without items leaves out the items B's reviews ju
   await rebuild(a, B);
   const inB = String((await started(a, B)).input.task);
   assert.doesNotMatch(inB, /re-review/, "B never failed");
+  // Reset the fixture's archive before reopening IDs 4–7; a live ledger write cannot reuse archived IDs.
+  fs.unlinkSync(donePathOf(path.join(w.project, ".workflow", "LEDGER-x.md")));
   await a.writeLedger(LEDGER); // every item open again: the store of the parent would still leave out 4-7
   await tick(300);
   await a.down();

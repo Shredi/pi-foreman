@@ -27,7 +27,7 @@ test("a successful edit does not newly bind a headerless ledger", async (t) => {
   const a = await w.adapter("startup");
   const pathToLedger = path.join(w.project, ".workflow", "LEDGER-edited.md");
   fs.writeFileSync(pathToLedger, HEADERLESS);
-  const result = await a.fire("tool_result", { toolName: "edit", toolCallId: "edit", input: { path: pathToLedger }, details: {}, content: [{ type: "text", text: "ok" }], isError: false });
+  const result = await a.fileCall("edit", { path: pathToLedger, edits: [{ oldText: HEADERLESS, newText: `${HEADERLESS}\n` }] }, () => fs.appendFileSync(pathToLedger, "\n"));
   assert.match((result as Reply | undefined)?.content.at(-1)?.text ?? "", /ledger_tier_required.*Tier: <tier>/);
   const stateDir = path.resolve(w.project, "..", "agent", "pi-foreman", "state");
   assert.equal(boundLedger(stateDir, a.ctx.sessionManager.getSessionId()), null);

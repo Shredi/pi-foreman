@@ -26,7 +26,7 @@ const put = (file: string, text: string, at: number): void => {
 };
 
 async function rig(t: { after(fn: () => void | Promise<void>): void }, o: { shimOff?: boolean; ledger?: boolean } = {}) {
-  const w = world(t, { ceremony: { default: "standard" }, handoff: true, parent: true });
+  const w = world(t, { ceremony: { default: "standard", requireTriage: false, foremanEdits: "bounded" }, handoff: true, parent: true });
   if (o.shimOff) {
     const f = path.join(w.handoff, "..", "..", "..", "foreman.json");
     fs.writeFileSync(f, JSON.stringify({ ...JSON.parse(fs.readFileSync(f, "utf8")), herdr: { blockedShim: false } }));
@@ -35,7 +35,7 @@ async function rig(t: { after(fn: () => void | Promise<void>): void }, o: { shim
   if (o.ledger) await a.writeLedger(LEDGER);
   const clock = { base: Date.now() + 5_000 };
   let n = 0;
-  const wrote = (file: string) => a.fire("tool_result", { toolName: "write", toolCallId: `w${++n}`, input: { path: file }, details: {}, content: [{ type: "text", text: "ok" }], isError: false });
+  const wrote = (file: string) => a.fileCall("write", { path: file, content: fs.readFileSync(file, "utf8") });
   const bash = () => a.fire("tool_result", { toolName: "bash", toolCallId: `b${++n}`, input: { command: "cp ask.md ." }, details: { exitCode: 0 }, content: [{ type: "text", text: "" }], isError: false });
   const message = (customType = "intercom_message") => a.fire("message_end", { message: { role: "custom", customType, details: { from: { id: "parent-session", name: "main" }, bodyText: "Answer: A", message: { content: { text: "**From main**\n\nAnswer: A" } } }, content: "Answer: A" } });
   const typed = () => a.fire("input", { source: "interactive", text: "go on" });
@@ -56,7 +56,8 @@ async function rig(t: { after(fn: () => void | Promise<void>): void }, o: { shim
   const reset = async (): Promise<void> => {
     for (const f of fs.readdirSync(w.handoff)) if (/^(ask|brief-.*|ruling(-.*)?|steer-.*)\.md$/.test(f)) fs.rmSync(path.join(w.handoff, f));
     await typed();
-    await wrote(path.join(w.project, `case${++n}.txt`)); // a new state: the finish refusals (two per unchanged state) start again
+    const file = path.join(w.project, `case${++n}.txt`);
+    await a.fileCall("write", { path: file, content: "x" }, () => fs.writeFileSync(file, "x")); // a new state: the finish refusals start again
     zero.flag = await total.flag();
     zero.open = await total.open();
     zero.closed = await total.closed();

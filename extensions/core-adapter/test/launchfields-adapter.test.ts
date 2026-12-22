@@ -69,8 +69,7 @@ test("a launch with only declared keys passes Pi's check and every adapter gate:
   registered.get(TRIAGE_TOOL)!.prepareLoadout!({ declared: [wrapper] });
   const model = (args: Json): Json => validateToolArguments({ name: "subagent", description: "d", parameters: wrapper.parameters } as never, { type: "toolCall", id: "c", name: "subagent", arguments: args } as never) as Json;
   const ledger = path.join(r.project, ".workflow", "LEDGER-lf.md");
-  fs.writeFileSync(ledger, ledgerText);
-  await r.toolDoing("write", { path: ledger }, () => undefined);
+  await r.toolDoing("write", { path: ledger, content: ledgerText }, () => fs.writeFileSync(ledger, ledgerText));
   // a strong builder: the top-level reason is read, size and risk reach the sizing records
   const builder = model({ agent: "builder", task: "build", model: "strong", reason: "the default model cannot do it", size: { files: ["a.ts"], modules: 1 }, risk: ["guard"] });
   const b = await r.launch(builder);
@@ -92,8 +91,7 @@ test("options.items, options.reads and options.install are lifted to the top lev
   const base = reviewAllowOpts();
   const r = await r11Rig(t, { default: "standard" }, { ...base, config: { ...base.config, ...config } });
   const ledger = path.join(r.project, ".workflow", "LEDGER-lf.md");
-  fs.writeFileSync(ledger, ledgerText);
-  await r.toolDoing("write", { path: ledger }, () => undefined);
+  await r.toolDoing("write", { path: ledger, content: ledgerText }, () => fs.writeFileSync(ledger, ledgerText));
   const reviewer: Json = { agent: "reviewer", task: "review item 2", options: { items: [2], reads: 5, install: true } };
   const res = await r.launch(reviewer);
   assert.equal(res.res, undefined, res.res?.reason);
@@ -114,8 +112,7 @@ test("a refused launch makes no review-record folder, no scratch folder, no kept
   const base = reviewAllowOpts();
   const r = await r11Rig(t, { default: "standard" }, { ...base, config: { ...base.config, ...config } });
   const ledger = path.join(r.project, ".workflow", "LEDGER-lf.md");
-  fs.writeFileSync(ledger, ledgerText);
-  await r.toolDoing("write", { path: ledger }, () => undefined);
+  await r.toolDoing("write", { path: ledger, content: ledgerText }, () => fs.writeFileSync(ledger, ledgerText));
   const records = recordSessionDir(r.agentDir, r.sessionId);
   const kept = keptRoot(r.agentDir) as string;
   const nothing = (what: string): void => {
@@ -149,8 +146,7 @@ async function world(t: T) {
   const base = reviewAllowOpts();
   const r = await r11Rig(t, { default: "standard" }, { ...base, config: { ...base.config, ...config } });
   const ledger = path.join(r.project, ".workflow", "LEDGER-lf.md");
-  fs.writeFileSync(ledger, ledgerText);
-  await r.toolDoing("write", { path: ledger }, () => undefined);
+  await r.toolDoing("write", { path: ledger, content: ledgerText }, () => fs.writeFileSync(ledger, ledgerText));
   let n = 0;
   return {
     r,

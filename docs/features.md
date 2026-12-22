@@ -11,7 +11,7 @@
 Verbatim from [install](install.md#install):
 
 ```text
-This checkout needs Node 22.19+, Pi 1.10 or a newer 1.x on `PATH` (a newer minor only warns) and Python 3.13+; check the selected release tag for its requirements.
+This checkout needs Node 22.19+, Pi 1.11 or a newer 1.x on `PATH` (a newer minor only warns) and Python 3.13+; check the selected release tag for its requirements.
 pi install git:github.com/Shredi/pi-foreman@<tag>    # exact tag of GitHub's published Latest release; check its Pi requirements
 pi install git:github.com/Shredi/pi-foreman            # unpinned: follows main; may include unreleased changes
 pi install -l git:github.com/Shredi/pi-foreman         # project scope (.pi/settings.json); append @<tag> to pin; then /foreman setup --project

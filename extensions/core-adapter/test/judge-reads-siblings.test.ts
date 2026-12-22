@@ -99,9 +99,18 @@ test("siblingFacts: edits, read tools, other calls, Pi's path rules and a write 
   ];
   const f = siblingFacts([{ type: "message", message: { role: "assistant", content: calls } }], "run", wt, home, process.platform) as SiblingFacts;
   assert.deepEqual(f.writes, [{ path: path.join(home, "h.py"), content: "h" }]);
-  assert.deepEqual(f.edits, [path.join(wt, "a.py"), path.join(wt, "n.py")]);
+  assert.deepEqual(f.edits, [path.join(wt, "@a.py"), path.join(wt, "n.py")]);
   assert.equal(f.other, 2, "the MCP call and the write whose path cannot be resolved");
   assert.equal(f.changes, true);
+});
+
+test("siblingFacts includes every path a pending edit may change", () => {
+  const calls = [
+    { type: "toolCall", id: "e", name: "edit", arguments: { path: "talk\u00a0notes.md", edits: [] } },
+    { type: "toolCall", id: "run", name: "bash", arguments: {} },
+  ];
+  const facts = siblingFacts([{ type: "message", message: { role: "assistant", content: calls } }], "run", wt, home, process.platform);
+  assert.deepEqual(facts?.edits, [path.join(wt, "talk\u00a0notes.md"), path.join(wt, "talk notes.md")]);
 });
 
 test("siblingFacts: a write in an earlier message, an unknown call id and a branch without messages give nothing", () => {

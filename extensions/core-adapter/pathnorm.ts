@@ -157,10 +157,6 @@ export function tildeWord(w: string): boolean {
 
 // ------------------------------------------------------------------ the path of a Pi file tool
 
-// Pi's UNICODE_SPACES: U+00A0, U+2000 to U+200A, U+202F, U+205F, U+3000 (built from the code points, so the source holds no invisible character)
-const cp = (n: number): string => String.fromCodePoint(n);
-const UNICODE_SPACES = new RegExp(`[${cp(0xa0)}${cp(0x2000)}-${cp(0x200a)}${cp(0x202f)}${cp(0x205f)}${cp(0x3000)}]`, "g");
-
 /** Pi's `normalizeWindowsShellPath` (dist/utils/paths.js): a Git Bash, MSYS, Cygwin or WSL drive path as a Windows path. */
 function winShellPath(p: string): string {
   if (!p.startsWith("/") || p.startsWith("//") || p.includes("\\")) return p;
@@ -168,31 +164,94 @@ function winShellPath(p: string): string {
   return m ? `${m[1].toUpperCase()}:\\${m[2]?.replaceAll("/", "\\") ?? ""}` : p;
 }
 
-/** The steps of Pi's `normalizePath` in its order: unicode spaces, one leading `@`, win32 drive spellings, `~` and `~/`, `file://`. Throws where Pi's function throws. */
-function piNormalize(input: string, home: string, platform: string, spacesAndAt: boolean): string {
-  let n = input;
-  if (spacesAndAt) n = n.replace(UNICODE_SPACES, " ");
-  if (spacesAndAt && n.startsWith("@")) n = n.slice(1);
-  if (platform === "win32") n = winShellPath(n);
+/** Pi 1.11's `normalizePath` for file tools: Windows drive spelling, tilde expansion, then file URLs. */
+function piNormalize(input: string, home: string, platform: string): string {
+  const n = platform === "win32" ? winShellPath(input) : input;
   if (n === "~") return home;
   if (n.startsWith("~/") || (platform === "win32" && n.startsWith("~\\"))) return px(platform).join(home, n.slice(2));
   if (n.startsWith("file://")) return fileURLToPath(n);
   return n;
 }
 
-/**
- * The absolute path Pi's write, edit, read, ls, grep and find tools act on for `raw` run in `cwd`: `resolveToCwd` of dist/core/tools/path-utils.js, that is
- * `resolvePath(raw, cwd, { normalizeUnicodeSpaces: true, stripAtPrefix: true })` of dist/utils/paths.js (the cwd goes through `normalizePath` with its defaults).
- * null where Pi's function throws (a malformed `file://`): the caller denies the call.
- */
+/** Pi 1.11's `resolveToCwd`: the path `write` uses and the first path tried by the other file tools. Null where Pi throws. */
 export function toolPath(raw: string, cwd: string, home: string, platform: string): string | null {
   try {
-    const n = piNormalize(raw, home, platform, true);
+    const n = piNormalize(raw, home, platform);
+    const base = piNormalize(cwd, home, platform);
     const x = px(platform);
-    return x.isAbsolute(n) ? x.resolve(n) : x.resolve(piNormalize(cwd, home, platform, false), n);
+    return x.isAbsolute(n) ? x.resolve(n) : x.resolve(base, n);
   } catch {
     return null;
   }
+}
+
+const UNICODE_SPACES = /[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g;
+
+function fileForms(raw: string): string[] {
+  const variants = (s: string): string[] => {
+    const nfd = s.normalize("NFD");
+    return [s, s.replace(/ (AM|PM)\./gi, "\u202F$1."), nfd, s.replace(/'/g, "\u2019"), nfd.replace(/'/g, "\u2019")];
+  };
+  return [...variants(raw), ...variants(raw.replace(UNICODE_SPACES, " "))];
+}
+
+function fileSpellings(raw: string): string[] {
+  if (!raw.startsWith("file://")) return fileForms(raw);
+  // Vary the decoded URL names in lockstep. Re-encode each one so delimiters and encoded slashes keep their meaning.
+  const url = new URL(raw);
+  const names = url.pathname.split("/").map((name) => fileForms(decodeURIComponent(name)));
+  const changed = new Set([raw]);
+  for (let i = 1; i < names[0].length; i++) {
+    if (names.every((name) => name[i] === name[0])) continue;
+    const variant = new URL(url);
+    variant.pathname = names.map((name) => encodeURIComponent(name[i]).replace(/%3A/gi, ":")).join("/");
+    changed.add(variant.href);
+  }
+  return [...changed];
+}
+
+/** Pi 1.11's `readCandidates` (dist/core/tools/path-utils.js). Vary only the supplied spelling, without probing which entry exists. */
+export function toolPathCandidates(raw: string, cwd: string, home: string, platform: string): string[] | null {
+  try {
+    const candidates = new Set<string>();
+    for (const spelling of fileSpellings(raw)) {
+      const p = toolPath(spelling, cwd, home, platform);
+      if (p === null) return null;
+      candidates.add(p);
+    }
+    return [...candidates];
+  } catch {
+    return null;
+  }
+}
+
+/** `\\?\C:\x` -> `C:\x` (Win32 verbatim prefix); `\\?\UNC\...` is left as is. */
+export function stripVerbatim(p: string): string {
+  return /^\\\\\?\\(?!UNC\\)/i.test(p) ? p.slice(4) : p;
+}
+
+/** Symlinks and short names resolved; a missing tail is kept below its nearest existing ancestor. */
+export function realDeep(abs: string): string {
+  const tail: string[] = [];
+  let cur = stripVerbatim(abs);
+  for (let n = 0; n < 128; n++) {
+    try {
+      let real: string;
+      try {
+        real = fs.realpathSync.native(cur);
+      } catch {
+        real = fs.realpathSync(cur);
+      }
+      real = stripVerbatim(real);
+      return tail.length ? path.join(real, ...tail.reverse()) : real;
+    } catch {
+      const parent = path.dirname(cur);
+      if (parent === cur) return abs;
+      tail.push(path.basename(cur));
+      cur = parent;
+    }
+  }
+  return abs;
 }
 
 /** `p` is `root` or below it, both normalised with `normPath`. */
