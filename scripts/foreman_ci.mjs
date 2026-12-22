@@ -19,11 +19,17 @@ const npm = process.platform === "win32" ? "npm.cmd" : "npm";
 export function launch(cmd, args, extraEnv = {}) {
   const { FOREMAN_TEST_DETACH: _detach, ...env } = { ...process.env, ...extraEnv };
   return new Promise((resolve) => {
-    const child = spawn(cmd, args, { cwd: root, env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true, shell: process.platform === "win32" && cmd.endsWith(".cmd") });
+    let child;
+    try {
+      child = spawn(cmd, args, { cwd: root, env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true, shell: process.platform === "win32" && cmd.endsWith(".cmd") });
+    } catch (error) {
+      resolve({ ok: false, status: null, error, out: `${error.message}\n` });
+      return;
+    }
     const stdout = [];
     const stderr = [];
-    child.stdout.setEncoding("utf8").on("data", (d) => stdout.push(d));
-    child.stderr.setEncoding("utf8").on("data", (d) => stderr.push(d));
+    child.stdout?.setEncoding("utf8").on("data", (d) => stdout.push(d));
+    child.stderr?.setEncoding("utf8").on("data", (d) => stderr.push(d));
     let error;
     child.on("error", (e) => { error = e; });
     child.on("close", (status) => resolve({ ok: status === 0 && !error, status, error, out: stdout.join("") + stderr.join("") + (error ? `${error.message}\n` : "") }));

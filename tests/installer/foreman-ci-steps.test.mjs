@@ -2,8 +2,10 @@
 import { test } from "node:test";
 import "./_sandbox-home.mjs";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import childProcess, { spawnSync } from "node:child_process";
+import { EventEmitter } from "node:events";
 import * as fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -82,14 +84,20 @@ test("--only runs one step and a failing step shows only its captured tail and r
   assert.match(summary, /test:ci failed: 1 step\(s\)/);
 });
 
-test("the launcher captures real Node and npm output without inheriting DETACH", async () => {
+test("the launcher captures Node and stub npm output without inheriting DETACH", async (t) => {
   const r = await ci.launch(process.execPath, ["-e", 'console.log("out=" + process.env.FOREMAN_TEST_DETACH); console.error("err");'], { FOREMAN_TEST_DETACH: "1" });
   assert.equal(r.status, 0, r.out);
   assert.match(r.out, /^out=undefined$/m);
   assert.match(r.out, /^err$/m);
-  const npm = await ci.launch(process.platform === "win32" ? "npm.cmd" : "npm", ["--version"]);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pf-ci-launcher-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const win = process.platform === "win32";
+  const cmd = win ? "npm.cmd" : "npm";
+  const stub = win ? "@echo stub npm %1\r\n" : '#!/bin/sh\nprintf "stub npm %s\\n" "$1"\n';
+  fs.writeFileSync(path.join(dir, cmd), stub, { mode: 0o755 });
+  const npm = await ci.launch(cmd, ["--version"], { PATH: dir });
   assert.equal(npm.status, 0, npm.out);
-  assert.match(npm.out, /^\d+\.\d+\.\d+/m);
+  assert.equal(npm.out.trim(), "stub npm --version");
 });
 
 test("a launch error fails its step and prints the spawn error", async (t) => {
@@ -104,6 +112,35 @@ test("a launch error fails its step and prints the spawn error", async (t) => {
   assert.match(summary, /FAIL unit: stub launch/);
   assert.match(summary, /spawn .*pf-ci-missing-command.* ENOENT/);
 });
+
+for (const [label, code] of [["a synchronous spawn exception", "E2BIG"], ["a spawn error without capture pipes", "EMFILE"]]) {
+  test(`${label} fails its step and preserves the ordered summary`, async (t) => {
+    const error = Object.assign(new Error(`injected spawn ${code}`), { code });
+    const spawn = t.mock.method(childProcess, "spawn", () => {
+      if (code === "E2BIG") throw error;
+      const child = new EventEmitter();
+      child.on("error", () => {}); // Keep the injected error local even if launch fails before attaching its listener.
+      process.nextTick(() => {
+        child.emit("error", error);
+        child.emit("close", -1);
+      });
+      return child;
+    });
+    syncBuiltinESMExports();
+    t.after(() => {
+      spawn.mock.restore();
+      syncBuiltinESMExports();
+    });
+    const calls = logLines(t);
+    const steps = stubSteps({ ruff: STEPS.find(({ name }) => name === "ruff").run });
+    assert.equal(await ci.runSteps(null, steps), 1);
+    const summary = printed(calls);
+    assert.deepEqual(summary.filter((line) => /^(PASS|FAIL|SKIP) /.test(line)).map((line) => line.split(":")[0]),
+      STEPS.map(({ name }) => `${name === "ruff" ? "FAIL" : "PASS"} ${name}`));
+    assert.ok(summary.includes(error.message));
+    assert.ok(summary.includes("test:ci failed: 1 step(s)"));
+  });
+}
 
 // Run the actual CLI and wrapper from a tiny checkout so --only installer has just one test.
 function fixture(t) {
