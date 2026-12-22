@@ -1963,7 +1963,10 @@ export default class ForemanAgents extends View {
       const machine = machineOf(g);
       const rec = this.radar.get(machine ?? "local");
       // Unread pages across this section's sessions: an accent pill "N new" (hidden at 0); a click opens the list window with only those pages.
-      const unread = g.members.flatMap((a) => { const tr = trees.get(a.address); return tr ? this.unreadSessions([...(tr.root ? [tr.root] : []), ...tr.items]) : []; });
+      const unread = g.members.flatMap((a) => {
+        const tr = trees.get(a.address);
+        return tr ? this.unreadSessions(tr.root ? [{ ...tr.root, address: a.address }] : tr.items) : [];
+      });
       const total = unread.reduce((n, e) => n + e.n, 0);
       const out = [sectionHead(t, g.id, g.label, { rule })
         .when(total > 0, (el) => el.child(h_flex().id(`new:${g.id}`).flex_none().h(16).px(6).items_center().rounded(8).border(1).border_color(t.accent + "55").bg(t.accent + "2e")

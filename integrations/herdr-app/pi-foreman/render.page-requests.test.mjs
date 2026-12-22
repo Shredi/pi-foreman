@@ -62,6 +62,53 @@ function allPages(sidebar, ref) {
   return index => list.openPage(props.pages[index], cx);
 }
 
+function findById(el, prefix) {
+  if (!el || typeof el !== 'object') return;
+  if (el.props?.id?.startsWith(prefix)) return el;
+  return el.kids?.map(k => findById(k, prefix)).find(Boolean) ?? findById(el.contentEl, prefix);
+}
+
+function unreadJoinedRoot() {
+  const sidebar = setup();
+  world.terminals = [{ address: 't1', state: 'live' }, { address: 't2', state: 'live', foreground: { pid: 123 } }];
+  world.panes = [{ pane: 'p2', terminal: 't2', tab: 'A' }, { pane: 'p1', terminal: 't1', tab: 'B' }];
+  world.focus = { terminal: 't1', tab: 'B', pane: 'p1' };
+  world.agents = [{ address: 't2', pane: 'p2', tab: 'A', space: 's', status: 'idle', app: 'pi' }];
+  // The root joins by PID, with no hcTerminal on either radar session.
+  const childDir = '/show/child';
+  const child = sess('child', 'Child', { parent: 'root', show: { dir: childDir } });
+  const root = sess('root', 'Worker', { pid: 123, show: { dir: worker.dir } }, [child]);
+  sidebar.radar.set('local', { ok: true, tree: [treeOf(root)], openPrs: [], tried: Date.now() });
+  sidebar.pgs.set(`local|${worker.dir}`, { idx: { pages: [plan, note] } });
+  sidebar.pgs.set(`local|${childDir}`, { idx: { pages: [plan] } });
+  const view = sidebar.render(cx);
+  findById(view, 'new:').props.on_click({}, cx);
+  const props = world.overlays.at(-1).props;
+  const pages = boot(props).render(cx);
+  return { sidebar: view, pages, childRow: props.pages.find(p => p.dir === childDir) };
+}
+
+test('N new for a joined root raises its tab and focuses its pane, without giving its address to its child', async () => {
+  const { pages, childRow } = unreadJoinedRoot();
+  findById(pages, 'pw-0-plan').props.on_click({}, cx); await tick();
+  assert.deepEqual(world.runCalls, [['tab.select', { id: 'A' }], ['pane.focus', { pane: 'p2' }]]);
+  assert.equal(childRow.target.address, null);
+});
+
+test('a fast sidebar Note click supersedes a slow N new Plan click for the same joined root', async () => {
+  const { sidebar, pages } = unreadJoinedRoot();
+  const pending = Promise.withResolvers();
+  const raw = world.execFn;
+  world.execFn = (cmd, args) => args[0] === 'pages' && args[2].endsWith('/plan.html') ? pending.promise : raw(cmd, args);
+  findById(pages, 'pw-0-plan').props.on_click({}, cx); await tick();
+  findById(sidebar, 'pg-note:root').props.on_click({}, cx); await tick();
+  pending.resolve(ok(url(plan.file))); await tick();
+  assert.deepEqual(opens().map(([, args]) => args[3]), [url(note.file)]);
+  assert.deepEqual(actions(), [['pane.focus', { pane: 'p2' }]]);
+  assert.ok(seen(note.id));
+  assert.equal(seen(plan.id), undefined);
+});
+
 for (const kept of [true, false]) test(`Rule 1: a newer sidebar click wins when the All Pages target is ${kept ? 'kept' : 'parked'}`, async () => {
   const sidebar = setup();
   place(!kept);
