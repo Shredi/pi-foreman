@@ -116,7 +116,7 @@ export function criticBlock(questions: readonly string[]): string {
  * head that FAIL reviewed; null when it is unknown.
  */
 export function reReviewLine(sha: string | null): string {
-  return `[pi-foreman re-review] Review the revision diff since ${sha ?? "the reviewed head"} and run the tests the fix touches, and the full suites again when the fix since the last review can affect them.\n`;
+  return `[pi-foreman re-review] Review the revision diff since ${sha ?? "the reviewed head"} and run the tests the fix touches and the tests a CI failure named; run the full suites again only when the task asks, when the repository's CI does not test pull requests, or when you cannot tell.\n`;
 }
 
 const REVIEW_TAGS = /\[(high-stakes|pre-pr|second-opinion|plan-review)\]/gi;
