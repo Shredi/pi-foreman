@@ -69,10 +69,14 @@ export function pruneSeen(seen, listed, good) {
 
 // ---- the owner of a browser view -----------------------------------------------------------------------------------------
 
+// A mod pane or an addressless session does not identify a terminal.
+export const termId = (v) => typeof v === "string" && v !== "" ? v : null;
+export const sameTerminal = (a, b) => termId(a) !== null && a === b;
+
 /** The `run` calls that bring the tab of `terminal` forward: `space.select {id}` when its space is not the shown one, `tab.select {id}` when its tab is not
  *  its space's shown one; `[]` when both are shown or the terminal is in no tab. Selecting changes what is shown only: it closes or hides no float or popup. */
 export function raiseCalls(panes, spaces, terminal) {
-  const tab = (Array.isArray(panes) ? panes : []).find((p) => typeof terminal === "string" && terminal !== "" && p?.terminal === terminal)?.tab;
+  const tab = (Array.isArray(panes) ? panes : []).find((p) => sameTerminal(p?.terminal, terminal))?.tab;
   if (typeof tab !== "string") return [];
   for (const s of Array.isArray(spaces) ? spaces : []) {
     const t = (Array.isArray(s?.tabs) ? s.tabs : []).find((x) => x?.id === tab);
@@ -89,13 +93,13 @@ export function raiseCalls(panes, spaces, terminal) {
  *  (`herdr.d.ts`). A popup, float or hidden terminal has no pane, a remote one sits in a space with a machine. herdr-web-browser finds its owner in the tabs
  *  and, when it is in none, splits whatever pane has focus (possibly a remote one), so only a placed local terminal may be an owner. */
 export function placedLocal(panes, spaces, terminal) {
-  if (typeof terminal !== "string" || terminal === "") return false;
+  if (!termId(terminal)) return false;
   const tabs = new Set();
   for (const s of Array.isArray(spaces) ? spaces : []) {
     if (!s || (s.machine !== null && s.machine !== undefined && s.machine !== "")) continue;
     for (const t of Array.isArray(s.tabs) ? s.tabs : []) if (typeof t?.id === "string") tabs.add(t.id);
   }
-  return (Array.isArray(panes) ? panes : []).some((p) => p?.terminal === terminal && tabs.has(p.tab));
+  return (Array.isArray(panes) ? panes : []).some((p) => sameTerminal(p?.terminal, terminal) && tabs.has(p.tab));
 }
 
 /** The owner terminal of a browser open in herdr tab `tab`: the stored owner of that tab while its terminal still exists (`live`: a Set of addresses), is
@@ -103,23 +107,23 @@ export function placedLocal(panes, spaces, terminal) {
  *  tab (a browser view never). Only a terminal for which `placed(address)` holds (a tab of this computer; default: any) is picked: a clicked popup terminal
  *  or a focused remote one gives none. `{owner, store}`: store is true when a new owner was picked for the tab of the click and is to be kept. */
 export function chooseOwner({ stored, live, isBrowser, tab, focusedTab, focusedTerm, clicked, placed = () => true, parentOf = () => null }) {
-  const ok = (a) => typeof a === "string" && a !== "" && !isBrowser(a) && placed(a);
-  if (typeof stored === "string" && live.has(stored) && ok(stored)) return { owner: stored, store: false };
+  const ok = (a) => termId(a) !== null && !isBrowser(a) && placed(a);
+  if (termId(stored) && live.has(stored) && ok(stored)) return { owner: stored, store: false };
   const onTab = focusedTab === tab || tab === "" || tab === undefined || tab === null;
   let origin = null; // a clicked popup/float terminal sits in no tab: its parent (opener), up to 4 levels, standing in; a remote one ends the walk with no owner
   let remoteOrigin = false;
-  if (typeof clicked === "string" && clicked !== "" && !ok(clicked)) {
+  if (termId(clicked) && !ok(clicked)) {
     let a = clicked;
     for (let i = 0; i < 4; i++) {
       a = parentOf(a);
-      if (typeof a !== "string" || a === "") break;
+      if (!termId(a)) break;
       if (a.includes("/")) { remoteOrigin = true; break; }
       if (ok(a)) { origin = a; break; }
     }
   }
   if (remoteOrigin) return { owner: null, store: false };
   const pick = [onTab ? focusedTerm : null, clicked, origin].find(ok) ?? origin ?? (ok(focusedTerm) ? focusedTerm : null);
-  return { owner: pick, store: pick !== null && pick !== undefined && (onTab || pick === clicked || pick === origin) && typeof tab === "string" && tab !== "" };
+  return { owner: pick, store: Boolean(termId(pick) && (onTab || sameTerminal(pick, clicked) || sameTerminal(pick, origin)) && typeof tab === "string" && tab !== "") };
 }
 
 /** True when the herdr tab `tab` is on another computer: its space's `machine` is set (`spaces()`, `herdr.d.ts` SpaceInfo.machine; null is this computer).
@@ -127,7 +131,7 @@ export function chooseOwner({ stored, live, isBrowser, tab, focusedTab, focusedT
 export function tabIsRemote(spaces, tab, owner) {
   const space = (Array.isArray(spaces) ? spaces : []).find((s) => Array.isArray(s?.tabs) && s.tabs.some((t) => t?.id === tab));
   if (space) return typeof space.machine === "string" && space.machine !== "";
-  return [tab, owner].some((a) => typeof a === "string" && a.includes("/"));
+  return (typeof tab === "string" && tab.includes("/")) || termId(owner)?.includes("/") === true;
 }
 
 // ---- the list window ------------------------------------------------------------------------------------------------------
@@ -138,9 +142,10 @@ export function windowPages(sessions, seen, unreadOnly) {
   const out = [];
   for (const s of sessions) {
     const of = seenOfDir(seen, s.machine, s.dir);
+    const target = s.target ? { ...s.target, address: termId(s.target.address), parent: termId(s.target.parent) } : null;
     for (const p of s.pages) {
       if (unreadOnly && !pageUnseen(p, of)) continue;
-      out.push({ machine: s.machine ?? null, dir: s.dir, session: s.label ?? "", target: s.target ?? null, tab: s.tab ?? "", owner: s.owner ?? null, remote: s.remote === true, id: p.id, kind: p.kind, file: p.file, title: p.title, state: p.state, version: p.version, at: p.at });
+      out.push({ machine: s.machine ?? null, dir: s.dir, session: s.label ?? "", target, tab: s.tab ?? "", owner: termId(s.owner), remote: s.remote === true, id: p.id, kind: p.kind, file: p.file, title: p.title, state: p.state, version: p.version, at: p.at });
     }
   }
   return out;
@@ -164,7 +169,9 @@ export function paneRenames(panes, names, goodRead, previous) {
       continue;
     }
     if (!good(p.pane)) continue;
-    const name = names.get(p.terminal) || "";
+    const terminal = termId(p.terminal);
+    if (!terminal) continue;
+    const name = names.get(terminal) || "";
     if (name && actual !== name && (!actual || entry?.managed === actual)) {
       calls.push({ pane: p.pane, name });
       owners[p.pane] = { managed: name };
@@ -182,12 +189,14 @@ export function paneRenames(panes, names, goodRead, previous) {
 export function trackAgents(changed, list, now) {
   let next = changed;
   for (const a of list) {
+    const address = termId(a.address);
+    if (!address) continue;
     const s = a.status === "done" ? "idle" : a.status;
-    const prev = next[a.address];
+    const prev = next[address];
     const at = Number.isFinite(a.since) ? a.since : prev && prev.s === s ? prev.at : now;
     if (prev && prev.s === s && prev.at === at) continue;
     if (next === changed) next = { ...changed };
-    next[a.address] = { s, at };
+    next[address] = { s, at };
   }
   return next;
 }

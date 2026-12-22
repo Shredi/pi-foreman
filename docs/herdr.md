@@ -386,7 +386,7 @@ What outlives a closed tab, and what does not:
 
 - A selfclean helper (`selffinish`) outlives pi on purpose.
 - A local `hc run --keep --outlive-parent` session survives by design; `prune` only marks it.
-- The mod's own `hc run` attach is not killed on tab close (the mod has no `close()`); the remote `hc events` ends with pi.
+- The mod's own `hc run` attach is not killed on tab close; the remote `hc events` ends with pi.
 - Presence and status probes are killed when they time out.
 - Gap: `worktree sweep` protects a tree only while a live session file uses it, so a `bg_run` task inside a removed tree is not protected.
 

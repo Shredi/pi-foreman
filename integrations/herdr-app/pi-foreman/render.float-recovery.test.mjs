@@ -277,8 +277,8 @@ test('a late viewer ID arriving during the pre-ID sweep is verified on the next 
   assert.deepEqual(gc(), [], 'browser open was never attempted');
 });
 
-for (const exited of [false, true]) test(`sidebar reaps ${exited ? 'an exited' : 'a timed-out'} abandoned spawn without a caller close`, async () => {
-  const { boot, cx, hc, advance } = setup();
+for (const exited of [false, true]) test(exited ? 'sidebar reaps an exited superseded spawn without a caller close' : 'elapsed startup does not abandon a live caller', async () => {
+  const { boot, cx, hc } = setup();
   const sidebar = boot();
   const pending = Promise.withResolvers();
   const raw = world.execFn;
@@ -293,24 +293,25 @@ for (const exited of [false, true]) test(`sidebar reaps ${exited ? 'an exited' :
     sidebar.floats.begin(child.address); // A newer request abandoned this one without a view close.
   }
   else {
-    sidebar.floats.sweep(cx); await tick();
-    assert.equal(record().state, 'spawning', 'live spawn before its deadline');
+    // Rule 2: wall time is not caller liveness, even past the old 20 s deadline.
     world.shared[KEY].viewers[v.token] = { ...record(), startedAt: Date.now() - 21000 };
-    world.terminals = []; // Absence from the UI snapshot does not imply death.
+    world.terminals.pop();
+    hc.delete(v.viewer);
   }
   sidebar.floats.sweep(cx); await tick();
   if (!exited) {
-    assert.equal(record()?.state, 'closing');
-    assert.deepEqual(coreKills(), [['kill', v.viewer, '--json']]);
-    assert.deepEqual(gc(), []);
-    hc.delete(v.viewer);
-    await advance(100);
-  } else assert.deepEqual(kills(), []);
+    assert.equal(record()?.state, 'spawning');
+    assert.deepEqual([coreKills(), gc()], [[], []]);
+    pending.resolve(ok()); await tick();
+    assert.equal(world.execCalls.filter(([cmd]) => cmd === 'xdg-open').length, 1);
+    assert.deepEqual(world.runCalls.filter(([cmd]) => cmd === 'terminal.peek'), [['terminal.peek', { terminal: child.address }]]);
+  }
+  assert.deepEqual(kills(), []);
   assert.deepEqual(gc(), gcCalls);
   assert.deepEqual(world.unlinks, [v.signalPath]);
   assert.equal(record(), undefined);
   pending.resolve(ok()); await tick();
-  assert.deepEqual([world.overlays, world.writes], [[], []]);
+  assert.deepEqual([world.overlays, world.writes.filter(([path]) => path === v.signalPath)], [[], []]);
 });
 
 test('the mount ack marks seen before the watchdog even if the user promptly clicks ×', async () => {

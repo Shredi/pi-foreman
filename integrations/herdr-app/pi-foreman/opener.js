@@ -7,6 +7,7 @@
 // line in <app home>/mods/pi-foreman/cache/opener.log. The plugin is found on PATH, then in <home>/.local/bin (its `install-cli` target); nothing of it
 // is read or vendored.
 import { openFailure, maskSecret } from "./model.js";
+import { sameTerminal, termId } from "./logic.js";
 
 export const PLUGIN = "herdr-web-browser";
 const PLUGIN_TIMEOUT_MS = 10000;
@@ -18,6 +19,7 @@ const LOG_KEEP = 64000; // characters of the log kept: the newest lines
 const LOG_FIELD = 300; // a logged text is cut here
 
 const guard = (f, fallback) => { try { return f(); } catch { return fallback; } };
+const alwaysCurrent = () => true;
 const cut = (v, n = LOG_FIELD) => String(v ?? "").slice(0, n);
 // A served page URL is `<base>/<26 base32 characters>/<file>` (the base may carry a path prefix): that secret never reaches the log (docs/pages.md, no request log for the same reason).
 
@@ -140,13 +142,15 @@ export function createOpener(host) {
 
   /** One JSON line `{at, ...entry}` appended to <app home>/mods/pi-foreman/cache/opener.log (the newest LOG_KEEP characters). A write that fails is dropped:
    *  the log helps the owner, it never stops an open. */
-  async function log(entry) {
+  async function log(entry, isCurrent = alwaysCurrent) {
     try {
+      if (!isCurrent()) return;
       const app = guard(() => appHome(), "");
       if (!app) return;
       const sep = app.includes("\\") && !app.includes("/") ? "\\" : "/";
       const path = [app.replace(/[\\/]+$/, ""), ...SLOT_DIR.slice(0, 3), LOG_FILE].join(sep);
       const prev = await readTextFile(path);
+      if (!isCurrent()) return;
       const line = JSON.stringify({ at: new Date(now()).toISOString(), ...Object.fromEntries(Object.entries(entry).map(([k, v]) => [k, typeof v === "string" ? cut(maskSecret(v)) : v])) });
       await writeTextFile(path, `${prev ?? ""}${line}\n`.slice(-LOG_KEEP), prev);
     } catch { /* not logged */ }
@@ -163,13 +167,15 @@ export function createOpener(host) {
 
   /** The plugin binary: `herdr-web-browser` on PATH, then in `<home>/.local/bin`; the first that answers `--version` with 0 wins and is kept for the run.
    *  A miss is looked up again after one minute (not before). `{bin, why}`: bin null with why "not found" or the last exit text. */
-  async function pluginBinary() {
+  async function pluginBinary(isCurrent = alwaysCurrent) {
+    if (!isCurrent()) return { bin: null, why: "" };
     if (found !== null) return { bin: found, why: "" };
     if (missAt !== null && now() - missAt < MISS_RECHECK_MS) return { bin: null, why: missWhy };
     const candidates = [PLUGIN, ...pluginPaths(guard(() => home(), ""), platformOf(window))];
     let why = "not found";
     for (const c of candidates) {
       const p = await probe(c);
+      if (!isCurrent()) return { bin: null, why: "" };
       if (p.bin) { found = p.bin; missAt = null; return { bin: p.bin, why: "" }; }
       if (p.why !== "not found") why = p.why;
     }
@@ -187,27 +193,29 @@ export function createOpener(host) {
     } catch (e) { return { ok: false, why: `browser pane: ${openFailure(e) || "failed"}` }; }
   }
 
-  function openViewer(bin, owner, url) {
+  function openViewer(bin, owner, url, isCurrent = alwaysCurrent) {
+    if (!isCurrent() || !termId(owner)) return { ok: false, why: "browser pane: no owner terminal" };
     if (!SAFE_PLUGIN_URL.test(url) || url.length > 2048) return { ok: false, why: "not a plain http(s) or file URL" };
     return viaPlugin(bin, owner, url, false);
   }
 
   // Released 1.8.1 runs dead-owner GC as a side effect of `tabs`; do not launch Chrome just to clean up.
-  async function gcViewers(bin) {
+  async function gcViewers(bin, owns = alwaysCurrent) {
     try {
+      if (!owns()) return;
       const r = await exec(bin, ["--json", "status"], { timeout: VERSION_TIMEOUT_MS });
-      if (r?.code === 0 && JSON.parse(r.stdout)?.running === true) await exec(bin, ["tabs"], { timeout: PLUGIN_TIMEOUT_MS });
+      if (owns() && r?.code === 0 && JSON.parse(r.stdout)?.running === true) await exec(bin, ["tabs"], { timeout: PLUGIN_TIMEOUT_MS });
     } catch { /* best effort: the next browser start can clean the dead owner */ }
   }
 
   // The route of one open: plugin first (never without owner, never for a tab of another computer, never for an owner that `host.placed` says sits in no tab here: the plugin would split the focused pane), else the system opener `argv`.
   // Page clicks can refresh placement after preparing a copy or discovering the plugin.
   async function route(url, argv, ctx) {
-    const current = ctx.current ?? (() => true);
-    if (!current()) return false;
+    const { isCurrent = alwaysCurrent } = ctx;
+    if (!isCurrent()) return false;
     const placementError = ({ remote, owner }) => {
       if (remote === true) return "the browser pane works in tabs of this computer only";
-      if (typeof owner !== "string" || owner === "") return "browser pane: no owner terminal for this tab";
+      if (!termId(owner)) return "browser pane: no owner terminal for this tab";
       if (typeof host.placed === "function" && !guard(() => host.placed(owner), false)) return "browser pane: the owner terminal sits in no tab of this computer";
       return "";
     };
@@ -215,23 +223,24 @@ export function createOpener(host) {
     let why = ctx.systemReason || placementError(ctx);
     let bin = null;
     if (!why) {
-      const f = await pluginBinary();
-      if (!current()) return false;
+      const f = await pluginBinary(isCurrent);
+      if (!isCurrent()) return false;
       if (ctx.resolvePlacement) ctx = { ...ctx, ...ctx.resolvePlacement() };
       why = placementError(ctx);
       if (!why && f.bin) {
         bin = f.bin;
         const first = await viaPlugin(f.bin, ctx.owner, url, true);
-        if (!current()) return false;
+        if (!isCurrent()) return false;
         if (first.ok) {
           // The clicked session's own pane is focused separately. Don't raise a moved owner.
           if (ctx.raiseOwner !== false && typeof host.raise === "function") {
             const now = ctx.resolvePlacement?.() ?? ctx;
-            if (now.owner === ctx.owner && now.tab === ctx.tab && now.raiseOwner !== false) {
-              try { await host.raise(now.owner); } catch (e) { await log({ route: "raise", url, owner: now.owner, bin, reason: `could not show the owner's tab: ${openFailure(e) || "failed"}` }); }
+            if (sameTerminal(now.owner, ctx.owner) && now.tab === ctx.tab && now.raiseOwner !== false) {
+              try { await host.raise(now.owner); }
+              catch (e) { await log({ route: "raise", url, owner: now.owner, bin, reason: `could not show the owner's tab: ${openFailure(e) || "failed"}` }, isCurrent); }
             }
           }
-          return true;
+          return isCurrent();
         }
         why = first.why;
       } else if (!why) why = `browser pane: plugin ${f.why === "not found" ? "not found" : f.why}`;
@@ -240,24 +249,24 @@ export function createOpener(host) {
     if (!argv) {
       // A `file:` link has no system opener by design (only the plugin opens it): the reason is why the plugin did not.
       const reason = why || "no opener for this platform";
-      await log({ route: "failed", url, owner: ctx.owner ?? null, bin, reason });
-      if (current()) guard(() => notify({ title, body: maskSecret(reason), level: "error" }));
+      await log({ route: "failed", url, owner: termId(ctx.owner), bin, reason }, isCurrent);
+      if (isCurrent()) guard(() => notify({ title, body: maskSecret(reason), level: "error" }));
       return false;
     }
     try {
       const r = await exec(argv[0], argv.slice(1), { timeout: OPEN_TIMEOUT_MS });
+      if (!isCurrent()) return false;
       const bad = openFailure(r);
       if (bad) throw new Error(bad);
     } catch (e) {
       const reason = `${why ? `${why}; ` : ""}system browser: ${openFailure(e) || "failed"}`;
-      if (!current()) return false;
-      await log({ route: "failed", url, owner: ctx.owner ?? null, bin, reason });
-      if (current()) guard(() => notify({ title, body: maskSecret(reason), level: "error" }));
+      if (!isCurrent()) return false;
+      await log({ route: "failed", url, owner: termId(ctx.owner), bin, reason }, isCurrent);
+      if (isCurrent()) guard(() => notify({ title, body: maskSecret(reason), level: "error" }));
       return false;
     }
-    if (!current()) return false;
-    await log({ route: "system", url, owner: ctx.owner ?? null, bin, reason: why });
-    if (!current()) return false;
+    await log({ route: "system", url, owner: termId(ctx.owner), bin, reason: why }, isCurrent);
+    if (!isCurrent()) return false;
     const key = String(ctx.session ?? "");
     if (!noticed.has(key)) {
       noticed.add(key);
@@ -269,9 +278,11 @@ export function createOpener(host) {
   /** Opens an http(s) page URL (the served page): `true` when something opened it. A `file:` URL goes to the plugin only; the system opener takes
    *  http(s) addresses (a copy of the page is `openCopy`'s). */
   async function openUrl(url, ctx = {}) {
+    const { isCurrent = alwaysCurrent } = ctx;
+    if (!isCurrent()) return false;
     if (typeof url !== "string" || url.length > 2048 || !SAFE_PLUGIN_URL.test(url)) {
-      await log({ route: "refused", url: String(url ?? ""), owner: ctx.owner ?? null, reason: "URL not a plain http(s) or file address" });
-      if (ctx.current?.() !== false) guard(() => notify({ title: "Could not open the page", body: "the address is not a plain http(s) or file URL", level: "error" }));
+      await log({ route: "refused", url: String(url ?? ""), owner: termId(ctx.owner), reason: "URL not a plain http(s) or file address" }, isCurrent);
+      if (isCurrent()) guard(() => notify({ title: "Could not open the page", body: "the address is not a plain http(s) or file URL", level: "error" }));
       return false;
     }
     return route(url, pageUrlArgv(platformOf(window), url), ctx);
@@ -280,8 +291,8 @@ export function createOpener(host) {
   /** Writes `html` into the next of the eight slot files and opens that copy: `file:` URL in the plugin, the platform opener on the path otherwise.
    *  `true` when something opened it. */
   async function copyPage(html, ctx) {
-    const current = ctx.current ?? (() => true);
-    if (!current()) return null;
+    const { isCurrent = alwaysCurrent } = ctx;
+    if (!isCurrent()) return null;
     const app = guard(() => appHome(), "");
     const copy = slotPath(app, slot, prefix);
     const os = platformOf(window);
@@ -294,13 +305,13 @@ export function createOpener(host) {
     slot = (slot + 1) % SLOTS;
     try {
       const have = await readTextFile(copy);
-      if (!current()) return null;
+      if (!isCurrent()) return null;
       await writeTextFile(copy, html, have);
     } catch {
-      if (current()) guard(() => notify({ title: "Could not open the page", body: "the copy could not be written", level: "error" }));
+      if (isCurrent()) guard(() => notify({ title: "Could not open the page", body: "the copy could not be written", level: "error" }));
       return null;
     }
-    return current() ? { url, argv } : null;
+    return isCurrent() ? { url, argv } : null;
   }
 
   async function openCopy(html, ctx = {}) {

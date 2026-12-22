@@ -1,23 +1,30 @@
 // The child-page window has three independent copies: the click can come from the sidebar or
 // All Pages, and the title bar owns the close hook. Shared state contains terminal IDs, not URLs.
-import { appHome, closeOverlay, openOverlay, panes, run, setShared, shared, terminals, window, writeTextFile } from "herdr";
+import { appHome, closeOverlay, openOverlay, run, setShared, shared, terminals, window, writeTextFile } from "herdr";
 import { randomUUID } from "crypto";
 import { exists, unlink } from "fs/promises";
 import { floatSignalPath, floatViewerArgv, platformOf } from "./opener.js";
+import { sameTerminal, termId } from "./logic.js";
 
 const KEY = "pi-foreman.floatOwner";
 const GRACE = 3000;
-const SPAWN_DEADLINE = 20000; // The launcher gives up 15 s after it starts waiting for the signal.
+const ORPHAN_IO_GRACE = 20000; // Bound recovery of abandoned host I/O, not live page requests.
 const STEP = 100;
 const ignore = (f) => { try { return f(); } catch { /* UI or storage unavailable */ } };
-const live = () => terminals().filter((t) => t.state === "live" && typeof t.address === "string" && !t.address.includes("/"));
-const present = (id) => live().some((t) => t.address === id);
+const live = () => terminals().filter((t) => t.state === "live" && termId(t.address) && !t.address.includes("/"));
+const present = (id) => live().some((t) => sameTerminal(t.address, id));
 const labels = ({ child, token }) => ({ "pi-foreman-role": "float-viewer", "pi-foreman-child": child, "pi-foreman-token": token });
 
 function state() {
   const saved = shared(KEY) ?? ignore(() => JSON.parse(globalThis.localStorage.getItem(KEY)));
   return { bootId: saved?.bootId ?? null, seqByChild: { ...saved?.seqByChild }, activeByChild: { ...saved?.activeByChild }, viewers: { ...saved?.viewers } };
 }
+
+function pageRequest(key, seq, bootId) {
+  return { key, seq, bootId, isCurrent: (s = state()) => s.bootId === bootId && Object.hasOwn(s.seqByChild, key) && s.seqByChild[key] === seq };
+}
+
+const viewerRequest = (v) => pageRequest(v.child, v.gen, v.createdBoot);
 
 function save(s) {
   setShared(KEY, s);
@@ -52,10 +59,12 @@ function windowSpec(entry, title) {
 }
 
 export class ChildFloats {
-  constructor(opener, hc) {
+  constructor(opener, hc, canFloat) {
     this.opener = opener;
     this.hc = hc;
+    this.canFloat = canFloat;
     this.caller = randomUUID();
+    this.requests = new Map();
   }
 
   // The token set belongs to this sidebar boot, not to the state observed when its timer fires.
@@ -78,18 +87,27 @@ export class ChildFloats {
     });
   }
 
-  begin(child) {
+  begin(key) {
+    if (this.closed) return null;
     const s = state();
-    const seq = (s.seqByChild[child] ?? 0) + 1;
-    s.seqByChild[child] = seq;
+    const seq = (Object.hasOwn(s.seqByChild, key) ? s.seqByChild[key] : 0) + 1;
+    s.seqByChild = { ...s.seqByChild, [key]: seq };
+    const request = pageRequest(key, seq, s.bootId);
+    this.requests.set(key, request);
     save(s);
-    return { child, seq, current: () => !this.closed && state().seqByChild[child] === seq };
+    return request;
   }
 
   closeCaller() {
     this.closed = true;
     const s = state();
     let changed = false;
+    // Revoke only our current tokens. This is visible even to a watchdog running in another view.
+    for (const request of this.requests.values()) if (request.isCurrent(s)) {
+      s.seqByChild[request.key]++;
+      changed = true;
+    }
+    this.requests.clear();
     for (const v of Object.values(s.viewers)) {
       const spawning = v.caller === this.caller && v.state === "spawning";
       const reaping = v.reaping?.caller === this.caller;
@@ -103,21 +121,26 @@ export class ChildFloats {
   mount({ child, token, gen }) {
     const s = state();
     const v = s.viewers[token];
-    if (s.activeByChild[child] === token && v?.gen === gen && v.state === "active" && (!v.mounted || v.bootId !== s.bootId)) {
+    if (!sameTerminal(v?.child, child) || s.activeByChild[child] !== token || v.gen !== gen || v.state !== "active") return;
+    // A surviving bar can re-adopt its window after a new boot, but cannot acknowledge a stale click.
+    const current = viewerRequest(v).isCurrent(s);
+    if (!current && v.createdBoot === s.bootId) return;
+    if (!v.mounted || v.bootId !== s.bootId) {
       patch(token, { mounted: true, bootId: s.bootId });
-      if (!v.mounted && s.seqByChild[child] === gen) return v.watch?.page;
+      if (!v.mounted && current) return v.watch?.page;
     }
   }
 
   close({ child, token, gen }, byButton) {
     const s = state();
+    if (!termId(child)) return;
     const v = s.viewers[s.activeByChild[child]];
-    if (!v || v.token !== token || v.gen !== gen || v.state !== "active") return;
+    if (!sameTerminal(v?.child, child) || v.token !== token || v.gen !== gen || v.state !== "active") return;
     const viewerPresent = present(v.viewer);
     const earlyExit = !byButton && present(child) && !viewerPresent;
     // Cancel a watchdog on a genuine close, but not a newer click already in flight or an auto-close
     // caused by the viewer disappearing while the child is still alive.
-    if (!earlyExit && s.seqByChild[child] === gen) s.seqByChild[child]++;
+    if (!earlyExit && viewerRequest(v).isCurrent(s)) s.seqByChild[child]++;
     s.viewers[token] = { ...v, state: "closing", killIssued: viewerPresent, watch: earlyExit ? v.watch : null };
     save(s);
     if (viewerPresent) {
@@ -127,62 +150,59 @@ export class ChildFloats {
   }
 
   async open(request, url, title, page, fallback, cx) {
-    const { child, seq, current } = request;
+    const { key: child, seq, bootId, isCurrent } = request;
+    if (!isCurrent()) return false;
     let token;
-    let overlay;
-    const spawning = () => {
-      const v = state().viewers[token];
-      return current() && v?.state === "spawning" && Date.now() - v.startedAt < SPAWN_DEADLINE;
-    };
-    const paneLess = () => present(child) && !panes().some((p) => p.terminal === child);
+    const paneLess = () => this.canFloat(child);
     const cancel = () => { if (token) patch(token, { state: "closing", watch: null }); return false; };
     const recover = async (reason) => {
-      if (!current()) return cancel();
+      if (!isCurrent()) return cancel();
       if (token) {
         cancel();
-        if (overlay) ignore(() => closeOverlay(overlay));
         await this.reap(token, cx);
-        if (!current()) return false;
+        if (!isCurrent()) return false;
       }
       return fallback(reason);
     };
     try {
-      const { bin } = await this.opener.pluginBinary();
-      if (!current()) return cancel();
+      const { bin } = await this.opener.pluginBinary(isCurrent);
+      if (!isCurrent()) return cancel();
       if (!bin) return recover("browser pane: plugin not available");
       if (!paneLess()) return recover("child session is no longer pane-less");
       const app = appHome();
       token = randomUUID();
       const s = state();
-      const entry = { token, child, viewer: null, gen: seq, caller: this.caller, startedAt: Date.now(), createdBoot: s.bootId, bootId: null, mounted: false, state: "spawning", runPending: true, signalPath: floatSignalPath(app, token), openAttempted: false, browserBin: bin };
+      const entry = { token, child, viewer: null, gen: seq, caller: this.caller, startedAt: Date.now(), createdBoot: bootId, bootId: null, mounted: false, state: "spawning", runPending: true, signalPath: floatSignalPath(app, token), openAttempted: false, browserBin: bin };
       s.viewers[token] = entry;
       save(s);
       const args = floatViewerArgv(platformOf(window), app, bin, entry.signalPath);
       const result = await this.hc(["run", "--json", "--bg", "--no-notify", "--rm", ...Object.entries(labels(entry)).flatMap(([k, v]) => ["--label", `${k}=${v}`]), "--", ...args]);
-      const viewer = result?.code === 0 ? ignore(() => JSON.parse(result.stdout)?.address) : null;
-      patch(token, { runPending: false, ...(typeof viewer === "string" && viewer ? { viewer } : {}) });
-      if (!spawning()) return cancel();
-      if (typeof viewer !== "string" || !viewer) return recover("browser viewer could not start");
+      const viewer = result?.code === 0 ? termId(ignore(() => JSON.parse(result.stdout)?.address)) : null;
+      // Even a stale reply can identify its own launcher for cleanup. It cannot open anything.
+      const current = isCurrent();
+      patch(token, { runPending: false, ...(viewer ? { viewer } : {}), ...(!current ? { state: "closing" } : {}) });
+      if (!current) return false;
+      if (!viewer) return recover("browser viewer could not start");
       if (!paneLess()) return recover("child session is no longer pane-less");
       const seenLive = present(viewer);
       patch(token, { openAttempted: true });
-      const opened = await this.opener.openViewer(bin, viewer, url);
-      if (!spawning()) return cancel();
+      const opened = await this.opener.openViewer(bin, viewer, url, isCurrent);
+      if (!isCurrent()) return cancel();
       if (!opened.ok) return recover(opened.why);
       // A successful plugin reply does not prove that the launcher is still alive.
       // If hc cannot answer, leave the liveness check to the mount watchdog.
       const viewerAlive = await this.matchesViewer(entry, viewer).catch(() => null);
-      if (!spawning()) return cancel();
+      if (!isCurrent()) return cancel();
       if (viewerAlive === false) return recover("browser viewer ended before opening the window");
       if (!paneLess()) return recover("child session is no longer pane-less");
       patch(token, { signalPending: true });
       try { await writeTextFile(entry.signalPath, "1", null); }
-      finally { patch(token, { signalPending: false }); }
-      if (!spawning()) return cancel();
+      finally { patch(token, { signalPending: false, ...(!isCurrent() ? { state: "closing" } : {}) }); }
+      if (!isCurrent()) return false;
       if (!paneLess()) return recover("child session is no longer pane-less");
       const next = state();
       const old = next.activeByChild[child];
-      next.activeByChild[child] = token;
+      next.activeByChild = { ...next.activeByChild, [child]: token };
       if (next.viewers[old]) next.viewers[old] = { ...next.viewers[old], state: "closing" };
       // The bar may acknowledge immediately; the sidebar watches even when All Pages closes.
       // Hand off only the page identity for the seen mark and fallback, never `url`.
@@ -190,56 +210,58 @@ export class ChildFloats {
       next.viewers[token] = { ...next.viewers[token], state: "active", watch };
       save(next);
       // Herdr 0.1.21 cannot pane.focus a terminal in a pane-less layout overlay.
-      overlay = openOverlay(windowSpec(next.viewers[token], title));
+      const overlay = openOverlay(windowSpec(next.viewers[token], title));
       const armed = state().viewers[token]?.watch;
       if (armed) patch(token, { watch: { ...armed, overlay } });
-      return false; // the title bar marks the page seen when it mounts
     } catch {
-      const phase = state().viewers[token]?.state;
-      if (!current() || (token && phase !== "spawning" && phase !== "active")) return cancel();
       return recover("browser viewer could not open the page");
     }
+    return false; // after dispatch, the sidebar alone owns the mount watchdog and its fallback
   }
 
   sweep(cx) {
     const s = state();
-    if (s.bootId !== this.bootId) return;
+    if (this.closed || s.bootId !== this.bootId) return;
     mirror(s); // localStorage is per copy; keep the long-lived sidebar's mirror in step too.
     for (const v of Object.values(s.viewers)) {
       if (this.inherited.has(v.token) || this.watching.has(v.token)) continue;
+      const request = viewerRequest(v);
       if (v.state === "spawning") {
-        // A live caller owns the outcome even if the viewer already exited. A close hook,
-        // newer request, replacement boot, or the deadline hands abandoned spawns to us.
-        if (s.seqByChild[v.child] === v.gen && Date.now() - v.startedAt < SPAWN_DEADLINE) continue;
+        // Until handoff, the live click owns fallback regardless of how long startup takes.
+        if (request.isCurrent(s)) continue;
         patch(v.token, { state: "closing" });
-      } else if (v.watch && v.createdBoot === s.bootId) {
-        if (s.seqByChild[v.child] === v.gen) {
+      } else if (v.watch) {
+        if (request.isCurrent(s)) {
           this.watching.add(v.token);
           cx.spawn(async (cx) => {
-            try { await this.watchMount(v, cx); } finally { this.watching.delete(v.token); }
+            try { await this.watchMount(v, request, cx); } finally { this.watching.delete(v.token); }
           });
           continue;
         }
-        patch(v.token, { state: "closing", watch: null });
+        if (!this.disarm(v)) continue;
       } else if (v.state !== "closing") continue;
       if (v.reaping?.bootId !== s.bootId) cx.spawn((cx) => this.reap(v.token, cx));
     }
   }
 
-  async watchMount(entry, cx) {
-    const { token, child, viewer, gen, watch } = entry;
-    const current = () => { const s = state(); return s.bootId === this.bootId && s.seqByChild[child] === gen; };
-    const request = { child, seq: gen, current };
-    const cancel = () => { if (state().bootId === this.bootId) patch(token, { state: "closing", watch: null }); };
+  disarm(v) {
+    // Closing All Pages revokes its request, not a window that already mounted and is still alive.
+    const keep = v.state === "active" && v.mounted && present(v.viewer);
+    patch(v.token, keep ? { watch: null } : { state: "closing", watch: null });
+    return !keep;
+  }
+
+  async watchMount(entry, request, cx) {
+    const { token, child, viewer, watch } = entry;
+    const { isCurrent } = request;
     let seenLive = watch.seenLive;
     let reason = "browser window did not mount";
     try {
-      for (let left = Math.min(GRACE, watch.deadline - Date.now()); current() && left > 0; left -= STEP) {
+      for (let left = Math.min(GRACE, watch.deadline - Date.now()); isCurrent() && !this.closed && left > 0; left -= STEP) {
         const v = state().viewers[token];
         if (!v?.watch) return;
         const isLive = present(viewer);
-        if (!present(child)) { cancel(); return; }
-        if ((!isLive && seenLive) || v.state !== "active") {
+        if (!present(child) || (!isLive && seenLive) || v.state !== "active") {
           reason = "browser viewer ended before opening the window";
           break;
         }
@@ -247,21 +269,24 @@ export class ChildFloats {
         await cx.sleep(Math.min(left, STEP));
       }
     } catch { reason = "browser window could not be checked"; }
-    if (!current()) { cancel(); return; }
-    if (!present(child)) { cancel(); return; }
-    const v = state().viewers[token];
+    const s = state();
+    if (this.closed || s.bootId !== this.bootId) return;
+    const v = s.viewers[token];
     if (!v?.watch) return;
-    if (v.state === "active" && v.mounted && v.bootId === this.bootId && present(viewer)) {
+    if (!isCurrent(s)) { this.disarm(v); return; }
+    if (v.state === "active" && v.mounted && v.bootId === this.bootId && present(viewer) && present(child)) {
       patch(token, { watch: null });
-    } else {
-      cancel();
-      ignore(() => closeOverlay(v.watch.overlay));
-      await this.reap(token, cx);
-      if (current()) await this.finishPage(watch.page, cx, request, reason);
+      return;
     }
+    // Claim the fallback before cleanup. Cleanup is sidebar-owned even if the caller now closes.
+    patch(token, { state: "closing", watch: null });
+    ignore(() => closeOverlay(v.watch.overlay));
+    await this.reap(token, cx);
+    if (!this.closed && isCurrent()) return this.finishPage(watch.page, cx, request, reason);
   }
 
   async matchesViewer(v, id) {
+    if (!termId(id)) return false;
     const r = await this.hc(["get", id, "--json"]);
     if (r?.code === 3) return false; // hc's not_found; other failures must not drop the saved id.
     if (r?.code !== 0) throw new Error("terminal labels unavailable");
@@ -269,10 +294,11 @@ export class ChildFloats {
     return doc?.state === "live" && Object.entries(labels(v)).every(([k, value]) => doc.labels?.[k] === value);
   }
 
-  async verifiedViewer(v) {
-    if (v.viewer) return await this.matchesViewer(v, v.viewer) ? v.viewer : null;
+  async verifiedViewer(v, owns) {
+    if (termId(v.viewer)) return await this.matchesViewer(v, v.viewer) ? v.viewer : null;
     let failure;
     for (const t of live()) if (!t.status) {
+      if (!owns()) return null;
       try { if (await this.matchesViewer(v, t.address)) return t.address; } catch (e) { failure = e; }
     }
     if (failure) throw failure;
@@ -285,18 +311,19 @@ export class ChildFloats {
     if (!v || v.state !== "closing" || v.reaping?.bootId === s.bootId || this.closed) return;
     const reaping = { bootId: s.bootId, caller: this.caller };
     patch(token, { reaping });
-    const owns = (now) => now.bootId === s.bootId && now.viewers[token]?.reaping?.caller === this.caller;
+    const owns = (now = state()) => now.bootId === s.bootId && now.viewers[token]?.reaping?.caller === this.caller;
     let done = false;
     let retryKill = false;
     let handledViewer = v.viewer;
     try {
       // The app snapshot can lag both spawn and exit. Confirm ownership and wait for exit at hc.
-      const viewer = await this.verifiedViewer(v);
+      const viewer = await this.verifiedViewer(v, owns);
       const checked = state();
-      if (!owns(checked) || checked.viewers[token].viewer !== v.viewer) return;
-      if (!viewer && checked.viewers[token].runPending && Date.now() - v.startedAt < SPAWN_DEADLINE) return;
+      // Compare the saved identity, including the absent pre-ID state, to detect a late hc run reply.
+      if (!owns(checked) || termId(checked.viewers[token].viewer) !== termId(v.viewer)) return;
+      if (!viewer && checked.viewers[token].runPending && Date.now() - v.startedAt < ORPHAN_IO_GRACE) return;
       if (viewer) {
-        if (!v.viewer) patch(token, { viewer });
+        if (!termId(v.viewer)) patch(token, { viewer });
         handledViewer = viewer;
         if (!v.killIssued || v.createdBoot !== s.bootId) {
           if (present(viewer)) run("terminal.kill", { terminal: viewer });
@@ -320,11 +347,12 @@ export class ChildFloats {
       const afterExit = state();
       if (!owns(afterExit)) return;
       // A canceled writer may still finish in the host. Do not unlink before its write settles.
-      if (afterExit.viewers[token].signalPending && Date.now() - v.startedAt < SPAWN_DEADLINE) return;
-      try { await unlink(v.signalPath); } catch (e) { if (await exists(v.signalPath)) throw e; }
-      if (v.openAttempted && owns(state())) {
-        const bin = v.browserBin ?? (await this.opener.pluginBinary()).bin;
-        if (bin && owns(state())) await this.opener.gcViewers(bin);
+      if (afterExit.viewers[token].signalPending && Date.now() - v.startedAt < ORPHAN_IO_GRACE) return;
+      try { await unlink(v.signalPath); } catch (e) { if (owns() && await exists(v.signalPath)) throw e; }
+      if (!owns()) return;
+      if (v.openAttempted) {
+        const bin = v.browserBin ?? (await this.opener.pluginBinary(owns)).bin;
+        if (bin && owns()) await this.opener.gcViewers(bin, owns);
       }
       done = true;
     } catch { /* retry closing from the sidebar, or recover on its next boot */ }
@@ -332,7 +360,7 @@ export class ChildFloats {
       const now = state();
       if (owns(now)) {
         // A late hc run reply may have saved an id while the pre-ID scan or unlink was pending.
-        if (done && now.viewers[token].viewer === handledViewer) {
+        if (done && termId(now.viewers[token].viewer) === termId(handledViewer)) {
           delete now.viewers[token];
           if (now.activeByChild[v.child] === token) delete now.activeByChild[v.child];
         } else now.viewers[token] = { ...now.viewers[token], reaping: null, ...(retryKill ? { killIssued: false } : {}) };
