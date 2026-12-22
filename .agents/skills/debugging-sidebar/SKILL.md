@@ -28,7 +28,7 @@ A full-screen shot holds notifications, other apps and names that are private. A
 - `foreman radar --json`: the registry tree the sidebar joins (`roots[].children[]`, per node `key`, `state`, `sym`, `machine`, `hcTerminal`, `attach`).
 - `hc ls --json`: the terminals (`address`, `parent`, `state`, `status`, `where`); a local `hc attach` mirror of a remote session is one of them.
 - `hc get <t> --json`: one terminal's records.
-- `docs/herdr.md`, section "Agents view": the rules for rows, count, order and the mirror.
+- [herdr-app and herdr-core](../../../docs/herdr.md#herdr-app-and-herdr-core): the rules for sidebar rows, counts, order and remote mirrors.
 
 Go node by node: for each live session in the radar tree, is there one row in the shot, with the state the radar gives (`blocked` or an open ask is Needs you)? Does the "N sessions" count equal the parent plus the rows beneath it? A count above the rows means the model drops a node after counting it: look at what `sessionTree` and `hcChildItems` in `integrations/herdr-app/pi-foreman/model.js` skip (`skip`, `skipKeys`, `isEnded`, hidden status). Then build the same inputs with neutral names in a render test (`render.*.test.mjs` next to `main.js`), watch it fail, and fix the cause.
 
@@ -49,7 +49,7 @@ Check a mod change in the real window without asking the owner to click. `script
    - Reading `status` raw in your own context is fine. Page ids it prints (`/` plus 26 characters of `a-z2-7`) are secret links: mask them before any text leaves the session (PR text, report, result, intercom, shot). `node scripts/herdr_live.mjs status [--errors]` prints it masked.
 4. **Act.** `herdr-app do <command> ...` (or `node scripts/herdr_live.mjs do ...`; `focus <terminal>` for `agent.focus`):
    - `agent.focus --terminal <t>`, `tab.select --id <id>`, `space.select --id <id>`, `pane.focus --pane <id>`, `mod.open --name <mod>` (calling it again closes it).
-   - A mod's own command is `<mod>.<command>`; ours: `pi-foreman.watch`.
+   - A mod command uses `<mod>.<command>`, for example `pi-foreman.watch`. See [Command palette](../../../docs/herdr.md#command-palette) for the focused-session page commands.
    - `overlay.close` with no id closes the top terminal peek. The kept watch window does not close this way: click its ×.
    - A reply `{"error": ...}` means it failed; the helper exits nonzero with the reason.
 5. **Local tab first.** A plugin that splits a pane (a browser plugin's `pane.split`) runs on the focused space's machine. Focus a local tab before it.

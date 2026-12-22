@@ -132,18 +132,64 @@ export function tabIsRemote(spaces, tab, owner) {
 
 // ---- the list window ------------------------------------------------------------------------------------------------------
 
-/** The pages of the list window, one entry per page, each with the tab and owner of its own session (the "N new" list spans several tabs; the window never
- *  asks for the focused terminal). `sessions`: [{machine, dir, label, tab, owner, remote, pages}]; `unreadOnly` keeps the pages not seen at their stamp. */
+/** The pages of the list window, each with its clicked target and (separately) its tab's browser owner.
+ *  `sessions`: [{machine, dir, label, target, tab, owner, remote, pages}]; `unreadOnly` keeps pages not seen at their stamp. */
 export function windowPages(sessions, seen, unreadOnly) {
   const out = [];
   for (const s of sessions) {
     const of = seenOfDir(seen, s.machine, s.dir);
     for (const p of s.pages) {
       if (unreadOnly && !pageUnseen(p, of)) continue;
-      out.push({ machine: s.machine ?? null, dir: s.dir, session: s.label ?? "", tab: s.tab ?? "", owner: s.owner ?? null, remote: s.remote === true, id: p.id, kind: p.kind, file: p.file, title: p.title, state: p.state, version: p.version, at: p.at });
+      out.push({ machine: s.machine ?? null, dir: s.dir, session: s.label ?? "", target: s.target ?? null, tab: s.tab ?? "", owner: s.owner ?? null, remote: s.remote === true, id: p.id, kind: p.kind, file: p.file, title: p.title, state: p.state, version: p.version, at: p.at });
     }
   }
   return out;
+}
+
+// ---- pane labels and native agent ages -------------------------------------------------------------------------------------
+
+/** Plan renames without changing the saved ownership. `goodRead` can name which pane ids have a fresh radar feed. */
+export function paneRenames(panes, names, goodRead, previous) {
+  const good = typeof goodRead === "function" ? goodRead : () => goodRead;
+  const owners = { ...previous };
+  const calls = [];
+  const live = new Set(panes.map((p) => p.pane));
+  for (const id of Object.keys(owners)) if (!live.has(id) && good(id)) delete owners[id];
+  for (const p of panes) {
+    const entry = owners[p.pane];
+    const actual = p.name ?? "";
+    if (entry?.userOwned) continue;
+    if (entry?.managed !== undefined && actual !== entry.managed) {
+      owners[p.pane] = { userOwned: true };
+      continue;
+    }
+    if (!good(p.pane)) continue;
+    const name = names.get(p.terminal) || "";
+    if (name && actual !== name && (!actual || entry?.managed === actual)) {
+      calls.push({ pane: p.pane, name });
+      owners[p.pane] = { managed: name };
+    } else if (!name && entry?.managed === actual) {
+      calls.push({ pane: p.pane, name: "" });
+      delete owners[p.pane];
+    } else if (actual && !entry) {
+      owners[p.pane] = { userOwned: true };
+    }
+  }
+  return { calls, owners };
+}
+
+/** Use the native status time when known; otherwise keep the first local observation of this status. */
+export function trackAgents(changed, list, now) {
+  let next = changed;
+  for (const a of list) {
+    const s = a.status === "done" ? "idle" : a.status;
+    const prev = next[a.address];
+    const at = Number.isFinite(a.since) ? a.since : prev && prev.s === s ? prev.at : now;
+    if (prev && prev.s === s && prev.at === at) continue;
+    if (next === changed) next = { ...changed };
+    next[a.address] = { s, at };
+  }
+  return next;
 }
 
 // ---- served pages ----------------------------------------------------------------------------------------------------------
