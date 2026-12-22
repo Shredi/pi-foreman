@@ -18,10 +18,10 @@ export interface PayloadContext {
 
 type Json = Record<string, unknown>;
 
-/** Resolve a Pi tool path the way Pi does: leading `@` stripped, `~` expanded, relative to cwd. */
+/** Resolve a path relative to cwd, expanding `~` and keeping a leading `@` literal. */
 export function resolveToolPath(raw: unknown, cwd: string, home: string): string | null {
   if (typeof raw !== "string" || !raw) return null;
-  let p = raw.startsWith("@") ? raw.slice(1) : raw;
+  let p = raw;
   if (p === "~") p = home;
   else if (p.startsWith("~/") || p.startsWith("~\\")) p = path.join(home, p.slice(2));
   return path.resolve(cwd, p);

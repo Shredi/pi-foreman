@@ -9,8 +9,7 @@
 // the same dirs (allowedShellDirs).
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { resolveToolPath } from "./payload.ts";
-import { changedPaths, GATED_TOOLS, realDeep, under, workspaceTargets } from "./triage.ts";
+import { GATED_TOOLS, realDeep, resolvedChangedPaths, under, workspaceTargets } from "./triage.ts";
 import { workspaceOf } from "./python.ts";
 
 export type EditMode = "readonly" | "scratchpad" | "bounded";
@@ -70,14 +69,12 @@ export function projectChange(toolName: string, input: Record<string, unknown>, 
 }
 
 /** Changed paths of a gated tool that exist as a file with more than one hard link (a write would land in the other names too). */
-function hardLinked(toolName: string, input: Record<string, unknown>, cwd: string, home: string): string[] {
+function hardLinked(toolName: string, input: Record<string, unknown>, cwd: string, home: string, platform: string): string[] {
   const out: string[] = [];
-  for (const raw of changedPaths(toolName, input)) {
-    const abs = resolveToolPath(raw, cwd, home);
-    if (!abs) continue;
+  for (const { raw, abs } of resolvedChangedPaths(toolName, input, cwd, home, platform)) {
     try {
       const st = fs.statSync(abs);
-      if (st.isFile() && st.nlink > 1) out.push(String(raw));
+      if (st.isFile() && st.nlink > 1) out.push(raw);
     } catch {
       // missing: a new file has no other names
     }
@@ -106,7 +103,7 @@ export function editModeAdvice(mode: EditMode, scratchDir: string): string {
 export function editModeBlock(toolName: string, input: Record<string, unknown>, mode: EditMode, scratchDir: string, opts: { cwd: string; home: string; platform: string }): string | null {
   if (mode === "bounded") return null;
   if (!GATED_TOOLS.has(toolName)) return "";
-  const linked = hardLinked(toolName, input, opts.cwd, opts.home);
+  const linked = hardLinked(toolName, input, opts.cwd, opts.home, opts.platform);
   if (linked.length) return `pi-foreman: ${toolName} on '${linked[0]}' refused: hard-linked file: delegate to a builder.`;
   const realRoot = realDeep(path.resolve(workspaceOf(opts.cwd).root));
   const problem = mode === "scratchpad" ? scratchProblem(realRoot, scratchDir, opts.platform) : "";

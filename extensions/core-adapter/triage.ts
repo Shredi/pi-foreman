@@ -4,7 +4,7 @@
 // (destination) on paths inside the workspace while the tier is untriaged (config default or
 // only escalated by a signal) or standard/heavy. `.workflow/**` (ledger, notes) stays writable.
 //
-// Paths: as given (resolveToolPath) and with symlinks resolved (fs.realpathSync.native, so Windows
+// Paths: as given (including Pi's edit fallbacks) and with symlinks resolved (fs.realpathSync.native, so Windows
 // short names and `\\?\` forms compare too; deepest existing ancestor plus the missing tail), each checked against the workspace root as given and resolved. Either one
 // inside counts, so a symlink cannot carry a write into the workspace. The `.workflow` exemption
 // holds only when the resolved target is below the resolved root's real `.workflow` folder, so a
@@ -16,6 +16,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import type { CeremonyState, Tier } from "./ceremony.ts";
 import { resolveToolPath } from "./payload.ts";
+import { toolPath, toolPathCandidates } from "./pathnorm.ts";
 import { floorOf, isRisk, riskSet } from "./tierfloor.ts";
 import { cleanDialogText } from "./dialogtext.ts";
 import { workspaceOf } from "./python.ts";
@@ -163,11 +164,17 @@ export function under(root: string, p: string, platform: string): boolean {
   return rel === "" || !outside;
 }
 
-/** The paths a gated tool changes. */
-export function changedPaths(toolName: string, input: Record<string, unknown>): unknown[] {
-  if (toolName === "foreman_move") return [input.src, input.dst];
-  if (toolName === "foreman_copy") return [input.dst];
-  return [input.path, input.file_path, input.filePath].filter((v) => v !== undefined);
+/** The paths a gated tool could change, without picking an existing edit target. */
+export function resolvedChangedPaths(toolName: string, input: Record<string, unknown>, cwd: string, home: string, platform: string): { raw: string; abs: string }[] {
+  const extra = toolName === "foreman_move" ? [input.src, input.dst] : toolName === "foreman_copy" ? [input.dst] : [input.file_path, input.filePath];
+  const paths = extra.flatMap((raw) => {
+    const abs = resolveToolPath(raw, cwd, home);
+    return typeof raw === "string" && abs ? [{ raw, abs }] : [];
+  });
+  const raw = input.path;
+  if (typeof raw !== "string") return paths;
+  const candidates = toolName === "edit" ? toolPathCandidates(raw, cwd, home, platform) : toolName === "write" ? [toolPath(raw, cwd, home, platform)] : [];
+  return [...(candidates ?? []).flatMap((abs) => abs ? [{ raw, abs }] : []), ...paths];
 }
 
 /**
@@ -198,13 +205,11 @@ export function workspaceTargets(toolName: string, input: Record<string, unknown
   const root = workspaceOf(cwd).root;
   const roots = [path.resolve(root), realDeep(path.resolve(root))];
   const workflows = workflowDirs(realDeep(path.resolve(cwd)), roots[1], platform);
-  for (const raw of changedPaths(toolName, input)) {
-    const abs = resolveToolPath(raw, cwd, home);
-    if (!abs) continue;
-    const real = realDeep(abs);
-    if (!roots.some((r) => under(r, abs, platform) || under(r, real, platform))) continue;
+  for (const target of resolvedChangedPaths(toolName, input, cwd, home, platform)) {
+    const real = realDeep(target.abs);
+    if (!roots.some((r) => under(r, target.abs, platform) || under(r, real, platform))) continue;
     if (workflows.some((w) => under(w, real, platform) && real !== w)) continue;
-    out.push({ raw: String(raw), abs });
+    out.push(target);
   }
   return out;
 }

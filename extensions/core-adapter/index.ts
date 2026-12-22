@@ -46,7 +46,7 @@ import type { OwnerAnswer, OwnerDeps } from "./gatedialog.ts";
 import { parseShell } from "./shellast.ts";
 import { CHILD_ASK_TIMEOUT_TEXT, CHILD_CALL_ASK_TIMEOUT_TEXT, CHILD_GONE_TEXT, childAskOffText, NO_PANE_TEXT } from "./presencewait.ts";
 import { HANDOFF_CHILD_NAMES, PATH_TOOL_NAMES, readRootsOfGate, tmpRoots } from "./pathrules.ts";
-import { longForm, nativeResolver, toolPath } from "./pathnorm.ts";
+import { longForm, nativeResolver, toolPath, toolPathCandidates } from "./pathnorm.ts";
 import type { GateRoots } from "./pathrules.ts";
 import type { Registration } from "./childext.ts";
 import { forceDetached } from "./detach.ts";
@@ -5126,10 +5126,19 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   /** The self-ruling guard: a session never writes its own parent's ruling file (ruling.ts). Deterministic, so it also runs ahead of the judge for a line nothing else names (the gate handler). */
   function selfRulingBlock(toolName: string, gv: { toolName: string; input: unknown }, ctx: ExtensionContext): { block: true; reason: string } | undefined {
     const rs = sessionFor(ctx);
-    // the path of write and edit as the tool reads it (`@`, `~`, `file://`)
+    if (!rs) return undefined;
     const rin = gv.input as Record<string, unknown>;
-    const rpath = (gv.toolName === "write" || gv.toolName === "edit") && typeof rin?.path === "string" ? toolPath(rin.path, ctx.cwd, os.homedir(), platform) : null;
-    const why = rs && selfRulingRefusal(gv.toolName, rpath !== null ? { ...rin, path: rpath } : rin, ctx.cwd, childDirsOf(rs), platform);
+    const dirs = childDirsOf(rs);
+    const refusal = (input: Record<string, unknown>): string | undefined => selfRulingRefusal(gv.toolName, input, ctx.cwd, dirs, platform);
+    // Only edit can fall back to another spelling; none of those spellings can name this session's ruling.
+    let why: string | undefined;
+    if (gv.toolName === "edit" && typeof rin?.path === "string") {
+      const candidates = toolPathCandidates(rin.path, ctx.cwd, os.homedir(), platform);
+      why = candidates ? candidates.map((path) => refusal({ ...rin, path })).find(Boolean) : refusal(rin);
+    } else {
+      const literal = gv.toolName === "write" && typeof rin?.path === "string" ? toolPath(rin.path, ctx.cwd, os.homedir(), platform) : null;
+      why = refusal(literal === null ? rin : { ...rin, path: literal });
+    }
     if (!why) return undefined;
     rs.trace?.emit({ event: "guard", guard: "self_ruling", toolFamily: toolName, decision: "blocked", ...denyFields(`self_ruling: ${why}`, toolName, gv.input, rs.isChild ? rs.usage.line.role : "foreman", [PKG_ROOT, ctx.cwd]) });
     return repeatedDeny(rs, ctx, why) ?? { block: true, reason: `pi-foreman: ${why}.` };
