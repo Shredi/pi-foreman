@@ -350,8 +350,8 @@ function writeHint(ledgerPath: string | null, cited: readonly string[], text: st
 }
 
 /** Holds taken by foreman bash calls that run `ledger`, by tool call id: released at tool_execution_end or session shutdown. */
-/** D181: stamp of a ledger taken at the tool_call of a full read, by tool call id. */
-const readStamps = new Map<string, FileStamp>();
+/** D181: target and stamp of a ledger taken at the tool_call of a full read, by tool call id. */
+const readStamps = new Map<string, { file: string; stamp: FileStamp }>();
 const ledgerHolds = new Map<string, { gate: LedgerGate; key: string; sid: string }>();
 
 function releaseLedgerHold(toolCallId: string): void {
@@ -4037,6 +4037,17 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     return ![...s.owned.readWrite, ...s.owned.readOnly].some((o) => [o, realOf(o)].some((r) => targets.some((t) => underOwned(r, t, platform))));
   };
 
+  /** The entry Pi's local read/edit selects: only ENOENT lets it try the next spelling. */
+  function existingToolPath(raw: string, cwd: string): string | null {
+    return toolPathCandidates(raw, cwd, os.homedir(), platform)?.find((file) => {
+      try {
+        return fs.lstatSync(file, { throwIfNoEntry: false }) !== undefined;
+      } catch {
+        return true; // Non-ENOENT lookup errors also stop Pi from trying later spellings.
+      }
+    }) ?? null;
+  }
+
   /** Read budget (budget.ts): foreman only; undefined = let the call go on. */
   function readBudgetCheck(s: Session | undefined, ctx: ExtensionContext, toolName: string, callId: string, input: unknown) {
     if (!s || s.isChild || !isReadCall(toolName, input)) return undefined;
@@ -5450,10 +5461,12 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       const rs = sessionFor(ctx);
       const inp = (event.input ?? {}) as Record<string, unknown>;
       if (rs && !rs.isChild && typeof inp.path === "string" && inp.offset === undefined && inp.limit === undefined) {
-        const file = toolPath(inp.path, ctx.cwd, os.homedir(), platform);
+        const file = existingToolPath(inp.path, ctx.cwd);
         const bound = boundLedger(rs.markerDir, rs.id);
-        const st = file && (isLedgerTarget(file) || isBoundLedgerPath(file, bound ?? "")) ? stampOf(file) : null;
-        if (st) readStamps.set(event.toolCallId, st);
+        if (file && (isLedgerTarget(file) || isBoundLedgerPath(file, bound ?? ""))) {
+          const stamp = stampOf(file);
+          if (stamp) readStamps.set(event.toolCallId, { file, stamp });
+        }
       }
     }
     // D181: a host `write` over the bound ledger replaces the whole file from the model's copy; it is refused when the file is not as this session last read or wrote it.
@@ -6279,7 +6292,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           payload.permission_mode = spawnPermissionMode(planModeOn(ctx.sessionManager.getBranch?.() ?? []), agents);
         }
         const outcome = await run(s, ctx, guard, payload, mapping.coreName);
-        const target = guard === "ledger_guard_write" ? resolveToolPath(input.path, ctx.cwd, os.homedir()) : null;
+        const target = guard === "ledger_guard_write" ? strOf((payload.tool_input as Record<string, unknown>).file_path) : "";
         const t = await translateToolCall({
           guard,
           outcome,
@@ -6291,10 +6304,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         if (t.openFailure) notifyOnce(s, ctx, `open:${guard}`, t.openFailure);
         if (outcome.kind === "decision" && outcome.d.decision === "ask") s.trace?.emit({ event: "ask", guard, toolFamily: mapping.coreName, decision: askOutcome(s.isChild, t.result?.reason) });
         if (t.result) return t.result;
-        if (guard === "ledger_guard_write" && typeof input.path === "string" && typeof input.content === "string") {
-          const file = toolPath(input.path, ctx.cwd, os.homedir(), platform);
-          if (file && ownWorkPath(s, file) && ledgerBindTarget(file) && !parseTierHeader(input.content)) return { block: true, reason: LEDGER_TIER_REQUIRED };
-        }
+        if (target && typeof input.content === "string" && ownWorkPath(s, target) && ledgerBindTarget(target) && !parseTierHeader(input.content)) return { block: true, reason: LEDGER_TIER_REQUIRED };
         if (guard === "ledger_guard_spawn" && agents.length > 0) {
           setCeremony(s, afterSpawn(s.ceremony));
           const modelOf = roleModelsOf(input);
@@ -7706,20 +7716,25 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         }
       }
     }
+    const wrotePath = (event.input as Record<string, unknown>).path;
+    const writtenFile = !event.isError && typeof wrotePath === "string"
+      ? event.toolName === "edit" ? existingToolPath(wrotePath, ctx.cwd)
+        : event.toolName === "write" ? toolPath(wrotePath, ctx.cwd, os.homedir(), platform) : null
+      : null;
     // D181: remember the stamp of a ledger this session read in full (taken before the read ran) or wrote itself; harness writes never update it.
     if (owner && !owner.isChild) {
-      const readStamp = readStamps.get(event.toolCallId);
+      const read = readStamps.get(event.toolCallId);
       readStamps.delete(event.toolCallId);
-      const given = (event.input as Record<string, unknown>).path;
-      if (!event.isError && typeof given === "string") {
-        const file = toolPath(given, ctx.cwd, os.homedir(), platform);
+      if (writtenFile) {
         const bound = boundLedger(owner.markerDir, owner.id);
-        if (file && (event.toolName === "write" || event.toolName === "edit") && (isLedgerTarget(file) || isBoundLedgerPath(file, bound ?? ""))) {
-          const st = stampOf(file);
-          if (st) owner.ledgerStamps.set(file, st);
-        } else if (file && event.toolName === "read" && readStamp && (event.details as { truncation?: unknown } | undefined)?.truncation === undefined) {
-          owner.ledgerStamps.set(file, readStamp);
+        if (isLedgerTarget(writtenFile) || isBoundLedgerPath(writtenFile, bound ?? "")) {
+          const st = stampOf(writtenFile);
+          if (st) owner.ledgerStamps.set(writtenFile, st);
         }
+      } else if (read && !event.isError && event.toolName === "read" && typeof wrotePath === "string"
+        && (event.details as { truncation?: unknown } | undefined)?.truncation === undefined
+        && existingToolPath(wrotePath, ctx.cwd) === read.file) {
+        owner.ledgerStamps.set(read.file, read.stamp);
       }
     }
     const bashSnap = bashRulingSnaps.get(event.toolCallId);
@@ -7744,10 +7759,9 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     if (owner && !owner.isChild && event.toolName === "bash") evalOwnAsk(owner);
     let planFormNote = "";
     const wroteFile = !!owner && !owner.isChild && !event.isError && (event.toolName === "write" || event.toolName === "edit");
-    const wrotePath = (event.input as Record<string, unknown>).path;
-    if (owner && wroteFile && typeof wrotePath === "string") {
+    if (owner && wroteFile && writtenFile) {
       const bound = boundLedger(owner.markerDir, owner.id);
-      if (bound && isBoundLedgerPath(resolveToolPath(wrotePath, ctx.cwd, os.homedir()), bound)) bumpLedgerRev(owner); // a direct write of the ledger counts, whatever it changed
+      if (bound && isBoundLedgerPath(writtenFile, bound)) bumpLedgerRev(owner); // a direct write of the ledger counts, whatever it changed
     }
     if (owner && wroteFile && isPlanPath(wrotePath, planOpts(owner, ctx))) {
       owner.trace?.emit({ event: "plan_written", tier: owner.ceremony.tier, by: "foreman" });
@@ -8038,7 +8052,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     try {
       const s = await ensureSession(ctx);
       const input = event.input as Record<string, unknown>;
-      const file = mapping.post.includes("ledger_bind") && typeof changed === "string" ? toolPath(changed, ctx.cwd, os.homedir(), platform) : resolveToolPath(changed, ctx.cwd, os.homedir());
+      const file = mapping.post.includes("ledger_bind") ? writtenFile : resolveToolPath(changed, ctx.cwd, os.homedir());
       // Item 4: a path outside the session's workspace (a child's handoff dir, another checkout) binds no ledger and changes no tier.
       const outside = !!file && (!ownWorkPath(s, file) || !ownWorkPath(s, longForm(platform, file, nativeResolver)));
       let binding: LedgerBinding | undefined;

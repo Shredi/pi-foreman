@@ -1737,6 +1737,21 @@ test("compaction: a models.json contextWindow override (200K) wins over the 1M r
   assert.deepEqual(listCalls(env), []);
 });
 
+for (const other of [{ type: "classifier", api: "typesafe-system-one", contextWindow: 1000000 }, { type: "image", api: "pi-image" }]) {
+  test(`compaction: models.json uses the chat window when a ${other.type} model shares its id`, () => {
+    const env = fresh();
+    seed(env);
+    const id = "claude-opus-5-5";
+    const spec = `anthropic/${id}`;
+    writeCfg(env, { ...CAP150, providers: { anthropic: { roles: { builder: { model: spec } } } } });
+    const models = [{ ...other, id }, { type: "chat", api: "anthropic-messages", id, contextWindow: 200000 }];
+    fs.writeFileSync(path.join(env.agentDir, "models.json"), JSON.stringify({ providers: { anthropic: { models } } }));
+    const r = run(env, [], dataDir(env, { anthropic: ANTHROPIC }));
+    assert.equal(r.code, 0, r.out);
+    assert.equal(overrides(readSettings(env))[spec].reserveTokens, 50000, r.out);
+  });
+}
+
 test("compaction: a models.json models entry with a contextWindow sets the window; an unreadable models.json is one warning and the registry window is used", () => {
   const env = fresh();
   seed(env);

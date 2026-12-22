@@ -176,9 +176,10 @@ test("write hint follows Pi file URLs in bounded mode; dangling link and shell a
   const a = await w.adapter("startup");
   assert.equal((await invoke(a, "foreman_triage", { tier: "trivial", reason: "Small change" })).details.decision, "recorded");
   const file = fileOf(w);
-  for (const raw of [pathToFileURL(file).href + "#section", "@.workflow/LEDGER-new.md", ".workflow/scratch/../LeDgEr_2.MD", ".workflow/ledger.any.md"]) {
+  for (const raw of [pathToFileURL(file).href + "#section", ".workflow/LEDGER-new.md", ".workflow/scratch/../LeDgEr_2.MD", ".workflow/ledger.any.md"]) {
     assert.match((await a.checkCall("write", { path: raw, content: body }))?.reason ?? "", /ledger_tier_required/);
   }
+  assert.equal((await a.checkCall("write", { path: "@.workflow/LEDGER-new.md", content: body }))?.block, undefined);
   await t.test("dangling-link write", async (t) => {
     const alias = path.join(path.dirname(file), "draft.md");
     try {

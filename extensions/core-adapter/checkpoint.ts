@@ -186,10 +186,11 @@ const PLAN_FILE_REFUSAL: Record<FileRefusal, string> = {
   unreadable: "the file cannot be read",
 };
 
-/** Validate a plan path and read the file; the record's hash comes from these bytes. */
+/** Validate a plan reference and read the file; the record's hash comes from these bytes. */
 export function readPlan(raw: unknown, o: PlanOpts): { plan: PlanFile } | { error: string } {
   const f = fold(o.platform);
-  const abs = resolveToolPath(raw, o.cwd, o.home);
+  // In task text, `@` introduces a plan reference; in Pi file-tool inputs it is literal.
+  const abs = resolveToolPath(typeof raw === "string" && raw.startsWith("@") ? raw.slice(1) : raw, o.cwd, o.home);
   if (!abs) return refused("path must be a non-empty string", o.scratchDir);
   const lexRoot = path.resolve(workspaceOf(o.cwd).root);
   const realRoot = realDeep(lexRoot);

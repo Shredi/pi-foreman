@@ -7,6 +7,7 @@
 //   ledger_bind.py         tool_input.file_path, session_id
 //   ledger_guard_stop.py   session_id, cwd, stop_hook_active
 import * as path from "node:path";
+import { toolPath } from "./pathnorm.ts";
 import { mapTool } from "./toolmap.ts";
 
 export interface PayloadContext {
@@ -29,6 +30,10 @@ export function resolveToolPath(raw: unknown, cwd: string, home: string): string
 
 function str(v: unknown): string {
   return typeof v === "string" ? v : "";
+}
+
+function filePath(raw: unknown, pc: PayloadContext): string {
+  return typeof raw === "string" && raw ? toolPath(raw, pc.cwd, pc.home, process.platform) ?? "" : "";
 }
 
 /** Every task text a `subagent` call carries (single, parallel `tasks`, `chain` steps). */
@@ -80,11 +85,11 @@ export function coreToolInput(piTool: string, input: Json, pc: PayloadContext): 
     case "bg_run":
       return { command: str(input.command) };
     case "write":
-      return { file_path: resolveToolPath(input.path, pc.cwd, pc.home) ?? "", content: str(input.content) };
+      return { file_path: filePath(input.path, pc), content: str(input.content) };
     case "edit": {
       const first = Array.isArray(input.edits) && input.edits[0] && typeof input.edits[0] === "object" ? (input.edits[0] as Json) : {};
       return {
-        file_path: resolveToolPath(input.path, pc.cwd, pc.home) ?? "",
+        file_path: filePath(input.path, pc),
         old_string: str(first.oldText),
         new_string: str(first.newText),
       };
