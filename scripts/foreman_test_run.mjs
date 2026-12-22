@@ -156,11 +156,15 @@ export function lightSettings({ env = process.env } = {}) {
   return { slots, maxMinutes: Number.isFinite(m) && m > 0 && (env.FOREMAN_TEST_LIGHT_MAX_MINUTES ?? "").trim() !== "" ? m : 10 };
 }
 
-/** Run cap in minutes of a non-light run: FOREMAN_TEST_LOCK_MAX_MINUTES when positive, else 60 for exactly `npm run test:ci` (the whole CI) in the lock lane, else 30 (a targeted run keeps 30). */
+/** Run cap in minutes of a non-light run: FOREMAN_TEST_LOCK_MAX_MINUTES when positive, else 60 for the whole `test:ci` in the lock lane, else 30. */
 export function runCapMinutes({ env = process.env, cmd, args = [], targeted = false } = {}) {
   const set = Number(env.FOREMAN_TEST_LOCK_MAX_MINUTES);
   if (set > 0) return set;
-  return !targeted && cmd === "npm" && args.length === 2 && args[0] === "run" && args[1] === "test:ci" ? 60 : 30;
+  if (targeted) return 30;
+  const npmCi = cmd === "npm" && args.length === 2 && args[0] === "run" && args[1] === "test:ci";
+  const nodeCi = (cmd === "node" || cmd === process.execPath) && args.length === 1 &&
+    (path.normalize(args[0]) === path.join("scripts", "foreman_ci.mjs") || path.resolve(args[0]) === fileURLToPath(new URL("./foreman_ci.mjs", import.meta.url)));
+  return npmCi || nodeCi ? 60 : 30;
 }
 
 /** NODE_OPTIONS for a node-mode run: the existing value kept, then `--require=<preload>`; JSON quoting escapes `\` and `"` the way node's parser reads them. */
@@ -1779,8 +1783,25 @@ function detachRun(argv, env, started, generic = false) {
   return 0;
 }
 
+/** Report the same spawn-guard results for a locked run and a run under its lock, then discard the counts. */
+function finishSpawnGuard(code, countDir, stopped = false) {
+  if (!countDir) return code;
+  try {
+    if (stopped) return code;
+    const records = readSpawnCounts(countDir);
+    const totals = sumSpawnCounts(records);
+    process.stdout.write(`${spawnSummaryLine(totals)}\n`);
+    const failures = spawnGuardFailures(code, totals, npmCountsByFile(records), titledFiles(records));
+    for (const f of failures) process.stderr.write(`foreman_test_run: ${f}\n`);
+    for (const l of leftoverLines(records)) process.stderr.write(`foreman_test_run: ${l}\n`);
+    return failures.length ? 1 : code;
+  } finally {
+    fs.rmSync(countDir, { recursive: true, force: true });
+  }
+}
+
 /** A run started under a live outer run that holds the lock (env FOREMAN_TEST_OUTER_RUN): the command runs at once, with no lock, record or history line. */
-function runInner(argv, env) {
+async function runInner(argv, env) {
   let a = argv[0] === "--detach" ? argv.slice(1) : argv;
   if (a[0] === "--timeout") a = a.slice(2);
   const targeted = a[0] === "--targeted";
@@ -1804,15 +1825,24 @@ function runInner(argv, env) {
     cmd = process.execPath;
     args = nodeTestArgs(a, targeted ? targetedSettings({ env }).concurrency : testConcurrency({ env }));
   }
+  const { FOREMAN_TEST_NODE_TEST: nodeTest, ...runEnv } = env;
+  let countDir;
+  try {
+    if (a[0] !== "--exec" || (laneFlag && nodeTest === "1")) countDir = fs.mkdtempSync(path.join(os.tmpdir(), "pf-spawn-count-"));
+  } catch (e) {
+    process.stderr.write(`foreman_test_run: no spawn count dir (${e.message})\n`);
+    return 1;
+  }
   process.stderr.write(`foreman_test_run: inside run ${env.FOREMAN_TEST_OUTER_RUN}, which holds the lock; running without the lock\n`);
-  return new Promise((resolve) => {
-    const child = spawn(cmd, args, { stdio: "inherit", env: withoutSessionEnv(Object.fromEntries(Object.entries(env).filter(([k]) => k !== "FOREMAN_TEST_NODE_TEST")), keep), shell: false, windowsHide: true });
+  const code = await new Promise((resolve) => {
+    const child = spawn(cmd, args, { stdio: "inherit", env: countDir ? nodeRunEnv(runEnv, countDir, process.pid, keep) : withoutSessionEnv(runEnv, keep), shell: false, windowsHide: true });
     child.on("error", (e) => {
       process.stderr.write(`foreman_test_run: ${e.message}\n`);
       resolve(127);
     });
     child.on("close", (code, signal) => resolve(signal ? 128 + (os.constants.signals[signal] ?? 0) : (code ?? 1)));
   });
+  return finishSpawnGuard(code, countDir);
 }
 
 async function main(rawArgv, env = process.env) {
@@ -1934,7 +1964,10 @@ async function main(rawArgv, env = process.env) {
   // the started command must not see this run's detach settings (a nested wrapper run gets its own id)
   let runEnv = { ...env };
   for (const k of ["FOREMAN_TEST_RUN_ID", "FOREMAN_TEST_DETACHED", "FOREMAN_TEST_DETACH", "FOREMAN_TEST_GENERIC", "FOREMAN_TEST_OUTER_RUN", "FOREMAN_TEST_LOG_FILE", "FOREMAN_TEST_IDENTITY", "FOREMAN_TEST_IGNORED", "FOREMAN_TEST_OWNER", "FOREMAN_TEST_SESSION_PATHS", "FOREMAN_TEST_NODE_TEST", "FOREMAN_TEST_BASE_BRANCH"]) delete runEnv[k];
-  if (generic) runEnv.FOREMAN_TEST_OUTER_RUN = id;
+  if (generic) {
+    runEnv.FOREMAN_TEST_OUTER_RUN = id;
+    runEnv.FOREMAN_TEST_LOCK_DIR = path.resolve(testStateDir(env));
+  }
   const runsDir = runsDirOf(env);
   const historyDir = historyDirOf(env);
   const record = {
@@ -2248,21 +2281,7 @@ async function main(rawArgv, env = process.env) {
     if (teeLog) child.on("exit", (code, signal) => drainThenFinish(exitOf(code, signal)));
     child.on("close", (code, signal) => finish(exitOf(code, signal)));
   });
-  if (!countDir || signalExit !== undefined) {
-    if (countDir) fs.rmSync(countDir, { recursive: true, force: true });
-    return code;
-  }
-  try {
-    const records = readSpawnCounts(countDir);
-    const totals = sumSpawnCounts(records);
-    process.stdout.write(`${spawnSummaryLine(totals)}\n`);
-    const failures = spawnGuardFailures(code, totals, npmCountsByFile(records), titledFiles(records));
-    for (const f of failures) process.stderr.write(`foreman_test_run: ${f}\n`);
-    for (const l of leftoverLines(records)) process.stderr.write(`foreman_test_run: ${l}\n`);
-    return failures.length ? 1 : code;
-  } finally {
-    fs.rmSync(countDir, { recursive: true, force: true });
-  }
+  return finishSpawnGuard(code, countDir, signalExit !== undefined);
 }
 
 const TEE_DRAIN_MS = 300;
