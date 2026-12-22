@@ -57,8 +57,8 @@ async function runSuite(top, args, coverage) {
     interrupted = sig;
     child.kill(sig);
   };
-  process.on("SIGINT", forward);
-  process.on("SIGTERM", forward);
+  const signals = ["SIGINT", "SIGTERM", "SIGHUP"];
+  for (const signal of signals) process.on(signal, forward);
   try {
     const [code, signal] = await new Promise((resolve, reject) => {
       child.once("error", reject);
@@ -68,8 +68,7 @@ async function runSuite(top, args, coverage) {
     if (code !== 0) throw new Error(`test:node exited ${code}`);
     if (writeError) throw new Error("test:node reported a coverage write error");
   } finally {
-    process.off("SIGINT", forward);
-    process.off("SIGTERM", forward);
+    for (const signal of signals) process.off(signal, forward);
   }
 }
 
@@ -166,6 +165,44 @@ function buildMap(top, coverage, tests) {
   return files;
 }
 
+function claimCoverage(coverage) {
+  // Publish a nonempty directory atomically so a crash cannot leave it without an owner.
+  const owner = `owner-${process.pid}-${Date.now()}`;
+  const staged = fs.mkdtempSync(`${coverage}-`);
+  let entries;
+  try {
+    fs.writeFileSync(path.join(staged, owner), "");
+    try {
+      fs.renameSync(staged, coverage);
+      return owner;
+    } catch (e) {
+      // Rename errors for an occupied directory differ by platform.
+      try { entries = fs.readdirSync(coverage); } catch { throw e; }
+    }
+  } finally {
+    fs.rmSync(staged, { recursive: true, force: true });
+  }
+  const busy = () => new Error(`another recording owns ${coverage}`);
+  const owners = entries.filter((entry) => /^owner-[1-9]\d*-\d+$/.test(entry));
+  if (owners.length !== 1) throw busy();
+  const [previous] = owners;
+  let dead = false;
+  try {
+    process.kill(Number(previous.split("-")[1]), 0);
+  } catch (e) {
+    dead = e.code === "ESRCH";
+  }
+  if (!dead) throw busy();
+  // Claim the exact stale marker before touching any data: only one reclaimer can rename it.
+  try {
+    fs.renameSync(path.join(coverage, previous), path.join(coverage, owner));
+  } catch (e) {
+    if (e.code === "ENOENT") throw busy();
+    throw e;
+  }
+  return owner;
+}
+
 async function record(top, destination, coverage) {
   const head = () => git(top, "rev-parse", "HEAD").trim();
   const dirty = () => git(top, "status", "--porcelain", "--untracked-files=all", "-z") !== "";
@@ -173,15 +210,12 @@ async function record(top, destination, coverage) {
   const commit = head();
   const { args, tests } = nodeSuite(top);
   fs.mkdirSync(path.dirname(destination), { recursive: true });
+  // The queue key includes NODE_V8_COVERAGE. Keep the path stable across a parked run and its retry.
+  const owner = claimCoverage(coverage);
   try {
-    // The queue key includes NODE_V8_COVERAGE. Keep this path stable across a parked run and
-    // its retry; creating it exclusively also keeps simultaneous recordings from mixing data.
-    fs.mkdirSync(coverage);
-  } catch (e) {
-    if (e.code === "EEXIST") throw new Error(`another recording owns ${coverage}; remove it only if that recorder is no longer running`);
-    throw e;
-  }
-  try {
+    for (const entry of fs.readdirSync(coverage)) {
+      if (entry !== owner) fs.rmSync(path.join(coverage, entry), { recursive: true, force: true });
+    }
     await runSuite(top, args, coverage);
     if (head() !== commit || dirty()) throw new Error("HEAD or the tree changed during recording");
     const files = buildMap(top, coverage, tests);
@@ -272,8 +306,11 @@ if (rest.length || (mode !== "record" && mode !== "pick")) {
     const key = createHash("sha256").update(repoKeyPath(common)).digest("hex");
     const dir = path.resolve(testStateDir(), "test-map");
     const destination = path.join(dir, `${key}.json`);
-    if (mode === "record") await record(top, destination, path.join(dir, `cov-${key}`));
-    else process.exitCode = pick(top, destination);
+    if (mode === "record") {
+      // A caller can close either output pipe. Keep draining the wrapper and running cleanup.
+      for (const output of [process.stdout, process.stderr]) output.on("error", () => {});
+      await record(top, destination, path.join(dir, `cov-${key}`));
+    } else process.exitCode = pick(top, destination);
   } catch (e) {
     console.error(`foreman_test_map: ${e.message}`);
     process.exitCode = 1;

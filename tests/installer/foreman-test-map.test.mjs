@@ -2,7 +2,8 @@ import { test } from "node:test";
 import "./_sandbox-home.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -255,6 +256,107 @@ test("record refuses an occupied coverage directory without removing its data", 
   assert.equal(r.status, 1);
   assert.match(r.stderr, /another recording owns/);
   assert.equal(fs.readFileSync(marker, "utf8"), "active");
+});
+
+const coveragePath = (f) => path.join(path.dirname(f.map), `cov-${path.basename(f.map, ".json")}`);
+
+// Hold the wrapper at a known point so the pipe can be closed before its next write.
+async function heldRecording(t, f) {
+  const gate = path.join(f.root, "continue");
+  f.put("scripts/foreman_test_run.mjs", `if (process.env.GATE) {
+  const parent = process.ppid;
+  process.on("SIGHUP", () => {
+    setTimeout(() => {
+      fs.writeFileSync(process.env.GATE, String(fs.existsSync(process.env.NODE_V8_COVERAGE)));
+      process.exit(1);
+    }, 50);
+  });
+  console.error("wrapper ready");
+  await new Promise((resolve) => {
+    const timer = setInterval(() => {
+      try { process.kill(parent, 0); } catch { process.exit(1); }
+      if (fs.existsSync(process.env.GATE)) {
+        clearInterval(timer);
+        resolve();
+      }
+    }, 10);
+  });
+  console.log("wrapper continued");
+}
+` + runner);
+  f.git("add", ".");
+  f.git("commit", "-qm", "hold wrapper");
+  const child = spawn(process.execPath, [script, "record"], {
+    cwd: path.join(f.root, "repo"), env: { ...f.env, GATE: gate }, stdio: ["ignore", "pipe", "pipe"], windowsHide: true,
+  });
+  const closed = once(child, "close");
+  t.after(async () => {
+    if (child.exitCode === null && child.signalCode === null) child.kill();
+    await closed;
+  });
+  let stderr = "";
+  child.stderr.setEncoding("utf8");
+  const ready = new Promise((resolve, reject) => {
+    child.stderr.on("data", (text) => {
+      stderr += text;
+      if (stderr.includes("wrapper ready")) resolve();
+    });
+    closed.then(() => reject(new Error(stderr)), reject);
+  });
+  child.stdout.resume();
+  await ready;
+  return { child, closed, coverage: coveragePath(f), gate, stderr: () => stderr };
+}
+
+test("record reclaims coverage with a dead owner", (t) => {
+  const f = fixture(t);
+  const coverage = coveragePath(f);
+  const dead = spawnSync(process.execPath, ["-e", ""]);
+  assert.equal(dead.status, 0);
+  fs.mkdirSync(coverage, { recursive: true });
+  fs.writeFileSync(path.join(coverage, `owner-${dead.pid}-${Date.now()}`), "");
+  fs.writeFileSync(path.join(coverage, "coverage-stale.json"), "not coverage");
+  f.record();
+  assert.equal(fs.existsSync(coverage), false);
+});
+
+test("record refuses coverage held by a live owner", { timeout: 10_000 }, async (t) => {
+  const f = fixture(t);
+  const r = await heldRecording(t, f);
+  const owned = fs.readdirSync(r.coverage);
+  try {
+    assert.match(owned.join("\n"), new RegExp(`^owner-${r.child.pid}-\\d+$`, "m"));
+    const competing = f.cli("record");
+    assert.equal(competing.status, 1);
+    assert.match(competing.stderr, /another recording owns/);
+    assert.deepEqual(fs.readdirSync(r.coverage), owned);
+  } finally {
+    fs.writeFileSync(r.gate, "continue");
+    assert.deepEqual(await r.closed, [0, null], r.stderr());
+  }
+});
+
+test("SIGHUP waits for the wrapper before removing coverage; the next record works", { skip: process.platform === "win32", timeout: 10_000 }, async (t) => {
+  const f = fixture(t);
+  const r = await heldRecording(t, f);
+  r.child.kill("SIGHUP");
+  const exit = await r.closed;
+  assert.equal(fs.existsSync(r.coverage), false);
+  assert.deepEqual(exit, [1, null]);
+  assert.equal(fs.readFileSync(r.gate, "utf8"), "true");
+  assert.match(r.stderr(), /interrupted by SIGHUP/);
+  f.record();
+});
+
+test("closed stdout still cleans up coverage; the next record works", { timeout: 10_000 }, async (t) => {
+  const f = fixture(t);
+  const r = await heldRecording(t, f);
+  r.child.stdout.destroy();
+  fs.writeFileSync(r.gate, "continue");
+  const exit = await r.closed;
+  assert.equal(fs.existsSync(r.coverage), false, r.stderr());
+  assert.deepEqual(exit, [0, null], r.stderr());
+  f.record();
 });
 
 test("linked worktrees share the recorded map", (t) => {
