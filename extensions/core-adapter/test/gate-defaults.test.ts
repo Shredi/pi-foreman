@@ -6,7 +6,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { gateDecide, gateEvaluate, type GateResult } from "../gate.ts";
-import { OWN_TOOLS, segmentDefault, toolDefault } from "../defaults.ts";
+import { BRANCH_LIST, OWN_TOOLS, segmentDefault, toolDefault } from "../defaults.ts";
 import type { DefaultCtx, GitFacts } from "../defaults.ts";
 import type { GateRoots } from "../pathrules.ts";
 import type { FloorEnv } from "../floors.ts";
@@ -92,6 +92,16 @@ test("git defaults: reads, add, commit, fetch, pull --ff-only, switch of the own
   ];
   for (const [l, r] of ok) assert.equal(rule(sh(l)), r, l);
   for (const l of ["git add -f secret", "git add /etc/passwd", "git add ../x", "git commit", "git commit --no-verify -m x", "git commit -F msg.txt", "git commit -m x --author=a", "git fetch --upload-pack=x", "git fetch other", "git fetch origin a:b", "git pull", "git pull --rebase", "git switch other", "git checkout -b other", "git checkout -- a.txt", "git reset --hard", "git clean -fd", "git -C .. status", "git -c core.pager=x status", "git config user.name x", "git branch -D x", "git remote add o u", "git diff --output=x", "git stash", "git rebase main", "git merge x"]) assert.notEqual(kind(sh(l)), "allow", l);
+});
+
+test("git branch: the fixed combined list flags get the read default; branch mutations do not", () => {
+  for (const flag of ["-av", "-va", "-avv", "-vva", "-rv", "-vr", "-rvv", "-vvr"]) {
+    assert.equal(rule(sh(`git branch ${flag}`)), "default-git-read", flag);
+  }
+  for (const flag of ["-d", "-D", "-m", "-M", "-c", "-C", "-ad", "-Dv", "-avD", "-vm", "-rM"]) {
+    assert.notEqual(rule(sh(`git branch ${flag}`)), "default-git-read", flag);
+  }
+  for (const flag of BRANCH_LIST) if (flag.startsWith("-") && !flag.startsWith("--")) assert.doesNotMatch(flag, /[dDmMcC]/);
 });
 
 test("git push: only the explicit own-branch shape; every other shape is no default", () => {

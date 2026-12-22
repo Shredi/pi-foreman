@@ -8,6 +8,7 @@ import { baseFloorEnv, gateEvaluate } from "../gate.ts";
 import type { GateRoots } from "../pathrules.ts";
 import { mkTestTmp } from "./_tmpbase.ts";
 import { posixOnly } from "./_platform.ts";
+import { bashPath } from "./_bashpath.ts";
 
 const base = fs.realpathSync(mkTestTmp("pf-gitc-"));
 const checkout = path.join(base, "checkout");
@@ -32,6 +33,14 @@ test("read-only git -C <outside> verbs are no write outside nor into the checkou
     }
     const chain = `git -C ${d} log --oneline -1; git -C ${d} status`;
     assert.ok(!FENCES.includes(rule(chain) ?? ""), `${chain}: ${rule(chain)}`);
+  }
+});
+
+test("git -C <outside> combined branch list flags name no write; mutating flags name one", () => {
+  for (const d of [other, checkout]) {
+    const dir = `'${bashPath(d).replaceAll("'", "'\\''")}'`;
+    for (const flag of ["-av", "-rvv"]) assert.equal(rule(`git -C ${dir} branch ${flag}`), undefined, flag);
+    for (const flag of ["-avD", "-dv", "-Mr"]) assert.equal(rule(`git -C ${dir} branch ${flag} x`), "child-write-outside", flag);
   }
 });
 

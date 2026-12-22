@@ -222,7 +222,7 @@ function commitOk(rest: string[]): boolean {
   return msg || rest.includes("--no-edit");
 }
 
-const BRANCH_LIST = new Set(["-a", "--all", "-r", "--remotes", "-v", "-vv", "--list", "--show-current"]);
+export const BRANCH_LIST: ReadonlySet<string> = new Set(["-a", "--all", "-r", "--remotes", "-v", "-vv", "--list", "--show-current", "-av", "-va", "-avv", "-vva", "-rv", "-vr", "-rvv", "-vvr"]);
 const GIT_READ_MORE = new Set(["rev-parse", "ls-files", "rev-list", "describe", "blame", "show-ref", "merge-base", "ls-tree", "name-rev", "reflog", "show-branch", "check-ignore", "var", "ls-remote", "whatchanged", "verify-commit", "grep"]);
 const REFLOG_WRITE = new Set(["expire", "delete", "drop"]);
 

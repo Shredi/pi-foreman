@@ -67,7 +67,7 @@ test("a 300-character entry is read, a 301-character one is skipped with a notic
   const r = x.s.resolve();
   assert.deepEqual(r.allow.map((e) => e.text.length), [5, PROSE_MAX, 2]);
   assert.deepEqual(r.allowNotes, [`project classifier.allow entry 2 skipped: it is longer than ${PROSE_MAX} characters`]);
-  assert.ok(x.s.drainNotices().some((m) => m.includes("project classifier.allow entry 2")));
+  assert.ok(x.s.drainNotices().some((m) => m.includes(`${path.join(x.main, ".workflow", "permissions.json")}: classifier.allow entry 2`)));
   const lines = doctor(x);
   assert.ok(lines.includes(`WARN permissions: project classifier.allow entry 2 skipped: it is longer than ${PROSE_MAX} characters`), lines.join("\n"));
   const clean = doctor(store({ user: allow(ok) }));
