@@ -65,6 +65,33 @@ test("lanes overlap, steps within a lane do not, and the timed summary is in STE
   assert.ok(summary.includes("test:ci passed"));
 });
 
+test("a throwing step fails in summary order after the other lanes finish", async (t) => {
+  const calls = logLines(t);
+  let finishNode;
+  const nodeDone = new Promise((resolve) => { finishNode = resolve; });
+  const steps = stubSteps({
+    node: () => nodeDone,
+    unit: async () => { throw new Error("injected step rejection"); },
+    ruff: () => { throw new Error("injected synchronous step exception"); },
+  });
+  let settled = false;
+  const completion = ci.runSteps(null, steps).finally(() => { settled = true; });
+  // Observe rejection without leaving an unhandled promise when testing the old implementation.
+  const outcome = completion.catch((error) => error);
+  await sleep(0);
+  const settledEarly = settled;
+  finishNode(pass);
+  const result = await outcome;
+  assert.equal(settledEarly, false, "CI exited with the node lane still running");
+  assert.equal(result, 1);
+  const summary = printed(calls);
+  assert.deepEqual(summary.filter((line) => /^(PASS|FAIL) /.test(line)).map((line) => line.split(":")[0]),
+    STEPS.map(({ name }) => `${name === "unit" || name === "ruff" ? "FAIL" : "PASS"} ${name}`));
+  assert.ok(summary.includes("injected step rejection"));
+  assert.ok(summary.includes("injected synchronous step exception"));
+  assert.ok(summary.includes("test:ci failed: 2 step(s)"));
+});
+
 test("--only runs one step and a failing step shows only its captured tail and returns 1", async (t) => {
   const calls = logLines(t);
   const steps = STEPS.map(({ name }) => ({
@@ -225,7 +252,28 @@ function otherCheckout(t) {
   return cwd;
 }
 
-test("CI from another checkout reuses the target tree, not the caller tree", (t) => {
+function initCheckout(cwd, env) {
+  const gitEnv = ci.withoutCheckoutGitEnv(env);
+  for (const args of [["init", "-q"], ["add", "."], ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "fixture"]]) {
+    const r = spawnSync("git", args, { cwd, env: gitEnv, encoding: "utf8" });
+    assert.ifError(r.error);
+    assert.equal(r.status, 0, r.stderr);
+  }
+}
+
+test("fixture Git commands leave a foreign index intact", (t) => {
+  const f = fixture(t);
+  const caller = otherCheckout(t);
+  fs.writeFileSync(path.join(caller, "caller.txt"), "caller\n");
+  initCheckout(caller, f.env);
+  const index = path.join(caller, ".git", "index");
+  const before = fs.readFileSync(index);
+  initCheckout(f.cwd, { ...f.env, GIT_INDEX_FILE: index });
+  assert.ok(fs.readFileSync(index).equals(before), "fixture rewrote the caller's index");
+  assert.ok(fs.existsSync(path.join(f.cwd, ".git", "index")), "fixture has no index of its own");
+});
+
+for (const withGitOverrides of [false, true]) test(`CI from another checkout reuses the target tree, not the caller tree${withGitOverrides ? " (inherited Git overrides)" : ""}`, (t) => {
   const f = fixture(t);
   const caller = otherCheckout(t);
   const installer = path.join(f.cwd, "tests", "installer", "stub.test.mjs");
@@ -234,15 +282,14 @@ test("CI from another checkout reuses the target tree, not the caller tree", (t)
   // Queue and log files must not change the caller tree during this probe.
   fs.writeFileSync(path.join(caller, ".gitignore"), "/locks/\n/out/\n");
   fs.mkdirSync(path.join(caller, "tmp"));
-  for (const cwd of [caller, f.cwd]) {
-    for (const args of [["init", "-q"], ["add", "."], ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "fixture"]]) {
-      const r = spawnSync("git", args, { cwd, env: f.env, encoding: "utf8" });
-      assert.ifError(r.error);
-      assert.equal(r.status, 0, r.stderr);
-    }
-  }
+  for (const cwd of [caller, f.cwd]) initCheckout(cwd, f.env);
+  const gitDir = path.join(caller, ".git");
+  const overrides = withGitOverrides ? {
+    GIT_DIR: gitDir, GIT_WORK_TREE: caller, GIT_COMMON_DIR: gitDir,
+    GIT_INDEX_FILE: path.join(gitDir, "index"), GIT_OBJECT_DIRECTORY: path.join(gitDir, "objects"),
+  } : {};
   const run = () => runFixture({ ...f, cwd: caller }, {
-    FOREMAN_TEST_LOCK_DIR: "locks", FOREMAN_OUT: "out", FOREMAN_TEST_REUSE: "1", [process.platform === "win32" ? "TEMP" : "TMPDIR"]: "tmp",
+    ...overrides, FOREMAN_TEST_LOCK_DIR: "locks", FOREMAN_OUT: "out", FOREMAN_TEST_REUSE: "1", [process.platform === "win32" ? "TEMP" : "TMPDIR"]: "tmp",
   }, [path.relative(caller, path.join(f.cwd, ciArgs[0])), ...ciArgs.slice(1)]);
   const first = run();
   assert.equal(first.status, 0, first.out);
@@ -277,24 +324,30 @@ test("CI from another directory keeps the relative agent's fallback queue", (t) 
   assert.ok(fs.existsSync(path.join(caller, "agent", "pi-foreman", "state", "test-history", `${id}.done.json`)), out);
 });
 
-test("direct bench can use a caller-relative temp directory", { skip: process.platform === "win32" }, (t) => {
+test("direct bench can use a caller-relative temp directory", (t) => {
   const f = fixture(t);
   const caller = otherCheckout(t);
   const bin = path.join(caller, "bin");
+  const tmp = path.join(caller, "tmp");
+  const win = process.platform === "win32";
   fs.mkdirSync(bin);
-  fs.mkdirSync(path.join(caller, "tmp"));
-  fs.writeFileSync(path.join(bin, "harbor"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
-  fs.writeFileSync(path.join(bin, "python3"), '#!/bin/sh\nexec "$CI_FIXTURE_NODE" "$@"\n', { mode: 0o755 });
+  fs.mkdirSync(tmp);
+  fs.writeFileSync(path.join(bin, win ? "harbor.cmd" : "harbor"), win ? "@exit /b 0\r\n" : "#!/bin/sh\nexit 0\n", { mode: 0o755 });
   fs.writeFileSync(path.join(f.cwd, "scripts", "foreman_bench.py"), `
-    const fs = require("node:fs");
-    const path = require("node:path");
-    const dir = process.argv[process.argv.indexOf("--jobs-dir") + 1];
-    const trial = path.join(dir, "foreman-fake__detach-probe__r1__stub", "trial");
-    fs.mkdirSync(path.dirname(trial));
-    fs.mkdirSync(trial);
-    fs.writeFileSync(path.join(trial, "result.json"), JSON.stringify({ verifier_result: { rewards: { reward: 1 } } }));
-  `);
-  const { status, out } = runFixture({ ...f, cwd: caller }, { FOREMAN_TEST_LOCK: "0", TMPDIR: "tmp", PATH: `${bin}${path.delimiter}${f.env.PATH}`, CI_FIXTURE_NODE: process.execPath }, [path.join(f.cwd, ciArgs[0]), "--only", "bench"]);
+import json
+import os
+from pathlib import Path
+import sys
+
+jobs = Path(sys.argv[sys.argv.index("--jobs-dir") + 1])
+assert jobs.is_absolute() and jobs.parent.samefile(os.environ["CI_FIXTURE_TMP"]), jobs
+trial = jobs / "foreman-fake__detach-probe__r1__stub" / "trial"
+trial.mkdir(parents=True)
+(trial / "result.json").write_text(json.dumps({"verifier_result": {"rewards": {"reward": 1}}}), encoding="utf-8")
+`);
+  const { status, out } = runFixture({ ...f, cwd: caller }, {
+    FOREMAN_TEST_LOCK: "0", [win ? "TEMP" : "TMPDIR"]: "tmp", PATH: `${bin}${path.delimiter}${f.env.PATH}`, CI_FIXTURE_TMP: tmp,
+  }, [path.join(f.cwd, ciArgs[0]), "--only", "bench"]);
   assert.equal(status, 0, out);
   assert.match(out, /^PASS bench: detach-probe reward 1/m);
 });

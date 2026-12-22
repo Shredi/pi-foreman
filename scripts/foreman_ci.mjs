@@ -16,6 +16,22 @@ const root = path.resolve(path.dirname(script), "..");
 const py = process.platform === "win32" ? "python" : "python3";
 const npm = process.platform === "win32" ? "npm.cmd" : "npm";
 
+// Repository-local overrides from `git rev-parse --local-env-vars`, plus checkout discovery overrides.
+const checkoutGitEnv = new Set([
+  "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT",
+  "GIT_OBJECT_DIRECTORY", "GIT_DIR", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE", "GIT_GRAFT_FILE",
+  "GIT_INDEX_FILE", "GIT_NO_REPLACE_OBJECTS", "GIT_REPLACE_REF_BASE", "GIT_PREFIX", "GIT_SHALLOW_FILE",
+  "GIT_COMMON_DIR", "GIT_CEILING_DIRECTORIES", "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+]);
+
+/** Let Git discover the checkout from the subprocess cwd, not the caller's repository. */
+export function withoutCheckoutGitEnv(env) {
+  return Object.fromEntries(Object.entries(env).filter(([key]) => {
+    const name = process.platform === "win32" ? key.toUpperCase() : key;
+    return !checkoutGitEnv.has(name) && !/^GIT_CONFIG_(KEY|VALUE)_\d+$/.test(name);
+  }));
+}
+
 /** A foreground step in the repo root, with stdout and stderr captured. */
 export function launch(cmd, args, extraEnv = {}) {
   const { FOREMAN_TEST_DETACH: _detach, ...env } = { ...process.env, ...extraEnv };
@@ -123,7 +139,12 @@ export async function runSteps(only, steps = STEPS) {
   await Promise.all((only === null ? LANES : [[only]]).map(async (lane) => {
     for (const name of lane) {
       const stepStarted = performance.now();
-      const r = await byName.get(name)();
+      let r;
+      try {
+        r = await byName.get(name)();
+      } catch (error) {
+        r = { status: "fail", line: "step threw", out: `${error instanceof Error ? error.message : String(error)}\n` };
+      }
       results.set(name, { ...r, secs: secondsSince(stepStarted) });
     }
   }));
@@ -155,7 +176,7 @@ async function main(args) {
     return 2;
   }
   if (!lockDisabled() && !outerHolds(process.env.FOREMAN_TEST_OUTER_RUN, process.env)) {
-    const { FOREMAN_TEST_DETACH: _detach, ...env } = process.env;
+    const { FOREMAN_TEST_DETACH: _detach, ...env } = withoutCheckoutGitEnv(process.env);
     // Key the run to the tested checkout without moving the caller's queue, logs or temp files.
     env.FOREMAN_TEST_LOCK_DIR = path.resolve(testStateDir(env));
     if (env.FOREMAN_OUT) env.FOREMAN_OUT = path.resolve(env.FOREMAN_OUT);
