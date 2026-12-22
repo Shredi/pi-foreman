@@ -2,7 +2,6 @@
 import { execFileSync, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { fileURLToPath } from "node:url";
@@ -167,13 +166,21 @@ function buildMap(top, coverage, tests) {
   return files;
 }
 
-async function record(top, destination) {
+async function record(top, destination, coverage) {
   const head = () => git(top, "rev-parse", "HEAD").trim();
   const dirty = () => git(top, "status", "--porcelain", "--untracked-files=all", "-z") !== "";
   if (dirty()) throw new Error("refusing to record a dirty tree");
   const commit = head();
   const { args, tests } = nodeSuite(top);
-  const coverage = fs.mkdtempSync(path.join(os.tmpdir(), "pf-test-map-"));
+  fs.mkdirSync(path.dirname(destination), { recursive: true });
+  try {
+    // The queue key includes NODE_V8_COVERAGE. Keep this path stable across a parked run and
+    // its retry; creating it exclusively also keeps simultaneous recordings from mixing data.
+    fs.mkdirSync(coverage);
+  } catch (e) {
+    if (e.code === "EEXIST") throw new Error(`another recording owns ${coverage}; remove it only if that recorder is no longer running`);
+    throw e;
+  }
   try {
     await runSuite(top, args, coverage);
     if (head() !== commit || dirty()) throw new Error("HEAD or the tree changed during recording");
@@ -181,7 +188,6 @@ async function record(top, destination) {
     const map = { commit, recorded: new Date().toISOString(), tests, files };
     const data = JSON.stringify(map);
     if (head() !== commit || dirty()) throw new Error("HEAD or the tree changed during recording");
-    fs.mkdirSync(path.dirname(destination), { recursive: true });
     const staged = `${destination}.${randomUUID()}.tmp`;
     try {
       fs.writeFileSync(staged, data);
@@ -264,8 +270,9 @@ if (rest.length || (mode !== "record" && mode !== "pick")) {
     const top = fs.realpathSync.native(git(process.cwd(), "rev-parse", "--show-toplevel").trim());
     const common = git(top, "rev-parse", "--path-format=absolute", "--git-common-dir").trim();
     const key = createHash("sha256").update(repoKeyPath(common)).digest("hex");
-    const destination = path.join(testStateDir(), "test-map", `${key}.json`);
-    if (mode === "record") await record(top, destination);
+    const dir = path.resolve(testStateDir(), "test-map");
+    const destination = path.join(dir, `${key}.json`);
+    if (mode === "record") await record(top, destination, path.join(dir, `cov-${key}`));
     else process.exitCode = pick(top, destination);
   } catch (e) {
     console.error(`foreman_test_map: ${e.message}`);

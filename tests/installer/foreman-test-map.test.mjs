@@ -42,6 +42,7 @@ assert.ok(args.includes("extensions/core-adapter/test/*.test.ts"));
 assert.equal(process.env.FOREMAN_TEST_DETACH, undefined);
 const dir = process.env.NODE_V8_COVERAGE;
 assert.ok(dir);
+fs.appendFileSync(process.env.COVERAGE_PATH_LOG, dir + "\\n");
 const scenario = process.env.SCENARIO;
 if (scenario === "fail") process.exit(1);
 if (scenario === "dirty") fs.appendFileSync("source.ts", "// dirty\\n");
@@ -69,7 +70,8 @@ function fixture(t) {
   const cwd = path.join(root, "repo");
   const tmp = path.join(root, "tmp");
   const state = path.join(root, "state");
-  const env = { ...process.env, FOREMAN_TEST_LOCK_DIR: state, FOREMAN_TEST_DETACH: "1", TMPDIR: tmp, TMP: tmp, TEMP: tmp };
+  const coverageLog = path.join(root, "coverage-paths.log");
+  const env = { ...process.env, FOREMAN_TEST_LOCK_DIR: state, FOREMAN_TEST_DETACH: "1", COVERAGE_PATH_LOG: coverageLog, TMPDIR: tmp, TMP: tmp, TEMP: tmp };
   delete env.NODE_V8_COVERAGE;
   delete env.NODE_TEST_CONTEXT;
   fs.mkdirSync(tmp);
@@ -117,6 +119,7 @@ function fixture(t) {
     const r = cli("record");
     assert.equal(r.status, 0, r.stderr || r.stdout);
     assert.ok(fs.existsSync(map));
+    assert.deepEqual(fs.readdirSync(path.dirname(map)), [path.basename(map)]);
     assert.deepEqual(fs.readdirSync(tmp), []);
   };
   const pick = (expected, why, options, total = 3) => {
@@ -128,7 +131,7 @@ function fixture(t) {
     if (why) assert.ok(r.stderr.includes(why), r.stderr);
     else assert.equal(r.stderr, "");
   };
-  return { root, tmp, env, put, change, git, map, cli, record, pick };
+  return { root, tmp, env, put, change, git, map, cli, record, pick, coverageLog };
 }
 
 test("records real nested ranges with TS and UTF-16 offsets; picks only executed old-side lines", (t) => {
@@ -226,9 +229,33 @@ for (const [scenario, error] of [
     assert.equal(r.status, 1, r.stderr || r.stdout);
     assert.match(r.stderr, error);
     assert.equal(fs.readFileSync(f.map, "utf8"), before);
+    assert.deepEqual(fs.readdirSync(path.dirname(f.map)), [path.basename(f.map)]);
     assert.deepEqual(fs.readdirSync(f.tmp), []);
   });
 }
+
+test("recordings reuse the same coverage path so a retry can adopt a parked ticket", (t) => {
+  const f = fixture(t);
+  f.record();
+  f.record();
+  const paths = fs.readFileSync(f.coverageLog, "utf8").trimEnd().split(/\r?\n/);
+  assert.equal(paths.length, 2);
+  assert.equal(paths[0], paths[1]);
+  assert.equal(fs.existsSync(paths[0]), false);
+});
+
+test("record refuses an occupied coverage directory without removing its data", (t) => {
+  const f = fixture(t);
+  f.record();
+  const coverage = fs.readFileSync(f.coverageLog, "utf8").trimEnd();
+  fs.mkdirSync(coverage);
+  const marker = path.join(coverage, "coverage-active.json");
+  fs.writeFileSync(marker, "active");
+  const r = f.cli("record");
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /another recording owns/);
+  assert.equal(fs.readFileSync(marker, "utf8"), "active");
+});
 
 test("linked worktrees share the recorded map", (t) => {
   const f = fixture(t);
