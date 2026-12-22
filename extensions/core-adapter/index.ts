@@ -5365,7 +5365,9 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       return { block: true as const, reason: changedText(movedSince) };
     }
     const ms = sessionFor(ctx);
-    const fileCall = fileCalls.begin(event.toolCallId, event.toolName, event.input, { cwd: ctx.cwd, home: os.homedir(), platform });
+    const fileOpts = { cwd: ctx.cwd, home: os.homedir(), platform };
+    const fileCall = event.toolName === "write" ? fileCalls.prepare(event.toolCallId, event.toolName, event.input, fileOpts)
+      : fileCalls.begin(event.toolCallId, event.toolName, event.input, fileOpts);
     // the gate's view of the call (a test_run run call is the bash call it stands for): the guards below key on it, the role deny and trace family on the real tool
     const gv = gateView(event.toolName, event.input);
     const linkedBefore = await guardNodeModulesLink(ms, ctx.cwd);
@@ -6741,6 +6743,9 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         fileCalls.discard(event.toolCallId);
         return { block: true as const, reason: changedText(unlocked) };
       }
+      // Write has no alternate pick, so take its identity just before Pi can run. During preflight the
+      // harness can itself replace a generated plan copy while publishing its page.
+      if (event.toolName === "write") fileCalls.begin(event.toolCallId, event.toolName, event.input, fileOpts);
       if (event.toolName === "read" && ms && !ms.isChild && fileCall?.target) {
         const { file } = fileCall.target;
         const { offset, limit } = event.input as Record<string, unknown>;
