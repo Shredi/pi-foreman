@@ -34,7 +34,7 @@ export function withoutCheckoutGitEnv(env) {
 
 /** A foreground step in the repo root, with stdout and stderr captured. */
 export function launch(cmd, args, extraEnv = {}) {
-  const { FOREMAN_TEST_DETACH: _detach, ...env } = { ...process.env, ...extraEnv };
+  const { FOREMAN_TEST_DETACH: _detach, ...env } = withoutCheckoutGitEnv({ ...process.env, ...extraEnv });
   return new Promise((resolve) => {
     let child;
     try {

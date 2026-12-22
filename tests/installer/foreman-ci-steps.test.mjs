@@ -261,6 +261,32 @@ function initCheckout(cwd, env) {
   }
 }
 
+for (const held of [false, true]) {
+  test(`direct CI steps ignore caller Git overrides (${held ? "live holder" : "lock off"})`, (t) => {
+    const f = fixture(t);
+    const caller = otherCheckout(t);
+    fs.writeFileSync(path.join(caller, "caller.txt"), "caller\n");
+    initCheckout(caller, f.env);
+    fs.writeFileSync(path.join(f.cwd, "tests", "installer", "stub.test.mjs"), `
+import assert from "node:assert/strict";
+import { realpathSync } from "node:fs";
+import { test } from "node:test";
+test("step uses the target checkout", () => {
+  assert.equal(realpathSync(process.cwd()), realpathSync(process.env.CI_FIXTURE_ROOT));
+  assert.equal(process.env.GIT_DIR, undefined);
+  assert.equal(process.env.GIT_WORK_TREE, undefined);
+});
+`);
+    const { status, out } = runFixture(f, {
+      ...(held ? {} : { FOREMAN_TEST_LOCK: "0" }), CI_FIXTURE_ROOT: f.cwd,
+      GIT_DIR: path.join(caller, ".git"), GIT_WORK_TREE: caller,
+    }, held ? wrap(...ciArgs) : ciArgs);
+    assert.equal(status, 0, out);
+    assert.match(out, /^PASS installer: 1 passed, 0 failed/m);
+    assert.equal(queueIds(out).length, held ? 1 : 0, out);
+  });
+}
+
 test("fixture Git commands leave a foreign index intact", (t) => {
   const f = fixture(t);
   const caller = otherCheckout(t);
