@@ -197,4 +197,4 @@ Setting up with an agent: give it the prompt in [Let your agent do it](#let-your
 
 ## License
 
-MIT, see `LICENSE`. Upstream attributions are in `NOTICE`.
+Apache License 2.0 (`Apache-2.0`), see `LICENSE`. Releases before 0.2.0 were published under the MIT License. Upstream attributions are in `NOTICE`.

@@ -1,4 +1,8 @@
 pi-foreman
+Copyright 2026 Marc Meixner
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+It includes third-party material under the licences named below.
 
 The Python core under core/, and its instruction text, were derived from
 the project "fable5-opus5-orchestrator",

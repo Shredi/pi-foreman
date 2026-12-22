@@ -135,6 +135,27 @@ export async function onReviewRunEnd(o: RunEndInput, run: RecordRunner): Promise
   return out;
 }
 
+/** IDs the store actually recorded for this run and occasion; a failed write or a filtered finding has no row. */
+export function storedFindingIds(agentDir: string, session: string, runId: string, gate: ReviewResult["occasion"]): Set<string> {
+  const ids = new Set<string>();
+  let text: string;
+  try {
+    text = fs.readFileSync(sessionFileOf(agentDir, session), "utf8");
+  } catch {
+    return ids;
+  }
+  for (const line of text.split("\n")) {
+    if (!line.includes('"finding"')) continue;
+    try {
+      const row = JSON.parse(line) as Record<string, unknown>;
+      if (row.type === "finding" && row.runId === runId && row.gate === gate && typeof row.id === "string") ids.add(row.id);
+    } catch {
+      // A torn line is not a recorded finding.
+    }
+  }
+  return ids;
+}
+
 /** `<agent dir>/pi-foreman/state/findings`, the findings store directory (scripts/foreman_findings.py `findings_dir`). */
 export const findingsDirOf = (agentDir: string): string => path.join(agentDir, "pi-foreman", "state", "findings");
 
