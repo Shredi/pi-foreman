@@ -19,7 +19,7 @@ import { scratchRoot } from "./editmode.ts";
 import { sameFileId } from "./fileid.ts";
 import { htmlToMarkdown } from "./htmlmd.ts";
 import type { HiddenFact } from "./htmlmd.ts";
-import { resolveToolPath } from "./payload.ts";
+import { resolveTaskReference, resolveToolPath } from "./payload.ts";
 import { goalParagraph, ownerSectionOf, topHeading } from "./plansection.ts";
 import type { Verdict } from "./rounds.ts";
 import { workspaceOf } from "./python.ts";
@@ -189,8 +189,7 @@ const PLAN_FILE_REFUSAL: Record<FileRefusal, string> = {
 /** Validate a plan reference and read the file; the record's hash comes from these bytes. */
 export function readPlan(raw: unknown, o: PlanOpts): { plan: PlanFile } | { error: string } {
   const f = fold(o.platform);
-  // In task text, `@` introduces a plan reference; in Pi file-tool inputs it is literal.
-  const abs = resolveToolPath(typeof raw === "string" && raw.startsWith("@") ? raw.slice(1) : raw, o.cwd, o.home);
+  const abs = resolveTaskReference(raw, o.cwd, o.home);
   if (!abs) return refused("path must be a non-empty string", o.scratchDir);
   const lexRoot = path.resolve(workspaceOf(o.cwd).root);
   const realRoot = realDeep(lexRoot);

@@ -28,6 +28,11 @@ export function resolveToolPath(raw: unknown, cwd: string, home: string): string
   return path.resolve(cwd, p);
 }
 
+/** Resolve a task reference, where a leading `@` introduces a path instead of naming a literal character. */
+export function resolveTaskReference(raw: unknown, cwd: string, home: string): string | null {
+  return resolveToolPath(typeof raw === "string" && raw.startsWith("@") ? raw.slice(1) : raw, cwd, home);
+}
+
 function str(v: unknown): string {
   return typeof v === "string" ? v : "";
 }
