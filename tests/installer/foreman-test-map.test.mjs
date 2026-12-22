@@ -7,6 +7,7 @@ import { once } from "node:events";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 const script = fileURLToPath(new URL("../../scripts/foreman_test_map.mjs", import.meta.url));
@@ -271,7 +272,7 @@ async function heldRecording(t, f) {
       process.exit(1);
     }, 50);
   });
-  console.error("wrapper ready");
+  console.error("wrapper ready %d", process.pid);
   await new Promise((resolve) => {
     const timer = setInterval(() => {
       try { process.kill(parent, 0); } catch { process.exit(1); }
@@ -299,7 +300,7 @@ async function heldRecording(t, f) {
   const ready = new Promise((resolve, reject) => {
     child.stderr.on("data", (text) => {
       stderr += text;
-      if (stderr.includes("wrapper ready")) resolve();
+      if (/wrapper ready \d+\r?\n/.test(stderr)) resolve();
     });
     closed.then(() => reject(new Error(stderr)), reject);
   });
@@ -336,15 +337,36 @@ test("record refuses coverage held by a live owner", { timeout: 10_000 }, async 
   }
 });
 
-test("SIGHUP waits for the wrapper before removing coverage; the next record works", { skip: process.platform === "win32", timeout: 10_000 }, async (t) => {
+test(process.platform === "win32"
+  ? "record recovers after forced termination; the next record works"
+  : "SIGHUP waits for the wrapper before removing coverage; the next record works", { timeout: 10_000 }, async (t) => {
   const f = fixture(t);
   const r = await heldRecording(t, f);
-  r.child.kill("SIGHUP");
-  const exit = await r.closed;
-  assert.equal(fs.existsSync(r.coverage), false);
-  assert.deepEqual(exit, [1, null]);
-  assert.equal(fs.readFileSync(r.gate, "utf8"), "true");
-  assert.match(r.stderr(), /interrupted by SIGHUP/);
+  if (process.platform === "win32") {
+    const wrapper = Number(r.stderr().match(/wrapper ready (\d+)/)[1]);
+    assert.ok(r.child.kill("SIGKILL"));
+    assert.deepEqual(await r.closed, [null, "SIGKILL"]);
+    // The held wrapper exits when its parent dies. Wait for its coverage writes to finish before retrying.
+    for (;;) {
+      try {
+        process.kill(wrapper, 0);
+      } catch (e) {
+        assert.equal(e.code, "ESRCH");
+        break;
+      }
+      await delay(10, undefined, { signal: t.signal });
+    }
+    if (fs.existsSync(r.coverage)) {
+      assert.match(fs.readdirSync(r.coverage).join("\n"), new RegExp(`^owner-${r.child.pid}-\\d+$`, "m"));
+    }
+  } else {
+    r.child.kill("SIGHUP");
+    const exit = await r.closed;
+    assert.equal(fs.existsSync(r.coverage), false);
+    assert.deepEqual(exit, [1, null]);
+    assert.equal(fs.readFileSync(r.gate, "utf8"), "true");
+    assert.match(r.stderr(), /interrupted by SIGHUP/);
+  }
   f.record();
 });
 
