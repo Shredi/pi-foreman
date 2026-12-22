@@ -9,7 +9,7 @@
 // the same dirs (allowedShellDirs).
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { GATED_TOOLS, realDeep, resolvedChangedPaths, under, workspaceTargets } from "./triage.ts";
+import { GATED_TOOLS, realDeep, resolvedChangedPaths, under, workspaceTargets, workspaceTargetsOf } from "./triage.ts";
 import { workspaceOf } from "./python.ts";
 
 export type EditMode = "readonly" | "scratchpad" | "bounded";
@@ -59,11 +59,15 @@ export function scratchRoot(realRoot: string, scratchDir: string, platform: stri
  * which also feeds the trivial tally) that is not under a real `.workflow/` (the checkout root's, or one on the way from the cwd up to it: `workflowDirs`) nor the real scratch dir.
  */
 export function projectChange(toolName: string, input: Record<string, unknown>, scratchDir: string, opts: { cwd: string; home: string; platform: string }): boolean {
-  if (!GATED_TOOLS.has(toolName)) return false;
+  return GATED_TOOLS.has(toolName) && projectChangeOf(resolvedChangedPaths(toolName, input, opts.cwd, opts.home, opts.platform), scratchDir, opts);
+}
+
+/** Classify the actual changed targets, not the possible spellings considered by the pre-call guard. */
+export function projectChangeOf(targets: readonly { abs: string; real?: string }[], scratchDir: string, opts: { cwd: string; platform: string }): boolean {
   const realRoot = realDeep(path.resolve(workspaceOf(opts.cwd).root));
   const scratch = scratchRoot(realRoot, scratchDir, opts.platform);
-  return workspaceTargets(toolName, input, opts.cwd, opts.home, opts.platform).some((t) => {
-    const real = realDeep(t.abs);
+  return workspaceTargetsOf(targets, opts.cwd, opts.platform).some((t) => {
+    const real = t.real ?? realDeep(t.abs);
     return !(scratch && under(scratch, real, opts.platform) && real !== scratch);
   });
 }

@@ -22,7 +22,7 @@ async function rig(t: { after(fn: () => void | Promise<void>): void }) {
   let n = 0;
   const file = (name: string): string => path.join(w.handoff, name);
   const bash = () => a.fire("tool_result", { toolName: "bash", toolCallId: `b${++n}`, input: { command: "ls" }, details: { exitCode: 0 }, content: [{ type: "text", text: "" }], isError: false });
-  const wrote = (name: string) => a.fire("tool_result", { toolName: "write", toolCallId: `w${++n}`, input: { path: file(name) }, details: {}, content: [{ type: "text", text: "ok" }], isError: false });
+  const wrote = (name: string) => a.fileCall("write", { path: file(name), content: fs.readFileSync(file(name), "utf8") });
   const wake = () => a.fire("message_end", { message: { role: "custom", customType: WAKE_MESSAGE_TYPE, details: {}, content: "wake" } });
   const events = async (name: string) => (await w.traceEvents()).filter((e) => e.event === name && e.on === "parent" && e.kind === "parent-ask");
   const flags = async () => (await w.traceEvents()).filter((e) => e.event === "waiting_for_parent" && e.decision === "set" && e.toolFamily === "ask").length;

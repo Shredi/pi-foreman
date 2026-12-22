@@ -1,6 +1,7 @@
 // D76: after a reviewer PASS only a ledger subject change (an added or rewritten item, a write or edit of the ledger file) lets the next
 // reviewer launch through; mark, note and defer through foreman_ledger and the harness's own marks do not. The count is persisted.
 import assert from "node:assert/strict";
+import * as fs from "node:fs";
 import * as path from "node:path";
 import { test } from "node:test";
 import { build, launch, setup, tick } from "./_hsrig.ts";
@@ -37,7 +38,8 @@ test("PASS, then an added item: the next reviewer launch is not refused", async 
 test("PASS, then a direct write of the ledger file: the next reviewer launch is not refused", async (t) => {
   const { a, w } = await passed(t);
   const file = path.join(w.project, ".workflow", "LEDGER-x.md");
-  await a.fire("tool_result", { toolName: "edit", toolCallId: "ed1", input: { path: file }, details: {}, content: [{ type: "text", text: "ok" }], isError: false });
+  const before = fs.readFileSync(file, "utf8");
+  await a.fileCall("edit", { path: file, edits: [{ oldText: before, newText: `${before}\n` }] }, () => fs.appendFileSync(file, "\n"));
   assert.equal((await launch(a, "reviewer", "review the branch again")).blocked, null);
 });
 

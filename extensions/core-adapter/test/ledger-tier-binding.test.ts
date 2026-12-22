@@ -16,6 +16,8 @@ const tierOf = (w: World) => (w.ceremonyEntries().at(-1)?.data as { tier: string
 const fileOf = (w: World) => path.join(w.project, ".workflow", "LEDGER-new.md");
 const invoke = async (a: Adapter, name: string, input: Record<string, unknown>) =>
   await a.tool(name)!.execute("op", input, undefined, undefined, a.ctx) as { content: { text: string }[]; details: { decision: string } };
+const pre = (a: Adapter, toolName: string, input: Record<string, unknown>) =>
+  a.fire("tool_call", { toolName, toolCallId: "op", input }) as ReturnType<Adapter["checkCall"]>;
 const post = (a: Adapter, toolName: string, input: Record<string, unknown>) =>
   a.fire("tool_result", { toolName, toolCallId: "op", input, details: {}, content: [{ type: "text", text: "ok" }], isError: false }) as Promise<{ content: { text: string }[] } | undefined>;
 const bound = (w: World, a: Adapter) => boundLedger(path.resolve(w.project, "..", "agent", "pi-foreman", "state"), a.ctx.sessionManager.getSessionId());
@@ -32,7 +34,7 @@ test("a ledger write binds when native realpath expands the workspace spelling",
     return native(p, opts);
   });
   try {
-    assert.equal((await a.checkCall("write", { path: file, content }))?.block, undefined);
+    assert.equal((await pre(a, "write", { path: file, content }))?.block, undefined);
     fs.writeFileSync(file, content);
     await post(a, "write", { path: file, content });
   } finally {
@@ -101,8 +103,9 @@ for (const method of ["init", "edit", "write"] as const) {
     const a = await w.adapter("startup");
     w.state.answer = undefined;
     assert.equal((await a.checkpoint()).decision, "pending");
-    const input = { path: file, content: header("heavy") };
-    if (method === "write") assert.equal((await a.checkCall(method, input))?.block, undefined);
+    const input = method === "edit" ? { path: file, edits: [{ oldText: body, newText: header("heavy") }] } : { path: file, content: header("heavy") };
+    if (method === "edit") fs.writeFileSync(file, body);
+    if (method !== "init") assert.equal((await pre(a, method, input))?.block, undefined);
     fs.writeFileSync(file, header("heavy"));
     if (method === "init") await invoke(a, "foreman_ledger", { action: "init", topic: "new" });
     else await post(a, method, input);
@@ -134,13 +137,13 @@ for (const block of ["checkpoint_pending", "review_running", "review_failed"] as
     const r = await invoke(a, "foreman_triage", { tier: "standard", reason: "Fewer steps", scope: { what: "Drop a change", why: "Only one part remains" } });
     assert.match(r.content[0].text, new RegExp(`${block}.*owner kept`));
     const input = { path: fileOf(w), content: header("standard") };
-    assert.equal((await a.checkCall("write", input))?.block, undefined);
+    assert.equal((await pre(a, "write", input))?.block, undefined);
     fs.writeFileSync(input.path, input.content);
     await post(a, "write", input);
     assert.equal(bound(w, a), input.path);
     assert.equal(tierOf(w).tier, "heavy");
     assert.equal(tierOf(w).tierSource, "ledger");
-    await post(a, "edit", { path: input.path }); // refresh again without repeating the note
+    await a.fileCall("edit", { path: input.path, edits: [{ oldText: input.content, newText: `${input.content}\n` }] }, () => fs.appendFileSync(input.path, "\n")); // refresh again without repeating the note
     const notes = sent.filter(({ message }) => message.customType === "pi-foreman-ledger-tier");
     assert.equal(notes.length, 1);
     assert.match(notes[0].message.content, new RegExp(`${block}.*foreman_triage.*scope`));
@@ -164,7 +167,7 @@ for (const tool of ["foreman_copy", "foreman_move"]) {
     assert.match((await a.checkCall(tool, input))?.reason ?? "", /ledger_tier_required/);
     assert.equal((await a.checkCall(tool, { ...input, dst: input.dst.replace(".md", "-archive.md") }))?.block, undefined);
     fs.writeFileSync(src, header("heavy"));
-    assert.equal((await a.checkCall(tool, input))?.block, undefined);
+    assert.equal((await pre(a, tool, input))?.block, undefined);
     assert.equal((await invoke(a, tool, input)).details.decision, "ran");
     await post(a, tool, input);
     assert.equal(bound(w, a), null);
@@ -191,7 +194,7 @@ test("write hint follows Pi file URLs in bounded mode; dangling link and shell a
       return;
     }
     const input = { path: alias, content: body };
-    assert.equal((await a.checkCall("write", input))?.block, undefined);
+    assert.equal((await pre(a, "write", input))?.block, undefined);
     const controller = new AbortController();
     await createWriteToolDefinition(w.project).execute("op", input, controller.signal, undefined, a.ctx as never);
     assert.equal(fs.readFileSync(file, "utf8"), body);
@@ -202,7 +205,10 @@ test("write hint follows Pi file URLs in bounded mode; dangling link and shell a
     assert.doesNotMatch((await a.checkCall("bash", { command }))?.reason ?? "", /ledger_tier_required/);
   }
   fs.writeFileSync(file, body); // bytes from an unchecked shell write
-  assert.match((await post(a, "edit", { path: file }))?.content.at(-1)?.text ?? "", /ledger_tier_required/);
+  const edit = { path: file, edits: [{ oldText: body, newText: `${body}\n` }] };
+  assert.equal((await pre(a, "edit", edit))?.block, undefined);
+  fs.appendFileSync(file, "\n");
+  assert.match((await post(a, "edit", edit))?.content.at(-1)?.text ?? "", /ledger_tier_required/);
   assert.equal(bound(w, a), null);
   assert.equal(tierOf(w).tier, "trivial");
 });
@@ -212,6 +218,7 @@ test("a valid file URL binds and records a lower default tier when nothing block
   const a = await w.adapter("startup");
   const file = fileOf(w);
   const input = { path: pathToFileURL(file).href + "#section", content: header("standard") };
+  assert.equal((await pre(a, "write", input))?.block, undefined);
   fs.writeFileSync(file, input.content);
   await post(a, "write", input);
   assert.equal(bound(w, a), file);

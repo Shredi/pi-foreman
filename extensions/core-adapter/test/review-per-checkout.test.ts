@@ -22,15 +22,18 @@ const builder = async (a: Rig, cwd?: string) => {
   fs.writeFileSync(path.join(cwd ?? (a.ctx.cwd as string), `built-${Math.random().toString(36).slice(2)}.ts`), "export const x = 1;\n"); // D189a: a run that changes no file is no revision
   await end(a, b, "builder", "done", cwd);
 };
-/** The foreman edits a project file (its tool result; the gate of the edit itself is not under test). */
-const edit = async (a: Rig, file: string) => a.fire("tool_result", { toolName: "write", toolCallId: `e${Math.random()}`, input: { path: file, content: "x\n" }, details: {}, content: [{ type: "text", text: "ok" }], isError: false });
+/** The foreman edits a project file. */
+const edit = (a: Rig, file: string) => a.fileCall("write", { path: file, content: "x\n" }, () => {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, "x\n");
+});
 const markV = async (a: Rig): Promise<string> => {
   const r = (await a.tool("foreman_ledger")!.execute("id", { action: "mark", items: ["V"] }, undefined, undefined, a.ctx)) as { content: { text: string }[]; isError?: boolean };
   return r.content.map((c) => c.text).join("\n");
 };
 
 async function two(t: Parameters<typeof setup>[0]) {
-  const s = await setup(t);
+  const s = await setup(t, { ceremony: { requireTriage: false, foremanEdits: "bounded" } });
   const b = worktree(s.w, "wtb", true);
   s.w.state.answer = "allow once"; // a launch in another checkout asks the gate
   return { ...s, b, real: (p: string) => fs.realpathSync.native(p) };
@@ -91,7 +94,13 @@ test("an unknown checkout acts on every entry: a builder or a project edit there
   await review(a, VERDICT);
   await tick(300);
   assert.equal(await settle(a), "");
-  await edit(a, path.join(w.project, "new", "deeper", "x.ts")); // a directory that does not exist yet: its checkout cannot be resolved
+  const file = path.join(w.project, "file with space.ts");
+  const alternate = file.replace("with space", "with\u00a0space");
+  fs.writeFileSync(file, "x\n");
+  await a.fileCall("edit", { path: alternate, edits: [{ oldText: "x", newText: "y" }] }, () => {
+    fs.writeFileSync(file, "y\n");
+    fs.writeFileSync(alternate, "z\n"); // a competing spelling appeared during the call; no checkout can be credited
+  });
   assert.match(await settle(a), /revised after the last PASS/, "a project edit in an unresolvable dir stales every entry");
   assert.equal((await traces(w, "review_dup_refused")).length, 1);
 });
@@ -138,7 +147,10 @@ test("a foreman_move from B to A stales both", async (t) => {
   await review(a, VERDICT, b);
   await tick(300);
   assert.equal(await settle(a), "");
-  await a.fire("tool_result", { toolName: "foreman_move", toolCallId: "m1", input: { src: path.join(b, "f.ts"), dst: path.join(a.ctx.cwd as string, "f.ts") }, details: {}, content: [{ type: "text", text: "ok" }], isError: false });
+  const src = path.join(b, "f.ts");
+  const dst = path.join(a.ctx.cwd as string, "f.ts");
+  fs.writeFileSync(src, "x\n");
+  await a.fileCall("foreman_move", { src, dst }, () => fs.renameSync(src, dst));
   const text = await settle(a);
   assert.match(text, /revised after the last PASS/);
   assert.ok(text.includes(fs.realpathSync.native(b)), text);

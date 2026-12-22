@@ -137,8 +137,8 @@ test("isSettled: no origin/HEAD, a merge conflict, a non-git directory and a mis
 
 // ---------------------------------------------------------------- the finish gate, end to end
 
-async function rig(t: Parameters<typeof setup>[0]) {
-  const s = await setup(t, { remote: true });
+async function rig(t: Parameters<typeof setup>[0], ceremony?: Record<string, unknown>) {
+  const s = await setup(t, { remote: true, ceremony });
   const origin = path.join(s.root, "origin.git");
   git(s.w.project, "fetch", "-q", "origin"); // the seed push went through the rewritten url: no tracking ref yet
   git(s.w.project, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
@@ -216,14 +216,15 @@ test("T2s a squash-merged worktree is left out", async (t) => {
 });
 
 test("T3 a main checkout recorded as built, with nothing of its own, does not demand a review while a PASS stands elsewhere; the refusal names it until then", async (t) => {
-  const { a, w, b, root } = await rig(t);
+  const { a, w, b, root } = await rig(t, { requireTriage: false, foremanEdits: "bounded" });
   await build(a, {}, b);
   await tick(300);
   git(w.project, "commit", "-q", "--allow-empty", "-m", "own"); // the own checkout is not inside b's reviewed head (the covered drop); only in the default branch once landed
   git(w.project, "-c", `url.${path.join(root, "origin.git")}.pushInsteadOf=${path.join(root, "origin.git")}`, "push", "-q", "origin", "HEAD:main");
   git(w.project, "fetch", "-q", "origin");
-  const file = path.join(w.project, "note.txt");
-  await a.fire("tool_result", { toolName: "write", toolCallId: "e1", input: { path: file, content: "x\n" }, details: {}, content: [{ type: "text", text: "ok" }], isError: false });
+  const file = path.join(w.project, ".gitignore"); // a write without dirtying the landed checkout
+  const content = fs.readFileSync(file, "utf8");
+  await a.fileCall("write", { path: file, content }, () => fs.writeFileSync(file, content));
   git(w.project, "symbolic-ref", "--delete", "refs/remotes/origin/HEAD");
   const text = await settle(a);
   assert.match(text, /requires reviewer/);

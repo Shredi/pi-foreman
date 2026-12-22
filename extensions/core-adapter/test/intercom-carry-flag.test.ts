@@ -13,7 +13,7 @@ type R = { continue?: boolean } | undefined;
 type Rig = Awaited<ReturnType<typeof rig>>;
 
 async function rig(t: { after(fn: () => void | Promise<void>): void }, o: { noParent?: boolean } = {}) {
-  const w = world(t, { ceremony: { default: "standard" }, handoff: true, parent: true });
+  const w = world(t, { ceremony: { default: "standard", requireTriage: false, foremanEdits: "bounded" }, handoff: true, parent: true });
   if (o.noParent) fs.rmSync(path.join(w.handoff, "parent"));
   const a = await w.adapter();
   await a.writeLedger(LEDGER);
@@ -34,7 +34,10 @@ const held = async (r: Rig): Promise<boolean> => (await r.settle())?.continue ==
 
 /** A foreman project edit: the work count changes, so the finish refusals of the state before no longer count. */
 let edits = 0;
-const newState = (r: Rig) => r.a.fire("tool_result", { toolName: "write", toolCallId: `e${++edits}`, input: { path: path.join(r.w.project, `e${edits}.txt`) }, details: {}, content: [{ type: "text", text: "ok" }], isError: false });
+const newState = (r: Rig) => {
+  const file = path.join(r.w.project, `e${++edits}.txt`);
+  return r.a.fileCall("write", { path: file, content: "x" }, () => fs.writeFileSync(file, "x"));
+};
 
 test("without a send the finish checks hold (the baseline of the cases below)", async (t) => {
   const r = await rig(t);

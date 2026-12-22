@@ -64,8 +64,10 @@ test("R1: ledger bound via the adapter is what `ledger status` sees from a shell
     // The session writes its ledger (the write tool's effect), then the adapter's post hook binds it.
     const ledger = path.join(project, ".workflow", "LEDGER-r1.md");
     const content = "# Requirements Ledger: r1\nTier: standard\n\n- [ ] 1. synthetic open item\n";
+    const call = { toolName: "write", toolCallId: "t1", input: { path: ".workflow/LEDGER-r1.md", content } };
+    await handlers.get("tool_call")!(call, ctx);
     fs.writeFileSync(ledger, content);
-    await handlers.get("tool_result")!({ toolName: "write", toolCallId: "t1", input: { path: ".workflow/LEDGER-r1.md", content }, content: [], isError: false }, ctx);
+    await handlers.get("tool_result")!({ ...call, content: [], isError: false }, ctx);
     assert.equal(process.env.TMPDIR, tmpdirBefore, "the adapter must not export TMPDIR");
 
     // Exactly what a Pi shell tool adds on top of process.env, restricted to the adapter's keys.

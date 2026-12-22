@@ -17,6 +17,8 @@ const bound = (w: World, a: Adapter) => boundLedger(stateDir(w), a.ctx.sessionMa
 const state = (w: World) => w.ceremonyEntries().at(-1)?.data as { tier: string; tierSource: string; risks?: string[] };
 const invoke = async (a: Adapter, name: string, input: Record<string, unknown>) =>
   await a.tool(name)!.execute("op", input, undefined, undefined, a.ctx) as { content: { text: string }[]; details: { decision: string } };
+const pre = (a: Adapter, toolName: string, input: Record<string, unknown>) =>
+  a.fire("tool_call", { toolName, toolCallId: "op", input }) as ReturnType<Adapter["checkCall"]>;
 const post = (a: Adapter, toolName: string, input: Record<string, unknown>) =>
   a.fire("tool_result", { toolName, toolCallId: "op", input, details: {}, content: [], isError: false });
 
@@ -40,7 +42,7 @@ for (const method of ["init", "write", "edit"]) for (const savedTier of ["unknow
     } else {
       const input = method === "edit" ? { path: file, edits: [{ oldText: "Revise", newText: "Complete" }] } : { path: file, content: header("heavy") };
       if (method === "edit") fs.writeFileSync(file, header("heavy").replace("Complete", "Revise"));
-      assert.equal((await a.checkCall(method, input))?.block, undefined);
+      assert.equal((await pre(a, method, input))?.block, undefined);
       fs.writeFileSync(file, header("heavy"));
       await post(a, method, input);
     }
@@ -58,7 +60,7 @@ for (const method of ["init", "write", "edit"]) for (const savedTier of ["unknow
 const scope = { what: "Drop the second part", why: "Only one part remains" };
 const write = async (w: World, a: Adapter, tier: string, file = fileOf(w)) => {
   const input = { path: file, content: header(tier) };
-  assert.equal((await a.checkCall("write", input))?.block, undefined);
+  assert.equal((await pre(a, "write", input))?.block, undefined);
   fs.writeFileSync(file, input.content);
   await post(a, "write", input);
   assert.equal(bound(w, a), file);
@@ -111,7 +113,7 @@ for (const method of ["write", "URL", "symlink", "edit", "copy", "move", "init",
       fs.writeFileSync(src, content);
       const tool = `foreman_${method}`;
       const input = { src, dst: file };
-      assert.equal((await a.checkCall(tool, input))?.block, undefined);
+      assert.equal((await pre(a, tool, input))?.block, undefined);
       assert.equal((await invoke(a, tool, input)).details.decision, "ran");
       await post(a, tool, input);
       assert.equal(bound(w, a), null);
@@ -142,7 +144,7 @@ for (const method of ["write", "URL", "symlink", "edit", "copy", "move", "init",
       const input = method === "edit"
         ? { path: file, edits: [{ oldText: "Tier: heavy", newText: "Tier: standard" }] }
         : { path: method === "URL" ? pathToFileURL(file).href + "#section" : method === "symlink" ? alias : file, content };
-      const preflight = await a.checkCall(tool, input);
+      const preflight = await pre(a, tool, input);
       if (preflight?.block) {
         assert.equal(method, "URL", preflight.reason);
         assert.match(preflight.reason ?? "", /foreman edits are scratchpad/);
@@ -211,7 +213,7 @@ test("Pi writes through a file URL protect unseen ledger additions and pass afte
   const input = { path: pathToFileURL(file).href + "#section", content: header("trivial") };
   const tool = createWriteToolDefinition(w.project);
   const writePi = async (toolCallId: string) => {
-    const check = await a.checkCall("write", input);
+    const check = await a.fire("tool_call", { toolName: "write", toolCallId, input }) as Awaited<ReturnType<typeof a.checkCall>>;
     if (check?.block) return check;
     const result = await tool.execute(toolCallId, input, new AbortController().signal, undefined, a.ctx as never);
     await a.fire("tool_result", { toolName: "write", toolCallId, input, ...result, isError: false });

@@ -201,12 +201,17 @@ export function workspaceTarget(toolName: string, input: Record<string, unknown>
 
 /** Every changed path inside the workspace and outside the writable `.workflow/` folders: as given and resolved. */
 export function workspaceTargets(toolName: string, input: Record<string, unknown>, cwd: string, home: string, platform: string): { raw: string; abs: string }[] {
-  const out: { raw: string; abs: string }[] = [];
+  return workspaceTargetsOf(resolvedChangedPaths(toolName, input, cwd, home, platform), cwd, platform);
+}
+
+/** Filter targets already resolved by the caller, without interpreting their names as tool inputs. */
+export function workspaceTargetsOf<T extends { abs: string; real?: string }>(targets: readonly T[], cwd: string, platform: string): T[] {
+  const out: T[] = [];
   const root = workspaceOf(cwd).root;
   const roots = [path.resolve(root), realDeep(path.resolve(root))];
   const workflows = workflowDirs(realDeep(path.resolve(cwd)), roots[1], platform);
-  for (const target of resolvedChangedPaths(toolName, input, cwd, home, platform)) {
-    const real = realDeep(target.abs);
+  for (const target of targets) {
+    const real = target.real ?? realDeep(target.abs);
     if (!roots.some((r) => under(r, target.abs, platform) || under(r, real, platform))) continue;
     if (workflows.some((w) => under(w, real, platform) && real !== w)) continue;
     out.push(target);

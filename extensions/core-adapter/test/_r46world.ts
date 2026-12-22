@@ -2,6 +2,7 @@
 // and a fake session file (`entries`, written by pi.appendEntry and read back through getBranch). A second `adapter()`
 // call over the same world is a /reload (or a resume, or a fork: `reason`). `sharedWorld` lets the cases of one file start from one
 // built state (a snapshot of the files and the session file, put back by a reset).
+import assert from "node:assert/strict";
 import { after } from "node:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -212,6 +213,14 @@ export function world(t: { after(fn: () => void | Promise<void>): void }, o: Wor
         if (block) return { block, note: "" };
         const r = (await handlers.get("tool_result")!({ toolName, toolCallId: id, input, details: {}, content: [{ type: "text", text: "ok" }], isError: false }, ctx)) as { content?: { text: string }[] } | undefined;
         return { block: undefined, note: (r?.content ?? []).map((c) => c.text).join("\n") };
+      },
+      /** A simulated file-tool execution between Pi's matching call and result hooks. */
+      async fileCall(toolName: string, input: Record<string, unknown>, effect?: () => void) {
+        const call = { toolName, toolCallId: `f${++calls}`, input };
+        const blocked = await handlers.get("tool_call")!(call, ctx) as Block;
+        assert.equal(blocked?.block, undefined, blocked?.reason);
+        effect?.();
+        return handlers.get("tool_result")!({ ...call, details: {}, content: [{ type: "text", text: "ok" }], isError: false }, ctx);
       },
       /** Fires a Pi event (e.g. `session_compact`) at the adapter's handler. */
       fire: (name: string, event: unknown) => handlers.get(name)?.(event, ctx),
