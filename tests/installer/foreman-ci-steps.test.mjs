@@ -219,6 +219,86 @@ for (const dead of [false, true]) {
   });
 }
 
+function otherCheckout(t) {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "pf-ci-caller-"));
+  t.after(() => fs.rmSync(cwd, { force: true, recursive: true }));
+  return cwd;
+}
+
+test("CI from another checkout reuses the target tree, not the caller tree", (t) => {
+  const f = fixture(t);
+  const caller = otherCheckout(t);
+  const installer = path.join(f.cwd, "tests", "installer", "stub.test.mjs");
+  const failingTest = fs.readFileSync(installer, "utf8");
+  fs.writeFileSync(installer, 'import { test } from "node:test";\ntest("passes", () => {});\n');
+  // Queue and log files must not change the caller tree during this probe.
+  fs.writeFileSync(path.join(caller, ".gitignore"), "/locks/\n/out/\n");
+  fs.mkdirSync(path.join(caller, "tmp"));
+  for (const cwd of [caller, f.cwd]) {
+    for (const args of [["init", "-q"], ["add", "."], ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "fixture"]]) {
+      const r = spawnSync("git", args, { cwd, env: f.env, encoding: "utf8" });
+      assert.ifError(r.error);
+      assert.equal(r.status, 0, r.stderr);
+    }
+  }
+  const run = () => runFixture({ ...f, cwd: caller }, {
+    FOREMAN_TEST_LOCK_DIR: "locks", FOREMAN_OUT: "out", FOREMAN_TEST_REUSE: "1", [process.platform === "win32" ? "TEMP" : "TMPDIR"]: "tmp",
+  }, [path.relative(caller, path.join(f.cwd, ciArgs[0])), ...ciArgs.slice(1)]);
+  const first = run();
+  assert.equal(first.status, 0, first.out);
+  assert.match(first.out, /^PASS installer: 1 passed, 0 failed/m);
+  const [id] = queueIds(first.out);
+  assert.ok(id, first.out);
+  const unchanged = run();
+  assert.equal(unchanged.status, 0, unchanged.out);
+  assert.ok(unchanged.out.includes(`reused run ${id} `), unchanged.out);
+
+  fs.writeFileSync(installer, failingTest);
+  const changed = run();
+  assert.equal(changed.status, 1, changed.out);
+  assert.doesNotMatch(changed.out, /reused run/);
+  assert.match(changed.out, /^FAIL installer: 0 passed, 1 failed/m);
+  assert.match(changed.out, /intentional failure/);
+  assert.ok(fs.existsSync(path.join(caller, "locks", "test-history", `${id}.done.json`)), first.out);
+  assert.ok(fs.existsSync(path.join(caller, "out", "test-runs", `${id}.log`)), first.out);
+  assert.ok(!fs.existsSync(path.join(f.cwd, "tmp")), first.out);
+});
+
+test("CI from another directory keeps the relative agent's fallback queue", (t) => {
+  const f = fixture(t);
+  const caller = otherCheckout(t);
+  fs.mkdirSync(path.join(caller, "agent"));
+  fs.mkdirSync(path.join(f.cwd, "agent"));
+  delete f.env.FOREMAN_TEST_LOCK_DIR;
+  const { status, out } = runFixture({ ...f, cwd: caller }, { PI_CODING_AGENT_DIR: "agent" }, [path.join(f.cwd, ciArgs[0]), ...ciArgs.slice(1)]);
+  assert.equal(status, 1, out);
+  const [id] = queueIds(out);
+  assert.ok(id, out);
+  assert.ok(fs.existsSync(path.join(caller, "agent", "pi-foreman", "state", "test-history", `${id}.done.json`)), out);
+});
+
+test("direct bench can use a caller-relative temp directory", { skip: process.platform === "win32" }, (t) => {
+  const f = fixture(t);
+  const caller = otherCheckout(t);
+  const bin = path.join(caller, "bin");
+  fs.mkdirSync(bin);
+  fs.mkdirSync(path.join(caller, "tmp"));
+  fs.writeFileSync(path.join(bin, "harbor"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  fs.writeFileSync(path.join(bin, "python3"), '#!/bin/sh\nexec "$CI_FIXTURE_NODE" "$@"\n', { mode: 0o755 });
+  fs.writeFileSync(path.join(f.cwd, "scripts", "foreman_bench.py"), `
+    const fs = require("node:fs");
+    const path = require("node:path");
+    const dir = process.argv[process.argv.indexOf("--jobs-dir") + 1];
+    const trial = path.join(dir, "foreman-fake__detach-probe__r1__stub", "trial");
+    fs.mkdirSync(path.dirname(trial));
+    fs.mkdirSync(trial);
+    fs.writeFileSync(path.join(trial, "result.json"), JSON.stringify({ verifier_result: { rewards: { reward: 1 } } }));
+  `);
+  const { status, out } = runFixture({ ...f, cwd: caller }, { FOREMAN_TEST_LOCK: "0", TMPDIR: "tmp", PATH: `${bin}${path.delimiter}${f.env.PATH}`, CI_FIXTURE_NODE: process.execPath }, [path.join(f.cwd, ciArgs[0]), "--only", "bench"]);
+  assert.equal(status, 0, out);
+  assert.match(out, /^PASS bench: detach-probe reward 1/m);
+});
+
 test("CI in a delayed child takes a new lock after its real outer holder exits", async (t) => {
   const f = fixture(t);
   const lock = path.join(f.env.FOREMAN_TEST_LOCK_DIR, "test-lock");

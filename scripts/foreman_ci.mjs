@@ -8,6 +8,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { pickTrialResult } from "./foreman_ci_bench.mjs";
+import { testStateDir } from "./foreman_test_groups.mjs";
 import { lockDisabled, outerHolds } from "./foreman_test_run.mjs";
 
 const script = fileURLToPath(import.meta.url);
@@ -86,7 +87,7 @@ async function bench() {
   const lookup = await launch(process.platform === "win32" ? "where" : "which", ["harbor"]);
   if (lookup.error) return { status: "fail", line: `exit ${lookup.status}`, out: lookup.out };
   if (!lookup.ok) return { status: "skip", line: "harbor is not on PATH (the bench probe needs Harbor)" };
-  const jobs = fs.mkdtempSync(path.join(os.tmpdir(), "pf-ci-bench-"));
+  const jobs = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), "pf-ci-bench-"));
   try {
     const r = await launch(py, ["scripts/foreman_bench.py", "run", "--preset", "bench/presets/smoke.json", "--rows", "foreman-fake", "--task", "detach-probe", "--jobs-dir", jobs], { HARBOR_TELEMETRY: "off" });
     if (!r.ok) return { status: "fail", line: `bench run exit ${r.status}`, out: r.out };
@@ -155,7 +156,12 @@ async function main(args) {
   }
   if (!lockDisabled() && !outerHolds(process.env.FOREMAN_TEST_OUTER_RUN, process.env)) {
     const { FOREMAN_TEST_DETACH: _detach, ...env } = process.env;
-    const r = spawnSync(process.execPath, [path.join(root, "scripts", "foreman_test_run.mjs"), "--generic", "--", process.execPath, script, ...args], { env, stdio: "inherit", windowsHide: true });
+    // Key the run to the tested checkout without moving the caller's queue, logs or temp files.
+    env.FOREMAN_TEST_LOCK_DIR = path.resolve(testStateDir(env));
+    if (env.FOREMAN_OUT) env.FOREMAN_OUT = path.resolve(env.FOREMAN_OUT);
+    const tmp = os.tmpdir();
+    if (!path.isAbsolute(tmp)) env[process.platform === "win32" ? "TEMP" : "TMPDIR"] = path.resolve(tmp);
+    const r = spawnSync(process.execPath, [path.join(root, "scripts", "foreman_test_run.mjs"), "--generic", "--", process.execPath, script, ...args], { cwd: root, env, stdio: "inherit", windowsHide: true });
     if (r.error) console.error(r.error.message);
     return r.status ?? 1;
   }
