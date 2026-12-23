@@ -110,6 +110,8 @@ A builder launched alone may carry `parts: <integer 1 to 20>`: how many numbered
 
 Reviewers use the owner’s [ordered model list](review.md#different-model-rule), not a strong rung.
 
+A [claim check](review.md#plan-review) starts on the explorer's default rung. Its stuck handoff belongs to the named plans, not to the explorer ladder: a `model: "strong"` retry takes those reports without a separate `reason` and does not consume any ordinary explorer handoff.
+
 ## Idle rung (foreman downshift)
 
 `providers.<p>.roles.foreman.idle` is a third rung of the foreman role, `{model, thinking}` like `strong`. It is user or
