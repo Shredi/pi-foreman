@@ -5887,7 +5887,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
             if (r.prepend && r.occasion !== "item" && typeof e.task === "string") e.task = withOccasionMarker(e.task, r.occasion);
           }
           // a claim check: the check instructions head the explorer's task (the occasion path above prepends for reviewers only)
-          for (const c of claimLaunch) if (typeof c.entry.task === "string") c.entry.task = `${c.plans.map((p) => claimCheckInstructions(p.path)).join("\n")}\n\n${c.entry.task}`;
+          for (const c of claimLaunch) if (typeof c.entry.task === "string") c.entry.task = `${claimCheckInstructions(c.plans.map((p) => p.path).join(", "))}\n\n${c.entry.task}`;
         } else if (s.isChild && actionOf(input) === null) {
           for (const e of launchEntries(input)) {
             const kind = takenOccasions.get(e);
