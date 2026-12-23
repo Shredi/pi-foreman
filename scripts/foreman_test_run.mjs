@@ -12,7 +12,8 @@
 // foreground and detached mode. Generic and direct --exec runs in every lane pass FOREMAN_TEST_OUTER_RUN=<run id> and the absolute lock dir.
 // With a live lock or slot holder an inner runner uses the same argument checks and command supervision, but no own lock, cap, stop file,
 // log or history. It uses the outer temp root and keeps the marker for deeper runs. With a stale or absent marker the runner queues normally.
-// An inner run cannot be detached: drop --detach (or FOREMAN_TEST_DETACH=1) or detach the outer run. Help: a leading --help or -h (also just after --generic).
+// An inner run cannot be detached: drop --detach (or FOREMAN_TEST_DETACH=1) or detach the outer run.
+// Help: --help or -h in the wrapper option part, before --, a command word or a control flag.
 // Time limit: a leading `--timeout <s>` or env FOREMAN_TEST_TIMEOUT=<s> (flag wins; positive number, fractions allowed) is one deadline
 // for the lock wait plus the run, also with the lock off. When it passes, the run and its descendants are stopped (SIGTERM, after 5 s
 // SIGKILL; Windows taskkill /T /F), the lock is released, one stderr line names limit, elapsed time and the holder waited on; exit 124.
@@ -1885,11 +1886,23 @@ function parseRunArgs(argv, env, detachedRun = false) {
 
 const GENERIC_USAGE = "usage: foreman test-run [--detach] [--targeted|--light [--session-paths] [--node-test]] [--timeout <s>] -- <cmd> [args...] | --wait <id> [--max <s>] | --stop <id>\n";
 
+function wantsHelp(argv) {
+  const options = ["--generic", "--detach", "--targeted", "--light", "--session-paths", "--node-test", "--exec"];
+  let timeoutValue = false;
+  for (const word of argv) {
+    if (word === "--help" || word === "-h") return true;
+    if (word === "--" || CONTROL_FLAGS.has(word)) return false;
+    if (timeoutValue) timeoutValue = false;
+    else if (word === "--timeout") timeoutValue = true;
+    else if (!options.includes(word)) return false;
+  }
+  return false;
+}
+
 async function main(rawArgv, env = process.env) {
   const started = Date.now();
   let argv = rawArgv;
-  const help = argv[0] === "--generic" ? argv[1] : argv[0];
-  if (help === "--help" || help === "-h") {
+  if (wantsHelp(argv)) {
     process.stdout.write(GENERIC_USAGE);
     if (argv[0] !== "--generic") process.stdout.write("   or: node scripts/foreman_test_run.mjs [--detach] [--timeout <s>] [--targeted] <node args and files...>\n   or: node scripts/foreman_test_run.mjs [--detach] [--timeout <s>] [--targeted|--light] --exec -- <cmd> [args...]\n");
     return 0;
