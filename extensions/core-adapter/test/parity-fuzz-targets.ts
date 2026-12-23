@@ -16,7 +16,7 @@ import { runStopGuard } from "../ledger-guard-stop.ts";
 import { fenceMask, isLiveLedgerName, itemLengths, openItemFindAll, outsideFences } from "../ledgerrules.ts";
 import { dict, JSONDecodeError, pyJsonDumps, pyJsonParse, pyValueRepr, type PyDict, type PyValue } from "../pyjson.ts";
 import { PyUncaught, pyLen, pySplitlines } from "../pytext.ts";
-import { ntpath, norm, posixpath, type PyPath } from "../pynorm.ts";
+import { ntAbspath, ntpath, norm, posixpath, type PyPath } from "../pynorm.ts";
 import { pyShlexSplit } from "../pyshlex.ts";
 import { pyOutput } from "../hookio.ts";
 
@@ -78,6 +78,8 @@ export interface FuzzTarget {
   classes?: readonly import("./_fuzz-gen.ts").FuzzClass[];
   /** The function works on path text; for port steps that pick classes, not read by the runner. */
   touchesPaths?: boolean;
+  /** Input constraint, applied to both generated and shrunk inputs. */
+  accept?: (text: string) => boolean;
   /** Python source defining `func` (the runner writes it to a temp file); when set, `file` is only a label. */
   py?: string;
 }
@@ -129,6 +131,11 @@ import { CONFIG_PY, HELPERS_PY, SMALL_SCHEMAS } from "./_fuzz-py.ts";
 const HELPERS = "stdlib (json, shlex, os.path)";
 const JSON_CLASSES = ["json", "quotes", "tab", "crlf", "wide", "control", "backslash", "digits", "nesting", "empty", "loneCr"] as const;
 const PATH_CLASSES = ["control", "control", "backslash", "drive", "unc", "spacePaths", "wide", "casefold", "empty"] as const;
+// Use a fixed local Windows cwd on every platform: only a double-separator root in the generated path is out of scope.
+function localDeriveInput(text: string): boolean {
+  const [drive, root] = ntpath.splitroot(ntAbspath(text, "C:\\work", { win32: true, env: {} }));
+  return !(drive + root).startsWith("\\\\");
+}
 
 const SCHEMA_CLASSES = ["json", "quotes", "tab", "wide", "empty", "digits", "nesting", "control"] as const;
 const REPO = path.resolve(import.meta.dirname, "..", "..", "..");
@@ -413,7 +420,7 @@ export const TARGETS: FuzzTarget[] = [
   { name: "shlex_split", file: HELPERS, py: HELPERS_PY, func: "shlex_split_text", ts: shlexText, classes: ["quotes", "backslash", "tab", "crlf", "spacePaths", "wide", "control", "empty", "casefold", "shellOps"] },
   // step 08, foreman_config.py (the Python side of the last three is CONFIG_PY of _fuzz-py.ts)
   { name: "sanitize_key", file: "scripts/foreman_config.py", func: "sanitize_key_text", py: CONFIG_PY, ts: (s) => asText(() => `ok:${sanitizeKey(s)}`), classes: PATH_CLASSES },
-  { name: "derive_key", file: "scripts/foreman_config.py", func: "derive_key_text", py: CONFIG_PY, ts: (s) => asText(() => `ok:${deriveKey(realCtx(), s)}`), classes: PATH_CLASSES, touchesPaths: true },
+  { name: "derive_key", file: "scripts/foreman_config.py", func: "derive_key_text", py: CONFIG_PY, ts: (s) => asText(() => `ok:${deriveKey(realCtx(), s)}`), classes: PATH_CLASSES, touchesPaths: true, accept: localDeriveInput },
   { name: "validate_schema", file: "scripts/foreman_config.py", func: "validate_schema_text", py: CONFIG_PY, ts: validateSchemaText, classes: SCHEMA_CLASSES },
   { name: "layer_merge", file: "scripts/foreman_config.py", func: "layer_merge_text", py: CONFIG_PY, ts: layerMergeText, classes: SCHEMA_CLASSES },
   { name: "foreman_pressure_classify", file: PRESSURE, func: "classify_text", py: PRESSURE_PY, ts: pressureClassify },

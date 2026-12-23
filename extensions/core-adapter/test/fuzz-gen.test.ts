@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { ALPHABET, FUZZ_CLASSES, genInputs, shrinkInput, type FuzzClass } from "./_fuzz-gen.ts";
+import { TARGETS } from "./parity-fuzz-targets.ts";
 
 const EXPECTED: FuzzClass[] = [
   "quotes", "nesting", "empty", "long", "crlf", "loneCr", "tab", "combining", "wide", "nel", "lineSep", "paraSep", "digits", "casefold",
@@ -61,4 +62,45 @@ test("shrinkInput drops tokens down to the failing core", () => {
   const small = shrinkInput(input, (t) => t.includes("\u2028"));
   assert.deepEqual(small.tokens, ["\u2028"]);
   assert.equal(small.text, "\u2028");
+});
+
+test("draws without accept match the original pinned seed", () => {
+  const tokens = [
+    ["//server/share", "\\\\.\\pipe\\n", "//server/share", "\u2028", "\t", "\\\\server\\share"],
+    ["\u2028", "\t", "\t", "\u2028", "\t", "\t"],
+    ["\\\\.\\pipe\\n", "\\\\server\\share"],
+    ["\t"],
+  ];
+  assert.deepEqual(genInputs(2, 4, { classes: ["tab", "lineSep", "unc"] }), tokens.map((t) => ({ tokens: t, text: t.join("") })));
+});
+
+test("derive_key accept redraws UNC and device roots without reducing the count", () => {
+  const target = TARGETS.find((t) => t.name === "derive_key")!;
+  const accept = target.accept;
+  assert.ok(accept);
+  for (const text of [String.raw`\\server\share`, String.raw`\\.\pipe\n`, String.raw`\\?\C:\x`, "//server/share", "/\\server/share", "\\\\\x01\\\\.\\pipe\\n\x1f"]) {
+    assert.equal(accept(text), false, JSON.stringify(text));
+  }
+  for (const text of ["", "/path", "C:/path", "./server/share", String.raw`local\\.\pipe\n`]) assert.equal(accept(text), true, JSON.stringify(text));
+  const original = genInputs(2, 100, { classes: target.classes });
+  const inputs = genInputs(2, 100, { classes: target.classes, accept });
+  assert.ok(original.some(({ text }) => !accept(text)));
+  assert.equal(inputs.length, 100);
+  assert.deepEqual(inputs.slice(0, original.filter(({ text }) => accept(text)).length), original.filter(({ text }) => accept(text)));
+  assert.ok(inputs.every(({ text }) => accept(text)));
+});
+
+test("genInputs errors at the redraw bound when nothing is accepted", () => {
+  let draws = 0;
+  assert.throws(() => genInputs(1, 1, { accept: () => { draws++; return false; } }), /redraw limit/);
+  assert.ok(draws > 1 && draws <= 1000, String(draws));
+});
+
+test("shrinkInput never tries the predicate on a device path formed by deletion", () => {
+  const device = String.raw`\\.\pipe\n`;
+  const input = { tokens: ["local", device], text: `local${device}` };
+  const seen: string[] = [];
+  const small = shrinkInput(input, (text) => { seen.push(text); return true; }, (text) => text !== device);
+  assert.deepEqual(seen, ["local"]);
+  assert.deepEqual(small, { tokens: ["local"], text: "local" });
 });
