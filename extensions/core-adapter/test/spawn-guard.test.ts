@@ -174,18 +174,23 @@ test("a direct npm spawn that hits the fake counts once", { skip: posixOnly }, (
 // The repeat check of _spawn-count.mjs, in a child process with a small test file.
 const COUNTER_IMPORT = `import { allowSpawnRepeats } from ${JSON.stringify(COUNTER)};`;
 const CP_IMPORT = `import cp from "node:child_process";`;
-/** `n` real starts of a cheap command. */
+/** `n` starts of a cheap command (real unless runScript replays them). */
 const starts = (n: number, options = "{}"): string => `for (let i = 0; i < ${n}; i++) { const r = cp.spawnSync("git", ["--version"], ${options}); if (r.status !== 0) throw r.error ?? new Error(String(r.stderr)); }`;
 
-/** Runs `code` as the script `name` under a preload, with no count directory unless `env` names one. */
-function runScript(code: string, { name = "small.test.mjs", runner = false, env = {} }: { name?: string; runner?: boolean; env?: NodeJS.ProcessEnv } = {}) {
+/** Runs `code` under the repeat check. The fixture preload, not the counter's attempt tally, reports real nested starts. */
+function runScript(code: string, { name = "small.test.mjs", runner = false, env = {}, replay = false }: { name?: string; runner?: boolean; env?: NodeJS.ProcessEnv; replay?: boolean } = {}) {
   const dir = mkTestTmp("pf-spawn-repeat-");
   try {
     fs.writeFileSync(path.join(dir, name), [CP_IMPORT, code].join("\n"));
-    const full = countedEnv(dir);
+    const full = { ...countedEnv(dir), ...env };
     delete full.FOREMAN_SPAWN_COUNT_DIR;
     delete full.NODE_TEST_CONTEXT; // else a nested `node --test` reports to the outer runner
-    const r = spawnSync(process.execPath, ["--import", COUNTER, ...(runner ? ["--test"] : []), name], { cwd: dir, env: { ...full, ...env }, encoding: "utf8" });
+    const countDir = process.env.FOREMAN_SPAWN_COUNT_DIR;
+    const fixture = new URL("./_spawn-repeat-fixture.mjs", import.meta.url);
+    if (replay) fixture.searchParams.set("replay", "1");
+    if (countDir) fixture.searchParams.set("countDir", countDir);
+    const preloads = replay || countDir ? ["--import", fixture.href] : [];
+    const r = spawnSync(process.execPath, [...preloads, "--import", COUNTER, ...(runner ? ["--test"] : []), name], { cwd: dir, env: full, encoding: "utf8" });
     return { status: r.status, out: r.stdout + r.stderr, dir };
   } finally {
     rmTestTmp(dir);
@@ -204,12 +209,31 @@ test("repeat check: 150 identical starts pass", () => {
   assert.equal(r.out, "");
 });
 
-test("F3: 150 real starts with a Buffer cwd pass; 151 fail", () => {
+test("repeat fixtures report only real starts to the outer count directory", () => {
+  const dir = mkTestTmp("pf-spawn-real-count-");
+  const previous = process.env.FOREMAN_SPAWN_COUNT_DIR;
+  try {
+    process.env.FOREMAN_SPAWN_COUNT_DIR = dir;
+    const r = runScript([
+      starts(4),
+      `cp.execFileSync(process.execPath, ["--version"]);`,
+      `cp.spawnSync("./pf-no-such-command");`,
+    ].join("\n"), { replay: true });
+    assert.equal(r.status, 0, r.out);
+    assert.deepEqual(sumSpawnCounts(readSpawnCounts(dir)), { git: 1, python: 0, node: 1, npm: 0, other: 0, total: 2 });
+  } finally {
+    if (previous === undefined) delete process.env.FOREMAN_SPAWN_COUNT_DIR;
+    else process.env.FOREMAN_SPAWN_COUNT_DIR = previous;
+    rmTestTmp(dir);
+  }
+});
+
+test("F3: 150 starts with a Buffer cwd pass; 151 fail", () => {
   const options = "{ cwd: Buffer.from(process.cwd()) }";
-  const ok = runScript(starts(150, options));
+  const ok = runScript(starts(150, options), { replay: true });
   assert.equal(ok.status, 0, ok.out);
   assert.equal(ok.out, "");
-  const over = runScript(starts(151, options));
+  const over = runScript(starts(151, options), { replay: true });
   assert.equal(over.status, 1, over.out);
   assert.match(over.out, /151 times/);
 });
@@ -219,7 +243,7 @@ test("F3: string, URL, Buffer and omitted cwd share the repeat count", () => {
     'import { pathToFileURL } from "node:url";',
     "const cwd = process.cwd();",
     starts(38, "{ cwd }"), starts(38, "{ cwd: pathToFileURL(cwd) }"), starts(38, "{ cwd: Buffer.from(cwd) }"), starts(37),
-  ].join("\n"));
+  ].join("\n"), { replay: true });
   assert.equal(r.status, 1, r.out);
   assert.match(r.out, /151 times/);
 });
@@ -227,31 +251,31 @@ test("F3: string, URL, Buffer and omitted cwd share the repeat count", () => {
 test("F3: sync and async starts share string and non-string args", () => {
   const r = runScript([
     'import assert from "node:assert/strict";',
-    'for (let i = 0; i < 50; i++) assert.equal(cp.spawnSync(process.execPath, ["-e", 0n]).status, 0);',
-    'for (let i = 0; i < 50; i++) assert.equal(cp.spawnSync(process.execPath, ["-e", "0"]).status, 0);',
-    'for (let i = 0; i < 51; i++) await new Promise((resolve, reject) => cp.spawn(process.execPath, ["-e", 0], { stdio: "ignore" }).on("error", reject).on("close", resolve));',
-  ].join("\n"));
+    'for (let i = 0; i < 74; i++) assert.equal(cp.spawnSync(process.execPath, ["-e", 0n]).status, 0);',
+    'for (let i = 0; i < 75; i++) assert.equal(cp.spawnSync(process.execPath, ["-e", "0"]).status, 0);',
+    'for (let i = 0; i < 2; i++) await new Promise((resolve, reject) => cp.spawn(process.execPath, ["-e", 0], { stdio: "ignore" }).on("error", reject).on("close", resolve));',
+  ].join("\n"), { replay: true });
   assert.equal(r.status, 1, r.out);
   assert.match(r.out, /151 times/);
 });
 
 test("F3: a successful start with an unnameable cwd still counts", () => {
-  const r = runScript(starts(151, "{ get cwd() { return process.cwd(); } }"));
+  const r = runScript(starts(151, "{ get cwd() { return process.cwd(); } }"), { replay: true });
   assert.equal(r.status, 1, r.out);
   assert.match(r.out, /151 times/);
   assert.match(r.out, /<unknown cwd>/);
 });
 
 test("repeat check: a long command is cut to 200 characters", () => {
-  const r = runScript(`for (let i = 0; i < 151; i++) cp.spawnSync("git", ["--version", "y".repeat(5000)]);`);
+  const r = runScript(`for (let i = 0; i < 151; i++) cp.spawnSync("git", ["--version", "y".repeat(5000)]);`, { replay: true });
   assert.equal(r.status, 1);
   assert.ok(r.out.includes("y".repeat(150)) && !r.out.includes("y".repeat(201)), r.out);
 });
 
 test("repeat check: a reason lifts it, also when another instance of the module holds it; an empty reason throws", () => {
-  const ok = runScript(`${COUNTER_IMPORT}\nallowSpawnRepeats("each line needs its own start");\n${starts(151)}`);
+  const ok = runScript(`${COUNTER_IMPORT}\nallowSpawnRepeats("each line needs its own start");\n${starts(151)}`, { replay: true });
   assert.equal(ok.status, 0, ok.out);
-  const second = runScript(`import { allowSpawnRepeats } from ${JSON.stringify(`${COUNTER}?second`)};\nallowSpawnRepeats("each line needs its own start");\n${starts(151)}`);
+  const second = runScript(`import { allowSpawnRepeats } from ${JSON.stringify(`${COUNTER}?second`)};\nallowSpawnRepeats("each line needs its own start");\n${starts(151)}`, { replay: true });
   assert.equal(second.status, 0, second.out);
   for (const empty of [`""`, `"  "`, ""]) {
     const r = runScript(`${COUNTER_IMPORT}\nallowSpawnRepeats(${empty});`);
@@ -261,13 +285,13 @@ test("repeat check: a reason lifts it, also when another instance of the module 
 });
 
 test("repeat check: starts in different folders are different commands", () => {
-  const r = runScript(`import fs from "node:fs";\nfs.mkdirSync("a");\nfs.mkdirSync("b");\n${starts(100, `{ cwd: "a" }`)}\n${starts(100, `{ cwd: "b" }`)}`);
+  const r = runScript(`import fs from "node:fs";\nfs.mkdirSync("a");\nfs.mkdirSync("b");\n${starts(100, `{ cwd: "a" }`)}\n${starts(100, `{ cwd: "b" }`)}`, { replay: true });
   assert.equal(r.status, 0, r.out);
 });
 
 test("repeat check: a script that is no test file is not failed; every test file ending is", () => {
-  assert.equal(runScript(starts(151), { name: "fuzz.mjs" }).status, 0);
-  for (const name of ["a.test.ts", "a.test.mts", "a.test.js"]) assert.equal(runScript(starts(151), { name, env: { NODE_NO_WARNINGS: "1" } }).status, 1, name);
+  assert.equal(runScript(starts(151), { name: "fuzz.mjs", replay: true }).status, 0);
+  for (const name of ["a.test.ts", "a.test.mts", "a.test.js"]) assert.equal(runScript(starts(151), { name, replay: true, env: { NODE_NO_WARNINGS: "1" } }).status, 1, name);
 });
 
 test("repeat check: execFile, spawn, spawnSync and execFileSync of one command share one count, whatever the spelling of the folder or the program", () => {
@@ -276,41 +300,46 @@ test("repeat check: execFile, spawn, spawnSync and execFileSync of one command s
     `import path from "node:path";`,
     `const cwd = process.cwd(), argv = ["--version"], node = path.basename(process.execPath);`,
     `process.env.PATH = path.dirname(process.execPath) + path.delimiter + process.env.PATH;`,
-    `for (let i = 0; i < 40; i++) {`,
+    `for (let i = 0; i < 2; i++) {`,
     `  await new Promise((resolve, reject) => cp.execFile(node, argv, (e) => e ? reject(e) : resolve()));`,
     `  await new Promise((resolve, reject) => cp.spawn(node, argv, { cwd, stdio: "ignore" }).on("error", reject).on("close", resolve));`,
+    `}`,
+    `for (let i = 0; i < 78; i++) {`,
     `  cp.spawnSync(node, argv, { cwd: pathToFileURL(cwd) });`,
     `  cp.execFileSync(process.execPath, argv);`,
     `}`,
   ].join("\n");
-  const r = runScript(code);
+  const r = runScript(code, { replay: true });
   assert.equal(r.status, 1, r.out);
   assert.match(r.out, /160 times/);
-  const bare = runScript(`for (let i = 0; i < 80; i++) { cp.spawnSync(process.execPath, { cwd: "." }); await new Promise((resolve, reject) => { const child = cp.spawn(process.execPath).on("error", reject).on("close", resolve); child.stdin.end(); }); }`);
+  const bare = runScript([
+    `for (let i = 0; i < 158; i++) cp.spawnSync(process.execPath, { cwd: "." });`,
+    `for (let i = 0; i < 2; i++) await new Promise((resolve, reject) => { const child = cp.spawn(process.execPath).on("error", reject).on("close", resolve); child.stdin.end(); });`,
+  ].join("\n"), { replay: true });
   assert.match(bare.out, /160 times/, "a call without args");
 });
 
 test("repeat check: execSync counts per command string; an exempt call is not counted", () => {
-  const shell = runScript(`for (let i = 0; i < 151; i++) cp.execSync("exit 0");`);
+  const shell = runScript(`for (let i = 0; i < 151; i++) cp.execSync("exit 0");`, { replay: true });
   assert.equal(shell.status, 1, shell.out);
   assert.match(shell.out, /exit 0/);
-  const exempt = runScript(starts(151), { env: { FOREMAN_SPAWN_GUARD_EXEMPT: "1" } });
+  const exempt = runScript(starts(151), { replay: true, env: { FOREMAN_SPAWN_GUARD_EXEMPT: "1" } });
   assert.equal(exempt.status, 0, "FOREMAN_SPAWN_GUARD_EXEMPT=1 skips the count");
 });
 
 test("repeat check: another exit code is kept", () => {
-  const exited = runScript(`${starts(151)}\nprocess.exit(3);`);
+  const exited = runScript(`${starts(151)}\nprocess.exit(3);`, { replay: true });
   assert.equal(exited.status, 3);
   assert.match(exited.out, /151 times/);
-  assert.equal(runScript(`${starts(151)}\nprocess.exitCode = 4;`).status, 4);
+  assert.equal(runScript(`${starts(151)}\nprocess.exitCode = 4;`, { replay: true }).status, 4);
 });
 
 test("repeat check: a passing test file fails through node --test, with the hint in the output", () => {
   const body = (n: number): string => `import { test } from "node:test";\ntest("passes", () => { ${starts(n)} });`;
-  const r = runScript(body(151), { runner: true });
+  const r = runScript(body(151), { runner: true, replay: true });
   assert.notEqual(r.status, 0, r.out);
   assert.match(r.out, /allowSpawnRepeats/);
-  const ok = runScript(body(150), { runner: true });
+  const ok = runScript(body(150), { runner: true, replay: true });
   assert.equal(ok.status, 0, ok.out);
 });
 
@@ -341,10 +370,10 @@ for (const [kind, call, invalidCode] of rejectedCalls) {
 }
 
 test("revision 6: a started process that times out or exits non-zero still counts", () => {
-  const timedOut = runScript(`for (let i = 0; i < 151; i++) { try { cp.execFileSync(process.execPath, ["-e", "setTimeout(() => {}, 1000)"], { timeout: 1 }); } catch (e) { if (e.code !== "ETIMEDOUT") throw e; } }`);
+  const timedOut = runScript(`for (let i = 0; i < 151; i++) { try { cp.execFileSync(process.execPath, ["-e", "setTimeout(() => {}, 1000)"], { timeout: 1 }); } catch (e) { if (e.code !== "ETIMEDOUT") throw e; } }`, { replay: true });
   assert.equal(timedOut.status, 1, timedOut.out);
   assert.match(timedOut.out, /151 times/);
-  const failed = runScript(`for (let i = 0; i < 151; i++) { try { cp.execSync("exit 2"); } catch (e) { if (e.status !== 2) throw e; } }`);
+  const failed = runScript(`for (let i = 0; i < 151; i++) { try { cp.execSync("exit 2"); } catch (e) { if (e.status !== 2) throw e; } }`, { replay: true });
   assert.equal(failed.status, 1, failed.out);
   assert.match(failed.out, /151 times/);
 });
