@@ -32,7 +32,10 @@
     ],
     "prompts": [
       "./node_modules/pi-subagents/prompts"
-    ]
+    ],
+    "foreman": {
+      "afterUpdate": "./config/after-update"
+    }
   },
   "scripts": {
     "test": "node scripts/foreman_test_run.mjs --exec -- python -m unittest discover -s tests -v",

@@ -20,6 +20,57 @@ foreman setup --overlay npm:<pkg>@<exact-version>
 
 Ranges are refused (from a checkout, `node setup.mjs --overlay ...` is the same command). The installer never edits overlay files and refuses to merge overlay keys into pi-foreman's own files.
 
+## After-update steps
+
+An overlay can tell its users what to do after an update: a new setting, a removed one, a manual step. The steps are data in the overlay's own
+repository, one JSON file per step; pi-foreman reads and prints them and never runs anything from them.
+
+1. Name the folder in the overlay's `package.json`, and state the Pi versions it works with:
+
+   ```json
+   {
+     "name": "@acme/pi-overlay",
+     "version": "1.4.0",
+     "peerDependencies": { "@earendil-works/pi-coding-agent": ">=1.11.0" },
+     "pi": { "foreman": { "config": "./foreman.json", "afterUpdate": "./after-update" } }
+   }
+   ```
+
+   Write a real Pi range: `>=x.y.z`, `^x.y.z` or `x.y.z`. `"*"` or no entry states no minimum, so nobody can check before an update whether the
+   new version runs on the installed Pi, and the user has to decide. If `package.json` has a `files` list, add the folder to it.
+2. Add one file per step. This one is `after-update/-acme-pi-overlay-aa4b27-gateway-url.json`:
+
+   ```json
+   {
+     "id": "-acme-pi-overlay-aa4b27-gateway-url",
+     "kind": "config",
+     "text": "The gateway address moved to its own key. If you had changed the old one, copy your value over.",
+     "settings": [{ "key": "acme.gateway.url", "default": "https://gateway.example.org" }],
+     "removed": ["acme.gatewayUrl"],
+     "release": "1.4.0"
+   }
+   ```
+
+3. Check the files from the pi-foreman package folder; the check needs no install of the overlay and changes nothing:
+
+   ```sh
+   node scripts/foreman_release_steps.mjs check --dir <overlay folder> --package @acme/pi-overlay
+   ```
+
+| Field | Rule |
+|---|---|
+| `id` | Required. The file name without `.json`. Starts with the package's slug, so ids of two packages never collide: the package name with every character outside `a-z`, `0-9` and `-` replaced by `-`, then `-` and the first 6 hex digits of the name's SHA-256. You need not compute it: the check prints the prefix it expects. |
+| `kind` | Required. `setup`, `config`, `restart`, `reload` or `manual`; the steps are printed grouped in this order. |
+| `text` | Required. What the user does, and who can skip it. Printed as one line without control characters. |
+| `settings` | Optional. New settings as `[{"key": "a.b", "default": 1}]`. |
+| `removed` | Optional. Settings the release no longer reads, as dotted key names: `["a.b"]`. A setting named only in `text` is not treated as added or removed. |
+| `release` | Required. The overlay version that needs the step, as `x.y.z` or `x.y.z-rc.N` (no other prerelease form). An update from one version to another shows the steps after the old version, up to and including the new one. |
+
+A downloaded package is untrusted, so the folder is read under these limits, and one violation refuses the whole folder: the path in `package.json` is
+relative and has no `..` (write `/`, also on Windows); the folder exists inside the package; no folder on the path, no step file and not the
+`package.json` itself is a symbolic link or junction; and each of these files is at most 256 KiB. Without `pi.foreman.afterUpdate` a package has no steps.
+To see what users of a version range get, run the same command with `list <from>..<to>` in place of `check`; `list` alone prints every step.
+
 ## One-way flow
 
 Overlays never patch the harness, and nothing from an overlay is ever copied back here. Changes to the harness
