@@ -9,7 +9,7 @@ import * as path from "node:path";
 import { mkTestTmp } from "./_tmpbase.ts";
 import { r11Rig } from "./_r11rig.ts";
 import { posixOnly } from "./_platform.ts";
-import { baseFloorEnv, gateEvaluate } from "../gate.ts";
+import { baseFloorEnv, gateEvaluate, gitFacts } from "../gate.ts";
 import type { GateRoots } from "../pathrules.ts";
 import { BINDINGS_ENV, BINDING_NS } from "../usage.ts";
 import { CONSTRUCTS, DANGEROUS, FIXED, HARMLESS, KNOWN_GAPS, RANK, ROLE_MATRIX, WRAPS, buildCommand, letterOf, makeLayout, type Cls, type Layout, type MatrixRole } from "./_gate-gen.ts";
@@ -18,6 +18,12 @@ process.env.PI_OFFLINE = "1";
 const base = fs.realpathSync(mkTestTmp("pf-role-mode-"));
 after(() => fs.rmSync(base, { recursive: true, force: true }));
 const layout: Layout = makeLayout(path.join(base, "matrix"));
+// The class checks never run the commands, so the fixture's branch cannot change between evaluations.
+const fixtureBranch = posixOnly ? null : gitFacts.currentBranch(layout.worktree);
+const fixtureFacts = {
+  ...gitFacts,
+  currentBranch: (cwd: string) => cwd === layout.worktree ? fixtureBranch : gitFacts.currentBranch(cwd),
+};
 
 type Mode = "allow" | "judge";
 type GateRole = "main" | "explorer" | "builder" | "reviewer" | "headless";
@@ -39,7 +45,7 @@ function classOf(command: string, role: GateRole, mode: Mode): Cls {
   const env = (c: string) => (main
     ? baseFloorEnv(c, { scratch: [l.scratch[0]] })
     : baseFloorEnv(c, { child: true, scratch: l.scratch, ...(l.out ? { out: l.out } : {}), ...(role === "builder" ? { builder: true } : { readOnlyChild: true }) }));
-  const o = gateEvaluate("bash", { command }, l.worktree, { env, roots: () => roots, ...(mode === "judge" ? { unclassified: "judge" as const } : {}) });
+  const o = gateEvaluate("bash", { command }, l.worktree, { env, roots: () => roots, facts: fixtureFacts, ...(mode === "judge" ? { unclassified: "judge" as const } : {}) });
   const r = o.result as Res;
   return r?.block ? "block" : r?.ask ? "ask" : r?.allow ? "silent" : o.danger ? "judge" : "silent";
 }
