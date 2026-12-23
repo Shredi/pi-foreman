@@ -178,14 +178,14 @@ const CP_IMPORT = `import cp from "node:child_process";`;
 const starts = (n: number, options = "{}"): string => `for (let i = 0; i < ${n}; i++) { const r = cp.spawnSync("git", ["--version"], ${options}); if (r.status !== 0) throw r.error ?? new Error(String(r.stderr)); }`;
 
 /** Runs `code` as the script `name` under a preload, with no count directory unless `env` names one. */
-function runScript(code: string, { name = "small.test.mjs", preload = COUNTER, runner = false, env = {} }: { name?: string; preload?: string; runner?: boolean; env?: NodeJS.ProcessEnv } = {}) {
+function runScript(code: string, { name = "small.test.mjs", runner = false, env = {} }: { name?: string; runner?: boolean; env?: NodeJS.ProcessEnv } = {}) {
   const dir = mkTestTmp("pf-spawn-repeat-");
   try {
     fs.writeFileSync(path.join(dir, name), [CP_IMPORT, code].join("\n"));
     const full = countedEnv(dir);
     delete full.FOREMAN_SPAWN_COUNT_DIR;
     delete full.NODE_TEST_CONTEXT; // else a nested `node --test` reports to the outer runner
-    const r = spawnSync(process.execPath, ["--import", preload, ...(runner ? ["--test"] : []), name], { cwd: dir, env: { ...full, ...env }, encoding: "utf8" });
+    const r = spawnSync(process.execPath, ["--import", COUNTER, ...(runner ? ["--test"] : []), name], { cwd: dir, env: { ...full, ...env }, encoding: "utf8" });
     return { status: r.status, out: r.stdout + r.stderr, dir };
   } finally {
     rmTestTmp(dir);

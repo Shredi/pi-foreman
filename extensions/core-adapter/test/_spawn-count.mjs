@@ -3,6 +3,8 @@
 // 1. Repeat check, in every test process: a test file that really starts the same command in the same folder more than MAX_REPEATS times
 //    fails, since such a file mostly asks one question over and over. A refused call or failed start is not a repeat; a started child
 //    counts even if it times out or fails. The folder is shared across cwd forms; starts with no resolvable folder use one fallback.
+//    Shell command repeats are counted per kind of call: starts of the same command through `exec`, `execSync`, or `spawnSync` with
+//    `shell: true` are not added together across these functions.
 //    `allowSpawnRepeats("<reason>")` in the file lifts the check.
 // 2. Counts for the spawn guard of scripts/foreman_test_run.mjs: attempts per command kind, written as one small file per process on
 //    exit only when the runner names a directory in FOREMAN_SPAWN_COUNT_DIR.
