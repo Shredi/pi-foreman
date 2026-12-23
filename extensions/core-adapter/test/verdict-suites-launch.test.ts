@@ -5,10 +5,14 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { tick, world } from "./_r46world.ts";
 import { bindingOf } from "./_verdict-rig.ts";
+import { PrWatches, PRWATCH_ENTRY, type WatchRecord } from "../prwatch.ts";
 import { PRE_PR_SUITES_LINE_CI, PRE_PR_SUITES_LINE_LOCAL, recordOf, writeRecord, type VerdictCall } from "../verdict.ts";
 
 const LEDGER = "# Ledger: x\nTier: standard\n\n- [ ] 1. first\n- [ ] V. fresh-eyes verification passed\n";
 const SUITES = [{ command: "npm test", result: "pass" as const }, { command: "npm run typecheck", result: "pass" as const }];
+
+/** A setup whose harness can watch a PR's CI: PR tools on, PR feed on (the rig switches it off), a valid host list. */
+const WATCHABLE = { tools: { pr: true, prGithubHosts: ["github.com"] }, radar: { openPrs: { enabled: true } } };
 
 type Rig = Awaited<ReturnType<ReturnType<typeof world>["adapter"]>>;
 
@@ -24,7 +28,7 @@ async function end(a: Rig, id: string, call: VerdictCall, file: string): Promise
 }
 
 test("a [pre-pr] launch carries the suites line before the verdict items; an item review and a plan review do not", async (t) => {
-  const w = world(t, { ceremony: { default: "standard" }, config: { tools: { pr: true } } });
+  const w = world(t, { ceremony: { default: "standard" }, config: WATCHABLE });
   const a = await w.adapter("startup");
   await a.writeLedger(LEDGER);
   const pre = await a.reviewLaunch("[pre-pr] review the diff");
@@ -43,7 +47,7 @@ test("a [pre-pr] launch carries the suites line before the verdict items; an ite
 
 for (const pr of [true, false]) {
   test(`fresh reviews with PR tools ${pr ? "on" : "off"}: only pre-pr gets the ${pr ? "CI-first" : "full-local"} minimum`, async (t) => {
-    const w = world(t, { ceremony: { default: "standard" }, config: { tools: { pr } } });
+    const w = world(t, { ceremony: { default: "standard" }, config: { ...WATCHABLE, tools: { ...WATCHABLE.tools, pr } } });
     const a = await w.adapter("startup");
     await a.writeLedger(LEDGER);
     const pre = await a.reviewLaunch("[pre-pr] review the diff; targeted tests only");
@@ -70,6 +74,43 @@ for (const pr of [true, false]) {
     }
   });
 }
+
+/** The one suites line of a fresh `[pre-pr]` launch. */
+async function suitesLine(a: Rig): Promise<string> {
+  await a.writeLedger(LEDGER);
+  const pre = await a.reviewLaunch("[pre-pr] review the diff");
+  assert.equal(pre.blocked, null, String(pre.blocked));
+  const lines = pre.task.match(/^\[pi-foreman pre-pr suites\].*/gm);
+  assert.equal(lines?.length, 1, pre.task);
+  return lines[0];
+}
+
+for (const [name, config] of [
+  ["the PR feed is off (radar.openPrs.enabled)", { ...WATCHABLE, radar: { openPrs: { enabled: false } } }],
+  ["the PR host is not GitHub (tools.prHost glab)", { ...WATCHABLE, tools: { ...WATCHABLE.tools, prHost: "glab" } }],
+  ["tools.prGithubHosts is invalid", { ...WATCHABLE, tools: { ...WATCHABLE.tools, prGithubHosts: ["bad host"] } }],
+] as const) {
+  test(`PR tools on, but ${name}: a [pre-pr] launch gets the full-local line`, async (t) => {
+    const w = world(t, { ceremony: { default: "standard" }, config });
+    assert.equal(await suitesLine(await w.adapter("startup")), PRE_PR_SUITES_LINE_LOCAL);
+  });
+}
+
+test("PR tools on, but a watch found no PR tracker running: a [pre-pr] launch gets the full-local line", async (t) => {
+  const w = world(t, { ceremony: { default: "standard" }, config: WATCHABLE });
+  // the session's stored watch is restored at start and reads the tracker's store at once; no state file exists, so the tracker is down
+  const persisted: WatchRecord[][] = [];
+  const maker = new PrWatches({ storeEntry: () => ({ kind: "waiting" }), persist: (x) => void persisted.push(x), send: () => undefined, idle: () => true, trace: () => undefined, intervalMs: () => 600_000, now: () => Date.now(), timers: { set: () => 0, clear: () => undefined } });
+  maker.start({ host: "github.com", repo: "acme/app", n: 7 }, { state: "open", mergeable: "mergeable", head: "a".repeat(40), base: "main", updatedAt: "t0", runs: [] });
+  const piSessionId = path.basename(w.sessionFile, ".jsonl").replace(/^2026_/, "");
+  w.entries.push({ type: "custom", customType: PRWATCH_ENTRY, data: { v: 2, piSessionId, watches: JSON.parse(JSON.stringify(persisted[0])) } });
+  const a = await w.adapter("startup");
+  const down = async () => (await w.traceEvents()).some((e) => e.event === "pr_watch" && e.outcome === "tracker_down");
+  let seen = await down();
+  for (let i = 0; i < 40 && !seen; i++) seen = await down();
+  assert.ok(seen, "the restored watch reported the tracker down");
+  assert.equal(await suitesLine(a), PRE_PR_SUITES_LINE_LOCAL);
+});
 
 test("the output file of a [pre-pr] PASS gets the suites line before the Head line", async (t) => {
   const w = world(t, { ceremony: { default: "standard" } });

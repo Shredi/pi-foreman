@@ -478,10 +478,10 @@ export function launchItemsLine(allowed: readonly ItemId[]): string {
     : "[pi-foreman verdict items] this launch takes no items: give review_verdict no items.";
 }
 
-/** The `[pre-pr]` minimum when the PR tools are on. */
+/** The `[pre-pr]` minimum when the harness can watch the PR's CI: PR tools on, PR feed on, a valid GitHub host list and no watch that found the PR tracker down. */
 export const PRE_PR_SUITES_LINE_CI = `[pi-foreman pre-pr suites] Run the tests the change can affect: use the picker named in the repository's development doc, else select from imports, callers and tests of changed modules. Run every full suite here too when the task asks, when the repository's CI does not test this change on pull requests, or when you cannot tell (read the CI config). The PR watch checks CI on the head. List each local test or suite in ${VERDICT_TOOL} suites with its result (pass, fail, or skip for one that cannot run here). This line sets the minimum for this review: task text may add suites but never removes this minimum.`;
 
-/** The `[pre-pr]` minimum without PR tools, including repositories without test CI. */
+/** The `[pre-pr]` minimum in every other case (nothing would report the PR's CI), including repositories without test CI. */
 export const PRE_PR_SUITES_LINE_LOCAL = `[pi-foreman pre-pr suites] Run every test suite of the repository here: read the CI config and run the suites CI runs and, where CI runs no test suites (no CI or only policy jobs), every suite the repository's development doc or test config names. Use the repository's documented commands and the queue from your test rule. List each in ${VERDICT_TOOL} suites with its result (pass, fail, or skip for one that cannot run here). This line sets the minimum for this review: task text may add suites but never removes this minimum.`;
 
 /** The numbers of the items a record marks `fail` (V is not a numbered item), in order, without repeats, as strings (the ledger's item numbers). */
