@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
-import * as fs from "node:fs";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import * as path from "node:path";
 import { test, type TestContext } from "node:test";
+import { pressureLines } from "../doctorlines.ts";
 import { PressureSampler, pressurePath } from "../pressure.ts";
 import type { Spawner } from "../spawn.ts";
 import { mkTestTmp, rmTestTmp } from "./_tmpbase.ts";
@@ -78,6 +80,88 @@ test("a future seenAt does not discard the current sample; damaged state starts 
   fs.writeFileSync(r.file, "{damaged");
   await r.record(5000, 2);
   expectBands(r.records(), ["red"]);
+});
+
+test("readable cause history with an invalid shape starts new", async (t) => {
+  const r = await rig(t);
+  fs.mkdirSync(path.dirname(r.file), { recursive: true });
+  fs.writeFileSync(r.file, JSON.stringify({ version: 1, band: "amber", seenAt: time(0), records: [null] }));
+  await r.record(2600, 1);
+  expectBands(r.records(), ["amber"]);
+  assert.equal(r.records()[0]?.top?.[0]?.name, "Clover");
+});
+
+function failCauseReads(t: TestContext, file: string, code: string) {
+  const readFile = fs.readFileSync;
+  const mock = t.mock.method(fs, "readFileSync", (...args: Parameters<typeof readFile>) => {
+    if (args[0] === file) throw Object.assign(new Error("injected cause read failure"), { code });
+    return readFile(...args);
+  });
+  syncBuiltinESMExports();
+  return () => { mock.mock.restore(); syncBuiltinESMExports(); };
+}
+
+for (const [label, swap, code] of [["low", 0, "EACCES"], ["high", 5000, "EIO"]] as const) {
+  test(`unreadable cause history survives a ${label} sample and the next readable sample keeps it`, async (t) => {
+    const measure = t.mock.fn(async () => users());
+    const r = await rig(t, measure);
+    await r.record(2600, 0);
+    const earlier = r.records()[0];
+    const bytes = fs.readFileSync(r.file);
+    const readFile = fs.readFileSync;
+    const restore = failCauseReads(t, r.file, code);
+    try {
+      await r.record(swap, 1);
+      assert.deepEqual({ unchanged: readFile(r.file).equals(bytes), measurements: measure.mock.callCount() },
+        { unchanged: true, measurements: 1 });
+    } finally {
+      restore();
+    }
+    await r.record(5000, 2);
+    expectBands(r.records(), ["amber", "red"]);
+    assert.deepEqual(r.records()[0], earlier);
+    assert.equal(r.read().seenAt, time(2));
+    assert.equal(measure.mock.callCount(), 2);
+  });
+}
+
+test("a cause read error after measurement leaves the pending edge and earlier history intact", async (t) => {
+  let restore = () => {};
+  let bytes: Buffer | undefined;
+  const r = await rig(t, async () => {
+    if (r.read().band === "red") {
+      bytes = fs.readFileSync(r.file);
+      restore = failCauseReads(t, r.file, "EBUSY");
+    }
+    return users();
+  });
+  await r.record(2600, 0);
+  const earlier = r.records()[0];
+  try {
+    await r.record(5000, 1);
+  } finally {
+    restore();
+  }
+  assert.deepEqual(fs.readFileSync(r.file), bytes);
+  assert.deepEqual(r.records()[0], earlier);
+  assert.equal(r.records()[1]?.top, null);
+});
+
+test("doctor omits the cause line when history is unreadable", async (t) => {
+  const agentDir = mkTestTmp("pf-doctor-swap-");
+  t.after(() => rmTestTmp(agentDir));
+  const { recordSwapCause, swapCausePath } = await moduleOf();
+  const file = pressurePath(agentDir);
+  await recordSwapCause(file, text(2600, 0), undefined, async () => users());
+  const deps = { agentDir, cwd: agentDir, config: {}, env: {}, now: () => Date.parse(time(0)), run: async () => undefined };
+  const [pressure, cause] = await pressureLines(deps);
+  assert.match(cause!, /^INFO swap cause:/);
+  const restore = failCauseReads(t, swapCausePath(file), "EPERM");
+  try {
+    assert.deepEqual(await pressureLines(deps), [pressure]);
+  } finally {
+    restore();
+  }
 });
 
 test("held lock skips the sample; failure leaves a record with its numbers and no top", async (t) => {

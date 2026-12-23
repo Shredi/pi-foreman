@@ -47,15 +47,28 @@ const cause = (r: unknown): r is Cause => obj(r) && typeof r.id === "string" && 
 
 export const swapCausePath = (pressureFile: string): string => path.join(path.dirname(pressureFile), "swap-causes.json");
 
-export function readSwapCauses(pressureFile: string): Doc {
+const emptyCauses = (): Doc => ({ version: 1, band: "ok", seenAt: null, records: [] });
+
+function loadSwapCauses(file: string): Doc {
+  let text: string;
   try {
-    const d: unknown = JSON.parse(fs.readFileSync(swapCausePath(pressureFile), "utf8"));
+    text = fs.readFileSync(file, "utf8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return emptyCauses();
+    throw err;
+  }
+  try {
+    const d: unknown = JSON.parse(text);
     if (obj(d) && d.version === 1 && (d.band === "ok" || edge(d.band)) && timestamp(d.seenAt)
       && Array.isArray(d.records) && d.records.length <= MAX_RECORDS && d.records.every(cause)) {
       return { version: 1, band: d.band, seenAt: d.seenAt, records: d.records };
     }
-  } catch { /* missing, unreadable or damaged */ }
-  return { version: 1, band: "ok", seenAt: null, records: [] };
+  } catch { /* damaged JSON */ }
+  return emptyCauses();
+}
+
+export function readSwapCauses(pressureFile: string): Doc {
+  try { return loadSwapCauses(swapCausePath(pressureFile)); } catch { return emptyCauses(); }
 }
 
 /** A successful sample carries its own clock and measurements, not whatever another session last wrote to pressure.json. */
@@ -71,7 +84,7 @@ export async function recordSwapCause(pressureFile: string, text: string, signal
     const share = swapUsedMB / totalMemMB;
     const id = withFileLock(`${file}.lock`, () => {
       if (signal?.aborted) return;
-      const d = readSwapCauses(pressureFile);
+      const d = loadSwapCauses(file);
       if (d.seenAt !== null) {
         const seen = Date.parse(d.seenAt);
         if (seen <= Date.now() && Date.parse(at) < seen) return;
@@ -92,7 +105,7 @@ export async function recordSwapCause(pressureFile: string, text: string, signal
     if (!top || signal?.aborted) return;
     withFileLock(`${file}.lock`, () => {
       if (signal?.aborted) return;
-      const d = readSwapCauses(pressureFile);
+      const d = loadSwapCauses(file);
       const rec = d.records.find((r) => r.id === id);
       if (!rec) return;
       rec.top = top;
