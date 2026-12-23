@@ -127,8 +127,9 @@ export function isGitBashLauncherChild(hcPid: number, info: ProcInfo | null): bo
   return parent.slice(0, -"/bin/bash.exe".length) === shell.slice(0, -"/usr/bin/bash.exe".length);
 }
 
-function psRun(cmd: string): string | null {
-  const r = spawnSync("powershell", ["-NoProfile", "-NonInteractive", "-Command", cmd], { encoding: "utf8", timeout: 5000, windowsHide: true });
+export function psRun(cmd: string): string | null {
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => key.toLowerCase() !== "psmodulepath"));
+  const r = spawnSync("powershell", ["-NoProfile", "-NonInteractive", "-Command", cmd], { env, encoding: "utf8", timeout: 5000, windowsHide: true });
   return r.status === 0 && typeof r.stdout === "string" ? r.stdout.trim() : null;
 }
 
