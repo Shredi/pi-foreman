@@ -112,6 +112,224 @@ test("an inner runner under a live outer generic run does not wait on the lock",
   assert.equal(hist.length, 1);
 });
 
+test("a node-mode inner run under a live direct --exec holder does not queue or write history", () => {
+  const lock = tmp();
+  const repo = tmp();
+  const marker = path.join(repo, "ran");
+  const file = path.join(repo, "inner.test.mjs");
+  fs.writeFileSync(file, `import { writeFileSync } from 'node:fs'; writeFileSync(${JSON.stringify(marker)}, 'yes');`);
+  const inner = `const r = require('node:child_process').spawnSync(process.execPath, ${JSON.stringify([SCRIPT, "--timeout", "5", file])}, { stdio: 'inherit' }); process.exitCode = r.status ?? 1;`;
+  const r = spawnSync(process.execPath, [SCRIPT, "--exec", "--", process.execPath, "-e", inner], {
+    env: env(lock, tmp()), cwd: repo, encoding: "utf8", timeout: 60_000,
+  });
+  assert.equal(r.status, 0, `wrapper exit ${r.status}\n${r.stdout}${r.stderr}`);
+  assert.equal(fs.readFileSync(marker, "utf8"), "yes");
+  assert.match(r.stderr, /running without the lock/);
+  assert.equal(fs.readFileSync(path.join(lock, "test-history", "history.jsonl"), "utf8").trim().split("\n").length, 1);
+});
+
+const invoke = (args, e, cwd) => spawnSync(process.execPath, [SCRIPT, ...args], { env: e, cwd, encoding: "utf8", timeout: 45_000 });
+const exec = (...args) => ["--exec", "--", ...args];
+const node = (body) => [process.execPath, "-e", body];
+const syncInner = (args, extra = {}) => `require('node:child_process').spawnSync(process.execPath, ${JSON.stringify([SCRIPT, ...args])}, { env: {...process.env, ...${JSON.stringify(extra)}}, encoding: 'utf8' })`;
+const reportInner = (expression) => `const r = ${expression}; console.log(JSON.stringify({ code: r.status, out: r.stdout, err: r.stderr }));`;
+const outerArgs = (mode, command) => mode === "generic" ? ["--generic", "--", ...command] : exec(...command);
+const reports = (r) => {
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  return r.stdout.trim().split("\n").map((line) => JSON.parse(line));
+};
+
+test("a marker without a live holder still queues and writes its own history", () => {
+  const lock = tmp();
+  const r = invoke(exec(...node(`console.log(require('node:fs').existsSync(${JSON.stringify(path.join(lock, "test-lock"))}))`)),
+    env(lock, tmp(), { FOREMAN_TEST_OUTER_RUN: "no-such-run" }), tmp());
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /^true\s*$/);
+  assert.doesNotMatch(r.stderr, /running without the lock/);
+  assert.equal(fs.readFileSync(path.join(lock, "test-history", "history.jsonl"), "utf8").trim().split("\n").length, 1);
+});
+
+for (const lane of ["--targeted", "--light"]) {
+  test(`direct ${lane} --exec shares its live slot with an inner run`, () => {
+    const inner = syncInner(["--timeout", "3", ...exec(...node("console.log('ran')"))]);
+    const r = invoke([lane, ...exec(...node(reportInner(inner)))], env(tmp(), tmp()), tmp());
+    const [result] = reports(r);
+    assert.equal(result.code, 0, result.err);
+    assert.match(result.err, /running without the lock/);
+    assert.match(result.out, /^ran\s*$/);
+  });
+}
+
+for (const mode of ["direct", "generic"]) {
+  test(`${mode} holder: inner validation matches standalone validation`, () => {
+    const repo = tmp();
+    const file = path.join(repo, "never.test.mjs");
+    const marker = path.join(repo, "ran");
+    const body = `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'yes')`;
+    fs.writeFileSync(file, `import { writeFileSync } from 'node:fs'; writeFileSync(${JSON.stringify(marker)}, 'yes');`);
+    const cmd = exec(...node(body));
+    const cases = [
+      [["--light", file], {}, /--light needs a command after --/],
+      [["--light"], {}, /--light needs a command after --/],
+      [["--targeted"], {}, /usage: .* --targeted/],
+      [["--exec"], {}, /usage: .* --exec/],
+      [["--exec", "--"], {}, /usage: .* --exec/],
+      [["--light", "--timeout", "1", ...cmd], {}, /--timeout goes before --light/],
+      [["--targeted", "--timeout", "1", ...cmd], {}, /--timeout goes before --targeted/],
+      [["--timeout", "0", ...cmd], {}, /--timeout needs a positive number/],
+      [["--timeout", "x", ...cmd], {}, /--timeout needs a positive number/],
+      [[...cmd], { FOREMAN_TEST_TIMEOUT: "0" }, /FOREMAN_TEST_TIMEOUT needs a positive number/],
+    ];
+    const standalone = cases.map(([args, extra]) => invoke(args, env(tmp(), tmp(), extra), repo));
+    const r = invoke(outerArgs(mode, node(cases.map(([args, extra]) => `{${reportInner(syncInner(args, extra))}}`).join("\n"))), env(tmp(), tmp()), repo);
+    const inner = reports(r);
+    const refused = (code, err, message) => {
+      assert.equal(code, 2, err);
+      assert.match(err, message);
+      assert.doesNotMatch(err, /run \S+ \(pid/);
+    };
+    for (const [i, [args, , message]] of cases.entries()) {
+      const a = standalone[i];
+      const b = inner[i];
+      refused(a.status, a.stderr, message);
+      assert.equal(b.code, 2, `${args.join(" ")}: ${b.err}`);
+      refused(b.code, b.err, message);
+      assert.equal(a.stderr, b.err);
+    }
+    assert.equal(fs.existsSync(marker), false);
+  });
+
+  test(`${mode} holder: inner detach by flag or environment starts nothing`, () => {
+    const lock = tmp();
+    const repo = tmp();
+    const marker = path.join(repo, "ran");
+    const cmd = exec(...node(`require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'yes')`));
+    const cases = [syncInner(["--detach", ...cmd]), syncInner(cmd, { FOREMAN_TEST_DETACH: "1" })];
+    const r = invoke(outerArgs(mode, node(cases.map((expr) => `{${reportInner(expr)}}`).join("\n"))), env(lock, tmp()), repo);
+    for (const i of reports(r)) {
+      assert.equal(i.code, 2, i.out + i.err);
+      assert.match(i.err, /a run inside another run cannot be detached; drop --detach or detach the outer run/);
+      assert.doesNotMatch(i.out + i.err, /run \S+ (?:detached|\(pid)/);
+    }
+    assert.equal(fs.existsSync(marker), false);
+    assert.deepEqual(fs.readdirSync(path.join(lock, "test-runs")), []);
+  });
+
+  for (const limit of ["flag", "env"]) {
+    test(`${mode} holder: an inner ${limit} timeout stops its started command with 124`, () => {
+      const repo = tmp();
+      const pidFile = path.join(repo, "pid");
+      const cmd = exec(...node(`require('node:fs').writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setTimeout(() => {}, 8000)`));
+      const expr = limit === "flag" ? syncInner(["--timeout", "1", ...cmd]) : syncInner(cmd, { FOREMAN_TEST_TIMEOUT: "1" });
+      const r = invoke(outerArgs(mode, node(reportInner(expr))), env(tmp(), tmp()), repo);
+      const [inner] = reports(r);
+      assert.equal(inner.code, 124, inner.out + inner.err);
+      assert.match(inner.err, /time limit of 1 s reached after .*; stopped the run/);
+      assert.equal(alive(Number(fs.readFileSync(pidFile, "utf8"))), false, "inner command is gone");
+    });
+  }
+
+  test(`${mode} holder: neither overridden nor detached outer FOREMAN_TEST_TIMEOUT reaches an inner run`, () => {
+    const repo = tmp();
+    const e = env(tmp(), tmp(), { FOREMAN_TEST_TIMEOUT: "0" });
+    const probe = 'console.log(JSON.stringify([Object.hasOwn(process.env, "FOREMAN_TEST_TIMEOUT"), process.env.FOREMAN_TEST_OUTER_RUN]))';
+    const cmd = node(reportInner(syncInner(exec(...node(probe)))));
+    const args = (flag) => mode === "generic" ? ["--generic", ...flag, "--", ...cmd] : [...flag, ...exec(...cmd)];
+    const foreground = invoke(args(["--timeout", "15"]), e, repo);
+    const detached = invoke(args(["--detach"]), e, repo);
+    assert.equal(detached.status, 0, detached.stdout + detached.stderr);
+    const id = /run (\S+) detached/.exec(detached.stdout)?.[1];
+    assert.ok(id, detached.stdout);
+    const collected = invoke(["--wait", id, "--max", "20"], e, repo);
+    assert.equal(collected.status, 0, collected.stdout + collected.stderr);
+    const detachedReport = collected.stdout.split("\n").find((line) => line.startsWith('{"code":'));
+    assert.ok(detachedReport, collected.stdout);
+    const [fg] = reports(foreground);
+    for (const result of [fg, JSON.parse(detachedReport)]) {
+      assert.equal(result.code, 0, result.err);
+      const [hasLimit, marker] = JSON.parse(result.out);
+      assert.equal(hasLimit, false);
+      assert.match(marker, /^[a-z0-9]+-\d+$/);
+    }
+  });
+
+  test(`${mode} holder: inner session-path flag is scrubbed but the marker reaches deeper runs`, () => {
+    const probe = 'console.log(JSON.stringify([Object.hasOwn(process.env, "FOREMAN_TEST_SESSION_PATHS"), process.env.FOREMAN_TEST_OUTER_RUN]))';
+    const deeper = reportInner(syncInner(["--timeout", "2", ...exec(...node(probe))]));
+    const cmd = exec(...node(deeper));
+    const expr = syncInner(["--targeted", ...cmd], { FOREMAN_TEST_SESSION_PATHS: "1" });
+    const exclus = syncInner(["--timeout", "2", ...cmd], { FOREMAN_TEST_SESSION_PATHS: "1" });
+    const r = invoke(outerArgs(mode, node(`{${reportInner(expr)}} {${reportInner(exclus)}}`)), env(tmp(), tmp()), tmp());
+    const [shared, exclusive] = reports(r);
+    assert.match(exclusive.err, /--session-paths counts only with --targeted or --light; ignored in the exclusive lane/);
+    for (const result of [shared, exclusive]) {
+      assert.equal(result.code, 0, result.err);
+      const [deeperResult] = reports({ status: result.code, stdout: result.out, stderr: result.err });
+      assert.equal(deeperResult.code, 0, deeperResult.err);
+      const [hasFlag, marker] = JSON.parse(deeperResult.out);
+      assert.equal(hasFlag, false);
+      assert.match(marker, /^[a-z0-9]+-\d+$/);
+      assert.match(deeperResult.err, /running without the lock/);
+    }
+  });
+
+  test(`${mode} holder: inner command spawn failure exits 127`, () => {
+    const repo = tmp();
+    const expr = syncInner(["--timeout", "2", ...exec(path.join(repo, "does-not-exist"))]);
+    const [result] = reports(invoke(outerArgs(mode, node(reportInner(expr))), env(tmp(), tmp()), repo));
+    assert.equal(result.code, 127, result.err);
+    assert.match(result.err, /ENOENT/);
+  });
+}
+
+function alive(pid) {
+  try { process.kill(pid, 0); } catch { return false; }
+  if (process.platform !== "win32") {
+    const ps = spawnSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" });
+    if (ps.status === 0 && /^Z/.test(ps.stdout.trim())) return false;
+  }
+  return true;
+}
+
+const POSIX_ONLY = { skip: process.platform === "win32" && "POSIX signals" };
+for (const mode of ["direct", "generic"]) {
+  for (const how of ["SIGTERM", "caller gone with closed pipes"]) {
+    test(`${mode} holder: inner wrapper stops its command on ${how}`, POSIX_ONLY, () => {
+      const repo = tmp();
+      const pidFile = path.join(repo, "cmd.pid");
+      const wrapperFile = path.join(repo, "wrapper.pid");
+      const exitFile = path.join(repo, "exit");
+      const preload = path.join(repo, "exit.mjs");
+      // When the launcher dies there is no parent to collect the inner wrapper's exit status.
+      fs.writeFileSync(preload, `import { writeFileSync } from 'node:fs';
+        writeFileSync(${JSON.stringify(wrapperFile)}, String(process.pid));
+        process.on('exit', code => writeFileSync(${JSON.stringify(exitFile)}, String(code)));`);
+      const child = exec(...node(`process.on('SIGTERM', () => {}); require('node:fs').writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setTimeout(() => {}, 12000)`));
+      const launch = `const c = require('node:child_process').spawn(process.execPath, ${JSON.stringify(["--import", pathToFileURL(preload).href, SCRIPT, "--timeout", "11", ...child])});
+        c.stdout.resume(); c.stderr.resume();`;
+      const body = `const {spawn} = require('node:child_process'); const fs = require('node:fs');
+        const l = spawn(process.execPath, ${JSON.stringify(["-e", launch])}, {stdio:'inherit'});
+        const at = Date.now(); const read = p => { try { return fs.readFileSync(p, 'utf8'); } catch { return ''; } };
+        let sent = false; const ticker = setInterval(() => {
+          const pid = read(${JSON.stringify(pidFile)}); const w = read(${JSON.stringify(wrapperFile)});
+          if (!sent && pid && w) { ${how === "SIGTERM" ? 'process.kill(Number(w), "SIGTERM")' : 'l.kill("SIGKILL")'}; sent = true; }
+          if (read(${JSON.stringify(exitFile)}) || Date.now() - at > 24000) clearInterval(ticker);
+        }, 20);`;
+      const r = invoke(outerArgs(mode, node(body)), env(tmp(), tmp()), repo);
+      try {
+        assert.equal(r.status, 0, r.stdout + r.stderr);
+        assert.equal(fs.readFileSync(exitFile, "utf8"), how === "SIGTERM" ? "143" : "125");
+        assert.equal(alive(Number(fs.readFileSync(pidFile, "utf8"))), false, "inner command is gone");
+        assert.equal(alive(Number(fs.readFileSync(wrapperFile, "utf8"))), false, "inner wrapper is gone");
+      } finally {
+        for (const file of [pidFile, wrapperFile]) {
+          try { process.kill(Number(fs.readFileSync(file, "utf8")), "SIGKILL"); } catch {}
+        }
+      }
+    });
+  }
+}
+
 for (const state of ["agent dir", "relative override"]) {
   test(`a generic run with a custom ${state} pins the absolute lock dir for its inner runner`, () => {
     const repo = tmp();

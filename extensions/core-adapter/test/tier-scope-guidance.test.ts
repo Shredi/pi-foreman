@@ -36,7 +36,8 @@ for (const variant of ["builder", "off"] as const) {
     assert.match(triage, /shipped text[^.]*rule, procedure or check[^.]*wording[^.]*trivial condition/i);
     assert.match(triage, /version or hash bump[^.]*CI is green[^.]*meets the trivial condition/);
     assert.match(triage, /back-port round[^.]*applies cleanly[^.]*meets the trivial condition/);
-    assert.match(triage, /review[^.]*before (the|a) PR/i);
+    assert.match(triage, /PR[^.]*needs a reviewer PASS on its current head/);
+    assert.match(triage, /item PASS[^.]*`pr_create`/);
     if (variant === "builder") {
       assert.match(text, /`Tier: trivial`[^.]*no V item/);
       assert.match(text, /one `builder` on its default model/);
