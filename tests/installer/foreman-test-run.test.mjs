@@ -48,6 +48,25 @@ const lockFile = (dir) => path.join(dir, "test-lock");
 /** The stderr of a run without its first line (the run id line every run prints). */
 const noStart = (err) => err.replace(/^foreman_test_run: run \S+ \(pid \d+, cwd [^\n]*\); stop it with: [^\n]*\n/, "");
 
+for (const prefix of [[], ["--generic"]]) {
+  for (const flag of ["--help", "-h"]) {
+    test(`leading ${[...prefix, flag].join(" ")} only prints wrapper usage and records nothing`, async () => {
+      const dir = tmp();
+      const r = await finish(runRaw(dir, [...prefix, flag]));
+      assert.equal(r.code, 0, r.out + r.err);
+      assert.match(r.out, /^usage: foreman test-run /);
+      assert.equal(r.err, "");
+      assert.deepEqual(fs.readdirSync(dir), []);
+    });
+  }
+}
+
+test("--help after -- is a command argument", async () => {
+  const r = await finish(runRaw(tmp(), ["--generic", "--", process.execPath, "-e", "console.log(process.argv[1])", "--", "--help"]));
+  assert.equal(r.code, 0, r.err);
+  assert.equal(r.out.trim(), "--help");
+});
+
 test("the lock is taken during the run, released after it, and the exit code propagates", async () => {
   const dir = tmp();
   try {
@@ -578,7 +597,7 @@ test("a run prints its run id line, keeps a record while it runs and removes it 
     for (const extra of [{}, { FOREMAN_TEST_LOCK: "0" }]) {
       const h = launch(dir, dir, execArgs(`setTimeout(() => {}, 800)`), extra);
       const id = await waitFor(() => h.id());
-      assert.match(h.err, new RegExp(`^foreman_test_run: run ${id} \\(pid ${h.child.pid}, cwd ${dir.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\); stop it with: node scripts/foreman_test_run\\.mjs --stop ${id}\n`));
+      assert.match(h.err, new RegExp(`^foreman_test_run: run ${id} \\(pid ${h.child.pid}, cwd ${dir.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\); stop it with: node scripts/foreman_test_run\\.mjs --stop ${id} \\(agents: the test_run tool, action stop\\)\n`));
       const rec = await waitFor(() => recordOf(dir, id)?.state === "running" && recordOf(dir, id));
       assert.equal(rec.pid, h.child.pid);
       assert.equal(rec.cwd, dir);
