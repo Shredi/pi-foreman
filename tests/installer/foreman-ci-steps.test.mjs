@@ -3,7 +3,7 @@ import { test } from "node:test";
 import "./_sandbox-home.mjs";
 import assert from "node:assert/strict";
 import childProcess, { spawnSync } from "node:child_process";
-import { EventEmitter } from "node:events";
+import { EventEmitter, once } from "node:events";
 import * as fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import * as os from "node:os";
@@ -155,21 +155,29 @@ for (const [label, code] of [["a synchronous spawn exception", "E2BIG"], ["a spa
   });
 }
 
+function removeCheckout(cwd) {
+  fs.rmSync(cwd, { force: true, recursive: true, maxRetries: 20, retryDelay: 250 });
+}
+
 // Run the actual CLI and wrapper from a tiny checkout so --only installer has just one test.
 function fixture(t) {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "pf-ci-steps-"));
-  t.after(() => fs.rmSync(cwd, { force: true, recursive: true }));
-  for (const f of ["scripts/foreman_ci.mjs", "scripts/foreman_ci_bench.mjs", "scripts/foreman_test_run.mjs", "scripts/foreman_test_groups.mjs", "scripts/session_env.mjs", "scripts/test_tmp_root.mjs", "extensions/core-adapter/test/session-env.json"]) {
-    fs.mkdirSync(path.dirname(path.join(cwd, f)), { recursive: true });
-    fs.copyFileSync(path.join(root, f), path.join(cwd, f));
+  const env = { ...process.env, FOREMAN_TEST_LOCK_DIR: path.join(cwd, "locks"), FOREMAN_OUT: cwd, FOREMAN_TEST_REUSE: "0" };
+  for (const k of ["CI", "NODE_TEST_CONTEXT", "FOREMAN_TEST_LOCK", "FOREMAN_TEST_OUTER_RUN", "FOREMAN_TEST_DETACH", "FOREMAN_TEST_TMP_ROOT"]) delete env[k];
+  const f = { cwd, env, beforeRemove: undefined };
+  t.after(async () => {
+    await f.beforeRemove?.();
+    removeCheckout(cwd);
+  });
+  for (const file of ["scripts/foreman_ci.mjs", "scripts/foreman_ci_bench.mjs", "scripts/foreman_test_run.mjs", "scripts/foreman_test_groups.mjs", "scripts/session_env.mjs", "scripts/test_tmp_root.mjs", "extensions/core-adapter/test/session-env.json"]) {
+    fs.mkdirSync(path.dirname(path.join(cwd, file)), { recursive: true });
+    fs.copyFileSync(path.join(root, file), path.join(cwd, file));
   }
   const installer = path.join(cwd, "tests", "installer");
   fs.mkdirSync(installer, { recursive: true });
   fs.writeFileSync(path.join(installer, "_hermetic-env.mjs"), "");
   fs.writeFileSync(path.join(installer, "stub.test.mjs"), 'import { test } from "node:test";\ntest("delayed failure", async () => { await new Promise(r => setTimeout(r, 50)); console.log("marker=" + process.env.FOREMAN_TEST_OUTER_RUN + " detach=" + process.env.FOREMAN_TEST_DETACH); throw Error("intentional failure"); });\n');
-  const env = { ...process.env, FOREMAN_TEST_LOCK_DIR: path.join(cwd, "locks"), FOREMAN_OUT: cwd, FOREMAN_TEST_REUSE: "0" };
-  for (const k of ["CI", "NODE_TEST_CONTEXT", "FOREMAN_TEST_LOCK", "FOREMAN_TEST_OUTER_RUN", "FOREMAN_TEST_DETACH", "FOREMAN_TEST_TMP_ROOT"]) delete env[k];
-  return { cwd, env };
+  return f;
 }
 
 const ciArgs = ["scripts/foreman_ci.mjs", "--only", "installer"];
@@ -234,7 +242,7 @@ for (const dead of [false, true]) {
 
 function otherCheckout(t) {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "pf-ci-caller-"));
-  t.after(() => fs.rmSync(cwd, { force: true, recursive: true }));
+  t.after(() => removeCheckout(cwd));
   return cwd;
 }
 
@@ -465,23 +473,34 @@ test("slow teardown step", async () => {
   return f;
 }
 
-async function startSlowCi(t, f) {
-  const proc = childProcess.spawn(process.execPath, ciArgs, { cwd: f.cwd, env: f.env, detached: true, stdio: "ignore" });
+async function startSlowCi(f) {
+  // Spawn the lock owner directly: the outer CLI can exit on SIGINT before its wrapper does.
+  const proc = childProcess.spawn(process.execPath, wrap(...ciArgs), { cwd: f.cwd, env: f.env, detached: true, stdio: "ignore" });
   const lockFile = path.join(f.env.FOREMAN_TEST_LOCK_DIR, "test-lock");
   const stepFile = path.join(f.cwd, "step.json");
   let pids;
-  t.after(() => {
-    for (const pid of [-proc.pid, pids?.step]) {
-      try {
-        if (pid) process.kill(pid, "SIGKILL");
-      } catch {}
+  const waitForExit = async () => {
+    if (proc.exitCode !== null || proc.signalCode !== null) return proc.exitCode;
+    const [code] = await once(proc, "exit", { signal: AbortSignal.timeout(5_000) });
+    return code;
+  };
+  f.beforeRemove = async () => {
+    try {
+      // The wrapper writes history after releasing the lock.
+      await waitForExit();
+    } finally {
+      for (const pid of [-proc.pid, pids?.step]) {
+        try {
+          if (pid) process.kill(pid, "SIGKILL");
+        } catch {}
+      }
     }
-  });
+  };
   for (let i = 0; i < 400 && !(fs.existsSync(lockFile) && fs.existsSync(stepFile)); i++) await sleep(25);
   assert.ok(fs.existsSync(lockFile), "test-lock was never taken");
   assert.ok(fs.existsSync(stepFile), "the step test never started");
   pids = JSON.parse(fs.readFileSync(stepFile, "utf8"));
-  return { proc, lockFile, pids };
+  return { proc, lockFile, pids, waitForExit };
 }
 
 const alive = (pid) => {
@@ -504,7 +523,7 @@ async function stepAliveAtRelease(lockFile, step, maxMs) {
 
 test("Ctrl-C to the CI process group keeps the lock until the step child has exited", { skip: posixOnly }, async (t) => {
   const f = slowTeardownFixture(t, 10_000);
-  const { proc, lockFile, pids } = await startSlowCi(t, f);
+  const { proc, lockFile, pids } = await startSlowCi(f);
   assert.ok(alive(pids.step));
   process.kill(-proc.pid, "SIGINT");
   assert.equal(await stepAliveAtRelease(lockFile, pids.step, 12_000), false, `lock released while step ${pids.step} still ran`);
@@ -512,10 +531,10 @@ test("Ctrl-C to the CI process group keeps the lock until the step child has exi
 
 test("SIGTERM to the inner foreman_ci.mjs stops its step and keeps the lock until it exits", { skip: posixOnly }, async (t) => {
   const f = slowTeardownFixture(t, 1500);
-  const { proc, lockFile, pids } = await startSlowCi(t, f);
-  const exited = new Promise((resolve) => proc.on("exit", (code) => resolve(code)));
+  const { proc, lockFile, pids, waitForExit } = await startSlowCi(f);
   assert.ok(alive(pids.ci) && pids.ci !== proc.pid, `inner foreman_ci pid ${pids.ci}`);
   process.kill(pids.ci, "SIGTERM");
   assert.equal(await stepAliveAtRelease(lockFile, pids.step, 8000), false, `lock released while step ${pids.step} still ran`);
+  const exited = waitForExit();
   assert.notEqual(await exited, 0);
 });
