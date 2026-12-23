@@ -301,6 +301,8 @@ export class Rig {
   tmp = "";
   okHost = "";
   script = "";
+  private readonly replayCache = process.env.FOREMAN_REPLAY_CACHE;
+  private nodeCache: string | null | undefined;
 
   constructor(name: string, script: Rec, opts: RigOptions = {}) {
     // pi-intercom's broker socket lives in the agent dir; macOS caps socket paths at 103 bytes, which the default temp dir there exceeds,
@@ -380,12 +382,27 @@ export class Rig {
   }
 
   env(extra: Record<string, string> = {}): Record<string, string> {
+    // Set up the link once before the first Pi start. Pi's bundled jiti uses <tmp>/jiti; rmSync leaves the target alone.
+    if (this.replayCache && this.nodeCache === undefined) {
+      try {
+        const cache = path.resolve(this.replayCache);
+        const jiti = path.join(cache, "jiti");
+        fs.mkdirSync(jiti, { recursive: true });
+        fs.symlinkSync(jiti, path.join(this.tmp, "jiti"), process.platform === "win32" ? "junction" : "dir");
+        this.nodeCache = path.join(cache, "node");
+      } catch (err) {
+        this.nodeCache = null;
+        process.stderr.write(`replay cache: cannot link jiti; starting cold: ${String(err).split(/\r?\n/, 1)[0]}\n`);
+      }
+    }
     const env: Record<string, string> = {};
     for (const [k, v] of Object.entries(process.env)) {
       const up = k.toUpperCase();
       if (v === undefined || /^(PI_|FOREMAN_|HERDR_|HC_)/.test(up) || ["TMPDIR", "TEMP", "TMP", "NODE_TEST_CONTEXT"].includes(up)) continue;
+      if (this.replayCache && up === "NODE_COMPILE_CACHE") continue;
       env[k] = v;
     }
+    if (this.nodeCache) env.NODE_COMPILE_CACHE = this.nodeCache;
     Object.assign(env, {
       PI_CODING_AGENT_DIR: this.agent,
       FOREMAN_FAKE_SCRIPT: this.script,
@@ -559,6 +576,7 @@ export class PiRpc {
   private exited: Promise<void>;
   private outEnded: Promise<void>;
   private errEnded: Promise<void>;
+  private readonly started = performance.now();
 
   constructor(args: string[], cwd: string, env: Record<string, string>) {
     // no `detached`: on Windows it opens a console window; windowsHide keeps the child quiet
@@ -643,7 +661,11 @@ export class PiRpc {
   private async next(deadline: number): Promise<Rec> {
     while (this.queue.length === 0) {
       const left = deadline - nowSecs();
-      if (left <= 0) throw new TimeoutError(`no RPC record in time; ${this.diagnostics()}`);
+      if (left <= 0) {
+        const running = this.proc.pid !== undefined && this.proc.exitCode === null && this.proc.signalCode === null;
+        const age = ((performance.now() - this.started) / 1000).toFixed(1);
+        throw new TimeoutError(`no RPC record in time; Pi started ${age}s ago (still running: ${running ? "yes" : "no"}); ${this.diagnostics()}`);
+      }
       await new Promise<void>((resolve) => {
         const timer = setTimeout(() => {
           this.waiter = null;

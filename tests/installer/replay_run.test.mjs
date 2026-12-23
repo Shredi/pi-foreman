@@ -1,5 +1,7 @@
 // scripts/replay_run.mjs on fake replay modules: pool bound, serial order, exit codes and failure tails.
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
+import { setTimeout as delay } from "node:timers/promises";
 import "./_sandbox-home.mjs";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -429,4 +431,134 @@ test("a mixed run with two workers keeps the TypeScript stems in the pool order"
   assert.equal(r.status, 0, r.stdout + r.stderr);
   const stems = r.stdout.split(/\r?\n/).filter(Boolean);
   assert.deepEqual(stems, [...MIXED_POOL.map((f) => f.replace(/\.test\.ts$/, "").replace(/\.py$/, "")).sort(), "test_mix_s0", "test_mix_s1"]);
+});
+
+const cachePathFile = "cache-path";
+const reportCache = `import os
+from pathlib import Path
+cache = Path(os.environ["FOREMAN_REPLAY_CACHE"])
+assert cache.is_dir(), cache
+marker = Path(os.environ["REPLAY_RUN_LOG"], "${cachePathFile}")
+staged = marker.with_suffix(".tmp")
+staged.write_text(str(cache), encoding="utf-8")
+staged.replace(marker)`;
+
+for (const ok of [true, false]) {
+  test(`a ${ok ? "passing" : "failing"} scenario receives a per-run cache that is removed afterwards`, () => {
+    const log = makeLog(`log-cache-${ok}`);
+    const body = ok ? "pass" : "self.fail('cache test failed on purpose')";
+    const dir = makeDir(`cache-${ok}`, { "test_cache.py": `${reportCache}\nimport unittest\nclass TestCache(unittest.TestCase):\n    def test_run(self):\n        ${body}\n` });
+    const r = runIn(dir, [], { REPLAY_RUN_LOG: log, FOREMAN_REPLAY_CACHE: log });
+    assert.equal(r.status, ok ? 0 : 1, r.stdout + r.stderr);
+    if (!ok) assert.match(r.stdout, /cache test failed on purpose/);
+    const cache = fs.readFileSync(path.join(log, cachePathFile), "utf8");
+    assert.notEqual(cache, log, "runner must own the cache, not use an inherited one");
+    assert.equal(fs.existsSync(cache), false, "the per-run cache was left behind");
+    assert.ok(fs.existsSync(log), "the inherited directory must not be deleted");
+  });
+}
+
+test("SIGTERM removes the cache before the replay runner exits", { skip: process.platform === "win32", timeout: 30_000 }, async () => {
+  const log = makeLog("log-cache-signal");
+  const dir = makeDir("cache-signal", { "test_cache.py": `${reportCache}\nimport time\ntime.sleep(20)\n` });
+  const child = spawn(process.execPath, [runner, "--dir", dir], {
+    env: { ...process.env, REPLAY_RUN_LOG: log, FOREMAN_REPLAY_SHARD: "" },
+    stdio: "ignore",
+  });
+  const closed = once(child, "close");
+  const marker = path.join(log, cachePathFile);
+  try {
+    const deadline = Date.now() + 10_000;
+    while (!fs.existsSync(marker) && child.exitCode === null && Date.now() < deadline) await delay(25);
+    assert.ok(fs.existsSync(marker), "the scenario did not receive a cache");
+    const cache = fs.readFileSync(marker, "utf8");
+    assert.ok(fs.existsSync(cache));
+    assert.ok(child.kill("SIGTERM"));
+    const [code, signal] = await closed;
+    assert.ok(code === 143 || signal === "SIGTERM", `exit ${code}, signal ${signal}`);
+    assert.equal(fs.existsSync(cache), false, "SIGTERM left the cache behind");
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill();
+    await closed;
+  }
+});
+
+function fakeResult(scenario, ok = true) {
+  return { module: scenario.stem, ok, tests: 1, secs: 0, out: "" };
+}
+
+test("default warm-up runs once and finishes before the first pool scenario starts", async () => {
+  const { main } = await import(runnerUrl());
+  let cache;
+  const events = [];
+  const code = await main(["--shard", "1/20"], {
+    warmUp: async (_py, env) => {
+      events.push("warm start");
+      cache = env.FOREMAN_REPLAY_CACHE;
+      assert.ok(fs.statSync(cache).isDirectory());
+      await delay(10);
+      events.push("warm end");
+    },
+    startScenario: async (_py, _dir, scenario, env) => {
+      assert.deepEqual(events.slice(0, 2), ["warm start", "warm end"]);
+      assert.equal(env.FOREMAN_REPLAY_CACHE, cache);
+      events.push("pool start");
+      return fakeResult(scenario);
+    },
+  });
+  assert.equal(code, 0);
+  assert.deepEqual(events.slice(0, 3), ["warm start", "warm end", "pool start"]);
+  assert.equal(events.filter((e) => e === "warm start").length, 1);
+  assert.equal(fs.existsSync(cache), false);
+});
+
+test("importing the replay runner does not start it", () => {
+  const r = spawnSync(process.execPath, ["--input-type=module", "-e", `await import(${JSON.stringify(runnerUrl().href)})`], {
+    env: { ...process.env, FOREMAN_REPLAY_SHARD: "200/200" },
+    encoding: "utf8",
+    timeout: 10_000,
+  });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout + r.stderr, "");
+});
+
+// A URL imports correctly even when `runner` is a Windows drive-letter path.
+function runnerUrl() {
+  return new URL("../../scripts/replay_run.mjs", import.meta.url);
+}
+
+test("--dir (even the default path) and --list skip warm-up", async () => {
+  const { main } = await import(runnerUrl());
+  let warmStarts = 0;
+  let scenarioStarts = 0;
+  const seam = {
+    warmUp: async () => { warmStarts += 1; },
+    startScenario: async (_py, _dir, scenario) => {
+      scenarioStarts += 1;
+      return fakeResult(scenario);
+    },
+  };
+  assert.equal(await main(["--list", "--shard", "1/200"], seam), 0);
+  assert.equal(scenarioStarts, 0);
+  assert.equal(await main(["--dir", path.join(repo, "tests", "replay"), "--shard", "1/200"], seam), 0);
+  assert.equal(scenarioStarts, 1);
+  assert.equal(warmStarts, 0);
+});
+
+test("failed warm-up reports one line with the reason and leaves the exit code to the scenarios", async (t) => {
+  const { main } = await import(runnerUrl());
+  const errors = t.mock.method(console, "error", () => {});
+  for (const ok of [true, false]) {
+    let ran = 0;
+    const code = await main(["--shard", "1/200"], {
+      warmUp: async () => { throw new Error("probe failed\nextra detail"); },
+      startScenario: async (_py, _dir, scenario) => {
+        ran += 1;
+        return fakeResult(scenario, ok);
+      },
+    });
+    assert.equal(code, ok ? 0 : 1);
+    assert.equal(ran, 1);
+  }
+  assert.deepEqual(errors.mock.calls.map((c) => c.arguments), [["replay warm-up failed: probe failed"], ["replay warm-up failed: probe failed"]]);
 });

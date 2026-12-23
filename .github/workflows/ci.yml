@@ -210,29 +210,6 @@ jobs:
           FOREMAN_REPLAY_REQUIRED: "1"
           FOREMAN_REPLAY_JOBS: ${{ runner.os == 'Windows' && '2' || '' }}
         run: node scripts/replay_run.mjs --shard ${{ matrix.shard }}/${{ matrix.shards }}
-  # Temporary: measure the Windows bundle before changing production code.
-  windows-probe:
-    if: github.event_name == 'workflow_dispatch'
-    runs-on: windows-latest
-    timeout-minutes: 30
-    steps:
-      - name: "Windows: Defender real-time scanning off (CI speed)"
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: Set-MpPreference -DisableRealtimeMonitoring $true
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.13"
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "22"
-      - name: install bundled packages (pi-subagents, intercom, Pi 1.11.0 from the lockfile)
-        run: npm ci --ignore-scripts --no-audit --no-fund
-      - name: Windows probe (fake provider only, no secrets)
-        env:
-          FOREMAN_PI_CLI: ${{ github.workspace }}/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js
-        run: node tests/replay/windows_probe.mjs
   bench-smoke:
     # Harbor needs Linux Docker, so the real rig run is Linux only (macOS and Windows run the
     # foreman bench unit tests in the test job). Fake provider only; no secrets; telemetry off.

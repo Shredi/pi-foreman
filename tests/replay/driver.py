@@ -30,6 +30,7 @@ import sys
 import tempfile
 import threading
 import time
+from functools import cached_property
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
@@ -187,6 +188,7 @@ class Rig:
         base = "/tmp" if intercom and os.name != "nt" and os.path.isdir("/tmp") else scenario_tmp_base()
         self.root = Path(tempfile.mkdtemp(prefix="pf-replay-%s-" % name, dir=base)).resolve()
         self.procs = []
+        self._replay_cache = os.environ.get("FOREMAN_REPLAY_CACHE")
         try:
             self._setup(script, providers, config, settings, unmapped, project_config, l2_providers, intercom)
         except BaseException:
@@ -243,12 +245,33 @@ class Rig:
     def state_dir(self):
         return self.agent / "pi-foreman" / "state"
 
+    @cached_property
+    def _node_cache(self):
+        """Set up the jiti link once, before the rig's first Pi start."""
+        try:
+            cache = Path(self._replay_cache).resolve()
+            jiti = cache / "jiti"  # Pi's bundled jiti uses <tmp>/jiti; rmtree leaves the target alone.
+            jiti.mkdir(parents=True, exist_ok=True)
+            link = self.tmp / "jiti"
+            if os.name == "nt":
+                import _winapi
+                _winapi.CreateJunction(str(jiti), str(link))
+            else:
+                link.symlink_to(jiti, target_is_directory=True)
+        except OSError as exc:
+            print("replay cache: cannot link jiti; starting cold: %s" % str(exc).splitlines()[0], file=sys.stderr)
+            return None
+        return str(cache / "node")
+
     def env(self, extra=None):
+        excluded = ("TMPDIR", "TEMP", "TMP", "NODE_COMPILE_CACHE") if self._replay_cache else ("TMPDIR", "TEMP", "TMP")
         env = {k: v for k, v in os.environ.items()
-               if not k.upper().startswith(("PI_", "FOREMAN_", "HERDR_", "HC_")) and k.upper() not in ("TMPDIR", "TEMP", "TMP")}
+               if not k.upper().startswith(("PI_", "FOREMAN_", "HERDR_", "HC_")) and k.upper() not in excluded}
         env.update({"PI_CODING_AGENT_DIR": str(self.agent), "FOREMAN_FAKE_SCRIPT": str(self.script),
                     "TMPDIR": str(self.tmp), "TEMP": str(self.tmp), "TMP": str(self.tmp),
                     "PI_FOREMAN_PRESSURE_FIXTURE": str(self.ok_host)})
+        if self._replay_cache and self._node_cache is not None:
+            env["NODE_COMPILE_CACHE"] = self._node_cache
         env.update(extra or {})
         return env
 
@@ -326,6 +349,7 @@ class PiRpc:
         kw = {}
         if os.name == "nt":
             kw["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        self._started = time.monotonic()
         self.proc = subprocess.Popen(args, cwd=str(cwd), env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      stderr=subprocess.PIPE, **kw)
         self.records = queue.Queue()
@@ -386,14 +410,18 @@ class PiRpc:
         return "stderr tail: %s\nlast %d of %d records (type, customType, role): %s\nunparseable stdout lines: %d, last: %s" % (
             "\n".join(self.stderr[-15:]), len(tail), len(self.seen), tail, self.bad_lines, self.bad_tail)
 
+    def _record_timeout(self):
+        return TimeoutError("no RPC record in time; Pi started %.1fs ago (still running: %s); %s" % (
+            time.monotonic() - self._started, "yes" if self.proc.poll() is None else "no", self._diagnostics()))
+
     def _next(self, deadline):
         left = deadline - time.time()
         if left <= 0:
-            raise TimeoutError("no RPC record in time; %s" % self._diagnostics())
+            raise self._record_timeout()
         try:
             rec = self.records.get(timeout=left)
         except queue.Empty:
-            raise TimeoutError("no RPC record in time; %s" % self._diagnostics()) from None
+            raise self._record_timeout() from None
         if rec is None:
             raise EOFError("pi exited (code %s); %s" % (self.proc.poll(), self._diagnostics()))
         self.seen.append(rec)
@@ -654,3 +682,17 @@ def wait_until(pred, timeout=60.0, describe=None, interval=0.25):
             shown = describe(last) if describe else repr(last)
             raise AssertionError("condition not met within %.0fs; last state: %s" % (timeout, str(shown)[:2000]))
         time.sleep(interval)
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] != ["warm"]:
+        sys.exit("usage: python tests/replay/driver.py warm")
+    try:
+        rig = Rig("warm", {})
+        try:
+            if not rig.start().session_id():
+                raise RuntimeError("Pi returned no session ID")
+        finally:
+            rig.close()  # Node flushes its compile cache at exit.
+    except Exception as exc:
+        sys.exit((str(exc) or type(exc).__name__).splitlines()[0])
