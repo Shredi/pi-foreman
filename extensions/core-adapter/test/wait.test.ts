@@ -6,7 +6,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { causeOfCustom } from "../usage.ts";
-import { checkRunId, checkWaitPath, Governor, parseStart, resolveBin, resolveGh, WaitRuntime, wakeMessage } from "../wait.ts";
+import { checkRunId, checkWaitPath, ghRunView, Governor, parseStart, resolveBin, resolveGh, WaitRuntime, wakeMessage } from "../wait.ts";
 import { parseGhRunView } from "../waitci.ts";
 import type { Outcome, Timers, WaitLimits } from "../wait.ts";
 import { rmTestTmp } from "./_tmpbase.ts";
@@ -207,7 +207,7 @@ function scriptedCi(gh: (now: number) => Promise<ReturnType<typeof ciAnswer>>) {
   rt.start({ kind: "ci", runId: "1", note: "" });
   return { rt, wakes, polled, advance: async (ms: number) => {
     clock.advance(ms);
-    await Promise.resolve();
+    await new Promise<void>((resolve) => setImmediate(resolve));
     return wakes.flatMap((o) => o.map((w) => w.outcome));
   } };
 }
@@ -263,6 +263,81 @@ test("wait: ci three answers without a run attempt end with poll-error", async (
 });
 
 const completedJob = (time: number) => ({ status: "completed", completedAt: new Date(time).toISOString() });
+const ciSummaryArgs = ["run", "view", "1", "--json", "status,conclusion,url,attempt"];
+const ciPinnedArgs = (attempt: string) => ["run", "view", "1", "--attempt", attempt, "--json", "status,conclusion,url,attempt,jobs"];
+
+function ciGhJson({ completedAt, ...run }: typeof old, jobEnd = completedAt) {
+  return JSON.stringify(jobEnd === null ? run : { ...run, jobs: [completedJob(jobEnd)] });
+}
+
+function racingGh() {
+  const calls: string[][] = [];
+  const view = (now: number) => ghRunView("1", ws, (args) => {
+    calls.push(args);
+    if (args.includes("--attempt")) return Promise.resolve(ciGhJson(args[4] === "1" ? old : fresh));
+    const latest = now === 0 ? old : fresh;
+    // The unpinned run read still sees the old failure, but the unpinned jobs read sees the rerun.
+    return Promise.resolve(ciGhJson({ ...latest, url: `${CI_URL}/latest` }, args.at(-1)?.endsWith(",jobs") ? fresh.completedAt : null));
+  });
+  return { calls, view };
+}
+
+test("wait: ci gh pins the jobs read to the completed attempt", async () => {
+  const { calls, view } = racingGh();
+  const answer = await view(0);
+  assert.equal(answer.completedAt, old.completedAt, "attempt 1 must not have attempt 2's job end");
+  assert.deepEqual(answer, old, "only the pinned answer is returned");
+  assert.deepEqual(calls, [ciSummaryArgs, ciPinnedArgs("1")]);
+});
+
+test("wait: ci gh leaves an old pinned result unconfirmed and reports the rerun on the next poll", async (t) => {
+  const { calls, view } = racingGh();
+  const h = scriptedCi(view);
+  t.after(() => h.rt.dispose());
+  assert.deepEqual(await h.advance(0), [], "the old failure must not wake the wait");
+  assert.deepEqual(calls, [ciSummaryArgs, ciPinnedArgs("1")]);
+  assert.equal(h.rt.active, 1);
+  assert.deepEqual(await h.advance(60_000), [ciResult(2)]);
+  assert.deepEqual(calls, [ciSummaryArgs, ciPinnedArgs("1"), ciSummaryArgs, ciPinnedArgs("2")]);
+});
+
+test("wait: ci gh reads only the summary for an incomplete run", async () => {
+  const calls: string[][] = [];
+  const running = ciAnswer(2, "in_progress", null, "");
+  assert.deepEqual(await ghRunView("1", ws, (args) => {
+    calls.push(args);
+    return Promise.resolve(ciGhJson(running, fresh.completedAt));
+  }), running);
+  assert.deepEqual(calls, [ciSummaryArgs]);
+});
+
+const ghExit = Object.assign(new Error("attempt read failed"), { code: 1 });
+for (const [name, replies, message] of [
+  ["rejects a failed pinned read", [ciGhJson(old, null), ghExit], ghExit.message],
+  ["rejects a summary without an attempt", [JSON.stringify({ status: "in_progress" })], "gh run view: no run attempt"],
+  ["rejects a pinned answer without a valid attempt", [ciGhJson(old, null), ciGhJson({ ...old, attempt: 0 })], "gh run view: no run attempt"],
+] as const) {
+  test(`wait: ci gh ${name}`, async (t) => {
+    const calls: string[][] = [];
+    const view = () => {
+      let i = 0;
+      return ghRunView("1", ws, (args) => {
+        calls.push(args);
+        const reply: string | Error = replies[i++];
+        return reply instanceof Error ? Promise.reject(reply) : Promise.resolve(reply);
+      });
+    };
+    const expectedCalls = replies.length === 2 ? [ciSummaryArgs, ciPinnedArgs("1")] : [ciSummaryArgs];
+    await assert.rejects(view, { message });
+    assert.deepEqual(calls, expectedCalls);
+    const h = scriptedCi(view);
+    t.after(() => h.rt.dispose());
+    assert.deepEqual(await h.advance(0), []);
+    assert.deepEqual(await h.advance(60_000), []);
+    assert.deepEqual(await h.advance(60_000), [`poll-error: ${message}`]);
+  });
+}
+
 for (const [name, jobs, last] of [
   ["takes the latest end among jobs carried over from earlier attempts", [completedJob(CI_STARTED), completedJob(CI_STARTED - 60_000)], CI_STARTED],
   ["returns no proof if a job is still open", [completedJob(CI_STARTED), { status: "in_progress", completedAt: "0001-01-01T00:00:00Z" }], null],

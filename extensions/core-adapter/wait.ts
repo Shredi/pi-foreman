@@ -13,7 +13,6 @@
 // sit inside the workspace (its .workflow/ included) or `<agentDir>/pi-foreman/state/wait/`;
 // inside the workspace the gate's write protection (floors, self-modification, protected folders) refuses it too. Owned dirs (owned.ts readWrite:
 // the handoff dirs, subagent-artifacts, the round worktree dir) are accepted when the caller passes them.
-import { execFile } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -37,7 +36,7 @@ import { TimerStore, WAITS_ENTRY, latestWaits, lostWaitsMessage, sweepTimerFiles
 import type { StoredTimer } from "./waitstate.ts";
 import { dueFirings, formatLocal, nextFiring, NOTE_MAX, oneLine, parseTimerFields, ruleText, spanText, systemZone, validZone, COUNT_CAP, MAX_AHEAD_MS, MAX_AHEAD_TEXT, WEEKDAYS } from "./waitschedule.ts";
 import type { Schedule } from "./waitschedule.ts";
-import { ciAnswer, parseGhRunView } from "./waitci.ts";
+import { ciAnswer, ghRunView, GH_MISSING } from "./waitci.ts";
 import type { CiStatus, CiWaitState } from "./waitci.ts";
 
 export const WAIT_TOOL = "foreman_wait";
@@ -50,8 +49,6 @@ export type WaitKind = (typeof WAIT_KINDS)[number];
 export const RUN_ID = /^\d{1,20}$/;
 export { NOTE_MAX };
 export const POLL_MS: Record<WaitKind, number> = { timer: 0, file: 2000, pid: 2000, ci: 60_000, child: 0, pressure: 0 };
-export const CI_TIMEOUT_MS = 30_000;
-const GH_MISSING = "gh was not found on PATH outside the workspace (empty, relative and workspace PATH entries are skipped).";
 const MAX_TIMER_MS = 2 ** 31 - 1;
 
 export interface WaitLimits {
@@ -984,22 +981,7 @@ export function wakeMessage(outcomes: Outcome[]): { customType: string; content:
 
 // resolveBin and resolveGh live in ghbin.ts (no Pi import there); re-exported for the importers of this module.
 export { resolveBin, resolveGh };
-
-/** Read the latest Actions attempt and its jobs (no shell; gh resolved by resolveGh, cwd = workspace). */
-export function ghRunView(runId: string, cwd: string): Promise<CiStatus> {
-  return new Promise((resolve, reject) => {
-    const gh = resolveGh(cwd);
-    if (!gh) return reject(new Error(GH_MISSING));
-    execFile(gh, ["run", "view", runId, "--json", "status,conclusion,url,attempt,jobs"], { cwd, timeout: CI_TIMEOUT_MS, windowsHide: true }, (err, stdout, stderr) => {
-      if (err) return reject(new Error(String(stderr || "").trim() || err.message));
-      try {
-        resolve(parseGhRunView(stdout));
-      } catch (e) {
-        reject(e instanceof Error ? e : new Error(String(e)));
-      }
-    });
-  });
-}
+export { CI_TIMEOUT_MS, ghRunView } from "./waitci.ts";
 
 export function processAlive(pid: number): boolean {
   try {

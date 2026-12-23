@@ -1,5 +1,30 @@
-// GitHub Actions answers and freshness rules for a CI wait. No clocks or I/O here.
+// GitHub Actions reads and freshness rules for a CI wait.
+import { execFile } from "node:child_process";
+import { resolveGh } from "./ghbin.ts";
 import { strOf } from "./strof.ts";
+
+export const CI_TIMEOUT_MS = 30_000;
+export const GH_MISSING = "gh was not found on PATH outside the workspace (empty, relative and workspace PATH entries are skipped).";
+
+function ghReader(cwd: string): (args: string[]) => Promise<string> {
+  const gh = resolveGh(cwd);
+  if (!gh) throw new Error(GH_MISSING);
+  return (args) => new Promise((resolve, reject) => {
+    execFile(gh, args, { cwd, timeout: CI_TIMEOUT_MS, windowsHide: true }, (err, stdout, stderr) => {
+      if (err) return reject(new Error(String(stderr || "").trim() || err.message));
+      resolve(stdout);
+    });
+  });
+}
+
+/** Pin the jobs read to the completed attempt so a rerun cannot mix answers. */
+export async function ghRunView(runId: string, cwd: string, read = ghReader(cwd)): Promise<CiStatus> {
+  const args = ["run", "view", runId];
+  const fields = "status,conclusion,url,attempt";
+  const summary = parseGhRunView(await read([...args, "--json", fields]));
+  if (summary.status !== "completed") return { ...summary, completedAt: null };
+  return parseGhRunView(await read([...args, "--attempt", String(summary.attempt), "--json", `${fields},jobs`]));
+}
 
 export interface CiStatus {
   status: string;
