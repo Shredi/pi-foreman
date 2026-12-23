@@ -1,11 +1,12 @@
 // Plan claim check (docs/ceremony.md, docs/review.md): a `[plan-review]` launch is refused until an explorer launched with the field
-// `occasion: "claim-check"` ran to completion on the current plan version (the plan version hash, checkpoint.ts planHash). The harness
-// reads neither the plan nor the explorer's report: it sees a launch field and a run end. "claim-check" is no review kind, so it is
+// `occasion: "claim-check"` ran to completion on the current plan version (the plan version hash, checkpoint.ts planHash). The report
+// is checked only for the harness's stuck markers. "claim-check" is no review kind, so it is
 // not in LAUNCH_OCCASIONS (occasion.ts); `takeClaimCheck` takes it out of the call before `takeLaunchFlags` sees it.
 import { filler, fromJsonText } from "./jsontext.ts";
-import { launchEntries } from "./ladder.ts";
+import { launchEntries, onBottomRung, RUNG_UP_MARKER, type Handoff } from "./ladder.ts";
 import { runEndOf } from "./launchwait.ts";
-import type { Json } from "./config.ts";
+import { get, type Json } from "./config.ts";
+import { rankRefusalFor } from "./ranks.ts";
 
 export const CLAIM_CHECK = "claim-check";
 /** The session entry of the completed checks (own type: the ceremony entry stays as it is). */
@@ -29,12 +30,12 @@ Keep the run short: one search per changed name, no test runs. Start with \`STAT
 export const claimCheckCall = (planPath: string): string => `subagent({agent: "explorer", occasion: "claim-check", task: "Check the code claims of ${planPath}."})`;
 
 export function claimCheckRequiredText(planPath: string): string {
-  return `pi-foreman: reviewer launch refused [plan_claim_check_required]: no completed claim check on the current version of ${planPath}. Launch first, alone and without a model field (it runs on the explorer's default, inexpensive rung): ${claimCheckCall(planPath)}. Its completion notice starts your next turn; fix what it reports, then launch the plan review again. A body edit needs a new check; a ruling appended below the body does not.`;
+  return `pi-foreman: reviewer launch refused [plan_claim_check_required]: no completed claim check on the current version of ${planPath}. Launch first, alone and without a model field (it runs on the explorer's default, inexpensive rung): ${claimCheckCall(planPath)}. If the check ended stuck and did not count, retry it with model: "strong". Its completion notice starts your next turn; fix what it reports, then launch the plan review again. A body edit needs a new check; a ruling appended below the body does not.`;
 }
 
 export const CLAIM_CHECK_ROLE_TEXT = "pi-foreman: launch refused [claim_check_role]: occasion: claim-check is for an explorer launch; launch the check as its own explorer, subagent({agent: \"explorer\", occasion: \"claim-check\", task: \"Check the code claims of <plan path>.\"}).";
 export const CLAIM_CHECK_SINGLE_TEXT = "pi-foreman: launch refused [claim_check_single]: a claim check is in a tasks or chain launch; launch the claim check alone: subagent({agent: \"explorer\", occasion: \"claim-check\", task: \"Check the code claims of <plan path>.\"}).";
-export const CLAIM_CHECK_MODEL_TEXT = "pi-foreman: launch refused [claim_check_model]: a claim check has a model field; drop model: a claim check runs on the explorer's default, inexpensive rung.";
+export const CLAIM_CHECK_MODEL_TEXT = 'pi-foreman: launch refused [claim_check_model]: use no model field for a claim check on the explorer\'s default, inexpensive rung. Use model: "strong" only to retry after a stuck check of every plan named in the task.';
 export const CLAIM_CHECK_NO_PLAN_TEXT = "pi-foreman: launch refused [claim_check_no_plan]: the task names no readable plan file; name the plan file path in the task (plan-<topic>.md or plan-<topic>.html). A plan written in this same step does not exist yet at launch: write it first, launch the check in a later step.";
 
 export interface TakenClaimCheck {
@@ -69,13 +70,38 @@ export function claimCheckCompleted(data: unknown): boolean {
   if (runEndOf(data)?.status !== "completed") return false;
   const d = data as Record<string, unknown>;
   const children = Array.isArray(d.results) && d.results.length > 0 ? d.results.filter((c): c is Record<string, unknown> => !!c && typeof c === "object") : [d];
-  const ok = (c: Record<string, unknown>): boolean => c.success !== false && c.timedOut !== true && c.stopped !== true && !c.error;
+  const ok = (c: Record<string, unknown>): boolean => (c.status === undefined || c.status === "completed") && c.success !== false && c.timedOut !== true && c.stopped !== true && !c.error;
   return ok(d) && children.length > 0 && children.every(ok);
 }
 
 export interface CheckedPlan {
   path: string;
   hash: string;
+}
+
+export interface ClaimLaunch {
+  entry: Json;
+  plans: CheckedPlan[];
+  handoffs: Handoff[];
+}
+
+type StuckCounts = "it ran on the strong rung" | "no strong rung was available" | null;
+
+/** Snapshot whether a stuck result counts, before any rank or model change in a later turn. */
+export function claimStuckCounts(config: Json | undefined, roles: Record<string, Json>, foreman: string | null, launch: ClaimLaunch): StuckCounts {
+  const strong = get(roles, "explorer.strong.model");
+  if (typeof strong !== "string" || !onBottomRung(roles, "explorer", get(roles, "explorer.model")) || rankRefusalFor(config, foreman, strong, ["explorer"])) return "no strong rung was available";
+  return launch.handoffs.length > 0 ? "it ran on the strong rung" : null;
+}
+
+/** A single explorer's own report, not the runner's role heading nor any other result. */
+function stuckHandoff(runId: string, data: unknown): Handoff | null {
+  const d = data as { results?: { output?: unknown }[]; summary?: unknown } | undefined;
+  const output = Array.isArray(d?.results) ? d.results[0]?.output : undefined;
+  const end = runEndOf(data);
+  const summary = typeof output === "string" ? output : (typeof d?.summary === "string" ? d.summary : "").replace(/^\s*explorer:[ \t]*\r?\n/, "");
+  const stuck = summary.split(/\r?\n/).map((line) => line.trim()).filter(Boolean).slice(0, 3).some((line) => line.startsWith(RUNG_UP_MARKER) || line.startsWith("STATUS: stuck"));
+  return stuck ? { role: "explorer", runId, cause: "stuck", summary, resultPath: end?.resultPath ?? null } : null;
 }
 
 const HASH = /^[0-9a-f]{64}$/;
@@ -97,17 +123,34 @@ export function latestClaimChecks(entries: readonly unknown[]): CheckedPlan[] {
   return [];
 }
 
-/** Claim checks per plan path: the completed ones (persisted) and the launches in flight (memory only; a reload loses them). */
+/** Claim checks per plan path: the completed ones (persisted), stuck runs and launches in flight (memory only). */
 export class ClaimChecks {
   /** Launches by tool call id until the launch result names the run, then by run id. */
-  private readonly launches = new Map<string, { batch: number; bound: boolean; plans: Map<string, string> }>();
+  private readonly launches = new Map<string, { batch: number; bound: boolean; plans: Map<string, string>; stuckCounts: StuckCounts }>();
+  private readonly stuck = new Map<string, Handoff>();
   private checked = new Map<string, string>();
 
-  /** A valid claim-check launch (`launchKey`: its tool call id): the version of each plan its explorer reads; `batch` is the tool batch it starts in. */
-  noteLaunch(launchKey: string, plans: readonly CheckedPlan[], batch: number): void {
+  /** Validate a marked launch; a strong retry must have a stuck run for each named plan. */
+  planLaunch(taken: TakenClaimCheck, plansOf: (entry: Json) => (CheckedPlan | undefined)[]): ClaimLaunch | { reason: string; text: string } {
+    if (taken.group) return { reason: "claim_check_single", text: CLAIM_CHECK_SINGLE_TEXT };
+    const entry = taken.entries[0];
+    if (entry.agent !== "explorer") return { reason: "claim_check_role", text: CLAIM_CHECK_ROLE_TEXT };
+    const strong = entry.model === "strong";
+    const badModel = { reason: "claim_check_model", text: CLAIM_CHECK_MODEL_TEXT };
+    if (entry.model !== undefined && !filler(entry.model) && !strong) return badModel;
+    const named = plansOf(entry);
+    const plans = [...new Map(named.filter((p) => p !== undefined).map((p) => [p.path, p])).values()];
+    const handoffs = strong ? plans.flatMap((p) => this.stuck.get(p.path) ?? []) : [];
+    if (strong && (plans.length === 0 || named.some((p) => !p) || handoffs.length !== plans.length)) return badModel;
+    if (plans.length === 0) return { reason: "claim_check_no_plan", text: CLAIM_CHECK_NO_PLAN_TEXT };
+    return { entry, plans, handoffs };
+  }
+
+  /** A valid claim-check launch (`launchKey`: its tool call id): the plan versions and whether a stuck result can count. */
+  noteLaunch(launchKey: string, plans: readonly CheckedPlan[], batch: number, stuckCounts: StuckCounts = null): void {
     for (const [k, l] of this.launches) if (!l.bound && l.batch < batch) this.launches.delete(k); // a launch of an earlier batch that never got its result
     this.launches.delete(launchKey);
-    this.launches.set(launchKey, { batch, bound: false, plans: new Map(plans.map((p) => [p.path, p.hash])) });
+    this.launches.set(launchKey, { batch, bound: false, plans: new Map(plans.map((p) => [p.path, p.hash])), stuckCounts });
     while (this.launches.size > 64) this.launches.delete(this.launches.keys().next().value as string);
   }
 
@@ -136,19 +179,24 @@ export class ClaimChecks {
     return any;
   }
 
-  /** The run ended: its note goes; a completed run records each noted plan version. Returns what was recorded. A run without a note (a resumed run, a reload) records nothing. */
-  onRunEnd(runId: string, completed: boolean): CheckedPlan[] {
+  /** The run ended: its launch note goes. Null means this was not a known claim check, regardless of its outcome. */
+  onRunEnd(runId: string, completed: boolean, data?: unknown): { recorded: number; note?: string } | null {
     const l = this.launches.get(runId);
-    if (!l) return [];
+    if (!l) return null;
     this.launches.delete(runId);
-    if (!completed) return [];
-    const out = [...l.plans].map(([path, hash]) => ({ path, hash }));
-    for (const c of out) {
-      this.checked.delete(c.path);
-      this.checked.set(c.path, c.hash);
+    if (!completed) return { recorded: 0 };
+    const handoff = stuckHandoff(runId, data);
+    if (handoff && !l.stuckCounts) {
+      for (const path of l.plans.keys()) this.stuck.set(path, handoff);
+      return { recorded: 0 };
+    }
+    for (const [path, hash] of l.plans) {
+      this.stuck.delete(path);
+      this.checked.delete(path);
+      this.checked.set(path, hash);
     }
     while (this.checked.size > CLAIM_CHECKS_MAX) this.checked.delete(this.checked.keys().next().value as string);
-    return out;
+    return { recorded: l.plans.size, ...(handoff ? { note: `pi-foreman: claim check ${runId} ended stuck but counts: ${l.stuckCounts}. Read its report before the plan review.` } : {}) };
   }
 
   /** Whether a completed check exists for exactly this version of the plan. */

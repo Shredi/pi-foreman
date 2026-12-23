@@ -1,0 +1,131 @@
+import assert from "node:assert/strict";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { test, type TestContext } from "node:test";
+import { PLAN, world, type WorldOpts } from "./_r46world.ts";
+import { patientSpawner } from "./_light-spawner.ts";
+
+const A = ".workflow/scratch/plan-widget.md", B = ".workflow/scratch/plan-other.md";
+const REQUIRED = /\[plan_claim_check_required\]/, MODEL = /\[claim_check_model\]/;
+const STRONG = "fake/explorer-strong";
+const STUCK = "STATUS: stuck\nNeed more time.";
+type Adapter = Awaited<ReturnType<ReturnType<typeof world>["adapter"]>>;
+
+async function fixture(t: TestContext, variant?: "none" | "same" | "rank") {
+  const sent: NonNullable<WorldOpts["sent"]> = [];
+  const roles = {
+    explorer: { model: "fake/explorer", ...(variant === "none" ? {} : { strong: { model: variant === "same" ? "fake/explorer:high" : STRONG } }) },
+    builder: { model: "fake/builder" }, reviewer: { model: "fake/reviewer" },
+  };
+  const ranks = [{ match: "lead", tier: 0 }, { match: "foreman", tier: 1 }, { match: "explorer-strong", tier: 1 }, { match: "*", tier: 2 }];
+  const w = world(t, { spawner: patientSpawner(), sent, config: { providers: { fake: { roles, ...(variant === "rank" ? { ranks } : {}) } } } });
+  fs.writeFileSync(path.join(w.project, B), PLAN.replace("Widget", "Other"));
+  return { a: await w.adapter("startup"), sent };
+}
+
+const check = (a: Adapter, plans = A, model?: string) => a.agentLaunch("explorer", `Check ${plans}.`, { occasion: "claim-check", ...(model ? { model } : {}) });
+const review = (a: Adapter, plans = A) => a.reviewLaunch(`[plan-review] Review ${plans}`, { claimCheck: false });
+function end(a: Adapter, l: { id: string; blocked: string | null }, report: string, extra?: Record<string, unknown>, wrappedOnly = false) {
+  assert.equal(l.blocked, null, String(l.blocked));
+  return a.endEvent({ runId: `run-${l.id}`, agent: "explorer", success: true, state: "complete", summary: `explorer:\n${report}`, results: [{ agent: "explorer", success: true, ...(wrappedOnly ? {} : { output: report }) }], ...extra });
+}
+
+test("STATUS: stuck in the child's own third nonempty line blocks review and allows strong without reason", async (t) => {
+  const { a } = await fixture(t);
+  assert.match((await check(a, A, "strong")).blocked ?? "", MODEL);
+  const report = `Heading\n\nDetails\n${STUCK}`;
+  await end(a, await check(a), report, { summary: "explorer:\nDifferent summary" });
+  const missing = (await review(a)).blocked ?? "";
+  assert.match(missing, REQUIRED);
+  assert.match(missing, /model: "strong"/);
+  assert.match((await check(a, A, STRONG)).blocked ?? "", MODEL);
+  const retry = await check(a, A, "strong");
+  assert.equal(retry.blocked, null);
+  assert.equal(a.inputOf(retry.id)?.model, STRONG);
+  assert.ok(String(a.inputOf(retry.id)?.task).includes(report));
+  assert.doesNotMatch(String(a.inputOf(retry.id)?.task), /Different summary/);
+  await end(a, retry, "Completed the check.");
+  assert.equal((await review(a)).blocked, null);
+  assert.match((await check(a, A, "strong")).blocked ?? "", MODEL, "a counted check drops its retry record");
+});
+
+test("wrapped summary fallback recognizes a RUNG_UP on report line three but not four", async (t) => {
+  const { a } = await fixture(t);
+  await end(a, await check(a), "Heading\nBody\nDetails\nRUNG_UP: context", undefined, true);
+  assert.match((await check(a, A, "strong")).blocked ?? "", MODEL);
+  assert.equal((await review(a)).blocked, null);
+  const report = "Heading\nBody\nRUNG_UP: context\nPrevious results";
+  await end(a, await check(a, B), report, undefined, true);
+  assert.match((await review(a, B)).blocked ?? "", REQUIRED);
+  const retry = await check(a, B, "strong");
+  assert.equal(retry.blocked, null);
+  const task = String(a.inputOf(retry.id)?.task);
+  assert.ok(task.includes(report));
+  assert.doesNotMatch(task, /\nexplorer:\n/);
+});
+
+test("a two-plan stuck check records neither and hands off its report only once", async (t) => {
+  const { a } = await fixture(t);
+  await end(a, await check(a, `${A} and ${B}`), `${STUCK}\nShared handoff.`);
+  for (const p of [A, B]) assert.match((await review(a, p)).blocked ?? "", REQUIRED);
+  const retry = await check(a, `${A} and ${B}`, "strong");
+  assert.equal(retry.blocked, null);
+  assert.equal(String(a.inputOf(retry.id)?.task).split("Shared handoff.").length - 1, 1);
+});
+
+test("each named plan needs a stuck record; the strong retry gets both distinct reports", async (t) => {
+  const { a } = await fixture(t);
+  await end(a, await check(a), `${STUCK}\nReport for alpha.`);
+  assert.match((await check(a, `${A} and ${B}`, "strong")).blocked ?? "", MODEL);
+  assert.match((await check(a, `${A} and .workflow/scratch/plan-missing.md`, "strong")).blocked ?? "", MODEL);
+  await end(a, await check(a, B), "RUNG_UP: context\nReport for beta.");
+  const retry = await check(a, `${A} and ${B}`, "strong");
+  assert.equal(retry.blocked, null);
+  assert.match(String(a.inputOf(retry.id)?.task), /Report for alpha\.[\s\S]*Report for beta\.[\s\S]*Check .*plan-widget\.md/);
+});
+
+test("claim-check handoffs and ordinary explorer handoffs stay separate on both rungs", async (t) => {
+  const { a } = await fixture(t);
+  const other = () => a.agentLaunch("explorer", "Ordinary exploration", { model: "strong" });
+  await end(a, await check(a), `RUNG_UP: context\nClaim-check report.`);
+  assert.match((await other()).blocked ?? "", /strong_no_reason/);
+  await end(a, await a.agentLaunch("explorer", "Ordinary exploration"), `${STUCK}\nOrdinary report.`);
+  const retry = await check(a, A, "strong");
+  assert.equal(retry.blocked, null);
+  const task = String(a.inputOf(retry.id)?.task);
+  assert.match(task, /Claim-check report\./);
+  assert.doesNotMatch(task, /Ordinary report\./);
+  await end(a, retry, "RUNG_UP: context\nStrong claim-check report.");
+  const ordinary = await other();
+  assert.equal(ordinary.blocked, null);
+  const ordinaryTask = String(a.inputOf(ordinary.id)?.task);
+  assert.match(ordinaryTask, /Ordinary report\./);
+  assert.doesNotMatch(ordinaryTask, /[Cc]laim-check report\./);
+  assert.match((await other()).blocked ?? "", /strong_no_reason/);
+});
+
+test("stuck on strong counts with a note", async (t) => {
+  const { a, sent } = await fixture(t);
+  await end(a, await check(a), STUCK);
+  await end(a, await check(a, A, "strong"), STUCK);
+  assert.equal((await review(a)).blocked, null);
+  assert.ok(sent.some(({ message }) => /claim check.*stuck.*counts.*strong/i.test(message.content)));
+});
+
+for (const variant of ["none", "same", "rank"] as const) test(`stuck counts with a note when the strong rung is unavailable (${variant})`, async (t) => {
+  const { a, sent } = await fixture(t, variant);
+  const started = await check(a);
+  if (variant === "rank") a.ctx.model.id = "lead"; // the strong rung becomes usable only after the launch
+  await end(a, started, STUCK);
+  assert.equal((await review(a)).blocked, null);
+  assert.ok(sent.some(({ message }) => /claim check.*stuck.*counts.*no strong/i.test(message.content)));
+  assert.match((await check(a, A, "strong")).blocked ?? "", MODEL);
+});
+
+for (const [outcome, extra] of Object.entries({ failed: { success: false, state: "failed" }, "timed out": { timedOut: true }, stopped: { stopped: true } })) test(`a ${outcome} strong check never counts`, async (t) => {
+  const { a, sent } = await fixture(t);
+  await end(a, await check(a), STUCK);
+  await end(a, await check(a, A, "strong"), STUCK, extra);
+  assert.match((await review(a)).blocked ?? "", REQUIRED);
+  assert.ok(!sent.some(({ message }) => /claim check.*stuck.*counts/i.test(message.content)));
+});
