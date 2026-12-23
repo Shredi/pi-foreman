@@ -52,6 +52,18 @@ test("the default render stays under the size ceiling", () => {
   assert.ok(out.length <= CEILING_CHARS, `${out.length} chars, ceiling ${CEILING_CHARS}`);
 });
 
+for (const mode of ["on", "off"]) test(`resumed review verdict guidance renders with reviewPerRevision ${mode}`, () => {
+  const lines = applyVariants(raw, { ...DEFAULTS, reviewPerRevision: mode }).split("\n");
+  const section = lines.indexOf("### Review and revision rounds");
+  const at = lines.findIndex((line) => line.startsWith("- Read a resumed review's report"));
+  assert.ok(at > section && !lines.slice(section + 1, at).some((line) => line.startsWith("### ")));
+  const rule = lines[at];
+  for (const text of ["share a record", "own verdict on the current head", "fresh reviewer", 'occasion: "pre-pr"', "PR gate", 'occasion: "second-opinion"', "advice", "FAIL to the builder", "normal review", "tell the user", "no PR on a doubtful PASS"]) assert.ok(rule.includes(text), text);
+  const revision = lines.find((line) => line.startsWith("- One reviewer per revision:"));
+  if (mode === "on") assert.match(revision ?? "", /a resumed review's PASS is doubtful/);
+  else assert.equal(revision, undefined);
+});
+
 test("sizing renders the launch size and risk fields only when on", () => {
   assert.ok(applyVariants(raw, DEFAULTS).includes("size: {files"));
   assert.ok(!applyVariants(raw, { ...DEFAULTS, sizing: "off" }).includes("size: {files"));
