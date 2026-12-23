@@ -104,6 +104,22 @@ for (const lane of lanes) for (const detach of [false, true]) {
   });
 }
 
+for (const nodeTest of [false, true]) {
+  test(`a nested ${nodeTest ? "--node-test" : "node-mode"} run trips the same spawn guard as a bare run`, () => {
+    const dir = tmp();
+    const env = baseEnv();
+    const f = testFile(dir, "nested.test.mjs", `test("x", () => { process.title = "changed-" + process.pid; });`);
+    const inner = nodeTest ? ["--generic", "--light", "--node-test", "--", process.execPath, "--test", f] : [f];
+    const bare = spawnSync(process.execPath, [SCRIPT, ...inner], { cwd: dir, env, encoding: "utf8", timeout: 30_000 });
+    assert.equal(bare.status, 1, bare.stdout + bare.stderr);
+    assert.match(bare.stderr, /titled node process in.*nested\.test\.mjs/);
+    const nested = run([], [process.execPath, SCRIPT, ...inner], { cwd: dir, env });
+    assert.match(nested.out, /running without the lock/);
+    assert.equal(nested.status, 1, nested.out);
+    assert.match(nested.out, /titled node process in.*nested\.test\.mjs/);
+  });
+}
+
 test("the caller's env cannot switch the guard on: FOREMAN_TEST_NODE_TEST is removed without the flag", () => {
   const dir = tmp();
   const f = testFile(dir, "t.test.mjs", `test("x", () => { process.title = "changed-title"; });`);

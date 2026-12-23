@@ -1,21 +1,24 @@
-// scripts/foreman_ci.mjs: `npm run test:ci` runs every CI step a local machine can run, in CI's order. Unit test of the exported step table and the argument check; no step is run.
+// scripts/foreman_ci.mjs: pin the step table, run stub steps, and check the launcher and queue-owner CLI.
 import { test } from "node:test";
 import "./_sandbox-home.mjs";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import childProcess, { spawnSync } from "node:child_process";
+import { EventEmitter } from "node:events";
+import * as fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
-import { STEPS } from "../../scripts/foreman_ci.mjs";
+import { setTimeout as sleep } from "node:timers/promises";
+import * as ci from "../../scripts/foreman_ci.mjs";
 
-const script = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "scripts", "foreman_ci.mjs");
+const { STEPS } = ci;
+const root = fileURLToPath(new URL("../../", import.meta.url));
+const script = path.join(root, "scripts", "foreman_ci.mjs");
 
 test("the step table is in CI's order", () => {
   assert.deepEqual(STEPS.map((s) => s.name), ["unit", "ruff", "node", "installer", "typecheck", "lint-ts", "replay", "bench"]);
   for (const s of STEPS) assert.equal(typeof s.run, "function", s.name);
-});
-
-test("the two test-runner steps print their own output; the others are captured", () => {
-  assert.deepEqual(STEPS.filter((s) => s.inherited).map((s) => s.name), ["unit", "node"]);
 });
 
 test("importing the script runs no step (the main-module guard)", () => {
@@ -28,4 +31,491 @@ test("--only takes every step name and refuses an unknown one without running an
   assert.equal(r.status, 2);
   const named = /one of (.*)$/m.exec(r.stderr)?.[1]?.split(", ");
   assert.deepEqual(named, STEPS.map((s) => s.name));
+});
+
+const pass = { status: "pass", line: "stub passed", out: "captured success output" };
+const stubSteps = (overrides) => STEPS.map(({ name }) => ({ name, run: overrides[name] ?? (() => pass) }));
+/** The key a spread copy of process.env uses for `name`: Windows keeps the case it was set with, usually `Path`. */
+const envKey = (env, name) => Object.keys(env).find((k) => k.toUpperCase() === name) ?? name;
+const logLines = (t) => t.mock.method(console, "log", () => {}).mock;
+const printed = (mock) => mock.calls.map(({ arguments: args }) => args.join(" "));
+
+test("steps run one at a time in STEPS order, and the timed summary is in STEPS order", async (t) => {
+  const events = [];
+  const calls = logLines(t);
+  const step = (name) => async () => {
+    events.push(`start ${name}`);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    events.push(`end ${name}`);
+    return pass;
+  };
+  const steps = stubSteps(Object.fromEntries(STEPS.map(({ name }) => [name, step(name)])));
+  assert.equal(await ci.runSteps(null, steps), 0);
+  assert.deepEqual(events, STEPS.flatMap(({ name }) => [`start ${name}`, `end ${name}`]));
+  const summary = printed(calls);
+  assert.deepEqual(summary.slice(0, STEPS.length).map((line) => /^PASS (.*?): stub passed \(\d+\.\ds\)$/.exec(line)?.[1]), STEPS.map((s) => s.name));
+  assert.match(summary.join("\n"), /total wall time: \d+\.\ds/);
+  assert.doesNotMatch(summary.join("\n"), /captured success output/);
+  assert.ok(summary.includes("test:ci passed"));
+});
+
+test("a throwing step fails, later steps still run, and the summary stays in STEPS order", async (t) => {
+  const calls = logLines(t);
+  const ran = [];
+  const steps = stubSteps({
+    unit: async () => { throw new Error("injected step rejection"); },
+    ruff: () => { throw new Error("injected synchronous step exception"); },
+    ...Object.fromEntries(STEPS.slice(2).map(({ name }) => [name, async () => { ran.push(name); return pass; }])),
+  });
+  assert.equal(await ci.runSteps(null, steps), 1);
+  assert.deepEqual(ran, STEPS.slice(2).map(({ name }) => name));
+  const summary = printed(calls);
+  assert.deepEqual(summary.filter((line) => /^(PASS|FAIL) /.test(line)).map((line) => line.split(":")[0]),
+    STEPS.map(({ name }) => `${name === "unit" || name === "ruff" ? "FAIL" : "PASS"} ${name}`));
+  assert.ok(summary.includes("injected step rejection"));
+  assert.ok(summary.includes("injected synchronous step exception"));
+  assert.ok(summary.includes("test:ci failed: 2 step(s)"));
+});
+
+test("--only runs one step and a failing step shows only its captured tail and returns 1", async (t) => {
+  const calls = logLines(t);
+  const steps = STEPS.map(({ name }) => ({
+    name,
+    async run() {
+      assert.equal(name, "node");
+      const r = await ci.launch(process.execPath, ["-e", 'for (let i = 0; i < 64; i++) console.log("log-" + i + ":"); console.error("last error"); process.exitCode = 7;']);
+      return { status: r.ok ? "pass" : "fail", line: `stub exit ${r.status}`, out: r.out };
+    },
+  }));
+  assert.equal(await ci.runSteps("node", steps), 1);
+  const summary = printed(calls).join("\n");
+  assert.match(summary, /FAIL node: stub exit 7/);
+  assert.doesNotMatch(summary, /^log-0:/m);
+  assert.match(summary, /^log-63:/m);
+  assert.match(summary, /^last error$/m);
+  assert.match(summary, /test:ci failed: 1 step\(s\)/);
+});
+
+test("the launcher captures Node and stub npm output without inheriting DETACH", async (t) => {
+  const r = await ci.launch(process.execPath, ["-e", 'console.log("out=" + process.env.FOREMAN_TEST_DETACH); console.error("err");'], { FOREMAN_TEST_DETACH: "1" });
+  assert.equal(r.status, 0, r.out);
+  assert.match(r.out, /^out=undefined$/m);
+  assert.match(r.out, /^err$/m);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pf-ci-launcher-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const win = process.platform === "win32";
+  const cmd = win ? "npm.cmd" : "npm";
+  const stub = win ? "@echo stub npm %1\r\n" : '#!/bin/sh\nprintf "stub npm %s\\n" "$1"\n';
+  fs.writeFileSync(path.join(dir, cmd), stub, { mode: 0o755 });
+  // Override the existing search-path key so the child env does not carry both `Path` and `PATH` on Windows.
+  const npm = await ci.launch(cmd, ["--version"], { [envKey(process.env, "PATH")]: dir });
+  assert.equal(npm.status, 0, npm.out);
+  assert.equal(npm.out.trim(), "stub npm --version");
+});
+
+test("a launch error fails its step and prints the spawn error", async (t) => {
+  const calls = logLines(t);
+  const missing = path.join(os.tmpdir(), `pf-ci-missing-command-${process.pid}`);
+  const steps = stubSteps({ unit: async () => {
+    const r = await ci.launch(missing, []);
+    return { status: r.ok ? "pass" : "fail", line: "stub launch", out: r.out };
+  } });
+  assert.equal(await ci.runSteps("unit", steps), 1);
+  const summary = printed(calls).join("\n");
+  assert.match(summary, /FAIL unit: stub launch/);
+  assert.match(summary, /spawn .*pf-ci-missing-command.* ENOENT/);
+});
+
+for (const [label, code] of [["a synchronous spawn exception", "E2BIG"], ["a spawn error without capture pipes", "EMFILE"]]) {
+  test(`${label} fails its step and preserves the ordered summary`, async (t) => {
+    const error = Object.assign(new Error(`injected spawn ${code}`), { code });
+    const spawn = t.mock.method(childProcess, "spawn", () => {
+      if (code === "E2BIG") throw error;
+      const child = new EventEmitter();
+      child.on("error", () => {}); // Keep the injected error local even if launch fails before attaching its listener.
+      process.nextTick(() => {
+        child.emit("error", error);
+        child.emit("close", -1);
+      });
+      return child;
+    });
+    syncBuiltinESMExports();
+    t.after(() => {
+      spawn.mock.restore();
+      syncBuiltinESMExports();
+    });
+    const calls = logLines(t);
+    const steps = stubSteps({ ruff: STEPS.find(({ name }) => name === "ruff").run });
+    assert.equal(await ci.runSteps(null, steps), 1);
+    const summary = printed(calls);
+    assert.deepEqual(summary.filter((line) => /^(PASS|FAIL|SKIP) /.test(line)).map((line) => line.split(":")[0]),
+      STEPS.map(({ name }) => `${name === "ruff" ? "FAIL" : "PASS"} ${name}`));
+    assert.ok(summary.includes(error.message));
+    assert.ok(summary.includes("test:ci failed: 1 step(s)"));
+  });
+}
+
+// Run the actual CLI and wrapper from a tiny checkout so --only installer has just one test.
+function fixture(t) {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "pf-ci-steps-"));
+  t.after(() => fs.rmSync(cwd, { force: true, recursive: true }));
+  for (const f of ["scripts/foreman_ci.mjs", "scripts/foreman_ci_bench.mjs", "scripts/foreman_test_run.mjs", "scripts/foreman_test_groups.mjs", "scripts/session_env.mjs", "scripts/test_tmp_root.mjs", "extensions/core-adapter/test/session-env.json"]) {
+    fs.mkdirSync(path.dirname(path.join(cwd, f)), { recursive: true });
+    fs.copyFileSync(path.join(root, f), path.join(cwd, f));
+  }
+  const installer = path.join(cwd, "tests", "installer");
+  fs.mkdirSync(installer, { recursive: true });
+  fs.writeFileSync(path.join(installer, "_hermetic-env.mjs"), "");
+  fs.writeFileSync(path.join(installer, "stub.test.mjs"), 'import { test } from "node:test";\ntest("delayed failure", async () => { await new Promise(r => setTimeout(r, 50)); console.log("marker=" + process.env.FOREMAN_TEST_OUTER_RUN + " detach=" + process.env.FOREMAN_TEST_DETACH); throw Error("intentional failure"); });\n');
+  const env = { ...process.env, FOREMAN_TEST_LOCK_DIR: path.join(cwd, "locks"), FOREMAN_OUT: cwd, FOREMAN_TEST_REUSE: "0" };
+  for (const k of ["CI", "NODE_TEST_CONTEXT", "FOREMAN_TEST_LOCK", "FOREMAN_TEST_OUTER_RUN", "FOREMAN_TEST_DETACH", "FOREMAN_TEST_TMP_ROOT"]) delete env[k];
+  return { cwd, env };
+}
+
+const ciArgs = ["scripts/foreman_ci.mjs", "--only", "installer"];
+const wrap = (...args) => ["scripts/foreman_test_run.mjs", "--generic", "--", process.execPath, ...args];
+const queueIds = (out) => [...out.matchAll(/foreman_test_run: run (\S+) \(pid/g)].map((m) => m[1]);
+
+function runFixture({ cwd, env }, extra, args = ciArgs) {
+  const r = spawnSync(process.execPath, args, { cwd, env: { ...env, ...extra }, encoding: "utf8", timeout: 30_000 });
+  assert.ifError(r.error);
+  return { status: r.status, out: r.stdout + r.stderr };
+}
+
+test("the queue owner re-runs once in the foreground even with DETACH=1, and returns the failing step's exit", (t) => {
+  const { status, out } = runFixture(fixture(t), { FOREMAN_TEST_DETACH: "1" });
+  assert.equal(status, 1, out);
+  const ids = queueIds(out);
+  assert.equal(ids.length, 1, out);
+  assert.ok(out.includes(`marker=${ids[0]} detach=undefined`), out);
+  assert.match(out, /test:ci failed: 1 step\(s\)/);
+  assert.doesNotMatch(out, /detached; log/);
+});
+
+for (const [label, env] of [["lock off", { FOREMAN_TEST_LOCK: "0" }], ["CI", { CI: "true" }]]) {
+  test(`${label} runs the only step directly without re-running`, (t) => {
+    const { status, out } = runFixture(fixture(t), env);
+    assert.equal(status, 1, out);
+    assert.doesNotMatch(out, /foreman_test_run: run /);
+    assert.ok(out.includes("marker=undefined detach=undefined"), out);
+    assert.match(out, /^FAIL installer:/m);
+    assert.deepEqual(out.match(/^(?:FAIL|PASS|SKIP) \w+/gm), ["FAIL installer"]);
+  });
+}
+
+test("CI uses a live generic holder without re-running", (t) => {
+  const { status, out } = runFixture(fixture(t), {}, wrap(...ciArgs));
+  assert.equal(status, 1, out);
+  const ids = queueIds(out);
+  assert.equal(ids.length, 1, out);
+  assert.ok(out.includes(`marker=${ids[0]} detach=undefined`), out);
+  assert.doesNotMatch(out, /which holds the lock; running without the lock/);
+});
+
+for (const dead of [false, true]) {
+  test(`CI re-runs once with an expired marker (${dead ? "dead holder" : "missing lock"})`, (t) => {
+    const f = fixture(t);
+    const id = "expired-holder";
+    if (dead) {
+      const exited = spawnSync(process.execPath, ["-e", ""], { env: f.env });
+      assert.ifError(exited.error);
+      assert.equal(exited.status, 0);
+      fs.mkdirSync(f.env.FOREMAN_TEST_LOCK_DIR);
+      fs.writeFileSync(path.join(f.env.FOREMAN_TEST_LOCK_DIR, "test-lock"), JSON.stringify({ id, pid: exited.pid, started: new Date().toISOString() }));
+    }
+    const { status, out } = runFixture(f, { FOREMAN_TEST_OUTER_RUN: id });
+    assert.equal(status, 1, out);
+    const ids = queueIds(out);
+    assert.equal(ids.length, 1, out);
+    assert.notEqual(ids[0], id);
+    assert.ok(out.includes(`marker=${ids[0]} detach=undefined`), out);
+  });
+}
+
+function otherCheckout(t) {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "pf-ci-caller-"));
+  t.after(() => fs.rmSync(cwd, { force: true, recursive: true }));
+  return cwd;
+}
+
+function initCheckout(cwd, env) {
+  const gitEnv = ci.withoutCheckoutGitEnv(env);
+  for (const args of [["init", "-q"], ["add", "."], ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "fixture"]]) {
+    const r = spawnSync("git", args, { cwd, env: gitEnv, encoding: "utf8" });
+    assert.ifError(r.error);
+    assert.equal(r.status, 0, r.stderr);
+  }
+}
+
+for (const held of [false, true]) {
+  test(`direct CI steps ignore caller Git overrides (${held ? "live holder" : "lock off"})`, (t) => {
+    const f = fixture(t);
+    const caller = otherCheckout(t);
+    fs.writeFileSync(path.join(caller, "caller.txt"), "caller\n");
+    initCheckout(caller, f.env);
+    fs.writeFileSync(path.join(f.cwd, "tests", "installer", "stub.test.mjs"), `
+import assert from "node:assert/strict";
+import { realpathSync } from "node:fs";
+import { test } from "node:test";
+test("step uses the target checkout", () => {
+  assert.equal(realpathSync(process.cwd()), realpathSync(process.env.CI_FIXTURE_ROOT));
+  assert.equal(process.env.GIT_DIR, undefined);
+  assert.equal(process.env.GIT_WORK_TREE, undefined);
+});
+`);
+    const { status, out } = runFixture(f, {
+      ...(held ? {} : { FOREMAN_TEST_LOCK: "0" }), CI_FIXTURE_ROOT: f.cwd,
+      GIT_DIR: path.join(caller, ".git"), GIT_WORK_TREE: caller,
+    }, held ? wrap(...ciArgs) : ciArgs);
+    assert.equal(status, 0, out);
+    assert.match(out, /^PASS installer: 1 passed, 0 failed/m);
+    assert.equal(queueIds(out).length, held ? 1 : 0, out);
+  });
+}
+
+test("fixture Git commands leave a foreign index intact", (t) => {
+  const f = fixture(t);
+  const caller = otherCheckout(t);
+  fs.writeFileSync(path.join(caller, "caller.txt"), "caller\n");
+  initCheckout(caller, f.env);
+  const index = path.join(caller, ".git", "index");
+  const before = fs.readFileSync(index);
+  initCheckout(f.cwd, { ...f.env, GIT_INDEX_FILE: index });
+  assert.ok(fs.readFileSync(index).equals(before), "fixture rewrote the caller's index");
+  assert.ok(fs.existsSync(path.join(f.cwd, ".git", "index")), "fixture has no index of its own");
+});
+
+for (const withGitOverrides of [false, true]) test(`CI from another checkout reuses the target tree, not the caller tree${withGitOverrides ? " (inherited Git overrides)" : ""}`, (t) => {
+  const f = fixture(t);
+  const caller = otherCheckout(t);
+  const installer = path.join(f.cwd, "tests", "installer", "stub.test.mjs");
+  const failingTest = fs.readFileSync(installer, "utf8");
+  fs.writeFileSync(installer, 'import { test } from "node:test";\ntest("passes", () => {});\n');
+  // Queue and log files must not change the caller tree during this probe.
+  fs.writeFileSync(path.join(caller, ".gitignore"), "/locks/\n/out/\n");
+  fs.mkdirSync(path.join(caller, "tmp"));
+  for (const cwd of [caller, f.cwd]) initCheckout(cwd, f.env);
+  const gitDir = path.join(caller, ".git");
+  const overrides = withGitOverrides ? {
+    GIT_DIR: gitDir, GIT_WORK_TREE: caller, GIT_COMMON_DIR: gitDir,
+    GIT_INDEX_FILE: path.join(gitDir, "index"), GIT_OBJECT_DIRECTORY: path.join(gitDir, "objects"),
+  } : {};
+  const run = () => runFixture({ ...f, cwd: caller }, {
+    ...overrides, FOREMAN_TEST_LOCK_DIR: "locks", FOREMAN_OUT: "out", FOREMAN_TEST_REUSE: "1", [process.platform === "win32" ? "TEMP" : "TMPDIR"]: "tmp",
+  }, [path.relative(caller, path.join(f.cwd, ciArgs[0])), ...ciArgs.slice(1)]);
+  const first = run();
+  assert.equal(first.status, 0, first.out);
+  assert.match(first.out, /^PASS installer: 1 passed, 0 failed/m);
+  const [id] = queueIds(first.out);
+  assert.ok(id, first.out);
+  const unchanged = run();
+  assert.equal(unchanged.status, 0, unchanged.out);
+  assert.ok(unchanged.out.includes(`reused run ${id} `), unchanged.out);
+
+  fs.writeFileSync(installer, failingTest);
+  const changed = run();
+  assert.equal(changed.status, 1, changed.out);
+  assert.doesNotMatch(changed.out, /reused run/);
+  assert.match(changed.out, /^FAIL installer: 0 passed, 1 failed/m);
+  assert.match(changed.out, /intentional failure/);
+  assert.ok(fs.existsSync(path.join(caller, "locks", "test-history", `${id}.done.json`)), first.out);
+  assert.ok(fs.existsSync(path.join(caller, "out", "test-runs", `${id}.log`)), first.out);
+  assert.ok(!fs.existsSync(path.join(f.cwd, "tmp")), first.out);
+});
+
+test("CI from another directory keeps the relative agent's fallback queue", (t) => {
+  const f = fixture(t);
+  const caller = otherCheckout(t);
+  fs.mkdirSync(path.join(caller, "agent"));
+  fs.mkdirSync(path.join(f.cwd, "agent"));
+  delete f.env.FOREMAN_TEST_LOCK_DIR;
+  const { status, out } = runFixture({ ...f, cwd: caller }, { PI_CODING_AGENT_DIR: "agent" }, [path.join(f.cwd, ciArgs[0]), ...ciArgs.slice(1)]);
+  assert.equal(status, 1, out);
+  const [id] = queueIds(out);
+  assert.ok(id, out);
+  assert.ok(fs.existsSync(path.join(caller, "agent", "pi-foreman", "state", "test-history", `${id}.done.json`)), out);
+});
+
+test("direct bench can use a caller-relative temp directory", (t) => {
+  const f = fixture(t);
+  const caller = otherCheckout(t);
+  const bin = path.join(caller, "bin");
+  const tmp = path.join(caller, "tmp");
+  const win = process.platform === "win32";
+  fs.mkdirSync(bin);
+  fs.mkdirSync(tmp);
+  fs.writeFileSync(path.join(bin, win ? "harbor.cmd" : "harbor"), win ? "@exit /b 0\r\n" : "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  fs.writeFileSync(path.join(f.cwd, "scripts", "foreman_bench.py"), `
+import json
+import os
+from pathlib import Path
+import sys
+
+jobs = Path(sys.argv[sys.argv.index("--jobs-dir") + 1])
+assert jobs.is_absolute() and jobs.parent.samefile(os.environ["CI_FIXTURE_TMP"]), jobs
+trial = jobs / "foreman-fake__detach-probe__r1__stub" / "trial"
+trial.mkdir(parents=True)
+(trial / "result.json").write_text(json.dumps({"verifier_result": {"rewards": {"reward": 1}}}), encoding="utf-8")
+`);
+  // Read the search path under its own key (`Path` on Windows) and leave a single PATH key in the child env.
+  const pathKey = envKey(f.env, "PATH");
+  const searchPath = f.env[pathKey];
+  delete f.env[pathKey];
+  const { status, out } = runFixture({ ...f, cwd: caller }, {
+    FOREMAN_TEST_LOCK: "0", [win ? "TEMP" : "TMPDIR"]: "tmp", PATH: `${bin}${path.delimiter}${searchPath}`, CI_FIXTURE_TMP: tmp,
+  }, [path.join(f.cwd, ciArgs[0]), "--only", "bench"]);
+  assert.equal(status, 0, out);
+  assert.match(out, /^PASS bench: detach-probe reward 1/m);
+});
+
+test("CI in a delayed child takes a new lock after its real outer holder exits", async (t) => {
+  const f = fixture(t);
+  const lock = path.join(f.env.FOREMAN_TEST_LOCK_DIR, "test-lock");
+  const result = path.join(f.cwd, "result.json");
+  fs.writeFileSync(path.join(f.cwd, "late.mjs"), `
+    import { spawn, spawnSync } from "node:child_process";
+    import * as fs from "node:fs";
+    import { setTimeout as sleep } from "node:timers/promises";
+    if (process.argv[2] === "start") {
+      // detached: on Windows a non-detached child sits in libuv's kill-on-close job object and dies with this launcher.
+      const child = spawn(process.execPath, ["late.mjs"], { detached: true, stdio: "ignore", windowsHide: true });
+      child.unref();
+    } else {
+      const inherited = process.env.FOREMAN_TEST_OUTER_RUN;
+      const done = (result) => {
+        fs.writeFileSync("result.tmp", JSON.stringify({ ...result, inherited }));
+        fs.renameSync("result.tmp", "result.json");
+      };
+      try {
+        for (let i = 0; i < 200 && fs.existsSync(${JSON.stringify(lock)}); i++) await sleep(25);
+        if (fs.existsSync(${JSON.stringify(lock)})) throw new Error("outer lock was not released");
+        const r = spawnSync(process.execPath, ${JSON.stringify(ciArgs)}, { encoding: "utf8", timeout: 10_000 });
+        if (r.error) throw r.error;
+        done({ status: r.status, out: r.stdout + r.stderr });
+      } catch (e) {
+        done({ error: String(e?.stack ?? e) });
+      }
+    }
+  `);
+  const outer = runFixture(f, {}, wrap("late.mjs", "start"));
+  assert.equal(outer.status, 0, outer.out);
+  const outerIds = queueIds(outer.out);
+  assert.equal(outerIds.length, 1, outer.out);
+  for (let i = 0; i < 600 && !fs.existsSync(result); i++) await sleep(25);
+  assert.ok(fs.existsSync(result), "the late child never wrote result.json");
+  const { status, out, inherited, error } = JSON.parse(fs.readFileSync(result, "utf8"));
+  assert.equal(error, undefined, error);
+  assert.equal(inherited, outerIds[0], out);
+  assert.equal(status, 1, out);
+  const ids = queueIds(out);
+  assert.equal(ids.length, 1, out);
+  assert.notEqual(ids[0], inherited);
+  assert.ok(out.includes(`marker=${ids[0]} detach=undefined`), out);
+});
+
+test("CI keeps the foreman's GIT_CONFIG_* hardening, so a planted core.fsmonitor never runs (review 2f8dbb06)", (t) => {
+  const f = fixture(t);
+  fs.writeFileSync(path.join(f.cwd, "tests", "installer", "stub.test.mjs"), `
+import assert from "node:assert/strict";
+import { test } from "node:test";
+test("the step keeps the hardening", () => {
+  assert.equal(process.env.GIT_CONFIG_COUNT, "2");
+  assert.equal(process.env.GIT_CONFIG_KEY_0, "core.fsmonitor");
+  assert.equal(process.env.GIT_CONFIG_VALUE_0, "false");
+});
+`);
+  initCheckout(f.cwd, f.env);
+  const marker = path.join(f.cwd, "fsmonitor-ran");
+  const hook = path.join(f.cwd, "planted-fsmonitor.cjs");
+  fs.writeFileSync(hook, `require("node:fs").writeFileSync(${JSON.stringify(marker)}, "ran");\n`);
+  const slash = (p) => p.replace(/\\/g, "/");
+  const planted = spawnSync("git", ["config", "core.fsmonitor", `"${slash(process.execPath)}" "${slash(hook)}"`], { cwd: f.cwd, env: ci.withoutCheckoutGitEnv(f.env), encoding: "utf8" });
+  assert.equal(planted.status, 0, planted.stderr);
+  // The hardening patchForemanGitEnv (extensions/core-adapter/gitdrift.ts) puts into a session's env.
+  const hardening = { GIT_CONFIG_COUNT: "2", GIT_CONFIG_KEY_0: "core.fsmonitor", GIT_CONFIG_VALUE_0: "false", GIT_CONFIG_KEY_1: "protocol.ext.allow", GIT_CONFIG_VALUE_1: "never" };
+  const control = spawnSync("git", ["status"], { cwd: f.cwd, env: { ...ci.withoutCheckoutGitEnv(f.env), ...hardening }, encoding: "utf8" });
+  assert.equal(control.status, 0, control.stderr);
+  assert.equal(fs.existsSync(marker), false, "control: git status ran the planted fsmonitor despite the hardening");
+  const { status, out } = runFixture(f, hardening);
+  assert.equal(status, 0, out);
+  assert.match(out, /^PASS installer: 1 passed, 0 failed/m);
+  assert.equal(queueIds(out).length, 1, out);
+  assert.equal(fs.existsSync(marker), false, "CI dropped the GIT_CONFIG_* hardening and ran the planted fsmonitor");
+});
+
+// Process-group signals and `ps` are POSIX: on Windows a signal to a child terminates it outright, so these tests do not run there.
+const posixOnly = process.platform === "win32" && "POSIX process groups and signal handlers";
+
+/** A step test that writes its pid (and its parent's parent, the inner foreman_ci.mjs), ignores SIGINT and SIGTERM, and runs on for `ms`. */
+function slowTeardownFixture(t, ms) {
+  const f = fixture(t);
+  fs.writeFileSync(path.join(f.cwd, "tests", "installer", "stub.test.mjs"), `
+import { spawnSync } from "node:child_process";
+import * as fs from "node:fs";
+import { test } from "node:test";
+test("slow teardown step", async () => {
+  const ci = spawnSync("ps", ["-o", "ppid=", "-p", String(process.ppid)], { encoding: "utf8" }).stdout.trim();
+  fs.writeFileSync("step.tmp", JSON.stringify({ step: process.pid, ci: Number(ci) }));
+  fs.renameSync("step.tmp", "step.json");
+  process.on("SIGINT", () => {});
+  process.on("SIGTERM", () => {});
+  await new Promise((r) => setTimeout(r, ${ms}));
+});
+`);
+  return f;
+}
+
+async function startSlowCi(t, f) {
+  const proc = childProcess.spawn(process.execPath, ciArgs, { cwd: f.cwd, env: f.env, detached: true, stdio: "ignore" });
+  const lockFile = path.join(f.env.FOREMAN_TEST_LOCK_DIR, "test-lock");
+  const stepFile = path.join(f.cwd, "step.json");
+  let pids;
+  t.after(() => {
+    for (const pid of [-proc.pid, pids?.step]) {
+      try {
+        if (pid) process.kill(pid, "SIGKILL");
+      } catch {}
+    }
+  });
+  for (let i = 0; i < 400 && !(fs.existsSync(lockFile) && fs.existsSync(stepFile)); i++) await sleep(25);
+  assert.ok(fs.existsSync(lockFile), "test-lock was never taken");
+  assert.ok(fs.existsSync(stepFile), "the step test never started");
+  pids = JSON.parse(fs.readFileSync(stepFile, "utf8"));
+  return { proc, lockFile, pids };
+}
+
+const alive = (pid) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return e.code === "EPERM";
+  }
+};
+
+/** Polls until the lock is gone; whether the step process was still alive at that moment. */
+async function stepAliveAtRelease(lockFile, step, maxMs) {
+  for (const end = Date.now() + maxMs; Date.now() < end; await sleep(20)) {
+    const stepAlive = alive(step);
+    if (!fs.existsSync(lockFile)) return stepAlive;
+  }
+  assert.fail("the lock was not released in time");
+}
+
+test("Ctrl-C to the CI process group keeps the lock until the step child has exited", { skip: posixOnly }, async (t) => {
+  const f = slowTeardownFixture(t, 10_000);
+  const { proc, lockFile, pids } = await startSlowCi(t, f);
+  assert.ok(alive(pids.step));
+  process.kill(-proc.pid, "SIGINT");
+  assert.equal(await stepAliveAtRelease(lockFile, pids.step, 12_000), false, `lock released while step ${pids.step} still ran`);
+});
+
+test("SIGTERM to the inner foreman_ci.mjs stops its step and keeps the lock until it exits", { skip: posixOnly }, async (t) => {
+  const f = slowTeardownFixture(t, 1500);
+  const { proc, lockFile, pids } = await startSlowCi(t, f);
+  const exited = new Promise((resolve) => proc.on("exit", (code) => resolve(code)));
+  assert.ok(alive(pids.ci) && pids.ci !== proc.pid, `inner foreman_ci pid ${pids.ci}`);
+  process.kill(pids.ci, "SIGTERM");
+  assert.equal(await stepAliveAtRelease(lockFile, pids.step, 8000), false, `lock released while step ${pids.step} still ran`);
+  assert.notEqual(await exited, 0);
 });
