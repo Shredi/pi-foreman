@@ -120,6 +120,57 @@ function sectionOf(text: string, heading: string): string {
   return lines.slice(start, next < 0 ? undefined : next).join("\n");
 }
 
+const MODEL_GUIDES = [
+  { family: "Claude Opus 5.6", file: "claude-opus-5-6", id: "claude-opus-5-6", url: "https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-opus-5-6" },
+  { family: "Claude Sonnet 5.6", file: "claude-sonnet-5-6", id: "claude-sonnet-5-6", url: "https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-sonnet-5-6" },
+  { family: "Google Gemini 4", file: "gemini-4", id: "gemini-prompting", url: "https://aistudio.google.com/docs/prompting-strategies.md" },
+];
+
+function routingRows(): string[] {
+  return sectionOf(readText(path.join(SKILL_DIR, "SKILL.md")), "## 2. Read the one matching reference")
+    .split("\n").filter((line) => line.startsWith("|"));
+}
+
+test("every reference in the prompting-guides routing table is a file", () => {
+  const refs = [...routingRows().join("\n").matchAll(/`(references\/[^`]+\.md)`/g)];
+  assert.ok(refs.length > 0, "no reference paths in routing table");
+  for (const [, ref] of refs) {
+    assert.ok(fs.statSync(path.join(SKILL_DIR, ref), { throwIfNoEntry: false })?.isFile(), `${ref} is not a file`);
+  }
+});
+
+for (const { family, file, url } of MODEL_GUIDES) {
+  test(`${family} is routed to a guide that opens with Source, Checked and Contents`, () => {
+    const ref = `references/${file}.md`;
+    const row = routingRows().find((line) => line.split("|")[1].trim() === family);
+    assert.ok(row?.includes(`\`${ref}\``), `missing route for ${family} to ${ref}`);
+    const text = readText(path.join(SKILL_DIR, ref));
+    const firstSection = text.search(/^## /m);
+    assert.ok(firstSection > 0, `${ref}: missing sections`);
+    const intro = text.slice(0, firstSection).split("\n");
+    assert.ok(intro.includes(`Source: ${url}`), `${ref}: missing Source line`);
+    assert.ok(intro.includes("Checked: 2026-12-23"), `${ref}: missing Checked line`);
+    assert.match(text.slice(firstSection), /^## Contents\n\n- /, `${ref}: Contents must be the first section`);
+  });
+}
+
+test("knowledge manifest lists all three model guides and every prompting-guides target is a file", () => {
+  const { sources } = JSON.parse(readText(path.join(REPO, "config", "knowledge.json"))) as {
+    sources: { id: string; url: string; target?: string; sha256?: string }[];
+  };
+  for (const { id, file, url } of MODEL_GUIDES) {
+    const source = sources.find((entry) => entry.id === id);
+    assert.ok(source, `missing knowledge source ${id}`);
+    assert.equal(source.url, url);
+    assert.equal(source.target, `skills/prompting-guides/references/${file}.md`);
+    assert.match(source.sha256 ?? "", /^[a-f0-9]{64}$/, `${id}: missing accepted hash`);
+  }
+  for (const { id, target } of sources) {
+    if (!target?.startsWith("skills/prompting-guides/")) continue;
+    assert.ok(fs.statSync(path.join(REPO, target), { throwIfNoEntry: false })?.isFile(), `${id}: ${target} is not a file`);
+  }
+});
+
 test("both audit pages list a Keep entry in their contents and carry a ## Keep section", () => {
   for (const rel of [PROMPT_AUDIT, HARNESS_AUDIT]) {
     const text = readText(path.join(SKILL_DIR, rel));

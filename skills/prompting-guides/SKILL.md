@@ -1,6 +1,6 @@
 ---
 name: prompting-guides
-description: Writes or reviews system prompts, role files (agents/*.md), instructions, skill bodies, launch briefs and tool descriptions for a given target model, using that model family's prompting guide. For changes to AGENTS.md, instructions, role files and hooks or gates, it also holds the agent-design page (when to use agents, what to enforce in code). Audits prompt text and harness code against the model that reads them. Use when asked to "write a system prompt", "write a role file", "review this prompt", "tune this prompt for <model>", "write a launch brief", "port this prompt to another model", "remove instructions written for older models", "audit the prompts", "prompt audit", "harness audit" or "find outdated rules in the harness". Covers Claude (Fable, Opus, Sonnet, Haiku) and OpenAI GPT-6 (Luna, Sol, Terra). Not for choosing a model or ladder rung, and not for user-facing docs.
+description: Writes or reviews system prompts, role files (agents/*.md), instructions, skill bodies, launch briefs and tool descriptions for a given target model, using that model family's prompting guide. For changes to AGENTS.md, instructions, role files and hooks or gates, it also holds the agent-design page (when to use agents, what to enforce in code). Audits prompt text and harness code against the model that reads them. Use when asked to "write a system prompt", "write a role file", "review this prompt", "tune this prompt for <model>", "write a launch brief", "port this prompt to another model", "remove instructions written for older models", "audit the prompts", "prompt audit", "harness audit" or "find outdated rules in the harness". Covers Claude (Fable, Opus, Sonnet, Haiku), OpenAI GPT-6 (Luna, Sol, Terra) and Google Gemini 4. Not for choosing a model or ladder rung, and not for user-facing docs.
 ---
 
 # Prompting guides
@@ -22,17 +22,20 @@ The model that reads the prompt decides, not the model writing it.
 | --- | --- |
 | Claude Fable 5.2 (also Mythos 5.2) | `references/claude-fable-5-2.md` |
 | Claude Fable 5.1 (also Mythos 5.1) | `references/claude-fable-5-1.md` |
+| Claude Opus 5.6 | `references/claude-opus-5-6.md` |
 | Claude Opus 5.5 | `references/claude-opus-5-5.md` |
+| Claude Sonnet 5.6 | `references/claude-sonnet-5-6.md` |
 | Claude Sonnet 5.5 | `references/claude-sonnet-5-5.md` |
 | Claude Haiku 5.5 | `references/claude-haiku-5-5.md` |
 | OpenAI GPT-6 Luna, GPT-6.1 Sol, GPT-6.1 Terra | `references/openai-gpt-6.md` (one section per model) |
+| Google Gemini 4 | `references/gemini-4.md` |
 | Another Claude model, or a family not listed | `references/claude.md`, general techniques only |
 
 For a change to `AGENTS.md`, `instructions/*`, `agents/*.md`, a `SKILL.md` or a hook or gate, and for whether a task needs more than one agent, read `references/claude-agent-design.md` as well. It states the rule to apply: give the reason first, and enforce in code only what has no exceptions and does harm when missed.
 
 `references/claude.md` is the index of the Claude pages: the model table, the techniques shared by all current Claude models, and migration notes. Read it too when the prompt must work on more than one Claude model. Read only the file or section for your family, not all of them.
 
-The reference pages are digests written on the date at their top. For the full source text in the foreman session only: when `foreman knowledge check` has run, read `<agentDir>/pi-foreman/knowledge/<id>.md` (a PDF id is `<id>.pdf`; ids `claude-prompting`, `claude-fable-5-2`, `fable-5-2-whats-new`, `fable-5-2-migration`, `claude-fable-5-1`, `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`, `gpt-6-luna`, `gpt-6-1-sol`, `gpt-6-1-terra`; for the agent-design page `agents-pdf`, `cc-best-practices`, `cc-memory`, `cc-skills`, `cc-sub-agents`, `cc-hooks-guide`; for the audit pages `claude-api-prompt-audit` and `claude-api-harness-audit`). If a digest looks stale next to a newer model, say so in the report.
+The reference pages are digests written on the date at their top. For the full source text in the foreman session only: when `foreman knowledge check` has run, read `<agentDir>/pi-foreman/knowledge/<id>.md` (a PDF id is `<id>.pdf`; ids `claude-prompting`, `claude-fable-5-2`, `fable-5-2-whats-new`, `fable-5-2-migration`, `claude-fable-5-1`, `claude-opus-5-6`, `claude-opus-5-5`, `claude-sonnet-5-6`, `claude-sonnet-5-5`, `claude-haiku-5-5`, `gpt-6-luna`, `gpt-6-1-sol`, `gpt-6-1-terra`, `gemini-prompting`; for the agent-design page `agents-pdf`, `cc-best-practices`, `cc-memory`, `cc-skills`, `cc-sub-agents`, `cc-hooks-guide`; for the audit pages `claude-api-prompt-audit` and `claude-api-harness-audit`). If a digest looks stale next to a newer model, say so in the report.
 
 ## 3. Rules for every model
 

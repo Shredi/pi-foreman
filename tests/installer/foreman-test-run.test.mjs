@@ -48,6 +48,98 @@ const lockFile = (dir) => path.join(dir, "test-lock");
 /** The stderr of a run without its first line (the run id line every run prints). */
 const noStart = (err) => err.replace(/^foreman_test_run: run \S+ \(pid \d+, cwd [^\n]*\); stop it with: [^\n]*\n/, "");
 
+for (const prefix of [[], ["--generic"]]) {
+  for (const flag of ["--help", "-h"]) {
+    test(`leading ${[...prefix, flag].join(" ")} only prints wrapper usage and records nothing`, async () => {
+      const dir = tmp();
+      const r = await finish(runRaw(dir, [...prefix, flag]));
+      assert.equal(r.code, 0, r.out + r.err);
+      assert.match(r.out, /^usage: foreman test-run /);
+      assert.equal(r.err, "");
+      assert.deepEqual(fs.readdirSync(dir), []);
+    });
+  }
+}
+
+test("help in the wrapper option part prints usage without starting a run", async (t) => {
+  const rows = [
+    [["--detach", "--help"]],
+    [["--detach", "-h"]],
+    [["--generic", "--detach", "--help"]],
+    [["--generic", "--detach", "-h"]],
+    [["--timeout", "5", "--help"]],
+    [["--timeout", "--help"]],
+    [["--timeout", "-h"]],
+    [["--targeted", "--help"]],
+    [["--light", "-h"]],
+    [["--exec", "--help"]],
+    [["--exec", "-h"]],
+    [["--session-paths", "--help"]],
+    [["--node-test", "--help"]],
+    [["--generic", "--light", "--node-test", "--timeout", "5", "--session-paths", "--detach", "-h"]],
+    [["--exec", "--targeted", "--detach", "--generic", "--help"]],
+    [["--targeted", "--help"], { FOREMAN_TEST_DETACH: "1" }],
+  ];
+  for (const [args, extra] of rows) {
+    await t.test(`${extra ? "FOREMAN_TEST_DETACH=1 " : ""}${args.join(" ")}`, async () => {
+      const dir = tmp();
+      const r = await finish(runRaw(dir, args, { FOREMAN_OUT: dir, ...extra }));
+      assert.equal(r.code, 0, r.out + r.err);
+      assert.doesNotMatch(r.out + r.err, /foreman_test_run: .*\brun [a-z0-9-]+/);
+      assert.match(r.out, /^usage: foreman test-run /);
+      assert.equal(r.err, "");
+      assert.deepEqual(fs.readdirSync(dir), [], "no record, lock, queue ticket, log or history");
+    });
+  }
+});
+
+test("--help after -- is a command argument", async () => {
+  const r = await finish(runRaw(tmp(), ["--generic", "--", process.execPath, "-e", "console.log(process.argv[1])", "--", "--help"]));
+  assert.equal(r.code, 0, r.err);
+  assert.equal(r.out.trim(), "--help");
+});
+
+test("help outside the wrapper option part is left to the command or control", async (t) => {
+  for (const [name, args, expected] of [
+    ["after the exec command word", ["--exec", process.execPath, "--help"], /^Usage: node /],
+    ["after a node option", ["--no-warnings", "--help"], /^Usage: node /],
+    ["after a node test file", ["fixture.test.mjs", "--help"], /fixture ran/],
+  ]) {
+    await t.test(name, async () => {
+      const dir = tmp();
+      if (args[0] === "fixture.test.mjs") {
+        fs.writeFileSync(path.join(dir, args[0]), 'console.log("fixture ran");\n');
+      }
+      const r = await finish(runRaw(dir, args));
+      assert.equal(r.code, 0, r.out + r.err);
+      assert.match(r.out, expected);
+      assert.match(r.err, /^foreman_test_run: run /);
+    });
+  }
+  await t.test("immediately after the exec separator", async () => {
+    const dir = tmp();
+    const r = await finish(runRaw(dir, ["--exec", "--", "--help"], { PATH: dir }));
+    assert.equal(r.code, 127, r.out + r.err);
+    assert.match(r.err, /spawn --help ENOENT/);
+  });
+  await t.test("after a control flag", async () => {
+    const r = await finish(runRaw(tmp(), ["--generic", "--list", "--help"]));
+    assert.equal(r.code, 0, r.err);
+    assert.equal(r.out.trim(), "holder: none");
+  });
+  await t.test("in a detached exec command", async () => {
+    const dir = tmp();
+    const launch = await finish(runRaw(dir, ["--detach", ...execArgs('console.log("forwarded:", process.argv[1])'), "--", "--help"]));
+    assert.equal(launch.code, 0, launch.out + launch.err);
+    const match = launch.out.match(/^foreman_test_run: run ([a-z0-9-]+) detached;/);
+    assert.ok(match, launch.out);
+    const collected = await finish(runRaw(dir, ["--wait", match[1], "--max", "10"]));
+    assert.equal(collected.code, 0, collected.out + collected.err);
+    assert.match(collected.out, /^forwarded: --help$/m);
+    assert.ok(collected.out.trimEnd().split("\n").at(-1).startsWith(`foreman_test_run: run ${match[1]} done, exit 0`), collected.out);
+  });
+});
+
 test("the lock is taken during the run, released after it, and the exit code propagates", async () => {
   const dir = tmp();
   try {
@@ -578,7 +670,7 @@ test("a run prints its run id line, keeps a record while it runs and removes it 
     for (const extra of [{}, { FOREMAN_TEST_LOCK: "0" }]) {
       const h = launch(dir, dir, execArgs(`setTimeout(() => {}, 800)`), extra);
       const id = await waitFor(() => h.id());
-      assert.match(h.err, new RegExp(`^foreman_test_run: run ${id} \\(pid ${h.child.pid}, cwd ${dir.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\); stop it with: node scripts/foreman_test_run\\.mjs --stop ${id}\n`));
+      assert.match(h.err, new RegExp(`^foreman_test_run: run ${id} \\(pid ${h.child.pid}, cwd ${dir.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\); stop it with: node scripts/foreman_test_run\\.mjs --stop ${id} \\(agents: the test_run tool, action stop\\)\n`));
       const rec = await waitFor(() => recordOf(dir, id)?.state === "running" && recordOf(dir, id));
       assert.equal(rec.pid, h.child.pid);
       assert.equal(rec.cwd, dir);

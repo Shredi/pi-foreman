@@ -38,8 +38,15 @@ test("r26 re-review: after a FAIL the next reviewer task names the reviewed head
   const head = git(a.project, "rev-parse", "HEAD");
   const next = reviewer();
   await a.launch(next);
-  assert.ok(next.task.startsWith(`${LINE} ${head} and run the tests the fix touches, and the full suites again when the fix since the last review can affect them.\n`), next.task);
+  assert.ok(next.task.startsWith(`${LINE} ${head} and run the tests the fix touches`), next.task);
   assert.match(next.task, /\nreview items 1\n/);
+});
+
+test("r26 re-review: the task line names CI failures and all three full-suite exceptions", async (t) => {
+  const a = await reviewed(t, "fail");
+  const next = reviewer();
+  await a.launch(next);
+  assert.match(next.task.split("\n")[0], /run the tests the fix touches and the tests a CI failure named; run the full suites again only when the task asks, when the repository's CI does not test pull requests, or when you cannot tell/);
 });
 
 test("r26 re-review: the first review of the work gets no line", async (t) => {
