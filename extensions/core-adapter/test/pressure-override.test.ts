@@ -8,9 +8,16 @@ import * as os from "node:os";
 import * as path from "node:path";
 import coreAdapter from "../index.ts";
 import { probeSpawner } from "./_probe-memo.ts";
+import { allowSpawnRepeats } from "./_spawn-count.mjs";
 import { dialogsJson } from "../dialogs.ts";
 import { overrideHint, pressurePath, takePressureOverride } from "../pressure.ts";
 import { strRaw } from "../strof.ts";
+
+allowSpawnRepeats(
+  "The product hooks ask git rev-parse --show-toplevel again on every run: primaryCheckout in sessionfolder.ts and toplevelOf in reviews.ts each use their own execFile. " +
+  "Each case using the shared rig runs those hooks in one shared project (208 starts measured on 2026-12-23). " +
+  "The planned follow-up 'fixed git answers for tests that do not test git' removes this allowance.",
+);
 
 type Handler = (event: unknown, ctx: unknown) => Promise<unknown>;
 type Answer = string | undefined;
