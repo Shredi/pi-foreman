@@ -1,25 +1,32 @@
 import assert from "node:assert/strict";
+import { AsyncLocalStorage } from "node:async_hooks";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { test } from "node:test";
 import { build, launch, setup, type Rig } from "./_hsrig.ts";
 import { SUPERVISOR_REQUEST_TYPE } from "../supervisor.ts";
 import { patientSpawner } from "./_light-spawner.ts";
+import { OpenPrsRefresher } from "../openprs.ts";
 
 const roles = (p: string, model: unknown) => ({
   review: { model: `${p}/review` },
   roles: { foreman: { model: `${p}/foreman` }, reviewer: { model }, builder: { model: `${p}/builder` } },
 });
 const config = (a: unknown = ["fake/original"], b: unknown = ["other/backup"]) => ({ providers: { fake: roles("fake", a), other: roles("other", b) } });
-async function fixture(t: Parameters<typeof setup>[0], initial = config()) {
+const reviewing = new AsyncLocalStorage<true>();
+async function fixture(t: Parameters<typeof setup>[0], initial = config(), afterRead?: (file: string, provider: string) => void | Promise<void>) {
   const spawn = patientSpawner();
   let loads = 0;
   const { a, root } = await setup(t, {
-    cfg: initial,
+    cfg: { radar: { openPrs: { enabled: false } }, ...initial },
     ceremony: { highStakes: {}, reviewPerRevision: false },
-    world: { spawner: (...args: Parameters<typeof spawn>) => {
-      if (args[1].some((s) => s.endsWith("foreman_config.py")) && args[1].includes("merged")) loads++;
-      return spawn(...args);
+    world: { spawner: async (...args: Parameters<typeof spawn>) => {
+      const argv = args[1];
+      const merged = argv.some((s) => s.endsWith("foreman_config.py")) && argv.includes("merged");
+      if (merged && reviewing.getStore()) loads++;
+      const result = await spawn(...args);
+      if (merged) await afterRead?.(path.join(argv[argv.indexOf("--agent-dir") + 1], "foreman.json"), argv[argv.indexOf("--provider") + 1]);
+      return result;
     } },
   });
   const file = path.join(root, "agent", "foreman.json");
@@ -28,9 +35,9 @@ async function fixture(t: Parameters<typeof setup>[0], initial = config()) {
   const write = (value: { providers: unknown }) => fs.writeFileSync(file, JSON.stringify({ ...base, ...value }) + " ".repeat(++revision));
   const broken = () => fs.writeFileSync(file, "{" + " ".repeat(++revision));
   const fatal = () => write({ providers: { ...initial.providers, fake: { ...initial.providers.fake, roles: { ...initial.providers.fake.roles, reviewer: ["fake/not-a-role-object"] } } } });
-  return { a, loads: () => loads, write, broken, fatal };
+  return { a, file, loads: () => loads, write, broken, fatal };
 }
-const review = (a: Rig) => launch(a, "reviewer", "Review the changes");
+const review = (a: Rig) => reviewing.run(true, () => launch(a, "reviewer", "Review the changes"));
 const model = async (a: Rig, expected: string) => {
   const r = await review(a);
   assert.equal(r.blocked, null);
@@ -38,13 +45,26 @@ const model = async (a: Rig, expected: string) => {
   return r;
 };
 const receipt = async (a: Rig, extra: Record<string, unknown> = {}) => {
-  const r = await a.call("subagent", { agent: "reviewer", task: "Review the changes", ...extra });
+  const r = await reviewing.run(true, () => a.call("subagent", { agent: "reviewer", task: "Review the changes", ...extra }));
   assert.equal(r.block, undefined);
   return r.note;
 };
 
-test("launch reloads just reviewer; unchanged fingerprint makes no merged config spawn; resume checks removal", async (t) => {
-  const { a, write, loads } = await fixture(t);
+test("launch reloads just reviewer even across a PR tick; unchanged fingerprint makes no reviewer reload; resume checks removal", async (t) => {
+  let prTick: (() => ReturnType<OpenPrsRefresher["tick"]>) | undefined;
+  t.mock.method(OpenPrsRefresher.prototype, "start", function (this: OpenPrsRefresher) { prTick = () => this.tick(); });
+  // Hold the reviewer result until the PR refresher has also read the edited file.
+  let tickOnRead = false;
+  let otherLoads = 0;
+  const { a, write, loads } = await fixture(t, config(), async () => {
+    if (!reviewing.getStore()) { otherLoads++; return; }
+    if (!tickOnRead) return;
+    tickOnRead = false;
+    assert.ok(prTick);
+    const before = otherLoads;
+    assert.equal(await reviewing.exit(prTick), "off");
+    assert.equal(otherLoads, before + 1);
+  });
   const first = await model(a, "fake/original");
   const baseLoads = loads();
   await model(a, "fake/original");
@@ -52,11 +72,43 @@ test("launch reloads just reviewer; unchanged fingerprint makes no merged config
   const next = config(["fake/replacement:low"]);
   next.providers.fake.roles.builder.model = "fake/new-builder";
   write(next);
+  tickOnRead = true;
   await model(a, "fake/replacement:low");
+  assert.equal(tickOnRead, false);
   assert.equal(loads(), baseLoads + 1);
   assert.equal((await launch(a, "builder", "Build the changes")).input.model, "fake/builder");
   assert.match((await launch(a, "reviewer", "Continue", { action: "resume", id: `run-${first.id}` })).blocked ?? "", /not in the current reviewer list/);
 });
+
+for (const when of ["startup", "first provider switch", "return provider switch"]) {
+  test(`the next review sees an edit saved during ${when}`, async (t) => {
+    let editProvider: "fake" | "other" | undefined = when === "startup" ? "fake" : undefined;
+    const { a, file, loads } = await fixture(t, config(["fake/before"], ["other/before"]), (file, provider) => {
+      if (provider !== editProvider) return;
+      editProvider = undefined;
+      const saved = JSON.parse(fs.readFileSync(file, "utf8")) as ReturnType<typeof config>;
+      saved.providers[provider].roles.reviewer.model = [`${provider}/changed`];
+      fs.writeFileSync(file, JSON.stringify(saved));
+    });
+    if (when !== "startup") {
+      await model(a, "fake/before");
+      a.ctx.model.provider = "other";
+      if (when === "return provider switch") {
+        await model(a, "other/before");
+        a.ctx.model.provider = "fake";
+      }
+      editProvider = when === "return provider switch" ? "fake" : "other";
+      await model(a, `${editProvider}/before`);
+    }
+    const provider = a.ctx.model.provider;
+    assert.equal(editProvider, undefined);
+    assert.ok(fs.readFileSync(file, "utf8").includes(`${provider}/changed`));
+    await model(a, `${provider}/changed`);
+    const afterEdit = loads();
+    await model(a, `${provider}/changed`);
+    assert.equal(loads(), afterEdit);
+  });
+}
 
 test("broken file retains the accepted reviewer and adds one receipt note, including when a rejected load is retried", async (t) => {
   const { a, broken, loads } = await fixture(t);

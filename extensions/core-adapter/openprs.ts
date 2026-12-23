@@ -7,6 +7,7 @@
 import { execFile } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { configFingerprint, configLoadFingerprint } from "./config.ts";
 import type { GithubHosts } from "./prhost.ts";
 import { phasesStep } from "./prphases.ts";
 import type { GateInfo, PhaseRule } from "./prphases.ts";
@@ -16,6 +17,8 @@ import type { Timers } from "./prwatch.ts";
 import { dropLock, takeLock, writeAtomic } from "./statefile.ts";
 import { resolveGh } from "./ghbin.ts";
 import { redactCommand } from "./trace.ts";
+
+export { configFingerprint } from "./config.ts";
 
 const DEFAULT_HOSTS: GithubHosts = { hosts: ["github.com"] };
 
@@ -424,51 +427,8 @@ export async function refreshOpenPrs(o: RefreshOptions): Promise<RefreshResult> 
   }
 }
 
-/** Stats one file as `mtimeMs:size`, or "missing" (a missing file is its own state). */
-function statPrint(file: string): string {
-  try {
-    const st = fs.statSync(file);
-    return `${st.mtimeMs}:${st.size}`;
-  } catch {
-    return "missing";
-  }
-}
-
-/**
- * A stat fingerprint of the config layers that hold `radar.openPrs` and the PR host keys: the user layer `<agentDir>/foreman.json`
- * and the overlay layer (`<agentDir>/npm/node_modules`, each scoped `@*` directory in it, every `package.json` with
- * `pi.foreman.config` and the config file it points to, as scripts/foreman_config.py `discover_l3` finds them).
- */
-export function configFingerprint(agentDir: string): string {
-  const parts = [`L2 ${statPrint(path.join(agentDir, "foreman.json"))}`];
-  const nm = path.join(agentDir, "npm", "node_modules");
-  parts.push(`nm ${statPrint(nm)}`);
-  const dirs: string[] = [];
-  const subdirs = (dir: string): string[] => {
-    try {
-      return fs.readdirSync(dir, { withFileTypes: true }).filter((e) => e.isDirectory() || e.isSymbolicLink()).map((e) => path.join(dir, e.name)).sort();
-    } catch {
-      return [];
-    }
-  };
-  for (const d of subdirs(nm)) {
-    if (path.basename(d).startsWith("@")) {
-      parts.push(`scope ${d} ${statPrint(d)}`);
-      dirs.push(...subdirs(d));
-    } else dirs.push(d);
-  }
-  for (const d of dirs) {
-    const pj = path.join(d, "package.json");
-    let rel: unknown;
-    try {
-      rel = JSON.parse(fs.readFileSync(pj, "utf8"))?.pi?.foreman?.config;
-    } catch {
-      continue;
-    }
-    if (typeof rel !== "string") continue;
-    parts.push(`pj ${pj} ${statPrint(pj)}`, `cfg ${path.join(d, rel)} ${statPrint(path.join(d, rel))}`);
-  }
-  return parts.join("\n");
+function loadedPrint(value: unknown): string | undefined {
+  return (value as { [configLoadFingerprint]?: string } | null | undefined)?.[configLoadFingerprint];
 }
 
 /**
@@ -486,7 +446,7 @@ export class ReloadingConfig<T> {
     this.load = load;
     this.accept = accept;
     this.value = initial;
-    this.print = configFingerprint(agentDir);
+    this.print = loadedPrint(initial) ?? configFingerprint(agentDir);
   }
   current(): T {
     return this.value;
@@ -499,7 +459,7 @@ export class ReloadingConfig<T> {
       const next = await load();
       if (!this.accept(next)) return;
       this.value = next;
-      this.print = now;
+      this.print = loadedPrint(next) ?? now;
     } catch {}
   }
 }
