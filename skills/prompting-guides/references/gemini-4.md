@@ -1,6 +1,6 @@
 # Prompting Google Gemini 4
 
-Source: https://aistudio.google.com/docs/prompting-strategies
+Source: https://aistudio.google.com/docs/prompting-strategies.md
 Checked: 2026-12-23
 
 Own-words digest. Set thinking depth in the request, use the prompt to define the task and output, and test any advice carried over from Gemini 3.
@@ -30,13 +30,13 @@ No separate Gemini 4 prompt-writing guide was found on the Google pages checked.
 
 Output tokens include thinking, function calls and the final reply. Leave room for all three and for the shared input/output context cap. If the answer is truncated, try a lower thinking level where quality allows, or give the response more headroom rather than tightening the output cap. Compare token use, latency and answer quality together.
 
-Google's [reasoning note for Gemini 3 **and** 4](https://aistudio.google.com/docs/prompting-strategies#enhancing-reasoning-and-planning) says that these models think internally. Ask for the answer and useful supporting evidence, not a transcript of the model's reasoning. Google suggests testing a brief request for more deliberation on hard tasks; expect more thinking tokens and set the runtime level first.
+Google's [reasoning note for Gemini 3 **and** 4](https://aistudio.google.com/docs/prompting-strategies#enhancing-reasoning-and-planning) says that these models think internally. Ask for the answer, not a transcript of the model's reasoning. Google suggests testing a brief request for more deliberation on hard tasks; expect more thinking tokens.
 
 ## Prompt layout and verbosity
 
-- **Gemini 3 core principles:** Put role, critical limits and response format in the system instruction or at the very start of the user prompt. Present long material before the specific task or question, with a short transition pointing back to the material. Distinguish input, examples and instructions with one consistent structure, such as headings or tags.
+- **Gemini 3 core principles:** State the goal and define terms that could be read more than one way. Put role, critical limits and response format in the system instruction or at the very start of the user prompt. Present long material before the specific task or question, with a short transition pointing back to the material. Distinguish input, examples and instructions with one consistent structure, such as headings or tags.
 - **Gemini 3 core principles:** Google describes the default answer as direct and concise. Ask for the depth or conversational tone you want; test it on Gemini 4 rather than assuming the same default.
-- **General advice:** State the goal, define unfamiliar terms, and show a small number of consistent examples if format or scope is unclear. Too many can teach incidental details of an example instead of the task.
+- **General advice:** Show a small number of consistent examples if format or scope is unclear. Too many can teach incidental details of an example instead of the task.
 - **Gemini 3 Flash grounding example:** For a strict supplied-sources task, Google shows limiting the answer to stated evidence and reporting when the material lacks the answer. Treat this as a pattern to test for that requirement, not a rule for every Gemini 4 prompt.
 
 ## Agent, tool and output guidance

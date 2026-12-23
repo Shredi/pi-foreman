@@ -176,9 +176,9 @@
     },
     {
       "id": "gemini-prompting",
-      "url": "https://aistudio.google.com/docs/prompting-strategies",
+      "url": "https://aistudio.google.com/docs/prompting-strategies.md",
       "target": "skills/prompting-guides/references/gemini-4.md",
-      "sha256": "8e6d1167d94d5ddfbc8cd28c7fbd115092ad5c15015fa01c7a651bc0245a42e9",
+      "sha256": "e9f541345568791a1caf2989b953befa8b140081e14e714e90e7542ad7455f82",
       "checkedOn": "2026-12-23"
     },
     {

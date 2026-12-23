@@ -123,7 +123,7 @@ function sectionOf(text: string, heading: string): string {
 const MODEL_GUIDES = [
   { family: "Claude Opus 5.6", file: "claude-opus-5-6", id: "claude-opus-5-6", url: "https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-opus-5-6" },
   { family: "Claude Sonnet 5.6", file: "claude-sonnet-5-6", id: "claude-sonnet-5-6", url: "https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-sonnet-5-6" },
-  { family: "Google Gemini 4", file: "gemini-4", id: "gemini-prompting", url: "https://aistudio.google.com/docs/prompting-strategies" },
+  { family: "Google Gemini 4", file: "gemini-4", id: "gemini-prompting", url: "https://aistudio.google.com/docs/prompting-strategies.md" },
 ];
 
 function routingRows(): string[] {
