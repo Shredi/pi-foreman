@@ -1,9 +1,6 @@
-// Test-side memory for git answers, loaded by _hermetic-env.mjs right after _spawn-count.mjs. The first ask of a read-only question starts
-// real git; the same question on an unchanged repository is answered from memory. When in doubt a call goes through unchanged: a missed
-// saving is fine, a wrong answer is not. Hits neither start a child nor add to either tally in _spawn-count.mjs.
-// Remembered: questions about the layout, refs, remotes and settings of a repository, and git's refusal outside one. Never: anything that
-// reads the work tree or the index of a repository (`status`, `ls-files`, `diff`, ...), or writes. Async answers are stored only if
-// the files and folders read during the lookup also keep their identity and nanosecond times until the callback.
+// Test-side memory, loaded by _hermetic-env.mjs after _spawn-count.mjs. Only the listed argument, path, option and environment shapes
+// are candidates. The first ask starts real git; a hit on the same state starts nothing and adds to neither tally. An unlisted shape
+// is not a bug. Async answers are stored only if the files and folders read during the lookup keep their identity and nanosecond times.
 // `gitMemoOff()` ends it for this process: for a test that must see every call or that edits git objects by hand.
 // `globalThis[Symbol.for("pi-foreman.git-memo-hit")]`, when a test sets it, is called on each hit with the args, the options and the
 // stored answer `{ call, error, value }` (`value` is the return value, for `execFile` the `[stdout, stderr]` of the callback).
@@ -12,11 +9,11 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import * as path from "node:path";
-import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
+import { promisify, types } from "node:util";
+import { GIT_HOUSEKEEPING_OFF } from "./_git-housekeeping.mjs";
 
 // Taken at load: a test may replace any of these later, and a mocked one must not decide what git is asked.
-const { accessSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync } = fs;
+const { accessSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } = fs;
 const later = setImmediate;
 const real = { execFile: cp.execFile, execFileSync: cp.execFileSync, spawnSync: cp.spawnSync };
 
@@ -25,12 +22,20 @@ const OFF = Symbol.for("pi-foreman.git-memo-off");
 const WIN = process.platform === "win32";
 
 const OPTIONS = new Set(["cwd", "env", "encoding", "stdio", "maxBuffer", "windowsHide", "timeout", "killSignal"]);
-/** The env names that can change an answer (upper case on Windows, where names have no case). */
-const ENV = /^(GIT_.*|PATH|PATHEXT|HOME|XDG_CONFIG_HOME|USERPROFILE|HOMEDRIVE|HOMEPATH|LANGUAGE|LANG|LC_.*)$/;
-/** Set to anything, these move the repository, the index, the objects or the config to a place the memory does not read. */
-const ENV_PASS = /^GIT_(DIR|WORK_TREE|COMMON_DIR|CEILING_DIRECTORIES|INDEX_FILE|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|CONFIG|CONFIG_SYSTEM|CONFIG_PARAMETERS|DISCOVERY_ACROSS_FILESYSTEM|NAMESPACE|TRACE.*)$/;
-const LAYOUT = new Set(["--show-toplevel", "--git-common-dir", "--git-dir", "--absolute-git-dir", "--show-superproject-working-tree", "--is-inside-work-tree"]);
-const OUTSIDE = new Set(["rev-parse", "symbolic-ref", "remote", "ls-files", "check-ignore", "merge-base", "status"]);
+const CONFIG_PAIRS = [...GIT_HOUSEKEEPING_OFF, ["core.fsmonitor", "false"], ["protocol.ext.allow", "never"]];
+const GIT_ENV = new Map([
+  ["GIT_CONFIG_GLOBAL", null], ["GIT_CONFIG_NOSYSTEM", "1"], ["GIT_CONFIG_COUNT", null],
+  ["GIT_OPTIONAL_LOCKS", "0"], ["GIT_TERMINAL_PROMPT", "0"],
+  ...CONFIG_PAIRS.flatMap(([k, v], i) => [[`GIT_CONFIG_KEY_${i}`, k], [`GIT_CONFIG_VALUE_${i}`, v]]),
+]);
+const PATH_ENV = ["HOME", "XDG_CONFIG_HOME", "USERPROFILE", "GIT_CONFIG_GLOBAL"];
+const LAYOUT = new Set(["--show-toplevel", "--git-common-dir", "--show-superproject-working-tree"]);
+const GLOBAL_CONFIG = new Set(["core.quotepath=off", "user.name=t", "user.email=t@example.invalid", "commit.gpgsign=false"]);
+const OUTSIDE_ONLY = new Set([
+  ["worktree", "list", "--porcelain"],
+  ["ls-files", "--error-unmatch", "--", ".workflow/permissions.json"],
+  ["check-ignore", "-q", "--", ".workflow/permissions.json"],
+].map((argv) => argv.join("\0")));
 
 const answers = new Map();
 
@@ -42,8 +47,25 @@ export function gitMemoOff() {
 const stat = (file) => statSync(file, { throwIfNoEntry: false });
 const exists = (file) => lstatSync(file, { throwIfNoEntry: false }) !== undefined;
 const identity = (file) => file;
-// Leading ../ is fine relative to a real parent (linked worktrees use ../..); elsewhere it could ascend from a symlink.
-const hasInternalParent = (file) => file.split(/[\\/]/).filter((part) => part && part !== ".").join("/").replace(/^(?:\.\.(?:\/|$))+/, "").split("/").includes("..");
+const record = (value) => value !== null && typeof value === "object" && !types.isProxy(value) && [null, Object.prototype].includes(Object.getPrototypeOf(value));
+const data = (object, key) => Object.getOwnPropertyDescriptor(object, key) ?? {};
+
+/** No component may disappear or change meaning when a caller-supplied path is joined. */
+function absolute(file) {
+  if (typeof file !== "string" || file.includes("\0")) return false;
+  const root = WIN ? /^[a-z]:[\\/]/i.exec(file)?.[0] : file.startsWith("/") ? "/" : undefined;
+  return root !== undefined && (file === root || file.slice(root.length).split(WIN ? /[\\/]/ : "/").every((part) => part && part !== "." && part !== ".." && (!WIN || !/[. ]$|:/.test(part))));
+}
+
+/** A dense array of plain data, not getters or a custom iterator/species. */
+function strings(value, allowed) {
+  if (!Array.isArray(value) || types.isProxy(value) || Object.getPrototypeOf(value) !== Array.prototype || Reflect.ownKeys(value).length !== value.length + 1) return false;
+  for (let i = 0; i < value.length; i++) {
+    const item = data(value, i).value;
+    if (typeof item !== "string" || !allowed(item)) return false;
+  }
+  return true;
+}
 
 /** A stamp for an async miss, not part of the key. Stamp ancestors too: a missing file can appear and disappear while git runs. */
 function stamp() {
@@ -55,11 +77,7 @@ function stamp() {
       if (parent !== at) track(parent);
       const s = lstatSync(at, { bigint: true, throwIfNoEntry: false });
       files.set(at, s ? `${s.dev}:${s.ino}:${s.size}:${s.mtimeNs}:${s.ctimeNs}` : null);
-      if (s?.isSymbolicLink()) {
-        const target = readlinkSync(at);
-        if (hasInternalParent(target)) throw new Error("a link with an uncertain target");
-        track(path.resolve(realpathSync.native(parent), target));
-      }
+      if (s?.isSymbolicLink()) track(realpathSync.native(at));
     }
     return file;
   };
@@ -90,59 +108,53 @@ function gitOn(dirs, track = identity) {
 }
 const pathDirs = (env) => (env.get("PATH") ?? "").split(path.delimiter);
 
-/** The part of the call's env that can change an answer, or null when the memory cannot judge it. */
-function envPart(env) {
-  const part = new Map();
-  for (const key in env) {
-    if (env[key] === undefined) continue;
-    const name = WIN ? key.toUpperCase() : key;
-    const value = env[key];
-    // Node validates every env entry, even an entry git does not read.
+/** Only the two config pairs injected by the preload and the extra two from the adapter are understood. */
+function envPart(source) {
+  if (source !== process.env && !record(source)) return null;
+  const env = new Map();
+  for (const key in source) {
+    const prop = data(source, key), value = prop.value;
+    if (!("value" in prop)) return null;
+    if (value === undefined) continue;
     if (typeof value !== "string" || key.includes("\0") || key.includes("=") || value.includes("\0")) return null;
-    if (!ENV.test(name)) continue;
-    if (part.has(name) || ENV_PASS.test(name) || (name.startsWith("GIT_CONFIG_KEY_") && /^include/i.test(value))) return null;
-    part.set(name, value);
+    const name = WIN ? key.toUpperCase() : key;
+    if (name.startsWith("GIT_")) {
+      const allowed = GIT_ENV.get(name);
+      if (allowed !== null && allowed !== value) return null;
+    } else if (!/^(PATH|HOME|XDG_CONFIG_HOME|USERPROFILE|HOMEDRIVE|HOMEPATH|LANGUAGE|LANG|LC_.*|SUDO_UID)$/.test(name)) continue;
+    if (env.has(name)) return null;
+    env.set(name, value);
   }
-  return part;
+  const count = env.get("GIT_CONFIG_COUNT") ?? "0";
+  if (!["0", "2", "4"].includes(count) || CONFIG_PAIRS.some((_, i) =>
+    [`GIT_CONFIG_KEY_${i}`, `GIT_CONFIG_VALUE_${i}`].some((key) => env.has(key) !== (i < Number(count))))) return null;
+  if (PATH_ENV.some((key) => env.has(key) && !absolute(env.get(key))) || !pathDirs(env).every(absolute)) return null;
+  const driveHome = `${env.get("HOMEDRIVE") ?? ""}${env.get("HOMEPATH") ?? ""}`;
+  return (env.has("HOMEDRIVE") || env.has("HOMEPATH")) && !absolute(driveHome) ? null : env;
 }
 
-const GIT = (() => {
-  const env = new Map(Object.entries(process.env).map(([k, v]) => [WIN ? k.toUpperCase() : k, v]));
-  return gitOn(pathDirs(env).filter((d) => path.isAbsolute(d)));
-})();
+const GIT = gitOn((process.env.PATH ?? "").split(path.delimiter).filter(absolute));
 
-/** The global options before the subcommand: the `-C` folders, the other args, the subcommand and its args. Null for `-c include...`. */
+/** The few accepted global flags; only one absolute -C may change the directory. */
 function parse(args) {
-  const folders = [], kept = [];
+  let change;
+  const kept = [];
   let i = 0;
   for (; ; i++) {
-    if (args[i] === "-C") {
-      if (folders.length || !args[i + 1]) return null;
-      folders.push(args[++i]);
-    } else if (args[i] === "-c") {
-      if (/^include/i.test(args[i + 1])) return null;
-      kept.push("-c", args[++i]);
-    } else if (args[i] === "--no-optional-locks") kept.push(args[i]);
+    if (args[i] === "-C" && change === undefined && absolute(args[i + 1])) change = args[++i];
+    else if (args[i] === "-c" && GLOBAL_CONFIG.has(args[i + 1])) kept.push("-c", args[++i]);
+    else if (args[i] === "--no-optional-locks") kept.push(args[i]);
     else break;
   }
-  return { folders, kept: [...kept, ...args.slice(i)], sub: args[i], rest: args.slice(i + 1) };
+  const words = args.slice(i), query = classify(words);
+  return query && { change, kept: [...kept, ...words], query };
 }
 
-/** The start folder and (if given) one -C folder must each be enterable, without first normalizing away path components. */
-function folderOf(cwd, [change], track) {
-  const start = cwd instanceof URL ? fileURLToPath(cwd) : (cwd ?? process.cwd());
-  if (!start || [start, ...(change === undefined ? [] : [change])].some((s) => typeof s !== "string" || s.split(/[\\/]/).includes(".."))) return null;
-  const enter = (folder) => {
-    const real = realpathSync.native(track(folder));
-    if (!stat(track(real))?.isDirectory()) throw new Error("not a folder");
-    accessSync(`${real}${path.sep}.`, fs.constants.X_OK);
-    return real;
-  };
-  const startDir = enter(start);
-  if (change === undefined) return { startDir, dir: startDir, spelled: path.resolve(start) };
-  if (WIN && /^[a-z]:[^\\/]/i.test(change)) return null; // drive-relative on Windows
-  const target = path.isAbsolute(change) ? change : `${startDir}${path.sep}${change}`;
-  return { startDir, dir: enter(target), spelled: path.resolve(start, change) };
+function entered(folder, track) {
+  const real = realpathSync.native(track(folder));
+  if (!stat(track(real))?.isDirectory()) throw new Error("not a folder");
+  accessSync(`${real}${path.sep}.`, fs.constants.X_OK);
+  return real;
 }
 
 /** What git finds from the real path `dir` upwards: a repository, `{ mount }` for none, or null when only git can tell. */
@@ -164,37 +176,33 @@ function repository(root, dotGit, track) {
   let gitDir = track(path.join(root, ".git")), link = null;
   if (dotGit.isFile()) {
     link = read(gitDir, "utf8");
-    const target = /^gitdir: (.+?)[\r\n]*$/.exec(link ?? "");
-    if (!target || hasInternalParent(target[1])) return null;
-    gitDir = realpathSync.native(track(path.isAbsolute(target[1]) ? target[1] : `${root}${path.sep}${target[1]}`));
+    const target = /^gitdir: ([^\r\n]+)[\r\n]*$/.exec(link ?? "")?.[1];
+    if (!absolute(target)) return null;
+    gitDir = realpathSync.native(track(target));
   } else if (!dotGit.isDirectory()) return null;
   const common = read(track(path.join(gitDir, "commondir")), "utf8");
-  if (common !== null && hasInternalParent(common.trim())) return null;
-  const commonDir = common === null ? gitDir : realpathSync.native(track(path.isAbsolute(common.trim()) ? common.trim() : `${gitDir}${path.sep}${common.trim()}`));
+  const target = common?.replace(/[\r\n]+$/, "");
+  // Resolve the gitdir first, before ascending from it. ../.. is what Git writes for a linked worktree.
+  const commonDir = target === undefined ? gitDir : target === "../.." ? path.dirname(path.dirname(gitDir)) :
+    absolute(target) && target === target.trimEnd() ? realpathSync.native(track(target)) : null;
+  if (!commonDir) return null;
   const complete = /^(ref: *refs\/|[0-9a-f]{40})/.test(read(track(path.join(gitDir, "HEAD"))) ?? "") && stat(track(path.join(commonDir, "objects")))?.isDirectory() && stat(track(path.join(commonDir, "refs")))?.isDirectory();
-  return complete && !["reftable", "objects/info/alternates"].some((name) => exists(track(path.join(commonDir, name)))) ? { root, gitDir, commonDir, link, common } : null;
+  return complete && !exists(track(path.join(commonDir, "reftable"))) ? { root, gitDir, commonDir, link, common } : null;
 }
 
-/** The contents of the files that decide the answers, or null when the question can read another source or print a warning we cannot replay. */
-function fingerprint({ gitDir, commonDir, link, common }, bases, checkWarnings, track) {
+/** Contents that decide an allowed question: configs, HEAD, loose/packed refs and the named ref (including pseudorefs such as MERGE_HEAD). */
+function fingerprint({ gitDir, commonDir, link, common }, query, checkWarnings, track) {
   const configs = [read(track(path.join(commonDir, "config"))), read(track(path.join(gitDir, "config.worktree")))];
-  if (configs.some(includes)) return null;
-  const parts = [gitDir, commonDir, link, common, ...configs];
-  // If objectFormat was set explicitly, do not assume a 40-digit string is a full ID.
-  const sha1 = !/objectformat/i.test(configs[0] ?? "");
-  if (bases.some((name) => /-g[0-9a-f]+$/i.test(name) || (/^[0-9a-f]{4,63}$/i.test(name) && !(name.length === 40 && sha1)))) return null;
-  // HEAD, MERGE_HEAD, ORIG_HEAD, FETCH_HEAD, CHERRY_PICK_HEAD and the like
-  for (const name of readdirSync(track(gitDir))) if (/^[A-Z][A-Z_]*$/.test(name)) parts.push(name, readRef(track(path.join(gitDir, name))));
+  if (configs.some(externalConfig) || (query.id && query.revision.length === 40 && /objectformat/i.test(configs[0] ?? ""))) return null;
   const packed = read(track(path.join(commonDir, "packed-refs")));
-  const grafts = read(track(path.join(commonDir, "info/grafts")));
-  if (checkWarnings && (grafts !== null || bases.some((name) => ambiguous(name, gitDir, commonDir, packed)))) return null;
-  parts.push(packed, grafts, read(track(path.join(commonDir, "shallow"))));
+  const parts = [gitDir, commonDir, link, common, ...configs, packed, readRef(track(path.join(gitDir, "HEAD")))];
+  if (checkWarnings && query.revision && ambiguous(query.revision, gitDir, commonDir, packed)) return null;
   for (const dir of new Set([commonDir, gitDir])) {
-    for (const name of ["remotes", "branches"]) {
+    if (query.remote && ["remotes", "branches"].some((name) => {
       const folder = track(path.join(dir, name));
-      if (exists(folder) && readdirSync(folder).length > 0) return null;
-    }
-    for (const name of bases) parts.push(readRef(track(path.join(dir, name))));
+      return exists(folder) && readdirSync(folder).length > 0;
+    })) return null;
+    if (query.revision) parts.push(readRef(track(path.join(dir, query.revision))));
     addRefs(path.join(dir, "refs"), parts, track);
   }
   return parts;
@@ -202,8 +210,7 @@ function fingerprint({ gitDir, commonDir, link, common }, bases, checkWarnings, 
 
 // With default stdio execFileSync prints stderr even on success, but only returns stdout. Let git print ambiguous-ref warnings itself.
 function ambiguous(name, gitDir, commonDir, packed) {
-  const base = name === "@" ? "HEAD" : name;
-  const choices = [base, `refs/${base}`, `refs/tags/${base}`, `refs/heads/${base}`, `refs/remotes/${base}`, `refs/remotes/${base}/HEAD`];
+  const choices = [name, `refs/${name}`, `refs/tags/${name}`, `refs/heads/${name}`, `refs/remotes/${name}`, `refs/remotes/${name}/HEAD`];
   const packedNames = new Set((packed ?? "").split("\n").map((line) => /^[\da-f]+ (.+)$/.exec(line)?.[1]));
   return choices.filter((ref) => stat(path.join(gitDir, ref))?.isFile() || stat(path.join(commonDir, ref))?.isFile() || packedNames.has(ref)).length > 1;
 }
@@ -212,7 +219,7 @@ function readRef(file) {
   const text = read(file);
   if (text?.startsWith("ref:")) {
     const target = text.slice(4).trim();
-    if (!target.startsWith("refs/") || target.split("/").includes("..")) throw new Error("a symref target outside refs");
+    if (!target.startsWith("refs/") || !plainName(target)) throw new Error("a symref target outside plain refs");
   }
   return text;
 }
@@ -227,37 +234,53 @@ function addRefs(dir, parts, track) {
   }
 }
 
-const includes = (config) => config !== null && /\[\s*include/i.test(config);
-
-/** The contents of the global config files of the call's env, or null when they are not certain. */
-function globalConfig(env, track) {
-  const named = env.get("GIT_CONFIG_GLOBAL");
-  if (named === "") return [];
-  // Git for Windows takes the first that is set of HOME, HOMEDRIVE + HOMEPATH and USERPROFILE; reading both fallbacks covers either choice.
-  const homes = env.get("HOME") ? [env.get("HOME")] : WIN ? [`${env.get("HOMEDRIVE") ?? ""}${env.get("HOMEPATH") ?? ""}`, env.get("USERPROFILE")].filter(Boolean) : [];
-  const files = named !== undefined ? [named] : homes.flatMap((h) => [path.join(h, ".gitconfig"), path.join(env.get("XDG_CONFIG_HOME") || path.join(h, ".config"), "git", "config")]);
-  if (files.length === 0 || !files.every((f) => path.isAbsolute(f))) return null;
-  const texts = files.map((f) => read(track(f)));
-  return texts.some(includes) ? null : texts;
+// Includes read other settings; an explicit core.worktree follows a path whose target can change without rewriting the config.
+const externalConfig = (text) => /\[\s*include|(?:^|[\n\]])[ \t]*worktree(?=\s|=|$)/i.test(text ?? "");
+let systemFiles;
+/** Ask the installed git where its system config lives, once per test process. Older Git or an uncertain answer means no reuse. */
+function systemConfig() {
+  if (systemFiles === undefined) {
+    const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^GIT_/i.test(name)));
+    const r = real.spawnSync(GIT, ["var", "GIT_CONFIG_SYSTEM"], { env, encoding: "utf8", windowsHide: true, timeout: 1000 });
+    const files = r.stdout?.replace(/\r?\n$/, "").split(/\r?\n/);
+    systemFiles = r.status === 0 && files?.every(absolute) ? files : null;
+  }
+  return systemFiles;
 }
 
-/** Whether the answer depends on nothing but the fingerprint (and on objects, which never change). `dir`: the real folder of the call. */
-function readsRefsOnly(sub, rest, dir, root, track) {
-  const flags = rest.filter((a) => a.startsWith("-")), names = rest.filter((a) => !a.startsWith("-"));
-  const only = (...allowed) => flags.every((f) => allowed.includes(f));
-  // `:` reads the index or a tree, `@{1}` the reflog, `worktrees/x/HEAD` another worktree's files
-  const revisions = names.length > 0 && names.every((n) => !n.includes(":") && !/(^|\/)(main-worktree|worktrees)\//.test(n) && !/@\{(?!(u|upstream|push)\})/.test(n));
-  if (sub === "rev-parse") {
-    if (rest.length > 0 && rest.every((a) => LAYOUT.has(a))) return !rest.includes("--show-superproject-working-tree") || !enclosed(root, track);
-    // Without --verify an unknown name that is a file in the folder is printed instead of refused.
-    return only("--verify", "--quiet", "-q", "--abbrev-ref", "--symbolic-full-name") && revisions && (rest[0] === "--verify" || !names.some((n) => exists(track(path.resolve(dir, n)))));
-  }
-  if (sub === "symbolic-ref") return only("--short", "-q", "--quiet") && revisions && names.length === 1;
-  if (sub === "merge-base") return only("--is-ancestor", "--all", "-a", "--octopus", "--independent") && revisions; // --fork-point reads the reflog
-  if (sub === "remote") return rest.length === 0 || (rest[0] === "get-url" && rest.length === 2 && names.length === 2);
-  // --type=expiry-date depends on the clock
-  if (sub === "config") return only("--get", "--get-regexp", "-z", "--null", "--local", "--bool", "--type=bool", "--type=int", "--type=bool-or-int", "--type=path") && (flags.includes("--get") || flags.includes("--get-regexp")) && names.length === 1;
-  return false;
+/** Global and system config contents, unless they refer to untracked paths. */
+function settingsOf(env, track) {
+  const system = env.get("GIT_CONFIG_NOSYSTEM") === "1" ? [] : systemConfig();
+  if (!system) return null;
+  const named = env.get("GIT_CONFIG_GLOBAL"), home = env.get("HOME");
+  const homes = home ? [home] : WIN ? [`${env.get("HOMEDRIVE") ?? ""}${env.get("HOMEPATH") ?? ""}`, env.get("USERPROFILE")].filter(Boolean) : [];
+  if (!named && !homes.length) return null;
+  const files = named ? [named] : homes.flatMap((h) => [path.join(h, ".gitconfig"), path.join(env.get("XDG_CONFIG_HOME") ?? path.join(h, ".config"), "git", "config")]);
+  const texts = [...system, ...files].map((f) => read(track(f)));
+  return texts.some(externalConfig) ? null : texts;
+}
+
+function plainName(name) {
+  return /^[A-Za-z0-9_]/.test(name) && !/[^A-Za-z0-9_./-]|\.\.|-g[0-9a-f]+$/i.test(name) &&
+    !/^(?:main-worktree|worktrees)\//.test(name) && name.split("/").every((part) => part && !part.startsWith(".") && !part.endsWith(".") && !/\.lock$/i.test(part));
+}
+
+/** Whole shapes, not a list of flags to mix and match. Mark only known refusals as eligible outside a repo. */
+function classify(args) {
+  const [sub, flag, arg] = args;
+  if (args.length === 2 && sub === "rev-parse" && LAYOUT.has(flag)) return { outside: true, superproject: flag === "--show-superproject-working-tree" };
+  if (args.length === 1 && sub === "remote") return { outside: true, remote: true };
+  if (args.length === 3 && sub === "remote" && flag === "get-url" && plainName(arg)) return { remote: true };
+  if (args.length === 3 && sub === "config" && flag === "--get" && /^[A-Za-z][A-Za-z0-9-]*\.[A-Za-z0-9_][A-Za-z0-9_./-]*$/.test(arg) && !/\s/.test(arg)) return {};
+  if (OUTSIDE_ONLY.has(args.join("\0"))) return { outside: true, outsideOnly: true };
+  const prefix = args.slice(0, -1).join("\0"), revision = args.at(-1);
+  const verify = prefix === "rev-parse\0--verify" || prefix === "rev-parse\0-q\0--verify";
+  const revParse = verify || ["rev-parse", "rev-parse\0--abbrev-ref", "rev-parse\0--symbolic-full-name"].includes(prefix);
+  const symbolic = ["symbolic-ref\0--short\0-q", "symbolic-ref\0--quiet\0--short"].includes(prefix);
+  if (!(revParse || symbolic) || !plainName(revision)) return null;
+  const id = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(revision);
+  if (!id && /^[0-9a-f]{4,63}$/i.test(revision)) return null;
+  return { revision, id, checkFile: revParse && !verify, outside: true };
 }
 
 /** Whether a folder above `root` has a `.git`. */
@@ -272,61 +295,37 @@ function enclosed(root, track) {
 /** The call as a question the memory may answer, `{ key, ... }`, or null: then it goes to git unchanged. */
 function question(call, file, args, options, track = identity) {
   try {
-    if (globalThis[OFF] || file !== "git" || GIT === null || !Array.isArray(args) || ![...args].every((a) => typeof a === "string" && !a.includes("\0"))) return null;
-    if (options !== undefined && (!options || ![null, Object.prototype].includes(Object.getPrototypeOf(options)))) return null;
-    const o = { ...options }; // Node takes the enumerable own options
-    for (const name of Object.keys(o)) if (o[name] !== undefined && !OPTIONS.has(name) && !(name === "shell" && o.shell === false)) return null;
-    const { cwd, env: envOption, encoding, maxBuffer, windowsHide, timeout, killSignal } = o;
-    const stdio = o.stdio ?? null;
-    if (!(stdio === null || stdio === "pipe" || (Array.isArray(stdio) && [...stdio].every((s) => s === "pipe" || s === "ignore")))) return null;
-    if (encoding != null && encoding !== "buffer" && (typeof encoding !== "string" || !Buffer.isEncoding(encoding))) return null;
-    if (maxBuffer != null && (!Number.isFinite(maxBuffer) || maxBuffer < 0)) return null;
-    if (windowsHide != null && typeof windowsHide !== "boolean") return null;
-    if (timeout != null && (!Number.isSafeInteger(timeout) || timeout < 1000 || (call === "execFile" && timeout > 2 ** 31 - 1))) return null;
-    if (killSignal != null && typeof killSignal !== "string" && !Number.isInteger(killSignal)) return null;
-    if (envOption != null && typeof envOption !== "object") return null;
-    const env = envPart(envOption ?? process.env);
-    if (!env || !pathDirs(env).every((d) => path.isAbsolute(d))) return null;
+    if (globalThis[OFF] || file !== "git" || GIT === null || !strings(args, (a) => !a.includes("\0"))) return null;
     const parsed = parse(args);
-    const folders = parsed && folderOf(cwd, parsed.folders, track);
-    if (!folders) return null;
-    const { startDir, dir, spelled } = folders;
-    if (gitOn(WIN ? [startDir, ...pathDirs(env)] : pathDirs(env), track) !== GIT) return null;
-    const settings = globalConfig(env, track);
+    if (!parsed || (options !== undefined && !record(options))) return null;
+    for (const name of Object.keys(options ?? {})) if (!OPTIONS.has(name) || !("value" in data(options, name))) return null;
+    const o = { ...options };
+    const { cwd = process.cwd(), env: source = process.env, encoding, stdio, maxBuffer, windowsHide, timeout, killSignal } = o;
+    if (!absolute(cwd)) return null;
+    if (stdio !== undefined && stdio !== "pipe" && !(Array.isArray(stdio) && stdio.length === 3 && strings(stdio, (s) => s === "pipe" || s === "ignore"))) return null;
+    if (encoding !== undefined && encoding !== "utf8" && encoding !== "buffer") return null;
+    if (maxBuffer !== undefined && (!Number.isFinite(maxBuffer) || maxBuffer < 0)) return null;
+    if (windowsHide !== undefined && typeof windowsHide !== "boolean") return null;
+    if (timeout !== undefined && (!Number.isInteger(timeout) || timeout < 1000 || timeout > 2 ** 31 - 1)) return null;
+    if (killSignal !== undefined && killSignal !== "SIGTERM" && killSignal !== "SIGKILL") return null;
+    const env = envPart(source);
+    if (!env) return null;
+    const start = entered(cwd, track);
+    if (gitOn(WIN ? [start, ...pathDirs(env)] : pathDirs(env), track) !== GIT) return null;
+    const { change, kept, query } = parsed;
+    const dir = change === undefined ? start : entered(change, track), where = locate(dir, track);
+    if (!where || (where.root === undefined ? !query.outside : query.outsideOnly)) return null;
+    const settings = settingsOf(env, track);
     if (!settings) return null;
-    const { sub, rest } = parsed;
-    const where = locate(dir, track);
-    if (!where) return null;
-    const outputEncoding = call === "execFile" && !Object.hasOwn(o, "encoding") ? "default" : encoding ?? null;
-    const bufferLimit = !Object.hasOwn(o, "maxBuffer") ? "default" : maxBuffer === undefined ? "unset" : maxBuffer;
-    const shape = [call, outputEncoding, Array.isArray(stdio) ? [...stdio] : stdio, bufferLimit, windowsHide ?? null, timeout ?? null, killSignal ?? null, [...env].sort(([a], [b]) => (a < b ? -1 : 1)), settings];
-    let parts, keepFailure = sub === "merge-base" ? 1 : null;
-    if (where.root === undefined) {
-      const asks = sub === "worktree" ? rest[0] === "list" : OUTSIDE.has(sub) && !(sub === "rev-parse" && rest.some((a) => ["--parseopt", "--sq-quote", "--resolve-git-dir"].includes(a)));
-      if (!asks) return null;
-      parts = ["outside", where.mount, parsed.kept]; // git's refusal does not name the folder
-    } else {
-      if (!readsRefsOnly(sub, rest, dir, where.root, track)) return null;
-      const revisions = ["rev-parse", "symbolic-ref", "merge-base"].includes(sub) ? rest.filter((a) => !a.startsWith("-")) : [];
-      const bases = revisions.map((name) => name.split(/[\^~]|@\{/)[0] || "HEAD");
-      // Do not turn a name into a path outside the git dir, or try to guess rules for unusual spellings.
-      if (bases.some((base) => !/^[\w./@-]+$/.test(base) || base.split("/").some((part) => !part || part === "." || part === ".."))) return null;
-      const objectRead = revisions.some((name) => /[\^~]/.test(name)) || bases.some((name) => /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(name));
-      // We cannot stamp the set of object files used by an asynchronous walk or peel.
-      if (call === "execFile" && (sub === "merge-base" || objectRead)) return null;
-      if (sub !== "merge-base" && objectRead) keepFailure = 0;
-      const checkWarnings = call === "execFileSync" && stdio === null;
-      if (checkWarnings && revisions.some((name) => name.includes("@{"))) return null;
-      const print = fingerprint(where, bases, checkWarnings, track);
+    const shape = [call, Object.hasOwn(o, "encoding"), encoding, stdio, Object.hasOwn(o, "maxBuffer"), maxBuffer, windowsHide, timeout, killSignal, [...env].sort(([a], [b]) => (a < b ? -1 : 1)), settings];
+    let parts = ["outside", where.mount, kept]; // a known refusal does not name the folder (other than the mount)
+    if (where.root !== undefined) {
+      if ((query.superproject && enclosed(where.root, track)) || (query.checkFile && exists(track(path.join(dir, query.revision))))) return null;
+      const print = fingerprint(where, query, call === "execFileSync" && stdio === undefined, track);
       if (!print) return null;
-      parts = ["inside", spelled, dir, args, print];
+      parts = ["inside", change ?? cwd, dir, args, print];
     }
-    return {
-      key: createHash("sha256").update(JSON.stringify([shape, parts])).digest("base64"),
-      asked: [call, file, args, options],
-      command: [file, ...args].join(" "),
-      keepFailure,
-    };
+    return { key: createHash("sha256").update(JSON.stringify([shape, parts])).digest("base64"), asked: [call, file, args, options], command: [file, ...args].join(" "), id: query.id };
   } catch {
     return null;
   }
@@ -362,7 +361,7 @@ function recall(q) {
 
 /** Remembers an answer of real git, unless the repository, a setting or the call changed while git ran. */
 function keep(q, status, error, value, before) {
-  if (!q || (status !== 0 && q.keepFailure !== null && status !== q.keepFailure)) return;
+  if (!q || (q.id && status !== 0)) return;
   const after = before && stamp();
   if (question(...q.asked, after?.track)?.key !== q.key) return;
   if (before && (before.files.size !== after.files.size || [...before.files].some(([file, info]) => after.files.get(file) !== info))) return;

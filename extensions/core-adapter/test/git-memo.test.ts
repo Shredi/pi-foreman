@@ -28,7 +28,7 @@ afterEach(() => {
 });
 
 // A folder of the runner's own setup must not decide these tests: no relative or empty PATH entry, an own home without a git config.
-process.env.PATH = (process.env.PATH ?? "").split(path.delimiter).filter((d) => path.isAbsolute(d)).join(path.delimiter);
+process.env.PATH = (process.env.PATH ?? "").split(path.delimiter).filter((d) => path.isAbsolute(d)).map((d) => path.resolve(d)).join(path.delimiter);
 // Clear inherited HOME spellings before setting HOME, so later env spreads cannot introduce a duplicate on Windows.
 for (const k of Object.keys(process.env)) if (/^(GIT_(?!CONFIG_(COUNT|KEY_|VALUE_))|HOME$|XDG_CONFIG_HOME$)/i.test(k)) delete process.env[k];
 const home = path.join(base, "home");
@@ -36,6 +36,11 @@ fs.mkdirSync(home);
 process.env.HOME = home;
 
 type Env = NodeJS.ProcessEnv;
+function withEnv(changes: Env): Env {
+  const name = (k: string) => process.platform === "win32" ? k.toUpperCase() : k;
+  const keys = new Set(Object.keys(changes).map(name));
+  return Object.fromEntries([...Object.entries(process.env).filter(([k]) => !keys.has(name(k))), ...Object.entries(changes).filter(([, v]) => v !== undefined)]);
+}
 interface Answer { status: number | null; stdout: string; stderr: string }
 let made = 0;
 
@@ -82,30 +87,176 @@ const commit = (d: string, m = "next"): string => git(d, "commit", "-q", "--allo
 /** A question no other test asks, for a folder outside a repository: those answers are shared by all folders. */
 const fresh = (): string[] => ["rev-parse", "--verify", `never-there-${++made}`];
 
+test("F1: a revision range reaches git before and after update-ref", () => {
+  const d = repo(), old = git(d, "rev-parse", "HEAD");
+  commit(d);
+  const q = ["rev-parse", "HEAD..demo"];
+  assert.equal(ask("git", d, q).status, 128);
+  git(d, "update-ref", "demo", old);
+  assert.equal(truth(d, q).status, 0);
+  assert.equal(ask("git", d, q).status, 0);
+});
+
+for (const variable of ["HOME", "PATH", "core.worktree"] as const) test(`path: ${variable} through a link is left to git (F2 for HOME and PATH)`, (t) => {
+  const d = repo(), top = folder(), link = path.join(top, "link"), actual = path.join(top, "actual"), sub = path.join(actual, "sub");
+  const win = process.platform === "win32", type = win ? "junction" : "dir";
+  fs.mkdirSync(sub, { recursive: true });
+  try { fs.symlinkSync(sub, link, type); } catch (e) {
+    if (!win || !["EPERM", "EACCES", "ENOTSUP"].includes((e as NodeJS.ErrnoException).code ?? "")) throw e;
+    return t.skip("cannot create a directory link on this Windows host");
+  }
+  const through = `${link}${path.sep}..`;
+  if (variable === "core.worktree") {
+    const q = ["rev-parse", "--show-toplevel"];
+    git(d, "config", variable, link);
+    const before = ask("git", d, q);
+    fs.rmSync(link);
+    fs.symlinkSync(actual, link, type);
+    const after = ask("git", d, q);
+    if (!win) assert.notDeepEqual(after, before);
+  } else if (variable === "HOME") {
+    const env = withEnv({ HOME: through });
+    const q = ["config", "--get", "pf.linked"], write = (dir: string, value: string) => fs.writeFileSync(path.join(dir, ".gitconfig"), `[pf]\nlinked = ${value}\n`);
+    for (const dir of [top, actual]) write(dir, "A");
+    assert.equal(ask("git", d, q, env).stdout, "A\n");
+    write(actual, "B");
+    if (!win) assert.equal(truth(d, q, env).stdout, "B\n");
+    ask("git", d, q, env);
+  } else {
+    const env = withEnv({ PATH: `${through}${path.delimiter}${process.env.PATH}` });
+    if (win) {
+      // Win32 can collapse the parent component before opening the executable.
+      for (const dir of [top, actual]) fs.copyFileSync(process.execPath, path.join(dir, "git.exe"));
+      fs.writeFileSync(path.join(d, "rev-parse"), 'console.log("stub")');
+    } else fs.writeFileSync(path.join(actual, "git"), "#!/bin/sh\necho stub\n", { mode: 0o755 });
+    const q = ["rev-parse", "--show-toplevel"];
+    assert.equal(truth(d, q, env).stdout.trim(), "stub");
+    never(d, q, env);
+  }
+});
+
+test("positive list: refused shapes each start real git twice", () => {
+  const d = repo(), outside = folder(), countDir = folder(), script = path.join(outside, "shapes.mjs");
+  fs.mkdirSync(path.join(d, "sub"));
+  const preload = new URL("./_hermetic-env.mjs", import.meta.url).href;
+  fs.writeFileSync(script, `
+    import assert from "node:assert/strict";
+    import { spawnSync } from "node:child_process";
+    import path from "node:path";
+    import { pathToFileURL } from "node:url";
+    const withEnv = ${withEnv.toString()};
+    const [cwd, outside] = process.argv.slice(2), opts = { cwd };
+    const normal = ["rev-parse", "--verify", "HEAD"];
+    const up = cwd + path.sep + "sub" + path.sep + "..";
+    const cases = [
+      ...["a..b", "a...b", "^a", "a^", "a~1", "a@{1}", "a@{u}", ":path", "a:path", ":/text", "a^{commit}", "a^{tree}", "deadbe", "a-0-gdeadbe", "a//b", "a/.b", "a/b.lock"].map((name) => [["rev-parse", "--verify", name], opts]),
+      ...[["merge-base", "--fork-point", "a", "b"], ["rev-parse", "--since=yesterday"], ["rev-parse", "--unknown-test-flag", "HEAD"], ["foreman-no-such-topic"],
+        ["-C", cwd, "-C", cwd, ...normal], ["-C", ".", ...normal], ["-c", "core.abbrev=7", ...normal]].map((args) => [args, opts]),
+      ...[["remote", "-v"], ["status", "--short"], ["worktree", "list", "--verbose"]].map((args) => [args, { cwd: outside }]),
+      ...[Buffer.from(cwd), pathToFileURL(cwd), path.basename(cwd), up, cwd + path.sep + ".", cwd + path.sep + path.sep + "sub"].map((cwd) => [normal, { cwd }]),
+      ...[{ HOME: up }, { HOME: "relative" }, { XDG_CONFIG_HOME: up }, { USERPROFILE: "relative" }, { HOMEDRIVE: "relative", HOMEPATH: "home" },
+        { GIT_CONFIG_GLOBAL: "relative" }, { GIT_NO_REPLACE_OBJECTS: "1" }, ...[up, "."].map((dir) => ({ PATH: dir + path.delimiter + process.env.PATH }))]
+        .map((changes) => [normal, { cwd, env: withEnv(changes) }]),
+      ...[{ timeout: 1 }, { encoding: "latin1" }, { shell: true }].map((options) => [normal, { cwd, ...options }]),
+      [["config", "--get", "pf.unset"], { cwd, stdio: "inherit" }], [normal, { get cwd() { return cwd; } }],
+    ];
+    let hits = 0;
+    globalThis[Symbol.for("pi-foreman.git-memo-hit")] = () => hits++;
+    for (const [args, options] of cases) {
+      const first = spawnSync("git", args, options), second = spawnSync("git", args, options);
+      assert.equal(hits, 0, args.join(" "));
+      assert.ok(first.pid > 0 && second.pid > 0 && first.pid !== second.pid, args.join(" "));
+    }
+    spawnSync("git", normal, opts);
+    spawnSync("git", normal, opts);
+    assert.equal(hits, 1, "the fixture itself must allow a hit");
+    console.log(cases.length * 2 + 1);
+  `);
+  const env = withEnv({ FOREMAN_SPAWN_COUNT_DIR: countDir, FOREMAN_SPAWN_GUARD_EXEMPT: undefined, NODE_OPTIONS: undefined, NODE_TEST_CONTEXT: undefined });
+  // The child preload adds its own git config pairs; do not make a second copy of the parent's pairs.
+  for (const k of Object.keys(env)) if (/^GIT_/i.test(k)) delete env[k];
+  env.GIT_CONFIG_NOSYSTEM = "1";
+  const run = spawnSync(process.execPath, ["--import", preload, script, d, outside], { cwd: base, env, encoding: "utf8" });
+  assert.equal(run.status, 0, run.stderr);
+  const counted = JSON.parse(fs.readFileSync(path.join(countDir, `${run.pid}.json`), "utf8"));
+  assert.equal(counted.git, Number(run.stdout));
+});
+
+test("positive list: known outside refusals hit and an init invalidates them", () => {
+  const out = folder(), env = withEnv({ GIT_CONFIG_NOSYSTEM: "1" });
+  const cases = [
+    ["rev-parse", "--show-toplevel"], ["symbolic-ref", "--short", "-q", "refs/remotes/origin/HEAD"],
+    ["worktree", "list", "--porcelain"], ["ls-files", "--error-unmatch", "--", ".workflow/permissions.json"],
+    ["check-ignore", "-q", "--", ".workflow/permissions.json"],
+  ];
+  for (const args of cases) for (const source of ["git", "memory"] as const) assert.equal(ask(source, out, args, env).status, 128);
+  git(out, "init", "-q");
+  for (const args of cases) assert.notEqual(ask("git", out, args, env).status, 128);
+});
+
+test("positive list: layout, ref, remote and config shapes hit and re-read after changes", () => {
+  const d = repo(), start = folder();
+  git(d, "branch", "demo");
+  git(d, "remote", "add", "origin", "https://example.invalid/a.git");
+  git(d, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+  git(d, "config", "pf.list", "A");
+  const cases: [string[], boolean][] = [
+    [["rev-parse", "--show-toplevel"], false], [["rev-parse", "--git-common-dir"], false], [["rev-parse", "--show-superproject-working-tree"], false],
+    [["rev-parse", "HEAD"], true], [["rev-parse", "-q", "--verify", "refs/heads/demo"], true], [["rev-parse", "--verify", "demo"], true],
+    [["--no-optional-locks", "rev-parse", "--abbrev-ref", "HEAD"], true], [["rev-parse", "--symbolic-full-name", "HEAD"], true],
+    [["symbolic-ref", "--short", "-q", "HEAD"], true], [["-c", "core.quotepath=off", "symbolic-ref", "--quiet", "--short", "HEAD"], true],
+    [["symbolic-ref", "--short", "-q", "refs/remotes/origin/HEAD"], true],
+    [["remote"], true], [["remote", "get-url", "origin"], true], [["config", "--get", "pf.list"], true],
+    [["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "rev-parse", "HEAD"], true],
+  ];
+  const qs = cases.map(([args]) => ["-C", d, ...args]);
+  const before = qs.map((args) => { ask("git", start, args); return ask("memory", start, args); });
+  commit(d);
+  git(d, "update-ref", "refs/heads/demo", "HEAD");
+  git(d, "switch", "-q", "-c", "next");
+  git(d, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/next");
+  git(d, "config", "pf.list", "B");
+  git(d, "remote", "set-url", "origin", "https://example.invalid/b.git");
+  git(d, "remote", "add", "another", "https://example.invalid/c.git");
+  for (const [i, args] of qs.entries()) {
+    const now = ask("git", start, args);
+    if (cases[i][1]) assert.notDeepEqual(now, before[i], args.join(" "));
+    else assert.deepEqual(now, before[i], args.join(" "));
+    ask("memory", start, args);
+  }
+});
+
+test("positive list: a changing system config override always reaches real git", () => {
+  const d = repo(), system = path.join(folder(), "gitconfig"), q = ["config", "--get", "pf.system"];
+  const env = withEnv({ GIT_CONFIG_SYSTEM: system, GIT_CONFIG_NOSYSTEM: undefined });
+  fs.writeFileSync(system, "[pf]\nsystem = A\n");
+  assert.equal(ask("git", d, q, env).stdout, "A\n");
+  assert.equal(ask("git", d, q, env).stdout, "A\n");
+  fs.writeFileSync(system, "[pf]\nsystem = B\n");
+  assert.equal(ask("git", d, q, env).stdout, "B\n");
+  const disabled = { ...env, GIT_CONFIG_NOSYSTEM: "1" };
+  assert.equal(ask("git", d, q, disabled).status, 1);
+});
+
 test("1: a repeated layout or ref question in a repository starts git once", () => {
   const d = repo();
-  const questions = [
-    ["rev-parse", "--show-toplevel"], ["rev-parse", "--git-common-dir"], ["rev-parse", "--git-dir"], ["rev-parse", "--absolute-git-dir"],
-    ["rev-parse", "--is-inside-work-tree"], ["rev-parse", "--show-superproject-working-tree"], ["rev-parse", "HEAD"],
-    ["rev-parse", "--verify", "--quiet", "HEAD^{tree}"], ["rev-parse", "--abbrev-ref", "HEAD"], ["symbolic-ref", "--short", "-q", "HEAD"],
-    ["merge-base", "HEAD", "main"], ["remote"], ["config", "--get", "core.bare"], ["config", "--local", "-z", "--get-regexp", "^core\\."],
+  for (const q of [
+    ["rev-parse", "--show-toplevel"], ["rev-parse", "--git-common-dir"], ["rev-parse", "--show-superproject-working-tree"], ["rev-parse", "HEAD"],
+    ["rev-parse", "--abbrev-ref", "HEAD"], ["symbolic-ref", "--short", "-q", "HEAD"], ["remote"], ["config", "--get", "core.bare"],
     ["-c", "core.quotepath=off", "--no-optional-locks", "rev-parse", "--verify", "main"],
-  ];
-  for (const q of questions) {
-    ask("git", d, q);
-    ask("memory", d, q);
-  }
+  ]) { ask("git", d, q); ask("memory", d, q); }
+  for (const q of [
+    ["rev-parse", "--git-dir"], ["rev-parse", "--absolute-git-dir"], ["rev-parse", "--is-inside-work-tree"], ["rev-parse", "--verify", "--quiet", "HEAD^{tree}"],
+    ["merge-base", "HEAD", "main"], ["config", "--local", "-z", "--get-regexp", "^core\\."],
+  ]) never(d, q);
 });
 
 test("1: outside a repository a repeated question starts git once, also from another folder", () => {
   const a = folder(), b = folder();
   never(a, ["merge-base", "a", "b"]); // fatal, not an ordinary exit 1
   assert.equal(ask("git", b, ["merge-base", "a", "b"]).status, 128);
-  for (const q of [fresh(), ["status", "--porcelain"], ["ls-files"], ["worktree", "list"], ["remote"], ["symbolic-ref", "HEAD"], ["check-ignore", "x"]]) {
-    ask("git", a, q);
-    ask("memory", a, q);
-    ask("memory", b, q);
-  }
+  for (const q of [fresh(), ["remote"]]) { ask("git", a, q); ask("memory", a, q); ask("memory", b, q); }
+  for (const q of [["status", "--porcelain"], ["ls-files"], ["worktree", "list"], ["symbolic-ref", "HEAD"], ["check-ignore", "x"]]) { never(a, q); ask("git", b, q); }
 });
 
 test("1: a Node error names the folder of its own call, not the one of the remembered call", () => {
@@ -131,18 +282,18 @@ test("2: after each change of a repository the next ask starts git and gives the
   git(d, "remote", "add", "origin", "https://example.invalid/a.git");
   const linked = path.join(base, `linked-${++made}`);
   git(d, "worktree", "add", "-q", "-b", "side", linked);
-  const step = (label: string, cwd: string, q: string[], change: () => unknown, sameAnswer = false): void => {
+  const step = (label: string, cwd: string, q: string[], change: () => unknown, sameAnswer = false, reuse: "memory" | "git" = "memory"): void => {
     ask("git", cwd, q);
-    const old = ask("memory", cwd, q);
+    const old = ask(reuse, cwd, q);
     change();
     const now = ask("git", cwd, q);
     if (sameAnswer) assert.deepEqual(now, old, label);
     else assert.notDeepEqual(now, old, label);
-    ask("memory", cwd, q);
+    ask(reuse, cwd, q);
   };
   step("commit", d, ["rev-parse", "HEAD"], () => commit(d));
-  step("branch switch", d, ["symbolic-ref", "--short", "HEAD"], () => git(d, "switch", "-q", "-c", "other"));
-  step("new tag", d, ["rev-parse", "--verify", "--quiet", "v1"], () => git(d, "tag", "v1"));
+  step("branch switch", d, ["symbolic-ref", "--short", "HEAD"], () => git(d, "switch", "-q", "-c", "other"), false, "git");
+  step("new tag", d, ["rev-parse", "--verify", "--quiet", "v1"], () => git(d, "tag", "v1"), false, "git");
   step("pack-refs", d, ["rev-parse", "--verify", "v1"], () => git(d, "pack-refs", "--all"), true);
   step("remote set-url", d, ["remote", "get-url", "origin"], () => git(d, "remote", "set-url", "origin", "https://example.invalid/b.git"));
   step("config", d, ["config", "--get", "pf.key"], () => git(d, "config", "pf.key", "v"));
@@ -154,7 +305,7 @@ test("2: after each change of a repository the next ask starts git and gives the
     fs.mkdirSync(path.join(home, ".config", "git"), { recursive: true });
     fs.writeFileSync(path.join(home, ".config", "git", "config"), "[pf]\n\txdg = 1\n");
   });
-  step("detach", d, ["symbolic-ref", "-q", "--short", "HEAD"], () => git(d, "switch", "-q", "--detach"));
+  step("detach", d, ["symbolic-ref", "-q", "--short", "HEAD"], () => git(d, "switch", "-q", "--detach"), false, "git");
 
   git(d, "switch", "-q", "-c", "left", "main");
   fs.writeFileSync(path.join(d, "a.txt"), "left\n");
@@ -169,12 +320,15 @@ test("2: after each change of a repository the next ask starts git and gives the
 
 test("3: git init in a folder that was no repository gives the repository answer next", () => {
   const d = folder();
-  const q = ["rev-parse", "--is-inside-work-tree", "--show-toplevel"];
-  ask("git", d, q);
-  ask("memory", d, q);
+  const q = ["rev-parse", "--is-inside-work-tree", "--show-toplevel"], layout = ["rev-parse", "--show-toplevel"];
+  never(d, q);
+  ask("git", d, layout);
+  ask("memory", d, layout);
   git(d, "init", "-q");
   assert.equal(ask("git", d, q).status, 0);
-  ask("memory", d, q);
+  ask("git", d, q);
+  assert.equal(ask("git", d, layout).status, 0);
+  ask("memory", d, layout);
 });
 
 test("4: status, ls-files and diff in a repository always start git", () => {
@@ -270,12 +424,12 @@ test("5: util.promisify(execFile) still gives { stdout, stderr }", async () => {
   assert.deepEqual(r, { stdout: truth(d, ["rev-parse", "HEAD"]).stdout, stderr: "" });
 });
 
-test("5: a file URL as cwd is the same folder", () => {
+test("5: a file URL as cwd gives the same answer but reaches real git", () => {
   const d = repo();
   ask("git", d, ["rev-parse", "HEAD"]);
   const before = hits;
   assert.equal(String(spawnSync("git", ["rev-parse", "HEAD"], { cwd: pathToFileURL(d) }).stdout), truth(d, ["rev-parse", "HEAD"]).stdout);
-  assert.equal(hits, before + 1);
+  assert.equal(hits, before);
 });
 
 test("6: a stub git on PATH sees every call", { skip: posixOnly }, () => {
@@ -283,7 +437,7 @@ test("6: a stub git on PATH sees every call", { skip: posixOnly }, () => {
   fs.writeFileSync(path.join(bin, "git"), `#!/bin/sh\necho x >> "${bin}/calls"\necho stub\n`, { mode: 0o755 });
   ask("git", d, ["rev-parse", "HEAD"]);
   ask("memory", d, ["rev-parse", "HEAD"]);
-  const env = { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}` };
+  const env = withEnv({ PATH: `${bin}${path.delimiter}${process.env.PATH}` });
   const before = hits;
   for (let i = 0; i < 3; i++) assert.equal(String(spawnSync("git", ["rev-parse", "HEAD"], { cwd: d, env }).stdout), "stub\n");
   assert.equal(hits, before);
@@ -303,7 +457,7 @@ test("6: variables that move the repository, the index or the config pass throug
     { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "Include.path", GIT_CONFIG_VALUE_0: file },
     { PATH: `bin${path.delimiter}${process.env.PATH}` }, { PATH: `${process.env.PATH}${path.delimiter}` },
   ];
-  for (const s of settings) never(d, q, { ...process.env, ...s });
+  for (const s of settings) never(d, q, withEnv(s));
 });
 
 test("6: an include in a config, on the command line or in the global file passes through, in any case", () => {
@@ -403,7 +557,7 @@ test("6b: -C to a missing folder gives git's own error; two -C in a row decide t
   assert.equal(ask("git", top, q).status, 128);
   assert.equal(ask("git", base, ["-C", top, "-C", "in", ...q]).status, 0);
   assert.equal(ask("git", base, ["-C", top, "-C", "in", ...q]).status, 0);
-  assert.equal(ask("memory", d, ["-C", top, ...q]).status, 128);
+  assert.equal(ask("git", d, ["-C", top, ...q]).status, 128);
 });
 
 test("6b: a folder with .. passes through (the system follows a link before it goes up)", { skip: posixOnly }, () => {
@@ -444,7 +598,7 @@ test("6d: HOME of the call's env decides the global config; an empty GIT_CONFIG_
   assert.equal(ask("git", d, q, homes[0]).stdout, "three\n");
   const none = { ...homes[1], GIT_CONFIG_GLOBAL: "" };
   assert.equal(ask("git", d, q, none).status, 1);
-  assert.equal(ask("memory", d, q, none).status, 1);
+  assert.equal(ask("git", d, q, none).status, 1);
   const homeless: Env = { ...process.env };
   for (const k of Object.keys(homeless)) if (/^(HOME|USERPROFILE|HOMEDRIVE|HOMEPATH)$/i.test(k)) delete homeless[k];
   never(d, q, homeless);
@@ -484,7 +638,7 @@ test("7: a failed question about a hex id is asked again once the object exists"
   assert.equal(ask("git", d, q).status, 1);
   fs.cpSync(path.join(copy, ".git", "objects"), path.join(d, ".git", "objects"), { recursive: true, force: false });
   assert.equal(ask("git", d, q).stdout.trim(), id);
-  ask("memory", d, q);
+  ask("git", d, q);
 });
 
 test("8: gitMemoOff() starts git each time", () => {
@@ -533,8 +687,7 @@ test("9: a ref change during a running async ask: that answer is not remembered"
 
 test("ruling 1: merge-base --fork-point passes through", () => {
   const d = repo();
-  ask("git", d, ["merge-base", "main", "HEAD"]);
-  ask("memory", d, ["merge-base", "main", "HEAD"]);
+  never(d, ["merge-base", "main", "HEAD"]);
   never(d, ["merge-base", "--fork-point", "main", "HEAD"]);
 });
 
@@ -597,7 +750,7 @@ for (const suffix of ["", "^{commit}"]) {
     assert.notEqual(ask("git", d, q).status, 0);
     git(d, "update-ref", "demo", "HEAD");
     assert.equal(ask("git", d, q).stdout.trim(), git(d, "rev-parse", "HEAD"));
-    ask("memory", d, q);
+    ask(suffix ? "git" : "memory", d, q);
     fs.rmSync(path.join(d, ".git", "demo"));
     assert.notEqual(ask(suffix ? "git" : "memory", d, q).status, 0);
   });
@@ -688,7 +841,7 @@ for (const format of ["sha1", "sha256"]) {
     }
   });
 
-  test(`revision 4: only a successful full ${format} ID is stored`, () => {
+  test(`revision 4: a full ${format} ID with an object peel always reaches git`, () => {
     const d = folder();
     git(d, "init", "-q", `--object-format=${format}`);
     const hash = (write: boolean) => spawnSync("git", ["hash-object", ...(write ? ["-w"] : []), "--stdin"], { cwd: d, input: "full", encoding: "utf8" }).stdout.trim();
@@ -699,7 +852,10 @@ for (const format of ["sha1", "sha256"]) {
     assert.notEqual(truth(d, q).status, 0);
     assert.equal(hash(true), id);
     assert.equal(ask("git", d, q).stdout.trim(), id);
-    ask("memory", d, q);
+    ask("git", d, q);
+    const plainId = ["rev-parse", "--verify", id];
+    assert.equal(ask("git", d, plainId).stdout.trim(), id);
+    ask("memory", d, plainId);
   });
 }
 
@@ -718,7 +874,7 @@ test("revision 4: a failed peel or parent expression can succeed once a named re
   for (const q of qs) assert.equal(ask("git", d, q).status, 0);
 });
 
-test("revision 4: merge-base exit 1 is stored but a fatal error is not", () => {
+test("revision 4: merge-base exit 1 and fatal errors both reach git", () => {
   const d = repo();
   const fatal = ["merge-base", "--is-ancestor", "missing", "HEAD"];
   never(d, fatal);
@@ -727,7 +883,7 @@ test("revision 4: merge-base exit 1 is stored but a fatal error is not", () => {
   commit(d);
   const no = ["merge-base", "--is-ancestor", "HEAD", "old"];
   assert.equal(ask("git", d, no).status, 1);
-  assert.equal(ask("memory", d, no).status, 1);
+  assert.equal(ask("git", d, no).status, 1);
 });
 
 test("revision 5: timeout: 1 and invalid killSignal cannot reuse a success; equal 5000 ms options hit", () => {

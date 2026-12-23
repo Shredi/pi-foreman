@@ -2,7 +2,8 @@
 // (same arguments, result and errors).
 // 1. Repeat check, in every test process: a test file that really starts the same command in the same folder more than MAX_REPEATS times
 //    fails, since such a file mostly asks one question over and over. A refused call or failed start is not a repeat; a started child
-//    counts even if it times out or fails. `allowSpawnRepeats("<reason>")` in the file lifts the check.
+//    counts even if it times out or fails. The folder is shared across cwd forms; starts with no resolvable folder use one fallback.
+//    `allowSpawnRepeats("<reason>")` in the file lifts the check.
 // 2. Counts for the spawn guard of scripts/foreman_test_run.mjs: attempts per command kind, written as one small file per process on
 //    exit only when the runner names a directory in FOREMAN_SPAWN_COUNT_DIR.
 //    It also keeps each async child until its `exit` event and, on exit, records the ones whose pid still answers as `leftovers: [kind, ...]`
@@ -13,7 +14,7 @@ import cp from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { syncBuiltinESMExports } from "node:module";
-import { fileURLToPath } from "node:url";
+import { types } from "node:util";
 
 const MAX_REPEATS = 150;
 const REASON = Symbol.for("pi-foreman.spawn-repeats-reason");
@@ -38,12 +39,33 @@ const count = (file) => {
     return kind;
   } catch {}
 };
-function countRepeat(file, args, cwd) {
+const UNKNOWN_CWD = Symbol("unknown cwd");
+/** Do not invoke an option getter before Node; if Node read one, its value is not available here. */
+function cwdOf(options) {
   try {
-    const folder = path.resolve(cwd instanceof URL ? fileURLToPath(cwd) : (cwd ?? process.cwd()));
-    const key = JSON.stringify([commandName(file), args, folder]);
-    repeats.set(key, (repeats.get(key) ?? 0) + 1);
-  } catch {} // a folder that is gone or no path: the start itself fails or is unusual
+    if (types.isProxy(options)) return UNKNOWN_CWD;
+    const prop = options == null ? undefined : Object.getOwnPropertyDescriptor(options, "cwd");
+    return prop?.enumerable ? ("value" in prop ? prop.value : UNKNOWN_CWD) : undefined;
+  } catch {
+    return UNKNOWN_CWD;
+  }
+}
+/** Normalize primitive args as Node does, without rerunning an argument's getter or coercion after the start. */
+function argvOf(args) {
+  if (types.isProxy(args)) return null;
+  const values = [];
+  for (let i = 0; i < args.length; i++) {
+    const prop = Object.getOwnPropertyDescriptor(args, i), value = prop?.value;
+    if ((prop ? !("value" in prop) : i in args) || (value !== null && ["object", "function"].includes(typeof value))) return null;
+    values.push(String(value));
+  }
+  return values;
+}
+function countRepeat(file, args, cwd) {
+  let folder = "<unknown cwd>";
+  try { folder = fs.realpathSync.native(cwd ?? process.cwd()); } catch {} // string, Buffer and URL use the same filesystem lookup
+  const key = JSON.stringify([commandName(file), argvOf(args), folder]);
+  repeats.set(key, (repeats.get(key) ?? 0) + 1);
 }
 const proto = cp.ChildProcess.prototype;
 const origSpawn = proto.spawn;
@@ -78,12 +100,12 @@ for (const name of ["spawnSync", "execFileSync"]) {
   const orig = cp[name];
   cp[name] = function (file, args, options) {
     const hasArgs = Array.isArray(args);
-    return countedSync.call(this, orig, arguments, file, hasArgs ? args : [], (hasArgs ? options : (args ?? options))?.cwd, name === "spawnSync");
+    return countedSync.call(this, orig, arguments, file, hasArgs ? args : [], cwdOf(hasArgs ? options : (args ?? options)), name === "spawnSync");
   };
 }
 const origExecSync = cp.execSync;
 cp.execSync = function (command, options) {
-  return countedSync.call(this, origExecSync, arguments, "sh", [command], options?.cwd);
+  return countedSync.call(this, origExecSync, arguments, "sh", [command], cwdOf(options));
 };
 syncBuiltinESMExports();
 process.on("exit", (code) => {
@@ -124,7 +146,7 @@ function checkRepeats(code) {
   if (over.length === 0) return;
   const lines = over.map(([key, n]) => {
     const [command, args, folder] = JSON.parse(key);
-    return `spawn repeats: ${scriptLabel()} started the same command ${n} times (limit ${MAX_REPEATS}): ${[command, ...args].join(" ").slice(0, 200)}\n  in ${folder}\n`;
+    return `spawn repeats: ${scriptLabel()} started the same command ${n} times (limit ${MAX_REPEATS}): ${[command, ...(args ?? ["<unknown arguments>"])].join(" ").slice(0, 200)}\n  in ${folder}\n`;
   });
   if (code === 0 && !process.exitCode) process.exitCode = 1;
   const text = `${lines.join("")}  Ask once per file and keep the answer, or call allowSpawnRepeats("<reason>") from _spawn-count.mjs in the test file.\n`;

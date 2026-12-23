@@ -199,6 +199,44 @@ test("repeat check: 150 identical starts pass", () => {
   assert.equal(r.out, "");
 });
 
+test("F3: 150 real starts with a Buffer cwd pass; 151 fail", () => {
+  const options = "{ cwd: Buffer.from(process.cwd()) }";
+  const ok = runScript(starts(150, options));
+  assert.equal(ok.status, 0, ok.out);
+  assert.equal(ok.out, "");
+  const over = runScript(starts(151, options));
+  assert.equal(over.status, 1, over.out);
+  assert.match(over.out, /151 times/);
+});
+
+test("F3: string, URL, Buffer and omitted cwd share the repeat count", () => {
+  const r = runScript([
+    'import { pathToFileURL } from "node:url";',
+    "const cwd = process.cwd();",
+    starts(38, "{ cwd }"), starts(38, "{ cwd: pathToFileURL(cwd) }"), starts(38, "{ cwd: Buffer.from(cwd) }"), starts(37),
+  ].join("\n"));
+  assert.equal(r.status, 1, r.out);
+  assert.match(r.out, /151 times/);
+});
+
+test("F3: sync and async starts share string and non-string args", () => {
+  const r = runScript([
+    'import assert from "node:assert/strict";',
+    'for (let i = 0; i < 50; i++) assert.equal(cp.spawnSync(process.execPath, ["-e", 0n]).status, 0);',
+    'for (let i = 0; i < 50; i++) assert.equal(cp.spawnSync(process.execPath, ["-e", "0"]).status, 0);',
+    'for (let i = 0; i < 51; i++) await new Promise((resolve, reject) => cp.spawn(process.execPath, ["-e", 0], { stdio: "ignore" }).on("error", reject).on("close", resolve));',
+  ].join("\n"));
+  assert.equal(r.status, 1, r.out);
+  assert.match(r.out, /151 times/);
+});
+
+test("F3: a successful start with an unnameable cwd still counts", () => {
+  const r = runScript(starts(151, "{ get cwd() { return process.cwd(); } }"));
+  assert.equal(r.status, 1, r.out);
+  assert.match(r.out, /151 times/);
+  assert.match(r.out, /<unknown cwd>/);
+});
+
 test("repeat check: a long command is cut to 200 characters", () => {
   const r = runScript(`for (let i = 0; i < 151; i++) cp.spawnSync("git", ["--version", "y".repeat(5000)]);`);
   assert.equal(r.status, 1);
@@ -231,8 +269,11 @@ test("repeat check: an answer of the git memory is no start", () => {
   const code = `for (let i = 0; i < 151; i++) cp.spawnSync("git", ["rev-parse", "--show-toplevel"], { env });`;
   // A plain env object can otherwise carry both Path and PATH on Windows, so the memory would pass through.
   const env = [
-    `const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => k.toUpperCase() !== "PATH"));`,
-    `env.PATH = process.env.PATH.split(${JSON.stringify(path.delimiter)}).filter((d) => ${process.platform === "win32" ? "/^[a-z]:/i" : "/^\\//"}.test(d)).join(${JSON.stringify(path.delimiter)});`,
+    `import path from "node:path";`,
+    `const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(?:GIT_.*|PATH|HOME|XDG_CONFIG_HOME)$/i.test(k)));`,
+    `env.PATH = process.env.PATH.split(path.delimiter).filter((d) => path.isAbsolute(d)).map((d) => path.resolve(d)).join(path.delimiter);`,
+    `env.HOME = process.cwd();`,
+    `env.GIT_CONFIG_NOSYSTEM = "1";`,
   ].join("\n");
   const remembered = runScript(`${env}\n${code}`, { preload: HERMETIC });
   assert.equal(remembered.status, 0, remembered.out);
