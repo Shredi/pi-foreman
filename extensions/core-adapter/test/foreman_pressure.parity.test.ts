@@ -120,10 +120,11 @@ test("live-host sample has the same schema and value types on each entry flag se
     assert.match(rec.level, /^(ok|high|critical)$/);
     assert.match(rec.at, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/);
     assert.ok(Array.isArray(rec.reasons) && Array.isArray(rec.severe));
-    for (const token of [...rec.reasons, ...rec.severe]) assert.match(token, /^(load|mem|disk)$/);
-    assert.deepEqual(Object.keys(rec.host), ["loadPerCore", "load1PerCore", "freeMemMB", "freeDiskGB"]);
+    for (const token of [...rec.reasons, ...rec.severe]) assert.match(token, /^(load|mem|disk|swap)$/);
+    assert.deepEqual(Object.keys(rec.host), ["loadPerCore", "load1PerCore", "freeMemMB", "freeDiskGB", "swapUsedMB", "totalMemMB"]);
     for (const v of Object.values(rec.host)) assert.ok(v === null || typeof v === "number");
     if (rec.host.freeMemMB !== null) assert.ok(Number.isInteger(rec.host.freeMemMB));
+    for (const key of ["swapUsedMB", "totalMemMB"]) if (rec.host[key] !== null) assert.ok(Number.isInteger(rec.host[key]));
     assert.equal(typeof rec.host.freeDiskGB, "number");
     assert.equal(observed.writes.size, 1);
     assert.equal([...observed.writes.values()][0]!.toString(), observed.stdout.trimEnd());

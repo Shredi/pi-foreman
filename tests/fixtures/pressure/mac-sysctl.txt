@@ -1,0 +1,4 @@
+34359738368
+total = 10240.00M  used = 9052.44M  free = 1187.56M  (encrypted)
+34359738368
+total = 10240,00M  used = 9052,44M  free = 1187,56M  (encrypted)

@@ -17,10 +17,17 @@ const invalid = "'utf-8' codec can't decode";
 test("Darwin pressure ignores vm_stat with invalid stdout and never decodes discarded stderr", { skip: win }, async (t) => {
   const py = await needPython(t);
   if (!py) return;
+  const sysctl = "34359738368\ntotal = 10240.00M used = 9052.44M free = 1187.56M\n";
   for (const badStdout of [true, false]) {
-    const code = `import sys\nsys.dont_write_bytecode = True\nsys.path.insert(0, ${JSON.stringify(scripts)})\nimport foreman_pressure as p\np.sys.platform = 'darwin'\np._load_per_core = lambda *a: None\np._free_disk_gb = lambda *a: None\nsys.exit(p.main())`;
+    const code = `import sys\nsys.dont_write_bytecode = True\nsys.path.insert(0, ${JSON.stringify(scripts)})\nimport foreman_pressure as p\np.sys.platform = 'darwin'\np._load_per_core = lambda *a: None\np._free_disk_gb = lambda *a: None\nrun = p.subprocess.run\ndef spawn(argv, **kwargs):\n    if argv == ['/usr/sbin/sysctl', '-n', 'hw.memsize', 'vm.swapusage']:\n        assert kwargs['env']['LC_ALL'] == 'C'\n        return p.subprocess.CompletedProcess(argv, 0, stdout=${JSON.stringify(sysctl)})\n    return run(argv, **kwargs)\np.subprocess.run = spawn\nsys.exit(p.main())`;
     const results = await runLive(py, {
-      python: { code }, env, flagSets: flags, argv: ["sample", "--state=state", '--limits={"minFreeMemMB": 1024}'], spawn: defaultSpawner,
+      python: { code }, env, flagSets: flags, argv: ["sample", "--state=state", '--limits={"minFreeMemMB": 1024}'],
+      spawn: async (cmd, argv, opts) => {
+        if (cmd !== "/usr/sbin/sysctl") return defaultSpawner(cmd, argv, opts);
+        assert.deepEqual(argv, ["-n", "hw.memsize", "vm.swapusage"]);
+        assert.equal(opts.env?.LC_ALL, "C");
+        return { code: 0, stdout: sysctl, stderr: "", timedOut: false };
+      },
       setup: ({ cwd }) => fs.writeFileSync(path.join(cwd, "vm_stat"), `#!${py.executable}\nimport os\nos.write(1, b'Pages free: 256.\\n${badStdout ? "\\xff\\n" : ""}')\nos.write(2, b'\\xff')\n`, { mode: 0o755 }),
       volatile: [{ name: "at", pattern: /(?<="at": ")[0-9T:Z-]+(?=")/, reason: "fresh UTC clock" }],
       main: (argv, io) => pressure(argv, { ...io, fs: { ...io.fs, statfs: undefined } }, { platform: "darwin", cpus: () => [] }),
@@ -30,6 +37,7 @@ test("Darwin pressure ignores vm_stat with invalid stdout and never decodes disc
       assert.equal(r.comparison.equal, true, JSON.stringify(r.comparison.diffs));
       const out = JSON.parse(r.ts.stdout);
       assert.equal(out.host.freeMemMB, badStdout ? null : 1);
+      assert.equal(out.host.swapUsedMB, 9052);
       assert.equal(out.level, badStdout ? "ok" : "critical");
     }
   }
