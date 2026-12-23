@@ -333,6 +333,30 @@ test("a TypeScript scenario is discovered, run with node --test and its tests co
   assert.match(r.stdout, /replay modules: 1 passed, 0 failed/);
 });
 
+test("the CLI runs a scenario through a symlink without import.meta.main", () => {
+  const dir = makeDir("linked-run", {
+    "test_linked.test.ts": passingTs("test_linked"),
+    "register.mjs": `import { register } from "node:module";
+register("./loader.mjs", import.meta.url);`,
+    "loader.mjs": `export async function load(url, context, nextLoad) {
+  const result = await nextLoad(url, context);
+  if (url !== ${JSON.stringify(runnerUrl().href)}) return result;
+  // Insert after the shebang to simulate Node versions without this property.
+  const source = Buffer.from(result.source).toString().replace("\\n", "\\ndelete import.meta.main;\\n");
+  return { ...result, source };
+}`,
+  });
+  const link = path.join(dir, "linked-scripts");
+  fs.symlinkSync(path.dirname(runner), link, process.platform === "win32" ? "junction" : "dir");
+  const r = spawnSync(process.execPath, ["--import", path.join(dir, "register.mjs"), path.join(link, path.basename(runner)), "--dir", dir], {
+    env: { ...process.env, FOREMAN_REPLAY_SHARD: "" },
+    encoding: "utf8",
+    timeout: 180_000,
+  });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /^PASS test_linked 2 tests [\d.]+s$/m);
+});
+
 test("a Python and a TypeScript scenario run together and the count line names both kinds", () => {
   const log = makeLog("log-mixed-pair");
   const dir = makeDir("mixed-pair", {

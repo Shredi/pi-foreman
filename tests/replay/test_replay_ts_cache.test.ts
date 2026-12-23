@@ -93,6 +93,12 @@ describe("TypeScript rig caches", { skip: reason }, () => {
 
 for (const persistent of [false, true]) {
   test(`Rig.close ${persistent ? "reports a root still busy after five attempts" : "removes a root after transient EBUSY"}`, async (t) => {
+    const keep = process.env.FOREMAN_REPLAY_KEEP;
+    delete process.env.FOREMAN_REPLAY_KEEP;
+    t.after(() => {
+      if (keep === undefined) delete process.env.FOREMAN_REPLAY_KEEP;
+      else process.env.FOREMAN_REPLAY_KEEP = keep;
+    });
     const rig = new Rig("ts-busy-root", {});
     const rm = fs.rmSync;
     let attempts = 0;

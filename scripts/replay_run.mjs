@@ -20,7 +20,8 @@ import { removeTreeWithRetry } from "./rm_retry.mjs";
 import { withoutSessionEnv } from "./session_env.mjs";
 import { realTmpBase } from "./test_tmp_root.mjs";
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const script = fileURLToPath(import.meta.url);
+const root = path.resolve(path.dirname(script), "..");
 // Modules that cannot share the machine with the pool: they start processes that wait on fixed timing windows.
 // test_replay_parallel_ask: timing-sensitive event ordering under parallel load.
 const SERIAL = ["test_replay_intercom", "test_replay_presence", "test_replay_session_tree", "test_replay_parallel_ask"];
@@ -257,4 +258,4 @@ export async function main(argv = process.argv.slice(2), { warmUp = warm, startS
   return failed.length > 0 ? 1 : 0;
 }
 
-if (import.meta.main) process.exitCode = await main();
+if (process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(script)) process.exitCode = await main();
