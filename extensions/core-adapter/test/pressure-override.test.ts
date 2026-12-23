@@ -232,6 +232,51 @@ test("Yes: the launch passes without the field, one approval traced, no wait, pi
   assert.deepEqual(events(a, "dialog").map((r) => r.surface), ["pressure_override"]);
 });
 
+for (const added of ["mem", "disk", "future", undefined]) {
+  test(`Yes defers when the critical reasons change to ${added ?? "none"} during the dialog`, async (t) => {
+    const a = await rig(t);
+    a.setLevel("critical", ["load"]);
+    const fresh = added ? ["load", added] : [];
+    a.answer.next = async () => { a.setLevel("critical", fresh); return "Yes"; };
+    const input = (withOverride: boolean) => worker(1, withOverride ? { [FIELD]: "urgent" } : {});
+    await a.assistant(["c1"], () => input(true));
+    const result = await a.launch("c1", input(true));
+    const cause = added === "mem" || added === "disk" ? "the cause is memory or disk; an approval cannot help there; wait" : "the cause is unknown; no approval is possible; wait";
+    assert.deepEqual(result, { block: true, reason: `pressure critical (${fresh.join(", ") || "unknown"}): launch deferred; you will be woken when it drops (${FIELD}: ${cause})` });
+    assert.deepEqual(ov(a), ["unavailable:cause"]);
+    assert.deepEqual(events(a, "pressure_override").map(({ level, reasons }) => [level, reasons]), [["critical", fresh.join(",")]]);
+    assert.deepEqual(events(a, "launch_deferred").map(({ level, reasons }) => [level, reasons]), [["critical", fresh.join(",")]]);
+    assert.equal(waitStarts(a), 1);
+    assert.equal(a.dialogs.length, 1);
+    await a.end("c1", true);
+    assert.deepEqual(ov(a), ["unavailable:cause"], "there was no approval to spend");
+
+    a.setLevel("critical", ["load"]);
+    await a.assistant(["c2"], () => input(false));
+    assert.equal((await a.launch("c2", input(false)))?.block, true, "Yes did not carry over");
+    a.answer.next = async () => "Yes";
+    await a.assistant(["c3"], () => input(true));
+    assert.equal(await a.launch("c3", input(true)), undefined, "a new request needs no new user prompt");
+    assert.equal(a.dialogs.length, 2);
+    assert.deepEqual(ov(a), ["unavailable:cause", "approved"]);
+  });
+}
+
+for (const [level, reasons] of [["critical", ["load", "swap"]], ["ok", []]] as const) {
+  test(`Yes still starts when pressure changes to ${[level, ...reasons].join(" ")} during the dialog`, async (t) => {
+    const a = await rig(t);
+    a.setLevel("critical", ["load"]);
+    a.answer.next = async () => { a.setLevel(level, [...reasons]); return "Yes"; };
+    const input = worker(1, { [FIELD]: "urgent" });
+    await a.assistant(["c1"], () => input);
+    assert.equal(await a.launch("c1", input), undefined);
+    assert.equal(a.dialogs.length, 1);
+    assert.deepEqual(ov(a), ["approved"]);
+    assert.deepEqual(events(a, "launch_deferred"), []);
+    assert.equal(waitStarts(a), 0);
+  });
+}
+
 test("the dialog shows agent, task head, reason (cut) and both load values with the limit", async (t) => {
   const a = await rig(t);
   a.setLevel("critical", ["load"]);

@@ -187,6 +187,68 @@ test("Windows groups by ProcessName and ranks by private bytes, not working set"
   assert.equal(opts.timeoutMs, 10_000);
 });
 
+for (const [label, raw, expected] of [
+  ["space at the cut", `${"A".repeat(39)} Tail`, "A".repeat(39)],
+  ["emoji at the cut", `${"B".repeat(39)}🌲Tail`, `${"B".repeat(39)}🌲`],
+]) {
+  test(`Windows name round trip with ${label} keeps earlier swap records`, async (t) => {
+    const { collectSwapUsers } = await moduleOf();
+    let name = "Older";
+    const spawn: Spawner = async () => out(`1048576\t1048576\t${name}\n`);
+    const r = await rig(t, () => collectSwapUsers(undefined, "win32", spawn));
+    await r.record(2600, 0);
+    const earlier = r.records()[0];
+    assert.equal(earlier?.top?.[0]?.name, "Older");
+    name = raw;
+    await r.record(5000, 1);
+    const records = r.records();
+    expectBands(records, ["amber", "red"]);
+    assert.deepEqual(records[0], earlier);
+    assert.equal(records[1]?.top?.[0]?.name, expected);
+  });
+}
+
+for (const [key, macFootprint, macRSS, macCompressed] of [
+  ["memMB", `9${"0".repeat(301)}T`, "1024", "1M"],
+  ["residentMB", "1M", `1${"0".repeat(308)}`, "1M"],
+  ["swappedMB", "1M", "1024", `9${"0".repeat(301)}T`],
+]) {
+  test(`an overflowing process group ${key} cannot corrupt the older swap records`, async (t) => {
+    const { collectSwapUsers } = await moduleOf();
+    let first = true;
+    const pids = Array.from({ length: key === "residentMB" ? 2048 : 2 }, (_, i) => i + 1);
+    const spawn: Spawner = async (exe) => out(pids.map((pid) => exe === "/usr/bin/top"
+      ? `${pid} Huge ${macFootprint} ${macCompressed}\n` : `${pid} ${macRSS}\n`).join(""));
+    const r = await rig(t, () => first ? (first = false, Promise.resolve(users())) : collectSwapUsers(undefined, "darwin", spawn));
+    await r.record(2600, 0);
+    const earlier = r.records()[0];
+    assert.equal(earlier?.top?.[0]?.name, "Clover");
+    await r.record(5000, 1);
+    const records = r.records();
+    expectBands(records, ["amber", "red"]);
+    assert.deepEqual(records[0], earlier);
+    assert.equal(records[1]?.top, null);
+  });
+}
+
+for (const [label, invalid] of [
+  ["too many names", Array.from({ length: 9 }, (_, i) => users(`Name ${i}`)[0]!)],
+  ["a zero process count", [{ ...users()[0]!, count: 0 }]],
+] as const) {
+  test(`an invalid measurement with ${label} keeps earlier swap records`, async (t) => {
+    let measured = users();
+    const r = await rig(t, async () => measured);
+    await r.record(2600, 0);
+    const earlier = r.records()[0];
+    measured = [...invalid];
+    await r.record(5000, 1);
+    const records = r.records();
+    expectBands(records, ["amber", "red"]);
+    assert.deepEqual(records[0], earlier);
+    assert.equal(records[1]?.top, null);
+  });
+}
+
 test("PressureSampler records the successful output within tick and stops before a late sample can write", async (t) => {
   const r = await rig(t);
   let run = async () => ({ ok: true, text: text(2600, 0) });

@@ -34,7 +34,7 @@ const MAX_RECORDS = 20;
 const MAX_NAMES = 8;
 const REARM = 0.8;
 const MIB = 1024 ** 2;
-const cleanName = (s: string) => s.replace(/\p{Cc}/gu, "").trim().slice(0, 40);
+const cleanName = (s: string) => Array.from(s.replace(/\p{Cc}/gu, "").trim()).slice(0, 40).join("").trimEnd();
 const obj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 const timestamp = (at: unknown): at is string => typeof at === "string" && Number.isFinite(Date.parse(at));
 const nullableMB = (n: unknown): n is number | null => n === null || swapMB(n);
@@ -96,7 +96,7 @@ export async function recordSwapCause(pressureFile: string, text: string, signal
       const rec = d.records.find((r) => r.id === id);
       if (!rec) return;
       rec.top = top;
-      writeAtomic(file, d);
+      if (cause(rec)) writeAtomic(file, d);
     }, 200);
   } catch { /* the cause file and measurement are best effort; never change the pressure level */ }
 }

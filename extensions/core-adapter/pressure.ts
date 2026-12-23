@@ -212,12 +212,14 @@ export function overrideShape(call: Json): OverrideShape {
   return none && typeof call.agent === "string" && call.agent !== "" && typeof call.task === "string" ? "single" : "group";
 }
 
+export const overrideCauseAllowed = (reasons: string[]): boolean => reasons.length > 0 && reasons.every((r) => r === "load" || r === "swap");
+
 /**
  * Whether the owner can be asked to approve this deferred launch: "ok" or the first code that fails (cause, shape, no_ui, declined_recently).
  * Only load and swap can be overridden; `nested`: the field was found only inside an entry.
  */
 export function overrideAvailability(a: { reasons: string[]; call: Json; nested: boolean; ui: boolean; declinedRecently: boolean }): "ok" | OverrideCode {
-  if (a.reasons.length === 0 || a.reasons.some((r) => r !== "load" && r !== "swap")) return "cause";
+  if (!overrideCauseAllowed(a.reasons)) return "cause";
   if (a.nested || overrideShape(a.call) !== "single") return "shape";
   if (!a.ui) return "no_ui";
   if (a.declinedRecently) return "declined_recently";

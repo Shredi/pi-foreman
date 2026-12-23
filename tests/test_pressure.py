@@ -197,7 +197,7 @@ class SampleTest(unittest.TestCase):
 
 class SwapProbeTest(unittest.TestCase):
     def test_macos_sysctl_decimal_marks_and_failed_swap(self):
-        lines = (FIXTURES / "mac-sysctl.txt").read_text().splitlines()
+        lines = (FIXTURES / "mac-sysctl.txt").read_text(encoding="utf-8").splitlines()
         for sysctl, code, swap, total in ((lines[:2], 0, 9052, 32768), (lines[2:], 0, 9052, 32768),
                                           ([lines[0], "bad swap"], 0, None, 32768), (lines[:2], 1, None, None)):
             with self.subTest(sysctl=sysctl, code=code), mock.patch.object(fp.sys, "platform", "darwin"), \
@@ -220,7 +220,7 @@ class SwapProbeTest(unittest.TestCase):
                 self.assertEqual(fp.classify(got, {"minFreeMemMB": 1024}, NOW)["severe"], reasons)
 
     def test_linux_no_swap_used_swap_and_bad_swap_are_independent(self):
-        data = (FIXTURES / "linux-meminfo.txt").read_text()
+        data = (FIXTURES / "linux-meminfo.txt").read_text(encoding="utf-8")
         for src, swap in ((data, 0), (data.replace("SwapTotal:             0", "SwapTotal:          3000")
                                              .replace("SwapFree:              0", "SwapFree:            952"), 2),
                           (data.replace("SwapFree:", "Missing:"), None)):
@@ -234,7 +234,7 @@ class SwapProbeTest(unittest.TestCase):
         import ctypes
         import re
 
-        cim, total, raw = (FIXTURES / "win-pagefile.txt").read_text().splitlines()
+        cim, total, raw = (FIXTURES / "win-pagefile.txt").read_text(encoding="utf-8").splitlines()
         _, size, used, peak, page, total_raw, free = map(int, re.findall(r"\d+", raw))
         self.assertEqual(int(total), total_raw)
         kernel = mock.Mock()
