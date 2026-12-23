@@ -111,3 +111,27 @@ test("an inner runner under a live outer generic run does not wait on the lock",
   const hist = fs.readFileSync(path.join(lock, "test-history", "history.jsonl"), "utf8").trim().split("\n");
   assert.equal(hist.length, 1);
 });
+
+for (const state of ["agent dir", "relative override"]) {
+  test(`a generic run with a custom ${state} pins the absolute lock dir for its inner runner`, () => {
+    const repo = tmp();
+    const start = fs.mkdtempSync(path.join(repo, "subfolder-"));
+    const agent = tmp();
+    const home = tmp();
+    const e = env("", tmp(), { PI_CODING_AGENT_DIR: agent, HOME: home, USERPROFILE: home });
+    fs.mkdirSync(path.join(home, ".pi", "agent"), { recursive: true });
+    const relative = state === "relative override";
+    if (relative) e.FOREMAN_TEST_LOCK_DIR = "state";
+    else delete e.FOREMAN_TEST_LOCK_DIR;
+    const lock = relative ? path.join(start, "state") : path.join(agent, "pi-foreman", "state");
+    const probe = 'console.log("STATE=" + process.env.FOREMAN_TEST_LOCK_DIR)';
+    const inner = `const r = require('node:child_process').spawnSync(process.execPath, ${JSON.stringify([SCRIPT, "--exec", "--", process.execPath, "-e", probe])}, { cwd: ${JSON.stringify(repo)}, stdio: 'inherit' }); process.exitCode = r.status ?? 1;`;
+    const r = foreman(["--", process.execPath, "-e", inner], e, start);
+    const out = r.stdout + r.stderr;
+    assert.equal(r.status, 0, out);
+    const ids = [...out.matchAll(/foreman_test_run: run (\S+) \(pid/g)].map((m) => m[1]);
+    assert.equal(ids.length, 1, out);
+    assert.ok(out.includes(`inside run ${ids[0]}, which holds the lock`), out);
+    assert.equal(/^STATE=(.*)$/m.exec(out)?.[1], lock);
+  });
+}

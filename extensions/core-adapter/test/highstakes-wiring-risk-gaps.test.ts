@@ -176,8 +176,8 @@ test("a FAIL whose worktree was removed keeps the PR gate and the finish gate cl
 
 const NOT_DUE = /high_stakes/;
 const FINISH = /a \[high-stakes\] review is due/;
-/** A complete ledger (every item but V marked) for the finish gate; `tier` adds a header line. */
-const finishLedger = (tier?: string) => `# Ledger: x\n${tier ? `Tier: ${tier}\n` : ""}\n- [x] 1. item\n- [x] V. fresh-eyes verification passed\n`;
+/** A complete ledger with a valid tier header, so the file-tool write is accepted. */
+const finishLedger = () => "# Ledger: x\nTier: standard\n\n- [x] 1. item\n- [x] V. fresh-eyes verification passed\n";
 
 async function defaultHeavy(t: Parameters<typeof setup>[0]) {
   const r = await setup(t, { tier: "heavy", noOwner: true });
@@ -194,7 +194,7 @@ test("default-heavy: neither the foreman's own foreman_triage standard nor a led
   await a.writeLedger(finishLedger());
   refused(await prNote(a));
   assert.match(await settle(a), FINISH, "the first check of the reason set holds once");
-  await a.writeLedger(finishLedger("standard"));
+  await a.writeLedger(finishLedger());
   refused(await prNote(a));
   assert.equal(await settle(a), "", "the same reason set: the finish goes through");
   assert.equal((await traces(w, "high_stakes_skipped")).length, 1, "and the owner is told once");

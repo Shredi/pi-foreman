@@ -120,12 +120,16 @@ export const OWNER_TEXT_POINTS = "short sentences, one instruction or fact each;
 
 /** Facts lines of a `[plan-review]` launch, one per plan file (relative paths resolve against `cwd`). With `opts` the plan is read through readPlan: an HTML plan is checked on its markdown copy. */
 export function ownerFactsLines(planPaths: readonly string[], cwd: string, opts?: PlanOpts): string[] {
-  return planPaths.map((p) => `${ownerFactLine(p, cwd, opts)}; judge it as owner text: ${OWNER_TEXT_POINTS}`);
+  return planPaths.map((p) => ownerFactsLine(p, cwd, opts));
 }
 
-function ownerFactLine(p: string, cwd: string, opts?: PlanOpts): string {
+/** Keep the task's reference as the label, but read the file the checkpoint found when given. */
+export function ownerFactsLine(p: string, cwd: string, opts?: PlanOpts, found?: string): string {
+  return `${ownerFactLine(p, found ?? path.resolve(cwd, p), opts)}; judge it as owner text: ${OWNER_TEXT_POINTS}`;
+}
+
+function ownerFactLine(p: string, abs: string, opts?: PlanOpts): string {
   let text: string;
-  const abs = path.resolve(cwd, p);
   // the first line of the reason only: a refusal text can carry a hint on the lines after it
   const unread = (why: string): string => `Summary section (${p}): plan not readable at ${abs}: ${why.split(/\r?\n/, 1)[0]}`;
   try {

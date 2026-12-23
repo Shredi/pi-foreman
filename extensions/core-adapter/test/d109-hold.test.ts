@@ -33,7 +33,7 @@ const live = (w: World): Record<string, unknown> => {
 const flush = () => new Promise((r) => setTimeout(r, 1300)); // the live file writes at most once a second
 
 async function start(t: Parameters<typeof world>[0]) {
-  const w = world(t, { ceremony: { default: "standard" } });
+  const w = world(t, { ceremony: { default: "standard", requireTriage: false, foremanEdits: "bounded" } });
   const a = await w.adapter();
   await a.writeLedger(CLOSED);
   await a.ownerPrompt();
@@ -71,7 +71,8 @@ test("a project edit clears the hold; {off:true} ends it; a call with no note is
   assert.equal(none.isError, true);
   await hold(a);
   assert.equal(await settle(a), undefined);
-  await a.fire("tool_result", { toolName: "write", toolCallId: "e1", input: { path: path.join(w.project, "src.txt"), content: "x" }, details: {}, content: [{ type: "text", text: "ok" }], isError: false });
+  const file = path.join(w.project, "src.txt");
+  await a.fileCall("write", { path: file, content: "x" }, () => fs.writeFileSync(file, "x"));
   assert.equal((await events(w, "hold")).some((e) => e.cause === "edit"), true);
   await hold(a);
   assert.equal((await hold(a, { off: true })).details.decision, "off");

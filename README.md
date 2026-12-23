@@ -27,7 +27,7 @@ Linux, macOS and Windows. Do the four parts in order.
 | [Pi](https://pi.dev) | Check the chosen release's requirements | The coding agent that pi-foreman extends. |
 | A model login | | A subscription or an API key for a Pi provider. |
 | GitHub CLI `gh` | optional, 2.40 | Only for the pull-request tools (`glab` 1.36 for GitLab). Log in with `gh auth login`. |
-| [herdr-app](#herdr-app-recommended) | optional, 0.1.13 | Recommended: a window with one tab per session and a status sidebar. |
+| [herdr-app](#herdr-app-recommended) | optional, 0.1.21+ with `herdr-core` 0.1.23+ | Recommended: a window with one tab per session and a status sidebar. |
 
 First choose the published release marked [Latest](https://github.com/Shredi/pi-foreman/releases/latest), not the newest by date, and check its Pi requirements. Install the first four prerequisites with the block for your system, replacing `<pi-version>` with a version supported by that release.
 
@@ -134,7 +134,7 @@ curl -fsSL https://releases.herdr.dev/app/install.sh | sh    # Linux and macOS (
 irm https://releases.herdr.dev/app/install.ps1 | iex         # Windows (PowerShell)
 ```
 
-The installers download and run a script, and they also install [herdr-core](https://github.com/herdrdev/herdr-core) (the `hc` command) when it is missing. pi-foreman needs app 0.1.13 with core 0.1.18 or later. The sidebar is a mod that you copy once. The steps are in [docs/herdr.md](docs/herdr.md#herdr-app-and-herdr-core), and `foreman setup --mods` updates it later. The integration is experimental. The older Herdr terminal UI still works for pane status and blocked state, without a pi-foreman sidebar ([docs/sessions.md](docs/sessions.md#herdr)).
+The installers download and run a script, and they also install [herdr-core](https://github.com/herdrdev/herdr-core) (the `hc` command) when it is missing. The integration needs Herdr app 0.1.21+ and `herdr-core` 0.1.23+. Install the optional `herdr-web-browser` plugin (1.8.1+) to open [local session pages](docs/herdr.md#pages-in-the-sidebar) inside Herdr instead of in the system browser. The sidebar is a mod that you copy once. The steps are in [docs/herdr.md](docs/herdr.md#herdr-app-and-herdr-core), and `foreman setup --mods` updates it later. The integration is experimental. The older Herdr terminal UI still works for pane status and blocked state, without a pi-foreman sidebar ([docs/sessions.md](docs/sessions.md#herdr)).
 
 ## Recommended settings
 

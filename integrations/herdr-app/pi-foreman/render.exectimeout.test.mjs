@@ -29,10 +29,9 @@ test("two copies made from one import share no state", async () => {
   for (const k of ["changed", "feed", "folded", "radar", "busy", "recs", "childPi", "pgs", "rootAsked", "prsRan", "failed"]) {
     assert.notEqual(a.m[k], b.m[k], `${k} is per copy`);
   }
-  a.m.pgs.set("x", 1); a.m.folded.add("f"); a.m.noTimeout = true; a.m.failed.add("k");
+  a.m.pgs.set("x", 1); a.m.folded.add("f"); a.m.failed.add("k");
   assert.equal(b.m.pgs.size, 0);
   assert.equal(b.m.folded.size, 0);
-  assert.equal(b.m.noTimeout, false);
   assert.equal(b.m.failed.size, 0);
 });
 
@@ -47,26 +46,23 @@ test("every exec of the mod carries its timeout", async () => {
   assert.deepEqual(call((c) => c[1][0] === "prs"), { on: null, timeout: 600000 });
   assert.deepEqual(call((c) => c[1][0] === "get" && c[2].on === "a"), { on: "a", timeout: 15000 });
   assert.deepEqual(call((c) => c[1][0] === "get" && c[2].on === null), { on: null, timeout: 10000 });
-  assert.equal(m.noTimeout, false);
+  assert.ok(world.execCalls.every((c) => Number.isFinite(c[2].timeout)));
   world.agents = []; world.spaces = [];
 });
 
-test("an exec that rejects the timeout option runs again without it, and this copy stops passing it", async () => {
+test("an option rejection is not retried and later calls still pass their timeout", async () => {
   reset();
   world.execFn = optionError;
   const a = boot();
-  const b = boot();
   for (const t of a.tasks.splice(0)) await t(a.cx);
-  const opts = world.execCalls.map((c) => c[2]);
-  assert.deepEqual(opts.slice(0, 2), [{ on: null, timeout: 30000 }, { on: null }], "the radar read: one try with, one without");
-  assert.ok(opts.slice(2).every((o) => !("timeout" in o)), "every later call passes none");
+  const radar = world.execCalls.filter((c) => c[1][0] === "radar");
+  assert.deepEqual(radar.map((c) => c[2]), [{ on: null, timeout: 30000 }]);
+  assert.ok(world.execCalls.every((c) => Number.isFinite(c[2].timeout)));
   assert.ok(world.execCalls.some((c) => c[1][0] === "prs"));
-  assert.equal(a.m.noTimeout, true);
-  assert.equal(b.m.noTimeout, false, "the other copy is untouched");
-  assert.deepEqual(world.notices, [], "no error notice for an option fallback");
+  assert.ok(world.notices.some((n) => n.level === "error"));
   world.execCalls.length = 0;
-  await a.m.execT("x", [], { on: null }, 5000);
-  assert.deepEqual(world.execCalls, [["x", [], { on: null }]], "later calls pass no timeout");
+  await assert.rejects(a.m.execT("x", [], { on: null }, 5000), /unknown option/);
+  assert.deepEqual(world.execCalls, [["x", [], { on: null, timeout: 5000 }]]);
 });
 
 test("a run stopped by the timeout is no option error: no retry; the prs poll posts one error notice per failure", async () => {
@@ -75,7 +71,7 @@ test("a run stopped by the timeout is no option error: no retry; the prs poll po
   const { m, tasks, cx } = boot();
   for (const t of tasks.splice(0)) await t(cx);
   assert.equal(world.execCalls.filter((c) => c[1][0] === "prs").length, 1, "not retried");
-  assert.equal(m.noTimeout, false);
+  assert.equal(world.execCalls.find((c) => c[1][0] === "prs")[2].timeout, 600000);
   assert.equal(world.notices.length, 1);
   assert.equal(world.notices[0].level, "error");
   assert.match(world.notices[0].body, /was stopped/);

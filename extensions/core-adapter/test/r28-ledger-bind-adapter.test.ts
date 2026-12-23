@@ -30,6 +30,7 @@ test("R28: write rebinds, edit keeps a live binding, a write rebinds again", { s
   await edit(todo);
   assert.equal(bound(), real(r28), "ticking the backlog keeps the round ledger");
   assert.ok(a.events("guard").some((r) => r.guard === "ledger_bind" && r.decision === "skip"), "the skip is traced");
+  fs.unlinkSync(todo); // a write cannot blindly replace an existing unbound ledger
   await write(todo);
   assert.equal(bound(), real(todo));
 });

@@ -76,6 +76,17 @@ test("outside plan mode nothing changes: the same explorer launch is denied with
   assert.equal(await launch(["builder"], false), false);
 });
 
+test("edit mode checks an edit fallback outside the scratch directory but writes the literal path", (t) => {
+  const ws = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pf-plan-ws-")));
+  t.after(() => fs.rmSync(ws, { recursive: true, force: true }));
+  const scratch = "scratch\u00a0notes";
+  for (const dir of [".git", scratch, "scratch notes"]) fs.mkdirSync(path.join(ws, dir));
+  const opts = { cwd: ws, home: ws, platform: process.platform };
+  const input = { path: `${scratch}/draft.md` };
+  assert.equal(editModeBlock("write", input, "scratchpad", scratch, opts), "");
+  assert.match(editModeBlock("edit", input, "scratchpad", scratch, opts) ?? "", /refused/);
+});
+
 test("plan mode: a .workflow/ write passes the edit-mode check, a project-file write does not", (t) => {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pf-plan-ws-")));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));

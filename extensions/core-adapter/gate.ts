@@ -9,7 +9,7 @@ import { FIND_BAD, segmentAlias } from "./effects.ts";
 import { psSkipOnlyOk, readGlobSegment } from "./fastallow.ts";
 import { psWords } from "./pswords.ts";
 import * as path from "node:path";
-import { withLookupCache } from "./pathnorm.ts";
+import { toolPath, toolPathCandidates, withLookupCache } from "./pathnorm.ts";
 import type { DangerHit, GitFacts } from "./defaults.ts";
 import { PATH_KEYS, READ_PATH_TOOLS, cutFragment, dataBodies, fieldLineFloors, lineFloors, parsedPrefixes, pathFloors, pubKeyReadWords, realDeep, scanToolFloor, secretPath, segmentFloors, sshPublicKey, strongerHit, type FloorEnv, type FloorHit } from "./floors.ts";
 
@@ -21,7 +21,6 @@ import { builtinAllow, readFieldOf, ruleCallOf } from "./rulecall.ts";
 import type { ReadToolMap, RuleCall, RuleEnv } from "./rulecall.ts";
 import { pathSelfmod, shellSelfmod, type SelfmodHit } from "./selfmod.ts";
 import type { GateRoots } from "./pathrules.ts";
-import { toolPath } from "./pathnorm.ts";
 import { boundNames, harnessRebound, heredocSpans, namedOutsideExpansion, parseShell } from "./shellast.ts";
 import type { ShellSegment } from "./shellast.ts";
 import { webReadAllow } from "./webread.ts";
@@ -505,13 +504,12 @@ function gateRun(toolName: string, input: unknown, cwd: string, deps: GateDeps):
     /** The install-root ask, the protected check, a pending floor ask, then the built-in allow `builtin`. A judge-first floor hit allows nothing. */
     // set by the path and shell branches below before `ruled` runs: the ask of a write into an install or package root
     let installAsk: GateResult;
-    // `raw`: the call as spelled (a path tool): the protected check matches it too, the built-in allow only `call`
-    const ruled = (call: RuleCall, pending: FloorHit | null, builtin: (unit: number) => string | null, segments?: ShellSegment[], raw?: RuleCall): GateResult => {
-      const calls = raw ? [call, raw] : [call];
+    // The protected check sees the spelling as written and the normalized candidates; the built-in allow sees only `call`.
+    const ruled = (call: RuleCall, pending: FloorHit | null, builtin: (unit: number) => string | null, segments?: ShellSegment[], protectedCalls = [call]): GateResult => {
       // before the protected check, the built-in allows and the judge-first list: nothing there clears it
       if (installAsk) return installAsk;
       if ((!pending || pending.kind === "judge") && deps.protected?.length) {
-        const m = calls.map((c) => matchProtected(c, segments, deps.protected ?? [], { ...rules.env, ec: effectCtx0 })).find((x) => x);
+        const m = protectedCalls.map((c) => matchProtected(c, segments, deps.protected ?? [], { ...rules.env, ec: effectCtx0 })).find((x) => x);
         if (m) {
           const ids = m.entries.map((e) => e.id).join(",");
           return { ask: true, rule: `protected:${ids}`, reason: `the call touches protected target ${m.entries.map((e) => `${e.id} (${e.kind} ${e.glob})`).join(", ")}`, cause: "protected", match: m };
@@ -591,32 +589,47 @@ function gateRun(toolName: string, input: unknown, cwd: string, deps: GateDeps):
     }
     const readField = readFieldOf(readTools, toolName);
     if (PATH_TOOLS.has(toolName) || readField !== undefined) {
-      // the path fields as Pi's file tools read them (`@`, `~`, `file://`), from here on; the rules also see the spelling as written
-      const nin = PI_FILE_TOOLS.has(toolName) ? toolPathInput(inp, cwd, home, platform) : inp;
-      if (nin === null) return decided({ block: true, rule: "tool-path-unreadable", layer: "floor", reason: `pi-foreman: the path of this ${toolName} call cannot be read the way the tool reads it (a malformed file:// link), so the call is denied.` });
+      // `write` is literal; the other Pi file tools can use any of their fallback spellings. Do not select one based on the filesystem here.
+      const literal = PI_FILE_TOOLS.has(toolName) ? toolPathInput(inp, cwd, home, platform) : inp;
+      const candidates = PI_FILE_TOOLS.has(toolName) && toolName !== "write" && typeof inp.path === "string" ? toolPathCandidates(inp.path, cwd, home, platform) : [];
+      if (literal === null || candidates === null) return decided({ block: true, rule: "tool-path-unreadable", layer: "floor", reason: `pi-foreman: the path of this ${toolName} call cannot be read the way the tool reads it (a malformed file:// link), so the call is denied.` });
+      const inputs = [literal, ...candidates.slice(1).map((candidate) => ({ ...literal, path: candidate }))];
+      const calls = inputs.map((input) => ruleCallOf(toolName, input, callCtx()));
+      const raw = literal === inp ? undefined : ruleCallOf(toolName, inp, callCtx());
+      // A protected check must see all matching entries, not only the first matching fallback spelling.
+      const protectedCalls = calls.length > 1 ? [{ ...calls[0], paths: [...calls.flatMap((call) => call.paths ?? []), ...(raw?.paths ?? [])] }] : raw ? [calls[0], raw] : calls;
       // a mapped tool keeps the payload floors on every other path field (arrays included); `pattern`/`patterns` stay search patterns
       const readOnly = readField !== undefined || READ_PATH_TOOLS.has(toolName);
-      // a floor deny names the path as the caller wrote it when that spelling is denied too (the repeat stop counts equal sentences across tools)
-      const ph0n = pathFloors(nin, env, toolName, readField, readOnly);
-      const ph0r = nin === inp ? ph0n : pathFloors(inp, env, toolName, readField, readOnly);
-      const ph0 = ph0r?.kind === "deny" ? ph0r : ph0n;
-      const fh0 = readField !== undefined && ph0?.kind !== "deny" ? fieldFloors(nin, "", env, false, 0, true) : null;
-      const h = fh0?.kind === "deny" ? fh0 : (ph0 ?? fh0);
-      const scan = h?.kind === "deny" ? null : scanToolFloor(toolName, nin, cwd, env);
-      if (h && h.kind === "deny") return decided(blocked(h, toolName));
-      const hs = strongerHit(h, scan);
-      if (!roots) return decided(hs ? askFromFloor(hs) : undefined);
-      const sm = selfmodResult(pathSelfmod(toolName, nin, cwd, roots, platform), roots.child);
-      if (sm) return decided(sm);
-      if (roots.child) {
-        const cd = childDenied(toolName, nin, undefined, null, { roots, facts, platform, cwd });
-        if (cd) return decided(cd);
+      // Keep the original fragment for repeat counting, but don't treat a literal leading @ as a shell upload operand.
+      const floorInput = literal !== inp && typeof inp.path === "string" && inp.path.startsWith("@") ? { ...inp, path: literal.path } : inp;
+      const rawFloor = pathFloors(floorInput, env, toolName, readField, readOnly);
+      if (rawFloor?.kind === "deny") return decided(blocked(rawFloor, toolName));
+      const evaluatePath = (nin: Record<string, unknown>, call: RuleCall): GateOutcome => {
+        const ph = nin === inp ? rawFloor : pathFloors(nin, env, toolName, readField, readOnly);
+        const fh = readField !== undefined && ph?.kind !== "deny" ? fieldFloors(nin, "", env, false, 0, true) : null;
+        const h = fh?.kind === "deny" ? fh : (ph ?? fh);
+        if (h?.kind === "deny") return decided(blocked(h, toolName));
+        const hs = strongerHit(h, scanToolFloor(toolName, nin, cwd, env));
+        if (!roots) return decided(hs ? askFromFloor(hs) : undefined);
+        const sm = selfmodResult(pathSelfmod(toolName, nin, cwd, roots, platform), roots.child);
+        if (sm) return decided(sm);
+        if (roots.child) {
+          const cd = childDenied(toolName, nin, undefined, null, { roots, facts, platform, cwd });
+          if (cd) return decided(cd);
+        }
+        installAsk = installRootWrite(toolName, nin, undefined, null, { roots, facts, platform, cwd });
+        const pv = pathDecide(toolName, nin, cwd, roots, platform);
+        const result = ruled(call, hs, () => (pv ? pv.rule : readOnly && !pathWords(nin).some((w) => !sshPublicKey(w, env)) && pathWords(nin).length > 0 ? PUBKEY_READ_RULE : null), undefined, protectedCalls);
+        if (result) return decided(result);
+        return judgeFirstResult(hs, { tool: toolName, input: nin }, { roots, platform, cwd, facts });
+      };
+      let strictest = evaluatePath(inputs[0], calls[0]);
+      for (let i = 1; i < inputs.length; i++) {
+        if (strictest.result && "block" in strictest.result) break;
+        const next = evaluatePath(inputs[i], calls[i]);
+        if (pathOutcomeRank(next) > pathOutcomeRank(strictest)) strictest = next;
       }
-      installAsk = installRootWrite(toolName, nin, undefined, null, { roots, facts, platform, cwd });
-      const pv = pathDecide(toolName, nin, cwd, roots, platform);
-      const result = ruled(ruleCallOf(toolName, nin, callCtx()), hs, () => (pv ? pv.rule : readOnly && !pathWords(nin).some((w) => !sshPublicKey(w, env)) && pathWords(nin).length > 0 ? PUBKEY_READ_RULE : null), undefined, nin === inp ? undefined : ruleCallOf(toolName, inp, callCtx()));
-      if (result) return decided(result);
-      return judgeFirstResult(hs, { tool: toolName, input: nin }, { roots, platform, cwd, facts });
+      return strictest;
     }
     // own tools carry free text (ledger notes, plans) that may quote a floor pattern: only their prose fields skip the floors
     const proseExempt = PROSE_FIELD_TOOLS.has(toolName) || NOTE_TOOLS.has(toolName) || (deps.noteTools?.includes(toolName) ?? false);
@@ -648,7 +661,15 @@ function judgeFirstResult(h: FloorHit | null | undefined, call: Parameters<typeo
   return { result: undefined, danger, ...(labels.length ? { dangers: labels } : {}) };
 }
 
-/** The tools Pi resolves the path of with `resolveToCwd` (`@`, `~`, `file://`, unicode spaces): the gate reads their path fields as the tool does (pathnorm.ts toolPath). */
+/** A denial wins over an ask, which wins over deferring the decision or a built-in allow. A protected check can allow without asking. */
+function pathOutcomeRank({ result, danger }: GateOutcome): number {
+  if (!result) return danger ? 2 : 1;
+  if ("block" in result) return 5;
+  if ("ask" in result) return result.cause === "protected" ? 3 : 4;
+  return 0;
+}
+
+/** Pi's own file tools (the `path` field follows pathnorm.ts). */
 const PI_FILE_TOOLS = new Set(["read", "write", "edit", "ls", "grep", "find"]);
 
 /** `inp` with each path field replaced by the absolute path the tool acts on; null when one cannot be read the way Pi reads it (a malformed `file://`). */

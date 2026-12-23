@@ -172,8 +172,13 @@ export async function r11Rig(t: { after(fn: () => void | Promise<void>): void },
       await handlers.get("tool_result")!({ toolName, toolCallId: id, input, details: {}, content: [{ type: "text", text: "ok" }], isError: false }, ctx);
       return res;
     },
-    /** The tool_result of a foreman write that went through (marks a self-written ruling). */
-    wrote: (file: string) => handlers.get("tool_result")!({ toolName: "write", toolCallId: `w${++calls}`, input: { path: file }, content: [{ type: "text", text: "ok" }], isError: false }, ctx),
+    /** A foreman write of an existing fixture (marks a self-written ruling). */
+    async wrote(file: string) {
+      const call = { toolName: "write", toolCallId: `w${++calls}`, input: { path: file, content: fs.readFileSync(file, "utf8") } };
+      const blocked = await handlers.get("tool_call")!(call, ctx) as Block;
+      if (blocked?.block) throw new Error(blocked.reason);
+      return handlers.get("tool_result")!({ ...call, content: [{ type: "text", text: "ok" }], isError: false }, ctx);
+    },
     /** Any hook event through the adapter's handlers as registered. */
     fire: (name: string, event: unknown) => handlers.get(name)!(event, ctx),
     /** Every handler registered for `name`, in registration order (`fire` only runs the merged one). */

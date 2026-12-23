@@ -100,7 +100,7 @@ export function readProviderModels(dir, provider) {
 
 /**
  * The context window Pi lists for provider/id from the user's models.json (agentDir/models.json), read the way Pi applies it:
- * a `providers.<p>.models` entry with a contextWindow, then `providers.<p>.modelOverrides.<id>.contextWindow` on top (Pi's topmost
+ * a chat `providers.<p>.models` entry with a contextWindow, then `providers.<p>.modelOverrides.<id>.contextWindow` on top (Pi's topmost
  * layer). `window` is null when neither sets one; `error` when the file exists but does not parse (Pi reads it as JSON too).
  *
  * @returns {{ window: number | null, error?: string }}
@@ -116,7 +116,7 @@ export function modelsJsonWindow(agentDir, provider, id) {
   }
   const block = data?.providers?.[provider];
   if (!block || typeof block !== "object") return { window: null };
-  const entry = Array.isArray(block.models) ? block.models.find((m) => m?.id === id) : undefined;
+  const entry = Array.isArray(block.models) ? block.models.find((m) => m?.id === id && (m.type === undefined || m.type === "chat")) : undefined;
   let window = null;
   if (typeof entry?.contextWindow === "number" && entry.contextWindow > 0) window = entry.contextWindow;
   const override = block.modelOverrides?.[id]?.contextWindow;

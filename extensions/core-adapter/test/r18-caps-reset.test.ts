@@ -113,11 +113,22 @@ test("files that do not reset: the stop stays through all of them", async (t) =>
       await a.toolDoing("bash", { command: "./tools/fixup.sh" }, () => fs.writeFileSync(path.join(dir, n), "go on\n"));
       assert.ok(capRefused((await a.launch(review(3))).res), `${n} written by the shell`);
     }
-    // a write tool_result for a file (the tool wrote it): marked, brief names included
+    // Write while on the parent side of the handoff, then see the same files on its child side.
+    const child = path.join(dir, "child");
+    const parent = path.join(dir, "parent");
+    const childSide = fs.readFileSync(child, "utf8");
+    const parentSide = fs.readFileSync(parent, "utf8");
     for (const n of ["brief-y.md", "ruling-3.md"]) {
       const file = path.join(dir, n);
-      fs.writeFileSync(file, "go on\n");
-      await a.wrote(file);
+      const content = "go on\n";
+      try {
+        fs.writeFileSync(child, parentSide);
+        fs.writeFileSync(parent, childSide);
+        assert.equal(await a.toolDoing("write", { path: file, content }, () => fs.writeFileSync(file, content)), undefined);
+      } finally {
+        fs.writeFileSync(child, childSide);
+        fs.writeFileSync(parent, parentSide);
+      }
       assert.ok(capRefused((await a.launch(review(3))).res), `${n} written by the write tool`);
     }
     assert.deepEqual(a.events("cap_reset"), []);

@@ -15,11 +15,9 @@ async function askRig(t: Parameters<typeof world>[0]) {
   const w = world(t, { ceremony: { default: "standard" }, handoff: true, parent: true });
   const a = await w.adapter();
   const file = path.join(w.handoff, "ask.md");
-  let n = 0;
   const count = async (name: string) => (await w.traceEvents()).filter((e) => e.event === name && e.on === "parent" && e.kind === "parent-ask").length;
   const open = async () => {
-    fs.writeFileSync(file, ASK);
-    await a.fire("tool_result", { toolName: "write", toolCallId: `w${++n}`, input: { path: file }, details: {}, content: [{ type: "text", text: "ok" }], isError: false });
+    await a.fileCall("write", { path: file, content: ASK }, () => fs.writeFileSync(file, ASK));
     assert.equal(await count("blocked_open"), 1, "the ask is open");
   };
   const message = (from: string, crossMachine?: boolean) => a.fire("message_end", { message: { role: "custom", customType: "intercom_message", details: { from: { id: from, name: "x" }, bodyText: "go with A", message: { crossMachine, content: { text: "go with A" } } }, content: "go with A" } });

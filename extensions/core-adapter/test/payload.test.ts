@@ -25,7 +25,7 @@ test("write gate payload has an absolute file_path resolved like Pi", () => {
   const tilde = preToolPayload("write", { path: "~/a.txt", content: "" }, pc).tool_input as Record<string, unknown>;
   assert.equal(tilde.file_path, path.join(home, "a.txt"));
   const at = preToolPayload("write", { path: "@src/b.ts", content: "" }, pc).tool_input as Record<string, unknown>;
-  assert.equal(at.file_path, path.join(cwd, "src", "b.ts"));
+  assert.equal(at.file_path, path.join(cwd, "@src", "b.ts"));
 });
 
 test("spawn gate payload: tool Agent, prompt = all task text, no subagent_type", () => {

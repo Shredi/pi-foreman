@@ -4,6 +4,14 @@ An Agents view for herdr-app with the foreman rows built in under each agent tha
 shipped `agents` block in your cloned layout. Own code on the public mod API (`agents`, `terminals`, `focused`,
 `setAgentOrder`, `run`, `theme`, `exec`, `setShared`, `readTextFile`); no shipped mod source is copied.
 
+## Main files
+
+- [`mod.json`](mod.json) registers the Command Palette actions and terminal link handlers.
+- [`main.js`](main.js) renders the sidebar, Watch window, All Pages and the child float's title bar. It dispatches palette actions and applies `pane.rename` calls.
+- [`logic.js`](logic.js) tracks pane name ownership and native `AgentInfo.since` timestamps, and keeps the selected session separate from the browser view's owner.
+- [`opener.js`](opener.js) routes pages to the browser plugin or system browser; [`link.js`](link.js) handles terminal links.
+- [`child-float.js`](child-float.js) opens and cleans up the side-by-side child window. [`float-view.mjs`](float-view.mjs) starts the browser viewer on Windows without receiving the page URL.
+
 ## What it shows
 
 Agents are grouped by space (one heading per space id, groups in the order their first agent appears in `agents()`, agents in that order inside a group; the unchanged `agents()` order goes to `setAgentOrder`). Under an agent that joins
@@ -20,7 +28,13 @@ Status legend of a session's glyph (the hc status of its terminal first, then ra
 (ask, or hc blocked) > spinner (working, or own agents still run, also after the turn ended; each agent has its own row; also the running `pi-subagents` child records of `hc get <terminal> --json`, for a terminal with no radar node too, radar's runs not counted twice; a blocked record shows as **Needs you**) > filled dot (hc done: finished turn not yet seen, no agents running) > small square (background task; `⚙ <name> · <age>`) > hollow muted ring (waiting on something external;
 `⏳ <note> · <age>`) > hollow dot (idle). Ended sessions are not drawn under an agent. Each running async agent that radar does not already show (radar runs keep their own agent row) is an agent row of its own (`title · msg` from the hc record; at most 4, then `+N more`). Without a joined terminal the radar state decides.
 
-A click on an agent row focuses its pane. The footer reads "N agents · k need you". The **Open PRs** list is not in the sidebar: it lives in the watch window (below). It lists
+A click on an agent row focuses its pane. The mod uses `pane.rename` to name an unnamed pane after its Foreman session and
+remembers the names it manages across reloads. A managed name follows the next Foreman session in that pane, or returns to
+Herdr's automatic name when the session exits to a shell. Manually named panes and managed names cleared by hand are left alone.
+Status ages use Herdr's `AgentInfo.since`, so they survive reloads when a timestamp is available. If it is missing, the age
+starts when the mod first sees the status.
+
+The footer reads "N agents · k need you". The **Open PRs** list is not in the sidebar: it lives in the watch window (below). It lists
 PRs no agent works on, one foldable group per repo: the `openPrs` field of radar when the installed pi-foreman provides it, else only
 the tracked PRs of sessions that have ended or joined no agent. It is hidden when empty. A group's heading shows the repository and `N PRs` with ` · k failing` and ` · c conflicts` when there are some; a click on it folds or opens the group. Under it every PR is one line: its badge (the number in the state's colour), the conflict mark when it conflicts, then the title right after. Groups with a failing check or a conflict come first and show at most 8 PR lines, conflicts and failures first, then one "+N more" line that opens the rest of the group (until it is folded again); the other groups fold when they hold more than 15 PRs, and a group opened by hand shows all its PRs (a fold or open by hand lasts while Herdr is open). A folded group builds no PR lines. A PR's hover card is built when the pointer rests on its line, not for every line on every render. A group that fails to build falls back to the repository name and `N PRs`. There is no cap on groups and no scroll box of its own: the Agents list scrolls. With `radar.openPrs.enabled` (user or
 overlay config, on by default) radar also lists your open PRs, those with your review requested and those of configured bot
@@ -30,6 +44,8 @@ already shows is not repeated. See `docs/herdr.md#open-prs`.
 **Status strip.** Above the session list a strip shows how busy the computer is: the load guard's dot in the head line (with its reason words when amber or red; green up to the guard's limit, amber past it, red past twice; "Status" when the dot is off), then one row each for CPU (a sparkline), memory (a bar and "26 / 32 GB"), every disk ("Disk", "Disk C:", "Disk /" or the last folder; "124 GB free") and every usage limit ("Claude week", "Fable week"). All rows share the columns name, bar, percent and one extra text; the bars are pixel boxes, not text cells, with a `│` marker at the expected pace on usage rows; the reset reads "Thu 21:00" within 7 days, else "1 Dec"; a dash for a source that failed or a disk that was not found; a full red bar past 100 %. Colours are traffic lights: a calm value (cpu, memory, disk, level `ok`, a usage row with a value) is green, amber and red as the guard says; dash rows, a missing disk, the stale line and the labels stay grey. A click on its header folds it to one line, `● ok  CPU 42%  Mem 71%  Disk 78%`. With no session measuring it reads "● no session measuring"; an older foreman, or `sidebar.strip.enabled: false`, draws no strip. It shows the local computer only (a remote machine's `strip` is ignored). The data is the `strip` field of `foreman radar --json`; which parts show, the disks and the usage rows are configured in foreman's `sidebar.strip` (see `docs/herdr.md#status-strip`), not in a prop.
 
 ## Install
+
+Minimum: Herdr app 0.1.21+ and `herdr-core` 0.1.23+. The optional `herdr-web-browser` plugin needs version 1.8.1+.
 
 1. Copy this folder to `~/.config/herdr-app/mods/pi-foreman/`.
 2. `herdr-app do layout.clone '{"name":"main","as":"foreman"}'`
@@ -63,7 +79,7 @@ is ignored), every 3 s for this computer and every 15 s per remote space (`exec`
 execs in flight per remote machine (the radar read first, `hc get` calls one slot at most, a PR or watch poll one slot); the rest wait in a queue of
 the mod. A poll whose `exec` has not settled is never issued again, and the watchdogs (35 s for radar) count from the moment the exec starts, not from the queue. A failed or garbled
 read (also of `hc get`) keeps the last good data of any machine for any number of misses (a remote machine is marked stale after 3 minutes; locally, polling stays at 3 s and a dim "last update HH:MM:SS" line shows under the title once the data is older than 10 s); if a machine never read good (no `foreman`, non-zero exit or bad JSON), the space shows one dim line "No foreman radar on
-<machine> (set props.foreman)" and the mod retries every 30 s. The mod runs `foreman radar --json`, `foreman prs poll --json`, `hc get` and the opener; it never writes a file, and `foreman prs poll` fetches.
+<machine> (set props.foreman)" and the mod retries every 30 s. `foreman prs poll` fetches the PR data; the mod reads it via radar.
 
 `foreman prs poll --json` (the PR tracker) runs per machine 30 s after its previous run ended and is given up after 20 min. It polls the
 tracked PRs and the PR search and writes the files the radar reads, so the PR lines and badges follow GitHub even when no Pi session runs;
@@ -81,23 +97,29 @@ remote nodes and nodes already matched are skipped.
 
 ## PR links
 
-The only other thing the mod runs is the platform opener (`open` on macOS, `xdg-open` on Linux, `rundll32 url.dll,FileProtocolHandler`
-on Windows, never through `cmd` or a shell), on a PR line click, and only for an `https://` URL made of URL characters: no
+A PR line click runs the platform opener (`open` on macOS, `xdg-open` on Linux, `rundll32 url.dll,FileProtocolHandler`
+on Windows, never through `cmd` or a shell), and only for an `https://` URL made of URL characters: no
 whitespace, no `& | ^ < > " '`, no control characters. The URL is taken from radar: a `url` on the PR, else `<repository
 URL>/pull/<number>` from an `https://` `repoUrl`/`repo` that radar provides. The mod never derives a URL from a git remote. An opener that exits non-zero or cannot run raises an error notice "Could not open the link" with the exit code and the first error line.
 A PR line opens the PR page when the installed pi-foreman reports PR URLs (the `url` of a PR dot in `foreman radar --json`); with an older pi-foreman that gives neither, lines stay plain.
 
 ## Watch window
 
-A bell in the title row opens a floating window (`openOverlay`, kind window, kept across restarts until its × closes it) with four parts: CI failures, Issues (sources with `kind: "issues"`) (from the programs of foreman's `sidebar.watch.sources`, user or overlay config only), Bot PRs and Open PRs. The bell shows the count of items new since the window was last opened; in the window a new or changed row has a `new`/`changed` badge and a reason line, and Open PRs leaves out the PRs a session row of the sidebar already shows. The window is a second copy of this mod (props `{"view": "watch"}`): it reads the shared keys `pi-foreman.watch`, `pi-foreman.watch-clock` and `pi-foreman.watch-seen`, starts no program, writes no radar, watch or clock key, sets no Agents order and posts no notice; only the sidebar copy polls (`foreman watch poll --json` on a machine whose radar has `watchSources` above 0, 30 s after the previous run) and publishes. Only the window copy writes `pi-foreman.watch-seen`. The app command `pi-foreman:watch` (bind e.g. `"alt-w": "pi-foreman:watch"` in keys.json) opens the window like a bell click; only the sidebar copy listens. See `docs/herdr.md#watch-window`.
+A bell in the title row opens a floating window (`openOverlay`, kind window, kept across restarts until its × closes it) with four parts: CI failures, Issues (sources with `kind: "issues"`) (from the programs of foreman's `sidebar.watch.sources`, user or overlay config only), Bot PRs and Open PRs. The bell shows the count of items new since the window was last opened; in the window a new or changed row has a `new`/`changed` badge and a reason line, and Open PRs leaves out the PRs a session row of the sidebar already shows. The window is a second copy of this mod (props `{"view": "watch"}`): it reads the shared keys `pi-foreman.watch`, `pi-foreman.watch-clock` and `pi-foreman.watch-seen`, starts no program, writes no radar, watch or clock key, sets no Agents order and posts no notice; only the sidebar copy polls (`foreman watch poll --json` on a machine whose radar has `watchSources` above 0, 30 s after the previous run) and publishes. Only the window copy writes `pi-foreman.watch-seen`. The app command `pi-foreman.watch` (bind e.g. `"alt-w": "pi-foreman.watch"` in `keys.json`) opens the window like a bell click; only the sidebar copy listens. See [Watch window](../../../docs/herdr.md#watch-window).
+
+The Command Palette's **Foreman** group also has `pi-foreman.plan`, `pi-foreman.note` and `pi-foreman.pages` for the focused
+session's plan, latest note and All Pages. See [Command palette](../../../docs/herdr.md#command-palette).
 
 ## Page buttons
 
 A session card with a `show` dir has a second line: the first PR row, else the status or waits text, else the newest page, else `no pages yet`; and a group of three
 buttons (plan, newest note, list). `pages.json` of `show.dir` is read with `readTextFile` (every 30 s or when the plan/note version hint moves; a remote show
-without either, every 5 minutes). A click opens the page with `opener.js`: the herdr-web-browser plugin (`--owner`, one view per tab) when found, else the system
-browser. The shared keys are `pi-foreman.seen`, `pi-foreman.pageRoots` and `pi-foreman.browserOwner`. `link.js` opens page links of a terminal the same way
-(`link_handlers` in `mod.json`). When the shown layout still has a `pi-foreman-plan` block the mod posts one notice that the pages moved. See `docs/herdr.md#pages-in-the-sidebar`.
+without either, every 5 minutes). A page click focuses the local session's pane and uses one browser view per tab when the plugin
+is available. A local child without a pane opens beside the page in a float, or in a terminal peek with the page in the system
+browser if the float is unavailable. A remote page opens in the system browser and focuses or peeks an existing local attach
+only. The shared keys for pages include `pi-foreman.seen`, `pi-foreman.pageRoots` and `pi-foreman.browserOwner`. Terminal links
+use `link.js` (`link_handlers` in `mod.json`), not the child float. When the shown layout still has a `pi-foreman-plan` block the
+mod posts one notice that the pages moved. See [Pages in the sidebar](../../../docs/herdr.md#pages-in-the-sidebar).
 
 ## Limits
 

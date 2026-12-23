@@ -1,85 +1,174 @@
 #!/usr/bin/env node
-// `npm run test:ci`: every check CI runs that a local machine can run, in CI's order except that lint-ts sits after typecheck here (in CI it runs next to ruff) (unit, ruff, node, installer, typecheck, lint-ts, replay, bench).
-// The fresh-install job stays out (it needs the network). One line per step; exits 1 when a step fails.
-// The unit and node steps go through scripts/foreman_test_run.mjs and run with inherited output, so the runner's run id and lock-wait lines show; FOREMAN_TEST_TIMEOUT applies to each of them.
-// Replay is the slow step (scripts/replay_run.mjs runs the modules in parallel and prints its wall time). `--only <step>` runs one step (any name above).
-import { spawnSync } from "node:child_process";
+// `npm run test:ci` holds the test queue once and runs the local CI steps one after another in STEPS order.
+// The fresh-install job stays out (it needs the network). The timed summary follows, with the captured tail of each failure; exits 1 on failure.
+// `--only <step>` runs one step. FOREMAN_TEST_TIMEOUT applies to the whole queue run.
+import { spawn, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { pickTrialResult } from "./foreman_ci_bench.mjs";
+import { testStateDir } from "./foreman_test_groups.mjs";
+import { killTree, lockDisabled, outerHolds } from "./foreman_test_run.mjs";
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const script = fileURLToPath(import.meta.url);
+const root = path.resolve(path.dirname(script), "..");
 const py = process.platform === "win32" ? "python" : "python3";
 const npm = process.platform === "win32" ? "npm.cmd" : "npm";
 
-/** Runs a command in the repo root with its output captured; the caller shows it only on a failure. */
-function exec(cmd, args, env = {}) {
-  const r = spawnSync(cmd, args, { cwd: root, env: { ...process.env, ...env }, encoding: "utf8", maxBuffer: 512 * 1024 * 1024, windowsHide: true });
-  return { ok: r.status === 0, status: r.status, out: `${r.stdout ?? ""}${r.stderr ?? ""}` };
+// Repository-local overrides from `git rev-parse --local-env-vars`, plus checkout discovery overrides. Config from the environment
+// (GIT_CONFIG_PARAMETERS, GIT_CONFIG_COUNT/KEY_n/VALUE_n) stays: it carries the foreman's hardening such as core.fsmonitor=false.
+const checkoutGitEnv = new Set([
+  "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CONFIG",
+  "GIT_OBJECT_DIRECTORY", "GIT_DIR", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE", "GIT_GRAFT_FILE",
+  "GIT_INDEX_FILE", "GIT_NO_REPLACE_OBJECTS", "GIT_REPLACE_REF_BASE", "GIT_PREFIX", "GIT_SHALLOW_FILE",
+  "GIT_COMMON_DIR", "GIT_CEILING_DIRECTORIES", "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+]);
+
+/** Let Git discover the checkout from the subprocess cwd, not the caller's repository. */
+export function withoutCheckoutGitEnv(env) {
+  return Object.fromEntries(Object.entries(env).filter(([key]) => {
+    const name = process.platform === "win32" ? key.toUpperCase() : key;
+    return !checkoutGitEnv.has(name);
+  }));
 }
 
-/** Runs a command in the repo root with its output inherited (the test runner prints its run id there). */
-function execInherited(cmd, args) {
-  const { FOREMAN_TEST_DETACH: _detach, ...env } = process.env; // a detached run would return before the suite ends
-  const r = spawnSync(cmd, args, { cwd: root, env, stdio: "inherit", windowsHide: true, shell: process.platform === "win32" && cmd.endsWith(".cmd") });
-  return { ok: r.status === 0, status: r.status, out: "" };
+const win = process.platform === "win32";
+/** The running step child; a signal to this process reaches it before it exits. */
+let running;
+/** The first SIGINT, SIGTERM or SIGHUP: after it no step and no child starts. */
+let stopSignal;
+
+/** POSIX: the signal goes to the child's process group, its whole step. Windows: taskkill /T /F of the child's tree. */
+function stopChild(child, sig) {
+  if (child.pid === undefined) return;
+  if (win) void killTree(child.pid);
+  else {
+    try {
+      process.kill(-child.pid, sig);
+    } catch {}
+  }
 }
 
-/** Runs a step's command with the output mode its `inherited` field in STEPS names. */
-const runCmd = (inherit, cmd, args) => (inherit ? execInherited(cmd, args) : exec(cmd, args));
+/** Resolves once no process of the process group `pgid` is left (POSIX). */
+async function groupGone(pgid) {
+  for (;;) {
+    try {
+      process.kill(-pgid, 0);
+    } catch (e) {
+      if (e.code === "ESRCH") return;
+    }
+    await new Promise((r) => setTimeout(r, 50));
+  }
+}
+
+/** A foreground step in the repo root, with stdout and stderr captured. On POSIX the step runs in its own process group. */
+export function launch(cmd, args, extraEnv = {}) {
+  const { FOREMAN_TEST_DETACH: _detach, ...env } = withoutCheckoutGitEnv({ ...process.env, ...extraEnv });
+  return new Promise((resolve) => {
+    if (stopSignal) {
+      resolve({ ok: false, status: null, out: `not started: test:ci got ${stopSignal}\n` });
+      return;
+    }
+    let child;
+    try {
+      child = spawn(cmd, args, { cwd: root, env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true, detached: !win, shell: win && cmd.endsWith(".cmd") });
+    } catch (error) {
+      resolve({ ok: false, status: null, error, out: `${error.message}\n` });
+      return;
+    }
+    running = child;
+    const stdout = [];
+    const stderr = [];
+    child.stdout?.setEncoding("utf8").on("data", (d) => stdout.push(d));
+    child.stderr?.setEncoding("utf8").on("data", (d) => stderr.push(d));
+    let error;
+    child.on("error", (e) => { error = e; });
+    child.on("close", async (status) => {
+      // Stopped by a signal: wait for the rest of the step's process group too (a runner may exit before its own children).
+      if (stopSignal && !win && child.pid !== undefined) await groupGone(child.pid);
+      if (running === child) running = undefined;
+      resolve({ ok: status === 0 && !error, status, error, out: stdout.join("") + stderr.join("") + (error ? `${error.message}\n` : "") });
+    });
+  });
+}
+
+// Below the 5 s after which foreman_test_run.mjs kills this process: by then every step group, orphans included, must be gone.
+const STOP_GRACE_MS = 3000;
+
+/**
+ * Until the returned function is called, SIGINT, SIGTERM and SIGHUP stop new steps and reach the running child; a step still
+ * running STOP_GRACE_MS after the first signal gets SIGKILL.
+ */
+function stopOnSignals() {
+  const handlers = ["SIGINT", "SIGTERM", "SIGHUP"].map((sig) => [sig, () => {
+    if (!stopSignal) {
+      stopSignal = sig;
+      setTimeout(() => {
+        if (running) stopChild(running, "SIGKILL");
+      }, STOP_GRACE_MS).unref();
+    }
+    if (running) stopChild(running, sig);
+  }]);
+  for (const [sig, h] of handlers) process.on(sig, h);
+  return () => {
+    for (const [sig, h] of handlers) process.off(sig, h);
+  };
+}
 
 const tail = (out) => out.trimEnd().split("\n").slice(-60).join("\n");
 
-function unit(inherit) {
-  const r = runCmd(inherit, npm, ["test"]);
-  return { status: r.ok ? "pass" : "fail", line: r.ok ? "npm test" : `npm test exit ${r.status}` };
+async function unit() {
+  const r = await launch(npm, ["test"]);
+  return { status: r.ok ? "pass" : "fail", line: r.ok ? "npm test" : `npm test exit ${r.status}`, out: r.out };
 }
 
-function ruff() {
-  if (!exec("ruff", ["--version"]).ok) return { status: "skip", line: "ruff is not installed, so the lint is skipped; install it with python -m pip install -r .github/lint-requirements.txt" };
-  const r = exec("ruff", ["check", "."]);
+async function ruff() {
+  const version = await launch("ruff", ["--version"]);
+  if (version.error && version.error.code !== "ENOENT") return { status: "fail", line: `exit ${version.status}`, out: version.out };
+  if (!version.ok) return { status: "skip", line: "ruff is not installed, so the lint is skipped; install it with python -m pip install -r .github/lint-requirements.txt" };
+  const r = await launch("ruff", ["check", "."]);
   return { status: r.ok ? "pass" : "fail", line: r.ok ? "ruff check ." : `exit ${r.status}`, out: r.out };
 }
 
-function nodeTests(inherit) {
-  const r = runCmd(inherit, npm, ["run", "test:node"]);
-  return { status: r.ok ? "pass" : "fail", line: r.ok ? "npm run test:node" : `npm run test:node exit ${r.status}` };
+async function nodeTests() {
+  const r = await launch(npm, ["run", "test:node"]);
+  return { status: r.ok ? "pass" : "fail", line: r.ok ? "npm run test:node" : `npm run test:node exit ${r.status}`, out: r.out };
 }
 
-function typecheck() {
-  const r = exec(npm, ["run", "typecheck"]);
+async function typecheck() {
+  const r = await launch(npm, ["run", "typecheck"]);
   return { status: r.ok ? "pass" : "fail", line: r.ok ? "tsc --noEmit" : `exit ${r.status}`, out: r.out };
 }
 
-function lintTs() {
-  const r = exec(npm, ["run", "lint:ts"]);
+async function lintTs() {
+  const r = await launch(npm, ["run", "lint:ts"]);
   return { status: r.ok ? "pass" : "fail", line: r.ok ? "oxlint --type-aware" : `exit ${r.status}`, out: r.out };
 }
 
-function replay() {
+async function replay() {
   const cli = path.join(root, "node_modules", "@earendil-works", "pi-coding-agent", "dist", "bundle", "cli.js");
   if (!fs.existsSync(cli)) return { status: "fail", line: `Pi CLI missing at ${cli} (run npm install)`, out: "" };
-  const r = exec(process.execPath, ["scripts/replay_run.mjs"], { FOREMAN_PI_CLI: cli, FOREMAN_REPLAY_REQUIRED: "1" });
+  const r = await launch(process.execPath, ["scripts/replay_run.mjs"], { FOREMAN_PI_CLI: cli, FOREMAN_REPLAY_REQUIRED: "1" });
   const counts = /replay modules: (\d+) passed, (\d+) failed/.exec(r.out);
   return { status: r.ok ? "pass" : "fail", line: counts ? `${counts[1]} modules passed, ${counts[2]} failed` : `exit ${r.status}`, out: r.out };
 }
 
-function installer() {
+async function installer() {
   const files = fs.readdirSync(path.join(root, "tests", "installer")).filter((f) => f.endsWith(".test.mjs")).map((f) => `tests/installer/${f}`);
-  const r = exec(process.execPath, ["--import", "./tests/installer/_hermetic-env.mjs", "--test", ...files]);
+  const r = await launch(process.execPath, ["--import", "./tests/installer/_hermetic-env.mjs", "--test", ...files]);
   const pass = /^(?:# |ℹ )pass (\d+)/m.exec(r.out); // TAP prints `# pass N`, the spec reporter `ℹ pass N`
   const fail = /^(?:# |ℹ )fail (\d+)/m.exec(r.out);
   return { status: r.ok ? "pass" : "fail", line: pass && fail ? `${pass[1]} passed, ${fail[1]} failed` : r.ok ? "node --test" : `exit ${r.status}`, out: r.out };
 }
 
-function bench() {
-  const lookup = spawnSync(process.platform === "win32" ? "where" : "which", ["harbor"], { stdio: "ignore", windowsHide: true });
-  if (lookup.status !== 0) return { status: "skip", line: "harbor is not on PATH (the bench probe needs Harbor)" };
-  const jobs = fs.mkdtempSync(path.join(os.tmpdir(), "pf-ci-bench-"));
+async function bench() {
+  const lookup = await launch(process.platform === "win32" ? "where" : "which", ["harbor"]);
+  if (lookup.error) return { status: "fail", line: `exit ${lookup.status}`, out: lookup.out };
+  if (!lookup.ok) return { status: "skip", line: "harbor is not on PATH (the bench probe needs Harbor)" };
+  const jobs = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), "pf-ci-bench-"));
   try {
-    const r = exec(py, ["scripts/foreman_bench.py", "run", "--preset", "bench/presets/smoke.json", "--rows", "foreman-fake", "--task", "detach-probe", "--jobs-dir", jobs], { HARBOR_TELEMETRY: "off" });
+    const r = await launch(py, ["scripts/foreman_bench.py", "run", "--preset", "bench/presets/smoke.json", "--rows", "foreman-fake", "--task", "detach-probe", "--jobs-dir", jobs], { HARBOR_TELEMETRY: "off" });
     if (!r.ok) return { status: "fail", line: `bench run exit ${r.status}`, out: r.out };
     const result = pickTrialResult(jobs);
     if (result === null) return { status: "fail", line: "no result.json for detach-probe", out: r.out };
@@ -91,42 +180,80 @@ function bench() {
   }
 }
 
-/** The steps in CI order; `inherited` ones print their own output (the test runner), the others are captured and shown on a failure. */
+/** The order in which the steps run and in which the summary lists them. */
 export const STEPS = [
-  { name: "unit", run: unit, inherited: true },
-  { name: "ruff", run: ruff, inherited: false },
-  { name: "node", run: nodeTests, inherited: true },
-  { name: "installer", run: installer, inherited: false },
-  { name: "typecheck", run: typecheck, inherited: false },
-  { name: "lint-ts", run: lintTs, inherited: false },
-  { name: "replay", run: replay, inherited: false },
-  { name: "bench", run: bench, inherited: false },
+  { name: "unit", run: unit },
+  { name: "ruff", run: ruff },
+  { name: "node", run: nodeTests },
+  { name: "installer", run: installer },
+  { name: "typecheck", run: typecheck },
+  { name: "lint-ts", run: lintTs },
+  { name: "replay", run: replay },
+  { name: "bench", run: bench },
 ];
 
-function main() {
-  const argOnly = process.argv.indexOf("--only");
-  const only = argOnly === -1 ? null : process.argv[argOnly + 1];
-  if (only !== null && !STEPS.some((st) => st.name === only)) {
-    console.error(`unknown step ${only}; one of ${STEPS.map((st) => st.name).join(", ")}`);
-    process.exit(2);
+const secondsSince = (started) => ((performance.now() - started) / 1000).toFixed(1);
+
+export async function runSteps(only, steps = STEPS) {
+  const started = performance.now();
+  const results = [];
+  for (const { name, run } of steps) {
+    if (only !== null && name !== only) continue;
+    if (stopSignal) break;
+    const stepStarted = performance.now();
+    let r;
+    try {
+      r = await run();
+    } catch (error) {
+      r = { status: "fail", line: "step threw", out: `${error instanceof Error ? error.message : String(error)}\n` };
+    }
+    results.push({ ...r, name, secs: secondsSince(stepStarted) });
   }
+  const wall = secondsSince(started);
   let failed = 0;
-  for (const step of STEPS) {
-    if (only !== null && only !== step.name) continue;
-    const started = Date.now();
-    const r = step.run(step.inherited);
-    const secs = ((Date.now() - started) / 1000).toFixed(1);
-    console.log(`${r.status.toUpperCase().padEnd(4)} ${step.name}: ${r.line} (${secs}s)`);
+  for (const r of results) {
+    console.log(`${r.status.toUpperCase().padEnd(4)} ${r.name}: ${r.line} (${r.secs}s)`);
     if (r.status === "fail") {
       failed += 1;
       if (r.out) console.log(tail(r.out));
     }
   }
+  console.log(`test:ci total wall time: ${wall}s`);
   if (failed > 0) {
     console.log(`test:ci failed: ${failed} step(s)`);
-    process.exit(1);
+    return 1;
   }
   console.log("test:ci passed");
+  return 0;
 }
 
-if (process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url))) main();
+async function main(args) {
+  const argOnly = args.indexOf("--only");
+  const only = argOnly === -1 ? null : args[argOnly + 1];
+  if (only !== null && !STEPS.some((st) => st.name === only)) {
+    console.error(`unknown step ${only}; one of ${STEPS.map((st) => st.name).join(", ")}`);
+    return 2;
+  }
+  if (!lockDisabled() && !outerHolds(process.env.FOREMAN_TEST_OUTER_RUN, process.env)) {
+    const { FOREMAN_TEST_DETACH: _detach, ...env } = withoutCheckoutGitEnv(process.env);
+    // Key the run to the tested checkout without moving the caller's queue, logs or temp files.
+    env.FOREMAN_TEST_LOCK_DIR = path.resolve(testStateDir(env));
+    if (env.FOREMAN_OUT) env.FOREMAN_OUT = path.resolve(env.FOREMAN_OUT);
+    const tmp = os.tmpdir();
+    if (!path.isAbsolute(tmp)) env[process.platform === "win32" ? "TEMP" : "TMPDIR"] = path.resolve(tmp);
+    const r = spawnSync(process.execPath, [path.join(root, "scripts", "foreman_test_run.mjs"), "--generic", "--", process.execPath, script, ...args], { cwd: root, env, stdio: "inherit", windowsHide: true });
+    if (r.error) console.error(r.error.message);
+    return r.status ?? 1;
+  }
+  const off = stopOnSignals();
+  try {
+    const code = await runSteps(only);
+    if (!stopSignal) return code;
+    console.log(`test:ci stopped by ${stopSignal}`);
+    return 128 + (os.constants.signals[stopSignal] ?? 0);
+  } finally {
+    off();
+  }
+}
+
+if (process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(script)) process.exitCode = await main(process.argv.slice(2));

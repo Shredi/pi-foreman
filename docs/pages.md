@@ -29,7 +29,7 @@ Served links appear in UI lines only, never in a tool result, a project file or 
 - one notify line after `foreman_show` (`Note page: <url>`); the tool result text stays as it was;
 - one notify line for the latest FAIL at a [review cap](review.md#re-review-after-a-fail) (`Review page: <url>`); the refusal says only that the owner got the page and includes the chat form;
 - the brief link of the `foreman session open` dialog;
-- the herdr-app sidebar: a page button of a local session runs `foreman pages url <page file>` and opens the URL it prints (in the browser pane when the herdr-web-browser plugin is found); a Cmd/Ctrl-click on such a link in a terminal does the same through the mod's link handler.
+- the herdr-app sidebar: a page button of a local session runs `foreman pages url <page file>` and opens the URL it prints. With the optional browser plugin, the page opens in the tab's browser view or beside a pane-less child in a float; see [Pages in the sidebar](herdr.md#pages-in-the-sidebar). A Cmd/Ctrl-click on a served link in a terminal uses the mod's terminal link handler instead.
 
 Under a clickable link the dialog's dim line still shows the file link. An agent that runs `foreman pages url <page file>` itself sees the URL of that one page in its tool result; the command answers only for a page file of a show `pages/` folder (see Threat statement).
 
@@ -78,7 +78,7 @@ Under WSL a Windows browser reaches the server through WSL's localhost forwardin
 
 ## Remote sessions
 
-A session on a remote machine (`PI_FOREMAN_REMOTE_PARENT=1` or `SSH_CONNECTION` set) keeps file links, because a loopback link would point at the wrong machine, unless that machine has its own `pages.server.baseUrl` set. The sidebar mod (`integrations/herdr-app/pi-foreman`, its page buttons and link handler) asks `foreman pages url` for local sessions only; a remote session's page is copied and opened as before.
+A session on a remote machine (`PI_FOREMAN_REMOTE_PARENT=1` or `SSH_CONNECTION` set) keeps file links, because a loopback link would point at the wrong machine, unless that machine has its own `pages.server.baseUrl` set. The sidebar mod asks `foreman pages url` for local sessions only. For a remote session, its buttons open a copy in the system browser.
 
 ## Fallback
 

@@ -38,7 +38,7 @@ npm install -g @earendil-works/pi-coding-agent@<pi-version>
 
 On another Linux distribution, install Node 22.19+, Python 3.13+ and git with its package manager, then the Pi line.
 
-This checkout needs Node 22.19+, Pi 1.10 or a newer 1.x on `PATH` (a newer minor only warns) and Python 3.13+; check the selected release tag for its requirements. npm 11.9 to 11.12 cannot install pi-foreman (see [npm stops with EALLOWGIT](#npm-stops-with-eallowgit)); use npm 10, npm 11.8 or older, or npm 11.13 and later. CI tests the minimum, Node 22, on Linux, macOS and Windows, and Node 26 on Linux. pi-foreman is a [Pi package](https://pi.dev/docs/latest/packages):
+This checkout needs Node 22.19+, Pi 1.11 or a newer 1.x on `PATH` (a newer minor only warns) and Python 3.13+; check the selected release tag for its requirements. npm 11.9 to 11.12 cannot install pi-foreman (see [npm stops with EALLOWGIT](#npm-stops-with-eallowgit)); use npm 10, npm 11.8 or older, or npm 11.13 and later. CI tests the minimum, Node 22, on Linux, macOS and Windows, and Node 26 on Linux. pi-foreman is a [Pi package](https://pi.dev/docs/latest/packages):
 
 ```sh
 pi install git:github.com/Shredi/pi-foreman@<tag>    # exact tag of GitHub's published Latest release; check its Pi requirements

@@ -15,6 +15,17 @@ test("the run cap defaults to 60 min for npm run test:ci and 30 for any other ru
   assert.equal(runCapMinutes({ env: {}, cmd: "node", args: ["--test", "a.test.mjs"] }), 30);
 });
 
+test("the direct Node test:ci command has the full-suite cap only without step arguments or an override", () => {
+  const args = [path.join("scripts", "foreman_ci.mjs")];
+  for (const cmd of ["node", process.execPath]) {
+    assert.equal(runCapMinutes({ env: {}, cmd, args }), 60);
+    assert.equal(runCapMinutes({ env: {}, cmd, args: [path.join(ROOT, args[0])] }), 60);
+    assert.equal(runCapMinutes({ env: {}, cmd, args: [...args, "--only", "unit"] }), 30);
+    assert.equal(runCapMinutes({ env: {}, cmd, args, targeted: true }), 30);
+    assert.equal(runCapMinutes({ env: { FOREMAN_TEST_LOCK_MAX_MINUTES: "15" }, cmd, args }), 15);
+  }
+});
+
 test("FOREMAN_TEST_LOCK_MAX_MINUTES overrides the default, an invalid value does not", () => {
   assert.equal(runCapMinutes({ env: { FOREMAN_TEST_LOCK_MAX_MINUTES: "5" }, cmd: "npm", args: ["run", "test:ci"] }), 5);
   assert.equal(runCapMinutes({ env: { FOREMAN_TEST_LOCK_MAX_MINUTES: "0.5" }, cmd: "node", args: [] }), 0.5);

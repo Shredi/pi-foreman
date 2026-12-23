@@ -5,7 +5,7 @@ import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { baseFloorEnv, gateEvaluate } from "../gate.ts";
 import type { GateResult } from "../gate.ts";
 import type { GateRoots } from "../pathrules.ts";
@@ -96,8 +96,11 @@ test("main: the path tools write, edit and foreman_move are asked for a root, re
     assert.notEqual(gate(tool, { ...input }), IR, tool);
 });
 
-test("main: a write spelled with @, a .. segment or file:// into a root is asked too", () => {
-  assert.equal(gate("write", { path: `@${I}/a`, content: "x" }), IR);
+test("main: a write with .. or file:// still asks for an install root; @ is literal", () => {
+  const relative = "../../lib/pi-coding-agent/a";
+  assert.equal(gate("write", { path: relative, content: "x" }), IR);
+  assert.equal(gate("write", { path: `@${relative}`, content: "x" }), "allow:path-write-worktree");
+  assert.equal(gate("write", { path: pathToFileURL(path.join(inst, "a")).href, content: "x" }), IR);
   assert.equal(gate("write", { path: `${I}/dist/../a`, content: "x" }), IR);
   assert.equal(gate("write", { path: `${W}/src/../../../lib/pi-coding-agent/a`, content: "x" }), IR);
   assert.notEqual(gate("write", { path: `${W}/src/../a`, content: "x" }), IR);

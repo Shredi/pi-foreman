@@ -2,8 +2,8 @@
   "schema": 1,
   "pi": {
     "name": "@earendil-works/pi-coding-agent",
-    "version": "1.10.0",
-    "range": "1.10.x",
+    "version": "1.11.0",
+    "range": "1.11.x",
     "mode": "checked",
     "notes": "https://github.com/earendil-works/pi/releases/tag/v{version}"
   },

@@ -11,13 +11,13 @@ const turn = async (a: Rig): Promise<R> => (await a.fire("agent_before_settle", 
 const kinds = (r: R) => (r?.entries ?? []).map((e) => e.customType);
 
 test("a standing checkout removed after the pass-through does not start a new count; a new FAIL does", async (t) => {
-  const { a, w } = await setup(t);
+  const { a, w } = await setup(t, { ceremony: { requireTriage: false, foremanEdits: "bounded" } });
   const b = worktree(w, "wtb");
   w.state.answer = "allow once";
   await build(a, {}, b); // wtb stands
   const file = path.join(w.project, "own.ts"); // an edit in the own checkout: it blocks (built, no review) and is dirty, so nothing covers it
-  fs.writeFileSync(file, "export const o = 1;\n");
-  await a.fire("tool_result", { toolName: "write", toolCallId: "e1", input: { path: file, content: "x\n" }, details: {}, content: [{ type: "text", text: "ok" }], isError: false });
+  const content = "export const o = 1;\n";
+  await a.fileCall("write", { path: file, content }, () => fs.writeFileSync(file, content));
   await tick(300);
   const first = await turn(a);
   assert.equal(first?.continue, true);

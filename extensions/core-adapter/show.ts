@@ -34,7 +34,7 @@ import { createEngine, DIAGRAMS_DIR, diagramName, renderSidecars, scanFences, si
 import type { Diagram, Engine, Fence } from "./mermaid.ts";
 import { EVENTS_MAX, fileOfId, foldPlanSection, NOTES_KEPT, noteId, PAGES_DIR, PAGES_JSON, parsePagesJson, renderHtmlPlanPage, renderPage } from "./pages.ts";
 import type { PageEntry, PageEvent, PagesIndex, Svgs } from "./pages.ts";
-import { resolveToolPath } from "./payload.ts";
+import { resolveTaskReference, resolveToolPath } from "./payload.ts";
 import { planPathsOf } from "./planreview.ts";
 import { workspaceOf } from "./python.ts";
 import { realDeep } from "./triage.ts";
@@ -564,7 +564,7 @@ export class Show {
     if (this.trackedHtml() && this.namesHandoff(task)) return this.tracked ?? (this.meta?.path ? { kind: "scratch", path: this.meta.path } : null); // the review of the child's text copy is the review of its page
     const f = fold(this.init.platform);
     const named = planPathsOf(planReviewFiles(task, null), this.init.scratchDir)
-      .map((p) => resolveToolPath(p, this.init.cwd, this.init.home))
+      .map((p) => resolveTaskReference(p, this.init.cwd, this.init.home))
       .flatMap((abs) => {
         const r = abs && isPlanPath(abs, this.planOpts) ? readPlan(abs, this.planOpts) : null;
         return r && "plan" in r ? [r.plan.path] : []; // a page and its copy: the page's path

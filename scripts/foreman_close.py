@@ -764,7 +764,9 @@ def base_ci_line(ci):
     if st == "green":
         return head + "green"
     if st == "red":
-        return head + "red: " + (", ".join(ci.get("failed") or []) or "no job named")
+        cancelled = [x for x in ci.get("cancelled") or [] if x]  # a name that is empty after _ci_text gets no label
+        return (head + "red: " + (", ".join(ci.get("failed") or []) or "no job named")
+                + ("; cancelled or not started: " + ", ".join(cancelled) if cancelled else ""))
     if st == "running":
         return head + "running"
     if st == "cancelled":

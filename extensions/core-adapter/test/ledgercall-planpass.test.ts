@@ -28,7 +28,7 @@ const markV = async (a: Rig): Promise<string> => {
 };
 const LEDGER = "# Ledger: x\nTier: standard\n\n- [x] 1. item\n- [ ] V. fresh-eyes verification passed\n";
 const planned = async (t: Parameters<typeof setup>[0], verdict: "PASS" | "FAIL" = "PASS") => {
-  const s = await setup(t);
+  const s = await setup(t, { ceremony: { requireTriage: false, foremanEdits: "bounded" } });
   await s.a.writeLedger(LEDGER);
   assert.equal(await s.a.review(verdict), null);
   await tick(100);
@@ -71,7 +71,11 @@ test("wiring: refused with a builder launched (running, then completed)", async 
 
 test("wiring: refused with a project edit counted", async (t) => {
   const { a, w } = await planned(t);
-  await a.fire("tool_result", { toolName: "write", toolCallId: "e1", input: { path: path.join(w.project, "src", "x.ts"), content: "x\n" }, details: {}, content: [{ type: "text", text: "ok" }], isError: false });
+  const file = path.join(w.project, "src", "x.ts");
+  await a.fileCall("write", { path: file, content: "x\n" }, () => {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, "x\n");
+  });
   assert.match(await markV(a), /V closes after a reviewer PASS that still stands/);
 });
 

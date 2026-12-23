@@ -1,6 +1,4 @@
-// Guard round 1, step 2: the gate reads the path of a write, edit, read, ls, grep or find call the way Pi's tool does (`@`, `~`, `file://`, unicode spaces),
-// through pathnorm.ts `toolPath`. Rows: toolPath against Pi's function; the child fence and the main session's verdicts for each spelling; the ruling refusal
-// at its call site; deny, ask and allow rules; the shell, which keeps its own reading. Each refused spelling has an allowed one beside it.
+// Compare the guard's Pi 1.11 path spellings against Pi's helpers, then check the gate verdicts and the self-ruling refusal.
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
@@ -11,10 +9,10 @@ import { baseFloorEnv, gateEvaluate } from "../gate.ts";
 import type { GateResult } from "../gate.ts";
 import type { GateRoots } from "../pathrules.ts";
 import { tmpRoots } from "../pathrules.ts";
-import { toolPath } from "../pathnorm.ts";
+import { toolPath, toolPathCandidates } from "../pathnorm.ts";
 import { mkTestTmp } from "./_tmpbase.ts";
 import { r11Rig } from "./_r11rig.ts";
-import { resolveToCwd } from "../../../node_modules/@earendil-works/pi-coding-agent/dist/core/tools/path-utils.js";
+import { readCandidates, resolveToCwd } from "../../../node_modules/@earendil-works/pi-coding-agent/dist/core/tools/path-utils.js";
 
 const platform = process.platform;
 const base = fs.realpathSync(mkTestTmp("pf-toolpath-"));
@@ -91,65 +89,114 @@ test("toolPath fails closed: a malformed file:// link is null, a plain path is n
   assert.equal(w(path.join(wt, "src", "a.ts")), "allow:path-write-worktree");
 });
 
-test("toolPath steps: unicode spaces first, one @, then ~, then file://; the cwd is read with ~ and file:// only", () => {
-  assert.equal(toolPath(`@${tilde(path.join(HOME, "x"))}`, wt, HOME, platform), path.join(HOME, "x"));
-  assert.equal(toolPath("@@x", wt, HOME, platform), path.join(wt, "@x"));
-  assert.equal(toolPath(`${NBSP}x`, wt, HOME, platform), path.join(wt, " x"));
+test("toolPath keeps leading @ and Unicode spaces; a bare tilde or file URL still expands", () => {
+  assert.equal(toolPath(`@${tilde(path.join(HOME, "x"))}`, wt, HOME, platform), path.join(wt, "@~", "x"));
+  assert.equal(toolPath("@@x", wt, HOME, platform), path.join(wt, "@@x"));
+  assert.equal(toolPath(`${NBSP}x`, wt, HOME, platform), path.join(wt, `${NBSP}x`));
   assert.equal(toolPath("~user/x", wt, HOME, platform), path.join(wt, "~user", "x"));
   assert.equal(toolPath("x", `file://${url(wt).slice(7)}`, HOME, platform), path.join(wt, "x"));
 });
 
-// ------------------------------------------------------------------ the child fence
-
-test("a child's write spelled with @, ~ or file:// that lands outside its worktree is refused", () => {
-  const o = path.join(outside, "x");
-  assert.equal(w(o, { child: true }), "block:child-write-outside", "plain, the baseline");
-  for (const spelled of [`@${o}`, url(o), `@${url(o)}`, "@~/x", `@${tilde(o).replace(/^~\//, "~/../")}`, `${path.join(outside, `a${NBSP}b`)}`]) assert.equal(w(spelled, { child: true }), "block:child-write-outside", spelled);
-  // beside it: a path that lands inside stays allowed, in any of the spellings
-  for (const spelled of ["@src/a.ts", `@${path.join(wt, "src", "a.ts")}`, url(path.join(wt, "src", "a.ts")), path.join(wt, "src", `a${NBSP}b.ts`)]) assert.equal(w(spelled, { child: true }), "allow:path-write-worktree", spelled);
+test("toolPathCandidates mirrors Pi's ordered, deduplicated spellings without touching cwd", () => {
+  const cwd = path.join(wt, `caf\u00e9${NBSP}notes`);
+  const raw = `@caf\u00e9 d'\u00e9cran${NBSP}PM.md`;
+  for (const spelling of [raw, `~/${raw}`, url(path.join(wt, `${raw} #%.txt`)), "ordinary.txt", "a/../ordinary.txt"]) {
+    assert.deepEqual(toolPathCandidates(spelling, cwd, os.homedir(), platform), readCandidates(spelling, cwd).map(({ absolutePath }) => absolutePath), spelling);
+  }
+  assert.equal(toolPathCandidates("file:///%zz", cwd, HOME, platform), null);
 });
 
-test("a child's write to its own handoff result spelled with ~, @ or file:// is allowed, its ruling in each spelling is refused", () => {
+test("file tools gate all fallback spellings without requiring the fallback to exist", () => {
+  const plain = "meeting notes.md";
+  const spaced = `meeting${NBSP}notes.md`;
+  const composed = "caf\u00e9.md";
+  const nfd = composed.normalize("NFD");
+  const protectedPaths = [plain, nfd].map((glob, i) => ({ id: `P${i}`, kind: "path" as const, glob, source: "user" as const }));
+  const decide = (toolName: string, raw: string): string => verdictOf(gateEvaluate(toolName, { path: raw }, wt, {
+    env: () => env(false), roots: () => mainRoots, protected: protectedPaths,
+  }).result);
+  assert.equal(decide("edit", plain), "ask:protected:P0");
+  assert.equal(decide("edit", url(path.join(wt, spaced))), "ask:protected:P0");
+  assert.equal(decide("edit", nfd), "ask:protected:P1");
+  assert.equal(decide("edit", composed), "ask:protected:P1");
+  assert.equal(decide("edit", "ordinary.md"), "allow:path-write-worktree");
+  assert.equal(decide("write", spaced), "allow:path-write-worktree");
+});
+
+test("a fallback denial beats the literal edit allow even when the literal entry exists", (t) => {
+  const alias = path.join(wt, "shared notes");
+  const literalDir = path.join(wt, `shared${NBSP}notes`);
+  fs.symlinkSync(outside, alias, "junction");
+  fs.mkdirSync(literalDir);
+  const literal = path.join(literalDir, "draft.md");
+  fs.writeFileSync(literal, "draft\n");
+  t.after(() => {
+    fs.rmSync(literalDir, { recursive: true });
+    fs.unlinkSync(alias);
+  });
+  assert.equal(w(literal, { child: true }), "allow:path-write-worktree");
+  assert.equal(gate("edit", { path: literal }, { child: true }), "block:child-write-outside");
+});
+
+test("write judges @x as a literal file in the cwd", () => {
+  const protect = (raw: string): string => verdictOf(gateEvaluate("write", { path: raw }, wt, {
+    env: () => env(false), roots: () => mainRoots, protected: [{ id: "P1", kind: "path", glob: "x", source: "user" }],
+  }).result);
+  assert.equal(protect("x"), "ask:protected:P1");
+  assert.equal(protect("@x"), "allow:path-write-worktree");
+  assert.equal(toolPath("@x", wt, HOME, platform), path.join(wt, "@x"));
+});
+
+// ------------------------------------------------------------------ the child fence
+
+test("a child write outside its worktree via ~ or file:// is refused; a literal @ makes the spelling relative", () => {
+  const o = path.join(outside, "x");
+  assert.equal(w(o, { child: true }), "block:child-write-outside", "plain, the baseline");
+  for (const spelled of [url(o), tilde(o), path.join(outside, `a${NBSP}b`), `@${tilde(o).replace(/^~\//, "~/../")}`]) assert.equal(w(spelled, { child: true }), "block:child-write-outside", spelled);
+  for (const spelled of ["@src/a.ts", `@${path.join(wt, "src", "a.ts")}`, url(path.join(wt, "src", "a.ts")), path.join(wt, "src", `a${NBSP}b.ts`), `@${o}`, `@${url(o)}`, "@~/x"]) assert.equal(w(spelled, { child: true }), "allow:path-write-worktree", spelled);
+});
+
+test("a child can write its handoff result but not its ruling via ~ or file://; @ names a worktree file", () => {
   const res = path.join(handoff, "result.md");
   const rul = path.join(handoff, "ruling.md");
-  for (const [spelled, why] of [[tilde(res), "~"], [`@${res}`, "@"], [url(res), "file://"], [`@${tilde(res)}`, "@~"]] as const) assert.equal(w(spelled, { child: true }), "allow:path-write-handoff", why);
-  for (const [spelled, why] of [[rul, "plain"], [tilde(rul), "~"], [`@${rul}`, "@"], [url(rul), "file://"], [`@${tilde(rul)}`, "@~"]] as const) assert.equal(w(spelled, { child: true }), "block:child-write-outside", why);
+  for (const spelled of [tilde(res), url(res)]) assert.equal(w(spelled, { child: true }), "allow:path-write-handoff", spelled);
+  for (const spelled of [rul, tilde(rul), url(rul)]) assert.equal(w(spelled, { child: true }), "block:child-write-outside", spelled);
+  for (const spelled of [`@${res}`, `@${tilde(res)}`, `@${rul}`, `@${tilde(rul)}`]) assert.equal(w(spelled, { child: true }), "allow:path-write-worktree", spelled);
 });
 
 // ------------------------------------------------------------------ the main session
 
-test("main: @ and file:// spellings of an outside path get the verdict of that path, not of the worktree", () => {
+test("main: file:// reaches the outside path; a leading @ stays inside the worktree", () => {
   const t = path.join(mainRoots.tmp[0], "pf-toolpath-probe", "x");
   const plain = w(t);
   assert.equal(plain, "allow:path-write-tmp", "the tmp class: not the worktree rule the old reading gave");
-  for (const spelled of [`@${t}`, url(t), `@${url(t)}`]) assert.equal(w(spelled), plain, spelled);
+  assert.equal(w(url(t)), plain);
   const o = path.join(outside, "x");
-  for (const spelled of [`@${o}`, url(o)]) assert.equal(w(spelled), w(o), spelled);
+  assert.equal(w(url(o)), w(o));
   assert.notEqual(w(o), "allow:path-write-worktree");
-  // `@~/x` is the home path
-  assert.equal(w("@~/x"), w(path.join(HOME, "x")));
-  assert.notEqual(w("@~/x"), "allow:path-write-worktree");
+  for (const spelled of [`@${t}`, `@${url(t)}`, `@${o}`, "@~/x"]) assert.equal(w(spelled), "allow:path-write-worktree", spelled);
   // beside it: inside the worktree stays allowed
   assert.equal(w("@src/a.ts"), w("src/a.ts"));
   assert.equal(w("@src/a.ts"), "allow:path-write-worktree");
 });
 
-test("main: @.git and @.pi spellings are the .git and .pi paths", () => {
-  const hook = w(".git/hooks/post-checkout");
-  assert.equal(w("@.git/hooks/post-checkout"), hook);
-  assert.notEqual(hook, "allow:path-write-worktree");
-  const settings = w(".pi/settings.json");
-  assert.equal(w("@.pi/settings.json"), settings);
-  assert.match(settings, /^ask:/);
+test("main: @.git and @.pi are distinct from the protected .git and .pi paths", () => {
+  assert.notEqual(w(".git/hooks/post-checkout"), "allow:path-write-worktree");
+  assert.equal(w("@.git/hooks/post-checkout"), "allow:path-write-worktree");
+  assert.match(w(".pi/settings.json"), /^ask:/);
+  assert.equal(w("@.pi/settings.json"), "allow:path-write-worktree");
   // beside it: an ordinary file next to them stays allowed
   assert.equal(w("@src/a.ts"), "allow:path-write-worktree");
 });
 
-test("main: the Pi agent files and ~/.ssh in @, ~ and file:// spellings get the verdict of the plain path", () => {
+test("main: the Pi agent files and ~/.ssh in ~ and file:// spellings get the verdict of the plain path", () => {
   const auth = path.join(agentDir, "auth.json");
-  for (const spelled of [`@${tilde(auth)}`, url(auth), `@${auth}`]) assert.equal(w(spelled), w(auth), spelled);
+  assert.equal(w(auth), "block:floor-secret-path");
+  for (const spelled of [tilde(auth), url(auth)]) assert.equal(w(spelled), w(auth), spelled);
+  for (const literal of [`@${tilde(auth)}`, `@${auth}`]) assert.equal(w(literal), "allow:path-write-worktree", literal);
   const key = path.join(HOME, ".ssh", "id_rsa");
   assert.equal(w(key), "block:floor-secret-path");
+  // A .ssh component remains protected even in a literal @-prefixed path under the worktree.
   for (const spelled of [tilde(key), `@${tilde(key)}`, url(key), `@${key}`]) assert.equal(w(spelled), "block:floor-secret-path", spelled);
   assert.notEqual(w("@src/a.ts"), "block:floor-secret-path");
 });
@@ -170,9 +217,9 @@ test("shell words are untouched: @ and file:// are literal names there", () => {
   assert.notEqual(sh(`echo x > ${outside}/f`, true), "allow:default-write-in");
 });
 
-// ------------------------------------------------------------------ known limits (ruled out for this round)
+// ------------------------------------------------------------------ handoff paths through aliases
 
-test("known limit: a .. spelling of the handoff dir resolves lexically, a link to it is judged on its real path, the read tool's extra variants are not read", () => {
+test("a .. spelling of the handoff dir resolves lexically; a link is judged on its real path", () => {
   // `..` is resolved by toolPath as Pi resolves it: the same file as the plain spelling
   assert.equal(w(`${handoff}/sub/../result.md`, { child: true }), "allow:path-write-handoff");
   // a link to the handoff dir: the verdicts of today, pinned (the link is not followed by toolPath, the path rules read the real path)
@@ -181,13 +228,13 @@ test("known limit: a .. spelling of the handoff dir resolves lexically, a link t
   assert.equal(w(path.join(link, "ruling.md"), { child: true }), "block:child-write-outside");
   // open: its result.md through the link is refused although it is the allowed file (a false block, not a hole)
   assert.equal(w(path.join(link, "result.md"), { child: true }), "block:child-write-outside");
-  // the read tool also tries NFD, curly-quote and AM/PM variants of a missing name; toolPath is the first step only
+  // toolPath alone is the literal spelling; read-like tools also try the fallback candidates.
   assert.equal(toolPath("café.txt", wt, HOME, platform), path.join(wt, "café.txt"));
 });
 
 // ------------------------------------------------------------------ the ruling refusal at its call site
 
-test("a parent-ruling path spelled with ~, @ or file:// is refused like the plain one; a non-ruling file in those spellings is not", async (t) => {
+test("a parent-ruling path spelled with ~ or file:// is refused like the plain one; a literal @ path is not a ruling", async (t) => {
   const prev = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
   // inTmp: the gate (which runs before this refusal) asks for a write outside the worktree under the home directory, where Linux CI keeps the default base
   const c = await r11Rig(t, {}, { inTmp: true });
@@ -203,9 +250,18 @@ test("a parent-ruling path spelled with ~, @ or file:// is refused like the plai
   const rel = (f: string): string => `~/${path.relative(rigHome, path.join(dir, f)).split(path.sep).join("/")}`;
   const refusedBySelfRuling = async (p: string): Promise<boolean> => /parent's ruling/.test(String((await c.call("write", { path: p, content: "x" }))?.reason));
   const ruling = path.join(dir, "ruling.md");
-  for (const spelled of [ruling, rel("ruling.md"), `@${ruling}`, url(ruling), `@${rel("ruling.md")}`]) assert.ok(await refusedBySelfRuling(spelled), spelled);
+  for (const spelled of [ruling, rel("ruling.md"), url(ruling)]) assert.ok(await refusedBySelfRuling(spelled), spelled);
   const other = path.join(dir, "notes.md");
-  for (const spelled of [other, rel("notes.md"), `@${other}`, url(other)]) assert.ok(!(await refusedBySelfRuling(spelled)), spelled);
+  for (const spelled of [other, rel("notes.md"), `@${other}`, url(other), `@${ruling}`, `@${rel("ruling.md")}`]) assert.ok(!(await refusedBySelfRuling(spelled)), spelled);
+});
+
+test("the self-ruling guard checks every spelling edit may use", async (t) => {
+  const c = await r11Rig(t, {}, { inTmp: true });
+  const dir = c.handoff("handoff notes", "child");
+  const ruling = path.join(dir, "ruling.md");
+  const alt = ruling.replace("handoff notes", `handoff${NBSP}notes`);
+  const refusal = await c.call("edit", { path: alt, edits: [{ oldText: "old", newText: "new" }] });
+  assert.match(refusal?.reason ?? "", /parent's ruling/);
 });
 
 test("a secret path is a floor deny in every spelling, and the denial names the path as it was written (the repeat stop counts equal sentences)", () => {

@@ -1,6 +1,12 @@
 {
   "place": "none",
   "title": "Foreman",
+  "palette": [
+    { "title": "Open Watch", "command": "pi-foreman.watch", "group": "Foreman", "words": "pull requests checks issues bell" },
+    { "title": "Open Session Plan", "command": "pi-foreman.plan", "group": "Foreman", "words": "focused session plan page" },
+    { "title": "Open Session Note", "command": "pi-foreman.note", "group": "Foreman", "words": "focused session note page" },
+    { "title": "Open Session Pages", "command": "pi-foreman.pages", "group": "Foreman", "words": "focused session all pages results" }
+  ],
   "link_handlers": [
     {
       "kind": "url",

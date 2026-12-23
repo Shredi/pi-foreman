@@ -4,10 +4,13 @@ on:
   push:
     branches: [main, 'release/**']
   workflow_dispatch:
+  # nightly on the default branch's latest commit (UTC, off the full hour); its own concurrency group, so it never replaces a pending run of a merge
+  schedule:
+    - cron: '17 1 * * *'
 permissions:
   contents: read
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}
+  group: ci-${{ github.event.pull_request.number || (github.event_name == 'schedule' && 'nightly') || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   test:
@@ -55,12 +58,14 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y zsh fish
       - name: installer tests (dry-run, idempotent second run, remove)
         run: node --import ./tests/installer/_hermetic-env.mjs --test "tests/installer/*.test.mjs"
-      - name: typescript type check (extensions, Pi 1.10.0 types)
+      - name: typescript type check (extensions, Pi 1.11.0 types)
         if: runner.os == 'Linux'
         run: npx tsc --noEmit -p tsconfig.json
   test-macos:
     # The macOS leg is three shards that run at once, split like test-windows. Shard 1/3 runs the python, installer and herdr-app mod tests; the adapter tests (extensions/core-adapter/test/*.test.ts and test/retired/*.test.ts, the files `npm run test:node` runs) are split over shards 2/3 and 3/3 with node's --test-shard (deterministic, by file order).
     # The node steps run under the spawn guard (no npm, no titled node process; scripts/foreman_test_run.mjs, which forwards --test-shard to node; the lock is off in CI). Limit 50 min, as test-windows, until shard timings are measured.
+    # Not on pull_request: GitHub often assigns no macOS runner for hours. It runs on push to main and release branches, manual dispatch and nightly; ci-ok accepts its skip on pull_request only.
+    if: github.event_name != 'pull_request'
     strategy:
       fail-fast: false
       matrix:
@@ -178,7 +183,7 @@ jobs:
       - name: python suite under the parity hook (cover mode)
         run: npm run test:parity-cover
   replay:
-    # The macOS leg runs on push to main only: on pull_request the matrix is built without it (GitHub has too few free macOS runners; a macOS-only replay fault is then found after the merge).
+    # The macOS leg runs on push to main and release branches, manual dispatch and nightly: on pull_request the matrix is built without it (GitHub has too few free macOS runners; a macOS-only replay fault is then found after the merge).
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(github.event_name == 'pull_request' && '{"include":[{"os":"ubuntu-latest","shard":1,"shards":2,"node":"22"},{"os":"ubuntu-latest","shard":2,"shards":2,"node":"22"},{"os":"windows-latest","shard":1,"shards":4,"node":"22"},{"os":"windows-latest","shard":2,"shards":4,"node":"22"},{"os":"windows-latest","shard":3,"shards":4,"node":"22"},{"os":"windows-latest","shard":4,"shards":4,"node":"22"},{"os":"ubuntu-latest","shard":1,"shards":2,"node":"26"},{"os":"ubuntu-latest","shard":2,"shards":2,"node":"26"}]}' || '{"include":[{"os":"ubuntu-latest","shard":1,"shards":2,"node":"22"},{"os":"ubuntu-latest","shard":2,"shards":2,"node":"22"},{"os":"macos-latest","shard":1,"shards":1,"node":"22"},{"os":"windows-latest","shard":1,"shards":4,"node":"22"},{"os":"windows-latest","shard":2,"shards":4,"node":"22"},{"os":"windows-latest","shard":3,"shards":4,"node":"22"},{"os":"windows-latest","shard":4,"shards":4,"node":"22"},{"os":"ubuntu-latest","shard":1,"shards":2,"node":"26"},{"os":"ubuntu-latest","shard":2,"shards":2,"node":"26"}]}') }}
@@ -197,7 +202,7 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ matrix.node }}
-      - name: install bundled packages (pi-subagents, intercom, Pi 1.10.0 from the lockfile)
+      - name: install bundled packages (pi-subagents, intercom, Pi 1.11.0 from the lockfile)
         run: npm ci --ignore-scripts --no-audit --no-fund
       - name: replay scenarios (fake provider only, no secrets), one shard
         env:
@@ -331,7 +336,7 @@ jobs:
           test -f node_modules/pi-intercom/package.json
           test -f node_modules/@juicesharp/rpiv-ask-user-question/package.json
   fresh-install-advisory:
-    # Advisory (not in ci-ok): the newest npm, so a new npm release cannot block all work. macOS (bundled npm) runs here on push to main only, never on pull_request (GitHub has too few free macOS runners); it never blocks merging.
+    # Advisory (not in ci-ok): the newest npm, so a new npm release cannot block all work. macOS (bundled npm) runs here on push to main and release branches, manual dispatch and nightly, never on pull_request (GitHub has too few free macOS runners); it never blocks merging.
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(github.event_name == 'pull_request' && '{"include":[{"os":"ubuntu-latest","npm":"latest"},{"os":"windows-latest","npm":"latest"}]}' || '{"include":[{"os":"ubuntu-latest","npm":"latest"},{"os":"windows-latest","npm":"latest"},{"os":"macos-latest","npm":"bundled"}]}') }}
@@ -398,7 +403,7 @@ jobs:
         run: |
           java -cp "$RUNNER_TEMP/tla2tools.jar" tlc2.TLC -config PermissionFlow.cfg -workers auto -metadir "$RUNNER_TEMP/tlc-states-permission" PermissionFlow.tla
   ci-ok:
-    # The one required check: passes only when every job it needs succeeded (a skipped or cancelled job fails it). A matrix job's result is the aggregate of its legs, so a failed, cancelled or skipped Windows or macOS shard fails ci-ok too.
+    # The CI's required check: passes only when every job it needs succeeded (a skipped or cancelled job fails it). One exemption: a skipped test-macos passes on pull_request, where its job-level if leaves it out; on every other event it must succeed. A matrix job's result is the aggregate of its legs, so a failed, cancelled or skipped Windows or macOS shard fails ci-ok too.
     needs: [test, test-macos, test-windows, replay, bench-smoke, fresh-install, review-gates-model, parity-cover]
     if: always()
     runs-on: ubuntu-latest
@@ -407,5 +412,6 @@ jobs:
       - name: every needed job succeeded
         env:
           NEEDS: ${{ toJSON(needs) }}
+          EVENT: ${{ github.event_name }}
         run: |
-          node -e "const n = JSON.parse(process.env.NEEDS); const bad = Object.entries(n).filter(([, v]) => v.result !== 'success'); for (const [job, v] of bad) console.error(job + ': ' + v.result); process.exit(bad.length ? 1 : 0)"
+          node -e "const n = JSON.parse(process.env.NEEDS); const pr = process.env.EVENT === 'pull_request'; const bad = Object.entries(n).filter(([job, v]) => v.result !== 'success' && !(pr && job === 'test-macos' && v.result === 'skipped')); for (const [job, v] of bad) console.error(job + ': ' + v.result); process.exit(bad.length ? 1 : 0)"
