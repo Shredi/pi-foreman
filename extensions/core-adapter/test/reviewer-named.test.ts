@@ -1,0 +1,105 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { end, launch, setup, traces, type Rig } from "./_hsrig.ts";
+
+const main = { agent: "reviewer", task: "Review the changes", model: "other/special", reason: "independent check" };
+const refusal = /\[reviewer_off_list\]/;
+const fixture = (t: Parameters<typeof setup>[0]) => setup(t, {
+  cfg: { providers: { fake: { review: { model: "fake/review" }, roles: { foreman: { model: "fake/foreman" }, builder: { model: "fake/qwen3.8-max" }, reviewer: { model: ["fake/primary", "fake/secondary:low"] } } } } },
+  ceremony: { highStakes: {}, reviewPerRevision: false },
+});
+const review = (a: Rig, overrides: Record<string, unknown> = {}) => {
+  const { agent, task, ...extra } = { ...main, ...overrides };
+  return launch(a, agent, task, extra);
+};
+
+test("named list entry with reason wins, caps thinking and traces named; without reason or with the kind marker it does not win", async (t) => {
+  const { a, w } = await fixture(t);
+  assert.equal((await review(a, { model: "fake/secondary:high" })).input.model, "fake/secondary:high");
+  assert.equal((await traces(w, "reviewer_pick")).at(-1)?.reason, "named");
+  assert.equal((await review(a, { model: "fake/secondary", reason: undefined })).input.model, "fake/primary");
+  assert.equal((await review(a, { model: "fake/secondary", reason: "second-opinion" })).input.model, "fake/primary");
+  assert.equal((await review(a, { model: "secondary" })).input.model, "fake/primary");
+  assert.match((await review(a, { model: "top" })).blocked ?? "", /top_not_allowed/);
+  for (const keyword of ["strong", "default"]) assert.equal((await review(a, { model: keyword })).input.model, "fake/primary");
+});
+
+test("an expected panel shadow is admitted, not refused as an off-list named model", async (t) => {
+  const { a, w } = await setup(t, {
+    cfg: { ladder: { reviewPanel: { gates: ["pre-pr"], shadows: [main.model], waitSeconds: 1 } }, providers: { fake: { roles: { reviewer: { model: "fake/primary" } } } } },
+    ceremony: { highStakes: {}, reviewPerRevision: false },
+  });
+  const primary = await launch(a, "reviewer", "[pre-pr] Review the changes");
+  assert.equal(primary.blocked, null);
+  await end(a, primary, "reviewer", "Overall verdict: PASS", w.project);
+  const shadow = await review(a, { task: `[panel-shadow:${main.model}] [pre-pr]` });
+  assert.equal(shadow.blocked, null);
+  assert.equal(shadow.input.model, main.model);
+  await end(a, shadow, "reviewer", "Overall verdict: PASS", w.project);
+});
+
+test("a named variant on the foreman's or last builder's line falls back to the reviewer list", async (t) => {
+  const { a } = await fixture(t);
+  a.ctx.model.id = "claude-opus-5.5";
+  assert.equal((await review(a, { model: "other/claude-opus-5.6" })).input.model, "fake/primary");
+  const built = await launch(a, "builder", "Build");
+  assert.equal(built.blocked, null);
+  assert.equal(built.input.model, "fake/qwen3.8-max");
+  await end(a, built, "builder", "done");
+  assert.equal((await review(a, { model: "other/qwen4-max" })).input.model, "fake/primary");
+});
+
+test("the off-list refusal is per whole call, then one later-batch retry passes; order and pressure override do not alter identity", async (t) => {
+  const { a } = await fixture(t);
+  const first = await review(a);
+  assert.match(first.blocked ?? "", refusal);
+  assert.match(first.blocked ?? "", /fake\/primary, fake\/secondary:low/);
+  for (const field of [
+    { task: "different" }, { occasion: "pre-pr" }, { reason: "different" }, { model: "other/different" },
+    { items: [1] }, { diffBase: "HEAD" }, { attach: ["a.png"] }, { reads: 50 },
+  ]) assert.match((await review(a, field)).blocked ?? "", refusal, JSON.stringify(field));
+  const confirmed = await launch(a, "reviewer", main.task, { reason: main.reason, model: main.model, pressureOverride: "need review" });
+  assert.equal(confirmed.blocked, null);
+  assert.equal(confirmed.input.model, main.model);
+  assert.match((await review(a)).blocked ?? "", refusal);
+});
+
+test("identical calls in one assistant batch cannot confirm one another or spend a later confirmation twice", async (t) => {
+  const { a } = await fixture(t);
+  const batch = async (prefix: string) => {
+    const calls = [0, 1].map((n) => ({ id: `${prefix}${n}`, input: { ...main } }));
+    await a.fire("message_end", { message: { role: "assistant", content: calls.map(({ id, input }) => ({ type: "toolCall", id, name: "subagent", arguments: input })) } });
+    return Promise.all(calls.map(async ({ id, input }) => (await a.fire("tool_call", { toolName: "subagent", toolCallId: id, input })) as { reason?: string } | undefined));
+  };
+  for (const result of await batch("first")) assert.match(result?.reason ?? "", refusal);
+  const later = await batch("later");
+  assert.equal(later.filter((result) => result === undefined).length, 1);
+  assert.match(later.find((result) => result !== undefined)?.reason ?? "", refusal);
+});
+
+test("fresh membership includes provider, resume membership only id, and reload forgets the confirmation", async (t) => {
+  const { a, w } = await fixture(t);
+  const otherProvider = { model: "other/secondary" };
+  assert.match((await review(a, otherProvider)).blocked ?? "", refusal);
+  const confirmed = await review(a, otherProvider);
+  assert.equal(confirmed.input.model, otherProvider.model);
+  assert.equal((await review(a, { action: "resume", id: `run-${confirmed.id}`, model: undefined })).blocked, null);
+  assert.match((await review(a)).blocked ?? "", refusal);
+  const notListed = await review(a);
+  assert.equal(notListed.input.model, main.model);
+  assert.match((await review(a, { action: "resume", id: `run-${notListed.id}`, model: undefined })).blocked ?? "", /not in the current reviewer list/);
+  assert.match((await review(a)).blocked ?? "", refusal);
+  await a.down();
+  assert.match((await review(await w.adapter("reload"))).blocked ?? "", refusal);
+});
+
+test("an off-list retry that fails a later check does not spend the confirmation", async (t) => {
+  const { a, w } = await fixture(t);
+  const request = { task: "[high-stakes] Review the branch" };
+  assert.match((await review(a, request)).blocked ?? "", refusal);
+  assert.match((await review(a, request)).blocked ?? "", /high_stakes_early/);
+  await end(a, await launch(a, "reviewer", "[pre-pr] Review the branch"), "reviewer", "Overall verdict: PASS", w.project);
+  const confirmed = await review(a, request);
+  assert.equal(confirmed.blocked, null);
+  assert.equal(confirmed.input.model, main.model);
+});

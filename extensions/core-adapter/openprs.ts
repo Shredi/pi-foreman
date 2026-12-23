@@ -473,7 +473,7 @@ export function configFingerprint(agentDir: string): string {
 
 /**
  * The config the refresher reads: the session's merged config until the fingerprint of the user and overlay layers changes, then a
- * reload through `load` (the session's provider and trusted flag). Only the refresher uses it; gates keep the session snapshot.
+ * reload through `load` (the session's provider and trusted flag). Callers choose what parts of the config are live.
  */
 export class ReloadingConfig<T> {
   private value: T;
@@ -492,11 +492,11 @@ export class ReloadingConfig<T> {
     return this.value;
   }
   /** Reloads when the layers changed since the last look; a load that throws or that `accept` rejects (loadMergedConfig returns defaults instead of throwing) keeps the old value and is retried at the next call. */
-  async refresh(): Promise<void> {
+  async refresh(load: () => Promise<T> = this.load): Promise<void> {
     const now = configFingerprint(this.agentDir);
     if (now === this.print) return;
     try {
-      const next = await this.load();
+      const next = await load();
       if (!this.accept(next)) return;
       this.value = next;
       this.print = now;

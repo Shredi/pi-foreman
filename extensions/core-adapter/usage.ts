@@ -20,6 +20,7 @@ import { stripChildBindingEnv } from "./childenv.ts";
 import { PR_MESSAGE_TYPE } from "./prwatch.ts";
 import { priceRecord } from "./cost.ts";
 import type { PriceTable, Rate } from "./cost.ts";
+import type { ReviewerEntry } from "./reviewerlaunch.ts";
 
 export const BINDING_NS = "pi-foreman/1";
 export const BINDINGS_ENV = "PI_SUBAGENT_EXTENSION_BINDINGS";
@@ -43,6 +44,8 @@ export interface LaunchBinding {
   launchId: string;
   kind: LaunchKind;
   model: string | null;
+  /** Parent-only pick metadata, attached to the registry after the child binding is serialized. */
+  reviewerEntry?: ReviewerEntry;
   /** Ladder (ladder.ts): the child's limits and rung; absent = no check. */
   ladder?: LadderLimits;
   /** Child scratch dir (childscratch.ts), set in the child as env FOREMAN_SCRATCH. */
