@@ -1,8 +1,8 @@
 // The stored result of the package update check and the one reader every surface uses (`currentUpdates`): the files under
 // `<agentDir>/pi-foreman/`, the row rule and the interrupted update runs. Reads only; the check itself is pkgcheck.ts. No Pi import.
-import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { packageSlug } from "../../scripts/foreman_release_steps.mjs";
 import { get, type MergedConfig } from "./config.ts";
 import { pidAlive } from "./paneresume-core.ts";
 import { isCommit, isFeedUrl, isPackageName, isPlainSource, isRefName, isTagName, quietEnv } from "./pkgfeed.ts";
@@ -34,8 +34,8 @@ export type RunPhase = (typeof RUN_PHASES)[number];
 /** The phases that end a run; every other one means it stopped halfway, unless its script still holds the update lock. */
 export const RUN_ENDED: readonly string[] = ["done", "undone"] satisfies RunPhase[];
 
-/** A package name as a file name: characters outside `[a-z0-9-]` become `-`, plus 6 hex digits of the name's hash. */
-export const updateSlug = (name: string): string => `${name.replace(/[^a-z0-9-]/g, "-")}-${createHash("sha256").update(name).digest("hex").slice(0, 6)}`;
+/** A package name as a file name. It starts with `-` for a scoped name: use it in an absolute path or after a prefix. */
+export const updateSlug: (name: string) => string = packageSlug;
 /** The folder name of one update run; the stamp (UTC, `20260131T120000Z`) holds no `-`, so the slug can be read back. */
 export const updateDirName = (name: string, at: Date): string => `${updateSlug(name)}-${at.toISOString().replace(/[-:]|\.\d+/g, "")}`;
 export const undoScriptName = (slug: string): string => `update-${slug}.sh`;

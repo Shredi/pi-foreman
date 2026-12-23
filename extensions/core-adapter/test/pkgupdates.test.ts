@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { currentUpdates, interruptedRuns, isOffline, readUpdateState, READ_CAP, updateDirName, updateLock, updatePackages, updatesDir, updatesStateFile, updateSlug, type RunPhase } from "../pkgupdates.ts";
+import { packageSlug } from "../../../scripts/foreman_release_steps.mjs";
 import { DAY, pkgRig, refs, sha } from "./_pkgrig.ts";
 
 const URL = "https://git.example.invalid/team/tool";
@@ -117,6 +118,7 @@ test("a run that stopped halfway is listed with its undo line, without any row; 
 test("package names become file names that stay distinct", () => {
   assert.match(updateSlug("@scope/Pkg.x"), /^-scope--kg-x-[0-9a-f]{6}$/);
   assert.notEqual(updateSlug("a.b"), updateSlug("a_b"));
+  assert.equal(updateSlug, packageSlug, "one implementation, shared with the release steps script");
   assert.match(updateDirName("tool", new Date(0)), /^tool-[0-9a-f]{6}-19700101T000000Z$/);
 });
 
