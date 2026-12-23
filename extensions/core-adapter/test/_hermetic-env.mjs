@@ -5,7 +5,6 @@ import * as os from "node:os";
 import * as path from "node:path";
 import "../../../scripts/test_tmp_root_preload.mjs";
 import "./_spawn-count.mjs";
-import "./_git-memo.mjs"; // after the counter: an answer from memory is no start
 import { GIT_HOUSEKEEPING_OFF } from "./_git-housekeeping.mjs";
 
 const { keys, prefixes } = JSON.parse(fs.readFileSync(new URL("./session-env.json", import.meta.url), "utf8"));

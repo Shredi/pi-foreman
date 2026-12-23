@@ -18,6 +18,11 @@ const COUNTER = pathToFileURL(path.join(path.dirname(fileURLToPath(import.meta.u
 function countedEnv(dir: string, extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env, ...extra, FOREMAN_SPAWN_COUNT_DIR: dir };
   for (const k of ["FOREMAN_SPAWN_GUARD_EXEMPT", "FOREMAN_TEST_FILE", "FOREMAN_TEST_WRAPPER_PID", "NODE_OPTIONS"]) delete env[k];
+  // A plain env object can otherwise carry both Path and PATH on Windows.
+  if (process.platform === "win32") {
+    for (const k of Object.keys(env)) if (k.toUpperCase() === "PATH") delete env[k];
+    env.PATH = extra.PATH ?? process.env.PATH;
+  }
   return env;
 }
 
@@ -169,7 +174,7 @@ test("a direct npm spawn that hits the fake counts once", { skip: posixOnly }, (
 // The repeat check of _spawn-count.mjs, in a child process with a small test file.
 const COUNTER_IMPORT = `import { allowSpawnRepeats } from ${JSON.stringify(COUNTER)};`;
 const CP_IMPORT = `import cp from "node:child_process";`;
-/** `n` real starts of a cheap command that the git memory leaves alone. */
+/** `n` real starts of a cheap command. */
 const starts = (n: number, options = "{}"): string => `for (let i = 0; i < ${n}; i++) { const r = cp.spawnSync("git", ["--version"], ${options}); if (r.status !== 0) throw r.error ?? new Error(String(r.stderr)); }`;
 
 /** Runs `code` as the script `name` under a preload, with no count directory unless `env` names one. */
@@ -263,22 +268,6 @@ test("repeat check: starts in different folders are different commands", () => {
 test("repeat check: a script that is no test file is not failed; every test file ending is", () => {
   assert.equal(runScript(starts(151), { name: "fuzz.mjs" }).status, 0);
   for (const name of ["a.test.ts", "a.test.mts", "a.test.js"]) assert.equal(runScript(starts(151), { name, env: { NODE_NO_WARNINGS: "1" } }).status, 1, name);
-});
-
-test("repeat check: an answer of the git memory is no start", () => {
-  const code = `for (let i = 0; i < 151; i++) cp.spawnSync("git", ["rev-parse", "--show-toplevel"], { env });`;
-  // A plain env object can otherwise carry both Path and PATH on Windows, so the memory would pass through.
-  const env = [
-    `import path from "node:path";`,
-    `const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(?:GIT_.*|PATH|HOME|XDG_CONFIG_HOME)$/i.test(k)));`,
-    `env.PATH = process.env.PATH.split(path.delimiter).filter((d) => path.isAbsolute(d)).map((d) => path.resolve(d)).join(path.delimiter);`,
-    `env.HOME = process.cwd();`,
-    `env.GIT_CONFIG_NOSYSTEM = "1";`,
-  ].join("\n");
-  const remembered = runScript(`${env}\n${code}`, { preload: HERMETIC });
-  assert.equal(remembered.status, 0, remembered.out);
-  const asked = runScript(`${env}\n${code}`);
-  assert.equal(asked.status, 1, "without the memory the same file fails");
 });
 
 test("repeat check: execFile, spawn, spawnSync and execFileSync of one command share one count, whatever the spelling of the folder or the program", () => {
