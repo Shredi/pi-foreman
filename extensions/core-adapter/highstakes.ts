@@ -552,6 +552,8 @@ export interface HsLaunchInput {
   running: boolean;
   /** The session's review gate. */
   gate: { last: Verdict | "none" | null; revised: boolean };
+  /** The checkout's current HEAD; absent or null means it could not be resolved. */
+  head?: string | null;
   /** The launch's checkout (a non-git directory keys as itself): only the runs and the FAIL that ran there count (the budget, the hold); absent: those of the whole session. */
   root?: string;
 }
@@ -610,7 +612,10 @@ export function launchRefusal(i: HsLaunchInput): { reason: HsLaunchReason; text:
   const refuse = (reason: HsLaunchReason, why: string): { reason: HsLaunchReason; text: string } => ({ reason, text: `pi-foreman: launch refused [${reason}]: ${why}` });
   if (!i.single) return refuse("high_stakes_single", `a high-stakes review is launched alone: one reviewer, no tasks or chain.`);
   if (i.resume) return resumeRefusal();
-  if (i.running || used(i.state, i.root)) return refuse("high_stakes_done", "the high-stakes passes of this checkout are used up (one ran and passed, two ran, or one is still running).");
+  const runs = runsIn(i.state, i.root);
+  const first = runs[0];
+  const newHead = runs.length === 1 && first.verdict === "pass" && first.head && i.head && first.head !== i.head;
+  if (i.running || (used(i.state, i.root) && !newHead)) return refuse("high_stakes_done", "the high-stakes passes of this checkout are used up, or one is still running. After one PASS, a different known HEAD allows one more review; two verdicts use up the checkout's passes.");
   if (!(i.gate.last === "pass" && !i.gate.revised)) return refuse("high_stakes_early", "no normal reviewer PASS stands (none yet, or work was revised after it); pass the normal reviewer first, then launch it.");
   if (uncleared(i.state, i.root)) return refuse("high_stakes_early", "the last high-stakes review of this checkout FAILED and no normal reviewer PASS that got its findings cleared it; revise or answer the findings, pass the normal reviewer, then launch it.");
   return null;
