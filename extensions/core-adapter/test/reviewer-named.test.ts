@@ -26,6 +26,33 @@ test("named list entry with reason wins, caps thinking and traces named; without
   for (const keyword of ["strong", "default"]) assert.equal((await review(a, { model: keyword })).input.model, "fake/primary");
 });
 
+for (const key of ["options", "args"]) {
+  test(`named reviewer honours a listed model with reason in ${key}`, async (t) => {
+    const { a } = await fixture(t);
+    const r = await review(a, { model: "fake/secondary", reason: undefined, [key]: { reason: main.reason } });
+    assert.equal(r.blocked, null);
+    assert.equal(r.input.model, "fake/secondary");
+  });
+
+  test(`off-list reviewer with reason in ${key} needs its own confirmation`, async (t) => {
+    const { a } = await fixture(t);
+    const nested = () => review(a, { reason: undefined, [key]: { reason: main.reason } });
+    assert.match((await nested()).blocked ?? "", refusal);
+    assert.match((await review(a)).blocked ?? "", refusal, "moving the reason changes the original call");
+    const confirmed = await nested();
+    assert.equal(confirmed.blocked, null);
+    assert.equal(confirmed.input.model, main.model);
+  });
+}
+
+test("second-opinion in options does not count, and a top-level reason wins", async (t) => {
+  const { a } = await fixture(t);
+  const ask = (reason?: string, nested = "second-opinion") => review(a, { model: "fake/secondary", reason, options: { reason: nested } });
+  assert.equal((await ask()).input.model, "fake/primary");
+  assert.equal((await ask("second-opinion", main.reason)).input.model, "fake/primary");
+  assert.equal((await ask(main.reason)).input.model, "fake/secondary");
+});
+
 test("an expected panel shadow is admitted, not refused as an off-list named model", async (t) => {
   const { a, w } = await setup(t, {
     cfg: { ladder: { reviewPanel: { gates: ["pre-pr"], shadows: [main.model] } }, providers: { fake: { roles: { reviewer: { model: "fake/primary" } } } } },

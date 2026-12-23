@@ -969,6 +969,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   const explicitModelCalls = new Map<string, Set<string>>();
   /** Resumed review run id -> the one checkout its target ran in: a resumed run's end carries no cwd of its own, so its verdict is recorded for this checkout, not the session's. */
   const resumeCheckouts = new Map<string, string>();
+  const hsResumes = new Map<string, { model: string | null; checkout: string }>();
   /** Per launch call, the roles' rung phrase from the ladder's climbs and the sizing plans (launchreceipt.ts); read and deleted with bottomNotes. */
   const climbNotes = new Map<string, Map<string, string>>();
   /** Per launch call, the occasions its review children were recorded with (taken before any rewrite); read and deleted at the tool result for the occasion lines. */
@@ -1978,7 +1979,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
    * (a fresh normal reviewer is never refused: it gets the findings). Each refusal is traced. An accepted `[high-stakes]` launch fills `hsEntries` and returns its checkout
    * and the base its facts are collected against; null otherwise.
    */
-  async function hsLaunchGuard(s: Session, ctx: ExtensionContext, input: Record<string, unknown>, occasions: Map<Json, Occasion>, hsEntries: Set<Json>): Promise<string | { root: string; gateKey: string; base: string | null; from?: string } | null> {
+  async function hsLaunchGuard(s: Session, ctx: ExtensionContext, callId: string, input: Record<string, unknown>, occasions: Map<Json, Occasion>, hsEntries: Set<Json>): Promise<string | { root: string; gateKey: string; base: string | null; from?: string } | null> {
     const refused = (r: { reason: string; text: string }): string => {
       s.trace?.emit({ event: "review_high_stakes_refused", reason: r.reason });
       return r.text;
@@ -2000,6 +2001,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           if (here && (head !== here.head || tree !== here.tree) && s.hs.clearIncomplete()) persistCeremonyState(s); // changed: the run can no longer be resumed
           return refused(refusal);
         }
+        hsResumes.set(callId, { model: here!.model ?? null, checkout: here!.cwd });
         const top = await rootOf(here!.cwd);
         return { root: here!.cwd, gateKey: top ?? SESSION_WIDE, base: null, from: target };
       }
@@ -2329,7 +2331,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   }
 
   /** session_start: the run -> ledger routes of the branch's launches; a run with no record uses the bound ledger. */
-  function restoreLedgerRoutes(s: Session, ctx: ExtensionContext, reload: boolean): void {
+  function restoreLedgerRoutes(s: Session, ctx: ExtensionContext): void {
     if (s.isChild) return;
     for (const raw of (ctx.sessionManager.getBranch?.() ?? []) as unknown[]) {
       const e = raw as { type?: unknown; customType?: unknown; data?: { v?: unknown; run?: unknown; paths?: unknown; cited?: unknown; review?: unknown; parts?: unknown; builders?: unknown } } | null;
@@ -2340,11 +2342,6 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       const builderEntries = Array.isArray(builders) ? builders.filter((b): b is NonNullable<LedgerRoute["builders"]>[number] => !!b && typeof b.checkout === "string" && typeof b.model === "string") : [];
       const restored = reviewRouteOf(review);
       capSet(s.ledgerByRun, run, { paths: paths as (string | null)[], cited: cited as string[][], ...(restored ? { review: restored } : {}), ...(partsRouteOf(parts) ? { parts: partsRouteOf(parts) } : {}), ...(builderEntries.length ? { builders: builderEntries } : {}) });
-      // Let a counting reviewer resume after /reload, but don't treat the old run as a new launch.
-      if (reload && restored?.reviewer) {
-        capSet(s.runs, run, { role: "reviewer", model: restored.reviewer.model });
-        if (restored.reviewer.checkout) capSet(s.reviewRoots, run, [restored.reviewer.checkout]);
-      }
     }
   }
 
@@ -3085,7 +3082,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     // A binding found at startup has already spent its lowering decision.
     await refreshLedgerTier(s, ctx, undefined, !savedCeremony);
     restoreSessionFolder(s, ctx, event.reason);
-    restoreLedgerRoutes(s, ctx, event.reason === "reload");
+    restoreLedgerRoutes(s, ctx);
     if (!s.isChild) {
       try {
         sweepRecords(s.agentDir, Date.now(), s.id);
@@ -5794,7 +5791,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         const dir = reviewer && live.source === "cli" && live.provider ? hsDirOf(ctx, input, reviewer) : null;
         const checkout = dir && ((await rootOf(dir)) ?? realDir(dir));
         if (checkout) await s.reviewSync;
-        const pick = reviewer && checkout ? s.reviewerLaunches.plan(live, checkout, ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : null, s.builderModels.get(checkout) ?? null, reviewer.model ?? input.model, rawLaunch, !s.isChild && singleLaunchRole(input) === "reviewer", () => ctx.modelRegistry.getAvailable(), confirmationInput) : null;
+        const pick = reviewer && checkout ? s.reviewerLaunches.plan(live, checkout, ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : null, s.builderModels.get(checkout) ?? null, reviewer.model ?? input.model, input, !s.isChild && singleLaunchRole(input) === "reviewer", () => ctx.modelRegistry.getAvailable(), confirmationInput) : null;
         const maxThinking = get(s.config.config, "maxThinking");
         const childMaxThinking = get(s.config.config, "childMaxThinking");
         const resolution = reviewer ? reviewerResolution(live, pick, maxThinking, childMaxThinking) : mapped;
@@ -5950,7 +5947,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         if (pick) reviewerEntry = { checkout: pick.checkout, entry: shadow.kind === "launch" ? shadow.model : pick.picked.model };
         // High stakes (highstakes.ts): the `[high-stakes]` launch's refusals, a reviewer resume while a high-stakes FAIL is uncleared (a fresh normal reviewer gets the findings).
         if (!s.isChild && shadow.kind !== "launch") {
-          const hs = await hsLaunchGuard(s, ctx, input, occasions, hsEntries);
+          const hs = await hsLaunchGuard(s, ctx, event.toolCallId, input, occasions, hsEntries);
           if (typeof hs === "string") return { block: true, reason: hs };
           hsLaunch = hs;
         }
@@ -6703,7 +6700,10 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     }
     })();
     // a blocked call gets no tool_result, so it is not in flight
-    if (res) fileCalls.discard(event.toolCallId);
+    if (res) {
+      fileCalls.discard(event.toolCallId);
+      hsResumes.delete(event.toolCallId);
+    }
     if (res && ms) {
       ms.mutating.delete(event.toolCallId);
       ms.commandCalls.delete(event.toolCallId);
@@ -6733,6 +6733,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       const unlocked = lockInput(event.toolName, event.input);
       if (unlocked !== null) {
         fileCalls.discard(event.toolCallId);
+        hsResumes.delete(event.toolCallId);
         return { block: true as const, reason: changedText(unlocked) };
       }
       // Write has no alternate pick, so take its identity just before Pi can run. During preflight the
@@ -7850,6 +7851,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       if (closed) s?.trace?.emit({ event: "supervisor_request", role: closed.role, decision: event.isError ? "closed_dead_run" : "replied" });
     }
     if (event.toolName === "subagent") {
+      const hsResume = hsResumes.get(event.toolCallId);
+      hsResumes.delete(event.toolCallId);
       const s = sessionFor(ctx);
       let askLine: string | null = null;
       if (s) {
@@ -7863,13 +7866,10 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         const runId = launchId(event.input, event.details, event.isError);
         const target = runId && !s.isChild && actionOf(event.input as Record<string, unknown>) === "resume" ? resumeTarget(event.input as Record<string, unknown>) : null;
         if (runId && target) {
-          const hs = s.hs.incomplete();
-          if (hs?.runId === target && hs.model && !s.runs.has(runId)) capSet(s.runs, runId, { role: "reviewer", model: hs.model });
+          if (s.hs.ownerOf(target) !== null && !s.launchedRoles.has(runId)) s.launchedRoles.set(runId, ["reviewer"]);
+          if (hsResume?.model && !s.runs.has(runId)) capSet(s.runs, runId, { role: "reviewer", model: hsResume.model });
           const run = s.runs.get(runId);
-          if (run?.role === "reviewer") {
-            if (!s.launchedRoles.has(runId)) s.launchedRoles.set(runId, ["reviewer"]);
-            s.reviewerLaunches.resume(runId, s.launches.get(launchOfRun(s, target) ?? "")?.reviewerEntry, run.model, s.hs.ownerOf(target) ?? s.reviewRoots.get(target)?.[0]);
-          }
+          if (run?.role === "reviewer") s.reviewerLaunches.resume(runId, s.launches.get(launchOfRun(s, target) ?? "")?.reviewerEntry, hsResume?.model ?? run.model, hsResume?.checkout ?? s.reviewRoots.get(target)?.[0]);
         }
         const heads = s.launchHeadsByCall.get(event.toolCallId);
         s.launchHeadsByCall.delete(event.toolCallId);
@@ -7904,7 +7904,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         s.ladder.onLaunched(event.toolCallId, runId);
         // a `[high-stakes]` launch: the run id is kept in the state (persisted); a failed launch drops the running mark
         if (!s.isChild) s.hs.settleHanded(event.toolCallId, runId, event.isError);
-        if (!s.isChild && s.hs.settle(event.toolCallId, runId, event.isError, (cwd) => ({ head: startValueOf(heads, cwd), tree: startValueOf(treesWf, cwd), model: runId ? (s.runs.get(runId)?.model ?? s.hs.incomplete()?.model ?? null) : null })) !== null && runId) persistCeremonyState(s);
+        if (!s.isChild && s.hs.settle(event.toolCallId, runId, event.isError, (cwd) => ({ head: startValueOf(heads, cwd), tree: startValueOf(treesWf, cwd), model: runId ? (hsResume?.model ?? s.runs.get(runId)?.model ?? (target ? null : s.hs.incomplete()?.model ?? null)) : null })) !== null && runId) persistCeremonyState(s);
         if (runId && !s.isChild) {
           const rowRoles = s.launchedRoles.get(runId) ?? [];
           if (actionOf(event.input as Record<string, unknown>) === "resume") s.childRuns.onResumed(event.toolCallId, runId, resumeTarget(event.input as Record<string, unknown>), rowRoles);
@@ -7944,10 +7944,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         const prRisk = s.riskByCall.get(event.toolCallId);
         s.riskByCall.delete(event.toolCallId);
         if (prRisk && runId && !event.isError) capSet(s.riskByRun, runId, prRisk);
-        const run = runId ? s.runs.get(runId) : undefined;
-        const roots = runId ? s.reviewRoots.get(runId) : null;
-        const reviewer = run?.role === "reviewer" && run.model && reviewEntry?.shadow === null && countsForItems(reviewEntry.occasion) ? { model: run.model, ...(roots?.length === 1 ? { checkout: roots[0] } : {}) } : undefined;
-        const routeReview: LedgerRoute["review"] = reviewEntry && boundId && !event.isError ? { launch: boundId, items: s.launches.get(boundId)?.items ?? [], occasion: reviewEntry.occasion, shadow: reviewEntry.shadow !== null, ...(attached?.length ? { attach: attached.map((f) => ({ path: f.path, sha256: f.sha256 })) } : {}), ...(prRisk?.length ? { risk: prRisk } : {}), ...(reviewer ? { reviewer } : {}) } : undefined;
+        const routeReview: LedgerRoute["review"] = reviewEntry && boundId && !event.isError ? { launch: boundId, items: s.launches.get(boundId)?.items ?? [], occasion: reviewEntry.occasion, shadow: reviewEntry.shadow !== null, ...(attached?.length ? { attach: attached.map((f) => ({ path: f.path, sha256: f.sha256 })) } : {}), ...(prRisk?.length ? { risk: prRisk } : {}) } : undefined;
         // R-2: a builder launch with `parts` gets its route entry here, where the run id exists, whether or not a ledger is named (persisted: a reload still checks the run)
         const partsLaunch = boundId && !event.isError && !s.isChild ? s.launches.get(boundId) : undefined;
         const routeParts: LedgerRoute["parts"] = runId && partsLaunch?.parts ? { launch: boundId as string, count: partsLaunch.parts } : undefined;
@@ -7961,8 +7958,6 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         else if (runId && target) {
           const earlier = s.reviewRuns.byRun.get(target);
           if (earlier && !s.reviewRuns.byRun.has(runId)) capSet(s.reviewRuns.byRun, runId, earlier.bind ? earlier : { ...earlier, panel: null });
-          else if (!earlier && resumed?.review?.reviewer) capSet(s.reviewRuns.byRun, runId, { started: launchAt ?? Date.now(), files: [], panel: null,
-            entries: [{ role: "reviewer", occasion: resumed.review.occasion, model: resumed.review.reviewer.model, shadow: null, rung: 0 }] });
         }
         trackActive(s.activeRuns, event.input, event.details, event.isError);
         {

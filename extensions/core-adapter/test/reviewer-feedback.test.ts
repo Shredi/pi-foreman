@@ -3,8 +3,9 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { test } from "node:test";
 import { providerSessions } from "../providersession.ts";
-import { build, end, endWith, launch, persisted, setup, traces, worktree, type Rig } from "./_hsrig.ts";
-import { writeSpec } from "./_verdict-rig.ts";
+import { build, end, endWith, launch, persisted, pr, settle, setup, traces, worktree, type Rig } from "./_hsrig.ts";
+import { patientSpawner } from "./_light-spawner.ts";
+import { FAIL_SPEC, writeSpec } from "./_verdict-rig.ts";
 
 const LIMIT = "Codex error: The usage limit has been reached";
 const LOGIN = "OAuth session expired and could not be refreshed";
@@ -169,7 +170,8 @@ test("a duplicate failure event after a list edit does not re-add the failure or
 
 for (const task of ["Review item 1", "[pre-pr] Review the branch", "[high-stakes] Review the branch"]) {
   for (const [label, error, next] of [["safety", SAFETY, "openai/sibling"], ["usage limit", LIMIT, "other/backup"], ["login", LOGIN, "other/backup"]]) {
-    test(`${task}: a ${label} failure on a repeated resume moves the next pick, before and after reload`, async (t) => {
+    const ending = task.startsWith("[high-stakes]") ? "before and after reload" : "in process; reload refuses the resume";
+    test(`${task}: a ${label} failure on a repeated resume moves the next pick, ${ending}`, async (t) => {
       for (const reload of [false, true]) {
         const { a, w, root, getAvailable, notices } = await fixture(t, ["router/auto", "openai/gpt-4o", "openai/sibling", "other/backup"]);
         const cwd = worktree(w, "reviewed", true);
@@ -187,6 +189,13 @@ for (const task of ["Review item 1", "[pre-pr] Review the branch", "[high-stakes
         if (reload) await a.down();
         const rig = reload ? await w.adapter("reload") : a;
         Object.assign(rig.ctx.modelRegistry, { getAvailable });
+        if (reload && !highStakes) {
+          const r = await launch(rig, "reviewer", "Continue", { action: "resume", id: `run-${first.id}` });
+          assert.match(r.blocked ?? "", /was not launched by this session; launch a fresh <role> instead/);
+          assert.equal(notices().length, 0);
+          assert.equal((await start(rig)).input.model, "router/auto");
+          continue;
+        }
         const resume = async (id: string) => {
           const r = await launch(rig, "reviewer", "Continue", { action: "resume", id: `run-${id}` });
           assert.equal(r.blocked, null, `reload=${reload}: ${r.blocked}`);
@@ -213,47 +222,125 @@ for (const task of ["Review item 1", "[pre-pr] Review the branch", "[high-stakes
   }
 }
 
-for (const [label, error, next, count] of [["safety", SAFETY, "router/auto", 0], ["usage limit", LIMIT, "other/backup", 1], ["login", LOGIN, "other/backup", 1]] as const) {
-  test(`a resumed ${label} failure with no known checkout: only a provider failure is noted`, async (t) => {
-    const { a, w, root, getAvailable, notices } = await fixture(t, ["router/auto", "openai/gpt-4o", "other/backup"]);
+for (const [label, error, next] of [["safety", SAFETY, "openai/sibling"], ["usage limit", LIMIT, "other/backup"], ["login", LOGIN, "other/backup"]] as const) {
+  test(`an item review's ${label} on resume moves the pick in process, not through an old route without a checkout`, async (t) => {
+    const { a, w, root, getAvailable, notices } = await fixture(t, ["router/auto", "openai/gpt-4o", "openai/sibling", "other/backup"]);
     const first = await choose(a, "router/auto");
     outcome(a, first.id);
-    await a.down();
-    for (const e of w.entries.filter((e) => e.customType === "pi-foreman-ledger-route")) {
-      const route = e.data as { run: string; review?: { reviewer?: { checkout?: string } } };
-      if (route.run === `run-${first.id}` && route.review?.reviewer) delete route.review.reviewer.checkout;
-    }
-    const b = await w.adapter("reload");
-    Object.assign(b.ctx.modelRegistry, { getAvailable });
-    const resumed = await launch(b, "reviewer", "Continue", { action: "resume", id: `run-${first.id}` });
+    const resume = (rig: Rig) => launch(rig, "reviewer", "Continue", { action: "resume", id: `run-${first.id}` });
+    const resumed = await resume(a);
     assert.equal(resumed.blocked, null);
     const file = path.join(root, "resumed-child.jsonl");
     jsonl(file, assistant(error));
-    outcome(b, resumed.id, file);
-    assert.equal(notices().length, count);
-    await choose(b, next);
+    outcome(a, resumed.id, file);
+    assert.equal(notices().length, 1);
+    await choose(a, next);
+    await a.down();
+    for (const e of w.entries.filter((e) => e.customType === "pi-foreman-ledger-route")) {
+      const route = e.data as { run: string; review?: { reviewer?: { model: string } } };
+      if (route.run === `run-${first.id}` && route.review) route.review.reviewer = { model: "router/auto" };
+    }
+    const b = await w.adapter("reload");
+    Object.assign(b.ctx.modelRegistry, { getAvailable });
+    assert.match((await resume(b)).blocked ?? "", /was not launched by this session; launch a fresh <role> instead/);
+    await choose(b, "router/auto");
   });
 }
 
-test("a pre-PR review resumed after reload still records the verdict for its original checkout and occasion", async (t) => {
+test("a pre-PR resume records its checkout and occasion in process, and reload refuses it", async (t) => {
   const { a, w, getAvailable } = await fixture(t, ["openai/gpt-4o", "other/backup"]);
   const cwd = worktree(w, "reviewed", true);
   const first = await launch(a, "reviewer", "[pre-pr] Review the branch", { cwd });
   assert.equal(first.blocked, null);
   outcome(a, first.id);
-  await a.down();
-  const b = await w.adapter("reload");
-  Object.assign(b.ctx.modelRegistry, { getAvailable });
-  const resumed = await launch(b, "reviewer", "Continue", { action: "resume", id: `run-${first.id}` });
+  const resume = (rig: Rig) => launch(rig, "reviewer", "Continue", { action: "resume", id: `run-${first.id}` });
+  const resumed = await resume(a);
   assert.equal(resumed.blocked, null);
   assert.ok(writeSpec(first.input, { verdict: "pass" }));
-  await endWith(b, { ...resumed, task: "[pre-pr] Review the branch" }, "reviewer", "Overall verdict: PASS", () => {
-    outcome(b, resumed.id, undefined, { success: true, state: "complete", results: [{ agent: "reviewer", success: true, status: "completed", cwd }] });
+  await endWith(a, { ...resumed, task: "[pre-pr] Review the branch" }, "reviewer", "Overall verdict: PASS", () => {
+    outcome(a, resumed.id, undefined, { success: true, state: "complete", results: [{ agent: "reviewer", success: true, status: "completed", cwd }] });
   });
   const state = w.ceremonyEntries().at(-1)?.data as { reviews?: { run: string; occasion: string; cwd: string }[] } | undefined;
   const record = state?.reviews?.find((r) => r.run === `run-${resumed.id}`);
   assert.equal(record?.occasion, "pre-pr");
   assert.equal(record?.cwd, fs.realpathSync.native(cwd));
+  await a.down();
+  const b = await w.adapter("reload");
+  Object.assign(b.ctx.modelRegistry, { getAvailable });
+  assert.match((await resume(b)).blocked ?? "", /was not launched by this session; launch a fresh <role> instead/);
+});
+
+for (const siblingPass of [false, true]) for (const kind of ["FAIL", "usage limit"] as const) {
+  test(`high-stakes resume after reload keeps its ${kind} when ${siblingPass ? "a sibling passes during launch" : "no sibling intervenes"}`, async (t) => {
+    const { a, w, root, getAvailable, notices } = await fixture(t, ["router/auto", "other/backup"]);
+    const cwd = w.project;
+    const sibling = worktree(w, "sibling", true);
+    await build(a, {}, cwd);
+    await build(a, {}, sibling);
+    const first = await launch(a, "reviewer", "[high-stakes] A", { cwd });
+    assert.equal(first.blocked, null);
+    outcome(a, first.id);
+    await persisted(w, (hs) => hs?.incomplete?.runId === `run-${first.id}`);
+    await a.down();
+    const b = await w.adapter("reload");
+    Object.assign(b.ctx.modelRegistry, { getAvailable });
+    const other = siblingPass ? await launch(b, "reviewer", "[high-stakes] B", { cwd: sibling, model: "other/backup", reason: "different checkout" }) : null;
+    if (other) {
+      assert.equal(other.blocked, null);
+      assert.equal(other.input.model, "other/backup");
+    }
+    const input = { action: "resume", id: `run-${first.id}`, message: "Continue" };
+    const call = { toolName: "subagent", toolCallId: "resume-a", input };
+    await b.fire("message_end", { message: { role: "assistant", content: [{ type: "toolCall", id: call.toolCallId, name: call.toolName, arguments: input }] } });
+    assert.equal(await b.fire("tool_call", call), undefined);
+    if (other) {
+      await end(b, other, "reviewer", "Overall verdict: PASS", sibling);
+      await persisted(w, (hs) => hs?.runs?.some((r: { cwd: string; verdict: string }) => r.cwd === sibling && r.verdict === "pass") && !hs.incomplete);
+    }
+    await b.fire("tool_result", { ...call, isError: false, details: { runId: "run-resume-a" }, content: [{ type: "text", text: "started" }] });
+    if (kind === "FAIL") {
+      assert.ok(writeSpec(first.input, FAIL_SPEC));
+      outcome(b, "resume-a", undefined, { success: true, state: "complete", results: [{ agent: "reviewer", cwd, success: true, status: "completed" }] });
+      const finish = await settle(b);
+      const hs = (w.ceremonyEntries().at(-1)?.data as { highStakes?: { runs?: { cwd: string; verdict: string }[]; runIds?: { id: string; model?: string; cwd: string }[] } } | undefined)?.highStakes;
+      assert.deepEqual(hs?.runs?.map(({ cwd, verdict }) => [cwd, verdict]), [...(siblingPass ? [[sibling, "pass"]] : []), [cwd, "fail"]]);
+      assert.equal(hs?.runIds?.find((r) => r.id === "run-resume-a")?.model, "router/auto");
+      assert.match(await pr(b), /\[pr_refused:high_stakes_failed\]/);
+      assert.match(finish, /high-stakes.*(?:FAIL|findings)/i);
+    } else {
+      const file = path.join(root, "resumed-child.jsonl");
+      jsonl(file, assistant(LIMIT));
+      outcome(b, "resume-a", file);
+      await persisted(w, (hs) => hs?.incomplete?.runId === "run-resume-a" && hs.incomplete.model === "router/auto" && hs.incomplete.cwd === cwd);
+      assert.match(notices().at(-1)?.message.content ?? "", /provider openai.*usage limit/);
+      await choose(b, "other/backup");
+    }
+  });
+}
+
+test("a high-stakes resume refused by a later guard leaves no admission snapshot", async (t) => {
+  let refuse = false;
+  const spawn = patientSpawner();
+  const { a, w } = await setup(t, { world: { spawner: (...args: Parameters<typeof spawn>) => {
+    if (refuse && args[1].some((a) => a.endsWith("ledger_guard_spawn.py"))) return Promise.resolve({ code: 0, stdout: JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: "fixture later guard" } }), stderr: "", timedOut: false });
+    return spawn(...args);
+  } } });
+  await build(a, {}, w.project);
+  const first = await launch(a, "reviewer", "[high-stakes] Review");
+  assert.equal(first.blocked, null);
+  outcome(a, first.id);
+  await persisted(w, (hs) => hs?.incomplete?.runId === `run-${first.id}`);
+  await a.down();
+  const b = await w.adapter("reload");
+  refuse = true;
+  const refused = await launch(b, "reviewer", "Continue", { action: "resume", id: `run-${first.id}` });
+  assert.match(refused.blocked ?? "", /fixture later guard/);
+  refuse = false;
+  // Probe stale per-call bookkeeping: a blocked call never produces a result in Pi.
+  await b.fire("tool_result", { toolName: "subagent", toolCallId: refused.id, input: refused.input, isError: false, details: { runId: "unexpected" }, content: [{ type: "text", text: "started" }] });
+  const unexpected = await launch(b, "reviewer", "Continue", { action: "resume", id: "unexpected" });
+  assert.match(unexpected.blocked ?? "", /was not launched by this session/);
+  assert.equal((await launch(b, "reviewer", "Continue", { action: "resume", id: `run-${first.id}` })).blocked, null);
 });
 
 test("a high-stakes verdict after resume and reload clears new safety notes in its checkout", async (t) => {

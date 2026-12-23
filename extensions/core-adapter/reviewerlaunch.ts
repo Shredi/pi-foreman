@@ -1,4 +1,3 @@
-import * as path from "node:path";
 import { inputHash } from "./childask.ts";
 import { outageCategory } from "./judgeoutage.ts";
 import { cappedRung } from "./launchmodel.ts";
@@ -20,20 +19,18 @@ const MAX_CONFIRMATIONS = 16;
 export interface ReviewerEntry { checkout?: string; entry: string }
 export interface ReviewRoute {
   launch: string; items: ItemId[]; occasion: Occasion; shadow: boolean; failed?: boolean; attach?: AttachRef[]; risk?: string[];
-  reviewer?: { model: string; checkout?: string };
 }
 
 /** The `review` part of a route entry read back from a session file. */
 export function reviewRouteOf(raw: unknown): ReviewRoute | undefined {
   if (!raw || typeof raw !== "object") return undefined;
-  const r = raw as { launch?: unknown; items?: unknown; occasion?: unknown; shadow?: unknown; failed?: unknown; attach?: unknown; risk?: unknown; reviewer?: { model?: unknown; checkout?: unknown } };
+  const r = raw as { launch?: unknown; items?: unknown; occasion?: unknown; shadow?: unknown; failed?: unknown; attach?: unknown; risk?: unknown };
   if (typeof r.launch !== "string" || !r.launch || !Array.isArray(r.items) || !(OCCASIONS as readonly unknown[]).includes(r.occasion) && r.occasion !== "high-stakes") return undefined;
   const items = r.items.map(itemIdOf);
   if (items.some((i) => i === null)) return undefined;
   const attach = attachRefsOf(r.attach);
   const risk = Array.isArray(r.risk) && r.risk.length > 0 && r.risk.every((t) => typeof t === "string") ? (r.risk as string[]) : undefined;
-  const reviewer = typeof r.reviewer?.model === "string" && r.reviewer.model ? { model: r.reviewer.model, ...(typeof r.reviewer.checkout === "string" && path.isAbsolute(r.reviewer.checkout) ? { checkout: r.reviewer.checkout } : {}) } : undefined;
-  return { launch: r.launch, items: items as ItemId[], occasion: r.occasion as Occasion, shadow: r.shadow === true, ...(r.failed === true ? { failed: true } : {}), ...(attach ? { attach } : {}), ...(risk ? { risk } : {}), ...(reviewer ? { reviewer } : {}) };
+  return { launch: r.launch, items: items as ItemId[], occasion: r.occasion as Occasion, shadow: r.shadow === true, ...(r.failed === true ? { failed: true } : {}), ...(attach ? { attach } : {}), ...(risk ? { risk } : {}) };
 }
 
 /** Capture the model's call for confirmation before the adapter resolves and fills in launch fields. */
@@ -54,13 +51,13 @@ export class ReviewerLaunches {
   private readonly confirmations = new Map<string, Confirmation>();
   private readonly resumes = new Map<string, ReviewerEntry>();
 
-  plan(mapped: RoleResolution, checkout: string, foreman: string | null, builder: string | null, asked: unknown, raw: Record<string, unknown>, single: boolean, getAvailable: () => readonly { provider: string; id: string }[], confirmationInput = raw): ReviewerPlan | null {
+  plan(mapped: RoleResolution, checkout: string, foreman: string | null, builder: string | null, asked: unknown, input: Record<string, unknown>, single: boolean, getAvailable: () => readonly { provider: string; id: string }[], confirmationInput = input): ReviewerPlan | null {
     const list = reviewerModels(mapped.roles.reviewer?.model);
     if (!list.length) return null;
     const model = typeof asked === "string" ? asked.trim() : "";
     const base = splitLevel(model).base;
     const qualified = /^[^/\s]+\/\S+$/.test(base);
-    const reason = typeof raw.reason === "string" ? raw.reason.trim() : "";
+    const reason = typeof input.reason === "string" ? input.reason.trim() : "";
     const same = sameModelLine(model, foreman) || sameModelLine(model, builder);
     if (single && qualified && reason && reason !== "second-opinion" && !same) {
       const picked: ReviewerPick = { model, reason: "named", skipped: [], notes: [] };
