@@ -1,4 +1,4 @@
-// scripts/foreman_ci.mjs: pin the summary and lane tables, run stub steps, and check the launcher and queue-owner CLI.
+// scripts/foreman_ci.mjs: pin the step table, run stub steps, and check the launcher and queue-owner CLI.
 import { test } from "node:test";
 import "./_sandbox-home.mjs";
 import assert from "node:assert/strict";
@@ -21,11 +21,6 @@ test("the step table is in CI's order", () => {
   for (const s of STEPS) assert.equal(typeof s.run, "function", s.name);
 });
 
-test("the three lanes contain each step once, in execution order", () => {
-  assert.deepEqual(ci.LANES, [["node"], ["replay"], ["unit", "ruff", "installer", "typecheck", "lint-ts", "bench"]]);
-  assert.deepEqual(ci.LANES.flat().sort(), STEPS.map((s) => s.name).sort());
-});
-
 test("importing the script runs no step (the main-module guard)", () => {
   // the import above would have run (or refused) the steps; reaching this line with the table in hand is the proof
   assert.ok(STEPS.length > 0);
@@ -43,7 +38,7 @@ const stubSteps = (overrides) => STEPS.map(({ name }) => ({ name, run: overrides
 const logLines = (t) => t.mock.method(console, "log", () => {}).mock;
 const printed = (mock) => mock.calls.map(({ arguments: args }) => args.join(" "));
 
-test("lanes overlap, steps within a lane do not, and the timed summary is in STEPS order", async (t) => {
+test("steps run one at a time in STEPS order, and the timed summary is in STEPS order", async (t) => {
   const events = [];
   const calls = logLines(t);
   const step = (name) => async () => {
@@ -54,10 +49,7 @@ test("lanes overlap, steps within a lane do not, and the timed summary is in STE
   };
   const steps = stubSteps(Object.fromEntries(STEPS.map(({ name }) => [name, step(name)])));
   assert.equal(await ci.runSteps(null, steps), 0);
-  for (const other of ["replay", "unit"]) assert.ok(events.indexOf(`start ${other}`) < events.indexOf("end node"), events.join(", "));
-  for (const lane of ci.LANES) for (let i = 1; i < lane.length; i++) {
-    assert.ok(events.indexOf(`end ${lane[i - 1]}`) < events.indexOf(`start ${lane[i]}`), events.join(", "));
-  }
+  assert.deepEqual(events, STEPS.flatMap(({ name }) => [`start ${name}`, `end ${name}`]));
   const summary = printed(calls);
   assert.deepEqual(summary.slice(0, STEPS.length).map((line) => /^PASS (.*?): stub passed \(\d+\.\ds\)$/.exec(line)?.[1]), STEPS.map((s) => s.name));
   assert.match(summary.join("\n"), /total wall time: \d+\.\ds/);
@@ -65,25 +57,16 @@ test("lanes overlap, steps within a lane do not, and the timed summary is in STE
   assert.ok(summary.includes("test:ci passed"));
 });
 
-test("a throwing step fails in summary order after the other lanes finish", async (t) => {
+test("a throwing step fails, later steps still run, and the summary stays in STEPS order", async (t) => {
   const calls = logLines(t);
-  let finishNode;
-  const nodeDone = new Promise((resolve) => { finishNode = resolve; });
+  const ran = [];
   const steps = stubSteps({
-    node: () => nodeDone,
     unit: async () => { throw new Error("injected step rejection"); },
     ruff: () => { throw new Error("injected synchronous step exception"); },
+    ...Object.fromEntries(STEPS.slice(2).map(({ name }) => [name, async () => { ran.push(name); return pass; }])),
   });
-  let settled = false;
-  const completion = ci.runSteps(null, steps).finally(() => { settled = true; });
-  // Observe rejection without leaving an unhandled promise when testing the old implementation.
-  const outcome = completion.catch((error) => error);
-  await sleep(0);
-  const settledEarly = settled;
-  finishNode(pass);
-  const result = await outcome;
-  assert.equal(settledEarly, false, "CI exited with the node lane still running");
-  assert.equal(result, 1);
+  assert.equal(await ci.runSteps(null, steps), 1);
+  assert.deepEqual(ran, STEPS.slice(2).map(({ name }) => name));
   const summary = printed(calls);
   assert.deepEqual(summary.filter((line) => /^(PASS|FAIL) /.test(line)).map((line) => line.split(":")[0]),
     STEPS.map(({ name }) => `${name === "unit" || name === "ruff" ? "FAIL" : "PASS"} ${name}`));
@@ -444,17 +427,17 @@ test("the step keeps the hardening", () => {
 // Process-group signals and `ps` are POSIX: on Windows a signal to a child terminates it outright, so these tests do not run there.
 const posixOnly = process.platform === "win32" && "POSIX process groups and signal handlers";
 
-/** A lane test that writes its pid (and its parent's parent, the inner foreman_ci.mjs), ignores SIGINT and SIGTERM, and runs on for `ms`. */
+/** A step test that writes its pid (and its parent's parent, the inner foreman_ci.mjs), ignores SIGINT and SIGTERM, and runs on for `ms`. */
 function slowTeardownFixture(t, ms) {
   const f = fixture(t);
   fs.writeFileSync(path.join(f.cwd, "tests", "installer", "stub.test.mjs"), `
 import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import { test } from "node:test";
-test("slow teardown lane", async () => {
+test("slow teardown step", async () => {
   const ci = spawnSync("ps", ["-o", "ppid=", "-p", String(process.ppid)], { encoding: "utf8" }).stdout.trim();
-  fs.writeFileSync("lane.tmp", JSON.stringify({ lane: process.pid, ci: Number(ci) }));
-  fs.renameSync("lane.tmp", "lane.json");
+  fs.writeFileSync("step.tmp", JSON.stringify({ step: process.pid, ci: Number(ci) }));
+  fs.renameSync("step.tmp", "step.json");
   process.on("SIGINT", () => {});
   process.on("SIGTERM", () => {});
   await new Promise((r) => setTimeout(r, ${ms}));
@@ -466,19 +449,19 @@ test("slow teardown lane", async () => {
 async function startSlowCi(t, f) {
   const proc = childProcess.spawn(process.execPath, ciArgs, { cwd: f.cwd, env: f.env, detached: true, stdio: "ignore" });
   const lockFile = path.join(f.env.FOREMAN_TEST_LOCK_DIR, "test-lock");
-  const laneFile = path.join(f.cwd, "lane.json");
+  const stepFile = path.join(f.cwd, "step.json");
   let pids;
   t.after(() => {
-    for (const pid of [-proc.pid, pids?.lane]) {
+    for (const pid of [-proc.pid, pids?.step]) {
       try {
         if (pid) process.kill(pid, "SIGKILL");
       } catch {}
     }
   });
-  for (let i = 0; i < 400 && !(fs.existsSync(lockFile) && fs.existsSync(laneFile)); i++) await sleep(25);
+  for (let i = 0; i < 400 && !(fs.existsSync(lockFile) && fs.existsSync(stepFile)); i++) await sleep(25);
   assert.ok(fs.existsSync(lockFile), "test-lock was never taken");
-  assert.ok(fs.existsSync(laneFile), "the lane test never started");
-  pids = JSON.parse(fs.readFileSync(laneFile, "utf8"));
+  assert.ok(fs.existsSync(stepFile), "the step test never started");
+  pids = JSON.parse(fs.readFileSync(stepFile, "utf8"));
   return { proc, lockFile, pids };
 }
 
@@ -491,29 +474,29 @@ const alive = (pid) => {
   }
 };
 
-/** Polls until the lock is gone; whether the lane process was still alive at that moment. */
-async function laneAliveAtRelease(lockFile, lane, maxMs) {
+/** Polls until the lock is gone; whether the step process was still alive at that moment. */
+async function stepAliveAtRelease(lockFile, step, maxMs) {
   for (const end = Date.now() + maxMs; Date.now() < end; await sleep(20)) {
-    const laneAlive = alive(lane);
-    if (!fs.existsSync(lockFile)) return laneAlive;
+    const stepAlive = alive(step);
+    if (!fs.existsSync(lockFile)) return stepAlive;
   }
   assert.fail("the lock was not released in time");
 }
 
-test("Ctrl-C to the CI process group keeps the lock until the lane child has exited", { skip: posixOnly }, async (t) => {
+test("Ctrl-C to the CI process group keeps the lock until the step child has exited", { skip: posixOnly }, async (t) => {
   const f = slowTeardownFixture(t, 10_000);
   const { proc, lockFile, pids } = await startSlowCi(t, f);
-  assert.ok(alive(pids.lane));
+  assert.ok(alive(pids.step));
   process.kill(-proc.pid, "SIGINT");
-  assert.equal(await laneAliveAtRelease(lockFile, pids.lane, 12_000), false, `lock released while lane ${pids.lane} still ran`);
+  assert.equal(await stepAliveAtRelease(lockFile, pids.step, 12_000), false, `lock released while step ${pids.step} still ran`);
 });
 
-test("SIGTERM to the inner foreman_ci.mjs stops its lanes and keeps the lock until they exit", { skip: posixOnly }, async (t) => {
+test("SIGTERM to the inner foreman_ci.mjs stops its step and keeps the lock until it exits", { skip: posixOnly }, async (t) => {
   const f = slowTeardownFixture(t, 1500);
   const { proc, lockFile, pids } = await startSlowCi(t, f);
   const exited = new Promise((resolve) => proc.on("exit", (code) => resolve(code)));
   assert.ok(alive(pids.ci) && pids.ci !== proc.pid, `inner foreman_ci pid ${pids.ci}`);
   process.kill(pids.ci, "SIGTERM");
-  assert.equal(await laneAliveAtRelease(lockFile, pids.lane, 8000), false, `lock released while lane ${pids.lane} still ran`);
+  assert.equal(await stepAliveAtRelease(lockFile, pids.step, 8000), false, `lock released while step ${pids.step} still ran`);
   assert.notEqual(await exited, 0);
 });

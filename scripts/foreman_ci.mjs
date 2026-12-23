@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// `npm run test:ci` holds the test queue once and runs local CI checks in three lanes: node; replay; and the remaining steps in series.
-// The fresh-install job stays out (it needs the network). The timed summary is in STEPS order, with the captured tail of each failure; exits 1 on failure.
+// `npm run test:ci` holds the test queue once and runs the local CI steps one after another in STEPS order.
+// The fresh-install job stays out (it needs the network). The timed summary follows, with the captured tail of each failure; exits 1 on failure.
 // `--only <step>` runs one step. FOREMAN_TEST_TIMEOUT applies to the whole queue run.
 import { spawn, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
@@ -34,8 +34,8 @@ export function withoutCheckoutGitEnv(env) {
 }
 
 const win = process.platform === "win32";
-/** The running step children; a signal to this process reaches them before it exits. */
-const active = new Set();
+/** The running step child; a signal to this process reaches it before it exits. */
+let running;
 /** The first SIGINT, SIGTERM or SIGHUP: after it no step and no child starts. */
 let stopSignal;
 
@@ -77,7 +77,7 @@ export function launch(cmd, args, extraEnv = {}) {
       resolve({ ok: false, status: null, error, out: `${error.message}\n` });
       return;
     }
-    active.add(child);
+    running = child;
     const stdout = [];
     const stderr = [];
     child.stdout?.setEncoding("utf8").on("data", (d) => stdout.push(d));
@@ -87,7 +87,7 @@ export function launch(cmd, args, extraEnv = {}) {
     child.on("close", async (status) => {
       // Stopped by a signal: wait for the rest of the step's process group too (a runner may exit before its own children).
       if (stopSignal && !win && child.pid !== undefined) await groupGone(child.pid);
-      active.delete(child);
+      if (running === child) running = undefined;
       resolve({ ok: status === 0 && !error, status, error, out: stdout.join("") + stderr.join("") + (error ? `${error.message}\n` : "") });
     });
   });
@@ -97,18 +97,18 @@ export function launch(cmd, args, extraEnv = {}) {
 const STOP_GRACE_MS = 3000;
 
 /**
- * Until the returned function is called, SIGINT, SIGTERM and SIGHUP stop new steps and reach the running children; the steps still
- * running STOP_GRACE_MS after the first signal get SIGKILL.
+ * Until the returned function is called, SIGINT, SIGTERM and SIGHUP stop new steps and reach the running child; a step still
+ * running STOP_GRACE_MS after the first signal gets SIGKILL.
  */
 function stopOnSignals() {
   const handlers = ["SIGINT", "SIGTERM", "SIGHUP"].map((sig) => [sig, () => {
     if (!stopSignal) {
       stopSignal = sig;
       setTimeout(() => {
-        for (const child of active) stopChild(child, "SIGKILL");
+        if (running) stopChild(running, "SIGKILL");
       }, STOP_GRACE_MS).unref();
     }
-    for (const child of active) stopChild(child, sig);
+    if (running) stopChild(running, sig);
   }]);
   for (const [sig, h] of handlers) process.on(sig, h);
   return () => {
@@ -180,7 +180,7 @@ async function bench() {
   }
 }
 
-/** The order of the summary, independent of execution order. */
+/** The order in which the steps run and in which the summary lists them. */
 export const STEPS = [
   { name: "unit", run: unit },
   { name: "ruff", run: ruff },
@@ -192,32 +192,27 @@ export const STEPS = [
   { name: "bench", run: bench },
 ];
 
-export const LANES = [["node"], ["replay"], ["unit", "ruff", "installer", "typecheck", "lint-ts", "bench"]];
 const secondsSince = (started) => ((performance.now() - started) / 1000).toFixed(1);
 
 export async function runSteps(only, steps = STEPS) {
   const started = performance.now();
-  const results = new Map();
-  const byName = new Map(steps.map((s) => [s.name, s.run]));
-  await Promise.all((only === null ? LANES : [[only]]).map(async (lane) => {
-    for (const name of lane) {
-      if (stopSignal) break;
-      const stepStarted = performance.now();
-      let r;
-      try {
-        r = await byName.get(name)();
-      } catch (error) {
-        r = { status: "fail", line: "step threw", out: `${error instanceof Error ? error.message : String(error)}\n` };
-      }
-      results.set(name, { ...r, secs: secondsSince(stepStarted) });
+  const results = [];
+  for (const { name, run } of steps) {
+    if (only !== null && name !== only) continue;
+    if (stopSignal) break;
+    const stepStarted = performance.now();
+    let r;
+    try {
+      r = await run();
+    } catch (error) {
+      r = { status: "fail", line: "step threw", out: `${error instanceof Error ? error.message : String(error)}\n` };
     }
-  }));
+    results.push({ ...r, name, secs: secondsSince(stepStarted) });
+  }
   const wall = secondsSince(started);
   let failed = 0;
-  for (const { name } of steps) {
-    const r = results.get(name);
-    if (!r) continue;
-    console.log(`${r.status.toUpperCase().padEnd(4)} ${name}: ${r.line} (${r.secs}s)`);
+  for (const r of results) {
+    console.log(`${r.status.toUpperCase().padEnd(4)} ${r.name}: ${r.line} (${r.secs}s)`);
     if (r.status === "fail") {
       failed += 1;
       if (r.out) console.log(tail(r.out));
