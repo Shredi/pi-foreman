@@ -253,3 +253,10 @@ export async function currentUpdates(agentDir: string, names: readonly string[],
     status: new Map(rows.map((r) => [r.row.name, r.status])),
   };
 }
+
+/** What the update of a row brings, in one phrase. */
+export function offerText(row: UpdateRow): string {
+  const installed = row.installed ? ` (installed ${row.installed})` : "";
+  return row.branch === undefined ? `${row.name} ${row.latest}${installed}` : `${row.name}: new commits on ${row.branch}${installed}`;
+}
+export const interruptedText = (run: Pick<InterruptedRun, "name" | "undoLine">): string => `update of ${run.name} stopped halfway. Close Pi and run: ${run.undoLine}`;

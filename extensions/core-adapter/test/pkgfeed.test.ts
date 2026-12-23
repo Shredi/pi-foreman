@@ -1,6 +1,10 @@
 // Which addresses, names and source strings the package update check accepts (pkgfeed.ts), and the environment of its git and npm calls.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { defaultSpawner } from "../spawn.ts";
 import { gitRefOf, isFeedUrl, isGitSource, isPackageName, isPlainSource, isRefName, npmSpecOf, quietEnv } from "../pkgfeed.ts";
 
 test("feed addresses: https, ssh and git@ only, never with a credential", () => {
@@ -42,4 +46,20 @@ test("the call environment switches every prompt off, whatever the spelling in t
     PATH: "/bin", GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never", GIT_ASKPASS: "", SSH_ASKPASS: "", SSH_ASKPASS_REQUIRE: "never",
     GIT_ALLOW_PROTOCOL: "https:ssh", GIT_SSH_COMMAND: "ssh -o BatchMode=yes", npm_config_yes: "false",
   });
+});
+
+test("git asks no askpass program for a password in the call environment", { skip: process.platform === "win32" }, async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pf-askpass-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const asked = path.join(dir, "asked");
+  const askpass = path.join(dir, "askpass.sh");
+  fs.writeFileSync(askpass, `#!/bin/sh\necho x >> "${asked}"\necho secret\n`, { mode: 0o755 });
+  // the user's own helper is set as git's config and as the environment variables, and no credential is stored
+  const own = { ...process.env, GIT_ASKPASS: askpass, SSH_ASKPASS: askpass, GIT_CONFIG_COUNT: "2", GIT_CONFIG_KEY_0: "core.askPass", GIT_CONFIG_VALUE_0: askpass, GIT_CONFIG_KEY_1: "credential.helper", GIT_CONFIG_VALUE_1: "" };
+  const fill = (env: NodeJS.ProcessEnv) => defaultSpawner("git", ["credential", "fill"], { cwd: dir, env: env as Record<string, string>, input: "protocol=https\nhost=git.example.invalid\n\n", timeoutMs: 20_000 });
+  assert.equal((await fill(own)).code, 0);
+  assert.ok(fs.existsSync(asked), "without the call environment it is asked");
+  fs.rmSync(asked);
+  const quiet = await fill(quietEnv(own));
+  assert.deepEqual([quiet.code !== 0, quiet.timedOut, fs.existsSync(asked)], [true, false, false]);
 });

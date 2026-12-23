@@ -26,11 +26,15 @@ export interface PiPackages {
   npmCommand: string[];
 }
 
-/** The configured packages as Pi resolves them, read from a neutral directory and without project trust, so no project's settings count. */
+/**
+ * The configured packages as Pi resolves them, read from a neutral directory and without project trust, so no project's settings count. This process
+ * moves into that directory (`agentDir` must be absolute): on Windows a program is searched in the current directory first, by Pi's lookup and by ours.
+ */
 export async function piPackages(piRoot: string, agentDir: string): Promise<PiPackages> {
   const pi = await importPi([piRoot]);
   if (!pi) throw new Error(`no Pi package in ${piRoot}`);
   const cwd = updatesCwd(agentDir);
+  process.chdir(cwd);
   const settingsManager = pi.SettingsManager.create(cwd, agentDir, { projectTrusted: false });
   const entries = new pi.DefaultPackageManager({ cwd, agentDir, settingsManager }).listConfiguredPackages().filter((p) => p.scope === "user");
   const npmCommand = settingsManager.getNpmCommand();

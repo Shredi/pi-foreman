@@ -32,7 +32,7 @@ test("standalone CLI entries load with Pi packages unresolvable", async (t) => {
   // ledger-run can silently ignore failure to load its lock module; import both of its dynamic dependencies too.
   const imports = [
     ...readdirSync(path.join(root, adapter)).filter((name) => name.endsWith("-cli.ts") && name !== "dialogs-cli.ts").map((name) => `${adapter}/${name}`),
-    "setup.mjs", "scripts/foreman_test_run.mjs", "scripts/foreman_knowledge.mjs",
+    "setup.mjs", "scripts/foreman_test_run.mjs", "scripts/foreman_knowledge.mjs", "scripts/foreman_pkg_updates.mjs",
     `${adapter}/ledgerlockfs.ts`, `${adapter}/board.ts`,
   ];
   for (const entry of imports) {

@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { runCheck } from "../pkgcheck.ts";
+import { piPackages, runCheck } from "../pkgcheck.ts";
 import { readUpdateState, updatesCwd, updatesStateFile, updatesStateLock } from "../pkgupdates.ts";
 import { DAY, pkgRig, refs, sha, T0 } from "./_pkgrig.ts";
 
@@ -154,6 +154,25 @@ test("on Windows npm.cmd is looked up on PATH and starts through cmd.exe", { ski
   assert.equal(call!.command, "cmd-of-test");
   assert.equal(call!.options.windowsVerbatimArguments, true);
   assert.ok(call!.args[3]!.startsWith(`""${path.join(bin, "npm.CMD")}" view "plain@>=1 <3" version --json --prefix `), call!.args[3]);
+});
+
+test("a program planted in the folder the check was started from is not picked, by Pi's lookup or by the Windows search for npm", async (t) => {
+  const rig = pkgRig(t);
+  const pi = path.join(rig.base, "pi");
+  const project = path.join(rig.base, "project");
+  const bin = path.join(rig.base, "bin");
+  for (const dir of [pi, project, bin]) fs.mkdirSync(dir);
+  for (const dir of [project, bin]) fs.writeFileSync(path.join(dir, "npm.CMD"), "");
+  const installedPath = rig.install("npm:plain", { name: "plain", version: "1.0.0" });
+  fs.writeFileSync(path.join(pi, "package.json"), JSON.stringify({ name: "@earendil-works/pi-coding-agent", type: "module", exports: { ".": { import: "./entry.js" } } }));
+  fs.writeFileSync(path.join(pi, "entry.js"), `export const SettingsManager = { create: () => ({ getNpmCommand: () => undefined }) };
+export class DefaultPackageManager { listConfiguredPackages() { return [{ scope: "user", source: "npm:plain", installedPath: ${JSON.stringify(installedPath)}, }, { scope: "project", source: "npm:plain" }].map((p) => (globalThis.lookupCwd = process.cwd(), p)); } }
+`);
+  const before = process.cwd();
+  process.chdir(project);
+  await runCheck(rig.input(["plain"], { packages: piPackages, piRoot: pi, platform: "win32", env: { Path: bin, PATHEXT: ".CMD" } }), false).finally(() => process.chdir(before)); // Windows cannot remove a folder in use
+  assert.equal((globalThis as { lookupCwd?: string }).lookupCwd, updatesCwd(rig.agentDir));
+  assert.ok(rig.calls[0]!.args[3]!.startsWith(`""${path.join(bin, "npm.CMD")}" view`), rig.calls[0]!.args[3]);
 });
 
 test("a failed or hanging feed keeps the last row with its old time and stores no error text; the other packages are checked", async (t) => {

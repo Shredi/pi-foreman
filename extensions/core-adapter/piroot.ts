@@ -49,3 +49,17 @@ export async function importPi(candidates: readonly (string | null | undefined)[
   const found = findPiRoot(candidates);
   return found ? ((await import(pathToFileURL(found.entry).href)) as PiModule) : null;
 }
+
+let running: Promise<string | null> | undefined;
+/** The package folder of the Pi this process runs in (resolved from the package itself, never a literal path), or null outside Pi. */
+export function runningPiRoot(): Promise<string | null> {
+  running ??= (async () => {
+    try {
+      const d = ((await import("@earendil-works/pi-coding-agent")) as { getPackageDir?: () => unknown }).getPackageDir?.();
+      return typeof d === "string" && d ? d : null;
+    } catch {
+      return null;
+    }
+  })();
+  return running;
+}

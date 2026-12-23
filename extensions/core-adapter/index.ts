@@ -100,6 +100,8 @@ import { descendsFrom, routeFail, type HsRun, dueReasons, dueReminder, required 
 import { occasionThinking, pickReviewer, reviewerModels } from "./reviewerpick.ts";
 import type { RoleResolution } from "./roles.ts";
 import { recordNodePath } from "./nodepath.ts";
+import { runningPiRoot } from "./piroot.ts";
+import { updateCheckReport, updatesAtStart } from "./updatestart.ts";
 import { buildGuardEnv, msysEnv, patchShellEnv, piAgentDir } from "./env.ts";
 import { patchChildGitEnv, stripChildCdEnv, stripChildIntercomEnv } from "./childenv.ts";
 import { activeLimiter } from "./activelimit.ts";
@@ -1225,7 +1227,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     const tmpRoot = path.dirname(scratchRoot() ?? path.join(os.tmpdir(), "pi-foreman-scratch"));
     // close.worktreeDir (worktreeroot.ts): only a session in the main checkout takes it; a refused value or a collision falls back to the default layout with one visible notice
     // the Pi install root and the global npm root are protected roots only this side knows; the npm root joins when it resolves (below)
-    const installRoot = await installRootOfPi();
+    const installRoot = await runningPiRoot();
     const rootInputsOf = (npmRoot: string | null) => sessionRootInputs(cwd, get(config.config, "close.worktreeDir"), { installRoot, npmRoot });
     // unresolved until the npm root is known (or failed): no owned custom root, so a root under the npm root is never briefly owned
     let rootInputs: ReturnType<typeof rootInputsOf> = {};
@@ -3137,6 +3139,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     herdrMeta.start(ctx, get(s.config.config, "herdr.groupTag") !== false);
     evalOwnAsk(s);
     reAskOpenDialogs(s, ctx);
+    void updatesAtStart({ reason: event.reason, session: s, entries: ctx.sessionManager.getEntries?.() ?? [], notify: (text, level) => ctx.ui.notify(text, level) }); // the session never waits for it
     if (!s.isChild) bgTrace = (r) => s.trace?.emit(r);
     remoteWatch?.stop();
     remoteWatch = null;
@@ -3759,21 +3762,9 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       return null;
     }
   }
-  let piInstallRoot: Promise<string | null> | undefined;
   /** The roots of the running pi: its coding-agent package dir (resolved from the package itself, never a literal path), the global npm root, this package's root. */
   async function piRootsOf(s: Session): Promise<PiRoots> {
-    return { installRoot: await installRootOfPi(), npmRoot: s.owned.npmRoot ?? null, pkgRoot: PKG_ROOT };
-  }
-  function installRootOfPi(): Promise<string | null> {
-    piInstallRoot ??= (async () => {
-      try {
-        const d = ((await import("@earendil-works/pi-coding-agent")) as { getPackageDir?: () => unknown }).getPackageDir?.();
-        return typeof d === "string" && d ? d : null;
-      } catch {
-        return null;
-      }
-    })();
-    return piInstallRoot;
+    return { installRoot: await runningPiRoot(), npmRoot: s.owned.npmRoot ?? null, pkgRoot: PKG_ROOT };
   }
   /** Values for the tagged variant lines of the prompt files (ledgercall.ts applyVariants). */
   function promptVariants(s: Session): Record<string, string> {
@@ -8435,7 +8426,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
 
   // The orientation read-only roots (orient.ts): the Pi install root and bundled package roots, as real paths.
   async function safeOpChildSources(): Promise<string[]> {
-    const roots = [await installRootOfPi(), ...BUNDLED_PACKAGE_ROOTS.map((r) => path.join(PKG_ROOT, r))];
+    const roots = [await runningPiRoot(), ...BUNDLED_PACKAGE_ROOTS.map((r) => path.join(PKG_ROOT, r))];
     return [...roots.flatMap((r) => {
       const real = r ? nativeResolver(r) : null;
       return real ? [real] : [];
@@ -9994,7 +9985,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   });
 
   pi.registerCommand("foreman", {
-    description: "pi-foreman commands: /foreman doctor [warm] | /foreman status | /foreman waits | /foreman cost [workspace] | /foreman budget lift | /foreman update-check | /foreman setup [args] | /foreman config apply-preset <name> [--foreman <model id>] [--dry-run] | /foreman config validate | /foreman close [result-path] | /foreman share [close|pin|join|leave] | /foreman session open|brief|close|list | /foreman strip take | /foreman calm on|off|status | /foreman plan [off] | /foreman trust bridge | /foreman perms list | protect add|remove",
+    description: "pi-foreman commands: /foreman doctor [warm] | /foreman status | /foreman waits | /foreman cost [workspace] | /foreman budget lift | /foreman update-check [--now] | /foreman setup [args] | /foreman config apply-preset <name> [--foreman <model id>] [--dry-run] | /foreman config validate | /foreman close [result-path] | /foreman share [close|pin|join|leave] | /foreman session open|brief|close|list | /foreman strip take | /foreman calm on|off|status | /foreman plan [off] | /foreman trust bridge | /foreman perms list | protect add|remove",
     handler: async (args, ctx) => {
       const [sub = "", ...rest] = args.trim().split(/\s+/);
       if (sub === "close") return close.command(args.trim().slice(sub.length), ctx);
@@ -10145,7 +10136,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       }
       if (sub === "update-check") {
         const s = await ensureSession(ctx);
-        const r = await runScript(s, "foreman_update_check.py", []);
+        const r = await updateCheckReport({ args: rest, agentDir: s.agentDir, spawner, bundled: () => runScript(s, "foreman_update_check.py", []) });
         ctx.ui.notify(withNudge(r.text, s.agentDir, get(s.config.config, "knowledge.nudgeDays")), r.ok ? "info" : "error");
         return;
       }
@@ -10184,7 +10175,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         return;
       }
       if (sub !== "doctor") {
-        ctx.ui.notify("Usage: /foreman doctor | /foreman status | /foreman waits | /foreman cost [workspace] | /foreman budget lift | /foreman flag-ask [note] | /foreman steward on|off|status | /foreman update-check | /foreman setup [args] | /foreman config apply-preset <name> [--foreman <model id>] [--dry-run] | /foreman config validate | /foreman close [result-path] | /foreman share [close|pin] | /foreman session open|brief|close|list | /foreman strip take | /foreman calm on|off|status | /foreman plan [off]", "warning");
+        ctx.ui.notify("Usage: /foreman doctor | /foreman status | /foreman waits | /foreman cost [workspace] | /foreman budget lift | /foreman flag-ask [note] | /foreman steward on|off|status | /foreman update-check [--now] | /foreman setup [args] | /foreman config apply-preset <name> [--foreman <model id>] [--dry-run] | /foreman config validate | /foreman close [result-path] | /foreman share [close|pin] | /foreman session open|brief|close|list | /foreman strip take | /foreman calm on|off|status | /foreman plan [off]", "warning");
         return;
       }
       if (rest.length === 1 && rest[0] === "warm") {

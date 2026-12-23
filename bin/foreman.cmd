@@ -20,6 +20,8 @@ if /i "%~1"=="session-ops" goto sessionops
 if /i "%~1"=="features" goto features
 if /i "%~1"=="knowledge" goto knowledge
 if /i "%~1"=="test-run" goto testrun
+rem the user's own packages; any other update-check is the Python report below
+if /i "%~1"=="update-check" if "%~2"=="--packages" goto updatepackages
 set "PF_PY=%PI_FOREMAN_PYTHON%"
 set "PF_PYARGS="
 set "PF_SCRIPT="
@@ -268,6 +270,19 @@ shift
 goto collecttr
 :runtestrun
 node "%PF_HERE%..\scripts\foreman_test_run.mjs" --generic %PF_ARGS%
+exit /b %ERRORLEVEL%
+:updatepackages
+node -e "const [a,b]=process.versions.node.split('.').map(Number);process.exit(a>22||(a===22&&b>=6)?0:1)" >nul 2>nul
+if errorlevel 1 (echo foreman update-check --packages needs Node ^>= 22.6 ^(--experimental-strip-types^) 1>&2 & exit /b 1)
+shift
+set "PF_ARGS="
+:collectup
+if "%~1"=="" goto runupdatepackages
+set PF_ARGS=%PF_ARGS% %1
+shift
+goto collectup
+:runupdatepackages
+node --no-warnings --experimental-strip-types "%PF_HERE%..\scripts\foreman_pkg_updates.mjs" %PF_ARGS%
 exit /b %ERRORLEVEL%
 :run
 set "PF_REC="
