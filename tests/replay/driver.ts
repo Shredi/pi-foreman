@@ -1,4 +1,4 @@
-// Replay driver for pi-foreman (design section 10), the TypeScript twin of driver.py. Only node: modules, Node 22.19+ (native type stripping).
+// Replay driver for pi-foreman (design section 10), the TypeScript twin of driver.py. No external dependencies; Node 22.19+ (native type stripping).
 //
 // Each Rig owns a fresh temp root with:
 //   agent/    PI_CODING_AGENT_DIR: settings.json (packages: this repo, which bundles pi-subagents, the permission system and pi-intercom;
@@ -36,6 +36,7 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { removeTreeWithRetry } from "../../scripts/rm_retry.mjs";
 
 export const REPO = path.resolve(import.meta.dirname, "..", "..");
 export const HERE = import.meta.dirname;
@@ -511,9 +512,9 @@ export class Rig {
     const tmpRoots = new Set([real(os.tmpdir()), real("/tmp"), real(scenarioTmpBase())]);
     if (tmpRoots.has(path.dirname(this.root)) && path.basename(this.root).startsWith("pf-replay-")) {
       try {
-        fs.rmSync(this.root, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 }); // Windows: a detached child may still hold a handle
-      } catch {
-        // left behind after the retries
+        removeTreeWithRetry(this.root);
+      } catch (e) {
+        process.stderr.write(`replay: could not remove rig root ${JSON.stringify(this.root)} (${(e as NodeJS.ErrnoException | undefined)?.code ?? "UNKNOWN"})\n`);
       }
     }
   }

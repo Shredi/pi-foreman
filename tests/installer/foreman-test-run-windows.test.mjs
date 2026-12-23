@@ -5,6 +5,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { test } from "node:test";
+import { removeTreeWithRetry } from "../../scripts/rm_retry.mjs";
 import { findGitBash } from "../../setup.mjs";
 
 const SCRIPT = path.resolve(import.meta.dirname, "../../scripts/foreman_test_run.mjs");
@@ -14,7 +15,7 @@ const BASH_ONLY = { skip: !WIN ? "Git Bash on Windows" : !gitBash && !process.en
 const WIN_ONLY = { skip: !WIN && "detached Windows pipe handling" };
 function rig(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pf-run-win-"));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 }));
+  t.after(() => removeTreeWithRetry(dir));
   const env = { ...process.env, FOREMAN_TEST_LOCK_DIR: dir, FOREMAN_TEST_REUSE: "0", FOREMAN_OUT: dir };
   for (const key of ["FOREMAN_TEST_LOCK", "FOREMAN_TEST_DETACH", "FOREMAN_TEST_OUTER_RUN", "BASH_ENV"]) delete env[key];
   const node = (argv, options) => spawnSync(process.execPath, argv, { cwd: dir, env, encoding: "utf8", timeout: 30_000, windowsHide: true, ...options });
@@ -66,9 +67,11 @@ for (const [form, command, expected, exit] of forms) {
 
 test("detached Windows pipe output is complete without waiting for the grandchild to close its handles", WIN_ONLY, (t) => {
   const { dir, runner } = rig(t);
-  const grand = "const fs = require('node:fs'); fs.writeFileSync('grandchild.json', JSON.stringify({pid:process.pid, pipes:[1,2].every(fd => !fs.fstatSync(fd).isFile())})); setTimeout(()=>{}, 45_000);";
+  const marker = path.join(dir, "grandchild.json");
+  const grand = "const fs = require('node:fs'); fs.writeFileSync(process.argv[1], JSON.stringify({pid:process.pid, pipes:[1,2].every(fd => !fs.fstatSync(fd).isFile())})); setTimeout(()=>{}, 45_000);";
+  // The grandchild must not hold the rig's working directory open while its kill is still completing.
   const main = `const fs = require('node:fs');
-    const grand = require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(grand)}], {detached:true, windowsHide:true, stdio:['ignore','inherit','inherit']});
+    const grand = require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(grand)}, ${JSON.stringify(marker)}], {cwd: ${JSON.stringify(os.tmpdir())}, detached:true, windowsHide:true, stdio:['ignore','inherit','inherit']});
     grand.unref();
     const timer = setInterval(() => {
       if (!fs.existsSync('grandchild.json')) return;
@@ -76,7 +79,6 @@ test("detached Windows pipe output is complete without waiting for the grandchil
       for (let i=0;i<1000;i++) for (const fd of [1,2]) fs.writeSync(fd, 'child-'+fd+'-'+i+'\\n');
     }, 20);
     setTimeout(() => { if (!fs.existsSync('grandchild.json')) process.exit(1); }, 8000).unref();`;
-  const marker = path.join(dir, "grandchild.json");
   let pid;
   try {
     const { log, wait } = detach(runner, [process.execPath, "-e", main], true);

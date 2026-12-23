@@ -458,6 +458,47 @@ for (const ok of [true, false]) {
   });
 }
 
+for (const [busyAttempts, ok] of [[2, true], [Infinity, true], [Infinity, false]]) {
+  const persistent = busyAttempts === Infinity;
+  test(`cache cleanup ${persistent ? `reports persistent EBUSY and preserves exit ${ok ? 0 : 1}` : "retries transient EBUSY"}`, () => {
+    const base = fs.realpathSync(makeDir(`busy-cache-${busyAttempts}-${ok}`, {
+      "test_cache.test.ts": ok ? passingTs("test_cache") : failingTs("test_cache"),
+      "busy.cjs": `const fs = require('node:fs');
+const path = require('node:path');
+const { syncBuiltinESMExports } = require('node:module');
+const rm = fs.rmSync;
+let attempts = 0;
+fs.rmSync = (dir, opts) => {
+  if (typeof dir === 'string' && path.dirname(dir) === __dirname && path.basename(dir).startsWith('pf-replay-cache-')) {
+    fs.appendFileSync(path.join(__dirname, 'removals'), dir + '\\n');
+    if (++attempts <= ${busyAttempts}) throw Object.assign(new Error('injected busy cache'), { code: 'EBUSY' });
+  }
+  return rm(dir, opts);
+};
+syncBuiltinESMExports();`,
+    }));
+    const r = spawnSync(process.execPath, ["--require", path.join(base, "busy.cjs"), runner, "--dir", base], {
+      env: { ...process.env, PI_FOREMAN_TEST_TMP: base, FOREMAN_REPLAY_SHARD: "" },
+      encoding: "utf8",
+      timeout: 180_000,
+    });
+    assert.equal(r.status, ok ? 0 : 1, r.stdout + r.stderr);
+    assert.match(r.stdout, ok ? /replay modules: 1 passed, 0 failed/ : /replay modules: 0 passed, 1 failed/);
+    if (!ok) assert.match(r.stdout, /boom-marker/);
+    const removals = fs.readFileSync(path.join(base, "removals"), "utf8").trimEnd().split(/\r?\n/);
+    const cache = removals[0];
+    assert.deepEqual(removals, Array(persistent ? 5 : 3).fill(cache));
+    assert.equal(fs.existsSync(cache), persistent);
+    const warnings = r.stderr.trim().split(/\r?\n/).filter(Boolean);
+    if (persistent) {
+      assert.equal(warnings.length, 1, r.stderr);
+      assert.match(warnings[0], /EBUSY/);
+    } else {
+      assert.deepEqual(warnings, []);
+    }
+  });
+}
+
 test("SIGTERM removes the cache before the replay runner exits", { skip: process.platform === "win32", timeout: 30_000 }, async () => {
   const log = makeLog("log-cache-signal");
   const dir = makeDir("cache-signal", { "test_cache.py": `${reportCache}\nimport time\ntime.sleep(20)\n` });

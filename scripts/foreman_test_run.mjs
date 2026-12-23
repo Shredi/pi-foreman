@@ -2204,8 +2204,8 @@ async function main(rawArgv, env = process.env) {
     return 1;
   }
   const keepKeys = sessionPaths ? SESSION_PATH_KEYS : [];
-  // On Windows a command such as Git Bash can lose output with an inherited log handle. Pipe it to the worker instead:
-  // the detached worker's stdout and stderr already write synchronously to the log file, so no second copy is needed.
+  // On Windows Git Bash cannot write to an inherited append-only log handle (exit 1, empty log); a write handle works.
+  // Pipe to the detached worker, whose stdout and stderr already write synchronously to the log.
   const pipedOutput = Boolean(teeLog) || (detachedRun && process.platform === "win32");
   let signalExit; // 128+signo of the signal that stopped the run, or ORPHAN_EXIT
   const code = await new Promise((resolve) => {

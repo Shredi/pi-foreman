@@ -1,6 +1,7 @@
 // The TypeScript rig's cache link, cold fallback, and process age in record timeouts.
 import assert from "node:assert/strict";
-import * as fs from "node:fs";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { PiRpc, Rig, bundledCheck, piCli, scenarioTmpBase } from "./driver.ts";
@@ -89,6 +90,39 @@ describe("TypeScript rig caches", { skip: reason }, () => {
     }
   });
 });
+
+for (const persistent of [false, true]) {
+  test(`Rig.close ${persistent ? "reports a root still busy after five attempts" : "removes a root after transient EBUSY"}`, async (t) => {
+    const rig = new Rig("ts-busy-root", {});
+    const rm = fs.rmSync;
+    let attempts = 0;
+    const removal = t.mock.method(fs, "rmSync", (dir: fs.PathLike, opts?: fs.RmOptions) => {
+      if (dir === rig.root && (++attempts <= 2 || persistent)) {
+        throw Object.assign(new Error("injected busy root"), { code: "EBUSY" });
+      }
+      rm(dir, opts);
+    });
+    const warning = t.mock.method(process.stderr, "write", () => true);
+    syncBuiltinESMExports();
+    try {
+      await rig.close();
+      assert.equal(attempts, persistent ? 5 : 3);
+      assert.equal(fs.existsSync(rig.root), persistent);
+      const lines = warning.mock.calls.map((c) => String(c.arguments[0])).join("").trim().split(/\r?\n/).filter(Boolean);
+      if (persistent) {
+        assert.equal(lines.length, 1);
+        assert.match(lines[0]!, /EBUSY/);
+      } else {
+        assert.deepEqual(lines, []);
+      }
+    } finally {
+      warning.mock.restore();
+      removal.mock.restore();
+      syncBuiltinESMExports();
+      rm(rig.root, { recursive: true, force: true });
+    }
+  });
+}
 
 test("record timeout reports process age and whether Pi is running", async () => {
   const p = new PiRpc([process.execPath, "-e", "process.stdin.resume()"], process.cwd(), process.env as Record<string, string>);

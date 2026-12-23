@@ -16,6 +16,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { killTree } from "./foreman_test_run.mjs";
+import { removeTreeWithRetry } from "./rm_retry.mjs";
 import { withoutSessionEnv } from "./session_env.mjs";
 import { realTmpBase } from "./test_tmp_root.mjs";
 
@@ -72,7 +73,7 @@ function capture(start, cmd, args, env) {
   return new Promise((resolve) => {
     const chunks = [];
     let spawnError = null;
-    const child = start(cmd, args, { cwd: root, env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+    const child = start(cmd, args, { cwd: root, env, stdio: ["ignore", "pipe", "pipe"] });
     child.stdout.setEncoding("utf8");
     child.stderr.setEncoding("utf8");
     child.stdout.on("data", (d) => chunks.push(d));
@@ -191,8 +192,8 @@ export async function main(argv = process.argv.slice(2), { warmUp = warm, startS
   const cache = fs.mkdtempSync(path.join(base, "pf-replay-cache-"));
   const env = { ...withoutSessionEnv(process.env), PYTHONUNBUFFERED: "1", FOREMAN_REPLAY_CACHE: cache };
   const children = new Set();
-  const start = (...args) => {
-    const child = spawn(...args);
+  const start = (cmd, args, options) => {
+    const child = spawn(cmd, args, { ...options, windowsHide: true });
     children.add(child);
     child.once("close", () => children.delete(child));
     return child;
@@ -229,7 +230,11 @@ export async function main(argv = process.argv.slice(2), { warmUp = warm, startS
   } finally {
     await stopping;
     for (const signal of signals) process.off(signal, stop);
-    fs.rmSync(cache, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    try {
+      removeTreeWithRetry(cache);
+    } catch (e) {
+      console.error(`replay: could not remove cache ${JSON.stringify(cache)} (${e?.code ?? "UNKNOWN"})`);
+    }
   }
   if (interrupted) return 128 + os.constants.signals[interrupted];
   const wall = (Date.now() - started) / 1000;
