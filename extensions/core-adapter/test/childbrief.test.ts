@@ -18,7 +18,7 @@ test("single, tasks, chain and parallel steps all get the block; only a builder 
   assert.equal(recs.length, 4);
   const all = [...(input.tasks as { agent: string; task: string }[]), (input.chain as { agent: string; task: string }[])[0], ((input.chain as { parallel: { agent: string; task: string }[] }[])[1]).parallel[0]];
   for (const e of all) {
-    assert.ok(e.task.includes("[pi-foreman roots]") && e.task.includes("`/opt/pi/coding-agent`") && e.task.includes("`/opt/npm/lib/node_modules`") && /always denied/.test(e.task), e.agent);
+    assert.ok(e.task.includes("[pi-foreman roots]") && e.task.includes("`/opt/pi/coding-agent`") && e.task.includes("`/opt/npm/lib/node_modules`") && e.task.includes("Read the roots named here directly; a whole-filesystem scan (`find /`, `grep -r` over `/` or the home directory) is held for a permission check first."), e.agent);
     assert.equal(e.task.includes(files.plan) && e.task.includes(files.ledger), e.agent === "builder", e.agent);
   }
 });
