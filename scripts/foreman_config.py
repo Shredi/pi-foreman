@@ -76,6 +76,7 @@ Keys outside safety that the project and session layers cannot loosen either
     pages.share.masterName / port / host   ignored (the share server's port, the host name in its links and the main agent's shown name: user or overlay config only)
     tools.prPhases                   ignored (it makes the harness add a label to the PR host: user or overlay config only)
     radar.openPrs                    ignored (it makes the extension search GitHub through gh: user or overlay only)
+    updates.packages                 ignored (it starts network calls: L1/L3/L2 only)
     sidebar.strip                    ignored (the usage sources run programs, the interval is the user's: L1/L3/L2 only)
     sidebar.watch                    ignored (the watch sources run programs: L1/L3/L2 only)
     childMaxThinking                 lower only (off < ... < max)
@@ -288,6 +289,7 @@ IGNORED_KEYS = [
     (("providers", "*", "childMaxTurns"), "the ladder comes from the user or overlay config"),
     (("roles", "*", "strongAbove"), "the ladder comes from the user or overlay config"),
     (("roles", "*", "childMaxTurns"), "the ladder comes from the user or overlay config"),
+    (("updates", "packages"), "it starts network calls: user or overlay config only"),
 ]
 # Keys outside safety that the project and session layers may only tighten (module docstring),
 # compared with the value after the earlier layers. Same rule names as TIGHTEN; a lower_only

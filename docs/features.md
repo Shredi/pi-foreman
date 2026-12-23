@@ -42,6 +42,7 @@ State is the fresh-install state with the package defaults: `on`, `off` (a switc
 | Feature | Area | Toggle | State | Purpose | Enable | Doc |
 |---|---|---|---|---|---|---|
 | [setup](#setup) | install |  | on | `foreman setup` migrates the keys of the removed permission package to `gate.*`, writes the generated `subagents` block and a starter `foreman.json`; `/foreman doctor` checks the result and `update-check` lists newer pinned packages. | on by default | [install](install.md#install) |
+| [package-updates](#package-updates) | install |  | on | At most once a day a background process asks the npm registry or git repository each package in `updates.packages` was installed from for a newer version, with your own `npm` and `git` and without ever prompting. A waiting update gives one line at the start of a session, and `/foreman update-check` lists the last result (`--now` checks first). Nothing is installed, nothing reaches the model, and a failed check says nothing. | on by default | [install](install.md#update-notice) |
 | [profiles](#profiles) | install |  | on | `foreman setup` applies a named profile (`orchestration`, `standard` or `full`) and per-feature toggles to the user `foreman.json` and records the choice; `foreman features` lists the state of every toggleable feature and the profile's deviations. | on by default | [install](install.md#profiles-features-and-add-ons) |
 | [doctor-providers](#doctor-providers) | install |  | on | `/foreman doctor` prints `providers: <list>`, the providers the model registry holds in this session; a missing `claude-bridge` there means the bridge is not loaded or has not registered yet (see the opened-session note). | on by default | [sessions](sessions.md#providers-in-opened-sessions) |
 | [model-map](#model-map) | models |  | opt-in | Maps each role to a model and thinking level per provider; until a model is mapped, children run on Pi's default model and an interactive session shows one notice. | `{"providers": {"<provider>": {"roles": {"foreman": {"model": "<provider>/<big-model>"}, "builder": {"model": "<provider>/<mid-model>"}}}}}` | [install](install.md#what-setup-writes) |
@@ -161,6 +162,14 @@ Toggleable features (`on` and `off` write these leaves into the user config; `*`
 | Key | Default | Layer |
 |---|---|---|
 | `version` | `1` | any layer |
+
+### package-updates
+
+**Update notice for your own packages.** At most once a day a background process asks the npm registry or git repository each package in `updates.packages` was installed from for a newer version, with your own `npm` and `git` and without ever prompting. A waiting update gives one line at the start of a session, and `/foreman update-check` lists the last result (`--now` checks first). Nothing is installed, nothing reaches the model, and a failed check says nothing.
+
+| Key | Default | Layer |
+|---|---|---|
+| `updates.packages` | `["pi-foreman"]` | not in project/session (it starts network calls: user or overlay config only) |
 
 ### profiles
 
@@ -1143,6 +1152,7 @@ Keys the project and session layers may not set (`IGNORED_KEYS`; `*` = any entry
 | `providers.*.childMaxTurns` | the ladder comes from the user or overlay config |
 | `roles.*.strongAbove` | the ladder comes from the user or overlay config |
 | `roles.*.childMaxTurns` | the ladder comes from the user or overlay config |
+| `updates.packages` | it starts network calls: user or overlay config only |
 | `safety.subagents.allowWorkflow` | a loosening key (`LOOSEN_ONLY`) |
 
 <!-- END GENERATED -->

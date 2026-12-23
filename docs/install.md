@@ -538,6 +538,22 @@ Pi runs `git clean -fdx` in the clone on update, so never edit files under `<age
 repository's `.npmrc` sets `legacy-peer-deps`, so a checkout's `npm install` resolves `package-lock.json` the same way
 Pi's install does and leaves it unchanged.
 
+### Update notice
+
+pi-foreman looks for newer versions of the Pi packages you name and tells you; it installs nothing. The setting is `updates.packages` in your user `foreman.json` (or an overlay), a list of package names as their `package.json` gives them. The default is `["pi-foreman"]`, an empty list turns the check off, and a project config cannot set it.
+
+```json
+{ "updates": { "packages": ["pi-foreman", "my-other-package"] } }
+```
+
+- **When.** The start of a new main session starts the check in a process of its own, at most once a day; the session does not wait for it. With `PI_OFFLINE` set to `1`, `true` or `yes` nothing is checked. A failed daily check says nothing.
+- **What it asks.** An npm package is looked up with `npm view`, a git package with `git ls-remote` at the clone's own `origin`. Both run with your own npm and git credentials and never ask for a password.
+- **What you see.** One line at the start of a new main session while an update waits (the model does not see it), and the section "Your packages" in `/foreman update-check`. That command shows the stored result; `/foreman update-check --now` checks first. Outside Pi: `foreman update-check --packages [--now] [--json]` (Node 22.6 or later).
+- **Which version.** A package without a pin, or with a range or dist tag, reports the version Pi would install. An exact npm version or a version tag reports the newest higher version. A prerelease is offered only when a prerelease is installed. A git package that follows a branch reports new commits.
+- **What is left out.** Only the packages of your user settings are checked, not those of a project. The packages pi-foreman bundles are updated with it. The command names the reason when a package is not checked: a local path; an address that is not https, ssh or `git@`, or that holds a credential; a custom ssh command; an `npmCommand` that does not run npm; two entries for one package; a pin to a commit; or a package that is not installed.
+
+The result is in `<agentDir>/pi-foreman/state/updates-state.json`. A result older than 14 days is not shown.
+
 ### Updating Pi
 
 The Pi version a pi-foreman release needs lives in that release's `packages.lock.json`: read it in the release you installed (the tag you chose or pinned; it can differ from main). Install that Pi version, replacing `<pi-version>` below. `setup.mjs` refuses a Pi older than the lock file's range or of a different major version; a newer minor of the same major only prints a warning, since
@@ -670,5 +686,5 @@ CLAUDE_CONFIG_DIR=<agent dir>/pi-foreman/claude-config claude auth login
 - With the PR tools on, `/foreman doctor` reports the PR tracker: `OK PR tracker: last poll <n>s ago`, or `WARN no PR tracker running: … — fix: run herdr-app, or foreman prs poll on a timer`, `INFO PR tracking is off (radar.openPrs.enabled or tools.prHost)`, or `WARN PR tracker not checked: <error>`. PR tracking needs the herdr-app or `foreman prs poll` on a timer; the app belongs to the pi-foreman setup, and without it not the whole feature set works.
 - `/foreman doctor` reports the page server ([pages](pages.md)): `OK   page server: running on <bind>:<port>`, `WARN page server: baseUrl set but the server listens on port <n>, not <configured>; links fall back to files — fix: free port <configured> or change pages.server.port`, `WARN page server: bind <addr> is not loopback and baseUrl is empty; links fall back to files`, `INFO page server is off (pages.server.enabled)` or `INFO page server not running (starts on first link)`. No line for a child session; no line names a secret.
 - `/foreman doctor` warns `WARN herdr-app mod <mod> differs from the package: <files> — fix: foreman setup --mods` when an installed herdr-app mod under the app home (`HERDR_APP_HOME`, default `~/.config/herdr-app`) differs from the package; it says nothing when the mod is not installed or the app home does not exist (see [herdr](herdr.md#herdr-app-and-herdr-core)).
-- `/foreman update-check` lists newer versions of the pinned packages with release-note links. It changes nothing.
+- `/foreman update-check [--now]` lists newer versions of the pinned packages with release-note links, then the last result for your own packages (`--now` checks them first, see [Update notice](#update-notice)). It installs nothing.
   Outside Pi, in a checkout: `bin/foreman update-check` (see [sessions](sessions.md)). It and `/sync` also remind you when `foreman knowledge check` (the launcher path form of [foreman features](#foreman-features), or `bin/foreman` in a checkout) has not run for `knowledge.nudgeDays` days ([sessions](sessions.md#knowledge-sources)).

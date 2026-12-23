@@ -49,6 +49,7 @@ export const PORTS: Record<string, PortEntry> = {
     files: [
       "extensions/core-adapter/foreman-config-cli.ts",
       "extensions/core-adapter/configcore.ts",
+      "extensions/core-adapter/configignored.ts",
       "extensions/core-adapter/configload.ts",
       "extensions/core-adapter/configvalue.ts",
       "extensions/core-adapter/ledgerargs.ts",
