@@ -122,8 +122,9 @@ export function findPwsh({ env = process.env, exists = fs.existsSync, pathApi = 
 }
 
 // `[Documents folder, effective execution policy]` as one PowerShell edition reports them, or null.
-function queryPowerShell(exe) {
-  const r = spawnSync(exe, ["-NoProfile", "-NonInteractive", "-Command", "[Environment]::GetFolderPath('MyDocuments'); Get-ExecutionPolicy"], { encoding: "utf8", timeout: 15_000, windowsHide: true });
+export function queryPowerShell(exe) {
+  const env = exe === "powershell" ? Object.fromEntries(Object.entries(process.env).filter(([key]) => key.toLowerCase() !== "psmodulepath")) : undefined;
+  const r = spawnSync(exe, ["-NoProfile", "-NonInteractive", "-Command", "[Environment]::GetFolderPath('MyDocuments'); Get-ExecutionPolicy"], { env, encoding: "utf8", timeout: 15_000, windowsHide: true });
   if (r.status !== 0 || typeof r.stdout !== "string") return null;
   const [documents, policy] = r.stdout.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
   return documents ? { documents, policy } : null;

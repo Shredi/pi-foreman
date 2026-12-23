@@ -15,9 +15,13 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
+import { killTree } from "./foreman_test_run.mjs";
+import { removeTreeWithRetry } from "./rm_retry.mjs";
 import { withoutSessionEnv } from "./session_env.mjs";
+import { realTmpBase } from "./test_tmp_root.mjs";
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const script = fileURLToPath(import.meta.url);
+const root = path.resolve(path.dirname(script), "..");
 // Modules that cannot share the machine with the pool: they start processes that wait on fixed timing windows.
 // test_replay_parallel_ask: timing-sensitive event ordering under parallel load.
 const SERIAL = ["test_replay_intercom", "test_replay_presence", "test_replay_session_tree", "test_replay_parallel_ask"];
@@ -36,7 +40,7 @@ function parseShard(spec, source) {
 }
 
 function parseArgs(argv) {
-  const opts = { dir: path.join(root, "tests", "replay"), serial: SERIAL, shard: null, list: false };
+  const opts = { dir: null, serial: SERIAL, shard: null, list: false };
   for (let i = 0; i < argv.length; i += 1) {
     const value = argv[i + 1];
     if (argv[i] === "--dir" && value !== undefined) {
@@ -66,23 +70,11 @@ function poolSize() {
   return Number(raw);
 }
 
-/** Runs one module with unittest and resolves with its verdict, test count, wall seconds and combined output. */
-function runModule(py, dir, scenario) {
+function capture(start, cmd, args, env) {
   return new Promise((resolve) => {
-    const started = Date.now();
     const chunks = [];
     let spawnError = null;
-    const ts = scenario.kind === "typescript";
-    const cmd = ts ? process.execPath : py;
-    const args = ts
-      ? ["--test", "--test-reporter=tap", path.join(dir, scenario.file)]
-      : ["-m", "unittest", "discover", "-s", dir, "-p", scenario.file, "-v"];
-    const child = spawn(cmd, args, {
-      cwd: root,
-      env: { ...withoutSessionEnv(process.env), PYTHONUNBUFFERED: "1", ...(ts ? { NODE_TEST_CONTEXT: undefined } : {}) },
-      stdio: ["ignore", "pipe", "pipe"],
-      windowsHide: true,
-    });
+    const child = start(cmd, args, { cwd: root, env, stdio: ["ignore", "pipe", "pipe"] });
     child.stdout.setEncoding("utf8");
     child.stderr.setEncoding("utf8");
     child.stdout.on("data", (d) => chunks.push(d));
@@ -90,18 +82,29 @@ function runModule(py, dir, scenario) {
     child.on("error", (e) => {
       spawnError = e;
     });
-    child.on("close", (code) => {
+    child.on("close", (code, signal) => {
       const out = chunks.join("") + (spawnError ? `\n${spawnError.message}\n` : "");
-      const ran = ts ? /^# tests (\d+)$/m.exec(out) || /^# pass (\d+)$/m.exec(out) : /^Ran (\d+) tests? in /m.exec(out);
-      resolve({
-        module: scenario.stem,
-        ok: code === 0 && spawnError === null,
-        tests: ran ? Number(ran[1]) : 0,
-        secs: (Date.now() - started) / 1000,
-        out,
-      });
+      resolve({ ok: code === 0 && spawnError === null, out, code, signal });
     });
   });
+}
+
+async function warm(py, env, start) {
+  const { ok, out, code, signal } = await capture(start, py, ["tests/replay/driver.py", "warm"], env);
+  if (!ok) throw new Error(out.trim().split(/\r?\n/).at(-1) || (signal ? `signal ${signal}` : `exit ${code}`));
+}
+
+/** Runs one module and resolves with its verdict, test count, wall seconds and combined output. */
+async function runModule(py, dir, scenario, env, start) {
+  const started = Date.now();
+  const ts = scenario.kind === "typescript";
+  const cmd = ts ? process.execPath : py;
+  const args = ts
+    ? ["--test", "--test-reporter=tap", path.join(dir, scenario.file)]
+    : ["-m", "unittest", "discover", "-s", dir, "-p", scenario.file, "-v"];
+  const { ok, out } = await capture(start, cmd, args, ts ? { ...env, NODE_TEST_CONTEXT: undefined } : env);
+  const ran = ts ? /^# tests (\d+)$/m.exec(out) || /^# pass (\d+)$/m.exec(out) : /^Ran (\d+) tests? in /m.exec(out);
+  return { module: scenario.stem, ok, tests: ran ? Number(ran[1]) : 0, secs: (Date.now() - started) / 1000, out };
 }
 
 function report(result) {
@@ -109,13 +112,13 @@ function report(result) {
 }
 
 /** Runs the modules with at most `jobs` in flight; each finished module is reported as it completes. */
-async function runPool(py, dir, scenarios, jobs, results) {
+async function runPool(scenarios, jobs, results, run, stopped) {
   let next = 0;
   const workers = Array.from({ length: Math.min(jobs, scenarios.length) }, async () => {
-    while (next < scenarios.length) {
+    while (next < scenarios.length && !stopped()) {
       const scenario = scenarios[next];
       next += 1;
-      const result = await runModule(py, dir, scenario);
+      const result = await run(scenario);
       report(result);
       results.push(result);
     }
@@ -153,15 +156,17 @@ function discover(dir) {
   return found;
 }
 
-async function main() {
-  const opts = parseArgs(process.argv.slice(2));
-  const all = discover(opts.dir);
+/** warmUp and startScenario replace only the process starts for the runner tests. */
+export async function main(argv = process.argv.slice(2), { warmUp = warm, startScenario = runModule } = {}) {
+  const opts = parseArgs(argv);
+  const dir = opts.dir ?? path.join(root, "tests", "replay");
+  const all = discover(dir);
   if (all.error) {
     console.error(all.error);
     return 2;
   }
   if (all.length === 0) {
-    console.error(`no replay scenarios (test_*.py, test_*.test.ts) found in ${opts.dir}`);
+    console.error(`no replay scenarios (test_*.py, test_*.test.ts) found in ${dir}`);
     return 2;
   }
   const python = all.filter((s) => s.kind === "python").length;
@@ -176,20 +181,63 @@ async function main() {
   }
   const shardLabel = opts.shard ? `shard ${opts.shard.index}/${opts.shard.count}` : "";
   if (selected.pool.length + selected.serial.length === 0) {
-    console.log(`${shardLabel} selects no module (${all.length} in ${opts.dir})`);
+    console.log(`${shardLabel} selects no module (${all.length} in ${dir})`);
     return 0;
   }
 
   const jobs = poolSize();
   const py = process.env.PI_FOREMAN_PYTHON || (process.platform === "win32" ? "python" : "python3");
   const started = Date.now();
+  const base = path.resolve(process.env.PI_FOREMAN_TEST_TMP?.trim() || realTmpBase());
+  fs.mkdirSync(base, { recursive: true });
+  const cache = fs.mkdtempSync(path.join(base, "pf-replay-cache-"));
+  const env = { ...withoutSessionEnv(process.env), PYTHONUNBUFFERED: "1", FOREMAN_REPLAY_CACHE: cache };
+  const children = new Set();
+  const start = (cmd, args, options) => {
+    const child = spawn(cmd, args, { ...options, windowsHide: true });
+    children.add(child);
+    child.once("close", () => children.delete(child));
+    return child;
+  };
+  let interrupted;
+  let stopping;
+  const stop = (signal) => {
+    if (interrupted) return;
+    interrupted = signal;
+    // Stop cache writers before removing the cache, including Pi grandchildren of the scenario processes.
+    stopping = Promise.all([...children].filter((c) => c.pid !== undefined && c.exitCode === null && c.signalCode === null)
+      .map((c) => killTree(c.pid)));
+  };
+  const signals = ["SIGINT", "SIGTERM", "SIGHUP"];
+  for (const signal of signals) process.on(signal, stop);
+
   const results = [];
-  await runPool(py, opts.dir, selected.pool, jobs, results);
-  for (const scenario of selected.serial) {
-    const result = await runModule(py, opts.dir, scenario);
-    report(result);
-    results.push(result);
+  const run = (scenario) => startScenario(py, dir, scenario, env, start);
+  try {
+    if (opts.dir === null) {
+      try {
+        await warmUp(py, env, start);
+      } catch (e) {
+        if (!interrupted) console.error(`replay warm-up failed: ${(e?.message ?? String(e)).split(/\r?\n/, 1)[0]}`);
+      }
+    }
+    await runPool(selected.pool, jobs, results, run, () => interrupted !== undefined);
+    for (const scenario of selected.serial) {
+      if (interrupted) break;
+      const result = await run(scenario);
+      report(result);
+      results.push(result);
+    }
+  } finally {
+    await stopping;
+    for (const signal of signals) process.off(signal, stop);
+    try {
+      removeTreeWithRetry(cache);
+    } catch (e) {
+      console.error(`replay: could not remove cache ${JSON.stringify(cache)} (${e?.code ?? "UNKNOWN"})`);
+    }
   }
+  if (interrupted) return 128 + os.constants.signals[interrupted];
   const wall = (Date.now() - started) / 1000;
 
   console.log(`\nslowest ${SLOWEST} modules:`);
@@ -210,4 +258,4 @@ async function main() {
   return failed.length > 0 ? 1 : 0;
 }
 
-process.exitCode = await main();
+if (process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(script)) process.exitCode = await main();

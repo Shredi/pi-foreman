@@ -1,4 +1,5 @@
 // Environment for core script runs and for Pi's shell tools.
+import { existsSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { GuardName } from "./toolmap.ts";
@@ -72,6 +73,8 @@ export interface ShellPatchInput {
   /** Platform and the config object for `msysEnv`; absent = no MSYS switches. */
   platform?: string;
   config?: unknown;
+  /** File check for the executable beside a Windows module folder. */
+  exists?: (file: string) => boolean;
 }
 
 /**
@@ -93,6 +96,18 @@ export function patchShellEnv(input: ShellPatchInput): void {
     delete env.MSYS2_ARG_CONV_EXCL;
   }
   Object.assign(env, msys);
+  if (input.platform === "win32") {
+    const key = Object.keys(env).find((k) => k.toLowerCase() === "psmodulepath");
+    if (key !== undefined) {
+      const win = path.win32;
+      const exists = input.exists ?? existsSync;
+      // Let each PowerShell edition add its own built-in modules; keep all user and shared entries as written.
+      const rest = (env[key] ?? "").split(win.delimiter).filter((entry) =>
+        win.basename(entry).toLowerCase() !== "modules" || !exists(win.join(win.dirname(entry), "pwsh.exe")));
+      if (rest.some(Boolean)) env[key] = rest.join(win.delimiter);
+      else delete env[key];
+    }
+  }
 }
 
 /** The home dir the way Node's `os.homedir()` finds it: USERPROFILE on win32 (a stale HOME of a POSIX-style shell is ignored), HOME elsewhere. */
