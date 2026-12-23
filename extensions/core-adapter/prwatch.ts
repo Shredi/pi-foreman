@@ -1271,8 +1271,9 @@ export class PrWatches {
   private mergedOwnKeys: PrKey[] = [];
   /** The subset of `mergedOwnKeys` opened with pr_create. */
   private mergedCreatedKeys: PrKey[] = [];
-  /** The one "no PR tracker running" notice of the current outage was sent. */
   private trackerDown = false;
+  /** The one "no PR tracker running" notice of the current outage was sent. */
+  private trackerDownNoticed = false;
   /** The one notice of the current tools.prGithubHosts error was sent. */
   private hostsNoticed = false;
   /** host/repo/label of ready labels the repository lacks and could not get (pr_label answered `label_missing`): label handling is off for them, with one notice. */
@@ -1299,9 +1300,14 @@ export class PrWatches {
   release(key: PrKey): void {
     this.reserved = this.reserved.filter((k) => k !== key);
   }
-  /** What the tracker's store says about `key` now (`down` without a store). Throws when the store reader does. */
+  /** Read the store and record tracker health (`down` without a store). Throws when the store reader does. */
   async stored(key: PrKey): Promise<StoreRead> {
-    return this.deps.storeEntry ? this.deps.storeEntry(key) : { kind: "down" };
+    return this.observeTracker(this.deps.storeEntry ? await this.deps.storeEntry(key) : { kind: "down" });
+  }
+  private observeTracker(r: StoreRead): StoreRead {
+    this.trackerDown = r.kind === "down";
+    if (!this.trackerDown) this.trackerDownNoticed = false;
+    return r;
   }
   intervalSeconds(): number {
     return Math.round(this.deps.intervalMs() / 1000);
@@ -1459,7 +1465,7 @@ export class PrWatches {
     }
   }
 
-  /** The last store read said no PR tracker runs (the one outage notice went out and the next read has not cleared it). */
+  /** The last store read said no PR tracker runs, whether or not a poll has sent the outage notice yet. */
   trackerIsDown(): boolean {
     return this.trackerDown;
   }
@@ -1582,6 +1588,7 @@ export class PrWatches {
     this.failedRunIds.clear();
     this.reserved = [];
     this.trackerDown = false;
+    this.trackerDownNoticed = false;
     this.deps.changed?.();
   }
 
@@ -1606,12 +1613,7 @@ export class PrWatches {
       // a failing scan never stops the watch
     }
     w.busy = true;
-    let r: StoreRead;
-    try {
-      r = this.deps.storeEntry ? await this.deps.storeEntry(w.key) : { kind: "down" };
-    } catch {
-      r = { kind: "down" };
-    }
+    const r = await this.stored(w.key).catch(() => this.observeTracker({ kind: "down" }));
     if (this.deps.cover && r.kind === "entry" && r.snap.head && this.passedSet() && !this.passedSet()!.has(r.snap.head)) {
       try {
         await this.deps.cover(r.snap.head);
@@ -1648,11 +1650,10 @@ export class PrWatches {
         this.deps.send(prMessage(w.key.n, d), this.idle());
       }
     }
-    // `down` is a fact about the tracker, the same for every watch: the notice goes out on the up -> down transition only
     if (r.kind === "down") {
       this.setStatus(w, TRACKER_DOWN);
-      if (!this.trackerDown) {
-        this.trackerDown = true;
+      if (!this.trackerDownNoticed) {
+        this.trackerDownNoticed = true;
         // a watch that manages a draft: nothing leaves draft while no tracker reports the PR, and the watch does not poll the host itself
         const drafts = [...this.watches.values()].some((x) => !x.ended && this.managed(x));
         const note = drafts ? "; a PR it manages may still be a draft, and nothing takes it out of draft until a tracker runs" : "";
@@ -1661,7 +1662,6 @@ export class PrWatches {
       }
       return this.arm(w);
     }
-    this.trackerDown = false;
     w.errorNoticed = r.kind === "error" ? w.errorNoticed : "";
     const hosts = this.deps.githubHosts?.();
     if (!hosts || !("error" in hosts)) this.hostsNoticed = false;

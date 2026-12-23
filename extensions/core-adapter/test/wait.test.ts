@@ -6,7 +6,8 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { causeOfCustom } from "../usage.ts";
-import { checkRunId, checkWaitPath, Governor, parseStart, resolveBin, resolveGh, WaitRuntime, wakeMessage } from "../wait.ts";
+import { checkRunId, checkWaitPath, ghRunView, Governor, parseStart, resolveBin, resolveGh, WaitRuntime, wakeMessage } from "../wait.ts";
+import { parseGhRunView } from "../waitci.ts";
 import type { Outcome, Timers, WaitLimits } from "../wait.ts";
 import { rmTestTmp } from "./_tmpbase.ts";
 import { posixOnly } from "./_platform.ts";
@@ -184,6 +185,172 @@ test("wait: ci start is refused when ghRefusal reports no gh", () => {
   const r = rt.start({ kind: "ci", runId: "1", note: "" });
   assert.ok("error" in r && r.error.includes("gh missing"));
   assert.equal(rt.active, 0);
+});
+
+const CI_URL = "https://example.invalid/run/1";
+const CI_STARTED = Date.parse("2026-01-02T03:04:05.000Z");
+const ciAnswer = (attempt: number, status: string, completedAt: number | null = null, conclusion = "success") => ({ attempt, status, completedAt, conclusion, url: CI_URL });
+const old = ciAnswer(1, "completed", CI_STARTED - 60_000, "failure");
+const justBefore = { ...old, completedAt: CI_STARTED - 1 };
+const fresh = ciAnswer(2, "completed", CI_STARTED + 1);
+const ciResult = (attempt: number) => `success (attempt ${attempt}) ${CI_URL}`;
+const noCompletion = (attempt: number, conclusion: string) => `no new completion confirmed: attempt ${attempt} is completed (${conclusion}), but no job end after the start of this wait was found ${CI_URL}`;
+const ghError = new Error("gh unavailable");
+
+function scriptedCi(gh: (now: number) => Promise<ReturnType<typeof ciAnswer>>) {
+  const clock = fakeClock();
+  clock.advance(CI_STARTED);
+  const wakes: Outcome[][] = [];
+  const polled: number[] = [];
+  const rt = new WaitRuntime({ timers: clock.timers, now: clock.now, limits: () => LIMITS, stat: () => null, alive: () => true,
+    gh: () => { polled.push(clock.now() - CI_STARTED); return gh(clock.now() - CI_STARTED); }, wake: (o) => wakes.push(o), trace: () => {} });
+  rt.start({ kind: "ci", runId: "1", note: "" });
+  return { rt, wakes, polled, advance: async (ms: number) => {
+    clock.advance(ms);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    return wakes.flatMap((o) => o.map((w) => w.outcome));
+  } };
+}
+
+type CiCase = [name: string, replies: (ReturnType<typeof ciAnswer> | Error)[], outcome: string];
+const ciCases: CiCase[] = [
+  ["confirms no new completion after two old answers", [old, old], noCompletion(1, "failure")],
+  ["accepts a newer attempt with a new job end", [old, fresh], ciResult(2)],
+  ["rechecks a newer attempt that also ended before the wait", [old, { ...old, attempt: 2 }, { ...old, attempt: 2 }], noCompletion(2, "failure")],
+  ["queued on the same number does not make an old end new", [ciAnswer(1, "queued"), old, fresh], ciResult(2)],
+  ["an accepted queued answer resets the unconfirmed attempt", [old, ciAnswer(1, "queued"), old, fresh], ciResult(2)],
+  ["accepts a new job end after a running answer", [ciAnswer(2, "in_progress"), fresh], ciResult(2)],
+  ["accepts a first answer already proven new", [fresh], ciResult(2)],
+  ["does not confirm a cancelled attempt with no job end", [ciAnswer(2, "completed", null, "cancelled"), ciAnswer(2, "completed", null, "cancelled")], noCompletion(2, "cancelled")],
+  ["accepts a job ending exactly at the start", [ciAnswer(1, "completed", CI_STARTED)], ciResult(1)],
+  ["does not accept a job ending 1 ms before the start", [justBefore, justBefore], noCompletion(1, "failure")],
+  ["ignores a lower completed attempt even with a new job end", [ciAnswer(2, "in_progress"), { ...fresh, attempt: 1 }, fresh], ciResult(2)],
+  ["ignores a lower queued attempt without resetting the unconfirmed one", [{ ...old, attempt: 2 }, ciAnswer(1, "queued"), { ...old, attempt: 2 }], noCompletion(2, "failure")],
+  ["treats a first poll error as no answer", [ghError, old, old], noCompletion(1, "failure")],
+  ["keeps the unconfirmed attempt across a poll error", [old, ghError, old], noCompletion(1, "failure")],
+];
+for (const [name, replies, outcome] of ciCases) {
+  test(`wait: ci ${name}`, async () => {
+    let i = 0;
+    const h = scriptedCi(() => {
+      const answer = replies[i++];
+      return answer instanceof Error ? Promise.reject(answer) : Promise.resolve(answer);
+    });
+    for (let n = 0; n < replies.length - 1; n++) assert.deepEqual(await h.advance(n === 0 ? 0 : 60_000), []);
+    assert.deepEqual(await h.advance(replies.length === 1 ? 0 : 60_000), [outcome]);
+    assert.deepEqual(h.polled, replies.map((_, n) => n * 60_000));
+    assert.equal(wakeMessage(h.wakes[0]).content, `foreman_wait w1 (ci): ${outcome}`);
+    h.rt.dispose();
+  });
+}
+
+test("wait: ci recheck at 60 s ends before a rerun visible at 61 s", async () => {
+  const h = scriptedCi((now) => Promise.resolve(now < 61_000 ? old : fresh));
+  assert.deepEqual(await h.advance(0), []);
+  assert.deepEqual(await h.advance(59_999), []);
+  assert.deepEqual(await h.advance(1), [noCompletion(1, "failure")]);
+  await h.advance(1000);
+  assert.deepEqual(h.polled, [0, 60_000]);
+  h.rt.dispose();
+});
+
+test("wait: ci three answers without a run attempt end with poll-error", async () => {
+  const h = scriptedCi(() => new Promise((resolve) => resolve(parseGhRunView(JSON.stringify({ status: "completed", conclusion: "failure", url: CI_URL })))));
+  assert.deepEqual(await h.advance(0), []);
+  assert.deepEqual(await h.advance(60_000), []);
+  assert.deepEqual(await h.advance(60_000), ["poll-error: gh run view: no run attempt"]);
+  h.rt.dispose();
+});
+
+const completedJob = (time: number) => ({ status: "completed", completedAt: new Date(time).toISOString() });
+const ciSummaryArgs = ["run", "view", "1", "--json", "status,conclusion,url,attempt"];
+const ciPinnedArgs = (attempt: string) => ["run", "view", "1", "--attempt", attempt, "--json", "status,conclusion,url,attempt,jobs"];
+
+function ciGhJson({ completedAt, ...run }: typeof old, jobEnd = completedAt) {
+  return JSON.stringify(jobEnd === null ? run : { ...run, jobs: [completedJob(jobEnd)] });
+}
+
+function racingGh() {
+  const calls: string[][] = [];
+  const view = (now: number) => ghRunView("1", ws, (args) => {
+    calls.push(args);
+    if (args.includes("--attempt")) return Promise.resolve(ciGhJson(args[4] === "1" ? old : fresh));
+    const latest = now === 0 ? old : fresh;
+    // The unpinned run read still sees the old failure, but the unpinned jobs read sees the rerun.
+    return Promise.resolve(ciGhJson({ ...latest, url: `${CI_URL}/latest` }, args.at(-1)?.endsWith(",jobs") ? fresh.completedAt : null));
+  });
+  return { calls, view };
+}
+
+test("wait: ci gh pins the jobs read to the completed attempt", async () => {
+  const { calls, view } = racingGh();
+  const answer = await view(0);
+  assert.equal(answer.completedAt, old.completedAt, "attempt 1 must not have attempt 2's job end");
+  assert.deepEqual(answer, old, "only the pinned answer is returned");
+  assert.deepEqual(calls, [ciSummaryArgs, ciPinnedArgs("1")]);
+});
+
+test("wait: ci gh leaves an old pinned result unconfirmed and reports the rerun on the next poll", async (t) => {
+  const { calls, view } = racingGh();
+  const h = scriptedCi(view);
+  t.after(() => h.rt.dispose());
+  assert.deepEqual(await h.advance(0), [], "the old failure must not wake the wait");
+  assert.deepEqual(calls, [ciSummaryArgs, ciPinnedArgs("1")]);
+  assert.equal(h.rt.active, 1);
+  assert.deepEqual(await h.advance(60_000), [ciResult(2)]);
+  assert.deepEqual(calls, [ciSummaryArgs, ciPinnedArgs("1"), ciSummaryArgs, ciPinnedArgs("2")]);
+});
+
+test("wait: ci gh reads only the summary for an incomplete run", async () => {
+  const calls: string[][] = [];
+  const running = ciAnswer(2, "in_progress", null, "");
+  assert.deepEqual(await ghRunView("1", ws, (args) => {
+    calls.push(args);
+    return Promise.resolve(ciGhJson(running, fresh.completedAt));
+  }), running);
+  assert.deepEqual(calls, [ciSummaryArgs]);
+});
+
+const ghExit = Object.assign(new Error("attempt read failed"), { code: 1 });
+for (const [name, replies, message] of [
+  ["rejects a failed pinned read", [ciGhJson(old, null), ghExit], ghExit.message],
+  ["rejects a summary without an attempt", [JSON.stringify({ status: "in_progress" })], "gh run view: no run attempt"],
+  ["rejects a pinned answer without a valid attempt", [ciGhJson(old, null), ciGhJson({ ...old, attempt: 0 })], "gh run view: no run attempt"],
+] as const) {
+  test(`wait: ci gh ${name}`, async (t) => {
+    const calls: string[][] = [];
+    const view = () => {
+      let i = 0;
+      return ghRunView("1", ws, (args) => {
+        calls.push(args);
+        const reply: string | Error = replies[i++];
+        return reply instanceof Error ? Promise.reject(reply) : Promise.resolve(reply);
+      });
+    };
+    const expectedCalls = replies.length === 2 ? [ciSummaryArgs, ciPinnedArgs("1")] : [ciSummaryArgs];
+    await assert.rejects(view, { message });
+    assert.deepEqual(calls, expectedCalls);
+    const h = scriptedCi(view);
+    t.after(() => h.rt.dispose());
+    assert.deepEqual(await h.advance(0), []);
+    assert.deepEqual(await h.advance(60_000), []);
+    assert.deepEqual(await h.advance(60_000), [`poll-error: ${message}`]);
+  });
+}
+
+for (const [name, jobs, last] of [
+  ["takes the latest end among jobs carried over from earlier attempts", [completedJob(CI_STARTED), completedJob(CI_STARTED - 60_000)], CI_STARTED],
+  ["returns no proof if a job is still open", [completedJob(CI_STARTED), { status: "in_progress", completedAt: "0001-01-01T00:00:00Z" }], null],
+  ["returns no proof without jobs", [], null],
+  ["returns no proof with an unreadable job end", [completedJob(CI_STARTED), { status: "completed", completedAt: "not a date" }], null],
+] as const) {
+  test(`wait: ci gh answer ${name}`, () => {
+    assert.deepEqual(parseGhRunView(JSON.stringify({ status: "completed", attempt: 2, conclusion: "success", url: CI_URL, jobs })), ciAnswer(2, "completed", last));
+  });
+}
+
+test("wait: ci gh answer rejects non-positive, non-integer and non-numeric attempts", () => {
+  for (const attempt of [0, -1, 1.5, "2"]) assert.throws(() => parseGhRunView(JSON.stringify({ attempt })), /gh run view: no run attempt/);
 });
 
 test("resolveGh: skips empty, relative and workspace PATH entries, so a planted gh is not picked", { skip: posixOnly }, () => {

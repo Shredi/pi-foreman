@@ -9,12 +9,16 @@
 // Generic mode (`foreman test-run [--detach] [--targeted|--light [--session-paths] [--node-test]] [--timeout <s>] -- <cmd...>`, or `--targeted <node args and files...>` for the node-mode shared-slot run, `foreman test-run --wait <id>`, `--stop <id>`; the bin dispatcher
 // passes a leading `--generic`): the command runs as `--exec` (`--targeted` = shared slot) in the caller's directory, usable in any repository. One log per run,
 // output tee'd to it: $FOREMAN_OUT/test-runs/<id>.log when set (a child session can read it), else <tmpdir>/pi-foreman-test-runs/<id>.log; the path is printed in
-// foreground and detached mode. The command's env carries FOREMAN_TEST_OUTER_RUN=<run id> while the run holds the lock: an inner runner that sees the marker of
-// a live holder runs its command without the lock and without a history entry (a repo whose `npm test` calls the runner no longer waits on itself).
+// foreground and detached mode. Generic and direct --exec runs in every lane pass FOREMAN_TEST_OUTER_RUN=<run id> and the absolute lock dir.
+// With a live lock or slot holder an inner runner uses the same argument checks and command supervision, but no own lock, cap, stop file,
+// log or history. It uses the outer temp root and keeps the marker for deeper runs. With a stale or absent marker the runner queues normally.
+// An inner run cannot be detached: drop --detach (or FOREMAN_TEST_DETACH=1) or detach the outer run.
+// Help: --help or -h in the wrapper option part, before --, a command word or a control flag.
 // Time limit: a leading `--timeout <s>` or env FOREMAN_TEST_TIMEOUT=<s> (flag wins; positive number, fractions allowed) is one deadline
 // for the lock wait plus the run, also with the lock off. When it passes, the run and its descendants are stopped (SIGTERM, after 5 s
 // SIGKILL; Windows taskkill /T /F), the lock is released, one stderr line names limit, elapsed time and the holder waited on; exit 124.
-// A bad value exits 2 with nothing run. The wait for the lock ends after FOREMAN_TEST_LOCK_WAIT_MINUTES (default 20) without progress
+// A bad value exits 2 with nothing run. FOREMAN_TEST_TIMEOUT is consumed by the wrapper (ignored if detached), not inherited by its
+// command; set it inside the command to give an inner run its own limit. The wait for the lock ends after FOREMAN_TEST_LOCK_WAIT_MINUTES (default 20) without progress
 // (the wait counter restarts whenever the holder changes): exit 75, nothing run. A waiter (the head waiter too) whose holder is known and live
 // does not give up while that holder is inside its legal time: the budget is at least started + FOREMAN_TEST_LOCK_MAX_MINUTES + the 60 s heartbeat
 // grace of the holder (slots: the earliest end among the holders), after which the holder stops itself or is taken over. 75 therefore means: no
@@ -1797,98 +1801,53 @@ function finishSpawnGuard(code, countDir, stopped = false) {
   }
 }
 
-/** A run started under a live outer run that holds the lock (env FOREMAN_TEST_OUTER_RUN): the command runs at once, with no lock, record or history line. */
-async function runInner(argv, env) {
-  let a = argv[0] === "--detach" ? argv.slice(1) : argv;
-  if (a[0] === "--timeout") a = a.slice(2);
-  const targeted = a[0] === "--targeted";
-  const laneFlag = targeted ? "--targeted" : a[0] === "--light" ? "--light" : undefined;
-  if (laneFlag) a = a.slice(1);
-  const keep = laneFlag && env.FOREMAN_TEST_SESSION_PATHS === "1" ? SESSION_PATH_KEYS : [];
-  if (laneFlag && a[0] === "--timeout") {
-    process.stderr.write(`foreman_test_run: --timeout goes before ${laneFlag}\n`);
-    return Promise.resolve(2);
-  }
-  let cmd;
-  let args;
-  if (a[0] === "--exec") {
-    const rest = a[1] === "--" ? a.slice(2) : a.slice(1);
-    if (!rest.length) {
-      process.stderr.write("usage: foreman_test_run.mjs [--timeout <s>] --exec -- <command> [args...]\n");
-      return Promise.resolve(2);
-    }
-    [cmd, ...args] = rest;
-  } else {
-    cmd = process.execPath;
-    args = nodeTestArgs(a, targeted ? targetedSettings({ env }).concurrency : testConcurrency({ env }));
-  }
-  const { FOREMAN_TEST_NODE_TEST: nodeTest, ...runEnv } = env;
+function commandEnv(env) {
+  const childEnv = { ...env };
+  for (const k of ["FOREMAN_TEST_RUN_ID", "FOREMAN_TEST_DETACHED", "FOREMAN_TEST_DETACH", "FOREMAN_TEST_GENERIC", "FOREMAN_TEST_LOG_FILE", "FOREMAN_TEST_IDENTITY", "FOREMAN_TEST_IGNORED", "FOREMAN_TEST_OWNER", "FOREMAN_TEST_SESSION_PATHS", "FOREMAN_TEST_NODE_TEST", "FOREMAN_TEST_BASE_BRANCH", "FOREMAN_TEST_TIMEOUT"]) delete childEnv[k];
+  return childEnv;
+}
+
+const callerGone = (pid) => process.platform === "win32" ? !pidAlive(pid) : process.ppid !== pid;
+const callerGoneLine = (name, pid) => `foreman_test_run: ${name} caller gone (parent pid ${pid} ended); stopped the run\n`;
+
+/** A run under a live lock or slot holder: no own queue, record or history. Keep its marker for deeper runs. */
+async function runInner(argv, env, started) {
+  const parentPid = process.ppid;
+  const parsed = parseRunArgs(argv, env);
+  if (!parsed) return 2;
+  const { cmd, args, kind, limitS, nodeTestGuard, sessionPaths } = parsed;
   let countDir;
   try {
-    if (a[0] !== "--exec" || (laneFlag && nodeTest === "1")) countDir = fs.mkdtempSync(path.join(os.tmpdir(), "pf-spawn-count-"));
+    if (kind === "node" || nodeTestGuard) countDir = fs.mkdtempSync(path.join(env.FOREMAN_TEST_TMP_ROOT ?? os.tmpdir(), "pf-spawn-count-"));
   } catch (e) {
     process.stderr.write(`foreman_test_run: no spawn count dir (${e.message})\n`);
     return 1;
   }
   process.stderr.write(`foreman_test_run: inside run ${env.FOREMAN_TEST_OUTER_RUN}, which holds the lock; running without the lock\n`);
-  const code = await new Promise((resolve) => {
-    const child = spawn(cmd, args, { stdio: "inherit", env: countDir ? nodeRunEnv(runEnv, countDir, process.pid, keep) : withoutSessionEnv(runEnv, keep), shell: false, windowsHide: true });
-    child.on("error", (e) => {
-      process.stderr.write(`foreman_test_run: ${e.message}\n`);
-      resolve(127);
-    });
-    child.on("close", (code, signal) => resolve(signal ? 128 + (os.constants.signals[signal] ?? 0) : (code ?? 1)));
+  return superviseCommand({
+    cmd, args, runEnv: commandEnv(env), countDir, keepKeys: sessionPaths ? SESSION_PATH_KEYS : [], name: "inner run",
+    started, limitMs: limitS === undefined ? undefined : limitS * 1000,
+    limitLine: () => `foreman_test_run: time limit of ${limitS} s reached after ${((Date.now() - started) / 1000).toFixed(1)} s; stopped the run\n`,
+    orphaned: () => callerGone(parentPid), orphanLine: callerGoneLine("inner run", parentPid),
   });
-  return finishSpawnGuard(code, countDir);
 }
 
-async function main(rawArgv, env = process.env) {
-  const started = Date.now();
-  let argv = rawArgv;
-  let generic = env.FOREMAN_TEST_GENERIC === "1";
-  if (argv[0] === "--generic") {
-    generic = true;
-    const flags = {};
-    const g = genericArgs(argv.slice(1), flags);
-    env = flags.sessionPaths ? { ...env, FOREMAN_TEST_SESSION_PATHS: "1" } : "FOREMAN_TEST_SESSION_PATHS" in env ? Object.fromEntries(Object.entries(env).filter(([k]) => k !== "FOREMAN_TEST_SESSION_PATHS")) : env;
-    // the node-test flag is the wrapper's own: set by the flag only, never by the caller's env; the detached worker inherits it
-    env = flags.nodeTest ? { ...env, FOREMAN_TEST_NODE_TEST: "1" } : "FOREMAN_TEST_NODE_TEST" in env ? Object.fromEntries(Object.entries(env).filter(([k]) => k !== "FOREMAN_TEST_NODE_TEST")) : env;
-    if (!g) {
-      if (argv.includes("--light")) process.stderr.write("foreman_test_run: --light needs a command after --, and not with --targeted\n");
-      process.stderr.write("usage: foreman test-run [--detach] [--targeted|--light [--session-paths] [--node-test]] [--timeout <s>] -- <cmd> [args...] | --wait <id> [--max <s>] | --stop <id>\n");
-      return 2;
-    }
-    argv = g;
-  }
-  const controlled = await control(argv, env);
-  if (controlled !== undefined) return controlled;
-  const outer = env.FOREMAN_TEST_OUTER_RUN;
-  if (outer && outerHolds(outer, env)) return runInner(argv, env);
-  const detach = argv[0] === "--detach" || env.FOREMAN_TEST_DETACH === "1";
-  if (argv[0] === "--detach") argv = argv.slice(1);
-  if (detach) return detachRun(argv, env, started, generic);
-  // a detached child ignores the time limit (FOREMAN_TEST_TIMEOUT and --timeout); its caller returned long ago
-  const detachedRun = env.FOREMAN_TEST_DETACHED === "1";
-  // A caller that is gone has closed our stdout/stderr pipes: a write then raises an asynchronous EPIPE that would crash the wrapper before the stop path (kill, lock release) ends.
-  for (const stream of [process.stdout, process.stderr]) stream.on("error", () => {});
+function parseRunArgs(argv, env, detachedRun = false) {
   let limitS;
   if (argv[0] === "--timeout") {
     limitS = detachedRun ? undefined : positiveNumber(argv[1]);
     if (limitS === undefined && !detachedRun) {
       process.stderr.write("foreman_test_run: --timeout needs a positive number of seconds\n");
-      return 2;
+      return undefined;
     }
     argv = argv.slice(2);
   } else if (!detachedRun && env.FOREMAN_TEST_TIMEOUT !== undefined && env.FOREMAN_TEST_TIMEOUT.trim() !== "") {
     limitS = positiveNumber(env.FOREMAN_TEST_TIMEOUT);
     if (limitS === undefined) {
       process.stderr.write("foreman_test_run: FOREMAN_TEST_TIMEOUT needs a positive number of seconds\n");
-      return 2;
+      return undefined;
     }
   }
-  const limitMs = limitS === undefined ? undefined : limitS * 1000;
-  let skewMs = 0; // time spent awaiting the facts after the lock was taken: not part of the time limit
-  const elapsedS = () => ((Date.now() - started - skewMs) / 1000).toFixed(1);
   let cmd;
   let args;
   const targeted = argv[0] === "--targeted";
@@ -1900,28 +1859,93 @@ async function main(rawArgv, env = process.env) {
   if (env.FOREMAN_TEST_SESSION_PATHS === "1" && !sessionPaths) process.stderr.write("foreman_test_run: --session-paths counts only with --targeted or --light; ignored in the exclusive lane\n");
   if ((targeted || light) && argv[0] === "--timeout") {
     process.stderr.write(`foreman_test_run: --timeout goes before ${light ? "--light" : "--targeted"}\n`);
-    return 2;
+    return undefined;
   }
   if (light && argv[0] !== "--exec") {
     process.stderr.write("foreman_test_run: --light needs a command after --\n");
-    return 2;
+    return undefined;
   }
   if (targeted && !argv.length) {
     process.stderr.write("usage: foreman_test_run.mjs [--timeout <s>] --targeted <node args and globs/files...>\n");
-    return 2;
+    return undefined;
   }
   const targetedCfg = targetedSettings({ env });
   if (argv[0] === "--exec") {
     const rest = argv[1] === "--" ? argv.slice(2) : argv.slice(1);
     if (!rest.length) {
       process.stderr.write("usage: foreman_test_run.mjs [--timeout <s>] --exec -- <command> [args...]\n");
-      return 2;
+      return undefined;
     }
     [cmd, ...args] = rest;
   } else {
     cmd = process.execPath;
     args = nodeTestArgs(argv, targeted ? targetedCfg.concurrency : testConcurrency({ env }));
   }
+  return { cmd, args, kind: argv[0] === "--exec" ? "exec" : "node", targeted, light, targetedCfg, limitS, sessionPaths, nodeTestGuard };
+}
+
+const GENERIC_USAGE = "usage: foreman test-run [--detach] [--targeted|--light [--session-paths] [--node-test]] [--timeout <s>] -- <cmd> [args...] | --wait <id> [--max <s>] | --stop <id>\n";
+
+function wantsHelp(argv) {
+  const options = ["--generic", "--detach", "--targeted", "--light", "--session-paths", "--node-test", "--exec"];
+  let timeoutValue = false;
+  for (const word of argv) {
+    if (word === "--help" || word === "-h") return true;
+    if (word === "--" || CONTROL_FLAGS.has(word)) return false;
+    if (timeoutValue) timeoutValue = false;
+    else if (word === "--timeout") timeoutValue = true;
+    else if (!options.includes(word)) return false;
+  }
+  return false;
+}
+
+async function main(rawArgv, env = process.env) {
+  const started = Date.now();
+  let argv = rawArgv;
+  if (wantsHelp(argv)) {
+    process.stdout.write(GENERIC_USAGE);
+    if (argv[0] !== "--generic") process.stdout.write("   or: node scripts/foreman_test_run.mjs [--detach] [--timeout <s>] [--targeted] <node args and files...>\n   or: node scripts/foreman_test_run.mjs [--detach] [--timeout <s>] [--targeted|--light] --exec -- <cmd> [args...]\n");
+    return 0;
+  }
+  let generic = env.FOREMAN_TEST_GENERIC === "1";
+  if (argv[0] === "--generic") {
+    generic = true;
+    const flags = {};
+    const g = genericArgs(argv.slice(1), flags);
+    env = flags.sessionPaths ? { ...env, FOREMAN_TEST_SESSION_PATHS: "1" } : "FOREMAN_TEST_SESSION_PATHS" in env ? Object.fromEntries(Object.entries(env).filter(([k]) => k !== "FOREMAN_TEST_SESSION_PATHS")) : env;
+    // the node-test flag is the wrapper's own: set by the flag only, never by the caller's env; the detached worker inherits it
+    env = flags.nodeTest ? { ...env, FOREMAN_TEST_NODE_TEST: "1" } : "FOREMAN_TEST_NODE_TEST" in env ? Object.fromEntries(Object.entries(env).filter(([k]) => k !== "FOREMAN_TEST_NODE_TEST")) : env;
+    if (!g) {
+      if (argv.includes("--light")) process.stderr.write("foreman_test_run: --light needs a command after --, and not with --targeted\n");
+      process.stderr.write(GENERIC_USAGE);
+      return 2;
+    }
+    argv = g;
+  }
+  const controlled = await control(argv, env);
+  if (controlled !== undefined) return controlled;
+  const outer = env.FOREMAN_TEST_OUTER_RUN;
+  const inside = outer && outerHolds(outer, env);
+  const detach = argv[0] === "--detach" || env.FOREMAN_TEST_DETACH === "1";
+  if (argv[0] === "--detach") argv = argv.slice(1);
+  if (!inside && detach) return detachRun(argv, env, started, generic);
+  // A caller that is gone can close our stdout/stderr pipes. An asynchronous EPIPE must not interrupt the stop path.
+  for (const stream of [process.stdout, process.stderr]) stream.on("error", () => {});
+  if (inside) {
+    if (detach) {
+      process.stderr.write("foreman_test_run: a run inside another run cannot be detached; drop --detach or detach the outer run\n");
+      return 2;
+    }
+    return runInner(argv, env, started);
+  }
+  // A detached worker ignores the time limit; its caller returned long ago.
+  const detachedRun = env.FOREMAN_TEST_DETACHED === "1";
+  const parsed = parseRunArgs(argv, env, detachedRun);
+  if (!parsed) return 2;
+  const { cmd, args, kind, targeted, light, targetedCfg, limitS, sessionPaths, nodeTestGuard } = parsed;
+  const limitMs = limitS === undefined ? undefined : limitS * 1000;
+  let skewMs = 0; // time spent awaiting the facts after the lock was taken: not part of the time limit
+  const elapsedS = () => ((Date.now() - started - skewMs) / 1000).toFixed(1);
   // a detached child skips the check: its launcher made it just before
   const checkout = checkoutOf(process.cwd());
   const treeStart = treeKey(process.cwd(), undefined, checkout);
@@ -1930,11 +1954,10 @@ async function main(rawArgv, env = process.env) {
   const handedList = detachedRun ? handedIgnored(env.FOREMAN_TEST_IGNORED) : undefined;
   const ignored = handedList === undefined ? ignoredEntries(process.cwd(), checkout) : handedList;
   const commandHash = commandHashOf(cmd, args);
-  const kind = argv[0] === "--exec" ? "exec" : "node";
   if (!targeted && !light && !detachedRun && reuseEnabled(env)) {
     const src = findReusable(historyDirOf(env), { commandHash, ...identity, mode: "suite", kind, tree: treeStart }, { hours: reuseHours(env) });
     if (src) {
-      const shown = trunc(argv[0] === "--exec" ? [cmd, ...args].join(" ") : ["node", ...args].join(" "));
+      const shown = trunc(kind === "exec" ? [cmd, ...args].join(" ") : ["node", ...args].join(" "));
       return reportReuse(historyDirOf(env), src, { id: `${started.toString(36)}-${process.pid}`, mode: "suite", kind, detached: false, command: shown, commandHash, cwd: process.cwd(), ...identity, ignored, treeStart, tree: treeStart, enqueued: new Date(started).toISOString(), acquired: null }, env);
     }
   }
@@ -1953,25 +1976,23 @@ async function main(rawArgv, env = process.env) {
   };
   const factsPromise =
     !targeted && !light
-      ? groupFacts(checkout, env, argv[0] === "--exec" ? [cmd, ...args].join(" ") : ["node", ...args].join(" "), factProcs, () => factsAborted).catch((e) => ({ fields: { changedError: String(e?.message ?? e).slice(0, 200) }, row: null }))
+      ? groupFacts(checkout, env, kind === "exec" ? [cmd, ...args].join(" ") : ["node", ...args].join(" "), factProcs, () => factsAborted).catch((e) => ({ fields: { changedError: String(e?.message ?? e).slice(0, 200) }, row: null }))
       : undefined;
   if (factsPromise) process.once("exit", abortFacts);
   let facts;
   const id = detachedRun && RUN_ID.test(env.FOREMAN_TEST_RUN_ID ?? "") ? env.FOREMAN_TEST_RUN_ID : `${started.toString(36)}-${process.pid}`;
-  // the started command must not see this run's detach settings (a nested wrapper run gets its own id)
-  let runEnv = { ...env };
-  for (const k of ["FOREMAN_TEST_RUN_ID", "FOREMAN_TEST_DETACHED", "FOREMAN_TEST_DETACH", "FOREMAN_TEST_GENERIC", "FOREMAN_TEST_OUTER_RUN", "FOREMAN_TEST_LOG_FILE", "FOREMAN_TEST_IDENTITY", "FOREMAN_TEST_IGNORED", "FOREMAN_TEST_OWNER", "FOREMAN_TEST_SESSION_PATHS", "FOREMAN_TEST_NODE_TEST", "FOREMAN_TEST_BASE_BRANCH"]) delete runEnv[k];
-  if (generic) {
+  let runEnv = commandEnv(env);
+  if (generic || kind === "exec") {
     runEnv.FOREMAN_TEST_OUTER_RUN = id;
     runEnv.FOREMAN_TEST_LOCK_DIR = path.resolve(testStateDir(env));
-  }
+  } else delete runEnv.FOREMAN_TEST_OUTER_RUN;
   const runsDir = runsDirOf(env);
   const historyDir = historyDirOf(env);
   const record = {
     id,
     pid: process.pid,
     cwd: process.cwd(),
-    command: trunc(argv[0] === "--exec" ? [cmd, ...args].join(" ") : ["node", ...args].join(" ")),
+    command: trunc(kind === "exec" ? [cmd, ...args].join(" ") : ["node", ...args].join(" ")),
     started: new Date(started).toISOString(),
     mode: light ? "light" : targeted ? "targeted" : "suite",
     state: lockDisabled(env) ? "running" : "waiting",
@@ -2092,11 +2113,11 @@ async function main(rawArgv, env = process.env) {
     return 1;
   }
   const parentPid = process.ppid;
-  const orphaned = () => !detachedRun && (process.platform === "win32" ? !pidAlive(parentPid) : process.ppid !== parentPid);
-  const orphanLine = `foreman_test_run: run ${id} caller gone (parent pid ${parentPid} ended); stopped the run\n`;
+  const orphaned = () => !detachedRun && callerGone(parentPid);
+  const orphanLine = callerGoneLine(`run ${id}`, parentPid);
   const stopRequested = () => fs.existsSync(stopFile);
   const stoppedLine = `foreman_test_run: run ${id} stopped on request\n`;
-  process.stderr.write(`foreman_test_run: run ${id} (pid ${process.pid}, cwd ${process.cwd()}); stop it with: ${generic ? "foreman test-run" : "node scripts/foreman_test_run.mjs"} --stop ${id}\n`);
+  process.stderr.write(`foreman_test_run: run ${id} (pid ${process.pid}, cwd ${process.cwd()}); stop it with: ${generic ? "foreman test-run" : "node scripts/foreman_test_run.mjs"} --stop ${id} (agents: the test_run tool, action stop)\n`);
   // generic foreground run: the output is tee'd to one log per run
   let teeLog;
   if (generic && !detachedRun) {
@@ -2197,13 +2218,25 @@ async function main(rawArgv, env = process.env) {
   writeRecord();
   let countDir;
   try {
-    countDir = argv[0] === "--exec" && !nodeTestGuard ? undefined : fs.mkdtempSync(path.join(runRoot ?? os.tmpdir(), "pf-spawn-count-"));
+    countDir = kind === "exec" && !nodeTestGuard ? undefined : fs.mkdtempSync(path.join(runRoot ?? os.tmpdir(), "pf-spawn-count-"));
   } catch (e) {
     release();
     process.stderr.write(`foreman_test_run: no spawn count dir (${e.message})\n`);
     return 1;
   }
-  const keepKeys = sessionPaths ? SESSION_PATH_KEYS : [];
+  return superviseCommand({
+    cmd, args, runEnv, countDir, keepKeys: sessionPaths ? SESSION_PATH_KEYS : [], name: `run ${id}`,
+    started, skewMs, limitMs, limitLine, orphaned, orphanLine, stopRequested, stoppedLine, release, teeLog,
+    capMs: lockDisabled(env) ? undefined : maxMinutes * 60_000,
+    capLine: `foreman_test_run: run ${id} passed the ${light ? "light run cap" : "run cap"} of ${maxMinutes} min; stopped the run${light ? "; run it without --light" : ""}\n`,
+  });
+}
+
+/** Start the command and supervise its lifetime. Only the outer run has a stop file, a lane cap or a log tee. */
+async function superviseCommand({
+  cmd, args, runEnv, countDir, keepKeys, name, started, skewMs = 0, limitMs, limitLine, orphaned, orphanLine,
+  stopRequested, stoppedLine, release, teeLog, capMs, capLine,
+}) {
   let signalExit; // 128+signo of the signal that stopped the run, or ORPHAN_EXIT
   const code = await new Promise((resolve) => {
     const child = spawn(cmd, args, { stdio: teeLog ? ["inherit", "pipe", "pipe"] : "inherit", env: countDir ? nodeRunEnv(runEnv, countDir, process.pid, keepKeys) : withoutSessionEnv(runEnv, keepKeys), shell: false, windowsHide: true });
@@ -2217,7 +2250,7 @@ async function main(rawArgv, env = process.env) {
     }
     const forward = (sig) => () => {
       if (!reason) signalExit = 128 + os.constants.signals[sig];
-      stopRun("signal", `foreman_test_run: run ${id} got ${sig}; stopped the run\n`);
+      stopRun("signal", `foreman_test_run: ${name} got ${sig}; stopped the run\n`);
     };
     const handlers = ["SIGINT", "SIGTERM", "SIGHUP"].map((s) => [s, forward(s)]);
     for (const [s, h] of handlers) process.on(s, h);
@@ -2249,7 +2282,7 @@ async function main(rawArgv, env = process.env) {
       drainTimer = setTimeout(() => finish(exit), TEE_DRAIN_MS);
     };
     const stopPoll = setInterval(() => {
-      if (stopRequested()) stopRun("stop", stoppedLine);
+      if (stopRequested?.()) stopRun("stop", stoppedLine);
       else if (orphaned()) {
         if (!reason) signalExit = ORPHAN_EXIT;
         stopRun("orphan", orphanLine);
@@ -2261,15 +2294,13 @@ async function main(rawArgv, env = process.env) {
       clearInterval(stopPoll);
       if (killing) await killing;
       for (const [s, h] of handlers) process.off(s, h);
-      release();
+      release?.();
       resolve(reason === "signal" || reason === "orphan" ? signalExit : reason === "stop" ? 130 : reason ? 124 : code);
     };
     if (limitMs !== undefined) {
       timer = setTimeout(() => stopRun("limit", limitLine()), Math.max(0, limitMs - (Date.now() - started - skewMs)));
     }
-    if (!lockDisabled(env)) {
-      capTimer = setTimeout(() => stopRun("cap", `foreman_test_run: run ${id} passed the ${light ? "light run cap" : "run cap"} of ${maxMinutes} min; stopped the run${light ? "; run it without --light" : ""}\n`), maxMinutes * 60_000);
-    }
+    if (capMs !== undefined) capTimer = setTimeout(() => stopRun("cap", capLine), capMs);
     child.on("error", (e) => {
       process.stderr.write(`foreman_test_run: ${e.message}\n`);
       finish(127);

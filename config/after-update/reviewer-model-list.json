@@ -1,0 +1,6 @@
+{
+  "id": "reviewer-model-list",
+  "kind": "config",
+  "text": "Skip this if none of your configs set the removed keys below and no project config sets a reviewer model or supplies the provider fallback used to find one. Remove `ladder.reviewerClimb` (including `ladder.reviewerClimb.securityRung`), `ceremony.reviewModel`, `ceremony.highStakes.model`, `ceremony.reviewByOccasion.<occasion>.model`, and `providers.<provider>.roles.reviewer.strong`. Foreman ignores these keys and warns by name. The reviewer now ignores its model and `providers.<provider>.fallback` in `.pi/foreman.json`. Set `providers.<provider>.roles.reviewer.model` in your user or overlay config so the reviewer can find a model without the project config. Use a model string or a non-empty list in preference order. The first model ID different from both the live foreman's and the last completed builder's in this session and checkout wins. If no builder has completed there, only the foreman's model is excluded. If all entries match, the first runs. Then run `/foreman setup` again (`/foreman setup --project` for a project install).",
+  "release": "0.2.0-rc.4"
+}

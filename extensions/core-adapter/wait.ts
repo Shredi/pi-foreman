@@ -13,7 +13,6 @@
 // sit inside the workspace (its .workflow/ included) or `<agentDir>/pi-foreman/state/wait/`;
 // inside the workspace the gate's write protection (floors, self-modification, protected folders) refuses it too. Owned dirs (owned.ts readWrite:
 // the handoff dirs, subagent-artifacts, the round worktree dir) are accepted when the caller passes them.
-import { execFile } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -37,7 +36,8 @@ import { TimerStore, WAITS_ENTRY, latestWaits, lostWaitsMessage, sweepTimerFiles
 import type { StoredTimer } from "./waitstate.ts";
 import { dueFirings, formatLocal, nextFiring, NOTE_MAX, oneLine, parseTimerFields, ruleText, spanText, systemZone, validZone, COUNT_CAP, MAX_AHEAD_MS, MAX_AHEAD_TEXT, WEEKDAYS } from "./waitschedule.ts";
 import type { Schedule } from "./waitschedule.ts";
-import { strOf } from "./strof.ts";
+import { ciAnswer, ghRunView, GH_MISSING } from "./waitci.ts";
+import type { CiStatus, CiWaitState } from "./waitci.ts";
 
 export const WAIT_TOOL = "foreman_wait";
 /** The custom message type of the quiet line that ends a child wait taken by a notice inside a run (no turn cause: usage.ts causeOfCustom knows none). */
@@ -49,8 +49,6 @@ export type WaitKind = (typeof WAIT_KINDS)[number];
 export const RUN_ID = /^\d{1,20}$/;
 export { NOTE_MAX };
 export const POLL_MS: Record<WaitKind, number> = { timer: 0, file: 2000, pid: 2000, ci: 60_000, child: 0, pressure: 0 };
-export const CI_TIMEOUT_MS = 30_000;
-const GH_MISSING = "gh was not found on PATH outside the workspace (empty, relative and workspace PATH entries are skipped).";
 const MAX_TIMER_MS = 2 ** 31 - 1;
 
 export interface WaitLimits {
@@ -301,12 +299,6 @@ export class Governor {
   }
 }
 
-export interface CiStatus {
-  status: string;
-  conclusion: string;
-  url: string;
-}
-
 export interface RuntimeDeps {
   timers: Timers;
   now: () => number;
@@ -382,6 +374,7 @@ interface Entry {
   handles: unknown[];
   /** The current poll timer only (replaced on each poll, so finished handles are not retained). */
   pollHandle?: unknown;
+  ci?: CiWaitState;
   ghErrors: number;
   ghFirstError: string;
   /** pressure waits: mode and the launch arguments to hand back (a shared array a queue may still grow). */
@@ -524,7 +517,9 @@ export class WaitRuntime {
             (r) => {
               if (!this.waits.has(e.id)) return;
               e.ghErrors = 0;
-              if (r.status === "completed") return this.resolve(e.id, oneLine(`${r.conclusion || "unknown"} ${r.url}`, 300));
+              const answer = ciAnswer(e.ci, r, e.started);
+              e.ci = answer;
+              if (answer.outcome) return this.resolve(e.id, oneLine(answer.outcome, 300));
               this.poll(e, spec, POLL_MS.ci);
             },
             (err: unknown) => {
@@ -986,23 +981,7 @@ export function wakeMessage(outcomes: Outcome[]): { customType: string; content:
 
 // resolveBin and resolveGh live in ghbin.ts (no Pi import there); re-exported for the importers of this module.
 export { resolveBin, resolveGh };
-
-/** `gh run view <id> --json status,conclusion,url` (no shell; gh resolved by resolveGh, cwd = workspace). */
-export function ghRunView(runId: string, cwd: string): Promise<CiStatus> {
-  return new Promise((resolve, reject) => {
-    const gh = resolveGh(cwd);
-    if (!gh) return reject(new Error(GH_MISSING));
-    execFile(gh, ["run", "view", runId, "--json", "status,conclusion,url"], { cwd, timeout: CI_TIMEOUT_MS, windowsHide: true }, (err, stdout, stderr) => {
-      if (err) return reject(new Error(String(stderr || "").trim() || err.message));
-      try {
-        const j = JSON.parse(String(stdout)) as Record<string, unknown>;
-        resolve({ status: strOf(j.status), conclusion: strOf(j.conclusion), url: strOf(j.url) });
-      } catch {
-        reject(new Error("gh run view: unreadable JSON"));
-      }
-    });
-  });
-}
+export { CI_TIMEOUT_MS, ghRunView } from "./waitci.ts";
 
 export function processAlive(pid: number): boolean {
   try {
@@ -1082,7 +1061,7 @@ const PARAMS = {
     timeZone: { type: "string", description: "timer: an IANA time zone name such as \"Europe/Berlin\" for at, on and until (default: this computer's zone)." },
     path: { type: "string", description: "file: resolves when this file appears or changes after the wait started (its size, mtime, ctime or inode differs from the arm-time one); a file already there that never changes does not wake it. Inside the workspace, its .workflow/ or <agentDir>/pi-foreman/state/wait/." },
     pid: { type: "integer", minimum: 2, description: "pid: resolves when this process has exited." },
-    runId: { type: "string", description: "ci: GitHub Actions run id (digits); resolves when the run completes." },
+    runId: { type: "string", description: "ci: GitHub Actions run id (digits); reports a completion no earlier than the start of the wait, or says that none is confirmed." },
     label: { type: "string", description: "child: the label of a session opened by `foreman session open`, or any; resolves on its next plan, result, update, ask or closed notice (a remote child's wake names its mirror path; a notice that came before the wait started is not replayed)." },
     note: { type: "string", maxLength: NOTE_MAX, description: "start: shown back in the wake message." },
     log: { type: "string", description: "start, pid or ci: a log file shown by `/foreman waits` (last 5 lines) and named in the wake message." },
