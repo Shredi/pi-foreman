@@ -51,6 +51,6 @@
     { "files": ["extensions/core-adapter/test/parity-kit.test.ts"], "rules": { "eslint/max-lines": ["error", { "max": 1067 }] } },
     { "files": ["extensions/core-adapter/test/r2-ported-allows.test.ts"], "rules": { "eslint/max-lines": ["error", { "max": 1506 }] } },
     { "files": ["extensions/core-adapter/test/r2-ported-pins.test.ts"], "rules": { "eslint/max-lines": ["error", { "max": 1575 }] } },
-    { "files": ["extensions/core-adapter/wait.ts"], "rules": { "eslint/max-lines": ["error", { "max": 1332 }] } }
+    { "files": ["extensions/core-adapter/wait.ts"], "rules": { "eslint/max-lines": ["error", { "max": 1311 }] } }
   ]
 }
