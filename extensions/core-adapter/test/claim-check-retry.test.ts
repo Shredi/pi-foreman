@@ -73,6 +73,12 @@ test("a two-plan stuck check records neither and hands off its report only once"
   assert.equal(String(a.inputOf(retry.id)?.task).split("Shared handoff.").length - 1, 1);
 });
 
+test("one completed two-plan check records both plan versions", async (t) => {
+  const { a } = await fixture(t);
+  await end(a, await check(a, `${A} and ${B}`), "Answered the questions for both plans.");
+  for (const p of [A, B]) assert.equal((await review(a, p)).blocked, null, p);
+});
+
 test("each named plan needs a stuck record; the strong retry gets both distinct reports", async (t) => {
   const { a } = await fixture(t);
   await end(a, await check(a), `${STUCK}\nReport for alpha.`);
@@ -104,6 +110,29 @@ test("claim-check handoffs and ordinary explorer handoffs stay separate on both 
   assert.match((await other()).blocked ?? "", /strong_no_reason/);
 });
 
+test("a counted claim check cannot publish an ordinary handoff from the wrapped summary", async (t) => {
+  const { a } = await fixture(t);
+  await end(a, await check(a), "Completed.", { summary: `explorer:\n${STUCK}` });
+  assert.equal((await review(a)).blocked, null);
+  const ordinary = await a.agentLaunch("explorer", "Ordinary exploration", { model: "strong" });
+  assert.match(ordinary.blocked ?? "", /strong_no_reason/);
+});
+
+test("a strong claim-check retry does not take an ordinary top-rung handoff", async (t) => {
+  const { a } = await fixture(t);
+  await end(a, await a.agentLaunch("explorer", "Ordinary exploration", { model: "strong", reason: "Requires stronger reasoning" }), "RUNG_UP: context\nOrdinary top-rung report.");
+  await end(a, await check(a), STUCK);
+  const retry = await check(a, A, "strong");
+  assert.equal(retry.blocked, null);
+  const task = String(a.inputOf(retry.id)?.task);
+  assert.ok(task.includes(STUCK));
+  assert.doesNotMatch(task, /Ordinary top-rung report/);
+  await end(a, retry, "Completed the check.");
+  const ordinary = await a.agentLaunch("explorer", "Continue the ordinary task", { model: "strong" });
+  assert.equal(ordinary.blocked, null);
+  assert.match(String(a.inputOf(ordinary.id)?.task), /Ordinary top-rung report/);
+});
+
 test("stuck on strong counts with a note", async (t) => {
   const { a, sent } = await fixture(t);
   await end(a, await check(a), STUCK);
@@ -120,6 +149,33 @@ for (const variant of ["none", "same", "rank"] as const) test(`stuck counts with
   assert.equal((await review(a)).blocked, null);
   assert.ok(sent.some(({ message }) => /claim check.*stuck.*counts.*no strong/i.test(message.content)));
   assert.match((await check(a, A, "strong")).blocked ?? "", MODEL);
+});
+
+test("a later rank restriction does not make an earlier default-rung stuck check count", async (t) => {
+  const { a, sent } = await fixture(t, "rank");
+  a.ctx.model.id = "lead";
+  const started = await check(a);
+  a.ctx.model.id = "foreman";
+  await end(a, started, STUCK);
+  assert.match((await review(a)).blocked ?? "", REQUIRED);
+  assert.match((await check(a, A, "strong")).blocked ?? "", /rank_policy/);
+  assert.ok(!sent.some(({ message }) => /claim check.*stuck.*counts/i.test(message.content)));
+  a.ctx.model.id = "lead";
+  assert.equal((await check(a, A, "strong")).blocked, null, "rank refusal did not consume the handoff");
+});
+
+for (const [outcome, extra] of Object.entries({ failed: { success: false, state: "failed" }, "timed out": { timedOut: true }, stopped: { stopped: true } })) test(`a ${outcome} claim check never enters either ordinary handoff store`, async (t) => {
+  const { a } = await fixture(t);
+  const ordinary = () => a.agentLaunch("explorer", "Ordinary exploration", { model: "strong" });
+  await end(a, await check(a), "RUNG_UP: context\nFailed default check.", extra);
+  assert.match((await ordinary()).blocked ?? "", /strong_no_reason/, "no eligible bottom-rung handoff");
+  assert.match((await check(a, A, "strong")).blocked ?? "", MODEL, "failed check did not leave a retry record");
+  await end(a, await check(a), STUCK);
+  await end(a, await check(a, A, "strong"), "RUNG_UP: context\nFailed strong check.", extra);
+  assert.match((await ordinary()).blocked ?? "", /strong_no_reason/, "no top-rung handoff");
+  const retry = await check(a, A, "strong");
+  assert.equal(retry.blocked, null);
+  assert.doesNotMatch(String(a.inputOf(retry.id)?.task), /Failed (default|strong) check/);
 });
 
 for (const [outcome, extra] of Object.entries({ failed: { success: false, state: "failed" }, "timed out": { timedOut: true }, stopped: { stopped: true } })) test(`a ${outcome} strong check never counts`, async (t) => {

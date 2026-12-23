@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { test } from "node:test";
 import { emptyState, launchRefusal, type HsRun } from "../highstakes.ts";
-import { build, commitIn, end, hsPass, hsRun, launch, persisted, pr, settle, setup, type Rig } from "./_hsrig.ts";
+import { build, commitIn, end, git, hsPass, hsRun, launch, persisted, pr, prNote, REMINDER, settle, setup, type Rig } from "./_hsrig.ts";
 
 const DONE = /\[high_stakes_done\]/;
 const extra = (a: Rig, cwd: string) => launch(a, "reviewer", "[high-stakes] Review the whole change", { cwd });
@@ -46,6 +46,34 @@ test("uncommitted changes do not use the repeat; a new committed HEAD does", asy
   commitIn(w.project, "next.txt", "not committed\n");
   await pass(a, w.project);
   assert.equal((await extra(a, w.project)).blocked, null);
+});
+
+test("a checkout with an unborn current HEAD cannot use the optional repeat", async (t) => {
+  const { w, a } = await setup(t);
+  commitIn(w.project, "first.txt");
+  await pass(a, w.project);
+  await hsPass(a, w.project);
+  git(w.project, "checkout", "-q", "--orphan", "unborn");
+  assert.match((await extra(a, w.project)).blocked ?? "", DONE);
+});
+
+test("an incomplete extra review uses no pass and neither blocks nor reminds on the PR", async (t) => {
+  const { w, a } = await setup(t);
+  commitIn(w.project, "first.txt");
+  await pass(a, w.project);
+  await hsPass(a, w.project);
+  await persisted(w, (state) => state?.fired?.reasons.includes("foreman") && state.runs.length === 1);
+  commitIn(w.project, "second.txt");
+  await pass(a, w.project);
+  const incomplete = await extra(a, w.project);
+  assert.equal(incomplete.blocked, null);
+  await end(a, incomplete, "reviewer", "No verdict: ran out of time", w.project);
+  await persisted(w, (state) => state?.incomplete?.runId === `run-${incomplete.id}` && state.runs.length === 1);
+  assert.equal(await pr(a), "");
+  assert.doesNotMatch(await prNote(a), REMINDER);
+  const retry = await extra(a, w.project);
+  assert.equal(retry.blocked, null);
+  assert.ok(String(retry.input.task).includes(`run-${incomplete.id}`));
 });
 
 for (const reload of [false, true]) test(`FAIL of the extra pass holds PR and finish until a normal PASS sees its findings (${reload ? "reload" : "live"})`, async (t) => {
