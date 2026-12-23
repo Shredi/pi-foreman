@@ -14,7 +14,7 @@ import { rmTestTmp } from "./_tmpbase.ts";
 
 const SCRIPT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "scripts", "safe_ops.py");
 
-type Tool = { name: string; parameters: { required: string[] }; execute: (...a: unknown[]) => Promise<{ content: { text: string }[]; details: Record<string, unknown>; isError?: boolean }> };
+type Tool = { name: string; description: string; parameters: { required: string[]; properties: { dst: { description: string } } }; execute: (...a: unknown[]) => Promise<{ content: { text: string }[]; details: Record<string, unknown>; isError?: boolean }> };
 
 function setup(opts: { packOn?: boolean; isChild?: boolean; sessionChild?: boolean; python?: string | null; reply?: Partial<SpawnResult>; spawner?: Spawner }) {
   const tools = new Map<string, Tool>();
@@ -41,6 +41,15 @@ test("safeops: main registers four tools, a child only move and copy", () => {
   const child = setup({ isChild: true });
   assert.deepEqual(child.names, ["foreman_move", "foreman_copy"]);
   assert.deepEqual(setup({}).tools.get("foreman_move")!.parameters.required, ["src", "dst"]);
+});
+
+test("safeops: copy and move tell callers to create the destination's parent folder first", () => {
+  const { tools } = setup({});
+  for (const name of ["foreman_copy", "foreman_move"]) {
+    const tool = tools.get(name)!;
+    assert.match(tool.description, /The destination's parent folder must exist; create it first\./);
+    assert.match(tool.parameters.properties.dst.description, /The destination's parent folder must exist; create it first\./);
+  }
 });
 
 test("safeops: a run sends the request to safe_ops.py and traces `ran`", async () => {
