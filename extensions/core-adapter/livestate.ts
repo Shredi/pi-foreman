@@ -10,6 +10,7 @@ import type { AddonTask } from "./bg.ts";
 import { UNCLASSED, uiKeyAction } from "./herdr.ts";
 import type { BlockClass, BlockKind, BlockOn } from "./herdr.ts";
 import { HEARTBEAT_MS, LIVE_DEAD_MS, liveDir } from "./paneresume-core.ts";
+import { renameRetry } from "./hints.ts";
 
 // the constants and the directory live in paneresume-core.ts (the pane-resume command reads live records without this module's imports)
 export { HEARTBEAT_MS, LIVE_DEAD_MS, liveDir };
@@ -577,9 +578,9 @@ export class LiveState {
     return { v, sessionId, intercomId: this.idOf(), ...rest, cwd: short(this.base.cwd, 300), heartbeatAt: new Date(now).toISOString(), lastEventAt: new Date(this.lastEventMs).toISOString(), state, runs, waits: this.waitList(), ...(tasks.length ? { tasks } : {}), ...(dots.length ? { dots } : {}), ...(where.repo ? { repo: short(where.repo, 200) } : {}), ...(where.branch ? { branch: short(where.branch, 200) } : {}), tokensIn: Math.round(t?.tokensIn ?? 0), tokensOut: Math.round(t?.tokensOut ?? 0), cost: Math.round((t?.cost ?? 0) * 10000) / 10000, blockedSince: this.blockedSinceMs === null ? null : new Date(this.blockedSinceMs).toISOString(), presence: this.presenceName, ...(blockedOn ? { blockedOn } : {}), ...(blockedKind ? { blockedKind } : {}), ...(this.holdNote && blockedKind === "hold" ? { blockedNote: this.holdNote } : {}), ...(this.ownerSinceMs !== null ? { ownerBlockedSince: new Date(this.ownerSinceMs).toISOString() } : {}), ...(pressure ? { pressure } : {}), ...(away ? { away: true as const } : {}), ...(owner ? { owner } : {}), ...(show ? { show } : {}), ...(this.flagOf ? { editorEmpty: this.flag("editorEmpty", false), scriptJob: this.flag("scriptJob", false), shareJoined: this.flag("shareJoined", false) } : {}), ...(this.lastCheckpoint ? { lastCheckpoint: this.lastCheckpoint } : {}), ...(this.lastAnswer ? { lastAnswer: this.lastAnswer } : {}), ...(this.endedBy ? { endedBy: this.endedBy } : {}) };
   }
 
-  private schedule(): void {
+  private schedule(leastWait = 0): void {
     if (this.done || this.timer) return;
-    const wait = this.lastWrite + WRITE_GAP_MS - Date.now();
+    const wait = Math.max(leastWait, this.lastWrite + WRITE_GAP_MS - Date.now());
     if (wait <= 0) return this.write();
     this.timer = setTimeout(() => {
       this.timer = null;
@@ -595,13 +596,15 @@ export class LiveState {
     try {
       fs.mkdirSync(path.dirname(this.file), { recursive: true });
       fs.writeFileSync(tmp, JSON.stringify(this.snapshot(this.lastWrite)) + "\n", "utf8");
-      fs.renameSync(tmp, this.file);
+      const { error } = renameRetry(tmp, this.file, fs.renameSync);
+      if (error) throw error;
     } catch {
       try {
         fs.unlinkSync(tmp);
       } catch {
         // nothing to clean
       }
+      this.schedule(WRITE_GAP_MS);
     }
   }
 
