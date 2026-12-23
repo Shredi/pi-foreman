@@ -69,7 +69,7 @@ import { BUNDLED_PACKAGE_ROOTS, collectOrientation } from "./orient.ts";
 import type { PiRoots } from "./orient.ts";
 import { applyRootsBlock } from "./childbrief.ts";
 import { ExplorerBrief } from "./builderbrief.ts";
-import { ChildReads, childReadLimits, launchReadAllowance, roleReadMax } from "./childreads.ts";
+import { ChildReads, childReadLimits, noteLaunchReadAllowance, roleReadMax } from "./childreads.ts";
 import { bgWaitLocations, coordinationCall, launchLocations, inRecorded, noticeLocations, isReadCall, ReadBudget, topLevelId, READ_CLASS, readLimits, recordFiles } from "./budget.ts";
 import { roleToolDenied } from "./roledeny.ts";
 import { McpChild, configuredServers, searchableOf } from "./mcpchild.ts";
@@ -94,7 +94,7 @@ import { activeLimitLaunchNotice, activeLimitOf, applyActiveLimit, applyLaunchMo
 import { hubWorkflowDriftLines } from "./hubdrift.ts";
 import { userPromptOf } from "./review.ts";
 import { judgeOutageDir, judgeOutageKey, judgeOutageMarker, judgeOutageText, outageCategory, scanJudgeOutages, writeJudgeOutage, type JudgeOutage } from "./judgeoutage.ts";
-import { git, resolveDiffBase, ReviewFacts, setFactMergeBase } from "./diffscan.ts";
+import { git, resolveDiffBase, ReviewFacts, setFactMergeBase, wholeChangeFileCount } from "./diffscan.ts";
 import { applyFactCriticalRungs, applyResearchFloor, entryTraces, floorMarker, markedEntries, researchTraces } from "./research.ts";
 import { descendsFrom, routeFail, type HsRun, dueReasons, dueReminder, required as hsRequiredOf, findingsBlock, finishNeeds, HighStakes, HS_RISKS, launchRefusal, hsResumeRefusal, incompleteBlock, outputPathOf, mergeBaseOf, reviewBaseOf, repoKeyOf, holdFacts, prRefusal, readyOverride, stakesTrace, taskLine, unrevisedRefusal } from "./highstakes.ts";
 import { occasionThinking, reviewerModels } from "./reviewerpick.ts";
@@ -5569,7 +5569,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       let folderNote = "";
       let primaryBuilder = false;
       let launchMcp: string[] | undefined;
-      let launchFlags: { reads?: number; install?: boolean; parts?: number } = {};
+      let launchFlags: { reads?: number; install?: boolean; parts?: number } = {}, wholeChangeReads = false;
       /** The valid claim-check launches of this call (claimcheck.ts): the explorer entry and the plan versions it names. */
       const claimLaunch: { entry: Record<string, unknown>; plans: { path: string; hash: string; raw: string }[] }[] = [];
       let takenOccasions = new Map<Record<string, unknown>, LaunchOccasion>();
@@ -5657,7 +5657,6 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           s.trace?.emit({ event: "launch_refused", reason: "sizing_invalid", tier: s.ceremony.tier, ...launchDeny(input) });
           return { block: true, reason: sized.error };
         }
-        // R46: `reads` and `install` leave every launch here; a single launch carries them in its binding (recordLaunchUsage).
         if (actionOf(input) === "resume" && input.items !== undefined && !filler(input.items)) resumeItemsRaw = fromJsonText(input.items, "array");
         // `occasion: "claim-check"` (claimcheck.ts) leaves the call before takeLaunchFlags: it is no review kind. Only the foreman's own launches are checked; a child's field is dropped.
         const claim = takeClaimCheck(input);
@@ -5695,13 +5694,9 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         mcpNotes.push(...flags.notes);
         launchFlags = flags.entries.get(input) ?? {};
         const flagRole = singleLaunchRole(input);
-        if (flagRole) {
-          const a = launchReadAllowance(s.config.config, flagRole, { reads: launchFlags.reads, files: sized.entries.get(input)?.size?.files.length });
-          if (a.clamped) mcpNotes.push(`pi-foreman: reads ${launchFlags.reads} is above the maximum; the read allowance is ${a.allowance}.`);
-          launchFlags = { ...launchFlags, reads: a.allowance };
-          const rl = childReadLimits(s.config.config, flagRole, a.allowance);
-          if (rl) mcpNotes.push(`pi-foreman: reads: ${rl.deny} (warn at ${rl.warn})`);
-        }
+        const readOcc = !s.isChild && flagRole === "reviewer" && launchFlags.reads === undefined ? launchOccasion(input, takenOccasions.get(input), input.reason) : null;
+        wholeChangeReads = !!readOcc && "occasion" in readOcc && (readOcc.occasion === "pre-pr" || readOcc.occasion === "high-stakes");
+        if (flagRole && !wholeChangeReads) launchFlags.reads = noteLaunchReadAllowance(s.config.config, flagRole, { reads: launchFlags.reads, files: sized.entries.get(input)?.size?.files.length }, mcpNotes);
         roleSnapshot = await currentRoles(s, ctx);
         const resolution = actionOf(input) === "resume" && !s.isChild ? await liveReviewerRoles(s, ctx, roleSnapshot) : roleSnapshot;
         const allowWorkflow = get(s.config.config, "safety.subagents.allowWorkflow") === true;
@@ -6311,6 +6306,11 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           const configured = get(s.config.config, "safety.ops.baseBranch");
           return reviewBaseOf(dir, { baseBranch: typeof configured === "string" ? configured : null });
         };
+        if (wholeChangeReads) {
+          const dir = hsLaunch?.root ?? await rootOf(hsDirOf(ctx, input, input));
+          const files = dir ? await wholeChangeFileCount(dir, hsLaunch ? hsLaunch.base : await reviewFacts.mergeBase(dir)) : undefined;
+          launchFlags.reads = noteLaunchReadAllowance(s.config.config, "reviewer", { files }, mcpNotes);
+        }
         await noteCheckouts(s, reviewFacts.builderDirs(input, ctx.cwd));
         await reviewFacts.noteBuilders(input, ctx.cwd);
         // `diffBase` of a reviewer launch: an ancestor of HEAD, else the launch is refused with the reason; it pins the entry's diff base
