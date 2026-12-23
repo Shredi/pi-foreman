@@ -69,11 +69,25 @@
       "checkedOn": "2026-11-01"
     },
     {
+      "id": "claude-opus-5-6",
+      "url": "https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-opus-5-6",
+      "target": "skills/prompting-guides/references/claude-opus-5-6.md",
+      "sha256": "30a6d490282c238c3dee760e7d3318ea7295e3d0099955c0d60825a7e63a81d0",
+      "checkedOn": "2026-12-23"
+    },
+    {
       "id": "claude-opus-5-5",
       "url": "https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-opus-5-5",
       "target": "skills/prompting-guides/references/claude-opus-5-5.md",
       "sha256": "f437eaa05b92320bdaad17e7b71f7694090d7235777b8be01554f9848046e4e5",
       "checkedOn": "2026-11-01"
+    },
+    {
+      "id": "claude-sonnet-5-6",
+      "url": "https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-sonnet-5-6",
+      "target": "skills/prompting-guides/references/claude-sonnet-5-6.md",
+      "sha256": "e6e0a3a308f8534136c72dfb54c4871418001b67f2d889db3e09e30cf8d2f585",
+      "checkedOn": "2026-12-23"
     },
     {
       "id": "claude-sonnet-5-5",
@@ -159,6 +173,13 @@
         "pattern": "/blog/gpt-[a-z0-9-]+-prompting-guide",
         "label": "new OpenAI prompting guide"
       }
+    },
+    {
+      "id": "gemini-prompting",
+      "url": "https://aistudio.google.com/docs/prompting-strategies",
+      "target": "skills/prompting-guides/references/gemini-4.md",
+      "sha256": "8e6d1167d94d5ddfbc8cd28c7fbd115092ad5c15015fa01c7a651bc0245a42e9",
+      "checkedOn": "2026-12-23"
     },
     {
       "id": "claude-api-prompt-audit",
