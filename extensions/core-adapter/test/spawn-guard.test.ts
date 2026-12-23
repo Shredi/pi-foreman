@@ -229,7 +229,11 @@ test("repeat check: a script that is no test file is not failed; every test file
 
 test("repeat check: an answer of the git memory is no start", () => {
   const code = `for (let i = 0; i < 151; i++) cp.spawnSync("git", ["rev-parse", "--show-toplevel"], { env });`;
-  const env = `const env = { ...process.env, PATH: process.env.PATH.split(${JSON.stringify(path.delimiter)}).filter((d) => ${process.platform === "win32" ? "/^[a-z]:/i" : "/^\\//"}.test(d)).join(${JSON.stringify(path.delimiter)}) };`;
+  // A plain env object can otherwise carry both Path and PATH on Windows, so the memory would pass through.
+  const env = [
+    `const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => k.toUpperCase() !== "PATH"));`,
+    `env.PATH = process.env.PATH.split(${JSON.stringify(path.delimiter)}).filter((d) => ${process.platform === "win32" ? "/^[a-z]:/i" : "/^\\//"}.test(d)).join(${JSON.stringify(path.delimiter)});`,
+  ].join("\n");
   const remembered = runScript(`${env}\n${code}`, { preload: HERMETIC });
   assert.equal(remembered.status, 0, remembered.out);
   const asked = runScript(`${env}\n${code}`);

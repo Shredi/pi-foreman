@@ -29,7 +29,8 @@ afterEach(() => {
 
 // A folder of the runner's own setup must not decide these tests: no relative or empty PATH entry, an own home without a git config.
 process.env.PATH = (process.env.PATH ?? "").split(path.delimiter).filter((d) => path.isAbsolute(d)).join(path.delimiter);
-for (const k of Object.keys(process.env)) if (/^(GIT_(?!CONFIG_(COUNT|KEY_|VALUE_))|XDG_CONFIG_HOME$)/i.test(k)) delete process.env[k];
+// Clear inherited HOME spellings before setting HOME, so later env spreads cannot introduce a duplicate on Windows.
+for (const k of Object.keys(process.env)) if (/^(GIT_(?!CONFIG_(COUNT|KEY_|VALUE_))|HOME$|XDG_CONFIG_HOME$)/i.test(k)) delete process.env[k];
 const home = path.join(base, "home");
 fs.mkdirSync(home);
 process.env.HOME = home;
