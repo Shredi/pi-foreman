@@ -2039,13 +2039,17 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     return { root, gateKey: top ?? SESSION_WIDE, base, ...(inc ? { from: inc.runId } : {}) };
   }
 
-  /** Read and cache the verdict against the launch's items. A live verdict becomes `verdict.<runId>.json` for notices after reload.
-   * A failed route, missing record or invalid record has no verdict; an unknown launch is not cached. */
+  /**
+   * The verdict record of review run `runId` (verdict.ts), read once: the live `verdict.json` of the run's launch folder is parsed against the launch's items,
+   * renamed to `verdict.<runId>.json` and cached; later reads (the other consumers of the run end, the completion notice after it) take the cache, and after a reload
+   * the renamed file. The launch and its items come from the route of the run (it survives a reload), else the launch bookkeeping. null = no record, or an invalid
+   * one (traced `review_record_invalid`). Not cached while the run's launch is unknown.
+   */
   function verdictRecordOf(s: Session, runId: string): VerdictRecord | null {
     if (s.reviewRecords.has(runId)) return s.reviewRecords.get(runId) ?? null;
     const route = s.ledgerByRun.get(runId);
     const launch = route?.review?.launch ?? parkFor(s).launchFor(runId);
-    if (!launch || route?.review?.failed) return null;
+    if (!launch) return null;
     const items = route?.review?.items ?? s.launches.get(launch)?.items ?? [];
     const dir = recordDir(s.agentDir, s.id, launch);
     let read = readRecordFile(dir, launch, items);
@@ -2077,25 +2081,21 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     return open;
   }
 
-  /** Retire an incomplete review's file and persist its failed route. Only a resume may retire a file left by an already-failed route. */
-  function failedReviewRun(s: Session, runId: string, atResume = false): void {
-    const route = s.ledgerByRun.get(runId);
-    const launch = launchOfRun(s, runId);
-    if (launch && (atResume || !route?.review?.failed) && consumeRecord(recordDir(s.agentDir, s.id, launch), runId, true)) s.trace?.emit({ event: "review_record_ignored", runId, reason: "not_completed" });
+  /** A review run that did not complete gives no record, for the notice path too: null is cached and the route (persisted, so a reload knows) says `failed`. */
+  function failedReviewRun(s: Session, runId: string): void {
     capSet(s.reviewRecords, runId, null);
+    const route = s.ledgerByRun.get(runId);
     if (!route?.review || route.review.failed) return;
     const next = { ...route, review: { ...route.review, failed: true } };
     capSet(s.ledgerByRun, runId, next);
     persistRoute(runId, next);
   }
 
-  /** Only completed review results consume a verdict. High-stakes reviews count separately, even without launch bookkeeping. */
+  /** The review results of a run end, the verdict from the run's record; a run of a high-stakes launch (its id is kept in the state) reads as `high-stakes` and counts nowhere, with or without bookkeeping. */
   function reviewResultsOfRun(s: Session, runId: string, data: unknown): ReturnType<typeof reviewResultsOfRunEnd> {
     const hs = s.hs.ownerOf(runId) !== null;
-    const launch = s.reviewRuns.byRun.get(runId);
-    const results = reviewResultsOfRunEnd(data, launch);
-    const record = results.length > 0 && (s.launchedRoles.get(runId) ?? []).some((r) => REVIEW_ROLES.includes(r)) ? verdictRecordOf(s, runId) : null;
-    return (record ? reviewResultsOfRunEnd(data, launch, record) : results).map((r) => (hs ? { ...r, occasion: "high-stakes" as const, counts: false } : r));
+    const record = (s.launchedRoles.get(runId) ?? []).some((r) => REVIEW_ROLES.includes(r)) ? verdictRecordOf(s, runId) : null;
+    return reviewResultsOfRunEnd(data, s.reviewRuns.byRun.get(runId), record).map((r) => (hs ? { ...r, occasion: "high-stakes" as const, counts: false } : r));
   }
 
   /** A high-stakes run ended without a verdict: it is kept as the incomplete run (resumable at the head and tree of its launch). */
@@ -4327,7 +4327,10 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           const note = reviewer && s.reviewerLaunches.finish(ended, pick, evidence, reviewResults.some((r) => r.verdict !== null), hsOwner ?? resumeCheckouts.get(runId));
           if (note) pi.sendMessage({ customType: "pi-foreman-parts-not-done", content: note, display: true }, { triggerTurn: false });
           // a record of a run that did not complete is ignored (T7)
-          if (!s.isChild && reviewResults.length === 0 && (s.launchedRoles.get(runId) ?? []).some((r) => REVIEW_ROLES.includes(r))) failedReviewRun(s, runId);
+          if (!s.isChild && reviewResults.length === 0 && (s.launchedRoles.get(runId) ?? []).some((r) => REVIEW_ROLES.includes(r))) {
+            if (s.reviewRecords.get(runId)) s.trace?.emit({ event: "review_record_ignored", runId, reason: "not_completed" });
+            failedReviewRun(s, runId);
+          }
           if (reviewResults.length > 0) recordRunFindings(s, runId, reviewResults);
           if (!s.isChild) {
             const roles = s.launchedRoles.get(runId) ?? [];
@@ -6998,7 +7001,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     // the record of each run (read once, or the renamed file after a reload) and its occasion from the route entry, else the launch bookkeeping
     const verdicts: (Verdict | null)[] = [];
     for (const id of ids) {
-      const record = verdictRecordOf(s, id);
+      const record = s.ledgerByRun.get(id)?.review?.failed ? null : verdictRecordOf(s, id);
       if (!record) continue;
       verdicts.push(record && record.verdict !== "incomplete" ? record.verdict : null);
       const launch = s.reviewRuns.byRun.get(id);
@@ -7526,20 +7529,16 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     childAskWatchFor(s, ctx).add(askDir);
   }
 
-  /** A resume keeps the first launch's record folder (same binding), recreating it if missing. A still-live verdict is from the earlier run, whose end may not have reached us. */
+  /** A resume keeps the first launch's record folder (same binding); it is made again if missing (also after a session restart: the launch comes from the route), and a record the earlier run consumed stays consumed. */
   function resumeVerdictDir(s: Session, input: Record<string, unknown>): void {
     const target = resumeTarget(input);
-    const launch = target && launchOfRun(s, target);
-    if (!target || !launch) return;
-    const bound = s.launches.get(launch);
-    const route = s.ledgerByRun.get(target);
-    const review = bound?.verdictDir || route?.review;
-    if (!(review || bound?.workDir || route?.parts)) return;
+    const launch = target ? launchOfRun(s, target) : undefined;
+    const bound = s.launches.get(launch ?? "");
+    if (!launch || !(bound?.verdictDir || bound?.workDir || s.ledgerByRun.get(target ?? "")?.review || s.ledgerByRun.get(target ?? "")?.parts)) return;
     try {
       const dir = recordDir(s.agentDir, s.id, launch);
       makeRecordDir(dir);
-      if (review && !s.activeRuns.has(target) && fs.existsSync(path.join(dir, VERDICT_FILE))) failedReviewRun(s, target, true);
-      const count = bound?.parts ?? route?.parts?.count;
+      const count = bound?.parts ?? s.ledgerByRun.get(target ?? "")?.parts?.count;
       fs.rmSync(path.join(dir, NO_TOOL_FILE), { force: true }); // each resume decides afresh whether the tool is there
       if (count) writePartsFile(dir, launch, count); // the resumed run is checked against the same parts
     } catch {

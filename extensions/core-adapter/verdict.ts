@@ -298,14 +298,12 @@ export function readItemsSidecar(dir: string): ItemId[] | null {
 
 export const consumedName = (runId: string): string => `verdict.${safe(runId)}.json`;
 
-/** Move the live record out of the way of a resume. A retired record never becomes a verdict that `readConsumed` can read. Best effort. */
-export function consumeRecord(dir: string, runId: string, retire = false): boolean {
-  const name = consumedName(runId);
+/** After the read: `verdict.json` becomes `verdict.<runId>.json`, so a resumed run must call the tool again to count. Best effort. */
+export function consumeRecord(dir: string, runId: string): void {
   try {
-    fs.renameSync(path.join(dir, VERDICT_FILE), path.join(dir, retire ? `retired-${name}` : name));
-    return true;
+    fs.renameSync(path.join(dir, VERDICT_FILE), path.join(dir, consumedName(runId)));
   } catch {
-    return false; // none there, or not renamable
+    // none there, or not renamable
   }
 }
 
