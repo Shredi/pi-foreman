@@ -1,77 +1,122 @@
-// Child-process counter for the spawn guard of scripts/foreman_test_run.mjs, loaded by _hermetic-env.mjs. Active only when the
-// runner names a directory in FOREMAN_SPAWN_COUNT_DIR: it counts every child process this test process starts, per command kind,
-// and writes one small file per process on exit. The wrapped functions behave as before (same arguments, result and errors).
-// It also keeps each async child until its `exit` event and, on exit, records the ones whose pid still answers as `leftovers: [kind, ...]`
-// (a warning of the wrapper; sync spawns cannot leak, grandchildren are not seen). It sets FOREMAN_TEST_FILE to this script's label, so
-// _proc-watch.cjs names a titled node descendant by the test file that started it.
+// Child-process counter of the core tests, loaded by _hermetic-env.mjs. It does two things; the wrapped functions behave as before
+// (same arguments, result and errors).
+// 1. Repeat check, in every test process: a test file that really starts the same command in the same folder more than MAX_REPEATS times
+//    fails, since such a file mostly asks one question over and over. `allowSpawnRepeats("<reason>")` in the file lifts it.
+// 2. Counts for the spawn guard of scripts/foreman_test_run.mjs, only when the runner names a directory in FOREMAN_SPAWN_COUNT_DIR: every
+//    child process this test process starts, per command kind, written as one small file per process on exit.
+//    It also keeps each async child until its `exit` event and, on exit, records the ones whose pid still answers as `leftovers: [kind, ...]`
+//    (a warning of the wrapper; sync spawns cannot leak, grandchildren are not seen). It sets FOREMAN_TEST_FILE to this script's label, so
+//    _proc-watch.cjs names a titled node descendant by the test file that started it.
 // A test that runs a stub `npm` of its own on a temp PATH sets FOREMAN_SPAWN_GUARD_EXEMPT=1 around the call; nothing is counted then.
 import cp from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { syncBuiltinESMExports } from "node:module";
+import { fileURLToPath } from "node:url";
+
+const MAX_REPEATS = 150;
+const REASON = Symbol.for("pi-foreman.spawn-repeats-reason");
+
+/** For a test file that needs more than MAX_REPEATS real starts of one command in one folder: says why, and lifts the repeat check for this file. */
+export function allowSpawnRepeats(reason) {
+  if (typeof reason !== "string" || reason.trim() === "") throw new Error("allowSpawnRepeats needs a reason");
+  globalThis[REASON] = reason;
+}
 
 const DIR = process.env.FOREMAN_SPAWN_COUNT_DIR;
-if (DIR) {
-  process.env.FOREMAN_TEST_FILE = scriptLabel();
-  const counts = {};
-  const running = new Map();
-  const count = (file) => {
-    try {
-      if (process.env.FOREMAN_SPAWN_GUARD_EXEMPT === "1") return;
-      const kind = commandKind(file);
-      counts[kind] = (counts[kind] ?? 0) + 1;
-      return kind;
-    } catch {}
-  };
-  const proto = cp.ChildProcess.prototype;
-  const origSpawn = proto.spawn;
-  proto.spawn = function (options) {
-    const kind = count(options?.file);
-    const result = origSpawn.apply(this, arguments);
-    if (kind !== undefined) {
-      running.set(this, kind);
-      this.once("exit", () => running.delete(this));
-    }
-    return result;
-  };
-  for (const name of ["spawnSync", "execFileSync"]) {
-    const orig = cp[name];
-    cp[name] = function (file) {
-      count(file);
-      return orig.apply(this, arguments);
-    };
+if (DIR) process.env.FOREMAN_TEST_FILE = scriptLabel();
+const counts = {};
+const running = new Map();
+const repeats = new Map();
+/** Counts one start; `args` without the program name, `cwd` as given to the call. Returns the command kind, undefined for an exempt call. */
+const count = (file, args, cwd) => {
+  try {
+    if (process.env.FOREMAN_SPAWN_GUARD_EXEMPT === "1") return;
+    const kind = commandKind(file);
+    counts[kind] = (counts[kind] ?? 0) + 1;
+    countRepeat(file, args, cwd);
+    return kind;
+  } catch {}
+};
+function countRepeat(file, args, cwd) {
+  try {
+    const folder = path.resolve(cwd instanceof URL ? fileURLToPath(cwd) : (cwd ?? process.cwd()));
+    const key = JSON.stringify([commandName(file), args, folder]);
+    repeats.set(key, (repeats.get(key) ?? 0) + 1);
+  } catch {} // a folder that is gone or no path: the start itself fails or is unusual
+}
+const proto = cp.ChildProcess.prototype;
+const origSpawn = proto.spawn;
+proto.spawn = function (options) {
+  const kind = count(options?.file, options?.args?.slice(1) ?? [], options?.cwd); // args[0] is the program name
+  const result = origSpawn.apply(this, arguments);
+  if (DIR && kind !== undefined) {
+    running.set(this, kind);
+    this.once("exit", () => running.delete(this));
   }
-  const origExecSync = cp.execSync;
-  cp.execSync = function () {
-    count("sh");
-    return origExecSync.apply(this, arguments);
+  return result;
+};
+for (const name of ["spawnSync", "execFileSync"]) {
+  const orig = cp[name];
+  cp[name] = function (file, args, options) {
+    const hasArgs = Array.isArray(args);
+    count(file, hasArgs ? args : [], (hasArgs ? options : (args ?? options))?.cwd);
+    return orig.apply(this, arguments);
   };
-  syncBuiltinESMExports();
-  // An `npm` reached through a shell or a grandchild is not seen by the wrappers above, but the fake `npm` of _hermetic-env.mjs (first
-  // on PATH, POSIX only) logs one line per call in FOREMAN_FAKE_NPM_LOG. Rule: npm = max(direct count, log lines). A direct `npm`
-  // spawn that hit the fake is in both numbers and counts once; a shell-started one is only in the log. The log is read on exit, before
-  // _hermetic-env.mjs removes its dir (this module is imported first, so its exit handler runs first). Windows has no fake: direct only.
-  process.on("exit", () => {
+}
+const origExecSync = cp.execSync;
+cp.execSync = function (command, options) {
+  count("sh", [command], options?.cwd);
+  return origExecSync.apply(this, arguments);
+};
+syncBuiltinESMExports();
+process.on("exit", (code) => {
+  if (DIR) writeCounts();
+  checkRepeats(code);
+});
+
+// An `npm` reached through a shell or a grandchild is not seen by the wrappers above, but the fake `npm` of _hermetic-env.mjs (first
+// on PATH, POSIX only) logs one line per call in FOREMAN_FAKE_NPM_LOG. Rule: npm = max(direct count, log lines). A direct `npm`
+// spawn that hit the fake is in both numbers and counts once; a shell-started one is only in the log. The log is read on exit, before
+// _hermetic-env.mjs removes its dir (this module is imported first, so its exit handler runs first). Windows has no fake: direct only.
+function writeCounts() {
+  try {
+    const log = process.env.FOREMAN_FAKE_NPM_LOG;
+    if (log && process.platform !== "win32") {
+      const lines = fs.readFileSync(log, "utf8").split("\n").filter((l) => l !== "").length;
+      if (lines > (counts.npm ?? 0)) counts.npm = lines;
+    }
+  } catch {}
+  const leftovers = [];
+  for (const [child, kind] of running) {
     try {
-      const log = process.env.FOREMAN_FAKE_NPM_LOG;
-      if (log && process.platform !== "win32") {
-        const lines = fs.readFileSync(log, "utf8").split("\n").filter((l) => l !== "").length;
-        if (lines > (counts.npm ?? 0)) counts.npm = lines;
+      if (child.pid !== undefined) {
+        process.kill(child.pid, 0);
+        leftovers.push(kind);
       }
     } catch {}
-    const leftovers = [];
-    for (const [child, kind] of running) {
-      try {
-        if (child.pid !== undefined) {
-          process.kill(child.pid, 0);
-          leftovers.push(kind);
-        }
-      } catch {}
-    }
-    try {
-      fs.writeFileSync(path.join(DIR, `${process.pid}.json`), JSON.stringify({ file: scriptLabel(), ...counts, ...(leftovers.length ? { leftovers } : {}) }));
-    } catch {}
+  }
+  try {
+    fs.writeFileSync(path.join(DIR, `${process.pid}.json`), JSON.stringify({ file: scriptLabel(), ...counts, ...(leftovers.length ? { leftovers } : {}) }));
+  } catch {}
+}
+
+/** Fails this process when it is a test file that started one command in one folder too often. An exit code other than 0 is kept. */
+function checkRepeats(code) {
+  if (globalThis[REASON] || !/\.test\.(ts|mjs|js|cjs|mts)$/.test(process.argv[1] ?? "")) return;
+  const over = [...repeats].filter(([, n]) => n > MAX_REPEATS);
+  if (over.length === 0) return;
+  const lines = over.map(([key, n]) => {
+    const [command, args, folder] = JSON.parse(key);
+    return `spawn repeats: ${scriptLabel()} started the same command ${n} times (limit ${MAX_REPEATS}): ${[command, ...args].join(" ").slice(0, 200)}\n  in ${folder}\n`;
   });
+  if (code === 0 && !process.exitCode) process.exitCode = 1;
+  const text = `${lines.join("")}  Ask once per file and keep the answer, or call allowSpawnRepeats("<reason>") from _spawn-count.mjs in the test file.\n`;
+  try {
+    fs.writeSync(2, text); // sync on every system, also into a pipe
+  } catch {
+    process.stderr.write(text);
+  }
 }
 
 /** The script this process runs (process.argv[1]) relative to the cwd; the basename when that is not inside the cwd; "-" for none. */
@@ -82,9 +127,14 @@ function scriptLabel() {
   return rel.startsWith("..") || path.isAbsolute(rel) ? path.basename(script) : rel;
 }
 
+/** The command's file name in lower case, without a Windows ending. */
+function commandName(file) {
+  return String(file).split(/[\\/]/).pop().toLowerCase().replace(/\.(exe|cmd|bat)$/, "");
+}
+
 /** git, python, node, npm (also npm.cmd, npx, npx.cmd: npx runs npm's CLI) or other, by the command's file name. */
 function commandKind(file) {
-  const base = String(file).split(/[\\/]/).pop().toLowerCase().replace(/\.(exe|cmd|bat)$/, "");
+  const base = commandName(file);
   if (base === "npx") return "npm";
   if (base === "git" || base === "node" || base === "npm") return base;
   return base.startsWith("python") ? "python" : "other";

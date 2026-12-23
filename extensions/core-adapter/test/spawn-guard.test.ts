@@ -166,6 +166,118 @@ test("a direct npm spawn that hits the fake counts once", { skip: posixOnly }, (
   assert.equal(npmCountOf(`require("node:child_process").spawnSync("npm", ["root", "-g"]);`), 1);
 });
 
+// The repeat check of _spawn-count.mjs, in a child process with a small test file.
+const COUNTER_IMPORT = `import { allowSpawnRepeats } from ${JSON.stringify(COUNTER)};`;
+const CP_IMPORT = `import cp from "node:child_process";`;
+/** `n` starts of one command that does not exist: as real for the counter as any other, but nothing runs. */
+const starts = (n: number, options = "{}"): string => `for (let i = 0; i < ${n}; i++) cp.spawnSync("pf-no-such-command", ["x"], ${options});`;
+
+/** Runs `code` as the script `name` under a preload, with no count directory unless `env` names one. */
+function runScript(code: string, { name = "small.test.mjs", preload = COUNTER, runner = false, env = {} }: { name?: string; preload?: string; runner?: boolean; env?: NodeJS.ProcessEnv } = {}) {
+  const dir = mkTestTmp("pf-spawn-repeat-");
+  try {
+    fs.writeFileSync(path.join(dir, name), [CP_IMPORT, code].join("\n"));
+    const full = countedEnv(dir);
+    delete full.FOREMAN_SPAWN_COUNT_DIR;
+    delete full.NODE_TEST_CONTEXT; // else a nested `node --test` reports to the outer runner
+    const r = spawnSync(process.execPath, ["--import", preload, ...(runner ? ["--test"] : []), name], { cwd: dir, env: { ...full, ...env }, encoding: "utf8" });
+    return { status: r.status, out: r.stdout + r.stderr, dir };
+  } finally {
+    rmTestTmp(dir);
+  }
+}
+
+test("repeat check: 151 identical starts fail a test file, without a count directory, and name the file, the command, the folder and both ways out", () => {
+  const r = runScript(starts(151));
+  assert.equal(r.status, 1, r.out);
+  for (const part of ["small.test.mjs", "151 times", "pf-no-such-command x", path.basename(r.dir), "once per file", 'allowSpawnRepeats("<reason>")']) assert.ok(r.out.includes(part), `${part} in: ${r.out}`);
+});
+
+test("repeat check: 150 identical starts pass", () => {
+  const r = runScript(starts(150));
+  assert.equal(r.status, 0, r.out);
+  assert.equal(r.out, "");
+});
+
+test("repeat check: a long command is cut to 200 characters", () => {
+  const r = runScript(`for (let i = 0; i < 151; i++) cp.spawnSync("pf-no-such-command", ["y".repeat(5000)]);`);
+  assert.equal(r.status, 1);
+  assert.ok(r.out.includes("y".repeat(150)) && !r.out.includes("y".repeat(201)), r.out);
+});
+
+test("repeat check: a reason lifts it, also when another instance of the module holds it; an empty reason throws", () => {
+  const ok = runScript(`${COUNTER_IMPORT}\nallowSpawnRepeats("each line needs its own start");\n${starts(151)}`);
+  assert.equal(ok.status, 0, ok.out);
+  const second = runScript(`import { allowSpawnRepeats } from ${JSON.stringify(`${COUNTER}?second`)};\nallowSpawnRepeats("each line needs its own start");\n${starts(151)}`);
+  assert.equal(second.status, 0, second.out);
+  for (const empty of [`""`, `"  "`, ""]) {
+    const r = runScript(`${COUNTER_IMPORT}\nallowSpawnRepeats(${empty});`);
+    assert.equal(r.status, 1);
+    assert.match(r.out, /allowSpawnRepeats needs a reason/);
+  }
+});
+
+test("repeat check: starts in different folders are different commands", () => {
+  const r = runScript(`import fs from "node:fs";\nfs.mkdirSync("a");\nfs.mkdirSync("b");\n${starts(100, `{ cwd: "a" }`)}\n${starts(100, `{ cwd: "b" }`)}`);
+  assert.equal(r.status, 0, r.out);
+});
+
+test("repeat check: a script that is no test file is not failed; every test file ending is", () => {
+  assert.equal(runScript(starts(151), { name: "fuzz.mjs" }).status, 0);
+  for (const name of ["a.test.ts", "a.test.mts", "a.test.js"]) assert.equal(runScript(starts(151), { name, env: { NODE_NO_WARNINGS: "1" } }).status, 1, name);
+});
+
+test("repeat check: an answer of the git memory is no start", () => {
+  const code = `for (let i = 0; i < 151; i++) cp.spawnSync("git", ["rev-parse", "--show-toplevel"], { env });`;
+  const env = `const env = { ...process.env, PATH: process.env.PATH.split(${JSON.stringify(path.delimiter)}).filter((d) => ${process.platform === "win32" ? "/^[a-z]:/i" : "/^\\//"}.test(d)).join(${JSON.stringify(path.delimiter)}) };`;
+  const remembered = runScript(`${env}\n${code}`, { preload: HERMETIC });
+  assert.equal(remembered.status, 0, remembered.out);
+  const asked = runScript(`${env}\n${code}`);
+  assert.equal(asked.status, 1, "without the memory the same file fails");
+});
+
+test("repeat check: execFile, spawn, spawnSync and execFileSync of one command share one count, whatever the spelling of the folder or the program", () => {
+  const code = [
+    `import { pathToFileURL } from "node:url";`,
+    `const cwd = process.cwd(), quiet = () => undefined;`,
+    `for (let i = 0; i < 40; i++) {`,
+    `  cp.execFile("pf-no-such-command", ["x"], quiet);`,
+    `  cp.spawn("pf-no-such-command", ["x"], { cwd }).on("error", quiet);`,
+    `  cp.spawnSync("pf-no-such-command", ["x"], { cwd: pathToFileURL(cwd) });`,
+    `  try { cp.execFileSync(${JSON.stringify(path.join(path.sep, "nowhere", "pf-no-such-command"))}, ["x"]); } catch {}`,
+    `}`,
+  ].join("\n");
+  const r = runScript(code);
+  assert.equal(r.status, 1, r.out);
+  assert.match(r.out, /160 times/);
+  const bare = runScript(`for (let i = 0; i < 80; i++) { cp.spawnSync("pf-no-such-command", { cwd: "." }); cp.spawn("pf-no-such-command").on("error", () => undefined); }`);
+  assert.match(bare.out, /160 times/, "a call without args");
+});
+
+test("repeat check: execSync counts per command string; an exempt call is not counted", () => {
+  const shell = runScript(`for (let i = 0; i < 151; i++) cp.execSync("exit 0");`);
+  assert.equal(shell.status, 1, shell.out);
+  assert.match(shell.out, /exit 0/);
+  const exempt = runScript(starts(151), { env: { FOREMAN_SPAWN_GUARD_EXEMPT: "1" } });
+  assert.equal(exempt.status, 0, "FOREMAN_SPAWN_GUARD_EXEMPT=1 skips the count");
+});
+
+test("repeat check: another exit code is kept", () => {
+  const exited = runScript(`${starts(151)}\nprocess.exit(3);`);
+  assert.equal(exited.status, 3);
+  assert.match(exited.out, /151 times/);
+  assert.equal(runScript(`${starts(151)}\nprocess.exitCode = 4;`).status, 4);
+});
+
+test("repeat check: a passing test file fails through node --test, with the hint in the output", () => {
+  const body = (n: number): string => `import { test } from "node:test";\ntest("passes", () => { ${starts(n)} });`;
+  const r = runScript(body(151), { runner: true });
+  assert.notEqual(r.status, 0, r.out);
+  assert.match(r.out, /allowSpawnRepeats/);
+  const ok = runScript(body(150), { runner: true });
+  assert.equal(ok.status, 0, ok.out);
+});
+
 test("the counter preload writes per-kind counts on exit and skips exempt spawns", () => {
   const dir = mkTestTmp("pf-spawn-count-");
   try {
